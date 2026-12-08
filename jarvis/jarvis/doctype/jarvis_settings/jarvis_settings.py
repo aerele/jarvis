@@ -254,6 +254,37 @@ def _admin_chat_readiness(*, timeout_s: int = _POOL_CONVERGE_PROBE_TIMEOUT_S):
 	return (data.get("chat_readiness") or ""), (data.get("chat_readiness_reason") or "")
 
 
+#: admin's chat_readiness for a workspace whose subscription must be signed in again.
+_ADMIN_RECONNECT_REQUIRED = "ReconnectRequired"
+#: The genuine-rejection status a "blocked" pool apply already writes; account's
+#: _is_genuine_rejection_status recognises it, so the Connect step stops waiting.
+_RECONNECT_REQUIRED_STATUS = "failed: subscription needs re-authentication (blocked)"
+
+
+def _record_reconnect_required(settings) -> bool:
+	"""Turn a FIRST apply this bench left ``pending:`` into admin's terminal verdict
+	when admin reports ``ReconnectRequired``.
+
+	A first subscription connect whose admin leg outlived the bench's wait (the
+	2026.11 runtime's doctor step alone takes ~3 min) is left ``pending: admin
+	applying config``. If admin's apply then fails and it asks for a reconnect,
+	nothing ever wrote that outcome back: the success-only probes kept the
+	workspace "applying" until the Connect step's five-minute ceiling. Admin's
+	``ReconnectRequired`` is its own decided state, not a guess from silence, and
+	"only a fresh sign-in clears it" is exactly what this status means.
+
+	Callers must only use it while the leg has never applied (no synced marker), so
+	an established workspace is never sent back to setup by it. Only a ``pending:``
+	status is replaced; a terminal one is left as it is. Returns whether it wrote."""
+	status = (settings.get("last_sync_status") or "").strip()
+	if not status.startswith("pending:"):
+		return False
+	if not _write_settings_fields(settings, {"last_sync_status": _RECONNECT_REQUIRED_STATUS}):
+		return False
+	_commit_terminal_sync_status()
+	return True
+
+
 #: How many times a Jarvis Settings status write is replayed through a write
 #: conflict before the caller falls back to the reconcile-owned pending state.
 #: Three is enough for a conflict class whose window is one competing commit: each
@@ -405,7 +436,7 @@ def _write_settings_fields(settings, fields: dict) -> bool:
 	return False
 
 
-def _stamp_converged_ok(settings, *, is_pool: bool) -> bool:
+def _stamp_converged_ok(settings, *, is_pool: bool, pushed: bool = False) -> bool:
 	"""Record a converged apply as a terminal success. last_sync_status keeps the
 	literal "ok" prefix (the _pool_sync_is_redundant dedup gate + the onboarding
 	poller both key off it); the durable evidence-of-successful-apply marker
@@ -438,10 +469,46 @@ def _stamp_converged_ok(settings, *, is_pool: bool) -> bool:
 		fields["llm_pool_synced_at"] = now
 	else:
 		fields["llm_direct_synced_at"] = now
+	# Goal gate, in the same write: only a caller holding the settings it pushed (``pushed``)
+	# records them as applied outright; the others read settings that may be newer than the
+	# apply, so they need the pool admin last accepted (user_agents.goal_pool_fields).
+	fields.update(_goal_pool_fields(settings, pushed=pushed))
 	if not _write_settings_fields(settings, fields):
 		return False
 	_commit_terminal_sync_status()
 	return True
+
+
+def _goal_pool_fields(settings, *, pushed: bool) -> dict:
+	"""BASE-11 goal gate fields for a stamp (``user_agents.goal_pool_fields``); never raises."""
+	from jarvis.chat import user_agents
+
+	return user_agents.goal_pool_fields(settings, pushed=pushed)
+
+
+def _note_goal_push(settings, *, answered: bool) -> None:
+	"""BASE-11 goal gate around a pool POST: before it, nothing is accepted and a runtime
+	about to change pool no longer holds the recorded one; once admin answered, this pool is
+	the accepted one. Never fails the sync; a write that did not land is logged, since a
+	record left too high before a pool change is the one unsafe outcome."""
+	from jarvis.chat import user_agents
+
+	try:
+		fields = (
+			user_agents.goal_push_answered(settings) if answered else user_agents.goal_push_starting(settings)
+		)
+		landed = _write_settings_fields(settings, fields)
+		if landed:
+			# In a worker: durable before the POST, so a reconcile running meanwhile reads it.
+			_commit_terminal_sync_status()
+	except Exception as e:
+		if _is_write_conflict(e) and _inside_a_save():
+			raise  # the transaction is gone: the save's own writes fail with it
+		landed = False
+	if not landed:
+		import frappe as _frappe
+
+		_frappe.log_error(title="Jarvis: goal gate record not written around a pool push")
 
 
 def _converge_via_admin(
@@ -450,6 +517,7 @@ def _converge_via_admin(
 	is_pool: bool,
 	deadline_s: float = _POOL_CONVERGE_DEADLINE_S,
 	interval_s: float = _POOL_CONVERGE_INTERVAL_S,
+	pushed: bool = False,
 ) -> bool:
 	"""Poll admin get_connection until chat_readiness == "Ready" (bounded by
 	deadline_s). On Ready: stamp the terminal success markers and return True. On
@@ -474,7 +542,7 @@ def _converge_via_admin(
 		_refresh_db_snapshot()
 		state, _reason = _admin_chat_readiness()
 		if state == "Ready":
-			return _stamp_converged_ok(settings, is_pool=is_pool)
+			return _stamp_converged_ok(settings, is_pool=is_pool, pushed=pushed)
 		if _frappe.flags.in_test or _time.monotonic() + interval_s >= deadline:
 			return False
 		_time.sleep(interval_s)
@@ -812,14 +880,12 @@ def _direct_subscription_blob(doc) -> tuple[str, dict]:
 	raise admin_client.AdminValidationError("direct subscription leg: no enabled subscription model to push")
 
 
+# Int fields where a stored 0 means "off" and NO stored row means the reader's default.
+# Frappe cannot tell the two apart on save (see JarvisSettings._note_unset_zero_means_off).
+_ZERO_MEANS_OFF_FIELDS = ("intake_daily_cap", "intake_daily_cap_per_user", "conversation_retention_days")
+
+
 class JarvisSettings(Document):
-	def onload(self):
-		"""Flags the form's buttons read. Only a yes/no about the callback key, never the key."""
-		from jarvis import _plugin_auth
-
-		# A site holding the key may not rotate the owner token, so the form hides that button.
-		self.set_onload("has_callback_key", bool(_plugin_auth._callback_key()))
-
 	def before_validate(self):
 		"""Mirror models[0] into legacy fields BEFORE validate() runs.
 
@@ -862,6 +928,29 @@ class JarvisSettings(Document):
 			):
 				self.llm_api_key = api_key_val
 
+	def _note_unset_zero_means_off(self):
+		"""Remember which zero-means-off fields are unset, so on_update can drop their rows.
+
+		A Single loaded without a row for a field holds None for it (``init_valid_columns``,
+		``frappe/model/base_document.py``; ``_fix_numeric_types`` skips None), and an emptied
+		Desk Int control posts null (``ControlInt.parse`` = ``cint(v, null)``). Both then reach
+		``get_valid_dict``, which turns a None Int into a stored 0, and for these fields a
+		stored 0 means off. Dropping the row after the write keeps "unset" unset, so each
+		reader applies its own default; an explicit 0 is an int and is kept.
+		"""
+		self.flags.unset_zero_means_off = [f for f in _ZERO_MEANS_OFF_FIELDS if self.get(f) in (None, "")]
+
+	def _drop_unset_zero_means_off_rows(self):
+		fields = self.flags.get("unset_zero_means_off") or []
+		if not fields:
+			return
+		singles = frappe.qb.DocType("Singles")
+		frappe.qb.from_(singles).delete().where(
+			(singles.doctype == self.doctype) & singles.field.isin(fields)
+		).run()
+		frappe.db.value_cache.pop(self.doctype, None)
+		frappe.clear_document_cache(self.doctype, self.doctype)
+
 	def _refuse_new_kimi_sign_in(self):
 		"""No NEW Kimi sign-in account (see ``pool_serialize.KIMI_SIGNIN_REMOVED_MESSAGE``); a saved
 		one keeps working. Runs in ``validate``, not ``on_update``: here the saved rows still read
@@ -882,8 +971,12 @@ class JarvisSettings(Document):
 			frappe.throw("<br>".join(errors), title="LLM Configuration")
 
 	def validate(self):
+		self._note_unset_zero_means_off()
 		self._preserve_agent_catalog_state()
 		self._guard_admin_only_fields()
+		self._guard_pause_fields()
+		self._keep_goal_pool_fields()
+		self._keep_removed_shipped_templates()
 		self._refuse_new_kimi_sign_in()
 		# #731: a genuine ON -> OFF flip of the wiki toggle enqueues a container
 		# scrub in on_update. Capture the change here, the same way
@@ -1241,6 +1334,9 @@ class JarvisSettings(Document):
 	def on_update(self):
 		from jarvis.chat.sharing import on_sharing_setting_changed
 
+		# First, before the early returns below: an unset limit must not stay stored as 0.
+		self._drop_unset_zero_means_off_rows()
+
 		before = self.get_doc_before_save()
 		if before and self.has_value_changed("chat_sharing_enabled"):
 			on_sharing_setting_changed(before.get("chat_sharing_enabled"), self.get("chat_sharing_enabled"))
@@ -1255,6 +1351,22 @@ class JarvisSettings(Document):
 			from jarvis.chat.user_agent_sync import on_computer_switch_changed
 
 			on_computer_switch_changed()
+		if before:
+			# BASE-11: agents get the goal tools only on an all Claude plan pool; a models change
+			# that flips that verdict pushes every agent again.
+			from jarvis.chat.user_agent_sync import on_goal_runtime_changed
+
+			try:
+				on_goal_runtime_changed(before, self)
+			except Exception as e:
+				# A write conflict (1020 / 1213) has aborted the whole transaction server-side:
+				# the save must fail with it, or it would report "saved" with its writes gone.
+				if _is_write_conflict(e):
+					raise
+				# Anything else never fails an LLM settings save. Safe: the gate compares the
+				# stored record with the current pool (user_agents.pool_applied_ok), so a pool
+				# change already reads "not applied"; the sweep pushes the agents.
+				frappe.log_error(title="Jarvis: goal gate step of a settings save failed")
 		# #731: runs BEFORE the unified-LLM early returns below so a settings save
 		# that both reconfigures the LLM and disables the wiki still scrubs.
 		self._maybe_scrub_wiki_on_disable()
@@ -1338,6 +1450,60 @@ class JarvisSettings(Document):
 		for fieldname, label in self._ADMIN_ONLY_FIELDS.items():
 			if self.has_value_changed(fieldname):
 				frappe.throw(f"Only an Administrator may change {label}.", frappe.PermissionError)
+
+	# Security review finding 6: the "Pause all agents" switch and who set it and when.
+	_PAUSE_FIELDS = ("agents_paused", "agents_paused_by", "agents_paused_at")
+	# Set (request-local) only by ``jarvis.agents.api_controls.set_agents_pause``.
+	PAUSE_API_FLAG = "jarvis_agents_pause_api"
+
+	def _guard_pause_fields(self):
+		"""The pause fields change only through ``set_agents_pause`` (System Managers only,
+		with its audit comment and its stop of running runs), never by a plain save of this
+		document (REST, Desk, ``frappe.client.set_value``): a role with write on Jarvis
+		Settings could otherwise resume agents during an emergency pause. Install, migrate
+		and patches are exempt, as for the admin-only fields."""
+		if frappe.flags.in_install or frappe.flags.in_migrate or frappe.flags.in_patch:
+			return
+		if frappe.flags.get(self.PAUSE_API_FLAG):
+			return
+		before = self.get_doc_before_save()
+		for field in self._PAUSE_FIELDS:
+			if not self.meta.has_field(field):
+				continue
+			# No copy from before the save (a first save of the Single): the stored value.
+			stored = (
+				before.get(field) if before is not None else frappe.db.get_single_value(self.doctype, field)
+			)
+			if _pause_value(field, stored) != _pause_value(field, self.get(field)):
+				frappe.throw(
+					"Only a System Manager can pause or resume agents, with Pause all agents.",
+					frappe.PermissionError,
+				)
+
+	def _keep_goal_pool_fields(self):
+		"""The BASE-11 goal gate fields are written only by the pool stamps and pushes
+		(``user_agents.GOAL_POOL_FIELDS``, with ``frappe.db.set_single_value``), never by a
+		save: a save (REST, Desk, ``frappe.client.set_value``, a server ``doc.save()`` of a doc
+		loaded before a stamp) keeps what is stored. Silent on purpose, unlike the pause
+		guard: a Desk form opened before a stamp sends the old value back, and that save must
+		still work."""
+		from jarvis.chat import user_agents
+
+		for field in user_agents.GOAL_POOL_FIELDS:
+			if self.meta.has_field(field):
+				stored = frappe.db.get_single_value(self.doctype, field, cache=False)
+				self.set(field, stored if isinstance(stored, str) else "")
+
+	def _keep_removed_shipped_templates(self):
+		"""The list of shipped templates an admin took down is written only by
+		``site_templates.shipped`` (``frappe.db.set_single_value``), never by a save: a Desk form
+		opened before a removal would otherwise bring the template back at the next migrate."""
+		from jarvis.agents.site_templates import shipped
+
+		field = shipped.REMOVED_FIELD
+		if self.meta.has_field(field):
+			stored = frappe.db.get_single_value(self.doctype, field, cache=False)
+			self.set(field, stored if isinstance(stored, str) else "")
 
 	def _agent_min_model_flip(self) -> str | None:
 		"""``"on"`` / ``"off"`` when this save flips enforce_agent_min_model, else None."""
@@ -2538,6 +2704,8 @@ def _stamp_pool_applied_ok(settings, result: dict) -> bool:
 		# synchronous sync_pool_now path suppresses that enqueue, so this is
 		# the only clear that covers it (#846 review).
 		"llm_last_apply_fingerprint": "",
+		# BASE-11 goal gate: the runtime holds the pool built from this doc.
+		**_goal_pool_fields(settings, pushed=True),
 	}
 	if not result.get("unchanged"):
 		_synced["last_subscription_status"] = str(result.get("subscription_status") or "")
@@ -2719,6 +2887,7 @@ def _enqueued_sync_via_admin_pool(
 				return
 
 			spec, api_keys, oauth_blobs = build_pool_payload(settings)
+			_note_goal_push(settings, answered=False)
 
 			terminal_written = False
 			try:
@@ -2743,6 +2912,8 @@ def _enqueued_sync_via_admin_pool(
 				# for the */5 reconcile to finish. A missing status (an admin too old
 				# to thread it) defaults to "applied" — its own contract predates this.
 				status = result.get("status") or "applied"
+				if status != "blocked":
+					_note_goal_push(settings, answered=True)
 				if status == "blocked":
 					_write_settings_fields(
 						settings,
@@ -2752,7 +2923,7 @@ def _enqueued_sync_via_admin_pool(
 					terminal_written = True  # preserve this status past the finally backstop
 					return
 				if _is_applying_result(result) or status != "applied":
-					if not _converge_via_admin(settings, is_pool=True):
+					if not _converge_via_admin(settings, is_pool=True, pushed=True):
 						_write_settings_fields(settings, {"last_sync_status": _PENDING_APPLYING_STATUS})
 						_commit_terminal_sync_status()
 					terminal_written = True
@@ -2839,6 +3010,8 @@ def _enqueued_sync_via_admin_pool(
 				# chat_readiness == "Ready" (stamps the success markers on a hit);
 				# otherwise record PENDING (not failed) and let the */5 reconcile
 				# finish it. Only genuine auth/validation/rate-limit stay terminal.
+				# Not pushed=True: the POST may never have reached admin, whose Ready would then
+				# be the OLD pool's (security review F3). The fingerprint rule decides instead.
 				if not _converge_via_admin(settings, is_pool=True):
 					_write_settings_fields(
 						settings,
@@ -3027,6 +3200,7 @@ def sync_pool_now(idempotency_key: str | None = None, force_probe: bool = False)
 				handoff = False
 			else:
 				spec, api_keys, oauth_blobs = build_pool_payload(settings)
+				_note_goal_push(settings, answered=False)
 				try:
 					result = (
 						admin_client.post_update_llm_pool(
@@ -3107,6 +3281,8 @@ def sync_pool_now(idempotency_key: str | None = None, force_probe: bool = False)
 					legacy = op is None
 					status = result.get("status") or "applied"
 					outcome = {"apply_operation": op, "resumable": False, "legacy_capability": legacy}
+					if status != "blocked":
+						_note_goal_push(settings, answered=True)
 					if status == "blocked":
 						_write_settings_fields(
 							settings,
@@ -3872,6 +4048,15 @@ def reconcile_pending_llm_sync() -> None:
 						_commit_terminal_sync_status()
 						llm_switch.reconcile()
 			return
+		if (
+			state == _ADMIN_RECONNECT_REQUIRED
+			and (is_unproven_pool or is_unproven_direct)
+			and not llm_switch.blocks_stamp()
+		):
+			# A first apply admin finished as "reconnect required": record it, so the
+			# Connect step asks for a new sign-in instead of waiting (see helper).
+			_record_reconnect_required(settings)
+			return
 		if not (may_be_disconnected and _admin_says_llm_gone(state, reason)):
 			return
 		if _llm_config_revision() != revision_before:
@@ -3900,3 +4085,15 @@ def reconcile_pending_llm_sync() -> None:
 			title="Jarvis: reconcile_pending_llm_sync failed",
 			message=frappe.get_traceback(),
 		)
+
+
+def _pause_value(field: str, value):
+	"""A pause field's value in one comparable form: a form sends text, the stored value
+	may be a number or a datetime."""
+	if field == "agents_paused":
+		return frappe.utils.cint(value)
+	if field == "agents_paused_at":
+		# ``get_single_value`` casts an empty datetime to year 1: that is "not set" too.
+		when = frappe.utils.get_datetime(value) if value else None
+		return str(when) if when and when.year > 1 else ""
+	return str(value or "")

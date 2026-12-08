@@ -12,7 +12,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, escape_html
 
-from jarvis.agents import card, contract
+from jarvis.agents import card, contract, own_skills
 from jarvis.chat import user_agents
 from jarvis.permissions import NotRenamable
 
@@ -24,12 +24,16 @@ VISIBILITY_PRIVATE = "Private"
 VISIBILITY_SHARED = "Shared"
 # Never a share target: these reach every user, or no real person.
 _NEVER_SHARE = frozenset({"Guest", "All", "Administrator"})
+# The site template stamp (templates design 2c): a display stamp only, written once when the
+# builder makes the agent from a template (``flags.template_stamp`` on the insert), never after.
+TEMPLATE_STAMP_FIELDS = ("template_id", "template_version")
 
 # A change to one of these changes what the runtime holds, so it is pushed again.
 SYNC_FIELDS = (
 	"agent_name",
 	"description",
 	"instructions",
+	"company_notes",
 	"tools_json",
 	"ability_level",
 	"allow_shell",
@@ -38,12 +42,12 @@ SYNC_FIELDS = (
 	"browser_mode",
 	"browser_sites",
 	"model_ref",
-	"skills_json",
 	"memory_enabled",
 	"routines_enabled",
 	"apps_enabled",
 	"files_enabled",
 	"web_enabled",
+	"email_enabled",
 	"telegram_enabled",
 	"telegram_bot_token",
 	"computer",
@@ -68,8 +72,10 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._refuse_tool_write()
 		user_agents.require_enabled()
 		self._validate_owner()
+		self._validate_draft()
 		self._validate_caps()
 		self._validate_text()
+		self._validate_name_unique()
 		self._settle_level()
 		self._validate_apps()
 		self._validate_tools()
@@ -79,13 +85,14 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._validate_runnable()
 		self._validate_card()
 		self._validate_telegram()
+		self._validate_tests()
 		self._validate_schedule()
 		self._keep_server_fields()
 		self._mark_pending()
 		self._recompute_next_run()
 
 	def on_update(self):
-		if any(self._changed(f) for f in SYNC_FIELDS):
+		if self._sync_changed():
 			from jarvis.chat import user_agent_sync
 
 			user_agent_sync.request_sync()
@@ -184,18 +191,36 @@ class JarvisUserAgent(NotRenamable, Document):
 		if not self.is_new():
 			return
 		owner = self.owner or frappe.session.user
-		if frappe.db.count(self.doctype, {"owner": owner}) >= user_agents.MAX_PER_OWNER:
+		# SEC F4: both counts are locking reads, so two creates by one person at once cannot both
+		# pass the cap on a snapshot. The DocType row first (``locked_site_agents``), then the
+		# person's own agent rows: the order of ``builder_template_use.lock_and_check`` (TL3).
+		on_site = locked_site_agents()
+		if len(owned_agents(owner)) >= user_agents.MAX_PER_OWNER:
 			frappe.throw(
 				_("You can have at most {0} agents. Delete one to make room.").format(
 					user_agents.MAX_PER_OWNER
 				)
 			)
-		if frappe.db.count(self.doctype) >= user_agents.MAX_PER_SITE:
+		if len(on_site) >= user_agents.MAX_PER_SITE:
 			frappe.throw(
 				_("This workspace already has {0} agents, the most it can run.").format(
 					user_agents.MAX_PER_SITE
 				)
 			)
+
+	def _validate_name_unique(self):
+		"""w74: one name per person. Checked on insert and when the name changes (an old
+		duplicate may keep its name). The locking read runs after the site lock, so two Confirms
+		at once cannot both pass."""
+		from jarvis.agents import agent_names
+
+		before = None if self.is_new() else self.get_doc_before_save()
+		if before and agent_names.norm(before.agent_name) == agent_names.norm(self.agent_name):
+			return
+		owner = self.owner or frappe.session.user
+		if not self.is_new():
+			locked_site_agents()  # the DocType row first, the order of ``_validate_caps``
+		agent_names.require_free(self.agent_name, owner, None if self.is_new() else self.name, lock=True)
 
 	def _validate_text(self):
 		self.agent_name = (self.agent_name or "").strip()
@@ -216,6 +241,14 @@ class JarvisUserAgent(NotRenamable, Document):
 				frappe.throw(
 					_("{0} can be at most {1} characters. Shorten it and save again.").format(label, limit)
 				)
+		# TPL-1: the brief in its four headings and the company notes keep their TPLD 0a caps,
+		# checked when either changes, so an older agent still saves its other settings.
+		if self._changed("instructions") or self._changed("company_notes"):
+			from jarvis.chat import agent_persona
+
+			notes = self.get("company_notes") or ""
+			for problem in agent_persona.owner_part_problems(self.instructions, notes):
+				frappe.throw(_("{0} Shorten it and save again.").format(problem))
 
 	def _validate_tools(self):
 		if not self._changed("tools_json"):
@@ -335,19 +368,16 @@ class JarvisUserAgent(NotRenamable, Document):
 			frappe.throw(problem)
 
 	def _validate_skills(self):
-		raw = self.skills_json
-		try:
-			value = frappe.parse_json(raw) if isinstance(raw, str) and raw.strip() else raw or []
-		except Exception:
-			value = None
-		if not isinstance(value, list) or not all(contract.skill_name_ok(v) for v in value):
-			frappe.throw(_("Skills must be a list of skill names, like gst-check."))
-		picked = list(dict.fromkeys(value))
-		if len(picked) > contract.MAX_SKILLS:
-			frappe.throw(_("An agent can have at most {0} skills.").format(contract.MAX_SKILLS))
-		if self._changed("skills_json") and (problem := card.skills_problem(picked)):
-			frappe.throw(problem)
-		self.skills_json = json.dumps(picked)
+		own_skills.validate_rows(self)
+
+	def _skills_changed(self) -> bool:
+		before = self.get_doc_before_save()
+		if not before:
+			return True
+		return own_skills.signature(before.get("own_skills")) != own_skills.signature(self.get("own_skills"))
+
+	def _sync_changed(self) -> bool:
+		return any(self._changed(f) for f in SYNC_FIELDS) or self._skills_changed()
 
 	def _validate_access(self):
 		if self.visibility not in (VISIBILITY_PRIVATE, VISIBILITY_SHARED):
@@ -526,6 +556,33 @@ class JarvisUserAgent(NotRenamable, Document):
 
 		channels.validate_card(self)
 
+	def _validate_draft(self):
+		"""BLD-1: a draft is its owner's test agent. It becomes one only when it is made (the
+		builder), is never shared, never on Telegram and never on the old schedule, and once
+		live it stays live."""
+		if not cint(self.is_draft):
+			return
+		before = self.get_doc_before_save()
+		if before is not None and not cint(before.get("is_draft")):
+			frappe.throw(_("A live agent cannot become a draft again."))
+		if self.visibility == VISIBILITY_SHARED:
+			frappe.throw(_("This agent is still a draft. Take it live first, then share it."))
+		if cint(self.telegram_enabled):
+			frappe.throw(_("This agent is still a draft. Take it live first, then connect Telegram."))
+		if cint(self.schedule_enabled):
+			frappe.throw(_("This agent is still a draft. Take it live first, then set its schedule."))
+
+	def _validate_tests(self):
+		"""BLD-5: the guided test questions, at most ``MAX_TESTS``, stored in their clean form."""
+		from jarvis.agents import guided_test
+
+		if not self.get("test_questions"):
+			return
+		tests = guided_test.stored(self.test_questions)
+		if len(tests) > guided_test.MAX_TESTS:
+			frappe.throw(_("Give at most {0} test questions.").format(guided_test.MAX_TESTS))
+		self.test_questions = json.dumps(tests) if tests else None
+
 	def _keep_server_fields(self):
 		"""Sync and run state is written by the server with ``db.set_value``; whatever
 		a save carries in these fields is not its own, so the stored value wins."""
@@ -547,9 +604,14 @@ class JarvisUserAgent(NotRenamable, Document):
 				self.set(field, before.get(field))
 			elif field != "agent_id":
 				self.set(field, "Pending" if field == "sync_status" else None)
+		for field in TEMPLATE_STAMP_FIELDS:
+			if before:
+				self.set(field, before.get(field))
+			elif not self.flags.template_stamp:
+				self.set(field, None)
 
 	def _mark_pending(self):
-		if not self.is_new() and any(self._changed(f) for f in SYNC_FIELDS):
+		if not self.is_new() and self._sync_changed():
 			self.sync_status = "Pending"
 			self.sync_error = ""
 			self.sync_error_message = ""
@@ -579,6 +641,29 @@ _ACCESS_TABLE = "Jarvis User Agent Access"
 _READ_PTYPES = ("read", "select")
 
 
+def site_agents_query():
+	"""Every agent name of the site, as a locking read (``FOR UPDATE``)."""
+	table = frappe.qb.DocType(user_agents.DOCTYPE)
+	return frappe.qb.from_(table).select(table.name).for_update()
+
+
+def owned_agents(owner: str) -> list:
+	"""The agent names of ``owner``, as a locking read. Call it after ``locked_site_agents`` (the
+	DocType row comes before any agent row)."""
+	table = frappe.qb.DocType(user_agents.DOCTYPE)
+	return site_agents_query().where(table.owner == owner).run()
+
+
+def locked_site_agents() -> list:
+	"""The agents of the site, counted under a lock so two inserts at once cannot both pass the
+	per-site cap. The DocType's own row is the lock (one row, always there: a gap lock on an
+	empty table would not hold); the count is then a locking read, which sees what is committed
+	now, not the snapshot the request took earlier. Taken last, after the person's User row and
+	the template row (``store.lock_owner``, ``store.lock_template``), the order of every write."""
+	frappe.db.get_value("DocType", user_agents.DOCTYPE, "name", for_update=True)
+	return site_agents_query().run()
+
+
 def get_permission_query_conditions(user=None, doctype=None) -> str:
 	user = user or frappe.session.user
 	if user == "Administrator":
@@ -591,6 +676,7 @@ def get_permission_query_conditions(user=None, doctype=None) -> str:
 		named = f"({named} or (`tab{_ACCESS_TABLE}`.`principal_type` = 'Role' and `tab{_ACCESS_TABLE}`.`principal` in ({listed})))"
 	shared = (
 		f"(`tabJarvis User Agent`.`visibility` = 'Shared' and `tabJarvis User Agent`.`enabled` = 1 "
+		"and ifnull(`tabJarvis User Agent`.`is_draft`, 0) = 0 "
 		f"and `tabJarvis User Agent`.`name` in (select `parent` from `tab{_ACCESS_TABLE}` "
 		f"where `parenttype` = 'Jarvis User Agent' and `parentfield` = 'access' and {named}))"
 	)

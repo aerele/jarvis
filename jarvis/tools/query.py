@@ -63,7 +63,7 @@ permission enforcement.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 import frappe
 from frappe.model import child_table_fields as _CHILD_FIELDS
@@ -146,6 +146,13 @@ _JOIN_METHODS = {
 }
 
 
+class QueryRun(NamedTuple):
+	"""A guarded query's result plus whether a row past the effective limit matched."""
+
+	result: dict
+	more_rows: bool
+
+
 def query(spec: dict, confirm_large: bool = False) -> dict:
 	"""Execute a structured query spec and return rows + the resolved SQL.
 
@@ -183,7 +190,18 @@ def query(spec: dict, confirm_large: bool = False) -> dict:
 		ResultTooLargeError: result exceeds ``ROW_GUARD`` and
 			``confirm_large`` is False.
 	"""
-	return _execute_query(spec, confirm_large=confirm_large, model_output=True)
+	return _execute_query(spec, confirm_large=confirm_large, model_output=True).result
+
+
+def query_with_completeness(spec: dict, confirm_large: bool = False) -> tuple[dict, bool]:
+	"""``query`` plus whether the rows are the whole answer, for the dashboard runner.
+
+	``complete`` comes from the row check alone (one row past the limit), never from
+	the chat byte budget's ``partial``: that budget only shapes what the model reads,
+	and the dashboard gets every fetched row. A non-zero ``offset`` is never complete,
+	because the skipped rows are not in the answer."""
+	run = _execute_query(spec, confirm_large=confirm_large, model_output=True)
+	return run.result, not run.more_rows and not spec.get("offset")
 
 
 def _query_private_server(spec: dict, confirm_large: bool = False) -> dict:
@@ -199,11 +217,12 @@ def _query_private_server(spec: dict, confirm_large: bool = False) -> dict:
 
 	if not _private_output.is_private():
 		raise InvalidArgumentError("Private server queries require the private source transport.")
-	return _execute_query(spec, confirm_large=confirm_large, model_output=False)
+	return _execute_query(spec, confirm_large=confirm_large, model_output=False).result
 
 
-def _execute_query(spec: dict, *, confirm_large: bool, model_output: bool) -> dict:
-	"""Run the shared guarded query pipeline.
+def _execute_query(spec: dict, *, confirm_large: bool, model_output: bool) -> QueryRun:
+	"""Run the shared guarded query pipeline. Returns a ``QueryRun``:
+	``more_rows`` is true when a row past the effective limit matched.
 
 	``model_output`` controls only serialization-facing metadata.  Every data
 	access control stays before this switch, so the private path cannot broaden a
@@ -263,7 +282,7 @@ def _execute_query(spec: dict, *, confirm_large: bool, model_output: bool) -> di
 		# export path.  Deposit source specs always have an explicit cap, but this
 		# keeps the helper safe if a future fixed source omits one by mistake.
 		result["partial"] = True
-	return result
+	return QueryRun(result, more_rows)
 
 
 def query_rows(spec: dict, *, max_rows: int) -> tuple[list, dict, bool]:

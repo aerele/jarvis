@@ -60,6 +60,10 @@ def build_prompt(s: spec.IntakeSpec) -> str:
 	parts = [_FIXED_RULES, hint, "", "<<<ADMIN ADVICE", s.instructions or "(none)", "ADMIN ADVICE>>>", ""]
 	parts.append("Fields to read:")
 	parts.extend(_describe(meta, s.fields))
+	if spec.reads_total(meta):
+		parts.append(
+			f"- {spec.DOCUMENT_TOTAL}: the document's grand total as printed, taxes included (number)"
+		)
 	if s.table:
 		column_meta = frappe.get_meta(spec._child_doctype(s))
 		parts.append(f"Table '{s.table['fieldname']}': one object per row, with the columns:")

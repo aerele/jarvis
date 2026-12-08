@@ -103,6 +103,7 @@ const patches = (w) => w.emitted("update").map((e) => e[0]);
 const box = (w, label) => w.find(`input[aria-label="${label}"]`);
 
 beforeEach(() => {
+	searchLink.mockClear();
 	apiTr.listIntakeFolders.mockReset().mockResolvedValue(["Home/Production Sheets"]);
 	apiTr.getIntakeFieldOptions.mockReset().mockResolvedValue(TODO);
 });
@@ -135,6 +136,16 @@ describe("IntakeRuleFields", () => {
 		expect(w.find('[data-testid="default-reference_type"]').exists()).toBe(true);
 		expect(w.find('[data-testid="default-description"]').exists()).toBe(false);
 		expect(w.find('[data-testid="default-status"]').exists()).toBe(false);
+	});
+
+	it("loads the first page of a Link default's choices when the picker opens", async () => {
+		const w = await mountIt(formOf());
+		expect(searchLink).not.toHaveBeenCalled();
+		await w.find('[data-testid="default-reference_type"] .autocomplete').trigger("click");
+		await flushPromises();
+		expect(searchLink).toHaveBeenCalledWith("DocType", "");
+		await w.find('[data-testid="default-reference_type"] .autocomplete').trigger("click");
+		expect(searchLink).toHaveBeenCalledTimes(1);
 	});
 
 	it("a default covers a mandatory field", async () => {

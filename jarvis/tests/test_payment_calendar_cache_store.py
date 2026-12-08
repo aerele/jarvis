@@ -1835,3 +1835,323 @@ class TestFailOrphan(JanitorCase):
 		generation = self._dead()
 		self.assertFalse(cache_store.fail_orphan(self.company, "Payable", generation, "history_too_large"))
 		self.assertEqual(self.state(generation), "building")
+
+
+def cache_spill_no_disk():
+	from jarvis.payment_calendar import cache_spill
+
+	return cache_spill.SpillNoDisk
+
+
+class SpillCase(SideCase):
+	"""AC-B6: a generation written from a `cache_spill.RowSpill` (a bucket build)."""
+
+	def spill(self, *buckets):
+		"""A spill with one `add_rows` call per bucket (a list of row tuples each)."""
+		from jarvis.payment_calendar import cache_spill
+
+		spill = cache_spill.RowSpill(self.side, 0)
+		self.addCleanup(spill.close)
+		for rows in buckets:
+			spill.add_rows(rows)
+		return spill
+
+	def publish_spill(self, held, spill, **kw):
+		args = {"spill": spill, "payload": _payload(), "as_of": AS_OF, **kw}
+		return cache_store.publish_spilled(held, **args)
+
+	def expected_checksum(self, held, rows, payload=None):
+		digest = cache_store.RowDigest()
+		for encoded in cache_store.encode_rows(self.side, rows):
+			digest.add(encoded)
+		return cache_store.identity_checksum(
+			digest,
+			payload=payload or _payload(),
+			anchor=held.anchor,
+			cache_build=held.cache_build,
+			company_creation=held.company_creation,
+			side=self.side,
+		)
+
+	def three_rows(self):
+		return [
+			_row(voucher_no="SI-1", party="A"),
+			_row(voucher_no="SI-1", party="A"),  # an identical body: the second gets occurrence 2
+			_row(voucher_no="SI-2", party="B", remaining=Decimal("0.10"), residue=1),
+		]
+
+
+class TestPublishSpilled(SpillCase):
+	def test_the_spill_gives_the_checksum_and_the_stored_rows_of_the_list_path(self):
+		rows = self.three_rows()
+		listed = self.claim()
+		self.publish(listed, rows)
+		list_gen, list_rows = self.gen(listed.generation), self.rows(listed.generation)
+		self._purge_everything()
+		spilled = self.claim()
+		done = self.publish_spill(spilled, self.spill(rows[:2], rows[2:]))
+		gen = self.gen(spilled.generation)
+		self.assertEqual((done.outcome, done.rows), ("swapped", 3))
+		self.assertEqual(gen.checksum, self.expected_checksum(spilled, rows))
+		self.assertEqual(gen.checksum, list_gen.checksum)
+		self.assertEqual(
+			(gen.row_count, gen.residue_count, gen.excluded_count, gen.bytes),
+			(list_gen.row_count, list_gen.residue_count, list_gen.excluded_count, list_gen.bytes),
+		)
+		mine = self.rows(spilled.generation)
+		columns = ("row_id", *cache_store.ROW_FIELDS)
+		self.assertEqual(
+			[[r[c] for c in columns] for r in mine], [[r[c] for c in columns] for r in list_rows]
+		)
+		self.assertEqual(self.head().current_generation, spilled.generation)
+
+	def test_a_spill_publish_never_encodes_rows_again(self):
+		held = self.claim()
+		spill = self.spill(self.three_rows())
+		with patch.object(cache_store, "encode_rows", side_effect=AssertionError("encode_rows")):
+			self.assertEqual(self.publish_spill(held, spill).outcome, "swapped")
+
+	def test_the_no_change_skip_writes_no_row_and_the_evidence_owns_none(self):
+		rows = self.three_rows()
+		first = self.claim()
+		self.publish(first, rows, keep_claim=True)
+		second = cache_store.next_generation(first)
+		with patch.object(cache_store, "_insert_rows") as insert:
+			done = self.publish_spill(second, self.spill(rows[:2], rows[2:]), as_of=AS_OF.replace(hour=9))
+		insert.assert_not_called()
+		self.assertEqual((done.outcome, done.generation), ("unchanged", first.generation))
+		self.assertEqual(self.row_count(second.generation), 0)
+		self.assertEqual(self.gen(second.generation).outcome, "unchanged")
+
+	def test_the_build_numbers_are_stored_on_the_generation_and_on_its_skip_evidence(self):
+		stats = cache_store.BuildStats(
+			build_mode="buckets", bucket_count=3, bucket_merges=2, max_bucket_mb=120, spill_bytes=4096
+		)
+		held = self.claim()
+		self.publish_spill(held, self.spill(self.three_rows()), stats=stats)
+		gen = self.gen(held.generation)
+		self.assertEqual(
+			(gen.build_mode, gen.bucket_count, gen.bucket_merges, gen.max_bucket_mb, gen.spill_bytes),
+			("buckets", 3, 2, 120, 4096),
+		)
+
+	def test_the_spill_size_is_a_long_int_and_holds_more_than_two_gib(self):
+		self.assertEqual(frappe.get_meta(GENERATION).get_field("spill_bytes").fieldtype, "Long Int")
+		stats = cache_store.BuildStats(build_mode="buckets", bucket_count=4, spill_bytes=3 * 2**30 + 5)
+		held = self.claim()
+		self.publish_spill(held, self.spill(self.three_rows()), stats=stats)
+		self.assertEqual(self.gen(held.generation).spill_bytes, 3 * 2**30 + 5)
+
+	def test_a_single_pass_publish_writes_none_of_the_bucket_columns_and_a_bucket_publish_does(self):
+		for mode, expected in (("single", False), ("buckets", True)):
+			self._purge_everything()
+			held = self.claim()
+			seen = []
+			real = frappe.db.sql
+
+			def spy(query, *args, seen=seen, real=real, **kwargs):
+				seen.append(str(query))
+				return real(query, *args, **kwargs)
+
+			stats = cache_store.BuildStats(build_mode=mode, bucket_count=2 if expected else 0)
+			with patch.object(frappe.db, "sql", spy):
+				self.publish(held, stats=stats)
+			updates = [text for text in seen if text.lstrip().startswith("UPDATE") and "row_count" in text]
+			with self.subTest(mode):
+				self.assertTrue(updates)
+				self.assertEqual(any("build_mode" in text for text in updates), expected)
+
+	def test_a_stop_inside_the_spill_publish_fails_the_generation_once_with_its_own_class(self):
+		held = self.claim()
+		spill = self.spill(self.three_rows())
+		with (
+			patch.object(type(spill), "stored_rows", side_effect=cache_spill_no_disk()),
+			self.assertRaises(cache_spill_no_disk()),
+		):
+			self.publish_spill(held, spill)
+		gen = self.gen(held.generation)
+		self.assertEqual((gen.state, gen.failure_class), ("failed", "spill_no_disk"))
+		self.assertEqual(self.head().failures or 0, 0)
+
+	def test_a_single_pass_generation_says_single_and_has_no_bucket_numbers(self):
+		held = self.claim()
+		self.publish(held)
+		gen = self.gen(held.generation)
+		self.assertIn(
+			gen.build_mode, (None, "")
+		)  # an empty mode is a single pass; the columns are left alone
+		self.assertEqual((gen.bucket_count or 0, gen.spill_bytes or 0), (0, 0))
+
+	def test_a_lost_claim_fences_the_spill_publish_and_fails_the_generation(self):
+		held = self.claim()
+		self.expire_claim()
+		other = self.claim()
+		self.assertNotEqual(other.token, held.token)
+		with self.assertRaises(cache_store.Fenced):
+			self.publish_spill(held, self.spill(self.three_rows()))
+		self.assertEqual(self.row_count(held.generation), 0)
+
+	def test_a_read_back_difference_stops_the_swap(self):
+		held = self.claim()
+		real = cache_store._write_encoded
+
+		def corrupt(claim_, source, deadline_at):
+			slowest = real(claim_, source, deadline_at)
+			frappe.db.sql(f"delete from `tab{ROW}` where generation=%s limit 1", (claim_.generation,))
+			frappe.db.commit()
+			return slowest
+
+		with (
+			patch.object(cache_store, "_write_encoded", corrupt),
+			self.assertRaises(cache_store.ReadbackFailed),
+		):
+			self.publish_spill(held, self.spill(self.three_rows()))
+		self.assertIsNone(self.head().current_generation)
+		self.assertEqual(self.row_count(held.generation), 0)
+
+	def test_a_payload_without_the_contract_is_refused_before_any_write(self):
+		held = self.claim()
+		with self.assertRaises(ValueError):
+			self.publish_spill(held, self.spill(self.three_rows()), payload={"x": 1})
+		self.assertEqual(self.row_count(held.generation), 0)
+
+	def test_a_job_deadline_in_the_write_passes_through_untouched(self):
+		held = self.claim()
+		with (
+			patch.object(cache_store, "_insert_rows", side_effect=TimeoutError),
+			self.assertRaises(TimeoutError),
+		):
+			self.publish_spill(held, self.spill(self.three_rows()))
+
+
+class TestRowSpill(TestCase):
+	"""AC-B6: the spill itself (no database)."""
+
+	def digest_of(self, rows, side="Receivable"):
+		digest = cache_store.RowDigest()
+		for encoded in cache_store.encode_rows(side, rows):
+			digest.add(encoded)
+		return digest
+
+	def rows(self, count, party="P", start=0):
+		return [_row(voucher_no=f"SI-{start + n}", party=party) for n in range(count)]
+
+	def test_per_bucket_counters_give_the_row_ids_of_one_pass(self):
+		from jarvis.payment_calendar import cache_spill
+
+		a = [_row(party="A"), _row(party="A"), _row(voucher_no="X", party="A")]
+		b = [_row(party="B"), _row(party="B")]
+		spill = cache_spill.RowSpill("Receivable", 0)
+		self.addCleanup(spill.close)
+		spill.add_rows(a)
+		spill.add_rows(b)
+		whole = self.digest_of(a + b)
+		self.assertEqual((spill.digest.count, spill.digest.total), (whole.count, whole.total))
+
+	def test_the_empty_string_party_and_the_missing_party_are_two_bodies(self):
+		from jarvis.payment_calendar import cache_spill
+
+		one = _row(party="", permission={"party": ""})
+		two = _row(party=None, permission={"party": None})
+		spill = cache_spill.RowSpill("Receivable", 0)
+		self.addCleanup(spill.close)
+		spill.add_rows([one])
+		spill.add_rows([two])
+		whole = self.digest_of([one, two])
+		self.assertEqual((spill.digest.count, spill.digest.total), (whole.count, whole.total))
+		self.assertNotEqual(self.digest_of([one]).total, self.digest_of([two]).total)
+
+	def test_rows_come_back_in_order_with_their_ids_and_values(self):
+		from jarvis.payment_calendar import cache_spill
+
+		rows = self.rows(5)
+		spill = cache_spill.RowSpill("Receivable", 0)
+		self.addCleanup(spill.close)
+		spill.add_rows(rows)
+		back = list(spill.stored_rows())
+		expected = list(cache_store.encode_rows("Receivable", rows))
+		self.assertEqual([(i, v) for i, v in back], [(e["row_id"], e["values"]) for e in expected])
+
+	def test_the_seen_map_holds_32_byte_keys_and_is_freed_with_the_call(self):
+		import tracemalloc
+
+		from jarvis.payment_calendar import cache_spill
+
+		spill = cache_spill.RowSpill("Receivable", 0)
+		self.addCleanup(spill.close)
+		rows = self.rows(100_000)
+		tracemalloc.start()
+		try:
+			spill.add_rows(rows)
+			current, peak = tracemalloc.get_traced_memory()
+		finally:
+			tracemalloc.stop()
+		self.assertLess(peak, 20 * 1024 * 1024)
+		self.assertLess(current, 2 * 1024 * 1024)
+
+	def test_growth_after_ten_buckets_equals_growth_after_one(self):
+		import tracemalloc
+
+		from jarvis.payment_calendar import cache_spill
+
+		def grown(parts):
+			spill = cache_spill.RowSpill("Receivable", 0)
+			batches = [self.rows(60_000 // parts, party=f"P{part}") for part in range(parts)]
+			tracemalloc.start()
+			try:
+				for batch in batches:
+					spill.add_rows(batch)
+				return tracemalloc.get_traced_memory()[0]
+			finally:
+				tracemalloc.stop()
+				spill.close()
+
+		one, ten = grown(1), grown(10)
+		self.assertLess(abs(ten - one), max(one, ten) * 0.10 + 200_000)
+
+	def test_no_directory_entry_at_any_time_and_nothing_after_success_failure_or_a_timeout(self):
+		import os
+
+		from jarvis.payment_calendar import cache_spill
+
+		directory = frappe.get_site_path("private")
+		before = sorted(os.listdir(directory))
+		spill = cache_spill.RowSpill("Receivable", 0)
+		spill.add_rows(self.rows(10))
+		self.assertEqual(sorted(os.listdir(directory)), before)
+		spill.close()
+		for error in (RuntimeError, TimeoutError):
+			broken = cache_spill.RowSpill("Receivable", 0)
+			with self.assertRaises(error):
+				try:
+					broken.add_rows(self.rows(3))
+					raise error
+				finally:
+					broken.close()
+		self.assertEqual(sorted(os.listdir(directory)), before)
+
+	def test_a_killed_process_leaves_no_file(self):
+		import os
+		import signal
+		import subprocess
+		import sys
+
+		directory = frappe.get_site_path("private")
+		before = sorted(os.listdir(directory))
+		code = (
+			"import os, signal, frappe\n"
+			f"frappe.init(site={frappe.local.site!r}, sites_path={frappe.local.sites_path!r})\n"
+			"from jarvis.payment_calendar import cache_spill\n"
+			"spill = cache_spill.RowSpill('Receivable', 0)\n"
+			"spill.file.write(b'x' * 100_000)\n"
+			"os.kill(os.getpid(), signal.SIGKILL)\n"
+		)
+		done = subprocess.run(
+			[sys.executable, "-W", "ignore", "-c", code],
+			cwd=frappe.local.sites_path,
+			env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+			timeout=120,
+			check=False,
+		)
+		self.assertEqual(done.returncode, -signal.SIGKILL)
+		self.assertEqual(sorted(os.listdir(directory)), before)

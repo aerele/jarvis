@@ -14,6 +14,13 @@
 					>
 						{{ agent.agent_name || "Agent" }}
 					</h3>
+					<Badge
+						v-if="agent.draft && agent.is_owner"
+						data-draft-badge
+						variant="subtle"
+						theme="orange"
+						label="Draft, only you"
+					/>
 					<p class="text-p-sm text-ink-gray-7" data-settings-sub>
 						{{
 							agent.is_owner
@@ -62,6 +69,14 @@
 								{{ agent.agent_name }}
 							</p>
 						</div>
+						<!-- Provenance, read only. The server sends it to the owner only. Same label and
+						     value block as the read-only Name above. -->
+						<div v-if="madeFrom" class="flex flex-col gap-1.5">
+							<span class="text-xs text-ink-gray-7">Made from</span>
+							<p data-made-from class="text-p-base text-ink-gray-9">
+								{{ madeFrom }}
+							</p>
+						</div>
 						<FormControl
 							v-if="editable"
 							type="textarea"
@@ -74,6 +89,24 @@
 							<span class="text-xs text-ink-gray-7">What it is for</span>
 							<p data-brief class="whitespace-pre-wrap text-p-base text-ink-gray-9">
 								{{ agent.instructions }}
+							</p>
+						</div>
+						<FormControl
+							v-if="editable"
+							type="textarea"
+							label="Company notes"
+							description="Facts about your company the agent should always know."
+							:rows="4"
+							:modelValue="draft.company_notes"
+							@update:modelValue="(v) => (draft.company_notes = v)"
+						/>
+						<div v-else-if="agent.company_notes" class="flex flex-col gap-1.5">
+							<span class="text-xs text-ink-gray-7">Company notes</span>
+							<p
+								data-company-notes
+								class="whitespace-pre-wrap text-p-base text-ink-gray-9"
+							>
+								{{ agent.company_notes }}
 							</p>
 						</div>
 						<FormControl
@@ -207,6 +240,15 @@
 								<div class="min-w-0 flex-1">
 									<div class="text-base text-ink-gray-9">{{ x.label }}</div>
 									<div class="text-p-sm text-ink-gray-7">{{ x.help }}</div>
+									<ErrorMessage
+										v-if="
+											x.notReady &&
+											draft[x.key] &&
+											agent[x.notReady.key] === false
+										"
+										data-extra-note
+										:message="x.notReady.text"
+									/>
 								</div>
 								<Switch
 									:label="x.label"
@@ -218,15 +260,27 @@
 								/>
 							</div>
 						</div>
+						<FormControl
+							v-if="agent.is_owner"
+							type="number"
+							label="Money cap"
+							data-money-cap
+							description="A routine asks you first when a change is above this amount. 0 means no cap."
+							:modelValue="draft.money_cap"
+							:disabled="!editable"
+							@update:modelValue="(v) => (draft.money_cap = Number(v) || 0)"
+						/>
 						<!-- Apps: one tick per app; a legacy custom agent keeps its own picks -->
 						<div v-if="!isCustom" data-section="apps" class="flex flex-col gap-2">
 							<div class="flex items-center justify-between px-1">
 								<span class="text-sm text-ink-gray-7">Apps it may use</span>
+								<!-- One Connect button at a time: the empty box below has its own. -->
 								<Button
-									v-if="agent.is_owner"
+									v-if="agent.is_owner && appRows.length"
 									variant="ghost"
 									label="Connect apps"
 									iconLeft="plus"
+									data-connect-apps-header
 									@click="openConnectors"
 								/>
 							</div>
@@ -287,6 +341,40 @@
 								others.
 							</p>
 						</div>
+						<!-- Skills: the agent's own copies, read-only (added in the builder chat) -->
+						<div
+							v-if="(agent.skills || []).length"
+							data-section="skills"
+							class="flex flex-col gap-2"
+						>
+							<div class="px-1">
+								<span class="text-sm text-ink-gray-7">Skills</span>
+							</div>
+							<div
+								class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2"
+							>
+								<div
+									v-for="s in agent.skills"
+									:key="s.name"
+									:data-skill="s.name"
+									class="flex items-center gap-3 px-4 py-3"
+								>
+									<FeatherIcon
+										name="book-open"
+										class="size-4 shrink-0 text-ink-gray-7"
+									/>
+									<div class="min-w-0 flex-1">
+										<div class="truncate text-base text-ink-gray-9">
+											{{ s.name }}
+										</div>
+										<div class="text-p-sm text-ink-gray-7">
+											{{ s.description }}
+										</div>
+									</div>
+								</div>
+							</div>
+						</div>
+						<AgentStacksSection :key="agent.name" :agent="agent" />
 						<ErrorMessage :message="errors.abilities" />
 					</div>
 
@@ -641,6 +729,7 @@ import ConnectorLogo from "@/components/settings/ConnectorLogo.vue";
 import AgentAvatar from "./AgentAvatar.vue";
 import AgentLookFields from "./AgentLookFields.vue";
 import AgentMemorySection from "./AgentMemorySection.vue";
+import AgentStacksSection from "./AgentStacksSection.vue";
 import SavedLoginsList from "./SavedLoginsList.vue";
 
 const props = defineProps({
@@ -657,6 +746,7 @@ const DEFAULT_MODEL = { label: "Workspace default", value: "" };
 const FIELDS = [
 	"agent_name",
 	"instructions",
+	"company_notes",
 	"avatar_shape",
 	"avatar_color",
 	"model_ref",
@@ -669,6 +759,7 @@ const FIELDS = [
 	"telegram_bot_token",
 	"telegram_groups",
 	"apps",
+	"money_cap",
 	...EXTRAS.map((x) => x.key),
 ];
 // What the runtime says when it cannot run an agent's Telegram bot (the sentence comes from the server).
@@ -678,7 +769,7 @@ const TELEGRAM_SYNC_CODES = [
 	"user_agent_telegram_unsupported",
 ];
 const ABILITY_SENTENCE = "Reads and changes them. Every change asks you first.";
-const EXTRA_ICONS = { routines_enabled: "clock", web_enabled: "globe" };
+const EXTRA_ICONS = { routines_enabled: "clock", web_enabled: "globe", email_enabled: "mail" };
 // the red dot on a tab whose save was refused (TabButtons has no slot, so it is a suffix icon)
 const ProblemDot = () =>
 	h("span", {
@@ -697,6 +788,7 @@ const TAB_OF = {
 	telegram_bot_token: "telegram",
 	telegram_groups: "telegram",
 	apps: "abilities",
+	money_cap: "abilities",
 	...Object.fromEntries(EXTRAS.map((x) => [x.key, "abilities"])),
 };
 const REFUSAL_ORDER = ["computer", "telegram", "abilities", "about"];
@@ -711,6 +803,7 @@ function fromAgent(a) {
 	return {
 		agent_name: a.agent_name || "",
 		instructions: a.instructions || "",
+		company_notes: a.company_notes || "",
 		avatar_shape: (a.avatar && a.avatar.shape) || AVATAR_SHAPES[0].value,
 		avatar_color: (a.avatar && a.avatar.color) || AVATAR_COLORS[0].value,
 		model_ref: a.model_ref || "",
@@ -726,6 +819,7 @@ function fromAgent(a) {
 		telegram_groups: a.telegram && a.telegram.groups_enabled ? 1 : 0,
 		// the keys of the apps on the agent's list, in its order
 		apps: (a.apps || []).map((x) => x.key),
+		money_cap: Number(a.money_cap) || 0,
 		// a stored agent without the key (an older server) shows the defaults
 		...Object.fromEntries(EXTRAS.map((x) => [x.key, Number(a[x.key] ?? x.on)])),
 	};
@@ -763,14 +857,14 @@ function openFresh() {
 watch(
 	// one string, not an array: an array is a new value on every run and would reset the draft
 	() => `${props.agent.name}|${props.modelValue}`,
-	() => props.modelValue && openFresh()
+	() => props.modelValue && openFresh(),
 );
 // A fresher agent from the server (after a save elsewhere) replaces only the clean fields.
 watch(
 	() => fromAgent(props.agent),
 	(fresh, old) => {
 		for (const k of FIELDS) if (same(draft[k], old[k])) draft[k] = fresh[k];
-	}
+	},
 );
 
 // The apps list is an array: compared by value and in any order, never by identity.
@@ -831,8 +925,8 @@ if (props.modelValue) {
 const CUSTOM_EXTRAS = ["routines_enabled", "web_enabled"];
 const extras = computed(() =>
 	EXTRAS.filter((x) => !x.needs || props.agent[x.needs]).filter(
-		(x) => props.agent.ability !== "custom" || CUSTOM_EXTRAS.includes(x.key)
-	)
+		(x) => props.agent.ability !== "custom" || CUSTOM_EXTRAS.includes(x.key),
+	),
 );
 
 const tokenSet = computed(() => !!(props.agent.telegram && props.agent.telegram.token_set));
@@ -845,13 +939,13 @@ const botNameLine = computed(() => {
 // Telegram groups (Amendments 29): offered only while the site switch is on; the owner sees the
 // registered groups by title and can remove one at once (as /group off there).
 const groupsOffered = computed(
-	() => !!(props.agent.telegram && props.agent.telegram.groups_offered)
+	() => !!(props.agent.telegram && props.agent.telegram.groups_offered),
 );
 const removed = ref([]);
 const groupRows = computed(() =>
 	((props.agent.telegram && props.agent.telegram.groups) || []).filter(
-		(g) => !removed.value.includes(g.name)
-	)
+		(g) => !removed.value.includes(g.name),
+	),
 );
 const removing = ref("");
 // The form the runtime lets through in a group: the command WITH the bot's mention (live,
@@ -906,15 +1000,23 @@ const tabButtons = computed(() =>
 		"data-tab": t.key,
 		class: "flex-1",
 		...(t.problem ? { iconRight: ProblemDot } : {}),
-	}))
+	})),
 );
 const selectTab = (key) => (activeKey.value = key || "about");
 // Logins and Memory save per person with their own buttons; the rest ride the one Save.
 const SAVED_TABS = ["about", "abilities", "computer", "telegram"];
 const showFooter = computed(() => editable.value && SAVED_TABS.includes(activeKey.value));
 const modelLabel = computed(
-	() => modelOptions.value.find((o) => o.value === draft.model_ref)?.label || ""
+	() => modelOptions.value.find((o) => o.value === draft.model_ref)?.label || "",
 );
+// "Made from <template>": the name and the version it was made at. The server sends the name
+// only while the owner can still read the template; a gone or unshared one says so in plain words.
+const madeFrom = computed(() => {
+	const m = props.agent.made_from;
+	if (!m) return "";
+	const version = m.version > 0 ? ` (version ${m.version})` : "";
+	return m.name ? `${m.name}${version}` : `A template you can no longer open${version}`;
+});
 // Discard: the draft goes back to the stored agent.
 function discard() {
 	Object.assign(draft, fromAgent(props.agent));
@@ -937,6 +1039,8 @@ const changed = computed(() => {
 		if (k === "telegram_bot_token")
 			return !!draft.telegram_enabled && !!draft.telegram_bot_token.trim();
 		if (k === "agent_name") return draft.agent_name.trim() !== base.agent_name;
+		// only the owner sees the field; a shared person's draft never carries it
+		if (k === "money_cap" && !props.agent.is_owner) return false;
 		return !same(draft[k], base[k]);
 	});
 });

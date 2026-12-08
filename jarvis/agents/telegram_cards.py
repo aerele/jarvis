@@ -20,9 +20,9 @@ import frappe
 import requests
 from frappe.utils import add_to_date, cint, get_url, now_datetime, strip_html
 
-from jarvis.agents import channels
+from jarvis.agents import channels, chat_money_cap
 from jarvis.agents.telegram_card_text import is_full, record_view, render, too_long
-from jarvis.chat import user_agents
+from jarvis.chat import app_taint, user_agents
 
 __all__ = ["is_full", "park", "render", "send_card"]
 
@@ -109,19 +109,24 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 	# Decided from the very call that is sealed below; checked again at the press.
 	# The record as the person sees it now (update: title and old values), display only.
 	if tool in SELF_TOOLS:
-		self_text = self_card_text((preview or {}).get("card") if isinstance(preview, dict) else None)
+		web_card = (preview or {}).get("card") if isinstance(preview, dict) else None
+		self_text = self_card_text(web_card)
 		full = bool(self_text)
-		text = self_text or SELF_TOO_LONG
+		# No Approve button on a card that cannot show everything here (``full`` is False).
+		text = self_text or too_long_text(web_card)
 	else:
 		view = record_view(args.get("doctype"), args.get("name")) if tool == "update_doc" else None
 		full = is_full(tool, args, view)
 		text = render(tool, args, TTL_MIN, view=view) if full else too_long(tool, args)
+		text, full = chat_money_cap.with_telegram_text(text, full, tool, args, preview)
 		if full and tool != "attach_to_doc":
 			# Amendments 31: a change made soon after the person sent a file names that file.
 			from jarvis.agents import channel_files
 
 			if source := channel_files.source_line(user, agent):
 				text += "\n" + source
+	# After an app read with no card (``chat.app_taint``): a routine or settings card says so too.
+	text, full = app_taint.with_telegram_text(text, full, tool, args, preview)
 	if chat != sender:
 		# A card in a group (Amendments 29): the first line asks its person by a Telegram mention
 		# (built by the site from their link), so Telegram notifies them.
@@ -149,6 +154,18 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 
 
 SELF_TOO_LONG = "This change is too long to show here. Open Jarvis to see it all."
+# S3 review F1: an agent from a template whose text does not fit one message. Never cut.
+TEMPLATE_TOO_LONG = (
+	"This agent from a template has more text than one message can hold. Open the card in Jarvis "
+	"on the web and read all of it before you confirm."
+)
+
+
+def too_long_text(card) -> str:
+	"""What Telegram says instead of a card that does not fit (no Approve button with it)."""
+	if isinstance(card, dict) and card.get("kind") == "agent" and isinstance(card.get("from_template"), dict):
+		return TEMPLATE_TOO_LONG
+	return SELF_TOO_LONG
 
 
 def self_card_text(card) -> str:
@@ -161,18 +178,57 @@ def self_card_text(card) -> str:
 
 	if not isinstance(card, dict):
 		return ""
+	if card.get("kind") == "template":
+		return _template_text(card)
+	if card.get("kind") == "agent" and isinstance(card.get("from_template"), dict):
+		return _from_template_text(card)
+	update = card.get("kind") == "routine" and card.get("action") == "update"
 	head = card.get("headline") or (
-		f"New routine {card.get('title')}" if card.get("kind") == "routine" else ""
+		f"Change routine {card.get('current_title')}"
+		if update
+		else f"New routine {card.get('title')}"
+		if card.get("kind") == "routine"
+		else ""
 	)
 	lines = [f"<b>{html.escape(str(head))}</b>"] if head else []
+	diff = [d for d in card.get("diff") or [] if isinstance(d, dict)] if update else []
+	if diff:
+		# What the update changes, before and after, as the web card shows it.
+		lines += [
+			f"{html.escape(str(d.get('label') or ''))}: {html.escape(str(d.get('from') or ''))}"
+			f" → {html.escape(str(d.get('to') or ''))}"
+			for d in diff
+		]
+	elif update:
+		# A main-chat update changes an existing routine (same id and runs): what it was, a new title.
+		if card.get("title") != card.get("current_title"):
+			lines.append(f"New title: {html.escape(str(card.get('title') or ''))}")
+		if card.get("before"):
+			lines.append(f"Now: {html.escape(str(card['before']))}")
 	if card.get("kind") == "routine":
 		trigger = card.get("trigger") or {}
 		when = trigger.get("text") or ""
-		if when:
+		# A label the diff already shows (before -> after) is not shown again (wave 31).
+		if when and not any(d.get("label") == "When" for d in diff):
 			lines.append(f"When: {html.escape(str(when))}")
+		# Every trigger setting that changes when it runs, as on the web card.
+		if trigger.get("schedule_custom") and trigger.get("cron"):
+			# The custom words name no time zone, and there is no first-run line here: name it.
+			zone = f" ({trigger['timezone']})" if trigger.get("timezone") else ""
+			lines.append(f"Schedule: {html.escape(str(trigger['cron']) + zone)}")
+		if trigger.get("holidays"):
+			lines.append(html.escape(str(trigger["holidays"])))
+		if trigger.get("condition"):
+			lines.append(f"Only if: {html.escape(str(trigger['condition']))}")
 		lines += [f"{i}. {html.escape(str(step))}" for i, step in enumerate(card.get("steps") or [], 1)]
 		lines += [html.escape(str(w)) for w in card.get("will") or []]
 		lines.append("Saved switched off.")
+		if update and card.get("was_on"):
+			lines.append("It is on now. Test it again, then switch it on.")
+		if update and card.get("ask_first_off"):
+			from jarvis.agents.builder import ASK_FIRST_OFF
+
+			lines.append(html.escape(ASK_FIRST_OFF))
 	for row in card.get("rows") or []:
 		if isinstance(row, dict):
 			lines.append(
@@ -180,8 +236,151 @@ def self_card_text(card) -> str:
 			)
 	if card.get("text"):
 		lines.append(html.escape(str(card["text"])))
+	needs = [
+		str(c.get("label") or "")
+		for c in card.get("connect") or []
+		if isinstance(c, dict) and not c.get("ready")
+	]
+	if any(needs):
+		# BLD-4: Telegram has no Connect button; the person connects the app in Jarvis.
+		lines.append(f"Needs {html.escape(', '.join(n for n in needs if n))}: connect it in Jarvis.")
 	text = "\n".join(line for line in lines if line)
 	return text if text and len(text) <= MAX_TEXT else ""
+
+
+def _template_text(card: dict) -> str:
+	"""The Telegram text of a "Save as template" card (kind ``template``, TPL-2 S2), from the web
+	card of the sealed call: the same parts and words as the web card. No live path parks it
+	today (``save_agent`` is not a Telegram tool), so this only keeps the three surfaces in step."""
+	import html
+
+	from jarvis.agents.telegram_card_text import MAX_TEXT
+
+	def esc(value) -> str:
+		return html.escape(str(value or ""))
+
+	if card.get("action") == "update":
+		head = f"Save a new version of the template {esc(card.get('current_name'))}"
+	else:
+		head = f"Save as template {esc(card.get('name'))}"
+	lines = [f"<b>{head}</b>"]
+	if card.get("action") == "update" and card.get("name") != card.get("current_name"):
+		lines.append(f"New name: {esc(card.get('name'))}")
+	if card.get("action") == "update":
+		lines.append(f"Version: {esc(card.get('version'))}")
+	lines.append(f"From agent: {esc(card.get('agent_name'))}")
+	if card.get("summary"):
+		lines.append(f"Summary: {esc(card['summary'])}")
+	lines.append("Brief: kept" if card.get("brief") else "Brief: none")
+	skills = [s for s in card.get("skills") or [] if s]
+	if skills:
+		lines.append(f"Skills: {esc(', '.join(map(str, skills)))}")
+	apps = [a for a in card.get("apps") or [] if a]
+	if apps:
+		lines.append(f"Apps: {esc(', '.join(map(str, apps)))}")
+	actions = [a for a in card.get("connector_actions") or [] if a]
+	if actions:
+		lines.append(f"Connector actions (can change or send): {esc(', '.join(map(str, actions)))}")
+	if card.get("money_cap"):
+		lines.append(f"Money cap: {esc(card['money_cap'])}")
+	for routine in card.get("routines") or []:
+		if isinstance(routine, dict):
+			when = f" ({esc(routine.get('when'))})" if routine.get("when") else ""
+			lines.append(f"Routine: {esc(routine.get('title'))}{when}")
+			steps = cint(routine.get("steps"))
+			if steps:
+				asks = "asks you first" if routine.get("ask_first") else "runs without asking"
+				lines.append(f"  {steps} step{'' if steps == 1 else 's'}, {asks}")
+	questions = [q for q in card.get("questions") or [] if isinstance(q, dict)]
+	if questions:
+		lines.append("Questions:")
+		for q in questions:
+			now = f" (now {esc(q.get('now'))})" if q.get("now") not in (None, "") else ""
+			lines.append(f"- {esc(q.get('text'))}{now}")
+			choices = [c for c in q.get("choices") or [] if c]
+			if choices:
+				lines.append(f"  Choices: {esc(', '.join(map(str, choices)))}")
+			if q.get("range"):
+				lines.append(f"  {esc(q['range'])}")
+	stripped = [line for line in card.get("stripped") or [] if line]
+	if stripped:
+		lines.append("Left out:")
+		lines += [f"- {esc(line)}" for line in stripped]
+	if card.get("residual"):
+		lines.append(esc(card["residual"]))
+	if card.get("sharing"):
+		lines.append(esc(card["sharing"]))
+	text = "\n".join(lines)
+	return text if len(text) <= MAX_TEXT else ""
+
+
+def _from_template_text(card: dict) -> str:
+	"""The Telegram text of an agent card made from a site template (TPL-2 S3), from the web
+	card of the sealed call: the same parts and words as the web card. No live path parks it
+	today (``save_agent`` is not a Telegram tool), so this only keeps the three surfaces in step."""
+	import html
+
+	from jarvis.agents.telegram_card_text import MAX_TEXT
+
+	def esc(value) -> str:
+		return html.escape(str(value or ""))
+
+	source = card.get("from_template") or {}
+	lines = [f"<b>Create agent {esc(card.get('name'))}</b>"]
+	made = f"From template: {esc(source.get('name'))} (version {esc(source.get('version'))})"
+	if source.get("by"):
+		made += f" by {esc(source['by'])}"
+	lines.append(made)
+	lines.append("Draft: only you can chat with it")
+	if card.get("description"):
+		lines.append(f"Description: {esc(card['description'])}")
+	if card.get("money_cap"):
+		lines.append(f"Money cap: {esc(card['money_cap'])}")
+	if card.get("routines_allowed") is not None:
+		lines.append("Can run routines: " + ("yes" if card["routines_allowed"] else "no"))
+	answers = [a for a in card.get("answers") or [] if isinstance(a, dict)]
+	if answers:
+		lines.append("Your answers:")
+		lines += [f"- {esc(a.get('text'))}: {esc(a.get('answer'))}" for a in answers]
+	apps = [
+		a.get("label") or a.get("key")
+		for a in (card.get("apps") or {}).get("items") or []
+		if isinstance(a, dict)
+	]
+	if apps:
+		lines.append(f"Apps: {esc(', '.join(map(str, apps)))}")
+	actions = [a for a in (card.get("connector_actions") or {}).get("items") or [] if isinstance(a, dict)]
+	if actions:
+		shown = ", ".join(f"{a.get('label')}: {a.get('action')}" for a in actions)
+		lines.append(f"Connector actions (can change or send): {esc(shown)}")
+	skills = [s for s in (card.get("skills") or {}).get("items") or [] if s]
+	if skills:
+		lines.append(f"Skills: {esc(', '.join(map(str, skills)))}")
+	# F1: every skill in full, as the web card shows it folded.
+	texts = card.get("skill_texts") or {}
+	for skill in texts.get("items") or []:
+		if not isinstance(skill, dict):
+			continue
+		lines.append(f"Skill {esc(skill.get('name'))}: {esc(skill.get('description'))}")
+		if skill.get("body"):
+			lines.append(esc(skill["body"]))
+	for routine in card.get("routines") or []:
+		if not isinstance(routine, dict):
+			continue
+		when = f" ({esc(routine.get('when'))})" if routine.get("when") else ""
+		lines.append(f"Routine: {esc(routine.get('title'))}{when}")
+		lines += [f"  {esc(step)}" for step in routine.get("steps") or []]
+		lines += [f"  {esc(line)}" for line in routine.get("details") or []]
+		if routine.get("raw"):
+			lines.append(f"  Other settings: {esc(routine['raw'])}")
+		lines.append("  Asks you first" if routine.get("ask_first") else "  Runs without asking")
+	if card.get("routines"):
+		lines.append("Routines are saved switched off.")
+	brief = (card.get("instructions") or {}).get("text")
+	if brief:
+		lines.append(f"Instructions: {esc(brief)}")
+	text = "\n".join(lines)
+	return text if len(text) <= MAX_TEXT else ""
 
 
 def send_card(agent: str, chat_id: str, text: str, token: str, *, approve: bool = True) -> int | None:

@@ -10,14 +10,16 @@ from __future__ import annotations
 import frappe
 from frappe import _
 from frappe.query_builder.functions import Count, Max
-from frappe.utils import cint
+from frappe.utils import cint, flt
 
-from jarvis.agents import access
+from jarvis.agents import access, guided_test
+from jarvis.agents.stacks import pins as stack_pins
 from jarvis.chat import user_agents
 
 DOCTYPE = user_agents.DOCTYPE
 ACCESS = "Jarvis User Agent Access"
 CONNECTOR_ACTION = "Jarvis User Agent Connector Action"
+OWN_SKILL = "Jarvis User Agent Skill"
 CONNECTOR = "Jarvis Connector"
 CONNECTOR_CHILD = "Jarvis Connector Action"
 SKILL = "Jarvis Custom Skill"
@@ -65,22 +67,23 @@ def readable_skills() -> list[dict]:
 		order_by="skill_name asc",
 		limit_page_length=MAX_SKILL_PICKS,
 	)
-	# System context: ``admin_hold`` is not readable by every skill reader; only the names
-	# of skills the caller already listed are looked up, and only to leave held ones out.
-	held = set(
-		frappe.get_all(
-			SKILL,
-			filters={"admin_hold": 1, "skill_name": ["in", [r.skill_name for r in rows]]},
-			pluck="skill_name",
-		)
-		if rows
-		else []
-	)
+	held = held_skill_names([r.skill_name for r in rows])
 	return [
 		{"name": r.skill_name, "title": r.skill_name, "description": r.description or ""}
 		for r in rows
 		if r.skill_name not in held
 	]
+
+
+def held_skill_names(names: list[str]) -> set[str]:
+	"""Which of ``names`` an admin holds back. System context: ``admin_hold`` is not
+	readable by every skill reader; only the names of skills the caller already listed
+	are looked up, and only to leave held ones out."""
+	if not names:
+		return set()
+	return set(
+		frappe.get_all(SKILL, filters={"admin_hold": 1, "skill_name": ["in", names]}, pluck="skill_name")
+	)
 
 
 def skills_problem(names: list[str]) -> str | None:
@@ -203,7 +206,7 @@ def _build(row, user: str, extras: dict) -> dict:
 				{"key": key, "label": extras["app_labels"].get(key, key)}
 				for key in extras["apps"].get(row.name, [])
 			],
-			"skills": skill_list(row.skills_json),
+			"skills": extras["skills"].get(row.name, []),
 			"memory_enabled": bool(cint(row.memory_enabled)),
 			# Amendments 20: the add-on switches. A row without the field gets the default.
 			**{key: user_agents.addon_on(row, key) for key in user_agents.ADDON_DEFAULTS},
@@ -220,6 +223,15 @@ def _build(row, user: str, extras: dict) -> dict:
 				**_group_fields(row, is_owner),
 			},
 			"is_owner": is_owner,
+			# TPL-2 left: "Made from <template>", the owner's only; None when not made from one.
+			"made_from": extras["made_from"].get(row.name),
+			# BLD-1: a draft is seen by its owner only ("Draft, only you"; Go live).
+			"draft": bool(cint(row.get("is_draft"))),
+			# BLD-5: the guided test, the owner's only (questions, expected answers, marks).
+			"tests": guided_test.stored(row.get("test_questions")) if is_owner else [],
+			# TPL-1: the owner's company notes, the owner's only ("" for anyone else).
+			"company_notes": (row.get("company_notes") or "") if is_owner else "",
+			"stacks": extras["stacks"].get(row.name, []) if is_owner else [],
 			"can_edit": is_owner and access.may_edit(row.name, user),
 			"routines_count": extras["routines"].get(row.name, 0),
 			# Amendments 17: the agent's computer switch, and whether the site offers one.
@@ -235,6 +247,10 @@ def _build(row, user: str, extras: dict) -> dict:
 			# Step 1 of the web: the agent's own switch (on by default), whether the site offers
 			# the web, and whether this agent can also search (else it only reads pages).
 			"web_enabled": _web_switch(row),
+			"money_cap": flt(row.get("money_cap")) if is_owner else 0,
+			# W70: the owner's only. False when no outgoing email account can send for them, so
+			# the settings can say so in plain words; None for anyone else.
+			"email_ready": extras["email_ready"] if is_owner else None,
 			"web_available": extras["web"]["available"],
 			"web_search_available": extras["web"]["available"] and _web_search_for(row),
 			# The caller's own thread with the agent and when it last replied (Amendments 14).
@@ -259,6 +275,7 @@ _ADDON_LINES = (
 	("Add routines to itself in its own chat", user_agents.ROUTINE_TOOLS),
 	("Use your connected apps", tuple(sorted(user_agents._CONNECTOR_TOOLS))),
 	("Read uploaded files and make Excel and PDF files", user_agents.FILES_TOOLS),
+	("Send emails from your own email account, each one after you say yes", user_agents.EMAIL_TOOLS),
 )
 
 
@@ -314,6 +331,8 @@ def _extras(rows: list, user: str) -> dict:
 	return {
 		"access": _children(owned, ACCESS, "access", ["principal_type", "principal"], _access_item),
 		"actions": _children(names, CONNECTOR_ACTION, "connector_actions", ["connector", "action"], dict),
+		"skills": _children(names, OWN_SKILL, "own_skills", ["skill_name", "description"], _skill_item),
+		"stacks": stack_pins.views_by_agent(owned, user),
 		**_apps_of(names),
 		"routines": _routine_counts(names, user),
 		"linked": _linked(ids, user),
@@ -321,7 +340,41 @@ def _extras(rows: list, user: str) -> dict:
 		"threads": _threads(ids, user),
 		"computer_available": _computer_available(rows),
 		"web": _web_available(rows),
+		"email_ready": _email_ready(rows),
+		"made_from": _made_from(rows, user),
 	}
+
+
+def _made_from(rows: list, user: str) -> dict:
+	"""``{agent row name: {name, version}}`` for the caller's OWN agents made from a site template
+	(the stamp ``template_id`` / ``template_version``), one query for every row. ``name`` is the
+	template's name while the caller can still read it, else "": a deleted or unshared template
+	never gives its name away. Display only; a template change never changes the agent."""
+	stamped = {r.name: r for r in rows if r.owner == user and r.get("template_id")}
+	if not stamped:
+		return {}
+	from jarvis.agents.site_templates import sharing  # lazy: sharing reads the agent access rules
+
+	table = frappe.qb.DocType(sharing.TEMPLATE)
+	ids = sorted({r.template_id for r in stamped.values()})
+	# system context: the caller cannot read a template that was unshared; ``row_allows`` decides
+	# whether its name may be shown, and nothing else of the row is returned.
+	found = (
+		frappe.qb.from_(table)
+		.select(table.template_id, table.template_name, table.name, table.owner, table.visibility)
+		.where(table.template_id.isin(ids))
+		.run(as_dict=True)
+	)
+	names = {f.template_id: f.template_name for f in found if sharing.row_allows(f, user)}
+	return {
+		name: {"name": names.get(r.template_id, ""), "version": cint(r.get("template_version"))}
+		for name, r in stamped.items()
+	}
+
+
+def _skill_item(row: dict) -> dict:
+	"""One own skill as the settings dialog lists it: its name and one-line description."""
+	return {"name": row["skill_name"], "description": row["description"] or ""}
 
 
 def _apps_of(names: list[str]) -> dict:
@@ -369,6 +422,23 @@ def _computer_available(rows: list) -> bool:
 	from jarvis.agents import computer
 
 	return bool(rows) and computer.available()
+
+
+def _email_ready(rows: list) -> bool:
+	"""An outgoing email account can send for the caller (the question Frappe asks before it
+	sends, ``send_email.require_outgoing_account``). Read once per list, only for a list that
+	has rows."""
+	if not rows:
+		return False
+	from jarvis.tools.send_email import require_outgoing_account
+
+	try:
+		require_outgoing_account([None])
+	except frappe.OutgoingEmailError:
+		# Frappe may have queued a message with the error: it is not the person's to see.
+		frappe.clear_messages()
+		return False
+	return True
 
 
 def _web_available(rows: list) -> dict:

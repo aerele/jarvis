@@ -8,7 +8,7 @@ from unittest.mock import patch
 import frappe
 
 from jarvis.agents import api_agents, card
-from jarvis.chat import user_agent_sync, user_agents, user_agents_api
+from jarvis.chat import agent_persona, user_agent_sync, user_agents, user_agents_api
 from jarvis.connectors import broker
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
 from jarvis.tools import _agent_run_ctx
@@ -53,6 +53,7 @@ class AgentCardCase(UserAgentCase):
 		frappe.set_user("Administrator")
 		frappe.db.delete(DOCTYPE)
 		frappe.db.delete("Jarvis User Agent App")
+		frappe.db.delete("Jarvis User Agent Skill")
 		for name in frappe.get_all(CONNECTOR, filters={"key": ["like", "af%"]}, pluck="name"):
 			frappe.delete_doc(CONNECTOR, name, force=True, ignore_permissions=True)
 		for name in frappe.get_all(SKILL, filters={"skill_name": "gst-check"}, pluck="name"):
@@ -145,6 +146,34 @@ class TestAgentCard(AgentCardCase):
 			api_agents.update_agent, OWNER, agent.name, cmd="jarvis.agents.api_agents.update_agent"
 		)
 		self.assertEqual(out["name"], agent.name)
+
+	def test_company_notes_are_saved_by_the_owner_and_read_back_by_the_owner_only(self):
+		# TPL-1 notes, editable from the settings (DTO key ``company_notes``).
+		agent = self.make_agent()
+		out = self.api(api_agents.update_agent, OWNER, agent.name, company_notes="  We sell in INR only. ")
+		self.assertEqual(out["company_notes"], "We sell in INR only.")
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "company_notes"), "We sell in INR only.")
+		self.assertEqual(
+			self.api(api_agents.get_agent, OWNER, agent.name)["company_notes"], "We sell in INR only."
+		)
+		self.share(agent, ("User", OTHER))
+		self.assertEqual(self.api(api_agents.get_agent, OTHER, agent.name)["company_notes"], "")
+		cleared = self.api(api_agents.update_agent, OWNER, agent.name, company_notes=None)
+		self.assertEqual(cleared["company_notes"], "")
+
+	def test_company_notes_keep_their_cap_and_must_be_text(self):
+		from jarvis.chat import agent_persona
+
+		agent = self.make_agent()
+		fits = "n" * agent_persona.COMPANY_NOTES_CAP
+		self.assertEqual(
+			len(self.api(api_agents.update_agent, OWNER, agent.name, company_notes=fits)["company_notes"]),
+			agent_persona.COMPANY_NOTES_CAP,
+		)
+		for bad in (fits + "n", ["a list"], 12):
+			with self.subTest(bad=type(bad).__name__), _as(OWNER), self.assertRaises(frappe.ValidationError):
+				api_agents.update_agent(agent.name, company_notes=bad)
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "company_notes"), fits)
 
 	def test_non_owner_cannot_update(self):
 		agent = self.make_agent()
@@ -415,7 +444,34 @@ class TestAgentCard(AgentCardCase):
 		self.assertIn("no-such-skill", str(raised.exception))
 		self.skill("gst-check")
 		out = self.api(api_agents.update_agent, OWNER, agent.name, skills=["gst-check"])
-		self.assertEqual(out["skills"], ["gst-check"])
+		self.assertEqual(out["skills"], [{"name": "gst-check", "description": "Checks a GST return."}])
+
+	def test_a_plain_name_copies_the_skill_text_once(self):
+		docname = self.skill("gst-check")
+		agent = self.make_agent()
+		self.api(api_agents.update_agent, OWNER, agent.name, skills=["gst-check"])
+		row = self.agent_doc(agent.name).own_skills[0]
+		self.assertEqual((row.body, row.copied_from), ("Check it.", docname))
+		frappe.db.set_value(SKILL, docname, "instructions", "Changed later.")
+		self.api(api_agents.update_agent, OWNER, agent.name, skills=["gst-check"])
+		self.assertEqual(self.agent_doc(agent.name).own_skills[0].body, "Check it.")
+
+	def test_a_colleagues_skill_cannot_be_copied(self):
+		self.skill("gst-check", owner=OWNER)
+		agent = self.make_agent(owner=OTHER)
+		with _as(OTHER), self.assertRaises(frappe.ValidationError):
+			api_agents.update_agent(agent.name, skills=["gst-check"])
+
+	def test_an_object_skill_is_stored_as_written(self):
+		agent = self.make_agent()
+		item = {
+			"name": "Late Fee",
+			"description": "Wording for a late fee.",
+			"body": "# Late fee\nBe polite.",
+		}
+		out = self.api(api_agents.update_agent, OWNER, agent.name, skills=[item])
+		self.assertEqual(out["skills"], [{"name": "late-fee", "description": item["description"]}])
+		self.assertEqual(self.agent_doc(agent.name).own_skills[0].body, item["body"])
 
 	# sync
 
@@ -429,11 +485,25 @@ class TestAgentCard(AgentCardCase):
 		entry = self.entry(agent.name)
 		self.assertNotIn("model", entry)
 		self.assertNotIn("skills", entry)
+		self.assertNotIn("skill_files", entry)
 
 	def test_sync_entry_carries_skills(self):
 		self.skill("gst-check")
-		agent = self.make_agent(skills_json='["gst-check"]')
-		self.assertEqual(self.entry(agent.name)["skills"], ["gst-check"])
+		agent = self.make_agent(
+			own_skills=[{"skill_name": "gst-check", "description": "Checks a return.", "body": "Check it."}]
+		)
+		entry = self.entry(agent.name)
+		self.assertEqual(entry["skills"], ["own-gst-check"])
+		self.assertEqual(
+			entry["skill_files"],
+			[{"slug": "own-gst-check", "description": "Checks a return.", "body": "Check it."}],
+		)
+		self.assertIn(agent_persona.SKILLS_LINE, entry["body"])
+
+	def test_sync_entry_without_skills_has_no_skill_keys_or_line(self):
+		entry = self.entry(self.make_agent().name)
+		self.assertNotIn("skill_files", entry)
+		self.assertNotIn("SKILL.md", entry["body"])
 
 	def test_model_and_skills_changes_mark_the_agent_pending(self):
 		self.skill("gst-check")
@@ -477,7 +547,7 @@ class TestAgentCard(AgentCardCase):
 		rows = self.api(api_agents.search_share_targets, OWNER, "ua-oth")
 		self.assertIn({"type": "User", "principal": OTHER, "label": rows[0]["label"]}, rows)
 		self.assertTrue(all(r["principal"] not in ("Guest", "All", "Administrator") for r in rows))
-		roles = self.api(api_agents.search_share_targets, OWNER, "Jarvis")
+		roles = self.api(api_agents.search_share_targets, OWNER, "Jarvis User")
 		self.assertIn("Jarvis User", {r["principal"] for r in roles if r["type"] == "Role"})
 		everyone = self.api(api_agents.search_share_targets, OWNER, "")
 		self.assertFalse({"Guest", "All", "Administrator"} & {r["principal"] for r in everyone})

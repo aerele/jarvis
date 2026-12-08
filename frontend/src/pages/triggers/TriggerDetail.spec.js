@@ -97,6 +97,7 @@ vi.mock("./ActivityDetailDialog.vue", () => ({
 	},
 }));
 
+import { toast } from "frappe-ui";
 import TriggerDetail from "./TriggerDetail.vue";
 
 const FIRST_PAGE = 10;
@@ -614,6 +615,19 @@ describe("TriggerDetail Recent activity: saving", () => {
 		expect(apiTr.listActivityPage).toHaveBeenCalledTimes(callsBefore);
 		expect(rowEls(wrapper)).toHaveLength(30);
 		expect(count(wrapper).text()).toBe("Showing 30 of 37");
+	});
+});
+
+describe("TriggerDetail save toast", () => {
+	it("names the trigger, like the create toast, when an edit is saved", async () => {
+		serverOf(3);
+		await mountDetail();
+		apiTr.updateTrigger.mockResolvedValue({ ...trigger(), trigger_name: "Renamed" });
+		await wrapper.find('input[aria-label="Name"]').setValue("Renamed");
+		const save = wrapper.findAll("button").find((b) => b.attributes("data-label") === "Save");
+		await save.trigger("click");
+		await flushPromises();
+		expect(toast.success).toHaveBeenCalledWith("Trigger saved");
 	});
 });
 

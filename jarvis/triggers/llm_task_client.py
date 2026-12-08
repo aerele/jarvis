@@ -17,14 +17,15 @@ JSON string literal so ``details.json`` IS the finding text; ``llm_task_complete
 prefers that and only falls back to the ``content`` text block when it isn't a
 string.
 
-Same SSRF-safe conventions as ``fetch_media``: the host is ALWAYS the tenant's
-own ``agent_url`` (never attacker-influenced), redirects are disabled, and the
-response body is read bounded/streamed. The signing key is never logged or
-included in a raised error.
+Requests go to the tenant's configured ``agent_url``. The client disables
+redirects and limits the response size as it reads. Logs and errors omit the
+signing key.
 """
 
 from __future__ import annotations
 
+import json
+import time
 import uuid
 
 import frappe
@@ -85,6 +86,23 @@ def _gateway_error_message(status: int, raw: bytes) -> str:
 		return error.get("message") or f"llm-task invocation failed (HTTP {status})"
 	except Exception:
 		return f"llm-task invocation failed (HTTP {status})"
+
+
+def _is_starting_up(status: int, raw: bytes) -> bool:
+	"""Whether an llm-task answer means "gateway still starting": HTTP 503, or an error
+	envelope whose code is ``UNAVAILABLE``."""
+	if status == 503:
+		return True
+	if status == 200 or not raw:
+		return False
+	try:
+		payload = json.loads(raw.decode("utf-8"))
+	except Exception:
+		return False
+	error = payload.get("error") if isinstance(payload, dict) else None
+	return (
+		isinstance(error, dict) and str(error.get("code") or error.get("type") or "").upper() == "UNAVAILABLE"
+	)
 
 
 def _raise_for_gateway_error(status: int, payload: dict) -> None:
@@ -178,9 +196,7 @@ def _call_route(path: str, body: dict, read_timeout_s: float) -> tuple[int, byte
 	session_claims.claim(session_key)
 	sent = False
 	try:
-		# route_request never follows a redirect: the route only ever answers
-		# 200/4xx/5xx, so a 3xx would mean a compromised gateway trying to pivot the
-		# bench at an internal URL (same reasoning as generated_media.fetch_media).
+		# route_request disables redirects to keep the request on the tenant's gateway.
 		with plugin_routes.route_request(
 			agent_url,
 			"POST",
@@ -251,7 +267,20 @@ def llm_task_complete(
 		# model; the gateway honours it only where the host allowlists that model.
 		args["provider"] = model_ref["provider"]
 		args["model"] = model_ref["model"]
-	status, raw = _call_route(plugin_routes.LLM_TASK_PATH, {"args": args}, timeout + _TIMEOUT_BUFFER_S)
+	from jarvis.chat.agent_client import _UNAVAILABLE_RETRY_DELAYS, UNAVAILABLE_RETRY_BUDGET_SECONDS
+
+	deadline = time.monotonic() + UNAVAILABLE_RETRY_BUDGET_SECONDS
+	attempt = 0
+	while True:
+		status, raw = _call_route(plugin_routes.LLM_TASK_PATH, {"args": args}, timeout + _TIMEOUT_BUFFER_S)
+		# The agent runtime refuses work for ~40 s after a restart while it finishes its startup
+		# inspection (see agent_client.UNAVAILABLE_RETRY_BUDGET_SECONDS): wait it out instead of
+		# failing the trigger.
+		delay = _UNAVAILABLE_RETRY_DELAYS[min(attempt, len(_UNAVAILABLE_RETRY_DELAYS) - 1)]
+		if not _is_starting_up(status, raw) or time.monotonic() + delay > deadline:
+			break
+		attempt += 1
+		time.sleep(delay)
 
 	# 401/403 are the plugin refusing this site (bad key, or a session it will not
 	# vouch for): a fixed error, never a fallback to another completion path.

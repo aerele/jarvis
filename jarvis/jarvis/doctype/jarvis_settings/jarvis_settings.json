@@ -22,6 +22,9 @@
   "macro_step_budget_monthly",
   "enable_user_agents",
   "enable_user_agent_browser",
+  "agents_paused",
+  "agents_paused_by",
+  "agents_paused_at",
   "enforce_agent_min_model",
   "intake_daily_cap_per_user",
   "branding_section",
@@ -71,6 +74,8 @@
   "personalise_section",
   "personalise_enabled",
   "chat_question_mining_enabled",
+  "chat_preference_suggestions_enabled",
+  "preference_suggestion_daily_cap",
   "personalise_col",
   "personalise_daily_question_cap",
   "chat_mining_watermark",
@@ -138,6 +143,9 @@
   "chat_was_ready_at",
   "last_sync_col",
   "llm_pool_synced_at",
+  "goal_pool_pushed_fp",
+  "goal_pool_applied_fp",
+  "removed_shipped_templates",
   "chat_ready_authority",
   "installed_apps_synced",
   "max_concurrent_chats",
@@ -316,6 +324,29 @@
    "fieldname": "enable_user_agent_browser",
    "fieldtype": "Check",
    "label": "Enable a web browser for user agents"
+  },
+  {
+   "default": "0",
+   "description": "Pause all agents (BASE-7): while on, no agent chat turn, routine or channel (Telegram) run starts, and running agents cannot use tools. Set it from the Agents page (System Managers only) so who paused and when are kept.",
+   "fieldname": "agents_paused",
+   "fieldtype": "Check",
+   "label": "Pause all agents",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.agents_paused",
+   "fieldname": "agents_paused_by",
+   "fieldtype": "Link",
+   "label": "Agents paused by",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.agents_paused",
+   "fieldname": "agents_paused_at",
+   "fieldtype": "Datetime",
+   "label": "Agents paused at",
+   "read_only": 1
   },
   {
    "default": "0",
@@ -619,9 +650,24 @@
   {
    "fieldname": "chat_question_mining_enabled",
    "fieldtype": "Check",
-   "label": "Mine Chats Into Questions",
+   "label": "Learn Habits From Chats",
    "default": "1",
-   "description": "Daily sweep that mines recent chat transcripts into Personalise questions (answers then flow to the wiki and learned skills through the normal note pipeline). Also gated by Enable Personalisation and the per-user Daily Question Cap. Readers treat an unset value as ON (Single defaults are not backfilled on migrate; seeded by jarvis.learning.roles.after_migrate)."
+   "description": "Daily sweep that looks for presentation habits in recent chats (report format, answer length, tone...) and collects them as preference suggestions, offered later as an in-chat card. It never learns ERP, company or transaction values. Runs only while Enable Personalisation and Suggest Preferences In Chat are on and the daily card limit is above 0. Readers treat an unset value as ON."
+  },
+  {
+   "fieldname": "chat_preference_suggestions_enabled",
+   "fieldtype": "Check",
+   "label": "Suggest Preferences In Chat",
+   "default": "1",
+   "description": "Offer a learned habit as a small card in the chat, above the message box ('Make PDF your default?'). When off, chats are not read for habits. Readers treat an unset value as ON."
+  },
+  {
+   "fieldname": "preference_suggestion_daily_cap",
+   "fieldtype": "Int",
+   "label": "Preference Suggestions Per User Per Day",
+   "default": "1",
+   "non_negative": 1,
+   "description": "Most in-chat preference cards one user sees per day (never more than one per chat). 0 turns the cards off and stops reading chats for habits. Unset reads as 1."
   },
   {
    "fieldname": "personalise_col",
@@ -631,8 +677,8 @@
    "fieldname": "personalise_daily_question_cap",
    "fieldtype": "Int",
    "label": "Daily Question Cap",
-   "default": "5",
-   "description": "Max learning/chat-pattern questions materialized per user per day. Org-rule questions (Jarvis Personalise Question Rule) and reviewer follow-up questions are never capped by this."
+   "default": "0",
+   "description": "Max learning/chat-pattern questions materialized per user per day. No effect while learning questions are hidden. Default 0. Org-rule questions (Jarvis Personalise Question Rule) and reviewer follow-up questions are never capped by this."
   },
   {
    "fieldname": "chat_mining_watermark",
@@ -810,7 +856,7 @@
    "fieldtype": "Int",
    "label": "Agent Token Max Age (days)",
    "default": 90,
-   "description": "Reject the bearer token if issued_at + this many days < now. Default 90 days. Set to 0 to disable expiry (not recommended). Operator rotates via the rotate_agent_token endpoint."
+   "description": "Reject the bearer token if issued_at + this many days < now. Default 90 days. Set to 0 to disable expiry (not recommended). Jarvis support rotates it from the admin console (Resync agent token)."
   },
   {
    "fieldname": "tenant_authority_generation",
@@ -1086,6 +1132,33 @@
    "fieldname": "llm_pool_synced_at",
    "fieldtype": "Datetime",
    "label": "LLM Pool Synced At",
+   "read_only": 1
+  },
+  {
+   "description": "Goal gate (server written): fingerprint of the model pool admin last accepted from a push. Empty while a push is on its way or its delivery is unknown. See user_agents.pool_applied_ok.",
+   "fieldname": "goal_pool_pushed_fp",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Goal Pool Pushed Fingerprint",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "description": "Goal gate (server written): fingerprint of the model pool the agent runtime is known to hold, set only when that pool is all Claude plan. Goal tools go out only while it matches the current pool. See user_agents.pool_applied_ok.",
+   "fieldname": "goal_pool_applied_fp",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Goal Pool Applied Fingerprint",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "description": "Shipped templates (server written): ids of Aerele templates a Jarvis admin took down, as a JSON list. The shipped import skips them; a Jarvis admin brings one back with restore_shipped_template.",
+   "fieldname": "removed_shipped_templates",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Removed Shipped Templates",
+   "no_copy": 1,
    "read_only": 1
   },
   {
@@ -1683,5 +1756,5 @@
    "write": 1
   }
  ],
- "modified": "2026-11-25 10:00:00.000000"
+ "modified": "2026-12-07 12:00:00.000000"
 }

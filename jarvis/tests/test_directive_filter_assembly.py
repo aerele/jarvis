@@ -164,7 +164,9 @@ class TestAddedContent(_PersonalCase):
 
 	def test_a_directive_in_the_bracket_clauses_is_neutralized(self):
 		with patch.object(
-			turn_handler, "_prepend_connected_apps", lambda m, c, u: "apps: /think:" + HOSTILE + "\n" + m
+			turn_handler,
+			"_prepend_connected_apps",
+			lambda m, c, u, conv=None: "apps: /think:" + HOSTILE + "\n" + m,
 		):
 			out = self.assemble("hello").user_message
 		self.assertIsNone(df.MODEL_TOKEN.search(out))

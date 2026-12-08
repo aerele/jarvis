@@ -143,7 +143,7 @@ def read_generation(generation, company: str) -> Shape:
 
 def audited_sources_ok() -> bool:
 	"""True when the audited hook sources still hash as audited."""
-	return compatibility.reader_pin_drift(eligibility._AUDITED_SOURCE_NAMES) == []
+	return compatibility.reader_pin_drift(eligibility.AUDITED_SOURCE_NAMES) == []
 
 
 def _live_inputs(user: str, company: str, shape: Shape) -> dict:

@@ -123,7 +123,7 @@ gains the most.
 two queries per invoice, and reproduces upstream's body (including the `is_return = 0` filter and
 the term order) around that read. It is the only pinned override.
 
-Party details are pre-seeded, not overridden. `build_data` (v16 only) fills `party_details` for
+Party details are pre-seeded, not overridden. `build_data` (on a reader major, 15 and 16) fills `party_details` for
 every party in `voucher_balance` before upstream's `build_data` runs: one query per chunk of up to
 500 parties, on Customer for Receivable or Supplier for Payable, with the same fields as upstream's
 `get_party_details` and `None` for a party without a record. On MariaDB a party id that differs
@@ -135,26 +135,26 @@ the seed is unused and upstream looks parties up itself. The `native()` clone is
 shares the seeded dict. The seed may read a few parties that upstream would not have read; the
 output is the same.
 
-On v16 the ledger query also gets `name` as its last ORDER BY key. Upstream orders by posting
+On the reader majors (15 and 16) the ledger query also gets `name` as its last ORDER BY key. Upstream orders by posting
 date and party only, so lines that tie came back in an undefined order. This needs no hash pin
 because no upstream body is copied.
 
-Two more changes copy no upstream body either, so they need no pin. Both apply on v16 only; v15
-keeps today's code.
+Two more changes copy no upstream body either, so they need no pin. Both apply on every reader major
+(`compatibility.READER_MAJORS`, 15 and 16); a major outside it keeps today's code.
 
 - One-pass repair rebuild (`build_data`). The old loop rebuilt `self.data` once per repaired
   invoice, which is quadratic. The loop now collects the replacements in `pre` order and rebuilds
   `self.data` once: the surviving rows in their order, then the replacements. The result order is
   the same. The copies are also flat: the `voucher_balance` entries used for `pre` hold scalars and
-  dates only, so `frappe._dict(row)` is a full copy there (v15 keeps `deepcopy`); `metadata` is
+  dates only, so `frappe._dict(row)` is a full copy there (a major outside the reader majors keeps `deepcopy`); `metadata` is
   copied per entry because upstream pops `due_date` from the entries; `err_journals` becomes a set
   because only membership is used.
 - Bounded size probe before the finance-book scan (`_read_obligations`). The ledger size check is
   `_ledger_rows_exceed`, a count over a derived table of `SELECT 1 ... LIMIT limit + 1`, so it
   reads at most 100,001 rows and never counts the whole table. On v16 it runs before
-  `validate_obligation_books`. Visible change: a company that is both multi-book and too large is
+  `validate_obligation_books`, on 15 and 16. Visible change: a company that is both multi-book and too large is
   now refused as `too_large`; it was `multibook_unsupported`. Both refuse the read, and the refusal
-  does not hide anything. On v15 the finance-book check still runs first.
+  does not hide anything. A major outside the reader majors keeps the finance-book check first.
 
 The collect log line (`collect complete ...`, INFO level) ends with `fast_path=True` or
 `fast_path=False`. It is an INFO field, so production (ERROR level) does not write it; the
@@ -182,7 +182,7 @@ These overrides are separate from the fail-closed classification pins
 (`reconciliation.check_allocation_contract`, `_check_contract`), which still refuse a read on an
 unknown source. A speed override is guarded by the sha256 of the upstream method source,
 `compatibility._SPEED_PINS[major][name]`. When the installed source is not pinned (a new ERPNext
-release, or v15, which has no pins), the override calls the upstream method instead. The output
+release, or a major without speed pins), the override calls the upstream method instead. The output
 stays correct and only the speed is lost. The first fallback per method in a process logs one
 `speed_fallback` line at ERROR level (see "Reading the logs") with the method name, the installed hash
 and the ERPNext version, and sets `sources.FAST_PATH` to false. The logging is best effort: nothing in
@@ -286,11 +286,11 @@ cause class and the timings, and `read_log.reader_outcomes` counts and logs them
   accepted for S1 (it needs two exactly offsetting stale headers on one side); the stale-header count of
   the playground run measures how likely it is, and a stale header is a data defect that ERPNext's own
   reports show too. A value never comes from a header.
-- ERPNext or frappe major other than 16, or a pinned source that changed: `unsupported_major` and
-  `pin_drift`.
+- ERPNext or frappe major other than 15 or 16 (`compatibility.READER_MAJORS`), or a pinned source that
+  changed: `unsupported_major` and `pin_drift`.
 
-**Pins and bump procedure.** `compatibility._READER_PINS["16"]` holds the sha256 of every upstream
-source the reader copies or narrows (`get_data`, the two `fetch_ple_*` cursors, `build_delivery_note_map`,
+**Pins and bump procedure.** `compatibility._READER_PINS["16"]` (21 names) and `_READER_PINS["15"]` (18
+names) hold the sha256 of every upstream source the reader copies or narrows (`get_data`, the two `fetch_ple_*` cursors, `build_delivery_note_map`,
 `get_invoice_details`, the voucher-balance methods, the predicate methods, `build_data`,
 `get_return_entries`, `update_voucher_outstanding` and the company restriction hooks). It is checked per
 read; `reader_pin_drift()` lists the names that drifted. The hashes are the same on ERPNext 16.55.0 and
@@ -304,7 +304,32 @@ on the `version-16` head, so there is one hash each. When ERPNext changes a pinn
 4. Restart the web and background workers after the bump. A worker caches the pin result in its process,
    so a worker that was not restarted keeps the old verdict (a stale `pin_drift`, or a missed one).
 
-Only a `"16"` entry exists. Entries for v15 come with the v15 backport.
+**The v15 pins.** `_READER_PINS["15"]` holds 11 names with the v16 hash (byte-identical sources), 6 names
+with their own v15 hash (`get_invoice_details`, `get_voucher_balance`, `update_voucher_balance`,
+`prepare_ple_query`, `update_voucher_outstanding`, `get_filtered_data`) and
+`get_sales_invoices_or_customers_based_on_sales_person` (pinned on 15 only). It has no `company_restriction`
+name: stock ERPNext 15 has no such functions, so `compatibility.reader_pins_cover(names)` (name membership in
+the installed major's pins, never raises, False on any error) is False for them and a query hook at one of
+those paths counts as an unaudited hook (`permission_hook`). The speed pin `_SPEED_PINS["15"]` is the v16 hash
+of `get_payment_terms`. The v15 pins hold on ERPNext 15.125.0 to 15.127.0 and the `version-15-hotfix` head,
+and Frappe 15.120.0 to 15.128.0; an older ERPNext 15 site gets `pin_drift` on every read (safe).
+`_read_data` passes `audited_sources_ok=reader_pins_cover(...)` to eligibility after `require_supported_source`
+has checked the hashes. The reader reads invoice details with the fields of the installed major
+(`builtin_reader._INVOICE_DETAIL_FIELDS`: no `is_return` on 15), mirrors the `Payroll Entry` arm of
+`get_voucher_balance` on 16 only, and reads `sales_person_records` with `getattr` (Frappe 15 sets it only
+when the report has a Sales Person filter). A major outside `READER_MAJORS` is `unsupported_major`.
+
+**Pin drift on v15 (policy).** The ERPNext 15 receivable report changed several times in a month, and the v15
+hotfix CI runs only on a pull request, a push or a dispatch. The owner of the bump dispatches the hotfix CI
+every week and after each ERPNext v15 release, whichever comes first, and records the date, the run id, the
+three upstream SHAs and the tripwire result (`test_reader_pins_match_installed_source`, which must be `✔`, not
+`=`) in the local `v15-pin-watch.md`. A bump pull request follows within 5 working days of a red result:
+audit the diff, add the new hash next to the old one in `_READER_PINS["15"]`, prove it with one pair of probe
+rounds on the same upstream SHAs, merge to develop, cherry-pick to the hotfix line and release a v15 patch.
+While a source has drifted, a served company shows "Unavailable" again; figures are never wrong. On a site the
+signals are the Error Log row `Payment Calendar reader failure` with `fallback:pin_drift` (its detail drops the pin
+names: run `bench --site <site> execute jarvis.payment_calendar.compatibility.reader_pin_drift` to list them) and
+the row `Payment Calendar reader shadow fallback`. A bump restarts the shadow nights of every v15 site.
 
 **Row ids equal today's.** An id encodes the row's position in the whole result, which follows the order
 in which `init_voucher_balance` first meets each key. It keys a line by its own voucher, so the reader
@@ -367,7 +392,8 @@ outside the `except` that caught today's refusal, so no frame of today's engine 
 2. The mode is read first, alone: `reader_settings(lists_when_off=False)` returns at once on `off` without reading
    the two lists. With `off`, or with a company that is not on the served list, nothing else runs: nothing is
    counted, logged or probed (`settings`, not counted).
-3. The Frappe major must be 16 (`v15`) and the site must have an `encryption_key` (`no_key`). The router never
+3. The Frappe major must be a reader major, 15 or 16 (`unsupported_major`), and the site must have an
+   `encryption_key` (`no_key`). The router never
    calls `get_encryption_key`, which would write `site_config.json`.
 4. Budget: at most 90 s since the job started (`budget`).
 5. Failure memo: no memo for this company and side (`memo`).
@@ -457,7 +483,23 @@ the reader re-applies them. In S2, Company permissions with `applicable_for` set
 `scoped_company_permission`, and permissions for all document types that allow the company still cause
 `column_filter` through Account and Project match filters, so today's `too_large` stays for both. A support
 person sees it as the counter
-`ineligible:column_filter` in `shadow.status()` (below). A later slice may relax this.
+`ineligible:column_filter` in `shadow.status()` (below). A later slice may relax this. On Frappe 15 one more
+rule applies to the match filters: a column doctype that the user cannot read (Frappe 15 raises `PermissionError`
+for it, Frappe 16 does not) is skipped by the eligibility check, because today's read asks for a column only when
+it holds a value; a populated column of that kind is refused by `sources._visible_rows`, which the reader runs on
+the same rows as today's read, exactly as today (the router then falls back to today's read).
+
+On Frappe 15 a user whose roles give no unrestricted `read` or `select` on the Payment Ledger Entry (none, or
+only for their own entries) is `ineligible` with the reason `ledger_unreadable`: today's v15 read raises for
+such a user, or narrows their ledger lines, and the reader must not serve them. Frappe 16 is unchanged.
+
+A user who reads a voucher doctype (Sales Invoice, Purchase Invoice, Journal Entry, Payment Entry) only
+through shares (the doctype-level read check passes with shares counted and fails with
+`ignore_share_permissions=True`) is `ineligible` with the reason `shared_only` on both majors; today's read
+serves such a user. The cache eligibility gets the same voucher rule through `reader_ineligibility`. Masked
+fields are asked only where the source has them (`compatibility.has_native_field_masks()`: Frappe 16); the
+permlevel check applies on both majors. The link doctypes of the report columns come from
+`permissions.report_filter_columns`, which removes the Link-to-DocType columns on Frappe 15 only.
 
 `visible_names` may evaluate in batch; it must stay exactly equal to the per-document `frappe.has_permission`.
 With the batch switch on, "runs every `has_permission` hook per voucher and party" is done by
@@ -476,7 +518,7 @@ counters, the Error Log rows and `shadow.status()`.
 - A day counter per company and class, `jarvis:pcal:reader:day:<digest>:<date>` (Redis hash, `HINCRBY` raw
   integers, TTL 35 days; the date comes from `routing._today()`, which `shadow._today()` uses too).
 - Counted only (no Error Log row): `served`; the fallbacks `ineligible`, `ineligible:<reason>` (for example
-  `ineligible:column_filter`) and `sales_person_scope`; `probe_error:<class>`; and the router steps `v15`,
+  `ineligible:column_filter`) and `sales_person_scope`; `probe_error:<class>`; and the router steps `unsupported_major`,
   `no_key`, `budget`, `memo`, `probe`, `busy` and `cache`. The `settings` step is not counted.
 - Error Log "Payment Calendar reader failure", one row per company, class and rolling 24 hours (not per calendar
   day), none when the cache cannot answer: `fallback:<reason>` for `control_total`, `rekey_unresolved`,
@@ -498,18 +540,19 @@ counters, the Error Log rows and `shadow.status()`.
 
 | Reason | Action |
 | --- | --- |
-| `ineligible`, `sales_person_scope` | none; the user's rules keep today's refusal. `ineligible:column_filter` is also what a Company-permission user gets, by design |
+| `ineligible`, `sales_person_scope` | none; the user's rules keep today's refusal. `ineligible:column_filter` is also what a Company-permission user gets, by design. `ineligible:shared_only` is a user who reads a voucher doctype only through shares (both majors). `ineligible:ledger_unreadable` is a Frappe 15 user whose roles give no unrestricted read on the Payment Ledger Entry (today's v15 read refuses such a user) |
 | `pin_drift`, `unsupported_major` | an ERPNext source changed: audit it and bump the pin; a bump needs a restart of the workers, and until then the side stays refused |
 | `control_total`, `rekey_unresolved`, `reader_error`, `reader_exception:*`, `eligibility_unknown` | a defect or stale data: the row names the cause class; take the company off the served list and file it |
 | `reader_refused:<code>` | the reader gave today's own refusal for this data; compare with today's read |
 | `deadline`, `assemble_budget`, `too_many_lines` | the company is too big for the limits; figures stay "unavailable" |
 | `busy`, `memo`, `budget`, `probe`, `cache` | expected under load; a memo clears in 30 minutes (5 for a deterministic one); `cache` means Redis did not answer |
-| `v15`, `no_key` | the site cannot run the reader: nothing to do until it is a v16 site with an `encryption_key` |
+| `unsupported_major`, `no_key` | the site cannot run the reader: nothing to do until it runs ERPNext 15 or 16 with an `encryption_key`. On a v15 site (ERPNext 15.125.0 or later) the reader runs once the mode is `on` and the company is served |
 
 **Shadow.** One cron entry, `"*/15 2-5 * * *"` -> `shadow.dispatch`, starts or resumes the night's chain from
 02:00 to 05:59 site time. A unit is one company, one side and one scope (previous, current and next month and
-the legacy window); each company also has one bank unit, `Bank:all` (see "Bank read: one pass and one Payment
-Ledger scan per view"). One RQ job (`long` queue, 600 s, `job_id` `pcal-shadow:<date>:<n>`) runs one unit under
+the legacy window); each v16 company also has one bank unit, `Bank:all` (see "Bank read: one pass and one Payment
+Ledger scan per view"). A v15 company has the eight side units only: the one-pass bank read stays closed on
+v15 (`shadow.company_units()`; nine units for any source that is not provably v15). One RQ job (`long` queue, 600 s, `job_id` `pcal-shadow:<date>:<n>`) runs one unit under
 the lease `jarvis:pcal:shadow:lease` (900 s, so a job RQ kills late cannot outlive it), then enqueues the next.
 The start company rotates by one each night, so a company late in the order is not starved every night by the
 night's budget. A unit runs both reads, today's with its guards lifted and the reader, as Administrator in one
@@ -531,15 +574,28 @@ the night restarts the night once; a second change stops it with an Error Log ro
 The shadow proves data exactness for Administrator only; the per-user proof is the reply matrix test and the
 visitor flow.
 
-**The gate.** `shadow.summary(days=7)` passes a company when, for every side and scope, at least 7 nights hold a
+**The gate.** `shadow.summary(days=N)` (the default is 7) passes a company when, for every side and scope, at least N nights hold a
 `compared` record on the deployed reader build (`routing.reader_build()`: a hash of the figure-deciding
 modules, listed in `routing.FIGURE_MODULES` (`banks`, `books`, `builtin_reader`, `compatibility`, `eligibility`, `errors`,
 `permissions`, `reconciliation`, `scope` and `sources`), and the Frappe and ERPNext versions, computed once per process; a
 test makes every `jarvis/payment_calendar/*.py` file a figure module or not), and the period has no diff or
-error row, no `would_deadline` and no `deadline` or `assemble_budget` fallback. The period is tonight and the 7
+error row, no `would_deadline` and no `deadline` or `assemble_budget` fallback. The period is tonight and the N
 nights before it, so a missing tonight never fails the gate. `missing` lists the side and scope that lack
 nights, and `reasons` counts why the units that were not compared were not. A change to a figure module starts
-the count again. Every company also needs the bank unit (`Bank:all`) `compared` on the same nights, with no
+the count again. Each side unit record also has `over_guard`: today's guarded read would refuse that side
+`too_large` (its voucher count is above the saved `MAX_VOUCHERS`; the count comes from
+`sources.voucher_count()`). A side with `over_guard` in any compared record of the period needs
+`new_postings`: a live Payment Ledger Entry of the company and side (not delinked, posted on or before the newest
+compared night's date, as the read's own filter `posting_date <= anchor` requires) created from the day after the
+oldest compared night up to the newest compared night's date (not on or after it). Without one, `missing` lists
+`<side>:no_new_postings` and the company fails, because the nights then compared one frozen ledger. A record of
+the current build without `over_guard` counts as over the guard (it needs a new posting, never the reverse), and
+so does a unit read that never reached the guard. A database error in the check answers "no new posting" for that
+side (a warning `shadow_new_postings_unavailable` is logged): the gate fails an over-guard side and never passes it;
+a job timeout is not swallowed. A quiet side without `over_guard` is named in `notes` (`<side>:quiet`) and does not
+fail. The gate result carries `new_postings` (per side), `posting_windows` (per side, the `(first, before)` dates),
+`over_guard_nights` (per side, the compared records over the guard) and `notes`; the check is one `exists` per
+side, run when an operator reads the gate. Every v16 company also needs the bank unit (`Bank:all`) `compared` on the same nights, with no
 diff or error record; a company whose bank unit cannot be compared never passes (see "Companies that never
 reach `Bank:all` `compared`" in "Bank read: one pass and one Payment Ledger scan per view").
 
@@ -617,7 +673,7 @@ print(routing.reader_settings())
 | --- | --- | --- |
 | `routed_playground(company, out, user)` | `jarvis_playground.localhost`, READ ONLY session | AC-9: both sides through the router as `user` (a visitor or Administrator) with the mode patched on, each compared with today's lifted read, ids included; records the path and the timings. The router's slot and memo keys are deleted at the end; nothing is written to the database |
 | `shadow_once(company, out)` | `jarvis_playground.localhost`, READ ONLY session | AC-11: every shadow unit of the company once under the lease; writes no record, Error Log row or setting; deletes the lease key |
-| `limits_at_guard_size(out, user)` | `test_jarvis` | AC-4: at 10,001 vouchers per side, as a non-Administrator user with a read-neutral `"*"` hook (patched `frappe.get_hooks`): a reader deadline of 1 s, both sides through the router (job time, peak memory, snapshot bytes), and the same at `READER_LEDGER_CAP` rows (peak memory, longest statement). Timings are recorded as numbers and flags, never asserted by a test. The fixture is rolled back |
+| `limits_at_guard_size(out, user, ..., wildcard_hook=True)` | `test_jarvis` | AC-4: at 10,001 vouchers per side, as a non-Administrator user with a read-neutral `"*"` hook (patched `frappe.get_hooks`; `wildcard_hook=False` runs without it, the stock v15 shape where the batch check is never called): a reader deadline of 1 s, both sides through the router (job time, peak memory, snapshot bytes), and the same at `READER_LEDGER_CAP` rows (peak memory, longest statement). Timings are recorded as numbers and flags, never asserted by a test. The fixture is rolled back |
 
 ```
 PYTHONPATH=$W bench --site jarvis_playground.localhost execute jarvis.tests.payment_calendar_reader_acceptance.routed_playground --kwargs "{'company': '<company>', 'out': '$O/routed-playground.json', 'user': '<user>'}"
@@ -871,7 +927,8 @@ with these kwargs:
 
 - `status()` or `compatibility.permission_pin_drift()` names the drifted definitions. One Error Log row with the
   title `Payment Calendar batch permission pcal_permission_pin_drift` (search the title).
-- Results stay exact; the batch is `per_doc` (`pin_drift`).
+- Results stay exact; the batch is `per_doc` (`pin_drift`). On a v15 site `pin_drift` means that no v15 pins
+  exist, not that a source changed: the batch stays inert there.
 - Audit the upstream diff against the evaluator's transcribed glue. Find that code with
   `grep -n "Mirrors" jarvis/payment_calendar/batch_permission_eval.py jarvis/payment_calendar/batch_permission_plan.py`:
   each block cites `frappe/<file>:<fn> L<a>-<b>` and the pin. Then add the new hash next to the old one
@@ -1372,16 +1429,49 @@ an older fingerprint (an input was added) answers `scope_changed` once.
 The hotfix lines differ from develop in these places. Carry each one in the v15 backport and run the v15-only
 tests (`TestV15Backport` in `test_payment_calendar_read_path.py`, skipped on v16) in its CI:
 
-- `row_filter_columns`: pass the report columns through `row_filter_columns(...)` in **both**
+- `permissions.report_filter_columns`: pass the report columns through it in **both**
   `access._check_proofs` (the read-path check) and `sources._visible_rows` (the publish check) before they go to
-  `get_filtered_data`. Without it every read by a user who is not a System Manager is refused.
-- `frappe.get_hooks`, not `effective_hooks`: the hotfix lines have no `jarvis/permission_hooks.py`.
-  `permissions.visible_names` and `incomplete_scope_reasons` read `frappe.get_hooks("has_permission")` and
-  `("permission_query_conditions")`.
+  `get_filtered_data`; the eligibility link checks use it too. On Frappe 15 it applies `row_filter_columns`
+  (without it every read by a user who is not a System Manager is refused); on other majors it returns the
+  columns unchanged.
+- Ship the reader switched off on v15: reader mode `off`, both reader lists empty, and
+  `payment_calendar_batch_permission` unset. Since S6 the reader serves on v15 once an administrator sets the
+  mode `on` and lists the company, after the gate passes (the rollout runbook below). The one-pass bank read,
+  the batch check, the book memo and the cache stay closed on v15 (bank path cause `v15`, batch plan reason
+  `pin_drift`).
+- A test that needs a Frappe 16 object, or a path that stays closed on v15, carries `v16_only(<gate>)` from
+  `jarvis/tests/payment_calendar_majors.py`, with one of its `GATE_*` constants. A test of a path that is active
+  on v15 (a reader read, a router outcome, a shadow comparison) is never gated: fix the test so that it runs on
+  v15. The reader-pins gate constant no longer exists. `test_payment_calendar_v15_inert.py` pins the inactive
+  default and the serving behaviour. Develop CI never runs the v15-only branches; the v15 probe rounds on the
+  hotfix line do.
+
+**v15 rollout runbook (after the release that carries S6).**
+
+1. Deploy, migrate, restart. Check ERPNext is 15.125.0 or later, `bench --site <site> execute
+   jarvis.payment_calendar.compatibility.reader_pin_drift` prints nothing, and the site has an `encryption_key`.
+2. Add the company to the shadow list and set the mode `shadow`. Do not update Frappe, ERPNext or Jarvis
+   between the check below and the switch to `on` (the build id hashes their versions and the figure modules, so
+   the check holds for the deployed build only).
+3. One-time check (no shadow nights are needed; the nightly gate of `shadow.summary` is not the decision here).
+   Run the shadow job once by hand: `bench --site <site> execute jarvis.payment_calendar.shadow.dispatch`. It has
+   no time-of-day rule; it starts the night's chain on the `long` queue, one job per unit, 8 units on v15. Wait
+   until the 8 jobs are done, then read `bench --site <site> execute jarvis.payment_calendar.shadow.status
+   --kwargs "{'days': 1}"`. Require, for the company: `diff rows 0, diff records 0`, and no `<side>:<scope> 0/1`
+   line (all 8 side units are `compared`; a line shows the reason it was not, for example `shadow_too_large` or
+   `fallback:deadline`, and then the company is not ready). Read the per-unit lines and the diff counts, not the
+   overall `gate:` line: with `days=1` that line is the nightly gate, and it also asks for a new posting on a side
+   that is over today's guard (`<side>:no_new_postings`), a rule that does not apply to this one-time check, so it
+   can say FAIL while the check is clean. Then move the company to the served list and set the mode `on`.
+   (`<side>:no_new_postings` and `<side>:quiet` keep their meaning for the nightly gate: see "The gate".)
+4. Check the Error Log count by title before and 24 hours after, a `Complete` Scheduled Job Log for the shadow
+   cron after 02:00-05:59, and that a Jarvis Settings save works.
+5. Rollback: set the mode `off`, or remove the company from the served list (no restart). A side above 100,000
+   live ledger rows (or 50,000 filter rows) stays `too_large` on both majors.
 - Keep `require_obligation_scope` in the `sides` loop of `authorize_scope` (v15 refuses receivables for a user
   with a Sales Person permission, on every read).
-- The tests that simulate a site `has_permission` hook must patch the lookup that the v15 code uses
-  (`frappe.get_hooks`), not the develop helper.
+- The tests that simulate a site `has_permission` hook patch `frappe.get_hooks` under
+  `jarvis.permission_hooks.effective_hooks`, which the v15 code uses once it carries `permission_hooks.py`.
 - Carry `frontend/tests/payment-calendar/golden/` and keep `test_payment_calendar_golden` green and
   byte-identical.
 - The two read-path timing tests print `PCAL_TIMING endpoint=<name> ms=<n>` (no assertion). Read the lines from
@@ -1419,7 +1509,7 @@ them in production. The production signals are the ERROR lines and the Error Log
 | Level | Line | Meaning and first action |
 | --- | --- | --- |
 | ERROR | `worker_unavailable kind=<snapshot\|balances> reason=<class>` | The job could not be put on the `long` queue. `reason` is the exception class, or `not_queued` when the enqueue returned nothing. The user sees `worker_unavailable`. Check Redis and the `long` worker. |
-| ERROR | `speed_fallback method=<name> hash=<sha or none> erpnext=<version>` | The speed override `get_payment_terms` found an ERPNext source that is not pinned and ran upstream instead. Reads stay correct and only slower. Logged once per method per worker process, on v16 only. Run the pin bump procedure in "Speed overrides fall back to upstream, never refuse". `hash=none` means the source could not be read. |
+| ERROR | `speed_fallback method=<name> hash=<sha or none> erpnext=<version>` | The speed override `get_payment_terms` found an ERPNext source that is not pinned and ran upstream instead. Reads stay correct and only slower. Logged once per method per worker process, on every major that has speed pins (15 and 16); on v15 it also appears on a site with ERPNext older than 15.125.0, whatever the reader mode. Run the pin bump procedure in "Speed overrides fall back to upstream, never refuse". `hash=none` means the source could not be read. |
 | ERROR | `job_lost kind=<kind> age_s=<n>` | A queued or running job has no active RQ job (a worker crash, a flushed queue). Logged only when the status row was marked failed. Check the worker log of that time. |
 | WARNING | `read_refused endpoint=<name> kind=<kind> side=<side or ->` | A read refused and discarded a snapshot. `kind`: `scope` (the stored scope no longer holds), `anchor` (the site day changed), `fingerprint` (a permission or setting input changed), `voucher`, `party`, `proof` (a returned row is now hidden or changed), `obligation` (`restricted_obligations`). |
 | WARNING | `slow_read endpoint=<name> ms=<n> rows=<n> parties=<n>` | A read took longer than 300 ms (`read_log.SLOW_MS`). |
@@ -1599,7 +1689,8 @@ extra worker is needed.
    and none when it has no `long` worker.) A job id `pcal-cache:<digest>:<side>:<hop_seq>` (digest only, never a name), deduplicated, and a
    bench-wide Redis slot. Redis only admits work. The durable claim on the head row is the fence.
 3. **Preflight.** A skip has a counted reason and makes no generation: `off`, `not_listed`, `no_slot`,
-   `unsupported_major`, `no_encryption_key`, `company_gone`, `scheduler_inactive`, **`deletion_running`**,
+   `unsupported_major`, `no_encryption_key`, `company_gone`, `scheduler_inactive`, **`deletion_running`** (a
+   Queued or Running Transaction Deletion Record that reaches this company),
    `no_disk`, `memo`, `generation_bound`, `not_buildable:query_hook` and others. A query hook or Server Script
    query that could shrink an Administrator read refuses the build.
 4. **Claim, read, write, read back, swap.** The read runs as Administrator in one consistent view: statement cap
@@ -1613,7 +1704,10 @@ extra worker is needed.
 6. **Failure.** A failed generation keeps its class and the frames of the error (`failure_trace`: class and frames,
    no message, no name, at most 2,000 characters). The classes:
    - `history_too_large`: a statement that ran past the 60 s cap (MariaDB error 1969), the read deadline, too many
-     lines, or a memory error. It backs off 6 h, then 12 h, then 24 h.
+     lines, or a memory error. It backs off 6 h, then 12 h, then 24 h. The first line of `failure_trace` says
+     which limit (`detail=<word>`, for example `component_too_large`, `bucket_memory`, `generation_rows`,
+     `driver_names`, `driver_invoices`, `driver_bytes:<step>`, `bucket_files`); the class stays the same, because
+     the backoff depends on it.
    - `write_deadline`: the write, read-back and swap took over 120 s (a slow database, not a big history).
    - `worker_lost`: a job that left a `building` generation past its deadline and no trace (a kill, a reboot). Only
      counted when nothing newer decides the head (no later generation, no success since).
@@ -1655,6 +1749,86 @@ The switch must be on and the company listed. It holds one generic worker's slot
 on purpose. Run it with
 `bench --site <site> execute jarvis.payment_calendar.cache_refresh.rebuild --kwargs "{'company': '<company>', 'side': 'Receivable', 'use_night_slot': True}"`.
 
+### Bucket mode (flag off by default)
+
+A side too large for one pass (generic lines or the estimate of lines to fetch above 349,525, the one-pass limit)
+can be read in buckets (S4 B5, `refresh_reader.py`, `cache_spill.py`). It is dormant: the flag is off, S5 serves no
+company, and a bucket generation earns no night evidence (it is `above_measured`, see the size gate).
+
+- **The flag.** `pcal_cache_buckets` in `site_config.json` of the site (default 0; absent is 0). Set it per site, only
+  after the owner's GO (the plan's section 13 record). Never put it in `common_site_config.json`: `frappe.conf` merges
+  that file, so the flag would turn bucket mode on for every site of the bench. **Migrate first:** at flag 1 the code reads and writes the Head columns
+  `bucket_next`, `bucket_next_build` and the Generation columns `build_mode`, `bucket_count`, `bucket_merges`,
+  `max_bucket_mb`, `spill_bytes` (Long Int), so run `bench migrate` before the restart and before you set the flag.
+  Scheduled work stays in single-pass mode until the site's bucket columns exist. A single-pass generation leaves
+  `build_mode` empty. Run the migration before using the operator's `force_buckets` option.
+- **Rule.** At preflight, a side whose generic lines (from the kept per-pair counts) pass the limit, or that has a live
+  hint, is `bucketed`; a bucketed side is built at night only (by day it skips with `night_only_bucketed`, a 1 h memo,
+  before the claim). In the view, after the discovery, the build hands over to the bucket driver when the generic
+  lines or the estimate pass the limit (a day view that meets this ends with the uncounted class `night_only_bucketed`).
+  The bank is never bucketed.
+- **The hint** (`bucket_next` on the Head, tied to the `cache_build`). It only stops day work: no day refresh, no
+  `stale` while the generation is younger than about two nights (`cache.HINT_MAX_AGE_S`); older, the side is stale again and
+  `stale_risk` alerts. The pre-warm queues a hinted unit only when the night slot is free and no refresh job of this
+  site is queued or started on `long`; each deferral is counted (`bucket_unit_deferred`) and a failing queue read is
+  logged by class. A night single pass clears the hint.
+- **Memory.** Bin capacity is `(0.95 A - 64 MiB) / 1.21 / BUCKET_BYTES_PER_LINE` lines, `A` = the address space left after
+  the pre-pass, `BUCKET_BYTES_PER_LINE` = 3686 (the planner's figure; the one-pass `BYTES_PER_LINE` stays 3072). At most
+  512 open line files of 64 KiB each (`cache_spill.MAX_LINE_FILES`) stay inside the 64 MiB Phase G allowance;
+  `force_buckets` is limited to 200. Measured (test data, 57k-170k lines): VmPeak growth about 0.9-1.0 of the
+  prediction, ratio last/largest bucket 1.00-1.004 (`ac_m2_r2_*.out`). Not proven at size: database time,
+  statement caps, the history list, the ERPNext oracle at a 250k-line party (AC-M9).
+- **The pre-pass keeps no party string and no per-class object (B5-R2).** P1 is ordered by the class key in SQL, so a
+  class id is a counter. A party is found through a sorted array of keyed BLAKE2b digests (16 bytes per party, a
+  random key per build, in memory only); every pair of parties with equal digests is joined into one component, so
+  the bucket assignment is exact. A party that P1 did not return is `reader_error` (digest-based: 1 in 10^28 for a
+  foreign string). U3', U4, routing and the planner run on packed arrays; U3' keeps its candidates in a private
+  unnamed disk file; the statements that can return a large fan-out are streamed with an in-statement
+  `COUNT(*) OVER ()` (a count that differs from the rows is `stream_count`). The budget (`DriverBudget`) charges real
+  sizes and refuses with `history_too_large` (detail `driver_bytes:<p1|u3|routing|planning>`) BEFORE a step that
+  would pass `DRIVER_MAX_BYTES` = 88 MiB; `DRIVER_MAX_NAMES` and `DRIVER_MAX_INVOICES` are 1,000,000. Other fixed
+  words: `driver_pairs`, `driver_weight`, `bucket_count`, `bucket_plan`, `p1_order`, `p1_sort_length`. Party-less
+  lines (`party IS NULL`) form the null class (class 0). Their open and settled lines stay in one bucket.
+  The visibility check drops rows with a missing party. In each bucket, if the all-dates pass adds
+  `filtered_obligations` to the scope reasons, the window guard ends the build with `reader_error` and detail
+  `window_filtered`. For a successful build, `merge_payloads` combines the scope reasons of the buckets. Measured
+  (`ac_m3r2_*.out`, fresh strings, tracemalloc): 250k parties with 250k invoice names, 140-character names, 50 %
+  candidates: driver peak 31.4 MiB (P1 binds), 37.7 MiB the budget's highest figure; 500k: 64.0 MiB; 25k parties
+  with 900k invoice names: 42.1 MiB; 900k parties: refused at the P1 step, traced peak 45.3 MiB. The discovery sets
+  (the reader's own list, outside the cap) were 36.8 MiB at 250k (40-character names); driver plus discovery 68.2
+  MiB. The 100 MB test limit applies to traced driver allocations. P1 needs `@@max_sort_length` of at least 4 times the party length (else
+  `p1_sort_length`; a class key cut by the server sort is still caught by the run-time order check, `p1_order`).
+  P1 writes each exact nonempty party string with its class ID to a private unnamed file. The oracle reads the
+  strings for the chosen components from that file and uses their full P1 ledger counts for the memory check.
+  The planner's transient and the 16 MiB sample reservation are part of `P0'` for bin capacity and the memory guard.
+  Client time (`ac_r2_time.out`, no tracing, other test sessions running): a party look-up takes 3.3 µs (median); P1 4.0
+  µs per group row; Phase G 5.6 µs per generic line in the small-row test (rev 8: 2.0 µs). For full-width rows,
+  Phase G has an estimated limit of 4–5 million lines per generic type. The 60 s statement cap includes the
+  server scan. At about 0.2 ms per line on the test data, the whole build can reach the 720 s night view cap at
+  about 3.6–3.8 million lines. The view clock stops starting statements when less than 60 s remain. AC-M9
+  remains unproven at volume.
+- **Disk.** Spill files use `O_TMPFILE` in `private/`. The kernel discards them when the process exits.
+  Each spill file group checks the free disk floor every 8 MiB written.
+- **Failure classes** (all with a `detail=` word in `failure_trace` where the reader gave one): `night_only_bucketed`,
+  `spill_no_disk` and `refused:table_changed` are uncounted; `bucket_coupling` and `not_buildable:*` count or memo as
+  listed in the alerts table. For a bucket view, `detail=deadline` marks the view cap and `detail=statement_time`
+  marks the MariaDB statement cap. A proof violation keeps `bucket=<index> foreign_lines=<count>` in the
+  failure log and trace. Day counters: `night_only`, `night_only_bucketed`, `bucket_unit_deferred`,
+  `spill_no_disk`, `not_buildable:bucket_collation`, `not_buildable:bucket_schema`,
+  `not_buildable:bucket_not_mariadb`, `not_buildable:spill_unsupported`, `not_buildable:peak_unmeasured`. A hinted side that has no generation yet is not held by the hint (it has no age to
+  bound it); the skip memo keeps the day path quiet and the night builds it.
+- **A forced run that fails** with `too_many_lines` (for example `bucket_files`: K x generic types above 512) is a
+  `history_too_large` on the production head, like any other: it walks the 6/12/24 h backoff of the side. After such
+  a test run, clear it with `cache.reset` (below).
+- **Rollback.** Set the flag to 0 (or remove it): bucketed sides go back to `history_too_large` and the hint is
+  ignored. Generations built in buckets are ordinary generations. A revert changes `cache_build`: the OD8 shadow nights
+  restart (a merge restarts them too, flag 0 or not, on develop and again on the hotfix branch).
+- **Residuals, not defects.** Party names that are casefold-equal but not collation-equal and are reached only
+  through master names (U4) are a documented exotic residual.
+- **Out of memory during a read.** `snapshot.release_failed_read` clears traceback frames that hold rows before
+  cursor or view cleanup. Both the bucket stream and the buffered read use it. A refresh read that fails with
+  `MemoryError` ends as `history_too_large`, and the refresh reopens its database connection.
+
 ### Purge and janitor
 
 - A Company delete, a Company rename (the old name), and a Transaction Deletion Record (submit, and a change to
@@ -1663,10 +1837,19 @@ on purpose. Run it with
   epoch and stops (`fenced`). A database error in the hook fails the whole delete.
 - ERPNext sets the status of a Transaction Deletion Record with `db_set`, and `db_set` runs `on_change`, so the
   doc event above purges on Queued, Running and Completed. Two rules close the edges. The refresh preflight
-  refuses (`deletion_running`, no failure counted) while any record of the site is Queued or Running. The tick
-  runs `cache.purge_after_deletion` as a BACKSTOP: it purges a company once when a submitted Completed record is
-  newer than its current generation (a lost purge job, a record that completed while the hooks were not
-  installed or the cache was off, or a build that finished after the event).
+  refuses (`deletion_running`, no failure counted) while a record that reaches the company is Queued or Running.
+  The tick runs `cache.purge_after_deletion` as a BACKSTOP: it purges a company once when a submitted Completed
+  record that reaches it is newer than its current generation (a lost purge job, a record that completed while
+  the hooks were not installed or the cache was off, or a build that finished after the event).
+- A record reaches its own company. It reaches every company when any row of its To Delete list, or of its
+  Details list, deletes by a field other than `company` (an empty field deletes every row of the DocType, and
+  `represents_company` reaches the rows of another company), or when the record has no company. On ERPNext
+  16.0-16.3 (no To Delete table) every record reaches every company, as before. For such a site-wide record the
+  doc event purges the own company inside the caller's transaction, and one deduplicated job
+  (`lifecycle.run_sitewide_purge`, queued after the commit) purges every other company that has a head, with a
+  commit after each company. The job takes the digest of the own company, never a name. In multi-transaction mode
+  a lost job is covered by the preflight refusal and the tick. On ERPNext 16.4-16.54 a generated list holds
+  `represents_company` rows, so those records stay site-wide there.
 - The janitor runs in the tick (20,000 rows and 20 s per run) and before each claim of its own side. It deletes
   retired generations after 15 minutes, dead `building` and `failed` generations, orphan rows, metadata after
   30 days, generations of a company off the list, and finishes any `purged` generation.
@@ -1679,6 +1862,11 @@ the full legacy window when the ledger has at most 100,000 lines, else a sample 
 ledger (20 random, the 5 largest, every name shared by two party types). The bank unit compares each stored
 balance with `get_balance_on`. The record (`compared`, `compared_sample`, `open_equal_window_refusal`, `diff`,
 `not_compared:<reason>`, with counts and at most 20 HMAC digests, no name) is stored in `Generation.shadow`.
+`rebuild(company, side, use_night_slot=True, force_buckets=K)` builds the side in K buckets (1 to 200), at any value
+of the flag `pcal_cache_buckets` (see "Bucket mode" above). It needs `use_night_slot=True`
+(`skipped:force_buckets_needs_night_slot`), refuses a K outside 1..200 (`skipped:force_buckets_out_of_range`) and the
+Bank (`skipped:not_bucketable`), writes an operator record, earns no night and never sets the scheduling hint.
+
 The gate for S5 counts, per company and side, the nights on the deployed `cache_build` with `compared` or
 `compared_sample`, and no diff.
 
@@ -1688,12 +1876,13 @@ No measurement exists for a company larger than the measured playground company 
 large-data measurement). So no night of a larger generation may count as evidence. Each generation stores
 `ledger_lines`, the size it was built from: for Receivable and Payable the line total of the preflight's control
 pairs (the ledger aggregate that runs before the read), for Bank the GL rows of the bank and cash accounts (not
-cancelled, up to the anchor). `cache_state.within_measured_size(side, ledger_lines, rows)` is the one rule:
+cancelled, up to the anchor). `cache_state.within_measured_size(side, ledger_lines, rows, build_mode)` is the one rule:
 
 | Side | Within when |
 | --- | --- |
 | Receivable and Payable | at most 33,621 ledger lines (`MEASURED_LEDGER_LINES`) and at most 2,962 stored rows (`MEASURED_STORED_ROWS`) |
 | Bank | at most 20,416 GL rows (`MEASURED_BANK_GL_ROWS`) |
+| A generation built in buckets (`build_mode = 'buckets'`) | never: it is above the measured size whatever its lines and rows (no measurement exists for the bucket build at size). An empty `build_mode` is a single pass. |
 
 A limit itself is within. The numbers are the measured size (partial T0, 2026-11-26); raise them only with a new
 T0. The cache still builds and compares a larger side, and its record still shows as `last` in `cache_status()`,
@@ -1702,14 +1891,20 @@ operator record, and the side shows `size_gate: "above_measured"` (from its curr
 Any gate in S5 must use the same helper. The S5 card rule (only a company above 100,000 ledger rows) and this gate
 exclude each other, so **S5 serves no company until a large-company measurement exists.** A generation built before
 the column existed has `ledger_lines` 0 and counts as within.
+Large-company measurements also need to cover the 720 s night view cap. On test data the estimate reaches
+that cap at about 3.6–3.8 million lines.
 
 ### Status and alerts
 
 `cache_status()` (System Manager; also `bench --site <site> execute jarvis.payment_calendar.cache_status.cache_status`)
 returns, per company digest and side: the state (`fresh`, `due`, `running`, `memo`, `backoff`), age, rows, bytes,
 last outcome and failure class, failure count, backoff level, generation counts, the duration p95, the
-next due time, `max_age_s_today`, the last oracle outcome with the nights counted on this build, and the `size_gate`. At the top it
-shows the switch, the build, the lane (`day_lane` is `live` or `absent`; `refresh` is `day+night` or
+next due time, `max_age_s_today`, the last oracle outcome with the nights counted on this build, and the `size_gate`.
+With the bucket columns present (after the migrate) a side also shows `bucket_build` (its newest bucket generation:
+number, state, buckets, merges, largest bucket in MB, spill bytes, or None), `bucket_hint` (the stored hint is live
+for this build) and `bucket_hint_holds` (live and the generation not older than about two nights); its state is
+`night_pending` while a hinted side waits for its night. At the top it
+shows `buckets_flag` (the flag `pcal_cache_buckets` as the code reads it), the switch, the build, the lane (`day_lane` is `live` or `absent`; `refresh` is `day+night` or
 `night-only`), and the skip counters of today and yesterday (`cache.count_skip`, one
 Redis counter per reason, no names). A company name appears only when the caller can read that Company; the sides of a Company that the caller cannot
 read are left out, and a Company that no longer exists (still listed, or its head waits for the janitor) shows as
@@ -1733,15 +1928,19 @@ the Jarvis error feed. A person reads that feed; a row with another title stays 
 | Error Log title | Meaning | What to do |
 | --- | --- | --- |
 | jarvis.payment_calendar.cache: shadow diff | The night oracle found a difference. | Set the mode `off`, find the cause from the digest and build, fix, restart the nights. |
-| jarvis.payment_calendar.cache: history too large | Two refreshes in a row were too big for the caps (backoff 12 h or more). | Read the T0 numbers; the side needs buckets or higher caps. After a change, `cache.reset` (below), or ship the new build: it lifts the backoff. |
+| jarvis.payment_calendar.cache: history too large | Two refreshes in a row were too big for the caps (backoff 12 h or more). | Read the first line of `failure_trace` (`detail=`). A side that is not in bucket mode needs it (flag `pcal_cache_buckets`, "Bucket mode" below) or higher caps; a side that already builds in buckets and fails with `component_too_large` has one party or name group above one bucket (the concentrated party): it stays on the night shadow only. After a change, `cache.reset` (below), or ship the new build: it lifts the backoff. |
 | jarvis.payment_calendar.cache: read-back mismatch | The stored rows differ from the build. | Treat as a bug. Mode `off`; keep the generation metadata. |
 | jarvis.payment_calendar.cache: repeated refresh failures | Three failures in a row (class in the message; the frames of the last one are in `cache_status()` as `failure_trace`). | Fix the class, then wait out the 1 h memo or clear it with `cache.reset` (below). |
 | jarvis.payment_calendar.cache: stale generation risk | At full cadence, on a bench with a configured lane, a company in use has a generation older than 14 minutes. | Check the lane (next row), the slot count and the refresh duration. |
 | jarvis.payment_calendar.cache: lane not live | The lane is configured (`workers.jarvis_pcal`), a company is in use, and no worker serves it. A site with no lane configured (night pre-warm only) writes no row. | Start the lane workers (`supervisorctl update`), or remove the lane block. |
-| jarvis.payment_calendar.cache: deletion record blocks refresh | A Transaction Deletion Record was created more than an hour ago and is still Queued or Running (its `creation`, not `modified`: ERPNext bumps `modified` at every step). | Finish or cancel the record; refreshes resume by themselves. |
+| jarvis.payment_calendar.cache: deletion record blocks refresh | A Transaction Deletion Record was created more than an hour ago and is still Queued or Running. The alert uses `creation` because ERPNext updates `modified` at each step. The record blocks refresh for each company it reaches. See "Purge and janitor" for the scope rules. | Finish or cancel the record. Refreshes resume by themselves. |
 | jarvis.payment_calendar.cache: query hook blocks build | A query hook or Server Script query is on a stored DocType and is not audited. ERPNext's own Company Restriction hook on Customer and Supplier is audited and passes (errata E6; it is part of the hook fingerprint). | Audit the hook (OD7) or leave the company on the night shadow only. |
 | jarvis.payment_calendar.cache: tick is late (scheduler or worker down) | The 5-minute tick has not run for 15 minutes. A web request raises it (a stopped scheduler cannot). With no tick ever seen, the 15 minutes count from the first request. | Check the scheduler (`bench doctor`, `is_scheduler_inactive`) and the default queue workers. |
 | jarvis.payment_calendar.cache: janitor is behind | 200 or more generations wait for the janitor, or the oldest waits over an hour. | Check disk and the 20 s / 20,000-row budget; run `cache_store.janitor` from the bench; the status `janitor` section shows the backlog. |
+| jarvis.payment_calendar.cache: bucket proof violation (pcal_cache_buckets = 0 stops bucket builds) | A bucket read a ledger line of another bucket's party class (`bucket_coupling`), one company and side. The build stored nothing. It is a bug of the partition proof. | Set `pcal_cache_buckets` to 0 in `site_config.json` (an operator `force_buckets` run at flag 0 can also raise it), keep the failed generation row, and report it with the digest and the build. |
+| jarvis.payment_calendar.cache: bucket mode needs one collation | A side was sent to bucket mode and the party and name columns of the ledger and the invoices do not share one `utf8mb4` collation (`not_buildable:bucket_collation`). Site level; the side is skipped for 1 h at a time. | Make the columns share one collation, or set the flag to 0. The side stays on the one pass (and `history_too_large`). |
+| jarvis.payment_calendar.cache: bucket mode needs unnamed temporary files | The site's `private` folder cannot make an unnamed file (`O_TMPFILE`: an old kernel, or a filesystem such as NFS or overlayfs without it; `not_buildable:spill_unsupported`). Site level. | Put `sites/<site>/private` on a local ext4 or xfs disk, or set the flag to 0. |
+| jarvis.payment_calendar.cache: bucket spill disk is full | A bucket build hit the disk floor or ENOSPC while writing its spill files (`spill_no_disk`). Site level; uncounted, the current generation stays. | Free disk (the floor is the larger of 5 GiB and 3 x the last generation) and let the next night build it. |
 | jarvis.payment_calendar.cache: reader pin drift | The installed source of a pinned ERPNext or Frappe function no longer matches an accepted hash (after an upgrade). | Audit the changed definitions, add the new hashes, restart the workers (a pin bump restarts the S2 and cache nights). |
 
 ### Operations
@@ -1777,9 +1976,10 @@ the Jarvis error feed. A person reads that feed; a row with another title stays 
 
   | Constant | Value | Reason (T0, partial) |
   |---|---|---|
-  | `BYTES_PER_LINE` | 3072 | The traced peak is 2.55-2.6 KB per ledger line. 2048 was 16 % too low. |
+  | `BYTES_PER_LINE` | 3072 | The traced peak is 2.55-2.6 KB per ledger line. 2048 was 16 % too low. It sets the one-pass limits and stays as on develop (S4 B5 did not change it). |
+  | `BUCKET_BYTES_PER_LINE` | 3686 | The bucket planner only (`refresh_reader`): 3.3-3.55 KB per line measured at the process peak of a bucket build, times 1.2. |
   | `LINES_PER_INVOICE` | 10 | Measured 5.7 (Receivable) and 8.8 (Payable) lines per invoice. 8 was too low. |
-  | `REFRESH_GENERIC_LINE_CAP` | 349,525 | Derived: `RSS_CAP_MB` x 1 MiB / `BYTES_PER_LINE`. It follows `BYTES_PER_LINE`. |
+  | `REFRESH_GENERIC_LINE_CAP` | 349,525 | Derived: `RSS_CAP_MB` x 1 MiB / `BYTES_PER_LINE`. It follows `BYTES_PER_LINE`. `cache_refresh.SINGLE_PASS_LINE_LIMIT` (bucket mode takes over above it) equals it. |
   | `REFRESH_MAX_ROWS` | 150,000 | The rows list takes 3.1-4.6 KB per row, so memory binds near 150k rows (was 2,000,000). |
   | `JANITOR_TIME_BUDGET_S` | 40 | 400k rows at 20k rows per s take 20 s. 40 s allows a factor 2 for load (was 20). |
 

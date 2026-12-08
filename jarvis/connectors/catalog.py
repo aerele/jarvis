@@ -336,6 +336,7 @@ PROVIDERS: tuple[Provider, ...] = (
 		logo="atlassian",
 		help_url="https://id.atlassian.com/manage-profile/security/api-tokens",
 		hint="Needs an Atlassian API token for your account. Your organization admin may need to enable API tokens for Jira and Confluence first.",
+		accepts_key=False,
 	),
 	Provider(
 		name="Linear",
@@ -347,6 +348,7 @@ PROVIDERS: tuple[Provider, ...] = (
 		logo="linear",
 		help_url="https://linear.app/settings/account/security",
 		hint="Needs a personal API key from your Linear workspace's Security & access settings.",
+		accepts_key=False,
 	),
 	Provider(
 		name="Stripe",
@@ -399,6 +401,7 @@ PROVIDERS: tuple[Provider, ...] = (
 		# tenant address is refused with invalid_redirect_uri (probed
 		# 2026-09-06). Off until Square opens registration.
 		enabled=False,
+		accepts_key=False,
 	),
 	Provider(
 		name="Cashfree",
@@ -461,6 +464,7 @@ PROVIDERS: tuple[Provider, ...] = (
 		# Its sign-in service only accepts return addresses on a fixed host list (localhost,
 		# claude.ai, chatgpt.com, pipedrive.com), so a tenant host can never register.
 		enabled=False,
+		accepts_key=False,
 	),
 	# --- commerce ------------------------------------------------------------
 	Provider(
@@ -484,6 +488,7 @@ PROVIDERS: tuple[Provider, ...] = (
 		# whether a merchant's own Dev Dashboard app may sign in here is unproven.
 		# Off until a sign-in from a tenant host has been seen to work.
 		enabled=False,
+		accepts_key=False,
 	),
 	# --- work ------------------------------------------------------------
 	Provider(
@@ -501,6 +506,7 @@ PROVIDERS: tuple[Provider, ...] = (
 		# with invalid_redirect_uri (probed 2026-09-06). Off until Asana
 		# opens registration.
 		enabled=False,
+		accepts_key=False,
 	),
 	Provider(
 		name="Notion",
@@ -512,18 +518,21 @@ PROVIDERS: tuple[Provider, ...] = (
 		logo="notion",
 		help_url=None,
 		hint=None,
+		accepts_key=False,
 	),
 	Provider(
 		name="Monday.com",
 		key="monday",
 		description="Boards and items",
 		base_url="https://mcp.monday.com/mcp",
-		auth=AUTH_STATIC,
+		# Was bring-your-own-app static. auth.monday.com/mcp now publishes a
+		# registration_endpoint (probed 2026-11-27), so sign-in self-registers. Rows
+		# already saved with a customer-entered client keep using it.
+		auth=AUTH_DCR,
 		category="work",
 		logo=None,
-		help_url="https://developer.monday.com/apps/docs/oauth",
-		hint="Register your own Monday.com app, then paste its details here.",
-		guide_url="https://developer.monday.com/api-reference/docs/control-mcp-access-with-oauth-app",
+		help_url=None,
+		hint=None,
 		accepts_key=False,
 	),
 	Provider(
@@ -670,6 +679,7 @@ PROVIDERS: tuple[Provider, ...] = (
 		# client", whatever the callback (tenant host, localhost) or token auth
 		# method (probed 2026-10-19). Off until Meta opens registration.
 		enabled=False,
+		accepts_key=False,
 	),
 	# --- files ------------------------------------------------------------
 	Provider(
@@ -686,12 +696,13 @@ PROVIDERS: tuple[Provider, ...] = (
 		# pre-registered MCP trusted partners" (probed 2026-09-06). Off until
 		# Dropbox opens registration.
 		enabled=False,
+		accepts_key=False,
 	),
 	Provider(
 		name="Box",
 		key="box",
 		description="Files and folders",
-		base_url="https://mcp.box.com/mcp",
+		base_url="https://mcp.box.com/",
 		auth=AUTH_STATIC,
 		category="files",
 		logo="box",
@@ -781,6 +792,7 @@ PROVIDERS: tuple[Provider, ...] = (
 		# (probed 2026-09-06); registration is limited to approved partners.
 		# Off until Figma opens it.
 		enabled=False,
+		accepts_key=False,
 	),
 	# --- support ------------------------------------------------------------
 	Provider(
@@ -788,7 +800,11 @@ PROVIDERS: tuple[Provider, ...] = (
 		key="intercom",
 		description="Conversations and tickets",
 		base_url="https://mcp.intercom.com/mcp",
-		auth=AUTH_TOKEN,
+		# Was key-only. mcp.intercom.com now publishes a registration_endpoint
+		# (probed 2026-11-27), so sign-in self-registers. New rows are sign-in only;
+		# existing key rows keep working (the broker reads a row's own auth_method)
+		# and the hint and help link below serve their edit form's key card.
+		auth=AUTH_DCR,
 		category="support",
 		logo="intercom",
 		help_url="https://developers.intercom.com/docs/build-an-integration/learn-more/authentication",
@@ -798,6 +814,7 @@ PROVIDERS: tuple[Provider, ...] = (
 			"Paste an access token from your Intercom developer hub. It is checked "
 			"only when an action runs, so a wrong token looks connected until then."
 		),
+		accepts_key=False,
 	),
 	Provider(
 		name="Zendesk",
@@ -821,6 +838,7 @@ PROVIDERS: tuple[Provider, ...] = (
 		logo="supabase",
 		help_url=None,
 		hint=None,
+		accepts_key=False,
 	),
 	Provider(
 		name="Neon",
@@ -832,18 +850,23 @@ PROVIDERS: tuple[Provider, ...] = (
 		logo="neon",
 		help_url=None,
 		hint=None,
+		accepts_key=False,
 	),
 	Provider(
 		name="Airtable",
 		key="airtable",
 		description="Bases and records",
 		base_url="https://mcp.airtable.com/mcp",
-		auth=AUTH_STATIC,
+		# Was bring-your-own-app static. airtable.com/oauth2/v1 now publishes a
+		# registration_endpoint (probed 2026-11-27), so sign-in self-registers. Rows
+		# already saved with a customer-entered client keep using it. New rows are
+		# sign-in only; the hint and help link below serve an older key row's edit form.
+		auth=AUTH_DCR,
 		category="data",
 		logo="airtable",
-		help_url="https://airtable.com/create/oauth",
-		hint="Register your own Airtable app, then paste its details here.",
-		guide_url="https://airtable.com/developers/web/guides/oauth-integrations",
+		help_url="https://airtable.com/create/tokens",
+		hint="Paste a personal access token from your Airtable developer hub.",
+		accepts_key=False,
 	),
 	Provider(
 		name="Sentry",
@@ -883,6 +906,7 @@ PROVIDERS: tuple[Provider, ...] = (
 		# assistants (invalid_redirect_uri, probed 2026-09-06). Off until
 		# Vercel opens registration.
 		enabled=False,
+		accepts_key=False,
 	),
 	Provider(
 		name="Netlify",
@@ -944,11 +968,15 @@ PROVIDERS: tuple[Provider, ...] = (
 		key="zapier",
 		description="Your Zaps and automations",
 		base_url="https://mcp.zapier.com/api/mcp/mcp",
-		auth=AUTH_TOKEN,
+		# Was key-only. mcp.zapier.com now publishes a registration_endpoint (probed
+		# 2026-11-27), so sign-in self-registers. New rows are sign-in only; existing
+		# key rows keep working, and the hint below serves their edit form.
+		auth=AUTH_DCR,
 		category="automation",
 		logo="zapier",
 		help_url="https://mcp.zapier.com/",
 		hint="Paste the key from your Zapier connection settings.",
+		accepts_key=False,
 	),
 	# --- docs ------------------------------------------------------------
 	Provider(

@@ -136,19 +136,19 @@ import {
 
 const detailRoute = (row) => ({ name: "IntakeDetail", params: { activity: row.name } });
 
-// The Draft link already names the draft, so "Draft ready: ToDo X" is not said twice;
-// anything after it (an answered question) stays.
+// The Draft link already names the draft, so "Draft ready: ToDo X" is not said twice: what
+// follows it (a note, "(2 field(s) to check)") stays, and a bare one reads "Draft ready".
 function summaryText(row) {
 	const said = `Draft ready: ${row.draft_doctype} ${row.draft_name}`;
 	if (!row.draft_name || !(row.summary || "").startsWith(said)) return row.summary;
-	return row.summary.slice(said.length).replace(/^\.\s*/, "");
+	return row.summary.slice(said.length).replace(/^[.:,;]?\s*/, "") || "Draft ready";
 }
 
 const ALL_COLUMNS = [
 	{ label: "File", key: "file", width: 3 },
 	{ label: "Source", key: "source", width: 2 },
 	{ label: "Status", key: "status", width: "9rem" },
-	{ label: "Draft", key: "draft", width: 2 },
+	{ label: "Draft", key: "draft", width: 3 },
 	{ label: "Summary", key: "summary", width: 3 },
 	{ label: "", key: "_retry", width: "5rem", align: "right" },
 ];

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
 /**
@@ -34,26 +34,22 @@ vi.mock("@/lib/dashboardEcharts", () => ({ loadEchartsSource: echartsGate.load }
 // many rebuilds actually re-navigated the frame. parseSourcesBlock → "live" iff
 // the html opts in with the word "sources".
 const srcdoc = vi.hoisted(() => ({ build: vi.fn((html) => "DOC:" + html) }));
-vi.mock("@/lib/dashboardSrcdoc", () => ({
-	buildSrcdoc: srcdoc.build,
-	parseSourcesBlock: (html) =>
-		String(html || "").includes("sources")
-			? [{ source_name: "s1", tool: "query", spec: {} }]
-			: [],
-	parseFiltersBlock: (html) =>
-		String(html || "").includes("jarvis-filters")
-			? [
-					{
-						fieldname: "item",
-						label: "Item",
-						fieldtype: "Link",
-						options: "Item",
-						default: "",
-						reqd: 0,
-					},
-			  ]
-			: [],
-}));
+vi.mock("@/lib/dashboardSrcdoc", async () => {
+	const actual = await vi.importActual("@/lib/dashboardSrcdoc");
+	return {
+		buildSrcdoc: srcdoc.build,
+		// real parsing when the html carries a real block; the word "sources" is
+		// the cheap "live" marker the older tests use
+		parseSourcesBlock: (html) =>
+			String(html || "").includes('id="jarvis-sources"')
+				? actual.parseSourcesBlock(html)
+				: String(html || "").includes("sources")
+				? [{ source_name: "s1", tool: "query", spec: {} }]
+				: [],
+		parseFiltersBlock: actual.parseFiltersBlock,
+		FILTERS_BLOCK_RE: actual.FILTERS_BLOCK_RE,
+	};
+});
 
 vi.mock("@/lib/dashboardThemes", () => ({
 	THEMES: { jarvis: {} },
@@ -91,6 +87,10 @@ vi.mock("@/components/JvSpinner.vue", () => ({
 }));
 
 import DashboardCanvas from "./DashboardCanvas.vue";
+import { defsKey } from "@/lib/dashboardFilterDefaults";
+import { LOOKUP_TIMEOUT_MS } from "@/composables/useFilterSnapshot";
+import { COMPANY, ITEM, dashboardHtml, askFor } from "./filterSnapshotFixtures";
+import { parseFiltersBlock as realParseFilters } from "@/lib/dashboardSrcdoc";
 
 // Deliver a validated frame message: onMessage requires e.source === the iframe's
 // own contentWindow and a jarvis:1 stamp.
@@ -399,6 +399,475 @@ describe("refresh with an older request still in flight", () => {
 		await flushPromises();
 		expect(w.vm.loading).toBe(false);
 		post.mockRestore();
+		w.unmount();
+	});
+});
+
+describe("data reply carries the server's completeness flag", () => {
+	const reportData = { columns: [{ fieldname: "a" }], rows: [{ a: 1 }] };
+	const cases = [
+		[
+			"a query/get_list array, complete false",
+			{ rows: [{ a: 1 }], complete: false },
+			[{ a: 1 }],
+			false,
+		],
+		[
+			"a query/get_list array, complete true",
+			{ rows: [{ a: 1 }], complete: true },
+			[{ a: 1 }],
+			true,
+		],
+		[
+			"a run_report payload, complete false",
+			{ ...reportData, complete: false },
+			reportData,
+			false,
+		],
+		[
+			"a run_report payload, complete true",
+			{ ...reportData, complete: true },
+			reportData,
+			true,
+		],
+	];
+
+	async function replyFor(data) {
+		api.runDashboardSource.mockResolvedValueOnce({ ok: true, data });
+		const w = mount(DashboardCanvas, {
+			attachTo: document.body,
+			props: { mode: "view", html: "live sources", dashboard: { name: "d1" } },
+		});
+		await flushPromises();
+		const post = vi.spyOn(w.find("iframe").element.contentWindow, "postMessage");
+		sendFrameMessage(w, { type: "ready" });
+		sendFrameMessage(w, { type: "data", id: "1", name: "s1" });
+		await flushPromises();
+		const reply = post.mock.calls.map((c) => c[0]).find((m) => m.type === "data:result");
+		post.mockRestore();
+		w.unmount();
+		return reply;
+	}
+
+	for (const [name, data, rows, complete] of cases) {
+		it(`sends complete as a message field for ${name}`, async () => {
+			const reply = await replyFor(data);
+			expect(reply.rows).toEqual(rows);
+			expect(Object.keys(reply)).toContain("complete");
+			expect(reply.complete).toBe(complete);
+		});
+	}
+
+	for (const [name, data] of [
+		["a query/get_list array", { rows: [{ a: 1 }] }],
+		["a run_report payload", reportData],
+	]) {
+		it(`sends no complete field when the server omits it (${name})`, async () => {
+			const reply = await replyFor(data);
+			expect(reply.ok).toBe(true);
+			expect(Object.keys(reply)).not.toContain("complete");
+		});
+	}
+});
+
+// ── filter snapshot gate (plan 4.8.3) ────────────────────────────────────────
+const keyOf = (html) => defsKey(realParseFilters(html));
+
+async function mountGated(props) {
+	const html = props.html || dashboardHtml();
+	const w = mount(DashboardCanvas, {
+		attachTo: document.body,
+		props: { mode: "builder", ...props, html },
+	});
+	await flushPromises();
+	return w;
+}
+
+describe("DashboardCanvas holds the frame until the filter snapshot settles", () => {
+	it("builds nothing while the snapshot is unsettled and shows the spinner", async () => {
+		const w = await mountGated({ filtersFor: "", filters: { company: "" } });
+		expect(srcdoc.build).not.toHaveBeenCalled();
+		expect(w.find("iframe").exists()).toBe(false);
+		expect(spinnerShown(w)).toBe(true);
+		w.unmount();
+	});
+
+	it("builds once, from the resolved company, when the matching snapshot arrives", async () => {
+		const html = dashboardHtml();
+		const w = await mountGated({ html, filtersFor: "", filters: { company: "" } });
+		await w.setProps({ filtersFor: keyOf(html), filters: { company: "ACME" } });
+		await flushPromises();
+
+		expect(srcdoc.build).toHaveBeenCalledTimes(1);
+		const built = srcdoc.build.mock.calls[0][0];
+		expect(built).toContain('"default":"ACME"');
+		expect(built).not.toContain("$user_default");
+		expect(w.find("iframe").attributes("srcdoc")).not.toContain("$user_default");
+		w.unmount();
+	});
+
+	it("keeps holding for a snapshot made for other html", async () => {
+		const w = await mountGated({ filtersFor: "[stale]", filters: { company: "ACME" } });
+		expect(srcdoc.build).not.toHaveBeenCalled();
+		w.unmount();
+	});
+
+	it("sends the first data request with the resolved company, scrubbed defs, and no token", async () => {
+		const html = dashboardHtml();
+		const w = await mountGated({ html, filtersFor: "", filters: { company: "" } });
+		await w.setProps({ filtersFor: keyOf(html), filters: { company: "ACME" } });
+		await flushPromises();
+		sendFrameMessage(w, { type: "ready" });
+		sendFrameMessage(w, askFor("by_company"));
+		await flushPromises();
+
+		expect(api.previewDashboardSource).toHaveBeenCalledTimes(1);
+		const args = api.previewDashboardSource.mock.calls[0];
+		expect(args[3]).toEqual({ company: "ACME" });
+		expect(args[2][0].default).toBe("ACME");
+		expect(JSON.stringify(args)).not.toContain("$user_default");
+		w.unmount();
+	});
+
+	it("drops the frame and its in-flight reply when the html changes to an unsettled set", async () => {
+		const html = dashboardHtml();
+		let finish;
+		api.previewDashboardSource.mockImplementationOnce(() => new Promise((r) => (finish = r)));
+		const w = await mountGated({
+			html,
+			filtersFor: keyOf(html),
+			filters: { company: "ACME" },
+		});
+		const post = vi.spyOn(w.find("iframe").element.contentWindow, "postMessage");
+		sendFrameMessage(w, askFor("by_company"));
+		await flushPromises();
+
+		await w.setProps({ html: dashboardHtml([COMPANY, ITEM]) }); // snapshot is for the old set
+		await flushPromises();
+		finish({ ok: true, data: { rows: [{ stale: 1 }] } });
+		await flushPromises();
+
+		expect(w.find("iframe").exists()).toBe(false);
+		expect(post).not.toHaveBeenCalled();
+		w.unmount();
+	});
+
+	it("a frame that outlives its snapshot asks for nothing", async () => {
+		const html = dashboardHtml();
+		const w = await mountGated({
+			html,
+			filtersFor: keyOf(html),
+			filters: { company: "ACME" },
+		});
+		sendFrameMessage(w, { type: "ready" });
+		await w.setProps({ filtersFor: "" });
+		sendFrameMessage(w, askFor("by_company"));
+		await flushPromises();
+		expect(api.previewDashboardSource).not.toHaveBeenCalled();
+		w.unmount();
+	});
+
+	it("an ungated canvas (no filtersFor) builds at once", async () => {
+		const w = await mountGated({ filters: {} });
+		expect(srcdoc.build).toHaveBeenCalledTimes(1);
+		w.unmount();
+	});
+
+	it("holds a build whose snapshot was unsettled while it awaited the echarts chunk", async () => {
+		echartsGate.setManual();
+		const html = dashboardHtml();
+		const w = await mountGated({
+			html,
+			filtersFor: keyOf(html),
+			filters: { company: "ACME" },
+		});
+		await w.setProps({ filtersFor: "" }); // the filter set changed mid-await
+		echartsGate.state.queue.forEach((release) => release(""));
+		await flushPromises();
+
+		expect(srcdoc.build).not.toHaveBeenCalled();
+		expect(w.find("iframe").exists()).toBe(false);
+
+		echartsGate.state.mode = "auto";
+		await w.setProps({ filtersFor: keyOf(html) });
+		await flushPromises();
+		expect(srcdoc.build).toHaveBeenCalledTimes(1);
+		w.unmount();
+	});
+
+	describe("when the snapshot never settles", () => {
+		beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+		afterEach(() => vi.useRealTimers());
+
+		it("ends the hold with a failed state and Retry instead of spinning forever", async () => {
+			const w = await mountGated({ filtersFor: "", filters: { company: "" } });
+			vi.advanceTimersByTime(LOOKUP_TIMEOUT_MS + 1000);
+			await flushPromises();
+			expect(spinnerShown(w)).toBe(true);
+
+			vi.advanceTimersByTime(2000);
+			await flushPromises();
+			expect(spinnerShown(w)).toBe(false);
+			expect(w.text()).toContain("Couldn't load the filters for this dashboard");
+			expect(w.text()).toContain("Retry");
+			expect(w.emitted("state").at(-1)).toEqual(["error"]);
+			w.unmount();
+		});
+
+		it("builds as soon as the snapshot settles after the valve fired", async () => {
+			const html = dashboardHtml();
+			const w = await mountGated({ html, filtersFor: "", filters: { company: "" } });
+			vi.advanceTimersByTime(LOOKUP_TIMEOUT_MS + 3000);
+			await flushPromises();
+			await w.setProps({ filtersFor: keyOf(html), filters: { company: "ACME" } });
+			await flushPromises();
+
+			expect(w.text()).not.toContain("Couldn't load the filters");
+			expect(w.find("iframe").exists()).toBe(true);
+			w.unmount();
+		});
+	});
+});
+
+describe("DashboardCanvas pauses sources bound to a failed default", () => {
+	async function failedCanvas(defs, extra = {}) {
+		const html = dashboardHtml(defs);
+		const w = await mountGated({
+			html,
+			mode: "builder",
+			filtersFor: keyOf(html),
+			filters: { company: "", item: "" },
+			filtersFailed: ["company"],
+			...extra,
+		});
+		sendFrameMessage(w, { type: "ready" });
+		return w;
+	}
+	const reply = (post) => post.mock.calls.map((c) => c[0]).find((m) => m.type === "data:result");
+
+	it("sends no request for a source bound to the failed filter and tells the tile to choose one", async () => {
+		const w = await failedCanvas([COMPANY, ITEM]);
+		const post = vi.spyOn(w.find("iframe").element.contentWindow, "postMessage");
+		sendFrameMessage(w, askFor("by_company"));
+		await flushPromises();
+
+		expect(api.previewDashboardSource).not.toHaveBeenCalled();
+		const r = reply(post);
+		expect(r.ok).toBe(false);
+		expect(r.error.code).toBe("FilterRequired");
+		expect(r.error.message).toBe("Pick a value for Company above to load this data.");
+		expect(w.emitted("filter-error")[0]).toEqual(["company"]);
+		w.unmount();
+	});
+
+	it("still loads the sources that do not use the failed filter", async () => {
+		const w = await failedCanvas([COMPANY, ITEM]);
+		sendFrameMessage(w, askFor("plain"));
+		sendFrameMessage(w, askFor("by_item"));
+		await flushPromises();
+		expect(api.previewDashboardSource).toHaveBeenCalledTimes(2);
+		w.unmount();
+	});
+
+	it("never sends an empty value for a failed OPTIONAL filter as if no filter was wanted", async () => {
+		const w = await failedCanvas([{ ...COMPANY, reqd: 0, default: "$user_default" }, ITEM]);
+		const post = vi.spyOn(w.find("iframe").element.contentWindow, "postMessage");
+		sendFrameMessage(w, askFor("by_company"));
+		await flushPromises();
+
+		expect(api.previewDashboardSource).not.toHaveBeenCalled();
+		expect(reply(post).error.message).toBe(
+			"Couldn't load your default Company. Pick one above, or use Clear default, to load this data."
+		);
+		w.unmount();
+	});
+
+	it("rebuilds the frame when the failed set changes, so the paused source asks again", async () => {
+		const w = await failedCanvas([COMPANY, ITEM]);
+		const before = w.find("iframe").attributes("data-key");
+		await w.setProps({ filtersFailed: [] });
+		await flushPromises();
+		expect(w.find("iframe").attributes("data-key")).not.toBe(before);
+		w.unmount();
+	});
+
+	it("pauses a saved-view source by its declared spec, and every source when it is unknown", async () => {
+		const w = await failedCanvas([COMPANY, ITEM], { mode: "view", dashboard: { name: "D1" } });
+		sendFrameMessage(w, { type: "data", id: "a", name: "plain" });
+		sendFrameMessage(w, { type: "data", id: "b", name: "by_company" });
+		sendFrameMessage(w, { type: "data", id: "c", name: "not_declared" });
+		await flushPromises();
+		expect(api.runDashboardSource.mock.calls.map((c) => c[1])).toEqual(["plain"]);
+		w.unmount();
+	});
+});
+
+describe("a saved view decides what to pause from the stored specs", () => {
+	// the html declares by_company bound to company and plain unbound; the stored
+	// rows say the opposite - the server runs the stored spec, so that one decides
+	const stored = [
+		{
+			source_name: "by_company",
+			tool: "get_list",
+			spec: JSON.stringify({ doctype: "Sales Invoice" }),
+		},
+		{
+			source_name: "plain",
+			tool: "get_list",
+			spec: JSON.stringify({
+				doctype: "ToDo",
+				filters: [["owner", "=", { $filter: "company" }]],
+			}),
+		},
+	];
+	async function viewWith(extra) {
+		const html = dashboardHtml([COMPANY, ITEM]);
+		const w = await mountGated({
+			html,
+			mode: "view",
+			dashboard: { name: "D1" },
+			filtersFor: keyOf(html),
+			filters: { company: "", item: "" },
+			filtersFailed: ["company"],
+			...extra,
+		});
+		sendFrameMessage(w, { type: "ready" });
+		sendFrameMessage(w, { type: "data", id: "a", name: "plain" });
+		sendFrameMessage(w, { type: "data", id: "b", name: "by_company" });
+		await flushPromises();
+		return w;
+	}
+
+	it("pauses the source whose STORED spec binds the failed filter, whatever the html says", async () => {
+		const w = await viewWith({ storedSources: stored });
+		expect(api.runDashboardSource.mock.calls.map((c) => c[1])).toEqual(["by_company"]);
+		w.unmount();
+	});
+
+	it("falls back to the html's specs when the detail has no stored sources", async () => {
+		const w = await viewWith({ storedSources: [] });
+		expect(api.runDashboardSource.mock.calls.map((c) => c[1])).toEqual(["plain"]);
+		w.unmount();
+	});
+
+	it("treats a stored source with an unreadable spec as binding every filter", async () => {
+		const broken = [{ source_name: "plain", tool: "get_list", spec: "{not json" }, stored[0]];
+		const w = await viewWith({ storedSources: broken });
+		expect(api.runDashboardSource.mock.calls.map((c) => c[1])).toEqual(["by_company"]);
+		w.unmount();
+	});
+});
+
+describe("DashboardCanvas hands the applied filter values to the frame", () => {
+	const lastFilters = () => srcdoc.build.mock.calls.at(-1)[1].filters;
+	const labels = { company: { value: "ACME", label: "Acme Limited" } };
+
+	it("passes each declared filter's value, with the bar's label or else the raw value", async () => {
+		const w = await mountGated({
+			html: dashboardHtml([COMPANY, ITEM]),
+			filters: { company: "ACME", item: "" },
+			filterLabels: labels,
+		});
+		expect(lastFilters()).toEqual({
+			company: { value: "ACME", label: "Acme Limited" },
+			item: { value: "", label: "" },
+		});
+		w.unmount();
+	});
+
+	it("uses the raw value for a value that came from a default or the URL", async () => {
+		const w = await mountGated({
+			filters: { company: "FROM-URL", item: "" },
+			filterLabels: labels,
+		});
+		expect(lastFilters().company).toEqual({ value: "FROM-URL", label: "FROM-URL" });
+		w.unmount();
+	});
+
+	it("builds from the resolved snapshot: no token in the filters, even when the gate opens late", async () => {
+		const html = dashboardHtml();
+		const w = await mountGated({ html, filtersFor: "", filters: { company: "" } });
+		await w.setProps({ filtersFor: keyOf(html), filters: { company: "ACME" } });
+		await flushPromises();
+		expect(srcdoc.build).toHaveBeenCalledTimes(1);
+		expect(lastFilters().company.value).toBe("ACME");
+		expect(JSON.stringify(srcdoc.build.mock.calls)).not.toContain("$user_default");
+		w.unmount();
+	});
+
+	it("a switch to a company with no data still answers with that company (value from the filter, not rows)", async () => {
+		const w = await mountGated({
+			filters: { company: "ACME", item: "" },
+			filterLabels: labels,
+		});
+		api.previewDashboardSource.mockResolvedValue({ ok: true, data: { rows: [] } });
+		sendFrameMessage(w, { type: "ready" });
+		sendFrameMessage(w, askFor("by_company"));
+		await flushPromises();
+		await w.setProps({ filters: { company: "EMPTY-CO", item: "" } });
+		await flushPromises();
+
+		expect(srcdoc.build).toHaveBeenCalledTimes(2);
+		expect(lastFilters().company).toEqual({ value: "EMPTY-CO", label: "EMPTY-CO" });
+		w.unmount();
+	});
+
+	it("a static dashboard (no filters block) gets no filter values", async () => {
+		const w = await mountGated({ html: "<div>static</div>", filters: {} });
+		expect(lastFilters()).toEqual({});
+		w.unmount();
+	});
+
+	it("a filter change remounts the frame of a dashboard that declares filters but no sources", async () => {
+		const html = `<script type="application/json" id="jarvis-filters">${JSON.stringify({
+			filters: [COMPANY],
+		})}</script>`;
+		const w = await mountGated({ html, filters: { company: "ACME" } });
+		const before = w.find("iframe").attributes("data-key");
+		await w.setProps({ filters: { company: "OTHER" } });
+		await flushPromises();
+		expect(w.find("iframe").attributes("data-key")).not.toBe(before);
+		expect(lastFilters().company.value).toBe("OTHER");
+		w.unmount();
+	});
+});
+
+describe("DashboardCanvas page error", () => {
+	it("keeps the rendered tiles when its own frame posts a page-error, ignores other sources", async () => {
+		const w = mount(DashboardCanvas, {
+			attachTo: document.body,
+			props: { mode: "view", html: "<div>x</div>", dashboard: { name: "d1" } },
+		});
+		await flushPromises();
+		const stray = new MessageEvent("message", {
+			data: { jarvis: 1, type: "page-error", message: "boom" },
+		});
+		window.dispatchEvent(stray);
+		await flushPromises();
+		expect(w.find('[role="alert"]').exists()).toBe(false);
+		sendFrameMessage(w, { type: "page-error", message: "todoRows.map is not a function" });
+		await flushPromises();
+		expect(w.find("iframe").exists()).toBe(true);
+		expect(w.find('[role="alert"]').text()).toBe(
+			"This dashboard's page hit an error: todoRows.map is not a function"
+		);
+		w.unmount();
+	});
+
+	it("renders a page error as text, never as HTML", async () => {
+		const w = mount(DashboardCanvas, {
+			attachTo: document.body,
+			props: { mode: "view", html: "<div>x</div>", dashboard: { name: "d1" } },
+		});
+		await flushPromises();
+		sendFrameMessage(w, {
+			type: "page-error",
+			message: '<img src=x onerror="window.__xss=1">',
+		});
+		await flushPromises();
+		const banner = w.find('[role="alert"]');
+		expect(banner.find("img").exists()).toBe(false);
+		expect(banner.text()).toContain("<img");
 		w.unmount();
 	});
 });

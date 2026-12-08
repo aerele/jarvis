@@ -21,6 +21,12 @@ vi.mock("@/components/settings/ConnectorLogo.vue", () => ({
 }));
 
 vi.mock("frappe-ui", () => ({
+	Checkbox: {
+		name: "Checkbox",
+		props: ["modelValue"],
+		emits: ["update:modelValue"],
+		template: `<input type="checkbox" :checked="modelValue" @change="$emit('update:modelValue', $event.target.checked)" />`,
+	},
 	Dialog: {
 		name: "Dialog",
 		props: ["modelValue", "options"],
@@ -84,7 +90,7 @@ describe("AddConnectorDialog: Custom URL key vs sign-in", () => {
 
 	it("opens on the sign-in card when the server advertises one", async () => {
 		const wrapper = await checkedCustomUrl();
-		expect(byLabel(wrapper, "Sign in with zoom.us").exists()).toBe(true);
+		expect(byLabel(wrapper, "Connect").exists()).toBe(true);
 		expect(wrapper.find('input[aria-label="Key"]').exists()).toBe(false);
 	});
 
@@ -94,12 +100,13 @@ describe("AddConnectorDialog: Custom URL key vs sign-in", () => {
 		await byLabel(wrapper, "Use a key instead").trigger("click");
 		await flushPromises();
 		expect(wrapper.find('input[aria-label="Key"]').exists()).toBe(true);
-		expect(byLabel(wrapper, "Sign in with zoom.us").exists()).toBe(false);
+		expect(wrapper.text()).not.toContain("You will be sent to zoom.us");
 		expect(byLabel(wrapper, "Sign in with zoom.us instead").exists()).toBe(true);
 
 		await byLabel(wrapper, "Sign in with zoom.us instead").trigger("click");
 		await flushPromises();
-		expect(byLabel(wrapper, "Sign in with zoom.us").exists()).toBe(true);
+		expect(byLabel(wrapper, "Connect").exists()).toBe(true);
+		expect(wrapper.text()).toContain("You will be sent to zoom.us");
 		expect(wrapper.find('input[aria-label="Key"]').exists()).toBe(false);
 	});
 

@@ -147,30 +147,19 @@ def redact_and_flag(text, *, conversation=None, run_id=None):
 
 
 def redact_final_with_media(text, *, conversation=None, run_id=None):
-	"""Final-boundary redaction that FIRST consumes the native-media (``MEDIA:``)
-	marker, then redacts. Returns ``(redacted_text, media_rels, marker_stripped)``:
+	"""Strip media marker lines before the final egress check.
 
-	- ``media_rels`` — local media paths (detected on the RAW text) to fetch + seed
-	  downstream as inline images (the fetchable-image subset).
-	- ``marker_stripped`` — True if ANY ``MEDIA:`` line, or any qualifying embedded
-	  media path line (an image/video/music tool's deferred reply naming its file
-	  in free text - "Attachment: <path>", ``path="<path>"``, a markdown image),
-	  was removed. The content-write gate uses it to force the stored-content
-	  overwrite even when the stripped text is empty, so no recognized marker/
-	  path survives in stored content.
-	- the marker/path line(s) are STRIPPED before :func:`redact_and_flag` runs, so
-	  the egress ``/home/node`` backstop can't eat the path first (which would both
-	  lose the image and fire a false tripwire) and no raw container path survives.
-
-	Use at every terminal-text producer (direct relay, pump, recovery). Never raises
-	— detect/strip/has_media_marker/has_embedded_media_path are total and
-	``redact_and_flag`` fail-opens."""
+	Return ``(redacted_text, media_rels, marker_count)``. The reserved
+	``media_rels`` list is empty. File delivery uses gateway blocks.
+	``marker_count`` counts removed ``MEDIA:`` lines and lines with qualifying
+	embedded paths. A positive count forces a content overwrite even when the
+	clean text is empty. Stripping first also prevents a false egress alert.
+	"""
 	from jarvis.chat import generated_media
 
 	rels = generated_media.detect_media_paths(text)
-	marker_stripped = generated_media.has_media_marker(text) or generated_media.has_embedded_media_path(text)
-	stripped = generated_media.strip_media_lines(text)
-	return redact_and_flag(stripped, conversation=conversation, run_id=run_id), rels, marker_stripped
+	stripped, marker_count = generated_media.strip_media_lines_with_count(text)
+	return redact_and_flag(stripped, conversation=conversation, run_id=run_id), rels, marker_count
 
 
 def _fire_tripwire(*, conversation=None, run_id=None) -> None:

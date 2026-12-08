@@ -89,6 +89,93 @@ describe.each([
 		expect(badges).toContain("Can change or send");
 	});
 
+	it("shows a new or changed skill's one line under its name (UX-2)", () => {
+		const card = agentCard({
+			skills: {
+				changed: true,
+				count: 2,
+				items: ["gst-check", "late-fee"],
+				notes: [
+					{ name: "late-fee", description: "Adds the late fee line.", change: "new" },
+				],
+			},
+		});
+		const items = mount(Card, { props: { card } })
+			.findAll("li")
+			.map((li) => li.text());
+		expect(items).toContain("gst-check");
+		expect(items.find((t) => t.startsWith("late-fee"))).toContain("Adds the late fee line.");
+	});
+
+	it("shows skill names alone on a card from before notes", () => {
+		const text = mount(Card, { props: { card: agentCard() } }).text();
+		expect(text).toContain("gst-check");
+	});
+
+	it("shows the apps, web search and avatar the person approves (BLD-3)", () => {
+		const card = agentCard({
+			apps: {
+				changed: true,
+				count: 2,
+				items: [
+					{ key: "gh", label: "GitHub" },
+					{ key: "gm", label: "Gmail" },
+				],
+			},
+			web: true,
+			web_changed: true,
+			avatar: { shape: "star", color: "blue", changed: true },
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("GitHub");
+		expect(text).toContain("Gmail");
+		expect(text).toContain("Web search");
+		expect(text).toContain("Avatar");
+		expect(text).toContain("star, blue");
+	});
+
+	it("shows nothing extra for an update with no apps, web or avatar change", () => {
+		const card = agentCard({
+			action: "update",
+			current_name: "Helper",
+			apps: { changed: false, count: 1, items: [] },
+			web: true,
+			web_changed: false,
+			avatar: { shape: "star", color: "blue", changed: false },
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).not.toContain("Apps");
+		expect(text).not.toContain("Web search");
+		expect(text).not.toContain("Avatar");
+	});
+
+	it("says a new agent is a draft only the owner sees (BLD-1)", () => {
+		const w = mount(Card, { props: { card: agentCard({ is_draft: true }) } });
+		expect(w.text()).toContain("Draft");
+		expect(w.findAll(".badge").map((b) => b.text())).toContain("Only you");
+	});
+
+	it("says when a save takes a draft live (BLD-1)", () => {
+		const card = agentCard({ action: "update", is_draft: false, goes_live: true });
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("Goes live");
+		expect(text).not.toContain("Only you");
+	});
+
+	it("lists the test questions with the expected answers (BLD-5)", () => {
+		const card = agentCard({
+			tests: {
+				changed: true,
+				count: 1,
+				items: [{ question: "Who owes us most?", expect: "Asha Traders, 42,000" }],
+			},
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("Test questions");
+		expect(text).toContain("Who owes us most?");
+		expect(text).toContain("Expected: Asha Traders, 42,000");
+	});
+
 	it("shows the full instructions as text in a scrolling block", () => {
 		const w = mount(Card, { props: { card: agentCard() } });
 		const pre = w.find("pre");
@@ -196,9 +283,68 @@ describe.each([
 		expect(text).toContain('{"title": "Open"}');
 	});
 
+	it("says which holidays a schedule skips, and nothing when it skips none", () => {
+		const card = routineCard({
+			trigger: { ...routineCard().trigger, holidays: "Skips the holidays in Office 2026" },
+		});
+		expect(mount(Card, { props: { card } }).text()).toContain(
+			"Skips the holidays in Office 2026"
+		);
+		expect(mount(Card, { props: { card: routineCard() } }).text()).not.toContain("Holidays");
+	});
+
 	it("renders a step label as text, never as markup", () => {
 		const card = routineCard({ steps: ["<img src=x onerror=alert(1)>"] });
 		const w = mount(Card, { props: { card } });
 		expect(w.find("img").exists()).toBe(false);
+	});
+
+	it("shows an update's changes before and after, and the old lines when there is no diff", () => {
+		const update = {
+			action: "update",
+			routine: "r1",
+			current_title: "Quotation follow-up",
+			before: "3 steps, Every Monday at 9:00 AM",
+		};
+		const card = routineCard({
+			...update,
+			diff: [
+				{ label: "When", from: "Every Monday at 9:00 AM", to: "Every Monday at 10:00 AM" },
+				{ label: "Changes", from: "Runs by itself", to: "Asks you first" },
+			],
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("Change routine");
+		expect(text).toContain("Every Monday at 9:00 AM → Every Monday at 10:00 AM");
+		expect(text).toContain("Runs by itself → Asks you first");
+		expect(text).not.toContain("3 steps, Every Monday at 9:00 AM");
+		const old = mount(Card, { props: { card: routineCard(update) } }).text();
+		expect(old).toContain("3 steps, Every Monday at 9:00 AM");
+	});
+
+	it("shows When once on an update whose diff has it (wave 31: When showed twice)", () => {
+		const card = routineCard({
+			action: "update",
+			routine: "r1",
+			current_title: "Overdue digest",
+			diff: [
+				{
+					label: "When",
+					from: "Every Monday at 9:00 AM",
+					to: "Every weekday at 10:00 AM",
+				},
+			],
+		});
+		const w = mount(Card, { props: { card } });
+		const labels = w.findAll("span").filter((s) => s.text() === "When");
+		expect(labels).toHaveLength(1);
+		const other = routineCard({
+			action: "update",
+			routine: "r1",
+			current_title: "Overdue digest",
+			diff: [{ label: "Changes", from: "Runs by itself", to: "Asks you first" }],
+		});
+		const kept = mount(Card, { props: { card: other } }).findAll("span");
+		expect(kept.filter((s) => s.text() === "When")).toHaveLength(1);
 	});
 });

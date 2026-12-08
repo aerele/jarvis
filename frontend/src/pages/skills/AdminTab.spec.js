@@ -213,7 +213,7 @@ afterEach(() => {
 describe("Skills AdminTab, rows", () => {
 	it("names the tab in the app header, as the other tabs of the page do", async () => {
 		const w = await mountWith([]);
-		expect(w.find(".stub-crumbs").text()).toBe("Skills / Admin");
+		expect(w.find(".stub-crumbs").text()).toBe("Skills / All users' skills");
 	});
 
 	it("shows each skill with its state, audience and flags in words", async () => {

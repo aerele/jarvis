@@ -62,6 +62,14 @@ POST_ONLY = (
 	"jarvis.chat.pending_actions.operator_settle",
 	"jarvis.chat.custom_skills_api.create_custom_skill",
 	"jarvis.chat.custom_skills_api.update_custom_skill",
+	# site templates (TPL-2 S1): reads too, they hold another person's brief and skills
+	"jarvis.agents.site_templates.api.list_templates",
+	"jarvis.agents.site_templates.api.get_template",
+	"jarvis.agents.site_templates.api.set_template_access",
+	"jarvis.agents.site_templates.api.delete_template",
+	"jarvis.agents.site_templates.api.remove_template",
+	"jarvis.agents.site_templates.api.restore_shipped_template",
+	"jarvis.agents.site_templates.api.export_template",
 )
 
 # endpoint -> kwargs; each must refuse at dispatch depth > 0 before doing anything.
@@ -151,7 +159,7 @@ class TestPostOnlyEndpoints(_RequestRestoring):
 			with self.subTest(path=path):
 				fn = frappe.get_attr(path)
 				self.assertIn(fn, frappe.whitelisted)
-				self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+				self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"])
 
 	def test_get_is_rejected_and_post_passes(self):
 		for path in POST_ONLY:
@@ -327,6 +335,24 @@ class TestRunMethodDenylist(FrappeTestCase):
 						run_method(method, args)
 				call.assert_not_called()
 
+	def test_agent_and_routine_endpoints_are_refused_without_running(self):
+		"""Security review finding 9: no tool call starts, tries, retries or stops a routine run."""
+		from jarvis.agents import api_routines
+
+		names = sorted(
+			fn.__name__ for fn in frappe.whitelisted if getattr(fn, "__module__", "") == api_routines.__name__
+		)
+		self.assertIn("run_routine_now", names)
+		for method in [f"{api_routines.__name__}.{n}" for n in names] + [
+			"jarvis.agents.api_controls.set_agents_pause",
+			"jarvis.agents.trigger_webhook.make_webhook_secret",
+		]:
+			with self.subTest(method=method):
+				with patch("frappe.call") as call:
+					with self.assertRaises(PermissionDeniedError):
+						run_method(method, {"name": "zz"})
+				call.assert_not_called()
+
 	def test_human_decision_endpoints_are_refused_without_running(self):
 		for method, args in (
 			("jarvis.chat.custom_skills_api.decide_skill_promotion", {"request_name": "zz", "approve": 1}),
@@ -406,3 +432,82 @@ class TestRunMethodDenylist(FrappeTestCase):
 		self.assertTrue(_is_denied(fn))
 		fn.__module__, fn.__qualname__ = "jarvis.chat.pending_actions.execute", "run"
 		self.assertTrue(_is_denied(fn))
+
+
+class TestRoutineRunEndpointsInsideATool(FrappeTestCase):
+	"""Security review finding 9: the endpoints that start or change a routine run refuse
+	inside a tool call, before they read anything, as the agent endpoints do."""
+
+	def test_run_endpoints_refuse_inside_a_tool(self):
+		from jarvis.agents import api_routines
+		from jarvis.tests._user_agent_helpers import OWNER, _as
+		from jarvis.tests.test_part3_security import _ensure_user
+
+		_ensure_user(OWNER, ["Jarvis User"])
+		with (
+			patch("jarvis.tools.registry.in_tool_dispatch", return_value=True),
+			patch("jarvis.agents.runner.start") as start,
+			patch("jarvis.agents.runner.retry") as retry,
+			patch("jarvis.agents.runner.stop") as stop,
+			_as(OWNER),
+		):
+			for fn, extra in (
+				(api_routines.run_routine_now, {}),
+				(api_routines.try_routine, {}),
+				(api_routines.retry_run, {}),
+				(api_routines.stop_run, {}),
+				# the start screen's changes (U11): a person's own action, never a tool's
+				(api_routines.set_routine_start, {"kind": "manual"}),
+				(api_routines.make_routine_secret, {}),
+				(api_routines.check_routine_watch, {}),
+			):
+				with self.subTest(fn=fn.__name__), self.assertRaises(frappe.PermissionError) as raised:
+					fn(name="zz-no-routine", **extra)
+				self.assertIn("inside a tool", str(raised.exception))
+		start.assert_not_called()
+		retry.assert_not_called()
+		stop.assert_not_called()
+
+
+class TestTemplateEndpointsInsideATool(FrappeTestCase):
+	"""Site templates (TPL-2 S1, design 7): every endpoint, reads included, refuses inside a
+	tool call before it reads anything, and ``run_method`` never reaches one."""
+
+	ENDPOINTS = (
+		("list_templates", {}),
+		("get_template", {"name": "zz-no-template"}),
+		("set_template_access", {"name": "zz-no-template", "visibility": "Private", "access": []}),
+		("delete_template", {"name": "zz-no-template"}),
+		("remove_template", {"name": "zz-no-template"}),
+		("restore_shipped_template", {"template_id": "aerele.zz-no-template"}),
+		("export_template", {"name": "zz-no-template"}),
+	)
+
+	def test_template_endpoints_refuse_inside_a_tool(self):
+		from jarvis.agents.site_templates import api as template_api
+		from jarvis.tests._user_agent_helpers import OWNER, _as
+		from jarvis.tests.test_part3_security import _ensure_user
+
+		_ensure_user(OWNER, ["Jarvis User"])
+		with (
+			patch("jarvis.tools.registry.in_tool_dispatch", return_value=True),
+			patch("jarvis.agents.site_templates.store.readable_row") as read,
+			patch("jarvis.agents.site_templates.store.owned_doc") as owned,
+			patch("jarvis.agents.site_templates.store.remove") as remove,
+			_as(OWNER),
+		):
+			for name, kwargs in self.ENDPOINTS:
+				with self.subTest(fn=name), self.assertRaises(frappe.PermissionError) as raised:
+					getattr(template_api, name)(**kwargs)
+				self.assertIn("inside a tool", str(raised.exception))
+		read.assert_not_called()
+		owned.assert_not_called()
+		remove.assert_not_called()
+
+	def test_run_method_never_reaches_a_template_endpoint(self):
+		for name, kwargs in self.ENDPOINTS:
+			method = f"jarvis.agents.site_templates.api.{name}"
+			with self.subTest(method=method), patch("frappe.call") as call:
+				with self.assertRaises(PermissionDeniedError):
+					run_method(method, kwargs)
+				call.assert_not_called()

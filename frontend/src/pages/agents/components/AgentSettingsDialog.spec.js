@@ -94,6 +94,42 @@ beforeEach(() => {
 	syncLoop.waitForAgentSync.mockResolvedValue("ready");
 });
 
+describe("AgentSettingsDialog: made from a template", () => {
+	it("shows a read-only Made from line with the template name and version", async () => {
+		const w = await mountDialog({
+			agent: agent({ made_from: { name: "Collections watch", version: 3 } }),
+		});
+		const line = w.find("[data-made-from]");
+		expect(line.text()).toBe("Collections watch (version 3)");
+		expect(line.element.tagName).toBe("P");
+		// read only: no field of its own, and a save of the dialog does not carry it
+		expect(w.find("input[value='Collections watch']").exists()).toBe(false);
+	});
+
+	it("says so in plain words when the template is gone or no longer shared", async () => {
+		const w = await mountDialog({ agent: agent({ made_from: { name: "", version: 2 } }) });
+		expect(w.find("[data-made-from]").text()).toBe(
+			"A template you can no longer open (version 2)",
+		);
+	});
+
+	it("shows no line for an agent that was not made from a template", async () => {
+		for (const made_from of [null, undefined]) {
+			const w = await mountDialog({ agent: agent({ made_from }) });
+			expect(w.find("[data-made-from]").exists()).toBe(false);
+		}
+	});
+
+	it("is on the About tab only, and the same for a person it is shared with", async () => {
+		const w = await mountDialog({
+			agent: agent({ is_owner: false, can_edit: false, made_from: { name: "T", version: 0 } }),
+		});
+		expect(w.find("[data-made-from]").text()).toBe("T");
+		await goTo(w, "abilities");
+		expect(w.find("[data-made-from]").exists()).toBe(false);
+	});
+});
+
 describe("AgentSettingsDialog tabs", () => {
 	it("has the tabs in order for the owner, with Start over and Delete at the bottom", async () => {
 		const w = await mountDialog({ agent: agent({ computer_available: true }) });
@@ -264,6 +300,19 @@ describe("AgentSettingsDialog saving", () => {
 		await save(w).trigger("click");
 		await flushPromises();
 		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { instructions: "Only the brief." });
+	});
+
+	it("Company notes is its own textarea and is sent as company_notes", async () => {
+		api.updateAgent.mockResolvedValue(agent());
+		const w = await mountDialog({ agent: agent({ company_notes: "We sell tiles." }) });
+		const box = w.find("textarea[data-label='Company notes']");
+		expect(box.element.value).toBe("We sell tiles.");
+		await box.setValue("We sell tiles and paint.");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", {
+			company_notes: "We sell tiles and paint.",
+		});
 	});
 
 	it("a flip of Enabled by the server keeps unsaved text in the brief", async () => {
@@ -665,7 +714,8 @@ describe("AgentSettingsDialog extras", () => {
 		expect(text).not.toContain("Files and exports");
 		expect(w.find("[data-extra='files_enabled']").exists()).toBe(false);
 		expect(w.find("[data-extra='apps_enabled']").exists()).toBe(false);
-		expect(section.findAll(".toggle")).toHaveLength(1);
+		// Routines and Email (W70); Web search only while the workspace offers it
+		expect(section.findAll(".toggle")).toHaveLength(2);
 		expect(text).not.toMatch(/[_\u2013\u2014]/);
 	});
 
@@ -767,11 +817,21 @@ describe("AgentSettingsDialog apps", () => {
 		expect(w.find("[data-app='zoom'] .badge").text()).toBe("Not connected");
 	});
 
+	it("shows one Connect button in the header when apps are listed", async () => {
+		const w = await mountAt("abilities", { agent: agent({ apps: [] }) });
+		expect(w.find("[data-apps-empty]").exists()).toBe(false);
+		expect(w.findAll("[data-label='Connect apps']").length).toBe(1);
+		expect(w.find("[data-connect-apps-header]").exists()).toBe(true);
+	});
+
 	it("says there are no apps and links to the Connectors page", async () => {
 		api.listMyApps.mockResolvedValue({ apps: [], catalogue_route: "" });
 		const w = await mountAt("abilities", { agent: agent({ apps: [] }) });
 		const empty = w.find("[data-apps-empty]");
 		expect(empty.text()).toContain("No apps connected yet");
+		// One Connect button only: the header one hides while the empty box shows its own.
+		expect(w.findAll("[data-label='Connect apps']").length).toBe(1);
+		expect(w.find("[data-connect-apps-header]").exists()).toBe(false);
 		await empty.find("[data-label='Connect apps']").trigger("click");
 		expect(shell.openSettings).toHaveBeenCalledWith("connectors", { browse: true });
 		expect(w.emitted("update:modelValue").at(-1)).toEqual([false]);
@@ -793,7 +853,7 @@ describe("AgentSettingsDialog web search", () => {
 		expect(row.text()).toContain("It can search the web and read public pages.");
 		expect(row.text()).not.toMatch(/[_\u2013\u2014]/);
 		expect(extra(w, "web_enabled").element.checked).toBe(true);
-		expect(w.find("[data-section='extras']").findAll(".toggle")).toHaveLength(2);
+		expect(w.find("[data-section='extras']").findAll(".toggle")).toHaveLength(3);
 	});
 
 	it("is on for an older server without the key, and a turn off is saved as web_enabled 0", async () => {
@@ -819,6 +879,57 @@ describe("AgentSettingsDialog web search", () => {
 			agent: agent({ can_edit: false, is_owner: false, web_available: true }),
 		});
 		expect(extra(w, "web_enabled").attributes("disabled")).toBeDefined();
+	});
+});
+
+describe("AgentSettingsDialog email", () => {
+	const extra = (w, key) => w.find(`[data-extra='${key}'] .toggle`);
+	const NOT_SET_UP = "Email is not set up on this site yet";
+
+	it("shows Email off by default with its line of help, also for an older server", async () => {
+		const bare = agent();
+		delete bare.email_enabled;
+		const w = await mountAt("abilities", { agent: bare });
+		const row = w.find("[data-extra='email_enabled']");
+		expect(row.exists()).toBe(true);
+		expect(row.text()).toContain("Email");
+		expect(row.text()).toContain("It can send emails. Each one asks you first.");
+		expect(row.text()).not.toMatch(/[_\u2013\u2014]/);
+		expect(extra(w, "email_enabled").element.checked).toBe(false);
+		expect(save(w).attributes("disabled")).toBeDefined();
+	});
+
+	it("saves a turn on as email_enabled 1", async () => {
+		api.updateAgent.mockResolvedValue(agent({ email_enabled: true }));
+		const w = await mountAt("abilities");
+		await extra(w, "email_enabled").setValue(true);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { email_enabled: 1 });
+	});
+
+	it("says so in plain words when it is on and no outgoing account can send", async () => {
+		let w = await mountAt("abilities", {
+			agent: agent({ email_enabled: true, email_ready: false }),
+		});
+		expect(w.find("[data-extra='email_enabled'] [data-extra-note]").text()).toContain(NOT_SET_UP);
+		// off: nothing to warn about
+		w = await mountAt("abilities", { agent: agent({ email_enabled: false, email_ready: false }) });
+		expect(w.find("[data-extra-note]").exists()).toBe(false);
+		// ready, or an older server without the key: no line
+		w = await mountAt("abilities", { agent: agent({ email_enabled: true, email_ready: true }) });
+		expect(w.find("[data-extra-note]").exists()).toBe(false);
+		w = await mountAt("abilities", { agent: agent({ email_enabled: true }) });
+		expect(w.find("[data-extra-note]").exists()).toBe(false);
+	});
+
+	it("is not offered to a legacy custom set, and is locked for a person who cannot edit", async () => {
+		let w = await mountAt("abilities", {
+			agent: agent({ ability: "custom", ability_label: "Custom" }),
+		});
+		expect(w.find("[data-extra='email_enabled']").exists()).toBe(false);
+		w = await mountAt("abilities", { agent: agent({ can_edit: false, is_owner: false }) });
+		expect(extra(w, "email_enabled").attributes("disabled")).toBeDefined();
 	});
 });
 
@@ -1186,5 +1297,83 @@ describe("AgentSettingsDialog bot name", () => {
 		);
 		const none = await mountAt("telegram", { agent: tg({ token_set: true, bot_name: "" }) });
 		expect(sec(none).find("[data-bot-name]").exists()).toBe(false);
+	});
+});
+
+describe("AgentSettingsDialog skills", () => {
+	const skills = [
+		{ name: "payment-reminder", description: "How to word a payment reminder." },
+		{ name: "gst-check", description: "Check a GST invoice before it goes out." },
+	];
+
+	it("lists the agent's own skills with their descriptions, read-only", async () => {
+		const w = await mountAt("abilities", { agent: agent({ skills }) });
+		const section = w.find("[data-section='skills']");
+		expect(section.exists()).toBe(true);
+		expect(section.text()).toContain("Skills");
+		expect(section.findAll("[data-skill]").map((r) => r.attributes("data-skill"))).toEqual([
+			"payment-reminder",
+			"gst-check",
+		]);
+		expect(section.text()).toContain("How to word a payment reminder.");
+		expect(section.find("button").exists()).toBe(false);
+		expect(section.find("input").exists()).toBe(false);
+	});
+
+	it("shows the same list to a shared person who cannot edit", async () => {
+		const w = await mountAt("abilities", {
+			agent: agent({ skills, can_edit: false, is_owner: false }),
+		});
+		expect(w.findAll("[data-skill]")).toHaveLength(2);
+	});
+
+	it("hides the section when the agent has no skills", async () => {
+		expect((await mountAt("abilities", { agent: agent({ skills: [] }) })).find("[data-section='skills']").exists()).toBe(false);
+		expect((await mountAt("abilities")).find("[data-section='skills']").exists()).toBe(false);
+	});
+
+	it("shows Draft, only you in the header of an owner's draft only", async () => {
+		const w = await mountDialog({ agent: agent({ draft: true }) });
+		expect(w.find("[data-draft-badge]").text()).toContain("Draft, only you");
+		const live = await mountDialog();
+		expect(live.find("[data-draft-badge]").exists()).toBe(false);
+	});
+});
+
+describe("AgentSettingsDialog money cap", () => {
+	const input = (w) => w.find("input[data-money-cap]");
+
+	it("shows the saved value, and nothing to a shared person", async () => {
+		const w = await mountAt("abilities", { agent: agent({ money_cap: 500 }) });
+		expect(input(w).element.value).toBe("500");
+		const shared = await mountAt("abilities", {
+			agent: agent({ money_cap: 0, is_owner: false, can_edit: false }),
+		});
+		expect(input(shared).exists()).toBe(false);
+	});
+
+	it("sends the changed value, and an empty input as 0", async () => {
+		api.updateAgent.mockResolvedValue(agent({ money_cap: 750 }));
+		const w = await mountAt("abilities", { agent: agent({ money_cap: 500 }) });
+		await input(w).setValue("750");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { money_cap: 750 });
+		api.updateAgent.mockClear();
+		const w2 = await mountAt("abilities", { agent: agent({ money_cap: 500 }) });
+		await input(w2).setValue("");
+		await save(w2).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { money_cap: 0 });
+	});
+
+	it("does not send it when unchanged", async () => {
+		api.updateAgent.mockResolvedValue(agent());
+		const w = await mountAt("abilities", { agent: agent({ money_cap: 500 }) });
+		await w.find("[data-tab='about']").trigger("click");
+		await w.find("input[data-label='Name']").setValue("New name");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { agent_name: "New name" });
 	});
 });

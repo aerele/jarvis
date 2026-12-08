@@ -10,6 +10,12 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("@/api", () => api);
 vi.mock("frappe-ui", () => ({
+	Checkbox: {
+		name: "Checkbox",
+		props: ["modelValue"],
+		emits: ["update:modelValue"],
+		template: `<input type="checkbox" :checked="modelValue" @change="$emit('update:modelValue', $event.target.checked)" />`,
+	},
 	Button: {
 		name: "Button",
 		props: ["label"],
@@ -17,6 +23,11 @@ vi.mock("frappe-ui", () => ({
 		template: `<button :data-label="label" @click="$emit('click')">{{ label }}</button>`,
 	},
 	FeatherIcon: { name: "FeatherIcon", template: `<span />` },
+	FormControl: {
+		name: "FormControl",
+		props: ["modelValue", "placeholder"],
+		template: `<input />`,
+	},
 	TabButtons: { name: "TabButtons", props: ["buttons", "modelValue"], template: `<span />` },
 	confirmDialog: vi.fn(),
 	toast: { error: vi.fn(), success: vi.fn() },

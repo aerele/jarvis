@@ -85,9 +85,16 @@
 							/>
 							<span
 								v-else-if="column.key === 'routine_title'"
-								class="text-ink-gray-8"
+								class="flex items-center gap-2 text-ink-gray-8"
 							>
 								{{ row.routine_title || "Routine" }}
+								<Badge
+									v-if="row.trigger === 'dry_run'"
+									data-test-badge
+									variant="subtle"
+									theme="blue"
+									:label="runStartLabel('dry_run')"
+								/>
 							</span>
 							<span v-else-if="column.key === 'started_at'" class="text-ink-gray-7">
 								{{ timeAgo(row.started_at) || "-" }}
@@ -132,7 +139,7 @@ import {
 import * as api from "@/api/agentsFramework";
 import { setIfChanged } from "@/lib/sameData";
 import { errHtml } from "@/lib/errors";
-import { runDuration, runStatusLabel, runStatusTheme } from "@/lib/agentRuns";
+import { runDuration, runStartLabel, runStatusLabel, runStatusTheme } from "@/lib/agentRuns";
 import { formatDate, timeAgo } from "@/utils/datetime";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
 

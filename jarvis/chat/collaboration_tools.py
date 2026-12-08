@@ -10,7 +10,7 @@ import frappe
 
 READ_TOOLS = frozenset(
 	"""
-describe_customizations download_pdf download_vcard export_document export_excel
+compute describe_customizations download_pdf download_vcard export_document export_excel
 export_query find_skills get_balance_on get_bank_recon_inputs get_comments
 get_creation_context get_customer_outstanding get_doc get_employee_shift
 get_engagement_config get_exchange_rate get_file_pages get_fiscal_year
@@ -38,7 +38,7 @@ create_custom_skill create_dashboard create_dashboard_chart finish_app_learning_
 list_app_modules read_app_source get_cycle_count_inputs get_purchase_match_inputs get_receivables_review_inputs get_ticket_triage_inputs
 prepare_reorder_review recall record_agent_run record_app_wiki remember run_stock_variance_evaluation save_agent_dashboard stage_ticket_triage_proposals
 save_dashboard schedule_run update_wiki
-propose_agent save_agent propose_routine save_routine my_settings
+propose_agent save_agent propose_routine save_routine try_routine my_settings
 computer_open computer_browse computer_look computer_act computer_screenshot computer_shell
 computer_file computer_save computer_close web_search
 """.split()

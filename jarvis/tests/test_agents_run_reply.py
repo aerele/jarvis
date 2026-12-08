@@ -9,6 +9,7 @@ import json
 from unittest.mock import patch
 
 import frappe
+from frappe.tests.utils import FrappeTestCase
 
 from jarvis.agents import runner
 from jarvis.agents import steps as S
@@ -59,12 +60,72 @@ class TestRunReply(_Runner):
 		self.assertIn("Found 2 to dos today.", msg.content)
 		self.assertNotIn("<b>", msg.content)
 
+	def test_a_finished_test_says_so_in_the_message_and_stores_no_error(self):
+		conv = self.chat()
+		run = runner.start(
+			self.routine(self.list_step()),
+			trigger=runner.DRY_RUN,
+			run_user=OWNER,
+			chat=conv,
+		)
+		runner.execute(run)
+		self.assertFalse(frappe.db.get_value(RUN, run, "error"))
+		(msg,) = self.said(conv)
+		self.assertIn(runner.TEST_DONE, msg.content)
+
+	def test_a_test_that_prepared_nothing_carries_its_closing_line(self):
+		# The regression: the closing line rides in the state, never in the error column.
+		from jarvis.agents import run_reply
+
+		nothing = {S.GATE_KEY: {"2": {"items": [], "will": []}}, S.CLOSING_KEY: "Nothing to change."}
+		self.assertEqual(runner.test_line(nothing), f"{runner.TEST_DONE} Nothing to change.")
+		row = frappe._dict(trigger=runner.DRY_RUN, error=None)
+		self.assertIn("Nothing to change.", run_reply._closing(row, nothing, "completed"))
+		# With changes prepared, the plan's lines win; the notes always follow.
+		planned = {
+			S.GATE_KEY: {"2": {"items": [{"tool": "create_doc"}], "will": ["Create a ToDo."]}},
+			S.CLOSING_KEY: "Nothing to change.",
+			S.NOTES_KEY: ["Change 2 was skipped."],
+		}
+		self.assertEqual(
+			runner.test_line(planned), f"{runner.TEST_DONE} Create a ToDo. Change 2 was skipped."
+		)
+		# A find-only test has no plan: its closing line still shows.
+		self.assertEqual(
+			runner.test_line({S.CLOSING_KEY: "Found 2 to dos."}), f"{runner.TEST_DONE} Found 2 to dos."
+		)
+
+	def test_a_test_run_with_nothing_to_change_says_so_in_the_chat(self):
+		# The regression, end to end: _drive keeps the closing line in the state, run_reply reads it.
+		# setUp makes two source to dos; this list finds none, so the prepare step plans nothing
+		# and sets "Nothing to change." (runner._prepare, ``_nothing``).
+		conv = self.chat()
+		name, params, out = self.list_step()
+		params = {**params, "filters": {"description": ["like", f"{self.marker} none%"]}}
+		routine = self.routine(
+			(name, params, out),
+			(
+				"erp.create_draft",
+				{"doctype": "ToDo", "values_from": "todos", "fields": ["description"]},
+				"made",
+			),
+		)
+		run = runner.start(routine, trigger=runner.DRY_RUN, run_user=OWNER, chat=conv)
+		runner.execute(run)
+		row = frappe.db.get_value(RUN, run, ["status", "error", "state_json"], as_dict=True)
+		self.assertEqual((row.status, row.error), ("completed", None))
+		self.assertEqual(json.loads(row.state_json)[S.CLOSING_KEY], "Nothing to change.")
+		(msg,) = self.said(conv)
+		self.assertIn(runner.TEST_DONE, msg.content)
+		self.assertIn("Nothing to change.", msg.content)
+
 	def test_waiting_for_approval_posts_once_with_the_count(self):
 		conv = self.chat()
 		run = self.go(self.gated(), conv)
 		self.assertEqual(frappe.db.get_value(RUN, run, "status"), "waiting_approval")
 		(msg,) = self.said(conv)
-		self.assertIn("waiting for your answer before it changes anything: 2 change(s)", msg.content)
+		self.assertIn("waiting for your approval: 2 changes.", msg.content)
+		self.assertIn("[Review](", msg.content)
 		self.assertIn("/approvals/", msg.content)
 		from jarvis.agents import run_reply
 
@@ -196,6 +257,24 @@ class TestRunReply(_Runner):
 		self.assertLessEqual(len(msg.content), 4000)
 		self.assertTrue(msg.content.endswith("Open the run for the rest."))
 
+	def test_a_run_that_writes_reports_true_counts(self):
+		# BASE-3: counted from the run's committed changes, by the saved write step (the prepare
+		# record on the same step number does not hide it). "Run by itself": no card.
+		conv = self.chat()
+		routine = self.routine(
+			self.list_step(),
+			(
+				"erp.create_draft",
+				{"doctype": "ToDo", "values_from": "todos", "fields": ["description"]},
+				"made",
+			),
+			title="Copy to dos",
+		)
+		run = self.go(routine, conv)
+		self.assertEqual(frappe.db.get_value(RUN, run, "status"), "completed")
+		(msg,) = self.said(conv)
+		self.assertTrue(msg.content.startswith("Copy to dos finished.\nDone: 2 drafts made"), msg.content)
+
 	def test_the_note_for_the_next_turn_has_no_text_from_the_run(self):
 		from jarvis.chat import agent_notes
 
@@ -207,6 +286,38 @@ class TestRunReply(_Runner):
 		self.assertNotIn("Ignore", note["text"])
 		self.assertNotIn("evil", note["text"])
 		self.assertIn("already shown the result in this chat", note["text"])
+
+
+class TestRunReportCounts(FrappeTestCase):
+	"""BASE-3: the count lines of a run report, from the run's own records (no model)."""
+
+	def test_done_counts_committed_changes_by_the_kind_of_step(self):
+		from jarvis.agents import run_reply
+
+		kinds = {1: "erp.list", 2: "erp.send_email", 3: "erp.create_draft"}
+		committed = [f"2:{i}" for i in range(12)] + ["3:0", "2:0"]  # a repeated key counts once
+		self.assertEqual(run_reply.counts_of(committed, kinds, []), ["Done: 12 emails sent, 1 draft made"])
+
+	def test_skipped_counts_the_run_notes_and_empty_lines_are_left_out(self):
+		from jarvis.agents import run_reply
+
+		notes = ["Acme has no email, so it was skipped.", "", "Beta changed after the card was sent."]
+		self.assertEqual(run_reply.counts_of([], {}, notes), ["Skipped: 2"])
+		self.assertEqual(run_reply.counts_of([], {}, []), [])
+
+	def test_reads_and_unknown_keys_are_not_counted(self):
+		from jarvis.agents import run_reply
+
+		kinds = {1: "erp.list", 4: "erp.update", 5: "erp.upsert"}
+		committed = ["1:0", "junk", "9:1", "4:0", "4:1", "5:0"]
+		self.assertEqual(
+			run_reply.counts_of(committed, kinds, []), ["Done: 2 records updated, 1 record saved"]
+		)
+
+	def test_a_missing_run_has_no_count_lines(self):
+		from jarvis.agents import run_reply
+
+		self.assertEqual(run_reply.count_lines("no such run"), [])
 
 
 for _name in [n for n in dir(_Runner) if n.startswith("test_")]:

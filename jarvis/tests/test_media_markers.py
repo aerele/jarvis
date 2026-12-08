@@ -5,7 +5,10 @@ transports is covered by the worker / pump / recovery tests.
 """
 
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
+from urllib.parse import quote
+
+import frappe
 
 from jarvis.chat import generated_media as gm
 from jarvis.tests._gateway_fixtures import install_synthetic_runtime_profile
@@ -21,79 +24,46 @@ def setUpModule():
 
 
 class TestDetectMediaPaths(unittest.TestCase):
-	def test_local_image_marker(self):
-		self.assertEqual(gm.detect_media_paths(f"Here you go:\nMEDIA:{_IMG}"), [_IMG])
+	"""OD-10: a path the model wrote is never a fetch target, so detection returns ``[]`` for
+	every input that used to qualify. The marker lines are still found (``_media_lines``) and
+	validated (``_valid_media_path``): the strip and the content-overwrite gate depend on them."""
 
-	def test_case_insensitive(self):
-		self.assertEqual(gm.detect_media_paths(f"media:{_IMG}"), [_IMG])
-		self.assertEqual(gm.detect_media_paths(f"Media:{_IMG}"), [_IMG])
-
-	def test_surrounding_backticks(self):
-		self.assertEqual(gm.detect_media_paths(f"MEDIA:`{_IMG}`"), [_IMG])
-
-	def test_multiple_markers(self):
-		a = _ROOT + "tool-image-generation/a.png"
-		b = _ROOT + "tool-image-generation/b.jpg"
-		self.assertEqual(gm.detect_media_paths(f"MEDIA:{a}\nMEDIA:{b}"), [a, b])
-
-	def test_unicode_filename(self):
-		u = _ROOT + "tool-image-generation/图片---abcd1234.png"
-		self.assertEqual(gm.detect_media_paths(f"MEDIA:{u}"), [u])
-
-	def test_fenced_marker_is_consumed(self):
-		# Fence-UNAWARE by design (D2 leak-safety): a marker inside a balanced fence
-		# is detected too. Preserving a fenced example is a nicety we forgo so an
-		# UNbalanced fence can never swallow a real trailing marker.
-		self.assertEqual(gm.detect_media_paths(f"```\nMEDIA:{_IMG}\n```"), [_IMG])
-		self.assertEqual(gm.detect_media_paths(f"~~~\nMEDIA:{_IMG}\n~~~"), [_IMG])
-
-	def test_unbalanced_fence_does_not_swallow_real_marker(self):
-		# THE critical case: an odd number of fence lines before the real trailing
-		# marker. A fence-toggle scanner would be "in fence" and miss it -> leak +
-		# no image. Fence-unaware detection finds it.
-		reply = f"Here's the API:\n```python\nimport foo\nMEDIA:{_IMG}\n"
-		self.assertEqual(gm.detect_media_paths(reply), [_IMG])
-
-	def test_unicode_whitespace_indent_detected(self):
-		# the agent runtime's trimStart() strips NBSP / ideographic space; \s* matches.
-		self.assertEqual(gm.detect_media_paths(f" MEDIA:{_IMG}"), [_IMG])
-		self.assertEqual(gm.detect_media_paths(f"　MEDIA:{_IMG}"), [_IMG])
-
-	def test_ignored_mid_line(self):
-		# A "MEDIA:" NOT at the start of the line is never a dedicated protocol
-		# marker (the runtime's own contract requires line-start) - but as of the
-		# embedded-path detector (TestEmbeddedMediaPaths), the bare qualifying
-		# path itself is STILL found, since it now matches on ANY line. The two
-		# detectors are independent: this only proves the marker path finds
-		# nothing (there is no line-start "MEDIA:" line here).
-		text = f"see the file MEDIA:{_IMG} inline"
-		self.assertEqual([p for _, p in gm._media_lines(text)], [])
-
-	def test_external_url_excluded(self):
-		self.assertEqual(gm.detect_media_paths("MEDIA:https://example.com/x.png"), [])
-
-	def test_outside_media_root_excluded(self):
-		self.assertEqual(gm.detect_media_paths("MEDIA:/srv/test-gateway/credentials/x.png"), [])
-		self.assertEqual(gm.detect_media_paths("MEDIA:/etc/passwd.png"), [])
-
-	def test_traversal_excluded(self):
-		self.assertEqual(gm.detect_media_paths(f"MEDIA:{_ROOT}../../etc/passwd.png"), [])
-
-	def test_non_image_excluded(self):
-		self.assertEqual(gm.detect_media_paths(f"MEDIA:{_ROOT}tool-image-generation/report.pdf"), [])
-		# .svg is deliberately NOT in the raster-only allowlist
-		self.assertEqual(gm.detect_media_paths(f"MEDIA:{_ROOT}tool-image-generation/chart.svg"), [])
-
-	def test_empty_rel_excluded(self):
-		self.assertEqual(gm.detect_media_paths(f"MEDIA:{_ROOT}"), [])
-
-	def test_cap_per_turn(self):
-		many = "\n".join(f"MEDIA:{_ROOT}tool-image-generation/c{i}.png" for i in range(12))
-		self.assertEqual(len(gm.detect_media_paths(many)), gm._MAX_MEDIA_PER_TURN)
+	def test_every_former_positive_case_is_empty(self):
+		for text in (
+			f"Here you go:\nMEDIA:{_IMG}",
+			f"```\nMEDIA:{_IMG}\n```",
+			f"Attachment: {_IMG}",
+		):
+			with self.subTest(text=text):
+				self.assertEqual(gm.detect_media_paths(text), [])
 
 	def test_empty_and_none(self):
 		self.assertEqual(gm.detect_media_paths(""), [])
 		self.assertEqual(gm.detect_media_paths(None), [])
+
+	def test_media_lines_still_found(self):
+		# the strip depends on these: a marker line is found in every shape the runtime accepts
+		self.assertEqual([p for _, p in gm._media_lines(f"Here:\nMEDIA:{_IMG}")], [_IMG])
+		self.assertEqual([p for _, p in gm._media_lines(f"media:{_IMG}")], [_IMG])
+		self.assertEqual([p for _, p in gm._media_lines(f"MEDIA:`{_IMG}`")], [_IMG])
+		self.assertEqual([p for _, p in gm._media_lines(f"\u3000MEDIA:{_IMG}")], [_IMG])
+		# fence-unaware by design (D2 leak-safety): an unbalanced fence cannot hide a marker
+		self.assertEqual([p for _, p in gm._media_lines(f"```python\nimport foo\nMEDIA:{_IMG}\n")], [_IMG])
+
+	def test_ignored_mid_line(self):
+		# A "MEDIA:" NOT at the start of the line is never a dedicated protocol marker.
+		text = f"see the file MEDIA:{_IMG} inline"
+		self.assertEqual([p for _, p in gm._media_lines(text)], [])
+
+	def test_valid_media_path_rules_are_unchanged(self):
+		self.assertTrue(gm._valid_media_path(_IMG))
+		self.assertFalse(gm._valid_media_path("https://example.com/x.png"))
+		self.assertFalse(gm._valid_media_path("/srv/test-gateway/credentials/x.png"))
+		self.assertFalse(gm._valid_media_path("/etc/passwd.png"))
+		self.assertFalse(gm._valid_media_path(f"{_ROOT}../../etc/passwd.png"))
+		self.assertFalse(gm._valid_media_path(f"{_ROOT}tool-image-generation/report.pdf"))
+		self.assertFalse(gm._valid_media_path(f"{_ROOT}tool-image-generation/chart.svg"))  # raster only
+		self.assertFalse(gm._valid_media_path(_ROOT))
 
 	def test_has_media_marker(self):
 		# True for any MEDIA: line (qualifying OR not); False otherwise.
@@ -157,7 +127,8 @@ class TestEmbeddedMediaPaths(unittest.TestCase):
 
 	def test_attachment_line_detected_and_stripped(self):
 		text = f"Here's the bicycle.\nAttachment: {_IMG}"
-		self.assertEqual(gm.detect_media_paths(text), [_IMG])
+		self.assertEqual(gm.detect_media_paths(text), [])
+		self.assertEqual([p for _, p in gm._embedded_media_lines(text)], [_IMG])
 		self.assertEqual(gm.strip_media_lines(text), "Here's the bicycle.")
 		self.assertTrue(gm.has_embedded_media_path(text))
 		# has_media_marker stays MEDIA:-only - it must NOT see this embedded path.
@@ -165,14 +136,16 @@ class TestEmbeddedMediaPaths(unittest.TestCase):
 
 	def test_path_kwarg_quoted_detected_and_stripped(self):
 		text = f'1. type=image name="pic" mimeType=image/png path="{_IMG}"\nEnjoy!'
-		self.assertEqual(gm.detect_media_paths(text), [_IMG])
+		self.assertEqual(gm.detect_media_paths(text), [])
+		self.assertEqual([p for _, p in gm._embedded_media_lines(text)], [_IMG])
 		out = gm.strip_media_lines(text)
 		self.assertEqual(out, "Enjoy!")
 		self.assertNotIn("/home/node", out)
 
 	def test_markdown_image_detected_and_stripped(self):
 		text = f"Here you go.\n![the bicycle]({_IMG})\nEnjoy!"
-		self.assertEqual(gm.detect_media_paths(text), [_IMG])
+		self.assertEqual(gm.detect_media_paths(text), [])
+		self.assertEqual([p for _, p in gm._embedded_media_lines(text)], [_IMG])
 		self.assertEqual(gm.strip_media_lines(text), "Here you go.\nEnjoy!")
 
 	def test_outside_media_root_untouched(self):
@@ -208,19 +181,21 @@ class TestEmbeddedMediaPaths(unittest.TestCase):
 		# A MEDIA: marker line is claimed by the marker detector; the embedded
 		# scanner must skip it (no double strip / double cap consumption).
 		text = f"MEDIA:{_IMG}"
-		self.assertEqual(gm.detect_media_paths(text), [_IMG])
+		self.assertEqual([p for _, p in gm._embedded_media_lines(text)], [])
 
-	def test_cap_shared_across_marker_and_embedded(self):
+	def test_every_embedded_line_is_stripped_whatever_the_count(self):
 		marker_lines = [f"MEDIA:{_ROOT}tool-image-generation/m{i}.png" for i in range(5)]
 		embedded_lines = [f"Attachment: {_ROOT}tool-image-generation/e{i}.png" for i in range(5)]
-		text = "\n".join(marker_lines + embedded_lines)
-		self.assertEqual(len(gm.detect_media_paths(text)), gm._MAX_MEDIA_PER_TURN)
+		text = "\n".join(marker_lines + embedded_lines + ["done"])
+		self.assertEqual(gm.detect_media_paths(text), [])
+		self.assertEqual(gm.strip_media_lines(text), "done")
 
 	def test_only_first_valid_path_per_line(self):
 		a = _ROOT + "tool-image-generation/a.png"
 		b = _ROOT + "tool-image-generation/b.png"
 		text = f"Attachment: {a} (also see {b})"
-		self.assertEqual(gm.detect_media_paths(text), [a])
+		self.assertEqual(gm.detect_media_paths(text), [])
+		self.assertEqual([p for _, p in gm._embedded_media_lines(text)], [a])
 
 	def test_no_path_untouched(self):
 		text = "Attachment: nothing generated this turn."
@@ -239,140 +214,44 @@ def _streamed_response(status=200, body=b"PNGDATA", chunk=64 * 1024):
 	return cm
 
 
-class TestFetchMedia(unittest.TestCase):
-	def test_url_header_and_ws_to_http(self):
-		with patch("requests.get", return_value=_streamed_response()) as rget:
-			out = gm.fetch_media("ws://agent.host:9000", "tok123", _IMG)
-		self.assertEqual(out, b"PNGDATA")
-		args, kwargs = rget.call_args
-		url = args[0]
-		self.assertTrue(url.startswith("http://agent.host:9000/__test_gateway__/assistant-media?source="))
-		# the path is URL-encoded (slashes -> %2F), not raw
-		self.assertNotIn("/srv/test-gateway", url.split("source=", 1)[1])
-		self.assertEqual(kwargs["headers"]["Authorization"], "Bearer tok123")
-		self.assertFalse(kwargs["allow_redirects"])
-		self.assertTrue(kwargs["stream"])
-
-	def test_wss_to_https(self):
-		with patch("requests.get", return_value=_streamed_response()) as rget:
-			gm.fetch_media("wss://agent.host:9000", "t", _IMG)
-		self.assertTrue(rget.call_args[0][0].startswith("https://agent.host:9000/"))
-
-	def test_non_200_returns_none(self):
-		for code in (302, 404, 500):
-			with patch("requests.get", return_value=_streamed_response(status=code)):
-				self.assertIsNone(gm.fetch_media("ws://h:1", "t", _IMG))
-
-	def test_oversize_aborts(self):
-		big = b"x" * (gm._MAX_MEDIA_BYTES + 1)
-		with patch("requests.get", return_value=_streamed_response(body=big)):
-			self.assertIsNone(gm.fetch_media("ws://h:1", "t", _IMG))
-
-	def test_oversize_stops_reading_early(self):
-		# Guards the "streamed, do NOT buffer whole" property: a lazy body that
-		# raises if read past the cap must NOT be fully consumed.
-		chunk = 64 * 1024
-
-		def gen():
-			for _ in range((gm._MAX_MEDIA_BYTES // chunk) + 1):
-				yield b"x" * chunk
-			raise AssertionError("fetch_media kept reading past the size cap")
-
-		resp = Mock()
-		resp.status_code = 200
-		resp.iter_content = Mock(return_value=gen())
-		cm = Mock()
-		cm.__enter__ = Mock(return_value=resp)
-		cm.__exit__ = Mock(return_value=False)
-		with patch("requests.get", return_value=cm):
-			self.assertIsNone(gm.fetch_media("ws://h:1", "t", _IMG))
-
-	def test_missing_base_or_token(self):
-		self.assertIsNone(gm.fetch_media("", "t", _IMG))
-		self.assertIsNone(gm.fetch_media("ws://h:1", "", _IMG))
-
-	def test_request_exception_returns_none(self):
-		with patch("requests.get", side_effect=RuntimeError("boom")):
-			self.assertIsNone(gm.fetch_media("ws://h:1", "t", _IMG))
-
-
 class TestSeedMedia(unittest.TestCase):
-	def _patch_db(self, existing_canvas=None):
-		"""Patch frappe DB + save_file; capture the final set_value payload."""
-		self.saved = []
-		self.set_values = []
+	"""OD-10: ``seed_media`` fetches nothing. A stored Turn row from before the deploy may
+	still hand it paths; it logs once (count and message id, never a path) and returns ``[]``."""
 
-		def fake_save_file(name, content, dt, dn, is_private=1):
-			self.saved.append(name)
-			return Mock(file_url=f"/private/files/{name}")
-
-		def fake_get_value(dt, dn, field):
-			return existing_canvas
-
-		def fake_set_value(dt, dn, field, value):
-			self.set_values.append(value)
-
-		p1 = patch("frappe.utils.file_manager.save_file", side_effect=fake_save_file)
-		p2 = patch("frappe.db.get_value", side_effect=fake_get_value)
-		p3 = patch("frappe.db.set_value", side_effect=fake_set_value)
-		p4 = patch("frappe.db.commit")
-		return p1, p2, p3, p4
-
-	def test_seeds_and_builds_item(self):
+	def test_fetches_nothing_saves_nothing_and_logs_once(self):
 		a = _ROOT + "tool-image-generation/black-hole---abcd1234.png"
-		ps = self._patch_db(existing_canvas=None)
-		with ps[0], ps[1], ps[2], ps[3], patch.object(gm, "fetch_media", return_value=b"PNG"):
-			items = gm.seed_media("MSG-1", "ws://h:1", "tok", [a])
-		self.assertEqual(len(items), 1)
-		it = items[0]
-		self.assertEqual(it["type"], "image")
-		# source is the RELATIVE path (dedup key), NOT the brand/path-bearing absolute
-		self.assertEqual(it["source"], a[len(_ROOT) :])
-		self.assertNotIn("/home/node", it["source"])
-		self.assertEqual(it["title"], "Black Hole")  # uuid + ext stripped
-		self.assertTrue(it["file_url"].startswith("/private/files/jarvis-media-"))
-
-	def test_the_conversations_session_key_is_passed_to_the_fetch_when_known(self):
-		ps = self._patch_db(existing_canvas=None)
-		with ps[0], ps[1], ps[2], ps[3], patch.object(gm, "fetch_media_url", return_value=b"PNG") as fm:
-			with patch.object(gm, "_conversation_session_key", return_value="agent:main:dashboard:u1"):
-				gm.seed_media_urls("MSG-1", "ws://h:1", "tok", [_URL_ITEM])
-		self.assertEqual(fm.call_args.kwargs["expected_session_key"], "agent:main:dashboard:u1")
-
-	def test_skips_failed_fetch_and_logs(self):
-		ps = self._patch_db(existing_canvas=None)
 		with (
-			ps[0],
-			ps[1],
-			ps[2],
-			ps[3],
-			patch.object(gm, "fetch_media", return_value=None),
+			patch("frappe.utils.file_manager.save_file") as save,
+			patch("frappe.db.set_value") as set_value,
+			patch("requests.get") as fetch,
 			patch("frappe.log_error") as log,
 		):
-			items = gm.seed_media("MSG-1", "ws://h:1", "tok", [_IMG])
+			items = gm.seed_media("MSG-1", "ws://h:1", "tok", [a, _IMG])
 		self.assertEqual(items, [])
-		self.assertEqual(self.set_values, [])  # nothing written
-		log.assert_called_once()  # a silent fleet-wide degradation stays visible
+		fetch.assert_not_called()
+		save.assert_not_called()
+		set_value.assert_not_called()
+		log.assert_called_once()
+		kwargs = log.call_args.kwargs
+		self.assertEqual(kwargs["title"], "chat media: stored media path not fetched")
+		self.assertEqual(kwargs["reference_name"], "MSG-1")
+		self.assertIn("2 stored", kwargs["message"])
+		self.assertNotIn("tool-image-generation", kwargs["message"])
 
-	def test_dedups_by_source(self):
-		import json
-
-		# existing canvas stores the RELATIVE source key (what seed_media writes)
-		existing = json.dumps([{"name": "x", "type": "image", "source": _IMG_REL}])
-		ps = self._patch_db(existing_canvas=existing)
-		with ps[0], ps[1], ps[2], ps[3], patch.object(gm, "fetch_media", return_value=b"PNG") as fm:
-			items = gm.seed_media("MSG-1", "ws://h:1", "tok", [_IMG])
-		self.assertEqual(items, [])
-		fm.assert_not_called()  # already present (by rel key) -> never fetched
+	def test_a_failing_logger_never_reaches_the_caller(self):
+		with patch("frappe.log_error", side_effect=RuntimeError("down")):
+			self.assertEqual(gm.seed_media("MSG-1", "ws://h:1", "tok", [_IMG]), [])
 
 	def test_empty_sources(self):
-		with patch.object(gm, "fetch_media") as fm:
+		with patch("frappe.log_error") as log:
 			self.assertEqual(gm.seed_media("MSG-1", "ws://h:1", "tok", []), [])
-			fm.assert_not_called()
+			log.assert_not_called()
 
 
+_SESSION_KEY = "agent:main:dashboard:6f1c2b0e-8a4d-4c63-9d0e-3b8f5a7c9e21"
+_ATT_ID = "12345678-1234-1234-1234-123456789012"
 _URL_ITEM = {
-	"url": "/api/chat/media/outgoing/sk-enc/12345678-1234-1234-1234-123456789012/full.png",
+	"url": f"/api/chat/media/outgoing/{quote(_SESSION_KEY, safe='')}/{_ATT_ID}/full",
 	"mime_type": "image/png",
 }
 
@@ -382,7 +261,7 @@ class TestSeedMediaUrls(unittest.TestCase):
 	chat message itself) - a distinct delivery mechanism from seed_media's
 	native MEDIA:/embedded-path markers, but the same idempotent-dedup shape."""
 
-	def _patch_db(self, existing_canvas=None):
+	def _patch_db(self, existing_canvas=None, session_key=_SESSION_KEY):
 		self.saved = []
 		self.set_values = []
 
@@ -391,6 +270,11 @@ class TestSeedMediaUrls(unittest.TestCase):
 			return Mock(file_url=f"/private/files/{name}")
 
 		def fake_get_value(dt, dn, field):
+			# the seam reads the message's conversation, the conversation's key and the canvas
+			if (dt, field) == ("Jarvis Chat Message", "conversation"):
+				return "CONV-1"
+			if (dt, field) == ("Jarvis Conversation", "session_key"):
+				return session_key
 			return existing_canvas
 
 		def fake_set_value(dt, dn, field, value):
@@ -400,18 +284,23 @@ class TestSeedMediaUrls(unittest.TestCase):
 		p2 = patch("frappe.db.get_value", side_effect=fake_get_value)
 		p3 = patch("frappe.db.set_value", side_effect=fake_set_value)
 		p4 = patch("frappe.db.commit")
+		p5 = patch("frappe.get_all", return_value=[])  # no File with these bytes on the message
+		self.addCleanup(p5.stop)
+		p5.start()
 		return p1, p2, p3, p4
 
 	def test_seeds_and_builds_item(self):
 		ps = self._patch_db(existing_canvas=None)
 		with ps[0], ps[1], ps[2], ps[3], patch.object(gm, "fetch_media_url", return_value=b"PNG") as fm:
 			items = gm.seed_media_urls("MSG-1", "ws://h:1", "tok", [_URL_ITEM])
-		fm.assert_called_once_with("ws://h:1", "tok", _URL_ITEM["url"], mime_type="image/png")
+		fm.assert_called_once()
+		self.assertEqual(fm.call_args.args, ("ws://h:1", "tok", _URL_ITEM["url"]))
+		self.assertEqual(fm.call_args.kwargs["mime_type"], "image/png")
 		self.assertEqual(len(items), 1)
 		it = items[0]
 		self.assertEqual(it["type"], "image")
-		self.assertEqual(it["source"], "12345678-1234-1234-1234-123456789012")  # attachment id only
-		self.assertNotIn("sk-enc", it["source"])  # never the session-bearing url
+		self.assertEqual(it["source"], _ATT_ID)  # attachment id only
+		self.assertNotIn("dashboard", it["source"])  # never the session-bearing url
 		self.assertTrue(it["file_url"].startswith("/private/files/jarvis-media-"))
 
 	def test_skips_failed_fetch_and_logs(self):
@@ -421,19 +310,25 @@ class TestSeedMediaUrls(unittest.TestCase):
 			ps[1],
 			ps[2],
 			ps[3],
-			patch.object(gm, "fetch_media_url", return_value=None),
+			patch("requests.get", return_value=_streamed_media_url_response(content_type="text/html")),
 			patch("frappe.log_error") as log,
 		):
 			items = gm.seed_media_urls("MSG-1", "ws://h:1", "tok", [_URL_ITEM])
 		self.assertEqual(items, [])
 		log.assert_called_once()
+		fields = log.call_args.kwargs
+		self.assertEqual(fields["reference_name"], "MSG-1")
+		self.assertEqual(fields["reference_doctype"], "Jarvis Chat Message")
+		self.assertIn("content_type=1", fields["message"])
+		self.assertIn("conversation: CONV-1", fields["message"])
+		self.assertIn(f"attachments: {_ATT_ID}", fields["message"])
+		self.assertNotIn(_URL_ITEM["url"], fields["message"])
+		self.assertNotIn("dashboard", fields["message"])
 
 	def test_dedups_by_attachment_id(self):
 		import json
 
-		existing = json.dumps(
-			[{"name": "x", "type": "image", "source": "12345678-1234-1234-1234-123456789012"}]
-		)
+		existing = json.dumps([{"name": "x", "type": "image", "source": _ATT_ID}])
 		ps = self._patch_db(existing_canvas=existing)
 		with ps[0], ps[1], ps[2], ps[3], patch.object(gm, "fetch_media_url", return_value=b"PNG") as fm:
 			items = gm.seed_media_urls("MSG-1", "ws://h:1", "tok", [_URL_ITEM])
@@ -446,7 +341,7 @@ class TestSeedMediaUrls(unittest.TestCase):
 			fm.assert_not_called()
 
 	def test_type_derived_from_mime(self):
-		video_item = {"url": _URL_ITEM["url"].replace(".png", ".mp4"), "mime_type": "video/mp4"}
+		video_item = {**_URL_ITEM, "mime_type": "video/mp4"}
 		ps = self._patch_db(existing_canvas=None)
 		with ps[0], ps[1], ps[2], ps[3], patch.object(gm, "fetch_media_url", return_value=b"VID"):
 			items = gm.seed_media_urls("MSG-1", "ws://h:1", "tok", [video_item])
@@ -492,23 +387,91 @@ class TestFetchMediaUrl(unittest.TestCase):
 		with patch("requests.get", return_value=_streamed_media_url_response(status=404)):
 			self.assertIsNone(gm.fetch_media_url("ws://h:1", "t", _URL_ITEM["url"], mime_type="image/png"))
 
+	def test_malformed_url_is_refused_before_any_request(self):
+		url = _URL_ITEM["url"]
+		for invalid in (url + "\n", url + "?x=1", url + "#fragment", url.replace("%3A", "%zz", 1)):
+			with self.subTest(invalid), patch("requests.get") as request:
+				self.assertIsNone(gm.fetch_media_url("ws://h:1", "t", invalid))
+				request.assert_not_called()
 
-class TestTitleAndFilename(unittest.TestCase):
-	def test_pretty_title_strips_uuid(self):
-		self.assertEqual(
-			gm._pretty_media_title("black-hole---4de239c0-8d05-41e5-9f52-e404ee9f0b21.png"),
-			"Black Hole",
+
+class TestMediaRefusalWatch(unittest.TestCase):
+	alert = "chat media: block refusals need attention"
+
+	def test_alerts_on_any_format_drift_or_a_spike_in_refusals(self):
+		cases = (
+			(["reasons: bad_shape=1"], "bad_shape=1"),
+			(["reasons: bad_escape=1"], "bad_escape=1"),
+			(["reasons: other_session=6", "reasons: empty_key=5"], "empty_key=5, other_session=6"),
+			(["reasons: other_session=1"] * 250, "other_session=250"),
 		)
-		self.assertEqual(gm._pretty_media_title("sales_report.png"), "Sales Report")
+		now = frappe.utils.get_datetime("2026-12-02 12:00:00")
+		since = frappe.utils.get_datetime("2026-12-01 12:00:00")
+		for errors, expected in cases:
 
-	def test_pretty_title_length_capped(self):
-		self.assertLessEqual(len(gm._pretty_media_title("a" * 500 + ".png")), 80)
+			def get_error_page(doctype, *, limit_start, limit_page_length, **kwargs):
+				return errors[limit_start : limit_start + limit_page_length]
 
-	def test_safe_filename(self):
-		self.assertTrue(gm._safe_media_filename("a.png").startswith("jarvis-media-"))
-		self.assertTrue(gm._safe_media_filename("a.png").endswith(".png"))
-		# non-image ext -> forced .png
-		self.assertTrue(gm._safe_media_filename("weird.bin").endswith(".png"))
+			with (
+				self.subTest(expected=expected),
+				patch("frappe.utils.now_datetime", return_value=now),
+				patch("frappe.get_all", side_effect=get_error_page) as rows,
+				patch("frappe.db.exists", side_effect=[None, "RECENT-ALERT"]) as exists,
+				patch("frappe.log_error") as log,
+			):
+				gm.media_refusal_watch()
+				gm.media_refusal_watch()
+			log.assert_called_once()
+			self.assertEqual(log.call_args.kwargs["title"], self.alert)
+			message = log.call_args.kwargs["message"]
+			self.assertIn(f"{expected},", f"{message},")
+			self.assertEqual(
+				rows.call_args_list,
+				[
+					call(
+						"Error Log",
+						filters={
+							"method": [
+								"in",
+								["chat media: block refused", "chat media: block refused (format drift)"],
+							],
+							"creation": [">=", since],
+						},
+						pluck="error",
+						order_by="name asc",
+						limit_start=start,
+						limit_page_length=100,
+					)
+					for start in range(0, len(errors) + 1, 100)
+				]
+				* 2,
+			)
+			exists.assert_called_with("Error Log", {"method": self.alert, "creation": [">=", since]})
+
+	def test_stays_quiet_without_drift_at_or_below_the_threshold(self):
+		for errors in ([], ["reasons: other_session=7, empty_key=3\nmessage: bad_shape=9"]):
+			with (
+				self.subTest(errors),
+				patch("frappe.get_all", return_value=errors),
+				patch("frappe.db.exists", return_value=None),
+				patch("frappe.log_error") as log,
+			):
+				gm.media_refusal_watch()
+			log.assert_not_called()
+
+
+class TestMarkerWithoutBlockLog(unittest.TestCase):
+	def test_log_write_failure_warns_with_only_the_count(self):
+		with (
+			patch.object(gm, "_message_canvas", return_value=[]),
+			patch("frappe.db.exists", return_value=None),
+			patch("frappe.log_error", side_effect=RuntimeError("private details")),
+			patch("frappe.logger") as logger,
+		):
+			gm.log_marker_without_block("MSG-1", 3)
+		logger.return_value.warning.assert_called_once_with(
+			"%s: Error Log %s (count=%s)", "chat media: marker stripped without block", "write failed", 3
+		)
 
 
 class TestRedactFinalWithMedia(unittest.TestCase):
@@ -524,7 +487,7 @@ class TestRedactFinalWithMedia(unittest.TestCase):
 				f"Here you go:\nMEDIA:{_IMG}", run_id="R1"
 			)
 		self.assertEqual(text, "Here you go:")  # MEDIA line stripped before redact
-		self.assertEqual(rels, [_IMG])
+		self.assertEqual(rels, [])  # OD-10: a path the model wrote is never fetched
 		self.assertTrue(marked)
 
 	def test_non_raster_marker_stripped_flag_without_rels(self):
@@ -548,7 +511,7 @@ class TestRedactFinalWithMedia(unittest.TestCase):
 		with patch("jarvis.chat.egress_rules.redact_and_flag", side_effect=lambda t, **k: t):
 			text, rels, marked = egress_rules.redact_final_with_media(f"Attachment: {_IMG}", run_id="R1")
 		self.assertEqual(text, "")
-		self.assertEqual(rels, [_IMG])
+		self.assertEqual(rels, [])  # OD-10: stripped, never fetched
 		self.assertTrue(marked)
 
 	def test_no_marker_returns_empty_rels(self):
@@ -730,6 +693,22 @@ class TestSeedBlockWiring(unittest.TestCase):
 				turn_handler.persist_rich_outputs("MSG-1", "C1", "u@x", "run1", 0)
 		harvest.assert_not_called()
 
+	def test_harvest_history_reads_the_transcript_once(self):
+		# A final that beat the lifecycle end frame (the only carrier of a stripped MEDIA: line)
+		# asks for ONE transcript read: no polling, unlike a yield continuation.
+		from jarvis.chat import turn_handler
+
+		with patch.object(turn_handler, "_harvest_post_yield_media", return_value=([], [])) as harvest:
+			with (
+				patch("frappe.get_single", return_value=Mock(agent_url="ws://h:1")),
+				patch("frappe.db.get_value", side_effect=self._ordinary_message_value()),
+				patch("frappe.get_all", return_value=[]),
+				patch("jarvis.chat.canvas.persist_canvases", return_value=[]),
+				patch("jarvis.chat.turn_handler._publish_to_user"),
+			):
+				turn_handler.persist_rich_outputs("MSG-1", "C1", "u@x", "run1", 0, harvest_history=True)
+		harvest.assert_called_once_with("C1", 0, poll=False)
+
 	def test_yield_continuation_with_media_already_present_skips_harvest(self):
 		from jarvis.chat import turn_handler
 
@@ -762,7 +741,7 @@ class TestSeedBlockWiring(unittest.TestCase):
 				patch("jarvis.chat.turn_handler._publish_to_user"),
 			):
 				turn_handler.persist_rich_outputs("MSG-1", "C1", "u@x", "run1", 123, yield_continuation=True)
-		harvest.assert_called_once_with("C1", 123)
+		harvest.assert_called_once_with("C1", 123, poll=True)
 		sm.assert_called_once_with("MSG-1", "ws://h:1", "tok", [_IMG])
 
 
@@ -786,69 +765,69 @@ class TestRecoveryStrip(unittest.TestCase):
 		self.assertNotIn("/home/node", out)
 
 
-_URL_MSG_IMG = "/api/chat/media/outgoing/sk/12345678-1234-1234-1234-123456789012/full.png"
+_URL_MSG_IMG = f"/api/chat/media/outgoing/{quote(_SESSION_KEY, safe='')}/{_ATT_ID}/full"
 
 
 class TestScanHistoryForMedia(unittest.TestCase):
-	"""The deferred-reply yield's actual media arrives as SEPARATE transcript
-	messages after the continuation's own final - _scan_history_for_media is
-	the pure extractor _harvest_post_yield_media polls chat.history with."""
+	"""The deferred-reply yield's actual media arrives as SEPARATE transcript messages
+	after the continuation's own final - _scan_history_for_media is the pure extractor
+	_harvest_post_yield_media polls chat.history with. OD-10: only the media BLOCKS are
+	taken; a ``MEDIA:`` path the model wrote is never extracted."""
 
-	def test_media_line_extracted(self):
+	@staticmethod
+	def _block_msg(timestamp=5000, **extra):
+		return {
+			"role": "assistant",
+			"content": [{"type": "image", "url": _URL_MSG_IMG, "mimeType": "image/png"}],
+			"timestamp": timestamp,
+			**extra,
+		}
+
+	def test_media_line_is_not_extracted(self):
 		from jarvis.chat.turn_handler import _scan_history_for_media
 
 		msg = {"role": "assistant", "content": f"here\nMEDIA:{_IMG}", "timestamp": 5000}
-		rels, urls = _scan_history_for_media([msg], turn_start_ms=1000)
-		self.assertEqual(rels, [_IMG])
-		self.assertEqual(urls, [])
+		self.assertEqual(_scan_history_for_media([msg], turn_start_ms=1000), ([], []))
 
 	def test_image_block_extracted(self):
 		from jarvis.chat.turn_handler import _scan_history_for_media
 
-		msg = {
-			"role": "assistant",
-			"content": [{"type": "image", "url": _URL_MSG_IMG, "mimeType": "image/png"}],
-			"timestamp": 5000,
-		}
-		rels, urls = _scan_history_for_media([msg], turn_start_ms=1000)
+		rels, urls = _scan_history_for_media([self._block_msg()], turn_start_ms=1000)
 		self.assertEqual(rels, [])
 		self.assertEqual(urls, [{"url": _URL_MSG_IMG, "mime_type": "image/png"}])
 
 	def test_timestamp_filter_excludes_older_messages(self):
 		from jarvis.chat.turn_handler import _scan_history_for_media
 
-		old = {"role": "assistant", "content": f"MEDIA:{_IMG}", "timestamp": 500}
-		rels, urls = _scan_history_for_media([old], turn_start_ms=1000)
-		self.assertEqual((rels, urls), ([], []))
+		self.assertEqual(_scan_history_for_media([self._block_msg(timestamp=500)], 1000), ([], []))
+		self.assertEqual(
+			_scan_history_for_media([self._block_msg(timestamp=1000)], 1000)[1],
+			[{"url": _URL_MSG_IMG, "mime_type": "image/png"}],
+		)
 
 	def test_non_assistant_role_skipped(self):
 		from jarvis.chat.turn_handler import _scan_history_for_media
 
-		msg = {"role": "user", "content": f"MEDIA:{_IMG}", "timestamp": 5000}
-		rels, urls = _scan_history_for_media([msg], turn_start_ms=1000)
-		self.assertEqual((rels, urls), ([], []))
+		self.assertEqual(_scan_history_for_media([self._block_msg(role="user")], 1000), ([], []))
 
-	def test_media_line_preferred_over_image_block(self):
-		# The live capture shows the runtime posting the SAME image both ways -
-		# a MEDIA: text message AND an image-block message. Only one must seed.
+	def test_a_media_line_and_a_block_give_the_block_only(self):
+		# The live capture shows the runtime posting the SAME image both ways - a MEDIA: text
+		# message AND an image-block message. The path is never taken; the block is.
 		from jarvis.chat.turn_handler import _scan_history_for_media
 
 		media_msg = {"role": "assistant", "content": f"MEDIA:{_IMG}", "timestamp": 5000}
-		block_msg = {
-			"role": "assistant",
-			"content": [{"type": "image", "url": _URL_MSG_IMG, "mimeType": "image/png"}],
-			"timestamp": 5001,
-		}
-		rels, urls = _scan_history_for_media([media_msg, block_msg], turn_start_ms=1000)
-		self.assertEqual(rels, [_IMG])
-		self.assertEqual(urls, [])
+		rels, urls = _scan_history_for_media([media_msg, self._block_msg(timestamp=5001)], 1000)
+		self.assertEqual(rels, [])
+		self.assertEqual(urls, [{"url": _URL_MSG_IMG, "mime_type": "image/png"}])
 
 	def test_no_timestamp_field_is_not_filtered_out(self):
 		from jarvis.chat.turn_handler import _scan_history_for_media
 
-		msg = {"role": "assistant", "content": f"MEDIA:{_IMG}"}
-		rels, urls = _scan_history_for_media([msg], turn_start_ms=1000)
-		self.assertEqual(rels, [_IMG])
+		msg = self._block_msg()
+		del msg["timestamp"]
+		self.assertEqual(
+			_scan_history_for_media([msg], 1000)[1], [{"url": _URL_MSG_IMG, "mime_type": "image/png"}]
+		)
 
 	def test_nothing_found_returns_empty(self):
 		from jarvis.chat.turn_handler import _scan_history_for_media
@@ -881,20 +860,29 @@ class TestHarvestPostYieldMediaPolling(unittest.TestCase):
 			calls["n"] += 1
 			if calls["n"] < 3:
 				return {"messages": []}
-			return {"messages": [{"role": "assistant", "content": f"MEDIA:{_IMG}", "timestamp": 999999}]}
+			return {
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [{"type": "image", "url": _URL_MSG_IMG, "mimeType": "image/png"}],
+						"timestamp": 999999,
+					}
+				]
+			}
 
 		sess = Mock()
 		sess.get_history = Mock(side_effect=fake_get_history)
 		settings = Mock(agent_url="ws://h:1")
 
 		with (
-			patch("frappe.db.get_value", return_value="sk-1"),
+			patch("frappe.db.get_value", return_value=_SESSION_KEY),
 			patch("frappe.get_single", return_value=settings),
 			patch("jarvis.chat.agent_session_pool.checkout", self._fake_checkout(sess)),
 			patch("time.sleep", return_value=None),
 		):
 			rels, urls = turn_handler._harvest_post_yield_media("C1", turn_start_ms=0)
-		self.assertEqual(rels, [_IMG])
+		self.assertEqual(rels, [])
+		self.assertEqual(urls, [{"url": _URL_MSG_IMG, "mime_type": "image/png"}])
 		self.assertEqual(calls["n"], 3)
 
 	def test_gives_up_after_the_cap(self):
@@ -919,7 +907,7 @@ class TestHarvestPostYieldMediaPolling(unittest.TestCase):
 			clock["now"] += s
 
 		with (
-			patch("frappe.db.get_value", return_value="sk-1"),
+			patch("frappe.db.get_value", return_value=_SESSION_KEY),
 			patch("frappe.get_single", return_value=settings),
 			patch("jarvis.chat.agent_session_pool.checkout", self._fake_checkout(sess)),
 			patch("time.sleep", side_effect=fake_sleep),
@@ -928,6 +916,24 @@ class TestHarvestPostYieldMediaPolling(unittest.TestCase):
 			rels, urls = turn_handler._harvest_post_yield_media("C1", turn_start_ms=0)
 		self.assertEqual((rels, urls), ([], []))
 		self.assertGreaterEqual(calls["n"], 1)
+
+	def test_a_single_read_does_not_poll(self):
+		# The finalize path asks for one read: polling there would hold the turn for the full timeout.
+		from jarvis.chat import turn_handler
+
+		sess = Mock()
+		sess.get_history = Mock(return_value={"messages": []})
+		sleep = Mock()
+		with (
+			patch("frappe.db.get_value", return_value=_SESSION_KEY),
+			patch("frappe.get_single", return_value=Mock(agent_url="ws://h:1")),
+			patch("jarvis.chat.agent_session_pool.checkout", self._fake_checkout(sess)),
+			patch("time.sleep", sleep),
+		):
+			result = turn_handler._harvest_post_yield_media("C1", turn_start_ms=0, poll=False)
+		self.assertEqual(result, ([], []))
+		self.assertEqual(sess.get_history.call_count, 1)
+		sleep.assert_not_called()
 
 	def test_missing_session_key_short_circuits(self):
 		from jarvis.chat import turn_handler
@@ -941,3 +947,166 @@ class TestHarvestPostYieldMediaPolling(unittest.TestCase):
 
 if __name__ == "__main__":
 	unittest.main()
+
+
+class TestDetachedMediaWatch(unittest.TestCase):
+	"""A turn whose media-generation tool ran as a detached task (it returns at once and the
+	media lands in the transcript later) gets a background watch instead of losing the media."""
+
+	def _persist(self, *, detached, media_urls=None, yield_continuation=False):
+		from jarvis.chat import turn_handler
+
+		with (
+			patch.object(turn_handler, "_turn_started_detached_media", return_value=detached),
+			patch.object(turn_handler, "_harvest_post_yield_media", return_value=([], [])),
+			patch("frappe.enqueue") as enqueue,
+			patch("frappe.get_single", return_value=Mock(agent_url="ws://h:1")),
+			patch("frappe.db.get_value", side_effect=TestSeedBlockWiring._ordinary_message_value()),
+			patch("frappe.get_all", return_value=[]),
+			patch("jarvis.chat.canvas.persist_canvases", return_value=[]),
+			patch("jarvis.chat.generated_media.seed_media", return_value=[]),
+			patch("jarvis.chat.generated_media.seed_media_urls", return_value=[]),
+			patch("jarvis.chat.turn_handler._publish_to_user"),
+		):
+			turn_handler.persist_rich_outputs(
+				"MSG-1", "C1", "u@x", "run1", 0, media_urls=media_urls, yield_continuation=yield_continuation
+			)
+		return [c for c in enqueue.call_args_list if c.args and c.args[0].endswith("harvest_detached_media")]
+
+	def test_a_detached_media_turn_without_media_is_watched(self):
+		calls = self._persist(detached=True)
+		self.assertEqual(len(calls), 1)
+		self.assertEqual(calls[0].kwargs["job_id"], "jarvis-detached-media:MSG-1")
+
+	def test_no_watch_when_the_media_already_came_back_or_no_media_tool_ran(self):
+		self.assertEqual(self._persist(detached=True, media_urls=[{"url": "/x", "mime_type": None}]), [])
+		self.assertEqual(self._persist(detached=False), [])
+
+	def test_the_yield_path_keeps_its_inline_harvest(self):
+		self.assertEqual(self._persist(detached=True, yield_continuation=True), [])
+
+	def test_the_watch_attaches_what_it_finds_with_the_long_timeout(self):
+		from jarvis.chat import turn_handler
+
+		found = [{"url": "/api/chat/media/outgoing/s/x/full", "mime_type": "image/png"}]
+		with (
+			patch.object(turn_handler, "_harvest_post_yield_media", return_value=([], found)) as harvest,
+			patch.object(turn_handler, "persist_rich_outputs") as persist,
+		):
+			turn_handler.harvest_detached_media("MSG-1", "C1", "u@x", "run1", 5)
+		self.assertEqual(harvest.call_args.kwargs["timeout_s"], turn_handler._DETACHED_MEDIA_POLL_TIMEOUT_S)
+		persist.assert_called_once_with("MSG-1", "C1", "u@x", "run1", 5, media_rels=[], media_urls=found)
+
+	def test_the_watch_gives_up_quietly(self):
+		from jarvis.chat import turn_handler
+
+		with (
+			patch.object(turn_handler, "_harvest_post_yield_media", return_value=([], [])),
+			patch.object(turn_handler, "persist_rich_outputs") as persist,
+		):
+			turn_handler.harvest_detached_media("MSG-1", "C1", "u@x", "run1", 5)
+		persist.assert_not_called()
+
+	def test_detection_looks_only_at_this_turns_tool_rows(self):
+		from jarvis.chat import turn_handler
+
+		with (
+			patch("frappe.db.get_value", return_value=7),
+			patch("frappe.get_all", return_value=["ROW"]) as get_all,
+		):
+			self.assertTrue(turn_handler._turn_started_detached_media("C1", "MSG-1"))
+		filters = get_all.call_args.kwargs["filters"]
+		self.assertEqual(filters["seq"], [">", 7])
+		self.assertEqual(filters["role"], "tool")
+		self.assertIn("image_generate", filters["tool_name"][1])
+
+
+class TestTicketedMediaDownload(unittest.TestCase):
+	"""From 2026.11 the media route refuses the device bearer; a one-time ticket from
+	``artifacts.download`` (issued over the device's own session) is the download path."""
+
+	_ITEM = {**_URL_ITEM, "artifact_id": "artifact_managed_image_12345678-1234-1234-1234-123456789012"}
+
+	def test_the_scanner_keeps_the_artifact_id(self):
+		from jarvis.chat.agent_client import _chat_final_media_urls
+
+		block = {
+			"type": "image",
+			"url": _URL_ITEM["url"],
+			"mimeType": "image/png",
+			"artifactId": self._ITEM["artifact_id"],
+		}
+		self.assertEqual(
+			_chat_final_media_urls({"message": {"content": [block]}}),
+			[{"url": _URL_ITEM["url"], "mime_type": "image/png", "artifact_id": self._ITEM["artifact_id"]}],
+		)
+
+	def _seed(self, item, session_key, *, bearer=None, ticket=b"PNG"):
+		# The seeder reads the session key from the conversation, never from the caller.
+		ps = TestSeedMediaUrls._patch_db(self, existing_canvas=None, session_key=session_key)
+		with (
+			ps[0],
+			ps[1],
+			ps[2],
+			ps[3],
+			patch.object(gm, "fetch_media_url", return_value=bearer),
+			patch.object(gm, "fetch_media_by_ticket", return_value=ticket) as tk,
+			patch("frappe.log_error"),
+		):
+			items = gm.seed_media_urls("MSG-1", "ws://h:1", "tok", [item])
+		return items, tk
+
+	def test_a_refused_bearer_falls_back_to_a_ticket(self):
+		items, tk = self._seed(self._ITEM, _SESSION_KEY)
+		tk.assert_called_once_with("ws://h:1", _SESSION_KEY, self._ITEM["artifact_id"], mime_type="image/png")
+		self.assertEqual(len(items), 1)
+
+	def test_no_ticket_without_an_artifact_id_or_session_key(self):
+		for item, sk in ((_URL_ITEM, _SESSION_KEY), (self._ITEM, "")):
+			items, tk = self._seed(item, sk)
+			tk.assert_not_called()
+			self.assertEqual(items, [])
+
+	def test_a_block_from_another_session_gets_no_ticket(self):
+		# The ticket is asked for only after the block passed the conversation's session check.
+		items, tk = self._seed(self._ITEM, "agent:main:dashboard:someone-else")
+		tk.assert_not_called()
+		self.assertEqual(items, [])
+
+	def test_a_working_bearer_needs_no_ticket(self):
+		items, tk = self._seed(self._ITEM, _SESSION_KEY, bearer=b"PNG")
+		tk.assert_not_called()
+		self.assertEqual(len(items), 1)
+
+	def _ticket(self, returned_url):
+		sess = Mock()
+		sess._request.return_value = {"ok": True, "payload": {"url": returned_url}}
+		pool = MagicMock()
+		pool.checkout.return_value.__enter__.return_value = sess
+		with (
+			patch("jarvis.chat.agent_session_pool.checkout", pool.checkout),
+			patch.object(gm, "fetch_media_url", return_value=b"PNG") as fm,
+		):
+			out = gm.fetch_media_by_ticket("http://h:1", _SESSION_KEY, "artifact_x", mime_type="image/png")
+		return out, sess, fm
+
+	def test_the_ticket_is_downloaded_without_a_bearer_on_the_same_session(self):
+		url = _URL_ITEM["url"] + "?mediaTicket=abc"
+		out, sess, fm = self._ticket(url)
+		self.assertEqual(out, b"PNG")
+		self.assertEqual(sess._request.call_args.args[0], "artifacts.download")
+		fm.assert_called_once_with("http://h:1", "", url, mime_type="image/png", ticketed=True)
+
+	def test_an_untrusted_or_ticketless_url_is_refused(self):
+		other = (
+			_URL_ITEM["url"].replace(quote(_SESSION_KEY, safe=""), "agent%3Amain%3Aother") + "?mediaTicket=1"
+		)
+		for bad in (
+			"https://evil.example/x?mediaTicket=1",
+			_URL_ITEM["url"],
+			"/api/other?mediaTicket=1",
+			other,
+		):
+			out, _, fm = self._ticket(bad)
+			self.assertIsNone(out)
+			fm.assert_not_called()

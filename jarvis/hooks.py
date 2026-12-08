@@ -282,6 +282,9 @@ after_migrate = [
 	# Holiday touch: rotate the cache generation so a release's matcher fixes apply at once
 	# (migrate clears the cache but not the persistent jarvis:holiday: prefix). Never raises.
 	"jarvis.holiday_touch.cache.on_after_migrate",
+	# Shipped site templates (TPL-2 S5): import jarvis/agents/agent_templates/*.json as read-only
+	# aerele.<slug> rows. A fault is logged, never raised. install.after_install runs it too.
+	"jarvis.agents.site_templates.shipped.after_migrate",
 ]
 
 # Scheduled Tasks
@@ -293,10 +296,15 @@ scheduler_events = {
 			# Shared delivery recovery also runs with rollout/admission off.
 			# Never re-send an ambiguous model request or revive an owner session.
 			"jarvis.chat.collaboration_recovery.sweep",
+			# Re-queue trigger evaluations held back by an image-update hold once it lifts.
+			"jarvis.triggers.llm_action.release_held",
 			# Kept computer work folders (Amendments 30): queue a check of each open computer
 			# (a save every 5 minutes when it changed, the final save of one that is going).
 			# Only enqueues; one config read when the site keeps nothing.
 			"jarvis.agents.computer_keep.tick",
+			# SLC-T1: start routine events kept while their routine was busy (one indexed
+			# query when nothing is kept).
+			"jarvis.agents.trigger_pending.drain",
 		],
 		"*/5 * * * *": [
 			# Telegram change cards past their 10 minutes: closed, message edited (Amendments 26).
@@ -310,6 +318,9 @@ scheduler_events = {
 			"jarvis.intake.worker.pump",
 			# Agent routines: start the schedule routines that are due (bounded per tick).
 			"jarvis.agents.triggers.run_due_routines",
+			# User agents: ask for one push while an agent waits for one nobody will send (a
+			# busy or failed re-push after a pool change); backs off, one small read when none waits.
+			"jarvis.chat.user_agent_sync.retry_pending",
 			"jarvis.chat.stale_scan.scan_and_mark_errored",
 			# Phase-0 admission backstop (chat concurrency, WP-0): reclaim lost
 			# reservations, reconcile dispatching Turn rows against Message truth,
@@ -438,6 +449,12 @@ scheduler_events = {
 			# small table) when nothing is due.
 			"jarvis.chat.feedback_outbox.retry_due",
 			"jarvis.tools._export.jobs.reap",
+			# SLC-T2: sweep the "state reached" routines that are due (every 15 min each,
+			# bounded per tick; one indexed query when none are due).
+			"jarvis.agents.trigger_state.run_state_sweeps",
+			# SLC-T4: poll the app-event routines that are due (every 5 min each, at most
+			# 10 per site; one indexed query when none are due).
+			"jarvis.agents.trigger_apps.poll_app_events",
 		],
 		"*/2 * * * *": [
 			"jarvis.chat.turn_recovery.recover_pending_turns",
@@ -535,6 +552,8 @@ scheduler_events = {
 		# rate is high enough to suggest a sick gateway (deduped to roughly
 		# once a day inside the function).
 		"jarvis.chat.turn_recovery.recovery_rate_watch",
+		# Alert on media block format drift or a spike in session refusals.
+		"jarvis.chat.generated_media.media_refusal_watch",
 		# Plan-05 D2 (review P0-04): revoke + erase expired, unsaved pending OAuth
 		# captures so an abandoned chat-subscription sign-in never leaves a live
 		# provider token at rest. Retries transient revoke failures under a bounded
@@ -546,6 +565,7 @@ scheduler_events = {
 	# (0 * * * *) enqueues on the long queue (scheduled_job_type.get_queue_name).
 	"hourly_long": [
 		"jarvis.activity_rollup.rollup_days",
+		"jarvis.chat.file_owner_fix.sweep",  # Remove in the chat File owner fix sunset release (OD-DF-7).
 	],
 	"daily": [
 		"jarvis.onboarding.scheduled_sync_connection",
@@ -556,6 +576,9 @@ scheduler_events = {
 		"jarvis.agents.telegram_buttons.purge",  # Telegram next-step buttons expired over a day ago.
 		"jarvis.agents.telegram_groups.purge_asks",  # Telegram group ask rows over 30 days old (Amendments 29).
 		"jarvis.agents.computer_keep.purge_unused",  # kept computer work folders unused 30 days (Amendments 30).
+		# Security review finding 11: agents with a stack pin are pushed again once a day, so a
+		# share lost through a removed role or a disabled user takes the stack away within a day.
+		"jarvis.agents.stacks.pins.resync_pinned_daily",
 		# C2 (2026-06-16 review): nudge operators when the bench's
 		# agent_token is approaching or past its configured max age.
 		# Daily is plenty - the warning window is 7 days.
@@ -566,15 +589,17 @@ scheduler_events = {
 		# Skills-area rework (DESIGN.md section 3): daily backstops for the
 		# Personalise question bank. materialize_questions_daily mints questions
 		# for Proposed learned-pattern findings that missed the immediate
-		# lifecycle hook (per-user daily cap + dedupe); materialize_rule_questions
+		# lifecycle hook (per-user daily cap + dedupe; currently off, see
+		# questions.LEARNING_QUESTIONS_SHOWN); materialize_rule_questions
 		# fans admin-authored question rules out to in-scope users (uncapped).
 		"jarvis.learning.questions.materialize_questions_daily",
 		"jarvis.learning.questions.materialize_rule_questions",
-		# Daily chat-transcript question mining: mine recent conversations into
-		# learned-pattern candidates whose Personalise questions confirm the
-		# finding; answers ride the existing note -> wiki/skill pipeline
-		# (self-gating; see jarvis/learning/chat_mining.py).
+		# Daily chat habit mining: collect presentation habits (report format,
+		# answer length...) from recent chats as preference suggestions, offered
+		# later as an in-chat card (self-gating; see jarvis/learning/chat_mining.py).
 		"jarvis.learning.chat_mining.process_daily",
+		# Settle in-chat preference cards left unanswered for a day.
+		"jarvis.learning.preference_suggest.daily_housekeeping",
 		# Daily push of the User/Role/Org wiki-utilization graph to admin (the
 		# DB-only scope/role tiers; admin overlays telemetry activity). Not on
 		# every wiki save — too chatty for an analytics view.
@@ -767,6 +792,9 @@ doc_events["Jarvis Conversation"] = {
 	"on_update": "jarvis.chat.sharing.on_conversation_update",
 	"on_trash": [
 		"jarvis.chat.collaboration_lifecycle.on_conversation_trash",
+		# Drop preference evidence and card anchors that point at the chat, or
+		# every later save of those suggestions fails the link check.
+		"jarvis.learning.preference_suggest.on_conversation_trash",
 		"jarvis.chat.admission.on_conversation_trash",
 		# Slice B: delete the conversation's Jarvis Import Announcement rows so the
 		# Link never blocks deletion (LinkExistsError) or orphans the poll.
@@ -876,7 +904,8 @@ for _trigger_event in (
 
 # Agent routines: start document-event routines. One cached map read per save when the
 # doctype has no routine; never raises into the save (jarvis.agents.triggers.on_doc_event).
-for _routine_event in ("after_insert", "on_update", "on_submit"):
+# SLC-T1 adds on_cancel.
+for _routine_event in ("after_insert", "on_update", "on_submit", "on_cancel"):
 	_merge_doc_event(_star_doc_events, _routine_event, "jarvis.agents.triggers.on_doc_event")
 
 # Document Intake: watch File uploads (folder rules on insert, record rules when a
@@ -932,6 +961,35 @@ for _guard_handler, _guard_events in (
 ):
 	for _guard_event in _guard_events:
 		_merge_doc_event(_star_doc_events, _guard_event, _guard_handler, first=True)
+
+# SEC-4 (M-041, jarvis.tools._agent_mail): while a user agent's tool call runs, mail it would
+# send is refused at the mail layer itself, whatever method asked for it: every message Frappe
+# builds in the request, every Email Queue row, an outgoing Communication, and the records
+# that make the site send mail later. A no-op outside such a call; a customer's Notification
+# or document Server Script that fires on the agent's save stays free. before_validate also
+# runs under flags.ignore_validate.
+make_email_body_message = ["jarvis.tools._agent_mail.guard_mail_body"]
+for _mail_doctype, _mail_event in (
+	("Email Queue", "before_validate"),
+	("Communication", "before_insert"),
+	("Notification", "before_validate"),
+	("Auto Email Report", "before_validate"),
+	("Newsletter", "before_validate"),
+	("Email Template", "before_validate"),
+	("Email Account", "before_validate"),
+	("Email Domain", "before_validate"),
+	("Email Digest", "before_validate"),
+	("Process Statement Of Accounts", "before_validate"),
+	("Email Campaign", "before_validate"),
+	("Auto Repeat", "before_validate"),
+	("Payment Request", "before_validate"),
+):
+	_merge_doc_event(
+		doc_events.setdefault(_mail_doctype, {}),
+		_mail_event,
+		"jarvis.tools._agent_mail.guard_mail_doc",
+		first=True,
+	)
 
 # Jarvis Trigger Activity is an append-only log; frappe's standard Log
 # Settings clearing reaps rows older than 90 days (the controller's
@@ -1049,6 +1107,9 @@ permission_query_conditions.update(
 		# Uploaders read their own Intake rows only; Script/LLM rows stay managers-only.
 		"Jarvis Trigger Activity": "jarvis.triggers.activity_permissions.activity_query_conditions",
 		"Jarvis Personalise Question": "jarvis.chat.personalise_permissions.personalise_question_query_conditions",
+		# Personal preferences + in-chat suggestions: own rows only, keyed on `user`.
+		"Jarvis User Preference": "jarvis.chat.preference_permissions.preference_query_conditions",
+		"Jarvis Preference Suggestion": "jarvis.chat.preference_permissions.suggestion_query_conditions",
 	}
 )
 has_permission.update(
@@ -1056,6 +1117,8 @@ has_permission.update(
 		"Jarvis Custom Skill": "jarvis.chat.skill_permissions.has_skill_permission",
 		"Jarvis Trigger Activity": "jarvis.triggers.activity_permissions.has_activity_permission",
 		"Jarvis Personalise Question": "jarvis.chat.personalise_permissions.has_personalise_question_permission",
+		"Jarvis User Preference": "jarvis.chat.preference_permissions.has_preference_permission",
+		"Jarvis Preference Suggestion": "jarvis.chat.preference_permissions.has_suggestion_permission",
 	}
 )
 
@@ -1065,9 +1128,14 @@ has_permission.update(
 # TASK 22: File is a GLOBAL doctype. Core already registers a permissive
 # permission_query_conditions["File"]; Frappe ANDs the hooks, so the Jarvis
 # fragment ONLY restricts rows attached to Jarvis Conversation (owner / linked-
-# conversation-owner) and lets every non-Jarvis file (avatars, print formats,
-# other doctypes' attachments) through. NO has_permission["File"] hook — core's
-# per-doc byte deferral already protects the bytes; a second hook could break it.
+# conversation-owner) and Jarvis Chat Message (linked-conversation-owner only, no
+# File.owner arm) and lets every non-Jarvis file (avatars, print formats, other
+# doctypes' attachments) through. NO has_permission["File"] hook: the private
+# download route calls core's File.has_permission directly and skips app hooks, and
+# core returns True for the File's OWNER before it checks the attached document. So
+# the bytes are protected by writing chat Files as the conversation owner
+# (turn_handler.persist_rich_outputs), not by a hook; a second hook could only break
+# the per-doc deferral.
 # TASK 23/24: Jarvis Macro / Macro Run scoped by the row owner at the ORM (Run's
 # owner is the macro owner by construction); the create arm of the Macro Run hook
 # also blocks attaching a run to another user's macro/conversation.
@@ -1272,6 +1340,15 @@ has_permission.update(
 	}
 )
 
+# SLC-T1: starts kept while a routine was busy hold a record name or event values, so only
+# Administrator reads them (the role row is System Manager, for Desk).
+permission_query_conditions["Jarvis Routine Pending"] = (
+	"jarvis.jarvis.doctype.jarvis_routine_pending.jarvis_routine_pending.get_permission_query_conditions"
+)
+has_permission["Jarvis Routine Pending"] = (
+	"jarvis.jarvis.doctype.jarvis_routine_pending.jarvis_routine_pending.has_permission"
+)
+
 # ---------------------------------------------------------------------------
 # llm_switch (jarvis#1425 follow-up)
 # ---------------------------------------------------------------------------
@@ -1352,6 +1429,7 @@ has_permission.update(
 # them the watchdog's 5-minute full clear resets the dedupe window mid-flood and wipes the 24 h
 # health counters, so the warning could never fire. All keys carry their own TTL (<= 26 h).
 persistent_cache_keys = [
+	"jarvis:connection_heal:",  # The one-heal-a-minute latch, the no-progress backoff and the health notes.
 	"jarvis:pairing_proof:",  # One-time site-proof nonces: 600 s TTL must survive watchdog clears.
 	"jarvis:key_resync:",  # The 10-minute stale-key self-heal throttle must survive the 5-minute clear.
 	"jarvis:pcal:",  # Financial snapshots retain bounded TTLs across watchdog cache clears.
@@ -1380,6 +1458,8 @@ persistent_cache_keys = [
 	"jarvis:chlink_tries:",  # The Telegram link try limit (5 per sender per hour) must survive the 5-minute clear.
 	"jarvis:agent_routine_starts:",  # The hourly start cap per routine (agents.runner) must survive the clear.
 	"jarvis:agent_routine_touch:",  # Records a routine just wrote (agents.triggers) stay quiet for 120 s.
+	"jarvis:user_agents_sweep:",  # The agent push sweep's back-off (user_agent_sync.retry_pending).
+	"jarvis:routine_model_slots",  # Routine model slots (chat.admission, R14) must survive the clear.
 ]
 
 # Durable background export state is owner-scoped, including direct REST reads.
@@ -1428,3 +1508,28 @@ pcal_cache_status_sections = []
 # Uninstall: delete this site's `jarvis:pcal:cache:*` keys (never the bench-wide slot keys) and tell the purge
 # hooks. The tables go with the app's DocTypes.
 before_uninstall = ["jarvis.payment_calendar.lifecycle.before_uninstall"]
+
+# Site stacks (STK-1): the owner's own stacks, plus published stacks shared with the person.
+_STACK_DT = "jarvis.jarvis.doctype.jarvis_agent_stack.jarvis_agent_stack"
+_STACK_VERSION_DT = "jarvis.jarvis.doctype.jarvis_agent_stack_version.jarvis_agent_stack_version"
+permission_query_conditions.update(
+	{
+		"Jarvis Agent Stack": f"{_STACK_DT}.get_permission_query_conditions",
+		"Jarvis Agent Stack Version": f"{_STACK_VERSION_DT}.get_permission_query_conditions",
+	}
+)
+has_permission.update(
+	{
+		"Jarvis Agent Stack": f"{_STACK_DT}.has_permission",
+		"Jarvis Agent Stack Version": f"{_STACK_VERSION_DT}.has_permission",
+	}
+)
+
+# Site templates (TPL-2 S1): the owner's own templates, plus templates shared with the person.
+_TEMPLATE_DT = "jarvis.jarvis.doctype.jarvis_agent_template.jarvis_agent_template"
+permission_query_conditions["Jarvis Agent Template"] = f"{_TEMPLATE_DT}.get_permission_query_conditions"
+has_permission["Jarvis Agent Template"] = f"{_TEMPLATE_DT}.has_permission"
+# Site templates (TPL-2 review F2): an access list on its own is its owner's only. Frappe 16's
+# list engine applies the parent's rules to a child list; this hook is the guard for the
+# Frappe 15 engine, which keys the hook on the child doctype.
+permission_query_conditions["Jarvis Agent Template Access"] = f"{_TEMPLATE_DT}.get_access_query_conditions"

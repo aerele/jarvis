@@ -91,6 +91,12 @@ def after_install() -> None:
 			"'jarvis agent catalog: registry.json missing' Error Log entry."
 		)
 
+	# Shipped site templates (TPL-2 S5): a fresh install never runs after_migrate. Best-effort:
+	# a fault is logged and never fails the install.
+	from jarvis.agents.site_templates.shipped import after_migrate as sync_shipped_templates
+
+	sync_shipped_templates()
+
 	# Best-effort and queued, unlike the checks above: a day-1 site may not know
 	# its admin yet. The hourly job and the settings page fetch again later.
 	from jarvis.catalog_store import enqueue_refresh_all

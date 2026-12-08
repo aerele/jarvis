@@ -274,6 +274,7 @@ test("pendingCardOf: every kind build_card emits is whitelisted", () => {
 		"schedule",
 		"agent",
 		"routine",
+		"template",
 	]) {
 		assert.ok(pendingCardOf({ preview: { card: { kind } } }), `${kind} is not in CARD_KINDS`);
 	}
@@ -665,6 +666,32 @@ test("cardWarningOf: nothing for no warning, an old card or bad values", () => {
 		{ warning: { rolled_back: "yes" } },
 	]) {
 		assert.equal(cardWarningOf(card), "", JSON.stringify(card));
+	}
+});
+
+test("cardWarningOf: the agent's money cap line leads, with any other warning after it", () => {
+	const cap =
+		"Above the money cap of 1,000 for this agent: 5,000. Confirm to go ahead, or cancel to stop.";
+	assert.equal(cardWarningOf({ warning: { money_cap: cap } }), cap);
+	assert.equal(
+		cardWarningOf({ warning: { money_cap: cap, jobs: 2, rolled_back: false } }),
+		`${cap} This will also start 2 background jobs.`
+	);
+	for (const bad of [null, 5, "", "  ", ["x"]]) {
+		assert.equal(cardWarningOf({ warning: { money_cap: bad } }), "", JSON.stringify(bad));
+	}
+});
+
+test("cardWarningOf: the app taint line shows after the money cap and before the rest", () => {
+	const taint = "This came after reading Gmail. Check that you asked for it.";
+	assert.equal(cardWarningOf({ warning: { app_taint: taint } }), taint);
+	const cap = "Above the money cap of 1,000 for this agent: 5,000. Confirm to go ahead, or cancel to stop.";
+	assert.equal(
+		cardWarningOf({ warning: { money_cap: cap, app_taint: taint, jobs: 1 } }),
+		`${cap} ${taint} This will also start 1 background job.`
+	);
+	for (const bad of [null, 5, "", "  ", ["x"]]) {
+		assert.equal(cardWarningOf({ warning: { app_taint: bad } }), "", JSON.stringify(bad));
 	}
 });
 

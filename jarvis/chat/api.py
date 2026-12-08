@@ -71,6 +71,11 @@ def _with_user_agent_name(doc, out: dict) -> dict:
 		and doc.get("status") == "Active"
 		and thread_of(agent_id, doc.owner) == doc.name
 	)
+	if conversation["agent_thread"] and agent:
+		# BASE-14: the newest reply that opens with an offer line gets ``offer`` (the "Not now" button).
+		from jarvis.agents import suggestions
+
+		suggestions.mark_offer(out.get("messages") or [], agent_id, agent.name, doc.owner)
 	return out
 
 

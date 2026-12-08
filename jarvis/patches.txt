@@ -87,9 +87,15 @@ jarvis.patches.v2_32_fill_trigger_doc_events
 jarvis.patches.v2_32_reload_jarvis_user_activity_report
 jarvis.patches.v2_32_seed_activity_rollup
 jarvis.patches.v2_33_openai_subscription_default_sol
+jarvis.patches.v2_33_reset_intake_caps_stored_as_zero
+jarvis.patches.v2_34_chat_file_owner_fix
 jarvis.patches.v2_33_user_agent_ability_custom
 jarvis.patches.v2_34_delete_orphan_agent_sessions
 jarvis.patches.v2_34_computer_sites_mode
 jarvis.patches.v2_35_agents_files_always_on
 jarvis.patches.v2_36_agents_app_list
 jarvis.patches.v2_36_routines_deterministic
+jarvis.patches.v2_37_agent_own_skills
+jarvis.patches.v2_39_goal_pool_record
+jarvis.patches.v2_38_agent_goal_tools
+jarvis.patches.v2_34_retire_chat_questions

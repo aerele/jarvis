@@ -23,6 +23,7 @@ from jarvis.tests.payment_calendar_fixtures import (
 	require_calendar_test_site,
 	sync_outstanding,
 )
+from jarvis.tests.payment_calendar_majors import interface_error
 
 SIDES = ("Payable", "Receivable")
 KEY = "k" * 44
@@ -204,7 +205,7 @@ class TestAboveTheGuard(CollectRoutingCase):
 			frappe.db.OperationalError(1213, "deadlock"),
 			frappe.db.OperationalError(4031, "idle"),
 			frappe.db.OperationalError(2013, "lost"),
-			frappe.db.InterfaceError("closed"),
+			interface_error(),
 		)
 
 	def assert_view_fails(self, error, patcher):

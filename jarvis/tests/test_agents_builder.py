@@ -73,10 +73,58 @@ class TestProposeAgent(BuilderCase):
 		self.assertEqual(out["routine_templates"][0]["key"], "sales_quotation_followup")
 		self.assertIn("Sales User", out["roles"])
 		self.assertEqual(out["limits"], {"owned": 0, "max_per_owner": 5})
-		self.assertEqual([q["key"] for q in out["questions"]][:3], ["job", "voice", "never"])
+		self.assertEqual([q["key"] for q in out["questions"]][:3], ["job", "who", "never"])
 		self.assertIn("get_list", [t for ids in out["tool_choices"].values() for t in ids])
 		self.assertIn("one job", out["guide"].lower())
 		self.assertNotIn("name: agent-builder", out["guide"])
+
+	def test_the_interview_asks_the_must_haves_on_one_card(self):
+		"""BLD-2 (M-130): the must-have facts with card types, at most 5 asked, the person's
+		connected apps as choices, and a guide that says read first, then one jarvis-ask card."""
+		apps = [{"connector": "c1", "key": "gmail", "label": "Gmail"}]
+		with patch("jarvis.agents.agent_apps.connected_apps", return_value=apps):
+			out = self.tool("propose_agent")
+		by_key = {q["key"]: q for q in out["questions"]}
+		self.assertEqual(list(by_key), ["job", "who", "never", "when", "ask_first", "apps"])
+		self.assertEqual(by_key["ask_first"]["type"], "yesno")
+		self.assertEqual(by_key["apps"]["choices"], ["Gmail", "None, only the ERP"])
+		self.assertEqual(out["connected_apps"], ["Gmail"])
+		self.assertEqual(out["ask"]["max_questions"], 5)
+		for words in ("jarvis-ask", "(my pick)", "Read before I ask", "assumptions"):
+			with self.subTest(words=words):
+				self.assertIn(words, out["guide"])
+		# The step table lives in the routine guide, not in the builder guide.
+		self.assertNotIn("| `erp.create_draft` |", out["guide"])
+		self.assertIn("check.rule", builder.routine_guide()["steps"])
+
+	def test_the_trimmed_guide_keeps_the_rules_the_model_still_needs(self):
+		"""S0 (guide trim): the cuts were rules a refusal or the routine guide also teaches.
+		The rules below stay in the guide itself, and the cut wording does not come back."""
+		guide = builder.guide_text()
+		for words in (
+			"The `save` tools always ask on a card first",
+			"Routines are saved OFF.",
+			"`ask_first=true`",
+			"I first call `jarvis__propose_routine(agent=...)`",
+			"`names_and_numbers_from_input`",
+			"`required_fields`",
+			"`tools=[...]`",
+			"ask first before changes or not",
+			"I never try to get around a refusal",
+		):
+			with self.subTest(words=words):
+				self.assertIn(words, guide)
+		for gone in ("inside an agent's own session", "from the Agents page", "legacy Custom"):
+			with self.subTest(gone=gone):
+				self.assertNotIn(gone, guide)
+
+	def test_the_interview_answers_when_the_apps_cannot_be_read(self):
+		with patch("jarvis.agents.agent_apps.connected_apps", side_effect=RuntimeError("down")):
+			out = self.tool("propose_agent")
+		self.assertEqual(out["connected_apps"], [])
+		self.assertEqual(
+			[q for q in out["questions"] if q["key"] == "apps"][0]["choices"], ["None, only the ERP"]
+		)
 
 	def test_a_draft_is_checked_and_never_written(self):
 		out = self.tool(
@@ -247,7 +295,11 @@ SCHEDULE_WORDS = (
 	("0 9 22 * *", "On the 22nd of every month at 9:00 AM", False),
 	("0 9 * 1 *", "On a custom schedule", True),
 	("0 9,17 * * *", "On a custom schedule", True),
-	("0 9 * * 1,3", "On a custom schedule", True),
+	("0 9 * * 1,3", "Every Monday and Wednesday at 9:00 AM", False),
+	("0 18 * * 1,4", "Every Monday and Thursday at 6:00 PM", False),
+	("0 7 * * 1,3,5", "Every Monday, Wednesday and Friday at 7:00 AM", False),
+	("0 9 * * 1,1", "On a custom schedule", True),
+	("0 9 * * 1,8", "On a custom schedule", True),
 	("5-10 * * * *", "On a custom schedule", True),
 	("0 25 * * *", "On a custom schedule", True),
 	("61 9 * * *", "On a custom schedule", True),
@@ -299,7 +351,7 @@ class TestScheduleWords(unittest.TestCase):
 		)
 		self.assertEqual(schedule_text.words("0 * * * *", tz="America/New_York", own_tz=own)[0], "Every hour")
 		self.assertEqual(
-			schedule_text.words("0 9 * * 1,3", tz="America/New_York", own_tz=own)[0],
+			schedule_text.words("0 9 * * 1-3", tz="America/New_York", own_tz=own)[0],
 			"On a custom schedule",
 		)
 
@@ -606,7 +658,15 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 		self._start(patch("jarvis.agents.runner._enqueue"))
 		self._start(patch("jarvis.agents.runner._sleep"))
 		self.marker = f"aftpl{frappe.generate_hash(length=6)}"
+		self.drop_leftovers()
 		self.outgoing_account()
+
+	@staticmethod
+	def drop_leftovers():
+		"""Earlier runs leave committed ``aftpl`` records with the same far-past date; they would
+		fill the template's limited list and push this run's records out. System context."""
+		for doctype in ("Sales Invoice", "Quotation"):
+			frappe.db.delete(doctype, {"name": ("like", "aftpl%")})
 
 	def outgoing_account(self):
 		"""A default outgoing account so the send queues; nothing here flushes the queue."""
@@ -918,7 +978,7 @@ class TestAgentSaveCard(CardCase):
 
 	def test_card_shows_instructions_model_connector_actions_and_skills(self):
 		conn = self.connector()
-		self.skill()
+		skill_docname = self.skill()
 		brief = "Follow up on quotes. " * 500  # about 10,500 characters: shown whole
 		card, sealed, _token = self.parked(
 			"save_agent",
@@ -944,12 +1004,52 @@ class TestAgentSaveCard(CardCase):
 			],
 		)
 		self.assertEqual(card["skills"]["items"], ["afb-check"])
-		self.assertEqual(sealed["skills"], ["afb-check"])
+		self.assertEqual(sealed["skills"][0]["name"], "afb-check")
+		self.assertEqual(sealed["skills"][0]["body"], "Check it.")
+		self.assertEqual(sealed["skills"][0]["copied_from"], skill_docname)
 		self.assertTrue(card["memory"])
 		# No model named: the card says so.
 		plain, _sealed, _token = self.parked("save_agent", {"agent_name": "Plain", "tools": ["get_list"]})
 		self.assertEqual(plain["model"], "Workspace default")
 		self.assertEqual(plain["instructions"]["text"], api_agents.DEFAULT_BRIEF.format(name="Plain"))
+
+	def test_card_shows_each_new_or_changed_skill_with_one_line(self):
+		"""UX-2: the person reads what a skill is for, not only its name; a kept skill
+		gets no note, a long description is cut to one short line."""
+		tone = {"name": "reminder-tone", "description": "Polite tone.", "body": "Be polite."}
+		greet = {
+			"name": "greeting-style",
+			"description": "Start with the name.",
+			"body": "Say hi, then the name.",
+		}
+		card, _sealed, _token = self.parked(
+			"save_agent", {"agent_name": "Skilled", "tools": ["get_list"], "skills": [tone, greet]}
+		)
+		self.assertEqual(card["skills"]["items"], ["reminder-tone", "greeting-style"])
+		self.assertEqual(
+			card["skills"]["notes"],
+			[
+				{"name": "reminder-tone", "description": "Polite tone.", "change": "new"},
+				{"name": "greeting-style", "description": "Start with the name.", "change": "new"},
+			],
+		)
+		target = self.make_agent(
+			agent_name="Skilled agent",
+			enabled=1,
+			own_skills=[
+				{"skill_name": "reminder-tone", "description": "Polite tone.", "body": "Be polite."},
+				{"skill_name": "greeting-style", "description": "Old.", "body": "Hi."},
+			],
+		)
+		long_line = "Say hello first. " * 15  # 255 characters: under the 300 cap, over one line
+		changed = {"name": "greeting-style", "description": long_line, "body": "Say hi, then the name."}
+		card, _sealed, _token = self.parked("save_agent", {"agent": target.name, "skills": [tone, changed]})
+		self.assertEqual(card["skills"]["items"], ["reminder-tone", "greeting-style"])
+		[note] = card["skills"]["notes"]
+		self.assertEqual((note["name"], note["change"]), ("greeting-style", "changed"))
+		self.assertLessEqual(len(note["description"]), builder.SKILL_LINE)
+		self.assertTrue(note["description"].endswith("..."))
+		self.assertNotIn("\n", note["description"])
 
 	def test_card_says_on_or_off(self):
 		on, sealed, _token = self.parked("save_agent", {"agent_name": "On by default", "tools": ["get_list"]})
@@ -986,7 +1086,7 @@ class TestAgentSaveCard(CardCase):
 		# Only what changes, plus counts for the rest.
 		self.assertFalse(card["instructions"]["changed"])
 		self.assertEqual(card["instructions"]["text"], "")
-		self.assertEqual(card["skills"], {"changed": False, "count": 0, "items": []})
+		self.assertEqual(card["skills"], {"changed": False, "count": 0, "items": [], "notes": []})
 		self.assertEqual(sealed["agent"], target.name)
 		self.assertNotIn("instructions", sealed)
 		with _as(OWNER):
@@ -1043,7 +1143,7 @@ class TestAgentSaveCard(CardCase):
 		message = self.refused(
 			"save_agent", {"agent_name": "<img src=x onerror=alert(1)>", "tools": ["get_list"]}
 		)
-		self.assertIn("<", message)
+		self.assertIn("angle brackets", message)
 		self.assertEqual(self.agents(), 0)
 		card, sealed, _token = self.parked(
 			"save_agent", {"agent_name": "Line one\nLine‮ two\x07\t  end", "tools": ["get_list"]}
@@ -1153,14 +1253,14 @@ class TestRoutineSaveCard(CardCase):
 			"agent": self.agent.name,
 			"title": "Twice a week",
 			"steps": [{"step": "erp.list", "out": "n", "params": {"doctype": "Note", "fields": ["name"]}}],
-			"trigger": {"type": "schedule", "cron": "0 9 * * 1,3"},
+			"trigger": {"type": "schedule", "cron": "0 9 * * 1-3"},
 		}
 		card, _sealed, _token = self.parked("save_routine", args)
 		trigger = card["trigger"]
 		self.assertEqual(trigger["text"], "On a custom schedule")
 		self.assertEqual(trigger["schedule_text"], "On a custom schedule")
 		self.assertIs(trigger["schedule_custom"], True)
-		self.assertEqual(trigger["cron"], "0 9 * * 1,3", "the raw text stays beside it for the small line")
+		self.assertEqual(trigger["cron"], "0 9 * * 1-3", "the raw text stays beside it for the small line")
 
 	def test_a_time_zone_is_named_only_when_it_is_not_the_persons_own(self):
 		own = schedule_text.own_timezone()
@@ -1245,8 +1345,36 @@ class TestRoutineSaveCard(CardCase):
 		private = self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Private one")
 		missing = self.tool("propose_routine", user=OTHER, agent="no-such-agent", **SALES_ARGS)
 		hidden = self.tool("propose_routine", user=OTHER, agent=private.name, **SALES_ARGS)
-		self.assertEqual(missing["problems"], [NOT_FOUND])
-		self.assertEqual(hidden["problems"], [NOT_FOUND])
+		self.assertEqual(missing["problems"], [builder.ROUTINE_AGENT_NOT_FOUND])
+		self.assertEqual(hidden["problems"], [builder.ROUTINE_AGENT_NOT_FOUND])
+		self.assertTrue(builder.ROUTINE_AGENT_NOT_FOUND.startswith(NOT_FOUND))
+
+	def test_an_agent_is_found_by_id_or_by_its_unique_name(self):
+		agent = self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Names Unique")
+		for given in (agent.name, "Names Unique", "  names unique "):
+			with self.subTest(given=given):
+				out = self.tool("propose_routine", agent=given, **SALES_ARGS)
+				self.assertTrue(out["valid"], out)
+				self.assertTrue(out.get("problems") in (None, []), out)
+
+	def test_the_agent_name_saves_the_routine_on_the_agent_id(self):
+		agent = self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Names Save")
+		with _as(OWNER):
+			resolved = builder._require_agent("names save", OWNER)
+		self.assertEqual(resolved, agent.name)
+
+	def test_an_ambiguous_agent_name_is_not_found(self):
+		self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Twin")
+		# Old data can still hold two of one name (w74 has no database key): set it straight in the row.
+		twin = self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Twin Other")
+		frappe.db.set_value(DOCTYPE, twin.name, "agent_name", "Twin")
+		out = self.tool("propose_routine", agent="Twin", **SALES_ARGS)
+		self.assertEqual(out["problems"], [builder.ROUTINE_AGENT_NOT_FOUND])
+
+	def test_another_persons_agent_name_is_not_found(self):
+		self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Hers Alone")
+		out = self.tool("propose_routine", user=OTHER, agent="Hers Alone", **SALES_ARGS)
+		self.assertEqual(out["problems"], [builder.ROUTINE_AGENT_NOT_FOUND])
 
 	def test_routine_cap_per_owner_per_agent(self):
 		row = {

@@ -367,7 +367,7 @@ class TestDeterministicRoutines(_Base):
 		post.assert_called_once()
 		conversation, owner, content = post.call_args.args[:3]
 		self.assertEqual((conversation, owner), (thread, OWNER))
-		self.assertIn("waiting for your answer before it changes anything: 2 change(s)", content)
+		self.assertIn("waiting for your approval: 2 changes.", content)
 		self.assertIn(f"/jarvis/approvals/{self.run_row(run).approval_request}", content)
 
 	def test_a_card_too_long_for_telegram_has_no_approve(self):
@@ -544,6 +544,9 @@ class TestDeterministicRoutines(_Base):
 		)
 		from jarvis.agents import telegram_cards
 
+		# The shared test site can hold live chat cards other suites committed; the sweep would
+		# count them. Dropped inside this test's transaction, so only routine cards are left.
+		frappe.db.delete(CARD, {"routine_run": ["is", "not set"], "status": ["in", telegram_cards.LIVE]})
 		frappe.db.set_value(
 			CARD, {"routine_run": ["is", "set"]}, "expires_at", now_datetime() - timedelta(minutes=1)
 		)

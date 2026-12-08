@@ -158,3 +158,14 @@ class TestPersonaRule(FrappeTestCase):
 		self.assertEqual(with_routines.count(agent_persona.ROUTINE_FIRST), 1)
 		self.assertNotIn(agent_persona.ROUTINE_FIRST, without)
 		self.assertNotIn("openclaw", agent_persona.ROUTINE_FIRST.lower())
+
+	def test_a_when_ask_is_a_routine_to_build_and_the_card_comes_in_the_same_turn(self):
+		# Live demo 3 (2026-12-07): the exact words are pinned; the persona budget is held by
+		# test_agents_self_knowledge.
+		# FT3: the persona keeps the 41-character form (the budget); the rest rides in the per-turn note.
+		self.assertEqual(agent_persona.ROUTINE_WHEN, '"When X, do Y" is a routine to build now.')
+		with SiteOffers():
+			with_routines = framework_of(stand_in(routines_enabled=1))
+			without = framework_of(stand_in(routines_enabled=0))
+		self.assertEqual(with_routines.count(agent_persona.ROUTINE_WHEN), 1)
+		self.assertNotIn(agent_persona.ROUTINE_WHEN, without)

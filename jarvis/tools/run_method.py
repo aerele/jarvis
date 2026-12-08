@@ -50,7 +50,9 @@ import frappe
 from frappe.core.doctype.server_script.server_script_utils import get_server_script_map
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
-from jarvis.tools import _level_methods, _workflow_edit, _write_risk
+from jarvis.tools import _agent_mail, _level_methods, _own_records, _workflow_edit, _write_risk
+from jarvis.tools._agent_mail import EMAIL_REFUSED
+from jarvis.tools._doctype_name import canonical_doctype
 from jarvis.tools._lcv_tool_writes import reject_generic_lcv_write, tool_scope
 
 # S6: Jarvis's own gate, turn-entry and decision endpoints are never a tool target
@@ -77,6 +79,10 @@ _DENIED_PREFIXES = (
 	"jarvis.chat.app_learning_api.",
 	# Developer seeding: takes the user to write as.
 	"jarvis.chat.dev_seed.",
+	# User agents, routines and their runs (security review finding 9): a person starts,
+	# tries, retries or stops a run, switches agents on and pauses them from the app; the
+	# builder has its own tools. No tool call needs these endpoints.
+	"jarvis.agents.",
 )
 _DENIED = frozenset(
 	{
@@ -145,6 +151,11 @@ def run_method(
 	if in_agent:
 		if message := _level_methods.refusal({"method": method, "doctype": doctype, "name": name}, level):
 			raise PermissionDeniedError(message)
+	# SEC-4: a confirmed card runs from the browser with no session key; ``in_agent`` of
+	# ``_own_records`` also knows the card came from an agent's chat.
+	agent = in_agent or _own_records.in_agent()
+	if agent and (message := agent_refusal(method, args, doctype)):
+		raise PermissionDeniedError(message)
 
 	# Doc-bound path: `method` is a bare controller method on `doctype`, run
 	# against the (doctype, name) document. The blocklist target is the composed
@@ -158,7 +169,7 @@ def run_method(
 		# aerele/jarvis#2506: what the document's workflow refuses, refused before
 		# anything (a doctype's own cancel hooks) runs.
 		_workflow_edit.check_run_method((), args, doctype, name, method)
-		return _run_doc_method(method, doctype, name, args)
+		return _run_doc_method(method, doctype, name, args, agent=agent)
 
 	# A site can replace a whitelisted method (the override_whitelisted_methods
 	# hook, e.g. with an approval-gated make_stock_entry). Desk's handler always
@@ -178,7 +189,67 @@ def run_method(
 	server_script = get_server_script_map().get("_api", {}).get(resolved)
 	if server_script:
 		return _run_server_script(server_script, args)
-	return _run_whitelisted(resolved, args)
+	return _run_whitelisted(resolved, args, agent=agent)
+
+
+# SEC-4 (M-041): no user agent sends e-mail through run_method. A cheap first line with a
+# plain answer; the mail layer itself refuses the rest (``_agent_mail``, the backstop).
+# Matched (fnmatch, lower case) on every name a call goes by (``_call_paths``) and again on
+# the function that really runs.
+_EMAIL_SEND_PATHS = (
+	"frappe.core.doctype.communication.*",
+	"frappe.email.*",
+	"frappe.sendmail",
+	"*sendmail*",
+	"*send*mail*",
+	"*mail*send*",
+	"frappe.www.contact.send_message",
+	"frappe.www.login.send_login_link",
+	"frappe.core.doctype.user.user.reset_password",
+	"frappe.core.doctype.user.user.sign_up",
+)
+# Document methods that send mail, with the doctype they belong to (any doctype when "*").
+# Every method of a mail record type (``_agent_mail.MAIL_DOCTYPES``) is refused as well.
+_EMAIL_SEND_DOC_METHODS = frozenset(
+	{
+		("*", "send"),
+		("*", "send_now"),
+		("*", "*send*mail*"),
+		("*", "*mail*send*"),
+		("*", "send_to_supplier"),
+	}
+)
+# Server Script API methods are site code the agent's level does not list (M-125: no site
+# scripts in agents' work).
+SCRIPT_REFUSED = "This agent cannot run site scripts."
+
+
+def _sends_email(method: str, doctype: str | None) -> bool:
+	method = method.casefold() if isinstance(method, str) else ""
+	if doctype:
+		if _agent_mail.is_mail_doctype(doctype):
+			return True
+		dt = canonical_doctype(doctype)
+		return any(dt_ in ("*", dt) and fnmatch.fnmatchcase(method, m) for dt_, m in _EMAIL_SEND_DOC_METHODS)
+	return any(fnmatch.fnmatchcase(method, pattern) for pattern in _EMAIL_SEND_PATHS)
+
+
+def agent_refusal(method, args=None, doctype=None) -> str | None:
+	"""The sentence when a user agent may not make this ``run_method`` call, else None:
+	it sends mail by any name it goes by (an alias, the site's override, the resolved
+	function's own path, the doctype in another case), names a mail record type in its
+	arguments (``frappe.client.insert`` of an Email Queue ...), or is a Server Script API."""
+	if not isinstance(method, str) or not method:
+		return None
+	if doctype is not None:
+		if isinstance(doctype, str) and _sends_email(method, doctype):
+			return EMAIL_REFUSED
+	else:
+		if any(_sends_email(path, None) for path in _call_paths(method)):
+			return EMAIL_REFUSED
+		if get_server_script_map().get("_api", {}).get(resolve_method(method)):
+			return SCRIPT_REFUSED
+	return EMAIL_REFUSED if _agent_mail.names_mail_doctype(args) else None
 
 
 def resolve_method(method: str) -> str:
@@ -327,7 +398,7 @@ def _blocklist() -> tuple[str, ...]:
 	return tuple(p.strip() for p in re.split(r"[,\n]", raw) if p.strip())
 
 
-def _run_whitelisted(method: str, args: dict | None) -> dict:
+def _run_whitelisted(method: str, args: dict | None, *, agent: bool = False) -> dict:
 	# Resolve the method. Only a genuinely missing module/attribute means
 	# "unknown method"; an error raised *during* the target module's import is a
 	# real bug and must surface (don't mask it behind "unknown method").
@@ -337,6 +408,9 @@ def _run_whitelisted(method: str, args: dict | None) -> dict:
 		raise InvalidArgumentError(f"unknown method: {method}")
 	if _is_denied(fn):
 		raise PermissionDeniedError(f"method {method!r} cannot be called from a tool")
+	# SEC-4: judged again on the function that will really run.
+	if agent and _sends_email(_fn_path(fn), None):
+		raise PermissionDeniedError(EMAIL_REFUSED)
 
 	# Enforce @frappe.whitelist(): raises frappe.PermissionError if not.
 	try:
@@ -366,8 +440,12 @@ def _run_whitelisted(method: str, args: dict | None) -> dict:
 		frappe.local.form_dict = outer if outer is not None else frappe._dict()
 
 
+def _fn_path(fn) -> str:
+	return f"{getattr(fn, '__module__', '') or ''}.{getattr(fn, '__qualname__', '') or ''}"
+
+
 def _is_denied(fn) -> bool:
-	return _is_denied_path(f"{getattr(fn, '__module__', '') or ''}.{getattr(fn, '__qualname__', '') or ''}")
+	return _is_denied_path(_fn_path(fn))
 
 
 def _is_denied_path(path: str) -> bool:
@@ -396,7 +474,9 @@ def _run_server_script(docname: str, args: dict | None) -> dict:
 	return {"message": message} if message is not None else {}
 
 
-def _run_doc_method(method: str, doctype: str, name: str | int | None, args: dict | None) -> object:
+def _run_doc_method(
+	method: str, doctype: str, name: str | int | None, args: dict | None, *, agent: bool = False
+) -> object:
 	"""Dispatch a whitelisted controller method against one document.
 
 	Mirrors the dispatch core of ``frappe.handler.run_doc_method`` - load the doc
@@ -420,6 +500,12 @@ def _run_doc_method(method: str, doctype: str, name: str | int | None, args: dic
 	func = getattr(bound, "__func__", bound)
 	if _is_denied(func):
 		raise PermissionDeniedError(f"method {doctype}.{method} cannot be called from a tool")
+	# SEC-4: judged again on the loaded document's own doctype and the controller function
+	# that will really run (its real name, its module path), not the names the call used.
+	if agent and (
+		_sends_email(getattr(func, "__name__", "") or "", doc.doctype) or _sends_email(_fn_path(func), None)
+	):
+		raise PermissionDeniedError(EMAIL_REFUSED)
 
 	# Enforce @frappe.whitelist() on the underlying (unbound) controller function.
 	try:

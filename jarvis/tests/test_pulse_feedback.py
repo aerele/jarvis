@@ -105,6 +105,8 @@ class _PulseTestCase(FrappeTestCase):
 		_cleanup_user_conversations()
 		self.settings = get_or_create_user_settings(TEST_USER).name
 		self._set_pulse(None, 0)
+		# Long before any date a test pins ``now`` to.
+		self._set_account_age(days=5000)
 		# One conversation with a settled turn inside the window, so the "had at
 		# least one turn in the period" gate passes unless a case says otherwise.
 		self.conv = create_conversation()
@@ -114,6 +116,15 @@ class _PulseTestCase(FrappeTestCase):
 		self._set_pulse(None, 0)
 		_cleanup_user_conversations()
 		frappe.set_user(self._orig_user)
+
+	def _set_account_age(self, days):
+		frappe.db.set_value(
+			"User",
+			TEST_USER,
+			"creation",
+			frappe.utils.add_to_date(frappe.utils.now_datetime(), days=-days),
+			update_modified=False,
+		)
 
 	def _set_pulse(self, key, count):
 		frappe.db.set_value(
@@ -287,6 +298,9 @@ class TestPulseContext(_PulseTestCase):
 			with self.subTest(origin=origin):
 				self._set_turns(0)
 				self._set_user_messages(self.conv, [datetime(2026, 9, 20, 12, 0)], origin=origin)
+				# Enough settled turns in all for the real-use gate; the message
+				# origin is what this case is about.
+				frappe.db.set_value(CONV, self.conv, "turn_count", 5, update_modified=False)
 				self.assertTrue(self._early_october_is_due())
 				self._set_pulse(None, 0)
 
@@ -384,6 +398,19 @@ class TestPulseContext(_PulseTestCase):
 		features.assert_not_called()
 		self.assertIsNone(self._pulse().pulse_last_period_key, "a non-offer burns nothing")
 
+	def test_a_brand_new_account_is_not_due(self):
+		self._set_account_age(0)
+		with patch(_FEATURES) as features:
+			self.assertFalse(pulse_context()["due"])
+		features.assert_not_called()
+		self.assertIsNone(self._pulse().pulse_last_period_key, "a non-offer burns nothing")
+
+	def test_too_few_turns_in_all_is_not_due(self):
+		self._set_turns(2)
+		with patch(_FEATURES) as features:
+			self.assertFalse(pulse_context()["due"])
+		features.assert_not_called()
+
 	def test_turns_only_outside_the_window_are_not_due(self):
 		self._set_turns(50, days_ago=60)
 		with patch(_FEATURES) as features:
@@ -395,7 +422,9 @@ class TestPulseContext(_PulseTestCase):
 		the SUM of turn_count in the window, not any single conversation."""
 		self._set_turns(0)
 		second = create_conversation()
-		self._set_turns(1, conversation=second)
+		self._set_turns(2, conversation=second)
+		third = create_conversation()
+		self._set_turns(1, conversation=third)
 		with patch(_FEATURES, return_value={}):
 			self.assertTrue(pulse_context()["due"])
 
@@ -413,7 +442,7 @@ class TestPulseContext(_PulseTestCase):
 		be rolled back silently and the cap would never advance."""
 		for fn in (pulse_context, submit_pulse_feedback):
 			with self.subTest(fn=fn.__name__):
-				self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+				self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"])
 
 	def test_a_user_with_no_settings_row_yet_is_offered_and_the_row_is_created(self):
 		"""The settings row is created lazily by whichever surface needs it

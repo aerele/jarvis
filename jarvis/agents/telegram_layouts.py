@@ -22,6 +22,9 @@ MAX_FIELDS = 8
 MAX_LIST = 10
 SEP = " · "
 MORE = "and {0} more"
+# BASE-3: a routine message in a group is at most two lines, each cut short.
+GROUP_LINES = 2
+GROUP_LINE_CHARS = 200
 
 
 @dataclass(frozen=True)
@@ -91,7 +94,25 @@ def routine_result(title: str, state: str, body=()) -> list[Line]:
 	return lines + ([BLANK, *body] if body else [])
 
 
+def group_result(title: str, line: str) -> list[Line]:
+	"""A routine's result for a group (``group_cut`` of it): the title in bold, then ONE line of
+	fixed words and counts ("Done. 3 drafts made."). Never report text, record names or values:
+	``run_reply.group_line`` builds the line, and the whole report goes only to the asker's own
+	chat (owner decision OD1)."""
+	return [bold(title), text(_one_line(line))]
+
+
 # --- cutting and joining -----------------------------------------------------------------
+
+
+def group_cut(lines: list[Line], limit: int = GROUP_LINES) -> tuple[list[Line], bool]:
+	"""The first ``limit`` non-blank lines, each cut to ``GROUP_LINE_CHARS`` characters, and
+	whether anything was left out (a later line, or the end of a cut line). A press in a group is
+	refused, so the rest is not behind a button there: the caller sends it to the person's own
+	chat (``run_reply``) or leaves it in the bell."""
+	kept = [line for line in lines if line.plain.strip()]
+	head = [_shorten(line) for line in kept[:limit]]
+	return head, len(kept) > limit or head != kept[:limit]
 
 
 def split(lines: list[Line], limit: int = MAX_MESSAGE) -> list[list[Line]]:
@@ -145,6 +166,15 @@ def _fit(lines: list[Line], limit: int) -> list[Line]:
 			out.append(text(cut))
 			plain = plain[len(cut) :]
 	return out
+
+
+def _shorten(line: Line) -> Line:
+	"""``line`` cut to ``GROUP_LINE_CHARS`` plain characters, with "..." at the cut; a bold
+	line stays bold."""
+	if len(line.plain) <= GROUP_LINE_CHARS:
+		return line
+	cut = line.plain[: GROUP_LINE_CHARS - 3].rstrip() + "..."
+	return bold(cut) if line.html.startswith("<b>") else text(cut)
 
 
 def _trim(lines: list[Line]) -> list[Line]:

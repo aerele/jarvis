@@ -202,17 +202,55 @@ def _parse_json(raw, default):
 			return default
 
 
-def _action_summary(allowed: int, total: int) -> dict:
-	return {"allowed": allowed, "total": total}
+def _action_summary(
+	allowed: int,
+	total: int,
+	*,
+	read_allowed: int = 0,
+	read_total: int = 0,
+	write_allowed: int = 0,
+	write_total: int = 0,
+) -> dict:
+	return {
+		"allowed": allowed,
+		"total": total,
+		"read_allowed": read_allowed,
+		"read_total": read_total,
+		"write_allowed": write_allowed,
+		"write_total": write_total,
+	}
+
+
+def _summarize_action_rows(rows) -> dict:
+	"""Aggregate allowed/total and read/write counts from ``allowed_actions`` rows."""
+	read_total = read_allowed = write_total = write_allowed = 0
+	for row in rows:
+		is_allowed = bool(row.get("allowed"))
+		if row.get("read_only"):
+			read_total += 1
+			if is_allowed:
+				read_allowed += 1
+		else:
+			write_total += 1
+			if is_allowed:
+				write_allowed += 1
+	return _action_summary(
+		read_allowed + write_allowed,
+		read_total + write_total,
+		read_allowed=read_allowed,
+		read_total=read_total,
+		write_allowed=write_allowed,
+		write_total=write_total,
+	)
 
 
 def _action_summaries(parent_names: list[str]) -> dict[str, dict]:
-	"""One bounded query mapping ``connector name -> {allowed, total}`` over
+	"""One bounded query mapping ``connector name -> {allowed, total, ...}`` over
 	its ``allowed_actions`` children (``jarvis.connectors.action_rows``, shared
 	with the agent's discovery tool) — avoids an N+1 when listing."""
 	out: dict[str, dict] = {}
-	for parent, rows in action_rows.by_parent(parent_names, ["allowed"]).items():
-		out[parent] = _action_summary(sum(1 for row in rows if row["allowed"]), len(rows))
+	for parent, rows in action_rows.by_parent(parent_names, ["allowed", "read_only"]).items():
+		out[parent] = _summarize_action_rows(rows)
 	return out
 
 
@@ -404,8 +442,6 @@ def _connector_summary(doc) -> dict:
 	Document (add_connector/update_connector's return value). NEVER includes
 	``credential`` — nothing below reads it."""
 	children = doc.get("allowed_actions") or []
-	total = len(children)
-	allowed = sum(1 for c in children if c.get("allowed"))
 	last_test_at = doc.get("last_test_at")
 	tools_cached_at = doc.get("tools_cached_at")
 	auth_method = doc.get("auth_method") or "API Key"
@@ -425,7 +461,7 @@ def _connector_summary(doc) -> dict:
 		# tool list was last cached.
 		"protocol_version": doc.get("mcp_protocol_version") or "",
 		"tools_cached_at": str(tools_cached_at) if tools_cached_at else None,
-		"allowed_actions": _action_summary(allowed, total),
+		"allowed_actions": _summarize_action_rows(children),
 	}
 	if auth_method == oauth.OAUTH_AUTH_METHOD:
 		summary.update(_oauth_status(doc))
@@ -957,6 +993,7 @@ def _discover_and_save_client(doc) -> None:
 			scope=scope,
 			client_name=_dcr_client_name(redirect_uri),
 			transport=MCP_OAUTH_TRANSPORT,
+			supported_auth_methods=(found.raw_as_metadata or {}).get("token_endpoint_auth_methods_supported"),
 			egress_allowed=broker._egress_allowed,
 		)
 	else:

@@ -71,6 +71,7 @@ gateway still reports an active run for.
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 import frappe
@@ -136,6 +137,20 @@ BATCH_MAX = 25
 # backlog of idle conversations starve the sweep that actually needed the slots.
 ORPHAN_BATCH_MAX = 200
 
+# The hourly job is killed at 300 s. A delete can take 8 s or more on a large agent
+# session store, so the batch caps alone do not bound a run: no new delete starts past
+# this point. One in-flight delete (10 s connect + SWEEP_DELETE_TIMEOUT_S) still fits.
+SWEEP_DEADLINE_S = 240
+
+# Wait for one sweep delete. The agent's own worst case is 10 s to connect plus 15 s
+# for the request, so a shorter wait gives up on deletes that then finish anyway.
+SWEEP_DELETE_TIMEOUT_S = 30
+
+
+class _SweepStopped(Exception):
+	"""Ends a sweep run early: out of time, or the agent cannot be reached."""
+
+
 # Only sessions in the chat namespace are ever considered for the orphan
 # sweep; the agent's main session is additionally refused server-side.
 _CHAT_NAMESPACE_MARKER = ":dashboard:"
@@ -162,8 +177,15 @@ _THROWAWAY_LABEL_PREFIXES = (
 	# (jarvis.chat.suggest_replies): one-shots on throwaway sessions like titles
 	"jarvis-suggest-",
 	"jarvis-replies-",
+	# daily chat habit mining (jarvis.learning.chat_mining): one-shot per batch
+	"jarvis-habits-",
 )
 THROWAWAY_GRACE_HOURS = 1
+
+
+def is_throwaway_label(label) -> bool:
+	"""True for a session label one of the bench's throwaway minters uses."""
+	return isinstance(label, str) and label.startswith(_THROWAWAY_LABEL_PREFIXES)
 
 
 def rotate_dormant_sessions() -> dict:
@@ -178,8 +200,16 @@ def rotate_dormant_sessions() -> dict:
 
 	from jarvis.chat.agent_client import AgentSession
 
-	summary = {"sessions_freed": 0, "empty_reaped": 0, "orphans_reaped": 0, "skipped": 0, "errors": 0}
+	summary = {
+		"sessions_freed": 0,
+		"empty_reaped": 0,
+		"orphans_reaped": 0,
+		"skipped": 0,
+		"errors": 0,
+		"timeouts": 0,
+	}
 	budget = BATCH_MAX
+	deadline = time.monotonic() + SWEEP_DEADLINE_S
 	try:
 		sess = AgentSession.connect(gateway_url)
 	except Exception:
@@ -193,23 +223,43 @@ def rotate_dormant_sessions() -> dict:
 		# Part 3 (orphans) is gateway hygiene and runs regardless.
 		days = _retention_days()
 		if days > 0:
-			budget = _free_idle_sessions(sess, budget, summary, days)
+			budget = _free_idle_sessions(sess, budget, summary, days, deadline)
 			if budget > 0:
-				_reap_empty(sess, budget, summary)
+				_reap_empty(sess, budget, summary, deadline)
 		# Part 3 runs on its own budget (see ORPHAN_BATCH_MAX), so a backlog in
 		# parts 1+2 can no longer starve it, and it runs even when retention is
 		# disabled - orphaned throwaways are gateway hygiene, not user chats.
-		_reap_orphans(sess, ORPHAN_BATCH_MAX, summary)
+		_reap_orphans(sess, ORPHAN_BATCH_MAX, summary, deadline)
+	except _SweepStopped as e:
+		summary["stopped"] = str(e)
 	finally:
 		try:
 			sess.close()
 		except Exception:
 			pass
+	_report_unanswered_deletes(summary)
 	logger.info("session_lifecycle: %s", summary)
 	return summary
 
 
-def _free_idle_sessions(sess, budget: int, summary: dict, days: int) -> int:
+def _report_unanswered_deletes(summary: dict) -> None:
+	"""One Error Log when deletes timed out and the run got nowhere: none succeeded, or
+	the run hit its deadline (slow keys re-selected first every hour would starve it).
+
+	A timed-out delete usually still finishes in the agent, and the next run confirms
+	it as "not found", so a timeout alone is not logged per key."""
+	done = summary["sessions_freed"] + summary["empty_reaped"] + summary["orphans_reaped"]
+	if summary["timeouts"] and (not done or summary.get("stopped") == "deadline"):
+		frappe.log_error(
+			title="session_lifecycle: sessions.delete timed out",
+			message=(
+				f"{summary['timeouts']} delete(s) timed out, {done} succeeded, "
+				f"run stopped: {summary.get('stopped') or 'no'}."
+			),
+		)
+
+
+def _free_idle_sessions(sess, budget: int, summary: dict, days: int, deadline: float) -> int:
 	"""Part 1: conversations idle past the retention window that still hold an
 	agent session -> free the session (delete gateway session, null
 	``session_key``, drop the lookup rows). The conversation is left Active and
@@ -261,7 +311,7 @@ def _free_idle_sessions(sess, budget: int, summary: dict, days: int) -> int:
 			# empty-reap and orphan sweeps that run on the leftover budget. Planned
 			# guard: a last_free_error_at cooldown column. (Inherited from the prior
 			# rotate sweep.)
-			if not _delete_gateway_session(sess, row.session_key, summary):
+			if not _delete_gateway_session(sess, row.session_key, summary, deadline):
 				continue
 			# NULL, not "": session_key is UNIQUE and two "" rows collide. The
 			# conversation write lands before the lookup-row delete so a per-row
@@ -270,6 +320,8 @@ def _free_idle_sessions(sess, budget: int, summary: dict, days: int) -> int:
 			frappe.db.delete(CHAT_SESSION, {"session_key": row.session_key})
 			frappe.db.commit()
 			summary["sessions_freed"] += 1
+		except _SweepStopped:
+			raise
 		except Exception:
 			# Discard any partial write from this row (e.g. the conversation
 			# update landed but the lookup-row delete then failed) so it can't
@@ -284,7 +336,7 @@ def _free_idle_sessions(sess, budget: int, summary: dict, days: int) -> int:
 	return budget
 
 
-def _reap_empty(sess, budget: int, summary: dict) -> int:
+def _reap_empty(sess, budget: int, summary: dict, deadline: float) -> int:
 	"""Part 2: hard-delete the abandoned "New Chat" ghost - an Active,
 	non-starred conversation with ZERO messages, idle past ``EMPTY_GRACE_DAYS``.
 	Such a row has no messages / approvals / runs / voice notes hanging off it,
@@ -360,12 +412,14 @@ def _reap_empty(sess, budget: int, summary: dict) -> int:
 			# strands gateway state. A gateway-delete failure leaves the row for
 			# the next run rather than orphaning the session.
 			if row.session_key:
-				if not _delete_gateway_session(sess, row.session_key, summary):
+				if not _delete_gateway_session(sess, row.session_key, summary, deadline):
 					continue
 				frappe.db.delete(CHAT_SESSION, {"session_key": row.session_key})
 			frappe.delete_doc(CONV, row.name, force=True, ignore_permissions=True)
 			frappe.db.commit()
 			summary["empty_reaped"] += 1
+		except _SweepStopped:
+			raise
 		except Exception:
 			frappe.db.rollback()
 			frappe.log_error(
@@ -383,13 +437,12 @@ def _grace_ms(entry: dict) -> int:
 	conservative ORPHAN_GRACE_HOURS. See _THROWAWAY_LABEL_PREFIXES for why the
 	split is safe. An absent or non-string label falls through to the long
 	grace."""
-	label = entry.get("label") or ""
-	if isinstance(label, str) and label.startswith(_THROWAWAY_LABEL_PREFIXES):
+	if is_throwaway_label(entry.get("label")):
 		return THROWAWAY_GRACE_HOURS * 3600 * 1000
 	return ORPHAN_GRACE_HOURS * 3600 * 1000
 
 
-def _reap_orphans(sess, budget: int, summary: dict) -> None:
+def _reap_orphans(sess, budget: int, summary: dict, deadline: float) -> None:
 	"""Part 3: chat-namespace gateway sessions no conversation references
 	(title/prewarm/polish throwaways, deleted conversations), inactive past their
 	grace window (per-session, see _grace_ms) and with no active run."""
@@ -431,11 +484,13 @@ def _reap_orphans(sess, budget: int, summary: dict) -> None:
 			continue
 		budget -= 1
 		try:
-			if _delete_gateway_session(sess, key, summary):
+			if _delete_gateway_session(sess, key, summary, deadline):
 				# Deleted-conversation case: the lookup row may still exist.
 				frappe.db.delete(CHAT_SESSION, {"session_key": key})
 				frappe.db.commit()
 				summary["orphans_reaped"] += 1
+		except _SweepStopped:
+			raise
 		except Exception:
 			frappe.log_error(
 				title="session_lifecycle: orphan cleanup failed",
@@ -444,31 +499,67 @@ def _reap_orphans(sess, budget: int, summary: dict) -> None:
 			summary["errors"] += 1
 
 
-def _delete_gateway_session(sess, session_key: str, summary: dict) -> bool:
-	"""Best-effort sessions.delete. False (and an Error Log) on failure so
-	the caller leaves the bench pointers intact for a retry next run. The
-	gateway's refusal to delete the main session lands here as a normal
-	failure - logged once per run at most per key, never fatal."""
+def _delete_gateway_session(sess, session_key: str, summary: dict, deadline: float | None = None) -> bool:
+	"""Best-effort sessions.delete. False on failure so the caller leaves the bench
+	pointers intact for a retry next run.
+
+	- Already gone: success (self-heals a crash between delete and commit).
+	- Timed out: counted, not logged per key; it usually finishes in the agent anyway.
+	- The agent cannot be reached at all: one Error Log, then the run stops, because
+	  every other key would fail the same way.
+	- Anything else (the refusal to delete the main session): one Error Log for the key.
+
+	Raises ``_SweepStopped`` past the run's ``deadline`` (if given), before starting the delete."""
 	from jarvis.chat.collaboration import is_collaborative_session
 
 	if is_collaborative_session(session_key):
 		return False
+	if deadline is not None and time.monotonic() >= deadline:
+		raise _SweepStopped("deadline")
 	try:
-		sess.delete_session(session_key)
+		sess.delete_session(session_key, timeout_s=SWEEP_DELETE_TIMEOUT_S)
 		return True
 	except Exception as e:
-		# Idempotent: a session that is ALREADY gone counts as success.
-		# This self-heals the crashed-between-delete-and-commit window -
-		# the next run's delete "fails" as not-found and the bench
-		# pointers finally get cleared instead of sticking forever.
-		if "not found" in str(e).lower() or "unknown session" in str(e).lower():
+		kind = _delete_failure_kind(str(e))
+		if kind == "gone":
 			return True
+		if kind == "timeout":
+			summary["timeouts"] += 1
+			return False
 		frappe.log_error(
 			title="session_lifecycle: sessions.delete failed",
 			message=f"session_key={session_key}\n{frappe.get_traceback()}",
 		)
 		summary["errors"] += 1
+		if kind == "unreachable":
+			raise _SweepStopped("agent unreachable") from e
 		return False
+
+
+# Failures that repeat for every key: the site cannot reach the agent's route, or the
+# agent cannot reach its own gateway. A bare 401 is the route refusing this site's
+# signature, a bare 404 or 405 a route the agent does not have. Any other refusal
+# (a 403 gate block, a 5xx) may be about one key, so it never stops the run.
+_UNREACHABLE_MARKERS = (
+	"gateway connect failed",
+	"connect timed out",
+	"the agent route request failed",
+	"the agent is not configured",
+	"no plugin signing key",
+)
+_BARE_ROUTE_REFUSAL = re.compile(r"refused \(http (401|404|405)\)\.")
+
+
+def _delete_failure_kind(message: str) -> str:
+	"""Sort a sessions.delete failure: gone, timeout, unreachable or other."""
+	text = message.lower()
+	if "not found" in text or "unknown session" in text:
+		return "gone"
+	if any(marker in text for marker in _UNREACHABLE_MARKERS) or _BARE_ROUTE_REFUSAL.search(text):
+		return "unreachable"
+	if "timed out" in text:
+		return "timeout"
+	return "other"
 
 
 # --------------------------------------------------------------------------- #

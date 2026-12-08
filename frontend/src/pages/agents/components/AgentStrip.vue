@@ -6,7 +6,13 @@
 			<Tooltip
 				v-for="a in agents"
 				:key="a.name"
-				:text="off(a) ? `${a.agent_name} (off)` : a.agent_name"
+				:text="
+					off(a)
+						? `${a.agent_name} (off)`
+						: a.draft && a.is_owner
+						? `${a.agent_name} (draft)`
+						: a.agent_name
+				"
 			>
 				<Button
 					class="relative !size-8 shrink-0 !rounded-full !p-0 [&>span]:!overflow-visible"
@@ -24,6 +30,7 @@
 						>
 							<AgentAvatar :avatar="a.avatar" size="sm" :sleeping="off(a)" />
 						</span>
+						<span v-if="a.draft && a.is_owner" data-draft-badge v-bind="DRAFT" />
 						<span v-if="unread.includes(a.name)" data-unread v-bind="DOT" />
 					</span>
 				</Button>
@@ -40,13 +47,24 @@
 				@click="emit('create')"
 			/>
 		</Tooltip>
+		<Tooltip text="Templates">
+			<Button
+				data-templates
+				class="shrink-0 !rounded-full"
+				variant="ghost"
+				icon="layout"
+				label="Templates"
+				@click="emit('templates')"
+			/>
+		</Tooltip>
 	</div>
 </template>
 
 <script setup>
 // The agents as small faces in the chat header (the name in a Tooltip), to switch between
 // them; the open one has a ring in its own colour, "+" makes a new one. A turned-off agent
-// sleeps. The app sidebar only links to the Agents page: it never lists the agents.
+// sleeps; an owner's draft has a small orange dot. Templates sits beside "+". The app sidebar
+// only links to the Agents page: it never lists the agents.
 import { Button, Tooltip } from "frappe-ui";
 import AgentAvatar from "./AgentAvatar.vue";
 
@@ -69,6 +87,13 @@ function pickedStyle(a) {
 	return { filter: `${outline("var(--surface, #fff)", 1.5)} ${outline(c, 1.5)}` };
 }
 
+// An owner's draft agent: a small orange dot at the bottom right (the reply dot is at the top).
+const DRAFT = {
+	role: "img",
+	"aria-label": "Draft",
+	class: "absolute -bottom-0.5 -right-0.5 size-2 rounded-full bg-orange-500 ring-2 ring-surface-white",
+};
+
 // A reply not looked at yet: a dark dot with a ring, readable on every agent colour.
 const DOT = {
 	role: "img",
@@ -84,5 +109,5 @@ defineProps({
 	disabled: { type: Boolean, default: false },
 	disabledReason: { type: String, default: "" },
 });
-const emit = defineEmits(["select", "create"]);
+const emit = defineEmits(["select", "create", "templates"]);
 </script>

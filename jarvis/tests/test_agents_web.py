@@ -51,7 +51,8 @@ def no_conf():
 def framework(row, web_mode: str, computer: bool | None = None) -> str:
 	tools = user_agents.effective_tools(row)
 	on = COMPUTER_TOOLS <= set(tools) if computer is None else computer
-	return agent_persona.framework(row, tools=tools, computer=on, web=web_mode)
+	# The 13-rule block (goals): the size checks measure the longest house rules.
+	return agent_persona.framework(row, tools=tools, computer=on, web=web_mode, goals=True)
 
 
 class WebCase(SettingsCase):
@@ -86,7 +87,9 @@ class TestTheWebExtra(WebCase):
 			row = frappe.db.get_value(DOCTYPE, self.agent.name, "*", as_dict=True)
 			tools = user_agents.effective_tools(row)
 			computer = COMPUTER_TOOLS <= set(tools)
-			old_body = agent_persona.compose(row, tools=tools, computer=computer)
+			# Like with like: the house rules as the push gate gave them (goals or not).
+			goals = bool(set(user_agents.GOAL_TOOLS) & set(entry["tools_allow"]))
+			old_body = agent_persona.compose(row, tools=tools, computer=computer, goals=goals)
 		self.assertNotIn("web_fetch", entry["tools_allow"])
 		self.assertNotIn("web_search", entry["tools_allow"])
 		self.assertEqual(entry["body"], old_body)
@@ -269,7 +272,7 @@ class TestWebPersona(WebCase):
 				with self.subTest(web=mode):
 					text = framework(stand_in(computer=1), mode)
 					self.assertIn("is on the web: use your computer.", text)
-					self.assertIn("To research, open https://www.google.com/search?q=...", text)
+					self.assertIn("To research, open https://www.bing.com/search?q=...", text)
 					self.assertIn(agent_persona.ERP_DATA, text)
 
 	def test_neither_says_it_cannot_reach_the_outside_world(self):
@@ -885,7 +888,8 @@ class TestSearchHardening(WebCase):
 		self.backdate_all(120)
 		self.search(conv, fake)
 		self.assertEqual(self.alerts(), 0)
-		stats = web.web_stats(1)["total"]["searches"]
+		# Two days: the first row is moved 2 hours back, which is yesterday before 02:00.
+		stats = web.web_stats(2)["total"]["searches"]
 		self.assertEqual((stats["busy"], stats["service_down"], stats["refused"]), (2, 0, 2))
 		self.assertEqual(web._used_today(self.agent.name, web.SEARCH), 0)
 

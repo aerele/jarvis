@@ -24,6 +24,8 @@ IN_PROGRESS = "This routine has a run in progress. Wait for it to finish or stop
 # Routines one person may keep on one agent (Amendments 9).
 MAX_PER_AGENT = 20
 FULL = "This agent already has {0} of your routines. Delete one first."
+# A confirmed change whose routine moved after its card was made (``seen``).
+CHANGED = "The routine changed after the card was made, so nothing was done. Ask me again."
 _NOT_SETTABLE = (
 	"name",
 	"doctype",
@@ -33,20 +35,40 @@ _NOT_SETTABLE = (
 	"version",
 	"next_run_at",
 	"needs_fix",
+	"failed_runs",
+	# Raised only by the owner's own answer (``set_apps_by_itself``), never by a values dict:
+	# not from the builder, a template, a copy or a model's arguments.
+	"apps_by_itself",
+	"outside_seen_json",
 )
 
 
-def save_routine(values: dict, *, owner: str, name: str | None = None) -> str:
+def save_routine(
+	values: dict,
+	*,
+	owner: str,
+	name: str | None = None,
+	seen: str | None = None,
+	switch_off: bool = False,
+) -> str:
 	"""Insert a routine for ``owner``, or update the routine ``name``; return its name.
 
 	A new routine is always saved off (``validate`` forces it); turn it on with
 	``set_enabled``. ``values`` never moves ownership, ``enabled``, ``version`` or
 	``next_run_at``. Raises ``frappe.PermissionError`` when ``name`` belongs to
-	another person."""
+	another person.
+
+	For a confirmed update (internal callers only, never from tool input): ``seen`` is the
+	routine's ``modified`` the card showed, compared again with the row locked; ``switch_off``
+	saves it off in the same write, so it cannot be switched on between a check and the save."""
 	fields = {k: v for k, v in (values or {}).items() if k not in _NOT_SETTABLE}
 	if name:
-		doc = _owned(name, owner)
+		doc = _owned(name, owner, for_update=seen is not None or switch_off)
+		if seen is not None and str(doc.modified) != seen:
+			frappe.throw(_(CHANGED))
 		doc.update(fields)
+		if switch_off:
+			doc.enabled = 0
 	else:
 		check_room(fields.get("agent"), owner)
 		doc = frappe.new_doc("Jarvis Routine")
@@ -73,6 +95,19 @@ def set_enabled(name: str, enabled: bool, *, owner: str) -> None:
 	``validate`` saves every new routine off and the role row is read-only."""
 	doc = _owned(name, owner)
 	doc.enabled = 1 if cint(enabled) else 0
+	doc.flags.from_agents_api = True
+	# system context: owner checked by the caller and again by _owned; Jarvis User has no write role on purpose
+	doc.save(ignore_permissions=True)
+
+
+def set_apps_by_itself(name: str, value: bool, *, owner: str) -> None:
+	"""Let the owner's routine make changes that follow outside text with no question (``True``),
+	or ask again (``False``). The only path that can raise it: call it only from the owner's own
+	confirm (a card in the agent's chat, or the routine's screen), never from tool input. The
+	controller keeps the stored value for every other save and resets it when the steps change."""
+	doc = _owned(name, owner, for_update=True)
+	doc.apps_by_itself = 1 if cint(value) else 0
+	doc.flags.apps_by_itself_confirmed = True
 	doc.flags.from_agents_api = True
 	# system context: owner checked by the caller and again by _owned; Jarvis User has no write role on purpose
 	doc.save(ignore_permissions=True)
@@ -123,11 +158,12 @@ def delete_runs(routine: str, owner: str) -> None:
 		frappe.db.delete(APPROVAL, {"name": ["in", requests]})
 
 
-def _owned(name: str, owner: str):
-	"""The stored routine, when ``owner`` owns it."""
+def _owned(name: str, owner: str, for_update: bool = False):
+	"""The stored routine, when ``owner`` owns it; its row locked until the end of the
+	transaction with ``for_update``."""
 	stored = frappe.db.get_value("Jarvis Routine", name, "routine_owner")
 	if stored is None:
 		raise frappe.DoesNotExistError(_("Routine not found."))
 	if stored != owner:
 		frappe.throw(_("That routine belongs to someone else."), frappe.PermissionError)
-	return frappe.get_doc("Jarvis Routine", name)  # to save or delete it
+	return frappe.get_doc("Jarvis Routine", name, for_update=for_update)  # to save or delete it

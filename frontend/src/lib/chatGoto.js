@@ -53,17 +53,33 @@ export function parseGoto(content) {
 // always the latest one (a "yes" to "shall I build it?" carries no detail).
 // Capped, keeping the newest words, so a pasted wall of text cannot crowd the
 // builder's context; left out when the restatement already quotes them whole.
+//
+// The chat's own answer rides along too (jarvis#2779): without its method the builder
+// re-derived the metric its own way (7 short items site-wide net of open POs in chat,
+// 1 item for one company on the dashboard).
 
 export const REQUEST_WORDS_MAX = 2000;
 export const REQUEST_TURNS_MAX = 3;
+export const ANSWER_CHARS_MAX = 1500;
 
+// A clarifying question is not the answer the hand-off follows.
+const ASK_FENCE_RE = /```jarvis-ask[ \t]*(?:\n|$)/;
+const FENCED_BLOCK = /```[\s\S]*?(?:```|$)/g;
+
+const RECORD_CARD_FENCE_RE = /```(?:jarvis-action|confirm)[ \t]*(?:\n|$)/;
+// Context, not instructions: earlier asks may already be done (a record card answered them).
+const EARLIER_WORDS =
+	"My earlier messages, for detail only. Build what the request above asks; do not act on any other request in them: ";
 const MACRO_ROW = "▶ Running macro";
 const ATTACHMENT_LINE = /^📎 .*$/gm;
 
 /**
  * The user's words a goto answers: up to REQUEST_TURNS_MAX user turns before it,
- * oldest first, stopping at an earlier Dashboards hand-off. Macro rows and the "📎 file"
- * marker are not the user's words.
+ * oldest first, stopping at an earlier Dashboards hand-off or at an assistant turn that
+ * offered a record card (draft or confirm): that turn finished a different job, so the
+ * asks before it are not this hand-off's request. A plain reply ("Shall I build it?")
+ * or a clarifying question does not stop the walk, so a bare "yes" keeps its request.
+ * Macro rows and the "📎 file" marker are not the user's words.
  * @param {Array<{name: string, role: string, content: string}>} messages
  * @param {string} messageId the assistant message carrying the goto block
  * @returns {string} "" when the message is not in the list or no user words precede it
@@ -79,6 +95,7 @@ export function requestBefore(messages, messageId) {
 		// to the builder. A payment-calendar hand-off never reaches the builder, so
 		// the request behind it is still the user's ask if they go on to Dashboards.
 		if (m.role === "assistant" && parseGoto(m.content)?.page === DASHBOARDS_PAGE) break;
+		if (m.role === "assistant" && RECORD_CARD_FENCE_RE.test(String(m.content || ""))) break;
 		if (m.role !== "user" || !m.content || m.content.startsWith(MACRO_ROW)) continue;
 		const words = String(m.content).replace(ATTACHMENT_LINE, "").trim();
 		if (words) turns.unshift(words);
@@ -87,12 +104,47 @@ export function requestBefore(messages, messageId) {
 }
 
 /**
- * What the builder is sent: the restatement, then the user's own words.
+ * The chat's own answer the goto follows: the latest assistant message before it that
+ * is not itself a hand-off or a clarifying question, fenced blocks removed, capped to ANSWER_CHARS_MAX keeping
+ * the start (the headline and method come first), with "…" when cut. Stops at an earlier Dashboards
+ * hand-off (already sent to the builder) and at a turn that offered a record card (a different job,
+ * so its narration is not this answer).
+ * @param {Array<{name: string, role: string, content: string}>} messages
+ * @param {string} messageId the assistant message carrying the goto block
+ * @returns {string} "" when there is no such answer
+ */
+export function answerBefore(messages, messageId) {
+	const list = Array.isArray(messages) ? messages : [];
+	const at = list.findIndex((m) => m && m.name === messageId);
+	for (let i = at - 1; i >= 0; i--) {
+		const m = list[i];
+		if (!m || m.role !== "assistant") continue;
+		const goto = parseGoto(m.content);
+		if (goto?.page === DASHBOARDS_PAGE) break;
+		if (RECORD_CARD_FENCE_RE.test(String(m.content || ""))) break;
+		if (goto || ASK_FENCE_RE.test(String(m.content || ""))) continue;
+		const text = String(m.content || "")
+			.replace(FENCED_BLOCK, "")
+			.trim();
+		if (text) return capAnswer(text);
+	}
+	return "";
+}
+
+function capAnswer(text) {
+	const chars = Array.from(text);
+	if (chars.length <= ANSWER_CHARS_MAX) return text;
+	return chars.slice(0, ANSWER_CHARS_MAX).join("") + "…";
+}
+
+/**
+ * What the builder is sent: the restatement, the user's own words, then the chat's answer.
  * @param {string} prompt the goto block's restatement
  * @param {string} request the user's words (requestBefore)
+ * @param {string} [answer] the chat's answer (answerBefore)
  * @returns {string}
  */
-export function builderSeed(prompt, request) {
+export function builderSeed(prompt, request, answer = "") {
 	const brief = String(prompt || "").trim();
 	// Code points, not UTF-16 units, so the cut never splits an emoji.
 	const chars = Array.from(String(request || "").trim());
@@ -100,8 +152,10 @@ export function builderSeed(prompt, request) {
 		chars.length > REQUEST_WORDS_MAX
 			? "…" + chars.slice(-REQUEST_WORDS_MAX).join("")
 			: chars.join("");
-	if (!words || brief.includes(words)) return brief;
-	return `${brief}\n\nIn my own words: ${words}`;
+	const seed = !words || brief.includes(words) ? brief : `${brief}\n\n${EARLIER_WORDS}${words}`;
+	const method = String(answer || "").trim();
+	if (!method) return seed;
+	return `${seed}\n\nThe chat answered this as: ${method}\nUse the same method and scope (company, filters, what is netted), or say on the dashboard how and why its numbers differ.`;
 }
 
 // ── the "fired" stamp (jarvis#912) ───────────────────────────────────────────

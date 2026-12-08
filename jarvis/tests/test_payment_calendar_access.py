@@ -346,3 +346,11 @@ class TestAuthorizeScopeForReads(AccessCase):
 			access.authorize_scope(scope, fingerprint, sides=("Payable",))
 			with self.assertRaises(CalendarSourceUnavailable):
 				access.authorize_scope(scope, fingerprint, sides=("Payable", "Receivable"))
+
+
+class TestMissingPartyInAStoredProof(AccessCase):
+	def test_a_stored_row_with_no_party_fails_closed_instead_of_raising_a_type_error(self):
+		supplier = self.fx.supplier
+		with self.assertRaises(access.ScopeChanged) as caught:
+			access._check_parties({("Supplier", None), ("Supplier", supplier)})
+		self.assertEqual(caught.exception.kind, "party")

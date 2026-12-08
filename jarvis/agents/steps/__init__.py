@@ -11,10 +11,14 @@ committed (``__committed__`` keys), and records the key in the same transaction 
 
 from __future__ import annotations
 
+import copy
 import json
+import re
 from dataclasses import dataclass, field
 
 import frappe
+
+from jarvis.agents import error_words
 
 # Keys of a run's state_json that are not step outputs.
 STEPS_KEY = "__steps__"
@@ -32,8 +36,25 @@ TELEGRAM_KEY = "__telegram__"
 GATE_KEY = "__gate__"
 # Plain lines for the run result: changes refused or skipped (``steps.plan.note``).
 NOTES_KEY = "__notes__"
+# A finished test run's own closing line ("Nothing to change."), kept for its note
+# (``runner.test_line``): a test stores no error.
+CLOSING_KEY = "__closing__"
 # Lineage of derived outputs: ``{ref: [[[fetched ref, index], ...] per item]}``.
 SOURCES_KEY = "__sources__"
+# Records a lookup step read for each item (``code.method`` with ``records_of``):
+# ``{ref: [{doctype: [name, ...]} per item]}``. A write may link an item to them.
+READ_KEY = "__read__"
+# What each chainable write step made per item (1i-2): ``{out: {item index: {doctype, name,
+# made}}}``. Written with the committed key, kept by a retry, read by ``plan.fill_chain``.
+CHAIN_KEY = "__chain__"
+# STEP-3 (M-122): the drafts of submittable record types this run lineage made, ``[{doctype,
+# name}]``, for the owner to review and submit (``notify.owner`` with ``review_drafts``). A
+# routine never submits. Written with the committed key, kept by a retry.
+DRAFTS_KEY = "__drafts__"
+# What started the run (the Run's ``trigger``); for a test run ("Try it"), how the routine
+# starts for real (its ``trigger_type`` at the test's start), so the test can say what would
+# have started it. Kept by a retry.
+START_KEY = "__start__"
 META_KEYS = (
 	STEPS_KEY,
 	COMMITTED_KEY,
@@ -42,9 +63,13 @@ META_KEYS = (
 	LIMITS_KEY,
 	GATE_KEY,
 	SOURCES_KEY,
+	READ_KEY,
+	CHAIN_KEY,
 	CHAT_KEY,
 	TELEGRAM_KEY,
 	NOTES_KEY,
+	DRAFTS_KEY,
+	START_KEY,
 )
 CONTEXT = "context"
 # Waits before the second and third try of an ERP step that met a busy database.
@@ -77,6 +102,12 @@ class StepError(Exception):
 
 class BudgetStop(Exception):
 	"""The run used its model calls."""
+
+
+class ModelBusy(Exception):
+	"""No model slot came free in time (``chat.admission.take_routine_model_slot``): the run
+	stops with a plain note and is not counted as a failure. Not a ``StepError``, so a
+	``for_each`` step never swallows it item by item."""
 
 
 class RunLost(Exception):
@@ -117,8 +148,12 @@ class StepContext:
 	job_token: str | None = None
 	# Lineage of this step's output, ``{"" or key: [sources per item]}`` (``steps.plan``).
 	out_sources: dict = field(default_factory=dict)
+	# Records read for each item of this step's output (``READ_KEY``), or None.
+	out_read: list | None = None
 	# A plain line the run ends with (nothing to change, changes refused or skipped).
 	summary_line: str | None = None
+	# A dry run ("Try it", SLC-RC2): nothing is written and no notice is sent.
+	test: bool = False
 
 	# reading earlier outputs
 
@@ -174,14 +209,34 @@ class StepContext:
 		allows (``plan.match_saved``) or one the owner has no permission for. A refused change
 		goes to the exceptions and the run notes, and an audit row records it."""
 		from jarvis._session import impersonate
-		from jarvis.agents import runner
+		from jarvis.agents import outside_text, runner
 		from jarvis.agents.steps import plan
 
 		key = f"{self.step_no}:{index}"
 		if key in self.state.setdefault(COMMITTED_KEY, []):
 			return None
+		if outside_text.blocked(self.state, self.routine, self.run):
+			# The same outside text already made a change in another run: never twice.
+			self.exceptions.append(
+				{
+					"step_no": self.step_no,
+					"item": index,
+					"code": "already",
+					"errors": [plain(outside_text.ALREADY)],
+				}
+			)
+			plan.note(self.state, plain(outside_text.ALREADY))
+			return None
+		entry, chained, missing = plan.fill_chain(self.state, row, index, entry)
+		if missing:
+			# The chain stopped for this item at an earlier write: nothing more for it (1i-2).
+			self.exceptions.append(
+				{"step_no": self.step_no, "item": index, "code": "chain_stopped", "errors": [plain(missing)]}
+			)
+			plan.note(self.state, plain(missing))
+			return None
 		tool, args = entry.get("tool"), entry.get("args") or {}
-		if problem := plan.match_saved(row, entry):
+		if problem := plan.match_saved(row, entry, chained):
 			self.refuse(index, entry, _differs(self.step_no, problem))
 			return None
 		writer = runner._check_writer(self)
@@ -191,16 +246,37 @@ class StepContext:
 			savepoint = f"routine_item_{frappe.generate_hash(length=8)}"
 			frappe.db.savepoint(savepoint)
 			try:
+				# The tool gets a copy: a save changes what it is given (Frappe adds ``doctype``
+				# to each child row), and the stored plan must stay as approved (the digest).
 				with impersonate(writer):
-					envelope = runner._write(tool, args, self.run, self.provenance())
+					envelope = runner._write(tool, copy.deepcopy(args), self.run, self.provenance())
 			except Exception:
 				_rollback_to(savepoint)
 				raise
 			if envelope.get("ok") and _inner_ok(envelope):
-				_mark_touched(tool, args, envelope.get("data"))
+				data = envelope.get("data")
+				_mark_touched(tool, args, data)
 				self.state[COMMITTED_KEY].append(key)
+				made = (
+					(data.get("name") if isinstance(data, dict) else None)
+					if tool == "create_doc"
+					else args.get("name")
+				)
+				plan.record_made(
+					self.state,
+					row,
+					index,
+					args.get("doctype"),
+					made,
+					"new" if tool == "create_doc" else "updated",
+				)
+				if tool == "create_doc":
+					keep_draft(self.state, args.get("doctype"), made)
+				outside_text.remember(self.state, self.routine, self.run)
 				runner._persist_committed(self)
-				return envelope.get("data")
+				# SLC-RC2 (R13): after the key is on disk, so a failed check never repeats the write.
+				self.read_back(index, tool, args, data)
+				return data
 			if _busy(envelope) and attempt < len(BACKOFF_S):
 				runner._reload_committed(self)
 				if key in self.state[COMMITTED_KEY]:
@@ -212,6 +288,31 @@ class StepContext:
 				self.skip(index, entry, _no_permission(tool, args))
 				return None
 			raise error
+
+	def read_back(self, index: int, tool: str, args: dict, data) -> None:
+		"""Read the record this write stored and compare what it set (``steps.readback``). What
+		did not hold goes to the exceptions and the run notes. Never raises."""
+		from jarvis.agents.steps import plan, readback
+
+		for line in readback.check(self.step_no, tool, args, data):
+			self.exceptions.append(
+				{"step_no": self.step_no, "item": index, "code": "readback", "errors": [line]}
+			)
+			plan.note(self.state, line)
+
+	def keep_found(self, index: int, row: dict, doctype: str, name: str) -> None:
+		"""An upsert item that found its record and changes nothing (``use``): no write, but the
+		found record is kept for the chain and the item counts as done, once per run lineage."""
+		from jarvis.agents import runner
+		from jarvis.agents.steps import plan
+
+		key = f"{self.step_no}:{index}"
+		if key in self.state.setdefault(COMMITTED_KEY, []):
+			return
+		self.hold_run()
+		self.state[COMMITTED_KEY].append(key)
+		plan.record_made(self.state, row, index, doctype, name, "found")
+		runner._persist_committed(self)
 
 	def provenance(self) -> str:
 		"""``approval`` for a run the owner approved ("Ask me first"), else ``auto_apply``."""
@@ -259,6 +360,30 @@ class StepContext:
 			raise RunLost()
 
 
+def keep_draft(state: dict, doctype, name) -> None:
+	"""Keep a record this run created when it is a draft of a type that can be submitted: the
+	owner reviews and submits it (STEP-3, M-122). Stored with the committed key, in one commit."""
+	if not isinstance(doctype, str) or not isinstance(name, str) or not name:
+		return
+	if not frappe.get_meta(doctype).is_submittable:
+		return  # a Customer or an Item is live at once: nothing to submit
+	drafts = state.setdefault(DRAFTS_KEY, [])
+	if not any(d.get("doctype") == doctype and d.get("name") == name for d in drafts):
+		draft = {"doctype": doctype, "name": name}
+		# The record's creation time goes with it: a name that is reused later by another
+		# record is not this draft (``draft_submit``). Not known: stored without it.
+		if creation := _creation_of(doctype, name):
+			draft["creation"] = creation
+		drafts.append(draft)
+
+
+def _creation_of(doctype: str, name: str) -> str | None:
+	"""The ``creation`` time of a record, as text; None when it cannot be read."""
+	# system context: the record this run just made, read by its name
+	value = frappe.db.get_value(doctype, name, "creation")
+	return str(value) if value else None
+
+
 def _differs(step_no: int, problem: str) -> str:
 	return plain(f"Step {step_no}: a change was refused because {problem}.")
 
@@ -295,13 +420,40 @@ def as_items(value) -> list:
 	return [value]
 
 
+# A missing field, in the shapes Frappe and ERPNext word it: field labels and nothing else, so the
+# sentence cannot carry a name, an amount or a login. ERPNext throws "Please enter Delivery Date" as
+# a plain ``ValidationError`` (kind not_fixable), so the SHAPE of the sentence decides, not the kind.
+# Frappe's ``MandatoryError`` reads "[Sales Order, new-sales-order-ab12]: delivery_date" (a new,
+# unsaved record: its name is made up).
+_MANDATORY = re.compile(
+	r"^(?:(?:Error: )?(?:Please enter [A-Za-z][A-Za-z ,_()-]{0,80}|Value missing for:? [A-Za-z][A-Za-z :,_()-]{0,80})"
+	r"|[A-Za-z][A-Za-z _()-]{0,80} is (?:mandatory|required)"
+	r"|\[[A-Za-z ]{1,60}, new-[a-z0-9-]{1,80}\]: [a-z_][a-z0-9_, ]{0,160})\.?$"
+)
+
+
+def _mandatory_field(said: str) -> bool:
+	"""True when ``said`` only asks for a missing field (its shape, see ``_MANDATORY``)."""
+	return bool(said) and bool(_MANDATORY.match(said))
+
+
 def tool_error(envelope: dict) -> StepError:
 	error = envelope.get("error") if isinstance(envelope.get("error"), dict) else {}
 	data = envelope.get("data")
 	if not error and isinstance(data, dict) and isinstance(data.get("error"), dict):
 		error = data["error"]  # a tool that answers its own {ok: false}
 	code = _TOOL_CODES.get(error.get("code"), "step_failed")
-	return StepError(code, error.get("message") or "The ERP refused this step.")
+	# BASE-3: the person reads the fixed words of the kind, never the ERP's own text (it can name
+	# a customer, an amount or a login); the text stays on the error for the Error Log. ONE
+	# exception: a mandatory-field request the person can fix ("Please enter Delivery Date")
+	# keeps the ERP's sentence, because the field it names is the next step and the fixed words
+	# cannot name it. Every other validation sentence (a credit limit, a closed period) is fixed
+	# words: ``InvalidArgumentError`` is the code of EVERY ``frappe.ValidationError``.
+	said = plain(error.get("message") or "")
+	fixable = code == "invalid_input" and _mandatory_field(said)
+	failure = StepError(code, said if fixable else error_words.for_code(code))
+	failure.detail = said
+	return failure
 
 
 def summary(value) -> str:

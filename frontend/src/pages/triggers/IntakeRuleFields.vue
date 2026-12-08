@@ -211,15 +211,21 @@
 				>
 					<template v-if="f.fieldtype === 'Link'">
 						<label class="mb-1.5 block text-xs text-ink-gray-7">{{ f.label }}</label>
-						<Autocomplete
+						<!-- first page loads on open, like ConfigForm's link pickers -->
+						<div
 							v-if="!disabled"
-							:options="linkOptions(f)"
-							:loading="linkSearch(f).loading.value"
-							:modelValue="pickValue(spec.defaults[f.fieldname])"
-							:placeholder="'Pick a ' + f.options + '…'"
-							@update:query="(q) => linkSearch(f).onQuery(q)"
-							@update:modelValue="(o) => setDefault(f.fieldname, optValue(o))"
-						/>
+							@focusin="linkSearch(f).prime()"
+							@click="linkSearch(f).prime()"
+						>
+							<Autocomplete
+								:options="linkOptions(f)"
+								:loading="linkSearch(f).loading.value"
+								:modelValue="pickValue(spec.defaults[f.fieldname])"
+								:placeholder="'Pick a ' + f.options + '…'"
+								@update:query="(q) => linkSearch(f).onQuery(q)"
+								@update:modelValue="(o) => setDefault(f.fieldname, optValue(o))"
+							/>
+						</div>
 						<FormControl
 							v-else
 							type="text"

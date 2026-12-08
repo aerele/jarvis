@@ -380,6 +380,21 @@ def _fefo_dedicated_conversation(run_doc) -> str | None:
 	return conversation
 
 
+def _fefo_conversation_owner(conversation: str) -> str:
+	"""Owner of the verified dedicated Run conversation, or ``""`` when it cannot be read.
+
+	Rich-output Files are written as the turn owner (the conversation owner), which is not
+	always the user who owns the assistant placeholder row (prepare inserts it as the pump
+	chain user).  Cleanup accepts either owner; an empty answer means only the placeholder
+	owner is accepted, so a failed read never makes the cleanup delete more."""
+	try:
+		owner = frappe.db.get_value("Jarvis Conversation", conversation, "owner")
+	except Exception:
+		_fefo_cleanup_log("could not read the rejected FEFO conversation owner")
+		return ""
+	return owner.strip() if isinstance(owner, str) else ""
+
+
 def _fefo_canvas_messages(conversation: str) -> list[dict]:
 	"""Return only assistant canvas metadata from the verified Run conversation."""
 	try:
@@ -512,6 +527,7 @@ def clear_untrusted_fefo_artifacts(run_doc, inst, *, proof_must_be_invalid: bool
 	# an external URL, a public File, or an owner mismatch is retained and logged;
 	# it cannot abort terminal cleanup for other artifacts.
 	canvas_files = {}
+	conversation_owner = _fefo_conversation_owner(conversation) if canvas_messages else ""
 	for message in canvas_messages:
 		if not hasattr(message, "get"):
 			_fefo_cleanup_log("could not verify rejected FEFO assistant canvas message provenance")
@@ -556,7 +572,10 @@ def clear_untrusted_fefo_artifacts(run_doc, inst, *, proof_must_be_invalid: bool
 					and frappe.utils.cint(file_doc.get("is_private"))
 					and file_doc.get("attached_to_doctype") == "Jarvis Chat Message"
 					and file_doc.get("attached_to_name") == message_name
-					and file_doc.get("owner") == message.get("owner")
+					and (
+						file_doc.get("owner") == message.get("owner")
+						or (bool(conversation_owner) and file_doc.get("owner") == conversation_owner)
+					)
 				):
 					canvas_files[file_name] = file_doc
 				else:
@@ -872,17 +891,37 @@ _REASON_PLACEHOLDER = {
 }
 
 
+# Words that make a ``detail`` a sentence rather than the short subject a template slot
+# expects ("Stock Settings", "erpnext"). Evaluators send both.
+_SENTENCE_WORDS = frozenset(
+	("is", "are", "was", "were", "has", "have", "had", "did", "does", "do", "not", "no", "cannot", "could")
+)
+
+
+def _is_subject(detail: str) -> bool:
+	words = detail.rstrip(".").split()
+	return 0 < len(words) <= 4 and not any(w.lower() in _SENTENCE_WORDS for w in words)
+
+
 def _remediation_text(reason_code: str, detail: str = "") -> str:
 	"""Customer-facing PP-3 remediation for a reason code, with its ``{...}``
 	placeholder filled from the typed manifest ``detail`` (a neutral noun when the
 	evaluator supplied none) so a literal ``{app}`` / ``{setting}`` brace NEVER
-	reaches the customer. Reason codes without a placeholder pass straight through."""
+	reaches the customer. Reason codes without a placeholder pass straight through.
+
+	A ``detail`` that is a whole sentence ("The evaluator scope did not match ...")
+	is not spliced into the slot, which read "A customisation on The evaluator scope
+	... is not supported by this check": the slot takes the neutral noun and the
+	sentence follows on its own."""
 	slot = _REASON_PLACEHOLDER.get(reason_code)
 	if not slot:
 		return cr.remediation_for(reason_code)
 	key, default = slot
-	subject = (detail or "").strip() or default
-	return cr.remediation_for(reason_code, **{key: subject})
+	detail = (detail or "").strip()
+	if not detail or _is_subject(detail):
+		return cr.remediation_for(reason_code, **{key: detail or default})
+	sentence = detail if detail.endswith((".", "!", "?")) else detail + "."
+	return f"{cr.remediation_for(reason_code, **{key: default})} {sentence}"
 
 
 def _parse_token_json(raw) -> set:

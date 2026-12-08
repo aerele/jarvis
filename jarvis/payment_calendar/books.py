@@ -97,7 +97,10 @@ class _BookMemo:
 		return self._settings
 
 	def serves(self, company) -> bool:
-		"""True when the source is v16, the switch is `on` and the company is served."""
+		"""True when the source is v16, the switch is `on` and the company is served.
+
+		The book memo stays closed on v15 (S6 D8): the check is `!= "16"` on purpose, not `READER_MAJORS`.
+		"""
 		try:
 			if source_profile().major != "16":
 				return False

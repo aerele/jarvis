@@ -1,6 +1,9 @@
 """Unit tests for jarvis.chat.dashboard_filters (parse / validate / bind).
 Pure functions plus frappe.db.exists lookups; no dashboards are saved here."""
 
+from contextlib import contextmanager
+from unittest.mock import patch
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
@@ -9,9 +12,12 @@ from jarvis.chat.dashboard_filters import (
 	bind_spec,
 	check_placeholders,
 	coerce_values,
+	is_token,
+	lookup_user_default,
 	normalize_filter_rows,
 	parse_filters_block,
-	resolve_defaults,
+	resolve_defaults_with_status,
+	resolve_token_values,
 	validate_filter_defs,
 )
 from jarvis.exceptions import InvalidArgumentError
@@ -23,6 +29,41 @@ HTML = (
 	'{"filters": [{"fieldname": "item", "label": "Item", "fieldtype": "Link", "options": "Item"}]}'
 	"</script></body></html>"
 )
+
+COMPANY_TOKEN = {
+	"fieldname": "company",
+	"label": "Company",
+	"fieldtype": "Link",
+	"options": "Company",
+	"default": "$user_default",
+}
+
+
+@contextmanager
+def company_defaults(per_user: dict, global_value=None):
+	"""Set the (scrubbed-key) Company default per user and the global one, then
+	restore. A user missing from ``per_user`` is not touched; ``None`` means no
+	default. The global default is cleared too, because it shows through for a
+	user who has none of their own."""
+	key = "company"
+	users = list(per_user)
+	saved_global = frappe.defaults.get_defaults_for("__default").get(key)
+	saved = {u: frappe.defaults.get_defaults_for(u).get(key) for u in users}
+
+	def put(parent, value):
+		frappe.defaults.clear_default(key, parent=parent)
+		if value:
+			frappe.defaults.set_default(key, value, parent)
+
+	try:
+		put("__default", global_value)
+		for u, v in per_user.items():
+			put(u, v)
+		yield
+	finally:
+		put("__default", saved_global)
+		for u, v in saved.items():
+			put(u, v)
 
 
 class TestParseAndValidate(FrappeTestCase):
@@ -163,14 +204,20 @@ class TestValuesAndBind(FrappeTestCase):
 
 	def test_resolve_defaults_literal_and_user_default(self):
 		rows = normalize_filter_rows([{**ITEM, "default": "ITEM-001"}])
-		self.assertEqual(resolve_defaults(rows, "Administrator"), {"item": "ITEM-001"})
+		self.assertEqual(
+			resolve_defaults_with_status(rows, "Administrator"),
+			{"item": {"status": "ok", "value": "ITEM-001"}},
+		)
 		rows = normalize_filter_rows([{**ITEM, "options": "Company", "default": "$user_default"}])
 		# frappe.defaults.get_user_default("Company", ...) falls back to the SCRUBBED
 		# key ("company") for any key that differs from its scrub (every DocType name
 		# does): a value set under the raw "Company" key is never read back. Use the
 		# scrubbed key here, matching how ERPNext itself calls set_user_default.
 		frappe.defaults.set_user_default("company", "Jarvis Agebt", "Administrator")
-		self.assertEqual(resolve_defaults(rows, "Administrator"), {"item": "Jarvis Agebt"})
+		self.assertEqual(
+			resolve_defaults_with_status(rows, "Administrator"),
+			{"item": {"status": "ok", "value": "Jarvis Agebt"}},
+		)
 		frappe.defaults.clear_user_default("company", "Administrator")
 
 	def test_bind_query_substitutes(self):
@@ -228,3 +275,88 @@ class TestValuesAndBind(FrappeTestCase):
 			{"item_code": "I-1", "company": "X"},
 		)
 		self.assertEqual(bind_spec("run_report", spec, self.rows, {"item": ""})["filters"], {"company": "X"})
+
+
+class TestUserDefaultLookup(FrappeTestCase):
+	def setUp(self):
+		self.row = normalize_filter_rows([COMPANY_TOKEN])[0]
+
+	def test_lookup_returns_the_users_default(self):
+		with company_defaults({"Administrator": "Dash Co A"}):
+			self.assertEqual(
+				lookup_user_default(self.row, "Administrator"), {"status": "ok", "value": "Dash Co A"}
+			)
+
+	def test_no_default_is_ok_and_empty(self):
+		with company_defaults({"Administrator": None}):
+			self.assertEqual(lookup_user_default(self.row, "Administrator"), {"status": "ok", "value": ""})
+
+	def test_failed_lookup_is_failed_and_logged_once(self):
+		with (
+			patch("frappe.defaults.get_user_default", side_effect=RuntimeError("db down")),
+			patch("jarvis.chat.dashboard_filters.frappe.log_error") as log_error,
+		):
+			self.assertEqual(lookup_user_default(self.row, "Administrator"), {"status": "failed"})
+		log_error.assert_called_once()
+
+	def test_with_status_covers_literals_and_tokens(self):
+		rows = normalize_filter_rows([{**ITEM, "default": "ITEM-001"}, COMPANY_TOKEN])
+		with company_defaults({"Administrator": "Dash Co A"}):
+			out = resolve_defaults_with_status(rows, "Administrator")
+		self.assertEqual(
+			out,
+			{
+				"item": {"status": "ok", "value": "ITEM-001"},
+				"company": {"status": "ok", "value": "Dash Co A"},
+			},
+		)
+
+	def test_failed_lookup_log_names_the_filter_options_and_user(self):
+		with (
+			patch("frappe.defaults.get_user_default", side_effect=RuntimeError("db down")),
+			patch("jarvis.chat.dashboard_filters.frappe.log_error") as log_error,
+		):
+			lookup_user_default(self.row, "viewer@example.com")
+		kwargs = log_error.call_args.kwargs
+		self.assertEqual(kwargs["title"], "Jarvis: dashboard filter default lookup failed")
+		for part in ("company", "Company", "viewer@example.com", "RuntimeError"):
+			self.assertIn(part, kwargs["message"])
+
+	def test_a_failing_log_never_breaks_the_lookup(self):
+		with (
+			patch("frappe.defaults.get_user_default", side_effect=RuntimeError("db down")),
+			patch("jarvis.chat.dashboard_filters.frappe.log_error", side_effect=RuntimeError("log down")),
+		):
+			self.assertEqual(lookup_user_default(self.row, "Administrator"), {"status": "failed"})
+
+	def test_is_token_matches_the_trimmed_token_only(self):
+		self.assertTrue(is_token("$user_default"))
+		self.assertTrue(is_token("  $user_default "))
+		for value in ("", "Company A", "$user_default2", None, 5, ["$user_default"]):
+			self.assertFalse(is_token(value), value)
+
+
+class TestResolveTokenValues(FrappeTestCase):
+	def setUp(self):
+		self.rows = normalize_filter_rows([COMPANY_TOKEN, {**ITEM, "default": "X"}])
+
+	def test_swaps_a_token_for_the_users_default_and_leaves_other_values(self):
+		with company_defaults({"Administrator": "Dash Co A"}):
+			out = resolve_token_values(
+				self.rows, {"company": " $user_default ", "item": "I-1"}, "Administrator"
+			)
+		self.assertEqual(out, {"company": "Dash Co A", "item": "I-1"})
+
+	def test_a_successful_lookup_with_no_default_is_an_empty_value(self):
+		with company_defaults({"Administrator": None}):
+			out = resolve_token_values(self.rows, {"company": "$user_default"}, "Administrator")
+		self.assertEqual(out, {"company": ""})
+
+	def test_a_failed_lookup_is_filter_required_even_for_an_optional_filter(self):
+		with (
+			patch("frappe.defaults.get_user_default", side_effect=RuntimeError("db down")),
+			patch("jarvis.chat.dashboard_filters.frappe.log_error"),
+			self.assertRaises(FilterRequiredError) as required,
+		):
+			resolve_token_values(self.rows, {"company": "$user_default"}, "Administrator")
+		self.assertEqual((required.exception.fieldname, required.exception.label), ("company", "Company"))

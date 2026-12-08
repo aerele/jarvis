@@ -15,8 +15,12 @@ small part of JSON Schema a routine uses: ``type``, ``required``, ``properties``
 from __future__ import annotations
 
 import re
+from decimal import Decimal, InvalidOperation
 
 MAX_ERRORS = 20
+# ``found_in_text``: every string and number the model answers must be in the text the run
+# started with (a web call's or an app message's ``context.data``), never in another answer.
+FOUND_RULE = "found_in_text"
 # Two numbers are the same amount when they differ by less than half a paisa or cent.
 _AMOUNT_TOLERANCE = 0.005
 # Words that promise a price, a discount or a guarantee nobody approved.
@@ -32,6 +36,15 @@ PRICE_PROMISES = (
 _PRICE_RE = re.compile("|".join(PRICE_PROMISES), re.IGNORECASE)
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _MAX_LENGTH_RE = re.compile(r"^max_length:([1-9][0-9]{0,5})$")
+# ``keep_if:days_overdue>30``: a ``check.rule`` rule that keeps the items whose number field is
+# above (>), at least (>=), below (<) or at most (<=) a plain number. It judges one item against a
+# number, never an output, so it is not a ``RULES`` entry and a think step cannot list it.
+KEEP_IF_PREFIX = "keep_if:"
+KEEP_IF_EXAMPLE = "keep_if:days_overdue>30"
+_KEEP_IF_RE = re.compile(
+	r"\Akeep_if:([A-Za-z_][A-Za-z0-9_]{0,63})(>=|<=|>|<)(-?[0-9]{1,15}(?:\.[0-9]{1,6})?)\Z"
+)
+KEEP_IF_WORDS = {">": "above", ">=": "at least", "<": "below", "<=": "at most"}
 _TYPES = {
 	"string": str,
 	"object": dict,
@@ -40,11 +53,13 @@ _TYPES = {
 }
 
 
-def validate(output, schema: dict, validators: list, input_items: list) -> list[str]:
+def validate(output, schema: dict, validators: list, input_items: list, outside_text=None) -> list[str]:
 	"""The errors in ``output``: first the schema shape, then each rule in
 	``validators`` (names from ``RULES``). An empty list means the output may be used.
 	``input_items`` is what the model was given: one item for a step that runs per
-	item, else the whole list."""
+	item, else the whole list. ``outside_text`` is the RAW text the run started with
+	(``context.data``): ``found_in_text`` compares against it and against nothing else, so
+	without it every value fails (it never falls back to the model's input)."""
 	errors = schema_errors(output, schema or {})
 	if errors:
 		return errors[:MAX_ERRORS]
@@ -53,7 +68,10 @@ def validate(output, schema: dict, validators: list, input_items: list) -> list[
 		if rule is None:
 			errors.append(f"unknown check {name}")
 			continue
-		errors.extend(RULES[rule](output, input_items or [], arg, schema or {}))
+		source = [] if rule == FOUND_RULE and outside_text is None else input_items or []
+		if rule == FOUND_RULE and outside_text is not None:
+			source = [outside_text]
+		errors.extend(RULES[rule](output, source, arg, schema or {}))
 	return errors[:MAX_ERRORS]
 
 
@@ -69,6 +87,22 @@ def _parse(name) -> tuple[str | None, int | None]:
 	if match:
 		return "max_length", int(match.group(1))
 	return (name, None) if name in RULES and name != "max_length" else (None, None)
+
+
+def parse_keep_if(rule) -> tuple[str, str, str] | None:
+	"""``("days_overdue", ">", "30")`` for ``keep_if:days_overdue>30``, None for any other text.
+	The number stays text, so ``30.50`` is read exactly (the runner compares as Decimal)."""
+	match = _KEEP_IF_RE.match(rule) if isinstance(rule, str) else None
+	return match.groups() if match else None
+
+
+def keep_if_words(rule: str) -> str | None:
+	"""``"days overdue above 30"`` for ``keep_if:days_overdue>30``; None for any other rule."""
+	parsed = parse_keep_if(rule)
+	if parsed is None:
+		return None
+	field, op, number = parsed
+	return f"{field.replace('_', ' ')} {KEEP_IF_WORDS[op]} {number}"
 
 
 # Schema
@@ -196,6 +230,152 @@ def _names_and_numbers(output, inputs, _arg, _schema) -> list[str]:
 	return errors
 
 
+_NUMBER_TOKEN_RE = re.compile(r"(?<![\w.,-])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+# A text is read as tokens: a number (digits with thousands commas and a decimal part) is one
+# token, a run of letters, digits and underscores is one, any other mark is one, a line break
+# is one (``_BREAK``). Spaces are never tokens.
+_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)*(?!\w)|\w+|[^\w\s]")
+_NUMERIC_STRING_RE = re.compile(r"-?\d+(?:,\d{3})*(?:\.\d+)?\Z")
+_BREAK = "\n"
+MIN_TEXT = 2  # a string shorter than this is found only when it is a whole text
+
+
+def _found_in_text(output, outside, _arg, _schema) -> list[str]:
+	"""Every string and number in ``output`` is in the text ``outside`` (``context.data``, its
+	strings and numbers at any depth). The rule for a string (MT3), read as the portable check
+	reads text (NFKC, hidden characters out, spaces collapsed, case folded):
+
+	- it holds no hidden character (control, format such as bidi or zero-width, private use,
+	  unassigned): refused, never cleaned, because the answer is stored as it is;
+	- its tokens are WHOLE tokens of one text, next to each other, in order: "a" is not in
+	  "banana", "10" is not in "1000", "Acme" is not in "Acmeland";
+	- a name that starts with a capital letter and has no digit must not be the start of a longer
+	  run of capitalized words on the same line: "Acme" is not found in "Acme Corporation" (it is
+	  found in "Customer: Acme" and in a text that names "Acme" alone elsewhere);
+	- a string under ``MIN_TEXT`` characters is found only when it is a whole text;
+	- a string that is a number ("1200.5") is also found as the same number in the text
+	  ("1,200.50"); a number is found when it is a whole number token of the text (2 is not in
+	  2026). Booleans and null say nothing.
+
+	So the model cannot invent a name, a quantity or a rate: it can only copy what was sent."""
+	from jarvis.agents.site_templates import store, strip
+
+	texts, numbers, wholes = [], set(), set()
+	for value in _scalars(outside):
+		if isinstance(value, str):
+			texts.append(_tokens(value))
+			wholes.add(strip.fold(value))
+			for token in _NUMBER_TOKEN_RE.findall(strip.plain_text(value)):
+				_add_number(numbers, token)
+		elif _is_number(value):
+			_add_number(numbers, value)
+	errors = []
+	for path, value in _leaves(output, "output"):
+		if isinstance(value, str):
+			if store.hidden_in(value):
+				errors.append(f"{path} {value[:60]!r} has a hidden character")
+			elif not _string_found(value, texts, numbers, wholes):
+				errors.append(f"{path} {value[:60]!r} is not in the text")
+		elif _is_number(value) and not _in_numbers(numbers, value):
+			errors.append(f"{path} number {value!r} is not in the text")
+	return errors
+
+
+def _tokens(text: str) -> list[tuple[str, bool]]:
+	"""``(folded token, starts with a capital)`` of ``text``, a line break as ``_BREAK``."""
+	import unicodedata
+
+	from jarvis.agents.site_templates import strip
+
+	text = unicodedata.normalize("NFKC", text)
+	out = []
+	for line in text.splitlines() or [""]:
+		if out and out[-1][0] != _BREAK:
+			out.append((_BREAK, False))
+		for token in _TOKEN_RE.findall(strip.plain_text(line)):
+			out.append((token.casefold(), token[0].isupper()))
+	return out
+
+
+def _string_found(value: str, texts: list, numbers: set, wholes: set) -> bool:
+	from jarvis.agents.site_templates import strip
+
+	wanted = strip.fold(value)
+	if not wanted:
+		return True
+	if _NUMERIC_STRING_RE.match(wanted) and _in_numbers(numbers, wanted):
+		return True
+	if len(wanted) < MIN_TEXT:
+		return wanted in wholes
+	words = [t for t, _cap in _tokens(value)]
+	return any(_has_run(text, words) for text in texts)
+
+
+def names_in_text(outside, name: str) -> bool:
+	"""True when ``name`` stands in the outside text (``context.data``, its strings at any depth) as
+	whole tokens next to each other, in order, in any case ("acme corporation" names "Acme
+	Corporation"). No capital rule: the record match asks it of a longer record name that a
+	lowercase text hides from ``found_in_text``."""
+	words = [t for t, _cap in _tokens(name or "")]
+	if not words:
+		return False
+	n = len(words)
+	for value in _scalars(outside):
+		if not isinstance(value, str):
+			continue
+		text = [t for t, _cap in _tokens(value)]
+		if any(text[i : i + n] == words for i in range(len(text) - n + 1)):
+			return True
+	return False
+
+
+def _has_run(text: list, words: list) -> bool:
+	"""``words`` are next to each other in ``text`` (tokens, so whole words), and when they are
+	a name (a capital first, no digit) at least one place is not the start of a longer name."""
+	n = len(words)
+	name = not any(any(ch.isdigit() for ch in w) for w in words)
+	for i in range(len(text) - n + 1):
+		if [t for t, _cap in text[i : i + n]] != words:
+			continue
+		if not (name and text[i][1]):
+			return True
+		after = text[i + n] if i + n < len(text) else None
+		if not (after and after[1] and (after[0][0].isalpha())):
+			return True
+	return False
+
+
+def _add_number(numbers: set, value) -> None:
+	number = _decimal(value)
+	if number is not None:
+		numbers.add(number)
+
+
+def _in_numbers(numbers: set, value) -> bool:
+	number = _decimal(value)
+	return number is not None and number in numbers
+
+
+def _decimal(value) -> Decimal | None:
+	try:
+		number = Decimal(str(value).replace(",", "").strip())
+	except (InvalidOperation, ValueError):
+		return None
+	return number.normalize() if number.is_finite() else None
+
+
+def _leaves(value, path):
+	"""Every string and number of ``value`` with its path (dict keys are not values)."""
+	if isinstance(value, dict):
+		for k, v in value.items():
+			yield from _leaves(v, f"{path}.{k}")
+	elif isinstance(value, list):
+		for i, v in enumerate(value):
+			yield from _leaves(v, f"{path}[{i}]")
+	elif isinstance(value, str) or _is_number(value):
+		yield path, value
+
+
 def _foreign_texts(path: str, key: str, value, texts: set) -> list[str]:
 	"""Email-like and name-like values under ``key`` that the input item does not have."""
 	errors = []
@@ -304,4 +484,5 @@ RULES = {
 	"names_and_numbers_from_input": _names_and_numbers,
 	"max_length": _max_length,
 	"no_price_promises": _no_price_promises,
+	FOUND_RULE: _found_in_text,
 }

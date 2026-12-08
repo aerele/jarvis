@@ -141,6 +141,10 @@ const CARD_KINDS = new Set([
 	// The root agent's builder saves (Amendments 9): jarvis.agents.builder.confirm_card.
 	"agent",
 	"routine",
+	// save_agent with template (TPL-2 S2): the agent saved as a site template,
+	// jarvis.agents.builder_templates.card. An older client without it shows the raw preview
+	// and the summary line ("Save agent X as the template Y, private").
+	"template",
 	// The agent reached a sign-in page and the person has no saved login for the site:
 	// {kind, headline, host, origin, page_title_untrusted, agent, conversation}. It never carries a secret; PendingCard asks in a Dialog.
 	"login_request",
@@ -268,12 +272,16 @@ function mergeLine(m) {
 // The ONE warning line for a card whose check found something, else "": a
 // create / update trial (``card.warning = {jobs, rolled_back}``; ``jobs`` is the
 // real count of background jobs Confirm will start, not the number of kinds) or
-// an email merge (``card.warning.merge``).
+// an email merge (``card.warning.merge``), or the agent's money cap (``card.warning.money_cap``,
+// the server's own sentence: the cap, why this change asks, and the next step), which leads, then
+// the app taint line (``card.warning.app_taint``: "This came after reading <app>. ...").
 export function cardWarningOf(card) {
 	const w = card && card.warning;
 	if (!w || typeof w !== "object") return "";
 	const jobs = count(w.jobs);
 	const parts = [];
+	if (typeof w.money_cap === "string" && w.money_cap.trim()) parts.push(w.money_cap.trim());
+	if (typeof w.app_taint === "string" && w.app_taint.trim()) parts.push(w.app_taint.trim());
 	if (w.rolled_back === true) parts.push(ROLLED_BACK_LINE);
 	if (jobs) {
 		parts.push(`This will also start ${jobs} background job${jobs === 1 ? "" : "s"}.`);
@@ -563,6 +571,24 @@ function savedAgentLink(tool, args, data, doctype, names) {
 	const isAgent = tool === "save_agent" || doctype === AGENT_DOCTYPE;
 	const isRoutine = tool === "save_routine" || doctype === ROUTINE_DOCTYPE;
 	if (!isAgent && !isRoutine) return null;
+	if (isAgent && data.template_name) {
+		// Saved as a template (TPL-2 S2): the receipt names the template; the link opens the
+		// agent it was made from (the Templates list comes later).
+		const tname = String(data.template_name).trim();
+		const row = data.agent || args.agent || "";
+		const label = "Open the agent";
+		return {
+			subject: `the template ${tname}`,
+			target: {
+				name: label,
+				url: "",
+				to:
+					data.spa_route ||
+					(row ? `/agents?agent=${encodeURIComponent(row)}` : "/agents"),
+				label,
+			},
+		};
+	}
 	if (isAgent) {
 		const who = String(data.agent_name || args.agent_name || "").trim();
 		const row = data.agent || data.name || names[0] || args.agent || "";
@@ -597,7 +623,12 @@ function savedAgentLink(tool, args, data, doctype, names) {
 export function receiptView(tool, args, result, outcome) {
 	args = args || {};
 	const data = (result && typeof result === "object" && result.data) || {};
-	const verb = RECEIPT_VERB[tool] || { past: "Ran", present: "run" };
+	// A save_routine that changed an existing routine (its result says `updated`) reads
+	// "Changed the routine <title>", never "Saved", on every outcome that ran.
+	const verb =
+		tool === "save_routine" && data.updated === true
+			? { past: "Changed", present: "change" }
+			: RECEIPT_VERB[tool] || { past: "Ran", present: "run" };
 	const isEmail = tool === "send_email";
 	const names = receiptNames(tool, args, data, outcome);
 	const doctype =
@@ -728,6 +759,21 @@ export function receiptView(tool, args, result, outcome) {
 	const reference = ["failed", "partial", "unknown"].includes(icon)
 		? failureReferenceOf(result)
 		: "";
+	// A routine switch-on that ran but left the routine off (an app check refused it): the
+	// result says so in `note` with `enabled: 0`, never a success tick.
+	const note = typeof data.note === "string" ? data.note.trim() : "";
+	if (
+		outcome === "confirmed" &&
+		tool === "save_routine" &&
+		args.action === "on" &&
+		"enabled" in data &&
+		!Number(data.enabled) &&
+		note
+	) {
+		icon = "partial";
+		tone = "warning";
+		title = `Not switched on: ${note}`;
+	}
 	return {
 		outcome,
 		icon,

@@ -167,15 +167,22 @@ function detailsAndViews() {
         }
       );
       await page.locator("#month-button").tap();
-      // Like the template, the month grid scrolls inside its own box at phone width (overflow auto).
-      await check("Optional phone month view does not widen the page", () =>
-        noOverflow(
-          page,
-          OVERFLOW_TARGETS.filter((item) => item !== '[role="grid"]')
-        )
+      // The phone month grid fits its box: no inner sideways scroll, every target measured.
+      await check("Optional phone month view does not scroll sideways", () =>
+        noOverflow(page, OVERFLOW_TARGETS)
       );
-      await check("The phone month grid is its own scroll area", async () =>
-        equal(await style(page.locator('[role="grid"]'), "overflowX"), "auto")
+      await check(
+        "The phone month grid is not its own scroll area",
+        async () => ({
+          pass: await page
+            .locator('[role="grid"]')
+            .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        })
+      );
+      await check(
+        "The selected-day line shows the exact Pay amount",
+        async () =>
+          includes(await page.locator(".day-summary").innerText(), "₹42,048.00")
       );
     }
   );

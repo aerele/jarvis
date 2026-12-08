@@ -9,9 +9,11 @@
   "agent_name",
   "agent_id",
   "enabled",
+  "is_draft",
   "allow_shell",
   "description",
   "instructions",
+  "company_notes",
   "ability_level",
   "tools_json",
   "look_section",
@@ -25,12 +27,19 @@
   "abilities_section",
   "connector_actions",
   "skills_json",
+  "own_skills",
+  "stack_pins",
+  "test_questions",
   "memory_enabled",
   "routines_enabled",
   "apps_enabled",
   "apps",
   "files_enabled",
   "web_enabled",
+  "email_enabled",
+  "money_cap",
+  "template_id",
+  "template_version",
   "telegram_section",
   "telegram_enabled",
   "telegram_bot_token",
@@ -95,6 +104,14 @@
    "description": "Off: the agent is removed from the runtime, its chats and schedule stop."
   },
   {
+   "fieldname": "is_draft",
+   "fieldtype": "Check",
+   "label": "Draft",
+   "default": "0",
+   "read_only": 1,
+   "description": "On: a new agent from the builder. Only its owner can chat with it, its routines do not run and nobody else sees it, until the owner takes it live."
+  },
+  {
    "fieldname": "allow_shell",
    "fieldtype": "Check",
    "label": "Allow shell and files",
@@ -113,6 +130,12 @@
    "label": "Instructions",
    "reqd": 1,
    "description": "What the agent does, in the owner's words. At most 12,000 characters."
+  },
+  {
+   "fieldname": "company_notes",
+   "fieldtype": "Long Text",
+   "label": "Company notes",
+   "description": "The owner's facts and preferences for this agent, after its brief. At most 2,000 characters."
   },
   {
    "fieldname": "ability_level",
@@ -191,8 +214,32 @@
   {
    "fieldname": "skills_json",
    "fieldtype": "JSON",
+   "label": "Skills (old list)",
+   "hidden": 1,
+   "read_only": 1,
+   "description": "Old list of site skill names. No longer used: the agent's own skills are in the table below (a patch copied the old names into it)."
+  },
+  {
+   "fieldname": "own_skills",
+   "fieldtype": "Table",
    "label": "Skills",
-   "description": "JSON list of site skill names the agent can use, at most 20."
+   "options": "Jarvis User Agent Skill",
+   "description": "The agent's own skills, at most 20. Each is a copy: later edits to a Jarvis skill do not change it."
+  },
+  {
+   "fieldname": "stack_pins",
+   "fieldtype": "Table",
+   "label": "Stacks",
+   "options": "Jarvis User Agent Stack Pin",
+   "read_only": 1,
+   "description": "The site stacks this agent uses, each at the version its owner accepted. Changed on the agent's Abilities tab."
+  },
+  {
+   "fieldname": "test_questions",
+   "fieldtype": "JSON",
+   "label": "Test questions",
+   "read_only": 1,
+   "description": "The guided test: questions the builder wrote, the answer the owner expects, and the owner's right or wrong mark."
   },
   {
    "fieldname": "memory_enabled",
@@ -238,6 +285,37 @@
    "label": "Can search the web and read public pages",
    "default": "1",
    "description": "On: the agent can search the web and read public pages, while the site's operator switch (agents_web_enabled) is on."
+  },
+  {
+   "fieldname": "email_enabled",
+   "fieldtype": "Check",
+   "label": "Can send emails",
+   "default": "0",
+   "description": "On: the agent and its routines may send emails. Every email asks the person who is using the agent first, in a chat and in a routine, and goes from that person's own email account. Off by default."
+  },
+  {
+   "fieldname": "money_cap",
+   "fieldtype": "Currency",
+   "label": "Money cap",
+   "default": "0",
+   "non_negative": 1,
+   "description": "BASE-6: an amount in the company's currency. A change whose amount (grand total, else paid amount, in the company's currency) is above this always waits for the owner's answer, even in a routine that runs by itself. A change whose amount cannot be read that way (another currency with no company total, or a submittable record with a different total) also waits. 0 = off."
+  },
+  {
+   "fieldname": "template_id",
+   "fieldtype": "Data",
+   "label": "Made from template",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "The id of the site template this agent was made from. A display stamp only: a template change never changes this agent."
+  },
+  {
+   "fieldname": "template_version",
+   "fieldtype": "Int",
+   "label": "Template version",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "The template's version when this agent was made. A display stamp only."
   },
   {
    "fieldname": "telegram_section",
@@ -490,7 +568,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-02 12:00:00.000000",
+ "modified": "2026-12-08 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

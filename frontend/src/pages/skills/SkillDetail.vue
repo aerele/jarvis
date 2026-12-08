@@ -162,38 +162,37 @@
 					<span class="text-ink-red-3 select-none" aria-hidden="true">*</span>
 					<span class="sr-only">(required)</span>
 				</template>
-				<!-- lg+: textarea and live rendered preview side by side (preview
-				     tracks form.instructions as you type); below lg a Preview button
-				     toggles between them - exactly WikiPageDialog.vue:80-107's pattern,
-				     replicated here for the Instructions markdown (goal item 1). -->
-				<div class="grid gap-4 lg:grid-cols-2">
-					<FormControl
-						type="textarea"
-						:rows="14"
-						:class="[
-							'font-mono [&_textarea]:min-h-[320px]',
-							previewingInstructions ? 'hidden lg:block' : '',
-						]"
-						placeholder="Markdown instructions the assistant follows when this skill runs…"
-						description="Markdown instructions the model follows when this skill runs."
-						:modelValue="form.instructions"
-						:disabled="readonly"
-						@update:modelValue="(v) => (form.instructions = v)"
+				<!-- One field with an Edit / Preview toggle (like Frappe's HTML and
+				     Markdown fields) instead of an editor and a preview side by side.
+				     Both panes are the same fixed-height box, so switching never moves
+				     the page, and long instructions scroll inside the box, not the page. -->
+				<div class="mb-2 flex items-center justify-between gap-4">
+					<p class="min-w-0 text-p-sm text-ink-gray-5">
+						Markdown instructions the model follows when this skill runs.
+					</p>
+					<TabButtons
+						class="shrink-0"
+						:buttons="INSTRUCTIONS_MODES"
+						:modelValue="instructionsMode"
+						@update:modelValue="(v) => (instructionsMode = v || 'edit')"
 					/>
-					<div :class="previewingInstructions ? '' : 'hidden lg:block'">
-						<div class="text-xs text-ink-gray-5">Preview</div>
-						<div
-							class="prose prose-sm mt-1 min-h-[320px] max-w-none overflow-y-auto rounded border px-3 py-2"
-							v-html="instructionsPreviewHtml"
-						/>
-					</div>
 				</div>
-				<Button
-					class="mt-2 lg:hidden"
-					variant="ghost"
-					:label="previewingInstructions ? 'Back to editing' : 'Preview'"
-					:iconLeft="previewingInstructions ? 'edit-2' : 'eye'"
-					@click="previewingInstructions = !previewingInstructions"
+				<FormControl
+					v-if="instructionsMode === 'edit'"
+					type="textarea"
+					class="font-mono [&_textarea]:h-[420px] [&_textarea]:resize-none [&_textarea]:overflow-y-auto [&_textarea]:overscroll-contain"
+					placeholder="Markdown instructions the assistant follows when this skill runs…"
+					:modelValue="form.instructions"
+					:disabled="readonly"
+					@update:modelValue="(v) => (form.instructions = v)"
+				/>
+				<div
+					v-else
+					data-testid="instructions-preview"
+					tabindex="0"
+					aria-label="Instructions preview"
+					class="prose prose-sm h-[420px] max-w-none overflow-y-auto overscroll-contain rounded border border-outline-gray-2 bg-surface-white px-2.5 py-1.5 text-ink-gray-8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+					v-html="instructionsPreviewHtml"
 				/>
 			</DocSection>
 		</template>
@@ -365,6 +364,7 @@ import {
 	FormControl,
 	Switch,
 	Autocomplete,
+	TabButtons,
 	toast,
 	confirmDialog,
 } from "frappe-ui";
@@ -659,9 +659,14 @@ function setCreates(option) {
 }
 onBeforeUnmount(() => clearTimeout(createsTimer));
 
-// Instructions markdown preview (goal item 1) - mirrors WikiPageDialog's
-// `previewing`/`previewHtml` pair exactly, scoped to this one field.
-const previewingInstructions = ref(false);
+// Instructions Edit / Preview toggle. Someone who cannot edit the skill opens
+// on the rendered preview; an editor opens on the textarea.
+const INSTRUCTIONS_MODES = [
+	{ label: "Edit", value: "edit" },
+	{ label: "Preview", value: "preview" },
+];
+const instructionsMode = ref("edit");
+watch(canEdit, (v) => (instructionsMode.value = v ? "edit" : "preview"), { immediate: true });
 const instructionsPreviewHtml = computed(() =>
 	form.instructions
 		? renderMarkdown(form.instructions)

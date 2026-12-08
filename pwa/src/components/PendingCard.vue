@@ -3,7 +3,7 @@
 // approval sheet - replacing the raw-JSON dump. The structured card comes from
 // jarvis/chat/confirm_card.py (kind = create | update | bulk_update | verb | email |
 // bulk_email | share | assign | skill | wiki | method | batch_create | import |
-// change | agent | routine),
+// change | agent | routine | template),
 // already perm-filtered + size-capped + secret-masked server-side. Logic
 // (verbSentence) is the SAME helper the desktop uses (@shared). All values render
 // as escaped text; the raw dry-run JSON stays behind a Details expander.
@@ -18,8 +18,9 @@
 // trial; a verb's consequence line; and on a sensitive card the record in full (a
 // ``multiline`` value in its own block, an update's ``lines`` diff beside the full
 // texts).
-import { computed } from "vue";
-import { Badge } from "frappe-ui";
+import { computed, ref } from "vue";
+import { Badge, Button, FormControl } from "frappe-ui";
+import * as api from "../api.js";
 
 import {
 	cardBannerOf,
@@ -33,10 +34,50 @@ import PlanOutline from "./PlanOutline.vue";
 const props = defineProps({
 	card: { type: Object, required: true },
 	details: { type: String, default: "" },
+	// the token of the pending item: a new agent's name can be changed only on a card that has it
+	itemId: { type: String, default: "" },
 });
+
+// BLD-4: the apps a builder card needs that are not connected yet (server: card.connect).
+const needsApps = computed(() =>
+	(props.card.connect || [])
+		.filter((c) => !c.ready)
+		.map((c) => c.label)
+		.join(", ")
+);
+// w71: the model's name for a NEW agent is a suggestion; the person confirms or changes it here
+// before Confirm (same as the desktop card).
+const nameEditable = computed(
+	() =>
+		props.card.kind === "agent" &&
+		props.card.action === "create" &&
+		props.card.name_suggested &&
+		!!props.itemId
+);
+const nameDraft = ref(props.card.name || "");
+const nameShown = ref(props.card.name || "");
+const nameBusy = ref(false);
+const nameError = ref("");
+async function saveName() {
+	nameBusy.value = true;
+	nameError.value = "";
+	try {
+		const res = await api.renameAgentCard(props.itemId, nameDraft.value);
+		const data = (res && res.data) || (res && res.message && res.message.data) || {};
+		nameShown.value = data.name || nameDraft.value;
+		nameDraft.value = nameShown.value;
+	} catch (e) {
+		nameError.value = (e && e.messages && e.messages[0]) || (e && e.message) || "The name was not saved.";
+	} finally {
+		nameBusy.value = false;
+	}
+}
 
 const sentence = computed(() => (props.card.kind === "verb" ? verbSentence(props.card) : ""));
 const banner = computed(() => cardBannerOf(props.card));
+// An update card's diff line for this label (the routine card shows it there, not twice).
+const inDiff = (label) =>
+	props.card.action === "update" && (props.card.diff || []).some((d) => d && d.label === label);
 // A sensitive card opens every record: nothing it changes hides behind a click.
 const sensitive = computed(() => props.card.risk === "sensitive");
 const warning = computed(() => cardWarningOf(props.card));
@@ -46,6 +87,12 @@ const warning = computed(() => cardWarningOf(props.card));
 // and token vocabularies), and only @shared lib logic crosses. unknown_columns MUST
 // surface - the server counts keys it dropped rather than rendering them, and a
 // count nobody sees makes a silent drop silent again.
+// UX-2: a new or changed skill's one-line description, shown under its name.
+function skillNote(name) {
+	const note = (props.card.skills?.notes || []).find((n) => n && n.name === name);
+	return note?.description || "";
+}
+
 function tableNote(t) {
 	const parts = [];
 	if (t.extra > 0) parts.push(`+${t.extra} more rows`);
@@ -527,13 +574,68 @@ function tableNote(t) {
 		<template v-else-if="card.kind === 'agent'">
 			<div class="jv-pc-head">
 				{{ card.action === "update" ? "Update agent" : "Create agent" }} ·
-				{{ card.action === "update" ? card.current_name : card.name }}
+				{{
+					card.action === "update"
+						? card.current_name
+						: nameEditable
+							? nameShown
+							: card.name
+				}}
+			</div>
+			<!-- w71: a new agent's name, as a suggestion the person can change before Confirm. -->
+			<div v-if="nameEditable" class="jv-pc-name" data-agent-name>
+				<FormControl
+					type="text"
+					label="Agent name"
+					v-model="nameDraft"
+					:disabled="nameBusy"
+					@keydown.enter.prevent="saveName"
+				/>
+				<Button
+					label="Use this name"
+					:loading="nameBusy"
+					:disabled="nameBusy || !nameDraft.trim() || nameDraft.trim() === nameShown"
+					@click="saveName"
+				/>
+				<div v-if="nameError" class="jv-pc-warn">{{ nameError }}</div>
 			</div>
 			<div
 				v-if="card.action === 'update' && card.name !== card.current_name"
 				class="jv-pc-kv"
 			>
 				<span>New name</span><b>{{ card.name }}</b>
+			</div>
+			<!-- TPL-2 S3: an agent made from a site template, and the person's answers. -->
+			<div v-if="card.from_template" class="jv-pc-kv">
+				<span>From template</span
+				><b
+					>{{ card.from_template.name }} (version
+					{{ card.from_template.version }})<template v-if="card.from_template.by">
+						by {{ card.from_template.by }}</template
+					></b
+				>
+			</div>
+			<template v-if="card.answers?.length">
+				<div class="jv-pc-kv">
+					<span>Your answers</span><b>{{ card.answers.length }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="a in card.answers" :key="'ans' + a.key">
+						{{ a.text }}
+						<div class="jv-pc-sub">{{ a.answer }}</div>
+					</li>
+				</ul>
+			</template>
+			<!-- S3 review F1: what the template sets that the person reads before Confirm. -->
+			<template v-if="card.description">
+				<div class="jv-pc-kv"><span>Description</span></div>
+				<pre class="jv-pc-body">{{ card.description }}</pre>
+			</template>
+			<div v-if="card.money_cap" class="jv-pc-kv">
+				<span>Money cap</span><b>{{ card.money_cap }}</b>
+			</div>
+			<div v-if="card.routines_allowed !== undefined" class="jv-pc-kv">
+				<span>Can run routines</span><b>{{ card.routines_allowed ? "Yes" : "No" }}</b>
 			</div>
 			<div v-if="card.shared_with > 0" class="jv-pc-warn">
 				Shared with {{ card.shared_with }} people or roles
@@ -548,11 +650,43 @@ function tableNote(t) {
 						size="sm"
 				/></b>
 			</div>
+			<!-- BLD-1: a new agent is its owner's draft until it goes live. -->
+			<div v-if="card.is_draft" class="jv-pc-kv">
+				<span>Draft</span
+				><b><Badge label="Only you" theme="blue" variant="subtle" size="sm" /></b>
+			</div>
+			<div v-else-if="card.goes_live" class="jv-pc-kv">
+				<span>Goes live</span><b>It can be shared; its routines stay off</b>
+			</div>
 			<div class="jv-pc-kv">
 				<span>Model</span><b>{{ card.model_changed ? card.model : "Unchanged" }}</b>
 			</div>
 			<div class="jv-pc-kv">
 				<span>Memory</span><b>{{ card.memory ? "On" : "Off" }}</b>
+			</div>
+			<div
+				v-if="card.web !== undefined && (card.web_changed || card.action === 'create')"
+				class="jv-pc-kv"
+			>
+				<span>Web search</span><b>{{ card.web ? "On" : "Off" }}</b>
+			</div>
+			<div v-if="card.avatar?.changed" class="jv-pc-kv">
+				<span>Avatar</span><b>{{ card.avatar.shape }}, {{ card.avatar.color }}</b>
+			</div>
+			<template v-if="card.apps?.changed && card.apps.count">
+				<div class="jv-pc-kv">
+					<span>Apps</span><b>{{ card.apps.count }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="(a, i) in card.apps.items" :key="'p' + i">
+						{{ a.label || a.key }}
+					</li>
+				</ul>
+			</template>
+			<!-- BLD-4: the phone has no Connect button; it says where to connect. -->
+			<div v-if="needsApps" class="jv-pc-kv">
+				<span>Needs {{ needsApps }}</span
+				><b>Connect it in Jarvis</b>
 			</div>
 			<template v-if="card.tools.changed">
 				<!-- A level (Amendments 15): its label and plain lines, never tool names.
@@ -646,13 +780,76 @@ function tableNote(t) {
 					<span>Skills</span><b>{{ card.skills.count }}</b>
 				</div>
 				<ul class="jv-pc-list">
-					<li v-for="s in card.skills.items" :key="'s' + s">{{ s }}</li>
+					<li v-for="s in card.skills.items" :key="'s' + s">
+						{{ s }}
+						<div v-if="skillNote(s)" class="jv-pc-sub">{{ skillNote(s) }}</div>
+					</li>
 				</ul>
 			</template>
 			<div v-else-if="!card.skills.changed" class="jv-pc-kv">
 				<span>Skills: unchanged ({{ card.skills.count }})</span>
 			</div>
-			<template v-if="card.instructions.changed">
+			<details v-if="card.skill_texts?.items?.length" class="jv-pc-expand">
+				<summary>{{ card.skill_texts.label }}</summary>
+				<template v-for="(k, i) in card.skill_texts.items" :key="'sk' + i">
+					<div class="jv-pc-sub">
+						<b>{{ k.name }}</b
+						><template v-if="k.description">: {{ k.description }}</template>
+					</div>
+					<pre v-if="k.body" class="jv-pc-body">{{ k.body }}</pre>
+				</template>
+			</details>
+			<!-- BLD-5: the test questions the owner asks in the draft chat. -->
+			<template v-if="card.tests && card.tests.changed && card.tests.count">
+				<div class="jv-pc-kv">
+					<span>Test questions</span><b>{{ card.tests.count }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="(t, i) in card.tests.items" :key="'t' + i">
+						{{ t.question }}
+						<div class="jv-pc-sub">Expected: {{ t.expect }}</div>
+					</li>
+				</ul>
+			</template>
+			<template v-if="card.routines?.length">
+				<div class="jv-pc-kv">
+					<span>Routines</span><b>{{ card.routines.length }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="(r, i) in card.routines" :key="'ar' + i">
+						{{ r.title }}
+						<div v-if="r.when" class="jv-pc-sub">{{ r.when }}</div>
+						<div v-for="(s, j) in r.steps" :key="'ars' + j" class="jv-pc-sub">
+							{{ s }}
+						</div>
+						<div class="jv-pc-sub">
+							{{ r.ask_first ? "Asks you first" : "Runs without asking"
+							}}<template v-if="r.ask_first_forced">
+								(the template ran it by itself)</template
+							>
+						</div>
+						<details v-if="r.details_label" class="jv-pc-expand">
+							<summary>{{ r.details_label }}</summary>
+							<pre v-if="r.details?.length" class="jv-pc-body">{{
+								r.details.join("\n")
+							}}</pre>
+							<pre v-if="r.raw" class="jv-pc-body">{{ r.raw }}</pre>
+						</details>
+					</li>
+				</ul>
+				<div v-if="card.routines_off" class="jv-pc-kv">
+					<span>Routines saved switched off</span>
+					<b><Badge label="Off" theme="gray" variant="subtle" size="sm" /></b>
+				</div>
+			</template>
+			<details
+				v-if="card.instructions.changed && card.instructions.folded"
+				class="jv-pc-expand"
+			>
+				<summary>{{ card.instructions.label || "Instructions" }}</summary>
+				<pre class="jv-pc-body">{{ card.instructions.text }}</pre>
+			</details>
+			<template v-else-if="card.instructions.changed">
 				<div class="jv-pc-kv"><span>Instructions</span></div>
 				<pre class="jv-pc-body">{{ card.instructions.text }}</pre>
 			</template>
@@ -662,14 +859,34 @@ function tableNote(t) {
 		<!-- save_routine (Amendments 9): the agent, when it runs, every step, what
 		     approving its writes will do, the caps. Always saved switched off. -->
 		<template v-else-if="card.kind === 'routine'">
-			<div class="jv-pc-head">Save routine · {{ card.title }}</div>
+			<div class="jv-pc-head">
+				{{ card.action === "update" ? "Change routine" : "Save routine" }} ·
+				{{ card.action === "update" ? card.current_title : card.title }}
+			</div>
+			<!-- An update: what changes, before and after (the server's diff); an older card has
+			     no diff and shows the new title and what it was. -->
+			<template v-if="card.action === 'update' && card.diff?.length">
+				<div v-for="(d, i) in card.diff" :key="'rd' + i" class="jv-pc-kv">
+					<span>{{ d.label }}</span
+					><b>{{ d.from }} → {{ d.to }}</b>
+				</div>
+			</template>
+			<template v-else-if="card.action === 'update'">
+				<div v-if="card.title !== card.current_title" class="jv-pc-kv">
+					<span>New title</span><b>{{ card.title }}</b>
+				</div>
+				<div class="jv-pc-kv">
+					<span>Now</span><b>{{ card.before }}</b>
+				</div>
+			</template>
 			<div class="jv-pc-kv">
 				<span>Agent</span><b>{{ card.agent_name }}</b>
 			</div>
 			<div v-if="card.agent_owner" class="jv-pc-kv">
 				<span>Agent owner</span><b>{{ card.agent_owner }}</b>
 			</div>
-			<div class="jv-pc-kv">
+			<!-- A label the diff already shows (before → after) is not shown again. -->
+			<div v-if="!inDiff('When')" class="jv-pc-kv">
 				<span>When</span><b>{{ card.trigger.schedule_text || card.trigger.text }}</b>
 			</div>
 			<div
@@ -685,10 +902,18 @@ function tableNote(t) {
 			<div v-if="card.trigger.condition" class="jv-pc-kv">
 				<span>Only if</span><b>{{ card.trigger.condition }}</b>
 			</div>
+			<div v-if="card.trigger.holidays" class="jv-pc-kv">
+				<span>Holidays</span><b>{{ card.trigger.holidays }}</b>
+			</div>
 			<div class="jv-pc-kv"><span>Steps</span></div>
 			<ol class="jv-pc-list">
 				<li v-for="(s, i) in card.steps" :key="'st' + i">{{ s }}</li>
 			</ol>
+			<!-- BLD-4: the phone has no Connect button; it says where to connect. -->
+			<div v-if="needsApps" class="jv-pc-kv">
+				<span>Needs {{ needsApps }}</span
+				><b>Connect it in Jarvis</b>
+			</div>
 			<ul v-if="card.will.length" class="jv-pc-list">
 				<li v-for="(w, i) in card.will" :key="'wl' + i">{{ w }}</li>
 			</ul>
@@ -699,6 +924,119 @@ function tableNote(t) {
 			<div class="jv-pc-kv">
 				<span>Saved switched off</span>
 				<b><Badge label="Off" theme="gray" variant="subtle" size="sm" /></b>
+			</div>
+			<div v-if="card.ask_first_off" class="jv-pc-warn">
+				It asks you first now. After this change it runs by itself. Each run writes exactly
+				what its steps say, with no question.
+			</div>
+		</template>
+
+		<!-- save_agent with template (TPL-2 S2): the agent saved as a site template. What is
+		     kept, each question with its value now, what is left out, and the check's limit. -->
+		<template v-else-if="card.kind === 'template'">
+			<div class="jv-pc-head">
+				{{ card.action === "update" ? "Save new version" : "Save as template" }} ·
+				{{ card.action === "update" ? card.current_name : card.name }}
+			</div>
+			<div
+				v-if="card.action === 'update' && card.name !== card.current_name"
+				class="jv-pc-kv"
+			>
+				<span>New name</span><b>{{ card.name }}</b>
+			</div>
+			<div v-if="card.action === 'update'" class="jv-pc-kv">
+				<span>Version</span><b>{{ card.version }}</b>
+			</div>
+			<div class="jv-pc-kv">
+				<span>From agent</span><b>{{ card.agent_name }}</b>
+			</div>
+			<div v-if="card.summary" class="jv-pc-kv">
+				<span>Summary</span><b>{{ card.summary }}</b>
+			</div>
+			<div class="jv-pc-kv">
+				<span>Brief</span><b>{{ card.brief ? "Kept" : "None" }}</b>
+			</div>
+			<template v-if="card.skills?.length">
+				<div class="jv-pc-kv">
+					<span>Skills</span><b>{{ card.skills.length }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="s in card.skills" :key="'ts' + s">{{ s }}</li>
+				</ul>
+			</template>
+			<template v-if="card.apps?.length">
+				<div class="jv-pc-kv">
+					<span>Apps</span><b>{{ card.apps.length }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="a in card.apps" :key="'tap' + a">{{ a }}</li>
+				</ul>
+			</template>
+			<template v-if="card.connector_actions?.length">
+				<div class="jv-pc-kv">
+					<span>Connector actions</span>
+					<b
+						><Badge
+							label="Can change or send"
+							theme="orange"
+							variant="subtle"
+							size="sm"
+					/></b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="(c, i) in card.connector_actions" :key="'tca' + i">{{ c }}</li>
+				</ul>
+			</template>
+			<div v-if="card.money_cap" class="jv-pc-kv">
+				<span>Money cap</span><b>{{ card.money_cap }}</b>
+			</div>
+			<template v-if="card.routines?.length">
+				<div class="jv-pc-kv">
+					<span>Routines</span><b>{{ card.routines.length }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="(r, i) in card.routines" :key="'tr' + i">
+						{{ r.title }}
+						<div v-if="r.when" class="jv-pc-sub">{{ r.when }}</div>
+						<div v-if="r.steps" class="jv-pc-sub">
+							{{ r.steps }} step<template v-if="r.steps !== 1">s</template> ·
+							{{ r.ask_first ? "Asks you first" : "Runs without asking" }}
+						</div>
+					</li>
+				</ul>
+			</template>
+			<template v-if="card.questions?.length">
+				<div class="jv-pc-kv">
+					<span>Questions</span><b>{{ card.questions.length }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="q in card.questions" :key="'tq' + q.key">
+						{{ q.text }}
+						<div v-if="q.now" class="jv-pc-sub">Now: {{ q.now }}</div>
+						<div v-if="q.choices?.length" class="jv-pc-sub">
+							Choices: {{ q.choices.join(", ") }}
+						</div>
+						<div v-if="q.range" class="jv-pc-sub">{{ q.range }}</div>
+						<div v-if="q.where" class="jv-pc-sub">Used in: {{ q.where }}</div>
+					</li>
+				</ul>
+			</template>
+			<details v-if="card.stripped?.length" class="jv-pc-expand">
+				<summary>Left out ({{ card.stripped.length }})</summary>
+				<ul class="jv-pc-list">
+					<li v-for="(l, i) in card.stripped" :key="'tl' + i">{{ l }}</li>
+				</ul>
+			</details>
+			<div v-if="card.residual" class="jv-pc-warn">{{ card.residual }}</div>
+			<div class="jv-pc-kv">
+				<span>{{ card.sharing }}</span>
+				<b
+					><Badge
+						:label="card.shared_with ? 'Shared' : 'Only you'"
+						:theme="card.shared_with ? 'orange' : 'blue'"
+						variant="subtle"
+						size="sm"
+				/></b>
 			</div>
 		</template>
 
@@ -1065,6 +1403,12 @@ function tableNote(t) {
 }
 .jv-pc-ld-gap {
 	color: var(--ink5);
+}
+.jv-pc-name {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 4px 0 8px;
 }
 .jv-pc-kv {
 	display: flex;

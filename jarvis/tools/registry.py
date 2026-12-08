@@ -22,7 +22,7 @@ from collections.abc import Callable
 import frappe
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError, ToolNotFoundError
-from jarvis.tools import _own_records
+from jarvis.tools import _agent_mail, _own_records
 from jarvis.tools._doctype_name import canonical_doctype
 from jarvis.tools._write_risk import guard_scope
 
@@ -46,6 +46,11 @@ _TOOL_NAMES: tuple[str, ...] = (
 	# which have near-matches to reuse, which are missing (feed create_doc(docs=[...])).
 	"resolve_links",
 	"run_report",
+	# Read-only Python over permissioned reads (get_list / get_doc / run_report as the
+	# chat user) for totals, rankings and cross-checks in ONE call; only the small
+	# shaped result comes back. Never gated: nothing it runs can write (a savepoint
+	# always rolled back, write statements refused). See _compute_sandbox.py.
+	"compute",
 	"get_report_filters",
 	"run_method",
 	"query",
@@ -216,11 +221,14 @@ _TOOL_NAMES: tuple[str, ...] = (
 	"recall",
 	"remember",
 	# The root agent's guided builder for user agents and their routines. propose_*
-	# only check and describe; save_* always ask (jarvis.api _BRAKE). See jarvis.agents.builder.
+	# only check and describe; save_* always ask (jarvis.api _BRAKE); try_routine starts a
+	# test run that changes nothing. See jarvis.agents.builder.
 	"propose_agent",
 	"save_agent",
 	"propose_routine",
 	"save_routine",
+	# "Try it" (SLC-RC2): only ever a test run of the person's own routine; never writes ERP data.
+	"try_routine",
 	# A user agent's own settings, from its own web chat only (jarvis.agents.self_settings).
 	# Reads and narrowing changes run at once; widening ones always ask (jarvis.api _BRAKE).
 	"my_settings",
@@ -320,6 +328,11 @@ def dispatch(tool_name: str, args: dict):
 	# the root chat and every other session answer None).
 	if message := _own_records.refusal(tool_name, args):
 		raise PermissionDeniedError(message)
+	# SEC-4 (M-041): a user agent never sends mail by itself. The name layer answers first;
+	# the scope below lets the mail hooks refuse whatever the name layer missed.
+	agent = _own_records.in_agent()
+	if message := _agent_mail.refusal(tool_name, args, agent):
+		raise PermissionDeniedError(message)
 	# A doctype by its canonical name, so the hooks registered under it (a doctype's
 	# row scoping among them) apply to the tool's reads and writes.
 	for key in _DOCTYPE_ARGS.intersection(args):
@@ -339,7 +352,7 @@ def dispatch(tool_name: str, args: dict):
 	# open), so every tool body runs with the ORM guard on.
 	frappe.local.jarvis_dispatch_depth = getattr(frappe.local, "jarvis_dispatch_depth", 0) + 1
 	try:
-		with guard_scope():
+		with guard_scope(), _agent_mail.agent_scope(tool_name, agent):
 			return _own_records.scrub(tool_name, fn(**args))
 	finally:
 		frappe.local.jarvis_dispatch_depth -= 1

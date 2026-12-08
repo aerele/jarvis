@@ -11,6 +11,7 @@ import json
 from unittest.mock import patch
 
 import frappe
+from frappe.tests.utils import FrappeTestCase
 
 from jarvis import api
 from jarvis.agents import builder, door, parity, routine_store, runner, self_routines
@@ -321,6 +322,38 @@ class TestWhoMay(SelfRoutineCase):
 		self.assertIsNone(token)
 		self.assertEqual(self.runs(), [])
 
+	def test_the_main_chat_refusal_says_how_to_add_a_routine_from_there(self):
+		# Break: the main chat's list call gets the agent-chat sentence, which a builder read as
+		# "no routine work from here" and stopped (e2e 2026-12-06) although a routine is built there.
+		_agent_run_ctx.clear_session_key()
+		with _as(OWNER), self.assertRaises(PermissionDeniedError) as caught:
+			builder.propose_routine(action="list")
+		# Each action names its own main-chat route (live 2026-12-07); a list names propose_agent.
+		self.assertEqual(str(caught.exception), self_routines.MAIN_LIST)
+		self.assertIn("propose_agent with no details", self_routines.MAIN_LIST)
+		self.assertIn("save_routine with no action", self_routines.MAIN_CHAT)
+
+	def test_the_main_chat_refusal_envelope_is_a_redirect_without_an_admin_hint(self):
+		# Break: kind not_fixable plus "ask your administrator" contradicted the how-to sentence.
+		_agent_run_ctx.clear_session_key()
+		with _as(OWNER):
+			result = api._dispatch_and_wrap("propose_routine", {"action": "list"}, False)
+		error = result["error"]
+		self.assertEqual(error["message"], self_routines.MAIN_LIST)
+		self.assertEqual(error["kind"], "fixable")
+		self.assertNotIn("administrator", error.get("hint", "").lower())
+		self.assertEqual(error.get("hint", ""), "")
+
+	def test_other_permission_refusals_keep_their_kind_and_hint(self):
+		_agent_run_ctx.clear_session_key()
+		with (
+			_as(OWNER),
+			patch.object(self_routines, "person_scope", side_effect=PermissionDeniedError("nope")),
+		):
+			result = api._dispatch_and_wrap("propose_routine", {"action": "list"}, False)
+		self.assertEqual(result["error"]["kind"], "not_fixable")
+		self.assertIn("administrator", result["error"]["hint"])
+
 	def test_an_unknown_action_is_refused(self):
 		conv = self.thread()
 		r, token, _c = self.call("save_routine", {"action": "approve", "routine": self.mine}, conv=conv)
@@ -354,3 +387,25 @@ class TestPersonaSaysDoItYourself(SelfRoutineCase):
 		for text in (builder.GUIDE_RULES, builder.save_routine.__doc__ or ""):
 			self.assertNotIn("Agents page", text)
 		self.assertNotIn("Agents page", json.dumps(builder.routine_guide()))
+
+
+class TestCardWhenWords(FrappeTestCase):
+	"""L8: the card's "When" and "Now" rows say what the list says for a record event."""
+
+	def test_a_record_event_names_the_record_and_the_event(self):
+		row = frappe._dict(
+			trigger_type="document_event",
+			cron=None,
+			timezone=None,
+			event_doctype="ToDo",
+			event="after_insert",
+		)
+		self.assertEqual(self_routines._when_row(row), "When a ToDo is created")
+		self.assertEqual(
+			self_routines._when_row(row),
+			self_routines._when({"type": "document_event", "event_doctype": "ToDo", "event": "after_insert"}),
+		)
+
+	def test_a_row_without_its_record_keeps_the_generic_line(self):
+		row = frappe._dict(trigger_type="document_event", cron=None, timezone=None)
+		self.assertEqual(self_routines._when_row(row), "When a record changes")

@@ -5,13 +5,17 @@
 				<Breadcrumbs :items="[{ label: 'Agents', route: { name: 'AgentsList' } }]" />
 			</template>
 			<template #right-header>
-				<Button
-					label="Marketplace"
-					iconLeft="shopping-bag"
-					@click="router.push({ name: 'AgentsMarketplace' })"
-				/>
+				<div class="flex items-center gap-2">
+					<Button label="Templates" @click="router.push({ name: 'AgentsTemplates' })" />
+					<Button
+						label="Marketplace"
+						iconLeft="shopping-bag"
+						@click="router.push({ name: 'AgentsMarketplace' })"
+					/>
+				</div>
 			</template>
 		</LayoutHeader>
+		<AgentsPauseBar v-if="!loading && limits.feature_enabled" />
 
 		<div v-if="loading" class="flex flex-1 flex-col items-center justify-center gap-2">
 			<JvSpinner />
@@ -92,6 +96,7 @@
 					:disabled-reason="limitReason"
 					@select="open"
 					@create="openCreate()"
+					@templates="router.push({ name: 'AgentsTemplates' })"
 				/>
 			</div>
 			<div
@@ -136,6 +141,7 @@ import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
 import { errMessage } from "@/lib/errors";
 import { JOB_STARTERS } from "@/lib/agentAbility";
 import { AVATAR_COLORS } from "@/lib/agentAvatar";
+import AgentsPauseBar from "./components/AgentsPauseBar.vue";
 import AgentStrip from "./components/AgentStrip.vue";
 import AgentPanel from "./components/AgentPanel.vue";
 import AgentAvatar from "./components/AgentAvatar.vue";

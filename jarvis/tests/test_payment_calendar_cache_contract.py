@@ -19,7 +19,8 @@ import frappe
 from jarvis.payment_calendar import builtin_reader, cache_state, reader_contract, routing
 
 PACKAGE = Path(routing.__file__).parent
-CACHE_FILES = sorted(PACKAGE.glob("cache*.py"))
+# `refresh_reader.py` is the bucket driver of the cache: it reads the same reader names, so it is scanned too
+CACHE_FILES = sorted([*PACKAGE.glob("cache*.py"), PACKAGE / "refresh_reader.py"])
 # How a cache module may call a reader module: `sources` is imported as `today_sources` in `cache_shadow`.
 ALIASES = {"today_sources": "sources"}
 
@@ -72,6 +73,7 @@ class TestReaderContract(TestCase):
 				unlisted += [
 					f"{path.name}: {name}.{attr}" for attr in sorted(attrs - set(reader_contract.NAMES[name]))
 				]
+		self.maxDiff = None
 		self.assertEqual(unlisted, [])
 
 	def test_the_scan_sees_the_names_the_cache_really_uses(self):

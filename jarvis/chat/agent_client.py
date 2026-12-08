@@ -107,10 +107,29 @@ from jarvis.exceptions import AgentUnreachableError
 
 CONNECT_TIMEOUT_SECONDS = 10
 
-# sessions.create and sessions.patch wait on the gateway's own preflight and snapshot
-# work, which takes 7 s at the median and over 13 s at p90 on a 1 CPU tenant. The
-# 10 s connect time-out failed one in five of them while the gateway still finished
-# the work, so these two calls have their own, longer, time-out.
+# sessions.create gets its own, longer budget. The 2026.10.x agent runtime does real work in it (preflight,
+# state snapshot, writer admission): measured 150-230 ms warm, but 18 s on a 1 CPU tenant in the
+# minutes after a restart or image roll, so the shared 10 s budget failed a customer's first new
+# conversation with "sessions.create timed out" (2026-10-22, runtime compat run). 45 s covers that
+# with headroom and sits well inside the turn's prepare deadline (turn_state.PREPARE_DEADLINE_S = 300;
+# the session is created after the prepare claim). Every other request keeps CONNECT_TIMEOUT_SECONDS.
+SESSION_CREATE_TIMEOUT_SECONDS = 45
+# sessions.patch (the per-conversation model pin, and the reset of a builder chat's session)
+# answered in 6-16 s on a loaded 2026.11 gateway with delegates installed, so the shared 10 s
+# budget failed the turn with "sessions.patch timed out" before it started; on 2026.11.10 at one
+# core it peaked at 26 s (a model-catalog rebuild during builder chats). Same reasoning as
+# SESSION_CREATE_TIMEOUT_SECONDS; create + patch (105 s) stay inside the prepare job's limit.
+SESSION_PATCH_TIMEOUT_SECONDS = 60
+
+# The 2026.10.x agent runtime answers ``UNAVAILABLE`` ("Agent main has not completed startup inspection and
+# preparation", "The model catalog is still loading") for ~40 s after a restart, even after
+# /healthz is 200 (the fleet agent now also waits on /startupz; this is the bench-side safety net).
+# Session setup RPCs that hit it wait and retry for up to this long instead of failing the turn.
+UNAVAILABLE_RETRY_BUDGET_SECONDS = 60
+_UNAVAILABLE_RETRY_DELAYS = (2, 3, 5, 8, 10)  # then 10 s until the budget runs out
+# Session RPCs other than create and patch (list_sessions, session repair) share this
+# budget: the gateway's own preflight and snapshot work took 7 s at the median and over 13 s at
+# p90 on a 1 CPU tenant, so the 10 s connect time-out failed one in five of them.
 SESSION_RPC_TIMEOUT_SECONDS = 30
 _DEFAULT_SESSION_LABEL = "jarvis-chat"
 
@@ -598,12 +617,8 @@ def _chat_final_failed(payload: dict, text: str | None) -> bool:
 	  * a final that DOES carry an assistant message with no text and a non-error
 	    ``stopReason`` stays a normal empty-text relay:final.
 
-	A turn that produced no assistant text at all is NOT distinguishable here
-	from a hypothetical rich-output-only success - agent omits ``message``
-	for both. Surfacing the failure is the safer of the two: today's silence
-	renders a failed turn as an in-progress one that never resolves, whereas the
-	worst case in the other direction is an honest error on a turn that said
-	nothing anyway."""
+	A final without a ``message`` gives the worker no content to deliver.
+	Treat it as a failure so the client can clear the in-progress state."""
 	if isinstance(text, str) and text.strip() == _STREAM_ERROR_SENTINEL:
 		return True
 	if text:
@@ -711,13 +726,14 @@ def _is_yield_aborted_final(payload: dict, text: str | None) -> bool:
 # BLOCK on the final chat message, not text - the runtime's own
 # buildManagedMediaBlock: {"type":"image"|"audio"|"video", "url": ..., ...} or
 # {"type":"attachment","attachment":{"url": ..., ...}} for a document. The url
-# is a RELATIVE path served by the tenant's own gateway (same host as
-# agent_url, same bearer token Jarvis already holds) - never an absolute URL,
-# a traversal, or any other prefix.
-_MEDIA_URL_RE = re.compile(r"^/api/chat/media/outgoing/[A-Za-z0-9%._~:@-]+/[0-9a-f-]{36}/full")
-# Mirrors generated_media._MAX_MEDIA_PER_TURN (a separate cap: these blocks are
-# a distinct delivery mechanism from the native MEDIA:/embedded-path markers).
-_MAX_MEDIA_URLS_PER_TURN = 8
+# is a relative path served by the tenant's gateway.
+def _is_outgoing_media_candidate(url) -> bool:
+	return (
+		isinstance(url, str)
+		and url.startswith("/api/chat/media/outgoing/")
+		and "\\" not in url
+		and ".." not in url.split("/")
+	)
 
 
 # The path an ``artifacts.download`` answer may carry: the outgoing media route for one
@@ -727,19 +743,11 @@ _TICKET_PATH_RE = re.compile(
 )
 
 
-def _valid_media_url(url) -> bool:
-	if not isinstance(url, str) or not url:
-		return False
-	if ".." in url or "\\" in url:
-		return False
-	return bool(_MEDIA_URL_RE.match(url))
-
-
 def _chat_final_media_urls(payload: dict) -> list[dict]:
-	"""Extract qualifying media/attachment blocks from a chat final's
-	``message.content``: ``{"url": <relative path>, "mime_type": <str|None>}``,
-	capped per turn. A block with a missing/invalid url (absolute, traversal,
-	wrong prefix) is silently skipped - never fetched, never raises."""
+	"""Extract outgoing block candidates from a chat final's ``message.content``.
+	The seeder checks the full URL shape, records refusals and caps fetches
+	after the session check. Keep candidates with a changed shape in this
+	namespace so the seeder can report format drift."""
 	msg = payload.get("message")
 	if not isinstance(msg, dict):
 		return []
@@ -751,6 +759,7 @@ def _chat_final_media_urls(payload: dict) -> list[dict]:
 		if not isinstance(block, dict):
 			continue
 		btype = block.get("type")
+		artifact_id = block.get("artifactId")
 		if btype in ("image", "audio", "video"):
 			url, mime = block.get("url"), block.get("mimeType")
 		elif btype == "attachment":
@@ -760,11 +769,12 @@ def _chat_final_media_urls(payload: dict) -> list[dict]:
 			url, mime = att.get("url"), att.get("mimeType")
 		else:
 			continue
-		if not _valid_media_url(url):
+		if not _is_outgoing_media_candidate(url):
 			continue
-		out.append({"url": url, "mime_type": mime})
-		if len(out) >= _MAX_MEDIA_URLS_PER_TURN:
-			break
+		item = {"url": url, "mime_type": mime}
+		if isinstance(artifact_id, str) and artifact_id:
+			item["artifact_id"] = artifact_id
+		out.append(item)
 	return out
 
 
@@ -831,7 +841,11 @@ class AgentSession:
 	# -- lifecycle --------------------------------------------------------
 
 	@classmethod
-	def connect(cls, gateway_url: str) -> AgentSession:
+	def connect(cls, gateway_url: str, *, deadline: float | None = None) -> AgentSession:
+		"""``deadline`` (a ``time.monotonic()`` value, optional): a quick read's bound on the WS
+		open and the handshake, with no pairing bootstrap and no stale-pairing repair inside it
+		(both take far longer); the error is the usual ``AgentUnreachableError``. None (every
+		caller but a quick read) keeps the full connect as it was."""
 		if not gateway_url:
 			raise AgentUnreachableError("agent_url not set on Jarvis Settings")
 		# One site per tenant: a copied site must not reach the agent.
@@ -843,10 +857,20 @@ class AgentSession:
 		# the container under us - new container has empty pairing state),
 		# we wipe + re-pair once and try again. A second stale signal is a
 		# real failure, not a retry candidate.
-		return cls._attempt_connect(gateway_url, allow_repair=True)
+		from jarvis import connection_heal
+
+		try:
+			session = cls._attempt_connect(gateway_url, allow_repair=deadline is None, deadline=deadline)
+		except Exception as e:
+			connection_heal.note_container_connect(False, e)  # for the site health report
+			raise
+		connection_heal.note_container_connect(True)
+		return session
 
 	@classmethod
-	def _attempt_connect(cls, gateway_url: str, *, allow_repair: bool) -> AgentSession:
+	def _attempt_connect(
+		cls, gateway_url: str, *, allow_repair: bool, deadline: float | None = None
+	) -> AgentSession:
 		# Timing breakdown logged so the connection pool's win is
 		# measurable in production. Three phases:
 		#   - ensure_paired (cache hit on a paired bench, real I/O on
@@ -866,13 +890,17 @@ class AgentSession:
 		# keypair (a wiped keypair mints a new deviceId every turn -> a pending the
 		# fleet-agent can never approve -> thrash, plan-check gap #3).
 		if creds.needs_bootstrap:
+			if deadline is not None:
+				raise AgentUnreachableError(
+					"device pairing does not fit a quick read", code="connect-deadline"
+				)
 			return cls._bootstrap_pair_connect(gateway_url, creds, t_pair_start=t_pair_start)
 
-		ws = cls._open_ws_with_retry(gateway_url)
+		ws = cls._open_ws_with_retry(gateway_url, deadline=deadline)
 		t_ws_done = time.monotonic()
 
 		try:
-			reissued_token = cls._handshake(ws, creds)
+			reissued_token = cls._handshake(ws, creds, deadline=deadline)
 		except AgentUnreachableError as e:
 			try:
 				ws.close()
@@ -1032,7 +1060,7 @@ class AgentSession:
 			return cls(ws, creds)
 
 	@classmethod
-	def _open_ws_with_retry(cls, gateway_url: str):
+	def _open_ws_with_retry(cls, gateway_url: str, *, deadline: float | None = None):
 		"""Open the gateway WebSocket, retrying network-level failures.
 
 		Only the WS OPEN phase (DNS + TCP + TLS + upgrade) is retried, and only
@@ -1042,15 +1070,29 @@ class AgentSession:
 		auth failures happen later and are NOT retried here. Retries stop once
 		CONNECT_OPEN_DEADLINE_SECONDS has elapsed; a warm gateway returns on the
 		first attempt.
+
+		``deadline`` (optional, monotonic): the caller's own bound, which also caps each
+		attempt's timeout.
 		"""
+		bound = deadline
 		deadline = time.monotonic() + CONNECT_OPEN_DEADLINE_SECONDS
+		if bound is not None:
+			deadline = min(deadline, bound)
 		attempt = 0
 		while True:
 			attempt += 1
+			timeout = CONNECT_TIMEOUT_SECONDS
+			if bound is not None:
+				left = bound - time.monotonic()
+				if left <= 0:
+					raise AgentUnreachableError(
+						"WS open did not fit the caller's time", code="connect-deadline"
+					)
+				timeout = max(min(CONNECT_TIMEOUT_SECONDS, left), 0.5)
 			try:
 				return websocket.create_connection(
 					gateway_url,
-					timeout=CONNECT_TIMEOUT_SECONDS,
+					timeout=timeout,
 					# Origin must be in agent's controlUi.allowedOrigins, which
 					# the LAN-bound gateway enforces + seeds (see _GATEWAY_ORIGIN).
 					origin=_GATEWAY_ORIGIN,
@@ -1178,10 +1220,30 @@ class AgentSession:
 
 	# -- protocol methods -------------------------------------------------
 
-	def create_session(self, label: str = "jarvis-chat") -> str:
+	def _request_when_available(self, method: str, params: dict, *, timeout_s: float) -> dict:
+		"""``_request``, retried while the gateway answers ``UNAVAILABLE`` (still starting up), for at
+		most ``UNAVAILABLE_RETRY_BUDGET_SECONDS``. Any other error, and the last UNAVAILABLE once the
+		budget is spent, is raised unchanged."""
+		deadline = time.monotonic() + UNAVAILABLE_RETRY_BUDGET_SECONDS
+		attempt = 0
+		while True:
+			try:
+				return self._request(method, params, timeout_s=timeout_s)
+			except AgentUnreachableError as e:
+				delay = _UNAVAILABLE_RETRY_DELAYS[min(attempt, len(_UNAVAILABLE_RETRY_DELAYS) - 1)]
+				if e.code != "UNAVAILABLE" or time.monotonic() + delay > deadline:
+					raise
+				attempt += 1
+				time.sleep(delay)
+
+	def create_session(self, label: str = "jarvis-chat", *, wait_unavailable: bool = True) -> str:
+		"""``wait_unavailable=False`` for request-time callers (preflight, prewarm) that should report a
+		still-starting gateway at once instead of waiting out its startup (see
+		``UNAVAILABLE_RETRY_BUDGET_SECONDS``)."""
 		params = {"label": label}
+		send = self._request_when_available if wait_unavailable else self._request
 		try:
-			res = self._request("sessions.create", params, timeout_s=SESSION_RPC_TIMEOUT_SECONDS)
+			res = send("sessions.create", params, timeout_s=SESSION_CREATE_TIMEOUT_SECONDS)
 		except AgentUnreachableError as e:
 			if e.code == "ack-timeout":
 				return self._created_before_timeout(label, e)
@@ -1202,17 +1264,18 @@ class AgentSession:
 			# later image adds a structured reason, prefer it.
 			if e.code != "INVALID_REQUEST" or "no explicit owner" not in str(e).lower():
 				raise
-			res = self._request(
+			res = send(
 				"sessions.create",
 				{**params, "agentId": _PRIMARY_AGENT_ID},
-				timeout_s=SESSION_RPC_TIMEOUT_SECONDS,
+				timeout_s=SESSION_CREATE_TIMEOUT_SECONDS,
 			)
 		key = (res.get("payload") or {}).get("key")
 		if not key:
 			raise AgentUnreachableError(f"sessions.create returned no key: {res}")
 		from jarvis.chat import session_claims
+		from jarvis.chat.session_lifecycle import is_throwaway_label
 
-		session_claims.claim(key)
+		session_claims.claim(key, throwaway=is_throwaway_label(label))
 		return key
 
 	def _created_before_timeout(self, label: str, timeout: AgentUnreachableError) -> str:
@@ -1498,7 +1561,7 @@ class AgentSession:
 		self,
 		session_key: str,
 		*,
-		timeout_s: float = SESSION_RPC_TIMEOUT_SECONDS,
+		timeout_s: float = SESSION_PATCH_TIMEOUT_SECONDS,
 	) -> dict:
 		"""Drop the session's model override so the agent's configured default -
 		and, crucially, its ``model.fallbacks`` chain - applies again.
@@ -1521,7 +1584,7 @@ class AgentSession:
 
 		# Another writer of the session's model: the next turn must patch it again.
 		session_model_memo.forget(session_key)
-		res = self._request(
+		res = self._request_when_available(
 			"sessions.patch",
 			{"key": session_key, "model": None},
 			timeout_s=timeout_s,
@@ -1572,7 +1635,7 @@ class AgentSession:
 		session_key: str,
 		model_ref: str | None,
 		*,
-		timeout_s: float = SESSION_RPC_TIMEOUT_SECONDS,
+		timeout_s: float = SESSION_PATCH_TIMEOUT_SECONDS,
 	) -> None:
 		"""Point the session at ``model_ref`` (``"<provider>/<model>"`` or
 		bare ``"<model>"``) via ``sessions.patch``. chat.send has no per-turn
@@ -1594,7 +1657,7 @@ class AgentSession:
 		# model again once its own patch returned.
 		session_model_memo.forget(session_key)
 		try:
-			self._request(
+			self._request_when_available(
 				"sessions.patch",
 				{"key": session_key, "model": model_ref},
 				timeout_s=timeout_s,
@@ -1607,7 +1670,7 @@ class AgentSession:
 			if other is None or not is_definitive_refusal(err) or is_session_changed(err):
 				raise
 			try:
-				self._request("sessions.patch", {"key": session_key, "model": other}, timeout_s=timeout_s)
+				self._request_when_available("sessions.patch", {"key": session_key, "model": other}, timeout_s=timeout_s)
 			except AgentUnreachableError:
 				raise err from None
 
@@ -1625,6 +1688,26 @@ class AgentSession:
 		payload = res.get("payload") or res
 		row = payload.get("session") if isinstance(payload, dict) else None
 		return row if isinstance(row, dict) else None
+
+	def clear_session_goal(
+		self, session_key: str, goal_id: str, *, session_id: str | None = None, timeout_s: float = 5
+	) -> dict:
+		"""BASE-11: remove the session's goal via ``sessions.goal.clear`` (operator.write, the
+		scope of ``chat.send`` and ``chat.abort``). The params are a closed object on 2026.11:
+		``sessionKey``, ``goalId`` (the goal ``describe_session`` showed, so a stale call cannot
+		clear a newer goal), a fresh ``operationId`` and ``issuedAtMs``; ``sessionId`` pins the
+		session incarnation when known. Returns the payload (``status`` ``cleared``)."""
+		params = {
+			"sessionKey": session_key,
+			"goalId": goal_id,
+			"operationId": "jarvis-goal-clear-" + uuid.uuid4().hex,
+			"issuedAtMs": int(time.time() * 1000),
+		}
+		if session_id:
+			params["sessionId"] = session_id
+		res = self._request("sessions.goal.clear", params, timeout_s=timeout_s)
+		payload = res.get("payload") or res
+		return payload if isinstance(payload, dict) else {}
 
 	def restore_session(self, session_key: str, session_id: str, *, timeout_s: float = 5) -> None:
 		"""Un-archive a session via ``sessions.patch``. ``expectedSessionId`` makes the
@@ -1672,6 +1755,7 @@ class AgentSession:
 		# (the chat event is the single terminal path); it is the only frame
 		# that names the provider failure, so it is kept for a failed final.
 		failure_detail: str | None = None
+		terminal_end_seen = False
 		# True once a media-generation tool call started this run - see
 		# MEDIA_GEN_TOOL_NAMES. Turns a would-be failed_final bare terminal into
 		# a yield instead (the two are wire-identical without this history).
@@ -1735,19 +1819,22 @@ class AgentSession:
 							"error": failed_final_error(failure_detail),
 						}
 						return
+					# Strip marker lines and redact the reply. The worker uses the marker
+					# flag to clear streamed text and seeds media from gateway blocks.
 					text = strip_silent_token(text) if text else text
-					# Not a failed-final -> consume the MEDIA marker, redact the surfaced
-					# reply + fire the once-per-turn tripwire (classification ran on raw
-					# text). media_rels rides the terminal so the worker seeds the image.
-					_red, _rels, _marked = egress_rules.redact_final_with_media(text, run_id=run_id)
+					_red, _rels, marker_count = egress_rules.redact_final_with_media(text, run_id=run_id)
 					_final = {"kind": "relay:final", "text": _red}
-					if _rels:  # fetchable media -> seed downstream (only set when present)
+					if _rels:  # Reserved payload field. Path detection returns an empty list.
 						_final["media_rels"] = _rels
-					if _marked:  # any MEDIA: line stripped -> force the content overwrite
+					if marker_count:
 						_final["marker_stripped"] = True
+						_final["marker_count"] = marker_count
 					_urls = _chat_final_media_urls(payload)
 					if _urls:  # gateway-attached image/video/audio/document content blocks
 						_final["media_urls"] = _urls
+					if not _rels and not _urls and not terminal_end_seen:
+						# See relay_mux: the end frame is late, so read the transcript once instead.
+						_final["harvest_history"] = True
 					yield _final
 					return
 				if state in ("error", "aborted"):
@@ -1781,7 +1868,9 @@ class AgentSession:
 				# failed final; a real answer still wins over it (#543).
 				if parsed is not None and parsed.get("phase") == "error" and parsed.get("error"):
 					failure_detail = str(parsed["error"])
+				# A final that beats the end frame asks for one transcript read (harvest_history).
 				if parsed is not None and parsed.get("phase") == "end":
+					terminal_end_seen = True
 					lifecycle_ended = True
 				continue
 			if (
@@ -1817,7 +1906,7 @@ class AgentSession:
 		user was never shown it running.
 
 		NEVER raises. Terminal yields (mirrors ``relay_turn_events``):
-		  {"kind": "relay:final", "text": str, media_rels?: [...], marker_stripped?: True}
+		  {"kind": "relay:final", "text": str, media_rels?: [...], marker_stripped?: True, marker_count?: int}
 		  {"kind": "relay:error", "state": "error"|"aborted"|"failed_final", "error": str}
 		  {"kind": "relay:interrupted", "reason": "deadline"|"transport"|"cancelled"}
 		"""
@@ -1853,12 +1942,15 @@ class AgentSession:
 						"error": failed_final_error(None),
 					}
 				text = strip_silent_token(text) if text else text
-				_red, _rels, _marked = egress_rules.redact_final_with_media(text, run_id=payload.get("runId"))
+				_red, _rels, marker_count = egress_rules.redact_final_with_media(
+					text, run_id=payload.get("runId")
+				)
 				out: dict[str, Any] = {"kind": "relay:final", "text": _red}
 				if _rels:
 					out["media_rels"] = _rels
-				if _marked:
+				if marker_count:
 					out["marker_stripped"] = True
+					out["marker_count"] = marker_count
 				_urls = _chat_final_media_urls(payload)
 				if _urls:  # gateway-attached image/video/audio/document content blocks
 					out["media_urls"] = _urls
@@ -1901,7 +1993,7 @@ class AgentSession:
 			self.set_session_model(
 				session_key,
 				model_ref_for_gateway(provider, model),
-				timeout_s=SESSION_RPC_TIMEOUT_SECONDS,
+				timeout_s=SESSION_PATCH_TIMEOUT_SECONDS,
 			)
 
 	def fire_agent(
@@ -2034,7 +2126,9 @@ class AgentSession:
 	# -- internals --------------------------------------------------------
 
 	@classmethod
-	def _handshake(cls, ws: websocket.WebSocket, creds: ChatDeviceCredentials) -> str | None:
+	def _handshake(
+		cls, ws: websocket.WebSocket, creds: ChatDeviceCredentials, *, deadline: float | None = None
+	) -> str | None:
 		"""Receive connect.challenge → sign v3 payload → send connect → expect hello-ok.
 
 		Presents ``auth`` per connect mode and signs the v3 payload's token slot
@@ -2051,8 +2145,13 @@ class AgentSession:
 		how the newly-approved device token reaches the bench; in steady state it
 		is the gateway rotating the stored token. Either way the new token is
 		already durable gateway-side when hello-ok arrives, so the caller MUST
-		adopt it or every following connect fails with "device token mismatch"."""
+		adopt it or every following connect fails with "device token mismatch".
+
+		``deadline`` (optional, monotonic): the caller's own bound, if sooner."""
+		bound = deadline
 		deadline = time.monotonic() + CONNECT_TIMEOUT_SECONDS
+		if bound is not None:
+			deadline = min(deadline, bound)
 
 		# 1. Wait for the challenge event.
 		nonce: str | None = None

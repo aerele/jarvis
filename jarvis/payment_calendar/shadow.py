@@ -11,7 +11,8 @@ Both reads of a unit run in ONE `consistent_read()` view as Administrator, so th
 exactness only; the per-user proof is the reply-level matrix and the visitor flow. Nothing is written inside
 the view. Records hold counts and HMAC digests, never a company, party or voucher name.
 
-The gate (`summary`) is what lets a company move from the shadow list to the served list.
+The gate (`summary`) is what lets a company move from the shadow list to the served list. On v15 a company has
+the eight side units only: the one-pass bank read stays closed there (`company_units`).
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from frappe.utils import add_days, add_months, get_first_day
 
 from jarvis.payment_calendar import banks, books, builtin_reader, read_log, routing, shadow_state
 from jarvis.payment_calendar import sources as today_sources
-from jarvis.payment_calendar.compatibility import bank_one_pass_blocker, source_profile
+from jarvis.payment_calendar.compatibility import READER_MAJORS, bank_one_pass_blocker, source_profile
 from jarvis.payment_calendar.errors import TIMEOUTS, CalendarSourceUnavailable, ReaderFallback
 from jarvis.payment_calendar.scope import normalize_scope
 from jarvis.payment_calendar.snapshot import consistent_read
@@ -39,7 +40,8 @@ SCOPES = ("previous", "current", "next", "window")
 # The bank unit of a company: one per night, after the eight side units.
 BANK_UNIT = ("Bank", "all")
 BANK_FIELD = ":".join(BANK_UNIT)
-COMPANY_UNITS = (*((side, scope) for side in SIDES for scope in SCOPES), BANK_UNIT)
+SIDE_UNITS = tuple((side, scope) for side in SIDES for scope in SCOPES)
+COMPANY_UNITS = (*SIDE_UNITS, BANK_UNIT)
 # The size guards of today's read, lifted for the oracle: no real ledger reaches this.
 LIFTED = 10**12
 # The oracle (today's read, guards lifted) holds the whole ledger in memory and runs on the one `long` worker,
@@ -92,19 +94,35 @@ def dispatch() -> None:
 
 
 def _runnable_units(current: routing.ReaderSettings, night: str | None = None) -> list | None:
-	"""The night's units, or None when the shadow must not run: v15, mode off, no company or no key."""
+	"""The night's units, or None when the shadow must not run: an unsupported major, mode off, no company or no key."""
 	if current.mode == "off" or not frappe.conf.get("encryption_key"):
 		return None
 	try:
-		if source_profile().major != "16":
+		if source_profile().major not in READER_MAJORS:
 			return None
 	except CalendarSourceUnavailable:
 		return None
 	return units_for(current, night) or None
 
 
+def company_units() -> tuple[tuple[str, str], ...]:
+	"""The units of one company: the eight side units on a v15 source (no one-pass bank read there), else nine.
+
+	Fails closed: the bank unit stays whenever the source is not provably v15 (any error included), so a
+	v16 company is never gated on eight units by mistake.
+	"""
+	try:
+		if source_profile().major == "15":
+			return SIDE_UNITS
+	except TIMEOUTS:
+		raise
+	except Exception:
+		pass
+	return COMPANY_UNITS
+
+
 def units_for(current: routing.ReaderSettings, night: str | None = None) -> list[tuple[str, str, str]]:
-	"""Every (company, side, scope) of the night; a company's nine units (the bank unit last) stay together.
+	"""Every (company, side, scope) of the night; a company's units (the bank unit last, where there is one) stay together.
 
 	With a `night` the companies start at an offset that moves by one each night, so the last company of one
 	night is never the last of every night (the night budget would starve it). Without one the order is plain.
@@ -113,7 +131,8 @@ def units_for(current: routing.ReaderSettings, night: str | None = None) -> list
 	if night and companies:
 		offset = Date.fromisoformat(night).toordinal() % len(companies)
 		companies = companies[offset:] + companies[:offset]
-	return [(company, side, scope) for company in companies for side, scope in COMPANY_UNITS]
+	units = company_units()
+	return [(company, side, scope) for company in companies for side, scope in units]
 
 
 def month_keys(today: str) -> tuple[str, str, str]:
@@ -373,15 +392,20 @@ def _in_view(read, compare) -> dict:
 def _read_sides(args: tuple) -> dict | tuple:
 	"""Today's lifted read and the reader of one side and scope, inside the view."""
 	stats: dict = {}
-	timing = {"today_ms": 0, "reader_ms": 0}
+	timing = {"today_ms": 0, "reader_ms": 0, "over_guard": True}
 	if today_sources._ledger_rows_exceed(args[0], args[1], args[2], SHADOW_LEDGER_CAP):
 		return _not_compared("shadow_too_large")
 	rss = _rss_mb()
 	if rss > RSS_CAP_MB:
 		return _not_compared("rss_cap", rss_mb=round(rss))
 	started = monotonic()
-	today = _attempt(today_unguarded, args)
+	with today_sources.voucher_count() as counted:
+		today = _attempt(today_unguarded, args)
 	timing["today_ms"] = routing._ms(started)
+	# True when today's guarded read would refuse `too_large` (the saved guard, read after the lift ended).
+	# No count at all (the read never reached the guard) is treated as over it: the safe side of the gate.
+	vouchers = counted.get("vouchers")
+	timing["over_guard"] = vouchers is None or vouchers > today_sources.MAX_VOUCHERS
 	rss = _rss_mb()
 	if rss > RSS_CAP_MB:
 		return _not_compared("rss_cap", rss_mb=round(rss))
@@ -524,16 +548,14 @@ def _attempt(read, args, **kwargs):
 
 
 def _is_transient(error: BaseException) -> bool:
-	"""A database or connection failure: the next run may well succeed, so it is no result of the reader."""
+	"""A database or connection failure: the next run may well succeed, so it is no result of the reader.
+
+	The interface error is the driver's own check, not `frappe.db.InterfaceError`: Frappe 15 has no such attribute.
+	"""
 	return isinstance(
 		error,
-		(
-			frappe.db.OperationalError,
-			frappe.db.InterfaceError,
-			frappe.QueryDeadlockError,
-			frappe.QueryTimeoutError,
-		),
-	)
+		(frappe.db.OperationalError, frappe.QueryDeadlockError, frappe.QueryTimeoutError),
+	) or frappe.db.is_interface_error(error)
 
 
 def _error_reason(error: BaseException) -> str:
@@ -727,10 +749,13 @@ def summary(days: int = 7, nights: int | None = None) -> dict:
 	`days` complete nights are the ones before it. Tonight's records count when they are there and are checked
 	for diffs, but a missing tonight never fails the gate.
 
-	A company passes when, for every side and scope and for the `Bank:all` unit, at least `nights` (default `days`) nights hold a
+	A company passes when, for every side and scope and, where the source runs it (v16), for the `Bank:all` unit, at least `nights` (default `days`) nights hold a
 	`compared` record on the deployed reader build, and the period has no diff or error row (Error Log or
 	record), no `would_deadline`, and no `deadline` or `assemble_budget` fallback. `missing` lists the side and scope that lack
-	nights, with the count found; `reasons` counts, per side and scope, why the units that were not compared
+	nights, with the count found, and `<side>:no_new_postings` for a side whose compared records show
+	`over_guard` (today's guarded read refuses it) while no ledger entry was created from the day after the
+	oldest compared night up to the newest one. A side without `over_guard` and without new postings is named in
+	`notes` and does not fail the gate. On v15 a company has eight units, not nine (`company_units`). `reasons` counts, per side and scope, why the units that were not compared
 	were not (fixed words only).
 	"""
 	nights = days if nights is None else nights
@@ -745,10 +770,17 @@ def summary(days: int = 7, nights: int | None = None) -> dict:
 def _gate(company: str, period: list[str], nights: int, build: str) -> dict:
 	digest = read_log.company_digest(company)
 	compared, bad, reasons = Counter(), Counter(), {}
+	nights_of, over_guard = {side: [] for side in SIDES}, Counter()
 	for night in period:
 		for field, record in shadow_state.records(digest, night).items():
 			on_build = record.get("reader_build") == build
 			compared[field] += on_build and record.get("outcome") == "compared"
+			side = field.split(":", 1)[0]
+			if on_build and record.get("outcome") == "compared" and side in nights_of:
+				nights_of[side].append(night)
+				# A current-build record without the key (a deploy in the middle of a night) counts as over the
+				# guard: it then needs a new posting, never the other way round.
+				over_guard[side] += bool(record.get("over_guard", True))
 			bad["diff"] += on_build and record.get("outcome") == "diff"
 			bad["error"] += on_build and str(record.get("reason") or "").startswith("error:")
 			bad["would_deadline"] += on_build and bool(record.get("would_deadline"))
@@ -757,9 +789,18 @@ def _gate(company: str, period: list[str], nights: int, build: str) -> dict:
 				reasons.setdefault(field, Counter())[str(record.get("reason"))] += 1
 	missing = [
 		f"{side}:{scope} {compared[f'{side}:{scope}']}/{nights}"
-		for side, scope in COMPANY_UNITS
+		for side, scope in company_units()
 		if compared[f"{side}:{scope}"] < nights
 	]
+	new_postings, windows = _new_postings_per_side(company, nights_of)
+	notes = []
+	for side, found in new_postings.items():
+		if over_guard[side] and not found:
+			# Today's guarded read refuses this side, and nothing new was posted since the first compared night:
+			# the compared nights saw one frozen ledger, so they do not prove the reader on a live one.
+			missing.append(f"{side}:no_new_postings")
+		elif not found and not over_guard[side]:
+			notes.append(f"{side}:quiet")
 	diff_rows = _diff_error_rows(digest, period[-1])
 	failing = diff_rows + bad["diff"] + bad["error"] + bad["would_deadline"] + bad["deadline"]
 	return {
@@ -771,8 +812,65 @@ def _gate(company: str, period: list[str], nights: int, build: str) -> dict:
 		"error_records": bad["error"],
 		"would_deadline": bad["would_deadline"],
 		"deadline_fallbacks": bad["deadline"],
+		"new_postings": new_postings,
+		"posting_windows": windows,
+		"over_guard_nights": {side: over_guard[side] for side in nights_of if nights_of[side]},
+		"notes": notes,
 		"build": build,
 	}
+
+
+def _new_postings_per_side(
+	company: str, nights_of: dict[str, list[str]]
+) -> tuple[dict[str, bool], dict[str, tuple[str, str]]]:
+	"""(per side with a compared record: was a live ledger entry created from the day after the oldest compared
+	night up to the newest one's date?; the window of each side as (first, before) dates).
+
+	A side with no compared record is left out (its units are missing already). One `exists` per side,
+	operator-only. A database error on a side answers False: the gate then fails an over-guard side and notes
+	the other, never passes it.
+	"""
+	found, windows = {}, {}
+	for side, nights in nights_of.items():
+		if not nights:
+			continue
+		window = (add_days(min(nights), 1), max(nights))
+		windows[side] = window
+		try:
+			found[side] = _posted_between(company, side, *window)
+		except TIMEOUTS:
+			raise
+		except Exception:
+			frappe.logger("payment_calendar").warning("shadow_new_postings_unavailable")
+			found[side] = False
+	return found, windows
+
+
+def _posted_between(company: str, side: str, first: str, before: str) -> bool:
+	"""True when a live Payment Ledger Entry of the company and side was created in `first <= creation < before`.
+
+	Live and visible to the read: not delinked, and posted on or before the newest compared night (the read's
+	own filter is `posting_date <= anchor`), so a future-dated or delinked entry is no evidence. The ledger has
+	no `creation` index; the company/account_type/posting_date bound keeps the scan to the company's rows up to
+	that date. `first` and `before` are dates.
+	"""
+	if first >= before:
+		return False
+	ledger = frappe.qb.DocType("Payment Ledger Entry")
+	query = (
+		frappe.qb.from_(ledger)
+		.select(1)
+		.where(
+			(ledger.company == company)
+			& (ledger.account_type == side)
+			& (ledger.delinked == 0)
+			& (ledger.posting_date <= before)
+			& (ledger.creation >= first)
+			& (ledger.creation < before)
+		)
+		.limit(1)
+	)
+	return bool(query.run())
 
 
 def _diff_error_rows(digest: str, since: str) -> int:
@@ -819,7 +917,17 @@ def status(days: int = 7) -> dict:
 		)
 		for line in _gate_lines(gate, nights):
 			print(f"    {line}")
-		print(f"  bank unit: {_bank_line(bank)}")
+		print(
+			f"  new postings: {gate['new_postings']}  over-guard compared records: {gate['over_guard_nights']}"
+		)
+		for note in gate["notes"]:
+			print(
+				f"    note {note}: no live ledger entry was created in the compared window, "
+				"and the side is not over today's guard"
+			)
+		print(
+			f"  bank unit: {_bank_line(bank) if len(company_units()) > len(SIDE_UNITS) else 'not run on v15'}"
+		)
 	return result
 
 
@@ -842,9 +950,23 @@ def _bank_line(bank: dict | None) -> str:
 
 
 def _gate_lines(gate: dict, nights: int) -> list[str]:
-	"""One line per side and scope that lacks nights: found/needed and the counted reasons."""
+	"""One line per side and scope that lacks nights: found/needed and the counted reasons.
+
+	A `<side>:no_new_postings` entry is explained: the side was over today's guard on some compared nights, and no
+	live ledger entry was created inside the window, so the nights compared one frozen ledger.
+	"""
 	lines = []
 	for entry in gate["missing"]:
+		side, _, token = entry.partition(":")
+		if token == "no_new_postings":
+			first, before = gate.get("posting_windows", {}).get(side, ("?", "?"))
+			over = gate.get("over_guard_nights", {}).get(side, "?")
+			lines.append(
+				f"{entry}  because {side} is over today's guard on {over} compared record(s) and no live "
+				f"ledger entry was created from {first} up to {before}; wait for real postings on that side "
+				"(the gate passes on the nights after they exist), then read the gate again"
+			)
+			continue
 		field = entry.rsplit(" ", 1)[0]
 		why = " ".join(f"{k}={v}" for k, v in sorted(gate["reasons"].get(field, {}).items()))
 		lines.append(f"{entry}" + (f"  because {why}" if why else ""))

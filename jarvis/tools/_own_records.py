@@ -23,6 +23,7 @@ from jarvis.tools._doctype_name import canonical_doctype
 
 ROUTINES_REFUSED = "Use your routine list for this. It shows only your own routines."
 OTHER_REFUSED = "That is part of Jarvis itself, not ERP data. Use your own settings instead."
+TOO_DEEP = "This call nests too deep to check. Make it flatter and try again."
 ROUTINE_FAMILY = "jarvis routine"
 APP = "jarvis"
 CACHE_KEY = "jarvis_own_record_types"
@@ -49,7 +50,10 @@ _LIST_KEYS = frozenset({"doctypes"})
 _SCRUBBED = frozenset(
 	{"get_linked_docs", "get_submitted_linked_docs", "resolve_links", "query_report", "run_method"}
 )
-_MAX_DEPTH = 8
+# Deep enough for a routine's steps: args > steps > step > params > output_schema > properties >
+# lines > items > properties > field is 9 levels, and a step list sent as JSON text adds one
+# (live match demo, 2026-12-07). Past it the call is still refused (fail closed), with its own words.
+_MAX_DEPTH = 32
 
 
 def own_types() -> frozenset[str]:
@@ -93,7 +97,7 @@ def refusal(tool: str, args, *, in_agent_call: bool = False) -> str | None:
 	found = _walk(args, 0, _KEYS, _LIST_KEYS, canonical_doctype)
 	reports = _walk(args, 0, _REPORT_KEYS, frozenset(), str)
 	if found is None or reports is None:
-		return OTHER_REFUSED
+		return TOO_DEEP
 	mine = own_types()
 	if any(_own_report(report, mine) for report in reports):
 		return OTHER_REFUSED

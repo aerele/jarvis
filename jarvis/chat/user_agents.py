@@ -35,6 +35,11 @@ CHAT_SESSION = "Jarvis Chat Session"
 SETTINGS = "Jarvis Settings"
 FLAG = "enable_user_agents"
 BROWSER_FLAG = "enable_user_agent_browser"
+# BASE-7: "Pause all agents" for the site. Unlike FLAG it removes nothing from the
+# runtime: every run is refused at the door and every agent tool call is refused.
+PAUSE_FLAG = "agents_paused"
+PAUSED_SENTENCE = "All agents are paused on this site. Ask your Jarvis admin to turn them back on."
+PAUSED_TOOLS_SENTENCE = "All agents are paused on this site, so this agent cannot use tools now."
 
 ID_PREFIX = "agent-u-"
 # ``\Z``, not ``$``: ``$`` accepts a trailing newline, also for callers that use ``match``.
@@ -80,15 +85,29 @@ TOOL_PREFIX = "jarvis__"
 MEMORY_TOOLS = ("recall", "remember")
 # The root agent's builder tools (Amendments 13). The agent tools are never picked and
 # refused in every agent session and routine run: an agent must not build or change
-# agents, itself included. The routine tools are allowed in an agent's own WEB thread, for
-# routines on that same agent only (``builder.refuse_agent_session``); a level agent has
-# them, a Custom agent only when listed; refused on a channel and in a routine run.
-AGENT_BUILDER_TOOLS = ("propose_agent", "save_agent")
+# agents, itself included. The routine tools are allowed in an agent's own web thread and in
+# a linked person's own Telegram chat (private, or their own group turn), for routines on
+# that same agent only (``builder.refuse_agent_session``); every agent has them while its
+# routines switch is on; refused for an allowed-request key, an unlinked sender and in a
+# routine run.
+AGENT_BUILDER_TOOLS = ("propose_agent", "save_agent", "try_routine")
 ROUTINE_TOOLS = ("propose_routine", "save_routine")
 BUILDER_TOOLS = AGENT_BUILDER_TOOLS + ROUTINE_TOOLS
 # Amendments 24: every agent reads and changes its own settings from its own web chat. Never
 # picked, never stored in ``tools_json``; a reserved block like the memory pair.
 SETTINGS_TOOLS = ("my_settings",)
+# BASE-11 (M-120, base design 6b "Task goals", wave 15): the runtime's own goal tools, in the self
+# group of an agent on the claude-cli runtime only (``goal_tools``, ``goals_runtime_ok``). They are
+# NOT Jarvis tools: never prefixed, never in ``effective_tools`` (so never in ``tool_refusal`` or a
+# routine), they ride beside the list like the web names. House rule HR-13
+# (``agent_persona.GOALS``) goes out with them. The site config switch ``jarvis_agent_goals``
+# turns them off at the next push (default on).
+GOAL_TOOLS = ("get_goal", "create_goal", "update_goal")
+GOALS_CONF = "jarvis_agent_goals"
+# Wave 15: goals ship on the claude-cli runtime only (``goals_runtime_ok``). A Claude plan row's
+# upstream, and the provider of the model refs fleet renders for it (``anthropic/<model>``); an
+# Anthropic API key renders as ``anthropic-<n>/...`` and runs on the built-in runtime.
+CLAUDE_PLAN_PROVIDER = "anthropic"
 
 # Tools a user agent may be given, by the app that must be installed for them to
 # work. Built from the closed shared-chat policy (permission-checked reads and
@@ -130,9 +149,13 @@ CORE_CHANGE = CORE_READ + ("create_doc", "update_doc", "delete_doc", "submit_doc
 ADDON_ROUTINES = "routines_enabled"
 ADDON_APPS = "apps_enabled"
 ADDON_FILES = "files_enabled"
+# W70 (PICK-2): the email extra. Off by default; while on, a level agent and its routines get
+# ``send_email``. Every send asks first: in a chat (``api._AGENT_ALWAYS_CARD``) and in a
+# routine (``runner._prepare`` always parks the run's card when the plan sends mail).
+ADDON_EMAIL = "email_enabled"
 # ``apps_enabled`` is set by the agent's controller from its app list (Amendments 34): on while
 # the list has an app. A row read without it has no app tools: a new agent has no app.
-ADDON_DEFAULTS = {ADDON_ROUTINES: True, ADDON_APPS: False, ADDON_FILES: True}
+ADDON_DEFAULTS = {ADDON_ROUTINES: True, ADDON_APPS: False, ADDON_FILES: True, ADDON_EMAIL: False}
 # Role-domain packs (a later change): ``{domain: (tool, ...)}``. Empty on purpose.
 DOMAIN_TOOLS: dict[str, tuple] = {}
 # The tools that make a file (PDF, Excel) for the caller. They are audited file writes
@@ -143,6 +166,9 @@ EXPORT_TOOLS = ("download_pdf", "export_excel", "export_query", "export_document
 # What the "files" add-on gives a level agent (Amendments 20): read an uploaded file, and make
 # an Excel or PDF file. Always on (OWNER 2026-12-02, Amendments 32): no switch any more.
 FILES_TOOLS = ("read_file", "export_excel", "download_pdf")
+# What the email extra gives a level agent (W70). A Custom agent keeps its own picks.
+EMAIL_TOOLS = ("send_email",)
+EMAIL_OFF = "Email is switched off for this agent. Its owner can switch it on in the agent's settings."
 TELEGRAM_READ_ONLY = "Open Jarvis to make changes. On Telegram this agent can only read."
 # The agent's private computer (Amendments 17): a browser and a shell on the shared pool,
 # one per agent and person. The tools follow the agent's ``computer`` switch and the site
@@ -208,6 +234,10 @@ class UserAgentsSwitchedOffError(frappe.PermissionError):
 	"""The site's custom agents switch is off."""
 
 
+class AgentsPausedError(frappe.PermissionError):
+	"""The site's "Pause all agents" switch is on (BASE-7)."""
+
+
 def is_enabled() -> bool:
 	"""The site flag, read fresh (a switch-off applies to the next call). False on
 	any read failure (a site that has not migrated yet)."""
@@ -215,6 +245,29 @@ def is_enabled() -> bool:
 		return bool(cint(frappe.db.get_single_value(SETTINGS, FLAG, cache=False)))
 	except Exception:
 		return False
+
+
+def is_paused() -> bool:
+	"""BASE-7: the site's "Pause all agents" switch, read fresh (a pause applies to the
+	next call). Fails CLOSED: a site whose schema lacks the field (code before migrate)
+	or any read error counts as paused, with a log line, so no run starts on a guess."""
+	try:
+		if not frappe.get_meta(SETTINGS).has_field(PAUSE_FLAG):
+			frappe.logger("jarvis.agents").error(
+				"agents pause switch missing (migrate pending): every agent run is refused"
+			)
+			return True
+		return bool(cint(frappe.db.get_single_value(SETTINGS, PAUSE_FLAG, cache=False)))
+	except Exception:
+		frappe.logger("jarvis.agents").error(
+			"agents pause switch unreadable: every agent run is refused", exc_info=True
+		)
+		return True
+
+
+def require_not_paused() -> None:
+	if is_paused():
+		frappe.throw(_(PAUSED_SENTENCE), AgentsPausedError)
 
 
 def browser_switch_on() -> bool:
@@ -426,7 +479,8 @@ def addon_tools(row) -> list[str]:
 	"""The tools the add-on switches give an agent, sorted: the routine tools
 	(``routines_enabled``), the connected-app tools (an app on the agent's list, which the
 	controller mirrors into ``apps_enabled``, and a connector on the site) and the file tools
-	(``files_enabled``), then ``DOMAIN_TOOLS`` (none yet).
+	(``files_enabled``), the email tool (``email_enabled``, off by default), then
+	``DOMAIN_TOOLS`` (none yet).
 	Custom: only the routine tools, while the routines switch is on (Amendments 21).
 	``recall``, ``remember`` and the computer tools follow their own switches in
 	``effective_tools``."""
@@ -439,6 +493,8 @@ def addon_tools(row) -> list[str]:
 		tools.update(t for t in _CONNECTOR_TOOLS if t in pickable)
 	if addon_on(row, ADDON_FILES):
 		tools.update(t for t in FILES_TOOLS if t in pickable)
+	if addon_on(row, ADDON_EMAIL):
+		tools.update(t for t in EMAIL_TOOLS if t in pickable)
 	tools.update(t for t in DOMAIN_TOOLS.get(row.get("domain") or "", ()) if t in pickable)
 	return sorted(tools)
 
@@ -478,6 +534,12 @@ def effective_tools(row) -> list[str]:
 	return base + list(SETTINGS_TOOLS) + memory
 
 
+def addon_fields() -> list[str]:
+	"""The add-on switch columns to read: ``ADDON_DEFAULTS`` without ``email_enabled`` until the
+	site has the column (a bench running this code before its migrate reads email as off)."""
+	return [f for f in ADDON_DEFAULTS if f != ADDON_EMAIL or frappe.db.has_column(DOCTYPE, f)]
+
+
 def _web_field() -> list[str]:
 	"""``web_enabled`` once the site has the column (a bench running this code before its
 	migrate still answers: the switch then reads as its default, on)."""
@@ -512,6 +574,164 @@ def computer_on(row) -> bool:
 	from jarvis.agents import computer
 
 	return computer.available()
+
+
+def goals_on() -> bool:
+	"""The site switch ``jarvis_agent_goals`` (site config): missing means on; ``0``, ``false``,
+	``no`` or ``off`` means off."""
+	value = frappe.conf.get(GOALS_CONF)
+	return value is None or str(value).strip().lower() not in ("0", "false", "no", "off")
+
+
+def goals_runtime_ok(settings=None, *, fresh: bool = False) -> bool:
+	"""BASE-11 (wave 15): True only when EVERY enabled model of the workspace pool is a Claude
+	plan. A Claude plan always runs on the claude-cli runtime (fleet binds ``anthropic/*`` to
+	it), where a goal never continues by itself: each goal turn is a person's message through
+	the door (admission, usage count, Pause all agents). Any other leg (an API key, ChatGPT, a
+	failover leg of a mixed pool) runs on the built-in runtime, whose automatic goal turns go
+	through the runtime's own queue and skip all three, so then no agent gets goal tools. A
+	pool that cannot be read counts as not ok (fail closed).
+
+	``fresh`` (the sync job): drop the cached settings first and read them from the database.
+	``get_cached_doc`` keeps its copy in ``frappe.local`` for the whole job, so without it a
+	push running while someone saves the pool would build on the pool it read at its start."""
+	from jarvis.jarvis.pool_serialize import _credential_type, _enabled_models, _subscription_upstream
+
+	try:
+		if settings is None and fresh:
+			frappe.clear_document_cache(SETTINGS, SETTINGS)
+		rows = _enabled_models(settings if settings is not None else frappe.get_cached_doc(SETTINGS))
+		return bool(rows) and all(
+			_credential_type(m) == "subscription" and _subscription_upstream(m) == CLAUDE_PLAN_PROVIDER
+			for m in rows
+		)
+	except Exception:
+		frappe.logger("jarvis.agents").warning("goal gate: model pool could not be read", exc_info=True)
+		return False
+
+
+# The goal gate's record of the pool on the runtime, on the Jarvis Settings Single (hidden,
+# read only, no copy; written with ``frappe.db.set_single_value`` beside the pool stamps, never
+# by a save: ``JarvisSettings._keep_goal_pool_fields``). In the database, so a redis restart, a
+# ``bench build`` (flushdb) or an eviction cannot strip the goal tools.
+PUSHED_FP = "goal_pool_pushed_fp"  # the pool admin last accepted from a push; "" in flight
+APPLIED_FP = "goal_pool_applied_fp"  # the pool the runtime holds, only when all Claude plan
+GOAL_POOL_FIELDS = (PUSHED_FP, APPLIED_FP)
+
+
+def pool_fp(settings) -> str:
+	"""A fingerprint of what the goal gate needs to know about the pool: per enabled model
+	its provider, model, credential type, Claude plan upstream and base URL, in order. No
+	secret goes in; a change of account inside the same plan does not move it."""
+	import hashlib
+	import json
+
+	from jarvis.jarvis.pool_serialize import _credential_type, _enabled_models, _field, _subscription_upstream
+
+	rows = []
+	for m in _enabled_models(settings):
+		kind = _credential_type(m)
+		rows.append(
+			[
+				str(_field(m, "provider") or ""),
+				str(_field(m, "model") or ""),
+				kind,
+				_subscription_upstream(m) if kind == "subscription" else "",
+				str(_field(m, "base_url") or ""),
+			]
+		)
+	return "v1:" + hashlib.sha256(json.dumps(rows).encode()).hexdigest()[:32]
+
+
+def _stored(field: str) -> str:
+	return frappe.db.get_single_value(SETTINGS, field, cache=False) or ""
+
+
+def goal_push_starting(settings) -> dict:
+	"""The fields a pool push writes BEFORE it posts: nothing is known to be accepted
+	(``PUSHED_FP`` empty), and a runtime about to take another pool no longer holds the
+	recorded one (``APPLIED_FP`` empty unless the push is the same pool)."""
+	fields = {PUSHED_FP: ""}
+	if _stored(APPLIED_FP) != pool_fp(settings):
+		fields[APPLIED_FP] = ""
+	return fields
+
+
+def goal_push_answered(settings) -> dict:
+	"""The field a pool push writes once admin answered it (it holds this pool as desired)."""
+	return {PUSHED_FP: pool_fp(settings)}
+
+
+def goal_pool_fields(settings, *, pushed: bool) -> dict:
+	"""The goal gate fields a stamp of a converged or applied pool writes in its own write.
+
+	``pushed``: ``settings`` is the very doc the push was built from (the pool worker, the
+	inline apply): the runtime holds it. Otherwise (a reconcile, a poller, the account and
+	onboarding checks, a switch) ``settings`` is read later and may be newer than the apply:
+	it says "applied" only when it is the pool admin last accepted (``PUSHED_FP``), and may
+	always say "not all Claude plan". Unreadable: lower (fail closed)."""
+	try:
+		if not goals_runtime_ok(settings):
+			return {APPLIED_FP: ""}
+		fp = pool_fp(settings)
+		if pushed:
+			return {PUSHED_FP: fp, APPLIED_FP: fp}
+		return {APPLIED_FP: fp} if _stored(PUSHED_FP) == fp else {}
+	except Exception:
+		frappe.logger("jarvis.agents").warning("goal gate: applied pool not worked out", exc_info=True)
+		return {APPLIED_FP: ""}
+
+
+def forget_pool_applied() -> None:
+	"""Inside a Jarvis Settings save that takes the pool off all Claude plan: the runtime is
+	not known to hold an all Claude plan pool until an apply says so. Same transaction as the
+	save, so a save that rolls back rolls this back. Never fails the save: the fingerprint
+	check in ``pool_applied_ok`` already refuses a record of another pool, so a failed write
+	here is logged, not unsafe."""
+	from jarvis.chat import txn
+
+	try:
+		frappe.db.set_single_value(SETTINGS, APPLIED_FP, "", update_modified=False)
+	except Exception as e:
+		if txn.is_write_conflict(e):
+			raise  # the save's transaction is gone: the save fails with it
+		frappe.log_error(title="Jarvis: goal gate record not lowered", message=frappe.get_traceback())
+
+
+def pool_applied_ok(settings=None) -> bool:
+	"""The runtime is known to hold an all Claude plan pool and it is the current pool: the
+	stored ``APPLIED_FP`` (read from the database now) equals the current pool's fingerprint.
+	Not known or not readable is False."""
+	try:
+		applied = _stored(APPLIED_FP)
+		if not applied:
+			return False
+		if settings is None:
+			frappe.clear_document_cache(SETTINGS, SETTINGS)
+			settings = frappe.get_cached_doc(SETTINGS)
+		return applied == pool_fp(settings)
+	except Exception:
+		frappe.logger("jarvis.agents").warning("goal gate: applied pool not readable", exc_info=True)
+		return False
+
+
+def goal_tools(row, others: list[str], *, runtime_ok: bool | None = None) -> list[str]:
+	"""The runtime goal tool names this agent gets (``GOAL_TOOLS``), unprefixed, for the runtime
+	allowlist beside ``others`` (everything else the agent gets on the wire: its prefixed tools
+	and the web names). None while the site switch is off, for a switched off agent, when the
+	workspace pool is not all Claude plan (``goals_runtime_ok``; ``runtime_ok`` passes a verdict
+	read once per push), for an agent pinned to a model of another provider, or when they would
+	push the list past ``MAX_TOOLS`` (admin and fleet refuse more)."""
+	if row is None or not cint(row.get("enabled", 1)) or not goals_on():
+		return []
+	pinned = (row.get("model_ref") or "").strip()
+	if pinned and pinned.split("/", 1)[0] != CLAUDE_PLAN_PROVIDER:
+		return []
+	if not (goals_runtime_ok() if runtime_ok is None else runtime_ok):
+		return []
+	if len(others or ()) + len(GOAL_TOOLS) > MAX_TOOLS:
+		return []
+	return list(GOAL_TOOLS)
 
 
 def agent_context() -> frappe._dict | None:
@@ -858,6 +1078,9 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		return "This agent session is not valid. Start a new chat with the agent."
 	if not is_enabled():
 		return "Custom agents are turned off on this site, so this agent cannot use tools."
+	if is_paused():
+		# BASE-7: the brake also cuts in mid-turn and at a Telegram card press.
+		return PAUSED_TOOLS_SENTENCE
 	if group and (refusal := telegram_groups.tool_refusal(key, user, normalize_tool(tool))):
 		# Amendments 29: what never runs in a group, and an allowed request's limits.
 		return refusal
@@ -871,7 +1094,7 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 			"visibility",
 			"tools_json",
 			"memory_enabled",
-			*ADDON_DEFAULTS,
+			*addon_fields(),
 			"ability_level",
 			"computer",
 			*_web_field(),
@@ -982,4 +1205,6 @@ def _not_allowed(row, tool: str) -> str:
 		return ROUTINES_OFF
 	if level == LEVEL_CUSTOM:
 		return CUSTOM_NOT_SET_UP
+	if tool in EMAIL_TOOLS and not addon_on(row, ADDON_EMAIL):
+		return EMAIL_OFF
 	return NOT_SET_UP

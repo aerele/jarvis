@@ -62,7 +62,7 @@ on when its vendor opens registration is a one-line change.
 |---|---|---|---|
 | GitHub | `https://api.githubcopilot.com/mcp/` | github.com | static / bring-your-own-app; endpoints pinned in catalog, client seeded without discovery. No AS metadata doc. |
 | Slack | `https://mcp.slack.com/mcp` | mcp.slack.com | S256; has metadata, no registration endpoint |
-| Box | `https://mcp.box.com/mcp` | api.box.com | S256; no registration endpoint |
+| Box | `https://mcp.box.com/` | api.box.com | S256; no registration endpoint |
 | Airtable | `https://mcp.airtable.com/mcp` | airtable.com | no AS metadata doc |
 | Monday.com | `https://mcp.monday.com/mcp` | auth.monday.com | no AS metadata doc |
 

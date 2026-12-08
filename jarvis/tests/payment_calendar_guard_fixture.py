@@ -57,8 +57,8 @@ TERM_FIELDS = (
 class GuardCompany:
 	"""Rows per table, built in memory for one company, inserted at the end of `build`."""
 
-	def __init__(self, vouchers: int, ledger_rows: int, seed: int = 20261119):
-		self.fx = CalendarFixtures()
+	def __init__(self, vouchers: int, ledger_rows: int, seed: int = 20261119, prefix: str | None = None):
+		self.fx = CalendarFixtures(prefix)
 		self.vouchers, self.ledger_rows = vouchers, ledger_rows
 		self.rng = random.Random(seed)
 		self.stamp = now()

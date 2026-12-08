@@ -38,14 +38,27 @@ def _chat_frame(run_id, session_key, state, **extra):
 from jarvis.tests._gateway_fixtures import install_synthetic_runtime_profile
 
 
+def _with_lifecycle_end(frames):
+	"""Insert the run's lifecycle ``end`` frame before each chat final, as the gateway sends it (it
+	always precedes the final: 20/20 measured runs on 2026.9.3 and 2026.10.6). Without it the relay
+	treats the end as late and asks for a transcript read (``harvest_history``)."""
+	out = []
+	for f in frames:
+		p = f.get("payload") if isinstance(f, dict) else None
+		if isinstance(p, dict) and f.get("event") == "chat" and p.get("state") == "final":
+			out.append(_agent_frame(p.get("runId"), "lifecycle", {"phase": "end"}))
+		out.append(f)
+	return out
+
+
 def setUpModule():
 	install_synthetic_runtime_profile()
 
 
 class TestRelayTurnEvents(FrappeTestCase):
-	def _sess(self, frames):
+	def _sess(self, frames, with_end=True):
 		sess = AgentSession.__new__(AgentSession)  # bypass __init__/WS
-		queue = list(frames)
+		queue = _with_lifecycle_end(frames) if with_end else list(frames)
 
 		def fake_recv(_timeout):
 			frame = queue.pop(0)
@@ -248,7 +261,8 @@ class TestRelayTurnEvents(FrappeTestCase):
 	def test_final_empty_content_without_error_stop_reason_stays_final(self):
 		# A genuinely successful turn that produced only rich outputs (no prose)
 		# has empty text and a non-error stopReason. It must stay a normal
-		# empty-text relay:final, never be misclassified as a failure.
+		# relay:final, never be misclassified as a failure. Since e6cc2aeca a turn that
+		# ended normally with nothing to say stores the neutral line, not empty text.
 		sess = self._sess(
 			[
 				_chat_frame(
@@ -260,20 +274,34 @@ class TestRelayTurnEvents(FrappeTestCase):
 			]
 		)
 		out = list(sess.relay_turn_events("sk", "r1"))
-		self.assertEqual(out, [{"kind": "relay:final", "text": None}])
+		self.assertEqual(out, [{"kind": "relay:final", "text": "Okay."}])
 
 	def test_final_with_no_message_at_all_yields_relay_error(self):
 		# #543, the LIVE failure shape. the runtime's relay emitters omit ``message``
 		# entirely when the turn produced no assistant text, so a failed turn
 		# arrives as a bare {"state": "final"}. Both live reproductions settled
 		# this way and wrote an assistant row with no content AND no error.
-		from jarvis.chat.agent_client import FAILED_FINAL_ERROR
+		# Since e6cc2aeca a bare final after a NORMAL lifecycle end is a silent turn (see
+		# test_bare_final_after_a_normal_lifecycle_end_...); it is a failure when the run
+		# did not end normally: a lifecycle error frame, or no ``end`` frame at all.
+		from jarvis.chat.agent_client import failed_final_error
 
-		sess = self._sess([_chat_frame("r1", "sk", "final")])
+		sess = self._sess(
+			[
+				_agent_frame("r1", "lifecycle", {"phase": "error", "error": "provider down (503)"}),
+				_chat_frame("r1", "sk", "final"),
+			]
+		)
 		out = list(sess.relay_turn_events("sk", "r1"))
 		self.assertEqual(
 			out,
-			[{"kind": "relay:error", "state": "failed_final", "error": FAILED_FINAL_ERROR}],
+			[
+				{
+					"kind": "relay:error",
+					"state": "failed_final",
+					"error": failed_final_error("provider down (503)"),
+				}
+			],
 		)
 
 	def _end_frames(self):
@@ -422,20 +450,28 @@ class TestRelayTurnEvents(FrappeTestCase):
 		out = list(sess.relay_turn_events("sk", "r1"))
 		self.assertEqual(out[-1], {"kind": "relay:error", "state": "aborted", "text": ""})
 
-	def test_bare_final_with_no_media_tool_stays_failed_final(self):
-		from jarvis.chat.agent_client import FAILED_FINAL_ERROR
+	def test_bare_final_with_no_media_tool_is_never_a_yield(self):
+		# A non-media tool does not make a bare final a yield: a failed run stays failed_final
+		# (a normal end is the silent "Okay." line since e6cc2aeca).
+		from jarvis.chat.agent_client import failed_final_error
 
 		sess = self._sess(
 			[
 				_agent_frame(
 					"r1", "item", {"kind": "tool", "phase": "start", "name": "get_list", "toolCallId": "c1"}
 				),
+				_agent_frame("r1", "lifecycle", {"phase": "error", "error": "provider down (503)"}),
 				_chat_frame("r1", "sk", "final"),
 			]
 		)
 		out = list(sess.relay_turn_events("sk", "r1"))
 		self.assertEqual(
-			out[-1], {"kind": "relay:error", "state": "failed_final", "error": FAILED_FINAL_ERROR}
+			out[-1],
+			{
+				"kind": "relay:error",
+				"state": "failed_final",
+				"error": failed_final_error("provider down (503)"),
+			},
 		)
 
 	def test_failed_final_names_the_provider_reason_from_the_lifecycle_frame(self):
@@ -584,7 +620,7 @@ class TestRelayYieldContinuation(FrappeTestCase):
 		out = sess.relay_yield_continuation("sk", soft_deadline_s=5)
 		self.assertEqual(out, {"kind": "relay:final", "text": "done", "yield_continuation": True})
 
-	def test_final_extracts_and_strips_embedded_media_path(self):
+	def test_final_strips_embedded_media_path_without_a_fetch_target(self):
 		from jarvis.tests._gateway_fixtures import TEST_PROFILE
 
 		path = TEST_PROFILE.media_root + "tool-image-generation/x---abcd1234.png"
@@ -601,7 +637,9 @@ class TestRelayYieldContinuation(FrappeTestCase):
 		out = sess.relay_yield_continuation("sk", soft_deadline_s=5)
 		self.assertEqual(out["kind"], "relay:final")
 		self.assertEqual(out["text"], "Here it is.")
-		self.assertEqual(out["media_rels"], [path])
+		# OD-10: the path is stripped from the text but never handed on for a fetch
+		self.assertNotIn("media_rels", out)
+		self.assertNotIn(path, out["text"])
 		self.assertNotIn("/home/node", out["text"])
 
 	def test_different_session_key_never_consumed(self):
@@ -802,3 +840,28 @@ class TestSetSessionModel(FrappeTestCase):
 		captured = self._capture("sk", None)
 		self.assertIn("model", captured["params"], "the key must be PRESENT, not dropped")
 		self.assertEqual(captured["params"], {"key": "sk", "model": None})
+
+
+class TestRelayStrippedMediaMarker(FrappeTestCase):
+	"""Direct relay path: a MEDIA: line on the lifecycle end frame is model-named and never fetched; a
+	final that beats the end frame asks for one transcript read for gateway blocks."""
+
+	_PATH = "/srv/test-gateway/media/probe/red.png"  # under the synthetic profile's media_root
+
+	def _sess(self, frames):
+		return TestRelayTurnEvents._sess(self, frames, with_end=False)
+
+	def _final(self, text):
+		return _chat_frame("r1", "sk", "final", message={"content": [{"type": "text", "text": text}]})
+
+	def test_a_media_path_on_the_end_frame_is_never_fetched(self):
+		# A path names no session: media reaches the bench only as a session-checked block.
+		end = _agent_frame(
+			"r1", "lifecycle", {"phase": "end", "terminalReply": {"text": f"Chart.\nMEDIA:{self._PATH}"}}
+		)
+		out = list(self._sess([end, self._final("Chart.")]).relay_turn_events("sk", "r1"))
+		self.assertEqual(out[-1], {"kind": "relay:final", "text": "Chart."})
+
+	def test_a_late_end_frame_asks_for_one_transcript_read(self):
+		out = list(self._sess([self._final("Chart.")]).relay_turn_events("sk", "r1"))
+		self.assertEqual(out[-1], {"kind": "relay:final", "text": "Chart.", "harvest_history": True})

@@ -50,6 +50,14 @@ NO_AGENT_UPDATE_MESSAGE = "LLM triggers need the latest agent update on this sit
 # constant messages may land in the summary; any other error text goes to
 # ``detail`` (managers only) and the summary holds ``_LLM_FAILED_SUMMARY``.
 _SAFE_SUMMARIES = frozenset({NO_AGENT_UPDATE_MESSAGE, lookups.TIMEOUT_MESSAGE})
+# The fixed summary of an evaluation that waited out a whole maintenance hold window.
+HOLD_SKIPPED_MESSAGE = "Skipped: Jarvis was being updated for too long. The event was not evaluated."
+
+# Evaluations that fired while an image update held this workspace wait here (a Redis
+# list of JSON job kwargs) and ``release_held`` re-queues them once the hold lifts. A job
+# cannot wait inside itself: it would hold a default worker, and the job timeout is 180 s.
+_HELD_KEY = "jarvis:trigger_held"
+HOLD_MAX_WAIT_S = 15 * 60
 _LLM_FAILED_SUMMARY = "LLM evaluation failed. Trigger managers can see the details in this activity."
 
 # llm-task forces the model to answer with JSON only (see the runtime's
@@ -218,11 +226,13 @@ def run_llm_action(
 	doc_event: str,
 	snapshot_json: str,
 	fired_by: str,
+	held_since: float | None = None,
 ) -> None:
 	"""Evaluate one fired LLM trigger against the event-time snapshot.
 
 	``doc_event`` (not ``event``) because ``frappe.enqueue`` reserves the
-	``event`` kwarg for itself — it would never reach this function."""
+	``event`` kwarg for itself — it would never reach this function.
+	``held_since``: when the job first found a maintenance hold (set on a re-queue)."""
 	row = frappe.db.get_value(
 		TRIGGER,
 		trigger,
@@ -253,6 +263,21 @@ def run_llm_action(
 		"event_user": fired_by,
 		"trigger_owner": row.owner or "",
 	}
+
+	# Before the daily cap: an evaluation held back by an update must not use up a slot.
+	if _hold_active():
+		_park(
+			{
+				"trigger": trigger,
+				"doctype": doctype,
+				"docname": docname,
+				"doc_event": doc_event,
+				"snapshot_json": snapshot_json,
+				"fired_by": fired_by,
+				"held_since": held_since or time.time(),
+			}
+		)
+		return
 
 	cap = cint(row.llm_daily_cap) or DEFAULT_DAILY_CAP
 	count = bump(cap_key(trigger))  # the cap itself is enforced below
@@ -335,3 +360,104 @@ def run_llm_action(
 		)
 	# Background job: nothing else commits for us.
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist job result
+
+
+def _hold_active() -> bool:
+	from jarvis import maintenance_notice
+
+	return maintenance_notice.hold_active_now()
+
+
+def _park(job: dict) -> None:
+	"""Keep one held evaluation for ``release_held``. The list lives in the cache Redis
+	(allkeys-lru, no persistence), so a restart or an eviction during a hold can lose
+	parked evaluations. A cache failure runs nothing and loses the evaluation, logged:
+	the job must not call the model during the hold."""
+	try:
+		frappe.cache().rpush(_HELD_KEY, frappe.as_json(job))
+	except Exception:
+		frappe.log_error(title="Jarvis Trigger: held evaluation not kept", message=frappe.get_traceback())
+
+
+def release_held() -> dict:
+	"""Every-minute cron. Once the hold lifts, re-queue every held evaluation (each checks
+	the hold again when it runs). While it holds, an evaluation held longer than
+	``HOLD_MAX_WAIT_S`` is dropped with a Skipped activity row. An evaluation that could
+	not be re-queued stays held for the next run. Never raises."""
+	out = {"released": 0, "skipped": 0, "kept": 0}
+	keep: list = []
+	try:
+		cache = frappe.cache()
+		pending = cint(cache.llen(_HELD_KEY))
+		if not pending:
+			return out
+		held = _hold_active()
+		if held:
+			# Nothing else may refresh the mirror (no chat open, nothing queued in chat):
+			# ask the control plane, off this job, whether the hold is still on.
+			from jarvis import maintenance_notice
+
+			maintenance_notice.enqueue_refresh()
+		now = time.time()
+		try:
+			for _ in range(pending):
+				raw = cache.lpop(_HELD_KEY)
+				if raw is None:
+					break
+				try:
+					job = frappe.parse_json(raw.decode() if isinstance(raw, bytes) else raw)
+				except Exception:
+					frappe.log_error(
+						title="Jarvis Trigger: held evaluation dropped", message=frappe.get_traceback()
+					)
+					continue
+				if not held:
+					try:
+						frappe.enqueue(
+							"jarvis.triggers.llm_action.run_llm_action", queue="default", timeout=180, **job
+						)
+						out["released"] += 1
+					except Exception:
+						keep.append(raw)
+						frappe.log_error(
+							title="Jarvis Trigger: held evaluation not re-queued",
+							message=frappe.get_traceback(),
+						)
+				elif now - float(job.get("held_since") or now) > HOLD_MAX_WAIT_S:
+					_skip_held(job)
+					out["skipped"] += 1
+				else:
+					keep.append(raw)
+		finally:
+			# Popped entries go back even when the loop stopped half way.
+			for raw in keep:
+				cache.rpush(_HELD_KEY, raw)
+		out["kept"] = len(keep)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist Skipped rows
+	except Exception:
+		frappe.log_error(title="Jarvis Trigger: release held failed", message=frappe.get_traceback())
+	return out
+
+
+def _skip_held(job: dict) -> None:
+	"""Give the slot back (the evaluation never ran) and, for a trigger still enabled,
+	record one Skipped row."""
+	_release_queue_slot(job["trigger"])
+	row = frappe.db.get_value(
+		TRIGGER, job["trigger"], ["name", "trigger_name", "owner", "enabled"], as_dict=True
+	)
+	if not row or not cint(row.enabled):
+		return
+	_insert_activity(
+		trigger=row.name,
+		trigger_label=row.trigger_name or "",
+		target_doctype=job.get("doctype"),
+		target_docname=job.get("docname"),
+		doc_event=job.get("doc_event"),
+		action_type="LLM",
+		event_user=job.get("fired_by"),
+		trigger_owner=row.owner or "",
+		status="Skipped",
+		summary=HOLD_SKIPPED_MESSAGE,
+		detail=HOLD_SKIPPED_MESSAGE,
+	)

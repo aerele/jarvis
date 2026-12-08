@@ -12,6 +12,7 @@ from jarvis.payment_calendar.compatibility import has_native_field_masks, requir
 from jarvis.payment_calendar.errors import CalendarSourceUnavailable, ScopeChanged
 from jarvis.payment_calendar.permissions import (
 	incomplete_scope_reasons,
+	report_filter_columns,
 	require_company,
 	require_report,
 	visible_names,
@@ -359,9 +360,11 @@ def _check_proofs(report, permission_columns, rows, actor) -> None:
 	# error must stay an error, so nothing else is caught here.
 	try:
 		proofs = [frappe._dict(deepcopy(row["_permission"])) for row in rows]
-		# v15 backport: pass row_filter_columns(permission_columns) (permissions.py in
-		# pr-2258). Without it get_filtered_data reads DocType for non-System-Managers.
-		filtered = get_filtered_data(report.ref_doctype, permission_columns, proofs, actor)
+		# On Frappe 15 a Link-to-DocType column would make get_filtered_data read DocType and refuse
+		# users who are not System Managers (see permissions.row_filter_columns).
+		filtered = get_filtered_data(
+			report.ref_doctype, report_filter_columns(permission_columns), proofs, actor
+		)
 	except (KeyError, TypeError, AttributeError, ValueError) as exc:
 		raise ScopeChanged(REFRESH, "proof") from exc
 	if len(filtered) != len(rows):

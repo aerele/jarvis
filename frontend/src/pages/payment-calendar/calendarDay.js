@@ -1,7 +1,19 @@
 // Display model for one calendar date. The server owns every figure; this file only
 // inspects decimal strings (never parses or adds them), formats them and picks copy.
-import { dayMonthLabel, fullDateLabel, isSelectable } from "@/lib/paymentCalendar/dates";
-import { netLabel, shortMoney, sign, snapshotMoney } from "@/lib/paymentCalendar/format";
+import {
+	dayMonthLabel,
+	fullDateLabel,
+	isSelectable,
+	weekdayShort,
+} from "@/lib/paymentCalendar/dates";
+import {
+	cellNet,
+	compactSign,
+	netLabel,
+	shortMoney,
+	sign,
+	snapshotMoney,
+} from "@/lib/paymentCalendar/format";
 
 // Side names match the composable's "Payable" / "Receivable": keep in sync with SIDES in
 // usePaymentLedger.js.
@@ -29,6 +41,36 @@ export function netSign(net) {
 	const direction = sign(net);
 	if (!direction) return "zero";
 	return direction < 0 ? "negative" : "positive";
+}
+
+// The tone of the phone cell figure comes from the value as the compact figure shows it, so a
+// net that rounds to zero (0.40, -0.40) is a neutral 0 there. Desktop and List keep netSign.
+function compactTone(net) {
+	const direction = compactSign(net);
+	if (!direction) return "zero";
+	return direction < 0 ? "negative" : "positive";
+}
+
+// Status phrase of the accessible name and of the selected-day line (supplier status is
+// words, never colour alone).
+const STATUS_PHRASE = {
+	settled: "supplier status settled",
+	partial: "supplier status partial",
+	unpaid: "supplier status unpaid",
+	none: "no supplier dues",
+};
+const NEUTRAL_PHRASE = {
+	"Loading…": "supplier status loading",
+	"Load month": "supplier status not in the loaded month",
+	"Not loaded": "supplier status not loaded",
+	Unavailable: "supplier status unavailable",
+};
+const MARKED = ["settled", "partial", "unpaid"];
+const CAPS = { negative: "▼", positive: "▲" };
+
+function statusPhrase(status) {
+	if (!status) return "";
+	return STATUS_PHRASE[status.kind] ?? NEUTRAL_PHRASE[status.text] ?? "";
 }
 
 // Builds the view of every date from the props the grid already has.
@@ -68,6 +110,7 @@ export class DayViews {
 			text: netLabel(entry?.net, this.currency),
 			negative: netSign(entry?.net) === "negative",
 		};
+		Object.assign(base, this.phoneCell(base));
 		base.label = [
 			fullDateLabel(date),
 			entry
@@ -79,7 +122,94 @@ export class DayViews {
 		]
 			.filter(Boolean)
 			.join(", ");
+		base.phrase = statusPhrase(base.status);
+		base.phoneLabel = this.phoneLabel(base);
+		base.summary = this.summary(base);
 		return base;
+	}
+
+	// What a phone month cell shows: the shape marker, the compact net (or n/a, or a dash) and
+	// the cap glyph the fit guard shows in its place when the figure does not fit.
+	phoneCell({ entry, selectable, activity, status }) {
+		const mark = MARKED.includes(status?.kind) ? status.kind : null;
+		const cell = (netShort, netShortSign = "zero", netCap = "") => ({
+			mark,
+			netShort,
+			netShortSign,
+			netCap,
+		});
+		if (!selectable || (!entry && this.loading)) return cell("");
+		if (!activity) return cell("\u2014");
+		// n/a has a cap too (a dash: no figure), so it too is never cut under a wide font or text spacing.
+		if (entry.net == null) return cell("n/a", "zero", "\u2014");
+		const figure = cellNet(entry.net, this.currency);
+		// A malformed net has no figure and no direction: a dash, never a cap.
+		if (figure === "\u2014") return cell(figure);
+		const tone = compactTone(entry.net);
+		return cell(figure, tone, CAPS[tone === "negative" ? "negative" : "positive"]);
+	}
+
+	// The accessible name of a phone cell button: the date, the status phrase, both exact amounts
+	// and the net, followed by the visible figure text so it is in the name (WCAG 2.5.3). A dash or
+	// the cap glyph is not repeated: the exact net already carries the value
+	// (a screen reader reads the cap as a triangle).
+	phoneLabel({ date, entry, star, phrase, netShort }) {
+		const net = entry
+			? `payable ${this.figure(entry.payable_remaining)}, receivable ${this.figure(
+					entry.receivable_remaining
+			  )}, net ${this.figure(entry.net, { plus: true })}${
+					netShort && !/^[\u2014\u25B2\u25BC]$/.test(netShort) ? ` (${netShort})` : ""
+			  }`
+			: "data unavailable";
+		return [
+			fullDateLabel(date),
+			phrase,
+			net,
+			star ? "one invoice exceeds half of supplier dues" : "",
+		]
+			.filter(Boolean)
+			.join(", ");
+	}
+
+	// An exact figure for a name or the selected-day line: U+2212 for a minus, "unavailable"
+	// for a null or malformed server value.
+	figure(value, options) {
+		const text = value == null ? "Unavailable" : this.money.signed(value, options);
+		return text === "Unavailable" ? "unavailable" : text;
+	}
+
+	// The selected-day line of the phone month view: the exact figures one tap behind the cell.
+	summary({ date, entry, activity, status, short, phrase }) {
+		const heading = `${weekdayShort(date)}, ${short}${
+			phrase ? ` · ${phrase[0].toUpperCase()}${phrase.slice(1)}` : ""
+		}`;
+		if (!entry) {
+			const text =
+				status?.text === "Loading…"
+					? "Loading values…"
+					: status?.text === "Not loaded"
+					? "Not loaded"
+					: "Data unavailable";
+			return { state: "unavailable", heading, text, sides: [], net: "" };
+		}
+		if (!activity)
+			return { state: "empty", heading, text: "No scheduled amounts", sides: [], net: "" };
+		const net = this.figure(entry.net, { plus: true });
+		return {
+			state: "activity",
+			heading,
+			text: "",
+			sides: SIDES.map(({ side, label, field }) => {
+				const amount = this.figure(entry[field]);
+				return {
+					side,
+					label,
+					amount,
+					name: `${label}: view ${side.toLowerCase()} invoices for ${short}, ${amount}`,
+				};
+			}),
+			net: net === "unavailable" ? "Net not available" : `Net ${net}`,
+		};
 	}
 
 	// List sub-line: "Today · Partial", or why the date has no status.

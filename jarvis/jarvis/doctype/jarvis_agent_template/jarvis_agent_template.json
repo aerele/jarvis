@@ -1,0 +1,188 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-07 10:00:00.000000",
+ "description": "A site template: a frozen, stripped copy of an agent that people on this site can make again for themselves.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "template_name",
+  "template_id",
+  "summary",
+  "origin",
+  "version",
+  "framework_version",
+  "source_agent",
+  "made_count",
+  "sharing_section",
+  "visibility",
+  "access",
+  "content_section",
+  "snapshot_json",
+  "stripped_json",
+  "checks_section",
+  "lint_json",
+  "checksum"
+ ],
+ "fields": [
+  {
+   "fieldname": "template_name",
+   "fieldtype": "Data",
+   "label": "Name",
+   "reqd": 1,
+   "length": 140,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "template_id",
+   "fieldtype": "Data",
+   "label": "Template id",
+   "unique": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "in_list_view": 1,
+   "description": "site.<name> for a template made on this site, aerele.<name> for one Jarvis ships. Set once, never changes."
+  },
+  {
+   "fieldname": "summary",
+   "fieldtype": "Small Text",
+   "label": "Summary",
+   "description": "One line: what the agent does, up to 200 characters."
+  },
+  {
+   "fieldname": "origin",
+   "fieldtype": "Select",
+   "label": "Origin",
+   "options": "Site\nAerele",
+   "default": "Site",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "version",
+   "fieldtype": "Int",
+   "label": "Version",
+   "default": "1",
+   "read_only": 1,
+   "in_list_view": 1,
+   "description": "1 when first saved, then one more on each save again."
+  },
+  {
+   "fieldname": "framework_version",
+   "fieldtype": "Data",
+   "label": "Framework version",
+   "read_only": 1,
+   "description": "The agents framework version the template was saved on."
+  },
+  {
+   "fieldname": "source_agent",
+   "permlevel": 1,
+   "fieldtype": "Data",
+   "label": "Made from agent",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "The id of the owner's agent it was saved from. Shown to the owner only."
+  },
+  {
+   "fieldname": "made_count",
+   "fieldtype": "Int",
+   "label": "Agents made",
+   "default": "0",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "How many agents were made from it. A recorded number only."
+  },
+  {
+   "fieldname": "sharing_section",
+   "fieldtype": "Section Break",
+   "label": "Sharing"
+  },
+  {
+   "fieldname": "visibility",
+   "fieldtype": "Select",
+   "label": "Visibility",
+   "options": "Private\nShared",
+   "default": "Private"
+  },
+  {
+   "fieldname": "access",
+   "permlevel": 1,
+   "fieldtype": "Table",
+   "label": "Shared with",
+   "options": "Jarvis Agent Template Access"
+  },
+  {
+   "fieldname": "content_section",
+   "fieldtype": "Section Break",
+   "label": "What it holds"
+  },
+  {
+   "fieldname": "snapshot_json",
+   "fieldtype": "JSON",
+   "label": "Template",
+   "read_only": 1,
+   "description": "The portable form: agent, skills, routines and questions. Never a secret, a chat, a memory or a run."
+  },
+  {
+   "fieldname": "stripped_json",
+   "fieldtype": "JSON",
+   "label": "Left out",
+   "read_only": 1,
+   "description": "Plain lines: what was left out when the agent became a template."
+  },
+  {
+   "fieldname": "checks_section",
+   "fieldtype": "Section Break",
+   "label": "Checks"
+  },
+  {
+   "fieldname": "lint_json",
+   "permlevel": 1,
+   "fieldtype": "JSON",
+   "label": "Check results",
+   "read_only": 1,
+   "description": "The portable check findings at save."
+  },
+  {
+   "fieldname": "checksum",
+   "fieldtype": "Data",
+   "label": "Checksum",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "sha256 of the template, written at save."
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-08 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Agent Template",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "if_owner": 1,
+   "read": 1,
+   "role": "Jarvis User",
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "template_name",
+ "track_changes": 0
+}

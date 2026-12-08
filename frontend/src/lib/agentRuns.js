@@ -25,6 +25,18 @@ export const runStatusLabel = (s) =>
 		.replace(/_/g, " ")
 		.replace(/^./, (c) => c.toUpperCase());
 
+// How a run started (Run.trigger), in plain words. One map for the run view and the runs list.
+const START_LABEL = {
+	manual: "Run by hand",
+	schedule: "On a schedule",
+	document_event: "When a record changed",
+	state_reached: "When a record reached a state",
+	app_event: "When a connected app sent something",
+	webhook: "When its web address was called",
+	dry_run: "Test",
+};
+export const runStartLabel = (t) => START_LABEL[t] || "Started another way";
+
 // Both stamps are naive site datetimes, so their difference needs no zone.
 function ms(d) {
 	if (!d) return null;

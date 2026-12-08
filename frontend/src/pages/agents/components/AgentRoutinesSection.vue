@@ -98,6 +98,8 @@
 			@update:modelValue="(v) => !v && (deleting = null)"
 			@confirm="confirmDelete"
 		/>
+		<RoutineStartDialog v-model="startOpen" :routine="starting" @saved="load" />
+		<RoutineStepsDialog v-model="stepsOpen" :routine="stepsOf" />
 		<RoutineRunDrawer
 			v-model="drawerOpen"
 			:run="drawerRun"
@@ -110,8 +112,8 @@
 <script setup>
 // Routines section of the Activity view: two rows by default (the soonest next run first, paused
 // last), "View all N routines" opens the rest in place and "Show less" folds them, "View runs"
-// asks the panel for the runs Dialog. A row is a clock, its title, a muted line (Paused, or when
-// it runs), its Switch and a small menu with Run now and Delete (asks first). When the last run
+// asks the panel for the runs Dialog. The row order is set when the agent's routines first load and stays put after that. A row is a clock, its title, a muted line (Off, or when
+// it runs), its Switch and a small menu with Run now, Try it, How it starts and What it does (each a Dialog), Always ask first (only when the routine acts on its own on outside text) and Delete (asks first). When the last run
 // failed the clock is a red x and the line says so. A template (the owner's routine) only offers Copy
 // to my routines. A run opens in RoutineRunDrawer. New routine hands a sentence to the
 // composer of this agent's thread ("ask"); it never sends it.
@@ -124,6 +126,8 @@ import { routineWhen } from "@/lib/agentRoutineWhen";
 import { formatDate, formatLocalMs, timeAgo } from "@/utils/datetime";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
+import RoutineStartDialog from "./RoutineStartDialog.vue";
+import RoutineStepsDialog from "./RoutineStepsDialog.vue";
 
 const props = defineProps({
 	agent: { type: Object, required: true },
@@ -150,22 +154,40 @@ const busy = ref("");
 const drawerOpen = ref(false);
 const drawerRun = ref(null);
 const deleting = ref(null);
+const startOpen = ref(false);
+const starting = ref(null);
+const stepsOpen = ref(false);
+const stepsOf = ref(null);
 
 const paused = (r) => !r.enabled && !r.is_template;
 // The time of the next run as a sortable number; a routine with no next run (manual, an event) sorts after the timed ones.
 const nextAt = (r) =>
 	r.next_run_at ? Date.parse(String(r.next_run_at).replace(" ", "T")) : Infinity;
-const sorted = computed(() =>
-	routines.value
+const rank = (list) =>
+	list
 		.map((r, i) => ({ r, i }))
 		.sort((a, b) => paused(a.r) - paused(b.r) || nextAt(a.r) - nextAt(b.r) || a.i - b.i)
-		.map((x) => x.r)
-);
+		.map((x) => x.r.name);
+// The order is worked out once, when this agent's routines first load, and kept for as long as the
+// page stays on that agent: a reload after a switch, a save or a run never moves a row, so a wrong
+// click is easy to put right. A routine that is new since then goes at the end.
+const order = ref([]);
+let orderedFor = null;
+const sorted = computed(() => {
+	const byName = new Map(routines.value.map((r) => [r.name, r]));
+	const known = order.value.filter((n) => byName.has(n));
+	const rest = routines.value.map((r) => r.name).filter((n) => !known.includes(n));
+	return [...known, ...rest].map((n) => byName.get(n));
+});
 const shown = computed(() => (expanded.value ? sorted.value : sorted.value.slice(0, SHOWN)));
 
 async function load() {
 	try {
 		setIfChanged(routines, (await api.listRoutines(props.agent.name)) || []);
+		if (orderedFor !== props.agent.name) {
+			order.value = rank(routines.value);
+			orderedFor = props.agent.name;
+		}
 		error.value = "";
 	} catch (e) {
 		error.value = errMessage(e);
@@ -179,6 +201,14 @@ async function toggle(r, on) {
 	try {
 		const res = await api.setRoutineEnabled(r.name, on);
 		routines.value = routines.value.map((x) => (x.name === r.name ? res : x));
+		// A switch-on that the app check refused is not an error: the routine comes back off,
+		// with the sentence that says why.
+		if (on && !res?.enabled) {
+			toast.error(res?.watch?.text || "Could not switch it on. Try again.");
+			return;
+		}
+		toast.success(on ? "Switched on." : "Switched off.");
+		if (on && res?.watch?.text) toast.success(res.watch.text);
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {
@@ -211,6 +241,19 @@ async function runNow(r) {
 	}
 }
 
+async function tryIt(r) {
+	busy.value = r.name + ":run";
+	try {
+		drawerRun.value = await api.tryRoutine(r.name);
+		drawerOpen.value = true;
+		await load();
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
+}
+
 async function confirmDelete() {
 	const r = deleting.value;
 	if (!r) return;
@@ -227,13 +270,15 @@ async function confirmDelete() {
 	}
 }
 
-// The muted line under the title: Paused, or when it runs. A template is the owner's routine:
+// The muted line under the title: Off, or when it runs. A template is the owner's routine:
 // it says when it runs, since the switch is not the viewer's. A routine switched off for a
 // step that is not clear says so (Amendments 35); one that asks before its changes says that too.
 function statusLine(r) {
 	if (r.needs_fix && !r.enabled) return "Needs a clearer step";
-	const when = r.enabled || r.is_template ? routineWhen(r) : "Paused";
-	return r.ask_first ? `${when}. Asks you before changes` : when;
+	const when = r.enabled || r.is_template ? routineWhen(r) : "Off";
+	const line = r.ask_first ? `${when}. Asks you before changes` : when;
+	// The owner allowed changes that follow outside text to run with no question: say so.
+	return r.apps_by_itself ? `${line}. Acts on its own` : line;
 }
 
 // A routine whose last run failed says so on its row, in red (RunDTO status "failed").
@@ -249,8 +294,38 @@ function failedLine(r) {
 function menu(r) {
 	return [
 		{ label: "Run now", icon: "play", onClick: () => runNow(r) },
+		{ label: "Try it", icon: "eye", onClick: () => tryIt(r) },
+		{ label: "How it starts", icon: "zap", onClick: () => openStart(r) },
+		{ label: "What it does", icon: "list", onClick: () => openSteps(r) },
+		// Only when it acts on its own. Off needs no card: turning it off is always safe.
+		...(r.apps_by_itself
+			? [{ label: "Always ask first", icon: "shield", onClick: () => askFirstAgain(r) }]
+			: []),
 		{ label: "Delete", icon: "trash-2", theme: "red", onClick: () => (deleting.value = r) },
 	];
+}
+
+async function askFirstAgain(r) {
+	busy.value = r.name;
+	try {
+		const res = await api.setRoutineAppsByItselfOff(r.name);
+		routines.value = routines.value.map((x) => (x.name === r.name ? res : x));
+		toast.success("It will ask you first.");
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
+}
+
+function openSteps(r) {
+	stepsOf.value = r;
+	stepsOpen.value = true;
+}
+
+function openStart(r) {
+	starting.value = r;
+	startOpen.value = true;
 }
 
 function changed(fresh) {

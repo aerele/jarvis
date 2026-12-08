@@ -32,7 +32,7 @@ FIELDS = {
 		"access",
 		"connector_actions",
 		"memory_enabled",
-		"skills_json",
+		"own_skills",
 		"telegram_enabled",
 		"telegram_bot_token",
 		"telegram_bot_username",
@@ -41,8 +41,27 @@ FIELDS = {
 		"computer_ask_first",
 		"computer_sites_mode",
 		"web_enabled",
+		"template_id",
+		"template_version",
 	),
 	"Jarvis User Agent Access": ("principal_type", "principal"),
+	"Jarvis Agent Template": (
+		"template_name",
+		"template_id",
+		"summary",
+		"origin",
+		"visibility",
+		"access",
+		"version",
+		"framework_version",
+		"source_agent",
+		"snapshot_json",
+		"stripped_json",
+		"lint_json",
+		"made_count",
+		"checksum",
+	),
+	"Jarvis Agent Template Access": ("principal_type", "principal"),
 	"Jarvis User Agent Connector Action": ("connector", "action"),
 	"Jarvis Agent Memory": ("agent", "user", "content", "version"),
 	"Jarvis Routine": (
@@ -121,6 +140,8 @@ ENDPOINTS = {
 		"create_agent",
 		"update_agent",
 		"delete_agent",
+		"go_live",
+		"mark_test",
 		"set_access",
 		"list_models",
 		"list_connector_actions_for_pick",
@@ -133,13 +154,22 @@ ENDPOINTS = {
 		"get_routine",
 		"copy_routine",
 		"set_routine_enabled",
+		"set_routine_apps_by_itself_off",
 		"delete_routine",
 		"run_routine_now",
+		"try_routine",
 		"list_runs",
 		"get_run",
 		"list_steps",
 		"retry_run",
+		"submit_run_drafts",
 		"list_agent_runs",
+		"get_routine_start",
+		"set_routine_start",
+		"get_start_fields",
+		"get_start_apps",
+		"check_routine_watch",
+		"make_routine_secret",
 	),
 	"api_channels": ("start_channel_link", "unlink_channel"),
 	"api_computer": (
@@ -158,6 +188,15 @@ ENDPOINTS = {
 		"confirm_site_login",
 	),
 	"api_web": ("list_web_activity",),
+	"site_templates.api": (
+		"list_templates",
+		"get_template",
+		"set_template_access",
+		"delete_template",
+		"remove_template",
+		"restore_shipped_template",
+		"export_template",
+	),
 }
 
 # (doctype, the field that names the person a row belongs to)
@@ -444,12 +483,11 @@ class TestAgentsContract(FrappeTestCase):
 					with self.assertRaises(frappe.ValidationError):
 						frappe.get_doc(_routine(agent_b, **over)).insert(ignore_permissions=True)
 
-	@patch("jarvis.agents.card.skills_problem", return_value=None)
 	@patch(
 		"jarvis.agents.card.models_offered",
 		return_value=[{"ref": "openrouter/anthropic/claude-sonnet-4.5", "label": "x", "is_default": True}],
 	)
-	def test_agent_card_fields_are_checked(self, _pool, _skills):
+	def test_agent_card_fields_are_checked(self, _pool):
 		def card(**over):
 			doc = frappe.new_doc("Jarvis User Agent")
 			doc.update({"agent_name": "afc", "instructions": "help"})
@@ -459,7 +497,7 @@ class TestAgentsContract(FrappeTestCase):
 		good = card(
 			avatar_color="#2f80ed",
 			model_ref="openrouter/anthropic/claude-sonnet-4.5",
-			skills_json='["gst-check", "gst-check"]',
+			own_skills=[{"skill_name": "GST Check_1", "description": "Check a return.", "body": "Do it."}],
 			visibility="Shared",
 			access=[
 				{"principal_type": "User", "principal": USER_B},
@@ -467,17 +505,36 @@ class TestAgentsContract(FrappeTestCase):
 			],
 		)
 		good._validate_card()
-		self.assertEqual((good.avatar_shape, good.skills_json), ("circle", '["gst-check"]'))
+		self.assertEqual((good.avatar_shape, good.own_skills[0].skill_name), ("circle", "gst-check-1"))
 		bad = {
 			"avatar shape": {"avatar_shape": "triangle"},
 			"avatar color": {"avatar_color": "blue"},
 			"model without provider": {"model_ref": "gpt-5.1"},
 			"model dot dot segment": {"model_ref": "openrouter/../x"},
 			"model empty segment": {"model_ref": "openrouter//x"},
-			"skills not a list": {"skills_json": '"gst-check"'},
-			"skill with a slash": {"skills_json": '["a/b"]'},
-			"skill dot dot": {"skills_json": '[".."]'},
-			"21 skills": {"skills_json": str([f"s{n}" for n in range(21)]).replace("'", '"')},
+			"skill without a name": {"own_skills": [{"skill_name": "!!", "description": "d", "body": "b"}]},
+			"skill name too long": {
+				"own_skills": [{"skill_name": "a" * 61, "description": "d", "body": "b"}]
+			},
+			"skill without a description": {
+				"own_skills": [{"skill_name": "a", "description": " ", "body": "b"}]
+			},
+			"skill description too long": {
+				"own_skills": [{"skill_name": "a", "description": "d" * 301, "body": "b"}]
+			},
+			"skill without a body": {"own_skills": [{"skill_name": "a", "description": "d", "body": " "}]},
+			"skill body too long": {
+				"own_skills": [{"skill_name": "a", "description": "d", "body": "b" * 20001}]
+			},
+			"two skills with one name": {
+				"own_skills": [
+					{"skill_name": "a b", "description": "d", "body": "b"},
+					{"skill_name": "A_B", "description": "d", "body": "b"},
+				]
+			},
+			"21 skills": {
+				"own_skills": [{"skill_name": f"s{n}", "description": "d", "body": "b"} for n in range(21)]
+			},
 			"share with Guest": {"access": [{"principal_type": "User", "principal": "Guest"}]},
 			"share with All": {"access": [{"principal_type": "Role", "principal": "All"}]},
 			"share with Administrator": {

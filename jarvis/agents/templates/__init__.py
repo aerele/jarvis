@@ -3,8 +3,9 @@
 Each ``*.json`` file next to this module is one template: a title, the roles it
 suits, the tools the agent needs, a few questions and the trigger and steps of a
 routine, written with the real step registry (``jarvis.agents.step_registry``).
-A step param whose whole value is ``"@<question key>"`` takes the answer to that
-question (or its default). Templates only describe; saving still goes through the
+A step param takes the answer to a question (or its default) through ``{{ask.<key>}}``
+(``steps.placeholders``): as the whole value it keeps the answer's type, inside text it becomes
+text. The old form, a whole value ``"@<key>"``, is still filled for one release. Templates only describe; saving still goes through the
 builder tools and every normal check."""
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ from pathlib import Path
 
 import frappe
 from frappe import _
+
+from jarvis.agents.steps import placeholders
 
 _DIR = Path(__file__).parent
 
@@ -44,13 +47,14 @@ def render(template: dict, answers: dict | None = None) -> dict:
 
 	Each ``steps`` entry is ``{step, label, out, params}``. A question with no answer uses
 	its default; an answer of the wrong kind is refused."""
-	values = {}
+	values, answered = {}, {}
 	given = answers if isinstance(answers, dict) else {}
 	for question in template.get("questions") or []:
 		value = given.get(question["key"], question.get("default"))
-		values[f"@{question['key']}"] = _coerce(value, question)
+		answered[question["key"]] = values[f"@{question['key']}"] = _coerce(value, question)
+	# {{ask.x}} is the one syntax (design 1f); "@x" is still filled for one release.
 	steps = [
-		{**step, "params": _fill(step.get("params") or {}, values)}
+		{**step, "params": placeholders.fill_ask(_fill(step.get("params") or {}, values), answered)}
 		for step in copy.deepcopy(template["steps"])
 	]
 	return {

@@ -113,11 +113,14 @@ class TestTriggerReview(TriggerCase):
 		self.doc_routine()
 		doc = self.todo()
 		self.start.reset_mock()
+		self.deferred.reset_mock()
+		self.deferred.side_effect = None  # no record by this name: read the hand-off itself
 		doc.name = "x" * 120
 		triggers.on_doc_event(doc, "on_update")
-		key = self.start.call_args.kwargs["context"]["dedupe_key"]
+		(start,) = self.deferred.call_args.args[0]
+		key = start["context"]["dedupe_key"]
 		self.assertLessEqual(len(key), 140)
-		self.assertTrue(key.startswith(self.start.call_args.args[0] + ":"))
+		self.assertTrue(key.startswith(start["routine"] + ":"))
 		doc.name = "y" * 120
 		self.assertNotEqual(key, triggers.event_key("R", "ToDo", doc.name, "on_update", doc.modified))
 

@@ -4,12 +4,19 @@ import { mount, flushPromises } from "@vue/test-utils";
 const api = vi.hoisted(() => ({
 	listRoutines: vi.fn(),
 	setRoutineEnabled: vi.fn(),
+	setRoutineAppsByItselfOff: vi.fn(),
 	runRoutineNow: vi.fn(),
+	tryRoutine: vi.fn(),
 	getRun: vi.fn(),
 	copyRoutine: vi.fn(),
 	deleteRoutine: vi.fn(),
+	getRoutineStart: vi.fn(),
+	setRoutineStart: vi.fn(),
+	makeRoutineSecret: vi.fn(),
+	listMyApps: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
+vi.mock("@/api", () => ({ searchLink: vi.fn().mockResolvedValue([]) }));
 // A run stamped "TODAY" formats like the current day (dayjs() formats ""), any other stamp does not.
 vi.mock("frappe-ui", async () => {
 	const { stubs } = await import("./frappeUiStubs.js");
@@ -58,6 +65,7 @@ const menu = async (w, row = 0) => {
 	await w.findAll(".dropdown-trigger")[row].trigger("click");
 	return {
 		runNow: () => w.find("[data-option='Run now']"),
+		tryIt: () => w.find("[data-option='Try it']"),
 		del: () => w.find("[data-option='Delete']"),
 	};
 };
@@ -70,8 +78,8 @@ describe("AgentRoutinesSection", () => {
 		await flushPromises();
 		expect(api.listRoutines).toHaveBeenCalledWith("a1");
 		expect(w.text()).toContain("Routine r1");
-		// a switched-off routine says Paused, a switched-on one says when it runs
-		expect(w.text()).toContain("Paused");
+		// a switched-off routine says Off, a switched-on one says when it runs
+		expect(w.text()).toContain("Off");
 		expect(w.text()).not.toContain("When you run it");
 	});
 
@@ -82,7 +90,7 @@ describe("AgentRoutinesSection", () => {
 		});
 		await flushPromises();
 		expect(w.text()).toContain("When you run it");
-		expect(w.text()).not.toContain("Paused");
+		expect(w.text()).not.toContain("Off");
 	});
 
 	it("a routine that needs a clearer step or asks first says so in its line", async () => {
@@ -141,7 +149,14 @@ describe("AgentRoutinesSection", () => {
 
 	it("says when a scheduled routine runs", async () => {
 		api.listRoutines.mockResolvedValue([
-			routine("r1", { enabled: true, trigger: { type: "schedule", cron: "30 9 * * 1-5" } }),
+			routine("r1", {
+				enabled: true,
+				trigger: {
+					type: "schedule",
+					cron: "30 9 * * 1-5",
+					when: "Every weekday at 9:30 AM",
+				},
+			}),
 		]);
 		const w = mount(AgentRoutinesSection, {
 			props: { agent: { name: "a1", can_edit: true } },
@@ -176,6 +191,40 @@ describe("AgentRoutinesSection", () => {
 		await w.find("input.toggle").setValue(true);
 		await flushPromises();
 		expect(api.setRoutineEnabled).toHaveBeenCalledWith("r1", true);
+	});
+
+	it("the Switch says Switched on. and Switched off.", async () => {
+		const ok = vi.spyOn(toast, "success");
+		api.setRoutineEnabled.mockResolvedValueOnce(routine("r1", { enabled: true }));
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
+		await flushPromises();
+		await w.find("input.toggle").setValue(true);
+		await flushPromises();
+		expect(ok).toHaveBeenLastCalledWith("Switched on.");
+		api.setRoutineEnabled.mockResolvedValueOnce(routine("r1", { enabled: false }));
+		await w.find("input.toggle").setValue(false);
+		await flushPromises();
+		expect(ok).toHaveBeenLastCalledWith("Switched off.");
+	});
+
+	it("a switch-on the app check refused shows its sentence and stays off", async () => {
+		const ok = vi.spyOn(toast, "success");
+		const bad = vi.spyOn(toast, "error");
+		const text = "Jarvis could not reach Gmail just now. Try again in a few minutes.";
+		api.setRoutineEnabled.mockResolvedValueOnce(
+			routine("r1", { enabled: false, watch: { ok: false, code: "unreachable", text } })
+		);
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
+		await flushPromises();
+		ok.mockClear();
+		await w.find("input.toggle").setValue(true);
+		await flushPromises();
+		expect(bad).toHaveBeenLastCalledWith(text);
+		expect(ok).not.toHaveBeenCalled();
 	});
 
 	it("a template row has only Copy to my routines, which copies and reloads", async () => {
@@ -227,6 +276,36 @@ describe("AgentRoutinesSection", () => {
 		await (await menu(w)).runNow().trigger("click");
 		await flushPromises();
 		expect(api.runRoutineNow).toHaveBeenCalledWith("r1");
+	});
+
+	it("Try it calls try_routine and opens the run", async () => {
+		api.tryRoutine.mockResolvedValue({
+			name: "run7",
+			status: "queued",
+			trigger: "dry_run",
+			steps: [],
+		});
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
+		await flushPromises();
+		await (await menu(w)).tryIt().trigger("click");
+		await flushPromises();
+		expect(api.tryRoutine).toHaveBeenCalledWith("r1");
+		expect(w.find(".drawer").attributes("data-run")).toBe("run7");
+	});
+
+	it("an error from Try it shows like Run now's", async () => {
+		api.tryRoutine.mockRejectedValue(new Error("nope"));
+		const spy = vi.spyOn(toast, "error");
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
+		await flushPromises();
+		await (await menu(w)).tryIt().trigger("click");
+		await flushPromises();
+		expect(spy).toHaveBeenCalled();
+		expect(w.find(".drawer").exists()).toBe(false);
 	});
 
 	it("shows an empty state with no routines", async () => {
@@ -403,5 +482,176 @@ describe("AgentRoutinesSection card: rows, footers, failed runs", () => {
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
 		await flushPromises();
 		expect(w.text()).toContain("Last run failed 5 minutes ago");
+	});
+});
+
+describe("AgentRoutinesSection: how it starts and a steady order", () => {
+	const mountTwo = async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("a", { title: "Alpha", enabled: 1, next_run_at: "2026-12-03 09:00:00" }),
+			routine("b", { title: "Beta", enabled: 1, next_run_at: "2026-12-04 09:00:00" }),
+		]);
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
+		await flushPromises();
+		return w;
+	};
+	const rowTitles = (w) =>
+		w
+			.findAll("[data-section='routines'] .truncate.text-base")
+			.map((n) => n.text())
+			.filter((t) => ["Alpha", "Beta"].includes(t));
+
+	it("the row line is the server's sentence, for every kind", async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("w", {
+				enabled: 1,
+				trigger: { type: "webhook", when: "When its web address is called" },
+			}),
+			routine("c", {
+				enabled: 1,
+				trigger: { type: "document_event", when: "When a Task is created" },
+			}),
+		]);
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		expect(w.text()).toContain("When its web address is called");
+		expect(w.text()).toContain("When a Task is created");
+		expect(w.text()).not.toContain("custom schedule");
+	});
+
+	it("a routine that acts on its own on outside text says so and offers Always ask first", async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("r1", { enabled: true, apps_by_itself: 1 }),
+			routine("r2", { apps_by_itself: 0 }),
+		]);
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		expect(w.text()).toContain("When you run it. Acts on its own");
+		let m = await menu(w, 0);
+		expect(w.find("[data-option='Always ask first']").exists()).toBe(true);
+		api.setRoutineAppsByItselfOff.mockResolvedValue(
+			routine("r1", { enabled: true, apps_by_itself: 0 }),
+		);
+		await w.find("[data-option='Always ask first']").trigger("click");
+		await flushPromises();
+		expect(api.setRoutineAppsByItselfOff).toHaveBeenCalledWith("r1");
+		expect(toast.success).toHaveBeenCalledWith("It will ask you first.");
+		expect(w.text()).not.toContain("Acts on its own");
+		// the second routine does not act on its own: no such item in its menu
+		m = await menu(w, 1);
+		expect(w.find("[data-option='Always ask first']").exists()).toBe(false);
+		expect(m.runNow().exists()).toBe(true);
+	});
+
+	it("Always ask first shows the server's refusal and keeps the line", async () => {
+		api.listRoutines.mockResolvedValue([routine("r1", { enabled: true, apps_by_itself: 1 })]);
+		api.setRoutineAppsByItselfOff.mockRejectedValue(new Error("Not yours"));
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		await menu(w, 0);
+		await w.find("[data-option='Always ask first']").trigger("click");
+		await flushPromises();
+		expect(toast.error).toHaveBeenCalled();
+		expect(w.text()).toContain("Acts on its own");
+	});
+
+	it("the More menu has How it starts, which opens its Dialog for that routine", async () => {
+		api.getRoutineStart.mockResolvedValue({
+			name: "r1",
+			kind: "manual",
+			busy: 0,
+			schedule: {},
+			record_event: {},
+			state: {},
+			app_event: {},
+			webhook: {},
+		});
+		api.listMyApps.mockResolvedValue({ apps: [] });
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		const m = await menu(w);
+		expect(m.tryIt().exists()).toBe(true);
+		await w.find("[data-option='How it starts']").trigger("click");
+		await flushPromises();
+		expect(api.getRoutineStart).toHaveBeenCalledWith("r1");
+		expect(w.text()).toContain("How Routine r1 starts");
+	});
+
+	it("the More menu has What it does, which lists the steps in plain words", async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("r1", {
+				steps: [
+					{
+						step_no: 1,
+						step: "erp.list",
+						label: "",
+						params: {},
+						words: "Find ToDo records: name.",
+						calc: null,
+					},
+					{
+						step_no: 2,
+						step: "code.method",
+						label: "",
+						params: {},
+						words: "Calculate reorder_qty for the items of step 1.",
+						calc: {
+							name: "Reorder qty",
+							sentence: "How much to order.",
+							settings: [{ label: "Pack size", value: 5 }],
+							example: "Level 50, stock 12: order 40.",
+						},
+					},
+				],
+			}),
+		]);
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		await menu(w);
+		await w.find("[data-option='What it does']").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-step='1']").text()).toBe("1. Find ToDo records: name.");
+		const calc = w.find("[data-calc]");
+		expect(calc.text()).toContain("Reorder qty");
+		expect(calc.text()).toContain("Pack size: 5");
+		expect(calc.text()).toContain("Example: Level 50, stock 12: order 40.");
+	});
+
+	it("switching a routine off keeps every row where it is", async () => {
+		const w = await mountTwo();
+		expect(rowTitles(w)).toEqual(["Alpha", "Beta"]);
+		api.setRoutineEnabled.mockResolvedValue(
+			routine("a", { title: "Alpha", enabled: 0, next_run_at: "2026-12-03 09:00:00" })
+		);
+		await w.findAll("input.toggle")[0].setValue(false);
+		await flushPromises();
+		// paused routines sort last on a read, but a toggle is not a read
+		expect(rowTitles(w)).toEqual(["Alpha", "Beta"]);
+	});
+
+	it("a reload with a different server order leaves the rows where they were", async () => {
+		const w = await mountTwo();
+		expect(rowTitles(w)).toEqual(["Alpha", "Beta"]);
+		api.setRoutineEnabled.mockResolvedValue(
+			routine("a", { title: "Alpha", enabled: 0, next_run_at: "2026-12-03 09:00:00" })
+		);
+		// the server now lists Beta first and Alpha paused, and has one new routine
+		api.listRoutines.mockResolvedValue([
+			routine("b", { title: "Beta", enabled: 1, next_run_at: "2026-12-04 09:00:00" }),
+			routine("n", { title: "Newest", enabled: 1, next_run_at: "2026-12-01 09:00:00" }),
+			routine("a", { title: "Alpha", enabled: 0, next_run_at: null }),
+		]);
+		await w.findAll("input.toggle")[0].setValue(false);
+		await w.setProps({ tick: 1 });
+		await flushPromises();
+		expect(rowTitles(w)).toEqual(["Alpha", "Beta"]);
+		await w.find("[data-view-all]").trigger("click");
+		const all = w
+			.findAll("[data-section='routines'] .truncate.text-base")
+			.map((n) => n.text())
+			.filter((t) => ["Alpha", "Beta", "Newest"].includes(t));
+		expect(all).toEqual(["Alpha", "Beta", "Newest"]);
 	});
 });

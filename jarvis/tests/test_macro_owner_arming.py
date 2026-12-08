@@ -316,7 +316,7 @@ class TestTheEndpoints(ArmingBase):
 		self.addCleanup(self._restore_request, prev)
 		for fn in (macros_api.create_macro, macros_api.update_macro, *_OTHER_WRITERS):
 			with self.subTest(fn=fn.__name__):
-				self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+				self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"])
 				set_request(method="GET", path=f"/api/method/{PATH}{fn.__name__}")
 				with self.assertRaises(frappe.PermissionError):
 					is_valid_http_method(fn)
@@ -735,8 +735,8 @@ class TestTheNotice(FrappeTestCase):
 			"assignments), run workflow actions, send email, run imports and call server methods "
 			"without asking you first, including when it runs on a schedule with nobody watching. "
 			"Deleting, cancelling and amending records, creating or changing skills, calling "
-			"connectors, scheduling work to run later and creating or changing agents and their "
-			"routines still ask, and stop the run. So do changes "
+			"connectors, scheduling work to run later, creating or changing agents and their "
+			"routines and opening a computer still ask, and stop the run. So do changes "
 			"to scripts, webhooks, email set-up, "
 			"user access, sign-in settings, learned skills, CRM settings and other sensitive "
 			"configuration. Its steps "

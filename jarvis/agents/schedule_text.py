@@ -2,8 +2,9 @@
 
 One helper: ``words(cron, tz, own_tz, hour12)`` gives ``(text, custom)``. ``custom`` is True
 when the text could not be said, and then ``text`` is "On a custom schedule" (the raw cron text
-belongs on a smaller second line). The frontend has the same table in
-``frontend/src/lib/agentRoutineWhen.js``; keep them equal.
+belongs on a smaller second line). This is the only copy of the words: the server sends them
+with every routine (``trigger.when``) and the frontend shows them as they are
+(``frontend/src/lib/agentRoutineWhen.js`` keeps no table of its own).
 
 The time zone is named only when it is not the person's own. The clock is 12-hour unless the
 site's time format is the short 24-hour one ("HH:mm"); Frappe's default "HH:mm:ss" is a default
@@ -21,6 +22,7 @@ import frappe
 CUSTOM = "On a custom schedule"
 DAYS = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
 _NUMBER = re.compile(r"\d{1,2}")
+_DAY_LIST = re.compile(r"[0-7](,[0-7])+")
 _STEP = re.compile(r"\*/(\d{1,2})")
 # Names that are the same clock under two spellings.
 _SAME_ZONE = {"Asia/Calcutta": "Asia/Kolkata"}
@@ -92,6 +94,10 @@ def _describe(f: list[str], hour12: bool) -> str | None:
 			return f"Every weekday at {at}"
 		if _in_range(dow, 7):
 			return f"Every {DAYS[int(dow) % 7]} at {at}"
+		if _DAY_LIST.fullmatch(dow):
+			names = [DAYS[int(d) % 7] for d in dow.split(",")]
+			if len(set(names)) == len(names):
+				return f"Every {', '.join(names[:-1])} and {names[-1]} at {at}"
 		return None
 	if dow == "*" and _in_range(dom, 31) and int(dom) >= 1:
 		return f"On the {_ordinal(int(dom))} of every month at {at}"

@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from jarvis.payment_calendar import builtin_reader
 from jarvis.payment_calendar import sources as today_sources
+from jarvis.payment_calendar.compatibility import READER_MAJORS
 from jarvis.payment_calendar.errors import READER_FALLBACK_REASONS, CalendarSourceUnavailable, ReaderFallback
 from jarvis.tests import test_payment_calendar_reconciliation as reconciliation_tests
 from jarvis.tests import test_payment_calendar_sources as sources_tests
@@ -24,25 +25,34 @@ from jarvis.tests.payment_calendar_differential import (
 	no_reader_compare,
 )
 from jarvis.tests.payment_calendar_fixtures import sync_outstanding
+from jarvis.tests.payment_calendar_majors import MAJOR
 
 REAL_TODAY = today_sources.read_obligations
 MODULES = (sources_tests, reconciliation_tests, voucher_tests)
 
-# Scenarios whose reader outcome is a declared fallback: test name -> the ReaderFallback reason. Each one is
-# a scenario that changes the very condition the reader's gate checks (the user, the major, the pins), so the
-# fallback is the correct outcome and today's read then serves it. `control_total` is never declared here: a
-# control-total fallback on a scenario would be a reader defect.
-EXPECTED_FALLBACKS: dict[str, str] = {
-	# A restricted user (user permissions, cost-center scope, sales person, party permissions): the reader
-	# reads without the report's per-user narrowing, so OC2 declines and today's read serves it.
-	"test_restricted_customer_does_not_leak_excluded_exchange_residue": "ineligible",
-	"test_restricted_supplier_does_not_leak_fallback_counts_or_totals": "ineligible",
-	"test_cost_center_scope_hides_settled_rows_and_denies_unscoped_bank_cash": "ineligible",
-	"test_invoice_permission_filters_the_settled_overlay_too": "ineligible",
-	"test_sales_person_restriction_does_not_turn_skipped_invoices_into_settled_rows": "ineligible",
-	"test_supplier_permission_cannot_leak_a_fully_paid_other_supplier": "ineligible",
+# `*` in a key of EXPECTED_FALLBACKS: every major, or every side.
+ANY = "*"
+SALES_PERSON_SCENARIO = "test_sales_person_restriction_does_not_turn_skipped_invoices_into_settled_rows"
+# Scenarios whose reader outcome is a declared fallback: (test name, Frappe major, side) -> the ReaderFallback
+# reason. Each one is a scenario that changes the very condition the reader's gate checks (the user, the
+# major, the pins), so the fallback is the correct outcome and today's read then serves it. `control_total`
+# is never declared here: a control-total fallback on a scenario would be a reader defect. A read with no
+# entry for its major and side must not fall back (a side that both reads refuse is compared as a refusal).
+EXPECTED_FALLBACKS: dict[tuple[str, str, str], str] = {
+	# A restricted user (user permissions, cost-center scope, party permissions): the reader reads without the
+	# report's per-user narrowing, so OC2 declines and today's read serves it.
+	("test_restricted_customer_does_not_leak_excluded_exchange_residue", ANY, ANY): "ineligible",
+	("test_restricted_supplier_does_not_leak_fallback_counts_or_totals", ANY, ANY): "ineligible",
+	("test_cost_center_scope_hides_settled_rows_and_denies_unscoped_bank_cash", ANY, ANY): "ineligible",
+	("test_invoice_permission_filters_the_settled_overlay_too", ANY, ANY): "ineligible",
+	("test_supplier_permission_cannot_leak_a_fully_paid_other_supplier", ANY, ANY): "ineligible",
+	# A Sales Person restriction. On 16 both sides take `ineligible`. On 15 the Receivable read refuses
+	# `restricted_obligations` first, in today's read and in the reader alike (`require_obligation_scope`, run
+	# before the eligibility gate), so no fallback is declared there; the Payable read takes `ineligible`.
+	(SALES_PERSON_SCENARIO, "16", ANY): "ineligible",
+	(SALES_PERSON_SCENARIO, "15", "Payable"): "ineligible",
 	# The scenario replaces a pinned upstream source: the reader's pins no longer match what it audited.
-	"test_a_renamed_accumulator_refuses_the_read": "pin_drift",
+	("test_a_renamed_accumulator_refuses_the_read", ANY, ANY): "pin_drift",
 }
 
 # Scenarios the reader differential cannot run, test name -> reason. Only a scenario that patches internals
@@ -60,6 +70,15 @@ NO_HEADER_UPKEEP = {
 	"test_foreign_rounding_does_not_change_native_reports_or_documents",
 	"test_ordinary_reports_and_financial_documents_are_unchanged",
 }
+
+
+def expected_fallback(test: str, major: str, side: str) -> str | None:
+	"""The fallback a read of `side` on Frappe `major` must end in for `test`, or None for no fallback."""
+	for key in ((test, major, side), (test, major, ANY), (test, ANY, side), (test, ANY, ANY)):
+		if key in EXPECTED_FALLBACKS:
+			return EXPECTED_FALLBACKS[key]
+	return None
+
 
 # The real runs, by scenario id. Filled only by a `Reader*` scenario that ran the real reader beside today's
 # read (a comparison or a declared fallback); comparator unit tests and wiring tests never add to them.
@@ -236,14 +255,7 @@ class RunUnderReader:
 		scenario = getattr(self, self._testMethodName)
 		opted_out = getattr(scenario, "no_reader_compare", None) or READER_OPT_OUTS.get(self._testMethodName)
 		if not opted_out:
-			comparator = self.counted(
-				compare_reader_with_today(
-					builtin_reader.read_obligations,
-					REAL_TODAY,
-					sync=None if self._testMethodName in NO_HEADER_UPKEEP else sync_outstanding,
-					expected_fallback=EXPECTED_FALLBACKS.get(self._testMethodName),
-				)
-			)
+			comparator = self.counted(self.per_side_comparator())
 			# Each module bound the name at import, so each binding is replaced; never `sources` itself.
 			for module in MODULES:
 				patcher = patch.object(module, "read_obligations", comparator)
@@ -257,6 +269,21 @@ class RunUnderReader:
 		if result is not None and len(result.skipped) > skipped:
 			SKIPPED_SCENARIOS.add(self.id())
 		return outcome
+
+	def per_side_comparator(self):
+		"""The comparator of this scenario: the declared fallback is looked up for each read's side."""
+		sync = None if self._testMethodName in NO_HEADER_UPKEEP else sync_outstanding
+
+		def compare(*args, **kwargs):
+			side = args[1] if len(args) > 1 else kwargs["account_type"]
+			return compare_reader_with_today(
+				builtin_reader.read_obligations,
+				REAL_TODAY,
+				sync=sync,
+				expected_fallback=expected_fallback(self._testMethodName, MAJOR, side),
+			)(*args, **kwargs)
+
+		return compare
 
 	def counted(self, comparator):
 		"""`comparator`, recording each call of this scenario that compared or declared a fallback."""
@@ -291,7 +318,8 @@ def rerun_under_reader(module):
 	for name, case in vars(module).items():
 		is_case = isinstance(case, type) and issubclass(case, TestCase) and case.__module__ == module.__name__
 		if is_case and any(attribute.startswith("test") for attribute in dir(case)):
-			READER_CASES[name] = type(f"Reader{name}", (RunUnderReader, case), {"__module__": __name__})
+			rerun = type(f"Reader{name}", (RunUnderReader, case), {"__module__": __name__})
+			READER_CASES[name] = rerun
 
 
 for tests in MODULES:
@@ -334,7 +362,7 @@ class TestReaderDifferentialIsWired(TestCase):
 		name = "test_unpaid_and_partial_terms_reconcile_without_duplication"
 		case = READER_CASES["TestPaymentCalendarSources"](name)
 		with (
-			patch.dict(EXPECTED_FALLBACKS, {name: "ineligible"}),
+			patch.dict(EXPECTED_FALLBACKS, {(name, ANY, ANY): "ineligible"}),
 			patch.object(builtin_reader, "reader_ineligibility", return_value=["user_permissions"]),
 		):
 			before = READER_TALLY["fallbacks"]["ineligible"]
@@ -362,18 +390,36 @@ class TestDeclaredLists(TestCase):
 			for name in dir(case)
 			if name.startswith("test")
 		}
-		for label, declared in (
-			("EXPECTED_FALLBACKS", EXPECTED_FALLBACKS),
-			("READER_OPT_OUTS", READER_OPT_OUTS),
-		):
-			for name, reason in declared.items():
-				with self.subTest(label, name=name):
-					self.assertIn(name, tests)
-					self.assertTrue(reason)
-		for name, reason in EXPECTED_FALLBACKS.items():
+		for (name, _major, _side), reason in EXPECTED_FALLBACKS.items():
+			with self.subTest("EXPECTED_FALLBACKS", name=name):
+				self.assertIn(name, tests)
+				self.assertTrue(reason)
+		for name, reason in READER_OPT_OUTS.items():
+			with self.subTest("READER_OPT_OUTS", name=name):
+				self.assertIn(name, tests)
+				self.assertTrue(reason)
+		for (name, _major, _side), reason in EXPECTED_FALLBACKS.items():
 			with self.subTest("fallback reason", name=name):
 				self.assertIn(reason, READER_FALLBACK_REASONS)
 				self.assertNotEqual(reason, "control_total")
+
+	def test_a_fallback_is_declared_for_a_known_major_and_side_only(self):
+		for name, major, side in EXPECTED_FALLBACKS:
+			with self.subTest(name=name, major=major, side=side):
+				self.assertIn(major, (ANY, *READER_MAJORS))
+				self.assertIn(side, (ANY, "Receivable", "Payable"))
+
+	def test_the_lookup_is_per_major_and_side_and_the_most_specific_entry_wins(self):
+		name = SALES_PERSON_SCENARIO
+		self.assertEqual(expected_fallback(name, "16", "Receivable"), "ineligible")
+		self.assertEqual(expected_fallback(name, "16", "Payable"), "ineligible")
+		self.assertEqual(expected_fallback(name, "15", "Payable"), "ineligible")
+		# On 15 the Receivable read refuses `restricted_obligations` in both reads: no fallback may happen.
+		self.assertIsNone(expected_fallback(name, "15", "Receivable"))
+		everywhere = "test_a_renamed_accumulator_refuses_the_read"
+		self.assertEqual(expected_fallback(everywhere, "15", "Receivable"), "pin_drift")
+		self.assertEqual(expected_fallback(everywhere, "16", "Payable"), "pin_drift")
+		self.assertIsNone(expected_fallback("test_a_scenario_with_no_entry", "15", "Payable"))
 
 
 def _code_objects(code):
@@ -486,6 +532,6 @@ class TestTallyOfTheWholeFamily(TestCase):
 	def test_no_fallback_was_a_control_total_and_only_declared_scenarios_fell_back(self):
 		self.assertNotIn("control_total", READER_TALLY["fallbacks"])
 		self.assertLessEqual(set(READER_TALLY["fallbacks"]), set(EXPECTED_FALLBACKS.values()))
-		declared = {test for test in EXPECTED_FALLBACKS}
+		declared = {name for name, _major, _side in EXPECTED_FALLBACKS}
 		fell_back = {scenario.rsplit(".", 1)[1] for scenario in REAL_FALLBACKS}
 		self.assertLessEqual(fell_back, declared)

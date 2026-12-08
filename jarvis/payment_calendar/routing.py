@@ -18,11 +18,11 @@ prefix, all per company and side (never per user):
 * the memo: set BEFORE the reader runs and owned by the job's token (the value is the in-flight token), so a
   job killed without a trace (OOM, SIGKILL) still leaves it. A job that finds a memo whose token is the live
   in-flight marker's answers `busy` (a read is running); a memo with no live marker is a bad-read memo and
-  answers `memo`. A safe normal outcome (served, a refusal, an ineligible user, a deadline cut short by a late
-  view) deletes it, only while it is still the job's own. A slow or too big read (`deadline`,
-  `too_many_lines`, `assemble_budget`, an unexpected exception) turns it into a plain memo for `MEMO_TTL_S`; a
-  deterministic fallback (`control_total`, `pin_drift`...) or a probe that says "too big" for
-  `SHORT_MEMO_TTL_S`.
+  answers `memo`. A safe normal outcome (served, a refusal, an ineligible user, a user the reader refuses with a
+  `PermissionError`, a deadline cut short by a late view) deletes it, only while it is still the job's own. A
+  slow or too big read (`deadline`, `too_many_lines`, `assemble_budget`, an unexpected exception) turns it into
+  a plain memo for `MEMO_TTL_S`; a deterministic fallback (`control_total`, `pin_drift`...) or a probe that says
+  "too big" for `SHORT_MEMO_TTL_S`.
 
 A DB error that may have rolled back the snapshot transaction (a deadlock, a lock wait, a lost connection)
 is swallowed like any other reader error, but it also breaks the snapshot view (`poison_view`): with
@@ -41,7 +41,7 @@ import frappe
 from frappe.utils import nowdate
 
 from jarvis.payment_calendar import builtin_reader, read_log, redis_slots, sources, store
-from jarvis.payment_calendar.compatibility import source_profile
+from jarvis.payment_calendar.compatibility import READER_MAJORS, source_profile
 from jarvis.payment_calendar.errors import (
 	TIMEOUTS,
 	CalendarSourceUnavailable,
@@ -130,7 +130,9 @@ CACHE_MODULES = (
 	"cache_eligibility",
 	"cache_refresh",
 	"cache_shadow",
+	"cache_spill",
 	"cache_store",
+	"refresh_reader",
 )
 # Every other module of the package: routing, logs, the store, the page API, the cache's scheduling... A new
 # file is in none of the three lists until someone decides, and a test fails until they do.
@@ -265,10 +267,10 @@ def _early_step(company, side, started) -> str | None:
 	if settings.mode != "on" or company not in settings.served:
 		return "settings"
 	try:
-		if source_profile().major != "16":
-			return "v15"
+		if source_profile().major not in READER_MAJORS:
+			return "unsupported_major"
 	except CalendarSourceUnavailable:
-		return "v15"
+		return "unsupported_major"
 	if not frappe.conf.get("encryption_key"):
 		return "no_key"
 	if monotonic() - started > JOB_BUDGET_S:
@@ -356,6 +358,10 @@ def _run_reader(company, side, as_of, window_start, window_end, started, record,
 		memo_ttl = _memo_ttl(fallback.reason, cut)
 	except CalendarSourceUnavailable as refusal:
 		record[REFUSED] = safe_code(refusal, "unknown")
+	except frappe.PermissionError as refusal:
+		# This user cannot read a doctype the rows hold (Frappe 15: Customer Group or Territory for an Accounts
+		# Manager). Like `ineligible` it is this user's own refusal: no memo, so the other users are served.
+		record[EXCEPTION] = type(refusal).__name__
 	except Exception as exc:
 		record[EXCEPTION] = type(exc).__name__
 		memo_ttl = MEMO_TTL_S
@@ -375,15 +381,15 @@ def _run_reader(company, side, as_of, window_start, window_end, started, record,
 def may_have_rolled_back(exc) -> bool:
 	"""True when `exc` is a database error that may have rolled back the transaction or ended the connection.
 
-	Driver-agnostic and safe on v15 (MariaDB has no `InterfaceError` there): the classes come from
-	`frappe.db` when it has them. A statement error (an unknown column, a statement timeout) is not one.
+	Driver-agnostic and safe on v15: the interface check is the driver's own (`frappe.db.is_interface_error`),
+	and the other classes come from `frappe.db` when it has them. A statement error (an unknown column, a
+	statement timeout) is not one.
 	"""
 	if exc is None:
 		return False
 	if isinstance(exc, (frappe.QueryDeadlockError, frappe.QueryTimeoutError)):
 		return True
-	interface = getattr(frappe.db, "InterfaceError", ())
-	if interface and isinstance(exc, interface):
+	if frappe.db.is_interface_error(exc):
 		return True
 	driver = tuple(
 		c for c in (getattr(frappe.db, n, None) for n in ("OperationalError", "InternalError")) if c

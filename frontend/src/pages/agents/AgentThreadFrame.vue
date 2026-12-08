@@ -23,7 +23,10 @@
 				:disabled-reason="roster.limitReason.value"
 				@select="pick"
 				@create="createOpen = true"
+				@templates="router.push({ name: 'AgentsTemplates' })"
 			/>
+			<!-- The agents are not read yet: the faces' room is held, so nothing jumps. -->
+			<div v-else data-strip-hold class="h-8 w-40" />
 		</template>
 		<!-- The panel's one show/hide button, at the right end of the header. -->
 		<template v-if="active" #agent-actions>
@@ -39,6 +42,8 @@
 			</Tooltip>
 		</template>
 		<template v-if="active" #agent-strip>
+			<!-- Pause all agents (admins) and the paused banner: a strip under the header. -->
+			<AgentsPauseBar v-if="roster.loaded.value" />
 			<AgentCreateDialog
 				v-if="roster.loaded.value"
 				v-model="createOpen"
@@ -143,6 +148,7 @@ import { useShellStore } from "@/stores/shell";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
 // The Agents chrome stays out of the main chunk: it loads the first time an agent thread opens.
+const AgentsPauseBar = defineAsyncComponent(() => import("./components/AgentsPauseBar.vue"));
 const AgentStrip = defineAsyncComponent(() => import("./components/AgentStrip.vue"));
 const AgentPanel = defineAsyncComponent(() => import("./components/AgentPanel.vue"));
 const AgentCreateDialog = defineAsyncComponent(() => import("./components/AgentCreateDialog.vue"));

@@ -207,3 +207,30 @@ describe("fillRuleValues (the form's link pick asks again with its own isCurrent
 		expect(other.formMetaCache).toEqual({});
 	});
 });
+
+describe("builder records are not read for editing", () => {
+	for (const doctype of ["Jarvis Routine", "Jarvis User Agent"]) {
+		it(`${doctype}: load_doc is never called for an update`, async () => {
+			let loads = 0;
+			const build = builder({
+				loadDoc: async () => {
+					loads++;
+					throw new Error("403");
+				},
+			});
+			await build(action({ verb: "update", doctype, name: "abc123" })).catch(() => {});
+			expect(loads).toBe(0);
+		});
+	}
+	it("another doctype still reads its stored values", async () => {
+		let loads = 0;
+		const build = builder({
+			loadDoc: async () => {
+				loads++;
+				return { values: {}, tables: {} };
+			},
+		});
+		await build(action({ verb: "update", name: "TS-1" }));
+		expect(loads).toBe(1);
+	});
+});

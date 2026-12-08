@@ -48,6 +48,48 @@ def _replace(target, name, value):
 			delattr(target, name)
 
 
+def release_failed_read(exc: BaseException, skip: int) -> None:
+	"""Free what a failed read holds, so cleanup after a `MemoryError` does not fail again and hang.
+
+	pymysql builds a buffered result in a Python list; after a `MemoryError` the traceback keeps that list, so each
+	cleanup step runs out of memory again. CPython then reuses its last-resort `MemoryError`, which can get itself
+	as `__context__`, and `contextlib.ExitStack` walks that loop forever. This runs when memory is exhausted, so it
+	frees first and allocates nothing. `skip` is the number of head traceback entries that are frames still running
+	(they cannot be cleared): 1 in `read_sql`, 2 at the `yield` of `consistent_read`. It follows `__context__` only
+	(`raise X from Y` inside an `except` sets both). The cleared locals matter only to Frappe's developer-mode
+	`get_traceback(with_context=True)`; file and line numbers stay for the job log. It never replaces the error.
+	"""
+	node, steps = exc, 0
+	trace = exc.__traceback__
+	while skip > 0 and trace is not None:
+		trace = trace.tb_next
+		skip -= 1
+	while node is not None and steps < 100:
+		while trace is not None:
+			try:
+				trace.tb_frame.clear()
+			except Exception:
+				pass
+			trace = trace.tb_next
+		following = node.__context__
+		if following is node:
+			break
+		node = following
+		trace = node.__traceback__ if node is not None else None
+		steps += 1
+	try:
+		walked, node = set(), exc
+		while node is not None:
+			walked.add(id(node))
+			following = node.__context__
+			if following is not None and id(following) in walked:
+				node.__context__ = None
+				break
+			node = following
+	except MemoryError:
+		pass
+
+
 @contextmanager
 def _source_caches():
 	"""Scoped misses reuse upstream cache-miss paths, without stale shared fills.
@@ -170,8 +212,13 @@ def consistent_read():
 		# All canonical source SQL is SELECT (including nested/CTE queries).
 		if str(query).lstrip().split(None, 1)[0].lower() not in ("select", "with", "show", "describe"):
 			refuse()
-		return original_sql(query, *args, **kwargs)
+		try:
+			return original_sql(query, *args, **kwargs)
+		except MemoryError as exc:
+			release_failed_read(exc, skip=1)
+			raise
 
+	memory_error = False
 	try:
 		with ExitStack() as stack:
 			for name, replacement in (
@@ -183,17 +230,36 @@ def consistent_read():
 				stack.enter_context(_replace(db, name, replacement))
 			stack.enter_context(book_memo())
 			hits = stack.enter_context(_source_caches())
-			yield hits
+			try:
+				yield hits
+			except MemoryError as exc:
+				release_failed_read(exc, skip=2)
+				raise
 			if (
 				view_is_broken()
 				or db._conn is not connection
 				or not original_sql("SELECT @@in_transaction")[0][0]
 			):
 				refuse()
+	except MemoryError:
+		memory_error = True
+		raise
 	finally:
 		_VIEW_BROKEN.reset(view_token)
 		_VIEW_OPEN.reset(open_token)
-		db.rollback()
+		try:
+			db.rollback()
+		except TIMEOUTS:
+			raise
+		except Exception:
+			# pymysql closes the connection after a `MemoryError`, so this rollback can fail. The `MemoryError` stays
+			# the error the caller sees: the build is classified from it, and the connection is reopened.
+			if not memory_error:
+				raise
+			try:
+				frappe.logger("payment_calendar").warning("view_rollback_failed_after_memory_error")
+			except Exception:
+				pass
 
 
 def build_result(

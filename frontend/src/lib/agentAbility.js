@@ -24,6 +24,18 @@ export const EXTRAS = [
 		// shown only while the workspace offers it (agent.web_available)
 		needs: "web_available",
 	},
+	{
+		key: "email_enabled",
+		label: "Email",
+		on: false,
+		help: "It can send emails. Each one asks you first.",
+		// said under the switch while it is on and the server says no outgoing account can send
+		// (agent.email_ready === false; an older server without the key says nothing)
+		notReady: {
+			key: "email_ready",
+			text: "Email is not set up on this site yet, so emails cannot be sent. Ask an administrator to add an outgoing email account.",
+		},
+	},
 ];
 
 // The job sentences the create wizard offers. Each fills the textarea and stays editable.

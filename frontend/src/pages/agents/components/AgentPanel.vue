@@ -32,6 +32,13 @@
 			<Badge v-else variant="subtle" theme="gray" label="Shared with you" />
 		</div>
 
+		<AgentDraftSection
+			:agent="agent"
+			class="shrink-0 pb-3"
+			@ask="(text) => emit('ask', text)"
+			@updated="(a) => emit('updated', a)"
+		/>
+
 		<!-- One scrollable column: Needs you, the Activity | Library switch, then the view. Both
 		     views stay mounted (v-show), so switching refetches nothing. -->
 		<div data-activity class="min-h-0 flex-1 overflow-y-auto">
@@ -89,6 +96,9 @@
 								@count="(n) => (libraryCount = n)"
 							/>
 						</div>
+						<div v-if="tab === 'changes'" data-view="changes">
+							<AgentChangesList :key="'changes-' + agent.name" :agent="agent.name" />
+						</div>
 					</template>
 				</AgentRunsSection>
 			</div>
@@ -143,6 +153,7 @@ import { useAgentRefresh } from "@/lib/agentRefresh";
 import AgentAvatar from "./AgentAvatar.vue";
 import AgentAppsSection from "./AgentAppsSection.vue";
 import AgentLibrarySection from "./AgentLibrarySection.vue";
+import AgentChangesList from "./AgentChangesList.vue";
 import AgentComputerSection from "./AgentComputerSection.vue";
 import AgentRoutinesSection from "./AgentRoutinesSection.vue";
 import AgentRunsSection from "./AgentRunsSection.vue";
@@ -150,6 +161,7 @@ import AgentTelegramSection from "./AgentTelegramSection.vue";
 import AgentSettingsDialog from "./AgentSettingsDialog.vue";
 import AgentAccessDialog from "./AgentAccessDialog.vue";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
+import AgentDraftSection from "./AgentDraftSection.vue";
 
 // `thread` is false where no chat is open (the /agents fallback), so there is nothing to start over.
 const props = defineProps({
@@ -178,6 +190,7 @@ const tabButtons = computed(() => [
 		value: "library",
 		class: "flex-1",
 	},
+	{ label: "Changes", value: "changes", class: "flex-1" },
 ]);
 
 const settingsOpen = ref(false);

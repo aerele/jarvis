@@ -8,23 +8,21 @@ const { noOverflow, OVERFLOW_TARGETS, box, style } = require("./probe.cjs");
 const { WIDTHS } = require("./boot.cjs");
 const { quiet, modal } = require("./flows.cjs");
 
-const PHONE_MAX = 540;
 const tap = (page, locator, size) =>
   size.touch ? locator.tap() : locator.click();
-// The phone month grid is its own scroll area (like the template), so it is measured elsewhere.
-const targets = (size, view) =>
-  OVERFLOW_TARGETS.filter(
-    (item) =>
-      !(size.width <= PHONE_MAX && view === "month" && item === '[role="grid"]')
-  );
 
 async function measureViews(page, name, size) {
   await check(`${name}: default view has no overflow`, () =>
-    noOverflow(page, targets(size, "default"))
+    noOverflow(page, OVERFLOW_TARGETS)
   );
   await tap(page, page.locator("#list-button"), size);
   await check(`${name}: list view has no overflow`, () =>
-    noOverflow(page, targets(size, "list"))
+    noOverflow(page, OVERFLOW_TARGETS)
+  );
+  // The phone month grid fits its box too (no inner scroll area): every target is measured.
+  await tap(page, page.locator("#month-button"), size);
+  await check(`${name}: month view has no overflow`, () =>
+    noOverflow(page, OVERFLOW_TARGETS)
   );
   await tap(page, page.locator("#accounts-trigger"), size);
   await check(

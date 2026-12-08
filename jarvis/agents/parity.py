@@ -57,6 +57,14 @@ TABLE = (
 		"routines",
 		"",
 	),
+	(
+		"routine_apps_by_itself",
+		"Let a routine change things from outside text with no question",
+		CARD,
+		"save_routine apps_by_itself",
+		"routines",
+		"",
+	),
 	("routine_approve", "Approve a routine's changes", PERSON, "", "routines", "approve routine changes"),
 	("settings_read", "Read its own settings", CHAT, "my_settings show", "always", ""),
 	(

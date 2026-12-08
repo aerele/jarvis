@@ -7,6 +7,9 @@ const compiled = rules.map((rule) => ({
 }));
 const byCode = Object.fromEntries(compiled.map((rule) => [rule.code, rule]));
 const MAX_CLASSIFY_CHARS = 8192;
+// The text the server stores on a reply a gateway restart cut off (the partial answer is kept
+// above it). chat/turn_recovery.py writes the same literal; the rule data pins it.
+export const RESTART_ERROR_MESSAGE = byCode.restarted.message;
 
 // Chat-subscription sign-ins. The labels and the upstream patterns live in the
 // subscription-expired rule data, which chat/error_taxonomy.py also reads.

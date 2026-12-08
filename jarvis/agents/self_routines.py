@@ -36,28 +36,103 @@ from jarvis.agents import (
 	step_words,
 )
 from jarvis.chat import user_agents
-from jarvis.exceptions import PermissionDeniedError
+from jarvis.exceptions import MainChatRoutineRefused, PermissionDeniedError
 
 ROUTINE = "Jarvis Routine"
 READ_ACTIONS = ("list", "runs")
 NO_CARD = ("run", "off", "stop", "ask_first")
 # ``send_to`` (Amendments 29, slice 2): also send each run's message to a registered Telegram
 # group of the agent (``deliver_to`` "group:<title>"), or only to the owner again ("me").
-CARD = ("on", "schedule", "delete", "send_to", "by_itself")
+CARD = ("on", "schedule", "delete", "send_to", "by_itself", "apps_by_itself")
 CHANGE_ACTIONS = NO_CARD + CARD
 MAX_RUNS = 5
 MAX_LIST = 20
 NOT_HERE = "I can manage routines only in my own chat in Jarvis, with the person at the screen."
+# The same refusal in the main chat, where a routine is still built (no ``action``): the bare
+# NOT_HERE read there as "no routine work at all from here" and the model gave up.
+MAIN_CHAT = (
+	"Listing, running or switching routines works only in the agent's own chat. To add or change a "
+	"routine from here, call propose_routine and then save_routine with no action, giving the "
+	"agent's id (propose_agent with no details lists the person's agents and their routines)."
+)
+# What each action teaches in the main chat (no agent session): the route that works there.
+# Short, read by a model and sometimes shown to the person (live 2026-12-07: a bare "only in the
+# agent's own chat" sent the person away from a change the main chat can make on a card).
+MAIN_CHANGE = (
+	"To change a routine from here, call propose_routine with agent, routine and only what changes "
+	"(trigger, ask_first, title or steps). Then call save_routine with the same arguments and no action."
+)
+# Where the person switches a routine on, in words they can follow (Routines on the agent's panel).
+SWITCH_ON_WHERE = "Open the agent, then its Routines, and switch it on."
+MAIN_ON = "A routine cannot be switched on from the main chat. Tell the person: " + SWITCH_ON_WHERE
+MAIN_RUN = (
+	"From here a routine runs only as a test: call try_routine with routine. A real run starts in "
+	"the agent's own chat."
+)
+MAIN_LIST = (
+	"To see an agent's routines from here, call propose_agent with no details: each agent lists "
+	"my_routines. To read one routine, call propose_routine with agent and routine."
+)
+MAIN_RUNS = (
+	"Past runs show only in the agent's own chat. To test a routine from here, call try_routine with routine."
+)
+MAIN_OTHER = "This works only in the agent's own chat. Tell the person to open the agent and ask there."
+# Letting a routine that follows outside text run with no question is the person's answer in the
+# agent's own chat (a card). The main chat says where, so the person finds it.
+MAIN_APPS_BY_ITSELF = (
+	"This works only in the agent's own chat. Tell the person to open the agent and say there: "
+	"let this routine change things from outside text with no question. A card shows what it means."
+)
+MAIN_ROUTES = {
+	"list": MAIN_LIST,
+	"runs": MAIN_RUNS,
+	"schedule": MAIN_CHANGE,
+	"ask_first": MAIN_CHANGE,
+	"by_itself": MAIN_CHANGE,
+	"apps_by_itself": MAIN_APPS_BY_ITSELF,
+	"on": MAIN_ON,
+	"run": MAIN_RUN,
+}
 NOT_FOUND = "I have no routine of yours by that name. Ask me to list them."
+# BO3 (live 2026-12-07): the agent told the person "an identical routine already exists, it is
+# running" of a routine that was off. Said once, in the list the model reads before it builds.
+LIST_NOTE = (
+	"A routine with on false is switched off and does not run. When the person asks for one like an "
+	"existing routine: if it is on, say so and ask if they want it changed; if it is off, offer to "
+	"change it (save_routine with routine) or to make a new one. Make a new one, with another title, "
+	"whenever they ask for one."
+)
+READ_WITH = "To read routines, call propose_routine with action {0}."
+CHANGE_WITH = "To do this, call save_routine with action {0}."
 TEMPLATE = "That routine belongs to my owner, so you cannot change it. I can set up the same routine for you."
-CHANGED = "The routine changed after the card was made, so nothing was done. Ask me again."
-UNKNOWN = "Unknown action {0}. Use one of: {1}."
+CHANGED = routine_store.CHANGED
+UNKNOWN = "Unknown action {0}. Use one of: {1}. To add or change a routine, give no action."
 NEEDS_ROUTINE = "Say which routine: its title or its id."
 DELIVER_TO = 'Say where: deliver_to "me", or "group:<the group\'s title>".'
-SCHEDULE_ONLY = "A new schedule needs a trigger of type schedule (with cron and timezone) or manual."
+SCHEDULE_ONLY = (
+	"A new schedule needs a trigger of type schedule (with cron and timezone) or manual. A start "
+	"from a record's state, a web call or an app event is set on the routine's screen in Jarvis."
+)
+# A routine that starts from a record's state, a web call or an app event keeps its start
+# settings on its own screen: a schedule from chat would leave them behind (and a web call's
+# secret), so the chat does not change them. (The builder changes the steps and field names of a
+# web call routine, BO4, but never its kind.)
+SCREEN_ONLY = "{0} starts this way: {1}. Change how it starts on its screen in Jarvis."
+SCREEN_KINDS = ("state_reached", "webhook", "app_event")
 NOTHING_RUNNING = "This routine has no run in progress."
 ASKS_NOW = "Done. From the next change on, this routine asks you once per run before it changes anything."
+# What "runs by itself" means, on the own-chat card and the builder's update card.
+BY_ITSELF_MEANS = "Each run writes exactly what its steps say, with no question."
 BY_ITSELF_NOW = "Done. This routine now makes its changes by itself, exactly as its steps say."
+# ``apps_by_itself`` (routine app steps design D1): a change that follows text from outside (a web
+# call, a message from an app) always asks, until the owner allows it here. Setting it back off
+# needs no card: it only narrows (the routine's screen does that, ``api_routines.set_routine_apps_by_itself_off``).
+APPS_BY_ITSELF_MEANS = (
+	"A change that follows text from outside (a web call, a message from an app, or a record made "
+	"by mail or a web form) will run with "
+	"no question. Anyone who can send that text can steer it."
+)
+APPS_BY_ITSELF_NOW = "Done. Changes that follow text from outside now run with no question."
 STARTED = "Started. The result will appear in this chat."
 STATE_WORDS = {
 	"queued": "Waiting to start.",
@@ -73,16 +148,29 @@ NEEDS_FIX = "Needs a clearer step: {0}"
 # --------------------------------------------------------------------------- #
 # who may
 # --------------------------------------------------------------------------- #
-def chat_scope(refusal: str = NOT_HERE) -> tuple[str, str]:
+def main_chat_words(action: str | None) -> str:
+	"""The main chat's refusal of ``action``: one or two sentences naming the call that works."""
+	return MAIN_ROUTES.get(action, MAIN_OTHER) if action else MAIN_CHAT
+
+
+def refuse_main_chat(action: str | None) -> None:
+	"""Raise the teaching refusal when this call has no agent session (the main chat). Only at
+	the park (``precheck``): Confirm has no session key either. The reads and the no-card changes
+	get the same sentence from ``person_scope``."""
+	if user_agents.agent_context() is None:
+		raise MainChatRoutineRefused(main_chat_words(action))
+
+
+def chat_scope(refusal: str = NOT_HERE, action: str | None = None) -> tuple[str, str]:
 	"""``(agent row name, person)`` when the call is a person's own interactive chat with a user
 	agent they may use: its web chat, their Telegram private chat, or their own turn in a
 	registered Telegram group (owner, 2026-12-02: "anything can be done via chat also"). A routine
 	run, a scheduled turn, a guest and an allowed request are refused. Fails closed."""
-	scope = person_scope(refusal)
+	scope = person_scope(refusal, action)
 	return scope.agent, scope.user
 
 
-def person_scope(refusal: str = NOT_HERE) -> frappe._dict:
+def person_scope(refusal: str = NOT_HERE, action: str | None = None) -> frappe._dict:
 	"""``{agent, user, telegram}``: ``telegram`` is None in the web chat, else ``{account, sender,
 	chat}`` of the person's Telegram chat (``chat`` is the group for a group turn). The person is
 	only ever the session row's user (``frappe.session.user`` of the signed call), re-checked
@@ -90,6 +178,9 @@ def person_scope(refusal: str = NOT_HERE) -> frappe._dict:
 	from jarvis.tools._agent_run_ctx import get_session_key
 
 	context = user_agents.agent_context()
+	if context is None and refusal == NOT_HERE:
+		# The main chat: the sentence names the call that works there for ``action``.
+		raise MainChatRoutineRefused(main_chat_words(action))
 	if context is None or not context.agent or context.routine:
 		raise PermissionDeniedError(refusal)
 	if context.get("channel"):
@@ -162,9 +253,9 @@ def action_of(args) -> str | None:
 # reads (propose_routine)
 # --------------------------------------------------------------------------- #
 def read(action: str, routine=None) -> dict:
-	agent, user = chat_scope()
+	agent, user = chat_scope(action=action)
 	if action == "list":
-		return {"routines": list_routines(agent, user)}
+		return {"routines": list_routines(agent, user), "note": LIST_NOTE}
 	name = _own(agent, user, routine).name if routine else None
 	return {"runs": last_runs(agent, name)}
 
@@ -230,7 +321,7 @@ def run_words(dto: dict) -> dict:
 # --------------------------------------------------------------------------- #
 def change_now(action: str, routine) -> dict:
 	"""``run``, ``off`` or ``stop`` of one of the person's routines on this agent."""
-	scope = person_scope()
+	scope = person_scope(action=action)
 	agent, user = scope.agent, scope.user
 	row = _own(agent, user, routine)
 	if action == "run":
@@ -268,6 +359,9 @@ def change_now(action: str, routine) -> dict:
 def precheck(action: str, args: dict) -> dict:
 	"""The sealed call of a carded action: checked now, in the agent's own chat, and held to
 	the routine as it is now (``modified``), so Confirm does exactly what the card showed."""
+	refuse_main_chat(action)
+	if action in READ_ACTIONS:
+		frappe.throw(_(READ_WITH).format(action))
 	if action not in CARD:
 		raise PermissionDeniedError(NOT_HERE)
 	agent, user = chat_scope()
@@ -278,11 +372,13 @@ def precheck(action: str, args: dict) -> dict:
 			raise PermissionDeniedError(NOT_HERE)
 		_draft(row.name, {"enabled": 1})
 	elif action == "schedule":
+		if row.trigger_type in SCREEN_KINDS:
+			frappe.throw(_(SCREEN_ONLY).format(row.title, _when_row(row).lower()))
 		call["trigger"] = _schedule_of(args.get("trigger"))
 		_draft(row.name, _trigger_fields(call["trigger"]))
 	elif action == "send_to":
 		call["group"] = _group_of(agent, user, args.get("deliver_to"))
-	elif action == "by_itself":
+	elif action in ("by_itself", "apps_by_itself"):
 		pass  # nothing to check beyond the owner: the card shows the change
 	elif routine_store.run_in_progress([row.name]):
 		frappe.throw(_(routine_store.IN_PROGRESS))
@@ -301,8 +397,21 @@ def apply(call: dict) -> dict:
 	row = _sealed_row(call, user)
 	with write_scope():
 		if action == "on":
+			from jarvis.agents import trigger_apps
+
 			routine_store.set_enabled(row.name, True, owner=user)
-			when = frappe.db.get_value(ROUTINE, row.name, "next_run_at")
+			watch = trigger_apps.take_watch(row.name)
+			if watch and not watch.get("ok"):
+				# An app event whose switch-on read refused: it stays off and the read's sign-in
+				# renewal is kept, so this returns (a raise would roll the tool's savepoint back).
+				return {"name": row.name, "enabled": 0, "note": trigger_apps.OFF_NOTE.format(watch["text"])}
+			# Only a schedule has a next run: a state or app event routine's next_run_at is its
+			# next check, which starts nothing unless something new is there.
+			when = (
+				frappe.db.get_value(ROUTINE, row.name, "next_run_at")
+				if row.trigger_type == "schedule"
+				else None
+			)
 			return {"name": row.name, "enabled": 1, "note": "Switched on." + _next(when)}
 		if action == "send_to":
 			group = call.get("group") or ""
@@ -314,6 +423,9 @@ def apply(call: dict) -> dict:
 		if action == "by_itself":
 			routine_store.save_routine({"ask_first": 0}, owner=user, name=row.name)
 			return {"name": row.name, "ask_first": 0, "note": BY_ITSELF_NOW}
+		if action == "apps_by_itself":
+			routine_store.set_apps_by_itself(row.name, True, owner=user)
+			return {"name": row.name, "apps_by_itself": 1, "note": APPS_BY_ITSELF_NOW}
 		if action == "schedule":
 			routine_store.save_routine(_trigger_fields(call["trigger"]), owner=user, name=row.name)
 			fields = frappe.db.get_value(ROUTINE, row.name, ["enabled", "next_run_at"], as_dict=True)
@@ -349,9 +461,16 @@ def card(call: dict) -> dict:
 		rows.append(
 			{
 				"label": "What it means",
-				"value": "Each run writes exactly what its steps say, with no question.",
+				"value": BY_ITSELF_MEANS,
 			}
 		)
+	elif action == "apps_by_itself":
+		headline = f"Let {row.title} change things from outside text with no question?"
+		# Now: read from the row (it may be on already), not a fixed "asks first".
+		on = cint(frappe.db.get_value(ROUTINE, row.name, "apps_by_itself"))
+		rows.append({"label": "Now", "value": "No question" if on else "Asks you first"})
+		rows.append({"label": "New", "value": "No question"})
+		rows.append({"label": "What it means", "value": APPS_BY_ITSELF_MEANS})
 	elif action == "send_to":
 		group = call.get("group") or ""
 		title = frappe.db.get_value("Jarvis Channel Group", group, "title") if group else ""
@@ -391,6 +510,7 @@ def describe(call: dict) -> str:
 		"send_to": "Change where it sends the message of routine",
 		"ask_first": "Ask before changes in routine",
 		"by_itself": "Let it make its changes by itself in routine",
+		"apps_by_itself": "Let it change things from outside text with no question in routine",
 	}
 	return f"{verb.get(call.get('action'), 'Change routine')} {title}".strip()
 
@@ -412,6 +532,8 @@ def _own(agent: str, user: str, ref):
 		"trigger_type",
 		"cron",
 		"timezone",
+		"event_doctype",
+		"event",
 		"modified",
 	]
 	for filters in ({"name": ref}, {"title": ref}):
@@ -462,7 +584,7 @@ def _sent_to_words(agent: str, group: str) -> str:
 	if not group:
 		return "Its message now goes only to you."
 	title = frappe.db.get_value("Jarvis Channel Group", group, "title") or "the group"
-	return f"Each run's message now also goes to the Telegram group {title}."
+	return f"Each run's title and counts (never its report) now also go to the Telegram group {title}."
 
 
 def _sealed_row(call: dict, user: str):
@@ -477,6 +599,8 @@ def _sealed_row(call: dict, user: str):
 		"trigger_type",
 		"cron",
 		"timezone",
+		"event_doctype",
+		"event",
 		"modified",
 		"holiday_list",
 		"skip_holidays",
@@ -526,17 +650,52 @@ def _draft(name: str, values: dict) -> None:
 		doc.validate()
 
 
+# How a stored routine starts, for the kinds set on its own screen. Never "by hand" for a start
+# that is not by hand: a kind not named here gets an honest generic line.
+OTHER_STARTS = {
+	"state_reached": "When a record reaches the state you set",
+	"webhook": "When its web address is called",
+	"app_event": "When a connected app sends the event set on its screen",
+}
+UNKNOWN_START = "Started another way. Open the routine to see how."
+
+
 def _when(trigger: dict) -> str:
 	kind = trigger.get("type") or "manual"
+	if kind == "manual":
+		return "Only when run by hand"
 	if kind == "schedule":
 		return schedule_text.plain(trigger.get("cron"), trigger.get("timezone"))[0]
 	if kind == "document_event":
+		return _record_event_words(trigger)
+	if kind == "state_reached" and trigger.get("event_doctype"):
+		return f"When a {trigger['event_doctype']} reaches the state you set"
+	return OTHER_STARTS.get(kind, UNKNOWN_START)
+
+
+def _record_event_words(trigger: dict) -> str:
+	""" "When a ToDo is created": the same sentence the builder's card shows (``EVENT_WORDS``).
+	A row without its record type or a known event keeps the generic line."""
+	from jarvis.agents.builder import EVENT_WORDS
+
+	happens = EVENT_WORDS.get(trigger.get("event"))
+	doctype = trigger.get("event_doctype")
+	if not (doctype and happens):
 		return "When a record changes"
-	return "Only when run by hand"
+	return f"When a {doctype} {happens}"
 
 
 def _when_row(row) -> str:
-	return _when({"type": row.trigger_type, "cron": row.cron, "timezone": row.timezone})
+	"""The card's "When" and "Now" rows: the same sentence as the list ("When a ToDo is created")."""
+	return _when(
+		{
+			"type": row.trigger_type,
+			"cron": row.cron,
+			"timezone": row.timezone,
+			"event_doctype": row.get("event_doctype"),
+			"event": row.get("event"),
+		}
+	)
 
 
 def _first_run(row) -> str:

@@ -907,8 +907,11 @@
 							v-else
 							variant="row"
 							:html="
-								m.error || exportSummary(m) ? '' : render(m.content, m.streaming)
+								(m.error && !keepsPartial(m)) || exportSummary(m)
+									? ''
+									: render(m.content, m.streaming)
 							"
+							:notice-after-body="!!m.error && keepsPartial(m)"
 							:attachments="m.canvas"
 							:timestamp="msgTime(m)"
 							:timestampFull="msgTimeFull(m)"
@@ -1078,6 +1081,10 @@
 								     version, restored). -->
 								<ReportScope :tools="reportToolsByTurn[m.name] || []" />
 								<ExportCard v-if="exportSummary(m)" :summary="exportSummary(m)" />
+							</template>
+							<!-- The cancelled note or the error card. A reply a restart cut off shows it
+							     after what it wrote (noticeAfterBody); every other reply shows it above. -->
+							<template #notice>
 								<!-- Phase-0 admission (SUXI-4): a cancelled/aged-out queued turn
 								     leaves a durable marker. Render it as a MUTED note, not the
 								     red error alert - the user (or the system) cancelled it; it
@@ -2175,6 +2182,14 @@
 									@pick="chosenSuggestion = $event"
 									@send="sendSuggestion($event, m.name)"
 								/>
+								<!-- BASE-14: the agent made an offer (the server marked this reply):
+								     one small "Not now" under the latest reply only -->
+								<OfferNotNow
+									v-if="agentMode && m === _lastAssistant && m.offer"
+									:key="'offer-' + m.name"
+									:agent="agentThread.agentRow"
+									:offer="m.offer"
+								/>
 								<FeedbackBar
 									v-if="feedbackViewIsCurrent(m)"
 									@rate="onFeedbackRate($event, feedbackViewFor(m))"
@@ -2870,6 +2885,13 @@
 
 				<!-- Agents frame: "Updating the agent" while the agent catches up after a settings change. -->
 				<slot name="agent-sync-note" />
+				<!-- A user agent chat with a goal: one pill (read when the chat opens and after each turn). -->
+				<GoalPill
+					v-if="agentMode && currentId"
+					:conversation="currentId"
+					:busy="busy"
+					can-end
+				/>
 				<div style="max-width: 1280px; margin: 0 auto">
 					<!-- DO NOT REMOVE `@submit="send()"`: the Send BUTTON's click is
 					     `emit('submit')` inside Composer, so this binding is the
@@ -2952,6 +2974,16 @@
 									</svg>
 								</button>
 							</div>
+							<!-- in-chat preference suggestion ("Make PDF your default?"): in the chat
+							     column above the composer, like the wiki nudge below, so it lines up
+							     with the chat on any screen width and never covers the input. Stays until
+							     the user answers or closes it (PreferenceSuggestionCard). -->
+							<PreferenceSuggestionCard
+								v-if="prefCard && prefCard.conversation === currentId"
+								:key="'pref-' + prefCard.name"
+								:suggestion="prefCard"
+								@done="onPrefCardDone"
+							/>
 							<!-- wiki nudge: "anything worth remembering?" card (realtime wiki:nudge
 							     event, §voice/wiki). Own block ABOVE the composer so it never
 							     shifts the input while a reply is streaming. -->
@@ -4374,6 +4406,7 @@ import {
 	stampDraftModel,
 } from "@/lib/draftSave";
 import UsagePill from "@/components/chat/UsagePill.vue";
+import GoalPill from "@/components/chat/GoalPill.vue";
 import { myUsage, loadMyUsage, takeUsage } from "@/stores/usage";
 import CompactDialog from "@/components/chat/CompactDialog.vue";
 import { parseCompactCommand, compactOutcome } from "@/lib/compact";
@@ -4484,6 +4517,9 @@ import { chartsForSheet, tablePreviewFields } from "@/components/sheetCharts";
 import ModelEffortPicker from "@/components/chat/ModelEffortPicker.vue";
 import AskCard from "@/components/chat/AskCard.vue";
 import SuggestedReplies from "@/components/chat/SuggestedReplies.vue";
+import OfferNotNow from "@/components/chat/OfferNotNow.vue";
+import PreferenceSuggestionCard from "@/components/chat/PreferenceSuggestionCard.vue";
+import { getPendingSuggestion } from "@/api/preferences";
 import { suggestRepliesOn } from "@/lib/suggestRepliesPref";
 import FileBoxWaits from "@/components/chat/FileBoxWaits.vue";
 import FileBoxSheetReview from "@/components/chat/FileBoxSheetReview.vue";
@@ -4495,7 +4531,7 @@ import AnnouncementBanner from "@/components/chat/AnnouncementBanner.vue";
 import WhatsNewDialog from "@/components/chat/WhatsNewDialog.vue";
 import SessionFeedbackDialog from "@/components/chat/SessionFeedbackDialog.vue";
 import PulseFeedbackDialog from "@/components/chat/PulseFeedbackDialog.vue";
-import { openSessionFeedback } from "@/lib/sessionFeedbackGate";
+import { openSessionFeedback, sessionFeedbackOpen } from "@/lib/sessionFeedbackGate";
 import { maybeOpenPulseFeedback } from "@/lib/pulseFeedbackGate";
 import { showBanner } from "@/noticeGate";
 import { showAnnouncement } from "@/announcementGate";
@@ -4515,6 +4551,7 @@ import {
 	parseGoto,
 	gotoFiredKey,
 	claimGotoFire,
+	answerBefore,
 	builderSeed,
 	requestBefore,
 	gotoDecision,
@@ -4678,7 +4715,7 @@ import {
 	refusalLocksThread,
 	syncAgentThread,
 } from "@/lib/agentThread";
-import { STEP_LABELS, stepLabel, stepLabelFor } from "@/lib/toolLabels";
+import { recordLine, stepLabel, stepLabelFor, workingLine } from "@/lib/toolLabels";
 import {
 	summarize,
 	batchFromPreview,
@@ -6287,75 +6324,11 @@ const RUN_ENDED_STATES = new Set([
 // agent's own arg summary (tool_title, e.g. "get_list Sales Invoice") —
 // nothing is invented client-side.
 const statusPhase = ref(null); // 'model' | 'analyzing' | null
-const TOOL_PHRASES = {
-	...STEP_LABELS,
-	get_list: "Fetching {d} records",
-	get_doc: "Opening {d}",
-	get_schema: "Checking the {d} structure",
-	run_report: "Running the {d} report",
-	get_report_filters: "Checking report filters",
-	query: "Querying the database",
-	summarize_dataset: "Summarizing the data",
-	get_stock_balance: "Checking stock balance",
-	get_balance_on: "Checking account balance",
-	get_customer_outstanding: "Checking outstanding",
-	add_tag: "Tagging {d}",
-	remove_tag: "Untagging {d}",
-	assign_to: "Assigning {d}",
-	share_doc: "Sharing {d}",
-	add_comment: "Adding a comment",
-	send_email: "Sending the email",
-	create_doc: "Drafting a {d}",
-	update_doc: "Updating {d}",
-	submit_doc: "Submitting {d}",
-	cancel_doc: "Cancelling {d}",
-	delete_doc: "Deleting {d}",
-	amend_doc: "Amending {d}",
-	preview_doc: "Previewing the draft",
-	export_excel: "Preparing your spreadsheet",
-	download_pdf: "Preparing your PDF",
-	download_vcard: "Preparing the contact card",
-	attach_to_doc: "Attaching the file",
-	read_file: "Reading the file",
-	get_file_pages: "Reading the document",
-	run_method: "Running the operation",
-	get_linked_docs: "Finding linked records",
-	bash: "Reading reference material",
-	exec: "Reading reference material",
-	browser: "Browsing the web",
-	canvas: "Drawing the canvas",
-	image_generate: "Generating your image",
-	video_generate: "Generating your video",
-	music_generate: "Generating your music",
-};
+// The words come from workingLine (@/lib/toolLabels): the tool's plain label, with the record
+// type when the call names one (BASE-3 moment 1).
 function toolPhrase(tool) {
 	if (!tool) return "";
-	const raw = String(tool.name || "");
-	const base = raw.replace(/^jarvis__/, "");
-	// agent's title is "<toolName> <arg summary>"; the remainder after the
-	// tool name is its own faithful description of the target.
-	let detail = "";
-	if (tool.title) {
-		const title = String(tool.title);
-		detail = (
-			title.startsWith(raw)
-				? title.slice(raw.length)
-				: title.startsWith(base)
-				? title.slice(base.length)
-				: ""
-		).trim();
-	}
-	if (detail.length > 60) detail = detail.slice(0, 57) + "…";
-	const tpl = TOOL_PHRASES[base];
-	if (!tpl) return `${stepLabel(base)}…`;
-	if (tpl.includes("{d}")) {
-		return (
-			(detail
-				? tpl.replace("{d}", detail)
-				: tpl.replace(/ ?\{d\}/, "").replace("the  report", "the report")) + "…"
-		);
-	}
-	return tpl + "…";
+	return workingLine(tool.name, { args: tool.args, title: tool.title });
 }
 // Recovery banner copy: compaction (context overflow, retrying) vs a connection
 // hiccup. Both mean "still working, in the background" — not an error.
@@ -6447,6 +6420,11 @@ function errorInfo(m) {
 		errorInfoCache.set(key, info);
 	}
 	return info;
+}
+// A reply a gateway restart cut off keeps what it had written above the error card, so the
+// customer sees how far it got before sending the message again. Every other error hides it.
+function keepsPartial(m) {
+	return !!m.content && errorInfo(m).code === "restarted";
 }
 // Live elapsed timer shown next to the status line so a long turn reads as
 // "still working" (time ticking) rather than a frozen spinner. Hidden for the
@@ -7030,7 +7008,15 @@ function toolCallLabel(t) {
 		const label = (args && args.label) || (known && known.label) || key || "connector";
 		return action ? `${label} - ${action}` : label;
 	}
-	return stepLabelFor(bare, _connectorRowArgs(t));
+	if (bare === "compute") {
+		// The one-sentence description the model gave for its code; the code itself
+		// stays in the row's args. Falls back to the plain name like any other tool.
+		const args = _connectorRowArgs(t);
+		const text = args && typeof args.description === "string" ? args.description.trim() : "";
+		return text ? text.slice(0, 160) : stepLabelFor(bare, args);
+	}
+	const rowArgs = _connectorRowArgs(t);
+	return recordLine(bare, rowArgs) || stepLabelFor(bare, rowArgs);
 }
 // The connector preset (for ConnectorLogo) behind a call_connector row, or ""
 // for every other tool, or one whose connector this device can't resolve.
@@ -7540,8 +7526,8 @@ function gotoOf(m) {
 // (set moments earlier, in the same tick or the one before) is what the
 // single resulting mount actually consumes.
 //
-// The builder is sent the restatement with the user's own words under it
-// (builderSeed), so a detail the restatement dropped still reaches the build.
+// The builder is sent the restatement with the user's own words and the chat's answer
+// under it (builderSeed), so a dropped detail or the chat's method still reaches the build.
 //
 // Storage can throw (private mode, blocked site data): a failed read counts as
 // "no stamp" and a failed write is skipped, so the hand-off itself still works.
@@ -7563,7 +7549,11 @@ function writeGotoStamp(key, value) {
 function gotoDashboards(prompt, messageId) {
 	const view = captureChatView(messageId || "");
 	if (!messageActionIsCurrent(view)) return;
-	const text = builderSeed(prompt, requestBefore(messages.value, messageId));
+	const text = builderSeed(
+		prompt,
+		requestBefore(messages.value, messageId),
+		answerBefore(messages.value, messageId)
+	);
 	const key = messageId ? gotoFiredKey(messageId) : null;
 	const claim = key ? claimGotoFire(readGotoStamp(key)) : { build: true };
 	if (claim.build) {
@@ -10825,7 +10815,18 @@ let _pulseCheckedConvId = null;
 function _checkPulseOnce(id) {
 	if (!id || _pulseCheckedConvId === id) return;
 	_pulseCheckedConvId = id;
-	maybeOpenPulseFeedback();
+	maybeOpenPulseFeedback(_chatIsIdleForPulse);
+}
+// The pulse survey may open only over a chat that already has messages, with
+// the composer unfocused and empty, so it never takes the first words typed.
+function _chatIsIdleForPulse() {
+	const el = composerRef.value?.el;
+	return (
+		messages.value.length > 0 &&
+		!input.value &&
+		!(el && document.activeElement === el) &&
+		!sessionFeedbackOpen.value
+	);
 }
 
 // A File Box file's chat shows what the file waits on, the same items the Approval
@@ -10958,6 +10959,8 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 		safetySettledTokens.value = new Set();
 		safetyUpdateNotice.value = null;
 		safetyUpdateQueue.value = [];
+		prefCard.value = null;
+		if (id) loadPrefCard(id);
 	}
 	const _keepScrollTop =
 		_sameConv && !pinnedToBottom.value && threadEl.value ? threadEl.value.scrollTop : null;
@@ -11631,13 +11634,7 @@ async function newChat() {
 	resetRunState();
 	currentId.value = conv?.name || conv;
 	const newView = captureChatView();
-	// loadConversation does not run on this path, so the `!_sameConv` pulse
-	// check there never fires for a new chat — this is a genuine chat-open
-	// event too (pulse is gated per-user-period, not per-conversation, so an
-	// empty fresh chat is a valid open). Cheap and self-gating; no await needed.
-	// _checkPulseOnce (keyed on this id, not _shownConvId) keeps this from
-	// double-firing when the first reply's loadConversation reload runs next.
-	_checkPulseOnce(currentId.value);
+	// No pulse check here: a fresh chat is never the moment for the survey.
 	// loadConversation does not run on this path (see below), so reload THIS
 	// conversation's own connector-focus pick here instead of leaving the ref
 	// on whatever the PREVIOUS chat had armed - createOrFocusEmpty can return
@@ -12673,12 +12670,6 @@ async function send(textArg, resendAck) {
 					originOf.value = "";
 					if (route.params.id !== r.conversation_id)
 						router.replace("/c/" + r.conversation_id);
-					// A brand-new/fallback conversation becoming current is a genuine
-					// chat-open too (e.g. the very first message sent from the home/
-					// welcome screen, never touching newChat() or loadConversation).
-					// _checkPulseOnce keys on the id itself, so this can't double-fire
-					// with the loadConversation/newChat sites either.
-					_checkPulseOnce(r.conversation_id);
 				}
 				// Empties are hidden from the sidebar; surface the row now it has a message.
 				if (!store.conversations.some((c) => c.name === currentId.value))
@@ -13355,6 +13346,14 @@ function onEvent(p) {
 			// off-screen import instead reaches the sidebar unread dot via
 			// globalNotifier.js's own listener on this same socket.
 			loadConversation(currentId.value);
+			break;
+		}
+		case "preference:suggest": {
+			// In-chat preference suggestion for a reply in the chat on screen. An
+			// off-screen chat picks it up from get_pending_suggestion when opened.
+			if (p.suggestion && p.conversation_id === currentId.value) {
+				prefCard.value = { ...p.suggestion, conversation: p.conversation_id };
+			}
 			break;
 		}
 		case "wiki:nudge": {
@@ -14186,6 +14185,46 @@ onBeforeRouteLeave(async () => {
 // Set by the realtime `wiki:nudge` event for the on-screen conversation; the
 // card renders above the composer only while that conversation stays current.
 // ref(object) is deeply reactive, so per-field writes (mode/text/saving) stick.
+// In-chat preference suggestion card (preference:suggest realtime event, or
+// get_pending_suggestion when a chat opens): { name, text, anchor_message,
+// conversation, ... } or null. Rendered in the chat column, above the composer.
+const prefCard = ref(null);
+// A card that already showed (answered or closed) never pops up again
+// in this browser session. The server waits longer before offering an ignored
+// card again; it never declines it.
+const _PREF_SEEN_KEY = "jarvis-pref-cards-shown";
+function _prefShown() {
+	try {
+		return new Set(JSON.parse(sessionStorage.getItem(_PREF_SEEN_KEY) || "[]"));
+	} catch {
+		return new Set();
+	}
+}
+function _rememberPrefShown(name) {
+	try {
+		const seen = _prefShown();
+		seen.add(name);
+		sessionStorage.setItem(_PREF_SEEN_KEY, JSON.stringify([...seen].slice(-50)));
+	} catch {
+		/* storage unavailable: the card may show again after a reload */
+	}
+}
+function onPrefCardDone() {
+	if (prefCard.value) _rememberPrefShown(prefCard.value.name);
+	prefCard.value = null;
+}
+async function loadPrefCard(id) {
+	try {
+		const out = await getPendingSuggestion(id);
+		if (out && out.suggestion && _prefShown().has(out.suggestion.name)) return;
+		if (currentId.value === id && out && out.suggestion) {
+			prefCard.value = { ...out.suggestion, conversation: id };
+		}
+	} catch (e) {
+		// Best-effort: no card is a fine fallback. Keep a trace for debugging.
+		console.warn("preference card: load failed", e);
+	}
+}
 const nudge = ref(null); // { conversationId, entities: [{doctype,name,label,has_page}], mode: 'idle'|'recording'|'transcribing'|'edit', text, saving }
 const nudgeTaEl = ref(null);
 const nudgeLabels = computed(() =>

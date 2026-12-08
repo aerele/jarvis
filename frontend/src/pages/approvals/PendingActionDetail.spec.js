@@ -2,6 +2,7 @@ import { mount, flushPromises } from "@vue/test-utils";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("frappe-ui", () => ({
+	Badge: { props: ["label"], template: "<span>{{ label }}</span>" },
 	Autocomplete: {
 		props: ["options", "placeholder"],
 		emits: ["update:modelValue", "update:query"],
@@ -89,7 +90,7 @@ describe("PendingActionDetail", () => {
 
 	it("shows a load error with a retry", async () => {
 		api.getPendingAction.mockRejectedValueOnce(
-			new Error("This approval is no longer available.")
+			new Error("This approval is no longer available."),
 		);
 		const w = mount(PendingActionDetail, { props: { name: "PA-1", onDecided } });
 		await flushPromises();
@@ -102,7 +103,7 @@ describe("PendingActionDetail", () => {
 
 	it("shows the trial's warning line on a held card", async () => {
 		const w = await mountWith(
-			rec({ card: { ...rec().card, warning: { jobs: 0, rolled_back: true } } })
+			rec({ card: { ...rec().card, warning: { jobs: 0, rolled_back: true } } }),
 		);
 		expect(w.findAll('[role="note"]').map((n) => n.text())).toEqual([
 			"During the check, the record's own code stopped part-way, so the result may differ.",
@@ -120,7 +121,7 @@ describe("PendingActionDetail", () => {
 					tables: [],
 				},
 				candidates: [{ name: HOSTILE, title: HOSTILE, gstin: "" }],
-			})
+			}),
 		);
 		await button(w, "Use existing").trigger("click");
 		// Attribute values (the aria-label) may carry the text; no element is ever built.
@@ -164,7 +165,7 @@ describe("PendingActionDetail", () => {
 			error: { message: "Supplier Acme already exists now. Choose Use existing." },
 		});
 		api.getPendingAction.mockResolvedValue(
-			rec({ candidates: [{ name: "SUP-1", title: "Acme", gstin: "" }] })
+			rec({ candidates: [{ name: "SUP-1", title: "Acme", gstin: "" }] }),
 		);
 		await button(w, "Create & continue").trigger("click");
 		await flushPromises();
@@ -197,7 +198,7 @@ describe("PendingActionDetail", () => {
 		await button(w, "Create & continue").trigger("click");
 		await flushPromises();
 		expect(toast.error).toHaveBeenCalledWith(
-			"Couldn&#39;t create: Supplier Group is required"
+			"Couldn&#39;t create: Supplier Group is required",
 		);
 		expect(onDecided).toHaveBeenCalledTimes(1);
 	});
@@ -248,7 +249,7 @@ describe("PendingActionDetail", () => {
 	it("hands an approval sheet back to the board instead of rendering it", async () => {
 		const onKind = vi.fn();
 		api.getPendingAction.mockResolvedValue(
-			rec({ kind: "file_box_sheet", status: "Executed" })
+			rec({ kind: "file_box_sheet", status: "Executed" }),
 		);
 		const w = mount(PendingActionDetail, { props: { name: "PA-1", onDecided, onKind } });
 		await flushPromises();
@@ -261,7 +262,7 @@ describe("PendingActionDetail", () => {
 		// A deep link (?held=<id>) to a failed chat card opens here first.
 		const onKind = vi.fn();
 		api.getPendingAction.mockResolvedValue(
-			rec({ kind: "chat", status: "Failed", can_act: 0, conversation: "c1" })
+			rec({ kind: "chat", status: "Failed", can_act: 0, conversation: "c1" }),
 		);
 		const w = mount(PendingActionDetail, { props: { name: "PA-1", onDecided, onKind } });
 		await flushPromises();
@@ -349,7 +350,7 @@ describe("PendingActionDetail", () => {
 			const create = button(w, "Create & continue");
 			expect(create.attributes("disabled")).toBeDefined();
 			expect(w.find("#" + create.attributes("aria-describedby")).text()).toBe(
-				"Fill Supplier Type first."
+				"Fill Supplier Type first.",
 			);
 			expect(control(w, "Tax ID").element.tagName).toBe("DIV"); // locked
 			await control(w, "Supplier Type").setValue("Company");
@@ -396,7 +397,7 @@ describe("PendingActionDetail", () => {
 				error: { message: "Supplier Acme already exists now. Choose Use existing." },
 			});
 			api.getPendingAction.mockResolvedValue(
-				held({ candidates: [{ name: "SUP-1", title: "Acme", gstin: "" }] })
+				held({ candidates: [{ name: "SUP-1", title: "Acme", gstin: "" }] }),
 			);
 			await button(w, "Create & continue").trigger("click");
 			await flushPromises();
@@ -423,7 +424,7 @@ describe("PendingActionDetail", () => {
 			await button(w, "Create & continue").trigger("click");
 			await flushPromises();
 			expect(w.find('[role="alert"]').text()).toBe(
-				"Couldn't create: Supplier Type cannot be Bogus"
+				"Couldn't create: Supplier Type cannot be Bogus",
 			);
 			expect(control(w, "Supplier Type").element.value).toBe("Company");
 			expect(w.find("code").text()).toBe("PA-1"); // the failed row's reference
@@ -508,7 +509,7 @@ describe("PendingActionDetail", () => {
 	describe("failure reference", () => {
 		it("a failed held row shows its reference", async () => {
 			const w = await mountWith(
-				rec({ status: "Failed", can_act: 0, reason: "The action could not be applied." })
+				rec({ status: "Failed", can_act: 0, reason: "The action could not be applied." }),
 			);
 			expect(w.find("code").text()).toBe("PA-1");
 			expect(w.find('button[aria-label="Copy reference PA-1"]').exists()).toBe(true);
@@ -521,5 +522,73 @@ describe("PendingActionDetail", () => {
 				w.unmount();
 			}
 		});
+	});
+});
+
+describe("PendingActionDetail agent save card", () => {
+	it("shows every app the person approves", async () => {
+		const apps = {
+			changed: true,
+			count: 2,
+			items: [
+				{ key: "gh", label: "GitHub" },
+				{ key: "gm", label: "Gmail" },
+			],
+		};
+		const card = {
+			kind: "agent",
+			action: "create",
+			agent: "",
+			name: "Helper",
+			current_name: "",
+			shared_with: 0,
+			enabled: true,
+			model: "Workspace default",
+			model_changed: true,
+			memory: true,
+			web: true,
+			web_changed: true,
+			apps: apps,
+			avatar: { shape: "star", color: "blue", changed: false },
+			tools: { changed: false, count: 0, read: [], write: [] },
+			connector_actions: { changed: false, count: 0, items: [] },
+			skills: { changed: false, count: 0, items: [] },
+			instructions: { changed: false, text: "" },
+		};
+		const w = await mountWith(rec({ card }));
+		expect(w.text()).toContain("GitHub");
+		expect(w.text()).toContain("Gmail");
+		expect(w.text()).toContain("Web search");
+	});
+
+	it("shows no apps row when apps did not change", async () => {
+		const apps = { changed: false, count: 1, items: [] };
+		const card = {
+			kind: "agent",
+			action: "create",
+			agent: "",
+			name: "Helper",
+			current_name: "",
+			shared_with: 0,
+			enabled: true,
+			model: "Workspace default",
+			model_changed: true,
+			memory: true,
+			web: true,
+			web_changed: true,
+			apps: apps,
+			avatar: { shape: "star", color: "blue", changed: false },
+			tools: { changed: false, count: 0, read: [], write: [] },
+			connector_actions: { changed: false, count: 0, items: [] },
+			skills: { changed: false, count: 0, items: [] },
+			instructions: { changed: false, text: "" },
+		};
+		const w = await mountWith(
+			rec({
+				card: { ...card, action: "update", current_name: "Helper", web_changed: false },
+			}),
+		);
+		expect(w.text()).not.toContain("Apps");
+		expect(w.text()).not.toContain("Web search");
 	});
 });

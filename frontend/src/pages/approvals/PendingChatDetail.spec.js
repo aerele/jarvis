@@ -2,6 +2,7 @@ import { mount, flushPromises } from "@vue/test-utils";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("frappe-ui", () => ({
+	Badge: { props: ["label"], template: "<span>{{ label }}</span>" },
 	Button: {
 		props: ["label", "disabled", "loading"],
 		emits: ["click"],
@@ -105,7 +106,7 @@ describe("PendingChatDetail", () => {
 					rows: [{ label: HOSTILE, value: HOSTILE }],
 					tables: [],
 				},
-			})
+			}),
 		);
 		expect(w.element.querySelectorAll("img, script").length).toBe(0);
 		expect(w.text()).toContain(HOSTILE);
@@ -121,7 +122,7 @@ describe("PendingChatDetail", () => {
 					risk_line: "This sends data outside the site.",
 					warning: { jobs: 3, rolled_back: false },
 				},
-			})
+			}),
 		);
 		expect(w.findAll('[role="note"]').map((n) => n.text())).toEqual([
 			"This sends data outside the site.",
@@ -149,11 +150,11 @@ describe("PendingChatDetail", () => {
 				can_act: 0,
 				reason_code: "safety_update",
 				reason: "This action was cancelled during a safety update. Nothing ran.",
-			})
+			}),
 		);
 		expect(w.find('[role="status"]').attributes("aria-label")).toBe("Action cancelled");
 		expect(w.text()).toContain(
-			"This action was cancelled during a safety update. Nothing ran."
+			"This action was cancelled during a safety update. Nothing ran.",
 		);
 		expect(button(w, "Done")).toBeTruthy();
 		for (const label of ["Confirm", "Discard", "Open chat", "Try again"]) {
@@ -253,7 +254,7 @@ describe("PendingChatDetail", () => {
 		await button(w, "Confirm").trigger("click");
 		await flushPromises();
 		expect(toast.error).toHaveBeenCalledWith(
-			"The record changed after this was proposed. Nothing ran."
+			"The record changed after this was proposed. Nothing ran.",
 		);
 		expect(onDecided).toHaveBeenCalledTimes(1);
 	});
@@ -297,7 +298,7 @@ describe("PendingChatDetail", () => {
 		});
 		await flushPromises();
 		expect(onDecided).toHaveBeenCalledWith(
-			expect.objectContaining({ reason_code: "safety_update" })
+			expect.objectContaining({ reason_code: "safety_update" }),
 		);
 	});
 
@@ -355,7 +356,7 @@ describe("PendingChatDetail", () => {
 				can_act: 0,
 				reason_code: "failed",
 				reason: "The action could not be applied.",
-			})
+			}),
 		);
 		expect(w.find('[role="status"]').text()).toBe("The action could not be applied.");
 		expect(w.text()).toContain("Reference:");
@@ -373,5 +374,73 @@ describe("PendingChatDetail", () => {
 			expect(w.text()).not.toContain("Reference:");
 			w.unmount();
 		}
+	});
+});
+
+describe("PendingChatDetail agent save card", () => {
+	it("shows every app the person approves", async () => {
+		const apps = {
+			changed: true,
+			count: 2,
+			items: [
+				{ key: "gh", label: "GitHub" },
+				{ key: "gm", label: "Gmail" },
+			],
+		};
+		const card = {
+			kind: "agent",
+			action: "create",
+			agent: "",
+			name: "Helper",
+			current_name: "",
+			shared_with: 0,
+			enabled: true,
+			model: "Workspace default",
+			model_changed: true,
+			memory: true,
+			web: true,
+			web_changed: true,
+			apps: apps,
+			avatar: { shape: "star", color: "blue", changed: false },
+			tools: { changed: false, count: 0, read: [], write: [] },
+			connector_actions: { changed: false, count: 0, items: [] },
+			skills: { changed: false, count: 0, items: [] },
+			instructions: { changed: false, text: "" },
+		};
+		const w = await mountWith(rec({ card }));
+		expect(w.text()).toContain("GitHub");
+		expect(w.text()).toContain("Gmail");
+		expect(w.text()).toContain("Web search");
+	});
+
+	it("shows no apps row when apps did not change", async () => {
+		const apps = { changed: false, count: 1, items: [] };
+		const card = {
+			kind: "agent",
+			action: "create",
+			agent: "",
+			name: "Helper",
+			current_name: "",
+			shared_with: 0,
+			enabled: true,
+			model: "Workspace default",
+			model_changed: true,
+			memory: true,
+			web: true,
+			web_changed: true,
+			apps: apps,
+			avatar: { shape: "star", color: "blue", changed: false },
+			tools: { changed: false, count: 0, read: [], write: [] },
+			connector_actions: { changed: false, count: 0, items: [] },
+			skills: { changed: false, count: 0, items: [] },
+			instructions: { changed: false, text: "" },
+		};
+		const w = await mountWith(
+			rec({
+				card: { ...card, action: "update", current_name: "Helper", web_changed: false },
+			}),
+		);
+		expect(w.text()).not.toContain("Apps");
+		expect(w.text()).not.toContain("Web search");
 	});
 });

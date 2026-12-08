@@ -189,9 +189,8 @@ class TestNotInTheCore(CoreCase):
 		agent = self.level_agent(CHANGE)
 		for tool in ("send_email", "attach_to_doc", "amend_doc", "get_comments", "apply_workflow_action"):
 			self.assertNotIn(tool, user_agents.ability_tools({"ability_level": CHANGE, "files_enabled": 1}))
-			self.assertEqual(
-				user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, tool), user_agents.NOT_SET_UP
-			)
+			want = user_agents.EMAIL_OFF if tool == "send_email" else user_agents.NOT_SET_UP  # W70 extra
+			self.assertEqual(user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, tool), want)
 
 
 class TestCoreCards(CoreCase):
@@ -304,10 +303,7 @@ class TestPersonaPerLevel(CoreCase):
 	def test_an_agent_lists_the_six_changes_and_the_card_rule(self):
 		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
 		self.assertIn("create, update, delete, submit and cancel records", body)
-		self.assertIn(
-			"Every change shows a card first: do it right away, never ask them to confirm in words.",
-			body,
-		)
+		self.assertIn(agent_persona.CARD_RULE, body)
 		self.assertNotIn("send email (with a card)", body)
 
 	def test_how_to_follows_the_changing_tools_short_and_free_of_tool_names(self):
@@ -396,7 +392,7 @@ class TestRoutineSentenceForLevels(CoreCase):
 	def test_a_level_agent_is_told_plainly_when_a_routine_needs_more_than_it_has(self):
 		from jarvis.agents import step_registry
 
-		sentence = step_registry.missing_tools_sentence(CHANGE, ["send_email"], 4)
+		sentence = step_registry.missing_tools_sentence(CHANGE, ["create_doc"], 4)
 		self.assertNotIn("send_email", sentence)
 		self.assertNotRegex(sentence, "[\u2013\u2014]")
 		self.assertIn("main Jarvis chat", sentence)

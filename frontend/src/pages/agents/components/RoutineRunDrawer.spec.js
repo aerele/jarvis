@@ -1,12 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const api = vi.hoisted(() => ({ retryRun: vi.fn(), stopRun: vi.fn(), getRun: vi.fn() }));
+const api = vi.hoisted(() => ({
+	retryRun: vi.fn(),
+	stopRun: vi.fn(),
+	getRun: vi.fn(),
+	submitRunDrafts: vi.fn(),
+}));
 const approvals = vi.hoisted(() => ({ decideApproval: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("@/api", () => approvals);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 
+import { confirmCalls } from "./frappeUiStubs.js";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
 
 const run = (status, extra = {}) => ({
@@ -115,6 +121,63 @@ describe("RoutineRunDrawer", () => {
 		expect(text).toContain("Bharat");
 		expect(w.find("[data-label='Approve']").exists()).toBe(true);
 		expect(w.find("[data-label='Reject']").exists()).toBe(true);
+	});
+
+	it("the waiting card says what it waits on and since when", () => {
+		const w = mount(RoutineRunDrawer, {
+			props: {
+				modelValue: true,
+				run: run("waiting_approval", {
+					approval: gate({ total: 3, since: "2026-11-27 09:00:00" }),
+				}),
+			},
+		});
+		expect(w.find("[data-gate-waiting]").text()).toBe(
+			"Waiting for your OK on 3 changes. Asked 5 minutes ago."
+		);
+		const one = mount(RoutineRunDrawer, {
+			props: {
+				modelValue: true,
+				run: run("waiting_approval", { approval: gate({ total: 1 }) }),
+			},
+		});
+		expect(one.find("[data-gate-waiting]").text()).toBe("Waiting for your OK on 1 change.");
+	});
+
+	it("the approval shows the same outcome table, so a chain reads per item", () => {
+		const base = {
+			record: "Customer",
+			name: "new",
+			action: "Create",
+			outcome: "Would do",
+			status: "would_do",
+			reason: "",
+			uses: "",
+		};
+		const outcome = {
+			total: 2,
+			rows: [
+				{ ...base, step: 3, item: 1 },
+				{
+					...base,
+					step: 4,
+					item: 1,
+					record: "Sales Order",
+					uses: "Uses the Customer made in step 3.",
+				},
+			],
+		};
+		const waiting = (o) => ({
+			props: {
+				modelValue: true,
+				run: run("waiting_approval", { approval: gate({ outcome: o }) }),
+			},
+		});
+		const text = mount(RoutineRunDrawer, waiting(outcome)).find("[data-gate-outcome]").text();
+		expect(text).toContain("Sales Order");
+		expect(text).toContain("Uses the Customer made in step 3.");
+		const none = mount(RoutineRunDrawer, waiting(null));
+		expect(none.find("[data-gate-outcome]").exists()).toBe(false);
 	});
 
 	it("shows the will lines above the items, and each item's fields in full", () => {
@@ -371,6 +434,367 @@ describe("RoutineRunDrawer", () => {
 			expect(api.getRun).toHaveBeenCalledTimes(2);
 			expect(w.emitted("changed")).toHaveLength(1);
 			w.unmount();
+		});
+	});
+});
+
+describe("RoutineRunDrawer test runs and exceptions", () => {
+	const open = async (r) => {
+		const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: r } });
+		await flushPromises();
+		return w;
+	};
+
+	it("marks a dry run with a Test badge", async () => {
+		const w = await open(run("completed", { trigger: "dry_run" }));
+		expect(w.find("[data-test-badge]").exists()).toBe(true);
+		expect((await open(run("completed"))).find("[data-test-badge]").exists()).toBe(false);
+	});
+
+	it("lists every exception message, a readback one too", async () => {
+		const w = await open(
+			run("completed", {
+				exceptions: [
+					{ step_no: 2, code: "readback", errors: ["The saved record differs."] },
+					{ step_no: 3, code: "changed", errors: ["Changed since approval."] },
+				],
+			})
+		);
+		const text = w.find("[data-exceptions]").text();
+		expect(text).toContain("The saved record differs.");
+		expect(text).toContain("Changed since approval.");
+		expect((await open(run("completed"))).find("[data-exceptions]").exists()).toBe(false);
+	});
+
+	describe("a test run (Try it)", () => {
+		const test = (extra = {}) => ({
+			finished: 1,
+			sentence: "This was a test. Nothing was changed.",
+			will: ["Create 2 ToDo"],
+			changes: [{ description: "Call Acme" }],
+			changes_total: 1,
+			labels: { description: "Description" },
+			notes: ["One was refused."],
+			notices: ["Done, 2 drafts."],
+			...extra,
+		});
+		const open = (r) => mount(RoutineRunDrawer, { props: { modelValue: true, run: r } });
+
+		it("a finished test run shows the sentence, will lines, changes, notes and notices", () => {
+			const w = open(run("completed", { trigger: "dry_run", test: test() }));
+			expect(w.find("[data-test-sentence]").text()).toContain("Nothing was changed");
+			expect(w.find("[data-test-will]").text()).toContain("Create 2 ToDo");
+			expect(w.find("[data-test-changes]").text()).toContain("Call Acme");
+			expect(w.find("[data-test-changes]").text()).toContain("Description");
+			expect(w.find("[data-test-cut]").exists()).toBe(false);
+			expect(w.find("[data-test-notes]").text()).toContain("One was refused.");
+			expect(w.find("[data-test-notices]").text()).toContain("Done, 2 drafts.");
+			// the text block is the message, so its header says so; "Would notify: <who>" is the step line
+			expect(w.text()).toContain("Would send");
+			expect(w.text()).not.toMatch(/Would notify(?!:)/);
+		});
+
+		it("a finished test run shows the outcome table, one row per item with its reason", () => {
+			const rows = [
+				{
+					step: 3,
+					item: 1,
+					record: "Customer",
+					name: "new",
+					action: "Create",
+					outcome: "Would do",
+					status: "would_do",
+					reason: "",
+					uses: "",
+				},
+				{
+					step: 4,
+					item: 1,
+					record: "Sales Order",
+					name: "new",
+					action: "Create",
+					outcome: "Would do",
+					status: "would_do",
+					reason: "",
+					uses: "Uses the Customer made in step 3.",
+				},
+				{
+					step: 4,
+					item: 2,
+					record: "Sales Order",
+					name: "new",
+					action: "Skip",
+					outcome: "Refused",
+					status: "refused",
+					reason: "The model gave X instead of Y.",
+					uses: "",
+				},
+			];
+			const w = open(
+				run("completed", {
+					trigger: "dry_run",
+					test: test({ outcome: { rows, total: 3 } }),
+				})
+			);
+			const table = w.find("[data-test-outcome]");
+			expect(table.exists()).toBe(true);
+			expect(table.text()).toContain("Customer");
+			expect(table.text()).toContain("Uses the Customer made in step 3.");
+			expect(table.text()).toContain("The model gave X instead of Y.");
+			const badges = table.findAll(".badge");
+			expect(badges.map((b) => b.text())).toEqual(["Would do", "Would do", "Refused"]);
+			expect(badges.map((b) => b.attributes("data-theme"))).toEqual([
+				"green",
+				"green",
+				"red",
+			]);
+		});
+
+		it("an older test run, or one with nothing planned, has no outcome table", () => {
+			const none = open(run("completed", { trigger: "dry_run", test: test() }));
+			expect(none.find("[data-test-outcome]").exists()).toBe(false);
+			const empty = open(
+				run("completed", {
+					trigger: "dry_run",
+					test: test({ outcome: { rows: [], total: 0 } }),
+				})
+			);
+			expect(empty.find("[data-test-outcome]").exists()).toBe(false);
+		});
+
+		it("shows what starts it for real as one plain line, not red", () => {
+			const words = "For real, a call to its web address starts it.";
+			const w = open(
+				run("completed", {
+					trigger: "dry_run",
+					test: test({ start: "webhook", start_words: words }),
+				})
+			);
+			const line = w.find("[data-test-start]");
+			expect(line.text()).toBe(words);
+			expect(line.classes().join(" ")).not.toContain("red");
+			const none = open(
+				run("completed", { trigger: "dry_run", test: test({ start_words: "" }) })
+			);
+			expect(none.find("[data-test-start]").exists()).toBe(false);
+		});
+
+		it("says how many are shown when the changes are cut", () => {
+			const w = open(
+				run("completed", { trigger: "dry_run", test: test({ changes_total: 80 }) })
+			);
+			expect(w.find("[data-test-cut]").text()).toBe("Showing 1 of 80");
+		});
+
+		it("shows nothing extra for a real run or a test run still going", () => {
+			expect(
+				open(run("completed", { test: null }))
+					.find("[data-test-result]")
+					.exists()
+			).toBe(false);
+			const going = open(
+				run("running", { trigger: "dry_run", test: test({ finished: 0 }) })
+			);
+			expect(going.find("[data-test-result]").exists()).toBe(false);
+		});
+
+		it("does not show the test note in red, even when an older run stored it as an error", () => {
+			const note = "This was a test. Nothing was changed.";
+			const w = open(
+				run("completed", {
+					trigger: "dry_run",
+					error: note,
+					test: test({ sentence: note }),
+				})
+			);
+			expect(w.find("[data-test-sentence]").text()).toBe(note);
+			expect(w.find(".bg-surface-red-1").exists()).toBe(false);
+			// a test that failed still shows its error
+			const failed = open(run("failed", { trigger: "dry_run", error: "The ERP refused." }));
+			expect(failed.text()).toContain("The ERP refused.");
+		});
+	});
+
+	describe("how a run started", () => {
+		const open = (r) => mount(RoutineRunDrawer, { props: { modelValue: true, run: r } });
+		it("shows plain words, never the raw kind", () => {
+			const cases = {
+				manual: "Run by hand",
+				schedule: "On a schedule",
+				document_event: "When a record changed",
+				state_reached: "When a record reached a state",
+				app_event: "When a connected app sent something",
+				webhook: "When its web address was called",
+				brand_new: "Started another way",
+			};
+			for (const [kind, words] of Object.entries(cases)) {
+				const w = open(run("completed", { trigger: kind }));
+				expect(w.find("[data-run-start]").text()).toBe(words);
+			}
+		});
+	});
+
+	describe("drafts made by a run", () => {
+		const open = (r) => mount(RoutineRunDrawer, { props: { modelValue: true, run: r } });
+		const draft = (name, extra = {}) => ({
+			doctype: "Sales Invoice",
+			name,
+			url: `/app/sales-invoice/${name}`,
+			modified: "2026-12-07 10:00:00.000000",
+			...extra,
+		});
+		const withDrafts = (drafts, extra = {}) => run("completed", { drafts, ...extra });
+
+		beforeEach(() => {
+			confirmCalls.length = 0;
+		});
+
+		it("lists each draft with Open, which opens the record, and Submit", () => {
+			const w = open(withDrafts([draft("SINV-1")]));
+			expect(w.find("[data-drafts]").text()).toContain("Drafts to review");
+			expect(w.find("[data-draft-name]").text()).toBe("Sales Invoice SINV-1");
+			expect(w.find("[data-draft-open]").attributes("link")).toBe(
+				"/app/sales-invoice/SINV-1"
+			);
+			expect(w.find("[data-draft-submit]").exists()).toBe(true);
+		});
+
+		it("shows no list when the run made no drafts", () => {
+			expect(
+				open(run("completed", { drafts: [] }))
+					.find("[data-drafts]")
+					.exists()
+			).toBe(false);
+			expect(open(run("completed")).find("[data-drafts]").exists()).toBe(false);
+		});
+
+		it("Submit sends that one draft with the time the run showed, then shows the run again", async () => {
+			const fresh = withDrafts([]);
+			api.submitRunDrafts.mockResolvedValue({
+				results: [
+					{
+						doctype: "Sales Invoice",
+						name: "SINV-1",
+						ok: true,
+						message: "Submitted Sales Invoice SINV-1.",
+					},
+				],
+				submitted: 1,
+				run: fresh,
+			});
+			const w = open(withDrafts([draft("SINV-1"), draft("SINV-2")]));
+			await w.findAll("[data-draft-submit]")[0].trigger("click");
+			expect(api.submitRunDrafts).not.toHaveBeenCalled();
+			await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
+			await flushPromises();
+			expect(api.submitRunDrafts).toHaveBeenCalledWith("run1", [
+				{
+					doctype: "Sales Invoice",
+					name: "SINV-1",
+					modified: "2026-12-07 10:00:00.000000",
+				},
+			]);
+			expect(w.emitted("changed")[0][0]).toBe(fresh);
+			expect(w.find("[data-draft-results]").text()).toContain(
+				"Submitted Sales Invoice SINV-1."
+			);
+		});
+
+		it("says why a draft was not submitted", async () => {
+			api.submitRunDrafts.mockResolvedValue({
+				results: [
+					{
+						doctype: "Sales Invoice",
+						name: "SINV-1",
+						ok: false,
+						message:
+							"Sales Invoice SINV-1 was changed after you saw it. Open it, check it and submit it there.",
+					},
+				],
+				submitted: 0,
+				run: withDrafts([draft("SINV-1")]),
+			});
+			const w = open(withDrafts([draft("SINV-1")]));
+			await w.find("[data-draft-submit]").trigger("click");
+			await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
+			await flushPromises();
+			expect(w.find("[data-draft-results]").text()).toContain(
+				"was changed after you saw it"
+			);
+		});
+
+		it("Submit all is only offered for two drafts or more, and asks once with the total", async () => {
+			expect(
+				open(withDrafts([draft("SINV-1")]))
+					.find("[data-draft-submit-all]")
+					.exists()
+			).toBe(false);
+			const list = [draft("SINV-1"), draft("SINV-2")];
+			const w = open(withDrafts(list, { drafts_total: "Total: 4,500.00 INR." }));
+			await w.find("[data-draft-submit-all]").trigger("click");
+			expect(api.submitRunDrafts).not.toHaveBeenCalled();
+			const ask = confirmCalls.at(-1);
+			expect(ask.title).toBe("Submit 2 drafts?");
+			expect(ask.message).toContain("Total: 4,500.00 INR.");
+			api.submitRunDrafts.mockResolvedValue({
+				results: [],
+				submitted: 0,
+				run: withDrafts([]),
+			});
+			await ask.onConfirm({ hideDialog: () => {} });
+			expect(api.submitRunDrafts).toHaveBeenCalledTimes(1);
+			expect(api.submitRunDrafts.mock.calls[0][1].map((i) => i.name)).toEqual([
+				"SINV-1",
+				"SINV-2",
+			]);
+		});
+
+		it("one Submit asks once and shows the amount the draft carries", async () => {
+			const priced = draft("SINV-1", { priced: true, total: 4500, currency: "INR" });
+			const w = open(withDrafts([priced]));
+			await w.find("[data-draft-submit]").trigger("click");
+			const ask = confirmCalls.at(-1);
+			expect(ask.title).toBe("Submit Sales Invoice SINV-1?");
+			expect(ask.message).toContain("Amount: 4,500.00 INR.");
+			expect(api.submitRunDrafts).not.toHaveBeenCalled();
+		});
+
+		it("says when the amount is not known, and shows none for a record with no money", async () => {
+			const unknown = draft("SINV-1", { priced: true, total: null, currency: null });
+			const w = open(withDrafts([unknown]));
+			await w.find("[data-draft-submit]").trigger("click");
+			expect(confirmCalls.at(-1).message).toContain("Amount: not known.");
+			const plain = open(withDrafts([draft("SINV-2")]));
+			await plain.find("[data-draft-submit]").trigger("click");
+			expect(confirmCalls.at(-1).message).toBe("You submit this yourself.");
+		});
+
+		it("a workflow draft has Open only, and Submit all leaves it out", async () => {
+			const flow = draft("SINV-9", { can_submit: false, workflow: true });
+			const w = open(withDrafts([draft("SINV-1"), flow]));
+			expect(w.findAll("[data-draft-submit]").length).toBe(1);
+			expect(w.findAll("[data-draft-open]").length).toBe(2);
+			expect(w.find("[data-draft-workflow]").text()).toBe("Needs approval");
+			expect(w.find("[data-draft-submit-all]").exists()).toBe(false);
+			const three = open(withDrafts([draft("SINV-1"), draft("SINV-2"), flow]));
+			await three.find("[data-draft-submit-all]").trigger("click");
+			expect(confirmCalls.at(-1).title).toBe("Submit 2 drafts?");
+			api.submitRunDrafts.mockResolvedValue({ results: [], submitted: 0, run: withDrafts([]) });
+			await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
+			expect(api.submitRunDrafts.mock.calls[0][1].map((i) => i.name)).toEqual([
+				"SINV-1",
+				"SINV-2",
+			]);
+		});
+
+		it("a refused call shows an error and keeps the list", async () => {
+			api.submitRunDrafts.mockRejectedValue(new Error("Too many"));
+			const w = open(withDrafts([draft("SINV-1")]));
+			await w.find("[data-draft-submit]").trigger("click");
+			await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
+			await flushPromises();
+			expect(w.emitted("changed")).toBeUndefined();
+			expect(w.find("[data-draft-submit]").exists()).toBe(true);
 		});
 	});
 });

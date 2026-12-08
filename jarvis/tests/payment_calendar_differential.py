@@ -19,7 +19,7 @@ from jarvis.payment_calendar.shadow import canonical_ids as _ids
 from jarvis.tests.payment_calendar_fixtures import sync_outstanding
 from jarvis.tests.payment_calendar_oracle_1a import oracle_read_obligations
 
-# The one intended difference (1a Task 4, v16 only): the size probe runs before the finance-book scan, so a
+# The one intended difference (1a Task 4; every reader major, 15 and 16): the size probe runs before the finance-book scan, so a
 # company that is both multi-book and too large is refused as `too_large`; the oracle says `multibook_unsupported`.
 ACCEPTED_REFUSAL_CHANGE = ("too_large", "multibook_unsupported")  # (real, oracle)
 
@@ -70,7 +70,11 @@ def _compare_errors(real_error, oracle_error, frozen, accept_change=True):
 		oracle_error, CalendarSourceUnavailable
 	):
 		pair = (real_error.code, oracle_error.code)
-		if accept_change and pair == ACCEPTED_REFUSAL_CHANGE and compatibility.source_profile().major == "16":
+		if (
+			accept_change
+			and pair == ACCEPTED_REFUSAL_CHANGE
+			and compatibility.source_profile().major in compatibility.READER_MAJORS
+		):
 			TALLY["accepted_changes"] += frozen
 			return
 		_assert_equal(pair[0], pair[1], "refusal code differs from the oracle")

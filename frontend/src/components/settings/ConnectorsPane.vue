@@ -39,17 +39,40 @@
 			@add-custom="openAddCustomDialog"
 		/>
 
-		<div v-else class="flex flex-col gap-8">
+		<div v-else class="flex flex-col gap-7">
+			<FormControl
+				v-if="shared.length + mine.length > 0"
+				type="text"
+				placeholder="Search connectors…"
+				:modelValue="installedQuery"
+				@update:modelValue="(v) => (installedQuery = v)"
+			>
+				<template #prefix>
+					<FeatherIcon name="search" class="size-3.5 text-ink-gray-5" />
+				</template>
+				<template v-if="installedQuery" #suffix>
+					<button
+						type="button"
+						aria-label="Clear search"
+						class="flex items-center text-ink-gray-4 hover:text-ink-gray-7"
+						@click="installedQuery = ''"
+					>
+						<FeatherIcon name="x" class="size-3.5" />
+					</button>
+				</template>
+			</FormControl>
+
 			<!-- ══════════════ Shared ══════════════ -->
-			<div class="flex flex-col gap-3">
-				<div class="flex items-start justify-between gap-3">
-					<div>
+			<div class="flex flex-col gap-3.5">
+				<div class="flex items-center justify-between gap-3">
+					<div class="flex flex-wrap items-baseline gap-2">
 						<h3 class="text-base font-semibold text-ink-gray-9">Shared</h3>
-						<p class="text-p-sm text-ink-gray-6">Set by your admin.</p>
+						<span class="text-xs text-ink-gray-5">- Set by your admin.</span>
 					</div>
 					<Button
 						v-if="isAdmin"
-						variant="solid"
+						variant="ghost"
+						size="sm"
 						iconLeft="plus"
 						label="Add connector"
 						@click="openBrowse('Shared')"
@@ -57,15 +80,21 @@
 				</div>
 
 				<div
-					v-if="!shared.length"
-					class="flex flex-col items-center gap-1 rounded-lg border border-dashed py-8 text-center"
+					v-if="!filteredShared.length"
+					class="flex flex-col items-center gap-1 rounded-xl border border-dashed border-outline-gray-2 bg-surface-gray-1/40 py-7 text-center"
 				>
-					<FeatherIcon name="link-2" class="size-6 text-ink-gray-4" />
-					<div class="text-sm text-ink-gray-6">No shared connectors yet.</div>
+					<FeatherIcon name="link-2" class="size-5 text-ink-gray-4" />
+					<div class="text-xs text-ink-gray-5">
+						{{
+							installedQuery.trim()
+								? "No matching shared connectors."
+								: "No shared connectors yet."
+						}}
+					</div>
 				</div>
-				<div v-else class="flex flex-col gap-2">
+				<div v-else class="flex flex-col gap-2.5">
 					<ConnectorRow
-						v-for="row in shared"
+						v-for="row in filteredShared"
 						:key="row.name"
 						:row="row"
 						:can-manage="isAdmin"
@@ -81,14 +110,15 @@
 			</div>
 
 			<!-- ══════════════ Mine ══════════════ -->
-			<div class="flex flex-col gap-3">
-				<div class="flex items-start justify-between gap-3">
-					<div>
+			<div class="flex flex-col gap-3.5">
+				<div class="flex items-center justify-between gap-3">
+					<div class="flex flex-wrap items-baseline gap-2">
 						<h3 class="text-base font-semibold text-ink-gray-9">Mine</h3>
-						<p class="text-p-sm text-ink-gray-6">Only you can use these.</p>
+						<span class="text-xs text-ink-gray-5">- Only you can use these.</span>
 					</div>
 					<Button
-						variant="solid"
+						variant="ghost"
+						size="sm"
 						iconLeft="plus"
 						label="Add connector"
 						@click="openBrowse('Personal')"
@@ -96,15 +126,21 @@
 				</div>
 
 				<div
-					v-if="!mine.length"
-					class="flex flex-col items-center gap-1 rounded-lg border border-dashed py-8 text-center"
+					v-if="!filteredMine.length"
+					class="flex flex-col items-center gap-1 rounded-xl border border-dashed border-outline-gray-2 bg-surface-gray-1/40 py-7 text-center"
 				>
-					<FeatherIcon name="link-2" class="size-6 text-ink-gray-4" />
-					<div class="text-sm text-ink-gray-6">No personal connectors yet.</div>
+					<FeatherIcon name="link-2" class="size-5 text-ink-gray-4" />
+					<div class="text-xs text-ink-gray-5">
+						{{
+							installedQuery.trim()
+								? "No matching personal connectors."
+								: "No personal connectors yet."
+						}}
+					</div>
 				</div>
-				<div v-else class="flex flex-col gap-2">
+				<div v-else class="flex flex-col gap-2.5">
 					<ConnectorRow
-						v-for="row in mine"
+						v-for="row in filteredMine"
 						:key="row.name"
 						:row="row"
 						:can-manage="true"
@@ -128,8 +164,8 @@
 			:connector="editingRow"
 			:catalog="catalog"
 			@saved="onSaved"
-			@change="onDialogChange"
 			@kept="load"
+			@deleted="load"
 		/>
 	</SettingsPane>
 </template>
@@ -148,7 +184,7 @@
 // fully owned by the caller. isAdmin reuses SettingsDialog's own gate
 // (is_system_manager OR is_jarvis_admin) rather than inventing a second one.
 import { computed, onMounted, ref } from "vue";
-import { Button, FeatherIcon, TabButtons, confirmDialog, toast } from "frappe-ui";
+import { Button, FeatherIcon, FormControl, TabButtons, confirmDialog, toast } from "frappe-ui";
 import JvSpinner from "@/components/JvSpinner.vue";
 import SettingsPane from "@/components/settings/SettingsPane.vue";
 import AddConnectorDialog from "@/components/settings/AddConnectorDialog.vue";
@@ -180,10 +216,28 @@ const catalog = ref([]);
 // the other action's state.
 const testingRow = ref("");
 const togglingRow = ref("");
+const installedQuery = ref("");
 
-async function load() {
-	loading.value = true;
-	loadError.value = false;
+function filterAndSortRows(rows) {
+	const q = installedQuery.value.trim().toLowerCase();
+	const filtered = q
+		? rows.filter(
+				(r) =>
+					(r.label || "").toLowerCase().includes(q) ||
+					(r.preset || "").toLowerCase().includes(q)
+		  )
+		: rows;
+	return [...filtered].sort((a, b) => Number(!!b.enabled) - Number(!!a.enabled));
+}
+
+const filteredShared = computed(() => filterAndSortRows(shared.value));
+const filteredMine = computed(() => filterAndSortRows(mine.value));
+
+async function load({ silent = false } = {}) {
+	if (!silent) {
+		loading.value = true;
+		loadError.value = false;
+	}
 	try {
 		const res = await listConnectors();
 		shared.value = res.shared || [];
@@ -192,9 +246,9 @@ async function load() {
 		catalog.value = res.catalog || [];
 		loaded.value = true;
 	} catch (e) {
-		loadError.value = true;
+		if (!silent) loadError.value = true;
 	} finally {
-		loading.value = false;
+		if (!silent) loading.value = false;
 	}
 }
 
@@ -223,10 +277,12 @@ const editingRow = ref(null);
 function openBrowse(scope) {
 	browseScope.value = scope;
 	activeTab.value = "browse";
+	load({ silent: true });
 }
 function onTabChange(tab) {
 	browseScope.value = "Personal";
 	activeTab.value = tab;
+	if (tab === "browse") load({ silent: true });
 }
 function openAddDialog(preset) {
 	editingRow.value = null;
@@ -249,12 +305,6 @@ function onSaved() {
 	load();
 	activeTab.value = "installed";
 }
-// The dialog's own "Change" link (step 1's app chip) - close it and go back to
-// the picker rather than leaving a stale preset dialog to reopen.
-function onDialogChange() {
-	activeTab.value = "browse";
-}
-
 // Consumes the one-shot intent left by store.openSettings("connectors", ...)
 // - the composer's "Browse connectors" link sets one, landing the viewer on
 // this same Browse tab.

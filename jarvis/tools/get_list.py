@@ -1,4 +1,5 @@
 import re
+from typing import NamedTuple
 
 import frappe
 from frappe.model import get_permitted_fields
@@ -22,13 +23,92 @@ ROW_GUARD = 200
 
 _CHILD_TABLE_FIELDTYPES = ("Table", "Table MultiSelect")
 
+
+class ListRows(NamedTuple):
+	"""What ``_list_rows`` read: the rows, whether a row past ``limit`` matched, and
+	the effective ``order_by``."""
+
+	rows: list[dict]
+	has_more: bool
+	order_by: str | None
+
+
+class RequestedFieldsDeniedError(PermissionDeniedError):
+	"""A requested SELECT field the caller cannot read. ``fields`` names them, so a
+	caller with its own audience (the dashboard runner) can word the message itself."""
+
+	def __init__(self, doctype: str, fields: list[str]):
+		super().__init__(
+			f"no read permission on field(s) {', '.join(fields)} of {doctype}; ask again without them"
+		)
+		self.fields = fields
+
+
+# One pass over a SQL-ish fragment: a single-quoted literal, a double-quoted or
+# backtick-quoted name, or a bare identifier. Each branch is unambiguous (an
+# unterminated single quote matches nothing and its text is scanned), so the scan is
+# linear.
+_TOKEN = re.compile(r"'[^']*'|\"[^\"]*\"?|`[^`]*`?|[A-Za-z_][A-Za-z0-9_]*")
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Anything after which this scanner and MariaDB could disagree on where a quote opens
+# or closes: SQL comments and a backslash (an escaped quote). See ``_idents``.
+_QUOTE_TRICKS = ("--", "#", "/*", "\\")
 
 
-def _idents(text) -> set:
-	"""Every identifier in a SQL-ish fragment (``rate desc``, ``max(rate)``,
-	```tabX`.`rate```), backticks dropped."""
-	return set(_IDENT.findall(str(text).replace("`", "")))
+def _idents(text) -> list[str]:
+	"""The identifiers a SQL-ish fragment reads (``rate desc``, ``max(rate)``,
+	```tabX`.`rate```), in order, once each. A trailing ``as <alias>``, function
+	names (an identifier right before ``(``) and a plain single-quoted string
+	literal are not reads.
+
+	This is a permission guard, so it fails closed. Only a plain ``'literal'`` is
+	skipped. Double-quoted text is scanned like a backtick name (on PostgreSQL it
+	quotes an identifier, and ``"'"`` must never open a single-quote literal that
+	swallows a real field). A fragment with a comment marker or a backslash may
+	read quotes differently from MariaDB, so nothing in it is skipped, the trailing
+	alias included: every identifier counts, which can only deny more."""
+	text = str(text)
+	if any(trick in text for trick in _QUOTE_TRICKS):
+		# Not even the alias is stripped: a comment can hide where the alias starts.
+		return list(dict.fromkeys(_calls_removed(text, _IDENT.finditer(text))))
+	text = _without_alias(text)
+	names = []
+	for match in _TOKEN.finditer(text):
+		token = match.group()
+		if token[0] == "'":
+			continue
+		if token[0] in '`"':
+			names += _IDENT.findall(token)
+		else:
+			names += _calls_removed(text, [match])
+	return list(dict.fromkeys(names))
+
+
+def _calls_removed(text: str, matches) -> list[str]:
+	"""The matched identifiers that are not a function name (right before ``(``)."""
+	return [m.group() for m in matches if not text.startswith("(", m.end())]
+
+
+def _without_alias(text: str) -> str:
+	"""``name as n`` -> ``name``; also ``as `n```. Scans from the right only."""
+	text = text.rstrip()
+	if text.endswith("`"):
+		start = text.rfind("`", 0, len(text) - 1)
+		head = text[:start] if start > 0 else ""
+	else:
+		start = len(text)
+		while start and (text[start - 1].isalnum() or text[start - 1] == "_"):
+			start -= 1
+		head = text[:start]
+	stripped = head.rstrip()
+	if (
+		len(stripped) > 3
+		and len(stripped) < len(head)
+		and stripped[-2:].lower() == "as"
+		and stripped[-3].isspace()
+	):
+		return stripped[:-2]
+	return text
 
 
 def _filter_fieldnames(filters) -> set:
@@ -65,11 +145,8 @@ def _aggregate_fieldnames(fields) -> set:
 	Frappe, which drops a permlevel-denied SELECT field on its own."""
 	names = set()
 	for entry in fields or []:
-		if isinstance(entry, dict):
-			for value in entry.values():
-				names |= _idents(value)
-		elif isinstance(entry, str) and "(" in entry:
-			names |= _idents(entry)
+		if isinstance(entry, dict) or (isinstance(entry, str) and "(" in entry):
+			names.update(_entry_fieldnames(entry))
 	return names
 
 
@@ -93,7 +170,7 @@ def assert_child_query_fields_readable(doctype, parent_doctype, fields, filters,
 	denied = {df.fieldname for df in meta.fields if df.permlevel and df.permlevel not in levels}
 	if not denied:
 		return
-	referenced = _filter_fieldnames(filters) | _idents(order_by or "") | _aggregate_fieldnames(fields)
+	referenced = _filter_fieldnames(filters) | set(_idents(order_by or "")) | _aggregate_fieldnames(fields)
 	hit = sorted(referenced & denied)
 	if hit:
 		raise PermissionDeniedError(
@@ -217,6 +294,61 @@ def get_list(
 	via ``query``, or - for genuine export workflows - retrying
 	with ``confirm_large=True``.
 	"""
+	listed = _list_rows(
+		doctype,
+		fields=fields,
+		filters=filters,
+		order_by=order_by,
+		limit=limit,
+		confirm_large=confirm_large,
+		parent_doctype=parent_doctype,
+		list_mode=list_mode,
+		start=start,
+	)
+	rows = listed.rows
+	if list_mode != LIST_PAGE_V1:
+		return rows
+	next_start = start + len(rows) if listed.has_more and start + len(rows) <= 100_000 else None
+	return {
+		"list_contract": LIST_PAGE_V1,
+		"rows": rows,
+		"coverage": {
+			"start": start,
+			"limit": limit,
+			"returned": len(rows),
+			"has_more": bool(listed.has_more),
+			"next_start": next_start,
+			"complete": start == 0 and not listed.has_more,
+			"order_by": listed.order_by,
+			"scope": "current user's readable matching records at query time",
+		},
+		"note": "This is a live query, not a snapshot or a total count. Keep filters, fields and order unchanged when paging. Later pages do not prove earlier rows were read. Reconcile expected records and states before claiming workflow completion. If has_more is true but next_start is null, use a narrower query or report.",
+	}
+
+
+def _list_rows(
+	doctype: str,
+	fields: list[str] | None = None,
+	filters: dict | list | None = None,
+	order_by: str | None = None,
+	limit: int = 20,
+	confirm_large: bool = False,
+	parent_doctype: str | None = None,
+	list_mode: str | None = None,
+	start: int = 0,
+	*,
+	probe: bool = False,
+) -> ListRows:
+	"""Validate, permission-check and read the rows of a ``get_list`` call.
+
+	Returns ``ListRows``; ``order_by`` is the effective sort
+	(normalized in paged mode). Shared by the public tool and the dashboard runner.
+	``has_more`` is only known when one row past ``limit`` was read: always in paged
+	mode, and in ``probe`` mode, which the dashboard runner uses for its ``complete``
+	flag. A probe also refuses a requested field (aggregate arguments included) the
+	caller cannot read: Frappe drops such a field silently, and an empty answer must
+	never read as a complete one. A probe is not paged: ``start`` stays 0.
+	"""
 	if not doctype:
 		raise InvalidArgumentError("doctype is required")
 	if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0 or limit > MAX_LIMIT:
@@ -283,19 +415,22 @@ def get_list(
 	if paged:
 		# Sort keys too: the qualified form must not slip past Frappe's own sort gate.
 		_assert_requested_fields_readable(doctype, parent_doctype, [*(fields or []), *(f for f, _ in keys)])
+	elif probe:
+		_assert_requested_fields_readable(doctype, parent_doctype, fields)
 
+	read_extra = paged or probe
 	page_args = {"limit_start": start} if paged else {}
 	rows = frappe.get_list(
 		doctype,
 		fields=fields or ["name"],
 		filters=filters or {},
 		order_by=query_order_by if paged else order_by,
-		limit=limit + 1 if paged else limit,
+		limit=limit + 1 if read_extra else limit,
 		parent_doctype=parent_doctype,
 		**page_args,
 	)
-	has_more = paged and len(rows) > limit
-	if paged:
+	has_more = read_extra and len(rows) > limit
+	if read_extra:
 		rows = rows[:limit]
 	if len(rows) > ROW_GUARD and not confirm_large:
 		raise ResultTooLargeError(
@@ -303,36 +438,37 @@ def get_list(
 			limit=ROW_GUARD,
 			tool="get_list",
 		)
-	if not paged:
-		return rows
-	next_start = start + len(rows) if has_more and start + len(rows) <= 100_000 else None
-	return {
-		"list_contract": LIST_PAGE_V1,
-		"rows": rows,
-		"coverage": {
-			"start": start,
-			"limit": limit,
-			"returned": len(rows),
-			"has_more": bool(has_more),
-			"next_start": next_start,
-			"complete": start == 0 and not has_more,
-			"order_by": order_by,
-			"scope": "current user's readable matching records at query time",
-		},
-		"note": "This is a live query, not a snapshot or a total count. Keep filters, fields and order unchanged when paging. Later pages do not prove earlier rows were read. Reconcile expected records and states before claiming workflow completion. If has_more is true but next_start is null, use a narrower query or report.",
-	}
+	return ListRows(rows, has_more, order_by)
 
 
 def _assert_requested_fields_readable(doctype: str, parent_doctype: str | None, fields: list | None) -> None:
-	"""Frappe drops a SELECT field the user cannot read without saying so, and returns
-	no rows at all when it drops every one. A page must not report that as complete."""
+	"""Frappe drops a SELECT field it cannot select without saying so, and returns
+	no rows at all when it drops every one. A page must not report that as complete.
+	Field names inside aggregate arguments (``sum(x) as t``) count as requested. The
+	ORM selects no virtual column, so a requested virtual field is refused here too."""
 	meta = frappe.get_meta(doctype)
-	requested = [field.split()[0] for field in fields or [] if meta.has_field(field.split()[0])]
+	requested = []
+	for entry in fields or []:
+		requested += [name for name in _entry_fieldnames(entry) if meta.has_field(name)]
+	requested = list(dict.fromkeys(requested))
 	if not requested:
 		return
+	virtual = [name for name in requested if meta.get_field(name).is_virtual]
+	if virtual:
+		raise InvalidArgumentError(
+			f"field(s) {', '.join(virtual)} of {doctype} are virtual and cannot be selected"
+		)
 	permitted = set(get_permitted_fields(doctype, parenttype=parent_doctype))
 	denied = [name for name in requested if name not in permitted]
 	if denied:
-		raise PermissionDeniedError(
-			f"no read permission on field(s) {', '.join(denied)} of {doctype}; ask again without them"
-		)
+		raise RequestedFieldsDeniedError(doctype, denied)
+
+
+def _entry_fieldnames(entry) -> list[str]:
+	"""Fields a select entry reads, in order: ``name as n`` -> name,
+	``sum(x) as t`` -> x, ``{"MAX": "rate"}`` -> rate. Functions and aliases are not reads."""
+	if isinstance(entry, dict):
+		return list(dict.fromkeys(name for value in entry.values() for name in _idents(value)))
+	if isinstance(entry, str):
+		return _idents(entry)
+	return []

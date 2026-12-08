@@ -73,3 +73,19 @@ export const runUserAgentNow = (name, prompt) =>
 	call(UA + "run_user_agent_now", { name, ...(prompt ? { prompt } : {}) });
 
 export const retryUserAgentSync = (name) => call(UA + "retry_user_agent_sync", { name });
+
+// The goal of a user agent chat. -> {goal: null} or {goal: {text, status}}, status one of
+// active | paused | blocked | complete. Null for an ordinary chat and on any gateway error.
+export const getChatGoal = (conversation) => call(UA + "get_chat_goal", { conversation });
+
+// Owner of the chat only. -> {ok: true} or {ok: false, reason: <sentence to show>}
+export const endChatGoal = (conversation) => call(UA + "end_chat_goal", { conversation });
+
+// BASE-14 / STK-8: "Not now" under an offer the agent made in its own chat. `agent` is the row
+// name (user_agent_row), `feature` the offer's feature, `routine` only for a stack offer.
+// -> {ok: true, data: {feature, quiet_until}}; throws when refused.
+export const offerNotNow = (agent, feature, routine) =>
+	call(
+		"jarvis.agents.suggestions.not_now",
+		routine ? { name: agent, feature, routine } : { name: agent, feature },
+	);

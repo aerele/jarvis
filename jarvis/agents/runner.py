@@ -56,17 +56,24 @@ import frappe
 from frappe import _
 from frappe.utils import cint, now_datetime
 
-from jarvis.agents import access, door, routine_ask, run_reply, step_registry
+from jarvis.agents import access, door, error_words, outside_text, routine_ask, run_reply, step_registry
 from jarvis.agents import steps as S
-from jarvis.agents.steps import erp, flow, plan, think
-from jarvis.chat import txn
+from jarvis.agents.steps import app, code, erp, files, flow, placeholders, plan, think, trial
+from jarvis.chat import txn, user_agents
 
 ROUTINE = "Jarvis Routine"
 ROUTINE_STEP = "Jarvis Routine Step"
 RUN = "Jarvis Routine Run"
 RUN_STEP = "Jarvis Routine Run Step"
 APPROVAL = "Jarvis Approval Request"
-TRIGGERS = ("manual", "schedule", "document_event", "dry_run")
+# "dry_run" is "Try it" (SLC-RC2, step library 1g): the run stops before its first write.
+DRY_RUN = "dry_run"
+MANUAL = "manual"
+# How a routine starts by itself (the Run's ``trigger`` is the true kind, never a stand-in).
+AUTOMATIC = ("schedule", "document_event", "state_reached", "webhook", "app_event")
+TRIGGERS = (MANUAL, *AUTOMATIC, DRY_RUN)
+# SE2: the starts that wait for an open card instead of replacing it (all but "schedule").
+KEPT_BY_CARD = tuple(t for t in AUTOMATIC if t != "schedule")
 STUCK_MINUTES = 30
 EXPIRE_DAYS = 7
 REAP_LIMIT = 200
@@ -89,9 +96,14 @@ HANDLERS = {
 	"erp.get": erp.erp_get,
 	"think.json": think.think_json,
 	"check.rule": flow.check_rule,
+	"check.exists": flow.check_exists,
+	"code.method": code.code_method,
+	"app.read": app.app_read,
+	"file.read": files.file_read,
 	"erp.create_draft": erp.create_draft,
 	"erp.update": erp.update,
 	"erp.send_email": erp.send_email,
+	"erp.upsert": erp.upsert,
 	"notify.owner": flow.notify_owner,
 }
 NOT_APPROVER = "Only the routine owner can approve this run."
@@ -108,9 +120,26 @@ STUCK = "The run stopped responding."
 REJECTED = "The approval was rejected, so the run stopped."
 DISMISSED = "The approval was dismissed, so the run stopped."
 STOPPED = "You stopped this run."
+# SLC-RC2: how a dry run ends, then what it would have done.
+TEST_DONE = "This was a test. Nothing was changed."
+TEST_NOT_WRITTEN = "A test run never writes."
+# W70: a routine that sends emails always waits for the owner's answer (the email extra).
+MAIL_ASKS = "Every email waits for your answer first."
+NO_MAIL_ACCOUNT = (
+	"Email is not set up on this site yet: there is no outgoing email account, so these emails "
+	"cannot be sent. Ask an administrator to add one."
+)
+WAITS_FOR_ANSWER = "This routine has a run waiting for your answer. Answer it first, then try it again."
 ACTIVE = ("queued", "running", "waiting_approval")
 BUDGET = "The run used all its model calls, so it stopped."
+MODEL_BUSY = "Jarvis was busy with other work, so this run stopped. Run it again in a few minutes."
 INTERNAL = "This step stopped with an error. An administrator can read the Error Log."
+# M-114: a routine that fails this many runs in a row switches itself off and tells the owner.
+MAX_FAILED_RUNS = 3
+SWITCHED_OFF = (
+	"{0} stopped after {1} failed runs in a row, so it is off now. Last error: {2} "
+	"Open the routine to fix it and turn it back on."
+)
 
 
 # Start
@@ -119,6 +148,14 @@ INTERNAL = "This step stopped with an error. An administrator can read the Error
 class RoutineBusy(frappe.ValidationError):
 	"""The routine already has a run in progress. A trigger skips its start on this and
 	says nothing to the person; "Run now" shows the sentence."""
+
+
+class WaitingCard(RoutineBusy):
+	"""SE2: a start from outside (a web call, an app message, a record event) met a run that
+	waits for its owner's answer. The start is kept (``trigger_pending``) until that card is
+	answered or ends, never replaces it. ``run`` is the waiting run."""
+
+	run: str | None = None
 
 
 def _lock_routine(routine: str) -> None:
@@ -139,7 +176,8 @@ def _claim_start(routine: str, key: str | None) -> tuple[str | None, str | None]
 	reads its old snapshot with a plain read, so it would miss the run the start before
 	it just committed and queue a second one. The reads here lock (``for_update``) inside
 	``txn.current_reads``, so they see that run and never fail with 1020, which would
-	drop the caller's whole transaction (a document event runs inside the user's save).
+	drop the caller's whole transaction (a webhook or a kept start runs inside a request
+	or job that has other work in it; a document event starts after the saver's commit).
 	The run row's status is the claim: every end of a run (completed, failed, stopped,
 	expired, rejected, ``reap_stuck_runs`` after a crash) moves it out of ``ACTIVE``."""
 	try:
@@ -157,6 +195,27 @@ def _claim_start(routine: str, key: str | None) -> tuple[str | None, str | None]
 	if busy:
 		frappe.throw(_(BUSY), RoutineBusy)
 	return None, None
+
+
+def _keep_waiting(trigger: str, waiting: str | None) -> None:
+	"""A dry run never replaces a real run that waits for its owner's answer (M-104 ends the
+	waiting run when a new run starts): a test must not throw away real changes the owner has
+	yet to answer. Raises ``RoutineBusy``.
+
+	SE2: nor does a start from outside (``KEPT_BY_CARD``: a web call, an app message, a record
+	or state event). Anyone who can send one more mail or call would otherwise close the owner's
+	card A with no word, and its order is never read again (its never-twice key is taken). The
+	start raises ``WaitingCard``; ``triggers._start`` keeps it and tells the owner once per card.
+	A manual start or a schedule slot still replaces the waiting run (M-104, no stacking): the
+	owner or their own schedule asked for the newer run."""
+	if not waiting:
+		return
+	if trigger == DRY_RUN:
+		frappe.throw(_(WAITS_FOR_ANSWER), RoutineBusy)
+	if trigger in KEPT_BY_CARD:
+		held = WaitingCard(_(WAITS_FOR_ANSWER))
+		held.run = waiting
+		raise held
 
 
 def _replace_waiting(waiting: str | None, new_run: str) -> str:
@@ -210,16 +269,21 @@ def start(
 	row = _routine_row(routine)
 	if not row or row.routine_owner != run_user:
 		frappe.throw(_(NOT_FOUND), frappe.PermissionError)  # the same words for missing and not yours
-	if trigger in ("schedule", "document_event") and not cint(row.enabled):
-		# read fresh: a trigger's cached list can be minutes old. "Run now" and a dry run stay open to the owner.
+	if trigger not in (MANUAL, DRY_RUN) and not cint(row.enabled):
+		# read fresh: a trigger's cached list can be minutes old, and a kept start can be hours
+		# old. "Run now" and a dry run stay open to the owner; every start by itself is refused.
 		frappe.throw(_("This routine is switched off."), frappe.PermissionError)
 	existing, waiting = _claim_start(routine, key)
 	if existing:
 		return existing
-	_count_start(routine)
+	_keep_waiting(trigger, waiting)
 	step_rows = _routine_steps(routine)
 	step_registry.check_steps(step_rows, agent=row.agent)
-	receipt = door.admit(row.agent, run_user, kind="routine")
+	_check_web_call_steps(trigger, step_rows)
+	# {{today}} and {{person.x}} are filled once, into the run's own copy (design 1f).
+	step_rows = placeholders.fill_run(step_rows, run_user)
+	step_registry.check_filled(step_rows)
+	receipt = _admit_and_count(routine, row.agent, run_user, trigger)
 	state = {
 		S.STEPS_KEY: step_rows,
 		S.COMMITTED_KEY: [],
@@ -228,6 +292,8 @@ def start(
 			"max_model_calls": cint(row.max_model_calls) or 60,
 		},
 		S.CONTEXT: context,
+		# What started the run; for a test run, what would start the routine for real.
+		S.START_KEY: (row.trigger_type or MANUAL) if trigger == DRY_RUN else trigger,
 	}
 	if chat:
 		state[S.CHAT_KEY] = chat
@@ -245,6 +311,17 @@ def start(
 		"current_step": cint(first[0]["step_no"]) if first else 0,
 	}
 	return _replace_waiting(waiting, _insert_run(values, state, key, receipt))
+
+
+def _check_web_call_steps(trigger: str, step_rows: list) -> None:
+	"""SQ14 again at the start of every web call run: such a run may only make new records and
+	find records (``trigger_webhook.steps_refusal``), whatever passed the receiver."""
+	if trigger != "webhook":
+		return
+	from jarvis.agents import trigger_webhook
+
+	if refusal := trigger_webhook.steps_refusal(step_rows):
+		frappe.throw(_(refusal), frappe.PermissionError)
 
 
 def _insert_run(values: dict, state: dict, key: str | None, receipt) -> str:
@@ -280,9 +357,29 @@ def _starts_key(routine: str) -> str:
 	return frappe.cache.make_key(STARTS_KEY.format(routine=routine, hour=hour))
 
 
+def door_kind(trigger: str) -> str:
+	"""The door's kind of run for a trigger: a dry run is a ``try`` (BLD-1: the one routine run a
+	draft agent allows, its owner's test), every other trigger a ``routine``."""
+	return "try" if trigger == DRY_RUN else "routine"
+
+
+def _admit_and_count(routine: str, agent: str, run_user: str, trigger: str):
+	"""``door.admit``, then the hourly count. The door first, so a start the door refuses (agents
+	paused, access lost, a draft agent, the day's budget used) uses none of the routine's hourly
+	starts; a start the hourly count refuses gives its admission back (``_refund``), so it uses no
+	run of the day's budget either."""
+	receipt = door.admit(agent, run_user, kind=door_kind(trigger))
+	try:
+		_count_start(routine)
+	except Exception:
+		_refund(receipt)
+		raise
+	return receipt
+
+
 def _count_start(routine: str) -> None:
-	"""At most ``MAX_STARTS_PER_HOUR`` starts per routine per clock hour. Counted before
-	``door.admit``, so a refused start uses no run of the budget. Fails closed."""
+	"""At most ``MAX_STARTS_PER_HOUR`` starts per routine per clock hour, counted after
+	``door.admit`` (``_admit_and_count``). Fails closed."""
 	from redis.exceptions import RedisError
 
 	key = _starts_key(routine)
@@ -361,6 +458,8 @@ def resume(run: str, decided_by: str | None = None) -> None:
 	if problem:
 		_finish(run, "failed", problem)
 		return
+	if _paused(run):
+		return
 	no = cint(row.current_step)
 	frappe.db.set_value(RUN_STEP, {"run": run, "step_no": no, "status": "waiting"}, "status", "ok")
 	state[S.APPROVER_KEY] = approver
@@ -399,6 +498,9 @@ def _drive(run: str, token: str | None = None) -> None:
 	model_calls = cint(row.model_calls)
 	exceptions = _loads(row.exceptions_json) or []
 	summary_line = None
+	# SLC-RC2 "Try it": reads and think steps run for real; the plan is prepared at the first
+	# write step and the run ends there. No write step runs, no notice is sent.
+	test = row.trigger == DRY_RUN
 	# The broker, the memory tools and the document triggers read both flags
 	# (``user_agents.agent_context``): this call is a routine step of this agent.
 	previous = (frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent)
@@ -415,9 +517,15 @@ def _drive(run: str, token: str | None = None) -> None:
 				# unshared, switched off or disabled since the last step: read nothing more
 				_finish(run, "failed", _(LOST_ACCESS))
 				return
+			if _paused(run):
+				return
 			spec = step_registry.STEPS[step_row["step"]]
 			todo = [(step_row, spec)]
-			if spec.kind == "commit" and plan.snapshot(state)[1] is None:
+			writes = spec.kind == "commit" or spec.writes
+			if test and writes:
+				# A test stops at its first write: only the plan, never the write itself.
+				todo = []
+			if writes and plan.snapshot(state)[1] is None:
 				# Before the first write: prepare every change once (and ask, when set).
 				todo.insert(0, ({"step_no": step_row.get("step_no"), "step": PREPARE}, PREPARE_SPEC))
 			for this_row, this_spec in todo:
@@ -435,20 +543,57 @@ def _drive(run: str, token: str | None = None) -> None:
 					model_calls=model_calls,
 					exceptions=exceptions,
 					job_token=token,
+					test=test,
 				)
 				outcome = _run_step(ctx, this_row, this_spec)
 				model_calls = ctx.model_calls
 				summary_line = ctx.summary_line or summary_line
 				if outcome != "ok":
 					return
+			if test and writes:
+				break
 		final = frappe.db.get_value(RUN, run, ["status", "job_token"], as_dict=True)
 		if final.status == "running" and final.job_token == token:
+			if test:
+				# A finished test is no error: its note ("This was a test...") is built from the
+				# run's `test` flag where it is shown (RunDTO `test`, ``run_reply``), never stored here.
+				# Its own closing line is kept in the state for that note (``test_line``).
+				if summary_line:
+					state[S.CLOSING_KEY] = summary_line
+					frappe.db.set_value(RUN, run, "state_json", S.dumps(state))
+				_finish(run, "completed", None)
+				return
 			summary_line = _with_notes(state, summary_line)
 			_finish(run, "completed", summary_line)
 			if summary_line:
-				_notify_done(run, summary_line)
+				_notify_done(run, summary_line, state)
 	finally:
 		frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent = previous
+
+
+def test_line(state: dict) -> str:
+	"""What a finished test run tells the person in the chat: it changed nothing, then each line
+	of the plan it prepared, or the run's own closing line when it prepared nothing to change
+	(``S.CLOSING_KEY``), then the changes it refused or skipped (``_with_notes``)."""
+	_no, snap = plan.snapshot(state)
+	will = [w for w in (snap or {}).get("will") or [] if isinstance(w, str)]
+	if not (snap or {}).get("items"):
+		line = state.get(S.CLOSING_KEY)
+		will = [line] if isinstance(line, str) and line else []
+	return _with_notes(state, " ".join([_(TEST_DONE), *will]))
+
+
+def _paused(run: str) -> bool:
+	"""BASE-7: the site paused every agent since this run was admitted. The run ends
+	"stopped" (never "failed": a pause is no fault of the routine, so it does not count to
+	the switch-off after ``MAX_FAILED_RUNS``) with the pause sentence, before its next step.
+	``user_agents.is_paused`` fails closed: an unreadable switch stops the run too."""
+	if not user_agents.is_paused():
+		return False
+	# An approved run that never resumed: its waiting step did not run.
+	frappe.db.set_value(RUN_STEP, {"run": run, "status": "waiting"}, "status", "skipped")
+	_finish(run, "stopped", _(user_agents.PAUSED_SENTENCE))
+	return True
 
 
 def _with_notes(state: dict, line: str | None) -> str | None:
@@ -463,25 +608,81 @@ def _prepare(ctx: S.StepContext, params: dict) -> dict:
 	"""Build every change the write steps from here on will make (``steps.plan.build``) and
 	keep it as the run's plan. "Ask me first" (read fresh) with changes: ask and park. No
 	change: the writes write nothing and the run ends "Nothing to change."."""
-	ask = bool(cint(frappe.db.get_value(ROUTINE, ctx.routine, "ask_first")))
+	# A test run never asks: it ends right after this step (SLC-RC2).
+	ask = not ctx.test and bool(cint(frappe.db.get_value(ROUTINE, ctx.routine, "ask_first")))
+	# Routine app steps (slice 2): a plan that follows text from outside (a web call's or an app
+	# message's data) always asks, unless the owner allowed it (``apps_by_itself``).
+	outside = outside_text.plan_source(ctx.state, ctx.routine, ctx.step_no)
+	if outside and not ctx.test and not outside_text.by_itself(ctx.routine, ctx.state):
+		ask = True
 	before = len(ctx.exceptions)
-	entries = plan.build(ctx)
+	repeat = bool(outside and not ctx.test and outside_text.already(ctx.state, ctx.routine, ctx.run))
+	entries = [] if repeat else plan.build(ctx)
+	# BASE-6: a change above the agent's money cap always asks, even in "Run by itself" (never a
+	# silent block). Its line goes on the card, which the approval's digest covers.
+	cap = plan.money_cap(ctx.agent)
+	over = plan.over_cap(entries, cap)
+	# W70: an email is sent only after the owner's answer, even in "Run by itself" (money-cap
+	# style). Set before ``asked``, so the trial below cannot drop it.
+	mail = _mail_lines(entries)
+	if mail and not ctx.test:
+		ask = True
+	asked = ask
+	if over and not ctx.test:
+		ask = True
+	if ask and entries and not ctx.test:
+		# W55: the card is next. A change that can never save never reaches it: each one is tried
+		# once, as the run person, and undone (``steps.trial``); a failed one is set aside.
+		kept = trial.check(ctx, entries)
+		# SE1: the trial's row locks (naming series rows, target rows) outlive its rolled back
+		# savepoint, so release them now, before the card is built and the run parks. Safe here: no
+		# write of this run is half done. A real write commits its item, its committed key and the
+		# never-twice mark together (``_persist_committed``), and only the write steps after this
+		# plan step do that. What is uncommitted now is the run's own bookkeeping (step and model
+		# call counters), which every ``charge_model_call`` commits the same way, and the plan itself,
+		# which is built in memory (``ctx.state``) and stored by the caller after this step.
+		_commit()
+		if len(kept) != len(entries):
+			entries = kept
+			over = plan.over_cap(entries, cap)
+			ask = asked or bool(over)
+	taint = [outside_text.line(outside)] if outside and entries else []
 	snapshot = {
 		"run": ctx.run,
 		"ask": bool(ask and entries),
 		"request": None,
 		"items": entries,
 		"digest": None,
-		"will": plan.will(ctx.state, entries, ctx.step_no),
+		"will": [*plan.will(ctx.state, entries, ctx.step_no), *taint, *over, *(mail if entries else [])],
 		"skipped": [],
+		"outside": outside if entries else None,
 	}
 	ctx.state.setdefault(S.GATE_KEY, {})[str(ctx.step_no)] = snapshot
 	if not entries:
 		# Every item the run set aside counts here, the ones before this step too.
-		ctx.summary_line = _nothing(len(ctx.exceptions))
+		ctx.summary_line = _(outside_text.ALREADY) if repeat else _nothing(len(ctx.exceptions))
 	elif snapshot["ask"]:
 		routine_ask.ask(ctx, snapshot, len(ctx.exceptions) - before)
 	return {"changes": len(entries), "ask": snapshot["ask"], "will": snapshot["will"]}
+
+
+def _mail_lines(entries: list[dict]) -> list[str]:
+	"""The card lines of a plan that sends email, else ``[]``: ``MAIL_ASKS``, and
+	``NO_MAIL_ACCOUNT`` when no outgoing email account can send for the run person (the session
+	user here), so the owner reads it before answering. The send step itself still fails with
+	``email_not_set_up`` in that case. Each change's own line names its address ("Email
+	<address> about ...")."""
+	sends = [e for e in entries if e.get("tool") == "send_email"]
+	if not sends:
+		return []
+	from jarvis.tools.send_email import require_outgoing_account
+
+	try:
+		require_outgoing_account([(e.get("args") or {}).get("doctype") for e in sends])
+	except frappe.OutgoingEmailError:
+		frappe.clear_messages()
+		return [_(MAIL_ASKS), _(NO_MAIL_ACCOUNT)]
+	return [_(MAIL_ASKS)]
 
 
 def _nothing(set_aside: int) -> str:
@@ -543,16 +744,26 @@ def _run_step(ctx: S.StepContext, step_row: dict, spec=None) -> str:
 		_record(ctx, base, "error", started, code="budget_used", message=_(BUDGET))
 		_finish(ctx.run, "stopped", _(BUDGET), ctx=ctx, label=ctx.label)
 		return "stopped"
+	except S.ModelBusy:
+		# R14: no model slot came free in time. Stopped, never failed, so it does not count
+		# toward the routine switching itself off; the owner is told and runs it again.
+		_rollback_to(savepoint)
+		_record(ctx, base, "error", started, code="model_busy", message=_(MODEL_BUSY))
+		_finish(ctx.run, "stopped", _(MODEL_BUSY), ctx=ctx, label=ctx.label)
+		return "stopped"
 	except S.StepError as e:
 		_rollback_to(savepoint)
 		_record(ctx, base, "error", started, code=e.code, message=e.message)
 		_finish(ctx.run, "failed", e.message, ctx=ctx, label=ctx.label)
 		return "failed"
-	except Exception:
+	except Exception as exc:
 		_rollback_to(savepoint)
 		log = frappe.log_error(title=f"Routine step failed: {ctx.run} step {ctx.step_no}")
-		_record(ctx, base, "error", started, code="internal", message=_(INTERNAL), log=log)
-		_finish(ctx.run, "failed", _(INTERNAL), ctx=ctx, label=ctx.label)
+		# BASE-3: a refused, missing or invalid record reads as its kind, never as "an error".
+		kind, words = error_words.for_exception(exc)
+		code = kind if kind != error_words.FAILED else "internal"
+		_record(ctx, base, "error", started, code=code, message=words, log=log)
+		_finish(ctx.run, "failed", words, ctx=ctx, label=ctx.label)
 		return "failed"
 	out_name = (step_row.get("out") or "").strip()
 	if out_name:
@@ -560,6 +771,8 @@ def _run_step(ctx: S.StepContext, step_row: dict, spec=None) -> str:
 		lineage = ctx.state.setdefault(S.SOURCES_KEY, {})
 		for suffix, pointers in ctx.out_sources.items():
 			lineage[f"{out_name}.{suffix}" if suffix else out_name] = pointers
+		if ctx.out_read is not None:
+			ctx.state.setdefault(S.READ_KEY, {})[out_name] = ctx.out_read
 	_record(ctx, base, "ok", started, output=output)
 	# The prepare step stays on its write step: that step runs next.
 	nxt = ctx.step_no if spec.name == PREPARE else _next_step_no(ctx.state, ctx.step_no)
@@ -630,6 +843,10 @@ def decide_gate(request, decision: str, approve: bool) -> dict:
 def _check_writer(ctx: S.StepContext) -> str:
 	"""Who a write step writes as: the routine owner (who is the run person), who may still
 	use the agent; after "Ask me first", only once that owner approved the run."""
+	if ctx.test:
+		# Fail closed: the runner never runs a write step in a test; if one gets here anyway,
+		# nothing is written.
+		raise S.StepError("test_run", _(TEST_NOT_WRITTEN))
 	owner = frappe.db.get_value(ROUTINE, ctx.routine, "routine_owner")
 	if ctx.run_user != owner:
 		raise S.StepError("not_owner", _(NOT_OWNER))
@@ -650,6 +867,8 @@ def _persist_committed(ctx: S.StepContext) -> None:
 def _reload_committed(ctx: S.StepContext) -> None:
 	stored = _loads(frappe.db.get_value(RUN, ctx.run, "state_json")) or {}
 	ctx.state[S.COMMITTED_KEY] = list(stored.get(S.COMMITTED_KEY) or [])
+	# What the stored writes made, with the keys (1i-2): never a record of a write that is gone.
+	ctx.state[S.CHAIN_KEY] = dict(stored.get(S.CHAIN_KEY) or {})
 
 
 # Retry
@@ -676,11 +895,12 @@ def retry(run: str, by: str) -> str:
 	existing, waiting = _claim_start(row.routine, key)
 	if existing:
 		return existing
-	_count_start(row.routine)
+	_keep_waiting(row.trigger, waiting)
 	old = _state(row)
 	rows = old.get(S.STEPS_KEY) or []
 	step_registry.check_steps(rows, agent=routine.agent)
-	receipt = door.admit(routine.agent, by, kind="routine")
+	_check_web_call_steps(row.trigger, rows)
+	receipt = _admit_and_count(row.routine, routine.agent, by, row.trigger)
 	start_no = cint(row.current_step)
 	before = {
 		(r.get("out") or "").strip()
@@ -698,6 +918,12 @@ def retry(run: str, by: str) -> str:
 			S.SOURCES_KEY: {
 				k: v for k, v in (old.get(S.SOURCES_KEY) or {}).items() if k.split(".", 1)[0] in before
 			},
+			S.READ_KEY: {k: v for k, v in (old.get(S.READ_KEY) or {}).items() if k in before},
+			# what the committed writes made: a retry goes on with each item's chain (1i-2)
+			S.CHAIN_KEY: old.get(S.CHAIN_KEY) or {},
+			# the drafts the committed writes made, for the owner's review (STEP-3)
+			S.DRAFTS_KEY: old.get(S.DRAFTS_KEY) or [],
+			S.START_KEY: old.get(S.START_KEY) or routine.trigger_type or MANUAL,
 		}
 	)
 	values = {
@@ -743,6 +969,9 @@ def stop(run: str, by: str, *, commit: bool = True) -> None:
 		routine_ask.close_card(run, "Expired", _(STOPPED))
 	frappe.db.set_value(RUN_STEP, {"run": run, "status": "waiting"}, "status", "skipped")
 	frappe.db.set_value(RUN, run, {"status": "stopped", "finished_at": now_datetime(), "error": _(STOPPED)})
+	# SE9: an Approved run that was stopped half way says how many changes landed (a Pending one
+	# was dismissed above, which ``record_apply`` leaves alone).
+	routine_ask.record_apply(run, "stopped", _(STOPPED))
 	if commit:
 		_commit()
 
@@ -757,16 +986,112 @@ def _finish(
 	if ctx is not None:
 		values.update(_progress(ctx))
 	frappe.db.set_value(RUN, run, values)
-	if status in ("failed", "stopped") and notify:
+	if status in ("completed", "failed", "stopped"):
+		routine_ask.record_apply(run, status, error, ctx.state if ctx is not None else None)
+	count = True
+	if frappe.db.get_value(RUN, run, "trigger") == DRY_RUN:
+		# A test run neither counts to the switch-off nor resets it, and sends no notice: the
+		# person who tried it reads the result where they tried it (run view, chat).
+		count, notify = False, False
+	switched_off = count and _count_failures(run, status)
+	if switched_off:
+		# One notice on the third failure: the routine is off now (M-114). With a commit the
+		# Telegram part is the owner's message with buttons, sent below (BASE-4).
+		_notify_switched_off(run, error, channel=not commit)
+	elif status in ("failed", "stopped") and notify:
 		_notify_failure(run, error, label)
 	if commit:
 		_commit()
 		run_reply.tell(run, status, label=label)
+		if switched_off:
+			_tell_switched_off(run, error)
 
 
-def _notify_done(run: str, line: str) -> None:
+def _count_failures(run: str, status: str) -> bool:
+	"""M-114: count failed runs in a row on the routine (``failed_runs``); a completed run
+	sets the count back to 0. A stopped run (a person stopped it, its budget or its time ran
+	out) does not count either way. On the ``MAX_FAILED_RUNS``th failure in a row an enabled
+	routine switches itself off; True then. "Run now" still works on an off routine, so a
+	routine that is off already only counts. Never raises: a run always ends."""
+	if status not in ("failed", "completed"):
+		return False
+	savepoint = f"routine_fails_{frappe.generate_hash(length=8)}"
+	try:
+		frappe.db.savepoint(savepoint)
+		routine = frappe.db.get_value(RUN, run, "routine")
+		# system context: the routine of a run this runner ends
+		row = frappe.db.get_value(
+			ROUTINE, routine, ["name", "enabled", "failed_runs"], as_dict=True, for_update=True
+		)
+		if not row:
+			return False
+		if status == "completed":
+			if cint(row.failed_runs):
+				frappe.db.set_value(ROUTINE, row.name, "failed_runs", 0, update_modified=False)
+			return False
+		count = cint(row.failed_runs) + 1
+		values = {"failed_runs": count}
+		switch_off = count >= MAX_FAILED_RUNS and cint(row.enabled)
+		if switch_off:
+			values.update({"enabled": 0, "next_run_at": None})
+		frappe.db.set_value(ROUTINE, row.name, values, update_modified=bool(switch_off))
+		if switch_off:
+			from jarvis.agents import triggers
+
+			triggers.clear_cache()  # a cached event map would still start it
+		return bool(switch_off)
+	except Exception:
+		_rollback_to(savepoint)
+		frappe.log_error(title=f"Routine failure count failed: {run}")
+		return False
+
+
+def _notify_switched_off(run: str, error: str | None, *, channel: bool = True) -> None:
+	"""Bell and the routine's group: "<routine> stopped after 3 failed runs. Last error: ...".
+	The bell opens the routine, where the person turns it back on. ``channel`` off: the owner's
+	Telegram message is sent after the commit (``_tell_switched_off``)."""
+	row, title, text = _switched_off_words(run, error)
+	routine = frappe.db.get_value(ROUTINE, row.routine, "agent")
+	_notify(
+		row.run_user,
+		routine,
+		_("Routine {0} is off").format(title),
+		text,
+		channel=channel,
+		link=(ROUTINE, row.routine),
+	)
+
+
+def _switched_off_words(run: str, error: str | None):
+	"""``(run row, routine title, the plain notice)`` of a routine that switched itself off."""
+	row = frappe.db.get_value(RUN, run, ["run_user", "routine"], as_dict=True)
+	title = frappe.db.get_value(ROUTINE, row.routine, "title") or row.routine
+	return row, title, _(SWITCHED_OFF).format(title, MAX_FAILED_RUNS, S.plain(error or _("not known")))
+
+
+def _tell_switched_off(run: str, error: str | None) -> None:
+	"""BASE-4: ONE Telegram message to the owner, after the commit, with [Open] and [Turn back
+	on] (``telegram_turn_on``). When it cannot go (no Telegram, no link, a refused send) the
+	plain notice goes to the linked channel as it did before. Never raises."""
+	from jarvis.agents import telegram_turn_on
+
+	if telegram_turn_on.send_notice(run, error, MAX_FAILED_RUNS):
+		return
+	try:
+		from jarvis.agents import channels
+
+		row, title, text = _switched_off_words(run, error)
+		agent = frappe.db.get_value(ROUTINE, row.routine, "agent")
+		if agent:
+			channels.send(row.run_user, agent, text, subject=_("Routine {0} is off").format(title))
+	except Exception:
+		frappe.log_error(title="Routine channel notice failed")
+
+
+def _notify_done(run: str, line: str, state: dict | None = None) -> None:
 	"""Tell the owner how a run ended when it has a closing line (nothing to change, changes
-	refused or skipped), in the same words as the run."""
+	refused or skipped), in the same words as the run. The routine's group gets the counts only
+	(``state``: the run's own state, OD1)."""
 	row = frappe.db.get_value(RUN, run, ["run_user", "routine"], as_dict=True)
 	routine = frappe.db.get_value(ROUTINE, row.routine, ["title", "agent"], as_dict=True) or frappe._dict()
 	_notify(
@@ -776,6 +1101,7 @@ def _notify_done(run: str, line: str) -> None:
 		line,
 		channel=not from_telegram(run),
 		routine=row.routine,
+		group_text=run_reply.group_counts(state or {}),
 	)
 
 
@@ -805,34 +1131,44 @@ def from_telegram(run: str) -> bool:
 
 
 def _notify(
-	user: str, agent: str | None, subject: str, text: str, *, channel: bool = True, routine: str | None = None
+	user: str,
+	agent: str | None,
+	subject: str,
+	text: str,
+	*,
+	channel: bool = True,
+	routine: str | None = None,
+	link: tuple[str, str] | None = None,
+	group_text: str = "",
 ) -> str | None:
 	"""A notice in the person's bell, plus their linked channel (unless ``channel`` is off)
 	when the channels module has ``send``, plus the routine's Telegram group when it has one
-	(Amendments 29, slice 2: ``None``, ``"sent"`` or the fall-back sentence). Best effort:
-	never raises."""
+	(Amendments 29, slice 2: ``None``, ``"sent"`` or the fall-back sentence). The group gets the
+	subject and ``group_text`` ONLY, never ``text`` (OD1): pass the counts line
+	(``run_reply.group_counts``), nothing else. Best effort: never raises."""
 	group = None
 	if routine:
 		try:
 			from jarvis.agents import telegram_groups
 
-			group = telegram_groups.send_routine_message(routine, subject, text)
+			group = telegram_groups.send_routine_message(routine, subject, group_text)
 		except Exception:
 			frappe.log_error(title="Routine group message failed")
 			group = "failed"
 		if group not in (None, "sent"):
 			frappe.log_error(title="Routine group message fell back", message=f"routine={routine}")
 	try:
-		frappe.get_doc(
-			{
-				"doctype": "Notification Log",
-				"for_user": user,
-				"type": "Alert",
-				# The bell renders both as HTML: a title or template is text, never markup.
-				"subject": frappe.utils.escape_html(subject[:140]),
-				"email_content": frappe.utils.escape_html(text or ""),
-			}
-		).insert(ignore_permissions=True)
+		notice = {
+			"doctype": "Notification Log",
+			"for_user": user,
+			"type": "Alert",
+			# The bell renders both as HTML: a title or template is text, never markup.
+			"subject": frappe.utils.escape_html(subject[:140]),
+			"email_content": frappe.utils.escape_html(text or ""),
+		}
+		if link:
+			notice.update({"document_type": link[0], "document_name": link[1]})
+		frappe.get_doc(notice).insert(ignore_permissions=True)
 	except Exception:
 		frappe.log_error(title="Routine notice failed")
 	try:
@@ -931,6 +1267,14 @@ def _write(tool: str, args: dict, run: str, provenance: str = "approval") -> dic
 	return api.dispatch_confirmed(tool, args, provenance=provenance, provenance_name=run, uncarded=True)
 
 
+def _trial_write(tool: str, args: dict, run: str) -> dict:
+	"""A write tried before the card (``steps.trial``): the envelope ``_write`` would give, with
+	nothing recorded. Inside the trial's preview sandbox, never committed."""
+	from jarvis import api
+
+	return api.trial_write(tool, args, run)
+
+
 def _commit() -> None:
 	# The runner is a background job: the runtime commits only when the job ends, but
 	# the run status and each committed item's key must be on disk before the next
@@ -957,7 +1301,17 @@ def _routine_row(routine: str):
 	row = frappe.db.get_value(
 		ROUTINE,
 		routine,
-		["name", "agent", "routine_owner", "title", "version", "max_items", "max_model_calls", "enabled"],
+		[
+			"name",
+			"agent",
+			"routine_owner",
+			"title",
+			"version",
+			"max_items",
+			"max_model_calls",
+			"enabled",
+			"trigger_type",
+		],
 		as_dict=True,
 	)
 	return row or None

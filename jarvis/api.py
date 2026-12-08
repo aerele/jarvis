@@ -22,6 +22,7 @@ from jarvis.exceptions import (
 	FeatureDisabledError,
 	InvalidArgumentError,
 	JarvisError,
+	MainChatRoutineRefused,
 	PermissionDeniedError,
 	PreviewSandboxLost,
 	RunDisarmedError,
@@ -299,8 +300,10 @@ def call_tool(tool: str, args: dict | str | None = None, result_mode: str | None
 	``_dispatch_and_wrap``, which records the tools that failed (the flag below
 	keeps those from being counted twice). A 401 from a caller nobody knows is
 	not recorded: it is an internet probe, or a plugin-auth rejection that is
-	already in the Error Log."""
+	already in the Error Log. Nor is this site's own throwaway session being refused
+	(see the unknown-session branch of ``_call_tool``)."""
 	frappe.local.jarvis_tool_failure_recorded = False
+	frappe.local.jarvis_call_tool_expected_refusal = False
 	frappe.local.jarvis_call_tool_user = None
 	# A stale-device refusal can happen before normal delegate dispatch.  Reset
 	# this request marker here so an outer failure reporter can still use the
@@ -434,6 +437,14 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 		if not plugin_user:
 			_record_foreign_session(session_key)
 			_record_auth_rejected("unknown_session")  # activity, plan 4.3(5)
+			# This site's own throwaway sessions (prewarm, titles, polish) never get a
+			# chat row, and every run's memory warm-up lands here. That refusal is
+			# expected, so it is not an admin error. Any other key, a real chat that
+			# lost its row or a copied site's, still is.
+			from jarvis.chat import session_claims
+
+			if session_claims.is_throwaway(session_key):
+				frappe.local.jarvis_call_tool_expected_refusal = True
 			frappe.local.response.http_status_code = 400
 			return _error(
 				"InvalidArgumentError",
@@ -3024,8 +3035,10 @@ _LEARNING_ENTRY_PREFIXES = ("jarvis.chat.personalise_api.", "jarvis.chat.voice_n
 # parks a confirm card in EVERY mode (auto mode, "confirm all", an armed macro, an approved
 # skill run), like the braked tools: ``_run_tool`` adds them to ``_must_card``. A routine run is
 # not a session (``agent_context().routine``): its writes wait on the routine's approval gate.
+# W70: ``send_email`` too (the email extra): an agent's email asks first in every mode,
+# an approved skill run and "confirm all" included.
 _AGENT_ALWAYS_CARD = frozenset(
-	{"create_doc", "update_doc", "delete_doc", "submit_doc", "cancel_doc", "run_method"}
+	{"create_doc", "update_doc", "delete_doc", "submit_doc", "cancel_doc", "run_method", "send_email"}
 )
 
 
@@ -3862,7 +3875,9 @@ def _translate_write_error(
 	# Don't repeat the message under "Show details".
 	if detail and detail == strip_html(message).strip():
 		detail = ""
-	envelope = _error(code, message, detail=detail, hint=_hint_for(code, detail, kind=kind))
+	# The message of a main-chat routine refusal is its own how-to: no generic hint under it.
+	hint = "" if isinstance(e, MainChatRoutineRefused) else _hint_for(code, detail, kind=kind)
+	envelope = _error(code, message, detail=detail, hint=hint)
 	envelope["error"]["kind"] = kind
 	return envelope
 
@@ -4065,6 +4080,7 @@ def _dispatch_and_wrap(
 	provenance: str = "chat",
 	provenance_name: str = "",
 	precheck=None,
+	trial: bool = False,
 ) -> dict:
 	"""Dispatch + translate exceptions into the ``{ok, data}`` / ``{ok, error}``
 	envelope + audit write tools. This is the shared core of ``_run_tool``'s
@@ -4090,7 +4106,12 @@ def _dispatch_and_wrap(
 
 	``precheck`` (a guarded structure write's checks, run again under its lock) runs
 	first, inside the same translation and audit: what it raises is this call's
-	failure, and the tool is never dispatched."""
+	failure, and the tool is never dispatched.
+
+	``trial`` (a routine's check before its card, ``trial_write``): the same dispatch and the
+	same error translation, but nothing is recorded: no audit line, no Agent Write row, no
+	activity event, no server-error buffer entry. The caller runs it inside the preview
+	sandbox, which undoes the database; those sinks are the ones a rollback cannot undo."""
 	mark = _msglog_mark()
 	sp = f"jarvis_{frappe.generate_hash(length=10)}" if is_write else None
 	if sp:
@@ -4127,7 +4148,7 @@ def _dispatch_and_wrap(
 		if _is_private_app_learning_tool(tool):
 			envelope = {"ok": False, "error": _app_learning_safe_error(tool)}
 		if envelope is None:  # unexpected - audit then re-raise to Frappe (500)
-			if is_write:
+			if is_write and not trial:
 				audit.record(
 					tool=tool,
 					args=_app_learning_audit_args(tool, args),
@@ -4166,7 +4187,7 @@ def _dispatch_and_wrap(
 					clear_realtime_log()
 				else:
 					frappe.local._realtime_log = saved_realtime
-		if is_write:
+		if is_write and not trial:
 			err_obj = envelope["error"]
 			audit.record(
 				tool=tool,
@@ -4201,17 +4222,18 @@ def _dispatch_and_wrap(
 			_record_read_failure(tool, args, envelope)
 		# The agent got {ok: false}, a 200, so no other error lane sees it. Placed
 		# after every rollback above so the row rides the envelope's commit.
-		from jarvis import api_errors
+		if not trial:
+			from jarvis import api_errors
 
-		api_errors.record_tool_failure(tool, _app_learning_safe_error(tool, envelope.get("error")))
-		frappe.local.jarvis_tool_failure_recorded = True
+			api_errors.record_tool_failure(tool, _app_learning_safe_error(tool, envelope.get("error")))
+			frappe.local.jarvis_tool_failure_recorded = True
 		return envelope
 	if sp:
 		try:
 			frappe.db.release_savepoint(sp)
 		except Exception:
 			pass
-	if is_write:
+	if is_write and not trial:
 		_record_tool_audit(tool, args, data)
 		# Manager audit: a dispatched write (one metadata-only row; bulk collapses
 		# to one row + bulk_count). Own savepoint, never commits. Use envelope_ok
@@ -4233,8 +4255,9 @@ def _dispatch_and_wrap(
 		)
 	# Activity events (plan 4.3(1)): after the savepoint release, so they ride the
 	# envelope's commit like the Agent Write row above.
-	_record_tool_activity(tool, args, data, is_write=is_write)
-	if not envelope_ok(tool, {"ok": True, "data": data}):
+	if not trial:
+		_record_tool_activity(tool, args, data, is_write=is_write)
+	if not trial and not envelope_ok(tool, {"ok": True, "data": data}):
 		# A connector call that dispatched but answered {ok: false} inside its own
 		# envelope: the agent got a failure under an outer ok:true, so no failure
 		# branch above saw it.
@@ -4257,6 +4280,7 @@ def dispatch_confirmed(
 	allow_risky: bool = False,
 	uncarded: bool = False,
 	conversation: str | None = None,
+	trial: bool = False,
 ) -> dict:
 	"""Execute a confirmed gated write. Public seam used by ``confirm_tool``
 	AFTER ``pending_confirm.consume`` has validated owner + single-use. Runs
@@ -4287,7 +4311,13 @@ def dispatch_confirmed(
 	before the claim):
 	any other caller gets the structure refusal. Its checks run again under the lock,
 	the ALTER waits only a few seconds for the table, a refusal by the database is
-	enveloped in plain words, and its failure is never fixable (E3)."""
+	enveloped in plain words, and its failure is never fixable (E3).
+
+	``trial`` (``trial_write``, a routine checking a change before it asks): every guard and
+	the dispatch run as they do for the real write, but no audit line, Agent Write row,
+	activity event or refusal row is recorded. Only ``trial_write`` passes it, inside the
+	preview sandbox."""
+	from jarvis.connectors import approval as connector_approval
 	from jarvis.tools import _guarded_structure, _write_risk
 
 	if tool == "call_connector" and (refusal := _agent_connector_refusal(args, conversation)):
@@ -4303,7 +4333,9 @@ def dispatch_confirmed(
 	try:
 		risk = _write_risk.check(tool, args, guarded=allow_risky)
 	except WriteRefusedError as e:
-		return _refuse_risky_write(tool, args, e, provenance=provenance, provenance_name=provenance_name)
+		return _refuse_risky_write(
+			tool, args, e, provenance=provenance, provenance_name=provenance_name, trial=trial
+		)
 	guarded = _guarded_structure.handler_for(risk, args)
 	# Its form's lock must be held (the card's own confirm), and the call must be in
 	# the exact form the park sealed: a doctype in another letter case would still
@@ -4314,7 +4346,7 @@ def dispatch_confirmed(
 	):
 		refusal = _write_risk.refusal_of(tool, args)
 		return _refuse_risky_write(
-			tool, args, refusal, provenance=provenance, provenance_name=provenance_name
+			tool, args, refusal, provenance=provenance, provenance_name=provenance_name, trial=trial
 		)
 	if tool == "run_import" and risk == "sensitive":
 		# Also at Confirm: an import parked before this rule (its card sampled a few
@@ -4322,6 +4354,13 @@ def dispatch_confirmed(
 		return _refuse_sensitive_import(tool, args, provenance=provenance, provenance_name=provenance_name)
 	allow = _write_risk.allow_entries(tool, args) if allow_risky else []
 	fence = _write_risk.no_commit_fence() if uncarded and tool in _FENCED_TOOLS else nullcontext()
+	# A connector call from a card a person confirmed: that click approves this one
+	# call, so an app that asks a person to approve each call (Gmail sends) gets
+	# "allow once" (jarvis.connectors.approval). Never for an uncarded run, which
+	# nobody looked at: the broker refuses that call instead.
+	confirmed = (
+		connector_approval.person_confirmed() if tool == "call_connector" and not uncarded else nullcontext()
+	)
 	# An uncarded write may not delete or cancel a document, however it gets there
 	# (_write_risk.brake_doc_event): those verbs always park a card. A run_method
 	# picks its own code, so it may not even nest one in another save.
@@ -4330,6 +4369,7 @@ def dispatch_confirmed(
 			allow, brake=uncarded, brake_nested=uncarded and tool == "run_method"
 		) as state,
 		fence,
+		confirmed,
 		_guarded_structure.short_lock_wait() if guarded is not None else nullcontext(),
 	):
 		mark = _msglog_mark()
@@ -4341,6 +4381,7 @@ def dispatch_confirmed(
 				provenance=provenance,
 				provenance_name=provenance_name,
 				precheck=guarded.check if guarded is not None else None,
+				trial=trial,
 			)
 		except Exception as e:
 			# The ALTER was refused for row size (MariaDB 1118): the known way for a
@@ -4354,7 +4395,7 @@ def dispatch_confirmed(
 	# One line per sensitive record the card's allow actually let through (none when
 	# a confirmed call touched nothing sensitive).
 	outcome = "applied" if result.get("ok") else "failed"
-	for doctype, name in state.admitted:
+	for doctype, name in [] if trial else state.admitted:
 		_write_risk.log_line(
 			risk if guarded is not None else "sensitive",
 			doctype,
@@ -4364,6 +4405,17 @@ def dispatch_confirmed(
 			provenance=provenance,
 		)
 	return result
+
+
+def trial_write(tool: str, args: dict, run: str = "") -> dict:
+	"""A routine run's write, tried and recorded nowhere: the envelope ``runner._write`` would
+	get for the same call, with no audit line, row or event. The CALLER must hold the preview
+	sandbox (``steps.trial.check``) so the database, the queued jobs and the after-commit
+	callbacks are undone; this runs the one write inside it, as the session user, through
+	the same guards (``dispatch_confirmed``, uncarded)."""
+	return dispatch_confirmed(
+		tool, args, provenance="auto_apply", provenance_name=run, uncarded=True, trial=True
+	)
 
 
 def _level_method_refusal(args) -> str | None:
@@ -4427,10 +4479,17 @@ _FENCED_TOOLS = frozenset({"create_doc", "update_doc"})
 
 
 def _refuse_risky_write(
-	tool: str, args: dict, e: WriteRefusedError, *, provenance: str = "chat", provenance_name: str = ""
+	tool: str,
+	args: dict,
+	e: WriteRefusedError,
+	*,
+	provenance: str = "chat",
+	provenance_name: str = "",
+	trial: bool = False,
 ) -> dict:
 	"""Refuse a write the risk guard will not run: the refusal envelope, the audit
-	line, and a ``refused`` row in Jarvis Agent Write (E4). Nothing is dispatched."""
+	line, and a ``refused`` row in Jarvis Agent Write (E4). Nothing is dispatched. A trial
+	gets the envelope only: nothing is recorded."""
 	from jarvis import agent_audit
 	from jarvis.tools import _write_risk
 
@@ -4438,6 +4497,8 @@ def _refuse_risky_write(
 	# Never fixable, said on the envelope as the refusals of a save are
 	# (``_translate_write_error``): a refusal is not corrected by changing a value.
 	env["error"]["kind"] = "not_fixable"
+	if trial:
+		return env
 	doctype, name = _write_risk.first_risky_target(tool, args)
 	risk = "structure" if e.code == "structure_refused" else "sensitive"
 	extra = {}
@@ -4806,6 +4867,12 @@ def _connector_call_is_safe_read(args) -> bool:
 			return False
 		from jarvis.connectors import broker
 
+		# This exact call just came back needing the user's approval (an app that
+		# asks a person before some reads, e.g. Google Workspace content shared from
+		# outside the organisation): it parks a card, and the card's Confirm is the
+		# approval (jarvis.connectors.approval). Never run it again as a read.
+		if broker.approval_requested(connector, action, args.get("args")):
+			return False
 		# resolve_for_status never raises: it returns the resolved row (Personal
 		# wins over Shared) or None for an unknown/invisible key. It does NOT check
 		# ``enabled``, so we do (a disabled connector must still confirm/deny).
@@ -5288,6 +5355,12 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	if message := _own_records.refusal(tool, args):
 		_record_denied_call(tool, "PermissionDeniedError")
 		return _error("PermissionDeniedError", message)
+	# SEC-4 (M-041): nor sends mail by itself (``tools._agent_mail``); here so no card is parked.
+	from jarvis.tools import _agent_mail
+
+	if message := _agent_mail.refusal(tool, args):
+		_record_denied_call(tool, "PermissionDeniedError")
+		return _error("PermissionDeniedError", message)
 	if shared_permit:
 		from jarvis.chat.collaboration_tools import tool_kind, validate_targets
 
@@ -5321,6 +5394,17 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		_guarded = _risk in _write_risk.GUARDED_STRUCTURE
 		if _guarded and not _can_card_structure(conversation):
 			return _refuse_risky_write(tool, args, _write_risk.refusal_of(tool, args))
+	# BASE-6, the chat half: a user agent's write above the agent's money cap, or one whose
+	# amount cannot be worked out, parks a card in every mode and says so on the card
+	# (``agents.chat_money_cap``). Fails closed: a failed check is a line, so a card.
+	from jarvis.agents import chat_money_cap
+
+	_cap_lines = chat_money_cap.lines(tool, args)
+	# SLC-S4a: the next change after an app was read with no card parks a card in every mode too,
+	# and says so on it (``chat.app_taint``).
+	from jarvis.chat import app_taint
+
+	_taint_lines = app_taint.lines(tool, is_write)
 	# Sensitive configuration never runs uncarded (R2-8): auto mode, "confirm all",
 	# an armed macro and an approved skill run all fall through to the park. Nor
 	# does a run_method or a workflow action that deletes or cancels: those verbs are
@@ -5328,6 +5412,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	_must_card = (
 		_risk == "sensitive"
 		or _guarded
+		or bool(_cap_lines)
+		or bool(_taint_lines)
 		or (tool == "run_method" and _run_method_brakes(args))
 		or (tool == "apply_workflow_action" and _workflow_brakes(args))
 		# A person's button that promises a Confirm card (propose_next_action): parks
@@ -6051,6 +6137,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				# What the merge left out (rows with no valid address, repeated addresses,
 				# the query's own limit), on the card's one warning line.
 				card["warning"] = {**(card.get("warning") or {}), "merge": _merge_note}
+			chat_money_cap.attach(_cap_lines, card, preview)
+			app_taint.attach(_taint_lines, card, preview)
 			if tool == "create_doc" and isinstance(card, dict) and _risk != "sensitive" and not _guarded:
 				# The ORIGINAL proposal's identity: saving a draft card of the very same
 				# proposal retires this card (#777, jarvis.chat.one_approval). Not on a

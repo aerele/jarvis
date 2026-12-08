@@ -16,6 +16,13 @@ Placeholders (``{"$filter": "<fieldname>"}``) are allowed in value slots only:
 
 Binding: value present -> substituted; empty and optional -> the containing
 predicate is dropped; empty and required -> FilterRequiredError.
+
+``$user_default`` (a filter's ``default``, or a value a viewer sends back, e.g.
+from the URL) means "the session user's default for the Link target". A lookup
+that succeeds with no default is an empty value (the rule above). A lookup that
+FAILED is never an empty value: for a required or an optional filter alike the
+source gets FilterRequiredError, because dropping the predicate would silently
+widen the data.
 """
 
 from __future__ import annotations
@@ -280,16 +287,64 @@ def coerce_values(rows: list[dict], raw: dict | None) -> dict[str, str]:
 	return out
 
 
-def resolve_defaults(rows: list[dict], user: str) -> dict[str, str]:
-	"""Literal defaults as-is; ``$user_default`` -> the user's default for the
-	Link target DocType (empty when none is set)."""
-	out: dict[str, str] = {}
+def resolve_defaults_with_status(rows: list[dict], user: str) -> dict[str, dict]:
+	"""Every row -> ``{"status": "ok", "value": str}``; a failed token lookup is
+	``{"status": "failed"}``, never an empty value, so "no default" and "could
+	not look it up" stay apart."""
+	out: dict[str, dict] = {}
 	for r in rows:
 		d = r.get("default_value") or ""
-		if d == USER_DEFAULT_TOKEN:
-			d = frappe.defaults.get_user_default(r.get("options") or "", user) or ""
-		out[r["fieldname"]] = str(d)
+		out[r["fieldname"]] = lookup_user_default(r, user) if is_token(d) else _ok(d)
 	return out
+
+
+def is_token(value) -> bool:
+	"""True for the literal ``$user_default`` token (surrounding space ignored)."""
+	return isinstance(value, str) and value.strip() == USER_DEFAULT_TOKEN
+
+
+def resolve_token_values(rows: list[dict], raw: dict, user: str) -> dict:
+	"""Swap every viewer-sent ``$user_default`` token in ``raw`` for ``user``'s
+	default before binding, so the token is never matched as data. A successful
+	lookup with no default becomes "" (required -> FilterRequired, optional ->
+	predicate dropped); a failed lookup raises FilterRequiredError for that filter."""
+	by_name = {r["fieldname"]: r for r in rows}
+	out = dict(raw)
+	for name, value in raw.items():
+		if name in by_name and is_token(value):
+			row = by_name[name]
+			looked_up = lookup_user_default(row, user)
+			if looked_up["status"] == "failed":
+				raise FilterRequiredError(name, row.get("label") or name)
+			out[name] = looked_up["value"]
+	return out
+
+
+def lookup_user_default(row: dict, user: str) -> dict:
+	"""The one place a ``$user_default`` token becomes a value, for ``user``
+	only. A raising lookup is logged once and reported as ``failed``."""
+	options = row.get("options") or ""
+	try:
+		value = frappe.defaults.get_user_default(options, user)
+	except Exception:
+		_log_lookup_failure(row, options, user)
+		return {"status": "failed"}
+	return _ok(value)
+
+
+def _log_lookup_failure(row: dict, options: str, user: str) -> None:
+	"""A broken log must not turn a handled lookup failure into a failed request."""
+	try:
+		frappe.log_error(
+			title="Jarvis: dashboard filter default lookup failed",
+			message=f"filter={row.get('fieldname')} options={options} user={user}\n{frappe.get_traceback()}",
+		)
+	except Exception:
+		pass
+
+
+def _ok(value) -> dict:
+	return {"status": "ok", "value": str(value or "")}
 
 
 def bind_spec(tool: str, spec: dict, rows: list[dict], values: dict[str, str]) -> dict:

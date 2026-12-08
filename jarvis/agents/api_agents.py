@@ -12,7 +12,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, card, routine_store
+from jarvis.agents import access, agent_names, card, guided_test, own_skills, routine_store
 from jarvis.chat import user_agents
 from jarvis.permissions import JARVIS_ACCESS_ROLES, refuse_in_tool_dispatch, require_jarvis_user
 
@@ -37,6 +37,9 @@ UPDATE_KEYS = frozenset(
 	{
 		"agent_name",
 		"instructions",
+		# TPL-1: the owner's company notes (facts and preferences), at most
+		# ``agent_persona.COMPANY_NOTES_CAP`` characters (checked here and on save).
+		"company_notes",
 		"enabled",
 		"avatar_shape",
 		"avatar_color",
@@ -45,12 +48,15 @@ UPDATE_KEYS = frozenset(
 		"ability",
 		"connector_actions",
 		"skills",
+		"tests",
 		"memory_enabled",
 		"routines_enabled",
 		"apps",
 		"apps_enabled",
 		"files_enabled",
 		"web_enabled",
+		"email_enabled",
+		"money_cap",
 		"telegram_enabled",
 		"telegram_bot_token",
 		"telegram_groups",
@@ -144,6 +150,7 @@ def create_agent(
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	name = (agent_name or "").strip()
+	agent_names.require_free(name, frappe.session.user)  # w74: the controller checks again under the lock
 	fields = {
 		"enabled": cint(enabled),
 		"instructions": compose_brief(name, job),
@@ -181,6 +188,40 @@ def update_agent(name: str, **fields) -> dict:
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	update_card(name, fields)
+	return _ok(_dto(name))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def go_live(name: str) -> dict:
+	"""Owner only (BLD-1): take a draft agent live. It can then be shared, connected to
+	Telegram and have its routines switched on; its routines stay off. ``data``: AgentDTO."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	take_live(name)
+	return _ok(_dto(name))
+
+
+def take_live(name: str):
+	"""Owner only: the draft agent ``name`` goes live (no change when it already is).
+	Returns the document."""
+	doc = _owned_doc(name)
+	if cint(doc.is_draft):
+		doc.is_draft = 0
+		doc.save()
+	return doc
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def mark_test(name: str, index: int | str, verdict: str) -> dict:
+	"""Owner only (BLD-5): mark the answer to test question ``index`` (from 0) "right" or
+	"wrong" ("" clears the mark). ``data``: AgentDTO."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	doc = _owned_doc(name)
+	doc.test_questions = guided_test.mark(doc.test_questions, index, verdict)
+	doc.save()
 	return _ok(_dto(name))
 
 
@@ -345,12 +386,19 @@ def create_card(
 	fields: dict | None = None,
 	*,
 	computer_by_default: bool = False,
+	draft: bool = False,
+	description: str | None = None,
+	template_stamp: tuple[str, int] | None = None,
 ):
 	"""Insert the caller's new agent and return the document. It starts switched off,
 	private and standard (no tools named), unless ``fields`` (only ``UPDATE_KEYS``)
 	say otherwise. The card controller enforces the caps. Callers check the feature flag.
 	``computer_by_default``: when ``fields`` do not name ``computer``, the agent gets the
-	computer if the site offers it and the computer tools fit under the cap."""
+	computer if the site offers it and the computer tools fit under the cap. ``draft``
+	(BLD-1, the builder): the agent starts as its owner's draft. ``description`` and
+	``template_stamp`` (``(template_id, template_version)``): set only by the builder's make from
+	a site template (TPL-2 S3); the stamp is a display stamp the controller keeps only on this
+	insert (``flags.template_stamp``)."""
 	name = (agent_name or "").strip()
 	fields = _checked_fields(fields or {})
 	doc = frappe.get_doc(
@@ -366,6 +414,13 @@ def create_card(
 		}
 	)
 	apply_fields(doc, fields)
+	if draft:
+		doc.is_draft = 1
+	if description is not None:
+		doc.description = description
+	if template_stamp is not None:
+		doc.template_id, doc.template_version = template_stamp
+		doc.flags.template_stamp = True
 	if computer_by_default and "computer" not in fields:
 		from jarvis.agents import computer
 
@@ -441,6 +496,7 @@ def _shared_candidates(user: str) -> list:
 		frappe.qb.from_(agent)
 		.select(agent.star)
 		.where((agent.visibility == "Shared") & (agent.enabled == 1) & (agent.owner != user))
+		.where(agent.is_draft == 0)  # BLD-1: a draft is its owner's only
 		.where(agent.name.isin(ids))
 		.orderby(agent.creation)
 		.run(as_dict=True)
@@ -479,7 +535,15 @@ def _apply(doc, key: str, value) -> None:
 	if key == "tools":
 		doc.tools_json = json.dumps(_as_list(value, "tools"))
 	elif key == "skills":
-		doc.skills_json = json.dumps(_as_list(value, "skills"))
+		doc.set("own_skills", own_skills.rows_from(_as_list(value, "skills"), doc.get("own_skills")))
+	elif key == "tests":
+		# BLD-5: a question that stays keeps the owner's mark.
+		doc.test_questions = json.dumps(guided_test.clean(value, doc.get("test_questions")))
+	elif key == "company_notes":
+		doc.company_notes = _company_notes(value)
+	elif key == "money_cap":
+		# BASE-6: 0 switches the cap off; a negative or non-number value is refused.
+		doc.money_cap = _money_cap(value)
 	elif key == "computer_sites":
 		doc.computer_sites = "\n".join(str(v) for v in value) if isinstance(value, list | tuple) else value
 	elif key == "connector_actions":
@@ -501,6 +565,36 @@ def _apply(doc, key: str, value) -> None:
 		doc.set(key, cint(value))
 	else:
 		doc.set(key, value)
+
+
+def _money_cap(value) -> float:
+	"""The money cap as saved: a number, 0 (off) or above."""
+	try:
+		cap = float(value or 0)
+	except (TypeError, ValueError):
+		cap = -1
+	if isinstance(value, bool) or cap < 0 or cap != cap or cap == float("inf"):
+		frappe.throw(_("Money cap must be a number, 0 or above."), frappe.ValidationError)
+	return cap
+
+
+def _company_notes(value) -> str:
+	"""The company notes as saved: text, trimmed, at most ``COMPANY_NOTES_CAP`` characters (the
+	TPLD 0a cap the controller also checks, ``agent_persona.owner_part_problems``)."""
+	from jarvis.chat import agent_persona
+
+	if value is None:
+		return ""
+	if not isinstance(value, str):
+		frappe.throw(_("The company notes must be text."))
+	text = value.strip()
+	if len(text) > agent_persona.COMPANY_NOTES_CAP:
+		frappe.throw(
+			_("The company notes can be at most {0} characters. Shorten them and save again.").format(
+				agent_persona.COMPANY_NOTES_CAP
+			)
+		)
+	return text
 
 
 def _as_list(value, label: str) -> list:
@@ -573,3 +667,15 @@ def _role_targets(txt: str, limit: int) -> list[dict]:
 	if txt:
 		query = query.where(role.name.like(f"%{txt}%"))
 	return [{"type": "Role", "principal": r["name"], "label": r["name"]} for r in query.run(as_dict=True)]
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def rename_agent_card(token: str, name: str) -> dict:
+	"""The person's own name for the NEW agent on their waiting builder card ``token`` (the card
+	shows the model's name as a suggestion). Changes only the name; the checks are those of a
+	proposal. ``data``: ``{card, name}``."""
+	from jarvis.agents import builder_rename
+
+	refuse_in_tool_dispatch()
+	return _ok(builder_rename.rename(token, name, frappe.session.user))

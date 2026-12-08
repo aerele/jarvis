@@ -166,6 +166,16 @@ class SandboxCodeError(InvalidFieldValueError):
 	envelope_code = "InvalidArgumentError"
 
 
+class ComputeCodeError(InvalidFieldValueError):
+	"""Code sent to the ``compute`` tool that cannot run as written: a syntax error,
+	a name the sandbox does not offer, an error the code raised, or a limit it hit
+	(rows read, time, result size). The message says what to write instead, so the
+	model alone can fix it and send the call again (``jarvis._failure_kind``:
+	FIXABLE). The envelope keeps the ``InvalidArgumentError`` code."""
+
+	envelope_code = "InvalidArgumentError"
+
+
 class RetryLaterError(JarvisError):
 	"""The site was busy (a lock held or a lock wait that timed out); nothing was
 	saved and the same request can succeed in a moment (``jarvis._failure_kind``:
@@ -500,6 +510,16 @@ class RoutineNotReportError(InvalidArgumentError):
 	"""A report tool was given the title of one of the person's routines (``jarvis.agents.
 	routine_names``). A redirect the model can follow (``jarvis._failure_kind``: FIXABLE); the
 	wire code stays ``InvalidArgumentError``."""
+
+	envelope_code = "InvalidArgumentError"
+
+
+class MainChatRoutineRefused(InvalidArgumentError, PermissionDeniedError):
+	"""A routine action that works only in an agent's own chat, called from the main chat.
+	The message says how to add a routine from there, so it is a redirect the model can
+	follow (``jarvis._failure_kind``: FIXABLE) with no "ask your administrator" hint. Still a
+	``PermissionDeniedError`` for callers that catch one; the wire code is
+	``InvalidArgumentError``."""
 
 	envelope_code = "InvalidArgumentError"
 

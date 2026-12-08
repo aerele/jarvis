@@ -609,3 +609,12 @@ class TestSessionDeviceIsStale(FrappeTestCase):
 
 	def test_whitespace_is_stripped_before_comparing(self):
 		self.assertFalse(chat_device.session_device_is_stale("  dev-1  ", "dev-1"))
+
+
+class TestConversationSessionIsStale(FrappeTestCase):
+	"""The turn-start recovery both transports call. It must never raise: a raise here
+	would fail every chat turn instead of leaving one conversation on today's 401."""
+
+	def test_a_failing_row_read_is_not_stale(self):
+		with patch.object(frappe.db, "get_value", side_effect=Exception("no chat_device_id column")):
+			self.assertFalse(chat_device.conversation_session_is_stale("agent:k", "current-device"))

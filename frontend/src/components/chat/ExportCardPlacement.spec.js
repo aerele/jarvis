@@ -21,7 +21,9 @@ const cardMessage = {
 describe("desktop export card message", () => {
 	it("ChatView leaves the placeholder body empty for a card message", () => {
 		expect(view).toMatch(
-			/:html="\s*m\.error \|\| exportSummary\(m\) \? '' : render\(m\.content, m\.streaming\)\s*"/
+			// An errored reply hides its body too, except a restart-cut one, which keeps its partial
+			// text (keepsPartial). A card message's body is empty either way.
+			/:html="\s*\(m\.error && !keepsPartial\(m\)\) \|\| exportSummary\(m\)\s*\?\s*''\s*:\s*render\(m\.content, m\.streaming\)\s*"/
 		);
 	});
 

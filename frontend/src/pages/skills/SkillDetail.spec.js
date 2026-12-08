@@ -38,6 +38,14 @@ vi.mock("frappe-ui", () => ({
 		template:
 			'<div class="ac" :data-label="label"><i v-for="o in options" :key="o.value" class="opt">{{ o.value }}</i></div>',
 	},
+	TabButtons: {
+		name: "TabButtons",
+		props: ["buttons", "modelValue"],
+		emits: ["update:modelValue"],
+		template: `<div class="tabs"><button v-for="b in buttons" :key="b.value" class="tab"
+			:data-value="b.value" :aria-pressed="String(b.value === modelValue)"
+			@click="$emit('update:modelValue', b.value)">{{ b.label }}</button></div>`,
+	},
 	toast: { success: vi.fn(), error: vi.fn() },
 	confirmDialog: vi.fn(),
 }));
@@ -348,6 +356,37 @@ describe("SkillDetail: File Box", () => {
 		expect(shown.text()).toBe("Purchase Invoice");
 		expect(shown.attributes("data-disabled")).toBe("true");
 		expect(api.fileBoxDoctypes).not.toHaveBeenCalled();
+	});
+});
+
+// Instructions are one field with an Edit / Preview toggle, not an editor and a
+// preview side by side.
+describe("SkillDetail: instructions Edit / Preview toggle", () => {
+	let w;
+	beforeEach(() => vi.clearAllMocks());
+	afterEach(() => w && w.unmount());
+
+	const PREVIEW = '[data-testid="instructions-preview"]';
+	const MD = { ...SAVED, instructions: "# Steps\n\nDo **this**." };
+
+	it("an editor opens on the textarea alone and can switch to the rendered preview and back", async () => {
+		w = await mountSkill({ id: "SK-1" }, MD);
+		expect(w.find(PREVIEW).exists()).toBe(false);
+		expect(w.findAll(".fc").some((f) => f.text().includes("Do **this**."))).toBe(true);
+
+		await w.find('.tab[data-value="preview"]').trigger("click");
+		expect(w.find(PREVIEW).exists()).toBe(true);
+		expect(w.findAll(".fc").some((f) => f.text().includes("Do **this**."))).toBe(false);
+
+		await w.find('.tab[data-value="edit"]').trigger("click");
+		expect(w.find(PREVIEW).exists()).toBe(false);
+	});
+
+	it("a viewer who can't edit opens on the rendered preview", async () => {
+		w = await mountSkill({ id: "SK-1" }, { ...MD, can_edit: 0 });
+		expect(w.find(PREVIEW).exists()).toBe(true);
+		expect(w.findAll(".fc").some((f) => f.text().includes("Do **this**."))).toBe(false);
+		expect(w.find('.tab[data-value="preview"]').attributes("aria-pressed")).toBe("true");
 	});
 });
 

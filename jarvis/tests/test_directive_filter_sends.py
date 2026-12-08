@@ -50,6 +50,11 @@ ALLOWED = {
 		"send_chat",
 	): "personal pump: the payload message, written by prepare from guard_turn_message; none -> turn ends",
 	(
+		"chat/pump.py",
+		"_resend_unacked",
+		"send_chat",
+	): "R2 same-key re-send of a claimed turn: the same _load_dispatch payload message as _dispatch_one, byte for byte",
+	(
 		"chat/collaboration_pump.py",
 		"dispatch_one",
 		"send_chat",
@@ -104,6 +109,11 @@ ALLOWED = {
 		"_run_gateway_turn",
 		"stream_agent_turn",
 	): "agent RPC (no directive parser, see above)",
+	(
+		"learning/chat_mining.py",
+		"_complete",
+		"stream_agent_turn",
+	): "agent RPC (no directive parser, see above); chat text inside <untrusted-data> fences",
 	(
 		"preflight.py",
 		"_drain_probe_stream._drain",

@@ -56,6 +56,7 @@
 				     Presentation, NOT a security boundary: /api/method is reachable
 				     directly, so every endpoint gates itself server-side. -->
 				<div
+					v-if="section !== 'connectors'"
 					class="flex shrink-0 gap-1 overflow-x-auto border-b bg-surface-menu-bar p-1 sm:w-56 sm:flex-col sm:gap-0.5 sm:overflow-y-auto sm:overflow-x-visible sm:rounded-l-lg sm:border-b-0 sm:px-3 sm:py-5"
 				>
 					<template v-for="group in visibleGroups" :key="group.name">
@@ -82,22 +83,7 @@
 							:disabled="applying"
 							@click="go(item.key)"
 						>
-							<svg
-								v-if="item.icon === 'plug'"
-								class="size-4 shrink-0"
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="currentColor"
-								stroke-width="1.7"
-								stroke-linecap="round"
-								stroke-linejoin="round"
-							>
-								<path d="M12 22v-5" />
-								<path d="M9 8V2" />
-								<path d="M15 8V2" />
-								<path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
-							</svg>
-							<FeatherIcon v-else :name="item.icon" class="size-4 shrink-0" />
+							<FeatherIcon :name="item.icon" class="size-4 shrink-0" />
 							<span class="truncate">{{ item.label }}</span>
 							<!-- A page, not a pane: the arrow says this entry leaves the dialog. -->
 							<FeatherIcon
@@ -252,13 +238,6 @@ const NAV = [
 			{ key: "usage", label: "Usage", icon: "bar-chart-2" },
 			{ key: "activity", label: "Activity", icon: "activity" },
 			{ key: "shortcuts", label: "Shortcuts", icon: "command" },
-			{
-				key: "connectors",
-				label: "Connectors",
-				// A plug (not feather's grid, which the user menu already uses for
-				// Switch to Desk); drawn inline because feather has no plug.
-				icon: "plug",
-			},
 		],
 	},
 	{

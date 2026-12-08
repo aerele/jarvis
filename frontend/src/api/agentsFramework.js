@@ -8,6 +8,7 @@ const AG = "jarvis.agents.api_agents.";
 const ME = "jarvis.agents.api_memory.";
 const RT = "jarvis.agents.api_routines.";
 const CH = "jarvis.agents.api_channels.";
+const CT = "jarvis.agents.api_controls.";
 
 function unwrap(res) {
 	return res && typeof res === "object" && res.data !== undefined ? res.data : res;
@@ -41,6 +42,10 @@ export const createAgent = ({
 // passed change.
 export const updateAgent = (name, fields = {}) => post(AG + "update_agent", { name, ...fields });
 export const deleteAgent = (name) => post(AG + "delete_agent", { name });
+// BLD-1: a draft agent goes live (owner only) -> AgentDTO
+export const goLive = (name) => post(AG + "go_live", { name });
+// BLD-5: mark the answer to test question `index` (from 0) "right" / "wrong" ("" clears) -> AgentDTO
+export const markTest = (name, index, verdict) => post(AG + "mark_test", { name, index, verdict });
 // -> {feature_enabled, can_create, owned, max_per_owner}
 export const getAgentLimits = () => post(AG + "get_agent_limits");
 // -> [{type: "User" | "Role", principal, label}]
@@ -68,15 +73,36 @@ export const getRoutine = (name) => post(RT + "get_routine", { name });
 export const copyRoutine = (name) => post(RT + "copy_routine", { name });
 export const setRoutineEnabled = (name, enabled) =>
 	post(RT + "set_routine_enabled", { name, enabled: enabled ? 1 : 0 });
+// Owner only; "Acts on its own" off (off is always safe, on stays the card's answer) -> the routine
+export const setRoutineAppsByItselfOff = (name) =>
+	post(RT + "set_routine_apps_by_itself_off", { name });
 export const deleteRoutine = (name) => post(RT + "delete_routine", { name });
 export const runRoutineNow = (name) => post(RT + "run_routine_now", { name });
+export const tryRoutine = (name) => post(RT + "try_routine", { name });
 export const listRuns = (routine, limit = 20) => post(RT + "list_runs", { routine, limit });
 export const listAgentRuns = (agent, limit = 50) => post(RT + "list_agent_runs", { agent, limit });
 export const getRun = (name) => post(RT + "get_run", { name });
 // -> the stopped run (queued, running or waiting runs only)
 export const stopRun = (name) => post(RT + "stop_run", { name });
+// The person submits drafts their run made (STEP-3). items: [{doctype, name, modified}] as the run
+// showed them. -> {results: [{doctype, name, ok, message}], submitted, run: RunDTO}
+export const submitRunDrafts = (run, items) => post(RT + "submit_run_drafts", { run, items });
 // -> the NEW run
 export const retryRun = (name) => post(RT + "retry_run", { name });
+// How a routine starts (owner only). -> StartDTO {name, kind, enabled, when, busy, schedule,
+// record_event, state, app_event, webhook}; the secret is never in it.
+export const getRoutineStart = (name) => post(RT + "get_routine_start", { name });
+export const setRoutineStart = (name, kind, settings = {}) =>
+	post(RT + "set_routine_start", { name, kind, settings });
+// The simple start controls (SC1, SC7): the fields a condition may use on a record type, and the
+// connected apps with what each can watch.
+export const getStartFields = (name, doctype) => post(RT + "get_start_fields", { name, doctype });
+export const getStartApps = (name) => post(RT + "get_start_apps", { name });
+// One real read of the app a saved routine watches (SC19) -> {watch: {ok, code, count, text} | null}.
+// The save itself reads no app, so the screen asks right after it.
+export const checkRoutineWatch = (name) => post(RT + "check_routine_watch", { name });
+// -> {url, header, secret}: the secret is in this answer only
+export const makeRoutineSecret = (name) => post(RT + "make_routine_secret", { name });
 export const listSteps = () => post(RT + "list_steps");
 
 // ── Telegram link ─────────────────────────────────────────────────────────────
@@ -144,4 +170,59 @@ export const confirmSiteLogin = ({ card, conversation = "", remember = false }) 
 		...(conversation ? { conversation } : {}),
 		remember: remember ? 1 : 0,
 	});
+// w71: the person's own name for a NEW agent on their waiting builder card. -> {card, name}
+export const renameAgentCard = ({ token, name }) => post(AG + "rename_agent_card", { token, name });
 export const deleteSiteLogin = (name) => post(CP + "delete_site_login", { name });
+
+// ── owner controls ────────────────────────────────────────────────────────────
+// BASE-7: the site's "Pause all agents" switch. -> {paused, paused_by, paused_by_name, paused_at, can_change}
+export const getAgentsPause = () => post(CT + "get_agents_pause");
+// Same, plus {changed, runs_stopped}. System Managers only.
+export const setAgentsPause = (paused, reason = "") =>
+	post(CT + "set_agents_pause", { paused: paused ? 1 : 0, ...(reason ? { reason } : {}) });
+// BASE-8: the changes an agent made. -> {rows, has_more, scope: "all" | "mine"}
+export const listAgentActivity = (agent, start = 0, page_length = 20) =>
+	post(CT + "list_agent_activity", { agent, start, page_length });
+
+// ── stacks an agent uses (M-126). Each answers the agent's [StackPin] ─────────
+const SK = "jarvis.agents.stacks.api.";
+export const listStacks = () => post(SK + "list_stacks");
+export const listAgentStacks = (agent) => post(SK + "list_agent_stacks", { agent });
+export const addAgentStack = (agent, stack, version) =>
+	post(SK + "add_agent_stack", version ? { agent, stack, version } : { agent, stack });
+// version: "latest" or "1.2.0"; enabled: 0 or 1. Send only what changes.
+export const changeAgentStack = (agent, stack, { version, enabled } = {}) =>
+	post(SK + "change_agent_stack", {
+		agent,
+		stack,
+		...(version ? { version } : {}),
+		...(enabled === undefined ? {} : { enabled }),
+	});
+export const removeAgentStack = (agent, stack) =>
+	post(SK + "remove_agent_stack", { agent, stack });
+
+// ── site templates (S4; jarvis.agents.site_templates.api). The Templates list and its dialogs ──
+const TP = "jarvis.agents.site_templates.api.";
+// -> [TemplateCard], the person's own first, then the ones shared with them
+export const listTemplates = () => post(TP + "list_templates");
+// -> TemplateView: the card + {agent, skills, routines, questions, stripped, residual}; the
+// owner also gets {source_agent, access: [{principal_type, principal}], findings}
+export const getTemplate = (name) => post(TP + "get_template", { name });
+// access: [{type: "User" | "Role", principal}] (the share dialog's shape); the template
+// endpoint names the key principal_type. -> TemplateView
+export const setTemplateAccess = (name, visibility, access) =>
+	post(TP + "set_template_access", {
+		name,
+		visibility,
+		access: (access || []).map(({ type, principal }) => ({
+			principal_type: type,
+			principal,
+		})),
+	});
+// -> {name}. Owner only; agents made from it stay.
+export const deleteTemplate = (name) => post(TP + "delete_template", { name });
+// -> the portable form {format, template_id, template_name, summary, version, framework_version,
+// checksum, snapshot}. A System Manager who can read it.
+export const exportTemplate = (name) => post(TP + "export_template", { name });
+// -> {name}. A Jarvis admin takes any template down.
+export const removeTemplate = (name) => post(TP + "remove_template", { name });

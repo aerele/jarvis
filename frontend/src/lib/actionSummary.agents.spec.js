@@ -38,6 +38,33 @@ describe("receipt of a saved agent or routine", () => {
 		expect(v.targets[0].to).toBe("/agents?agent=UA-0007");
 	});
 
+	it("names the template of a save-as-template and opens its agent", () => {
+		const res = {
+			ok: true,
+			data: {
+				doctype: "Jarvis Agent Template",
+				name: "tpl-1",
+				template: "tpl-1",
+				template_name: "Collections watch",
+				version: 1,
+				agent: "UA-0007",
+				agent_name: "Sales bot",
+				spa_route: "/agents?agent=UA-0007",
+			},
+		};
+		const v = receiptView("save_agent", { agent: "UA-0007" }, res, "confirmed");
+		expect(v.title).toBe("Saved the template Collections watch");
+		expect(v.title).not.toContain("tpl-1");
+		expect(v.targets).toEqual([
+			{
+				name: "Open the agent",
+				url: "",
+				to: "/agents?agent=UA-0007",
+				label: "Open the agent",
+			},
+		]);
+	});
+
 	it("says 'the agent' when the name is not known", () => {
 		const r = agentResult({ agent_name: "" });
 		const v = receiptView("save_agent", {}, r, "confirmed");
@@ -62,6 +89,55 @@ describe("receipt of a saved agent or routine", () => {
 		const none = receiptView("save_routine", {}, res, "confirmed");
 		expect(none.targets[0].to).toBe("/agents");
 		expect(none.targets[0].label).toBe("Open the agent");
+	});
+
+	it("says Changed for a routine update, and Saved for a new one", () => {
+		const res = (extra) => ({
+			ok: true,
+			data: { doctype: "Jarvis Routine", name: "RT-0003", routine: "RT-0003", ...extra },
+		});
+		const changed = receiptView(
+			"save_routine",
+			{ agent: "UA-0007", routine: "RT-0003", title: "Morning check" },
+			res({ updated: true, title: "Morning check" }),
+			"confirmed"
+		);
+		expect(changed.title).toBe("Changed the routine Morning check");
+		const created = receiptView(
+			"save_routine",
+			{ agent: "UA-0007", title: "Morning check" },
+			res({ updated: false, title: "Morning check" }),
+			"confirmed"
+		);
+		expect(created.title).toBe("Saved the routine Morning check");
+		const declined = receiptView(
+			"save_routine",
+			{ routine: "RT-0003", title: "Morning check" },
+			{},
+			"discarded"
+		);
+		expect(declined.title).toBe("Discarded, did not save the routine Morning check");
+	});
+
+	it("never ticks a routine switch-on that left the routine off", () => {
+		const note = "Gmail needs a new sign-in. The routine is off.";
+		const off = receiptView(
+			"save_routine",
+			{ action: "on", routine: "RT-0003" },
+			{ ok: true, data: { name: "RT-0003", enabled: 0, note } },
+			"confirmed"
+		);
+		expect(off.title).toBe(`Not switched on: ${note}`);
+		expect(off.tone).toBe("warning");
+		expect(off.icon).not.toBe("confirmed");
+		const on = receiptView(
+			"save_routine",
+			{ action: "on", routine: "RT-0003" },
+			{ ok: true, data: { name: "RT-0003", enabled: 1, note: "Switched on." } },
+			"confirmed"
+		);
+		expect(on.icon).toBe("confirmed");
+		expect(on.tone).toBe("success");
 	});
 
 	it("offers no link when the save did not run", () => {

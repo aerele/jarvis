@@ -87,6 +87,8 @@ export const sendMessage = (
 		...(autoMode ? { auto_mode: 1 } : {}),
 	});
 
+// Re-runs the user message of a failed reply (the reply stays as history).
+export const retryMessage = (message) => call(CHAT + "retry_message", { message });
 export const stopRun = (conversation, runId) =>
 	call(CHAT + "stop_run", { conversation, run_id: runId || "" });
 
@@ -162,6 +164,9 @@ export const confirmTool = (token, conversation) =>
 // "Approve & run" (skill approve-and-run, P1) - the sibling of confirm_tool that
 // also opens the armed skill's uninterrupted run. Same envelope as confirmTool.
 // Reachable only from a card whose preview.card.approve_run is true.
+// w71: the person's own name for a NEW agent on their waiting builder card. -> {message: {ok, data: {card, name}}}
+export const renameAgentCard = (token, name) =>
+	call("jarvis.agents.api_agents.rename_agent_card", { token, name });
 export const approveAndRun = (token, conversation) =>
 	call("jarvis.chat.actions_api.approve_and_run", { token, conversation: conversation || "" });
 // Deny (P0c): consumes the token, leaves a durable "discarded" receipt chip,

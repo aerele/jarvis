@@ -150,6 +150,20 @@ class TestChildQueryFieldGuard(_NonAdmin):
 		with self.assertRaises(PermissionDeniedError):
 			self._check(order_by="idx asc, `rate` desc")
 
+	def test_a_quote_trick_cannot_hide_a_hidden_field(self):
+		# MariaDB reads ``rate`` as a column in each; a scanner that took the first
+		# quote as opening a literal would skip it.
+		for order_by in ('"\'", rate, "\'"', "idx, rate -- '", "idx, rate # '"):
+			with self.subTest(order_by=order_by), self.assertRaises(PermissionDeniedError):
+				self._check(order_by=order_by)
+		for fields in (
+			[{"MAX": '"\'", rate, "\'"'}],
+			['sum("\'" , rate , "\'")'],
+			["sum(1 -- '\n+ rate) -- '"],
+		):
+			with self.subTest(fields=fields), self.assertRaises(PermissionDeniedError):
+				self._check(fields=fields)
+
 	def test_readable_fields_and_a_value_that_spells_a_field_are_allowed(self):
 		self._check(fields=["item_code", "rate"], filters={"item_code": "rate"}, order_by="idx desc")
 

@@ -41,6 +41,7 @@ import { computed, onBeforeUnmount, ref } from "vue";
 import { Button, Dropdown, FeatherIcon, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { errHtml } from "@/lib/errors";
+import { copyToClipboard } from "@/lib/copyToClipboard";
 
 const props = defineProps({ agent: { type: Object, required: true } });
 const emit = defineEmits(["updated"]);
@@ -63,11 +64,10 @@ async function link() {
 }
 
 // The code is shown to be sent to the bot as `/link CODE`: Copy puts that text on the clipboard.
-async function copyCode() {
-	try {
-		await navigator.clipboard.writeText(`/link ${linkInfo.value.code}`);
+async function copyCode(event) {
+	if (await copyToClipboard(`/link ${linkInfo.value.code}`, event?.currentTarget)) {
 		toast.success("Copied");
-	} catch (e) {
+	} else {
 		toast.error("Could not copy. Select the text instead.");
 	}
 }

@@ -8,6 +8,8 @@
 	--cal-dot-none: #92a0a8;
 	--cal-star: #b89a55;
 	--cal-accent: #4e765c;
+	/* the half-filled partial marker: 5.0:1 or more on the selected cell (#936b25 is 4.5) */
+	--cal-mark-partial: #8a6420;
 	background: var(--pc-card);
 	border: 1px solid var(--pc-border);
 	border-radius: var(--pc-radius-card);
@@ -20,6 +22,7 @@
 	--cal-dot-none: var(--pc-muted);
 	--cal-star: var(--pc-caution);
 	--cal-accent: var(--pc-link);
+	--cal-mark-partial: var(--pc-caution);
 }
 
 .pcal-cal .calendar-toolbar {
@@ -250,11 +253,96 @@
 		margin-left: auto;
 	}
 	.pcal-cal .grid {
-		padding: 0 12px 8px;
+		padding: 0 8px 8px;
 	}
 	.pcal-cal .weekdays,
 	.pcal-cal .week {
-		min-width: 600px;
+		gap: 2px;
+	}
+	.pcal-cal .phone-caption {
+		margin: 0;
+		padding: 0 13px 6px;
+		font-size: 10px;
+		line-height: 1.4;
+		color: var(--pc-text-2);
+	}
+	.pcal-cal .day-summary {
+		padding: 10px 13px 12px;
+		border-top: 1px solid var(--pc-border-soft);
+	}
+	.pcal-cal .phone-key {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px 12px;
+		width: 100%;
+		margin-bottom: 8px;
+		font-size: 10px;
+		color: var(--pc-text-2);
+	}
+	.pcal-cal .phone-key span {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+	}
+	.pcal-cal .phone-key .dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: var(--cal-dot-none);
+	}
+	/* the star and the cap glyphs take the key's text colour (4.5:1; the gold star is 2.7:1) */
+	.pcal-cal .phone-key b {
+		font-weight: 400;
+	}
+	@media (forced-colors: active) {
+		.pcal-cal .phone-key .dot {
+			forced-color-adjust: none;
+			border: 1px dashed CanvasText;
+			background: transparent;
+		}
+	}
+	.pcal-cal .day-summary-heading {
+		margin: 0 0 6px;
+		font-size: 12px;
+		font-weight: 600;
+		color: var(--pc-text);
+	}
+	.pcal-cal .day-summary-text {
+		margin: 0;
+		font-size: 12px;
+		color: var(--pc-text-2);
+	}
+	.pcal-cal .day-summary-amounts {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+	.pcal-cal .day-summary-amounts .amount-line {
+		flex: 1 1 100%;
+		width: auto;
+		min-height: 44px;
+		padding: 6px 10px;
+		border: 1px solid var(--pc-border-strong);
+		border-radius: var(--pc-radius-button);
+		background: var(--pc-card);
+	}
+	.pcal-cal .day-summary-amounts .amount-line b {
+		min-width: 0;
+		font-size: 13px;
+		white-space: normal;
+		overflow-wrap: anywhere;
+		text-align: right;
+	}
+	.pcal-cal .day-summary-amounts .amount-line .label {
+		font-size: 11px;
+		color: var(--pc-text-2);
+	}
+	.pcal-cal .day-summary-net {
+		margin: 8px 0 0;
+		font-size: 12px;
+		font-weight: 550;
+		color: var(--pc-text);
 	}
 	.pcal-cal .week-help {
 		padding: 10px 13px 13px;
@@ -266,5 +354,15 @@
 	}
 	.pcal-cal .hotspot-legend {
 		font-size: 9px;
+	}
+}
+/* Tight phone step (container 345 px or less): about 35 px of content in a cell. */
+@container (max-width: 345px) {
+	.pcal-cal .grid {
+		padding: 0 4px 4px;
+	}
+	.pcal-cal .weekdays,
+	.pcal-cal .week {
+		gap: 1px;
 	}
 }

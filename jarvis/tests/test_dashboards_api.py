@@ -6,6 +6,7 @@ paths. Every dashboard / ToDo / conversation created here is tracked and
 deleted in tearDown; no LLM/network calls anywhere on these paths.
 """
 
+import inspect
 from unittest.mock import patch
 
 import frappe
@@ -20,6 +21,7 @@ from jarvis.chat.dashboards_api import (
 	list_dashboard_conversations,
 	list_dashboards_page,
 	preview_dashboard_source,
+	resolve_filter_defaults,
 	run_dashboard_source,
 	save_dashboard,
 )
@@ -31,6 +33,7 @@ from jarvis.permissions import (
 	ensure_jarvis_user_role,
 )
 from jarvis.tests._gateway_fixtures import install_synthetic_runtime_profile
+from jarvis.tests.test_dashboard_filters import company_defaults
 
 
 def setUpModule():
@@ -866,6 +869,260 @@ class TestRunDashboardSource(_DashboardsApiTestCase):
 		self.assertNotIn('"sql"', frappe.as_json(r))
 
 
+class TestSourceCompleteness(_DashboardsApiTestCase):
+	"""``complete`` in the run envelope: true only when the source returned every
+	matching row. Tag rows (name-only, no side effects) are the seed so counts are
+	exact and independent of site data; each test uses its own prefix."""
+
+	def setUp(self):
+		super().setUp()
+		self._prefixes: list[str] = []
+
+	def tearDown(self):
+		for prefix in self._prefixes:
+			frappe.db.delete("Tag", {"name": ["like", f"{prefix}%"]})
+		frappe.db.commit()
+		super().tearDown()
+
+	def _seed(self, count: int, description: str = "") -> str:
+		prefix = f"jvcomp-{frappe.generate_hash(length=8)}-"
+		self._prefixes.append(prefix)
+		now = frappe.utils.now()
+		frappe.db.bulk_insert(
+			"Tag",
+			["name", "creation", "modified", "modified_by", "owner", "description"],
+			[
+				(f"{prefix}{i:04d}", now, now, "Administrator", "Administrator", description)
+				for i in range(count)
+			],
+		)
+		frappe.db.commit()
+		return prefix
+
+	def _data(self, tool: str, spec: dict) -> dict:
+		created = self._mk_connected("Administrator", [{"source_name": "src", "tool": tool, "spec": spec}])
+		r = run_dashboard_source(created["name"], "src")
+		self.assertTrue(r["ok"], r)
+		return r["data"]
+
+	def _query_spec(self, prefix: str, **extra) -> dict:
+		spec = {
+			"from": "Tag",
+			"select": ["name"],
+			"where": [{"field": "name", "op": "like", "value": f"{prefix}%"}],
+			"order_by": [{"field": "name", "dir": "asc"}],
+		}
+		return {**spec, **extra}
+
+	def _list_spec(self, prefix: str, **extra) -> dict:
+		return {
+			"doctype": "Tag",
+			"fields": ["name"],
+			"filters": {"name": ["like", f"{prefix}%"]},
+			"order_by": "name asc",
+			**extra,
+		}
+
+	def test_query_with_more_rows_than_the_limit_is_incomplete(self):
+		prefix = self._seed(6)
+		data = self._data("query", self._query_spec(prefix, limit=5))
+		self.assertEqual(len(data["rows"]), 5)
+		self.assertIs(data["complete"], False)
+		self.assertIs(data["truncated"], False)
+
+	def test_query_that_exactly_fits_the_limit_is_complete(self):
+		prefix = self._seed(5)
+		data = self._data("query", self._query_spec(prefix, limit=5))
+		self.assertEqual(len(data["rows"]), 5)
+		self.assertIs(data["complete"], True)
+
+	def test_query_without_a_limit_is_complete_at_100_rows_and_not_at_101(self):
+		prefix = self._seed(100)
+		spec = self._query_spec(prefix)
+		self.assertIs(self._data("query", spec)["complete"], True)
+		frappe.db.bulk_insert(
+			"Tag",
+			["name", "creation", "modified", "modified_by", "owner", "description"],
+			[(f"{prefix}9999", frappe.utils.now(), frappe.utils.now(), "Administrator", "Administrator", "")],
+		)
+		frappe.db.commit()
+		data = self._data("query", spec)
+		self.assertEqual(len(data["rows"]), 100)
+		self.assertIs(data["complete"], False)
+
+	def test_query_exact_fit_wider_than_the_chat_byte_budget_stays_complete(self):
+		from jarvis.tools.query import query
+
+		prefix = self._seed(20, description="x" * 3000)
+		spec = self._query_spec(prefix, select=["name", "description"], limit=20)
+		# Precondition: the chat byte budget marks this exact-fit answer partial.
+		self.assertTrue(query(spec, confirm_large=True).get("partial"))
+		data = self._data("query", spec)
+		self.assertEqual(len(data["rows"]), 20)
+		self.assertIs(data["complete"], True)
+
+	def test_query_with_a_non_zero_offset_is_never_complete(self):
+		prefix = self._seed(3)
+		data = self._data("query", self._query_spec(prefix, limit=5, offset=1))
+		self.assertEqual(len(data["rows"]), 2)
+		self.assertIs(data["complete"], False)
+
+	def test_get_list_limit_1000_is_complete_at_1000_matches_and_not_at_1001(self):
+		prefix = self._seed(1000)
+		spec = self._list_spec(prefix, limit=1000)
+		data = self._data("get_list", spec)
+		self.assertEqual(len(data["rows"]), 1000)
+		self.assertIs(data["complete"], True)
+		frappe.db.bulk_insert(
+			"Tag",
+			["name", "creation", "modified", "modified_by", "owner", "description"],
+			[(f"{prefix}9999", frappe.utils.now(), frappe.utils.now(), "Administrator", "Administrator", "")],
+		)
+		frappe.db.commit()
+		data = self._data("get_list", spec)
+		self.assertEqual(len(data["rows"]), 1000)
+		self.assertIs(data["complete"], False)
+
+	def test_get_list_without_a_limit_is_complete_at_20_rows_and_not_at_21(self):
+		prefix = self._seed(20)
+		spec = self._list_spec(prefix)
+		self.assertIs(self._data("get_list", spec)["complete"], True)
+		frappe.db.bulk_insert(
+			"Tag",
+			["name", "creation", "modified", "modified_by", "owner", "description"],
+			[(f"{prefix}9999", frappe.utils.now(), frappe.utils.now(), "Administrator", "Administrator", "")],
+		)
+		frappe.db.commit()
+		data = self._data("get_list", spec)
+		self.assertEqual(len(data["rows"]), 20)
+		self.assertIs(data["complete"], False)
+
+	def test_get_list_denied_requested_field_is_a_permission_error_not_an_empty_complete(self):
+		prefix = self._seed(3)
+		for fields in (["description"], ["count(description) as total"]):
+			created = self._mk_connected(
+				"Administrator",
+				[
+					{
+						"source_name": "src",
+						"tool": "get_list",
+						"spec": self._list_spec(prefix, fields=fields, limit=5),
+					}
+				],
+			)
+			# The viewer can read Tag but not its only requested field.
+			with (
+				patch("jarvis.tools.get_list.get_permitted_fields", return_value=["name"]),
+				patch("frappe.get_list", wraps=frappe.get_list) as fetch,
+			):
+				r = run_dashboard_source(created["name"], "src")
+			self.assertFalse(r["ok"], fields)
+			self.assertEqual(r["error"]["code"], "PermissionError")
+			self.assertEqual(
+				r["error"]["message"],
+				"You do not have permission to read description used by this data source.",
+			)
+			self.assertNotIn("complete", frappe.as_json(r))
+			# Frappe would drop the field silently: the Tag rows must never be read.
+			self.assertEqual([c for c in fetch.call_args_list if c.args[:1] == ("Tag",)], [])
+
+	def test_get_list_virtual_field_is_an_error_not_an_empty_complete(self):
+		created = self._mk_connected(
+			"Administrator",
+			[
+				{
+					"source_name": "src",
+					"tool": "get_list",
+					"spec": {"doctype": "Scheduled Job Type", "fields": ["next_execution"], "limit": 5},
+				}
+			],
+		)
+		r = run_dashboard_source(created["name"], "src")
+		self.assertFalse(r["ok"], r)
+		self.assertEqual(r["error"]["code"], "InvalidArgumentError")
+		self.assertIn("next_execution", r["error"]["message"])
+		self.assertNotIn("complete", frappe.as_json(r))
+
+	def test_get_list_limit_1_is_complete_for_one_match_and_not_for_two(self):
+		prefix = self._seed(1)
+		spec = self._list_spec(prefix, limit=1)
+		self.assertIs(self._data("get_list", spec)["complete"], True)
+		prefix = self._seed(2)
+		data = self._data("get_list", self._list_spec(prefix, limit=1))
+		self.assertEqual(len(data["rows"]), 1)
+		self.assertIs(data["complete"], False)
+
+	def test_query_with_an_explicit_zero_offset_is_complete(self):
+		prefix = self._seed(3)
+		data = self._data("query", self._query_spec(prefix, limit=5, offset=0))
+		self.assertEqual(len(data["rows"]), 3)
+		self.assertIs(data["complete"], True)
+
+	def test_get_list_reads_a_child_table_through_its_parent(self):
+		contact = frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": f"jvcomp-{frappe.generate_hash(length=6)}",
+				"email_ids": [{"email_id": "jvcomp@example.com", "is_primary": 1}],
+			}
+		).insert(ignore_permissions=True)
+		self.addCleanup(frappe.delete_doc, "Contact", contact.name, force=True, ignore_permissions=True)
+		data = self._data(
+			"get_list",
+			{
+				"doctype": "Contact Email",
+				"parent_doctype": "Contact",
+				"fields": ["email_id"],
+				"filters": {"parent": contact.name},
+				"limit": 5,
+			},
+		)
+		self.assertEqual([r["email_id"] for r in data["rows"]], ["jvcomp@example.com"])
+		self.assertIs(data["complete"], True)
+
+	def test_rows_cut_by_the_dashboard_row_cap_are_never_complete(self):
+		prefix = self._seed(3)
+		with patch("jarvis.chat.dashboards_api.DASHBOARD_MAX_ROWS", 1):
+			data = self._data("get_list", self._list_spec(prefix, limit=5))
+		self.assertEqual(len(data["rows"]), 1)
+		self.assertIs(data["truncated"], True)
+		self.assertIs(data["complete"], False)
+
+	def test_run_report_over_the_row_cap_is_incomplete(self):
+		rows = [[i] for i in range(2001)]
+		with patch("jarvis.tools.run_report.run_report", return_value={"result": rows, "columns": ["n"]}):
+			created = self._mk_connected(
+				"Administrator",
+				[{"source_name": "src", "tool": "run_report", "spec": {"report_name": REPORT_NAME}}],
+			)
+			data = run_dashboard_source(created["name"], "src")["data"]
+		self.assertEqual(len(data["rows"]), 2000)
+		self.assertIs(data["truncated"], True)
+		self.assertIs(data["complete"], False)
+
+	def test_run_report_with_exactly_the_row_cap_is_complete(self):
+		rows = [[i] for i in range(2000)]
+		with patch("jarvis.tools.run_report.run_report", return_value={"result": rows, "columns": ["n"]}):
+			created = self._mk_connected(
+				"Administrator",
+				[{"source_name": "src", "tool": "run_report", "spec": {"report_name": REPORT_NAME}}],
+			)
+			data = run_dashboard_source(created["name"], "src")["data"]
+		self.assertEqual(len(data["rows"]), 2000)
+		self.assertIs(data["truncated"], False)
+		self.assertIs(data["complete"], True)
+
+	def test_run_report_within_the_row_cap_is_complete(self):
+		self._mk_todo("Administrator")
+		created = self._mk_connected(
+			"Administrator",
+			[{"source_name": "src", "tool": "run_report", "spec": {"report_name": REPORT_NAME}}],
+		)
+		data = run_dashboard_source(created["name"], "src")["data"]
+		self.assertIs(data["truncated"], False)
+		self.assertIs(data["complete"], True)
+
+
 class TestWorkspaceSearchAndContext(_DashboardsApiTestCase):
 	def test_search_workspace_dashboard_hit(self):
 		marker = f"zzdashfind{frappe.generate_hash(length=6)}"
@@ -1459,3 +1716,255 @@ class TestRunWithFilters(_DashboardsApiTestCase):
 		self.assertFalse(r["ok"])
 		self.assertEqual(r["error"]["code"], "InvalidArgumentError")
 		self.assertEqual(r["error"]["message"], "filter_defs must be a JSON array.")
+
+
+COMPANY_DEF = {
+	"fieldname": "company",
+	"label": "Company",
+	"fieldtype": "Link",
+	"options": "Company",
+	"default": "$user_default",
+}
+ITEM_DEF = {"fieldname": "item", "label": "Item", "fieldtype": "Link", "options": "Item", "default": "X"}
+COMPANY_SRC = {
+	"source_name": "todos",
+	"tool": "get_list",
+	"spec": {"doctype": "ToDo", "fields": ["name"], "filters": {"owner": {"$filter": "company"}}},
+}
+COMPANY_HTML = (
+	"<h1>data</h1>"
+	'<script type="application/json" id="jarvis-filters">'
+	+ frappe.as_json({"filters": [COMPANY_DEF]})
+	+ "</script>"
+)
+_LOOKUP_RAISES = patch("frappe.defaults.get_user_default", side_effect=RuntimeError("db down"))
+
+
+class TestResolveFilterDefaults(_DashboardsApiTestCase):
+	def _resolve(self, defs: list) -> dict:
+		return resolve_filter_defaults(frappe.as_json(defs))
+
+	def test_returns_only_token_rows(self):
+		frappe.set_user(PLAIN_A)
+		with company_defaults({PLAIN_A: "Dash Co A"}):
+			r = self._resolve([ITEM_DEF, COMPANY_DEF])
+		self.assertEqual(r, {"ok": True, "data": {"company": {"status": "ok", "value": "Dash Co A"}}})
+
+	def test_user_without_default_gets_empty_value_with_ok_status(self):
+		frappe.set_user(PLAIN_A)
+		with company_defaults({PLAIN_A: None}):
+			r = self._resolve([COMPANY_DEF])
+		self.assertEqual(r["data"], {"company": {"status": "ok", "value": ""}})
+
+	def test_failed_lookup_is_failed_not_empty(self):
+		frappe.set_user(PLAIN_A)
+		with _LOOKUP_RAISES, patch("jarvis.chat.dashboard_filters.frappe.log_error") as log_error:
+			r = self._resolve([COMPANY_DEF])
+		self.assertEqual(r, {"ok": True, "data": {"company": {"status": "failed"}}})
+		log_error.assert_called_once()
+
+	def test_invalid_defs_are_invalid_argument(self):
+		frappe.set_user(PLAIN_A)
+		bad = {**COMPANY_DEF, "fieldtype": "Data"}
+		for raw in (frappe.as_json([bad]), frappe.as_json({"a": 1}), "not json"):
+			r = resolve_filter_defaults(raw)
+			self.assertFalse(r["ok"], raw)
+			self.assertEqual(r["error"]["code"], "InvalidArgumentError", raw)
+
+	def test_invalid_defs_return_the_validation_message_and_no_message_log(self):
+		frappe.set_user(PLAIN_A)
+		frappe.local.message_log = []
+		r = self._resolve([{**COMPANY_DEF, "fieldtype": "Data"}])
+		self.assertEqual(r["error"]["message"], "Filter 'company': fieldtype must be one of Link.")
+		self.assertEqual(frappe.local.message_log, [])
+
+	def test_unknown_doctype_message_does_not_ride_the_message_log(self):
+		frappe.set_user(PLAIN_A)
+		frappe.local.message_log = []
+		r = self._resolve([{**COMPANY_DEF, "options": "No Such DocType"}])
+		self.assertFalse(r["ok"])
+		self.assertEqual(frappe.local.message_log, [])
+
+	def test_two_token_filters_report_a_status_each(self):
+		frappe.set_user(PLAIN_A)
+		real = frappe.defaults.get_user_default
+
+		def lookup(key, user=None):
+			if key == "Item":
+				raise RuntimeError("db down")
+			return real(key, user)
+
+		item = {**ITEM_DEF, "default": "$user_default"}
+		with (
+			company_defaults({PLAIN_A: "Dash Co A"}),
+			patch("frappe.defaults.get_user_default", side_effect=lookup),
+			patch("jarvis.chat.dashboard_filters.frappe.log_error"),
+		):
+			r = self._resolve([COMPANY_DEF, item])
+		self.assertEqual(
+			r["data"], {"company": {"status": "ok", "value": "Dash Co A"}, "item": {"status": "failed"}}
+		)
+
+	def test_no_user_argument(self):
+		self.assertNotIn("user", inspect.signature(resolve_filter_defaults).parameters)
+		frappe.set_user(PLAIN_A)
+		with self.assertRaises(TypeError):
+			resolve_filter_defaults(frappe.as_json([COMPANY_DEF]), user=PLAIN_B)
+
+	def test_uses_the_session_user_only(self):
+		with company_defaults({PLAIN_A: "Dash Co A", PLAIN_B: "Dash Co B"}):
+			frappe.set_user(PLAIN_A)
+			a = self._resolve([COMPANY_DEF])
+			frappe.set_user(PLAIN_B)
+			b = self._resolve([COMPANY_DEF])
+		self.assertEqual(a["data"]["company"]["value"], "Dash Co A")
+		self.assertEqual(b["data"]["company"]["value"], "Dash Co B")
+
+	def test_requires_jarvis_user(self):
+		frappe.set_user("Guest")
+		with self.assertRaises(frappe.PermissionError):
+			resolve_filter_defaults("[]")
+
+
+class TestDetailDefaultStatus(_DashboardsApiTestCase):
+	def _dash(self) -> dict:
+		frappe.set_user(PLAIN_A)
+		return self._save({"dashboard_title": "dstat", "html": COMPANY_HTML, "sources": [COMPANY_SRC]})
+
+	def test_token_default_carries_resolved_value_and_ok_status(self):
+		d = self._dash()
+		with company_defaults({PLAIN_A: "Dash Co A"}):
+			f = get_dashboard(d["name"])["data"]["filters"][0]
+		self.assertEqual((f["default"], f["default_status"]), ("Dash Co A", "ok"))
+
+	def test_no_default_is_ok_and_empty(self):
+		d = self._dash()
+		with company_defaults({PLAIN_A: None}):
+			f = get_dashboard(d["name"])["data"]["filters"][0]
+		self.assertEqual((f["default"], f["default_status"]), ("", "ok"))
+
+	def test_failed_lookup_still_returns_the_detail(self):
+		d = self._dash()
+		with _LOOKUP_RAISES, patch("jarvis.chat.dashboard_filters.frappe.log_error"):
+			r = get_dashboard(d["name"])
+		self.assertTrue(r["ok"], r)
+		f = r["data"]["filters"][0]
+		self.assertEqual((f["default"], f["default_status"]), ("", "failed"))
+		self.assertEqual(r["data"]["name"], d["name"])
+
+	def test_failing_error_log_never_breaks_the_detail(self):
+		d = self._dash()
+		with (
+			_LOOKUP_RAISES,
+			patch("jarvis.chat.dashboard_filters.frappe.log_error", side_effect=RuntimeError("log down")),
+		):
+			r = get_dashboard(d["name"])
+		self.assertTrue(r["ok"], r)
+		self.assertEqual(r["data"]["filters"][0]["default_status"], "failed")
+
+	def test_literal_default_has_no_status(self):
+		frappe.set_user(PLAIN_A)
+		html = COMPANY_HTML.replace("$user_default", "Dash Co L")
+		d = self._save({"dashboard_title": "dlit", "html": html, "sources": [COMPANY_SRC]})
+		f = get_dashboard(d["name"])["data"]["filters"][0]
+		self.assertEqual(f["default"], "Dash Co L")
+		self.assertNotIn("default_status", f)
+
+
+class TestRunnerUserDefaultToken(_DashboardsApiTestCase):
+	def _dash(self, html: str = COMPANY_HTML) -> dict:
+		frappe.set_user(PLAIN_A)
+		return self._save({"dashboard_title": "rtok", "html": html, "sources": [COMPANY_SRC]})
+
+	def test_token_value_binds_the_resolved_company_never_the_token(self):
+		d = self._dash()
+		with (
+			company_defaults({PLAIN_A: "Dash Co A"}),
+			patch("jarvis.chat.dashboards_api._execute_source", return_value=([], None, True)) as run,
+		):
+			r = run_dashboard_source(d["name"], "todos", frappe.as_json({"company": "$user_default"}))
+		self.assertTrue(r["ok"], r)
+		self.assertEqual(run.call_args.args[1]["filters"], {"owner": "Dash Co A"})
+
+	def test_failed_lookup_on_required_filter_is_filter_required(self):
+		d = self._dash(COMPANY_HTML.replace('"default"', '"reqd": 1, "default"'))
+		with _LOOKUP_RAISES, patch("jarvis.chat.dashboard_filters.frappe.log_error"):
+			r = run_dashboard_source(d["name"], "todos", frappe.as_json({"company": "$user_default"}))
+		self.assertFalse(r["ok"])
+		self.assertEqual(r["error"]["code"], "FilterRequired")
+		self.assertEqual(r["error"]["fieldname"], "company")
+
+	def test_failed_lookup_on_an_optional_filter_is_filter_required_and_runs_nothing(self):
+		d = self._dash()
+		with (
+			_LOOKUP_RAISES,
+			patch("jarvis.chat.dashboard_filters.frappe.log_error"),
+			patch("jarvis.chat.dashboards_api._execute_source") as run,
+		):
+			r = run_dashboard_source(d["name"], "todos", frappe.as_json({"company": "$user_default"}))
+		self.assertFalse(r["ok"])
+		self.assertEqual(r["error"]["code"], "FilterRequired")
+		self.assertEqual(r["error"]["fieldname"], "company")
+		run.assert_not_called()
+
+	def test_empty_default_on_a_required_filter_is_filter_required(self):
+		d = self._dash(COMPANY_HTML.replace('"default"', '"reqd": 1, "default"'))
+		with company_defaults({PLAIN_A: None}):
+			r = run_dashboard_source(d["name"], "todos", frappe.as_json({"company": "$user_default"}))
+		self.assertEqual(r["error"]["code"], "FilterRequired")
+		self.assertEqual(r["error"]["fieldname"], "company")
+
+
+class TestPreviewUserDefaultToken(_DashboardsApiTestCase):
+	def _preview(self, defs: list, filters: dict) -> dict:
+		frappe.set_user(PLAIN_A)
+		return preview_dashboard_source(
+			"get_list", frappe.as_json(COMPANY_SRC["spec"]), frappe.as_json(defs), frappe.as_json(filters)
+		)
+
+	def test_token_value_binds_the_resolved_company_never_the_token(self):
+		with (
+			company_defaults({PLAIN_A: "Dash Co A"}),
+			patch("jarvis.chat.dashboards_api._execute_source", return_value=([], None, True)) as run,
+		):
+			r = self._preview([COMPANY_DEF], {"company": "$user_default"})
+		self.assertTrue(r["ok"], r)
+		self.assertEqual(run.call_args.args[1]["filters"], {"owner": "Dash Co A"})
+
+	def test_failed_lookup_on_required_filter_is_filter_required(self):
+		with _LOOKUP_RAISES, patch("jarvis.chat.dashboard_filters.frappe.log_error"):
+			r = self._preview([{**COMPANY_DEF, "reqd": 1}], {"company": "$user_default"})
+		self.assertFalse(r["ok"])
+		self.assertEqual(r["error"]["code"], "FilterRequired")
+		self.assertEqual(r["error"]["fieldname"], "company")
+
+	def test_empty_default_on_optional_filter_drops_the_predicate(self):
+		with (
+			company_defaults({PLAIN_A: None}),
+			patch("jarvis.chat.dashboards_api._execute_source", return_value=([], None, True)) as run,
+		):
+			r = self._preview([COMPANY_DEF], {"company": "$user_default"})
+		self.assertTrue(r["ok"], r)
+		self.assertEqual(run.call_args.args[1].get("filters"), {})
+
+	def test_plain_values_are_untouched(self):
+		with patch("jarvis.chat.dashboards_api._execute_source", return_value=([], None, True)) as run:
+			self._preview([COMPANY_DEF], {"company": "Other Co"})
+		self.assertEqual(run.call_args.args[1]["filters"], {"owner": "Other Co"})
+
+	def test_failed_lookup_on_an_optional_filter_is_filter_required_and_runs_nothing(self):
+		with (
+			_LOOKUP_RAISES,
+			patch("jarvis.chat.dashboard_filters.frappe.log_error"),
+			patch("jarvis.chat.dashboards_api._execute_source") as run,
+		):
+			r = self._preview([COMPANY_DEF], {"company": "$user_default"})
+		self.assertFalse(r["ok"])
+		self.assertEqual(r["error"]["code"], "FilterRequired")
+		self.assertEqual(r["error"]["fieldname"], "company")
+		run.assert_not_called()
+
+	def test_empty_default_on_a_required_filter_is_filter_required(self):
+		with company_defaults({PLAIN_A: None}):
+			r = self._preview([{**COMPANY_DEF, "reqd": 1}], {"company": "$user_default"})
+		self.assertEqual(r["error"]["code"], "FilterRequired")

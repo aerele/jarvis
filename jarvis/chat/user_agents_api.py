@@ -7,6 +7,11 @@ the CALLER's own agents (System Managers included). ``start_user_agent_chat`` an
 ``list_user_agents`` refuses while ``Jarvis Settings.enable_user_agents`` is off;
 ``list_user_agents`` answers ``enabled: False`` instead, so the SPA can hide the page.
 
+BASE-11 (wave 15): ``get_chat_goal`` and ``end_chat_goal`` take a CONVERSATION, not an agent:
+the goal of an agent chat, read from (and cleared on) the gateway. They check the chat's own
+read rights (owner, or a person it is shared with for the read) and answer ``{"goal": None}``
+or ``{"ok": True}`` for a normal chat, even while user agents are off.
+
 The ``Agent`` shape every write returns (and ``list_user_agents`` lists)::
 
     {
@@ -51,8 +56,11 @@ The ``Agent`` shape every write returns (and ``list_user_agents`` lists)::
 
 from __future__ import annotations
 
+import time
+
 import frappe
 from frappe import _
+from frappe.rate_limiter import rate_limit
 from frappe.utils import cint, now_datetime
 
 from jarvis.agents import door
@@ -386,6 +394,315 @@ def retry_user_agent_sync(name: str) -> dict:
 	)
 	user_agent_sync.request_sync()
 	return _fresh(row.name)
+
+
+# --------------------------------------------------------------------------- #
+# BASE-11 (wave 15): the goal of an agent chat, read from the gateway (one source of truth: it
+# sees a Stop that paused the goal and the agent's own update). No storage in the app.
+# --------------------------------------------------------------------------- #
+# The gateway's goal words, as the chat shows them. A limited goal is no longer pursued until an
+# operator resumes it, which this app does not offer: it reads as paused, so End goal shows.
+GOAL_STATUS = {
+	"active": "active",
+	"paused": "paused",
+	"blocked": "blocked",
+	"budget_limited": "paused",
+	"usage_limited": "paused",
+	"complete": "complete",
+}
+GOAL_TEXT_MAX = 300
+GOAL_READ_TIMEOUT_S = 3.0
+GOAL_CLEAR_TIMEOUT_S = 5.0
+# ONE deadline for the whole read: the wait for a free connection, a connect it opens
+# (``AgentSession.connect``'s ``deadline``) and the answer. A second try only after a pooled
+# connection failed on use (the gateway closed it while it sat idle: it is dropped); never
+# after a connect that failed.
+GOAL_READ_BUDGET_S = 8.0
+# Per chat: a goal is kept 5 s (``end_chat_goal`` drops it); "no goal" only 1 s, since a turn
+# that ends just after the read may have made one; "could not read" 8 s, so a gateway that is
+# down is not asked by every open tab and loop.
+GOAL_CACHE_KEY = "jarvis:agent_chat_goal:{0}"
+GOAL_CACHE_S = 5
+GOAL_EMPTY_CACHE_S = 1
+GOAL_UNKNOWN_CACHE_S = 8
+# ``end_chat_goal``: ONE deadline for its read and its clear together; the read gets at most
+# ``GOAL_END_READ_S`` of it, so the clear keeps time.
+GOAL_END_BUDGET_S = 10.0
+GOAL_END_READ_S = 5.0
+# At most this many goal reads at once per person, and this many ends (each holds a web worker
+# up to its budget). An end has its own counter, so slow reads never refuse it. Each counter
+# lives a little longer than the longest budget, so a worker killed in the middle frees its slot.
+GOAL_READS_AT_ONCE = 2
+GOAL_ENDS_AT_ONCE = 1
+GOAL_BUSY_KEY = "jarvis:agent_chat_goal_busy:{0}"
+GOAL_END_BUSY_KEY = "jarvis:agent_chat_goal_end_busy:{0}"
+GOAL_BUSY_TTL_S = int(max(GOAL_READ_BUDGET_S, GOAL_END_BUDGET_S)) + 5
+UNKNOWN_GOAL = {"goal": None, "unknown": True}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+@rate_limit(key="conversation", limit=60, seconds=60)
+def get_chat_goal(conversation: str) -> dict:
+	"""The goal of an agent chat, for the pill above the composer. Read on chat open and when a
+	turn ends (a goal only moves during a turn or on Stop). Works while agents are paused.
+
+	The owner of the chat and a person it is shared with may read it; anyone else gets the
+	not-found error of a missing chat. A normal Jarvis chat, an unreachable agent and any
+	gateway error or timeout answer ``{"goal": None}``: the chat load never breaks.
+
+	Returns ``{"goal": None}`` (the gateway said there is no goal, or this is no agent chat),
+	``{"goal": {"text": str (at most 300 characters), "status": "active" | "paused" | "blocked"
+	| "complete"}}``, or ``{"goal": None, "unknown": True}`` when the gateway could not be read
+	in ``GOAL_READ_BUDGET_S``: the chat keeps the pill it shows and reads again later.
+
+	At most 60 calls a minute per chat and caller address (``rate_limit`` keys on the request
+	IP and ``conversation``), and ``GOAL_READS_AT_ONCE`` reads at once per person (more answer
+	"unknown" at once). Answers are kept per chat after the access check: a goal
+	``GOAL_CACHE_S``, no goal ``GOAL_EMPTY_CACHE_S``, could not read ``GOAL_UNKNOWN_CACHE_S``."""
+	refuse_in_tool_dispatch()
+	deadline = time.monotonic() + GOAL_READ_BUDGET_S
+	conv, _role = _readable_chat(conversation)
+	key = _agent_session_key(conv)
+	if not key:
+		return {"goal": None}
+	cache_key = GOAL_CACHE_KEY.format(conv.name)
+	kept = frappe.cache.get_value(cache_key, expires=True)
+	if isinstance(kept, dict):
+		return kept
+	busy = frappe.cache.make_key(GOAL_BUSY_KEY.format(frappe.session.user))
+	if not _take_read_slot(busy):
+		return dict(UNKNOWN_GOAL)
+	try:
+		goal, _session_id = _read_goal(key, quiet=False, deadline=deadline)
+	finally:
+		_give_read_slot(busy)
+	if goal is False:
+		frappe.cache.set_value(cache_key, UNKNOWN_GOAL, expires_in_sec=GOAL_UNKNOWN_CACHE_S)
+		return dict(UNKNOWN_GOAL)
+	out = {"goal": _goal_view(goal)}
+	keep = GOAL_CACHE_S if out["goal"] else GOAL_EMPTY_CACHE_S
+	frappe.cache.set_value(cache_key, out, expires_in_sec=keep)
+	return out
+
+
+def _take_read_slot(busy: str, cap: int = GOAL_READS_AT_ONCE) -> bool:
+	"""One of the person's ``cap`` slots of the counter ``busy`` (``GOAL_READS_AT_ONCE`` reads,
+	or ``GOAL_ENDS_AT_ONCE`` ends), a counter with a TTL a little over the longest budget,
+	``GOAL_BUSY_TTL_S``, so a worker killed mid-read frees its slot. Redis down: no cap.
+
+	F-A5: the TTL is set only when the counter is created, in the same MULTI as the count
+	(``SET NX EX`` then ``INCR``; any Redis version), so a refused try never renews a count that
+	leaked and a new counter never exists without a TTL. A counter found without one (left by
+	older code) gets it back."""
+	try:
+		pipe = frappe.cache.pipeline()
+		pipe.set(busy, 0, ex=GOAL_BUSY_TTL_S, nx=True)
+		pipe.incr(busy)
+		pipe.ttl(busy)
+		_created, taken, ttl = pipe.execute()
+		if ttl is not None and ttl < 0:
+			frappe.cache.expire(busy, GOAL_BUSY_TTL_S)
+	except Exception:
+		return True
+	if taken > cap:
+		_give_read_slot(busy)
+		return False
+	return True
+
+
+def _give_read_slot(busy: str) -> None:
+	try:
+		if frappe.cache.decr(busy) < 0:
+			# The TTL lapsed under a long read: never below 0 (that would raise the cap).
+			frappe.cache.delete(busy)
+	except Exception:
+		pass
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+@rate_limit(key="conversation", limit=20, seconds=60)
+def end_chat_goal(conversation: str) -> dict:
+	"""End the goal of an agent chat: the gateway clears it (``sessions.goal.clear``); the chat
+	history keeps what was done. Only the owner of the chat, not a person it is shared with.
+	Works while agents are paused (no turn starts). No goal to end is fine.
+
+	There is no resume: the gateway refuses Resume on the Claude runtime, and its Resume would
+	start a turn outside Jarvis's own checks. The person ends the goal and asks again.
+
+	Returns ``{"ok": True}``, or ``{"ok": False, "reason": str}`` when the agent cannot be
+	reached in ``GOAL_END_BUDGET_S`` (the read and the clear together), or the person already
+	has ``GOAL_ENDS_AT_ONCE`` end running (its own counter: goal reads never refuse an end).
+
+	At most 20 calls a minute per chat and caller address (``rate_limit``, as ``get_chat_goal``;
+	only the owner may end, so per chat is per person)."""
+	refuse_in_tool_dispatch()
+	deadline = time.monotonic() + GOAL_END_BUDGET_S
+	conv, role = _readable_chat(conversation)
+	if role != "owner":
+		frappe.throw(_("Only the person who owns this chat can end its goal."), frappe.PermissionError)
+	key = _agent_session_key(conv)
+	if not key:
+		return {"ok": True}
+	busy = frappe.cache.make_key(GOAL_END_BUSY_KEY.format(frappe.session.user))
+	if not _take_read_slot(busy, GOAL_ENDS_AT_ONCE):
+		return {"ok": False, "reason": _goal_unreachable()}
+	try:
+		return _end_goal(conv, key, deadline)
+	finally:
+		_give_read_slot(busy)
+
+
+def _end_goal(conv, key: str, deadline: float) -> dict:
+	"""``end_chat_goal`` once the caller holds a slot: read the goal (at most
+	``GOAL_END_READ_S``), then clear it, all by ``deadline``."""
+	read_by = min(deadline, time.monotonic() + GOAL_END_READ_S)
+	goal, session_id = _read_goal(key, quiet=False, deadline=read_by)
+	if goal is False:
+		return {"ok": False, "reason": _goal_unreachable()}
+	# Whatever was kept (a goal, "no goal" or "could not read") is old after an end.
+	frappe.cache.delete_value(GOAL_CACHE_KEY.format(conv.name))
+	goal_id = goal.get("id") if isinstance(goal, dict) else None
+	if not isinstance(goal_id, str) or not goal_id:
+		return {"ok": True}
+	from jarvis.chat import agent_session_pool
+
+	left = deadline - time.monotonic()
+	if left <= 0.5:
+		return {"ok": False, "reason": _goal_unreachable()}
+	try:
+		with agent_session_pool.checkout(_gateway_url(), wait_s=left, connect_deadline=deadline) as sess:
+			left = deadline - time.monotonic()
+			if left <= 0:
+				raise TimeoutError("goal clear out of time")
+			sess.clear_session_goal(
+				key, goal_id, session_id=session_id, timeout_s=max(min(GOAL_CLEAR_TIMEOUT_S, left), 0.5)
+			)
+	except Exception:
+		frappe.log_error(title="Jarvis: agent chat goal could not be ended", message=frappe.get_traceback())
+		return {"ok": False, "reason": _goal_unreachable()}
+	# The pill's next read asks the gateway again (``get_chat_goal`` keeps an answer 5 s).
+	frappe.cache.delete_value(GOAL_CACHE_KEY.format(conv.name))
+	return {"ok": True}
+
+
+def _readable_chat(conversation: str):
+	"""``(conversation, role)`` when the caller may read the chat: role ``owner``, or ``shared``
+	for a person it is shared with (``sharing._visible_share``, the shared chat read's own
+	check). Anyone else, and a missing chat, get the same not-found error."""
+	from jarvis.chat import sharing
+
+	if not isinstance(conversation, str) or not conversation:
+		_chat_not_found()
+	doc, _share, reason = sharing._visible_share(conversation)
+	if doc is None or reason not in ("owner", None):
+		_chat_not_found()
+	return doc, "owner" if reason == "owner" else "shared"
+
+
+def _chat_not_found():
+	# One sentence for a chat that does not exist and for one the caller may not read.
+	frappe.throw(_("This chat was not found."), frappe.DoesNotExistError)
+
+
+def _goal_unreachable() -> str:
+	return _("We couldn't reach the agent to end the goal. Try again in a moment.")
+
+
+def _agent_session_key(conv) -> str | None:
+	"""The gateway session key of an agent chat whose owner still reaches the agent, or None
+	(a normal Jarvis chat, agents switched off, a deleted or unshared agent, a key that is not
+	this agent's)."""
+	agent_id = user_agents.bound_agent(conv)
+	key = conv.get("session_key")
+	if not agent_id or not isinstance(key, str) or not user_agents.is_enabled():
+		return None
+	match = user_agents.SESSION_RE.match(key)
+	if not match or match.group(1) != agent_id:
+		return None
+	if agent_id not in user_agents.usable_agents([agent_id], conv.owner):
+		return None
+	return key
+
+
+def _gateway_url() -> str:
+	settings = frappe.get_cached_doc("Jarvis Settings")
+	return (settings.agent_url or "").replace("http://", "ws://").replace("https://", "wss://")
+
+
+def _read_goal(key: str, *, quiet: bool = True, deadline: float | None = None):
+	"""``(goal, session_id)`` from the gateway's ``sessions.describe`` row of ``key``. ``goal`` is
+	the raw goal dict or None (no goal, no session). A read that fails gives None when ``quiet``
+	(the pill just hides), else False ("could not read", never "no goal").
+
+	``deadline`` (``time.monotonic()``): everything (the wait for a connection, a connect, the
+	answer) ends by then, and a second try is made only after a pooled connection failed on
+	use (stale: it is dropped) with at least a second left; never after a connect that failed.
+	Without it, one try that waits for a connection as long as it takes. A failure is one
+	debug line in the app log."""
+	failed = None if quiet else False
+	gateway_url = _gateway_url()
+	if not gateway_url:
+		return failed, None
+	tries = 1 if deadline is None else 2
+	for attempt in range(tries):
+		try:
+			row = _describe(gateway_url, key, deadline)
+			break
+		except Exception as exc:
+			stale = bool(getattr(exc, "jarvis_stale_session", False))
+			if stale and attempt + 1 < tries and deadline - time.monotonic() > 1.0:
+				continue
+			frappe.logger("jarvis.agents").debug("agent chat goal: gateway read failed", exc_info=True)
+			return failed, None
+	if not isinstance(row, dict):
+		return None, None
+	goal = row.get("goal")
+	if isinstance(goal, str):
+		try:
+			goal = frappe.parse_json(goal)
+		except Exception:
+			goal = None
+	session_id = row.get("sessionId")
+	return (goal if isinstance(goal, dict) else None), (
+		session_id if isinstance(session_id, str) and session_id else None
+	)
+
+
+def _describe(gateway_url: str, key: str, deadline: float | None):
+	from jarvis.chat import agent_session_pool
+
+	if deadline is None:
+		with agent_session_pool.checkout(gateway_url) as sess:
+			return sess.describe_session(key, timeout_s=GOAL_READ_TIMEOUT_S)
+	left = deadline - time.monotonic()
+	if left <= 0:
+		raise TimeoutError("goal read out of time")
+	with agent_session_pool.checkout(gateway_url, wait_s=left, connect_deadline=deadline) as sess:
+		left = deadline - time.monotonic()
+		try:
+			return sess.describe_session(key, timeout_s=max(min(GOAL_READ_TIMEOUT_S, left), 0.5))
+		except Exception as exc:
+			# The same exception goes on (the pool drops a session that failed this way); a
+			# pooled one reused as it was may only have gone stale, so it is worth one retry.
+			exc.jarvis_stale_session = getattr(sess, "pool_hit", False) is True
+			raise
+
+
+def _goal_view(goal) -> dict | None:
+	"""``{text, status}`` for the chat, or None for no goal, an unknown status or no text. Only
+	these two fields leave the app, the text cut to ``GOAL_TEXT_MAX``."""
+	if not isinstance(goal, dict):
+		return None
+	status = GOAL_STATUS.get(goal.get("status")) if isinstance(goal.get("status"), str) else None
+	text = goal.get("objective")
+	text = text.strip() if isinstance(text, str) else ""
+	if not status or not text:
+		return None
+	if len(text) > GOAL_TEXT_MAX:
+		text = text[: GOAL_TEXT_MAX - 3].rstrip() + "..."
+	return {"text": text, "status": status}
 
 
 def _owned_doc(name: str):

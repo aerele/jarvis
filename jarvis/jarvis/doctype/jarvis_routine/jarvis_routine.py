@@ -22,11 +22,23 @@ DOCTYPE = "Jarvis Routine"
 AGENT = "Jarvis User Agent"
 MAX_ITEMS = 50
 MAX_MODEL_CALLS = 60
-TRIGGERS = ("manual", "schedule", "document_event")
-EVENTS = ("after_insert", "on_update", "on_submit")
+TRIGGERS = ("manual", "schedule", "document_event", "state_reached", "webhook", "app_event")
+EVENTS = ("after_insert", "on_update", "on_submit", "on_cancel")
 # ``needs_fix``: the migration's note on a routine whose step is not clear (Amendments 35); it
-# clears itself when the steps pass the checks again.
-_SERVER_FIELDS = ("version", "next_run_at", "needs_fix")
+# clears itself when the steps pass the checks again. ``failed_runs``: failed runs in a row
+# (``runner``, M-114); switching the routine on starts the count again.
+# ``trigger_state``: what a state start saw last (SLC-T2); ``webhook_id`` and
+# ``webhook_secret_hash``: the web address and secret (SLC-T3). Kept by the trigger code only.
+_SERVER_FIELDS = (
+	"version",
+	"next_run_at",
+	"needs_fix",
+	"failed_runs",
+	"trigger_state",
+	"webhook_id",
+	"webhook_secret_hash",
+	"outside_seen_json",
+)
 
 
 class JarvisRoutine(NotRenamable, Document):
@@ -35,6 +47,8 @@ class JarvisRoutine(NotRenamable, Document):
 		self._validate_owner()
 		self._validate_agent()
 		self._keep_server_fields()
+		self._keep_apps_by_itself()
+		self._bump_version()
 		self._clamp_limits()
 		self._validate_trigger()
 		self._validate_steps()
@@ -60,9 +74,10 @@ class JarvisRoutine(NotRenamable, Document):
 
 	def on_trash(self):
 		self._refuse_tool_write()
-		from jarvis.agents import triggers
+		from jarvis.agents import trigger_pending, triggers
 
 		triggers.clear_cache()
+		trigger_pending.forget(self.name)
 
 	def _trusted(self) -> bool:
 		"""The routines API or a System Manager may set the run-as person."""
@@ -111,6 +126,9 @@ class JarvisRoutine(NotRenamable, Document):
 				_("You can add routines only to agents you own or that are shared with you."),
 				frappe.PermissionError,
 			)
+		if switching_on and cint(frappe.db.get_value(AGENT, self.agent, "is_draft")):
+			# BLD-1: a draft agent runs no routine; it can hold them, switched off.
+			frappe.throw(_("This agent is still a draft. Take it live first, then switch the routine on."))
 
 	def _keep_server_fields(self):
 		"""``version``, ``next_run_at`` and ``needs_fix`` are written by the server with
@@ -121,6 +139,37 @@ class JarvisRoutine(NotRenamable, Document):
 				self.set(field, before.get(field))
 			else:
 				self.set(field, 1 if field == "version" else None)
+		if before and cint(self.enabled) and not cint(before.enabled):
+			# Turned back on (after 3 failed runs, or by hand): the count starts again.
+			self.failed_runs = 0
+
+	def _keep_apps_by_itself(self):
+		"""``apps_by_itself`` (a change that follows text from outside runs with no question) is
+		raised only by the owner's own answer (``routine_store.set_apps_by_itself`` sets
+		``flags.apps_by_itself_confirmed``). A new routine has it off, any other save keeps the
+		stored value, and a change of the steps, of how the routine starts (the trigger and its
+		settings: other senders) or of the agent (other limits) puts it off again: what the person
+		allowed was what they saw."""
+		before = self.get_doc_before_save()
+		if not before:
+			self.apps_by_itself = 0
+			return
+		self.apps_by_itself = 1 if cint(self.apps_by_itself) else 0
+		if self.apps_by_itself and not cint(before.get("apps_by_itself")):
+			if not self.flags.apps_by_itself_confirmed:
+				self.apps_by_itself = 0
+		was, now = _behaviour_of(before), _behaviour_of(self)
+		if any(was[part] != now[part] for part in ("steps", "start", "agent")):
+			self.apps_by_itself = 0
+
+	def _bump_version(self):
+		"""W14: ``version`` goes up by 1 when what the routine does changes: its steps, how it
+		starts or ``ask_first``. Compared as parsed content, so key order, spacing, a title,
+		on/off and a web call secret never count. Runs inside the save, so under the routine
+		lock the caller already holds, and in the same transaction."""
+		before = self.get_doc_before_save()
+		if before and _behaviour_of(before) != _behaviour_of(self):
+			self.version = cint(before.get("version")) + 1
 
 	def _clamp_limits(self):
 		self.max_items = _clamp(self.max_items, MAX_ITEMS)
@@ -129,11 +178,27 @@ class JarvisRoutine(NotRenamable, Document):
 	def _validate_trigger(self):
 		self.trigger_type = self.trigger_type or "manual"
 		if self.trigger_type not in TRIGGERS:
-			frappe.throw(_("Pick how the routine starts: manual, schedule or document event."))
+			frappe.throw(
+				_(
+					"Pick how the routine starts: manual, schedule, document event, state reached, web call or app event."
+				)
+			)
 		if self.trigger_type == "schedule":
 			self._validate_schedule()
 		if self.trigger_type == "document_event":
 			self._validate_event()
+		if self.trigger_type == "state_reached":
+			from jarvis.agents import trigger_state
+
+			trigger_state.validate(self)
+		if self.trigger_type == "webhook":
+			from jarvis.agents import trigger_webhook
+
+			trigger_webhook.validate(self)
+		if self.trigger_type == "app_event":
+			from jarvis.agents import trigger_apps
+
+			trigger_apps.validate(self)
 		if self.event_condition and str(self.event_condition).strip():
 			self._validate_condition_shape()
 
@@ -167,11 +232,16 @@ class JarvisRoutine(NotRenamable, Document):
 		if not self.event_doctype:
 			frappe.throw(_("Pick the document type that starts the routine."))
 		if self.event not in EVENTS:
-			frappe.throw(_("Pick the event that starts the routine: after insert, on update or on submit."))
+			frappe.throw(
+				_("Pick the event that starts the routine: after insert, on update, on submit or on cancel.")
+			)
 		if cint(self.enabled):
 			from jarvis.agents import triggers
 
 			triggers.validate_condition(self.event_doctype, self.event_condition, self.routine_owner)
+			steps = [row.as_dict() for row in self.steps or []]
+			if loop := triggers.own_write_loop(self.event_doctype, self.event, self.event_condition, steps):
+				frappe.throw(_(loop))
 			self._check_event_routine_cap()
 
 	def _check_event_routine_cap(self):
@@ -220,8 +290,56 @@ class JarvisRoutine(NotRenamable, Document):
 			and _steps_of(before) == _steps_of(self)
 		):
 			return
-		step_registry.check_steps([row.as_dict() for row in self.steps or []], agent=self.agent)
+		step_registry.check_steps(
+			[row.as_dict() for row in self.steps or []], agent=self.agent, owner=self.routine_owner
+		)
 		self.needs_fix = None
+
+
+# Start columns; an empty one and a missing one are the same (see ``_behaviour_of``).
+_START_FIELDS = (
+	"cron",
+	"timezone",
+	"holiday_list",
+	"event_doctype",
+	"event",
+	"event_condition",
+	"trigger_config",
+)
+
+
+def _behaviour_of(doc) -> dict:
+	"""What a run does, in a form that compares by content (W14)."""
+	steps = sorted(doc.steps or [], key=lambda r: (cint(r.step_no), cint(r.idx)))
+	start = {field: _parsed(doc.get(field)) for field in _START_FIELDS}
+	start["trigger_type"] = (doc.get("trigger_type") or "manual").strip()
+	start["skip_holidays"] = cint(doc.get("skip_holidays"))
+	return {
+		"steps": [
+			(cint(r.step_no), (r.step or "").strip(), _parsed(r.params_json), (r.out or "").strip())
+			for r in steps
+		],
+		"start": start,
+		"ask_first": cint(doc.get("ask_first")),
+		"apps_by_itself": cint(doc.get("apps_by_itself")),
+		# Who runs it, how far it may go and where it reports: compared as stored (limits
+		# clamped as ``_clamp_limits`` will, so an empty limit and its default are the same).
+		"agent": (doc.get("agent") or "").strip(),
+		"max_items": _clamp(doc.get("max_items"), MAX_ITEMS),
+		"max_model_calls": _clamp(doc.get("max_model_calls"), MAX_MODEL_CALLS),
+		"deliver_to_group": (doc.get("deliver_to_group") or "").strip(),
+	}
+
+
+def _parsed(value):
+	"""JSON text as its value (key order and spacing gone); other text trimmed; empty as None."""
+	if isinstance(value, str):
+		value = value.strip()
+		try:
+			value = json.loads(value) if value else None
+		except ValueError:
+			pass
+	return value if value not in ("", {}, []) else None
 
 
 def _steps_of(doc) -> list[tuple]:

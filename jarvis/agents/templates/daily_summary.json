@@ -16,9 +16,9 @@
 			"label": "Read the records",
 			"out": "records",
 			"params": {
-				"doctype": "@doctype",
-				"filters": "@filters",
-				"fields": "@fields",
+				"doctype": "{{ask.doctype}}",
+				"filters": "{{ask.filters}}",
+				"fields": "{{ask.fields}}",
 				"limit": 50
 			}
 		},

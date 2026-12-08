@@ -133,7 +133,15 @@
 				:defs="detail.filters || []"
 				:modelValue="filterValues"
 				:errors="filterErrors"
-				@update:modelValue="onFilterChange"
+				:failed="filterFailed"
+				:retrying="filterRetrying"
+				:retry-failed="filterRetryFailed"
+				:reasons="filterReasons"
+				:loading="filterLoading"
+				@update:modelValue="snap.onChange"
+				@update:labels="snap.setLabels"
+				@retry="snap.retry"
+				@clear-default="snap.clearDefault"
 			/>
 			<div class="px-5 py-4">
 				<DashboardCanvas
@@ -144,6 +152,10 @@
 					:caps="caps"
 					:theme="viewTheme"
 					:filters="appliedFilters"
+					:filter-labels="filterLabels"
+					:filters-for="filterSettledKey"
+					:filters-failed="Object.keys(filterFailed)"
+					:stored-sources="detail.sources || []"
 					@filter-error="(name) => (filterErrors = { ...filterErrors, [name]: true })"
 				/>
 			</div>
@@ -188,7 +200,9 @@ import {
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import JvSpinner from "@/components/JvSpinner.vue";
 import { getDashboard, getDashboardsCaps, deleteDashboard, saveDashboard } from "@/api/dashboards";
-import { debouncedFilterValues } from "@/lib/debouncedFilterValues";
+import { useFilterSnapshot } from "@/composables/useFilterSnapshot";
+import { defsKey, omitKeys } from "@/lib/dashboardFilterDefaults";
+import { parseFiltersBlock } from "@/lib/dashboardSrcdoc";
 import { DEFAULT_THEME, THEME_OPTIONS, themeKey, themeLabel } from "@/lib/dashboardThemes";
 import DashboardCanvas from "./DashboardCanvas.vue";
 import DashboardFilterBar from "./DashboardFilterBar.vue";
@@ -237,41 +251,55 @@ async function pickTheme(key) {
 // until they land - view/export need nothing from them).
 const caps = ref({ creatable_scopes: [], manageable_roles: [] });
 
-// Builder-defined filters (detail.filters, Task 2): current picker values,
-// the debounced copy actually handed to the canvas, and which fields the
-// canvas has flagged as required-empty (cleared on the next change).
-const filterValues = ref({});
+// Builder-defined filters (detail.filters): `filterValues` is the bar's model,
+// `appliedFilters` the debounced copy handed to the canvas, `filterErrors` the
+// fields the canvas flagged as required-empty (cleared on the next change).
+// The snapshot (useFilterSnapshot) also tracks a `$user_default` lookup that
+// failed: the canvas pauses the sources bound to it, the bar offers Retry.
 const filterErrors = ref({});
-const appliedFilters = ref({});
-// Debounced: applies the values to the canvas (re-running its sources) and
-// syncs the URL only after the user stops picking, and clears prior errors -
-// a fresh value may or may not still be empty, and the canvas will say so again.
-const filterDebounce = debouncedFilterValues(filterValues, appliedFilters, (v) => {
-	filterErrors.value = {};
-	const q = { ...route.query };
-	for (const [k, val] of Object.entries(v)) {
-		if (val) q["f_" + k] = val;
-		else delete q["f_" + k];
-	}
-	router.replace({ query: q });
+// Debounced apply: re-runs the canvas sources and syncs the URL only after the
+// user stops picking, and clears prior errors - a fresh value may or may not
+// still be empty, and the canvas will say so again.
+const snap = useFilterSnapshot({
+	onApply: (v, touched) => {
+		filterErrors.value = {};
+		const q = { ...route.query };
+		for (const [k, val] of Object.entries(v)) {
+			// an empty key records an explicit clear, so a reopened link keeps it
+			if (val || touched.has(k)) q["f_" + k] = val;
+			else delete q["f_" + k];
+		}
+		router.replace({ query: q });
+	},
+	// a Retry that resolved a field ends its error ring
+	onResolved: (names) => (filterErrors.value = omitKeys(filterErrors.value, names)),
 });
-function onFilterChange(v) {
-	filterDebounce.onChange(v);
-}
+const {
+	values: filterValues,
+	applied: appliedFilters,
+	failed: filterFailed,
+	settledKey: filterSettledKey,
+	retrying: filterRetrying,
+	retryFailed: filterRetryFailed,
+	reasons: filterReasons,
+	loading: filterLoading,
+	labels: filterLabels,
+} = snap;
 
 // Seeds from the route's f_<fieldname> query (a shared/bookmarked link) over
 // the server-resolved default. Reset on every load so a stale error or value
-// from a previously viewed dashboard never bleeds into this one.
-function initFilters(defs) {
-	filterDebounce.cancel();
-	const v = {};
-	for (const d of defs || []) {
-		const fromUrl = route.query["f_" + d.fieldname];
-		v[d.fieldname] = fromUrl != null ? String(fromUrl) : d.default || "";
+// from a previously viewed dashboard never bleeds into this one. A URL value
+// equal to the `$user_default` token is a request for the default, not a value.
+// The snapshot key comes from the saved html (what the canvas parses), the
+// values from the detail (the server's resolved defaults).
+function initFilters(d) {
+	const seed = {};
+	for (const f of d.filters || []) {
+		const fromUrl = route.query["f_" + f.fieldname];
+		if (fromUrl != null) seed[f.fieldname] = String(fromUrl);
 	}
-	filterValues.value = v;
-	appliedFilters.value = { ...v };
 	filterErrors.value = {};
+	snap.init(d.filters, { key: defsKey(parseFiltersBlock(d.html)), seed });
 }
 
 async function load() {
@@ -284,7 +312,7 @@ async function load() {
 		if (!detail.value) notFound.value = true;
 		else {
 			viewTheme.value = themeKey(detail.value.theme);
-			initFilters(detail.value.filters);
+			initFilters(detail.value);
 		}
 	} catch (e) {
 		if (e && (e.status === 403 || e.exc_type === "PermissionError")) blocked.value = true;
@@ -383,5 +411,5 @@ onMounted(() => {
 });
 // A pending debounced filter apply must not fire after navigating away - it
 // would router.replace() query keys onto whatever route the user landed on.
-onBeforeUnmount(() => filterDebounce.cancel());
+onBeforeUnmount(() => snap.cancel());
 </script>

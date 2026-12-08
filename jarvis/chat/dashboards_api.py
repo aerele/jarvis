@@ -16,16 +16,24 @@ for non-admins (the wiki list does the same). Per-doc reads go through
 
 Error contract of ``run_dashboard_source`` / ``preview_dashboard_source`` (always
 HTTP 200): ``{ok: True, data: {source_name, tool, rows[, columns], truncated,
-took_ms}}`` or ``{ok: False, error: {code, message}}`` with code one of
+complete, took_ms}}`` or ``{ok: False, error: {code, message}}`` with code one of
 ``PermissionError`` / ``InvalidArgumentError`` / ``InternalError`` /
 ``FilterRequired`` (the last also carries ``fieldname``; internal errors are
 logged server-side and never leak tracebacks).
+
+``complete`` says the rows are every row the source matches for the viewer: the
+row check, then the ``DASHBOARD_MAX_ROWS`` cap. ``query`` and ``get_list`` fetch one
+row past the limit and pass the row check only when none came back (never under a
+non-zero ``offset``); ``run_report`` passes it unless it ran past the cap. Rows the
+cap then cut make ``complete`` false and ``truncated`` true. It never comes from the
+chat byte budget.
 """
 
 from __future__ import annotations
 
 import re
 import time
+from typing import NamedTuple
 
 import frappe
 from frappe import _
@@ -36,14 +44,17 @@ from jarvis.chat.dashboard_filters import (
 	bind_spec,
 	check_placeholders,
 	coerce_values,
+	is_token,
 	normalize_filter_rows,
 	parse_filters_block,
-	resolve_defaults,
+	resolve_defaults_with_status,
+	resolve_token_values,
 	validate_filter_defs,
 )
 from jarvis.chat.macros_api import _clamp_page, _lk, _load_filters
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 from jarvis.permissions import has_jarvis_admin_access, require_jarvis_user
+from jarvis.tools.get_list import RequestedFieldsDeniedError
 
 DASHBOARD = "Jarvis Dashboard"
 
@@ -161,19 +172,26 @@ def _filter_rows(doc) -> list[dict]:
 
 
 def _filter_defs_for_detail(doc) -> list[dict]:
+	"""Filter declarations with the session user's resolved defaults. A
+	``$user_default`` row also carries ``default_status`` (ok|failed): a failed
+	lookup shows an empty default but never fails the detail call."""
 	rows = _filter_rows(doc)
-	defaults = resolve_defaults(rows, frappe.session.user)
-	return [
-		{
+	resolved = resolve_defaults_with_status(rows, frappe.session.user)
+	out = []
+	for r in rows:
+		res = resolved[r["fieldname"]]
+		entry = {
 			"fieldname": r["fieldname"],
 			"label": r["label"],
 			"fieldtype": r["fieldtype"],
 			"options": r["options"],
 			"reqd": r["reqd"],
-			"default": defaults.get(r["fieldname"], ""),
+			"default": res.get("value", ""),
 		}
-		for r in rows
-	]
+		if is_token(r["default_value"]):
+			entry["default_status"] = res["status"]
+		out.append(entry)
+	return out
 
 
 def _dashboard_detail(doc) -> dict:
@@ -735,7 +753,8 @@ def _run_bound(tool: str, spec: dict, filter_rows: list[dict], filters: str, sou
 	t0 = time.monotonic()
 	columns = None
 	try:
-		values = coerce_values(filter_rows, _parse_filter_values(filters))
+		raw = resolve_token_values(filter_rows, _parse_filter_values(filters), frappe.session.user)
+		values = coerce_values(filter_rows, raw)
 		bound = bind_spec(tool, spec, filter_rows, values)
 	except FilterRequiredError as e:
 		env = _error_envelope("FilterRequired", _("Pick a value for {0} to load this data.").format(e.label))
@@ -748,7 +767,7 @@ def _run_bound(tool: str, spec: dict, filter_rows: list[dict], filters: str, sou
 	# worker (MariaDB only; best-effort). Scoped to this whitelisted request.
 	_set_stmt_timeout(_SOURCE_STMT_TIMEOUT_S)
 	try:
-		rows, columns = _execute_source(tool, bound)
+		rows, columns, complete = _execute_source(tool, bound)
 	except _PreparedReportError:
 		return _error_envelope(
 			"InvalidArgumentError",
@@ -756,6 +775,12 @@ def _run_bound(tool: str, spec: dict, filter_rows: list[dict], filters: str, sou
 				"This report did not return rows inline (it may run as a background "
 				"Prepared Report), so it cannot serve a dashboard."
 			),
+		)
+	except RequestedFieldsDeniedError as e:
+		_clear_perm_message_noise()
+		return _error_envelope(
+			"PermissionError",
+			_("You do not have permission to read {0} used by this data source.").format(", ".join(e.fields)),
 		)
 	except (PermissionDeniedError, frappe.PermissionError) as e:
 		# has_permission pushes "no access" lines into the message log on the
@@ -777,6 +802,7 @@ def _run_bound(tool: str, spec: dict, filter_rows: list[dict], filters: str, sou
 		"tool": tool,
 		"rows": rows,
 		"truncated": truncated,
+		"complete": complete and not truncated,
 		"took_ms": int((time.monotonic() - t0) * 1000),
 	}
 	if columns is not None:
@@ -788,19 +814,30 @@ class _PreparedReportError(Exception):
 	pass
 
 
-def _execute_source(tool: str, spec: dict) -> tuple[list, list | None]:
-	"""Dispatch one bound spec to its read tool. Returns (rows, columns)."""
-	if tool == "query":
-		from jarvis.tools.query import query as _query
+class _SourceRows(NamedTuple):
+	"""One source's read: rows, report columns (None for query/get_list) and whether
+	the row check found every matching row."""
 
+	rows: list
+	columns: list | None
+	complete: bool
+
+
+def _execute_source(tool: str, spec: dict) -> _SourceRows:
+	"""Dispatch one bound spec to its read tool. Returns a ``_SourceRows``."""
+	if tool == "query":
+		from jarvis.tools.query import query_with_completeness
+
+		result, complete = query_with_completeness(spec, confirm_large=True)
 		# rows ONLY - the tool's "sql" debug key must never reach a viewer.
-		return list(_query(spec, confirm_large=True).get("rows") or []), None
+		return _SourceRows(list(result.get("rows") or []), None, complete)
 	if tool == "get_list":
-		from jarvis.tools.get_list import get_list as _get_list
+		from jarvis.tools.get_list import _list_rows
 
 		kwargs = {k: v for k, v in spec.items() if k in _GET_LIST_SPEC_KEYS}
 		kwargs.setdefault("doctype", "")
-		return _get_list(confirm_large=True, **kwargs), None
+		listed = _list_rows(confirm_large=True, probe=True, **kwargs)
+		return _SourceRows(listed.rows, None, not listed.has_more)
 	if tool == "run_report":
 		from jarvis.tools.run_report import run_report as _run_report_tool
 
@@ -809,8 +846,32 @@ def _execute_source(tool: str, spec: dict) -> tuple[list, list | None]:
 			raise _PreparedReportError()
 		# run_report has no inherent row cap; slice here so a huge report never
 		# materializes fully into the browser payload (the post-loop slice still applies).
-		return res["result"][: DASHBOARD_MAX_ROWS + 1], res.get("columns") or []
+		rows = res["result"][: DASHBOARD_MAX_ROWS + 1]
+		return _SourceRows(rows, res.get("columns") or [], len(rows) <= DASHBOARD_MAX_ROWS)
 	raise InvalidArgumentError(_("Unsupported tool: {0}").format(tool))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def resolve_filter_defaults(filter_defs: str) -> dict:
+	"""Builder-canvas defaults path: the session user's value for every
+	``$user_default`` filter in ``filter_defs`` (JSON from the html block), as
+	``{fieldname: {"status": "ok", "value": str}}``; an empty value means "no
+	default" and ``{"status": "failed"}`` means the lookup itself failed. There
+	is deliberately no ``user`` argument: it only ever resolves for the caller."""
+	try:
+		defs = frappe.parse_json(filter_defs) if filter_defs else []
+	except Exception:
+		return _error_envelope("InvalidArgumentError", _("filter_defs must be JSON."))
+	try:
+		rows = normalize_filter_rows(defs)
+		validate_filter_defs(rows)
+	except (frappe.ValidationError, InvalidArgumentError) as e:
+		# frappe.throw also queued the text in the message log; the envelope carries it.
+		_clear_perm_message_noise()
+		return _error_envelope("InvalidArgumentError", str(e))
+	token_rows = [r for r in rows if is_token(r["default_value"])]
+	return {"ok": True, "data": resolve_defaults_with_status(token_rows, frappe.session.user)}
 
 
 @frappe.whitelist(methods=["POST"])

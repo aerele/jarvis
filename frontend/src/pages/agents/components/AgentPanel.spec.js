@@ -56,6 +56,9 @@ vi.mock("./AgentSettingsDialog.vue", () => ({
 			"<div v-if='modelValue' class='settings' :data-thread='thread' :data-open-at='section'><button class='r' @click=\"$emit('restart')\" /><button class='d' @click=\"$emit('delete')\" /></div>",
 	},
 }));
+vi.mock("./AgentChangesList.vue", () => ({
+	default: { props: ["agent"], template: "<div class='changes' :data-agent='agent' />" },
+}));
 vi.mock("./AgentAccessDialog.vue", () => ({ default: { template: "<div class='access' />" } }));
 
 import { toast } from "frappe-ui";
@@ -79,11 +82,18 @@ beforeEach(() => {
 });
 
 describe("AgentPanel as one column with an Activity | Library switch", () => {
+	it("the Changes tab mounts the changes list for this agent only when opened", async () => {
+		const w = mountPanel();
+		expect(w.find(".changes").exists()).toBe(false);
+		await w.findAll(".tab")[2].trigger("click");
+		expect(w.find(".changes").attributes("data-agent")).toBe("UA-1");
+	});
+
 	it("is one scrollable column with the two-view switch and no brief", () => {
 		const w = mountPanel();
 		expect(w.find("[data-activity]").classes()).toContain("overflow-y-auto");
 		expect(w.find("[data-panel-tabs]").exists()).toBe(true);
-		expect(w.findAll(".tab").map((t) => t.text())).toEqual(["Activity", "Library"]);
+		expect(w.findAll(".tab").map((t) => t.text())).toEqual(["Activity", "Library", "Changes"]);
 		expect(w.text()).not.toMatch(/Brief|Integrations|Memories/);
 		expect(w.find("h2.sr-only").text()).toBe("Activity");
 	});

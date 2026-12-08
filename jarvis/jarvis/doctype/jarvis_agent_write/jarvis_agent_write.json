@@ -15,7 +15,8 @@
   "provenance_name",
   "ref_doctype",
   "ref_name",
-  "bulk_count"
+  "bulk_count",
+  "agent"
  ],
  "fields": [
   {"fieldname": "at", "fieldtype": "Datetime", "label": "At", "search_index": 1, "in_list_view": 1, "read_only": 1},
@@ -27,11 +28,12 @@
   {"fieldname": "provenance_name", "fieldtype": "Data", "label": "Provenance Name", "read_only": 1},
   {"fieldname": "ref_doctype", "fieldtype": "Data", "label": "Reference Doctype", "read_only": 1},
   {"fieldname": "ref_name", "fieldtype": "Data", "label": "Reference Name", "read_only": 1},
-  {"fieldname": "bulk_count", "fieldtype": "Int", "label": "Bulk Count", "read_only": 1}
+  {"fieldname": "bulk_count", "fieldtype": "Int", "label": "Bulk Count", "read_only": 1},
+  {"fieldname": "agent", "fieldtype": "Data", "label": "User Agent", "search_index": 1, "read_only": 1, "description": "BASE-8: the user agent (Jarvis User Agent row name) whose chat card, Telegram card or routine made this write; empty for any other write."}
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-10-04 00:00:00.000000",
+ "modified": "2026-12-06 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Agent Write",

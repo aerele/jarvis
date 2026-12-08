@@ -1,0 +1,208 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-06 10:00:00.000000",
+ "description": "A stack made on this site: skills, rules and ready routines a person adds to their own agent.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "stack_name",
+  "stack_id",
+  "description",
+  "status",
+  "version",
+  "latest_version",
+  "has_changes",
+  "forked_from",
+  "sharing_section",
+  "visibility",
+  "access",
+  "content_section",
+  "principles",
+  "tools_json",
+  "needs_json",
+  "settings_json",
+  "skills",
+  "playbooks",
+  "checks_section",
+  "cost_json",
+  "lint_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "stack_name",
+   "fieldtype": "Data",
+   "label": "Name",
+   "reqd": 1,
+   "length": 80,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "stack_id",
+   "fieldtype": "Data",
+   "label": "Stack id",
+   "unique": 1,
+   "read_only": 1,
+   "in_list_view": 1,
+   "description": "site.<name>. Set once, never changes. Skill files are stk-<name without hyphens>-<skill>."
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Description",
+   "description": "What it is for and when to use it, up to 200 characters."
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Draft\nPublished",
+   "default": "Draft",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "version",
+   "fieldtype": "Data",
+   "label": "Version",
+   "read_only": 1,
+   "in_list_view": 1,
+   "description": "The newest published version."
+  },
+  {
+   "fieldname": "latest_version",
+   "fieldtype": "Link",
+   "label": "Newest version",
+   "options": "Jarvis Agent Stack Version",
+   "read_only": 1
+  },
+  {
+   "fieldname": "has_changes",
+   "fieldtype": "Check",
+   "label": "Changed since publish",
+   "default": "0",
+   "read_only": 1
+  },
+  {
+   "fieldname": "forked_from",
+   "fieldtype": "Data",
+   "label": "Copied from",
+   "read_only": 1,
+   "description": "aerele.<name>@<version> when this is a copy of an Aerele stack."
+  },
+  {
+   "fieldname": "sharing_section",
+   "fieldtype": "Section Break",
+   "label": "Sharing"
+  },
+  {
+   "fieldname": "visibility",
+   "fieldtype": "Select",
+   "label": "Visibility",
+   "options": "Private\nShared",
+   "default": "Private"
+  },
+  {
+   "fieldname": "access",
+   "fieldtype": "Table",
+   "label": "Shared with",
+   "options": "Jarvis Agent Stack Access"
+  },
+  {
+   "fieldname": "content_section",
+   "fieldtype": "Section Break",
+   "label": "What it adds"
+  },
+  {
+   "fieldname": "principles",
+   "fieldtype": "Small Text",
+   "label": "Rules",
+   "description": "Short always-on rules, up to 400 characters."
+  },
+  {
+   "fieldname": "tools_json",
+   "fieldtype": "JSON",
+   "label": "Tools",
+   "description": "Tools the stack picks from those Jarvis offers agents."
+  },
+  {
+   "fieldname": "needs_json",
+   "fieldtype": "JSON",
+   "label": "Needs",
+   "description": "{apps, jarvis, modules, roles}."
+  },
+  {
+   "fieldname": "settings_json",
+   "fieldtype": "JSON",
+   "label": "Install questions",
+   "description": "At most 3: {key, type, label, default}."
+  },
+  {
+   "fieldname": "skills",
+   "fieldtype": "Table",
+   "label": "Skills",
+   "options": "Jarvis Agent Stack Skill"
+  },
+  {
+   "fieldname": "playbooks",
+   "fieldtype": "Table",
+   "label": "Ready routines",
+   "options": "Jarvis Agent Stack Playbook"
+  },
+  {
+   "fieldname": "checks_section",
+   "fieldtype": "Section Break",
+   "label": "Checks"
+  },
+  {
+   "fieldname": "cost_json",
+   "fieldtype": "JSON",
+   "label": "Cost",
+   "read_only": 1,
+   "description": "Written by the checks: skill list tokens and rules characters."
+  },
+  {
+   "fieldname": "lint_json",
+   "fieldtype": "JSON",
+   "label": "Check results",
+   "read_only": 1,
+   "description": "The findings of the last check, L1 to L9."
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-06 13:05:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Agent Stack",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "if_owner": 1,
+   "read": 1,
+   "role": "Jarvis User",
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "stack_name",
+ "track_changes": 1
+}

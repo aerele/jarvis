@@ -458,5 +458,9 @@
   {
     "error": "429 Too Many Requests",
     "code": "rate-limit"
+  },
+  {
+    "error": "Jarvis was restarted while answering, so this answer did not finish. Please send your message again.",
+    "code": "restarted"
   }
 ]

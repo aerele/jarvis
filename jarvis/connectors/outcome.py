@@ -20,6 +20,9 @@ NOT_SENT_CODES = frozenset(
 		"invalid_arguments",
 		"circuit_open",
 		"at_capacity",
+		# The app answered "a person must approve this first" and ran nothing
+		# (``broker.CONFIRMATION_REQUIRED_CODE``).
+		"confirmation_required",
 	}
 )
 

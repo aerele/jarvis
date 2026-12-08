@@ -79,7 +79,10 @@ def stand_in(**over) -> frappe._dict:
 
 def framework_of(row, browser: bool = False) -> str:
 	tools = user_agents.effective_tools(row)
-	return agent_persona.framework(row, tools=tools, browser=browser, computer=COMPUTER_TOOLS <= set(tools))
+	# The 13-rule block (goals): the size checks measure the longest house rules.
+	return agent_persona.framework(
+		row, tools=tools, browser=browser, computer=COMPUTER_TOOLS <= set(tools), goals=True
+	)
 
 
 def scannable(text: str) -> str:
@@ -122,7 +125,7 @@ class TestPersonaComposer(AbilityCase):
 		self.assertIn(
 			"You can: read records and run reports; create, update, delete, submit and cancel", text
 		)
-		self.assertIn("Every change shows a card first", text)
+		self.assertIn(agent_persona.CARD_RULE, text)
 		self.assertIn(agent_persona.JOBS_COMMENT, text)
 		self.assertIn("remember things", text)
 		self.assertIn("run and manage routines", text)
@@ -189,11 +192,13 @@ class TestPersonaComposer(AbilityCase):
 		self.assertNotIn(agent_persona.JOBS_METHODS, text)
 		self.assertIn(agent_persona.CARD_RULE, text)
 
-	def test_a_custom_agent_with_only_reads_has_no_card_rule_and_no_recipe(self):
+	def test_a_custom_agent_with_only_reads_has_the_house_card_rule_and_no_recipe(self):
+		# BASE-1: the card rule is house rule HR-4, the same for every agent; only the recipe
+		# of the everyday jobs follows the changing tools.
 		row = stand_in(ability_level=CUSTOM, tools_json='["get_list"]')
 		with SiteOffers(computer_on=False):
 			text = framework_of(row)
-		self.assertNotIn(agent_persona.CARD_RULE, text)
+		self.assertEqual(text.count(agent_persona.CARD_RULE), 1)
 		self.assertNotIn("Common jobs", text)
 
 	def test_the_recipe_is_the_old_one_for_the_full_set(self):
@@ -286,6 +291,17 @@ class TestPersonaComposer(AbilityCase):
 		# Live test 2026-11-30: "what can you do?" took 78 words. The cap is stated once.
 		self.assertEqual(text.count("at most 40 words unless a list was asked for"), 1)
 		self.assertNotIn("one to three short sentences", text)
+
+	def test_the_style_allows_blocks_in_the_jarvis_chat_and_keeps_groups_short(self):
+		# BASE-3: blocks are allowed (text first), a group gets 2 lines. A number names its source
+		# through house rule HR-3 (every number comes from a record or report).
+		self.assertIn("Every number comes from a record or report", agent_persona.FACTS)
+		for must in (
+			"In Jarvis chat, text first, then a table, chart, cards or questions only if it helps.",
+			"On Telegram plain text, 2 lines in a group.",
+		):
+			self.assertIn(must, agent_persona.STYLE)
+		self.assertNotIn("No headings or bold", agent_persona.STYLE)
 
 	def test_the_persona_tells_the_agent_to_always_answer_the_person(self):
 		rule = "Always answer the person, even with one word."
@@ -413,9 +429,13 @@ class TestPersonaComposer(AbilityCase):
 		for word in ("tool", "API", "Control UI", "scheduler", "cron", "doctype", "login id"):
 			self.assertIn(word, text)
 		self.assertIn("record type", text)
-		self.assertIn("square brackets", text)
 		self.assertIn("unless they ask how", text)
 		self.assertIn("If access to a record type is refused, say so in one line and go on.", text)
+		# The bracket line is house rule HR-12, with the rule on other agents.
+		self.assertIn("square brackets", agent_persona.BRACKET)
+		self.assertIn(
+			"12. " + agent_persona.NO_AGENTS + " " + agent_persona.BRACKET, agent_persona.HOUSE_RULES
+		)
 
 	def test_a_custom_refusal_names_no_tool(self):
 		agent = self.make_agent(tools_json='["get_list"]', enabled=1)
@@ -467,9 +487,10 @@ class TestWhoIsChatting(AbilityCase):
 			self.assertIn("their Telegram is linked", self.note(agent, OWNER)[0]["text"])
 		with patch("jarvis.agents.channels.is_linked", return_value=False):
 			self.assertIn("their Telegram is not linked", self.note(agent, OWNER)[0]["text"])
-		# no bot and no routines: nothing about Telegram at all
+		# no bot and no routines: nothing about the person's Telegram link (BASE-14 may still give
+		# the opening line of the "Want me on Telegram?" offer)
 		plain = self.make_agent(tools_json='["get_list"]', agent_name="No bot", routines_enabled=0)
-		self.assertNotIn("Telegram", self.note(plain, OWNER)[0]["text"])
+		self.assertNotIn("their Telegram is", self.note(plain, OWNER)[0]["text"])
 
 	def test_the_note_gives_the_full_arrival_sentence_in_each_telegram_case(self):
 		bot = self.make_agent(tools_json='["get_list"]', telegram_enabled=1, telegram_bot_token=TOKEN)
@@ -511,6 +532,24 @@ class TestWhoIsChatting(AbilityCase):
 			self.assertNotRegex(text.split("say:")[-1], r"[\[\]`]")
 			self.assertNotIn("their Telegram is", text)
 			self.assertFalse(set(text) & {chr(0x2013), chr(0x2014)})
+
+	def test_the_note_says_a_when_ask_is_a_routine_and_is_never_searched_for_an_example(self):
+		# FA1 (live demo 5): with the Gmail app connected the exact ask searched the mailbox. The
+		# note is per turn, after the apps line, so it wins over "you can use these apps".
+		agent = self.make_agent(tools_json='["get_list"]', agent_name="Order mail")
+		for person in (OWNER, OTHER):
+			with self.subTest(person=person):
+				text = self.note(agent, person)[0]["text"]
+				self.assertIn(
+					"a when ask (when, whenever, every time X, do Y) is a routine: build it now. Search no "
+					"mail, apps or records for an example and ask for none: it comes when the routine runs",
+					text,
+				)
+				self.assertEqual(text.count(agent_persona.WHEN_NOTE), 1)
+				self.assertNotRegex(text, r"[\[\]`]")
+		# an agent without routines has nothing to build
+		plain = self.make_agent(tools_json='["get_list"]', agent_name="No routines", routines_enabled=0)
+		self.assertNotIn(agent_persona.WHEN_NOTE, self.note(plain, OWNER)[0]["text"])
 
 	def test_the_note_follows_the_switch_once_the_owner_turns_the_bot_on(self):
 		agent = self.make_agent(tools_json='["get_list"]', agent_name="Bot later")
@@ -560,20 +599,25 @@ class TestRoutinesForEveryAgent(AbilityCase):
 		)
 		self.assertFalse(set(user_agents.ROUTINE_TOOLS) & tools)
 
-	def test_a_routine_tool_is_refused_on_telegram_and_when_switched_off(self):
+	def test_a_routine_tool_is_allowed_on_a_linked_telegram_chat_and_refused_when_switched_off(self):
 		agent = self.make_agent(tools_json='["get_list"]', enabled=1)
+		tg_key = TELEGRAM_KEY.format(agent.agent_id)
 		with patch("jarvis.agents.channels.link_refusal", return_value=None):
 			for tool in user_agents.ROUTINE_TOOLS:
-				self.assertEqual(
-					user_agents.tool_refusal(TELEGRAM_KEY.format(agent.agent_id), OWNER, tool),
-					"An agent adds routines only in its own chat in Jarvis, not here.",
-				)
+				self.assertIsNone(user_agents.tool_refusal(tg_key, OWNER, tool))
 				self.assertIsNone(user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, tool))
+		# A sender with no active link is still refused (the real link check).
+		for tool in user_agents.ROUTINE_TOOLS:
+			self.assertEqual(user_agents.tool_refusal(tg_key, OWNER, tool), channels.NOT_LINKED)
 		frappe.db.set_value(DOCTYPE, agent.name, "routines_enabled", 0)
 		self.assertEqual(
 			user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, "save_routine"),
 			user_agents.ROUTINES_OFF,
 		)
+		with patch("jarvis.agents.channels.link_refusal", return_value=None):
+			self.assertEqual(
+				user_agents.tool_refusal(tg_key, OWNER, "save_routine"), user_agents.ROUTINES_OFF
+			)
 
 	def test_the_routine_tools_stay_out_of_a_routine_run(self):
 		agent = self.make_agent(tools_json='["get_list"]', enabled=1)
@@ -647,7 +691,7 @@ class TestDailySummaryToMe(UserAgentCase):
 		frappe.set_user("Administrator")
 		super().tearDown()
 
-	def routine(self, *steps) -> str:
+	def routine(self, *steps, title="AF summary") -> str:
 		rows = [
 			{
 				"step_no": i + 1,
@@ -658,7 +702,7 @@ class TestDailySummaryToMe(UserAgentCase):
 			}
 			for i, s in enumerate(steps)
 		]
-		fields = {"agent": self.agent.name, "title": "AF summary", "steps": rows}
+		fields = {"agent": self.agent.name, "title": title, "steps": rows}
 		return routine_store.save_routine(fields, owner=OWNER)
 
 	def summary_steps(self):
@@ -672,15 +716,15 @@ class TestDailySummaryToMe(UserAgentCase):
 		)
 		return rendered["steps"]
 
-	def run_with(self, model_text, steps=None):
+	def run_with(self, model_text, steps=None, trigger="manual", title="AF summary"):
 		fake, calls = model_route({"text": model_text})
 		post = MagicMock(return_value=MagicMock(status_code=200, json=lambda: {"ok": True}))
-		routine = self.routine(*(steps or self.summary_steps()))
+		routine = self.routine(*(steps or self.summary_steps()), title=title)
 		with (
 			patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake),
 			patch("jarvis.agents.channels.requests.post", post),
 		):
-			run = runner.start(routine, trigger="manual", run_user=OWNER)
+			run = runner.start(routine, trigger=trigger, run_user=OWNER)
 			runner.execute(run)
 		return run, post, calls
 
@@ -771,6 +815,138 @@ class TestDailySummaryToMe(UserAgentCase):
 			"Jarvis Routine Run Step", {"run": run, "step": "notify.owner"}, "error_message"
 		)
 		self.assertIn("did not give any text", message)
+
+	# The overdue routine the builder wrote on 2026-12-06 (routine iqu4j6bjdk, test run
+	# it6hrt868b): list, days overdue, a think step with the short schema {text: string} and
+	# the names check, then a notice of summary.text. The model was told "the form value", so
+	# it answered {value: ...}, and the names check refused it (a text shares no key with an
+	# invoice): the notice had no text. The save check now refuses each defect with its fix.
+
+	def overdue_steps(self, schema=None, validators=("required_fields",), body_from="summary.text"):
+		full = {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}}
+		return [
+			{
+				"step": "erp.list",
+				"out": "invoices",
+				"params": {
+					"doctype": "ToDo",
+					"fields": ["name", "description", "date"],
+					"filters": {"description": ["like", f"{self.marker} overdue%"]},
+					"order_by": "date asc",
+					"limit": 50,
+				},
+			},
+			{
+				"step": "code.method",
+				"out": "aged",
+				"params": {
+					"method": "days_overdue",
+					"input_from": "invoices",
+					"inputs": {"due_date": "date"},
+					"keep": "days_overdue",
+				},
+			},
+			{
+				"step": "think.json",
+				"out": "summary",
+				"params": {
+					"prompt": "List each overdue task on its own line. Copy every name and number exactly.",
+					"input_from": "aged",
+					"output_schema": full if schema is None else schema,
+					"validators": list(validators),
+				},
+			},
+			{"step": "notify.owner", "params": {"body_from": body_from}},
+		]
+
+	def test_the_built_overdue_routine_is_refused_with_its_fix(self):
+		names = ["names_and_numbers_from_input"]
+		cases = (
+			# the stored shape, as the builder wrote it
+			(
+				self.overdue_steps({"text": "string"}, names),
+				r"short form\. .*required: \[text\], properties: \{text: \{type: string\}\}",
+			),
+			(self.overdue_steps({"text": "string"}), r"Step 3 has output_schema in short form"),
+			(self.overdue_steps({"description": "string"}), r"required: \[description\]"),
+			(
+				self.overdue_steps({"type": "object", "properties": {"text": "string"}}),
+				"Give each key a schema",
+			),
+			(self.overdue_steps({"type": "array"}), "must answer with an object"),
+			# a full schema, but a text can never match an input item
+			(
+				self.overdue_steps(validators=names),
+				r"Step 3 uses the check .*use the validator required_fields",
+			),
+			# a key the think step does not give
+			(
+				self.overdue_steps(body_from="summary.body"),
+				"Step 4 sends summary.body, but step 3 answers only with text",
+			),
+		)
+		for steps, words in cases:
+			with self.subTest(words=words), self.assertRaisesRegex(frappe.ValidationError, words):
+				self.routine(*steps)
+
+	def test_the_names_check_stays_allowed_where_it_can_match(self):
+		# records that repeat an input key, a bare object schema, and input keys nobody knows
+		names = ["names_and_numbers_from_input"]
+		rows = {
+			"type": "object",
+			"properties": {
+				"rows": {
+					"type": "array",
+					"items": {"type": "object", "properties": {"name": {"type": "string"}}},
+				}
+			},
+		}
+		self.routine(*self.overdue_steps(rows, names)[:3], title="AF records")
+		self.routine(*self.overdue_steps({"type": "object"}, names)[:3], title="AF bare")
+		dollar = {"$schema": "x", "type": "object", "properties": {"text": {"type": "string"}}}
+		self.routine(*self.overdue_steps(dollar), title="AF dollar")
+		context = self.overdue_steps(validators=names)[2:3]
+		context[0]["params"]["input_from"] = "context.rows"
+		self.routine(*context, title="AF context")
+
+	def test_the_fixed_overdue_routine_works_in_a_test_run_and_a_real_run(self):
+		today = frappe.utils.getdate(frappe.utils.today())
+		with _as(OWNER):
+			for days in (142, 30):
+				frappe.get_doc(
+					{
+						"doctype": "ToDo",
+						"description": f"{self.marker} overdue {days}",
+						"date": frappe.utils.add_days(today, -days),
+					}
+				).insert()
+		text = "2 tasks are overdue: 142 and 30 days."
+		for trigger in (runner.DRY_RUN, "manual"):
+			with self.subTest(trigger=trigger):
+				run, _post, calls = self.run_with(
+					text, self.overdue_steps(), trigger, f"AF overdue {trigger}"
+				)
+				row = frappe.db.get_value("Jarvis Routine Run", run, ["status", "error"], as_dict=True)
+				self.assertEqual(row.status, "completed", row.error)
+				sent = json.loads(
+					frappe.db.get_value(
+						"Jarvis Routine Run Step", {"run": run, "step": "notify.owner"}, "output_json"
+					)
+				)
+				self.assertEqual(sent["text"], text)
+				self.assertEqual(sent.get("test") is True, trigger == runner.DRY_RUN)
+				seen = json.loads(calls[0]["args"]["input"])
+				self.assertEqual(sorted(i["days_overdue"] for i in seen), [30, 142])
+				self.assertIn('"text": string', calls[0]["args"]["prompt"])
+
+	def test_a_routine_with_only_a_list_step_still_saves_and_runs(self):
+		steps = self.summary_steps()[:1]  # the two open tasks of setUp
+		for trigger in (runner.DRY_RUN, "manual"):
+			with self.subTest(trigger=trigger):
+				routine = self.routine(*steps, title=f"AF list {trigger}")
+				run = runner.start(routine, trigger=trigger, run_user=OWNER)
+				runner.execute(run)
+				self.assertEqual(frappe.db.get_value("Jarvis Routine Run", run, "status"), "completed")
 
 
 class TestPlainErrors(AbilityCase):
@@ -934,7 +1110,8 @@ class TestTheEvidenceComment(AbilityCase):
 		with SiteOffers():
 			text = framework_of(row)
 		self.assertIn(agent_persona.JOBS_COMMENT, text)
-		self.assertIn("never ask them to confirm in words", text)
+		self.assertIn(agent_persona.CARD_RULE, text)
+		self.assertIn('Never ask "shall I?" in place of a card.', text)
 
 
 class TestEveryChangeAsksInAnAgentChat(AbilityCase):
@@ -1019,7 +1196,11 @@ class TestEveryChangeAsksInAnAgentChat(AbilityCase):
 			self.assertFalse(api._agent_always_card(tool), "a routine run waits on its own approval gate")
 
 	def test_the_set_is_exactly_the_six_changing_tools(self):
-		self.assertEqual(api._AGENT_ALWAYS_CARD, set(user_agents.CORE_CHANGE) - set(user_agents.CORE_READ))
+		# W70: plus the email extra's send_email.
+		self.assertEqual(
+			api._AGENT_ALWAYS_CARD,
+			(set(user_agents.CORE_CHANGE) - set(user_agents.CORE_READ)) | set(user_agents.EMAIL_TOOLS),
+		)
 		self.assertTrue(api._AGENT_ALWAYS_CARD <= api._GATED_WRITES)
 
 	def test_telegram_stays_read_only_with_the_six_reads(self):
@@ -1333,7 +1514,7 @@ class TestComputerOpensDirectly(ComputerCase):
 		row = frappe.db.get_value(DOCTYPE, self.agent().name, "*", as_dict=True)
 		text = framework_of(row)
 		for words in (
-			"open https://www.google.com/search?q=",
+			"open https://www.bing.com/search?q=",
 			"then open and read the best 3 to 5 results",
 			"Never invent a name, price or number",
 			"finds nothing twice",
@@ -1360,12 +1541,14 @@ class TestWhereThingsAreAndResearch(AbilityCase):
 		conf = {} if search is None else {"computer_search": search}
 		with SiteOffers(computer_on=available), patch.dict(frappe.conf, conf):
 			return agent_persona.framework(
-				row, tools=self.SETTINGS if tools is None else tools, computer=computer
+				row, tools=self.SETTINGS if tools is None else tools, computer=computer, goals=True
 			)
 
-	def test_the_budget_decision_of_2026_12_01(self):
-		self.assertEqual(agent_persona.FRAMEWORK_BUDGET, 3000)
-		self.assertEqual(agent_persona.FRAMEWORK_CEILING, 3800)
+	def test_the_budget_decision_of_2026_12_06(self):
+		# BASE-1: the house rules raised the default agent; the ceiling is the base cap of the
+		# template design (TPLD 0a, inventory gap G8).
+		self.assertEqual(agent_persona.FRAMEWORK_BUDGET, 4500)
+		self.assertEqual(agent_persona.FRAMEWORK_CEILING, 6000)
 
 	def test_case_1_company_data_is_in_the_erp_and_the_outside_world_is_the_web(self):
 		text = self.text()
@@ -1426,7 +1609,7 @@ class TestWhereThingsAreAndResearch(AbilityCase):
 	def test_case_3_the_agent_opens_the_best_results_and_reports_where_it_found_each(self):
 		text = self.text()
 		self.assertIn(
-			"To research, open https://www.google.com/search?q=..., then open and read the best 3 to 5 results.",
+			"To research, open https://www.bing.com/search?q=..., then open and read the best 3 to 5 results.",
 			text,
 		)
 		self.assertIn("Report names with the site of each.", text)
@@ -1458,7 +1641,7 @@ class TestWhereThingsAreAndResearch(AbilityCase):
 
 	def test_the_first_search_site_follows_the_server_setting(self):
 		for site, want in (
-			(None, "https://www.google.com/search?q="),
+			(None, "https://www.bing.com/search?q="),
 			("bing", "https://www.bing.com/search?q="),
 			("duckduckgo", "https://duckduckgo.com/?q="),
 		):

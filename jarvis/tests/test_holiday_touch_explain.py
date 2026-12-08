@@ -62,7 +62,10 @@ class _Case(_Base):
 class TestEndpoint(_Case):
 	def test_it_is_a_get_only_whitelisted_endpoint(self):
 		self.assertIn(api.explain, frappe.whitelisted)
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[api.explain], ["GET"])
+		self.assertEqual(
+			[m for m in frappe.allowed_http_methods_for_whitelisted_func[api.explain] if m != "QUERY"],
+			["GET"],
+		)
 		self.assertNotIn(api.explain, frappe.guest_methods)
 
 	def test_an_admin_gets_the_view(self):

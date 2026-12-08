@@ -169,6 +169,8 @@ _unrelated(
     allow_site_login
     ask_before_sign_in
     confirm_site_login
+    list_saved_files
+    delete_saved_file
     """,
 )
 
@@ -188,6 +190,70 @@ _unrelated(
     get_agent_limits
     search_share_targets
     list_my_apps
+    go_live
+    mark_test
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.api_controls",
+	"The site's Pause all agents switch (System Manager to change) and one agent's Activity list (owner, Jarvis admin, or a shared person's own rows), keyed by agent name and session user; no conversation lookup, so shared chat identifiers grant no authority.",
+	"""
+    get_agents_pause
+    set_agents_pause
+    list_agent_activity
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.site_templates.api",
+	"Site templates the caller owns or that are shared with them (TPL-2): keyed by template name and session user, owner-only for changes (a Jarvis admin may take one down), the same not-found words for anyone else; no conversation lookup, so shared chat identifiers grant no authority.",
+	"""
+    list_templates
+    get_template
+    set_template_access
+    delete_template
+    remove_template
+    restore_shipped_template
+    export_template
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.stacks.api",
+	"Stacks the caller owns or that are shared with them, and the stacks one agent uses (M-126 pins): keyed by agent name, stack name and session user, owner-only for changes; no conversation lookup, so shared chat identifiers grant no authority.",
+	"""
+    list_agent_stacks
+    add_agent_stack
+    change_agent_stack
+    remove_agent_stack
+    list_stacks
+    get_stack
+    save_stack
+    check_stack
+    set_stack_access
+    publish_stack
+    list_stack_versions
+    get_stack_version
+    delete_stack
+    copy_aerele_stack
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.suggestions",
+	"The session user's own Not now on one agent's suggestion (BASE-14), keyed by agent name and session user (never an argument), for an agent they may use; no conversation lookup.",
+	"""
+    not_now
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.trigger_webhook",
+	"A routine's web call start (SLC-T3): the owner's own routine secret (keyed by routine name and session user), and the guest receiver that authenticates by the routine's secret header; no conversation lookup, so shared chat identifiers grant no authority.",
+	"""
+    make_webhook_secret
+    receive
     """,
 )
 
@@ -217,14 +283,23 @@ _unrelated(
     get_routine
     copy_routine
     set_routine_enabled
+    set_routine_apps_by_itself_off
     delete_routine
     run_routine_now
+    try_routine
     list_runs
     list_agent_runs
     get_run
     retry_run
     stop_run
+    submit_run_drafts
     list_steps
+    get_routine_start
+    set_routine_start
+    get_start_fields
+    get_start_apps
+    check_routine_watch
+    make_routine_secret
     """,
 )
 
@@ -434,6 +509,7 @@ _unrelated(
     get_dashboards_caps
     list_dashboards_page
     preview_dashboard_source
+    resolve_filter_defaults
     run_dashboard_source
     save_dashboard
     """,
@@ -517,6 +593,7 @@ _unrelated(
 	"Learned-item reviewer/configuration boundaries are independent of chat ownership.",
 	"""
     acknowledge_learned_pattern
+    apply_candidate_to_skills
     apply_insight_skill_update
     apply_learned_skills
     approve_learned_pattern
@@ -530,10 +607,14 @@ _unrelated(
     get_learning_status
     get_review_access
     go_to_chat_context
+    list_candidate_history
     list_learned_patterns_page
+    list_learning_runs
     list_promotion_requests_page
+    list_skill_candidates
     pending_learned_count
     polish_learned_draft
+    reject_candidate
     reject_learned_pattern
     restore_rejected_pattern
     run_pattern_analysis_now
@@ -754,6 +835,7 @@ _unrelated(
     ping_admin
     ping_agent
     reset_agent_pairing
+    sync_connection_now
     """,
 )
 
@@ -783,6 +865,14 @@ _unrelated(
     list_mobile_devices
     revoke_all_mobile_devices
     revoke_mobile_device
+    """,
+)
+
+_unrelated(
+	"jarvis.connection_heal",
+	"Data-free sync ping: queues this site's own connection pull; identifiers do not grant conversation access.",
+	"""
+    nudge
     """,
 )
 
@@ -1348,6 +1438,16 @@ ENDPOINTS.update(
 			"arguments": {"conversation": "$conversation"},
 			"scope": "chat_scoped",
 		},
+		# BASE-11: an agent chat's goal; the read takes the chat's own read rights (owner or
+		# a share), the end is the owner's only. A normal chat answers no goal.
+		"jarvis.chat.user_agents_api.end_chat_goal": {
+			"arguments": {"conversation": "$conversation"},
+			"scope": "chat_scoped",
+		},
+		"jarvis.chat.user_agents_api.get_chat_goal": {
+			"arguments": {"conversation": "$conversation"},
+			"scope": "chat_scoped",
+		},
 	}
 )
 
@@ -1418,4 +1518,20 @@ ENDPOINTS.update(
 			"scope": "chat_scoped",
 		},
 	}
+)
+
+
+_unrelated(
+	"jarvis.chat.preferences_api",
+	"Caller-owned presentation preferences and suggestion cards (owner-checked by name); shared chat identifiers grant no authority.",
+	"""
+    get_pending_suggestion
+    list_my_preferences
+    mark_suggestion_seen
+    remove_preference
+    respond_to_suggestion
+    restore_preference
+    set_suggest_preferences
+    undo_preference
+    """,
 )

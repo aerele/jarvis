@@ -173,6 +173,59 @@ class TestDashboardsClarifyArm(_DashboardContextTestCase):
 		self.assertIn("Jarvis Dashboards builder page", out)
 		self.assertTrue(out.endswith("\n\nsales dashboard please"))
 
+	def test_save_dashboard_contract_allows_exact_source_routing(self):
+		out = _prepend_doc_context("hi", {"page": "dashboards", "data_mode": "live"}, "")
+		self.assertIn("with ONE jarvis__save_dashboard call", out)
+		self.assertIn(
+			" Exception: when the jarvis-dashboards skill routes the request to a Desk "
+			"report or the Payment Calendar because the figure needs an exact source, "
+			"answer with the reason and the link only, and do not call jarvis__save_dashboard.",
+			out,
+		)
+
+	def test_one_off_figure_sentence_follows_the_exception_in_every_variant(self):
+		"""A one-off figure question asked on the builder page also follows the
+		jarvis-dashboards skill. The routing-exception sentence stays byte-identical
+		(the persona matches it exactly as a capability marker); the new sentence
+		sits directly after it, once, in the first-pass, post-interview, iterate,
+		revision and explicit-mode variants."""
+		exception = (
+			" Exception: when the jarvis-dashboards skill routes the request to a Desk "
+			"report or the Payment Calendar because the figure needs an exact source, "
+			"answer with the reason and the link only, and do not call jarvis__save_dashboard."
+		)
+		one_off = (
+			" A one-off figure question asked here (for example an account balance as of "
+			"a date) also follows the jarvis-dashboards skill: answer with the exact "
+			"figure and the Desk report link from that skill, and do not call "
+			"jarvis__save_dashboard."
+		)
+		first = self._conversation()
+		asked = self._conversation()
+		self._message(asked, 1, "assistant", content=ASK_BLOCK)
+		iterating = self._conversation()
+		self._message(iterating, 1, "assistant", canvas=[{"name": "documents/a/index.html", "type": "html"}])
+		variants = {
+			"first pass": ("sales", {"page": "dashboards"}, first),
+			"post-interview": ("answers", {"page": "dashboards"}, asked),
+			"canvas exists": ("tweak", {"page": "dashboards"}, iterating),
+			"saved revision": (
+				"tweak",
+				{"page": "dashboards", "doctype": "Jarvis Dashboard", "name": "JD-0001"},
+				first,
+			),
+			"explicit mode": ("sales", {"page": "dashboards", "data_mode": "live"}, first),
+			"no conversation": ("sales", {"page": "dashboards"}, ""),
+		}
+		for label, (message, context, conv) in variants.items():
+			with self.subTest(variant=label):
+				out = _prepend_doc_context(message, context, conv)
+				self.assertEqual(out.count(exception), 1)
+				self.assertEqual(out.count(one_off), 1)
+				self.assertIn(exception + one_off, out)
+				self.assertLess(out.index(exception), out.index(one_off))
+				self.assertTrue(one_off.isascii())
+
 	def test_a_message_that_is_not_a_build_request_gets_a_normal_answer(self):
 		"""The arm cannot read the message, so it says so: "hi" or "what data do
 		you have?" typed into the builder composer must not be interrogated."""

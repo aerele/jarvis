@@ -23,6 +23,8 @@ from jarvis.tests.payment_calendar_fixtures import CalendarFixtures, require_cal
 from jarvis.tests.payment_calendar_oracle_1a import oracle_read_obligations
 
 IN_LIST = re.compile(r"\bIN \(([^)]*)\)", re.IGNORECASE)
+# A `name IN (...)` list, as Frappe 16 writes it (`name` IN) and Frappe 15 writes it (`tabX`.`name` in).
+NAME_IN = re.compile(r"`name`\s+in\s*\(", re.IGNORECASE)
 
 
 class TestPaymentCalendarSources(TestCase):
@@ -682,8 +684,8 @@ class TestBatchedPaymentTerms(EngineCase):
 	def test_unknown_source_falls_back(self):
 		from erpnext.accounts.report.accounts_receivable.accounts_receivable import ReceivablePayableReport
 
-		if source_profile().major != "16":
-			self.skipTest("the fallback warning is v16 only")
+		if source_profile().major not in compatibility.READER_MAJORS:
+			self.skipTest("the fallback warning needs a major with speed pins")
 		invoice = self.fx.invoice((40, 60))
 		engine = self.engine()
 		sources._report_class()
@@ -715,14 +717,15 @@ class TestBatchedPaymentTerms(EngineCase):
 		sources._warned_fallbacks.clear()
 
 	def test_pinned_hashes_match_installed_source(self):
-		# Deliberate tripwire: it fails on a drifted v16 source so the pin gets audited and bumped.
-		if source_profile().major != "16":
-			self.skipTest("pins exist for v16 only")
+		# Deliberate tripwire: it fails on a drifted source so the pin gets audited and bumped.
+		major = source_profile().major
+		if major not in compatibility.READER_MAJORS:
+			self.skipTest("speed pins exist for the reader majors only")
 		for name in ("get_payment_terms",):
 			actual = compatibility.installed_hash(name)
 			self.assertIn(
 				actual,
-				compatibility._SPEED_PINS["16"].get(name, ()),
+				compatibility._SPEED_PINS[major].get(name, ()),
 				f"ERPNext {name} changed (hash {actual}): audit the diff and add the hash to _SPEED_PINS",
 			)
 
@@ -783,8 +786,8 @@ class TestSpeedFallbackLog(EngineCase):
 			read_log.speed_fallback("get_payment_terms", "abc123", "16.55.0")
 
 	def test_a_failing_hash_lookup_or_logger_never_reaches_the_read(self):
-		if source_profile().major != "16":
-			self.skipTest("the fallback line is v16 only")
+		if source_profile().major not in compatibility.READER_MAJORS:
+			self.skipTest("the fallback line needs a major with speed pins")
 		failures = {
 			"hash lookup": patch.object(
 				compatibility, "installed_hash", side_effect=RuntimeError("no source")
@@ -797,14 +800,22 @@ class TestSpeedFallbackLog(EngineCase):
 				sources._speed_fallback("get_payment_terms")
 			self.assertIs(sources.FAST_PATH, False)
 
-	def test_the_line_is_logged_once_per_method_and_only_on_v16(self):
-		with patch.object(frappe, "logger") as logger, patch("erpnext.__version__", "16.55.0"):
-			sources._speed_fallback("get_payment_terms")
-			sources._speed_fallback("get_payment_terms")
-			sources._speed_fallback("get_other_method")
-		self.assertEqual(logger.return_value.error.call_count, 2)
+	def test_the_line_is_logged_once_per_method_on_every_major_with_speed_pins(self):
+		for version in ("16.55.0", "15.125.0"):
+			self.reset_fast_path()
+			with (
+				self.subTest(version),
+				patch.object(frappe, "logger") as logger,
+				patch("erpnext.__version__", version),
+			):
+				sources._speed_fallback("get_payment_terms")
+				sources._speed_fallback("get_payment_terms")
+				sources._speed_fallback("get_other_method")
+			self.assertEqual(logger.return_value.error.call_count, 2)
+
+	def test_no_line_is_logged_on_a_major_without_speed_pins(self):
 		self.reset_fast_path()
-		with patch.object(frappe, "logger") as logger, patch("erpnext.__version__", "15.125.0"):
+		with patch.object(frappe, "logger") as logger, patch("erpnext.__version__", "14.0.0"):
 			sources._speed_fallback("get_payment_terms")
 		logger.return_value.error.assert_not_called()
 		self.assertIs(sources.FAST_PATH, False)
@@ -889,6 +900,32 @@ class TestReadHooks(EngineCase):
 		with patch.object(sources, "MAX_VOUCHERS", 2):
 			self.assertEqual(len(self.run_read(sources._report_class()).data), 2)
 
+	def test_voucher_count_reports_the_invoice_count_before_the_guard(self):
+		self.fx.invoice((100,))
+		self.fx.invoice((100,))
+		with sources.voucher_count() as counted:
+			self.assertEqual(len(self.run_read(sources._report_class()).data), 2)
+		self.assertEqual(counted, {"vouchers": 2})
+		# The count is there when the guard refuses, so a refused read still says how big it was.
+		with patch.object(sources, "MAX_VOUCHERS", 1), sources.voucher_count() as counted:
+			self.assertEqual(self.refusal_code(sources._report_class()), "too_large")
+		self.assertEqual(counted, {"vouchers": 2})
+		# Outside the context manager nothing is recorded and the result is the same.
+		self.assertEqual(len(self.run_read(sources._report_class()).data), 2)
+		self.assertIsNone(sources._voucher_sink)
+
+	def test_voucher_count_restores_the_previous_sink(self):
+		self.assertIsNone(sources._voucher_sink)
+		with sources.voucher_count() as outer:
+			with sources.voucher_count() as inner:
+				self.assertIsNot(inner, outer)
+				self.assertIs(sources._voucher_sink, inner)
+			self.assertIs(sources._voucher_sink, outer)
+		self.assertIsNone(sources._voucher_sink)
+		with self.assertRaises(RuntimeError), sources.voucher_count():
+			raise RuntimeError("read failed")
+		self.assertIsNone(sources._voucher_sink)
+
 	def test_multiple_invoice_accounts_hook_can_only_widen_the_refusal(self):
 		self.fx.invoice((100,))
 
@@ -935,16 +972,22 @@ class TestLedgerOrder(EngineCase):
 		return order.replace('"', "").replace("`", "").replace(" ", "").split(",")
 
 	def test_tied_ledger_rows_follow_name(self):
-		if source_profile().major != "16":
-			self.skipTest("the name order key is v16 only")
+		if source_profile().major not in compatibility.READER_MAJORS:
+			self.skipTest("the name order key needs a reader major")
 		key = self.tied_lines()
 		engine = self.run_engine()
 		self.assertEqual(self.order_keys(engine)[-1], "name")
 		self.assertEqual(engine.voucher_balance[key].project, "Project B")
 
-	def test_v15_profile_keeps_upstream_order(self):
+	def test_v15_profile_orders_ties_by_name_too(self):
 		self.tied_lines()
 		with patch.object(sources, "source_profile", return_value=SimpleNamespace(major="15")):
+			engine = self.run_engine()
+		self.assertEqual(self.order_keys(engine)[-1], "name")
+
+	def test_an_unsupported_major_keeps_upstream_order(self):
+		self.tied_lines()
+		with patch.object(sources, "source_profile", return_value=SimpleNamespace(major="14")):
 			engine = self.run_engine()
 		self.assertNotIn("name", self.order_keys(engine))
 
@@ -1060,8 +1103,8 @@ class TestBatchedPartyDetails(EngineCase):
 		self.assertEqual(len([q for q in queries if "tabSupplier" in q]), 2, "reading the seed queried again")
 
 	def test_query_count_per_side_through_a_read(self):
-		if source_profile().major != "16":
-			self.skipTest("the party seed is v16 only")
+		if source_profile().major not in compatibility.READER_MAJORS:
+			self.skipTest("the party seed needs a reader major")
 		for side in ("Payable", "Receivable"):
 			with self.subTest(side):
 				self.fx.invoice((40, 60), side=side)
@@ -1071,12 +1114,12 @@ class TestBatchedPartyDetails(EngineCase):
 				party_table = "tabSupplier" if side == "Payable" else "tabCustomer"
 				lookups = [q for q in queries if party_table in q]
 				self.assertEqual(len(lookups), 1, "one chunk query for the side, no per-party lookup")
-				self.assertIn("`name` IN", lookups[0].replace('"', "`"))
+				self.assertRegex(lookups[0].replace('"', "`"), NAME_IN)
 				self.assertTrue(engine.party_details)
 
-	def test_seed_runs_after_set_defaults_and_only_on_v16(self):
+	def test_seed_runs_after_set_defaults_and_only_on_a_reader_major(self):
 		self.fx.invoice((40, 60))
-		for major, seeds in (("16", 1), ("15", 0)):
+		for major, seeds in (("16", 1), ("15", 1), ("14", 0)):
 			with self.subTest(major):
 				seed = sources._report_class()._seed_party_details
 				with (
@@ -1126,10 +1169,10 @@ class TestBatchedPartyDetails(EngineCase):
 		# The clone shares the seeded dict, so the repair rebuild adds no party lookup of its own.
 		self.assertTrue(engine.party_details)
 		self.assertLessEqual(
-			len([q for q in queries if "tabSupplier" in q and "`name` IN" in q.replace('"', "`")]), 2
+			len([q for q in queries if "tabSupplier" in q and NAME_IN.search(q.replace('"', "`"))]), 2
 		)
 		self.assertEqual(
-			len([q for q in queries if "tabSupplier" in q and "`name` IN" not in q.replace('"', "`")]), 0
+			len([q for q in queries if "tabSupplier" in q and not NAME_IN.search(q.replace('"', "`"))]), 0
 		)
 		self.assertTrue(engine._term_cache)
 		self.assertEqual({r["voucher_no"] for r in actual["rows"]}, {repaired, plain})
@@ -1273,10 +1316,18 @@ class TestRepairRebuild(EngineCase):
 		self.assertTrue(all(data is original[0] for data in seen))
 		self.assertIsNot(engine.data, original[0])
 
-	def test_v15_profile_rebuilds_per_key(self):
-		engine, keys = self.synthetic(repairs=20, normal=0)
+	def test_v15_profile_rebuilds_once(self):
+		engine, keys = self.synthetic(repairs=300, normal=0)
 		original = []
 		with patch.object(sources, "source_profile", return_value=SimpleNamespace(major="15")):
+			_, seen = self.run_build(engine, keys, lambda report: original.append(report.data))
+		self.assertTrue(all(data is original[0] for data in seen))
+		self.assertIsNot(engine.data, original[0])
+
+	def test_an_unsupported_major_rebuilds_per_key(self):
+		engine, keys = self.synthetic(repairs=20, normal=0)
+		original = []
+		with patch.object(sources, "source_profile", return_value=SimpleNamespace(major="14")):
 			_, seen = self.run_build(engine, keys, lambda report: original.append(report.data))
 		# Today's loop rebuilds the list after every repair: each repair sees a new list.
 		self.assertIs(seen[0], original[0])
@@ -1314,10 +1365,12 @@ class TestRepairRebuild(EngineCase):
 		engine, keys = self.synthetic(repairs=1, normal=1)
 		self.run_build(engine, keys)
 		self.assertEqual(engine.err_journals, {"JV-1", "JV-2"})
-		engine, keys = self.synthetic(repairs=1, normal=1)
-		with patch.object(sources, "source_profile", return_value=SimpleNamespace(major="15")):
-			self.run_build(engine, keys)
-		self.assertEqual(engine.err_journals, ["JV-1", "JV-2"])
+		for major, expected in (("15", {"JV-1", "JV-2"}), ("14", ["JV-1", "JV-2"])):
+			with self.subTest(major=major):
+				engine, keys = self.synthetic(repairs=1, normal=1)
+				with patch.object(sources, "source_profile", return_value=SimpleNamespace(major=major)):
+					self.run_build(engine, keys)
+				self.assertEqual(engine.err_journals, expected)
 
 	def test_pre_entries_hold_scalars_only(self):
 		self.fx.invoice((40, 60), paid=30)
@@ -1421,12 +1474,17 @@ class TestSizeProbe(EngineCase):
 		return raised.exception.code
 
 	def test_size_probe_runs_before_books_check(self):
-		if source_profile().major != "16":
-			self.skipTest("the probe-first order is v16 only")
+		if source_profile().major not in compatibility.READER_MAJORS:
+			self.skipTest("the probe-first order needs a reader major")
 		self.multibook_and_too_large()
 		self.assertEqual(self.refusal_code(), "too_large")
 
-	def test_v15_profile_checks_books_before_size(self):
+	def test_v15_profile_probes_the_size_before_the_books(self):
 		self.multibook_and_too_large()
 		with patch.object(sources, "source_profile", return_value=SimpleNamespace(major="15")):
+			self.assertEqual(self.refusal_code(), "too_large")
+
+	def test_an_unsupported_major_checks_books_before_size(self):
+		self.multibook_and_too_large()
+		with patch.object(sources, "source_profile", return_value=SimpleNamespace(major="14")):
 			self.assertEqual(self.refusal_code(), "multibook_unsupported")

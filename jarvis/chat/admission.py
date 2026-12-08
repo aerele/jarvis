@@ -310,6 +310,100 @@ def _shard_inflight(target: str) -> int:
 	return _turn_dispatching_count(target) + _legacy_streaming_count(target)
 
 
+# --------------------------------------------------------------------------- #
+# Model slots of routine runs (R14, SLC-T1)
+# --------------------------------------------------------------------------- #
+
+# A routine run's model call (a think step) holds one slot for the length of the call. Slots
+# live in a Redis sorted set (token -> lease end), never in a DB row, so nothing is locked while
+# a run waits. The chat path does not read them: a routine yields to chat, chat never waits for
+# a routine (the flag-off chat path is unchanged).
+ROUTINE_SLOTS_KEY = "jarvis:routine_model_slots"
+# The lease outlives the longest model call (120 s plus its 5 s buffer), so a killed worker's
+# slot frees itself and never shrinks the capacity for good.
+ROUTINE_SLOT_LEASE_S = 150
+# A run waits at most this long for a slot; 60 calls of 125 s plus this stay far under the
+# routine job's 3 hour timeout.
+ROUTINE_SLOT_WAIT_S = 45
+ROUTINE_SLOT_POLL_S = 3
+
+
+class RoutineSlotBusy(Exception):
+	"""No model slot came free within the wait."""
+
+
+def routine_slot_limit() -> int:
+	"""Routine model calls at once: half the chat cap, at least one, so routines can never
+	take the whole cap."""
+	return max(1, _max_inflight() // 2)
+
+
+def routine_slots_held() -> int:
+	"""Live routine slots (leases not past their end). 0 when Redis does not answer."""
+	from redis.exceptions import RedisError
+
+	key = frappe.cache.make_key(ROUTINE_SLOTS_KEY)
+	try:
+		pipe = frappe.cache.pipeline()
+		pipe.zremrangebyscore(key, "-inf", time.time())
+		pipe.zcard(key)
+		return int(pipe.execute()[-1])
+	except RedisError:
+		return 0
+
+
+def _try_routine_slot(token: str) -> bool:
+	"""Take a slot when fewer than ``routine_slot_limit`` routine calls run AND the chat
+	in-flight turns plus the routine slots stay within the chat cap. The slot is added first
+	and given back when the count is over, so two callers never both pass a full house."""
+	chat = _shard_inflight(relay_target_id())
+	key = frappe.cache.make_key(ROUTINE_SLOTS_KEY)
+	now = time.time()
+	pipe = frappe.cache.pipeline()
+	pipe.zremrangebyscore(key, "-inf", now)
+	pipe.zadd(key, {token: now + ROUTINE_SLOT_LEASE_S})
+	pipe.zcard(key)
+	pipe.expire(key, ROUTINE_SLOT_LEASE_S * 2)
+	held = int(pipe.execute()[2])
+	if held <= routine_slot_limit() and chat + held <= _max_inflight():
+		return True
+	frappe.cache.zrem(key, token)
+	return False
+
+
+def take_routine_model_slot(wait_s: float = ROUTINE_SLOT_WAIT_S, *, between=None, sleep=None) -> str | None:
+	"""A slot token, after waiting at most ``wait_s`` seconds for one; ``RoutineSlotBusy`` when
+	none came free. Nothing is locked while it waits. ``between`` runs before each sleep (the
+	runner commits, so the next count is read from a fresh snapshot), ``sleep`` is the wait
+	(the runner's own, so tests can patch it). When the slots cannot be read at all (Redis or
+	the count fails) it returns ``None`` and the call goes on without a slot: counting must
+	never be the reason a run fails."""
+	token = frappe.generate_hash(length=16)
+	deadline = time.monotonic() + max(0.0, float(wait_s))
+	while True:
+		try:
+			if _try_routine_slot(token):
+				return token
+		except Exception:
+			frappe.log_error(title="Routine model slot not counted")
+			return None
+		if time.monotonic() >= deadline:
+			raise RoutineSlotBusy()
+		if between is not None:
+			between()
+		(sleep or time.sleep)(ROUTINE_SLOT_POLL_S)
+
+
+def release_routine_model_slot(token: str | None) -> None:
+	"""Give the slot back. Never raises: the lease frees it anyway."""
+	if not token:
+		return
+	try:
+		frappe.cache.zrem(frappe.cache.make_key(ROUTINE_SLOTS_KEY), token)
+	except Exception:
+		pass
+
+
 def _shard_queued_depth(target: str, background: bool | None = None) -> int:
 	"""Queued turns on ``target``: all of them, or only one line (``background``)."""
 	turn = frappe.qb.DocType(TURN)

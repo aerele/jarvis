@@ -14,7 +14,7 @@ from unittest.mock import patch
 import frappe
 
 from jarvis import api
-from jarvis.agents import api_agents, builder, card, step_registry
+from jarvis.agents import api_agents, app_step_guide, builder, card, step_registry
 from jarvis.chat import user_agent_sync, user_agents
 from jarvis.connectors import broker
 from jarvis.exceptions import PermissionDeniedError
@@ -234,7 +234,8 @@ class TestAbilityLevels(AbilityCase):
 			with self.subTest(tool=tool):
 				for agent in (change, read):
 					out = user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, tool)
-					self.assertEqual(out, user_agents.NOT_SET_UP)
+					want = user_agents.EMAIL_OFF if tool == "send_email" else user_agents.NOT_SET_UP
+					self.assertEqual(out, want)
 					self.assertNotIn(tool, out)
 		self.assertIn("main Jarvis chat", user_agents.NOT_SET_UP)
 		self.assertIn("settings", user_agents.NOT_SET_UP)
@@ -587,8 +588,12 @@ class TestRoutineCopy(AbilityCase):
 	def test_a_routine_on_a_standard_agent_speaks_without_a_level_word(self):
 		for level in (READ, CHANGE):
 			self.assertEqual(
-				step_registry.missing_tools_sentence(level, ["send_email"], 4),
+				step_registry.missing_tools_sentence(level, ["create_doc"], 4),
 				"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead.",
+			)
+			# W76: when the one missing tool is email, the sentence names the email switch instead.
+			self.assertEqual(
+				step_registry.missing_tools_sentence(level, ["send_email"], 4), user_agents.EMAIL_OFF
 			)
 		self.assertEqual(
 			step_registry.missing_tools_sentence(CUSTOM, ["send_email"], 4),
@@ -643,7 +648,7 @@ class TestBuilderLevels(CardCase):
 		self.assertFalse(out["valid"])
 		self.assertEqual(
 			out["problems"][0],
-			"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead.",
+			user_agents.EMAIL_OFF + " " + app_step_guide.NO_MAIL,
 		)
 
 
@@ -722,7 +727,7 @@ class TestRoutinesFromTheAgentThread(CardCase):
 		r, card_, sealed, token = self.park_in(conv, "save_routine", SALES_ARGS)
 		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
 		self.assertEqual((card_["kind"], card_["agent"], card_["enabled"]), ("routine", agent.name, False))
-		self.assertEqual(len(card_["steps"]), 4)
+		self.assertEqual(len(card_["steps"]), 3)
 		self.assertEqual(sealed["agent"], agent.name)
 		self.assertEqual(self.routines(), 0)
 		# The confirm runs from the browser, with no agent session.
@@ -756,11 +761,15 @@ class TestRoutinesFromTheAgentThread(CardCase):
 		self.assertEqual(self.agents(), 1)
 
 	def test_telegram_key_refused(self):
+		# A linked person's own private Telegram chat may use the routine tools (owner,
+		# 2026-12-02); an unlinked sender and an allowed-request grant key are still refused.
 		agent = self.agent()
 		key = TELEGRAM_KEY.format(agent.agent_id)
+		grant_key = f"agent:{agent.agent_id}:tgroup:-100123:g-abcdefghij"
 		with patch("jarvis.agents.channels.link_refusal", return_value=None):
 			for name in ("propose_routine", "save_routine"):
-				self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, name), name)
+				self.assertIsNone(user_agents.tool_refusal(key, OWNER, name), name)
+				self.assertIsNotNone(user_agents.tool_refusal(grant_key, OWNER, name), name)
 		_agent_run_ctx.set_session_key(key)
 		for name in ("propose_routine", "save_routine"):
 			with self.assertRaises(PermissionDeniedError):
@@ -792,9 +801,7 @@ class TestRoutinesFromTheAgentThread(CardCase):
 		out = self.tool("propose_routine", **SALES_ARGS)
 		self.assertEqual(
 			out["problems"],
-			[
-				"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead."
-			],
+			[user_agents.EMAIL_OFF + " " + app_step_guide.NO_MAIL],
 		)
 
 	def test_a_custom_agent_gets_the_routine_tools_from_the_switch(self):

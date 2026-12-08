@@ -209,6 +209,14 @@ def _days(first, last, month=11, year=2026):
 	return [date(year, month, n) for n in range(first, last + 1)]
 
 
+def _tamil_nadu_pongal_date(year: int) -> date | None:
+	for day in range(1, 32):
+		on = date(year, 1, day)
+		if weekly_off.calendar_name(on, "IN", "TN") == "Pongal":
+			return on
+	return None
+
+
 class TestZoneAndToday(_Base):
 	def test_valid_zone_is_used_and_sent(self):
 		user = _user(tz="Pacific/Pago_Pago")
@@ -293,9 +301,13 @@ class TestHolidays(_Base):
 		user = self.person([(DIWALI, "Sunday", 0)], list_country="India")
 		self.assertEqual(resolve.answer(user, _now(DIWALI))["kind"], "none")
 
-	def test_tamil_nadu_list_gives_pongal_on_a_weekly_off_14_january(self):
-		user = self.person([(date(2026, 1, 14), "Sunday", 1)], list_country="India", subdivision="TN")
-		out = resolve.answer(user, _now(date(2026, 1, 14)))
+	def test_tamil_nadu_list_gives_pongal_on_a_weekly_off_pongal_day(self):
+		year = 2026
+		on = _tamil_nadu_pongal_date(year)
+		if on is None:
+			self.skipTest(f"this holidays release has no Tamil Nadu Pongal in January {year}")
+		user = self.person([(on, "Weekly Off", 1)], list_country="India", subdivision="TN")
+		out = resolve.answer(user, _now(on))
 		self.assertEqual((out["kind"], out["design"]), ("day", "pongal"))
 
 	def test_a_failing_holidays_package_is_silently_none(self):

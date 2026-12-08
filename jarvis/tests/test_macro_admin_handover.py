@@ -616,7 +616,7 @@ class TestRefusals(WithColumns):
 		for verb in ("admin_handover", "admin_handover_targets"):
 			with self.subTest(verb=verb):
 				fn = getattr(macros_admin_api, verb)
-				self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+				self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"])
 				set_request(method="GET", path=f"/api/method/{PATH}{verb}")
 				with self.assertRaises(frappe.PermissionError):
 					is_valid_http_method(fn)

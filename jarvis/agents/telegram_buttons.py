@@ -2,9 +2,14 @@
 
 Three verbs ride the change cards' namespace ``jv`` (``jv:<letter>:<id>``, at most 27 bytes):
 ``g`` Run again (on a routine result), ``n`` Run now (per routine in the ``/routines`` list)
-and ``m`` Show more (the rest of a long result). The id is random and single use; its sha256
-is the ``Jarvis Channel Button`` row, which holds everything the press needs (the routine, the
+and ``m`` Show more (the rest of a long result). The draft buttons of STEP-3 (Submit, Submit all,
+Yes, No; ``telegram_drafts``) ride the letter ``n`` too. The id is random and single use, except
+that a Submit or Submit all is asked again with a new Yes and No (it is used up when its record is
+submitted, not by the question); its sha256 is the ``Jarvis Channel Button`` row, which holds everything the press needs (the routine, the
 rest of the text), so callback data carries nothing else.
+
+BASE-4: ``turn_on`` ([Turn back on] under the message a routine sends when it switches itself off
+after 3 failed runs, ``telegram_turn_on``) rides the letter ``n`` too.
 
 A press reaches the plugin's interactive handler, which calls ``jarvis.api.channel_press``,
 signed with the presser's own direct message key. Every check reads the tables fresh:
@@ -30,15 +35,37 @@ import secrets
 import frappe
 from frappe.utils import add_to_date, cint, get_datetime, now_datetime, strip_html
 
-from jarvis.agents import access, channels, telegram_out
+from jarvis.agents import access, channels, error_words, telegram_out
 from jarvis.agents.telegram_layouts import Line, text
 from jarvis.chat import user_agents
 
 DOCTYPE = "Jarvis Channel Button"
 NAMESPACE = "jv"
 VERBS = {"g": "run_again", "n": "run_now", "m": "show_more"}
-LETTERS = {verb: letter for letter, verb in VERBS.items()}
-LABELS = {"run_again": "Run again", "run_now": "Run now", "show_more": "Show more"}
+# STEP-3: the draft buttons (``telegram_drafts``) ride the letter ``n`` (the plugin's callback
+# pattern accepts only ``argnmox``, and a, r, o, x are the cards' and asks' own): the letter is
+# a family, the verb is the button row's. ``n`` is checked against its family, never alone.
+DRAFT_LETTER = "n"
+DRAFT_VERBS = ("submit_draft", "submit_all", "confirm_submit", "cancel_submit")
+# Yes and No of one question: one press uses up both, so a press locks both (``_lock_for_press``).
+PAIR_VERBS = ("confirm_submit", "cancel_submit")
+# BASE-4: [Turn back on] on the message of a routine that switched itself off.
+TURN_ON = "turn_on"
+LETTERS = (
+	{verb: letter for letter, verb in VERBS.items()}
+	| {v: DRAFT_LETTER for v in DRAFT_VERBS}
+	| {TURN_ON: DRAFT_LETTER}
+)
+LABELS = {
+	"run_again": "Run again",
+	"run_now": "Run now",
+	"show_more": "Show more",
+	"submit_draft": "Submit",
+	"submit_all": "Submit all",
+	"confirm_submit": "Yes, submit",
+	"cancel_submit": "No",
+	"turn_on": "Turn back on",
+}
 RUNS = ("run_again", "run_now")
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{22}\Z")
 TTL_HOURS = 24
@@ -58,11 +85,21 @@ MAX_REFUSAL = 200
 
 
 def make(
-	verb: str, *, user: str, agent: str, account: str, sender: str, label: str | None = None, **ref
+	verb: str,
+	*,
+	user: str,
+	agent: str,
+	account: str,
+	sender: str,
+	label: str | None = None,
+	minutes: int | None = None,
+	**ref,
 ) -> tuple[str, dict]:
 	"""A new ``Sending`` button row and its Bot API button. ``ref``: ``routine``, ``run``,
-	``rest`` (the text Show more sends)."""
+	``rest`` (the text Show more sends; the draft the Submit button names). ``minutes``: a life
+	shorter than ``TTL_HOURS`` (a question the person must answer soon)."""
 	token = secrets.token_urlsafe(16)
+	life = {"minutes": minutes} if minutes else {"hours": TTL_HOURS}
 	doc = frappe.new_doc(DOCTYPE)
 	doc.update(
 		{
@@ -77,7 +114,7 @@ def make(
 			"routine": ref.get("routine") or "",
 			"run": ref.get("run") or "",
 			"rest": ref.get("rest") or "",
-			"expires_at": add_to_date(now_datetime(), hours=TTL_HOURS),
+			"expires_at": add_to_date(now_datetime(), **life),
 		}
 	)
 	# system context: the site writes button rows for a person it already checked.
@@ -90,20 +127,32 @@ def send_with(
 ) -> int | None:
 	"""Send ``lines`` with button ``rows`` (from ``make``) and URL buttons ``links`` (one row
 	each); the made rows go Live with the message id, or Not sent. The message id, or None."""
-	names = [name for row in rows for name, _button in row]
+	# a URL button inside a row (Open) has no row of its own: its name is ""
+	names = [name for row in rows for name, _button in row if name]
 	keyboard = [[button for _name, button in row] for row in rows if row]
 	keyboard += [[link] for link in links if link]
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the rows exist before a press can come
 	message_id = telegram_out.send(agent, sender, lines, keyboard or None)
 	if names:
-		values = {"status": LIVE, "message_id": str(message_id)} if message_id else {"status": NOT_SENT}
-		table = frappe.qb.DocType(DOCTYPE)
-		query = frappe.qb.update(table).where(table.name.isin(names))
-		for key, value in values.items():
-			query = query.set(table[key], value)
-		query.run()
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the press reads the row in another request
+		try:
+			_mark_sent(names, message_id)
+		except Exception:
+			# Telegram has the message: the caller must hear its id, not an error (a caller that
+			# falls back to a second message on an error would send twice). The rows stay as
+			# they are; a press on them is refused as not live.
+			frappe.db.rollback()
+			frappe.log_error(title="Telegram button rows not marked sent")
 	return message_id
+
+
+def _mark_sent(names: list, message_id) -> None:
+	values = {"status": LIVE, "message_id": str(message_id)} if message_id else {"status": NOT_SENT}
+	table = frappe.qb.DocType(DOCTYPE)
+	query = frappe.qb.update(table).where(table.name.isin(names))
+	for key, value in values.items():
+		query = query.set(table[key], value)
+	query.run()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the press reads the row in another request
 
 
 def purge() -> None:
@@ -127,8 +176,8 @@ def press(signed_key: str, req: dict) -> dict:
 	account, sender = req.get("account"), req.get("sender_id")
 	if not _shape_ok(req) or signed_key != channels.session_key_for(account, sender):
 		return _reply(NEUTRAL)
-	row = _lock({"token_hash": token_hash(req["token"])})
-	if not row or row.verb != VERBS[req["verb"]]:
+	row = _lock_for_press(token_hash(req["token"]))
+	if not row or not _letter_ok(row.verb, req["verb"]):
 		return _release(_reply(NEUTRAL))
 	user = _presser_is_owner(row, req)
 	if not user:
@@ -143,6 +192,16 @@ def press(signed_key: str, req: dict) -> dict:
 	if refusal:
 		_count_refusal(row.name, "agent")
 		return _release(_reply(refusal))
+	if row.verb == TURN_ON:
+		# BASE-4: single use inside (used up before the switch-on, given back on a refusal).
+		from jarvis.agents import telegram_turn_on
+
+		return telegram_turn_on.press(row, user)
+	if row.verb in DRAFT_VERBS:
+		# STEP-3: asks, confirms and cancels; each decides for itself what is used up.
+		from jarvis.agents import telegram_drafts
+
+		return telegram_drafts.press(row, user)
 	# Single use: the row is used before anything runs; a refused start gives it back.
 	_set(row.name, status=USED, used_at=now_datetime())
 	if row.verb == "show_more":
@@ -173,13 +232,21 @@ def _run(row, user: str) -> dict:
 		frappe.db.rollback(save_point=savepoint)
 		frappe.clear_messages()
 		_set(row.name, status=LIVE, used_at=None)
-		return _reply(_plain(exc) or CANNOT)
+		return _reply(_refusal_words(exc))
 	except Exception:
 		frappe.db.rollback(save_point=savepoint)
 		frappe.log_error(title="jarvis.telegram_button.run_failed", message=frappe.get_traceback())
 		_set(row.name, status=LIVE, used_at=None)
 		return _reply(NOT_SENT_TEXT)
 	return {"ok": True, "action": "reply", "text": STARTED.format(_plain(title) or "the routine")}
+
+
+def _refusal_words(exc: BaseException) -> str:
+	"""What a refused start says. A permission or a missing-record error is frappe's own text and
+	reads as its fixed words (BASE-3); a refusal the runner wrote itself is already a sentence."""
+	if isinstance(exc, (frappe.PermissionError, frappe.DoesNotExistError)):
+		return error_words.for_exception(exc, "this routine")[1]
+	return _plain(exc) or CANNOT
 
 
 def _show_more(row) -> dict:
@@ -191,6 +258,12 @@ def _show_more(row) -> dict:
 
 
 # --- checks --------------------------------------------------------------------------------
+
+
+def _letter_ok(verb: str, letter: str) -> bool:
+	"""The row's verb is the one this letter stands for (``n`` also stands for the draft verbs
+	and ``turn_on``)."""
+	return verb == VERBS[letter] or (letter == DRAFT_LETTER and verb in (*DRAFT_VERBS, TURN_ON))
 
 
 def _shape_ok(req: dict) -> bool:
@@ -243,9 +316,12 @@ def _agent_refusal(row, user: str) -> str | None:
 		return NEUTRAL
 	if not access.may_use(agent.name, user):
 		return CANNOT
-	if row.verb not in RUNS:
+	if row.verb not in (*RUNS, TURN_ON):
 		return None
-	if not set(user_agents.ROUTINE_TOOLS) <= set(user_agents.effective_tools(agent_row(agent.name))):
+	# switching a routine on needs no routine tools on the agent: it is the person's own switch
+	if row.verb in RUNS and not set(user_agents.ROUTINE_TOOLS) <= set(
+		user_agents.effective_tools(agent_row(agent.name))
+	):
 		return CANNOT
 	owner = frappe.db.get_value("Jarvis Routine", row.routine, ["agent", "routine_owner"], as_dict=True)
 	if not owner or owner.agent != agent.name or owner.routine_owner != user:
@@ -255,6 +331,34 @@ def _agent_refusal(row, user: str) -> str | None:
 
 def agent_row(name: str):
 	return frappe.db.get_value(user_agents.DOCTYPE, name, "*", as_dict=True)
+
+
+def _lock_for_press(hashed: str):
+	"""The row of this token, locked. Yes and No of one question are locked together, in one
+	statement in a fixed order (by name): two presses that race (Yes on one connection, No on
+	the other) each wait for the other's row otherwise, and InnoDB kills one of them."""
+	# unlocked read: the token hash is unique, and the lock below is the one that counts
+	peek = frappe.db.get_value(
+		DOCTYPE, {"token_hash": hashed}, ["name", "verb", "message_id", "chat_id", "account"], as_dict=True
+	)
+	if not peek or peek.verb not in PAIR_VERBS or not peek.message_id:
+		return _lock({"token_hash": hashed})
+	table = frappe.qb.DocType(DOCTYPE)
+	# system context: server-written button rows of this very message
+	rows = (
+		frappe.qb.from_(table)
+		.select("*")
+		.where(
+			(table.message_id == peek.message_id)
+			& (table.chat_id == peek.chat_id)
+			& (table.account == peek.account)
+			& table.verb.isin(PAIR_VERBS)
+		)
+		.orderby(table.name)
+		.for_update()
+		.run(as_dict=True)
+	)
+	return next((r for r in rows if r.name == peek.name), None)
 
 
 def _lock(filters: dict):

@@ -247,6 +247,12 @@ const routes = [
 		name: "AgentsMarketplace",
 		component: () => import("@/pages/agents/AgentsList.vue"),
 	},
+	// The person's agent templates: reached from the Agents strip and the Agents header.
+	{
+		path: "/agents/templates",
+		name: "AgentsTemplates",
+		component: () => import("@/pages/agents/AgentsTemplates.vue"),
+	},
 	// Billing — the in-SPA replacement for the retired
 	// /app/jarvis-account desk page. Reached from the settings dialog, from the
 	// chat suspension banner's Renew, and from the /desk/jarvis-account redirect

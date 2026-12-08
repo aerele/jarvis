@@ -85,12 +85,48 @@ _OFF = CacheSettings("off", (), False)
 UNKNOWN = CacheSettings("off", (), False, known=False)
 
 
-def within_measured_size(side: str, ledger_lines: int, rows: int) -> bool:
+BUCKETS_FLAG = "pcal_cache_buckets"
+
+
+def buckets_enabled() -> bool:
+	"""The site_config flag `pcal_cache_buckets` (default 0, absent = 0): scheduled sides may build in buckets.
+
+	With 0, no scheduled day or night unit builds in bucket mode; only an operator's `force_buckets` does.
+	An operator sets it to 1 in the site's `site_config.json` after migration and owner approval.
+	"""
+	if not cint(frappe.conf.get(BUCKETS_FLAG)):
+		return False
+	from jarvis.payment_calendar import cache_store
+
+	return cache_store.bucket_columns_exist() and all(
+		frappe.db.has_column(cache_store.HEAD, column) for column in ("bucket_next", "bucket_next_build")
+	)
+
+
+def free_night_slot() -> bool:
+	"""True when at least one night slot key is free (a Redis hint, never the fence); False on trouble."""
+	try:
+		return any(
+			not frappe.cache.execute_command("EXISTS", slot_key(number))
+			for number in range(bench_slots(night=True))
+		)
+	except TIMEOUTS:
+		raise
+	except Exception as exc:
+		frappe.logger("payment_calendar").warning("cache_free_night_slot failed class=%s", type(exc).__name__)
+		return False
+
+
+def within_measured_size(side: str, ledger_lines: int, rows: int, build_mode: str | None = None) -> bool:
 	"""True when a generation is no larger than the measured size (partial T0, 2026-11-26); raise only with a new T0.
 
 	Receivable and Payable are limited by ledger lines and stored rows, Bank by its GL rows (`ledger_lines`).
-	A limit itself is within. No measurement exists above it, so S5 serves nothing above it.
+	A limit itself is within. No measurement exists above it, so S5 serves nothing above it. A generation built
+	in buckets (`build_mode == "buckets"`) is above the measured size whatever its lines and rows (S4 B5: the
+	bucket build has no measurement at size). An empty `build_mode` is a single pass.
 	"""
+	if build_mode == "buckets":
+		return False
 	if side == "Bank":
 		return ledger_lines <= MEASURED_BANK_GL_ROWS
 	return ledger_lines <= MEASURED_LEDGER_LINES and rows <= MEASURED_STORED_ROWS

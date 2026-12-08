@@ -22,6 +22,8 @@ import {
 	parseFiredStamp,
 	encodeFiredStamp,
 	claimGotoFire,
+	answerBefore,
+	ANSWER_CHARS_MAX,
 	builderSeed,
 	requestBefore,
 	gotoDecision,
@@ -118,7 +120,7 @@ test("an unterminated block does not parse (a half-streamed reply shows no card)
 test("ChatView parses goto through the shared module, not a private copy", () => {
 	assert.match(
 		chatViewSrc,
-		/import \{\s*parseGoto,\s*gotoFiredKey,\s*claimGotoFire,\s*builderSeed,\s*requestBefore,\s*gotoDecision,\s*gotoCardCopy,\s*gotoPageInfo,\s*gotoCountdownCopy,\s*hasInteractiveFence,\s*focusInsideField,\s*modalIsOpen,\s*pruneGotoStamps,?\s*\} from "@\/lib\/chatGoto";/
+		/import \{\s*parseGoto,\s*gotoFiredKey,\s*claimGotoFire,\s*answerBefore,\s*builderSeed,\s*requestBefore,\s*gotoDecision,\s*gotoCardCopy,\s*gotoPageInfo,\s*gotoCountdownCopy,\s*hasInteractiveFence,\s*focusInsideField,\s*modalIsOpen,\s*pruneGotoStamps,?\s*\} from "@\/lib\/chatGoto";/
 	);
 	const gotoOf = fnBody(chatViewSrc, "function gotoOf(m)");
 	assert.match(gotoOf, /return parseGoto\(\(m && m\.content\) \|\| ""\);/);
@@ -338,7 +340,7 @@ test("gotoDashboards stashes the prefill and navigates to the builder", () => {
 	const fn = fnBody(chatViewSrc, "function gotoDashboards(prompt, messageId)");
 	assert.match(
 		fn,
-		/const text = builderSeed\(prompt, requestBefore\(messages\.value, messageId\)\);/
+		/const text = builderSeed\(\s*prompt,\s*requestBefore\(messages\.value, messageId\),\s*answerBefore\(messages\.value, messageId\)\s*\);/
 	);
 	assert.match(fn, /setDashboardPrefill\(\{ text, autoSend: true, messageId \}\);/);
 	assert.match(fn, /router\.push\("\/dashboards"\);/);
@@ -1167,6 +1169,34 @@ test("requestBefore: a short answer keeps the request it answers", () => {
 	);
 });
 
+test("requestBefore: an ask answered by a record card does not ride along into the builder", () => {
+	const card = "```jarvis-action\n{}\n```";
+	const chat = [
+		{ name: "u1", role: "user", content: "Raise a material request for the seals." },
+		{ name: "a1", role: "assistant", content: card },
+		{ name: "u2", role: "user", content: "4, needed by 14 November" },
+		{ name: "a2", role: "assistant", content: card },
+		{ name: "u3", role: "user", content: "Make this a dashboard, with lanes." },
+		{ name: "a3", role: "assistant", content: goto("Lanes dashboard.") },
+	];
+	assert.equal(requestBefore(chat, "a3"), "Make this a dashboard, with lanes.");
+});
+
+test("builderSeed: an earlier unrelated ask is framed as context, the dashboard ask stays in", () => {
+	const ask = "```jarvis-ask\n{}\n```";
+	const chat = [
+		{ name: "u1", role: "user", content: "Raise a material request for the seals." },
+		{ name: "a1", role: "assistant", content: ask },
+		{ name: "u2", role: "user", content: "4, needed by 14 November." },
+		{ name: "a2", role: "assistant", content: ask },
+		{ name: "u3", role: "user", content: "Make this a dashboard, with lanes." },
+		{ name: "a3", role: "assistant", content: goto("Lanes dashboard.") },
+	];
+	const seed = builderSeed("Lanes dashboard.", requestBefore(chat, "a3"));
+	assert.match(seed, /do not act on any other request in them: /);
+	assert.ok(seed.endsWith("Make this a dashboard, with lanes."));
+});
+
 test("requestBefore: at most REQUEST_TURNS_MAX turns, and none from before an earlier hand-off", () => {
 	const many = [1, 2, 3, 4, 5].map((n) => ({
 		name: `u${n}`,
@@ -1207,7 +1237,7 @@ test("builderSeed: the restatement first, then the user's own words", () => {
 			"Coverage dashboard for pending POs and SOs.",
 			"Show me the connecting lanes diagram."
 		),
-		"Coverage dashboard for pending POs and SOs.\n\nIn my own words: Show me the connecting lanes diagram."
+		"Coverage dashboard for pending POs and SOs.\n\nMy earlier messages, for detail only. Build what the request above asks; do not act on any other request in them: Show me the connecting lanes diagram."
 	);
 });
 
@@ -1219,7 +1249,53 @@ test("builderSeed: no repeat when the restatement already quotes the request, no
 	assert.equal(builderSeed("  Sales by month.  ", ""), "Sales by month.");
 });
 
+test("the chat's answer and method reach the builder, without its cards, capped at the start", () => {
+	const answer =
+		"7 items run short, site-wide, net of open POs.\n```jarvis-chart\n{}\n```\n" +
+		"x".repeat(ANSWER_CHARS_MAX);
+	const chat = [
+		{ name: "u1", role: "user", content: "What will run short this month? Show a chart." },
+		{ name: "a1", role: "assistant", content: answer },
+		{ name: "u2", role: "user", content: "Make this a daily dashboard." },
+		{
+			name: "a2",
+			role: "assistant",
+			content: "A saved dashboard and a digest differ.\n```jarvis-ask\n{}\n```",
+		},
+		{ name: "u3", role: "user", content: "Here are my answers: 1. saved dashboard" },
+		{ name: "a3", role: "assistant", content: goto("Daily shortfall.") },
+	];
+	const method = answerBefore(chat, "a3");
+	assert.ok(method.startsWith("7 items run short, site-wide, net of open POs."));
+	assert.ok(!method.includes("jarvis-chart"));
+	assert.equal(Array.from(method).length, ANSWER_CHARS_MAX + 1);
+	assert.ok(method.endsWith("…"));
+	const seed = builderSeed("Daily shortfall.", "Make this a daily dashboard.", method);
+	assert.match(seed, /The chat answered this as: 7 items run short, site-wide/);
+	assert.equal(answerBefore([chat[0], chat[2], chat[3], chat[4], chat[5]], "a3"), "");
+	assert.equal(builderSeed("Brief.", "", ""), "Brief.");
+});
+
+test("answerBefore: a record card's narration is not sent as the chat's answer", () => {
+	const chat = [
+		{ name: "u1", role: "user", content: "Create a customer Acme." },
+		{
+			name: "a1",
+			role: "assistant",
+			content: "Here is the draft.\n```jarvis-action\n{}\n```",
+		},
+		{ name: "u2", role: "user", content: "make this a dashboard" },
+		{ name: "a2", role: "assistant", content: goto("Dashboard.") },
+	];
+	assert.equal(answerBefore(chat, "a2"), "");
+});
+
 test("builderSeed: a long request keeps its newest words and never splits a character", () => {
 	const seed = builderSeed("Brief.", "😀" + "x".repeat(REQUEST_WORDS_MAX) + "😀");
-	assert.equal(seed, `Brief.\n\nIn my own words: …${"x".repeat(REQUEST_WORDS_MAX - 1)}😀`);
+	assert.equal(
+		seed,
+		`Brief.\n\nMy earlier messages, for detail only. Build what the request above asks; do not act on any other request in them: …${"x".repeat(
+			REQUEST_WORDS_MAX - 1
+		)}😀`
+	);
 });

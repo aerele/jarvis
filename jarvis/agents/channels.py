@@ -182,9 +182,15 @@ def channel_session(session_key: str, channel: str, account: str, sender_id: str
 		_drop_rows([session_key])
 		return {"linked": False, "hint": _("This agent is not set up for Telegram now.")}
 	refusal = _admit(agent.name, user)
+	if refusal and refusal.not_ready:
+		# F6: the row stays (a turn of this sender may still be running on it). The plugin
+		# answers every refused message with ``hint``; ``silent`` asks it to say nothing for
+		# the messages after the first within ``NOT_READY_TELL_S`` (a plugin that does not
+		# know the key still sends the hint).
+		return {"linked": False, "hint": str(refusal), "silent": not tell_not_ready(agent.name, sender_id)}
 	if refusal:
 		_drop_rows([session_key])
-		return {"linked": False, "hint": refusal}
+		return {"linked": False, "hint": str(refusal)}
 	_write_row(session_key, user)
 	# Amendments 31: whether files may come and go in this chat (the plugin's per-turn line).
 	from jarvis.agents import channel_files
@@ -494,18 +500,77 @@ def _count_account_failure(channel, account) -> None:
 	_bump(account_tries_key(channel, account))
 
 
-def _admit(agent_name: str, user: str) -> str | None:
-	"""``door.admit`` as one channel message; the refusal sentence, or None."""
+class Refusal(str):
+	"""A refusal sentence. ``not_ready``: the agent is not on the runtime now (Pending or
+	Failed), a state that passes by itself or by the owner's Retry sync: the sender's session
+	row stays (a turn already running on it keeps its tools, F6) and the words are said once
+	per chat per ``NOT_READY_TELL_S`` (``tell_not_ready``)."""
+
+	not_ready = False
+
+
+# Owner-facing words (ASSUMED, round 2): a Telegram person cannot press Retry sync.
+UPDATING = "This agent is updating. Try again in a minute."
+NOT_AVAILABLE = "This agent cannot answer right now. Try again later."
+NOT_READY_TELL_S = 600
+
+
+def _admit(agent_name: str, user: str) -> Refusal | None:
+	"""``door.admit`` as one channel message; the refusal sentence, or None.
+
+	Then the web chat's sync check (``user_agents.refuse_unusable``, as ``refuse_send``): an
+	agent whose current settings are not on the runtime (Pending or Failed) takes no message,
+	so a Telegram turn never runs on a tool list the site has taken back (a pool change that
+	removed the goal tools, say). The run it counted is given back. Pending reads ``UPDATING``;
+	Failed reads the web chat's sentence for the owner (who can press Retry sync) and
+	``NOT_AVAILABLE`` for anyone else."""
 	from jarvis.agents import door
 
 	try:
-		door.admit(agent_name, user, kind="channel")
+		receipt = door.admit(agent_name, user, kind="channel")
 	except (frappe.PermissionError, frappe.ValidationError) as exc:
+		return Refusal(_refusal(exc))
+	# The counted run is given back on every way out but admission (F7: a DB error too).
+	admitted = False
+	try:
+		row = frappe.db.get_value(AGENT, agent_name, ["enabled", "sync_status", "owner"], as_dict=True)
+		user_agents.refuse_unusable(row or frappe._dict())
+		admitted = True
+	except user_agents.UserAgentNotReadyError:
 		frappe.clear_messages()
-		# The text may hold HTML (frappe.throw): send plain, short words only.
-		text = " ".join(strip_html(str(exc)).split())[:MAX_HINT]
-		return text or _("This agent cannot run right now. Try again later.")
+		return _not_ready(_(UPDATING))
+	except user_agents.UserAgentOffError as exc:
+		return Refusal(_refusal(exc))
+	except user_agents.UserAgentUnavailableError as exc:
+		text = _refusal(exc) if row and row.owner == user else _(NOT_AVAILABLE)
+		return _not_ready(text)
+	finally:
+		if not admitted:
+			door.refund(receipt)
 	return None
+
+
+def _not_ready(text: str) -> Refusal:
+	out = Refusal(text)
+	out.not_ready = True
+	return out
+
+
+def tell_not_ready(agent_name: str, chat: str) -> bool:
+	"""Whether a not-ready refusal is said in this chat now: once per ``NOT_READY_TELL_S``
+	per agent and chat. Redis down: said."""
+	key = frappe.cache.make_key(f"jarvis:tg_not_ready:{agent_name}:{chat}")
+	try:
+		return bool(frappe.cache.set(key, 1, ex=NOT_READY_TELL_S, nx=True))
+	except RedisError:
+		return True
+
+
+def _refusal(exc: Exception) -> str:
+	frappe.clear_messages()
+	# The text may hold HTML (frappe.throw): send plain, short words only.
+	text = " ".join(strip_html(str(exc)).split())[:MAX_HINT]
+	return text or _("This agent cannot run right now. Try again later.")
 
 
 def _write_row(session_key: str, user: str) -> None:

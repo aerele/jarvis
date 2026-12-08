@@ -1,6 +1,6 @@
 // Shared frappe-ui doubles for the agents specs. Use as:
 //   vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
-export const toast = { success: () => {}, error: () => {} };
+export const toast = { success: () => {}, error: () => {}, warning: () => {} };
 // confirmDialog records its options so a spec can press Confirm: confirmCalls.at(-1).onConfirm(...)
 export const confirmCalls = [];
 const confirmDialog = (options) => confirmCalls.push(options);
@@ -52,6 +52,12 @@ export const stubs = {
 		emits: ["update:modelValue"],
 		template: `<select class="select" :data-label="label" :value="modelValue" :disabled="disabled" @change="$emit('update:modelValue', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>`,
 	},
+	// Mirrors TextInput.vue: one <input>, the model is a string.
+	TextInput: {
+		props: ["modelValue", "type", "placeholder", "disabled"],
+		emits: ["update:modelValue"],
+		template: `<input class="text-input" :type="type || 'text'" :value="modelValue" :placeholder="placeholder" :disabled="disabled" @input="$emit('update:modelValue', $event.target.value)" />`,
+	},
 	FormControl: {
 		props: ["modelValue", "type", "label", "options", "disabled", "placeholder"],
 		emits: ["update:modelValue"],
@@ -61,6 +67,13 @@ export const stubs = {
 		props: ["options", "modelValue", "placeholder"],
 		emits: ["update:modelValue", "update:query"],
 		template: `<div class="autocomplete" :data-placeholder="placeholder"><button v-for="o in options" :key="o.value" class="opt" @click="$emit('update:modelValue', o)">{{ o.label }}</button></div>`,
+	},
+	// Mirrors Combobox.vue (0.1.278), input mode: the input is the field, `update:query` carries
+	// what is typed, the model is the option's string value.
+	Combobox: {
+		props: ["options", "modelValue", "placeholder"],
+		emits: ["update:modelValue", "update:query"],
+		template: `<div class="combobox" :data-placeholder="placeholder"><input class="combobox-input" :value="modelValue" @input="$emit('update:query', $event.target.value)" /><button v-for="o in options" :key="o.value" class="opt" @click="$emit('update:modelValue', o.value)">{{ o.label }}</button></div>`,
 	},
 	// Mirrors node_modules/frappe-ui/src/components/Dialog/Dialog.vue (0.1.278): the ONLY
 	// slots are body > body-main > body-header (title) + body-content, and `actions`

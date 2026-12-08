@@ -1,20 +1,12 @@
 <template>
-	<section class="rounded-lg border p-4">
+	<section>
 		<div class="text-base font-semibold text-ink-gray-9">Learn from custom apps</div>
 		<div class="mt-0.5 text-sm text-ink-gray-6">
-			Runs as the
-			<span class="font-medium text-ink-gray-8">Custom App Learning</span> agent. It reads
-			the apps <span class="font-medium text-ink-gray-8">you select</span> and writes pages
-			to the Org wiki, updating them each time you rerun. Admins only.
+			Reads the custom apps you choose and writes what it learns to the Org wiki.
 		</div>
-		<div
-			class="mt-3 flex items-start gap-2 rounded-lg border border-outline-amber-2 bg-surface-amber-1 px-3 py-2 text-sm text-ink-amber-3"
-		>
-			<FeatherIcon name="alert-triangle" class="size-4 shrink-0" />
-			<span>
-				A run sends the selected apps' source code to your AI provider. Only pick apps you
-				trust.
-			</span>
+		<div class="mt-2 flex items-center gap-1.5 text-sm text-ink-amber-3">
+			<FeatherIcon name="alert-triangle" class="size-3.5 shrink-0" />
+			<span>Sends the chosen apps' code to your AI provider.</span>
 		</div>
 		<div class="mt-4 flex flex-wrap items-center gap-3">
 			<Button
@@ -31,12 +23,6 @@
 				label="Open the Custom App Learning agent"
 				@click="openAgent"
 			/>
-			<router-link
-				:to="{ name: 'AgentsList' }"
-				class="text-sm text-ink-blue-link hover:underline"
-			>
-				Browse all agents
-			</router-link>
 		</div>
 		<div v-if="!loading && !installation" class="mt-2 text-sm text-ink-gray-5">
 			Install the agent from its page to run it from here.

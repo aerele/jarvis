@@ -42,7 +42,9 @@ class TestGetUserActivity(base.ReportTestCase):
 
 	def test_endpoint_is_whitelisted_post_only(self):
 		self.assertIn(ar.get_user_activity, frappe.whitelisted)
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[ar.get_user_activity], ["POST"])
+		self.assertEqual(
+			list(frappe.allowed_http_methods_for_whitelisted_func[ar.get_user_activity]), ["POST"]
+		)
 
 	def test_summary_view_returns_the_summary_plus_notes(self):
 		base.ev(rows=3)

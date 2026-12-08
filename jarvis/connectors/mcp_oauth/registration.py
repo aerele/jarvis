@@ -12,7 +12,7 @@ seam every hop is routed through.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -42,13 +42,28 @@ class ClientCreds:
 	auth_method: str = AUTH_POST
 
 
-def normalize_auth_method(value) -> str:
+def normalize_auth_method(value, *, default: str = AUTH_POST) -> str:
 	"""Map an AS-returned ``token_endpoint_auth_method`` onto the three we can
 	actually perform. Anything else (``private_key_jwt``, a typo, a non-string)
-	falls back to what we REQUESTED: RFC 7591 section 3.2.1 has a compliant
-	server echo the method it registered, so an unrecognised value is either a
-	method we cannot do or noise, and the requested one is the honest default."""
-	return value if value in _SUPPORTED_AUTH_METHODS else AUTH_POST
+	falls back to ``default`` (what we REQUESTED): RFC 7591 section 3.2.1 has a
+	compliant server echo the method it registered, so an unrecognised value is
+	either a method we cannot do or noise, and the requested one is the honest
+	default."""
+	return value if value in _SUPPORTED_AUTH_METHODS else default
+
+
+def preferred_auth_method(supported_methods: Sequence[str] | None) -> str:
+	"""Pick the first supported ``token_endpoint_auth_method`` we can perform.
+
+	Confidential methods (``client_secret_post``, then ``client_secret_basic``)
+	outrank public ``none``. When the AS advertises no list (or nothing we
+	support), fall back to ``client_secret_post`` so existing behaviour holds."""
+	if not supported_methods:
+		return AUTH_POST
+	for candidate in _SUPPORTED_AUTH_METHODS:
+		if candidate in supported_methods:
+			return candidate
+	return AUTH_POST
 
 
 def static_client(
@@ -72,6 +87,7 @@ def register_dynamic(
 	scope: str,
 	client_name: str,
 	transport: Callable,
+	supported_auth_methods: Sequence[str] | None = None,
 	egress_allowed: Callable[[str], bool] | None = None,
 	connect_timeout: float = 5.0,
 	read_timeout: float = 20.0,
@@ -95,11 +111,12 @@ def register_dynamic(
 
 	Raises :class:`OAuthRegistrationError` on a non-2xx response or a response
 	with no ``client_id``."""
+	requested_auth_method = preferred_auth_method(supported_auth_methods)
 	request_body = {
 		"redirect_uris": [redirect_uri],
 		"client_name": client_name,
 		"application_type": "web",
-		"token_endpoint_auth_method": AUTH_POST,
+		"token_endpoint_auth_method": requested_auth_method,
 		"grant_types": ["authorization_code", "refresh_token"],
 		"response_types": ["code"],
 		"scope": scope,
@@ -134,5 +151,7 @@ def register_dynamic(
 		client_secret=doc.get("client_secret"),
 		registration_access_token=doc.get("registration_access_token"),
 		mode="dcr",
-		auth_method=normalize_auth_method(doc.get("token_endpoint_auth_method")),
+		auth_method=normalize_auth_method(
+			doc.get("token_endpoint_auth_method"), default=requested_auth_method
+		),
 	)

@@ -73,7 +73,11 @@ class TestListCoverage(unittest.TestCase):
 			query.assert_not_called()
 
 	def test_unreadable_requested_field_is_refused_not_dropped(self):
-		meta = SimpleNamespace(istable=False, has_field=lambda fieldname: True)
+		meta = SimpleNamespace(
+			istable=False,
+			has_field=lambda fieldname: True,
+			get_field=lambda fieldname: SimpleNamespace(is_virtual=0),
+		)
 		for args in [
 			{"fields": ["margin"]},
 			{"fields": ["name", "margin as m"]},
