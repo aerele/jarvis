@@ -406,6 +406,16 @@ class TestCallTool(ActivityCase):
 			[("auth_rejected", _DISABLED, "denied", "user_disabled")],
 		)
 
+	def test_disabled_owner_cannot_read_chat_history(self):
+		with (
+			self.plugin(user=_DISABLED),
+			patch("jarvis.tools.get_conversation_history.get_conversation_history") as tool,
+		):
+			result = api.call_tool(tool="get_conversation_history", args={})
+		tool.assert_not_called()
+		self.assertFalse(result["ok"])
+		self.assertEqual(frappe.local.response.http_status_code, 403)
+
 	def test_stale_device_pairing_is_an_auth_rejected(self):
 		with (
 			self.plugin(),
@@ -454,6 +464,23 @@ class TestCallTool(ActivityCase):
 		self.assertEqual(
 			[(r.event, r.method, r.outcome, r.channel) for r in new],
 			[("denied_call", "recall", "denied", "chat")],
+		)
+
+	def test_shared_chat_history_read_is_refused_with_its_own_message(self):
+		with (
+			self.plugin(shared=True),
+			patch("jarvis.api._deposit_dispatch_refusal", return_value=None),
+			patch("jarvis.tools.get_conversation_history.get_conversation_history") as tool,
+		):
+			result = api.call_tool(tool="get_conversation_history", args={})
+		tool.assert_not_called()
+		self.assertEqual(frappe.local.response.http_status_code, 403)
+		self.assertFalse(result["ok"])
+		self.assertIn("Chat history is not available in shared chats.", repr(result))
+		new = _new(self.before)
+		self.assertEqual(
+			[(r.event, r.method, r.outcome, r.channel) for r in new],
+			[("denied_call", "get_conversation_history", "denied", "chat")],
 		)
 
 	def test_signed_in_user_without_jarvis_access_is_a_denied_call(self):
