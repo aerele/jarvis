@@ -75,6 +75,7 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._validate_draft()
 		self._validate_caps()
 		self._validate_text()
+		self._validate_name_unique()
 		self._settle_level()
 		self._validate_apps()
 		self._validate_tools()
@@ -206,6 +207,20 @@ class JarvisUserAgent(NotRenamable, Document):
 					user_agents.MAX_PER_SITE
 				)
 			)
+
+	def _validate_name_unique(self):
+		"""w74: one name per person. Checked on insert and when the name changes (an old
+		duplicate may keep its name). The locking read runs after the site lock, so two Confirms
+		at once cannot both pass."""
+		from jarvis.agents import agent_names
+
+		before = None if self.is_new() else self.get_doc_before_save()
+		if before and agent_names.norm(before.agent_name) == agent_names.norm(self.agent_name):
+			return
+		owner = self.owner or frappe.session.user
+		if not self.is_new():
+			locked_site_agents()  # the DocType row first, the order of ``_validate_caps``
+		agent_names.require_free(self.agent_name, owner, None if self.is_new() else self.name, lock=True)
 
 	def _validate_text(self):
 		self.agent_name = (self.agent_name or "").strip()

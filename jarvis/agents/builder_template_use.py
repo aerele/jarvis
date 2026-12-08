@@ -45,7 +45,7 @@ from frappe import _
 from frappe.utils import cint, get_fullname
 from frappe.utils.messages import clear_last_message
 
-from jarvis.agents import api_agents, builder_templates, routine_store
+from jarvis.agents import agent_names, api_agents, builder_templates, routine_store
 from jarvis.agents.site_templates import sharing, store, strip
 from jarvis.chat import user_agents
 from jarvis.exceptions import PermissionDeniedError
@@ -505,6 +505,7 @@ class Use:
 		self.missing: list[str] = []
 		self.answered = False
 		self.name_given = False
+		self.name_clash = False
 		self.spec_name = None
 
 	@classmethod
@@ -785,6 +786,11 @@ class Use:
 				self.problems.append(("", _(NAME_IS_TEMPLATES).format(tid=self.tid), False))
 				return
 		self.agent_name = builder.clean_label(name, builder.MAX_NAME, _("The agent name"))
+		if agent_names.name_taken(self.agent_name, self.user):
+			# w74: the person already has an agent of this name: ask again for another one.
+			self.name_clash = True
+			self.problems.append(("", agent_names.taken_message(self.agent_name), False))
+			return
 		self.description = agent.get("description") or ""
 		fields = self._fields(agent, filled.get("skills") or [], spec)
 		try:
@@ -961,7 +967,7 @@ class Use:
 	def name_open(self) -> bool:
 		"""True when the person has not named the new agent yet: no ``agent_name``, or (another
 		person's template) the template's own name, which ``_make`` refuses."""
-		if not self.name_given:
+		if not self.name_given or self.name_clash:
 			return True
 		name = self.spec_name
 		if not (REFUSE_TEMPLATE_NAME and not self.own_text and isinstance(name, str)):

@@ -32,6 +32,7 @@ from frappe.utils import cint, get_system_timezone, now_datetime
 from jarvis.agents import (
 	access,
 	agent_apps,
+	agent_names,
 	api_agents,
 	app_step_guide,
 	builder_template_use,
@@ -597,6 +598,7 @@ def _draft_doc(user: str, spec: dict, fields: dict):
 	agent_name = _text(spec.get("agent_name"), _("The agent name"))
 	if not agent_name:
 		raise frappe.ValidationError(_("Give the agent a name."))
+	agent_names.require_free(agent_name, user)  # w74: the controller checks again under the lock
 	# new_doc: the DocType defaults (memory on) are set as insert sets them, so the draft
 	# and the card show what the saved agent will have.
 	doc = frappe.new_doc(api_agents.DOCTYPE)
