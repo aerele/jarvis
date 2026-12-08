@@ -332,14 +332,35 @@ class TestPinRetryWithTheOtherForm(unittest.TestCase):
 		self.assertEqual(cm.exception.code, "INVALID_REQUEST")
 		self.assertEqual(len(calls), 2)
 
-	def test_temporary_errors_and_other_providers_are_not_retried(self):
+	def test_other_providers_are_not_retried_in_the_other_form(self):
 		from jarvis.exceptions import AgentUnreachableError
 
-		for ref, code in (("moonshot/kimi-k2.6", "UNAVAILABLE"), ("openai/gpt-5.5", "INVALID_REQUEST")):
-			session, calls = self._session([code])
-			with self.assertRaises(AgentUnreachableError):
-				session.set_session_model("k", ref)
-			self.assertEqual(len(calls), 1)
+		session, calls = self._session(["INVALID_REQUEST"])
+		with self.assertRaises(AgentUnreachableError):
+			session.set_session_model("k", "openai/gpt-5.5")
+		self.assertEqual(len(calls), 1)
+
+	def test_a_temporary_error_waits_and_repeats_the_same_form(self):
+		# UNAVAILABLE (gateway still starting) is waited out by sessions.patch itself
+		# (_request_when_available), so the same ref is sent again. The other form is for a
+		# definitive refusal only, and is never tried here.
+		session, calls = self._session(["UNAVAILABLE"])
+		with patch("jarvis.chat.agent_client.time.sleep") as sleep:
+			session.set_session_model("k", "moonshot/kimi-k2.6")
+		self.assertEqual(calls, ["moonshot/kimi-k2.6", "moonshot/kimi-k2.6"])
+		sleep.assert_called_once()
+
+	def test_a_temporary_error_that_never_clears_is_raised_not_retried_in_the_other_form(self):
+		from jarvis.exceptions import AgentUnreachableError
+
+		session, calls = self._session(["UNAVAILABLE"] * 40)
+		with (
+			patch("jarvis.chat.agent_client.time.sleep"),
+			patch("jarvis.chat.agent_client.time.monotonic", side_effect=iter([0.0, 0.0] + [1000.0] * 50)),
+			self.assertRaises(AgentUnreachableError),
+		):
+			session.set_session_model("k", "moonshot/kimi-k2.6")
+		self.assertEqual(set(calls), {"moonshot/kimi-k2.6"})
 
 
 class TestClaudeMemberOnANativePool(unittest.TestCase):

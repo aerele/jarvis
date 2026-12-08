@@ -192,11 +192,8 @@ class TestTheFirstAskIsBuilt(FrappeTestCase):
 	"""BO2: five runs of five asked for a sample mail."""
 
 	def test_the_persona_says_no_sample_is_needed(self):
-		self.assertEqual(
-			agent_persona.ROUTINE_WHEN,
-			'"When", "whenever" or "every time X, do Y" is a routine to build now. Never search mail, apps '
-			"or records for an example, and never ask for one: it comes when it runs.",
-		)
+		# FT3: the persona keeps the 41-character form (the budget); the rest rides in the per-turn note.
+		self.assertEqual(agent_persona.ROUTINE_WHEN, '"When X, do Y" is a routine to build now.')
 
 	def test_the_guide_says_build_now_and_no_sample(self):
 		when = app_step_guide.GUIDE["when"]
@@ -215,9 +212,11 @@ class TestAWhenAskIsNotSearchedFirst(FrappeTestCase):
 	"""FA1 (live demo 5): the Gmail app was connected, and the exact ask searched the mailbox three
 	times and asked for a forward. Every text the model reads says the same short thing."""
 
-	def test_the_persona_names_the_searches_it_forbids(self):
-		self.assertIn("Never search mail, apps or records for an example", agent_persona.ROUTINE_WHEN)
-		self.assertIn('"When", "whenever" or "every time X, do Y"', agent_persona.ROUTINE_WHEN)
+	def test_the_persona_keeps_the_short_form_and_the_note_names_the_searches_it_forbids(self):
+		# The persona is held to its budget (FT3); the per-turn note carries the full rule.
+		self.assertIn('"When X, do Y"', agent_persona.ROUTINE_WHEN)
+		self.assertIn("Search no mail, apps or records for an example", agent_persona.WHEN_NOTE)
+		self.assertIn("whenever, every time", agent_persona.WHEN_NOTE)
 
 	def test_the_per_turn_note_is_plain_text_with_no_bracket(self):
 		note = agent_persona.WHEN_NOTE

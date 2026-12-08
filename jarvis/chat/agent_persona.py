@@ -135,12 +135,11 @@ ROUTINE_FIRST = "Run by name: check your routines first."
 # Live demo 4 (2026-12-07): the exact ask still got "paste the order mail" in 5 runs of 5; the second
 # sentence says no sample is needed (BO2). The skill base-missing-facts says it too.
 # Live demo 5 (2026-12-07): with the Gmail app connected, the same ask searched the mailbox three
-# times and asked for a forward (the per-turn apps line invites a search). The rule now names the
-# searches and the same words ride in the per-turn note (``WHEN_NOTE``), nearer the message.
-ROUTINE_WHEN = (
-	'"When", "whenever" or "every time X, do Y" is a routine to build now. Never search mail, apps '
-	"or records for an example, and never ask for one: it comes when it runs."
-)
+# times and asked for a forward (the per-turn apps line invites a search). The full rule (the
+# searches it forbids, "whenever", "every time") rides in the per-turn note (``WHEN_NOTE``), nearer
+# the message, and in the always-on skill and the builder guide. The persona keeps only this
+# 41-character form (FT3): the long form put a default agent with web search at 4612 of 4500.
+ROUTINE_WHEN = '"When X, do Y" is a routine to build now.'
 # FA1: the per-turn form, in the note about who is chatting. It comes after the apps line and
 # nearer the person's words, so it wins over "you can use these apps". Plain words, no brackets.
 WHEN_NOTE = (

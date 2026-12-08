@@ -92,7 +92,10 @@ class TestPrimaryChanged(TestCase):
 class TestEnqueuePoolSyncRoutesPrimaryChange(TestCase):
 	def _is_switch(self, primary_changed, pool_switch):
 		fake = SimpleNamespace(_is_pool_switch=lambda: pool_switch, _primary_changed=lambda: primary_changed)
+		# A proxied tenant: the real hold rule (a native tenant never holds) runs on the fake.
+		fake._needs_switch_hold = lambda: JarvisSettings._needs_switch_hold(fake)
 		with (
+			patch("jarvis.native_runtime.is_native_pool", return_value=False),
 			patch(f"{_JS}._stamp_pool_pending"),
 			patch(f"{_JS}._switch_or_enqueue") as route,
 		):
