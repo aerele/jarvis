@@ -256,6 +256,24 @@ class TestTheGate(ReadCase):
 		self.assertEqual(self.execute.call_count, 1)
 		self.keep.assert_called_once()
 
+	def test_no_field_in_the_answer_fails_plainly_with_the_keys_it_has(self):
+		"""w71: items of {} used to come back as "ok"."""
+		self.execute.return_value = answer({"threads": [{"id": "t1", "historyId": "9"}]})
+		params = read_params(items="threads", fields=["sender", "nope"])
+		row = self.read_run(self.read_routine(params))
+		self.assertEqual(row.status, "failed")
+		self.assertIn("None of the fields", row.error)
+		self.assertIn("id, historyId", row.error)
+		self.assertNotIn("t1", row.error)
+
+	def test_gmail_headers_are_found_by_the_common_words(self):
+		thread = {"id": "t1", "payload": {"headers": [{"name": "From", "value": "a@x.com"}]}}
+		self.execute.return_value = answer({"threads": [thread]})
+		params = read_params(items="threads", fields=["sender"])
+		row = self.read_run(self.read_routine(params))
+		self.assertEqual(row.status, "completed", row.error)
+		self.assertEqual(json.loads(row.state_json)["mail"], [{"sender": "a@x.com"}])
+
 	def test_the_run_result_line_says_what_was_read(self):
 		one = self.read_run(self.read_routine())
 		self.assertRegex(one.error, r"^Read 1 item from .*afread\.$")
