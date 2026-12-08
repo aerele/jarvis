@@ -69,7 +69,13 @@ class TestRenameAgentCard(tb.CardCase):
 		self.parked("save_agent", {"agent_name": "Taken", "tools": ["get_list"]})
 		with _as(OWNER):
 			frappe.get_doc(
-				{"doctype": DOCTYPE, "agent_name": "Taken", "enabled": 1, "tools_json": "[]"}
+				{
+					"doctype": DOCTYPE,
+					"agent_name": "Taken",
+					"enabled": 1,
+					"tools_json": "[]",
+					"instructions": "Help with quotes.",
+				}
 			).insert(ignore_permissions=True)
 		token, _card, _sealed = self.park_row()
 		before = _store.get_row(token).sealed_call

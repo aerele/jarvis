@@ -47,6 +47,8 @@ def rename(token: str, name, user: str) -> dict:
 		frappe.throw(_(ONLY_NEW), frappe.PermissionError)
 	if not isinstance(name, str):
 		frappe.throw(_("Give the agent a name."))
+	if len(" ".join(name.split())) > builder.MAX_NAME:
+		frappe.throw(_("The agent name can be at most {0} characters.").format(builder.MAX_NAME))
 	call = builder.precheck("save_agent", {**args, "agent_name": name})
 	if _other_keys(call) != _other_keys(args):
 		frappe.throw(_(CHANGED))
