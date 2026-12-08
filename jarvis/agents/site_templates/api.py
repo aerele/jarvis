@@ -85,6 +85,7 @@ def get_template(name: str) -> dict:
 	row = frappe.db.get_value(TEMPLATE, name, [*_CARD_FIELDS, "stripped_json"], as_dict=True)
 	mine = row.owner == user
 	view = {**_card(row, mine=mine), **_contents(_json(row.snapshot_json, {}))}
+	view.update(_preview(view))
 	view["stripped"] = _json(row.stripped_json, [])
 	view["residual"] = _(RESIDUAL)
 	# TPL-2 left L5: what this person cannot reach, said before they use it.
@@ -205,6 +206,22 @@ def _contents(snapshot: dict) -> dict:
 		"routines": snapshot["routines"],
 		"questions": snapshot["questions"],
 	}
+
+
+def _preview(view: dict) -> dict:
+	"""TPL-2 left: what the agent can do, before Use. The builder card's own words for the tool
+	groups (``builder._tool_groups``) and the app labels (``builder._labelled_apps``), and each
+	routine's start in plain words (``trigger.when``, "" when it cannot be said). Nothing here is
+	saved or changes the snapshot: it is read from the cleaned view."""
+	from jarvis.agents import builder, builder_templates
+
+	agent = view["agent"]
+	for routine in view["routines"]:
+		trigger = routine.get("trigger") or {}
+		routine["trigger"] = {**trigger, "when": builder_templates._when(trigger)}
+	tools = [t for t in agent.get("tools") or [] if isinstance(t, str)]
+	apps = [a for a in agent.get("apps") or [] if isinstance(a, str)]
+	return {"tool_groups": builder._tool_groups(tools), "apps": builder._labelled_apps(apps)}
 
 
 def _rate_limit(user: str) -> None:

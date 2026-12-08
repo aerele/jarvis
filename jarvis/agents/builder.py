@@ -188,9 +188,29 @@ TRIGGER_KEYS = (
 	"event",
 	"event_condition",
 	"fields",
+	"app",
+	"action",
+	"args",
+	"since_arg",
+	"items",
+	"id",
+	"time",
 )
 # Trigger settings that are text (a number or a list there is a plain refusal).
-TRIGGER_TEXT_KEYS = ("type", "cron", "timezone", "holiday_list", "event_doctype", "event")
+TRIGGER_TEXT_KEYS = (
+	"type",
+	"cron",
+	"timezone",
+	"holiday_list",
+	"event_doctype",
+	"event",
+	"app",
+	"action",
+	"since_arg",
+	"items",
+	"id",
+	"time",
+)
 EVENT_WORDS = {
 	"after_insert": "is created",
 	"on_update": "is saved",
@@ -200,14 +220,26 @@ EVENT_WORDS = {
 # The trigger kinds the builder writes and can describe on its card. A web call start is written
 # with NO secret and saved off (W48): its address and secret are made on the routine's screen
 # (How it starts), where the secret shows once. A state or an app event start is set there too.
-BUILDER_TRIGGERS = ("manual", "schedule", "document_event", "webhook")
+BUILDER_TRIGGERS = ("manual", "schedule", "document_event", "webhook", "app_event")
 OTHER_TRIGGER_KIND = (
-	"The trigger type must be manual, schedule, document_event or webhook. A start by a record "
-	"reaching a state or by an app event is set on the routine's screen: save the routine with "
+	"The trigger type must be manual, schedule, document_event, webhook or app_event. A start by a "
+	"record reaching a state is set on the routine's screen: save the routine with "
 	"trigger type manual, then tell the person to open the routine, How it starts. For text from "
-	"outside (a mail, a web form), use webhook: call propose_routine with no steps, see "
-	"how_to.outside_text."
+	"outside (a mail, a web form), use webhook, or app_event when the person has the app connected "
+	"(for example a new Gmail mail): call propose_routine with no steps, see how_to.outside_text."
 )
+# SLC-T1 left: an app start (a new mail, a new item) written from chat. The person's own app, a
+# safe read of it, the agent's app list: the screen's checks (``api_routines._check_start``).
+APP_START_NEEDS = (
+	"A start by an app needs app and action: the key of an app on the agent's list that the person "
+	"has connected, and one of its read actions, for example {type: 'app_event', app: 'gmail', "
+	"action: <a read action>}. Call propose_routine with no steps: how_to.outside_text has it."
+)
+APP_START_NOTE = (
+	"This routine starts when the app shows something new, checked every {0} minutes. It is saved "
+	"off: the person switches it on from the routine's screen, which reads the app once."
+)
+APP_START_CHARS = 140
 # The trigger settings each kind uses. A set value of another kind's setting is refused: it would
 # be saved but shown on no card.
 KIND_KEYS = {
@@ -215,6 +247,7 @@ KIND_KEYS = {
 	"schedule": ("cron", "timezone", "skip_holidays", "holiday_list"),
 	"document_event": ("event_doctype", "event", "event_condition"),
 	"webhook": ("fields",),
+	"app_event": ("app", "action", "args", "since_arg", "items", "id", "time", "fields"),
 }
 # BLD-2 (M-130): the must-have facts before a draft. The builder reads the ERP first,
 # pre-picks what it can and asks only the missing ones, at most ``MAX_ASKED``, on one
@@ -885,7 +918,12 @@ def _save_next(spec: dict, target) -> dict:
 def _outside_notes(draft: dict) -> list[str]:
 	"""Where a web call routine gets its address (or that a changed one keeps it), and what text
 	from outside means for asking (``app_step_guide.notes``), for the answer of a propose or a save."""
-	return app_step_guide.notes(draft["steps"], draft["values"]["trigger_type"], bool(draft["target"]))
+	notes = app_step_guide.notes(draft["steps"], draft["values"]["trigger_type"], bool(draft["target"]))
+	if draft["values"]["trigger_type"] == "app_event":
+		from jarvis.agents import trigger_apps
+
+		notes.insert(0, _(APP_START_NOTE).format(trigger_apps.EVERY_MINUTES))
+	return notes
 
 
 # S3 review F2: an update of a routine on an agent made from another person's template.
@@ -1044,6 +1082,11 @@ UPDATE_OTHER_TRIGGER = (
 	"then How it starts. To change its steps, make a new routine with propose_routine and the same "
 	"trigger."
 )
+UPDATE_TO_APP = (
+	"A routine is made with an app start, never changed into one. Make a new routine "
+	"(propose_routine without routine), or the person changes the start on the routine's screen: "
+	"open the routine, How it starts."
+)
 UPDATE_TO_WEBHOOK = (
 	"A routine is made with a web call start, never changed into one. Make a new routine "
 	"(propose_routine without routine), or the person changes the start on the routine's screen: "
@@ -1160,6 +1203,8 @@ def _check_kind_kept(target, trigger) -> None:
 		return  # ``_trigger_of`` gives the plain refusal
 	was = target.trigger_type or "manual"
 	now = trigger.get("type") or "manual"
+	if now == "app_event" and was != now:
+		frappe.throw(_(UPDATE_TO_APP))
 	if now == was or "webhook" not in (was, now):
 		return
 	frappe.throw(_(UPDATE_FROM_WEBHOOK if was == "webhook" else UPDATE_TO_WEBHOOK))
@@ -1410,9 +1455,10 @@ _ASK_FIRST_NOTE = (
 # (that comes from ``propose_agent``, refused there), so ``propose_routine`` with nothing to
 # check hands over the shapes (Amendments 21). Plain, no more than a few lines each.
 GUIDE_TRIGGER = (
-	"trigger: {type: manual | schedule | document_event | webhook}. schedule takes cron (for example "
+	"trigger: {type: manual | schedule | document_event | webhook | app_event}. schedule takes cron (for example "
 	"'0 9 * * *' is every day at 9) and timezone; document_event takes event_doctype and event; "
-	"webhook (a web call, for text from outside) takes fields, the names it sends: see outside_text."
+	"webhook (a web call, for text from outside) takes fields, the names it sends: see outside_text. "
+	"app_event (a new item in an app the person connected) takes app and action, a read action: see outside_text."
 )
 GUIDE_STEPS = (
 	"erp.list {doctype, fields, filters, order_by, limit} finds records; erp.get opens one; "
@@ -1534,6 +1580,11 @@ def _routine_call(user: str, spec: dict) -> tuple[dict, dict]:
 		"event_condition": values.get("event_condition"),
 		"fields": _hook_fields(values) if values["trigger_type"] == "webhook" else None,
 	}
+	if values["trigger_type"] == "app_event":
+		# The sealed call carries the app start whole, so Confirm saves what the card showed.
+		from jarvis.agents import trigger_apps
+
+		trigger.update(trigger_apps.config_of(values.get("trigger_config")))
 	call = {
 		"agent": values["agent"],
 		"title": values["title"],
@@ -1583,6 +1634,7 @@ def _routine_draft(user: str, spec: dict) -> dict:
 		routine_store.check_room(agent, user)
 		doc = frappe.new_doc(ROUTINE)  # a draft to validate, not saved
 		doc.update({**values, "routine_owner": user})
+	_check_app_start_for(values, agent, user)
 	with write_scope():
 		doc.validate()
 	return {"values": values, "steps": rows, "target": target}
@@ -1790,7 +1842,40 @@ def _trigger_of(given, base: dict) -> dict:
 		)
 	if kind == "webhook":
 		_check_hook_fields(given.get("fields"))
+	if kind == "app_event":
+		_check_app_start(given)
 	return dict(given)
+
+
+def _check_app_start(given: dict) -> None:
+	"""The shape of an app start before any message echoes it: app and action are plain text of
+	at most ``APP_START_CHARS``, args an object, fields a list of text. The engine's own rules
+	(``trigger_apps.validate``) run on the draft; the person's connection and the safe read are
+	checked in ``_check_app_start_for`` (the screen's ``_check_start``)."""
+	for key in ("app", "action"):
+		if not (isinstance(given.get(key), str) and given[key].strip()):
+			frappe.throw(_(APP_START_NEEDS))
+	for key in ("app", "action", "since_arg", "items", "id", "time"):
+		if len(given.get(key) or "") > APP_START_CHARS:
+			frappe.throw(
+				_("The start setting {0} can be at most {1} characters.").format(key, APP_START_CHARS)
+			)
+	if given.get("args") is not None and not isinstance(given["args"], dict):
+		frappe.throw(_("The app event's arguments must be a JSON object of at most 2 KB."))
+	fields = given.get("fields")
+	if fields is not None and not (isinstance(fields, list) and all(isinstance(f, str) for f in fields)):
+		frappe.throw(_("Name at most {0} fields of each event, as a list.").format(20))
+
+
+def _check_app_start_for(values: dict, agent: str, user: str) -> None:
+	"""An app start is checked as the routine's screen checks it: the app is on the agent's list,
+	the person has it connected, the action is a safe read and its arguments fit
+	(``api_routines._check_start``). No read of the app is made here, and the routine is saved off."""
+	if values.get("trigger_type") != "app_event":
+		return
+	from jarvis.agents import api_routines
+
+	api_routines._check_start("app_event", values, agent, user)
 
 
 def _check_hook_fields(fields) -> None:
@@ -1838,6 +1923,10 @@ def _trigger_values(trigger: dict) -> dict:
 	if kind == "webhook":
 		# No secret, no address: both are made on the routine's screen. Saved off.
 		values["trigger_config"] = json.dumps({"fields": list(value("fields") or [])})
+	if kind == "app_event":
+		# The settings the routine's screen writes (``api_routines._start_values``), none unset.
+		keys = ("app", "action", "args", "since_arg", "items", "id", "time", "fields")
+		values["trigger_config"] = json.dumps({k: value(k) for k in keys if value(k) is not None})
 	return values
 
 
@@ -1867,6 +1956,11 @@ def _when_words(values: dict) -> str:
 		return f"When a {values['event_doctype']} {happens}"
 	if kind == "webhook":
 		return _("When a web call arrives (it sends: {0})").format(", ".join(_hook_fields(values)))
+	if kind == "app_event":
+		app = _json_app(values.get("trigger_config"))
+		if not app:
+			frappe.throw(_(APP_START_NEEDS))
+		return _("When something new arrives in {0}").format(agent_apps.labels([app]).get(app) or app)
 	frappe.throw(_(OTHER_TRIGGER_KIND))
 
 

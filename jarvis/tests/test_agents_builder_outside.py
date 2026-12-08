@@ -201,7 +201,7 @@ class TestRefusalsNameTheNextCall(OutsideCase):
 		self.assertEqual(app_step_guide.refusal_for("Plain.", None), "Plain.")
 
 	def test_the_other_start_kinds_are_refused_with_the_call_that_works(self):
-		out = self.tool("propose_routine", **self.spec(trigger={"type": "app_event"}))
+		out = self.tool("propose_routine", **self.spec(trigger={"type": "state_reached"}))
 		self.assertEqual(out["problems"], [builder.OTHER_TRIGGER_KIND])
 		self.assertIn("how_to.outside_text", builder.OTHER_TRIGGER_KIND)
 
@@ -267,3 +267,102 @@ class TestACleanCheckSaysSaveNow(OutsideCase):
 		no_steps = self.tool("propose_routine", agent=self.agent.name)
 		self.assertFalse(no_steps["valid"])
 		self.assertNotIn("next", no_steps)
+
+
+APP_START = {"type": "app_event", "app": "gmail", "action": "list_messages", "args": {"q": "is:unread"}}
+
+
+class TestAppStartFromChat(OutsideCase):
+	"""SLC-T1 left: a new mail (or any read action of a connected app) starts the routine, set
+	from chat through the same sealed card and the same checks as the routine's screen. Fakes
+	only for the app: the person's connection and the safe read are patched."""
+
+	def setUp(self):
+		super().setUp()
+		from unittest.mock import patch
+
+		from jarvis.agents import agent_apps, start_controls, trigger_apps
+
+		self.checked = []
+		for target, name, new in (
+			(trigger_apps, "_check_app", lambda *a: self.checked.append(("app", a[2]["app"]))),
+			(start_controls, "check_app_args", lambda *a: self.checked.append(("args", a[1]["action"]))),
+			(agent_apps, "labels", lambda keys: {k: "Gmail" for k in keys}),
+		):
+			patcher = patch.object(target, name, new)
+			patcher.start()
+			self.addCleanup(patcher.stop)
+
+	def test_the_card_says_when_it_starts_and_the_checks_ran(self):
+		out = self.tool("propose_routine", **self.spec(trigger=dict(APP_START)))
+		self.assertTrue(out["valid"], out)
+		self.assertIn(("app", "gmail"), self.checked)
+		self.assertIn(("args", "list_messages"), self.checked)
+		self.assertIn("something new", out["note"])
+		self.assertIn("switches it on", out["note"])
+		self.assertIn("asks the person first", out["note"])
+
+	def test_the_sealed_call_carries_the_app_start_and_the_routine_saves_off(self):
+		card, sealed, _token = self.parked("save_routine", self.spec(trigger=dict(APP_START)))
+		self.assertEqual(card["trigger"]["type"], "app_event")
+		self.assertEqual(card["trigger"]["text"], "When something new arrives in Gmail")
+		for key in ("app", "action", "args"):
+			self.assertEqual(sealed["trigger"][key], APP_START[key])
+		name = self.tool("save_routine", **sealed)["routine"]
+		row = frappe.db.get_value(ROUTINE, name, ["trigger_type", "trigger_config", "enabled"], as_dict=True)
+		self.assertEqual((row.trigger_type, row.enabled), ("app_event", 0))
+		self.assertEqual(json.loads(row.trigger_config)["app"], "gmail")
+		self.assertEqual(json.loads(row.trigger_config)["args"], {"q": "is:unread"})
+
+	def test_an_app_the_person_has_not_connected_is_refused_before_a_card(self):
+		from unittest.mock import patch
+
+		from jarvis.agents import trigger_apps
+
+		with patch.object(
+			trigger_apps,
+			"_check_app",
+			side_effect=frappe.ValidationError("You have not connected gmail yet."),
+		):
+			out = self.tool("propose_routine", **self.spec(trigger=dict(APP_START)))
+		self.assertFalse(out["valid"])
+		self.assertIn("not connected", out["problems"][0])
+		self.assertEqual(frappe.db.count(ROUTINE, {"agent": self.agent.name}), 0)
+
+	def test_an_app_start_needs_an_app_and_an_action_and_keeps_text_short(self):
+		for trigger in (
+			{"type": "app_event"},
+			{"type": "app_event", "app": "gmail"},
+			{"type": "app_event", "app": "gmail", "action": "x" * 141},
+			{"type": "app_event", "app": "gmail", "action": "a", "args": ["x"]},
+		):
+			with self.subTest(trigger=trigger):
+				out = self.tool("propose_routine", **self.spec(trigger=trigger))
+				self.assertFalse(out["valid"])
+		self.assertEqual(
+			self.tool("propose_routine", **self.spec(trigger={"type": "app_event"}))["problems"],
+			[builder.APP_START_NEEDS],
+		)
+
+	def test_another_kinds_setting_on_an_app_start_is_refused(self):
+		out = self.tool("propose_routine", **self.spec(trigger={**APP_START, "cron": "0 9 * * *"}))
+		self.assertFalse(out["valid"])
+		self.assertIn("cron", out["problems"][0])
+
+	def test_a_stored_routine_is_never_changed_into_an_app_start(self):
+		name = self.save(trigger={"type": "manual"})["routine"]
+		message = self.refused(
+			"save_routine",
+			{
+				"agent": self.agent.name,
+				"routine": name,
+				"steps": self.spec()["steps"],
+				"trigger": dict(APP_START),
+			},
+		)
+		self.assertEqual(message, builder.UPDATE_TO_APP)
+
+	def test_the_guide_and_the_skill_name_the_app_start(self):
+		self.assertIn("app_event", builder.GUIDE_TRIGGER)
+		self.assertIn("app_event", app_step_guide.GUIDE["start"])
+		self.assertIn("app_event", builder.GUIDE_FILE.read_text())
