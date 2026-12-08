@@ -123,7 +123,8 @@ class TestTurnBackOn(base.TestTelegramExperience):
 	def test_to6_at_most_one_message_per_switch_off(self):
 		routine, run = self.switch_off()
 		self.assertEqual(len(self.sends()), 1)
-		self.assertFalse(telegram_turn_on.send_notice(run, "again", 3))
+		# told already: True, so the caller sends no plain notice as a second message (SEC F5)
+		self.assertTrue(telegram_turn_on.send_notice(run, "again", 3))
 		self.assertEqual(len(self.sends()), 1)
 		# a routine that is on again and switches off again (another run) gets a new message
 		frappe.db.set_value(ROUTINE, routine, {"failed_runs": 2, "enabled": 1})

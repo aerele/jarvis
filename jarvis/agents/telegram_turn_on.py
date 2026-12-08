@@ -51,15 +51,17 @@ OPEN_IN_JARVIS = "Open it in Jarvis: {0}"
 SWITCHED_ON = "Switched on."
 ALREADY_ON = "It is already on."
 NOT_OFF_AGAIN = "It could not be switched on. Open the routine to see why."
+CHANGED_SINCE = "This routine was changed since. Open it in Jarvis."
 
 
 # --- the message ---------------------------------------------------------------------------
 
 
 def send_notice(run: str, error: str | None, max_failed: int) -> bool:
-	"""Send the owner the switch-off message of ``run``'s routine. True when Telegram took it.
-	Never raises (the run is already saved and committed): a failure is logged, and the caller
-	falls back to the plain notice."""
+	"""Send the owner the switch-off message of ``run``'s routine. True when the owner was told:
+	Telegram took the message, or an earlier call already sent it (never a second message).
+	False only when nothing went out, and the caller falls back to the plain notice. Never raises
+	(the run is already saved and committed): a failure is logged."""
 	try:
 		return _send(run, error, max_failed)
 	except Exception:
@@ -85,7 +87,7 @@ def _send(run: str, error: str | None, max_failed: int) -> bool:
 	if not chat or channels.link_refusal(channels.session_key_for(*chat), owner):
 		return False
 	if not frappe.cache.set(frappe.cache.make_key(TOLD_KEY.format(run)), 1, ex=TOLD_TTL_SEC, nx=True):
-		return False
+		return True  # already told: the caller must not send the plain notice as a second message
 	account, sender = chat
 	who = {"user": owner, "agent": routine.agent, "account": account, "sender": sender}
 	lines = [layout.text(words(routine.title or routine_name, max_failed, error))]
@@ -127,6 +129,11 @@ def press(row, user: str) -> dict:
 	if cint(frappe.db.get_value(ROUTINE, row.routine, "enabled")):
 		telegram_buttons._set(row.name, status=telegram_buttons.USED, used_at=now_datetime())
 		return {"ok": True, "action": "reply", "text": _(ALREADY_ON)}
+	if not _still_switched_off(row.routine):
+		# SEC F4: the button belongs to the switch-off by the 3-failure rule. The owner turned
+		# it off by hand since (a switch-on starts ``failed_runs`` at 0): nothing runs.
+		telegram_buttons._set(row.name, status=telegram_buttons.USED, used_at=now_datetime())
+		return {"ok": True, "action": "reply", "text": _(CHANGED_SINCE)}
 	# Single use: the row is used before anything runs; a refused switch-on gives it back.
 	telegram_buttons._set(row.name, status=telegram_buttons.USED, used_at=now_datetime())
 	try:
@@ -148,6 +155,13 @@ def press(row, user: str) -> dict:
 	return {"ok": True, "action": "reply", "text": _(SWITCHED_ON)}
 
 
+def _still_switched_off(routine: str) -> bool:
+	"""True while the routine is off because it failed ``MAX_FAILED_RUNS`` runs in a row."""
+	from jarvis.agents.runner import MAX_FAILED_RUNS
+
+	return cint(frappe.db.get_value(ROUTINE, routine, "failed_runs")) >= MAX_FAILED_RUNS
+
+
 def _switch_on(row, user: str) -> dict | None:
 	"""The routine's own switch-on, as the person: the save checks run again. Only this step is
 	undone on a refusal. Returns the app event's switch-on read (``None`` for other kinds)."""
@@ -159,7 +173,10 @@ def _switch_on(row, user: str) -> dict | None:
 		with impersonate(user):
 			routine_store.set_enabled(row.routine, True, owner=user)
 			watch = trigger_apps.take_watch(row.routine)
-			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the press is its own request
+			# The button row is already committed as Used (``_set``): commit the switch-on beside it, so
+			# a later error in this request cannot roll the routine back to off under a used button,
+			# and an app event's renewed sign-in (``take_watch``) is kept when its read refused.
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see the comment above
 	except Exception:
 		frappe.db.rollback(save_point=savepoint)
 		raise

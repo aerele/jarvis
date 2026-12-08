@@ -1061,6 +1061,8 @@ UPDATED = "Changed and switched off."
 # now. Test it again, then switch it on." for the key ``was_on``, which read as "it stays on" (live
 # demo 5), so the card no longer sends ``was_on``: it sends ``on_now`` and this line in ``will``.
 SAVING_SWITCHES_OFF = "Saving switches it off. Test it, then switch it on."
+# SEC F2: a changed web call routine keeps the address and secret it had; the card says so.
+KEPT_WEB_ADDRESS = "It keeps its web address and secret."
 # What an update keeps unless the call names it again.
 _UPDATE_FIELDS = [
 	"name",
@@ -2159,6 +2161,9 @@ def _routine_card(user: str, call: dict) -> dict:
 	target = draft["target"]
 	on_now = bool(target and cint(target.enabled))
 	shown = [*wills, SAVING_SWITCHES_OFF] if on_now else wills
+	if target and values["trigger_type"] == "webhook":
+		# before the switch-off line, which stays last
+		shown = [*wills, KEPT_WEB_ADDRESS, *([SAVING_SWITCHES_OFF] if on_now else [])]
 	return {
 		"kind": "routine",
 		# An update (``routine`` named) changes that routine: the card names it and what it was.

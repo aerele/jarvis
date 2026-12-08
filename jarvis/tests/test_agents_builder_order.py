@@ -51,12 +51,13 @@ WAREHOUSES = {
 }
 
 
-def look_up(doctype, name, fields=None, as_dict=False):
-	"""A stand-in for ``frappe.db.get_value`` over the rows above."""
+def look_up(doctype, filters=None, fields=None):
+	"""A stand-in for ``frappe.get_all`` over the rows above: one read per link type."""
+	names = filters["name"][1]
 	if doctype == "Warehouse":
-		return WAREHOUSES.get(name)
+		return [WAREHOUSES[n] for n in names if n in WAREHOUSES]
 	if doctype == "Company":
-		return frappe._dict(name=name) if name in ("Demo Co", "Other Co") else None
+		return [frappe._dict(name=n) for n in names if n in ("Demo Co", "Other Co")]
 	raise AssertionError(f"unexpected read of {doctype}")
 
 
@@ -68,7 +69,7 @@ class TestAWarehouseOfTheSameCompany(FrappeTestCase):
 		with (
 			patch.object(step_registry.frappe, "get_meta", return_value=ORDER_META),
 			patch.object(step_registry.frappe.db, "exists", return_value=True),
-			patch.object(step_registry.frappe.db, "get_value", side_effect=look_up),
+			patch.object(step_registry.frappe, "get_all", side_effect=look_up),
 			patch.object(step_registry.frappe.defaults, "get_user_default", return_value=company),
 			patch.object(step_registry.frappe, "has_permission", return_value=may_read) as allowed,
 		):

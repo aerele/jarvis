@@ -118,14 +118,16 @@ def _plain(text) -> str:
 
 
 def offer_in(text) -> str | None:
-	"""The feature whose fixed opening line (``OFFERS``, ``STACK_LEAD``) is in ``text``, else None."""
+	"""The feature whose fixed line (``OFFERS``, ``STACK_LEAD``) the reply STARTS with, else None.
+	The line must open the reply (after trimming): the same words inside the text, or in a mail
+	the model quotes, make no offer."""
 	plain = _plain(text)
 	if not plain:
 		return None
 	for feature, line in OFFERS.items():
-		if _plain(line) in plain:
+		if plain.startswith(_plain(line)):
 			return feature
-	if STACK_OFFER_READY and _plain(STACK_LEAD) in plain:
+	if STACK_OFFER_READY and plain.startswith(_plain(STACK_LEAD)):
 		return STACK
 	return None
 

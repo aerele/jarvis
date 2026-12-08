@@ -189,13 +189,17 @@ class JarvisUserAgent(NotRenamable, Document):
 		if not self.is_new():
 			return
 		owner = self.owner or frappe.session.user
-		if frappe.db.count(self.doctype, {"owner": owner}) >= user_agents.MAX_PER_OWNER:
+		# SEC F4: both counts are locking reads, so two creates by one person at once cannot both
+		# pass the cap on a snapshot. The DocType row first (``locked_site_agents``), then the
+		# person's own agent rows: the order of ``builder_template_use.lock_and_check`` (TL3).
+		on_site = locked_site_agents()
+		if len(owned_agents(owner)) >= user_agents.MAX_PER_OWNER:
 			frappe.throw(
 				_("You can have at most {0} agents. Delete one to make room.").format(
 					user_agents.MAX_PER_OWNER
 				)
 			)
-		if len(locked_site_agents()) >= user_agents.MAX_PER_SITE:
+		if len(on_site) >= user_agents.MAX_PER_SITE:
 			frappe.throw(
 				_("This workspace already has {0} agents, the most it can run.").format(
 					user_agents.MAX_PER_SITE
@@ -625,6 +629,13 @@ def site_agents_query():
 	"""Every agent name of the site, as a locking read (``FOR UPDATE``)."""
 	table = frappe.qb.DocType(user_agents.DOCTYPE)
 	return frappe.qb.from_(table).select(table.name).for_update()
+
+
+def owned_agents(owner: str) -> list:
+	"""The agent names of ``owner``, as a locking read. Call it after ``locked_site_agents`` (the
+	DocType row comes before any agent row)."""
+	table = frappe.qb.DocType(user_agents.DOCTYPE)
+	return site_agents_query().where(table.owner == owner).run()
 
 
 def locked_site_agents() -> list:

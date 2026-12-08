@@ -26,7 +26,7 @@ class TestOfferIn(FrappeTestCase):
 	def test_each_opening_line_is_found_with_its_feature(self):
 		for feature, line in suggestions.OFFERS.items():
 			with self.subTest(feature=feature):
-				self.assertEqual(suggestions.offer_in(f"Done. {line} It takes a minute."), feature)
+				self.assertEqual(suggestions.offer_in(f"{line} It takes a minute."), feature)
 
 	def test_case_spacing_and_punctuation_do_not_count(self):
 		self.assertEqual(suggestions.offer_in("want   me ON telegram"), "telegram")
@@ -38,7 +38,7 @@ class TestOfferIn(FrappeTestCase):
 				self.assertIsNone(suggestions.offer_in(text))
 
 	def test_the_stack_line_counts_only_when_the_offer_is_on(self):
-		text = f"Nice. {suggestions.STACK_LEAD}"
+		text = f"{suggestions.STACK_LEAD} It takes a minute."
 		self.assertIsNone(suggestions.offer_in(text))
 		with patch.object(suggestions, "STACK_OFFER_READY", True):
 			self.assertEqual(suggestions.offer_in(text), suggestions.STACK)
