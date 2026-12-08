@@ -77,7 +77,9 @@ NO_FIELDS = "None of the fields this step keeps are in what {0} sent back. It ha
 # sender, subject and date in a list of {name, value} headers, not in keys of their own.
 HEADER_WORDS = {"sender": "from", "from": "from", "subject": "subject", "date": "date", "to": "to"}
 TEXT_WORDS = ("snippet", "body", "text")
-MAX_KEYS_LISTED = 30
+MAX_KEYS_LISTED = 20
+LISTED_KEY_RE = re.compile(r"[A-Za-z0-9_]{1,40}")
+SECRET_WORDS = ("token", "key", "secret", "password", "passwd", "auth", "credential", "bearer")
 # The sentences of a failure the broker or the app gave, by the key of ``connectors.plain_errors``
 # (or the broker's own code). ``plain_errors.words`` says the rest.
 NOT_ON_LIST_CODE = "app_not_on_agent"
@@ -395,10 +397,17 @@ def _header(item: dict, name: str):
 
 
 def _keys_of(items: list) -> str:
-	"""The key names of the first item (names only, never values), for the plain failure line."""
+	"""The key names of the first item (names only, never values), for the plain failure line.
+	The names are text from outside: only plain short identifiers, none that looks like a
+	credential, at most ``MAX_KEYS_LISTED``."""
 	first = next((i for i in items if isinstance(i, dict)), {})
-	keys = [k for k in first if isinstance(k, str) and KEY_RE.fullmatch(k)][:MAX_KEYS_LISTED]
-	return ", ".join(keys) or _("none")
+	keys = [k for k in first if isinstance(k, str) and LISTED_KEY_RE.fullmatch(k) and not _secretish(k)]
+	return ", ".join(keys[:MAX_KEYS_LISTED]) or _("none")
+
+
+def _secretish(key: str) -> bool:
+	low = key.lower()
+	return any(word in low for word in SECRET_WORDS)
 
 
 def _clean(text: str) -> str:
