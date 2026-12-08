@@ -202,17 +202,11 @@ class TestGroupLines(FrappeTestCase):
 		head, _more = layout.group_cut([layout.text("<b>" * 200)])
 		self.assertNotIn("<b>", head[0].html)
 
-	def test_a_group_result_is_the_title_then_the_state_and_the_first_report_line(self):
-		lines = layout.group_result("Overdue reminders", "Finished.", ["Done: 12 emails sent", "Skipped: 3"])
-		self.assertEqual(
-			[line.plain for line in lines], ["Overdue reminders", "Finished. Done: 12 emails sent"]
-		)
+	def test_a_group_result_is_the_title_then_one_line_of_fixed_words_and_counts(self):
+		lines = layout.group_result("Overdue reminders", "Done. 12 emails sent.")
+		self.assertEqual([line.plain for line in lines], ["Overdue reminders", "Done. 12 emails sent."])
 		self.assertEqual(len(layout.group_cut(lines)[0]), 2)
 		self.assertFalse(layout.group_cut(lines)[1])
-
-	def test_a_group_result_with_no_report_is_the_state_alone(self):
-		lines = layout.group_result("Overdue reminders", "Did not finish.", [])
-		self.assertEqual([line.plain for line in lines], ["Overdue reminders", "Did not finish."])
 
 	def test_a_routine_message_to_a_group_is_two_lines_and_keeps_its_return_values(self):
 		row = frappe._dict(agent="A-1", routine_owner="o@example.com", deliver_to_group="G-1")
@@ -221,10 +215,10 @@ class TestGroupLines(FrappeTestCase):
 			patch.object(telegram_groups, "routine_group_refusal", return_value=None),
 			patch("jarvis.agents.telegram_out.send", return_value=7) as send,
 		):
-			out = telegram_groups.send_routine_message("R-1", "Routine X finished", "one\ntwo\nthree")
+			out = telegram_groups.send_routine_message("R-1", "Routine X finished", "3 drafts made.\nsecond")
 		self.assertEqual(out, "sent")
 		sent = send.call_args.args[2]
-		self.assertEqual([line.plain for line in sent], ["Routine X finished", "one"])
+		self.assertEqual([line.plain for line in sent], ["Routine X finished", "3 drafts made."])
 		self.assertEqual(send.call_args.args[1], "-1001234567890")
 		self.assertEqual(len(send.call_args.args), 3)  # no keyboard: a press in a group is refused
 

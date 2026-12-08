@@ -2,7 +2,10 @@
 
 A web call or a message from an app can start a routine with text nobody on the site wrote
 (``context.data``). The routine may read it with a think step and make a DRAFT from it, but never
-by itself unless the owner said so:
+by itself unless the owner said so. OD2: the record a record event (a document event or a state
+event) started the run for is outside text too when its type takes text from outside people
+(``OUTSIDE_DOCTYPES``, a mail target, a published Web Form): an ``erp.get`` of it counts
+(``step_registry.reads_record_text``), and its card says "This came from Issue ISS-0001.":
 
 - ``plan_source``: the words for where the text came from when a write step of the run follows it
   (``step_registry.outside_fed``), else None. Static, from the saved steps.
@@ -13,7 +16,8 @@ by itself unless the owner said so:
   by itself. The money cap (``plan.over_cap``) asks on top of it, even when it is on.
 - ``already`` / ``remember``: never twice, for every start. The same web call text must not make a
   second draft, even after the call's replay window, or under a new call id (key: the hash of
-  ``context.data``). A plan that follows an ``app.read`` answer is keyed on each item of the
+  ``context.data``; for a record event, the hash of the started record's type, name and fetched
+  text, ``record_reads``). A plan that follows an ``app.read`` answer is keyed on each item of the
   kept answer (a schedule or a manual run reads the same mail again, ``content_keys``). The keys are
   kept as hashes with the run that first changed something, in the same transaction as that
   change, under the routine row lock. An app message without an app read is once per message id
@@ -40,6 +44,19 @@ FROM_WORDS = "from {0}"
 WEB_CALL = "the web call"
 APP_MESSAGE = "an app message"
 PLAIN_TEXT = "the text this run started with"
+# OD2: record types whose text outside people write (inbound mail, public forms, portal tickets).
+# ONE list: add a name here to cover another type. Beyond it, ``is_outside_doctype`` also counts a
+# type that is a mail target (``email_append_to``) and a type with a published Web Form.
+OUTSIDE_DOCTYPES = (
+	"Issue",
+	"Lead",
+	"Opportunity",
+	"Communication",
+	"Contact",
+	"HD Ticket",
+)
+RECORD_WORDS = "{0} {1}"
+RECORD_WORD_CHARS = 60
 ALREADY = "This text was already handled by an earlier run, so nothing was made again."
 # The texts remembered, newest last: one short key each (a 32 character web call key, or a
 # 16 character key for one item of an app answer), about 40 bytes with its run, so at most ~40 KB.
@@ -49,6 +66,40 @@ ITEM_CHARS = 16
 # Most item keys one run adds (3 app reads of up to ``max_items`` items), so one run never pushes
 # its own keys out of ``SEEN_MAX``.
 RUN_KEYS_MAX = 300
+
+
+def is_outside_doctype(doctype: str) -> bool:
+	"""OD2: True when the text of a ``doctype`` record may have been written by outside people:
+	it is in ``OUTSIDE_DOCTYPES``, or it is a mail target (``email_append_to``: mail makes its
+	records), or a published Web Form makes its records. A type that cannot be read fails closed
+	(True), except one that does not exist."""
+	if doctype in OUTSIDE_DOCTYPES:
+		return True
+	try:
+		if frappe.get_meta(doctype).get("email_append_to"):
+			return True
+		return bool(frappe.db.exists("Web Form", {"doc_type": doctype, "published": 1}))
+	except frappe.DoesNotExistError:
+		return False
+	except Exception:
+		return True
+
+
+def record_reads(state: dict) -> list[tuple[str, str, str]]:
+	"""OD2: ``[(out, doctype, docname)]`` for each ``erp.get`` of the started record whose type
+	takes outside text (``step_registry.reads_record_text``) and that ran (its answer is in the
+	state). Empty for any start but a record event."""
+	start = state.get(S.START_KEY)
+	name = (state.get(S.CONTEXT) or {}).get("docname")
+	if start not in step_registry.RECORD_STARTS or not isinstance(name, str) or not name:
+		return []
+	found = []
+	for row in state.get(S.STEPS_KEY) or []:
+		params = step_registry.params_of(row) or {}
+		out = (row.get("out") or "").strip()
+		if row.get("step") == "erp.get" and step_registry.reads_record_text(params, start):
+			found.append((out, params["doctype"], name))
+	return found
 
 
 def plan_source(state: dict, routine: str, from_no: int = 0) -> str | None:
@@ -103,10 +154,19 @@ def source_words(state: dict, routine: str) -> str:
 		names.append(_(WEB_CALL))
 	elif start == "app_event":
 		names.append(_app_label(routine) or _(APP_MESSAGE))
+	for _out, doctype, name in record_reads(state):
+		label = _(RECORD_WORDS).format(_words(doctype), _words(name))
+		if label.casefold() not in (n.casefold() for n in names):
+			names.append(label)
 	for label in _read_labels(state):
 		if label.casefold() not in (n.casefold() for n in names):
 			names.append(label)
 	return _join(names) if names else _(PLAIN_TEXT)
+
+
+def _words(value) -> str:
+	"""A record type or name as one short plain line (a name can come from outside)."""
+	return " ".join(str(value).split())[:RECORD_WORD_CHARS]
 
 
 def _join(names: list[str]) -> str:
@@ -183,6 +243,13 @@ def content_keys(state: dict) -> list[str]:
 		if key:
 			return [key]
 	keys: list[str] = []
+	# OD2: the text of the started record (what the ``erp.get`` fetched) is keyed per record, so
+	# the same text never makes a second draft, as the body of a web call does not.
+	for out, doctype, name in record_reads(state):
+		if out and out in state:
+			key = _hash({"doctype": doctype, "name": name, "text": _record_text(state[out])}, KEY_CHARS)
+			if key not in keys:
+				keys.append(key)
 	for row in state.get(S.STEPS_KEY) or []:
 		out = (row.get("out") or "").strip()
 		if row.get("step") not in step_registry.OUTSIDE_STEPS or not out or out not in state:
@@ -194,6 +261,31 @@ def content_keys(state: dict) -> list[str]:
 			if key not in keys:
 				keys.append(key)
 	return keys[:RUN_KEYS_MAX]
+
+
+# What a save changes in a record without changing its text: left out of the record's key.
+RECORD_META = frozenset(
+	(
+		"modified",
+		"modified_by",
+		"creation",
+		"owner",
+		"idx",
+		"docstatus",
+		"_user_tags",
+		"_comments",
+		"_assign",
+		"_liked_by",
+	)
+)
+
+
+def _record_text(value):
+	"""OD2: the fetched record without the fields every save changes (``RECORD_META``), so an edit
+	that leaves the text as it was keeps the key."""
+	if isinstance(value, dict):
+		return {k: v for k, v in value.items() if k not in RECORD_META}
+	return value
 
 
 def item_key(value) -> str:

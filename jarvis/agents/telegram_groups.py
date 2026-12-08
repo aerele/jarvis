@@ -1100,12 +1100,14 @@ def routine_group_refusal(agent: str, routine_owner: str, group: str) -> str | N
 	return None if ok else NO_SUCH_GROUP
 
 
-def send_routine_message(routine: str, subject: str, text: str) -> str | None:
+def send_routine_message(routine: str, subject: str, counts: str = "") -> str | None:
 	"""Also send a routine's message to its group, when it has one: ``None`` when it has none,
 	``"sent"``, or ``GROUP_FELL_BACK`` (re-checked now: a removed group, a switch off or a new
-	owner sends nothing to the group). The same layout as the owner's notice: the subject in
-	bold, then the text, at most two lines in all (``telegram_layouts.group_cut``), escaped; no
-	buttons (a press in a group is refused)."""
+	owner sends nothing to the group). OD1: the group gets the subject (the routine's title, which
+	the owner set) in bold and ``counts`` (``run_reply.group_counts``: "3 drafts made.") on one
+	line, never the routine's report text, record names or values; those go to the owner's bell
+	and own chat. At most two lines (``telegram_layouts.group_cut``), escaped; no buttons (a press
+	in a group is refused)."""
 	from jarvis.agents import telegram_layouts as layout
 	from jarvis.agents import telegram_out
 
@@ -1117,8 +1119,8 @@ def send_routine_message(routine: str, subject: str, text: str) -> str | None:
 	if routine_group_refusal(row.agent, row.routine_owner, row.deliver_to_group):
 		return GROUP_FELL_BACK
 	chat = frappe.db.get_value(GROUP, row.deliver_to_group, "chat_id")
-	body = [layout.text(line) for line in str(text or "").splitlines() if line.strip()]
-	# BASE-3: two lines in a group; the whole text is in the owner's bell and own chat.
+	line = " ".join(str(counts or "").split())
+	body = [layout.text(line)] if line else []
 	lines, _more = layout.group_cut(([layout.bold(subject)] if subject and subject.strip() else []) + body)
 	if not chat or not lines or not telegram_out.send(row.agent, chat, lines):
 		return GROUP_FELL_BACK
