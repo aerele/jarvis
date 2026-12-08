@@ -294,6 +294,17 @@ def added_keys(name: str, inputs: dict, keep) -> set | None:
 	return {keep}
 
 
+def clashes(name: str, inputs: dict, keep) -> bool:
+	"""True when ``keep`` is also another key of the rows ``name`` makes: the party and the four
+	buckets of ``ageing_buckets``, or the group key of ``group_sum`` and ``total_per``."""
+	others = {
+		"ageing_buckets": {inputs.get("party"), *BUCKETS},
+		"group_sum": {inputs.get("key")},
+		"total_per": {inputs.get("key")},
+	}
+	return keep in others.get(name, ())
+
+
 def settings_problem(name: str, settings: dict) -> str | None:
 	"""A plain sentence when the settings of ``name`` (with its defaults) cannot work together;
 	checked at save, so a routine never meets it at run."""

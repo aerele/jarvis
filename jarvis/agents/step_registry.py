@@ -1179,6 +1179,7 @@ def _check_calculation(n: int, params: dict, before: list) -> None:
 		or plan.is_system_field(keep)
 		or (keys is not None and keep in keys)
 		or keep in made
+		or calculations.clashes(calc.name, inputs, keep)
 		or (calc.per_item and keys is not None and made & keys)
 	):
 		frappe.throw(_("Step {0}: put the answer under a new key, not {1}.").format(n, keep))

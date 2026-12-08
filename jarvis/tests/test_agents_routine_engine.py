@@ -650,7 +650,7 @@ class TestCalculations(UserAgentCase):
 		with self.assertRaises(calculations.Unanswerable):
 			calculations.percent_change(0, 10)
 
-	def test_the_list_is_the_first_list_of_the_design(self):
+	def test_the_list_is_the_design_list_and_the_calculations_added_since(self):
 		self.assertEqual(
 			set(calculations.CALCULATIONS),
 			{
@@ -664,6 +664,16 @@ class TestCalculations(UserAgentCase):
 				"match_customer",
 				"match_supplier",
 				"match_rows_to_items",
+				# lane H1: two sums, a join, a credit check and the five record lookups
+				"group_sum",
+				"ageing_buckets",
+				"join_rows",
+				"credit_check",
+				"match_purchase_order",
+				"match_sales_invoice",
+				"match_purchase_invoice",
+				"match_project",
+				"match_user",
 			},
 		)
 		for row in calculations.describe():

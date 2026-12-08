@@ -119,6 +119,7 @@ class MatchCase(EngineCase):
 		rolls back once per CLASS, so a row made here would hide records from every later test of
 		the class: it is deleted again when this test ends."""
 		for name in names:
+			# ignore_links: the name may be a record that does not exist, so the person sees none else.
 			frappe.get_doc(
 				{
 					"doctype": "User Permission",
@@ -128,7 +129,7 @@ class MatchCase(EngineCase):
 					"apply_to_all_doctypes": 0,
 					"applicable_for": doctype,
 				}
-			).insert(ignore_permissions=True)
+			).insert(ignore_permissions=True, ignore_links=True)
 		self.addCleanup(self._drop_permissions)
 		frappe.clear_cache(user=OWNER)
 
