@@ -193,6 +193,14 @@ STEPS: dict[str, StepSpec] = {
 			tools=("call_connector",),
 		),
 		StepSpec(
+			"file.read",
+			"fetch",
+			"Read a file",
+			_params((), input_from=_STR, file_key=_STR, from_record=_BOOL, max_pages=_INT, max_chars=_INT),
+			"list",
+			tools=("read_file",),
+		),
+		StepSpec(
 			"erp.create_draft",
 			"commit",
 			"Create drafts",
@@ -444,6 +452,10 @@ def check_shape(rows) -> None:
 			from jarvis.agents.steps import app
 
 			app.check_shape(n, params, rows[: n - 1])
+		if step.name == "file.read":
+			from jarvis.agents.steps import files
+
+			files.check_shape(n, params, rows[: n - 1])
 		if step.writes:
 			_check_chain(n, step.name, params, rows[: n - 1])
 		if params.get("rows") is not None:
@@ -696,6 +708,9 @@ def item_source(rows_before: list, ref) -> dict:
 			return {"keys": None, "root": None, "label": label}
 		root = {"no": no, "doctype": params.get("doctype"), "fields": fields}
 		return {"keys": fields, "root": root, "label": label}
+	if step == "file.read":
+		# One item with fixed keys; the text is no record of the site (no root).
+		return {"keys": None if key else set(FILE_READ_KEYS), "root": None, "label": label}
 	if step == "app.read":
 		# The kept fields are the keys; an app's answer is no record of the site (no root).
 		return {"keys": None if key else set(_strings(params.get("fields"))), "root": None, "label": label}
@@ -1240,8 +1255,10 @@ def _context_only(rows_before: list, ref) -> bool:
 	return False
 
 
+# The keys of the one item a ``file.read`` step makes (``steps.files.file_read``).
+FILE_READ_KEYS = ("file", "file_name", "text", "pages", "truncated")
 # What a value is made of when it comes from text outside the site (routine app steps design 4).
-OUTSIDE_STEPS = ("app.read",)
+OUTSIDE_STEPS = ("app.read", "file.read")
 # ``context.data`` is what a web call or an app message sent. Nothing else in the context is
 # outside text: the doc of a document event, the run person, a schedule's time are the site's own.
 OUTSIDE_CONTEXT_KEYS = ("data",)

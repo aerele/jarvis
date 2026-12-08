@@ -86,7 +86,7 @@ SLOT = "from_write"
 FETCH_STEPS = ("erp.list", "erp.get")
 # The steps whose answer is text from outside (``step_registry.OUTSIDE_STEPS``; not imported: that
 # module imports this one). Their items are traced like fetched records, for never twice per item.
-OUTSIDE_STEPS = ("app.read",)
+OUTSIDE_STEPS = ("app.read", "file.read")
 EMAIL_KEYS = frozenset(("recipients", "subject", "content", "doctype", "name"))
 NOT_PREPARED = "The changes of this run were not prepared, so nothing was written."
 TOO_MANY = "This run has more changes than one run may make. This one waits for the next run."
