@@ -65,6 +65,57 @@ class TestRenameAgentCard(tb.CardCase):
 		self.assertEqual(_store.get_row(token).sealed_call, before)
 		self.assertEqual(_seal.unseal_call(_store.get_row(token))["args"], sealed)
 
+	def test_a_name_that_clashes_with_another_agent_is_refused(self):
+		self.parked("save_agent", {"agent_name": "Taken", "tools": ["get_list"]})
+		with _as(OWNER):
+			frappe.get_doc(
+				{
+					"doctype": DOCTYPE,
+					"agent_name": "Taken",
+					"enabled": 1,
+					"tools_json": "[]",
+					"instructions": "Help with quotes.",
+				}
+			).insert(ignore_permissions=True)
+		token, _card, _sealed = self.park_row()
+		before = _store.get_row(token).sealed_call
+		with self.assertRaises(frappe.ValidationError):
+			self.rename(token, "Taken")
+		self.assertEqual(_store.get_row(token).sealed_call, before)
+
+	def test_a_name_with_other_case_or_spacing_clashes(self):
+		with _as(OWNER):
+			frappe.get_doc(
+				{
+					"doctype": DOCTYPE,
+					"agent_name": "Taken Name",
+					"enabled": 1,
+					"tools_json": "[]",
+					"instructions": "Help with quotes.",
+				}
+			).insert(ignore_permissions=True)
+		token, _card, _sealed = self.park_row()
+		before = _store.get_row(token).sealed_call
+		with self.assertRaises(frappe.ValidationError):
+			self.rename(token, "  taken   NAME ")
+		self.assertEqual(_store.get_row(token).sealed_call, before)
+
+	def test_the_stored_preview_card_shows_the_new_name_after_a_reload(self):
+		import json
+
+		token, _card, _sealed = self.park_row()
+		self.rename(token, "Quote Nudger")
+		row = frappe.db.get_value("Jarvis Pending Action", token, ["card", "preview"], as_dict=True)
+		self.assertEqual(json.loads(row.card)["name"], "Quote Nudger")
+		self.assertEqual(json.loads(row.preview)["card"]["name"], "Quote Nudger")
+		_seal.unseal_call(_store.get_row(token))  # the seal covers that preview
+
+	def test_a_card_that_cannot_be_built_is_a_plain_refusal(self):
+		token, _card, _sealed = self.park_row()
+		with patch("jarvis.chat.confirm_card.build_card", return_value=None):
+			with self.assertRaises(frappe.ValidationError):
+				self.rename(token, "Fine Name")
+
 	def test_another_person_cannot_rename_the_card(self):
 		token, _card, _sealed = self.park_row()
 		before = _store.get_row(token).sealed_call

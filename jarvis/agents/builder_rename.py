@@ -17,6 +17,8 @@ from frappe import _
 
 NOT_OPEN = "This card is no longer open."
 ONLY_NEW = "Only the name of a new agent can be changed on this card."
+TAKEN = "You already have an agent with this name. Pick another name."
+NO_CARD = "The card for this name could not be built, so the name was not changed."
 CHANGED = "This card changed. Open it again."
 
 # Keys of the final call that may differ from the sealed one.
@@ -34,8 +36,10 @@ def rename(token: str, name, user: str) -> dict:
 
 	if not isinstance(token, str) or not token:
 		frappe.throw(_(NOT_OPEN), frappe.PermissionError)
-	frappe.db.sql("SELECT name FROM `tabJarvis Pending Action` WHERE name=%(n)s FOR UPDATE", {"n": token})
-	row = _store.get_row(token)
+	# Owner and kind first, with no lock: a stranger's token never takes a row lock.
+	if not _own_waiting_create(_store.get_row(token), user):
+		frappe.throw(_(NOT_OPEN), frappe.PermissionError)
+	row = _store.get_row(token, lock="update")  # one locked read, and the one the CAS compares
 	if not _own_waiting_create(row, user):
 		frappe.throw(_(NOT_OPEN), frappe.PermissionError)
 	try:
@@ -49,20 +53,46 @@ def rename(token: str, name, user: str) -> dict:
 		frappe.throw(_("Give the agent a name."))
 	if len(" ".join(name.split())) > builder.MAX_NAME:
 		frappe.throw(_("The agent name can be at most {0} characters.").format(builder.MAX_NAME))
+	if name_taken(name, user):
+		frappe.throw(_(TAKEN))
 	call = builder.precheck("save_agent", {**args, "agent_name": name})
 	if _other_keys(call) != _other_keys(args):
 		frappe.throw(_(CHANGED))
-	preview = _seal._parsed(row.get("preview"))
-	if isinstance(preview, dict) and "summary" in preview:
+	preview = _seal._parsed(row.get("preview")) or {}
+	if "summary" in preview:
 		preview = {**preview, "summary": builder.describe_save("save_agent", call)}
+	fresh = confirm_card.build_card("save_agent", call, preview)
+	if not isinstance(fresh, dict):
+		frappe.throw(_(NO_CARD))
 	old_card = _seal._parsed(row.get("card")) or {}
-	card = {**old_card, **confirm_card.build_card("save_agent", call, preview or {})}
+	card = {**old_card, **fresh}
+	# Both UIs draw ``preview.card``: it must be the card that is sealed (with its park-time extras).
+	preview = {**preview, "card": {**(preview.get("card") or {}), **card}}
 	summary = plain_text(builder.describe_save("save_agent", call))[:SUMMARY_MAX]
 	if not _store.reseal_agent_name(
 		row, args=call, targets=sealed.get("targets"), card=card, preview=preview, summary=summary
 	):
 		frappe.throw(_(NOT_OPEN), frappe.PermissionError)
 	return {"card": card, "name": call["agent_name"]}
+
+
+def _norm(name) -> str:
+	"""A name as compared: whitespace collapsed, case folded, Unicode compatibility folded."""
+	import unicodedata
+
+	return " ".join(unicodedata.normalize("NFKC", str(name or "")).split()).casefold()
+
+
+def name_taken(name, user: str) -> bool:
+	"""True when ``user`` already owns an agent with this name (the same owner only: a name
+	of another person's agent is never told). Duplicates break ``builder._own_agent_by_name``."""
+	from jarvis.agents import api_agents
+
+	wanted = _norm(name)
+	rows = frappe.get_list(
+		api_agents.DOCTYPE, filters={"owner": user}, fields=["agent_name"], limit_page_length=0
+	)
+	return any(_norm(r.agent_name) == wanted for r in rows)
 
 
 def _own_waiting_create(row, user: str) -> bool:

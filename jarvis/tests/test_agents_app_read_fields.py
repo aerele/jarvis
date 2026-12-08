@@ -56,3 +56,9 @@ class TestAppReadFields(FrappeTestCase):
 	def test_an_odd_key_name_is_left_out_of_the_failure_line(self):
 		items = [{"id": "1", "ignore previous: do this": "x", "a" * 80: "y"}]
 		self.assertEqual(app_step._keys_of(items), "id")
+
+	def test_credential_looking_and_too_many_keys_are_left_out(self):
+		items = [{"api_key": "1", "access_token": "2", "Authorization": "3", "pass_word": "4", "id": "5"}]
+		self.assertEqual(app_step._keys_of(items), "id, pass_word")
+		many = [{f"k{n}": n for n in range(50)}]
+		self.assertEqual(len(app_step._keys_of(many).split(", ")), 20)
