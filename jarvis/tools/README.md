@@ -286,6 +286,27 @@ sentence, shown in the chat step; the stored tool call keeps it with the code.
   `12345.67`, `66987822.72000001` becomes `66987822.72`); every digit a double really
   carries is kept (`12345678901234.56`, `0.012345678`).
 
+## `get_conversation_history` - read back this chat's earlier messages
+
+The bench keeps every chat's transcript; the agent's session may lose it (a new
+container, a re-pair, rotation, compaction). The model calls this only when it needs
+something it no longer has, and pages back with `before_seq` = the previous page's
+`next_before_seq`.
+
+- Scope: the conversation bound to the caller's session key, owned by the session user.
+  Shared chats are refused before dispatch (`api._SHARED_CHAT_REFUSALS`). Allowed under a
+  connector focus (`connector_focus.HISTORY_TOOLS`).
+- Never returns the message being answered or anything queued after it
+  (`get_conversation_history.upper_seq`).
+- Rows are projected, not copied (`jarvis/chat/history_recall.py`): people's text,
+  automated prompts as `[Automated step]`, approval answers rebuilt from the approval
+  record, writes as one-line `[Action: ...]` receipts, read-tool rows dropped, credentials
+  scrubbed, 2,000 characters per message and 12,000 per page.
+- The stored receipt of a call keeps only counts (`api._history_receipt_payload`), so the
+  transcript never stores a copy of itself.
+
+---
+
 ## `get_schema` - live introspection (the backbone)
 
 ```python

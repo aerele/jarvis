@@ -300,6 +300,7 @@ def fetch_media_url(
 	*,
 	mime_type: str | None = None,
 	failure_counts: dict[str, int] | None = None,
+	ticketed: bool = False,
 ) -> bytes | None:
 	"""GET one gateway-attached media block from the tenant's own gateway
 	(binary-safe, redirect-disabled, size-bounded). Validate the relative URL
@@ -308,10 +309,11 @@ def fetch_media_url(
 	from jarvis.chat.canvas import _http_base
 
 	base = _http_base(agent_url)
-	if not base or not token or isinstance(_parse_outgoing_url(url), str):
+	path = url.partition("?")[0] if ticketed else url
+	if not base or not (token or ticketed) or isinstance(_parse_outgoing_url(path), str):
 		content, reason = None, "invalid_request"
 	else:
-		content, reason = _read_media_url(base, token, url, mime_type)
+		content, reason = _read_media_url(base, "" if ticketed else token, url, mime_type)
 	if reason and failure_counts is not None:
 		failure_counts[reason] = failure_counts.get(reason, 0) + 1
 	return content
@@ -323,7 +325,7 @@ def _read_media_url(base: str, token: str, url: str, mime_type: str | None) -> t
 	try:
 		with requests.get(
 			f"{base}{url}",
-			headers={"Authorization": f"Bearer {token}"},
+			headers={"Authorization": f"Bearer {token}"} if token else {},
 			timeout=15,
 			stream=True,
 			allow_redirects=False,
@@ -345,6 +347,39 @@ def _read_media_url(base: str, token: str, url: str, mime_type: str | None) -> t
 	if not buf:
 		return None, "empty_body"
 	return bytes(buf), ""
+
+
+def fetch_media_by_ticket(
+	agent_url: str, session_key: str, artifact_id: str, *, mime_type: str | None = None
+) -> bytes | None:
+	"""Download a managed media artifact with a one-time ticket. From 2026.11 the agent
+	runtime's media route refuses the paired device's bearer; it serves a ``mediaTicket``
+	that ``artifacts.download`` issues to a connected client instead (read scope, no owner
+	token). The ticket is asked for with the conversation's own session key, and the URL it
+	returns must parse as that same session's media path. The ticket is bound to the issuing
+	connection, so the download happens while the pooled session is still checked out.
+	Best-effort: None on any failure."""
+	from jarvis.chat import agent_session_pool
+
+	if not (agent_url and session_key and artifact_id):
+		return None
+	ws_url = agent_url.replace("http://", "ws://").replace("https://", "wss://")
+	try:
+		with agent_session_pool.checkout(ws_url) as sess:
+			res = sess._request(
+				"artifacts.download",
+				{"sessionKey": session_key, "artifactId": artifact_id, "transport": "http"},
+				timeout_s=20,
+			)
+			url = ((res or {}).get("payload") or {}).get("url") or ""
+			path, _, query = url.partition("?")
+			if not isinstance(_parse_session_media_url(path, session_key), tuple):
+				return None
+			if not query.startswith("mediaTicket="):
+				return None
+			return fetch_media_url(agent_url, "", url, mime_type=mime_type, ticketed=True)
+	except Exception:
+		return None
 
 
 def _media_url_filename(attachment_id: str, mime_type: str | None) -> str:
@@ -542,6 +577,12 @@ def seed_media_urls(assistant_msg_name: str, agent_url: str, token: str, items: 
 			mime_type = None
 		attempts += 1
 		content = fetch_media_url(agent_url, token, url, mime_type=mime_type, failure_counts=failure_counts)
+		if not content and isinstance(item.get("artifact_id"), str) and item["artifact_id"]:
+			# 2026.11 refuses the device bearer: ask for a one-time ticket, only for a block
+			# that already passed the session check above.
+			content = fetch_media_by_ticket(agent_url, session_key, item["artifact_id"], mime_type=mime_type)
+			if not content:
+				failure_counts["ticket_failed"] = failure_counts.get("ticket_failed", 0) + 1
 		if not content:
 			failed_ids.append(key)
 			continue

@@ -1146,3 +1146,102 @@ class TestRunLLMActionLookups(_TriggerTestCase):
 		self.assertEqual(task.call_count, 0)
 		rows = self._activities(trig.name)
 		self.assertEqual((rows[0].status, rows[0].summary), ("Failed", lookups.TIMEOUT_MESSAGE))
+
+
+class TestRunLLMActionHold(_TriggerTestCase):
+	"""An evaluation that fires during an image-update hold waits for it, outside the job."""
+
+	def setUp(self):
+		super().setUp()
+		frappe.cache().delete_value(llm_action._HELD_KEY)
+
+	def tearDown(self):
+		frappe.cache().delete_value(llm_action._HELD_KEY)
+		super().tearDown()
+
+	def _run(self, trig):
+		llm_action.run_llm_action(
+			trigger=trig.name,
+			doctype="ToDo",
+			docname="some-todo",
+			doc_event="on_update",
+			snapshot_json='{"description": "x"}',
+			fired_by="Administrator",
+		)
+
+	def test_held_evaluation_waits_then_runs_once_the_hold_lifts(self):
+		trig = self._make_llm_trigger()
+		with (
+			patch.object(llm_action, "_hold_active", return_value=True),
+			patch(LLM_TASK_COMPLETE) as task,
+		):
+			self._run(trig)
+		task.assert_not_called()
+		self.assertEqual(llm_action.daily_count(trig.name), 0, "a held evaluation uses no daily slot")
+		self.assertEqual(self._activities(trig.name), [])
+
+		with (
+			patch.object(llm_action, "_hold_active", return_value=True),
+			patch("frappe.enqueue") as enq,
+			patch("jarvis.maintenance_notice.enqueue_refresh") as refresh,
+		):
+			self.assertEqual(llm_action.release_held()["kept"], 1)
+		enq.assert_not_called()
+		refresh.assert_called_once()  # the hold can lift with no chat open to notice it
+
+		with (
+			patch.object(llm_action, "_hold_active", return_value=False),
+			patch("frappe.enqueue") as enq,
+		):
+			self.assertEqual(llm_action.release_held()["released"], 1)
+		self.assertEqual(enq.call_count, 1)
+		self.assertEqual(enq.call_args.kwargs["trigger"], trig.name)
+		self.assertTrue(enq.call_args.kwargs["held_since"], "the wait carries over a re-hold")
+		self.assertEqual(frappe.cache().llen(llm_action._HELD_KEY), 0)
+
+	def test_evaluation_held_past_the_limit_is_skipped_with_a_reason(self):
+		trig = self._make_llm_trigger()
+		with (
+			patch.object(llm_action, "_hold_active", return_value=True),
+			patch("jarvis.maintenance_notice.enqueue_refresh"),
+		):
+			self._run(trig)
+			later = llm_action.time.time() + llm_action.HOLD_MAX_WAIT_S + 60
+			with patch("time.time", return_value=later):
+				out = llm_action.release_held()
+		self.assertEqual(out["skipped"], 1)
+		rows = self._activities(trig.name)
+		self.assertEqual([r.status for r in rows], ["Skipped"])
+		self.assertEqual(rows[0].summary, llm_action.HOLD_SKIPPED_MESSAGE)
+
+	def test_a_failed_requeue_keeps_the_evaluation_held(self):
+		trig = self._make_llm_trigger()
+		with (
+			patch.object(llm_action, "_hold_active", return_value=True),
+			patch("jarvis.maintenance_notice.enqueue_refresh"),
+		):
+			self._run(trig)
+		with (
+			patch.object(llm_action, "_hold_active", return_value=False),
+			patch("frappe.enqueue", side_effect=RuntimeError("redis down")),
+		):
+			out = llm_action.release_held()
+		self.assertEqual((out["released"], out["kept"]), (0, 1))
+		self.assertEqual(frappe.cache().llen(llm_action._HELD_KEY), 1)
+
+	def test_skipping_a_disabled_trigger_writes_no_row_and_gives_the_slot_back(self):
+		trig = self._make_llm_trigger()
+		with (
+			patch.object(llm_action, "_hold_active", return_value=True),
+			patch("jarvis.maintenance_notice.enqueue_refresh"),
+		):
+			self._run(trig)
+			frappe.db.set_value("Jarvis Trigger", trig.name, "enabled", 0)
+			later = llm_action.time.time() + llm_action.HOLD_MAX_WAIT_S + 60
+			with (
+				patch("time.time", return_value=later),
+				patch.object(llm_action, "_release_queue_slot") as release,
+			):
+				self.assertEqual(llm_action.release_held()["skipped"], 1)
+		release.assert_called_once_with(trig.name)
+		self.assertEqual(self._activities(trig.name), [])

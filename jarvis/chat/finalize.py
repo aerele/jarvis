@@ -321,6 +321,7 @@ def _effect_rich_outputs(ctx: _Ctx) -> None:
 		yield_continuation=bool(payload.get("yield_continuation")),
 		marker_stripped=bool(payload.get("marker_stripped")),
 		marker_count=payload.get("marker_count"),
+		harvest_history=bool(payload.get("harvest_history")),
 	)
 
 
