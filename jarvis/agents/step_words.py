@@ -115,6 +115,8 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 		inputs = ", ".join(f"{name} = {key}" for name, key in (params.get("inputs") or {}).items())
 		settings = ", ".join(f"{k} {v}" for k, v in (params.get("settings") or {}).items())
 		extra = _(" with {0}").format(settings) if settings else ""
+		if params.get("join_from"):
+			extra += _(" against the items of {0}").format(_out(params.get("join_from"), before))
 		return _("Calculate {0} for the items of {1} ({2}){3}, as {4}.").format(
 			params.get("method") or "?",
 			_out(params.get("input_from"), before),
@@ -246,7 +248,7 @@ WORDED_PARAMS = {
 	"think.json": frozenset({"input_from", "for_each"}),
 	"check.rule": frozenset({"input_from"}),
 	"check.exists": frozenset({"input_from", "doctype", "match_from", "when_found"}),
-	"code.method": frozenset({"method", "input_from", "inputs", "keep"}),
+	"code.method": frozenset({"method", "input_from", "inputs", "keep", "join_from"}),
 	"app.read": frozenset({"app", "action", "fields", "input_from", "args_from", "items"}),
 	"file.read": frozenset({"input_from", "from_record"}),
 	"erp.create_draft": frozenset({"doctype", "values_from", "fields", "name_from", "from_write"}),
