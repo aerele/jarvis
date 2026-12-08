@@ -531,6 +531,10 @@ class TestALookupNeverSaysAHiddenRecordExists(LookupCase):
 
 	def test_without_read_on_users_the_step_fails_and_names_nobody(self):
 		frappe.get_doc("User", OWNER).remove_roles(*self.ROLES)
+		if frappe.has_permission("User", "read", user=OWNER):
+			# On this Frappe any desk user may read User (as in a Link picker): the lookup then
+			# reveals nothing beyond the person's own rights, so there is no refusal to test.
+			self.skipTest("the run person can still read User through another role")
 		user = self.make("match_user", "Secret")
 		with self.assertRaises(StepError) as caught:
 			self.lookup("match_user", user)
