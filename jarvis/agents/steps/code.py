@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+import frappe
 from frappe import _
 
 from jarvis.agents import calculations, checks
@@ -228,29 +229,23 @@ def _credit_check(ctx: StepContext, ref: str, items: list, inputs: dict, keep: s
 		else {}
 	)
 	readable = sorted(customers)
+	# A group the person cannot read gives no limit (its limit row is a child read, which does not
+	# check the one group), and a Company they cannot read is "no Company" in every case.
 	groups = sorted({r.get("customer_group") for r in customers.values() if r.get("customer_group")})
-	limits = _limits(ctx, "Customer", readable, companies)
-	group_limits = _limits(ctx, "Customer Group", groups, companies)
-	# The Company's own limit is read only for the pairs with no customer or group limit.
-	needed = sorted(
-		{
-			company
-			for customer, company in pairs
-			if customer in customers
-			and company
-			and not calculations.credit_limit(
-				*_own_and_group(limits, group_limits, customers, customer, company), 0
-			)
-		}
-	)
+	if groups:
+		groups = sorted(
+			r["name"] for r in _all_rows(ctx, "Customer Group", ["name"], [["name", "in", groups]])
+		)
 	company_limits = (
 		{
 			r["name"]: r.get("credit_limit")
-			for r in _all_rows(ctx, "Company", ["name", "credit_limit"], [["name", "in", needed]])
+			for r in _all_rows(ctx, "Company", ["name", "credit_limit"], [["name", "in", companies]])
 		}
-		if needed
+		if companies
 		else {}
 	)
+	limits = _limits(ctx, "Customer", readable, sorted(company_limits))
+	group_limits = _limits(ctx, "Customer Group", groups, sorted(company_limits))
 	owed: dict = {}
 	if readable and companies:
 		for row in _all_rows(
@@ -268,6 +263,7 @@ def _credit_check(ctx: StepContext, ref: str, items: list, inputs: dict, keep: s
 			owed[pair] = owed.get(pair, 0) + calculations.number(
 				row.get("outstanding_amount") or 0, "outstanding"
 			)
+	scoped = _invoices_scoped(companies)
 	out, kept = [], []
 	for i, (item, (customer, company)) in enumerate(zip(items, pairs, strict=True)):
 		try:
@@ -275,9 +271,13 @@ def _credit_check(ctx: StepContext, ref: str, items: list, inputs: dict, keep: s
 				raise calculations.Unanswerable(_("No Customer has that name."))
 			if not company:
 				raise calculations.Unanswerable(_("The item has no {0}.").format(inputs["company"]))
-			own = _own_and_group(limits, group_limits, customers, customer, company)
-			if company in needed and company not in company_limits:
+			if scoped:
+				# An answer from a part of the invoices could say "within limit" wrongly, so
+				# unknown is never an answer.
+				raise calculations.Unanswerable(_("I cannot see all invoices of this customer."))
+			if company not in company_limits:
 				raise calculations.Unanswerable(_("No Company has that name."))
+			own = _own_and_group(limits, group_limits, customers, customer, company)
 			cap = calculations.credit_limit(*own, company_limits.get(company))
 			value = item.get(inputs["amount"]) if isinstance(item, dict) else None
 			result = calculations.credit_over(owed.get((customer, company), 0), value, cap)
@@ -288,6 +288,30 @@ def _credit_check(ctx: StepContext, ref: str, items: list, inputs: dict, keep: s
 		kept.append(i)
 	_keep_lineage(ctx, ref, kept)
 	return out
+
+
+def _invoices_scoped(companies: list) -> bool:
+	"""The run person may not see every Sales Invoice of a customer: a User Permission on a field
+	of the invoice (the Customer is the item's own key, a Company is fine when it is one asked
+	for), or a role that reads only the invoices they made. Then the owed figure is too low."""
+	meta = frappe.get_meta("Sales Invoice")
+	if (frappe.permissions.get_role_permissions(meta).get("if_owner") or {}).get("read"):
+		return True
+	from frappe.core.doctype.user_permission.user_permission import get_user_permissions
+
+	scopes = get_user_permissions(frappe.session.user) or {}
+	for field in meta.get_link_fields():
+		if field.ignore_user_permissions or field.options in ("Customer", "User"):
+			continue
+		rows = [
+			r for r in scopes.get(field.options) or [] if r.get("applicable_for") in (None, "", meta.name)
+		]
+		if not rows:
+			continue
+		if field.options == "Company" and set(companies) <= {r.get("doc") for r in rows}:
+			continue
+		return True
+	return False
 
 
 def _limits(ctx: StepContext, parent: str, names: list, companies: list) -> dict:
@@ -566,6 +590,9 @@ def _one(doctype: str, what: str, found: list) -> _Match:
 
 
 def _ambiguous(doctype: str, what: str, found: list) -> _Match:
+	if doctype == "User":
+		# A user id is an email: only the count goes into the run result.
+		return _aside("ambiguous", _("More than one user has that name. Use the email."))
 	return _aside(
 		"ambiguous",
 		_("More than one {0} has {1}: {2}. Say which one.").format(

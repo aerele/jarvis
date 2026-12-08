@@ -69,6 +69,8 @@ class Rule:
 	when: tuple[str, ...] = ()
 
 
+EMAIL_LEFT_OUT = "Email is left out. Switch it on in the agent's settings."
+
 # --------------------------------------------------------------------------- #
 # the strip table (design 3c), one tuple per row
 # --------------------------------------------------------------------------- #
@@ -86,7 +88,7 @@ AGENT_RULES = (
 	Rule(("apps",), KEEP),  # app keys, kept as needs; the installer's own connection is used
 	Rule(("apps_enabled",), STRIP),
 	# W70: a made agent never sends mail until its new owner switches email on in Settings.
-	Rule(("email_enabled",), STRIP, "Email is left out. Switch it on in the agent's settings."),
+	Rule(("email_enabled",), STRIP, EMAIL_LEFT_OUT),
 	# Kept by the app's key, never the connector record (a Personal connector is a person's
 	# account). At make, dropped with a Connect line when the installer cannot use it (S3).
 	Rule(("connector_actions",), KEEP),
@@ -442,9 +444,15 @@ def strip_agent(doc, out: Built) -> tuple[dict, list[dict]]:
 					for r in doc.get("own_skills") or []
 				]
 			elif name == "tools_json":
+				from jarvis.chat import user_agents
+
 				tools = _custom_tools(doc)
 				if tools is not None:
-					agent["tools"] = tools
+					# W72: a template never carries the mail tool (the email extra is not shown
+					# or asked for by a template), so a legacy Custom pick is left out too.
+					agent["tools"] = [t for t in tools if t not in user_agents.EMAIL_TOOLS]
+					if len(agent["tools"]) < len(tools):
+						out.stripped.append(EMAIL_LEFT_OUT)
 			elif name == "apps":
 				agent["apps"] = [r.app_key for r in doc.get("apps") or [] if r.app_key]
 			elif name == "connector_actions":

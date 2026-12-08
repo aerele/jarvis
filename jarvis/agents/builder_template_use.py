@@ -839,7 +839,8 @@ class Use:
 			fields["money_cap"] = agent["money_cap"]
 		fields["apps"] = [a for a in agent.get("apps") or [] if isinstance(a, str)]
 		if "tools" in agent:
-			fields["tools"] = list(agent["tools"] or [])  # a legacy Custom agent's own list
+			# a legacy Custom agent's own list, without the mail tool (an older template may carry it)
+			fields["tools"] = [t for t in agent["tools"] or [] if t not in user_agents.EMAIL_TOOLS]
 		fields["skills"] = [
 			{"name": s.get("name"), "description": s.get("description") or "", "body": s.get("body") or ""}
 			for s in skills
