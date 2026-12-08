@@ -1,6 +1,11 @@
 import { createRouter, createWebHistory } from "vue-router";
 import { isWorkspaceReady } from "@/onboarding/readiness.js";
-import { createPreloadErrorHandler } from "@/router/preloadGuard";
+import {
+	createPreloadErrorHandler,
+	isChunkLoadError as _isChunkLoadError,
+	noteRecoveryLanding,
+	recoverFromStaleChunk,
+} from "@/router/preloadGuard";
 // STATIC import: the main chunk = shell + store + ChatView (chat is the app
 // home, D33); every other page is a route-level dynamic import.
 import ChatView from "@/views/ChatView.vue";
@@ -338,66 +343,21 @@ router.isReady().then(applyLegacyHash);
 window.addEventListener("hashchange", applyLegacyHash);
 
 // ── Recover from a stale SPA tab after a deploy ──────────────────────────────
-// Routes are lazy-loaded (`() => import(...)`), and every build content-hashes
-// its chunks. After a redeploy, a tab that loaded the OLD index still asks for
-// the OLD chunk filenames — which no longer exist — so navigating to a not-yet-
-// loaded route (Macros, File Box, …) rejects with "Failed to fetch dynamically
-// imported module" and the navigation silently aborts (the user is stranded on
-// whatever page was already in memory). The fix: on a chunk-load error, do ONE
-// full-page load of the intended path so the browser pulls the fresh index +
-// chunks. A short-lived sessionStorage stamp prevents a reload loop when the
-// chunk is genuinely missing (a real 404, not just a stale tab).
-const _RELOAD_STAMP = "jarvis:stale-chunk-reload-at";
-const _RELOAD_WINDOW_MS = 15000;
-
-function _isChunkLoadError(err) {
-	const msg = String((err && (err.message || err)) || "");
-	return (
-		/dynamically imported module/i.test(msg) ||
-		/Importing a module script failed/i.test(msg) ||
-		/error loading dynamically imported module/i.test(msg) ||
-		/ChunkLoadError/i.test(msg) ||
-		/Loading (CSS )?chunk .* failed/i.test(msg) ||
-		/Failed to fetch dynamically imported module/i.test(msg)
-	);
-}
-
-function _recoverFromStaleChunk(targetFullPath) {
-	let last = 0;
-	try {
-		last = Number(sessionStorage.getItem(_RELOAD_STAMP)) || 0;
-	} catch {
-		last = 0;
-	}
-	// Already reloaded very recently for this — the chunk is genuinely gone, not
-	// just stale. Stop, and let the error surface instead of looping.
-	if (last && Date.now() - last < _RELOAD_WINDOW_MS) return false;
-	try {
-		sessionStorage.setItem(_RELOAD_STAMP, String(Date.now()));
-	} catch {
-		// sessionStorage unavailable (private mode) — reload once anyway.
-	}
-	const path =
-		targetFullPath || window.location.pathname + window.location.search + window.location.hash;
-	// router base is "/jarvis"; to.fullPath is base-relative (e.g. "/macros").
-	const url = path.startsWith("/jarvis")
-		? path
-		: "/jarvis" + (path.startsWith("/") ? path : "/" + path);
-	window.location.assign(url);
-	return true;
-}
-
+// One full-page load of the intended path, at most once per build: see
+// recoverFromStaleChunk in router/preloadGuard.js. This page may be the result of such a
+// reload: record the build it loaded before any route can fail.
+noteRecoveryLanding();
 router.onError((error, to) => {
 	if (_isChunkLoadError(error)) {
 		// Prefer the router's own `to`, but fall back to the target recorded in
 		// beforeEach (onError's `to` is empty in some failure paths).
-		_recoverFromStaleChunk((to && to.fullPath) || _pendingTarget);
+		recoverFromStaleChunk((to && to.fullPath) || _pendingTarget, error);
 	}
 });
 
 // Vite's own signal when a preloaded module fails to fetch — fires before the
 // import promise rejects, so it's the earliest chance to recover. Both handlers
-// share the sessionStorage guard, so at most one reload happens.
+// go through recoverFromStaleChunk, so at most one reload happens.
 // A failed holiday art chunk is not recovered here (see router/preloadGuard.js).
 window.addEventListener(
 	"vite:preloadError",
@@ -405,7 +365,7 @@ window.addEventListener(
 		isChunkLoadError: _isChunkLoadError,
 		// Reload straight to the route being navigated to (recorded in beforeEach),
 		// not the page currently in memory.
-		recover: () => _recoverFromStaleChunk(_pendingTarget),
+		recover: (payload) => recoverFromStaleChunk(_pendingTarget, payload),
 	})
 );
 
