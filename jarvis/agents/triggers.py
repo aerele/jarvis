@@ -234,10 +234,15 @@ def _start(
 		# kind but "Run now" and a dry run on a routine that is switched off.
 		runner.start(routine, trigger=trigger, run_user=run_user, context=context)
 		return STARTED
-	except runner.RoutineBusy:
+	except runner.RoutineBusy as busy:
 		frappe.db.rollback(save_point="agent_trigger_start")
 		if hold and pending_id and trigger != "schedule":
 			kept = trigger_pending.hold(routine, trigger, run_user, context, pending_id)
+			if kept and isinstance(busy, runner.WaitingCard):
+				# SE2: after the rollback above, or the notice would go with it. Once per card.
+				from jarvis.agents import routine_ask
+
+				routine_ask.tell_held(routine, run_user, busy.run)
 			return HELD if kept else REFUSED
 		# The routine is still running its last start: skip this one, no notice to anyone.
 		frappe.logger("jarvis.agents").info(f"Routine {routine} is busy: {trigger} start skipped")

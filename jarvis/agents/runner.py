@@ -72,6 +72,8 @@ MANUAL = "manual"
 # How a routine starts by itself (the Run's ``trigger`` is the true kind, never a stand-in).
 AUTOMATIC = ("schedule", "document_event", "state_reached", "webhook", "app_event")
 TRIGGERS = (MANUAL, *AUTOMATIC, DRY_RUN)
+# SE2: the starts that wait for an open card instead of replacing it (all but "schedule").
+KEPT_BY_CARD = tuple(t for t in AUTOMATIC if t != "schedule")
 STUCK_MINUTES = 30
 EXPIRE_DAYS = 7
 REAP_LIMIT = 200
@@ -141,6 +143,14 @@ class RoutineBusy(frappe.ValidationError):
 	says nothing to the person; "Run now" shows the sentence."""
 
 
+class WaitingCard(RoutineBusy):
+	"""SE2: a start from outside (a web call, an app message, a record event) met a run that
+	waits for its owner's answer. The start is kept (``trigger_pending``) until that card is
+	answered or ends, never replaces it. ``run`` is the waiting run."""
+
+	run: str | None = None
+
+
 def _lock_routine(routine: str) -> None:
 	"""Lock the routine row (``for_update``) until the caller's transaction ends, which
 	is after the new run row is inserted: a second start in parallel waits here."""
@@ -183,9 +193,22 @@ def _claim_start(routine: str, key: str | None) -> tuple[str | None, str | None]
 def _keep_waiting(trigger: str, waiting: str | None) -> None:
 	"""A dry run never replaces a real run that waits for its owner's answer (M-104 ends the
 	waiting run when a new run starts): a test must not throw away real changes the owner has
-	yet to answer. Raises ``RoutineBusy``."""
-	if trigger == DRY_RUN and waiting:
+	yet to answer. Raises ``RoutineBusy``.
+
+	SE2: nor does a start from outside (``KEPT_BY_CARD``: a web call, an app message, a record
+	or state event). Anyone who can send one more mail or call would otherwise close the owner's
+	card A with no word, and its order is never read again (its never-twice key is taken). The
+	start raises ``WaitingCard``; ``triggers._start`` keeps it and tells the owner once per card.
+	A manual start or a schedule slot still replaces the waiting run (M-104, no stacking): the
+	owner or their own schedule asked for the newer run."""
+	if not waiting:
+		return
+	if trigger == DRY_RUN:
 		frappe.throw(_(WAITS_FOR_ANSWER), RoutineBusy)
+	if trigger in KEPT_BY_CARD:
+		held = WaitingCard(_(WAITS_FOR_ANSWER))
+		held.run = waiting
+		raise held
 
 
 def _replace_waiting(waiting: str | None, new_run: str) -> str:
@@ -599,6 +622,14 @@ def _prepare(ctx: S.StepContext, params: dict) -> dict:
 		# W55: the card is next. A change that can never save never reaches it: each one is tried
 		# once, as the run person, and undone (``steps.trial``); a failed one is set aside.
 		kept = trial.check(ctx, entries)
+		# SE1: the trial's row locks (naming series rows, target rows) outlive its rolled back
+		# savepoint, so release them now, before the card is built and the run parks. Safe here: no
+		# write of this run is half done. A real write commits its item, its committed key and the
+		# never-twice mark together (``_persist_committed``), and only the write steps after this
+		# plan step do that. What is uncommitted now is the run's own bookkeeping (step and model
+		# call counters), which every ``charge_model_call`` commits the same way, and the plan itself,
+		# which is built in memory (``ctx.state``) and stored by the caller after this step.
+		_commit()
 		if len(kept) != len(entries):
 			entries = kept
 			over = plan.over_cap(entries, cap)
@@ -907,6 +938,9 @@ def stop(run: str, by: str, *, commit: bool = True) -> None:
 		routine_ask.close_card(run, "Expired", _(STOPPED))
 	frappe.db.set_value(RUN_STEP, {"run": run, "status": "waiting"}, "status", "skipped")
 	frappe.db.set_value(RUN, run, {"status": "stopped", "finished_at": now_datetime(), "error": _(STOPPED)})
+	# SE9: an Approved run that was stopped half way says how many changes landed (a Pending one
+	# was dismissed above, which ``record_apply`` leaves alone).
+	routine_ask.record_apply(run, "stopped", _(STOPPED))
 	if commit:
 		_commit()
 
@@ -922,7 +956,7 @@ def _finish(
 		values.update(_progress(ctx))
 	frappe.db.set_value(RUN, run, values)
 	if status in ("completed", "failed", "stopped"):
-		routine_ask.record_apply(run, status, error)
+		routine_ask.record_apply(run, status, error, ctx.state if ctx is not None else None)
 	count = True
 	if frappe.db.get_value(RUN, run, "trigger") == DRY_RUN:
 		# A test run neither counts to the switch-off nor resets it, and sends no notice: the

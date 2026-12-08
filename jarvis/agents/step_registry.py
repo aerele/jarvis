@@ -1298,8 +1298,8 @@ def outside_fed(rows: list, ref, start: str | None = None) -> bool:
 	event (it holds that data; for any other start it is the site's own), or the answer of an app
 	read, through think steps, check steps and calculations. An ``erp.get`` follows its
 	``name_from`` when that is an earlier output (the record to open was chosen by that output);
-	any other fetch stops the walk (the owner's own records). Static, so it holds at save and at
-	run."""
+	any other fetch stops the walk (the owner's own records). A producer step it does not know
+	counts as outside (fail closed, SE8). Static, so it holds at save and at run."""
 	for _hop in range(len(rows) + 1):
 		head, _sep, key = (ref or "").partition(".")
 		if head == CONTEXT:
@@ -1323,8 +1323,12 @@ def outside_fed(rows: list, ref, start: str | None = None) -> bool:
 				return False
 			ref = name_from
 			continue
-		if step in FETCH_STEPS or step not in ("think.json", *CHECK_STEPS, "code.method"):
-			return False
+		if step in FETCH_STEPS:
+			return False  # the owner's own records
+		if step not in ("think.json", *CHECK_STEPS, "code.method"):
+			# SE8, fail closed as ``web_fed`` does: a step this walk does not know (a write step
+			# with an ``out``, a flow step, a kind added later) may carry outside text.
+			return True
 		ref = params.get("input_from")
 	return False
 
