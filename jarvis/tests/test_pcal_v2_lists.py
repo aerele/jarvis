@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, Mock, call, patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 from pymysql.cursors import SSDictCursor
 
 from jarvis.payment_calendar import api_v2, pcal_gate
@@ -123,7 +124,7 @@ class TestListLedger(V2ApiCase, TestCase):
 	def setUpClass(cls):
 		super().setUpClass()
 		require_calendar_test_site()
-		cls.enterClassContext(freeze_site_time(CLOCK, lists, restricted, state, writer))
+		cls.enterClassContext(freeze_site_time(CLOCK, lists, restricted, state, writer, item))
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		cls.fx = ListFixtures(f"_JPC2_{uuid4().hex[:10]}")

@@ -4,7 +4,7 @@
  "autoname": "Prompt",
  "creation": "2026-12-05 00:00:00.000000",
  "custom": 0,
- "description": "Durable state of the open-item index of one company: writer epoch, build pointer, watermarks and cursors. Derived data written only by jarvis.payment_calendar.open_index with SQL; no user but Administrator may read it.",
+ "description": "Durable state of the open-item index and DuckDB totals for one company. Derived data written by Jarvis with SQL; no user but Administrator may read it.",
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
@@ -50,7 +50,43 @@
   "last_full_reconcile_at",
   "reconcile_mark",
   "last_opened",
-  "error_code"
+  "error_code",
+  "duck_pair_status",
+  "duck_reason",
+  "duck_active",
+  "duck_file_a",
+  "duck_file_b",
+  "duck_wm_a",
+  "duck_wm_b",
+  "duck_nonce_a",
+  "duck_nonce_b",
+  "duck_pair_id",
+  "duck_format",
+  "duck_token",
+  "duck_settings_fp",
+  "duck_p",
+  "duck_caught_up_at",
+  "duck_bytes",
+  "duck_published_bytes",
+  "duck_build_status",
+  "duck_build_file",
+  "duck_build_file2",
+  "duck_build_id",
+  "duck_build_nonce",
+  "duck_build_wm",
+  "duck_build_format",
+  "duck_build_token",
+  "duck_build_settings_fp",
+  "duck_build_p",
+  "duck_build_heartbeat",
+  "duck_build_recoveries",
+  "duck_build_progress",
+  "duck_build_failed_at",
+  "duck_rebuild_fp",
+  "duck_restore_nonce",
+  "duck_auto_day",
+  "duck_auto_count",
+  "duck_parity_at"
  ],
  "fields": [
   {
@@ -278,6 +314,207 @@
    "fieldtype": "Data",
    "label": "Error Code",
    "length": 64
+  },
+  {
+   "fieldname": "duck_pair_status",
+   "fieldtype": "Data",
+   "label": "DuckDB Pair Status",
+   "length": 16
+  },
+  {
+   "fieldname": "duck_reason",
+   "fieldtype": "Data",
+   "label": "DuckDB Reason",
+   "length": 32
+  },
+  {
+   "fieldname": "duck_active",
+   "fieldtype": "Data",
+   "label": "DuckDB Active",
+   "length": 1
+  },
+  {
+   "fieldname": "duck_file_a",
+   "fieldtype": "Data",
+   "label": "DuckDB File A",
+   "length": 80
+  },
+  {
+   "fieldname": "duck_file_b",
+   "fieldtype": "Data",
+   "label": "DuckDB File B",
+   "length": 80
+  },
+  {
+   "fieldname": "duck_wm_a",
+   "fieldtype": "Datetime",
+   "label": "DuckDB Watermark A"
+  },
+  {
+   "fieldname": "duck_wm_b",
+   "fieldtype": "Datetime",
+   "label": "DuckDB Watermark B"
+  },
+  {
+   "fieldname": "duck_nonce_a",
+   "fieldtype": "Data",
+   "label": "DuckDB Nonce A",
+   "length": 32
+  },
+  {
+   "fieldname": "duck_nonce_b",
+   "fieldtype": "Data",
+   "label": "DuckDB Nonce B",
+   "length": 32
+  },
+  {
+   "fieldname": "duck_pair_id",
+   "fieldtype": "Data",
+   "label": "DuckDB Pair ID",
+   "length": 32
+  },
+  {
+   "fieldname": "duck_format",
+   "fieldtype": "Data",
+   "label": "DuckDB Format",
+   "length": 32
+  },
+  {
+   "fieldname": "duck_token",
+   "fieldtype": "Data",
+   "label": "DuckDB Token",
+   "length": 32
+  },
+  {
+   "fieldname": "duck_settings_fp",
+   "fieldtype": "Data",
+   "label": "DuckDB Settings Fingerprint",
+   "length": 40
+  },
+  {
+   "fieldname": "duck_p",
+   "fieldtype": "Int",
+   "label": "DuckDB Share Precision"
+  },
+  {
+   "fieldname": "duck_caught_up_at",
+   "fieldtype": "Datetime",
+   "label": "DuckDB Caught Up At"
+  },
+  {
+   "fieldname": "duck_bytes",
+   "fieldtype": "Long Int",
+   "label": "DuckDB Bytes"
+  },
+  {
+   "fieldname": "duck_published_bytes",
+   "fieldtype": "Long Int",
+   "label": "DuckDB Published Bytes"
+  },
+  {
+   "fieldname": "duck_build_status",
+   "fieldtype": "Data",
+   "label": "DuckDB Build Status",
+   "length": 16
+  },
+  {
+   "fieldname": "duck_build_file",
+   "fieldtype": "Data",
+   "label": "DuckDB Build File",
+   "length": 80
+  },
+  {
+   "fieldname": "duck_build_file2",
+   "fieldtype": "Data",
+   "label": "DuckDB Build File 2",
+   "length": 80
+  },
+  {
+   "fieldname": "duck_build_id",
+   "fieldtype": "Data",
+   "label": "DuckDB Build ID",
+   "length": 32
+  },
+  {
+   "fieldname": "duck_build_nonce",
+   "fieldtype": "Data",
+   "label": "DuckDB Build Nonce",
+   "length": 32
+  },
+  {
+   "fieldname": "duck_build_wm",
+   "fieldtype": "Datetime",
+   "label": "DuckDB Build Watermark"
+  },
+  {
+   "fieldname": "duck_build_format",
+   "fieldtype": "Data",
+   "label": "DuckDB Build Format",
+   "length": 32
+  },
+  {
+   "fieldname": "duck_build_token",
+   "fieldtype": "Data",
+   "label": "DuckDB Build Token",
+   "length": 32
+  },
+  {
+   "fieldname": "duck_build_settings_fp",
+   "fieldtype": "Data",
+   "label": "DuckDB Build Settings Fingerprint",
+   "length": 40
+  },
+  {
+   "fieldname": "duck_build_p",
+   "fieldtype": "Int",
+   "label": "DuckDB Build Share Precision"
+  },
+  {
+   "fieldname": "duck_build_heartbeat",
+   "fieldtype": "Datetime",
+   "label": "DuckDB Build Heartbeat"
+  },
+  {
+   "fieldname": "duck_build_recoveries",
+   "fieldtype": "Int",
+   "label": "DuckDB Build Recoveries"
+  },
+  {
+   "fieldname": "duck_build_progress",
+   "fieldtype": "JSON",
+   "label": "DuckDB Build Progress"
+  },
+  {
+   "fieldname": "duck_build_failed_at",
+   "fieldtype": "Datetime",
+   "label": "DuckDB Build Failed At"
+  },
+  {
+   "fieldname": "duck_rebuild_fp",
+   "fieldtype": "Data",
+   "label": "DuckDB Rebuild Fingerprint",
+   "length": 40
+  },
+  {
+   "fieldname": "duck_restore_nonce",
+   "fieldtype": "Data",
+   "label": "DuckDB Restore Nonce",
+   "length": 32
+  },
+  {
+   "fieldname": "duck_auto_day",
+   "fieldtype": "Date",
+   "label": "DuckDB Automatic Build Day"
+  },
+  {
+   "fieldname": "duck_auto_count",
+   "fieldtype": "Int",
+   "label": "DuckDB Automatic Build Count"
+  },
+  {
+   "fieldname": "duck_parity_at",
+   "fieldtype": "Datetime",
+   "label": "DuckDB Parity At"
   }
  ],
  "in_create": 1,
@@ -285,7 +522,7 @@
  "issingle": 0,
  "istable": 0,
  "links": [],
- "modified": "2026-12-05 12:00:00.000000",
+ "modified": "2026-12-06 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Payment Calendar Index State",

@@ -1346,3 +1346,4 @@ pcal_cache_status_sections = []
 # Uninstall: delete this site's `jarvis:pcal:cache:*` keys (never the bench-wide slot keys) and tell the purge
 # hooks. The tables go with the app's DocTypes.
 before_uninstall = ["jarvis.payment_calendar.lifecycle.before_uninstall"]
+after_uninstall = ["jarvis.payment_calendar.duck.files.remove_all_after_uninstall"]

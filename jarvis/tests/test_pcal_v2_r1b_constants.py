@@ -12,6 +12,7 @@ from unittest.mock import patch
 import frappe
 
 from jarvis.exceptions import PermissionDeniedError
+from jarvis.payment_calendar.duck.constants import READERS_PER_HOST
 from jarvis.payment_calendar.open_index import keys as index_keys
 from jarvis.payment_calendar.open_index import metrics
 from jarvis.payment_calendar.v2 import constants, errors, keys, secret
@@ -38,6 +39,7 @@ ERROR_CASES = (
 COMPANY = "_JPC2_key:*"
 USER = "scaffold@example.test"
 EXPORT_ID = "pcx-0123456789abcdef"
+HOST = "reader.example.test"
 YM = "2026-03"
 
 COMPANY_KEYS = (
@@ -232,11 +234,16 @@ class ScaffoldCase(TestCase):
 			for name, builder in vars(keys).items()
 			if callable(builder) and not name.startswith("_") and name.endswith(("_key", "_keys"))
 		}
-		self.assertEqual(builders, {builder for builder, _ in COMPANY_KEYS} | SITE_KEYS.keys())
+		host_builders = {
+			"duck_reader_lease": keys.duck_reader_lease_keys,
+			"duck_host_split": keys.duck_host_split_key,
+		}
+		non_company_builders = SITE_KEYS.keys() | set(host_builders.values())
+		self.assertEqual(builders, {builder for builder, _ in COMPANY_KEYS} | non_company_builders)
 		self.assertIsInstance(keys.NON_COMPANY_KEYS, tuple)
-		self.assertEqual({builder for _, builder in keys.NON_COMPANY_KEYS}, set(SITE_KEYS))
-		self.assertEqual(len(keys.NON_COMPANY_KEYS), len(SITE_KEYS))
-		self.assertEqual(len({kind for kind, _ in keys.NON_COMPANY_KEYS}), len(SITE_KEYS))
+		self.assertEqual({builder for _, builder in keys.NON_COMPANY_KEYS}, non_company_builders)
+		self.assertEqual(len(keys.NON_COMPANY_KEYS), len(non_company_builders))
+		self.assertEqual(len({kind for kind, _ in keys.NON_COMPANY_KEYS}), len(non_company_builders))
 		prefix = keys.company_prefix(COMPANY) + ":"
 		results = set()
 		for builder, args in COMPANY_KEYS:
@@ -254,15 +261,27 @@ class ScaffoldCase(TestCase):
 			prefix + "book:token:settings:pcal-book-1:2026-03:due:2",
 		)
 		site_prefix = frappe.cache.make_key("").decode()
-		for _, builder in keys.NON_COMPANY_KEYS:
+		for builder, args in SITE_KEYS.items():
 			with self.subTest(builder=builder.__name__):
-				built = builder(*SITE_KEYS[builder])
+				built = builder(*args)
 				for result in (built,) if isinstance(built, str) else built:
 					self.assertTrue(result.startswith(site_prefix))
 					self.assertFalse(result.startswith(prefix))
 					self.assertNotIn(USER, result)
 					self.assertNotIn(result, results)
 					results.add(result)
+		registered = dict(keys.NON_COMPANY_KEYS)
+		for kind, builder in host_builders.items():
+			self.assertIs(registered[kind], builder)
+		leases = keys.duck_reader_lease_keys(HOST)
+		self.assertEqual(leases, [f"jpcal2:duck_reader:{HOST}:{index}" for index in range(READERS_PER_HOST)])
+		split = keys.duck_host_split_key(HOST).decode()
+		self.assertEqual(split, f"{site_prefix}jpcal2:duck_host_split:{HOST}")
+		for result in (*leases, split):
+			self.assertFalse(result.startswith(prefix))
+			self.assertNotIn(USER, result)
+			self.assertNotIn(result, results)
+			results.add(result)
 		self.assertEqual(len(keys.restricted_slot_keys()), constants.RESTRICTED_JOBS_PER_SITE)
 		self.assertEqual(len(keys.export_site_slot_keys()), constants.EXPORTS_PER_SITE)
 

@@ -12,6 +12,7 @@ from uuid import uuid4
 import frappe
 from erpnext.accounts.report.purchase_register import purchase_register
 from erpnext.accounts.report.sales_register import sales_register
+from erpnext.stock.doctype.item import item
 from frappe.model import naming
 
 from jarvis.payment_calendar.open_index import metrics
@@ -100,7 +101,7 @@ class TestMonthBookSite(TestCase):
 	@classmethod
 	def setUpClass(cls):
 		require_calendar_test_site()
-		cls.enterClassContext(freeze_site_time(datetime(2037, 3, 20, 12), naming))
+		cls.enterClassContext(freeze_site_time(datetime(2037, 3, 20, 12), naming, item))
 		user = frappe.session.user
 		frappe.set_user("Administrator")
 		cls.addClassCleanup(frappe.set_user, user)

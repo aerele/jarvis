@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 
 from jarvis.payment_calendar import read_log
 from jarvis.payment_calendar.open_index import (
@@ -60,7 +61,7 @@ class TestOpenReads(TestCase):
 	@classmethod
 	def setUpClass(cls):
 		require_calendar_test_site()
-		cls.enterClassContext(freeze_site_time(CLOCK, *_DELTA_CLOCKS, reconcile, connection_clock=True))
+		cls.enterClassContext(freeze_site_time(CLOCK, *_DELTA_CLOCKS, reconcile, item, connection_clock=True))
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		cls.fx = OpenFixtures(f"_JPC2_{uuid4().hex[:10]}")
@@ -302,7 +303,7 @@ class TestOpenReads(TestCase):
 	def test_late_commit_below_high_water_in_slack_tail(self):
 		# A second session owns the real uncommitted ledger rows while the updating job scans.
 		new_change = CLOCK + timedelta(minutes=2)
-		with freeze_site_time(new_change):
+		with freeze_site_time(new_change, item):
 			newer = self.fx.invoice(terms=0)
 		frappe.db.commit()
 		with self.fx.uncommitted_invoice() as older:

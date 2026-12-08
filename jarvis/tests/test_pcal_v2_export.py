@@ -22,6 +22,7 @@ from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 from frappe import translate
 from frappe.tests import test_api as frappe_test_api
 from pymysql.err import OperationalError
@@ -610,7 +611,7 @@ class TestExportLedger(V2ApiCase, TestCase):
 	def setUp(self):
 		super().setUp()
 		require_calendar_test_site()
-		self.enterContext(freeze_site_time(CLOCK, export, index_state, writer))
+		self.enterContext(freeze_site_time(CLOCK, export, index_state, writer, item))
 		self.addCleanup(self.assert_user_restored)
 		self.addCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")

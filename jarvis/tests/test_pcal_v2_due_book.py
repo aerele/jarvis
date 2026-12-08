@@ -16,6 +16,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 from frappe.model import naming
 
 from jarvis.payment_calendar.open_index import (
@@ -77,11 +78,13 @@ class TestDecimalShareSpike(TestCase):
 class TestDueBook(TestCase):
 	@classmethod
 	def setUpClass(cls):
+		from erpnext.stock.doctype.item import item
+
 		from jarvis.payment_calendar.v2 import due_book
 		from jarvis.tests.pcal_v2_due_fixtures import DueFixtures
 
 		require_calendar_test_site()
-		cls.enterClassContext(freeze_site_time(CLOCK, naming))
+		cls.enterClassContext(freeze_site_time(CLOCK, naming, item))
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		frappe.db.savepoint("pcal_due_book_class")
@@ -579,6 +582,7 @@ class TestDueBookTransitions(TestCase):
 			rebuild_flip,
 			state,
 			writer,
+			item,
 		)
 
 	def finish_rebuild(self):

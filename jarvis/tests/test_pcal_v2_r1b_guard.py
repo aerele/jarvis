@@ -36,10 +36,20 @@ FROZEN_METHODS = frozenset(
 		"set_preferences",
 	}
 )
-ENQUEUE_MODULES = ("payment_calendar/open_index/jobs.py", "payment_calendar/v2/jobs.py")
-SCHEDULE_GUARDED = ("jarvis.payment_calendar.v2",)
+ENQUEUE_MODULES = (
+	"payment_calendar/open_index/jobs.py",
+	"payment_calendar/v2/jobs.py",
+	"payment_calendar/duck/jobs.py",
+)
+SCHEDULE_GUARDED = ("jarvis.payment_calendar.v2", "jarvis.payment_calendar.duck")
 JANITOR = "jarvis.payment_calendar.v2.export_job.janitor"
-SWITCH_SCHEDULE = ("jarvis.payment_calendar.v2.warm.dispatch", JANITOR)
+SWITCH_SCHEDULE = (
+	"jarvis.payment_calendar.v2.warm.dispatch",
+	JANITOR,
+	"jarvis.payment_calendar.duck.jobs.scheduled_turns",
+	"jarvis.payment_calendar.duck.parity.weekly",
+	"jarvis.payment_calendar.duck.parity.janitor",
+)
 SQL_CLOCK = re.compile(r"\b(?:(?:CURDATE|NOW|UTC_TIMESTAMP)\s*\(|CURRENT_DATE\b)", re.IGNORECASE)
 SITE_PATH = re.compile(r"\bsites[/]")
 JOB_PATH = re.compile(r"jarvis\.payment_calendar(?:\.[a-zA-Z_]\w*){3,}")
@@ -158,6 +168,17 @@ class R1bGuardCase(TestCase):
 		else:
 			self.assertEqual(sorted(guarded), [])
 
+	def test_switch_schedule_paths_resolve(self):
+		from inspect import signature
+
+		import frappe
+
+		for path in SWITCH_SCHEDULE:
+			with self.subTest(path=path):
+				method = frappe.get_attr(path)
+				self.assertTrue(callable(method))
+				signature(method).bind()
+
 	def test_enqueue_only_in_enqueue_modules(self):
 		allowed = {APP_DIR / path for path in ENQUEUE_MODULES}
 		for path in sorted(_versioned_files() - allowed):
@@ -166,11 +187,21 @@ class R1bGuardCase(TestCase):
 			uses.update(_import_references(path, tree, *ENQUEUE_NAMES))
 			self.assertEqual(sorted(_location(path, node) for node in uses), [])
 
-	def test_no_duckdb_in_v2(self):
-		for path in _v2_files():
-			self.assertNotIn(
-				"duckdb", path.read_text(encoding="utf-8").lower(), str(path.relative_to(APP_DIR))
-			)
+	def test_duckdb_import_only_inside_files_or_gate_functions(self):
+		duck_dir = PCAL_DIR / "duck"
+		allowed = {duck_dir / "files.py", duck_dir / "gate.py"}
+		for path in sorted(PCAL_DIR.rglob("*.py")):
+			tree = _parse(path)
+			parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+			for alias, symbol in _imports(path, tree):
+				if symbol.split(".")[0] != "duckdb":
+					continue
+				with self.subTest(location=_location(path, alias)):
+					self.assertIn(path, allowed)
+					node = parents.get(alias)
+					while node is not None and not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+						node = parents.get(node)
+					self.assertIsNotNone(node)
 
 	def test_no_keys_helpers(self):
 		self._assert_no_names(_v2_files(), "get_keys", "delete_keys")

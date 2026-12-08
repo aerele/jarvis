@@ -28,7 +28,14 @@ from jarvis.payment_calendar.open_index.constants import (
 from jarvis.payment_calendar.open_index.constants import STATE_TABLE as TABLE
 from jarvis.payment_calendar.open_index.lock import Lock, LockLost
 
-JSON_COLUMNS = ("rebuild_start", "rebuild_checkpoint", "ple_cursor", "invoice_cursor", "reconcile_mark")
+JSON_COLUMNS = (
+	"rebuild_start",
+	"rebuild_checkpoint",
+	"ple_cursor",
+	"invoice_cursor",
+	"reconcile_mark",
+	"duck_build_progress",
+)
 # Every column of the state except `seen_set` (read on its own) and Frappe's own bookkeeping columns.
 STATE_COLUMNS = (
 	"company",
@@ -68,6 +75,41 @@ STATE_COLUMNS = (
 	"last_full_reconcile_at",
 	"last_opened",
 	"error_code",
+	"duck_pair_status",
+	"duck_reason",
+	"duck_active",
+	"duck_file_a",
+	"duck_file_b",
+	"duck_wm_a",
+	"duck_wm_b",
+	"duck_nonce_a",
+	"duck_nonce_b",
+	"duck_pair_id",
+	"duck_format",
+	"duck_token",
+	"duck_settings_fp",
+	"duck_p",
+	"duck_caught_up_at",
+	"duck_bytes",
+	"duck_published_bytes",
+	"duck_build_status",
+	"duck_build_file",
+	"duck_build_file2",
+	"duck_build_id",
+	"duck_build_nonce",
+	"duck_build_wm",
+	"duck_build_format",
+	"duck_build_token",
+	"duck_build_settings_fp",
+	"duck_build_p",
+	"duck_build_heartbeat",
+	"duck_build_recoveries",
+	"duck_build_failed_at",
+	"duck_rebuild_fp",
+	"duck_restore_nonce",
+	"duck_auto_day",
+	"duck_auto_count",
+	"duck_parity_at",
 	*JSON_COLUMNS,
 )
 # `writer_epoch` moves only through the lock grant; `company` is the name.

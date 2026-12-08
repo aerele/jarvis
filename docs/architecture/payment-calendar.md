@@ -2077,11 +2077,10 @@ after the delay.
 
 ### Check read limits and caches
 
-- A restricted read job stops when it reads more than 10,000 source rows (`RESTRICTED_READ_MAX_ROWS`).
-  The limit applies to the whole job. The job counts book rows, Open Item rows and invoice membership
-  rows before access checks. Each repeated read adds to the count. If the count goes over the limit,
-  the job stores an `invalid_request` reply with `retryable: false` for up to 300 seconds
-  (`RESTRICTED_TTL_S`). If the view has date filters, try a smaller range. If the read still fails,
+- A restricted read job has a limit of 50,000 rows per source read (`RESTRICTED_READ_MAX_ROWS`).
+  The job counts book rows, Open Item rows and invoice membership rows before access checks. If a
+  source read goes over the limit, the job stores an `invalid_request` reply with `retryable: false`
+  for up to 300 seconds (`RESTRICTED_TTL_S`). If the view has date filters, try a smaller range. If the read still fails,
   report the company digest and the affected view to the maintainers for a review of the limit.
 - A sorted key list holds up to 16 MiB (`KEY_LIST_MAX_BYTES`). Each key record must fit in 192 bytes
   (`KEY_RECORD_BYTES`). If the known row count exceeds the record budget, the request goes directly to
@@ -2177,3 +2176,154 @@ web workers. On a production bench that manages its processes, use `bench restar
 
 Queued v2 jobs can fail at import because the v2 code is gone. These import errors are harmless. After the
 export workers stop, you can delete the site's `private/jarvis_pcal_export/` stage folder.
+
+### Stop DuckDB totals
+
+DuckDB supplies daily and monthly Due and Posting totals when the site and file pass the checks.
+Lists, exports and outstanding figures use MariaDB. On a DuckDB miss, the request uses the usual
+book source chain. Check `source=duck` or the `month_sources` field for a DuckDB result. Count
+`duck_miss` entries by code to see why requests used a different source.
+
+Set `SITE` to the target site. Use the first command for one site. Use the second command for the
+bench. The bench command writes to `common_site_config.json`. Remove any site override of the same
+key if it prevents the bench value from taking effect.
+
+```bash
+bench --site "$SITE" set-config pcal_duckdb_disabled 1
+bench set-config -g pcal_duckdb_disabled 1
+```
+
+The next request and the next batch of a running job read the new value. The read timer interrupts
+an open web read after 3 seconds (`WEB_HOLD_S`). Wait for current jobs and readers to close the files
+before you remove them. To start DuckDB again, restore the previous config value at the same scope.
+If the key was absent, use `None` as the value to remove it.
+
+### Check DuckDB metrics and alerts
+
+In the `payment_calendar` INFO log, look for `pcal2_metrics` lines with `op=duck_build_slice`,
+`op=duck_turn`, `op=duck_parity` or `op=duck_restore`. Use `rows`, `ms` and `outcome` to check
+the work and the result. Use the company digest to match the lines. Keep company names, party names
+and amounts out of logs and error reports.
+
+| Miss code | Cause |
+| --- | --- |
+| `disabled` | The site or bench stop key is set. |
+| `not_built` | The site has no ready pair, or the pair has an old format, token or setting. |
+| `site_not_ok` | A site or file check failed. Find the `op=duck_site_check` line and read its `cause` field. |
+| `stale` | The active file is too old or too many turns could not flip the active slot. |
+| `unreadable` | The reader could not use the active file, or this host has a host-split flag. |
+| `lease_full` | All reader leases are in use, or Redis could not grant a lease. |
+| `lock_error` | A file lock or a conflicting DuckDB connection configuration prevented the open. |
+| `hold_timeout` | The web read reached its time limit. |
+| `replace_cap` | The request hit the change-set or row-budget limit, or it could not encode a change key. |
+
+The site check logs each cause at most once per day per site while Redis is available. If Redis is
+unavailable, each process limits its own log lines. The `cause` field gives one of these codes.
+
+| Cause code | Check |
+| --- | --- |
+| `native_import_error`, `native_import_os_error` | Check that DuckDB imports in the bench environment. |
+| `frappe_unsupported`, `frappe_wrapper_missing` | Check the Frappe release and its DuckDB module. |
+| `filesystem_unknown`, `network_filesystem` | Check that the private directory is on a recognized local volume. |
+| `isolation_not_rr` | Check the MariaDB session isolation level. DuckDB totals require REPEATABLE READ. |
+| `index_missing` | Check the standard Deleted Document index for this Frappe release. |
+| `low_disk` | Check the free space on the DuckDB volume. |
+| `path_error` | Check directory and file access, ownership and mode. |
+| `identity_error` | Check the DuckDB runtime and the site settings used by the totals. |
+
+In Jarvis Payment Calendar Index State, compare `duck_bytes` with `duck_published_bytes` to check
+file size and growth. Compare `duck_caught_up_at` with the current time to check age. Use turn
+outcomes and the company Redis key `duck_flip_misses` to check retries and consecutive misses.
+Use `duck_build_progress` and `duck_build_status` to check a build. A successful flip clears the
+miss count.
+
+| Alert kind | Action |
+| --- | --- |
+| `duck_unusable` | Check `duck_pair_status`, `duck_reason` and the related alert before you rebuild. |
+| `duck_flip_stalled` | Check the turn retry outcomes and lock activity. Run a turn after the lock becomes available. |
+| `duck_low_disk` | Free space on the volume that contains the files and spill directory. Run the job again. |
+| `duck_parity` | Check the difference against MariaDB and start a manual build. Include any direct Payment Schedule edits in the check. |
+| `duck_restore_rebuild` | Check the new build status and progress. Check the file volume for missing or damaged files. |
+| `duck_replace_cap` | Run a turn to reduce the set of invoice changes that the request must apply. |
+| `duck_stale` | Check the `long` queue for a stalled turn. Run a turn and check that `duck_caught_up_at` advances. |
+| `duck_build_failed` | Correct the failure in `duck_reason` and start a manual build. For `schedule_idx_duplicate`, check for two Payment Schedule rows with the same `idx` on one invoice. Automatic starts wait 24 hours after a build failure. |
+| `duck_host_split` | On a multi-host bench, set the bench stop key. Check that the reader and worker use the same local volume. Clear the host-split flag before you start DuckDB again. |
+| `duck_rebuild_cap` | Read `duck_reason` first and check the earlier build outcomes for the cause. The limit is three automatic rebuilds per company per day (`AUTO_REBUILDS_PER_DAY`). Start a manual build after you correct the cause, or let the next day's build replace the unusable pair. |
+| `duck_lease_full` | Check cache Redis and concurrent reads on the host. Check the related request times if all reader leases stay in use. |
+| `duck_lock_error` | Check the file reader and writer activity. Let the current job finish before you run a turn. |
+| `duck_read_error` | Check the Error Log and the directory ownership and access mode. Set the site stop key if the error repeats. |
+
+After you correct the volume, open `bench --site "$SITE" console`. Replace `READER_HOST` with the
+hostname of the affected reader. The key is `jpcal2:duck_host_split:<reader-host>` with the site's
+database prefix.
+
+```python
+import frappe
+from jarvis.payment_calendar.duck.gate import host_split_key
+
+frappe.cache.execute_command("DEL", host_split_key("READER_HOST"))
+```
+
+Restore the previous stop key value after you clear the flag.
+
+### Run a DuckDB job by hand
+
+Use the target company for `COMPANY`. For an active parity check, get the file name and nonce of the
+`duck_active` slot from Index State. Use those values for `FILE` and `NONCE`. A manual build can
+start during the automatic backoff. If it returns `running` or `resumed`, check the existing build.
+
+```bash
+bench --site "$SITE" execute jarvis.payment_calendar.duck.build.start_build --kwargs "{'company': 'COMPANY', 'reason': 'manual'}"
+bench --site "$SITE" execute jarvis.payment_calendar.duck.refresh.run_turn --kwargs "{'company': 'COMPANY'}"
+bench --site "$SITE" execute jarvis.payment_calendar.duck.parity.check --kwargs "{'company': 'COMPANY', 'target': 'active', 'name': 'FILE', 'nonce': 'NONCE'}"
+bench --site "$SITE" execute jarvis.payment_calendar.duck.parity.janitor
+```
+
+Run these jobs by hand before the switch. The switch adds `jarvis.payment_calendar.duck.jobs.scheduled_turns`,
+`jarvis.payment_calendar.duck.parity.weekly` and `jarvis.payment_calendar.duck.parity.janitor` to the schedule.
+
+### Remove DuckDB files
+
+1. Stop DuckDB for the site and wait for open readers and jobs to close the files.
+2. In the company's Index State row, get the names from `duck_file_a`, `duck_file_b`,
+   `duck_build_file` and `duck_build_file2`. Use only these names for that company.
+3. From `bench --site "$SITE" console`, run the commands below for each name marked for removal.
+   The helper checks the file path inside `sites/<site>/private/jarvis_pcal/` and removes the
+   database and its sidecars. Leave links in place for inspection.
+4. Restore the stop key to its prior value. A read that finds a missing active file uses the usual
+   book source chain and can queue a restore. Use the manual build command to start a rebuild yourself.
+
+```python
+from jarvis.payment_calendar.duck.files import delete_family
+from jarvis.payment_calendar.duck.lock import duck_lock
+from jarvis.payment_calendar.open_index.constants import LOCK_TIMEOUT_S
+
+with duck_lock("FILE", wait_s=LOCK_TIMEOUT_S):
+    delete_family("FILE")
+```
+
+A Company deletion, rename or Transaction Deletion Record removes the captured files after commit.
+The DuckDB janitor retries locked files when they are old enough and Index State no longer names them.
+It also clears old spill directories under `private/jarvis_pcal/tmp/`. Connections to the same database
+in one process share a spill directory. Each database uses a separate directory to prevent spill file
+collisions. Uninstall removes checked file families and spill files after Frappe removes Jarvis from
+the installed apps.
+
+### Revert R1c
+
+1. From the bench directory, set the stop key for each affected site. Wait for DuckDB jobs and
+   readers to release the files.
+
+   ```bash
+   bench --site "$SITE" set-config pcal_duckdb_disabled 1
+   ```
+
+2. Verify that `SITE` names the affected site. Remove its DuckDB files and spill directory.
+
+   ```bash
+   rm -r -- "sites/$SITE/private/jarvis_pcal"
+   ```
+
+3. Revert the PR and restart the workers. The revert removes DuckDB cleanup from the uninstall
+   hook and the Company purge. Any DuckDB files still on disk need manual removal. The R1c columns
+   stay in Index State. Queued DuckDB jobs can fail when they try to import the removed code.
