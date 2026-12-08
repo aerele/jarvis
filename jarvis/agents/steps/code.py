@@ -264,7 +264,9 @@ def _credit_check(ctx: StepContext, ref: str, items: list, inputs: dict, keep: s
 			owed[pair] = owed.get(pair, 0) + calculations.number(
 				row.get("outstanding_amount") or 0, "outstanding"
 			)
-	hidden = _hidden_invoices(readable, companies, seen)
+	# Only companies the person can read are counted, so an unreadable one always reads as
+	# "No Company has that name." (no existence oracle).
+	hidden = _hidden_invoices(readable, sorted(company_limits), seen)
 	out, kept = [], []
 	for i, (item, (customer, company)) in enumerate(zip(items, pairs, strict=True)):
 		try:
@@ -272,12 +274,12 @@ def _credit_check(ctx: StepContext, ref: str, items: list, inputs: dict, keep: s
 				raise calculations.Unanswerable(_("No Customer has that name."))
 			if not company:
 				raise calculations.Unanswerable(_("The item has no {0}.").format(inputs["company"]))
+			if company not in company_limits:
+				raise calculations.Unanswerable(_("No Company has that name."))
 			if (customer, company) in hidden:
 				# An answer from a part of the invoices could say "within limit" wrongly, so
 				# unknown is never an answer.
 				raise calculations.Unanswerable(_("I cannot see all invoices of this customer."))
-			if company not in company_limits:
-				raise calculations.Unanswerable(_("No Company has that name."))
 			own = _own_and_group(limits, group_limits, customers, customer, company)
 			cap = calculations.credit_limit(*own, company_limits.get(company))
 			value = item.get(inputs["amount"]) if isinstance(item, dict) else None
