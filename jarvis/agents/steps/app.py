@@ -78,6 +78,11 @@ NO_FIELDS = "None of the fields this step keeps are in what {0} sent back. It ha
 HEADER_WORDS = {"sender": "from", "from": "from", "subject": "subject", "date": "date", "to": "to"}
 TEXT_WORDS = ("snippet", "body", "text")
 MAX_KEYS_LISTED = 20
+# A text value that holds JSON (Gmail sends a thread's messages as one JSON text) is read as data
+# when it is at most this long. The parsed text is still outside text: nothing about the taint changes.
+MAX_PARSE_CHARS = 262144
+MAX_FLAT_ITEMS = 1000  # items a path that crosses lists may gather, before ``max_items`` cuts
+_MISSING = object()
 LISTED_KEY_RE = re.compile(r"[A-Za-z0-9_]{1,40}")
 SECRET_WORDS = ("token", "key", "secret", "password", "passwd", "auth", "credential", "bearer")
 # The sentences of a failure the broker or the app gave, by the key of ``connectors.plain_errors``
@@ -314,11 +319,11 @@ def _items(payload, params: dict, label: str) -> list:
 	"""The list of items in the answer: the answer itself when it is a list, else the list at
 	``items`` (a dot path), else the answer as ONE item. An answer that is not data is one item
 	with the key ``text``."""
-	from jarvis.agents import trigger_apps
-
 	path = params.get("items")
 	if path:
-		found = trigger_apps._at(payload, path)
+		found = _walk(payload, [p for p in path.split(".") if p][:3])
+		if found is _MISSING:
+			raise StepError("no_list", _(NO_PLACE).format(path, label))
 		if isinstance(found, dict):
 			return [found]
 		if not isinstance(found, list):
@@ -329,6 +334,43 @@ def _items(payload, params: dict, label: str) -> list:
 	if isinstance(payload, dict):
 		return [payload]
 	raise StepError("no_list", _(UNREADABLE).format(label))
+
+
+def _loose(value):
+	"""``value``, or what it holds when it is a short text that parses as a JSON object or list."""
+	if not isinstance(value, str) or len(value) > MAX_PARSE_CHARS:
+		return value
+	text = value.strip()
+	if text[:1] not in ("{", "["):
+		return value
+	try:
+		parsed = json.loads(text)
+	except (ValueError, RecursionError):
+		return value
+	return parsed if isinstance(parsed, (dict, list)) else value
+
+
+def _walk(value, keys: list):
+	"""``value`` at the dot path ``keys``, reading JSON text on the way and flattening lists: a
+	path that crosses a list gives the matching values of every entry in one list (``threads.messages``
+	is one item per message across all threads). ``_MISSING`` when no entry has the path."""
+	value = _loose(value)
+	if not keys:
+		return value
+	if isinstance(value, list):
+		out, seen = [], False
+		for entry in value:
+			found = _walk(entry, keys)
+			if found is _MISSING:
+				continue
+			seen = True
+			out.extend(found if isinstance(found, list) else [found])
+			if len(out) >= MAX_FLAT_ITEMS:
+				return out[:MAX_FLAT_ITEMS]
+		return out if seen else _MISSING
+	if isinstance(value, dict) and keys[0] in value:
+		return _walk(value[keys[0]], keys[1:])
+	return _MISSING
 
 
 def _shape(items: list, params: dict) -> list:
@@ -366,7 +408,7 @@ def _value_of(item: dict, field: str):
 	"""The item's value for ``field``: the key itself, then the same key in other letter case, then
 	(for a mail item) the common word mapped to a header or to the snippet."""
 	if item.get(field) is not None:
-		return item[field]
+		return _loose(item[field]) if field in ("payload", "headers") else item[field]
 	low = field.lower()
 	for key, value in item.items():
 		if isinstance(key, str) and key.lower() == low and value is not None:
@@ -386,8 +428,11 @@ def _value_of(item: dict, field: str):
 def _header(item: dict, name: str):
 	"""The value of mail header ``name`` in ``item.headers`` or ``item.payload.headers`` (a list of
 	{name, value}), or None."""
-	payload = item.get("payload")
-	for headers in (item.get("headers"), payload.get("headers") if isinstance(payload, dict) else None):
+	payload = _loose(item.get("payload"))
+	for headers in (
+		_loose(item.get("headers")),
+		_loose(payload.get("headers")) if isinstance(payload, dict) else None,
+	):
 		if not isinstance(headers, list):
 			continue
 		for h in headers:
