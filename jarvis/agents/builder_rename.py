@@ -15,9 +15,10 @@ from __future__ import annotations
 import frappe
 from frappe import _
 
+from jarvis.agents.agent_names import name_taken  # re-export: older imports use it here
+
 NOT_OPEN = "This card is no longer open."
 ONLY_NEW = "Only the name of a new agent can be changed on this card."
-TAKEN = "You already have an agent with this name. Pick another name."
 NO_CARD = "The card for this name could not be built, so the name was not changed."
 CHANGED = "This card changed. Open it again."
 
@@ -29,7 +30,7 @@ def rename(token: str, name, user: str) -> dict:
 	"""The new ``card`` (and ``name``) after ``user`` named the agent of waiting card ``token``.
 	Raises ``frappe.ValidationError`` with a plain sentence for a bad name and
 	``frappe.PermissionError`` when the card is not the person's own waiting save_agent create."""
-	from jarvis.agents import builder, builder_template_use, builder_templates
+	from jarvis.agents import agent_names, builder, builder_template_use, builder_templates
 	from jarvis.chat import confirm_card
 	from jarvis.chat.pending_actions import _seal, _store
 	from jarvis.jarvis.doctype.jarvis_pending_action.jarvis_pending_action import SUMMARY_MAX, plain_text
@@ -53,8 +54,7 @@ def rename(token: str, name, user: str) -> dict:
 		frappe.throw(_("Give the agent a name."))
 	if len(" ".join(name.split())) > builder.MAX_NAME:
 		frappe.throw(_("The agent name can be at most {0} characters.").format(builder.MAX_NAME))
-	if name_taken(name, user):
-		frappe.throw(_(TAKEN))
+	agent_names.require_free(name, user)
 	call = builder.precheck("save_agent", {**args, "agent_name": name})
 	if _other_keys(call) != _other_keys(args):
 		frappe.throw(_(CHANGED))
@@ -74,25 +74,6 @@ def rename(token: str, name, user: str) -> dict:
 	):
 		frappe.throw(_(NOT_OPEN), frappe.PermissionError)
 	return {"card": card, "name": call["agent_name"]}
-
-
-def _norm(name) -> str:
-	"""A name as compared: whitespace collapsed, case folded, Unicode compatibility folded."""
-	import unicodedata
-
-	return " ".join(unicodedata.normalize("NFKC", str(name or "")).split()).casefold()
-
-
-def name_taken(name, user: str) -> bool:
-	"""True when ``user`` already owns an agent with this name (the same owner only: a name
-	of another person's agent is never told). Duplicates break ``builder._own_agent_by_name``."""
-	from jarvis.agents import api_agents
-
-	wanted = _norm(name)
-	rows = frappe.get_list(
-		api_agents.DOCTYPE, filters={"owner": user}, fields=["agent_name"], limit_page_length=0
-	)
-	return any(_norm(r.agent_name) == wanted for r in rows)
 
 
 def _own_waiting_create(row, user: str) -> bool:

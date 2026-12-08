@@ -12,7 +12,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, card, guided_test, own_skills, routine_store
+from jarvis.agents import access, agent_names, card, guided_test, own_skills, routine_store
 from jarvis.chat import user_agents
 from jarvis.permissions import JARVIS_ACCESS_ROLES, refuse_in_tool_dispatch, require_jarvis_user
 
@@ -150,6 +150,7 @@ def create_agent(
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	name = (agent_name or "").strip()
+	agent_names.require_free(name, frappe.session.user)  # w74: the controller checks again under the lock
 	fields = {
 		"enabled": cint(enabled),
 		"instructions": compose_brief(name, job),
