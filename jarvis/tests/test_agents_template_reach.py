@@ -136,6 +136,29 @@ class TestGetTemplateWarnings(base.TemplateCase):
 		with only(), _as(base.STRANGER):
 			self.assertEqual(api.get_template(doc.name)["data"]["warnings"], [])
 
+	def test_get_template_carries_the_preview_and_saves_nothing_new(self):
+		doc = self.make()
+		snapshot = json.loads(frappe.db.get_value(TEMPLATE, doc.name, "snapshot_json"))
+		snapshot["agent"]["tools"] = ["get_list", "download_pdf", "propose_routine"]
+		snapshot["agent"]["apps"] = ["gmail"]
+		snapshot["routines"][0]["trigger"] = {"type": "schedule", "cron": "0 9 * * *"}
+		frappe.db.set_value(TEMPLATE, doc.name, "snapshot_json", strip.canonical(snapshot))
+		with _as(OWNER):
+			view = api.get_template(doc.name)["data"]
+		self.assertEqual(view["tool_groups"]["files"], ["download_pdf"])
+		self.assertEqual(view["tool_groups"]["routines"], ["propose_routine"])
+		self.assertEqual([a["key"] for a in view["apps"]], ["gmail"])
+		self.assertTrue(view["apps"][0]["label"])
+		self.assertEqual(view["routines"][0]["trigger"]["when"], "Every day at 9:00 AM")
+		stored = json.loads(frappe.db.get_value(TEMPLATE, doc.name, "snapshot_json"))
+		self.assertNotIn("when", stored["routines"][0]["trigger"])
+
+	def test_a_routine_with_no_start_says_it_runs_by_hand(self):
+		doc = self.make()
+		with _as(OWNER):
+			view = api.get_template(doc.name)["data"]
+		self.assertEqual(view["routines"][0]["trigger"]["when"], "Only when the person runs it")
+
 	def test_the_key_is_always_there_for_the_owner_too(self):
 		doc = self.make()
 		with only(), _as(OWNER):

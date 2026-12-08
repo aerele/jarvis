@@ -101,6 +101,34 @@
 					</template>
 				</section>
 
+				<!-- As the agent card (PendingCard): the apps with their names, then the tools by kind -->
+				<section v-if="appRows.length" data-part="apps" class="flex flex-col gap-1">
+					<h3 class="text-sm text-ink-gray-7">Apps</h3>
+					<ul class="list-disc pl-5 text-p-base text-ink-gray-8">
+						<li v-for="a in appRows" :key="a.key" data-app>{{ a.label || a.key }}</li>
+					</ul>
+				</section>
+
+				<section v-if="groupRows.length" data-part="tools" class="flex flex-col gap-1">
+					<h3 class="text-sm text-ink-gray-7">Tools</h3>
+					<template v-for="g in groupRows" :key="g.key">
+						<div class="flex items-center justify-between text-p-base text-ink-gray-8">
+							<span>{{ g.label }}</span>
+							<Badge
+								v-if="g.key === 'write'"
+								data-tools-can-change
+								label="Can change or send"
+								theme="orange"
+								variant="subtle"
+								size="sm"
+							/>
+						</div>
+						<ul class="list-disc pl-5 text-p-base text-ink-gray-8">
+							<li v-for="t in g.items" :key="t" data-tool>{{ t }}</li>
+						</ul>
+					</template>
+				</section>
+
 				<section v-if="skills.length" data-part="skills" class="flex flex-col gap-1">
 					<h3 class="text-sm text-ink-gray-7">Skills</h3>
 					<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
@@ -206,6 +234,21 @@ const questions = computed(() => (view.value && view.value.questions) || []);
 const routines = computed(() => (view.value && view.value.routines) || []);
 const skills = computed(() => (view.value && view.value.skills) || []);
 const warnings = computed(() => (view.value && view.value.warnings) || []);
+const appRows = computed(() => (view.value && view.value.apps) || []);
+const GROUPS = [
+	["read", "Reads"],
+	["write", "Changes or sends"],
+	["files", "Makes files"],
+	["routines", "Adds routines"],
+];
+const groupRows = computed(() => {
+	const g = (view.value && view.value.tool_groups) || {};
+	return GROUPS.filter(([k]) => (g[k] || []).length).map(([k, label]) => ({
+		key: k,
+		label,
+		items: g[k],
+	}));
+});
 const instructions = computed(() => agent.value.instructions || "");
 const whenOf = templateRoutineWhen;
 
@@ -215,7 +258,7 @@ const can = computed(() => {
 	const a = agent.value;
 	const n = (a.tools || []).length;
 	return [
-		...(a.apps || []).map((x) => `Uses ${x}`),
+		...(appRows.value.length ? [] : (a.apps || []).map((x) => `Uses ${x}`)),
 		...(n ? [`A custom set of ${n} tool${n === 1 ? "" : "s"}`] : []),
 	];
 });

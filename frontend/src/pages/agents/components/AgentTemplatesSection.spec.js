@@ -287,6 +287,40 @@ describe("AgentTemplatesSection: read view", () => {
 		expect(body.classes()).toContain("max-h-[60vh]");
 	});
 
+	it("shows the apps, the tools by kind and the server's words for when a routine starts", async () => {
+		const c = card("Plan");
+		fw.listTemplates.mockResolvedValue([c]);
+		fw.getTemplate.mockResolvedValue(
+			view(c, {
+				apps: [{ key: "gmail", label: "Gmail" }],
+				tool_groups: {
+					read: ["get_list"],
+					write: ["send_email"],
+					files: [],
+					routines: [],
+				},
+				routines: [
+					{
+						key: "r1",
+						title: "On mail",
+						trigger: { type: "app_event", when: "When something new arrives in Gmail" },
+					},
+				],
+			})
+		);
+		const w = await mountIt();
+		await w.find("[data-template='Plan'] [data-open]").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-part='apps']").text()).toContain("Gmail");
+		const tools = w.find("[data-part='tools']");
+		expect(tools.text()).toContain("Reads");
+		expect(tools.text()).toContain("Changes or sends");
+		expect(tools.find("[data-tools-can-change]").text()).toContain("Can change or send");
+		expect(tools.text()).not.toContain("Makes files");
+		expect(w.find("[data-routine]").text()).toContain("When something new arrives in Gmail");
+		expect(w.find("[data-part='can']").exists()).toBe(false);
+	});
+
 	it("hides the instructions when the API sends none", async () => {
 		const c = card("Mine");
 		fw.listTemplates.mockResolvedValue([c]);
