@@ -19,7 +19,6 @@ ROUTINE = "Jarvis Routine"
 HOLIDAYS = "AF Builder Holidays"
 REFUSED_KINDS = (
 	{"type": "state_reached", "event_doctype": "Note", "event_condition": {"title": "Open"}},
-	{"type": "app_event"},
 	{"type": "on_cancel"},
 	{"type": "every_full_moon"},
 )
@@ -57,7 +56,7 @@ class TestOnlyTheBuilderKinds(UpdateCase):
 			agent=self.agent.name,
 			title="Hook",
 			steps=NOTE_STEPS,
-			trigger={"type": "app_event"},
+			trigger={"type": "state_reached", "event_doctype": "Note"},
 		)
 		self.assertFalse(out["valid"])
 		self.assertEqual(out["problems"], [builder.OTHER_TRIGGER_KIND])
@@ -66,6 +65,7 @@ class TestOnlyTheBuilderKinds(UpdateCase):
 			"schedule",
 			"document_event",
 			"webhook",
+			"app_event",
 			"routine's screen",
 			"how_to.outside_text",
 		):

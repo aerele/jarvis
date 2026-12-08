@@ -95,6 +95,7 @@ For the steps and their settings, I first call `jarvis__propose_routine(agent=..
 with no steps. Its `outside_text` shows an order or other text from outside (a mail, a
 web form): a web call start, then the match steps and a draft. Never a mailbox check, and never a
 search of mail, apps or records for an example first: the text comes when the routine runs.
+If the person has the app connected (for example Gmail), the start can be `app_event` with `app` and a read `action`: a new mail starts it. It saves off, and the card asks first.
 
 Rules I follow:
 
