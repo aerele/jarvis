@@ -12,8 +12,9 @@ Each calculation reads and computes. It never writes. A routine step names it li
                 "keep": "order_qty"}}               the key the answer goes in
 
 ``per_item`` calculations answer once per item: the item comes back with the answer under
-``keep`` (an item the calculation cannot answer goes to the run's exceptions). The others
-answer over all the items at once (``total_per``). ``returns`` is what the answer is:
+``keep`` (an item the calculation cannot answer goes to the run's exceptions; ``join_rows`` gives
+back only the items that do not match). The others answer over all the items at once and make new
+rows (``total_per``, ``group_sum``, ``ageing_buckets``). ``returns`` is what the answer is:
 ``number``, ``rows`` or ``records_of <DocType>`` (a lookup: the answer names a record the
 routine read, so a write may link to it).
 
@@ -22,6 +23,7 @@ Numbers are computed with ``Decimal`` so a pack size never rounds one pack too m
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 
@@ -48,6 +50,9 @@ class Calculation:
 	# value against it): exact or unique match only, read as the run person (routine app steps
 	# design 5). The only lookups for which ``step_registry`` relaxes the think-fed refusal.
 	from_text: bool = False
+	# Inputs that name a key of the items of the step's ``join_from`` (``join_rows``), not of
+	# ``input_from``.
+	other_inputs: tuple[str, ...] = ()
 
 
 # The calculations
@@ -106,6 +111,200 @@ def total_per(items: list, key: str, value: str, keep: str) -> list[dict]:
 			continue
 		totals[item[key]] = totals.get(item[key], Decimal(0)) + amount
 	return [{key: k, keep: plain_number(v)} for k, v in totals.items()]
+
+
+def group_sum(items: list, key: str, value: str, keep: str, top=0, by_count=0) -> tuple[list[dict], list]:
+	"""Items grouped by ``key``: per group the sum of ``value`` (``keep``) and how many items it has
+	(``<keep>_count``), largest first (by the count when ``by_count`` is above 0), ties by key, at
+	most ``top`` groups (0 is all). Returns ``(rows, problems)``: ``problems`` are ``(index,
+	sentence)`` of the items left out (no key, or no number when it sums)."""
+	count_key = f"{keep}_count"
+	totals: dict = {}
+	counts: dict = {}
+	problems = []
+	counting = number(by_count, "by_count") > 0
+	for i, item in enumerate(items):
+		group = item.get(key) if isinstance(item, dict) else None
+		if group in (None, "") or not isinstance(group, str | int | float):
+			problems.append((i, _("The item has no {0}.").format(key)))
+			continue
+		try:
+			amount = number(item.get(value), value)
+		except Unanswerable as e:
+			if not counting:
+				problems.append((i, str(e)))
+				continue
+			amount = Decimal(0)
+		totals[group] = totals.get(group, Decimal(0)) + amount
+		counts[group] = counts.get(group, 0) + 1
+	order = sorted(totals, key=lambda g: (-(counts[g] if counting else totals[g]), str(g)))
+	limit = _whole(top, "top")
+	if limit > 0:
+		order = order[:limit]
+	return [{key: g, keep: plain_number(totals[g]), count_key: counts[g]} for g in order], problems
+
+
+# The four buckets of ``ageing_buckets``: fixed keys, whatever the edges (``bucket_1`` is 0 to
+# ``edge_1`` days, ``bucket_4`` is more than ``edge_3`` days).
+BUCKETS = ("bucket_1", "bucket_2", "bucket_3", "bucket_4")
+
+
+def ageing_buckets(
+	items: list, party: str, date: str, amount: str, keep: str, edge_1=30, edge_2=60, edge_3=90, today=None
+) -> tuple[list[dict], list]:
+	"""Per ``party``, the sum of ``amount`` in four buckets by the age of ``date`` in days on the
+	site's date (a date in the future is 0 days old): ``bucket_1`` 0 to ``edge_1``, ``bucket_2`` to
+	``edge_2``, ``bucket_3`` to ``edge_3``, ``bucket_4`` above; ``keep`` is the party's total. Rows
+	in the order each party first appears. Returns ``(rows, problems)`` as ``group_sum``."""
+	edges = [
+		_whole(edge, name) for edge, name in ((edge_1, "edge_1"), (edge_2, "edge_2"), (edge_3, "edge_3"))
+	]
+	problem = edges_problem(edges)
+	if problem:
+		raise Unanswerable(problem)
+	now = frappe.utils.getdate(today or frappe.utils.today())
+	rows: dict = {}
+	problems = []
+	for i, item in enumerate(items):
+		who = item.get(party) if isinstance(item, dict) else None
+		if who in (None, "") or not isinstance(who, str | int | float):
+			problems.append((i, _("The item has no {0}.").format(party)))
+			continue
+		try:
+			try:
+				age = days_overdue(item.get(date), now)
+			except Unanswerable:
+				raise Unanswerable(_("{0} is not a date.").format(date)) from None
+			value = number(item.get(amount), amount)
+		except Unanswerable as e:
+			problems.append((i, str(e)))
+			continue
+		bucket = BUCKETS[sum(1 for edge in edges if age > edge)]
+		row = rows.setdefault(who, {b: Decimal(0) for b in BUCKETS})
+		row[bucket] += value
+	return [
+		{party: who, **{b: plain_number(v) for b, v in row.items()}, keep: plain_number(sum(row.values()))}
+		for who, row in rows.items()
+	], problems
+
+
+def edges_problem(edges: list) -> str | None:
+	"""Why the bucket edges cannot be used (each a whole number above 0, each above the one before)."""
+	if any(e <= 0 for e in edges) or any(b <= a for a, b in itertools.pairwise(edges)):
+		return _("The bucket edges must be whole days above 0, each more than the one before.")
+	return None
+
+
+def credit_over(outstanding, amount, limit) -> int | float:
+	"""How much ``outstanding`` plus ``amount`` is above the credit ``limit``; 0 when it is not.
+	A limit of 0 or less is no limit (as ERPNext), so the answer is 0. Owes 800, new 300,
+	limit 1000: 100."""
+	cap = number(limit or 0, "credit_limit")
+	if cap <= 0:
+		return 0
+	over = number(outstanding or 0, "outstanding") + number(amount, "amount") - cap
+	return plain_number(over) if over > 0 else 0
+
+
+def credit_limit(own, group, group_bypass, company) -> Decimal:
+	"""ERPNext's order (``erpnext.selling.doctype.customer.customer.get_credit_limit``): the
+	customer's own limit for the company, else its Customer Group's unless the group bypasses the
+	check, else the Company's. 0 is no limit."""
+	for value, skip in ((own, False), (group, bool(group_bypass)), (company, False)):
+		if skip or value in (None, ""):
+			continue
+		cap = number(value, "credit_limit")
+		if cap:
+			return cap
+	return Decimal(0)
+
+
+def join_compare(
+	items: list, others: list, key: str, value: str, other_key: str, other_value: str, tolerance=0
+) -> tuple[list[tuple[int, Decimal, int]], list]:
+	"""The items of ``items`` that do not match ``others`` on the key: no other row has the same
+	key, or the item's ``value`` and the sum of ``other_value`` of the others with that key differ
+	by more than ``tolerance``. Returns ``(found, problems)``: ``found`` is ``(index, value minus
+	the others' sum, how many others match)``; ``problems`` as ``group_sum``. An item whose key
+	has another row with no number is a problem, never a match or a difference."""
+	allowed = number(tolerance, "tolerance")
+	sums: dict = {}
+	counts: dict = {}
+	bad: set = set()
+	for row in others:
+		got = _join_key(row.get(other_key) if isinstance(row, dict) else None)
+		if got is None:
+			continue
+		counts[got] = counts.get(got, 0) + 1
+		try:
+			sums[got] = sums.get(got, Decimal(0)) + number(row.get(other_value), other_value)
+		except Unanswerable:
+			bad.add(got)
+	found, problems = [], []
+	for i, item in enumerate(items):
+		got = _join_key(item.get(key) if isinstance(item, dict) else None)
+		if got is None:
+			problems.append((i, _("The item has no {0}.").format(key)))
+			continue
+		if got in bad:
+			problems.append((i, _("A matching row has no number in {0}.").format(other_value)))
+			continue
+		try:
+			mine = number(item.get(value), value)
+		except Unanswerable as e:
+			problems.append((i, str(e)))
+			continue
+		difference = mine - sums.get(got, Decimal(0))
+		if not counts.get(got) or abs(difference) > allowed:
+			found.append((i, difference, counts.get(got, 0)))
+	return found, problems
+
+
+def _join_key(value) -> str | None:
+	if value in (None, "") or isinstance(value, bool) or not isinstance(value, str | int | float):
+		return None
+	return str(value).strip() or None
+
+
+def _whole(value, what: str) -> int:
+	result = number(value, what)
+	if result != result.to_integral_value():
+		raise Unanswerable(_("{0} must be a whole number.").format(what))
+	return int(result)
+
+
+def added_keys(name: str, inputs: dict, keep) -> set | None:
+	"""The keys a calculation puts on each item it gives back: for a per-item one the answer
+	(``keep``, and ``<keep>_matches`` for ``join_rows``); for one that makes new rows, every key of
+	those rows. None when ``keep`` is not a text."""
+	if not isinstance(keep, str):
+		return None
+	if name == "join_rows":
+		return {keep, f"{keep}_matches"}
+	if name == "group_sum":
+		return {inputs.get("key"), keep, f"{keep}_count"} - {None}
+	if name == "ageing_buckets":
+		return {inputs.get("party"), keep, *BUCKETS} - {None}
+	if name == "total_per":
+		return {inputs.get("key"), keep} - {None}
+	return {keep}
+
+
+def settings_problem(name: str, settings: dict) -> str | None:
+	"""A plain sentence when the settings of ``name`` (with its defaults) cannot work together;
+	checked at save, so a routine never meets it at run."""
+	calc = get(name)
+	if calc is None:
+		return None
+	full = {k: settings.get(k, rule.get("default")) for k, rule in calc.settings.items()}
+	try:
+		if name == "ageing_buckets":
+			return edges_problem([_whole(full[k], k) for k in ("edge_1", "edge_2", "edge_3")])
+		if name == "group_sum":
+			_whole(full["top"], "top")
+	except Unanswerable as e:
+		return str(e)
+	return None
 
 
 CALCULATIONS: dict[str, Calculation] = {
@@ -183,6 +382,100 @@ CALCULATIONS: dict[str, Calculation] = {
 			returns="records_of Item",
 			tools=("get_list",),
 			example="SKU TSHIRT-RED-M: the Item TSHIRT-RED-M.",
+		),
+		Calculation(
+			"group_sum",
+			"Items grouped by a key: the total of a number per group (keep) and the count "
+			"(keep_count), largest first. top keeps that many groups (0 is all); by_count 1 sorts by "
+			"the count.",
+			("key", "value"),
+			{"top": {"above": -1, "default": 0}, "by_count": {"above": -1, "default": 0}},
+			per_item=False,
+			returns="rows",
+			example="Orders 100 and 50 for Asha, 30 for Ravi, top 1: Asha 150 (2 orders).",
+		),
+		Calculation(
+			"ageing_buckets",
+			"Per party, the amounts by the age of a date in days: bucket_1 0 to edge_1, bucket_2 to "
+			"edge_2, bucket_3 to edge_3, bucket_4 above; keep is the total.",
+			("party", "date", "amount"),
+			{
+				"edge_1": {"above": 0, "default": 30},
+				"edge_2": {"above": 0, "default": 60},
+				"edge_3": {"above": 0, "default": 90},
+			},
+			per_item=False,
+			returns="rows",
+			example="Asha owes 100 from 10 days ago and 50 from 95 days ago: bucket_1 100, bucket_4 50.",
+		),
+		Calculation(
+			"credit_check",
+			"How much a customer goes over their credit limit for the company with a new amount: the "
+			"open amount of their submitted Sales Invoices plus the new amount, minus the limit. 0 is "
+			"within the limit or no limit. It only marks the item.",
+			("customer", "company", "amount"),
+			tools=("get_list",),
+			example="Owes 800, new order 300, limit 1000: 100 over.",
+		),
+		Calculation(
+			"join_rows",
+			"The items that do not match a second read (join_from, an earlier erp.list with no "
+			"limit) on a key: no row there has the key, or the number differs from the sum there by "
+			"more than tolerance. keep is the difference, keep_matches how many rows there match.",
+			("key", "value", "other_key", "other_value"),
+			{"tolerance": {"above": -1, "default": 0}},
+			other_inputs=("other_key", "other_value"),
+			example="Bill line qty 10, received 8 for that PO line: kept, difference 2.",
+		),
+		Calculation(
+			"match_purchase_order",
+			"The one Purchase Order a text names by its number. Not cancelled. No match, or two, "
+			"sets the item aside.",
+			("text",),
+			returns="records_of Purchase Order",
+			tools=("get_list",),
+			from_text=True,
+			example="Text PUR-ORD-2026-00012: that Purchase Order, if you can read it.",
+		),
+		Calculation(
+			"match_sales_invoice",
+			"The one Sales Invoice a text names by its number. Not cancelled. No match, or two, "
+			"sets the item aside.",
+			("text",),
+			returns="records_of Sales Invoice",
+			tools=("get_list",),
+			from_text=True,
+			example="Text ACC-SINV-2026-00007: that Sales Invoice, if you can read it.",
+		),
+		Calculation(
+			"match_purchase_invoice",
+			"The one Purchase Invoice a text names by its number or the supplier's bill number. Not "
+			"cancelled. No match, or two, sets the item aside.",
+			("text",),
+			returns="records_of Purchase Invoice",
+			tools=("get_list",),
+			from_text=True,
+			example="Text INV-889: the Purchase Invoice with bill number INV-889, if exactly one has it.",
+		),
+		Calculation(
+			"match_project",
+			"The one Project a text names by its id or exactly its name. Not cancelled. No match, "
+			"or two, sets the item aside.",
+			("text",),
+			returns="records_of Project",
+			tools=("get_list",),
+			from_text=True,
+			example="Text Website Revamp: the Project named Website Revamp.",
+		),
+		Calculation(
+			"match_user",
+			"The one active system user a text names by email or exactly their full name. No "
+			"match, or two, sets the item aside.",
+			("text",),
+			returns="records_of User",
+			tools=("get_list",),
+			from_text=True,
+			example="Text Priya Raman: the user with that full name, if exactly one has it.",
 		),
 	)
 }

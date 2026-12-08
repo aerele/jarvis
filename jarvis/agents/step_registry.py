@@ -171,6 +171,7 @@ STEPS: dict[str, StepSpec] = {
 				inputs=_OBJ,
 				settings=_OBJ,
 				keep=_STR,
+				join_from=_STR,
 			),
 			"list",
 		),
@@ -1106,14 +1107,14 @@ def _calculation_source(rows_before: list, no: int, params: dict, label: str) ->
 
 	calc = calculations.get(params.get("method"))
 	keep = params.get("keep")
+	inputs = params.get("inputs") if isinstance(params.get("inputs"), dict) else {}
+	added = calculations.added_keys(calc.name, inputs, keep) if calc else None
 	if calc is None or not calc.per_item:
-		key = (params.get("inputs") or {}).get("key")
-		keys = {k for k in (key, keep) if isinstance(k, str)} if calc else None
-		return {"keys": keys or None, "root": None, "label": label}
+		return {"keys": {k for k in added or () if isinstance(k, str)} or None, "root": None, "label": label}
 	found = item_source(rows_before[: no - 1], params.get("input_from"))
 	keys = found.get("keys")
 	return {
-		"keys": ({*keys, keep} if keys is not None and isinstance(keep, str) else None),
+		"keys": ({*keys, *added} if keys is not None and added else None),
 		"root": found.get("root"),
 		"label": label,
 	}
@@ -1140,13 +1141,19 @@ def _check_calculation(n: int, params: dict, before: list) -> None:
 			)
 		)
 	found = item_source(before, params.get("input_from"))
-	keys = found.get("keys")
-	for key in inputs.values():
+	other = _check_join_from(n, calc, params, before)
+	for name, key in inputs.items():
+		source = other if name in calc.other_inputs else found
+		keys = source.get("keys")
 		if not isinstance(key, str) or not FIELD_RE.match(key):
 			frappe.throw(_("Step {0} has a bad item key in its inputs.").format(n))
 		if keys is not None and key not in keys:
-			frappe.throw(_(ASK_NOT_GIVEN).format(n, key, found.get("label") or _("an earlier step")))
+			frappe.throw(_(ASK_NOT_GIVEN).format(n, key, source.get("label") or _("an earlier step")))
+	keys = found.get("keys")
 	_check_calculation_settings(n, calc, params.get("settings") or {})
+	problem = calculations.settings_problem(calc.name, params.get("settings") or {})
+	if problem:
+		frappe.throw(_("Step {0}: {1}").format(n, problem))
 	keep = params.get("keep")
 	if not FIELD_RE.match(keep or "") or plan.is_system_field(keep) or (keys is not None and keep in keys):
 		frappe.throw(_("Step {0}: put the answer under a new key, not {1}.").format(n, keep))
@@ -1160,6 +1167,30 @@ def _check_calculation(n: int, params: dict, before: list) -> None:
 				n, calc.name
 			)
 		)
+
+
+def _check_join_from(n: int, calc, params: dict, before: list) -> dict:
+	"""``join_from`` of ``join_rows``: a whole earlier output (no ``.key``) of read data only (a
+	fetch, through checks and calculations; never a think step, an app's answer or what a web call
+	sent), because the taint walks follow ``input_from`` alone. Any other calculation has none.
+	Returns ``item_source`` of it (``{}`` when the calculation takes none)."""
+	join_from = params.get("join_from")
+	if not calc.other_inputs:
+		if join_from is not None:
+			frappe.throw(_("Step {0}: the calculation {1} takes no join_from.").format(n, calc.name))
+		return {}
+	if (
+		not isinstance(join_from, str)
+		or not OUT_RE.match(join_from)
+		or _producer_row(before, join_from) is None
+		or not _from_read_data(before, join_from)
+	):
+		frappe.throw(
+			_("Step {0}: {1} needs join_from, the output of an earlier step that read records.").format(
+				n, calc.name
+			)
+		)
+	return item_source(before, join_from)
 
 
 def _check_calculation_settings(n: int, calc, settings: dict) -> None:

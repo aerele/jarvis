@@ -19,6 +19,7 @@ from jarvis.agents.steps import StepContext, StepError, plain, plan
 
 LOOKUP_PAGE = 200
 TOO_MANY = "There are too many {0} records with these codes. Narrow the items first."
+JOIN_CUT = "The list to compare with has {0} rows or more, so it may be cut. Narrow that read first."
 
 
 def code_method(ctx: StepContext, params: dict):
@@ -29,13 +30,19 @@ def code_method(ctx: StepContext, params: dict):
 	inputs = params["inputs"]
 	keep = params["keep"]
 	items = ctx.items(ref)
-	if not calc.per_item:
+	settings = settings_of(calc, params)
+	if calc.name == "total_per":
 		return calculations.total_per(items, inputs["key"], inputs["value"], keep)
+	if calc.name in ("group_sum", "ageing_buckets"):
+		return _new_rows(ctx, calc.name, items, inputs, keep, settings)
+	if calc.name == "join_rows":
+		return _join_rows(ctx, ref, items, params, settings)
+	if calc.name == "credit_check":
+		return _credit_check(ctx, ref, items, inputs, keep)
 	if calc.from_text:
 		return _match_text(ctx, calc, ref, items, inputs, keep)
 	if calc.name == "match_items_by_code":
 		return _match_items(ctx, ref, items, inputs["code"], keep)
-	settings = settings_of(calc, params)
 	out, kept = [], []
 	for i, item in enumerate(items):
 		try:
@@ -49,6 +56,59 @@ def code_method(ctx: StepContext, params: dict):
 			)
 			continue
 		out.append({**item, keep: result})
+		kept.append(i)
+	_keep_lineage(ctx, ref, kept)
+	return out
+
+
+def _set_aside(ctx: StepContext, i: int, item, sentence: str, code: str = "") -> None:
+	entry = {"step_no": ctx.step_no, "item": i, "input": plan._trimmed(item), "errors": [sentence]}
+	ctx.exceptions.append({**entry, "code": code} if code else entry)
+
+
+def _new_rows(ctx: StepContext, name: str, items: list, inputs: dict, keep: str, settings: dict) -> list:
+	"""``group_sum`` and ``ageing_buckets``: new rows, from no one record (as ``total_per``). An
+	item they leave out goes to the run's exceptions, so a total never hides it."""
+	try:
+		if name == "group_sum":
+			rows, problems = calculations.group_sum(items, inputs["key"], inputs["value"], keep, **settings)
+		else:
+			rows, problems = calculations.ageing_buckets(
+				items, inputs["party"], inputs["date"], inputs["amount"], keep, **settings
+			)
+	except calculations.Unanswerable as e:
+		raise StepError("invalid_input", plain(str(e))) from None
+	for i, sentence in problems:
+		_set_aside(ctx, i, items[i], sentence)
+	return rows
+
+
+def _join_rows(ctx: StepContext, ref: str, items: list, params: dict, settings: dict) -> list:
+	"""``join_rows``: the items of ``ref`` that do not match the items of ``join_from`` (a read the
+	save checked is the site's own data). Each one comes back with the difference under ``keep``
+	and the count of matching rows under ``<keep>_matches``: the same records as before."""
+	inputs, keep = params["inputs"], params["keep"]
+	others = ctx.items(params.get("join_from") or "")
+	if len(others) >= ctx.max_items:
+		# A read stops at the item cap without saying so: a row past it would read as "no match".
+		raise StepError("too_much_data", _(JOIN_CUT).format(ctx.max_items))
+	try:
+		found, problems = calculations.join_compare(
+			items,
+			others,
+			inputs["key"],
+			inputs["value"],
+			inputs["other_key"],
+			inputs["other_value"],
+			**settings,
+		)
+	except calculations.Unanswerable as e:
+		raise StepError("invalid_input", plain(str(e))) from None
+	for i, sentence in problems:
+		_set_aside(ctx, i, items[i], sentence)
+	out, kept = [], []
+	for i, difference, matches in found:
+		out.append({**items[i], keep: calculations.plain_number(difference), f"{keep}_matches": matches})
 		kept.append(i)
 	_keep_lineage(ctx, ref, kept)
 	return out
@@ -119,6 +179,138 @@ def _items_by_code(ctx: StepContext, codes: list[str]) -> dict:
 	return by_code
 
 
+# The credit check (``credit_check``): what the customer owes, as the run person sees it, plus the
+# item's new amount, against ERPNext's credit limit for the company. Every read is ``get_list`` as
+# the run person, paged to the end: an answer is never given from a cut read. A customer they cannot
+# read reads like one that does not exist.
+
+MAX_PAGES = 10
+
+
+def _all_rows(ctx: StepContext, doctype: str, fields: list, filters: list, parent: str | None = None) -> list:
+	"""Every row of a ``get_list`` as the run person, at most ``MAX_PAGES`` pages; more is an error."""
+	rows: list = []
+	for page in range(MAX_PAGES):
+		args = {
+			"doctype": doctype,
+			"fields": fields,
+			"filters": filters,
+			"limit": LOOKUP_PAGE,
+			"list_mode": "list-page-v1",
+			"start": page * LOOKUP_PAGE,
+		}
+		if parent:
+			args["parent_doctype"] = parent
+		data = ctx.read("get_list", args)
+		coverage = data.get("coverage") if isinstance(data, dict) else None
+		if not isinstance(coverage, dict):
+			raise StepError("too_much_data", _(TOO_MANY).format(doctype))
+		rows += [r for r in data.get("rows") or [] if isinstance(r, dict)]
+		if not coverage.get("has_more"):
+			return rows
+	raise StepError("too_much_data", _(TOO_MANY).format(doctype))
+
+
+def _credit_check(ctx: StepContext, ref: str, items: list, inputs: dict, keep: str) -> list:
+	def text(item, name):
+		value = item.get(inputs[name]) if isinstance(item, dict) else None
+		return value.strip() if isinstance(value, str) and value.strip() else None
+
+	pairs = [(text(item, "customer"), text(item, "company")) for item in items]
+	names = sorted({c for c, _co in pairs if c})
+	companies = sorted({co for _c, co in pairs if co})
+	customers = (
+		{
+			r["name"]: r
+			for r in _all_rows(ctx, "Customer", ["name", "customer_group"], [["name", "in", names]])
+		}
+		if names
+		else {}
+	)
+	readable = sorted(customers)
+	groups = sorted({r.get("customer_group") for r in customers.values() if r.get("customer_group")})
+	limits = _limits(ctx, "Customer", readable, companies)
+	group_limits = _limits(ctx, "Customer Group", groups, companies)
+	# The Company's own limit is read only for the pairs with no customer or group limit.
+	needed = sorted(
+		{
+			company
+			for customer, company in pairs
+			if customer in customers
+			and company
+			and not calculations.credit_limit(
+				*_own_and_group(limits, group_limits, customers, customer, company), 0
+			)
+		}
+	)
+	company_limits = (
+		{
+			r["name"]: r.get("credit_limit")
+			for r in _all_rows(ctx, "Company", ["name", "credit_limit"], [["name", "in", needed]])
+		}
+		if needed
+		else {}
+	)
+	owed: dict = {}
+	if readable and companies:
+		for row in _all_rows(
+			ctx,
+			"Sales Invoice",
+			["name", "customer", "company", "outstanding_amount"],
+			[
+				["customer", "in", readable],
+				["company", "in", companies],
+				["docstatus", "=", 1],
+				["outstanding_amount", "!=", 0],
+			],
+		):
+			pair = (row.get("customer"), row.get("company"))
+			owed[pair] = owed.get(pair, 0) + calculations.number(
+				row.get("outstanding_amount") or 0, "outstanding"
+			)
+	out, kept = [], []
+	for i, (item, (customer, company)) in enumerate(zip(items, pairs, strict=True)):
+		try:
+			if customer not in customers:
+				raise calculations.Unanswerable(_("No Customer has that name."))
+			if not company:
+				raise calculations.Unanswerable(_("The item has no {0}.").format(inputs["company"]))
+			own = _own_and_group(limits, group_limits, customers, customer, company)
+			if company in needed and company not in company_limits:
+				raise calculations.Unanswerable(_("No Company has that name."))
+			cap = calculations.credit_limit(*own, company_limits.get(company))
+			value = item.get(inputs["amount"]) if isinstance(item, dict) else None
+			result = calculations.credit_over(owed.get((customer, company), 0), value, cap)
+		except calculations.Unanswerable as e:
+			_set_aside(ctx, i, item, str(e), "no_match" if customer not in customers else "")
+			continue
+		out.append({**item, keep: result})
+		kept.append(i)
+	_keep_lineage(ctx, ref, kept)
+	return out
+
+
+def _limits(ctx: StepContext, parent: str, names: list, companies: list) -> dict:
+	"""``{(parent name, company): row}`` of the Customer Credit Limit rows of ``names``."""
+	if not names or not companies:
+		return {}
+	rows = _all_rows(
+		ctx,
+		"Customer Credit Limit",
+		["parent", "company", "credit_limit", "bypass_credit_limit_check"],
+		[["parenttype", "=", parent], ["parent", "in", names], ["company", "in", companies]],
+		parent=parent,
+	)
+	return {(r.get("parent"), r.get("company")): r for r in rows}
+
+
+def _own_and_group(limits: dict, group_limits: dict, customers: dict, customer: str, company: str) -> tuple:
+	"""``(own limit, group limit, group bypass)`` of one customer for one company."""
+	own = limits.get((customer, company)) or {}
+	group = group_limits.get((customers[customer].get("customer_group"), company)) or {}
+	return own.get("credit_limit"), group.get("credit_limit"), group.get("bypass_credit_limit_check")
+
+
 def _keep_lineage(ctx: StepContext, ref: str, kept: list[int]) -> None:
 	"""The items that came back are the same records as before (one more key each)."""
 	ctx.out_sources[""] = plan.pick(plan.sources(ctx, ref), kept)
@@ -139,6 +331,28 @@ def _keep_lineage(ctx: StepContext, ref: str, kept: list[int]) -> None:
 # names only the matched record (never the longer one: no oracle for a record the person cannot read).
 
 PARTIES = {"match_customer": ("Customer", "customer_name"), "match_supplier": ("Supplier", "supplier_name")}
+# The record lookups by number or name: ``(doctype, the fields a text may equal, what it names)``.
+RECORDS = {
+	"match_purchase_order": ("Purchase Order", ("name",), "that number"),
+	"match_sales_invoice": ("Sales Invoice", ("name",), "that number"),
+	"match_purchase_invoice": ("Purchase Invoice", ("name", "bill_no"), "that number"),
+	"match_project": ("Project", ("name", "project_name"), "that name"),
+	"match_user": ("User", ("name", "full_name"), "that name or email"),
+}
+# The records a lookup may find: enabled ones, by type. Any type not named here has ``disabled``.
+LIVE = {
+	"Purchase Order": [["docstatus", "<", 2]],
+	"Sales Invoice": [["docstatus", "<", 2]],
+	"Purchase Invoice": [["docstatus", "<", 2]],
+	"Project": [["status", "!=", "Cancelled"]],
+	# Only people who log in to the desk, never Administrator or Guest.
+	"User": [
+		["enabled", "=", 1],
+		["user_type", "=", "System User"],
+		["name", "not in", ["Administrator", "Guest"]],
+	],
+}
+DISABLED = [["disabled", "=", 0]]
 MAX_TEXT = 140
 MAX_CANDIDATES = 5
 MAX_LONGER = 50
@@ -158,6 +372,8 @@ class _Match:
 def _match_text(ctx: StepContext, calc, ref: str, items: list, inputs: dict, keep: str) -> list:
 	if calc.name == "match_rows_to_items":
 		results = _match_lines(ctx, items, inputs["lines"])
+	elif calc.name in RECORDS:
+		results = _match_records(ctx, calc.name, items, inputs["text"])
 	else:
 		results = _match_parties(ctx, calc.name, items, inputs["text"])
 	out, kept, read = [], [], []
@@ -201,7 +417,7 @@ def _read_page(ctx: StepContext, doctype: str, fields: list, filters: list, limi
 		{
 			"doctype": doctype,
 			"fields": fields,
-			"filters": [*filters, ["disabled", "=", 0]],
+			"filters": [*filters, *LIVE.get(doctype, DISABLED)],
 			"limit": limit,
 			"list_mode": "list-page-v1",
 		},
@@ -299,6 +515,43 @@ def _match_parties(ctx: StepContext, method: str, items: list, key: str) -> list
 				out.append(_ambiguous(doctype, what, sorted(found)))
 				continue
 		out.append(_one(doctype, what, sorted(found)))
+	return out
+
+
+def _match_records(ctx: StepContext, method: str, items: list, key: str) -> list[_Match]:
+	"""Each item's text to the one record of ``RECORDS[method]`` whose number or name it equals, as
+	the run person (only records they can read are ever found, named or counted). After one match,
+	a longer record the raw text names whole ("PO-0001-1", an amended copy, for "PO-0001") makes
+	the item ambiguous, as for a party."""
+	from jarvis.agents.site_templates import strip
+
+	doctype, fields, what = RECORDS[method]
+	texts = [_clean(item.get(key)) if isinstance(item, dict) else "" for item in items]
+	wanted_all = sorted({t for t in texts if t and len(t) <= MAX_TEXT})
+	rows = []
+	for field in fields if wanted_all else ():
+		rows += _list_rows(ctx, doctype, list(dict.fromkeys(("name", *fields))), [[field, "in", wanted_all]])
+	others = tuple(f for f in fields if f != "name")
+	out, cache = [], {}
+	for item, text in zip(items, texts, strict=True):
+		if not isinstance(item, dict):
+			out.append(_aside("no_match", _("The item is not a record.")))
+			continue
+		if not text or len(text) > MAX_TEXT:
+			out.append(_aside("no_match", _("The item has no {0} to look up.").format(key)))
+			continue
+		wanted = strip.fold(text)
+		found = sorted(
+			{r["name"] for r in rows if any(strip.fold(str(r.get(f) or "")) == wanted for f in fields)}
+		)
+		if (
+			len(found) == 1
+			and not _EMAIL_RE.match(text)
+			and _longer_named(ctx, doctype, others, text, found, cache)
+		):
+			out.append(_ambiguous(doctype, _(what), found))
+			continue
+		out.append(_one(doctype, _(what), found))
 	return out
 
 
