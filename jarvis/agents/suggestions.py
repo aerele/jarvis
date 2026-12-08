@@ -18,7 +18,7 @@ in the per-turn note, and the server finds that line in the newest agent reply w
 carries ``offer = {feature}`` and the chat shows one small "Not now" button under it. Nothing is
 stored on the message and the browser never reads the model text. A reply that does not open with the
 line gets no button (the offer still stands as plain text). The button goes away once the person
-said "Not now" (the 30-day rule above), also after a reload.
+said "Not now" (the QUIET_DAYS rule above), also after a reload.
 
 "Share as a stack" (STK-8, M-127 P2) is the same path with one more feature, ``stack``, per routine.
 It stays OFF (``STACK_OFFER_READY``) until a share action exists for a person to land on: there is
@@ -39,7 +39,7 @@ from frappe.utils import getdate, nowdate
 from jarvis.agents import access
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
-QUIET_DAYS = 30
+QUIET_DAYS = 7  # owner 2026-12-08 (was 30)
 # The features an agent may suggest later, and their plain words in the per-turn note.
 FEATURES = {
 	"telegram": "Telegram",

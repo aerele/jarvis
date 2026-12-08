@@ -1,5 +1,5 @@
 """BASE-14 (M-132): the agent suggests a missing feature later, on a cue, and "Not now" keeps it
-quiet for 30 days for that person and agent.
+quiet for QUIET_DAYS (7) days for that person and agent.
 
 The pure rules run without rows; the endpoint and the per-turn note use the user agent fixtures.
 """
@@ -20,10 +20,10 @@ DAY = datetime.date(2026, 12, 6)
 
 
 class TestQuietRule(FrappeTestCase):
-	def test_not_now_holds_for_thirty_days_from_the_day_it_was_said(self):
+	def test_not_now_holds_for_quiet_days_from_the_day_it_was_said(self):
 		self.assertTrue(suggestions.is_quiet("2026-12-06", DAY))
-		self.assertTrue(suggestions.is_quiet(DAY - datetime.timedelta(days=29), DAY))
-		self.assertFalse(suggestions.is_quiet(DAY - datetime.timedelta(days=30), DAY))
+		self.assertTrue(suggestions.is_quiet(DAY - datetime.timedelta(days=suggestions.QUIET_DAYS - 1), DAY))
+		self.assertFalse(suggestions.is_quiet(DAY - datetime.timedelta(days=suggestions.QUIET_DAYS), DAY))
 		self.assertFalse(suggestions.is_quiet(DAY + datetime.timedelta(days=1), DAY))
 
 	def test_a_value_that_is_not_a_date_holds_nothing(self):
@@ -35,7 +35,7 @@ class TestQuietRule(FrappeTestCase):
 		saved = {
 			"jarvis_agent_not_now:a1:goal": "2026-12-01",
 			"jarvis_agent_not_now:a1:telegram": "2026-11-30",
-			"jarvis_agent_not_now:a1:computer": "2026-10-01",  # older than 30 days
+			"jarvis_agent_not_now:a1:computer": "2026-10-01",  # older than QUIET_DAYS
 			"jarvis_agent_not_now:a2:sharing": "2026-12-05",  # another agent
 		}
 		with patch("frappe.defaults.get_defaults_for", return_value=saved):
@@ -115,7 +115,9 @@ class TestNotNow(UserAgentCase):
 			out = suggestions.not_now(self.agent.name, "telegram")
 		self.assertEqual(out["data"]["feature"], "telegram")
 		today = frappe.utils.getdate(frappe.utils.nowdate())
-		self.assertEqual(out["data"]["quiet_until"], str(today + datetime.timedelta(days=30)))
+		self.assertEqual(
+			out["data"]["quiet_until"], str(today + datetime.timedelta(days=suggestions.QUIET_DAYS))
+		)
 		self.assertEqual(suggestions.quiet_features(self.agent.agent_id, OWNER), ["telegram"])
 		self.assertEqual(suggestions.quiet_features(self.agent.agent_id, OTHER), [])
 

@@ -148,7 +148,7 @@ WHEN_NOTE = (
 )
 # BASE-14 (M-132, step library design 3b): features are suggested later, by the agent, on a cue in
 # the person's words, at most one per chat (ASSUMED: the model keeps that count). What depends on
-# the person (owner or not, the suggestions they turned down for 30 days) is in the per-turn note.
+# the person (owner or not, the suggestions they turned down for QUIET_DAYS days) is in the per-turn note.
 SUGGEST_LEAD = "Offer what you lack only on a cue, once a chat: "
 # (cue words, feature) in the order said; each shows only while the agent lacks it.
 SUGGEST_TELEGRAM = "Telegram (on my phone)"
@@ -858,7 +858,7 @@ def _offer_note(agent_id: str, person: str, row, shared: bool) -> str:
 
 def _suggest_note(agent_id: str, person: str, shared: bool = False) -> str:
 	"""BASE-14: "; do not suggest Telegram to them for now" for the suggestions this person
-	turned down in the last 30 days, and sharing for an agent that is already ``shared``; ""
+	turned down in the last QUIET_DAYS (7) days, and sharing for an agent that is already ``shared``; ""
 	when none (or on any failure: the turn still runs)."""
 	try:
 		from jarvis.agents import suggestions
