@@ -45,6 +45,7 @@ from jarvis.chat import (
 	device,
 	directive_filter,
 	empty_reply_recovery,
+	history_recall,
 	seq_watermark,
 	txn,
 	vision,
@@ -1444,6 +1445,9 @@ class _PreparedPrompt:
 	drained_notes: list = field(default_factory=list)
 	drained_ids: list = field(default_factory=list)
 	shared_parts: tuple[str, str, str] | None = None
+	# The raw (head, rest) around the spot for a history hint line (after the [Context:]
+	# bracket). history_recall.place_hint cleans and checks it only when a hint is placed.
+	hint_split: tuple[str, str] | None = None
 
 
 def assemble_prompt(
@@ -1731,6 +1735,12 @@ def _assemble_prompt(
 				"rather than implying the answer came from the wiki.)"
 			)
 	shared_parts = None
+	# A request-local marker right after the [Context:] bracket (and its ground block): the
+	# spot where a history hint line can go. Never in shared chats (they carry their own
+	# history). It is removed below, so the sent message is the same with or without it.
+	hint_marker = (
+		"" if binding is not None else "\x00history-hint-" + frappe.generate_hash(length=32) + "\x00"
+	)
 	if binding is not None:
 		from jarvis.chat.collaboration_context import history_block
 
@@ -1762,7 +1772,7 @@ def _assemble_prompt(
 		f"[Context: today is {today}{locale_clause}{versions_clause}{assistant_name_clause}{persona_clause}; chat user: {_chat_user_identity(chat_user, user_message)}"
 		f"; conv: {conversation_id}{armed_run}{autorun_run}{auto_run}{armed_skill_run_clause}{drafting_clause}{live_draft_clause}{skill_clause}{learned_clause}"
 		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{notes_clause}]"
-		f"{ground_block}"
+		f"{ground_block}{hint_marker}"
 		f"\n\n{user_message or ''}"
 	)
 
@@ -1787,7 +1797,7 @@ def _assemble_prompt(
 	# vision-off PDF text fallback are inlined into user_message and leave
 	# vision_parts empty, so growth is the only signal that the send is big.
 	# Feeds _ack_timeout_s() below.
-	_prompt_chars_before_attachments = len(user_message)
+	_prompt_chars_before_attachments = len(user_message) - len(hint_marker)
 	from jarvis.chat.filebox_source import prepare_attachments as source_attachments
 
 	attachments = source_attachments(conv, attachments)
@@ -1802,7 +1812,13 @@ def _assemble_prompt(
 		prefix, prior, suffix = (directive_filter.clean_added(part) for part in (prefix, prior, suffix))
 		shared_parts = (prefix, prior, suffix)
 		user_message = prefix + _fence_untrusted(prior, "shared transcript") + suffix
+	hint_split = None
+	if hint_marker:
+		head, marker, rest = user_message.partition(hint_marker)
+		user_message = head + rest if marker else user_message
 	user_message = directive_filter.guard_turn_message(typed, user_message)
+	if hint_marker and marker and hint_marker not in rest:
+		hint_split = (head, rest)
 	inlined_prompt_chars = max(0, len(user_message) - _prompt_chars_before_attachments)
 	return _PreparedPrompt(
 		settings=settings,
@@ -1813,6 +1829,7 @@ def _assemble_prompt(
 		drained_notes=drained_notes,
 		drained_ids=drained_ids,
 		shared_parts=shared_parts,
+		hint_split=hint_split,
 	)
 
 
@@ -2159,8 +2176,12 @@ def handle_chat_send(payload: dict) -> None:
 				# with zero output leaves the prior reply as the newest
 				# transcript message). Best-effort: on failure the
 				# watermark stays 0 and recovery behaves as before.
+				_session_read = None
 				try:
-					_wm_msgs = sess.get_session_messages(conv.session_key, limit=5)
+					_wm_msgs = sess.get_session_messages(
+						conv.session_key, limit=history_recall.SESSION_READ_LIMIT
+					)
+					_session_read = _wm_msgs if isinstance(_wm_msgs, list) else None
 					watermark = max(
 						(
 							((m or {}).get(get_profile().message_metadata_key) or {}).get("seq", 0)
@@ -2176,6 +2197,18 @@ def handle_chat_send(payload: dict) -> None:
 						title="chat: seq watermark capture failed",
 						message=frappe.get_traceback(),
 					)
+				# History hint (fail-open), as the pump's prepare does; marks stored on a
+				# delivered send only.
+				user_message, _history_marks = history_recall.apply_hint(
+					user_message,
+					_ap.hint_split,
+					conversation_id,
+					conv.session_key,
+					_session_read,
+					message_id,
+					path="legacy",
+					run_id=run_id,
+				)
 				managed_attachments = _to_managed_attachments(vision_parts) if vision_parts else None
 				ack_timeout = _ack_timeout_s(len(managed_attachments or []), inlined_prompt_chars)
 				ack_timed_out = False
@@ -2219,6 +2252,9 @@ def handle_chat_send(payload: dict) -> None:
 				# dropping one.
 				if drained_notes and not ack_timed_out:
 					agent_notes.clear(conversation_id, drained_ids)
+				if _history_marks and not ack_timed_out and ack.get("status") != "ok":
+					# Not on a cached replay either: that send carried an earlier prompt.
+					history_recall.store_marks(conversation_id, _history_marks)
 				if ack_timed_out:
 					# Same park-and-recover path as a dropped stream, handled
 					# below AFTER this pool checkout releases the per-gateway

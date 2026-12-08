@@ -366,7 +366,7 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 		from jarvis.chat.collaboration import is_collaborative_session, legacy_session_user, resolve_binding
 
 		shared_session = is_collaborative_session(session_key)
-		if shared_session and tool in {"recall", "remember"}:
+		if shared_session and tool in _SHARED_CHAT_REFUSALS:
 			# This early shared-session refusal predates normal capability dispatch.
 			# Inspect the run before returning so a legacy Deposit bearer cannot use
 			# it to bypass the same metadata boundary as every other tool route.
@@ -385,7 +385,7 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 				tool, "PermissionError", actor=_activity_session_actor(session_key), channel="chat"
 			)
 			frappe.local.response.http_status_code = 403
-			return _error("PermissionError", "Private memory is unavailable in shared chats.")
+			return _error("PermissionError", _SHARED_CHAT_REFUSALS[tool])
 		# Custom App Learning has a private source-to-delegate data path. A shared
 		# conversation can never become that delegate, even for its metadata tool:
 		# the shared dispatcher must not see source names, source text, or Org-wiki
@@ -1459,6 +1459,37 @@ def _app_learning_safe_failure_result(tool: str, result):
 	return result
 
 
+# Tools a shared chat refuses before dispatch: each reads or writes one person's private
+# data (their memory, their own chat's transcript), which a shared session must never see.
+_SHARED_CHAT_REFUSALS = {
+	"recall": "Private memory is unavailable in shared chats.",
+	"remember": "Private memory is unavailable in shared chats.",
+	"get_conversation_history": "Chat history is not available in shared chats.",
+}
+
+
+def _history_receipt_payload(tool: str, args: dict, result: dict) -> tuple[dict, dict]:
+	"""Keep only counts of a ``get_conversation_history`` result in the stored receipt and its
+	realtime event. The model still gets the full page; storing it would copy the transcript
+	into itself on every call."""
+	if str(tool or "").removeprefix("jarvis__") != "get_conversation_history":
+		return args, result
+	if not isinstance(result, dict) or not result.get("ok"):
+		return args, result
+	data = result.get("data") if isinstance(result.get("data"), dict) else {}
+	rows = data.get("rows") if isinstance(data.get("rows"), list) else []
+	seqs = [r.get("seq") for r in rows if isinstance(r, dict)]
+	return args, {
+		"ok": True,
+		"data": {
+			"first_seq": seqs[0] if seqs else None,
+			"last_seq": seqs[-1] if seqs else None,
+			"row_count": len(rows),
+			"has_more": bool(data.get("has_more")),
+		},
+	}
+
+
 def _app_learning_receipt_payload(tool: str, args: dict, result: dict) -> tuple[dict, dict]:
 	"""Remove app-learning material before transcript/realtime persistence.
 
@@ -1515,6 +1546,7 @@ def _persist_and_publish_tool_call(
 	Best-effort: if no conversation owns this session_key, return silently.
 	"""
 	args, result = _app_learning_receipt_payload(tool, args, result)
+	args, result = _history_receipt_payload(tool, args, result)
 	conv_name = frappe.db.get_value("Jarvis Conversation", {"session_key": session_key}, "name")
 	if not conv_name:
 		return

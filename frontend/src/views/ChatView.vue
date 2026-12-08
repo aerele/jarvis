@@ -6216,6 +6216,7 @@ const TOOL_PHRASES = {
 	get_file_pages: "Reading the document",
 	run_method: "Running the operation",
 	get_linked_docs: "Finding linked records",
+	get_conversation_history: "Looking back through this chat",
 	bash: "Reading reference material",
 	exec: "Reading reference material",
 	browser: "Browsing the web",
