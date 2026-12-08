@@ -8,11 +8,10 @@ import json
 import statistics
 import time
 from contextlib import contextmanager
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest import TestCase
+from unittest.mock import patch
 
 import frappe
-from frappe.model.meta import Meta
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis import telemetry
@@ -67,14 +66,35 @@ def _bracket(prompt: str) -> str:
 	return prompt[start : prompt.index("]\n", start)]
 
 
-class _SwitchCase(FrappeTestCase):
-	"""Savepoint-scoped switch value; the clause reads it live from the database."""
+class TestHandoffClause(TestCase):
+	def clause(self, context=CAP, seed_origin="human"):
+		return turn_handler._payment_calendar_clause(CHAT_USER, {}, None, context, seed_origin, None)
 
+	def test_handoff_still_needs_capability_scope_visibility(self):
+		with (
+			patch.object(turn_handler, "_visible_as", return_value=True) as visible,
+			patch.object(turn_handler, "_record_pc_handoff"),
+		):
+			self.assertEqual(self.clause(context={}), "")
+			self.assertEqual(self.clause(seed_origin="agent"), "")
+			visible.assert_not_called()
+			visible.return_value = False
+			self.assertEqual(self.clause(), "")
+			visible.assert_called_once_with(CHAT_USER)
+
+	def test_hint_text_unchanged(self):
+		with (
+			patch.object(turn_handler, "_visible_as", return_value=True),
+			patch.object(turn_handler, "_record_pc_handoff"),
+		):
+			self.assertEqual(self.clause(), CLAUSE)
+
+
+class _ClauseCase(FrappeTestCase):
 	def setUp(self):
 		super().setUp()
 		frappe.set_user("Administrator")
 		frappe.db.savepoint("pc_handoff_clause")
-		self.set_switch(1)
 		forget_visibility(CHAT_USER)
 
 	def tearDown(self):
@@ -83,12 +103,8 @@ class _SwitchCase(FrappeTestCase):
 		forget_visibility(CHAT_USER)
 		super().tearDown()
 
-	@staticmethod
-	def set_switch(value):
-		frappe.db.set_single_value(SETTINGS, SWITCH, value)
 
-
-class TestClauseGates(_SwitchCase):
+class TestClauseGates(_ClauseCase):
 	def clause(self, **kw):
 		args = {
 			"chat_user": CHAT_USER,
@@ -114,18 +130,9 @@ class TestClauseGates(_SwitchCase):
 			yield spy
 
 	def test_switch_off_returns_before_visibility_is_evaluated(self):
-		self.set_switch(0)
-		with self.visible() as spy:
+		with patch.object(turn_handler, "PAYMENT_CALENDAR_HANDOFF_ON", False), self.visible() as spy:
 			self.assertEqual(self.clause(), "")
 		spy.assert_not_called()
-
-	def test_the_switch_is_read_live_on_every_call(self):
-		with self.visible():
-			self.assertEqual(self.clause(), CLAUSE)
-			self.set_switch(0)
-			self.assertEqual(self.clause(), "")
-			self.set_switch(1)
-			self.assertEqual(self.clause(), CLAUSE)
 
 	def test_no_capability_means_no_hint(self):
 		for context in (
@@ -213,9 +220,8 @@ class TestClauseGates(_SwitchCase):
 	def test_the_cache_never_bypasses_the_switch_or_the_gates(self):
 		with self.visible():
 			self.assertEqual(self.clause(), CLAUSE)
-			self.set_switch(0)
-			self.assertEqual(self.clause(), "")
-			self.set_switch(1)
+			with patch.object(turn_handler, "PAYMENT_CALENDAR_HANDOFF_ON", False):
+				self.assertEqual(self.clause(), "")
 			self.assertEqual(self.clause(context={}), "")
 			self.assertEqual(self.clause(conv=_conv("dashboards")), "")
 
@@ -256,41 +262,16 @@ class TestClauseGates(_SwitchCase):
 		)
 
 	def test_a_failing_switch_read_is_swallowed_the_same_way(self):
-		broken = SimpleNamespace(get=MagicMock(side_effect=RuntimeError("db")))
-		with patch(REPORTER) as reporter, self.visible() as spy:
-			self.assertEqual(self.clause(settings=broken), "")
-		spy.assert_not_called()
-		self.assertEqual(reporter.call_args.kwargs["kind"], "payment_calendar_handoff:clause")
-
-	def test_a_missing_switch_field_before_migrate_is_off_without_error_or_log(self):
-		has_field = Meta.has_field
 		with (
 			patch.object(
-				Meta, "has_field", autospec=True, side_effect=lambda m, f: f != SWITCH and has_field(m, f)
+				turn_handler, "payment_calendar_handoff_enabled", side_effect=RuntimeError("switch")
 			),
 			patch(REPORTER) as reporter,
-			patch.object(telemetry, "_emit") as emit,
 			self.visible() as spy,
 		):
 			self.assertEqual(self.clause(), "")
 		spy.assert_not_called()
-		reporter.assert_not_called()
-		emit.assert_not_called()
-
-	def test_the_switch_is_read_from_the_passed_settings_not_a_second_query(self):
-		self.set_switch(0)
-		on = _settings()
-		on.set(SWITCH, 1)  # the document this turn loaded says on, whatever a cache says
-		with patch.object(frappe.db, "get_single_value") as get_single, self.visible():
-			self.assertEqual(self.clause(settings=on), CLAUSE)
-		get_single.assert_not_called()
-
-	def test_a_new_turn_sees_a_flipped_switch_because_the_settings_read_is_fresh(self):
-		with self.visible():
-			self.assertEqual(self.clause(settings=_settings()), CLAUSE)
-			self.set_switch(0)
-			frappe.db.value_cache.clear()
-			self.assertEqual(self.clause(settings=_settings()), "")
+		self.assertEqual(reporter.call_args.kwargs["kind"], "payment_calendar_handoff:clause")
 
 	def test_the_visibility_cache_leaves_no_local_copy_and_expires_in_redis_only(self):
 		with self.visible() as spy:
@@ -325,7 +306,7 @@ class TestClauseGates(_SwitchCase):
 		self.assertEqual(log_error.call_count, 1)
 
 
-class TestHintTelemetry(_SwitchCase):
+class TestHintTelemetry(_ClauseCase):
 	def emitted(self, **kw):
 		forget_visibility(CHAT_USER)
 		with patch.object(telemetry, "_emit") as emit:
@@ -369,10 +350,9 @@ class TestHintTelemetry(_SwitchCase):
 
 	def test_switch_off_and_scope_exclusions_record_nothing(self):
 		with patch(VISIBLE, return_value=True):
-			self.set_switch(0)
-			_, entries = self.emitted()
-			self.assertEqual(entries, [])
-			self.set_switch(1)
+			with patch.object(turn_handler, "PAYMENT_CALENDAR_HANDOFF_ON", False):
+				_, entries = self.emitted()
+				self.assertEqual(entries, [])
 			_, entries = self.emitted(conv=_conv("dashboards"))
 			self.assertEqual(entries, [])
 
@@ -392,7 +372,7 @@ class TestHintTelemetry(_SwitchCase):
 			self.assertEqual(self.clause(), CLAUSE)
 
 
-class TestGotoCount(_SwitchCase):
+class TestGotoCount(_ClauseCase):
 	def count(self, reply, conversation=None, run_id=None):
 		with patch.object(telemetry, "_emit") as emit:
 			telemetry.record_pc_handoff_goto(reply, conversation, run_id)
@@ -514,7 +494,6 @@ class TestGotoCount(_SwitchCase):
 	def test_the_finalize_hook_does_nothing_and_reads_nothing_while_the_switch_is_off(self):
 		from jarvis.chat import finalize
 
-		self.set_switch(0)
 		ctx = finalize._Ctx(
 			run_id="r-off",
 			turn={"assistant_message": "m1"},
@@ -524,6 +503,7 @@ class TestGotoCount(_SwitchCase):
 			payload={},
 		)
 		with (
+			patch.object(turn_handler, "PAYMENT_CALENDAR_HANDOFF_ON", False),
 			patch.object(frappe.db, "get_value") as get_value,
 			patch.object(telemetry, "_emit") as emit,
 		):
@@ -599,8 +579,10 @@ class TestGotoCount(_SwitchCase):
 			turn_handler._record_pc_handoff_goto({"content": reply, "error": ""})  # must not raise
 
 	def test_the_legacy_goto_count_is_skipped_while_the_switch_is_off(self):
-		self.set_switch(0)
-		with patch.object(telemetry, "_emit") as emit:
+		with (
+			patch.object(turn_handler, "PAYMENT_CALENDAR_HANDOFF_ON", False),
+			patch.object(telemetry, "_emit") as emit,
+		):
 			turn_handler._record_pc_handoff_goto({"content": self.fence(), "error": ""}, "c", "r")
 		emit.assert_not_called()
 
@@ -725,7 +707,7 @@ class TestSendPath(_AdmissionTestCase):
 		self.assertEqual(dispatch.call_args.args[0]["context"], CAP_ONLY_CONTEXT)
 
 
-class TestPromptAssembly(_SwitchCase):
+class TestPromptAssembly(_ClauseCase):
 	"""The clause inside the real prompt, for the chat user, on every transport."""
 
 	def make_turn(self, owner, origin="human", origin_page=""):
@@ -767,6 +749,7 @@ class TestPromptAssembly(_SwitchCase):
 	def test_prompt_bytes_differ_only_by_the_clause_line(self):
 		fixed = frappe.utils.now_datetime()
 		with patch(VISIBLE, return_value=True), patch("frappe.utils.now_datetime", return_value=fixed):
+			frappe.db.set_single_value(SETTINGS, SWITCH, 0)
 			conv, msg = self.make_turn(CHAT_USER)
 
 			def build():
@@ -780,16 +763,18 @@ class TestPromptAssembly(_SwitchCase):
 				).user_message
 
 			on = build()
-			self.set_switch(0)
-			off = build()
+			with patch.object(turn_handler, "PAYMENT_CALENDAR_HANDOFF_ON", False):
+				off = build()
 		self.assertIn(CLAUSE, on)
 		self.assertNotIn(HINT, off)
 		self.assertEqual(on.replace(CLAUSE, "", 1), off)
 
 	def test_a_capability_only_context_adds_nothing_with_the_switch_off(self):
 		fixed = frappe.utils.now_datetime()
-		self.set_switch(0)
-		with patch("frappe.utils.now_datetime", return_value=fixed):
+		with (
+			patch.object(turn_handler, "PAYMENT_CALENDAR_HANDOFF_ON", False),
+			patch("frappe.utils.now_datetime", return_value=fixed),
+		):
 			conv, msg = self.make_turn(CHAT_USER)
 			outputs = [
 				turn_handler.assemble_prompt(
@@ -857,7 +842,6 @@ class TestChatUserIdentity(FrappeTestCase):
 		frappe.db.savepoint("pc_handoff_identity")
 		visibility.reset_contract_cache()
 		self.fx = CalendarFixtures()
-		frappe.db.set_single_value(SETTINGS, SWITCH, 1)
 		self.seer = self.user("Jarvis User", "Accounts User")
 		self.blind = self.user("Jarvis User", "HR Manager")
 		self.other = self.user("Jarvis User", "HR Manager")

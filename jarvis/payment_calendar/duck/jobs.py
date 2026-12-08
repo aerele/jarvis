@@ -2,7 +2,6 @@
 
 from hashlib import sha256
 from time import monotonic, sleep
-from traceback import extract_tb, format_list
 from uuid import uuid4
 
 import frappe
@@ -20,10 +19,9 @@ from jarvis.payment_calendar.duck.constants import (
 	HOST_SPLIT_TTL_S,
 )
 from jarvis.payment_calendar.errors import TIMEOUTS
+from jarvis.payment_calendar.open_index import bench_slots, keys, metrics, state
 from jarvis.payment_calendar.open_index import jobs as index_jobs
-from jarvis.payment_calendar.open_index import keys, metrics, state
 from jarvis.payment_calendar.open_index.constants import STATE_TABLE
-from jarvis.payment_calendar.v2 import bench_slots
 
 METHODS = {
 	"build_slice": "jarvis.payment_calendar.duck.job_entries.job_build_slice",
@@ -162,22 +160,13 @@ def scheduled_turns():
 			except TIMEOUTS:
 				raise
 			except Exception as exc:
-				# The exception text or its locals can contain accounting data.
-				trace = "".join(format_list(extract_tb(exc.__traceback__)))
-				try:
-					frappe.log_error(
-						title=metrics.error_title("duck_scheduled_turns"),
-						message=f"{trace}{type(exc).__name__}",
-						defer_insert=True,
-					)
-				except TIMEOUTS:
-					raise
-				except Exception as log_error:
-					frappe.logger("payment_calendar").warning(
-						"pcal2 duck scheduled_turns error log class=%s", type(log_error).__name__
-					)
-				finally:
-					frappe.db.rollback()
+				failure = exc
+			else:
+				continue
+			try:
+				index_jobs.log_scheduled_failure("duck_scheduled_turns", failure)
+			finally:
+				frappe.db.rollback()
 
 
 def run_parity(

@@ -254,32 +254,60 @@ describe("Payment Calendar v2 endpoint transport (contract section 8)", () => {
 		}
 	);
 
-	it("maps an unusable answer to internal_error and an offline browser to network_error", async () => {
+	it("reports internal_error for each unusable answer", async () => {
 		production(async () => answer({ body: { message: "<html>" } }));
 		await expect(getOverview({ company })).resolves.toMatchObject({ code: "internal_error" });
+		expect(report).toHaveBeenCalledTimes(1);
 		production(async () => answer());
 		await expect(getOverview({ company })).resolves.toMatchObject({ code: "internal_error" });
+		expect(report).toHaveBeenCalledTimes(2);
+	});
+
+	it("returns network_error without a report when the browser is offline", async () => {
 		production(async () => {
 			throw new TypeError("Failed to fetch");
 		});
-		await expect(getOverview({ company })).resolves.toMatchObject({ code: "internal_error" });
 		const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
 		await expect(getOverview({ company })).resolves.toMatchObject({
 			code: "network_error",
 			retryable: true,
 		});
 		online.mockRestore();
-		expect(report).toHaveBeenCalledTimes(4);
+		expect(report).not.toHaveBeenCalled();
 	});
 
-	it("gives up on a request that gets no answer after the timeout", async () => {
+	it("returns network_error without a report when fetch rejects with TypeError while online", async () => {
+		const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+		production(async () => {
+			throw new TypeError("Failed to fetch");
+		});
+		const result = await getOverview({ company });
+		online.mockRestore();
+		expect(result).toMatchObject({ ok: false, code: "network_error" });
+		expect(report).not.toHaveBeenCalled();
+	});
+
+	it("reports internal_error when a successful response has a null JSON body", async () => {
+		production(async () => answer({ body: null }));
+		await expect(getOverview({ company })).resolves.toMatchObject({
+			ok: false,
+			code: "internal_error",
+		});
+		expect(report).toHaveBeenCalledTimes(1);
+		expect(report).toHaveBeenCalledWith(
+			expect.objectContaining({
+				error_code: "internal_error",
+				message: "get_overview: TypeError",
+			})
+		);
+	});
+
+	it("reports a request that gets no answer after the timeout", async () => {
 		vi.useFakeTimers();
 		production(
 			(url, { signal }) =>
 				new Promise((resolve, reject) =>
-					signal.addEventListener("abort", () =>
-						reject(Object.assign(new Error("aborted"), { name: "AbortError" }))
-					)
+					signal.addEventListener("abort", () => reject(new TypeError("aborted")))
 				)
 		);
 		const pending = getOverview({ company });
@@ -290,6 +318,10 @@ describe("Payment Calendar v2 endpoint transport (contract section 8)", () => {
 		expect(settled).toBe(false);
 		await vi.advanceTimersByTimeAsync(1);
 		await expect(pending).resolves.toMatchObject({ code: "network_error" });
+		expect(report).toHaveBeenCalledTimes(1);
+		expect(report).toHaveBeenCalledWith(
+			expect.objectContaining({ error_code: "network_error" })
+		);
 	});
 
 	it("downloads the unchanged file, keeping only an allowed file name", async () => {

@@ -4,10 +4,11 @@ Run: bench --site test_jarvis run-tests --module jarvis.tests.test_pcal_v2_gate_
 """
 
 from unittest import TestCase
+from unittest.mock import patch
 
 import frappe
 
-from jarvis.payment_calendar import pcal_gate
+from jarvis.payment_calendar import api_v2, pcal_gate
 from jarvis.payment_calendar.pcal_gate import MaskedField
 from jarvis.tests.payment_calendar_fixtures import CalendarFixtures, require_calendar_test_site
 from jarvis.tests.pcal_v2_majors import major_only
@@ -65,6 +66,7 @@ class GateCase(TestCase):
 
 	def tearDown(self):
 		frappe.set_user("Administrator")
+		# Restore the report flags and other fixture changes.
 		frappe.db.rollback(save_point=SAVEPOINT)
 		for doctype in (
 			"Sales Invoice",
@@ -170,6 +172,37 @@ class TestEntryGate(GateCase):
 		self.assertEqual(gate.masked["Payable"], ())
 		self.assertEqual(gate.allowed_sides, ("Receivable",))
 
+	def test_disabled_payable_report_leaves_receivable_open(self):
+		self.assert_disabled_report_closes_one_side("Accounts Payable", "payable", "receivable")
+
+	def test_disabled_receivable_report_leaves_payable_open(self):
+		self.assert_disabled_report_closes_one_side("Accounts Receivable", "receivable", "payable")
+
+	def test_missing_report_only_forbids_its_side_in_context(self):
+		frappe.db.delete("Report", {"name": "Accounts Payable"})
+		frappe.clear_document_cache("Report", "Accounts Payable")
+		self.as_user()
+		with patch.object(frappe.db, "rollback"):
+			result = api_v2.get_context(self.fx.company)
+		self.assertTrue(result["ok"], result)
+		self.assertEqual(result["data"]["access"]["payable"]["status"], "forbidden")
+		self.assertEqual(result["data"]["access"]["receivable"]["status"], "ok")
+
+	def test_missing_index_state_table_is_temporarily_unavailable(self):
+		self.as_user()
+		missing_table = frappe.db.ProgrammingError(1146, "Index State table does not exist")
+		with (
+			patch.object(pcal_gate.state, "get", side_effect=missing_table) as read,
+			patch.object(frappe.db, "rollback") as rollback,
+			patch.object(api_v2, "_log_internal_error") as log,
+		):
+			result = api_v2.get_context(self.fx.company)
+		read.assert_called_once_with(self.fx.company)
+		rollback.assert_called_once_with()
+		log.assert_not_called()
+		self.assertEqual(result["code"], "temporarily_unavailable")
+		self.assertTrue(result["retryable"])
+
 	def test_both_forbidden_permission_error(self):
 		self.forbid_report("Accounts Payable")
 		self.forbid_report("Accounts Receivable")
@@ -200,6 +233,19 @@ class TestEntryGate(GateCase):
 		).insert(ignore_permissions=True)
 		frappe.clear_document_cache("Report", report)
 		frappe.clear_cache()
+
+	def assert_disabled_report_closes_one_side(self, report, closed, opened):
+		frappe.db.set_value("Report", report, "disabled", 1, update_modified=False)
+		frappe.clear_document_cache("Report", report)
+		self.as_user()
+		# Keep the fixture savepoint if the API returns an error.
+		with patch.object(frappe.db, "rollback"):
+			result = api_v2.get_context(self.fx.company)
+		self.assertTrue(result["ok"], result)
+		data = result["data"]
+		self.assertEqual(data["access"][closed], {"status": "forbidden", "masked": [], "hidden": {}})
+		self.assertEqual(data["access"][opened]["status"], "ok")
+		self.assertFalse(data["can_export"][closed])
 
 
 class TestMasks(GateCase):

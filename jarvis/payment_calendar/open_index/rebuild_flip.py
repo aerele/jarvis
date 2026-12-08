@@ -31,7 +31,7 @@ from datetime import datetime
 import frappe
 from frappe.utils import add_months, get_datetime, now_datetime
 
-from jarvis.payment_calendar.open_index import change_sources, jobs, state, writer
+from jarvis.payment_calendar.open_index import bench_slots, change_sources, jobs, state, writer
 from jarvis.payment_calendar.open_index import rebuild_reads as reads
 from jarvis.payment_calendar.open_index.constants import (
 	INDEX_TABLES,
@@ -44,7 +44,6 @@ from jarvis.payment_calendar.open_index.constants import (
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, writer_lock
 from jarvis.payment_calendar.open_index.purge import delete_build_chunk
 from jarvis.payment_calendar.open_index.voucher_build import BuildResult
-from jarvis.payment_calendar.v2 import bench_slots
 
 # Outcomes of a replay slice. Same values as the names in `rebuild.py`; CONTINUE and BUSY ask for a new slice.
 CONTINUE, BUSY, STALE, LOST, FLIPPED = "continue", "busy", "stale", "lost", "flipped"

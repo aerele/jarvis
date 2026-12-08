@@ -34,12 +34,16 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-async function render(query = "", fixture = "") {
-	window.history.replaceState({}, "", fixture ? "/?pcal_stub=" + fixture : "/");
+async function render(query = "", fixture = "", historyState = {}) {
+	window.history.replaceState(historyState, "", fixture ? "/?pcal_stub=" + fixture : "/");
 	const router = createRouter({
 		history: createMemoryHistory(),
-		routes: [{ path: "/", component: PaymentCalendarV2Page }],
+		routes: [
+			{ path: "/", component: PaymentCalendarV2Page },
+			{ path: "/c/:id", name: "Conversation", component: { template: "<div />" } },
+		],
 	});
+	if (historyState.back) await router.push(historyState.back);
 	await router.push("/" + query);
 	wrapper = mount(PaymentCalendarV2Page, {
 		attachTo: document.body,
@@ -61,6 +65,45 @@ function control(label) {
 }
 
 describe("Payment Calendar v2 page", () => {
+	it("focuses the title once on a chat hand-off and keeps the conversation ID", async () => {
+		await render("", "", { fromChat: true, chatConv: "conv-1", position: 2 });
+		expect(document.activeElement).toBe(wrapper.get("h1").element);
+		expect(window.history.state.fromChat).toBeUndefined();
+		expect(window.history.state).toMatchObject({ chatConv: "conv-1", position: 2 });
+		wrapper.unmount();
+		await render("", "", window.history.state);
+		expect(document.activeElement).not.toBe(wrapper.get("h1").element);
+	});
+
+	it.each([{}, { chatConv: "" }, { chatConv: 1 }])(
+		"keeps focus and hides Back to chat without a conversation ID (%j)",
+		async (state) => {
+			const focused = document.activeElement;
+			await render("", "", state);
+			expect(document.activeElement).toBe(focused);
+			expect(control("Back to chat")).toBeUndefined();
+		}
+	);
+
+	it("returns to the conversation in the history state", async () => {
+		const router = await render("", "", { chatConv: "conv-1" });
+		await control("Back to chat").trigger("click");
+		await flushPromises();
+		expect(router.currentRoute.value).toMatchObject({
+			name: "Conversation",
+			params: { id: "conv-1" },
+		});
+	});
+
+	it("goes back in history when the previous entry is the conversation", async () => {
+		const router = await render("", "", { chatConv: "conv-1", back: "/c/conv-1" });
+		const back = vi.spyOn(router, "back");
+		await control("Back to chat").trigger("click");
+		await flushPromises();
+		expect(back).toHaveBeenCalledOnce();
+		expect(router.currentRoute.value.fullPath).toBe("/c/conv-1");
+	});
+
 	it("renders overview and server-ordered days, opens day details and restores keyboard focus", async () => {
 		await render();
 		// The crumbs sit in the left slot of the shared header.

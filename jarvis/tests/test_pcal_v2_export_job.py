@@ -388,7 +388,7 @@ class TestExportQueue(_QueueCase, TestCase):
 			self.cache, "scan_iter", return_value=[keys.export_status_key(orphan).encode()]
 		) as scan:
 			export_job._kick_waiting()
-		scan.assert_called_once_with(match=f"{export_job._status_prefix()}pcx-*")
+		scan.assert_called_once_with(match=f"{export_job._status_prefix()}pcx-*", count=1000)
 		self.enqueue.assert_called_once_with(self.user, orphan, self.args, 1)
 
 	def test_concurrency_caps_per_user_and_site(self):
@@ -851,6 +851,36 @@ class TestExportWorker(_FileCase, TestCase):
 		purge.purge_redis(self.company)
 		self.assertEqual(self.read(export_id, "state"), "complete")
 		self.assertTrue(path.is_file())
+
+
+class TestExportJanitorQuery(TestCase):
+	def test_expired_files_query_is_bounded(self):
+		with (
+			patch.object(frappe.cache, "get_value", return_value=None),
+			patch.object(frappe.db, "sql", return_value=[]) as sql,
+		):
+			export_job._expired_files()
+		query, params = sql.call_args.args
+		self.assertRegex(query, r"\bLIMIT %s\b")
+		self.assertEqual(params[-1], 500)
+
+	def test_full_batch_advances_past_files_the_janitor_cannot_delete(self):
+		batch = [frappe._dict(name=f"file-{index:03}") for index in range(500)]
+		next_batch = [frappe._dict(name="file-500")]
+		with (
+			patch.object(frappe.cache, "get_value", side_effect=[None, "file-499"]),
+			patch.object(frappe.cache, "set_value") as save,
+			patch.object(frappe.cache, "delete_value") as reset,
+			patch.object(frappe.db, "sql", side_effect=[batch, next_batch]) as sql,
+		):
+			self.assertEqual(export_job._expired_files(), batch)
+			self.assertEqual(export_job._expired_files(), next_batch)
+		query, params = sql.call_args.args
+		self.assertIn("name > %s", query)
+		self.assertEqual(params[-2:], ("file-499", 500))
+		save.assert_called_once()
+		self.assertEqual(save.call_args.args[1], "file-499")
+		reset.assert_called_once_with(save.call_args.args[0])
 
 
 class TestExportJanitor(_FileCase, TestCase):

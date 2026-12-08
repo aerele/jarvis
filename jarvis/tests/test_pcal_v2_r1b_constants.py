@@ -162,9 +162,9 @@ class ScaffoldCase(TestCase):
 				self.assertIs(type(actual), type(value))
 				self.assertEqual(actual, value)
 
-	def test_api_and_triggers_disabled_on_this_branch(self):
-		self.assertIs(constants.API_ENABLED, False)
-		self.assertIs(constants.TRIGGERS_ENABLED, False)
+	def test_api_and_triggers_enabled_after_switch(self):
+		self.assertIs(constants.API_ENABLED, True)
+		self.assertIs(constants.TRIGGERS_ENABLED, True)
 
 	def test_envelope_table_matches_contract_s8(self):
 		for exception, code, state, retryable in ERROR_CASES:

@@ -26,11 +26,11 @@ from jarvis.payment_calendar import read_log
 from jarvis.payment_calendar.duck import build, changes, constants, files, gate, jobs, parity, read, source
 from jarvis.payment_calendar.duck.lock import duck_lock
 from jarvis.payment_calendar.duck.meter import RowMeter
-from jarvis.payment_calendar.open_index import change_sources, keys, state
+from jarvis.payment_calendar.open_index import bench_slots, change_sources, keys, state
 from jarvis.payment_calendar.open_index.constants import SIDES, STATE_TABLE
 from jarvis.payment_calendar.open_index.jobs import company_hash
 from jarvis.payment_calendar.open_index.lock import WriterBusy, site_lock
-from jarvis.payment_calendar.v2 import bench_slots, book_sources, switches
+from jarvis.payment_calendar.v2 import book_sources, switches
 from jarvis.payment_calendar.v2.constants import SYNC_ROWS_MAX
 from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site

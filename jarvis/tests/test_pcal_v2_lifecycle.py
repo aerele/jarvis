@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 from uuid import uuid4
 
 import frappe
@@ -166,11 +166,11 @@ class LifecycleBase(TestCase):
 		frappe.db.commit()
 
 	def row_jobs(self) -> list:
-		return [call for call in self.enqueue.call_args_list if call.args[0].endswith("purge_rows_job")]
+		return [job for job in self.enqueue.call_args_list if job.args[0].endswith("purge_rows_job")]
 
 	def run_row_jobs(self) -> None:
-		for call in self.row_jobs():
-			purge.purge_rows_job(call.kwargs["company"], call.kwargs["versions"])
+		for job in self.row_jobs():
+			purge.purge_rows_job(job.kwargs["company"], job.kwargs["versions"])
 
 
 class InertCase(LifecycleBase):
@@ -206,7 +206,7 @@ class InertCase(LifecycleBase):
 			lifecycle.on_company_rename(frappe._dict(name="New"), "after_rename", old=company, new="New")
 			lifecycle.on_deletion_record(_doc(company), "on_submit")
 		sql.assert_not_called()
-		self.assertIn(DOCTYPE_STATE, [call.args[0] for call in exists.call_args_list])
+		self.assertIn(DOCTYPE_STATE, [entry.args[0] for entry in exists.call_args_list])
 		frappe.db.commit()
 		self.enqueue.assert_not_called()
 
@@ -402,7 +402,7 @@ class PurgeCase(LifecycleBase):
 		self.assertEqual(purge.purge_in_transaction(company), [])
 		self.commit()
 		# No rows to delete, but the job also clears the company's Redis keys (it never runs in the request).
-		self.assertEqual([call.kwargs["versions"] for call in self.row_jobs()], [[]])
+		self.assertEqual([job.kwargs["versions"] for job in self.row_jobs()], [[]])
 		self.assertEqual(_remaining(company), dict.fromkeys(ALL_TABLES + (STATE_TABLE,), 0))
 
 	def test_rolled_back_purge_queues_nothing_and_keeps_rows(self):
@@ -570,9 +570,9 @@ class RetentionCase(LifecycleBase):
 		log.assert_called_once()
 		self.assertEqual(log.call_args.kwargs["title"], "jarvis.payment_calendar.schedule_retention")
 		self.assertIn("RuntimeError", log.call_args.kwargs["message"])
-		self.assertEqual(logger.return_value.warning.call_count, 2)
-		for entry in logger.return_value.warning.call_args_list:
-			self.assertIsNotNone(entry.kwargs["exc_info"][2])
+		first, repeated = logger.return_value.warning.call_args_list
+		self.assertIsNotNone(first.kwargs["exc_info"][2])
+		self.assertEqual(repeated, call("pcal2 %s failed class=%s", "schedule_retention", "RuntimeError"))
 
 	def test_retention_cap_per_run(self):
 		now = now_datetime().replace(microsecond=0)
@@ -686,9 +686,9 @@ class RedisCase(LifecycleBase):
 			deleted = purge.purge_redis(company)
 		self.assertEqual(deleted, 3)
 		pattern = keys.company_prefix(company) + ":*"
-		self.assertEqual([call.kwargs["match"] for call in fake.scan.call_args_list], [pattern, pattern])
-		self.assertEqual([call.kwargs["cursor"] for call in fake.scan.call_args_list], [0, 17])
-		self.assertEqual([call.args for call in fake.unlink.call_args_list], [(b"a", b"b"), (b"c",)])
+		self.assertEqual([entry.kwargs["match"] for entry in fake.scan.call_args_list], [pattern, pattern])
+		self.assertEqual([entry.kwargs["cursor"] for entry in fake.scan.call_args_list], [0, 17])
+		self.assertEqual([entry.args for entry in fake.unlink.call_args_list], [(b"a", b"b"), (b"c",)])
 		for banned in ("keys", "get_keys", "delete_keys", "delete_value"):
 			getattr(fake, banned).assert_not_called()
 
@@ -820,7 +820,7 @@ class JanitorWiringCase(LifecycleBase):
 			patch.object(purge.metrics, "flush_alerts", order.flush),
 		):
 			self.assertEqual(purge.janitor_job("Co"), 7)
-		self.assertEqual([call[0] for call in order.mock_calls], ["company", "sweep", "flush"])
+		self.assertEqual([entry[0] for entry in order.mock_calls], ["company", "sweep", "flush"])
 		order.company.assert_called_once()
 		self.assertEqual(order.company.call_args.args, ("Co",))
 		self.assertIs(order.company.call_args.kwargs["requeue"], order.sweep.call_args.kwargs["requeue"])
@@ -840,7 +840,7 @@ class JanitorWiringCase(LifecycleBase):
 			patch.object(purge.metrics, "flush_alerts", order.flush),
 		):
 			purge.janitor_job("Co")
-		self.assertEqual([call[0] for call in order.mock_calls], ["resume", "company", "sweep", "flush"])
+		self.assertEqual([entry[0] for entry in order.mock_calls], ["resume", "company", "sweep", "flush"])
 		order.resume.assert_called_once_with("Co", building)
 
 	def test_janitor_keeps_deleting_with_the_job_gate_closed(self):
@@ -879,7 +879,7 @@ class JanitorWiringCase(LifecycleBase):
 			patch.object(rebuild_flip.jobs, "enqueue_janitor", order.janitor),
 		):
 			flip.run()
-		self.assertEqual([call[0] for call in order.mock_calls], ["save", "held", "commit", "janitor"])
+		self.assertEqual([entry[0] for entry in order.mock_calls], ["save", "held", "commit", "janitor"])
 		order.janitor.assert_called_once_with("Co")
 
 	def test_a_failed_flip_queues_no_janitor(self):

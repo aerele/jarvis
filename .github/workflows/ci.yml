@@ -283,8 +283,8 @@ jobs:
   tests:
     if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft && contains(fromJSON('["version-15", "version-16"]'), github.base_ref)) }}
     runs-on: ubuntu-latest
-    # Allow 45 minutes because shard 3 hit the 35-minute limit on several
-    # runs in December 2026.
+    # In December 2026, one shard ran about 33 min of tests against a 22-23 min split estimate.
+    # It hit the 35-minute limit while saving coverage. Allow 45 minutes until the next measurement.
     timeout-minutes: 45
 
     strategy:
@@ -303,6 +303,8 @@ jobs:
         #
         # Each leg still pays ~90s of setup (image pull + site restore) on top. At 6 shards the
         # time split estimates a 7.3 min slowest shard: weigh that against 2 more legs of setup.
+        # The suite has grown since 2026-10-31, so these figures are stale (see timeout above).
+        # Measure timings for jarvis/ci/shard_split.py again from fresh CI logs.
         #
         # If you change this list, THREE things have to move together, not two:
         #   1. this list

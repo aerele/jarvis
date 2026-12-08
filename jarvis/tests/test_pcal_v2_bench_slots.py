@@ -1,14 +1,50 @@
 """Bench admission uses Redis and does not need MariaDB."""
 
+import ast
 from hashlib import sha256
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
 
+from jarvis.payment_calendar.open_index import bench_slots, constants
 from jarvis.payment_calendar.open_index.constants import REBUILD_SLICE_S
-from jarvis.payment_calendar.v2 import bench_slots, constants
+from jarvis.payment_calendar.v2 import bench_slots as legacy_bench_slots
+
+
+class TestBenchSlotLayering(TestCase):
+	def test_legacy_module_reexports_only_the_public_slot_api(self):
+		names = {"Slot", "SlotLost", "available", "claim", "release", "renew"}
+		self.assertEqual(set(legacy_bench_slots.__all__), names)
+		self.assertEqual({name for name in vars(legacy_bench_slots) if not name.startswith("__")}, names)
+		for name in names:
+			with self.subTest(name=name):
+				self.assertIs(getattr(legacy_bench_slots, name), getattr(bench_slots, name))
+
+	def test_open_index_and_duck_do_not_import_build_slot_dependencies_from_v2(self):
+		calendar_dir = Path(__file__).resolve().parents[1] / "payment_calendar"
+		forbidden = {
+			"jarvis.payment_calendar.v2": {"bench_slots"},
+			"jarvis.payment_calendar.v2.constants": {
+				"BACKLOG_AFTER",
+				"RESUME_RETRY_AFTER",
+				"BENCH_BUILD_SLOTS",
+				"BENCH_SLOT_TTL_S",
+			},
+		}
+		for layer in ("open_index", "duck"):
+			for path in sorted((calendar_dir / layer).glob("*.py")):
+				with self.subTest(path=path.relative_to(calendar_dir)):
+					source = path.read_text(encoding="utf-8")
+					self.assertNotIn("v2.bench_slots", source)
+					for node in ast.walk(ast.parse(source)):
+						if isinstance(node, ast.ImportFrom) and node.module in forbidden:
+							self.assertFalse(
+								forbidden[node.module].intersection(alias.name for alias in node.names),
+								f"Import from {node.module} on line {node.lineno}",
+							)
 
 
 class TestBenchSlots(TestCase):

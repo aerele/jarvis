@@ -249,8 +249,11 @@ def _side_status(company: str, side: str) -> str:
 	"""`ok` when the user has the side's report and may `read` its voucher doctypes: the invoice, Payment Entry and
 	Journal Entry. `select` is not enough (a `select`-only user sees no amount fields): that side is forbidden."""
 	try:
-		permissions.require_report(company, side)
+		permissions.require_company(company)
+		available = permissions.can_run_standard_report(permissions.REPORTS[side])
 	except frappe.PermissionError:
+		return FORBIDDEN
+	if not available:
 		return FORBIDDEN
 	if not all(_role_read(doctype) for doctype in (INVOICE_DOCTYPE[side], *_VOUCHER_DOCTYPES)):
 		return FORBIDDEN

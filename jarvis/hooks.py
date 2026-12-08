@@ -423,6 +423,9 @@ scheduler_events = {
 			# small table) when nothing is due.
 			"jarvis.chat.feedback_outbox.retry_due",
 			"jarvis.tools._export.jobs.reap",
+			# Payment Calendar v2: refresh active companies and recover stalled builds.
+			"jarvis.payment_calendar.v2.schedule.pcal_tick",
+			"jarvis.payment_calendar.v2.schedule.pcal_duck_turns",
 		],
 		"*/2 * * * *": [
 			"jarvis.chat.turn_recovery.recover_pending_turns",
@@ -448,7 +451,19 @@ scheduler_events = {
 		# operable: when re-enabled, this tick is the scheduler entry that starts due
 		# Queued runs and drives stale-run recovery. ``schedule_app_learning`` is
 		# likewise conditional (refuses while retired, schedules when re-enabled).
-		"*/10 * * * *": ["jarvis.learning.app_analysis.tick"],
+		"*/10 * * * *": [
+			"jarvis.learning.app_analysis.tick",
+			# Payment Calendar v2: delete expired exports and refresh viewed months.
+			"jarvis.payment_calendar.v2.schedule.pcal_export_janitor",
+			"jarvis.payment_calendar.v2.schedule.pcal_warm",
+		],
+		# Payment Calendar v2: clean up unused DuckDB files hourly.
+		"7 * * * *": ["jarvis.payment_calendar.v2.schedule.pcal_duck_janitor"],
+		# Payment Calendar v2: apply index retention, sweep orphan rows, and check due DuckDB parity.
+		"17 1 * * *": [
+			"jarvis.payment_calendar.v2.schedule.pcal_daily",
+			"jarvis.payment_calendar.v2.schedule.pcal_parity_due",
+		],
 		# Payment Calendar shadow (S2): starts or resumes the night's reader-vs-today comparison, 02:00-05:59
 		# site time. ONE entry: Frappe keeps one Scheduled Job Type per method, so a second one would replace it.
 		"*/15 2-5 * * *": ["jarvis.payment_calendar.shadow.dispatch"],

@@ -2,12 +2,18 @@
 
 from datetime import timedelta
 
-from jarvis.payment_calendar.open_index.constants import REBUILD_SLICE_S
+from jarvis.payment_calendar.open_index.constants import (
+	BACKLOG_AFTER,
+	BENCH_BUILD_SLOTS,
+	BENCH_SLOT_TTL_S,
+	REBUILD_SLICE_S,
+	RESUME_RETRY_AFTER,
+)
 
 SCHEMA = 2
 BOOK_FORMAT = "pcal-book-1"
-API_ENABLED = False
-TRIGGERS_ENABLED = False
+API_ENABLED = True
+TRIGGERS_ENABLED = True
 STOP_KEY = "pcal_v2_jobs_disabled"
 SCHEMA_METHODS = frozenset({"get_context", "get_overview", "get_calendar", "get_list"})
 
@@ -60,10 +66,6 @@ READ_JOB_BACKOFF_S = (30, 60, 120, 240, 480, 900)
 SYNC_ROWS_MAX = 200_000
 
 NO_PROGRESS = timedelta(minutes=5)
-BACKLOG_AFTER = timedelta(hours=1)
-RESUME_RETRY_AFTER = timedelta(hours=6)
-BENCH_BUILD_SLOTS = 2
-BENCH_SLOT_TTL_S = 3 * REBUILD_SLICE_S
 REFRESH_OVERDUE = timedelta(minutes=15)
 REFRESH_SINCE_TTL_S = 4 * int(REFRESH_OVERDUE.total_seconds())
 CANDIDATE_TYPES_TTL_S = 300

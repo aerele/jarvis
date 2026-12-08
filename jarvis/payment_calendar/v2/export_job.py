@@ -54,6 +54,8 @@ from jarvis.payment_calendar.v2.errors import (
 _SECRET_LABEL = "pcal2-export"
 _FILE_PREFIX = "/private/files/"
 _REDIS_ERRORS = (RedisConnectionError, RedisTimeoutError)
+_EXPIRED_FILE_CURSOR = "jarvis:pcal2:export:expired_file_cursor"
+_EXPIRED_FILE_BATCH = 500
 
 # Scripts use status (or the status prefix), wait list, then site slots.
 _QUEUE = """
@@ -1033,7 +1035,7 @@ def _remove_exact_path(path, url):
 
 def _kick_waiting():
 	prefix = _status_prefix()
-	for raw in frappe.cache.scan_iter(match=f"{prefix}pcx-*"):
+	for raw in frappe.cache.scan_iter(match=f"{prefix}pcx-*", count=1000):
 		export_id = raw.decode().removeprefix(prefix)
 		if re.fullmatch(constants.EXPORT_ID_RE, export_id):
 			record = _record(export_id)
@@ -1044,13 +1046,21 @@ def _kick_waiting():
 def _expired_files():
 	from jarvis.payment_calendar.v2 import export
 
-	return frappe.db.sql(
+	# Advance past files that cannot be removed, then retry them on the next sweep.
+	after = _best_effort(frappe.cache.get_value, _EXPIRED_FILE_CURSOR) or ""
+	files = frappe.db.sql(
 		"""SELECT name
 		FROM `tabFile` WHERE folder = %s AND is_private = 1 AND is_folder = 0
-		AND attached_to_doctype IS NULL AND attached_to_name IS NULL AND creation < %s""",
-		(_folder(), now_datetime() - export.retention()),
+		AND attached_to_doctype IS NULL AND attached_to_name IS NULL AND creation < %s
+		AND name > %s ORDER BY name LIMIT %s""",
+		(_folder(), now_datetime() - export.retention(), after, _EXPIRED_FILE_BATCH),
 		as_dict=True,
 	)
+	if len(files) == _EXPIRED_FILE_BATCH:
+		_best_effort(frappe.cache.set_value, _EXPIRED_FILE_CURSOR, files[-1].name)
+	elif after:
+		_best_effort(frappe.cache.delete_value, _EXPIRED_FILE_CURSOR)
+	return files
 
 
 def _delete_export(candidate):

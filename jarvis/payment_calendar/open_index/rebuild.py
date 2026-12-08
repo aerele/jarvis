@@ -32,6 +32,7 @@ from frappe.utils import add_months, get_datetime, getdate, now_datetime
 from jarvis.payment_calendar import guard
 from jarvis.payment_calendar.errors import TIMEOUTS
 from jarvis.payment_calendar.open_index import (
+	bench_slots,
 	change_sources,
 	jobs,
 	metrics,
@@ -43,10 +44,12 @@ from jarvis.payment_calendar.open_index import (
 	rebuild_reads as reads,
 )
 from jarvis.payment_calendar.open_index.constants import (
+	BACKLOG_AFTER,
 	INDEX_FORMAT,
 	INVOICE_DOCTYPE,
 	LARGE_REBUILD_ROWS,
 	REBUILD_SLICE_S,
+	RESUME_RETRY_AFTER,
 	SIDES,
 	STATE_TABLE,
 )
@@ -62,8 +65,7 @@ from jarvis.payment_calendar.open_index.rebuild_reads import (
 	EMPTY_SIDE,
 )
 from jarvis.payment_calendar.open_index.voucher_build import BuildResult
-from jarvis.payment_calendar.v2 import bench_slots, switches
-from jarvis.payment_calendar.v2.constants import BACKLOG_AFTER, RESUME_RETRY_AFTER
+from jarvis.payment_calendar.v2 import switches
 
 REASONS = ("first_fill", "format", "timezone", "precision", "threshold", "side_first_invoice", "periodic")
 CONTINUE, BUSY, WAITING = "continue", "busy", "waiting_slot"

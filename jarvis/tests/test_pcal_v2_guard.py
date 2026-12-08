@@ -263,7 +263,7 @@ class MajorsGuardCase(TestCase):
 		paths = scheduler_paths(hooks.scheduler_events)
 		self.assertTrue(paths, "hooks.scheduler_events must still list the existing jobs")
 		bad = [p for p in paths if "open_index" in p or "pcal_gate" in p]
-		self.assertEqual(bad, [], "R1a has no scheduler entry (switch PR adds it)")
+		self.assertEqual(bad, [], "Keep open_index and pcal_gate paths out of scheduler_events")
 
 	def test_scheduler_walker_finds_nested_paths(self):
 		events = {"cron": {"* * * * *": ["a.b.c"]}, "daily": ["x.y"], "hourly_long": ("z",)}

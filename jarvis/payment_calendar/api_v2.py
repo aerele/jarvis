@@ -13,7 +13,8 @@ from traceback import walk_tb
 
 import frappe
 from frappe.utils import nowdate
-from pymysql.err import OperationalError
+from pymysql.constants.ER import NO_SUCH_TABLE
+from pymysql.err import OperationalError, ProgrammingError
 from redis import exceptions as redis_errors
 
 from jarvis.payment_calendar import pcal_gate, read_log
@@ -301,6 +302,12 @@ def _service_unavailable(exc):
 	if isinstance(exc, (OperationalError, frappe.db.OperationalError)) and exc.args:
 		if exc.args[0] in _RETRYABLE_DB_CODES:
 			return True
+	if frappe.db.is_table_missing(exc) or (
+		isinstance(exc, (ProgrammingError, frappe.db.ProgrammingError))
+		and exc.args
+		and exc.args[0] == NO_SUCH_TABLE
+	):
+		return True
 	return frappe.db.is_statement_timeout(exc)
 
 

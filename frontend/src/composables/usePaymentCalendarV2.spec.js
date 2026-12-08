@@ -57,6 +57,24 @@ async function start(query = "") {
 }
 
 describe("Payment Calendar v2 state", () => {
+	it("selects the bookmarked day and keeps a later manual selection", async () => {
+		await start("?ym=2026-11&day=2026-11-18");
+		expect(calendar.model.selectedDate).toBe("2026-11-18");
+		calendar.selectDate("2026-11-19");
+		await flushPromises();
+		calendar.setFilter("amountBasis", "net");
+		await flushPromises();
+		expect(calendar.model.selectedDate).toBe("2026-11-19");
+	});
+
+	it.each(["2026-11-31", "2026-12-18", "2026-11-18&day=2026-11-19"])(
+		"ignores a day outside the displayed month or an invalid day (%s)",
+		async (day) => {
+			await start(`?ym=2026-11&day=${day}`);
+			expect(calendar.model.selectedDate).toBe("2026-11-01");
+		}
+	);
+
 	it("reads both months of a crossing week, then changes display filters without reading figures", async () => {
 		await start("?display=week&ym=2026-11&view=posting");
 		expect(api.getOverview.mock.calls).toEqual([[{ company, refresh: 1 }]]);

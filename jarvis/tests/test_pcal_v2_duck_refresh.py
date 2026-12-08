@@ -20,10 +20,9 @@ from jarvis.payment_calendar import read_log, redis_slots
 from jarvis.payment_calendar.duck import build, changes, constants, files, gate, jobs, refresh, source
 from jarvis.payment_calendar.duck.lock import duck_lock
 from jarvis.payment_calendar.duck.meter import RowMeter
-from jarvis.payment_calendar.open_index import change_sources, keys, lock, metrics, state
+from jarvis.payment_calendar.open_index import bench_slots, change_sources, keys, lock, metrics, state
 from jarvis.payment_calendar.open_index.constants import OVERLAP, STATE_TABLE
 from jarvis.payment_calendar.open_index.jobs import company_hash, major
-from jarvis.payment_calendar.v2 import bench_slots
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
