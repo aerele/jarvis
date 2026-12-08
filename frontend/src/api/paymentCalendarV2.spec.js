@@ -35,6 +35,19 @@ afterEach(() => {
 });
 
 describe("Payment Calendar v2 client over the contract fixtures (development)", () => {
+	beforeEach(() => {
+		vi.stubEnv("DEV", true);
+		vi.stubEnv("VITE_PCAL_V2_STUB", "1");
+	});
+
+	it("uses the stub only with the flag", async () => {
+		const fetch = vi.fn();
+		vi.stubGlobal("fetch", fetch);
+		setFixture("F49");
+		await expect(getList(listArgs)).resolves.toEqual(expandFixture("F49"));
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
 	it("loads the requested contract fixture and expands the side mask without changing the base", async () => {
 		setFixture("F26");
 		const context = await getContext({ company });
@@ -152,7 +165,7 @@ describe("Payment Calendar v2 client over the contract fixtures (development)", 
 	});
 });
 
-describe("Payment Calendar v2 production transport (contract section 8)", () => {
+describe("Payment Calendar v2 endpoint transport (contract section 8)", () => {
 	function answer({ status = 200, body, type = "application/json", headers = {} } = {}) {
 		return {
 			ok: status >= 200 && status < 300,
@@ -167,10 +180,28 @@ describe("Payment Calendar v2 production transport (contract section 8)", () => 
 	}
 	function production(fetchImpl) {
 		vi.stubEnv("DEV", false);
+		vi.stubEnv("VITE_PCAL_V2_STUB", undefined);
 		const fetch = vi.fn(fetchImpl);
 		vi.stubGlobal("fetch", fetch);
 		return fetch;
 	}
+
+	it("uses the real endpoint in dev without the flag", async () => {
+		setFixture("F49");
+		const message = { ok: true, data: { schema: 2 } };
+		const fetch = production(async () => answer({ body: { message } }));
+		vi.stubEnv("DEV", true);
+		for (const flag of [undefined, "0", "true"]) {
+			vi.stubEnv("VITE_PCAL_V2_STUB", flag);
+			const result = await getList(listArgs);
+			expect(fetch).toHaveBeenLastCalledWith(
+				"/api/method/jarvis.payment_calendar.api_v2.get_list",
+				expect.objectContaining({ method: "POST" })
+			);
+			expect(result).toEqual(message);
+		}
+		expect(fetch).toHaveBeenCalledTimes(3);
+	});
 
 	it("posts the whitelisted arguments with the CSRF header, or an empty one", async () => {
 		const fetch = production(async () =>
@@ -315,6 +346,7 @@ describe("Payment Calendar v2 production transport (contract section 8)", () => 
 		const fetch = production(async () =>
 			answer({ body: { message: { ok: true, data: { schema: 2 } } } })
 		);
+		vi.stubEnv("VITE_PCAL_V2_STUB", "1");
 		await getList(listArgs);
 		expect(fetch).toHaveBeenCalledTimes(1);
 		expect(fetch.mock.lastCall[0]).not.toContain("pcal_stub");
