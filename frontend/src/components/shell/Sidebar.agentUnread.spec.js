@@ -38,8 +38,9 @@ vi.mock("./UserMenu.vue", () => ({ default: { template: "<div/>" } }));
 vi.mock("./ConversationRow.vue", () => ({ default: { template: "<div/>" } }));
 vi.mock("./SidebarLink.vue", () => ({
 	default: {
-		props: ["label"],
-		template: '<a class="link" :data-label="label">{{ label }}<slot name="right" /></a>',
+		props: ["label", "icon"],
+		template:
+			'<a class="link" :data-label="label"><component :is="icon" v-if="icon && typeof icon !== \'string\'" />{{ label }}<slot name="right" /></a>',
 	},
 }));
 
@@ -132,5 +133,13 @@ describe("Sidebar Agents link, pinned under the logo", () => {
 		const labels = w.findAll(".link").map((l) => l.attributes("data-label"));
 		expect(labels[0]).toBe("Agents");
 		expect(labels.filter((l) => l === "Agents")).toHaveLength(1);
+	});
+
+	it("draws the line face in the text colour, so it follows light and dark", async () => {
+		const w = mount(Sidebar);
+		await flushPromises();
+		const svg = w.find(".link[data-label='Agents'] svg");
+		expect(svg.attributes("stroke")).toBe("currentColor");
+		expect(svg.findAll("rect")).toHaveLength(3);
 	});
 });

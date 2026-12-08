@@ -62,15 +62,13 @@ describe("AgentStrip", () => {
 		expect(w.emitted("select")[0]).toEqual(["b"]);
 	});
 
-	it("has a New agent button that asks to create, then a Templates button", async () => {
+	it("ends with New agent alone (no Templates beside it), which asks to create", async () => {
 		const w = mount(AgentStrip, { props: { agents: [agent("a")] } });
 		const buttons = w.findAll("button");
-		expect(buttons.at(-2).attributes("data-label")).toBe("New agent");
-		await buttons.at(-2).trigger("click");
-		expect(w.emitted("create")).toHaveLength(1);
-		expect(buttons.at(-1).attributes("data-label")).toBe("Templates");
+		expect(buttons.at(-1).attributes("data-label")).toBe("New agent");
+		expect(w.find("[data-label='Templates']").exists()).toBe(false);
 		await buttons.at(-1).trigger("click");
-		expect(w.emitted("templates")).toHaveLength(1);
+		expect(w.emitted("create")).toHaveLength(1);
 	});
 
 	it("a disabled New agent is explained by a Tooltip and does not create", async () => {

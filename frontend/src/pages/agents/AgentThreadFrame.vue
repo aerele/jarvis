@@ -23,7 +23,6 @@
 				:disabled-reason="roster.limitReason.value"
 				@select="pick"
 				@create="createOpen = true"
-				@templates="router.push({ name: 'AgentsTemplates' })"
 			/>
 			<!-- The agents are not read yet: the faces' room is held, so nothing jumps. -->
 			<div v-else data-strip-hold class="h-8 w-40" />

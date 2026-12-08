@@ -392,7 +392,7 @@
 // user menu · New Chat/Search · nav links (Approvals badge, D12) · recent
 // chats (starred pinned, capped 50, D6/D7) · collapse toggle (persisted via
 // the store; ≤820px auto-collapse, D8).
-import { computed, ref, onBeforeUnmount, watch } from "vue";
+import { computed, markRaw, ref, onBeforeUnmount, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { Badge, FeatherIcon, KeyboardShortcut } from "frappe-ui";
 import { useShellStore } from "@/stores/shell";
@@ -400,6 +400,7 @@ import { getMySettings, setSidebarOrder } from "@/api";
 import { reconcileOrder, moveOrderItem } from "@/lib/sidebarOrder";
 import UserMenu from "./UserMenu.vue";
 import SidebarLink from "./SidebarLink.vue";
+import AgentsLineIcon from "./AgentsLineIcon.vue";
 import ConversationRow from "./ConversationRow.vue";
 import SharedConversationRow from "./SharedConversationRow.vue";
 import { __ } from "@/lib/i18n";
@@ -469,7 +470,7 @@ onBeforeUnmount(stopResize);
 // Agents stays highlighted while it is open.
 const AGENTS_LINK = {
 	label: "Agents",
-	icon: "cpu",
+	icon: markRaw(AgentsLineIcon),
 	to: { name: "AgentsList" },
 	isActive: () => route.path.startsWith("/agents") || isAgentThreadOn(route.params?.id),
 };

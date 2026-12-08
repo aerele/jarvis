@@ -96,7 +96,6 @@
 					:disabled-reason="limitReason"
 					@select="open"
 					@create="openCreate()"
-					@templates="router.push({ name: 'AgentsTemplates' })"
 				/>
 			</div>
 			<div
