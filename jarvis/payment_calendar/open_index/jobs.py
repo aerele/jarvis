@@ -31,6 +31,7 @@ import frappe
 from frappe.utils.background_jobs import create_job_id, get_job, get_redis_conn
 from redis.exceptions import RedisError
 from rq import get_current_job
+from rq.exceptions import InvalidJobOperation, NoSuchJobError
 
 from jarvis.payment_calendar import read_log, redis_slots
 from jarvis.payment_calendar.errors import TIMEOUTS
@@ -243,8 +244,9 @@ def company_hash(company: str) -> str:
 
 def _dispatch(op: str, method: str, company: str, queue: str, timeout: int, *, job_id, kwargs: dict) -> bool:
 	identity = {"job_id": job_id, "deduplicate": True} if job_id else {}
-	try:
-		queued = frappe.enqueue(
+
+	def enqueue_once():
+		return frappe.enqueue(
 			method,
 			queue=queue,
 			timeout=timeout,
@@ -253,6 +255,13 @@ def _dispatch(op: str, method: str, company: str, queue: str, timeout: int, *, j
 			**identity,
 			**kwargs,
 		)
+
+	try:
+		try:
+			queued = enqueue_once()
+		except (InvalidJobOperation, NoSuchJobError):
+			# Two requests can deduplicate the same finished job and race to delete it.
+			queued = enqueue_once()
 	except TIMEOUTS:
 		raise
 	except Exception as exc:
@@ -263,7 +272,7 @@ def _dispatch(op: str, method: str, company: str, queue: str, timeout: int, *, j
 
 def _report_enqueue_failure(op: str, company: str, exc: Exception) -> None:
 	# The class only: the text of a queue error may hold a company name.
-	frappe.logger("payment_calendar").warning("pcal2_enqueue failed op=%s class=%s", op, type(exc).__name__)
+	frappe.logger("payment_calendar").error("pcal2_enqueue failed op=%s class=%s", op, type(exc).__name__)
 	_alert_enqueue_failed(op, company)
 
 

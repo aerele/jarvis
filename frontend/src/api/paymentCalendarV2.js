@@ -76,9 +76,13 @@ async function request(method, args = {}) {
 // a refusal that is not JSON (a proxy's 403 or 429 page).
 async function send(method, args) {
 	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort();
+	}, REQUEST_TIMEOUT_MS);
 	try {
-		const response = await fetch("/api/method/" + PREFIX + method, {
+		const options = {
 			method: "POST",
 			credentials: "same-origin",
 			headers: {
@@ -88,13 +92,20 @@ async function send(method, args) {
 			},
 			body: JSON.stringify(args),
 			signal: controller.signal,
-		});
+		};
+		let response;
+		try {
+			response = await fetch("/api/method/" + PREFIX + method, options);
+		} catch (error) {
+			return failure("network_error", `${method}: ${error?.name}`, {
+				reportError: timedOut,
+			});
+		}
 		if (!response.ok) return statusFailure(method, response.status);
 		if (method === "export_list") return await exportBody(response);
 		return (await response.json()).message;
 	} catch (error) {
-		const noAnswer = error?.name === "AbortError" || navigator.onLine === false;
-		return failure(noAnswer ? "network_error" : "internal_error", `${method}: ${error?.name}`);
+		return failure("internal_error", `${method}: ${error?.name}`);
 	} finally {
 		clearTimeout(timer);
 	}
@@ -125,8 +136,8 @@ function statusFailure(method, status) {
 	return failure("internal_error", `${method}: HTTP ${status}`);
 }
 
-function failure(code, detail) {
-	if (!EXPECTED.includes(code)) {
+function failure(code, detail, { reportError = true } = {}) {
+	if (reportError && !EXPECTED.includes(code)) {
 		report({ error_code: code, error_class: "PaymentCalendarV2Client", message: detail });
 	}
 	return { ok: false, code, ...FAILURES[code] };

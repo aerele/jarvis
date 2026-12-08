@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, Mock, patch
 import frappe
 from frappe.utils import CallbackManager, background_jobs
 from redis.exceptions import ConnectionError as RedisConnectionError
-from rq.exceptions import InvalidJobOperation
+from rq.exceptions import InvalidJobOperation, NoSuchJobError
 
 from jarvis.payment_calendar import read_log
 from jarvis.payment_calendar.open_index import constants, jobs, metrics, rebuild, state
@@ -258,9 +258,12 @@ class JobsCase(TestCase):
 	def test_enqueue_failure_queues_an_alert_by_class(self):
 		self.enqueue.side_effect = ConnectionError(f"redis down for {self.company}")
 		self.assertFalse(jobs.enqueue_delta(self.company))
+		self.enqueue.assert_called_once()
 		self.assertEqual(self._alerts(), {("enqueue_failed", self.digest): "enqueue_failed op=delta"})
 		metrics._reset_queue()
+		self.enqueue.reset_mock()
 		self.assertFalse(jobs.enqueue_sitewide_purge())
+		self.enqueue.assert_called_once()
 		self.assertEqual(
 			self._alerts(), {("enqueue_failed", read_log.SITE_DIGEST): "enqueue_failed op=purge_sitewide"}
 		)
@@ -317,12 +320,36 @@ class JobsCase(TestCase):
 
 	# --- failures ---------------------------------------------------------------------------------
 
+	def test_enqueue_retries_when_finished_job_disappears(self):
+		for error in (InvalidJobOperation, NoSuchJobError):
+			with self.subTest(error=error):
+				self.enqueue.reset_mock()
+				self.enqueue.side_effect = [error, Mock()]
+				self.assertTrue(jobs.enqueue_delta(self.company))
+				self.assertEqual(self.enqueue.call_count, 2)
+				first, second = self.enqueue.call_args_list
+				self.assertEqual(first, second)
+				self.assertEqual(self._alerts(), {})
+
+	def test_enqueue_retry_can_deduplicate_without_alert(self):
+		self.enqueue.side_effect = [InvalidJobOperation, None]
+		self.assertFalse(jobs.enqueue_delta(self.company))
+		self.assertEqual(self.enqueue.call_count, 2)
+		self.assertEqual(self._alerts(), {})
+
+	def test_enqueue_retry_failure_queues_one_alert(self):
+		self.enqueue.side_effect = [InvalidJobOperation, InvalidJobOperation]
+		self.assertFalse(jobs.enqueue_delta(self.company))
+		self.assertEqual(self.enqueue.call_count, 2)
+		self.assertEqual(self._alerts(), {("enqueue_failed", self.digest): "enqueue_failed op=delta"})
+
 	def test_enqueue_error_is_logged_by_class_and_false(self):
 		self.enqueue.side_effect = ConnectionError(f"redis down for {self.company}")
 		logger = MagicMock()
 		with patch.object(frappe, "logger", return_value=logger):
 			self.assertFalse(jobs.enqueue_delta(self.company))
-		message = " ".join(str(part) for part in logger.warning.call_args.args)
+		logger.error.assert_called_once()
+		message = " ".join(str(part) for part in logger.error.call_args.args)
 		self.assertIn("ConnectionError", message)
 		self.assertNotIn(self.company, message)
 
@@ -330,6 +357,15 @@ class JobsCase(TestCase):
 		self.enqueue.side_effect = TimeoutError("deadline")
 		with self.assertRaises(TimeoutError):
 			jobs.enqueue_delta(self.company)
+		self.enqueue.assert_called_once()
+		self.assertEqual(self._alerts(), {})
+
+	def test_enqueue_retry_deadline_is_not_swallowed(self):
+		self.enqueue.side_effect = [InvalidJobOperation, TimeoutError("deadline")]
+		with self.assertRaises(TimeoutError):
+			jobs.enqueue_delta(self.company)
+		self.assertEqual(self.enqueue.call_count, 2)
+		self.assertEqual(self._alerts(), {})
 
 	# --- queue backlog ----------------------------------------------------------------------------
 

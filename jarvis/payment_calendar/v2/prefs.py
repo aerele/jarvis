@@ -67,6 +67,7 @@ def save(company, view, amount_basis, currency) -> dict:
 	doc = txn.replay_on_conflict(
 		lambda: frappe.get_doc(preferences.DOCTYPE, name, for_update=True),
 		label="payment_calendar.v2.save_preferences",
+		# Eight covers a few concurrent saves to this user's row (tabs or quick clicks) and caps replays.
 		attempts=8,
 	)
 	value["accounts"] = legacy_accounts(doc.get(preferences.FIELD), value["company"])
