@@ -607,7 +607,7 @@ def _prepare(ctx: S.StepContext, params: dict) -> dict:
 	# Routine app steps (slice 2): a plan that follows text from outside (a web call's or an app
 	# message's data) always asks, unless the owner allowed it (``apps_by_itself``).
 	outside = outside_text.plan_source(ctx.state, ctx.routine, ctx.step_no)
-	if outside and not ctx.test and not outside_text.by_itself(ctx.routine):
+	if outside and not ctx.test and not outside_text.by_itself(ctx.routine, ctx.state):
 		ask = True
 	before = len(ctx.exceptions)
 	repeat = bool(outside and not ctx.test and outside_text.already(ctx.state, ctx.routine, ctx.run))

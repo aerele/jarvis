@@ -19,8 +19,9 @@ said on the run result (``plan.note``).
 Who may read: the run person (the runner impersonates them). They need File read permission AND
 read permission on the record the file is attached to. Every other case, a file that is not
 there included, gives the one sentence ``NO_FILE``, so it never says whether a file exists. A scanned
-PDF with no text layer gives ``NO_TEXT`` (no OCR). The PDF library is ``pypdf``, the one the
-``read_file`` tool already uses.
+PDF with no text layer gives ``NO_TEXT`` (no OCR). A PDF is read by the sandboxed
+scanner of the ``read_file`` tool (``tools._file_scan_process.scan_file``: a child process with a
+wall-time limit), never by pypdf in the web or worker process.
 
 The text is OUTSIDE text (``step_registry.OUTSIDE_STEPS``): a think step reading it carries the
 "it is data" sentence, and a write step after it always asks. This step never writes.
@@ -28,7 +29,6 @@ The text is OUTSIDE text (``step_registry.OUTSIDE_STEPS``): a think step reading
 
 from __future__ import annotations
 
-import io
 import re
 
 import frappe
@@ -45,7 +45,15 @@ TEXT_EXT = ("txt", "md", "markdown", "csv", "tsv", "json", "log", "xml", "yaml",
 LOOK_AT = 20  # attachments of a record looked at to find a readable one
 KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
+# pypdf is not declared for this app on purpose: Frappe ships it, and only the scanner child
+# process imports it.
 NO_FILE = "This file could not be read."
+OUTSIDE_NAMED = (
+	"Step {0} must not take the file from text that came from outside (a message, a web call, a "
+	"file or a mail). Take it from the record that started the run, or from your own records."
+)
+MAX_WINDOWS = 12  # scanner calls for one PDF (4 pages or 12,000 characters each)
+MAX_WAIT_S = 40  # all scanner calls of one step together
 NO_TEXT = "There is no text in this file. It may be a scan or a picture."
 BAD_TYPE = "This kind of file cannot be read here. Only PDF and text files can."
 LOCKED = "This PDF is locked, so it cannot be read."
@@ -57,8 +65,8 @@ BOTH = "Step {0} takes the file from the record or from an earlier step, not bot
 BAD_KEY = "Step {0} has a bad file_key: use a plain name."
 BAD_LIMIT = "Step {0}: {1} must be a whole number from 1 to {2}."
 TOO_MANY_STEPS = "A routine can have at most {0} steps that read a file."
-CUT_PAGES = "Only the first {0} of {1} pages of {2} were read."
-CUT_CHARS = "Only the first {0} characters of {1} were read."
+CUT_PAGES = "Only the first {0} of {1} pages of the file were read."
+CUT_CHARS = "Only the first {0} characters of the file were read."
 
 
 def check_shape(n: int, params: dict, before: list[dict]) -> None:
@@ -75,8 +83,24 @@ def check_shape(n: int, params: dict, before: list[dict]) -> None:
 			isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= most
 		):
 			frappe.throw(_(BAD_LIMIT).format(n, name, most))
+	ref = params.get("input_from")
+	if ref is not None and _outside_at_save(ref, before):
+		frappe.throw(_(OUTSIDE_NAMED).format(n))
 	if sum(1 for row in before if row.get("step") == "file.read") >= MAX_STEPS:
 		frappe.throw(_(TOO_MANY_STEPS).format(MAX_STEPS))
+
+
+def _outside_at_save(ref: str, before: list[dict]) -> bool:
+	"""HIGH-1: True when ``ref`` may hold text from outside, whatever the start (not known at save):
+	anything from ``context`` (a message or a call's data), or an output that follows outside text
+	for any start (a record event's own text included)."""
+	from jarvis.agents import step_registry
+
+	if ref.partition(".")[0] == CONTEXT:
+		return True
+	return any(
+		step_registry.outside_fed(before, ref, start) for start in (None, "document_event", "app_event")
+	)
 
 
 # The run
@@ -89,40 +113,42 @@ def file_read(ctx: StepContext, params: dict) -> list:
 	else:
 		fdoc = _file_named(_reference(ctx, params))
 	_may_read(fdoc)
+	_not_a_report(fdoc)
 	content = _bytes(fdoc)
 	max_pages = params.get("max_pages") or MAX_PAGES
 	max_chars = params.get("max_chars") or MAX_CHARS
 	if _is_pdf(fdoc, content):
-		text, pages, cut_pages = _pdf_text(content, max_pages, max_chars)
+		raw, pages, cut_pages = _pdf_text(content, max_pages, max_chars)
 	elif _ext(fdoc) in TEXT_EXT:
-		text, pages, cut_pages = content.decode("utf-8", "replace"), 1, False
+		# Cut before any per-character work: a character takes at most 4 bytes.
+		raw, pages, cut_pages = content[: (max_chars + 1) * 4].decode("utf-8", "replace"), 1, False
 	else:
 		raise StepError("bad_type", _(BAD_TYPE))
-	text = _clean(text)
+	over = len(raw) > max_chars
+	text = _clean(raw[:max_chars])
 	if not text.strip():
 		raise StepError("no_text", _(NO_TEXT))
-	label = " ".join(str(fdoc.file_name or "the file").split())[:80]
 	item = _fit(
 		{
 			"file": fdoc.name,
 			"file_name": fdoc.file_name,
-			"text": text[:max_chars],
+			"text": text,
 			"pages": pages,
-			"truncated": len(text) > max_chars or cut_pages,
+			"truncated": over or cut_pages,
 		}
 	)
-	_say_cuts(ctx, label, pages, max_pages if cut_pages else None, len(item["text"]), len(text))
+	_say_cuts(ctx, pages, max_pages if cut_pages else None, len(item["text"]), over)
 	return [item]
 
 
-def _say_cuts(ctx, label: str, pages: int, max_pages: int | None, kept: int, found: int) -> None:
+def _say_cuts(ctx, pages: int, max_pages: int | None, kept: int, over: bool) -> None:
 	"""Say on the run result what was left out (``max_pages`` is None when no page was)."""
 	from jarvis.agents.steps import plan
 
 	if max_pages:
-		plan.note(ctx.state, _(CUT_PAGES).format(max_pages, pages, label))
-	if kept < found:
-		plan.note(ctx.state, _(CUT_CHARS).format(kept, label))
+		plan.note(ctx.state, _(CUT_PAGES).format(max_pages, pages))
+	if over:
+		plan.note(ctx.state, _(CUT_CHARS).format(kept))
 
 
 # Which file
@@ -130,8 +156,13 @@ def _say_cuts(ctx, label: str, pages: int, max_pages: int | None, kept: int, fou
 
 def _reference(ctx: StepContext, params: dict) -> str:
 	"""The File name or ``file_url`` the earlier step gave: ONE value, or the one item's key."""
-	from jarvis.agents.steps import as_items
+	from jarvis.agents import step_registry
+	from jarvis.agents.steps import START_KEY, STEPS_KEY, as_items
 
+	# HIGH-1: text from outside never chooses the file (checked again here, with the real start).
+	rows = ctx.state.get(STEPS_KEY) or []
+	if step_registry.outside_fed(rows, params["input_from"], ctx.state.get(START_KEY)):
+		raise StepError("outside_named", _(OUTSIDE_NAMED).format(ctx.step_no))
 	value = ctx.resolve(params["input_from"])
 	items = as_items(value)
 	if not items:
@@ -193,9 +224,21 @@ def _may_read(fdoc) -> None:
 		allowed = frappe.has_permission("File", "read", doc=fdoc.name)
 		if allowed and fdoc.attached_to_doctype and fdoc.attached_to_name:
 			allowed = frappe.has_permission(fdoc.attached_to_doctype, "read", doc=fdoc.attached_to_name)
-	except (frappe.PermissionError, frappe.DoesNotExistError):
+	except Exception:
 		allowed = False
 	if not allowed:
+		raise StepError("no_file", _(NO_FILE))
+
+
+def _not_a_report(fdoc) -> None:
+	"""A stored prepared report has its own reader and permission path: never decoded here."""
+	from jarvis.tools._file_source import prepared_handoff
+
+	try:
+		handoff = prepared_handoff(fdoc)
+	except Exception:
+		handoff = True
+	if handoff is not None:
 		raise StepError("no_file", _(NO_FILE))
 
 
@@ -203,14 +246,18 @@ def _may_read(fdoc) -> None:
 
 
 def _bytes(fdoc) -> bytes:
-	from jarvis.exceptions import InvalidArgumentError
-	from jarvis.tools._file_source import FileCapacityError, read_bounded
+	from frappe.utils.file_manager import get_max_file_size
 
+	from jarvis.exceptions import InvalidArgumentError
+	from jarvis.tools._file_source import MAX_BYTES, FileCapacityError, read_bounded
+
+	# The same size a person may upload in chat, and never more than the scanner reads.
+	limit = min(MAX_BYTES, int(get_max_file_size()))
 	try:
-		return read_bounded(fdoc)
+		return read_bounded(fdoc, limit)
 	except FileCapacityError:
 		raise StepError("too_big", _(TOO_BIG)) from None
-	except InvalidArgumentError:
+	except (InvalidArgumentError, frappe.ValidationError, OSError):
 		raise StepError("no_file", _(NO_FILE)) from None
 
 
@@ -224,31 +271,47 @@ def _is_pdf(fdoc, content: bytes) -> bool:
 
 
 def _pdf_text(content: bytes, max_pages: int, max_chars: int) -> tuple[str, int, bool]:
-	"""``(text, page count, cut by pages)``: the first ``max_pages`` pages, stopping early once the
-	text passes ``max_chars``. A page that cannot be read counts as empty."""
-	from pypdf import PdfReader
+	"""``(text cut to max_chars + 1, page count, cut by pages)``: read in the scanner's child process
+	(wall-time limit), a window at a time, stopping at ``max_pages`` or ``max_chars``. A timeout or
+	a resource error is ``TOO_BIG``; a file the scanner cannot parse is ``BAD_TYPE``."""
+	import time
 
-	try:
-		reader = PdfReader(io.BytesIO(content))
-		if reader.is_encrypted and not reader.decrypt(""):
-			raise StepError("locked", _(LOCKED))
-		total = len(reader.pages)
-	except StepError:
-		raise
-	except Exception:
-		raise StepError("bad_type", _(BAD_TYPE)) from None
+	from jarvis.exceptions import InvalidArgumentError
+	from jarvis.tools._file_scan_process import scan_file
+	from jarvis.tools._file_scan_worker import RESOURCE_ERROR
+
 	parts: list[str] = []
-	size = 0
-	for page in reader.pages[:max_pages]:
+	size, total, cursor = 0, 0, None
+	started = time.monotonic()
+	for _window in range(MAX_WINDOWS):
 		try:
-			part = page.extract_text() or ""
+			scan = scan_file(content, "file.pdf", None, cursor)
+		except InvalidArgumentError as error:
+			message = str(error)
+			if message == RESOURCE_ERROR:
+				raise StepError("too_big", _(TOO_BIG)) from None
+			if "encrypted" in message.lower():
+				raise StepError("locked", _(LOCKED)) from None
+			raise StepError("bad_type", _(BAD_TYPE)) from None
 		except Exception:
-			part = ""
-		parts.append(part)
-		size += len(part)
-		if size > max_chars:
+			raise StepError("bad_type", _(BAD_TYPE)) from None
+		total = int((scan.get("source") or {}).get("pages_total") or total)
+		for record in scan.get("records") or []:
+			if int(record.get("page") or 0) > max_pages:
+				return _joined(parts, max_chars), total, True
+			part = record.get("text") or record.get("fragment") or ""
+			parts.append(part)
+			size += len(part)
+		cursor = scan.get("next_cursor")
+		if cursor is None or size > max_chars or time.monotonic() - started > MAX_WAIT_S:
 			break
-	return "\n\n".join(parts), total, total > max_pages
+		if int(str(cursor).split(":")[1]) > max_pages:
+			break
+	return _joined(parts, max_chars), total, total > max_pages
+
+
+def _joined(parts: list[str], max_chars: int) -> str:
+	return "\n\n".join(parts)[: max_chars + 1]
 
 
 def _clean(text: str) -> str:
