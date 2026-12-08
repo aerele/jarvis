@@ -127,6 +127,13 @@ FEATURES = (
 		"suggest_when": "check online, look up a rule",
 	},
 	{"feature": "files", "default": "always on", "place": "nothing to set", "suggest_when": ""},
+	# W70: sending mail is switched on by the owner in Settings only, never from this chat.
+	{
+		"feature": "email",
+		"default": "off",
+		"place": "Settings only (Abilities, Email); every email asks the owner first",
+		"suggest_when": "email customers, send reminders by email",
+	},
 	{
 		"feature": "look",
 		"default": "circle, no colour",
@@ -604,6 +611,7 @@ def _agent_preview(doc) -> list[str]:
 		lines.append(f"Apps: {', '.join(labels[k] for k in apps)}")
 	lines.append("Memory: on" if cint(doc.memory_enabled) else "Memory: off")
 	lines.append("Web search: on" if cint(doc.get("web_enabled")) else "Web search: off")
+	lines.append("Email: on" if cint(doc.get("email_enabled")) else "Email: off")
 	return lines
 
 

@@ -85,6 +85,8 @@ AGENT_RULES = (
 	Rule(("memory_enabled", "web_enabled", "files_enabled", "routines_enabled"), KEEP),
 	Rule(("apps",), KEEP),  # app keys, kept as needs; the installer's own connection is used
 	Rule(("apps_enabled",), STRIP),
+	# W70: a made agent never sends mail until its new owner switches email on in Settings.
+	Rule(("email_enabled",), STRIP, "Email is left out. Switch it on in the agent's settings."),
 	# Kept by the app's key, never the connector record (a Personal connector is a person's
 	# account). At make, dropped with a Connect line when the installer cannot use it (S3).
 	Rule(("connector_actions",), KEEP),

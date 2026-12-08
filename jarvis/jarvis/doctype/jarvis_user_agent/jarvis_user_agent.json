@@ -36,6 +36,7 @@
   "apps",
   "files_enabled",
   "web_enabled",
+  "email_enabled",
   "money_cap",
   "template_id",
   "template_version",
@@ -284,6 +285,13 @@
    "label": "Can search the web and read public pages",
    "default": "1",
    "description": "On: the agent can search the web and read public pages, while the site's operator switch (agents_web_enabled) is on."
+  },
+  {
+   "fieldname": "email_enabled",
+   "fieldtype": "Check",
+   "label": "Can send emails",
+   "default": "0",
+   "description": "On: the agent and its routines may send emails. Every email asks the owner first, in a chat and in a routine. Off by default."
   },
   {
    "fieldname": "money_cap",
@@ -560,7 +568,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-07 10:00:00.000000",
+ "modified": "2026-12-08 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

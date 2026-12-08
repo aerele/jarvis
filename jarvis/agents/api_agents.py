@@ -55,6 +55,7 @@ UPDATE_KEYS = frozenset(
 		"apps_enabled",
 		"files_enabled",
 		"web_enabled",
+		"email_enabled",
 		"money_cap",
 		"telegram_enabled",
 		"telegram_bot_token",

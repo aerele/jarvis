@@ -1196,7 +1196,11 @@ class TestEveryChangeAsksInAnAgentChat(AbilityCase):
 			self.assertFalse(api._agent_always_card(tool), "a routine run waits on its own approval gate")
 
 	def test_the_set_is_exactly_the_six_changing_tools(self):
-		self.assertEqual(api._AGENT_ALWAYS_CARD, set(user_agents.CORE_CHANGE) - set(user_agents.CORE_READ))
+		# W70: plus the email extra's send_email.
+		self.assertEqual(
+			api._AGENT_ALWAYS_CARD,
+			(set(user_agents.CORE_CHANGE) - set(user_agents.CORE_READ)) | set(user_agents.EMAIL_TOOLS),
+		)
 		self.assertTrue(api._AGENT_ALWAYS_CARD <= api._GATED_WRITES)
 
 	def test_telegram_stays_read_only_with_the_six_reads(self):

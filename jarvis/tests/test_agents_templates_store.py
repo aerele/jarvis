@@ -158,6 +158,7 @@ AGENT_CASES = (
 	),
 	(("apps",), {"apps": [frappe._dict(app_key="gmail", added_by="zz-added-by")]}, {"apps": ["gmail"]}),
 	(("apps_enabled",), {"apps_enabled": 1}, None),
+	(("email_enabled",), {"email_enabled": 1}, None),
 	(("connector_actions",), "connector", None),  # its own test: needs a connector row
 	(("money_cap",), {"money_cap": 50000}, {"money_cap": 50000.0}),
 	(("own_skills",), "skills", None),  # its own test: skills go to the top level

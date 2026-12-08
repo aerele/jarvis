@@ -122,6 +122,12 @@ STOPPED = "You stopped this run."
 # SLC-RC2: how a dry run ends, then what it would have done.
 TEST_DONE = "This was a test. Nothing was changed."
 TEST_NOT_WRITTEN = "A test run never writes."
+# W70: a routine that sends emails always waits for the owner's answer (the email extra).
+MAIL_ASKS = "Every email waits for your answer first."
+NO_MAIL_ACCOUNT = (
+	"Email is not set up on this site yet: there is no outgoing email account, so these emails "
+	"cannot be sent. Ask an administrator to add one."
+)
 WAITS_FOR_ANSWER = "This routine has a run waiting for your answer. Answer it first, then try it again."
 ACTIVE = ("queued", "running", "waiting_approval")
 BUDGET = "The run used all its model calls, so it stopped."
@@ -615,6 +621,11 @@ def _prepare(ctx: S.StepContext, params: dict) -> dict:
 	# silent block). Its line goes on the card, which the approval's digest covers.
 	cap = plan.money_cap(ctx.agent)
 	over = plan.over_cap(entries, cap)
+	# W70: an email is sent only after the owner's answer, even in "Run by itself" (money-cap
+	# style). Set before ``asked``, so the trial below cannot drop it.
+	mail = _mail_lines(entries)
+	if mail and not ctx.test:
+		ask = True
 	asked = ask
 	if over and not ctx.test:
 		ask = True
@@ -641,7 +652,7 @@ def _prepare(ctx: S.StepContext, params: dict) -> dict:
 		"request": None,
 		"items": entries,
 		"digest": None,
-		"will": [*plan.will(ctx.state, entries, ctx.step_no), *taint, *over],
+		"will": [*plan.will(ctx.state, entries, ctx.step_no), *taint, *over, *(mail if entries else [])],
 		"skipped": [],
 		"outside": outside if entries else None,
 	}
@@ -652,6 +663,25 @@ def _prepare(ctx: S.StepContext, params: dict) -> dict:
 	elif snapshot["ask"]:
 		routine_ask.ask(ctx, snapshot, len(ctx.exceptions) - before)
 	return {"changes": len(entries), "ask": snapshot["ask"], "will": snapshot["will"]}
+
+
+def _mail_lines(entries: list[dict]) -> list[str]:
+	"""The card lines of a plan that sends email, else ``[]``: ``MAIL_ASKS``, and
+	``NO_MAIL_ACCOUNT`` when no outgoing email account can send for the run person (the session
+	user here), so the owner reads it before answering. The send step itself still fails with
+	``email_not_set_up`` in that case. Each change's own line names its address ("Email
+	<address> about ...")."""
+	sends = [e for e in entries if e.get("tool") == "send_email"]
+	if not sends:
+		return []
+	from jarvis.tools.send_email import require_outgoing_account
+
+	try:
+		require_outgoing_account([(e.get("args") or {}).get("doctype") for e in sends])
+	except frappe.OutgoingEmailError:
+		frappe.clear_messages()
+		return [_(MAIL_ASKS), _(NO_MAIL_ACCOUNT)]
+	return [_(MAIL_ASKS)]
 
 
 def _nothing(set_aside: int) -> str:

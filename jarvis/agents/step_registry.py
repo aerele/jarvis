@@ -791,6 +791,9 @@ def missing_tools_sentence(level: str, missing: list[str], step_no: int | None =
 	about its level; a Custom agent hears which tool to add."""
 	from jarvis.chat import user_agents
 
+	if level != user_agents.LEVEL_CUSTOM and set(missing) <= set(user_agents.EMAIL_TOOLS):
+		# W70: the one missing tool is the email extra's, so say which switch to turn on.
+		return _(user_agents.EMAIL_OFF)
 	if level != user_agents.LEVEL_CUSTOM:
 		return _(
 			"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead."
@@ -807,7 +810,7 @@ def _agent_level_and_tools(agent: str) -> tuple[str, set[str]]:
 		frappe.db.get_value(
 			user_agents.DOCTYPE,
 			agent,
-			["tools_json", "ability_level", "memory_enabled", *user_agents.ADDON_DEFAULTS],
+			["tools_json", "ability_level", "memory_enabled", *user_agents.addon_fields()],
 			as_dict=True,
 		)
 		if agent
