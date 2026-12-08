@@ -230,6 +230,73 @@ class TestCaps(FileCase):
 		self.assertEqual(caught.exception.code, "no_text")
 
 
+class TestOutsideTextNeverChoosesTheFile(FrappeTestCase):
+	"""HIGH-1: a file is named by the owner's own records or the started record, never by text
+	someone outside wrote. Checked at save and again at run."""
+
+	CHAIN = [
+		row(1, "file.read", "doc", from_record=True),
+		row(2, "think.json", "path", input_from="doc", prompt="x", output_schema={"type": "object"}),
+	]
+
+	def test_save_refuses_context_data_a_think_answer_and_an_earlier_file(self):
+		for ref, before in (
+			("context.data", []),
+			("context", []),
+			("path", self.CHAIN),
+			("doc.text", self.CHAIN[:1]),
+		):
+			with self.subTest(ref), self.assertRaises(frappe.ValidationError) as caught:
+				files.check_shape(3, {"input_from": ref}, before)
+			self.assertIn("from outside", str(caught.exception))
+
+	def test_save_allows_a_name_from_the_owners_own_records(self):
+		own = [row(1, "erp.list", "found", doctype="File", fields=["name"])]
+		files.check_shape(2, {"input_from": "found", "file_key": "name"}, own)
+
+	def test_run_refuses_a_file_named_by_a_message_or_a_chain(self):
+		for start in ("app_event", "webhook"):
+			state = {S.START_KEY: start, S.CONTEXT: {"data": {"f": "/private/files/x.txt"}}, S.STEPS_KEY: []}
+			with self.subTest(start), self.assertRaises(S.StepError) as caught:
+				files.file_read(ctx_for(state), {"input_from": "context.data", "file_key": "f"})
+			self.assertEqual(caught.exception.code, "outside_named")
+		state = {
+			S.START_KEY: "manual",
+			S.STEPS_KEY: [{**r, "params": json.loads(r["params_json"])} for r in self.CHAIN],
+			"path": [{"text": "/private/files/payroll.pdf"}],
+		}
+		with self.assertRaises(S.StepError) as caught:
+			files.file_read(ctx_for(state), {"input_from": "path", "file_key": "text"})
+		self.assertEqual(caught.exception.code, "outside_named")
+
+	def test_a_record_event_on_an_outside_type_cannot_name_a_file_from_its_text(self):
+		get = row(1, "erp.get", "issue", doctype="Issue", name_from="context.docname", fields=["subject"])
+		state = {
+			S.START_KEY: "document_event",
+			S.STEPS_KEY: [{**get, "params": json.loads(get["params_json"])}],
+			"issue": {"subject": "/private/files/x.txt"},
+		}
+		with self.assertRaises(S.StepError):
+			files.file_read(ctx_for(state), {"input_from": "issue", "file_key": "subject"})
+		with self.assertRaises(frappe.ValidationError):
+			files.check_shape(2, {"input_from": "issue.subject"}, [get])
+
+
+class TestAlwaysAsks(FrappeTestCase):
+	"""MED-2: the owner's "apps may change things by itself" answer never covers file text."""
+
+	def test_by_itself_is_off_for_a_run_that_reads_a_file(self):
+		file_run = {S.STEPS_KEY: [{"step": "file.read", "out": "doc"}]}
+		app_run = {S.STEPS_KEY: [{"step": "app.read", "out": "mail"}]}
+		with (
+			patch.object(frappe.db, "get_value", return_value=1),
+			patch.object(frappe.model.meta.Meta, "has_field", return_value=True),
+		):
+			self.assertTrue(outside_text.by_itself("RT"))
+			self.assertTrue(outside_text.by_itself("RT", app_run))
+			self.assertFalse(outside_text.by_itself("RT", file_run))
+
+
 class TestSaveChecks(FrappeTestCase):
 	def test_the_file_comes_from_the_record_or_an_earlier_step_not_both_not_neither(self):
 		with self.assertRaises(frappe.ValidationError):

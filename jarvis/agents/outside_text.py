@@ -217,9 +217,12 @@ def from_words(words: str) -> str:
 	return _(FROM_WORDS).format(words)
 
 
-def by_itself(routine: str) -> bool:
+def by_itself(routine: str, state: dict | None = None) -> bool:
 	"""The owner allowed outside text to change things with no question. Read fresh, and off when
-	the column is not there yet (code before migrate: nobody could have allowed it)."""
+	the column is not there yet (code before migrate: nobody could have allowed it). The owner's
+	answer covers apps only: a run that reads a file (``file.read``) always asks (``state``)."""
+	if state and any(r.get("step") == "file.read" for r in state.get(S.STEPS_KEY) or []):
+		return False
 	if not frappe.get_meta(ROUTINE).has_field("apps_by_itself"):
 		return False
 	return bool(cint(frappe.db.get_value(ROUTINE, routine, "apps_by_itself")))
