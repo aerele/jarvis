@@ -208,14 +208,15 @@ class TestGroupLines(FrappeTestCase):
 		self.assertEqual(len(layout.group_cut(lines)[0]), 2)
 		self.assertFalse(layout.group_cut(lines)[1])
 
-	def test_a_routine_message_to_a_group_is_two_lines_and_keeps_its_return_values(self):
+	def test_a_routine_message_to_a_group_is_the_title_and_the_counts_and_keeps_its_return_values(self):
+		# OD1 (owner 2026-12-08): the group gets the title and one counts line, never the report text.
 		row = frappe._dict(agent="A-1", routine_owner="o@example.com", deliver_to_group="G-1")
 		with (
 			patch("frappe.db.get_value", side_effect=[row, "-1001234567890"]),
 			patch.object(telegram_groups, "routine_group_refusal", return_value=None),
 			patch("jarvis.agents.telegram_out.send", return_value=7) as send,
 		):
-			out = telegram_groups.send_routine_message("R-1", "Routine X finished", "3 drafts made.\nsecond")
+			out = telegram_groups.send_routine_message("R-1", "Routine X finished", "3 drafts made.")
 		self.assertEqual(out, "sent")
 		sent = send.call_args.args[2]
 		self.assertEqual([line.plain for line in sent], ["Routine X finished", "3 drafts made."])
