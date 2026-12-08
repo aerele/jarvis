@@ -43,4 +43,8 @@ class TestBinFields(unittest.TestCase):
 			recalculated = reorder_review.bin_recalculated_fields()
 		self.assertEqual(additions, tuple(PROJECTED_QTY_ADDITIONS))
 		self.assertEqual(deductions, tuple(PROJECTED_QTY_DEDUCTIONS))
-		self.assertEqual(set(recalculated), set(RECALCULATED_FIELDS))
+		# ERPNext 16 lists valuation_rate and stock_value in RECALCULATED_FIELDS and ERPNext 15
+		# does not; the fallback always carries them, and collect() asks for both by name anyway.
+		by_name = {"valuation_rate", "stock_value"}
+		self.assertEqual(set(recalculated) - by_name, set(RECALCULATED_FIELDS) - by_name)
+		self.assertLessEqual(by_name, set(recalculated))
