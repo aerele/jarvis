@@ -714,7 +714,8 @@ describe("AgentSettingsDialog extras", () => {
 		expect(text).not.toContain("Files and exports");
 		expect(w.find("[data-extra='files_enabled']").exists()).toBe(false);
 		expect(w.find("[data-extra='apps_enabled']").exists()).toBe(false);
-		expect(section.findAll(".toggle")).toHaveLength(1);
+		// Routines and Email (W70); Web search only while the workspace offers it
+		expect(section.findAll(".toggle")).toHaveLength(2);
 		expect(text).not.toMatch(/[_\u2013\u2014]/);
 	});
 
@@ -852,7 +853,7 @@ describe("AgentSettingsDialog web search", () => {
 		expect(row.text()).toContain("It can search the web and read public pages.");
 		expect(row.text()).not.toMatch(/[_\u2013\u2014]/);
 		expect(extra(w, "web_enabled").element.checked).toBe(true);
-		expect(w.find("[data-section='extras']").findAll(".toggle")).toHaveLength(2);
+		expect(w.find("[data-section='extras']").findAll(".toggle")).toHaveLength(3);
 	});
 
 	it("is on for an older server without the key, and a turn off is saved as web_enabled 0", async () => {
@@ -878,6 +879,57 @@ describe("AgentSettingsDialog web search", () => {
 			agent: agent({ can_edit: false, is_owner: false, web_available: true }),
 		});
 		expect(extra(w, "web_enabled").attributes("disabled")).toBeDefined();
+	});
+});
+
+describe("AgentSettingsDialog email", () => {
+	const extra = (w, key) => w.find(`[data-extra='${key}'] .toggle`);
+	const NOT_SET_UP = "Email is not set up on this site yet";
+
+	it("shows Email off by default with its line of help, also for an older server", async () => {
+		const bare = agent();
+		delete bare.email_enabled;
+		const w = await mountAt("abilities", { agent: bare });
+		const row = w.find("[data-extra='email_enabled']");
+		expect(row.exists()).toBe(true);
+		expect(row.text()).toContain("Email");
+		expect(row.text()).toContain("It can send emails. Each one asks you first.");
+		expect(row.text()).not.toMatch(/[_\u2013\u2014]/);
+		expect(extra(w, "email_enabled").element.checked).toBe(false);
+		expect(save(w).attributes("disabled")).toBeDefined();
+	});
+
+	it("saves a turn on as email_enabled 1", async () => {
+		api.updateAgent.mockResolvedValue(agent({ email_enabled: true }));
+		const w = await mountAt("abilities");
+		await extra(w, "email_enabled").setValue(true);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { email_enabled: 1 });
+	});
+
+	it("says so in plain words when it is on and no outgoing account can send", async () => {
+		let w = await mountAt("abilities", {
+			agent: agent({ email_enabled: true, email_ready: false }),
+		});
+		expect(w.find("[data-extra='email_enabled'] [data-extra-note]").text()).toContain(NOT_SET_UP);
+		// off: nothing to warn about
+		w = await mountAt("abilities", { agent: agent({ email_enabled: false, email_ready: false }) });
+		expect(w.find("[data-extra-note]").exists()).toBe(false);
+		// ready, or an older server without the key: no line
+		w = await mountAt("abilities", { agent: agent({ email_enabled: true, email_ready: true }) });
+		expect(w.find("[data-extra-note]").exists()).toBe(false);
+		w = await mountAt("abilities", { agent: agent({ email_enabled: true }) });
+		expect(w.find("[data-extra-note]").exists()).toBe(false);
+	});
+
+	it("is not offered to a legacy custom set, and is locked for a person who cannot edit", async () => {
+		let w = await mountAt("abilities", {
+			agent: agent({ ability: "custom", ability_label: "Custom" }),
+		});
+		expect(w.find("[data-extra='email_enabled']").exists()).toBe(false);
+		w = await mountAt("abilities", { agent: agent({ can_edit: false, is_owner: false }) });
+		expect(extra(w, "email_enabled").attributes("disabled")).toBeDefined();
 	});
 });
 

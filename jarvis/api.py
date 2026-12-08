@@ -3035,8 +3035,10 @@ _LEARNING_ENTRY_PREFIXES = ("jarvis.chat.personalise_api.", "jarvis.chat.voice_n
 # parks a confirm card in EVERY mode (auto mode, "confirm all", an armed macro, an approved
 # skill run), like the braked tools: ``_run_tool`` adds them to ``_must_card``. A routine run is
 # not a session (``agent_context().routine``): its writes wait on the routine's approval gate.
+# W70: ``send_email`` too (the email extra): an agent's email asks first in every mode,
+# an approved skill run and "confirm all" included.
 _AGENT_ALWAYS_CARD = frozenset(
-	{"create_doc", "update_doc", "delete_doc", "submit_doc", "cancel_doc", "run_method"}
+	{"create_doc", "update_doc", "delete_doc", "submit_doc", "cancel_doc", "run_method", "send_email"}
 )
 
 

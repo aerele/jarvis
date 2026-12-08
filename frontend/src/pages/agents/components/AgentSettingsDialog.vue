@@ -240,6 +240,15 @@
 								<div class="min-w-0 flex-1">
 									<div class="text-base text-ink-gray-9">{{ x.label }}</div>
 									<div class="text-p-sm text-ink-gray-7">{{ x.help }}</div>
+									<ErrorMessage
+										v-if="
+											x.notReady &&
+											draft[x.key] &&
+											agent[x.notReady.key] === false
+										"
+										data-extra-note
+										:message="x.notReady.text"
+									/>
 								</div>
 								<Switch
 									:label="x.label"
@@ -760,7 +769,7 @@ const TELEGRAM_SYNC_CODES = [
 	"user_agent_telegram_unsupported",
 ];
 const ABILITY_SENTENCE = "Reads and changes them. Every change asks you first.";
-const EXTRA_ICONS = { routines_enabled: "clock", web_enabled: "globe" };
+const EXTRA_ICONS = { routines_enabled: "clock", web_enabled: "globe", email_enabled: "mail" };
 // the red dot on a tab whose save was refused (TabButtons has no slot, so it is a suffix icon)
 const ProblemDot = () =>
 	h("span", {

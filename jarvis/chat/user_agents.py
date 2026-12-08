@@ -149,9 +149,13 @@ CORE_CHANGE = CORE_READ + ("create_doc", "update_doc", "delete_doc", "submit_doc
 ADDON_ROUTINES = "routines_enabled"
 ADDON_APPS = "apps_enabled"
 ADDON_FILES = "files_enabled"
+# W70 (PICK-2): the email extra. Off by default; while on, a level agent and its routines get
+# ``send_email``. Every send asks first: in a chat (``api._AGENT_ALWAYS_CARD``) and in a
+# routine (``runner._prepare`` always parks the run's card when the plan sends mail).
+ADDON_EMAIL = "email_enabled"
 # ``apps_enabled`` is set by the agent's controller from its app list (Amendments 34): on while
 # the list has an app. A row read without it has no app tools: a new agent has no app.
-ADDON_DEFAULTS = {ADDON_ROUTINES: True, ADDON_APPS: False, ADDON_FILES: True}
+ADDON_DEFAULTS = {ADDON_ROUTINES: True, ADDON_APPS: False, ADDON_FILES: True, ADDON_EMAIL: False}
 # Role-domain packs (a later change): ``{domain: (tool, ...)}``. Empty on purpose.
 DOMAIN_TOOLS: dict[str, tuple] = {}
 # The tools that make a file (PDF, Excel) for the caller. They are audited file writes
@@ -162,6 +166,9 @@ EXPORT_TOOLS = ("download_pdf", "export_excel", "export_query", "export_document
 # What the "files" add-on gives a level agent (Amendments 20): read an uploaded file, and make
 # an Excel or PDF file. Always on (OWNER 2026-12-02, Amendments 32): no switch any more.
 FILES_TOOLS = ("read_file", "export_excel", "download_pdf")
+# What the email extra gives a level agent (W70). A Custom agent keeps its own picks.
+EMAIL_TOOLS = ("send_email",)
+EMAIL_OFF = "Email is switched off for this agent. Its owner can switch it on in the agent's settings."
 TELEGRAM_READ_ONLY = "Open Jarvis to make changes. On Telegram this agent can only read."
 # The agent's private computer (Amendments 17): a browser and a shell on the shared pool,
 # one per agent and person. The tools follow the agent's ``computer`` switch and the site
@@ -472,7 +479,8 @@ def addon_tools(row) -> list[str]:
 	"""The tools the add-on switches give an agent, sorted: the routine tools
 	(``routines_enabled``), the connected-app tools (an app on the agent's list, which the
 	controller mirrors into ``apps_enabled``, and a connector on the site) and the file tools
-	(``files_enabled``), then ``DOMAIN_TOOLS`` (none yet).
+	(``files_enabled``), the email tool (``email_enabled``, off by default), then
+	``DOMAIN_TOOLS`` (none yet).
 	Custom: only the routine tools, while the routines switch is on (Amendments 21).
 	``recall``, ``remember`` and the computer tools follow their own switches in
 	``effective_tools``."""
@@ -485,6 +493,8 @@ def addon_tools(row) -> list[str]:
 		tools.update(t for t in _CONNECTOR_TOOLS if t in pickable)
 	if addon_on(row, ADDON_FILES):
 		tools.update(t for t in FILES_TOOLS if t in pickable)
+	if addon_on(row, ADDON_EMAIL):
+		tools.update(t for t in EMAIL_TOOLS if t in pickable)
 	tools.update(t for t in DOMAIN_TOOLS.get(row.get("domain") or "", ()) if t in pickable)
 	return sorted(tools)
 
@@ -522,6 +532,12 @@ def effective_tools(row) -> list[str]:
 	if computer_on(row) and len(base) + len(COMPUTER_TOOLS) + len(reserved) <= MAX_TOOLS:
 		base = base + list(COMPUTER_TOOLS)
 	return base + list(SETTINGS_TOOLS) + memory
+
+
+def addon_fields() -> list[str]:
+	"""The add-on switch columns to read: ``ADDON_DEFAULTS`` without ``email_enabled`` until the
+	site has the column (a bench running this code before its migrate reads email as off)."""
+	return [f for f in ADDON_DEFAULTS if f != ADDON_EMAIL or frappe.db.has_column(DOCTYPE, f)]
 
 
 def _web_field() -> list[str]:
@@ -1078,7 +1094,7 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 			"visibility",
 			"tools_json",
 			"memory_enabled",
-			*ADDON_DEFAULTS,
+			*addon_fields(),
 			"ability_level",
 			"computer",
 			*_web_field(),
@@ -1189,4 +1205,6 @@ def _not_allowed(row, tool: str) -> str:
 		return ROUTINES_OFF
 	if level == LEVEL_CUSTOM:
 		return CUSTOM_NOT_SET_UP
+	if tool in EMAIL_TOOLS and not addon_on(row, ADDON_EMAIL):
+		return EMAIL_OFF
 	return NOT_SET_UP

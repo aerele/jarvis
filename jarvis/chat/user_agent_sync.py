@@ -393,6 +393,8 @@ def build_payload(
 			"routines_enabled",
 			"apps_enabled",
 			"files_enabled",
+			# W70: the email extra; absent on a bench that has not migrated yet (reads as off)
+			*(["email_enabled"] if frappe.db.has_column("Jarvis User Agent", "email_enabled") else []),
 			"telegram_enabled",
 			"computer",
 			"computer_sites_mode",

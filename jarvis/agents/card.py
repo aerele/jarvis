@@ -248,6 +248,9 @@ def _build(row, user: str, extras: dict) -> dict:
 			# the web, and whether this agent can also search (else it only reads pages).
 			"web_enabled": _web_switch(row),
 			"money_cap": flt(row.get("money_cap")) if is_owner else 0,
+			# W70: the owner's only. False when no outgoing email account can send for them, so
+			# the settings can say so in plain words; None for anyone else.
+			"email_ready": extras["email_ready"] if is_owner else None,
 			"web_available": extras["web"]["available"],
 			"web_search_available": extras["web"]["available"] and _web_search_for(row),
 			# The caller's own thread with the agent and when it last replied (Amendments 14).
@@ -272,6 +275,7 @@ _ADDON_LINES = (
 	("Add routines to itself in its own chat", user_agents.ROUTINE_TOOLS),
 	("Use your connected apps", tuple(sorted(user_agents._CONNECTOR_TOOLS))),
 	("Read uploaded files and make Excel and PDF files", user_agents.FILES_TOOLS),
+	("Send emails, each one after you say yes", user_agents.EMAIL_TOOLS),
 )
 
 
@@ -336,6 +340,7 @@ def _extras(rows: list, user: str) -> dict:
 		"threads": _threads(ids, user),
 		"computer_available": _computer_available(rows),
 		"web": _web_available(rows),
+		"email_ready": _email_ready(rows),
 		"made_from": _made_from(rows, user),
 	}
 
@@ -417,6 +422,21 @@ def _computer_available(rows: list) -> bool:
 	from jarvis.agents import computer
 
 	return bool(rows) and computer.available()
+
+
+def _email_ready(rows: list) -> bool:
+	"""An outgoing email account can send for the caller (the question Frappe asks before it
+	sends, ``send_email.require_outgoing_account``). Read once per list, only for a list that
+	has rows."""
+	if not rows:
+		return False
+	from jarvis.tools.send_email import require_outgoing_account
+
+	try:
+		require_outgoing_account([None])
+	except frappe.OutgoingEmailError:
+		return False
+	return True
 
 
 def _web_available(rows: list) -> dict:
