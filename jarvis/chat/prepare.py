@@ -37,7 +37,7 @@ import time
 import frappe
 
 from jarvis._session import impersonate
-from jarvis.chat import directive_filter, seq_watermark, txn
+from jarvis.chat import directive_filter, history_recall, seq_watermark, txn
 from jarvis.chat import turn_state as ts
 from jarvis.chat.filebox_source import SourceLost
 from jarvis.chat.runtime_profile import get_profile
@@ -272,6 +272,7 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 
 	from jarvis.chat import agent_session_pool
 
+	session_read = None  # the pre-send session read, for the history hint
 	try:
 		with agent_session_pool.checkout(gateway_url) as sess:
 			session_key = conv.session_key
@@ -308,7 +309,8 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 			# (#24) watermark BEFORE the send: recovery must never stamp a prior
 			# turn's answer onto this row. Best-effort.
 			try:
-				wm_msgs = sess.get_session_messages(session_key, limit=5)
+				wm_msgs = sess.get_session_messages(session_key, limit=history_recall.SESSION_READ_LIMIT)
+				session_read = wm_msgs if isinstance(wm_msgs, list) else None
 				watermark = max(
 					(
 						((m or {}).get(get_profile().message_metadata_key) or {}).get("seq", 0)
@@ -330,9 +332,23 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 	# message (+ thinking/attachments) from dispatch_payload; drained_note_ids let
 	# the pump clear agent-notes on its observed ack (R-2); chat_user + turn_start_ms
 	# feed finalize (wiki nudge / generated-image scoping).
+	# History hint (fail-open): the session read above was empty although this chat has
+	# answered history, or it shows a new compaction. Stored as marks once the pump sees the
+	# send accepted (_on_ack_success), so the same session is not told twice.
+	hint_message, history_marks = history_recall.apply_hint(
+		ap.user_message,
+		ap.hint_split,
+		conversation,
+		conv.session_key or session_key,
+		session_read,
+		turn["seed_message"],
+		path="pump",
+		run_id=run_id,
+	)
 	payload = {
 		"session_key": conv.session_key or session_key,
-		"message": ap.user_message,
+		"message": hint_message,
+		"history_marks": history_marks,
 		"thinking": turn_handler._turn_thinking(conv),
 		"attachments": managed_attachments,
 		"drained_note_ids": ap.drained_ids,
