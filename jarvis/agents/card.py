@@ -275,7 +275,7 @@ _ADDON_LINES = (
 	("Add routines to itself in its own chat", user_agents.ROUTINE_TOOLS),
 	("Use your connected apps", tuple(sorted(user_agents._CONNECTOR_TOOLS))),
 	("Read uploaded files and make Excel and PDF files", user_agents.FILES_TOOLS),
-	("Send emails, each one after you say yes", user_agents.EMAIL_TOOLS),
+	("Send emails from your own email account, each one after you say yes", user_agents.EMAIL_TOOLS),
 )
 
 
@@ -435,6 +435,8 @@ def _email_ready(rows: list) -> bool:
 	try:
 		require_outgoing_account([None])
 	except frappe.OutgoingEmailError:
+		# Frappe may have queued a message with the error: it is not the person's to see.
+		frappe.clear_messages()
 		return False
 	return True
 

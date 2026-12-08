@@ -291,7 +291,7 @@
    "fieldtype": "Check",
    "label": "Can send emails",
    "default": "0",
-   "description": "On: the agent and its routines may send emails. Every email asks the owner first, in a chat and in a routine. Off by default."
+   "description": "On: the agent and its routines may send emails. Every email asks the person who is using the agent first, in a chat and in a routine, and goes from that person's own email account. Off by default."
   },
   {
    "fieldname": "money_cap",

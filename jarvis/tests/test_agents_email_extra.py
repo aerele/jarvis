@@ -28,7 +28,7 @@ CHANGE = user_agents.LEVEL_CHANGE
 TO = "w70-customer@example.com"
 MAIL = {"recipients": TO, "subject": "Your invoice", "content": "Please pay.", "doctype": "ToDo"}
 OUTGOING = "jarvis.tools.send_email.require_outgoing_account"
-EMAIL_LINE = "Send emails, each one after you say yes"
+EMAIL_LINE = "Send emails from your own email account, each one after you say yes"
 
 
 def _row(agent) -> frappe._dict:
@@ -258,3 +258,35 @@ def _steps_of(routine: str) -> list:
 		filters={"parent": routine, "parenttype": "Jarvis Routine"},
 		fields=["step_no", "idx", "step", "params_json", "out"],
 	)
+
+
+class TestEmailNeverInATemplate(AbilityCase):
+	def test_a_custom_agents_mail_pick_is_left_out_with_a_line(self):
+		from jarvis.agents.site_templates import strip
+
+		picked = self.make_agent(
+			agent_name="W72 picked", tools_json='["get_list", "send_email"]', ability_level="Custom"
+		)
+		built = strip.build(picked.name, OWNER)
+		self.assertEqual(built.snapshot["agent"]["tools"], ["get_list"])
+		self.assertIn(strip.EMAIL_LEFT_OUT, built.stripped)
+
+	def test_the_use_path_drops_a_mail_tool_an_older_template_carries(self):
+		from jarvis.agents import builder_template_use
+
+		use = builder_template_use.Use()
+		use.agent_name = "W72"
+		fields = use._fields({"tools": ["get_list", "send_email"]}, [], {})
+		self.assertEqual(fields["tools"], ["get_list"])
+
+
+class TestEmailReadyClearsMessages(AbilityCase):
+	def test_a_missing_account_leaves_no_message(self):
+		def refuse(_to):
+			frappe.msgprint("No outgoing email account")
+			raise frappe.OutgoingEmailError
+
+		frappe.local.message_log = []
+		with patch(OUTGOING, side_effect=refuse):
+			self.assertFalse(card._email_ready([1]))
+		self.assertEqual(frappe.local.message_log, [])
