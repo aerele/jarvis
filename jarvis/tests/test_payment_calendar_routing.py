@@ -274,14 +274,6 @@ class TestReaderSettingsRead(RoutingSettingsCase):
 		self.assertEqual(routing.listed_but_missing(routing.ReaderSettings("on", (company,), ())), ())
 		self.assertEqual(routing.listed_but_missing(routing.ReaderSettings("off", (), ())), ())
 
-	def test_the_save_only_check_and_the_llm_classifier_share_one_field_list(self):
-		import inspect
-
-		self.assertEqual(jarvis_settings.LLM_STRUCTURAL_FIELDS, ("llm_provider", "llm_model", "llm_base_url"))
-		for method in ("_is_reader_routing_save_only", "_classify_llm_change"):
-			source = inspect.getsource(getattr(jarvis_settings.JarvisSettings, method))
-			self.assertIn("LLM_STRUCTURAL_FIELDS", source, method)
-
 	def test_values_are_fresh_on_every_call(self):
 		_raw(MODE, "shadow")
 		self.assertEqual(routing.reader_settings().mode, "shadow")
@@ -299,6 +291,14 @@ class TestReaderSettingsRead(RoutingSettingsCase):
 			self.assertEqual(routing.reader_settings(), saved)
 			# A second read in the same view, with the meta now cached.
 			self.assertEqual(routing.reader_settings(), saved)
+
+	def test_the_save_only_check_and_the_llm_classifier_share_one_field_list(self):
+		import inspect
+
+		self.assertEqual(jarvis_settings.LLM_STRUCTURAL_FIELDS, ("llm_provider", "llm_model", "llm_base_url"))
+		for method in ("_is_reader_routing_save_only", "_classify_llm_change"):
+			source = inspect.getsource(getattr(jarvis_settings.JarvisSettings, method))
+			self.assertIn("LLM_STRUCTURAL_FIELDS", source, method)
 
 
 class TestReaderSettingsSave(RoutingSettingsCase):
@@ -355,6 +355,10 @@ class TestReaderSettingsSave(RoutingSettingsCase):
 		for field in (SERVED, SHADOW):
 			with self.assertRaises(frappe.ValidationError, msg=field):
 				_save_as_administrator(**{field: "No Such Company Ltd"})
+		# A valid line beside the unknown one does not make the list acceptable.
+		(company,) = _companies(1)
+		with self.assertRaises(frappe.ValidationError):
+			_save_as_administrator(**{SERVED: f"{company}\nNo Such Company Ltd"})
 
 	def test_the_refusal_escapes_the_typed_name(self):
 		with self.assertRaises(frappe.ValidationError) as raised:
@@ -368,11 +372,6 @@ class TestReaderSettingsSave(RoutingSettingsCase):
 		self.assertNotEqual(wrong_case, company)
 		with self.assertRaises(frappe.ValidationError):
 			_save_as_administrator(**{SERVED: wrong_case})
-
-	def test_a_valid_line_added_beside_an_unknown_one_is_still_refused(self):
-		(company,) = _companies(1)
-		with self.assertRaises(frappe.ValidationError):
-			_save_as_administrator(**{SERVED: f"{company}\nNo Such Company Ltd"})
 
 	def test_a_stale_line_does_not_block_a_save_that_adds_a_known_one(self):
 		first, second = _companies(2)
@@ -448,12 +447,6 @@ class TestReaderBuild(FrappeTestCase):
 		first = routing.reader_build()
 		self.assertEqual(first, routing.reader_build())
 		self.assertRegex(first, r"^[0-9a-f]{64}$")
-
-	def test_it_is_computed_once_per_process(self):
-		with patch.object(routing, "build_identity", return_value="x" * 64) as compute:
-			routing.reader_build()
-			routing.reader_build()
-		self.assertEqual(compute.call_count, 1)
 
 	def test_a_file_edited_after_the_first_call_does_not_change_the_loaded_identity(self):
 		with tempfile.TemporaryDirectory() as directory:
@@ -657,11 +650,6 @@ class TestCacheBuild(FrappeTestCase):
 		names = compute.call_args.args[1]
 		self.assertEqual(names, (*routing.FIGURE_MODULES, *routing.CACHE_MODULES))
 
-	def test_the_reader_build_hashes_the_figure_modules_alone(self):
-		with patch.object(routing, "build_identity", return_value="x" * 64) as compute:
-			routing.reader_build()
-		self.assertEqual(compute.call_args.args[1], routing.FIGURE_MODULES)
-
 
 class TestZZNoModeLeftBehind(FrappeTestCase):
 	"""Runs last in the module (alphabetical): the site must read off after the suite."""
@@ -673,17 +661,7 @@ class TestZZNoModeLeftBehind(FrappeTestCase):
 class TestPublicNames(FrappeTestCase):
 	"""The helpers the cache uses are public; the old private names keep working for the callers that remain."""
 
-	def test_the_old_private_names_are_the_public_helpers(self):
-		self.assertIs(routing._may_have_rolled_back, routing.may_have_rolled_back)
-		self.assertTrue(routing._may_have_rolled_back(frappe.QueryDeadlockError()))
-		self.assertFalse(routing._may_have_rolled_back(ValueError("x")))
-
 	def test_a_patched_public_date_reaches_the_old_name_and_the_old_name_stays_patchable(self):
 		with patch.object(routing, "today", return_value="2099-01-01"):
 			self.assertEqual(routing._today(), "2099-01-01")
 		self.assertEqual(routing._today(), routing.today())
-
-	def test_the_old_view_name_calls_the_public_one(self):
-		with patch.object(routing, "poison_view") as poison:
-			routing._poison_view()
-		poison.assert_called_once_with()

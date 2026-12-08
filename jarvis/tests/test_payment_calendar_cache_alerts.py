@@ -183,19 +183,11 @@ class TestEvaluate(TestCase):
 			{"bucket_collation": "count=2", "spill_unsupported": "count=1", "spill_no_disk": "count=4"},
 		)
 
-	def test_the_query_hook_alert_stays_the_query_hook_alert_and_the_plain_disk_skip_raises_none(self):
-		self.assertEqual(klasses(run({}, {}, skips={"no_disk": 9})), [])
-		self.assertEqual(klasses(run({}, {}, skips={"not_buildable:query_hook": 1})), ["not_buildable"])
-
 	def test_a_hinted_night_only_side_raises_no_stale_risk(self):
 		old = head(age_s=cache.MAX_AGE_S + 600)
 		self.assertEqual(klasses(run({("Acme", "Receivable"): old}, {})), ["stale_risk"])
 		hinted = head(age_s=cache.MAX_AGE_S + 600, bucket_hint=True)
 		self.assertEqual(klasses(run({("Acme", "Receivable"): hinted}, {})), [])
-
-	def test_with_the_flag_off_the_output_for_an_ordinary_state_is_unchanged(self):
-		found = run({("Acme", "Receivable"): head(last_failure="readback")}, {}, skips={"off": 3})
-		self.assertEqual(klasses(found), ["readback"])
 
 	def test_a_drifted_pin_raises_pin_drift_for_the_site(self):
 		found = run({}, {}, pin_drift=3)

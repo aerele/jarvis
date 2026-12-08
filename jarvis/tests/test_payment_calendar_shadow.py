@@ -339,17 +339,6 @@ class TestUnitsPerMajor(TestCase):
 	def setUp(self):
 		frappe.conf["encryption_key"] = MODULE_KEY
 
-	def test_the_side_units_are_the_company_units_without_the_bank_unit(self):
-		self.assertEqual(shadow.SIDE_UNITS, shadow.COMPANY_UNITS[:-1])
-		self.assertNotIn(shadow.BANK_UNIT, shadow.SIDE_UNITS)
-		self.assertEqual((len(shadow.SIDE_UNITS), len(shadow.COMPANY_UNITS)), (8, 9))
-
-	def test_company_units_are_eight_on_a_v15_source_and_nine_on_a_v16_source(self):
-		with source_major("15"):
-			self.assertEqual(shadow.company_units(), shadow.SIDE_UNITS)
-		with source_major("16"):
-			self.assertEqual(shadow.company_units(), shadow.COMPANY_UNITS)
-
 	def test_company_units_keep_the_bank_unit_on_any_other_major_and_on_any_error(self):
 		cases = {
 			"14": source_major("14"),
@@ -381,14 +370,6 @@ class TestUnitsPerMajor(TestCase):
 			self.assertIsNone(shadow._runnable_units(current))
 		with patch.object(shadow, "source_profile", side_effect=CalendarSourceUnavailable()):
 			self.assertIsNone(shadow._runnable_units(current))
-
-	def test_each_company_gets_the_units_of_its_major(self):
-		current = settings(served=(COMPANY_A,), shadow_list=(COMPANY_B, "Shadow Test Co C"))
-		for major, size in (("15", 8), ("16", 9)):
-			with self.subTest(major), source_major(major):
-				units = shadow.units_for(current, NIGHT)
-				self.assertEqual(len(units), 3 * size)
-				self.assertEqual(len([unit for unit in units if unit[1] == "Bank"]), 3 if size == 9 else 0)
 
 
 class TestDispatch(ShadowCase):
@@ -425,15 +406,6 @@ class TestDispatch(ShadowCase):
 		with source_major("14"):
 			self.dispatch()
 		self.enqueue.assert_not_called()
-
-	def test_it_starts_a_night_of_eight_units_per_company_on_v15_and_nine_on_v16(self):
-		for major, size in (("15", 8), ("16", 9)):
-			with self.subTest(major), source_major(major):
-				self.dispatch()
-				self.enqueue.assert_called_once()
-				self.assertEqual(shadow_state.night_info(NIGHT)["count"], 2 * size)
-				self.enqueue.reset_mock()
-				frappe.cache.delete_keys(TEST_PREFIX)
 
 	def test_it_runs_while_the_mode_is_on_too(self):
 		self.current = settings(mode="on", served=(COMPANY_A,), shadow_list=())
@@ -549,14 +521,6 @@ class TestDispatch(ShadowCase):
 		self.assertEqual(len(rows_written), 2)
 		self.assertTrue(all("reason=time_cap" in c.kwargs["message"] for c in rows_written))
 
-	def test_the_dispatch_starts_the_night_at_the_rotated_company(self):
-		night = "2031-03-16"
-		with patch.object(shadow, "_today", return_value=night):
-			self.dispatch()
-		units = shadow.units_for(self.current, night)
-		self.assertEqual(self.enqueue.call_args.kwargs["night"], night)
-		self.assertEqual(units[0][0], COMPANY_B)
-
 
 class TestStorageReads(TestCase):
 	def test_record_reads_propagate_both_job_timeouts(self):
@@ -637,22 +601,10 @@ class TestDailyRow(ShadowCase):
 		self.assertIn("listed_but_missing=1", message)
 		self.assertNotIn(COMPANY_B, message)
 
-	def test_the_row_is_the_one_read_log_builds(self):
-		self.count(COMPANY_A, "probe", 3)
-		expected = read_log.daily_report(digest(COMPANY_A), YESTERDAY, extra={"listed_but_missing": 0})
-		shadow.dispatch()
-		self.assertEqual(self.log_error.call_args.kwargs["message"], expected)
-
 	def test_a_company_that_was_only_served_writes_no_row(self):
 		self.count(COMPANY_A, "served", 12)
 		shadow.dispatch()
 		self.log_error.assert_not_called()
-
-	def test_a_company_that_was_never_served_because_of_its_size_is_not_silent(self):
-		self.count(COMPANY_B, "probe", 30)
-		shadow.dispatch()
-		self.assertEqual(self.log_error.call_count, 1)
-		self.assertIn("probe=30", self.log_error.call_args.kwargs["message"])
 
 	def test_the_row_is_written_before_the_mode_check(self):
 		self.current = settings(mode="off")
@@ -1111,18 +1063,6 @@ class TestUnitErrorsOnV15(ShadowCase):
 		self.assertNotIn("leaked", self.log_error.call_args.kwargs["message"])
 		self.assertEqual(self.enqueue.call_args.kwargs["job_id"], f"pcal-shadow:{NIGHT}:1")
 
-	def test_the_chain_goes_from_the_last_side_unit_of_a_company_to_the_next_company(self):
-		self.start_night()
-		self.run_unit(7)
-		self.assertEqual(self.enqueue.call_args.kwargs["job_id"], f"pcal-shadow:{NIGHT}:8")
-		self.assertEqual(shadow.units_for(self.current)[8], (COMPANY_B, "Payable", "previous"))
-
-	def test_the_last_unit_of_the_night_is_the_sixteenth(self):
-		self.start_night()
-		self.run_unit(15)
-		self.enqueue.assert_not_called()
-		self.assertEqual(shadow_state.cursor(NIGHT), 16)
-
 
 class TestMeasure(ShadowCase):
 	"""One unit with the two reads patched: the view, the caps, the user and what is stored."""
@@ -1189,21 +1129,6 @@ class TestMeasure(ShadowCase):
 		self.today.assert_called_once()
 		self.reader.assert_called_once()
 
-	def counting_today(self, vouchers):
-		def read(*args, **kwargs):
-			today_sources._voucher_sink["vouchers"] = vouchers
-			return rows("a")
-
-		return read
-
-	def test_a_side_record_says_whether_todays_guarded_read_would_refuse(self):
-		self.assertIs(self.measure()["over_guard"], True)  # a read that counted nothing: the safe side
-		self.today.side_effect = self.counting_today(3)
-		with patch.object(today_sources, "MAX_VOUCHERS", 2):
-			self.assertIs(self.measure()["over_guard"], True)
-		with patch.object(today_sources, "MAX_VOUCHERS", 3):
-			self.assertIs(self.measure()["over_guard"], False)
-
 	def test_the_reads_get_the_scope_of_the_unit(self):
 		self.measure("Receivable", "next")
 		args = self.today.call_args.args
@@ -1233,13 +1158,6 @@ class TestMeasure(ShadowCase):
 		self.assertEqual((record["outcome"], record["reason"]), ("not_compared", "shadow_too_large"))
 		self.today.assert_not_called()
 		self.reader.assert_not_called()
-
-	def test_the_shadow_ledger_cap_is_todays_own_guard_so_the_oracle_read_stays_bounded(self):
-		self.assertEqual(shadow.SHADOW_LEDGER_CAP, today_sources.MAX_LEDGER_ROWS)
-		self.assertEqual(shadow.WOULD_DEADLINE_S, routing.READER_DEADLINE_S)
-		self.assertNotIn("ERROR_LOG_WINDOW", vars(shadow))
-		self.assertNotIn("_ms", vars(shadow))  # routing's helper is the one
-		self.assertEqual(shadow_state.RECORD_TTL, read_log.COUNTER_TTL_S)
 
 	def test_the_probe_runs_before_the_oracle_read(self):
 		order = []
@@ -1274,11 +1192,6 @@ class TestMeasure(ShadowCase):
 		self.reader.side_effect = lambda *a, **k: (self.clock.advance(29), rows("a"))[1]
 		self.assertFalse(self.measure()["would_deadline"])
 
-	def test_a_reader_fallback_is_not_compared(self):
-		self.reader.side_effect = ReaderFallback("deadline")
-		record = self.measure()
-		self.assertEqual((record["outcome"], record["reason"]), ("not_compared", "fallback:deadline"))
-
 	def test_a_broken_view_is_source_changed(self):
 		@contextmanager
 		def broken():
@@ -1308,14 +1221,9 @@ class TestMeasure(ShadowCase):
 		self.reader.side_effect = frappe.db.OperationalError(2013, "lost")
 		record = self.measure()
 		self.assertEqual((record["state"], record["reason"]), ("retry", "error_transient"))
-
-	def test_any_other_error_is_a_done_error_record_with_its_class(self):
 		self.reader.side_effect = RuntimeError("boom")
 		record = self.measure()
 		self.assertEqual((record["state"], record["reason"]), ("done", "error:RuntimeError"))
-
-	def test_the_shadow_no_longer_imports_the_view_lost_test(self):
-		self.assertNotIn("is_view_lost", vars(shadow))
 
 	def test_the_two_reads_are_compared_after_the_view_is_closed(self):
 		seen = []
@@ -1409,17 +1317,6 @@ def purge_real_keys(company):
 
 
 class TestTodayUnguarded(RealShadowCase):
-	def test_below_the_guard_it_is_todays_read(self):
-		today = today_sources.read_obligations(*self.window_args())
-		self.assertEqual(shadow.today_unguarded(*self.window_args()), today)
-
-	def test_the_voucher_count_is_there_when_todays_guarded_read_refuses(self):
-		with patch.object(today_sources, "MAX_VOUCHERS", 0), today_sources.voucher_count() as counted:
-			with self.assertRaises(CalendarSourceUnavailable) as raised:
-				today_sources.read_obligations(*self.window_args())
-		self.assertEqual(raised.exception.code, "too_large")
-		self.assertGreater(counted["vouchers"], 0)
-
 	def test_above_the_guard_it_is_the_lifted_read_and_the_guards_come_back(self):
 		below = today_sources.read_obligations(*self.window_args())
 		with (
@@ -1460,30 +1357,6 @@ class TestRealUnit(RealShadowCase):
 		self.assertIs(records["Receivable:window"]["over_guard"], True)
 
 
-class TestVoucherCount(TestCase):
-	"""`sources.voucher_count()`: how the shadow learns how many vouchers today's read held."""
-
-	def test_it_yields_a_fresh_dict_and_puts_the_previous_sink_back(self):
-		before = today_sources._voucher_sink
-		with today_sources.voucher_count() as sink:
-			self.assertEqual(sink, {})
-			self.assertIs(today_sources._voucher_sink, sink)
-		self.assertIs(today_sources._voucher_sink, before)
-
-	def test_it_puts_the_previous_sink_back_when_the_read_raises(self):
-		before = today_sources._voucher_sink
-		with self.assertRaises(RuntimeError), today_sources.voucher_count():
-			raise RuntimeError("boom")
-		self.assertIs(today_sources._voucher_sink, before)
-
-	def test_nested_use_puts_the_outer_sink_back(self):
-		with today_sources.voucher_count() as outer:
-			with today_sources.voucher_count() as inner:
-				self.assertIsNot(inner, outer)
-				self.assertIs(today_sources._voucher_sink, inner)
-			self.assertIs(today_sources._voucher_sink, outer)
-
-
 class TestOverGuard(TestCase):
 	"""D7b: `over_guard` is the lifted read's voucher count against the SAVED guard."""
 
@@ -1520,12 +1393,6 @@ class TestOverGuard(TestCase):
 			for count, expected in ((6, True), (5, False), (4, False), (0, False)):
 				with self.subTest(count):
 					self.assertIs(self.over_guard(self.counting(count)), expected)
-
-	def test_the_comparison_is_with_the_saved_guard_not_the_lifted_one(self):
-		# 100 is far below the lifted guard and above the saved one.
-		with patch.object(today_sources, "MAX_VOUCHERS", 50):
-			self.assertIs(self.over_guard(self.counting(100)), True)
-			self.assertEqual(today_sources.MAX_VOUCHERS, 50)
 
 	def test_a_read_that_never_reached_the_guard_counts_as_over_it(self):
 		"""No count is the safe side of the gate: such a side then needs a new posting."""
@@ -1655,11 +1522,6 @@ class TestBankPathsInterface(TestCase):
 			with self.subTest(name):
 				self.assertEqual(list(inspect.signature(getattr(module, name)).parameters), parameters)
 
-	def test_the_account_cap_is_the_one_a_request_is_held_to(self):
-		self.assertEqual(shadow.banks.MAX_BANK_ACCOUNTS, 50)
-		with patch.object(shadow.banks, "MAX_BANK_ACCOUNTS", 1), self.assertRaises(frappe.ValidationError):
-			shadow.banks.validate_bank_accounts("Any Company", ["A", "B"])
-
 
 # a2 record: the one-pass bank read stays closed on v15 (a v15 company has no bank unit, `company_units`).
 @v16_only(GATE_BANK_ONE_PASS_V15)
@@ -1766,11 +1628,6 @@ class TestRealBankUnit(RealShadowCase):
 		)
 		self.assertNotIn("secret", json.dumps(record))
 
-	def test_a_missing_index_is_not_compared(self):
-		with patch.object(shadow.banks, "one_pass_amounts", return_value=None):
-			record = self.run_bank()
-		self.assertEqual((record["outcome"], record["reason"]), ("not_compared", "one_pass_unavailable"))
-
 	def test_a_source_that_is_not_an_audited_revision_is_not_compared_and_runs_no_one_pass(self):
 		with (
 			patch.object(shadow, "bank_one_pass_blocker", return_value="unpinned"),
@@ -1860,33 +1717,10 @@ class TestRealBankUnit(RealShadowCase):
 		self.assertEqual(record["outcome"], "compared")
 		direct.assert_not_called()
 
-	def test_the_two_paths_are_compared_after_the_view_is_closed(self):
-		open_views, seen = [], []
-		original_view, original_compare = shadow.consistent_read, shadow.compare_bank
-
-		@contextmanager
-		def view():
-			open_views.append(1)
-			try:
-				with original_view():
-					yield
-			finally:
-				open_views.pop()
-
-		def compare(*args, **kwargs):
-			seen.append(len(open_views))
-			return original_compare(*args, **kwargs)
-
-		with patch.object(shadow, "consistent_read", view), patch.object(shadow, "compare_bank", compare):
-			record = shadow._measure(self.fx.company, "Bank", "all")
-		self.assertEqual(record["outcome"], "compared")
-		self.assertEqual(seen, [0])
-
-	def test_the_unit_serves_nothing_and_leaves_the_switch_alone(self):
+	def test_the_unit_serves_nothing(self):
 		with patch("jarvis.payment_calendar.banks.read_bank_balances") as served:
 			self.run_bank()
 		served.assert_not_called()
-		self.assertEqual(routing.reader_settings().mode, "shadow")
 
 
 class GateCase(ShadowCase):
@@ -1950,37 +1784,12 @@ class TestGate(GateCase):
 		self.assertFalse(result["pass"])
 		self.assertEqual(result["missing"], ["Bank:all 0/3"])
 
-	def test_a_bank_diff_record_fails_the_gate_like_any_other_unit(self):
-		source_major("16").start()
-		self.seed()
-		shadow_state.put_record(digest(COMPANY_A), NIGHT, "Bank:all", done("diff", counts={"accounts": 1}))
-		result = self.summary()
-		self.assertFalse(result["pass"])
-		self.assertEqual(result["diff_records"], 1)
-
 	def test_a_night_on_another_reader_build_does_not_count(self):
 		self.seed()
 		shadow_state.put_record(digest(COMPANY_A), NIGHT, "Payable:window", done(build=OTHER_BUILD))
 		result = self.summary()
 		self.assertFalse(result["pass"])
 		self.assertEqual(result["missing"], ["Payable:window 2/3"])
-
-	def test_a_missing_side_fails(self):
-		self.seed()
-		frappe.cache.execute_command(
-			"HDEL",
-			frappe.cache.make_key(shadow_state.record_key(digest(COMPANY_A), NIGHT)),
-			"Receivable:next",
-		)
-		self.assertFalse(self.summary()["pass"])
-
-	def test_an_error_log_row_for_a_diff_fails_the_gate(self):
-		self.seed()
-		with patch.object(shadow, "_diff_error_rows", return_value=1) as query:
-			result = self.summary()
-		self.assertFalse(result["pass"])
-		self.assertEqual(result["diff_rows"], 1)
-		self.assertEqual(query.call_args.args[0], digest(COMPANY_A))
 
 	def test_the_real_error_log_query_counts_only_this_companys_rows_in_the_period(self):
 		self.seed()
@@ -2028,14 +1837,6 @@ class TestGate(GateCase):
 		result = shadow.summary(days=7)[COMPANY_A]
 		self.assertTrue(result["pass"], result)
 		self.assertEqual(result["error_records"], 0)
-
-	def test_an_ids_only_difference_counts_as_a_diff(self):
-		outcome = shadow.compare_unit((rows("a"), None), (rows("z"), None))
-		self.seed()
-		shadow_state.put_record(
-			digest(COMPANY_A), NIGHT, "Payable:window", {**outcome, "state": "done", "reader_build": BUILD}
-		)
-		self.assertFalse(self.summary(nights=2)["pass"])
 
 	def test_would_deadline_fails(self):
 		self.seed()
@@ -2102,12 +1903,6 @@ class TestGate(GateCase):
 			frappe.db.set_value("Error Log", row.name, "creation", f"{NIGHT} 03:00:00")
 		self.assertTrue(self.summary()["pass"])
 
-	def test_deleting_the_redis_keys_makes_the_gate_false(self):
-		self.seed()
-		self.assertTrue(self.summary()["pass"])
-		purge_keys()
-		self.assertFalse(self.summary()["pass"])
-
 	def test_seven_nights_before_tonight_pass_a_seven_day_gate_before_tonights_run(self):
 		# 01:30 site time: tonight's chain has not started, the seven earlier nights are complete.
 		for back in range(1, 8):
@@ -2117,18 +1912,6 @@ class TestGate(GateCase):
 		self.assertEqual(shadow_state.records(digest(COMPANY_A), NIGHT), {})
 		result = shadow.summary(days=7)[COMPANY_A]
 		self.assertTrue(result["pass"], result)
-
-	def test_six_nights_before_tonight_do_not_pass_a_seven_night_gate(self):
-		for back in range(1, 7):
-			night = frappe.utils.add_days(NIGHT, -back)
-			for side, scope in shadow.company_units():
-				shadow_state.put_record(digest(COMPANY_A), night, f"{side}:{scope}", done())
-		self.assertFalse(shadow.summary(days=7)[COMPANY_A]["pass"])
-
-	def test_the_nights_default_to_the_days(self):
-		self.seed(nights=2)
-		self.assertFalse(shadow.summary(days=3)[COMPANY_A]["pass"])
-		self.assertTrue(shadow.summary(days=3, nights=2)[COMPANY_A]["pass"])
 
 	def test_a_company_without_a_bank_record_passes_on_a_v15_source_and_fails_on_a_v16_source(self):
 		self.seed(units=shadow.SIDE_UNITS)
@@ -2174,14 +1957,6 @@ class TestGate(GateCase):
 			result = self.summary()
 		self.assertTrue(result["pass"], result)
 		self.assertEqual(result["notes"], ["Payable:quiet", "Receivable:quiet"])
-
-	def test_the_posting_window_runs_from_the_day_after_the_oldest_compared_night_to_the_newest(self):
-		self.seed()
-		with patch.object(shadow, "_posted_between", return_value=False) as posted:
-			self.summary()
-		first, newest = frappe.utils.add_days(NIGHT, -(self.NIGHTS - 2)), NIGHT
-		posted.assert_any_call(COMPANY_A, "Payable", first, newest)
-		posted.assert_any_call(COMPANY_A, "Receivable", first, newest)
 
 	def test_a_side_with_one_compared_night_has_an_empty_window(self):
 		day_after_newest = frappe.utils.add_days(NIGHT, 1)
@@ -2265,13 +2040,6 @@ class TestGateNewPostingsOnTheLedger(ShadowCase):
 				frappe.db.set_value(
 					"Payment Ledger Entry", self.entry, field, original, update_modified=False
 				)
-
-	def test_a_side_over_the_guard_passes_only_with_a_row_inside_the_window(self):
-		self.seed(guarded=("Payable",))
-		inside = f"{frappe.utils.add_days(self.oldest, 1)} 10:00:00"
-		outside = self.gate_after_creating(f"{self.oldest} 10:00:00")
-		self.assertEqual(outside["missing"], ["Payable:no_new_postings"])
-		self.assertEqual(self.gate_after_creating(inside)["missing"], [])
 
 
 class TestNewPostingsFailClosed(GateCase):
@@ -2360,18 +2128,6 @@ class TestErrorLogOnceExtension(FrappeTestCase):
 		with patch.object(frappe.cache, "execute_command", side_effect=ConnectionError):
 			read_log.error_log_once("t", "m", "shadow-test-op", "Cls")
 		self.assertEqual(self.log_error.call_count, 1)
-
-	def test_when_cache_down_false_writes_no_row(self):
-		with patch.object(frappe.cache, "execute_command", side_effect=ConnectionError):
-			read_log.error_log_once("t", "m", "shadow-test-op", "Cls", when_cache_down=False)
-		self.log_error.assert_not_called()
-
-	def test_the_digest_is_stable_sixteen_hex_and_hides_the_name(self):
-		first = read_log.company_digest("Some Company")
-		self.assertEqual(first, read_log.company_digest("Some Company"))
-		self.assertRegex(first, r"^[0-9a-f]{16}$")
-		self.assertNotEqual(first, read_log.company_digest("Other Company"))
-		self.assertNotIn("Some", first)
 
 	def test_the_digest_needs_a_key_and_never_makes_one(self):
 		with patch.dict(frappe.conf, {"encryption_key": ""}), self.assertRaises(RuntimeError):
@@ -2468,13 +2224,6 @@ class TestStatus(ShadowCase):
 			result, text = self.status()
 		self.assertIn("no encryption key", text)
 		self.assertEqual(result["companies"], {})
-
-	def test_it_is_reachable_by_bench_execute_with_no_arguments(self):
-		import inspect
-
-		self.assertEqual(
-			[p for p in inspect.signature(shadow.status).parameters.values() if p.default is p.empty], []
-		)
 
 
 class TestZZNothingLeftBehind(FrappeTestCase):

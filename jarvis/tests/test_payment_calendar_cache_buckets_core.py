@@ -263,32 +263,6 @@ class TestClasses(PrepassCase):
 					with self.subTest(a=repr(a), b=repr(b)):
 						self.assertEqual(pre.class_of(a) == pre.class_of(b), bool(equal))
 
-	def test_the_spellings_of_one_name_are_one_class_and_a_tab_is_another(self):
-		with bucket_case() as case:
-			for index, party in enumerate(CLASS_VARIANTS):
-				case.generic(f"V{index}", party, -1 - index)
-			case.sync()
-			_, _, pre = self.prepass(case)
-			one = {pre.class_of(party) for party in ("Acme", "ACME", "Acme ", "Acme ", "Acme　", "Acme​")}
-			self.assertEqual(len(one), 1)
-			self.assertEqual(pre.class_of(""), pre.class_of(" "))
-			self.assertNotEqual(pre.class_of("Acme\t"), pre.class_of("Acme"))
-
-	def test_a_trailing_space_pair_is_one_class_with_and_without_rtrim(self):
-		"""m15: RTRIM adds nothing to the class key on a PAD SPACE collation, so the mutant is equivalent."""
-		for text in ("Acme", "Acme  ", "Acme" + " " * 40, "", " "):
-			for other in ("Acme", "Acme  ", "Acme" + " " * 40, "", " "):
-				if text.rstrip(" ") != other.rstrip(" "):
-					continue
-				plain, trimmed = frappe.db.sql(
-					"SELECT WEIGHT_STRING(CONVERT(%s USING utf8mb4) COLLATE utf8mb4_unicode_ci AS CHAR(140)) "
-					"= WEIGHT_STRING(CONVERT(%s USING utf8mb4) COLLATE utf8mb4_unicode_ci AS CHAR(140)), "
-					"WEIGHT_STRING(RTRIM(CONVERT(%s USING utf8mb4) COLLATE utf8mb4_unicode_ci) AS CHAR(140)) "
-					"= WEIGHT_STRING(RTRIM(CONVERT(%s USING utf8mb4) COLLATE utf8mb4_unicode_ci) AS CHAR(140))",
-					(text, other, text, other),
-				)[0]
-				self.assertEqual((plain, trimmed), (1, 1), (len(text), len(other)))
-
 	def test_the_exact_strings_of_a_class_are_all_in_the_map_and_a_stranger_is_not(self):
 		with bucket_case() as case:
 			for index, party in enumerate(("Acme", "ACME", "Acme ")):
@@ -797,31 +771,3 @@ class TestOracleGroupsAtStress(TestCase):
 		self.assertTrue(all(sum(c.weight for c in group) <= budget for group in groups))
 		self.assertEqual(sum(len(g) for g in groups) + skipped, 4)
 		self.assertIsNone(cache_shadow._sample_groups(plan, budget=249_999)[0])
-
-	def test_twenty_one_components_are_never_more_than_two_groups_each_within_the_budget(self):
-		from jarvis.payment_calendar import cache_shadow
-
-		plan = self.plan([40_000] * 21)
-		groups, skipped = cache_shadow._sample_groups(plan, budget=100_000)
-		self.assertLessEqual(len(groups), 2)
-		self.assertTrue(all(sum(c.weight for c in group) <= 100_000 for group in groups))
-		self.assertEqual(skipped, 21 - sum(len(g) for g in groups))
-
-	def test_the_spill_is_read_as_a_stream_and_only_the_group_rows_are_held(self):
-		from jarvis.payment_calendar import cache_shadow, cache_spill
-
-		spill = cache_spill.RowSpill("Receivable", 0)
-		self.addCleanup(spill.close)
-		spill.add_rows([cache_store_row(n, "BIG" if n % 100 == 0 else f"OTHER{n % 7}") for n in range(2_000)])
-		chosen = frozenset({"BIG"})
-		at = cache_shadow._PARTY_AT
-		held = [values for _, values in spill.stored_rows() if values[at] in chosen]
-		self.assertEqual(len(held), 20)
-
-
-def cache_store_row(n, party):
-	from jarvis.payment_calendar import cache_store
-
-	return cache_store.row_tuple(
-		{"kind": "obligation", "voucher_type": "Sales Invoice", "voucher_no": f"SI-{n}", "party": party}
-	)

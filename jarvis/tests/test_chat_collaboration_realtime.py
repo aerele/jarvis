@@ -67,19 +67,6 @@ class TestCollaborationRealtime(CommittedCollaborationCase):
 			frappe.db.commit()
 			self.assertEqual({call.kwargs["user"] for call in send.call_args_list}, {OWNER})
 
-	def test_rolled_back_reply_does_not_publish_or_commit_itself(self):
-		self.activate()
-		with patch("frappe.publish_realtime") as send:
-			frappe.db.set_value(c.CONVERSATION, self.conversation, "title", "Uncommitted title")
-			self.notify()
-			send.assert_not_called()
-			frappe.db.rollback()
-			frappe.db.commit()
-			send.assert_not_called()
-		self.assertNotEqual(
-			frappe.db.get_value(c.CONVERSATION, self.conversation, "title"), "Uncommitted title"
-		)
-
 	def test_disabled_recipient_and_sharing_off_get_no_common_content(self):
 		self.activate()
 		frappe.db.set_value("User", RECIPIENT, "enabled", 0)
@@ -286,6 +273,9 @@ class TestCollaborationRealtime(CommittedCollaborationCase):
 			frappe.db.rollback()
 			frappe.db.commit()
 			enqueue.assert_not_called()
+			self.assertNotEqual(
+				frappe.db.get_value(c.CONVERSATION, self.conversation, "title"), "One transaction"
+			)
 			frappe.db.set_value(c.CONVERSATION, self.conversation, "title", "Next transaction")
 			for _ in range(3):
 				self.notify()

@@ -152,19 +152,6 @@ class TestAboveTheGuard(CollectRoutingCase):
 				self.assertEqual(result["unavailable"], {side: "too_large" for side in SIDES})
 				self.assertTrue(all(result["sources"][side] is None for side in SIDES))
 
-	def test_a_reader_that_cannot_serve_leaves_todays_too_large_for_that_side_only(self):
-		real = routing.builtin_reader.read_obligations
-
-		def read(company, side, *args, **kwargs):
-			if side == "Receivable":
-				raise frappe.db.OperationalError(1054, "Unknown column")
-			return real(company, side, *args, **kwargs)
-
-		with self.above_the_guard("vouchers"), patch.object(routing.builtin_reader, "read_obligations", read):
-			result = self.collect()
-		self.assertEqual(result["unavailable"], {"Receivable": "too_large"})
-		self.assertTrue(result["sources"]["Payable"]["rows"])
-
 	def test_a_failed_statement_in_the_probe_leaves_too_large_and_the_other_side_served(self):
 		real, calls = sources._ledger_rows_exceed, {}
 

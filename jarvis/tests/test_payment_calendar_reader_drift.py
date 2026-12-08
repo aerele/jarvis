@@ -126,11 +126,21 @@ class TestReaderDrift(FrappeTestCase):
 
 	def test_seeded_drift_has_no_diffs(self):
 		outcomes: list = []
+		seen, real = [], compare_reader_with_today
+
+		def spy(reader, today, **kwargs):
+			seen.append(kwargs)
+			return real(reader, today, **kwargs)
+
 		before = probe(self.company)
 		frappe.db.savepoint("drift_seed")
 		started = time.monotonic()  # measured outside the frozen clock
 		try:
-			with frozen_clock(FROZEN), write_guards() as guards:
+			with (
+				frozen_clock(FROZEN),
+				write_guards() as guards,
+				patch(f"{__name__}.compare_reader_with_today", spy),
+			):
 				self.assertTrue(frappe.flags.in_test)
 				summary = run_drift(
 					SEED,
@@ -156,17 +166,8 @@ class TestReaderDrift(FrappeTestCase):
 		for counter in ("commits", "rollbacks", "transaction_sql"):
 			self.assertEqual(guards[counter], 0, counter)
 		self.assertEqual(probe(self.company), before)
-
-	def test_drift_runs_without_a_header_sync(self):
-		seen, real = [], compare_reader_with_today
-
-		def spy(reader, today, **kwargs):
-			seen.append(kwargs)
-			return real(reader, today, **kwargs)
-
-		with patch(f"{__name__}.compare_reader_with_today", spy):
-			drain_sides(self.company, ANCHOR)
-		self.assertEqual(len(seen), len(SIDES))
+		# No header sync and no declared fallback: a sync would hide the drift this run looks for.
+		self.assertGreaterEqual(len(seen), MIN_DRAIN_SIDES)
 		for kwargs in seen:
 			self.assertIsNone(kwargs["sync"])
 			self.assertIsNone(kwargs["expected_fallback"])

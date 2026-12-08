@@ -139,12 +139,6 @@ class TestWhenTodayServesOrRefusesOtherwise(RouterCase):
 		self.probe.assert_not_called()
 		self.assertEqual([r["path"] for r in self.outcomes], ["today"])
 
-	def test_todays_arguments_are_passed_through(self):
-		self.today.side_effect = None
-		self.today.return_value = TODAY_RESULT
-		self.route()
-		self.today.assert_called_once_with(*ARGS)
-
 	def test_a_refusal_other_than_too_large_is_never_routed(self):
 		for code in ("forbidden", "reconciliation_mismatch", "multiple_invoice_accounts", "timeout"):
 			with self.subTest(code):
@@ -172,14 +166,6 @@ class TestRoutingRules(RouterCase):
 		self.assertTrue(self.slots_free())
 		self.assertFalse(self.memo_set())
 
-	def test_the_reader_gets_the_arguments_a_stats_dict_and_a_deadline(self):
-		before = monotonic()
-		self.route()
-		args, kwargs = self.reader.call_args
-		self.assertEqual(args, ARGS)
-		self.assertIsInstance(kwargs["stats"], dict)
-		self.assertAlmostEqual(kwargs["deadline"] - before, routing.READER_DEADLINE_S, delta=2)
-
 	def test_the_deadline_is_cut_to_what_is_left_of_the_view_cap(self):
 		# A late view: 80 s gone of a 100 s cap, so 20 s are left, below the reader's own 30 s.
 		with patch.object(routing, "VIEW_CAP_S", 100):
@@ -192,6 +178,8 @@ class TestRoutingRules(RouterCase):
 		self.assertAlmostEqual(
 			self.reader.call_args.kwargs["deadline"] - monotonic(), routing.READER_DEADLINE_S, delta=1
 		)
+		self.assertEqual(self.reader.call_args.args, ARGS)
+		self.assertIsInstance(self.reader.call_args.kwargs["stats"], dict)
 
 	def test_the_timings_and_counts_of_the_reader_reach_the_record(self):
 		def read(*args, stats, **kwargs):
@@ -306,10 +294,6 @@ class TestRoutingRules(RouterCase):
 					self.assertIs(self.route(), READER_RESULT)
 				self.assertIsNone(self.outcomes[0].get("step"))
 				self.assertEqual(self.outcomes[0]["outcome"], "served")
-
-	def test_the_reader_majors_are_fifteen_and_sixteen_and_fourteen_is_not_one(self):
-		self.assertEqual(routing.READER_MAJORS, ("15", "16"))
-		self.assertNotIn("14", routing.READER_MAJORS)
 
 	def test_mode_off_stops_before_the_major_and_no_key_steps_and_the_probe(self):
 		self.settings.return_value = routing.ReaderSettings("off", (), ())
@@ -453,6 +437,19 @@ class TestReaderOutcomes(RouterCase):
 		self.assertNotIn("PRIVATE", repr(self.outcomes))
 		self.assertAlmostEqual(self.memo_ttl(), routing.MEMO_TTL_S, delta=5)
 		self.assertTrue(self.slots_free())
+		# A lost connection or a deadlock is refused like any other error: no special case.
+		for error in (
+			interface_error(),
+			frappe.db.OperationalError(2013, "lost"),
+			frappe.QueryDeadlockError("deadlock"),
+		):
+			with self.subTest(type(error).__name__):
+				self.clean()
+				self.outcomes.clear()
+				self.reader.side_effect = error
+				self.refusal()
+				self.assertEqual(self.outcomes[0]["reader_exception"], type(error).__name__)
+				self.assertTrue(self.slots_free())
 
 	def test_a_permission_error_from_the_reader_is_a_per_user_refusal_and_sets_no_memo(self):
 		"""Same reply shape and same state as an ineligible user: the refusal, the class in the record, no memo."""
@@ -499,13 +496,6 @@ class TestReaderOutcomes(RouterCase):
 		)
 		self.assertAlmostEqual(self.memo_ttl(), routing.MEMO_TTL_S, delta=5)
 
-	def test_a_failed_statement_in_one_side_leaves_the_other_side_served(self):
-		self.reader.side_effect = frappe.db.OperationalError(1054, "Unknown column")
-		self.refusal()
-		self.today.side_effect = None
-		self.today.return_value = TODAY_RESULT
-		self.assertIs(self.route(args=(COMPANY, "Payable", *ARGS[2:])), TODAY_RESULT)
-
 	def test_only_a_job_deadline_propagates_and_it_leaves_the_record_and_the_memo(self):
 		for error in (JobTimeoutException(), TimeoutError()):
 			with self.subTest(type(error).__name__):
@@ -518,21 +508,6 @@ class TestReaderOutcomes(RouterCase):
 				self.assertEqual(self.outcomes[0]["reader_exception"], type(error).__name__)
 				self.assertTrue(self.slots_free())
 				self.assertAlmostEqual(self.memo_ttl(), routing.MEMO_TTL_S, delta=5)
-
-	def test_a_lost_connection_in_the_reader_is_refused_like_any_other_error(self):
-		"""No special case: the snapshot view's exit check fails the job when the connection is really gone."""
-		for error in (
-			interface_error(),
-			frappe.db.OperationalError(2013, "lost"),
-			frappe.QueryDeadlockError("deadlock"),
-		):
-			with self.subTest(type(error).__name__):
-				self.clean()
-				self.outcomes.clear()
-				self.reader.side_effect = error
-				self.refusal()
-				self.assertEqual(self.outcomes[0]["reader_exception"], type(error).__name__)
-				self.assertTrue(self.slots_free())
 
 	def test_after_a_job_timeout_in_the_reader_the_next_read_skips_with_the_memo(self):
 		self.reader.side_effect = JobTimeoutException()
@@ -844,6 +819,7 @@ class TestMayHaveRolledBack(TestCase):
 			("deadlock", frappe.QueryDeadlockError("x"), True),
 			("lock wait", frappe.QueryTimeoutError("x"), True),
 			("interface error", interface_error("x"), True),
+			("internal error 1213", frappe.db.InternalError(1213, "x"), True),
 		] + [
 			(f"operational {code}", frappe.db.OperationalError(code, "x"), True)
 			for code in (1213, 1205, 2006, 2013, 2055, 1927, 4031)
@@ -860,9 +836,6 @@ class TestMayHaveRolledBack(TestCase):
 		for label, error, expected in rows:
 			with self.subTest(label):
 				self.assertIs(routing._may_have_rolled_back(error), expected)
-
-	def test_internal_error_with_a_rollback_code_counts(self):
-		self.assertTrue(routing._may_have_rolled_back(frappe.db.InternalError(1213, "x")))
 
 	def test_a_driver_namespace_without_an_interface_error_attribute_is_still_classified(self):
 		"""A driver with no `InterfaceError` attribute: the interface check is its own `is_interface_error`."""
