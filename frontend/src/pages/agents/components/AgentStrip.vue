@@ -47,23 +47,13 @@
 				@click="emit('create')"
 			/>
 		</Tooltip>
-		<Tooltip text="Templates">
-			<Button
-				data-templates
-				class="shrink-0 !rounded-full"
-				variant="ghost"
-				icon="layout"
-				label="Templates"
-				@click="emit('templates')"
-			/>
-		</Tooltip>
 	</div>
 </template>
 
 <script setup>
 // The agents as small faces in the chat header (the name in a Tooltip), to switch between
 // them; the open one has a ring in its own colour, "+" makes a new one. A turned-off agent
-// sleeps; an owner's draft has a small orange dot. Templates sits beside "+". The app sidebar
+// sleeps; an owner's draft has a small orange dot. The app sidebar
 // only links to the Agents page: it never lists the agents.
 import { Button, Tooltip } from "frappe-ui";
 import AgentAvatar from "./AgentAvatar.vue";
@@ -109,5 +99,5 @@ defineProps({
 	disabled: { type: Boolean, default: false },
 	disabledReason: { type: String, default: "" },
 });
-const emit = defineEmits(["select", "create", "templates"]);
+const emit = defineEmits(["select", "create"]);
 </script>
