@@ -293,6 +293,8 @@ scheduler_events = {
 			# Shared delivery recovery also runs with rollout/admission off.
 			# Never re-send an ambiguous model request or revive an owner session.
 			"jarvis.chat.collaboration_recovery.sweep",
+			# Re-queue trigger evaluations held back by an image-update hold once it lifts.
+			"jarvis.triggers.llm_action.release_held",
 		],
 		"*/5 * * * *": [
 			# Payment Calendar cache: janitor, then enqueue the refreshes that are due. It only
@@ -1236,6 +1238,10 @@ has_permission.update(
 # per-person per-minute cap) and the hourly counters behind ``logging_health.app_warn``. Without
 # them the watchdog's 5-minute full clear resets the dedupe window mid-flood and wipes the 24 h
 # health counters, so the warning could never fire. All keys carry their own TTL (<= 26 h).
+#
+# jarvis:history_hint: and jarvis:history_compacted: (2026-12-07, chat history recall): what the
+# one-line history hint already told a chat's session. Without them every watchdog clear would
+# make the next turn repeat the line. 30-day TTL.
 persistent_cache_keys = [
 	"jarvis:connection_heal:",  # The one-heal-a-minute latch, the no-progress backoff and the health notes.
 	"jarvis:pairing_proof:",  # One-time site-proof nonces: 600 s TTL must survive watchdog clears.
@@ -1256,6 +1262,8 @@ persistent_cache_keys = [
 	"jarvis:foreign_session:",  # Once-a-day throttles must survive the 5-minute watchdog cache clear.
 	"jarvis:admin_oauth_grant_refused",  # The password-grant refusal must hold for its hour.
 	"jarvis:activity_rollup",  # The rollup's run claim (600 s TTL) must survive any full cache clear.
+	"jarvis:history_hint:",  # Per-chat "already hinted this session" mark (30-day TTL).
+	"jarvis:history_compacted:",  # Per-chat last hinted compaction id (30-day TTL).
 	"jarvis:activity_flood:",  # App-action dedupe (5 min) and per-person cap (1 min) must survive the clear.
 	"jarvis:activity_seen:",  # The 24 h app-action health counters (activity_actions) must survive it too.
 	"jarvis:report_snapshot",  # Report snapshot rows, meta, index, reload lock and rate survive the 5-minute full cache clear.
