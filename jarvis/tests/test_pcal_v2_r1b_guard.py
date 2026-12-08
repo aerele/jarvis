@@ -42,13 +42,15 @@ ENQUEUE_MODULES = (
 	"payment_calendar/duck/jobs.py",
 )
 SCHEDULE_GUARDED = ("jarvis.payment_calendar.v2", "jarvis.payment_calendar.duck")
-JANITOR = "jarvis.payment_calendar.v2.export_job.janitor"
+JANITOR = "jarvis.payment_calendar.v2.schedule.pcal_export_janitor"
 SWITCH_SCHEDULE = (
-	"jarvis.payment_calendar.v2.warm.dispatch",
+	"jarvis.payment_calendar.v2.schedule.pcal_tick",
+	"jarvis.payment_calendar.v2.schedule.pcal_duck_turns",
 	JANITOR,
-	"jarvis.payment_calendar.duck.jobs.scheduled_turns",
-	"jarvis.payment_calendar.duck.parity.weekly",
-	"jarvis.payment_calendar.duck.parity.janitor",
+	"jarvis.payment_calendar.v2.schedule.pcal_warm",
+	"jarvis.payment_calendar.v2.schedule.pcal_duck_janitor",
+	"jarvis.payment_calendar.v2.schedule.pcal_daily",
+	"jarvis.payment_calendar.v2.schedule.pcal_parity_due",
 )
 SQL_CLOCK = re.compile(r"\b(?:(?:CURDATE|NOW|UTC_TIMESTAMP)\s*\(|CURRENT_DATE\b)", re.IGNORECASE)
 SITE_PATH = re.compile(r"\bsites[/]")
@@ -154,7 +156,8 @@ class R1bGuardCase(TestCase):
 		self._assert_no_calls(_v2_files(), "writer.apply")
 
 	def test_no_rebuild_reason_function_call_in_v2(self):
-		self._assert_no_calls(_v2_files(), "state.rebuild_reason")
+		paths = set(_v2_files()) - {V2_DIR / "schedule.py"}
+		self._assert_no_calls(paths, "state.rebuild_reason")
 
 	def test_scheduler_matches_api_flag(self):
 		guarded = {

@@ -24,8 +24,9 @@ from jarvis.payment_calendar.open_index import change_sources, keys, metrics, st
 from jarvis.payment_calendar.open_index.constants import STATE_TABLE
 from jarvis.payment_calendar.open_index.jobs import company_hash
 from jarvis.payment_calendar.open_index.lock import WriterBusy
-from jarvis.payment_calendar.v2 import month_book
+from jarvis.payment_calendar.v2 import bench_slots, month_book
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
+from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
 from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 NOW = datetime(2026, 12, 6, 12)
@@ -53,7 +54,7 @@ class TestParitySelection(TestCase):
 			)
 
 
-class TestDuckParity(TestCase):
+class TestDuckParity(JobsInTest, TestCase):
 	@classmethod
 	def setUpClass(cls):
 		if not is_calendar_test_site():
@@ -133,6 +134,11 @@ class TestDuckParity(TestCase):
 		frappe.db.commit()
 
 	def setUp(self):
+		super().setUp()
+		prefix = f"jarvis:pcal2:bench_build:test:{uuid4().hex}:"
+		self.enterContext(patch.object(bench_slots, "_SLOT_PREFIX", prefix))
+		self.enterContext(patch.object(bench_slots.constants, "BENCH_BUILD_SLOTS", 1))
+		self.addCleanup(frappe.cache.execute_command, "DEL", frappe.cache.make_key(prefix + "0", shared=True))
 		frappe.db.rollback()
 		gate.clear()
 		self.assertFalse(gate.stopped(), "The DuckDB stop key must be clear on the test site.")
@@ -271,7 +277,7 @@ class TestDuckParity(TestCase):
 				)
 			}
 			with patch.object(jobs, "sleep"):
-				self.assertEqual(jobs.run_parity(**retry), "stale_target")
+				self.assertEqual(frappe.get_attr(method.args[0])(**retry), "stale_target")
 		sums.assert_not_called()
 		self.assertEqual(self._row().duck_reason, "identity_changed")
 		self.assertEqual(build.publish(self.company, row.duck_build_id, row.duck_build_nonce), "superseded")
@@ -302,13 +308,19 @@ class TestDuckParity(TestCase):
 	def test_candidate_writer_wait_requeues_same_attempt_without_stale_recovery(self):
 		check = self._target("candidate")
 		build_id = self._row().duck_build_id
+		pending_key = keys.key(self.company, "duck_pending", build_id)
 		self.addCleanup(
-			frappe.cache.execute_command, "DEL", keys.key(self.company, "duck_build_retry", build_id)
+			frappe.cache.execute_command,
+			"DEL",
+			keys.key(self.company, "duck_build_retry", build_id),
+			pending_key,
 		)
 		self._set(duck_build_recoveries=constants.BUILD_RECOVERIES_MAX)
+		retry_uuid = uuid4()
 		with (
 			patch.object(parity, "writer_lock", side_effect=WriterBusy()) as writer,
 			patch.object(build, "sleep") as pause,
+			patch.object(jobs, "uuid4", return_value=retry_uuid),
 		):
 			self.assertEqual(check(attempt=1), "retry")
 		self.assertEqual(writer.call_count, 1 + len(constants.FLIP_BACKOFF_S))
@@ -318,14 +330,17 @@ class TestDuckParity(TestCase):
 		kwargs = method.kwargs
 		self.assertEqual(kwargs["attempt"], 1)
 		self.assertGreater(kwargs["delay_s"], 0)
-		self.assertNotIn("job_id", kwargs)
+		# C-7: A fresh job ID avoids a collision, and duck_pending keeps the build visible while queued.
+		job_id = f"pcal2:duck_parity:{company_hash(self.company)}:{retry_uuid.hex}"
+		self.assertEqual(kwargs["job_id"], job_id)
+		self.assertEqual(frappe.cache.execute_command("GET", pending_key), job_id.encode())
 		self._set(duck_build_heartbeat=NOW - 2 * constants.BUILD_STALE)
 		self.assertEqual(build.recover_if_stale(self.company, self._row()), "running")
 		self.assertEqual(self._row().duck_build_recoveries, constants.BUILD_RECOVERIES_MAX)
 		self.assertIsNone(self._row().duck_build_failed_at)
 		with patch.object(jobs, "sleep") as pause:
 			retry = {key: kwargs[key] for key in ("name", "nonce", "build_id", "attempt", "delay_s")}
-			self.assertEqual(jobs.run_parity(self.company, "candidate", **retry), "pass")
+			self.assertEqual(frappe.get_attr(method.args[0])(self.company, "candidate", **retry), "pass")
 		pause.assert_called_once_with(kwargs["delay_s"])
 		self.assertEqual(self.enqueue.call_args.args[0], jobs.METHODS["publish"])
 
@@ -370,6 +385,7 @@ class TestDuckParity(TestCase):
 
 	def test_parity_liveness_keeps_verifying_fresh(self):
 		check = self._target("candidate")
+		slot = bench_slots.claim(self.company, "duck")
 		alive_key = keys.key(self.company, "duck_parity_alive")
 		build_id = self._row().duck_build_id
 		later = NOW + constants.BUILD_STALE + timedelta(seconds=1)
@@ -378,7 +394,7 @@ class TestDuckParity(TestCase):
 
 		def renew(key, token, ttl):
 			ok = renew_lease(key, token, ttl)
-			if ok:
+			if key == alive_key and ok:
 				renewed.set()
 			return ok
 
@@ -397,11 +413,40 @@ class TestDuckParity(TestCase):
 		self.changed.side_effect = during_snapshot
 		with (
 			patch.object(parity, "Event", return_value=clock),
-			patch.object(redis_slots, "renew", side_effect=renew),
+			patch.object(redis_slots, "renew", side_effect=renew) as renewals,
+			patch.object(build, "alive", wraps=build.alive) as alive,
 		):
 			self.assertEqual(check(), "pass")
+		self.assertEqual([entry.args[2] for entry in alive.call_args_list], [NOW, later, NOW])
+		calls = renewals.call_args_list
+		parity_beat = calls.index(call(alive_key, build_id, 2 * constants.HEARTBEAT_EVERY_S))
+		self.assertEqual(
+			calls[parity_beat - 1], call(slot.key, slot.token, bench_slots.constants.BENCH_SLOT_TTL_S)
+		)
 		self.assertIsNone(frappe.cache.execute_command("GET", alive_key))
 		self.assertFalse(build.alive(self.company, self._row(), later))
+
+	def test_candidate_failed_heartbeat_renewal_is_busy_and_resumable(self):
+		check = self._target("candidate")
+		row = self._row()
+		slot = bench_slots.claim(self.company, "duck")
+		self.assertIsNotNone(slot)
+
+		def take_slot_during_compare(*args):
+			slot.release()
+			self.assertIsNotNone(bench_slots.claim(self.peer, "index"))
+			return "pass"
+
+		with patch.object(parity, "_compare", side_effect=take_slot_during_compare):
+			self.assertEqual(check(), "busy")
+		self.assertEqual(self._row().duck_build_id, row.duck_build_id)
+		self.assertEqual(self._row().duck_build_status, "verifying")
+		self.assertIsNone(frappe.cache.execute_command("GET", keys.key(self.company, "duck_parity_alive")))
+		self.assertTrue(bench_slots.renew(self.peer, "index"))
+		self.enqueue.assert_not_called()
+		self.alert.assert_not_called()
+		bench_slots.release(self.peer, "index")
+		self.assertEqual(check(), "pass")
 
 	def test_parity_enqueued_on_long(self):
 		jobs.enqueue_parity(self.company, "candidate", name="candidate", nonce="nonce", build_id="build")

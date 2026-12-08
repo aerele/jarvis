@@ -9,15 +9,17 @@ Run ONLY on the test site:
 """
 
 import secrets
+from datetime import timedelta
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 import frappe
+from frappe.utils import now_datetime
 from rq.timeouts import JobTimeoutException
 
 from jarvis.api_errors import is_jarvis_error
 from jarvis.payment_calendar import read_log
-from jarvis.payment_calendar.open_index import metrics
+from jarvis.payment_calendar.open_index import metrics, rebuild, state
 
 KEY = "k" * 44
 
@@ -165,6 +167,7 @@ class MetricsCase(TestCase):
 				"duck_lease_full",
 				"duck_lock_error",
 				"duck_read_error",
+				"slot_wait",
 			),
 		)
 
@@ -185,6 +188,23 @@ class MetricsCase(TestCase):
 		self.assertEqual(len(_rows(title, other_digest)), 1)
 		self.assertEqual(len(_rows(metrics.error_title("rebuild_failed"), digest)), 1)
 		self.assertEqual(len(_rows(title, digest)), 1)
+
+	def test_slot_wait_is_not_queue_backlog(self):
+		company = self._company()
+		digest = read_log.company_digest(company)
+		now = now_datetime()
+		row = state.IndexState(
+			company=company,
+			building_version=42,
+			rebuild_checkpoint={"parked_at": (now - timedelta(minutes=61)).isoformat()},
+		)
+		for _ in range(2):
+			rebuild.check_waiting(row, now=now, bench_park_count=3)
+			metrics.flush_alerts()
+		waiting = _rows(metrics.error_title("slot_wait"), digest)
+		self.assertEqual(len(waiting), 1)
+		self.assertIn("bench_park_count=3", waiting[0]["error"])
+		self.assertEqual(_rows(metrics.error_title("queue_backlog"), digest), [])
 
 	def test_index_missing_alert_kind(self):
 		company = self._company()

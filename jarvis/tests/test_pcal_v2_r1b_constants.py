@@ -75,6 +75,8 @@ class ScaffoldCase(TestCase):
 		expected = {
 			"SCHEMA": 2,
 			"BOOK_FORMAT": "pcal-book-1",
+			"BACKLOG_AFTER": timedelta(hours=1),
+			"RESUME_RETRY_AFTER": timedelta(hours=6),
 			"SCHEMA_METHODS": frozenset({"get_context", "get_overview", "get_calendar", "get_list"}),
 			"PAGE_SIZE": 25,
 			"PAGE_SIZE_MAX": 100,
@@ -139,10 +141,18 @@ class ScaffoldCase(TestCase):
 			"WARM_SLICE_S": 120,
 			"LAST_OPENED_EVERY_S": 300,
 			"RETRY_AFTER_MS": {"running": 2_000, "queued": 5_000},
+			"DELTA_ACTIVE": timedelta(minutes=30),
+			"RETENTION": timedelta(days=45),
+			"REBUILD_EVERY": timedelta(days=28),
+			"REBUILD_JITTER": timedelta(days=7),
+			"RECONCILES_PER_TICK": 4,
+			"PERIODIC_STARTS_PER_TICK": 1,
+			"RETENTION_DROPS_PER_RUN": 20,
+			"TICK_BUDGET_S": 60,
 			"SCHEDULER_DOWN": {
 				"delta": timedelta(minutes=30),
 				"reconcile": timedelta(hours=12),
-				"rebuild": timedelta(days=8),
+				"rebuild": timedelta(days=36),
 			},
 			"DUE_CHUNK_DAYS": 16,
 		}

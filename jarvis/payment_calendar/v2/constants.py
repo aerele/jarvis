@@ -2,10 +2,13 @@
 
 from datetime import timedelta
 
+from jarvis.payment_calendar.open_index.constants import REBUILD_SLICE_S
+
 SCHEMA = 2
 BOOK_FORMAT = "pcal-book-1"
 API_ENABLED = False
 TRIGGERS_ENABLED = False
+STOP_KEY = "pcal_v2_jobs_disabled"
 SCHEMA_METHODS = frozenset({"get_context", "get_overview", "get_calendar", "get_list"})
 
 PAGE_SIZE = 25
@@ -57,6 +60,10 @@ READ_JOB_BACKOFF_S = (30, 60, 120, 240, 480, 900)
 SYNC_ROWS_MAX = 200_000
 
 NO_PROGRESS = timedelta(minutes=5)
+BACKLOG_AFTER = timedelta(hours=1)
+RESUME_RETRY_AFTER = timedelta(hours=6)
+BENCH_BUILD_SLOTS = 2
+BENCH_SLOT_TTL_S = 3 * REBUILD_SLICE_S
 REFRESH_OVERDUE = timedelta(minutes=15)
 REFRESH_SINCE_TTL_S = 4 * int(REFRESH_OVERDUE.total_seconds())
 CANDIDATE_TYPES_TTL_S = 300
@@ -80,10 +87,19 @@ DIRECT_LIST_MAX = 1_000
 KEY_RECORD_BYTES = 192
 WARM_SLICE_S = 120
 LAST_OPENED_EVERY_S = 300
+RECOVER_MEMO_S = 300
 RETRY_AFTER_MS = {"running": 2_000, "queued": 5_000}
+DELTA_ACTIVE = timedelta(minutes=30)
+RETENTION = timedelta(days=45)
+REBUILD_EVERY = timedelta(days=28)
+REBUILD_JITTER = timedelta(days=7)
+RECONCILES_PER_TICK = 4
+PERIODIC_STARTS_PER_TICK = 1
+RETENTION_DROPS_PER_RUN = 20
+TICK_BUDGET_S = 60
 SCHEDULER_DOWN = {
 	"delta": timedelta(minutes=30),
 	"reconcile": timedelta(hours=12),
-	"rebuild": timedelta(days=8),
+	"rebuild": timedelta(days=36),
 }
 DUE_CHUNK_DAYS = 16

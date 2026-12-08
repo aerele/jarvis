@@ -25,6 +25,7 @@ from jarvis.payment_calendar.open_index import (
 	book_month,
 	change_sources,
 	delta,
+	jobs,
 	metrics,
 	rebuild,
 	reconcile,
@@ -46,6 +47,7 @@ from jarvis.payment_calendar.open_index.lock import WriterBusy, writer_lock
 from jarvis.tests import payment_calendar_acceptance_support as acceptance
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
+from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
 
 D = Decimal
 BUILD = 7_200_000_000_000_001
@@ -79,7 +81,7 @@ def _state(company: str) -> state.IndexState | None:
 	return state.get(company)
 
 
-class DeltaBase(TestCase):
+class DeltaBase(JobsInTest, TestCase):
 	"""One committed fixture company per class; every test starts from an empty current build."""
 
 	fx: V2Fixtures
@@ -102,6 +104,7 @@ class DeltaBase(TestCase):
 		super().tearDownClass()
 
 	def setUp(self) -> None:
+		super().setUp()
 		frappe.set_user("Administrator")
 		self.enqueue = MagicMock(return_value="job")
 		self.queue_alert = MagicMock()
@@ -175,7 +178,9 @@ class DeltaBase(TestCase):
 
 	def run_delta(self, **kwargs) -> delta.DeltaOutcome:
 		_fresh()
-		return delta.run_delta(self.company, **kwargs)
+		if kwargs.get("target") is not None:
+			return delta.run_delta(self.company, **kwargs)
+		return frappe.get_attr(jobs.METHODS["delta"])(self.company, **kwargs)
 
 	def item_rows(self, voucher_no: str, build_version: int = BUILD) -> list:
 		_fresh()
@@ -290,7 +295,7 @@ class TestInertAndQuiet(DeltaBase):
 		self.assertEqual(outcome.status, "rebuild_started")
 		self.assertEqual(row.rebuild_reason, "timezone")
 		self.assertTrue(row.building_version)
-		self.assertEqual(len(self.enqueued(".rebuild.run_rebuild_slice")), 1)
+		self.assertEqual(len(self.enqueued(".job_entries.job_rebuild_slice")), 1)
 
 
 class TestChangeSources(DeltaBase):
@@ -469,7 +474,7 @@ class TestThreshold(DeltaBase):
 		self.assertEqual(outcome.status, "rebuild_started")
 		self.assertEqual(row.rebuild_reason, "threshold")
 		self.assertTrue(row.building_version)
-		self.assertEqual(len(self.enqueued(".rebuild.run_rebuild_slice")), 1)
+		self.assertEqual(len(self.enqueued(".job_entries.job_rebuild_slice")), 1)
 		self.assertEqual(self.count(ITEM), 0)  # the run stops: the rebuild reads everything
 
 	def test_count_at_the_threshold_does_not_rebuild(self) -> None:
@@ -492,7 +497,7 @@ class TestThreshold(DeltaBase):
 			)  # 2 vouchers inside the overlap: over a limit of 1 if they were counted
 		self.assertEqual(outcome.status, "done")
 		self.assertEqual(self.state().building_version, 0)
-		self.assertEqual(self.enqueued(".rebuild.run_rebuild_slice"), [])
+		self.assertEqual(self.enqueued(".job_entries.job_rebuild_slice"), [])
 		for invoice in invoices:
 			self.assertTrue(self.item_rows(invoice.name))  # the overlap rows are still applied
 
@@ -540,7 +545,7 @@ class TestSlices(DeltaBase):
 		self.assertGreater(seen_wm[0], self.stamp)  # the first slice already committed one
 		for invoice in invoices:
 			self.assertTrue(self.item_rows(invoice.name))
-		self.assertGreaterEqual(len(self.enqueued(".delta.run_delta")), 1)  # a continuation was queued
+		self.assertGreaterEqual(len(self.enqueued(".job_entries.job_delta")), 1)  # a continuation was queued
 
 	def test_over_budget_twice_alerts(self) -> None:
 		for _ in range(4):
@@ -680,7 +685,7 @@ class TestLock(DeltaBase):
 			first = self.run_delta()
 			second = self.run_delta(requeued=True)
 		self.assertEqual((first.status, second.status), ("busy", "busy"))
-		calls = self.enqueued(".delta.run_delta")
+		calls = self.enqueued(".job_entries.job_delta")
 		self.assertEqual(len(calls), 1)
 		self.assertTrue(calls[0].kwargs["requeued"])
 
@@ -858,7 +863,7 @@ class TestEmptySide(DeltaBase):
 		self.assertTrue(row.building_version)
 		self.assertGreater(row.ple_wm, self.stamp)  # the watermark of the slice is committed with the start
 		self.assertTrue(self.item_rows(invoice.name))  # and so are the rows: the side never reads zeros
-		self.assertEqual(len(self.enqueued(".rebuild.run_rebuild_slice")), 1)
+		self.assertEqual(len(self.enqueued(".job_entries.job_rebuild_slice")), 1)
 
 	def test_k44_only(self) -> None:
 		"""A zero-value invoice writes no ledger rows (K-44): it does not start a rebuild."""
@@ -966,18 +971,18 @@ class TestLateChange(DeltaBase):
 
 	def test_change_during_the_run_queues_one_delta(self) -> None:
 		self.assertEqual(self.run_with_change_during().status, "done")
-		calls = self.enqueued(".delta.run_delta")
+		calls = self.enqueued(".job_entries.job_delta")
 		self.assertEqual(len(calls), 1)
 		self.assertTrue(calls[0].kwargs["requeued"])
 
 	def test_the_requeued_run_does_not_queue_again(self) -> None:
 		self.run_with_change_during(requeued=True)
-		self.assertEqual(self.enqueued(".delta.run_delta"), [])
+		self.assertEqual(self.enqueued(".job_entries.job_delta"), [])
 
 	def test_no_change_queues_nothing(self) -> None:
 		self.invoice()
 		self.run_delta()
-		self.assertEqual(self.enqueued(".delta.run_delta"), [])
+		self.assertEqual(self.enqueued(".job_entries.job_delta"), [])
 
 	def test_target_mode_does_not_check(self) -> None:
 		self.building_state()
@@ -1027,7 +1032,7 @@ class TestBigParty(DeltaBase):
 			outcome = self.run_delta()
 		spy.assert_not_called()
 		self.assertEqual((outcome.status, outcome.deferred), ("done", 1))
-		calls = self.enqueued(".reconcile.run_reconcile")
+		calls = self.enqueued(".job_entries.job_reconcile")
 		self.assertEqual(len(calls), 1)
 		self.assertFalse(calls[0].kwargs["full"])
 
@@ -1037,7 +1042,7 @@ class TestBigParty(DeltaBase):
 			outcome = self.run_delta()
 		spy.assert_called_once()
 		self.assertEqual(outcome.deferred, 0)
-		self.assertEqual(self.enqueued(".reconcile.run_reconcile"), [])
+		self.assertEqual(self.enqueued(".job_entries.job_reconcile"), [])
 		self.assertEqual(self.item_rows(invoice.name), [])
 
 	def test_replay_defers_but_never_enqueues(self) -> None:

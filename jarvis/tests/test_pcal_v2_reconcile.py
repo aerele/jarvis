@@ -19,6 +19,7 @@ import frappe
 from frappe.utils import add_days
 
 from jarvis.payment_calendar.open_index import (
+	jobs,
 	ledger_reads,
 	metrics,
 	reconcile,
@@ -40,6 +41,7 @@ from jarvis.payment_calendar.open_index.constants import (
 from jarvis.payment_calendar.open_index.lock import WriterBusy, writer_lock
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
+from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
 
 D = Decimal
 _DEFAULT_PAID = D("25")
@@ -58,10 +60,11 @@ def _key(doc):
 	return (doc.doctype, doc.name)
 
 
-class ReconcileCase(TestCase):
+class ReconcileCase(JobsInTest, TestCase):
 	"""One fixture company per test, an Index State row for it, and the helpers that seed and compare."""
 
 	def setUp(self) -> None:
+		super().setUp()
 		require_calendar_test_site()
 		frappe.set_user("Administrator")
 		self.fx = V2Fixtures("_JPC2_" + uuid4().hex[:10])
@@ -213,7 +216,7 @@ class ReconcileCase(TestCase):
 
 	def run_reconcile(self, full=False, **patches):
 		frappe.db.commit()
-		return reconcile.run_reconcile(self.company, full=full)
+		return frappe.get_attr(jobs.METHODS["reconcile"])(self.company, full=full)
 
 	def drop_items(self, **where) -> None:
 		clauses = " AND ".join(f"{field} = %s" for field in where)

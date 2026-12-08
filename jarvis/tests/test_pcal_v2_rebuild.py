@@ -1,3 +1,7 @@
+# PLAN-QUESTION: A2 supplies the bench slot check and park count. A1 treats the bench as available
+# and passes an observed bench park count through the waiting check when the caller supplies it.
+# PLAN-QUESTION: The replay owns its commits in rebuild_flip.py. A1 saves its next sequence in a
+# fenced checkpoint after the replay returns, before dispatch.
 """R1a-AC110: rebuild part 1 of the open-item index: start, phase 1, phase 2, site slot (design 4.2, 4.4, E-o;
 plan T11, A3, A4, BN-15, BN-21, BN-22, BN-29).
 
@@ -6,6 +10,7 @@ tests are committed. They carry the `_JPC2_` prefix and the classes delete them 
 starts a worker: `frappe.enqueue` is replaced by a recorder.
 """
 
+import json
 from collections import Counter
 from datetime import datetime, timedelta
 from unittest import TestCase
@@ -17,12 +22,15 @@ from frappe.utils import add_days, getdate, now_datetime
 
 from jarvis.payment_calendar.open_index import (
 	change_sources,
+	jobs,
 	rebuild,
+	rebuild_flip,
 	rebuild_reads,
 	state,
 	voucher_build,
 	writer,
 )
+from jarvis.payment_calendar.open_index import keys as index_keys
 from jarvis.payment_calendar.open_index import lock as lock_mod
 from jarvis.payment_calendar.open_index.constants import (
 	DEADLOCK_RETRIES,
@@ -38,9 +46,11 @@ from jarvis.payment_calendar.open_index.constants import (
 )
 from jarvis.payment_calendar.open_index.lock import site_lock
 from jarvis.payment_calendar.open_index.window import choose_window, is_outlier
+from jarvis.payment_calendar.v2 import bench_slots
 from jarvis.tests.payment_calendar_acceptance_support import run_isolated
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
+from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
 
 PREFIX = "_JPC2_"
 ITEM_TABLE = f"tab{DOCTYPE_OPEN_ITEM}"
@@ -152,7 +162,7 @@ def _expected_outliers(company: str, side: str) -> set:
 	}
 
 
-class RebuildBase(TestCase):
+class RebuildBase(JobsInTest, TestCase):
 	"""One committed fixture company per class; every test starts from no index rows."""
 
 	prefix_tag = "base"
@@ -182,6 +192,7 @@ class RebuildBase(TestCase):
 		super().tearDownClass()
 
 	def setUp(self) -> None:
+		super().setUp()
 		_wipe(self.company, *self.extra_companies)
 		self.enqueue = MagicMock(return_value="job")
 		for patcher in (
@@ -210,7 +221,9 @@ class RebuildBase(TestCase):
 		"""One slice that runs a single unit (the budget is zero) and returns its outcome."""
 		company = company or self.company
 		with patch.object(rebuild, "REBUILD_SLICE_S", 0):
-			return rebuild.run_rebuild_slice(company, _state_row(company).building_version)
+			return frappe.get_attr(jobs.METHODS["rebuild"])(
+				company, build_version=_state_row(company).building_version
+			)
 
 	def run_until(self, phase: str, company=None, limit: int = 400) -> state.IndexState:
 		"""Unit-sized slices until the checkpoint reads `phase`."""
@@ -226,7 +239,9 @@ class RebuildBase(TestCase):
 		"""Whole slices (the real budget) until the rebuild waits for the replay."""
 		company = company or self.company
 		for _ in range(10):
-			outcome = rebuild.run_rebuild_slice(company, _state_row(company).building_version)
+			outcome = frappe.get_attr(jobs.METHODS["rebuild"])(
+				company, build_version=_state_row(company).building_version
+			)
 			if outcome == rebuild.REPLAY:
 				return _state_row(company)
 			self.assertEqual(outcome, rebuild.CONTINUE)
@@ -291,7 +306,7 @@ class RebuildStartCase(RebuildBase):
 		version = rebuild.start_rebuild(self.company, "first_fill")
 		self.enqueue.assert_called_once()
 		args, kwargs = self.enqueue.call_args
-		self.assertTrue(args[0].endswith(".rebuild.run_rebuild_slice"))
+		self.assertTrue(args[0].endswith(".job_entries.job_rebuild_slice"))
 		self.assertEqual(kwargs["company"], self.company)
 		self.assertEqual(kwargs["build_version"], version)
 
@@ -365,6 +380,15 @@ class RebuildStartCase(RebuildBase):
 		self.assertEqual(row.rebuild_reason, "format")
 		self.assertEqual(row.build_version, 7)  # the old build keeps serving
 
+	def test_periodic_reason_keeps_current_build_until_flip(self):
+		state.create(self.company)
+		_sql_set(self.company, build_version=7)
+		version = rebuild.start_rebuild(self.company, "periodic")
+		row = _state_row(self.company)
+		self.assertEqual(row.building_version, version)
+		self.assertEqual(row.rebuild_reason, "periodic")
+		self.assertEqual(row.build_version, 7)
+
 	def test_same_format_no_rebuild(self):
 		state.create(self.company)
 		_sql_set(self.company, build_version=7)
@@ -384,6 +408,15 @@ class RebuildStartCase(RebuildBase):
 	def test_slice_over_budget_queues_the_next_slice(self):
 		row = self.started()
 		self.enqueue.reset_mock()
+		first_id = rebuild.pending_job_id(row)
+
+		def record(*args, **kwargs):
+			committed = _state_row(self.company)
+			self.assertEqual(committed.rebuild_checkpoint["slice_seq"], 1)
+			self.assertEqual(kwargs["job_id"], f"{first_id}:1")
+			return "job"
+
+		self.enqueue.side_effect = record
 		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
 		self.enqueue.assert_called_once()
 		self.assertEqual(self.enqueue.call_args.kwargs["build_version"], row.building_version)
@@ -394,6 +427,47 @@ class RebuildStartCase(RebuildBase):
 		with lock_mod.writer_lock(self.company):
 			self.assertEqual(self.slice_once(), rebuild.BUSY)
 		self.enqueue.assert_called_once()
+
+	def test_busy_rq_slice_requeues_same_checkpoint_without_charging_resume(self):
+		row = self.started()
+		running_id = rebuild.pending_job_id(row)
+		queued = self.enqueue.call_args.kwargs
+		self.addCleanup(
+			frappe.cache.execute_command,
+			"DEL",
+			index_keys.key(self.company, "rebuild_busy", row.building_version, 0),
+		)
+		with lock_mod.writer_lock(self.company):
+			for _ in range(rebuild.RESUME_CAP + 1):
+				self.enqueue.reset_mock()
+				with patch.object(
+					jobs, "get_current_job", return_value=MagicMock(id=jobs.create_job_id(running_id))
+				):
+					self.assertEqual(
+						rebuild.run_rebuild_slice(
+							self.company, row.building_version, slice_seq=queued["slice_seq"]
+						),
+						rebuild.BUSY,
+					)
+				self.enqueue.assert_called_once()
+				queued = self.enqueue.call_args.kwargs
+				self.assertNotEqual(queued["job_id"], running_id)
+				self.assertEqual(queued["slice_seq"], 0)
+				running_id = queued["job_id"]
+
+		_sql_set(self.company, building_heartbeat=now_datetime() - timedelta(minutes=10))
+		current = _state_row(self.company)
+		self.assertEqual(rebuild.pending_job_id(current), running_id)
+		self.assertEqual(current.rebuild_checkpoint, row.rebuild_checkpoint)
+		with patch.object(
+			jobs, "chain_job_status", side_effect=lambda id_: "queued" if id_ == running_id else None
+		):
+			self.assertFalse(rebuild.resume_if_dead(self.company, current))
+		with patch.object(rebuild, "REBUILD_SLICE_S", 0):
+			self.assertEqual(
+				rebuild.run_rebuild_slice(self.company, row.building_version, slice_seq=queued["slice_seq"]),
+				rebuild.CONTINUE,
+			)
 
 	def test_failed_chunk_keeps_building_and_alerts(self):
 		self.started()
@@ -538,6 +612,84 @@ class ResumeCase(RebuildBase):
 		self.enqueue.reset_mock()
 		self.enqueue.return_value = None  # deduplicated: a live job exists
 		self.assertFalse(rebuild.resume_if_dead(self.company))
+
+	def test_slice_queued_10_min_is_not_dead_no_resume(self):
+		row = self.started()
+		checkpoint = {**row.rebuild_checkpoint, "slice_seq": 1}
+		_sql_set(
+			self.company,
+			rebuild_checkpoint=json.dumps(checkpoint),
+			building_heartbeat=now_datetime() - timedelta(minutes=10),
+		)
+		self.enqueue.reset_mock()
+		row = _state_row(self.company)
+		for status in ("queued", "started", "unknown"):
+			with self.subTest(status=status), patch.object(jobs, "chain_job_status", return_value=status):
+				self.assertTrue(rebuild.chain_alive(row))
+				self.assertFalse(rebuild.resume_if_dead(self.company, row))
+		self.assertEqual(_state_row(self.company).rebuild_checkpoint, checkpoint)
+		self.enqueue.assert_not_called()
+
+	def test_lost_continuation_is_dead_and_resumed(self):
+		row = self.started()
+		_sql_set(
+			self.company,
+			rebuild_checkpoint=json.dumps({**row.rebuild_checkpoint, "slice_seq": 3}),
+			building_heartbeat=now_datetime() - timedelta(minutes=10),
+		)
+		self.enqueue.reset_mock()
+		row = _state_row(self.company)
+		with patch.object(jobs, "get_job", return_value=None):
+			self.assertTrue(rebuild.is_dead(row))
+			self.assertTrue(rebuild.resume_if_dead(self.company, row))
+		self.assertEqual(self.enqueue.call_args.kwargs["job_id"], rebuild.pending_job_id(row))
+		self.assertEqual(_state_row(self.company).rebuild_checkpoint["resumes"], 1)
+
+	def test_resume_cap_failed_build_retried_after_backoff(self):
+		row = self.started()
+		now = now_datetime()
+		self._cap(row, now)
+		self.enqueue.reset_mock()
+		with patch.object(rebuild, "now_datetime", return_value=now + timedelta(hours=5, minutes=59)):
+			self.assertFalse(rebuild.retry_failed(self.company, _state_row(self.company)))
+		self.enqueue.assert_not_called()
+		due = now + timedelta(hours=6)
+		with (
+			patch.object(rebuild, "now_datetime", return_value=due),
+			patch.object(rebuild.metrics, "queue_alert") as alert,
+		):
+			self.assertTrue(rebuild.retry_failed(self.company, _state_row(self.company)))
+		row = _state_row(self.company)
+		self.assertEqual(row.rebuild_checkpoint["resumes"], 0)
+		self.assertEqual(row.rebuild_checkpoint["auto_retry_at"], due.isoformat())
+		self.assertEqual(row.building_heartbeat, due)
+		self.assertIn("reason=auto_retry", alert.call_args.args[2])
+		self.enqueue.assert_called_once()
+
+	def test_auto_retry_at_most_once_a_day(self):
+		row = self.started()
+		now = now_datetime()
+		self._cap(row, now - timedelta(hours=6), auto_retry_at=(now - timedelta(hours=23)).isoformat())
+		self.enqueue.reset_mock()
+		with patch.object(rebuild, "now_datetime", return_value=now):
+			self.assertFalse(rebuild.retry_failed(self.company, _state_row(self.company)))
+		self.enqueue.assert_not_called()
+
+	def _cap(self, row, failed_at, **checkpoint):
+		_sql_set(
+			self.company,
+			last_rebuild_outcome="failed",
+			error_code="ResumeCap",
+			building_heartbeat=failed_at - timedelta(minutes=10),
+			rebuild_checkpoint=json.dumps(
+				{
+					**row.rebuild_checkpoint,
+					"resumes": rebuild.RESUME_CAP,
+					"resume_failed_at": failed_at.isoformat(),
+					**checkpoint,
+				}
+			),
+		)
 
 	def test_resume_is_capped_per_build(self):
 		"""A failure that repeats is not queued for ever: three resumes, then failed state and one alert."""
@@ -807,6 +959,14 @@ class TwoThousandOutliersCase(RebuildBase):
 class SiteSlotCase(RebuildBase):
 	prefix_tag = "slot"
 
+	def setUp(self):
+		super().setUp()
+		prefix = f"jarvis:pcal2:test:bench_build:{uuid4().hex}:"
+		self.enterContext(patch.object(bench_slots, "_SLOT_PREFIX", prefix))
+		self.enterContext(patch.object(bench_slots.constants, "BENCH_BUILD_SLOTS", 1))
+		self.bench_key = f"{prefix}0"
+		self.addCleanup(frappe.cache.execute_command, "DEL", self.bench_key)
+
 	@classmethod
 	def build_data(cls) -> None:
 		cls.fx.invoice(terms=0)
@@ -822,21 +982,67 @@ class SiteSlotCase(RebuildBase):
 
 	def holder(self, age: timedelta = timedelta(0)) -> str:
 		company = self.other_company()
-		_sql_set(company, building_large=1, building_heartbeat=frappe.utils.now_datetime() - age)
+		_sql_set(company, building_version=11, building_large=1, building_heartbeat=now_datetime() - age)
 		return company
 
-	def test_large_rebuild_waits_for_site_slot(self):
+	def test_parked_slice_does_not_requeue(self):
 		holder = self.holder()
 		self.large_start()
 		self.assertEqual(self.phase(), "slot")
 		self.enqueue.reset_mock()
-		self.assertEqual(self.slice_once(), rebuild.WAITING)
+		with patch.object(rebuild.time, "sleep") as sleep:
+			self.assertEqual(self.slice_once(), rebuild.WAITING)
+		sleep.assert_not_called()
 		row = _state_row(self.company)
 		self.assertEqual(row.rebuild_checkpoint["phase"], "slot")
 		self.assertEqual(row.building_large, 0)
 		self.assertEqual(_state_row(holder).building_large, 1)
-		self.enqueue.assert_called_once()  # "retry next slice"
+		self.assertIn("parked_at", row.rebuild_checkpoint)
+		self.enqueue.assert_not_called()
 		self.assertEqual(_count(ITEM_TABLE, self.company), 0)
+
+	def test_site_slot_held_while_holder_continuation_queued(self):
+		holder = self.holder(age=timedelta(minutes=10))
+		_sql_set(holder, rebuild_checkpoint=json.dumps({"slice_seq": 1}))
+		self.large_start()
+		holder_id = rebuild.pending_job_id(_state_row(holder))
+		with patch.object(
+			jobs, "chain_job_status", side_effect=lambda id_: "queued" if id_ == holder_id else None
+		):
+			self.assertEqual(self.slice_once(), rebuild.WAITING)
+
+	def test_resume_parked_checks_site_and_bench_slot(self):
+		holder = self.holder()
+		self.large_start()
+		self.assertEqual(self.slice_once(), rebuild.WAITING)
+		self.enqueue.reset_mock()
+		row = _state_row(self.company)
+		with patch.object(rebuild, "_bench_slot_available", return_value=False) as bench:
+			self.assertFalse(rebuild.resume_parked(self.company, row))
+			bench.assert_not_called()
+			_sql_set(holder, building_large=0)
+			self.assertFalse(rebuild.resume_parked(self.company, row))
+			bench.assert_called_once()
+		self.enqueue.assert_not_called()
+		self.assertTrue(rebuild.resume_parked(self.company, row))
+		self.enqueue.assert_called_once()
+
+	def test_resume_parked_counts_no_resume(self):
+		holder = self.holder()
+		self.large_start()
+		self.assertEqual(self.slice_once(), rebuild.WAITING)
+		_sql_set(holder, building_large=0)
+		row = _state_row(self.company)
+		self.enqueue.reset_mock()
+		self.assertFalse(rebuild.resume_if_dead(self.company, row))
+		self.assertTrue(rebuild.resume_parked(self.company, row))
+		self.assertEqual(self.enqueue.call_args.kwargs["job_id"], rebuild.pending_job_id(row))
+		self.assertEqual(_state_row(self.company).rebuild_checkpoint.get("resumes", 0), 0)
+		with patch.object(jobs, "chain_job_status", return_value="queued"):
+			self.assertFalse(rebuild.resume_parked(self.company, row))
+		self.enqueue.assert_called_once()
+		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		self.assertNotIn("parked_at", _state_row(self.company).rebuild_checkpoint)
 
 	def test_large_rebuild_claims_the_slot_when_free(self):
 		self.large_start()
@@ -860,6 +1066,107 @@ class SiteSlotCase(RebuildBase):
 		row = _state_row(self.company)
 		self.assertEqual(row.building_large, 0)  # it never takes the slot
 		self.assertEqual(_state_row(holder).building_large, 1)
+
+	def test_small_rebuild_takes_no_slot(self):
+		self.assertTrue(bench_slots.claim("other-bench-holder", "duck"))
+		self.started()
+		with patch.object(bench_slots, "claim", wraps=bench_slots.claim) as claim:
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		claim.assert_not_called()
+		self.assertEqual(_state_row(self.company).building_large, 0)
+
+	def test_slot_renewed_on_heartbeat(self):
+		self.large_start()
+		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		frappe.cache.execute_command("EXPIRE", self.bench_key, 10)
+		beat = _state_row(self.company).building_heartbeat
+		with patch.object(rebuild, "now_datetime", return_value=beat + timedelta(seconds=60)):
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		self.assertEqual(_state_row(self.company).building_heartbeat, beat + timedelta(seconds=60))
+		self.assertGreater(frappe.cache.execute_command("TTL", self.bench_key), 10)
+
+		# pcal_tick calls resume_if_dead even if the continuation is still queued.
+		frappe.cache.execute_command("EXPIRE", self.bench_key, 10)
+		_sql_set(self.company, building_heartbeat=now_datetime() - timedelta(minutes=10))
+		with patch.object(jobs, "chain_job_status", return_value="queued"):
+			self.assertFalse(rebuild.resume_if_dead(self.company, _state_row(self.company)))
+		self.assertGreater(frappe.cache.execute_command("TTL", self.bench_key), 10)
+		row = self.run_full()
+		self.assertEqual(rebuild.run_rebuild_slice(self.company, row.building_version), rebuild.FLIPPED)
+		self.assertEqual(frappe.cache.execute_command("EXISTS", self.bench_key), 0)
+
+	def test_large_replay_heartbeat_busy_requeues_rq_slice(self):
+		version = self.large_start()
+		row = self.run_full()
+		seq = row.rebuild_checkpoint["slice_seq"]
+		running_id = rebuild.pending_job_id(row)
+		self.addCleanup(
+			frappe.cache.execute_command, "DEL", index_keys.key(self.company, "rebuild_busy", version, seq)
+		)
+		self.enqueue.reset_mock()
+		with (
+			patch.object(jobs, "get_current_job", return_value=MagicMock(id=jobs.create_job_id(running_id))),
+			patch.object(rebuild_flip._Replay, "_touch_heartbeat", side_effect=lock_mod.WriterBusy),
+			patch.object(rebuild_flip._Replay, "_replay_run") as replay,
+		):
+			self.assertEqual(rebuild.run_rebuild_slice(self.company, version, slice_seq=seq), rebuild.BUSY)
+		# The first heartbeat comes before replay. A busy heartbeat leaves the checkpoint unchanged.
+		replay.assert_not_called()
+		self.enqueue.assert_called_once()
+		queued = self.enqueue.call_args.kwargs
+		self.assertNotEqual(queued["job_id"], running_id)
+		self.assertTrue(queued["job_id"].startswith(f"{jobs.rebuild_job_id(self.company, version, seq)}:b"))
+		self.assertEqual(queued["slice_seq"], seq)
+		current = _state_row(self.company)
+		self.assertEqual(current.rebuild_checkpoint, row.rebuild_checkpoint)
+		self.assertEqual(rebuild.pending_job_id(current), queued["job_id"])
+
+	def test_slot_renewed_when_continuation_is_enqueued(self):
+		self.large_start()
+		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+
+		def enqueue(*args, **kwargs):
+			frappe.cache.execute_command("EXPIRE", self.bench_key, 10)
+			return "job"
+
+		self.enqueue.side_effect = enqueue
+		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		self.assertGreater(frappe.cache.execute_command("TTL", self.bench_key), 10)
+
+	def test_failed_large_slice_releases_slots_and_claims_again(self):
+		self.large_start()
+		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		self.assertFalse(bench_slots.available())
+		with patch.object(rebuild._Slice, "_hist", side_effect=RuntimeError("test failure")):
+			self.assertEqual(self.slice_once(), rebuild.FAILED)
+		failed = _state_row(self.company)
+		self.assertEqual(failed.last_rebuild_outcome, rebuild.FAILED)
+		self.assertEqual(failed.building_large, 0)
+		self.assertTrue(bench_slots.available())
+		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		self.assertEqual(_state_row(self.company).building_large, 1)
+		self.assertFalse(bench_slots.available())
+
+	def test_failed_renewal_parks_index_build(self):
+		self.large_start()
+		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		before = _state_row(self.company)
+		bench_slots.release(self.company, "index")
+		self.assertTrue(bench_slots.claim("other-bench-holder", "duck"))
+		self.enqueue.reset_mock()
+		self.assertEqual(self.slice_once(), rebuild.WAITING)
+		parked = _state_row(self.company)
+		self.assertTrue(rebuild.is_parked(parked))
+		self.assertEqual(parked.building_large, 0)
+		for field in ("phase", "cursor", "done"):
+			self.assertEqual(parked.rebuild_checkpoint[field], before.rebuild_checkpoint[field])
+		self.assertFalse(rebuild.resume_parked(self.company, parked))
+		self.enqueue.assert_not_called()
+		bench_slots.release("other-bench-holder", "duck")
+		self.assertTrue(rebuild.resume_parked(self.company, parked))
+		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		self.assertFalse(rebuild.is_parked(_state_row(self.company)))
 
 	def test_site_slot_under_site_lock(self):
 		"""The check and the claim run under `site_lock`: while another process holds it, nobody claims."""

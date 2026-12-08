@@ -10,10 +10,10 @@ deduplication, and the company name is never put in an id (BN-17, BN-41). RQ ded
 single writer lock of `open_index.lock` keeps two jobs apart. A rebuild slice id also holds its build version, so a
 slice of a purged build cannot hide the first slice of the build that replaces it.
 
-A job that queues its own next step (a delta continuation, the next rebuild slice) runs while its own id is
-still in state `started`, so frappe's deduplication would drop the new job and the chain would stop. Such a call
-is detected from `frappe.local.job` and sent without a job id and without deduplication. Janitor jobs
-alternate two IDs per company so a running job can queue one retry.
+A rebuild continuation adds its checkpoint sequence to the id, so it differs from the running slice.
+A rebuild retry after lock contention adds a unique suffix for the same checkpoint.
+A delta continuation is sent without an id because Frappe refuses to reuse a running job's id.
+Janitor jobs alternate two IDs per company so a running job can queue one retry.
 
 An enqueue never passes a user. `frappe.enqueue` stores the session user of the caller, so a job runs as the user
 whose action queued it: index code does not depend on that user (S-7), and every row it writes is stamped
@@ -25,20 +25,23 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from uuid import uuid4
 
 import frappe
 from frappe.utils.background_jobs import create_job_id, get_job, get_redis_conn
+from redis.exceptions import RedisError
 from rq import get_current_job
 
-from jarvis.payment_calendar import read_log
+from jarvis.payment_calendar import read_log, redis_slots
 from jarvis.payment_calendar.errors import TIMEOUTS
 from jarvis.payment_calendar.open_index import constants, keys, metrics
+from jarvis.payment_calendar.v2.constants import BACKLOG_AFTER
 
 PACKAGE = "jarvis.payment_calendar.open_index"
 METHODS = {
-	"delta": f"{PACKAGE}.delta.run_delta",
-	"rebuild": f"{PACKAGE}.rebuild.run_rebuild_slice",
-	"reconcile": f"{PACKAGE}.reconcile.run_reconcile",
+	"delta": f"{PACKAGE}.job_entries.job_delta",
+	"rebuild": f"{PACKAGE}.job_entries.job_rebuild_slice",
+	"reconcile": f"{PACKAGE}.job_entries.job_reconcile",
 	"purge_rows": f"{PACKAGE}.purge.purge_rows_job",
 	"purge_sitewide": f"{PACKAGE}.purge.purge_sitewide_job",
 	"janitor": f"{PACKAGE}.purge.janitor_job",
@@ -52,7 +55,14 @@ JANITOR_RETRY_S = 30
 JOB_ID_PREFIX = "pcal2:"
 # A queued job counts as waiting only in this state of the RQ job.
 QUEUED = "queued"
+UNKNOWN = "unknown"
+ACTIVE_CHAIN_STATUSES = frozenset({QUEUED, "started", UNKNOWN})
 _VERSIONS_HASH_CHARS = 12
+_BUSY_PENDING_TTL_S = 7 * 24 * 60 * 60
+
+
+def chain_job_active(status: str | None) -> bool:
+	return status in ACTIVE_CHAIN_STATUSES
 
 
 def enqueue_delta(company: str, *, requeued: bool = False) -> bool:
@@ -63,20 +73,61 @@ def enqueue_delta(company: str, *, requeued: bool = False) -> bool:
 	return _enqueue("delta", "delta", company, DEFAULT_QUEUE, DEFAULT_TIMEOUT_S, requeued=bool(requeued))
 
 
-def enqueue_rebuild_slice(company: str, build_version: int) -> bool:
-	"""Queue the next slice of the rebuild that fills `build_version`.
-
-	The id holds the build version: after a purge, the first fill of the company has a new version and is not
-	dropped as a duplicate of a slice of the purged build that still waits in the queue (CDX-3)."""
-	return _enqueue(
+def enqueue_rebuild_slice(
+	company: str, build_version: int, *, slice_seq: int = 0, busy_retry: bool = False
+) -> bool:
+	"""Queue the slice named by the committed checkpoint."""
+	build_version, slice_seq = int(build_version), int(slice_seq)
+	base_id = rebuild_job_id(company, build_version, slice_seq)
+	if busy_retry:
+		job_id = f"{base_id}:b{uuid4().hex}"
+		# Save the id before dispatch so a fast retry can publish its own successor.
+		redis_slots.remember(
+			keys.key(company, "rebuild_busy", build_version, slice_seq), _BUSY_PENDING_TTL_S, job_id
+		)
+	else:
+		job_id = pending_rebuild_job_id(company, build_version, slice_seq) or base_id
+	_check_backlog(job_id, company)
+	return _dispatch(
 		"rebuild",
-		"rebuild",
+		METHODS["rebuild"],
 		company,
 		LONG_QUEUE,
 		LONG_TIMEOUT_S,
-		id_suffix=str(int(build_version)),
-		build_version=int(build_version),
+		job_id=job_id,
+		kwargs={"company": company, "build_version": build_version, "slice_seq": slice_seq},
 	)
+
+
+def rebuild_job_id(company: str, build_version: int, slice_seq: int) -> str:
+	job_id = f"{JOB_ID_PREFIX}rebuild:{company_hash(company)}:{build_version}"
+	return f"{job_id}:{slice_seq}" if slice_seq else job_id
+
+
+def pending_rebuild_job_id(company: str, build_version: int, slice_seq: int) -> str | None:
+	"""Return the retry id when the checkpoint has one. None means Redis is unavailable."""
+	try:
+		job_id = frappe.cache.execute_command(
+			"GET", keys.key(company, "rebuild_busy", build_version, slice_seq)
+		)
+	except RedisError:
+		return None
+	if isinstance(job_id, bytes):
+		return job_id.decode()
+	if isinstance(job_id, str):
+		return job_id
+	return rebuild_job_id(company, build_version, slice_seq)
+
+
+def chain_job_status(job_id: str | None) -> str | None:
+	"""Treat an unavailable Redis queue as an unknown status during recovery."""
+	if job_id is None:
+		return UNKNOWN
+	try:
+		job = get_job(job_id)
+		return _status(job) if job is not None else None
+	except RedisError:
+		return UNKNOWN
 
 
 def enqueue_reconcile(company: str, full: bool) -> bool:
@@ -216,6 +267,36 @@ def _report_enqueue_failure(op: str, company: str, exc: Exception) -> None:
 	_alert_enqueue_failed(op, company)
 
 
+def log_scheduled_failure(operation: str, exc: Exception) -> None:
+	"""Log stack frames locally and defer one class-only Error Log row per day."""
+	exception_class = type(exc).__name__
+	logger = frappe.logger("payment_calendar")
+	# Keep the original frames and replace the exception, which can carry private values and causes.
+	logger.warning(
+		"pcal2 %s failed class=%s",
+		operation,
+		exception_class,
+		exc_info=(Exception, Exception(), exc.__traceback__),
+	)
+	title = metrics.error_title(operation)
+	key = frappe.cache.make_key(f"{title}:scheduled_error:{exception_class}")
+	try:
+		claimed = redis_slots.claim(key, "1", metrics.ALERT_WINDOW_S)
+	except RedisError:
+		return
+	if not claimed:
+		return
+	# Call outside the original except block because Frappe can forward the current exception.
+	try:
+		frappe.log_error(title=title, message=f"Scheduled step failed: {exception_class}", defer_insert=True)
+	except TIMEOUTS:
+		redis_slots.release(key, "1")
+		raise
+	except Exception:
+		redis_slots.release(key, "1")
+		logger.warning("pcal2 %s error log failed", operation)
+
+
 def _alert_enqueue_failed(op: str, company: str) -> None:
 	try:
 		metrics.queue_alert("enqueue_failed", company, f"enqueue_failed op={op}")
@@ -231,8 +312,13 @@ def _is_own_continuation(method: str, company: str) -> bool:
 	return job.get("method") == method and (job.get("kwargs") or {}).get("company") == company
 
 
+def check_backlog(job_id: str, company: str) -> None:
+	"""Check for an overdue job even when no caller re-enqueues its id."""
+	_check_backlog(job_id, company)
+
+
 def _check_backlog(job_id: str, company: str) -> None:
-	"""Queue a `queue_backlog` alert when a job with this id has waited in the queue past STALE_AFTER.
+	"""Queue a `queue_backlog` alert when a job with this id has waited too long.
 
 	The alert is only stored (`metrics.queue_alert`); the caller's job flushes it after its own commit. A lookup
 	failure never stops the enqueue.
@@ -241,8 +327,8 @@ def _check_backlog(job_id: str, company: str) -> None:
 		job = get_job(job_id)
 		if job is None or _status(job) != QUEUED or job.enqueued_at is None:
 			return
-		if _age(job.enqueued_at) > stale_after():
-			metrics.queue_alert("queue_backlog", company, "job waits past stale limit")
+		if _age(job.enqueued_at) > BACKLOG_AFTER:
+			metrics.queue_alert("queue_backlog", company, "job waits past backlog threshold")
 	except TIMEOUTS:
 		raise
 	except Exception:

@@ -9,7 +9,6 @@ from frappe.utils import now_datetime
 from jarvis.payment_calendar import pcal_gate
 from jarvis.payment_calendar.open_index import state
 from jarvis.payment_calendar.v2 import (
-	constants,
 	formats,
 	masks,
 	open_reads,
@@ -17,6 +16,8 @@ from jarvis.payment_calendar.v2 import (
 	restricted,
 	snapshot,
 	states,
+	switches,
+	triggers,
 )
 from jarvis.payment_calendar.v2.args import Args
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
@@ -29,15 +30,27 @@ class _ChangedBuild:
 
 def build_overview(gate, refresh):
 	request = Args(company=gate.company, refresh=refresh)
-	data, gate, snap = routed_read(gate, "get_overview", request, _read_overview)
+	try:
+		data, gate, snap = routed_read(gate, "get_overview", request, _read_overview)
+	except TemporarilyUnavailable:
+		if refresh:
+			try:
+				_trigger_page_open(gate, None)
+			except Exception:
+				# The recovery attempt must preserve the read's error.
+				pass
+		raise
 	if snap is not None:
 		note_metrics(snap, source="index")
-	if refresh and constants.TRIGGERS_ENABLED:
-		from jarvis.payment_calendar.v2 import triggers
+	if refresh:
+		_trigger_page_open(gate, snap)
+	return data
 
+
+def _trigger_page_open(gate, snap):
+	if switches.triggers_allowed():
 		trigger_snap = snap if snap is not None else SimpleNamespace(state=state.get(gate.company))
 		triggers.page_open(gate, trigger_snap)
-	return data
 
 
 def routed_read(gate, op, request, read):

@@ -1,6 +1,5 @@
 # PLAN-QUESTION: B9 leaves some helper arguments open. Use the resolved snapshot for side state,
 # the site-local clock for timestamps, and a month/basis pair for the refresh timer.
-# PLAN-QUESTION: R1a continuations can have no fixed RQ ID. Use the stored heartbeat for those.
 # PLAN-QUESTION: With no saved or computed timestamp, return a null stamp.
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -12,9 +11,10 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from rq.job import JobStatus
 
 from jarvis.payment_calendar import v2
+from jarvis.payment_calendar.open_index import jobs as index_jobs
 from jarvis.payment_calendar.open_index import metrics, state
 from jarvis.payment_calendar.open_index.constants import RECONCILE_INTERVAL
-from jarvis.payment_calendar.v2 import constants, keys, states
+from jarvis.payment_calendar.v2 import constants, keys, states, switches
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
 from jarvis.payment_calendar.v2.open_reads import OpenSnapshot
 from jarvis.payment_calendar.v2.updating import TooLarge, UpdatingSet
@@ -36,7 +36,7 @@ class TestPcalV2States(TestCase):
 		self.start_patch(patch.object(frappe, "cache", self.cache))
 		self.alert = self.start_patch(patch.object(metrics, "queue_alert"))
 		self.status = self.start_patch(patch.object(states, "get_job_status", return_value=None))
-		self.start_patch(patch.object(constants, "TRIGGERS_ENABLED", False))
+		self.enterContext(switches.triggers_on_in_test(False))
 
 	def test_preparing_each_condition(self):
 		self.start_patch(patch.object(frappe, "__version__", "16.0.0"))
@@ -76,6 +76,19 @@ class TestPcalV2States(TestCase):
 		self.assertRegex(self.status.call_args.args[0], r"^pcal2:rebuild:[0-9a-f]{16}:9$")
 		self.alert.assert_not_called()
 
+	def test_progress_queued_continuation_shows_waiting_no_alert(self):
+		self.status.return_value = JobStatus.QUEUED
+		row = self.row(
+			build_version=0,
+			building_version=9,
+			building_heartbeat=_NOW - timedelta(minutes=10),
+			rebuild_checkpoint={"slice_seq": 2},
+		)
+		answer = states.overview_state(row, _NOW, updating=_EMPTY_UPDATING)
+		self.assertEqual(answer.job, {"progress": None, "queued": True, "retry_after_ms": 5000})
+		self.assertRegex(self.status.call_args.args[0], r"^pcal2:rebuild:[0-9a-f]{16}:9:2$")
+		self.alert.assert_not_called()
+
 	def test_progress_from_rebuild_progress_api(self):
 		row = self.row(build_version=0, building_version=9, building_heartbeat=_NOW)
 		with patch.object(
@@ -84,6 +97,13 @@ class TestPcalV2States(TestCase):
 			answer = states.overview_state(row, _NOW, updating=_EMPTY_UPDATING)
 		progress.assert_called_once_with(row)
 		self.assertEqual(answer.job, {"progress": 42, "queued": False, "retry_after_ms": 2000})
+
+	def test_rebuild_waiting_uses_shared_chain_status(self):
+		self.status.return_value = index_jobs.UNKNOWN
+		row = self.row(build_version=0, building_version=9, building_heartbeat=_NOW)
+		with patch.object(index_jobs, "ACTIVE_CHAIN_STATUSES", frozenset({index_jobs.QUEUED})):
+			answer = states.overview_state(row, _NOW, updating=_EMPTY_UPDATING)
+		self.assertFalse(answer.job["queued"])
 
 	def test_no_progress_5min_unavailable_alert(self):
 		row = self.row(build_version=0, building_version=9, building_heartbeat=_NOW)
@@ -224,15 +244,16 @@ class TestPcalV2States(TestCase):
 			)
 
 	def test_scheduler_down_silent_without_triggers(self):
+		last_rebuild_at = _NOW - (constants.SCHEDULER_DOWN["rebuild"] + timedelta(days=1))
 		row = self.row(
 			last_opened=_NOW - timedelta(minutes=1),
 			last_delta_at=_NOW - timedelta(minutes=31),
 			last_reconcile_at=_NOW - timedelta(hours=13),
-			last_rebuild_at=_NOW - timedelta(days=9),
+			last_rebuild_at=last_rebuild_at,
 		)
 		states.overview_state(row, _NOW, updating=_EMPTY_UPDATING)
 		self.alert.assert_not_called()
-		with patch.object(constants, "TRIGGERS_ENABLED", True):
+		with switches.triggers_on_in_test():
 			for timestamp, reason in (
 				("last_delta_at", "delta_overdue"),
 				("last_reconcile_at", "reconcile_overdue"),
@@ -245,7 +266,7 @@ class TestPcalV2States(TestCase):
 					setattr(row, timestamp, _NOW)
 			self.alert.reset_mock()
 			row.last_opened = _NOW - timedelta(days=8)
-			row.last_rebuild_at = _NOW - timedelta(days=9)
+			row.last_rebuild_at = last_rebuild_at
 			states.overview_state(row, _NOW, updating=_EMPTY_UPDATING)
 			self.alert.assert_not_called()
 

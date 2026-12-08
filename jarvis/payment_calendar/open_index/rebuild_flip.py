@@ -25,6 +25,7 @@ deletes only the (company, build_version) pairs it captured when it started (A6)
 
 import json
 import time
+from contextlib import nullcontext
 from datetime import datetime
 
 import frappe
@@ -43,9 +44,11 @@ from jarvis.payment_calendar.open_index.constants import (
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, writer_lock
 from jarvis.payment_calendar.open_index.purge import delete_build_chunk
 from jarvis.payment_calendar.open_index.voucher_build import BuildResult
+from jarvis.payment_calendar.v2 import bench_slots
 
 # Outcomes of a replay slice. Same values as the names in `rebuild.py`; CONTINUE and BUSY ask for a new slice.
 CONTINUE, BUSY, STALE, LOST, FLIPPED = "continue", "busy", "stale", "lost", "flipped"
+WAITING = "waiting_slot"
 # Two budgets and the retry delay fit within the 300 s janitor job limit (RES-m4).
 JANITOR_SLICE_S = 120
 CATCH_UP_ROUNDS = 3  # catch-up runs inside one lock tenure before the slice lets go and tries again
@@ -55,11 +58,11 @@ CATCH_UP_ROUNDS = 3  # catch-up runs inside one lock tenure before the slice let
 
 
 def replay_slice(company: str, build_version: int) -> str:
-	"""One replay slice of the rebuild of `build_version`. Return `FLIPPED`, `CONTINUE`, `BUSY`, `STALE` or `LOST`.
+	"""Run one replay slice. `WAITING` parks a large rebuild until it can take a bench slot again.
 
-	`CONTINUE` and `BUSY`: the caller queues the next REBUILD slice. A deadlock (`WriteConflict`) runs the whole
-	slice again from the committed checkpoint. Any other error propagates; the caller alerts it and keeps the
-	building build (the old build keeps serving).
+	The caller advances the checkpoint after `CONTINUE`. On `BUSY`, it can retry the same checkpoint if
+	it cannot take the writer lock. A deadlock (`WriteConflict`) runs the whole slice again from the committed
+	checkpoint. Other errors propagate so the caller can report them and keep the build for recovery.
 	"""
 	try:
 		return writer.retry_slice(lambda: _Replay(company, build_version).run())
@@ -147,6 +150,8 @@ class _Replay:
 		self.company = company
 		self.build_version = build_version
 		self.started = time.monotonic()
+		self.slot = None
+		self.check_slot = None
 
 	def run(self) -> str:
 		frappe.db.rollback()  # the reads of the run must see what is committed now
@@ -155,26 +160,66 @@ class _Replay:
 			return LOST
 		if row.building_version != self.build_version:
 			return STALE
-		self._touch_heartbeat()
-		outcome = self._replay_run(lock=None)
-		if outcome != "done":
-			return outcome
-		self._recompute_windows()
-		return self._final_step()
-
-	def _touch_heartbeat(self) -> None:
-		"""The replay is alive: the site slot and `resume_if_dead` read the heartbeat (RES-m5). Best effort."""
 		try:
-			with writer_lock(self.company) as lock:
+			verdict = self._touch_heartbeat()
+		except (WriterBusy, LockLost):
+			frappe.db.rollback()
+			if row.building_large:
+				raise
+			verdict = None  # The small replay can still try to take the writer lock.
+		if verdict in (WAITING, STALE):
+			return verdict
+		with self.slot.keep_alive() if self.slot else nullcontext() as self.check_slot:
+			outcome = self._replay_run(lock=None)
+			if self.slot and outcome in ("done", CONTINUE):
+				verdict = self._touch_heartbeat()
+				if verdict:
+					return verdict
+			if outcome != "done":
+				return outcome
+			return self._recompute_windows() or self._final_step()
+
+	def _touch_heartbeat(self) -> str | None:
+		"""Renew a large rebuild's slot before updating its heartbeat."""
+		with writer_lock(self.company) as lock:
+			try:
 				row = state.begin_write(lock)
-				if row.building_version != self.build_version:
-					frappe.db.rollback()
-					return
+				verdict = self._guard_slot(lock, row)
+				if verdict:
+					return verdict
 				state.save(lock, row, {"building_heartbeat": now_datetime()})
 				lock.assert_held()
 				frappe.db.commit()
-		except (WriterBusy, LockLost):
-			frappe.db.rollback()  # a delta runs: the run below is alive too
+			except BaseException:
+				frappe.db.rollback()
+				raise
+
+	def _guard_slot(self, lock, row) -> str | None:
+		from jarvis.payment_calendar.open_index import rebuild  # rebuild imports this module
+
+		if row.building_version != self.build_version or rebuild.is_parked(row):
+			frappe.db.rollback()
+			return STALE if row.building_version != self.build_version else WAITING
+		if not row.building_large:
+			return None
+		if rebuild.chain_alive(row) and self._renew_slot(rebuild._BENCH_KIND):
+			return None
+		now = now_datetime()
+		checkpoint = dict(row.rebuild_checkpoint or {})
+		checkpoint.update(parked_at=now.isoformat(), slice_seq=rebuild._slice_seq(row) + 1)
+		rebuild._save_checkpoint(lock, row, checkpoint, building_large=0, building_heartbeat=now)
+		bench_slots.release(self.company, rebuild._BENCH_KIND)
+		return WAITING
+
+	def _renew_slot(self, kind) -> bool:
+		if self.check_slot is None:
+			self.slot = next((slot for slot in bench_slots._slots(self.company, kind) if slot.renew()), None)
+			return self.slot is not None
+		try:
+			self.check_slot()
+		except bench_slots.SlotLost:
+			return False
+		return True
 
 	def _replay_run(self, lock) -> str:
 		"""`run_delta` into the building build. Its `done` is returned as "done"; the others as slice outcomes."""
@@ -208,7 +253,7 @@ class _Replay:
 
 	# -- window recompute (BN-31) -------------------------------------------------------------
 
-	def _recompute_windows(self) -> None:
+	def _recompute_windows(self) -> str | None:
 		frappe.db.rollback()
 		sides = (state.get(self.company).rebuild_checkpoint or {}).get("window_recompute") or []
 		if not sides:
@@ -216,6 +261,11 @@ class _Replay:
 		with writer_lock(self.company) as lock:
 			for side in sides:
 				_SideWindow(lock, self.company, self.build_version, side).recompute()
+				if self.slot:
+					verdict = self._guard_slot(lock, state.begin_write(lock))
+					if verdict:
+						return verdict
+					frappe.db.rollback()
 
 	# -- final step ---------------------------------------------------------------------------
 
@@ -228,9 +278,16 @@ class _Replay:
 					break
 				frappe.db.rollback()
 				outcome = self._replay_run(lock=lock)
-				if outcome != "done":
+				if outcome != "done" and not self.slot:
 					return outcome
 				row = state.begin_write(lock)
+				if self.slot:
+					verdict = self._guard_slot(lock, row)
+					if verdict:
+						return verdict
+				if outcome != "done":
+					frappe.db.rollback()
+					return outcome
 				verdict = self._verdict(row, reached)
 				if verdict == FLIPPED:
 					_Flip(lock, row).run()  # commits

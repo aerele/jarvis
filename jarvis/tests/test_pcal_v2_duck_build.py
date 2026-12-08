@@ -31,10 +31,11 @@ from jarvis.payment_calendar.open_index import change_sources, keys, state
 from jarvis.payment_calendar.open_index.constants import SIDES, STATE_TABLE
 from jarvis.payment_calendar.open_index.jobs import company_hash
 from jarvis.payment_calendar.open_index.lock import WriterBusy, site_lock
-from jarvis.payment_calendar.v2 import book_sources
+from jarvis.payment_calendar.v2 import bench_slots, book_sources, switches
 from jarvis.payment_calendar.v2.constants import SYNC_ROWS_MAX
 from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
+from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
 
 NOW = datetime(2026, 12, 6, 12)
 POSTING = date(2026, 12, 1)
@@ -108,7 +109,7 @@ def _paused_slice(site, sites_path, root, company, build_id, committed, resume):
 		frappe.destroy()
 
 
-class TestDuckBuild(TestCase):
+class TestDuckBuild(JobsInTest, TestCase):
 	@classmethod
 	def setUpClass(cls):
 		if not is_calendar_test_site():
@@ -210,7 +211,11 @@ class TestDuckBuild(TestCase):
 		frappe.db.sql(f"INSERT INTO `{table}` ({columns}) VALUES ({values})", tuple(fields.values()))
 
 	def setUp(self):
+		super().setUp()
 		frappe.db.rollback()
+		prefix = f"jarvis:pcal2:test:bench_build:{uuid4().hex}:"
+		self.enterContext(patch.object(bench_slots, "_SLOT_PREFIX", prefix))
+		self.addCleanup(frappe.cache.execute_command, "DEL", *(f"{prefix}{i}" for i in range(2)))
 		gate.clear()
 		self.addCleanup(self._reset_states)
 		self.assertFalse(gate.stopped(), "The DuckDB stop key must be clear on the test site.")
@@ -241,6 +246,13 @@ class TestDuckBuild(TestCase):
 	def _reset_states(self):
 		frappe.db.rollback()
 		for company, token in self.tokens.items():
+			build_id = self._row(company).duck_build_id
+			if build_id:
+				frappe.cache.execute_command(
+					"DEL",
+					keys.key(company, "duck_pending", build_id),
+					keys.key(company, "chain_stopped", "duck", build_id),
+				)
 			_set_state(company, cache_token=token, **self.duck_defaults)
 			frappe.cache.execute_command(
 				"DEL",
@@ -455,6 +467,57 @@ class TestDuckBuild(TestCase):
 	def test_two_companies_overlap_one_build_per_site(self):
 		self._start()
 		self.assertEqual(build.start_build(self.peer, "manual"), "busy")
+
+	def test_duck_build_busy_when_bench_full(self):
+		self.assertTrue(bench_slots.claim("index-holder", "index"))
+		self.assertTrue(bench_slots.claim("duck-holder", "duck"))
+		self.assertEqual(build.start_build(self.company, "manual"), "busy")
+		self.enqueue.assert_not_called()
+		self.assertFalse(self._row().duck_build_id)
+		self.assertFalse(self.names)
+
+	def test_failed_renewal_duck_busy_resumable(self):
+		self.enterContext(patch.object(bench_slots.constants, "BENCH_BUILD_SLOTS", 1))
+		with _freeze_time(NOW):
+			row = self._start()
+		self.enqueue.reset_mock()
+		write_batch = build._replace_batch
+
+		def replace_slot(*args, **kwargs):
+			write_batch(*args, **kwargs)
+			bench_slots.release(self.company, "duck")
+			self.assertTrue(bench_slots.claim("other-bench-holder", "index"))
+
+		with (
+			patch.object(build, "_replace_batch", side_effect=replace_slot),
+			patch.object(build, "BATCH_VOUCHERS", 1),
+			patch.object(build, "BUILD_SLICE_S", 0),
+		):
+			self.assertEqual(build.run_build_slice(self.company, row.duck_build_id), "busy")
+		self.enqueue.assert_not_called()
+		self.assertEqual(self._row().duck_build_id, row.duck_build_id)
+		self.assertEqual(self._row().duck_build_heartbeat, row.duck_build_heartbeat)
+		self.assertTrue(self._meta(row.duck_build_file)["build_cursor"])
+		bench_slots.release("other-bench-holder", "index")
+		with _freeze_time(NOW + constants.BUILD_STALE + timedelta(seconds=1)):
+			self.assertEqual(build.recover_if_stale(self.company, self._row()), "resumed")
+		row = self._slice(self._row())
+		self.assertEqual(row.duck_build_status, "verifying")
+
+		copy = files.copy
+
+		def replace_slot_during_copy(*args, **kwargs):
+			copy(*args, **kwargs)
+			bench_slots.release(self.company, "duck")
+			self.assertTrue(bench_slots.claim("other-bench-holder", "index"))
+
+		with patch.object(files, "copy", side_effect=replace_slot_during_copy):
+			self.assertEqual(self._publish(row), "busy")
+		self.assertEqual(self._row().duck_build_status, "verifying")
+		self.assertEqual(self._row().duck_build_id, row.duck_build_id)
+		bench_slots.release("other-bench-holder", "index")
+		self.assertEqual(self._publish(row), "published")
+		self.assertTrue(bench_slots.available())
 		self.assertFalse(self._row(self.peer).duck_build_status)
 
 	def test_site_count_sees_commit_made_after_caller_snapshot(self):
@@ -621,6 +684,77 @@ class TestDuckBuild(TestCase):
 			self.assertEqual(build.start_build(self.company, "manual"), "running")
 		self.assertEqual(self._row().duck_build_recoveries, row.duck_build_recoveries)
 
+	def test_duck_alive_while_continuation_queued(self):
+		with _freeze_time(NOW):
+			row = self._one_batch(self._start())
+			job_id = self.enqueue.call_args.kwargs["job_id"]
+			pending = keys.key(self.company, "duck_pending", row.duck_build_id)
+			self.assertEqual(frappe.cache.execute_command("GET", pending), job_id.encode())
+			self.assertGreater(frappe.cache.execute_command("TTL", pending), 5 * 3600)
+			row = self._expire(row)
+			with patch.object(jobs.index_jobs, "chain_job_status", return_value="queued") as status:
+				self.enqueue.reset_mock()
+				self.assertTrue(build.alive(self.company, row, NOW))
+				self.assertEqual(build.recover_if_stale(self.company, row), "running")
+			status.assert_called_with(job_id)
+			self.enqueue.assert_not_called()
+			with patch.object(jobs.index_jobs, "chain_job_status", return_value=None):
+				self.assertFalse(build.alive(self.company, row, NOW))
+
+	def test_duck_parity_retry_is_alive_and_checked_for_backlog_after_memo_expires(self):
+		row = self._verify()
+		self.addCleanup(
+			frappe.cache.execute_command, "DEL", keys.key(self.company, "duck_build_retry", row.duck_build_id)
+		)
+		with _freeze_time(NOW):
+			row = self._expire(row)
+			for _ in range(2):
+				self.assertTrue(
+					jobs.enqueue_parity(
+						self.company,
+						"candidate",
+						name=row.duck_build_file,
+						nonce=row.duck_build_nonce,
+						build_id=row.duck_build_id,
+						delay_s=jobs.PARITY_RETRY_DELAY_S,
+						writer_retry=True,
+					)
+				)
+			first, second = self.enqueue.call_args_list[-2:]
+			job_id = second.kwargs["job_id"]
+			self.assertNotEqual(first.kwargs["job_id"], job_id)
+			self.assertEqual(jobs.pending_build_job_id(self.company, row.duck_build_id), job_id)
+			with (
+				patch.object(jobs, "build_retry_pending", return_value=False),
+				patch.object(jobs, "now_datetime", return_value=NOW),
+				patch.object(jobs.index_jobs, "check_backlog") as backlog,
+				patch.object(
+					jobs.index_jobs,
+					"chain_job_status",
+					side_effect=lambda id_: "queued" if id_ == job_id else None,
+				),
+				patch.object(build, "recover_if_stale") as recover,
+			):
+				self.assertTrue(build.alive(self.company, row, NOW))
+				jobs._schedule_company(self.company, build)
+			backlog.assert_called_once_with(job_id, self.company)
+			recover.assert_not_called()
+
+	def test_duck_recovery_after_stop_does_not_count_at_cap(self):
+		with _freeze_time(NOW):
+			row = self._expire(self._start())
+			_set_state(self.company, duck_build_recoveries=constants.BUILD_RECOVERIES_MAX)
+			with patch.object(switches, "jobs_allowed", return_value=False):
+				self.assertEqual(
+					frappe.get_attr(jobs.METHODS["build_slice"])(self.company, build_id=row.duck_build_id),
+					"stopped",
+				)
+			self.assertEqual(build.recover_if_stale(self.company, self._row()), "resumed")
+			self.assertEqual(self._row().duck_build_recoveries, constants.BUILD_RECOVERIES_MAX)
+			marker = keys.key(self.company, "chain_stopped", "duck", row.duck_build_id)
+			self.assertIsNone(frappe.cache.execute_command("GET", marker))
+			self.assertEqual(build.recover_if_stale(self.company, self._expire(row)), "failed")
+
 	def test_recoveries_reset_when_cursor_advances(self):
 		with _freeze_time(NOW) as clock:
 			row = self._start()
@@ -665,7 +799,7 @@ class TestDuckBuild(TestCase):
 			self.assertEqual(row.duck_build_heartbeat, build.now_datetime())
 			self.assertEqual(row.duck_build_status, "verifying" if kwargs.get("target") else "building")
 			if not kwargs.get("target"):
-				self.assertNotIn("job_id", kwargs)
+				self.assertIn("job_id", kwargs)
 			return "job"
 
 		with _freeze_time(NOW):
@@ -760,16 +894,29 @@ class TestDuckBuild(TestCase):
 		self.assertEqual(kwargs["build_id"], row.duck_build_id)
 		self.assertEqual(kwargs["checked_nonce"], row.duck_build_nonce)
 		self.assertGreater(kwargs["delay_s"], 0)
-		self.assertNotIn("job_id", kwargs)
+		job_id = kwargs["job_id"]
+		self.assertEqual(jobs.pending_build_job_id(self.company, row.duck_build_id), job_id)
 		with _freeze_time(NOW):
 			stale = self._expire(row)
 			self.assertEqual(build.recover_if_stale(self.company, stale), "running")
+			with (
+				patch.object(jobs, "build_retry_pending", return_value=False),
+				patch.object(
+					jobs.index_jobs,
+					"chain_job_status",
+					side_effect=lambda id_: "queued" if id_ == job_id else None,
+				),
+			):
+				self.assertEqual(build.recover_if_stale(self.company, stale), "running")
 		self.assertEqual(self._row().duck_build_recoveries, constants.BUILD_RECOVERIES_MAX)
 		self.assertIsNone(self._row().duck_build_failed_at)
 		with patch.object(build, "sleep") as pause:
 			self.assertEqual(
-				build.publish(
-					self.company, row.duck_build_id, row.duck_build_nonce, delay_s=kwargs["delay_s"]
+				frappe.get_attr(method.args[0])(
+					self.company,
+					build_id=row.duck_build_id,
+					checked_nonce=row.duck_build_nonce,
+					delay_s=kwargs["delay_s"],
 				),
 				"published",
 			)

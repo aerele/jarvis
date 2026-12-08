@@ -21,7 +21,7 @@ from jarvis.payment_calendar.duck.constants import DIR_NAME, JANITOR_MIN_AGE
 from jarvis.payment_calendar.open_index import delta, keys, metrics, purge
 from jarvis.payment_calendar.open_index.constants import STATE_TABLE
 from jarvis.payment_calendar.open_index.lock import HeldLock, WriterBusy
-from jarvis.payment_calendar.v2 import book_sources, constants
+from jarvis.payment_calendar.v2 import book_sources, constants, switches
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 from jarvis.tests.payment_calendar_test_keys import use_test_key
 
@@ -249,16 +249,14 @@ class TestDuckOps(TestCase):
 					slice_.target = target
 					slice_.ple = slice_.invoice = {"done": True}
 					stopped.return_value = disabled
-					with (
-						patch.object(constants, "TRIGGERS_ENABLED", enabled),
-						patch.object(frappe.db, "commit"),
-					):
-						self.assertEqual(slice_._finish(), delta.DONE)
-						enqueue.assert_not_called()
-					if commit:
-						frappe.db.commit()
-					else:
-						frappe.db.rollback()
+					with switches.triggers_on_in_test(enabled):
+						with patch.object(frappe.db, "commit"):
+							self.assertEqual(slice_._finish(), delta.DONE)
+							enqueue.assert_not_called()
+						if commit:
+							frappe.db.commit()
+						else:
+							frappe.db.rollback()
 					self.assertEqual(enqueue.call_count, expected)
 					if expected:
 						enqueue.assert_called_once_with(self.company)

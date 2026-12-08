@@ -30,11 +30,14 @@ from jarvis.payment_calendar.duck.constants import (
 from jarvis.payment_calendar.duck.lock import duck_lock
 from jarvis.payment_calendar.duck.meter import RowMeter
 from jarvis.payment_calendar.errors import TIMEOUTS
+from jarvis.payment_calendar.open_index import jobs as index_jobs
 from jarvis.payment_calendar.open_index import keys, metrics, rebuild_reads, state
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE, SIDES, STATE_TABLE
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, site_lock, writer_lock
+from jarvis.payment_calendar.v2 import bench_slots, switches
 
 _SITE_LOCK = "pcal2_duck_build"
+_BENCH_KIND = "duck"
 _BUILDING = ("building", "verifying")
 _NAMES = ("duck_file_a", "duck_file_b", "duck_build_file", "duck_build_file2")
 _IDENTITY_FIELDS = ("format", "token", "settings_fp", "p")
@@ -62,7 +65,7 @@ class PendingWrites(RuntimeError):
 
 
 def alive(company: str, row: state.IndexState, now) -> bool:
-	"""Check the heartbeat, the parity worker lease, and pending writer retries."""
+	"""Check the heartbeat, queued work, the parity lease and writer retries."""
 	if row.duck_build_status not in _BUILDING:
 		return False
 	stamp = row.duck_build_heartbeat
@@ -73,7 +76,10 @@ def alive(company: str, row: state.IndexState, now) -> bool:
 		return False
 	try:
 		value = frappe.cache.execute_command("GET", keys.key(company, "duck_parity_alive"))
-		return value in (build_id, build_id.encode()) or bool(jobs.build_retry_pending(company, build_id))
+		if value in (build_id, build_id.encode()) or jobs.build_retry_pending(company, build_id):
+			return True
+		job_id = jobs.pending_build_job_id(company, build_id)
+		return bool(job_id and index_jobs.chain_job_status(job_id) in index_jobs.ACTIVE_CHAIN_STATUSES)
 	except RedisError:
 		return True
 
@@ -120,11 +126,19 @@ def start_build(company, reason, *, restore_nonce=None, rebuild_fp=None) -> str:
 					return "busy"
 				if gate.stopped():
 					return "stopped"
-				if not files.free_ok(row.duck_bytes or 0, row.duck_published_bytes or 0):
-					_low_disk(company)
-					return "stopped"
-				build_id = _claim(company, row, reason, now, restore_nonce, rebuild_fp)
-		except WriterBusy:
+				slot = bench_slots.claim(company, _BENCH_KIND)
+				if slot is None:
+					return "busy"
+				build_id = None
+				try:
+					if not files.free_ok(row.duck_bytes or 0, row.duck_published_bytes or 0):
+						_low_disk(company)
+						return "stopped"
+					build_id = _claim(company, row, reason, now, restore_nonce, rebuild_fp, slot)
+				finally:
+					if build_id is None:
+						slot.release()
+		except (WriterBusy, bench_slots.SlotLost):
 			return "busy"
 		except TIMEOUTS:
 			raise
@@ -150,7 +164,9 @@ def recover_if_stale(company, row) -> str | None:
 			return None
 		if alive(company, row, now_datetime()):
 			return "running"
-		if (row.duck_build_recoveries or 0) >= BUILD_RECOVERIES_MAX:
+		if (row.duck_build_recoveries or 0) >= BUILD_RECOVERIES_MAX and not switches.chain_stopped(
+			company, _BENCH_KIND, row.duck_build_id
+		):
 			return _fail_stale(company, row)
 
 		try:
@@ -161,17 +177,21 @@ def recover_if_stale(company, row) -> str | None:
 				now = now_datetime()
 				if alive(company, current, now):
 					return "running"
-				if (current.duck_build_recoveries or 0) >= BUILD_RECOVERIES_MAX:
+				if (
+					current.duck_build_recoveries or 0
+				) >= BUILD_RECOVERIES_MAX and not switches.chain_stopped(
+					company, _BENCH_KIND, current.duck_build_id
+				):
 					return _fail_stale(company, current)
 				if _site_full(company, now):
 					return "busy"
 				if current.duck_build_status == "building":
 					result = _recover_slice(company, current)
-					if result != "resumed":
-						return result
-				elif not _record_recovery(company, current):
-					return None
-		except WriterBusy:
+				else:
+					result = _record_recovery(company, current)
+				if result != "resumed":
+					return result
+		except (WriterBusy, bench_slots.SlotLost):
 			return "busy"
 
 		recovery = (current.duck_build_recoveries or 0) + 1
@@ -211,14 +231,21 @@ def publish(company, build_id, checked_nonce, *, delay_s=0) -> str:
 		row = _committed(company)
 		if not _verifying(row, build_id, checked_nonce):
 			return "superseded"
+		slot = bench_slots.claim(company, _BENCH_KIND)
+		if slot is None:
+			return "busy"
 		jobs.keep_build_retry_alive(company, build_id)
 		current = gate.identity(company, row)
 		try:
-			if _captured_identity(row) == _identity_values(current):
-				outcome, changed = _copy_and_publish(company, row, current.company_digest)
-			else:
-				outcome = _fail_publish(company, row, "identity_changed")
-				changed = current if outcome == "failed" else None
+			with slot.keep_alive() as check_slot:
+				if _captured_identity(row) == _identity_values(current):
+					outcome, changed = _copy_and_publish(company, row, current.company_digest, check_slot)
+				else:
+					check_slot()
+					outcome = _fail_publish(company, row, "identity_changed")
+					changed = current if outcome == "failed" else None
+		except bench_slots.SlotLost:
+			return "busy"
 		except WriterBusy:
 			if gate.stopped():
 				return "superseded"
@@ -229,7 +256,7 @@ def publish(company, build_id, checked_nonce, *, delay_s=0) -> str:
 		return outcome
 
 
-def _claim(company, row, reason, now, restore_nonce, rebuild_fp):
+def _claim(company, row, reason, now, restore_nonce, rebuild_fp, slot):
 	identity = gate.identity(company, row)
 	wm = source.turn_watermark()
 	build_id, name1, name2 = token_hex(16), files.new_name(), files.new_name()
@@ -258,6 +285,11 @@ def _claim(company, row, reason, now, restore_nonce, rebuild_fp):
 	if rebuild_fp is not None:
 		fields["duck_rebuild_fp"] = rebuild_fp
 
+	def begin(_):
+		if not slot.renew():
+			raise bench_slots.SlotLost
+		return {**fields, "duck_build_heartbeat": now_datetime()}
+
 	with duck_lock(name1):
 		try:
 			if gate.stopped():
@@ -267,8 +299,7 @@ def _claim(company, row, reason, now, restore_nonce, rebuild_fp):
 			return None
 		claimed = False
 		try:
-			fields["duck_build_heartbeat"] = now_datetime()
-			claimed = _save(company, lambda current: _same_fields(current, row, _CLAIM_FIELDS), fields)
+			claimed = _save(company, lambda current: _same_fields(current, row, _CLAIM_FIELDS), begin)
 			return build_id if claimed else None
 		finally:
 			if not claimed:
@@ -313,7 +344,8 @@ def _fail_stale(company, row):
 	try:
 		if _save(
 			company,
-			lambda current: _still_stale(company, current, row),
+			lambda current: _still_stale(company, current, row)
+			and not switches.chain_stopped(company, _BENCH_KIND, row.duck_build_id),
 			_failure("build_stale", backoff=True),
 		):
 			metrics.queue_alert("duck_build_failed", company, "build recovery limit reached")
@@ -349,20 +381,39 @@ def _recover_slice(company, row):
 			if not matches:
 				_save(company, lambda latest: _still_stale(company, latest, current), _failure("build_lost"))
 				return None
-			return "resumed" if _record_recovery(company, current) else None
+			return _record_recovery(company, current)
 	except WriterBusy:
 		return "busy" if entered else "running"
 
 
 def _record_recovery(company, row):
-	return _save(
-		company,
-		lambda current: _still_stale(company, current, row),
-		{
-			"duck_build_recoveries": (row.duck_build_recoveries or 0) + 1,
+	stopped = capped = saved = False
+
+	def fields(current):
+		nonlocal stopped, capped
+		if not bench_slots.claim(company, _BENCH_KIND):
+			raise bench_slots.SlotLost
+		stopped = switches.consume_chain_stopped(company, _BENCH_KIND, row.duck_build_id)
+		recoveries = current.duck_build_recoveries or 0
+		capped = recoveries >= BUILD_RECOVERIES_MAX and not stopped
+		if capped:
+			return _failure("build_stale", backoff=True)
+		return {
+			"duck_build_recoveries": recoveries + int(not stopped),
 			"duck_build_heartbeat": now_datetime(),
-		},
-	)
+		}
+
+	try:
+		saved = _save(company, lambda current: _still_stale(company, current, row), fields)
+	finally:
+		if stopped and not saved:
+			switches.mark_chain_stopped(company, _BENCH_KIND, row.duck_build_id)
+	if not saved:
+		return None
+	if capped:
+		metrics.queue_alert("duck_build_failed", company, "build recovery limit reached")
+		return "failed"
+	return "resumed"
 
 
 def _still_stale(company, current, expected):
@@ -387,8 +438,12 @@ def _run_slice(company, build_id, started, meter):
 			current = _committed(company)
 			if not _same_target(current, row):
 				return "superseded"
-			outcome, nonce = _slice_locked(company, current, deadline, meter)
-	except WriterBusy:
+			slot = bench_slots.claim(company, _BENCH_KIND)
+			if slot is None:
+				return "busy"
+			with slot.keep_alive() as check_slot:
+				outcome, nonce = _slice_locked(company, current, deadline, meter, check_slot)
+	except (WriterBusy, bench_slots.SlotLost):
 		return "busy"
 
 	if outcome == "continue":
@@ -398,7 +453,7 @@ def _run_slice(company, build_id, started, meter):
 	return outcome
 
 
-def _slice_locked(company, row, deadline, meter):
+def _slice_locked(company, row, deadline, meter, check_slot):
 	if gate.stopped():
 		return "stopped", None
 	name = row.duck_build_file
@@ -408,9 +463,9 @@ def _slice_locked(company, row, deadline, meter):
 			digest = read_log.company_digest(company)
 			if not _matches_file(meta, row, digest):
 				raise files.MissingFile("DuckDB build metadata does not match.")
-			slice_work = _BuildSlice(company, row, conn, deadline, meter)
+			slice_work = _BuildSlice(company, row, conn, deadline, meter, check_slot)
 			outcome, nonce = slice_work.load(meta)
-	except TIMEOUTS:
+	except (bench_slots.SlotLost, *TIMEOUTS):
 		raise
 	except Exception as exc:
 		if gate.stopped() and not _no_space(exc):
@@ -420,10 +475,10 @@ def _slice_locked(company, row, deadline, meter):
 	if gate.stopped():
 		return "stopped", None
 	if outcome == "continue":
-		if _heartbeat(company, row, slice_work.progress()) is False:
+		if _heartbeat(company, row, slice_work.progress(), check_slot) is False:
 			return "superseded", None
 	elif outcome == "done":
-		outcome = _mark_verifying(company, row, nonce, slice_work.progress(), deadline)
+		outcome = _mark_verifying(company, row, nonce, slice_work.progress(), deadline, check_slot)
 	return outcome, nonce
 
 
@@ -450,7 +505,7 @@ def _slice_error(company, row, exc):
 	return "error"
 
 
-def _mark_verifying(company, row, nonce, progress, deadline):
+def _mark_verifying(company, row, nonce, progress, deadline, check_slot):
 	fields = {**progress, "duck_build_status": "verifying", "duck_build_nonce": nonce}
 	for delay in _WAIT_BACKOFF:
 		if delay:
@@ -459,20 +514,21 @@ def _mark_verifying(company, row, nonce, progress, deadline):
 			sleep(delay)
 		if gate.stopped():
 			return "stopped"
-		updated = _heartbeat(company, row, fields)
+		updated = _heartbeat(company, row, fields, check_slot)
 		if updated is not None:
 			return "verifying" if updated else "superseded"
 	return "busy"
 
 
-def _heartbeat(company, row, fields):
+def _heartbeat(company, row, fields, check_slot):
+	def heartbeat(_):
+		check_slot()
+		return {**fields, "duck_build_heartbeat": now_datetime()}
+
 	try:
-		return _save(
-			company,
-			lambda current: _same_target(current, row),
-			{**fields, "duck_build_heartbeat": now_datetime()},
-		)
+		return _save(company, lambda current: _same_target(current, row), heartbeat)
 	except WriterBusy:
+		check_slot()
 		return None
 
 
@@ -560,12 +616,13 @@ class _Cursor:
 
 
 class _BuildSlice:
-	def __init__(self, company, row, conn, deadline, meter):
+	def __init__(self, company, row, conn, deadline, meter, check_slot):
 		self.company = company
 		self.row = row
 		self.conn = conn
 		self.deadline = deadline
 		self.meter = meter
+		self.check_slot = check_slot
 		self.progressed = False
 		self.heartbeat_at = monotonic()
 		self.recovered = bool(row.duck_build_recoveries)
@@ -576,10 +633,11 @@ class _BuildSlice:
 			if gate.stopped():
 				return "stopped", None
 			self._batch()
+			self.check_slot(renew=False)
 			self.progressed = True
 			# Record the first progress after recovery before a stop can end the slice.
 			if self.recovered or monotonic() >= self.heartbeat_at + HEARTBEAT_EVERY_S:
-				if _heartbeat(self.company, self.row, self.progress()) is False:
+				if _heartbeat(self.company, self.row, self.progress(), self.check_slot) is False:
 					return "superseded", None
 				self.heartbeat_at = monotonic()
 				self.recovered = False
@@ -626,7 +684,7 @@ class _BuildSlice:
 		_replace_batch(self.conn, side, names, invoices, self.row.duck_build_p, self.cursor.dump())
 
 
-def _copy_and_publish(company, row, digest):
+def _copy_and_publish(company, row, digest, check_slot):
 	name1, name2 = row.duck_build_file, row.duck_build_file2
 	try:
 		size = files.size(name1)
@@ -641,6 +699,7 @@ def _copy_and_publish(company, row, digest):
 			return "superseded", None
 		try:
 			files.copy(name1, name2)
+			check_slot()
 			if gate.stopped():
 				return "superseded", None
 			with files.connect(name2, writer=True) as conn:
@@ -651,7 +710,7 @@ def _copy_and_publish(company, row, digest):
 					raise files.MissingFile("The copied DuckDB candidate is not clean.")
 				with _file_transaction(conn):
 					files.write_meta(conn, {"file_id": name2})
-		except TIMEOUTS:
+		except (bench_slots.SlotLost, *TIMEOUTS):
 			raise
 		except Exception as exc:
 			if _no_space(exc):
@@ -664,7 +723,7 @@ def _copy_and_publish(company, row, digest):
 			_delete_if_unreferenced(name2)
 			return outcome, None
 
-		outcome, changed = _publish_pair(company, row, size + files.size(name2))
+		outcome, changed = _publish_pair(company, row, size + files.size(name2), check_slot)
 		if outcome == "published":
 			with suppress(RedisError):
 				frappe.cache.execute_command("DEL", keys.key(company, "duck_flip_misses"))
@@ -673,11 +732,12 @@ def _copy_and_publish(company, row, digest):
 		return outcome, changed
 
 
-def _publish_pair(company, row, size):
+def _publish_pair(company, row, size, check_slot):
 	changed = None
 
 	def fields(current):
 		nonlocal changed
+		check_slot()
 		identity = gate.identity(company, current)
 		if _captured_identity(row) != _identity_values(identity):
 			changed = identity
@@ -804,8 +864,15 @@ def _save(company, matches, fields):
 			row = state.begin_write(grant)
 			if not matches(row):
 				return False
-			state.save(grant, row, fields(row) if callable(fields) else fields)
+			values = fields(row) if callable(fields) else fields
+			finished = (
+				row.duck_build_status in _BUILDING
+				and values.get("duck_build_status", row.duck_build_status) not in _BUILDING
+			)
+			state.save(grant, row, values)
 			frappe.db.commit()
+			if finished:
+				bench_slots.release(company, _BENCH_KIND)
 			return True
 	except LockLost:
 		return False

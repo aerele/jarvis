@@ -1,5 +1,5 @@
 # PLAN-QUESTION: Frappe rejects a continuation with the running rebuild job's ID.
-# Keep BN-4 for rebuild slices and document the limit of deduplication on resume.
+# Give each continuation its own job ID so it can be queued while the previous slice runs.
 # Frappe workers disable the RQ scheduler. Apply the janitor retry delay inside the job.
 
 """Regression tests for the six R1a review findings in K6."""
@@ -35,10 +35,11 @@ class TestK6(TestCase):
 		self.addCleanup(patcher.stop)
 		return patcher.start()
 
-	def test_rebuild_resume_documents_idless_continuations(self):
+	def test_rebuild_resume_documents_per_slice_ids(self):
 		doc = rebuild.resume_if_dead.__doc__
-		self.assertIn("id-less", doc)
-		self.assertIn("duplicate", doc)
+		self.assertIn("pcal2:rebuild:<hash>:<ver>:<seq>", doc)
+		self.assertIn("A queued continuation counts as alive", doc)
+		self.assertIn("no duplicate enqueue", doc)
 		self.assertNotIn("a wrong guess is harmless", doc)
 
 	def test_busy_janitor_queues_one_delayed_continuation(self):

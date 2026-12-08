@@ -9,14 +9,15 @@ import frappe
 from frappe.utils import get_datetime, get_system_timezone, now_datetime
 from frappe.utils.background_jobs import get_job_status
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from rq.job import JobStatus
 
 from jarvis.payment_calendar.open_index import keys as index_keys
 from jarvis.payment_calendar.open_index import metrics, rebuild
 from jarvis.payment_calendar.open_index.constants import RECONCILE_INTERVAL
-from jarvis.payment_calendar.open_index.jobs import company_hash, stale_after
-from jarvis.payment_calendar.v2 import constants, jobs, keys
+from jarvis.payment_calendar.open_index.jobs import UNKNOWN, chain_job_active, stale_after
+from jarvis.payment_calendar.v2 import constants, jobs, keys, switches
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
 from jarvis.payment_calendar.v2.updating import TooLarge
 
@@ -131,10 +132,11 @@ def as_of(state, now, *, computed_at=None, live=False) -> dict:
 	return {"at": at.isoformat(), "is_today": at.date() == now.date()}
 
 
-def check_progress(company, now, *, job_id=None, progress=None, heartbeat=None) -> dict:
+def check_progress(company, now, *, job_id=None, progress=None, heartbeat=None, queued=None) -> dict:
 	"""Build the polling hint. Use a heartbeat when the job supplies one."""
 	try:
-		queued = bool(job_id and get_job_status(job_id) == JobStatus.QUEUED)
+		if queued is None:
+			queued = bool(job_id and get_job_status(job_id) == JobStatus.QUEUED)
 		if job_id and heartbeat is None:
 			heartbeat = _observed_since(company, job_id, progress, now, queued)
 	except _REDIS_ERRORS:
@@ -173,16 +175,23 @@ def clear_compute_failure(company, view, ym, basis) -> None:
 
 
 def _rebuild_job(state, now):
+	job_id = rebuild.pending_job_id(state)
+	try:
+		status = get_job_status(job_id) if job_id is not None else UNKNOWN
+	except RedisError:
+		status = UNKNOWN
+	if rebuild.is_parked(state) or (status != JobStatus.STARTED and chain_job_active(status)):
+		return _job_hint(queued=True)
 	progress = rebuild.progress(state)
 	total = progress["total"]
 	percent = min(100, 100 * progress["done"] // total) if total else None
-	job_id = f"pcal2:rebuild:{company_hash(state.company)}:{state.building_version}"
 	return check_progress(
 		state.company,
 		now,
 		job_id=job_id,
 		progress=percent,
 		heartbeat=state.building_heartbeat or state.building_started,
+		queued=False,
 	)
 
 
@@ -215,7 +224,7 @@ def _updating_month(snap, ym):
 
 
 def _check_scheduler(state, now):
-	if not constants.TRIGGERS_ENABLED or _older_than(state.last_opened, now, timedelta(days=7)):
+	if not switches.triggers_allowed() or _older_than(state.last_opened, now, timedelta(days=7)):
 		return
 	if not state.build_version:
 		return

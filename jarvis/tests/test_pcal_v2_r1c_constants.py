@@ -48,6 +48,7 @@ class TestR1cConstants(TestCase):
 			"TURN_SLICE_S": 120,
 			"HEARTBEAT_EVERY_S": 60,
 			"BUILD_STALE": timedelta(minutes=20),
+			"BUILD_PENDING_TTL_S": 6 * 3600,
 			"PARITY_TRIES_MAX": 3,
 			"SITE_BUILDS": 1,
 			"BUILD_FAIL_BACKOFF": timedelta(hours=24),

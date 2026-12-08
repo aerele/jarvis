@@ -27,6 +27,7 @@ job and no Redis call.
 import time
 
 import frappe
+from redis.exceptions import RedisError
 
 from jarvis.payment_calendar.errors import TIMEOUTS
 from jarvis.payment_calendar.open_index import jobs, keys, metrics, state
@@ -38,21 +39,25 @@ from jarvis.payment_calendar.open_index.constants import (
 	STATE_TABLE,
 )
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy
+from jarvis.payment_calendar.v2 import constants, switches
+from jarvis.payment_calendar.v2 import keys as v2_keys
 
 MONTH_TABLE = f"tab{DOCTYPE_BOOK_MONTH}"
 SCAN_COUNT = 500
+RETENTION_OPERATION = "schedule_retention"
 # Seconds. A purge job runs on `long` with a 300 s limit (`jobs.LONG_TIMEOUT_S`); it stops with room to spare.
 PURGE_SLICE_S = 240
 # `SCAN MATCH` glob characters. The prefix holds none today; escaped all the same, so no name can widen the match.
 _GLOB = str.maketrans({char: f"\\{char}" for char in "\\*?[]"})
 
 
-def purge_in_transaction(company: str) -> list[int] | None:
+def purge_in_transaction(company: str, *, recheck=None) -> list[int] | None:
 	"""Delete the Index State row and the Book Month rows of `company` in the caller's transaction.
 
 	Return None when there is nothing to purge (no state table, no company, no state row): no write, no job.
 	Otherwise return the sorted build versions. After commit, queue the row and Redis purge and delete the
 	captured DuckDB files. A rollback queues nothing and keeps the files.
+	A recheck receives the locked row's activity stamp and building version.
 	"""
 	if not company or not frappe.db.table_exists(DOCTYPE_STATE):
 		return None
@@ -61,13 +66,16 @@ def purge_in_transaction(company: str) -> list[int] | None:
 	):  # nosemgrep: frappe-sql-format-injection -- constant table name
 		return None
 	locked = frappe.db.sql(
-		f"SELECT build_version, building_version, duck_file_a, duck_file_b, "  # nosemgrep: frappe-sql-format-injection -- constant table name
-		f"duck_build_file, duck_build_file2 FROM `{STATE_TABLE}` WHERE name = %s FOR UPDATE",
+		f"SELECT build_version, building_version, IFNULL(last_opened, creation), "  # nosemgrep: frappe-sql-format-injection -- constant table name
+		"duck_file_a, duck_file_b, duck_build_file, duck_build_file2 "
+		f"FROM `{STATE_TABLE}` WHERE name = %s FOR UPDATE",
 		(company,),
 	)
 	if not locked:
 		return None  # gone between the read and the lock: another purge won
-	build_version, building_version, *duck_files = locked[0]
+	build_version, building_version, last_activity, *duck_files = locked[0]
+	if recheck is not None and not recheck(last_activity, building_version):
+		return None
 	versions = _versions(company, (build_version, building_version))
 	names = tuple(name for name in duck_files if name)
 	frappe.db.sql(
@@ -78,6 +86,62 @@ def purge_in_transaction(company: str) -> list[int] | None:
 	)  # nosemgrep: frappe-sql-format-injection -- constant table name
 	frappe.db.after_commit.add(lambda: _after_commit(company, versions, names))
 	return versions
+
+
+def purge_and_commit(company: str, *, recheck=None) -> bool:
+	"""Finish a scheduled purge in its own transaction."""
+	removed = purge_in_transaction(company, recheck=recheck)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler commits one company at a time
+	return removed is not None
+
+
+def retention_drop(cutoff) -> int:
+	"""Drop inactive indexes in activity order, including when a candidate fails."""
+	frappe.db.rollback()
+	dropped = 0
+	cursor = None
+	limit = constants.RETENTION_DROPS_PER_RUN
+	while dropped < limit:
+		candidates = _retention_candidates(cutoff, cursor, limit)
+		for company, last_activity in candidates:
+			dropped += _drop_inactive(company, cutoff)
+			if dropped == limit:
+				return dropped
+		if len(candidates) < limit:
+			break
+		cursor = (last_activity, company)
+	return dropped
+
+
+def _retention_candidates(cutoff, cursor, limit):
+	after_cursor = "AND (IFNULL(last_opened, creation), name) > (%s, %s)" if cursor else ""
+	return frappe.db.sql(
+		f"""SELECT name, IFNULL(last_opened, creation) FROM `{STATE_TABLE}`
+		WHERE IFNULL(last_opened, creation) < %s AND building_version = 0 {after_cursor}
+		ORDER BY IFNULL(last_opened, creation), name LIMIT %s""",
+		(cutoff, *(cursor or ()), limit),
+	)  # nosemgrep: frappe-sql-format-injection -- fixed filter and table
+
+
+def _drop_inactive(company, cutoff) -> bool:
+	def still_inactive(last_activity, building_version):
+		if building_version or last_activity is None or last_activity >= cutoff:
+			return False
+		try:
+			return not frappe.cache.execute_command("EXISTS", v2_keys.last_opened_key(company))
+		except RedisError:
+			return True
+
+	try:
+		return purge_and_commit(company, recheck=still_inactive)
+	except TIMEOUTS:
+		frappe.db.rollback()
+		raise
+	except Exception as exc:
+		frappe.db.rollback()
+		failure = exc
+	jobs.log_scheduled_failure(RETENTION_OPERATION, failure)
+	return False
 
 
 def has_other_states(company: str) -> bool:
@@ -199,7 +263,7 @@ def janitor_job(company: str, *, retry: bool = False) -> int:
 		# Frappe runs its workers with the RQ scheduler disabled.
 		time.sleep(jobs.JANITOR_RETRY_S)
 	row = state.get(company)
-	if row is not None and row.building_version:
+	if row is not None and row.building_version and switches.jobs_allowed():
 		rebuild.resume_if_dead(company, row)
 	more = False
 
