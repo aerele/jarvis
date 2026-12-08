@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
+from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
@@ -225,6 +226,14 @@ class TestCreditMath(FrappeTestCase):
 		self.assertEqual(calculations.credit_over(10**6, 10**6, 0), 0)
 		with self.assertRaises(calculations.Unanswerable):
 			calculations.credit_over(0, "lots", 1000)
+		# w72: a minus amount never reads as "within limit".
+		with self.assertRaises(calculations.Unanswerable):
+			calculations.credit_over(800, -100000, 1000)
+
+	def test_an_ambiguous_user_lists_no_emails(self):
+		got = code._ambiguous("User", "that name", ["a@example.com", "b@example.com"])
+		self.assertEqual(got.code, "ambiguous")
+		self.assertNotIn("@", got.sentence)
 
 	def test_the_limit_follows_erpnext_order(self):
 		self.assertEqual(calculations.credit_limit(700, 500, 0, 1000), Decimal(700))
@@ -615,3 +624,32 @@ class TestCreditCheck(MatchCase):
 		frappe.get_doc("User", OWNER).remove_roles(*self.ROLES)
 		with self.assertRaises(StepError):
 			self.check(self.order(self.customer, 1))
+
+	def test_a_minus_amount_is_set_aside(self):
+		self.limit("Customer", self.customer, 1000)
+		out, exceptions = self.check(self.order(self.customer, -5000))
+		self.assertEqual(out, [])
+		self.assertEqual(len(exceptions), 1)
+
+	def test_a_scoped_view_of_the_invoices_is_never_within_limit(self):
+		self.limit("Customer", self.customer, 1000)
+		self.owes(self.customer, 5000)
+		with patch.object(code, "_invoices_scoped", return_value=True):
+			out, exceptions = self.check(self.order(self.customer, 1))
+		self.assertEqual(out, [])
+		self.assertEqual(exceptions[0]["errors"], ["I cannot see all invoices of this customer."])
+
+	def test_a_hidden_customer_group_gives_no_limit(self):
+		self.limit("Customer Group", self.customer_group, 1)
+		self.owes(self.customer, 450)
+		self.allow("Customer", self.customer)
+		self.allow("Customer Group", f"Other {self.marker}")
+		out, _e = self.check(self.order(self.customer, 100))
+		self.assertEqual(out[0]["over"], 0)
+
+	def test_a_company_the_person_cannot_read_is_the_same_sentence_with_or_without_a_limit(self):
+		self.limit("Customer", self.customer, 1000)
+		self.allow("Company", f"Other {self.marker}")
+		out, exceptions = self.check(self.order(self.customer, 1))
+		self.assertEqual(out, [])
+		self.assertEqual(exceptions[0]["errors"], ["No Company has that name."])

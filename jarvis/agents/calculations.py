@@ -202,7 +202,11 @@ def credit_over(outstanding, amount, limit) -> int | float:
 	cap = number(limit or 0, "credit_limit")
 	if cap <= 0:
 		return 0
-	over = number(outstanding or 0, "outstanding") + number(amount, "amount") - cap
+	new = number(amount, "amount")
+	if new < 0:
+		# A minus amount (from a mail or a web call) would push any customer under the limit.
+		raise Unanswerable(_("The amount must be 0 or more."))
+	over = number(outstanding or 0, "outstanding") + new - cap
 	return plain_number(over) if over > 0 else 0
 
 
