@@ -94,11 +94,12 @@ def routine_result(title: str, state: str, body=()) -> list[Line]:
 	return lines + ([BLANK, *body] if body else [])
 
 
-def group_result(title: str, state: str, body=()) -> list[Line]:
-	"""A routine's result for a group (``group_cut`` of it): the title in bold, then the state
-	and the first line of the report on one line ("Finished. Done: 12 emails sent")."""
-	first = next((_one_line(line) for line in body if _one_line(line)), "")
-	return [bold(title), text(f"{_one_line(state)} {first}".strip())]
+def group_result(title: str, line: str) -> list[Line]:
+	"""A routine's result for a group (``group_cut`` of it): the title in bold, then ONE line of
+	fixed words and counts ("Done. 3 drafts made."). Never report text, record names or values:
+	``run_reply.group_line`` builds the line, and the whole report goes only to the asker's own
+	chat (owner decision OD1)."""
+	return [bold(title), text(_one_line(line))]
 
 
 # --- cutting and joining -----------------------------------------------------------------

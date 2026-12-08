@@ -231,6 +231,16 @@ def count_lines(run: str) -> list[str]:
 def counts_of(committed: list, kinds: dict, notes: list) -> list[str]:
 	"""``count_lines`` without the database: ``committed`` holds ``"<step_no>:<item>"`` keys,
 	``kinds`` maps a step number to its step (``erp.send_email``), ``notes`` the skipped lines."""
+	done, skipped = count_parts(committed, kinds, notes)
+	lines = [_("Done: {0}").format(", ".join(done))] if done else []
+	if skipped:
+		lines.append(_("Skipped: {0}").format(skipped))
+	return lines
+
+
+def count_parts(committed: list, kinds: dict, notes: list) -> tuple[list[str], int]:
+	"""The numbers of ``counts_of``: the done phrases ("3 drafts made") and how many changes were
+	skipped. Counts and fixed words only, never a value of the run."""
 	per_step: dict[int, set] = {}
 	for key in committed:
 		no, sep, item = str(key).partition(":")
@@ -242,11 +252,46 @@ def counts_of(committed: list, kinds: dict, notes: list) -> list[str]:
 		if kind in DONE_KINDS:
 			totals[kind] = totals.get(kind, 0) + len(per_step[no])
 	done = [_done_words(kind, n) for kind, n in totals.items() if n]
-	lines = [_("Done: {0}").format(", ".join(done))] if done else []
 	skipped = len([n for n in notes if isinstance(n, str) and n.strip()])
+	return done, skipped
+
+
+# OD1: what a Telegram group may see of a run. The group has people the owner did not pick one
+# by one, so it gets the run's state in FIXED words and counts, never report text, record names
+# or values. The whole report goes to the asker's own chat.
+GROUP_DONE = "Done."
+GROUP_NOTHING = "Nothing to change."
+GROUP_FAILED = "Failed. Open it in Jarvis."
+GROUP_STOPPED = "Stopped. Open it in Jarvis."
+GROUP_WAITING = "Waiting for the owner's OK."
+
+
+def group_counts(state: dict) -> str:
+	"""The counts of a run for a group: "3 drafts made. Skipped 2." ; empty when nothing was
+	written or skipped. From the run's own state (``COMMITTED_KEY``, ``NOTES_KEY``) only."""
+	from jarvis.agents.steps import plan
+
+	try:
+		kinds = {cint(r.get("step_no")): r.get("step") for r in plan.write_rows(state)}
+		done, skipped = count_parts(state.get(S.COMMITTED_KEY) or [], kinds, state.get(S.NOTES_KEY) or [])
+	except Exception:
+		return ""
+	parts = []
+	if done:
+		parts.append(_("{0}.").format(", ".join(done)))
 	if skipped:
-		lines.append(_("Skipped: {0}").format(skipped))
-	return lines
+		parts.append(_("Skipped {0}.").format(skipped))
+	return " ".join(parts)
+
+
+def group_line(state: dict, status: str) -> str:
+	"""The one line a group gets for a run that ended: "Done. 3 drafts made." / "Done. Nothing
+	to change." / "Failed. Open it in Jarvis." The state words are fixed; only counts follow."""
+	counts = group_counts(state)
+	if status == "completed":
+		return f"{_(GROUP_DONE)} {counts or _(GROUP_NOTHING)}"
+	words = _(GROUP_STOPPED) if status == "stopped" else _(GROUP_FAILED)
+	return f"{words} {counts}".strip()
 
 
 def _notes(run: str) -> list[str]:
@@ -374,7 +419,9 @@ def _tell_telegram(run: str, row, state: dict, status: str, label: str | None) -
 		if not link:
 			lines.append(layout.text(_("Open it in Jarvis: {0}").format(path)))
 		if in_group:
-			lines, _more = layout.group_cut(lines)
+			# OD1: fixed words and the count only
+			line = f"{_(GROUP_WAITING)} {_changes(count)}."
+			lines, _more = layout.group_cut(layout.group_result(title, line))
 		telegram_buttons.send_with(routine.agent, chat, lines, [], links=[link])
 		return
 	detail = _closing(row, state, status)
@@ -384,10 +431,10 @@ def _tell_telegram(run: str, row, state: dict, status: str, label: str | None) -
 	state_words = _(TELEGRAM_STATE[status])
 	link = telegram_out.url_button(_("Open in Jarvis"), "/jarvis/agents")
 	if in_group:
-		# BASE-3: a group gets two lines. Buttons in a group could be pressed by anyone and are
-		# refused there, so the whole report (with Run again and Show more) goes to the person's
-		# own chat, which is where "the rest" is.
-		short, _more = layout.group_cut(layout.group_result(title, state_words, body))
+		# BASE-3: a group gets two lines. OD1: the second is fixed words and counts, never report
+		# text. Buttons in a group could be pressed by anyone and are refused there, so the whole
+		# report (with Run again and Show more) goes to the person's own chat only.
+		short, _more = layout.group_cut(layout.group_result(title, group_line(state, status)))
 		telegram_buttons.send_with(routine.agent, chat, short, [], links=[link])
 	lines = layout.routine_result(title, state_words, body)
 	first, rest = layout.first_and_rest(lines, TELEGRAM_FIRST)

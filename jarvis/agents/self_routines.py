@@ -128,7 +128,8 @@ BY_ITSELF_NOW = "Done. This routine now makes its changes by itself, exactly as 
 # call, a message from an app) always asks, until the owner allows it here. Setting it back off
 # needs no card: it only narrows (the routine's screen does that, ``api_routines.set_routine_apps_by_itself_off``).
 APPS_BY_ITSELF_MEANS = (
-	"A change that follows text from outside (a web call or a message from an app) will run with "
+	"A change that follows text from outside (a web call, a message from an app, or a record made "
+	"by mail or a web form) will run with "
 	"no question. Anyone who can send that text can steer it."
 )
 APPS_BY_ITSELF_NOW = "Done. Changes that follow text from outside now run with no question."
@@ -583,7 +584,7 @@ def _sent_to_words(agent: str, group: str) -> str:
 	if not group:
 		return "Its message now goes only to you."
 	title = frappe.db.get_value("Jarvis Channel Group", group, "title") or "the group"
-	return f"Each run's message now also goes to the Telegram group {title}."
+	return f"Each run's title and counts (never its report) now also go to the Telegram group {title}."
 
 
 def _sealed_row(call: dict, user: str):

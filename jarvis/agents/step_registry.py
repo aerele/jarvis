@@ -1247,6 +1247,10 @@ OUTSIDE_STEPS = ("app.read",)
 OUTSIDE_CONTEXT_KEYS = ("data",)
 # The starts whose context can carry outside text, so the whole context (key "") may hold it.
 OUTSIDE_STARTS = ("webhook", "app_event")
+# OD2: the starts that hand the routine a record (``context.doctype`` and ``context.docname``). The
+# record's own text may have been written by outside people (an Issue from a mail, a Lead from a
+# web form), so an ``erp.get`` of it counts as outside text (``outside_text.OUTSIDE_DOCTYPES``).
+RECORD_STARTS = ("document_event", "state_reached")
 
 
 def text_source(rows: list, ref) -> str | None:
@@ -1308,11 +1312,27 @@ def web_fed(rows: list, ref) -> bool:
 	return True
 
 
+def reads_record_text(params: dict, start: str | None) -> bool:
+	"""OD2: True for an ``erp.get`` (its ``params``) that opens the record a record event started
+	the run for (``name_from`` is ``context.docname``) when that record type takes text from
+	outside people (``outside_text.is_outside_doctype``). Static apart from the type's own meta."""
+	if start not in RECORD_STARTS or params.get("name_from") != f"{CONTEXT}.docname":
+		return False
+	doctype = params.get("doctype")
+	if not isinstance(doctype, str) or not doctype:
+		return False
+	from jarvis.agents import outside_text
+
+	return outside_text.is_outside_doctype(doctype)
+
+
 def outside_fed(rows: list, ref, start: str | None = None) -> bool:
 	"""True when the items of ``ref`` follow text from outside: the run's context ``data`` (what a
 	web call or an app message sent), the whole context when ``start`` is a web call or an app
 	event (it holds that data; for any other start it is the site's own), or the answer of an app
-	read, through think steps, check steps and calculations. An ``erp.get`` follows its
+	read, through think steps, check steps and calculations. For a record event (``RECORD_STARTS``)
+	an ``erp.get`` of the started record is outside text when its type takes text from outside
+	people (OD2, ``reads_record_text``). An ``erp.get`` follows its
 	``name_from`` when that is an earlier output (the record to open was chosen by that output);
 	any other fetch stops the walk (the owner's own records). A producer step it does not know
 	counts as outside (fail closed, SE8). Static, so it holds at save and at run."""
@@ -1334,6 +1354,8 @@ def outside_fed(rows: list, ref, start: str | None = None) -> bool:
 		if step == "think.json" and FOUND_RULE in (params.get("validators") or []):
 			return True
 		if step == "erp.get":
+			if reads_record_text(params, start):
+				return True
 			name_from = params.get("name_from")
 			if not isinstance(name_from, str) or "." not in name_from:
 				return False

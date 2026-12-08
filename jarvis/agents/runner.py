@@ -559,7 +559,7 @@ def _drive(run: str, token: str | None = None) -> None:
 			summary_line = _with_notes(state, summary_line)
 			_finish(run, "completed", summary_line)
 			if summary_line:
-				_notify_done(run, summary_line)
+				_notify_done(run, summary_line, state)
 	finally:
 		frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent = previous
 
@@ -1057,9 +1057,10 @@ def _tell_switched_off(run: str, error: str | None) -> None:
 		frappe.log_error(title="Routine channel notice failed")
 
 
-def _notify_done(run: str, line: str) -> None:
+def _notify_done(run: str, line: str, state: dict | None = None) -> None:
 	"""Tell the owner how a run ended when it has a closing line (nothing to change, changes
-	refused or skipped), in the same words as the run."""
+	refused or skipped), in the same words as the run. The routine's group gets the counts only
+	(``state``: the run's own state, OD1)."""
 	row = frappe.db.get_value(RUN, run, ["run_user", "routine"], as_dict=True)
 	routine = frappe.db.get_value(ROUTINE, row.routine, ["title", "agent"], as_dict=True) or frappe._dict()
 	_notify(
@@ -1069,6 +1070,7 @@ def _notify_done(run: str, line: str) -> None:
 		line,
 		channel=not from_telegram(run),
 		routine=row.routine,
+		group_text=run_reply.group_counts(state or {}),
 	)
 
 
@@ -1106,17 +1108,19 @@ def _notify(
 	channel: bool = True,
 	routine: str | None = None,
 	link: tuple[str, str] | None = None,
+	group_text: str = "",
 ) -> str | None:
 	"""A notice in the person's bell, plus their linked channel (unless ``channel`` is off)
 	when the channels module has ``send``, plus the routine's Telegram group when it has one
-	(Amendments 29, slice 2: ``None``, ``"sent"`` or the fall-back sentence). Best effort:
-	never raises."""
+	(Amendments 29, slice 2: ``None``, ``"sent"`` or the fall-back sentence). The group gets the
+	subject and ``group_text`` ONLY, never ``text`` (OD1): pass the counts line
+	(``run_reply.group_counts``), nothing else. Best effort: never raises."""
 	group = None
 	if routine:
 		try:
 			from jarvis.agents import telegram_groups
 
-			group = telegram_groups.send_routine_message(routine, subject, text)
+			group = telegram_groups.send_routine_message(routine, subject, group_text)
 		except Exception:
 			frappe.log_error(title="Routine group message failed")
 			group = "failed"

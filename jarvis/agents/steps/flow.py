@@ -208,7 +208,7 @@ def notify_owner(ctx: StepContext, params: dict) -> dict:
 	``{count}``), and/or the text an earlier step made (``body_from``, ``out.key``): plain text
 	only, at most ``MAX_NOTICE`` characters. The person is always the run's person, never a
 	value from the model."""
-	from jarvis.agents import runner
+	from jarvis.agents import run_reply, runner
 
 	count = len(ctx.items(params["input_from"])) if params.get("input_from") else 0
 	text = (params.get("template") or "").replace("{title}", ctx.title or "").replace("{count}", str(count))
@@ -240,6 +240,8 @@ def notify_owner(ctx: StepContext, params: dict) -> dict:
 		# A run a Telegram button started gets its whole result there at the end (``run_reply``).
 		channel=not runner.from_telegram(ctx.run),
 		routine=ctx.routine,
+		# OD1: the routine's Telegram group gets the title and the counts, never the report text
+		group_text=run_reply.group_counts(ctx.state),
 	)
 	# the text is kept so a run started from the chat can show it in the chat (``run_reply``)
 	out = {"sent_to": ctx.run_user, "text": text[:MAX_NOTICE]}
