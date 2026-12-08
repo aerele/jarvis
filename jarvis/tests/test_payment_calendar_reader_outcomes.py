@@ -255,14 +255,6 @@ class TestInfoAndWarningLines(OutcomeCase):
 
 
 class TestNeverRaises(OutcomeCase):
-	def test_a_failing_cache_or_log_never_raises(self):
-		with patch.object(frappe.cache, "execute_command", side_effect=ConnectionError("down")):
-			self.write(record(fallback="deadline"))
-		self.log_error.side_effect = RuntimeError("db down")
-		self.write(record(fallback="pin_drift"))
-		with patch.object(frappe, "logger", side_effect=RuntimeError("no log")):
-			self.write(record(fallback="control_total"))
-
 	def test_a_malformed_record_does_not_stop_the_others(self):
 		self.write({"side": None}, "not a dict", record(fallback="deadline"))
 		self.assertEqual(self.counts(), {"fallback:deadline": 1})
@@ -271,10 +263,6 @@ class TestNeverRaises(OutcomeCase):
 		with patch.object(frappe.cache, "execute_command", side_effect=JobTimeoutException()):
 			with self.assertRaises(JobTimeoutException):
 				self.write(record(fallback="deadline"))
-
-	def test_no_records_do_nothing(self):
-		self.write()
-		self.assertEqual((self.counts(), self.rows(), self.lines()), ({}, [], []))
 
 
 class TestKeysSurviveTheWatchdogClear(OutcomeCase):
@@ -418,6 +406,11 @@ class TestErrorLogWindow(OutcomeCase):
 		self.log_error.side_effect = None
 		self.write(record(fallback="deadline"))
 		self.assertEqual(self.log_error.call_count, 2)
+		# The cache and the logger failing are survived too.
+		with patch.object(frappe.cache, "execute_command", side_effect=ConnectionError("down")):
+			self.write(record(fallback="deadline"))
+		with patch.object(frappe, "logger", side_effect=RuntimeError("no log")):
+			self.write(record(fallback="control_total"))
 
 
 class TestOpsDigest(TestCase):

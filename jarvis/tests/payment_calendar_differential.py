@@ -95,16 +95,6 @@ def _assert_equal(actual, expected, message):
 # ---------------------------------------------------------------------------------------------- reader
 
 
-def no_reader_compare(reason: str):
-	"""Opt a test out of the reader differential; `reason` says why a comparison is impossible or meaningless."""
-
-	def mark(test):
-		test.no_reader_compare = reason
-		return test
-
-	return mark
-
-
 def compare_reader_with_today(reader, today, *, sync=sync_outstanding, expected_fallback=None):
 	"""A drop-in for `read_obligations` that checks `reader` against `today` and serves the reader's outcome.
 

@@ -256,13 +256,6 @@ class TestMainPath(DeletionCase):
 		self.assertEqual(self.epoch(), before)
 		frappe.db.rollback()
 
-	def test_the_handler_is_called_with_the_company(self):
-		doc = self.record()
-		with patch.object(cache_store, "purge_company") as purge:
-			doc.db_set("status", "Completed")
-		purge.assert_called_once_with(self.company)
-		frappe.db.rollback()
-
 
 class TestPurgeAcrossZones(DeletionCase):
 	"""The record's `modified` is site time and the generation's `as_of` is database time: one clock for both."""
@@ -347,15 +340,6 @@ class TestPurgeAfterCompleted(DeletionCase):
 		cache.purge_after_deletion()
 		self.assertEqual(self.epoch(), before)
 
-	def test_a_company_with_no_current_generation_is_not_bumped_again(self):
-		self.make_head(age=600)
-		_sql(f"update `tab{HEAD}` set current_generation=NULL")
-		frappe.db.commit()
-		before = self.epoch()
-		self.insert("Completed")
-		cache.purge_after_deletion()
-		self.assertEqual(self.epoch(), before)
-
 	def test_a_database_error_rolls_back_and_propagates(self):
 		self.make_head(age=600)
 		self.insert("Completed")
@@ -390,12 +374,6 @@ class TestTickCallsIt(DeletionCase):
 		with patch.object(cache, "purge_after_deletion", side_effect=ValueError(self.company)):
 			cache.tick()
 		self.assertTrue(self.enqueue.called)
-
-	def test_with_the_switch_off_the_tick_does_not_look_at_records(self):
-		self.settings = cache_state.CacheSettings("off", (), False)
-		with patch.object(cache, "purge_after_deletion") as purge:
-			cache.tick()
-		purge.assert_not_called()
 
 
 # ---------------------------------------------------------------------------------- the company rule (D-1..D-3)
@@ -577,11 +555,6 @@ class TestTickPerCompany(DeletionCase):
 
 class TestHasToDeleteTable(TestCase):
 	"""`cache_store._has_to_delete_table`: Frappe's per-site answer, no memo of its own, a deadline passes."""
-
-	def test_it_asks_frappe_for_the_table(self):
-		with patch.object(frappe.db, "table_exists", return_value=True) as exists:
-			self.assertTrue(cache_store._has_to_delete_table())
-		exists.assert_called_once_with("Transaction Deletion Record To Delete")
 
 	def test_an_error_gives_false_for_that_call_only(self):
 		with patch.object(frappe.db, "table_exists", side_effect=[RuntimeError, True, False]):

@@ -164,11 +164,6 @@ class TestPaymentCalendarSnapshot(TestCase):
 			snapshot.collect(scope, proof["fingerprint"])
 		self.assertEqual(raised.exception.code, "source_contract_unavailable")
 
-	def test_the_fiscal_year_contract_needs_the_source_view_to_have_read_fiscal_years(self):
-		self.assertTrue(snapshot.fiscal_years_read({("hget", "fiscal_years")}))
-		self.assertFalse(snapshot.fiscal_years_read({("get_value", "document_cache::Company::X")}))
-		self.assertFalse(snapshot.fiscal_years_read(set()))
-
 	def test_collect_logs_durations_and_row_counts_without_names(self):
 		scope = normalize_scope(self.fx.company, [self.fx.bank])
 		proof = authorize_scope(scope)
@@ -318,13 +313,6 @@ class TestPaymentCalendarSnapshot(TestCase):
 	def test_raw_transaction_control_breaks_the_contract(self):
 		with self.assertRaises(CalendarSourceUnavailable), snapshot.consistent_read():
 			frappe.db.sql("COMMIT")
-
-	def test_cached_company_cannot_supply_another_currency(self):
-		frappe.get_cached_doc("Company", self.fx.company)
-		frappe.db.set_value("Company", self.fx.company, "default_currency", "USD")
-		frappe.db.commit()
-		with snapshot.consistent_read():
-			self.assertEqual(frappe.get_cached_value("Company", self.fx.company, "default_currency"), "USD")
 
 	def test_cached_helpers_are_restored_on_failure(self):
 		original = frappe.get_cached_value

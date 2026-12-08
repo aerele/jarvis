@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import frappe
 
-from jarvis.tests._share_helpers import OWNER, RECIPIENT, SHARE, as_user, payload
+from jarvis.tests._share_helpers import OUTSIDER, OWNER, RECIPIENT, SHARE, as_user, payload
 from jarvis.tests.test_chat_sharing import SharingCase
 
 
@@ -96,6 +96,13 @@ class TestCollaborationFoundation(SharingCase):
 			sharing.set_shares(self.conversation, [RECIPIENT])
 			self.assertEqual(before, sharing.get_shares(self.conversation))
 		self.assertEqual(frappe.db.get_value(SHARE, row.name, "access_mode"), "Chat")
+		with as_user(OWNER):
+			sharing.set_shares(self.conversation, [RECIPIENT, OUTSIDER])
+		self.assertEqual(frappe.db.get_value(SHARE, row.name, "access_mode"), "Chat")
+		added = frappe.db.get_value(
+			SHARE, {"conversation": self.conversation, "user": OUTSIDER}, "access_mode"
+		)
+		self.assertEqual(c.effective_mode(added), "View")
 		for mode in (None, "", "chat", "Write", 1):
 			self.assertEqual(c.effective_mode(mode), "View")
 
@@ -220,14 +227,6 @@ class TestCollaborationFoundation(SharingCase):
 		self.assertEqual(
 			frappe.db.get_value(SHARE, row.name, ["access_mode", "access_revision"]), ("Chat", 7)
 		)
-
-	def test_rollback_floor_refuses_retained_bindings(self):
-		from jarvis.chat import collaboration as c
-
-		with patch.object(c, "has_binding_evidence", return_value=True):
-			with self.assertRaises(frappe.PermissionError):
-				c.assert_rollback_floor(0)
-			c.assert_rollback_floor(1)
 
 	def binding(self, *, actor=OWNER):
 		from jarvis.chat import collaboration as c

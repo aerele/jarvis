@@ -94,12 +94,6 @@ class TestPaymentCalendarJobs(TestCase):
 		self.assertEqual(result["state"], "queued")
 		self.assertIn(result["snapshot_id"], self.enqueue.call_args.kwargs["job_id"])
 
-	def test_a_skipped_enqueue_does_not_leave_an_orphan_queued_status(self):
-		self.enqueue.return_value = None
-		result = self.request()
-		self.assertEqual(result["state"], "failed")
-		self.assertEqual(result["code"], "worker_unavailable")
-
 	def test_a_job_that_could_not_be_queued_is_logged_with_its_kind_and_class(self):
 		cases = (
 			(dict(side_effect=ConnectionError("PRIVATE_SOURCE")), "ConnectionError"),
@@ -111,7 +105,8 @@ class TestPaymentCalendarJobs(TestCase):
 				self.enqueue.configure_mock(**options)
 				logger = MagicMock()
 				with patch.object(frappe, "logger", return_value=logger):
-					self.assertEqual(self.request()["code"], "worker_unavailable")
+					result = self.request()
+				self.assertEqual((result["state"], result["code"]), ("failed", "worker_unavailable"))
 				# ERROR: the production log level hides anything lower.
 				logger.warning.assert_not_called()
 				message = logger.error.call_args.args[0]

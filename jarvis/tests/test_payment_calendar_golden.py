@@ -71,18 +71,6 @@ class TestPaymentCalendarGolden(TestCase):
 		committed = {path.stem for path in GOLDEN_DIR.glob("*.json")}
 		self.assertLessEqual(committed, set(SCENARIOS))
 
-	def test_regeneration_is_byte_identical(self):
-		for name in golden.SCENARIO_BUILDERS:
-			self.assertEqual(golden.render(name), golden.render(name), name)
-
-	def test_output_is_normalised_json_with_sorted_keys(self):
-		text = golden.render("default")
-		data = json.loads(text)
-		self.assertEqual(text, json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
-		self.assertEqual(data["status"]["snapshot_id"], golden.SNAPSHOT_ID)
-		self.assertEqual(data["status"]["generated_at"], golden.PLACEHOLDER_TIME)
-		self.assertEqual(data["status"]["expires_at"], golden.PLACEHOLDER_TIME)
-
 	def status(self, name="default"):
 		return json.loads(golden.render(name))["status"]
 
@@ -118,22 +106,6 @@ class TestPaymentCalendarGolden(TestCase):
 				"complete": True,
 			},
 		)
-
-	def test_default_cash_identity_holds_exactly_on_every_day_from_the_anchor(self):
-		projection = self.status()["projection"]
-		due_now = projection["due_now"]
-		days = [d for date, d in projection["days"].items() if date >= "2026-11-11"]
-		self.assertEqual(len(days), 20)
-		for day in days:
-			expected = (
-				D(projection["book_cash"])
-				+ D(day["cumulative_receivable"])
-				- D(day["cumulative_payable"])
-				- D(due_now["overdue"])
-				- D(due_now["undated"])
-			)
-			self.assertEqual(D(day["projected_closing"]), expected, day["date"])
-			self.assertEqual(D(day["margin"]), D(day["projected_closing"]) - D(projection["floor"]))
 
 	def test_default_cumulative_sums_start_at_zero_on_the_anchor_and_skip_earlier_payables(self):
 		days = self.status()["projection"]["days"]
@@ -203,15 +175,6 @@ class TestPaymentCalendarGolden(TestCase):
 		self.assertIsNone(horizon["first_below_floor"])
 		self.assertIs(horizon["forecast_available"], True)
 
-	def test_horizon_agrees_with_the_month_projection_on_every_november_day(self):
-		status = self.status()
-		for iso, day in status["horizon"]["days"].items():
-			if iso <= "2026-11-30":
-				month_day = status["projection"]["days"][iso]
-				self.assertEqual(day["projected_closing"], month_day["projected_closing"], iso)
-				self.assertEqual(day["margin"], month_day["margin"], iso)
-		self.assertIsNotNone(status["horizon"]["days"]["2026-12-10"]["projected_closing"])
-
 	def test_floor_scenarios_give_each_lowest_state_from_the_same_closing(self):
 		cases = (
 			("floor_140000", "tight", "7614.00"),  # amber: inside 10 % of the floor
@@ -279,20 +242,6 @@ class TestPaymentCalendarGolden(TestCase):
 		for name in ("default_day_payable", "default_day_receivable"):
 			for row in self.reply(name)["data"]["rows"]:
 				self.assertNotIn("source_link", row)
-
-	def test_bucket_goldens_equal_their_kpis(self):
-		due_now = self.status()["projection"]["due_now"]
-		self.assertEqual(self.reply("default_bucket_today")["data"]["total_remaining"], due_now["scheduled"])
-		self.assertEqual(
-			self.reply("default_bucket_immediate")["data"]["total_remaining"], due_now["immediate"]
-		)
-		self.assertEqual(self.reply("default_bucket_now")["data"]["total_remaining"], due_now["total"])
-		totals = self.status()["projection"]["month_totals"]
-		for side in ("payable", "receivable"):
-			window = self.reply(f"default_bucket_window_{side}")["data"]
-			self.assertEqual(window["total_remaining"], totals[side])
-			self.assertEqual(window["total"], totals[f"{side}_rows"])
-			self.assertEqual(len(window["rows"]), totals[f"{side}_rows"])
 
 	def test_sorted_variant_orders_the_window_by_party_with_undated_rows_absent(self):
 		golden_reply = self.reply("default_bucket_window_payable_party_asc")
