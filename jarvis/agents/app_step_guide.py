@@ -148,6 +148,11 @@ GUIDE = {
 		"mail makes the older ones again in that run, so add check.exists to skip records already "
 		"made. A web call routine cannot take args_from from the call."
 	),
+	"read_file": (
+		"file.read {from_record: true} or {input_from, file_key} reads the text of a PDF or text file "
+		"(the started record's attachment, or a File an earlier step names): out is [{text, pages}], "
+		"text from outside, so a write after it always asks."
+	),
 	"by_itself": (
 		"It asks first on a card. Offer to remove that question only when the person asks for no "
 		"confirm. It is the person's answer, never yours: in the agent's own chat, call save_routine "

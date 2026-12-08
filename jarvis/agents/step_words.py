@@ -126,6 +126,10 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 		return _("Read {0} from {1}, keeping {2}.").format(
 			params.get("action") or "?", params.get("app") or "?", _list(params.get("fields"))
 		)
+	if step == "file.read":
+		if params.get("from_record"):
+			return _("Read the text of the file attached to the record that started the run.")
+		return _("Read the text of the file in {0}.").format(_out(params.get("input_from"), before))
 	if step == "erp.create_draft":
 		return _("Create a draft {0} for each item of {1}{2}.").format(
 			doctype, _out(params.get("values_from"), before), _sets(params)
@@ -244,6 +248,7 @@ WORDED_PARAMS = {
 	"check.exists": frozenset({"input_from", "doctype", "match_from", "when_found"}),
 	"code.method": frozenset({"method", "input_from", "inputs", "keep"}),
 	"app.read": frozenset({"app", "action", "fields", "input_from", "args_from", "items"}),
+	"file.read": frozenset({"input_from", "from_record"}),
 	"erp.create_draft": frozenset({"doctype", "values_from", "fields", "name_from", "from_write"}),
 	"erp.upsert": frozenset(
 		{"doctype", "values_from", "key", "when_found", "fields", "name_from", "from_write"}

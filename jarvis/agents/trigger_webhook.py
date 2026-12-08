@@ -79,6 +79,10 @@ FROM_THE_CALL = (
 	"Step {0} reads an app with an id taken from the web call. Anyone with the web address could "
 	"choose what it reads. Use fixed arguments, or start this routine another way."
 )
+FILE_FROM_THE_CALL = (
+	"Step {0} reads a file that the web call names. Anyone with the web address could choose which "
+	"file it reads. Start this routine another way."
+)
 NO_SECRET = "Make the web address and secret for this routine first, then switch it on."
 NOT_YOURS = "This routine was not found."
 
@@ -127,6 +131,15 @@ def _id_from_the_call(row: dict, before: list) -> bool:
 	return bool(params.get("args_from")) and step_registry.web_fed(before, params.get("input_from"))
 
 
+def _file_from_the_call(row: dict, before: list) -> bool:
+	"""A ``file.read`` whose file is named by the web call's own text: the sender would choose which
+	file of the owner is read."""
+	from jarvis.agents import step_registry
+
+	params = step_registry.params_of(row) or {}
+	return params.get("input_from") is not None and step_registry.web_fed(before, params.get("input_from"))
+
+
 def steps_refusal(steps) -> str | None:
 	"""SQ14: the sentence for the first step a webhook routine may not have, else None."""
 	from jarvis.agents import step_registry
@@ -135,6 +148,8 @@ def steps_refusal(steps) -> str | None:
 	for index, row in enumerate(rows):
 		if row.get("step") == "app.read" and _id_from_the_call(row, rows[:index]):
 			return FROM_THE_CALL.format(row.get("step_no"))
+		if row.get("step") == "file.read" and _file_from_the_call(row, rows[:index]):
+			return FILE_FROM_THE_CALL.format(row.get("step_no"))
 		spec = step_registry.spec(row.get("step"))
 		if spec is None or not spec.writes:
 			continue

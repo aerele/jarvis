@@ -44,6 +44,7 @@ FROM_WORDS = "from {0}"
 WEB_CALL = "the web call"
 APP_MESSAGE = "an app message"
 PLAIN_TEXT = "the text this run started with"
+FILE_WORDS = "the file"
 # OD2: record types whose text outside people write (inbound mail, public forms, portal tickets).
 # ONE list: add a name here to cover another type. Beyond it, ``is_outside_doctype`` also counts a
 # type that is a mail target (``email_append_to``) and a type with a published Web Form.
@@ -182,6 +183,10 @@ def _read_labels(state: dict) -> list[str]:
 	out: list[str] = []
 	for row in state.get(S.STEPS_KEY) or []:
 		if row.get("step") not in step_registry.OUTSIDE_STEPS:
+			continue
+		if row.get("step") == "file.read":
+			if _(FILE_WORDS) not in out:
+				out.append(_(FILE_WORDS))
 			continue
 		key = (step_registry.params_of(row) or {}).get("app")
 		if isinstance(key, str) and key:

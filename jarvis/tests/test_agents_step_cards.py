@@ -69,6 +69,7 @@ class TestEveryStepKindHasWords(FrappeTestCase):
 		"check.exists": {"input_from": "context", "doctype": "ToDo", "match_from": {"name": "id"}},
 		"code.method": {"method": "reorder_qty", "input_from": "context", "inputs": {}, "keep": "q"},
 		"app.read": {"app": "shop", "action": "orders", "fields": ["id"]},
+		"file.read": {"from_record": True},
 		"erp.create_draft": {"doctype": "ToDo", "values_from": "context", "fields": ["description"]},
 		"erp.update": {"doctype": "ToDo", "name": "T-1", "values_from": "context", "fields": ["status"]},
 		"erp.upsert": {"doctype": "ToDo", "values_from": "context", "key": {"name": "id"}},
