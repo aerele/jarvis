@@ -315,7 +315,7 @@ describe("AgentTemplatesSection: read view", () => {
 		const tools = w.find("[data-part='tools']");
 		expect(tools.text()).toContain("Reads");
 		expect(tools.text()).toContain("Changes or sends");
-		expect(tools.find("[data-tools-can-change]").text()).toContain("Can change or send");
+		expect(tools.find("[data-can-change]").text()).toContain("Can change or send");
 		expect(tools.text()).not.toContain("Makes files");
 		expect(w.find("[data-routine]").text()).toContain("When something new arrives in Gmail");
 		expect(w.find("[data-part='can']").exists()).toBe(false);

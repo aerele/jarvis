@@ -110,13 +110,13 @@
 				</section>
 
 				<section v-if="groupRows.length" data-part="tools" class="flex flex-col gap-1">
-					<h3 class="text-sm text-ink-gray-7">Tools</h3>
+					<h3 class="text-sm text-ink-gray-7">What it can do</h3>
 					<template v-for="g in groupRows" :key="g.key">
 						<div class="flex items-center justify-between text-p-base text-ink-gray-8">
 							<span>{{ g.label }}</span>
 							<Badge
 								v-if="g.key === 'write'"
-								data-tools-can-change
+								data-can-change
 								label="Can change or send"
 								theme="orange"
 								variant="subtle"
