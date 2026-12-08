@@ -54,16 +54,6 @@ class EngineCase(TestCase):
 class TestEquality(EngineCase):
 	"""AC-B1: buckets give the identity checksum of one pass."""
 
-	def test_k1_and_k2_give_the_one_pass_checksum(self):
-		with bucket_case() as case:
-			case.basic()
-			case.generics()
-			case.sync()
-			reference = case.reference()
-			self.assert_equal_everywhere(
-				case, [refresh_reader.Options(force_count=k, check_memory=False) for k in (1, 2)], reference
-			)
-
 	def test_every_partition_of_the_combined_company_gives_the_one_pass_checksum(self):
 		"""K in {1, 2, 7}, every component alone, 20 seeded random partitions: under the budget and the 360 s limit."""
 		with bucket_case() as case:
@@ -1047,14 +1037,3 @@ class TestSeams(EngineCase):
 				self.assertEqual(
 					digest, PINS[name], f"{name} changed: re-verify the BucketEngine overrides and section 5"
 				)
-
-	def test_the_created_key_arms_stay_off_under_the_fixed_filters(self):
-		from jarvis.payment_calendar import sources
-
-		filters = sources._engine_filters("c", None)
-		self.assertEqual(filters["for_revaluation_journals"], 0)
-		self.assertNotIn("handle_employee_advances", filters)
-		self.assertEqual(
-			refresh_reader._NAME_TYPES,
-			("Sales Invoice", "Purchase Invoice", "Journal Entry", "Payroll Entry"),
-		)

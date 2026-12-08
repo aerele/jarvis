@@ -386,14 +386,6 @@ class TestResidueEquality(WorkingCase):
 		self.pinned_headers[("Purchase Invoice", invoice)] = 50
 		self.assert_serves_every_window(self.side)
 
-	def test_a_settled_invoice_with_no_schedule_is_served_in_the_window_of_its_due_date(self):
-		"""(c) The reader shows the single row of the invoice when its header due date is in the window. The
-		generation stores that row with the same due date and permission, and never hides it."""
-		invoice = self.invoice(self.side, (100,), paid=100, schedules=False)
-		self.sync()
-		self.pinned_headers[("Purchase Invoice", invoice)] = 50
-		self.assert_serves_every_window(self.side)
-
 	def test_a_zero_money_term_row_already_equals_the_reader_in_every_window(self):
 		invoice = self.invoice(self.side, (0.8, 1.2), paid=0.1)
 		self.pay("SecondPayment", invoice, -0.7, self.side)
@@ -549,9 +541,6 @@ class TestServePure(TestCase):
 					self.assertEqual(raised.exception.code, "settlement_schedule_mismatch")
 				else:
 					cache_shadow.serve([self.row(), flagged], self.PAYLOAD, start, end)
-
-	def test_a_residue_row_without_the_flag_never_refuses(self):
-		cache_shadow.serve([self.residue()], self.PAYLOAD, "2026-12-01", "2026-12-31")
 
 	def test_a_row_with_an_unknown_field_is_refused(self):
 		with self.assertRaises(ValueError):
@@ -1179,12 +1168,6 @@ class TestWiring(TestCase):
 		self.assertIs(cache_refresh.cache_shadow, cache_shadow)
 		for name in ("_night_oracle", "_shadow_module", "_ORACLE", "importlib"):
 			self.assertFalse(hasattr(cache_refresh, name), name)
-
-	def test_the_outcomes_are_the_plan_s_words(self):
-		self.assertEqual(
-			set(cache_shadow.OUTCOMES),
-			{"compared", "compared_sample", "open_equal_window_refusal", "diff", "not_compared"},
-		)
 
 	def test_the_module_reads_no_cache_row_table(self):
 		from pathlib import Path

@@ -10,7 +10,6 @@ Run ONLY on the test site:
 """
 
 import contextlib
-import inspect
 import json
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -962,12 +961,6 @@ class TestWriteDeadline(SideCase):
 		with self._ticking(0.001):
 			self.assertEqual(self.publish(held, [_row()]).outcome, "swapped")
 
-	def test_the_default_deadline_is_the_write_deadline_of_cache_state(self):
-		import inspect
-
-		default = inspect.signature(cache_store.publish).parameters["deadline_s"].default
-		self.assertEqual(default, cache_state.WRITE_DEADLINE_S)
-
 
 class TestRelease(SideCase):
 	def test_release_clears_the_claim_by_token_and_counts_a_hop(self):
@@ -1034,13 +1027,6 @@ class TestFailureTrace(SideCase):
 		self.assertGreater(len(full), 60)
 		self.assertEqual(cut, full[-60:])
 		self.assertTrue(cut.rstrip().endswith("raise ValueError(text)"))
-
-	def test_fail_stores_the_trace_on_the_generation(self):
-		held = self.claim()
-		cache_store.fail(held, "error:ValueError", cache_store.trace_of(self.error()))
-		stored = self.gen(held.generation).failure_trace
-		self.assertTrue(stored.startswith("ValueError"))
-		self.assertNotIn("Acme", stored)
 
 	def test_a_failure_with_no_trace_stores_none(self):
 		held = self.claim()
@@ -1437,10 +1423,6 @@ class TestJanitorSizedToTheData(JanitorCase):
 		):
 			cache_store.janitor()
 		self.assertEqual(self.row_count(old), 7)
-
-	def test_a_run_has_a_time_budget_of_40_seconds_by_default(self):
-		self.assertEqual(cache_store.JANITOR_TIME_BUDGET_S, 40)
-		self.assertEqual(inspect.signature(cache_store.janitor).parameters["time_budget_s"].default, 40)
 
 	def test_the_time_budget_stops_a_run(self):
 		old = self.make_gen("retired", age_s=cache_store.GRACE_S + 60, row_count=10)

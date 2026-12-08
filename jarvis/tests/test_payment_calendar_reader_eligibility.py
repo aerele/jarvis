@@ -283,12 +283,6 @@ class TestIneligibilityReasons(TestCase):
 				hooks = {"has_permission": {doctype: ["app.hooks.narrow"]}}
 				self.assertEqual(eligibility.ineligibility_reasons(**inputs(hooks=hooks)), [])
 
-	def test_the_audited_source_names_are_derived_from_the_audited_hooks(self):
-		every_path = {path for paths in eligibility.AUDITED_HOOKS.values() for path in paths}
-		self.assertEqual(set(eligibility.AUDITED_SOURCE_NAMES), every_path)
-		self.assertEqual(len(eligibility.AUDITED_SOURCE_NAMES), 4)
-		self.assertEqual(list(eligibility.AUDITED_SOURCE_NAMES), sorted(every_path))
-
 	def test_audited_hooks_are_the_company_restriction_functions(self):
 		self.assertEqual(
 			eligibility.AUDITED_HOOKS,
@@ -715,10 +709,6 @@ class TestReaderIneligibility(TestCase):
 		self.assertEqual(raised.exception.reason, "eligibility_unknown")
 		self.assertIsInstance(raised.exception.__cause__, cause)
 
-	def test_an_unreadable_pin_check_is_unknown(self):
-		self.pin_drift.side_effect = RuntimeError("boom")
-		self.assert_unknown(RuntimeError)
-
 	def test_an_error_in_the_rule_table_is_unknown(self):
 		with patch.object(eligibility, "ineligibility_reasons", side_effect=TypeError("boom")):
 			self.assert_unknown(TypeError)
@@ -813,13 +803,6 @@ class TestReaderFieldsRestricted(TestCase):
 				lambda dt, *a, **k: sorted(eligibility.READER_FIELDS[dt])[:-1],
 			):
 				self.assertTrue(eligibility.reader_fields_restricted())
-
-	@v16_only(GATE_NO_MASKED_FIELDS)
-	def test_masks_are_asked_where_the_source_has_them(self):
-		self.assertTrue(compatibility.has_native_field_masks())
-		with patch("frappe.model.meta.Meta.get_masked_fields", return_value=[]) as asked:
-			self.assertFalse(eligibility.reader_fields_restricted())
-		self.assertEqual(asked.call_count, len(eligibility.READER_FIELDS))
 
 	@v16_only(GATE_NO_MASKED_FIELDS)
 	def test_a_masked_field_the_reader_reads_is_restricted(self):

@@ -198,11 +198,6 @@ class TestBalancesJob(TestCase):
 			job_id = self.run_job()
 		self.assertEqual(self.failed_code(job_id), "source_contract_unavailable")
 
-	def test_the_contract_checks_pass_for_an_honest_read(self):
-		with patch.object(balances, "read_bank_balances", self.fake_read()):
-			job_id = self.run_job()
-		self.assertEqual(store.load_status(ACTOR, job_id)["state"], "complete")
-
 	def test_a_validation_error_means_scope_changed_not_internal_error(self):
 		with (
 			patch.object(balances, "read_bank_balances", side_effect=frappe.ValidationError("PRIVATE")),

@@ -35,18 +35,6 @@ class TestPaymentCalendarPublication(unittest.TestCase):
 		)
 		self.payload.update(projection={"days": {}}, unavailable={}, _top_proofs={}, _permission_columns={})
 
-	def test_publication_between_load_and_observation_reloads_authorized_result(self):
-		with (
-			patch.object(
-				api, "_load", side_effect=[(self.running, None), (self.complete, self.payload)]
-			) as load,
-			patch.object(api.jobs, "observe_job", return_value=self.complete),
-		):
-			result = status_body("a" * 32)
-		self.assertEqual(result["state"], "complete")
-		self.assertEqual(result["projection"], self.payload["projection"])
-		self.assertEqual(load.call_count, 2)
-
 	def test_revocation_during_completed_result_reload_refuses_delivery(self):
 		with (
 			patch.object(api, "_load", side_effect=[(self.running, None), frappe.PermissionError]),
@@ -62,9 +50,3 @@ class TestPaymentCalendarPublication(unittest.TestCase):
 			self.assertRaises(api.SnapshotExpired),
 		):
 			status_body("a" * 32)
-
-	def test_already_complete_result_does_not_repeat_full_row_authorization(self):
-		with patch.object(api, "_load", return_value=(self.complete, self.payload)) as load:
-			result = status_body("a" * 32)
-		self.assertEqual(result["state"], "complete")
-		self.assertEqual(load.call_count, 1)

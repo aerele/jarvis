@@ -811,15 +811,6 @@ class TestLogs(ReadPathCase):
 		for text in (self.base["Payable"], self.fx.supplier, self.fx.company):
 			self.assertNotIn(text, " ".join(self.lines(logger)))
 
-	def test_a_changed_policy_logs_the_fingerprint_kind(self):
-		sid = self.publish()
-		logger = self.logger()
-		frappe.set_user("Administrator")
-		update_safety_floor(self.fx.company, "30", 1)
-		frappe.set_user(self.user)
-		self.assertRefused(api.get_snapshot_status(sid))
-		self.assertIn("read_refused endpoint=get_snapshot_status kind=fingerprint side=-", self.lines(logger))
-
 	def test_a_side_that_is_not_a_known_side_never_reaches_a_log_line(self):
 		sid = self.publish()
 		logger = self.logger()

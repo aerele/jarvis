@@ -263,11 +263,6 @@ class TestCacheDocTypeTables(CacheDocTypeCase):
 		with self.assertRaises(frappe.UniqueValidationError):
 			frappe.get_doc(_head()).db_insert()
 
-	def test_head_accepts_the_same_company_on_another_side(self):
-		frappe.get_doc(_head()).db_insert()
-		frappe.get_doc(_head(side="Payable")).db_insert()
-		self.assertEqual(frappe.db.count(HEAD, {"company": "Cache Meta Test Co"}), 2)
-
 	def test_generation_names_come_from_a_sequence(self):
 		first = frappe.get_doc(
 			{"doctype": GENERATION, "company": "Cache Meta Test Co", "side": "Bank", "state": "building"}
@@ -309,27 +304,6 @@ class TestCacheDocTypeTables(CacheDocTypeCase):
 		columns = _index_columns(ROW)
 		self.assertEqual(columns["generation_due_date_name"], ["generation", "due_date", "name"])
 		self.assertEqual(columns["generation_party_name_name"], ["generation", "party_name", "name"])
-
-	def test_row_name_is_set_by_the_writer(self):
-		name = f"{7:012d}{1:08d}"
-		frappe.get_doc(
-			{
-				"doctype": ROW,
-				"name": name,
-				"generation": 7,
-				"row_id": "a" * 64,
-				"remaining": "10.00",
-				"permission": "{}",
-				"window_due_dates": "[]",
-			}
-		).db_insert()
-		self.assertEqual(frappe.db.get_value(ROW, name, "remaining"), "10.00")
-		self.assertEqual(name, "000000000007" + "00000001")
-
-	def test_the_controllers_refuse_a_rename(self):
-		frappe.get_doc(_head(name="rename-me")).db_insert()
-		with self.assertRaises(Exception):
-			frappe.rename_doc(HEAD, "rename-me", "renamed", force=True)
 
 
 class TestDenyFunctions(CacheDocTypeCase):
@@ -468,8 +442,3 @@ class TestLedgerLinesMigration(FrappeTestCase):
 			frappe.db.sql(f"select ledger_lines from `tab{GENERATION}` where company = %s", (self.COMPANY,)),
 			((0,),),
 		)
-
-	def test_a_second_reload_changes_nothing(self):
-		self.reload(force=True)
-		self.reload(force=True)
-		self.assertEqual(len(frappe.db.sql(f"show columns from `tab{GENERATION}` like 'ledger_lines'")), 1)

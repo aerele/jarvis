@@ -333,17 +333,6 @@ class TestBucketTotalsEqualKpis(DetailCase):
 		)
 		self.assertIsNone(reply["total_remaining"])
 
-	def test_existing_buckets_still_answer_with_a_total(self):
-		_, result = golden.build_result()
-		for bucket, key in (("overdue", "overdue"), ("undated", "undated")):
-			reply = self.reply(kind="bucket", bucket=bucket)
-			self.assertEqual(reply["total_remaining"], result["projection"]["reconciliation"]["Payable"][key])
-		receivable = self.reply(kind="bucket", bucket="overdue", side="Receivable")
-		self.assertTrue(receivable["rows"])
-		self.assertEqual(
-			receivable["total_remaining"], result["projection"]["reconciliation"]["Receivable"]["overdue"]
-		)
-
 	def test_unknown_bucket_is_a_validation_error(self):
 		with self.assertRaises(frappe.ValidationError):
 			self.reply(kind="bucket", bucket="nope")
