@@ -18,8 +18,9 @@
 // trial; a verb's consequence line; and on a sensitive card the record in full (a
 // ``multiline`` value in its own block, an update's ``lines`` diff beside the full
 // texts).
-import { computed } from "vue";
-import { Badge } from "frappe-ui";
+import { computed, ref } from "vue";
+import { Badge, Button, FormControl } from "frappe-ui";
+import * as api from "../api.js";
 
 import {
 	cardBannerOf,
@@ -33,6 +34,8 @@ import PlanOutline from "./PlanOutline.vue";
 const props = defineProps({
 	card: { type: Object, required: true },
 	details: { type: String, default: "" },
+	// the token of the pending item: a new agent's name can be changed only on a card that has it
+	itemId: { type: String, default: "" },
 });
 
 // BLD-4: the apps a builder card needs that are not connected yet (server: card.connect).
@@ -42,6 +45,34 @@ const needsApps = computed(() =>
 		.map((c) => c.label)
 		.join(", ")
 );
+// w71: the model's name for a NEW agent is a suggestion; the person confirms or changes it here
+// before Confirm (same as the desktop card).
+const nameEditable = computed(
+	() =>
+		props.card.kind === "agent" &&
+		props.card.action === "create" &&
+		props.card.name_suggested &&
+		!!props.itemId
+);
+const nameDraft = ref(props.card.name || "");
+const nameShown = ref(props.card.name || "");
+const nameBusy = ref(false);
+const nameError = ref("");
+async function saveName() {
+	nameBusy.value = true;
+	nameError.value = "";
+	try {
+		const res = await api.renameAgentCard(props.itemId, nameDraft.value);
+		const data = (res && res.data) || (res && res.message && res.message.data) || {};
+		nameShown.value = data.name || nameDraft.value;
+		nameDraft.value = nameShown.value;
+	} catch (e) {
+		nameError.value = (e && e.messages && e.messages[0]) || (e && e.message) || "The name was not saved.";
+	} finally {
+		nameBusy.value = false;
+	}
+}
+
 const sentence = computed(() => (props.card.kind === "verb" ? verbSentence(props.card) : ""));
 const banner = computed(() => cardBannerOf(props.card));
 // An update card's diff line for this label (the routine card shows it there, not twice).
@@ -543,7 +574,30 @@ function tableNote(t) {
 		<template v-else-if="card.kind === 'agent'">
 			<div class="jv-pc-head">
 				{{ card.action === "update" ? "Update agent" : "Create agent" }} ·
-				{{ card.action === "update" ? card.current_name : card.name }}
+				{{
+					card.action === "update"
+						? card.current_name
+						: nameEditable
+							? nameShown
+							: card.name
+				}}
+			</div>
+			<!-- w71: a new agent's name, as a suggestion the person can change before Confirm. -->
+			<div v-if="nameEditable" class="jv-pc-name" data-agent-name>
+				<FormControl
+					type="text"
+					label="Agent name"
+					v-model="nameDraft"
+					:disabled="nameBusy"
+					@keydown.enter.prevent="saveName"
+				/>
+				<Button
+					label="Use this name"
+					:loading="nameBusy"
+					:disabled="nameBusy || !nameDraft.trim() || nameDraft.trim() === nameShown"
+					@click="saveName"
+				/>
+				<div v-if="nameError" class="jv-pc-warn">{{ nameError }}</div>
 			</div>
 			<div
 				v-if="card.action === 'update' && card.name !== card.current_name"
@@ -1349,6 +1403,12 @@ function tableNote(t) {
 }
 .jv-pc-ld-gap {
 	color: var(--ink5);
+}
+.jv-pc-name {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 4px 0 8px;
 }
 .jv-pc-kv {
 	display: flex;
