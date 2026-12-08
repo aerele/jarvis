@@ -437,6 +437,8 @@ class LookupCase(MatchCase):
 					"user_type": "System User",
 				}
 			).insert(ignore_permissions=True)
+			# A user with no role saves as a Website User; the lookup finds only System Users.
+			frappe.db.set_value("User", email, "user_type", "System User")
 			return email
 		if doctype == "Project":
 			return self.header(doctype, name, project_name=f"Project {name}", status="Open")
@@ -528,7 +530,7 @@ class TestALookupNeverSaysAHiddenRecordExists(LookupCase):
 		)
 
 	def test_without_read_on_users_the_step_fails_and_names_nobody(self):
-		frappe.get_doc("User", OWNER).remove_roles("System Manager")
+		frappe.get_doc("User", OWNER).remove_roles(*self.ROLES)
 		user = self.make("match_user", "Secret")
 		with self.assertRaises(StepError) as caught:
 			self.lookup("match_user", user)

@@ -1325,6 +1325,9 @@ class TestApi(TemplateCase):
 				"source_agent",
 				"access",
 				"findings",
+				# w70-tplmail: the names the dialog shows for the agent's tools and apps
+				"tool_groups",
+				"apps",
 			},
 		)
 
