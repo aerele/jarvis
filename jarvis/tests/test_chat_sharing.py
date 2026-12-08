@@ -12,6 +12,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import get_datetime, now_datetime
 
+from jarvis.tests._collaboration_test_site import require_collaboration_test_site
 from jarvis.tests._share_helpers import (
 	ADMIN,
 	DISABLED,
@@ -66,19 +67,94 @@ ROW_KEYS = {
 }
 PENDING_KEYS = {"name", "seq", "role", "creation", "tool_name", "awaiting_owner"}
 PAGING_KEYS = {"start", "before", "has_more", "older_counts"}
+PEOPLE = (OWNER, RECIPIENT, OUTSIDER, DISABLED, WEBSITE, MANAGER, ADMIN, NO_ACCESS)
+
+
+def drop_users(emails):
+	"""Delete committed class fixtures; also clears leftovers of a crashed run."""
+	frappe.db.rollback()
+	with as_user("Administrator"):
+		for email in emails:
+			if frappe.db.exists("User", email):
+				frappe.delete_doc("User", email, ignore_permissions=True, force=True)
+	frappe.db.commit()
+
+
+def read_user_state(emails):
+	"""{email: (enabled, user_type, sorted roles)}: 2 SELECTs, no writes."""
+	user, has_role = frappe.qb.DocType("User"), frappe.qb.DocType("Has Role")
+	state = {}
+	for row in (
+		frappe.qb.from_(user)
+		.select(user.name, user.enabled, user.user_type)
+		.where(user.name.isin(list(emails)))
+		.run(as_dict=True)
+	):
+		state[row.name] = (int(row.enabled or 0), row.user_type, [])
+	for row in (
+		frappe.qb.from_(has_role)
+		.select(has_role.parent, has_role.role)
+		.where((has_role.parenttype == "User") & has_role.parent.isin(list(emails)))
+		.run(as_dict=True)
+	):
+		if row.parent in state:
+			state[row.parent][2].append(row.role)
+	return {email: (enabled, kind, sorted(roles)) for email, (enabled, kind, roles) in state.items()}
+
+
+def restore_user_state(snapshot):
+	"""Put drifted class users back to the committed snapshot; no-op on the common path."""
+	current = read_user_state(snapshot)
+	drifted = [email for email, state in snapshot.items() if current.get(email) != state]
+	for email in drifted:
+		enabled, kind, roles = snapshot[email]
+		if email not in current:
+			make_user(email, None, enabled=enabled, user_type=kind)
+		frappe.db.set_value("User", email, {"enabled": enabled, "user_type": kind})
+		frappe.db.delete("Has Role", {"parent": email, "parenttype": "User"})
+		if roles:
+			frappe.get_doc("User", email).add_roles(*roles)
+	if drifted:
+		# Committed so a later full frappe.db.rollback() cannot undo the repair.
+		frappe.db.commit()
+		for email in drifted:
+			frappe.clear_cache(user=email)
 
 
 class SharingCase(FrappeTestCase):
+	# Extra users built once per class beside make_people(). The snapshot of their
+	# committed state is the truth: setUp repairs drift (a leaked commit, a crashed
+	# test), the per-test savepoint undoes ordinary edits.
+	extra_users = ()
+	user_state = {}
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		# Committed, not savepoint-local: product code calls a full frappe.db.rollback(),
+		# which would erase uncommitted class data. Registered before the inserts so a
+		# crash mid-setup still deletes them.
+		require_collaboration_test_site(frappe.local.site)
+		emails = (*PEOPLE, *cls.extra_users)
+		cls.addClassCleanup(drop_users, emails)
+		drop_users(emails)
+		with as_user("Administrator"):
+			make_people()
+		for email in cls.extra_users:
+			make_user(email)
+		frappe.db.commit()
+		cls.user_state = read_user_state(emails)
+
 	def setUp(self):
 		super().setUp()
 		self.previous_user = frappe.session.user
 		frappe.set_user("Administrator")
+		restore_user_state(self.user_state)
 		self.callbacks_before = {
 			"after_commit": list(frappe.db.after_commit._functions),
 			"after_rollback": list(frappe.db.after_rollback._functions),
 		}
 		frappe.db.savepoint("sharing_case")
-		make_people()
 		frappe.db.set_single_value("Jarvis Settings", "chat_sharing_enabled", 1)
 		self.conversation, self.message = make_chat()
 		self.docshares = frappe.db.count("DocShare")
@@ -254,7 +330,7 @@ class TestShareWrites(SharingCase):
 
 		for name in ("set_shares", "get_shared_conversation", "set_sharing_setting", "revoke_share"):
 			fn = getattr(sharing, name)
-			self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+			self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"])
 
 	def test_candidates_are_filtered_server_side(self):
 		from jarvis.chat.sharing import share_candidates

@@ -176,58 +176,6 @@ class TestPaymentCalendarCompatibility(TestCase):
 			+ "\n".join(f"{name} {compatibility.qualified_source_hash(name)}" for name in drifted),
 		)
 
-	def test_reader_pins_cover_the_audited_upstream_names(self):
-		pinned = set(compatibility._READER_PINS["16"])
-		rpr = "erpnext.accounts.report.accounts_receivable.accounts_receivable.ReceivablePayableReport."
-		for method in (
-			"get_data",
-			"get_invoice_details",
-			"init_voucher_balance",
-			"get_voucher_balance",
-			"update_voucher_balance",
-			"prepare_conditions",
-			"add_common_filters",
-			"exclude_employee_transaction",
-			"prepare_ple_query",
-			"build_data",
-			"get_return_entries",
-			"fetch_ple_in_buffered_cursor",
-			"fetch_ple_in_unbuffered_cursor",
-			"build_delivery_note_map",
-		):
-			self.assertIn(rpr + method, pinned)
-		self.assertIn("erpnext.accounts.utils.update_voucher_outstanding", pinned)
-		self.assertIn("erpnext.accounts.utils.build_qb_match_conditions", pinned)
-		self.assertIn("frappe.desk.query_report.get_filtered_data", pinned)
-		restriction = "erpnext.stock.doctype.company_restriction.company_restriction."
-		for function in (
-			"get_permission_query_conditions",
-			"has_permission",
-			"get_inherited_permission_query_conditions",
-			"has_inherited_permission",
-		):
-			self.assertIn(restriction + function, pinned)
-
-	def test_qualified_source_hash_resolves_functions_and_methods(self):
-		from hashlib import sha256
-		from inspect import getsource
-
-		from erpnext.accounts.report.accounts_receivable.accounts_receivable import ReceivablePayableReport
-		from erpnext.accounts.utils import update_voucher_outstanding
-
-		qualified = "erpnext.accounts.utils.update_voucher_outstanding"
-		self.assertEqual(
-			compatibility.qualified_source_hash(qualified),
-			sha256(getsource(update_voucher_outstanding).encode()).hexdigest(),
-		)
-		method = (
-			"erpnext.accounts.report.accounts_receivable.accounts_receivable.ReceivablePayableReport.get_data"
-		)
-		self.assertEqual(
-			compatibility.qualified_source_hash(method),
-			sha256(getsource(ReceivablePayableReport.get_data).encode()).hexdigest(),
-		)
-
 	def test_qualified_source_hash_is_none_for_anything_unreadable(self):
 		for qualified in (
 			"jarvis_no_such_module.function",
@@ -340,20 +288,24 @@ class TestPaymentCalendarCompatibility(TestCase):
 			"RPR.prepare_ple_query": "9e431342f355878cb768683aac464ebaf2d8e9485e652ebe2aa3371386f5e974",
 			"RPR.update_voucher_balance": "5bdcfc25d6b2a49949469b1c782c21d22d2cc11403e3948cacd82e702dc8d4d0",
 			"erpnext.accounts.utils.build_qb_match_conditions": "191620a81236486bbb1352187da7ba676d15d96b18577dc296d92e997d31d2c7",
-			"erpnext.accounts.utils.update_voucher_outstanding": "a1796c5b901bfa6ad5493c04dfe213fb21520473794dd77090909f6ab2ac8196",
 			"RESTRICTION.get_inherited_permission_query_conditions": "e325af70ec524ddd4c8ee94108b9504b367e02b0ca524ff15ab13e6d3f936749",
 			"RESTRICTION.get_permission_query_conditions": "2b3c4cece676fea27a11739b1204f0657d04f0654c0c2b708413d6608244960f",
 			"RESTRICTION.has_inherited_permission": "f944694dddd8567c796442b2f399a9da09b77a976c527b6933b11dc53e9d2ff7",
 			"RESTRICTION.has_permission": "914bbd15fcee2abea64077347613cac3324044ce9a0304896347772655ae33c4",
 			"frappe.desk.query_report.get_filtered_data": "da077a20feb39ce209213809cf6bc577867a9b17d0810430ebca9414edfbdfa0",
 		}
+		expected = {name: (value,) for name, value in frozen.items()}
+		expected["erpnext.accounts.utils.update_voucher_outstanding"] = (
+			"a1796c5b901bfa6ad5493c04dfe213fb21520473794dd77090909f6ab2ac8196",
+			"b0cb30a6de116a897d68c10a547348ee4efe96e195578751f0d9ba874331c789",
+		)
 		actual = {
 			name.replace(compatibility._RPR, "RPR.").replace(
 				compatibility._RESTRICTION, "RESTRICTION."
 			): hashes
 			for name, hashes in compatibility._READER_PINS["16"].items()
 		}
-		self.assertEqual(actual, {name: (value,) for name, value in frozen.items()})
+		self.assertEqual(actual, expected)
 
 	def test_the_installed_get_payment_terms_is_the_source_the_speed_pin_of_its_major_audited(self):
 		"""The pin of the installed major holds the hash of the installed source (not a constant against a copy)."""

@@ -45,7 +45,10 @@ def _boot(user: str) -> dict:
 class TestGetToday(_Base):
 	def test_it_is_a_get_only_whitelisted_endpoint_with_no_arguments(self):
 		self.assertIn(api.get_today, frappe.whitelisted)
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[api.get_today], ["GET"])
+		self.assertEqual(
+			[m for m in frappe.allowed_http_methods_for_whitelisted_func[api.get_today] if m != "QUERY"],
+			["GET"],
+		)
 		self.assertEqual(api.get_today.__code__.co_argcount, 0)
 		self.assertFalse(api.get_today in frappe.guest_methods)
 

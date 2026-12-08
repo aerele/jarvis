@@ -5,6 +5,7 @@ included. Every probe has a savepoint and a final snapshot even on exceptions.
 Outbound boundaries are closed BEFORE imports as well as during invocation.
 """
 
+import functools
 import hashlib
 import importlib
 import inspect
@@ -57,6 +58,7 @@ def no_delivery():
 		yield observed
 
 
+@functools.cache
 def all_endpoints():
 	"""Import every package/module, with no test collection or patch execution."""
 	with no_delivery():

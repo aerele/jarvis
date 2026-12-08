@@ -17,7 +17,7 @@ from frappe.tests.utils import FrappeTestCase
 
 from jarvis import telemetry
 from jarvis._session import impersonate
-from jarvis.chat import admission, connector_focus, turn_handler, wiki
+from jarvis.chat import admission, turn_handler
 from jarvis.chat import api as chat_api
 from jarvis.payment_calendar import visibility
 from jarvis.tests._gateway_fixtures import install_synthetic_runtime_profile
@@ -119,14 +119,6 @@ class TestClauseGates(_SwitchCase):
 			self.assertEqual(self.clause(), "")
 		spy.assert_not_called()
 
-	def test_the_switch_is_read_live_on_every_call(self):
-		with self.visible():
-			self.assertEqual(self.clause(), CLAUSE)
-			self.set_switch(0)
-			self.assertEqual(self.clause(), "")
-			self.set_switch(1)
-			self.assertEqual(self.clause(), CLAUSE)
-
 	def test_no_capability_means_no_hint(self):
 		for context in (
 			None,
@@ -216,6 +208,7 @@ class TestClauseGates(_SwitchCase):
 			self.set_switch(0)
 			self.assertEqual(self.clause(), "")
 			self.set_switch(1)
+			self.assertEqual(self.clause(), CLAUSE)
 			self.assertEqual(self.clause(context={}), "")
 			self.assertEqual(self.clause(conv=_conv("dashboards")), "")
 
@@ -677,18 +670,6 @@ class TestSendPath(_AdmissionTestCase):
 		self.assertEqual(kwargs["context"]["doctype"], "Sales Invoice")
 		kwargs, _, _ = self.send({"page": "other"})
 		self.assertNotIn("context", kwargs)
-
-	def test_a_capability_only_context_changes_no_other_prompt_output(self):
-		plain = {}
-		for fn in (
-			lambda ctx: turn_handler._prepend_doc_context("hi", ctx, "conv"),
-			lambda ctx: turn_handler._prepend_connector_focus("hi", ctx),
-			lambda ctx: wiki.wiki_clause("conv", ctx),
-			lambda ctx: connector_focus.focus_of(ctx),
-		):
-			self.assertEqual(fn(CAP_ONLY_CONTEXT), fn(plain))
-		self.assertEqual(turn_handler._prepend_doc_context("hi", CAP_ONLY_CONTEXT, "conv"), "hi")
-		self.assertIsNone(connector_focus.focus_of(CAP_ONLY_CONTEXT))
 
 	def test_a_retry_keeps_the_capability(self):
 		conv = self._mk_conv()

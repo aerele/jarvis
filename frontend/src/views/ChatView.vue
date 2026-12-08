@@ -2869,6 +2869,16 @@
 									</svg>
 								</button>
 							</div>
+							<!-- in-chat preference suggestion ("Make PDF your default?"): in the chat
+							     column above the composer, like the wiki nudge below, so it lines up
+							     with the chat on any screen width and never covers the input. Stays until
+							     the user answers or closes it (PreferenceSuggestionCard). -->
+							<PreferenceSuggestionCard
+								v-if="prefCard && prefCard.conversation === currentId"
+								:key="'pref-' + prefCard.name"
+								:suggestion="prefCard"
+								@done="onPrefCardDone"
+							/>
 							<!-- wiki nudge: "anything worth remembering?" card (realtime wiki:nudge
 							     event, §voice/wiki). Own block ABOVE the composer so it never
 							     shifts the input while a reply is streaming. -->
@@ -4390,6 +4400,8 @@ import { chartsForSheet, tablePreviewFields } from "@/components/sheetCharts";
 import ModelEffortPicker from "@/components/chat/ModelEffortPicker.vue";
 import AskCard from "@/components/chat/AskCard.vue";
 import SuggestedReplies from "@/components/chat/SuggestedReplies.vue";
+import PreferenceSuggestionCard from "@/components/chat/PreferenceSuggestionCard.vue";
+import { getPendingSuggestion } from "@/api/preferences";
 import { suggestRepliesOn } from "@/lib/suggestRepliesPref";
 import FileBoxWaits from "@/components/chat/FileBoxWaits.vue";
 import FileBoxSheetReview from "@/components/chat/FileBoxSheetReview.vue";
@@ -10824,6 +10836,8 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 		safetySettledTokens.value = new Set();
 		safetyUpdateNotice.value = null;
 		safetyUpdateQueue.value = [];
+		prefCard.value = null;
+		if (id) loadPrefCard(id);
 	}
 	const _keepScrollTop =
 		_sameConv && !pinnedToBottom.value && threadEl.value ? threadEl.value.scrollTop : null;
@@ -13163,6 +13177,14 @@ function onEvent(p) {
 			loadConversation(currentId.value);
 			break;
 		}
+		case "preference:suggest": {
+			// In-chat preference suggestion for a reply in the chat on screen. An
+			// off-screen chat picks it up from get_pending_suggestion when opened.
+			if (p.suggestion && p.conversation_id === currentId.value) {
+				prefCard.value = { ...p.suggestion, conversation: p.conversation_id };
+			}
+			break;
+		}
 		case "wiki:nudge": {
 			// Post-turn "remember this?" prompt. Don't clobber a card the user is
 			// already recording into / editing — only replace an idle (or absent)
@@ -13992,6 +14014,46 @@ onBeforeRouteLeave(async () => {
 // Set by the realtime `wiki:nudge` event for the on-screen conversation; the
 // card renders above the composer only while that conversation stays current.
 // ref(object) is deeply reactive, so per-field writes (mode/text/saving) stick.
+// In-chat preference suggestion card (preference:suggest realtime event, or
+// get_pending_suggestion when a chat opens): { name, text, anchor_message,
+// conversation, ... } or null. Rendered in the chat column, above the composer.
+const prefCard = ref(null);
+// A card that already showed (answered or closed) never pops up again
+// in this browser session. The server waits longer before offering an ignored
+// card again; it never declines it.
+const _PREF_SEEN_KEY = "jarvis-pref-cards-shown";
+function _prefShown() {
+	try {
+		return new Set(JSON.parse(sessionStorage.getItem(_PREF_SEEN_KEY) || "[]"));
+	} catch {
+		return new Set();
+	}
+}
+function _rememberPrefShown(name) {
+	try {
+		const seen = _prefShown();
+		seen.add(name);
+		sessionStorage.setItem(_PREF_SEEN_KEY, JSON.stringify([...seen].slice(-50)));
+	} catch {
+		/* storage unavailable: the card may show again after a reload */
+	}
+}
+function onPrefCardDone() {
+	if (prefCard.value) _rememberPrefShown(prefCard.value.name);
+	prefCard.value = null;
+}
+async function loadPrefCard(id) {
+	try {
+		const out = await getPendingSuggestion(id);
+		if (out && out.suggestion && _prefShown().has(out.suggestion.name)) return;
+		if (currentId.value === id && out && out.suggestion) {
+			prefCard.value = { ...out.suggestion, conversation: id };
+		}
+	} catch (e) {
+		// Best-effort: no card is a fine fallback. Keep a trace for debugging.
+		console.warn("preference card: load failed", e);
+	}
+}
 const nudge = ref(null); // { conversationId, entities: [{doctype,name,label,has_page}], mode: 'idle'|'recording'|'transcribing'|'edit', text, saving }
 const nudgeTaEl = ref(null);
 const nudgeLabels = computed(() =>

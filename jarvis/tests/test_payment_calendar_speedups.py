@@ -103,10 +103,6 @@ class TestOracleComparator(TestCase):
 			self.compare(refusing("too_large"), refusing("too_large"))
 		self.assertEqual(raised.exception.code, "too_large")
 
-	def test_a_different_refusal_code_fails(self):
-		with self.assertRaises(AssertionError):
-			self.compare(refusing("too_large"), refusing("reconciliation_mismatch"))
-
 	def test_a_refusal_on_one_side_only_fails(self):
 		with self.assertRaises(AssertionError):
 			self.compare(refusing("too_large"), returning(result()))

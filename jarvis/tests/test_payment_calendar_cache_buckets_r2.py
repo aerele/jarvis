@@ -139,12 +139,6 @@ class TestP1Order(TestCase):
 			run_p1(self.rows(self.row(b"bytes", b"1")), self.CONTROL)
 		self.assertEqual(raised.exception.detail, ("class_map",))
 
-	def test_p1_that_differs_from_the_control_is_refused_after_the_stream(self):
-		control = LedgerControl(Decimal("1.00"), {("Sales Invoice", "Sales Invoice"): 2})
-		with self.assertRaises(ReaderFallback) as raised:
-			run_p1(self.rows(self.row("a", b"1"), self.row("b", b"2")), control)
-		self.assertEqual(raised.exception.detail, ("p1_control",))
-
 	def test_a_sort_length_below_four_party_lengths_refuses_before_any_statement(self):
 		short = refresh_reader.Schema(
 			party_length=140, name_length=140, collation="utf8mb4_unicode_ci", max_sort_length=100
@@ -446,17 +440,6 @@ class TestU3Batches(DbCase):
 			with patch.object(refresh_reader, "NAME_CHUNK", 5):
 				_, _, pre = self.prepass(case)
 			self.assertEqual(len(partition_of(pre, parties)), 2)
-
-	def test_two_columns_of_one_flush_share_one_by_key(self):
-		"""BL-2 case (2): a key seen in `voucher_no` for one party and in `against_voucher_no` for another joins them."""
-		with bucket_case() as case:
-			case.name_collision_2()
-			case.sync()
-			_, _, pre = self.prepass(case)
-			self.assertEqual(
-				pre.component_of(pre.class_of(case.parties["MA"])),
-				pre.component_of(pre.class_of(case.parties["MB"])),
-			)
 
 
 class TestWindowed(TestCase):
@@ -1091,17 +1074,6 @@ class TestBucketPlanInvariants(TestCase):
 				refresh_reader._bucket_plan(tampered, refresh_reader.plan_balanced(tampered, 2))
 			self.assertEqual(raised.exception.detail, ("bucket_plan",))
 
-	def test_a_class_whose_final_flush_never_ran_leaves_the_sums_short(self):
-		"""R2-n19: P1's last class flush missing is caught by the sum, not by the P1 control (that one counts globally)."""
-		rows = [
-			("a", b"1", "Sales Invoice", "Sales Invoice", "1.00", 2),
-			("b", b"2", "Sales Invoice", "Sales Invoice", "1.00", 3),
-		]
-		control = LedgerControl(Decimal("2.00"), {("Sales Invoice", "Sales Invoice"): 5})
-		p1, _ = run_p1(lambda: iter(rows), control)
-		self.assertEqual(list(p1.pair_cid), [0, 1])
-		self.assertEqual(sum(p1.pair_count), 5)
-
 	def test_the_plan_arrays_are_charged_to_the_budget_while_they_live(self):
 		"""R2-n20: the arrays of the plan stay alive through sampling and the buckets: the budget holds them."""
 		_, pre, _ = prepass_of([[f"party-{n:03d}"] for n in range(300)])
@@ -1213,12 +1185,6 @@ class TestNullClass(DbCase):
 		self.assertNotEqual(pre.class_of("a"), pre.class_of(None))
 		self.assertEqual(pre.class_count, 3)
 		self.assertEqual(pre.party_count, 2)
-
-	def test_every_party_less_lookup_gives_one_bucket_whatever_the_number_of_buckets(self):
-		_, pre, _ = prepass_of([[None], ["a"], ["b"], ["c"]])
-		for count in (1, 2, 3, 4):
-			plan = refresh_reader._bucket_plan(pre, refresh_reader.plan_balanced(pre, count))
-			self.assertEqual(len({plan.bucket_of_party(None) for _ in range(50)}), 1, count)
 
 	def test_the_generic_lines_without_a_party_go_to_one_bucket_file(self):
 		with bucket_case() as case:

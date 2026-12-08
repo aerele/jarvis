@@ -256,8 +256,10 @@ _READER_PINS: dict[str, dict[str, tuple[str, ...]]] = {
 		_RPR + "build_data": ("e06946f70655cee1a4fee818b465e458e3c843c4c0d59758c1ea4177ecb702ab",),
 		_RPR + "get_return_entries": ("1aad0cf0bdeaa4d8d32ca0b90cb4842b37181cb8fa6e6d99169d7e014001ba9b",),
 		# Header semantics used for discovery: account currency, no posting-date filter.
+		# ERPNext 16.62.0 adds update_payment_schedule=False and a payment-schedule write behind it: the header outstanding is unchanged.
 		"erpnext.accounts.utils.update_voucher_outstanding": (
 			"a1796c5b901bfa6ad5493c04dfe213fb21520473794dd77090909f6ab2ac8196",
+			"b0cb30a6de116a897d68c10a547348ee4efe96e195578751f0d9ba874331c789",
 		),
 		# Eligibility: the match conditions behind the report's per-user narrowing, and the report's own
 		# per-row filter that the calendar runs on the engine's rows. A change in either may narrow more.
@@ -390,7 +392,11 @@ def reader_pins_cover(names: Iterable[str]) -> bool:
 # fmt: off
 _PERMISSION_PINS: dict[str, dict[str, tuple[str, ...]]] = {
 	"16": {
-		"frappe.has_permission": ("7e66e753754009093d399907ce40fee5195545f8b44af6cdaa082114f23b79c0",),
+		# The second hash: Frappe 16 widened the docstring's `ptype` line to custom Permission Types; the code is unchanged.
+		"frappe.has_permission": (
+			"7e66e753754009093d399907ce40fee5195545f8b44af6cdaa082114f23b79c0",
+			"83367000da8be2d72c4e882dd48b13c3c2961b508b97d0cbb019732a744b33bd",
+		),
 		"frappe.permissions.has_permission": ("2116abae42c94524bddde4a8a9cdba15f7f88d536ddeb970e9dcadf707e40ce1",),
 		"frappe.permissions.print_has_permission_check_logs": ("43c094e9d07ee6953e36110d5f2e6ce5dbcf318f53660fa0c893ce8876aad869",),
 		"frappe.permissions.get_doc_permissions": ("c825ae94f6825068b4928b3801cf5638bffc6ec2bacbac9626127ce64608180c",),

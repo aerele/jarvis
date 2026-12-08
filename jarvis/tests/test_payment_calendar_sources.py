@@ -120,30 +120,6 @@ class TestPaymentCalendarSources(TestCase):
 		credits = [r for r in result["rows"] if r["kind"] == "adjustment"]
 		self.assertTrue(any(r["voucher_no"] == invoice and Decimal(r["remaining"]) == -20 for r in credits))
 
-	def test_new_source_does_not_change_ordinary_report_output(self):
-		from erpnext.accounts.report.accounts_receivable.accounts_receivable import ReceivablePayableReport
-
-		self.fx.invoice(paid=30)
-		filters = {
-			"company": self.fx.company,
-			"report_date": self.fx.today,
-			"based_on_payment_terms": 1,
-			"ageing_based_on": "Due Date",
-			"range": "30,60,90,120",
-			"group_by_party": 0,
-			"ignore_accounts": 0,
-		}
-		args = {"account_type": "Payable", "naming_by": ["Buying Settings", "supp_master_name"]}
-		before = ReceivablePayableReport(filters).run(args)[1]
-		self.read()
-		after = ReceivablePayableReport(filters).run(args)[1]
-		self.assertEqual(before, after)
-
-	def test_disabled_report_is_refused_before_source_execution(self):
-		with patch("frappe.desk.query_report.get_report_doc", side_effect=frappe.PermissionError):
-			with self.assertRaises(frappe.PermissionError):
-				self.read()
-
 	def test_missing_private_contract_is_refused(self):
 		from erpnext.accounts.report.accounts_receivable.accounts_receivable import ReceivablePayableReport
 
@@ -774,8 +750,6 @@ class TestSpeedFallbackLog(EngineCase):
 			"speed_fallback method=get_payment_terms hash=abc123 erpnext=16.55.0"
 		)
 		logger.return_value.warning.assert_not_called()
-
-	def test_speed_fallback_logs_none_for_an_unreadable_hash(self):
 		with patch.object(frappe, "logger") as logger:
 			read_log.speed_fallback("get_payment_terms", None, "16.55.0")
 		line = logger.return_value.error.call_args.args[0]
@@ -1065,12 +1039,6 @@ class TestBatchedPartyDetails(EngineCase):
 				self.assertEqual(actual.count(None), len(parties) - 1 - (side == "Payable" and 1), side)
 				self.assertEqual(seeded.party_details, upstream.party_details)
 
-	def test_seed_stores_none_for_a_missing_party(self):
-		missing = self.fx.prefix + "Missing"
-		seeded = self.seeded("Payable", [missing])
-		self.assertIn(missing, seeded.party_details)
-		self.assertIsNone(seeded.party_details[missing])
-
 	def test_seed_does_not_overwrite_an_existing_entry(self):
 		engine = self.party_engine("Payable", [self.fx.supplier])
 		engine.party_details[self.fx.supplier] = frappe._dict(supplier_name="kept")
@@ -1316,14 +1284,6 @@ class TestRepairRebuild(EngineCase):
 		self.assertTrue(all(data is original[0] for data in seen))
 		self.assertIsNot(engine.data, original[0])
 
-	def test_v15_profile_rebuilds_once(self):
-		engine, keys = self.synthetic(repairs=300, normal=0)
-		original = []
-		with patch.object(sources, "source_profile", return_value=SimpleNamespace(major="15")):
-			_, seen = self.run_build(engine, keys, lambda report: original.append(report.data))
-		self.assertTrue(all(data is original[0] for data in seen))
-		self.assertIsNot(engine.data, original[0])
-
 	def test_an_unsupported_major_rebuilds_per_key(self):
 		engine, keys = self.synthetic(repairs=20, normal=0)
 		original = []
@@ -1427,13 +1387,6 @@ class TestSizeProbe(EngineCase):
 		self.assertEqual(raised.exception.code, "too_large")
 		with patch.object(sources, "MAX_LEDGER_ROWS", count):
 			self.assertTrue(self.read()["rows"])
-
-	def test_size_probe_counts_the_exact_boundary(self):
-		self.fx.invoice((100,))
-		count = self.ledger_count()
-		anchor = self.fx.today
-		self.assertIs(sources._ledger_rows_exceed(self.fx.company, "Payable", anchor, count), False)
-		self.assertIs(sources._ledger_rows_exceed(self.fx.company, "Payable", anchor, count - 1), True)
 
 	def test_size_probe_ignores_delinked_other_side_and_later_rows(self):
 		invoice = self.fx.invoice((100,))

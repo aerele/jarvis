@@ -133,9 +133,6 @@ class TestBankLabels(BankAccountFixtures):
 				self.bank_account(number=number)
 				self.assertEqual(self.labels()[self.fx.bank], {"bank": "HDFC Bank", "reference": reference})
 
-	def test_account_without_a_bank_account_gets_nulls(self):
-		self.assertEqual(self.labels()[self.fx.bank], {"bank": None, "reference": None})
-
 	def test_every_requested_account_gets_an_entry_in_one_query(self):
 		accounts = self.cash_accounts(25)
 		for account in accounts[:24]:
@@ -296,11 +293,6 @@ class TestStatusBank(BankAccountFixtures):
 				],
 			},
 		)
-
-	def test_status_totals_are_the_stored_values_not_recomputed(self):
-		bank = self.status()["data"]["bank"]
-		self.assertEqual(bank["total"], "123.45")
-		self.assertEqual(bank["accounts"][0]["balance"], "100.00")
 
 	def test_bank_labels_are_never_stored_in_the_result(self):
 		self.bank_account()

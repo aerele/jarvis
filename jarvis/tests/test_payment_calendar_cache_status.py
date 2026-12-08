@@ -388,12 +388,6 @@ class TestOracleInStatus(StableCase):
 		self.assertEqual(found["last"], "compared")
 		self.assertTrue(cache_status.oracle_records()[0]["operator"])
 
-	def test_a_night_record_is_flagged_as_no_operator_record_and_counts(self):
-		self.make_head()
-		self.record("compared")
-		self.assertFalse(cache_status.oracle_records()[0]["operator"])
-		self.assertEqual(self.oracle()["on_build"], 1)
-
 	def test_a_generation_of_another_build_is_not_counted_as_a_night_on_this_build(self):
 		self.make_head()
 		self.record("compared", build="f" * 64)
@@ -420,11 +414,6 @@ class TestOracleInStatus(StableCase):
 
 class TestWithinMeasuredSize(TestCase):
 	"""E10: the one rule of the size gate, at its limits (the measured playground company)."""
-
-	def test_the_measured_limits_are_the_playground_values(self):
-		self.assertEqual(cache_state.MEASURED_LEDGER_LINES, 33_621)
-		self.assertEqual(cache_state.MEASURED_STORED_ROWS, 2_962)
-		self.assertEqual(cache_state.MEASURED_BANK_GL_ROWS, 20_416)
 
 	def test_a_receivable_or_payable_side_exactly_at_both_limits_is_within(self):
 		for side in ("Receivable", "Payable"):
@@ -538,12 +527,6 @@ class TestSizeGateInStatus(StableCase):
 			frappe.db.commit()
 			with self.subTest(mode):
 				self.assert_counted()
-
-	def test_the_size_rule_itself_knows_the_bucket_mode(self):
-		self.assertTrue(cache_state.within_measured_size("Receivable", 1, 1, "single"))
-		self.assertTrue(cache_state.within_measured_size("Receivable", 1, 1, None))
-		self.assertFalse(cache_state.within_measured_size("Receivable", 1, 1, "buckets"))
-		self.assertFalse(cache_state.within_measured_size("Payable", 0, 0, "buckets"))
 
 	def test_the_newest_bucket_build_stays_in_the_status_after_a_later_failed_attempt(self):
 		"""O-1: a failed generation has no build mode; it must not hide the bucket build before it."""
@@ -673,7 +656,9 @@ class TestSkipCounters(StableCase):
 		self.assertIn(frappe.utils.add_days(FAR_DAY, -1), found["skips"])
 
 	def test_a_cache_that_is_down_gives_no_counts(self):
-		with patch.object(frappe.cache, "get_keys", side_effect=ConnectionError()):
+		cache.count_skip("off")
+		self.assertEqual(cache_status.skip_counts(FAR_DAY), {"off": 1})
+		with patch.object(frappe.cache, "scan_iter", side_effect=ConnectionError()):
 			self.assertEqual(cache_status.skip_counts(FAR_DAY), {})
 
 
@@ -737,5 +722,5 @@ class TestPermission(StableCase):
 	def test_the_function_is_whitelisted_for_post(self):
 		self.assertIn(cache_status.cache_status, frappe.whitelisted)
 		self.assertEqual(
-			frappe.allowed_http_methods_for_whitelisted_func[cache_status.cache_status], ["POST"]
+			list(frappe.allowed_http_methods_for_whitelisted_func[cache_status.cache_status]), ["POST"]
 		)

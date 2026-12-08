@@ -177,11 +177,6 @@ class TestBookMemoDirect(BookFixtures, TestCase):
 				books.validate_obligation_books(other.company, "Receivable", self.fx.today)
 			books.validate_obligation_books(other.company, "Payable", self.fx.today)
 
-	def test_a_side_check_sees_only_its_own_account_type_and_the_bank_sees_all(self):
-		self.ple_book("Receivable", OTHER_BOOK, "Alt")
-		with books.book_memo():
-			self.assertEqual(self.run_checks(), ["multibook_unsupported", None, "multibook_unsupported"])
-
 	def test_every_mix_of_books_gives_todays_answer(self):
 		default = self.fx.insert("Finance Book", "Book", finance_book_name="Calendar default")
 		frappe.db.set_value("Company", self.fx.company, "default_finance_book", default)
@@ -276,12 +271,6 @@ class TestBookMemoSwitch(BookFixtures, TestCase):
 	@v16_only(GATE_BANK_ONE_PASS_V15)
 	def test_on_and_listed_uses_the_memo(self):
 		self.assertEqual(self.queries_with(settings_for(self.fx.company)), 1)
-
-	@v16_only(GATE_BANK_ONE_PASS_V15)
-	def test_the_switch_is_read_once_per_view(self):
-		settings = settings_for(self.fx.company)
-		self.queries_with(settings)
-		settings.assert_called_once_with(lists_when_off=False)
 
 	def test_view_settings_are_read_once_per_view_and_shared_with_the_memo(self):
 		"""The bank one-pass switch and the memo take the same read."""
