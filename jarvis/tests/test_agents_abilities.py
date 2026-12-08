@@ -234,7 +234,8 @@ class TestAbilityLevels(AbilityCase):
 			with self.subTest(tool=tool):
 				for agent in (change, read):
 					out = user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, tool)
-					self.assertEqual(out, user_agents.NOT_SET_UP)
+					want = user_agents.EMAIL_OFF if tool == "send_email" else user_agents.NOT_SET_UP
+					self.assertEqual(out, want)
 					self.assertNotIn(tool, out)
 		self.assertIn("main Jarvis chat", user_agents.NOT_SET_UP)
 		self.assertIn("settings", user_agents.NOT_SET_UP)

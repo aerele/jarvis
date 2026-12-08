@@ -215,7 +215,11 @@ def hint_for(message: str) -> str:
 
 def is_tool_refusal(message: str) -> bool:
 	"""True for the engine's sentence about a tool the agent does not have."""
-	return "tool. Add it" in message or "not set up for what this routine does" in message
+	return (
+		"tool. Add it" in message
+		or "not set up for what this routine does" in message
+		or "Email is switched off for this agent" in message  # W70: the email extra's sentence
+	)
 
 
 def refusal_for(message: str, tool: str | None) -> str:

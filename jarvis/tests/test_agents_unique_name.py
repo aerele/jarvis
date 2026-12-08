@@ -76,7 +76,7 @@ class TestBuilderCreate(CardCase):
 		frappe.db.set_value(DOCTYPE, second.name, "agent_name", "Twin")  # data from before the rule
 		for agent in (first, second):
 			with _as(OWNER):
-				doc = api_agents.update_card(agent.name, {"description": "Edited."})
+				doc = api_agents.update_card(agent.name, {"instructions": "Edited."})
 			self.assertEqual(doc.agent_name, "Twin")
 
 	def test_a_rename_to_another_agents_name_is_refused(self):
@@ -127,7 +127,7 @@ class TestTemplateMake(ReviewCase):
 		out = self.ask(**self.make_args())
 		self.assertFalse(out["valid"])
 		self.assertTrue(any("You already have an agent called My notes" in p for p in out["problems"]), out)
-		self.assertIn(USE.NAME_QUESTION, out["ask"])
+		self.assertIn(USE.NAME_QUESTION, [q["q"] for q in out["ask"]])
 
 	def test_case_clash_refuses_the_card(self):
 		self.make_agent(agent_name="My Notes")

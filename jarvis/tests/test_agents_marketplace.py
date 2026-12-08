@@ -761,6 +761,8 @@ class TestAgentsMarketplace(unittest.TestCase):
 
 	def test_set_config_persists_a_bounded_payroll_deposit_object_unchanged(self):
 		slug = "statutory-payroll-deposit-status"
+		if "hrms" not in frappe.get_installed_apps():
+			self.skipTest("this agent needs the hrms app, which this site does not have")
 		allow_listing_for(slug, user=self.owner)
 		inst = _install_as(self.owner, slug)
 		payload = {

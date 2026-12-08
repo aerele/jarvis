@@ -189,8 +189,9 @@ class TestNotInTheCore(CoreCase):
 		agent = self.level_agent(CHANGE)
 		for tool in ("send_email", "attach_to_doc", "amend_doc", "get_comments", "apply_workflow_action"):
 			self.assertNotIn(tool, user_agents.ability_tools({"ability_level": CHANGE, "files_enabled": 1}))
+			want = user_agents.EMAIL_OFF if tool == "send_email" else user_agents.NOT_SET_UP  # W70 extra
 			self.assertEqual(
-				user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, tool), user_agents.NOT_SET_UP
+				user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, tool), want
 			)
 
 
