@@ -4,6 +4,7 @@ answered history, and once per new compaction. Fixed strings, fail-open.
 Rows live in the test transaction; Redis marks are deleted in tearDown.
 """
 
+import pickle
 from unittest import mock
 
 import frappe
@@ -35,9 +36,8 @@ class HintCase(FrappeTestCase):
 		self.seq = 0
 
 	def tearDown(self):
-		cache = frappe.cache()
 		for prefix in (hr.HINT_KEY, hr.COMPACTED_KEY):
-			cache.delete(cache.make_key(prefix + self.conv))
+			frappe.cache().delete_value(prefix + self.conv)
 
 	def _msg(self, role, **kw):
 		self.seq += 1
@@ -208,6 +208,20 @@ class TestPlanHint(HintCase):
 		frappe.clear_cache()
 		self.assertEqual(hr._get_mark(hr.HINT_KEY + self.conv), "t")
 		self.assertEqual(hr._get_mark(hr.COMPACTED_KEY + self.conv), "c-9")
+
+	def test_a_mark_another_worker_wrote_is_seen(self):
+		# A miss must not stick in this request's local cache.
+		self.assertIsNone(hr._get_mark(hr.HINT_KEY + self.conv))
+		this_request = dict(frappe.local.cache)
+		hr.store_marks(self.conv, {"hint": "t"})  # written by another worker ...
+		frappe.local.cache.clear()
+		frappe.local.cache.update(this_request)  # ... so this request's local view is unchanged
+		self.assertEqual(hr._get_mark(hr.HINT_KEY + self.conv), "t")
+
+	def test_a_mark_that_does_not_unpickle_reads_as_none(self):
+		# An older raw write: the hint may show once more, never an error.
+		with mock.patch.object(frappe.cache(), "get_value", side_effect=pickle.UnpicklingError("raw")):
+			self.assertIsNone(hr._get_mark(hr.HINT_KEY + self.conv))
 
 
 class TestPlaceHint(HintCase):
