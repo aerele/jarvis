@@ -52,9 +52,13 @@ class TestEmailSwitch(AbilityCase):
 		self.assertNotIn("send_email", user_agents.addon_tools({"ability_level": CHANGE}))
 
 	def test_a_custom_agent_keeps_its_own_picks(self):
-		picked = self.make_agent(tools_json='["get_list", "send_email"]', ability_level="Custom")
+		picked = self.make_agent(
+			agent_name="W70 picked", tools_json='["get_list", "send_email"]', ability_level="Custom"
+		)
 		self.assertIn("send_email", user_agents.effective_tools(_row(picked)))
-		switched = self.make_agent(tools_json='["get_list"]', ability_level="Custom", email_enabled=1)
+		switched = self.make_agent(
+			agent_name="W70 switched", tools_json='["get_list"]', ability_level="Custom", email_enabled=1
+		)
 		self.assertNotIn("send_email", user_agents.effective_tools(_row(switched)))
 
 	def test_the_agent_hears_the_switch_is_off(self):
@@ -216,8 +220,11 @@ class TestEmailRoutineAsks(UserAgentCase):
 		return next(iter((state.get(S.GATE_KEY) or {}).values()))
 
 	def test_a_routine_send_parks_a_card_even_run_by_itself(self):
+		routine = self.routine(ask_first=0)
+		# the routine itself does not ask first: the email alone makes the card
+		self.assertEqual(frappe.db.get_value("Jarvis Routine", routine, "ask_first"), 0)
 		with patch(OUTGOING):
-			run = self.run_now(self.routine(ask_first=0))
+			run = self.run_now(routine)
 		self.assertEqual(run.status, "waiting_approval")
 		self.assertTrue(run.approval_request)
 		snap = self.snapshot(run)

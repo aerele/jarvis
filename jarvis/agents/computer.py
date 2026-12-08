@@ -485,7 +485,6 @@ def _check_agent(agent: str, person: str) -> frappe._dict:
 			"tools_json",
 			"memory_enabled",
 			"ability_level",
-			*user_agents.addon_fields(),
 			"computer_sites",
 			"computer_sites_mode",
 		],
