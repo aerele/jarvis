@@ -4,15 +4,19 @@
 		:class="[resizing ? '' : 'transition-all duration-300', collapsed ? 'w-12' : '']"
 		:style="widthStyle"
 	>
-		<!-- 1. brand + user menu -->
-		<div class="p-2">
-			<UserMenu :is-collapsed="collapsed" />
+		<!-- 1. brand + user menu: as tall as the chat header (52px with its line), so the line
+		     under the logo runs on with the header's line -->
+		<div
+			data-brand
+			class="flex h-[52px] shrink-0 items-center border-b px-2"
+			style="border-color: var(--border)"
+		>
+			<UserMenu class="w-full" :is-collapsed="collapsed" />
 		</div>
 
-		<!-- 1b. Agents, pinned under the logo and a line: outside the reorderable list, so everyone
+		<!-- 1b. Agents, pinned under the logo and its line: outside the reorderable list, so everyone
 		     sees it first. A dot while an agent has an unread reply; "New" until the first visit. -->
-		<div class="mx-3 mb-1 border-t border-outline-gray-2" />
-		<div class="relative flex flex-col">
+		<div class="relative mt-1 flex flex-col">
 			<SidebarLink
 				:label="AGENTS_LINK.label"
 				:icon="AGENTS_LINK.icon"
