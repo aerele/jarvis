@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 import frappe
 from frappe import _
+from frappe.query_builder.functions import Count
 
 from jarvis.agents import calculations, checks
 from jarvis.agents.steps import StepContext, StepError, plain, plan
@@ -247,23 +248,23 @@ def _credit_check(ctx: StepContext, ref: str, items: list, inputs: dict, keep: s
 	limits = _limits(ctx, "Customer", readable, sorted(company_limits))
 	group_limits = _limits(ctx, "Customer Group", groups, sorted(company_limits))
 	owed: dict = {}
+	seen: dict = {}
 	if readable and companies:
+		filters = [
+			["customer", "in", readable],
+			["company", "in", companies],
+			["docstatus", "=", 1],
+			["outstanding_amount", "!=", 0],
+		]
 		for row in _all_rows(
-			ctx,
-			"Sales Invoice",
-			["name", "customer", "company", "outstanding_amount"],
-			[
-				["customer", "in", readable],
-				["company", "in", companies],
-				["docstatus", "=", 1],
-				["outstanding_amount", "!=", 0],
-			],
+			ctx, "Sales Invoice", ["name", "customer", "company", "outstanding_amount"], filters
 		):
 			pair = (row.get("customer"), row.get("company"))
+			seen[pair] = seen.get(pair, 0) + 1
 			owed[pair] = owed.get(pair, 0) + calculations.number(
 				row.get("outstanding_amount") or 0, "outstanding"
 			)
-	scoped = _invoices_scoped(companies)
+	hidden = _hidden_invoices(readable, companies, seen)
 	out, kept = [], []
 	for i, (item, (customer, company)) in enumerate(zip(items, pairs, strict=True)):
 		try:
@@ -271,7 +272,7 @@ def _credit_check(ctx: StepContext, ref: str, items: list, inputs: dict, keep: s
 				raise calculations.Unanswerable(_("No Customer has that name."))
 			if not company:
 				raise calculations.Unanswerable(_("The item has no {0}.").format(inputs["company"]))
-			if scoped:
+			if (customer, company) in hidden:
 				# An answer from a part of the invoices could say "within limit" wrongly, so
 				# unknown is never an answer.
 				raise calculations.Unanswerable(_("I cannot see all invoices of this customer."))
@@ -290,28 +291,24 @@ def _credit_check(ctx: StepContext, ref: str, items: list, inputs: dict, keep: s
 	return out
 
 
-def _invoices_scoped(companies: list) -> bool:
-	"""The run person may not see every Sales Invoice of a customer: a User Permission on a field
-	of the invoice (the Customer is the item's own key, a Company is fine when it is one asked
-	for), or a role that reads only the invoices they made. Then the owed figure is too low."""
-	meta = frappe.get_meta("Sales Invoice")
-	if (frappe.permissions.get_role_permissions(meta).get("if_owner") or {}).get("read"):
-		return True
-	from frappe.core.doctype.user_permission.user_permission import get_user_permissions
-
-	scopes = get_user_permissions(frappe.session.user) or {}
-	for field in meta.get_link_fields():
-		if field.ignore_user_permissions or field.options in ("Customer", "User"):
-			continue
-		rows = [
-			r for r in scopes.get(field.options) or [] if r.get("applicable_for") in (None, "", meta.name)
-		]
-		if not rows:
-			continue
-		if field.options == "Company" and set(companies) <= {r.get("doc") for r in rows}:
-			continue
-		return True
-	return False
+def _hidden_invoices(customers: list, companies: list, seen: dict) -> set:
+	"""The (customer, company) pairs whose open invoices the run person sees only in part: the
+	system holds more of them than the person's read returned (``seen``, a count per pair; a read
+	that hit the cap already failed in ``_all_rows``). The owed figure of such a pair is too low,
+	so unknown is never an answer."""
+	if not customers or not companies:
+		return set()
+	# System context on purpose: this counts only, to compare with what the person read. No row
+	# data reaches the person, only "some invoice is not visible to you" for their own customer.
+	si = frappe.qb.DocType("Sales Invoice")
+	rows = (
+		frappe.qb.from_(si)
+		.select(si.customer, si.company, Count(si.name).as_("n"))
+		.where(si.customer.isin(customers) & si.company.isin(companies))
+		.where((si.docstatus == 1) & (si.outstanding_amount != 0))
+		.groupby(si.customer, si.company)
+	).run(as_dict=True)
+	return {(r.customer, r.company) for r in rows if r.n != seen.get((r.customer, r.company), 0)}
 
 
 def _limits(ctx: StepContext, parent: str, names: list, companies: list) -> dict:
