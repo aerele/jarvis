@@ -216,6 +216,10 @@ class TestLandedCostDefaults(LandedCostFixtures):
 
 	def test_explicit_zero_null_blank_and_partial_are_not_fetched(self):
 		controller = type(frappe.new_doc("Landed Cost Voucher"))
+		# Newer ERPNext fills a zero/blank vendor row itself on validate, claiming what is
+		# left on the invoice, so there a zero/blank row saves at the unclaimed amount.
+		# Jarvis's own fetch must still stay out of it: an explicit amount is the caller's.
+		erpnext_fills = hasattr(controller, "set_vendor_invoice_amounts")
 		for amount in (0, None, "", 25):
 			with self.subTest(amount=amount), patch.object(controller, "get_vendor_invoice_amount") as fetch:
 				saved = create_doc(
@@ -224,7 +228,11 @@ class TestLandedCostDefaults(LandedCostFixtures):
 					fields=["total_vendor_invoices_cost"],
 				)
 				fetch.assert_not_called()
-				self.assertEqual(saved["total_vendor_invoices_cost"], amount or 0)
+				if amount:
+					expected = amount
+				else:
+					expected = self.invoice.base_total if erpnext_fills else 0
+				self.assertEqual(saved["total_vendor_invoices_cost"], expected)
 
 	def test_ineligible_or_missing_invoice_is_not_silently_zero(self):
 		values = self.values()
