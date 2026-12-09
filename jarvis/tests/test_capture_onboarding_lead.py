@@ -1,14 +1,12 @@
-"""Tests for jarvis.onboarding.capture_onboarding_lead - the fire-and-forget
-mirror of admin's guest lead-capture endpoint (lead-capture + T&C frozen
-contract). The one contract this mirror MUST meet: never raise, whatever
-admin (or the permission gate) does."""
+"""Tests for the fire-and-forget onboarding lead capture and its admin payload."""
 
+from unittest import TestCase
 from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis import onboarding
+from jarvis import admin_client, onboarding
 
 
 class TestCaptureOnboardingLead(FrappeTestCase):
@@ -102,3 +100,23 @@ class TestCaptureOnboardingLead(FrappeTestCase):
 			out = onboarding.capture_onboarding_lead(email="", company="Acme", step="plan")
 		self.assertEqual(out, {"ok": False})
 		mock_capture.assert_called_once()
+
+
+class TestAdminClientCaptureOnboardingLead(TestCase):
+	def test_sends_consent_only_when_truthy(self):
+		for contact_consent in (1, True, 0, False, None):
+			with (
+				self.subTest(contact_consent=contact_consent),
+				patch.object(admin_client, "_public_origin", return_value="https://bench.example"),
+				patch.object(admin_client, "_admin_app", return_value="jarvis_admin_v2"),
+				patch.object(admin_client, "_post_guest") as post,
+			):
+				admin_client.capture_onboarding_lead("lead@example.com", contact_consent=contact_consent)
+
+				post.assert_called_once()
+				body = post.call_args.kwargs["body"]
+				if contact_consent:
+					self.assertEqual(body["contact_consent"], 1)
+					self.assertIs(type(body["contact_consent"]), int)
+				else:
+					self.assertNotIn("contact_consent", body)

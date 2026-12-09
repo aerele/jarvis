@@ -654,15 +654,17 @@
 										send receipts here.
 									</p>
 								</div>
+								<!-- Children that span the row use col-span-full because col-span-2 adds
+									an implicit column when the form collapses to one column below 820 px. -->
 								<div
 									class="ob-details-form mx-auto grid max-w-[620px] grid-cols-2 gap-3.5 max-[820px]:grid-cols-1"
 								>
 									<div
-										class="col-span-2 -mb-1 mt-2 text-base font-semibold text-ink-gray-9 first:mt-0"
+										class="col-span-full -mb-1 mt-2 text-base font-semibold text-ink-gray-9 first:mt-0"
 									>
 										Company details
 									</div>
-									<div class="col-span-2 flex flex-col gap-1">
+									<div class="col-span-full flex flex-col gap-1">
 										<FormControl
 											type="email"
 											variant="outline"
@@ -696,13 +698,12 @@
 											:message="detailsFieldErrors.email"
 										/>
 									</div>
-									<!-- No separate contact-consent checkbox here (owner decision
-										 2026-08-14): consent to be contacted rides the T&C checkbox
-										 below (moved onto this step 2026-08-16), and onPayClick still
-										 sends contact_consent alongside terms_accepted. Consequence: a
-										 lead captured at the Plan step carries no consent until the
-										 customer accepts the terms, which now happens on THIS step
-										 before Plan is ever reached. -->
+									<!-- Consent to be contacted rides the T&C checkbox below (owner
+										 decision 2026-08-14), as the note under it explains. The Plan-step
+										 lead capture sends contact_consent: 1 when the box is ticked and
+										 omits the key otherwise. We do not persist termsAccepted, so a
+										 resume can land on Plan with the box unticked. onPayClick also
+										 sends contact_consent. -->
 									<!-- JvCombo (shared, out of scope) has no declared aria-invalid /
 										 aria-describedby / blur props, and does not spread $attrs onto
 										 its inner <input>, so those attrs would silently land on its
@@ -712,7 +713,7 @@
 										 keystroke already reaches us via update:model-value) - there is
 										 no reliable blur signal to hook without editing JvCombo. -->
 									<div
-										class="col-span-2 flex flex-col gap-1.5"
+										class="col-span-full flex flex-col gap-1.5"
 										:aria-invalid="
 											detailsFieldErrors.company ? 'true' : undefined
 										"
@@ -776,7 +777,7 @@
 										 mid-onboarding reload (localStorage-persisted like billing) -
 										 acceptable for v1 since it's typed once at signup. -->
 									<details
-										class="col-span-2 text-p-xs text-ink-gray-5"
+										class="col-span-full text-p-xs text-ink-gray-5"
 										:open="state.partnerCodeOpen"
 										@toggle="state.partnerCodeOpen = $event.target.open"
 									>
@@ -802,13 +803,13 @@
 										</div>
 									</details>
 									<div
-										class="col-span-2 mt-2 text-base font-semibold text-ink-gray-9"
+										class="col-span-full mt-2 text-base font-semibold text-ink-gray-9"
 									>
 										Invoicing details
 									</div>
 									<div
 										v-if="billingIsIndia"
-										class="col-span-2 flex flex-col gap-1"
+										class="col-span-full flex flex-col gap-1"
 									>
 										<FormControl
 											type="text"
@@ -871,7 +872,7 @@
 										</p>
 									</div>
 									<FormControl
-										class="col-span-2"
+										class="col-span-full"
 										type="text"
 										variant="outline"
 										label="Invoicing company name (optional)"
@@ -930,7 +931,7 @@
 											:message="detailsFieldErrors.contact"
 										/>
 									</div>
-									<div class="col-span-2 flex flex-col gap-1">
+									<div class="col-span-full flex flex-col gap-1">
 										<FormControl
 											type="text"
 											variant="outline"
@@ -967,7 +968,7 @@
 										/>
 									</div>
 									<FormControl
-										class="col-span-2"
+										class="col-span-full"
 										type="text"
 										variant="outline"
 										label="Address line 2 (optional)"
@@ -1220,8 +1221,8 @@
 										"
 										:aria-describedby="
 											detailsFieldErrors.terms
-												? 'jv-ob-terms-err'
-												: undefined
+												? 'jv-ob-terms-note jv-ob-terms-err'
+												: 'jv-ob-terms-note'
 										"
 										@update:model-value="
 											(v) => {
@@ -1246,6 +1247,12 @@
 										><span v-else>Terms &amp; Conditions</span>
 									</label>
 								</div>
+								<p
+									id="jv-ob-terms-note"
+									class="mx-auto mt-1 max-w-[620px] text-center text-p-xs text-ink-gray-5"
+								>
+									We may contact you to help you finish setup.
+								</p>
 								<ErrorMessage
 									id="jv-ob-terms-err"
 									:message="detailsFieldErrors.terms"
@@ -2958,7 +2965,7 @@ const FRAME_SUBS = {
 };
 
 // ---- step machine -----------------------------------------------------------
-// `state.step` walks STEPS_MANAGED (intro → plan → details → pay → connect).
+// `state.step` follows intro → [network] → details → plan → pay → connect.
 const state = reactive({
 	// A bench with no usable onboarding host opens on the Network step (the old dead-end
 	// block is gone); everything else opens on the intro tour exactly as before.
@@ -3031,12 +3038,12 @@ const state = reactive({
 	// Review & Pay 2026-08-16 so consent is captured before the Plan-step lead
 	// capture fires). NOT localStorage-persisted - a legal acceptance is
 	// re-asked every time the customer lands fresh on this screen, same as it
-	// would be on any checkout. Details' Continue stays blocked until this is
-	// true, and only a literal true is ever sent to start_signup. payDisabled
-	// and onPayClick's own guard keep checking it too (invariants that are
-	// always true by the time Pay is reachable). Accepting it also grants
-	// contact consent (owner decision 2026-08-14): the terms cover being
-	// contacted about the account.
+	// would be on any checkout (see the Plan-step lead-capture watcher for resumes).
+	// Details' Continue stays blocked until this is true, and only a literal true
+	// is ever sent to start_signup. payDisabled and onPayClick's own guard keep
+	// checking it too (invariants that are always true by the time Pay is
+	// reachable). Accepting it also grants contact consent (owner decision
+	// 2026-08-14): the terms cover being contacted about the account.
 	termsAccepted: false,
 	// The public /terms URL (marketing site, or a rebranded admin's own
 	// /terms), via jarvis.onboarding.get_terms_url, fetched best-effort on
@@ -3346,10 +3353,10 @@ watch(
 				billing: billing.buildBilling(),
 				plan: state.planName || "",
 				step: "plan",
-				// No contact_consent here (defaults false upstream): the Details-step
-				// consent checkbox was folded into the T&C acceptance (owner decision
-				// 2026-08-14), which only happens later at Review & Pay. An abandoned
-				// lead therefore carries no consent to contact.
+				// Omit the key instead of sending 0 so a resume with T&C unticked
+				// cannot lower consent stored earlier. The admin only raises it
+				// (jarvis_admin_v2 lead-call-alert change).
+				...(state.termsAccepted ? { contact_consent: 1 } : {}),
 				partner_code: state.partnerCode?.trim() || undefined,
 				site_origin:
 					(typeof window !== "undefined" && window.location && window.location.origin) ||
@@ -7220,6 +7227,17 @@ onUnmounted(() => {
 	gap: 10px;
 	flex-wrap: wrap;
 	justify-content: center;
+}
+
+/* Let form cells shrink when Select options are wider than the column. */
+.ob-details-form > * {
+	min-width: 0;
+}
+
+/* Let the label truncate when the longest option is wider than the trigger. */
+.ob-details-form :deep(.select-trigger-sizer) {
+	min-width: 0;
+	max-width: 100%;
 }
 
 /* JvCombo (Company, Details step) matched to FormControl's variant="outline"

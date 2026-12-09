@@ -1091,6 +1091,9 @@ def capture_onboarding_lead(
 	which is not in the Admin* family _post_guest converts, so the whole body is
 	guarded rather than just the HTTP call.
 
+	Send ``contact_consent`` as 1 for truthy values and omit the key otherwise
+	to prevent older admins from lowering stored consent.
+
 	``site_origin`` is ALWAYS overwritten with this bench's own server-derived
 	public origin (_public_origin), never the caller-supplied value - the same
 	Host-header injection guard ``signup``/``redeem_reconnect_code`` already
@@ -1104,10 +1107,11 @@ def capture_onboarding_lead(
 			"billing": billing,
 			"plan": plan,
 			"step": step,
-			"contact_consent": contact_consent,
 			"site_origin": _public_origin(),
 			"partner_code": partner_code,
 		}
+		if contact_consent:
+			body["contact_consent"] = 1
 		return _post_guest(
 			path=_m("billing.signup.capture_onboarding_lead"),
 			body=body,

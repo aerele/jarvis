@@ -972,12 +972,69 @@ describe("Returning-customer forced reconnect gate", () => {
 	});
 });
 
+it("keeps col-span-2 out of the Details form", async () => {
+	const wrapper = mountView();
+	await flushPromises();
+	wrapper.vm.state.step = "details";
+	await flushPromises();
+
+	expect(wrapper.get(".ob-details-form").findAll(".col-span-2")).toHaveLength(0);
+});
+
 describe("lead-capture + T&C (frozen contract)", () => {
-	it("captures a lead on entering the Plan step once email+company are present", async () => {
+	it("captures contact consent after ticking T&C and continuing to Plan", async () => {
+		api.reconnectAvailable.mockResolvedValue({ eligible: false, needs_company: false });
+		const wrapper = mountView();
+		await flushPromises();
+		wrapper.vm.state.step = "details";
+		wrapper.vm.state.email = "lead@example.com";
+		wrapper.vm.state.company = "Acme";
+		wrapper.vm.state.identityFromUser = true;
+		fillRequiredBilling(wrapper);
+		await flushPromises();
+
+		await wrapper.get("#jv-ob-terms").setValue(true);
+		await wrapper.get('button[label="Continue"]').trigger("click");
+		await flushPromises();
+
+		expect(wrapper.vm.state.step).toBe("plan");
+		expect(api.captureOnboardingLead).toHaveBeenCalledTimes(1);
+		expect(api.captureOnboardingLead.mock.lastCall[0]).toMatchObject({ contact_consent: 1 });
+	});
+
+	it("Back then Continue re-sends consent", async () => {
+		api.reconnectAvailable.mockResolvedValue({ eligible: false, needs_company: false });
+		const wrapper = mountView();
+		await flushPromises();
+		wrapper.vm.state.step = "details";
+		wrapper.vm.state.email = "lead@example.com";
+		wrapper.vm.state.company = "Acme";
+		wrapper.vm.state.identityFromUser = true;
+		fillRequiredBilling(wrapper);
+		await flushPromises();
+
+		await wrapper.get("#jv-ob-terms").setValue(true);
+		await wrapper.get('button[label="Continue"]').trigger("click");
+		await flushPromises();
+		expect(wrapper.vm.state.step).toBe("plan");
+		expect(api.captureOnboardingLead).toHaveBeenCalledTimes(1);
+
+		await wrapper.get("button.ob-back").trigger("click");
+		expect(wrapper.vm.state.step).toBe("details");
+		await wrapper.get('button[label="Continue"]').trigger("click");
+		await flushPromises();
+
+		expect(wrapper.vm.state.step).toBe("plan");
+		expect(api.captureOnboardingLead).toHaveBeenCalledTimes(2);
+		expect(api.captureOnboardingLead.mock.lastCall[0]).toMatchObject({ contact_consent: 1 });
+	});
+
+	it("omits contact consent when landing on Plan with T&C unticked", async () => {
 		const wrapper = mountView();
 		await flushPromises();
 		wrapper.vm.state.email = "lead@example.com";
 		wrapper.vm.state.company = "Acme";
+		wrapper.vm.state.termsAccepted = false;
 		wrapper.vm.state.step = "plan";
 		await flushPromises();
 		expect(api.captureOnboardingLead).toHaveBeenCalledWith(
@@ -987,6 +1044,7 @@ describe("lead-capture + T&C (frozen contract)", () => {
 				step: "plan",
 			})
 		);
+		expect(api.captureOnboardingLead.mock.lastCall[0]).not.toHaveProperty("contact_consent");
 	});
 
 	it("never captures before both email and company exist", async () => {
@@ -1020,6 +1078,20 @@ describe("lead-capture + T&C (frozen contract)", () => {
 		expect(wrapper.vm.billing.consent).toBeUndefined();
 	});
 
+	it("Details describes the T&C checkbox with the contact note", async () => {
+		const wrapper = mountView();
+		await flushPromises();
+		wrapper.vm.state.step = "details";
+		await flushPromises();
+
+		expect(wrapper.get("#jv-ob-terms-note").text()).toBe(
+			"We may contact you to help you finish setup."
+		);
+		expect(wrapper.get("#jv-ob-terms").attributes("aria-describedby").split(" ")).toContain(
+			"jv-ob-terms-note"
+		);
+	});
+
 	it("Details renders the required T&C checkbox; Pay no longer renders it", async () => {
 		const wrapper = mountView();
 		await flushPromises();
@@ -1051,6 +1123,9 @@ describe("lead-capture + T&C (frozen contract)", () => {
 		expect(wrapper.vm.state.step).toBe("details");
 		expect(wrapper.vm.detailsFieldErrors.terms).toBeTruthy();
 		expect(wrapper.text()).toContain(wrapper.vm.detailsFieldErrors.terms);
+		expect(wrapper.get("#jv-ob-terms").attributes("aria-describedby")).toBe(
+			"jv-ob-terms-note jv-ob-terms-err"
+		);
 		expect(toast.error).not.toHaveBeenCalled();
 
 		wrapper.vm.state.termsAccepted = true;

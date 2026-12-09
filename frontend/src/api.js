@@ -735,7 +735,7 @@ export const onboardingPaymentApi = {
 		// it and the signup proceeds exactly as before.
 		// terms_accepted / contact_consent (T&C + lead-capture frozen contract): sent
 		// UNCONDITIONALLY, unlike billing/partner_code above - the view only calls
-		// this once the required Review & Pay checkbox is ticked, and admin's
+		// this once the required Details-step T&C checkbox is ticked, and admin's
 		// acceptance check needs to see the real value, not an omitted key.
 		rawOnboardingCall(
 			"jarvis.onboarding.start_signup",
