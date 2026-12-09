@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { pollExport, privateExportUrl } from "./listExport.js";
-import { getExportStatus } from "@/api/paymentCalendarV2";
+import { pollExport, privateExportUrl, useListExport } from "./listExport.js";
+import { exportList, getExportStatus } from "@/api/paymentCalendarV2";
 import { expandFixture as fixture } from "@/api/paymentCalendarV2Stub";
 
 vi.mock("@/api/paymentCalendarV2", async (load) => ({
@@ -92,6 +92,53 @@ describe("background export lifecycle", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(removeHook).toHaveBeenCalledTimes(1);
 		expect(onComplete).not.toHaveBeenCalled();
+	});
+
+	it.each([false, true])("sends a ledger refusal to the dialog (poll: %s)", async (poll) => {
+		const refusal = { ok: false, code: "ledger_scope", retryable: false };
+		exportList.mockResolvedValue(poll ? fixture("F58") : refusal);
+		getExportStatus.mockResolvedValue(refusal);
+		const onRefused = vi.fn();
+		const showToast = vi.fn();
+		await useListExport(null, showToast, onRefused).run({});
+		if (poll) await vi.advanceTimersByTimeAsync(5000);
+		expect(onRefused.mock.calls).toEqual([["ledger_scope"]]);
+		expect(showToast).toHaveBeenLastCalledWith(
+			"This export is not available. Your User Permissions limit the ledger entries that you can see.",
+			null,
+			"ledger_scope"
+		);
+	});
+
+	it("shows a past ledger failure without refusing the calendar", async () => {
+		exportList.mockResolvedValue(fixture("F58"));
+		getExportStatus.mockResolvedValue({
+			ok: true,
+			data: { state: "failed", code: "ledger_scope" },
+		});
+		const onRefused = vi.fn();
+		const showToast = vi.fn();
+		await useListExport(null, showToast, onRefused).run({});
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(onRefused).not.toHaveBeenCalled();
+		expect(showToast).toHaveBeenLastCalledWith(
+			"This export is not available. Your User Permissions limit the ledger entries that you can see.",
+			null,
+			"ledger_scope"
+		);
+	});
+
+	it("a stopped poll ignores an in-flight refusal", async () => {
+		let resolve;
+		getExportStatus.mockImplementation(() => new Promise((done) => (resolve = done)));
+		const onError = vi.fn();
+		const stop = pollExport(id, { onError });
+		await vi.advanceTimersByTimeAsync(5000);
+		stop?.();
+		resolve({ ok: false, code: "ledger_scope", retryable: false });
+		await vi.advanceTimersByTimeAsync(10000);
+		expect(getExportStatus).toHaveBeenCalledOnce();
+		expect(onError).not.toHaveBeenCalled();
 	});
 
 	it("accepts only the same site's private file path", () => {

@@ -34,7 +34,7 @@ vi.mock("@/components/LayoutHeader.vue", () => ({
 const listDialogStub = {
 	name: "ListDialog",
 	props: ["request", "formats", "context"],
-	emits: ["close", "currency"],
+	emits: ["close", "currency", "refused"],
 	template:
 		'<div class="list-dialog-stub" role="dialog" tabindex="-1" @keydown.esc="$emit(\'close\')">{{ request.kind }} {{ request.side }}</div>',
 };
@@ -111,6 +111,54 @@ function pressButton(button, key) {
 }
 
 describe("Payment Calendar v2 page", () => {
+	it("shows the ledger refusal on entry without figures, Retry or an error report", async () => {
+		report.mockClear();
+		vi.stubEnv("VITE_PCAL_V2_STUB", "0");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url) => {
+				const method = url.split(".").at(-1);
+				const message = {
+					list_companies: expandFixture("F01"),
+					get_preferences: { ok: false, code: "forbidden", retryable: false },
+					get_context: {
+						ok: false,
+						code: "ledger_scope",
+						state: "forbidden",
+						retryable: false,
+					},
+				}[method];
+				return { ok: true, json: async () => ({ message }) };
+			})
+		);
+		await render();
+		const panel = wrapper.get('[role="alert"]');
+		expect(panel.get("h2").text()).toBe("Payment Calendar is unavailable");
+		expect(panel.text()).toContain(
+			"Your User Permissions limit the ledger entries that you can see. The Payment Calendar cannot show correct totals for these permissions. Use the Accounts Receivable and Accounts Payable reports."
+		);
+		expect(panel.find(".pcal2-reference").exists()).toBe(false);
+		expect(wrapper.find(".pcal2-headline-value").exists()).toBe(false);
+		expect(control("Retry")).toBeUndefined();
+		expect(report).not.toHaveBeenCalled();
+	});
+
+	it("clears figures and closes the dialog on a ledger refusal", async () => {
+		await render();
+		await wrapper.get('[aria-current="date"]').trigger("click");
+		document.querySelector("dialog[open] .pcal2-dtools button").click();
+		await vi.waitFor(
+			() => expect(wrapper.findComponent({ name: "ListDialog" }).exists()).toBe(true),
+			{ timeout: 5000, interval: 20 }
+		);
+		wrapper.getComponent({ name: "ListDialog" }).vm.$emit("refused", "ledger_scope");
+		await flushPromises();
+		expect(wrapper.findComponent({ name: "ListDialog" }).exists()).toBe(false);
+		expect(document.querySelector("dialog[open]")).toBeNull();
+		expect(wrapper.find(".pcal2-headline-value").exists()).toBe(false);
+		expect(wrapper.get('[role="alert"]').attributes("data-error-code")).toBe("ledger_scope");
+	});
+
 	it("places the theme toggle before the updated time and Refresh", async () => {
 		await render();
 		const tools = wrapper.get(".pcal2-heading-tools");

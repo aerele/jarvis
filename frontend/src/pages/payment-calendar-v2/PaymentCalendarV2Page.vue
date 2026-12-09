@@ -105,7 +105,9 @@
 					/>
 					<h2>{{ errorTitle }}</h2>
 					<p v-if="errorMessage">{{ errorMessage }}</p>
-					<p class="pcal2-reference">{{ __("Reference: {0}", [error.code]) }}</p>
+					<p v-if="error.code !== 'ledger_scope'" class="pcal2-reference">
+						{{ __("Reference: {0}", [error.code]) }}
+					</p>
 					<button
 						v-if="error.code === 'page_updated'"
 						type="button"
@@ -223,6 +225,7 @@
 			:context="listContext"
 			@currency="setFilter('currency', $event)"
 			@close="closeList"
+			@refused="refuseLedger"
 		/>
 		<Teleport to="body">
 			<div v-if="notice && !panel" class="pcal-overlay pcal-v2-list-notice" role="status">
@@ -269,6 +272,7 @@ const {
 	move,
 	goToday,
 	refresh,
+	refuseLedger,
 	saveSelection,
 } = usePaymentCalendarV2();
 
@@ -292,7 +296,9 @@ const updating = computed(
 );
 const dataFade = ref(null);
 const overdueBooks = computed(() => visibleBooks.value.filter((book) => book?.refresh_overdue));
-const terminalError = computed(() => ["forbidden", "page_updated"].includes(error.value?.code));
+const terminalError = computed(() =>
+	["forbidden", "ledger_scope", "page_updated"].includes(error.value?.code)
+);
 const todayEnabled = computed(() => withinMonth(today.value.slice(0, 7), model.context?.nav));
 const staleText = computed(() =>
 	stamp.value
@@ -313,6 +319,10 @@ const errorTitle = computed(() => {
 });
 const errorMessage = computed(() => {
 	switch (error.value?.code) {
+		case "ledger_scope":
+			return __(
+				"Your User Permissions limit the ledger entries that you can see. The Payment Calendar cannot show correct totals for these permissions. Use the Accounts Receivable and Accounts Payable reports."
+			);
 		case "forbidden":
 			return __(
 				"You no longer have access to this financial view. Ask your accounts administrator for access."
@@ -443,7 +453,7 @@ async function openList(selection, opener) {
 		}
 		notice.value = "";
 	}
-	if (request.company === model.company) listRequest.value = request;
+	if (request.company === model.company && !error.value) listRequest.value = request;
 }
 
 function closeList() {

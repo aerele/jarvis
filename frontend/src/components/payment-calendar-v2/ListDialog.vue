@@ -260,7 +260,7 @@ const props = defineProps({
 	formats: { type: Object, default: undefined },
 	context: { type: Object, required: true },
 });
-const emit = defineEmits(["close", "currency"]);
+const emit = defineEmits(["close", "currency", "refused"]);
 const heading = ref(null);
 const opener = document.activeElement;
 const exportReasonId = useId();
@@ -268,7 +268,7 @@ const router = inject(routerKey, null);
 const message = ref("");
 const messageCode = ref("");
 const downloadUrl = ref(null);
-const { exporting, run: runExport } = useListExport(router, showToast);
+const { exporting, run: runExport, stop: stopExport } = useListExport(router, showToast, refuse);
 let toastTimer;
 let closed = false;
 
@@ -285,10 +285,7 @@ const {
 	setSide,
 	setSort,
 	move,
-} = useListDialog(
-	() => props.request,
-	(code) => showToast(listErrorText(code), null, code)
-);
+} = useListDialog(() => props.request, refuse);
 const displayFormats = computed(() => props.formats ?? props.context.formats);
 const effective = computed(() => list.value ?? selection.value);
 const partyMode = computed(() => props.context.currency === "party");
@@ -357,6 +354,7 @@ const notice = computed(() => listNotice(list.value, error.value));
 
 onBeforeUnmount(() => {
 	closed = true;
+	stopExport();
 	clearTimeout(toastTimer);
 });
 onUnmounted(() => nextTick(() => opener?.isConnected && opener.focus()));
@@ -375,9 +373,19 @@ watch(list, (_, previous) => {
 	});
 });
 
+function refuse(code) {
+	if (closed) return;
+	if (code === "ledger_scope") {
+		emit("refused", code);
+	} else {
+		showToast(listErrorText(code), null, code);
+	}
+}
+
 function close() {
 	if (closed) return;
 	closed = true;
+	stopExport();
 	emit("close");
 }
 

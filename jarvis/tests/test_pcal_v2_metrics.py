@@ -29,6 +29,8 @@ R1B_KINDS = (
 	"refresh_overdue",
 	"scheduler_down",
 	"export_failed",
+	"export_revoke_failed",
+	"ledger_scope_failed",
 	"updating_cap",
 	"compute_failed",
 	"precision_excess",
@@ -342,12 +344,12 @@ class MetricsCase(TestCase):
 		self.assertIn(f"company={digest}", row["error"])
 
 	def test_r1b_kinds_queue_without_error(self):
-		"""BN-24: the nine R1b alert kinds are registered, so `queue_alert` never raises for them."""
+		"""BN-24: every listed alert kind queues without error."""
 		for kind in R1B_KINDS:
 			company = self._company()
 			metrics.queue_alert(kind, company, "count=1")
 			self.assertIn(kind, {key[0] for key in metrics._queue()}, kind)
-		self.assertEqual(len(R1B_KINDS), 9)
+		self.assertEqual(len(R1B_KINDS), 11)
 
 	def test_unknown_kind_is_refused(self):
 		with self.assertRaises(ValueError):

@@ -18,13 +18,14 @@ export const PAGE_SIZE = 25;
 
 // Failures the client makes up (contract section 8). A refusal the user can cause is not reported.
 const FAILURES = {
+	ledger_scope: { state: "forbidden", retryable: false },
 	forbidden: { state: "forbidden", retryable: false },
 	rate_limited: { state: "unavailable", retryable: true },
 	page_updated: { state: "reload", retryable: false },
 	network_error: { state: "failed", retryable: true },
 	internal_error: { state: "failed", retryable: true },
 };
-const EXPECTED = ["forbidden", "rate_limited"];
+const EXPECTED = ["forbidden", "ledger_scope", "rate_limited"];
 
 export const listCompanies = ({ txt, cursor, page_size } = {}) =>
 	request("list_companies", {
@@ -152,6 +153,7 @@ function checked(method, result) {
 		return failure("internal_error", `${method}: no envelope`);
 	if (result.ok && SCHEMA_METHODS.includes(method) && result.data?.schema !== 2)
 		return failure("page_updated", `${method}: schema ${result.data?.schema}`);
+	if (!result.ok && result.code === "ledger_scope") return failure("ledger_scope");
 	return result;
 }
 

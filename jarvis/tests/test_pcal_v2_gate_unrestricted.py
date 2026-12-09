@@ -826,7 +826,20 @@ class TestFiveConditions(UnrestrictedCase):
 	def test_company_not_in_the_users_company_permissions_restricted(self):
 		other = CalendarFixtures()
 		self.add_user_permission("Company", other.company)
-		with patch.object(permission_hooks, "_restriction_configured", return_value=False):
+		with self.assertRaises(errors.LedgerScoped):
+			self.result()
+
+	def test_company_permission_routes_without_a_ledger_company_link(self):
+		other = CalendarFixtures()
+		self.add_user_permission("Company", other.company)
+		from erpnext.accounts import utils
+
+		link_fields = utils.get_link_fields_grouped_by_option
+
+		def without_company(doctype):
+			return {option: fields for option, fields in link_fields(doctype).items() if option != "Company"}
+
+		with patch.object(utils, "get_link_fields_grouped_by_option", side_effect=without_company):
 			self.assertIn("company_permission", self.reasons())
 
 	def test_scoped_company_permission_restricted(self):

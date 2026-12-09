@@ -10,6 +10,7 @@ it runs whatever the old cache mode is, and does nothing when the company has no
 """
 
 import contextlib
+from functools import partial
 
 import frappe
 
@@ -84,6 +85,73 @@ def on_user_trash(doc, method=None):
 def on_permission_change(doc, method=None):
 	for actor in {doc.user, getattr(doc.get_doc_before_save(), "user", None)} - {None}:
 		_purge(actor)
+		_schedule_export_revocation(actor)
+
+
+def enqueue_retained_export_revocations():
+	"""Check existing exports after an upgrade, even without a permission event."""
+	try:
+		if "erpnext" not in frappe.get_installed_apps():
+			return
+		from jarvis.payment_calendar.v2.export_job import export_file_filters
+
+		owners = frappe.get_all(
+			"File", filters=export_file_filters(), distinct=True, pluck="owner", order_by="owner"
+		)
+		for actor in filter(None, owners):
+			_schedule_export_revocation(actor)
+	except Exception as exc:
+		_queue_export_revocation_error("migrate", exc)
+		# The alert writer commits. Let the migration transaction finish first.
+		with contextlib.suppress(Exception):
+			frappe.db.after_commit.add(_flush_export_revocation_alerts)
+
+
+def _schedule_export_revocation(actor):
+	# A later commit needs its own job even if a job from an earlier commit is running.
+	pending = frappe.flags.get("pcal_export_revocations")
+	if pending is None:
+		pending = set()
+		frappe.db.after_rollback.add(_clear_pending_export_revocations)
+		frappe.db.after_commit.add(partial(_enqueue_export_revocations, pending))
+		frappe.flags.pcal_export_revocations = pending
+	pending.add(actor)
+
+
+def _clear_pending_export_revocations():
+	frappe.flags.pop("pcal_export_revocations", None)
+
+
+def _enqueue_export_revocations(actors):
+	_clear_pending_export_revocations()
+	for actor in actors:
+		_enqueue_export_revocation(actor)
+
+
+def _enqueue_export_revocation(actor):
+	try:
+		if "erpnext" in frappe.get_installed_apps():
+			from jarvis.payment_calendar.v2.export_job import enqueue_revocation
+
+			enqueue_revocation(actor)
+	except Exception as exc:
+		_queue_export_revocation_error("enqueue", exc)
+		_flush_export_revocation_alerts()
+
+
+def _queue_export_revocation_error(stage, exc):
+	error_class = type(exc).__name__
+	with contextlib.suppress(Exception):
+		frappe.logger("payment_calendar").warning(
+			"Payment Calendar export revocation stage=%s class=%s", stage, error_class
+		)
+	with contextlib.suppress(Exception):
+		metrics.queue_alert("export_revoke_failed", "", f"{stage} class={error_class}")
+
+
+def _flush_export_revocation_alerts():
+	with contextlib.suppress(Exception):
+		metrics.flush_alerts()
 
 
 def _purge_site_cache():

@@ -71,7 +71,7 @@ _REDIS_ERRORS = (RedisConnectionError, RedisTimeoutError)
 
 
 def rate_limit(user):
-	"""Count a request before the company gate or list source reads."""
+	"""Count an admitted request before the list source reads."""
 	try:
 		count = frappe.cache.eval(_RATE_COUNTER, 1, keys.export_rl_key(user), constants.EXPORT_RL_WINDOW_S)
 	except _REDIS_ERRORS:
@@ -114,11 +114,26 @@ def export_list(gate, args):
 
 
 def export_status(export_id) -> dict:
-	_owned_export(export_id)
+	raw = _owned_export(export_id)
+	try:
+		selection = json.loads(raw[b"args"])
+		company = selection["company"]
+		side = selection["side"]
+	except (KeyError, TypeError, ValueError):
+		raise frappe.PermissionError from None
+	if not isinstance(company, str) or not company.strip() or "\x00" in company:
+		raise frappe.PermissionError
+	if side not in ("receivable", "payable"):
+		raise frappe.PermissionError
+	if side.capitalize() not in pcal_gate.entry(company).allowed_sides:
+		raise SideForbidden
 	export_job.kick(export_id)
 	raw = _owned_export(export_id)
 	state = raw[b"state"].decode()
 	complete = state == "complete"
+	file_url = _status_text(raw, b"file_url") if complete else None
+	if complete and not export_job.retained_export_file(file_url, owner=frappe.session.user):
+		raise NotFoundOrExpired
 	return {
 		"export_id": export_id,
 		"state": state,
@@ -127,7 +142,7 @@ def export_status(export_id) -> dict:
 		else None,
 		"rows": int(raw[b"rows"]),
 		"file_name": _status_text(raw, b"file_name") if complete else None,
-		"file_url": _status_text(raw, b"file_url") if complete else None,
+		"file_url": file_url,
 		"expires_at": _status_text(raw, b"expires_at") if complete else None,
 		"code": _status_text(raw, b"code") if state == "failed" else None,
 	}

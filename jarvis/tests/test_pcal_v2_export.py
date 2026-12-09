@@ -264,7 +264,8 @@ class TestExportRequest(V2ApiCase, TestCase):
 			result = self._export()
 		self.assertEqual(result["code"], "temporarily_unavailable")
 		self.can_export.assert_not_called()
-		self.entry.assert_not_called()
+		self.entry.assert_called_once_with(self.company)
+		self.execute.assert_not_called()
 		self.log.assert_not_called()
 		self._assert_no_csv()
 

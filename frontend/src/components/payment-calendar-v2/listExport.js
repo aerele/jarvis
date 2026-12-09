@@ -8,17 +8,33 @@ const MINUTE = 60000;
 const EXPORT_LIMIT = 30 * MINUTE;
 
 // showToast(text, url, code): the code is the error reference of a failure toast.
-export function useListExport(router, showToast) {
+export function useListExport(router, showToast, onRefused) {
 	const exporting = ref(false);
-	return { exporting, run };
+	let stopPoll;
+	let closed = false;
+	return { exporting, run, stop };
+
+	function stop() {
+		closed = true;
+		stopPoll?.();
+	}
+
+	function failed(code) {
+		showToast(exportErrorText(code), null, code);
+	}
+
+	function refused(code) {
+		failed(code);
+		if (!closed && code === "ledger_scope") onRefused(code);
+	}
 
 	async function run(args) {
-		if (exporting.value) return;
+		if (exporting.value || closed) return;
 		exporting.value = true;
 		try {
 			const result = await exportList(args);
 			if (!result.ok) {
-				showToast(exportErrorText(result.code), null, result.code);
+				refused(result.code);
 				return;
 			}
 			const data = result.data;
@@ -30,10 +46,13 @@ export function useListExport(router, showToast) {
 				);
 			} else if (data.mode === "background") {
 				showToast(exportQueuedText(data.notify?.email));
-				pollExport(data.export_id, {
+				if (closed) return;
+				stopPoll?.();
+				stopPoll = pollExport(data.export_id, {
 					router,
 					onComplete: finished,
-					onError: (code) => showToast(exportErrorText(code), null, code),
+					onError: failed,
+					onRefused: refused,
 					onTimeout: () =>
 						showToast(
 							__("The export is taking long. Check your Jarvis notifications.")
@@ -88,8 +107,11 @@ function downloadCsv({ blob, filename }) {
 	}
 }
 
-// The route owns the poll. Closing the list leaves the background export running.
-export function pollExport(exportId, { router, onComplete, onError, onTimeout }) {
+// The dialog and route can stop the poll while the background export runs.
+export function pollExport(
+	exportId,
+	{ router, onComplete, onError, onRefused = onError, onTimeout }
+) {
 	const started = Date.now();
 	const route = router?.currentRoute.value.path;
 	const removeHook = router?.afterEach((to) => {
@@ -99,8 +121,10 @@ export function pollExport(exportId, { router, onComplete, onError, onTimeout })
 	let stopped = false;
 	window.addEventListener("pagehide", stop);
 	schedule();
+	return stop;
 
 	function stop() {
+		if (stopped) return;
 		stopped = true;
 		clearTimeout(timer);
 		removeHook?.();
@@ -131,7 +155,7 @@ export function pollExport(exportId, { router, onComplete, onError, onTimeout })
 			onError(result.data.code);
 		} else if (!result.ok && !result.retryable) {
 			stop();
-			onError(result.code);
+			onRefused(result.code);
 		} else {
 			schedule();
 		}

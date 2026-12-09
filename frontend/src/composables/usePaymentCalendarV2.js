@@ -125,6 +125,25 @@ export function usePaymentCalendarV2() {
 		if (company) await chooseCompany(company, { initial: true });
 	}
 
+	function refuseLedger() {
+		companyRun += 1;
+		stopReads();
+		clearTimeout(midnightTimer);
+		queuedPreference = null;
+		Object.assign(model, {
+			context: null,
+			overview: null,
+			calendars: {},
+			calendarErrors: {},
+			calendarStale: {},
+			overviewError: null,
+			overviewStale: false,
+			refreshing: false,
+			preferenceError: false,
+			error: { code: "ledger_scope", state: "forbidden", retryable: false },
+		});
+	}
+
 	async function chooseCompany(company, { initial = false } = {}) {
 		const run = ++companyRun;
 		stopReads();
@@ -142,6 +161,7 @@ export function usePaymentCalendarV2() {
 		const result = await api.getContext({ company });
 		if (disposed || run !== companyRun) return;
 		if (!result?.ok) {
+			if (result?.code === "ledger_scope") return refuseLedger();
 			model.error = safeError(result);
 			return;
 		}
@@ -247,6 +267,7 @@ export function usePaymentCalendarV2() {
 		overviewStop = pollPaymentCalendar(
 			(first) => api.getOverview({ company, refresh: first ? refresh : 0 }),
 			(data, issue, kept) => {
+				if (issue?.code === "ledger_scope") return refuseLedger();
 				// A refresh the user asked for lasts until an answer that is no longer "refreshing".
 				model.refreshing = !kept && model.refreshing && data?.state === "refreshing";
 				if (kept) {
@@ -309,6 +330,7 @@ export function usePaymentCalendarV2() {
 			const stop = pollPaymentCalendar(
 				() => api.getCalendar({ company, view, ym }),
 				(data, issue, kept) => {
+					if (issue?.code === "ledger_scope") return refuseLedger();
 					if (kept) {
 						model.calendarStale[ym] = true;
 						return;
@@ -392,6 +414,7 @@ export function usePaymentCalendarV2() {
 		selectDate,
 		canMove,
 		refresh,
+		refuseLedger,
 		saveSelection,
 		move: (step) => canMove(step) && selectDate(nextDate(step)),
 		goToday: () => selectDate(today.value),

@@ -28,12 +28,14 @@ from rq.timeouts import JobTimeoutException
 
 from jarvis import permission_hooks
 from jarvis.payment_calendar import access, batch_permission, compatibility, eligibility, permissions, routing
-from jarvis.payment_calendar.errors import CalendarSourceUnavailable, TemporarilyUnavailable
+from jarvis.payment_calendar.errors import TIMEOUTS, CalendarSourceUnavailable, TemporarilyUnavailable
 from jarvis.payment_calendar.open_index import metrics, state
 from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_ITEM, INVOICE_DOCTYPE, SIDES
 from jarvis.payment_calendar.open_index.keys import key as company_key
+from jarvis.payment_calendar.v2.errors import LedgerScoped
 
 PAYMENT_SCHEDULE = "Payment Schedule"
+_PAYMENT_LEDGER = "Payment Ledger Entry"
 OPEN = "ok"
 FORBIDDEN = "forbidden"
 DRIFT = "drift"
@@ -139,6 +141,7 @@ def entry(company: str) -> Gate:
 	company, and when no side is open (contract `get_context` -> `forbidden`)."""
 	actor = access.refresh_actor_access()
 	permissions.require_company(company)
+	require_ledger(company, actor)
 	status = {side: _side_status(company, side) for side in SIDES}
 	if OPEN not in status.values():
 		raise frappe.PermissionError("No Payment Calendar report is available to you.")
@@ -156,6 +159,80 @@ def entry(company: str) -> Gate:
 		sales_person_rowgate=status["Receivable"] == OPEN and _has_sales_person_permission(),
 		voucher_doctypes=tuple(sorted(vouchers)),
 	)
+
+
+def require_ledger(company: str, actor: str, *, lock: bool = False) -> None:
+	"""Refuse access when User Permissions limit the ledger lines."""
+	try:
+		scoped = ledger_scoped(company, actor, lock=lock)
+	except Exception as exc:
+		if _must_propagate(exc) or isinstance(exc, TIMEOUTS):
+			raise
+		metrics.queue_alert("ledger_scope_failed", company, f"rule_read_failed class={type(exc).__name__}")
+		raise TemporarilyUnavailable from None
+	if scoped:
+		raise LedgerScoped
+
+
+def ledger_scoped(company: str | None, actor: str, *, lock: bool = False) -> bool:
+	"""Check ledger and party filters. An empty company is an export of unknown origin."""
+	if actor == "Administrator":
+		return False
+	query = """
+		SELECT `allow`, for_value, applicable_for, hide_descendants
+		FROM `tabUser Permission` WHERE user = %s
+	"""
+	if lock:
+		query += " LOCK IN SHARE MODE"
+	rows = frappe.db.sql(query, (actor,), as_dict=True)
+	if not rows:
+		return False
+
+	from erpnext.accounts.utils import get_link_fields_grouped_by_option, get_party_types_from_account_type
+
+	parties = get_party_types_from_account_type(("in", SIDES))
+	link_map = get_link_fields_grouped_by_option(_PAYMENT_LEDGER)
+	link_map[_PAYMENT_LEDGER] = ["name"]
+
+	company_rows = []
+	for row in rows:
+		if row.allow not in link_map or row.applicable_for not in (None, "", _PAYMENT_LEDGER):
+			continue
+		if row.allow == "Company" and link_map["Company"] == ["company"]:
+			company_rows.append(row)
+		else:
+			return True
+	# Legacy exports and exports from renamed or deleted companies have an empty source.
+	# Revoke them when a Company permission applies because the source cannot be verified.
+	if (
+		company is not None
+		and company_rows
+		and (not company or not _ledger_company_allowed(company, company_rows))
+	):
+		return True
+
+	# A party permission for another document type gives the report an empty allow-list.
+	party_permissions = {row.allow for row in rows}
+	allowed_parties = {row.allow for row in rows if row.applicable_for in (None, "", row.allow)}
+	return bool((party_permissions - allowed_parties).intersection(parties))
+
+
+def _ledger_company_allowed(company: str, rows) -> bool:
+	if any(row.for_value == company for row in rows):
+		return True
+	ancestors = tuple({row.for_value for row in rows if not row.hide_descendants})
+	if not ancestors:
+		return False
+	matches = frappe.db.sql(
+		"""
+		SELECT 1 FROM `tabCompany` AS child JOIN `tabCompany` AS parent
+		  ON child.lft > parent.lft AND child.rgt < parent.rgt
+		WHERE child.name = %s AND parent.name IN %s
+		LIMIT 1
+		""",
+		(company, ancestors),
+	)
+	return bool(matches)
 
 
 def masked_fields(side: str, *, voucher_doctypes=()) -> list[MaskedField]:
@@ -284,6 +361,7 @@ def unrestricted(company: str, build_version: int, *, conn=None, actor=None) -> 
 	An index change raises TemporarilyUnavailable. Job deadlines and rollback errors also propagate.
 	With a dedicated snapshot, use its build version and read its indexed types and company links on that connection.
 	"""
+	require_ledger(company, actor or frappe.session.user)
 	try:
 		reasons = _restriction_reasons(company, build_version, conn=conn, actor=actor)
 		failed = False

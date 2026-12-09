@@ -10,6 +10,10 @@ class PcalExportRateLimited(Exception):
 	pass
 
 
+class LedgerScoped(Exception):
+	pass
+
+
 class SideForbidden(Exception):
 	pass
 
@@ -41,6 +45,7 @@ class InvalidRequest(Exception):
 _ERRORS = {
 	"invalid_request": ("invalid", False),
 	"forbidden": ("forbidden", False),
+	"ledger_scope": ("forbidden", False),
 	"side_forbidden": ("forbidden", False),
 	"hidden_by_mask": ("forbidden", False),
 	"export_not_permitted": ("forbidden", False),
@@ -56,6 +61,7 @@ RETRYABLE: dict[str, bool] = {code: retryable for code, (_, retryable) in _ERROR
 
 _EXCEPTION_CODES = (
 	(PcalExportRateLimited, "rate_limited"),
+	(LedgerScoped, "ledger_scope"),
 	(SideForbidden, "side_forbidden"),
 	(HiddenByMask, "hidden_by_mask"),
 	(ExportNotPermitted, "export_not_permitted"),

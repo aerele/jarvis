@@ -38,6 +38,8 @@ ALERT_KINDS = (
 	"refresh_overdue",
 	"scheduler_down",
 	"export_failed",
+	"export_revoke_failed",
+	"ledger_scope_failed",
 	"updating_cap",
 	"compute_failed",
 	"precision_excess",
