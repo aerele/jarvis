@@ -33,9 +33,10 @@ from frappe.query_builder.functions import Coalesce
 from jarvis.chat import txn
 
 # The pool-mode "Auto" sentinel model id. turn_handler._session_model_for
-# patches an unpinned BIFROST-fronted pool conversation's agent SESSION to
-# this value (jarvis#299), so the gateway's sessions.list row reports it as
-# `model` for that turn - see record_turn_usage below for what that means for
+# resets an unpinned BIFROST-fronted pool conversation's agent SESSION to the
+# container's default, the pool route, so the gateway's sessions.list row
+# reports this value as `model` for a turn Bifrost served - see
+# record_turn_usage below for what that means for
 # attribution. Imported (not hardcoded) so this module and turn_handler can't
 # drift on what the sentinel is; re-exported here as a module-level constant
 # so callers that only care about "is this the pool auto-routed bucket" don't
@@ -776,14 +777,16 @@ def _record_turn_usage(session_key, row, run_id=None, reply_chars=None):
 		# Per-model attribution (fleet spec §7): the gateway sessions row
 		# carries whatever model the SESSION resolved to for this turn
 		# (turn_handler._session_model_for). For a pinned model that's the
-		# real model. For an unpinned BIFROST pool the session is patched to
-		# POOL_VIRTUAL_MODEL, so the turn lands in the sentinel bucket -
+		# real model. For an unpinned BIFROST pool the session is reset to the
+		# container's default, the pool route, whose model the gateway reports as
+		# POOL_VIRTUAL_MODEL, so the turn lands in the sentinel bucket (a turn a
+		# native API-key fallback answered reports that real model instead) -
 		# Bifrost picks the actual per-request model server-side and that
 		# choice never comes back to the bench. That's an intentionally
 		# honest bucket ("pool auto-routed"), not a bug: those tenants get
 		# true per-model data from Bifrost logs on the admin side. An
-		# unpinned agent-DIRECT pool no longer names a model at all (it
-		# RESETS the session, which is what keeps the container's failover
+		# unpinned agent-DIRECT pool resets the session the same way (that is
+		# what keeps the container's failover
 		# chain live), so its row reports whatever the gateway attributes to
 		# an unoverridden session - the resolved agent default, or the
 		# fallback that actually ran. That is strictly more accurate than the
