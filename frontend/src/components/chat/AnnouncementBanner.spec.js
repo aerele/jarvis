@@ -64,12 +64,42 @@ describe("AnnouncementBanner", () => {
 			message: "<img src=x onerror=alert(1)>",
 		});
 		const w = mount(AnnouncementBanner);
-		// A v-html render would create these elements; escaped interpolation keeps
-		// them as literal text.
+		// The body is rendered markdown, but the renderer escapes the source first, so
+		// raw HTML in it stays literal text exactly like the interpolated title.
 		expect(w.find("script").exists()).toBe(false);
 		expect(w.find("img").exists()).toBe(false);
 		expect(w.text()).toContain("<script>alert(1)</script>");
 		expect(w.text()).toContain("<img src=x onerror=alert(1)>");
+	});
+
+	it("renders the markdown body as formatted text, not raw markdown", () => {
+		setAnn({
+			title: "Jarvis update available",
+			message:
+				"**Quick fix now:** start a new chat.\n\n- Old chats recover\n- History stays\n\nSee [the notes](https://example.com/notes).",
+		});
+		const w = mount(AnnouncementBanner);
+		expect(w.find("strong").text()).toBe("Quick fix now:");
+		expect(w.findAll("li").map((li) => li.text())).toEqual([
+			"Old chats recover",
+			"History stays",
+		]);
+		const link = w.find(".jv-an-md a");
+		expect(link.attributes("href")).toBe("https://example.com/notes");
+		expect(link.attributes("rel")).toContain("noopener");
+		expect(w.text()).not.toContain("**");
+	});
+
+	it("does not turn a javascript: markdown link in the body into a link", () => {
+		setAnn({ message: "[click me](javascript:alert(1))" });
+		const w = mount(AnnouncementBanner);
+		expect(w.find(".jv-an-md a").exists()).toBe(false);
+		expect(w.text()).toContain("click me");
+	});
+
+	it("renders no body element when the message is empty", () => {
+		setAnn({ title: "Title only", message: "" });
+		expect(mount(AnnouncementBanner).find(".jv-an-md").exists()).toBe(false);
 	});
 
 	it("shows the CTA for an http(s) link, with target=_blank + rel=noopener noreferrer", () => {
