@@ -345,11 +345,14 @@ class TestPinRetryWithTheOtherForm(unittest.TestCase):
 	def test_temporary_errors_and_other_providers_are_not_retried(self):
 		from jarvis.exceptions import AgentUnreachableError
 
+		# A temporary UNAVAILABLE is the startup wait's to retry (same form), never a reason
+		# to try the other form; a zero budget makes that wait give up at once here.
 		for ref, code in (("moonshot/kimi-k2.6", "UNAVAILABLE"), ("openai/gpt-5.5", "INVALID_REQUEST")):
 			session, calls = self._session([code])
-			with self.assertRaises(AgentUnreachableError):
-				session.set_session_model("k", ref)
-			self.assertEqual(len(calls), 1)
+			with patch("jarvis.chat.agent_client.UNAVAILABLE_RETRY_BUDGET_SECONDS", 0):
+				with self.assertRaises(AgentUnreachableError):
+					session.set_session_model("k", ref)
+			self.assertEqual(calls, [ref])
 
 
 class TestClaudeMemberOnANativePool(unittest.TestCase):
