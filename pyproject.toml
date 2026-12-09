@@ -31,6 +31,8 @@ dependencies = [
     # v16's own "nh3~=0.3.2" pin keeps the two ranges identical, so they can never
     # conflict and a v15 bench resolves the same nh3 a v16 bench gets.
     "nh3~=0.3.2",
+    # Mirrors Frappe's DuckDB pin on v15 and v16.
+    "duckdb~=1.4.3",
 ]
 
 [build-system]

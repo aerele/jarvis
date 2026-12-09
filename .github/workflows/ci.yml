@@ -286,6 +286,9 @@ jobs:
         run: |
           node --test frontend/scripts/check-holiday-chunks.test.mjs
           node frontend/scripts/check-holiday-chunks.mjs
+      - name: Payment Calendar v2 stub stays out of the bundle
+        # Check the built files for stub and fixture strings that survive minification.
+        run: node --test frontend/scripts/check-pcal-v2-no-stub.test.mjs && node frontend/scripts/check-pcal-v2-no-stub.mjs
       - name: Holiday worn-item art stays lazy and out of the PWA precache
         # The same art rule for the phone build, plus: no holiday-* file in the built sw.js
         # precache, and no precached chunk statically imports a file that is not precached

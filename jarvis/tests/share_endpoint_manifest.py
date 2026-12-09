@@ -41,6 +41,23 @@ _unrelated(
 
 
 _unrelated(
+	"jarvis.payment_calendar.api_v2",
+	"Company/report/ledger finance scope and actor-owned snapshots/preferences; shared chat identifiers grant no authority.",
+	"""
+    export_list
+    get_calendar
+    get_context
+    get_export_status
+    get_list
+    get_overview
+    get_preferences
+    list_companies
+    set_preferences
+    """,
+)
+
+
+_unrelated(
 	"jarvis.holiday_touch.api",
 	"Holiday occasion lookup, scene-showing record and the admin-only support view; no transcript identifier, so shared chat identifiers grant no authority.",
 	"""

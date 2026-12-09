@@ -127,15 +127,19 @@ OTHER_MODULES = (
 	"__init__",
 	"access",
 	"api",
+	"api_v2",
 	"balances",
 	"bank_labels",
 	"catalog",
 	"detail",
+	"guard",
 	"jobs",
 	"lifecycle",
+	"pcal_gate",
 	"preferences",
 	"projection",
 	"read_log",
+	"redis_slots",
 	"routing",
 	"settings",
 	"shadow",
@@ -375,6 +379,9 @@ def _may_have_rolled_back(exc) -> bool:
 		c for c in (getattr(frappe.db, n, None) for n in ("OperationalError", "InternalError")) if c
 	)
 	return bool(driver) and isinstance(exc, driver) and bool(exc.args) and exc.args[0] in _ROLLBACK_ERRNOS
+
+
+may_have_rolled_back = _may_have_rolled_back
 
 
 def _poison_view() -> None:

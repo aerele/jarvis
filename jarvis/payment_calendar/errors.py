@@ -86,6 +86,10 @@ def safe_detail(exc: Exception) -> str | None:
 	return safe_code(exc)
 
 
+class TemporarilyUnavailable(Exception):
+	pass
+
+
 class CalendarSourceUnavailable(frappe.ValidationError):
 	def __init__(self, code="source_contract_unavailable"):
 		self.code = code

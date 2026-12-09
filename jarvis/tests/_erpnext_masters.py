@@ -16,6 +16,9 @@ import datetime
 import frappe
 from frappe.utils import getdate
 
+from jarvis.tests.payment_calendar_fixtures import ensure_group_root
+from jarvis.tests.payment_calendar_fixtures import ensure_party_types as _ensure_party_types
+
 COMPANY = "_J2A Failure Kind Co"
 ABBR = "J2AFK"
 ITEM_GROUP = "_J2A Item Group"
@@ -32,20 +35,9 @@ def clear_cache_after_rollback(test_class) -> None:
 	test_class.addClassCleanup(frappe.clear_cache)
 
 
-STANDARD_PARTY_TYPES = {"Customer": "Receivable", "Supplier": "Payable"}
-
-
 def ensure_party_types() -> None:
-	"""The setup wizard is the only thing that creates the Party Type rows. ERPNext
-	version-15 now rejects a GL Entry or Payment Entry whose party type has no row
-	("Supplier is not a valid Party Type"), so a ledger fixture on a fresh site has to
-	bring its own. Missing rows are inserted inside the calling test's transaction, so
-	the class rollback removes them; an existing row is never touched."""
-	for party_type, account_type in STANDARD_PARTY_TYPES.items():
-		ensure_party_type(party_type, account_type)
-	# ERPNext memoises party type -> account type per request; a lookup made before the
-	# rows existed would otherwise stay answered.
-	frappe.local.party_account_types = {}
+	"""Ensure the two party types used by the J2a ledger fixtures."""
+	_ensure_party_types("Customer", "Supplier")
 
 
 def ensure_ledger_company() -> str:
@@ -94,9 +86,14 @@ def ensure_item(code: str, *, is_stock_item: int, valuation_rate: float | None =
 
 def ensure_item_group_and_uom() -> None:
 	if not frappe.db.exists("Item Group", ITEM_GROUP):
-		frappe.get_doc({"doctype": "Item Group", "item_group_name": ITEM_GROUP, "is_group": 0}).insert(
-			ignore_permissions=True
-		)
+		frappe.get_doc(
+			{
+				"doctype": "Item Group",
+				"item_group_name": ITEM_GROUP,
+				"parent_item_group": ensure_group_root("Item Group"),
+				"is_group": 0,
+			}
+		).insert(ignore_permissions=True)
 	if not frappe.db.exists("UOM", UOM):
 		frappe.get_doc({"doctype": "UOM", "uom_name": UOM}).insert(ignore_permissions=True)
 
