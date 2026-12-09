@@ -191,8 +191,10 @@ class TestNoPlaceholderOnANativeTenant(unittest.TestCase):
 		):
 			return turn_handler._session_model_for(frappe._dict())
 
-	def test_a_sidecar_pool_names_the_placeholder(self):
-		self.assertEqual(self._pin(), (turn_handler.POOL_VIRTUAL_MODEL, None))
+	def test_a_sidecar_pool_resets_too(self):
+		# The bare placeholder is attached to the first provider on 2026.11 ("Unknown model");
+		# the container's own default is already the qualified pool route.
+		self.assertEqual(self._pin(), (None, None))
 
 	def test_a_native_tenant_resets_the_session_instead(self):
 		# Even with a stale stored proxy_active=1 (the heartbeat has not refreshed it yet).

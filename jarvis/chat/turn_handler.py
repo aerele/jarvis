@@ -675,10 +675,11 @@ _PROVIDER_LABEL_TO_AGENT_ID = {
 # (fleet configuration uses model="jarvis-pool"). Bifrost
 # expands it into the pool's failover chain via its catch-all routing rule.
 #
-# The customer plane has to know this name because CLEARING a pin has to be an explicit
-# instruction, not an omission -- see _resolve_model_and_provider. The coupling is soft:
-# llm_proxy's catch-all rule matches `true`, so even if the fleet renamed the virtual
-# model, an unrecognised id would still fall through to the pool chain rather than break.
+# No turn names it any more: an unpinned pool resets the session to the container's default
+# (see _session_model_for), because a bare id is resolved against the wrong provider on
+# the 2026.11 agent runtime. What is left is the name the gateway reports for such a turn, which the
+# usage record keeps as its "pool auto-routed" bucket (chat/usage.py), and the name of the
+# legacy pins the pin sweep clears.
 POOL_VIRTUAL_MODEL = "jarvis-pool"
 
 
@@ -975,32 +976,26 @@ def _session_model_for(conv) -> tuple[str | None, str | None]:
 	already renders the pool primary as ``agents.defaults.model.primary``, so the
 	container's own default IS the model we were copying.
 
-	A Bifrost pool still gets "jarvis-pool" by name: its catch-all rule expands the
-	placeholder into the failover chain server-side, so that is a real routing id rather
-	than a reset.
+	A pool that keeps the Bifrost + cliproxy sidecars resets too. It used to get "jarvis-pool"
+	by name, which Bifrost's catch-all rule expands into the failover chain, and that worked
+	while the placeholder was the only model the container could resolve it against. On
+	the 2026.11 agent runtime a bare id is attached to the first provider that could host it, and a
+	pool that also holds API-key models renders those as their own providers ("anthropic-0",
+	...): the placeholder became "anthropic-0/jarvis-pool" and the first message of every new
+	chat failed with "Unknown model", while a model picked by hand (a real id) worked. The
+	container's own default is already the qualified pool route, with the other legs as its
+	fallbacks, so a reset leaves exactly what the placeholder was meant to name.
 	"""
 	model, provider = _resolve_model_and_provider(conv)
 	if model:
 		return model, provider
 	settings = frappe.get_single("Jarvis Settings")
-	# A native tenant has no Bifrost, so it has no "jarvis-pool" to name: it takes the
-	# agent-direct reset below and chats report the real model.
-	if (
-		getattr(settings, "proxy_active", 0)
-		and not is_native_pool(settings)
-		and not has_native_claude_subscription(settings)
-	):
-		return POOL_VIRTUAL_MODEL, None  # Bifrost expands it into the chain
-	# A pool with a native Claude-plan leg is NOT a Bifrost chain: fleet renders
-	# Claude as the claude-cli runtime and the ChatGPT leg as the proxy route, and
-	# the agent owns the failover between them (agents.defaults.model.fallbacks).
-	# Pinning "jarvis-pool" here would force every turn onto the proxy leg and,
-	# whenever Claude is the rendered primary, be stored as a USER override that
-	# zeroes the fallback chain -- Claude never answers and nothing fails over.
-	# Reset instead, exactly like the agent-direct pool below.
-	if compute_pool_mode(settings):
-		# agent-direct pool (no sidecar), no pin: RESET rather than name a model, so the
-		# session keeps no override and the container's model.fallbacks chain stays live.
+	if getattr(settings, "proxy_active", 0) or compute_pool_mode(settings):
+		# Any pool, no pin: RESET rather than name a model, so the session keeps no override
+		# and the container's model.fallbacks chain stays live. That holds for the sidecar
+		# shape (naming the placeholder breaks on 2026.11, see above), for a pool with a
+		# native Claude-plan leg (pinning it would force every turn onto the proxy leg and
+		# store a USER override that zeroes the chain), and for an agent-direct pool.
 		return None, None
 	# Direct mode already resolves to settings.llm_model, so "" here means the site has
 	# no model configured at all -- nothing useful to patch. Unchanged behaviour.
