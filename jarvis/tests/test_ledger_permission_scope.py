@@ -1,6 +1,4 @@
-"""Permission-scope tests for the stock and ledger tools:
-get_stock_balance, get_valuation_rate, get_balance_on and
-get_customer_outstanding.
+"""Permission-scope tests for the stock and ledger tools and the v1 bank balance.
 
 Real users, roles and User Permissions against real records (the ERPNext
 helpers are patched where a test only needs to know whether they were
@@ -14,10 +12,17 @@ import contextlib
 import importlib
 from unittest.mock import patch
 
+import erpnext
 import frappe
+from frappe.core.doctype.server_script import server_script_utils
+from frappe.desk import reportview
 from frappe.tests.utils import FrappeTestCase
 
+from jarvis import permission_hooks
 from jarvis.exceptions import PermissionDeniedError
+from jarvis.payment_calendar import banks, scope
+from jarvis.permission_hooks import AUDITED_WILDCARD_HOOKS
+from jarvis.tools import _ledger_access
 from jarvis.tools._ledger_access import gl_dimension_doctypes, gl_dimension_restrictions
 from jarvis.tools.get_balance_on import get_balance_on
 from jarvis.tools.get_customer_outstanding import get_customer_outstanding
@@ -119,15 +124,16 @@ def _ensure_item(name: str) -> None:
 		)
 	if not frappe.db.exists("UOM", UOM):
 		frappe.get_doc({"doctype": "UOM", "uom_name": UOM}).insert(ignore_permissions=True)
-	frappe.get_doc(
-		{
-			"doctype": "Item",
-			"item_code": name,
-			"item_name": name,
-			"item_group": ITEM_GROUP,
-			"stock_uom": UOM,
-		}
-	).insert(ignore_permissions=True)
+	values = {
+		"doctype": "Item",
+		"item_code": name,
+		"item_name": name,
+		"item_group": ITEM_GROUP,
+		"stock_uom": UOM,
+	}
+	if frappe.get_meta("Item").has_field("gst_hsn_code"):
+		values["gst_hsn_code"] = "84821020"
+	frappe.get_doc(values).insert(ignore_permissions=True)
 
 
 def _ensure_warehouse(name: str, company: str) -> str:
@@ -173,11 +179,10 @@ def _ensure_customer(name: str) -> str:
 	existing = frappe.db.exists("Customer", {"customer_name": name})
 	if existing:
 		return existing
-	return (
-		frappe.get_doc({"doctype": "Customer", "customer_name": name, "customer_type": "Company"})
-		.insert(ignore_permissions=True)
-		.name
-	)
+	values = {"doctype": "Customer", "customer_name": name, "customer_type": "Company"}
+	if frappe.get_meta("Customer").has_field("gst_category"):
+		values["gst_category"] = "Unregistered"
+	return frappe.get_doc(values).insert(ignore_permissions=True).name
 
 
 def _ensure_project(name: str, company: str) -> str:
@@ -869,3 +874,330 @@ class TestGetCustomerOutstandingDeliveryReturns(LedgerScopeTestCase):
 		got = self._outstanding(user)
 		self.assertAlmostEqual(got, self.DN_R1 + self.DN_R3, places=4)
 		self.assertLess(got, self._erpnext())
+
+
+class TestPaymentCalendarBankGlScope(LedgerScopeTestCase):
+	REFUSAL = "Selected bank balances are outside your permitted scope."
+	GL_ENTRY = "_JLS Bank GL Entry"
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		root = frappe.db.get_value("Account", {"account_name": ACCOUNT_ROOT_BS, "company": COMPANY_A})
+		cls.accounts = [
+			_ensure_account(name, COMPANY_A, parent_account=root, root_type="Asset", account_type="Bank")
+			for name in ("_JLS Bank A", "_JLS Bank B")
+		]
+		cls.book = frappe.get_doc(doctype="Finance Book", finance_book_name="_JLS Finance Book").insert().name
+		frappe.get_doc(
+			doctype="GL Entry", name=cls.GL_ENTRY, company=COMPANY_A, account=cls.accounts[0]
+		).db_insert()
+
+	def setUp(self):
+		super().setUp()
+		frappe.db.savepoint("jls_bank_scope")
+		frappe.clear_cache(user=USER_GL_FREE)
+		self._clear_request_cache()
+		self.addCleanup(self._clear_request_cache)
+		self.hooks = {name: {} for name in AUDITED_WILDCARD_HOOKS}
+		get_hooks = frappe.get_hooks
+
+		def get_permission_hooks(hook=None, *args, **kwargs):
+			if hook in self.hooks:
+				return self.hooks[hook]
+			return get_hooks(hook, *args, **kwargs)
+
+		hooks_patch = patch.object(frappe, "get_hooks", side_effect=get_permission_hooks)
+		hooks_patch.start()
+		self.addCleanup(hooks_patch.stop)
+		self.query_scripts = {}
+		script_patch = patch.object(
+			server_script_utils,
+			"get_server_script_map",
+			return_value={"permission_query": self.query_scripts},
+		)
+		script_patch.start()
+		self.addCleanup(script_patch.stop)
+
+	def tearDown(self):
+		super().tearDown()
+		frappe.db.rollback(save_point="jls_bank_scope")
+		frappe.clear_cache(user=USER_GL_FREE)
+
+	def test_gl_entry_user_permission_refuses(self):
+		self._permit("GL Entry", self.GL_ENTRY)
+		self._assert_refused()
+
+	def test_finance_book_user_permission_refuses(self):
+		self._permit("Finance Book", self.book)
+		self._assert_refused()
+
+	def test_company_user_permission_refuses_other_company(self):
+		self._permit("Company", COMPANY_B, applicable_for="GL Entry")
+		with patch.object(frappe, "logger") as logger:
+			self._assert_refused()
+		logger.return_value.debug.assert_any_call(
+			"bank_scope_refused doctype=GL Entry reason=%s", "company_scope"
+		)
+
+	def test_account_user_permission_refuses_partial_selection(self):
+		self._permit("Account", self.accounts[0], applicable_for="GL Entry")
+		with patch.object(frappe, "logger") as logger:
+			self._assert_refused()
+		logger.return_value.debug.assert_any_call(
+			"bank_scope_refused doctype=GL Entry reason=%s", "account_scope"
+		)
+
+	def test_no_user_permission_allows_selection(self):
+		self._assert_allowed()
+
+	def test_company_user_permission_allows_selected_company(self):
+		self._permit("Company", COMPANY_A, applicable_for="GL Entry")
+		self._assert_allowed()
+
+	def test_account_user_permissions_allow_all_selected_accounts(self):
+		self._permit_selected_accounts()
+		self._assert_allowed()
+
+	def test_account_user_permissions_allow_selecting_one_of_multiple_permitted_accounts(self):
+		self._permit_selected_accounts()
+		self._assert_allowed(self.accounts[:1])
+
+	def test_company_user_permissions_allow_each_permitted_company(self):
+		root = _ensure_account(ACCOUNT_ROOT_BS, COMPANY_B, is_group=1, root_type="Asset")
+		other_bank = _ensure_account(
+			"_JLS Bank C", COMPANY_B, parent_account=root, root_type="Asset", account_type="Bank"
+		)
+		self._permit("Company", COMPANY_A, applicable_for="GL Entry")
+		self._permit("Company", COMPANY_B, applicable_for="GL Entry")
+		# Check both companies so the order of the permissions does not matter.
+		self._assert_allowed()
+		self._assert_allowed([other_bank], company=COMPANY_B)
+
+	def test_company_and_account_user_permissions_allow_covered_selection(self):
+		self._permit("Company", COMPANY_A, applicable_for="GL Entry")
+		self._permit_selected_accounts()
+		self._assert_allowed()
+
+	def test_gl_entry_query_hook_refuses(self):
+		self.hooks["permission_query_conditions"]["GL Entry"] = ["custom_app.permissions.gl_query"]
+		self._assert_refused()
+
+	def test_gl_entry_has_permission_hook_refuses(self):
+		self.hooks["has_permission"]["GL Entry"] = ["custom_app.permissions.gl_permission"]
+		self._assert_refused()
+
+	def test_audited_wildcard_hooks_follow_installed_erpnext_major(self):
+		for name, paths in AUDITED_WILDCARD_HOOKS.items():
+			with self.subTest(hook=name), patch.dict(self.hooks[name], {"*": sorted(paths)}):
+				self._clear_request_cache()
+				if erpnext.__version__.split(".")[0] == "16":
+					with _as(USER_GL_FREE):
+						_ledger_access.assert_gl_entry_unscoped(COMPANY_A, self.accounts)
+				else:
+					self._assert_refused()
+
+	def test_unaudited_wildcard_hooks_refuse_on_v15_and_v16(self):
+		for version in ("15.0.0", "16.0.0"):
+			for name in AUDITED_WILDCARD_HOOKS:
+				with (
+					self.subTest(version=version, hook=name),
+					patch.object(erpnext, "__version__", version),
+					patch.dict(self.hooks[name], {"*": ["custom_app.permissions.any"]}),
+				):
+					self._clear_request_cache()
+					self._assert_refused()
+
+	def test_audited_wildcard_hooks_kept_on_v16_refuse(self):
+		self._permit("Company", COMPANY_A, applicable_for="GL Entry")
+		with (
+			patch.object(erpnext, "__version__", "16.0.0"),
+			patch.object(permission_hooks, "_restriction_configured", return_value=True) as restricted,
+		):
+			for name, paths in AUDITED_WILDCARD_HOOKS.items():
+				with self.subTest(hook=name), patch.dict(self.hooks[name], {"*": sorted(paths)}):
+					self._clear_request_cache()
+					restricted.reset_mock()
+					self._assert_refused()
+					restricted.assert_called_once_with()
+
+	def test_gl_entry_permission_query_server_script_refuses(self):
+		self.query_scripts["GL Entry"] = "_JLS Enabled Permission Query"
+		self._assert_refused()
+
+	def test_unrelated_permission_hooks_and_query_script_allow_selection(self):
+		self.hooks["permission_query_conditions"]["Sales Invoice"] = ["custom_app.permissions.invoice_query"]
+		self.hooks["has_permission"]["Sales Invoice"] = ["custom_app.permissions.invoice_permission"]
+		self.query_scripts["Sales Invoice"] = "_JLS Invoice Permission Query"
+		self._assert_allowed()
+
+	def test_gl_entry_owner_only_rights_refuse(self):
+		for right in ("read", "report", "select"):
+			with (
+				self.subTest(right=right),
+				patch.object(
+					frappe.permissions,
+					"get_role_permissions",
+					return_value=frappe._dict(read=1, has_if_owner_enabled=True, if_owner={right: 0}),
+				),
+			):
+				self._clear_request_cache()
+				self._assert_refused()
+
+	def test_gl_entry_owner_only_write_allows_selection(self):
+		with (
+			_as(USER_GL_FREE),
+			patch.object(
+				frappe.permissions,
+				"get_role_permissions",
+				return_value=frappe._dict(read=1, has_if_owner_enabled=True, if_owner={"write": 0}),
+			),
+		):
+			_ledger_access.assert_gl_entry_unscoped(COMPANY_A, self.accounts)
+
+	def test_gl_entry_share_without_role_read_refuses(self):
+		frappe.get_doc(
+			doctype="DocShare",
+			share_doctype="GL Entry",
+			share_name=self.GL_ENTRY,
+			user=USER_UNRESTRICTED,
+			read=1,
+		).db_insert()
+		with _as(USER_UNRESTRICTED):
+			self.assertTrue(frappe.has_permission("GL Entry", "read"))
+			self.assertFalse(frappe.permissions.get_role_permissions("GL Entry").get("read"))
+			self.assertEqual(reportview.build_match_conditions("GL Entry", as_condition=False), [])
+			with self.assertRaises(PermissionDeniedError):
+				_ledger_access.assert_gl_entry_unscoped(COMPANY_A, self.accounts)
+
+	def test_gl_entry_match_permission_error_becomes_scope_refusal(self):
+		with patch.object(reportview, "build_match_conditions", side_effect=frappe.PermissionError) as match:
+			for _ in range(10):
+				self._assert_refused()
+		match.assert_called_once_with("GL Entry", USER_GL_FREE, as_condition=False)
+
+	def test_gl_entry_scope_checks_run_once_and_account_coverage_is_rechecked(self):
+		filters = [{"Company": [COMPANY_A], "Account": self.accounts[:1]}]
+		with (
+			_as(USER_GL_FREE),
+			patch.object(frappe.permissions, "get_role_permissions", return_value={"read": 1}) as role_perms,
+			patch.object(_ledger_access, "effective_hooks", return_value={}) as hooks,
+			patch.object(server_script_utils, "get_server_script_map", return_value={}) as scripts,
+			patch.object(reportview, "build_match_conditions", return_value=filters) as match,
+		):
+			for _ in range(10):
+				_ledger_access.assert_gl_entry_unscoped(COMPANY_A, self.accounts[:1])
+				with self.assertRaises(PermissionDeniedError):
+					_ledger_access.assert_gl_entry_unscoped(COMPANY_A, self.accounts[1:])
+		role_perms.assert_called_once_with("GL Entry", user=USER_GL_FREE)
+		self.assertEqual(hooks.call_count, 2)
+		scripts.assert_called_once_with()
+		match.assert_called_once_with("GL Entry", USER_GL_FREE, as_condition=False)
+
+	def test_gl_entry_scope_cache_isolated_by_user_company_and_request(self):
+		with patch.object(reportview, "build_match_conditions", return_value=[]) as match:
+			with _as(USER_GL_FREE):
+				_ledger_access.assert_gl_entry_unscoped(COMPANY_A, self.accounts)
+				_ledger_access.assert_gl_entry_unscoped(COMPANY_B, self.accounts)
+			self.assertEqual(match.call_count, 2)
+			with _as(USER_UNRESTRICTED), self.assertRaises(PermissionDeniedError):
+				_ledger_access.assert_gl_entry_unscoped(COMPANY_A, self.accounts)
+			self._clear_request_cache()
+			match.side_effect = frappe.PermissionError
+			self._assert_refused()
+		self.assertEqual(match.call_count, 3)
+
+	def test_gl_entry_scope_logs_refusal_cause_without_error_log(self):
+		filters = [{"Finance Book": [self.book]}]
+		with (
+			patch.object(reportview, "build_match_conditions", return_value=filters) as match,
+			patch.object(frappe, "logger") as logger,
+			patch.object(frappe, "log_error") as log_error,
+		):
+			for _ in range(10):
+				self._assert_refused()
+		match.assert_called_once_with("GL Entry", USER_GL_FREE, as_condition=False)
+		logger.assert_called_once_with("payment_calendar")
+		logger.return_value.debug.assert_called_once_with(
+			"bank_scope_refused doctype=GL Entry reason=%s", "unsupported_match_option"
+		)
+		log_error.assert_not_called()
+
+	def test_v1_bank_read_refuses_before_summing_gl_entries(self):
+		self._permit("Finance Book", self.book)
+		with _as(USER_GL_FREE), self._bank_read_path() as amounts:
+			with self.assertRaises(PermissionDeniedError):
+				banks.read_bank_balances(COMPANY_A, self.accounts, frappe.utils.today())
+			amounts.assert_not_called()
+			with self.assertRaises(frappe.PermissionError) as error:
+				scope.normalize_scope(COMPANY_A, self.accounts)
+			self.assertEqual(str(error.exception), self.REFUSAL)
+
+	def test_cache_shadow_handles_bank_scope_refusal_on_repeated_runs(self):
+		try:
+			cache_shadow = importlib.import_module("jarvis.payment_calendar.cache_shadow")
+		except ModuleNotFoundError as exc:
+			if exc.name != "jarvis.payment_calendar.cache_shadow":
+				raise
+			self.skipTest("Payment Calendar cache_shadow is absent on this branch (version-15-hotfix).")
+		from jarvis.payment_calendar import cache_alerts
+
+		self._permit("Finance Book", self.book)
+		rows = [
+			{"kind": cache_shadow.cache_store.KIND_BANK, "account": self.accounts[0], "remaining": "0.00"}
+		]
+		payload = {"ple_book_flag": 0, "multibook_accounts": [], "precision": 2, "currency": "INR"}
+		anchor = frappe.utils.getdate()
+		with (
+			_as(USER_GL_FREE),
+			self._bank_read_path(),
+			patch.object(cache_shadow.cache_state, "cache_settings", return_value=frappe._dict(active=True)),
+			patch.object(cache_shadow.routing, "cache_build", return_value="test"),
+			patch.object(frappe, "log_error") as log_error,
+		):
+			records = [cache_shadow.night_oracle(COMPANY_A, "Bank", anchor, rows, payload) for _ in range(2)]
+			with patch.object(cache_alerts.cache_status, "oracle_records", return_value=records):
+				diffs = cache_alerts.recent_diffs()
+		self.assertEqual([r["outcome"] for r in records], ["not_compared"] * 2)
+		self.assertEqual([r["reason"] for r in records], ["error:PermissionDeniedError"] * 2)
+		self.assertEqual(diffs, [])
+		log_error.assert_not_called()
+
+	@staticmethod
+	def _clear_request_cache():
+		getattr(frappe.local, "request_cache", {}).clear()
+
+	def _permit(self, allow, value, *, applicable_for=None):
+		frappe.get_doc(
+			doctype="User Permission",
+			user=USER_GL_FREE,
+			allow=allow,
+			for_value=value,
+			apply_to_all_doctypes=int(applicable_for is None),
+			applicable_for=applicable_for,
+		).insert()
+		frappe.clear_cache(user=USER_GL_FREE)
+
+	def _permit_selected_accounts(self):
+		for account in self.accounts:
+			self._permit("Account", account, applicable_for="GL Entry")
+
+	def _assert_refused(self):
+		with _as(USER_GL_FREE), self.assertRaises(PermissionDeniedError):
+			_ledger_access.assert_gl_entry_unscoped(COMPANY_A, self.accounts)
+
+	def _assert_allowed(self, accounts=None, *, company=COMPANY_A):
+		if accounts is None:
+			accounts = self.accounts
+		with _as(USER_GL_FREE):
+			_ledger_access.assert_gl_entry_unscoped(company, accounts)
+			self.assertEqual(banks.validate_bank_accounts(company, accounts), accounts)
+
+	@contextlib.contextmanager
+	def _bank_read_path(self):
+		with (
+			patch.object(banks, "_bank_route", return_value=("one_pass", None)),
+			patch.object(banks, "bank_read_inputs", return_value=banks.BankReadInputs(True, 2, None)),
+			patch.object(banks, "one_pass_amounts", return_value=dict.fromkeys(self.accounts, 0)) as amounts,
+		):
+			yield amounts

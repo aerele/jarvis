@@ -15,22 +15,33 @@ A balance also sums GL Entries across every Cost Center, Project and Branch,
 so a User Permission on one of those dimensions has to be honoured by the
 caller (``assert_gl_balance_in_scope``).
 
+The v1 bank sum also checks that its company and account filters cover GL Entry's
+permission scope (``assert_gl_entry_unscoped``).
+
 The stock-quantity tools get the matching gate here: the Item, and the
 Warehouse together with its Company, must be readable by the caller.
 """
 
 from __future__ import annotations
 
+from contextlib import suppress
+
 import frappe
+from frappe import permissions
+from frappe.core.doctype.server_script import server_script_utils
 from frappe.core.doctype.user_permission.user_permission import get_user_permissions
+from frappe.desk import reportview
+from frappe.utils.caching import request_cache
 
 from jarvis.exceptions import PermissionDeniedError
+from jarvis.permission_hooks import effective_hooks
 from jarvis.tools._company_scope import assert_company_permitted
 
 _PARTY_REPORT = {
 	"Customer": "Accounts Receivable",
 	"Supplier": "Accounts Payable",
 }
+_BANK_SCOPE_REFUSAL = "Selected bank balances are outside your permitted scope."
 
 
 def _can_run_report(report_name: str) -> bool:
@@ -58,6 +69,20 @@ def assert_ledger_readable(party_type: str | None = None) -> None:
 			+ (f" or the {_PARTY_REPORT[party_type]} report" if party_type in _PARTY_REPORT else "")
 			+ ")"
 		)
+
+
+def assert_gl_entry_unscoped(company: str, accounts: list[str]) -> None:
+	"""Allow a bank sum only when its company and account filters cover GL Entry's scope."""
+	match_filters = _gl_entry_match_filters(frappe.session.user, company)
+	if match_filters is None:
+		raise PermissionDeniedError(_BANK_SCOPE_REFUSAL)
+	for options in match_filters:
+		if "Company" in options and company not in options["Company"]:
+			_log_bank_scope_refusal("company_scope")
+			raise PermissionDeniedError(_BANK_SCOPE_REFUSAL)
+		if "Account" in options and not set(accounts).issubset(options["Account"]):
+			_log_bank_scope_refusal("account_scope")
+			raise PermissionDeniedError(_BANK_SCOPE_REFUSAL)
 
 
 def assert_item_readable(item_code: str) -> None:
@@ -163,3 +188,33 @@ def assert_warehouse_named_if_restricted(warehouse: str | None) -> None:
 			"warehouse is required: your access is restricted by Warehouse User Permission, "
 			"so a rate across all warehouses can't be returned. Pass one of your permitted warehouses"
 		)
+
+
+@request_cache
+def _gl_entry_match_filters(user: str, company: str) -> list[dict[str, list[str]]] | None:
+	"""Cache filters or a refusal for the user and company across account checks."""
+	perms = permissions.get_role_permissions("GL Entry", user=user)
+	if not perms.get("read"):
+		return _log_bank_scope_refusal("role_read")
+	if {"read", "report", "select"}.intersection(perms.get("if_owner", {})):
+		return _log_bank_scope_refusal("if_owner")
+	for hook_name in ("permission_query_conditions", "has_permission"):
+		hooks = effective_hooks(hook_name, user) or {}
+		if hooks.get("GL Entry") or hooks.get("*"):
+			return _log_bank_scope_refusal(hook_name)
+	scripts = server_script_utils.get_server_script_map()
+	if scripts.get("permission_query", {}).get("GL Entry"):
+		return _log_bank_scope_refusal("permission_query_server_script")
+
+	try:
+		match_filters = reportview.build_match_conditions("GL Entry", user, as_condition=False)
+	except frappe.PermissionError:
+		return _log_bank_scope_refusal("match_permission_error")
+	if any(options.keys() - {"Company", "Account"} for options in match_filters):
+		return _log_bank_scope_refusal("unsupported_match_option")
+	return match_filters
+
+
+def _log_bank_scope_refusal(reason: str) -> None:
+	with suppress(Exception):
+		frappe.logger("payment_calendar").debug("bank_scope_refused doctype=GL Entry reason=%s", reason)

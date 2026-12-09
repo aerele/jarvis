@@ -18,7 +18,11 @@ from jarvis.payment_calendar.errors import MISSING_KEY as MISSING_INDEX_ERROR
 from jarvis.payment_calendar.errors import CalendarSourceUnavailable
 from jarvis.payment_calendar.permissions import require_company
 from jarvis.payment_calendar.sources import money
-from jarvis.tools._ledger_access import assert_gl_balance_in_scope, assert_ledger_readable
+from jarvis.tools._ledger_access import (
+	assert_gl_balance_in_scope,
+	assert_gl_entry_unscoped,
+	assert_ledger_readable,
+)
 
 # Accounts one bank read takes; `validate_bank_accounts` refuses more, and the shadow unit reads in chunks of it.
 MAX_BANK_ACCOUNTS = 50
@@ -53,6 +57,7 @@ def validate_bank_accounts(company: str, accounts: list[str]) -> list[str]:
 			raise frappe.ValidationError("Select enabled bank or cash ledger accounts from this company.")
 		if account.name not in names:
 			names.append(account.name)
+	assert_gl_entry_unscoped(company, names)
 	return names
 
 
