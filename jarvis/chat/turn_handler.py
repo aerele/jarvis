@@ -2982,7 +2982,7 @@ def _prepend_doc_context(user_message: str, context, conversation_id: str = "") 
 			"html; revisions: name + html - the tool returns the name); never publish "
 			"a hosted canvas embed or [embed] marker; no external resources."
 			" Exception: when the jarvis-dashboards skill routes the request to a Desk report or the Payment Calendar because the figure needs an exact source, answer with the reason and the link only, and do not call jarvis__save_dashboard."
-			" A one-off figure question asked here (for example an account balance as of a date) also follows the jarvis-dashboards skill: answer with the exact figure and the Desk report link from that skill, and do not call jarvis__save_dashboard."
+			" A one-off figure question asked here (for example an account balance as of a date) also follows the jarvis-dashboards skill: answer with the exact figure. When the figure comes from jarvis__get_balance_on, give its `currency`. If `currency` is null, say the currency is unknown. Otherwise, say whether the figure is in the account currency (`in_account_currency` true) or the company currency (false). If `currency_note` is set, explain it in one plain sentence; never quote it. Give the Desk report link only if that skill gives one. Do not call jarvis__save_dashboard."
 			" Live data sources MUST be "
 			"declared inside the HTML exactly as "
 			'<script type="application/json" id="jarvis-sources">{"sources":[{'
