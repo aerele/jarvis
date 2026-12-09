@@ -3271,7 +3271,7 @@ class TestFT5ChatWorkerPoolAwareness(_RT3SettingsTestCase):
 	def test_session_model_for_subscription_pool_with_no_pin_resets_to_the_agent_default(self):
 		"""A pool that keeps the Bifrost + cliproxy sidecars RESETS the session too.
 
-		It used to name the bare placeholder "jarvis-pool". On openclaw 2026.11 a bare id is
+		It used to name the bare placeholder "jarvis-pool". On the 2026.11 agent runtime a bare id is
 		attached to the first provider that could host it, and a pool that also holds API-key
 		models renders those as their own providers ("anthropic-0", ...), so the placeholder
 		became "anthropic-0/jarvis-pool" and the first message of every new chat failed with

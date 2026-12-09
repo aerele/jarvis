@@ -675,7 +675,7 @@ _PROVIDER_LABEL_TO_AGENT_ID = {
 #
 # No turn names it any more: an unpinned pool resets the session to the container's default
 # (see _session_model_for), because a bare id is resolved against the wrong provider on
-# openclaw 2026.11. What is left is the name the gateway reports for such a turn, which the
+# the 2026.11 agent runtime. What is left is the name the gateway reports for such a turn, which the
 # usage record keeps as its "pool auto-routed" bucket (chat/usage.py), and the name of the
 # legacy pins the pin sweep clears.
 POOL_VIRTUAL_MODEL = "jarvis-pool"
@@ -911,7 +911,7 @@ def _session_model_for(conv) -> tuple[str | None, str | None]:
 	A pool that keeps the Bifrost + cliproxy sidecars resets too. It used to get "jarvis-pool"
 	by name, which Bifrost's catch-all rule expands into the failover chain, and that worked
 	while the placeholder was the only model the container could resolve it against. On
-	openclaw 2026.11 a bare id is attached to the first provider that could host it, and a
+	the 2026.11 agent runtime a bare id is attached to the first provider that could host it, and a
 	pool that also holds API-key models renders those as their own providers ("anthropic-0",
 	...): the placeholder became "anthropic-0/jarvis-pool" and the first message of every new
 	chat failed with "Unknown model", while a model picked by hand (a real id) worked. The
