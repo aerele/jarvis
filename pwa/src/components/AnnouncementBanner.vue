@@ -2,18 +2,22 @@
 // AnnouncementBanner (PWA): the fleet-wide operator announcement as a soft strip,
 // mounted at the app shell (App.vue) next to InstallBanner. Hand-rolled markup -
 // the PWA has no reusable Banner.vue - but the same guarantees as the desktop SPA:
-// title/body render as PLAIN TEXT via {{ }} (never v-html), and the CTA is
+// the title renders as PLAIN TEXT via {{ }}; the body is markdown and renders
+// through the shared renderMarkdown, which escapes the whole source first, only
+// then builds its own tags, and links only http(s) targets. The CTA is
 // scheme-gated (isSafeLink) with rel="noopener noreferrer". Dismiss snoozes
 // per-device (announcementGate.dismissAnnouncement); the reactive showAnnouncement
 // hides it. Visibility (yield to InstallBanner + a signed-out visitor) is the
 // caller's v-if in App.vue.
 import { bannerToneFor, isSafeLink } from "@shared/announcementNudge";
+import { renderMarkdown } from "@shared/markdown.js";
 import { announcement, dismissAnnouncement } from "../announcementGate";
 
 // `announcement` is the stable, non-reactive boot payload, so these are plain
 // consts, not computed().
 const tone = bannerToneFor(announcement);
 const showLink = isSafeLink(announcement.link_url);
+const messageHtml = renderMarkdown(announcement.message);
 </script>
 
 <template>
@@ -56,7 +60,7 @@ const showLink = isSafeLink(announcement.link_url);
 		</svg>
 		<div class="jv-an-body">
 			<div v-if="announcement.title" class="jv-an-title">{{ announcement.title }}</div>
-			<div v-if="announcement.message" class="jv-an-msg">{{ announcement.message }}</div>
+			<div v-if="messageHtml" class="jv-an-msg" v-html="messageHtml"></div>
 		</div>
 		<div class="jv-an-actions">
 			<a
@@ -133,6 +137,35 @@ const showLink = isSafeLink(announcement.link_url);
 	font-size: 13px;
 	line-height: 1.4;
 	color: var(--ink7);
+}
+/* The rendered markdown body: v-html'd nodes carry no scope attribute, so they are
+   styled via :deep(). Compact spacing keeps a short notice reading as a strip. */
+.jv-an-msg :deep(p) {
+	margin: 0;
+}
+.jv-an-msg :deep(p + p),
+.jv-an-msg :deep(ul),
+.jv-an-msg :deep(ol) {
+	margin-top: 4px;
+}
+.jv-an-msg :deep(ul),
+.jv-an-msg :deep(ol) {
+	margin-bottom: 0;
+	padding-left: 18px;
+}
+.jv-an-msg :deep(strong) {
+	font-weight: 600;
+	color: var(--ink9);
+}
+.jv-an-msg :deep(a) {
+	color: inherit;
+	text-decoration: underline;
+}
+.jv-an-msg :deep(code) {
+	font-size: 0.95em;
+	padding: 0 3px;
+	border-radius: 4px;
+	background: color-mix(in srgb, var(--ink9) 8%, transparent);
 }
 .jv-an-actions {
 	display: flex;
