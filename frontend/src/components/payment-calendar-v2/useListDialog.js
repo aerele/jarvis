@@ -126,11 +126,13 @@ export function useListDialog(request, onRefused) {
 	}
 
 	function refuse(args, issue) {
+		if (issue.code === "ledger_scope") stop();
 		if (issue.code === "cursor_stale" && args.cursor) {
 			replace({ ...args, cursor: null });
 			return;
 		}
-		if (TOAST_ERRORS.includes(issue.code)) onRefused(issue.code);
+		if (issue.code === "ledger_scope" || TOAST_ERRORS.includes(issue.code))
+			onRefused(issue.code);
 		list.value = null;
 		error.value = issue;
 		refreshFailed.value = false;

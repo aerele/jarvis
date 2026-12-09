@@ -53,9 +53,10 @@ _OPS = ("get_overview", "get_calendar", "get_list")
 _REPORTS = ("Accounts Payable", "Accounts Receivable")
 _SALES_TYPES = ("Customer", "Sales Invoice")
 _REDIS_ERRORS = (RedisConnectionError, RedisTimeoutError)
-_REFUSALS = (frappe.PermissionError, frappe.DoesNotExistError, PermissionDeniedError)
+_REFUSALS = (frappe.PermissionError, frappe.DoesNotExistError, PermissionDeniedError, errors.LedgerScoped)
 _CACHED_ERRORS = {
 	"forbidden": frappe.PermissionError,
+	"ledger_scope": errors.LedgerScoped,
 	"side_forbidden": errors.SideForbidden,
 	"hidden_by_mask": errors.HiddenByMask,
 	"invalid_request": errors.InvalidRequest,

@@ -39,6 +39,10 @@ const EXPORT_CODES = [
 ];
 
 export function exportErrorText(code) {
+	if (code === "ledger_scope")
+		return __(
+			"This export is not available. Your User Permissions limit the ledger entries that you can see."
+		);
 	return EXPORT_CODES.includes(code)
 		? listErrorText(code)
 		: __("Unable to export payment data. Please try again.");

@@ -2297,6 +2297,8 @@ find the related metrics. A repeat alert for the same kind and company usually a
 | `refresh_overdue` | Check `last_delta_at` and the month compute job after 15 minutes in `refreshing`. Queue a delta if it has stopped. |
 | `scheduler_down` | After the switch, run `bench --site "$SITE" doctor` and check the scheduler and the workers for the job type in the alert. |
 | `export_failed` | Check the export failure code and the `long` worker. For a `janitor_path` or `janitor_shared_url` message, use the file procedure below. |
+| `export_revoke_failed` | Check the Payment Calendar log for the failure class. For `migrate`, check the retained File query. For `enqueue`, check the queue. For `revoke`, check the worker and use the file procedure below if a path is invalid or shared. After you correct the cause, run `revoke_scoped` for the affected user or rerun `enqueue_retained_export_revocations` to queue a check for all owners. |
+| `ledger_scope_failed` | Check the database and Payment Ledger Entry link-field configuration for the reported failure class. When the rule can read the permissions again, retry the Payment Calendar request. |
 | `updating_cap` | Check whether deltas advance `ple_wm`. Restore the delta so the next read can check the backlog again. |
 | `compute_failed` | Check the `default` worker for the failure class. Correct the cause and retry the read after the backoff, which can last 15 minutes. |
 | `precision_excess` | Ask the accounting administrator to check source amount precision against System Settings and the company currency format. |
@@ -2390,9 +2392,14 @@ next waiting export. If a wait exceeds 25 minutes or a running export loses its 
 
 The File row is in `Home/Jarvis Payment Calendar Exports`. The completed CSV is at
 `private/files/<slug>-<32 hex>.csv` under the site's directory. The retention is the value of
-`delete_background_exported_reports_after` in hours, or 48 hours by default. The janitor deletes expired
-exports with a valid file mark. It also deletes `.part` files more than 2 hours old from
-`private/jarvis_pcal_export/`.
+`delete_background_exported_reports_after` in hours, or 48 hours by default. New File rows use the
+name `pcal2-<company digest>-<signature>` to identify the source company. After a User Permission change
+or a migration, the revocation job deletes the File row and disk file if the ledger rule refuses access.
+If the source company cannot be verified, the job removes the export when a Company permission applies.
+A saved link follows standard Frappe download permissions until revocation or retention cleanup deletes the file.
+
+The janitor deletes expired exports with a valid file mark. It also deletes signed orphan CSVs more than
+2 hours old from `private/files/` and `.part` files more than 2 hours old from `private/jarvis_pcal_export/`.
 
 For `janitor_path` or `janitor_shared_url`, the janitor leaves the File row and the disk file in place.
 Use the following steps for a confirmed export. The same steps apply after a key rotation leaves an expired

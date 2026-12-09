@@ -189,7 +189,7 @@ describe("Payment Calendar v2 list dialog", () => {
 		expect(exportList).not.toHaveBeenCalled();
 	});
 
-	it("makes a single background export, polls after close and offers the finished file", async () => {
+	it("makes a single background export, stops polling when the dialog closes", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 		exportList.mockResolvedValue(fixture("F58"));
 		getExportStatus
@@ -209,14 +209,45 @@ describe("Payment Calendar v2 list dialog", () => {
 			"you will get a Jarvis notification with the download link when it is ready"
 		);
 		expect(text()).not.toContain("email");
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(getExportStatus).toHaveBeenCalledOnce();
 		button("Close").click();
 		await flushPromises();
 		await vi.advanceTimersByTimeAsync(10000);
-		expect(getExportStatus).toHaveBeenCalledTimes(2);
-		expect(pushToast).toHaveBeenCalledWith({
-			title: "Export ready.",
-			onClick: expect.any(Function),
-		});
+		expect(getExportStatus).toHaveBeenCalledOnce();
+		expect(pushToast).not.toHaveBeenCalled();
+	});
+
+	it("does not start a poll when the export response arrives after close", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		let resolveExport;
+		exportList.mockImplementation(() => new Promise((resolve) => (resolveExport = resolve)));
+		getExportStatus.mockResolvedValue(fixture("F54"));
+		await show();
+		button("Export CSV").click();
+		expect(exportList).toHaveBeenCalledOnce();
+		button("Close").click();
+		await flushPromises();
+		resolveExport(fixture("F58"));
+		await flushPromises();
+		await vi.advanceTimersByTimeAsync(10000);
+		expect(getExportStatus).not.toHaveBeenCalled();
+	});
+
+	it.each(["list", "export", "poll"])("emits a ledger refusal from %s", async (source) => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const refusal = { ok: false, code: "ledger_scope", retryable: false };
+		if (source === "list") getList.mockResolvedValue(refusal);
+		if (source === "export") exportList.mockResolvedValue(refusal);
+		if (source === "poll") {
+			exportList.mockResolvedValue(fixture("F58"));
+			getExportStatus.mockResolvedValue(refusal);
+		}
+		await show();
+		if (source !== "list") button("Export CSV").click();
+		await flushPromises();
+		if (source === "poll") await vi.advanceTimersByTimeAsync(5000);
+		expect(wrapper.getComponent(ListDialog).emitted("refused")).toEqual([["ledger_scope"]]);
 	});
 
 	it("reports the server rate limit as a toast", async () => {

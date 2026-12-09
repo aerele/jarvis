@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { expandFixture } from "@/api/paymentCalendarV2Stub";
 import { paymentFormatter } from "@/pages/payment-calendar-v2/format";
-import { listErrorText, listTabs, termLabel } from "./listCopy.js";
+import { exportErrorText, listErrorText, listTabs, termLabel } from "./listCopy.js";
 
 const format = paymentFormatter(expandFixture("F02").data.formats, "INR");
 
 describe("list copy", () => {
+	it("explains why ledger permissions prevent export", () => {
+		expect(exportErrorText("ledger_scope")).toBe(
+			"This export is not available. Your User Permissions limit the ledger entries that you can see."
+		);
+	});
+
 	it.each([
 		["advance", "payable", "Advance"],
 		["unallocated_payment", "receivable", "Unallocated Payment"],

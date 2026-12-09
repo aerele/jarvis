@@ -240,8 +240,9 @@ def export_list(
 		order=order,
 		currency=currency,
 	)
+	gate = pcal_gate.entry(request.company)
 	export.rate_limit(frappe.session.user)
-	return export.export_list(pcal_gate.entry(request.company), request)
+	return export.export_list(gate, request)
 
 
 @frappe.whitelist(methods=["POST"])

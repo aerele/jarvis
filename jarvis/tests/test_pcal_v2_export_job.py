@@ -71,11 +71,13 @@ class TestExportLanguage(TestCase):
 			return 0
 
 		run.write.side_effect = write
+		db = Mock()
+		db.sql.return_value = [("REPEATABLE-READ",)]
 		with (
 			patch.object(frappe, "local", SimpleNamespace(lang="en", job=job)),
 			patch.object(frappe, "session", SimpleNamespace(user=worker)),
 			patch.object(frappe, "set_user", side_effect=lambda user: setattr(frappe.session, "user", user)),
-			patch.object(frappe, "db", Mock()),
+			patch.object(frappe, "db", db),
 			patch.object(export_job, "refresh_actor_access"),
 			patch.object(export_job, "_ExportRun", return_value=run),
 			patch.object(export_job, "_record", return_value=record),
@@ -139,7 +141,7 @@ class _QueueCase(V2ApiCase):
 		self.alert = self.enterContext(patch.object(metrics, "queue_alert", wraps=metrics.queue_alert))
 		self.enterContext(patch.object(metrics, "flush_alerts"))
 
-	def record(self, *, user=None, age=0, attempt=0, state="queued"):
+	def record(self, *, user=None, age=0, attempt=0, state="queued", args=None):
 		user = user or self.user
 		export_id = f"pcx-{uuid4().hex[:16]}"
 		status = keys.export_status_key(export_id)
@@ -150,7 +152,7 @@ class _QueueCase(V2ApiCase):
 			export_id,
 			user=user,
 			owner=keys.user_hash(user),
-			args=json.dumps(self.args),
+			args=json.dumps(args or self.args),
 			state=state,
 			rows=1,
 			queued_at=(CLOCK - timedelta(seconds=age)).isoformat(),
@@ -171,8 +173,8 @@ class _QueueCase(V2ApiCase):
 	def waiting(self):
 		return [value.decode() for value in self.cache.execute_command("LRANGE", self.wait, 0, -1)]
 
-	def running(self, *, age=0):
-		export_id = self.record(attempt=1, state="running")
+	def running(self, *, age=0, args=None):
+		export_id = self.record(attempt=1, state="running", args=args)
 		self.save(export_id, run="old-run", heartbeat=int(export_job.time()) - age)
 		self.cache.set(self.slots[0], export_id)
 		return export_id
@@ -185,6 +187,11 @@ class _QueueCase(V2ApiCase):
 
 
 class TestExportQueue(_QueueCase, TestCase):
+	def status_args(self):
+		company = frappe.db.get_value("Company", {}, "name")
+		self.assertTrue(company, "The status gate needs a test company.")
+		return {**self.args, "company": company}
+
 	def test_release_hands_slot_to_wait_head(self):
 		first = self.record()
 		head = self.record()
@@ -227,18 +234,19 @@ class TestExportQueue(_QueueCase, TestCase):
 		self.assertEqual(self.waiting(), [new])
 
 	def test_stale_heartbeat_reports_failed(self):
-		expired = self.running(age=constants.EXPORT_STALE_S + 1)
+		expired = self.running(age=constants.EXPORT_STALE_S + 1, args=self.status_args())
 		response = export.export_status(expired)
 		self.assertEqual(response["state"], "failed")
 		self.assertEqual(response["code"], "internal_error")
 		self.assert_failed(expired)
 
 	def test_status_poll_kicks_orphan(self):
-		orphan = self.record()
+		args = self.status_args()
+		orphan = self.record(args=args)
 		response = api_v2.get_export_status(orphan)
 		self.assertTrue(response["ok"])
 		self.assertEqual(response["data"]["state"], "queued")
-		self.enqueue.assert_called_once_with(self.user, orphan, self.args, 1)
+		self.enqueue.assert_called_once_with(self.user, orphan, args, 1)
 
 	def test_status_rejects_other_owner_before_queue_changes(self):
 		export_id = self.record(user="_JPC2_other_owner")
@@ -603,6 +611,26 @@ class TestExportWorker(_FileCase, TestCase):
 		self.can_export.assert_any_call("Journal Entry")
 		self.assertEqual(list(self.temp_stage.iterdir()), [])
 
+	def test_worker_rechecks_export_right_for_written_voucher_type(self):
+		self.control.fetchmany.side_effect = self.one_chunk(_row("JE-fixture", JE))
+		self.entry.return_value = replace(self.gate, voucher_doctypes=(JE,))
+		write = export_job._ExportRun.write
+
+		def remove_export_right(run, args, estimated):
+			count = write(run, args, estimated)
+			self.assertEqual(count, 1)
+			self.can_export.side_effect = lambda doctype: doctype != JE
+			return count
+
+		with (
+			patch.object(export_job._ExportRun, "write", remove_export_right),
+			patch.object(export_job._ExportRun, "publish", autospec=True) as publish,
+		):
+			self.assert_failed(self.run_export(), "export_not_permitted")
+			publish.assert_not_called()
+		self.assertEqual([call.args[0] for call in self.can_export.call_args_list].count(JE), 2)
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+
 	def company_party_gate(self, allowed_companies, read_values, *, book_party=None):
 		self.gate = replace(self.gate, actor="_JPC2_company_permission_actor")
 		self.entry.return_value = self.gate
@@ -745,7 +773,7 @@ class TestExportWorker(_FileCase, TestCase):
 				with self.path_for(export_id).open(encoding="utf-8-sig", newline="") as exported:
 					_, row = csv.reader(exported)
 				self.assertEqual(row[0], "PI-visible")
-				self.can_export.assert_called_once_with(PI)
+				self.assertEqual(self.can_export.call_args_list, [call(PI), call(PI)])
 
 	def test_restricted_export_sort_ignores_hidden_types(self):
 		self.route.return_value = False, ["row_scope"]
@@ -764,7 +792,7 @@ class TestExportWorker(_FileCase, TestCase):
 		effective_sort.assert_called_once()
 		self.assertEqual(effective_sort.call_args.args[:4], ("party", "desc", {}, {PI}))
 		self.hidden.assert_any_call(self.gate, "Payable", [PI])
-		self.can_export.assert_called_once_with(PI)
+		self.assertEqual(self.can_export.call_args_list, [call(PI), call(PI)])
 
 	def test_restricted_visible_journal_without_export_permission_fails(self):
 		self.route.return_value = False, ["row_scope"]
@@ -821,7 +849,7 @@ class TestExportWorker(_FileCase, TestCase):
 		self.cache.set(self.slots[1], "held")
 		self.cache.execute_command("RPUSH", self.wait, next_id)
 		self.run_export(export_id)
-		self.assert_failed(export_id)
+		self.assert_failed(export_id, "temporarily_unavailable")
 		self.assertEqual(self.cache.mget(self.slots), [next_id.encode(), b"held"])
 		self.enqueue.assert_called_once_with("_JPC2_next", next_id, self.args, 1)
 		export_job.run_export(self.user, export_id, self.args, 1)
@@ -852,8 +880,13 @@ class TestExportWorker(_FileCase, TestCase):
 			("open", self.open),
 		):
 			order.attach_mock(stub, name)
-		self.run_export()
-		self.assertEqual([entry[0] for entry in order.mock_calls], ["refresh", "entry", "route", "open"])
+		with patch.object(frappe.db, "rollback", wraps=frappe.db.rollback) as rollback:
+			order.attach_mock(rollback, "rollback")
+			self.run_export()
+		self.assertEqual(
+			[entry[0] for entry in order.mock_calls],
+			["refresh", "entry", "route", "open", "rollback", "refresh", "entry"],
+		)
 
 	def test_failure_rollback_before_file_row_check(self):
 		order = Mock()
@@ -865,7 +898,7 @@ class TestExportWorker(_FileCase, TestCase):
 			order.attach_mock(rollback, "rollback")
 			order.attach_mock(discard, "discard")
 			self.assert_failed(self.run_export())
-		self.assertEqual([entry[0] for entry in order.mock_calls][:2], ["rollback", "discard"])
+		self.assertEqual([entry[0] for entry in order.mock_calls][-2:], ["rollback", "discard"])
 
 	def test_slot_expired_in_queue_reclaimed_by_job(self):
 		export_id = self.record(attempt=1)
@@ -1031,6 +1064,7 @@ class TestExportJanitor(_FileCase, TestCase):
 			)
 		)
 		self.enterContext(patch.object(export_job, "_kick_waiting"))
+		self.enterContext(patch.object(export_job, "_sweep_orphaned_exports"))
 		self.enterContext(patch.object(frappe, "enqueue"))
 
 	def file(self, *, marked=True, age=49, url=None, link=False, content=None, thumbnail=None):

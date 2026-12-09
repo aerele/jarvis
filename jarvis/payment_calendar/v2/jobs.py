@@ -186,6 +186,7 @@ def enqueue_restricted(user, company, op, args, key, job_id):
 
 
 EXPORT_METHOD = "jarvis.payment_calendar.v2.export_job.run_export"
+EXPORT_REVOCATION_METHOD = "jarvis.payment_calendar.v2.export_job.revoke_scoped"
 
 
 def enqueue_export(user, export_id, args, attempt):
@@ -203,6 +204,15 @@ def enqueue_export(user, export_id, args, attempt):
 			attempt=attempt,
 		)
 		is not None
+	)
+
+
+def enqueue_export_revocation(user, token):
+	frappe.enqueue(
+		EXPORT_REVOCATION_METHOD,
+		job_id=f"pcal2-export-revoke:{token}",
+		user=user,
+		queue_token=token,
 	)
 
 

@@ -18,6 +18,7 @@ from jarvis.payment_calendar.open_index import metrics
 from jarvis.payment_calendar.v2 import constants, errors, keys, secret
 
 ERROR_CASES = (
+	(errors.LedgerScoped, "ledger_scope", "forbidden", False),
 	(errors.InvalidRequest, "invalid_request", "invalid", False),
 	(frappe.ValidationError, "invalid_request", "invalid", False),
 	(frappe.PermissionError, "forbidden", "forbidden", False),

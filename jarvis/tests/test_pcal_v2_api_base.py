@@ -51,6 +51,7 @@ RETRYABLE = {
 	"temporarily_unavailable": True,
 	"invalid_request": False,
 	"forbidden": False,
+	"ledger_scope": False,
 	"internal_error": True,
 	"network_error": True,
 }

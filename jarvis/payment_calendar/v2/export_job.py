@@ -10,7 +10,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 from functools import partial
-from hashlib import md5
+from hashlib import md5, sha256
 from pathlib import Path
 from secrets import token_hex
 from threading import Event, Thread
@@ -23,7 +23,7 @@ from frappe.utils.background_jobs import is_job_enqueued
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
-from jarvis.payment_calendar import pcal_gate
+from jarvis.payment_calendar import pcal_gate, redis_slots
 from jarvis.payment_calendar.access import refresh_actor_access
 from jarvis.payment_calendar.open_index import metrics
 from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_ITEM, INVOICE_DOCTYPE
@@ -46,6 +46,7 @@ from jarvis.payment_calendar.v2.args import validate
 from jarvis.payment_calendar.v2.errors import (
 	ExportNotPermitted,
 	HiddenByMask,
+	LedgerScoped,
 	SideForbidden,
 	TemporarilyUnavailable,
 )
@@ -55,6 +56,9 @@ _FILE_PREFIX = "/private/files/"
 _REDIS_ERRORS = (RedisConnectionError, RedisTimeoutError)
 _EXPIRED_FILE_CURSOR = "jarvis:pcal2:export:expired_file_cursor"
 _EXPIRED_FILE_BATCH = 500
+_EXPORT_FILE_ID_RE = re.compile(r"pcal2-([0-9a-f]{64})-([0-9a-f]{16})")
+_EXPORT_FILE_GLOB = "*-" + "[0-9a-f]" * 32 + ".csv"
+_REVOKE_QUEUE_TTL_S = 2 * 60 * 60
 
 # Scripts use status (or the status prefix), wait list, then site slots.
 _QUEUE = """
@@ -402,8 +406,12 @@ def run_export(user, export_id, args, attempt):
 			refresh_actor_access()
 			count = run.write(args, int(record["rows"]))
 			run.heartbeat.check()
+			_begin_publication()
+			refresh_actor_access()
+			run.recheck(args.side.capitalize())
 			run.publish()
 			run.heartbeat.check()
+			pcal_gate.require_ledger(run.company, user, lock=True)
 			frappe.db.commit()
 		run.complete(count, record["expires_at"])
 	except _StopRun:
@@ -457,6 +465,34 @@ def is_jarvis_file(file_name) -> bool:
 	return any(hmac.compare_digest(mark, _mark(key, rand)) for key in secret.candidates(_SECRET_LABEL))
 
 
+def export_file_filters():
+	return {
+		"folder": _folder(),
+		"is_private": 1,
+		"is_folder": 0,
+		"attached_to_doctype": ("is", "not set"),
+		"attached_to_name": ("is", "not set"),
+	}
+
+
+def retained_export_file(url, *, owner=None):
+	from jarvis.payment_calendar.v2 import export
+
+	name = _export_url_name(url)
+	if not name:
+		return None
+	filters = export_file_filters() | {"file_url": url, "file_name": name}
+	if owner is not None:
+		filters["owner"] = owner
+	file = frappe.db.get_value(
+		"File", filters, ["name", "file_name", "creation"], order_by="creation asc", as_dict=True
+	)
+	if not file or file.creation <= now_datetime() - export.retention():
+		return None
+	path = _checked_path(name, url)
+	return file if path and path.is_file() else None
+
+
 def janitor():
 	"""Wake orphaned jobs and remove expired exports from this site."""
 	_best_effort(_kick_waiting)
@@ -472,9 +508,86 @@ def janitor():
 				_best_effort(frappe.db.rollback)
 				_warn("janitor", exc)
 		_sweep_stage()
+		frappe.db.rollback()
+		_sweep_orphaned_exports()
 	finally:
 		_best_effort(metrics.flush_alerts)
 		metrics.metrics_line("export_janitor", "", shared_hash=shared_hashes)
+
+
+def enqueue_revocation(user):
+	"""Queue one waiting revocation per user, even when an import commits each row."""
+	key = _revocation_key(user)
+	token = token_hex(16)
+	if not frappe.cache.set(key, token, nx=True, ex=_REVOKE_QUEUE_TTL_S):
+		return
+	try:
+		jobs.enqueue_export_revocation(user, token)
+	except Exception:
+		_best_effort(_clear_revocation, user, token)
+		raise
+
+
+def _revocation_key(user):
+	return frappe.cache.make_key(f"jarvis:pcal2:export:revoke:{keys.user_hash(user)}")
+
+
+def _clear_revocation(user, token):
+	frappe.cache.eval(redis_slots.RELEASE, 1, _revocation_key(user), token)
+
+
+def revoke_scoped(user, *, queue_token=None):
+	"""Delete retained calendar exports after a User Permission change."""
+	try:
+		if queue_token is not None:
+			_best_effort(_clear_revocation, user, queue_token)
+			# Start a fresh read view after releasing the queue marker.
+			frappe.db.rollback()
+		files = frappe.get_all(
+			"File",
+			filters=export_file_filters() | {"owner": user},
+			fields=["name", "file_name", "owner"],
+			order_by="name",
+		)
+		frappe.db.rollback()
+		for file in files:
+			try:
+				if is_jarvis_file(file.file_name):
+					_delete_export(file, revoke=True)
+			except Exception as exc:
+				_best_effort(frappe.db.rollback)
+				_report_revocation_failure(exc)
+	except Exception as exc:
+		_best_effort(frappe.db.rollback)
+		_report_revocation_failure(exc)
+		raise
+	finally:
+		_best_effort(metrics.flush_alerts)
+
+
+def _report_revocation_failure(exc):
+	_warn("revoke", exc)
+	_best_effort(metrics.queue_alert, "export_revoke_failed", "", f"revoke class={type(exc).__name__}")
+
+
+def _begin_publication():
+	isolation, restore = _read_session_isolation()
+	# Rollback starts the next transaction. Its gap locks need repeatable read.
+	frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+	try:
+		frappe.db.rollback()
+	finally:
+		_best_effort(frappe.db.sql, restore, (isolation,))
+
+
+def _read_session_isolation():
+	try:
+		isolation = frappe.db.sql("SELECT @@SESSION.transaction_isolation")[0][0]
+	except frappe.db.OperationalError as exc:
+		if exc.args[0] != 1193:  # ER_UNKNOWN_SYSTEM_VARIABLE on MariaDB before 11.1
+			raise
+		return frappe.db.sql("SELECT @@SESSION.tx_isolation")[0][0], "SET SESSION tx_isolation = %s"
+	return isolation, "SET SESSION transaction_isolation = %s"
 
 
 def _eval(script, queue, *values):
@@ -561,9 +674,13 @@ def _company(record):
 
 
 def _failure_code(exc):
+	if isinstance(exc, LedgerScoped):
+		return "ledger_scope"
 	if isinstance(exc, (ExportNotPermitted, HiddenByMask, SideForbidden, frappe.PermissionError)):
 		return "export_not_permitted"
-	if isinstance(exc, (TemporarilyUnavailable, *_REDIS_ERRORS)):
+	if isinstance(
+		exc, (TemporarilyUnavailable, frappe.QueryDeadlockError, frappe.QueryTimeoutError, *_REDIS_ERRORS)
+	):
 		return "temporarily_unavailable"
 	return "internal_error"
 
@@ -571,7 +688,13 @@ def _failure_code(exc):
 def _failure_notice(user, company, code):
 	# A poll or janitor can fail an export without running under its owner.
 	lang = _best_effort(translate.get_user_lang, user) or "en"
-	subject = _("Payment Calendar export failed. Please try again.", lang=lang)
+	if code == "ledger_scope":
+		subject = _(
+			"This export is not available. Your User Permissions limit the ledger entries that you can see.",
+			lang=lang,
+		)
+	else:
+		subject = _("Payment Calendar export failed. Please try again.", lang=lang)
 	_best_effort(_notice, user, subject)
 	_best_effort(metrics.queue_alert, "export_failed", company, code)
 	_best_effort(metrics.flush_alerts)
@@ -676,6 +799,7 @@ class _ExportRun:
 		self.token = token_hex(16)
 		self.heartbeat = _Heartbeat(export_id, self.token)
 		self.company = ""
+		self.export_types = set()
 		self.part = None
 		self.final = None
 		self.active = False
@@ -706,16 +830,23 @@ class _ExportRun:
 			frappe.db.rollback()
 		return self._write_snapshot(args, estimated)
 
-	def _write_snapshot(self, args, estimated):
+	def recheck(self, side):
 		from jarvis.payment_calendar.v2 import export
 
 		try:
 			gate = pcal_gate.entry(self.company)
 		except frappe.DoesNotExistError:
 			raise ExportNotPermitted from None
-		side = args.side.capitalize()
 		if side not in gate.allowed_sides:
 			raise ExportNotPermitted
+		export._check_export_types(self.export_types)
+		return gate
+
+	def _write_snapshot(self, args, estimated):
+		from jarvis.payment_calendar.v2 import export
+
+		side = args.side.capitalize()
+		gate = self.recheck(side)
 		version = snapshot.build_version(snapshot.stamp(self.company))
 		with closing(frappe.db.get_connection()) as conn:
 			with conn.cursor() as cursor:
@@ -733,7 +864,9 @@ class _ExportRun:
 				# Row gates use the main connection. Release its older read snapshot first.
 				frappe.db.rollback()
 			rows = _ExportRows(gate, args, snap, conn, allowed, check_heartbeat=self.heartbeat.check)
-			return self._write_csv(rows, estimated)
+			count = self._write_csv(rows, estimated)
+			self.export_types = rows.export_types
+			return count
 
 	def _snapshot_allowed(self, gate, version, current, conn):
 		allowed, reasons = pcal_gate.unrestricted(self.company, current, conn=conn, actor=gate.actor)
@@ -788,7 +921,7 @@ class _ExportRun:
 		)
 		file.flags.copy_from_existing_file = True
 		try:
-			file.insert(ignore_permissions=True)
+			file.insert(ignore_permissions=True, set_name=_export_file_id(name, self.company))
 		finally:
 			# Old Frappe can switch file_url to another export while inserting.
 			# Only our exact paths may be touched by rollback.
@@ -840,6 +973,7 @@ class _ExportRows:
 		self.check_heartbeat = check_heartbeat
 		self.read = lists._ListRead(args, snap)
 		self.side = self.read.side
+		self.export_types = {self.read.invoice}
 		self.scope = (
 			restricted.sales_person_scope(gate.actor) if not allowed and self.side == "Receivable" else None
 		)
@@ -893,6 +1027,7 @@ class _ExportRows:
 					raise ExportNotPermitted
 			if self.allowed:
 				rows = self._check_extra(rows)
+			self.export_types.update(row_types)
 			yield [self._cells(row) for row in rows]
 
 	def _prescan(self, source):
@@ -1005,8 +1140,37 @@ class _MysqlclientListConnection:
 		return self.conn.cursor(SSDictCursor)
 
 
-def _mark(key, rand_hex):
-	return hmac.digest(key, rand_hex.encode(), "sha256").hex()[:16]
+def _mark(key, value):
+	return hmac.digest(key, value.encode(), "sha256").hex()[:16]
+
+
+def _export_file_id(file_name, company):
+	# File.name keeps the company reference with the File row after Redis expires.
+	digest = sha256(company.encode()).hexdigest()
+	mark = _mark(secret.derive(_SECRET_LABEL), f"{file_name}/{digest}")
+	return f"pcal2-{digest}-{mark}"
+
+
+def _source_company(file):
+	match = _EXPORT_FILE_ID_RE.fullmatch(file.name)
+	if not match:
+		return ""
+	digest, mark = match.groups()
+	if not any(
+		hmac.compare_digest(mark, _mark(key, f"{file.file_name}/{digest}"))
+		for key in secret.candidates(_SECRET_LABEL)
+	):
+		return ""
+	rows = frappe.db.sql("SELECT name FROM `tabCompany` WHERE SHA2(name, 256) = %s", (digest,))
+	return rows[0][0] if rows else ""
+
+
+def _export_url_name(url):
+	if isinstance(url, str) and url.startswith(_FILE_PREFIX):
+		name = url.removeprefix(_FILE_PREFIX)
+		if is_jarvis_file(name):
+			return name
+	return None
 
 
 def _folder():
@@ -1080,21 +1244,19 @@ def _expired_files():
 	return files
 
 
-def _delete_export(candidate):
+def _delete_export(candidate, *, revoke=False):
 	from jarvis.payment_calendar.v2 import export
+
+	filters = export_file_filters() | {"name": candidate.name}
+	if revoke:
+		filters["owner"] = candidate.owner
+	else:
+		filters["creation"] = ("<", now_datetime() - export.retention())
 
 	# Use the row we lock, since Frappe will load it again before on_trash.
 	file = frappe.db.get_value(
 		"File",
-		{
-			"name": candidate.name,
-			"folder": _folder(),
-			"is_private": 1,
-			"is_folder": 0,
-			"attached_to_doctype": ("is", "not set"),
-			"attached_to_name": ("is", "not set"),
-			"creation": ("<", now_datetime() - export.retention()),
-		},
+		filters,
 		["name", "file_name", "file_url", "content_hash", "thumbnail_url"],
 		as_dict=True,
 		for_update=True,
@@ -1103,13 +1265,20 @@ def _delete_export(candidate):
 	if not file or not is_jarvis_file(file.file_name):
 		frappe.db.rollback()
 		return 0
+	if revoke and not pcal_gate.ledger_scoped(_source_company(file), candidate.owner):
+		frappe.db.rollback()
+		return 0
 	path = _checked_path(file.file_name, file.file_url)
 	# File.on_trash also deletes thumbnail_url. CSV exports never set it.
 	if path is None or file.thumbnail_url:
+		if revoke:
+			raise OSError("Invalid export path or thumbnail")
 		metrics.queue_alert("export_failed", "", "janitor_path")
 		frappe.db.rollback()
 		return 0
 	if frappe.db.exists("File", {"file_url": file.file_url, "name": ("!=", file.name)}):
+		if revoke:
+			raise OSError("Export path shared with another File")
 		metrics.queue_alert("export_failed", "", "janitor_shared_url")
 		frappe.db.rollback()
 		return 0
@@ -1118,7 +1287,10 @@ def _delete_export(candidate):
 		and frappe.db.exists("File", {"content_hash": file.content_hash, "name": ("!=", file.name)})
 	)
 	frappe.delete_doc("File", file.name, ignore_permissions=True, delete_permanently=True)
-	frappe.db.after_commit.add(partial(_remove_exact_path, path, file.file_url))
+	if revoke:
+		frappe.db.after_commit.add(partial(_best_effort, _remove_exact_path, path, file.file_url))
+	else:
+		frappe.db.after_commit.add(partial(_remove_exact_path, path, file.file_url))
 	frappe.db.commit()
 	return int(shared_hash)
 
@@ -1132,3 +1304,20 @@ def _sweep_stage():
 				path.unlink(missing_ok=True)
 		except FileNotFoundError:
 			continue
+
+
+def _sweep_orphaned_exports():
+	root = Path(frappe.get_site_path("private", "files")).resolve()
+	cutoff = time() - constants.STAGE_MIN_AGE.total_seconds()
+	for path in root.glob(_EXPORT_FILE_GLOB):
+		if not is_jarvis_file(path.name):
+			continue
+		try:
+			info = path.lstat()
+			# Leave exports that may still belong to an active publication.
+			if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+				_remove_exact_path(path, _FILE_PREFIX + path.name)
+		except FileNotFoundError:
+			continue
+		except OSError as exc:
+			_warn("janitor", exc)
