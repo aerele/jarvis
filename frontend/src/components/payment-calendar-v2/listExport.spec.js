@@ -112,7 +112,10 @@ describe("background export lifecycle", () => {
 
 	it("shows a past ledger failure without refusing the calendar", async () => {
 		exportList.mockResolvedValue(fixture("F58"));
-		getExportStatus.mockResolvedValue({ ok: true, data: { state: "failed", code: "ledger_scope" } });
+		getExportStatus.mockResolvedValue({
+			ok: true,
+			data: { state: "failed", code: "ledger_scope" },
+		});
 		const onRefused = vi.fn();
 		const showToast = vi.fn();
 		await useListExport(null, showToast, onRefused).run({});

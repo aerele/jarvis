@@ -62,7 +62,9 @@
 				>
 					<td>
 						<a
+							class="list-truncate"
 							:href="docUrl(row.voucher_type, row.voucher_no)"
+							:title="row.voucher_no"
 							target="_blank"
 							rel="noopener"
 						>
@@ -80,7 +82,9 @@
 					<td>
 						<a
 							v-if="row.party != null"
+							class="list-truncate"
 							:href="docUrl(row.party_type, row.party)"
+							:title="row.party_name ?? row.party"
 							target="_blank"
 							rel="noopener"
 						>

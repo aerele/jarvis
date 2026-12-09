@@ -82,6 +82,21 @@ async function send(method, args) {
 		timedOut = true;
 		controller.abort();
 	}, REQUEST_TIMEOUT_MS);
+	async function readBody(read, onSuccess) {
+		let body;
+		try {
+			body = await read();
+		} catch (error) {
+			if (error?.name === "TypeError" || error?.name === "AbortError") {
+				return failure("network_error", `${method}: ${error.name}`, {
+					reportError: timedOut,
+				});
+			}
+			throw error;
+		}
+		return onSuccess(body);
+	}
+
 	try {
 		const options = {
 			method: "POST",
@@ -103,8 +118,11 @@ async function send(method, args) {
 			});
 		}
 		if (!response.ok) return statusFailure(method, response.status);
-		if (method === "export_list") return await exportBody(response);
-		return (await response.json()).message;
+		if (method === "export_list") return await exportBody(response, readBody);
+		return await readBody(
+			() => response.json(),
+			(body) => body.message
+		);
 	} catch (error) {
 		return failure("internal_error", `${method}: ${error?.name}`);
 	} finally {
@@ -113,13 +131,20 @@ async function send(method, args) {
 }
 
 // text/csv is the file. application/json is the envelope of a background export or of a refusal.
-async function exportBody(response) {
+async function exportBody(response, readBody) {
 	const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
 	if (type === "text/csv") {
 		const filename = FILE_NAME.exec(response.headers.get("Content-Disposition") || "")?.[1];
-		return { ok: true, data: { mode: "file", blob: await response.blob(), filename } };
+		return readBody(
+			() => response.blob(),
+			(blob) => ({ ok: true, data: { mode: "file", blob, filename } })
+		);
 	}
-	if (type === "application/json") return (await response.json()).message;
+	if (type === "application/json")
+		return readBody(
+			() => response.json(),
+			(body) => body.message
+		);
 	return failure("internal_error", "export_list: unexpected content type");
 }
 

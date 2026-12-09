@@ -21,6 +21,33 @@
 						{{ __("Payment Calendar") }}
 					</h1>
 					<div class="pcal2-heading-tools">
+						<button
+							v-if="toggleTheme"
+							id="theme-toggle"
+							type="button"
+							class="pcal2-btn pcal2-theme-toggle"
+							:aria-label="themeLabel"
+							:title="themeLabel"
+							:aria-pressed="String(dark)"
+							@click="toggleTheme()"
+						>
+							<svg
+								viewBox="0 0 24 24"
+								:data-icon="dark ? 'sun' : 'moon'"
+								aria-hidden="true"
+							>
+								<template v-if="dark">
+									<circle cx="12" cy="12" r="4" />
+									<path
+										d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"
+									/>
+								</template>
+								<path
+									v-else
+									d="M20.6 13A8.5 8.5 0 0 1 11 3.4 8.5 8.5 0 1 0 20.6 13Z"
+								/>
+							</svg>
+						</button>
 						<div
 							v-if="!error && (stamp || busy)"
 							class="pcal2-updated"
@@ -44,14 +71,7 @@
 						</button>
 					</div>
 				</div>
-				<CalendarFilters
-					:model="model"
-					:companies="companyOptions"
-					@company="chooseCompany"
-					@more-companies="moreCompanies"
-					@search="searchCompanies"
-					@filter="setFilter"
-				/>
+				<CalendarFilters :model="model" @company="chooseCompany" @filter="setFilter" />
 				<p v-if="model.view === 'posting'" class="pcal2-posting-note" role="note">
 					{{
 						__(
@@ -110,7 +130,7 @@
 					class="pcal2-panel"
 					role="status"
 				>
-					<template v-if="model.companies.length">
+					<template v-if="model.companies?.length">
 						<h2>{{ __("Choose a company to begin") }}</h2>
 						<p>{{ __("Select a permitted company.") }}</p>
 					</template>
@@ -142,7 +162,11 @@
 							])
 						}}
 					</p>
-					<div class="pcal2-calendar-column">
+					<div
+						class="pcal2-calendar-column"
+						:class="{ 'pcal2-updating': updating }"
+						:data-fade="dataFade"
+					>
 						<CalendarHeadlines
 							:overview="model.overview"
 							:book="currentMonth"
@@ -199,6 +223,7 @@
 			:request="listRequest"
 			:formats="model.context?.formats"
 			:context="listContext"
+			@currency="setFilter('currency', $event)"
 			@close="closeList"
 			@refused="refuseLedger"
 		/>
@@ -218,6 +243,7 @@ import LayoutHeader from "@/components/LayoutHeader.vue";
 import { usePaymentCalendarV2 } from "@/composables/usePaymentCalendarV2";
 import { report } from "@/lib/errorReporter";
 import { __ } from "@/lib/i18n";
+import { useJarvisTheme } from "@/theme";
 import AboutReport from "./AboutReport.vue";
 import CalendarBanners from "./CalendarBanners.vue";
 import CalendarDetails from "./CalendarDetails.vue";
@@ -239,10 +265,7 @@ const {
 	listContext,
 	error,
 	refreshFailed,
-	companyOptions,
 	chooseCompany,
-	moreCompanies,
-	searchCompanies,
 	setFilter,
 	selectDate,
 	canMove,
@@ -253,6 +276,9 @@ const {
 	saveSelection,
 } = usePaymentCalendarV2();
 
+const { effectiveDark: dark, toggleTheme } =
+	typeof window.matchMedia === "function" ? useJarvisTheme() : {};
+const themeLabel = computed(() => (dark?.value ? __("Light mode") : __("Dark mode")));
 const breadcrumbs = [
 	{ label: __("Dashboards"), route: { name: "DashboardsPage", hash: "#saved" } },
 	{ label: __("Payment Calendar") },
@@ -268,6 +294,7 @@ const updating = computed(
 		model.overview?.state === "refreshing" ||
 		visibleBooks.value.some((book) => book?.state === "refreshing")
 );
+const dataFade = ref(null);
 const overdueBooks = computed(() => visibleBooks.value.filter((book) => book?.refresh_overdue));
 const terminalError = computed(() =>
 	["forbidden", "ledger_scope", "page_updated"].includes(error.value?.code)
@@ -347,7 +374,22 @@ let panelOpener;
 let listOpener;
 let noticeTimer;
 let heldTimer;
+let showedData = false;
 
+watch(
+	[visibleBooks, () => model.overview, () => model.amountBasis],
+	([books, overview], [, previousOverview]) => {
+		const hasCalendar = books.some((book) => book?.days);
+		const hasHeadlines = !!overview && overview.state !== "calculating";
+		if (!showedData) {
+			showedData = hasCalendar && hasHeadlines;
+			return;
+		}
+		if (hasCalendar || (hasHeadlines && overview !== previousOverview)) {
+			dataFade.value = dataFade.value === "first" ? "second" : "first";
+		}
+	}
+);
 watch([() => model.company, () => model.view, error], () => {
 	if (listRequest.value) closeList();
 	if (panel.value) closePanel();

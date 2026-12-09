@@ -108,7 +108,10 @@ function downloadCsv({ blob, filename }) {
 }
 
 // The dialog and route can stop the poll while the background export runs.
-export function pollExport(exportId, { router, onComplete, onError, onRefused = onError, onTimeout }) {
+export function pollExport(
+	exportId,
+	{ router, onComplete, onError, onRefused = onError, onTimeout }
+) {
 	const started = Date.now();
 	const route = router?.currentRoute.value.path;
 	const removeHook = router?.afterEach((to) => {

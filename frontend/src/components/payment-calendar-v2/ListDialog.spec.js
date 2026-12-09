@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defineComponent, nextTick, ref } from "vue";
+import { defineComponent, nextTick, reactive, ref } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import ListDialog from "./ListDialog.vue";
 import { expandFixture as fixture } from "@/api/paymentCalendarV2Stub";
@@ -88,7 +88,15 @@ describe("Payment Calendar v2 list dialog", () => {
 		const voucher = dialog().querySelector('a[href="/app/purchase-invoice/PINV-26-04109"]');
 		expect(voucher.target).toBe("_blank");
 		expect(voucher.rel).toBe("noopener");
-		expect(dialog().querySelector('a[href="/app/supplier/SUP-0004"]').target).toBe("_blank");
+		expect(voucher.title).toBe("PINV-26-04109");
+		expect(voucher.textContent.trim()).toBe(voucher.title);
+		expect(voucher.tabIndex).toBe(0);
+		expect(voucher.classList.contains("list-truncate")).toBe(true);
+		const party = dialog().querySelector('a[href="/app/supplier/SUP-0004"]');
+		expect(party.target).toBe("_blank");
+		expect(party.title).toBe(party.textContent.trim());
+		expect(party.tabIndex).toBe(0);
+		expect(party.classList.contains("list-truncate")).toBe(true);
 		getList.mockResolvedValueOnce({
 			...fixture("F40"),
 			data: { ...fixture("F40").data, side: "receivable" },
@@ -398,10 +406,31 @@ describe("Payment Calendar v2 list dialog", () => {
 		expect(text()).not.toContain("you will get a Jarvis notification");
 	});
 
-	it("exports in party currency when the party currency columns are shown", async () => {
+	it("switches the displayed currency and exports it without requesting the list again", async () => {
 		exportList.mockResolvedValue(fixture("F51"));
 		getExportStatus.mockResolvedValue(fixture("F52"));
-		await show({ context: { ...fixture("F02").data, currency: "party" } });
+		const context = reactive({ ...fixture("F02").data, currency: "company" });
+		await show({ context });
+		const company = button("Company Currency");
+		const party = button("Party Currency");
+		expect(company.closest('[role="group"]').getAttribute("aria-label")).toBe("Currency");
+		expect(party.parentElement).toBe(company.parentElement);
+		expect(company.title).toBe("All amounts in INR");
+		expect(party.title).toBe("Invoice lists and CSV in each party's account currency");
+		expect(company.getAttribute("aria-pressed")).toBe("true");
+		expect(party.getAttribute("aria-pressed")).toBe("false");
+
+		party.focus();
+		party.click();
+		expect(wrapper.getComponent(ListDialog).emitted("currency")).toEqual([["party"]]);
+		context.currency = "party";
+		await nextTick();
+		expect(company.getAttribute("aria-pressed")).toBe("false");
+		expect(party.getAttribute("aria-pressed")).toBe("true");
+		expect(document.activeElement).toBe(party);
+		expect(cells("thead th")).toContain("Currency");
+		expect(getList).toHaveBeenCalledTimes(1);
+
 		button("Export CSV").click();
 		await flushPromises();
 		expect(exportList.mock.lastCall[0]).toMatchObject({ currency: "party" });
