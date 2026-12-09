@@ -4,6 +4,7 @@
 # PLAN-QUESTION: The API wraps successful data. Replay cached refusals through
 # its existing exceptions. If a delivery check drops a row, withhold list totals.
 
+import json
 from collections import defaultdict
 from dataclasses import replace
 from datetime import timedelta
@@ -18,7 +19,7 @@ from erpnext.stock.doctype.item import item
 from redis.exceptions import ConnectionError as RedisConnectionError
 from rq.exceptions import InvalidJobOperation
 
-from jarvis.payment_calendar import api_v2, lifecycle, pcal_gate, permissions
+from jarvis.payment_calendar import access, api_v2, lifecycle, pcal_gate, permissions
 from jarvis.payment_calendar.open_index import metrics, purge, state, writer
 from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_ITEM, SIDES
 from jarvis.payment_calendar.open_index.keys import company_prefix
@@ -94,7 +95,8 @@ class TestRestrictedRedis(TestCase):
 		self.addCleanup(restricted.purge_user, self.user)
 		self.gate = pcal_gate.Gate(self.company, self.user, dict.fromkeys(SIDES, "ok"), {}, False)
 		self.args = Args(company=self.company)
-		self.enterContext(patch.object(restricted, "fingerprint", return_value="proof"))
+		self.real_fingerprint = restricted.fingerprint
+		self.fingerprint = self.enterContext(patch.object(restricted, "fingerprint", return_value="proof"))
 		self.enterContext(patch.object(formats, "share_precision", return_value=2))
 		self.enterContext(patch.object(restricted, "get_job_status", return_value=None))
 		self.enqueue = self.enterContext(patch.object(frappe, "enqueue", return_value=object()))
@@ -156,6 +158,47 @@ class TestRestrictedRedis(TestCase):
 	def test_key_differs_per_user_same_permissions(self):
 		other = replace(self.gate, actor="another-actor@example.com")
 		self.assertNotEqual(self.key, restricted._result_key(other, "get_overview", self.args, TODAY))
+
+	def test_format_one_misses_a_stored_pre_deploy_result(self):
+		self.fingerprint.side_effect = self.real_fingerprint
+		legacy_inputs = {
+			"user": self.user,
+			"company": self.company,
+			"sides": tuple(sorted(self.gate.status.items())),
+			"masked": (),
+			"voucher_doctypes": (),
+			"policy": {},
+			"settings": "settings",
+		}
+		legacy_key = keys.restricted_key(
+			self.company,
+			self.user,
+			access.fingerprint_hash(legacy_inputs),
+			"get_overview",
+			self.args.digest(paging=False),
+			TODAY.isoformat(),
+		)
+		self.addCleanup(frappe.cache.delete, legacy_key)
+		frappe.cache.set(
+			legacy_key,
+			json.dumps(
+				{
+					"stamp": self.stamp.return_value,
+					"data": {"state": "ready", "job": None},
+				}
+			),
+			ex=60,
+		)
+		with (
+			patch_local("request_cache", defaultdict(dict)),
+			patch.object(restricted, "_permission_data", return_value={}),
+			patch.object(formats, "settings_fp", return_value="settings"),
+		):
+			result = self.poll()
+			expected = access.fingerprint_hash(dict(legacy_inputs, format=1))
+			self.assertEqual(restricted.fingerprint(self.user, self.company, self.gate), expected)
+		self.assertEqual(result["state"], "calculating")
+		self.assertNotEqual(self.enqueue.call_args.kwargs["key"], legacy_key)
 
 	def test_midnight_key_changes(self):
 		with freeze_site_time(CLOCK + timedelta(days=1)):

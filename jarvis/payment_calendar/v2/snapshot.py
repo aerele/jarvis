@@ -7,19 +7,24 @@ from zoneinfo import ZoneInfo
 import frappe
 
 from jarvis.payment_calendar.open_index import metrics, state
+from jarvis.payment_calendar.pcal_gate import index_stamp as stamp
+from jarvis.payment_calendar.pcal_gate import select as select
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
 
 
-def stamp(company, *, conn=None):
-	rows = select(
-		f"SELECT writer_epoch, build_version, modified FROM `{state.TABLE}` WHERE name = %s",
-		(company,),
-		conn=conn,
-	)
-	if not rows:
-		return None
-	row = rows[0]
-	return row.writer_epoch, row.build_version, row.modified
+def build_version(index_stamp):
+	if index_stamp is None:
+		return 0
+	_, version, *_ = index_stamp
+	return version or 0
+
+
+def changed_stamp(company, previous):
+	"""Get a fresh stamp after a build mismatch. Retry only when the stamp has moved."""
+	current = stamp(company)
+	if current == previous:
+		raise TemporarilyUnavailable
+	return current
 
 
 def consistent(company, fn, *, conn=None):
@@ -41,16 +46,6 @@ def isolation_ok() -> bool:
 
 def clear():
 	_repeatable_read.cache_clear()
-
-
-def select(query, params=(), *, conn=None):
-	"""Run a buffered read on the caller's connection."""
-	if conn is None:
-		return frappe.db.sql(query, params, as_dict=True)
-	with conn.cursor() as cursor:
-		cursor.execute(query, params)
-		columns = [column[0] for column in cursor.description]
-		return [frappe._dict(zip(columns, row, strict=True)) for row in cursor]
 
 
 def index_state(company, *, conn=None):

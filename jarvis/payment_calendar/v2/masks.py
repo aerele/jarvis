@@ -234,7 +234,7 @@ def _has_book_invoice(company, side, source):
 
 def _index_types(company, side, source, build):
 	stamp = snapshot.stamp(company)
-	if stamp is None or stamp[1] != build:
+	if stamp is None or snapshot.build_version(stamp) != build:
 		return _read_index_types(company, side, source, build)
 	generation = sha256(repr(stamp).encode()).hexdigest()
 	key = company_key(company, "candidate-types", side, source, build, generation)

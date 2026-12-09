@@ -3,6 +3,7 @@
 import frappe
 
 from jarvis.exceptions import PermissionDeniedError
+from jarvis.payment_calendar.errors import TemporarilyUnavailable as TemporarilyUnavailable
 
 
 class PcalExportRateLimited(Exception):
@@ -30,10 +31,6 @@ class NotFoundOrExpired(Exception):
 
 
 class PageUpdated(Exception):
-	pass
-
-
-class TemporarilyUnavailable(Exception):
 	pass
 
 

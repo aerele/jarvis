@@ -8,6 +8,7 @@ from frappe.utils import now_datetime
 
 from jarvis.payment_calendar import pcal_gate
 from jarvis.payment_calendar.open_index import state
+from jarvis.payment_calendar.pcal_gate import IndexStamp
 from jarvis.payment_calendar.v2 import (
 	formats,
 	masks,
@@ -24,8 +25,8 @@ from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
 
 
 @dataclass(frozen=True)
-class _ChangedBuild:
-	version: int
+class _ChangedStamp:
+	stamp: IndexStamp | None
 
 
 def build_overview(gate, refresh):
@@ -54,32 +55,33 @@ def _trigger_page_open(gate, snap):
 
 
 def routed_read(gate, op, request, read):
-	"""Route first. Repeat the gate once if a different build enters the snapshot."""
+	"""Route first. Repeat the gate once if the index changes before the read."""
 	company = gate.company
-	version = _build_version(snapshot.stamp(company))
+	stamp = snapshot.stamp(company)
 	for attempt in range(2):
-		allowed, _reasons = pcal_gate.unrestricted(company, version)
+		version = snapshot.build_version(stamp)
+		allowed, reasons = pcal_gate.unrestricted(company, version)
 		if not allowed:
 			fields = getattr(frappe.local, "pcal_v2_metrics", None)
 			if fields is not None:
-				fields["source"] = "restricted"
+				fields.update(source="restricted", route_reasons=reasons)
 			return restricted.answer(gate, op, request), gate, None
 
 		def read_current():
-			current = _build_version(snapshot.stamp(company))
-			if current != version:
-				return _ChangedBuild(current), None
+			current = snapshot.stamp(company)
+			if current != stamp:
+				return _ChangedStamp(current), None
 			snap = open_reads.snapshot(company)
 			if snap.build_version != version:
-				return _ChangedBuild(snap.build_version), None
+				return _ChangedStamp(snapshot.changed_stamp(company, stamp)), None
 			return read(gate, snap), snap
 
 		result, snap = snapshot.consistent(company, read_current)
-		if not isinstance(result, _ChangedBuild):
+		if not isinstance(result, _ChangedStamp):
 			return result, gate, snap
 		if attempt:
 			raise TemporarilyUnavailable
-		version = result.version
+		stamp = result.stamp
 		gate = pcal_gate.entry(company)
 
 
@@ -146,7 +148,3 @@ def _visible_side_state(gate, snap, now, ready):
 		if states.empty_side_state(snap, side) == "calculating":
 			return states.calendar_state(snap, side, snap.today.strftime("%Y-%m"), now, window_known=False)
 	return ready
-
-
-def _build_version(stamp):
-	return (stamp[1] or 0) if stamp else 0

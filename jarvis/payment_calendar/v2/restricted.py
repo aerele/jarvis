@@ -119,6 +119,7 @@ def fingerprint(user, company, gate) -> str:
 def _fingerprint(user, company, sides, masked, voucher_doctypes):
 	return access.fingerprint_hash(
 		{
+			"format": constants.RESTRICTED_FORMAT,
 			"user": user,
 			"company": company,
 			"sides": sides,
@@ -146,6 +147,7 @@ def run(user, company, op, args, key):
 	"""Read one snapshot as the requesting actor and store only gated data."""
 	start = monotonic()
 	rows = 0
+	fields = {}
 	token = _slot_token(key)
 	slot = None
 	failure = _failure_key(company, key)
@@ -165,9 +167,10 @@ def run(user, company, op, args, key):
 
 		def read():
 			gate = pcal_gate.entry(company)
-			index_stamp = snapshot.stamp(company)
-			version = (index_stamp[1] or 0) if index_stamp else 0
+			version = snapshot.build_version(snapshot.stamp(company))
 			allowed, reasons = pcal_gate.unrestricted(company, version)
+			if not allowed:
+				fields["route_reasons"] = reasons
 			if not allowed and pcal_gate.EVALUATOR_ERROR in reasons:
 				raise errors.TemporarilyUnavailable
 			if _result_key(gate, op, args, today) != key:
@@ -218,7 +221,7 @@ def run(user, company, op, args, key):
 					metrics.flush_alerts()
 				finally:
 					metrics.metrics_line(
-						"restricted", company, rows=rows, ms=int((monotonic() - start) * 1000)
+						"restricted", company, rows=rows, ms=int((monotonic() - start) * 1000), **fields
 					)
 
 
