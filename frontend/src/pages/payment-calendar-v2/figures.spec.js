@@ -1,8 +1,13 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { mount } from "@vue/test-utils";
+import { parse } from "postcss";
 import { describe, expect, it } from "vitest";
 import { expandFixture } from "@/api/paymentCalendarV2Stub";
 import CalendarDetails from "./CalendarDetails.vue";
 import CalendarGrid from "./CalendarGrid.vue";
+import CalendarHeadlines from "./CalendarHeadlines.vue";
+import { weekDates } from "./calendarDates";
 import { dayAriaLabel } from "./dayAriaLabel";
 import { paymentFormatter } from "./format";
 import { canOpenList, emptyDay, emptyMonth, masked, openFigure, openReason } from "./figures";
@@ -10,6 +15,7 @@ import { canOpenList, emptyDay, emptyMonth, masked, openFigure, openReason } fro
 const formats = expandFixture("F02").data.formats;
 const format = paymentFormatter(formats, "INR");
 const calendar = (id) => expandFixture(id).data;
+const read = (path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
 
 function grid(book, props = {}) {
 	return mount(CalendarGrid, {
@@ -31,6 +37,215 @@ function grid(book, props = {}) {
 		},
 	});
 }
+
+describe("calendar grid", () => {
+	it.each([
+		["2026-12", 35],
+		["2026-08", 42],
+		["2027-02", 35],
+	])("keeps the same day boxes before and after the month %s loads", async (ym, cells) => {
+		const wrapper = grid(undefined, { ym });
+		const calendar = wrapper.get(".pcal2-cal");
+		const status = wrapper.get('[role="status"]');
+		const scroller = calendar.get(".pcal2-month-scroll");
+		const skeleton = scroller.get(".pcal2-cal-grid.pcal2-skeleton-grid");
+		const weekdays = skeleton.findAll(".pcal2-wd").map((label) => label.text());
+		expect(weekdays).toHaveLength(7);
+		expect(calendar.attributes("aria-busy")).toBe("true");
+		expect(status.text()).toBe("Loading the calendar…");
+		expect(status.classes()).toContain("sr-only");
+		expect(status.attributes("aria-live")).toBe("polite");
+		expect(status.element.closest('[aria-busy="true"]')).toBeNull();
+		expect(scroller.attributes("aria-hidden")).toBe("true");
+		expect(scroller.attributes("tabindex")).toBe("-1");
+		expect(skeleton.findAll(".pcal2-day.pcal2-skeleton-day")).toHaveLength(cells);
+		expect(skeleton.findAll(".pcal2-skeleton-mark.pcal2-dn")).toHaveLength(cells);
+		expect(skeleton.findAll(".pcal2-skeleton-day-bar")).toHaveLength(cells * 2);
+
+		const book = { days: [] };
+		await wrapper.setProps({ book, books: [book] });
+		expect(calendar.attributes("aria-busy")).toBe("false");
+		expect(status.text()).toBe("");
+		expect(scroller.attributes("aria-hidden")).toBeUndefined();
+		expect(calendar.find(".pcal2-skeleton-grid").exists()).toBe(false);
+		expect(calendar.findAll(".pcal2-cal-grid .pcal2-day")).toHaveLength(cells);
+		expect(calendar.findAll(".pcal2-wd").map((label) => label.text())).toEqual(weekdays);
+		wrapper.unmount();
+	});
+
+	it.each(["Sunday", "Monday"])(
+		"keeps the month headers for a %s start",
+		async (firstWeekday) => {
+			const wrapper = grid(undefined, { firstWeekday: undefined });
+			const headers = () => wrapper.findAll(".pcal2-wd").map((label) => label.text());
+			expect(headers()).toEqual(Array(7).fill(""));
+
+			await wrapper.setProps({ firstWeekday });
+			const loadingHeaders = headers();
+			expect(loadingHeaders[0]).toBe(firstWeekday.slice(0, 3));
+
+			const book = { days: [] };
+			await wrapper.setProps({ book, books: [book] });
+			expect(headers()).toEqual(loadingHeaders);
+			wrapper.unmount();
+		}
+	);
+
+	it.each(["Sunday", "Monday"])(
+		"keeps the week headers for a %s start",
+		async (firstWeekday) => {
+			const book = calendar("F20");
+			const week = weekDates("2026-12-09", firstWeekday);
+			const wrapper = grid(undefined, {
+				display: "week",
+				week: weekDates("2026-12-09"),
+				firstWeekday: undefined,
+			});
+			const headers = () =>
+				wrapper.findAll(".pcal2-day-week .pcal2-day-heading .pcal2-day-weekday");
+			const skeleton = wrapper.get(".pcal2-week-grid.pcal2-skeleton-grid");
+			expect(skeleton.attributes("aria-hidden")).toBe("true");
+			expect(skeleton.findAll(".pcal2-day.pcal2-day-week.pcal2-skeleton-day")).toHaveLength(
+				7
+			);
+			expect(skeleton.findAll("button")).toHaveLength(0);
+			expect(headers()).toHaveLength(7);
+			expect(headers().every((label) => label.classes("invisible"))).toBe(true);
+
+			await wrapper.setProps({ firstWeekday, week });
+			expect(headers()).toHaveLength(7);
+			expect(headers().some((label) => label.classes("invisible"))).toBe(false);
+			const loadingHeaders = headers().map((label) => label.text());
+			expect(loadingHeaders[0]).toBe(firstWeekday.slice(0, 3));
+
+			await wrapper.setProps({ book, books: [book] });
+			const loaded = wrapper.get(".pcal2-week-grid");
+			expect(loaded.attributes("aria-hidden")).toBeUndefined();
+			expect(loaded.findAll("button.pcal2-day.pcal2-day-week")).toHaveLength(7);
+			expect(headers().map((label) => label.text())).toEqual(loadingHeaders);
+			wrapper.unmount();
+		}
+	);
+
+	it.each([
+		["F20", (book) => book.days.find((day) => day.receivable.count > 0)],
+		["F26", (book) => book.days.find((day) => day.payable.count > 0)],
+		["F27", (book) => book.days[4]],
+		["F30", (book) => book.days[4]],
+	])(
+		"keeps the visible figures and balance tint in both views for %s",
+		async (fixture, findDay) => {
+			const book = calendar(fixture);
+			const { date } = findDay(book);
+			const wrapper = grid(book, {
+				ym: date.slice(0, 7),
+				selected: date,
+				week: weekDates(date, "Monday"),
+			});
+			const tileSelector = `button.pcal2-day[data-date="${date}"]`;
+			const monthTile = wrapper.get(tileSelector);
+			const monthText = monthTile.text();
+			const tint = monthTile.attributes("data-balance");
+			const label = monthTile.attributes("aria-label");
+			if (fixture === "F20") expect(tint).toMatch(/^(positive|negative|balanced)$/);
+
+			await wrapper.setProps({ display: "week" });
+			const weekTile = wrapper.get(`.pcal2-week-grid ${tileSelector}`);
+			expect(weekTile.classes()).toContain("pcal2-day-week");
+			const weekday = weekTile.get(".pcal2-day-weekday").text();
+			expect(weekday).toBe(format.date(date, { weekday: "short" }));
+			expect(weekTile.text().replace(weekday, "")).toBe(monthText);
+			expect(weekTile.attributes("data-balance")).toBe(tint);
+			expect(weekTile.attributes("aria-label")).toBe(label);
+			wrapper.unmount();
+		}
+	);
+
+	it.each([
+		["123.00", "positive", "+"],
+		["-123.00", "negative", "−"],
+		["0.00", "balanced", "₹0.00"],
+	])("retains the direction labels and the sign of a %s net", (amount, polarity, sign) => {
+		const book = calendar("F20");
+		const day = book.days.find((day) => day.receivable?.count > 0);
+		day.difference.grand = amount;
+		const wrapper = grid(book);
+		const tile = wrapper.get(`.pcal2-day[data-date="${day.date}"]`);
+		expect(tile.get('.pcal2-tile-balance[data-side="receivable"]').text()).toContain(
+			"Receive"
+		);
+		expect(tile.get('.pcal2-tile-balance[data-side="payable"]').text()).toContain("Pay");
+		expect(tile.get(".pcal2-tile-net").attributes("data-balance")).toBe(polarity);
+		expect(tile.get(".pcal2-tile-net-label").text()).toBe("Net");
+		expect(tile.get(".pcal2-tile-amount").text()).toContain(sign);
+		wrapper.unmount();
+	});
+
+	it("applies incoming, outgoing and net ink to day and headline amounts", async () => {
+		const book = calendar("F20");
+		const day = book.days.find((day) => day.receivable.count > 0 && day.payable.count > 0);
+		const overview = expandFixture("F10").data;
+		// Zero overdue totals leave the side inks visible without the amber warning override.
+		overview.cards.receivable.total = "0.00";
+		overview.cards.payable.total = "0.00";
+		const tiles = grid(book);
+		const headlines = mount(CalendarHeadlines, {
+			props: { overview, book, basis: "grand", ym: "2026-12", format },
+		});
+		const root = document.createElement("div");
+		root.className = "pcal-v2";
+		root.append(tiles.element, headlines.element);
+		const style = document.createElement("style");
+		// jsdom can apply the base rules without the container queries.
+		style.textContent = parse(read("./paymentCalendarV2.css"))
+			.nodes.filter((node) => node.type === "rule")
+			.join("\n");
+		document.head.append(style);
+		document.body.append(root);
+		const expectInk = (amount, ink, fallback = ", var(--pc-text-2)") => {
+			expect(getComputedStyle(amount.element).color).toBe(
+				`var(--pcal2-amount-ink${fallback})`
+			);
+			const owner = getComputedStyle(amount.element.parentElement);
+			expect(owner.getPropertyValue("--pcal2-amount-ink")).toBe(ink);
+		};
+		try {
+			const tileSelector = `.pcal2-day[data-date="${day.date}"]`;
+			for (const [side, ink] of [
+				["receivable", "var(--pc-in-ink)"],
+				["payable", "var(--pc-out-ink)"],
+			]) {
+				const selector = `[data-side="${side}"]`;
+				expectInk(tiles.get(`${tileSelector} .pcal2-tile-balance${selector} b`), ink, "");
+				expectInk(headlines.get(`.pcal2-headline-card${selector} strong`), ink);
+			}
+			for (const [grand, balance, ink] of [
+				["123.00", "positive", "var(--pc-net-pos-ink)"],
+				["-123.00", "negative", "var(--pc-net-neg-ink)"],
+				["0.00", "balanced", ""],
+			]) {
+				const next = {
+					...book,
+					month: { ...book.month, difference: { grand } },
+					days: [{ ...day, difference: { grand } }],
+				};
+				await tiles.setProps({ book: next, books: [next] });
+				await headlines.setProps({ book: next });
+				const selector = `[data-balance="${balance}"]`;
+				expectInk(
+					tiles.get(`${tileSelector} .pcal2-tile-net${selector} .pcal2-tile-amount`),
+					ink
+				);
+				expectInk(headlines.get(`.pcal2-headline-card${selector} strong`), ink);
+			}
+		} finally {
+			tiles.unmount();
+			headlines.unmount();
+			root.remove();
+			style.remove();
+		}
+	});
+});
 
 describe("masked figures (contract 4.1 and 4.2)", () => {
 	it("reads the hidden map: a figure id with a non-empty list of doctypes", () => {
@@ -161,20 +376,6 @@ describe("empty month and empty day", () => {
 		const none = grid(quiet, { display: "list" });
 		expect(none.get(".pcal2-empty").text()).toBe("No invoices.");
 		none.unmount();
-	});
-
-	it("keeps the week figures in a keyed set, so a missing side cannot shift the rows", () => {
-		const book = calendar("F26");
-		const wrapper = grid(book, {
-			display: "week",
-			week: book.days.slice(0, 7).map((day) => day.date),
-			selected: book.days[1].date,
-		});
-		const labels = [...wrapper.findAll(".pcal2-wday")[1].findAll(".pcal2-week-label")].map(
-			(node) => node.text()
-		);
-		expect(labels).toEqual(["Purchase Grand Total", "Outstanding Amount"]);
-		wrapper.unmount();
 	});
 
 	it("renders the rows of a month with invoices in the List display and no empty text", () => {

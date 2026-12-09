@@ -2,7 +2,12 @@
 	<button
 		type="button"
 		class="pcal2-day"
-		:class="{ 'pcal2-we': weekend, 'pcal2-today': today, 'pcal2-sel': selected }"
+		:class="{
+			'pcal2-day-week': variant === 'week',
+			'pcal2-we': weekend,
+			'pcal2-today': today,
+			'pcal2-sel': selected,
+		}"
 		:data-date="date"
 		:data-balance="tint"
 		:tabindex="tabStop ? 0 : -1"
@@ -11,7 +16,10 @@
 		:aria-label="label"
 		@click="$emit('open', $event.currentTarget)"
 	>
-		<span class="pcal2-dn">{{ format.count(Number(date.slice(-2))) }}</span>
+		<span class="pcal2-day-heading">
+			<span class="pcal2-dn">{{ format.count(Number(date.slice(-2))) }}</span>
+			<span v-if="variant === 'week'" class="pcal2-day-weekday">{{ weekdayLabel }}</span>
+		</span>
 		<span v-if="hidden" class="pcal2-hid">{{ __("Hidden") }}</span>
 		<template v-else>
 			<span
@@ -25,6 +33,7 @@
 					v-for="row in group.rows"
 					:key="row.label"
 					class="pcal2-tile-balance"
+					:data-side="row.side"
 					:title="row.title"
 				>
 					<span class="pcal2-tile-party">{{ row.label }}</span>
@@ -35,6 +44,7 @@
 			</span>
 			<span
 				class="pcal2-tile-net"
+				:data-balance="polarity"
 				:title="__('Receive {0} − Pay {0} · {1}', [basisTitle(basis), basisTax(basis)])"
 			>
 				<span class="pcal2-tile-net-label">{{ __("Net") }}</span>
@@ -70,12 +80,15 @@ const props = defineProps({
 	today: Boolean,
 	selected: Boolean,
 	tabStop: Boolean,
+	variant: { type: String, default: "month" },
+	weekdayLabel: String,
 });
 defineEmits(["open"]);
 const weekend = computed(() => [0, 6].includes(weekday(props.date)));
 const hidden = computed(() => SIDES.every((side) => basisMasked(props.book, side)));
 const difference = computed(() => props.day?.difference?.[props.basis]);
-const tint = computed(() => (hasInvoices(props.day) ? balance(difference.value) : undefined));
+const polarity = computed(() => balance(difference.value));
+const tint = computed(() => (hasInvoices(props.day) ? polarity.value : undefined));
 const net = computed(() =>
 	difference.value != null && emptyDay(props.day, props.book?.access)
 		? __("–")
@@ -93,7 +106,12 @@ const groups = computed(() => [
 			const figure = openFigure(props.day?.[side], props.book, side, props.format, {
 				tile: true,
 			});
-			return { label: directionTitle(side), ...figure, title: figure.title ?? figure.text };
+			return {
+				side,
+				label: directionTitle(side),
+				...figure,
+				title: figure.title ?? figure.text,
+			};
 		}),
 	},
 ]);
@@ -103,6 +121,7 @@ function fullRow(side) {
 	const value = figures?.grand;
 	const label = directionTitle(side);
 	return {
+		side,
 		label,
 		text:
 			value != null && figures.count === 0

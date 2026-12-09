@@ -19,11 +19,7 @@ export function usePaymentCalendarV2() {
 	const route = useRoute();
 	const router = useRouter();
 	const model = reactive({
-		companies: [],
-		companyCursor: null,
-		companiesBusy: false,
-		companiesError: false,
-		companyQuery: "",
+		companies: null,
 		company: "",
 		context: null,
 		overview: null,
@@ -45,7 +41,6 @@ export function usePaymentCalendarV2() {
 	});
 	let stored;
 	let companyRun = 0;
-	let companiesRun = 0;
 	let preparingRetried = "";
 	let bootstrapRun = 0;
 	let overviewStop;
@@ -76,12 +71,6 @@ export function usePaymentCalendarV2() {
 	const refreshFailed = computed(
 		() => model.overviewStale || Object.keys(model.calendarStale).length > 0
 	);
-	// The picker keeps the chosen company even when a search does not list it.
-	const companyOptions = computed(() => {
-		const names = model.companies.map((row) => row.name);
-		if (!model.company || names.includes(model.company)) return model.companies;
-		return [{ name: model.company }, ...model.companies];
-	});
 	const currentMonth = computed(() => model.calendars[model.ym]);
 	const visibleBooks = computed(() => months.value.map((month) => model.calendars[month]));
 	const listContext = computed(
@@ -119,6 +108,7 @@ export function usePaymentCalendarV2() {
 		const run = ++bootstrapRun;
 		model.booting = true;
 		model.error = null;
+		model.companies = null;
 		const [companies, preferences] = await Promise.all([
 			api.listCompanies(),
 			api.getPreferences(),
@@ -130,46 +120,9 @@ export function usePaymentCalendarV2() {
 			return;
 		}
 		model.companies = companies.data.rows;
-		model.companyCursor = companies.data.next_cursor;
 		stored = preferences?.ok ? preferences.data : null;
-		if (stored?.company || model.companies[0]) {
-			await chooseCompany(stored?.company || model.companies[0].name, { initial: true });
-		}
-	}
-
-	async function moreCompanies() {
-		if (model.companiesBusy || !model.companyCursor) return;
-		const run = ++companiesRun;
-		model.companiesBusy = true;
-		model.companiesError = false;
-		const result = await api.listCompanies({
-			txt: model.companyQuery,
-			cursor: model.companyCursor,
-		});
-		if (disposed || run !== companiesRun) return;
-		model.companiesBusy = false;
-		// A stale cursor restarts the company list only. The page figures stay.
-		if (result?.code === "cursor_stale") return searchCompanies(model.companyQuery);
-		model.companiesError = !result?.ok;
-		if (!result?.ok) return;
-		const names = new Set(model.companies.map((row) => row.name));
-		model.companies.push(...result.data.rows.filter((row) => !names.has(row.name)));
-		model.companyCursor = result.data.next_cursor;
-	}
-
-	// The first page of the companies that match the text (list_companies takes `txt`).
-	async function searchCompanies(txt = "") {
-		const run = ++companiesRun;
-		model.companyQuery = txt;
-		model.companiesBusy = true;
-		model.companiesError = false;
-		const result = await api.listCompanies({ txt });
-		if (disposed || run !== companiesRun) return;
-		model.companiesBusy = false;
-		model.companiesError = !result?.ok;
-		if (!result?.ok) return;
-		model.companies = result.data.rows;
-		model.companyCursor = result.data.next_cursor;
+		const company = stored?.company || model.companies[0]?.name;
+		if (company) await chooseCompany(company, { initial: true });
 	}
 
 	async function chooseCompany(company, { initial = false } = {}) {
@@ -192,8 +145,6 @@ export function usePaymentCalendarV2() {
 			model.error = safeError(result);
 			return;
 		}
-		if (!model.companies.some((row) => row.name === company))
-			model.companies.unshift(result.data.company);
 		model.context = result.data;
 		applyQuery();
 		void syncQuery();
@@ -433,13 +384,10 @@ export function usePaymentCalendarV2() {
 		week,
 		currentMonth,
 		refreshFailed,
-		companyOptions,
-		searchCompanies,
 		visibleBooks,
 		listContext,
 		error,
 		chooseCompany,
-		moreCompanies,
 		setFilter,
 		selectDate,
 		canMove,

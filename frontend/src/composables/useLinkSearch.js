@@ -12,8 +12,7 @@ import { ref } from "vue";
  *   - debounces further typing (each site's own interval - AgentAccessEditor
  *     used 200ms, the other two 300ms, so the debounce here defaults to
  *     300ms but stays a per-call option);
- *   - fences every response with a monotonic sequence number, so a slow
- *     earlier lookup can never overwrite a newer one's results; and
+ *   - invalidates earlier responses as soon as the query changes; and
  *   - can be told to forget it was ever primed - after a pick clears the
  *     menu (AgentAccessEditor), or the search target itself changes
  *     (FilterValueControl's field/operator switch) - so the next open (or an
@@ -45,7 +44,7 @@ export function useLinkSearch(fetcher, opts = {}) {
 		loading.value = true;
 		try {
 			const rows = (await fetcher(q || "")) || [];
-			if (mySeq !== seq) return; // a newer request already landed
+			if (mySeq !== seq) return;
 			options.value = mapper(rows);
 			loading.value = false;
 			if (onSettled) onSettled({ rows, query: q || "", error: null });
@@ -81,6 +80,7 @@ export function useLinkSearch(fetcher, opts = {}) {
 
 	function onQuery(q) {
 		query.value = q || "";
+		seq += 1; // Discard older replies during the debounce.
 		primed.value = true;
 		clearTimeout(timer);
 		timer = setTimeout(() => runSearch(query.value), debounceMs);

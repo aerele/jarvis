@@ -11,11 +11,28 @@
 			:key="card.title"
 			class="pcal2-headline-card"
 			:data-state="card.state"
+			:data-side="card.side"
+			:data-balance="card.polarity"
+			:aria-hidden="card.loading || undefined"
 		>
 			<template v-if="card.loading">
-				<div class="pcal2-sk pcal2-line pcal2-skeleton-half" aria-hidden="true"></div>
-				<div class="pcal2-sk pcal2-big" aria-hidden="true"></div>
-				<div class="pcal2-sk pcal2-line pcal2-skeleton-wide" aria-hidden="true"></div>
+				<div class="pcal2-headline-title">
+					<span class="pcal2-skeleton-mark"></span>
+					<span class="pcal2-skeleton-mark"></span>
+				</div>
+				<div class="pcal2-headline-value">
+					<span class="pcal2-skeleton-mark"></span>
+				</div>
+				<div class="pcal2-headline-breakdown">
+					<div v-for="row in 2" :key="row">
+						<span class="pcal2-skeleton-mark"></span>
+						<span class="pcal2-skeleton-mark"></span>
+					</div>
+				</div>
+				<div class="pcal2-headline-foot">
+					<span class="pcal2-skeleton-mark"></span>
+					<span class="pcal2-skeleton-mark"></span>
+				</div>
 			</template>
 			<template v-else>
 				<div class="pcal2-headline-title">
@@ -28,7 +45,11 @@
 				}}</strong>
 				<p v-if="card.note" class="pcal2-headline-note">{{ card.note }}</p>
 				<dl v-if="card.breakdown" class="pcal2-headline-breakdown">
-					<div v-for="[label, value] in card.breakdown" :key="label">
+					<div
+						v-for="[label, value, side] in card.breakdown"
+						:key="label"
+						:data-side="side"
+					>
 						<dt>{{ label }}</dt>
 						<dd>{{ format.money(value) }}</dd>
 					</div>
@@ -138,6 +159,7 @@ function overdueCard(side) {
 	}
 	return {
 		title,
+		side,
 		period,
 		request,
 		state: sign(figures?.total) > 0 ? "amber" : "green",
@@ -161,11 +183,12 @@ function monthCard() {
 		title,
 		period: format.date(ym + "-01", { month: "long", year: "numeric" }),
 		state: monthState(value, hidden || emptyMonth(book)),
+		polarity: balance(value),
 		value: format.money(value, { signed: true }),
 		text: hidden,
 		breakdown: [...SIDES]
 			.reverse()
-			.map((side) => [directionTitle(side), book.month[side]?.[basis]]),
+			.map((side) => [directionTitle(side), book.month[side]?.[basis], side]),
 		foot: monthFoot(basis, hidden, partial),
 		breakup: !SIDES.every((side) => !canOpenList({ kind: "month", side }, book)),
 	};

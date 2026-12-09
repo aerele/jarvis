@@ -254,13 +254,22 @@ describe("Payment Calendar v2 endpoint transport (contract section 8)", () => {
 		}
 	);
 
-	it("reports internal_error for each unusable answer", async () => {
+	it("reports internal_error when the response has no valid envelope", async () => {
 		production(async () => answer({ body: { message: "<html>" } }));
 		await expect(getOverview({ company })).resolves.toMatchObject({ code: "internal_error" });
 		expect(report).toHaveBeenCalledTimes(1);
+	});
+
+	it("reports internal_error when the response body contains malformed JSON", async () => {
 		production(async () => answer());
 		await expect(getOverview({ company })).resolves.toMatchObject({ code: "internal_error" });
-		expect(report).toHaveBeenCalledTimes(2);
+		expect(report).toHaveBeenCalledTimes(1);
+		expect(report).toHaveBeenCalledWith(
+			expect.objectContaining({
+				error_code: "internal_error",
+				message: "get_overview: SyntaxError",
+			})
+		);
 	});
 
 	it("returns network_error without a report when the browser is offline", async () => {
@@ -284,6 +293,67 @@ describe("Payment Calendar v2 endpoint transport (contract section 8)", () => {
 		const result = await getOverview({ company });
 		online.mockRestore();
 		expect(result).toMatchObject({ ok: false, code: "network_error" });
+		expect(report).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["JSON", "application/json", "json", () => getOverview({ company })],
+		["export JSON", "application/json", "json", () => exportList(listArgs)],
+		["export CSV", "text/csv", "blob", () => exportList(listArgs)],
+	])(
+		"returns network_error without a report when the %s reader rejects with TypeError",
+		async (_label, type, reader, load) => {
+			production(async () => ({
+				...answer({ type }),
+				[reader]: vi.fn().mockRejectedValue(new TypeError("Connection lost")),
+			}));
+			await expect(load()).resolves.toEqual({
+				ok: false,
+				code: "network_error",
+				state: "failed",
+				retryable: true,
+			});
+			expect(report).not.toHaveBeenCalled();
+		}
+	);
+
+	it("reports network_error when the body reader rejects with TypeError after the timeout", async () => {
+		vi.useFakeTimers();
+		production(async (_url, { signal }) => ({
+			...answer(),
+			json: () =>
+				new Promise((_resolve, reject) =>
+					signal.addEventListener("abort", () => reject(new TypeError("aborted")))
+				),
+		}));
+		const pending = getOverview({ company });
+		await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+		await expect(pending).resolves.toEqual({
+			ok: false,
+			code: "network_error",
+			state: "failed",
+			retryable: true,
+		});
+		expect(report).toHaveBeenCalledTimes(1);
+		expect(report).toHaveBeenCalledWith(
+			expect.objectContaining({
+				error_code: "network_error",
+				message: "get_overview: TypeError",
+			})
+		);
+	});
+
+	it("returns network_error without a report when the body reader rejects with AbortError", async () => {
+		production(async () => ({
+			...answer(),
+			json: vi.fn().mockRejectedValue(new DOMException("aborted", "AbortError")),
+		}));
+		await expect(getOverview({ company })).resolves.toEqual({
+			ok: false,
+			code: "network_error",
+			state: "failed",
+			retryable: true,
+		});
 		expect(report).not.toHaveBeenCalled();
 	});
 

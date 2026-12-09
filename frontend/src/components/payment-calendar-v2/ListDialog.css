@@ -12,7 +12,7 @@
 .pcal-list-dialog {
 	display: flex;
 	flex-direction: column;
-	width: min(1080px, 100%);
+	width: min(1360px, 100%);
 	min-width: 0;
 	max-height: calc(100dvh - 24px);
 	overflow: hidden;
@@ -20,9 +20,26 @@
 	color: var(--pc-text);
 	border-radius: var(--pc-radius-modal);
 	box-shadow: var(--pc-shadow-modal);
+	animation: pcal-v2-list-in 160ms ease-out;
+}
+
+@keyframes pcal-v2-list-in {
+	from {
+		opacity: 0;
+		transform: scale(0.98);
+	}
+	to {
+		opacity: 1;
+		transform: scale(1);
+	}
 }
 
 .pcal-list-dialog .list-head {
+	display: flex;
+	flex-direction: column;
+}
+
+.pcal-list-dialog .list-heading {
 	display: flex;
 	align-items: flex-start;
 	justify-content: space-between;
@@ -85,8 +102,19 @@
 	box-shadow: 0 1px 3px color-mix(in srgb, var(--pc-text) 14%, transparent);
 }
 
+.pcal-list-dialog .list-actions .list-segmented button {
+	transition-property: background-color, border-color, box-shadow, color;
+	transition-duration: var(--pcal2-motion);
+	transition-timing-function: ease-out;
+}
+
+.pcal-list-dialog .list-actions .list-segmented button:hover:not([aria-pressed="true"]) {
+	background: var(--pc-hover);
+}
+
 .pcal-list-dialog .list-sort-bar,
 .pcal-list-dialog .list-sort-group,
+.pcal-list-dialog .list-actions,
 .pcal-list-dialog .list-foot {
 	display: flex;
 	flex-wrap: wrap;
@@ -103,6 +131,20 @@
 .pcal-list-dialog .list-sort-bar {
 	color: var(--pc-text-2);
 	font-size: 12.5px;
+}
+
+.pcal-list-dialog .list-actions {
+	min-width: 0;
+	max-width: 100%;
+	margin-inline-start: auto;
+	justify-content: flex-end;
+	overflow-wrap: anywhere;
+}
+
+.pcal-list-dialog .list-actions .list-segmented {
+	max-width: 100%;
+	margin: 0;
+	align-self: auto;
 }
 
 .pcal-list-dialog .list-sort-bar select {
@@ -161,7 +203,7 @@
 }
 
 .pcal-list-dialog th {
-	padding: 11px 16px;
+	padding: 11px 12px;
 	background: var(--pc-head);
 	color: var(--pc-text-2);
 	font-size: 11px;
@@ -170,24 +212,37 @@
 }
 
 .pcal-list-dialog td {
-	padding: 12px 16px;
+	padding: 12px;
 	border-bottom: 1px solid var(--pc-border-soft);
 }
 
-/* Sticky first column. Its width has a floor and a cap, so on a phone the table scrolls
-   sideways inside its own region and no column collapses. */
+/* Keep the voucher visible when the table scrolls. */
 .pcal-list-dialog tr > :first-child:not([colspan]) {
 	position: sticky;
 	left: 0;
 	z-index: 1;
-	min-width: min(9rem, 45vw);
-	max-width: min(18rem, 60vw);
+	min-width: min(10rem, 36vw);
+	max-width: min(12rem, 42vw);
 }
 
-/* Long voucher numbers wrap inside the body cells. Headers never break inside a word. */
 .pcal-list-dialog tbody td:first-child:not([colspan]) {
 	white-space: normal;
 	overflow-wrap: anywhere;
+}
+
+.pcal-list-dialog .list-truncate {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pcal-list-dialog td:first-child > .list-truncate {
+	max-width: min(12rem, 42vw);
+}
+
+.pcal-list-dialog td:nth-child(2) > .list-truncate {
+	max-width: 13rem;
 }
 
 .pcal-list-dialog thead th {
@@ -206,6 +261,7 @@
 
 .pcal-list-dialog .number {
 	text-align: right;
+	white-space: nowrap;
 }
 
 .pcal-list-dialog small {
@@ -363,7 +419,7 @@
 	.pcal-list-dialog {
 		max-height: calc(100dvh - 12px);
 	}
-	.pcal-list-dialog :is(.list-head, .list-sort-bar, .list-foot, .party-note, .export-reason) {
+	.pcal-list-dialog :is(.list-heading, .list-sort-bar, .list-foot, .party-note, .export-reason) {
 		padding-inline: 12px;
 	}
 	.pcal-list-dialog .list-segmented {
@@ -372,5 +428,14 @@
 	}
 	.pcal-list-dialog :is(th, td) {
 		padding: 10px 11px;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.pcal-list-dialog {
+		animation: none;
+	}
+	.pcal-list-dialog .list-actions .list-segmented button {
+		transition: none;
 	}
 }
