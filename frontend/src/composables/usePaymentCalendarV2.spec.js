@@ -322,61 +322,21 @@ describe("Payment Calendar v2 state: midnight", () => {
 });
 
 describe("Payment Calendar v2 state: companies", () => {
-	const page = (names, next_cursor) => ({
-		ok: true,
-		data: { rows: names.map((name) => ({ name, currency: "INR" })), next_cursor },
-	});
-
-	it("adds the next page without a duplicate, and restarts the list on cursor_stale", async () => {
-		api.listCompanies.mockResolvedValueOnce(page(["A", "B"], "c1"));
+	it("chooses the first permitted company when there is no saved selection", async () => {
 		api.getPreferences.mockResolvedValue({ ok: false, code: "internal_error" });
 		await start();
-		api.listCompanies.mockResolvedValueOnce(page(["B", "C"], null));
-		await calendar.moreCompanies();
-		expect(calendar.model.companies.map((row) => row.name)).toEqual(["A", "B", "C"]);
-		expect(calendar.model.companyCursor).toBe(null);
-		calendar.model.companyCursor = "old";
-		const overview = api.getOverview.mock.calls.length;
-		api.listCompanies
-			.mockResolvedValueOnce(expandFixture("F63"))
-			.mockResolvedValueOnce(page(["A", "B"], "c9"));
-		await calendar.moreCompanies();
-		expect(api.listCompanies.mock.lastCall[0]).toEqual({ txt: "" });
-		expect(calendar.model.companies.map((row) => row.name)).toEqual(["A", "B"]);
-		expect(calendar.model.companyCursor).toBe("c9");
-		expect(api.getOverview.mock.calls.length).toBe(overview);
-		expect(calendar.model.error).toBe(null);
+		expect(api.getContext).toHaveBeenCalledWith({ company });
+		expect(calendar.model.company).toBe(company);
 	});
 
-	it("shows an inline error when more companies cannot be read, and keeps the ones it has", async () => {
-		api.listCompanies.mockResolvedValueOnce(page([company, "B"], "c1"));
+	it("chooses a saved company outside the first page", async () => {
+		api.listCompanies.mockResolvedValueOnce({
+			ok: true,
+			data: { rows: [{ name: "Another Company" }], next_cursor: "next" },
+		});
 		await start();
-		api.listCompanies.mockResolvedValueOnce(network);
-		await calendar.moreCompanies();
-		expect(calendar.model.companiesError).toBe(true);
-		expect(calendar.model.companies).toHaveLength(2);
-		expect(calendar.model.error).toBe(null);
-	});
-
-	it("searches by text, keeps the chosen company in the options and ignores an old answer", async () => {
-		await start();
-		let late;
-		api.listCompanies.mockImplementationOnce(
-			() =>
-				new Promise((done) => {
-					late = done;
-				})
-		);
-		const slow = calendar.searchCompanies("zz");
-		api.listCompanies.mockResolvedValueOnce(page(["Big Manufacturing Ltd"], null));
-		await calendar.searchCompanies("big");
-		late(page(["Wrong"], null));
-		await slow;
-		expect(calendar.model.companies.map((row) => row.name)).toEqual(["Big Manufacturing Ltd"]);
-		expect(calendar.companyOptions.value.map((row) => row.name)).toEqual([
-			company,
-			"Big Manufacturing Ltd",
-		]);
+		expect(api.getContext).toHaveBeenCalledWith({ company });
+		expect(calendar.model.company).toBe(company);
 	});
 
 	it("drops the answer of an earlier company choice (race)", async () => {

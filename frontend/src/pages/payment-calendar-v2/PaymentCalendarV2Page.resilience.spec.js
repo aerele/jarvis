@@ -9,6 +9,7 @@ import PaymentCalendarV2Page from "./PaymentCalendarV2Page.vue";
 vi.mock("@/lib/errorReporter", () => ({ report: vi.fn() }));
 vi.mock("frappe-ui", () => ({
 	call: vi.fn(),
+	Autocomplete: { template: "<div />" },
 	Breadcrumbs: { template: "<nav />" },
 	FeatherIcon: { template: "<i />" },
 }));
@@ -83,7 +84,7 @@ describe("Payment Calendar v2 page: a refresh that fails", () => {
 		api.getOverview.mockResolvedValue(network);
 		await vi.advanceTimersByTimeAsync(15000);
 		expect(wrapper.find('[role="alert"]').exists()).toBe(false);
-		expect(wrapper.find(".pcal2-headline-value").exists()).toBe(true);
+		expect(wrapper.find("strong.pcal2-headline-value").exists()).toBe(true);
 		expect(wrapper.text()).toContain("Could not refresh. Showing data as of 12:41.");
 		api.getOverview.mockResolvedValue(expandFixture("F10"));
 		await wrapper

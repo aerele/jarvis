@@ -10,77 +10,107 @@
 					@escape-key-down="(event) => event.isComposing && event.preventDefault()"
 				>
 					<header class="list-head">
-						<div>
-							<DialogTitle as-child
-								><h2 ref="heading" tabindex="-1">{{ title }}</h2></DialogTitle
-							>
-							<DialogDescription class="list-context">{{
-								description
-							}}</DialogDescription>
-						</div>
-						<DialogClose class="list-close" type="button" :aria-label="__('Close')">
-							<span aria-hidden="true">×</span>
-						</DialogClose>
-					</header>
-
-					<div
-						v-if="tabs.length > 1"
-						class="list-segmented"
-						role="group"
-						:aria-label="__('Side')"
-					>
-						<button
-							v-for="tab in tabs"
-							:key="tab.side"
-							type="button"
-							:aria-pressed="side === tab.side"
-							:aria-disabled="tab.disabled || pending || undefined"
-							:disabled="tab.disabled"
-							@click="!tab.disabled && setSide(tab.side)"
-						>
-							{{ tab.label }}
-						</button>
-					</div>
-
-					<div class="list-sort-bar">
-						<div class="list-sort-group">
-							<strong v-if="list?.total != null">{{ recordCount }}</strong>
-							<label>
-								{{ __("Sort by") }}
-								<select
-									:value="list?.sort ?? selection.sort ?? 'outstanding'"
-									:disabled="!list?.rows"
-									@change="chooseSort($event.target)"
+						<div class="list-heading">
+							<div>
+								<DialogTitle as-child
+									><h2 ref="heading" tabindex="-1">{{ title }}</h2></DialogTitle
 								>
-									<option
-										v-for="option in sorts"
+								<DialogDescription class="list-context">{{
+									description
+								}}</DialogDescription>
+							</div>
+							<DialogClose
+								class="list-close"
+								type="button"
+								:aria-label="__('Close')"
+							>
+								<span aria-hidden="true">×</span>
+							</DialogClose>
+						</div>
+
+						<div
+							v-if="tabs.length > 1"
+							class="list-segmented"
+							role="group"
+							:aria-label="__('Side')"
+						>
+							<button
+								v-for="tab in tabs"
+								:key="tab.side"
+								type="button"
+								:aria-pressed="side === tab.side"
+								:aria-disabled="tab.disabled || pending || undefined"
+								:disabled="tab.disabled"
+								@click="!tab.disabled && setSide(tab.side)"
+							>
+								{{ tab.label }}
+							</button>
+						</div>
+
+						<div class="list-sort-bar">
+							<div class="list-sort-group">
+								<strong v-if="list?.total != null">{{ recordCount }}</strong>
+								<label>
+									{{ __("Sort by") }}
+									<select
+										:value="list?.sort ?? selection.sort ?? 'outstanding'"
+										:disabled="!list?.rows"
+										@change="chooseSort($event.target)"
+									>
+										<option
+											v-for="option in sorts"
+											:key="option.value"
+											:value="option.value"
+											:disabled="option.disabled"
+										>
+											{{ option.label }}
+										</option>
+										<option v-if="list?.sort === 'voucher'" value="voucher">
+											{{ __("Voucher No") }}
+										</option>
+									</select>
+								</label>
+							</div>
+							<div class="list-actions">
+								<div
+									class="list-segmented"
+									role="group"
+									:aria-label="__('Currency')"
+								>
+									<button
+										v-for="option in currencyOptions"
 										:key="option.value"
-										:value="option.value"
-										:disabled="option.disabled"
+										type="button"
+										:title="option.tip"
+										:aria-pressed="
+											option.value === (partyMode ? 'party' : 'company')
+										"
+										@click="$emit('currency', option.value)"
 									>
 										{{ option.label }}
-									</option>
-									<option v-if="list?.sort === 'voucher'" value="voucher">
-										{{ __("Voucher No") }}
-									</option>
-								</select>
-							</label>
+									</button>
+								</div>
+								<button
+									type="button"
+									class="list-button"
+									:disabled="!canExport || !list?.total || !list?.rows"
+									:aria-disabled="pending || exporting || undefined"
+									:aria-describedby="canExport ? undefined : exportReasonId"
+									:title="canExport ? undefined : exportReason"
+									@click="startExport"
+								>
+									{{ __("Export CSV") }}
+								</button>
+							</div>
 						</div>
-						<button
-							type="button"
-							class="list-button"
-							:disabled="!canExport || !list?.total || !list?.rows"
-							:aria-disabled="pending || exporting || undefined"
-							:aria-describedby="canExport ? undefined : exportReasonId"
-							:title="canExport ? undefined : exportReason"
-							@click="startExport"
+						<p
+							v-if="!canExport"
+							:id="exportReasonId"
+							class="list-context export-reason"
 						>
-							{{ __("Export CSV") }}
-						</button>
-					</div>
-					<p v-if="!canExport" :id="exportReasonId" class="list-context export-reason">
-						{{ exportReason }}
-					</p>
+							{{ exportReason }}
+						</p>
+					</header>
 
 					<ul v-if="warnings.length" class="list-access" role="status">
 						<li v-for="warning in warnings" :key="warning">{{ warning }}</li>
@@ -230,7 +260,7 @@ const props = defineProps({
 	formats: { type: Object, default: undefined },
 	context: { type: Object, required: true },
 });
-const emit = defineEmits(["close"]);
+const emit = defineEmits(["close", "currency"]);
 const heading = ref(null);
 const opener = document.activeElement;
 const exportReasonId = useId();
@@ -261,8 +291,22 @@ const {
 );
 const displayFormats = computed(() => props.formats ?? props.context.formats);
 const effective = computed(() => list.value ?? selection.value);
-// The page passes its Currency toggle ("company" | "party") in `context.currency`.
 const partyMode = computed(() => props.context.currency === "party");
+const currencyOptions = computed(() => {
+	const companyCurrency = props.context.company?.currency;
+	return [
+		{
+			value: "company",
+			label: __("Company Currency"),
+			tip: companyCurrency ? __("All amounts in {0}", [companyCurrency]) : undefined,
+		},
+		{
+			value: "party",
+			label: __("Party Currency"),
+			tip: __("Invoice lists and CSV in each party's account currency"),
+		},
+	];
+});
 const dateField = computed(() => list.value?.date_field ?? listDateField(effective.value));
 const title = computed(() => dialogTitle(effective.value, format.value));
 const format = computed(() =>

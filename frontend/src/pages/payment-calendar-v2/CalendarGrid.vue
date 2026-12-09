@@ -1,4 +1,7 @@
 <template>
+	<span class="sr-only" role="status" aria-live="polite">{{
+		loading ? __("Loading the calendar…") : ""
+	}}</span>
 	<section class="pcal2-cal" :aria-label="__('Calendar')" :aria-busy="loading">
 		<div class="pcal2-calendar-toolbar">
 			<div class="pcal2-month-nav">
@@ -42,19 +45,22 @@
 				</button>
 			</div>
 		</div>
-		<div v-if="loading" class="pcal2-sk pcal2-block" aria-hidden="true"></div>
 		<div
-			v-else-if="display === 'month'"
+			v-if="display === 'month' || (loading && display !== 'week')"
 			ref="scroller"
 			class="pcal2-month-scroll"
-			tabindex="0"
-			role="region"
-			:aria-label="__('Monthly calendar; scroll horizontally to view all dates')"
+			:tabindex="loading ? -1 : 0"
+			:role="loading ? undefined : 'region'"
+			:aria-label="
+				loading ? undefined : __('Monthly calendar; scroll horizontally to view all dates')
+			"
+			:aria-hidden="loading || undefined"
 		>
 			<div
 				class="pcal2-cal-grid"
-				role="group"
-				:aria-label="headingLabel"
+				:class="{ 'pcal2-skeleton-grid': loading }"
+				:role="loading ? undefined : 'group'"
+				:aria-label="loading ? undefined : headingLabel"
 				@keydown="moveFocus"
 			>
 				<div
@@ -63,11 +69,21 @@
 					class="pcal2-wd"
 					aria-hidden="true"
 				>
-					{{ weekdayLabel(date) }}
+					<template v-if="showWeekdays">{{ weekdayLabel(date) }}</template>
+					<template v-else>&nbsp;</template>
 				</div>
 				<template v-for="date in month" :key="date">
 					<div
-						v-if="!date.startsWith(ym)"
+						v-if="loading"
+						class="pcal2-day pcal2-skeleton-day"
+						:class="{ 'pcal2-we': showWeekdays && weekend(date) }"
+					>
+						<span class="pcal2-skeleton-mark pcal2-dn"></span>
+						<span class="pcal2-skeleton-mark pcal2-skeleton-day-bar"></span>
+						<span class="pcal2-skeleton-mark pcal2-skeleton-day-bar"></span>
+					</div>
+					<div
+						v-else-if="!date.startsWith(ym)"
 						class="pcal2-day pcal2-adj"
 						:class="{ 'pcal2-we': weekend(date) }"
 						aria-hidden="true"
@@ -90,38 +106,45 @@
 				</template>
 			</div>
 		</div>
-		<div v-else-if="display === 'week'" class="pcal2-week-grid" @keydown="moveFocus">
-			<button
-				v-for="date in week"
-				:key="date"
-				type="button"
-				class="pcal2-wday"
-				:data-date="date"
-				:class="{
-					'pcal2-we': weekend(date),
-					'pcal2-today': date === today,
-					'pcal2-sel': date === selected,
-				}"
-				:aria-current="date === today ? 'date' : undefined"
-				:aria-pressed="date === selected"
-				aria-haspopup="dialog"
-				:disabled="!days[date]"
-				:aria-label="ariaLabel(date)"
-				@click="select(date, $event.currentTarget)"
-			>
-				<span class="pcal2-dh"
-					><span class="pcal2-dn">{{ dayNumber(date) }}</span
-					>{{ weekdayLabel(date) }}</span
+		<div
+			v-else-if="display === 'week'"
+			class="pcal2-week-grid"
+			:class="{ 'pcal2-skeleton-grid': loading }"
+			:aria-hidden="loading || undefined"
+			@keydown="moveFocus"
+		>
+			<template v-for="date in week" :key="date">
+				<div
+					v-if="loading"
+					class="pcal2-day pcal2-day-week pcal2-skeleton-day"
+					:class="{ 'pcal2-we': showWeekdays && weekend(date) }"
 				>
-				<span v-if="days[date]" class="pcal2-week-figures">
-					<span v-for="row in weekRows(date)" :key="row.label" class="pcal2-week-figure">
-						<span class="pcal2-week-label">{{ row.label }}</span>
-						<span class="pcal2-week-value" :class="row.className" :title="row.title">{{
-							row.text
-						}}</span>
+					<span class="pcal2-day-heading">
+						<span class="pcal2-skeleton-mark pcal2-dn"></span>
+						<span class="pcal2-day-weekday" :class="{ invisible: !showWeekdays }">
+							{{ weekdayLabel(date) }}
+						</span>
 					</span>
-				</span>
-			</button>
+					<span class="pcal2-skeleton-mark pcal2-skeleton-day-bar"></span>
+					<span class="pcal2-skeleton-mark pcal2-skeleton-day-bar"></span>
+				</div>
+				<CalendarDayCell
+					v-else
+					variant="week"
+					:weekday-label="weekdayLabel(date)"
+					:date="date"
+					:day="days[date]?.day"
+					:book="days[date]?.book"
+					:basis="basis"
+					:format="format"
+					:today="date === today"
+					:selected="date === selected"
+					:tab-stop="date === focusDate"
+					:disabled="!days[date]"
+					@focus="focusDate = date"
+					@open="select(date, $event)"
+				/>
+			</template>
 		</div>
 		<p v-else-if="!list.length" class="pcal2-empty" role="status">{{ emptyText }}</p>
 		<div
@@ -184,7 +207,7 @@
 				)
 			}}
 			{{
-				display === "month"
+				display !== "list"
 					? __("Green: positive net · Orange: zero net · Red: negative net.")
 					: ""
 			}}
@@ -197,8 +220,9 @@
 <script setup>
 import { computed, nextTick, ref, watch } from "vue";
 import { __ } from "@/lib/i18n";
+import { addDays } from "@/lib/paymentCalendar/dates";
 import { dayAriaLabel } from "./dayAriaLabel";
-import { monthDates, weekday } from "./calendarDates";
+import { monthDates, weekDates, weekday } from "./calendarDates";
 import CalendarDayCell from "./CalendarDayCell.vue";
 import {
 	balance,
@@ -236,11 +260,18 @@ const displays = [
 	["week", __("Week")],
 	["list", __("List")],
 ];
-const month = computed(() => monthDates(props.ym, props.firstWeekday));
+const month = computed(() => {
+	const ym = props.ym || new Date().toISOString().slice(0, 7);
+	const dates = monthDates(ym, props.firstWeekday);
+	// Keep the five-row minimum when February fills exactly four weeks.
+	if (dates.length !== 28) return dates;
+	return [...dates, ...weekDates(addDays(dates.at(-1), 1), props.firstWeekday)];
+});
 const loading = computed(
 	() =>
 		!props.book?.days || (props.display === "week" && props.books.some((book) => !book?.days))
 );
+const showWeekdays = computed(() => !loading.value || !!props.firstWeekday);
 const days = computed(() =>
 	Object.fromEntries(
 		props.books.flatMap((book) => (book?.days ?? []).map((day) => [day.date, { day, book }]))
@@ -285,13 +316,10 @@ const emptyText = computed(() => {
 	return unknown ? __("Hidden") : __("No invoices.");
 });
 
-watch(
-	() => props.selected,
-	(date) => {
-		focusDate.value = date;
-	}
-);
-watch([scroller, () => props.selected], async () => {
+watch([() => props.selected, () => props.display], ([date]) => {
+	focusDate.value = date;
+});
+watch([scroller, loading, () => props.selected], async () => {
 	await nextTick();
 	const scroll = scroller.value;
 	const cell = scroll?.querySelector(".pcal2-day.pcal2-sel");
@@ -328,20 +356,6 @@ function ariaLabel(date) {
 		props.basis,
 		props.format
 	);
-}
-
-function weekRows(date) {
-	const { day, book } = days.value[date];
-	if (SIDES.every((side) => basisMasked(book, side)))
-		return [{ label: __("Figures"), text: __("Hidden"), className: "pcal2-hid" }];
-	if (SIDES.every((side) => forbidden(book.access, side) || day[side]?.count === 0))
-		return [{ label: __("No invoices"), className: "pcal2-hid" }];
-	const rows = detailRows(date);
-	const visible = SIDES.filter((side) => !forbidden(book.access, side));
-	if (visible.length !== 1) return Object.values(rows);
-	const [side] = visible;
-	const amount = side === "payable" ? rows.purchase : rows.sales;
-	return [amount, { ...rows[side], label: __("Outstanding Amount") }];
 }
 
 function toneClass(value) {
