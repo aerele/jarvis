@@ -56,14 +56,17 @@ class TestTurnRecovery(FrappeTestCase):
 			}
 		).insert(ignore_permissions=True)
 
-	def _fake_sess(self, *, active=None, messages_by_key=None):
+	def _fake_sess(self, *, active=None, messages_by_key=None, idle=None):
 		active = active or set()
+		idle = idle or set()
 		messages_by_key = messages_by_key or {}
 		sess = MagicMock()
 
 		def _request(method, params, *, timeout_s):
 			if method == "sessions.list":
-				return {"payload": {"sessions": [{"key": k, "hasActiveRun": True} for k in active]}}
+				rows = [{"key": k, "hasActiveRun": True} for k in active]
+				rows += [{"key": k, "hasActiveRun": False} for k in idle]
+				return {"payload": {"sessions": rows}}
 			return {"payload": {}}
 
 		sess._request = _request
@@ -125,6 +128,165 @@ class TestTurnRecovery(FrappeTestCase):
 		kinds = [c.args[1]["kind"] for c in pub.call_args_list]
 		self.assertIn("assistant:delta", kinds)
 		self.assertIn("run:end", kinds)
+
+	# --- a cut answer is never delivered as complete (restart quick-fail) ---
+	def _cut_transcript(self, extra=()):
+		return {
+			SK: [
+				transcript_message("user", "q", seq=1),
+				transcript_message("assistant", "half an ans", seq=2, stop_reason="aborted"),
+				*extra,
+			]
+		}
+
+	def _cut_cycle(self, sess, *, gap=0, content=""):
+		frappe.db.set_value(MSG_DT, self.msg.name, "content", content)
+		frappe.db.commit()
+		turn_recovery.forget_idle_looks(self.msg.name)
+		with patch.object(turn_recovery, "_QUICK_FAIL_LOOK_GAP_S", gap):
+			first, _ = self._run(sess)
+			second, pub = self._run(sess)
+		return first, second, pub
+
+	def test_cut_answer_is_errored_with_its_partial_kept_not_finalized(self):
+		sess = self._fake_sess(idle={SK}, messages_by_key=self._cut_transcript())
+		first, second, pub = self._cut_cycle(sess)
+		self.assertEqual(first["waiting"], 1, "one look never calls a run cut")
+		self.assertEqual(second["errored"], 1)
+		row = self._row()
+		self.assertEqual(row.error, turn_recovery.RESTART_ERROR_MESSAGE)
+		self.assertEqual(row.content, "half an ans")
+		self.assertEqual(row.streaming, 0)
+		self.assertNotIn("assistant:delta", [c.args[1]["kind"] for c in pub.call_args_list])
+
+	def test_cut_answer_waits_until_the_looks_are_far_enough_apart(self):
+		sess = self._fake_sess(idle={SK}, messages_by_key=self._cut_transcript())
+		_first, second, _ = self._cut_cycle(sess, gap=120)
+		self.assertEqual(second["waiting"], 1)
+		self.assertEqual(self._row().streaming, 1)
+
+	def test_idle_look_clock_restarts_when_the_transcript_moves(self):
+		# A restart resume writes past the cut: the clock starts again.
+		self.addCleanup(turn_recovery.forget_idle_looks, "rec-look")
+		self.assertFalse(turn_recovery.note_idle_look("rec-look", 4, now=1000.0))
+		self.assertTrue(turn_recovery.note_idle_look("rec-look", 4, now=1200.0))
+		self.assertFalse(turn_recovery.note_idle_look("rec-look", 6, now=1300.0))
+		self.assertFalse(turn_recovery.note_idle_look("rec-look", 6, now=1350.0))
+
+	def test_cut_answer_waits_when_the_session_is_not_listed(self):
+		# sessions.list is paged: a missing session is unknown, not idle.
+		sess = self._fake_sess(messages_by_key=self._cut_transcript())
+		_first, second, _ = self._cut_cycle(sess)
+		self.assertEqual(second["waiting"], 1)
+		self.assertEqual(self._row().streaming, 1)
+
+	def test_cut_answer_waits_while_parked_recently(self):
+		frappe.db.set_value(
+			MSG_DT,
+			self.msg.name,
+			"recovery_started_at",
+			frappe.utils.add_to_date(frappe.utils.now_datetime(), minutes=-2),
+		)
+		frappe.db.commit()
+		sess = self._fake_sess(idle={SK}, messages_by_key=self._cut_transcript())
+		_first, second, _ = self._cut_cycle(sess)
+		self.assertEqual(second["waiting"], 1)
+
+	def test_compacting_park_is_left_to_the_ceiling(self):
+		turn_recovery.mark_compacting(self.msg.name)
+		self.addCleanup(frappe.cache().delete_value, f"jarvis:recovery_compacting:{self.msg.name}")
+		sess = self._fake_sess(idle={SK}, messages_by_key=self._cut_transcript())
+		_first, second, _ = self._cut_cycle(sess)
+		self.assertEqual(second["waiting"], 1)
+
+	def test_pump_owned_row_is_left_to_the_pump(self):
+		from jarvis.chat import turn_state
+
+		frappe.get_doc(
+			{
+				"doctype": turn_state.TURN,
+				"run_id": "rec_pump_owned",
+				"conversation": self.conv.name,
+				"relay_target_id": "rec-target",
+				"turn_class": "interactive",
+				"state": "recovering",
+				"version": 1,
+				"seed_message": self.msg.name,
+				"assistant_message": self.msg.name,
+				"enqueued_at": frappe.utils.now(),
+			}
+		).insert(ignore_permissions=True)
+		frappe.db.commit()
+		self.addCleanup(frappe.db.commit)
+		self.addCleanup(frappe.db.delete, turn_state.TURN, {"run_id": "rec_pump_owned"})
+		sess = self._fake_sess(idle={SK}, messages_by_key=self._cut_transcript())
+		_first, second, _ = self._cut_cycle(sess)
+		self.assertEqual(second["waiting"], 1)
+
+	def test_streamed_content_is_not_overwritten_by_the_partial(self):
+		sess = self._fake_sess(idle={SK}, messages_by_key=self._cut_transcript())
+		_first, second, _ = self._cut_cycle(sess, content="what the customer saw stream")
+		self.assertEqual(second["errored"], 1)
+		self.assertEqual(self._row().content, "what the customer saw stream")
+
+	def test_narration_before_a_tool_call_is_not_kept_as_the_answer(self):
+		sess = self._fake_sess(
+			idle={SK},
+			messages_by_key={
+				SK: [
+					transcript_message("user", "q", seq=1),
+					transcript_message("assistant", "Let me check the ledger.", seq=2, stop_reason="toolUse"),
+				]
+			},
+		)
+		_first, second, _ = self._cut_cycle(sess)
+		self.assertEqual(second["errored"], 1)
+		self.assertFalse(self._row().content)
+
+	def test_restart_notice_is_never_delivered(self):
+		notice = transcript_message(
+			"assistant",
+			"I couldn't continue this session after a gateway restart. Your transcript is safe.",
+			seq=3,
+		)
+		sess = self._fake_sess(idle={SK}, messages_by_key=self._cut_transcript(extra=(notice,)))
+		_first, second, _ = self._cut_cycle(sess)
+		self.assertEqual(second["errored"], 1)
+		self.assertEqual(self._row().content, "half an ans")
+
+	def test_recover_now_never_quick_fails(self):
+		sess = self._fake_sess(idle={SK}, messages_by_key=self._cut_transcript())
+		turn_recovery.forget_idle_looks(self.msg.name)
+		with patch.object(turn_recovery, "_QUICK_FAIL_LOOK_GAP_S", 0):
+			self._run_now(sess)
+			out, _ = self._run_now(sess)
+		self.assertEqual(out, "waiting")
+		self.assertEqual(self._row().streaming, 1)
+
+	def test_tail_verdict(self):
+		def a(text, seq, **kw):
+			return transcript_message("assistant", text, seq=seq, **kw)
+
+		tool_block = {
+			"role": "assistant",
+			"content": [{"type": "toolCall", "name": "x"}],
+			"stopReason": "stop",
+			"__test_gateway": {"seq": 2},
+		}
+		cases = [
+			([a("done", 2)], "ended"),
+			([a("half", 2, stop_reason="aborted")], "cut"),
+			([a("half", 2, stop_reason="error")], "cut"),
+			([a("The Gateway restarted, but this run could not resume. x", 2)], "cut"),
+			([a("let me look", 2, stop_reason="toolUse")], "running"),
+			([a("no reason", 2, stop_reason=None)], "running"),
+			([tool_block], "running"),
+			([a("done", 2), transcript_message("user", "next", seq=3)], "running"),
+			([], "running"),
+		]
+		for messages, want in cases:
+			with self.subTest(want=want, messages=messages):
+				self.assertEqual(turn_recovery.tail_verdict(messages), want)
 
 	def test_leaves_active_run_untouched(self):
 		sess = self._fake_sess(
@@ -648,11 +810,10 @@ class TestRecoveryRichOutputsAndWasRecovered(FrappeTestCase):
 		self.assertEqual(args[1], self.conv.name)
 		self.assertEqual(args[3], "recovered")
 
-	def test_finalize_threads_media_rels_into_persist_rich_outputs(self):
-		# A recovered deferred image-gen reply (the agent runtime's image/video/music
-		# tools' unconditional background-detach abort - the turn parked here by
-		# the deadline/watchdog path when the yield-wait itself couldn't finish
-		# in time) must still seed its image, not just the text.
+	def test_finalize_never_takes_an_embedded_path_as_a_fetch_target(self):
+		# A recovered deferred image-gen reply names the file's path in free text. OD-10: the
+		# path is stripped from the text but never handed to persist_rich_outputs - the image,
+		# if the runtime posted one, arrives as a media block of THIS session (A1).
 		path = "/srv/test-gateway/media/tool-image-generation/x.png"
 		sess = self._fake_sess(
 			messages_by_key={
@@ -660,6 +821,7 @@ class TestRecoveryRichOutputsAndWasRecovered(FrappeTestCase):
 					{
 						"role": "assistant",
 						"content": f"Here it is.\nAttachment: {path}",
+						"stopReason": "stop",
 						"__test_gateway": {"seq": 2},
 					},
 				]
@@ -668,7 +830,8 @@ class TestRecoveryRichOutputsAndWasRecovered(FrappeTestCase):
 		with patch("jarvis.chat.turn_handler.persist_rich_outputs") as rich:
 			self._run(sess)
 		rich.assert_called_once()
-		self.assertEqual(rich.call_args.kwargs.get("media_rels"), [path])
+		self.assertEqual(rich.call_args.kwargs.get("media_rels"), [])
+		self.assertEqual(rich.call_args.kwargs.get("media_urls"), [])  # a text-only window
 		row = self._row()
 		self.assertEqual(row.content, "Here it is.")
 

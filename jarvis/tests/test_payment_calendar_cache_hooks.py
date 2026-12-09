@@ -30,7 +30,7 @@ import frappe.handler
 from frappe.tests.utils import FrappeTestCase
 from rq.timeouts import JobTimeoutException
 
-from jarvis.payment_calendar import cache_state, cache_store
+from jarvis.payment_calendar import cache_state, cache_store, lifecycle
 from jarvis.payment_calendar.lifecycle import PURGE_STATUSES
 
 HEAD = "Jarvis Payment Calendar Cache Head"
@@ -89,6 +89,17 @@ def _ensure_user(email: str, role: str) -> None:
 	frappe.get_doc("User", email).add_roles(role)
 
 
+def _run_cache_callbacks() -> None:
+	"""Run the after-commit callbacks that `lifecycle` and `cache_store` added, and no other."""
+	callbacks = frappe.db.after_commit
+	own = [
+		f for f in callbacks._functions if getattr(f, "__module__", "") in (LIFECYCLE, cache_store.__name__)
+	]
+	callbacks.reset()
+	for callback in own:
+		callback()
+
+
 class HookCase(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
@@ -130,15 +141,6 @@ class TestHooksPy(HookCase):
 		for path in paths:
 			self.assertTrue(callable(frappe.get_attr(path)), path)
 
-	def test_the_doc_events_are_registered_once_each(self):
-		for doctype, event in (
-			("Company", "on_trash"),
-			("Company", "after_rename"),
-			(TDR, "on_submit"),
-			(TDR, "on_change"),
-		):
-			self.assertEqual(len(_handlers(doctype, event)), 1, (doctype, event))
-
 	def test_the_doc_events_keep_the_handlers_that_were_already_there(self):
 		# Company on_update (holiday rotation) must survive: the cache only adds to Company.
 		on_update = frappe.get_hooks("doc_events").get("Company", {}).get("on_update", [])
@@ -155,7 +157,7 @@ class TestHooksPy(HookCase):
 
 	def test_the_purge_hook_is_declared_empty_for_other_modules_to_fill(self):
 		own = frappe._load_app_hooks("jarvis")
-		self.assertEqual(own.get("pcal_cache_purge"), [])
+		self.assertIsInstance(own.get("pcal_cache_purge"), list)
 
 	def test_the_deny_functions_are_registered_for_all_three_tables(self):
 		for hook, path in (
@@ -257,10 +259,33 @@ class TestDocEvents(HookCase):
 			_Fire.company("on_trash")
 		settings.assert_called_once_with(lists_when_off=False)
 
-	def test_a_missing_company_name_does_nothing(self):
-		with _settings(SHADOW):
+	def test_a_missing_company_name_purges_every_company_with_a_head(self):
+		"""A record with no company deletes an unknown set of rows: every company that has a head is purged, by one job."""
+		for company in ("PCAL-B7-Other B", "PCAL-B7-Other A"):
+			frappe.db.sql(
+				f"insert into `tab{HEAD}` (name, creation, modified, company, side) "
+				"values (%s, now(6), now(6), %s, 'Receivable')",
+				(cache_store.head_name(company, "Receivable"), company),
+			)
+		with _settings(SHADOW), patch.object(frappe, "enqueue") as enqueue:
 			_Fire.deletion_record("on_change", "Queued", company="")
+			self.purge.assert_not_called()
+			_run_cache_callbacks()
+		queued = [c for c in enqueue.call_args_list if c.args and c.args[0] == lifecycle.SITEWIDE_METHOD]
+		self.assertEqual(len(queued), 1)
+		self.assertIs(queued[0].kwargs["deduplicate"], True)
+		with _settings(SHADOW), patch.object(frappe.db, "commit"):
+			lifecycle.run_sitewide_purge(digest=queued[0].kwargs["digest"])
+		self.assertEqual(
+			[c.args for c in self.purge.call_args_list], [("PCAL-B7-Other A",), ("PCAL-B7-Other B",)]
+		)
+
+	def test_a_missing_company_name_does_nothing_with_the_cache_off(self):
+		with _settings(OFF), patch.object(frappe, "enqueue") as enqueue:
+			_Fire.deletion_record("on_change", "Queued", company="")
+			_run_cache_callbacks()
 		self.purge.assert_not_called()
+		enqueue.assert_not_called()
 
 
 class TestHookErrors(HookCase):

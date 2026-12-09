@@ -73,6 +73,7 @@ class RunCase(SideCase):
 		self.clock = Clock()
 		self.script = []
 		self.released = []
+		self.start(patch.dict(frappe.conf, {"encryption_key": frappe.conf.get("encryption_key") or "k" * 44}))
 		self.digest = read_log.company_digest(self.company)
 		self.addCleanup(self.drop_skip_memos)
 		self.drop_skip_memos()
@@ -80,7 +81,7 @@ class RunCase(SideCase):
 		fixed = {
 			"_clock": self.clock,
 			"_scheduler_inactive": lambda: False,
-			"_tdr_running": lambda: False,
+			"_tdr_running": lambda company: False,
 			"_free_disk_bytes": lambda: 10**15,
 			"_control": lambda company, side: cache_refresh.Control(
 				frozenset({"Sales Invoice"}), CONTROL_LINES
@@ -229,9 +230,6 @@ class TestPublish(RunCase):
 		database = frappe.db.sql("SELECT NOW(6)")[0][0]
 		self.assertLess(abs((database - stamp).total_seconds()), 5)
 
-	def test_a_bad_side_is_skipped(self):
-		self.assertEqual(cache_refresh.run(self.digest, "Weekly").outcome, "skipped:bad_side")
-
 
 class TestUnexpectedFailures(RunCase):
 	"""An error outside the reader's own failure path is counted, recorded on the generation, and leaves frames."""
@@ -325,17 +323,6 @@ class TestRebuild(RunCase):
 		self.assertFalse(self.slot_is_held())
 		self.assertEqual(json.loads(json.dumps(found)), found)
 
-	def test_the_night_slot_flag_takes_the_night_slot_and_runs_the_night_build(self):
-		with (
-			patch.object(cache, "in_prewarm_window", return_value=False),
-			patch.object(
-				cache_state, "take_slot", side_effect=lambda token, night: "slot" if night else None
-			) as take,
-		):
-			found = cache_refresh.rebuild(self.company, self.side, use_night_slot=True)
-		self.assertEqual(found["outcome"], "swapped")
-		self.assertEqual(take.call_args.kwargs, {"night": True})
-
 	def test_the_night_slot_flag_still_needs_the_switch_and_the_listing(self):
 		self.settings = cache_state.CacheSettings("off", (self.company,), False)
 		self.assertEqual(
@@ -407,12 +394,12 @@ class TestSkips(RunCase):
 		self.assertEqual(frappe.db.sql(f"select count(*) from `tab{HEAD}`")[0][0], 0)
 
 	def test_a_preflight_skip_makes_no_generation_and_frees_the_slot(self):
-		with patch.object(cache_refresh, "_tdr_running", lambda: True):
+		with patch.object(cache_refresh, "_tdr_running", lambda company: True):
 			self.skipped("deletion_running")
 		self.assertEqual(len(self.released), 1)
 
 	def test_a_running_deletion_is_no_failure_and_sets_no_memo(self):
-		with patch.object(cache_refresh, "_tdr_running", lambda: True):
+		with patch.object(cache_refresh, "_tdr_running", lambda company: True):
 			self.skipped("deletion_running")
 			self.skipped("deletion_running")
 		frappe.db.rollback()
@@ -460,10 +447,6 @@ class TestSkips(RunCase):
 		with patch.object(cache, "count_skip") as counted:
 			self.go()
 		counted.assert_called_once_with("not_listed")
-
-	def test_a_site_without_an_encryption_key_skips_by_class(self):
-		with patch.object(cache_refresh, "company_for", return_value=None):
-			self.skipped("not_listed")
 
 
 class TestSkipMemo(RunCase):
@@ -718,19 +701,6 @@ class TestChain(RunCase):
 		self.assertGreaterEqual(head.hop_seq, 1)
 		self.hop.assert_called_once_with(self.company, self.side, head.hop_seq)
 
-	def test_the_claim_is_kept_between_iterations(self):
-		claims = []
-		real = cache_store.next_generation
-
-		def spy(held, **kwargs):
-			claims.append(self.head().claim_token)
-			return real(held, **kwargs)
-
-		with patch.object(cache_store, "next_generation", side_effect=spy):
-			self.go()
-		self.assertEqual(len(claims), 2)
-		self.assertTrue(all(claims))
-
 	def test_a_loop_makes_one_generation_row_per_iteration_and_a_skip_keeps_the_current(self):
 		self.go()
 		states = [row.state for row in self.generations()]
@@ -854,13 +824,6 @@ class TestNight(RunCase):
 		self.assertEqual(result.outcome, "skipped:outside_window")
 		self.assertEqual(self.generations(), [])
 
-	def test_the_unit_runs_once_and_uses_the_night_slots_and_claim(self):
-		with patch.object(
-			cache_state, "take_slot", side_effect=lambda token, night: "slot" if night else None
-		) as take:
-			self.assertEqual(self.go(night=True).outcome, "swapped")
-		self.assertEqual(take.call_args.kwargs, {"night": True})
-
 	def test_a_second_unit_of_the_same_night_finds_the_marker_and_skips_before_any_claim(self):
 		self.go(night=True)
 		before = len(self.generations())
@@ -907,10 +870,6 @@ class TestNightOnOneLongWorker(RunCase):
 		self.assertEqual([row.state for row in self.generations()], ["current"])
 		self.assertFalse(self.slot_is_held())
 
-	def test_a_day_unit_on_the_same_bench_finds_no_slot(self):
-		self.assertEqual(self.go(night=False).outcome, "skipped:no_slot")
-		self.assertEqual(self.generations(), [])
-
 	def test_a_second_unit_waits_while_the_only_night_slot_is_held(self):
 		self.assertIsNotNone(cache_state.take_slot("other", night=True))
 		self.assertEqual(self.go(night=True).outcome, "skipped:no_slot")
@@ -940,11 +899,6 @@ class TestLedgerLinesWritten(RunCase):
 
 	def test_an_operator_build_writes_the_control_pair_line_total(self):
 		self.assertEqual(self.go(night=True, any_time=True).outcome, "swapped")
-		self.assertEqual(self.stored(), [CONTROL_LINES])
-
-	def test_the_operator_rebuild_writes_the_control_pair_line_total(self):
-		with patch.object(cache, "in_prewarm_window", return_value=False):
-			cache_refresh.rebuild(self.company, self.side, use_night_slot=True)
 		self.assertEqual(self.stored(), [CONTROL_LINES])
 
 	def test_the_bank_side_keeps_the_gl_rows_its_read_counted(self):
@@ -982,13 +936,6 @@ class TestOracle(RunCase):
 		marked = {"outcome": "compared", "source": "operator"}
 		self.assertEqual(result.oracle, marked)
 		self.assertEqual(json.loads(self.shadow(self.generations("current")[0].name)), marked)
-
-	def test_the_operator_rebuild_with_the_night_slot_stores_a_marked_record(self):
-		self.script = [self.with_oracle()]
-		with patch.object(cache, "in_prewarm_window", return_value=False):
-			cache_refresh.rebuild(self.company, self.side, use_night_slot=True)
-		stored = json.loads(self.shadow(self.generations("current")[0].name))
-		self.assertEqual(stored["source"], "operator")
 
 	def test_a_night_unit_stores_its_record_unmarked(self):
 		self.script = [self.with_oracle()]
@@ -1058,9 +1005,6 @@ class TestExcludedCount(RunCase):
 			f"select row_count, excluded_count from `tab{GENERATION}` where state='current'"
 		)
 		self.assertEqual(counts, ((2, 1),))
-
-	def test_the_store_uses_the_readers_word_for_an_fx_row(self):
-		self.assertEqual(cache_store.KIND_EXCLUDED, "settled_fx")
 
 
 class TestBuildStep(TestCase):

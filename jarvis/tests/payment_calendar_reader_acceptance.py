@@ -158,8 +158,12 @@ def limits_at_guard_size(
 	vouchers: int | None = None,
 	ledger_rows: int | None = None,
 	cap_ledger_rows: int | None = None,
+	wildcard_hook: bool = True,
 ) -> dict:
 	"""AC-4: the reader's limits at guard size, as a non-Administrator user with a read-neutral `"*"` hook. Test site only.
+
+	`wildcard_hook=False` runs without that hook: the stock shape of a site with no site-wide `has_permission`
+	hook (the batch check is never called). With the hook, every document goes through Frappe's per-document check.
 
 	Three runs, each in a forked child on the uncommitted fixture: a deadline of now + 1 s (expect
 	`fallback:deadline` within 16 s); both sides through the router at guard + 1 (the whole job time, the peak
@@ -194,7 +198,7 @@ def limits_at_guard_size(
 				figures[label] = {"fixture": builder.build()}
 				sync_outstanding(builder.fx.company)
 				figures[label].update(
-					_limits_runs(builder.fx.company, builder.fx.today, actor, label == "guard")
+					_limits_runs(builder.fx.company, builder.fx.today, actor, label == "guard", wildcard_hook)
 				)
 	finally:
 		_clean_up(GUARD_SAVEPOINT)
@@ -213,7 +217,7 @@ def limits_at_guard_size(
 	return summary
 
 
-def _limits_runs(company: str, today, user: str, with_deadline: bool) -> dict:
+def _limits_runs(company: str, today, user: str, with_deadline: bool, wildcard_hook: bool = True) -> dict:
 	"""The child runs of one fixture company: the deadline run (first fixture only) and the routed job."""
 	anchor = str(getdate(today))
 	args = (company, "Receivable", anchor, *window(getdate(anchor)))
@@ -221,9 +225,11 @@ def _limits_runs(company: str, today, user: str, with_deadline: bool) -> dict:
 	frappe.clear_cache()
 	runs = {}
 	if with_deadline:
-		work, memory = run_isolated(lambda: routed.deadline_read(args, user), reopen=False)
+		work, memory = run_isolated(lambda: routed.deadline_read(args, user, wildcard_hook), reopen=False)
 		runs["deadline"] = {**work, **memory}
-	work, memory = run_isolated(lambda: routed.routed_job(company, anchors, user), reopen=False)
+	work, memory = run_isolated(
+		lambda: routed.routed_job(company, anchors, user, wildcard_hook), reopen=False
+	)
 	runs["job"] = {**work, **memory}
 	return runs
 

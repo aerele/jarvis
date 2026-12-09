@@ -887,6 +887,8 @@ def _reconcile_gateway_active(ctx: "PumpContext", snap: dict | None = None) -> N
 		ok = ga is not None
 	keys = snap.get("active_session_keys")
 	ctx.active_session_keys = set(keys) if ok and keys is not None else None
+	listed = snap.get("listed_session_keys")
+	ctx.listed_session_keys = set(listed) if ok and listed is not None else None
 	if ok and ga is not None:
 		ctx.gateway_active = int(ga)
 		ctx.gateway_active_known = True
@@ -1502,7 +1504,12 @@ def _update_tool_end_row(conversation: str, tool_call_id: str, status: str | Non
 	return name
 
 
-_SNAPSHOT_FAILED = {"gateway_active": None, "active_session_keys": None, "snapshot_ok": False}
+_SNAPSHOT_FAILED = {
+	"gateway_active": None,
+	"active_session_keys": None,
+	"listed_session_keys": None,
+	"snapshot_ok": False,
+}
 
 
 def _parse_snapshot_frame(ctx: "PumpContext", frame: dict) -> dict:
@@ -1522,7 +1529,14 @@ def _parse_snapshot_frame(ctx: "PumpContext", frame: dict) -> dict:
 		active_keys = {s.get("key") for s in sessions if s.get("hasActiveRun") and s.get("key")}
 		local_keys = _local_active_session_keys(ctx.relay_target_id)
 		foreign = len([k for k in active_keys if k not in local_keys])
-		return {"gateway_active": foreign, "active_session_keys": active_keys, "snapshot_ok": True}
+		# Every LISTED key: the list is paged, so a key missing from it is unknown, not idle.
+		listed = {s.get("key") for s in sessions if s.get("key")}
+		return {
+			"gateway_active": foreign,
+			"active_session_keys": active_keys,
+			"listed_session_keys": listed,
+			"snapshot_ok": True,
+		}
 	except Exception:
 		return dict(_SNAPSHOT_FAILED)
 
@@ -1726,6 +1740,8 @@ class _PendingAck:
 	deadline: float
 	rs: _RunState
 	drained_note_ids: list
+	# What the history hint told this send (prepare's dispatch payload), stored on the ack.
+	history_marks: dict | None = None
 
 
 @dataclass
@@ -1776,6 +1792,7 @@ class PumpContext:
 	conservative_hold_done: bool = False  # retained field (CDX-11 hold telemetry); unused gate
 	last_snapshot_mono: float = 0.0
 	lease_lost: str | None = None
+	identity_lost: bool = False
 	soft_deadline: float = 0.0
 	hard_deadline: float = 0.0
 	last_heartbeat: float = 0.0
@@ -1788,10 +1805,20 @@ class PumpContext:
 	quiet_waits: dict[str, tuple[float, int]] = field(default_factory=dict)
 	# Session keys with an active run in the newest good snapshot (None until one lands).
 	active_session_keys: set | None = None
+	# Every key the newest snapshot listed (None: unknown). Only a listed idle session can be
+	# called cut (``_cut_quick_fail_due``).
+	listed_session_keys: set | None = None
+	# Streamed turns whose tail did not end, read again while their session stays idle:
+	# run_id -> monotonic due time.
+	cut_waits: dict[str, float] = field(default_factory=dict)
 	# Lane keys whose tool-event request waits for IO time (_observe_tool_events).
 	pending_observes: set[str] = field(default_factory=set)
 	# CDX-17: the in-flight mid-hop capacity-refresh RPC (issue-and-poll, never blocked on).
 	pending_snapshot: _PendingSnapshot | None = None
+	# The control-plane maintenance hold as read this slice (``_promote_queued``): while
+	# set, no turn is promoted or dispatched; in-flight lanes keep streaming.
+	hold_active: bool = False
+	last_hold_refresh_mono: float = 0.0
 	shared_preflights: dict = field(default_factory=dict)
 	# #773: conservative LOCAL lease bound (monotonic): the stamp taken just BEFORE the
 	# last successful lease_acquire/lease_renew plus LEASE_TTL_S. None (a hand-built
@@ -1842,6 +1869,7 @@ def run_pump_hop(
 	exception ⇒ roll back, log, and the bounded transport-exit succession (M-01): a
 	hop never ends successor-less while the shard has live work. ``max_slices``
 	/ ``soft_budget_s`` are test knobs; production uses the constants."""
+	hop_user = frappe.session.user
 	deps = deps or _default_deps()
 	site = frappe.local.site
 	holder = f"jarvis-pump::{site}::{relay_target_id}::hop{hop_counter}"
@@ -1937,6 +1965,11 @@ def run_pump_hop(
 					outcome = "db_disconnect"
 					break
 				_backoff_reconnect(op_errors)
+				if not _restore_hop_user(hop_user, target=relay_target_id):
+					# Leave the lease to expire. Mux teardown must also skip quarantine writes.
+					ctx.identity_lost = True
+					outcome = "identity_lost"
+					break
 				continue
 			except Exception as e:
 				# A slice step (dispatch, cancel sweep, yield sweep) lost a snapshot race:
@@ -2121,8 +2154,15 @@ def drain_slice(ctx: PumpContext) -> str:
 	# or applied a mux frame) OR the pump is correctly capacity-blocked (fail-closed:
 	# gateway visibility UNKNOWN, where a takeover cannot help — not a wedge). Only a
 	# genuine "should be draining but isn't" leaves the progress stamp un-advanced.
+	# A maintenance hold is the same kind of correct block (new turns wait for it on
+	# purpose), but only while no lane is in flight: a stuck lane must still read stuck.
 	progressed = (
-		promoted > 0 or dispatched > 0 or applied > 0 or polled_progress or not ctx.gateway_active_known
+		promoted > 0
+		or dispatched > 0
+		or applied > 0
+		or polled_progress
+		or not ctx.gateway_active_known
+		or (ctx.hold_active and not ctx.runs)
 	)
 	_heartbeat_and_renew(ctx, progressed)
 
@@ -2209,12 +2249,17 @@ def _promote_queued(ctx: PumpContext) -> int:
 		_telemetry("capacity_conservative", target=target, held_closed=1)
 	try:
 		ts._lock_shard(target)  # commit-first; FOR UPDATE is the first statement
+		# Read after the lock's commit, so the snapshot is fresh. While an image update holds
+		# this workspace, queued turns stay queued (no credit, no prepare, no placeholder) and
+		# go out once the hold lifts; the watchdog cancels one that waits too long.
+		held = ctx.hold_active = _hold_active()
 		active_convs = _pump_active_convs(target)
 		promoted_convs: set[str] = set()
 
 		# (a) queued turns that ALREADY hold a credit (reserve-on-send winners):
-		#     dispatch prepare, no re-reserve (they are counted in local_res).
-		for row in _pump_queued_reserved(target):
+		#     dispatch prepare, no re-reserve (they are counted in local_res). A held
+		#     winner is left alone: the watchdog reclaims its credit and it retries.
+		for row in [] if held else _pump_queued_reserved(target):
 			conv = row["conversation"]
 			if conv in active_convs or conv in promoted_convs:
 				continue
@@ -2231,7 +2276,7 @@ def _promote_queued(ctx: PumpContext) -> int:
 		# refresh clears pending_snapshot and engages the _pump_usable_credit fail-closed path.
 		if ctx.pending_snapshot is not None:
 			_telemetry("capacity_refresh_hold", target=target, cold_held=1)
-		while ctx.pending_snapshot is None:
+		while not held and ctx.pending_snapshot is None:
 			usable = _pump_usable_credit(ctx)
 			if usable <= 0:
 				break
@@ -2249,6 +2294,9 @@ def _promote_queued(ctx: PumpContext) -> int:
 		ts.reset_lock_tracking()
 		raise
 	ts.reset_lock_tracking()
+	if held:
+		_telemetry("hold_defer", target=target)
+		_request_hold_refresh(ctx)
 
 	for run_id in to_prepare:
 		try:
@@ -2394,8 +2442,32 @@ def _turn_state_count(target: str, turn_class: str) -> int:
 # --------------------------------------------------------------------------- #
 
 
+def _hold_active() -> bool:
+	from jarvis import maintenance_notice
+
+	return maintenance_notice.hold_active_now()
+
+
+# How often a pump that holds turns back asks the control plane whether the hold is still
+# on. The refresh runs in a short job (never in a slice: it is a blocking HTTP call).
+HOLD_REFRESH_S = 30
+
+
+def _request_hold_refresh(ctx: PumpContext) -> None:
+	now = _monotonic()
+	if ctx.last_hold_refresh_mono and now - ctx.last_hold_refresh_mono < HOLD_REFRESH_S:
+		return
+	ctx.last_hold_refresh_mono = now
+	from jarvis import maintenance_notice
+
+	maintenance_notice.enqueue_refresh()
+
+
 def _dispatch_ready(ctx: PumpContext) -> int:
 	target = ctx.relay_target_id
+	if ctx.hold_active:
+		# Held (read this slice by _promote_queued): ready turns stay first in line.
+		return 0
 	# Only the closed pump executor predicate is formatted; target stays bound.
 	rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 		f"""SELECT run_id FROM `tabJarvis Chat Turn`
@@ -2517,6 +2589,7 @@ def _dispatch_one(ctx: PumpContext, run_id: str) -> bool:
 		deadline=_monotonic() + _ack_window_s(dispatch),
 		rs=rs,
 		drained_note_ids=dispatch.get("drained_note_ids"),
+		history_marks=dispatch.get("history_marks"),
 	)
 	return True
 
@@ -2709,6 +2782,7 @@ def _poll_pending(ctx: PumpContext) -> None:
 	_poll_acks(ctx)
 	_poll_recoveries(ctx)
 	_recheck_quiet(ctx)
+	_recheck_cut(ctx)
 	# NB: the capacity-refresh snapshot is polled in drain_slice BEFORE promote (CDX-11 —
 	# issue -> poll -> promote), not here, so a resolved refresh folds ahead of admission.
 
@@ -2780,6 +2854,10 @@ def _on_ack_success(ctx: PumpContext, pa: _PendingAck, ack: dict) -> None:
 				)
 		else:
 			_clear_agent_notes_on_ack(rs.conversation, pa.drained_note_ids)
+			if pa.history_marks:
+				from jarvis.chat import history_recall
+
+				history_recall.store_marks(rs.conversation, pa.history_marks)
 		return
 	# 0 rows: distinguish a real epoch loss from a benign version drift (e.g. a
 	# concurrent cancel bumped version out-of-band).
@@ -3376,6 +3454,8 @@ def _make_handler(ctx: PumpContext, rs: _RunState) -> LaneHandler:
 			ctx.lease_lost = rs.run_id
 
 	def on_quarantine(reason: str) -> None:
+		if ctx.identity_lost:
+			return
 		# The mux fenced this lane off (precious fault / overflow). Flush any batched
 		# deltas (so partial content persists), then park the turn toward recovering
 		# (out of band, D5 §5-c).
@@ -3685,8 +3765,7 @@ def _reattach_or_recover(ctx: PumpContext, r: dict, active_keys) -> None:
 	already aborted) even though the deferred tool is still generating, so the
 	missed-terminal snapshot recovery below would find an empty transcript
 	window and error the turn out immediately, discarding the reply. Parking
-	lets ``turn_recovery``'s cron poll the transcript properly (its own longer
-	ceiling), with the media_rels wiring already threaded through it."""
+	lets ``turn_recovery`` poll the transcript for the reply and gateway media blocks."""
 	if _yield_pending(r["run_id"]):
 		_park_recovering(ctx, r["run_id"], reason="agent-yield")
 		return
@@ -3890,41 +3969,155 @@ def _resolve_recovery_tail(ctx: PumpContext, pr: _PendingRecovery, frame: dict) 
 	payload = frame.get("payload") or frame.get("result") or {}
 	messages = payload.get("messages") or []
 	from jarvis.chat import egress_rules
-	from jarvis.chat.turn_recovery import _latest_assistant_raw, tail_proves_run_ended
+	from jarvis.chat.generated_media import limit_terminal_media_urls
+	from jarvis.chat.turn_recovery import _latest_assistant_raw, _window_media_urls, tail_verdict
 
 	raw = _latest_assistant_raw(messages, min_seq=pr.min_seq, max_seq=pr.max_seq)
+	# Give this session's blocks priority in the payload. The seeder checks
+	# each candidate against the conversation's current key before fetching.
+	urls = limit_terminal_media_urls(
+		_window_media_urls(messages, min_seq=pr.min_seq, max_seq=pr.max_seq), pr.session_key
+	)
 	# The relay never saw this turn's terminal, so its step strip never ran, and the
 	# runtime's stored final carries the narration the user saw as steps (#2367: 5 of 6
 	# leaked replies in the 2026-10-29 bake-off were recovered turns). Strip what the
 	# pump cached for this run, the same rules the relay's terminal applies, BEFORE
 	# redaction so both sides of the match are the same raw text.
 	raw = _strip_cached_steps(pr.r["run_id"], raw)
-	text, rels, marker_stripped = egress_rules.redact_final_with_media(raw)
+	text, rels, marker_count = egress_rules.redact_final_with_media(raw)
 	if pr.quiet and not _quiet_still_unsettled(pr):
 		return  # frames arrived or the row moved while the tail was in flight: the lane owns it
 	if pr.quiet:
-		ended = tail_proves_run_ended(messages, min_seq=pr.min_seq, max_seq=pr.max_seq)
-		has_output = bool(text or marker_stripped)
+		ended = tail_verdict(messages, min_seq=pr.min_seq, max_seq=pr.max_seq) == "ended"
+		has_output = bool(text or marker_count)
 		empty_proven = not raw and pr.rechecks + 1 >= QUIET_EMPTY_ERROR_RECHECKS
 		if not ended and not empty_proven:
+			if _cut_quick_fail_due(ctx, pr, messages):
+				_settle_cut(ctx, pr, messages)
+				return
 			_schedule_quiet_recheck(ctx, pr, pr.rechecks + 1)
 			return
 		_detach_lane(ctx, pr.r)
 		if has_output:
-			_settle_recovered_final(ctx, pr.r, text, media_rels=rels, marker_stripped=marker_stripped)
+			_settle_recovered_final(
+				ctx, pr.r, text, media_rels=rels, marker_count=marker_count, media_urls=urls
+			)
 		else:
 			_settle_recovered_errored(ctx, pr.r)
+		return
+	# A streamed turn is settled final only when its tail shows a complete answer: a fragment
+	# the gateway cut (a restart, a crash, a roll) or narration before a tool call is not one.
+	# the gateway resumes a cut run under a new run id, so a cut tail waits and is read again
+	# (``_recheck_cut``) until the resume's answer lands or the quick-fail holds.
+	verdict = tail_verdict(messages, min_seq=pr.min_seq, max_seq=pr.max_seq)
+	if verdict != "ended":
+		if _cut_quick_fail_due(ctx, pr, messages):
+			_settle_cut(ctx, pr, messages)
+			return
+		_resume_after_recovery(ctx, pr.r)
+		ctx.cut_waits[pr.r["run_id"]] = _monotonic() + CUT_RECHECK_S
 		return
 	# A media/marker-only reply strips to "" but IS real in-window output — settle
 	# final with the clean (empty) text so the raw marker never lingers in stored
 	# content, rather than erroring and leaving the streamed tail. Parity with cron
 	# _recover_one. An empty window with no marker still errors honestly (Amendment D).
-	# ``rels`` rides through so a recovered deferred image-gen reply still seeds
-	# its image, not just the text (previously dropped here).
-	if text or marker_stripped:
-		_settle_recovered_final(ctx, pr.r, text, media_rels=rels, marker_stripped=marker_stripped)
+	# Carry gateway blocks through to finalize for the session check and delivery.
+	_detach_lane(ctx, pr.r)
+	_forget_cut_looks(pr.r["run_id"])
+	if text or marker_count:
+		_settle_recovered_final(ctx, pr.r, text, media_rels=rels, marker_count=marker_count, media_urls=urls)
 	else:
 		_settle_recovered_errored(ctx, pr.r)
+
+
+# A streamed turn whose tail did not end is read again this often while its session is idle.
+CUT_RECHECK_S = 60
+
+
+def _settle_cut(ctx: PumpContext, pr: _PendingRecovery, messages: list) -> None:
+	"""Error a turn whose run was cut with ``RESTART_ERROR_MESSAGE``, keeping its partial text
+	(steps stripped and redacted, like a recovered final)."""
+	from jarvis.chat import egress_rules
+	from jarvis.chat.turn_recovery import RESTART_ERROR_MESSAGE, partial_raw
+
+	raw = partial_raw(messages, min_seq=pr.min_seq, max_seq=pr.max_seq)
+	partial = egress_rules.redact_final_with_media(_strip_cached_steps(pr.r["run_id"], raw))[0]
+	_detach_lane(ctx, pr.r)
+	_forget_cut_looks(pr.r["run_id"])
+	_settle_recovered_errored(ctx, pr.r, error=RESTART_ERROR_MESSAGE, partial=partial)
+
+
+def _cut_quick_fail_due(ctx: PumpContext, pr: _PendingRecovery, messages: list) -> bool:
+	"""May a streamed turn whose tail did not end be errored now? Its session is LISTED and
+	idle in the newest snapshot; the turn was parked (or dispatched, when never parked)
+	``_QUICK_FAIL_MIN_AGE_S`` ago; and two looks ``_QUICK_FAIL_LOOK_GAP_S`` apart saw the same
+	transcript (both clocks are durable across hops). The 600 s budget stays the ceiling."""
+	from jarvis.chat import turn_recovery
+
+	listed, active = ctx.listed_session_keys, ctx.active_session_keys
+	if listed is None or active is None or pr.session_key not in listed or pr.session_key in active:
+		return False
+	started = frappe.db.get_value(
+		TURN, pr.r["run_id"], ["recovery_started_at", "dispatching_at"], as_dict=True
+	)
+	since = started and (started.recovery_started_at or started.dispatching_at)
+	if not since:
+		return False
+	age = frappe.utils.time_diff_in_seconds(frappe.utils.now_datetime(), since)
+	if age < turn_recovery._QUICK_FAIL_MIN_AGE_S:
+		return False
+	# The first idle look after the restart starts the clock: a turn dispatched long before
+	# the restart is past its own age at once, and the gateway's resume may start a little late.
+	gap = max(turn_recovery._QUICK_FAIL_LOOK_GAP_S, turn_recovery._QUICK_FAIL_MIN_AGE_S)
+	return turn_recovery.note_idle_look(
+		f"run:{pr.r['run_id']}", turn_recovery.transcript_max_seq(messages), gap_s=gap
+	)
+
+
+def _forget_cut_looks(run_id: str) -> None:
+	from jarvis.chat import turn_recovery
+
+	try:
+		turn_recovery.forget_idle_looks(f"run:{run_id}")
+	except Exception:
+		pass
+
+
+def _recheck_cut(ctx: PumpContext) -> None:
+	"""Read the tail again for streamed turns whose tail did not end, once due and only while
+	the newest snapshot shows the session idle. A turn that settled or moved on is dropped."""
+	if not ctx.cut_waits:
+		return
+	now = _monotonic()
+	for run_id, due in list(ctx.cut_waits.items()):
+		if now < due or run_id in ctx.pending_recoveries:
+			continue
+		row = frappe.db.get_value(
+			TURN,
+			run_id,
+			[
+				"run_id",
+				"state",
+				"version",
+				"conversation",
+				"assistant_message",
+				"last_event_seq",
+				"gateway_run_id",
+				"dispatching_at",
+				"recovery_started_at",
+			],
+			as_dict=True,
+		)
+		if not row or row.state != "streaming":
+			ctx.cut_waits.pop(run_id, None)
+			continue
+		session_key = _load_dispatch(_read_dispatch_row(run_id) or {}).get("session_key")
+		keys = ctx.active_session_keys
+		if not session_key or keys is None or session_key in keys:
+			ctx.cut_waits[run_id] = now + CUT_RECHECK_S
+			continue
+		ctx.cut_waits.pop(run_id, None)
+		_issue_recovery_tail(ctx, row, session_key)
 
 
 def _quiet_still_unsettled(pr: _PendingRecovery) -> bool:
@@ -3979,21 +4172,25 @@ def _settle_recovered_final(
 	text: str,
 	*,
 	media_rels: list[str] | None = None,
-	marker_stripped: bool = False,
+	marker_count: int = 0,
+	media_urls: list[dict] | None = None,
 ) -> None:
 	"""Genuine missed-terminal recovery: advance streaming->terminal_observed under
 	this epoch with the in-window durable text, mark ``was_recovered`` (SUX-6 — the
 	client may do a visible replacement), and settle to final. ``marker_stripped``
-	rides the payload so settlement forces the content overwrite on a marker-only
-	reply (empty text) instead of keeping the raw streamed tail. ``media_rels``
-	rides it too so ``finalize._effect_rich_outputs`` seeds the image."""
+	forces settlement to clear the streamed text on a marker-only reply.
+	``marker_count`` supports the delivery log. Finalize verifies the session for
+	each gateway media block in ``media_urls`` before it fetches it."""
 	run_id = r["run_id"]
 	v = int(r["version"])
 	payload = {"text": text}
 	if media_rels:
 		payload["media_rels"] = media_rels
-	if marker_stripped:
+	if media_urls:
+		payload["media_urls"] = media_urls
+	if marker_count:
 		payload["marker_stripped"] = True
+		payload["marker_count"] = marker_count
 
 	def observe() -> bool:
 		"""streaming->terminal_observed plus the recovery stamps, committed together.
@@ -4034,19 +4231,30 @@ def _settle_recovered_final(
 	_telemetry("snapshot_recover", run_id=run_id)
 
 
-def _settle_recovered_errored(ctx: PumpContext, r: dict) -> None:
+def _settle_recovered_errored(
+	ctx: PumpContext, r: dict, *, error: str | None = None, partial: str = ""
+) -> None:
 	"""OARF-2: the run ended (session gone) with NO durable output in this turn's
 	watermark window. Settle ``errored`` with an honest user-visible reason +
 	credit release — NEVER surface a prior turn's leftover answer. Routes through
 	settlement's ``relay:error`` path (Message ``streaming=0`` + error + fenced
-	``run:error``)."""
+	``run:error``). A cut answer passes ``error`` and its ``partial`` text: the
+	partial fills the row only when nothing streamed into it, so it stays visible
+	above the error."""
 	run_id = r["run_id"]
 	v = int(r["version"])
-	payload = {"state": "error", "error": _STALLED_ERROR}
+	payload = {"state": "error", "error": error or _STALLED_ERROR}
 	if not ts.mark_terminal_observed(run_id, v, ctx.epoch, "relay:error", payload):
 		if _epoch_lost(ctx, run_id):
 			ts.lease_lost_exit(run_id)
 		return
+	am = r.get("assistant_message")
+	if partial and am:
+		# Only once this hop won the terminal, and only into an empty row.
+		ts._run_cas(
+			f"UPDATE `tab{MSG}` SET content=%(c)s WHERE name=%(m)s AND IFNULL(content, '')=''",
+			{"c": partial, "m": am},
+		)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- pump owns its transaction
 	owner = frappe.db.get_value(CONV, r["conversation"], "owner")
 	ctx.deps.invoke_settlement(
@@ -4942,13 +5150,16 @@ def _watchdog_shard(target: str, deps: PumpDeps, summary: dict) -> None:
 	# Only the closed legacy schema predicate is formatted; target and states stay bound.
 	rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 		f"""SELECT run_id, state, version, reserved, reservation_expires_at, enqueued_at,
-		       preparing_at, deadline_at, dispatching_at, recovery_started_at, conversation,
-		       assistant_message, seed_message, turn_class
+		       preparing_at, ready_at, deadline_at, dispatching_at, recovery_started_at,
+		       conversation, assistant_message, seed_message, turn_class, pump_epoch
 		FROM `tabJarvis Chat Turn`
 		WHERE relay_target_id=%(t)s AND state IN %(states)s {legacy_clause()}""",
 		{"t": target, "states": ts.NONTERMINAL_STATES},
 		as_dict=True,
 	)
+	held = _hold_active()
+	hold_since = _hold_seen_since(held)
+	age_out_reason = _HOLD_AGE_OUT_REASON if held else _AGE_OUT_REASON
 
 	live_work = False
 	for r in rows:
@@ -4981,13 +5192,13 @@ def _watchdog_shard(target: str, deps: PumpDeps, summary: dict) -> None:
 			# reserved turn is reclaimed above, never cancelled by this path).
 			# A File Box drop waits longer than a typed message (#1567).
 			if not reserved and _older_than(r.get("enqueued_at"), ts.queued_max_age(r.get("turn_class"))):
-				if ts.cancel_queued_max_age(run_id, v, _AGE_OUT_REASON):
+				if ts.cancel_queued_max_age(run_id, v, age_out_reason):
 					# The cancel is committed BEFORE its side effects, as on the other
 					# cancel edges: the marker below runs its own transaction and rolls
 					# back on failure, which would undo an uncommitted CAS.
 					frappe.db.commit()  # nosemgrep: frappe-manual-commit -- pump owns its transaction
-					_publish_cancelled(r, _AGE_OUT_REASON)
-					_write_age_out_marker(conv)
+					_publish_cancelled(r, age_out_reason)
+					_write_age_out_marker(conv, age_out_reason)
 					summary["aged_out"] += 1
 					continue
 			live_work = True
@@ -5002,6 +5213,27 @@ def _watchdog_shard(target: str, deps: PumpDeps, summary: dict) -> None:
 					frappe.db.commit()  # nosemgrep: frappe-manual-commit -- pump owns its transaction
 					summary["reclaimed"] += 1
 			live_work = True
+
+		elif (
+			state == "ready"
+			and held
+			and _older_than(
+				max(frappe.utils.get_datetime(r.get("ready_at")), hold_since) if r.get("ready_at") else None,
+				ts.queued_max_age(r.get("turn_class")),
+			)
+		):
+			# A ready turn has no deadline of its own (it is stamped at dispatch), so one
+			# held back by a long hold would wait forever: cancel it like a queued turn.
+			# Measured from the later of ready_at and the hold's start: a re-sent turn keeps
+			# its first ready_at, and the hold must not cancel it at its first look.
+			if _cancel_ready_turn(r):
+				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- pump owns its transaction
+				_publish_cancelled(r, _HOLD_AGE_OUT_REASON)
+				_finish_stop_before_dispatch(conv, r)
+				_write_age_out_marker(conv, _HOLD_AGE_OUT_REASON)
+				summary["aged_out"] += 1
+			else:
+				live_work = True
 
 		elif state in ("ready", "dispatching", "streaming", "terminal_observed"):
 			# Deadline exceeded (per-turn soft deadline) -> park; budget exhausted
@@ -5126,7 +5358,8 @@ def _load_dispatch(turn: dict) -> dict:
 	prompt + created session into ``dispatch_payload`` JSON for the pump to
 	``chat.send``. Keys the pump reads: ``session_key`` (required), ``message``
 	(the assembled, filtered prompt; "" when absent, never the seed text), ``thinking``,
-	``attachments``, ``ack_timeout_s`` (#773; absent on older payloads). Robust to a
+	``attachments``, ``ack_timeout_s`` (#773; absent on older payloads), ``history_marks``
+	(stored once the send is accepted; ``{}`` when absent or malformed). Robust to a
 	missing/partial payload."""
 	payload: dict = {}
 	raw = turn.get("dispatch_payload") if turn else None
@@ -5148,6 +5381,7 @@ def _load_dispatch(turn: dict) -> dict:
 		"drained_note_ids": payload.get("drained_note_ids") or [],
 		"redispatch": int(payload.get("redispatch") or 0),
 		"ack_timeout_s": payload.get("ack_timeout_s"),
+		"history_marks": marks if isinstance(marks := payload.get("history_marks"), dict) else {},
 	}
 
 
@@ -5306,21 +5540,85 @@ def _recovery_budget_exhausted(r: dict, now) -> bool:
 
 
 def _backoff_reconnect(attempt: int) -> None:
-	"""Bounded backoff + reconnect attempt (D6 §6). Rolls back the failed txn,
-	sleeps (capped), and probes the connection. Never spins: the caller counts
-	consecutive failures and parks after DB_BACKOFF_ATTEMPTS."""
+	"""Bounded backoff + reconnect attempt (D6 §6). Rolls back the failed txn, closes
+	the old connection, sleeps (capped), and installs a fresh connection (it opens at
+	the next query). Never spins: the caller counts consecutive failures and parks
+	after DB_BACKOFF_ATTEMPTS.
+	The reconnect keeps the hop's user by skipping the switch to Administrator, and ``run_pump_hop`` verifies it afterward.
+	"""
 	try:
 		frappe.db.rollback()
 	except Exception:
 		pass
-	_sleep(min(DB_BACKOFF_BASE_S * (2 ** (attempt - 1)), DB_BACKOFF_CAP_S))
+	# PF-1: frappe.connect() does not close the connection it replaces. Close it here,
+	# so its session ends now - with any transaction a failed rollback left open, and
+	# that transaction's locks - and not when the garbage collector frees it. Keep it
+	# after the rollback: on a closed Database, rollback() would open a new connection.
 	try:
-		frappe.connect()
+		frappe.db.close()
 	except Exception:
 		pass
+	_sleep(min(DB_BACKOFF_BASE_S * (2 ** (attempt - 1)), DB_BACKOFF_CAP_S))
+	try:
+		# PF-2: Keep the hop user. frappe.connect() defaults to Administrator. _restore_hop_user checks and restores it.
+		frappe.connect(set_admin_as_user=False)
+	except Exception:
+		pass
+	# Keep the reconnect's cache reset so v15 re-reads DocType metadata after schema changes.
+	frappe.local.cache = {}
+
+
+def _restore_hop_user(user: str, *, target: str) -> bool:
+	"""Restore the hop user if needed. A partial set_user still fails closed."""
+	got = None
+	try:
+		got = frappe.session.user
+		if got == user:
+			return True
+		frappe.set_user(user)  # nosemgrep: frappe-setuser -- restores the job's own user (PF-2)
+		ok = frappe.session.user == user
+	except Exception:
+		ok = False
+	_telemetry("identity_restored" if ok else "identity_lost", target=target, expected=user, got=got)
+	if not ok:
+		try:
+			# Defer the Error Log so its document hooks run outside this hop.
+			frappe.log_error(
+				title="pump.identity_lost",
+				message=f"expected={user} got={got} after={getattr(frappe.session, 'user', None)} target={target}",
+				defer_insert=True,
+			)
+		except Exception:
+			pass
+	return ok
+
+
+_HOLD_SEEN_KEY = "jarvis:pump_hold_seen_at"
+
+
+def _hold_seen_since(held: bool):
+	"""When the watchdog first saw the current hold (a cache stamp, set on the first held
+	look and cleared on the first unheld one). Now when the cache cannot tell, which
+	only delays a cancel."""
+	now = frappe.utils.now_datetime()
+	try:
+		cache = frappe.cache()
+		if not held:
+			cache.delete_value(_HOLD_SEEN_KEY)
+			return now
+		# expires=True: on v15 a cached miss would hide the stamp and restart the clock each look.
+		seen = cache.get_value(_HOLD_SEEN_KEY, expires=True)
+		if not seen:
+			cache.set_value(_HOLD_SEEN_KEY, now.isoformat(), expires_in_sec=7 * 86400)
+			return now
+		return frappe.utils.get_datetime(seen)
+	except Exception:
+		return now
 
 
 _AGE_OUT_REASON = "Waited too long in the queue and was cancelled. Please try again."
+# No product name: a site may rename its assistant.
+_HOLD_AGE_OUT_REASON = "Your assistant was being updated, so this message was not sent. Please send it again."
 _STALLED_ERROR = "The response was interrupted and could not be recovered."
 
 
@@ -5335,7 +5633,7 @@ def _publish_cancelled(r: dict, reason: str) -> None:
 		pass
 
 
-def _write_age_out_marker(conversation: str) -> None:
+def _write_age_out_marker(conversation: str, reason: str = _AGE_OUT_REASON) -> None:
 	"""Durable transcript row for a queue age-out (SUXI-4), the same marker the
 	Phase-0 age-out writes (``admission._sweep_age_out``).
 
@@ -5356,7 +5654,7 @@ def _write_age_out_marker(conversation: str) -> None:
 	try:
 		from jarvis.chat import admission
 
-		admission._write_cancel_marker(conversation, _AGE_OUT_REASON)
+		admission._write_cancel_marker(conversation, reason)
 	except Exception:
 		try:
 			frappe.db.rollback()

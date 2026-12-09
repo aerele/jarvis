@@ -18,6 +18,8 @@ Run ONLY on the test site, alone (the tests clear the three cache tables):
 """
 
 import secrets
+import time
+from contextlib import suppress
 from unittest.mock import patch
 
 import frappe
@@ -87,6 +89,10 @@ class TestRealRqRefresh(FrappeTestCase):
 
 	def setUp(self):
 		frappe.set_user("Administrator")
+		self.encryption_key = frappe.conf.get("encryption_key") or "k" * 44
+		patcher = patch.dict(frappe.local.conf, {"encryption_key": self.encryption_key})
+		patcher.start()
+		self.addCleanup(patcher.stop)
 		self.digest = read_log.company_digest(self.company)
 		self.queue_name = f"jarvis_pcal_e2e_{secrets.token_hex(4)}"
 		self.connection = get_redis_conn()
@@ -129,7 +135,19 @@ class TestRealRqRefresh(FrappeTestCase):
 
 	def burst(self):
 		"""Run every job of the private queue to its end, in this process."""
-		SimpleWorker([self.queue], connection=self.connection).work(burst=True)
+		# The worker reloads the config and needs the same key as the code that queued the job.
+		get_site_config = frappe.get_site_config
+
+		def site_config(*args, **kwargs):
+			config = get_site_config(*args, **kwargs)
+			config["encryption_key"] = self.encryption_key
+			return config
+
+		# `execute_job` drops `frappe.local.db` without closing it; an open transaction there keeps metadata locks.
+		frappe.db.rollback()
+		frappe.db.close()
+		with patch.object(frappe, "get_site_config", site_config):
+			SimpleWorker([self.queue], connection=self.connection).work(burst=True)
 		self.reconnect()
 
 	def head_and_generation(self):
@@ -234,6 +252,33 @@ class TestRealRqRefresh(FrappeTestCase):
 		"""ERPNext 16.55 puts `company_restriction.get_permission_query_conditions` on Customer and Supplier. It is
 		audited (`eligibility.AUDITED_HOOKS`), so the preflight does not refuse it (errata E6)."""
 		self.assertEqual(self.real_offenders(["Customer", "Supplier"]), [])
+
+	def test_a_burst_closes_the_connection_the_job_replaces(self):
+		"""`execute_job` drops `frappe.local.db` without closing it. A test connection left in a transaction keeps
+		metadata locks, and a later `ALTER TABLE` on a cache table in the same process waits for ever."""
+		# A strong reference, like `cls._primary_connection` of Frappe's test class: nothing frees it by refcount.
+		old_db = frappe.local.db
+		self.addCleanup(self.close_quietly, old_db)
+		before_id = old_db.sql("select connection_id()")[0][0]
+		old_db.sql(f"select count(*) from `tab{GENERATION}`")  # opens a transaction, like `heads_of`
+		self.assertEqual(cache.enqueue_side(self.company, SIDE), "queued")
+		self.burst()
+		job = Job.fetch(self._job_id(), connection=self.connection)
+		self.assertEqual(job.get_status(), "finished", job.exc_info)
+		for _ in range(25):
+			if not frappe.db.sql("select id from information_schema.processlist where id = %s", (before_id,)):
+				break
+			time.sleep(0.2)
+		else:
+			self.fail("the connection that the test had before the burst is still open on the server")
+
+	@staticmethod
+	def close_quietly(db):
+		"""Release a connection the test held on to, so that a red run does not keep its locks."""
+		with suppress(Exception):
+			db.rollback()
+		with suppress(Exception):
+			db.close()
 
 	def _job_id(self):
 		return f"{self.site}||pcal-cache|{self.digest}|{SIDE}|0"

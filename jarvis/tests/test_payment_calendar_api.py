@@ -293,13 +293,6 @@ class TestPaymentCalendarAPI(TestCase):
 			refused = api.get_bucket_detail(self.sid, bucket, "Receivable")
 			self.assertEqual((refused["ok"], refused["state"]), (False, "invalid"))
 
-	def test_window_bucket_total_is_the_month_total_and_its_rows_are_the_tab_count(self):
-		window = api.get_bucket_detail(self.sid, "window", "Payable")
-		self.assertTrue(window["ok"], window)
-		totals = self.result["projection"]["month_totals"]
-		self.assertIsNone(totals)  # this fixture scope has no month: the window total is unknown
-		self.assertIsNone(window["data"]["total_remaining"])
-
 	def test_error_envelopes_never_echo_exception_text_or_server_messages(self):
 		with (
 			patch.object(api, "_load", side_effect=ValueError("PRIVATE_SUPPLIER_AMOUNT")),

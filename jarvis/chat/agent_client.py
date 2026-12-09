@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import threading
 import time
 import uuid
@@ -105,6 +104,27 @@ def _is_response_frame(frame: dict, req_id: str) -> bool:
 from jarvis.exceptions import AgentUnreachableError
 
 CONNECT_TIMEOUT_SECONDS = 10
+
+# sessions.create gets its own, longer budget. The 2026.10.x agent runtime does real work in it (preflight,
+# state snapshot, writer admission): measured 150-230 ms warm, but 18 s on a 1 CPU tenant in the
+# minutes after a restart or image roll, so the shared 10 s budget failed a customer's first new
+# conversation with "sessions.create timed out" (2026-10-22, runtime compat run). 45 s covers that
+# with headroom and sits well inside the turn's prepare deadline (turn_state.PREPARE_DEADLINE_S = 300;
+# the session is created after the prepare claim). Every other request keeps CONNECT_TIMEOUT_SECONDS.
+SESSION_CREATE_TIMEOUT_SECONDS = 45
+# sessions.patch (the per-conversation model pin, and the reset of a builder chat's session)
+# answered in 6-16 s on a loaded 2026.11 gateway with delegates installed, so the shared 10 s
+# budget failed the turn with "sessions.patch timed out" before it started; on 2026.11.10 at one
+# core it peaked at 26 s (a model-catalog rebuild during builder chats). Same reasoning as
+# SESSION_CREATE_TIMEOUT_SECONDS; create + patch (105 s) stay inside the prepare job's limit.
+SESSION_PATCH_TIMEOUT_SECONDS = 60
+
+# The 2026.10.x agent runtime answers ``UNAVAILABLE`` ("Agent main has not completed startup inspection and
+# preparation", "The model catalog is still loading") for ~40 s after a restart, even after
+# /healthz is 200 (the fleet agent now also waits on /startupz; this is the bench-side safety net).
+# Session setup RPCs that hit it wait and retry for up to this long instead of failing the turn.
+UNAVAILABLE_RETRY_BUDGET_SECONDS = 60
+_UNAVAILABLE_RETRY_DELAYS = (2, 3, 5, 8, 10)  # then 10 s until the budget runs out
 
 # A dormant / just-recreated container's gateway is unreachable for ~10-30s
 # while `compose up -d` recreates it (see jarvis/api.py rotate_agent_token) or
@@ -590,12 +610,8 @@ def _chat_final_failed(payload: dict, text: str | None) -> bool:
 	  * a final that DOES carry an assistant message with no text and a non-error
 	    ``stopReason`` stays a normal empty-text relay:final.
 
-	A turn that produced no assistant text at all is NOT distinguishable here
-	from a hypothetical rich-output-only success - agent omits ``message``
-	for both. Surfacing the failure is the safer of the two: today's silence
-	renders a failed turn as an in-progress one that never resolves, whereas the
-	worst case in the other direction is an honest error on a turn that said
-	nothing anyway."""
+	A final without a ``message`` gives the worker no content to deliver.
+	Treat it as a failure so the client can clear the in-progress state."""
 	if isinstance(text, str) and text.strip() == _STREAM_ERROR_SENTINEL:
 		return True
 	if text:
@@ -644,35 +660,21 @@ def _is_yield_aborted_final(payload: dict, text: str | None) -> bool:
 # BLOCK on the final chat message, not text - the runtime's own
 # buildManagedMediaBlock: {"type":"image"|"audio"|"video", "url": ..., ...} or
 # {"type":"attachment","attachment":{"url": ..., ...}} for a document. The url
-# is a RELATIVE path served by the tenant's own gateway (same host as
-# agent_url, same bearer token Jarvis already holds) - never an absolute URL,
-# a traversal, or any other prefix.
-_MEDIA_URL_RE = re.compile(r"^/api/chat/media/outgoing/[A-Za-z0-9%._~:@-]+/[0-9a-f-]{36}/full")
-# Mirrors generated_media._MAX_MEDIA_PER_TURN (a separate cap: these blocks are
-# a distinct delivery mechanism from the native MEDIA:/embedded-path markers).
-_MAX_MEDIA_URLS_PER_TURN = 8
-
-
-# The path an ``artifacts.download`` answer may carry: the outgoing media route for one
-# session and attachment, optionally with the ``mediaTicket`` query.
-_TICKET_PATH_RE = re.compile(
-	r"^/api/chat/media/outgoing/([A-Za-z0-9%._~:@-]+)/([0-9a-f-]{36})/full(\?mediaTicket=[A-Za-z0-9%._~=&-]+)?$"
-)
-
-
-def _valid_media_url(url) -> bool:
-	if not isinstance(url, str) or not url:
-		return False
-	if ".." in url or "\\" in url:
-		return False
-	return bool(_MEDIA_URL_RE.match(url))
+# is a relative path served by the tenant's gateway.
+def _is_outgoing_media_candidate(url) -> bool:
+	return (
+		isinstance(url, str)
+		and url.startswith("/api/chat/media/outgoing/")
+		and "\\" not in url
+		and ".." not in url.split("/")
+	)
 
 
 def _chat_final_media_urls(payload: dict) -> list[dict]:
-	"""Extract qualifying media/attachment blocks from a chat final's
-	``message.content``: ``{"url": <relative path>, "mime_type": <str|None>}``,
-	capped per turn. A block with a missing/invalid url (absolute, traversal,
-	wrong prefix) is silently skipped - never fetched, never raises."""
+	"""Extract outgoing block candidates from a chat final's ``message.content``.
+	The seeder checks the full URL shape, records refusals and caps fetches
+	after the session check. Keep candidates with a changed shape in this
+	namespace so the seeder can report format drift."""
 	msg = payload.get("message")
 	if not isinstance(msg, dict):
 		return []
@@ -684,6 +686,7 @@ def _chat_final_media_urls(payload: dict) -> list[dict]:
 		if not isinstance(block, dict):
 			continue
 		btype = block.get("type")
+		artifact_id = block.get("artifactId")
 		if btype in ("image", "audio", "video"):
 			url, mime = block.get("url"), block.get("mimeType")
 		elif btype == "attachment":
@@ -693,11 +696,12 @@ def _chat_final_media_urls(payload: dict) -> list[dict]:
 			url, mime = att.get("url"), att.get("mimeType")
 		else:
 			continue
-		if not _valid_media_url(url):
+		if not _is_outgoing_media_candidate(url):
 			continue
-		out.append({"url": url, "mime_type": mime})
-		if len(out) >= _MAX_MEDIA_URLS_PER_TURN:
-			break
+		item = {"url": url, "mime_type": mime}
+		if isinstance(artifact_id, str) and artifact_id:
+			item["artifact_id"] = artifact_id
+		out.append(item)
 	return out
 
 
@@ -1119,10 +1123,30 @@ class AgentSession:
 
 	# -- protocol methods -------------------------------------------------
 
-	def create_session(self, label: str = "jarvis-chat") -> str:
+	def _request_when_available(self, method: str, params: dict, *, timeout_s: float) -> dict:
+		"""``_request``, retried while the gateway answers ``UNAVAILABLE`` (still starting up), for at
+		most ``UNAVAILABLE_RETRY_BUDGET_SECONDS``. Any other error, and the last UNAVAILABLE once the
+		budget is spent, is raised unchanged."""
+		deadline = time.monotonic() + UNAVAILABLE_RETRY_BUDGET_SECONDS
+		attempt = 0
+		while True:
+			try:
+				return self._request(method, params, timeout_s=timeout_s)
+			except AgentUnreachableError as e:
+				delay = _UNAVAILABLE_RETRY_DELAYS[min(attempt, len(_UNAVAILABLE_RETRY_DELAYS) - 1)]
+				if e.code != "UNAVAILABLE" or time.monotonic() + delay > deadline:
+					raise
+				attempt += 1
+				time.sleep(delay)
+
+	def create_session(self, label: str = "jarvis-chat", *, wait_unavailable: bool = True) -> str:
+		"""``wait_unavailable=False`` for request-time callers (preflight, prewarm) that should report a
+		still-starting gateway at once instead of waiting out its startup (see
+		``UNAVAILABLE_RETRY_BUDGET_SECONDS``)."""
 		params = {"label": label}
+		send = self._request_when_available if wait_unavailable else self._request
 		try:
-			res = self._request("sessions.create", params, timeout_s=CONNECT_TIMEOUT_SECONDS)
+			res = send("sessions.create", params, timeout_s=SESSION_CREATE_TIMEOUT_SECONDS)
 		except AgentUnreachableError as e:
 			# agent 2026.9+ makes a MULTI-AGENT roster (>=1 marketplace-agent
 			# delegate installed) reject an unscoped session and demand the caller
@@ -1141,17 +1165,18 @@ class AgentSession:
 			# later image adds a structured reason, prefer it.
 			if e.code != "INVALID_REQUEST" or "no explicit owner" not in str(e).lower():
 				raise
-			res = self._request(
+			res = send(
 				"sessions.create",
 				{**params, "agentId": _PRIMARY_AGENT_ID},
-				timeout_s=CONNECT_TIMEOUT_SECONDS,
+				timeout_s=SESSION_CREATE_TIMEOUT_SECONDS,
 			)
 		key = (res.get("payload") or {}).get("key")
 		if not key:
 			raise AgentUnreachableError(f"sessions.create returned no key: {res}")
 		from jarvis.chat import session_claims
+		from jarvis.chat.session_lifecycle import is_throwaway_label
 
-		session_claims.claim(key)
+		session_claims.claim(key, throwaway=is_throwaway_label(label))
 		return key
 
 	# -- Gateway-native turn model (chat.send + chat.history + sessions.*) --
@@ -1320,31 +1345,6 @@ class AgentSession:
 		)
 		return res.get("payload") or {}
 
-	def artifact_download_url(
-		self, session_key: str, artifact_id: str, *, timeout_s: float = 15
-	) -> str | None:
-		"""``artifacts.download`` for a managed outgoing media artifact: the gateway answers with a
-		short-lived path carrying a ``mediaTicket`` (and its expiry). The ticket is the authority
-		for the HTTP GET, which sends no other credential. The path is accepted only when it is a
-		plain outgoing-media path for the SAME session key and attachment that were asked for
-		(no traversal, scheme or host); otherwise None."""
-		from urllib.parse import unquote
-
-		res = self._request(
-			"artifacts.download",
-			{"sessionKey": session_key, "artifactId": artifact_id},
-			timeout_s=timeout_s,
-		)
-		payload = res.get("payload") or res
-		path = payload.get("url") if isinstance(payload, dict) else None
-		if not isinstance(path, str) or ".." in path or "\\" in path or "//" in path.split("?", 1)[0]:
-			return None
-		m = _TICKET_PATH_RE.match(path)
-		attachment = artifact_id.rsplit("_", 1)[-1]
-		if not m or unquote(m.group(1)) != session_key or m.group(2) != attachment:
-			return None
-		return path
-
 	def get_session_messages(
 		self,
 		session_key: str,
@@ -1436,7 +1436,7 @@ class AgentSession:
 		NEVER call this for a key the gateway did not just report. Patching an
 		ABSENT key does not fail - agent creates the entry, mints a fresh
 		sessionId and drops the label."""
-		res = self._request(
+		res = self._request_when_available(
 			"sessions.patch",
 			{"key": session_key, "model": None},
 			timeout_s=timeout_s,
@@ -1487,7 +1487,7 @@ class AgentSession:
 		session_key: str,
 		model_ref: str | None,
 		*,
-		timeout_s: float = CONNECT_TIMEOUT_SECONDS,
+		timeout_s: float = SESSION_PATCH_TIMEOUT_SECONDS,
 	) -> None:
 		"""Point the session at ``model_ref`` (``"<provider>/<model>"`` or
 		bare ``"<model>"``) via ``sessions.patch``. chat.send has no per-turn
@@ -1504,7 +1504,7 @@ class AgentSession:
 		schema (the gateway rejects it with INVALID_REQUEST), so not overriding is the
 		supported way to preserve failover. See ``turn_handler._session_model_for``."""
 		try:
-			self._request(
+			self._request_when_available(
 				"sessions.patch",
 				{"key": session_key, "model": model_ref},
 				timeout_s=timeout_s,
@@ -1517,7 +1517,9 @@ class AgentSession:
 			if other is None or not is_definitive_refusal(err) or is_session_changed(err):
 				raise
 			try:
-				self._request("sessions.patch", {"key": session_key, "model": other}, timeout_s=timeout_s)
+				self._request_when_available(
+					"sessions.patch", {"key": session_key, "model": other}, timeout_s=timeout_s
+				)
 			except AgentUnreachableError:
 				raise err from None
 
@@ -1582,6 +1584,7 @@ class AgentSession:
 		# (the chat event is the single terminal path); it is the only frame
 		# that names the provider failure, so it is kept for a failed final.
 		failure_detail: str | None = None
+		terminal_end_seen = False
 		# True once a media-generation tool call started this run - see
 		# MEDIA_GEN_TOOL_NAMES. Turns a would-be failed_final bare terminal into
 		# a yield instead (the two are wire-identical without this history).
@@ -1638,18 +1641,21 @@ class AgentSession:
 							"error": failed_final_error(failure_detail),
 						}
 						return
-					# Not a failed-final -> consume the MEDIA marker, redact the surfaced
-					# reply + fire the once-per-turn tripwire (classification ran on raw
-					# text). media_rels rides the terminal so the worker seeds the image.
-					_red, _rels, _marked = egress_rules.redact_final_with_media(text, run_id=run_id)
+					# Strip marker lines and redact the reply. The worker uses the marker
+					# flag to clear streamed text and seeds media from gateway blocks.
+					_red, _rels, marker_count = egress_rules.redact_final_with_media(text, run_id=run_id)
 					_final = {"kind": "relay:final", "text": _red}
-					if _rels:  # fetchable media -> seed downstream (only set when present)
+					if _rels:  # Reserved payload field. Path detection returns an empty list.
 						_final["media_rels"] = _rels
-					if _marked:  # any MEDIA: line stripped -> force the content overwrite
+					if marker_count:
 						_final["marker_stripped"] = True
+						_final["marker_count"] = marker_count
 					_urls = _chat_final_media_urls(payload)
 					if _urls:  # gateway-attached image/video/audio/document content blocks
 						_final["media_urls"] = _urls
+					if not _rels and not _urls and not terminal_end_seen:
+						# See relay_mux: the end frame is late, so read the transcript once instead.
+						_final["harvest_history"] = True
 					yield _final
 					return
 				if state in ("error", "aborted"):
@@ -1683,6 +1689,9 @@ class AgentSession:
 				# failed final; a real answer still wins over it (#543).
 				if parsed is not None and parsed.get("phase") == "error" and parsed.get("error"):
 					failure_detail = str(parsed["error"])
+				# A final that beats the end frame asks for one transcript read (harvest_history).
+				if parsed is not None and parsed.get("phase") == "end":
+					terminal_end_seen = True
 				continue
 			if (
 				parsed.get("kind") == "tool"
@@ -1717,7 +1726,7 @@ class AgentSession:
 		user was never shown it running.
 
 		NEVER raises. Terminal yields (mirrors ``relay_turn_events``):
-		  {"kind": "relay:final", "text": str, media_rels?: [...], marker_stripped?: True}
+		  {"kind": "relay:final", "text": str, media_rels?: [...], marker_stripped?: True, marker_count?: int}
 		  {"kind": "relay:error", "state": "error"|"aborted"|"failed_final", "error": str}
 		  {"kind": "relay:interrupted", "reason": "deadline"|"transport"|"cancelled"}
 		"""
@@ -1750,12 +1759,15 @@ class AgentSession:
 						"state": "failed_final",
 						"error": failed_final_error(None),
 					}
-				_red, _rels, _marked = egress_rules.redact_final_with_media(text, run_id=payload.get("runId"))
+				_red, _rels, marker_count = egress_rules.redact_final_with_media(
+					text, run_id=payload.get("runId")
+				)
 				out: dict[str, Any] = {"kind": "relay:final", "text": _red}
 				if _rels:
 					out["media_rels"] = _rels
-				if _marked:
+				if marker_count:
 					out["marker_stripped"] = True
+					out["marker_count"] = marker_count
 				_urls = _chat_final_media_urls(payload)
 				if _urls:  # gateway-attached image/video/audio/document content blocks
 					out["media_urls"] = _urls

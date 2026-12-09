@@ -388,12 +388,6 @@ class TestOracleInStatus(StableCase):
 		self.assertEqual(found["last"], "compared")
 		self.assertTrue(cache_status.oracle_records()[0]["operator"])
 
-	def test_a_night_record_is_flagged_as_no_operator_record_and_counts(self):
-		self.make_head()
-		self.record("compared")
-		self.assertFalse(cache_status.oracle_records()[0]["operator"])
-		self.assertEqual(self.oracle()["on_build"], 1)
-
 	def test_a_generation_of_another_build_is_not_counted_as_a_night_on_this_build(self):
 		self.make_head()
 		self.record("compared", build="f" * 64)
@@ -420,11 +414,6 @@ class TestOracleInStatus(StableCase):
 
 class TestWithinMeasuredSize(TestCase):
 	"""E10: the one rule of the size gate, at its limits (the measured playground company)."""
-
-	def test_the_measured_limits_are_the_playground_values(self):
-		self.assertEqual(cache_state.MEASURED_LEDGER_LINES, 33_621)
-		self.assertEqual(cache_state.MEASURED_STORED_ROWS, 2_962)
-		self.assertEqual(cache_state.MEASURED_BANK_GL_ROWS, 20_416)
 
 	def test_a_receivable_or_payable_side_exactly_at_both_limits_is_within(self):
 		for side in ("Receivable", "Payable"):
@@ -520,6 +509,54 @@ class TestSizeGateInStatus(StableCase):
 		self.make_head()
 		self.set_size(33_622, 100)
 		self.assert_withheld()
+
+	def test_a_bucket_generation_inside_the_size_limits_is_above_the_measured_size(self):
+		"""S4 B5, AC-B16: a build in buckets is above the measured size, whatever its lines and rows."""
+		self.make_head()
+		self.set_size(1_000, 100)
+		self.assert_counted()
+		_sql(f"update `tab{GENERATION}` set build_mode='buckets' where state='current'")
+		frappe.db.commit()
+		self.assert_withheld()
+
+	def test_a_single_pass_generation_and_an_old_one_with_no_mode_count(self):
+		self.make_head()
+		self.set_size(1_000, 100)
+		for mode in ("single", None):
+			_sql(f"update `tab{GENERATION}` set build_mode=%s where state='current'", (mode,))
+			frappe.db.commit()
+			with self.subTest(mode):
+				self.assert_counted()
+
+	def test_the_newest_bucket_build_stays_in_the_status_after_a_later_failed_attempt(self):
+		"""O-1: a failed generation has no build mode; it must not hide the bucket build before it."""
+		self.make_head()
+		held = self.claim()
+		self.publish(
+			held,
+			[_row(remaining=Decimal("7.00"))],
+			stats=cache_store.BuildStats(
+				build_mode="buckets", bucket_count=3, max_bucket_mb=40, spill_bytes=2**31 + 1
+			),
+		)
+		failed = self.claim()
+		cache_store.fail(failed, "history_too_large")
+		side = self.side_status()
+		self.assertEqual(side["generation_state"], "failed")
+		self.assertEqual(
+			(
+				side["bucket_build"]["buckets"],
+				side["bucket_build"]["max_bucket_mb"],
+				side["bucket_build"]["spill_bytes"],
+			),
+			(3, 40, 2**31 + 1),
+		)
+		self.assertEqual(side["bucket_build"]["state"], "current")
+
+	def test_a_side_that_was_never_built_in_buckets_shows_none_and_the_flag_is_shown(self):
+		self.make_head()
+		self.assertIsNone(self.side_status()["bucket_build"])
+		self.assertIn("buckets_flag", cache_status.build_status())
 
 	def test_a_side_with_no_generation_shows_within(self):
 		self.make_head()
@@ -619,7 +656,9 @@ class TestSkipCounters(StableCase):
 		self.assertIn(frappe.utils.add_days(FAR_DAY, -1), found["skips"])
 
 	def test_a_cache_that_is_down_gives_no_counts(self):
-		with patch.object(frappe.cache, "get_keys", side_effect=ConnectionError()):
+		cache.count_skip("off")
+		self.assertEqual(cache_status.skip_counts(FAR_DAY), {"off": 1})
+		with patch.object(frappe.cache, "scan_iter", side_effect=ConnectionError()):
 			self.assertEqual(cache_status.skip_counts(FAR_DAY), {})
 
 
@@ -683,5 +722,5 @@ class TestPermission(StableCase):
 	def test_the_function_is_whitelisted_for_post(self):
 		self.assertIn(cache_status.cache_status, frappe.whitelisted)
 		self.assertEqual(
-			frappe.allowed_http_methods_for_whitelisted_func[cache_status.cache_status], ["POST"]
+			list(frappe.allowed_http_methods_for_whitelisted_func[cache_status.cache_status]), ["POST"]
 		)

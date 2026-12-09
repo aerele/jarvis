@@ -15,6 +15,16 @@
 				<template #prefix>
 					<FeatherIcon name="search" class="size-4 text-ink-gray-5" />
 				</template>
+				<template v-if="query" #suffix>
+					<button
+						type="button"
+						aria-label="Clear search"
+						class="flex items-center text-ink-gray-4 hover:text-ink-gray-7"
+						@click="query = ''"
+					>
+						<FeatherIcon name="x" class="size-3.5" />
+					</button>
+				</template>
 			</FormControl>
 			<Button
 				variant="ghost"
@@ -25,17 +35,17 @@
 			/>
 		</div>
 
-		<!-- Option-chip idiom (TriggerDetail.vue's ACTION_TYPES row): plain Buttons
-		     toggling solid/subtle, not TabButtons - a segmented control reads wrong
-		     once there are this many options, and this app has no pill-chip
-		     component of its own to reach for instead. -->
+		<!-- Option chips: plain Buttons toggling subtle (selected) / ghost, not
+		     TabButtons - a segmented control reads wrong once there are this
+		     many options, and this app has no pill-chip component of its own.
+		     Not solid: it turns near-white in the dark theme. -->
 		<div v-if="categories.length" class="flex flex-wrap gap-2">
 			<Button
 				v-for="c in categories"
 				:key="c.value"
 				:label="c.label"
 				size="sm"
-				:variant="activeCategory === c.value ? 'solid' : 'subtle'"
+				:variant="activeCategory === c.value ? 'subtle' : 'ghost'"
 				@click="activeCategory = c.value"
 			/>
 		</div>
@@ -43,70 +53,15 @@
 		<p v-if="!filtered.length" class="py-8 text-center text-p-sm text-ink-gray-5">
 			No apps match.
 		</p>
-		<div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-			<!-- A coming-soon preset keeps its card but is muted and inert, the same
-			     treatment AgentsList gives a masked agent teaser (opacity-50, default
-			     cursor, no hover), with an accessible name instead of an Add button. -->
-			<div
+		<div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+			<ConnectorCard
 				v-for="entry in filtered"
 				:key="entry.name"
-				:role="entry.coming_soon ? 'img' : undefined"
-				:aria-label="entry.coming_soon ? `${entry.name}, coming soon` : undefined"
-				class="flex flex-col gap-2 rounded-lg border p-3 transition-colors"
-				:class="
-					entry.coming_soon
-						? 'cursor-default select-none opacity-50'
-						: 'hover:border-outline-gray-2 hover:shadow-sm'
-				"
-			>
-				<div class="flex items-center gap-2">
-					<ConnectorLogo
-						:preset="entry.name"
-						:size="24"
-						class="shrink-0 text-ink-gray-5"
-					/>
-					<span class="truncate text-sm font-medium text-ink-gray-9">{{
-						entry.name
-					}}</span>
-				</div>
-				<p class="line-clamp-2 min-h-8 text-xs text-ink-gray-5">{{ entry.description }}</p>
-				<div class="mt-1 flex items-center justify-between gap-2">
-					<Badge
-						v-if="entry.coming_soon"
-						variant="subtle"
-						size="sm"
-						theme="blue"
-						label="Coming soon"
-					/>
-					<Badge
-						v-else
-						variant="subtle"
-						size="sm"
-						:theme="authBadge(entry).theme"
-						:label="authBadge(entry).label"
-						:title="
-							authBadge(entry).hint
-								? `${authBadge(entry).hint} at ${entry.name}`
-								: undefined
-						"
-					/>
-					<span
-						v-if="!entry.coming_soon && isAdded(entry)"
-						class="inline-flex items-center gap-1 text-xs text-ink-green-3"
-					>
-						<FeatherIcon name="check" class="size-3.5" />
-						Added
-					</span>
-					<Button
-						v-else-if="!entry.coming_soon"
-						variant="subtle"
-						size="sm"
-						iconLeft="plus"
-						label="Add"
-						@click="emit('add', entry.name)"
-					/>
-				</div>
-			</div>
+				:entry="entry"
+				:category-label="CATEGORY_LABELS[entry.category] || entry.category"
+				:connected="isAdded(entry)"
+				@connect="emit('add', entry.name)"
+			/>
 		</div>
 	</div>
 </template>
@@ -119,8 +74,8 @@
 // which preset to open AddConnectorDialog against; every actual connect
 // action still lives in that dialog.
 import { computed, ref } from "vue";
-import { Badge, Button, FeatherIcon, FormControl } from "frappe-ui";
-import ConnectorLogo from "@/components/settings/ConnectorLogo.vue";
+import { Button, FeatherIcon, FormControl } from "frappe-ui";
+import ConnectorCard from "@/components/settings/ConnectorCard.vue";
 
 const props = defineProps({
 	// listConnectors()'s catalog: [{ name, key, auth, category, description,
@@ -193,19 +148,5 @@ function isAdded(entry) {
 		(row) =>
 			row.preset === entry.name && (row.scope === "Personal" || !row.needs_static_client)
 	);
-}
-
-// Matches the design's four-bucket AUTH_LABEL map exactly (Directory.dc.html):
-// dcr signs in directly, static needs the viewer's own registered app first
-// (called out in theme orange, same as a Setup-needed row), token pastes a
-// key, open needs nothing at all.
-const AUTH_BADGE = {
-	dcr: { label: "Sign in", theme: "gray" },
-	static: { label: "Needs setup", theme: "orange", hint: "About 10 minutes, needs an admin" },
-	token: { label: "Key", theme: "gray" },
-	open: { label: "No sign-in", theme: "gray" },
-};
-function authBadge(entry) {
-	return AUTH_BADGE[entry.auth] || AUTH_BADGE.token;
 }
 </script>

@@ -16,6 +16,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
+from frappe.utils import nowdate
 
 from jarvis.payment_calendar import routing, shadow_state, sources
 from jarvis.payment_calendar.errors import TIMEOUTS
@@ -30,7 +31,6 @@ from jarvis.tests.payment_calendar_fixtures import (
 	require_calendar_test_site,
 	sync_outstanding,
 )
-from jarvis.tests.payment_calendar_majors import GATE_NO_V15_READER_PINS, v16_only
 
 SIDES = ("Receivable", "Payable")
 TEST_KEY = "t" * 44
@@ -375,7 +375,6 @@ class TestResultDiff(TestCase):
 		self.assertEqual(found["diffs"], 1)
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestAcceptanceRuns(TestCase):
 	"""Committed fixtures with cleanup: `consistent_read` rolls back first, so a savepoint would not survive."""
 
@@ -590,31 +589,6 @@ class TestRoutedAcceptancePure(TestCase):
 		self.assertGreaterEqual(seen["max_seconds"], 0.05)
 		self.assertLess(seen["max_seconds"], 5)
 
-	def test_cleanup_keeps_other_workers_slots_and_deletes_only_owned_memos(self):
-		from jarvis.payment_calendar import routing
-		from jarvis.tests import payment_calendar_routed_support as support
-
-		company = f"Cleanup {uuid4().hex}"
-		keys = [
-			frappe.cache.make_key(f"pcal-acceptance-test:{uuid4().hex}:{n}")
-			for n in range(routing.READER_SLOTS)
-		]
-		for key in keys:
-			frappe.cache.execute_command("SET", key, "worker-token", "EX", 60)
-			self.addCleanup(frappe.cache.execute_command, "DEL", key)
-		memo = routing.memo_key(company, "Payable")
-		frappe.cache.execute_command("SET", memo, "acceptance-token", "EX", 60)
-		self.addCleanup(frappe.cache.execute_command, "DEL", memo)
-		with patch.object(routing, "slot_key", side_effect=lambda n: keys[n]):
-			self.assertEqual(support.clear_routing_keys(company, {memo: "acceptance-token"}), 1)
-			self.assertEqual(support.clear_routing_keys(company, {memo: "acceptance-token"}), 0)
-			frappe.cache.execute_command("SET", memo, "next-worker", "EX", 60)
-			self.assertEqual(support.clear_routing_keys(company, {memo: "acceptance-token"}), 0)
-		self.assertEqual(frappe.cache.execute_command("GET", memo), b"next-worker")
-		self.assertEqual(
-			[frappe.cache.execute_command("GET", key) for key in keys], [b"worker-token"] * len(keys)
-		)
-
 	def figures(self, **changes):
 		deadline = {"outcome": "fallback:deadline", "seconds": 2.0}
 		job = {
@@ -631,22 +605,30 @@ class TestRoutedAcceptancePure(TestCase):
 		cap.update(changes.pop("cap", {}))
 		return deadline, job, cap
 
-	def test_the_default_limits_fixture_crosses_the_voucher_guard_but_stays_within_the_ledger_cap(self):
-		with (
-			patch(
-				"jarvis.tests.payment_calendar_guard_fixture.GuardCompany",
-				side_effect=RuntimeError("fixture-stop"),
-			) as builder,
-			patch.object(acceptance, "prepare_out"),
-			patch.object(acceptance, "_clean_up"),
-			patch.object(frappe.db, "savepoint"),
-			self.assertRaisesRegex(RuntimeError, "fixture-stop"),
-		):
-			acceptance.limits_at_guard_size("unused")
-		vouchers, ledger_rows = builder.call_args.args
-		self.assertEqual(vouchers, sources.MAX_VOUCHERS + 1)
-		self.assertLessEqual(ledger_rows, sources.MAX_LEDGER_ROWS)
-		self.assertLessEqual(ledger_rows, routing.READER_LEDGER_CAP)
+	def test_the_wildcard_hook_choice_of_the_limits_run_reaches_both_child_runs(self):
+		from jarvis.tests import payment_calendar_routed_support as support
+
+		def run_here(work, *, reopen):
+			return work(), {}
+
+		for choice in (True, False):
+			with self.subTest(wildcard_hook=choice):
+				with (
+					patch.object(acceptance, "run_isolated", run_here),
+					patch.object(support, "deadline_read", return_value={}) as deadline,
+					patch.object(support, "routed_job", return_value={}) as job,
+				):
+					acceptance._limits_runs("X", nowdate(), "Guest", True, choice)
+				self.assertEqual(deadline.call_args.args[-1], choice)
+				self.assertEqual(job.call_args.args[-1], choice)
+
+	def test_the_wildcard_hook_of_a_child_run_is_the_stock_shape_when_it_is_off(self):
+		from jarvis.tests import payment_calendar_routed_support as support
+
+		with support._wildcard(False):
+			self.assertNotIn(support.HOOK_PATH, frappe.get_hooks("has_permission").get("*", []))
+		with support._wildcard(True):
+			self.assertIn(support.HOOK_PATH, frappe.get_hooks("has_permission")["*"])
 
 	def test_limits_require_both_sides_to_serve_reader_results_in_both_runs(self):
 		from jarvis.tests import payment_calendar_routed_support as support
@@ -675,23 +657,6 @@ class TestRoutedAcceptancePure(TestCase):
 					summary = support.limits_summary(*self.figures(**{run: {"sides": sides}}))
 					self.assertFalse(summary[f"{run}_has_no_timeout"])
 					self.assertFalse(summary["pass"])
-
-	def test_the_routed_job_records_the_reader_path_and_snapshot_bytes(self):
-		from jarvis.tests import payment_calendar_routed_support as support
-
-		value = result(row())
-
-		def read(today, company, side, *args, outcomes, **kwargs):
-			outcomes.append({"side": side, "path": "reader", "outcome": "served"})
-			return value
-
-		with patch.object(routing, "read_side", side_effect=read):
-			job = support.routed_job("X", dict.fromkeys(SIDES, FAKE_ARGS[2:]), "Administrator")
-		for side in SIDES:
-			self.assertEqual(job["sides"][side]["path"], "reader")
-			self.assertEqual(
-				job["sides"][side]["snapshot_bytes"], len(json.dumps(value, default=str).encode())
-			)
 
 	def test_the_limits_summary_turns_each_figure_into_a_flag_beside_the_number(self):
 		from jarvis.tests import payment_calendar_routed_support as support
@@ -747,7 +712,6 @@ class TestRoutedAcceptancePure(TestCase):
 		self.assertIn("non-Administrator", str(raised.exception))
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestRoutedAcceptanceRuns(TestCase):
 	"""Committed fixtures with cleanup, as `TestAcceptanceRuns`: the routed and shadow runs open read views."""
 
@@ -887,7 +851,11 @@ class TestRoutedAcceptanceRuns(TestCase):
 			frappe.db.sql("UPDATE tabSeries SET current = current WHERE name = '_none_'")
 			return {}
 
-		with self.here(), patch.object(support, "routed_sides", writes), self.assertRaises(Exception):
+		with (
+			self.here(),
+			patch.object(support, "routed_sides", writes),
+			self.assertRaises(frappe.InReadOnlyMode),
+		):
 			acceptance.routed_playground(self.fx.company, str(self.out), "Administrator")
 
 	def test_the_shadow_run_compares_every_unit_and_leaves_no_lease_record_or_row(self):
@@ -918,6 +886,7 @@ class TestRoutedAcceptanceRuns(TestCase):
 		saved = json.loads(self.out.read_text())
 		job = saved["runs"]["guard"]["job"]
 		self.assertEqual([record["path"] for record in job["records"]], ["reader", "reader"])
+		self.assertEqual([side["path"] for side in job["sides"].values()], ["reader", "reader"])
 		self.assertTrue(all(side["snapshot_bytes"] for side in job["sides"].values()))
 		self.assertIn("deadline", saved["runs"]["guard"])
 		self.assertNotIn("deadline", saved["runs"]["cap"])

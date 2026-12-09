@@ -89,7 +89,7 @@ class TestRoleProfiles(FrappeTestCase):
 
 	def test_standard_tools_allow_excludes_drops_keeps_features(self):
 		allow = set(role_profiles.standard_tools_allow())
-		self.assertEqual(len(allow), 75)
+		self.assertEqual(len(allow), 76)
 		for kept in (
 			"exec",
 			"read",
@@ -129,16 +129,16 @@ class TestRoleProfiles(FrappeTestCase):
 		):
 			self.assertNotIn(dropped, allow)
 
-	def test_tool_universe_is_104(self):
-		# standard_tools_allow() (75) + STANDARD_DROP_TOOLS (29) must
+	def test_tool_universe_is_105(self):
+		# standard_tools_allow() (76) + STANDARD_DROP_TOOLS (29) must
 		# reconstruct the evidence-captured 94-tool universe plus the two MCP
 		# connector tools, the two per-user memory tools, get_comments and schedule_run and landed-cost preview added after (101),
-		# and compute after that, with no overlap and no gap.
+		# and compute after that, and get_conversation_history (105), with no overlap and no gap.
 		allow = set(role_profiles.standard_tools_allow())
 		drop = set(role_profiles.STANDARD_DROP_TOOLS)
 		self.assertEqual(len(drop), 29)
 		self.assertEqual(allow & drop, set())
-		self.assertEqual(len(allow | drop), 104)
+		self.assertEqual(len(allow | drop), 105)
 
 	def test_shared_core_membership(self):
 		shared = role_profiles.SHARED_CORE_SKILLS

@@ -1,70 +1,106 @@
 <template>
 	<div
-		class="flex items-center gap-3 rounded-lg border p-3"
-		:class="{ 'opacity-50': !row.enabled }"
+		class="group flex min-w-0 items-center justify-between gap-3 rounded-xl border border-outline-gray-1 bg-surface-white px-4 py-3 transition-colors hover:border-outline-gray-2"
 	>
-		<ConnectorLogo :preset="row.preset" :size="20" class="shrink-0 text-ink-gray-5" />
-		<div class="min-w-0 flex-1">
-			<div class="flex flex-wrap items-center gap-1.5">
-				<span class="truncate text-sm font-medium text-ink-gray-9">{{ row.label }}</span>
-				<Tooltip :text="statusTip">
-					<Badge variant="subtle" size="sm" :theme="statusTheme" :label="statusLabel" />
-				</Tooltip>
+		<div
+			class="flex min-w-0 flex-1 items-center gap-3.5 transition-opacity"
+			:class="{ 'cursor-pointer': canManage, 'opacity-55': !row.enabled }"
+			@click="canManage && emit('edit')"
+		>
+			<div
+				class="flex size-8 shrink-0 items-center justify-center rounded-lg border border-outline-gray-1 bg-surface-gray-1"
+			>
+				<ConnectorLogo :preset="row.preset" :size="18" class="text-ink-gray-7" />
 			</div>
-			<div class="truncate text-xs" :class="subtextClass">{{ subtext }}</div>
+			<div class="min-w-0 flex-1">
+				<div class="flex flex-wrap items-center gap-2">
+					<span class="truncate text-sm font-medium text-ink-gray-9">{{
+						row.label
+					}}</span>
+					<Tooltip v-if="rowState !== 'connected'" :text="statusTip">
+						<Badge
+							variant="subtle"
+							size="sm"
+							:theme="statusTheme"
+							:label="statusLabel"
+						/>
+					</Tooltip>
+					<Badge
+						v-for="badge in accessBadges"
+						:key="badge.label"
+						variant="subtle"
+						size="sm"
+						:theme="badge.theme"
+						:label="badge.label"
+					/>
+					<span
+						v-if="rowState === 'connected' && hasActionTotal && !accessBadges.length"
+						class="text-xs text-ink-gray-5"
+					>
+						No permissions
+					</span>
+				</div>
+				<div v-if="rowState === 'failed'" class="mt-0.5 truncate text-xs text-ink-red-4">
+					Last test failed{{ testWhen }}.
+				</div>
+			</div>
 		</div>
 
-		<Switch
-			:modelValue="!!row.enabled"
-			:disabled="!canManage || toggling"
-			@update:modelValue="(v) => emit('toggle', v)"
-		/>
-
-		<!-- One next action per state (design: RowStates.dc.html). OAuth
-		     connect/disconnect is a per-user action (design §6a: a Shared
-		     connector is set up once by an admin, but each user runs their own
-		     sign-in), so it lives outside the canManage-gated block below and is
-		     never disabled for a non-admin viewing a Shared row. -->
-		<Button
-			v-if="rowState === 'setup-needed' && canManage"
-			variant="subtle"
-			label="Finish setup"
-			@click="emit('edit')"
-		/>
-		<Button
-			v-else-if="rowState === 'not-connected'"
-			variant="subtle"
-			label="Sign in"
-			:loading="signingIn && !tabLooksClosed"
-			loading-text="Waiting…"
-			@click="doSignIn"
-		/>
-		<Button
-			v-else-if="rowState === 'connected' && isOauth"
-			variant="ghost"
-			icon="log-out"
-			:loading="disconnecting"
-			:tooltip="'Disconnect'"
-			@click="doDisconnect"
-		/>
-
-		<Button
-			variant="ghost"
-			icon="refresh-cw"
-			:loading="testing"
-			:tooltip="'Test connection'"
-			@click="emit('test')"
-		/>
-		<template v-if="canManage">
-			<Button variant="ghost" icon="edit-2" :tooltip="'Edit'" @click="emit('edit')" />
+		<div class="flex shrink-0 items-center gap-1">
+			<Button
+				v-if="rowState === 'not-connected'"
+				variant="ghost"
+				size="sm"
+				iconLeft="log-in"
+				label="Connect"
+				:loading="signingIn && !tabLooksClosed"
+				loading-text="Waiting…"
+				@click="doSignIn"
+			/>
 			<Button
 				variant="ghost"
+				size="sm"
+				icon="refresh-cw"
+				:loading="testing"
+				:tooltip="'Test connection'"
+				@click="emit('test')"
+			/>
+			<Button
+				v-if="canManage"
+				variant="ghost"
+				size="sm"
+				icon="edit-2"
+				:tooltip="'Edit'"
+				@click="emit('edit')"
+			/>
+			<Button
+				v-if="rowState === 'connected' && isOauth"
+				variant="ghost"
+				size="sm"
+				icon="log-out"
+				:loading="disconnecting"
+				:tooltip="'Disconnect'"
+				@click="doDisconnect"
+			/>
+			<Button
+				v-else-if="canManage"
+				variant="ghost"
+				size="sm"
 				theme="red"
 				icon="trash-2"
 				:tooltip="'Delete'"
 				@click="emit('delete')"
 			/>
-		</template>
+
+			<span class="mx-1 h-4 w-px bg-outline-gray-1" aria-hidden="true" />
+			<Tooltip :text="row.enabled ? 'Disable' : 'Enable'">
+				<Switch
+					:modelValue="!!row.enabled"
+					:disabled="!canManage || toggling"
+					@update:modelValue="(v) => emit('toggle', v)"
+				/>
+			</Tooltip>
+		</div>
 	</div>
 </template>
 
@@ -140,6 +176,18 @@ const STATE_LABEL = {
 const statusTheme = computed(() => STATE_THEME[rowState.value]);
 const statusLabel = computed(() => STATE_LABEL[rowState.value]);
 
+const actionSummary = computed(() => props.row.allowed_actions || props.row.action_summary);
+const hasActionTotal = computed(() => (actionSummary.value?.total || 0) > 0);
+
+const accessBadges = computed(() => {
+	const summary = actionSummary.value;
+	if (!summary || !summary.total) return [];
+	const badges = [];
+	if (summary.read_allowed > 0) badges.push({ label: "Read", theme: "green" });
+	if (summary.write_allowed > 0) badges.push({ label: "Write", theme: "orange" });
+	return badges;
+});
+
 // last_test_at's "when" suffix, shared by the Failed tooltip and subtext.
 const testWhen = computed(() =>
 	props.row.last_test_at ? ` ${timeAgo(props.row.last_test_at)}` : ""
@@ -163,21 +211,6 @@ const statusTip = computed(() => {
 			return "Run a test to confirm it's reachable.";
 	}
 });
-// Every sign-in (dcr/static/Custom URL, GitHub included) shows where it signs in
-// alongside the address (design §6's confused-deputy line, echoed here). One line
-// either way, no new row. A Failed row shows the failure instead, in red.
-const subtext = computed(() => {
-	if (rowState.value === "failed") return `Last test failed${testWhen.value}.`;
-	if (isOauth.value && props.row.signin_host) {
-		return props.row.base_url
-			? `${props.row.base_url} · Signs in at ${props.row.signin_host}`
-			: `Signs in at ${props.row.signin_host}`;
-	}
-	return props.row.base_url || "";
-});
-const subtextClass = computed(() =>
-	rowState.value === "failed" ? "text-ink-red-4" : "text-ink-gray-5"
-);
 
 // ── connect / disconnect ─────────────────────────────────────────────────
 const signingIn = ref(false);

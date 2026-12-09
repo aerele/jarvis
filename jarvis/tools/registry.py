@@ -219,6 +219,10 @@ _TOOL_NAMES: tuple[str, ...] = (
 	# frappe.session.user (no user arg), so the model cannot reach another user's memory.
 	"recall",
 	"remember",
+	# Read back this chat's own earlier messages from the bench transcript, for when the
+	# agent's session lost them (new container, re-pair, rotation, compaction). Scope is the
+	# caller's session key + owner, like recall; refused in shared chats (api.py).
+	"get_conversation_history",
 )
 
 

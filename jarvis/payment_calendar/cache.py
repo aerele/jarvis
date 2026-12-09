@@ -15,8 +15,9 @@ Day refreshes run only on the dedicated lane (`cache_state.lane_live`). The nigh
 per (company, side) per night, from `PREWARM_FROM` + a jitter of the company digest to `PREWARM_UNTIL`; the job
 checks the window again when it starts. RQ arguments and Redis keys hold the company digest only.
 
-The tick also purges a company once after a Transaction Deletion Record completed (`purge_after_deletion`, a backstop
-for the doc event of `lifecycle`) and writes the Error Log rows of `cache_alerts`. A web request remembers the
+The tick also purges a company once after a Transaction Deletion Record that reaches it completed
+(`purge_after_deletion`, a backstop for the doc event of `lifecycle`; a record that deletes by a field other than
+`company` reaches every company) and writes the Error Log rows of `cache_alerts`. A web request remembers the
 lane probe for `LANE_MEMO_S` seconds, so it does not probe the lane for each stale side.
 
 Everything here reads `cache_state.effective_mode` / `active`, never the raw mode: `on` acts as `shadow` until the cache serves.
@@ -37,6 +38,7 @@ from jarvis.payment_calendar.errors import TIMEOUTS
 from jarvis.permissions import is_system_manager
 
 JOB = "jarvis.payment_calendar.cache_refresh.run"
+JOB_ID_PREFIX = "pcal-cache"
 SIDES = cache_store.SIDES
 HEAD = cache_store.HEAD
 GENERATION = cache_store.GENERATION
@@ -67,7 +69,19 @@ SKIP_MEMO_S = {
 	"deletion_running": 600,
 	"scheduler_inactive": 600,
 	"unsupported_major": 3600,
+	# S4 B5 bucket mode: a side that waits for the night, and two fixed reasons it cannot be built in buckets here.
+	"night_only_bucketed": 3600,
+	"not_buildable:bucket_collation": 3600,
+	"not_buildable:bucket_schema": 3600,
+	"not_buildable:bucket_not_mariadb": 3600,
+	"not_buildable:spill_unsupported": 3600,
+	"not_buildable:peak_unmeasured": 3600,
 }
+# The scheduling hint of bucket mode mutes the day refresh and `stale_risk` of a side only while its generation is
+# younger than this: the freshness limit and about two nights. An older generation is stale again and alerts.
+HINT_MAX_AGE_S = 14 * 60 + 2 * 86_400
+# The skip memo of these reasons does not stop a night unit (a side that waits for the night is built then).
+NIGHT_IGNORES = frozenset({"night_only_bucketed"})
 # A tick that has not run for this long is late: three missed runs of the 5-minute cron.
 TICK_LATE_S = 15 * 60
 # How long the stamp of the last tick stays in Redis.
@@ -97,6 +111,8 @@ class Head:
 	last_failure: str | None
 	duration_ms: int | None
 	age_s: int | None
+	# The scheduling hint of bucket mode is live: flag 1, `bucket_next` set, and set by this build. False at flag 0.
+	bucket_hint: bool = False
 
 
 # ------------------------------------------------------------------------------------------ request path
@@ -233,17 +249,27 @@ def purge_after_deletion() -> None:
 	The main path is the doc event: ERPNext sets the record's status with `db_set`, which runs `on_change`, and
 	`lifecycle.on_deletion_record` purges on Queued, Running and Completed. This tick catches what that path
 	misses: a purge job lost after the commit, a record completed while the hooks were not installed or the cache
-	was off, or a build that finished after the event. The refresh preflight refuses while one is Queued or
-	Running (`deletion_running`). A purge clears the current generation, so the join finds the company only once.
+	was off, or a build that finished after the event. The refresh preflight refuses while one that reaches the
+	company is Queued or Running (`deletion_running`). A purge clears the current generation, so the join finds the
+	company only once.
+
+	A record reaches its own company, and every company with a head when any row deletes by a field other than
+	`company` (`cache_store.SITE_WIDE_TDR`). Without the To Delete table (ERPNext 16.0-16.3) every record does.
 	Commits (it is the tick); a database error rolls back and propagates.
 	"""
+	# Without the To Delete table every record is site-wide: the join has no company term.
+	reaches = (
+		f" AND (t.company = h.company OR {cache_store.SITE_WIDE_TDR})"
+		if cache_store._has_to_delete_table()
+		else ""
+	)
 	# `t.modified` is site time and `g.as_of` is database time: `g.as_of` is moved to site time first.
 	companies = [
 		row[0]
 		for row in frappe.db.sql(
 			f"SELECT DISTINCT h.company FROM `tab{HEAD}` h JOIN `tab{GENERATION}` g ON g.name=h.current_generation "
-			"JOIN `tabTransaction Deletion Record` t ON t.company=h.company AND t.status='Completed' "
-			"AND t.docstatus=1 AND t.modified > g.as_of + INTERVAL %s SECOND",
+			"JOIN `tabTransaction Deletion Record` t ON t.status='Completed' "
+			f"AND t.docstatus=1 AND t.modified > g.as_of + INTERVAL %s SECOND{reaches}",
 			(cache_store.site_clock_offset_s(),),
 		)
 	]
@@ -271,9 +297,11 @@ def enqueue_side(company: str, side: str, *, night: bool = False, opened: bool =
 	if night and cache_state.bench_slots(night=True) <= 0:
 		return _busy("no_slot")
 	digest = read_log.company_digest_or(company)
-	if digest and skip_memo_set(digest, side):
+	if digest and skip_memo_set(digest, side, night=night):
 		return _busy("skip_memo")
 	head = heads_of(company).get(side)
+	if hint_holds(head) and not night:
+		return _busy("night_only")
 	if head and head.memo_live and cache_store.memo_blocks(company, side, routing.cache_build()):
 		return "backoff" if head.last_failure == "history_too_large" else "memo"
 	if head and head.claim_live:
@@ -288,16 +316,22 @@ def remember_skip(digest: str, side: str, reason: str) -> None:
 	if not seconds:
 		return
 	try:
-		frappe.cache.execute_command("SET", _skip_key(digest, side), "1", "EX", seconds)
+		value = reason if reason in NIGHT_IGNORES else "1"
+		frappe.cache.execute_command("SET", _skip_key(digest, side), value, "EX", seconds)
 	except TIMEOUTS:
 		raise
 	except Exception:
 		pass  # a Redis that is down remembers nothing: the next enqueue goes through
 
 
-def skip_memo_set(digest: str, side: str) -> bool:
+def skip_memo_set(digest: str, side: str, *, night: bool = False) -> bool:
+	"""True while a skip memo of (digest, side) holds. A night unit ignores the memo of `NIGHT_IGNORES` reasons."""
 	try:
-		return bool(frappe.cache.execute_command("EXISTS", _skip_key(digest, side)))
+		value = frappe.cache.execute_command("GET", _skip_key(digest, side))
+		if value is None:
+			return False
+		text = value.decode() if isinstance(value, bytes) else str(value)
+		return not (night and text in NIGHT_IGNORES)
 	except TIMEOUTS:
 		raise
 	except Exception:
@@ -355,7 +389,7 @@ def enqueue_job(company: str, side: str, hop_seq: int, *, night: bool = False, o
 
 def job_id(digest: str, side: str, hop_seq: int) -> str:
 	"""`pcal-cache:<digest>:<side>:<hop_seq>`: a hop never has the id of the job that enqueues it."""
-	return f"pcal-cache:{digest}:{side}:{hop_seq}"
+	return f"{JOB_ID_PREFIX}:{digest}:{side}:{hop_seq}"
 
 
 def hop_queued(digest: str, side: str) -> bool:
@@ -387,9 +421,20 @@ def continuous(duration_ms: int | None, *, full_cadence: bool) -> bool:
 	return start_age_s(duration_ms, full_cadence=full_cadence) == 0
 
 
+def hint_holds(head: Head | None) -> bool:
+	"""True while the hint of bucket mode mutes the day refresh of a side: live, and the generation not older than `HINT_MAX_AGE_S`.
+
+	A hinted side waits for its night. If the nights do not build it (a broken queue, no `long` worker, a failing
+	build), its generation ages past the bound: it is stale again, the day path asks for it (and skips it before the
+	claim with `night_only_bucketed`) and `stale_risk` alerts. A hinted head with no current generation has no age
+	to bound the hint by: it is not held (it is stale for want of a generation; the skip memo keeps the day path quiet).
+	"""
+	return bool(head and head.bucket_hint and head.age_s is not None and head.age_s <= HINT_MAX_AGE_S)
+
+
 def stale(head: Head | None, settings: cache_state.CacheSettings) -> bool:
 	"""True when a refresh should start now: no generation yet, or older than the start age; no claim, no memo."""
-	if head and (head.claim_live or head.memo_live):
+	if head and (head.claim_live or head.memo_live or hint_holds(head)):
 		return False
 	if head is None or head.current_generation is None or head.age_s is None:
 		return True
@@ -431,15 +476,110 @@ def _prewarm(settings: cache_state.CacheSettings, now: datetime) -> None:
 		count_skip("no_slot")
 		return
 	start = datetime.combine(now.date(), PREWARM_FROM)
+	units = _TickUnits() if cache_state.buckets_enabled() else None
 	for company in settings.companies:
 		digest = read_log.company_digest_or(company)
 		if digest is None or (now - start).total_seconds() < int(digest[:8], 16) % PREWARM_JITTER_S:
 			continue
 		for side in SIDES:
-			if not night_marker_set(digest, side) and enqueue_side(company, side, night=True) == "queued":
+			if night_marker_set(digest, side):
+				continue
+			if units is not None and not units.may_start(company, side):
+				continue
+			if enqueue_side(company, side, night=True) == "queued":
+				if units is not None:
+					units.queued(company, side)
 				slots -= 1
 				if slots <= 0:
 					return
+
+
+class _TickUnits:
+	"""The one-unit rule of one tick (flag 1): the heads and the queue are read once, and only when a hinted side asks.
+
+	A bucketed unit holds the only `long` worker for up to the night view cap, so a side with a live hint is queued
+	only when the night slot is free and no unit of this site waits or runs (units of other sites on the shared
+	`long` queue do not count). Other sides follow the usual rule. Fails closed, and says so: a deferral is counted
+	(`bucket_unit_deferred`) so that a side starved by a broken queue shows in the day counters.
+	"""
+
+	def __init__(self):
+		self._heads = None
+		self._busy = None
+
+	def may_start(self, company: str, side: str) -> bool:
+		if self._heads is None:
+			self._heads = heads_of()
+		if not self._hinted(company, side):
+			return True
+		if self._busy is None:
+			self._busy = (not cache_state.free_night_slot()) or unit_in_flight()
+		if self._busy:
+			count_skip("bucket_unit_deferred")
+		return not self._busy
+
+	def queued(self, company: str, side: str) -> None:
+		"""A side was queued in this tick: if it is a hinted one, its unit is queued, so no other hinted side starts now."""
+		if self._heads is not None and self._hinted(company, side):
+			self._busy = True
+
+	def _hinted(self, company: str, side: str) -> bool:
+		"""The side's unit is a bucket unit: the hint is set for this build (its age does not matter to the one-unit rule)."""
+		head = self._heads.get((company, side))
+		return bool(head and head.bucket_hint)
+
+
+def unit_in_flight() -> bool:
+	"""True when a refresh job of THIS site is queued on `long` or in its started registry (RQ id `<site>||pcal-cache|...`)."""
+	from frappe.utils.background_jobs import create_job_id
+
+	prefix = create_job_id(JOB_ID_PREFIX + ":")  # frappe turns ":" into "|": `<site>||pcal-cache|`
+	try:
+		from frappe.utils.background_jobs import get_queue
+		from rq.registry import StartedJobRegistry
+
+		queue = get_queue("long")
+		ids = [*queue.get_job_ids(), *StartedJobRegistry(queue=queue).get_job_ids()]
+		return any(str(job_id).startswith(prefix) for job_id in ids)
+	except TIMEOUTS:
+		raise
+	except Exception as exc:
+		frappe.logger("payment_calendar").warning("cache_unit_in_flight failed class=%s", type(exc).__name__)
+		return True
+
+
+def set_bucket_hint(company: str, side: str) -> None:
+	"""Write the scheduling hint of bucket mode on the head (this cache build). Commits; no head row, no hint. Flag 1 only."""
+	_write_hint(company, side, True)
+
+
+def clear_bucket_hint(company: str, side: str) -> None:
+	_write_hint(company, side, False)
+
+
+def _write_hint(company: str, side: str, on: bool) -> None:
+	if not cache_state.buckets_enabled():
+		return
+	build = routing.cache_build() if on else None
+	try:
+		frappe.db.sql(
+			f"UPDATE `tab{HEAD}` SET bucket_next=%s, bucket_next_build=%s WHERE name=%s "
+			"AND (COALESCE(bucket_next, 0) != %s OR COALESCE(bucket_next_build, '') != COALESCE(%s, ''))",
+			(1 if on else 0, build, cache_store.head_name(company, side), 1 if on else 0, build),
+		)
+		changed = bool(frappe.db.sql("SELECT ROW_COUNT()")[0][0])
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- refresh job, outside any view
+	except BaseException:
+		with contextlib.suppress(Exception):
+			frappe.db.rollback()
+		raise
+	if changed:
+		frappe.logger("payment_calendar").info(
+			"cache_hint %s digest=%s side=%s",
+			"set" if on else "cleared",
+			read_log.company_digest_or(company),
+			side,
+		)
 
 
 def _night_key(digest: str, side: str) -> str:
@@ -461,6 +601,10 @@ def night_marker_set(digest: str, side: str) -> bool:
 def heads_of(company: str | None = None) -> dict:
 	"""The heads with their current generation's age: `{side: Head}` for one company, else `{(company, side): Head}`."""
 	where, values = ("WHERE h.company=%s", (company,)) if company else ("", ())
+	# Read the hint only when the flag and the migrated columns are present.
+	hinted = cache_state.buckets_enabled()
+	hint = ", (h.bucket_next = 1 AND h.bucket_next_build = %s) " if hinted else " "
+	build = routing.cache_build()
 	rows = frappe.db.sql(
 		"SELECT h.company, h.side, h.hop_seq, h.current_generation, "
 		"TIMESTAMPDIFF(SECOND, h.last_opened, NOW(6)), "
@@ -469,14 +613,24 @@ def heads_of(company: str | None = None) -> dict:
 		"(h.memo_until IS NOT NULL AND h.memo_until > NOW(6) AND COALESCE((SELECT f.cache_build "
 		f"FROM `tab{GENERATION}` f WHERE f.company=h.company AND f.side=h.side AND f.state='failed' "
 		"ORDER BY f.name DESC LIMIT 1) = %s, 1)), "
-		"h.last_failure, h.last_duration_ms, TIMESTAMPDIFF(SECOND, g.as_of, NOW(6)) "
+		f"h.last_failure, h.last_duration_ms, TIMESTAMPDIFF(SECOND, g.as_of, NOW(6)){hint}"
 		f"FROM `tab{HEAD}` h LEFT JOIN `tab{GENERATION}` g ON g.name=h.current_generation AND g.state='current' "
 		f"{where}",
-		(routing.cache_build(), *values),
+		(build, *((build,) if hinted else ()), *values),
 	)
 	heads = {
 		(row[0], row[1]): Head(
-			row[0], row[1], row[2] or 0, row[3], row[4], bool(row[5]), bool(row[6]), row[7], row[8], row[9]
+			row[0],
+			row[1],
+			row[2] or 0,
+			row[3],
+			row[4],
+			bool(row[5]),
+			bool(row[6]),
+			row[7],
+			row[8],
+			row[9],
+			bool(row[10]) if hinted else False,
 		)
 		for row in rows
 	}

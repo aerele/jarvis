@@ -859,8 +859,11 @@
 							v-else
 							variant="row"
 							:html="
-								m.error || exportSummary(m) ? '' : render(m.content, m.streaming)
+								(m.error && !keepsPartial(m)) || exportSummary(m)
+									? ''
+									: render(m.content, m.streaming)
 							"
+							:notice-after-body="!!m.error && keepsPartial(m)"
 							:attachments="m.canvas"
 							:timestamp="msgTime(m)"
 							:timestampFull="msgTimeFull(m)"
@@ -1019,6 +1022,10 @@
 								     version, restored). -->
 								<ReportScope :tools="reportToolsByTurn[m.name] || []" />
 								<ExportCard v-if="exportSummary(m)" :summary="exportSummary(m)" />
+							</template>
+							<!-- The cancelled note or the error card. A reply a restart cut off shows it
+							     after what it wrote (noticeAfterBody); every other reply shows it above. -->
+							<template #notice>
 								<!-- Phase-0 admission (SUXI-4): a cancelled/aged-out queued turn
 								     leaves a durable marker. Render it as a MUTED note, not the
 								     red error alert - the user (or the system) cancelled it; it
@@ -2862,6 +2869,16 @@
 									</svg>
 								</button>
 							</div>
+							<!-- in-chat preference suggestion ("Make PDF your default?"): in the chat
+							     column above the composer, like the wiki nudge below, so it lines up
+							     with the chat on any screen width and never covers the input. Stays until
+							     the user answers or closes it (PreferenceSuggestionCard). -->
+							<PreferenceSuggestionCard
+								v-if="prefCard && prefCard.conversation === currentId"
+								:key="'pref-' + prefCard.name"
+								:suggestion="prefCard"
+								@done="onPrefCardDone"
+							/>
 							<!-- wiki nudge: "anything worth remembering?" card (realtime wiki:nudge
 							     event, §voice/wiki). Own block ABOVE the composer so it never
 							     shifts the input while a reply is streaming. -->
@@ -4383,6 +4400,8 @@ import { chartsForSheet, tablePreviewFields } from "@/components/sheetCharts";
 import ModelEffortPicker from "@/components/chat/ModelEffortPicker.vue";
 import AskCard from "@/components/chat/AskCard.vue";
 import SuggestedReplies from "@/components/chat/SuggestedReplies.vue";
+import PreferenceSuggestionCard from "@/components/chat/PreferenceSuggestionCard.vue";
+import { getPendingSuggestion } from "@/api/preferences";
 import { suggestRepliesOn } from "@/lib/suggestRepliesPref";
 import FileBoxWaits from "@/components/chat/FileBoxWaits.vue";
 import FileBoxSheetReview from "@/components/chat/FileBoxSheetReview.vue";
@@ -4414,6 +4433,7 @@ import {
 	parseGoto,
 	gotoFiredKey,
 	claimGotoFire,
+	answerBefore,
 	builderSeed,
 	requestBefore,
 	gotoDecision,
@@ -6208,6 +6228,7 @@ const TOOL_PHRASES = {
 	get_file_pages: "Reading the document",
 	run_method: "Running the operation",
 	get_linked_docs: "Finding linked records",
+	get_conversation_history: "Looking back through this chat",
 	bash: "Reading reference material",
 	exec: "Reading reference material",
 	browser: "Browsing the web",
@@ -6335,6 +6356,11 @@ function errorInfo(m) {
 		errorInfoCache.set(key, info);
 	}
 	return info;
+}
+// A reply a gateway restart cut off keeps what it had written above the error card, so the
+// customer sees how far it got before sending the message again. Every other error hides it.
+function keepsPartial(m) {
+	return !!m.content && errorInfo(m).code === "restarted";
 }
 // Live elapsed timer shown next to the status line so a long turn reads as
 // "still working" (time ticking) rather than a frozen spinner. Hidden for the
@@ -7390,8 +7416,8 @@ function gotoOf(m) {
 // (set moments earlier, in the same tick or the one before) is what the
 // single resulting mount actually consumes.
 //
-// The builder is sent the restatement with the user's own words under it
-// (builderSeed), so a detail the restatement dropped still reaches the build.
+// The builder is sent the restatement with the user's own words and the chat's answer
+// under it (builderSeed), so a dropped detail or the chat's method still reaches the build.
 //
 // Storage can throw (private mode, blocked site data): a failed read counts as
 // "no stamp" and a failed write is skipped, so the hand-off itself still works.
@@ -7413,7 +7439,11 @@ function writeGotoStamp(key, value) {
 function gotoDashboards(prompt, messageId) {
 	const view = captureChatView(messageId || "");
 	if (!messageActionIsCurrent(view)) return;
-	const text = builderSeed(prompt, requestBefore(messages.value, messageId));
+	const text = builderSeed(
+		prompt,
+		requestBefore(messages.value, messageId),
+		answerBefore(messages.value, messageId)
+	);
 	const key = messageId ? gotoFiredKey(messageId) : null;
 	const claim = key ? claimGotoFire(readGotoStamp(key)) : { build: true };
 	if (claim.build) {
@@ -10807,6 +10837,8 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 		safetySettledTokens.value = new Set();
 		safetyUpdateNotice.value = null;
 		safetyUpdateQueue.value = [];
+		prefCard.value = null;
+		if (id) loadPrefCard(id);
 	}
 	const _keepScrollTop =
 		_sameConv && !pinnedToBottom.value && threadEl.value ? threadEl.value.scrollTop : null;
@@ -13146,6 +13178,14 @@ function onEvent(p) {
 			loadConversation(currentId.value);
 			break;
 		}
+		case "preference:suggest": {
+			// In-chat preference suggestion for a reply in the chat on screen. An
+			// off-screen chat picks it up from get_pending_suggestion when opened.
+			if (p.suggestion && p.conversation_id === currentId.value) {
+				prefCard.value = { ...p.suggestion, conversation: p.conversation_id };
+			}
+			break;
+		}
 		case "wiki:nudge": {
 			// Post-turn "remember this?" prompt. Don't clobber a card the user is
 			// already recording into / editing — only replace an idle (or absent)
@@ -13975,6 +14015,46 @@ onBeforeRouteLeave(async () => {
 // Set by the realtime `wiki:nudge` event for the on-screen conversation; the
 // card renders above the composer only while that conversation stays current.
 // ref(object) is deeply reactive, so per-field writes (mode/text/saving) stick.
+// In-chat preference suggestion card (preference:suggest realtime event, or
+// get_pending_suggestion when a chat opens): { name, text, anchor_message,
+// conversation, ... } or null. Rendered in the chat column, above the composer.
+const prefCard = ref(null);
+// A card that already showed (answered or closed) never pops up again
+// in this browser session. The server waits longer before offering an ignored
+// card again; it never declines it.
+const _PREF_SEEN_KEY = "jarvis-pref-cards-shown";
+function _prefShown() {
+	try {
+		return new Set(JSON.parse(sessionStorage.getItem(_PREF_SEEN_KEY) || "[]"));
+	} catch {
+		return new Set();
+	}
+}
+function _rememberPrefShown(name) {
+	try {
+		const seen = _prefShown();
+		seen.add(name);
+		sessionStorage.setItem(_PREF_SEEN_KEY, JSON.stringify([...seen].slice(-50)));
+	} catch {
+		/* storage unavailable: the card may show again after a reload */
+	}
+}
+function onPrefCardDone() {
+	if (prefCard.value) _rememberPrefShown(prefCard.value.name);
+	prefCard.value = null;
+}
+async function loadPrefCard(id) {
+	try {
+		const out = await getPendingSuggestion(id);
+		if (out && out.suggestion && _prefShown().has(out.suggestion.name)) return;
+		if (currentId.value === id && out && out.suggestion) {
+			prefCard.value = { ...out.suggestion, conversation: id };
+		}
+	} catch (e) {
+		// Best-effort: no card is a fine fallback. Keep a trace for debugging.
+		console.warn("preference card: load failed", e);
+	}
+}
 const nudge = ref(null); // { conversationId, entities: [{doctype,name,label,has_page}], mode: 'idle'|'recording'|'transcribing'|'edit', text, saving }
 const nudgeTaEl = ref(null);
 const nudgeLabels = computed(() =>

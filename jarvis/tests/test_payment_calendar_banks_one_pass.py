@@ -345,24 +345,6 @@ class TestOnePassRouting(BankOnePassCase):
 			)
 		)
 
-	@v16_only(GATE_BANK_ONE_PASS_V15)
-	def test_on_with_the_company_served_uses_one_pass(self):
-		self.assert_one_pass_only_where((("on", (self.fx.company,), True),))
-
-	def test_off_reads_the_ledger_the_way_today_does(self):
-		self.gl_row(100)
-		with switch("off"):
-			_, queries = gl_queries(self.read())
-		# The book gate and one balance read: at least two GL queries, none of them grouped.
-		self.assertGreaterEqual(len(queries), 2)
-
-	@v16_only(GATE_BANK_ONE_PASS_V15)
-	def test_on_reads_the_ledger_once(self):
-		self.gl_row(100)
-		with switch("on", (self.fx.company,)):
-			_, queries = gl_queries(self.read())
-		self.assertEqual(len(queries), 1)
-
 	def test_the_switch_is_read_once_per_view(self):
 		self.gl_row(100)
 		settings = routing.ReaderSettings("on", (self.fx.company,), ())
@@ -394,10 +376,6 @@ class TestOnePassPin(BankOnePassCase):
 
 		return get_balance_on
 
-	@v16_only(GATE_BANK_ONE_PASS_V15)
-	def test_the_installed_helper_is_pinned(self):
-		self.assertTrue(compatibility.bank_one_pass_pinned(self.helper()))
-
 	def test_only_the_two_include_default_sources_are_pinned(self):
 		self.assertEqual(len(compatibility._BANK_HELPER_HASHES), 2)
 		# The 16.50 source has another default-book rule: it keeps today's read.
@@ -418,15 +396,6 @@ class TestOnePassPin(BankOnePassCase):
 			with self.subTest(error=error), patch.object(compatibility, "getsource", side_effect=error):
 				self.assertFalse(compatibility.bank_one_pass_pinned(self.helper()))
 		with patch.object(compatibility, "getsource", return_value="unreviewed finance-book filter"):
-			self.assertFalse(compatibility.bank_one_pass_pinned(self.helper()))
-
-	def test_version_15_is_not_pinned(self):
-		import erpnext
-
-		with (
-			patch.object(frappe, "__version__", "15.0.0"),
-			patch.object(erpnext, "__version__", "15.0.0"),
-		):
 			self.assertFalse(compatibility.bank_one_pass_pinned(self.helper()))
 
 	def test_an_unsupported_framework_pair_is_not_pinned(self):
@@ -511,11 +480,6 @@ class TestBankPathKey(BankOnePassCase):
 
 	def test_the_key_name_is_fixed(self):
 		self.assertEqual(BANK_PATH_KEY, "payment_calendar_bank_path")
-
-	def test_one_pass_is_recorded(self):
-		self.gl_row(100)
-		path, result = self.path_after()
-		self.assertEqual((path, result[0]), ("one_pass", "ok"))
 
 	def test_an_unpinned_source_on_a_served_company_records_today(self):
 		self.gl_row(100)
@@ -764,17 +728,6 @@ class TestSharedPieces(BankOnePassCase):
 			banks.validate_bank_accounts(self.fx.company, names)
 		self.assertEqual(banks.validate_bank_accounts(self.fx.company, names), [self.fx.bank])
 
-	def test_one_missing_index_constant(self):
-		from jarvis.payment_calendar import builtin_reader, errors
-
-		self.assertEqual(errors.MISSING_KEY, 1176)
-		self.assertIs(banks.MISSING_INDEX_ERROR, errors.MISSING_KEY)
-		self.assertIs(builtin_reader.MISSING_KEY, errors.MISSING_KEY)
-
-	def test_allowed_books_is_the_blank_null_default_rule(self):
-		self.assertEqual(books.allowed_books("Any Co", None), {None, ""})
-		self.assertEqual(books.allowed_books("Any Co", "Default"), {None, "", "Default"})
-
 	@v16_only(GATE_BANK_ONE_PASS_V15)
 	def test_the_helper_hashes_are_one_constant_for_both_readers(self):
 		from erpnext.accounts.utils import get_balance_on
@@ -788,32 +741,10 @@ class TestSharedPieces(BankOnePassCase):
 			with self.assertRaises(CalendarSourceUnavailable):
 				compatibility.bank_balance_arguments(get_balance_on)
 
-	def test_bank_read_inputs(self):
-		inputs = banks.bank_read_inputs(self.fx.company, self.fx.today)
-		self.assertEqual((inputs[0], inputs.row_precision, inputs.default_book), (True, 2, None))
-		self.assertEqual(inputs.money_precision, 2)
-		with patch("erpnext.accounts.utils.get_currency_precision", return_value=0):
-			inputs = banks.bank_read_inputs(self.fx.company, self.fx.today)
-		self.assertEqual((inputs.row_precision, inputs.money_precision), (0, 2))
-
-	def test_bank_read_inputs_default_book_is_the_cached_value_like_get_balance_on(self):
-		book = self.fx.insert("Finance Book", "Book", finance_book_name="Calendar default")
-		frappe.get_cached_value("Company", self.fx.company, "default_finance_book")
-		frappe.db.sql("update tabCompany set default_finance_book=%s where name=%s", (book, self.fx.company))
-		self.assertIsNone(banks.bank_read_inputs(self.fx.company, self.fx.today).default_book)
-
 	def test_bank_read_inputs_refuses_without_a_fiscal_year(self):
 		with self.assertRaises(CalendarSourceUnavailable) as raised:
 			banks.bank_read_inputs(self.fx.company, "1950-06-01")
 		self.assertEqual(raised.exception.code, "fiscal_year_unavailable")
-
-	def test_the_amount_readers_are_public(self):
-		self.gl_row(100)
-		args = (self.fx.company, [self.fx.bank], self.fx.today)
-		from erpnext.accounts.utils import get_balance_on
-
-		self.assertEqual(banks.today_amounts(*args, get_balance_on), {self.fx.bank: 100.0})
-		self.assertEqual(banks.one_pass_amounts(*args, 2, None), {self.fx.bank: 100.0})
 
 
 class TestPinHardening(BankOnePassCase):

@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import frappe
@@ -44,6 +45,7 @@ from jarvis.chat import (
 	device,
 	directive_filter,
 	empty_reply_recovery,
+	history_recall,
 	seq_watermark,
 	txn,
 	vision,
@@ -55,7 +57,7 @@ from jarvis.chat.gateway_ids import model_ref_for_gateway
 from jarvis.chat.runtime_profile import get_profile
 from jarvis.chat.session_repair import Repair, ensure_session_usable
 from jarvis.exceptions import AgentUnreachableError
-from jarvis.jarvis.pool_serialize import compute_pool_mode, has_native_claude_subscription, pool_primary_model
+from jarvis.jarvis.pool_serialize import compute_pool_mode, has_native_claude_subscription
 from jarvis.native_runtime import is_native_pool
 
 CONV = "Jarvis Conversation"
@@ -111,25 +113,41 @@ _ACK_TIMEOUT_CEILING_S = 180.0
 # blocking here is fine.
 _YIELD_MEDIA_POLL_INTERVAL_S = 2.0
 _YIELD_MEDIA_POLL_TIMEOUT_S = 20.0
+# Media generation the agent runtime runs as a DETACHED task (2026.11+ detaches every chat
+# session's image/video/music generation): the tool returns "Background task started", the
+# turn ends with "it will appear here when ready", and the media lands in the session
+# transcript seconds to minutes later via the runtime's own completion turn. A turn that
+# called one of these tools and got no media back is watched by a background job.
+_DETACHED_MEDIA_TOOLS = frozenset({"image_generate", "video_generate", "music_generate"})
+_DETACHED_MEDIA_POLL_TIMEOUT_S = 240.0
 
-# Newer runtimes (2026.11) do not yield the run when a media tool starts its background
-# task: the first run ends with a normal final and the runtime appends the finished media
-# to the transcript on its own, up to the tool's own timeout (180 s for an image) later.
-# ``persist_async_media`` waits for it in SHORT SLICES, each its own job on the lane the turn
-# itself rides, re-enqueueing itself until the bound, so no worker is held for minutes and the
-# first slice is not queued behind long jobs.
-ASYNC_MEDIA_POLL_TIMEOUT_S = 180.0  # image generation's own timeout
-# Video and music run longer than an image does.
-ASYNC_MEDIA_LONG_POLL_TIMEOUT_S = 600.0
-_ASYNC_MEDIA_LONG_TOOLS = frozenset({"video_generate", "music_generate"})
-# Tool statuses that mean the tool started and did not end badly (denied, cancelled, failed...).
-_ASYNC_MEDIA_STARTED_STATUSES = frozenset(
-	{"", "running", "started", "pending", "in_progress", "completed", "complete", "success", "ok", "done"}
-)
-ASYNC_MEDIA_SLICE_S = 8.0
-ASYNC_MEDIA_JOB_TIMEOUT_S = 60.0
-# A fetch of the file can fail transiently; give the seeding a few tries, not the whole bound.
-ASYNC_MEDIA_SEED_ATTEMPTS = 3
+
+@contextmanager
+def _keep_request_locals():
+	"""Hand the same ``local.cache`` / ``form_dict`` / ``role_permissions`` objects back after the
+	block. ``frappe.set_user`` (inside ``impersonate``) replaces all three with empty ones and
+	neither switch back restores them; the shared ``impersonate`` seam stays as it is.
+
+	Known, accepted: a cache delete made inside the block (``clear_document_cache`` after a
+	commit) lands in the temporary ``local.cache``, so the restored dict can still hold a value
+	the block deleted from Redis. Nothing here reads a cached doc of the doctypes written in
+	the block, and the delete runs again at the next commit."""
+	local = frappe.local
+	cache, form_dict, role_permissions = local.cache, local.form_dict, local.role_permissions
+	try:
+		yield
+	finally:
+		local.cache, local.form_dict, local.role_permissions = cache, form_dict, role_permissions
+
+
+@contextmanager
+def _as_turn_owner(user: str):
+	"""Run the block AS ``user`` (``impersonate``: restores session user, sid, data; a no-op when
+	``user`` is already the session user) and keep the request locals (see above)."""
+	from jarvis._session import impersonate
+
+	with _keep_request_locals(), impersonate(user):
+		yield
 
 
 def persist_rich_outputs(
@@ -141,26 +159,80 @@ def persist_rich_outputs(
 	media_rels: list[str] | None = None,
 	media_urls: list[dict] | None = None,
 	yield_continuation: bool = False,
+	harvest_history: bool = False,
+	marker_stripped: bool = False,
+	marker_count: int | None = None,
 ) -> None:
-	"""Best-effort canvas + generated-image persistence and publish for one
+	"""Best-effort canvas + media persistence and publish for one
 	finished turn. Shared by the worker's clean exit and snapshot recovery
 	(a recovered long turn is exactly the kind that produced charts).
 
+	The private Files are written AS ``user``, which must be the turn owner (the
+	conversation owner), never the user whose pump chain happens to serve the turn: Frappe
+	gives a File's owner every right on it. An empty or ``Guest`` ``user`` writes nothing,
+	makes no gateway call and logs one Error Log.
+
 	``media_rels`` (native ``MEDIA:`` marker paths, detected + stripped upstream
-	before egress) is passed on the delivering transports (direct relay inline;
-	pump via the Turn row in ``finalize``) and omitted on recovery (strip-but-
-	don't-deliver). ``media_urls`` (gateway-attached image/video/audio/document
+	before egress) is empty for every new turn: OD-10, a path the model wrote is never
+	fetched (only a Turn row stored before the deploy still carries some, and
+	``seed_media`` only logs them). ``media_urls`` (gateway-attached image/video/audio/document
 	content blocks on the final chat message - a distinct delivery mechanism,
-	see ``agent_client._chat_final_media_urls``) rides the same two transports.
+	see ``agent_client._chat_final_media_urls``) rides the delivering transports and both
+	recoveries (the turn's own in-window blocks, ``turn_recovery._window_media_urls``). Each
+	block is compared with the conversation's session key in ``generated_media.seed_media_urls``.
 	``yield_continuation`` (also from both transports) marks a turn that
 	settled via the deferred-reply yield-wait: when neither media_rels nor
 	media_urls landed on the terminal itself, poll the transcript for the
 	image that arrives moments later (see ``_harvest_post_yield_media``).
+	``harvest_history`` (from both transports) marks a final that arrived before the run's
+	lifecycle ``end`` frame: read the transcript ONCE (no polling) for this session's media block.
+	``marker_count`` records how many marker lines were removed if delivery had no gateway block.
+	Older terminals carry only the ``marker_stripped`` flag.
 	Never raises."""
-	# All four blocks below persist private Files/canvas metadata.  Do one server
-	# proof gate before any gateway fetch, generated-image pull, native MEDIA seed,
-	# or gateway media-block seed.  ``persist_canvases`` has its own gate because it
-	# is callable independently; this gate covers the later generated-media paths.
+	# First statement: before the FEFO gate and the (up to 20 s) transcript harvest.
+	if not user or user == "Guest":
+		frappe.log_error(
+			title="chat worker: rich outputs skipped, no turn owner",
+			message=(
+				f"run={run_id!r} message={assistant_msg_name!r} conversation={conversation_id!r} "
+				f"user={user!r} chain_user={frappe.session.user!r}"
+			),
+		)
+		return
+	with _as_turn_owner(user):
+		_persist_rich_outputs(
+			assistant_msg_name,
+			conversation_id,
+			user,
+			run_id,
+			turn_start_ms,
+			media_rels,
+			media_urls,
+			yield_continuation,
+			harvest_history,
+			marker_stripped,
+			marker_count,
+		)
+
+
+def _persist_rich_outputs(
+	assistant_msg_name: str,
+	conversation_id: str,
+	user: str,
+	run_id: str,
+	turn_start_ms: int,
+	media_rels: list[str] | None,
+	media_urls: list[dict] | None,
+	yield_continuation: bool,
+	harvest_history: bool,
+	marker_stripped: bool,
+	marker_count: int | None,
+) -> None:
+	"""The body of :func:`persist_rich_outputs`, run as the turn owner."""
+	from jarvis.chat import generated_media as gen_media
+
+	# Check the server proof before any gateway fetch. ``persist_canvases``
+	# has its own gate because other callers can use it directly.
 	try:
 		from jarvis.chat.agent_scope import assert_fefo_message_artifact_scope
 
@@ -170,34 +242,51 @@ def persist_rich_outputs(
 			title="chat worker: FEFO artifact persistence refused",
 			message=frappe.get_traceback(),
 		)
+		if marker_count or marker_stripped:
+			gen_media.log_marker_without_block(assistant_msg_name, marker_count)
 		return
-	if yield_continuation and not media_rels and not media_urls:
+	if (yield_continuation or harvest_history) and not media_rels and not media_urls:
 		try:
-			media_rels, media_urls = _harvest_post_yield_media(conversation_id, turn_start_ms)
+			media_rels, media_urls = _harvest_post_yield_media(
+				conversation_id, turn_start_ms, poll=yield_continuation
+			)
 		except Exception:
 			frappe.log_error(
 				title="chat worker: post-yield media harvest failed",
 				message=frappe.get_traceback(),
 			)
 
+	if not media_rels and not media_urls and not (yield_continuation or harvest_history):
+		try:
+			if _turn_started_detached_media(conversation_id, assistant_msg_name):
+				frappe.enqueue(
+					"jarvis.chat.turn_handler.harvest_detached_media",
+					queue="long",
+					job_id=f"jarvis-detached-media:{assistant_msg_name}",
+					deduplicate=True,
+					enqueue_after_commit=True,
+					assistant_msg_name=assistant_msg_name,
+					conversation_id=conversation_id,
+					user=user,
+					run_id=run_id,
+					turn_start_ms=turn_start_ms,
+				)
+		except Exception:
+			frappe.log_error(
+				title="chat worker: detached media watch not queued",
+				message=frappe.get_traceback(),
+			)
+
 	settings = frappe.get_single("Jarvis Settings")
 
-	# Rich outputs: detect any canvas/chart artifact the agent produced this
-	# turn (HTML or SVG), fetch it from the gateway, persist it as a private
-	# File, and publish a 'canvas' event so the UI renders it inline. Failure
-	# here never fails the turn.
+	# Canvas references in the reply (``canvas/<path>.<ext>``, ``[embed ...]``) are
+	# removed from the stored reply and never fetched (OD-10-9): a name in model text
+	# does not say which session made the file. Failure here never fails the turn.
 	try:
 		from jarvis.chat import canvas as canvas_mod
 
 		final_content = frappe.db.get_value(MSG, assistant_msg_name, "content") or ""
-		# The canvas route is signed for the conversation's session key: the plugin
-		# vouches the key with this site before it reads the artifact.
-		canvas_items = canvas_mod.persist_canvases(
-			assistant_msg_name,
-			final_content,
-			settings.agent_url or "",
-			frappe.db.get_value(CONV, conversation_id, "session_key") or "",
-		)
+		canvas_items = canvas_mod.persist_canvases(assistant_msg_name, final_content)
 		if canvas_items:
 			_publish_to_user(
 				user,
@@ -215,16 +304,14 @@ def persist_rich_outputs(
 			message=frappe.get_traceback(),
 		)
 
-	# Generated images: codex imagegen writes them on the container disk (not
-	# the canvas dir, and agent neither streams nor serves them), so pull
-	# any produced this turn via the fleet agent + persist as ERP Files so
-	# they show inline. Gated on the imagegen skill badge to avoid a fleet
-	# round-trip on every turn. Failure never fails a turn.
+	# Generated images (jarvis OD-7): the tenant-wide fleet pull is OFF. It carries no
+	# session or turn id, so it could attach another user's image. persist_generated_images
+	# is a deliberate no-op that writes one INFO line (logs/jarvis.chat.generated_media.log);
+	# a codex image arrives through the gateway media block below. Removed in the OD-5
+	# clean-up. Failure never fails a turn.
 	try:
 		final_content = frappe.db.get_value(MSG, assistant_msg_name, "content") or ""
 		if "imagegen" in final_content:
-			from jarvis.chat import generated_media as gen_media
-
 			gen_items = gen_media.persist_generated_images(
 				assistant_msg_name,
 				conversation_id,
@@ -247,37 +334,10 @@ def persist_rich_outputs(
 			message=frappe.get_traceback(),
 		)
 
-	_seed_gateway_media(assistant_msg_name, conversation_id, user, run_id, media_rels, media_urls, settings)
-
-	_maybe_start_async_media_harvest(
-		assistant_msg_name,
-		conversation_id,
-		user,
-		run_id,
-		turn_start_ms,
-		media_rels,
-		media_urls,
-		yield_continuation,
-	)
-
-
-def _seed_gateway_media(
-	assistant_msg_name, conversation_id, user, run_id, media_rels, media_urls, settings
-) -> None:
-	"""Seed native ``MEDIA:`` paths and gateway-attached media blocks onto the assistant
-	message and publish the cumulative canvas. Shared by ``persist_rich_outputs`` and the
-	async media job; idempotent (the seeders dedup on the attachment id). Never raises."""
-	# Native media (MEDIA: marker): the agent's native image tool writes to the
-	# agent media store and emits a MEDIA:<path> marker; it's detected + the
-	# line stripped upstream (before egress), with the path(s) threaded here as
-	# media_rels. Fetch each directly from the container gateway + seed as a File
-	# + canvas item. MUST run AFTER the canvas block above — persist_canvases
-	# OVERWRITES the `canvas` field wholesale, whereas this appends; reordering
-	# would clobber these items. Failure never fails a turn.
+	# Pre-deploy terminal payloads can still contain media_rels. The seeder only
+	# records their count and the message ID.
 	try:
 		if media_rels:
-			from jarvis.chat import generated_media as gen_media
-
 			media_items = gen_media.seed_media(
 				assistant_msg_name,
 				settings.agent_url or "",
@@ -312,12 +372,11 @@ def _seed_gateway_media(
 
 	# Gateway-attached content blocks (image/video/audio/document on the final
 	# chat message itself - the runtime's own buildManagedMediaBlock, a distinct
-	# delivery mechanism from the MEDIA:/embedded-path markers above). Same
-	# ordering requirement as the block above: MUST run after persist_canvases.
+	# delivery mechanism from the MEDIA:/embedded-path markers above). Run this
+	# after persist_canvases, which can overwrite the canvas field.
+	url_items = []
 	try:
 		if media_urls:
-			from jarvis.chat import generated_media as gen_media
-
 			url_items = gen_media.seed_media_urls(
 				assistant_msg_name,
 				settings.agent_url or "",
@@ -344,14 +403,15 @@ def _seed_gateway_media(
 			title="chat worker: gateway media block persist failed",
 			message=frappe.get_traceback(),
 		)
+	if (marker_count or marker_stripped) and not url_items:
+		gen_media.log_marker_without_block(assistant_msg_name, marker_count)
 
 
 def _message_timestamp_ms(message: dict) -> int | None:
 	"""Best-effort epoch-ms timestamp for a transcript message, checking every
 	plausible field name (the exact wire key is unconfirmed) - accepts an
 	epoch number or an ISO/parseable string. None when no usable field is
-	present, in which case the caller treats the message as in-window rather
-	than risk silently dropping the real image over a naming guess."""
+	present."""
 	for key in ("timestamp", "createdAt", "ts", "time"):
 		v = message.get(key)
 		if isinstance(v, (int, float)):
@@ -364,496 +424,110 @@ def _message_timestamp_ms(message: dict) -> int | None:
 	return None
 
 
-def _scan_history_for_media(
-	messages: list, turn_start_ms: int, until_ms: int | None = None
-) -> tuple[list[str], list[dict]]:
-	"""Scan a chat.history transcript for the yielded turn's actual media,
-	restricted to ASSISTANT messages at/after this turn's start. Prefers a
-	``MEDIA:`` path over a content-block url for the SAME delivery (the live
-	capture shows the runtime posting the image both ways) - only falls back
-	to urls when no MEDIA: path was found at all, so a plain image never
-	seeds twice as two separate canvas items."""
-	from jarvis.chat import generated_media
-	from jarvis.chat.agent_client import _chat_final_media_urls, _chat_final_text
+def _scan_history_for_media(messages: list, turn_start_ms: int) -> tuple[list[str], list[dict]]:
+	"""Collect assistant media after the newest user message.
 
-	rels: list[str] = []
+	Use the turn timestamp too when the assistant message has one. The user
+	boundary excludes older media with missing timestamps.
+	"""
+	from jarvis.chat.agent_client import _chat_final_media_urls
+
 	urls: list[dict] = []
-	for m in messages or []:
-		if not isinstance(m, dict) or (m.get("role") or "").lower() != "assistant":
+	for m in reversed(messages or []):
+		role = m.get("role") if isinstance(m, dict) else None
+		if not isinstance(role, str):
+			continue
+		role = role.lower()
+		if role == "user":
+			break
+		if role != "assistant":
 			continue
 		ts = _message_timestamp_ms(m)
-		if ts is not None and (ts < turn_start_ms or (until_ms is not None and ts >= until_ms)):
+		if ts is not None and ts < turn_start_ms:
 			continue
-		payload = {"message": m}
-		text = _chat_final_text(payload) or ""
-		if text:
-			rels.extend(generated_media.detect_media_paths(text))
-		urls.extend(_chat_final_media_urls(payload))
-	return (rels, []) if rels else ([], urls)
+		urls.extend(reversed(_chat_final_media_urls({"message": m})))
+	urls.reverse()
+	return [], urls
+
+
+def _turn_started_detached_media(conversation_id: str, assistant_msg_name: str) -> bool:
+	"""Whether this turn called a media-generation tool the runtime detaches. A turn's tool
+	steps are stored after its assistant message (higher ``seq``)."""
+	seq = frappe.db.get_value(MSG, assistant_msg_name, "seq")
+	if not isinstance(seq, int):
+		return False
+	return bool(
+		frappe.get_all(
+			MSG,
+			filters={
+				"conversation": conversation_id,
+				"role": "tool",
+				"seq": [">", seq],
+				"tool_name": ["in", sorted(_DETACHED_MEDIA_TOOLS)],
+			},
+			pluck="name",
+			limit=1,
+		)
+	)
+
+
+def harvest_detached_media(
+	assistant_msg_name: str, conversation_id: str, user: str, run_id: str, turn_start_ms: int
+) -> None:
+	"""Background job: wait for a detached media task's result to land in the session
+	transcript, then attach it to the turn's assistant message through the same path a
+	final's own media takes. Gives up quietly after ``_DETACHED_MEDIA_POLL_TIMEOUT_S``."""
+	try:
+		rels, urls = _harvest_post_yield_media(
+			conversation_id, turn_start_ms, poll=True, timeout_s=_DETACHED_MEDIA_POLL_TIMEOUT_S
+		)
+	except Exception:
+		frappe.log_error(title="chat worker: detached media harvest failed", message=frappe.get_traceback())
+		return
+	if rels or urls:
+		persist_rich_outputs(
+			assistant_msg_name, conversation_id, user, run_id, turn_start_ms, media_rels=rels, media_urls=urls
+		)
 
 
 def _harvest_post_yield_media(
-	conversation_id: str, turn_start_ms: int, timeout_s: float | None = None, until_ms: int | None = None
+	conversation_id: str,
+	turn_start_ms: int,
+	*,
+	poll: bool = True,
+	timeout_s: float = _YIELD_MEDIA_POLL_TIMEOUT_S,
 ) -> tuple[list[str], list[dict]]:
 	"""Poll the session's display transcript (chat.history) for the deferred-
 	reply yield's actual media - it arrives as separate transcript messages
 	AFTER the continuation's own final, past the point relay_turn_events /
-	relay_mux can still see them (their lane has already retired). Stops as
-	soon as anything is found; gives up empty-handed after
-	_YIELD_MEDIA_POLL_TIMEOUT_S. Uses the same pooled gateway connection as
-	the rest of a turn (agent_session_pool), not a dedicated one. Best-effort:
-	returns ([], []) on any connect/RPC failure rather than raising."""
-	from jarvis.chat import agent_session_pool
+	relay_mux can still see them (their lane has already retired). Stop when a
+	block matches this session or the polling deadline expires. Return observed
+	candidates so the seeder can record refusals once. Use the pooled connection
+	and retry connect or RPC failures until the deadline."""
+	from jarvis.chat import agent_session_pool, generated_media
 
 	session_key = frappe.db.get_value(CONV, conversation_id, "session_key")
 	settings = frappe.get_single("Jarvis Settings")
 	gateway_url = (settings.agent_url or "").replace("http://", "ws://").replace("https://", "wss://")
 	if not session_key or not gateway_url:
 		return [], []
-	deadline = time.monotonic() + (_YIELD_MEDIA_POLL_TIMEOUT_S if timeout_s is None else timeout_s)
+	deadline = time.monotonic() + timeout_s
+	candidates: dict[str, dict] = {}
 	while True:
 		try:
 			with agent_session_pool.checkout(gateway_url) as sess:
 				history = sess.get_history(session_key, limit=20)
 		except Exception:
 			history = {}
-		rels, urls = _scan_history_for_media(history.get("messages") or [], turn_start_ms, until_ms)
-		if rels or urls:
-			return rels, urls
-		if time.monotonic() >= deadline:
-			return [], []
+		_, urls = _scan_history_for_media(history.get("messages") or [], turn_start_ms)
+		candidates.update((item["url"], item) for item in urls)
+		matches_session = any(
+			isinstance(generated_media._parse_session_media_url(item["url"], session_key), tuple)
+			for item in urls
+		)
+		if matches_session or not poll or time.monotonic() >= deadline:
+			return [], list(candidates.values())
 		time.sleep(_YIELD_MEDIA_POLL_INTERVAL_S)
-
-
-def _turn_window(assistant_msg_name: str, conversation_id: str) -> tuple[dict | None, int | None, int | None]:
-	"""``(assistant row, seq of the next user/assistant message, its time in epoch ms)``: the
-	turn's window ends where the conversation's next message starts, so a later turn's media
-	tool or image is never taken for this one. The next message is None while the turn is last."""
-	am = frappe.db.get_value(MSG, assistant_msg_name, ["seq", "creation"], as_dict=True)
-	if not am:
-		return None, None, None
-	# System context (the settle / finalize job), scoped to one conversation: get_all is right.
-	nxt = frappe.get_all(
-		MSG,
-		filters={
-			"conversation": conversation_id,
-			"role": ["in", ["user", "assistant"]],
-			"seq": [">", am.seq],
-		},
-		fields=["seq", "creation"],
-		order_by="seq asc",
-		limit_page_length=1,
-	)
-	if not nxt:
-		return am, None, None
-	until_ms = None
-	try:
-		from zoneinfo import ZoneInfo
-
-		dt = frappe.utils.get_datetime(nxt[0]["creation"])
-		until_ms = int(dt.replace(tzinfo=ZoneInfo(frappe.utils.get_system_timezone())).timestamp() * 1000)
-	except Exception:
-		pass
-	return am, nxt[0]["seq"], until_ms
-
-
-def _async_media_tool_rows(assistant_msg_name: str, conversation_id: str) -> list[dict]:
-	"""This turn's tool rows for a media tool that started a background task and did not end
-	badly. The relay surfaces only a tool's ``status``, not its result details, so "started
-	and not failed, denied or cancelled" is the signal; a media tool that finished in the
-	foreground has already put its media on the final, which the caller checks first. Rows of
-	the conversation's next turn are not this turn's and are left out."""
-	from jarvis.chat.agent_client import MEDIA_GEN_TOOL_NAMES
-
-	am, next_seq, _until = _turn_window(assistant_msg_name, conversation_id)
-	if not am:
-		return []
-	seq_filter = [">", am.seq] if next_seq is None else ["between", [am.seq + 1, next_seq - 1]]
-	rows = frappe.get_all(
-		MSG,
-		filters={
-			"conversation": conversation_id,
-			"role": "tool",
-			"tool_name": ["in", list(MEDIA_GEN_TOOL_NAMES)],
-			"seq": seq_filter,
-			"creation": [">=", am.creation],
-		},
-		fields=["name", "tool_status", "tool_name", "tool_call_id"],
-		limit_page_length=20,
-	)
-	return [r for r in rows if (r.get("tool_status") or "").lower() in _ASYNC_MEDIA_STARTED_STATUSES]
-
-
-def _async_media_bound_s(rows: list[dict]) -> float:
-	"""How long to wait for this turn's media: the longest bound among its media tools."""
-	long_tool = any(r.get("tool_name") in _ASYNC_MEDIA_LONG_TOOLS for r in rows)
-	return ASYNC_MEDIA_LONG_POLL_TIMEOUT_S if long_tool else ASYNC_MEDIA_POLL_TIMEOUT_S
-
-
-def _recent_media_tool_row_exists(conversation_id: str) -> bool:
-	"""Is there ANY media-tool row in this conversation from the last hour? A coarse, indexed
-	pre-check (the exact turn window is worked out only when it says yes)."""
-	from jarvis.chat.agent_client import MEDIA_GEN_TOOL_NAMES
-
-	cutoff = frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-1)
-	return bool(
-		frappe.db.exists(
-			MSG,
-			{
-				"conversation": conversation_id,
-				"role": "tool",
-				"tool_name": ["in", list(MEDIA_GEN_TOOL_NAMES)],
-				"creation": [">=", cutoff],
-			},
-		)
-	)
-
-
-def _maybe_start_async_media_harvest(
-	assistant_msg_name,
-	conversation_id,
-	user,
-	run_id,
-	turn_start_ms,
-	media_rels,
-	media_urls,
-	yield_continuation,
-) -> None:
-	"""Start the background media harvest for a turn that settled normally after a media
-	tool began a background task (runtime 2026.11). The yield path (2026.9.3) is left alone:
-	it parks the turn and harvests inline. One job per assistant message. Never raises."""
-	if yield_continuation or media_rels or media_urls:
-		return
-	# Only a runtime known to be 2026.11+ ends a detached tool's turn normally (older ones yield
-	# the run, which the yield path handles). No extra query for any other tenant.
-	from jarvis.native_runtime import gateway_is_v11
-
-	if not gateway_is_v11():
-		return
-	try:
-		# One cheap query before anything else: a turn with no media tool row at all (almost every
-		# turn) costs exactly this and nothing more.
-		if not _recent_media_tool_row_exists(conversation_id):
-			return
-		rows = _async_media_tool_rows(assistant_msg_name, conversation_id)
-		if not rows:
-			return
-		_enqueue_async_media_slice(
-			assistant_msg_name,
-			conversation_id,
-			user,
-			run_id,
-			turn_start_ms,
-			deadline_ms=int(time.time() * 1000) + int(_async_media_bound_s(rows) * 1000),
-			slice_no=0,
-			seed_attempts=0,
-		)
-	except Exception:
-		frappe.log_error(title="chat worker: async media enqueue failed", message=frappe.get_traceback())
-
-
-def _enqueue_async_media_slice(
-	assistant_msg_name, conversation_id, user, run_id, turn_start_ms, *, deadline_ms, slice_no, seed_attempts
-) -> None:
-	"""One slice of the async media wait. Rides the lane the turn's own control jobs use
-	(a live ``jarvis_chat`` lane, else ``short``): on a bench with one general worker the
-	``long`` queue is served last and the first slice waited behind scheduled jobs for a
-	minute. The job id carries the slice number, so the trigger is deduped per message while
-	a slice can still enqueue its successor."""
-	from jarvis.chat.pump import _control_queue
-
-	frappe.enqueue(
-		"jarvis.chat.turn_handler.persist_async_media",
-		queue=_control_queue(),
-		timeout=ASYNC_MEDIA_JOB_TIMEOUT_S,
-		job_id=f"jarvis-async-media::{assistant_msg_name}::s{slice_no}",
-		deduplicate=True,
-		assistant_msg_name=assistant_msg_name,
-		conversation_id=conversation_id,
-		user=user,
-		run_id=run_id,
-		turn_start_ms=turn_start_ms,
-		deadline_ms=deadline_ms,
-		slice_no=slice_no,
-		seed_attempts=seed_attempts,
-	)
-
-
-def persist_async_media(
-	assistant_msg_name: str,
-	conversation_id: str,
-	user: str,
-	run_id: str,
-	turn_start_ms: int,
-	deadline_ms: int | None = None,
-	slice_no: int = 0,
-	seed_attempts: int = 0,
-) -> None:
-	"""Background job, one short slice: look (for ``ASYNC_MEDIA_SLICE_S``) for the media a
-	detached tool's task adds to the session transcript within THIS turn's window, and seed it
-	onto the turn's assistant message through the same seeders as the settle path. Not there
-	yet, or the fetch failed, or the slice itself failed: the next slice is enqueued (in a
-	``finally``, so a fault cannot end the chain) until ``deadline_ms``. At the end (seeded, or
-	the bound) the tool rows are closed. Idempotent: the seeders dedup on the attachment id. No
-	explicit commit: the job runner commits on success and each seeder commits its own writes.
-	Never raises."""
-	try:
-		from jarvis.chat.agent_scope import assert_fefo_message_artifact_scope
-
-		assert_fefo_message_artifact_scope(assistant_msg_name)
-	except Exception:
-		frappe.log_error(title="chat worker: async media persist refused", message=frappe.get_traceback())
-		return  # a refused scope is permanent: no successor
-	if deadline_ms is None:
-		deadline_ms = int(time.time() * 1000) + int(ASYNC_MEDIA_POLL_TIMEOUT_S * 1000)
-	rows: list[dict] = []
-	done = False
-	try:
-		from jarvis.chat import generated_media
-
-		rows = _async_media_tool_rows(assistant_msg_name, conversation_id)
-		if not rows:
-			done = True
-			return
-		# No upper bound on the delivery's time: the runtime posts the finished media whenever its
-		# task ends, possibly after the next user message. Which delivery is this turn's is decided
-		# by ``_claim_async_media`` (order and what is already attached), not by the clock.
-		raw_rels, raw_urls = _harvest_post_yield_media(
-			conversation_id, turn_start_ms, timeout_s=ASYNC_MEDIA_SLICE_S
-		)
-		media_rels, media_urls, owed = _claim_async_media(
-			assistant_msg_name, conversation_id, rows, raw_rels, raw_urls
-		)
-		if (raw_rels or raw_urls) and not (media_rels or media_urls):
-			# Deliveries exist but belong to another turn (or are attached already): wait, do not spin.
-			time.sleep(_YIELD_MEDIA_POLL_INTERVAL_S)
-		if media_rels or media_urls:
-			seed_attempts += 1
-			settings = frappe.get_single("Jarvis Settings")
-			_seed_gateway_media(
-				assistant_msg_name, conversation_id, user, run_id, media_rels, media_urls, settings
-			)
-			have = generated_media._existing_media_sources(assistant_msg_name)
-			if have:
-				_clear_media_failure(assistant_msg_name)
-			ids = [generated_media._media_dedup_key(r) for r in media_rels] + [
-				generated_media._media_url_id(u["url"]) for u in media_urls
-			]
-			if all(i in have for i in ids) and len(have) >= len(rows):
-				done = True
-		if done or seed_attempts >= ASYNC_MEDIA_SEED_ATTEMPTS or int(time.time() * 1000) >= deadline_ms:
-			done = True
-			if generated_media._existing_media_sources(assistant_msg_name):
-				_close_media_tool_rows(rows, conversation_id, user, run_id)
-			else:
-				_fail_undelivered_media(assistant_msg_name, conversation_id, user, run_id, rows)
-	except Exception:
-		seed_attempts += 1
-		frappe.log_error(title="chat worker: async media persist failed", message=frappe.get_traceback())
-	finally:
-		if not done:
-			_continue_or_close(
-				rows, assistant_msg_name, conversation_id, user, run_id, turn_start_ms,
-				deadline_ms, slice_no, seed_attempts,
-			)  # fmt: skip
-
-
-def _media_sources(canvas_json) -> set[str]:
-	"""The ``source`` keys of one message's canvas JSON."""
-	try:
-		items = frappe.parse_json(canvas_json) if canvas_json else []
-	except Exception:
-		return set()
-	return {i["source"] for i in items or [] if isinstance(i, dict) and i.get("source")}
-
-
-def _claim_async_media(
-	assistant_msg_name: str, conversation_id: str, rows: list[dict], media_rels: list, media_urls: list
-) -> tuple[list, list, int]:
-	"""Which of the transcript's deliveries belong to THIS turn: ``(rels, urls, owed)``.
-
-	The runtime posts a finished image whenever its task ends, which can be after the user's next
-	message, so the clock cannot say whose it is. Two rules do: (1) a delivery already attached to any
-	message of the conversation is never taken again; (2) deliveries go to the media tool calls in the
-	order those calls were made, so this turn first passes over one delivery for every earlier turn's
-	call that is still waiting for its image, then takes one per call of its own (everything left when
-	no later turn has a media call of its own). ``owed`` is how many deliveries earlier turns are still
-	waiting for. Only runs for a turn that has media tool rows."""
-	from jarvis.chat import generated_media
-	from jarvis.chat.agent_client import MEDIA_GEN_TOOL_NAMES
-
-	am, next_seq, _until = _turn_window(assistant_msg_name, conversation_id)
-	if not am or not (media_rels or media_urls):
-		return list(media_rels), list(media_urls), 0
-	now = frappe.utils.now_datetime()
-	cutoff = frappe.utils.add_to_date(now, hours=-1)
-	# System context (the media job), scoped to one conversation and the last hour.
-	assistants = frappe.get_all(
-		MSG,
-		filters={"conversation": conversation_id, "role": "assistant", "creation": [">=", cutoff]},
-		fields=["name", "seq", "canvas"],
-		order_by="seq asc",
-		limit_page_length=200,
-	)
-	tool_rows = [
-		r
-		for r in frappe.get_all(
-			MSG,
-			filters={
-				"conversation": conversation_id,
-				"role": "tool",
-				"tool_name": ["in", list(MEDIA_GEN_TOOL_NAMES)],
-				"creation": [">=", cutoff],
-			},
-			fields=["seq", "tool_name", "tool_status", "creation"],
-			order_by="seq asc",
-			limit_page_length=200,
-		)
-		if (r.get("tool_status") or "").lower() in _ASYNC_MEDIA_STARTED_STATUSES
-	]
-	sources = {a["name"]: _media_sources(a.get("canvas")) for a in assistants}
-	attached = set().union(*sources.values()) if sources else set()
-	own = sources.get(assistant_msg_name) or set()
-
-	owed = 0
-	prior = [a for a in assistants if a["seq"] < am.seq]
-	for i, a in enumerate(prior):
-		hi = prior[i + 1]["seq"] if i + 1 < len(prior) else am.seq
-		its = [r for r in tool_rows if a["seq"] < r["seq"] < hi]
-		if not its:
-			continue
-		bound = _async_media_bound_s(its)
-		if frappe.utils.time_diff_in_seconds(now, its[-1]["creation"]) > bound:
-			continue  # that turn stopped waiting; its image will never be claimed
-		owed += max(0, len(its) - len(sources.get(a["name"]) or set()))
-
-	deliveries = [("rel", r, generated_media._media_dedup_key(r)) for r in media_rels] + [
-		("url", u, generated_media._media_url_id(u["url"])) for u in media_urls
-	]
-	unseen = [d for d in deliveries if d[2] not in attached]
-	later_calls = next_seq is not None and any(r["seq"] > next_seq for r in tool_rows)
-	need = max(0, len(rows) - len(own))
-	mine = unseen[owed:]
-	if later_calls:
-		mine = mine[: max(need, 1)]
-	return (
-		[d[1] for d in mine if d[0] == "rel"],
-		[d[1] for d in mine if d[0] == "url"],
-		owed,
-	)
-
-
-def _continue_or_close(
-	rows,
-	assistant_msg_name,
-	conversation_id,
-	user,
-	run_id,
-	turn_start_ms,
-	deadline_ms,
-	slice_no,
-	seed_attempts,
-) -> None:
-	"""The end of a slice that did not finish: enqueue the next slice, or, past the bound or
-	out of seeding attempts, close the tool rows instead. Never raises."""
-	try:
-		if int(time.time() * 1000) < deadline_ms and seed_attempts < ASYNC_MEDIA_SEED_ATTEMPTS:
-			_enqueue_async_media_slice(
-				assistant_msg_name,
-				conversation_id,
-				user,
-				run_id,
-				turn_start_ms,
-				deadline_ms=deadline_ms,
-				slice_no=slice_no + 1,
-				seed_attempts=seed_attempts,
-			)
-		else:
-			_fail_undelivered_media(assistant_msg_name, conversation_id, user, run_id, rows)
-	except Exception:
-		frappe.log_error(title="chat worker: async media continuation failed", message=frappe.get_traceback())
-
-
-MEDIA_FAILED_TEXT = "The image could not be generated."
-MEDIA_FAILED_LIMIT_TEXT = (
-	"The image could not be generated: the image model's usage limit is reached. Try again later."
-)
-
-
-def media_failure_text(reason: str | None = None) -> str:
-	"""The user's wording for a generation that never delivered. Known causes (a usage or rate limit)
-	get their own sentence; anything else, and an unknown cause, the generic one. No runtime ids."""
-	r = (reason or "").lower()
-	if "usage_limit" in r or "rate_limit" in r or "429" in r or "usage limit" in r:
-		return MEDIA_FAILED_LIMIT_TEXT
-	return MEDIA_FAILED_TEXT
-
-
-def _fail_undelivered_media(assistant_msg_name, conversation_id, user, run_id, rows, reason=None) -> None:
-	"""The wait for a detached media task ended with nothing attached: say so on the message (the
-	runtime records no failure entry in the transcript, so the missing delivery is the signal), and end
-	the tool rows as failed, not completed. A late delivery still seeds the image and clears this text
-	(``_clear_media_failure``). Never raises."""
-	try:
-		text = media_failure_text(reason)
-		if not (frappe.db.get_value(MSG, assistant_msg_name, "error") or "").strip():
-			frappe.db.set_value(MSG, assistant_msg_name, {"error": text}, update_modified=False)
-			_publish_to_user(
-				user,
-				{
-					"kind": "run:error",
-					"conversation_id": conversation_id,
-					"message_id": assistant_msg_name,
-					"run_id": run_id,
-					"error": text,
-					"code": "media_failed",
-				},
-			)
-		for r in rows:
-			frappe.db.set_value(MSG, r["name"], {"tool_status": "failed", "streaming": 0})
-			_publish_to_user(
-				user,
-				{
-					"kind": "tool:end",
-					"conversation_id": conversation_id,
-					"message_id": r["name"],
-					"tool_name": r.get("tool_name"),
-					"tool_call_id": r.get("tool_call_id"),
-					"status": "failed",
-					"run_id": run_id,
-				},
-			)
-	except Exception:
-		frappe.log_error(
-			title="chat worker: async media failure notice failed", message=frappe.get_traceback()
-		)
-
-
-def _clear_media_failure(assistant_msg_name: str) -> None:
-	"""An image arrived after the failure text: drop the text (only ours)."""
-	err = (frappe.db.get_value(MSG, assistant_msg_name, "error") or "").strip()
-	if err in (MEDIA_FAILED_TEXT, MEDIA_FAILED_LIMIT_TEXT):
-		frappe.db.set_value(MSG, assistant_msg_name, {"error": ""}, update_modified=False)
-
-
-def _close_media_tool_rows(rows: list[dict], conversation_id: str, user: str, run_id: str) -> None:
-	"""A detached tool's row must not stay "calling ...": mark it completed and tell the UI."""
-	for r in rows:
-		if (r.get("tool_status") or "").lower() == "completed":
-			continue
-		frappe.db.set_value(MSG, r["name"], {"tool_status": "completed", "streaming": 0})
-		_publish_to_user(
-			user,
-			{
-				"kind": "tool:end",
-				"conversation_id": conversation_id,
-				"message_id": r["name"],
-				"tool_name": r.get("tool_name"),
-				"tool_call_id": r.get("tool_call_id"),
-				"status": "completed",
-				"run_id": run_id,
-			},
-		)
 
 
 def _publish_to_user(user, payload):
@@ -1752,16 +1426,10 @@ def _visible_as_uncached(chat_user: str) -> bool:
 	ones and neither switch back restores them, which would cold-start the rest of the
 	prompt assembly (and drop what a shared-conversation ``actor_permissions`` put there).
 	Snapshot and put the same objects back; the shared ``impersonate`` seam stays as is."""
-	from jarvis._session import impersonate
 	from jarvis.payment_calendar.visibility import can_view_payment_calendar
 
-	local = frappe.local
-	cache, form_dict, role_permissions = local.cache, local.form_dict, local.role_permissions
-	try:
-		with impersonate(chat_user):
-			return bool(can_view_payment_calendar())
-	finally:
-		local.cache, local.form_dict, local.role_permissions = cache, form_dict, role_permissions
+	with _as_turn_owner(chat_user):
+		return bool(can_view_payment_calendar())
 
 
 def _record_pc_handoff_goto(final: dict, conversation: str | None = None, run_id: str | None = None) -> None:
@@ -1873,6 +1541,9 @@ class _PreparedPrompt:
 	drained_notes: list = field(default_factory=list)
 	drained_ids: list = field(default_factory=list)
 	shared_parts: tuple[str, str, str] | None = None
+	# The raw (head, rest) around the spot for a history hint line (after the [Context:]
+	# bracket). history_recall.place_hint cleans and checks it only when a hint is placed.
+	hint_split: tuple[str, str] | None = None
 
 
 def assemble_prompt(
@@ -2078,6 +1749,19 @@ def _assemble_prompt(
 	# [Context:] line like the assistant name. "" for the default, so the turn is
 	# unchanged for everyone who has not picked Jara.
 	persona_clause = _persona_clause(chat_user) if binding is None else ""
+	# Personal presentation preferences (report format, answer length, tone...)
+	# saved from in-chat suggestions or My Preferences. "" when the user has none,
+	# so their turn is unchanged. Best-effort, never raises; lazy import like the
+	# clauses below. Sits LAST in the bracket with personal_clause: personal
+	# guidance never outranks org/role guidance.
+	try:
+		from jarvis.chat.preferences import user_preferences_clause
+
+		prefs_clause = (user_preferences_clause(chat_user) or "") if binding is None else ""
+	except Exception:
+		# The clause logs its own failures; this catches only an import error.
+		frappe.log_error(title="preferences: clause import failed", message=frappe.get_traceback())
+		prefs_clause = ""
 	# Personal custom skills + org wiki notes (voice & wiki feature). Both
 	# clauses are best-effort ("" on any failure — a clause bug must never
 	# break a turn) and size-capped (~700 chars combined). Lazy imports so a
@@ -2160,6 +1844,12 @@ def _assemble_prompt(
 				"rather than implying the answer came from the wiki.)"
 			)
 	shared_parts = None
+	# A request-local marker right after the [Context:] bracket (and its ground block): the
+	# spot where a history hint line can go. Never in shared chats (they carry their own
+	# history). It is removed below, so the sent message is the same with or without it.
+	hint_marker = (
+		"" if binding is not None else "\x00history-hint-" + frappe.generate_hash(length=32) + "\x00"
+	)
 	if binding is not None:
 		from jarvis.chat.collaboration_context import history_block
 
@@ -2190,8 +1880,8 @@ def _assemble_prompt(
 		# clauses - before personal, which stays last.
 		f"[Context: today is {today}{locale_clause}{versions_clause}{assistant_name_clause}{persona_clause}; chat user: {_chat_user_identity(chat_user, user_message)}"
 		f"; conv: {conversation_id}{armed_run}{autorun_run}{auto_run}{armed_skill_run_clause}{drafting_clause}{live_draft_clause}{skill_clause}{learned_clause}"
-		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{notes_clause}]"
-		f"{ground_block}"
+		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{prefs_clause}{notes_clause}]"
+		f"{ground_block}{hint_marker}"
 		f"\n\n{user_message or ''}"
 	)
 
@@ -2216,7 +1906,7 @@ def _assemble_prompt(
 	# vision-off PDF text fallback are inlined into user_message and leave
 	# vision_parts empty, so growth is the only signal that the send is big.
 	# Feeds _ack_timeout_s() below.
-	_prompt_chars_before_attachments = len(user_message)
+	_prompt_chars_before_attachments = len(user_message) - len(hint_marker)
 	from jarvis.chat.filebox_source import prepare_attachments as source_attachments
 
 	attachments = source_attachments(conv, attachments)
@@ -2231,7 +1921,13 @@ def _assemble_prompt(
 		prefix, prior, suffix = (directive_filter.clean_added(part) for part in (prefix, prior, suffix))
 		shared_parts = (prefix, prior, suffix)
 		user_message = prefix + _fence_untrusted(prior, "shared transcript") + suffix
+	hint_split = None
+	if hint_marker:
+		head, marker, rest = user_message.partition(hint_marker)
+		user_message = head + rest if marker else user_message
 	user_message = directive_filter.guard_turn_message(typed, user_message)
+	if hint_marker and marker and hint_marker not in rest:
+		hint_split = (head, rest)
 	inlined_prompt_chars = max(0, len(user_message) - _prompt_chars_before_attachments)
 	return _PreparedPrompt(
 		settings=settings,
@@ -2242,6 +1938,7 @@ def _assemble_prompt(
 		drained_notes=drained_notes,
 		drained_ids=drained_ids,
 		shared_parts=shared_parts,
+		hint_split=hint_split,
 	)
 
 
@@ -2363,8 +2060,8 @@ def handle_chat_send(payload: dict) -> None:
 			title="chat asks: resolve_on_user_message failed",
 			message=frappe.get_traceback(),
 		)
-	# Wall-clock turn start (epoch ms) - scopes codex imagegen output produced
-	# during this turn (compared against the generated image files' mtime).
+	# Wall-clock turn start (epoch ms), passed on to persist_rich_outputs (and the
+	# post-yield media harvest). The imagegen pull that used it is off (OD-7).
 	turn_start_ms = int(time.time() * 1000)
 
 	# Create the assistant placeholder row up-front so the browser has a
@@ -2493,24 +2190,10 @@ def handle_chat_send(payload: dict) -> None:
 		# exactly like "no session yet" so the block below mints a fresh
 		# one under the CURRENT pairing. The old row is left alone and
 		# stays dead, so a genuinely leaked key is still cut off.
-		if conv.session_key:
-			from jarvis.chat.device import session_device_is_stale
+		from jarvis.chat.device import conversation_session_is_stale
 
-			# Same tolerance as the api.py guard: on a bench whose Jarvis
-			# Chat Session DocType hasn't picked up the chat_device_id
-			# column yet (pre-migrate state, mid-deploy), fall back to ""
-			# (== "not stale") instead of 500ing every chat turn.
-			try:
-				row_device = (
-					frappe.db.get_value(
-						"Jarvis Chat Session", {"session_key": conv.session_key}, "chat_device_id"
-					)
-					or ""
-				).strip()
-			except Exception:
-				row_device = ""
-			if session_device_is_stale(row_device, (settings.chat_device_id or "").strip()):
-				conv.session_key = ""
+		if conversation_session_is_stale(conv.session_key, settings.chat_device_id):
+			conv.session_key = ""
 
 		if not conv.session_key:
 			# First turn of this conversation pays session-create and is the
@@ -2602,8 +2285,12 @@ def handle_chat_send(payload: dict) -> None:
 				# with zero output leaves the prior reply as the newest
 				# transcript message). Best-effort: on failure the
 				# watermark stays 0 and recovery behaves as before.
+				_session_read = None
 				try:
-					_wm_msgs = sess.get_session_messages(conv.session_key, limit=5)
+					_wm_msgs = sess.get_session_messages(
+						conv.session_key, limit=history_recall.SESSION_READ_LIMIT
+					)
+					_session_read = _wm_msgs if isinstance(_wm_msgs, list) else None
 					watermark = max(
 						(
 							((m or {}).get(get_profile().message_metadata_key) or {}).get("seq", 0)
@@ -2619,6 +2306,18 @@ def handle_chat_send(payload: dict) -> None:
 						title="chat: seq watermark capture failed",
 						message=frappe.get_traceback(),
 					)
+				# History hint (fail-open), as the pump's prepare does; marks stored on a
+				# delivered send only.
+				user_message, _history_marks = history_recall.apply_hint(
+					user_message,
+					_ap.hint_split,
+					conversation_id,
+					conv.session_key,
+					_session_read,
+					message_id,
+					path="legacy",
+					run_id=run_id,
+				)
 				managed_attachments = _to_managed_attachments(vision_parts) if vision_parts else None
 				ack_timeout = _ack_timeout_s(len(managed_attachments or []), inlined_prompt_chars)
 				ack_timed_out = False
@@ -2662,6 +2361,9 @@ def handle_chat_send(payload: dict) -> None:
 				# dropping one.
 				if drained_notes and not ack_timed_out:
 					agent_notes.clear(conversation_id, drained_ids)
+				if _history_marks and not ack_timed_out and ack.get("status") != "ok":
+					# Not on a cached replay either: that send carried an earlier prompt.
+					history_recall.store_marks(conversation_id, _history_marks)
 				if ack_timed_out:
 					# Same park-and-recover path as a dropped stream, handled
 					# below AFTER this pool checkout releases the per-gateway
@@ -2783,7 +2485,7 @@ def handle_chat_send(payload: dict) -> None:
 			# just compact sooner - the customer never sees the raw
 			# overflow either way.
 			if "context overflow" in err_text.lower():
-				_mark_recovering(assistant_msg.name)
+				_mark_recovering(assistant_msg.name, compacting=True)
 				_publish_to_user(
 					user,
 					{
@@ -2882,7 +2584,7 @@ def handle_chat_send(payload: dict) -> None:
 		txn.replay_on_conflict(_write_terminal_content, label=f"turn_handler terminal content {run_id}")
 		_maybe_apply_llm_switch()
 
-		# Canvas + generated-image persistence and publish (extracted so
+		# Canvas + media persistence and publish (extracted so
 		# snapshot recovery can deliver the same rich outputs for a turn
 		# that finished via _finalize instead of this clean exit).
 		persist_rich_outputs(
@@ -2894,6 +2596,9 @@ def handle_chat_send(payload: dict) -> None:
 			media_rels=terminal.get("media_rels"),
 			media_urls=terminal.get("media_urls"),
 			yield_continuation=bool(terminal.get("yield_continuation")),
+			harvest_history=bool(terminal.get("harvest_history")),
+			marker_stripped=bool(terminal.get("marker_stripped")),
+			marker_count=terminal.get("marker_count"),
 		)
 
 		# Chat-ask materialization (notify-approvals design Part 2): a final
@@ -3054,6 +2759,11 @@ def handle_chat_send(payload: dict) -> None:
 			title="chat worker: wiki nudge enqueue failed",
 			message=frappe.get_traceback(),
 		)
+	# In-chat preference suggestion card: same post-turn shape as the wiki
+	# nudge (every gate re-checks inside the job; never raises).
+	from jarvis.learning import preference_suggest
+
+	preference_suggest.enqueue_offer(conversation_id, chat_user, run_id)
 
 
 _REPORT_FILTER_LINE_CAP = 400
@@ -3122,17 +2832,10 @@ def _dashboard_theme_cheatsheet(theme_key: str) -> str:
 
 
 def _dashboard_has_canvas(conversation_id: str) -> bool:
-	"""Has any turn in this conversation already drawn an HTML canvas artifact?
+	"""Check for a saved HTML canvas in this conversation.
 
-	``persist_canvases`` stamps the assistant message's ``canvas`` JSON field for
-	every turn that published one, and that same field is what ``get_conversation``
-	hands the builder. Only an ``html`` item can render on the builder canvas, and
-	``generated_media`` stamps the SAME field with ``type: "image"`` items - so the
-	rule here is the client's (``builderCanvasFrame``): an image drawn in this
-	conversation is not a dashboard.
-
-	Fails to True on any error: an unreadable state must degrade to today's
-	build-immediately behaviour, never to re-interrogating the user every turn.
+	The builder reads the same message ``canvas`` field and renders only ``html`` items.
+	Return True on error so the builder can start without asking more questions.
 	"""
 	if not conversation_id:
 		return False
@@ -3372,8 +3075,10 @@ def _prepend_doc_context(user_message: str, context, conversation_id: str = "") 
 			"ONE complete self-contained HTML document per iteration and deliver it "
 			"with ONE jarvis__save_dashboard call (first build: dashboard_title + "
 			"html; revisions: name + html - the tool returns the name); never publish "
-			"a hosted canvas embed or [embed] marker; no external resources. Live "
-			"data sources MUST be "
+			"a hosted canvas embed or [embed] marker; no external resources."
+			" Exception: when the jarvis-dashboards skill routes the request to a Desk report or the Payment Calendar because the figure needs an exact source, answer with the reason and the link only, and do not call jarvis__save_dashboard."
+			" A one-off figure question asked here (for example an account balance as of a date) also follows the jarvis-dashboards skill: answer with the exact figure and the Desk report link from that skill, and do not call jarvis__save_dashboard."
+			" Live data sources MUST be "
 			"declared inside the HTML exactly as "
 			'<script type="application/json" id="jarvis-sources">{"sources":[{'
 			'"source_name":"<snake_case>","tool":"query|get_list|run_report",'
@@ -4027,10 +3732,16 @@ def _mark_errored(assistant_msg_name: str, error: str) -> None:
 	_maybe_apply_llm_switch()
 
 
-def _mark_recovering(assistant_msg_name: str) -> None:
+def _mark_recovering(assistant_msg_name: str, *, compacting: bool = False) -> None:
 	"""Park a managed turn for snapshot recovery instead of erroring: agent
 	is still running/finished and turn_recovery will finalize it from the
-	gateway snapshot. streaming stays 1 (spinner up); no error, no run:error."""
+	gateway snapshot. streaming stays 1 (spinner up); no error, no run:error.
+	``compacting``: the gateway retries the run after compacting its context, so
+	the recovery quick-fail must leave it alone."""
+	if compacting:
+		from jarvis.chat import turn_recovery
+
+		turn_recovery.mark_compacting(assistant_msg_name)
 	frappe.db.set_value(
 		MSG,
 		assistant_msg_name,

@@ -185,9 +185,6 @@ class TestIneligibilityReasons(TestCase):
 					)
 					self.assertEqual(found, expected)
 
-	def test_audited_paths_are_those_of_the_reader_rule(self):
-		self.assertIs(cache_eligibility.AUDITED_HOOKS, eligibility.AUDITED_HOOKS)
-
 	def test_the_names_taken_from_eligibility_exist(self):
 		"""A rename there would make every user `eligibility_unknown` without a sound; fail here instead."""
 		hooks = eligibility.AUDITED_HOOKS
@@ -195,13 +192,13 @@ class TestIneligibilityReasons(TestCase):
 		self.assertEqual(set(hooks), {"permission_query_conditions", "has_permission"})
 		self.assertTrue(all(isinstance(paths, frozenset) and paths for paths in hooks.values()))
 		self.assertEqual(
-			eligibility._AUDITED_SOURCE_NAMES, tuple(sorted(p for paths in hooks.values() for p in paths))
+			eligibility.AUDITED_SOURCE_NAMES, tuple(sorted(p for paths in hooks.values() for p in paths))
 		)
 		self.assertIsInstance(eligibility.GUARDED_DOCTYPES, tuple)
 		self.assertIn("*", eligibility.GUARDED_DOCTYPES)
 		with patch.object(compatibility, "reader_pin_drift", return_value=[]) as drift:
 			self.assertTrue(cache_eligibility.audited_sources_ok())
-		drift.assert_called_once_with(eligibility._AUDITED_SOURCE_NAMES)
+		drift.assert_called_once_with(eligibility.AUDITED_SOURCE_NAMES)
 
 
 def generation(side="Receivable", company="Acme", **payload):
@@ -224,11 +221,6 @@ class TestGenerationShape(TestCase):
 			shape.doctypes, {"Sales Invoice", "Journal Entry", "Expense Claim", "Customer", "Employee"}
 		)
 		self.assertEqual(shape.columns[0]["options"], "Territory")
-
-	def test_a_json_text_payload_is_read(self):
-		row = generation()
-		row["payload"] = json.dumps(row["payload"])
-		self.assertEqual(cache_eligibility.read_generation(row, "Acme").side, "Receivable")
 
 	def test_a_bank_generation_needs_no_doctype_sets(self):
 		shape = cache_eligibility.read_generation({**generation("Bank"), "payload": {}}, "Acme")

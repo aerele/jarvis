@@ -299,8 +299,10 @@ def call_tool(tool: str, args: dict | str | None = None, result_mode: str | None
 	``_dispatch_and_wrap``, which records the tools that failed (the flag below
 	keeps those from being counted twice). A 401 from a caller nobody knows is
 	not recorded: it is an internet probe, or a plugin-auth rejection that is
-	already in the Error Log."""
+	already in the Error Log. Nor is this site's own throwaway session being refused
+	(see the unknown-session branch of ``_call_tool``)."""
 	frappe.local.jarvis_tool_failure_recorded = False
+	frappe.local.jarvis_call_tool_expected_refusal = False
 	frappe.local.jarvis_call_tool_user = None
 	# A stale-device refusal can happen before normal delegate dispatch.  Reset
 	# this request marker here so an outer failure reporter can still use the
@@ -366,7 +368,7 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 		from jarvis.chat.collaboration import is_collaborative_session, legacy_session_user, resolve_binding
 
 		shared_session = is_collaborative_session(session_key)
-		if shared_session and tool in {"recall", "remember"}:
+		if shared_session and tool in _SHARED_CHAT_REFUSALS:
 			# This early shared-session refusal predates normal capability dispatch.
 			# Inspect the run before returning so a legacy Deposit bearer cannot use
 			# it to bypass the same metadata boundary as every other tool route.
@@ -385,7 +387,7 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 				tool, "PermissionError", actor=_activity_session_actor(session_key), channel="chat"
 			)
 			frappe.local.response.http_status_code = 403
-			return _error("PermissionError", "Private memory is unavailable in shared chats.")
+			return _error("PermissionError", _SHARED_CHAT_REFUSALS[tool])
 		# Custom App Learning has a private source-to-delegate data path. A shared
 		# conversation can never become that delegate, even for its metadata tool:
 		# the shared dispatcher must not see source names, source text, or Org-wiki
@@ -409,6 +411,14 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 		if not plugin_user:
 			_record_foreign_session(session_key)
 			_record_auth_rejected("unknown_session")  # activity, plan 4.3(5)
+			# This site's own throwaway sessions (prewarm, titles, polish) never get a
+			# chat row, and every run's memory warm-up lands here. That refusal is
+			# expected, so it is not an admin error. Any other key, a real chat that
+			# lost its row or a copied site's, still is.
+			from jarvis.chat import session_claims
+
+			if session_claims.is_throwaway(session_key):
+				frappe.local.jarvis_call_tool_expected_refusal = True
 			frappe.local.response.http_status_code = 400
 			return _error(
 				"InvalidArgumentError",
@@ -1459,6 +1469,37 @@ def _app_learning_safe_failure_result(tool: str, result):
 	return result
 
 
+# Tools a shared chat refuses before dispatch: each reads or writes one person's private
+# data (their memory, their own chat's transcript), which a shared session must never see.
+_SHARED_CHAT_REFUSALS = {
+	"recall": "Private memory is unavailable in shared chats.",
+	"remember": "Private memory is unavailable in shared chats.",
+	"get_conversation_history": "Chat history is not available in shared chats.",
+}
+
+
+def _history_receipt_payload(tool: str, args: dict, result: dict) -> tuple[dict, dict]:
+	"""Keep only counts of a ``get_conversation_history`` result in the stored receipt and its
+	realtime event. The model still gets the full page; storing it would copy the transcript
+	into itself on every call."""
+	if str(tool or "").removeprefix("jarvis__") != "get_conversation_history":
+		return args, result
+	if not isinstance(result, dict) or not result.get("ok"):
+		return args, result
+	data = result.get("data") if isinstance(result.get("data"), dict) else {}
+	rows = data.get("rows") if isinstance(data.get("rows"), list) else []
+	seqs = [r.get("seq") for r in rows if isinstance(r, dict)]
+	return args, {
+		"ok": True,
+		"data": {
+			"first_seq": seqs[0] if seqs else None,
+			"last_seq": seqs[-1] if seqs else None,
+			"row_count": len(rows),
+			"has_more": bool(data.get("has_more")),
+		},
+	}
+
+
 def _app_learning_receipt_payload(tool: str, args: dict, result: dict) -> tuple[dict, dict]:
 	"""Remove app-learning material before transcript/realtime persistence.
 
@@ -1515,6 +1556,7 @@ def _persist_and_publish_tool_call(
 	Best-effort: if no conversation owns this session_key, return silently.
 	"""
 	args, result = _app_learning_receipt_payload(tool, args, result)
+	args, result = _history_receipt_payload(tool, args, result)
 	conv_name = frappe.db.get_value("Jarvis Conversation", {"session_key": session_key}, "name")
 	if not conv_name:
 		return
@@ -3859,6 +3901,7 @@ def dispatch_confirmed(
 	any other caller gets the structure refusal. Its checks run again under the lock,
 	the ALTER waits only a few seconds for the table, a refusal by the database is
 	enveloped in plain words, and its failure is never fixable (E3)."""
+	from jarvis.connectors import approval as connector_approval
 	from jarvis.tools import _guarded_structure, _write_risk
 
 	try:
@@ -3883,6 +3926,13 @@ def dispatch_confirmed(
 		return _refuse_sensitive_import(tool, args, provenance=provenance, provenance_name=provenance_name)
 	allow = _write_risk.allow_entries(tool, args) if allow_risky else []
 	fence = _write_risk.no_commit_fence() if uncarded and tool in _FENCED_TOOLS else nullcontext()
+	# A connector call from a card a person confirmed: that click approves this one
+	# call, so an app that asks a person to approve each call (Gmail sends) gets
+	# "allow once" (jarvis.connectors.approval). Never for an uncarded run, which
+	# nobody looked at: the broker refuses that call instead.
+	confirmed = (
+		connector_approval.person_confirmed() if tool == "call_connector" and not uncarded else nullcontext()
+	)
 	# An uncarded write may not delete or cancel a document, however it gets there
 	# (_write_risk.brake_doc_event): those verbs always park a card. A run_method
 	# picks its own code, so it may not even nest one in another save.
@@ -3891,6 +3941,7 @@ def dispatch_confirmed(
 			allow, brake=uncarded, brake_nested=uncarded and tool == "run_method"
 		) as state,
 		fence,
+		confirmed,
 		_guarded_structure.short_lock_wait() if guarded is not None else nullcontext(),
 	):
 		mark = _msglog_mark()
@@ -4285,6 +4336,12 @@ def _connector_call_is_safe_read(args) -> bool:
 			return False
 		from jarvis.connectors import broker
 
+		# This exact call just came back needing the user's approval (an app that
+		# asks a person before some reads, e.g. Google Workspace content shared from
+		# outside the organisation): it parks a card, and the card's Confirm is the
+		# approval (jarvis.connectors.approval). Never run it again as a read.
+		if broker.approval_requested(connector, action, args.get("args")):
+			return False
 		# resolve_for_status never raises: it returns the resolved row (Personal
 		# wins over Shared) or None for an unknown/invisible key. It does NOT check
 		# ``enabled``, so we do (a disabled connector must still confirm/deny).

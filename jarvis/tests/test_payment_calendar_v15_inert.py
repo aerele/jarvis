@@ -1,9 +1,10 @@
-"""The Payment Calendar reader and the batch permission check are inactive on Frappe 15.
+"""The Payment Calendar reader on Frappe 15: inactive by default, serving once an administrator turns it on.
 
-The v15 branch carries the reader, the router, the shadow and the batch permission check, switched off: the
-reader mode is `off`, both reader lists are empty and the batch switch is absent. Nothing serves a read from the
-reader there until the v15 reader pins exist (S6), so a side above the caps still shows `too_large`. This module
-pins that on a v15 site and records the small side effects that remain. It skips on any other Frappe major.
+The reader, the router, the shadow and the batch permission check ship with the reader mode `off`, both reader
+lists empty and the batch switch absent. On such a site a side above the caps still shows `too_large`
+(`TestInactiveOnADefaultSite`). With mode `on` and a served company the reader serves a side that today's read
+refuses (`TestServingOnV15`); the one-pass bank read and the batch check stay closed on 15. This module pins
+both on a v15 site and records the small side effects that remain. It skips on any other Frappe major.
 
 Everything is written inside the test's savepoint and rolled back: reader values go straight to `tabSingles`, a
 Redis key a case writes is deleted by the case, and nothing is committed.
@@ -20,7 +21,6 @@ import frappe
 from erpnext.accounts.utils import get_balance_on
 from frappe.utils import add_days, flt
 
-from jarvis.jarvis.doctype.jarvis_settings import jarvis_settings
 from jarvis.payment_calendar import (
 	banks,
 	batch_permission,
@@ -32,14 +32,14 @@ from jarvis.payment_calendar import (
 	snapshot,
 	sources,
 )
-from jarvis.payment_calendar.errors import CalendarSourceUnavailable, ReaderFallback
+from jarvis.payment_calendar.errors import CalendarSourceUnavailable
 from jarvis.payment_calendar.scope import normalize_scope
 from jarvis.tests.payment_calendar_fixtures import (
 	CalendarFixtures,
 	require_calendar_test_site,
 	sync_outstanding,
 )
-from jarvis.tests.payment_calendar_majors import interface_error, v15_only
+from jarvis.tests.payment_calendar_majors import v15_only
 
 SETTINGS = routing.SETTINGS_DOCTYPE
 KEY = "k" * 44
@@ -53,10 +53,6 @@ ERROR_LOG_TITLES = ("Payment Calendar reader%", "Payment Calendar batch permissi
 V15 = "a v15-only module"
 
 
-def too_large(*args, **kwargs):
-	raise CalendarSourceUnavailable("too_large")
-
-
 def raw(field, value):
 	"""Write one Singles row of Jarvis Settings directly (None deletes it); the savepoint takes it back."""
 	frappe.db.sql("DELETE FROM `tabSingles` WHERE doctype=%s AND field=%s", (SETTINGS, field))
@@ -64,11 +60,6 @@ def raw(field, value):
 		frappe.db.sql(
 			"INSERT INTO `tabSingles` (doctype, field, value) VALUES (%s, %s, %s)", (SETTINGS, field, value)
 		)
-
-
-def stored(field):
-	rows = frappe.db.sql("SELECT value FROM `tabSingles` WHERE doctype=%s AND field=%s", (SETTINGS, field))
-	return rows[0][0] if rows else None
 
 
 def error_rows() -> int:
@@ -103,18 +94,14 @@ def forget_batch_state():
 class InertCase(TestCase):
 	"""One savepoint per case, an explicit encryption key, and the three reader values absent."""
 
-	# A Settings save decrypts the site's passwords with the site's own key, so that case keeps it.
-	explicit_key = True
-
 	def setUp(self):
 		require_calendar_test_site()
 		frappe.set_user("Administrator")
 		frappe.db.savepoint(SAVEPOINT)
 		self.addCleanup(self.rollback)
-		if self.explicit_key:
-			patcher = patch.dict(frappe.conf, {"encryption_key": KEY})
-			patcher.start()
-			self.addCleanup(patcher.stop)
+		patcher = patch.dict(frappe.conf, {"encryption_key": KEY})
+		patcher.start()
+		self.addCleanup(patcher.stop)
 		for field in routing.READER_FIELDS:
 			raw(field, None)
 		# The site date is fixed, so a run across midnight changes nothing (the counters use `COUNTER_DATE`).
@@ -361,85 +348,156 @@ class TestInactiveOnADefaultSite(InertCase):
 
 
 @v15_only(V15)
-class TestSettingsSave(InertCase):
-	explicit_key = False
-
-	def test_a_settings_save_works_and_a_reader_only_save_runs_no_llm_sync(self):
-		frappe.db.delete("Jarvis LLM Pool Model", {"parent": SETTINGS, "parenttype": SETTINGS})
-		frappe.db.set_single_value(SETTINGS, "preset", "")
-		self.assertTrue(all(stored(field) is None for field in routing.READER_FIELDS))
-		self.addCleanup(frappe.clear_document_cache, SETTINGS, SETTINGS)
-		cls = jarvis_settings.JarvisSettings
-		with (
-			patch.object(cls, "_on_update_single_model_legacy") as legacy,
-			patch.object(cls, "_on_update_unified_llm") as unified,
-			patch("frappe.enqueue"),
-		):
-			settings = frappe.get_single(SETTINGS)
-			settings.save()
-			self.assertEqual(legacy.call_count + unified.call_count, 1)
-			legacy.reset_mock()
-			unified.reset_mock()
-			settings = frappe.get_single(SETTINGS)
-			settings.set(routing.MODE_FIELD, "shadow")
-			settings.save()
-			legacy.assert_not_called()
-			unified.assert_not_called()
-		self.assertEqual(routing.reader_settings().mode, "shadow")
-
-
-@v15_only(V15)
-class TestInactiveUntilS6(InertCase):
-	"""Mode `on` with a served company, a key and the reader code present: still today's read on v15.
-
-	S6 replaces each assertion here with the v15-serving one.
+class TestServingOnV15(InertCase):
+	"""Mode `on` with a served company, a key and the reader code present: the reader serves a side that today's
+	read refuses `too_large`, and everything else stays today's.
 	"""
 
-	def test_a_served_side_takes_the_v15_step_and_the_reader_is_never_called(self):
+	def forget_reader_keys(self, company):
+		for name in reader_keys(company):
+			frappe.cache.execute_command("DEL", name)
+
+	def args(self, fx, scope):
+		return (fx.company, SIDE, scope["anchor"], scope["window_start"], scope["window_end"])
+
+	def test_a_side_above_the_guard_is_served_by_the_reader_and_equals_todays_lifted_read(self):
 		fx, scope = self.fixtures()
 		self.served("on", fx.company)
-		reader, probe, outcomes = MagicMock(), MagicMock(), []
-		with (
-			patch.object(builtin_reader, "read_obligations", reader),
-			patch.object(sources, "_ledger_rows_exceed", probe),
-		):
+		self.addCleanup(self.forget_reader_keys, fx.company)
+		self.watch_error_log()
+		outcomes = []
+		with patch.object(sources, "MAX_VOUCHERS", 0):
+			with self.assertRaises(CalendarSourceUnavailable) as today:
+				sources.read_obligations(*self.args(fx, scope))
+			self.assertEqual(today.exception.code, "too_large")
 			result = self.read_side(sources.read_obligations, fx.company, scope, outcomes)
-			self.assertTrue(result["rows"])
-			self.assertEqual((outcomes[0]["path"], outcomes[0]["outcome"]), ("today", "served"))
+		record = outcomes[0]
+		self.assertEqual((record["path"], record["outcome"]), ("reader", "served"))
+		self.assertNotIn(routing.STEP, record)
+		self.assertNotIn(routing.FALLBACK, record)
+		oracle = shadow.today_unguarded(*self.args(fx, scope))
+		self.assertTrue(result["rows"])
+		self.assertEqual(shadow.canonical(result), shadow.canonical(oracle))
+		self.assertEqual(shadow.canonical_ids(result), shadow.canonical_ids(oracle))
+		self.assert_no_new_error_log_row()
+
+	def test_a_served_read_is_one_day_counter_and_no_error_log_row(self):
+		fx, scope = self.fixtures()
+		self.watch_error_log()
+		self.served("on", fx.company)
+		digest = read_log.company_digest(fx.company)
+		self.addCleanup(self.forget_reader_keys, fx.company)
+		self.addCleanup(self.delete_day_counter, digest)
+		outcomes = []
+		with patch.object(sources, "MAX_VOUCHERS", 0):
+			self.read_side(sources.read_obligations, fx.company, scope, outcomes)
+		read_log.reader_outcomes(outcomes, COUNTER_DATE)
+		self.assertEqual(read_log.day_counts(digest, COUNTER_DATE), {"served": 1})
+		self.assert_no_new_error_log_row()
+		# A day with nothing but `served` writes no daily row.
+		self.assertIsNone(read_log.daily_report(digest, COUNTER_DATE))
+
+	def test_a_user_with_a_customer_permission_is_ineligible_and_todays_refusal_stands(self):
+		fx, scope = self.fixtures()
+		user = fx.user()
+		frappe.get_doc(
+			{
+				"doctype": "User Permission",
+				"user": user,
+				"allow": "Customer",
+				"for_value": fx.customer,
+				"apply_to_all_doctypes": 1,
+			}
+		).insert(ignore_permissions=True)
+		frappe.clear_cache(user=user)
+		self.addCleanup(frappe.clear_cache, user=user)
+		self.served("on", fx.company)
+		self.addCleanup(self.forget_reader_keys, fx.company)
+		frappe.set_user(user)
+		outcomes = []
+		with patch.object(sources, "MAX_VOUCHERS", 0), self.assertRaises(CalendarSourceUnavailable) as raised:
+			self.read_side(sources.read_obligations, fx.company, scope, outcomes)
+		self.assertEqual(raised.exception.code, "too_large")
+		self.assertEqual((outcomes[0]["path"], outcomes[0][routing.FALLBACK]), ("today", "ineligible"))
+		self.assertIn("user_permission", outcomes[0][routing.DETAIL])
+		# The next morning's daily row is the operator's signal: it carries the refusal counters.
+		digest = read_log.company_digest(fx.company)
+		self.addCleanup(self.delete_day_counter, digest)
+		read_log.reader_outcomes(outcomes, COUNTER_DATE)
+		with patch.object(read_log, "error_log_once") as error_log:
+			shadow._write_daily_rows(COUNTER_DATE, routing.reader_settings())
+		error_log.assert_called_once()
+		self.assertEqual(error_log.call_args.args[0], shadow.DAILY_TITLE)
+		self.assertIn("ineligible=1", error_log.call_args.args[1])
+		self.assertIn("ineligible:user_permission=1", error_log.call_args.args[1])
+
+	def test_an_accounts_manager_with_empty_unreadable_columns_is_served_like_today(self):
+		"""Class A: Accounts Manager has no read on Customer Group and Territory on Frappe 15. Today's read asks for
+		those columns only when they hold a value, so with empty columns the user is eligible and served."""
+		fx, scope = self.fixtures()
+		user = fx.user()
+		self.served("on", fx.company)
+		self.addCleanup(self.forget_reader_keys, fx.company)
+		frappe.set_user(user)
+		outcomes = []
+		with patch.object(sources, "MAX_VOUCHERS", 0):
+			result = self.read_side(sources.read_obligations, fx.company, scope, outcomes)
+		self.assertEqual((outcomes[0]["path"], outcomes[0]["outcome"]), ("reader", "served"))
+		oracle = shadow.today_unguarded(*self.args(fx, scope))
+		self.assertTrue(result["rows"])
+		self.assertEqual(shadow.canonical(result), shadow.canonical(oracle))
+		self.assertEqual(shadow.canonical_ids(result), shadow.canonical_ids(oracle))
+
+	def test_an_accounts_manager_with_a_populated_unreadable_column_is_refused_exactly_as_today(self):
+		"""Class A, the other half: with a value in the Customer Group and Territory columns today's read raises
+		`PermissionError` in `_visible_rows`. The reader runs the same call on the same rows, so it raises too and
+		the router answers today's refusal; no row is served to the user. The refusal is the user's own, like an
+		ineligible user's: no memo and no other key is left, so the next user, and Administrator, are served."""
+		if frappe.__version__.split(".")[0] != "15":
+			self.skipTest("Frappe 16 does not raise for an unreadable column doctype")
+		fx, scope = self.fixtures()
+		frappe.db.set_value(
+			"Customer", fx.customer, {"customer_group": "All Customer Groups", "territory": "All Territories"}
+		)
+		user = fx.user()
+		self.served("on", fx.company)
+		self.addCleanup(self.forget_reader_keys, fx.company)
+		frappe.set_user(user)
+		reader = MagicMock(wraps=builtin_reader.read_obligations)
+		with patch.object(builtin_reader, "read_obligations", reader):
+			with self.assertRaises(frappe.PermissionError):
+				sources.read_obligations(*self.args(fx, scope))
+			reader.assert_not_called()
+			outcomes = []
 			with (
 				patch.object(sources, "MAX_VOUCHERS", 0),
 				self.assertRaises(CalendarSourceUnavailable) as raised,
 			):
 				self.read_side(sources.read_obligations, fx.company, scope, outcomes)
 		self.assertEqual(raised.exception.code, "too_large")
-		self.assertEqual(outcomes[1]["step"], "v15")
-		self.assertEqual(outcomes[1]["path"], "today")
-		reader.assert_not_called()
-		probe.assert_not_called()
-
-	def test_the_v15_step_is_one_day_counter_and_no_error_log_row(self):
-		fx, scope = self.fixtures()
-		self.watch_error_log()
-		self.served("on", fx.company)
-		digest = read_log.company_digest(fx.company)
-		self.addCleanup(self.delete_day_counter, digest)
-		outcomes = []
-		with patch.object(sources, "MAX_VOUCHERS", 0), self.assertRaises(CalendarSourceUnavailable):
-			self.read_side(sources.read_obligations, fx.company, scope, outcomes)
-		read_log.reader_outcomes(outcomes, COUNTER_DATE)
-		self.assertEqual(read_log.day_counts(digest, COUNTER_DATE), {"v15": 1})
-		self.assert_no_new_error_log_row()
-		# The next morning's daily row is the operator's signal: it carries `v15=1` for the served company.
-		with (
-			patch.object(routing, "_today", return_value=add_days(COUNTER_DATE, 1)),
-			patch.object(shadow.frappe, "enqueue") as enqueue,
-			patch.object(read_log, "error_log_once") as error_log,
-		):
-			shadow.dispatch()
-		enqueue.assert_not_called()
-		error_log.assert_called_once()
-		self.assertEqual(error_log.call_args.args[0], shadow.DAILY_TITLE)
-		self.assertIn("v15=1", error_log.call_args.args[1])
+		self.assertEqual(outcomes[0]["path"], "today")
+		self.assertEqual(outcomes[0][routing.EXCEPTION], "PermissionError")
+		reader.assert_called_once()
+		# No memo, in-flight marker or slot is left for the company and side.
+		self.assertEqual(reader_keys(fx.company), [])
+		# A second user who may read both doctypes, and Administrator, are served: the refusal was not shared.
+		reader_user = fx.user()
+		# The session is still the restricted user, and a User save needs write on User: setup runs as Administrator.
+		# Each pass of the loop below sets the user it needs, and `rollback` ends the case as Administrator.
+		frappe.set_user("Administrator")
+		frappe.get_doc("User", reader_user).add_roles("Sales Manager")
+		frappe.clear_cache(user=reader_user)
+		self.addCleanup(frappe.clear_cache, user=reader_user)
+		for other in (reader_user, "Administrator"):
+			with self.subTest(user=other):
+				frappe.set_user(other)
+				outcomes = []
+				with patch.object(sources, "MAX_VOUCHERS", 0):
+					served = self.read_side(sources.read_obligations, fx.company, scope, outcomes)
+				self.assertEqual((outcomes[0]["path"], outcomes[0]["outcome"]), ("reader", "served"))
+				self.assertNotIn("step", outcomes[0])
+				self.assertTrue(served["rows"])
+				self.assertEqual(reader_keys(fx.company), [])
 
 	def test_the_bank_path_of_a_served_company_is_today_with_the_v15_cause(self):
 		fx, _ = self.fixtures()
@@ -462,85 +520,17 @@ class TestInactiveUntilS6(InertCase):
 		site_count.assert_called_once_with("bank_today:v15", COUNTER_DATE)
 		self.assert_no_new_error_log_row()
 
-	def test_the_reader_refuses_an_unsupported_major(self):
-		with self.assertRaises(ReaderFallback) as raised:
-			builtin_reader.require_supported_source()
-		self.assertEqual(raised.exception.reason, "unsupported_major")
-
-	def test_the_shadow_enqueues_nothing_in_mode_on_or_shadow(self):
-		fx, _ = self.fixtures()  # a real company, so the lists are not the "listed but missing" case
-		for mode in ("on", "shadow"):
-			with self.subTest(mode=mode):
-				self.served(mode, fx.company, fx.company)
-				self.assertEqual(routing.listed_but_missing(routing.reader_settings()), ())
-				self.assertIsNone(shadow._runnable_units(routing.reader_settings(), COUNTER_DATE))
-				with (
-					patch.object(shadow.frappe, "enqueue") as enqueue,
-					patch.object(read_log, "error_log_once"),
-					patch.object(shadow_state, "start_night") as start_night,
-				):
-					shadow.dispatch()
-				enqueue.assert_not_called()
-				start_night.assert_not_called()
-
-
-@v15_only(V15)
-class TestAClosedConnectionPoisonsTheViewOnV15(TestCase):
-	"""D-4 and D-5: a rolled-back or closed-connection error in a Settings read breaks the snapshot view, in mode `off` too.
-
-	A plain `TestCase`, no fixtures and no writes: `consistent_read()` rolls back, which would end a savepoint.
-	"""
-
-	def setUp(self):
-		require_calendar_test_site()
-		frappe.set_user("Administrator")
-		self.addCleanup(frappe.set_user, "Administrator")
-		patcher = patch.object(routing, "_today", return_value=COUNTER_DATE)
-		patcher.start()
-		self.addCleanup(patcher.stop)
-
-	def read_settings_in_a_view(self, error):
-		"""`reader_settings()` inside a view whose Settings read raises `error`: (what it saw, the exit refusal)."""
-		seen, refusal = {}, None
-		try:
-			with patch.object(routing, "_read", side_effect=error), snapshot.consistent_read():
-				seen["settings"] = routing.reader_settings()
-				seen["broken"] = snapshot.view_is_broken()
-		except CalendarSourceUnavailable as exc:
-			refusal = exc
-		return seen, refusal
-
-	def test_a_rolled_back_or_closed_connection_error_breaks_the_view_and_the_exit_says_source_changed(self):
-		errors = (frappe.db.OperationalError(1213, "x"), interface_error())
-		for error in errors:
-			with self.subTest(type(error).__name__):
-				seen, refusal = self.read_settings_in_a_view(error)
-				self.assertEqual(seen["settings"], routing._OFF)
-				self.assertTrue(seen["broken"])
-				self.assertEqual(refusal.code, "source_changed")
-
-	def test_a_statement_error_does_not_break_the_view(self):
-		seen, refusal = self.read_settings_in_a_view(frappe.db.OperationalError(1054, "x"))
-		self.assertEqual(seen["settings"], routing._OFF)
-		self.assertFalse(seen["broken"])
-		self.assertIsNone(refusal)
-
-	def test_a_broken_view_makes_the_router_refuse_with_the_view_broken_step(self):
-		outcomes = []
-		with self.assertRaises(CalendarSourceUnavailable) as exit_refusal, snapshot.consistent_read():
-			with patch.object(routing, "_read", side_effect=interface_error()):
-				routing.reader_settings()
-			with self.assertRaises(CalendarSourceUnavailable) as refused:
-				routing.read_side(
-					too_large,
-					MISSING_COMPANY,
-					SIDE,
-					COUNTER_DATE,
-					COUNTER_DATE,
-					COUNTER_DATE,
-					started=monotonic(),
-					outcomes=outcomes,
-				)
-		self.assertEqual(refused.exception.code, "too_large")
-		self.assertEqual(outcomes[0]["step"], "view_broken")
-		self.assertEqual(exit_refusal.exception.code, "source_changed")
+	def test_the_shadow_starts_the_night_in_mode_shadow(self):
+		fx, _ = self.fixtures()
+		self.served("shadow", fx.company, fx.company)
+		with (
+			patch.object(shadow.frappe, "enqueue") as enqueue,
+			patch.object(read_log, "error_log_once"),
+			patch.object(shadow_state, "start_night") as start_night,
+			patch.object(shadow_state, "night_info", return_value=None),
+			patch.object(shadow_state, "lease_held", return_value=False),
+		):
+			shadow.dispatch()
+		start_night.assert_called_once()
+		self.assertEqual(start_night.call_args.args[:2], (COUNTER_DATE, 8))
+		enqueue.assert_not_called()

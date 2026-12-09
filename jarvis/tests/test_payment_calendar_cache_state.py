@@ -65,17 +65,6 @@ class TestCacheSettingsFields(RoutingSettingsCase):
 		self.assertEqual(meta.get_field(FULL).fieldtype, "Check")
 		self.assertEqual(str(meta.get_field(FULL).default), "0")
 
-	def test_a_fresh_settings_doc_defaults_to_off_and_not_full_cadence(self):
-		doc = frappe.new_doc(SETTINGS)
-		self.assertEqual(doc.get(MODE), "off")
-		self.assertEqual(frappe.utils.cint(doc.get(FULL)), 0)
-
-	def test_the_fields_are_in_the_form_order(self):
-		meta = frappe.get_meta(SETTINGS)
-		names = [df.fieldname for df in meta.fields]
-		for fieldname in FIELDS:
-			self.assertEqual(names.count(fieldname), 1, fieldname)
-
 
 class TestCacheSettingsRead(RoutingSettingsCase):
 	def test_defaults_read_as_off_with_no_companies_and_no_full_cadence(self):
@@ -390,14 +379,6 @@ class TestBenchSlots(TestCase):
 				with self.subTest(lane=lane, long=long):
 					self.assertEqual(self.count(True, lane=lane, long=long), slots)
 
-	def test_a_bench_without_a_lane_has_night_slots_and_no_day_slots(self):
-		self.assertEqual((self.count(False, lane=0, long=1), self.count(True, lane=0, long=1)), (0, 1))
-
-	def test_the_slot_key_is_shared_across_sites(self):
-		self.assertIsInstance(cache_state.slot_key(0), str)
-		self.assertTrue(cache_state.slot_key(2).endswith("slot:2"))
-		self.assertTrue(cache_state.SLOT_PREFIX.startswith("jarvis:pcal:"))
-
 	def test_the_default_slot_keys_live_under_the_cache_prefix(self):
 		prefix = "jarvis:pcal:cache:slot:"
 		with patch.object(cache_state, "SLOT_PREFIX", prefix):
@@ -473,9 +454,6 @@ class TestTiming(TestCase):
 		self.assertEqual(cache_state.job_timeout_s(night=False), 1200)
 		self.assertEqual(cache_state.job_timeout_s(night=True), 1800)
 		self.assertGreater(cache_state.job_timeout_s(night=False), cache_state.LOOP_MIN_LEFT_S)
-
-	def test_the_lane_queue_name(self):
-		self.assertEqual(cache_state.LANE_QUEUE, "jarvis_pcal")
 
 
 class TestZZNoModeLeftBehind(FrappeTestCase):

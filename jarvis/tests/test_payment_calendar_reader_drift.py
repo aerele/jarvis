@@ -39,7 +39,6 @@ from jarvis.tests import payment_calendar_drift as drift_module
 from jarvis.tests.payment_calendar_differential import READER_TALLY, compare_reader_with_today
 from jarvis.tests.payment_calendar_drift import GuardError, frozen_clock, run_drift, write_guards
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
-from jarvis.tests.payment_calendar_majors import GATE_NO_V15_READER_PINS, v16_only
 
 FROZEN = "2025-06-16 10:00:00"
 ANCHOR = date(2025, 6, 16)
@@ -64,6 +63,8 @@ REQUIRED_KINDS = {
 # A controller error rolls its operation back and is counted. More than this means an operation is broken.
 MAX_FAILURES = 4
 SIDES = ("Receivable", "Payable")
+# The three `frappe.db` methods `write_guards` replaces.
+GUARDED = ("commit", "rollback", "sql")
 
 
 def today_with_lifted_guards(*args):
@@ -113,7 +114,6 @@ def probe(company: str) -> dict:
 	return counts
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestReaderDrift(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
@@ -126,11 +126,21 @@ class TestReaderDrift(FrappeTestCase):
 
 	def test_seeded_drift_has_no_diffs(self):
 		outcomes: list = []
+		seen, real = [], compare_reader_with_today
+
+		def spy(reader, today, **kwargs):
+			seen.append(kwargs)
+			return real(reader, today, **kwargs)
+
 		before = probe(self.company)
 		frappe.db.savepoint("drift_seed")
 		started = time.monotonic()  # measured outside the frozen clock
 		try:
-			with frozen_clock(FROZEN), write_guards() as guards:
+			with (
+				frozen_clock(FROZEN),
+				write_guards() as guards,
+				patch(f"{__name__}.compare_reader_with_today", spy),
+			):
 				self.assertTrue(frappe.flags.in_test)
 				summary = run_drift(
 					SEED,
@@ -156,17 +166,8 @@ class TestReaderDrift(FrappeTestCase):
 		for counter in ("commits", "rollbacks", "transaction_sql"):
 			self.assertEqual(guards[counter], 0, counter)
 		self.assertEqual(probe(self.company), before)
-
-	def test_drift_runs_without_a_header_sync(self):
-		seen, real = [], compare_reader_with_today
-
-		def spy(reader, today, **kwargs):
-			seen.append(kwargs)
-			return real(reader, today, **kwargs)
-
-		with patch(f"{__name__}.compare_reader_with_today", spy):
-			drain_sides(self.company, ANCHOR)
-		self.assertEqual(len(seen), len(SIDES))
+		# No header sync and no declared fallback: a sync would hide the drift this run looks for.
+		self.assertGreaterEqual(len(seen), MIN_DRAIN_SIDES)
 		for kwargs in seen:
 			self.assertIsNone(kwargs["sync"])
 			self.assertIsNone(kwargs["expected_fallback"])
@@ -234,3 +235,49 @@ class TestReaderDrift(FrappeTestCase):
 		self.assertEqual(guards["transaction_sql"], 1)
 		self.assertEqual(guards["rollbacks"], 1)
 		self.assertEqual(frappe.db.commit, original)
+
+	def set_instance_attributes(self, db, **wanted):
+		"""Make `wanted` the only guarded names in `vars(db)`, and put the start state back after the test.
+
+		An earlier test of the module can leave these names on the shared `frappe.db`, so each test starts
+		from a state it sets itself.
+		"""
+		before = {name: vars(db)[name] for name in GUARDED if name in vars(db)}
+		self.addCleanup(self.restore_instance_attributes, db, before)
+		self.restore_instance_attributes(db, wanted)
+
+	@staticmethod
+	def restore_instance_attributes(db, wanted):
+		for name in GUARDED:
+			vars(db).pop(name, None)
+		vars(db).update(wanted)
+
+	def test_the_write_guard_leaves_no_instance_attribute_on_the_database(self):
+		db = frappe.local.db
+		self.set_instance_attributes(db)
+		with write_guards():
+			with self.assertRaises(GuardError):
+				frappe.db.commit()
+		for name in GUARDED:
+			self.assertNotIn(name, vars(db), f"{name} left on the database after a normal exit")
+		with self.assertRaises(GuardError), write_guards():
+			frappe.db.commit()
+		for name in GUARDED:
+			self.assertNotIn(name, vars(db), f"{name} left on the database after a GuardError exit")
+
+	def test_the_write_guard_puts_back_the_instance_attributes_a_caller_owned(self):
+		db = frappe.local.db
+		own = {
+			"commit": lambda *args, **kwargs: type(db).commit(db, *args, **kwargs),
+			"rollback": lambda *args, **kwargs: type(db).rollback(db, *args, **kwargs),
+			"sql": lambda *args, **kwargs: type(db).sql(db, *args, **kwargs),
+		}
+		self.set_instance_attributes(db, **own)
+		with write_guards():
+			pass
+		for name in GUARDED:
+			self.assertIs(vars(db)[name], own[name], f"{name} not the caller's own after a normal exit")
+		with self.assertRaises(GuardError), write_guards():
+			frappe.db.commit()
+		for name in GUARDED:
+			self.assertIs(vars(db)[name], own[name], f"{name} not the caller's own after a GuardError exit")

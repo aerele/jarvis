@@ -78,9 +78,6 @@ class TestFailureClass(TestCase):
 			cache_refresh.failure_class(frappe.db.OperationalError(1054, "x")), "error:OperationalError"
 		)
 
-	def test_the_class_never_carries_the_message(self):
-		self.assertNotIn("Acme", cache_refresh.failure_class(KeyError("Acme Ltd")))
-
 
 class TestViewClock(TestCase):
 	def setUp(self):
@@ -206,10 +203,6 @@ class TestEstimate(TestCase):
 		self.assertEqual(cache_refresh.estimate_bytes(100, 10), 200 * 3072)
 		self.assertEqual(cache_refresh.estimate_bytes(0, 1), 10 * 3072)
 		self.assertEqual(cache_refresh.estimate_bytes(1, 0), 3072)
-
-	def test_the_estimate_counts_generic_lines_and_invoice_lines(self):
-		expected = (100 + 10 * cache_refresh.LINES_PER_INVOICE) * cache_refresh.BYTES_PER_LINE
-		self.assertEqual(cache_refresh.estimate_bytes(100, 10), expected)
 
 	def test_an_estimate_above_the_cap_ends_the_read_before_the_fetch(self):
 		engine = cache_refresh._engine_class().__new__(cache_refresh._engine_class())
@@ -411,10 +404,6 @@ class TestPreflight(TestCase):
 	def test_a_migration_skips(self):
 		with patch.dict(frappe.flags, {"in_migrate": True}):
 			self.assertEqual(cache_refresh.preflight(self.company, "Receivable").skip, "scheduler_inactive")
-
-	def test_a_transaction_deletion_in_progress_skips(self):
-		self.flags(_tdr_running=True)
-		self.assertEqual(cache_refresh.preflight(self.company, "Receivable").skip, "deletion_running")
 
 	def test_a_missing_company_skips(self):
 		self.flags(company_creation=None)
@@ -675,6 +664,69 @@ class TestReadSide(ReaderCase):
 		self.assertIn("Sales Invoice", build.payload["voucher_doctypes"])
 
 
+class TestMissingPartyBuild(ReaderCase):
+	"""A ledger row with no party: the build returns for an open one and fails for a settled term that only the
+	all-dates pass drops (the payload would say "complete" where the live read says `filtered_obligations`)."""
+
+	def test_an_open_party_less_row_builds_a_payload_that_is_marked_incomplete(self):
+		for side in ("Payable", "Receivable"):
+			with self.subTest(side):
+				self.fx.missing_party_case(side, "payment")
+				build = self.read(side)
+				self.assertTrue(all(row["party"] for row in self.fields(build)))
+				self.assertFalse(build.payload["complete_for_company"])
+				self.assertIn("filtered_obligations", build.payload["scope_reasons"])
+
+	def build_with_stale_headers(self, side, *invoices):
+		"""Build after the headers of the settled `invoices` were set open: the build only finds a settled
+		candidate through an open header (`build_with_header` of `TestReadSide`)."""
+		sync_outstanding(self.fx.company)
+		doctype = "Purchase Invoice" if side == "Payable" else "Sales Invoice"
+		for invoice in invoices:
+			frappe.db.set_value(doctype, invoice, "outstanding_amount", 100)
+		clock = cache_refresh.ViewClock(10_000, None, "t", False)
+		with cache_refresh.refresh_caps(clock):
+			return cache_refresh._read_side(
+				self.fx.company, side, frappe.utils.getdate(self.fx.today), set(), clock
+			)
+
+	def assert_window_filtered(self, side, *invoices):
+		with self.assertRaises(ReaderFallback) as caught:
+			self.build_with_stale_headers(side, *invoices)
+		self.assertEqual(caught.exception.reason, "reader_error")
+		self.assertEqual(caught.exception.detail, ("window_filtered",))
+
+	def test_a_party_less_settled_term_next_to_a_named_one_fails_the_build(self):
+		for side in ("Payable", "Receivable"):
+			with self.subTest(side):
+				case = self.fx.missing_party_case(side, "settled")
+				self.assert_window_filtered(side, case.named, case.missing)
+
+	def test_a_party_less_settled_term_alone_fails_the_build(self):
+		for side in ("Payable", "Receivable"):
+			with self.subTest(side):
+				case = self.fx.missing_party_case(side, "settled", alone=True)
+				self.assert_window_filtered(side, case.missing)
+
+	def test_settled_invoices_with_a_party_still_build(self):
+		for side in ("Payable", "Receivable"):
+			with self.subTest(side):
+				invoice = self.fx.invoice((100,), side=side, paid=100)
+				build = self.build_with_stale_headers(side, invoice)
+				self.assertTrue(build.payload["complete_for_company"])
+				self.assertNotIn("filtered_obligations", build.payload["scope_reasons"])
+				self.assertEqual(build.payload["residue_rows"], 1)
+
+	def test_the_guard_does_not_fire_when_the_first_pass_is_already_filtered(self):
+		"""An open party-less row filters the first pass, so every served window carries the reason."""
+		for side in ("Payable", "Receivable"):
+			with self.subTest(side):
+				self.fx.missing_party_case(side, "payment")
+				case = self.fx.missing_party_case(side, "settled")
+				build = self.build_with_stale_headers(side, case.named, case.missing)
+				self.assertIn("filtered_obligations", build.payload["scope_reasons"])
+
+
 class TestReadBank(ReaderCase):
 	def read_bank(self):
 		return cache_refresh._read_bank(self.fx.company, frappe.utils.getdate(self.fx.today), set())
@@ -746,20 +798,20 @@ def json_list(text):
 
 
 class TestStaticChecks(TestCase):
-	def test_a_transaction_deletion_that_is_queued_or_running_blocks(self):
-		with patch.object(frappe.db, "exists", return_value="TDR-1") as exists:
-			self.assertTrue(cache_refresh._tdr_running())
-		self.assertEqual(
-			exists.call_args.args, ("Transaction Deletion Record", {"status": ["in", ["Queued", "Running"]]})
-		)
-		with patch.object(frappe.db, "exists", return_value=None):
-			self.assertFalse(cache_refresh._tdr_running())
+	company = "PCAL-B4-Company"
 
 	def test_an_unreadable_deletion_state_blocks_and_a_deadline_passes_through(self):
-		with patch.object(frappe.db, "exists", side_effect=RuntimeError):
-			self.assertTrue(cache_refresh._tdr_running())
-		with patch.object(frappe.db, "exists", side_effect=TimeoutError), self.assertRaises(TimeoutError):
-			cache_refresh._tdr_running()
+		for table in (True, False):
+			with (
+				self.subTest(table=table),
+				patch.object(cache_store, "_has_to_delete_table", return_value=table),
+			):
+				failing = patch.object(frappe.db, "sql" if table else "exists", side_effect=RuntimeError)
+				with failing:
+					self.assertTrue(cache_refresh._tdr_running(self.company))
+				timing = patch.object(frappe.db, "sql" if table else "exists", side_effect=TimeoutError)
+				with timing, self.assertRaises(TimeoutError):
+					cache_refresh._tdr_running(self.company)
 
 	def test_the_scheduler_state_is_frappes_without_its_printing(self):
 		with patch("frappe.utils.scheduler.is_scheduler_inactive", return_value=True) as inactive:

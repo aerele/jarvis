@@ -76,14 +76,14 @@ class TestProofsStayOutOfTheParts(TestCase):
 		self.assertTrue(frappe.cache.execute_command("EXISTS", self.hash_key(sid, "index", "Payable")))
 
 	def test_a_republish_replaces_the_old_hash(self):
-		result = schema2_result()
-		sid = self.publish(result)
+		sid, _ = store.admit(self.actor, uuid4().hex * 2, self.scope, "fingerprint")
+		self.assertTrue(store.mark_running(self.actor, sid))
 		key = self.hash_key(sid, "proofs", "Payable")
-		frappe.cache.execute_command("HSET", key, "stale-field", "{}")
-		self.assertEqual(frappe.cache.execute_command("HLEN", key), 2)
-		parts = store.split_result(result, SCOPE)
-		self.assertFalse(store.publish_snapshot(self.actor, sid, parts))  # not running any more
-		self.assertEqual(frappe.cache.execute_command("HLEN", key), 2)
+		frappe.cache.execute_command("HSET", key, "stale-field", "{}")  # what an earlier publish left
+		self.assertTrue(store.publish_snapshot(self.actor, sid, store.split_result(schema2_result(), SCOPE)))
+		self.assertFalse(frappe.cache.execute_command("HEXISTS", key, "stale-field"))
+		rows = store.load_part(self.actor, sid, "payable")["rows"]
+		self.assertEqual(frappe.cache.execute_command("HLEN", key), len(rows))
 
 	def test_load_proofs_answers_what_was_asked_and_never_fills_a_missing_field(self):
 		rows = [obligation("Payable", "PINV-1", "Supplier A"), obligation("Payable", "PINV-2", "Supplier B")]

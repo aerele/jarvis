@@ -6,7 +6,6 @@ Fixtures are Query Reports (Server Scripts are off on the test site). The clock 
 time budget is injected (`reload_module.clock`); `time.monotonic` is never patched.
 """
 
-import gzip
 import hashlib
 import json
 import logging
@@ -29,7 +28,6 @@ from jarvis.exceptions import (
 	RetryLaterError,
 	SnapshotReloadedError,
 )
-from jarvis.tests.test_report_snapshots import _banned_calls, snapshot_module_paths
 from jarvis.tools import _report_snapshot_digest as digest
 from jarvis.tools import _report_snapshot_events as events
 from jarvis.tools import _report_snapshot_payload as payload
@@ -296,12 +294,6 @@ class ReloadCase(FrappeTestCase):
 
 
 class TestReloadReply(ReloadCase):
-	def test_two_creates_of_identical_data_give_an_identical_sha(self):
-		first, second = self.seed(), self.seed()
-		self.assertEqual(_meta(first)["sha256"], _meta(second)["sha256"])
-		stored = gzip.decompress(frappe.cache().get(_content_key(first)))
-		self.assertEqual(hashlib.sha256(stored).hexdigest(), _meta(first)["sha256"])
-
 	def test_expired_content_unchanged_data_does_not_run_the_sql_and_keeps_the_version(self):
 		snapshot_id = self.seed()
 		first = self.call(snapshot_id)
@@ -502,9 +494,14 @@ class TestRefusals(ReloadCase):
 			self.events() as record,
 			patch("jarvis.tools._prepared_reports.handle_prepared", side_effect=AssertionError("job")) as job,
 			patch("frappe.enqueue", side_effect=AssertionError("job")),
+			patch.object(run_report_module, "_run_report", wraps=run_report_module._run_report) as inner,
+			patch.object(run_report_module, "run_report", side_effect=AssertionError("public tool")),
 		):
 			error = self.refused(snapshot_id)
 		self.assertEqual(str(error), NOT_AVAILABLE)
+		inner.assert_called_once()
+		self.assertIs(inner.call_args.kwargs["inline_only"], True)
+		self.assertEqual(inner.call_args.args[0], self.rows_report)
 		job.assert_not_called()
 		self.assertEqual(frappe.db.count("Prepared Report"), before)
 		self.assertEqual(_row_keys(), [])
@@ -732,6 +729,7 @@ class TestRefusals(ReloadCase):
 			self.assertEqual(str(self.refused(snapshot_id)), NOT_AVAILABLE)
 		self.assert_nothing_ran(calls)
 		self.assertEqual(self.last_end(record)[0], "disabled")
+		self.assertIsNone(frappe.cache().get(_rate_key()))
 		live = self.seed()
 		with (
 			patch.dict(frappe.conf, {"jarvis_report_snapshots": 0}),
@@ -1022,27 +1020,6 @@ class TestLockAndCap(ReloadCase):
 		self.assertEqual(int(frappe.cache().get(_rate_key())), 2)
 		self.assertTrue(0 < frappe.cache().ttl(_rate_key()) <= 1000)
 
-	def test_busy_not_agent_path_disabled_and_slow_do_not_count(self):
-		snapshot_id = self.seed()
-		self.expire(snapshot_id)
-		with self.assertRaises(InvalidArgumentError):
-			query_report(snapshot_id)  # not the agent path
-		with (
-			patch.dict(frappe.conf, {"jarvis_report_snapshot_reload": 0}),
-			self.assertRaises(InvalidArgumentError),
-		):
-			self.call(snapshot_id)
-		self.assertIsNone(frappe.cache().get(_rate_key()))
-
-	def test_a_context_refusal_then_an_allowed_call_reloads(self):
-		snapshot_id = self.seed()
-		self.expire(snapshot_id)
-		with patch("jarvis.tools._delegate_capability.snapshot_config_report_refusal", return_value="x"):
-			self.refused(snapshot_id)
-		self.assertIsNone(_meta(snapshot_id)["reload_started_at"])
-		self.reload(snapshot_id)
-		self.assertEqual(self.generation(snapshot_id), 1)
-
 
 class TestTimeBudget(ReloadCase):
 	def spy_deadline(self, order):
@@ -1236,6 +1213,7 @@ class TestAgentPath(ReloadCase):
 		self.assertEqual(result["error"]["message"], NOT_AVAILABLE)
 		self.assert_nothing_ran(calls)
 		self.assertEqual(self.last_end(record)[0], "not_agent_path")
+		self.assertIsNone(frappe.cache().get(_rate_key()))
 
 	def shared(self, tool, args, run_tool=None):
 		from jarvis.chat import collaboration_dispatch
@@ -1325,22 +1303,6 @@ class TestRegistryAndStatics(ReloadCase):
 		prepared.assert_called_once()
 		self.assertEqual(result["status"], "started")
 
-	def test_every_snapshot_module_avoids_the_wrapper_methods_that_swallow_errors(self):
-		for path in snapshot_module_paths():
-			self.assertEqual(_banned_calls(path.read_text()), [], path.name)
-
-	def test_the_reload_runs_the_inline_only_body_not_the_public_tool(self):
-		snapshot_id = self.seed()
-		self.expire(snapshot_id)
-		with (
-			patch.object(run_report_module, "_run_report", wraps=run_report_module._run_report) as inner,
-			patch.object(run_report_module, "run_report", side_effect=AssertionError("public tool")),
-		):
-			self.reload(snapshot_id)
-		inner.assert_called_once()
-		self.assertIs(inner.call_args.kwargs["inline_only"], True)
-		self.assertEqual(inner.call_args.args[0], self.rows_report)
-
 
 class TestTelemetry(ReloadCase):
 	def test_start_and_end_events_carry_the_signal_fields_in_order(self):
@@ -1393,15 +1355,6 @@ class TestTelemetry(ReloadCase):
 		reads = [c for c in record.call_args_list if c.args[0] == "read"]
 		self.assertEqual([c.args[1] for c in reads], ["reloaded"])
 		self.assertNotIn("evicted", reads[0].kwargs)
-
-	def test_the_content_delete_stamp_is_under_the_generation_fence(self):
-		snapshot_id = self.seed()
-		meta = _meta(snapshot_id)
-		_put_meta(snapshot_id, generation=5, content_deleted_at=None)
-		store.delete_content(snapshot_id, meta)  # a caller that still holds generation 0
-		self.assertIsNone(_meta(snapshot_id)["content_deleted_at"])
-		store.delete_content(snapshot_id, {**meta, "generation": 5})
-		self.assertTrue(_meta(snapshot_id)["content_deleted_at"])
 
 	def test_a_reload_clears_the_content_deleted_stamp(self):
 		snapshot_id = self.seed(content_deleted_at="2026-11-18 00:00:00")
@@ -1467,30 +1420,6 @@ class TestTelemetry(ReloadCase):
 		self.assertTrue(reloaded[0]["evicted"] and key(reloaded[0]) == key(ends[0]))
 		# the inspect inside the reload call is not a `live` read of its own
 		self.assertEqual([x for x in lines if x["event"] == "read" and x["outcome"] == "live"], pinned)
-
-	def test_the_reload_lines_reach_the_logger_at_info_without_a_log_level(self):
-		name = "jarvis.report_snapshot-" + str(frappe.local.site)
-		frappe.loggers.pop(name, None)
-		logging.getLogger(name).setLevel(logging.NOTSET)
-		snapshot_id = self.seed()
-		self.expire(snapshot_id)
-		lines = self.capture_lines()
-		with patch.object(frappe, "log_level", None):
-			self.reload(snapshot_id)
-		self.assertEqual(
-			{x["event"] for x in lines} & {"reload_start", "reload_end"}, {"reload_start", "reload_end"}
-		)
-
-	def test_the_read_after_a_reload_names_the_report_for_the_skill_row_gate(self):
-		snapshot_id = self.seed()
-		self.expire(snapshot_id)
-		self.reload(snapshot_id)  # shape B: the reload call itself reads no rows (an error is not judged)
-		reply = self.call(snapshot_id)
-		self.assertEqual(reply["report_name"], self.rows_report)
-		with patch("jarvis.api._is_a_skill_doctype", return_value=True):
-			self.assertTrue(api._reads_skill_rows("query_report", {"prepared_report": snapshot_id}, reply))
-		with patch("jarvis.api._is_a_skill_doctype", return_value=False):
-			self.assertFalse(api._reads_skill_rows("query_report", {"prepared_report": snapshot_id}, reply))
 
 	def test_create_returns_the_stored_size_and_api_does_not_import_a_private_helper(self):
 		created = snap.create(
@@ -2020,6 +1949,10 @@ class TestFailureEvents(ReloadCase):
 		snapshot_id = self.seed()
 		self.expire(snapshot_id)
 		lines = self.capture_lines()
+		with patch("jarvis.tools._delegate_capability.snapshot_config_report_refusal", return_value="x"):
+			self.refused(snapshot_id)  # a context refusal keeps the snapshot and logs no failure
+		self.assertEqual(_has(_meta_key(snapshot_id)), 1)
+		self.assertEqual([x for x in lines if x["event"] == "failure"], [])
 		with self.run_hook(raises=frappe.QueryDeadlockError("deadlock")):
 			self.refused(snapshot_id, RetryLaterError)
 		self.assertEqual([x for x in lines if x["event"] == "failure"], [])

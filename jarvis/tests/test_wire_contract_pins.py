@@ -41,10 +41,11 @@ class TestWireContractPins(FrappeTestCase):
 		for route in (f"/{_KEY}__/ws", "/alternate_gateway/ws"):
 			with (
 				self.subTest(route=route),
-				patch.object(
-					canvas, "get_profile", return_value=replace(TEST_PROFILE, live_reload_route=route)
+				patch(
+					"jarvis.chat.runtime_profile.get_saved_content_profile",
+					return_value=replace(TEST_PROFILE, live_reload_route=route),
 				),
 			):
 				chart = "<script>renderChart()</script>"
 				live = f'<script>new WebSocket("{route}")</script>'
-				self.assertEqual(canvas._strip_host_client(chart + live), chart)
+				self.assertEqual(canvas.strip_saved_host_client(chart + live), chart)

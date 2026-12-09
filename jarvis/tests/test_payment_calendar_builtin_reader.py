@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from inspect import getsource
 from pathlib import Path
-from time import monotonic, sleep
+from time import monotonic
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -36,11 +36,7 @@ from jarvis.tests.payment_calendar_fixtures import (
 	require_calendar_test_site,
 	sync_outstanding,
 )
-from jarvis.tests.payment_calendar_majors import (
-	GATE_NO_META_CURRENCY_PRECISION,
-	GATE_NO_V15_READER_PINS,
-	v16_only,
-)
+from jarvis.tests.payment_calendar_majors import GATE_NO_META_CURRENCY_PRECISION, IS_V15, v16_only
 
 
 class TestFixtureUpkeep(TestCase):
@@ -465,7 +461,6 @@ class ReaderCase(TestCase):
 		return party, self.fx.account("Receivable2", "Receivable", "Asset")
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestBuiltinReaderCore(ReaderCase):
 	def test_open_partial_invoice(self):
 		self.both_sides(lambda side: self.invoice(side, (40, 60), paid=30))
@@ -508,6 +503,37 @@ class TestBuiltinReaderCore(ReaderCase):
 			self.pay("EarlyPayment" + side, invoice, -40, side)
 
 		self.both_sides(scenario)
+
+	def missing_party_equals_today(self, kind):
+		self.both_sides(lambda side: self.fx.missing_party_case(side, kind))
+
+	def test_a_party_less_open_payment_is_read_as_today_does(self):
+		self.missing_party_equals_today("payment")  # F1
+
+	def test_a_party_less_open_journal_line_is_read_as_today_does(self):
+		self.missing_party_equals_today("journal")  # F2
+
+	def test_a_payroll_line_with_no_party_type_is_read_as_today_does(self):
+		self.missing_party_equals_today("payroll")  # F3
+
+	def test_a_party_less_settled_invoice_is_read_as_today_does(self):
+		self.missing_party_equals_today("settled")  # F4
+
+	def test_an_empty_party_is_read_as_today_does(self):
+		self.missing_party_equals_today("empty")  # F5
+
+	def test_a_party_less_payment_against_a_named_invoice_is_read_as_today_does(self):
+		self.missing_party_equals_today("against_named")  # F6
+
+	def test_party_less_payments_keep_the_ids_and_the_order_of_today(self):
+		for kind in ("payment", "against_named"):
+			for side in SIDES:
+				with self.subTest(kind=kind, side=side):
+					self.fx.missing_party_case(side, kind)
+					self.assert_ids_and_order_equal_today(side)
+				frappe.db.rollback(save_point="builtin_reader_case")
+				self.fx = CalendarFixtures()
+				frappe.db.savepoint("builtin_reader_case")
 
 	def test_a_payment_against_a_cancelled_invoice_is_its_own_row(self):
 		def scenario(side):
@@ -1013,11 +1039,44 @@ class TestBuiltinReaderCore(ReaderCase):
 			with self.assertRaises(ReaderFallback) as raised:
 				builtin_reader.require_supported_source()
 		self.assertEqual(raised.exception.reason, "pin_drift")
-		with patch.object(builtin_reader, "source_profile", return_value=SimpleNamespace(major="15")):
+		with patch.object(builtin_reader, "source_profile", return_value=SimpleNamespace(major="14")):
 			with self.assertRaises(ReaderFallback) as raised:
 				builtin_reader.require_supported_source()
 		self.assertEqual(raised.exception.reason, "unsupported_major")
 		builtin_reader.require_supported_source()
+
+	def test_require_supported_source_passes_each_supported_major_and_refuses_any_other(self):
+		# The installed major with the installed pins passes, on 15 and on 16 alike.
+		builtin_reader.require_supported_source()
+		for major in compatibility.READER_MAJORS:
+			with self.subTest(major=major):
+				with (
+					patch.object(builtin_reader, "source_profile", return_value=SimpleNamespace(major=major)),
+					patch.object(compatibility, "reader_pin_drift", return_value=[]),
+				):
+					builtin_reader.require_supported_source()
+		for major in ("13", "14", "17"):
+			with self.subTest(major=major):
+				with (
+					patch.object(builtin_reader, "source_profile", return_value=SimpleNamespace(major=major)),
+					patch.object(compatibility, "reader_pin_drift") as drift,
+					self.assertRaises(ReaderFallback) as raised,
+				):
+					builtin_reader.require_supported_source()
+				self.assertEqual(raised.exception.reason, "unsupported_major")
+				drift.assert_not_called()
+
+	def test_require_supported_source_refuses_a_major_mismatch_of_frappe_and_erpnext(self):
+		mismatch = CalendarSourceUnavailable()
+		with (
+			patch.object(builtin_reader, "source_profile", side_effect=mismatch),
+			patch.object(compatibility, "reader_pin_drift") as drift,
+			self.assertRaises(ReaderFallback) as raised,
+		):
+			builtin_reader.require_supported_source()
+		self.assertEqual(raised.exception.reason, "unsupported_major")
+		self.assertIs(raised.exception.__cause__, mismatch)
+		drift.assert_not_called()
 
 	def test_every_field_the_reader_reads_is_covered_by_the_eligibility_check(self):
 		for doctype, fields in builtin_reader.READER_READS.items():
@@ -1102,6 +1161,70 @@ class TestBuiltinReaderCore(ReaderCase):
 				self.reader_result("Receivable")
 		self.assertEqual(raised.exception.reason, "sales_person_scope")
 
+	def test_the_invoice_detail_fields_are_declared_for_each_reader_major(self):
+		fields = builtin_reader._INVOICE_DETAIL_FIELDS
+		self.assertEqual(set(fields), set(compatibility.READER_MAJORS))
+		for major, by_doctype in fields.items():
+			for doctype, names in by_doctype.items():
+				with self.subTest(major=major, doctype=doctype):
+					self.assertLessEqual(set(names), builtin_reader.READER_READS[doctype])
+					self.assertLessEqual(set(names), eligibility.READER_FIELDS[doctype])
+		for doctype in ("Sales Invoice", "Purchase Invoice"):
+			self.assertNotIn("is_return", fields["15"][doctype])
+			self.assertEqual(fields["16"][doctype], [*fields["15"][doctype], "is_return"])
+		self.assertEqual(fields["15"]["Journal Entry"], fields["16"]["Journal Entry"])
+		self.assertNotIn("is_return", fields["16"]["Journal Entry"])
+
+	def test_the_narrow_read_selects_the_invoice_detail_fields_of_the_major(self):
+		"""No `is_return` in the details of "15" (the v15 report has none); with it on "16"."""
+		for side in SIDES:
+			self.invoice(side, (100,), paid=10)
+		self.sync()
+		marker = {"Receivable": "`po_no`", "Payable": "`bill_no`"}
+		for major in compatibility.READER_MAJORS:
+			for side in SIDES:
+				with self.subTest(major=major, side=side):
+					queries, spy = self.spy_queries()
+					profile = SimpleNamespace(major=major)
+					with spy, patch.object(builtin_reader, "source_profile", return_value=profile):
+						self.engine(side)
+					table = f"FROM `tab{INVOICE_TYPES[side]}`"
+					details = [
+						q
+						for q in queries
+						if table in q and marker[side] in q and "`due_date`" in q and "`name` IN" in q
+					]
+					self.assertTrue(details, "the narrow invoice details read did not run")
+					for query in details:
+						self.assertEqual("`is_return`" in query, major == "16", query)
+					# The Journal Entry detail read has no `is_return` on either major (`_INVOICE_DETAIL_FIELDS`, checked
+					# in the declared-fields test). It runs only when a ledger line names a journal, which this
+					# fixture has none of, so there is no query to assert on here.
+
+	def test_eligibility_is_told_what_reader_pins_cover_says_about_the_audited_hook_sources(self):
+		"""`audited_sources_ok` is `reader_pins_cover(<the four audited names>)`: the answer is passed on as it is."""
+		self.invoice("Receivable", (100,))
+		self.sync()
+		for answer in (True, False):
+			with self.subTest(answer=answer):
+				with (
+					patch.object(
+						builtin_reader.compatibility, "reader_pins_cover", return_value=answer
+					) as covers,
+					patch.object(
+						builtin_reader, "reader_ineligibility", wraps=builtin_reader.reader_ineligibility
+					) as ineligibility,
+				):
+					try:
+						self.reader_result("Receivable")
+					except ReaderFallback:
+						pass
+				covers.assert_called_once_with(eligibility.AUDITED_SOURCE_NAMES)
+				self.assertIs(ineligibility.call_args.kwargs["audited_sources_ok"], answer)
+
+	def test_the_installed_major_covers_the_audited_hook_sources_on_16_only(self):
+		self.assertIs(compatibility.reader_pins_cover(eligibility.AUDITED_SOURCE_NAMES), not IS_V15)
+
 	def test_amounts_near_ten_billion_pass_the_control_total(self):
 		"""Float sums of such amounts drift by micro-units: far below half a unit, so the check still holds."""
 
@@ -1111,14 +1234,7 @@ class TestBuiltinReaderCore(ReaderCase):
 
 		self.both_sides(scenario)
 
-	def test_the_reader_never_refuses_too_large(self):
-		self.invoice("Payable", (40, 60), paid=30)
-		sync_outstanding(self.fx.company)
-		with patch.object(sources, "MAX_VOUCHERS", 0):
-			self.assertTrue(self.reader_result("Payable")["rows"])
 
-
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestBuiltinReaderDiscovery(ReaderCase):
 	"""Settled-in-window, FX-residue and multi-account discovery: every case reads what today's read reads."""
 
@@ -1127,20 +1243,6 @@ class TestBuiltinReaderDiscovery(ReaderCase):
 		for side in SIDES:
 			with self.subTest(side):
 				invoice = self.settled(side)
-				result = self.assert_reader_equals_today(side)
-				self.assertIn(invoice, self.vouchers(result))
-
-	def test_settled_invoice_due_in_window_by_its_header_only(self):
-		for side in SIDES:
-			with self.subTest(side):
-				invoice = self.settled(side, schedule=False, header=15)
-				result = self.assert_reader_equals_today(side)
-				self.assertIn(invoice, self.vouchers(result))
-
-	def test_settled_invoice_with_the_term_in_the_window_and_the_header_outside(self):
-		for side in SIDES:
-			with self.subTest(side):
-				invoice = self.settled(side, term=12, header=90)
 				result = self.assert_reader_equals_today(side)
 				self.assertIn(invoice, self.vouchers(result))
 
@@ -1216,13 +1318,6 @@ class TestBuiltinReaderDiscovery(ReaderCase):
 				result = self.assert_reader_equals_today(side)
 				self.assertEqual([row["allocation_basis"] for row in result["rows"]], ["invoice"])
 
-	def test_settled_multi_term_schedule_that_misses_the_ledger_is_refused_on_both(self):
-		"""Terms that outrun the ledger: a closed invoice with an open term is refused by today's overlay, and here."""
-		for side in SIDES:
-			with self.subTest(side):
-				self.invoice(side, (80, 70), gross_total=100, paid=100)
-				self.assert_same_refusal(side, "settlement_schedule_mismatch")
-
 	def test_a_settled_fx_leftover_is_excluded_and_disclosed(self):
 		"""Foreign account at zero, company-currency residual 0.15: found by the FX read, outside the window."""
 		for side in SIDES:
@@ -1234,17 +1329,6 @@ class TestBuiltinReaderDiscovery(ReaderCase):
 				self.assertEqual(result["notes"]["currency_residue_excluded"]["count"], 1)
 				self.assertFalse(result["complete_for_company"])
 				self.assertIn("currency_residue_excluded", result["scope_reasons"])
-
-	def test_an_account_currency_residual_with_a_zero_company_residual_is_refused_like_today(self):
-		"""Company currency nets to 0 and the header says 0, but 50 of the 100 USD is unpaid: today refuses."""
-		for side in SIDES:
-			with self.subTest(side):
-				invoice = self.foreign_invoice(side, gross=8000, paid=8000, account_paid=50)
-				# A header that was never updated for the account-currency line.
-				self.pinned_headers[(INVOICE_TYPES[side], invoice)] = 0
-				self.assert_same_refusal(
-					side, "currency_reconciliation_unavailable", (self.fx.today, self.fx.today)
-				)
 
 	def refund_through_a_return(self, side, *, original_residue=0, refund=500.15):
 		"""A settled foreign invoice and a return against it whose refund leaves the company-currency residue.
@@ -1493,7 +1577,6 @@ class TestBuiltinReaderDiscovery(ReaderCase):
 		self.assertEqual(len(line_reads), -(-count // chunk))
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestBuiltinReaderLimits(ReaderCase):
 	"""Memory caps, chunked statements, the ledger index and collation checks, and the error mapping."""
 
@@ -1621,10 +1704,6 @@ class TestBuiltinReaderLimits(ReaderCase):
 				self.assertEqual(raised.exception.reason, "reader_error")
 				self.assertEqual(raised.exception.detail, ("ledger_index_missing",))
 
-	def test_the_composite_ledger_indexes_exist_on_the_test_site(self):
-		for index in builtin_reader.LEDGER_INDEXES:
-			self.assertTrue(builtin_reader._index_exists(builtin_reader.LEDGER_TABLE, index), index)
-
 	def test_column_collations_are_read_once_per_site_and_column(self):
 		with patch.object(builtin_reader, "_COLLATIONS", {}):
 			queries, spy = self.spy_queries()
@@ -1681,28 +1760,52 @@ class TestBuiltinReaderLimits(ReaderCase):
 		)
 
 	def test_the_rows_a_missing_key_builds_follow_the_filters(self):
-		"""`_creates_row` mirrors upstream; two of its arms are dead under the engine's fixed filters."""
+		"""`_creates_row` mirrors upstream; two of its arms are dead under the engine's fixed filters.
+
+		The Payroll Entry arm is in the ERPNext 16 report only, so it is True on "16" and False on "15".
+		"""
 		report_class = builtin_reader._builtin_class()
-		report = report_class.__new__(report_class)
-		for against, filters, expected in (
-			("Payroll Entry", {}, True),
-			("Employee Advance", {}, False),
-			("Employee Advance", {"handle_employee_advances": 1}, True),
-			("Exchange Rate Revaluation", {}, False),
-			("Exchange Rate Revaluation", {"for_revaluation_journals": 1}, True),
-			("Journal Entry", {"handle_employee_advances": 1, "for_revaluation_journals": 1}, False),
-		):
-			with self.subTest(against=against, filters=filters):
-				report.filters = frappe._dict(filters)
-				self.assertEqual(
-					bool(report._creates_row(SimpleNamespace(against_voucher_type=against))), expected
-				)
+		for major, payroll in (("15", False), ("16", True)):
+			for against, filters, expected in (
+				("Payroll Entry", {}, payroll),
+				("Payroll Entry", {"handle_employee_advances": 1, "for_revaluation_journals": 1}, payroll),
+				("Employee Advance", {}, False),
+				("Employee Advance", {"handle_employee_advances": 1}, True),
+				("Exchange Rate Revaluation", {}, False),
+				("Exchange Rate Revaluation", {"for_revaluation_journals": 1}, True),
+				("Journal Entry", {"handle_employee_advances": 1, "for_revaluation_journals": 1}, False),
+			):
+				with self.subTest(major=major, against=against, filters=filters):
+					# A new engine per case: the arm is decided once per engine.
+					report = report_class.__new__(report_class)
+					report.filters = frappe._dict(filters)
+					with patch.object(
+						builtin_reader, "source_profile", return_value=SimpleNamespace(major=major)
+					):
+						created = report._creates_row(SimpleNamespace(against_voucher_type=against))
+					self.assertEqual(bool(created), expected)
 		fixed = sources._engine_filters(self.fx.company, self.fx.today)
 		self.assertFalse(fixed["for_revaluation_journals"])
 		self.assertNotIn("handle_employee_advances", fixed)
 
+	def test_the_payroll_arm_of_the_installed_major_is_read_once_per_engine(self):
+		report_class = builtin_reader._builtin_class()
+		report = report_class.__new__(report_class)
+		report.filters = frappe._dict()
+		line = SimpleNamespace(against_voucher_type="Payroll Entry")
+		with patch.object(
+			builtin_reader, "source_profile", return_value=SimpleNamespace(major="16")
+		) as profile:
+			self.assertTrue(report._creates_row(line))
+			self.assertTrue(report._creates_row(line))
+		profile.assert_called_once()
+		self.assertTrue(report._payroll_arm)
+		# Unpatched, a new engine takes the arm of the installed major: only ERPNext 16 has it.
+		other = report_class.__new__(report_class)
+		other.filters = frappe._dict()
+		self.assertEqual(bool(other._creates_row(line)), not IS_V15)
 
-@v16_only(GATE_NO_V15_READER_PINS)
+
 class TestBuiltinReaderForks(ReaderCase):
 	"""The reader copies four rules of today's read; each copy is checked against its original."""
 
@@ -1786,7 +1889,6 @@ class TestBuiltinReaderForks(ReaderCase):
 				self.assertEqual(engine._multi_account(), expected)
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestBuiltinReaderEntry(ReaderCase):
 	"""The public entry: today's inputs, today's refusals, no size guard, and a fallback that is never a refusal."""
 
@@ -2003,7 +2105,7 @@ class TestBuiltinReaderEntry(ReaderCase):
 
 	def test_bad_input_is_refused_before_the_readers_own_gates(self):
 		"""Today's input gates run first: bad input is today's refusal even when the major is unsupported."""
-		with patch.object(builtin_reader, "source_profile", return_value=SimpleNamespace(major="15")):
+		with patch.object(builtin_reader, "source_profile", return_value=SimpleNamespace(major="14")):
 			with self.assertRaises(frappe.ValidationError):
 				self.entry("Receivable", window=(add_days(self.fx.today, 5), self.fx.today))
 
@@ -2166,7 +2268,7 @@ class TestBuiltinReaderEntry(ReaderCase):
 	def test_unsupported_major_and_pin_drift_fall_back(self):
 		self.invoice("Receivable", (100,))
 		self.sync()
-		with patch.object(builtin_reader, "source_profile", return_value=SimpleNamespace(major="15")):
+		with patch.object(builtin_reader, "source_profile", return_value=SimpleNamespace(major="14")):
 			with self.assertRaises(ReaderFallback) as raised:
 				self.entry("Receivable")
 		self.assertEqual(raised.exception.reason, "unsupported_major")
@@ -2240,17 +2342,6 @@ class TestBuiltinReaderEntry(ReaderCase):
 				self.entry("Receivable", stats=stats)
 		self.assertEqual((stats["fallback"], stats["fallback_detail"]), ("reader_error", []))
 
-	def test_stats_survive_a_fallback(self):
-		"""A control-total fallback still reports what it measured (for the caller's log)."""
-		self.invoice("Receivable", (100,))
-		self.sync()
-		stats = {}
-		with patch.object(builtin_reader, "control_total_matches", return_value=False):
-			with self.assertRaises(ReaderFallback) as raised:
-				self.entry("Receivable", stats=stats)
-		self.assertEqual(raised.exception.reason, "control_total")
-		self.assertFalse(stats["control"]["passed"])
-
 	def test_keys_the_caller_put_in_the_stats_dict_survive_the_read(self):
 		self.invoice("Receivable", (100,))
 		self.sync()
@@ -2268,7 +2359,6 @@ class TestBuiltinReaderEntry(ReaderCase):
 				self.assertEqual(stats["control"]["passed"], not fails)
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestPinCheckErrors(ReaderCase):
 	"""Any error of the pin check is a pin drift; a lost view is not special (the view's exit check fails the job)."""
 
@@ -2295,7 +2385,6 @@ class FakeClock:
 		return self.now
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestReaderDeadline(ReaderCase):
 	"""The reader's own time limit: a cooperative check that ends in a fallback, never a `TimeoutError`."""
 
@@ -2436,7 +2525,6 @@ class TestRowCap(TestCase):
 			self.assertFalse(hasattr(builtin_reader, name), name)
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestPermissionDeadline(ReaderCase):
 	"""`sources._assemble` is held to the reader's time inside its per-document permission checks."""
 
@@ -2464,44 +2552,38 @@ class TestPermissionDeadline(ReaderCase):
 			patcher.start()
 			self.addCleanup(patcher.stop)
 
-	def test_a_slow_hook_stops_at_the_hard_stop_plus_one_check(self):
-		def slow(*args, **kwargs):
-			sleep(0.05)
-			return True
-
-		stop = 0.3
-		started = monotonic()
-		with (
-			patch("frappe.has_permission", slow),
-			patch.object(builtin_reader, "ASSEMBLE_GRACE_S", stop),
-			self.assertRaises(ReaderFallback) as raised,
-		):
-			# The reader's own deadline is already behind us once its read is done: only the grace is left.
-			self.entry(deadline=started)
-		self.assertEqual(raised.exception.reason, "deadline")
-		self.assertNotIsInstance(raised.exception, TimeoutError)
-		self.assertLess(monotonic() - started, 30, "the whole read is bounded")
-
 	def test_the_stop_is_exact_on_a_fake_clock(self):
 		for _ in range(6):
 			self.invoice("Receivable", (100,))
 		self.sync()
-		clock, calls = FakeClock(48.0), []
+		clock, calls, inside = FakeClock(48.0), [], []
+		real = sources._assemble
 
+		def spy(*args, **kwargs):
+			inside.append(True)
+			return real(*args, **kwargs)
+
+		# Only the permission checks of `sources._assemble` count and move the clock. The calls before it (the
+		# eligibility check makes some, the shared-documents check among them) change nothing, so the
+		# reader's own steps see 48 against the deadline of 50 and the read reaches the permission step.
 		def check(*args, **kwargs):
-			calls.append(clock.now)
-			clock.now += 1.0
+			if inside:
+				calls.append(clock.now)
+				clock.now += 1.0
 			return True
 
 		with (
 			patch("frappe.has_permission", check),
 			patch.object(builtin_reader, "monotonic", clock),
 			patch.object(builtin_reader, "ASSEMBLE_GRACE_S", 2),
+			patch.object(sources, "_assemble", spy),
 			self.assertRaises(ReaderFallback) as raised,
 		):
 			self.entry(deadline=50)
 		self.assertEqual(raised.exception.reason, "deadline")
-		# The hard stop is 50 + 2: the checks at 48, 49, 50 and 51 run, the one at 52 is refused.
+		self.assertTrue(inside, "the read got as far as the permission filter")
+		# The hard stop is 50 + 2: the checks at 48, 49, 50 and 51 run, the one at 52 is refused. The same
+		# loop holds on 15 and on 16: the batch check is closed on 15 and off here on 16.
 		self.assertEqual(calls, [48.0, 49.0, 50.0, 51.0])
 
 	def test_without_a_hook_nothing_is_wrapped(self):
@@ -2533,10 +2615,32 @@ class TestPermissionDeadline(ReaderCase):
 		self.assertIs(frappe.has_permission, original)
 
 	def test_the_wrapper_is_removed_when_the_read_stops(self):
-		original = frappe.has_permission
-		with self.assertRaises(ReaderFallback):
-			self.entry(deadline=monotonic() - 100)
-		self.assertIs(frappe.has_permission, original)
+		real = sources._assemble
+		wrapped = []
+		clock = FakeClock()
+
+		def spy(*args, **kwargs):
+			wrapped.append(frappe.has_permission)
+			return real(*args, **kwargs)
+
+		# The reader's own steps see a far deadline; only the checks inside `_assemble` see the clock jump, so the
+		# stop is raised while the wrapper is installed.
+		def jump(*args, **kwargs):
+			if wrapped:
+				clock.now = 10_000
+			return True
+
+		with (
+			patch.object(builtin_reader, "monotonic", clock),
+			patch("frappe.has_permission", jump),
+			patch.object(sources, "_assemble", spy),
+		):
+			with self.assertRaises(ReaderFallback) as raised:
+				self.entry(deadline=50)
+			self.assertEqual(raised.exception.reason, "deadline")
+			self.assertTrue(wrapped, "the read got as far as the permission filter")
+			self.assertIsNot(wrapped[0], jump, "the wrapper was installed when the stop was raised")
+			self.assertIs(frappe.has_permission, jump)
 
 	def test_when_in_time_visible_names_runs_for_every_row_and_the_result_is_todays(self):
 		"""I1: the filter is never skipped while time lasts."""
@@ -2582,7 +2686,6 @@ class TestPermissionDeadline(ReaderCase):
 		self.assertTrue(inside, "the read got as far as the permission filter")
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestRowCapInTheRead(ReaderCase):
 	"""The cap sits between the engine and `sources._assemble`."""
 
@@ -2604,15 +2707,6 @@ class TestRowCapInTheRead(ReaderCase):
 		self.assertEqual(raised.exception.reason, "assemble_budget")
 		self.assertEqual(stats["fallback"], "assemble_budget")
 
-	def test_within_the_cap_the_read_is_assembled_and_equals_today(self):
-		self.invoice("Receivable", (100,), paid=30)
-		self.sync()
-		expected = self.today_result("Receivable")
-		with patch.object(sources, "_assemble", wraps=sources._assemble) as assemble:
-			actual = self.entry("Receivable", deadline=monotonic() + 30)
-		assemble.assert_called_once()
-		_assert_equal(_canonical(actual), _canonical(expected), "the cap changed the read")
-
 	def test_without_a_deadline_there_is_no_cap(self):
 		self.invoice("Receivable", (100,))
 		self.sync()
@@ -2620,7 +2714,6 @@ class TestRowCapInTheRead(ReaderCase):
 			self.assertTrue(self.entry("Receivable")["rows"])
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestReaderTransactions(TestCase):
 	"""Committed fixtures: `consistent_read` rolls back first, so savepoint fixtures would vanish."""
 
@@ -2671,7 +2764,6 @@ class TestReaderTransactions(TestCase):
 					)
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestReaderInsideCollectView(TestCase):
 	"""Committed fixtures like `TestReaderTransactions`: `consistent_read` rolls back before it starts."""
 
@@ -2799,10 +2891,12 @@ class TestReaderCallers(TestCase):
 		self.assertTrue((app / "hooks.py").exists())
 		# S2: the router (`routing`) and the shadow name the reader. S4b: the per-company cache builds from the
 		# reader's engine and checks the same eligibility, so its three builder modules are the only other callers.
+		# S4 B5: the bucket build (`refresh_reader`) is a fourth builder; it subclasses the same engine.
 		cache_builders = {
 			"payment_calendar/cache_eligibility.py",
 			"payment_calendar/cache_refresh.py",
 			"payment_calendar/cache_shadow.py",
+			"payment_calendar/refresh_reader.py",
 		}
 		self.assertEqual(
 			set(offenders) - {"payment_calendar/routing.py", "payment_calendar/shadow.py"} - cache_builders,

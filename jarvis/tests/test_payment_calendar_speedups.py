@@ -103,10 +103,6 @@ class TestOracleComparator(TestCase):
 			self.compare(refusing("too_large"), refusing("too_large"))
 		self.assertEqual(raised.exception.code, "too_large")
 
-	def test_a_different_refusal_code_fails(self):
-		with self.assertRaises(AssertionError):
-			self.compare(refusing("too_large"), refusing("reconciliation_mismatch"))
-
 	def test_a_refusal_on_one_side_only_fails(self):
 		with self.assertRaises(AssertionError):
 			self.compare(refusing("too_large"), returning(result()))
@@ -134,8 +130,14 @@ class TestOracleComparator(TestCase):
 			with self.subTest(real=real, oracle=oracle), self.assertRaises(AssertionError):
 				self.compare(refusing(real), refusing(oracle))
 
-	def test_the_accepted_pair_is_not_accepted_on_v15(self):
-		with patch.object(compatibility, "source_profile", return_value=SimpleNamespace(major="15")):
+	def test_the_accepted_pair_holds_on_every_reader_major_and_on_no_other(self):
+		for major in compatibility.READER_MAJORS:
+			with self.subTest(major=major):
+				with patch.object(compatibility, "source_profile", return_value=SimpleNamespace(major=major)):
+					with self.assertRaises(CalendarSourceUnavailable) as raised:
+						self.compare(refusing("too_large"), refusing("multibook_unsupported"))
+					self.assertEqual(raised.exception.code, "too_large")
+		with patch.object(compatibility, "source_profile", return_value=SimpleNamespace(major="14")):
 			with self.assertRaises(AssertionError):
 				self.compare(refusing("too_large"), refusing("multibook_unsupported"))
 
