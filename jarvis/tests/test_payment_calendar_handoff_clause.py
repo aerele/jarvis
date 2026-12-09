@@ -16,7 +16,7 @@ from frappe.tests.utils import FrappeTestCase
 
 from jarvis import telemetry
 from jarvis._session import impersonate
-from jarvis.chat import admission, connector_focus, turn_handler, wiki
+from jarvis.chat import admission, turn_handler
 from jarvis.chat import api as chat_api
 from jarvis.payment_calendar import visibility
 from jarvis.tests._gateway_fixtures import install_synthetic_runtime_profile
@@ -24,7 +24,6 @@ from jarvis.tests.payment_calendar_fixtures import CalendarFixtures, require_cal
 from jarvis.tests.test_chat_admission import MSG, TURN, _AdmissionTestCase
 
 SETTINGS = "Jarvis Settings"
-SWITCH = "payment_calendar_chat_handoff"
 VISIBLE = "jarvis.payment_calendar.visibility.can_view_payment_calendar"
 REPORTER = "jarvis.holiday_touch.report.report"
 HINT = 'payment calendar page: available (jarvis-goto page "payment-calendar")'
@@ -222,6 +221,7 @@ class TestClauseGates(_ClauseCase):
 			self.assertEqual(self.clause(), CLAUSE)
 			with patch.object(turn_handler, "PAYMENT_CALENDAR_HANDOFF_ON", False):
 				self.assertEqual(self.clause(), "")
+			self.assertEqual(self.clause(), CLAUSE)
 			self.assertEqual(self.clause(context={}), "")
 			self.assertEqual(self.clause(conv=_conv("dashboards")), "")
 
@@ -660,18 +660,6 @@ class TestSendPath(_AdmissionTestCase):
 		kwargs, _, _ = self.send({"page": "other"})
 		self.assertNotIn("context", kwargs)
 
-	def test_a_capability_only_context_changes_no_other_prompt_output(self):
-		plain = {}
-		for fn in (
-			lambda ctx: turn_handler._prepend_doc_context("hi", ctx, "conv"),
-			lambda ctx: turn_handler._prepend_connector_focus("hi", ctx),
-			lambda ctx: wiki.wiki_clause("conv", ctx),
-			lambda ctx: connector_focus.focus_of(ctx),
-		):
-			self.assertEqual(fn(CAP_ONLY_CONTEXT), fn(plain))
-		self.assertEqual(turn_handler._prepend_doc_context("hi", CAP_ONLY_CONTEXT, "conv"), "hi")
-		self.assertIsNone(connector_focus.focus_of(CAP_ONLY_CONTEXT))
-
 	def test_a_retry_keeps_the_capability(self):
 		conv = self._mk_conv()
 		u = self._mk_msg(conv, 1, role="user", content="per day view")
@@ -749,7 +737,6 @@ class TestPromptAssembly(_ClauseCase):
 	def test_prompt_bytes_differ_only_by_the_clause_line(self):
 		fixed = frappe.utils.now_datetime()
 		with patch(VISIBLE, return_value=True), patch("frappe.utils.now_datetime", return_value=fixed):
-			frappe.db.set_single_value(SETTINGS, SWITCH, 0)
 			conv, msg = self.make_turn(CHAT_USER)
 
 			def build():

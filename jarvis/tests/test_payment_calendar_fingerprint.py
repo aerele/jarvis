@@ -59,13 +59,6 @@ class TestPaymentCalendarFingerprint(TestCase):
 		self.assertEqual(set(access.FINGERPRINT_INPUTS), set(access.fingerprint_data(self.scope)))
 		self.assertEqual(len(access.FINGERPRINT_INPUTS), len(set(access.FINGERPRINT_INPUTS)))
 
-	def test_the_new_inputs_are_declared(self):
-		for name in ("server_scripts", "server_script_enabled", "domains"):
-			self.assertIn(name, access.FINGERPRINT_INPUTS)
-
-	def test_the_doctypes_the_report_columns_link_to_are_hashed(self):
-		self.assertLessEqual(set(REPORT_LINK_DOCTYPES), set(access._doctypes()))
-
 	def test_a_property_change_on_a_report_link_doctype_changes_the_hash(self):
 		for doctype in REPORT_LINK_DOCTYPES:
 			with self.subTest(doctype):

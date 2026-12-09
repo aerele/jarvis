@@ -1473,7 +1473,7 @@ class TestRelayOverflowParks(FrappeTestCase):
 		self.assertLess(i, j, "the overflow branch must come before the aborted branch")
 		branch = src[i:j]
 		self.assertIn('"context overflow" in err_text.lower()', branch)
-		self.assertIn("_mark_recovering(assistant_msg.name)", branch)
+		self.assertIn("_mark_recovering(assistant_msg.name, compacting=True)", branch)
 		self.assertIn('"kind": "run:recovering"', branch)
 
 

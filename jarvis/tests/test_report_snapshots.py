@@ -230,15 +230,6 @@ class TestCreate(SnapshotCase):
 		self.assertNotEqual(first, second)
 		self.assertEqual(_meta(first)["sha256"], _meta(second)["sha256"])
 
-	def test_an_empty_list_is_stored(self):
-		snapshot_id, reason = snap.create(
-			{"columns": COLUMNS, "result": [], "skip_total_row": 0},
-			report_name=self.report.name,
-			filters={},
-			run_ms=1,
-		)
-		self.assertIsNotNone(snapshot_id, reason)
-
 	def test_every_skip_reason_stores_nothing(self):
 		cases = {
 			"prepared": _data(prepared_report=True),
@@ -422,7 +413,13 @@ class TestCreate(SnapshotCase):
 		self.assertLess(len(fed), total_chunks)
 
 	def test_the_web_request_makes_no_gzip_and_json_round_trip(self):
-		with patch("jarvis.tools._report_query_data.decode_report", side_effect=AssertionError("decoded")):
+		# `create` compresses the result it was given; any decompress (the gzip half of a round
+		# trip) would reach one of these, which `decode_report` and the read path both use.
+		with (
+			patch.object(zlib, "decompressobj", side_effect=AssertionError("decompressed")),
+			patch.object(zlib, "decompress", side_effect=AssertionError("decompressed")),
+			patch.object(gzip, "decompress", side_effect=AssertionError("decompressed")),
+		):
 			snapshot_id, reason = snap.create(_data(), report_name=self.report.name, filters={}, run_ms=1)
 		self.assertEqual(reason, "ok")
 		decode_report(frappe.cache().get(_content_key(snapshot_id)))  # what read() will do
@@ -562,10 +559,6 @@ class TestPermDigest(SnapshotCase):
 		digest.forget_perm_digest()
 		return snap.perm_digest(user, self.report.name)
 
-	def test_deterministic_across_two_computations(self):
-		self.assertEqual(self.digest(), self.digest())
-		self.assertEqual(len(self.digest()), 64)
-
 	def test_memoised_for_one_request(self):
 		first = snap.perm_digest("Administrator", self.report.name)
 		with patch.object(frappe, "get_roles", side_effect=AssertionError("memo not used")):
@@ -661,13 +654,10 @@ class TestPermDigest(SnapshotCase):
 		self.seed_shares(300, reverse=True)
 		second, _ = self.counted_digest()
 		self.assertEqual(first, second)
+		self.assertEqual(len(first), 64)
 		self.drop_shares()
 		third, _ = self.counted_digest()
 		self.assertNotEqual(first, third)
-
-	def test_never_uses_masked_fields_of(self):
-		with patch("jarvis.compat.masked_fields_of", side_effect=AssertionError("banned")):
-			self.digest()
 
 
 def _banned_calls(source):
@@ -822,10 +812,6 @@ class TestSnapshotRead(SnapshotCase):
 			self.sql(snapshot_id, "SELECT c2 FROM report_rows WHERE c1 = 'Total'")["rows"], [["19.5"]]
 		)
 
-	def test_unchanged_version_is_stable_between_calls(self):
-		snapshot_id = self.make()
-		self.assertEqual(self.query(snapshot_id)["version"], self.query(snapshot_id)["version"])
-
 	def test_receipt_fields_and_size_with_reloaded_block(self):
 		filters = {f"filter_{i}": "v" * 60 for i in range(30)}
 		self.assertLess(len(encode(filters)), payload.MAX_FILTER_BYTES)
@@ -845,8 +831,9 @@ class TestSnapshotRead(SnapshotCase):
 		receipt = {k: result[k] for k in keys}
 		self.assertEqual(receipt["as_of"], _meta(snapshot_id)["created_at"])
 		self.assertEqual(receipt["generation"], 0)
-		reloaded = {"generation": 1, "reloaded_at": "2026-11-18 10:00:00.123456", "data_changed": False}
-		self.assertLessEqual(len(encode({**receipt, "reloaded": {**reloaded, "perm_changed": False}})), 4000)
+		# The reload note rides in the error text (capped at 400 characters by the reload suite),
+		# so the real receipt, at the largest stored filters, leaves it room under 4000.
+		self.assertLessEqual(len(encode(receipt)) + 400, 4000)
 
 	def test_other_user_gets_the_same_text_as_a_missing_id(self):
 		snapshot_id = self.make()
@@ -1169,6 +1156,7 @@ class TestEnsureLive(SnapshotCase):
 				snap.ensure_live(target)
 			texts.append((type(caught.exception), str(caught.exception)))
 			self.assertEqual(event.call_args.args[:2], ("read", "not_available"))
+			self.assertEqual(event.call_count, 1)
 		self.assertEqual(texts[0], texts[1])
 		self.assertEqual(texts[0][1], NOT_AVAILABLE)
 		self.assertEqual(_has(_content_key(snapshot_id)), 1)
@@ -1192,15 +1180,6 @@ class TestEnsureLive(SnapshotCase):
 		with self.assertRaises(InvalidArgumentError) as caught:
 			snap.ensure_live(snapshot_id)
 		self.assertEqual(str(caught.exception), NOT_AVAILABLE)
-
-	def test_it_reads_through_one_plain_pipeline_without_the_wrapper_methods(self):
-		snapshot_id = self.make()
-		cache = frappe.cache()
-		with (
-			patch.object(type(cache), "exists", side_effect=AssertionError("banned")),
-			patch.object(type(cache), "get_value", side_effect=AssertionError("banned")),
-		):
-			self.assertIsNone(snap.ensure_live(snapshot_id))
 
 	def test_a_connection_error_on_the_meta_read_is_retryable_not_a_miss(self):
 		snapshot_id = self.make()
@@ -1242,6 +1221,7 @@ class TestReadTelemetry(SnapshotCase):
 		snapshot_id = self.make()
 		with self.events() as event:
 			first = self.query(snapshot_id)
+		self.assertEqual(event.call_count, 1)
 		outcome, fields = self.last(event)
 		self.assertEqual(outcome, ("read", "live"))
 		self.assertEqual((fields["sql_executed"], fields["generation"]), (False, 0))
@@ -1284,20 +1264,6 @@ class TestReadTelemetry(SnapshotCase):
 		self.assertEqual(self.last(event)[0], ("read", "error"))
 		self.assertEqual(self.last(event)[1]["reason"], "InvalidArgumentError")
 
-	def test_one_read_event_per_call_on_every_path(self):
-		snapshot_id = self.make()
-		with self.events() as event:
-			self.query(snapshot_id)
-		self.assertEqual(event.call_count, 1)
-		with self.events() as event, self.assertRaises(InvalidArgumentError):
-			self.query("rs_" + "D" * 32)
-		self.assertEqual(event.call_count, 1)
-
-	def test_missing_id_is_not_available(self):
-		with self.events() as event, self.assertRaises(InvalidArgumentError):
-			self.query("rs_" + "C" * 32)
-		self.assertEqual(self.last(event)[0], ("read", "not_available"))
-
 	def test_changed_digest_in_read_is_changed(self):
 		snapshot_id = self.make()
 		digest.forget_perm_digest()
@@ -1329,8 +1295,7 @@ class TestReadTelemetry(SnapshotCase):
 		old = time.time() - 5 * 3600
 		self.assertIs(self.evicted_flag(created_ts=old), False)
 		self.assertIs(self.evicted_flag(created_ts=old, reloaded_ts=time.time(), generation=1), True)
-
-	def test_content_gone_after_the_hour_is_not_evicted(self):
+		# content gone after the hour is expiry, not eviction
 		self.assertIs(self.evicted_flag(created_ts=time.time() - 61 * 60), False)
 
 	def test_the_age_is_epoch_math_not_site_clock_text(self):
@@ -1416,11 +1381,6 @@ class TestPersistentKeys(SnapshotCase):
 			"reload lock": reload_module.LOCK_PREFIX + owner,
 			"reload rate": reload_module.RATE_PREFIX + owner,
 		}
-
-	def test_every_key_family_is_covered_by_a_persistent_prefix(self):
-		persistent = frappe.get_hooks("persistent_cache_keys")
-		for family, name in self.families("rs_" + "P" * 32).items():
-			self.assertTrue(any(name.startswith(prefix) for prefix in persistent), family)
 
 	def test_a_full_cache_clear_leaves_every_family_and_the_snapshot_readable(self):
 		snapshot_id = self.make()

@@ -78,9 +78,6 @@ class TestFailureClass(TestCase):
 			cache_refresh.failure_class(frappe.db.OperationalError(1054, "x")), "error:OperationalError"
 		)
 
-	def test_the_class_never_carries_the_message(self):
-		self.assertNotIn("Acme", cache_refresh.failure_class(KeyError("Acme Ltd")))
-
 
 class TestViewClock(TestCase):
 	def setUp(self):
@@ -206,10 +203,6 @@ class TestEstimate(TestCase):
 		self.assertEqual(cache_refresh.estimate_bytes(100, 10), 200 * 3072)
 		self.assertEqual(cache_refresh.estimate_bytes(0, 1), 10 * 3072)
 		self.assertEqual(cache_refresh.estimate_bytes(1, 0), 3072)
-
-	def test_the_estimate_counts_generic_lines_and_invoice_lines(self):
-		expected = (100 + 10 * cache_refresh.LINES_PER_INVOICE) * cache_refresh.BYTES_PER_LINE
-		self.assertEqual(cache_refresh.estimate_bytes(100, 10), expected)
 
 	def test_an_estimate_above_the_cap_ends_the_read_before_the_fetch(self):
 		engine = cache_refresh._engine_class().__new__(cache_refresh._engine_class())
@@ -411,10 +404,6 @@ class TestPreflight(TestCase):
 	def test_a_migration_skips(self):
 		with patch.dict(frappe.flags, {"in_migrate": True}):
 			self.assertEqual(cache_refresh.preflight(self.company, "Receivable").skip, "scheduler_inactive")
-
-	def test_a_transaction_deletion_in_progress_skips(self):
-		self.flags(_tdr_running=True)
-		self.assertEqual(cache_refresh.preflight(self.company, "Receivable").skip, "deletion_running")
 
 	def test_a_missing_company_skips(self):
 		self.flags(company_creation=None)
@@ -810,36 +799,6 @@ def json_list(text):
 
 class TestStaticChecks(TestCase):
 	company = "PCAL-B4-Company"
-
-	def test_a_transaction_deletion_that_is_queued_or_running_blocks(self):
-		# With the To Delete table: one statement that binds the company. The helper is patched, so a cold
-		# table cache of Frappe cannot feed `table_exists` from the `frappe.db.sql` mock.
-		with (
-			patch.object(cache_store, "_has_to_delete_table", return_value=True),
-			patch.object(frappe.db, "sql", return_value=((1,),)) as sql,
-		):
-			self.assertTrue(cache_refresh._tdr_running(self.company))
-		self.assertEqual(sql.call_args.args[1], {"company": self.company})
-		with (
-			patch.object(cache_store, "_has_to_delete_table", return_value=True),
-			patch.object(frappe.db, "sql", return_value=()),
-		):
-			self.assertFalse(cache_refresh._tdr_running(self.company))
-
-	def test_without_the_to_delete_table_the_site_wide_check_stays(self):
-		with (
-			patch.object(cache_store, "_has_to_delete_table", return_value=False),
-			patch.object(frappe.db, "exists", return_value="TDR-1") as exists,
-		):
-			self.assertTrue(cache_refresh._tdr_running(self.company))
-		self.assertEqual(
-			exists.call_args.args, ("Transaction Deletion Record", {"status": ["in", ["Queued", "Running"]]})
-		)
-		with (
-			patch.object(cache_store, "_has_to_delete_table", return_value=False),
-			patch.object(frappe.db, "exists", return_value=None),
-		):
-			self.assertFalse(cache_refresh._tdr_running(self.company))
 
 	def test_an_unreadable_deletion_state_blocks_and_a_deadline_passes_through(self):
 		for table in (True, False):

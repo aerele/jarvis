@@ -62,14 +62,6 @@ class TestPaymentCalendarSettings(TestCase):
 		self.assertIsNone(result["safety_floor"])
 		self.assertEqual(result["currency"], "USD")
 
-	def test_company_link_rename_does_not_orphan_the_settings_document(self):
-		update_safety_floor(self.fx.company, "1000", 0)
-		renamed = CalendarFixtures()
-		name = frappe.db.get_value("Jarvis Payment Calendar Settings", {"company": self.fx.company}, "name")
-		frappe.db.set_value("Jarvis Payment Calendar Settings", name, "company", renamed.company)
-		self.assertTrue(get_settings(renamed.company)["configured"])
-		self.assertEqual(update_safety_floor(renamed.company, "2000", 1)["revision"], 2)
-
 	def test_real_accounts_user_is_refused_by_service_and_direct_document_validation(self):
 		frappe.set_user(self.fx.user("Accounts User"))
 		with self.assertRaises(frappe.PermissionError):

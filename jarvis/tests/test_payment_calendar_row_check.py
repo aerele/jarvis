@@ -111,13 +111,10 @@ class TestCheckRows(RowCheckCase):
 		names.assert_not_called()
 		report.assert_not_called()
 		proof.assert_not_called()
-
-	def test_only_the_given_vouchers_and_parties_are_looked_up(self):
-		with patch(VISIBLE_NAMES, wraps=access.visible_names) as names:
-			self.check(rows=self.rows[:1], parties=[("Supplier", self.fx.supplier)])
-		asked = {call.args[0]: set(call.args[1]) for call in names.call_args_list}
-		voucher = self.rows[0]["voucher_no"]
-		self.assertEqual(asked, {"Purchase Invoice": {voucher}, "Supplier": {self.fx.supplier}})
+		# A party-only check still runs, but without the row proof.
+		with patch("frappe.desk.query_report.get_filtered_data") as proof:
+			self.check(rows=[], parties=[("Supplier", self.fx.supplier)])
+		proof.assert_not_called()
 
 	def test_party_pairs_may_be_lists(self):
 		other = self.supplier("ListPair")
@@ -125,11 +122,6 @@ class TestCheckRows(RowCheckCase):
 		self.check(rows=[], parties=[["Supplier", other]])
 		with self.hook("Supplier"), self.assertRaises(ScopeChanged):
 			self.check(rows=[], parties=[["Supplier", other]])
-
-	def test_a_party_only_check_skips_the_proof(self):
-		with patch("frappe.desk.query_report.get_filtered_data") as proof:
-			self.check(rows=[], parties=[("Supplier", self.fx.supplier)])
-		proof.assert_not_called()
 
 	def test_a_hidden_voucher_refuses_the_whole_check(self):
 		DENIED.add(self.rows[1]["voucher_no"])
@@ -235,12 +227,6 @@ class TestCheckRows(RowCheckCase):
 		for error in (frappe.DoesNotExistError("gone"), frappe.PermissionError("hidden")):
 			with self.subTest(type(error).__name__), patch.object(frappe, "get_list", side_effect=error):
 				self.assertEqual(visible_names("Purchase Invoice", self.pi), set())
-
-	def test_the_public_entry_point_is_the_same_check(self):
-		DENIED.add(self.rows[0]["voucher_no"])
-		with self.hook("Purchase Invoice"), self.assertRaises(ScopeChanged):
-			access.verify_returned_rows(self.scope, "Payable", self.columns, self.rows)
-		self.assertIsNone(access.verify_returned_rows(self.scope, "Payable", self.columns, []))
 
 
 class TestValidateResultVisibility(RowCheckCase):

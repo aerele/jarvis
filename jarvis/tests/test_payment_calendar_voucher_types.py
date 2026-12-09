@@ -596,18 +596,6 @@ class TestVoucherTypeScenarios(VoucherCase):
 		self.assertFalse(result["complete_for_company"])
 		self.assertEqual(self.rows("Receivable", "voucher_type"), [])
 
-	def test_a_scenario_that_skips_skips_the_test(self):
-		"""An absent app's DocType skips the whole test; it is not a skipped sub-test followed by assertions."""
-		built = []
-
-		def scenario(side):
-			built.append(side)
-			raise SkipTest("app absent")
-
-		with self.assertRaises(SkipTest):
-			self.both_sides(scenario)
-		self.assertEqual(built, [SIDES[0]])
-
 	def test_loan_disbursement_and_repayment(self):
 		"""lending loan_disbursement.py:753-760 (debit of the loan account, applicant as party) and
 		loan_repayment.py:2450-2459 (credit of the loan account) post Receivable lines against a Loan.

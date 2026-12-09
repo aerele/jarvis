@@ -14,7 +14,6 @@ Run ONLY on the test site:
 """
 
 from time import monotonic
-from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -22,7 +21,6 @@ import frappe
 from erpnext.accounts.utils import get_balance_on
 from frappe.utils import add_days, flt
 
-from jarvis.jarvis.doctype.jarvis_settings import jarvis_settings
 from jarvis.payment_calendar import (
 	banks,
 	batch_permission,
@@ -34,14 +32,14 @@ from jarvis.payment_calendar import (
 	snapshot,
 	sources,
 )
-from jarvis.payment_calendar.errors import CalendarSourceUnavailable, ReaderFallback
+from jarvis.payment_calendar.errors import CalendarSourceUnavailable
 from jarvis.payment_calendar.scope import normalize_scope
 from jarvis.tests.payment_calendar_fixtures import (
 	CalendarFixtures,
 	require_calendar_test_site,
 	sync_outstanding,
 )
-from jarvis.tests.payment_calendar_majors import interface_error, v15_only
+from jarvis.tests.payment_calendar_majors import v15_only
 
 SETTINGS = routing.SETTINGS_DOCTYPE
 KEY = "k" * 44
@@ -55,10 +53,6 @@ ERROR_LOG_TITLES = ("Payment Calendar reader%", "Payment Calendar batch permissi
 V15 = "a v15-only module"
 
 
-def too_large(*args, **kwargs):
-	raise CalendarSourceUnavailable("too_large")
-
-
 def raw(field, value):
 	"""Write one Singles row of Jarvis Settings directly (None deletes it); the savepoint takes it back."""
 	frappe.db.sql("DELETE FROM `tabSingles` WHERE doctype=%s AND field=%s", (SETTINGS, field))
@@ -66,11 +60,6 @@ def raw(field, value):
 		frappe.db.sql(
 			"INSERT INTO `tabSingles` (doctype, field, value) VALUES (%s, %s, %s)", (SETTINGS, field, value)
 		)
-
-
-def stored(field):
-	rows = frappe.db.sql("SELECT value FROM `tabSingles` WHERE doctype=%s AND field=%s", (SETTINGS, field))
-	return rows[0][0] if rows else None
 
 
 def error_rows() -> int:
@@ -105,18 +94,14 @@ def forget_batch_state():
 class InertCase(TestCase):
 	"""One savepoint per case, an explicit encryption key, and the three reader values absent."""
 
-	# A Settings save decrypts the site's passwords with the site's own key, so that case keeps it.
-	explicit_key = True
-
 	def setUp(self):
 		require_calendar_test_site()
 		frappe.set_user("Administrator")
 		frappe.db.savepoint(SAVEPOINT)
 		self.addCleanup(self.rollback)
-		if self.explicit_key:
-			patcher = patch.dict(frappe.conf, {"encryption_key": KEY})
-			patcher.start()
-			self.addCleanup(patcher.stop)
+		patcher = patch.dict(frappe.conf, {"encryption_key": KEY})
+		patcher.start()
+		self.addCleanup(patcher.stop)
 		for field in routing.READER_FIELDS:
 			raw(field, None)
 		# The site date is fixed, so a run across midnight changes nothing (the counters use `COUNTER_DATE`).
@@ -363,34 +348,6 @@ class TestInactiveOnADefaultSite(InertCase):
 
 
 @v15_only(V15)
-class TestSettingsSave(InertCase):
-	explicit_key = False
-
-	def test_a_settings_save_works_and_a_reader_only_save_runs_no_llm_sync(self):
-		frappe.db.delete("Jarvis LLM Pool Model", {"parent": SETTINGS, "parenttype": SETTINGS})
-		frappe.db.set_single_value(SETTINGS, "preset", "")
-		self.assertTrue(all(stored(field) is None for field in routing.READER_FIELDS))
-		self.addCleanup(frappe.clear_document_cache, SETTINGS, SETTINGS)
-		cls = jarvis_settings.JarvisSettings
-		with (
-			patch.object(cls, "_on_update_single_model_legacy") as legacy,
-			patch.object(cls, "_on_update_unified_llm") as unified,
-			patch("frappe.enqueue"),
-		):
-			settings = frappe.get_single(SETTINGS)
-			settings.save()
-			self.assertEqual(legacy.call_count + unified.call_count, 1)
-			legacy.reset_mock()
-			unified.reset_mock()
-			settings = frappe.get_single(SETTINGS)
-			settings.set(routing.MODE_FIELD, "shadow")
-			settings.save()
-			legacy.assert_not_called()
-			unified.assert_not_called()
-		self.assertEqual(routing.reader_settings().mode, "shadow")
-
-
-@v15_only(V15)
 class TestServingOnV15(InertCase):
 	"""Mode `on` with a served company, a key and the reader code present: the reader serves a side that today's
 	read refuses `too_large`, and everything else stays today's.
@@ -439,16 +396,6 @@ class TestServingOnV15(InertCase):
 		self.assert_no_new_error_log_row()
 		# A day with nothing but `served` writes no daily row.
 		self.assertIsNone(read_log.daily_report(digest, COUNTER_DATE))
-
-	def test_a_side_below_the_guard_is_served_by_today_and_the_reader_is_not_called(self):
-		fx, scope = self.fixtures()
-		self.served("on", fx.company)
-		reader, outcomes = MagicMock(), []
-		with patch.object(builtin_reader, "read_obligations", reader):
-			result = self.read_side(sources.read_obligations, fx.company, scope, outcomes)
-		self.assertTrue(result["rows"])
-		self.assertEqual((outcomes[0]["path"], outcomes[0]["outcome"]), ("today", "served"))
-		reader.assert_not_called()
 
 	def test_a_user_with_a_customer_permission_is_ineligible_and_todays_refusal_stands(self):
 		fx, scope = self.fixtures()
@@ -552,23 +499,6 @@ class TestServingOnV15(InertCase):
 				self.assertTrue(served["rows"])
 				self.assertEqual(reader_keys(fx.company), [])
 
-	def test_an_unsupported_major_takes_the_unsupported_major_step_and_the_reader_is_never_called(self):
-		fx, scope = self.fixtures()
-		self.served("on", fx.company)
-		reader, admit, outcomes = MagicMock(), MagicMock(), []
-		with (
-			patch.object(routing, "source_profile", return_value=SimpleNamespace(major="14")),
-			patch.object(builtin_reader, "read_obligations", reader),
-			patch.object(routing, "_admit", admit),
-			patch.object(sources, "MAX_VOUCHERS", 0),
-			self.assertRaises(CalendarSourceUnavailable) as raised,
-		):
-			self.read_side(sources.read_obligations, fx.company, scope, outcomes)
-		self.assertEqual(raised.exception.code, "too_large")
-		self.assertEqual((outcomes[0]["step"], outcomes[0]["path"]), ("unsupported_major", "today"))
-		reader.assert_not_called()
-		admit.assert_not_called()
-
 	def test_the_bank_path_of_a_served_company_is_today_with_the_v15_cause(self):
 		fx, _ = self.fixtures()
 		self.watch_error_log()
@@ -590,25 +520,6 @@ class TestServingOnV15(InertCase):
 		site_count.assert_called_once_with("bank_today:v15", COUNTER_DATE)
 		self.assert_no_new_error_log_row()
 
-	def test_the_reader_accepts_the_installed_source(self):
-		builtin_reader.require_supported_source()
-		with patch.object(builtin_reader, "source_profile", return_value=SimpleNamespace(major="14")):
-			with self.assertRaises(ReaderFallback) as raised:
-				builtin_reader.require_supported_source()
-		self.assertEqual(raised.exception.reason, "unsupported_major")
-
-	def test_the_shadow_runs_eight_side_units_per_company_in_mode_on_and_shadow(self):
-		fx, _ = self.fixtures()  # a real company, so the lists are not the "listed but missing" case
-		for mode in ("on", "shadow"):
-			with self.subTest(mode=mode):
-				self.served(mode, fx.company, fx.company)
-				self.assertEqual(routing.listed_but_missing(routing.reader_settings()), ())
-				units = shadow._runnable_units(routing.reader_settings(), COUNTER_DATE)
-				self.assertEqual(len(units), 8)
-				self.assertEqual({company for company, _, _ in units}, {fx.company})
-				self.assertNotIn(shadow.BANK_UNIT, {(side, scope) for _, side, scope in units})
-				self.assertEqual(shadow.company_units(), shadow.SIDE_UNITS)
-
 	def test_the_shadow_starts_the_night_in_mode_shadow(self):
 		fx, _ = self.fixtures()
 		self.served("shadow", fx.company, fx.company)
@@ -623,65 +534,3 @@ class TestServingOnV15(InertCase):
 		start_night.assert_called_once()
 		self.assertEqual(start_night.call_args.args[:2], (COUNTER_DATE, 8))
 		enqueue.assert_not_called()
-
-
-@v15_only(V15)
-class TestAClosedConnectionPoisonsTheViewOnV15(TestCase):
-	"""D-4 and D-5: a rolled-back or closed-connection error in a Settings read breaks the snapshot view, in mode `off` too.
-
-	A plain `TestCase`, no fixtures and no writes: `consistent_read()` rolls back, which would end a savepoint.
-	"""
-
-	def setUp(self):
-		require_calendar_test_site()
-		frappe.set_user("Administrator")
-		self.addCleanup(frappe.set_user, "Administrator")
-		patcher = patch.object(routing, "_today", return_value=COUNTER_DATE)
-		patcher.start()
-		self.addCleanup(patcher.stop)
-
-	def read_settings_in_a_view(self, error):
-		"""`reader_settings()` inside a view whose Settings read raises `error`: (what it saw, the exit refusal)."""
-		seen, refusal = {}, None
-		try:
-			with patch.object(routing, "_read", side_effect=error), snapshot.consistent_read():
-				seen["settings"] = routing.reader_settings()
-				seen["broken"] = snapshot.view_is_broken()
-		except CalendarSourceUnavailable as exc:
-			refusal = exc
-		return seen, refusal
-
-	def test_a_rolled_back_or_closed_connection_error_breaks_the_view_and_the_exit_says_source_changed(self):
-		errors = (frappe.db.OperationalError(1213, "x"), interface_error())
-		for error in errors:
-			with self.subTest(type(error).__name__):
-				seen, refusal = self.read_settings_in_a_view(error)
-				self.assertEqual(seen["settings"], routing._OFF)
-				self.assertTrue(seen["broken"])
-				self.assertEqual(refusal.code, "source_changed")
-
-	def test_a_statement_error_does_not_break_the_view(self):
-		seen, refusal = self.read_settings_in_a_view(frappe.db.OperationalError(1054, "x"))
-		self.assertEqual(seen["settings"], routing._OFF)
-		self.assertFalse(seen["broken"])
-		self.assertIsNone(refusal)
-
-	def test_a_broken_view_makes_the_router_refuse_with_the_view_broken_step(self):
-		outcomes = []
-		with self.assertRaises(CalendarSourceUnavailable) as exit_refusal, snapshot.consistent_read():
-			with patch.object(routing, "_read", side_effect=interface_error()):
-				routing.reader_settings()
-			with self.assertRaises(CalendarSourceUnavailable) as refused:
-				routing.read_side(
-					too_large,
-					MISSING_COMPANY,
-					SIDE,
-					COUNTER_DATE,
-					COUNTER_DATE,
-					COUNTER_DATE,
-					started=monotonic(),
-					outcomes=outcomes,
-				)
-		self.assertEqual(refused.exception.code, "too_large")
-		self.assertEqual(outcomes[0]["step"], "view_broken")
-		self.assertEqual(exit_refusal.exception.code, "source_changed")

@@ -229,14 +229,6 @@ class TestPaymentCalendarStore(TestCase):
 			with self.assertRaises(SnapshotExpired):
 				store.load_part(actor, name, "status")
 
-	def test_complete_result_is_bounded_to_five_minutes(self):
-		sid = self.complete()
-		self.assertEqual(store.load_result(self.actor, sid), self.assembled)
-		keys = [store._key(self.actor, sid, "status"), *self.stored_keys(self.actor, sid)[1:]]
-		for key in keys:
-			self.assertGreater(frappe.cache.ttl(key), 0)
-			self.assertLessEqual(frappe.cache.ttl(key), 300)
-
 	def test_late_publish_after_purge_cannot_resurrect_financial_data(self):
 		sid, _ = self.admit()
 		self.assertTrue(store.mark_running(self.actor, sid))
@@ -356,15 +348,6 @@ class TestPaymentCalendarStore(TestCase):
 	def test_actor_mismatch_is_refused_before_admission(self):
 		with self.assertRaises(ValueError):
 			store.admit(self.other, self.digest, self.scope, "permission-fingerprint")
-
-	def test_result_eviction_never_becomes_an_empty_financial_result(self):
-		for part in ("status", "payable"):
-			with self.subTest(evicted=part):
-				sid = self.complete(digest=sha256(part.encode() + uuid4().bytes).hexdigest())
-				frappe.cache.expire(store._part_key(self.actor, sid, part), 0)
-				self.assertIsNone(store.load_result(self.actor, sid))
-				with self.assertRaises(SnapshotExpired):
-					store.load_part(self.actor, sid, part)
 
 	def test_public_status_names_the_id_by_the_callers_key(self):
 		sid, _ = self.admit()

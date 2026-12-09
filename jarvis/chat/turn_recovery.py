@@ -48,6 +48,19 @@ _RECOVERY_CEILING_MINUTES = 60
 # duplicating (and risking drift from) the literal string.
 CEILING_ERROR_MESSAGE = "Run did not finish within the recovery window."
 
+# A turn whose run was cut (a gateway restart, a crash, a roll) and that will never finish:
+# the session is idle and its transcript stopped moving. The partial text stays on the row.
+# turn_error_rules.mjs matches this exact text (and the older "Jarvis was restarted..." rows). No product
+# name: a site may rename its assistant.
+RESTART_ERROR_MESSAGE = "Your assistant was restarted while answering, so this answer did not finish. Please send your message again."
+# The quick-fail waits this long after the park, and needs two looks this far apart that both
+# saw the session idle and the transcript unchanged: the gateway resumes a cut run after a restart,
+# and the resume may start a little after boot.
+_QUICK_FAIL_MIN_AGE_S = 240
+_QUICK_FAIL_LOOK_GAP_S = 120
+_LOOK_TTL_S = 2 * 60 * 60
+_COMPACTING_TTL_S = 60 * 60
+
 # Spike-alarm thresholds (recovery_rate_watch): a sustained high recovered
 # rate over the last 24h means the never-error machinery is quietly
 # compensating for a sick gateway. Both must hold - the count guard (>=5)
@@ -133,15 +146,40 @@ def _latest_assistant_raw(messages: list, *, min_seq: int = 0, max_seq: int | No
 
 _TOOL_STOP_REASONS = {"tooluse", "tool_use", "tool_calls", "toolcalls"}
 _TOOL_BLOCK_TYPES = {"toolcall", "tool_call", "tooluse", "tool_use"}
+# A run the gateway stopped: the committed fragment is not an answer.
+_CUT_STOP_REASONS = {"aborted", "error"}
+# the gateway's own notices for a session it could not resume after a restart (2026.9.3 and
+# 2026.11.10). Never delivered to the customer as the answer.
+_RESTART_NOTICES = (
+	"couldn't continue this session after a gateway restart",
+	"gateway restarted, but this run could not resume",
+)
 
 
-def tail_proves_run_ended(messages: list, *, min_seq: int = 0, max_seq: int | None = None) -> bool:
-	"""Does the windowed transcript hold positive proof the run ENDED (not merely that
-	an assistant message exists)? True only when the NEWEST message in the window is an
-	assistant message that carries a ``stopReason`` other than a tool-use one and has no
-	tool-call block. Narration written before a tool call (``stopReason`` ``toolUse``),
-	a message with no ``stopReason``, or any later tool result / user message in the
-	window means the run may still be working, so the answer is False (#2583)."""
+def _is_restart_notice(m: dict) -> bool:
+	text = _message_text(m).lower()
+	return any(n in text for n in _RESTART_NOTICES)
+
+
+def _message_text(m: dict) -> str:
+	content = m.get("content")
+	if isinstance(content, str):
+		return content
+	parts = []
+	if isinstance(content, list):
+		parts = [b.get("text") for b in content if isinstance(b, dict) and isinstance(b.get("text"), str)]
+	if isinstance(m.get("text"), str):
+		parts.append(m["text"])
+	return "\n".join(parts)
+
+
+def tail_verdict(messages: list, *, min_seq: int = 0, max_seq: int | None = None) -> str:
+	"""How the windowed transcript ends: ``"ended"`` when the NEWEST message is an assistant reply
+	with a normal stop (a ``stopReason`` that is not a tool-use one, not ``aborted`` or ``error``,
+	and no tool-call block); ``"cut"`` when it is a fragment the gateway stopped (``aborted`` or
+	``error``) or the gateway's could-not-resume notice; ``"running"`` for anything else (narration
+	before a tool call, no ``stopReason``, a tool result or user message last, an empty window):
+	the run may still be working. Only ``"ended"`` may be delivered as a complete answer."""
 	metadata_key = get_profile().message_metadata_key
 
 	def seq(m):
@@ -155,19 +193,81 @@ def tail_proves_run_ended(messages: list, *, min_seq: int = 0, max_seq: int | No
 		and not (max_seq is not None and seq(m) > max_seq)
 	]
 	if not window:
-		return False
+		return "running"
 	last = max(window, key=seq)
 	if (last.get("role") or "").lower() != "assistant":
-		return False
+		return "running"
+	if _is_restart_notice(last):
+		return "cut"
 	reason = str(last.get("stopReason") or "").strip().lower()
+	if reason in _CUT_STOP_REASONS:
+		return "cut"
 	if not reason or reason in _TOOL_STOP_REASONS:
-		return False
+		return "running"
 	content = last.get("content")
 	if isinstance(content, list):
 		for b in content:
 			if isinstance(b, dict) and str(b.get("type") or "").lower() in _TOOL_BLOCK_TYPES:
-				return False
-	return True
+				return "running"
+	return "ended"
+
+
+def tail_proves_run_ended(messages: list, *, min_seq: int = 0, max_seq: int | None = None) -> bool:
+	"""Does the windowed transcript hold positive proof the run ENDED with a complete answer?
+	``tail_verdict == "ended"``: a fragment the gateway aborted is not an end."""
+	return tail_verdict(messages, min_seq=min_seq, max_seq=max_seq) == "ended"
+
+
+def transcript_max_seq(messages: list) -> int:
+	"""The newest seq in a transcript read (0 when there is none): a resume writes past it."""
+	metadata_key = get_profile().message_metadata_key
+	best = 0
+	for m in messages or []:
+		value = ((m or {}).get(metadata_key) or {}).get("seq", 0) if isinstance(m, dict) else 0
+		if isinstance(value, int) and not isinstance(value, bool) and value > best:
+			best = value
+	return best
+
+
+def note_idle_look(key: str, max_seq: int, now: float | None = None, *, gap_s: float | None = None) -> bool:
+	"""Record one look that saw the session idle with the transcript at ``max_seq``. True when an
+	earlier look, at least ``gap_s`` (default ``_QUICK_FAIL_LOOK_GAP_S``) ago, saw the same
+	``max_seq``: the run is not coming back. A changed transcript starts the clock again. Kept
+	in the cache, so it survives a pump hop or a cron cycle."""
+	import json
+	import time
+
+	now = time.time() if now is None else now
+	cache_key = f"jarvis:recovery_look:{key}"
+	cache = frappe.cache()
+	prior = None
+	try:
+		# expires=True: v15 keeps a miss in the request-local cache, so a later look in the
+		# same process would never see the stamp written to Redis.
+		raw = cache.get_value(cache_key, expires=True)
+		prior = json.loads(raw) if isinstance(raw, str | bytes) else raw
+	except Exception:
+		prior = None
+	if isinstance(prior, dict) and prior.get("seq") == max_seq and isinstance(prior.get("at"), int | float):
+		return now - prior["at"] >= (_QUICK_FAIL_LOOK_GAP_S if gap_s is None else gap_s)
+	cache.set_value(cache_key, json.dumps({"seq": max_seq, "at": now}), expires_in_sec=_LOOK_TTL_S)
+	return False
+
+
+def forget_idle_looks(key: str) -> None:
+	frappe.cache().delete_value(f"jarvis:recovery_look:{key}")
+
+
+def mark_compacting(message_name: str) -> None:
+	"""The run is compacting its context and the gateway retries it: the session can read idle in
+	between, so the quick-fail leaves this row to the ceiling."""
+	frappe.cache().set_value(
+		f"jarvis:recovery_compacting:{message_name}", 1, expires_in_sec=_COMPACTING_TTL_S
+	)
+
+
+def _is_compacting(message_name: str) -> bool:
+	return bool(frappe.cache().get_value(f"jarvis:recovery_compacting:{message_name}", expires=True))
 
 
 def _latest_assistant_text(messages: list, *, min_seq: int = 0, max_seq: int | None = None) -> str:
@@ -339,6 +439,10 @@ def _finalize(
 			title="turn_recovery: wiki nudge enqueue failed",
 			message=frappe.get_traceback(),
 		)
+	# In-chat preference suggestion card (never raises; gates re-check in the job).
+	from jarvis.learning import preference_suggest
+
+	preference_suggest.enqueue_offer(conv, owner, "recovered")
 
 
 def _admission_settle_conv(conversation: str, state: str, error: str | None = None) -> None:
@@ -362,15 +466,13 @@ def _error_clear(row: dict, message: str) -> bool:
 	commit (inside the side effects) - a retry's fresh `_conditional_clear` call
 	would then see the row already cleared, return False, and SKIP the side
 	effects that never actually ran on the failed attempt."""
-	return _conditional_clear(
-		row["name"],
-		{
-			"streaming": 0,
-			"recovering": 0,
-			"error": message,
-			"was_recovered": 1,
-		},
-	)
+	fields = {
+		"streaming": 0,
+		"recovering": 0,
+		"error": message,
+		"was_recovered": 1,
+	}
+	return _conditional_clear(row["name"], fields)
 
 
 def _error_side_effects(row: dict, message: str) -> None:
@@ -396,13 +498,17 @@ def _error_side_effects(row: dict, message: str) -> None:
 
 
 def _active_map(sess: AgentSession) -> dict:
-	"""One sessions.list per cycle -> {session_key: hasActiveRun}. Replaces the
-	per-row is_run_active call (#13)."""
+	"""One sessions.list per cycle -> {session_key: active} for the LISTED sessions (a key that
+	is missing is unknown: the list is paged). Replaces the per-row is_run_active call (#13).
+	2026.9.3 leaves ``hasActiveRun`` out when it has no value: the row's own status decides."""
 	res = sess._request("sessions.list", {}, timeout_s=10)
 	out = {}
 	for s in (res.get("payload") or {}).get("sessions") or []:
 		if s.get("key"):
-			out[s["key"]] = bool(s.get("hasActiveRun"))
+			if "hasActiveRun" in s:
+				out[s["key"]] = bool(s.get("hasActiveRun"))
+			else:
+				out[s["key"]] = s.get("status") in ("running", "queued")
 	return out
 
 
@@ -591,35 +697,114 @@ def _window_media_urls(
 	return out
 
 
-def _recover_one(sess: AgentSession, row: dict, active: dict) -> str:
+def _recover_one(sess: AgentSession, row: dict, active: dict, *, quick_fail: bool = True) -> str:
 	"""Drive one eligible (latest-per-conversation) recovering row. Returns
-	'finalized' | 'active' | 'waiting'. Ceiling/error is handled by the caller
-	and the unconditional backstop, not here."""
+	'finalized' | 'active' | 'waiting' | 'errored'. The ceiling is handled by the caller.
+
+	A complete answer (``tail_verdict == "ended"``) is finalized. A cut one is never delivered
+	as complete: once the quick-fail holds (``_quick_fail_due``) it is errored with
+	``RESTART_ERROR_MESSAGE``, its partial text kept; until then it waits."""
 	from jarvis.chat.collaboration import is_collaborative
 
 	if is_collaborative(row.get("conversation")):
 		return "waiting"
 	session_key = row["session_key"]
-	# Absent from sessions.list -> treat as not-active, but only finalize when
-	# the transcript actually has content (#9: never finalize from a stale
-	# snapshot just because a row vanished from the gateway's in-memory list).
 	if active.get(session_key, False):
+		forget_idle_looks(row["name"])
 		return "active"
 	# Raw transcript (sessions.get), NOT chat.history -> no max_chars truncation (#1).
 	messages = sess.get_session_messages(session_key, limit=50)
 	min_seq = row.get("agent_seq_watermark") or 0
 	max_seq = _next_turn_watermark(row["conversation"], row["seq"])
-	raw = _latest_assistant_raw(messages, min_seq=min_seq, max_seq=max_seq)
-	text, rels, marker_count = egress_rules.redact_final_with_media(raw)
-	# Finalize on real text OR when a MEDIA: marker was stripped to empty — a
-	# media-only reply IS real output (not "no output yet"), so finalize with the
-	# stripped text ("" when marker-only) to ensure the raw marker never lingers in
-	# stored content. Finalize checks the window's gateway blocks before delivery.
-	if text or marker_count:
-		urls = _window_media_urls(messages, min_seq=min_seq, max_seq=max_seq, message_id=row["name"])
-		_finalize(row, text, media_rels=rels, media_urls=urls, marker_count=marker_count)
-		return "finalized"
-	return "waiting"  # genuinely no output yet; the ceiling backstop bounds the wait
+	verdict = tail_verdict(messages, min_seq=min_seq, max_seq=max_seq)
+	if verdict == "ended":
+		raw = _latest_assistant_raw(messages, min_seq=min_seq, max_seq=max_seq)
+		text, rels, marker_count = egress_rules.redact_final_with_media(raw)
+		# Finalize on real text OR when a MEDIA: marker was stripped to empty — a
+		# media-only reply IS real output (not "no output yet"), so finalize with the
+		# stripped text ("" when marker-only) to ensure the raw marker never lingers in
+		# stored content. Finalize checks the window's gateway blocks before delivery.
+		if text or marker_count:
+			forget_idle_looks(row["name"])
+			urls = _window_media_urls(messages, min_seq=min_seq, max_seq=max_seq, message_id=row["name"])
+			_finalize(row, text, media_rels=rels, media_urls=urls, marker_count=marker_count)
+			return "finalized"
+		return "waiting"
+	if not quick_fail or not _quick_fail_due(row, session_key in active, messages):
+		return "waiting"
+	partial = _partial_text(messages, min_seq=min_seq, max_seq=max_seq)
+	if _error_clear(row, RESTART_ERROR_MESSAGE):
+		forget_idle_looks(row["name"])
+		if partial:
+			# The cut answer stays visible above the error, only where nothing streamed into the row.
+			msg = frappe.qb.DocType(MSG)
+			(
+				frappe.qb.update(msg)
+				.set(msg.content, partial)
+				.where(msg.name == row["name"])
+				.where((msg.content.isnull()) | (msg.content == ""))
+			).run()
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- before the publish below
+		_error_side_effects(row, RESTART_ERROR_MESSAGE)
+	return "errored"
+
+
+def _quick_fail_due(row: dict, listed: bool, messages: list) -> bool:
+	"""May a parked turn whose run did not end be errored now, before the 60-minute ceiling?
+	All of: the session is LISTED and idle (a session missing from a paged ``sessions.list`` is
+	unknown, not idle); the row was parked ``_QUICK_FAIL_MIN_AGE_S`` ago; two looks
+	``_QUICK_FAIL_LOOK_GAP_S`` apart saw the same transcript (a restart resume writes past it);
+	the park is not a context compaction (the gateway retries those); and no live Turn row owns
+	the message (the relay pump settles its own turns)."""
+	if not listed or _is_compacting(row["name"]):
+		return False
+	started = row.get("recovery_started_at")
+	if not started or _age_minutes(started) * 60 < _QUICK_FAIL_MIN_AGE_S:
+		return False
+	if _pump_owns(row["name"]):
+		return False
+	return note_idle_look(row["name"], transcript_max_seq(messages))
+
+
+def _pump_owns(message_name: str) -> bool:
+	from jarvis.chat import turn_state
+
+	return bool(
+		frappe.db.exists(
+			turn_state.TURN,
+			{"assistant_message": message_name, "state": ("in", turn_state.NONTERMINAL_STATES)},
+		)
+	)
+
+
+def partial_raw(messages: list, *, min_seq: int = 0, max_seq: int | None = None) -> str:
+	"""The cut answer's RAW text: the newest windowed assistant text, leaving out the gateway's
+	could-not-resume notice (it is not the customer's answer)."""
+	kept = [m for m in messages or [] if not (isinstance(m, dict) and _is_restart_notice(m))]
+	metadata_key = get_profile().message_metadata_key
+
+	def seq(m):
+		return ((m or {}).get(metadata_key) or {}).get("seq", 0)
+
+	window = [
+		m
+		for m in kept
+		if isinstance(m, dict)
+		and (m.get("role") or "").lower() == "assistant"
+		and not (min_seq > 0 and seq(m) <= min_seq)
+		and not (max_seq is not None and seq(m) > max_seq)
+	]
+	if window:
+		newest = max(window, key=seq)
+		# Narration written before a tool call is a step, not the start of an answer.
+		if str(newest.get("stopReason") or "").strip().lower() in _TOOL_STOP_REASONS:
+			return ""
+	return _latest_assistant_raw(kept, min_seq=min_seq, max_seq=max_seq)
+
+
+def _partial_text(messages: list, *, min_seq: int = 0, max_seq: int | None = None) -> str:
+	"""``partial_raw``, delivered form (redacted, MEDIA markers stripped): kept on the errored row."""
+	return egress_rules.redact_final_with_media(partial_raw(messages, min_seq=min_seq, max_seq=max_seq))[0]
 
 
 def _next_turn_watermark(conversation: str, seq: int) -> int | None:
@@ -683,7 +868,8 @@ def recover_now(conversation_id: str) -> str:
 	try:
 		with _recovery_connection(gateway_url) as sess:
 			active = {row["session_key"]: sess.is_run_active(row["session_key"])}
-			return _recover_one(sess, row, active)
+			# One look, right after the park: never enough to call a run cut.
+			return _recover_one(sess, row, active, quick_fail=False)
 	except Exception:
 		frappe.log_error(
 			title="turn_recovery: recover_now failed",

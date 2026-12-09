@@ -294,6 +294,8 @@ scheduler_events = {
 			# Shared delivery recovery also runs with rollout/admission off.
 			# Never re-send an ambiguous model request or revive an owner session.
 			"jarvis.chat.collaboration_recovery.sweep",
+			# Re-queue trigger evaluations held back by an image-update hold once it lifts.
+			"jarvis.triggers.llm_action.release_held",
 		],
 		"*/5 * * * *": [
 			# Payment Calendar cache: janitor, then enqueue the refreshes that are due. It only
@@ -566,15 +568,17 @@ scheduler_events = {
 		# Skills-area rework (DESIGN.md section 3): daily backstops for the
 		# Personalise question bank. materialize_questions_daily mints questions
 		# for Proposed learned-pattern findings that missed the immediate
-		# lifecycle hook (per-user daily cap + dedupe); materialize_rule_questions
+		# lifecycle hook (per-user daily cap + dedupe; currently off, see
+		# questions.LEARNING_QUESTIONS_SHOWN); materialize_rule_questions
 		# fans admin-authored question rules out to in-scope users (uncapped).
 		"jarvis.learning.questions.materialize_questions_daily",
 		"jarvis.learning.questions.materialize_rule_questions",
-		# Daily chat-transcript question mining: mine recent conversations into
-		# learned-pattern candidates whose Personalise questions confirm the
-		# finding; answers ride the existing note -> wiki/skill pipeline
-		# (self-gating; see jarvis/learning/chat_mining.py).
+		# Daily chat habit mining: collect presentation habits (report format,
+		# answer length...) from recent chats as preference suggestions, offered
+		# later as an in-chat card (self-gating; see jarvis/learning/chat_mining.py).
 		"jarvis.learning.chat_mining.process_daily",
+		# Settle in-chat preference cards left unanswered for a day.
+		"jarvis.learning.preference_suggest.daily_housekeeping",
 		# Daily push of the User/Role/Org wiki-utilization graph to admin (the
 		# DB-only scope/role tiers; admin overlays telemetry activity). Not on
 		# every wiki save — too chatty for an analytics view.
@@ -749,6 +753,9 @@ doc_events["Jarvis Conversation"] = {
 	"on_update": "jarvis.chat.sharing.on_conversation_update",
 	"on_trash": [
 		"jarvis.chat.collaboration_lifecycle.on_conversation_trash",
+		# Drop preference evidence and card anchors that point at the chat, or
+		# every later save of those suggestions fails the link check.
+		"jarvis.learning.preference_suggest.on_conversation_trash",
 		"jarvis.chat.admission.on_conversation_trash",
 		# Slice B: delete the conversation's Jarvis Import Announcement rows so the
 		# Link never blocks deletion (LinkExistsError) or orphans the poll.
@@ -1026,6 +1033,9 @@ permission_query_conditions.update(
 		# Uploaders read their own Intake rows only; Script/LLM rows stay managers-only.
 		"Jarvis Trigger Activity": "jarvis.triggers.activity_permissions.activity_query_conditions",
 		"Jarvis Personalise Question": "jarvis.chat.personalise_permissions.personalise_question_query_conditions",
+		# Personal preferences + in-chat suggestions: own rows only, keyed on `user`.
+		"Jarvis User Preference": "jarvis.chat.preference_permissions.preference_query_conditions",
+		"Jarvis Preference Suggestion": "jarvis.chat.preference_permissions.suggestion_query_conditions",
 	}
 )
 has_permission.update(
@@ -1033,6 +1043,8 @@ has_permission.update(
 		"Jarvis Custom Skill": "jarvis.chat.skill_permissions.has_skill_permission",
 		"Jarvis Trigger Activity": "jarvis.triggers.activity_permissions.has_activity_permission",
 		"Jarvis Personalise Question": "jarvis.chat.personalise_permissions.has_personalise_question_permission",
+		"Jarvis User Preference": "jarvis.chat.preference_permissions.has_preference_permission",
+		"Jarvis Preference Suggestion": "jarvis.chat.preference_permissions.has_suggestion_permission",
 	}
 )
 
@@ -1280,6 +1292,10 @@ has_permission.update(
 # per-person per-minute cap) and the hourly counters behind ``logging_health.app_warn``. Without
 # them the watchdog's 5-minute full clear resets the dedupe window mid-flood and wipes the 24 h
 # health counters, so the warning could never fire. All keys carry their own TTL (<= 26 h).
+#
+# jarvis:history_hint: and jarvis:history_compacted: (2026-12-07, chat history recall): what the
+# one-line history hint already told a chat's session. Without them every watchdog clear would
+# make the next turn repeat the line. 30-day TTL.
 persistent_cache_keys = [
 	"jarvis:connection_heal:",  # The one-heal-a-minute latch, the no-progress backoff and the health notes.
 	"jarvis:pairing_proof:",  # One-time site-proof nonces: 600 s TTL must survive watchdog clears.
@@ -1303,6 +1319,8 @@ persistent_cache_keys = [
 	"jarvis:foreign_session:",  # Once-a-day throttles must survive the 5-minute watchdog cache clear.
 	"jarvis:admin_oauth_grant_refused",  # The password-grant refusal must hold for its hour.
 	"jarvis:activity_rollup",  # The rollup's run claim (600 s TTL) must survive any full cache clear.
+	"jarvis:history_hint:",  # Per-chat "already hinted this session" mark (30-day TTL).
+	"jarvis:history_compacted:",  # Per-chat last hinted compaction id (30-day TTL).
 	"jarvis:activity_flood:",  # App-action dedupe (5 min) and per-person cap (1 min) must survive the clear.
 	"jarvis:activity_seen:",  # The 24 h app-action health counters (activity_actions) must survive it too.
 	"jarvis:report_snapshot",  # Report snapshot rows, meta, index, reload lock and rate survive the 5-minute full cache clear.

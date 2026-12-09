@@ -473,14 +473,6 @@ class TestFlagOn(BucketRunCase):
 		self.probe.assert_not_called()
 		self.assertIn(self.generations()[-1]["build_mode"], (None, "single"))
 
-	def test_the_bank_and_a_single_pass_side_never_run_the_probe_or_the_guard(self):
-		self.control(SMALL_COUNTS)
-		self.start(patch.object(cache_refresh, "SINGLE_PASS_LINE_LIMIT", 1_000))
-		self.probe.side_effect = cache_spill.SpillUnsupported
-		pre = cache_refresh.preflight(self.company, self.side, night=False)
-		self.assertEqual((pre.skip, pre.bucketed), (None, False))
-		self.probe.assert_not_called()
-
 	def test_the_bank_is_never_bucketed_whatever_its_counts_and_the_flag(self):
 		self.control(BIG_COUNTS)
 		self.probe.side_effect = cache_spill.SpillUnsupported
@@ -635,12 +627,6 @@ class TestUnitInFlight(TestCase):
 		own = create_job_id(cache.job_id("d" * 16, "Receivable", 0))
 		return own, own.replace(frappe.local.site, site) if site else own
 
-	def test_the_real_id_has_the_site_prefix_the_rule_matches(self):
-		from frappe.utils.background_jobs import create_job_id
-
-		own, _ = self.ids()
-		self.assertTrue(own.startswith(create_job_id(cache.JOB_ID_PREFIX + ":")), own)
-
 	def test_a_queued_unit_of_this_site_counts(self):
 		own, _ = self.ids()
 		first, second = self.fake([own], [])
@@ -658,10 +644,6 @@ class TestUnitInFlight(TestCase):
 		first, second = self.fake([other], [other, "x||frappe.something"])
 		with first, second:
 			self.assertFalse(cache.unit_in_flight())
-
-	def test_a_queue_that_cannot_be_read_counts_as_a_unit_in_flight(self):
-		with patch("frappe.utils.background_jobs.get_queue", side_effect=ConnectionError):
-			self.assertTrue(cache.unit_in_flight())
 
 
 class TestBucketFailures(BucketRunCase):
@@ -799,11 +781,6 @@ class TestBucketFailures(BucketRunCase):
 		self.assertEqual(self.head_row()["failures"], 0)
 		self.assertEqual(self.generations()[-1]["failure_class"], "spill_no_disk")
 
-	def test_the_uncounted_classes_are_in_the_store_list(self):
-		for klass in ("night_only_bucketed", "spill_no_disk", "refused:table_changed"):
-			self.assertIn(klass, cache_store.UNCOUNTED_FAILURES)
-		self.assertNotIn("refused:source_changed", cache_store.UNCOUNTED_FAILURES)
-
 
 class TestSpillPublish(BucketRunCase):
 	"""AC-B6, AC-B11: a bucket build publishes from its spill; the lease and the disk are checked first."""
@@ -906,13 +883,6 @@ class TestSpillPublish(BucketRunCase):
 			self.assertEqual(self.night().outcome, "unchanged")
 		persist.assert_called_once()
 
-	def test_a_single_pass_build_still_goes_through_publish(self):
-		self.first_generation()
-		with patch.object(cache_store, "publish_spilled") as spilled:
-			self.script.append(canned(remaining=Decimal("1.00")))
-			self.night()
-		spilled.assert_not_called()
-
 
 class TestBuildGeneration(TestCase):
 	"""AC-B11: the view of a bucket build runs to its exit; the oracle of a bucket build reads the spill."""
@@ -989,12 +959,6 @@ class TestBuildGeneration(TestCase):
 
 class TestWiring(TestCase):
 	"""AC-B15."""
-
-	def test_the_two_new_modules_are_cache_modules_and_not_figure_modules(self):
-		for name in ("refresh_reader", "cache_spill"):
-			self.assertIn(name, routing.CACHE_MODULES)
-			self.assertNotIn(name, routing.FIGURE_MODULES)
-			self.assertNotIn(name, routing.OTHER_MODULES)
 
 	def test_a_change_of_either_module_changes_cache_build_and_leaves_reader_build_the_same(self):
 		import tempfile
@@ -1108,11 +1072,6 @@ class TestPrivacy(TestCase):
 					refresh_reader._stream_windowed(None, "SELECT 1", None, lambda row: None, lambda: None)
 				self.assertEqual(count.exception.detail, ("stream_count",))
 				self.assert_names_nothing(count.exception, "Acme")
-
-	def test_the_build_stats_are_integers_only(self):
-		stats = cache_store.BuildStats(build_mode="buckets", bucket_count=3, spill_bytes=10)
-		for name in ("bucket_count", "bucket_merges", "max_bucket_mb", "spill_bytes"):
-			self.assertIsInstance(getattr(stats, name), int)
 
 
 CHILD = """

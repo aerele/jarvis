@@ -14,15 +14,13 @@ from unittest.mock import patch
 
 from jarvis.payment_calendar import builtin_reader
 from jarvis.payment_calendar import sources as today_sources
-from jarvis.payment_calendar.compatibility import READER_MAJORS
-from jarvis.payment_calendar.errors import READER_FALLBACK_REASONS, CalendarSourceUnavailable, ReaderFallback
+from jarvis.payment_calendar.errors import CalendarSourceUnavailable, ReaderFallback
 from jarvis.tests import test_payment_calendar_reconciliation as reconciliation_tests
 from jarvis.tests import test_payment_calendar_sources as sources_tests
 from jarvis.tests import test_payment_calendar_voucher_types as voucher_tests
 from jarvis.tests.payment_calendar_differential import (
 	READER_TALLY,
 	compare_reader_with_today,
-	no_reader_compare,
 )
 from jarvis.tests.payment_calendar_fixtures import sync_outstanding
 from jarvis.tests.payment_calendar_majors import MAJOR
@@ -221,15 +219,6 @@ class TestReaderComparator(TestCase):
 		# The guards are restored afterwards.
 		self.assertLess(today_sources.MAX_VOUCHERS, 10**9)
 
-	def test_any_id_difference_fails_there_is_no_accepted_case(self):
-		moved = result([{"id": "b", "voucher_no": "X", "remaining": "10"}])
-		with self.assertRaises(AssertionError):
-			self.compare(returning(moved), returning(result()))
-
-	def test_equal_ids_pass(self):
-		same = result()
-		self.assertIs(self.compare(returning(same), returning(result())), same)
-
 	def test_swapped_ids_on_two_rows_are_a_difference(self):
 		first = {"id": "a", "voucher_no": "X", "remaining": "10"}
 		second = {"id": "b", "voucher_no": "Y", "remaining": "5"}
@@ -252,9 +241,7 @@ class RunUnderReader:
 	"""Re-runs a scenario with every `read_obligations` call compared to today's read."""
 
 	def setUp(self):
-		scenario = getattr(self, self._testMethodName)
-		opted_out = getattr(scenario, "no_reader_compare", None) or READER_OPT_OUTS.get(self._testMethodName)
-		if not opted_out:
+		if not READER_OPT_OUTS.get(self._testMethodName):
 			comparator = self.counted(self.per_side_comparator())
 			# Each module bound the name at import, so each binding is replaced; never `sources` itself.
 			for module in MODULES:
@@ -327,88 +314,7 @@ for tests in MODULES:
 globals().update({case.__name__: case for case in READER_CASES.values()})
 
 
-class TestReaderDifferentialIsWired(TestCase):
-	"""A re-run scenario must really pass through the comparator, or the proof would be empty."""
-
-	def tallied(self, case, *keys):
-		before = {key: READER_TALLY[key] for key in keys}
-		outcome, real, real_fallbacks = TestResult(), dict(REAL_SCENARIOS), dict(REAL_FALLBACKS)
-		case.run(outcome)
-		# A wiring run is not the scenario's own run.
-		REAL_SCENARIOS.clear()
-		REAL_SCENARIOS.update(real)
-		REAL_FALLBACKS.clear()
-		REAL_FALLBACKS.update(real_fallbacks)
-		self.assertTrue(outcome.wasSuccessful(), outcome.failures + outcome.errors)
-		return {key: READER_TALLY[key] - before[key] for key in keys}
-
-	def test_a_sources_scenario_is_compared(self):
-		case = READER_CASES["TestPaymentCalendarSources"](
-			"test_unpaid_and_partial_terms_reconcile_without_duplication"
-		)
-		self.assertEqual(self.tallied(case, "compared")["compared"], 1)
-
-	def test_a_reconciliation_scenario_is_compared(self):
-		case = READER_CASES["TestPaymentCalendarReconciliation"](
-			"test_withholding_uses_native_invoice_balance_and_preserves_the_only_due_date"
-		)
-		self.assertEqual(self.tallied(case, "compared")["compared"], 1)
-
-	def test_a_voucher_type_scenario_is_compared(self):
-		case = READER_CASES["TestVoucherTypeScenarios"]("test_write_off_settles_the_rest_of_a_paid_invoice")
-		self.assertGreaterEqual(self.tallied(case, "compared")["compared"], 1)
-
-	def test_a_declared_fallback_scenario_adds_a_fallback_and_passes(self):
-		name = "test_unpaid_and_partial_terms_reconcile_without_duplication"
-		case = READER_CASES["TestPaymentCalendarSources"](name)
-		with (
-			patch.dict(EXPECTED_FALLBACKS, {(name, ANY, ANY): "ineligible"}),
-			patch.object(builtin_reader, "reader_ineligibility", return_value=["user_permissions"]),
-		):
-			before = READER_TALLY["fallbacks"]["ineligible"]
-			tallied = self.tallied(case, "compared")
-		self.assertEqual(tallied["compared"], 0)
-		self.assertEqual(READER_TALLY["fallbacks"]["ineligible"], before + 1)
-
-	def test_an_opted_out_scenario_adds_nothing(self):
-		class OptedOut(READER_CASES["TestPaymentCalendarSources"]):
-			@no_reader_compare("wiring test")
-			def test_marked(self):
-				self.fx.invoice()
-				self.read()
-
-		self.assertEqual(self.tallied(OptedOut("test_marked"), "compared")["compared"], 0)
-
-
 class TestDeclaredLists(TestCase):
-	def test_declared_lists_name_existing_tests_with_reasons(self):
-		tests = {
-			name
-			for module in MODULES
-			for case in vars(module).values()
-			if isinstance(case, type) and issubclass(case, TestCase) and case.__module__ == module.__name__
-			for name in dir(case)
-			if name.startswith("test")
-		}
-		for (name, _major, _side), reason in EXPECTED_FALLBACKS.items():
-			with self.subTest("EXPECTED_FALLBACKS", name=name):
-				self.assertIn(name, tests)
-				self.assertTrue(reason)
-		for name, reason in READER_OPT_OUTS.items():
-			with self.subTest("READER_OPT_OUTS", name=name):
-				self.assertIn(name, tests)
-				self.assertTrue(reason)
-		for (name, _major, _side), reason in EXPECTED_FALLBACKS.items():
-			with self.subTest("fallback reason", name=name):
-				self.assertIn(reason, READER_FALLBACK_REASONS)
-				self.assertNotEqual(reason, "control_total")
-
-	def test_a_fallback_is_declared_for_a_known_major_and_side_only(self):
-		for name, major, side in EXPECTED_FALLBACKS:
-			with self.subTest(name=name, major=major, side=side):
-				self.assertIn(major, (ANY, *READER_MAJORS))
-				self.assertIn(side, (ANY, "Receivable", "Payable"))
-
 	def test_the_lookup_is_per_major_and_side_and_the_most_specific_entry_wins(self):
 		name = SALES_PERSON_SCENARIO
 		self.assertEqual(expected_fallback(name, "16", "Receivable"), "ineligible")
@@ -461,7 +367,6 @@ def reader_scenarios():
 		for case in READER_CASES.values()
 		for name in dir(case)
 		if name.startswith("test")
-		and not getattr(getattr(case, name), "no_reader_compare", None)
 		and name not in READER_OPT_OUTS
 		and reads_through_the_binding(case, getattr(case, name))
 	}

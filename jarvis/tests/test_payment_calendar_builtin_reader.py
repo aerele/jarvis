@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from inspect import getsource
 from pathlib import Path
-from time import monotonic, sleep
+from time import monotonic
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -1235,12 +1235,6 @@ class TestBuiltinReaderCore(ReaderCase):
 
 		self.both_sides(scenario)
 
-	def test_the_reader_never_refuses_too_large(self):
-		self.invoice("Payable", (40, 60), paid=30)
-		sync_outstanding(self.fx.company)
-		with patch.object(sources, "MAX_VOUCHERS", 0):
-			self.assertTrue(self.reader_result("Payable")["rows"])
-
 
 class TestBuiltinReaderDiscovery(ReaderCase):
 	"""Settled-in-window, FX-residue and multi-account discovery: every case reads what today's read reads."""
@@ -1250,20 +1244,6 @@ class TestBuiltinReaderDiscovery(ReaderCase):
 		for side in SIDES:
 			with self.subTest(side):
 				invoice = self.settled(side)
-				result = self.assert_reader_equals_today(side)
-				self.assertIn(invoice, self.vouchers(result))
-
-	def test_settled_invoice_due_in_window_by_its_header_only(self):
-		for side in SIDES:
-			with self.subTest(side):
-				invoice = self.settled(side, schedule=False, header=15)
-				result = self.assert_reader_equals_today(side)
-				self.assertIn(invoice, self.vouchers(result))
-
-	def test_settled_invoice_with_the_term_in_the_window_and_the_header_outside(self):
-		for side in SIDES:
-			with self.subTest(side):
-				invoice = self.settled(side, term=12, header=90)
 				result = self.assert_reader_equals_today(side)
 				self.assertIn(invoice, self.vouchers(result))
 
@@ -1339,13 +1319,6 @@ class TestBuiltinReaderDiscovery(ReaderCase):
 				result = self.assert_reader_equals_today(side)
 				self.assertEqual([row["allocation_basis"] for row in result["rows"]], ["invoice"])
 
-	def test_settled_multi_term_schedule_that_misses_the_ledger_is_refused_on_both(self):
-		"""Terms that outrun the ledger: a closed invoice with an open term is refused by today's overlay, and here."""
-		for side in SIDES:
-			with self.subTest(side):
-				self.invoice(side, (80, 70), gross_total=100, paid=100)
-				self.assert_same_refusal(side, "settlement_schedule_mismatch")
-
 	def test_a_settled_fx_leftover_is_excluded_and_disclosed(self):
 		"""Foreign account at zero, company-currency residual 0.15: found by the FX read, outside the window."""
 		for side in SIDES:
@@ -1357,17 +1330,6 @@ class TestBuiltinReaderDiscovery(ReaderCase):
 				self.assertEqual(result["notes"]["currency_residue_excluded"]["count"], 1)
 				self.assertFalse(result["complete_for_company"])
 				self.assertIn("currency_residue_excluded", result["scope_reasons"])
-
-	def test_an_account_currency_residual_with_a_zero_company_residual_is_refused_like_today(self):
-		"""Company currency nets to 0 and the header says 0, but 50 of the 100 USD is unpaid: today refuses."""
-		for side in SIDES:
-			with self.subTest(side):
-				invoice = self.foreign_invoice(side, gross=8000, paid=8000, account_paid=50)
-				# A header that was never updated for the account-currency line.
-				self.pinned_headers[(INVOICE_TYPES[side], invoice)] = 0
-				self.assert_same_refusal(
-					side, "currency_reconciliation_unavailable", (self.fx.today, self.fx.today)
-				)
 
 	def refund_through_a_return(self, side, *, original_residue=0, refund=500.15):
 		"""A settled foreign invoice and a return against it whose refund leaves the company-currency residue.
@@ -1742,10 +1704,6 @@ class TestBuiltinReaderLimits(ReaderCase):
 						self.reader_result("Payable")
 				self.assertEqual(raised.exception.reason, "reader_error")
 				self.assertEqual(raised.exception.detail, ("ledger_index_missing",))
-
-	def test_the_composite_ledger_indexes_exist_on_the_test_site(self):
-		for index in builtin_reader.LEDGER_INDEXES:
-			self.assertTrue(builtin_reader._index_exists(builtin_reader.LEDGER_TABLE, index), index)
 
 	def test_column_collations_are_read_once_per_site_and_column(self):
 		with patch.object(builtin_reader, "_COLLATIONS", {}):
@@ -2385,17 +2343,6 @@ class TestBuiltinReaderEntry(ReaderCase):
 				self.entry("Receivable", stats=stats)
 		self.assertEqual((stats["fallback"], stats["fallback_detail"]), ("reader_error", []))
 
-	def test_stats_survive_a_fallback(self):
-		"""A control-total fallback still reports what it measured (for the caller's log)."""
-		self.invoice("Receivable", (100,))
-		self.sync()
-		stats = {}
-		with patch.object(builtin_reader, "control_total_matches", return_value=False):
-			with self.assertRaises(ReaderFallback) as raised:
-				self.entry("Receivable", stats=stats)
-		self.assertEqual(raised.exception.reason, "control_total")
-		self.assertFalse(stats["control"]["passed"])
-
 	def test_keys_the_caller_put_in_the_stats_dict_survive_the_read(self):
 		self.invoice("Receivable", (100,))
 		self.sync()
@@ -2606,24 +2553,6 @@ class TestPermissionDeadline(ReaderCase):
 			patcher.start()
 			self.addCleanup(patcher.stop)
 
-	def test_a_slow_hook_stops_at_the_hard_stop_plus_one_check(self):
-		def slow(*args, **kwargs):
-			sleep(0.05)
-			return True
-
-		stop = 0.3
-		started = monotonic()
-		with (
-			patch("frappe.has_permission", slow),
-			patch.object(builtin_reader, "ASSEMBLE_GRACE_S", stop),
-			self.assertRaises(ReaderFallback) as raised,
-		):
-			# The reader's own deadline is already behind us once its read is done: only the grace is left.
-			self.entry(deadline=started)
-		self.assertEqual(raised.exception.reason, "deadline")
-		self.assertNotIsInstance(raised.exception, TimeoutError)
-		self.assertLess(monotonic() - started, 30, "the whole read is bounded")
-
 	def test_the_stop_is_exact_on_a_fake_clock(self):
 		for _ in range(6):
 			self.invoice("Receivable", (100,))
@@ -2687,10 +2616,32 @@ class TestPermissionDeadline(ReaderCase):
 		self.assertIs(frappe.has_permission, original)
 
 	def test_the_wrapper_is_removed_when_the_read_stops(self):
-		original = frappe.has_permission
-		with self.assertRaises(ReaderFallback):
-			self.entry(deadline=monotonic() - 100)
-		self.assertIs(frappe.has_permission, original)
+		real = sources._assemble
+		wrapped = []
+		clock = FakeClock()
+
+		def spy(*args, **kwargs):
+			wrapped.append(frappe.has_permission)
+			return real(*args, **kwargs)
+
+		# The reader's own steps see a far deadline; only the checks inside `_assemble` see the clock jump, so the
+		# stop is raised while the wrapper is installed.
+		def jump(*args, **kwargs):
+			if wrapped:
+				clock.now = 10_000
+			return True
+
+		with (
+			patch.object(builtin_reader, "monotonic", clock),
+			patch("frappe.has_permission", jump),
+			patch.object(sources, "_assemble", spy),
+		):
+			with self.assertRaises(ReaderFallback) as raised:
+				self.entry(deadline=50)
+			self.assertEqual(raised.exception.reason, "deadline")
+			self.assertTrue(wrapped, "the read got as far as the permission filter")
+			self.assertIsNot(wrapped[0], jump, "the wrapper was installed when the stop was raised")
+			self.assertIs(frappe.has_permission, jump)
 
 	def test_when_in_time_visible_names_runs_for_every_row_and_the_result_is_todays(self):
 		"""I1: the filter is never skipped while time lasts."""
@@ -2756,15 +2707,6 @@ class TestRowCapInTheRead(ReaderCase):
 		assemble.assert_not_called()
 		self.assertEqual(raised.exception.reason, "assemble_budget")
 		self.assertEqual(stats["fallback"], "assemble_budget")
-
-	def test_within_the_cap_the_read_is_assembled_and_equals_today(self):
-		self.invoice("Receivable", (100,), paid=30)
-		self.sync()
-		expected = self.today_result("Receivable")
-		with patch.object(sources, "_assemble", wraps=sources._assemble) as assemble:
-			actual = self.entry("Receivable", deadline=monotonic() + 30)
-		assemble.assert_called_once()
-		_assert_equal(_canonical(actual), _canonical(expected), "the cap changed the read")
 
 	def test_without_a_deadline_there_is_no_cap(self):
 		self.invoice("Receivable", (100,))

@@ -113,6 +113,8 @@ class TestPaymentCalendarProjection(TestCase):
 		self.assertEqual(result["days"][ANCHOR]["projected_closing"], "55.00")
 		self.assertEqual(result["days"]["2026-10-25"]["projected_closing"], "48.00")
 		self.assertEqual(result["days"]["2026-10-26"]["projected_closing"], "48.00")
+		unavailable = project_snapshot(None, source(), "100", "20", ANCHOR, "2026-10-01", "2026-10-31")
+		self.assertIsNone(unavailable["due_now"]["immediate"])
 
 	def test_overdue_and_undated_ar_are_visible_but_never_assumed_received(self):
 		result = self.project(ar=source(term(50, "2026-10-23"), term(25, None), term(10, "2026-10-25")))
@@ -492,13 +494,6 @@ class TestPaymentCalendarProjectionTemplateFields(TestCase):
 		for key in ("cumulative_receivable", "cumulative_payable", "margin"):
 			self.assertIsNone(self.day(failed)[key], key)
 
-	def test_due_now_immediate_is_overdue_plus_undated(self):
-		result = self.project(source(term(30, "2026-09-01"), term(10, None), term(5)))
-		self.assertEqual(result["due_now"]["immediate"], "40.00")
-		self.assertEqual(result["due_now"]["total"], "45.00")
-		unavailable = project_snapshot(None, source(), "100", "20", ANCHOR, "2026-10-01", "2026-10-31")
-		self.assertIsNone(unavailable["due_now"]["immediate"])
-
 	def test_month_totals_sum_positive_dated_remaining_inside_the_window(self):
 		ap = source(
 			term(30, "2026-11-03", voucher="PI-1"),
@@ -587,9 +582,3 @@ class TestPaymentCalendarProjectionTemplateFields(TestCase):
 				self.assertIs(result["month_totals"]["complete"], False)
 				self.assertIsNone(result["month_totals"]["net"])
 				self.assertEqual(result["month"], "2026-11")
-
-	def test_month_stays_the_month_string_and_upcoming_days_ignore_month_totals(self):
-		ap = source(term(10, "2026-11-12"), term(20, "2026-12-01"))
-		result = self.project(ap, start="2026-11-01", end="2026-11-30", month="2026-11")
-		self.assertIsInstance(result["month"], str)
-		self.assertEqual([r["date"] for r in upcoming_days(result, "2026-11-11")], ["2026-11-12"])

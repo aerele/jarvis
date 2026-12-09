@@ -100,13 +100,6 @@ class TestSplitResult(TestCase):
 				store.split_result(schema2_result(schema=schema), SCOPE)
 			self.assertEqual(raised.exception.args, ("schema",))
 
-	def test_every_missing_key_is_named_at_once(self):
-		result = schema2_result()
-		del result["horizon"], result["projection"]["month_totals"]
-		with self.assertRaises(KeyError) as raised:
-			store.split_result(result, SCOPE)
-		self.assertEqual(set(raised.exception.args), {"horizon", "projection.month_totals"})
-
 	def test_top_invoice_proofs_hold_every_party_of_a_multi_party_voucher(self):
 		journal = [
 			obligation("Payable", "JV-1", "Supplier A", "70.00", voucher_type="Journal Entry"),
@@ -233,6 +226,7 @@ class TestSnapshotParts(TestCase):
 		for key in keys:
 			self.assertGreater(frappe.cache.ttl(key), 0)
 			self.assertLessEqual(frappe.cache.ttl(key), store.RESULT_TTL)
+			self.assertLessEqual(frappe.cache.ttl(key), 300)
 		self.assertEqual(len({frappe.cache.ttl(key) for key in keys}), 1)
 
 	def test_parts_are_stored_verbatim_so_empty_arrays_and_objects_survive(self):
@@ -317,16 +311,6 @@ class TestSnapshotParts(TestCase):
 		store.discard(self.actor, sid)
 		self.assertTrue(store.was_discarded(self.actor, sid))
 
-	def test_purge_deletes_every_part_of_the_actor_and_nothing_of_another(self):
-		mine, theirs = self.published(), self.published(self.other)
-		store.purge_actor(self.actor)
-		self.assertEqual(self.stored_keys_present(self.actor, mine), [])
-		self.assertEqual(
-			len(self.stored_keys_present(self.other, theirs)), len(store.PARTS) + len(store.HASHES)
-		)
-		store.purge_site()
-		self.assertEqual(self.stored_keys_present(self.other, theirs), [])
-
 	def test_admission_cleanup_of_an_evicted_status_deletes_every_part(self):
 		sid = self.published()
 		frappe.cache.expire(store._key(self.actor, sid, "status"), 0)
@@ -375,11 +359,6 @@ class TestSnapshotParts(TestCase):
 		for part in ("result", "status:x", ""):
 			with self.subTest(part=part), self.assertRaises(ValueError):
 				store.load_part(self.actor, sid, part)
-
-	def test_a_part_is_not_delivered_to_another_site_name(self):
-		sid = self.published()
-		with patch.object(frappe.local, "site", "calendar-other-site"), self.assertRaises(SnapshotExpired):
-			store.load_part(self.actor, sid, "payable")
 
 	def test_load_result_assembles_the_parts_for_a_snapshot(self):
 		sid = self.published()
