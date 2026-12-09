@@ -28,7 +28,6 @@ from jarvis.payment_calendar.v2 import (
 	masks,
 	month_book,
 	open_reads,
-	overview,
 	payload,
 	restricted,
 	snapshot,
@@ -147,50 +146,50 @@ def _owned_export(export_id):
 
 def _read_export(gate, args, side, invoice):
 	company = gate.company
-	version = overview._build_version(snapshot.stamp(company))
+	stamp = snapshot.stamp(company)
 	for attempt in range(2):
-		allowed, _reasons = pcal_gate.unrestricted(company, version)
+		allowed, _reasons = pcal_gate.unrestricted(company, snapshot.build_version(stamp))
 		if allowed:
 			_check_export_types({invoice})
 		if side not in gate.allowed_sides:
 			raise SideForbidden
 		csv, rows, current = snapshot.consistent(
-			company, lambda: _read_current(gate, args, side, invoice, allowed, version)
+			company, lambda: _read_current(gate, args, side, invoice, allowed, stamp)
 		)
-		if current == version:
+		if current == stamp:
 			return csv, rows
 		if attempt == 0:
-			version = current
+			stamp = current
 			gate = pcal_gate.entry(company)
 	raise TemporarilyUnavailable
 
 
-def _read_current(gate, args, side, invoice, allowed, version):
-	current = overview._build_version(snapshot.stamp(gate.company))
-	if current != version:
+def _read_current(gate, args, side, invoice, allowed, stamp):
+	current = snapshot.stamp(gate.company)
+	if current != stamp:
 		return None, 0, current
 	snap = open_reads.snapshot(gate.company)
-	if snap.build_version != version:
-		return None, 0, snap.build_version
+	if snap.build_version != snapshot.build_version(stamp):
+		return None, 0, snapshot.changed_stamp(gate.company, stamp)
 
 	source = lists.list_source(gate, args, snap)
 	if not allowed:
 		# The job checks export rights and counts rows after applying the row gates.
-		return None, 0, version
+		return None, 0, stamp
 
 	read = lists._ListRead(args, snap)
 	budget = constants.SYNC_ROWS_MAX
 	try:
 		if read.examined_bound(budget) > budget:
-			return None, 0, version
+			return None, 0, stamp
 	except Exception as exc:
 		if not lists.statement_timeout(exc):
 			raise
-		return None, 0, version
+		return None, 0, stamp
 
 	voucher_types = _select_for_inline_export(source.voucher_types_sql, source.params)
 	if voucher_types is None:
-		return None, 0, version
+		return None, 0, stamp
 	doctypes = {doctype for (doctype,) in voucher_types}
 	_check_export_types(doctypes - {invoice})
 	hidden = _hidden_map(gate, side, doctypes)
@@ -198,16 +197,16 @@ def _read_current(gate, args, side, invoice, allowed, version):
 
 	count = _select_for_inline_export(f"SELECT COUNT(*) FROM ({source.sql}) AS export_rows", source.params)
 	if count is None:
-		return None, 0, version
+		return None, 0, stamp
 	rows = count[0][0]
 	if rows > constants.LARGE_EXPORT_ROWS:
-		return None, rows, version
+		return None, rows, stamp
 
 	sort, order = read.sort(hidden, doctypes)
 	if (sort, order) != (args.sort, args.order):
 		source = lists.list_source(gate, replace(args, sort=sort, order=order), snap)
 	body, written = _small_csv(gate, args, snap, source, doctypes, hidden, read, (sort, order))
-	return body, written, version
+	return body, written, stamp
 
 
 def _select_for_inline_export(sql, params):

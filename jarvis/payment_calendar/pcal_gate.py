@@ -12,8 +12,11 @@ that cannot decide restricts and queues a `permission_drift` alert. `visible` is
 path: a refused batch gate falls back to the per-document check, and any other error removes the rows.
 """
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
+from hashlib import sha256
 from typing import NamedTuple
 
 import frappe
@@ -25,15 +28,17 @@ from rq.timeouts import JobTimeoutException
 
 from jarvis import permission_hooks
 from jarvis.payment_calendar import access, batch_permission, compatibility, eligibility, permissions, routing
-from jarvis.payment_calendar.errors import CalendarSourceUnavailable
+from jarvis.payment_calendar.errors import CalendarSourceUnavailable, TemporarilyUnavailable
 from jarvis.payment_calendar.open_index import metrics, state
 from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_ITEM, INVOICE_DOCTYPE, SIDES
+from jarvis.payment_calendar.open_index.keys import key as company_key
 
 PAYMENT_SCHEDULE = "Payment Schedule"
 OPEN = "ok"
 FORBIDDEN = "forbidden"
 DRIFT = "drift"
 EVALUATOR_ERROR = "evaluator_error"
+_PARTY_COMPANIES_TTL_S = 300
 
 # Design 5 "Unrestricted test" (2): the doctypes the index read touches, and "*". Customer and Supplier carry the
 # v16 Company Restriction hooks (ERPNext v16 hooks.py:355-356, 376-377). Every voucher_type and party_type of the
@@ -265,23 +270,25 @@ def _has_sales_person_permission() -> bool:
 	return bool(get_user_permissions().get("Sales Person"))
 
 
-def unrestricted(company: str, build_version: int) -> tuple[bool, list[str]]:
+def unrestricted(company: str, build_version: int, *, conn=None, actor=None) -> tuple[bool, list[str]]:
 	"""(True, []) when the session user may take the index-aggregate path, else (False, sorted reasons).
 
 	All five conditions of design 5 must hold (K-31, B1): (1) no User Permission on a doctype other than Company,
-	and the company is one the user's Company permissions allow, unscoped; (2) no counted permission hook and no
+	and unscoped Company permissions allow the company and its indexed parties; (2) no counted permission hook and no
 	Permission Query Server Script on the fixed doctypes and every voucher and party type of `build_version`;
 	(3) role-level read on every voucher and party doctype: not owner-only, not shared-only; (4) no hidden mask-list
 	field on an open side; (5) no Sales Person row gate. A hook counts unless it is audited, the audited sources
 	have not drifted, and the user has no Company permission under a configured Company Restriction.
 
-	Any error, and any permission source it cannot classify, restricts and adds `drift` to the reasons and one
-	`permission_drift` alert to the run's queue (the caller flushes it). A job deadline and an error that may have
-	rolled the transaction back are not swallowed.
+	An unclassified permission source or evaluator error restricts and queues a `permission_drift` alert.
+	An index change raises TemporarilyUnavailable. Job deadlines and rollback errors also propagate.
+	With a dedicated snapshot, use its build version and read its indexed types and company links on that connection.
 	"""
 	try:
-		reasons = _restriction_reasons(company, build_version)
+		reasons = _restriction_reasons(company, build_version, conn=conn, actor=actor)
 		failed = False
+	except TemporarilyUnavailable:
+		raise
 	except Exception as exc:
 		if _must_propagate(exc):
 			raise
@@ -292,6 +299,37 @@ def unrestricted(company: str, build_version: int) -> tuple[bool, list[str]]:
 			message = "permission source changed or unknown"
 		metrics.queue_alert("permission_drift", company, message)
 	return not reasons, sorted(reasons)
+
+
+class IndexStamp(NamedTuple):
+	writer_epoch: int
+	build_version: int
+	modified: datetime
+	last_delta_at: datetime | None
+	building_version: int
+
+
+def index_stamp(company, *, conn=None) -> IndexStamp | None:
+	"""Read the open-index stamp on the connection that reads the index."""
+	rows = select(
+		f"SELECT writer_epoch, build_version, modified, last_delta_at, building_version "
+		f"FROM `{state.TABLE}` WHERE name = %s",
+		(company,),
+		conn=conn,
+	)
+	if not rows:
+		return None
+	return IndexStamp(**rows[0])
+
+
+def select(query, params=(), *, conn=None):
+	"""Run a buffered read on the caller's connection."""
+	if conn is None:
+		return frappe.db.sql(query, params, as_dict=True)
+	with conn.cursor() as cursor:
+		cursor.execute(query, params)
+		columns = [column[0] for column in cursor.description]
+		return [frappe._dict(zip(columns, row, strict=True)) for row in cursor]
 
 
 def visible(doctype: str, names) -> tuple[set, bool]:
@@ -359,15 +397,17 @@ def _must_propagate(exc: BaseException) -> bool:
 	return isinstance(exc, JobTimeoutException) or routing.may_have_rolled_back(exc)
 
 
-def _restriction_reasons(company: str, build_version: int) -> set[str]:
-	user = frappe.session.user
+def _restriction_reasons(company: str, build_version: int, *, conn, actor) -> set[str]:
+	user = actor if actor is not None else frappe.session.user
 	user_permissions = get_user_permissions(user)
 	if not isinstance(user_permissions, Mapping):
 		raise TypeError("User Permissions of an unknown shape")
-	vouchers, parties = _index_doctypes(company, build_version)
+	vouchers, parties = _index_doctypes(company, build_version, conn=conn)
 	indexed = vouchers | parties
 	sides = [side for side in SIDES if _side_status(company, side) == OPEN]
 	reasons = _user_permission_reasons(company, user_permissions)
+	if _company_party_restricted(company, build_version, user_permissions.get("Company"), parties, conn=conn):
+		reasons.add("company_party")
 	reasons |= _hook_reasons(indexed, user_permissions)
 	if set(get_server_script_map()["permission_query"]) & ({*_HOOK_DOCTYPES, *indexed} - {"*"}):
 		reasons.add("server_script_query")
@@ -380,28 +420,104 @@ def _restriction_reasons(company: str, build_version: int) -> set[str]:
 	return reasons
 
 
-def _index_doctypes(company: str, build_version: int) -> tuple[frozenset, frozenset]:
+def _company_party_restricted(company, build_version, company_permissions, parties, *, conn) -> bool:
+	if not company_permissions:
+		return False
+	# The month book also contains settled invoices, whose parties can be absent from the open index.
+	if any(_company_link_fields(doctype) for doctype, _ in _PARTY_DOCTYPE_FIELDS.values()):
+		return True
+	fields = {doctype: _company_link_fields(doctype) for doctype in sorted(parties)}
+	if not any(fields.values()):
+		return False
+	stamp = None
+	if conn is None:
+		stamp = index_stamp(company)
+		if not stamp or stamp.build_version != build_version:
+			raise TemporarilyUnavailable
+	strict = frappe.get_system_settings("apply_strict_user_permissions")
+	empty_allowed = set() if strict else {""}
+	for doctype, fieldnames in fields.items():
+		allowed = set(get_allowed_docs_for_doctype(company_permissions, doctype))
+		for fieldname in fieldnames:
+			values = (
+				party_companies(company, stamp, doctype, fieldname)
+				if conn is None
+				else _read_party_companies(company, build_version, doctype, fieldname, conn=conn)
+			)
+			if None in values or (allowed and values - allowed - empty_allowed):
+				return True
+	return False
+
+
+@frappe.request_cache
+def _company_link_fields(doctype):
+	return tuple(
+		df.fieldname
+		for df in frappe.get_meta(doctype).get_link_fields()
+		if df.options == "Company" and not df.get("ignore_user_permissions")
+	)
+
+
+def _index_doctypes(company: str, build_version: int, *, conn=None) -> tuple[frozenset, frozenset]:
 	"""The DISTINCT voucher types and party types of one build (indexes `company_build_voucher` / `_party`)."""
 	if not build_version:
 		return frozenset(), frozenset()
 	return (
-		_distinct_types("voucher_type", company, build_version),
-		_distinct_types("party_type", company, build_version),
+		_distinct_types("voucher_type", company, build_version, conn=conn),
+		_distinct_types("party_type", company, build_version, conn=conn),
 	)
 
 
 _DISTINCT_COLUMNS = frozenset({"voucher_type", "party_type"})
 
 
-def _distinct_types(column: str, company: str, build_version: int) -> frozenset:
+def _distinct_types(column: str, company: str, build_version: int, *, conn=None) -> frozenset:
 	if column not in _DISTINCT_COLUMNS:
 		raise ValueError("Unknown open item column.")
-	values = frappe.db.sql_list(
+	query = (
 		f"SELECT DISTINCT {column} FROM `tab{DOCTYPE_OPEN_ITEM}` "  # nosemgrep: frappe-sql-format-injection -- column is allowlisted, table is a constant; values are bound
-		"WHERE company = %s AND build_version = %s",
-		(company, build_version),
+		"WHERE company = %s AND build_version = %s"
 	)
-	return frozenset(values) - {None, ""}
+	rows = select(query, (company, build_version), conn=conn)
+	return frozenset(row[column] for row in rows) - {None, ""}
+
+
+@frappe.request_cache
+def party_companies(company, stamp, party_doctype, field):
+	"""Cache the party companies by the whole open-index stamp, including same-build delta changes."""
+	digest = sha256(repr((stamp, party_doctype, field)).encode()).hexdigest()
+	key = company_key(company, "party-companies", digest)
+	raw = frappe.cache.get(key)
+	if raw is not None:
+		values = json.loads(raw)
+		if not isinstance(values, list) or any(
+			value is not None and not isinstance(value, str) for value in values
+		):
+			raise ValueError("Party company cache has an unknown shape.")
+		return frozenset(values)
+	values = _read_party_companies(company, stamp.build_version, party_doctype, field)
+	# At READ COMMITTED, a delta can publish between the stamp and this read.
+	if index_stamp(company) != stamp:
+		raise TemporarilyUnavailable
+	frappe.cache.set(key, json.dumps(list(values)), ex=_PARTY_COMPANIES_TTL_S)
+	return values
+
+
+def _read_party_companies(company, build_version, party_doctype, field, *, conn=None):
+	# Both identifiers come from DocType meta. Quote them even for custom party types.
+	# A missing party fails the row gate. Keep it distinct from a blank Company link.
+	table = party_doctype.replace("`", "``")
+	column = field.replace("`", "``")
+	rows = select(
+		f"""SELECT DISTINCT CASE WHEN p.name IS NULL THEN NULL ELSE COALESCE(p.`{column}`, '') END AS value
+		FROM (
+			SELECT DISTINCT party FROM `tab{DOCTYPE_OPEN_ITEM}` FORCE INDEX (company_build_party)
+			WHERE company = %s AND build_version = %s AND party_type = %s
+		) oi LEFT JOIN `tab{table}` p ON p.name = oi.party""",  # nosemgrep: frappe-sql-format-injection
+		(company, build_version, party_doctype),
+		conn=conn,
+	)
+	return frozenset(row.value for row in rows)
 
 
 def _current_voucher_types(company: str) -> frozenset:

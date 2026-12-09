@@ -11,6 +11,7 @@
 import csv
 import json
 import os
+from dataclasses import replace
 from datetime import timedelta
 from hashlib import md5
 from pathlib import Path
@@ -46,6 +47,7 @@ from jarvis.payment_calendar.v2 import (
 	updating,
 )
 from jarvis.payment_calendar.v2.args import validate
+from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
 from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_api_case import V2ApiCase
@@ -445,6 +447,7 @@ class TestExportWorker(_FileCase, TestCase):
 		super().setUp()
 		self.gate = _gate(self.company)
 		self.entry = self.enterContext(patch.object(pcal_gate, "entry", return_value=self.gate))
+		self.real_route = pcal_gate.unrestricted
 		self.route = self.enterContext(patch.object(pcal_gate, "unrestricted", return_value=(True, [])))
 		self.refresh = self.enterContext(patch.object(export_job, "refresh_actor_access"))
 		self.can_export = self.enterContext(patch.object(frappe.permissions, "can_export", return_value=True))
@@ -599,6 +602,129 @@ class TestExportWorker(_FileCase, TestCase):
 		self.assert_failed(self.run_export(), "export_not_permitted")
 		self.can_export.assert_any_call("Journal Entry")
 		self.assertEqual(list(self.temp_stage.iterdir()), [])
+
+	def company_party_gate(self, allowed_companies, read_values, *, book_party=None):
+		self.gate = replace(self.gate, actor="_JPC2_company_permission_actor")
+		self.entry.return_value = self.gate
+		self.route.side_effect = self.real_route
+		for name in ("_hook_reasons", "_read_reasons", "_mask_reasons"):
+			self.enterContext(patch.object(pcal_gate, name, return_value=set()))
+		self.enterContext(patch.object(pcal_gate, "_side_status", return_value=pcal_gate.OPEN))
+		self.enterContext(patch.object(pcal_gate, "_has_sales_person_permission", return_value=False))
+		self.enterContext(
+			patch.object(pcal_gate, "get_server_script_map", return_value={"permission_query": {}})
+		)
+		self.enterContext(
+			patch.object(
+				pcal_gate,
+				"_company_link_fields",
+				side_effect=lambda doctype: ("company",) if doctype in ("Employee", book_party) else (),
+			)
+		)
+		permissions = self.enterContext(
+			patch.object(
+				pcal_gate,
+				"get_user_permissions",
+				side_effect=lambda user: {"Company": [{"doc": company} for company in allowed_companies]}
+				if user == self.gate.actor
+				else {},
+			)
+		)
+
+		def select(query, params=(), *, conn=None):
+			self.assertIs(conn, self.stream)
+			self.control.execute.assert_any_call("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+			self.assertEqual(params[:2], (self.company, BUILD))
+			if "JOIN `tabEmployee`" in query:
+				return [frappe._dict(value=value) for value in read_values()]
+			if "SELECT DISTINCT party_type" in query:
+				return [] if book_party else [frappe._dict(party_type="Employee")]
+			self.assertIn("SELECT DISTINCT voucher_type", query)
+			return [] if book_party else [frappe._dict(voucher_type=PI)]
+
+		return permissions, self.enterContext(patch.object(pcal_gate, "select", side_effect=select))
+
+	def test_export_snapshot_company_permissions_gate_each_row(self):
+		permissions, read = self.company_party_gate([self.company], lambda: [self.company, "Other company"])
+		self.control.fetchmany.side_effect = (
+			self.one_chunk(
+				_row("PI-visible", party_type="Employee"), _row("PI-foreign", party_type="Employee")
+			)
+			* 2
+		)
+
+		def check_visible(doctype, names):
+			rollback.assert_called_once_with()
+			return (set(names) - {"PI-foreign"} if doctype == "Employee" else set(names), False)
+
+		with (
+			patch.object(frappe.db, "rollback", wraps=frappe.db.rollback) as rollback,
+			patch.object(pcal_gate, "visible", side_effect=check_visible) as visible,
+		):
+			export_id = self.run_export()
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		with self.path_for(export_id).open(encoding="utf-8-sig", newline="") as exported:
+			_, row = csv.reader(exported)
+		self.assertEqual(row[0], "PI-visible")
+		visible.assert_any_call("Employee", {"PI-visible", "PI-foreign"})
+		permissions.assert_called_once_with(self.gate.actor)
+		self.assertEqual(sum("JOIN `tabEmployee`" in args.args[0] for args in read.call_args_list), 1)
+
+	def test_export_snapshot_all_companies_allowed_streams_shared(self):
+		other = "Other company"
+		permissions, read = self.company_party_gate([self.company, other], lambda: [self.company, other])
+		with patch.object(pcal_gate, "visible") as visible:
+			export_id = self.run_export()
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		with self.path_for(export_id).open(encoding="utf-8-sig", newline="") as exported:
+			_, row = csv.reader(exported)
+		self.assertEqual(row[0], "PI-fixture")
+		visible.assert_not_called()
+		permissions.assert_called_once_with(self.gate.actor)
+		self.assertEqual(sum("JOIN `tabEmployee`" in args.args[0] for args in read.call_args_list), 1)
+
+	def test_export_snapshot_evaluator_error_refuses_before_stream_with_reason(self):
+		read_values = Mock(side_effect=RuntimeError("read failed"))
+		permissions, _ = self.company_party_gate([self.company], read_values)
+		with patch.object(metrics, "metrics_line") as log:
+			export_id = self.run_export()
+		self.assertEqual(self.read(export_id, "state"), "failed")
+		self.assertEqual(self.read(export_id, "code"), "export_not_permitted")
+		self.assertEqual(
+			[entry.args[0] for entry in self.alert.call_args_list], ["permission_drift", "export_failed"]
+		)
+		log.assert_any_call(
+			"export_gate_refused", self.company, route_reasons=[pcal_gate.DRIFT, pcal_gate.EVALUATOR_ERROR]
+		)
+		self.assertEqual(permissions.call_args_list, [call(self.gate.actor)] * 2)
+		self.control.fetchmany.assert_not_called()
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+
+	def test_export_job_retries_transient_gate_error_without_drift(self):
+		read_values = Mock(side_effect=[TemporarilyUnavailable, [self.company]])
+		permissions, _ = self.company_party_gate([self.company], read_values)
+		export_id = self.run_export()
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		self.assertTrue(self.path_for(export_id).is_file())
+		self.assertEqual(permissions.call_args_list, [call(self.gate.actor)] * 2)
+		self.assertEqual(self.stream.close.call_count, 2)
+		self.alert.assert_not_called()
+
+	def test_export_snapshot_company_field_gates_book_only_rows(self):
+		permissions, read = self.company_party_gate([self.company], Mock(), book_party="Supplier")
+		self.control.fetchmany.side_effect = self.one_chunk(_row("PI-foreign")) * 2
+		with patch.object(
+			pcal_gate,
+			"visible",
+			side_effect=lambda doctype, names: (set() if doctype == "Supplier" else set(names), False),
+		) as visible:
+			export_id = self.run_export()
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		self.assertEqual(self.read(export_id, "rows"), "0")
+		self.assertTrue(self.path_for(export_id).is_file())
+		visible.assert_any_call("Supplier", {"PI-foreign"})
+		permissions.assert_called_once_with(self.gate.actor)
+		self.assertFalse(any("JOIN" in args.args[0] for args in read.call_args_list))
 
 	def test_restricted_csv_omits_hidden_journal_without_export_permission(self):
 		self.route.return_value = False, ["row_scope"]

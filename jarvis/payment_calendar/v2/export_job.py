@@ -36,7 +36,6 @@ from jarvis.payment_calendar.v2 import (
 	masks,
 	month_book,
 	open_reads,
-	overview,
 	payload,
 	restricted,
 	secret,
@@ -417,7 +416,10 @@ def run_export(user, export_id, args, attempt):
 		if run is not None:
 			_best_effort(_discard_disk, run.part, run.final)
 			if run.active:
-				_best_effort(run.fail, _failure_code(exc))
+				code = _failure_code(exc)
+				if code == "export_not_permitted":
+					metrics.metrics_line("export_refused", run.company, reason=type(exc).__name__)
+				_best_effort(run.fail, code)
 	finally:
 		if run is not None and run.terminal:
 			_best_effort(_release, export_id, user)
@@ -694,6 +696,17 @@ class _ExportRun:
 		).decode()
 
 	def write(self, args, estimated):
+		"""Retry a transient snapshot failure once before starting the file."""
+		try:
+			return self._write_snapshot(args, estimated)
+		except TemporarilyUnavailable:
+			if self.part is not None:
+				raise
+			self.heartbeat.check()
+			frappe.db.rollback()
+		return self._write_snapshot(args, estimated)
+
+	def _write_snapshot(self, args, estimated):
 		from jarvis.payment_calendar.v2 import export
 
 		try:
@@ -703,28 +716,32 @@ class _ExportRun:
 		side = args.side.capitalize()
 		if side not in gate.allowed_sides:
 			raise ExportNotPermitted
-		# The gate may read index metadata. All figure reads use the dedicated snapshot.
-		version = overview._build_version(snapshot.stamp(self.company))
-		allowed, _ = pcal_gate.unrestricted(self.company, version)
+		version = snapshot.build_version(snapshot.stamp(self.company))
 		with closing(frappe.db.get_connection()) as conn:
 			with conn.cursor() as cursor:
 				cursor.execute("SET SESSION net_write_timeout = %s", (constants.EXPORT_TIMEOUT_S,))
 				cursor.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
 				cursor.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
-			stamp = snapshot.stamp(self.company, conn=conn)
-			current = overview._build_version(stamp)
-			if current != version:
-				# The main connection can still have an older snapshot. Gate every row
-				# when it cannot guarantee the permissions of this build.
-				pcal_gate.unrestricted(self.company, current)
-				allowed = False
+			current = snapshot.build_version(snapshot.stamp(self.company, conn=conn))
+			allowed = self._snapshot_allowed(gate, version, current, conn)
 			if allowed:
 				export._check_export_types({INVOICE_DOCTYPE[side]})
 			snap = open_reads.snapshot(self.company, conn=conn)
 			if snap.build_version != current or not isinstance(snap.updating, updating.UpdatingSet):
 				raise TemporarilyUnavailable
+			if not allowed:
+				# Row gates use the main connection. Release its older read snapshot first.
+				frappe.db.rollback()
 			rows = _ExportRows(gate, args, snap, conn, allowed, check_heartbeat=self.heartbeat.check)
 			return self._write_csv(rows, estimated)
+
+	def _snapshot_allowed(self, gate, version, current, conn):
+		allowed, reasons = pcal_gate.unrestricted(self.company, current, conn=conn, actor=gate.actor)
+		if pcal_gate.EVALUATOR_ERROR in reasons and pcal_gate.get_user_permissions(gate.actor).get("Company"):
+			metrics.metrics_line("export_gate_refused", self.company, route_reasons=reasons)
+			raise ExportNotPermitted
+		# If the build changed, entry may have checked an older set of voucher types.
+		return allowed and current == version
 
 	def _write_csv(self, rows, estimated):
 		rand = token_hex(8)
