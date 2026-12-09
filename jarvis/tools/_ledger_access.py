@@ -15,8 +15,8 @@ A balance also sums GL Entries across every Cost Center, Project and Branch,
 so a User Permission on one of those dimensions has to be honoured by the
 caller (``assert_gl_balance_in_scope``).
 
-The v1 bank sum also checks that its company and account filters cover GL Entry's
-permission scope (``assert_gl_entry_unscoped``).
+The v1 bank sum refuses if its filters miss any GL Entry permission, including
+a User Permission on another Company or Account Link (``assert_gl_entry_unscoped``).
 
 The stock-quantity tools get the matching gate here: the Item, and the
 Warehouse together with its Company, must be readable by the caller.
@@ -42,6 +42,8 @@ _PARTY_REPORT = {
 	"Supplier": "Accounts Payable",
 }
 _BANK_SCOPE_REFUSAL = "Selected bank balances are outside your permitted scope."
+# GL Entry Link fields that the v1 bank SQL filters itself (`banks._ONE_PASS_SQL`).
+_BANK_SQL_FILTERED = {"Company": "company", "Account": "account"}
 
 
 def _can_run_report(report_name: str) -> bool:
@@ -76,7 +78,11 @@ def assert_gl_entry_unscoped(company: str, accounts: list[str]) -> None:
 	match_filters = _gl_entry_match_filters(frappe.session.user, company)
 	if match_filters is None:
 		raise PermissionDeniedError(_BANK_SCOPE_REFUSAL)
+	unfiltered = _unfiltered_scope_links()
 	for options in match_filters:
+		if unfiltered.intersection(options):
+			_log_bank_scope_refusal("unfiltered_link")
+			raise PermissionDeniedError(_BANK_SCOPE_REFUSAL)
 		if "Company" in options and company not in options["Company"]:
 			_log_bank_scope_refusal("company_scope")
 			raise PermissionDeniedError(_BANK_SCOPE_REFUSAL)
@@ -213,6 +219,17 @@ def _gl_entry_match_filters(user: str, company: str) -> list[dict[str, list[str]
 	if any(options.keys() - {"Company", "Account"} for options in match_filters):
 		return _log_bank_scope_refusal("unsupported_match_option")
 	return match_filters
+
+
+def _unfiltered_scope_links() -> set[str]:
+	"""Return the targets of extra Company or Account Links subject to User Permissions."""
+	return {
+		df.options
+		for df in frappe.get_meta("GL Entry").get_link_fields()
+		if df.options in _BANK_SQL_FILTERED
+		and df.fieldname != _BANK_SQL_FILTERED[df.options]
+		and not df.ignore_user_permissions
+	}
 
 
 def _log_bank_scope_refusal(reason: str) -> None:

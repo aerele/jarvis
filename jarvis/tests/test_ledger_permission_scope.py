@@ -16,6 +16,7 @@ import erpnext
 import frappe
 from frappe.core.doctype.server_script import server_script_utils
 from frappe.desk import reportview
+from frappe.model.meta import Meta
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis import permission_hooks
@@ -883,6 +884,7 @@ class TestPaymentCalendarBankGlScope(LedgerScopeTestCase):
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()
+		frappe.clear_cache(doctype="GL Entry")
 		root = frappe.db.get_value("Account", {"account_name": ACCOUNT_ROOT_BS, "company": COMPANY_A})
 		cls.accounts = [
 			_ensure_account(name, COMPANY_A, parent_account=root, root_type="Asset", account_type="Bank")
@@ -978,6 +980,68 @@ class TestPaymentCalendarBankGlScope(LedgerScopeTestCase):
 		self._permit("Company", COMPANY_A, applicable_for="GL Entry")
 		self._permit_selected_accounts()
 		self._assert_allowed()
+
+	def test_second_company_link_refuses_permitted_company(self):
+		self._add_gl_link("_jls_second_company", "Company")
+		self._permit("Company", COMPANY_A)
+		with _as(USER_GL_FREE):
+			self.assertEqual(
+				reportview.build_match_conditions("GL Entry", USER_GL_FREE, as_condition=False),
+				[{"Company": [COMPANY_A]}],
+			)
+			self.assertIn(
+				"_jls_second_company",
+				reportview.build_match_conditions("GL Entry", USER_GL_FREE, as_condition=True),
+			)
+			with patch.object(frappe, "logger") as logger, self._bank_read_path() as amounts:
+				with self.assertRaises(PermissionDeniedError) as error:
+					banks.read_bank_balances(COMPANY_A, self.accounts, frappe.utils.today())
+				self.assertEqual(str(error.exception), self.REFUSAL)
+				amounts.assert_not_called()
+		logger.return_value.debug.assert_any_call(
+			"bank_scope_refused doctype=GL Entry reason=%s", "unfiltered_link"
+		)
+
+	def test_second_account_link_refuses_permitted_accounts(self):
+		self._add_gl_link("_jls_second_account", "Account")
+		self._permit_selected_accounts()
+		with patch.object(frappe, "logger") as logger:
+			self._assert_refused()
+		logger.return_value.debug.assert_any_call(
+			"bank_scope_refused doctype=GL Entry reason=%s", "unfiltered_link"
+		)
+
+	def test_second_company_link_that_ignores_user_permissions_allows(self):
+		self._add_gl_link("_jls_second_company", "Company", ignore_user_permissions=1)
+		self._permit("Company", COMPANY_A)
+		with _as(USER_GL_FREE):
+			self.assertNotIn(
+				"_jls_second_company",
+				reportview.build_match_conditions("GL Entry", USER_GL_FREE, as_condition=True),
+			)
+		self._assert_allowed()
+
+	def test_second_company_link_without_company_permission_allows(self):
+		self._add_gl_link("_jls_second_company", "Company")
+		self._permit_selected_accounts()
+		self._assert_allowed()
+
+	def test_unfiltered_links_read_from_meta_at_each_call(self):
+		self._permit("Company", COMPANY_A)
+		self._assert_allowed()
+		original_get_link_fields = Meta.get_link_fields
+
+		def get_link_fields(meta):
+			fields = original_get_link_fields(meta)
+			if meta.name == "GL Entry":
+				extra_field = frappe._dict(
+					fieldname="_jls_second_company", options="Company", ignore_user_permissions=0
+				)
+				return [*fields, extra_field]
+			return fields
+
+		with patch.object(Meta, "get_link_fields", autospec=True, side_effect=get_link_fields):
+			self._assert_refused()
 
 	def test_gl_entry_query_hook_refuses(self):
 		self.hooks["permission_query_conditions"]["GL Entry"] = ["custom_app.permissions.gl_query"]
@@ -1166,6 +1230,21 @@ class TestPaymentCalendarBankGlScope(LedgerScopeTestCase):
 	@staticmethod
 	def _clear_request_cache():
 		getattr(frappe.local, "request_cache", {}).clear()
+
+	def _add_gl_link(self, fieldname, options, *, ignore_user_permissions=0):
+		self.addCleanup(frappe.clear_cache, doctype="GL Entry")
+		frappe.get_doc(
+			doctype="Custom Field",
+			name=f"GL Entry-{fieldname}",
+			dt="GL Entry",
+			fieldname=fieldname,
+			label=fieldname,
+			fieldtype="Link",
+			options=options,
+			insert_after="company",
+			ignore_user_permissions=ignore_user_permissions,
+		).db_insert()
+		frappe.clear_cache(doctype="GL Entry")
 
 	def _permit(self, allow, value, *, applicable_for=None):
 		frappe.get_doc(
