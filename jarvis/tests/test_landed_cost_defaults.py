@@ -216,15 +216,22 @@ class TestLandedCostDefaults(LandedCostFixtures):
 
 	def test_explicit_zero_null_blank_and_partial_are_not_fetched(self):
 		controller = type(frappe.new_doc("Landed Cost Voucher"))
+		native_default = self.invoice.base_total if hasattr(controller, "set_vendor_invoice_amounts") else 0
 		for amount in (0, None, "", 25):
 			with self.subTest(amount=amount), patch.object(controller, "get_vendor_invoice_amount") as fetch:
+				values = self.values(amounts=[amount])
+				expected = amount or native_default
+				preview = preview_doc("Landed Cost Voucher", values)
 				saved = create_doc(
 					"Landed Cost Voucher",
-					self.values(amounts=[amount]),
+					values,
 					fields=["total_vendor_invoices_cost"],
 				)
 				fetch.assert_not_called()
-				self.assertEqual(saved["total_vendor_invoices_cost"], amount or 0)
+				self.assertEqual(saved["total_vendor_invoices_cost"], expected)
+				self.assertTrue(preview["valid"], preview)
+				# The preview can omit a zero total when it matches the field default.
+				self.assertEqual(preview["resolved"].get("total_vendor_invoices_cost", 0), expected)
 
 	def test_ineligible_or_missing_invoice_is_not_silently_zero(self):
 		values = self.values()
