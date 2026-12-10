@@ -318,7 +318,9 @@ it("stacks the three workspace action rows below the sm breakpoint", async () =>
 	const w = await mountAs({ admin: true });
 	for (const label of ["Reset workspace", "Delete my chats", "Erase and start over"]) {
 		const row = w.get(`[data-label="${label}"]`).element.parentElement;
-		expect([...row.classList], label).toEqual(expect.arrayContaining(["flex-col", "sm:flex-row"]));
+		expect([...row.classList], label).toEqual(
+			expect.arrayContaining(["flex-col", "sm:flex-row"])
+		);
 	}
 	w.unmount();
 });
@@ -418,7 +420,8 @@ describe("GeneralPane Reset workspace", () => {
 		const headings = w.findAll("h3");
 		const reset = w.get(resetButton);
 		const precedingHeadings = headings.filter(
-			(h) => h.element.compareDocumentPosition(reset.element) & Node.DOCUMENT_POSITION_FOLLOWING
+			(h) =>
+				h.element.compareDocumentPosition(reset.element) & Node.DOCUMENT_POSITION_FOLLOWING
 		);
 		expect(precedingHeadings.at(-1)?.text()).toBe("Troubleshooting");
 		expect(headings.at(-1)?.text()).toBe("Danger zone");
