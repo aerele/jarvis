@@ -35,16 +35,17 @@ _TRANSCRIBE_READ_TIMEOUT_S = 90
 
 # Jarvis owns the bench dictation model. Admin supplies the enabled state and
 # OpenRouter key, but neither Admin's legacy model field nor a site_config model
-# override may change this transport contract. Gemini 2.5 Flash is intentionally pinned:
-# on the same real Indic recordings, the newer 3.7 Flash falsely content-filtered
-# harmless Hindi and Malayalam speech while 2.5 returned the transcripts. This
-# is independent of the container STT model used by the agent runtime.
-_STT_MODEL = "google/gemini-2.5-flash"
+# override may change this transport contract. A Gemini 2.5 model is intentionally
+# pinned: on the same real Indic recordings, the newer 3.7 Flash falsely content-filtered
+# harmless Hindi and Malayalam speech while 2.5 returned the transcripts. OpenRouter
+# retired 2.5 Flash (404 "no provider serves this model"), so it is 2.5 Flash Lite, the
+# same family. This is independent of the container STT model used by the agent runtime.
+_STT_MODEL = "google/gemini-2.5-flash-lite"
 
 # Chat-completions default for openrouter_complete's text callers, overridable
-# per site with ``jarvis_text_model``. It stays separate from the STT model so
-# changing voice transcription cannot silently change wiki, mining, or trigger
-# completions.
+# per site with ``jarvis_text_model``. It is a separate constant from the STT model
+# (today they name the same model) so changing voice transcription cannot silently
+# change wiki, mining, or trigger completions.
 _DEFAULT_TEXT_MODEL = "google/gemini-2.5-flash-lite"
 
 _MAX_AUDIO_BYTES = 15 * 1024 * 1024
