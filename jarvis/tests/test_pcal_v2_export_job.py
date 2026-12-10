@@ -58,6 +58,29 @@ from jarvis.tests.pcal_v2_open_fixtures import BUILD, CLOCK, TODAY, freeze_site_
 from jarvis.tests.test_pcal_v2_export import GERMAN_CSV_TRANSLATIONS, JE, PI, SELECTED, _gate, _row
 
 
+def _any_company() -> str:
+	"""Supply a Company when a fresh shard site has none."""
+	company_name = frappe.db.get_value("Company", {}, "name")
+	if company_name:
+		return company_name
+
+	company_name = "_Jarvis Test Company PX"
+	company = frappe.get_doc(
+		{
+			"doctype": "Company",
+			"company_name": company_name,
+			"abbr": "JTCPX",
+			"default_currency": "INR",
+			"country": "India",
+		}
+	)
+	company.name = company_name
+	company.flags.ignore_links = True
+	company.flags.ignore_mandatory = True
+	company.db_insert()
+	return company_name
+
+
 class TestExportLanguage(TestCase):
 	def test_background_headers_use_owner_language_and_restore_worker_language(self):
 		worker = "Administrator"
@@ -395,7 +418,7 @@ class _QueueCase(V2ApiCase):
 
 class TestExportQueue(_QueueCase, TestCase):
 	def status_args(self):
-		company = frappe.db.get_value("Company", {}, "name")
+		company = _any_company()
 		self.assertTrue(company, "The status gate needs a test company.")
 		return {**self.args, "company": company}
 
