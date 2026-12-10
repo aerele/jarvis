@@ -10,15 +10,14 @@ import {
 	retainedCountPlanNotice,
 } from "./clearHistory";
 
-// "Delete all chat history" keeps a chat for a live reply or retained count
-// evidence, and may fail on a chat. What the user is told, and whether the chat
-// they have open stays open, is decided here.
+// "Delete my chats" can keep a chat with a live reply or a physical count plan.
+// These tests cover the notices and when the open chat stays open.
 
 describe("keptChatsNotice", () => {
 	const ONE =
-		"1 chat was kept because a reply is still in progress. Delete all again once the reply finishes.";
+		"1 chat was kept because a reply is still in progress. Delete my chats again once the reply finishes.";
 	const TWO =
-		"2 chats were kept because their replies are still in progress. Delete all again once the replies finish.";
+		"2 chats were kept because their replies are still in progress. Delete my chats again once the replies finish.";
 
 	it("says nothing when every chat was deleted", () => {
 		expect(keptChatsNotice(0, 4)).toBe("");
@@ -63,20 +62,20 @@ describe("failedChatsNotice", () => {
 	});
 
 	it("says plainly that the chats could not be deleted, and to try again", () => {
-		expect(failedChatsNotice(1)).toBe("1 chat could not be deleted. Try Delete all again.");
-		expect(failedChatsNotice(4)).toBe("4 chats could not be deleted. Try Delete all again.");
+		expect(failedChatsNotice(1)).toBe("1 chat could not be deleted. Try Delete my chats again.");
+		expect(failedChatsNotice(4)).toBe("4 chats could not be deleted. Try Delete my chats again.");
 	});
 });
 
 describe("retainedCountPlanNotice", () => {
-	it("explains retained physical-count evidence without suggesting a retry", () => {
+	it("explains the link to a physical count plan without suggesting a retry", () => {
 		const one = retainedCountPlanNotice(1);
 		const many = retainedCountPlanNotice(2);
 		expect(one).toBe(
-			"1 chat was kept because it contains physical count evidence. Open Physical count plans to view it."
+			"1 chat was kept because it is linked to a physical count plan. Open Physical count plans to view it."
 		);
 		expect(many).toBe(
-			"2 chats were kept because they contain physical count evidence. Open Physical count plans to view them."
+			"2 chats were kept because they are linked to a physical count plan. Open Physical count plans to view them."
 		);
 		expect(one).not.toMatch(/reply|again/i);
 		expect(retainedCountPlanNotice(0)).toBe("");
@@ -176,7 +175,7 @@ describe("clearHistoryOutcome", () => {
 			"count-plan-chat"
 		);
 		expect(out).toEqual({
-			notice: "Deleted 2 chats. 1 chat was kept because it contains physical count evidence. Open Physical count plans to view it.",
+			notice: "Deleted 2 chats. 1 chat was kept because it is linked to a physical count plan. Open Physical count plans to view it.",
 			failed: false,
 			openChatKept: true,
 		});
@@ -194,7 +193,7 @@ describe("clearHistoryOutcome", () => {
 			"count-plan-chat"
 		);
 		expect(out.notice).toBe(
-			"Deleted 1 chat. 1 chat was kept because a reply is still in progress. Delete all again once the reply finishes. 1 chat was kept because it contains physical count evidence. Open Physical count plans to view it."
+			"Deleted 1 chat. 1 chat was kept because a reply is still in progress. Delete my chats again once the reply finishes. 1 chat was kept because it is linked to a physical count plan. Open Physical count plans to view it."
 		);
 		expect(out.openChatKept).toBe(true);
 	});
@@ -229,7 +228,7 @@ describe("clearHistoryOutcome when chats could not be deleted", () => {
 	it("says how many went and how many could not be deleted", () => {
 		const out = clearHistoryOutcome(res({ failed: 2, failed_names: ["a", "b"] }), "c-open");
 		expect(out).toEqual({
-			notice: "Deleted 3 chats. 2 chats could not be deleted. Try Delete all again.",
+			notice: "Deleted 3 chats. 2 chats could not be deleted. Try Delete my chats again.",
 			failed: true,
 			openChatKept: false,
 		});
@@ -238,7 +237,7 @@ describe("clearHistoryOutcome when chats could not be deleted", () => {
 	it("does not tell the user a reply is in progress for them", () => {
 		const out = clearHistoryOutcome(res({ deleted: 0, failed: 1, failed_names: ["a"] }), "");
 		expect(out.notice).toBe(
-			"No chats were deleted. 1 chat could not be deleted. Try Delete all again."
+			"No chats were deleted. 1 chat could not be deleted. Try Delete my chats again."
 		);
 		expect(out.notice).not.toMatch(/repl/i);
 	});
@@ -285,10 +284,9 @@ describe("clearHistoryOutcome when chats could not be deleted", () => {
 });
 
 describe("the confirmation", () => {
-	it("says that live replies and physical-count evidence are kept", () => {
-		expect(CLEAR_HISTORY_CONFIRM).toContain("permanently deleted");
-		expect(CLEAR_HISTORY_CONFIRM).toContain(
-			"reply in progress or physical count evidence are kept"
+	it("explains which chats are deleted and who loses access", () => {
+		expect(CLEAR_HISTORY_CONFIRM).toBe(
+			"Your chats and all their messages will be permanently deleted, including chats that Jarvis started for you. People you shared them with lose access. Chats that belong to other people are not affected. Chats with a reply in progress, an active physical count plan, or recorded counts are kept. Macros, skills and settings stay. This can't be undone."
 		);
 	});
 });
@@ -302,7 +300,7 @@ describe("the Settings pane line", () => {
 			)
 			.replace(/\s+/g, " ");
 		expect(pane).toContain(
-			"Every conversation and message, permanently. Chats with a reply in progress or physical count evidence are kept. Macros and skills stay."
+			"Permanently delete your chats and all their messages, including chats that Jarvis started for you. Chats that belong to other people are not affected. People you shared a deleted chat with lose access to it. Chats with a reply in progress, an active physical count plan, or recorded counts are kept. Macros and skills stay."
 		);
 	});
 });
@@ -317,7 +315,12 @@ describe("ChatView clearAllHistory", () => {
 		expect(body).toMatch(
 			/const outcome = clearHistoryOutcome\(await api\.clearChatHistory\(\), currentId\.value\);/
 		);
+	});
+
+	it("asks the user to confirm deletion of their own chats", () => {
+		expect(body).toContain('title: "Delete your chats?",');
 		expect(body).toContain("message: CLEAR_HISTORY_CONFIRM,");
+		expect(body).toContain('confirmLabel: "Delete my chats",');
 	});
 
 	it("tells the user about the chats that stayed, as an error when any failed", () => {
