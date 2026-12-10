@@ -735,7 +735,8 @@ class TestNoChange(ReconcileCase):
 		frappe.db.commit()
 		stats = self.reconcile_pairs([employee])
 		self.assertEqual(self.snapshot(), {})
-		self.assertEqual(stats.changed, 1 if stats.differing else 0)
+		# v15 keeps the accrual and payment on separate Journal Entries.
+		self.assertEqual(stats.changed, len(expected_vouchers))
 
 	def test_both_directions_are_compared(self) -> None:
 		"""Missing (ledger open, no index row) and extra (index row, ledger closed) are both found."""

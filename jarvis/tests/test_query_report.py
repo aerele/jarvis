@@ -35,9 +35,10 @@ class TestPreparedReportIntegration(unittest.TestCase):
 			if name:
 				return name
 			field = frappe.scrub(doctype)
-			root = get_root_of(doctype) or save_doc(
-				{"doctype": doctype, f"{field}_name": f"{label} Root", "is_group": 1}
-			).name
+			root = (
+				get_root_of(doctype)
+				or save_doc({"doctype": doctype, f"{field}_name": f"{label} Root", "is_group": 1}).name
+			)
 			return save_doc(
 				{"doctype": doctype, f"{field}_name": label, f"parent_{field}": root, "is_group": 0}
 			).name
