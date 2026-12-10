@@ -10,6 +10,7 @@ import uuid
 from unittest.mock import patch
 
 import frappe
+from frappe.utils.nestedset import get_root_of
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 
@@ -28,6 +29,18 @@ class TestPreparedReportIntegration(unittest.TestCase):
 			doc = frappe.get_doc(d).insert(ignore_permissions=True)
 			created.append((doc.doctype, doc.name))
 			return doc
+
+		def leaf(doctype, label):
+			name = frappe.db.get_value(doctype, {"is_group": 0}, "name")
+			if name:
+				return name
+			field = frappe.scrub(doctype)
+			root = get_root_of(doctype) or save_doc(
+				{"doctype": doctype, f"{field}_name": f"{label} Root", "is_group": 1}
+			).name
+			return save_doc(
+				{"doctype": doctype, f"{field}_name": label, f"parent_{field}": root, "is_group": 0}
+			).name
 
 		try:
 			from frappe.core.doctype.prepared_report.prepared_report import create_json_gz_file
@@ -61,12 +74,8 @@ class TestPreparedReportIntegration(unittest.TestCase):
 					"roles": [{"role": "Accounts User"}],
 				}
 			)
-			group = frappe.db.get_value("Customer Group", {"is_group": 0}, "name") or frappe.db.get_value(
-				"Customer Group", {}, "name"
-			)
-			territory = frappe.db.get_value("Territory", {"is_group": 0}, "name") or frappe.db.get_value(
-				"Territory", {}, "name"
-			)
+			group = leaf("Customer Group", "Prepared Query Group " + tag)
+			territory = leaf("Territory", "Prepared Query Territory " + tag)
 			customers = [
 				save_doc(
 					{

@@ -369,6 +369,7 @@ class V2Fixtures:
 			frappe.new_doc(
 				"Expense Claim",
 				employee=employee.name,
+				expense_approver="Administrator",
 				company=self.company,
 				posting_date=self.today,
 				approval_status="Approved",

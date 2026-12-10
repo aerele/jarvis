@@ -19,6 +19,7 @@ from jarvis.tests import pcal_v2_r0a_probe as probe
 from jarvis.tests.payment_calendar_acceptance_support import REPO, SIDES
 from jarvis.tests.payment_calendar_fixtures import CalendarFixtures, require_calendar_test_site
 from jarvis.tests.payment_calendar_test_keys import use_test_key
+from jarvis.tests.pcal_v2_majors import current_major
 
 WRITE_VERBS = (
 	"INSERT",
@@ -419,18 +420,26 @@ class TestS6Run(TestCase):
 	def test_the_full_user_reads_every_child_field_and_the_rows_match_sql(self):
 		summary = self.run_here()
 		results = self.results(summary)
+		details = self.details()
 		unrestricted = {k: v for k, v in results.items() if k.startswith("s6_unrestricted_")}
 		self.assertIn("s6_unrestricted_si_all_dotted", unrestricted)
 		self.assertIn("s6_unrestricted_pi_child_query", unrestricted)
 		for field in probe.CHILD_FIELDS:
 			self.assertIn(f"s6_unrestricted_si_each_{field}", unrestricted)
+		if current_major() == "15":
+			# v15 get_list only supports string fields. The nested form uses a dict.
+			for invoice in ("si", "pi"):
+				check = f"s6_unrestricted_{invoice}_child_query"
+				self.assertEqual(unrestricted.pop(check), "FAIL")
+				self.assertEqual(details[check]["outcome"], "error")
+				self.assertIn("AttributeError: 'dict' object has no attribute", details[check]["error"])
 		self.assertEqual(set(unrestricted.values()), {"PASS"}, unrestricted)
-		detail = self.details()["s6_unrestricted_si_all_dotted"]
+		detail = details["s6_unrestricted_si_all_dotted"]
 		self.assertEqual(detail["outcome"], "allowed")
 		self.assertTrue(detail["match"])
 		# 2 + 1 + 3 schedule rows and one invoice with none (a left join row): 7 rows, 4 invoices
 		self.assertEqual((detail["rows"], detail["rows_expected"]), (7, 7))
-		self.assertEqual(self.details()["s6_unrestricted_si_parent_only"]["rows"], 4)
+		self.assertEqual(details["s6_unrestricted_si_parent_only"]["rows"], 4)
 
 	def test_the_user_permission_user_gets_only_the_rows_of_the_parent_list(self):
 		summary = self.run_here()

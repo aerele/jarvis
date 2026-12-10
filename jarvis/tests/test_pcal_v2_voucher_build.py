@@ -23,6 +23,7 @@ from jarvis.payment_calendar.open_index.constants import (
 )
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
+from jarvis.tests.pcal_v2_majors import current_major
 
 D = Decimal
 BUILD = 7_000_000_000_001
@@ -496,13 +497,21 @@ class TestPayrollEntryTarget(VoucherBuildCase):
 		"""The accrual journal and its bank payment net to zero on the Payroll Entry: no row on any of them."""
 		target, accrued, paid = self._payroll()
 		result = voucher_build.build(self.company, BUILD, [accrued, paid, target], WIDE)
-		self.assertEqual(result.items, ())
+		# v15 AR keeps each balance on the journal that posted it.
+		if current_major() == "15":
+			self._assert_journal_balances(result, (accrued, D(1000)), (paid, D(-1000)))
+		else:
+			self.assertEqual(result.items, ())
 		self.assertEqual(set(result.voucher_keys), {accrued, paid, target})
 
 	def test_part_paid_payroll_entry_is_one_row_of_the_entry(self) -> None:
 		"""The open 600 is a due row of the Payroll Entry; the journals carry none."""
 		target, accrued, paid = self._payroll(accrual=1000, payment=400)
 		result = voucher_build.build(self.company, BUILD, [accrued, paid, target], WIDE)
+		# v15 AR keeps the accrual and payment on their own journals.
+		if current_major() == "15":
+			self._assert_journal_balances(result, (accrued, D(1000)), (paid, D(-400)))
+			return
 		(row,) = result.items
 		self.assertEqual(
 			(row["voucher_type"], row["voucher_no"], row["side"], row["kind"], row["open_company"]),
@@ -514,10 +523,17 @@ class TestPayrollEntryTarget(VoucherBuildCase):
 		target, accrued, _paid = self._payroll(accrual=1000, payment=1)
 		alone = voucher_build.build(self.company, BUILD, [target], WIDE)
 		with_journal = voucher_build.build(self.company, BUILD, [accrued, target], WIDE)
+		journal = voucher_build.build(self.company, BUILD, [accrued], WIDE)
+		# v15 AR gives the balance to the journal even when the Payroll Entry is requested.
+		if current_major() == "15":
+			self.assertEqual(alone.items, ())
+			self._assert_journal_balances(with_journal, (accrued, D(1000)))
+			self.assertEqual(journal.items, with_journal.items)
+			return
 		self.assertEqual([row["open_company"] for row in alone.items], [D(999)])
 		self.assertEqual(alone.items, with_journal.items)
 		# a journal built without its entry in the batch has no row (the closure always adds the entry)
-		self.assertEqual(voucher_build.build(self.company, BUILD, [accrued], WIDE).items, ())
+		self.assertEqual(journal.items, ())
 
 	def test_entry_with_ledger_rows_of_its_own_is_not_rebuilt(self) -> None:
 		"""AR uses an existing row of the target first: an entry that wrote ledger rows keeps the normal rule.
@@ -534,7 +550,12 @@ class TestPayrollEntryTarget(VoucherBuildCase):
 
 	def test_overpaid_payroll_entry_is_a_negative_adjustment(self) -> None:
 		target, accrued, paid = self._payroll(accrual=100, payment=130)
-		(row,) = voucher_build.build(self.company, BUILD, [accrued, paid, target], WIDE).items
+		result = voucher_build.build(self.company, BUILD, [accrued, paid, target], WIDE)
+		# v15 AR leaves the full payment on the bank journal.
+		if current_major() == "15":
+			self._assert_journal_balances(result, (accrued, D(100)), (paid, D(-130)))
+			return
+		(row,) = result.items
 		self.assertEqual(
 			(row["voucher_no"], row["kind"], row["adjustment_kind"], row["open_company"]),
 			(target[1], "adjustment", "other", D(-30)),
@@ -551,8 +572,13 @@ class TestPayrollEntryTarget(VoucherBuildCase):
 		target, accrued, paid = self._payroll(accrual=1000, payment=400)
 		with patch.object(voucher_build, "source_profile", return_value=SimpleNamespace(major="15")):
 			result = voucher_build.build(self.company, BUILD, [accrued, paid, target], WIDE)
-		by_voucher = {(row["voucher_type"], row["voucher_no"]): row["open_company"] for row in result.items}
-		self.assertEqual(by_voucher, {accrued: D(1000), paid: D(-400)})
+		self._assert_journal_balances(result, (accrued, D(1000)), (paid, D(-400)))
+
+	def _assert_journal_balances(self, result, *expected):
+		self.assertCountEqual(
+			[((row["voucher_type"], row["voucher_no"]), row["open_company"]) for row in result.items],
+			expected,
+		)
 
 	def test_revaluation_target_still_stays_on_the_journal(self) -> None:
 		"""Not a Payroll Entry: the rule of BN-20 holds on v16 too (the journal keeps the exchange row)."""
@@ -751,7 +777,8 @@ class TestRowIdentity(VoucherBuildCase):
 	def test_zero_currency_precision_share_rule_per_major(self) -> None:
 		"""v15 reads "0" as unset for the share rule (format wins); v16 reads it as 0. The open rule stays AR's."""
 		with self.site_settings(number_format="#,###.###", currency_precision="0"):
-			self.assertEqual(voucher_build.precisions(), (2, 0))  # v16 frappe get_currency_precision
+			share_precision = 3 if current_major() == "15" else 0
+			self.assertEqual(voucher_build.precisions(), (2, share_precision))
 			with self.without_frappe_get_currency_precision():
 				self.assertEqual(voucher_build.precisions(), (2, 3))  # v15 get_field_precision rule
 

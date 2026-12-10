@@ -11,19 +11,22 @@ export function checkBuild(outputDir) {
     return `Build output directory is missing at ${outputDir}. Run vite build first.`;
   }
 
-  for (const file of readdirSync(outputDir, {
-    recursive: true,
-    withFileTypes: true,
-  })) {
-    if (!file.isFile()) continue;
-    const filePath = path.join(file.parentPath, file.name);
-    const content = readFileSync(filePath);
-    const marker = markers.find((value) => content.includes(value));
-    if (marker) {
-      return `${path.relative(
-        outputDir,
-        filePath
-      )} contains stub marker "${marker}".`;
+  // Node 18.16 does not support recursive readdirSync or Dirent.parentPath.
+  const directories = [outputDir];
+  while (directories.length) {
+    const directory = directories.pop();
+    for (const file of readdirSync(directory, { withFileTypes: true })) {
+      const filePath = path.join(directory, file.name);
+      if (file.isDirectory()) directories.push(filePath);
+      if (!file.isFile()) continue;
+      const content = readFileSync(filePath);
+      const marker = markers.find((value) => content.includes(value));
+      if (marker) {
+        return `${path.relative(
+          outputDir,
+          filePath
+        )} contains stub marker "${marker}".`;
+      }
     }
   }
   return null;

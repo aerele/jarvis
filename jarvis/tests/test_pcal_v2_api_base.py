@@ -196,8 +196,11 @@ class TestApiBase(V2ApiCase, TestCase):
 				self.assertEqual(result["code"], "invalid_request")
 		read_log.error_log_once.assert_not_called()
 
-	def test_like_wildcards_escaped(self):
-		with patch.object(frappe, "get_list", return_value=[]) as get_list:
+	def test_like_wildcards_escaped_for_v16(self):
+		with (
+			patch.object(api_v2, "_FRAPPE_ESCAPES_LIKE", False),
+			patch.object(frappe, "get_list", return_value=[]) as get_list,
+		):
 			self.assertTrue(api_v2.list_companies(txt=r"A\%_")["ok"])
 		get_list.assert_called_once_with(
 			"Company",
@@ -486,6 +489,28 @@ class TestApiDatabase(V2ApiCase, TestCase):
 		super().setUp()
 		assert is_calendar_test_site(), "B2 integration tests require the disposable local or CI test site"
 		self.addCleanup(frappe.db.rollback)
+
+	def test_company_search_matches_literal_like_wildcards(self):
+		self.addCleanup(frappe.set_user, frappe.session.user)
+		frappe.set_user("Administrator")
+		prefix = f"PCAL2 {uuid4().hex}"
+		name = f"{prefix}_Test%"
+		other = f"{prefix}xTestx"
+		for company in (name, other):
+			frappe.get_doc(
+				doctype="Company", name=company, company_name=company, default_currency="INR"
+			).db_insert()
+
+		exact = api_v2.list_companies(txt=name)
+		self.assertEqual(
+			exact, {"ok": True, "data": {"rows": [{"name": name, "currency": "INR"}], "next_cursor": None}}
+		)
+
+		percent = api_v2.list_companies(txt="%", page_size=50)
+		self.assertTrue(percent["ok"], percent)
+		matches = [row["name"] for row in percent["data"]["rows"]]
+		self.assertIn(name, matches)
+		self.assertTrue(all("%" in company for company in matches), matches)
 
 	def test_safe_order_each_exception(self):
 		class RateLimitPermissionError(errors.PcalExportRateLimited, frappe.PermissionError):

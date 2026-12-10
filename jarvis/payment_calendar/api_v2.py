@@ -40,6 +40,7 @@ _SAVEPOINT = "payment_calendar_v2_preferences"
 _RETRYABLE_DB_CODES = (1205, 1213, 2006, 2013)
 _SIDES = ("payable", "receivable")
 _VIEWS = ("due", "posting")
+_FRAPPE_ESCAPES_LIKE = int(frappe.__version__.split(".", 1)[0]) < 16
 
 
 def _safe(fn):
@@ -115,21 +116,14 @@ def list_companies(txt: str = "", cursor: str | None = None, page_size: int | st
 		"txt": request.txt,
 		"page_size": request.page_size,
 	}
-	pattern = request.txt.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-	filters = [["name", "like", f"%{pattern}%"]]
+	filters = []
 	if request.cursor is not None:
 		position = signed_cursor.verify(request.cursor, binding)
 		name = position.get("name")
 		if not isinstance(name, str) or not name:
 			raise errors.CursorStale
 		filters.append(["name", ">", name])
-	rows = frappe.get_list(
-		"Company",
-		fields=["name", "default_currency as currency"],
-		filters=filters,
-		order_by="name asc",
-		limit_page_length=request.page_size + 1,
-	)
+	rows = _company_search_rows(request.txt, filters, request.page_size + 1)
 	page = rows[: request.page_size]
 	next_cursor = None
 	if len(rows) > request.page_size:
@@ -269,6 +263,33 @@ def set_preferences(company: str, view: str, amount_basis: str, currency: str):
 	value = prefs.save(request.company, request.view, request.amount_basis, request.currency)
 	frappe.local.pcal_v2_metrics["source"] = "live"
 	return value
+
+
+def _company_search_rows(txt: str, filters: list, limit: int):
+	fields = ["name", "default_currency as currency"]
+	if _FRAPPE_ESCAPES_LIKE and any(char in txt for char in "\\%_"):
+		# v15 rewrites LIKE backslashes, so use a literal match on its permission query.
+		permitted = frappe.get_list("Company", fields=fields, filters=filters, run=False)
+		if not permitted:
+			return []
+		# Preserve percent signs in Frappe's query when binding our parameters.
+		permitted = permitted.replace("%", "%%")
+		return frappe.db.sql(
+			f"select permitted_companies.* from ({permitted}) as permitted_companies "
+			"where locate(%s, name) > 0 order by name asc limit %s",
+			(txt, limit),
+			as_dict=True,
+		)
+
+	if not _FRAPPE_ESCAPES_LIKE:
+		txt = txt.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+	return frappe.get_list(
+		"Company",
+		fields=fields,
+		filters=[["name", "like", f"%{txt}%"], *filters],
+		order_by="name asc",
+		limit_page_length=limit,
+	)
 
 
 def _rollback(saved):

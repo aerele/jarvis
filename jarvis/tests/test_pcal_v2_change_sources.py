@@ -94,6 +94,28 @@ class ChangeSourcesCase(TestCase):
 		invoice = fx.invoice(terms=0)
 		return invoice, [fx.payment_entry(invoice, amount=Decimal("1")) for _ in range(payments)]
 
+	def repost_draft(self, company, *vouchers):
+		from erpnext.accounts.doctype.repost_accounting_ledger.repost_accounting_ledger import (
+			get_allowed_types_from_settings,
+		)
+
+		allowed = set(get_allowed_types_from_settings())
+		needs_flag = frappe.get_meta("Repost Allowed Types").has_field("allowed")
+		parent = "Repost Accounting Ledger Settings" if needs_flag else "Accounts Settings"
+		field = "allowed_types" if needs_flag else "repost_allowed_types"
+		settings = frappe.get_doc(parent)
+		for voucher_type in sorted({doc.doctype for doc in vouchers} - allowed):
+			values = {"document_type": voucher_type}
+			if needs_flag:
+				values["allowed"] = 1
+			# Seed the allowlist within the savepoint without running the settings controller.
+			settings.append(field, values).db_insert()
+		return frappe.new_doc(
+			"Repost Accounting Ledger",
+			company=company,
+			vouchers=[{"voucher_type": doc.doctype, "voucher_no": doc.name} for doc in vouchers],
+		).insert()
+
 	def read_all(self, company, run_from, limit):
 		"""Every page of source 1 from `run_from`, by the keyset the way a run pages."""
 		pages, after = [], None
@@ -398,10 +420,7 @@ class ChangeSourcesCase(TestCase):
 
 	def test_ral_vouchers(self):
 		invoice, payments = self.invoice_and_payments()
-		ral = frappe.new_doc("Repost Accounting Ledger", company=self.fx.company)
-		ral.append("vouchers", {"voucher_type": "Sales Invoice", "voucher_no": invoice.name})
-		ral.append("vouchers", {"voucher_type": "Payment Entry", "voucher_no": payments[0].name})
-		ral.insert()
+		ral = self.repost_draft(self.fx.company, invoice, payments[0])
 		self.assertEqual(
 			cs.read_ral(self.fx.company, cs.run_from(_base_time())).rows, [], "a draft is no signal"
 		)
@@ -478,9 +497,7 @@ class ChangeSourcesCase(TestCase):
 		invoice, payments = self.invoice_and_payments()
 		theirs, their_payments = self.invoice_and_payments(self.other)
 		unreconcile = self.other.unreconcile_payment(their_payments[0])
-		ral = frappe.new_doc("Repost Accounting Ledger", company=self.other.company)
-		ral.append("vouchers", {"voucher_type": "Sales Invoice", "voucher_no": theirs.name})
-		ral.insert()
+		ral = self.repost_draft(self.other.company, theirs)
 		frappe.db.sql("UPDATE `tabRepost Accounting Ledger` SET docstatus = 1 WHERE name = %s", (ral.name,))
 		since = cs.run_from(_base_time())
 		mine = {("Sales Invoice", invoice.name), ("Payment Entry", payments[0].name)}

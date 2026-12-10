@@ -57,7 +57,7 @@ INT = ("int", 11)
 DATE = ("date", None)
 DATETIME = ("datetime", 6)
 MONEY = ("decimal", "21,9")
-CHECK = ("tinyint", 4)
+CHECK = "Check"
 LONGTEXT = ("longtext", None)
 
 DUCK_COLUMNS = {
@@ -329,6 +329,7 @@ class Pcal2DoctypeCase(FrappeTestCase):
 
 class TestSchema(Pcal2DoctypeCase):
 	def test_columns_and_types(self):
+		check_type = frappe.db.type_map[CHECK]
 		for doctype, columns in EXPECTED.items():
 			actual = _describe(doctype)
 			self.assertEqual(set(actual) - STANDARD, set(columns), doctype)
@@ -336,6 +337,8 @@ class TestSchema(Pcal2DoctypeCase):
 				if expected is None:
 					self.assertIn(actual[column], ("longtext", "json"), (doctype, column))
 				else:
+					if expected == CHECK:
+						expected = check_type
 					self.assertTrue(
 						_type_matches(actual[column], expected), (doctype, column, actual[column])
 					)

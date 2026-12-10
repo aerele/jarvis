@@ -188,9 +188,17 @@ class _QueueCase(V2ApiCase):
 
 class TestExportQueue(_QueueCase, TestCase):
 	def status_args(self):
-		company = frappe.db.get_value("Company", {}, "name")
-		self.assertTrue(company, "The status gate needs a test company.")
-		return {**self.args, "company": company}
+		# The real status gate needs a Company even on a site without wizard data.
+		savepoint = "pcal_v2_export_status_company"
+		frappe.db.savepoint(savepoint)
+		self.addCleanup(frappe.db.rollback, save_point=savepoint)
+		frappe.get_doc(
+			doctype="Company",
+			name=self.company,
+			company_name=self.company,
+			default_currency="INR",
+		).db_insert()
+		return self.args
 
 	def test_release_hands_slot_to_wait_head(self):
 		first = self.record()

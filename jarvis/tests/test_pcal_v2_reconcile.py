@@ -42,6 +42,7 @@ from jarvis.payment_calendar.open_index.lock import WriterBusy, writer_lock
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
+from jarvis.tests.pcal_v2_majors import current_major
 
 D = Decimal
 _DEFAULT_PAID = D("25")
@@ -719,7 +720,14 @@ class TestNoChange(ReconcileCase):
 		self.ledger_row(accrual, payroll, D("100"), employee, account_type="Payable")
 		self.ledger_row(bank, payroll, D("-60"), employee, account_type="Payable")
 		self.seed()
-		self.assertGreater(frappe.db.count(DOCTYPE_OPEN_ITEM, {"voucher_type": "Payroll Entry"}), 0)
+		# v15 AR keeps the journal rows. v16 nets them onto the Payroll Entry.
+		expected_vouchers = [accrual, bank] if current_major() == "15" else [payroll]
+		rows = frappe.get_all(
+			DOCTYPE_OPEN_ITEM,
+			filters={"company": self.company, "build_version": BUILD},
+			fields=["voucher_type", "voucher_no"],
+		)
+		self.assertCountEqual([(row.voucher_type, row.voucher_no) for row in rows], expected_vouchers)
 		stats = self.reconcile_pairs([employee])
 		self.assertEqual((stats.differing, stats.changed), (0, 0))
 		self.assertEqual(self.snapshot(), self.expected())
