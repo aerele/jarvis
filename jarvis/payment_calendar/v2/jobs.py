@@ -1,4 +1,4 @@
-"""Enqueue Payment Calendar v2 jobs."""
+"""Enqueue Payment Calendar v2 jobs and support their workers."""
 
 import frappe
 from frappe.utils.background_jobs import get_job_status
@@ -34,6 +34,13 @@ return delay
 
 def set_backoff(counter, failure, delays):
 	return frappe.cache.eval(_BACKOFF, 2, counter, failure, constants.COMPUTE_FAIL_COUNT_TTL_S, *delays)
+
+
+def from_job_value(cls, value):
+	# FU-1 (one-release compat, OD-1): remove this branch next release.
+	if isinstance(value, cls):
+		return value
+	return cls.from_job_dict(value)
 
 
 def read_job_failure_key(company, op, variant):
@@ -169,7 +176,7 @@ def enqueue_key_list(company, binding, sort, *, lease_token=None):
 				timeout=constants.JOB_TIMEOUT_S,
 				enqueue_after_commit=False,
 				company=company,
-				binding=binding,
+				binding=binding.job_payload(),
 				sort=sort,
 				**identity,
 			)
@@ -184,7 +191,7 @@ RESTRICTED_METHOD = "jarvis.payment_calendar.v2.restricted.run"
 
 def enqueue_restricted(user, company, op, args, key, job_id):
 	_enqueue_fixed_job(
-		RESTRICTED_METHOD, job_id=job_id, user=user, company=company, op=op, args=args, key=key
+		RESTRICTED_METHOD, job_id=job_id, user=user, company=company, op=op, args=args.job_payload(), key=key
 	)
 
 
