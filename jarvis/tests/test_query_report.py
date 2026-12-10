@@ -10,6 +10,7 @@ import uuid
 from unittest.mock import patch
 
 import frappe
+from frappe.utils.nestedset import get_root_of
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 
@@ -21,6 +22,7 @@ class TestPreparedReportIntegration(unittest.TestCase):
 		if not str(frappe.local.site).startswith(("test_", "test.", "jarvis-ci.")):
 			self.skipTest("Only disposable test sites may create these fixtures")
 		frappe.set_user("Administrator")
+		tag = uuid.uuid4().hex[:10]
 		created = []
 		checks = []
 
@@ -29,6 +31,26 @@ class TestPreparedReportIntegration(unittest.TestCase):
 			created.append((doc.doctype, doc.name))
 			return doc
 
+		def get_or_create_leaf(doctype):
+			leaf = frappe.db.get_value(doctype, {"is_group": 0}, "name")
+			if leaf:
+				return leaf
+			key = frappe.scrub(doctype)
+			root = (
+				get_root_of(doctype)
+				or save_doc(
+					{"doctype": doctype, f"{key}_name": f"Prepared Query Root {tag}", "is_group": 1}
+				).name
+			)
+			return save_doc(
+				{
+					"doctype": doctype,
+					f"{key}_name": f"Prepared Query {tag}",
+					f"parent_{key}": root,
+					"is_group": 0,
+				}
+			).name
+
 		try:
 			from frappe.core.doctype.prepared_report.prepared_report import create_json_gz_file
 
@@ -36,7 +58,6 @@ class TestPreparedReportIntegration(unittest.TestCase):
 			from jarvis.tools._result_guard import enforce_result_budget
 			from jarvis.tools.query_report import query_report
 
-			tag = uuid.uuid4().hex[:10]
 			report = save_doc(
 				{
 					"doctype": "Report",
@@ -61,12 +82,8 @@ class TestPreparedReportIntegration(unittest.TestCase):
 					"roles": [{"role": "Accounts User"}],
 				}
 			)
-			group = frappe.db.get_value("Customer Group", {"is_group": 0}, "name") or frappe.db.get_value(
-				"Customer Group", {}, "name"
-			)
-			territory = frappe.db.get_value("Territory", {"is_group": 0}, "name") or frappe.db.get_value(
-				"Territory", {}, "name"
-			)
+			group = get_or_create_leaf("Customer Group")
+			territory = get_or_create_leaf("Territory")
 			customers = [
 				save_doc(
 					{

@@ -267,6 +267,9 @@ jobs:
         run: |
           node --test frontend/scripts/check-holiday-chunks.test.mjs
           node frontend/scripts/check-holiday-chunks.mjs
+      - name: Payment Calendar v2 stub stays out of the bundle
+        # Check the built files for stub and fixture strings that survive minification.
+        run: node --test frontend/scripts/check-pcal-v2-no-stub.test.mjs && node frontend/scripts/check-pcal-v2-no-stub.mjs
       - name: Build the PWA (Vite) — the /jarvis-mobile deploy artifact
         # After the SPA build on purpose: the PWA imports from frontend/src, which needs
         # frontend/node_modules.

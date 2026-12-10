@@ -37,6 +37,7 @@ from jarvis.tests.payment_calendar_fixtures import (
 	sync_outstanding,
 )
 from jarvis.tests.payment_calendar_majors import GATE_NO_META_CURRENCY_PRECISION, IS_V15, v16_only
+from jarvis.tests.test_pcal_v2_r1b_guard import SWITCH_SCHEDULE, V1_SCHEDULE
 
 
 class TestFixtureUpkeep(TestCase):
@@ -2947,6 +2948,11 @@ class TestReaderCallers(TestCase):
 				offenders[str(path.relative_to(app))] = found
 		self.assertGreater(scanned, 100)
 		self.assertTrue((app / "hooks.py").exists())
+		# R1a: the v2 gate reads the audited hook lists from eligibility; it never calls the reader.
+		self.assertEqual(
+			offenders.pop("payment_calendar/pcal_gate.py", None),
+			["jarvis.payment_calendar.eligibility"],
+		)
 		# S2: the router (`routing`) and the shadow name the reader. S4b: the per-company cache builds from the
 		# reader's engine and checks the same eligibility, so its three builder modules are the only other callers.
 		# S4 B5: the bucket build (`refresh_reader`) is a fourth builder; it subclasses the same engine.
@@ -2992,10 +2998,9 @@ class TestReaderCallers(TestCase):
 			[entry for entry in entries if entry.startswith("jarvis.payment_calendar.shadow")],
 			["jarvis.payment_calendar.shadow.dispatch"],
 		)
-		# S4b adds one more payment-calendar entry: the cache's own tick. It names no part of the reader.
-		self.assertEqual(
-			sorted(entry for entry in entries if entry.startswith("jarvis.payment_calendar.")),
-			["jarvis.payment_calendar.cache.tick", "jarvis.payment_calendar.shadow.dispatch"],
+		self.assertCountEqual(
+			[entry for entry in entries if entry.startswith("jarvis.payment_calendar.")],
+			V1_SCHEDULE | set(SWITCH_SCHEDULE),
 		)
 		crons = [
 			cron
