@@ -46,7 +46,7 @@ from jarvis.payment_calendar.v2 import (
 	states,
 	updating,
 )
-from jarvis.payment_calendar.v2.args import _canonical_json
+from jarvis.payment_calendar.v2.args import Args, _canonical_json
 from jarvis.payment_calendar.v2.money import dec
 
 _OPS = ("get_overview", "get_calendar", "get_list")
@@ -155,6 +155,12 @@ def run(user, company, op, args, key):
 	previous = frappe.session.user
 	timeout = None
 	try:
+		try:
+			args = jobs.from_job_value(Args, args)
+		except (TypeError, ValueError) as exc:
+			jobs.read_job_failed(company, "restricted", failure, exc)
+			frappe.logger("payment_calendar").warning("pcal2_restricted_invalid_job_args")
+			return
 		today = getdate()
 		if not _valid_job_key(company, user, op, args, key, today):
 			return
