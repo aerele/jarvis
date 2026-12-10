@@ -18,6 +18,7 @@ from jarvis import (
 	compat,
 	connector_catalogue,
 	maintenance_notice,
+	native_runtime,
 	onboarding_contract,
 	release_notice,
 )
@@ -555,6 +556,8 @@ def _sync_connection(timeout_s: int | None = None, prove: bool = False) -> dict:
 	# Marker-aware + KEEP-on-doubt (jarvis.connector_catalogue) so an old/rolled-back CP
 	# never re-enables a switched-off preset fleet-wide.
 	connector_catalogue.persist_from_connection(data)
+	# Same cadence: the tenant's native-pool flag and agent runtime version (jarvis.native_runtime).
+	native_runtime.persist(data)
 	# Same cadence, same rules: the operator's per-preset "Use a key instead" overrides.
 	connector_catalogue.persist_key_overrides_from_connection(data)
 	# Same cadence, same rules: the presets the operator marked "Coming soon".
@@ -822,6 +825,18 @@ def _adopt_orphan_capture(account_ref: str, consumed_capture_ids: list) -> str:
 	return blob
 
 
+def _ensure_idempotency_key(key: str | None) -> str:
+	"""The key this save carries to admin. A caller that sends none (the Settings page's Apply
+	order / Remove / Resync) still gets one: ``sync_pool_now`` posts once for the descriptor and then
+	hands the same push to the async worker, and with no key admin took the worker's post for a
+	second request and allocated a second desired version and operation (live 2026-11-23: two ops
+	1 to 7 s apart, the second one gating chat on "applying" for minutes). One key per save makes the
+	worker's post resolve to the operation the first post created."""
+	import secrets
+
+	return (key or "").strip() or f"app_{secrets.token_hex(16)}"
+
+
 @frappe.whitelist(methods=["POST"])
 def save_llm_pool(
 	models: str | list,
@@ -1032,7 +1047,7 @@ def save_llm_pool(
 	# SUPPRESS the async enqueue and push synchronously below so we can return the
 	# durable apply-operation descriptor (plan-05 D2, Fable ruling / review P0-02);
 	# a single-model config keeps the existing async creds enqueue.
-	idempotency_key = (idempotency_key or "").strip()
+	idempotency_key = _ensure_idempotency_key(idempotency_key)
 	s.flags.suppress_pool_enqueue = True
 	s.save(ignore_permissions=True)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before cache bust
@@ -1074,7 +1089,7 @@ def save_llm_pool(
 	elif compute_pool_mode(s):
 		from jarvis.chat import llm_switch
 
-		if s._is_pool_switch() or s._primary_changed() or llm_switch.is_active():
+		if s._needs_switch_hold() or llm_switch.is_active():
 			# jarvis#1425 follow-up (seamless switch, spec Part C; review round
 			# 2): this Apply either flips proxy_active itself (adding a model
 			# back turns the proxy back on, or a converge-teardown turns it
@@ -2880,6 +2895,8 @@ def get_llm_config() -> dict:
 		"preset": s.get("preset") or "",
 		"routing_mode": s.get("routing_mode") or "failover",
 		"proxy_active": bool(s.get("proxy_active")),
+		# Lets the editor skip proxy-only hints (the API-key backstop) on a native tenant.
+		"native_subscription_pool": native_runtime.is_native_pool(s),
 	}
 
 

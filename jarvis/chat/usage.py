@@ -31,11 +31,14 @@ import frappe
 from frappe.query_builder.functions import Coalesce
 
 from jarvis.chat import txn
+from jarvis.chat.gateway_ids import provider_from_gateway
+from jarvis.chat.runtime_notices import is_runtime_notice
 
 # The pool-mode "Auto" sentinel model id. turn_handler._session_model_for
-# patches an unpinned BIFROST-fronted pool conversation's agent SESSION to
-# this value (jarvis#299), so the gateway's sessions.list row reports it as
-# `model` for that turn - see record_turn_usage below for what that means for
+# resets an unpinned BIFROST-fronted pool conversation's agent SESSION to the
+# container's default, the pool route, so the gateway's sessions.list row
+# reports this value as `model` for a turn Bifrost served - see
+# record_turn_usage below for what that means for
 # attribution. Imported (not hardcoded) so this module and turn_handler can't
 # drift on what the sentinel is; re-exported here as a module-level constant
 # so callers that only care about "is this the pool auto-routed bucket" don't
@@ -291,7 +294,29 @@ def resolved_model_identity(row: dict | None) -> tuple[str, str]:
 	reading it costs nothing extra: finalize already polls it for usage."""
 	if not isinstance(row, dict):
 		return "", ""
-	return (row.get("model") or "").strip(), (row.get("modelProvider") or "").strip()
+	# Runtime 2026.11: ``model`` / ``modelProvider`` are the SELECTED model (a pinned conversation's
+	# override), also when that candidate failed and the gateway fell back to another member. While a
+	# fallback is active the row carries who really answers in ``activeModel`` (the model id) and
+	# ``activeModelProvider`` (verified in the 2026.11.7 session-row builder; absent on older runtimes,
+	# on a run the selected model answered, and once a recovered model's notice is cleared). The
+	# transcript and the usage bucket must name the model that answered, never the one that was asked.
+	# Best source: the transcript entry of the run's own final answer (``answeredModel`` /
+	# ``answeredModelProvider``, laid over the row by ``with_run_identity``). Live 2026-11-25: the
+	# session row names the SELECTED model after the run (``activeModel`` is gone by then), while each
+	# assistant transcript entry carries the ``model`` / ``provider`` that really produced it.
+	answered = row.get("answeredModel")
+	answered_provider = row.get("answeredModelProvider")
+	if isinstance(answered, str) and answered.strip() and isinstance(answered_provider, str):
+		if answered_provider.strip():
+			return answered.strip(), provider_from_gateway(answered_provider.strip())
+	active_model = row.get("activeModel")
+	active_provider = row.get("activeModelProvider")
+	if isinstance(active_model, str) and active_model.strip() and isinstance(active_provider, str):
+		if active_provider.strip():
+			return active_model.strip(), provider_from_gateway(active_provider.strip())
+	# The gateway names a few providers differently on agent runtime 2026.11 (moonshot_api);
+	# the rest of the app, and admin, know the plain id.
+	return (row.get("model") or "").strip(), provider_from_gateway((row.get("modelProvider") or "").strip())
 
 
 def _context_capacity_and_pct(row: dict | None, used_tokens: int) -> tuple[int, float]:
@@ -514,6 +539,84 @@ def sum_run_cache(messages: list, min_seq: int, max_seq: int | None = None) -> d
 				totals[key] += count
 				reported = True
 	return totals if reported else None
+
+
+def _message_text(message: dict) -> str:
+	"""The joined text blocks of one transcript message ("" when it has none)."""
+	c = message.get("content")
+	if isinstance(c, str):
+		return c
+	if isinstance(c, list):
+		return "\n".join(
+			b["text"]
+			for b in c
+			if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+		)
+	return ""
+
+
+def _is_delivery_mirror(message: dict) -> bool:
+	"""The runtime's own transcript copy of a delivered reply (model ``delivery-mirror``, and a
+	truthy ``<prefix>DeliveryMirror`` flag): not a model answer."""
+	return bool(
+		any(k.endswith("DeliveryMirror") and v for k, v in message.items())
+		or (message.get("model") or "") == "delivery-mirror"
+		or is_runtime_notice(_message_text(message))
+	)
+
+
+def run_answering_identity(messages: list, min_seq: int, max_seq: int | None = None) -> dict | None:
+	"""``{"answeredModel", "answeredModelProvider"}`` of the LAST real assistant message with
+	transcript seq in (min_seq, max_seq]: the model that produced this run's final answer, also
+	when a fallback member answered a turn that asked for another (tool-calling turns are several
+	model calls; the last one is the reply). None when no such message names both."""
+	from jarvis.chat.runtime_profile import get_profile
+
+	meta_key = get_profile().message_metadata_key
+	found = None
+	for m in messages or []:
+		if not isinstance(m, dict) or (m.get("role") or "").lower() != "assistant":
+			continue
+		seq = _msg_seq(m, meta_key)
+		if seq is None or seq <= min_seq or (max_seq is not None and seq > max_seq):
+			continue
+		if _is_delivery_mirror(m):
+			continue
+		model, provider = m.get("model"), m.get("provider")
+		if isinstance(model, str) and model.strip() and isinstance(provider, str) and provider.strip():
+			found = {"answeredModel": model.strip(), "answeredModelProvider": provider.strip()}
+			text = _message_text(m).strip()
+			if text:
+				found["answerText"] = text  # the real reply, for a final frame that carried a notice
+	return found
+
+
+def with_run_identity(row: dict | None, identity: dict | None) -> dict | None:
+	"""``row`` with the run's answering model laid over it; the row itself when there is none."""
+	if not row or not identity:
+		return row
+	return {**row, **identity}
+
+
+def fetch_run_transcript(sess, session_key: str, run_id: str | None) -> tuple[dict | None, dict | None]:
+	"""``(cache, identity)`` for this run from ONE transcript-tail read: the summed cache usage
+	(``sum_run_cache``) and the answering model (``run_answering_identity``). Same bounds and
+	best-effort contract as ``fetch_run_cache``: ``(None, None)`` when the run cannot be bounded
+	or the tail is cut."""
+	try:
+		window = _run_seq_window(run_id)
+		if not window:
+			return None, None
+		min_seq, max_seq = window
+		messages = sess.get_session_messages(session_key, limit=_RUN_CACHE_TAIL_LIMIT)
+		if len(messages) >= _RUN_CACHE_TAIL_LIMIT and _tail_starts_after(messages, min_seq):
+			return None, None
+		return sum_run_cache(messages, min_seq, max_seq), run_answering_identity(messages, min_seq, max_seq)
+	except Exception as e:
+		if txn.is_write_conflict(e):
+			raise
+		frappe.logger("jarvis.usage").warning("run transcript read failed for %s", session_key, exc_info=True)
+		return None, None
 
 
 def fetch_run_cache(sess, session_key: str, run_id: str | None) -> dict | None:
@@ -776,14 +879,16 @@ def _record_turn_usage(session_key, row, run_id=None, reply_chars=None):
 		# Per-model attribution (fleet spec §7): the gateway sessions row
 		# carries whatever model the SESSION resolved to for this turn
 		# (turn_handler._session_model_for). For a pinned model that's the
-		# real model. For an unpinned BIFROST pool the session is patched to
-		# POOL_VIRTUAL_MODEL, so the turn lands in the sentinel bucket -
+		# real model. For an unpinned BIFROST pool the session is reset to the
+		# container's default, the pool route, whose model the gateway reports as
+		# POOL_VIRTUAL_MODEL, so the turn lands in the sentinel bucket (a turn a
+		# native API-key fallback answered reports that real model instead) -
 		# Bifrost picks the actual per-request model server-side and that
 		# choice never comes back to the bench. That's an intentionally
 		# honest bucket ("pool auto-routed"), not a bug: those tenants get
 		# true per-model data from Bifrost logs on the admin side. An
-		# unpinned agent-DIRECT pool no longer names a model at all (it
-		# RESETS the session, which is what keeps the container's failover
+		# unpinned agent-DIRECT pool resets the session the same way (that is
+		# what keeps the container's failover
 		# chain live), so its row reports whatever the gateway attributes to
 		# an unoverridden session - the resolved agent default, or the
 		# fallback that actually ran. That is strictly more accurate than the

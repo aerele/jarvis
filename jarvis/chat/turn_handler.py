@@ -53,10 +53,12 @@ from jarvis.chat import (
 from jarvis.chat.agent_client import FAILED_FINAL_ERROR, TURN_TIMEOUT_SECONDS, YIELD_CONTINUATION_WAIT_S
 from jarvis.chat.error_taxonomy import classify_error_text
 from jarvis.chat.filebox_source import SourceLost
+from jarvis.chat.gateway_ids import model_ref_for_gateway
 from jarvis.chat.runtime_profile import get_profile
 from jarvis.chat.session_repair import Repair, ensure_session_usable
 from jarvis.exceptions import AgentUnreachableError
 from jarvis.jarvis.pool_serialize import compute_pool_mode, has_native_claude_subscription
+from jarvis.native_runtime import is_native_pool
 
 CONV = "Jarvis Conversation"
 MSG = "Jarvis Chat Message"
@@ -673,10 +675,11 @@ _PROVIDER_LABEL_TO_AGENT_ID = {
 # (fleet configuration uses model="jarvis-pool"). Bifrost
 # expands it into the pool's failover chain via its catch-all routing rule.
 #
-# The customer plane has to know this name because CLEARING a pin has to be an explicit
-# instruction, not an omission -- see _resolve_model_and_provider. The coupling is soft:
-# llm_proxy's catch-all rule matches `true`, so even if the fleet renamed the virtual
-# model, an unrecognised id would still fall through to the pool chain rather than break.
+# No turn names it any more: an unpinned pool resets the session to the container's default
+# (see _session_model_for), because a bare id is resolved against the wrong provider on
+# the 2026.11 agent runtime. What is left is the name the gateway reports for such a turn, which the
+# usage record keeps as its "pool auto-routed" bucket (chat/usage.py), and the name of the
+# legacy pins the pin sweep clears.
 POOL_VIRTUAL_MODEL = "jarvis-pool"
 
 
@@ -747,6 +750,68 @@ def _is_proxy_subscription_pick(settings, model_id: str) -> bool:
 		and _subscription_upstream(m) != NATIVE_CLAUDE_PROVIDER
 		for m in _enabled_models(settings)
 	)
+
+
+_COMPAT_SORT_PREFIX = {"openai_compat": "compat", "zai": "zai"}
+
+
+def _native_pick_provider(settings, model_id: str) -> str | None:
+	"""The gateway provider id of the FIRST enabled pool row (in pool order) that serves
+	``model_id`` on a native tenant, or None when no row does.
+
+	* a chat sign-in row: its upstream (``openai``, ``xai``, ``anthropic`` for the Claude member);
+	* an API-key row: ``<the row's own provider>-<n>``, mirroring the fleet's numbering EXACTLY:
+	  enabled rows sorted by ``(order, sort name, model)``, stable (a full tie keeps the stored
+	  order); the sort name is the provider, except ``openai_compat`` sorts as ``compat-<model>``
+	  and ``zai`` as ``zai-<model>`` (lowercased, ``/`` and space become ``-``), a sign-in row as
+	  ``cliproxy-subs`` and the Claude member as ``anthropic_cli``; ``n`` is ONE counter over all
+	  providers, counting only enabled, non-image API-key rows (sign-ins, the Claude member, image
+	  and disabled rows take no number).
+	The 2026.11 provider-id rename (``gateway_ids``) is applied last, at the write."""
+	from jarvis.jarvis.pool_serialize import (
+		_credential_type,
+		_enabled_models,
+		_field,
+		_int,
+		_subscription_upstream,
+		_wire_provider,
+		normalize_provider,
+	)
+
+	def sort_name(m, provider):
+		if _credential_type(m) == "subscription":
+			return "anthropic_cli" if _subscription_upstream(m) == "anthropic" else "cliproxy-subs"
+		prefix = _COMPAT_SORT_PREFIX.get(provider)
+		name = (_field(m, "model") or "").strip()
+		return f"{prefix}-{name}".lower().replace("/", "-").replace(" ", "-") if prefix else provider
+
+	def provider_of(m):
+		return _wire_provider(normalize_provider(_field(m, "provider")))
+
+	rows = sorted(
+		_enabled_models(settings),
+		key=lambda m: (_int(_field(m, "order")), sort_name(m, provider_of(m)), (_field(m, "model") or "")),
+	)
+	index = 0
+	for m in rows:
+		name = (_field(m, "model") or "").strip()
+		if _credential_type(m) == "subscription":
+			if name == model_id:
+				return _subscription_upstream(m) or None
+			continue
+		if _is_image_model_id(name):
+			continue
+		provider = provider_of(m)
+		if name == model_id:
+			return f"{provider}-{index}"
+		index += 1
+	return None
+
+
+def _is_image_model_id(model_id: str) -> bool:
+	"""llm_proxy's chat/image split: the last ``vendor/`` segment contains "image" or starts with "dall-e"."""
+	last = (model_id or "").rsplit("/", 1)[-1].lower()
+	return "image" in last or last.startswith("dall-e")
 
 
 def _is_native_claude_pick(settings, model_id: str) -> bool:
@@ -835,6 +900,10 @@ def _resolve_model_and_provider(conv) -> tuple[str, str | None]:
 			# catch-all answers it from the ChatGPT leg (seen live 2026-09-23).
 			return override, NATIVE_CLAUDE_PROVIDER
 		if override and override in enabled_names:
+			if is_native_pool(settings):
+				# No Bifrost, no catch-all: a bare id resolves on the gateway's DEFAULT provider
+				# (openai), so every pick names the provider of the row that serves it.
+				return override, _native_pick_provider(settings, override)
 			if has_native_claude_subscription(settings) and _is_proxy_subscription_pick(settings, override):
 				return override, PROXY_DOOR_PROVIDER  # a bare id would land on the Claude CLI
 			return override, None  # Validated override accepted
@@ -907,26 +976,26 @@ def _session_model_for(conv) -> tuple[str | None, str | None]:
 	already renders the pool primary as ``agents.defaults.model.primary``, so the
 	container's own default IS the model we were copying.
 
-	A Bifrost pool still gets "jarvis-pool" by name: its catch-all rule expands the
-	placeholder into the failover chain server-side, so that is a real routing id rather
-	than a reset.
+	A pool that keeps the Bifrost + cliproxy sidecars resets too. It used to get "jarvis-pool"
+	by name, which Bifrost's catch-all rule expands into the failover chain, and that worked
+	while the placeholder was the only model the container could resolve it against. On
+	the 2026.11 agent runtime a bare id is attached to the first provider that could host it, and a
+	pool that also holds API-key models renders those as their own providers ("anthropic-0",
+	...): the placeholder became "anthropic-0/jarvis-pool" and the first message of every new
+	chat failed with "Unknown model", while a model picked by hand (a real id) worked. The
+	container's own default is already the qualified pool route, with the other legs as its
+	fallbacks, so a reset leaves exactly what the placeholder was meant to name.
 	"""
 	model, provider = _resolve_model_and_provider(conv)
 	if model:
 		return model, provider
 	settings = frappe.get_single("Jarvis Settings")
-	if getattr(settings, "proxy_active", 0) and not has_native_claude_subscription(settings):
-		return POOL_VIRTUAL_MODEL, None  # Bifrost expands it into the chain
-	# A pool with a native Claude-plan leg is NOT a Bifrost chain: fleet renders
-	# Claude as the claude-cli runtime and the ChatGPT leg as the proxy route, and
-	# the agent owns the failover between them (agents.defaults.model.fallbacks).
-	# Pinning "jarvis-pool" here would force every turn onto the proxy leg and,
-	# whenever Claude is the rendered primary, be stored as a USER override that
-	# zeroes the fallback chain -- Claude never answers and nothing fails over.
-	# Reset instead, exactly like the agent-direct pool below.
-	if compute_pool_mode(settings):
-		# agent-direct pool (no sidecar), no pin: RESET rather than name a model, so the
-		# session keeps no override and the container's model.fallbacks chain stays live.
+	if getattr(settings, "proxy_active", 0) or compute_pool_mode(settings):
+		# Any pool, no pin: RESET rather than name a model, so the session keeps no override
+		# and the container's model.fallbacks chain stays live. That holds for the sidecar
+		# shape (naming the placeholder breaks on 2026.11, see above), for a pool with a
+		# native Claude-plan leg (pinning it would force every turn onto the proxy leg and
+		# store a USER override that zeroes the chain), and for an agent-direct pool.
 		return None, None
 	# Direct mode already resolves to settings.llm_model, so "" here means the site has
 	# no model configured at all -- nothing useful to patch. Unchanged behaviour.
@@ -947,7 +1016,29 @@ def _session_model_patch(conv) -> tuple[bool, str | None]:
 	model, provider = _session_model_for(conv)
 	if model == "":
 		return False, None
-	return True, f"{provider}/{model}" if provider and model else model
+	return True, model_ref_for_gateway(provider, model)
+
+
+def set_session_model_refreshing(sess, session_key: str, conv, model_ref) -> None:
+	"""``sess.set_session_model`` with ONE self-heal. A pin the gateway definitively refuses
+	(not a session-changed race) may have been built from stale facts: after a flip of the
+	native pool the site learns it only on the next heartbeat, and a pick can name a provider
+	that no longer exists. Re-read the facts from admin once, rebuild the pin, and retry once
+	if it changed. If the refresh fails or changes nothing, the original error is raised."""
+	from jarvis.chat.agent_client import is_definitive_refusal, is_session_changed
+	from jarvis.native_runtime import refresh_from_admin
+
+	try:
+		sess.set_session_model(session_key, model_ref)
+	except AgentUnreachableError as err:
+		if not is_definitive_refusal(err) or is_session_changed(err) or not refresh_from_admin():
+			raise
+		should_patch, fresh = _session_model_patch(conv)
+		# "Leave alone" and an unchanged pin are not a reason to retry (a None here would
+		# be a RESET, which drops the user's pin).
+		if not should_patch or fresh is None or fresh == model_ref:
+			raise
+		sess.set_session_model(session_key, fresh)
 
 
 # Effort levels the chat pickers offer, for every model and route. Mirrors
@@ -1169,25 +1260,14 @@ PAYMENT_CALENDAR_PAGE = "payment-calendar"
 # (jarvis-persona: skills/jarvis-chat-blocks/SKILL.md, skills/jarvis-dashboards/SKILL.md),
 # in AGENTS.md and in the eval fixture. Change the text here and there together.
 PAYMENT_CALENDAR_HINT = f'payment calendar page: available (jarvis-goto page "{PAYMENT_CALENDAR_PAGE}")'
-_PC_HANDOFF_FIELD = "payment_calendar_chat_handoff"
+PAYMENT_CALENDAR_HANDOFF_ON = True
 _PC_HANDOFF_LOG_KIND = "payment_calendar_handoff:clause"
 _PC_HANDOFF_LOG_TITLE = f"{_PC_HANDOFF_LOG_KIND} — Payment Calendar chat hand-off clause failed"
 
 
 def payment_calendar_handoff_enabled(settings=None) -> bool:
-	"""The live ``payment_calendar_chat_handoff`` switch. A site that has not migrated yet has
-	no such field: that is OFF, quietly (no error, no log). ``settings`` is the Jarvis Settings
-	document the caller already loaded for this turn; ``frappe.get_single`` reads the Singles
-	table on every call (it is not a cached doc), so the value is fresh per turn. Without it
-	the value is read with ``cache=False``, because ``get_single_value`` keeps a per-request
-	value cache that a long-lived worker job could serve stale."""
-	if not frappe.get_meta("Jarvis Settings").has_field(_PC_HANDOFF_FIELD):
-		return False
-	if settings is not None:
-		return bool(frappe.utils.cint(settings.get(_PC_HANDOFF_FIELD)))
-	return bool(
-		frappe.utils.cint(frappe.db.get_single_value("Jarvis Settings", _PC_HANDOFF_FIELD, cache=False))
-	)
+	"""Return the code switch. Keep ``settings`` for caller compatibility."""
+	return PAYMENT_CALENDAR_HANDOFF_ON
 
 
 def _payment_calendar_clause(
@@ -1197,10 +1277,8 @@ def _payment_calendar_clause(
 	per-day cash request can be handed to it with a ``jarvis-goto`` block. ``""`` unless
 	every gate below passes; ``"; <hint>"`` (like the sibling clauses) when it does.
 
-	Gates, in order (plan 4.2): (1) the live ``payment_calendar_chat_handoff`` switch, read
-	from the Jarvis Settings document this turn already loaded (``settings``) - off (or a
-	site that has not migrated the field yet) returns before anything else, visibility is
-	never evaluated and nothing is logged; (2) the client capability ``handoff_pages``
+	Gates, in order: (1) the code switch ``PAYMENT_CALENDAR_HANDOFF_ON`` - off returns
+	before the visibility check and telemetry; (2) the client capability ``handoff_pages``
 	(allow-listed in send_message) - an old bundle, the PWA, the Desk widget and the native
 	app send none; (3) scope: an ordinary human turn of an ordinary conversation (no shared
 	binding, no builder origin page, no page context, a human or legacy-blank seed); (4) the
@@ -2108,7 +2186,7 @@ def handle_chat_send(payload: dict) -> None:
 				# See _session_model_patch.
 				if patch_session_model:
 					try:
-						sess.set_session_model(conv.session_key, session_model_ref)
+						set_session_model_refreshing(sess, conv.session_key, conv, session_model_ref)
 					except AgentUnreachableError:
 						raise
 					except Exception:

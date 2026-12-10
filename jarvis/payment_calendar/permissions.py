@@ -8,7 +8,7 @@ from jarvis.exceptions import PermissionDeniedError
 from jarvis.payment_calendar import batch_permission
 from jarvis.permission_hooks import effective_hooks
 from jarvis.tools._company_scope import assert_company_permitted
-from jarvis.tools._ledger_access import gl_dimension_doctypes
+from jarvis.tools._ledger_access import _can_run_report, gl_dimension_doctypes
 from jarvis.tools._report_scope import _assert_company_readable
 
 REPORTS = {"Payable": "Accounts Payable", "Receivable": "Accounts Receivable"}
@@ -56,6 +56,12 @@ def is_standard_accounts_report(report) -> bool:
 	"""True only for the shipped Accounts script report, not a custom or relocated one."""
 	return (
 		report.report_type == "Script Report" and report.is_standard == "Yes" and report.module == "Accounts"
+	)
+
+
+def can_run_standard_report(report_name: str) -> bool:
+	return _can_run_report(report_name) and is_standard_accounts_report(
+		frappe.get_cached_doc("Report", report_name)
 	)
 
 

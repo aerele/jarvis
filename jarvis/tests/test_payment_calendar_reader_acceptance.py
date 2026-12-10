@@ -31,29 +31,9 @@ from jarvis.tests.payment_calendar_fixtures import (
 	require_calendar_test_site,
 	sync_outstanding,
 )
+from jarvis.tests.payment_calendar_test_keys import use_test_key
 
 SIDES = ("Receivable", "Payable")
-TEST_KEY = "t" * 44
-
-
-def use_test_key(case):
-	"""A fixed encryption key for this test: a CI site has none, and every digest needs one.
-
-	Set on `frappe.conf` directly (a patcher would be stopped by `patch.stopall`) and put back by a cleanup that
-	is registered first, so it runs last and the digest-based cleanups still have the key. Never written to site_config.
-	"""
-	previous = frappe.conf.get("encryption_key")
-	frappe.conf["encryption_key"] = TEST_KEY
-
-	def restore():
-		if previous is None:
-			frappe.conf.pop("encryption_key", None)
-		else:
-			frappe.conf["encryption_key"] = previous
-
-	case.addCleanup(restore)
-
-
 CALLS = {
 	"playground": {"company": "X"},
 	"timing": {"company": "X"},

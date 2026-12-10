@@ -13,6 +13,7 @@ from jarvis.payment_calendar.access import ScopeChanged, authorize_scope
 from jarvis.payment_calendar.projection import project_snapshot, upcoming_days
 from jarvis.tests.payment_calendar_drift import frozen_clock
 from jarvis.tests.payment_calendar_fixtures import CalendarFixtures, require_calendar_test_site
+from jarvis.tests.test_payment_calendar_projection import source, term
 
 
 def freeze_the_day(case):
@@ -88,8 +89,6 @@ class TestPaymentCalendarMonth(TestCase):
 		)
 
 	def test_monthly_upcoming_stops_at_month_end(self):
-		from jarvis.tests.test_payment_calendar_projection import source, term
-
 		result = project_snapshot(
 			source(term(10, "2026-10-31"), term(20, "2026-11-01")),
 			source(),
