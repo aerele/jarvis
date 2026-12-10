@@ -11,6 +11,7 @@ from uuid import uuid4
 import frappe
 from frappe.model.meta import get_field_precision
 from frappe.utils import add_days, flt, nowdate
+from frappe.utils.nestedset import get_root_of
 
 from jarvis.payment_calendar.compatibility import source_profile
 
@@ -27,6 +28,48 @@ def require_calendar_test_site():
 	if "erpnext" not in frappe.get_installed_apps():
 		raise SkipTest("Payment Calendar requires ERPNext")
 	source_profile()
+
+
+def ensure_party_types(*party_types: str) -> list[tuple[str, str]]:
+	"""Insert missing ledger party types and return the rows added for cleanup."""
+	account_types = {"Supplier": "Payable", "Customer": "Receivable", "Employee": "Payable"}
+	created = []
+	for party_type in party_types or account_types:
+		if not frappe.db.exists("Party Type", party_type):
+			frappe.get_doc(
+				{"doctype": "Party Type", "party_type": party_type, "account_type": account_types[party_type]}
+			).insert(ignore_permissions=True)
+			created.append(("Party Type", party_type))
+	# ERPNext can cache a missing account type before the fixture creates the row.
+	frappe.local.party_account_types = {}
+	return created
+
+
+def ensure_gender() -> str:
+	"""Return a Gender for the mandatory Employee link on sites without wizard data."""
+	name = frappe.db.get_value("Gender", {}, "name")
+	if name:
+		return name
+	return frappe.get_doc({"doctype": "Gender", "gender": "Other"}).insert(ignore_permissions=True).name
+
+
+def ensure_group_root(doctype: str) -> str:
+	"""Return the tree root or create the root that the setup wizard usually adds."""
+	root = get_root_of(doctype)
+	if root:
+		return root
+	name = {
+		"Customer Group": "All Customer Groups",
+		"Supplier Group": "All Supplier Groups",
+		"Item Group": "All Item Groups",
+		"Territory": "All Territories",
+	}[doctype]
+	key = frappe.scrub(doctype)
+	return (
+		frappe.get_doc({"doctype": doctype, f"{key}_name": name, f"parent_{key}": "", "is_group": 1})
+		.insert(ignore_permissions=True)
+		.name
+	)
 
 
 def clear_error_throttle():
@@ -115,21 +158,8 @@ class CalendarFixtures:
 		require_calendar_test_site()
 		self.prefix = prefix or "_JPC_" + uuid4().hex[:10]
 		clear_error_throttle()
-		self.created = []
 		self.today = nowdate()
-		# The canonical engine needs these real setup records to apply its
-		# company/account/party filters. They remain transactional like all fixtures.
-		for party_type, account_type in (("Supplier", "Payable"), ("Customer", "Receivable")):
-			if not frappe.db.exists("Party Type", party_type):
-				frappe.get_doc(
-					{
-						"doctype": "Party Type",
-						"name": party_type,
-						"party_type": party_type,
-						"account_type": account_type,
-					}
-				).db_insert()
-				self.created.append(("Party Type", party_type))
+		self.created = ensure_party_types("Supplier", "Customer")
 		self.company = self.insert(
 			"Company",
 			"Company",

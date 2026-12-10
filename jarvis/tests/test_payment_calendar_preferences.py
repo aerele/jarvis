@@ -6,6 +6,7 @@ import frappe
 from jarvis.payment_calendar import lifecycle, preferences, store
 from jarvis.payment_calendar.scope import normalize_scope
 from jarvis.payment_calendar.settings import get_settings, update_safety_floor
+from jarvis.payment_calendar.v2 import prefs
 from jarvis.tests.payment_calendar_fixtures import CalendarFixtures, require_calendar_test_site
 
 
@@ -31,6 +32,29 @@ class TestPaymentCalendarPreferences(TestCase):
 		doc = frappe.get_doc("Jarvis User Settings", {"user": self.user})
 		self.assertEqual(doc.owner, self.user)
 		self.assertEqual(json.loads(doc.payment_calendar_preferences), result)
+
+	def test_revert_round_trip_v1_v2_v1(self):
+		selection = preferences.save_preferences(self.fx.company, [self.fx.bank])
+		v2 = {"company": self.fx.company, "view": "posting", "amount_basis": "net", "currency": "party"}
+		self.assertEqual(prefs.save(**v2), v2)
+		self.assertEqual(prefs.get(), v2)
+		self.assertEqual(preferences.get_preferences(), selection)
+
+	def test_v2_save_other_company_drops_v1_accounts(self):
+		frappe.set_user("Administrator")
+		other = CalendarFixtures()
+		frappe.set_user(self.user)
+		preferences.save_preferences(self.fx.company, [self.fx.bank])
+		prefs.save(other.company, "posting", "net", "party")
+		self.assertEqual(preferences.get_preferences(), {"company": other.company, "accounts": []})
+
+	def test_revert_round_trip_v2_v1_v2(self):
+		v2 = {"company": self.fx.company, "view": "posting", "amount_basis": "net", "currency": "party"}
+		self.assertEqual(prefs.save(**v2), v2)
+		selection = {"company": self.fx.company, "accounts": [self.fx.bank]}
+		self.assertEqual(preferences.save_preferences(self.fx.company, [self.fx.bank]), selection)
+		self.assertEqual(preferences.get_preferences(), selection)
+		self.assertEqual(prefs.get(), v2)
 
 	def test_direct_document_saves_cannot_smuggle_amounts_or_other_accounts(self):
 		preferences.save_preferences(self.fx.company, [self.fx.bank])
