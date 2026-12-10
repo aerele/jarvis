@@ -1,25 +1,49 @@
 """``Jarvis Settings.payment_calendar_chat_handoff`` (Payment Calendar chat hand-off, A1).
 
-The switch is hidden, permlevel 2 and Administrator-only. A System Manager must not be
+The legacy field is hidden, permlevel 2 and Administrator-only. A System Manager must not be
 able to change it - not even after a permlevel-2 self-grant through the Role Permission
-Manager - and flipping it must never queue an LLM sync.
+Manager - and flipping it must never queue an LLM sync. The hand-off uses a code switch.
 
 Run ONLY on the test site:
     bench --site test_jarvis run-tests --module jarvis.tests.test_payment_calendar_handoff_setting
 """
 
 from contextlib import contextmanager
-from unittest.mock import patch
+from unittest import TestCase
+from unittest.mock import Mock, patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
+from jarvis.chat import turn_handler
 from jarvis.jarvis.doctype.jarvis_settings import jarvis_settings
 from jarvis.jarvis.doctype.jarvis_settings.jarvis_settings import JarvisSettings
 
 SETTINGS = "Jarvis Settings"
 FIELD = "payment_calendar_chat_handoff"
 SYSMAN = "pc-handoff-sysman@example.com"
+
+
+class TestPaymentCalendarHandoffSwitch(TestCase):
+	def test_handoff_on_without_settings_field(self):
+		with patch.object(turn_handler, "frappe") as framework:
+			framework.get_meta.return_value.has_field.return_value = False
+			self.assertTrue(turn_handler.payment_calendar_handoff_enabled())
+		framework.get_meta.assert_not_called()
+		framework.db.get_single_value.assert_not_called()
+
+	def test_handoff_on_when_setting_is_zero(self):
+		settings = Mock()
+		settings.get.return_value = 0
+		with patch.object(turn_handler, "frappe") as framework:
+			framework.get_meta.return_value.has_field.return_value = True
+			framework.db.get_single_value.return_value = 0
+			framework.utils.cint.side_effect = frappe.utils.cint
+			self.assertTrue(turn_handler.payment_calendar_handoff_enabled(settings=settings))
+			self.assertTrue(turn_handler.payment_calendar_handoff_enabled())
+		settings.get.assert_not_called()
+		framework.get_meta.assert_not_called()
+		framework.db.get_single_value.assert_not_called()
 
 
 @contextmanager

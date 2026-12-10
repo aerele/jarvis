@@ -22,7 +22,8 @@ from jarvis.tests.share_endpoint_manifest import ENDPOINTS
 from jarvis.tests.test_chat_sharing import SharingCase
 
 
-class SweepBoundary(RuntimeError):
+# Let the boundary pass through product code's `except Exception` blocks.
+class SweepBoundary(BaseException):
 	"""The invocation attempted a transaction boundary or external side effect."""
 
 
@@ -465,7 +466,7 @@ class TestShareEndpointSweep(SharingCase):
 			):
 				try:
 					result = fn(**args)
-				except Exception as exc:
+				except (Exception, SweepBoundary) as exc:
 					error = exc
 			# Always inspect mutations AFTER the call and BEFORE restoring its
 			# savepoint, even when validation/commit barriers raised.

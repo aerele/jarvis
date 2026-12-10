@@ -279,6 +279,7 @@ after_migrate = [
 	# File "Home/Jarvis Exports", where finished background exports are kept. A fresh install
 	# never reaches this hook; the first publish creates the folder then.
 	"jarvis.tools._export.jobs.after_migrate",
+	"jarvis.payment_calendar.lifecycle.enqueue_retained_export_revocations",
 	# Holiday touch: rotate the cache generation so a release's matcher fixes apply at once
 	# (migrate clears the cache but not the persistent jarvis:holiday: prefix). Never raises.
 	"jarvis.holiday_touch.cache.on_after_migrate",
@@ -425,6 +426,9 @@ scheduler_events = {
 			# small table) when nothing is due.
 			"jarvis.chat.feedback_outbox.retry_due",
 			"jarvis.tools._export.jobs.reap",
+			# Payment Calendar v2: refresh active companies and recover stalled builds.
+			"jarvis.payment_calendar.v2.schedule.pcal_tick",
+			"jarvis.payment_calendar.v2.schedule.pcal_duck_turns",
 		],
 		"*/2 * * * *": [
 			"jarvis.chat.turn_recovery.recover_pending_turns",
@@ -450,7 +454,19 @@ scheduler_events = {
 		# operable: when re-enabled, this tick is the scheduler entry that starts due
 		# Queued runs and drives stale-run recovery. ``schedule_app_learning`` is
 		# likewise conditional (refuses while retired, schedules when re-enabled).
-		"*/10 * * * *": ["jarvis.learning.app_analysis.tick"],
+		"*/10 * * * *": [
+			"jarvis.learning.app_analysis.tick",
+			# Payment Calendar v2: delete expired exports and refresh viewed months.
+			"jarvis.payment_calendar.v2.schedule.pcal_export_janitor",
+			"jarvis.payment_calendar.v2.schedule.pcal_warm",
+		],
+		# Payment Calendar v2: clean up unused DuckDB files hourly.
+		"7 * * * *": ["jarvis.payment_calendar.v2.schedule.pcal_duck_janitor"],
+		# Payment Calendar v2: apply index retention, sweep orphan rows, and check due DuckDB parity.
+		"17 1 * * *": [
+			"jarvis.payment_calendar.v2.schedule.pcal_daily",
+			"jarvis.payment_calendar.v2.schedule.pcal_parity_due",
+		],
 		# Payment Calendar shadow (S2): starts or resumes the night's reader-vs-today comparison, 02:00-05:59
 		# site time. ONE entry: Frappe keeps one Scheduled Job Type per method, so a second one would replace it.
 		"*/15 2-5 * * *": ["jarvis.payment_calendar.shadow.dispatch"],
@@ -681,6 +697,7 @@ after_request = ["jarvis.api_errors.capture_failed_request"]
 # back and commits its own row; both never raise.
 before_request = ["jarvis.activity_actions.capture_request"]
 after_request.append("jarvis.activity_actions.record_request")
+after_request.append("jarvis.payment_calendar.v2.http.after_request")
 
 # Org-scope wiki pages are mirrored as markdown into the tenant container
 # workspace; every page write/delete enqueues a debounced mirror sync (the
@@ -1327,7 +1344,15 @@ _PCAL_CACHE_DOCTYPES = (
 	"Jarvis Payment Calendar Cache Generation",
 	"Jarvis Payment Calendar Cache Row",
 )
-for _cache_doctype in _PCAL_CACHE_DOCTYPES:
+# The five open-item index tables (Payment Calendar v2) are derived, shared rows too: same closure.
+_PCAL_INDEX_DOCTYPES = (
+	"Jarvis Payment Calendar Open Item",
+	"Jarvis Payment Calendar Open Day",
+	"Jarvis Payment Calendar Outlier Term",
+	"Jarvis Payment Calendar Index State",
+	"Jarvis Payment Calendar Book Month",
+)
+for _cache_doctype in _PCAL_CACHE_DOCTYPES + _PCAL_INDEX_DOCTYPES:
 	has_permission[_cache_doctype] = "jarvis.permissions.deny_cache_table_permission"
 	permission_query_conditions[_cache_doctype] = "jarvis.permissions.deny_cache_table_query_conditions"
 
@@ -1355,3 +1380,4 @@ pcal_cache_status_sections = []
 # Uninstall: delete this site's `jarvis:pcal:cache:*` keys (never the bench-wide slot keys) and tell the purge
 # hooks. The tables go with the app's DocTypes.
 before_uninstall = ["jarvis.payment_calendar.lifecycle.before_uninstall"]
+after_uninstall = ["jarvis.payment_calendar.duck.files.remove_all_after_uninstall"]

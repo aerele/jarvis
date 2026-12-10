@@ -1,5 +1,7 @@
 import { createRouter, createWebHistory } from "vue-router";
+import { addDays } from "@/lib/paymentCalendar/dates";
 import { isWorkspaceReady } from "@/onboarding/readiness.js";
+import { isMonth } from "@/pages/payment-calendar-v2/calendarDates";
 import { createPreloadErrorHandler } from "@/router/preloadGuard";
 // STATIC import: the main chunk = shell + store + ChatView (chat is the app
 // home, D33); every other page is a route-level dynamic import.
@@ -190,8 +192,13 @@ const routes = [
 	{
 		path: "/dashboards/payment-calendar",
 		name: "PaymentCalendar",
-		component: () => import("@/pages/payment-calendar/PaymentCalendarPage.vue"),
+		component: () => import("@/pages/payment-calendar-v2/PaymentCalendarV2Page.vue"),
 		beforeEnter: paymentCalendarGuard,
+	},
+	{
+		path: "/dashboards/payment-calendar-v2",
+		name: "PaymentCalendarV2",
+		redirect: (to) => ({ name: "PaymentCalendar", query: to.query, hash: to.hash }),
 	},
 	{
 		path: "/dashboards/:id",
@@ -313,6 +320,17 @@ router.beforeEach(async (to) => {
 	const ready = await isWorkspaceReady();
 	if (ready && to.name === "Onboarding") {
 		return { name: "Chat" };
+	}
+	// A route beforeEnter guard skips query-only navigation on the same page.
+	if (to.name === "PaymentCalendar" && to.query.date !== undefined) {
+		const { date, ...query } = to.query;
+		const day = addDays(date, 0);
+		if (!isMonth(query.ym)) delete query.ym;
+		if (day) {
+			query.ym ??= day.slice(0, 7);
+			query.day = day;
+		}
+		return { name: to.name, query, hash: to.hash };
 	}
 	return true;
 });

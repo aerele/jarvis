@@ -1188,63 +1188,71 @@ Saved tab) only when the boot flag `can_view_payment_calendar` is `true`.
 `jarvis.payment_calendar.visibility.can_view_payment_calendar()`. A direct visit
 to `/dashboards/payment-calendar` with the flag off redirects, without a
 message, to `/dashboards#saved`. The flag is `true` only when all four rules
-hold, checked in this order:
+hold. The check runs in this order.
 
 1. ERPNext is installed (`jarvis.chat.agent_installability.installed_apps`).
-2. The Frappe/ERPNext pair passes `sources.check_contract()`. This covers an
-   unsupported version pair and ERPNext source drift. Only a pass or a
-   deterministic `CalendarSourceUnavailable` is remembered, per process and per
-   version pair; a deploy restarts workers and resets it. Any other result
-   (ERPNext cannot be imported, `AttributeError`, an `ImportError` from the
-   Jarvis modules) hides the entry points but is not remembered, so the next
-   page load tries again.
-3. The user can run the standard Accounts Payable report: it exists, is enabled,
-   is a standard Accounts script report, the user has a role it allows (Custom
-   Role included) and report permission on its reference DocType. Accounts
-   Receivable is not required.
+2. `change_sources.change_column("Payment Ledger Entry")` verifies that the ledger
+   sort field is a supported change column and leads an index. The standard
+   column is `modified` on v15 and `creation` on v16. The process remembers only a
+   pass, keyed by site and Frappe and ERPNext versions. The next check retries a
+   failed probe or ERPNext import.
+3. The user can run Accounts Payable or Accounts Receivable. At least one report
+   must exist, be enabled, and be a standard Accounts script report. The user
+   needs an allowed role (including a Custom Role) and report permission on the
+   report's reference DocType. If one report check raises an exception, the
+   other report can still pass.
 4. The user can see at least one Company (`frappe.get_list`).
 
-Every failure gives `false`. The flag is a UX hint only. The calendar API keeps
-its own gate (`authorize_scope`, `require_report`), so a stale flag cannot grant
-data; it can only show the in-page "Finance access required" or "unavailable"
-state. Those states also remain for cases the boot check does not cover: more
-than 500 visible companies, native field masks and `has_permission` hooks on
-Company. A role change shows after the user reloads.
+The page card and chat hand-off hint are UX only. The v2 API gate is the
+authority for System User status, Jarvis access, company access, and per-side
+report and document read permissions. A disabled or missing report makes its
+own side forbidden. Before migration, a missing Index State table gives
+`temporarily_unavailable`. Reload the page to refresh the boot flag after a
+role change.
 
-Quiet cases, with no log row: ERPNext absent, a missing or inaccessible report,
-and a user who cannot read Company (`frappe.PermissionError` from the Company
-list). Everything else writes one deferred Error Log row at most once an hour
-per site and per kind (`jarvis.holiday_touch.report`). There are three kinds:
+The check is quiet when ERPNext is absent, a report is missing, disabled or
+inaccessible, or the Company list raises `frappe.PermissionError`. The
+`jarvis.holiday_touch.report` helper rate-limits deferred Error Log rows to one
+per site and kind per hour when Redis is available.
 
-- `payment_calendar_visibility:contract`: the source contract. A
-  `CalendarSourceUnavailable` is reported once, when it is first remembered,
-  with a title that names the Frappe and ERPNext versions. An unexpected error
-  or an ERPNext import failure is reported on each attempt (not remembered).
-- `payment_calendar_visibility:check`: an unexpected exception in the other steps.
-- `payment_calendar_visibility:boot`: an exception that reached the boot code
-  in `jarvis/www/jarvis.py`, including an import error of the package.
+| Kind | Error Log title | When it occurs |
+| --- | --- | --- |
+| `payment_calendar_visibility:contract` | `Payment Calendar hidden: ledger change probe failed` | The ERPNext import or ledger change probe failed. The message includes the exception class and, for `SourceContractUnavailable`, the probe's column detail. |
+| `payment_calendar_visibility:check` | `Payment Calendar visibility: report check failed` | A report check failed. The message identifies the report and the exception class. |
+| `payment_calendar_visibility:check` | `Payment Calendar hidden: visibility check failed` | An unexpected error stopped the visibility check. The message contains the exception class. |
+| `payment_calendar_visibility:boot` | `Payment Calendar visibility failed at boot` | An exception reached the boot handler in `jarvis/www/jarvis.py`. |
 
-`message_log` is saved and restored, so the check adds nothing to the page
-response.
+The check saves and restores `message_log` to keep its messages out of the
+page response.
 
-Support recipe, when a user reports a missing calendar:
+In the site console, run the checks as the affected user.
 
 ```python
 # bench --site <site> console
 import frappe
+from jarvis.chat.agent_installability import installed_apps
+from jarvis.payment_calendar import visibility
+
 frappe.set_user("<user>")
-from jarvis.payment_calendar import sources, visibility
 visibility.can_view_payment_calendar()
+"erpnext" in installed_apps()
+visibility._source_contract_ok()
+visibility._can_run_standard_report("Accounts Payable")
+visibility._can_run_standard_report("Accounts Receivable")
+frappe.get_list("Company", pluck="name", limit=1)
 ```
 
-To see which step hides it, call the steps one by one:
-`from jarvis.chat.agent_installability import installed_apps; "erpnext" in installed_apps()`
-(rule 1), `visibility._source_contract_ok()`
-(rule 2), `visibility._can_run_ap_report()` (rule 3) and
-`frappe.get_list("Company", pluck="name", limit=1)` (rule 4). If rule 2 is
-`False`, the Error Log row may be an hour old; call `sources.check_contract()` directly to see the
-error. After a fix, `visibility.reset_contract_cache()` clears the remembered
-result in the console process; restart workers to clear it for the site.
+If the source contract check fails, run the probe directly to see the current error.
+
+```python
+import erpnext
+from jarvis.payment_calendar.open_index import change_sources
+
+change_sources.change_column("Payment Ledger Entry")
+```
+
+Restart the workers to clear successful probe results after a change to the
+source schema.
 
 ## Template contract (#821)
 
@@ -1995,3 +2003,587 @@ the Jarvis error feed. A person reads that feed; a row with another title stays 
   linear extrapolations. The memory limits suggest that one pass may not hold 50k open invoices per side within
   `RSS_CAP_MB`, so the bucket rule or OD5 may be needed. That measurement is owed before S5 serves a company larger
   than the measured one.
+
+## Payment Calendar v2 runbook
+
+### Enable v2
+
+Both flags in `jarvis.payment_calendar.v2.constants` are `False` through PREP-A and PREP-B. SWITCH sets
+both flags to `True` and adds the seven scheduler entries, including the export janitor.
+
+- `API_ENABLED` opens the nine v2 POST methods. While the flag is `False`, the methods return `forbidden`,
+  also for Administrator and in developer mode.
+- `TRIGGERS_ENABLED` opens the page-open actions. These actions record `last_opened` and request the first
+  index build, a reconcile, or a delta. This flag also enables month warming and `scheduler_down` alerts.
+
+### Go-live (switch)
+
+#### Deploy SWITCH
+
+1. Deploy PREP-A before PREP-B. Confirm that the jarvis-persona hand-off contract is live before
+   SWITCH. The `payment_calendar_chat_handoff` field stays in Jarvis Settings until R3. SWITCH turns
+   on the hand-off in code, so changing the field has no effect after SWITCH.
+2. Deploy SWITCH on one internal production site or bench for 3-7 days. From the bench directory,
+   run `bench --site "$SITE" migrate` for each target site before you restart the workers and the
+   scheduler (DEP-4). The migrate prepares the Index State schema and adds the Scheduled Job Type rows.
+3. Use the same code for the general release. Release v15 with v16 when every `test_pcal_v2_*`,
+   `test_payment_calendar_handoff_*` and `test_payment_calendar_visibility` module passes in v15 CI
+   without skips. If the v15 checks are still pending or fail, release v16 first and v15 in the next
+   release after its CI passes.
+
+Scale at 1 lakh vouchers a month is not measured. R0b was dropped by the owner on 2026-12-06.
+
+#### Scheduled jobs and queues
+
+Frappe names each Scheduled Job Type `schedule.pcal_*` and runs it on `default`. Frappe v15 ticks
+every 60 s. Frappe v16 ticks every 240 s, so the actual times can differ from the cron times.
+
+| Scheduled path | Cron | v15 cadence | v16 cadence | Work |
+| --- | --- | --- | --- | --- |
+| `jarvis.payment_calendar.v2.schedule.pcal_tick` | `*/5 * * * *` | every 5 min | every 4-8 min | Index upkeep and recovery |
+| `jarvis.payment_calendar.v2.schedule.pcal_duck_turns` | `*/5 * * * *` | every 5 min | every 4-8 min | `duck.jobs.scheduled_turns` |
+| `jarvis.payment_calendar.v2.schedule.pcal_export_janitor` | `*/10 * * * *` | every 10 min | every 8-12 min | `v2.export_job.janitor` |
+| `jarvis.payment_calendar.v2.schedule.pcal_warm` | `*/10 * * * *` | every 10 min | every 8-12 min | `v2.warm.dispatch` |
+| `jarvis.payment_calendar.v2.schedule.pcal_duck_janitor` | `7 * * * *` | hourly at :07 | hourly at :08 | `duck.parity.janitor` |
+| `jarvis.payment_calendar.v2.schedule.pcal_daily` | `17 1 * * *` | daily at 01:17 | daily at 01:20 | Index retention and orphan cleanup |
+| `jarvis.payment_calendar.v2.schedule.pcal_parity_due` | `17 1 * * *` | daily at 01:17 | daily at 01:20 | `duck.parity.weekly` with a per-company weekday |
+
+Use the existing `default` and `long` workers. Confirm that the bench consumes both queues. The two
+shared `BENCH_BUILD_SLOTS` limit LARGE index rebuilds and DuckDB builds together across the bench.
+`jarvis.payment_calendar.open_index.bench_slots` manages these shared Redis leases.
+Each site also limits itself to one LARGE index rebuild and `SITE_BUILDS` DuckDB builds. Small index
+rebuilds use no bench slot. A parked index build gives up its worker. A DuckDB build that cannot get
+a slot returns `busy` and can try again on the next turn. Holders renew their slots with each
+heartbeat, at most 60 s apart. `pcal_tick` renews slots for live index chains waiting in RQ. If a
+renewal fails, the index build parks at the next unit boundary or the DuckDB step ends with `busy`.
+
+`pcal_tick` checks active companies (`ACTIVE_FOR`, 7 days) and builds in progress. It visits companies
+eligible for a delta and builds in progress first. It visits the other companies in order of oldest
+reconcile. It reserves 12 s of `TICK_BUDGET_S` (60 s) to queue reconciles for published indexes.
+It queues at most `RECONCILES_PER_TICK` (4) reconciles and `PERIODIC_STARTS_PER_TICK` (1) periodic
+rebuild per site per tick. Periodic rebuilds are due after
+`REBUILD_EVERY` (28 days) plus up to `REBUILD_JITTER` (7 days) per company. `pcal_daily` uses `RETENTION`
+(45 days) and drops at most `RETENTION_DROPS_PER_RUN` (20) inactive indexes per site. It checks again
+under the row lock for a new activity stamp or a live page-open claim. It skips failed drops and
+continues with the next candidates. A reopen after 7 days
+idle requests a reconcile first. A reopen after a retention drop starts a first fill.
+
+`pcal_parity_due` checks active companies daily. A pair is due on its company weekday if its last
+parity check is at least 6 days old. When the check is at least 8 days old, the pair is due on any
+day. A pair with no parity timestamp is due on its company weekday and is visited before dated
+checks.
+
+#### Recovery triggers
+
+Jobs use stored timestamps to find due work. Frappe runs a missed cron once when the scheduler comes
+back. The next run checks for work that was due during the outage. With triggers open, `page_open`
+calls `enqueue_recover` if it finds a dead or parked index rebuild or a dead DuckDB build. It queues
+one `recover` job per company on `default` with a `RECOVER_MEMO_S` (300 s) memo. The job checks the
+current state again before it resumes work.
+
+| Work | Main trigger | Second trigger | What to check |
+| --- | --- | --- | --- |
+| Delta | `pcal_tick` for opens within `DELTA_ACTIVE` (30 min) | Page open | `scheduler_down delta_overdue` at 30 min |
+| Reconcile | `pcal_tick` when due (6 h) | Page open when due or after 7 days idle | `reconcile_overdue` at 12 h |
+| Dead index rebuild | `pcal_tick` calls `resume_if_dead` | Page open calls `enqueue_recover` | **Temporarily unavailable** and `no_progress` |
+| Parked index rebuild | `pcal_tick` calls `resume_parked` | Page open calls `enqueue_recover` | `slot_wait` after 60 min, for information only |
+| Queued chain with a stalled worker | `pcal_tick` checks the pending chain job | `_check_backlog` on re-enqueue with the same ID | `queue_backlog` when the job stays QUEUED for more than 60 min |
+| `ResumeCap` failure | `pcal_tick` calls `retry_failed` at least 6 h later, at most once in 24 h | — | `rebuild_failed reason=auto_retry` on each attempt |
+| Dead DuckDB build | `pcal_duck_turns` | Page open calls `enqueue_recover` | Reads use MariaDB while DuckDB is unavailable |
+| Periodic index rebuild | `pcal_tick` after 28 days plus jitter | — | `rebuild_overdue` at 36 days |
+| Warm | After each delta | `pcal_warm` | **Refreshing** and `refresh_overdue` after 15 min |
+| Export wake | Status poll | `pcal_export_janitor` | If the export expires, the user exports again |
+| Parity | `pcal_parity_due` checks the company weekday and due time | — | The last verified pair stays in use while eligible |
+
+#### Stop v2 background work
+
+Set `SITE` to the target site. Use the site command for one site or the `-g` command for the bench.
+The bench command writes to `common_site_config.json`. A site value for the same key takes precedence.
+Check for site overrides when you apply a bench stop. The jobs and triggers read the config afresh.
+
+```bash
+bench --site "$SITE" set-config pcal_v2_jobs_disabled 1
+bench set-config -g pcal_v2_jobs_disabled 1
+```
+
+`pcal_v2_jobs_disabled` stops six scheduled wrappers, queued v2 chain jobs at entry, and page
+triggers. A chain job that has already started can finish its current work. The page and API stay
+available. User read jobs, including month compute, restricted reads and exports, keep running. The
+R1a purge and janitor delete jobs keep running. The export janitor can still wake waiting exports
+and delete expired files. Existing figures can age while the stop key is set.
+
+On the first page open with the key set, the page shows **Preparing** with no percent. It creates no
+Index State, queues no job and sends no alert. After you clear the key, the next page open starts
+the first fill. Restore the prior value at the same scope. If the key was absent, remove it with the
+matching command below. Check the effective gate in `schedule.health()`.
+
+```bash
+bench --site "$SITE" set-config pcal_v2_jobs_disabled None
+bench set-config -g pcal_v2_jobs_disabled None
+```
+
+Use `pcal_duckdb_disabled` when you need to stop DuckDB only. The key stops DuckDB reads, builds,
+turns, parity and the DuckDB janitor. Book reads fall back through the usual MariaDB sources. Index
+jobs, exports, and Company purge cleanup can continue. See [Stop DuckDB totals](#stop-duckdb-totals)
+for the steps before file removal. Restore the prior value at the same scope. Use `None` if the key
+was absent.
+
+```bash
+bench --site "$SITE" set-config pcal_duckdb_disabled 1
+bench set-config -g pcal_duckdb_disabled 1
+bench --site "$SITE" set-config pcal_duckdb_disabled None
+bench set-config -g pcal_duckdb_disabled None
+```
+
+#### Recover a build
+
+- **Queued index chain.** Check the pending job and its heartbeat. A QUEUED continuation shows
+  **waiting** and is alive, even with an old heartbeat. After `BACKLOG_AFTER` (60 min) in QUEUED,
+  `queue_backlog` alerts once per company per day. Use `bench --site "$SITE" doctor` and check for
+  a stuck or missing `long` worker. Restore consumption before you submit more work.
+- **Parked index build.** A build with `waiting_slot` resumes when the site slot and a bench slot
+  are free. `pcal_tick` or a page open requests recovery. Let the slot holders finish. A parked build
+  can log `slot_wait` after 60 min with the count from recent site reports. It uses no worker while it waits.
+- **Lost index chain or `ResumeCap`.** Restore the queue and correct the failure cause. A dead rebuild
+  resumes on `pcal_tick` or the page-open recovery job. A build that failed with `ResumeCap` gets an
+  auto retry after `RESUME_RETRY_AFTER` (6 h), at most once in 24 h. The retry resets `resumes` and
+  emits `rebuild_failed reason=auto_retry`. Check that the resumed slice advances. If a queued chain
+  job stopped at the gate and left a `chain_stopped` marker, its next resume uses no resume count.
+- **Stale DuckDB build.** Check `duck_build_status`, `duck_build_progress` and the job recorded in
+  `duck_pending`. A QUEUED or STARTED continuation is alive. A writer retry has a 30 s grace period
+  while the job is sent to RQ. If the job is gone and the heartbeat
+  is stale, check the `long` worker and the file volume. After you restore them, allow `pcal_duck_turns`
+  to run or reopen the page to request `recover_if_stale` through the recovery job. If the build
+  failed, allow `BUILD_FAIL_BACKOFF` (24 h) for an automatic start. Reads use MariaDB when the pair
+  is unavailable. Check that the build moves and `duck_caught_up_at` advances after publication.
+
+#### Check health and the job gate
+
+`schedule.health()` is read-only. It reports Index State counts (ready, building, parked, failed),
+the oldest `last_delta_at` age among active companies, Payment Calendar Error Log counts over the
+last hour, and the length and oldest age of the RQ `long` and `default` queues. It also reports
+`last_execution` for the seven job types and counts for `slot_wait` and `queue_backlog`. Use counts,
+ages and company digests in incident notes. Keep company and party names out of logs and alerts.
+
+A paused or dead scheduler gives no alert. Check `bench doctor` or the Frappe scheduler status and review `last_execution` in `schedule.health()`.
+
+Before migration, a missing Index State table gives zero Index State counts. The queue report uses
+the length and the first queued job. Check the `payment_calendar` file log for stack frames when
+`schedule_tick`, `schedule_visit`, `schedule_reconcile`, `schedule_retention`, or `schedule_orphans`
+fail. The Error Log records the exception class once per operation per day.
+
+| Gate reason | Meaning |
+| --- | --- |
+| `ok` | `jobs_allowed` is true in this process. |
+| `flag` | `TRIGGERS_ENABLED` is off. Check whether SWITCH is deployed. |
+| `key` | The effective `pcal_v2_jobs_disabled` value stops jobs. Check both config scopes. |
+| `in_test` | Frappe is in test mode and the job gate is closed. |
+
+The report also shows whether `CI` is set in the process. A worker launched with a nonempty `CI`
+value makes Frappe `execute_job` enter test mode. The gate then reports `in_test` in that job context
+when the flag is on and the stop key is clear. The gated wrappers return without an error, so a
+moving `last_execution` can coexist with stopped work. The shell that runs `bench execute` can have a
+different environment from the production worker. Check the worker service environment if you see
+these symptoms. Remove `CI` there, restart the affected workers and check that work advances.
+
+#### Go-live watch
+
+The owner or the delegate named in the SWITCH PR owns the watch. Watch for 72 h after each deploy
+stage. Stage 1 runs for 3-7 days before the general release. Check each site after deploy and every
+12 h with the following command.
+
+```bash
+bench --site "$SITE" execute jarvis.payment_calendar.v2.schedule.health
+```
+
+Confirm that the seven job types are present and that `last_execution` moves at the expected cadence.
+Record the Index State counts, `jarvis.payment_calendar.*` Error Log rows per hour, and RQ `long` and
+`default` queue lengths and oldest ages. In stage 1, load the production bundle once in Chrome at
+1440 pixels in light mode. Confirm that the page uses the real API and that the production chunks
+contain neither `stubRequest` nor `paymentCalendarV2Fixtures`.
+
+Set `pcal_v2_jobs_disabled` on the affected site or bench, then investigate, when any condition holds.
+
+- The oldest RQ `long` job has an age of more than 30 min for more than 60 min while health shows no parked
+  builds on that bench. Sample the queue during this period to check how long the condition lasts.
+- `no_progress` or `queue_backlog` alerts come from more than 2 sites in one hour. For a queued chain,
+  `queue_backlog` means it was QUEUED for more than 60 min.
+- There are more than 20 `jarvis.payment_calendar.*` Error Log rows per site per hour.
+- A rebuild that emitted `rebuild_failed reason=auto_retry` fails again.
+- Health reports gate reason `in_test` on a production worker.
+
+`slot_wait` is information only. It reports parking under `BENCH_BUILD_SLOTS` and never triggers a stop.
+
+Revert SWITCH for any confirmed wrong figure against the ERPNext AR/AP report outside the accepted
+per-term classes `write_off`, `advance`, `own_settlement` and `basis_residual`. Per-voucher totals
+must match. Also revert if `reason=internal_error` is above 1 % of v2 requests for one hour, as measured
+by the metrics lines, or if a stop-key condition does not clear within 24 h.
+
+The stop key must take effect within 10 min per bench. Ship a revert in the next hotfix release
+(hours to 2 days).
+
+#### Revert SWITCH
+
+1. Set `pcal_v2_jobs_disabled` while you prepare the revert. Set `pcal_duckdb_disabled` first if you
+   also need to stop DuckDB reads. The page remains available while you prepare the hotfix.
+2. Revert SWITCH as one unit. PREP-A and PREP-B stay deployed. The revert sets `API_ENABLED` and
+   `TRIGGERS_ENABLED` to `False`, removes the seven hooks, restores `/dashboards/payment-calendar`
+   to v1, and restores v1 visibility and the Administrator-only `payment_calendar_chat_handoff`
+   setting (off by default). The persona contract accepts both hand-off wordings. v1 reads the company
+   and accounts from a v2 preference. A v2-only value gives `accounts = []`.
+3. Run `bench --site "$SITE" migrate` on each site before you restart workers and the scheduler. The
+   migrate removes the 7 Scheduled Job Type rows. Before migrate, six wrappers return without
+   enqueueing and a queued rebuild slice returns `stopped`. The export janitor still runs, and purge
+   and janitor deletes can finish.
+4. Run `bench --site "$SITE" execute jarvis.payment_calendar.v2.export_job.janitor` once 48 h after the revert.
+5. Keep the index tables, Index State, Book Month, Redis keys and DuckDB files until R3 or redeploy.
+   On redeploy, an idle index shows **Preparing** for open figures and reconciles first (E-n).
+   An index format change forces a rebuild (E-o). Restore any incident stop keys at their original
+   scope when the affected work can resume.
+
+Keep revert PRs as drafts. Use `RV-dev` for `develop`, then `RV-16` and `RV-15` after the respective
+backports merge. The coordinator reruns revert CI at each release cut until R3 and records the result
+in the release checklist.
+
+For the drill, use the `RV-dev` tree via `PYTHONPATH` on `test_jarvis`. Check that v1 reads the company
+and accounts from a v2 preference, and that a v1 snapshot read works. Before migrate, call all seven
+wrappers. Only the export janitor can enqueue work. Verify that one queued rebuild slice returns
+`stopped`. Run `bench --site test_jarvis migrate` from the revert tree and check that no Scheduled Job
+Type row names a `pcal_*` path. Confirm that the hand-off is off by default, Index State stays, and
+no gated v2 job runs. Run the one-shot export janitor against an expired file and confirm deletion.
+Migrate back to the SWITCH tree and verify that all seven rows return. Record the result in the SWITCH PR.
+
+### Find the source of a figure
+
+In the `payment_calendar` INFO log, find the `pcal2_metrics op=api_v2.<op>` line for the call. Use `source=`
+to read the source. The `company=` field contains a digest. Keep company names, party names and amounts out
+of logs and error reports.
+
+| Source | Meaning |
+| --- | --- |
+| `cache` | Redis supplied the book sums. Check the reply state for freshness. |
+| `live` | The request read the book from MariaDB. |
+| `job` | A background job must calculate the requested result. Check the job state. |
+| `restricted` | The request uses the per-user path. The job checks which rows that user can read. |
+| `index` | The request read the open-item index. |
+| `mixed` | The sides, bases or months of one request used different sources. |
+
+For `source=mixed`, `month_sources` lists comma-separated `<ym>:<basis>:<source>` items. For example,
+`month_sources=2026-03:due:cache.live,2026-04:due:live` means the March due sides used different sources.
+The dot separates the two sources for the same month and basis. It gives no side order.
+
+`source=duck` means R1c supplied a DuckDB result. `duck_miss` appears only in R1c and gives the fallback
+reason by month and basis.
+In R1b, `source=` has the values in the table or `-` when no source was selected.
+
+Each read writes one line. The line also has `side`, `view`, `reason`, `rows`, `ms`, `rss_delta_kb`, `updating`
+and `ple_since`. Check the response for `state` and `as_of`. `preparing` means the overview waits for the
+index or its updates. `calculating` means the request waits for the result or a due-date window.
+`refreshing` means the response can contain older figures. A restricted list can show `partial` if a row
+fails its access check.
+
+For `reason=internal_error`, check `class=` on the same metrics line. In Error Log, find
+`jarvis.payment_calendar.<op>` for that operation. The message gives the exception class and up to five code
+locations. Repeated errors from the same location and class share one Error Log window.
+
+### Respond to alerts
+
+Find the alert in Error Log under `jarvis.payment_calendar.<kind>`. Use the company digest and the time to
+find the related metrics. A repeat alert for the same kind and company usually appears once per day.
+
+| Alert kind | Action |
+| --- | --- |
+| `no_progress` | Check the worker, pending job and heartbeat. See [Recover a build](#recover-a-build) for a dead rebuild. |
+| `refresh_overdue` | Check `last_delta_at` and the month compute job after 15 minutes in `refreshing`. Queue a delta if it has stopped. |
+| `scheduler_down` | After the switch, run `bench --site "$SITE" doctor` and check the scheduler and the workers for the job type in the alert. |
+| `export_failed` | Check the export failure code and the `long` worker. For a `janitor_path` or `janitor_shared_url` message, use the file procedure below. |
+| `export_revoke_failed` | Check the Payment Calendar log for the failure class. For `migrate`, check the retained File query. For `enqueue`, check the queue. For `revoke`, check the worker and use the file procedure below if a path is invalid or shared. After you correct the cause, run `revoke_scoped` for the affected user or rerun `enqueue_retained_export_revocations` to queue a check for all owners. |
+| `ledger_scope_failed` | Check the database and Payment Ledger Entry link-field configuration for the reported failure class. When the rule can read the permissions again, retry the Payment Calendar request. |
+| `updating_cap` | Check whether deltas advance `ple_wm`. Restore the delta so the next read can check the backlog again. |
+| `compute_failed` | Check the `default` worker for the failure class. Correct the cause and retry the read after the backoff, which can last 15 minutes. |
+| `precision_excess` | Ask the accounting administrator to check source amount precision against System Settings and the company currency format. |
+| `isolation_not_rr` | Ask the database administrator to check the site's MariaDB session isolation and restore `REPEATABLE READ`. |
+| `config_missing` | Check that `encryption_key` or `db_password` is available in the site configuration. Keep the values private. |
+| `index_missing` | Check the named DocType and column against the indexes that the installed Frappe or ERPNext release supplies. |
+| `permission_drift` | Check the permission hooks and Permission Query Server Scripts, or the gate error class in the alert. Keep the restricted path active while you check. |
+| `enqueue_failed` | Check the queue connection and the job operation in the alert. After you restore the queue, submit the job again if it is still due. |
+| `queue_backlog` | Check the worker and the queue length. A chain continuation can alert after 60 min in QUEUED. Restore the worker or let it finish older jobs before you submit more work. |
+| `slot_wait` | Information only. Check which builds hold site and bench slots, and let them finish. |
+| `rebuild_failed` | Check the phase and failure class. For `ResumeCap`, correct the cause and check the auto retry in [Recover a build](#recover-a-build). |
+| `reconcile_mismatch` | Check the mismatch counters. If the differences persist after a full reconcile, compare the affected index with the ledger. |
+| `delta_over_budget` | Check the delta queue and confirm that the continuation advances `ple_wm`. Check the backlog if it stays high. |
+| `seen_set_dropped` | Check the delta watermark and replay backlog. Queue a full reconcile if the index still differs from the ledger. |
+| `purge_failed` | Restore cache Redis, then run the Payment Calendar index janitor to sweep orphaned state. |
+
+For `compute_failed` with `key_list_failed`, `restricted_failed` or `updating_failed`, check the exception
+class in the alert and the matching `default` worker log. The company Redis prefix contains a
+`read-job-fail` key for the list binding, restricted result key digest or updating build. While this key
+exists, a read cannot queue that job again. `READ_JOB_BACKOFF_S` sets the delay to 30, 60, 120, 240, 480
+or 900 seconds as failures repeat. The `:count` key tracks failures and expires after 24 hours
+(`COMPUTE_FAIL_COUNT_TTL_S`). A successful job clears both keys. Correct the cause and retry the read
+after the delay.
+
+### Check read limits and caches
+
+- A restricted read job has a limit of 50,000 rows per source read (`RESTRICTED_READ_MAX_ROWS`).
+  The job counts book rows, Open Item rows and invoice membership rows before access checks. If a
+  source read goes over the limit, the job stores an `invalid_request` reply with `retryable: false`
+  for up to 300 seconds (`RESTRICTED_TTL_S`). If the view has date filters, try a smaller range. If the read still fails,
+  report the company digest and the affected view to the maintainers for a review of the limit.
+- A sorted key list holds up to 16 MiB (`KEY_LIST_MAX_BYTES`). Each key record must fit in 192 bytes
+  (`KEY_RECORD_BYTES`). If the known row count exceeds the record budget, the request goes directly to
+  date paging. If a build hits either limit, it stores a `too_large` marker in the user-bound
+  `list-capacity` key for up to 30 minutes (`BOOK_KEY_TTL_S`). The marker prevents another build for that
+  selection and lets the list use date paging when totals are available and the user can sort by date.
+  Start at the first page when the sort changes. Use a smaller selection if you need a different sort.
+- The `candidate-types` Redis cache holds the Open Item voucher types for a company, side, source and
+  build at a given writer stamp. It expires after 300 seconds (`CANDIDATE_TYPES_TTL_S`). A change to the
+  stamp causes a cache miss. If Redis is unavailable, the read gets the types from MariaDB. If these
+  reads become slow, check Redis and how often the index writer changes the stamp.
+
+### Run a job by hand
+
+Set `SITE` to the target site. Replace `COMPANY` and `BUILD` in the commands with the company and the
+current building version. The overview command runs as Administrator. It returns `forbidden` before the
+switch. `warm.dispatch` requires `TRIGGERS_ENABLED`.
+
+```bash
+bench --site "$SITE" execute jarvis.payment_calendar.api_v2.get_overview --kwargs "{'company': 'COMPANY'}"
+bench --site "$SITE" execute jarvis.payment_calendar.v2.warm.dispatch
+bench --site "$SITE" execute jarvis.payment_calendar.v2.export_job.janitor
+bench --site "$SITE" execute jarvis.payment_calendar.open_index.jobs.enqueue_delta --kwargs "{'company': 'COMPANY'}"
+bench --site "$SITE" execute jarvis.payment_calendar.open_index.jobs.enqueue_reconcile --kwargs "{'company': 'COMPANY', 'full': True}"
+bench --site "$SITE" execute jarvis.payment_calendar.open_index.jobs.enqueue_rebuild_slice --kwargs "{'company': 'COMPANY', 'build_version': BUILD}"
+```
+
+### Check changes that need a reconcile
+
+The delta reads recent change records. The following six paths can change the ledger or index without
+leaving a change record that the delta can use. The affected figure can keep its old value until the next
+reconcile. Allow up to 6 hours at the normal schedule. To check a known case sooner, queue a full reconcile.
+
+1. A party rename.
+2. Deletion of a document with its linked ledger entries.
+3. Deletion of a Loan in Lending, which removes the linked journal ledger rows.
+4. A repost that leaves no ledger row.
+5. A migration patch that rewrites ledger amounts. The Patch Log marks this change for the reconcile.
+6. A direct database edit of a Payment Schedule due date.
+
+### Check the export wait list
+
+A site has two export slots. Each user can have one queued or running export. The site wait list lets
+exports take the next free slot in order. From `bench --site "$SITE" console`, read the first 20 entries,
+starting at the head. These commands read the list without changing it.
+
+```python
+from jarvis.payment_calendar.v2.keys import export_wait_key
+
+frappe.cache.execute_command("LLEN", export_wait_key())
+frappe.cache.execute_command("LRANGE", export_wait_key(), 0, 19)
+```
+
+The list contains export IDs waiting for a slot. An export that holds a slot can still wait for a `long`
+worker. The owner can poll `get_export_status` to requeue an export whose status is `queued` if its current
+job is neither queued nor running in RQ. The janitor also does this and can give an expired slot to the
+next waiting export. If a wait exceeds 25 minutes or a running export loses its heartbeat for more than
+3 minutes, the status poll or janitor can mark it `failed`.
+
+### Remove an export file
+
+The File row is in `Home/Jarvis Payment Calendar Exports`. The completed CSV is at
+`private/files/<slug>-<32 hex>.csv` under the site's directory. The retention is the value of
+`delete_background_exported_reports_after` in hours, or 48 hours by default. New File rows use the
+name `pcal2-<company digest>-<signature>` to identify the source company. After a User Permission change
+or a migration, the revocation job deletes the File row and disk file if the ledger rule refuses access.
+If the source company cannot be verified, the job removes the export when a Company permission applies.
+A saved link follows standard Frappe download permissions until revocation or retention cleanup deletes the file.
+
+The janitor deletes expired exports with a valid file mark. It also deletes signed orphan CSVs more than
+2 hours old from `private/files/` and `.part` files more than 2 hours old from `private/jarvis_pcal_export/`.
+
+For `janitor_path` or `janitor_shared_url`, the janitor leaves the File row and the disk file in place.
+Use the following steps for a confirmed export. The same steps apply after a key rotation leaves an expired
+export in the folder.
+
+1. Identify the exact export File row by its name and folder. Check its `file_url` and find any other
+   File row with that URL.
+2. Remove only the confirmed export row. For a bad or shared path, use `frappe.delete_doc("File", row_name,
+   ignore_on_trash=True)` as Administrator in the site console, then commit. This skips Frappe's disk deletion.
+3. Remove the disk file only if it is the export's own regular file inside `private/files` and no File row
+   still uses its path. Keep a shared file for its other row. Leave an unverified path or link in place.
+
+Two exports can have the same `content_hash` and different `file_url` values. They expire on their own.
+On v15, a rollback just after a regular File deletion can leave a row whose disk file is gone. The next
+janitor run removes the row. On v16, disk deletion runs after commit.
+
+The janitor checks file marks with the current `encryption_key` and the `db_password` fallback. When you
+first add an `encryption_key`, marks made with the database password remain valid if that password stays
+the same. When you replace `encryption_key`, the fallback still checks password marks. Files signed with
+an earlier encryption key can stay past retention, including after a second key change. Remove those
+expired exports by hand.
+
+### Revert R1b
+
+Revert the PR. Run `bench --site "$SITE" clear-cache` to remove the cached v2 request hook. Then restart the
+web workers. On a production bench that manages its processes, use `bench restart`.
+
+Queued v2 jobs can fail at import because the v2 code is gone. These import errors are harmless. After the
+export workers stop, you can delete the site's `private/jarvis_pcal_export/` stage folder.
+
+### Stop DuckDB totals
+
+DuckDB supplies daily and monthly Due and Posting totals when the site and file pass the checks.
+Lists, exports and outstanding figures use MariaDB. On a DuckDB miss, the request uses the usual
+book source chain. Check `source=duck` or the `month_sources` field for a DuckDB result. Count
+`duck_miss` entries by code to see why requests used a different source.
+
+Set `SITE` to the target site. Use the first command for one site. Use the second command for the
+bench. The bench command writes to `common_site_config.json`. Remove any site override of the same
+key if it prevents the bench value from taking effect.
+
+```bash
+bench --site "$SITE" set-config pcal_duckdb_disabled 1
+bench set-config -g pcal_duckdb_disabled 1
+```
+
+The next request and the next batch of a running job read the new value. The read timer interrupts
+an open web read after 3 seconds (`WEB_HOLD_S`). Wait for current jobs and readers to close the files
+before you remove them. To start DuckDB again, restore the previous config value at the same scope.
+If the key was absent, use `None` as the value to remove it.
+
+### Check DuckDB metrics and alerts
+
+In the `payment_calendar` INFO log, look for `pcal2_metrics` lines with `op=duck_build_slice`,
+`op=duck_turn`, `op=duck_parity` or `op=duck_restore`. Use `rows`, `ms` and `outcome` to check
+the work and the result. Use the company digest to match the lines. Keep company names, party names
+and amounts out of logs and error reports.
+
+| Miss code | Cause |
+| --- | --- |
+| `disabled` | The site or bench stop key is set. |
+| `not_built` | The site has no ready pair, or the pair has an old format, token or setting. |
+| `site_not_ok` | A site or file check failed. Find the `op=duck_site_check` line and read its `cause` field. |
+| `stale` | The active file is too old or too many turns could not flip the active slot. |
+| `unreadable` | The reader could not use the active file, or this host has a host-split flag. |
+| `lease_full` | All reader leases are in use, or Redis could not grant a lease. |
+| `lock_error` | A file lock or a conflicting DuckDB connection configuration prevented the open. |
+| `hold_timeout` | The web read reached its time limit. |
+| `replace_cap` | The request hit the change-set or row-budget limit, or it could not encode a change key. |
+
+The site check logs each cause at most once per day per site while Redis is available. If Redis is
+unavailable, each process limits its own log lines. The `cause` field gives one of these codes.
+
+| Cause code | Check |
+| --- | --- |
+| `native_import_error`, `native_import_os_error` | Check that DuckDB imports in the bench environment. |
+| `frappe_unsupported`, `frappe_wrapper_missing` | Check the Frappe release and its DuckDB module. |
+| `filesystem_unknown`, `network_filesystem` | Check that the private directory is on a recognized local volume. |
+| `isolation_not_rr` | Check the MariaDB session isolation level. DuckDB totals require REPEATABLE READ. |
+| `index_missing` | Check the standard Deleted Document index for this Frappe release. |
+| `low_disk` | Check the free space on the DuckDB volume. |
+| `path_error` | Check directory and file access, ownership and mode. |
+| `identity_error` | Check the DuckDB runtime and the site settings used by the totals. |
+
+In Jarvis Payment Calendar Index State, compare `duck_bytes` with `duck_published_bytes` to check
+file size and growth. Compare `duck_caught_up_at` with the current time to check age. Use turn
+outcomes and the company Redis key `duck_flip_misses` to check retries and consecutive misses.
+Use `duck_build_progress` and `duck_build_status` to check a build. A successful flip clears the
+miss count. The count also expires after 20 minutes without a new miss.
+
+Parity and publish carry the same writer retry deadline across their retries. The first attempt sets
+the deadline to `WRITER_RETRY_FOR_S` (1800 s) from its start. At the deadline the job returns
+`retry_expired`, queues its expiry alert and ends the retry chain. Publish releases its bench slot.
+Any verifying candidate then follows [stale build recovery](#recover-a-build).
+
+| Alert kind | Action |
+| --- | --- |
+| `duck_unusable` | Check `duck_pair_status`, `duck_reason` and the related alert before you rebuild. A refresh with duplicate Payment Schedule row indices marks the pair unusable with `schedule_idx_duplicate`. Check for two schedule rows with the same `idx` on one invoice. |
+| `duck_flip_stalled` | Check the turn retry outcomes and lock activity. Run a turn after the lock becomes available. |
+| `duck_low_disk` | Free space on the volume that contains the files and spill directory. Run the job again. |
+| `duck_parity` | Check the difference against MariaDB and start a manual build. Include any direct Payment Schedule edits in the check. |
+| `duck_restore_rebuild` | Check the new build status and progress. Check the file volume for missing or damaged files. |
+| `duck_replace_cap` | Run a turn to reduce the set of invoice changes that the request must apply. |
+| `duck_stale` | Check the `long` queue for a stalled turn. Run a turn and check that `duck_caught_up_at` advances. |
+| `duck_build_failed` | Correct the failure in `duck_reason` and start a manual build. For `schedule_idx_duplicate`, check for two Payment Schedule rows with the same `idx` on one invoice. Automatic starts wait 24 hours after a build failure. |
+| `duck_host_split` | On a multi-host bench, set the bench stop key. Check that the reader and worker use the same local volume. Clear the host-split flag before you start DuckDB again. |
+| `duck_rebuild_cap` | Read `duck_reason` first and check the earlier build outcomes for the cause. The limit is three automatic rebuilds per company per day (`AUTO_REBUILDS_PER_DAY`). Start a manual build after you correct the cause, or let the next day's build replace the unusable pair. |
+| `duck_lease_full` | Check cache Redis and concurrent reads on the host. Check the related request times if all reader leases stay in use. |
+| `duck_lock_error` | Check the file reader and writer activity. Let the current job finish before you run a turn. |
+| `duck_read_error` | Check the Error Log and the directory ownership and access mode. Set the site stop key if the error repeats. |
+| `duck_parity_retry_expired` | Check for long waits on the company writer lock. After the lock clears, allow a candidate to recover or run an active parity check by hand. |
+| `duck_publish_retry_expired` | Check for long waits on the company writer lock. After the lock clears, check that stale build recovery resumes the candidate. |
+
+After you correct the volume, open `bench --site "$SITE" console`. Replace `READER_HOST` with the
+hostname of the affected reader. The key is `jpcal2:duck_host_split:<reader-host>` with the site's
+database prefix.
+
+```python
+import frappe
+from jarvis.payment_calendar.duck.gate import host_split_key
+
+frappe.cache.execute_command("DEL", host_split_key("READER_HOST"))
+```
+
+Restore the previous stop key value after you clear the flag.
+
+### Run a DuckDB job by hand
+
+Use the target company for `COMPANY`. For an active parity check, get the file name and nonce of the
+`duck_active` slot from Index State. Use those values for `FILE` and `NONCE`. A manual build can
+start during the automatic backoff. If it returns `running` or `resumed`, check the existing build.
+
+```bash
+bench --site "$SITE" execute jarvis.payment_calendar.duck.build.start_build --kwargs "{'company': 'COMPANY', 'reason': 'manual'}"
+bench --site "$SITE" execute jarvis.payment_calendar.duck.refresh.run_turn --kwargs "{'company': 'COMPANY'}"
+bench --site "$SITE" execute jarvis.payment_calendar.duck.parity.check --kwargs "{'company': 'COMPANY', 'target': 'active', 'name': 'FILE', 'nonce': 'NONCE'}"
+bench --site "$SITE" execute jarvis.payment_calendar.duck.parity.janitor
+```
+
+Use these commands for manual checks. After SWITCH, `pcal_duck_turns`, `pcal_parity_due` and
+`pcal_duck_janitor` run on the [schedule above](#scheduled-jobs-and-queues).
+
+### Remove DuckDB files
+
+1. Stop DuckDB for the site and wait for open readers and jobs to close the files.
+2. In the company's Index State row, get the names from `duck_file_a`, `duck_file_b`,
+   `duck_build_file` and `duck_build_file2`. Use only these names for that company.
+3. From `bench --site "$SITE" console`, run the commands below for each name marked for removal.
+   The helper checks the file path inside `sites/<site>/private/jarvis_pcal/` and removes the
+   database and its sidecars. Leave links in place for inspection.
+4. Restore the stop key to its prior value. A read that finds a missing active file uses the usual
+   book source chain and can queue a restore. Use the manual build command to start a rebuild yourself.
+
+```python
+from jarvis.payment_calendar.duck.files import delete_family
+from jarvis.payment_calendar.duck.lock import duck_lock
+from jarvis.payment_calendar.open_index.constants import LOCK_TIMEOUT_S
+
+with duck_lock("FILE", wait_s=LOCK_TIMEOUT_S):
+    delete_family("FILE")
+```
+
+A Company deletion, rename or Transaction Deletion Record removes the captured files after commit.
+The DuckDB janitor retries locked files when they are old enough and Index State no longer names them.
+It also clears old spill directories under `private/jarvis_pcal/tmp/`. Connections to the same database
+in one process share a spill directory. Each database uses a separate directory to prevent spill file
+collisions. Uninstall removes checked file families and spill files after Frappe removes Jarvis from
+the installed apps.
+
+### Revert R1c
+
+1. From the bench directory, set the stop key for each affected site. Wait for DuckDB jobs and
+   readers to release the files.
+
+   ```bash
+   bench --site "$SITE" set-config pcal_duckdb_disabled 1
+   ```
+
+2. Verify that `SITE` names the affected site. Remove its DuckDB files and spill directory.
+
+   ```bash
+   rm -r -- "sites/$SITE/private/jarvis_pcal"
+   ```
+
+3. Revert the PR and restart the workers. The revert removes DuckDB cleanup from the uninstall
+   hook and the Company purge. Any DuckDB files still on disk need manual removal. The R1c columns
+   stay in Index State. Queued DuckDB jobs can fail when they try to import the removed code.

@@ -453,9 +453,9 @@ class NotRenamable:
 		)
 
 
-# The three Payment Calendar cache DocTypes hold shared, derived rows.
+# The Payment Calendar cache and index DocTypes hold shared, derived rows (three cache tables, five index tables).
 # They carry no DocPerm row, and these two functions keep a Custom DocPerm from opening them.
-# hooks.py registers both on each of the three DocTypes. Only Administrator passes.
+# hooks.py registers both on each of them. Only Administrator passes.
 
 
 def deny_cache_table_permission(doc=None, ptype=None, user=None, **_):

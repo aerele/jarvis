@@ -267,6 +267,9 @@ jobs:
         run: |
           node --test frontend/scripts/check-holiday-chunks.test.mjs
           node frontend/scripts/check-holiday-chunks.mjs
+      - name: Payment Calendar v2 stub stays out of the bundle
+        # Check the built files for stub and fixture strings that survive minification.
+        run: node --test frontend/scripts/check-pcal-v2-no-stub.test.mjs && node frontend/scripts/check-pcal-v2-no-stub.mjs
       - name: Build the PWA (Vite) — the /jarvis-mobile deploy artifact
         # After the SPA build on purpose: the PWA imports from frontend/src, which needs
         # frontend/node_modules.
@@ -280,9 +283,9 @@ jobs:
   tests:
     if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft && contains(fromJSON('["version-15", "version-16"]'), github.base_ref)) }}
     runs-on: ubuntu-latest
-    # Shards now cover about 4,000 tests each. The first shard can exceed
-    # 25 minutes on hosted runners; allow it to finish and upload coverage.
-    timeout-minutes: 35
+    # In December 2026, one shard ran about 33 min of tests against a 22-23 min split estimate.
+    # It hit the 35-minute limit while saving coverage. Allow 45 minutes until the next measurement.
+    timeout-minutes: 45
 
     strategy:
       # Never fail-fast. The default cancels the surviving shards on the first failure, so
@@ -300,6 +303,8 @@ jobs:
         #
         # Each leg still pays ~90s of setup (image pull + site restore) on top. At 6 shards the
         # time split estimates a 7.3 min slowest shard: weigh that against 2 more legs of setup.
+        # The suite has grown since 2026-10-31, so these figures are stale (see timeout above).
+        # Measure timings for jarvis/ci/shard_split.py again from fresh CI logs.
         #
         # If you change this list, THREE things have to move together, not two:
         #   1. this list
