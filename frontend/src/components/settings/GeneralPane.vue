@@ -195,11 +195,11 @@
 						<span class="text-base font-medium text-ink-gray-8">Reset workspace</span>
 						<span class="max-w-lg text-p-sm text-ink-gray-6">
 							Deletes this workspace's container and creates a new one with the same
-							settings, then reconnects automatically. Use it when chat is stuck or does
-							not connect. Chat stops for everyone in this workspace while it runs,
-							usually a few minutes. Chats, skills, macros and AI models are kept, because
-							they are stored on your site, not in the container. The subscription is also
-							kept. Saved Payment Calendar views are reset.
+							settings, then reconnects automatically. Use it when chat is stuck or
+							does not connect. Chat stops for everyone in this workspace while it
+							runs, usually a few minutes. Chats, skills, macros and AI models are
+							kept, because they are stored on your site, not in the container. The
+							subscription is also kept. Saved Payment Calendar views are reset.
 						</span>
 					</div>
 					<Button
@@ -284,7 +284,9 @@
 					<span class="text-base font-medium text-ink-gray-8">
 						Erase workspace and start over
 					</span>
-					<span class="max-w-lg text-p-sm text-ink-gray-6">{{ eraseWorkspaceDescription }}</span>
+					<span class="max-w-lg text-p-sm text-ink-gray-6">{{
+						eraseWorkspaceDescription
+					}}</span>
 				</div>
 				<Button
 					class="shrink-0 self-start"
