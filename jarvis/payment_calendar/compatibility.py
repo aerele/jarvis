@@ -1,11 +1,4 @@
-"""Audited ERPNext/Frappe source boundaries, pinned by source hash. Four kinds of pin:
-
-* classification pins (`_PROFILES`, the bank helper hashes): an unknown source refuses the read;
-* speed pins (`_SPEED_PINS`): an unknown source makes the caller use the upstream method;
-* reader pins (`_READER_PINS`): an unknown source makes the built-in reader fall back to today's read;
-* permission pins (`_PERMISSION_PINS`): an unknown source or an unexpected binding sends the batch
-  permission evaluator to the per-document path. They are separate from the reader pins on purpose.
-"""
+"""Audited ERPNext and Frappe sources for the Payment Calendar and batch permissions."""
 
 import ast
 import json
@@ -20,7 +13,6 @@ from inspect import getattr_static, getsource
 from types import FunctionType, ModuleType
 
 import frappe
-from frappe.core.doctype.user_permission.user_permission import get_user_permissions
 
 from jarvis.payment_calendar.errors import TIMEOUTS, CalendarSourceUnavailable
 
@@ -64,12 +56,6 @@ _PROFILES = {
 }
 
 
-# The majors on which the built-in reader, the router and the shadow run (D1). A major outside it is
-# `unsupported_major` there. One constant for the reader, the router, the shadow and the speed paths; a new major
-# also needs its profile (`_PROFILES`), its pins (`_READER_PINS`, `_SPEED_PINS`) and its tests.
-READER_MAJORS = ("15", "16")
-
-
 def source_profile() -> SourceProfile:
 	import erpnext
 
@@ -85,142 +71,14 @@ def has_native_field_masks() -> bool:
 	return frappe.get_meta("DocField").has_field("mask")
 
 
-def require_obligation_scope(account_type: str) -> None:
-	"""v15 AR lacks the canonical Sales Person user-permission filter in v16."""
-	if (
-		source_profile().major == "15"
-		and account_type == "Receivable"
-		and get_user_permissions().get("Sales Person")
-	):
-		raise CalendarSourceUnavailable("restricted_obligations")
-
-
-# `get_balance_on` revisions (ERPNext 16.52 3cd2183d and 495380b5) whose default call counts NULL, blank and
-# company-default books. `bank_balance_arguments` picks today's call arguments from them, and the one-pass
-# bank read (banks.py) copies the body, so both use this one list. A bump adds the new hash here and keeps its
-# differential tests (docs: "Pin bump").
-_BANK_HELPER_HASHES = (
-	"a365a6e531b6e95b0c37ec6768b5c3982122384f580aefa5e7712ce555228e2d",
-	"827c90fc28a78da7f27de9257f5bc09b5538e7e1165d96dd339c0a5abad5364f",
-)
-_BANK_HELPER_MODULE = "erpnext.accounts.utils"
-
-
-def helper_source_hash(helper) -> str | None:
-	"""sha256 of the source of `helper`, or None when it cannot be read."""
-	try:
-		return sha256(getsource(helper).encode()).hexdigest()
-	except (OSError, TypeError):
-		return None
-
-
-def bank_one_pass_blocker(helper) -> str | None:
-	"""Why the one-pass bank read may not run for `helper` (``get_balance_on``): ``v15``, ``unpinned``, or None.
-
-	The one pass copies the audited body of `get_balance_on` (erpnext/accounts/utils.py), so it needs a v16
-	source with one of the two audited hashes. The hash covers that body only: the callee `get_currency_precision`
-	and the fiscal-year check are not covered, and a change there is caught by the nightly bank shadow unit.
-	A wrapper that copies the source text (`functools.wraps` makes `getsource` follow `__wrapped__`) or a
-	function from another module is not the audited function.
-	"""
-	try:
-		# Closed on v15 (S6 D8): `!= "16"` on purpose, not `READER_MAJORS`.
-		if source_profile().major != "16":
-			return "v15"
-	except CalendarSourceUnavailable:
-		return "v15"
-	audited = (
-		getattr(helper, "__module__", None) == _BANK_HELPER_MODULE
-		and not hasattr(helper, "__wrapped__")
-		and helper_source_hash(helper) in _BANK_HELPER_HASHES
-	)
-	return None if audited else "unpinned"
-
-
-def bank_one_pass_pinned(helper) -> bool:
-	"""True when the one-pass bank read may copy `helper`; see `bank_one_pass_blocker`."""
-	return bank_one_pass_blocker(helper) is None
-
-
-def bank_balance_arguments(helper) -> dict:
-	"""Preserve NULL/blank/default-book union across audited helper revisions."""
-	profile = source_profile()
-	actual = helper_source_hash(helper)
-	if actual is None:
-		raise CalendarSourceUnavailable()
-	if profile.major == "15" and actual == "a1c0ba915be2a8555108b840f791f99bcae62636b5df47eb87eacb7e31f3aae2":
-		return {}
-	if profile.major == "16":
-		# 16.50 has an unfiltered default call; include=True excludes blank books.
-		if actual == "7af005912349b570c56e0fdd4306bab43721cb620a0e418ae25d38c359ebe3c6":
-			return {"finance_book": None, "include_default_fb_balances": False}
-		# 16.52 (3cd2183d) always filters: include the company default explicitly.
-		# 495380b5 (2026-11-06) is the same body plus an opt-in
-		# ``apply_gl_entry_permissions=False`` that only appends GL Entry match conditions;
-		# we never pass it, so the default call is identical to 16.52.
-		if actual in _BANK_HELPER_HASHES:
-			return {"finance_book": None, "include_default_fb_balances": True}
-	raise CalendarSourceUnavailable()
-
-
-# Speed overrides copy the body of an ERPNext method, so each one is pinned by the hash of the
-# upstream source it was audited against. Unlike the classification pins above, an unknown hash
-# never refuses a read: the caller falls back to upstream. Bump procedure: docs/architecture/payment-calendar.md.
-# get_payment_terms: ERPNext 16.55.0 (8e10a348), same source as version-16 head on 2026-11-17.
-# Party details are pre-seeded from the ledger, not copied, so they need no pin.
-# 15: ERPNext 15.125.0 to 15.127.0 and the version-15-hotfix head carry the same source (the hash is the v16 one).
-_SPEED_PINS = {
-	"15": {
-		"get_payment_terms": ("4ccd3880aedf87b29d7e4ce3eea6b57e84e5e5cefe96741d877e686e9c10b763",),
-	},
-	"16": {
-		"get_payment_terms": ("4ccd3880aedf87b29d7e4ce3eea6b57e84e5e5cefe96741d877e686e9c10b763",),
-	},
-}
-
-
-def upstream_matches(name: str) -> bool:
-	"""True when the installed ERPNext method `name` is a source audited for its speed override."""
-	import erpnext
-
-	major = erpnext.__version__.split(".")[0]
-	pins = _SPEED_PINS.get(major, {}).get(name, ())
-	return bool(pins) and _upstream_hash(name, major) in pins
-
-
-# (name, major) -> hash. `major` is only a key; the hash is read from whatever ERPNext is installed.
-# Only a successful read is kept: an unreadable source is retried, not remembered as unknown.
-_hashes: dict[tuple[str, str], str] = {}
-
-
-def _upstream_hash(name: str, major: str) -> str | None:
-	if (name, major) not in _hashes:
-		found = installed_hash(name)
-		if found is None:
-			return None
-		_hashes[(name, major)] = found
-	return _hashes[(name, major)]
-
-
-def installed_hash(name: str) -> str | None:
-	"""Uncached sha256 of the installed upstream method source, or None when it cannot be read."""
-	from erpnext.accounts.report.accounts_receivable.accounts_receivable import ReceivablePayableReport
-
-	try:
-		return sha256(getsource(getattr(ReceivablePayableReport, name, None)).encode()).hexdigest()
-	except (OSError, TypeError):
-		return None
-
-
 # The built-in reader copies or narrows the logic of these upstream functions, so each one is pinned by the
 # hash of the source it was audited against. Names are fully qualified (module path, then attribute path).
-# An unknown hash never refuses a read: the reader raises ReaderFallback("pin_drift") and today's read runs.
 # 16: ERPNext 16.55.0 (8e10a348) and version-16 head 16.60.0 (886ab6ae, 2026-11-17) have the same source for
 # every name below but the last-added pair (build_qb_match_conditions, get_filtered_data), so one hash each;
 # that pair is hashed from the installed ERPNext 16.55.0 and frappe 16.56.0 and not compared with the head.
 # 15: ERPNext 15.125.0 to 15.127.0 and the version-15-hotfix head (aaec8710), Frappe 15.120.0 to 15.128.0. Eleven
 # names hold the v16 hash byte for byte; six differ (the v15 hash is below) and the four Company Restriction names
-# do not exist, so a v15 site has no audited `company_restriction` source (`reader_pins_cover`). The sales-person
+# do not exist, so a v15 site has no audited `company_restriction` source. The sales-person
 # method is pinned on 15 only: v16 has a different body and its own handling.
 _RPR = "erpnext.accounts.report.accounts_receivable.accounts_receivable.ReceivablePayableReport."
 _RESTRICTION = "erpnext.stock.doctype.company_restriction.company_restriction."
@@ -365,23 +223,6 @@ def reader_pin_drift(names: Iterable[str] | None = None) -> list[str]:
 	if pins is None:
 		return sorted(names)
 	return sorted(name for name in names if qualified_source_hash(name) not in pins.get(name, ()))
-
-
-def reader_pins_cover(names: Iterable[str]) -> bool:
-	"""True when the installed major's reader pins name every one of `names` (membership only, no hash).
-
-	Eligibility asks it after `require_supported_source` has already checked the hashes: a source that has no
-	pin on this major (the Company Restriction functions on v15) is not an audited source there, so a hook at
-	its path counts as an unaudited hook. Never raises; any error is False (fail closed). It does not call
-	`source_profile()`.
-	"""
-	try:
-		import erpnext
-
-		pins = _READER_PINS.get(erpnext.__version__.split(".")[0])
-		return pins is not None and all(name in pins for name in names)
-	except Exception:
-		return False
 
 
 # --- Batch permission evaluator: pins and identity checks ---

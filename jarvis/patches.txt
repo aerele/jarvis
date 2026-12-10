@@ -90,3 +90,4 @@ jarvis.patches.v2_33_openai_subscription_default_sol
 jarvis.patches.v2_33_reset_intake_caps_stored_as_zero
 jarvis.patches.v2_34_chat_file_owner_fix
 jarvis.patches.v2_34_retire_chat_questions
+jarvis.patches.v2_35_retire_payment_calendar_v1
