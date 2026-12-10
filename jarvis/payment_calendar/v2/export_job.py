@@ -22,6 +22,7 @@ from frappe.utils import escape_html, get_url, now_datetime
 from frappe.utils.background_jobs import is_job_enqueued
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
+from rq.timeouts import JobTimeoutException
 
 from jarvis.payment_calendar import pcal_gate, redis_slots
 from jarvis.payment_calendar.access import refresh_actor_access
@@ -371,7 +372,7 @@ def hold_or_requeue(export_id):
 
 
 def run_export(user, export_id, args, attempt):
-	"""Stream one export as its owner. An exception never escapes to the worker."""
+	"""Stream one export as its owner and record refusals and failures."""
 	previous_user = None
 	previous_lang = None
 	job = None
@@ -395,6 +396,8 @@ def run_export(user, export_id, args, attempt):
 				raise _StopRun
 			args = validate("export_list", **json.loads(record["args"]))
 			run.company = args.company
+			from jarvis.payment_calendar.v2 import export
+
 			frappe.set_user(user)  # nosemgrep: frappe-setuser -- claim checks owner, finally restores user
 			previous_lang = frappe.local.lang
 			job = getattr(frappe.local, "job", None)
@@ -403,12 +406,14 @@ def run_export(user, export_id, args, attempt):
 				lang_resolved = job.get("lang_resolved")
 				job.lang_resolved = True
 			frappe.set_user_lang(user)
-			refresh_actor_access()
+			_refresh_export_actor()
 			count = run.write(args, int(record["rows"]))
 			run.heartbeat.check()
 			_begin_publication()
-			refresh_actor_access()
-			run.recheck(args.side.capitalize())
+			_refresh_export_actor()
+			side = args.side.capitalize()
+			run.recheck(side)
+			export._check_invoice_export(INVOICE_DOCTYPE[side])
 			run.publish()
 			run.heartbeat.check()
 			pcal_gate.require_ledger(run.company, user, lock=True)
@@ -419,15 +424,22 @@ def run_export(user, export_id, args, attempt):
 			_best_effort(frappe.db.rollback)
 			_best_effort(_discard_disk, run.part, run.final)
 	except Exception as exc:
-		_warn("run", exc)
+		code, cause = _export_failure(exc)
+		if cause is None:
+			_warn("run", exc)
 		_best_effort(frappe.db.rollback)
 		if run is not None:
 			_best_effort(_discard_disk, run.part, run.final)
 			if run.active:
-				code = _failure_code(exc)
-				if code == "export_not_permitted":
-					metrics.metrics_line("export_refused", run.company, reason=type(exc).__name__)
-				_best_effort(run.fail, code)
+				if cause is not None:
+					_best_effort(
+						metrics.metrics_line,
+						"export_refused",
+						run.company,
+						reason=type(exc).__name__,
+						cause=cause,
+					)
+				_best_effort(run.fail, code, cause)
 	finally:
 		if run is not None and run.terminal:
 			_best_effort(_release, export_id, user)
@@ -442,6 +454,13 @@ def run_export(user, export_id, args, attempt):
 			else:
 				job.lang_resolved = lang_resolved
 		_best_effort(metrics.flush_alerts)
+
+
+def _refresh_export_actor():
+	try:
+		refresh_actor_access()
+	except frappe.PermissionError as exc:
+		raise ExportNotPermitted("permission") from exc
 
 
 def stage_dir() -> Path:
@@ -678,31 +697,51 @@ def _company(record):
 		return ""
 
 
-def _failure_code(exc):
+def _export_failure(exc) -> tuple[str, str | None]:
 	if isinstance(exc, LedgerScoped):
-		return "ledger_scope"
-	if isinstance(exc, (ExportNotPermitted, HiddenByMask, SideForbidden, frappe.PermissionError)):
-		return "export_not_permitted"
+		return "ledger_scope", "ledger_scope"
+	if isinstance(exc, ExportNotPermitted):
+		return "export_not_permitted", exc.cause
+	if isinstance(exc, HiddenByMask):
+		return "export_not_permitted", "mask"
+	if isinstance(exc, SideForbidden):
+		return "export_not_permitted", "side"
 	if isinstance(
 		exc, (TemporarilyUnavailable, frappe.QueryDeadlockError, frappe.QueryTimeoutError, *_REDIS_ERRORS)
 	):
-		return "temporarily_unavailable"
-	return "internal_error"
+		return "temporarily_unavailable", None
+	return "internal_error", None
 
 
-def _failure_notice(user, company, code):
+def _failure_notice(user, company, code, cause=None):
 	# A poll or janitor can fail an export without running under its owner.
 	lang = _best_effort(translate.get_user_lang, user) or "en"
 	if code == "ledger_scope":
 		subject = _(
-			"This export is not available. Your User Permissions limit the ledger entries that you can see.",
+			"Your User Permissions limit access to the ledger entries for this export. Ask your administrator.",
+			lang=lang,
+		)
+	elif cause == "mask":
+		subject = _(
+			"Field permissions prevent this export. Ask your administrator to check which fields you can view.",
+			lang=lang,
+		)
+	elif cause == "row_gate":
+		subject = _(
+			"You cannot access all records in this export. Ask your administrator to check which records you can view.",
+			lang=lang,
+		)
+	elif code == "export_not_permitted":
+		subject = _(
+			"You do not have permission to export this Payment Calendar list. Ask your administrator.",
 			lang=lang,
 		)
 	else:
 		subject = _("Payment Calendar export failed. Please try again.", lang=lang)
 	_best_effort(_notice, user, subject)
-	_best_effort(metrics.queue_alert, "export_failed", company, code)
-	_best_effort(metrics.flush_alerts)
+	if code not in ("ledger_scope", "export_not_permitted"):
+		_best_effort(metrics.queue_alert, "export_failed", company, code)
+		_best_effort(metrics.flush_alerts)
 
 
 def _notice(user, subject, url=None):
@@ -743,6 +782,8 @@ def _warn(op, exc):
 def _best_effort(fn, *args, **kwargs):
 	try:
 		return fn(*args, **kwargs)
+	except JobTimeoutException:
+		raise
 	except Exception as exc:
 		_warn(fn.__name__ if hasattr(fn, "__name__") else "cleanup", exc)
 		return None
@@ -804,7 +845,6 @@ class _ExportRun:
 		self.token = token_hex(16)
 		self.heartbeat = _Heartbeat(export_id, self.token)
 		self.company = ""
-		self.export_types = set()
 		self.part = None
 		self.final = None
 		self.active = False
@@ -836,15 +876,12 @@ class _ExportRun:
 		return self._write_snapshot(args, estimated)
 
 	def recheck(self, side):
-		from jarvis.payment_calendar.v2 import export
-
 		try:
 			gate = pcal_gate.entry(self.company)
-		except frappe.DoesNotExistError:
-			raise ExportNotPermitted from None
+		except (frappe.DoesNotExistError, frappe.PermissionError):
+			raise ExportNotPermitted("permission") from None
 		if side not in gate.allowed_sides:
-			raise ExportNotPermitted
-		export._check_export_types(self.export_types)
+			raise SideForbidden
 		return gate
 
 	def _write_snapshot(self, args, estimated):
@@ -861,23 +898,25 @@ class _ExportRun:
 			current = snapshot.build_version(snapshot.stamp(self.company, conn=conn))
 			allowed = self._snapshot_allowed(gate, version, current, conn)
 			if allowed:
-				export._check_export_types({INVOICE_DOCTYPE[side]})
+				export._check_invoice_export(INVOICE_DOCTYPE[side])
 			snap = open_reads.snapshot(self.company, conn=conn)
 			if snap.build_version != current or not isinstance(snap.updating, updating.UpdatingSet):
 				raise TemporarilyUnavailable
 			if not allowed:
 				# Row gates use the main connection. Release its older read snapshot first.
 				frappe.db.rollback()
+				pcal_gate.clear_indexed_master_masks()
 			rows = _ExportRows(gate, args, snap, conn, allowed, check_heartbeat=self.heartbeat.check)
-			count = self._write_csv(rows, estimated)
-			self.export_types = rows.export_types
-			return count
+			written = self._write_csv(rows, estimated)
+			if rows.mask_metrics:
+				metrics.metrics_line("export", self.company, **rows.mask_metrics)
+			return written
 
 	def _snapshot_allowed(self, gate, version, current, conn):
 		allowed, reasons = pcal_gate.unrestricted(self.company, current, conn=conn, actor=gate.actor)
 		if pcal_gate.EVALUATOR_ERROR in reasons and pcal_gate.get_user_permissions(gate.actor).get("Company"):
 			metrics.metrics_line("export_gate_refused", self.company, route_reasons=reasons)
-			raise ExportNotPermitted
+			raise ExportNotPermitted("company_scope_evaluator")
 		# If the build changed, entry may have checked an older set of voucher types.
 		return allowed and current == version
 
@@ -954,10 +993,13 @@ class _ExportRun:
 			_best_effort(_notice, self.user, _("Payment Calendar export is ready"), url)
 			_best_effort(_send_email, self.user, url, name)
 
-	def fail(self, code):
-		result = _best_effort(self._finish, state="failed", code=code)
+	def fail(self, code, cause=None):
+		fields = {"state": "failed", "code": code}
+		if cause is not None:
+			fields["cause"] = cause
+		result = _best_effort(self._finish, **fields)
 		if result == 1:
-			_failure_notice(self.user, self.company, code)
+			_failure_notice(self.user, self.company, code, cause)
 
 	def _finish(self, **fields):
 		pairs = [part for item in fields.items() for part in item]
@@ -976,9 +1018,14 @@ class _ExportRows:
 		self.stream = _list_connection(conn)
 		self.allowed = allowed
 		self.check_heartbeat = check_heartbeat
+		self.mask_metrics = {}
 		self.read = lists._ListRead(args, snap)
 		self.side = self.read.side
-		self.export_types = {self.read.invoice}
+		# Read on the export snapshot before starting an unbuffered cursor.
+		self.indexed_masks = pcal_gate.indexed_master_masks(
+			gate.company, self.side, snap.build_version, conn=conn
+		)
+		self.voucher_doctypes = gate.voucher_doctypes
 		self.scope = (
 			restricted.sales_person_scope(gate.actor) if not allowed and self.side == "Receivable" else None
 		)
@@ -990,20 +1037,28 @@ class _ExportRows:
 				for row in snapshot.select(self.source.voucher_types_sql, self.source.params, conn=conn)
 			}
 			self.types.add(self.read.invoice)
-			export._check_export_types(self.types - {self.read.invoice})
-			self.checked_types = self.types.copy()
-			self.hidden = export._hidden_map(gate, self.side, self.types)
+			self.hidden = export._hidden_map(gate, self.side, self.types, indexed_masks=self.indexed_masks)
 			export._refuse_mask(gate, args, self.side, snap, self.hidden)
 		else:
-			self.checked_types = {self.read.invoice}
-			export._check_export_types(self.checked_types)
+			export._check_invoice_export(self.read.invoice)
+			# The export snapshot can see a newer build than the entry gate.
+			self.voucher_doctypes = pcal_gate.indexed_voucher_types(
+				gate.company, snap.build_version, conn=conn
+			)
 			self.types = {row["voucher_type"] for batch in self._prescan(self.source) for row in batch}
-			self._refuse_restricted_mask(export._hidden_map(gate, self.side, self.types))
+			self._refuse_restricted_mask(
+				export._hidden_map(gate, self.side, self.types, indexed_masks=self.indexed_masks)
+			)
 			self.hidden = {
 				field: [doctype for doctype in doctypes if doctype in self.types]
-				for field, doctypes in masks.hidden_map(gate, self.side, sorted(self.types)).items()
+				for field, doctypes in masks.hidden_map(
+					gate, self.side, sorted(self.types), indexed_masks=self.indexed_masks
+				).items()
 				if self.types.intersection(doctypes)
 			}
+		self.party_masks = export._party_masks(
+			gate, self.side, self.types, self.hidden, indexed_masks=self.indexed_masks
+		)
 		self.sort = self.read.sort(self.hidden, self.types)
 		if self.sort != (args.sort, args.order):
 			self.source = lists.list_source(gate, replace(args, sort=self.sort[0], order=self.sort[1]), snap)
@@ -1014,26 +1069,27 @@ class _ExportRows:
 		for batch in self.source.execute(self.stream, constants.EXPORT_CHUNK):
 			rows = batch if self.allowed else self._visible(batch)
 			row_types = {row["voucher_type"] for row in rows}
-			unchecked = row_types - self.checked_types
-			if unchecked:
-				export._check_export_types(unchecked)
-				self.checked_types.update(unchecked)
 			new_types = row_types - self.types
 			if new_types:
 				if not self.allowed:
-					raise ExportNotPermitted
+					raise ExportNotPermitted("row_gate")
 				self.types.update(new_types)
-				self.hidden = export._hidden_map(self.gate, self.side, self.types)
+				self.hidden = export._hidden_map(
+					self.gate, self.side, self.types, indexed_masks=self.indexed_masks
+				)
+				self.party_masks = export._party_masks(
+					self.gate, self.side, self.types, self.hidden, indexed_masks=self.indexed_masks
+				)
 				# An unexpected doctype was outside the permission and sort checks.
 				if (
 					self.hidden.keys() & masks.MEMBERSHIP_IDS
 					or self.read.sort(self.hidden, self.types) != self.sort
 				):
-					raise ExportNotPermitted
+					raise ExportNotPermitted("mask")
 			if self.allowed:
 				rows = self._check_extra(rows)
-			self.export_types.update(row_types)
-			yield [self._cells(row) for row in rows]
+			chunk_masks = export._check_row_party_masks(self.side, rows, self.party_masks, self.sort)
+			yield [self._cells(row, chunk_masks) for row in rows]
 
 	def _prescan(self, source):
 		for batch in source.execute(self.stream, constants.EXPORT_CHUNK):
@@ -1041,16 +1097,23 @@ class _ExportRows:
 			yield self._visible(batch)
 
 	def _visible(self, batch):
-		rows, partial = restricted.visible_rows(self.gate.company, self.side, batch, self.scope)
+		rows, partial = restricted.visible_rows(
+			self.gate.company,
+			self.side,
+			batch,
+			self.scope,
+			voucher_doctypes=self.voucher_doctypes,
+			raise_on_failure=True,
+		)
 		if partial:
-			raise ExportNotPermitted
+			raise ExportNotPermitted("row_gate")
 		return rows
 
 	def _check_extra(self, batch):
 		known = set(self.gate.voucher_doctypes) | set(INVOICE_DOCTYPE.values())
 		extra = [row for row in batch if row["voucher_type"] not in known]
 		if extra and len(self._visible(extra)) != len(extra):
-			raise ExportNotPermitted
+			raise ExportNotPermitted("row_gate")
 		return batch
 
 	def _refuse_restricted_mask(self, hidden):
@@ -1111,10 +1174,17 @@ class _ExportRows:
 				if row["is_return"]:
 					candidates["due_returns"].add(invoice)
 
-	def _cells(self, row):
+	def _cells(self, row, party_masks):
 		p = self.read.precision
 		doctype = row["voucher_type"]
-		shown = payload._row_payload(lists._row_input(row), self.hidden, self.snap.open_state, p)
+		shown = payload._row_payload(
+			lists._row_input(row),
+			self.hidden,
+			self.snap.open_state,
+			p,
+			party_masks=party_masks,
+			mask_metrics=self.mask_metrics,
+		)
 		shown.update(
 			company_currency=self.currency,
 			open_state=self.snap.open_state,

@@ -186,6 +186,17 @@ describe("Payment Calendar v2 endpoint transport (contract section 8)", () => {
 		return fetch;
 	}
 
+	it.each(["invoice_export", "mask", "row_gate"])(
+		"carries the export refusal cause %s from the response header",
+		async (cause) => {
+			const message = expandFixture("F67");
+			production(async () =>
+				answer({ body: { message }, headers: { "X-Payment-Calendar-Export-Cause": cause } })
+			);
+			await expect(exportList(listArgs)).resolves.toEqual({ ...message, cause });
+		}
+	);
+
 	it("uses the real endpoint in dev without the flag", async () => {
 		setFixture("F49");
 		const message = { ok: true, data: { schema: 2 } };

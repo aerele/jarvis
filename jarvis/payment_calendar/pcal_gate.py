@@ -58,15 +58,9 @@ _HOOK_DOCTYPES = (
 	"Customer",
 	"Supplier",
 )
-# Condition (3): the voucher and party doctypes that are always read. The build's types are added.
-_READ_DOCTYPES = (
-	"Sales Invoice",
-	"Purchase Invoice",
-	"Journal Entry",
-	"Payment Entry",
-	"Customer",
-	"Supplier",
-)
+_VOUCHER_DOCTYPES = ("Payment Entry", "Journal Entry")
+VOUCHER_READ_DOCTYPES = frozenset((*INVOICE_DOCTYPE.values(), *_VOUCHER_DOCTYPES))
+_PARTY_DOCTYPES = frozenset(("Customer", "Supplier"))
 # The rule of `cache_eligibility._owner_only`: an owner limit on any of these narrows the rows.
 _OWNER_LIMITED = frozenset({"read", "report", "select"})
 
@@ -108,11 +102,12 @@ _SCHEDULE_FIELDS = (
 )
 # The non-invoice vouchers E-l can place as a due. The doctypes of the company's index are added by the caller.
 _VOUCHER_FIELDS = ("posting_date", "due_date", "is_opening", "party", "party_type")
-_VOUCHER_DOCTYPES = ("Payment Entry", "Journal Entry")
 _PARTY_DOCTYPE_FIELDS = {
-	"Receivable": ("Customer", ("customer_name",)),
-	"Payable": ("Supplier", ("supplier_name",)),
+	"Customer": ("customer_name",),
+	"Supplier": ("supplier_name",),
 }
+_PARTY_NAME_LABELS = {"Customer": "Customer Name", "Supplier": "Supplier Name"}
+PARTY_MASTER = {"Receivable": "Customer", "Payable": "Supplier"}
 
 
 class MaskedField(NamedTuple):
@@ -130,6 +125,7 @@ class Gate:
 	masked: dict  # side -> tuple[MaskedField, ...]; empty for a forbidden side
 	sales_person_rowgate: bool  # a Sales Person User Permission narrows the Receivable rows (B2)
 	voucher_doctypes: tuple = ()  # the E-l voucher doctypes of the current build that `masked` was read for
+	build_version: int = 0
 
 	@property
 	def allowed_sides(self) -> tuple:
@@ -140,24 +136,35 @@ def entry(company: str) -> Gate:
 	"""The §5 entry gate. Raises `frappe.PermissionError` for a user who may not use the calendar or the
 	company, and when no side is open (contract `get_context` -> `forbidden`)."""
 	actor = access.refresh_actor_access()
+	# A fresh access check can change the field permissions.
+	frappe.local.pcal_indexed_master_masks = {}
 	permissions.require_company(company)
 	require_ledger(company, actor)
 	status = {side: _side_status(company, side) for side in SIDES}
 	if OPEN not in status.values():
 		raise frappe.PermissionError("No Payment Calendar report is available to you.")
-	vouchers = _current_voucher_types(company)
+	current = state.get(company)
+	build = (current.build_version or 0) if current else 0
+	vouchers = indexed_voucher_types(company, build)
 	return Gate(
 		company=company,
 		actor=actor,
 		status=status,
 		masked={
-			side: tuple(masked_fields(side, voucher_doctypes=_extra_vouchers(vouchers)))
+			side: tuple(
+				masked_fields(
+					side,
+					voucher_doctypes=_extra_vouchers(vouchers),
+					indexed_masks=indexed_master_masks(company, side, build),
+				)
+			)
 			if status[side] == OPEN
 			else ()
 			for side in SIDES
 		},
 		sales_person_rowgate=status["Receivable"] == OPEN and _has_sales_person_permission(),
 		voucher_doctypes=tuple(sorted(vouchers)),
+		build_version=build,
 	)
 
 
@@ -178,19 +185,27 @@ def ledger_scoped(company: str | None, actor: str, *, lock: bool = False) -> boo
 	"""Check ledger and party filters. An empty company is an export of unknown origin."""
 	if actor == "Administrator":
 		return False
-	query = """
-		SELECT `allow`, for_value, applicable_for, hide_descendants
-		FROM `tabUser Permission` WHERE user = %s
-	"""
-	if lock:
-		query += " LOCK IN SHARE MODE"
+	if company is None and not lock:
+		# Boot needs the party type on each permission row, without a second query.
+		query = """
+			SELECT p.`allow`, p.applicable_for, t.name AS ledger_party_type
+			FROM `tabUser Permission` p LEFT JOIN `tabParty Type` t
+				ON t.name = p.`allow` AND t.account_type IN ('Payable', 'Receivable')
+			WHERE p.user = %s
+		"""
+	else:
+		query = """
+			SELECT `allow`, for_value, applicable_for, hide_descendants
+			FROM `tabUser Permission` WHERE user = %s
+		"""
+		if lock:
+			query += " LOCK IN SHARE MODE"
 	rows = frappe.db.sql(query, (actor,), as_dict=True)
 	if not rows:
 		return False
 
 	from erpnext.accounts.utils import get_link_fields_grouped_by_option, get_party_types_from_account_type
 
-	parties = get_party_types_from_account_type(("in", SIDES))
 	link_map = get_link_fields_grouped_by_option(_PAYMENT_LEDGER)
 	link_map[_PAYMENT_LEDGER] = ["name"]
 
@@ -212,6 +227,11 @@ def ledger_scoped(company: str | None, actor: str, *, lock: bool = False) -> boo
 		return True
 
 	# A party permission for another document type gives the report an empty allow-list.
+	parties = (
+		{row.ledger_party_type for row in rows if row.ledger_party_type}
+		if company is None and not lock
+		else get_party_types_from_account_type(("in", SIDES))
+	)
 	party_permissions = {row.allow for row in rows}
 	allowed_parties = {row.allow for row in rows if row.applicable_for in (None, "", row.allow)}
 	return bool((party_permissions - allowed_parties).intersection(parties))
@@ -235,29 +255,38 @@ def _ledger_company_allowed(company: str, rows) -> bool:
 	return bool(matches)
 
 
-def masked_fields(side: str, *, voucher_doctypes=()) -> list[MaskedField]:
+def masked_fields(side: str, *, voucher_doctypes=(), indexed_masks=()) -> list[MaskedField]:
 	"""The mask-list fields of `side` that the session user cannot see, each under its own doctype: every field of
 	a voucher doctype the user cannot `read` (a user with `select` only gets the parent's search fields and has the
 	child-table fields dropped by Frappe, so they count as hidden), a native mask at a permlevel the user lacks,
 	or a permlevel above 0 without read.
 
-	`voucher_doctypes` adds the E-l doctypes of the company's index to the fixed Payment Entry / Journal Entry."""
+	`voucher_doctypes` adds the E-l doctypes of the company's index to the fixed Payment Entry / Journal Entry.
+	`indexed_masks` adds party master masks already read on the caller's snapshot."""
 	readable: dict[str, bool] = {}
-	return [
+	fields = [
 		field for field in mask_list(side, voucher_doctypes=voucher_doctypes) if _is_hidden(field, readable)
 	]
+	if indexed_masks:
+		masked = {(field.doctype, field.fieldname) for field in fields}
+		fields.extend(field for field in indexed_masks if (field.doctype, field.fieldname) not in masked)
+	return fields
 
 
 def mask_list(side: str, *, voucher_doctypes=()) -> list[MaskedField]:
 	"""Every mask-list field of `side`, visible or not."""
 	invoice = _invoice_doctype(side)
-	party_doctype, party_doctype_fields = _PARTY_DOCTYPE_FIELDS[side]
 	vouchers = dict.fromkeys((*_VOUCHER_DOCTYPES, *voucher_doctypes))
+	parties = _side_party_types(side)
 	fields = [
 		(invoice, invoice, _INVOICE_FIELDS + _PARTY_FIELDS[side]),
 		(PAYMENT_SCHEDULE, invoice, _SCHEDULE_FIELDS),
 		*((doctype, doctype, _VOUCHER_FIELDS) for doctype in vouchers),
-		(party_doctype, party_doctype, party_doctype_fields),
+		*(
+			(doctype, doctype, names)
+			for doctype, names in _PARTY_DOCTYPE_FIELDS.items()
+			if doctype in parties
+		),
 	]
 	return [
 		MaskedField(doctype, df.fieldname, parent, _(df.label or df.fieldname))
@@ -265,6 +294,79 @@ def mask_list(side: str, *, voucher_doctypes=()) -> list[MaskedField]:
 		if frappe.db.exists("DocType", doctype)
 		for df in _fields_of(doctype, names)
 	]
+
+
+@frappe.request_cache
+def _side_party_types(side):
+	from erpnext.accounts.utils import get_party_types_from_account_type
+
+	return frozenset((PARTY_MASTER[side], *get_party_types_from_account_type(side)))
+
+
+def indexed_master_masks(
+	company: str, side: str, build_version: int, *, conn=None
+) -> tuple[MaskedField, ...]:
+	"""Read party masks once on each request's gated build and connection."""
+	if not build_version:
+		return ()
+	cache = getattr(frappe.local, "pcal_indexed_master_masks", None)
+	if cache is None:
+		return _read_indexed_master_masks(company, side, build_version, conn)
+	actor = getattr(getattr(frappe.local, "session", None), "user", None)
+	key = (actor, company, side, build_version, conn)
+	if key not in cache:
+		cache[key] = _read_indexed_master_masks(company, side, build_version, conn)
+	return cache[key]
+
+
+def clear_indexed_master_masks():
+	"""Discard masks when a read must use a new snapshot."""
+	cache = getattr(frappe.local, "pcal_indexed_master_masks", None)
+	if cache is not None:
+		cache.clear()
+
+
+def _read_indexed_master_masks(company, side, build_version, conn):
+	try:
+		return _foreign_master_masks(company, side, build_version, conn)
+	except Exception as exc:
+		if _must_propagate(exc):
+			raise
+		frappe.logger("payment_calendar").warning("pcal2 party mask failed class=%s", type(exc).__name__)
+		return tuple(
+			MaskedField(doctype, name, doctype, _(_PARTY_NAME_LABELS[doctype]))
+			for doctype, names in _PARTY_DOCTYPE_FIELDS.items()
+			for name in names
+		)
+
+
+def _foreign_master_masks(company, side, build_version, conn):
+	foreign = PARTY_MASTER["Payable" if side == "Receivable" else "Receivable"]
+	if foreign in _side_party_types(side):
+		return ()
+	hidden = party_master_masks(foreign)
+	if not hidden:
+		return ()
+	rows = select(
+		f"SELECT 1 FROM `tab{DOCTYPE_OPEN_ITEM}` FORCE INDEX (company_build_party) "
+		"WHERE company = %s AND build_version = %s AND party_type = %s AND side = %s LIMIT 1",
+		(company, build_version, foreign, side),
+		conn=conn,
+	)
+	return hidden if rows else ()
+
+
+def party_master_masks(doctype: str) -> tuple[MaskedField, ...]:
+	"""Check the name fields of a party master without consulting the index."""
+	names = _PARTY_DOCTYPE_FIELDS.get(doctype)
+	if not names or not frappe.db.exists("DocType", doctype):
+		return ()
+	fields = (
+		MaskedField(doctype, df.fieldname, doctype, _(df.label or df.fieldname))
+		for df in _fields_of(doctype, names)
+	)
+	readable: dict[str, bool] = {}
+	return tuple(field for field in fields if _is_hidden(field, readable))
 
 
 def by_voucher_doctype(masked) -> dict[str, frozenset]:
@@ -324,7 +426,22 @@ def _table_unreadable(parent: str, child_meta) -> bool:
 def _role_read(doctype: str, user: str | None = None) -> bool:
 	"""Role-level `read` of the doctype, shares ignored. `select` does not count: Frappe lets a `select`-only user
 	through its row gate, but drops the child-table fields it may not read (`frappe.only_has_select_perm`)."""
-	return bool(frappe.has_permission(doctype, "read", user=user, ignore_share_permissions=True))
+	return _role_access(doctype, need_read=True, user=user)
+
+
+def _role_access(doctype: str, *, need_read: bool, user: str | None = None) -> bool:
+	permission = "read" if need_read else "select"
+	return bool(frappe.has_permission(doctype, permission, user=user, ignore_share_permissions=True))
+
+
+def side_open_for_role(side: str) -> bool:
+	"""Check report access and voucher read access. An ordinary permission refusal is quiet."""
+	try:
+		return permissions.can_run_standard_report(permissions.REPORTS[side]) and all(
+			_role_read(doctype) for doctype in (INVOICE_DOCTYPE[side], *_VOUCHER_DOCTYPES)
+		)
+	except frappe.PermissionError:
+		return False
 
 
 def _side_status(company: str, side: str) -> str:
@@ -332,14 +449,9 @@ def _side_status(company: str, side: str) -> str:
 	Journal Entry. `select` is not enough (a `select`-only user sees no amount fields): that side is forbidden."""
 	try:
 		permissions.require_company(company)
-		available = permissions.can_run_standard_report(permissions.REPORTS[side])
 	except frappe.PermissionError:
 		return FORBIDDEN
-	if not available:
-		return FORBIDDEN
-	if not all(_role_read(doctype) for doctype in (INVOICE_DOCTYPE[side], *_VOUCHER_DOCTYPES)):
-		return FORBIDDEN
-	return OPEN
+	return OPEN if side_open_for_role(side) else FORBIDDEN
 
 
 def _has_sales_person_permission() -> bool:
@@ -410,30 +522,29 @@ def select(query, params=(), *, conn=None):
 		return [frappe._dict(zip(columns, row, strict=True)) for row in cursor]
 
 
-def visible(doctype: str, names) -> tuple[set, bool]:
-	"""(names the session user may read, partial). The row gate of the restricted path: `permissions.visible_names`.
+def visible(
+	doctype: str, names, *, need_read: bool = True, raise_on_failure: bool = False
+) -> tuple[set, bool]:
+	"""Return names the session user may see and whether the gate was partial.
 
-	A refused batch gate (`CalendarSourceUnavailable`) is never a refusal: the query gate and the per-document
-	check run instead, and one site-wide `permission_drift` alert is queued. Any other error removes the rows
-	and sets `partial` (design 5, "Fail closed"). A user without `read` on the doctype (`select` only included:
-	Frappe's query gate lets a `select`-only user's names through) gets no rows and `partial`.
+	On `CalendarSourceUnavailable`, use the query and per-document checks and queue a site-wide
+	`permission_drift` alert. A failed gate removes the rows and sets `partial`, or raises
+	`TemporarilyUnavailable` for exports. Vouchers need Read access. Party IDs can use Select access.
 	"""
 	names = {name for name in names if name}
 	if not names:
 		return set(), False
 	try:
-		if not _role_read(doctype):
-			# `select` only, or nothing: Frappe's row gate would pass the names, but the user may not read their
-			# fields. The rows are removed and the side is partial.
+		if not _role_access(doctype, need_read=need_read):
 			return set(), True
 		return permissions.visible_names(doctype, names), False
 	except CalendarSourceUnavailable:
-		return _visible_per_document(doctype, names)
+		return _visible_per_document(doctype, names, raise_on_failure=raise_on_failure)
 	except Exception as exc:
-		return _gate_failed(exc)
+		return _gate_failed(exc, raise_on_failure=raise_on_failure)
 
 
-def _visible_per_document(doctype: str, names: set) -> tuple[set, bool]:
+def _visible_per_document(doctype: str, names: set, *, raise_on_failure: bool) -> tuple[set, bool]:
 	# No company here: the empty name is the site-wide alert bucket, as the batch gate counts its events.
 	metrics.queue_alert("permission_drift", "", "row gate batch refused, per document check used")
 	try:
@@ -443,7 +554,7 @@ def _visible_per_document(doctype: str, names: set) -> tuple[set, bool]:
 	except (frappe.PermissionError, frappe.DoesNotExistError):
 		return set(), False
 	except Exception as exc:
-		return _gate_failed(exc)
+		return _gate_failed(exc, raise_on_failure=raise_on_failure)
 
 
 def _query_allowed(doctype: str, names: set) -> set:
@@ -463,10 +574,13 @@ def _query_allowed(doctype: str, names: set) -> set:
 	return allowed
 
 
-def _gate_failed(exc: Exception) -> tuple[set, bool]:
-	if _must_propagate(exc):
+def _gate_failed(exc: Exception, *, raise_on_failure: bool = False) -> tuple[set, bool]:
+	# Exports abort the read on a failed check, including a lost database connection.
+	if isinstance(exc, JobTimeoutException) or (not raise_on_failure and routing.may_have_rolled_back(exc)):
 		raise exc
 	frappe.logger("payment_calendar").warning("pcal2 row gate failed class=%s", type(exc).__name__)
+	if raise_on_failure:
+		raise TemporarilyUnavailable from exc
 	return set(), True
 
 
@@ -489,8 +603,10 @@ def _restriction_reasons(company: str, build_version: int, *, conn, actor) -> se
 	reasons |= _hook_reasons(indexed, user_permissions)
 	if set(get_server_script_map()["permission_query"]) & ({*_HOOK_DOCTYPES, *indexed} - {"*"}):
 		reasons.add("server_script_query")
-	reasons |= _read_reasons({*_READ_DOCTYPES, *indexed}, user)
-	reasons |= _mask_reasons(sides, vouchers)
+	voucher_types = VOUCHER_READ_DOCTYPES | vouchers
+	reasons |= _read_reasons(voucher_types, user)
+	reasons |= _read_reasons((_PARTY_DOCTYPES | parties) - voucher_types, user, need_read=False)
+	reasons |= _mask_reasons(sides, vouchers, company, build_version, conn=conn)
 	if not sides:
 		reasons.add("no_open_side")
 	if "Receivable" in sides and _has_sales_person_permission():
@@ -502,7 +618,7 @@ def _company_party_restricted(company, build_version, company_permissions, parti
 	if not company_permissions:
 		return False
 	# The month book also contains settled invoices, whose parties can be absent from the open index.
-	if any(_company_link_fields(doctype) for doctype, _ in _PARTY_DOCTYPE_FIELDS.values()):
+	if any(_company_link_fields(doctype) for doctype in _PARTY_DOCTYPE_FIELDS):
 		return True
 	fields = {doctype: _company_link_fields(doctype) for doctype in sorted(parties)}
 	if not any(fields.values()):
@@ -541,12 +657,18 @@ def _index_doctypes(company: str, build_version: int, *, conn=None) -> tuple[fro
 	if not build_version:
 		return frozenset(), frozenset()
 	return (
-		_distinct_types("voucher_type", company, build_version, conn=conn),
+		indexed_voucher_types(company, build_version, conn=conn),
 		_distinct_types("party_type", company, build_version, conn=conn),
 	)
 
 
 _DISTINCT_COLUMNS = frozenset({"voucher_type", "party_type"})
+
+
+def indexed_voucher_types(company, build_version, *, conn=None) -> frozenset:
+	return (
+		_distinct_types("voucher_type", company, build_version, conn=conn) if build_version else frozenset()
+	)
 
 
 def _distinct_types(column: str, company: str, build_version: int, *, conn=None) -> frozenset:
@@ -602,15 +724,6 @@ def _read_party_companies(company, build_version, party_doctype, field, *, conn=
 		conn=conn,
 	)
 	return frozenset(row.value for row in rows)
-
-
-def _current_voucher_types(company: str) -> frozenset:
-	"""The voucher types (E-l and custom ones included) of the company's current build; none without a build.
-
-	Both sides use the same set: the voucher index has no side, and a distinct read by side would scan the rows."""
-	current = state.get(company)
-	build_version = current.build_version if current else 0
-	return _distinct_types("voucher_type", company, build_version) if build_version else frozenset()
 
 
 def _extra_vouchers(vouchers) -> tuple[str, ...]:
@@ -680,27 +793,31 @@ def _audited_reasons(user_permissions: Mapping) -> set[str]:
 	return reasons
 
 
-def _read_reasons(doctypes, user: str) -> set[str]:
-	"""Condition 3: role-level read, no owner limit, shares not needed, on every voucher and party doctype.
+def _read_reasons(doctypes, user: str, *, need_read: bool = True) -> set[str]:
+	"""Condition 3: role access, no owner limit and no reliance on shares.
 
 	A doctype the user cannot read at role level is `unreadable`; when the user can read it only through a
 	share, `shared_only` is added too. The rule is applied inline to each doctype of the test, and not only to
 	the header doctypes of `eligibility` (S4)."""
 	reasons = set()
+	permission = "read" if need_read else "select"
 	for doctype in sorted(doctypes):
 		limited = (get_role_permissions(frappe.get_meta(doctype), user) or {}).get("if_owner") or {}
 		if _OWNER_LIMITED & set(limited):
 			reasons.add("owner_only")
-		if not _role_read(doctype, user):
+		if not _role_access(doctype, need_read=need_read, user=user):
 			reasons.add("unreadable")
 			# the doctype is readable only through shares (`eligibility._shared_only`, for every doctype of the test)
-			if frappe.has_permission(doctype, "read", user=user):
+			if frappe.has_permission(doctype, permission, user=user):
 				reasons.add("shared_only")
 	return reasons
 
 
-def _mask_reasons(sides, vouchers) -> set[str]:
+def _mask_reasons(sides, vouchers, company, build_version, *, conn=None) -> set[str]:
 	"""Condition 4. A forbidden side never enters a figure, so its fields are not read."""
 	return {
-		"masked_field" for side in sides if masked_fields(side, voucher_doctypes=_extra_vouchers(vouchers))
+		"masked_field"
+		for side in sides
+		if masked_fields(side, voucher_doctypes=_extra_vouchers(vouchers))
+		or indexed_master_masks(company, side, build_version, conn=conn)
 	}

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+import { nextTick, reactive } from "vue";
 import {
 	COMPANY,
 	ITEM,
@@ -35,9 +36,10 @@ vi.mock("@/lib/dashboardExport", () => ({
 }));
 vi.mock("@/data/session", () => ({ session: { user: "review@example.test" } }));
 vi.mock("@/stores/shell", () => ({ useShellStore: () => ({ setSpaciousView: vi.fn() }) }));
+const navigation = vi.hoisted(() => ({ route: {}, push: vi.fn(), replace: vi.fn() }));
 vi.mock("vue-router", () => ({
-	useRoute: () => ({ query: {}, hash: "", name: "DashboardsPage" }),
-	useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+	useRoute: () => navigation.route,
+	useRouter: () => navigation,
 }));
 vi.mock("frappe-ui", () => ({
 	Button: {
@@ -64,18 +66,69 @@ vi.mock("./SaveDashboardDialog.vue", () => ({
 }));
 vi.mock("./DashboardChatPane.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("./SavedDashboardsTab.vue", () => ({ default: { template: "<div />" } }));
-vi.mock("@/components/list/TabBar.vue", () => ({ default: { template: "<div />" } }));
 import DashboardsPage from "./DashboardsPage.vue";
 
 let resolve;
 let warn; // failed lookups log a console.warn; quiet here, asserted where it matters
 beforeEach(() => {
 	vi.clearAllMocks();
+	navigation.route = reactive({ query: {}, hash: "", name: "DashboardsPage" });
 	warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 	resolve = manualResolver();
 	resolver.fn = resolve.fn;
 });
 afterEach(() => warn.mockRestore());
+
+it("keeps the calendar refusal on Saved until closed and clears the URL marker", async () => {
+	navigation.route.hash = "#saved";
+	navigation.route.query = { denied: "payment-calendar", filter: "mine" };
+	const options = { attachTo: document.body, global: { stubs: { "router-link": true } } };
+	vi.useFakeTimers();
+	const wrapper = mount(DashboardsPage, options);
+	try {
+		const notice = wrapper.get('[role="alert"]');
+		expect(notice.text()).toContain("Ask your administrator to check your roles, company access or site setup.");
+		expect(navigation.replace).toHaveBeenCalledWith({ query: { filter: "mine" }, hash: "#saved" });
+		await vi.advanceTimersByTimeAsync(10_000);
+		const close = notice.get("button");
+		expect(close.text()).toBe("Close notice");
+		close.element.focus();
+		await close.trigger("click");
+		await nextTick();
+		expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+		const saved = wrapper.get('[role="tab"][aria-selected="true"]');
+		expect(saved.text()).toBe("Saved");
+		expect(document.activeElement).toBe(saved.element);
+	} finally {
+		wrapper.unmount();
+		vi.useRealTimers();
+	}
+	navigation.route.query = { filter: "mine" };
+	const reloaded = mount(DashboardsPage, options);
+	expect(reloaded.find('[role="alert"]').exists()).toBe(false);
+	reloaded.unmount();
+});
+
+it.each(["", "#saved"])("clears the calendar refusal on Builder (initial hash %s)", async (hash) => {
+	navigation.route.hash = hash;
+	navigation.route.query = { denied: "payment-calendar" };
+	const wrapper = mount(DashboardsPage, { global: { stubs: { "router-link": true } } });
+	try {
+		await flushPromises();
+		const notice = () => wrapper.find('[role="alert"]');
+		if (hash) expect(notice().text()).toContain("You do not have access to the Payment Calendar.");
+		else expect(notice().exists()).toBe(false);
+		navigation.route.query = {};
+		navigation.route.hash = "";
+		await nextTick();
+		expect(notice().exists()).toBe(false);
+		navigation.route.hash = "#saved";
+		await nextTick();
+		expect(notice().exists()).toBe(false);
+	} finally {
+		wrapper.unmount();
+	}
+});
 
 async function openBuilder(defs = [COMPANY]) {
 	const w = mount(DashboardsPage, {

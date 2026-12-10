@@ -143,7 +143,11 @@ async function exportBody(response, readBody) {
 	if (type === "application/json")
 		return readBody(
 			() => response.json(),
-			(body) => body.message
+			(body) => {
+				const result = body.message;
+				const cause = response.headers.get("X-Payment-Calendar-Export-Cause");
+				return result?.code === "export_not_permitted" && cause ? { ...result, cause } : result;
+			}
 		);
 	return failure("internal_error", "export_list: unexpected content type");
 }

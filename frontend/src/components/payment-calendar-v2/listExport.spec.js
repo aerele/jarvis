@@ -53,19 +53,39 @@ describe("background export lifecycle", () => {
 		const onError = vi.fn();
 		pollExport(id, { onComplete, onError });
 		await vi.advanceTimersByTimeAsync(5000);
-		expect(onError).toHaveBeenCalledWith("forbidden");
+		expect(onError).toHaveBeenCalledWith("forbidden", undefined);
 	});
 
 	it.each([
-		["F55", "export_not_permitted"],
-		["F56", "not_found_or_expired"],
-	])("stops and reports fixture %s", async (fixtureId, code) => {
+		["F55", "export_not_permitted", "mask"],
+		["F56", "not_found_or_expired", undefined],
+	])("stops and reports fixture %s", async (fixtureId, code, cause) => {
 		getExportStatus.mockResolvedValue(fixture(fixtureId));
 		const onError = vi.fn();
 		pollExport(id, { onError, onComplete: vi.fn() });
 		await vi.advanceTimersByTimeAsync(10000);
 		expect(getExportStatus.mock.calls).toEqual([[{ export_id: id }]]);
-		expect(onError.mock.calls).toEqual([[code]]);
+		expect(onError.mock.calls).toEqual([[code, cause]]);
+	});
+
+	describe.each(["inline", "worker", "poll refusal"])("%s export refusal", (path) => {
+		it.each([
+			["invoice_export", "Export needs the Export permission on Sales Invoice. Ask your administrator."],
+			["mask", "Field permissions prevent this export. Ask your administrator to check which fields you can view."],
+			["row_gate", "You cannot access all records in this export. Ask your administrator to check which records you can view."],
+		])("uses the cause %s and the requested side", async (cause, text) => {
+			const refusal = { ...fixture("F67"), cause };
+			exportList.mockResolvedValue(path === "inline" ? refusal : fixture("F58"));
+			getExportStatus.mockResolvedValue(
+				path === "worker"
+					? { ok: true, data: { state: "failed", code: refusal.code, cause } }
+					: refusal
+			);
+			const showToast = vi.fn();
+			await useListExport(null, showToast, vi.fn()).run({ side: "receivable" });
+			if (path !== "inline") await vi.advanceTimersByTimeAsync(5000);
+			expect(showToast).toHaveBeenLastCalledWith(text, null, "export_not_permitted");
+		});
 	});
 
 	it("drops a response that arrives after the route has changed", async () => {
@@ -104,7 +124,7 @@ describe("background export lifecycle", () => {
 		if (poll) await vi.advanceTimersByTimeAsync(5000);
 		expect(onRefused.mock.calls).toEqual([["ledger_scope"]]);
 		expect(showToast).toHaveBeenLastCalledWith(
-			"This export is not available. Your User Permissions limit the ledger entries that you can see.",
+			"Your User Permissions limit access to the ledger entries for this export. Ask your administrator.",
 			null,
 			"ledger_scope"
 		);
@@ -122,7 +142,7 @@ describe("background export lifecycle", () => {
 		await vi.advanceTimersByTimeAsync(5000);
 		expect(onRefused).not.toHaveBeenCalled();
 		expect(showToast).toHaveBeenLastCalledWith(
-			"This export is not available. Your User Permissions limit the ledger entries that you can see.",
+			"Your User Permissions limit access to the ledger entries for this export. Ask your administrator.",
 			null,
 			"ledger_scope"
 		);

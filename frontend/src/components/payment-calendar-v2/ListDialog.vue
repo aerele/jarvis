@@ -244,6 +244,7 @@ import { listDateField, sortOptions } from "./listDisplay.js";
 import {
 	dialogDescription,
 	dialogTitle,
+	exportReasonText,
 	listErrorText,
 	listNotice,
 	listRange,
@@ -319,7 +320,7 @@ const sorts = computed(() =>
 );
 const warnings = computed(() => maskMessages(access.value, effective.value.view));
 const canExport = computed(() => props.context.can_export?.[side.value] === true);
-const exportReason = computed(() => listErrorText("export_not_permitted"));
+const exportReason = computed(() => exportReasonText(side.value));
 const skeleton = computed(
 	() => !error.value && (!list.value || list.value.state === "calculating")
 );

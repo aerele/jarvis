@@ -159,46 +159,49 @@ class TestRestrictedRedis(TestCase):
 		other = replace(self.gate, actor="another-actor@example.com")
 		self.assertNotEqual(self.key, restricted._result_key(other, "get_overview", self.args, TODAY))
 
-	def test_format_one_misses_a_stored_pre_deploy_result(self):
+	def test_new_format_misses_the_base_format_and_legacy_results(self):
 		self.fingerprint.side_effect = self.real_fingerprint
-		legacy_inputs = {
-			"user": self.user,
-			"company": self.company,
-			"sides": tuple(sorted(self.gate.status.items())),
-			"masked": (),
-			"voucher_doctypes": (),
-			"policy": {},
-			"settings": "settings",
-		}
+		base_format = 1
+		legacy_fingerprint = access.fingerprint_hash(
+			{
+				"user": self.user,
+				"company": self.company,
+				"sides": tuple(sorted(self.gate.status.items())),
+				"masked": (),
+				"voucher_doctypes": (),
+				"policy": {},
+				"settings": "settings",
+			}
+		)
 		legacy_key = keys.restricted_key(
 			self.company,
 			self.user,
-			access.fingerprint_hash(legacy_inputs),
+			legacy_fingerprint,
 			"get_overview",
 			self.args.digest(paging=False),
 			TODAY.isoformat(),
 		)
-		self.addCleanup(frappe.cache.delete, legacy_key)
-		frappe.cache.set(
-			legacy_key,
-			json.dumps(
-				{
-					"stamp": self.stamp.return_value,
-					"data": {"state": "ready", "job": None},
-				}
-			),
-			ex=60,
-		)
 		with (
-			patch_local("request_cache", defaultdict(dict)),
 			patch.object(restricted, "_permission_data", return_value={}),
 			patch.object(formats, "settings_fp", return_value="settings"),
 		):
-			result = self.poll()
-			expected = access.fingerprint_hash(dict(legacy_inputs, format=1))
-			self.assertEqual(restricted.fingerprint(self.user, self.company, self.gate), expected)
-		self.assertEqual(result["state"], "calculating")
-		self.assertNotEqual(self.enqueue.call_args.kwargs["key"], legacy_key)
+			with (
+				patch_local("request_cache", defaultdict(dict)),
+				patch.object(constants, "RESTRICTED_FORMAT", base_format),
+			):
+				base_key = restricted._result_key(self.gate, "get_overview", self.args, TODAY)
+			for key in (base_key, legacy_key):
+				self.addCleanup(frappe.cache.delete, key)
+				frappe.cache.set(
+					key,
+					json.dumps({"stamp": self.stamp.return_value, "data": {"state": "ready", "job": None}}),
+					ex=60,
+				)
+			with patch_local("request_cache", defaultdict(dict)):
+				self.assertEqual(self.poll()["state"], "calculating")
+		self.assertEqual(constants.RESTRICTED_FORMAT, base_format + 1)
+		self.enqueue.assert_called_once()
+		self.assertNotIn(self.enqueue.call_args.kwargs["key"], (base_key, legacy_key))
 
 	def test_midnight_key_changes(self):
 		with freeze_site_time(CLOCK + timedelta(days=1)):
@@ -250,6 +253,31 @@ class TestRestrictedRedis(TestCase):
 		self.assertEqual(self.poll()["state"], "calculating")
 		self.run_job()
 		self.assertEqual(self.poll()["state"], "ready")
+
+	def test_unavailable_routing_does_not_store_a_result_and_releases_slot(self):
+		failure = restricted._failure_key(self.company, self.key)
+		self.addCleanup(frappe.cache.delete, failure, failure + ":count")
+		self.poll()
+		unavailable = TemporarilyUnavailable()
+		self.routing.side_effect = [unavailable, (False, ["row_scope"])]
+		with patch.object(jobs, "read_job_failed", wraps=jobs.read_job_failed) as failed:
+			self.run_job()
+		failed.assert_called_once_with(self.company, "restricted", failure, unavailable)
+		self.assertIsNone(frappe.cache.get(self.key))
+		self.assertTrue(all(frappe.cache.get(slot) is None for slot in self.slots))
+		self.read.assert_not_called()
+		frappe.cache.delete(failure)
+		self.assertEqual(self.poll()["state"], "calculating")
+		self.assertEqual(self.enqueue.call_count, 2)
+		self.run_job()
+		self.assertEqual(self.poll()["state"], "ready")
+
+	def test_restricted_run_logs_route_reasons(self):
+		self.poll()
+		with patch.object(metrics, "metrics_line") as line:
+			self.run_job()
+		self.assertEqual(line.call_args.args, ("restricted", self.company))
+		self.assertEqual(line.call_args.kwargs.get("route_reasons"), ["drift"])
 
 	def test_restricted_page_requests_explicit_primary_index(self):
 		read = Mock()
@@ -407,7 +435,7 @@ class TestRestrictedRowGates(TestCase):
 		self.company = "_JPC2_restricted_rows"
 		self.gate = pcal_gate.Gate(self.company, frappe.session.user, dict.fromkeys(SIDES, "ok"), {}, False)
 		self.visible = self.enterContext(
-			patch.object(pcal_gate, "visible", side_effect=lambda doctype, names: (set(names), False))
+			patch.object(pcal_gate, "visible", side_effect=lambda _, names, **kw: (set(names), False))
 		)
 
 	def row(self, **fields):
@@ -424,37 +452,83 @@ class TestRestrictedRowGates(TestCase):
 	def test_customer_has_permission_hook(self):
 		row = self.row()
 		self.visible.side_effect = [(set(["booked"]), False), (set(), False)]
-		self.assertEqual(restricted.visible_rows(self.company, "Receivable", [row], None), ([], False))
+		self.assertEqual(
+			restricted.visible_rows(self.company, "Receivable", [row], None, voucher_doctypes=()), ([], False)
+		)
 		self.assertEqual(
 			[call.args[0] for call in self.visible.call_args_list], ["Sales Invoice", "Customer"]
 		)
 
+	def test_select_only_journal_entry_is_removed_before_party_queries(self):
+		self.visible.side_effect = self.real_visible
+		row = self.row(voucher_type="Journal Entry", voucher_no="journal", party_type="Supplier")
+
+		def has_permission(doctype, ptype, **kw):
+			return doctype != "Journal Entry" or ptype == "select"
+
+		with (
+			patch.object(frappe, "has_permission", side_effect=has_permission),
+			patch.object(permissions, "visible_names", side_effect=lambda _, names: set(names)) as names,
+		):
+			self.assertEqual(
+				restricted.visible_rows(self.company, "Payable", [row], None, voucher_doctypes=()), ([], True)
+			)
+		names.assert_not_called()
+
 	def test_one_shared_je(self):
 		shared = self.row(voucher_type="Journal Entry", voucher_no="shared")
 		private = self.row(voucher_type="Journal Entry", voucher_no="private")
-		self.visible.side_effect = lambda _, names: (set(names) - {"private"}, False)
+		self.visible.side_effect = lambda _, names, **kw: (set(names) - {"private"}, False)
 		self.assertEqual(
-			restricted.visible_rows(self.company, "Receivable", [shared, private], None), ([shared], False)
+			restricted.visible_rows(self.company, "Receivable", [shared, private], None, voucher_doctypes=()),
+			([shared], False),
 		)
 
 	def test_invoice_gate_uses_frappe_get_list(self):
 		self.visible.side_effect = self.real_visible
 		with (
-			patch.object(pcal_gate, "_role_read", return_value=True),
+			patch.object(frappe, "has_permission", return_value=True),
 			patch.object(permissions, "effective_hooks", return_value={}),
 			patch.object(frappe, "get_list", return_value=[]) as query_gate,
 		):
 			self.assertEqual(
-				restricted.visible_rows(self.company, "Receivable", [self.row()], None), ([], False)
+				restricted.visible_rows(self.company, "Receivable", [self.row()], None, voucher_doctypes=()),
+				([], False),
 			)
 		query_gate.assert_called_once_with(
 			"Sales Invoice", filters={"name": ["in", ["booked"]]}, pluck="name", limit_page_length=0
 		)
 
 	def test_gate_error_partial(self):
-		self.visible.return_value = set(), True
-		self.visible.side_effect = None
-		self.assertEqual(restricted.visible_rows(self.company, "Receivable", [self.row()], None), ([], True))
+		self.visible.side_effect = self.real_visible
+		row = self.row()
+		broken = self.row(voucher_type="Journal Entry", voucher_no="journal")
+		read = restricted._RestrictedRead.__new__(restricted._RestrictedRead)
+		read.gate = self.gate
+		read.sales_scope = None, False
+		read.access = {"receivable": {"status": "ok"}}
+
+		def visible_names(doctype, names):
+			if doctype == "Journal Entry":
+				raise RuntimeError("row gate failed")
+			return set(names)
+
+		with (
+			patch.object(frappe, "has_permission", return_value=True),
+			patch.object(frappe, "logger"),
+			patch.object(permissions, "visible_names", side_effect=visible_names),
+		):
+			self.assertEqual(read._filter_batch("Receivable", [row, broken]), [row])
+			self.assertEqual(read.access["receivable"]["status"], "partial")
+			with self.assertRaises(TemporarilyUnavailable):
+				restricted.visible_rows(
+					self.company,
+					"Receivable",
+					[row, broken],
+					None,
+					voucher_doctypes=(),
+					raise_on_failure=True,
+				)
 
 	def test_sales_person_rule_erpnext_both_majors(self):
 		by_customer = self.row(voucher_no="another")
@@ -467,7 +541,11 @@ class TestRestrictedRowGates(TestCase):
 		self.assertIn(int(frappe.__version__.split(".")[0]), (15, 16))
 		self.assertEqual(
 			restricted.visible_rows(
-				self.company, "Receivable", [by_customer, by_invoice, payment, outside], scope
+				self.company,
+				"Receivable",
+				[by_customer, by_invoice, payment, outside],
+				scope,
+				voucher_doctypes=(),
 			),
 			([by_customer, by_invoice, payment], False),
 		)
@@ -478,7 +556,9 @@ class TestRestrictedRowGates(TestCase):
 			voucher_type="Journal Entry", voucher_no="hidden", party="outside", against_voucher_no=""
 		)
 		scope = restricted.SalesPersonScope(frozenset({"party"}), frozenset())
-		gated, _ = restricted.visible_rows(self.company, "Receivable", [row, skipped], scope)
+		gated, _ = restricted.visible_rows(
+			self.company, "Receivable", [row, skipped], scope, voucher_doctypes=()
+		)
 		self.assertEqual(gated, [row])
 		self.assertEqual(
 			masks.candidates(self.company, "Receivable", masks.VisibleRows("open", gated), BUILD, self.gate),
@@ -497,7 +577,8 @@ class TestRestrictedRowGates(TestCase):
 			scope = restricted.sales_person_scope(self.gate.actor)
 		self.assertIsNotNone(scope)
 		self.assertEqual(
-			restricted.visible_rows(self.company, "Receivable", [self.row()], scope), ([], False)
+			restricted.visible_rows(self.company, "Receivable", [self.row()], scope, voucher_doctypes=()),
+			([], False),
 		)
 		for call in sql.call_args_list:
 			self.assertEqual(call.args[1][-1], ("",))
@@ -505,13 +586,15 @@ class TestRestrictedRowGates(TestCase):
 	def test_sales_person_party_match_needs_customer_party_type(self):
 		scope = restricted.SalesPersonScope(frozenset({"party"}), frozenset())
 		self.assertEqual(
-			restricted.visible_rows(self.company, "Receivable", [self.row(party_type="Supplier")], scope),
+			restricted.visible_rows(
+				self.company, "Receivable", [self.row(party_type="Supplier")], scope, voucher_doctypes=()
+			),
 			([], False),
 		)
 
 	def test_masks_candidates_after_gates(self):
-		self.visible.side_effect = lambda _, names: (set(names) - {"booked"}, False)
-		rows, _ = restricted.visible_rows(self.company, "Receivable", [self.row()], None)
+		self.visible.side_effect = lambda _, names, **kwargs: (set(names) - {"booked"}, False)
+		rows, _ = restricted.visible_rows(self.company, "Receivable", [self.row()], None, voucher_doctypes=())
 		self.assertEqual(
 			masks.candidates(self.company, "Receivable", masks.VisibleRows("open", rows), BUILD, self.gate),
 			frozenset(),
@@ -672,7 +755,7 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 		book = ("month", "receivable", "due", None, TODAY.strftime("%Y-%m"))
 		with (
 			patch.object(constants, "RESTRICTED_READ_MAX_ROWS", 1),
-			patch.object(pcal_gate, "visible", side_effect=lambda _doctype, names: (set(names), False)),
+			patch.object(pcal_gate, "visible", side_effect=lambda _, names, **kw: (set(names), False)),
 		):
 			self.assertEqual(self._poll(api_v2.get_list, *book)["state"], "calculating")
 			self._job()
@@ -704,11 +787,10 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 		invoice = self.fx.indexed_invoice("25")
 		self.fx.indexed_invoice("98")
 		with patch.object(
-			pcal_gate,
-			"visible",
+			permissions,
+			"visible_names",
 			side_effect=lambda dt, names: (
-				set(names) & {invoice.name} if dt == invoice.doctype else set(names),
-				False,
+				set(names) & {invoice.name} if dt == invoice.doctype else set(names)
 			),
 		):
 			self._overview()
@@ -765,7 +847,7 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 		invoice = self.fx.indexed_invoice("25")
 		self.fx.indexed_invoice("98")
 
-		def visible(doctype, names):
+		def visible(doctype, names, **kw):
 			return set(names) & {invoice.name} if doctype == invoice.doctype else set(names), False
 
 		with patch.object(pcal_gate, "visible", side_effect=visible):
