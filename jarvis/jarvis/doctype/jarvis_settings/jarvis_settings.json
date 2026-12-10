@@ -139,6 +139,8 @@
   "chat_ready_authority",
   "installed_apps_synced",
   "max_concurrent_chats",
+  "native_subscription_pool",
+  "agent_runtime_version",
   "last_subscription_status",
   "subscription_health",
   "last_sync_warnings",
@@ -912,7 +914,7 @@
    "default": "0",
    "hidden": 1,
    "permlevel": 2,
-   "description": "On: a chat turn from a user who can open the Payment Calendar tells the agent the page exists, so a per-day cash request can be handed to it. Off (default): no hint is sent and the agent behaves as before. Turned on per site by Jarvis support after a check; only an Administrator can change it."
+   "description": "The Payment Calendar chat hand-off is now on in code. This field has no effect and is kept until R3."
   },
   {
    "fieldname": "payment_calendar_reader",
@@ -1088,6 +1090,22 @@
    "fieldname": "max_concurrent_chats",
    "fieldtype": "Int",
    "label": "Max Concurrent Chats",
+   "read_only": 1
+  },
+  {
+   "description": "Set by Jarvis admin: the workspace runs its subscription pool on the agent runtime itself, with no proxy sidecars. Backend-only; refreshed by the heartbeat and the connection sync.",
+   "fieldname": "native_subscription_pool",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Native Subscription Pool",
+   "read_only": 1
+  },
+  {
+   "description": "Set by Jarvis admin: the agent runtime version the workspace runs, for example 2026.11.5. Empty when admin did not report one. Backend-only; refreshed by the heartbeat and the connection sync.",
+   "fieldname": "agent_runtime_version",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Agent Runtime Version",
    "read_only": 1
   },
   {
