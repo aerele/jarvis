@@ -186,56 +186,25 @@
 
 			<hr class="my-8" />
 
-			<!-- Danger zone: plain heading, red SUBTLE button. The red solid lives in
-			     the confirm the action opens, never resting on the pane
-			     (design.md §4.1). -->
-			<h3 class="text-base font-semibold text-ink-gray-9">Danger zone</h3>
-			<div class="mt-2 flex items-start justify-between gap-4">
-				<div class="flex flex-col gap-0.5">
-					<span class="text-base font-medium text-ink-gray-8"
-						>Delete all chat history</span
-					>
-					<span class="max-w-lg text-p-sm text-ink-gray-6">
-						Every conversation and message, permanently. Chats with a reply in progress
-						or physical count evidence are kept. Macros and skills stay.
-					</span>
-					<!-- clearAllHistory is registered by ChatView at runtime, so it is
-					     absent on non-chat routes. Say why rather than showing a dead
-					     disabled button. -->
-					<span v-if="!canClear" class="max-w-lg text-p-sm text-ink-gray-5">
-						Open a conversation to use this.
-					</span>
-				</div>
-				<Button
-					variant="subtle"
-					theme="red"
-					label="Delete all"
-					:loading="clearing"
-					:disabled="!canClear"
-					@click="onClearAllHistory"
-				/>
-			</div>
-
-			<!-- Reset workspace (jarvis.onboarding.*): self-serve container rebuild.
-			     Admin-tier only; the red solid lives in the useConfirm dialog, per the
-			     danger-zone rule above. While a reset runs the pane polls back to
-			     Ready and hard-reloads /jarvis (drops the memoized readiness verdict). -->
 			<template v-if="isSM">
-				<div class="mt-6 flex items-start justify-between gap-4">
-					<div class="flex flex-col gap-0.5">
+				<h3 class="text-base font-semibold text-ink-gray-9">Troubleshooting</h3>
+				<div
+					class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
+				>
+					<div class="flex min-w-0 flex-1 flex-col gap-0.5">
 						<span class="text-base font-medium text-ink-gray-8">Reset workspace</span>
 						<span class="max-w-lg text-p-sm text-ink-gray-6">
-							Destroys this workspace's container and attaches a fresh one, then
-							reconnects automatically. Use it when the workspace is stuck or won't
-							connect. Chat is unavailable while it runs (usually a few minutes).
-							Your subscription, chat history and AI connections are kept unless you
-							tick the options.
+							Restart this workspace when chat is stuck or does not connect. Chat stops
+							for everyone in this workspace for a few minutes, then reconnects. Chats,
+							skills, AI models and the subscription are kept. Saved Payment Calendar
+							views are reset.
 						</span>
 					</div>
 					<Button
 						v-if="!resetting && !resetOpen"
+						class="shrink-0 self-start"
 						variant="subtle"
-						theme="red"
+						theme="gray"
 						label="Reset workspace"
 						@click="openReset"
 					/>
@@ -247,45 +216,17 @@
 				</div>
 
 				<div v-else-if="resetOpen" class="mt-3 max-w-lg">
+					<!-- Omit data options here. Keep wipe_data and revoke_llm for the CLI and support API only. -->
 					<textarea
 						v-model="resetReason"
 						rows="2"
 						class="w-full rounded-md border bg-surface-white p-2 text-p-sm text-ink-gray-8"
 						placeholder="What's wrong? (optional)"
 					/>
-					<!-- System Manager only, like Reset to onboarding below: the server
-					     (request_workspace_reset) refuses a data wipe from a Jarvis Admin. -->
-					<label
-						v-if="isSystemManager"
-						class="mt-3 flex cursor-pointer items-start gap-2.5"
-					>
-						<input v-model="wipeData" type="checkbox" class="mt-0.5" />
-						<span>
-							<span class="block text-p-sm font-medium text-ink-gray-8">
-								Also delete workspace content
-							</span>
-							<span class="block text-p-sm text-ink-gray-6">
-								Permanently deletes chats, skills, macros, triggers, learned
-								patterns, wiki pages and dashboards. Cannot be undone.
-							</span>
-						</span>
-					</label>
-					<label class="mt-2 flex cursor-pointer items-start gap-2.5">
-						<input v-model="revokeLlm" type="checkbox" class="mt-0.5" />
-						<span>
-							<span class="block text-p-sm font-medium text-ink-gray-8">
-								Also disconnect AI model connections
-							</span>
-							<span class="block text-p-sm text-ink-gray-6">
-								Removes every connected model and key; you'll set them up again
-								after the reset.
-							</span>
-						</span>
-					</label>
 					<div ref="resetFormEl" class="mt-4 flex items-center gap-2">
 						<Button
 							variant="subtle"
-							theme="red"
+							theme="gray"
 							label="Reset workspace"
 							iconLeft="refresh-cw"
 							:loading="resetBusy"
@@ -300,32 +241,58 @@
 					</div>
 				</div>
 
-				<!-- Reset onboarding (jarvis.onboarding.reset_onboarding): clears the
-				     connection + all workspace content and re-runs the setup wizard.
-				     Synchronous — no container rebuild, so no poll; on success we hard-
-				     reload into /jarvis/onboarding. Full wipe always (the bench
-				     reset-onboarding CLI); the red solid lives in the useConfirm. -->
-				<div v-if="isSystemManager" class="mt-6 flex items-start justify-between gap-4">
-					<div class="flex flex-col gap-0.5">
-						<span class="text-base font-medium text-ink-gray-8"
-							>Reset to onboarding</span
-						>
-						<span class="max-w-lg text-p-sm text-ink-gray-6">
-							Clears this workspace's connection and AI setup and permanently deletes
-							all content (chats, skills, macros, triggers, learned patterns, wiki
-							pages and dashboards), then restarts the setup wizard. Your
-							subscription is kept. This cannot be undone.
-						</span>
-					</div>
-					<Button
-						variant="subtle"
-						theme="red"
-						label="Reset to onboarding"
-						:loading="onboardingResetBusy"
-						@click="doResetOnboarding"
-					/>
-				</div>
+				<hr class="my-8" />
 			</template>
+
+			<!-- Use red subtle buttons here. Use solid red only in the confirmation dialog (design.md §4.1). -->
+			<h3 class="text-base font-semibold text-ink-gray-9">Danger zone</h3>
+			<div
+				class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
+			>
+				<div class="flex min-w-0 flex-1 flex-col gap-0.5">
+					<span class="text-base font-medium text-ink-gray-8">Delete my chats</span>
+					<span class="max-w-lg text-p-sm text-ink-gray-6">
+						Permanently delete your chats and all their messages, including chats that
+						Jarvis started for you. Chats that belong to other people are not affected.
+						People you shared a deleted chat with lose access to it. Chats with a reply
+						in progress, an active physical count plan, or recorded counts are kept.
+						Macros and skills stay.
+					</span>
+					<!-- ChatView registers clearAllHistory only on chat routes. -->
+					<span v-if="!canClear" class="max-w-lg text-p-sm text-ink-gray-5">
+						Open a conversation to use this.
+					</span>
+				</div>
+				<Button
+					class="shrink-0 self-start"
+					variant="subtle"
+					theme="red"
+					label="Delete my chats"
+					:loading="clearing"
+					:disabled="!canClear"
+					@click="onClearAllHistory"
+				/>
+			</div>
+
+			<div
+				v-if="isSystemManager"
+				class="mt-6 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
+			>
+				<div class="flex min-w-0 flex-1 flex-col gap-0.5">
+					<span class="text-base font-medium text-ink-gray-8">
+						Erase workspace and start over
+					</span>
+					<span class="max-w-lg text-p-sm text-ink-gray-6">{{ eraseWorkspaceDescription }}</span>
+				</div>
+				<Button
+					class="shrink-0 self-start"
+					variant="subtle"
+					theme="red"
+					label="Erase and start over"
+					:loading="onboardingResetBusy"
+					@click="doResetOnboarding"
+				/>
+			</div>
 		</div>
 	</SettingsPane>
 </template>
@@ -385,10 +352,8 @@ const ui = computed(() => (ctx.value && ctx.value.ui) || {});
 // a verdict while chat was failing, while a save was applying, and while the
 // workspace was disconnected. It was not stale, it was a constant.
 const isSM = !!(window.is_system_manager || window.is_jarvis_admin);
-// Reset onboarding gates STRICTER than the rest of the danger zone: its backend
-// (dev.reset_onboarding) is only_for("System Manager"), unlike the sibling Reset
-// workspace whose require_jarvis_admin also accepts a Jarvis Admin. Reusing isSM
-// here would show a Jarvis-Admin-only seat a destructive button the server 403s.
+// dev.reset_onboarding uses only_for("System Manager"). The server returns 403
+// to a Jarvis Admin without that role.
 const isSystemManager = !!window.is_system_manager;
 // Admin only. Deliberately NOT reused for the member verdict: modeLabel, isPool,
 // disconnected and modelLabel all read this object, so pouring a one-field
@@ -716,7 +681,7 @@ async function onToggleSuggestReplies(value) {
 	}
 }
 
-// Delete all history → danger-zone action registered by ChatView.
+// ChatView registers the Delete my chats action.
 const clearing = ref(false);
 const canClear = computed(() => typeof store.settingsActions.clearAllHistory === "function");
 async function onClearAllHistory() {
@@ -730,16 +695,13 @@ async function onClearAllHistory() {
 	}
 }
 
-// -- Reset workspace (danger zone) -----------------------------------------
+// -- Reset workspace (Troubleshooting) -------------------------------------
 const { confirm } = useConfirm();
 const resetOpen = ref(false);
 const resetReason = ref("");
 const resetBusy = ref(false);
 const resetting = ref(false);
 const resetState = ref({});
-const wipeData = ref(false);
-const revokeLlm = ref(false);
-const onboardingResetBusy = ref(false);
 
 // Poll every 3s while resetting, up to 15 min; the tenant-side */5 cron backstop
 // converges a closed tab, so timing out here just stops the spinner.
@@ -768,40 +730,20 @@ function openReset() {
 function closeReset() {
 	resetOpen.value = false;
 	resetReason.value = "";
-	wipeData.value = false;
-	revokeLlm.value = false;
 }
 
 async function doReset() {
-	const parts = [
-		"Chat will stop working until the workspace reconnects (usually a few minutes).",
-	];
-	if (wipeData.value) {
-		parts.push(
-			"All chats, skills, macros, triggers, learned patterns, wiki pages and dashboards will be permanently deleted. This cannot be undone."
-		);
-	} else {
-		parts.push("Your subscription and chat history are kept.");
-	}
-	if (revokeLlm.value) {
-		parts.push(
-			"Your AI model connections will be disconnected. You'll set them up again after the reset."
-		);
-	}
 	const ok = await confirm({
 		title: "Reset workspace?",
-		message: parts.join(" "),
+		message:
+			"Chat stops for everyone in this workspace until it reconnects, usually in a few minutes. Chats, skills and AI models are kept. Saved Payment Calendar views are reset. If chat asks you to sign in to your AI account again, open Settings > AI models.",
 		confirmLabel: "Reset workspace",
-		danger: true,
+		danger: false,
 	});
 	if (!ok) return;
 	resetBusy.value = true;
 	try {
-		const out =
-			(await api.requestWorkspaceReset(resetReason.value, {
-				wipeData: wipeData.value,
-				revokeLlm: revokeLlm.value,
-			})) || {};
+		const out = (await api.requestWorkspaceReset(resetReason.value)) || {};
 		closeReset();
 		resetState.value = out;
 		resetting.value = true;
@@ -814,32 +756,33 @@ async function doReset() {
 	}
 }
 
-// Reset onboarding: synchronous full reset (no rebuild, no poll). On success the
-// bench is disconnected + wizard-fresh, so we hard-reload straight into the
-// onboarding wizard. Full wipe every time, per the reset-onboarding CLI.
+const eraseWorkspaceDescription =
+	"Permanently delete this workspace's content for every user: chats, skills, macros, triggers, approvals, learned patterns, My Preferences, wiki pages and dashboards. Saved Payment Calendar views are reset. This also removes the connection and AI setup, then opens the setup wizard. Uploaded files and the subscription are kept. This cannot be undone.";
+const onboardingResetBusy = ref(false);
+
+// Erase and start over uses the same full wipe as the reset-onboarding CLI.
+// It completes synchronously, then reloads the app into the setup wizard.
 async function doResetOnboarding() {
 	const ok = await confirm({
-		title: "Reset to onboarding?",
-		message:
-			"This permanently deletes all chats, skills, macros, triggers, learned patterns, wiki pages and dashboards, and clears your AI setup, then restarts the setup wizard. Your subscription is kept. This cannot be undone.",
-		confirmLabel: "Reset to onboarding",
+		title: "Erase the workspace for all users?",
+		message: eraseWorkspaceDescription,
+		confirmLabel: "Erase and start over",
 		danger: true,
 	});
 	if (!ok) return;
 	onboardingResetBusy.value = true;
 	try {
 		await api.resetOnboarding(true);
-		toast.success("Onboarding reset. Restarting setup.");
+		toast.success("Workspace content erased. Starting setup.");
 		setTimeout(() => window.location.assign("/jarvis/onboarding"), 600);
 	} catch (e) {
-		toast.error(errHtml(e, "Could not reset onboarding."));
+		toast.error(errHtml(e, "Could not erase the workspace."));
 		onboardingResetBusy.value = false;
 	}
 }
 
-// The reset poll deliberately keeps running while this pane is hidden by a tab
-// switch: a reset is destructive and its "workspace is back" reload is wanted
-// from whichever tab the admin is on. It only exists while a reset is in flight.
+// Poll only during a reset, even when a tab switch hides this pane.
+// When the workspace is back, reload from any tab. A full reload drops the memoized readiness verdict.
 function startPoll() {
 	stopPoll();
 	pollStarted = Date.now();
@@ -868,8 +811,6 @@ async function pollReset() {
 	if (s.ready) {
 		stopPoll();
 		toast.success("Workspace is back. Reloading.");
-		// Full reload drops the memoized readiness verdict (same ending as the
-		// onboarding wizard).
 		setTimeout(() => window.location.assign("/jarvis/"), 800);
 	}
 }
