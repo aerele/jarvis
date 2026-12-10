@@ -53,10 +53,12 @@ from jarvis.chat import (
 from jarvis.chat.agent_client import FAILED_FINAL_ERROR, TURN_TIMEOUT_SECONDS, YIELD_CONTINUATION_WAIT_S
 from jarvis.chat.error_taxonomy import classify_error_text
 from jarvis.chat.filebox_source import SourceLost
+from jarvis.chat.gateway_ids import model_ref_for_gateway
 from jarvis.chat.runtime_profile import get_profile
 from jarvis.chat.session_repair import Repair, ensure_session_usable
 from jarvis.exceptions import AgentUnreachableError
 from jarvis.jarvis.pool_serialize import compute_pool_mode, has_native_claude_subscription
+from jarvis.native_runtime import is_native_pool
 
 CONV = "Jarvis Conversation"
 MSG = "Jarvis Chat Message"
@@ -750,6 +752,68 @@ def _is_proxy_subscription_pick(settings, model_id: str) -> bool:
 	)
 
 
+_COMPAT_SORT_PREFIX = {"openai_compat": "compat", "zai": "zai"}
+
+
+def _native_pick_provider(settings, model_id: str) -> str | None:
+	"""The gateway provider id of the FIRST enabled pool row (in pool order) that serves
+	``model_id`` on a native tenant, or None when no row does.
+
+	* a chat sign-in row: its upstream (``openai``, ``xai``, ``anthropic`` for the Claude member);
+	* an API-key row: ``<the row's own provider>-<n>``, mirroring the fleet's numbering EXACTLY:
+	  enabled rows sorted by ``(order, sort name, model)``, stable (a full tie keeps the stored
+	  order); the sort name is the provider, except ``openai_compat`` sorts as ``compat-<model>``
+	  and ``zai`` as ``zai-<model>`` (lowercased, ``/`` and space become ``-``), a sign-in row as
+	  ``cliproxy-subs`` and the Claude member as ``anthropic_cli``; ``n`` is ONE counter over all
+	  providers, counting only enabled, non-image API-key rows (sign-ins, the Claude member, image
+	  and disabled rows take no number).
+	The 2026.11 provider-id rename (``gateway_ids``) is applied last, at the write."""
+	from jarvis.jarvis.pool_serialize import (
+		_credential_type,
+		_enabled_models,
+		_field,
+		_int,
+		_subscription_upstream,
+		_wire_provider,
+		normalize_provider,
+	)
+
+	def sort_name(m, provider):
+		if _credential_type(m) == "subscription":
+			return "anthropic_cli" if _subscription_upstream(m) == "anthropic" else "cliproxy-subs"
+		prefix = _COMPAT_SORT_PREFIX.get(provider)
+		name = (_field(m, "model") or "").strip()
+		return f"{prefix}-{name}".lower().replace("/", "-").replace(" ", "-") if prefix else provider
+
+	def provider_of(m):
+		return _wire_provider(normalize_provider(_field(m, "provider")))
+
+	rows = sorted(
+		_enabled_models(settings),
+		key=lambda m: (_int(_field(m, "order")), sort_name(m, provider_of(m)), (_field(m, "model") or "")),
+	)
+	index = 0
+	for m in rows:
+		name = (_field(m, "model") or "").strip()
+		if _credential_type(m) == "subscription":
+			if name == model_id:
+				return _subscription_upstream(m) or None
+			continue
+		if _is_image_model_id(name):
+			continue
+		provider = provider_of(m)
+		if name == model_id:
+			return f"{provider}-{index}"
+		index += 1
+	return None
+
+
+def _is_image_model_id(model_id: str) -> bool:
+	"""llm_proxy's chat/image split: the last ``vendor/`` segment contains "image" or starts with "dall-e"."""
+	last = (model_id or "").rsplit("/", 1)[-1].lower()
+	return "image" in last or last.startswith("dall-e")
+
+
 def _is_native_claude_pick(settings, model_id: str) -> bool:
 	"""True when ``model_id`` is an Anthropic subscription-tier id and this pool has a
 	native Claude-plan leg to serve it. Reads the same catalog-backed allowlist the
@@ -836,6 +900,10 @@ def _resolve_model_and_provider(conv) -> tuple[str, str | None]:
 			# catch-all answers it from the ChatGPT leg (seen live 2026-09-23).
 			return override, NATIVE_CLAUDE_PROVIDER
 		if override and override in enabled_names:
+			if is_native_pool(settings):
+				# No Bifrost, no catch-all: a bare id resolves on the gateway's DEFAULT provider
+				# (openai), so every pick names the provider of the row that serves it.
+				return override, _native_pick_provider(settings, override)
 			if has_native_claude_subscription(settings) and _is_proxy_subscription_pick(settings, override):
 				return override, PROXY_DOOR_PROVIDER  # a bare id would land on the Claude CLI
 			return override, None  # Validated override accepted
@@ -948,7 +1016,29 @@ def _session_model_patch(conv) -> tuple[bool, str | None]:
 	model, provider = _session_model_for(conv)
 	if model == "":
 		return False, None
-	return True, f"{provider}/{model}" if provider and model else model
+	return True, model_ref_for_gateway(provider, model)
+
+
+def set_session_model_refreshing(sess, session_key: str, conv, model_ref) -> None:
+	"""``sess.set_session_model`` with ONE self-heal. A pin the gateway definitively refuses
+	(not a session-changed race) may have been built from stale facts: after a flip of the
+	native pool the site learns it only on the next heartbeat, and a pick can name a provider
+	that no longer exists. Re-read the facts from admin once, rebuild the pin, and retry once
+	if it changed. If the refresh fails or changes nothing, the original error is raised."""
+	from jarvis.chat.agent_client import is_definitive_refusal, is_session_changed
+	from jarvis.native_runtime import refresh_from_admin
+
+	try:
+		sess.set_session_model(session_key, model_ref)
+	except AgentUnreachableError as err:
+		if not is_definitive_refusal(err) or is_session_changed(err) or not refresh_from_admin():
+			raise
+		should_patch, fresh = _session_model_patch(conv)
+		# "Leave alone" and an unchanged pin are not a reason to retry (a None here would
+		# be a RESET, which drops the user's pin).
+		if not should_patch or fresh is None or fresh == model_ref:
+			raise
+		sess.set_session_model(session_key, fresh)
 
 
 # Effort levels the chat pickers offer, for every model and route. Mirrors
@@ -2096,7 +2186,7 @@ def handle_chat_send(payload: dict) -> None:
 				# See _session_model_patch.
 				if patch_session_model:
 					try:
-						sess.set_session_model(conv.session_key, session_model_ref)
+						set_session_model_refreshing(sess, conv.session_key, conv, session_model_ref)
 					except AgentUnreachableError:
 						raise
 					except Exception:
