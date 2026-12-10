@@ -16,12 +16,12 @@ name: CI
 # one is green, suspect upstream rather than the PR.
 #
 # What was left after that was one serial step: the test run itself, 304s of a 399s job (at the
-# time). It is sharded 4 ways via frappe's run-parallel-tests, with the shards cut by measured
+# time). It is sharded 8 ways via frappe's run-parallel-tests, with the shards cut by measured
 # time; see the `matrix:` comment for the numbers. The ~90s of per-shard setup (image pull + site
 # restore) is paid again by every leg and no amount of sharding removes it.
 #
-# Because each shard only covers about a quarter of the code, the coverage floor moved OUT of the
-# test job and into the separate `coverage` job, which combines all four data files and gates once.
+# Because each shard only covers about an eighth of the code, the coverage floor moved OUT of the
+# test job and into the separate `coverage` job, which combines all eight data files and gates once.
 
 on:
   workflow_dispatch:
@@ -294,7 +294,7 @@ jobs:
       # `cancel-in-progress` guard above already exists to avoid.
       fail-fast: false
       matrix:
-        # Shards are cut by measured TIME, not by test count (jarvis/ci/shard_split.py).
+        # The suite is split 8 ways by measured time (jarvis/ci/shard_split.py).
         # Frappe's own splitter weights each test FILE by its `def test_` count, and test cost
         # is far from uniform: on 2026-10-31 (620 files, ~16k tests, ~42 min of tests) the
         # count split gave est. [14.3, 13.2, 7.9, 6.9] min and the slowest shard set the wall
@@ -306,13 +306,9 @@ jobs:
         # The suite has grown since 2026-10-31, so these figures are stale (see timeout above).
         # Measure timings for jarvis/ci/shard_split.py again from fresh CI logs.
         #
-        # If you change this list, THREE things have to move together, not two:
-        #   1. this list
-        #   2. --total-builds in the test step below
-        #   3. the shard-count guard in the `coverage` job at the bottom of this file
-        # Miss (3) and every run fails with "expected N shard files" long after the change
-        # looks correct.
-        shard: [1, 2, 3, 4]
+        # The shard count lives in two places: this matrix list and the `-eq` guard in the
+        # `coverage` job. The test step reads `strategy.job-total`.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
 
     container:
       image: ghcr.io/aerele/jarvis-ci-base:v16
@@ -453,7 +449,7 @@ jobs:
             echo "${apps}" | grep -q "\"${a}\"" || { echo "missing app: ${a}"; exit 1; }
           done
 
-      - name: Run tests + coverage (shard ${{ matrix.shard }} of 4)
+      - name: Run tests + coverage (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         # sites/, because that is where `bench` itself runs frappe's CLI from.
         working-directory: /opt/frappe-bench/sites
         run: |
@@ -474,7 +470,7 @@ jobs:
             --site jarvis-ci.test run-parallel-tests \
             --app jarvis \
             --build-number ${{ matrix.shard }} \
-            --total-builds 4 \
+            --total-builds ${{ strategy.job-total }} \
             --with-coverage
 
       - name: Stash this shard's coverage under a non-hidden name
@@ -495,12 +491,26 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # The coverage floor cannot be enforced inside a shard: each one exercises roughly a
-  # quarter of the code, so all four would "fail" a 85% gate. Combine first, gate once.
+  # One stable required check for the whole matrix, whatever the shard count. The rulesets
+  # require this name, so changing the matrix never needs a ruleset edit. `always()` (not
+  # `!cancelled()`): a skipped required check counts as passed, so outside a draft release PR
+  # this job must never be skipped. The draft condition is the same one every other job uses.
+  tests-all:
+    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft && contains(fromJSON('["version-15", "version-16"]'), github.base_ref)) }}
+    runs-on: ubuntu-latest
+    needs: tests
+    timeout-minutes: 5
+    steps:
+      - name: Every test shard passed
+        run: |
+          [ "${{ needs.tests.result }}" = "success" ] || { echo "::error::a test shard did not pass (tests: ${{ needs.tests.result }})"; exit 1; }
+
+  # The coverage floor cannot be enforced inside a shard: each one exercises roughly an
+  # eighth of the code, so all eight would "fail" an 85% gate. Combine first, gate once.
   #
   # `needs: tests` against a matrix runs this only when EVERY leg succeeded, which is the
   # behaviour we want. A failing shard should surface as one honest test failure, not as a
-  # test failure plus a bogus coverage failure caused by the missing quarter.
+  # test failure plus a bogus coverage failure caused by the missing shard data.
   #
   # Deliberately NOT in the base image: this needs python and `coverage` and nothing else
   # from the bench, so running it here skips a second 65s image pull.
@@ -538,7 +548,7 @@ jobs:
 
       - name: Combine and enforce the floor
         run: |
-          # All four shards ran the same image, so their data files agree on one absolute
+          # All shards ran the same image, so their data files agree on one absolute
           # source path: /opt/frappe-bench/apps/jarvis. `coverage report` has to read those
           # sources to count statements, so the checkout is placed at that exact path.
           # Cheaper and far less fragile than a [paths] remap in a .coveragerc.
@@ -548,11 +558,10 @@ jobs:
           cd covdata
           echo "shard data files:"; ls -l
 
-          # Guard 1: every shard must have UPLOADED. Keep this count in step with the
-          # matrix list at the top of this file (see the note there: three places move
-          # together).
+          # Guard 1: every shard must have UPLOADED. This count and the matrix list in
+          # the `tests` job are the two places that must move together.
           found=$(ls coverage-data-* 2>/dev/null | wc -l)
-          [ "${found}" -eq 4 ] || { echo "expected 4 shard files, got ${found}"; exit 1; }
+          [ "${found}" -eq 8 ] || { echo "expected 8 shard files, got ${found}"; exit 1; }
 
           # Guard 2: every shard must have been READ. These are different failures, and
           # guard 1 cannot catch this one, because the file downloads fine and fails later
@@ -561,7 +570,7 @@ jobs:
           # `coverage combine` is not all-or-nothing. Per file it catches CoverageException,
           # calls data._warn(...), and carries on; it only raises when NOTHING combined
           # ("if strict and not combined_any: raise NoDataError"). So one unreadable shard
-          # silently drops a quarter of the data, and --fail-under then passes judgement on
+          # silently drops part of the data, and --fail-under then passes judgement on
           # a partial dataset. That is precisely the silent under-report this job exists to
           # prevent, so treat any warning as fatal rather than advisory.
           out=$(coverage combine coverage-data-* 2>&1); rc=$?
