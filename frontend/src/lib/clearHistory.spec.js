@@ -62,8 +62,12 @@ describe("failedChatsNotice", () => {
 	});
 
 	it("says plainly that the chats could not be deleted, and to try again", () => {
-		expect(failedChatsNotice(1)).toBe("1 chat could not be deleted. Try Delete my chats again.");
-		expect(failedChatsNotice(4)).toBe("4 chats could not be deleted. Try Delete my chats again.");
+		expect(failedChatsNotice(1)).toBe(
+			"1 chat could not be deleted. Try Delete my chats again."
+		);
+		expect(failedChatsNotice(4)).toBe(
+			"4 chats could not be deleted. Try Delete my chats again."
+		);
 	});
 });
 
