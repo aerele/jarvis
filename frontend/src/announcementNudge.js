@@ -7,8 +7,10 @@
 // severity, link_url, link_label, interval_days, expires_on }. The banner is a
 // SOFT, dismissible strip: dismiss snoozes it per-device for `interval_days`, keyed
 // by the announcement `id`, so a NEW announcement re-shows even under an old-id
-// snooze. Title/body render as PLAIN TEXT (auto-escaped, never v-html) and the CTA
-// is scheme-gated (isSafeLink) - the banner's whole XSS-safety rests on both.
+// snooze. The title renders as PLAIN TEXT (auto-escaped); the markdown body renders
+// only through renderMarkdown (markdown.js), which escapes the whole source before
+// building its own tags and links only http(s) targets; the CTA is scheme-gated
+// (isSafeLink). The banner's whole XSS-safety rests on all three.
 
 export const SNOOZE_KEY = "jarvis-announcement-banner-snooze";
 
