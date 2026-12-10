@@ -848,8 +848,8 @@ class _OpenDay:
 		}
 		keys |= {
 			(row.side, "due", UNDATED, "adjustment")
-			for row in frappe.db.sql(
-				f"SELECT DISTINCT side {base} AND kind = 'adjustment'",  # nosemgrep: frappe-sql-format-injection -- fixed text
+			for row in frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- fixed filter on ITEM_TABLE, all values bound
+				f"SELECT DISTINCT side {base} AND kind = 'adjustment'",
 				scope,
 				as_dict=True,
 			)

@@ -820,7 +820,7 @@ def _delete_if_unreferenced(name):
 	frappe.db.rollback()
 	columns = " OR ".join(f"`{column}` = %s" for column in _NAMES)
 	try:
-		if not frappe.db.sql(
+		if not frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- STATE_TABLE and _NAMES are constants, file name is bound
 			f"SELECT name FROM `{STATE_TABLE}` WHERE {columns} LIMIT 1", (name,) * len(_NAMES)
 		):
 			files.delete_family(name)
@@ -833,7 +833,8 @@ def _matches_file(meta, row, digest):
 		meta.get("build_id") == row.duck_build_id
 		and meta.get("file_id") == row.duck_build_file
 		and meta.get("company_digest") == digest
-		and tuple(meta.get(key) for key in _IDENTITY_FIELDS) == tuple(map(str, _captured_identity(row)))
+		and tuple(meta.get(key) for key in _IDENTITY_FIELDS)
+		== tuple(str(value) for value in _captured_identity(row))
 		and row.duck_build_wm is not None
 		and meta.get("wm") == row.duck_build_wm.isoformat(timespec="microseconds")
 	)
@@ -893,7 +894,7 @@ def _save(company, matches, fields):
 				and values.get("duck_build_status", row.duck_build_status) not in _BUILDING
 			)
 			state.save(grant, row, values)
-			frappe.db.commit()
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- save DuckDB build state before releasing the bench slot
 			if finished:
 				bench_slots.release(company, _BENCH_KIND)
 			return True

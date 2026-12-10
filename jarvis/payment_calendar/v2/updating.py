@@ -83,7 +83,11 @@ def resolve(company, build_version):
 		if result is not None:
 			payload, too_large = result
 			value = _REVISION_PREFIX + uuid4().hex.encode() + b'",' + payload[1:]
-			frappe.cache.set(updating_key(company, build_version), value, ex=constants.UPDATING_KEY_TTL_S)
+			frappe.cache.set(  # nosemgrep: frappe-cache-breaks-multitenancy -- updating_key adds the site prefix, store raw revision and payload with a TTL
+				updating_key(company, build_version),
+				value,
+				ex=constants.UPDATING_KEY_TTL_S,
+			)
 			stored_bytes = len(value)
 			jobs.clear_read_job_failure(failure)
 			if too_large:
@@ -315,7 +319,9 @@ def _invoice_batches(company, keys):
 
 
 def _load(company, build_version):
-	value = frappe.cache.get(updating_key(company, build_version))
+	value = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- updating_key adds the site prefix, read the raw revision and payload
+		updating_key(company, build_version),
+	)
 	if value is None:
 		return None
 	try:

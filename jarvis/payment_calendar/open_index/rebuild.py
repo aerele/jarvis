@@ -99,7 +99,7 @@ def start_rebuild(company: str, reason: str, *, lock=None) -> int | None:
 		return _start(lock, company, reason)
 	if reason == "first_fill":
 		state.create(company)  # False for a company that is no Company document (SEC-m3)
-		frappe.db.commit()  # the lock's own connection must see the row
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- make the new state row visible to the lock connection
 	if state.get(company) is None:
 		return None  # a company that is gone gets no rebuild, and no alert
 	try:
@@ -169,18 +169,18 @@ def is_parked(row: state.IndexState) -> bool:
 
 def active_or_building_rows(active_since: datetime, delta_since: datetime) -> list:
 	"""Visit delta-eligible and building companies first, then the least recently reconciled."""
-	return frappe.db.sql(
+	return frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- STATE_TABLE and _PARKED_SQL are constants, dates are bound
 		f"""SELECT name, building_version <> 0 AND ({_PARKED_SQL})
 		FROM `{STATE_TABLE}` WHERE last_opened >= %s OR building_version <> 0
 		ORDER BY (building_version <> 0 OR COALESCE(last_opened >= %s, 0)) DESC,
 			last_reconcile_at, last_opened, name""",
 		(active_since, delta_since),
-	)  # nosemgrep: frappe-sql-format-injection -- fixed column expression and table
+	)
 
 
 def index_health(active_since: datetime) -> tuple[dict, datetime | None]:
 	"""Return counts by index status and the oldest delta timestamp among active companies."""
-	[(ready, building, parked, failed, oldest)] = frappe.db.sql(
+	rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- STATE_TABLE and _PARKED_SQL, active date bound
 		f"""SELECT
 			COUNT(CASE WHEN status = 'ready' THEN 1 END),
 			COUNT(CASE WHEN status = 'building' THEN 1 END),
@@ -197,7 +197,8 @@ def index_health(active_since: datetime) -> tuple[dict, datetime | None]:
 			FROM `{STATE_TABLE}`
 		) AS classified""",
 		(active_since,),
-	)  # nosemgrep: frappe-sql-format-injection -- fixed column expression and table
+	)
+	[(ready, building, parked, failed, oldest)] = rows
 	return {"ready": ready, "building": building, "parked": parked, "failed": failed}, oldest
 
 
@@ -411,7 +412,7 @@ def _enqueue_refused(company: str, build_version: int, where: str) -> None:
 def _start(lock, company: str, reason: str) -> int | None:
 	current = state.begin_write(lock)
 	if current.building_version:
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- release the state row lock when a build already exists
 		return None
 	version = state.new_build_version()
 	now = now_datetime()
@@ -432,7 +433,7 @@ def _start(lock, company: str, reason: str) -> int | None:
 		},
 	)
 	lock.assert_held()
-	frappe.db.commit()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish the new build version before enqueueing its first slice
 	if not jobs.enqueue_rebuild_slice(company, version):
 		_enqueue_refused(
 			company, version, "start"
@@ -820,7 +821,8 @@ def _slot_holders(company: str) -> list:
 		(company,),
 		as_dict=True,
 	)
-	return [row.company for row in map(state.IndexState.from_row, rows) if chain_alive(row)]
+	holders = (state.IndexState.from_row(row) for row in rows)
+	return [row.company for row in holders if chain_alive(row)]
 
 
 def _bench_slot_available() -> bool:

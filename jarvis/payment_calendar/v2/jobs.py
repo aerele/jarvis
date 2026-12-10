@@ -42,7 +42,10 @@ def read_job_failure_key(company, op, variant):
 
 def require_read_job_available(failure):
 	try:
-		if frappe.cache.get(failure) is not None:
+		marker = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- site key from read_job_failure_key
+			failure,
+		)
+		if marker is not None:
 			raise TemporarilyUnavailable
 	except RedisError:
 		raise TemporarilyUnavailable from None

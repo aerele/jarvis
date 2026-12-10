@@ -565,7 +565,9 @@ def party_companies(company, stamp, party_doctype, field):
 	"""Cache the party companies by the whole open-index stamp, including same-build delta changes."""
 	digest = sha256(repr((stamp, party_doctype, field)).encode()).hexdigest()
 	key = company_key(company, "party-companies", digest)
-	raw = frappe.cache.get(key)
+	raw = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- company_key adds the site prefix
+		key,
+	)
 	if raw is not None:
 		values = json.loads(raw)
 		if not isinstance(values, list) or any(
@@ -577,7 +579,11 @@ def party_companies(company, stamp, party_doctype, field):
 	# At READ COMMITTED, a delta can publish between the stamp and this read.
 	if index_stamp(company) != stamp:
 		raise TemporarilyUnavailable
-	frappe.cache.set(key, json.dumps(list(values)), ex=_PARTY_COMPANIES_TTL_S)
+	frappe.cache.set(  # nosemgrep: frappe-cache-breaks-multitenancy -- company_key adds the site prefix, store raw JSON with a TTL
+		key,
+		json.dumps(list(values)),
+		ex=_PARTY_COMPANIES_TTL_S,
+	)
 	return values
 
 

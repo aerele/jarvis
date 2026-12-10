@@ -45,6 +45,7 @@ from jarvis.chat import (
 	device,
 	directive_filter,
 	empty_reply_recovery,
+	history_recall,
 	seq_watermark,
 	txn,
 	vision,
@@ -110,6 +111,13 @@ _ACK_TIMEOUT_CEILING_S = 180.0
 # blocking here is fine.
 _YIELD_MEDIA_POLL_INTERVAL_S = 2.0
 _YIELD_MEDIA_POLL_TIMEOUT_S = 20.0
+# Media generation the agent runtime runs as a DETACHED task (2026.11+ detaches every chat
+# session's image/video/music generation): the tool returns "Background task started", the
+# turn ends with "it will appear here when ready", and the media lands in the session
+# transcript seconds to minutes later via the runtime's own completion turn. A turn that
+# called one of these tools and got no media back is watched by a background job.
+_DETACHED_MEDIA_TOOLS = frozenset({"image_generate", "video_generate", "music_generate"})
+_DETACHED_MEDIA_POLL_TIMEOUT_S = 240.0
 
 
 @contextmanager
@@ -149,6 +157,7 @@ def persist_rich_outputs(
 	media_rels: list[str] | None = None,
 	media_urls: list[dict] | None = None,
 	yield_continuation: bool = False,
+	harvest_history: bool = False,
 	marker_stripped: bool = False,
 	marker_count: int | None = None,
 ) -> None:
@@ -173,6 +182,8 @@ def persist_rich_outputs(
 	settled via the deferred-reply yield-wait: when neither media_rels nor
 	media_urls landed on the terminal itself, poll the transcript for the
 	image that arrives moments later (see ``_harvest_post_yield_media``).
+	``harvest_history`` (from both transports) marks a final that arrived before the run's
+	lifecycle ``end`` frame: read the transcript ONCE (no polling) for this session's media block.
 	``marker_count`` records how many marker lines were removed if delivery had no gateway block.
 	Older terminals carry only the ``marker_stripped`` flag.
 	Never raises."""
@@ -196,6 +207,7 @@ def persist_rich_outputs(
 			media_rels,
 			media_urls,
 			yield_continuation,
+			harvest_history,
 			marker_stripped,
 			marker_count,
 		)
@@ -210,6 +222,7 @@ def _persist_rich_outputs(
 	media_rels: list[str] | None,
 	media_urls: list[dict] | None,
 	yield_continuation: bool,
+	harvest_history: bool,
 	marker_stripped: bool,
 	marker_count: int | None,
 ) -> None:
@@ -230,12 +243,35 @@ def _persist_rich_outputs(
 		if marker_count or marker_stripped:
 			gen_media.log_marker_without_block(assistant_msg_name, marker_count)
 		return
-	if yield_continuation and not media_rels and not media_urls:
+	if (yield_continuation or harvest_history) and not media_rels and not media_urls:
 		try:
-			media_rels, media_urls = _harvest_post_yield_media(conversation_id, turn_start_ms)
+			media_rels, media_urls = _harvest_post_yield_media(
+				conversation_id, turn_start_ms, poll=yield_continuation
+			)
 		except Exception:
 			frappe.log_error(
 				title="chat worker: post-yield media harvest failed",
+				message=frappe.get_traceback(),
+			)
+
+	if not media_rels and not media_urls and not (yield_continuation or harvest_history):
+		try:
+			if _turn_started_detached_media(conversation_id, assistant_msg_name):
+				frappe.enqueue(
+					"jarvis.chat.turn_handler.harvest_detached_media",
+					queue="long",
+					job_id=f"jarvis-detached-media:{assistant_msg_name}",
+					deduplicate=True,
+					enqueue_after_commit=True,
+					assistant_msg_name=assistant_msg_name,
+					conversation_id=conversation_id,
+					user=user,
+					run_id=run_id,
+					turn_start_ms=turn_start_ms,
+				)
+		except Exception:
+			frappe.log_error(
+				title="chat worker: detached media watch not queued",
 				message=frappe.get_traceback(),
 			)
 
@@ -412,7 +448,53 @@ def _scan_history_for_media(messages: list, turn_start_ms: int) -> tuple[list[st
 	return [], urls
 
 
-def _harvest_post_yield_media(conversation_id: str, turn_start_ms: int) -> tuple[list[str], list[dict]]:
+def _turn_started_detached_media(conversation_id: str, assistant_msg_name: str) -> bool:
+	"""Whether this turn called a media-generation tool the runtime detaches. A turn's tool
+	steps are stored after its assistant message (higher ``seq``)."""
+	seq = frappe.db.get_value(MSG, assistant_msg_name, "seq")
+	if not isinstance(seq, int):
+		return False
+	return bool(
+		frappe.get_all(
+			MSG,
+			filters={
+				"conversation": conversation_id,
+				"role": "tool",
+				"seq": [">", seq],
+				"tool_name": ["in", sorted(_DETACHED_MEDIA_TOOLS)],
+			},
+			pluck="name",
+			limit=1,
+		)
+	)
+
+
+def harvest_detached_media(
+	assistant_msg_name: str, conversation_id: str, user: str, run_id: str, turn_start_ms: int
+) -> None:
+	"""Background job: wait for a detached media task's result to land in the session
+	transcript, then attach it to the turn's assistant message through the same path a
+	final's own media takes. Gives up quietly after ``_DETACHED_MEDIA_POLL_TIMEOUT_S``."""
+	try:
+		rels, urls = _harvest_post_yield_media(
+			conversation_id, turn_start_ms, poll=True, timeout_s=_DETACHED_MEDIA_POLL_TIMEOUT_S
+		)
+	except Exception:
+		frappe.log_error(title="chat worker: detached media harvest failed", message=frappe.get_traceback())
+		return
+	if rels or urls:
+		persist_rich_outputs(
+			assistant_msg_name, conversation_id, user, run_id, turn_start_ms, media_rels=rels, media_urls=urls
+		)
+
+
+def _harvest_post_yield_media(
+	conversation_id: str,
+	turn_start_ms: int,
+	*,
+	poll: bool = True,
+	timeout_s: float = _YIELD_MEDIA_POLL_TIMEOUT_S,
+) -> tuple[list[str], list[dict]]:
 	"""Poll the session's display transcript (chat.history) for the deferred-
 	reply yield's actual media - it arrives as separate transcript messages
 	AFTER the continuation's own final, past the point relay_turn_events /
@@ -427,7 +509,7 @@ def _harvest_post_yield_media(conversation_id: str, turn_start_ms: int) -> tuple
 	gateway_url = (settings.agent_url or "").replace("http://", "ws://").replace("https://", "wss://")
 	if not session_key or not gateway_url:
 		return [], []
-	deadline = time.monotonic() + _YIELD_MEDIA_POLL_TIMEOUT_S
+	deadline = time.monotonic() + timeout_s
 	candidates: dict[str, dict] = {}
 	while True:
 		try:
@@ -441,7 +523,7 @@ def _harvest_post_yield_media(conversation_id: str, turn_start_ms: int) -> tuple
 			isinstance(generated_media._parse_session_media_url(item["url"], session_key), tuple)
 			for item in urls
 		)
-		if matches_session or time.monotonic() >= deadline:
+		if matches_session or not poll or time.monotonic() >= deadline:
 			return [], list(candidates.values())
 		time.sleep(_YIELD_MEDIA_POLL_INTERVAL_S)
 
@@ -591,10 +673,11 @@ _PROVIDER_LABEL_TO_AGENT_ID = {
 # (fleet configuration uses model="jarvis-pool"). Bifrost
 # expands it into the pool's failover chain via its catch-all routing rule.
 #
-# The customer plane has to know this name because CLEARING a pin has to be an explicit
-# instruction, not an omission -- see _resolve_model_and_provider. The coupling is soft:
-# llm_proxy's catch-all rule matches `true`, so even if the fleet renamed the virtual
-# model, an unrecognised id would still fall through to the pool chain rather than break.
+# No turn names it any more: an unpinned pool resets the session to the container's default
+# (see _session_model_for), because a bare id is resolved against the wrong provider on
+# the 2026.11 agent runtime. What is left is the name the gateway reports for such a turn, which the
+# usage record keeps as its "pool auto-routed" bucket (chat/usage.py), and the name of the
+# legacy pins the pin sweep clears.
 POOL_VIRTUAL_MODEL = "jarvis-pool"
 
 
@@ -825,26 +908,26 @@ def _session_model_for(conv) -> tuple[str | None, str | None]:
 	already renders the pool primary as ``agents.defaults.model.primary``, so the
 	container's own default IS the model we were copying.
 
-	A Bifrost pool still gets "jarvis-pool" by name: its catch-all rule expands the
-	placeholder into the failover chain server-side, so that is a real routing id rather
-	than a reset.
+	A pool that keeps the Bifrost + cliproxy sidecars resets too. It used to get "jarvis-pool"
+	by name, which Bifrost's catch-all rule expands into the failover chain, and that worked
+	while the placeholder was the only model the container could resolve it against. On
+	the 2026.11 agent runtime a bare id is attached to the first provider that could host it, and a
+	pool that also holds API-key models renders those as their own providers ("anthropic-0",
+	...): the placeholder became "anthropic-0/jarvis-pool" and the first message of every new
+	chat failed with "Unknown model", while a model picked by hand (a real id) worked. The
+	container's own default is already the qualified pool route, with the other legs as its
+	fallbacks, so a reset leaves exactly what the placeholder was meant to name.
 	"""
 	model, provider = _resolve_model_and_provider(conv)
 	if model:
 		return model, provider
 	settings = frappe.get_single("Jarvis Settings")
-	if getattr(settings, "proxy_active", 0) and not has_native_claude_subscription(settings):
-		return POOL_VIRTUAL_MODEL, None  # Bifrost expands it into the chain
-	# A pool with a native Claude-plan leg is NOT a Bifrost chain: fleet renders
-	# Claude as the claude-cli runtime and the ChatGPT leg as the proxy route, and
-	# the agent owns the failover between them (agents.defaults.model.fallbacks).
-	# Pinning "jarvis-pool" here would force every turn onto the proxy leg and,
-	# whenever Claude is the rendered primary, be stored as a USER override that
-	# zeroes the fallback chain -- Claude never answers and nothing fails over.
-	# Reset instead, exactly like the agent-direct pool below.
-	if compute_pool_mode(settings):
-		# agent-direct pool (no sidecar), no pin: RESET rather than name a model, so the
-		# session keeps no override and the container's model.fallbacks chain stays live.
+	if getattr(settings, "proxy_active", 0) or compute_pool_mode(settings):
+		# Any pool, no pin: RESET rather than name a model, so the session keeps no override
+		# and the container's model.fallbacks chain stays live. That holds for the sidecar
+		# shape (naming the placeholder breaks on 2026.11, see above), for a pool with a
+		# native Claude-plan leg (pinning it would force every turn onto the proxy leg and
+		# store a USER override that zeroes the chain), and for an agent-direct pool.
 		return None, None
 	# Direct mode already resolves to settings.llm_model, so "" here means the site has
 	# no model configured at all -- nothing useful to patch. Unchanged behaviour.
@@ -1314,6 +1397,9 @@ class _PreparedPrompt:
 	drained_notes: list = field(default_factory=list)
 	drained_ids: list = field(default_factory=list)
 	shared_parts: tuple[str, str, str] | None = None
+	# The raw (head, rest) around the spot for a history hint line (after the [Context:]
+	# bracket). history_recall.place_hint cleans and checks it only when a hint is placed.
+	hint_split: tuple[str, str] | None = None
 
 
 def assemble_prompt(
@@ -1567,6 +1653,12 @@ def _assemble_prompt(
 				"rather than implying the answer came from the wiki.)"
 			)
 	shared_parts = None
+	# A request-local marker right after the [Context:] bracket (and its ground block): the
+	# spot where a history hint line can go. Never in shared chats (they carry their own
+	# history). It is removed below, so the sent message is the same with or without it.
+	hint_marker = (
+		"" if binding is not None else "\x00history-hint-" + frappe.generate_hash(length=32) + "\x00"
+	)
 	if binding is not None:
 		from jarvis.chat.collaboration_context import history_block
 
@@ -1598,7 +1690,7 @@ def _assemble_prompt(
 		f"[Context: today is {today}{locale_clause}{assistant_name_clause}{persona_clause}; chat user: {_chat_user_identity(chat_user, user_message)}"
 		f"; conv: {conversation_id}{armed_run}{autorun_run}{auto_run}{drafting_clause}{live_draft_clause}{skill_clause}{learned_clause}"
 		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{notes_clause}]"
-		f"{ground_block}"
+		f"{ground_block}{hint_marker}"
 		f"\n\n{user_message or ''}"
 	)
 
@@ -1623,7 +1715,7 @@ def _assemble_prompt(
 	# vision-off PDF text fallback are inlined into user_message and leave
 	# vision_parts empty, so growth is the only signal that the send is big.
 	# Feeds _ack_timeout_s() below.
-	_prompt_chars_before_attachments = len(user_message)
+	_prompt_chars_before_attachments = len(user_message) - len(hint_marker)
 	from jarvis.chat.filebox_source import prepare_attachments as source_attachments
 
 	attachments = source_attachments(conv, attachments)
@@ -1638,7 +1730,13 @@ def _assemble_prompt(
 		prefix, prior, suffix = (directive_filter.clean_added(part) for part in (prefix, prior, suffix))
 		shared_parts = (prefix, prior, suffix)
 		user_message = prefix + _fence_untrusted(prior, "shared transcript") + suffix
+	hint_split = None
+	if hint_marker:
+		head, marker, rest = user_message.partition(hint_marker)
+		user_message = head + rest if marker else user_message
 	user_message = directive_filter.guard_turn_message(typed, user_message)
+	if hint_marker and marker and hint_marker not in rest:
+		hint_split = (head, rest)
 	inlined_prompt_chars = max(0, len(user_message) - _prompt_chars_before_attachments)
 	return _PreparedPrompt(
 		settings=settings,
@@ -1649,6 +1747,7 @@ def _assemble_prompt(
 		drained_notes=drained_notes,
 		drained_ids=drained_ids,
 		shared_parts=shared_parts,
+		hint_split=hint_split,
 	)
 
 
@@ -1900,24 +1999,10 @@ def handle_chat_send(payload: dict) -> None:
 		# exactly like "no session yet" so the block below mints a fresh
 		# one under the CURRENT pairing. The old row is left alone and
 		# stays dead, so a genuinely leaked key is still cut off.
-		if conv.session_key:
-			from jarvis.chat.device import session_device_is_stale
+		from jarvis.chat.device import conversation_session_is_stale
 
-			# Same tolerance as the api.py guard: on a bench whose Jarvis
-			# Chat Session DocType hasn't picked up the chat_device_id
-			# column yet (pre-migrate state, mid-deploy), fall back to ""
-			# (== "not stale") instead of 500ing every chat turn.
-			try:
-				row_device = (
-					frappe.db.get_value(
-						"Jarvis Chat Session", {"session_key": conv.session_key}, "chat_device_id"
-					)
-					or ""
-				).strip()
-			except Exception:
-				row_device = ""
-			if session_device_is_stale(row_device, (settings.chat_device_id or "").strip()):
-				conv.session_key = ""
+		if conversation_session_is_stale(conv.session_key, settings.chat_device_id):
+			conv.session_key = ""
 
 		if not conv.session_key:
 			# First turn of this conversation pays session-create and is the
@@ -2009,8 +2094,12 @@ def handle_chat_send(payload: dict) -> None:
 				# with zero output leaves the prior reply as the newest
 				# transcript message). Best-effort: on failure the
 				# watermark stays 0 and recovery behaves as before.
+				_session_read = None
 				try:
-					_wm_msgs = sess.get_session_messages(conv.session_key, limit=5)
+					_wm_msgs = sess.get_session_messages(
+						conv.session_key, limit=history_recall.SESSION_READ_LIMIT
+					)
+					_session_read = _wm_msgs if isinstance(_wm_msgs, list) else None
 					watermark = max(
 						(
 							((m or {}).get(get_profile().message_metadata_key) or {}).get("seq", 0)
@@ -2026,6 +2115,18 @@ def handle_chat_send(payload: dict) -> None:
 						title="chat: seq watermark capture failed",
 						message=frappe.get_traceback(),
 					)
+				# History hint (fail-open), as the pump's prepare does; marks stored on a
+				# delivered send only.
+				user_message, _history_marks = history_recall.apply_hint(
+					user_message,
+					_ap.hint_split,
+					conversation_id,
+					conv.session_key,
+					_session_read,
+					message_id,
+					path="legacy",
+					run_id=run_id,
+				)
 				managed_attachments = _to_managed_attachments(vision_parts) if vision_parts else None
 				ack_timeout = _ack_timeout_s(len(managed_attachments or []), inlined_prompt_chars)
 				ack_timed_out = False
@@ -2069,6 +2170,9 @@ def handle_chat_send(payload: dict) -> None:
 				# dropping one.
 				if drained_notes and not ack_timed_out:
 					agent_notes.clear(conversation_id, drained_ids)
+				if _history_marks and not ack_timed_out and ack.get("status") != "ok":
+					# Not on a cached replay either: that send carried an earlier prompt.
+					history_recall.store_marks(conversation_id, _history_marks)
 				if ack_timed_out:
 					# Same park-and-recover path as a dropped stream, handled
 					# below AFTER this pool checkout releases the per-gateway
@@ -2190,7 +2294,7 @@ def handle_chat_send(payload: dict) -> None:
 			# just compact sooner - the customer never sees the raw
 			# overflow either way.
 			if "context overflow" in err_text.lower():
-				_mark_recovering(assistant_msg.name)
+				_mark_recovering(assistant_msg.name, compacting=True)
 				_publish_to_user(
 					user,
 					{
@@ -2301,6 +2405,7 @@ def handle_chat_send(payload: dict) -> None:
 			media_rels=terminal.get("media_rels"),
 			media_urls=terminal.get("media_urls"),
 			yield_continuation=bool(terminal.get("yield_continuation")),
+			harvest_history=bool(terminal.get("harvest_history")),
 			marker_stripped=bool(terminal.get("marker_stripped")),
 			marker_count=terminal.get("marker_count"),
 		)
@@ -3436,10 +3541,16 @@ def _mark_errored(assistant_msg_name: str, error: str) -> None:
 	_maybe_apply_llm_switch()
 
 
-def _mark_recovering(assistant_msg_name: str) -> None:
+def _mark_recovering(assistant_msg_name: str, *, compacting: bool = False) -> None:
 	"""Park a managed turn for snapshot recovery instead of erroring: agent
 	is still running/finished and turn_recovery will finalize it from the
-	gateway snapshot. streaming stays 1 (spinner up); no error, no run:error."""
+	gateway snapshot. streaming stays 1 (spinner up); no error, no run:error.
+	``compacting``: the gateway retries the run after compacting its context, so
+	the recovery quick-fail must leave it alone."""
+	if compacting:
+		from jarvis.chat import turn_recovery
+
+		turn_recovery.mark_compacting(assistant_msg_name)
 	frappe.db.set_value(
 		MSG,
 		assistant_msg_name,

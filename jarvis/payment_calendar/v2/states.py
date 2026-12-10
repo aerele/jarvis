@@ -133,8 +133,15 @@ def refresh_overdue(company, key: tuple[str, str], refreshing, *, now=None) -> b
 		now = now if now is not None else now_datetime()
 		ttl = constants.REFRESH_SINCE_TTL_S
 		value = f"{generation}|{now.isoformat()}"
-		frappe.cache.set(redis_key, value, nx=True, ex=ttl)
-		previous = frappe.cache.get(redis_key)
+		frappe.cache.set(  # nosemgrep: frappe-cache-breaks-multitenancy -- index_keys.key adds the site prefix, NX preserves the first timestamp
+			redis_key,
+			value,
+			nx=True,
+			ex=ttl,
+		)
+		previous = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- site refresh key
+			redis_key,
+		)
 		if previous is None:
 			return False
 		recorded, separator, since = previous.decode().partition("|")
@@ -188,9 +195,12 @@ def check_progress(company, now, *, job_id=None, progress=None, heartbeat=None, 
 def compute_failed(company, view, ym, basis) -> bool:
 	"""Check the backoff before the caller starts a read or enqueues a compute job."""
 	try:
-		failed = frappe.cache.get(keys.compute_fail_key(company, view, ym, basis)) is not None
+		marker = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- compute_fail_key is site-prefixed
+			keys.compute_fail_key(company, view, ym, basis),
+		)
 	except _REDIS_ERRORS:
 		raise TemporarilyUnavailable from None
+	failed = marker is not None
 	if failed:
 		metrics.queue_alert("compute_failed", company, "month_compute_in_backoff")
 	return failed

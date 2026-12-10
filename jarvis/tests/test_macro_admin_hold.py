@@ -140,7 +140,7 @@ class TestTheGates(WithColumns):
 		for verb in VERBS:
 			with self.subTest(verb=verb):
 				fn = getattr(macros_admin_api, verb)
-				self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+				self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"])
 				set_request(method="GET", path=f"/api/method/{PATH}{verb}")
 				with self.assertRaises(frappe.PermissionError):
 					is_valid_http_method(fn)
@@ -878,7 +878,7 @@ class TestAdminDelete(HoldBase):
 
 	def test_dismiss_is_post_only_and_takes_a_list(self):
 		fn = macros_api.dismiss_macro_notices
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+		self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"])
 		frappe.set_user(OWNER)
 		# Not JSON, not a list, or a list of anything but names: a ValidationError, not a 500.
 		for names in ({"owner": OWNER}, "NL-0001", '{"a": 1}', "[1, 2]", [None], ["NL-1", 3]):

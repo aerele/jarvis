@@ -209,14 +209,21 @@ def _sync_totals(read, budget):
 
 def _over_budget(read):
 	try:
-		return bool(frappe.cache.get(read.budget_key))
+		marker = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- site-prefixed budget key
+			read.budget_key,
+		)
+		return bool(marker)
 	except RedisError:
 		return False
 
 
 def _remember_over_budget(read):
 	try:
-		frappe.cache.set(read.budget_key, "1", ex=constants.OVER_BUDGET_TTL_S)
+		frappe.cache.set(  # nosemgrep: frappe-cache-breaks-multitenancy -- budget_key uses a site-prefixed company key, set the TTL marker
+			read.budget_key,
+			"1",
+			ex=constants.OVER_BUDGET_TTL_S,
+		)
 	except RedisError:
 		pass
 
@@ -309,7 +316,7 @@ def _totals(query, params, *, statement_seconds=None):
 		FROM ({query}) AS list_rows GROUP BY voucher_type
 	"""
 	if statement_seconds is not None:
-		rows = frappe.db.sql(
+		rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- list builders use fixed SQL and schema index hints, values bound
 			f"SET STATEMENT max_statement_time = %(list_seconds)s FOR {sql}",
 			dict(params, list_seconds=statement_seconds),
 			as_dict=True,
@@ -531,7 +538,7 @@ class _ListRead:
 			args.digest(paging=False),
 			frappe.session.user,
 			self.snap.today.isoformat(),
-			tuple(map(_stable, stamp or ())),
+			tuple(_stable(value) for value in stamp or ()),
 			generation,
 			self.snap.open_state,
 			sorted(getattr(self.snap.updating, "vouchers", ())),
