@@ -215,7 +215,7 @@ def _site_failure() -> str | None:
 	except InvalidVersion:
 		return "frappe_unsupported"
 	minimum = MIN_FRAPPE.get(str(version.major))
-	if minimum is None or version < Version(".".join(map(str, minimum))):
+	if minimum is None or version < Version(".".join(str(part) for part in minimum)):
 		return "frappe_unsupported"
 	wrapper = Path(frappe.__file__).parent / "database" / "duckdb"
 	try:

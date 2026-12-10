@@ -104,8 +104,8 @@ def invoices(company: str, side: str, names, *, meter: RowMeter) -> list[tuple[D
 def last_posting_date(company: str, side: str, name: str, meter: RowMeter) -> date:
 	"""Get the date of the last key in a full page, in the same snapshot as the page."""
 	doctype = INVOICE_DOCTYPE[side]
-	rows = frappe.db.sql(
-		f"SELECT posting_date FROM `tab{doctype}` WHERE name = %s AND company = %s",  # nosemgrep: frappe-sql-format-injection -- closed invoice table
+	rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- INVOICE_DOCTYPE selects the table, name and company are bound
+		f"SELECT posting_date FROM `tab{doctype}` WHERE name = %s AND company = %s",
 		(name, company),
 	)
 	meter.try_charge(len(rows))

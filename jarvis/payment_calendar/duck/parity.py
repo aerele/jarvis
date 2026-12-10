@@ -415,13 +415,10 @@ def _posting_bounds(company, side):
 
 def _month_pool(company, posting):
 	months = {month for low, high in posting.values() for month in _months_between(low, high)}
-	months.update(
-		month
-		for (month,) in frappe.db.sql(
-			f"SELECT month FROM `{book_month.TABLE}` WHERE company = %s", (company,)
-		)
-		if month is not None
+	rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- book_month.TABLE, company bound
+		f"SELECT month FROM `{book_month.TABLE}` WHERE company = %s", (company,)
 	)
+	months.update(month for (month,) in rows if month is not None)
 	return months
 
 
@@ -549,12 +546,12 @@ def _save_result(company, target, outcome, attempt, check_slot):
 				if target.kind == "active":
 					return "stale_target", None, None
 				state.save(lock, row, build._failure("identity_changed"))
-				frappe.db.commit()
+				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- save the identity failure before releasing the bench slot
 				bench_slots.release(company, build._BENCH_KIND)
 				return "stale_target", None, identity
 			fields = _result_fields(target.kind, outcome, attempt)
 			state.save(lock, row, fields)
-			frappe.db.commit()
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- save the parity result before releasing a failed build's slot
 			if fields.get("duck_build_status") == "failed":
 				bench_slots.release(company, build._BENCH_KIND)
 			return outcome, row, None

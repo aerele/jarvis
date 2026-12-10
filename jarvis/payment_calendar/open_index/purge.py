@@ -61,9 +61,9 @@ def purge_in_transaction(company: str, *, recheck=None) -> list[int] | None:
 	"""
 	if not company or not frappe.db.table_exists(DOCTYPE_STATE):
 		return None
-	if not frappe.db.sql(
+	if not frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- STATE_TABLE is constant, company is bound
 		f"SELECT name FROM `{STATE_TABLE}` WHERE name = %s", (company,)
-	):  # nosemgrep: frappe-sql-format-injection -- constant table name
+	):
 		return None
 	locked = frappe.db.sql(
 		f"SELECT build_version, building_version, IFNULL(last_opened, creation), "  # nosemgrep: frappe-sql-format-injection -- constant table name
@@ -78,12 +78,12 @@ def purge_in_transaction(company: str, *, recheck=None) -> list[int] | None:
 		return None
 	versions = _versions(company, (build_version, building_version))
 	names = tuple(name for name in duck_files if name)
-	frappe.db.sql(
+	frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- MONTH_TABLE is constant, company is bound
 		f"DELETE FROM `{MONTH_TABLE}` WHERE company = %s", (company,)
-	)  # nosemgrep: frappe-sql-format-injection -- constant table name
-	frappe.db.sql(
+	)
+	frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- STATE_TABLE is constant, company is bound
 		f"DELETE FROM `{STATE_TABLE}` WHERE name = %s", (company,)
-	)  # nosemgrep: frappe-sql-format-injection -- constant table name
+	)
 	frappe.db.after_commit.add(lambda: _after_commit(company, versions, names))
 	return versions
 
@@ -115,12 +115,12 @@ def retention_drop(cutoff) -> int:
 
 def _retention_candidates(cutoff, cursor, limit):
 	after_cursor = "AND (IFNULL(last_opened, creation), name) > (%s, %s)" if cursor else ""
-	return frappe.db.sql(
+	return frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- fixed cursor clause and STATE_TABLE, all values bound
 		f"""SELECT name, IFNULL(last_opened, creation) FROM `{STATE_TABLE}`
 		WHERE IFNULL(last_opened, creation) < %s AND building_version = 0 {after_cursor}
 		ORDER BY IFNULL(last_opened, creation), name LIMIT %s""",
 		(cutoff, *(cursor or ()), limit),
-	)  # nosemgrep: frappe-sql-format-injection -- fixed filter and table
+	)
 
 
 def _drop_inactive(company, cutoff) -> bool:
@@ -149,8 +149,11 @@ def has_other_states(company: str) -> bool:
 	if not frappe.db.table_exists(DOCTYPE_STATE):
 		return False
 	return bool(
-		frappe.db.sql(f"SELECT name FROM `{STATE_TABLE}` WHERE name != %s LIMIT 1", (company or "",))
-	)  # nosemgrep: frappe-sql-format-injection -- constant table name
+		frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- STATE_TABLE is constant, company is bound
+			f"SELECT name FROM `{STATE_TABLE}` WHERE name != %s LIMIT 1",
+			(company or "",),
+		)
+	)
 
 
 def purge_sitewide_job() -> int:
@@ -164,8 +167,11 @@ def purge_sitewide_job() -> int:
 		return 0
 	frappe.db.rollback()
 	companies = [
-		row[0] for row in frappe.db.sql(f"SELECT name FROM `{STATE_TABLE}` ORDER BY name")
-	]  # nosemgrep: frappe-sql-format-injection -- constant table name
+		row[0]
+		for row in frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- STATE_TABLE is constant
+			f"SELECT name FROM `{STATE_TABLE}` ORDER BY name",
+		)
+	]
 	purged = 0
 	for company in companies:
 		try:
@@ -286,9 +292,9 @@ def _versions(company: str, pointers) -> list[int]:
 	"""
 	versions = {int(version) for version in pointers if version}
 	for table in INDEX_TABLES:
-		rows = frappe.db.sql(
+		rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- table comes from INDEX_TABLES, company is bound
 			f"SELECT DISTINCT build_version FROM `{table}` WHERE company = %s", (company,)
-		)  # nosemgrep: frappe-sql-format-injection -- constant table names
+		)
 		versions.update(int(row[0]) for row in rows if row[0])
 	return sorted(versions)
 
@@ -327,8 +333,8 @@ def delete_build_chunk(table: str, company: str, version: int) -> int:
 	commits. Return the rows found (0: nothing left)."""
 	names = [
 		row[0]
-		for row in frappe.db.sql(
-			f"SELECT name FROM `{table}` WHERE company = %s AND build_version = %s LIMIT %s",  # nosemgrep: frappe-sql-format-injection -- constant table names
+		for row in frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- callers supply INDEX_TABLES entries, all values bound
+			f"SELECT name FROM `{table}` WHERE company = %s AND build_version = %s LIMIT %s",
 			(company, version, DELETE_CHUNK),
 		)
 	]

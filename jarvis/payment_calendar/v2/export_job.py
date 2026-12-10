@@ -395,7 +395,7 @@ def run_export(user, export_id, args, attempt):
 				raise _StopRun
 			args = validate("export_list", **json.loads(record["args"]))
 			run.company = args.company
-			frappe.set_user(user)
+			frappe.set_user(user)  # nosemgrep: frappe-setuser -- claim checks owner, finally restores user
 			previous_lang = frappe.local.lang
 			job = getattr(frappe.local, "job", None)
 			if job is not None:
@@ -412,7 +412,7 @@ def run_export(user, export_id, args, attempt):
 			run.publish()
 			run.heartbeat.check()
 			pcal_gate.require_ledger(run.company, user, lock=True)
-			frappe.db.commit()
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- commit the File under the ledger lock before marking the export complete
 		run.complete(count, record["expires_at"])
 	except _StopRun:
 		if run is not None:
@@ -519,7 +519,12 @@ def enqueue_revocation(user):
 	"""Queue one waiting revocation per user, even when an import commits each row."""
 	key = _revocation_key(user)
 	token = token_hex(16)
-	if not frappe.cache.set(key, token, nx=True, ex=_REVOKE_QUEUE_TTL_S):
+	if not frappe.cache.set(  # nosemgrep: frappe-cache-breaks-multitenancy -- make_key adds the site prefix, NX and TTL deduplicate the job
+		key,
+		token,
+		nx=True,
+		ex=_REVOKE_QUEUE_TTL_S,
+	):
 		return
 	try:
 		jobs.enqueue_export_revocation(user, token)
@@ -1291,7 +1296,7 @@ def _delete_export(candidate, *, revoke=False):
 		frappe.db.after_commit.add(partial(_best_effort, _remove_exact_path, path, file.file_url))
 	else:
 		frappe.db.after_commit.add(partial(_remove_exact_path, path, file.file_url))
-	frappe.db.commit()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- commit each File deletion before its after-commit disk cleanup
 	return int(shared_hash)
 
 

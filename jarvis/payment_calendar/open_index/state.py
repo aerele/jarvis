@@ -194,13 +194,20 @@ class SeenSet:
 
 def get(company: str) -> IndexState | None:
 	"""The state of `company` by primary key (named columns, no seen-set), or None."""
-	rows = frappe.db.sql(f"SELECT {_column_list()} FROM `{TABLE}` WHERE name = %s", (company,), as_dict=True)
+	rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- TABLE and STATE_COLUMNS, company bound
+		f"SELECT {_column_list()} FROM `{TABLE}` WHERE name = %s",
+		(company,),
+		as_dict=True,
+	)
 	return IndexState.from_row(rows[0]) if rows else None
 
 
 def get_seen(company: str) -> SeenSet:
 	"""The seen-set of `company`. No row, NULL or damaged text: a dropped set."""
-	rows = frappe.db.sql(f"SELECT seen_set FROM `{TABLE}` WHERE name = %s", (company,))
+	rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- TABLE, company bound
+		f"SELECT seen_set FROM `{TABLE}` WHERE name = %s",
+		(company,),
+	)
 	return SeenSet.decode(rows[0][0]) if rows else SeenSet.dropped_set()
 
 
@@ -241,7 +248,7 @@ def company_exists(company: str) -> bool:
 def begin_write(lock: Lock) -> IndexState:
 	"""Open the writer transaction: lock the state row and check the epoch (A5). Raises `LockLost`."""
 	lock.assert_held()
-	rows = frappe.db.sql(
+	rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- TABLE and STATE_COLUMNS are constants, company is bound
 		f"SELECT {_column_list()} FROM `{TABLE}` WHERE name = %s FOR UPDATE",
 		(lock.company,),
 		as_dict=True,

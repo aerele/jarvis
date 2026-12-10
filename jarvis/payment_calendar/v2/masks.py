@@ -239,7 +239,9 @@ def _index_types(company, side, source, build):
 	generation = sha256(repr(stamp).encode()).hexdigest()
 	key = company_key(company, "candidate-types", side, source, build, generation)
 	try:
-		cached = frappe.cache.get(key)
+		cached = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- company_key adds the site prefix
+			key,
+		)
 	except RedisError:
 		cached = None
 	if cached is not None:
@@ -248,7 +250,11 @@ def _index_types(company, side, source, build):
 	doctypes = _read_index_types(company, side, source, build)
 	if snapshot.stamp(company) == stamp:
 		try:
-			frappe.cache.set(key, json.dumps(sorted(doctypes)), ex=constants.CANDIDATE_TYPES_TTL_S)
+			frappe.cache.set(  # nosemgrep: frappe-cache-breaks-multitenancy -- company_key adds the site prefix, store raw JSON with a TTL
+				key,
+				json.dumps(sorted(doctypes)),
+				ex=constants.CANDIDATE_TYPES_TTL_S,
+			)
 		except RedisError:
 			pass
 	return doctypes

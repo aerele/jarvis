@@ -125,8 +125,8 @@ def invoice_page(company: str, doctype: str, after: str) -> list[str]:
 
 def invoice_count(company: str) -> int:
 	return sum(
-		frappe.db.sql(
-			f"SELECT COUNT(*) FROM `tab{doctype}` WHERE company = %s AND docstatus = 1",  # nosemgrep: frappe-sql-format-injection -- doctype comes from INVOICE_DOCTYPE
+		frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- INVOICE_DOCTYPE selects the table, company is bound
+			f"SELECT COUNT(*) FROM `tab{doctype}` WHERE company = %s AND docstatus = 1",
 			(company,),
 		)[0][0]
 		for doctype in INVOICE_DOCTYPE.values()

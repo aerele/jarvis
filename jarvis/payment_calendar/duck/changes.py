@@ -219,8 +219,8 @@ class _Scan:
 		timeout = (
 			"SET STATEMENT max_statement_time = %(statement_s)s FOR " if self.scan_cap is not None else ""
 		)
-		return frappe.db.sql(
-			f"{timeout}SELECT {columns} FROM {table_range}{filters} LIMIT %(limit)s",  # nosemgrep: frappe-sql-format-injection -- fixed columns, ranges and filters; bound data
+		return frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- fixed scan clauses and schema index hints, all values bound
+			f"{timeout}SELECT {columns} FROM {table_range}{filters} LIMIT %(limit)s",
 			{**params, "limit": limit, "statement_s": SYNC_STATEMENT_S},
 			as_dict=True,
 		)

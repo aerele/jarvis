@@ -76,8 +76,11 @@ def janitor() -> int:
 	"""Delete the rows of every stale build of every company, then the orphans. Return the rows deleted."""
 	frappe.db.rollback()
 	companies = [
-		row[0] for row in frappe.db.sql(f"SELECT name FROM `{STATE_TABLE}`")
-	]  # nosemgrep: frappe-sql-format-injection -- constant table name
+		row[0]
+		for row in frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- STATE_TABLE is constant
+			f"SELECT name FROM `{STATE_TABLE}`",
+		)
+	]
 	return sum(janitor_company(company) for company in companies) + sweep_orphans()
 
 
@@ -129,7 +132,7 @@ def sweep_orphans(*, requeue=jobs.enqueue_janitor_retry) -> int:
 		for table in INDEX_TABLES:
 			while state.get(company) is None:
 				count = delete_build_chunk(table, company, version)
-				frappe.db.commit()
+				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist each orphan delete and recheck state in a fresh transaction
 				if not count:
 					break
 				deleted += count
@@ -248,7 +251,7 @@ class _Replay:
 		checkpoint["deferred"] = checkpoint.get("deferred", 0) + count
 		state.save(lock, row, {"rebuild_checkpoint": checkpoint})
 		lock.assert_held()
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- save the deferred count for later replay and flip
 
 	# -- window recompute (BN-31) -------------------------------------------------------------
 
@@ -335,7 +338,7 @@ class _SideWindow:
 		]
 		state.save(self.lock, row, {"rebuild_checkpoint": checkpoint, **self._columns(row, window)})
 		self.lock.assert_held()
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- save the recomputed window and mark its side complete together
 
 	def _window(self) -> list | None:
 		counts: dict[int, int] = {}
@@ -358,7 +361,7 @@ class _SideWindow:
 			state.begin_write(self.lock)
 			writer.apply(self.lock, self.company, self.build_version, result)
 			self.lock.assert_held()
-			frappe.db.commit()
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- save each outlier batch and release its state row lock
 
 	def _columns(self, row: state.IndexState, window: list | None) -> dict:
 		current = {
@@ -388,7 +391,7 @@ class _Flip:
 	def run(self) -> None:
 		state.save(self.lock, self.row, self._fields())
 		self.lock.assert_held()  # a lost lock stops here, before the commit
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish the new active build before queueing cleanup and reconcile
 		jobs.enqueue_janitor(self.row.company)  # the old build's rows go in the janitor job (BN-37)
 		if self.checkpoint.get("deferred"):
 			jobs.enqueue_reconcile(self.row.company, False)  # the large parties the replay left out (BN-41)
@@ -457,8 +460,8 @@ class _Flip:
 
 	def _index_rows(self) -> int:
 		"""Counted, not summed: a count cannot drift from the rows that really are in the build."""
-		return frappe.db.sql(
-			f"SELECT COUNT(*) FROM `{writer.ITEM_TABLE}` WHERE company = %s AND build_version = %s",  # nosemgrep: frappe-sql-format-injection -- constant table name
+		return frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- writer.ITEM_TABLE is constant, company and version are bound
+			f"SELECT COUNT(*) FROM `{writer.ITEM_TABLE}` WHERE company = %s AND build_version = %s",
 			(self.row.company, self.row.building_version),
 		)[0][0]
 
@@ -511,9 +514,9 @@ def _versions_of(company: str, exclude: set) -> list[tuple[str, int]]:
 	"""(table, build_version) pairs of the company that are not in `exclude`, read now."""
 	pairs = []
 	for table in INDEX_TABLES:
-		rows = frappe.db.sql(
+		rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- table comes from INDEX_TABLES, company is bound
 			f"SELECT DISTINCT build_version FROM `{table}` WHERE company = %s", (company,)
-		)  # nosemgrep: frappe-sql-format-injection -- constant table names
+		)
 		pairs += [(table, row[0]) for row in rows if row[0] not in exclude]
 	return pairs
 
@@ -523,7 +526,10 @@ def _captured_pairs() -> set[tuple[str, int]]:
 	pairs = set()
 	for table in INDEX_TABLES:
 		pairs |= {
-			tuple(row) for row in frappe.db.sql(f"SELECT DISTINCT company, build_version FROM `{table}`")
-		}  # nosemgrep: frappe-sql-format-injection -- constant table names
+			tuple(row)
+			for row in frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- table comes from INDEX_TABLES
+				f"SELECT DISTINCT company, build_version FROM `{table}`",
+			)
+		}
 	frappe.db.rollback()
 	return {pair for pair in pairs if state.get(pair[0]) is None}
