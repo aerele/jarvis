@@ -121,7 +121,9 @@ def lookup(binding, sort):
 		if header is None:
 			jobs.require_read_job_available(_failure_key(binding))
 			lease = keys.key_list_lease_key(binding.args.company, binding.digest, sort)
-			if not frappe.cache.get(lease):
+			if not frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- key_list_lease_key is site-prefixed
+				lease,
+			):
 				jobs.enqueue_key_list(binding.args.company, binding, sort)
 			return None
 		data = json.loads(header[_HEADER_BYTES:])
@@ -156,7 +158,13 @@ def build(company, binding, sort, *, lease_token=None):
 		published = (binding.key, binding.capacity_key) if binding.capacity_key else (binding.key,)
 		if not owned or not leases.hold(lease, token, ttl) or frappe.cache.exists(*published):
 			return
-		saved = frappe.cache.get(checkpoint) if lease_token else None
+		saved = (
+			frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- company_key adds the site prefix, read the raw build checkpoint
+				checkpoint,
+			)
+			if lease_token
+			else None
+		)
 		result = snapshot.consistent(company, lambda: _build_slice(binding, saved, deadline))
 		if result is None:
 			return
@@ -169,7 +177,12 @@ def build(company, binding, sort, *, lease_token=None):
 		final = (binding.capacity_key or binding.key) if data["too_large"] else binding.key
 		target = final if complete else checkpoint
 		stored = _store(company, target, final, checkpoint, lease, token, value)
-		if not stored and frappe.cache.get(lease) == token.encode() and not frappe.cache.exists(*published):
+		if (
+			not stored
+			and frappe.cache.get(lease)  # nosemgrep: frappe-cache-breaks-multitenancy -- site-prefixed lease
+			== token.encode()
+			and not frappe.cache.exists(*published)
+		):
 			raise TemporarilyUnavailable
 		if complete and stored:
 			jobs.clear_read_job_failure(failure)
@@ -232,7 +245,7 @@ class _Slice:
 				return cls(
 					bytearray(saved[end:]),
 					data["count"],
-					list(map(dec, data["amounts"])),
+					[dec(amount) for amount in data["amounts"]],
 					set(data["types"]),
 					data["anchor"],
 				)
@@ -269,7 +282,7 @@ def _build_slice(binding, saved, deadline):
 	version = sha256(
 		_canonical_json(
 			[
-				list(map(lists._stable, state_stamp)) if state_stamp else None,
+				[lists._stable(value) for value in state_stamp] if state_stamp else None,
 				sorted(getattr(snap.updating, "vouchers", ())),
 				snap.open_state,
 			]
@@ -398,7 +411,7 @@ def seek_clause(read, sort, order, anchor, params, *, reverse=False):
 
 
 def _totals(data):
-	return ListTotals(data["count"], *map(dec, data["amounts"]), frozenset(data["types"]))
+	return ListTotals(data["count"], *(dec(amount) for amount in data["amounts"]), frozenset(data["types"]))
 
 
 def _encode(data, records):

@@ -144,7 +144,7 @@ def enqueue_purge_rows(company: str, versions) -> bool:
 	is not dropped as a duplicate of the first.
 	"""
 	ordered = sorted({int(version) for version in versions})
-	suffix = sha256(",".join(map(str, ordered)).encode()).hexdigest()[:_VERSIONS_HASH_CHARS]
+	suffix = sha256(",".join(str(version) for version in ordered).encode()).hexdigest()[:_VERSIONS_HASH_CHARS]
 	return _enqueue(
 		"purge_rows",
 		"purge_rows",

@@ -79,7 +79,7 @@ def _work():
 	months = {company: _months(company, now) for company in _active_companies(now - ACTIVE_FOR)}
 	return [
 		(company, ordered[turn], basis)
-		for turn in range(max(map(len, months.values()), default=0))
+		for turn in range(max((len(ordered) for ordered in months.values()), default=0))
 		for company, ordered in months.items()
 		if turn < len(ordered)
 		for basis in _BASES
@@ -87,13 +87,11 @@ def _work():
 
 
 def _active_companies(since):
-	return [
-		name
-		for (name,) in frappe.db.sql(
-			f"SELECT name FROM `{state.TABLE}` WHERE last_opened >= %s ORDER BY last_opened, name",
-			(since,),
-		)
-	]
+	rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- state.TABLE, date bound
+		f"SELECT name FROM `{state.TABLE}` WHERE last_opened >= %s ORDER BY last_opened, name",
+		(since,),
+	)
+	return [name for (name,) in rows]
 
 
 def _months(company, now):
@@ -112,7 +110,9 @@ def _months(company, now):
 
 def _warm_basis(company, ym, basis):
 	try:
-		if frappe.cache.get(keys.compute_lease_key(company, CALENDAR_VIEW, ym, basis)):
+		if frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- compute_lease_key adds the site prefix, read the worker lease
+			keys.compute_lease_key(company, CALENDAR_VIEW, ym, basis),
+		):
 			return
 		current = state.get(company)
 		if (

@@ -151,13 +151,18 @@ def _live(company, side, basis, ym, snap, budget):
 	try:
 		_check_backoff(company, ym, basis)
 		job_id = jobs.compute_job_id(company, CALENDAR_VIEW, ym, basis)
-		if frappe.cache.get(keys.compute_lease_key(company, CALENDAR_VIEW, ym, basis)) or jobs.get_job_status(
-			job_id
-		) in (JobStatus.QUEUED, JobStatus.STARTED):
+		if (
+			frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- compute_lease_key adds the site prefix, read the worker lease
+				keys.compute_lease_key(company, CALENDAR_VIEW, ym, basis),
+			)
+			or jobs.get_job_status(job_id) in (JobStatus.QUEUED, JobStatus.STARTED)
+		):
 			return BookAnswer("job", None, "calculating", job_id)
 		generation = book_cache.generation_for(company, snap, ym)
 		memo = _memo_key(company, ym, basis, snap, generation)
-		if frappe.cache.get(memo):
+		if frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- over_budget_key is site-prefixed
+			memo,
+		):
 			return None
 	except (TemporarilyUnavailable, *_REDIS_ERRORS) as exc:
 		# The failure-key reader maps Redis connection errors to the API error.
@@ -232,7 +237,11 @@ def _memo_key(company, ym, basis, snap, generation):
 def _remember(memo):
 	if memo is not None:
 		try:
-			frappe.cache.set(memo, "1", ex=constants.OVER_BUDGET_TTL_S)
+			frappe.cache.set(  # nosemgrep: frappe-cache-breaks-multitenancy -- over_budget_key is site-prefixed
+				memo,
+				"1",
+				ex=constants.OVER_BUDGET_TTL_S,
+			)
 		except _REDIS_ERRORS:
 			pass
 

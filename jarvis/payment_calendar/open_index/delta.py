@@ -479,7 +479,7 @@ class _Slice:
 				frappe.db.after_commit.add(lambda: _enqueue_duck_turn(self.company))
 		if start and rebuild.start_rebuild(self.company, "side_first_invoice", lock=self.lock):
 			return REBUILD_STARTED  # the start committed this slice
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- save the delta slice before its after-commit jobs run
 		if not more:
 			return DONE
 		return CONTINUE if over else _MORE

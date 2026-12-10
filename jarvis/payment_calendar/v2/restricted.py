@@ -161,7 +161,7 @@ def run(user, company, op, args, key):
 		slot = leases.hold_any(keys.restricted_slot_keys(), token, constants.RESTRICTED_SLOT_TTL_S)
 		if slot is None:
 			return
-		frappe.set_user(user)
+		frappe.set_user(user)  # nosemgrep: frappe-setuser -- verified job actor, restored in finally
 		timeout = frappe.db.sql("SELECT @@SESSION.max_statement_time")[0][0]
 		frappe.db.sql("SET SESSION max_statement_time = %s", (constants.STATEMENT_MAX_S,))
 		refresh_actor_access()
@@ -214,7 +214,7 @@ def run(user, company, op, args, key):
 						frappe.db.sql("SET SESSION max_statement_time = %s", (timeout,))
 		finally:
 			try:
-				frappe.set_user(previous)
+				frappe.set_user(previous)  # nosemgrep: frappe-setuser -- restore the worker user in finally
 				if slot is not None:
 					redis_slots.release(slot, token)
 			finally:
@@ -246,7 +246,7 @@ def sales_person_scope(user) -> SalesPersonScope | None:
 		return None
 	parents = []
 	for parenttype in _SALES_TYPES:
-		people = tuple(filter(None, get_allowed_docs_for_doctype(permissions, parenttype)))
+		people = tuple(person for person in get_allowed_docs_for_doctype(permissions, parenttype) if person)
 		parents.append(
 			frozenset(
 				name
@@ -283,7 +283,9 @@ def visible_rows(company, side, rows, scope):
 
 def _answer(gate, op, args, today, key):
 	stamp = _data_stamp(gate.company, op, args)
-	raw = frappe.cache.get(key)
+	raw = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- restricted_key is site-prefixed
+		key,
+	)
 	if raw is not None:
 		result = json.loads(raw)
 		stored = result.get("stamp")
@@ -886,7 +888,7 @@ class _RestrictedRead:
 		remaining = constants.RESTRICTED_READ_MAX_ROWS
 		while True:
 			params["batch"] = min(PS_PARENT_CHUNK, remaining + 1)
-			batch = frappe.db.sql(
+			batch = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- fixed invoice table, party column and filters, all values bound
 				f"""SELECT %(doctype)s AS voucher_type, inv.name AS voucher_no,
 					%(party_type)s AS party_type, inv.{party_field} AS party, inv.is_return
 				FROM `tab{doctype}` inv
@@ -907,7 +909,7 @@ class _RestrictedRead:
 
 	def read_rows(self, query, params):
 		cap = constants.RESTRICTED_READ_MAX_ROWS
-		rows = frappe.db.sql(
+		rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- invoice book and projection SQL use fixed clauses and schema hints, values bound
 			f"{query} LIMIT %(restricted_limit)s",
 			dict(params, restricted_limit=cap + 1),
 			as_dict=True,

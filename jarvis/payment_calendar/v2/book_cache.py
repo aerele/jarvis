@@ -159,18 +159,22 @@ def lookup(company, snap, token, month, basis) -> Hit | Stale | Miss:
 	pointer = keys.pointer_key(company, token, fingerprint, month, basis)
 	key = keys.book_key(company, token, fingerprint, month, basis, generation)
 	try:
-		raw = frappe.cache.get(key)
+		raw = frappe.cache.get(key)  # nosemgrep: frappe-cache-breaks-multitenancy -- site key from book_key
 		if raw is not None:
 			return Hit(_read_value(company, key, raw))
 		for _ in range(2):
-			current = frappe.cache.get(pointer)
+			current = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- pointer_key is site-prefixed
+				pointer,
+			)
 			if current is None:
 				break
 			pointed_generation = int(current)
 			if pointed_generation > generation:
 				break
 			key = keys.book_key(company, token, fingerprint, month, basis, pointed_generation)
-			raw = frappe.cache.get(key)
+			raw = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- book_key adds the site prefix
+				key,
+			)
 			if raw is not None:
 				value = _read_value(company, key, raw)
 				return Hit(value) if pointed_generation == generation else Stale(value)
@@ -210,7 +214,9 @@ def lookup_first_fill(company, snap, month, basis) -> Hit | Stale | Miss:
 		return Miss()
 	key = keys.first_fill_book_key(company, snap.state.building_version, month, basis)
 	try:
-		raw = frappe.cache.get(key)
+		raw = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- first_fill_book_key is site-prefixed
+			key,
+		)
 		if raw is None:
 			return Miss()
 		size = 2 * _STAMP_WIDTH

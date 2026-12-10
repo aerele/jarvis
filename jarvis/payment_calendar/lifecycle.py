@@ -84,7 +84,7 @@ def enqueue_retained_export_revocations():
 		owners = frappe.get_all(
 			"File", filters=export_file_filters(), distinct=True, pluck="owner", order_by="owner"
 		)
-		for actor in filter(None, owners):
+		for actor in (owner for owner in owners if owner):
 			_schedule_export_revocation(actor)
 	except Exception as exc:
 		_queue_export_revocation_error("migrate", exc)
