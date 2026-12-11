@@ -71,20 +71,6 @@ class _IoPumpCase(_PumpTestCase):
 	def setUp(self):
 		super().setUp()
 		self._cert: tp.TempCert | None = None
-		self._peers: list[tp.Peer] = []
-		self._socks: list = []
-
-	def tearDown(self):
-		super().tearDown()
-		for p in self._peers:
-			p.stop()
-		for s in self._socks:
-			try:
-				s.close()
-			except OSError:
-				pass
-		if self._cert is not None:
-			self._cert.cleanup()
 
 	def _seed_ready(self, conv, rid, message="hi"):
 		seed = self._mk_msg(conv)
@@ -124,11 +110,13 @@ class _IoPumpCase(_PumpTestCase):
 	def _socket_mux(self, *, mode="tls13", bufsize=None, on_message=None, **peer_kw):
 		if self._cert is None:
 			self._cert = tp.TempCert()
+			self.addCleanup(self._cert.cleanup)
 		cli, srv, _ = tp.make_pair(mode, self._cert, bufsize=bufsize)
-		self._socks.append(srv)
+		self.addCleanup(cli.close)
+		self.addCleanup(srv.close)
 		peer = tp.Peer(srv, on_message=on_message, **peer_kw)
-		self._peers.append(peer)
 		peer.start()
+		self.addCleanup(peer.stop)
 		sess = AgentSession(tp.client_ws(cli), None)
 		return sess, peer
 
@@ -215,6 +203,7 @@ class TestSendNotStartedAfterClaim(_IoPumpCase):
 
 		holder = threading.Thread(target=hold_lock, daemon=True)
 		holder.start()
+		self.addCleanup(holder.join, 10)
 		self.assertTrue(held.wait(2))
 		published = _PublishLog()
 		telemetry: list = []

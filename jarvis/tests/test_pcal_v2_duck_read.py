@@ -47,6 +47,7 @@ from jarvis.payment_calendar.v2 import (
 from jarvis.payment_calendar.v2.constants import DUCK_MISS_CODES, SYNC_ROWS_MAX
 from jarvis.payment_calendar.v2.overview import note_metrics
 from jarvis.tests import pcal_v2_fixtures
+from jarvis.tests._duckdb import close_default_connection
 from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site, require_calendar_test_site
 from jarvis.tests.payment_calendar_test_keys import use_test_key
@@ -68,6 +69,8 @@ NAME = "a" * 32 + ".duckdb"
 NONCE = "b" * 32
 IDENTITY = gate.Identity("pcal-test", "token", "settings", 2, "test-digest")
 SAMPLE = month_book.BookSums(1, EXACT, EXACT, EXACT)
+
+tearDownModule = close_default_connection
 
 
 def _row(**overrides):
