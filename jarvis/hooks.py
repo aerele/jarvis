@@ -298,9 +298,6 @@ scheduler_events = {
 			"jarvis.triggers.llm_action.release_held",
 		],
 		"*/5 * * * *": [
-			# Payment Calendar cache: janitor, then enqueue the refreshes that are due. It only
-			# enqueues; with the cache off and no cache rows it returns after one Singles read.
-			"jarvis.payment_calendar.cache.tick",
 			# Document Intake: start Queued files whose job was lost or found no slot.
 			"jarvis.intake.worker.pump",
 			"jarvis.chat.stale_scan.scan_and_mark_errored",
@@ -467,9 +464,6 @@ scheduler_events = {
 			"jarvis.payment_calendar.v2.schedule.pcal_daily",
 			"jarvis.payment_calendar.v2.schedule.pcal_parity_due",
 		],
-		# Payment Calendar shadow (S2): starts or resumes the night's reader-vs-today comparison, 02:00-05:59
-		# site time. ONE entry: Frappe keeps one Scheduled Job Type per method, so a second one would replace it.
-		"*/15 2-5 * * *": ["jarvis.payment_calendar.shadow.dispatch"],
 		"*/15 * * * *": [
 			# Behavioural pattern learning tick. Hooks cron is app-static
 			# (per-site rows are reset on migrate), so the window is
@@ -1263,7 +1257,7 @@ persistent_cache_keys = [
 	"jarvis:connection_heal:",  # The one-heal-a-minute latch, the no-progress backoff and the health notes.
 	"jarvis:pairing_proof:",  # One-time site-proof nonces: 600 s TTL must survive watchdog clears.
 	"jarvis:key_resync:",  # The 10-minute stale-key self-heal throttle must survive the 5-minute clear.
-	"jarvis:pcal:",  # Financial snapshots retain bounded TTLs across watchdog cache clears.
+	"jarvis:pcal:",  # kept: batch-permission breaker, errlog, site day counters and srcdefs keys live under this prefix
 	"jarvis:query:",  # Saved result IDs retain their own 24-hour TTL across cache clears.
 	"jarvis:llm_switch",
 	"jarvis:macro_reconcile",
@@ -1337,9 +1331,7 @@ for _cache_doctype in _PCAL_CACHE_DOCTYPES + _PCAL_INDEX_DOCTYPES:
 	has_permission[_cache_doctype] = "jarvis.permissions.deny_cache_table_permission"
 	permission_query_conditions[_cache_doctype] = "jarvis.permissions.deny_cache_table_query_conditions"
 
-# A Company delete or rename, and a Transaction Deletion Record, purge the company's cache rows. The handlers
-# run with transaction control off, bump the purge epoch in the caller's transaction and queue the purge job
-# after the commit. With the cache off they do nothing. `_merge_doc_event` keeps the handlers already there.
+# Company and Transaction Deletion Record hooks purge the open-item index.
 _PCAL_LIFECYCLE = "jarvis.payment_calendar.lifecycle"
 _merge_doc_event(doc_events.setdefault("Company", {}), "on_trash", f"{_PCAL_LIFECYCLE}.on_company_trash")
 _merge_doc_event(doc_events.setdefault("Company", {}), "after_rename", f"{_PCAL_LIFECYCLE}.on_company_rename")
@@ -1350,15 +1342,4 @@ for _tdr_event in ("on_submit", "on_change"):
 		f"{_PCAL_LIFECYCLE}.on_deletion_record",
 	)
 
-# Other modules (card keys of a later release) add paths here. Each is called as `fn(digest)` by the purge, the Company and
-# Transaction Deletion Record handlers, the janitor and `before_uninstall`. Contract: Redis only, no database.
-pcal_cache_purge = []
-
-# Other modules (card counters of a later release) add sections to `cache_status`. Each path is called with no argument and
-# returns a dict that is merged under `sections`.
-pcal_cache_status_sections = []
-
-# Uninstall: delete this site's `jarvis:pcal:cache:*` keys (never the bench-wide slot keys) and tell the purge
-# hooks. The tables go with the app's DocTypes.
-before_uninstall = ["jarvis.payment_calendar.lifecycle.before_uninstall"]
 after_uninstall = ["jarvis.payment_calendar.duck.files.remove_all_after_uninstall"]

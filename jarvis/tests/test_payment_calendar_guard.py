@@ -1,4 +1,4 @@
-"""Payment Calendar S4b: `guard`, the one error policy of the cache's housekeeping.
+"""Check the Payment Calendar guard with real database errors.
 
 The errors here are the real ones: MariaDB 1054 (an unknown column), 1969 (the statement time limit) and a real
 lock wait (1205) from a second connection. Nothing in `guard` is patched.
@@ -8,6 +8,7 @@ Run ONLY on the test site:
 """
 
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
@@ -15,9 +16,16 @@ from rq.timeouts import JobTimeoutException
 
 from jarvis.payment_calendar import guard
 from jarvis.tests.race_harness import other_connection
-from jarvis.tests.test_payment_calendar_cache_refresh import real_statement_timeout
 
-LOCK_TABLE = "tabJarvis Payment Calendar Cache Head"
+
+def real_statement_timeout() -> Exception:
+	"""The error MariaDB raises when `max_statement_time` stops a statement (1969), taken from the server itself."""
+	try:
+		with frappe.db.execution_timeout(1):
+			frappe.db.sql("select sleep(3)")
+	except Exception as exc:
+		return exc
+	raise AssertionError("the server did not stop the statement")
 
 
 def statement_error() -> Exception:
@@ -30,29 +38,26 @@ def statement_error() -> Exception:
 
 
 def lock_wait_error() -> Exception:
-	"""A real lock wait: a second connection holds the row, this one waits one second and Frappe raises."""
-	name = "pcal-guard-lock"
-	frappe.db.sql(f"delete from `{LOCK_TABLE}` where name=%s", (name,))
-	frappe.db.sql(
-		f"insert into `{LOCK_TABLE}` (name, creation, modified, company, side) values (%s, now(6), now(6), 'x', 'Bank')",
-		(name,),
-	)
-	frappe.db.commit()
+	"""Hold a row lock in a second connection until the caller times out."""
+	table = f"pcal_guard_lock_{uuid4().hex}"
+	frappe.db.sql(f"CREATE TABLE `{table}` (id INT PRIMARY KEY, counter INT) ENGINE=InnoDB")
 	try:
+		frappe.db.sql(f"INSERT INTO `{table}` VALUES (1, 0)")
+		frappe.db.commit()
 		with other_connection() as other:
-			other.sql(f"select name from `{LOCK_TABLE}` where name=%s for update", (name,))
-			frappe.db.sql("set session innodb_lock_wait_timeout=1")
+			other.sql(f"SELECT id FROM `{table}` WHERE id = 1 FOR UPDATE")
+			original_timeout = frappe.db.sql("SELECT @@session.innodb_lock_wait_timeout")[0][0]
+			frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 1")
 			try:
-				frappe.db.sql(f"update `{LOCK_TABLE}` set side='Payable' where name=%s", (name,))
+				frappe.db.sql(f"UPDATE `{table}` SET counter = 1 WHERE id = 1")
 			except Exception as exc:
 				return exc
 			finally:
-				frappe.db.sql("set session innodb_lock_wait_timeout=50")
+				frappe.db.sql("SET SESSION innodb_lock_wait_timeout = %s", (original_timeout,))
 		raise AssertionError("the server did not time the lock wait out")
 	finally:
 		frappe.db.rollback()
-		frappe.db.sql(f"delete from `{LOCK_TABLE}` where name=%s", (name,))
-		frappe.db.commit()
+		frappe.db.sql(f"DROP TABLE `{table}`")
 
 
 class TestRealErrors(FrappeTestCase):
