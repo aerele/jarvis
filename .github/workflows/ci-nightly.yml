@@ -33,7 +33,9 @@ jobs:
 
   tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # One unsharded job: the PR CI splits the same suite eight ways at 10-14 min each, so
+    # 45 min cancelled every run that reached the tests. It runs once a night; time is cheap.
+    timeout-minutes: 180
 
     services:
       mariadb:
