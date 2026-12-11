@@ -207,6 +207,7 @@ def rotate_dormant_sessions() -> dict:
 		"skipped": 0,
 		"errors": 0,
 		"timeouts": 0,
+		"busy": 0,
 	}
 	budget = BATCH_MAX
 	deadline = time.monotonic() + SWEEP_DEADLINE_S
@@ -243,17 +244,24 @@ def rotate_dormant_sessions() -> dict:
 
 
 def _report_unanswered_deletes(summary: dict) -> None:
-	"""One Error Log when deletes timed out and the run got nowhere: none succeeded, or
-	the run hit its deadline (slow keys re-selected first every hour would starve it).
+	"""One Error Log when deletes timed out or were refused as busy and the run got
+	nowhere: none succeeded, or the run hit its deadline (slow keys re-selected first
+	every hour would starve it).
 
 	A timed-out delete usually still finishes in the agent, and the next run confirms
-	it as "not found", so a timeout alone is not logged per key."""
+	it as "not found"; a busy refusal ("changed before deletion") is retried by the next
+	run. Neither is an Error Log per key. A busy key in a run where other deletes
+	succeed is therefore not in this log; each busy refusal writes one info line to the
+	``jarvis.session_lifecycle`` log instead (``_delete_gateway_session``)."""
+	timeouts = summary["timeouts"]
+	busy = summary.get("busy", 0)
 	done = summary["sessions_freed"] + summary["empty_reaped"] + summary["orphans_reaped"]
-	if summary["timeouts"] and (not done or summary.get("stopped") == "deadline"):
+	if (timeouts + busy) and (not done or summary.get("stopped") == "deadline"):
 		frappe.log_error(
+			# The title predates the busy count; ops filters match it, so it stays.
 			title="session_lifecycle: sessions.delete timed out",
 			message=(
-				f"{summary['timeouts']} delete(s) timed out, {done} succeeded, "
+				f"{timeouts} delete(s) timed out, {busy} refused as busy, {done} succeeded, "
 				f"run stopped: {summary.get('stopped') or 'no'}."
 			),
 		)
@@ -505,6 +513,8 @@ def _delete_gateway_session(sess, session_key: str, summary: dict, deadline: flo
 
 	- Already gone: success (self-heals a crash between delete and commit).
 	- Timed out: counted, not logged per key; it usually finishes in the agent anyway.
+	- The session changed while it was being deleted (the agent says "Retry"): counted,
+	  not logged; the next run tries it again.
 	- The agent cannot be reached at all: one Error Log, then the run stops, because
 	  every other key would fail the same way.
 	- Anything else (the refusal to delete the main session): one Error Log for the key.
@@ -525,6 +535,14 @@ def _delete_gateway_session(sess, session_key: str, summary: dict, deadline: flo
 			return True
 		if kind == "timeout":
 			summary["timeouts"] += 1
+			return False
+		if kind == "busy":
+			summary["busy"] = summary.get("busy", 0) + 1
+			# Not an Error Log (it is retried next run), but never silent: a key the
+			# agent refuses every hour while other keys are freed shows up here.
+			frappe.logger("jarvis.session_lifecycle").info(
+				"sessions.delete refused as busy, retried next run: session_key=%s", session_key
+			)
 			return False
 		frappe.log_error(
 			title="session_lifecycle: sessions.delete failed",
@@ -551,10 +569,15 @@ _BARE_ROUTE_REFUSAL = re.compile(r"refused \(http (401|404|405)\)\.")
 
 
 def _delete_failure_kind(message: str) -> str:
-	"""Sort a sessions.delete failure: gone, timeout, unreachable or other."""
+	"""Sort a sessions.delete failure: gone, busy, timeout, unreachable or other."""
 	text = message.lower()
 	if "not found" in text or "unknown session" in text:
 		return "gone"
+	# The agent refuses a delete when the session was written to after the sweep listed
+	# it ("Session ... changed before deletion. Retry."). Nothing is wrong: the session
+	# was just in use, and the next hourly run asks again.
+	if "changed before deletion" in text:
+		return "busy"
 	if any(marker in text for marker in _UNREACHABLE_MARKERS) or _BARE_ROUTE_REFUSAL.search(text):
 		return "unreachable"
 	if "timed out" in text:

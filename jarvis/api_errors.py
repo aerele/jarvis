@@ -64,8 +64,15 @@ ERROR_LOG_SCAN_LIMIT = 300
 
 #: Surfaces the server writes into the buffer (never a browser), with the
 #: severity each is sent at. A tool or API failure the user can act on is a
-#: warning; a turn that failed outright is an error.
-SERVER_SURFACES = {"turn": "error", "tool": "warning", "api": "warning", "call_tool": "error"}
+#: warning; a turn that failed outright is an error. ``schema`` is the one
+#: "migrate pending" record per code version (``jarvis.schema_state``).
+SERVER_SURFACES = {
+	"turn": "error",
+	"tool": "warning",
+	"api": "warning",
+	"call_tool": "error",
+	"schema": "error",
+}
 
 #: Ceiling on server-side buffer writes per user per minute. Past it the
 #: occurrence is dropped: one runaway loop must not flood the buffer.

@@ -15,6 +15,7 @@ Error capture lanes (what reaches admin, from where, and how it is read)::
     rejected call_tool        Jarvis Client Error              call_tool  error     pushed 0 -> 1
     code-level exception      Error Log, jarvis-origin only    server     error     jarvis_error_log_watermark
     failed turn               Jarvis Chat Turn, errored        turn       error     jarvis_failed_turn_watermark
+    migrate pending (once)    Jarvis Client Error (schema)     schema     error     pushed 0 -> 1
 
 A cursor is ``"<timestamp>|<name>"`` and only ever moves forward. Each scan reads
 up to ``SCAN_LAG_S`` behind now, so a row whose transaction commits a moment late
@@ -236,6 +237,7 @@ def _push_lock_name() -> str:
 
 def push_error_rollup() -> None:
 	"""``*/5`` scheduler entry. Self-gating + best-effort; NEVER raises."""
+	_report_migrate_pending()
 	try:
 		if api_errors.capture_off() or not _admin_configured() or _backing_off():
 			return
@@ -257,6 +259,18 @@ def push_error_rollup() -> None:
 		# persistent fault can't itself flood the local Error Log every 5 min.
 		_note_failure(e)
 		_log_push_failure_throttled()
+
+
+def _report_migrate_pending() -> None:
+	"""Buffer the one "migrate pending" record when it is due, so this cycle sends it.
+	Ahead of the push's gates: a tenant that is not onboarded or cannot reach admin
+	still records when it went pending, and the record waits in the buffer."""
+	try:
+		from jarvis import schema_state
+
+		schema_state.report_if_pending()
+	except Exception:
+		frappe.logger("jarvis.error_push").warning("migrate-pending report failed", exc_info=True)
 
 
 def _do_push() -> None:
