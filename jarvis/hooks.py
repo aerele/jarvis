@@ -1272,6 +1272,8 @@ persistent_cache_keys = [
 	"jarvis:session_claim:",  # Claims must outlive the 5-minute watchdog cache clear.
 	"jarvis:foreign_session:",  # Once-a-day throttles must survive the 5-minute watchdog cache clear.
 	"jarvis:admin_oauth_grant_refused",  # The password-grant refusal must hold for its hour.
+	"jarvis:admin_api_fallback_logged",  # The once-a-day fallback log throttle must survive the 5-minute clear.
+	"jarvis:admin_api_new_name_down",  # The 10-minute route straight to the old admin name must survive it too.
 	"jarvis:activity_rollup",  # The rollup's run claim (600 s TTL) must survive any full cache clear.
 	"jarvis:history_hint:",  # Per-chat "already hinted this session" mark (30-day TTL).
 	"jarvis:history_compacted:",  # Per-chat last hinted compaction id (30-day TTL).

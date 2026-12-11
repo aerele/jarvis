@@ -272,19 +272,46 @@ const mkRow = (direction, from, fromMono, to, toMono, toNote, port) => ({
 	port,
 });
 
-/** AllowAdmin: one outbound rule per Jarvis setup server address. */
-export function adminRuleRows({ ips, host, port = 443, scheme = "https" }) {
-	const portNumber = Number.isInteger(port) && port > 0 ? port : scheme === "http" ? 80 : 443;
-	const adminPort = `TCP ${portNumber}${scheme === "http" ? " (HTTP)" : " (HTTPS)"}`;
-	const list = Array.isArray(ips) ? ips.filter(Boolean) : [];
-	if (list.length) {
-		return list.map((ip) =>
-			mkRow("Outbound", "Your ERPNext server", false, ip, true, host || "", adminPort)
-		);
+/** AllowAdmin: one outbound rule per Jarvis setup server address. `extra` lists the other
+ *  names this site calls (the API name and the old name its fallback may use), each as
+ *  `{ admin_host, admin_ips, port, scheme }`. Names that share an IP and a port share ONE
+ *  row (the firewall needs one rule), and the row's note lists every name. */
+export function adminRuleRows({ ips, host, port = 443, scheme = "https", extra = [] }) {
+	const rows = [];
+	const byTarget = new Map();
+	const add = (rowIps, rowHost, rowPort, rowScheme) => {
+		const portNumber =
+			Number.isInteger(rowPort) && rowPort > 0 ? rowPort : rowScheme === "http" ? 80 : 443;
+		const adminPort = `TCP ${portNumber}${rowScheme === "http" ? " (HTTP)" : " (HTTPS)"}`;
+		const list = Array.isArray(rowIps) ? rowIps.filter(Boolean) : [];
+		// With no resolved IP the host name itself is the destination.
+		const destinations = list.length ? list : rowHost ? [rowHost] : [];
+		for (const to of destinations) {
+			const key = `${to}|${adminPort}`;
+			const note = list.length ? rowHost || "" : "";
+			const known = byTarget.get(key);
+			if (!known) {
+				const row = mkRow(
+					"Outbound",
+					"Your ERPNext server",
+					false,
+					to,
+					true,
+					note,
+					adminPort
+				);
+				byTarget.set(key, row);
+				rows.push(row);
+			} else if (note && !known.toNote.split(", ").includes(note)) {
+				known.toNote = known.toNote ? `${known.toNote}, ${note}` : note;
+			}
+		}
+	};
+	add(ips, host, port, scheme);
+	for (const target of Array.isArray(extra) ? extra : []) {
+		add(target.admin_ips, target.admin_host, target.port, target.scheme);
 	}
-	return host
-		? [mkRow("Outbound", "Your ERPNext server", false, host, true, "", adminPort)]
-		: [];
+	return rows;
 }
 
 /** AllowServer: the outbound rule to the held host and the inbound rule from it. */

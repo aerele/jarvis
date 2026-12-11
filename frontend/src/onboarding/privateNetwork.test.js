@@ -250,6 +250,65 @@ test("adminRuleRows: with no resolved IP the host name is the destination", () =
 	assert.deepEqual(adminRuleRows({ ips: [], host: "" }), []);
 });
 
+test("adminRuleRows: names that share an IP and port share one row, with every name in its note", () => {
+	const rows = adminRuleRows({
+		ips: ["178.104.214.114"],
+		host: "fleet.klerk.in",
+		extra: [
+			{
+				admin_host: "join.fleet.klerk.in",
+				admin_ips: ["178.104.214.114"],
+				port: 443,
+				scheme: "https",
+			},
+			{ admin_host: "api.example.com", admin_ips: [], port: 8443, scheme: "https" },
+		],
+	});
+	assert.deepEqual(
+		rows.map((r) => [r.to, r.toNote, r.port]),
+		[
+			["178.104.214.114", "fleet.klerk.in, join.fleet.klerk.in", "TCP 443 (HTTPS)"],
+			["api.example.com", "", "TCP 8443 (HTTPS)"],
+		]
+	);
+});
+
+test("adminRuleRows: a different IP or port keeps its own row", () => {
+	const rows = adminRuleRows({
+		ips: ["1.2.3.4"],
+		host: "a.example.com",
+		extra: [
+			{ admin_host: "b.example.com", admin_ips: ["5.6.7.8"], port: 443, scheme: "https" },
+		],
+	});
+	assert.deepEqual(
+		rows.map((r) => [r.to, r.toNote]),
+		[
+			["1.2.3.4", "a.example.com"],
+			["5.6.7.8", "b.example.com"],
+		]
+	);
+});
+
+test("adminRuleRows: the same name twice is listed once", () => {
+	const rows = adminRuleRows({
+		ips: ["1.2.3.4"],
+		host: "a.example.com",
+		extra: [
+			{ admin_host: "a.example.com", admin_ips: ["1.2.3.4"], port: 443, scheme: "https" },
+		],
+	});
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0].toNote, "a.example.com");
+});
+
+test("adminRuleRows: a missing or junk extra list changes nothing", () => {
+	const base = adminRuleRows({ ips: ["1.2.3.4"], host: "h" });
+	assert.deepEqual(adminRuleRows({ ips: ["1.2.3.4"], host: "h", extra: undefined }), base);
+	assert.deepEqual(adminRuleRows({ ips: ["1.2.3.4"], host: "h", extra: "x" }), base);
+	assert.deepEqual(adminRuleRows({ ips: ["1.2.3.4"], host: "h", extra: [] }), base);
+});
+
 test("serverRuleRows: the two rules of the AllowServer screen", () => {
 	const rows = serverRuleRows({ hostIp: "198.51.100.27", publicHost: "203.0.113.24" });
 	assert.deepEqual(rows, [
