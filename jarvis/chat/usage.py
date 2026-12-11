@@ -160,9 +160,16 @@ def get_or_create_user_settings(user: str):
 	caller already wrote earlier in this transaction, e.g. a finalize effect),
 	``replay_on_conflict`` re-raises to that caller, which is correct: replaying
 	just this insert here would publish it while the caller's own now-aborted
-	write stays lost."""
+	write stays lost.
+
+	The same race on a server without snapshot isolation is a ``DuplicateEntryError``
+	(1062) on the unique ``user`` key; see the ``except`` below for how it is read."""
+	# Decided once, before the first attempt, exactly as ``replay_on_conflict`` does.
+	replay_safe = txn.replay_is_safe()
+	attempts = []
 
 	def unit():
+		attempts.append(1)
 		existing = frappe.db.exists(USER_SETTINGS, {"user": user})
 		if existing:
 			return frappe.get_doc(USER_SETTINGS, existing)
@@ -184,12 +191,33 @@ def get_or_create_user_settings(user: str):
 		except frappe.DuplicateEntryError:
 			# A racing turn/request created the row between our exists() and insert,
 			# and the unique constraint on ``user`` (the field:user autoname) caught
-			# it as an ordinary duplicate on OUR OWN still-valid snapshot (contrast
-			# the 1020 case above, which needs the rollback+rerun to see the
-			# winner). Read the winner's row directly, same snapshot.
-			return frappe.get_doc(USER_SETTINGS, {"user": user})
+			# it as an ordinary duplicate (the 1020 case above is the same race on a
+			# server with snapshot isolation). The unique check sees the committed
+			# row, but a plain read stays on this transaction's snapshot, taken
+			# before the winner committed, and finds nothing ("not found").
+			#
+			# Common path: nothing else is in this transaction, so hand the duplicate
+			# to ``replay_on_conflict`` (``also`` below). It rolls back and reruns the
+			# unit on a fresh snapshot, whose exists() finds the winner. No lock taken.
+			if replay_safe and len(attempts) == 1:
+				raise
+			# The caller already wrote in this transaction (feedback, greeting, usage,
+			# payment calendar preferences can be mid-transaction), so a rollback would
+			# lose its work. Read the winner's row with a locking read instead, which
+			# sees the latest commit. Cost: an exclusive lock on the caller's own
+			# settings row (primary key and ``user`` index) until the caller commits;
+			# plain reads do not wait on it. Accepted risk: the failed duplicate INSERT
+			# leaves a shared lock on that index record, so two simultaneous losers on
+			# this path can both ask to upgrade it and one gets a deadlock (1213),
+			# which ``replay_on_conflict`` re-raises here (replay is not safe). That is
+			# no worse than the "not found" it replaces. ``get_doc`` has no shared
+			# locking mode, and a plain read after it would hit the old snapshot.
+			name = frappe.db.get_value(USER_SETTINGS, {"user": user}, "name", for_update=True)
+			return frappe.get_doc(USER_SETTINGS, name or user, for_update=True)
 
-	return txn.replay_on_conflict(unit, label="usage.get_or_create_user_settings")
+	return txn.replay_on_conflict(
+		unit, label="usage.get_or_create_user_settings", also=(frappe.DuplicateEntryError,)
+	)
 
 
 def fetch_fresh_session_row(sess, session_key: str, attempts: int = 3, delay_s: float = 1.5) -> dict | None:

@@ -466,10 +466,14 @@ class TestDocxNativePermissions(unittest.TestCase):
 			patch("jarvis.compat.file_bytes") as raw,
 			patch("jarvis.tools._file_scan_process.subprocess.run") as child,
 		):
-			with self.assertRaises(PermissionDeniedError):
-				preview_file(self.file.file_url)
+			result = preview_file(self.file.file_url)
 			raw.assert_not_called()
 			child.assert_not_called()
+		# The panel gets the same answer as for a deleted file: nothing confirms that a
+		# private file exists, and nothing is a 500.
+		self.assertEqual(result, {"kind": "binary", "error": "This file is no longer available."})
+		with self.assertRaises(PermissionDeniedError):
+			read_file(file_url=self.file.file_url)
 
 	def test_native_revocation_denies_a_continuation(self):
 		with patch("jarvis.compat.file_bytes", return_value=package(p("x" * 30000))):
@@ -486,15 +490,20 @@ class TestDocxNativePermissions(unittest.TestCase):
 			raw.assert_not_called()
 			child.assert_not_called()
 
-	def test_preview_refusal_is_docx_specific_but_missing_file_still_raises(self):
+	def test_preview_refusal_is_docx_specific_but_missing_file_is_not_a_docx_problem(self):
 		from jarvis.chat.api import preview_file
 
 		with patch("jarvis.compat.file_bytes", return_value=b"broken package"):
 			result = preview_file(self.file.file_url)
 		self.assertEqual(result["kind"], "binary")
 		self.assertIn("DOCX", result["error"])
+		# Production: a click on a file that is gone was a 500 and an Error Log. It is an
+		# answer the panel renders, and it does not blame the DOCX.
+		missing = preview_file("/private/files/does-not-exist-790.docx")
+		self.assertEqual(missing, {"kind": "binary", "error": "This file is no longer available."})
+		# The tool the model calls still raises.
 		with self.assertRaises(PermissionDeniedError):
-			preview_file("/private/files/does-not-exist-790.docx")
+			read_file(file_url="/private/files/does-not-exist-790.docx")
 
 	def test_turn_preparation_routes_docx_without_parse_dispatch_or_vision(self):
 		from jarvis.chat.turn_handler import _prepare_attachments

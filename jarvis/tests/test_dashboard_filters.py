@@ -253,6 +253,39 @@ class TestValuesAndBind(FrappeTestCase):
 		self.assertEqual(cm.exception.fieldname, "item")
 		self.assertEqual(cm.exception.label, "Item")
 
+	def test_bind_query_keeps_a_predicate_with_no_value(self):
+		"""``is null`` / ``is not null`` carry no ``value`` key: binding leaves them as
+		they are instead of failing every run of the source with KeyError."""
+		spec = {
+			"from": "Sales Invoice",
+			"where": [
+				{"field": "customer", "op": "=", "value": {"$filter": "item"}},
+				{"field": "project", "op": "is not null"},
+			],
+			"having": [{"agg": "max", "field": "due_date", "op": "is null"}],
+		}
+		out = bind_spec("query", spec, self.rows, {"item": "C-1"})
+		self.assertEqual(
+			out["where"],
+			[
+				{"field": "customer", "op": "=", "value": "C-1"},
+				{"field": "project", "op": "is not null"},
+			],
+		)
+		self.assertEqual(out["having"], [{"agg": "max", "field": "due_date", "op": "is null"}])
+		out = bind_spec("query", spec, self.rows, {"item": ""})
+		self.assertEqual(out["where"], [{"field": "project", "op": "is not null"}])
+
+	def test_placeholder_check_accepts_a_predicate_with_no_value(self):
+		spec = {
+			"from": "Sales Invoice",
+			"where": [
+				{"field": "customer", "op": "=", "value": {"$filter": "item"}},
+				{"field": "project", "op": "is null"},
+			],
+		}
+		self.assertEqual(check_placeholders("query", spec, {"item"}), {"item"})
+
 	def test_bind_get_list_dict_and_list(self):
 		d = {"doctype": "Sales Invoice", "filters": {"customer": {"$filter": "item"}, "docstatus": 1}}
 		self.assertEqual(

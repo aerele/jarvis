@@ -311,6 +311,44 @@ class TestPatternQuestionMaterialization(_PipelineFixture):
 			self.assertEqual(len(rows), 1)
 			self.assertEqual(rows[0]["origin"], "From your chat patterns")
 
+	def test_pattern_skips_users_that_no_longer_exist_or_are_disabled(self):
+		"""``evidence.users`` is history: a user deleted (or disabled) since the note was
+		mined is not asked. The insert would fail its User link check and log the same
+		"question insert failed" error on every daily scan."""
+		gone = "persqp-gone@example.com"
+		disabled = "persqp-user-b@example.com"
+		frappe.db.set_value("User", disabled, "enabled", 0, update_modified=False)
+		self.addCleanup(frappe.db.set_value, "User", disabled, "enabled", 1, update_modified=False)
+		jlp = self._jlp(
+			"Dispatch closes at five.",
+			{"source": "voice", "users": [USER_A, gone, disabled]},
+		)
+		with mock.patch.object(questions, "_insert_question", wraps=questions._insert_question) as insert:
+			out = questions.maybe_materialize_for_pattern(jlp.name)
+		self.assertEqual(out["created"], 1)
+		self.assertEqual([c.kwargs["user"] for c in insert.call_args_list], [USER_A])
+		self.assertEqual(len(self._user_questions(USER_A, source_pattern=jlp.name)), 1)
+
+	def test_a_database_error_is_not_read_as_a_disabled_user(self):
+		"""A missing user is not enabled, but a failing read must surface, not quietly
+		drop every question."""
+		self.assertFalse(questions._is_enabled_user("persqp-gone@example.com"))
+		with mock.patch.object(
+			frappe.db, "get_value", side_effect=frappe.db.OperationalError(2013, "Lost connection")
+		):
+			with self.assertRaises(frappe.db.OperationalError):
+				questions._is_enabled_user(USER_A)
+
+	def test_pattern_whose_users_are_all_gone_asks_nobody(self):
+		jlp = self._jlp(
+			"Only the departed knew this.",
+			{"source": "voice", "users": ["persqp-gone@example.com"]},
+		)
+		with mock.patch.object(questions, "_insert_question") as insert:
+			out = questions.maybe_materialize_for_pattern(jlp.name)
+		self.assertEqual(out["created"], 0)
+		insert.assert_not_called()
+
 	def test_multi_user_pattern_caps_are_independent(self):
 		# Per-user cap is independent: USER_A is already at cap, USER_B is not, so a
 		# shared pattern asks only USER_B (A's overflow waits for a later run).

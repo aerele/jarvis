@@ -1153,19 +1153,23 @@ def propose_next_action(
 	The record must be one this conversation confirmed a create for, the caller
 	must be able to read it, and the suggestion is recomputed, so a stale button
 	is refused. Every refusal about the record reads the same, so this is no
-	existence oracle."""
+	existence oracle.
+
+	That refusal is an ``{ok: false}`` answer, not an exception: an old button in
+	the chat is clicked in the ordinary course of things, and raising made each
+	click an HTTP 500 and an Error Log row. The SPA reads the answer as a final
+	refusal and hides the button."""
 	refuse_in_tool_dispatch()
 	_require_own_conversation(conversation)
-	unavailable = InvalidArgumentError(_("That next step is not available."))
 	if not (doctype and name and frappe.db.exists("DocType", doctype)):
-		raise unavailable
+		return _next_step_unavailable()
 	if not _created_in_conversation(conversation, doctype, name):
-		raise unavailable
+		return _next_step_unavailable()
 	if not frappe.has_permission(doctype, "read", doc=name):
-		raise unavailable
+		return _next_step_unavailable()
 	suggested = _suggest_next(doctype, name)
 	if not suggested or suggested["kind"] != kind or (kind == "workflow" and suggested["action"] != action):
-		raise unavailable
+		return _next_step_unavailable()
 	from jarvis import api
 
 	tool, args = ("submit_doc", {"doctype": doctype, "name": name})
@@ -1178,6 +1182,14 @@ def propose_next_action(
 	finally:
 		frappe.flags["jarvis_force_card"] = prev
 	return _person_next_refusal(res)
+
+
+def _next_step_unavailable() -> dict:
+	message = _("That next step is not available.")
+	return {
+		"ok": False,
+		"error": {"code": "InvalidArgumentError", "message": message, "person_message": message},
+	}
 
 
 def _person_next_refusal(res: dict) -> dict:

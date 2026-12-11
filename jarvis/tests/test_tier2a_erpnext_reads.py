@@ -165,6 +165,32 @@ class TestScanBarcode(FrappeTestCase):
 			out = scan_barcode("012")
 		self.assertEqual(out, {"item_code": "X", "barcode": "012"})
 
+	def test_returns_dict_when_helper_returns_frappe_dict(self):
+		"""A real match comes back from ``frappe.db.get_value(..., as_dict=True)``, a
+		``frappe._dict``: its ``__getattr__`` answers ``__dict__`` with None, so it must
+		never be read as an object."""
+		found = frappe._dict(barcode="012", item_code="X", uom="Nos")
+		with (
+			patch("erpnext.stock.utils.scan_barcode", return_value=found),
+			patch("frappe.has_permission", return_value=True),
+		):
+			out = scan_barcode("012")
+		self.assertEqual(out, {"barcode": "012", "item_code": "X", "uom": "Nos"})
+
+	def test_returns_public_fields_when_helper_returns_an_object(self):
+		class Result:
+			def __init__(self):
+				self.item_code = "X"
+				self.serial_no = None
+				self._cache = "hidden"
+
+		with (
+			patch("erpnext.stock.utils.scan_barcode", return_value=Result()),
+			patch("frappe.has_permission", return_value=True),
+		):
+			out = scan_barcode("012")
+		self.assertEqual(out, {"item_code": "X", "serial_no": None})
+
 
 # ---------------------------------------------------------------------
 # get_balance_on
