@@ -54,7 +54,6 @@ MEMBERSHIP_IDS = frozenset({"due_basis", "posting_basis", "outstanding", "is_ret
 VALUE_IDS = frozenset(id_ for ids in FIELD_IDS.values() for id_ in ids) - MEMBERSHIP_IDS
 
 _INVOICE_TYPES = frozenset(INVOICE_DOCTYPE.values())
-_PARTY_MASTERS = {"Receivable": "Customer", "Payable": "Supplier"}
 _SOURCE_NAMES = frozenset({"posting", "due", "open", "el_placement"})
 _DUE_DATE = (("due_basis", "due"), ("posting_basis", "el_placement"))
 _OUTSTANDING = (("outstanding", "open"),)
@@ -85,13 +84,17 @@ class VisibleRows:
 	rows: Iterable[Mapping]
 
 
-def hidden_map(gate, side, voucher_doctypes) -> dict[str, list[str]]:
+def hidden_map(gate, side, voucher_doctypes, *, indexed_masks=()) -> dict[str, list[str]]:
 	"""Map figure ids to voucher doctypes of the side."""
-	fields = _masked_fields(gate, side, voucher_doctypes)
+	fields = _masked_fields(gate, side, voucher_doctypes, indexed_masks)
 	hidden = defaultdict(set)
 	for field in fields:
-		if field.doctype == _PARTY_MASTERS[side]:
-			hidden["party"].update(_party_voucher_types(side, voucher_doctypes))
+		if _is_party_master_field(field.doctype, field.fieldname):
+			types = _party_voucher_types(side, voucher_doctypes)
+			if field.doctype != pcal_gate.PARTY_MASTER[side]:
+				# Book rows always use the side's own party type.
+				types.discard(INVOICE_DOCTYPE[side])
+			hidden["party"].update(types)
 			continue
 		ids = (
 			("due_basis",)
@@ -103,12 +106,42 @@ def hidden_map(gate, side, voucher_doctypes) -> dict[str, list[str]]:
 	return {figure_id: sorted(doctypes) for figure_id, doctypes in sorted(hidden.items())}
 
 
-def masked_payload(gate, side, voucher_doctypes) -> list[dict]:
+def masked_payload(gate, side, voucher_doctypes, *, indexed_masks=()) -> list[dict]:
 	"""Keep the field's own doctype and its translated label for the mask banner."""
+	return field_payload(_masked_fields(gate, side, voucher_doctypes, indexed_masks))
+
+
+def field_payload(fields) -> list[dict]:
 	return [
-		{"doctype": field.doctype, "fieldname": field.fieldname, "label": field.label}
-		for field in _masked_fields(gate, side, voucher_doctypes)
+		{"doctype": field.doctype, "fieldname": field.fieldname, "label": field.label} for field in fields
 	]
+
+
+def row_master_masks(side, rows, known_masters) -> tuple[pcal_gate.MaskedField, ...]:
+	"""Check for a foreign party master that the up-front mask list missed."""
+	foreign = pcal_gate.PARTY_MASTER["Payable" if side == "Receivable" else "Receivable"]
+	if foreign in known_masters or not any(
+		row["party_type"] == foreign and (row.get("party") or row.get("party_name")) for row in rows
+	):
+		return ()
+	return pcal_gate.party_master_masks(foreign)
+
+
+def party_field_masks(masked) -> tuple[set[str], set[str]]:
+	"""Separate party master name masks from the voucher's own party field masks."""
+	masters = set()
+	vouchers = set()
+	for field in masked:
+		doctype, name = field["doctype"], field["fieldname"]
+		if _is_party_master_field(doctype, name):
+			masters.add(doctype)
+		elif "party" in FIELD_IDS.get(name, ()):
+			vouchers.add(doctype)
+	return masters, vouchers
+
+
+def _is_party_master_field(doctype, name):
+	return name in pcal_gate._PARTY_DOCTYPE_FIELDS.get(doctype, ())
 
 
 def candidates(company, side, source, build, gate) -> frozenset[str]:
@@ -175,13 +208,15 @@ def effective_sort(sort, order, hidden, list_doctypes, open_state, allowed_sorts
 	raise TemporarilyUnavailable
 
 
-def _masked_fields(gate, side, voucher_doctypes):
+def _masked_fields(gate, side, voucher_doctypes, indexed_masks):
 	if side not in gate.allowed_sides:
 		return ()
 	other_invoice_types = _INVOICE_TYPES - {INVOICE_DOCTYPE[side]}
 	return tuple(
 		field
-		for field in pcal_gate.masked_fields(side, voucher_doctypes=voucher_doctypes)
+		for field in pcal_gate.masked_fields(
+			side, voucher_doctypes=voucher_doctypes, indexed_masks=indexed_masks
+		)
 		if field.parent_doctype not in other_invoice_types
 	)
 

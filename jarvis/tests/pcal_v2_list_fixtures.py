@@ -52,7 +52,7 @@ class ListFixtures(OpenFixtures):
 
 	@contextmanager
 	def hidden(self, side, hidden):
-		def read_map(_gate, current, _types):
+		def read_map(_gate, current, _types, *, indexed_masks=()):
 			return hidden if current == side else {}
 
 		with patch.object(masks, "hidden_map", side_effect=read_map):

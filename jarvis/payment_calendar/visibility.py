@@ -6,6 +6,8 @@ so failures can be reported without breaking boot.
 
 import frappe
 
+from jarvis.payment_calendar.open_index.constants import SIDES
+
 REPORT_KIND = "payment_calendar_visibility"
 
 # A pass applies to one site and version pair. Retry failures on the next check so a site
@@ -55,24 +57,34 @@ def _source_contract_ok() -> bool:
 	return False
 
 
-def _can_run_standard_report(report_name: str) -> bool:
-	"""True when the user may run the named standard Accounts report."""
-	from jarvis.payment_calendar.permissions import can_run_standard_report
-
-	return can_run_standard_report(report_name)
-
-
-def _report_available(report_name: str) -> bool:
+def _side_available(side: str) -> bool:
 	try:
-		return _can_run_standard_report(report_name)
+		from jarvis.payment_calendar import pcal_gate
+
+		return pcal_gate.side_open_for_role(side)
 	except Exception as exc:
 		failure = type(exc).__name__
-	_report_failure("check", "Payment Calendar visibility: report check failed", f"{report_name}: {failure}")
+	_report_failure(
+		"check", "Payment Calendar visibility: report check failed", f"Accounts {side}: {failure}"
+	)
 	return False
 
 
+def _ledger_scope_blocks_boot(user: str) -> bool:
+	from jarvis.payment_calendar import pcal_gate
+
+	cache = getattr(frappe.local, "pcal_boot_ledger_scope", None)
+	if cache is None:
+		cache = frappe.local.pcal_boot_ledger_scope = {}
+	if user not in cache:
+		# Keep a failed lookup closed for the rest of the request.
+		cache[user] = True
+		cache[user] = pcal_gate.ledger_scoped(None, user)
+	return cache[user]
+
+
 def can_view_payment_calendar() -> bool:
-	"""True when the site's ledger probe passes and the user can run either report and see a Company."""
+	"""True when the ledger probe and scope checks pass, a side is open and a Company is visible."""
 	saved = list(frappe.local.message_log)
 	try:
 		from jarvis.chat.agent_installability import installed_apps
@@ -81,7 +93,10 @@ def can_view_payment_calendar() -> bool:
 			return False
 		if not _source_contract_ok():
 			return False
-		if not (_report_available("Accounts Payable") or _report_available("Accounts Receivable")):
+		# Keep Payable first so a failed Payable check is reported even when Receivable passes.
+		if not any(_side_available(side) for side in reversed(SIDES)):
+			return False
+		if _ledger_scope_blocks_boot(frappe.session.user):
 			return False
 		try:
 			return bool(frappe.get_list("Company", pluck="name", limit=1))

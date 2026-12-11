@@ -192,7 +192,7 @@ describe("Payment Calendar v2 list dialog", () => {
 			document
 				.getElementById(exportButton.getAttribute("aria-describedby"))
 				.textContent.trim()
-		).toBe("You do not have permission to export.");
+		).toBe("Export needs the Export permission on Purchase Invoice. Ask your administrator.");
 		exportButton.click();
 		expect(exportList).not.toHaveBeenCalled();
 	});
@@ -384,7 +384,10 @@ describe("Payment Calendar v2 list dialog", () => {
 	});
 
 	it.each([
-		["F67", "You do not have permission to export."],
+		[
+			"F67",
+			"You do not have permission to export this Payment Calendar list. Ask your administrator.",
+		],
 		["F68", "You do not have access to this side."],
 		["F69", "You do not have permission to view this list."],
 		["F62", "Unable to export payment data. Please try again."],
@@ -394,6 +397,16 @@ describe("Payment Calendar v2 list dialog", () => {
 		button("Export CSV").click();
 		await flushPromises();
 		expect(dialog().querySelector(".list-toast").textContent).toContain(message);
+	});
+
+	it("names the invoice permission when the invoice check refuses the export", async () => {
+		exportList.mockResolvedValue({ ...fixture("F67"), cause: "invoice_export" });
+		await show();
+		button("Export CSV").click();
+		await flushPromises();
+		expect(dialog().querySelector(".list-toast").textContent).toContain(
+			"Export needs the Export permission on Purchase Invoice. Ask your administrator."
+		);
 	});
 
 	it("tells the user about the email only when the server sends one (O28-2)", async () => {
