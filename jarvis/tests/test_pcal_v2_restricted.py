@@ -384,7 +384,7 @@ class TestRestrictedRedis(TestCase):
 				self.poll(replace(args, page_size=page, cursor=f"page-{page}"), "get_list")
 		self.enqueue.assert_called_once()
 		self.assertEqual(first["key"], restricted._result_key(self.gate, "get_list", args, TODAY))
-		self.assertIsNone(first["args"].cursor)
+		self.assertIsNone(first["args"]["cursor"])
 
 	def test_older_stamp_same_build_refreshing_one_job(self):
 		self.poll()
