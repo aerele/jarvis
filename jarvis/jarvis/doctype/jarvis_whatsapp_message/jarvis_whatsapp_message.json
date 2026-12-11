@@ -1,0 +1,130 @@
+{
+  "doctype": "DocType",
+  "name": "Jarvis WhatsApp Message",
+  "module": "Jarvis",
+  "custom": 0,
+  "engine": "InnoDB",
+  "autoname": "hash",
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "field_order": [
+    "idempotency_key",
+    "status",
+    "status_at",
+    "to_number",
+    "template",
+    "language",
+    "reference_doctype",
+    "reference_name",
+    "contact",
+    "sent_by",
+    "opt_in_override",
+    "wamid",
+    "error_code",
+    "error_message"
+  ],
+  "fields": [
+    {
+      "fieldname": "idempotency_key",
+      "fieldtype": "Data",
+      "label": "Idempotency Key",
+      "reqd": 1,
+      "unique": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "status",
+      "fieldtype": "Select",
+      "label": "Status",
+      "options": "Queued\nSent\nDelivered\nRead\nFailed",
+      "default": "Queued",
+      "in_list_view": 1,
+      "search_index": 1
+    },
+    {
+      "fieldname": "status_at",
+      "fieldtype": "Datetime",
+      "label": "Status At"
+    },
+    {
+      "fieldname": "to_number",
+      "fieldtype": "Data",
+      "label": "To",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "template",
+      "fieldtype": "Data",
+      "label": "Template",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "language",
+      "fieldtype": "Data",
+      "label": "Language"
+    },
+    {
+      "fieldname": "reference_doctype",
+      "fieldtype": "Link",
+      "label": "Document Type",
+      "options": "DocType",
+      "search_index": 1
+    },
+    {
+      "fieldname": "reference_name",
+      "fieldtype": "Dynamic Link",
+      "label": "Document",
+      "options": "reference_doctype",
+      "search_index": 1
+    },
+    {
+      "fieldname": "contact",
+      "fieldtype": "Link",
+      "label": "Contact",
+      "options": "Contact"
+    },
+    {
+      "fieldname": "sent_by",
+      "fieldtype": "Link",
+      "label": "Sent By",
+      "options": "User"
+    },
+    {
+      "fieldname": "opt_in_override",
+      "fieldtype": "Check",
+      "label": "Sent Without Recorded Opt-in",
+      "read_only": 1
+    },
+    {
+      "fieldname": "wamid",
+      "fieldtype": "Data",
+      "label": "WAMID",
+      "search_index": 1
+    },
+    {
+      "fieldname": "error_code",
+      "fieldtype": "Data",
+      "label": "Error Code"
+    },
+    {
+      "fieldname": "error_message",
+      "fieldtype": "Small Text",
+      "label": "Error"
+    }
+  ],
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1
+    },
+    {
+      "role": "Accounts Manager",
+      "read": 1
+    },
+    {
+      "role": "Accounts User",
+      "read": 1
+    }
+  ]
+}

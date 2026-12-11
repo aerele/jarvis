@@ -36,6 +36,8 @@ boot_session = "jarvis.boot.set_jarvis_boot"
 extend_bootinfo = [
 	"jarvis.holiday_touch.boot.extend_bootinfo",
 	"jarvis.boot.extend_support_bootinfo",
+	# One cached flag, so invoice forms show "Send on WhatsApp" only when a number is connected.
+	"jarvis.whatsapp.boot.extend_bootinfo",
 ]
 
 # ---------------------------------------------------------------------------
@@ -153,6 +155,13 @@ def get_oauth_client_secret(provider: str) -> str:
 # ------------------
 # Brand styling for the Desk shell (loaded on every desk page).
 app_include_css = ["/assets/jarvis/css/jarvis-brand.css"]
+
+# Desk "Send on WhatsApp" button on invoices and payment requests. The script reads the boot
+# flag first, so a site without WhatsApp makes no extra request when a form opens.
+doctype_js = {
+	"Sales Invoice": "public/js/whatsapp_send.js",
+	"Payment Request": "public/js/whatsapp_send.js",
+}
 app_include_js = [
 	"jarvis_immersive.bundle.js",
 	"jarvis_widget.bundle.js",
@@ -291,6 +300,9 @@ after_migrate = [
 scheduler_events = {
 	"cron": {
 		"* * * * *": [
+			# WhatsApp: pull delivery statuses and template changes from admin. Does nothing
+			# until a number is connected.
+			"jarvis.whatsapp.sync.pull_if_connected",
 			# Shared delivery recovery also runs with rollout/admission off.
 			# Never re-send an ambiguous model request or revive an owner session.
 			"jarvis.chat.collaboration_recovery.sweep",
