@@ -33,7 +33,9 @@ jobs:
 
   tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # One unsharded job: the PR CI splits the same suite eight ways at 10-14 min each, so
+    # 45 min cancelled every run that reached the tests. It runs once a night; time is cheap.
+    timeout-minutes: 180
 
     services:
       mariadb:
@@ -80,6 +82,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y mariadb-client
+          # The runner's client (11.8 on Ubuntu 26.04) requires TLS by default, and the
+          # mariadb:10.11 service offers none: every bench new-site failed with
+          # "SSL is required, but the server does not support it". Frappe runs the
+          # client without --no-defaults, so ~/.my.cnf turns TLS off for this throwaway DB.
+          printf '[client]\nskip-ssl\n' > ~/.my.cnf
           sudo npm install -g yarn
           pip install "frappe-bench>=5.29,<6"
 
