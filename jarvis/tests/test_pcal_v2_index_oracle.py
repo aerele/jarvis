@@ -567,10 +567,10 @@ class OracleBase:
 			cls.addClassCleanup(patcher.stop)
 
 	@classmethod
-	def open_company(cls, tag: str) -> None:
+	def open_company(cls, tag: str, fixture=V2Fixtures) -> None:
 		require_calendar_test_site()
 		frappe.set_user("Administrator")
-		cls.fx = V2Fixtures(f"{PREFIX}{tag}{uuid4().hex[:8]}")
+		cls.fx = fixture(f"{PREFIX}{tag}{uuid4().hex[:8]}")
 		cls.company = cls.fx.company
 		cls.addClassCleanup(cls.close_company)
 		cls.start_patches()
@@ -738,6 +738,69 @@ class OracleImmutableLedgerCase(OracleLedgerCase):
 
 	IMMUTABLE = True
 	tag = "i"
+
+
+class EmployeeReceivableCase(OracleBase, TestCase):
+	tag = "employee"
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		cls.open_company(cls.tag)
+
+	def test_employee_advances_stay_out_of_receivable(self):
+		from jarvis.tests.pcal_v2_hr_fixtures import (
+			advance_payment,
+			advance_settled_claim,
+			employee,
+		)
+
+		fx = self.fx
+		with fx.immutable_ledger(self.IMMUTABLE):
+			worker = employee(fx)
+			claim, advance = advance_settled_claim(fx, worker)
+			invoice = fx.invoice(terms=0)
+			frappe.db.commit()
+			_first_fill(self.company)
+			self.assert_report_parity(claim, invoice.name)
+
+			advance_payment(fx, worker, advance, suffix="AdvanceDelta")
+			frappe.db.commit()
+			self.assertEqual(_run_delta(self.company)[-1], "done")
+			self.assert_report_parity(claim, invoice.name)
+
+			status, stats = _full_reconcile(self.company)
+			self.assertEqual(status, "done")
+			self.assertEqual((stats.differing, stats.reread, stats.changed), (0, 0, 0))
+			self.assert_report_parity(claim, invoice.name)
+
+	def assert_report_parity(self, claim, invoice):
+		build = _current_build(self.company)
+		self.assertFalse(
+			frappe.db.sql(
+				f"""SELECT name FROM `{ITEM}` WHERE company = %s AND build_version = %s
+				AND side = 'Receivable' AND IFNULL(party_type, 'Employee') = 'Employee'""",
+				(self.company, build),
+			)
+		)
+		indexed = _items(self.company, build)
+		for side, expected_name in (("Receivable", invoice), ("Payable", claim)):
+			actual = defaultdict(Decimal)
+			for row in indexed:
+				if row.side == side:
+					actual[(row.voucher_type, row.voucher_no, row.party)] += row.open_company
+			expected = defaultdict(Decimal)
+			for row in _ar_rows(self.company, side, False, self.fx.today):
+				expected[(row["voucher_type"], row["voucher_no"], row["party"])] += D(str(row["outstanding"]))
+			self.assertIn(expected_name, {key[1] for key in expected})
+			if side == "Payable":
+				self.assertEqual(sum(amount for key, amount in expected.items() if key[1] == claim), D(100))
+			self.assertEqual(dict(actual), dict(expected), side)
+
+
+class EmployeeReceivableImmutableCase(EmployeeReceivableCase):
+	IMMUTABLE = True
+	tag = "employeeImmutable"
 
 
 # ---- K-48: invoices that write no ledger row ------------------------------------------------------------

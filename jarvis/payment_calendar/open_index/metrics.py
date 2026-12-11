@@ -40,6 +40,8 @@ ALERT_KINDS = (
 	"export_failed",
 	"export_revoke_failed",
 	"ledger_scope_failed",
+	"ledger_rule_withheld",
+	"ledger_rule_stale_rows",
 	"updating_cap",
 	"compute_failed",
 	"precision_excess",

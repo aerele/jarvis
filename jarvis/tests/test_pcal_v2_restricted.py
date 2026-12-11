@@ -81,6 +81,38 @@ class TestRestrictedReadBatches(TestCase):
 		self.assertTrue(all(values["batch"] == 1 for _, values in queries))
 
 
+class TestRestrictedBuildFence(TestCase):
+	def test_job_rejects_gate_from_an_older_build(self):
+		company, user = "Company", "actor"
+		gate = pcal_gate.Gate(company, user, dict.fromkeys(SIDES, "ok"), {}, False, build_version=BUILD - 1)
+		db = SimpleNamespace(rollback=Mock(), sql=Mock(return_value=[(0,)]))
+		with (
+			patch_local("session", SimpleNamespace(user=user)),
+			patch_local("db", db),
+			patch.object(frappe, "set_user"),
+			patch.object(restricted, "getdate", return_value=TODAY),
+			patch.object(restricted, "_failure_key", return_value="failure"),
+			patch.object(restricted, "_valid_job_key", return_value=True),
+			patch.object(restricted.keys, "restricted_slot_keys", return_value=("slot",)),
+			patch.object(restricted.leases, "hold_any", return_value="slot"),
+			patch.object(restricted.redis_slots, "release"),
+			patch.object(restricted, "refresh_actor_access"),
+			patch.object(snapshot, "stamp", return_value=(1, BUILD, CLOCK)),
+			patch.object(pcal_gate, "entry", return_value=gate),
+			patch.object(pcal_gate, "unrestricted") as routing,
+			patch.object(restricted, "_build_result") as read,
+			patch.object(restricted, "_store") as store,
+			patch.object(restricted.jobs, "read_job_failed") as failure,
+			patch.object(metrics, "flush_alerts"),
+			patch.object(metrics, "metrics_line"),
+		):
+			restricted.run(user, company, "get_overview", Args(company=company), "key")
+		routing.assert_not_called()
+		read.assert_not_called()
+		store.assert_not_called()
+		self.assertIsInstance(failure.call_args.args[-1], TemporarilyUnavailable)
+
+
 class TestRestrictedRedis(TestCase):
 	def setUp(self):
 		require_calendar_test_site()
@@ -94,7 +126,9 @@ class TestRestrictedRedis(TestCase):
 		frappe.cache.delete(*self.slots)
 		self.addCleanup(frappe.cache.delete, *self.slots)
 		self.addCleanup(restricted.purge_user, self.user)
-		self.gate = pcal_gate.Gate(self.company, self.user, dict.fromkeys(SIDES, "ok"), {}, False)
+		self.gate = pcal_gate.Gate(
+			self.company, self.user, dict.fromkeys(SIDES, "ok"), {}, False, build_version=BUILD
+		)
 		self.args = Args(company=self.company)
 		self.real_fingerprint = restricted.fingerprint
 		self.fingerprint = self.enterContext(patch.object(restricted, "fingerprint", return_value="proof"))
@@ -162,7 +196,7 @@ class TestRestrictedRedis(TestCase):
 
 	def test_new_format_misses_the_base_format_and_legacy_results(self):
 		self.fingerprint.side_effect = self.real_fingerprint
-		base_format = 1
+		base_format = 2
 		legacy_fingerprint = access.fingerprint_hash(
 			{
 				"user": self.user,
@@ -939,17 +973,25 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 		self.assertEqual(result["access"]["receivable"]["status"], "partial")
 		self.assertIsNone(result["list_total"])
 
-	def test_payroll_target_rows_gated_as_payroll_entry(self):
+	def test_payroll_target_uses_the_report_rule_on_v16(self):
 		target = self.fx.payroll_target(build=BUILD)
 		with patch.object(pcal_gate, "visible", wraps=pcal_gate.visible) as visible:
 			self._overview()
 			self._job()
 			result = self._overview()
-		gated = {call.args[0] for call in visible.call_args_list}
 		if int(frappe.__version__.split(".")[0]) == 16:
-			self.assertIn("Payroll Entry", gated)
-			self.assertEqual(result["access"]["payable"]["status"], "partial")
-			self.assertEqual(Decimal(result["outstanding"]["payable"]["total"]["amount"]), Decimal(0))
+			self.assertNotEqual(result["access"]["payable"]["status"], "partial")
+			self.assertEqual(Decimal(result["outstanding"]["payable"]["total"]["amount"]), Decimal(600))
+			self._poll(api_v2.get_list, "open_bucket", "payable", bucket="this_month")
+			self._job()
+			[payroll] = self._poll(api_v2.get_list, "open_bucket", "payable", bucket="this_month")["rows"]
+			self.assertEqual(
+				(payroll["voucher_type"], payroll["voucher_no"]), ("Payroll Entry", target.target.name)
+			)
+			from jarvis.tests.pcal_v2_report_parity import report_rows
+
+			[amount] = report_rows(self.user, "Payable", self.company, TODAY, {"Payroll Entry"}).values()
+			self.assertEqual(Decimal(payroll["company"]["outstanding"]), amount)
 			self.user = self.fx.mask_user("Accounts User", "HR Manager")
 			self.addCleanup(restricted.purge_user, self.user)
 			self._poll(api_v2.get_list, "open_bucket", "payable", bucket="this_month")
@@ -967,5 +1009,95 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 			)
 
 		else:
+			gated = {call.args[0] for call in visible.call_args_list}
 			self.assertIn("Journal Entry", gated)
 			self.assertNotIn("Payroll Entry", gated)
+
+	def _hr_index(self, *, changed_account=False):
+		from jarvis.payment_calendar.open_index import voucher_build
+		from jarvis.tests.pcal_v2_hr_fixtures import employee, expense_claim_for, gratuity_line
+
+		fx = self.fx
+		worker = employee(fx)
+		claim = expense_claim_for(fx, worker, 100)
+		keys = [("Expense Claim", claim.name)]
+		control = None
+		if changed_account:
+			account = fx._account("Gratuity Payable", "Liability", "Payable")
+			self.addCleanup(self.clean_hr_ledger, len(fx.created))
+			control = gratuity_line(fx, worker, account=account)
+			keys.append(("Gratuity", control))
+		for row in voucher_build.build(fx.company, BUILD, keys, window={}).items:
+			frappe.get_doc(doctype=DOCTYPE_OPEN_ITEM, **row).db_insert()
+		if changed_account:
+			frappe.db.set_value("Account", fx.payable, "account_type", "Receivable")
+		return claim.name, control
+
+	def clean_hr_ledger(self, start):
+		frappe.db.rollback()
+		self.fx.delete_raw_ledger_rows(start)
+		frappe.db.commit()
+
+	def test_supplier_permission_keeps_employee_claim_in_restricted_rows(self):
+		claim, _ = self._hr_index()
+		self.fx.permit(self.user, "Supplier", self.fx.supplier)
+		with self.fx.as_mask_user(self.user):
+			self.assertFalse(pcal_gate.ledger_scoped(self.company, self.user))
+			reasons = pcal_gate._restriction_reasons(self.company, BUILD, conn=None, actor=self.user)
+			self.assertIn("user_permission", reasons)
+			gate = pcal_gate.entry(self.company)
+			row = frappe._dict(
+				voucher_type="Expense Claim",
+				voucher_no=claim,
+				party_type="Employee",
+				party=frappe.db.get_value("Expense Claim", claim, "employee"),
+			)
+			self.assertEqual(
+				restricted.visible_rows(
+					self.company,
+					"Payable",
+					[row],
+					None,
+					voucher_doctypes=gate.voucher_doctypes,
+					ledger_types=gate.ledger_types,
+				),
+				([row], False),
+			)
+		query = ("open_bucket", "payable")
+		self.assertEqual(self._poll(api_v2.get_list, *query, bucket="this_month")["state"], "calculating")
+		self._job()
+		page = self._poll(api_v2.get_list, *query, bucket="this_month")
+		self.assertEqual([row["voucher_no"] for row in page["rows"]], [claim])
+		self.assertNotEqual(page["access"]["payable"]["status"], "partial")
+
+	def test_changed_account_type_keeps_claim_out_of_card_and_list(self):
+		claim, control = self._hr_index(changed_account=True)
+		self.fx.permit(self.user, "Supplier", self.fx.supplier)
+		self._overview()
+		self._job()
+		overview = self._overview()
+		self.assertEqual(overview["access"]["payable"]["status"], "partial")
+		self.assertEqual(Decimal(overview["outstanding"]["payable"]["total"]["amount"]), Decimal(60))
+		query = ("open_bucket", "payable")
+		self._poll(api_v2.get_list, *query, bucket="this_month")
+		self._job()
+		page = self._poll(api_v2.get_list, *query, bucket="this_month")
+		self.assertNotIn(claim, {row["voucher_no"] for row in page["rows"]})
+		self.assertEqual([row["voucher_no"] for row in page["rows"]], [control])
+
+	def test_restricted_job_metrics_keep_ledger_type_names(self):
+		self._hr_index()
+		self.fx.permit(self.user, "Supplier", self.fx.supplier)
+		self._overview()
+		guard_keys = list(frappe.cache.scan_iter(match=company_prefix(self.company) + ":ledger-guard:*"))
+		if guard_keys:
+			frappe.cache.delete(*guard_keys)
+		with patch.object(frappe, "logger") as logger:
+			self._job()
+		[line] = [
+			call.args[0]
+			for call in logger.return_value.info.call_args_list
+			if "op=restricted " in call.args[0]
+		]
+		self.assertIn("ledger_types=Expense_Claim ", line)
+		self.assertIn("ledger_guard=ok", line)

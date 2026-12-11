@@ -66,6 +66,8 @@ _PLE_COLUMNS = (
 	"party_type, party, posting_date, due_date, account_currency, "
 	"CAST(amount AS CHAR) AS amount, CAST(amount_in_account_currency AS CHAR) AS amount_in_account_currency"
 )
+# The AR report's party_type <> 'Employee' also drops NULL and keeps an empty string.
+REPORT_LINES = "NOT (IFNULL(account_type, '') = 'Receivable' AND IFNULL(party_type, 'Employee') = 'Employee')"
 
 
 def ple_for_invoices(company: str, side: str, names: list[str]) -> dict[str, list]:
@@ -76,7 +78,8 @@ def ple_for_invoices(company: str, side: str, names: list[str]) -> dict[str, lis
 		rows = _select(
 			f"SELECT {_PLE_COLUMNS} FROM `tabPayment Ledger Entry`{_hint(_AGAINST_INDEX, company)}"  # nosemgrep: frappe-sql-format-injection -- constant column list and index name
 			"WHERE company = %(company)s AND delinked = 0 "
-			"AND against_voucher_no IN %(names)s AND against_voucher_type = %(doctype)s",
+			"AND against_voucher_no IN %(names)s AND against_voucher_type = %(doctype)s "
+			f"AND {REPORT_LINES}",
 			{"company": company, "names": chunk, "doctype": doctype},
 		)
 		for row in rows:
@@ -100,7 +103,8 @@ def ple_for_vouchers(
 	for chunk in _chunks(list(wanted)):
 		rows = _select(
 			f"SELECT {_PLE_COLUMNS} FROM `tabPayment Ledger Entry`{_hint(index, company)}"  # nosemgrep: frappe-sql-format-injection -- constant column list; columns and index come from _KEY_COLUMNS
-			f"WHERE company = %(company)s AND delinked = 0 AND {no_column} IN %(nos)s AND {type_column} IN %(types)s",
+			f"WHERE company = %(company)s AND delinked = 0 AND {no_column} IN %(nos)s AND {type_column} IN %(types)s "
+			f"AND {REPORT_LINES}",
 			{"company": company, "nos": _column(chunk, 1), "types": _column(chunk, 0)},
 		)
 		for row in rows:
@@ -121,7 +125,8 @@ def ple_keys_any_state(company: str, keys: list[tuple[str, str]]) -> set[tuple[s
 		rows = _select(
 			"SELECT DISTINCT voucher_type, voucher_no, against_voucher_type, against_voucher_no "
 			f"FROM `tabPayment Ledger Entry`{_hint(_VOUCHER_INDEX, company)}"  # nosemgrep: frappe-sql-format-injection -- constant index name
-			"WHERE company = %(company)s AND voucher_no IN %(nos)s AND voucher_type IN %(types)s",
+			"WHERE company = %(company)s AND voucher_no IN %(nos)s AND voucher_type IN %(types)s "
+			f"AND {REPORT_LINES}",
 			{"company": company, "nos": _column(chunk, 1), "types": _column(chunk, 0)},
 		)
 		for row in rows:
@@ -230,7 +235,7 @@ def _balance_pages(company: str, chunk: tuple):
 			f"FROM `tabPayment Ledger Entry`{_hint(_PARTY_INDEX, company)}"  # nosemgrep: frappe-sql-format-injection -- constant index name
 			"WHERE company = %(company)s AND delinked = 0 "
 			"AND party IN %(parties)s AND party_type IN %(party_types)s "
-			"AND IFNULL(against_voucher_no, '') >= %(after)s "
+			f"AND {REPORT_LINES} AND IFNULL(against_voucher_no, '') >= %(after)s "
 			"GROUP BY account, account_currency, against_voucher_type, against_voucher_no, party_type, party "
 			"HAVING SUM(amount) != 0 OR SUM(amount_in_account_currency) != 0 "
 			"ORDER BY IFNULL(against_voucher_no, '') LIMIT %(limit)s",
