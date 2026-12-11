@@ -37,6 +37,7 @@
 			</LayoutHeader>
 
 			<TabBar
+				ref="tabBar"
 				class="shrink-0"
 				:tabs="TABS"
 				:model-value="activeTab"
@@ -206,6 +207,21 @@
 			</div>
 
 			<!-- ============ Saved tab ============ -->
+			<Banner
+				v-if="calendarAccessNotice"
+				role="alert"
+				type="info"
+				:message="
+					__(
+						'You do not have access to the Payment Calendar. Ask your administrator to check your roles, company access or site setup.'
+					)
+				"
+				class="mx-5 mt-4 shrink-0"
+			>
+				<template #action>
+					<Button :label="__('Close notice')" @click="closeCalendarAccessNotice" />
+				</template>
+			</Banner>
 			<router-link
 				v-if="activeTab === 'saved' && canViewCalendar"
 				to="/dashboards/payment-calendar"
@@ -268,12 +284,14 @@ import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from "vue"
 import { useRoute, useRouter } from "vue-router";
 import { useElementSize, useStorage } from "@vueuse/core";
 import { Badge, Breadcrumbs, Button, Dialog, Dropdown, FeatherIcon, toast } from "frappe-ui";
+import Banner from "@/components/Banner.vue";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import TabBar from "@/components/list/TabBar.vue";
 import { session } from "@/data/session";
 import { useShellStore } from "@/stores/shell";
 import { getCanvas } from "@/api";
 import { brand } from "@/branding";
+import { __ } from "@/lib/i18n";
 import {
 	getDashboardsCaps,
 	getDashboard,
@@ -343,6 +361,8 @@ const accessDenied = ref(false);
 
 // ── hash-synced tabs (TriggersPage precedent) ────────────────────────────────
 const activeTab = ref("builder");
+const tabBar = ref(null);
+const calendarAccessNotice = ref(false);
 function applyHash() {
 	// tolerate suffixed forms like "#saved?x=1"
 	const h = (route.hash || "").replace(/^#/, "").split("?")[0];
@@ -357,6 +377,28 @@ function setTab(v) {
 	router.push({ hash: v === "builder" ? "" : `#${v}`, query: { ...route.query } });
 }
 applyHash();
+watch(activeTab, (tab) => {
+	if (tab !== "saved") calendarAccessNotice.value = false;
+});
+watch(
+	() => route.query.denied,
+	(denied) => {
+		if (route.name !== "DashboardsPage" || denied !== "payment-calendar") return;
+		const query = { ...route.query };
+		delete query.denied;
+		router.replace({ query, hash: route.hash });
+		calendarAccessNotice.value =
+			route.name === "DashboardsPage" && activeTab.value === "saved";
+	},
+	{ immediate: true }
+);
+
+async function closeCalendarAccessNotice() {
+	calendarAccessNotice.value = false;
+	await nextTick();
+	tabBar.value?.$el.querySelector('[role="tab"][aria-selected="true"]')?.focus();
+}
+
 // back/forward restores the tab (guard to this route so other pages' hashes
 // are ignored - the SkillsPage rule)
 watch(

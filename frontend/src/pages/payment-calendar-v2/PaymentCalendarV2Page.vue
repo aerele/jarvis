@@ -308,7 +308,7 @@ const staleText = computed(() =>
 const errorTitle = computed(() => {
 	switch (error.value?.code) {
 		case "forbidden":
-			return __("Finance access required");
+			return __("No access to the Payment Calendar");
 		case "page_updated":
 			return __("Page updated.");
 		case "temporarily_unavailable":
@@ -325,7 +325,7 @@ const errorMessage = computed(() => {
 			);
 		case "forbidden":
 			return __(
-				"You no longer have access to this financial view. Ask your accounts administrator for access."
+				"You do not have access to this calendar. It needs report access, read access to invoices, Payment Entry and Journal Entry, and access to this company. Ask your administrator."
 			);
 		case "page_updated":
 			return __("Reload the page to continue.");

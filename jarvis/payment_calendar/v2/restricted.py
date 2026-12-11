@@ -274,15 +274,20 @@ def _sales_scope(user):
 		return SalesPersonScope(frozenset(), frozenset()), partial
 
 
-def visible_rows(company, side, rows, scope):
+def visible_rows(company, side, rows, scope, *, voucher_doctypes, raise_on_failure=False):
 	"""Apply voucher, party and Sales Person gates to a company-scoped batch."""
-	visible, partial = _filter_visible(rows, "voucher_type", "voucher_no")
-	visible, party_partial = _filter_visible(visible, "party_type", "party")
+	voucher_types = pcal_gate.VOUCHER_READ_DOCTYPES.union(
+		voucher_doctypes, (row.get("voucher_type") for row in rows)
+	)
+	visible, partial = _filter_visible(rows, "voucher_type", "voucher_no", raise_on_failure=raise_on_failure)
+	visible, party_partial = _filter_visible(
+		visible, "party_type", "party", read_types=voucher_types, raise_on_failure=raise_on_failure
+	)
 	if side == "Receivable" and scope is not None:
 		try:
 			visible = _filter_sales(company, visible, scope)
 		except Exception as exc:
-			_, failed = pcal_gate._gate_failed(exc)
+			_, failed = pcal_gate._gate_failed(exc, raise_on_failure=raise_on_failure)
 			return [], failed
 	return visible, partial or party_partial
 
@@ -324,7 +329,7 @@ def _answer(gate, op, args, today, key):
 				return data
 
 	job = _admit(gate, op, args, key)
-	return _pending_payload(gate, op, args, today, job)
+	return _pending_payload(gate, op, args, today, job, stamp[0])
 
 
 def _admit(gate, op, args, key, *, has_older=False):
@@ -470,14 +475,19 @@ def _permission_data(user, voucher_doctypes):
 	}
 
 
-def _filter_visible(rows, type_field, name_field):
+def _filter_visible(rows, type_field, name_field, *, raise_on_failure, read_types=None):
 	names_by_type = defaultdict(set)
 	for row in rows:
 		if row.get(type_field) and row.get(name_field):
 			names_by_type[row[type_field]].add(row[name_field])
 	partial = False
 	for doctype, names in names_by_type.items():
-		names_by_type[doctype], failed = pcal_gate.visible(doctype, names)
+		names_by_type[doctype], failed = pcal_gate.visible(
+			doctype,
+			names,
+			need_read=read_types is None or doctype in read_types,
+			raise_on_failure=raise_on_failure,
+		)
 		partial |= failed
 	return [row for row in rows if row.get(name_field) in names_by_type.get(row.get(type_field), ())], partial
 
@@ -555,11 +565,11 @@ def _company_currency(company):
 	return frappe.db.get_value("Company", company, "default_currency")
 
 
-def _pending_payload(gate, op, args, today, job):
+def _pending_payload(gate, op, args, today, job, build_version):
 	from jarvis.payment_calendar.v2.overview import read_access
 
 	head = payload.header(
-		gate.company, "calculating", access=read_access(gate), today=today, as_of=None, job=job
+		gate.company, "calculating", access=read_access(gate, build_version), today=today, as_of=None, job=job
 	)
 	currency = _company_currency(gate.company)
 	if op == "get_overview":
@@ -642,7 +652,7 @@ class _RestrictedRead:
 
 		self.gate = gate
 		self.snap = snap
-		self.access = read_access(gate)
+		self.access = read_access(gate, snap.build_version)
 		self.candidates = {}
 		self.now = now_datetime()
 		self.currency = _company_currency(gate.company)
@@ -658,7 +668,9 @@ class _RestrictedRead:
 		if failed:
 			self.access[side.lower()]["status"] = "partial"
 			return []
-		visible, partial = visible_rows(self.gate.company, side, rows, scope)
+		visible, partial = visible_rows(
+			self.gate.company, side, rows, scope, voucher_doctypes=self.gate.voucher_doctypes
+		)
 		if partial:
 			self.access[side.lower()]["status"] = "partial"
 		return visible
@@ -797,7 +809,12 @@ class _RestrictedRead:
 				"retry_after_ms": constants.RETRY_AFTER_MS["queued"],
 			}
 			data = _pending_payload(
-				self.gate, "get_list", replace(args, page_size=constants.PAGE_SIZE), self.snap.today, job
+				self.gate,
+				"get_list",
+				replace(args, page_size=constants.PAGE_SIZE),
+				self.snap.today,
+				job,
+				self.snap.build_version,
 			)
 			return {"data": data}, None
 
@@ -1140,12 +1157,17 @@ def _deliver_list(gate, args, today, key, raw, result, stamp, older):
 			raise errors.TemporarilyUnavailable
 		rows = _find_page_rows(read, selected)
 		scope, failed = _sales_scope(gate.actor) if read.side == "Receivable" else (None, False)
-		rows, partial = visible_rows(gate.company, read.side, rows, scope) if not failed else ([], True)
+		if failed:
+			rows, partial = [], True
+		else:
+			rows, partial = visible_rows(
+				gate.company, read.side, rows, scope, voucher_doctypes=gate.voucher_doctypes
+			)
 		partial |= len(rows) != len(selected)
 		open_state = snap.open_state
 
 	head = result["head"]
-	access = read_access(gate)
+	access = read_access(gate, stamp[0])
 	for side, entry in access.items():
 		if head["access"][side]["status"] == "partial":
 			entry["status"] = "partial"

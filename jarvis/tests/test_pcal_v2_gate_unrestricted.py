@@ -3,6 +3,7 @@
 Run: bench --site test_jarvis run-tests --module jarvis.tests.test_pcal_v2_gate_unrestricted
 """
 
+import csv
 import hashlib
 from collections import defaultdict
 from datetime import timedelta
@@ -22,6 +23,7 @@ from jarvis.payment_calendar import (
 	pcal_gate,
 	permissions,
 	read_log,
+	visibility,
 )
 from jarvis.payment_calendar.errors import CalendarSourceUnavailable
 from jarvis.payment_calendar.open_index import change_sources, delta, metrics, state
@@ -29,11 +31,14 @@ from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_DAY, DOCTY
 from jarvis.payment_calendar.open_index.keys import company_prefix
 from jarvis.payment_calendar.open_index.lock import writer_lock
 from jarvis.payment_calendar.v2 import (
+	csv_writer,
 	errors,
 	export,
 	lists,
+	masks,
 	open_reads,
 	overview,
+	payload,
 	restricted,
 	snapshot,
 	updating,
@@ -47,6 +52,7 @@ from jarvis.tests.payment_calendar_fixtures import (
 )
 from jarvis.tests.pcal_v2_majors import major_only
 from jarvis.tests.pcal_v2_open_fixtures import CLOCK, freeze_site_time
+from jarvis.tests.test_pcal_v2_index_oracle import _ar_rows
 
 SAVEPOINT = "pcal_gate_unrestricted"
 BUILD = 4_611_686_018_427_387_001
@@ -92,6 +98,7 @@ class UnrestrictedCase(TestCase):
 			"Exchange Rate Revaluation",
 			"Company",
 			"Customer",
+			"Employee",
 			"Supplier",
 		):
 			frappe.clear_cache(doctype=doctype)
@@ -120,7 +127,17 @@ class UnrestrictedCase(TestCase):
 		frappe.clear_cache(user=self.user)
 		frappe.set_user(self.user)
 
-	def index_row(self, voucher_type, party_type, *, company=None, build=BUILD, voucher_no=None, party="P"):
+	def index_row(
+		self,
+		voucher_type,
+		party_type,
+		*,
+		company=None,
+		build=BUILD,
+		voucher_no=None,
+		party="P",
+		side="Receivable",
+	):
 		"""One Open Item row; only the columns the unrestricted test reads are set."""
 		voucher_no = voucher_no or f"{voucher_type}-{party_type}-{build}"
 		name = hashlib.sha1(f"{company or self.fx.company}|{build}|{voucher_no}".encode()).hexdigest()
@@ -128,8 +145,8 @@ class UnrestrictedCase(TestCase):
 			f"""INSERT INTO `tab{DOCTYPE_OPEN_ITEM}`
 			(name, creation, modified, modified_by, owner, docstatus, idx, company, build_version, side,
 			 voucher_type, voucher_no, party_type, party)
-			VALUES (%s, NOW(), NOW(), 'Administrator', 'Administrator', 0, 0, %s, %s, 'Receivable', %s, %s, %s, %s)""",
-			(name, company or self.fx.company, build, voucher_type, voucher_no, party_type, party),
+			VALUES (%s, NOW(), NOW(), 'Administrator', 'Administrator', 0, 0, %s, %s, %s, %s, %s, %s, %s)""",
+			(name, company or self.fx.company, build, side, voucher_type, voucher_no, party_type, party),
 		)
 
 	def set_permlevel(self, doctype, fieldname, level=2):
@@ -173,7 +190,7 @@ class UnrestrictedCase(TestCase):
 		real = frappe.has_permission
 
 		def has_permission(doctype=None, ptype="read", *args, **kwargs):
-			if doctype in doctypes and ptype == "read" and not args and not kwargs.get("doc"):
+			if doctype in doctypes and ptype in ("read", "select") and not args and not kwargs.get("doc"):
 				return not kwargs.get("ignore_share_permissions")
 			return real(doctype, ptype, *args, **kwargs)
 
@@ -195,8 +212,6 @@ class CompanyPartyCase(UnrestrictedCase):
 		self.enterContext(freeze_site_time(CLOCK, change_sources, delta, state))
 		super().setUp()
 		self.admin()
-		# Accounts Manager only has select on Employee.
-		frappe.get_doc("User", self.user).add_roles("HR Manager")
 		self.other_fx = CalendarFixtures()
 		self.other = self.other_fx.company
 		state.create(self.fx.company)
@@ -214,11 +229,11 @@ class CompanyPartyCase(UnrestrictedCase):
 	def party_cache_keys(self):
 		return list(frappe.cache.scan_iter(match=company_prefix(self.fx.company) + ":party-companies:*"))
 
-	def journal_party(self, suffix, party_type, company):
+	def journal_party(self, suffix, party_type, company, *, side="Receivable"):
 		self.admin()
 		party = self.fx.insert(party_type, suffix, company=company)
 		voucher = self.fx.insert("Journal Entry", "JE-" + suffix, company=self.fx.company, docstatus=1)
-		self.index_row("Journal Entry", party_type, voucher_no=voucher, party=party)
+		self.index_row("Journal Entry", party_type, voucher_no=voucher, party=party, side=side)
 		frappe.set_user(self.user)
 		return frappe._dict(
 			voucher_type="Journal Entry", voucher_no=voucher, party_type=party_type, party=party
@@ -237,7 +252,446 @@ class CompanyPartyCase(UnrestrictedCase):
 		frappe.set_user(self.user)
 
 
+class TestPartyPermissionBoundary(TestCase):
+	def setUp(self):
+		self.company = "Company"
+		self.user = "accountant@example.com"
+		self.vouchers = {"Journal Entry"}
+		self.parties = {"Employee"}
+		self.select_only = {"Employee", "Note"}
+		self.no_access = set()
+		self.enterContext(patch_local("request_cache", defaultdict(dict)))
+		self.enterContext(patch.object(pcal_gate, "get_user_permissions", return_value={}))
+		self.enterContext(patch.object(pcal_gate, "_side_status", return_value=pcal_gate.OPEN))
+		self.enterContext(patch.object(pcal_gate, "_has_sales_person_permission", return_value=False))
+		self.enterContext(patch.object(pcal_gate, "_hook_reasons", return_value=set()))
+		self.real_mask_reasons = pcal_gate._mask_reasons
+		self.mask_reasons = self.enterContext(patch.object(pcal_gate, "_mask_reasons", return_value=set()))
+		self.enterContext(
+			patch.object(pcal_gate, "get_server_script_map", return_value={"permission_query": {}})
+		)
+		self.enterContext(
+			patch.object(frappe, "get_meta", side_effect=lambda name: SimpleNamespace(name=name))
+		)
+		self.enterContext(patch.object(pcal_gate, "get_role_permissions", return_value={}))
+		self.enterContext(patch.object(frappe, "has_permission", side_effect=self.has_permission))
+		self.enterContext(
+			patch("erpnext.accounts.utils.get_party_types_from_account_type", return_value=["Employee"])
+		)
+		self.enterContext(
+			patch.object(
+				pcal_gate, "_index_doctypes", side_effect=lambda *a, **kw: (self.vouchers, self.parties)
+			)
+		)
+
+	def has_permission(self, doctype, ptype, **kwargs):
+		return doctype not in self.no_access and (ptype == "select" or doctype not in self.select_only)
+
+	def reasons(self, build=BUILD):
+		return pcal_gate._restriction_reasons(self.company, build, conn=None, actor=self.user)
+
+	def employee_row(self, *, party_type="Employee", party="local"):
+		return frappe._dict(
+			voucher_type="Journal Entry", voucher_no="journal", party_type=party_type, party=party
+		)
+
+	def test_select_only_employee_does_not_force_restricted_routing(self):
+		self.assertEqual(self.reasons(), set())
+
+	def test_select_only_employee_still_passes_through_the_party_query(self):
+		local = self.employee_row()
+		foreign = self.employee_row(party="foreign")
+		with patch.object(
+			permissions, "visible_names", side_effect=lambda _, names: set(names) - {"foreign"}
+		):
+			self.assertEqual(
+				restricted.visible_rows(self.company, "Payable", [local, foreign], None, voucher_doctypes=()),
+				([local], False),
+			)
+
+	def test_no_employee_access_keeps_routing_and_row_gate_closed(self):
+		self.no_access.add("Employee")
+		self.assertIn("unreadable", self.reasons())
+		with patch.object(permissions, "visible_names", side_effect=lambda _, names: set(names)):
+			self.assertEqual(
+				restricted.visible_rows(
+					self.company, "Payable", [self.employee_row()], None, voucher_doctypes=()
+				),
+				([], True),
+			)
+
+	def test_select_only_extra_voucher_is_unreadable(self):
+		self.vouchers.add("Note")
+		self.assertIn("unreadable", self.reasons())
+
+	def test_select_only_overlap_keeps_voucher_rule_in_routing_and_row_gate(self):
+		self.vouchers.add("Note")
+		self.parties.add("Note")
+		self.assertIn("unreadable", self.reasons())
+		with patch.object(permissions, "visible_names", side_effect=lambda _, names: set(names)):
+			self.assertEqual(
+				restricted.visible_rows(
+					self.company,
+					"Payable",
+					[self.employee_row(party_type="Note")],
+					None,
+					voucher_doctypes=self.vouchers,
+				),
+				([], True),
+			)
+
+	def test_select_only_core_voucher_stays_unreadable(self):
+		self.select_only.add("Journal Entry")
+		self.assertIn("unreadable", self.reasons())
+		self.assertEqual(pcal_gate.visible("Journal Entry", {"journal"}), (set(), True))
+
+	def test_receivable_mask_list_excludes_supplier_when_its_rows_are_payable(self):
+		self.no_access = {"Supplier"}
+		with (
+			patch.object(frappe, "db", SimpleNamespace(exists=lambda *a: True)),
+			patch.object(frappe, "get_meta", side_effect=self.party_meta),
+			patch.object(pcal_gate, "_", side_effect=str),
+			patch.object(pcal_gate, "select", return_value=[]) as select,
+		):
+			self.assertEqual({field.doctype for field in pcal_gate.mask_list("Receivable")}, {"Customer"})
+			access = overview.read_access(self.gate(), BUILD)
+			self.assertEqual(access["receivable"], {"status": "ok", "hidden": {}, "masked": []})
+			self.assertEqual({field["doctype"] for field in access["payable"]["masked"]}, {"Supplier"})
+			self.assertEqual(select.call_args.args[1], (self.company, BUILD, "Supplier", "Receivable"))
+
+	def gate(self):
+		return pcal_gate.Gate(
+			self.company, self.user, {"Receivable": "ok", "Payable": "ok"}, {}, False, ("Journal Entry",)
+		)
+
+	def test_overview_reuses_the_entry_mask_query_on_the_read_build(self):
+		self.select_only = {"Supplier"}
+		self.mask_reasons.side_effect = self.real_mask_reasons
+		stamp = pcal_gate.IndexStamp(1, BUILD, CLOCK, CLOCK, 0)
+		current = state.IndexState(build_version=BUILD)
+		snap = open_reads.OpenSnapshot(self.company, current, state.SeenSet.dropped_set(), CLOCK.date())
+		db = SimpleNamespace(exists=lambda *a: True, get_value=lambda *a: "USD")
+		with (
+			patch_local("session", frappe._dict(user=self.user)),
+			patch_local("pcal_indexed_master_masks", None),
+			patch.object(frappe, "db", db),
+			patch.object(frappe, "get_meta", side_effect=self.party_meta),
+			patch.object(pcal_gate, "_", side_effect=str),
+			patch.object(pcal_gate.access, "refresh_actor_access", return_value=self.user),
+			patch.object(permissions, "require_company"),
+			patch.object(pcal_gate, "require_ledger"),
+			patch.object(pcal_gate, "_side_status", side_effect=("ok", "forbidden") * 2),
+			patch.object(state, "get", return_value=current),
+			patch.object(pcal_gate, "indexed_voucher_types", return_value=self.vouchers),
+			patch.object(pcal_gate, "select", return_value=[]) as select,
+			patch.object(snapshot, "stamp", return_value=stamp),
+			patch.object(open_reads, "snapshot", return_value=snap) as read,
+			patch.object(overview, "now_datetime", return_value=CLOCK),
+			patch.object(
+				overview.states, "overview_state", return_value=overview.states.StateInfo("preparing")
+			),
+			patch.object(overview.formats, "share_precision", return_value=2),
+		):
+			gate = pcal_gate.entry(self.company)
+			page = overview.build_overview(gate, False)
+		read.assert_called_once_with(self.company)
+		self.assertEqual(page["access"]["receivable"]["masked"], [])
+		self.assertEqual(select.call_count, 1)
+		self.assertEqual(select.call_args.args[1], (self.company, BUILD, "Supplier", "Receivable"))
+
+	def test_party_mask_error_hides_both_masters_and_logs_once(self):
+		self.select_only = {"Customer", "Supplier"}
+		gate = self.gate()
+		gate.status["Payable"] = pcal_gate.FORBIDDEN
+		with (
+			patch_local("pcal_indexed_master_masks", {}),
+			patch.object(
+				frappe, "db", SimpleNamespace(exists=lambda *a: True, is_interface_error=lambda _: False)
+			),
+			patch.object(frappe, "get_meta", side_effect=self.party_meta),
+			patch.object(pcal_gate, "_", side_effect=str),
+			patch.object(pcal_gate, "select", side_effect=RuntimeError) as select,
+			patch.object(frappe, "logger") as logger,
+		):
+			fields = pcal_gate.indexed_master_masks(self.company, "Receivable", BUILD)
+			self.assertEqual({field.doctype for field in fields}, {"Customer", "Supplier"})
+			access = overview.read_access(gate, BUILD)["receivable"]
+		self.assertCountEqual([field["doctype"] for field in access["masked"]], ["Customer", "Supplier"])
+		party_masks = masks.party_field_masks(access["masked"])
+		for master in ("Customer", "Supplier"):
+			row = self.employee_row(party_type=master, party=master)
+			row.update(row_kind="due", company={}, party_name=master)
+			shown = payload._row_payload(row, access["hidden"], "ready", 2, party_masks=party_masks)
+			self.assertIsNone(shown["party"])
+			self.assertIsNone(shown["party_name"])
+		select.assert_called_once()
+		logger.assert_called_once_with("payment_calendar")
+		logger.return_value.warning.assert_called_once_with(
+			"pcal2 party mask failed class=%s", "RuntimeError"
+		)
+
+	def test_party_mask_rechecks_when_the_same_build_changes(self):
+		self.select_only = {"Supplier"}
+		before = pcal_gate.IndexStamp(1, BUILD, CLOCK, CLOCK, 0)
+		after = before._replace(modified=CLOCK + timedelta(seconds=1))
+		with (
+			patch_local("pcal_indexed_master_masks", {}),
+			patch.object(frappe, "db", SimpleNamespace(exists=lambda *a: True)),
+			patch.object(frappe, "get_meta", side_effect=self.party_meta),
+			patch.object(pcal_gate, "_", side_effect=str),
+			patch.object(pcal_gate, "select", side_effect=([], [1])) as select,
+			patch.object(snapshot, "stamp", side_effect=(before, after, after, after)),
+		):
+			fields = snapshot.consistent(
+				self.company, lambda: pcal_gate.indexed_master_masks(self.company, "Receivable", BUILD)
+			)
+		self.assertEqual([field.doctype for field in fields], ["Supplier"])
+		self.assertEqual(select.call_count, 2)
+
+	def test_select_only_party_rows_keep_amounts_and_hide_the_matching_party(self):
+		gate = self.gate()
+		for side, invoice, master, other, build, indexed in (
+			("Receivable", "Sales Invoice", "Customer", "Supplier", BUILD, True),
+			("Payable", "Purchase Invoice", "Supplier", "Customer", BUILD, True),
+			("Receivable", None, "Supplier", "Customer", BUILD, True),
+			("Receivable", None, "Supplier", "Customer", BUILD, False),
+			("Receivable", None, "Supplier", "Customer", 0, False),
+		):
+			with (
+				self.subTest(side=side, master=master, build=build, indexed=indexed),
+				patch_local("request_cache", defaultdict(dict)),
+				patch_local("pcal_indexed_master_masks", {}),
+				patch_local("pcal_v2_metrics", {}) as fields,
+				patch.object(frappe, "db", SimpleNamespace(exists=lambda *a: True)),
+				patch.object(frappe, "get_meta", side_effect=self.party_meta),
+				patch.object(pcal_gate, "_", side_effect=str),
+				patch.object(permissions, "visible_names", side_effect=lambda _, names: set(names)),
+				patch.object(
+					pcal_gate,
+					"_side_status",
+					side_effect=lambda company, candidate: (
+						pcal_gate.OPEN if candidate == side else pcal_gate.FORBIDDEN
+					),
+				),
+				patch.object(
+					pcal_gate,
+					"select",
+					side_effect=lambda query, params, **kwargs: (
+						[1] if indexed and params == (self.company, build, master, side) else []
+					),
+				),
+			):
+				self.select_only = {master}
+				self.parties = {master, other}
+				self.mask_reasons.side_effect = self.real_mask_reasons
+				expected_masters = {master} if indexed else set()
+				self.assertEqual(self.reasons(build), {"masked_field"} if indexed else set())
+				rows = [
+					{
+						**self.employee_row(party_type=party, party=party),
+						"row_kind": "due",
+						"party_name": party,
+						"company": {"outstanding": Decimal("12")},
+					}
+					for party in (master, other)
+				]
+				visible, partial = restricted.visible_rows(
+					self.company, side, rows, None, voucher_doctypes=gate.voucher_doctypes
+				)
+				self.assertEqual(visible, rows)
+				self.assertFalse(partial)
+				access = overview.read_access(gate, build)
+				hidden = access[side.lower()]["hidden"]
+				self.assertEqual(
+					{field["doctype"] for field in access[side.lower()]["masked"]}, expected_masters
+				)
+				expected_types = {"Journal Entry", "Payment Entry"} | ({invoice} if invoice else set())
+				self.assertEqual(set(hidden.get("party", ())), expected_types if indexed else set())
+				head = payload.header(self.company, "ready", access=access, today=CLOCK.date(), as_of=CLOCK)
+				list_args = dict(
+					kind="overdue_and_today",
+					side=side.lower(),
+					currency="USD",
+					p=2,
+					open_state="ready",
+					counts={},
+					totals=payload.ListTotals(2, None, None, None, Decimal("24"), {"Journal Entry"}),
+					rows=visible,
+					formats={},
+					candidates={},
+					sort="date",
+					order="asc",
+					page=1,
+					page_size=10,
+				)
+				if not indexed:
+					with self.assertRaises(errors.TemporarilyUnavailable):
+						payload.list_payload(head, **{**list_args, "sort": "party"})
+					self.assertNotIn("route_reasons", fields)
+				result = payload.list_payload(head, **list_args)
+				self.assertEqual(fields.get("route_reasons"), ["masked_field"])
+				result_access = result["access"][side.lower()]
+				self.assertEqual(
+					result_access["masked"],
+					[
+						{
+							"doctype": master,
+							"fieldname": f"{master.lower()}_name",
+							"label": f"{master.lower()}_name",
+						}
+					],
+				)
+				self.assertEqual(
+					set(result_access["hidden"]["party"]), expected_types if indexed else {"Journal Entry"}
+				)
+				redacted, shown = result["rows"]
+				self.assertIsNone(redacted["party"])
+				self.assertIsNone(redacted["party_name"])
+				self.assertEqual(shown["party"], other)
+				self.assertEqual(shown["party_name"], other)
+				self.assertEqual(redacted["company"]["outstanding"], "12.00")
+
+				fields.clear()
+				source = lists.ListSource("SELECT ...", (), "due", "")
+				with (
+					patch.object(csv_writer, "_", side_effect=str),
+					patch.object(lists.ListSource, "execute", return_value=[visible]),
+					patch.object(lists, "_row_input", side_effect=lambda row: row),
+					patch.object(export, "_company_currency", return_value="USD"),
+				):
+					body, count = export._small_csv(
+						gate,
+						Args(company=self.company, currency="company"),
+						SimpleNamespace(open_state="ready"),
+						source,
+						{"Journal Entry"},
+						hidden,
+						SimpleNamespace(side=side, precision=2),
+						("date", "asc"),
+						pcal_gate.indexed_master_masks(self.company, side, build),
+					)
+				self.assertEqual(count, 2)
+				_, redacted_csv, shown_csv = csv.reader(body.decode("utf-8-sig").splitlines())
+				self.assertEqual(redacted_csv[3], "")
+				self.assertEqual(shown_csv[3], other)
+				self.assertEqual(fields.get("route_reasons"), ["masked_field"])
+
+	@staticmethod
+	def party_meta(doctype):
+		fields = {
+			"Customer": {"customer_name": frappe._dict(fieldname="customer_name", permlevel=0)},
+			"Supplier": {"supplier_name": frappe._dict(fieldname="supplier_name", permlevel=0)},
+		}
+		return SimpleNamespace(istable=False, get_field=fields.get(doctype, {}).get)
+
+
 class TestCompanyParty(CompanyPartyCase):
+	def as_accounts_user(self):
+		self.admin()
+		self.user = self.fx.user(role="Accounts User")
+		frappe.get_doc("User", self.user).add_roles("Jarvis User")
+		self.addCleanup(frappe.clear_cache, user=self.user)
+		frappe.set_user(self.user)
+		self.assertTrue(frappe.only_has_select_perm("Employee"))
+
+	def test_stock_accounts_user_gets_the_shared_employee_payable_total(self):
+		self.journal_party("Local", "Employee", self.fx.company, side="Payable")
+		self.admin()
+		self.fx.insert(
+			DOCTYPE_OPEN_DAY,
+			"Employee due",
+			company=self.fx.company,
+			build_version=BUILD,
+			side="Payable",
+			date_basis="due",
+			day=CLOCK.date(),
+			kind="due",
+			open_company=125,
+			item_count=1,
+			voucher_count=1,
+		)
+		snap = open_reads.OpenSnapshot(
+			self.fx.company,
+			state.get(self.fx.company),
+			state.SeenSet(),
+			CLOCK.date(),
+			updating.UpdatingSet(frozenset(), frozenset(), None, False),
+		)
+		expected = open_reads.overview(snap)["Payable"].total.amount
+		self.as_accounts_user()
+		gate = pcal_gate.entry(self.fx.company)
+		self.assertEqual(self.result(), (True, []))
+		with patch.object(open_reads, "snapshot", return_value=snap):
+			figures, effective_gate, _ = overview.routed_read(
+				gate,
+				"get_overview",
+				Args(company=gate.company),
+				lambda _gate, current: open_reads.overview(current),
+			)
+		self.assertEqual(effective_gate.status["Payable"], pcal_gate.OPEN)
+		self.assertEqual(figures["Payable"].total.amount, expected)
+		self.assertEqual(expected, Decimal("125"))
+
+	def test_stock_accounts_user_company_permission_keeps_only_local_employee(self):
+		local = self.journal_party("Local", "Employee", self.fx.company, side="Payable")
+		foreign = self.journal_party("Foreign", "Employee", self.other, side="Payable")
+		self.as_accounts_user()
+		self.add_user_permission("Company", self.fx.company)
+		self.assertEqual(
+			restricted.visible_rows(self.fx.company, "Payable", [local, foreign], None, voucher_doctypes=()),
+			([local], False),
+		)
+
+	def test_employee_row_gate_agrees_with_direct_list_for_cost_center_actor(self):
+		row = self.journal_party("Local", "Employee", self.fx.company, side="Payable")
+		self.admin()
+		center = self.fx.insert(
+			"Cost Center", "Center", cost_center_name="Calendar test", company=self.fx.company
+		)
+		ensure_party_types("Employee")
+		self.fx.voucher_lines(
+			row.voucher_type,
+			row.voucher_no,
+			[
+				{
+					"suffix": "Employee line",
+					"posting_date": CLOCK.date(),
+					"cost_center": center,
+					"party_type": row.party_type,
+					"party": row.party,
+					"amount": 125,
+				}
+			],
+		)
+		self.as_accounts_user()
+		gate = pcal_gate.entry(self.fx.company)
+		self.assertIn("Payable", gate.allowed_sides)
+		for scoped in (False, True):
+			with self.subTest(cost_center_scope=scoped):
+				if scoped:
+					self.add_user_permission("Cost Center", center, hide_descendants=1)
+					with self.assertRaises(errors.LedgerScoped):
+						pcal_gate.entry(self.fx.company)
+					self.assertFalse(visibility.can_view_payment_calendar())
+				vouchers = frappe.get_list(
+					"Journal Entry", filters={"name": ["in", [row.voucher_no]]}, pluck="name"
+				)
+				parties = frappe.get_list("Employee", filters={"name": ["in", [row.party]]}, pluck="name")
+				report = _ar_rows(self.fx.company, "Payable", False, CLOCK.date())
+				expected = [
+					(item["voucher_type"], item["voucher_no"], item["party"])
+					for item in report
+					if item["voucher_no"] in vouchers and item["party"] in parties
+				]
+				self.assertEqual(expected, [(row.voucher_type, row.voucher_no, row.party)])
+				visible, partial = restricted.visible_rows(
+					gate.company, "Payable", [row], None, voucher_doctypes=gate.voucher_doctypes
+				)
+				self.assertEqual(
+					[(item.voucher_type, item.voucher_no, item.party) for item in visible], expected
+				)
+				self.assertFalse(partial)
+
 	def test_company_party_routes_restricted_and_hides_foreign_employee(self):
 		self.add_user_permission("Company", self.fx.company)
 		local = self.journal_party("Local", "Employee", self.fx.company)
@@ -253,14 +707,18 @@ class TestCompanyParty(CompanyPartyCase):
 		shared.assert_not_called()
 		self.assertEqual(self.result(), (False, ["company_party"]))
 		self.assertEqual(
-			restricted.visible_rows(gate.company, "Receivable", [local, foreign], None), ([local], False)
+			restricted.visible_rows(gate.company, "Receivable", [local, foreign], None, voucher_doctypes=()),
+			([local], False),
 		)
 
 	def test_foreign_shareholder_alone_adds_company_party_reason(self):
 		self.add_user_permission("Company", self.fx.company)
 		foreign = self.journal_party("Foreign", "Shareholder", self.other)
 		self.assertIn("company_party", self.reasons())
-		self.assertEqual(restricted.visible_rows(self.fx.company, "Receivable", [foreign], None), ([], False))
+		self.assertEqual(
+			restricted.visible_rows(self.fx.company, "Receivable", [foreign], None, voucher_doctypes=()),
+			([], False),
+		)
 		self.add_user_permission("Company", self.other)
 		self.assertEqual(self.result(), (True, []))
 
@@ -306,9 +764,9 @@ class TestCompanyParty(CompanyPartyCase):
 				patch.object(
 					frappe,
 					"get_system_settings",
-					side_effect=lambda key: strict
-					if key == "apply_strict_user_permissions"
-					else setting(key),
+					side_effect=lambda key: (
+						strict if key == "apply_strict_user_permissions" else setting(key)
+					),
 				),
 			):
 				self.assertEqual("company_party" in self.result()[1], strict)
@@ -405,51 +863,56 @@ class TestCompanyParty(CompanyPartyCase):
 		read.assert_not_called()
 
 	def test_custom_customer_company_field_routes_book_only_invoice_and_inline_export(self):
+		self.check_custom_party_company_field("Customer", "Receivable", "Sales Invoice")
+
+	def test_custom_supplier_company_field_routes_book_only_invoice_and_inline_export(self):
+		self.check_custom_party_company_field("Supplier", "Payable", "Purchase Invoice")
+
+	def check_custom_party_company_field(self, party_type, side, invoice):
 		self.admin()
-		self.fx.invoice(paid=100, side="Receivable", schedules=False)
+		self.fx.invoice(paid=100, side=side, schedules=False)
 		doc = frappe.get_doc(
 			doctype="Custom Field",
-			dt="Customer",
+			dt=party_type,
 			label="Payment Calendar Test Company",
 			fieldname="custom_pcal_" + self.fx.prefix[-10:],
 			insert_after="represents_company",
 			fieldtype="Link",
 			options="Company",
 		)
-		self.addCleanup(self.remove_custom_field, f"Customer-{doc.fieldname}")
+		self.addCleanup(self.remove_custom_field, party_type, f"{party_type}-{doc.fieldname}")
 		# This test uses the field metadata alone. Frappe can defer the table update.
 		with patch.dict(frappe.flags, {"in_create_custom_fields": True}):
 			doc.insert(ignore_permissions=True)
-		frappe.clear_cache(doctype="Customer")
+		frappe.clear_cache(doctype=party_type)
 		self.add_user_permission("Company", self.fx.company)
 		gate = pcal_gate.entry(self.fx.company)
 		args = Args(company=gate.company)
 		fields = {}
 		shared = Mock()
-		customer_meta = frappe.get_meta("Customer")
+		party_meta = frappe.get_meta(party_type)
 		with (
 			patch_local("request_cache", defaultdict(dict)),
 			patch_local("pcal_v2_metrics", fields),
-			patch.object(
-				customer_meta, "get_link_fields", wraps=customer_meta.get_link_fields
-			) as link_fields,
+			patch.object(party_meta, "get_link_fields", wraps=party_meta.get_link_fields) as link_fields,
 			patch.object(restricted, "answer", return_value={"state": "calculating"}) as answer,
 			patch.object(pcal_gate, "party_companies") as party_read,
 			patch.object(open_reads, "snapshot", return_value=SimpleNamespace(build_version=BUILD)),
 			patch.object(lists, "list_source"),
 			patch.object(export, "_select_for_inline_export") as inline_sql,
+			patch.object(frappe.permissions, "can_export", side_effect=lambda doctype: doctype == invoice),
 		):
 			self.assertEqual(self.result(), (False, ["company_party"]))
 			self.assertEqual(
 				overview.routed_read(gate, "get_overview", args, shared)[0], {"state": "calculating"}
 			)
-			self.assertEqual(export._read_export(gate, args, "Receivable", "Sales Invoice"), (None, 0))
+			self.assertEqual(export._read_export(gate, args, side, invoice), (None, 0))
 			with patch.object(
 				pcal_gate,
 				"_side_status",
-				side_effect=lambda _company, side: pcal_gate.OPEN
-				if side == "Payable"
-				else pcal_gate.FORBIDDEN,
+				side_effect=lambda _company, side: (
+					pcal_gate.OPEN if side == "Payable" else pcal_gate.FORBIDDEN
+				),
 			):
 				self.assertEqual(self.result(), (False, ["company_party"]))
 		answer.assert_called_once_with(gate, "get_overview", args)
@@ -459,10 +922,10 @@ class TestCompanyParty(CompanyPartyCase):
 		party_read.assert_not_called()
 		inline_sql.assert_not_called()
 
-	def remove_custom_field(self, name):
+	def remove_custom_field(self, party_type, name):
 		self.admin()
 		frappe.delete_doc("Custom Field", name, ignore_permissions=True, delete_permanently=True)
-		frappe.clear_cache(doctype="Customer")
+		frappe.clear_cache(doctype=party_type)
 
 	def test_company_permission_applicable_for_matches_party_doctype(self):
 		self.journal_party("Foreign", "Employee", self.other)
@@ -517,7 +980,7 @@ class TestReadStampRouting(TestCase):
 		self.open = self.enterContext(
 			patch.object(open_reads, "snapshot", return_value=SimpleNamespace(build_version=BUILD))
 		)
-		self.enterContext(patch.object(export, "_check_export_types"))
+		self.enterContext(patch.object(export, "_check_invoice_export"))
 
 	def test_routed_read_rechecks_gate_after_same_build_change(self):
 		self.stamps.side_effect = [self.before, *[self.after] * 3]
@@ -567,6 +1030,7 @@ class TestReadStampRouting(TestCase):
 		with (
 			patch.object(lists, "list_source", return_value=source),
 			patch.object(lists, "_ListRead") as read,
+			patch.object(pcal_gate, "indexed_master_masks", return_value=()) as masks,
 			patch.object(export, "_hidden_map", return_value={}),
 			patch.object(export, "_refuse_mask"),
 			patch.object(export, "_select_for_inline_export", side_effect=[[], [(1,)]]),
@@ -576,6 +1040,7 @@ class TestReadStampRouting(TestCase):
 			read.return_value.sort.return_value = self.args.sort, self.args.order
 			self.assertEqual(self.read_export(), ("csv", 1))
 		csv.assert_called_once()
+		masks.assert_called_once_with(self.gate.company, "Receivable", BUILD + 1)
 		self.entry.assert_called_once_with(self.gate.company)
 		self.assertEqual(self.open.call_args_list, [call(self.gate.company)] * 2)
 		self.assertEqual(
@@ -733,7 +1198,7 @@ class TestD7Payable(UnrestrictedCase):
 		)
 		frappe.clear_document_cache("Report", report)
 		frappe.clear_cache()
-		for doctype in (*pcal_gate._READ_DOCTYPES, "Company"):
+		for doctype in (*sorted(pcal_gate.VOUCHER_READ_DOCTYPES), "Customer", "Supplier", "Company"):
 			frappe.get_doc(
 				doctype="Custom DocPerm",
 				parent=doctype,
@@ -763,6 +1228,10 @@ class TestD7Payable(UnrestrictedCase):
 		self.assertFalse(frappe.has_permission("Payment Ledger Entry", "read", ignore_share_permissions=True))
 		gate = pcal_gate.entry(self.fx.company)
 		self.assertEqual(gate.status["Payable"], pcal_gate.OPEN)
+		self.assertTrue(visibility.can_view_payment_calendar())
+		self.assertTrue(
+			any(pcal_gate._side_status(self.fx.company, side) == pcal_gate.OPEN for side in gate.status)
+		)
 		snap = open_reads.OpenSnapshot(
 			gate.company,
 			state.get(gate.company),
@@ -1244,6 +1713,50 @@ class TestSelectOnly(UnrestrictedCase):
 		reasons = self.reasons()
 		self.assertIn("unreadable", reasons)
 
+	def test_no_employee_select_or_read_keeps_employee_rows_hidden(self):
+		self.admin()
+		frappe.db.set_value(
+			"Custom DocPerm",
+			{"parent": "Sales Invoice", "role": self.role.name},
+			"read",
+			1,
+		)
+		frappe.clear_cache(doctype="Sales Invoice")
+		employee = self.fx.insert("Employee", "Hidden Employee", company=self.fx.company)
+		voucher = self.fx.insert("Journal Entry", "Employee journal", company=self.fx.company, docstatus=1)
+		frappe.set_user(self.select_user)
+		self.assertFalse(frappe.has_permission("Employee", "select", ignore_share_permissions=True))
+		self.assertNotIn("unreadable", self.result()[1])
+		self.index_row("Journal Entry", "Employee", voucher_no=voucher, party=employee, side="Payable")
+		self.assertIn("unreadable", self.reasons())
+		row = frappe._dict(
+			voucher_type="Journal Entry", voucher_no=voucher, party_type="Employee", party=employee
+		)
+		self.assertEqual(
+			restricted.visible_rows(self.fx.company, "Payable", [row], None, voucher_doctypes=()), ([], True)
+		)
+
+	def test_select_only_journal_entry_is_removed_by_the_row_gate(self):
+		self.admin()
+		frappe.db.set_value(
+			"Custom DocPerm",
+			{"parent": "Journal Entry", "role": self.role.name},
+			"read",
+			0,
+		)
+		frappe.clear_cache(doctype="Journal Entry")
+		frappe.set_user(self.select_user)
+		self.assertTrue(frappe.only_has_select_perm("Journal Entry"))
+		row = frappe._dict(
+			voucher_type="Journal Entry",
+			voucher_no="journal",
+			party_type="Supplier",
+			party=self.fx.supplier,
+		)
+		self.assertEqual(
+			restricted.visible_rows(self.fx.company, "Payable", [row], None, voucher_doctypes=()), ([], True)
+		)
+
 	def test_dropped_child_field_counts_as_masked(self):
 		masked = pcal_gate.masked_fields("Receivable")
 		keys = {(m.doctype, m.fieldname) for m in masked}
@@ -1329,3 +1842,18 @@ class TestElVoucherMasks(UnrestrictedCase):
 			[(m.doctype, m.fieldname) for m in gate.masked["Receivable"]], [("Sales Invoice", "due_date")]
 		)
 		self.assertEqual(gate.masked["Payable"], ())
+
+	def test_foreign_party_master_mask_uses_the_current_build_and_side(self):
+		self.current_build()
+		self.set_permlevel("Supplier", "supplier_name")
+		self.index_row("Journal Entry", "Supplier", build=BUILD - 1)
+		self.index_row("Journal Entry", "Supplier", side="Payable")
+		gate = pcal_gate.entry(self.fx.company)
+		self.assertNotIn("Supplier", {field.doctype for field in gate.masked["Receivable"]})
+
+		self.index_row("Journal Entry", "Supplier", voucher_no="foreign-side")
+		gate = pcal_gate.entry(self.fx.company)
+		self.assertIn("Supplier", {field.doctype for field in gate.masked["Receivable"]})
+		access = overview.read_access(gate, BUILD)["receivable"]
+		self.assertIn("Supplier", {field["doctype"] for field in access["masked"]})
+		self.assertEqual(set(access["hidden"]["party"]), {"Journal Entry", "Payment Entry"})

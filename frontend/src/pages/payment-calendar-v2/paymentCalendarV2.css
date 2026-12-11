@@ -649,6 +649,19 @@
 	color: var(--pc-text-2);
 }
 
+.pcal-v2 .pcal2-month-scroll-hint {
+	display: none;
+	margin: 0;
+	padding: 0 15px 6px;
+	color: var(--pc-text-2);
+	font-size: 11.5px;
+}
+/* The border-box month grid scrolls below its 980 px minimum, including padding. */
+@container cal (max-width: 979.98px) {
+	.pcal-v2 .pcal2-month-scroll-hint {
+		display: block;
+	}
+}
 /* Keep detailed month cells readable; small screens scroll the calendar. */
 .pcal-v2 .pcal2-month-scroll {
 	max-width: 100%;

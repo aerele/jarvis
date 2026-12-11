@@ -5491,7 +5491,8 @@
     "$merge": {
       "data": {
         "state": "failed",
-        "code": "export_not_permitted"
+        "code": "export_not_permitted",
+        "cause": "mask"
       }
     }
   },
