@@ -14,6 +14,7 @@ import csv
 import json
 import re
 import sys
+from dataclasses import replace
 from datetime import datetime
 from io import StringIO
 from types import SimpleNamespace
@@ -45,6 +46,7 @@ from jarvis.payment_calendar.v2 import (
 	masks,
 	month_book,
 	open_reads,
+	restricted,
 	snapshot,
 	sql_hints,
 	updating,
@@ -209,6 +211,7 @@ class TestExportHttp(V2ApiCase, frappe_test_api.FrappeAPITestCase):
 				self.assertEqual(response.status_code, 200)
 				self.assertEqual(response.headers["Cache-Control"], "no-store")
 				self.assertNotIn("Content-Disposition", response.headers)
+				self.assertEqual(response.headers["X-Payment-Calendar-Export-Cause"], "invoice_export")
 
 	def test_rate_limited_envelope_http_200(self):
 		frappe.cache.execute_command(
@@ -224,6 +227,44 @@ class TestExportHttp(V2ApiCase, frappe_test_api.FrappeAPITestCase):
 
 
 class TestExportHeaders(TestCase):
+	def test_refusal_cause_header_keeps_the_f67_body(self):
+		response = Response()
+		with (
+			patch.object(frappe, "local", SimpleNamespace(message_log=[], response={}, flags=frappe._dict())),
+			patch.object(frappe, "session", SimpleNamespace(user="actor")),
+			patch.object(frappe, "db", Mock()),
+			patch.object(api_v2, "refresh_actor_access"),
+			patch.object(api_v2.pcal_gate, "entry"),
+			patch.object(export, "rate_limit"),
+			patch.object(frappe.permissions, "can_export", return_value=False),
+			patch.object(export, "export_list", side_effect=lambda *a: export._check_invoice_export(PI)),
+			patch.object(metrics, "metrics_line"),
+			patch.object(metrics, "flush_alerts"),
+		):
+			self.assertEqual(api_v2.export_list(company="Fixture", **SELECTED), resolve("F67"))
+			request = SimpleNamespace(path=f"/api/method/{METHOD}")
+			http.after_request(response, request)
+		self.assertEqual(response.headers.get("X-Payment-Calendar-Export-Cause"), "invoice_export")
+
+	def test_failed_job_status_adds_the_cause_when_present(self):
+		failed = resolve("F55")["data"]
+		legacy = failed.copy()
+		del legacy["cause"]
+		record = {
+			b"args": json.dumps({"company": "Fixture", "side": "payable"}).encode(),
+			b"state": b"failed",
+			b"rows": str(failed["rows"]).encode(),
+			b"code": b"export_not_permitted",
+		}
+		with (
+			patch.object(export, "_owned_export", return_value=record),
+			patch.object(pcal_gate, "entry", return_value=SimpleNamespace(allowed_sides=SIDES)),
+			patch.object(export_job, "kick"),
+		):
+			self.assertEqual(export.export_status(failed["export_id"]), legacy)
+			record[b"cause"] = b"mask"
+			self.assertEqual(export.export_status(failed["export_id"]), failed)
+
 	def test_after_request_none_response(self):
 		with patch_local("pcal_v2_csv", "some-export"):
 			self.assertIsNone(http.after_request(response=None))
@@ -269,13 +310,29 @@ class TestExportRequest(V2ApiCase, TestCase):
 		self.log.assert_not_called()
 		self._assert_no_csv()
 
-	def test_can_export_every_doctype_in_d(self):
-		self.types = [JE]
-		self.can_export.side_effect = lambda doctype: doctype != JE
+	def test_inline_csv_needs_export_on_the_invoice_only(self):
+		self.types = [PI, JE]
+		self.gate = replace(self.gate, voucher_doctypes=(JE,))
+		self.rows = [_row("JE-visible", JE)]
+		self.can_export.side_effect = lambda doctype: doctype == PI
+		self.assertTrue(self._export()["ok"])
+		self.can_export.assert_called_once_with(PI)
+		self.assertEqual(self._csv_row()[0], "JE-visible")
+
+	def test_unrestricted_export_without_invoice_export_permission_is_refused(self):
+		self.assert_request_refused_without_invoice_export()
+
+	def test_restricted_export_without_invoice_export_permission_is_refused(self):
+		self.allowed.return_value = False, ["row_scope"]
+		self.assert_request_refused_without_invoice_export()
+
+	def assert_request_refused_without_invoice_export(self):
+		self.can_export.return_value = False
 		self.assertEqual(self._export(), resolve("F67"))
-		self.assertEqual(self.can_export.call_args_list, [call(PI), call(JE)])
+		self.can_export.assert_called_once_with(PI)
 		self.hidden.assert_not_called()
 		self.execute.assert_not_called()
+		self.enqueue.assert_not_called()
 		self.log.assert_not_called()
 		self._assert_no_csv()
 
@@ -294,7 +351,7 @@ class TestExportRequest(V2ApiCase, TestCase):
 		self.assertTrue(result["ok"], result)
 		self.assertEqual(result["data"]["mode"], "background")
 		self.assertEqual(result["data"]["rows"], 0)
-		self.can_export.assert_not_called()
+		self.can_export.assert_called_once_with(PI)
 		self.hidden.assert_not_called()
 		self.bound.assert_not_called()
 		self.select.assert_not_called()
@@ -381,19 +438,37 @@ class TestExportRequest(V2ApiCase, TestCase):
 			self.bound.return_value = constants.SYNC_ROWS_MAX + 1
 			self.assertEqual(self._export()["data"]["mode"], "background")
 
-	def test_small_export_new_voucher_type_refused_no_body(self):
-		self.rows.append(_row("JE-new", JE))
-		self.can_export.side_effect = lambda doctype: doctype != JE
-		self.assertEqual(self._export(), resolve("F67"))
-		self.can_export.assert_any_call(JE)
-		self.log.assert_not_called()
+	def test_small_export_new_voucher_type_passes_the_row_gate_without_export_permission(self):
+		row = _row("JE-new", JE)
+		self.rows = [row]
+		self.can_export.side_effect = lambda doctype: doctype == PI
+		with patch.object(restricted, "visible_rows", return_value=([row], False)) as visible:
+			self.assertTrue(self._export()["ok"])
+		self.can_export.assert_called_once_with(PI)
+		visible.assert_called_once()
+		self.assertEqual(self._csv_row()[0], "JE-new")
+
+	def test_small_export_reports_failed_row_gate_as_retryable(self):
+		self.rows = [_row("JE-new", JE)]
+		with (
+			patch.object(frappe, "has_permission", return_value=True),
+			patch.object(pcal_gate.permissions, "visible_names", side_effect=RuntimeError),
+		):
+			reply = self._export()
+		self.assertFalse(reply["ok"])
+		self.assertTrue(reply["retryable"])
+		self.assertEqual(reply["code"], "temporarily_unavailable")
 		self._assert_no_csv()
 
 	def test_small_export_new_type_membership_mask_refused(self):
 		self.rows.append(_row("JE-new", JE))
-		self.hidden.side_effect = lambda _gate, _side, types: {"due_basis": [JE]} if JE in types else {}
+		self.hidden.side_effect = lambda _gate, _side, types, *, indexed_masks: (
+			{"due_basis": [JE]} if JE in types else {}
+		)
 		self.candidates.return_value = frozenset({PI, JE})
-		self.assertEqual(self._export(), resolve("F67"))
+		with patch_local("pcal_v2_export_cause", None):
+			self.assertEqual(self._export(), resolve("F67"))
+			self.assertEqual(frappe.local.pcal_v2_export_cause, "mask")
 		self._assert_no_csv()
 
 	def test_small_export_over_request_budget_goes_background(self):
@@ -689,7 +764,7 @@ class TestExportLedger(V2ApiCase, TestCase):
 			{row[0] for row in rows}, {cases[key].name for key in ("other_company", "null", "empty")}
 		)
 
-	def test_payroll_entry_in_export_doctype_set(self):
+	def test_payroll_target_exports_with_invoice_export_permission(self):
 		fixture = MaskFixtures(f"_JPC2_{uuid4().hex[:10]}")
 		self.addCleanup(fixture.cleanup)
 		payroll = fixture.payroll_target(BUILD)
@@ -714,6 +789,6 @@ class TestExportLedger(V2ApiCase, TestCase):
 			patch.object(frappe.db, "rollback"),
 		):
 			result = api_v2.export_list(fixture.company, "overdue_and_today", "payable")
-		self.assertEqual(result, resolve("F67"))
-		can_export.assert_any_call(doctype)
-		self.assertNotIn("result", frappe.response)
+		self.assertTrue(result["ok"], result)
+		can_export.assert_called_once_with(PI)
+		self.assertIn(payroll.target.name.encode(), frappe.response.result)

@@ -8,7 +8,11 @@ vi.mock("@/onboarding/readiness.js", () => ({ isWorkspaceReady: vi.fn(async () =
 
 import router, { paymentCalendarGuard } from "@/router/index.js";
 
-const REDIRECT = { name: "DashboardsPage", hash: "#saved" };
+const REDIRECT = {
+	name: "DashboardsPage",
+	hash: "#saved",
+	query: { denied: "payment-calendar" },
+};
 
 function run() {
 	let arg = "next-not-called";

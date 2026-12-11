@@ -45,6 +45,14 @@
 				</button>
 			</div>
 		</div>
+		<p
+			v-if="display === 'month'"
+			class="pcal2-month-scroll-hint"
+			:style="{ visibility: loading ? 'hidden' : undefined }"
+			aria-hidden="true"
+		>
+			{{ __("Scroll sideways to see all days.") }}
+		</p>
 		<div
 			v-if="display === 'month' || (loading && display !== 'week')"
 			ref="scroller"

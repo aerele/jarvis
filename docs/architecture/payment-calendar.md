@@ -1186,8 +1186,8 @@ The SPA shows the Payment Calendar link (welcome screen) and card (Dashboards,
 Saved tab) only when the boot flag `can_view_payment_calendar` is `true`.
 `jarvis/www/jarvis.py` sets it from
 `jarvis.payment_calendar.visibility.can_view_payment_calendar()`. A direct visit
-to `/dashboards/payment-calendar` with the flag off redirects, without a
-message, to `/dashboards#saved`. The flag is `true` only when all four rules
+to `/dashboards/payment-calendar` with the flag off redirects to
+`/dashboards#saved` and shows an access notice. The flag is `true` only when all five rules
 hold. The check runs in this order.
 
 1. ERPNext is installed (`jarvis.chat.agent_installability.installed_apps`).
@@ -1196,12 +1196,13 @@ hold. The check runs in this order.
    column is `modified` on v15 and `creation` on v16. The process remembers only a
    pass, keyed by site and Frappe and ERPNext versions. The next check retries a
    failed probe or ERPNext import.
-3. The user can run Accounts Payable or Accounts Receivable. At least one report
-   must exist, be enabled, and be a standard Accounts script report. The user
-   needs an allowed role (including a Custom Role) and report permission on the
-   report's reference DocType. If one report check raises an exception, the
-   other report can still pass.
-4. The user can see at least one Company (`frappe.get_list`).
+3. At least one side passes `pcal_gate.side_open_for_role`. The user must be
+   able to run the side's enabled standard report and have Read permission on
+   its invoice type, Payment Entry, and Journal Entry. A Custom Role can give
+   report access. If one side check raises an exception, the other can still pass.
+4. The user's User Permissions leave access to the ledger entries of an allowed
+   company unrestricted. Company limits alone can pass this check.
+5. The user can see at least one Company (`frappe.get_list`).
 
 The page card and chat hand-off hint are UX only. The v2 API gate is the
 authority for System User status, Jarvis access, company access, and per-side
@@ -1209,6 +1210,11 @@ report and document read permissions. A disabled or missing report makes its
 own side forbidden. Before migration, a missing Index State table gives
 `temporarily_unavailable`. Reload the page to refresh the boot flag after a
 role change.
+
+The restricted path uses Frappe's list and document permission checks. Vouchers
+need Read permission. Party IDs can use Select permission. A type that also
+appears as a voucher in the build needs Read permission. The party name mask
+uses the row's party type.
 
 The check is quiet when ERPNext is absent, a report is missing, disabled or
 inaccessible, or the Company list raises `frappe.PermissionError`. The
@@ -1231,14 +1237,15 @@ In the site console, run the checks as the affected user.
 # bench --site <site> console
 import frappe
 from jarvis.chat.agent_installability import installed_apps
-from jarvis.payment_calendar import visibility
+from jarvis.payment_calendar import pcal_gate, visibility
 
 frappe.set_user("<user>")
 visibility.can_view_payment_calendar()
 "erpnext" in installed_apps()
 visibility._source_contract_ok()
-visibility._can_run_standard_report("Accounts Payable")
-visibility._can_run_standard_report("Accounts Receivable")
+pcal_gate.side_open_for_role("Payable")
+pcal_gate.side_open_for_role("Receivable")
+pcal_gate.ledger_scoped(None, frappe.session.user)
 frappe.get_list("Company", pluck="name", limit=1)
 ```
 
@@ -2282,6 +2289,18 @@ index or its updates. `calculating` means the request waits for the result or a 
 `refreshing` means the response can contain older figures. A restricted list can show `partial` if a row
 fails its access check.
 
+For `op=restricted`, `route_reasons` lists the permission and evaluator checks
+that sent the read to the restricted path.
+
+Search the Payment Calendar log for `pcal2_metrics op=export_refused`. The line
+has the `company` digest, the exception class in `reason`, and the refusal
+category in `cause`. Check the side's invoice Export permission for
+`invoice_export`, User Permissions for `ledger_scope`, or field access for
+`mask`. Check report and voucher access for `side`, company and calendar access
+for `permission`, and voucher and party access for `row_gate`. For
+`company_scope_evaluator`, check the related `op=export_gate_refused` line and
+the `permission_drift` alert.
+
 For `reason=internal_error`, check `class=` on the same metrics line. In Error Log, find
 `jarvis.payment_calendar.<op>` for that operation. The message gives the exception class and up to five code
 locations. Repeated errors from the same location and class share one Error Log window.
@@ -2296,7 +2315,7 @@ find the related metrics. A repeat alert for the same kind and company usually a
 | `no_progress` | Check the worker, pending job and heartbeat. See [Recover a build](#recover-a-build) for a dead rebuild. |
 | `refresh_overdue` | Check `last_delta_at` and the month compute job after 15 minutes in `refreshing`. Queue a delta if it has stopped. |
 | `scheduler_down` | After the switch, run `bench --site "$SITE" doctor` and check the scheduler and the workers for the job type in the alert. |
-| `export_failed` | Check the export failure code and the `long` worker. For a `janitor_path` or `janitor_shared_url` message, use the file procedure below. |
+| `export_failed` | Check the export failure code and the `long` worker. A failed row check can give `temporarily_unavailable`. For `export_not_permitted` or `ledger_scope`, the worker sends a refusal notice and records `op=export_refused` without this alert. For a `janitor_path` or `janitor_shared_url` message, use the file procedure below. |
 | `export_revoke_failed` | Check the Payment Calendar log for the failure class. For `migrate`, check the retained File query. For `enqueue`, check the queue. For `revoke`, check the worker and use the file procedure below if a path is invalid or shared. After you correct the cause, run `revoke_scoped` for the affected user or rerun `enqueue_retained_export_revocations` to queue a check for all owners. |
 | `ledger_scope_failed` | Check the database and Payment Ledger Entry link-field configuration for the reported failure class. When the rule can read the permissions again, retry the Payment Calendar request. |
 | `updating_cap` | Check whether deltas advance `ple_wm`. Restore the delta so the next read can check the backlog again. |
@@ -2387,6 +2406,20 @@ worker. The owner can poll `get_export_status` to requeue an export whose status
 job is neither queued nor running in RQ. The janitor also does this and can give an expired slot to the
 next waiting export. If a wait exceeds 25 minutes or a running export loses its heartbeat for more than
 3 minutes, the status poll or janitor can mark it `failed`.
+
+The API checks Export permission on the side's invoice type. The worker checks that permission again
+at the snapshot and before publication. The export applies the calendar's row gates and field masks.
+The worker sends a refusal notice and records `export_refused` for `export_not_permitted` and `ledger_scope`.
+
+### Export status contract
+
+On Frappe v15 and v16, `get_export_status` can include a string `data.cause` when `data.state` is
+`failed`. The client uses it with `data.code` to show the reason for the refusal. Queued, running,
+and completed exports omit `cause`. Failed exports also omit it when the status record has no stored
+cause, including records from older workers. Clients must accept both forms.
+
+Fixture F55 shows a refusal due to field permissions. Its failed status has
+`code: "export_not_permitted"` and `cause: "mask"`.
 
 ### Remove an export file
 

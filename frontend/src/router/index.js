@@ -22,7 +22,7 @@ export function paymentCalendarGuard(to, from, next) {
 	next(
 		window.can_view_payment_calendar === true
 			? undefined
-			: { name: "DashboardsPage", hash: "#saved" }
+			: { name: "DashboardsPage", hash: "#saved", query: { denied: "payment-calendar" } }
 	);
 }
 
