@@ -759,7 +759,9 @@ class EmployeeReceivableCase(OracleBase, TestCase):
 	def restore_immutable_ledger(previous):
 		# The test commits the override. Roll back unfinished work before committing the restore.
 		frappe.db.rollback()
-		frappe.db.set_single_value("Accounts Settings", "enable_immutable_ledger", previous, update_modified=False)
+		frappe.db.set_single_value(
+			"Accounts Settings", "enable_immutable_ledger", previous, update_modified=False
+		)
 		frappe.db.commit()
 
 	def test_employee_advances_stay_out_of_receivable(self):
