@@ -1,0 +1,243 @@
+"""Tenant side of WhatsApp: pulling events safely, and sending at most once."""
+
+import json
+from unittest.mock import patch
+
+import frappe
+from frappe.tests import IntegrationTestCase
+
+from jarvis.exceptions import AdminContractError, AdminUnreachableError
+from jarvis.whatsapp import numbers, send, sync
+
+SETTINGS_DT = "Jarvis WhatsApp Settings"
+MESSAGE_DT = "Jarvis WhatsApp Message"
+TEMPLATE_DT = "Jarvis WhatsApp Template"
+INVOICE = "ACC-SINV-TEST-WA"
+
+
+def _template(status="APPROVED", components=None, name="invoice_pdf_utility"):
+	components = components or [
+		{"type": "HEADER", "format": "DOCUMENT"},
+		{"type": "BODY", "text": "Hi {{1}}, invoice {{2}} for {{3}} due {{4}}."},
+	]
+	key = f"{name}:en"
+	frappe.db.delete(TEMPLATE_DT, {"name": key})
+	frappe.get_doc(
+		{
+			"doctype": TEMPLATE_DT,
+			"template_key": key,
+			"template_name": name,
+			"language": "en",
+			"status": status,
+			"components": json.dumps(components),
+		}
+	).insert(ignore_permissions=True)
+
+
+def _message(wamid="wamid.1", status="Sent") -> str:
+	return frappe.get_doc(
+		{
+			"doctype": MESSAGE_DT,
+			"idempotency_key": frappe.generate_hash(length=24),
+			"to_number": "919999900001",
+			"status": status,
+			"wamid": wamid,
+		}
+	).insert(ignore_permissions=True).name
+
+
+def _status(wamid, status, seq=1, **extra):
+	return {"seq": seq, "kind": "status", "wamid": wamid, "status": status, "timestamp": 1700000000, **extra}
+
+
+class TestSync(IntegrationTestCase):
+	def setUp(self):
+		self.addCleanup(self._cleanup)
+		frappe.db.set_single_value(SETTINGS_DT, {"connected": 1, "cursor": 0})
+
+	def _cleanup(self):
+		frappe.db.delete(MESSAGE_DT)
+		frappe.db.delete(TEMPLATE_DT)
+		frappe.db.set_single_value(SETTINGS_DT, {"connected": 0, "cursor": 0, "last_error": ""})
+		frappe.db.commit()
+
+	def _pull(self, *pages):
+		acked = []
+		with patch("jarvis.whatsapp.sync.client.pull_events", side_effect=list(pages)), patch(
+			"jarvis.whatsapp.sync.client.ack_events", side_effect=lambda seq: acked.append(seq)
+		):
+			sync.pull()
+		return acked
+
+	def test_status_moves_forward_only_and_failed_always_lands(self):
+		name = _message()
+		self._pull({"items": [_status("wamid.1", "read", 1), _status("wamid.1", "delivered", 2)], "next_seq": 2})
+		self.assertEqual(frappe.db.get_value(MESSAGE_DT, name, "status"), "Read")
+		self._pull({"items": [_status("wamid.1", "failed", 3, error_code="131026", error_message="x")], "next_seq": 3})
+		self.assertEqual(frappe.db.get_value(MESSAGE_DT, name, "status"), "Failed")
+
+	def test_cursor_is_saved_and_the_ack_follows_the_apply(self):
+		_message()
+		acked = self._pull({"items": [_status("wamid.1", "delivered", 5)], "next_seq": 5})
+		self.assertEqual(acked, [5])
+		self.assertEqual(frappe.db.get_single_value(SETTINGS_DT, "cursor"), 5)
+
+	def test_a_failing_ack_does_not_lose_applied_events_or_the_cursor(self):
+		name = _message()
+		with patch("jarvis.whatsapp.sync.client.pull_events", return_value={"items": [_status("wamid.1", "read", 7)], "next_seq": 7}), patch(
+			"jarvis.whatsapp.sync.client.ack_events", side_effect=AdminUnreachableError("down")
+		):
+			sync.pull()
+		self.assertEqual(frappe.db.get_value(MESSAGE_DT, name, "status"), "Read")
+		self.assertEqual(frappe.db.get_single_value(SETTINGS_DT, "cursor"), 7)
+		self.assertIn("down", frappe.db.get_single_value(SETTINGS_DT, "last_error"))
+
+	def test_a_status_that_beats_the_send_reply_is_applied_once_the_wamid_is_known(self):
+		self._pull({"items": [_status("wamid.EARLY", "delivered", 1)], "next_seq": 1})
+		name = _message("wamid.EARLY", status="Sent")
+		sync.apply_orphan("wamid.EARLY")
+		self.assertEqual(frappe.db.get_value(MESSAGE_DT, name, "status"), "Delivered")
+
+	def test_template_approval_updates_the_cache(self):
+		_template(status="PENDING")
+		item = {"seq": 1, "kind": "template_status", "name": "invoice_pdf_utility", "language": "en", "value": "APPROVED", "reason": "NONE"}
+		self._pull({"items": [item], "next_seq": 1})
+		self.assertEqual(frappe.db.get_value(TEMPLATE_DT, "invoice_pdf_utility:en", "status"), "APPROVED")
+
+	def test_numbers_need_a_country_code_unless_the_site_has_a_default(self):
+		self.assertEqual(numbers.to_whatsapp_number("+91 99999-00000"), "919999900000")
+		self.assertEqual(numbers.to_whatsapp_number("0091 99999 00000"), "919999900000")
+		self.assertEqual(numbers.to_whatsapp_number("099999 00000", "91"), "919999900000")
+		for bad in ("99999 00000", "+12", "abc"):
+			with self.assertRaises(numbers.BadNumber):
+				numbers.to_whatsapp_number(bad)
+
+
+class TestSend(IntegrationTestCase):
+	PARAMS = ["Acme", "INV-1", "INR 10.00", "01 Jan 2027"]
+
+	def setUp(self):
+		self.addCleanup(self._cleanup)
+		_template()
+		frappe.db.set_single_value(SETTINGS_DT, "default_country_code", "91")
+
+	def _cleanup(self):
+		frappe.db.delete(MESSAGE_DT)
+		frappe.db.delete(TEMPLATE_DT)
+		frappe.db.set_single_value(SETTINGS_DT, "default_country_code", "")
+		frappe.db.commit()
+
+	def _send(self, reply=None, error=None, **over):
+		args = {"template": "invoice_pdf_utility", "language": "en", "params": self.PARAMS, "to": "99999 00000"}
+		with patch.object(send, "check_access"), patch.object(send.frappe, "get_print", return_value=b"%PDF-1.4"), patch(
+			"jarvis.whatsapp.send.client.send_template", side_effect=error, return_value=reply or {"wamid": "wamid.OK"}
+		) as call:
+			try:
+				result = send.send_document("Sales Invoice", INVOICE, **{**args, **over})
+			except frappe.ValidationError:
+				result = None
+		return result, call
+
+	def _row(self):
+		return frappe.get_all(MESSAGE_DT, fields=["status", "wamid", "to_number", "error_code"])[0]
+
+	def test_a_send_is_recorded_before_it_is_confirmed_and_carries_the_pdf(self):
+		result, call = self._send()
+		self.assertEqual(result["wamid"], "wamid.OK")
+		self.assertEqual(self._row(), {"status": "Sent", "wamid": "wamid.OK", "to_number": "919999900000", "error_code": None})
+		body = call.call_args.kwargs
+		self.assertTrue(body["document_b64"] and body["document_filename"] == f"{INVOICE}.pdf")
+		self.assertEqual(json.loads(body["components"])[0]["parameters"][0]["text"], "Acme")
+
+	def test_a_refusal_from_whatsapp_marks_the_message_failed(self):
+		error = AdminContractError("Add a payment method.", code="PaymentMethodMissing")
+		self.assertIsNone(self._send(error=error)[0])
+		self.assertEqual((self._row()["status"], self._row()["error_code"]), ("Failed", "PaymentMethodMissing"))
+
+	def test_no_answer_leaves_the_message_queued_never_failed(self):
+		self.assertIsNone(self._send(error=AdminUnreachableError("timeout"))[0])
+		self.assertEqual(self._row()["status"], "Queued")
+
+	def test_an_unconfirmed_earlier_attempt_is_not_marked_failed_either(self):
+		error = AdminContractError("still sending", code="SendInFlight")
+		self._send(error=error)
+		self.assertEqual(self._row()["status"], "Queued")
+
+	def test_unapproved_template_wrong_value_count_and_blank_values_are_refused_before_queueing(self):
+		_template(status="PENDING")
+		self._send()
+		_template()
+		self._send(params=["only one"])
+		self._send(params=["Acme", "INV-1", " ", "x"])
+		self.assertEqual(frappe.db.count(MESSAGE_DT), 0)
+
+	def test_a_contact_without_opt_in_needs_explicit_confirmation(self):
+		contact = frappe.get_doc({"doctype": "Contact", "first_name": "WA Test"}).insert(ignore_permissions=True)
+		self.addCleanup(lambda: frappe.delete_doc("Contact", contact.name, force=True, ignore_permissions=True))
+		self.assertIsNone(self._send(contact=contact.name)[0])
+		self.assertEqual(frappe.db.count(MESSAGE_DT), 0)
+		result, _ = self._send(contact=contact.name, opt_in_confirmed=True)
+		self.assertTrue(result)
+		self.assertEqual(frappe.db.get_value(MESSAGE_DT, {"wamid": "wamid.OK"}, "opt_in_override"), 1)
+
+	def test_line_breaks_in_values_are_flattened_for_whatsapp(self):
+		_, call = self._send(params=["Acme\nLtd", "INV-1", "INR\t10", "01 Jan"])
+		texts = [p["text"] for p in json.loads(call.call_args.kwargs["components"])[0]["parameters"]]
+		self.assertEqual(texts, ["Acme Ltd", "INV-1", "INR 10", "01 Jan"])
+
+	def test_a_pdf_that_fails_to_render_leaves_no_queued_message(self):
+		with patch.object(send, "check_access"), patch.object(send.frappe, "get_print", side_effect=frappe.ValidationError("no print format")):
+			with self.assertRaises(frappe.ValidationError):
+				send.send_document("Sales Invoice", INVOICE, template="invoice_pdf_utility", language="en", params=self.PARAMS, to="99999 00000")
+		self.assertEqual(frappe.db.count(MESSAGE_DT), 0)
+
+	def test_a_test_send_uses_a_sample_pdf_and_belongs_to_no_document(self):
+		with patch("jarvis.whatsapp.send.client.send_template", return_value={"wamid": "wamid.T"}) as call:
+			send.send_test(template="invoice_pdf_utility", language="en", params=self.PARAMS, to="+91 99999 00002")
+		self.assertEqual(call.call_args.kwargs["document_filename"], "sample.pdf")
+		row = frappe.get_all(MESSAGE_DT, fields=["reference_doctype", "reference_name", "status", "to_number"])[0]
+		self.assertEqual(row, {"reference_doctype": None, "reference_name": None, "status": "Sent", "to_number": "919999900002"})
+
+	def test_a_test_send_also_needs_an_approved_template(self):
+		_template(status="PENDING")
+		with patch("jarvis.whatsapp.send.client.send_template") as call, self.assertRaises(frappe.ValidationError):
+			send.send_test(template="invoice_pdf_utility", language="en", params=self.PARAMS, to="+91 99999 00002")
+		call.assert_not_called()
+
+
+class TestFootprint(IntegrationTestCase):
+	"""A site that never connects WhatsApp must not pay for it on invoice forms or the Contact form."""
+
+	def tearDown(self):
+		frappe.db.set_single_value(SETTINGS_DT, "connected", 0)
+		frappe.db.delete(TEMPLATE_DT)
+		frappe.db.commit()
+
+	def test_the_desk_flag_follows_the_connection(self):
+		from jarvis.whatsapp import boot
+
+		for connected in (0, 1):
+			frappe.db.set_single_value(SETTINGS_DT, "connected", connected)
+			bootinfo = frappe._dict()
+			boot.extend_bootinfo(bootinfo)
+			self.assertIs(bootinfo[boot.KEY], bool(connected))
+
+	def test_the_opt_in_field_is_only_added_once_a_number_is_active(self):
+		for status, expected in (("Pending", False), ("Active", True)):
+			with patch("jarvis.whatsapp.sync.client.get_status", return_value={"accounts": [{"status": status}]}), patch(
+				"jarvis.whatsapp.sync.install.ensure_opt_in_field"
+			) as ensure:
+				sync.refresh_status()
+			self.assertEqual(ensure.called, expected, status)
+
+	def test_an_event_for_an_unknown_template_fetches_the_list(self):
+		row = {"name": "made_in_meta", "language": "en", "status": "REJECTED", "category": "UTILITY", "components": [], "rejected_reason": "INVALID_FORMAT"}
+		item = {"seq": 1, "kind": "template_status", "name": "made_in_meta", "language": "en", "value": "REJECTED", "reason": "INVALID_FORMAT"}
+		with patch("jarvis.whatsapp.sync.client.pull_events", return_value={"items": [item], "next_seq": 1}), patch(
+			"jarvis.whatsapp.sync.client.ack_events"
+		), patch("jarvis.whatsapp.sync.client.list_templates", return_value={"templates": [row]}):
+			sync.pull()
+		self.assertEqual(
+			frappe.db.get_value(TEMPLATE_DT, "made_in_meta:en", ["status", "reason"]), ("REJECTED", "INVALID_FORMAT")
+		)
+		frappe.db.set_single_value(SETTINGS_DT, "cursor", 0)
