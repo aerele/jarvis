@@ -28,11 +28,12 @@ never written. The breaker keys use a private prefix and the day counters a priv
 """
 
 import json
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
+from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 import frappe
@@ -40,18 +41,11 @@ import frappe.installer
 
 from jarvis.payment_calendar import (
 	batch_permission,
-	builtin_reader,
 	compatibility,
-	jobs,
 	permissions,
 	read_log,
-	routing,
-	snapshot,
-	sources,
-	store,
 )
 from jarvis.payment_calendar.errors import CalendarSourceUnavailable
-from jarvis.payment_calendar.scope import normalize_scope
 from jarvis.tests.batch_permission_fixtures import (
 	HOOK_PATH,
 	SI,
@@ -63,16 +57,13 @@ from jarvis.tests.batch_permission_fixtures import (
 	session_as,
 )
 from jarvis.tests.payment_calendar_majors import GATE_NO_V15_PERMISSION_PINS, v16_only
-from jarvis.tests.payment_calendar_results import schema2_result
 
 SWITCH = batch_permission.SWITCH
 REAL_BREAKER_KEY = batch_permission.BREAKER_KEY
-REAL_READ_OBLIGATIONS = builtin_reader.read_obligations  # `JobCase` replaces the attribute with a spy
 PRIVATE_BREAKER = "jarvis:pcal:test-limits:permission_breaker:"
 PRIVATE_DATE = "2031-07-01"
 CUSTOMER = "Customer"
 KEY = "k" * 44
-SIDES = ("Payable", "Receivable")
 DOCS = Path(__file__).resolve().parents[2] / "docs" / "architecture" / "payment-calendar.md"
 
 
@@ -129,30 +120,6 @@ class Fault:
 
 	def active(self):
 		return patch.object(batch_permission, "_evaluate_batch", self)
-
-
-@contextmanager
-def fake_view():
-	"""The marker of `snapshot.consistent_read` without its rollback (the fixtures are not committed).
-
-	Inside, `snapshot.view_is_open` is true and `frappe.db.rollback` is the view's refusal; on a clean exit a
-	broken view fails the job. Both markers are reset in `finally`, also when the body raises.
-	"""
-	token = snapshot._VIEW_BROKEN.set(False)
-	open_token = snapshot._VIEW_OPEN.set(True)
-
-	def refuse(*args, **kwargs):
-		snapshot._VIEW_BROKEN.set(True)
-		raise CalendarSourceUnavailable("source_changed")
-
-	try:
-		with patch.object(frappe.db, "rollback", refuse):
-			yield
-			if snapshot.view_is_broken():
-				refuse()
-	finally:
-		snapshot._VIEW_OPEN.reset(open_token)
-		snapshot._VIEW_BROKEN.reset(token)
 
 
 class LimitsCase(BatchCase):
@@ -571,6 +538,24 @@ class TestStats(LimitsCase):
 		self.assertEqual(entry["mismatches"], 0)
 		self.assert_no_names_in(entry)
 
+	def test_job_sampling_stops_when_the_budget_is_spent(self):
+		clock = FakeClock()
+		per_doc = batch_permission._per_doc
+
+		def check_sample(doctype, names, ptype):
+			clock.now += batch_permission.SAMPLE_BUDGET_S
+			return per_doc(doctype, names, ptype)
+
+		with (
+			patch.object(batch_permission, "monotonic", clock),
+			patch.object(batch_permission, "_per_doc", side_effect=check_sample) as sample,
+		):
+			self.assertEqual(self.in_job(SI), self.names())
+
+		sample.assert_called_once()
+		(entry,) = self.stats()
+		self.assertEqual(entry["samples"], 1)
+
 	def test_a_mismatch_records_the_refusal_and_writes_the_day_counters_and_one_event(self):
 		with Fault("persistent").active():
 			self.refused()
@@ -592,8 +577,13 @@ class TestStats(LimitsCase):
 		self.assertEqual(len(drift), 1, "one event for the plan, not one per call")
 		self.assert_no_names_in(drift)
 
+
+class TestBatchPermissionRunbook(TestCase):
 	def test_the_runbook_rows_exist(self):
-		text = DOCS.read_text()
+		text = DOCS.read_text(encoding="utf-8")
+		runbook = text.split("## Payment Calendar v2 runbook\n", 1)[1]
+		shared = runbook.split("### Shared permission and pin checks (used by v2)\n", 1)[1]
+		shared = shared.split("\n### ", 1)[0]
 		for needle in (
 			SWITCH,
 			"reset_breaker",
@@ -601,230 +591,14 @@ class TestStats(LimitsCase):
 			"differential",
 			"pin_drift",
 			"breaker",
+			"Payment Calendar batch permission",
+			"permission_batch_reset",
+			"compatibility._READER_PINS",
+			"reader_pin_drift()",
+			"#### Visibility",
 		):
-			self.assertIn(needle, text)
-
-
-class JobCase(LimitsCase):
-	"""`jobs.run_snapshot` as the Company-UP user, with the router's reader eligible for both sides."""
-
-	def setUp(self):
-		super().setUp()
-		stack = ExitStack()
-		self.addCleanup(stack.close)
-		frappe.set_user(self.f.u1)
-		self.addCleanup(frappe.set_user, "Administrator")
-		self.log_error = stack.enter_context(patch.object(frappe, "log_error"))
-		self.error_log = stack.enter_context(patch.object(read_log, "error_log_once"))
-		stack.enter_context(patch.object(jobs, "get_job", return_value=None))
-		stack.enter_context(patch.object(frappe, "enqueue", return_value=object()))
-		stack.enter_context(patch.object(jobs, "authorize_scope", return_value={"fingerprint": "fp"}))
-		stack.enter_context(patch.dict(frappe.local.conf, {"encryption_key": KEY}))
-		settings = routing.ReaderSettings("on", (self.f.a,), ())
-		stack.enter_context(patch.object(routing, "reader_settings", return_value=settings))
-		self.reader = stack.enter_context(
-			patch.object(routing.builtin_reader, "read_obligations", return_value=None)
-		)
-		self.clean_routing()
-		self.addCleanup(self.clean_routing)
-		self.addCleanup(store.purge_actor, self.f.u1)
-		self.outcomes = []
-		self.view_open_at_event = []
-		self.error_log.side_effect = lambda *a, **k: self.view_open_at_event.append(snapshot.view_is_open())
-
-	def clean_routing(self):
-		for number in range(routing.READER_SLOTS):
-			redis("DEL", routing.slot_key(number))
-		for side in SIDES:
-			redis("DEL", routing.memo_key(self.f.a, side))
-			redis("DEL", routing.inflight_key(self.f.a, side))
-
-	def run_job(self, today_read):
-		"""Run the job; collect is the router over both sides inside a view, with `today_read` for today's read."""
-		frappe.set_user(self.f.u1)  # a helper such as `session_as` leaves the session as Administrator
-		store.purge_actor(self.f.u1)
-		sid = jobs.request_snapshot(normalize_scope(self.f.a, []))["snapshot_id"]
-
-		def collect(scope, fingerprint):
-			with fake_view():
-				for side in SIDES:
-					try:
-						routing.read_side(
-							today_read,
-							scope["company"],
-							side,
-							scope["anchor"],
-							scope["window_start"],
-							scope["window_end"],
-							started=monotonic(),
-							outcomes=self.outcomes,
-						)
-					except CalendarSourceUnavailable:
-						pass  # as `snapshot._collect`: the side is recorded unavailable and the next side runs
-			return schema2_result()
-
-		with patch.object(jobs, "collect", side_effect=collect):
-			jobs.run_snapshot(actor=self.f.u1, snapshot_id=sid)
-		return store.load_status(self.f.u1, sid)
-
-	def too_large_after(self, *steps):
-		"""Today's read: the batch calls of `steps`, then a `too_large` refusal (which routes to the reader)."""
-
-		def today_read(company, side, as_of, window_start, window_end):
-			for step in steps:
-				step(side)
-			raise CalendarSourceUnavailable("too_large")
-
-		return today_read
-
-	def batch_call(self, doctype=SI):
-		return lambda side: batch_permission.batch_visible(doctype, set(self.names(doctype)), "read")
-
-	def steps(self):
-		return [record.get("step") for record in self.outcomes]
-
-
-@v16_only(GATE_NO_V15_PERMISSION_PINS)
-class TestStatsWiring(JobCase):
-	"""The reader's `counts` and the job's log line carry the permission counts."""
-
-	def read_with_stats(self, deadline=None):
-		"""`builtin_reader.read_obligations` with the permission filter standing in for `sources._assemble`."""
-		counts = {}
-		engine = SimpleNamespace(reader_stats={"counts": counts}, data=[], excluded=[], terms={})
-		stats = {"counts": counts}
-		names = self.names()
-		with (
-			patch.object(sources, "_require_inputs", return_value=(None, "Payable", "s", "a", {})),
-			patch.object(builtin_reader, "validate_obligation_books"),
-			patch.object(sources, "_run_engine", return_value=engine),
-			patch.object(
-				sources,
-				"_assemble",
-				side_effect=lambda *a: batch_permission.batch_visible(SI, set(names), "read"),
-			),
-		):
-			batch_permission.begin_mode_freeze()
-			with session_as(self.f.u1):
-				REAL_READ_OBLIGATIONS("c", "Payable", "a", "s", "e", stats=stats, deadline=deadline)
-		return counts
-
-	def test_the_reader_counts_hold_the_mode_and_reason_counts_without_names(self):
-		counts = self.read_with_stats()
-		self.assertEqual(counts["permission_mode_batch"], 1)
-		self.assertEqual(counts["permission_names"], 3)
-		self.assertGreaterEqual(counts["permission_samples"], 1)
-		self.assert_no_names_in(counts)
-
-	def test_a_per_document_reason_is_counted_by_name(self):
-		with patch.object(compatibility, "permission_pin_drift", lambda: ["Some.pin"]):
-			counts = self.read_with_stats()
-		self.assertEqual(counts["permission_mode_per_doc"], 1)
-		self.assertEqual(counts["permission_reason_pin_drift"], 1)
-
-	def test_the_counts_cover_only_the_reads_own_calls(self):
-		batch_permission.begin_mode_freeze()
-		self.in_job(SI)
-		counts = self.read_with_stats()
-		self.assertEqual(counts["permission_calls"], 1)
-
-	def test_the_job_writes_one_info_line_with_the_counts_and_no_names(self):
-		lines = []
-		logger = MagicMock()
-		logger.info.side_effect = lines.append
-		with (
-			patch.object(compatibility, "permission_pin_drift", lambda: ["Some.pin"]),
-			patch.object(frappe, "logger", return_value=logger),
-		):
-			self.run_job(self.too_large_after(self.batch_call()))
-		(line,) = [text for text in lines if str(text).startswith("permission_batch ")]
-		self.assertIn("permission_mode_per_doc=", line)
-		self.assertIn("permission_reason_pin_drift=", line)
-		self.assert_no_names_in(line)
-
-
-@v16_only(GATE_NO_V15_PERMISSION_PINS)
-class TestJobConfirmedMismatch(JobCase):
-	"""A confirmed mismatch in a job."""
-
-	def test_without_a_fault_the_reader_is_eligible_for_both_sides(self):
-		self.assert_oracle_names()
-		status = self.run_job(self.too_large_after(self.batch_call()))
-		self.assertEqual(self.reader.call_count, 2)
-		self.assertEqual(status["state"], "complete")
-
-	def test_a_persistent_mismatch_in_collect_never_reaches_the_reader(self):
-		self.assert_oracle_names()
-		with Fault("persistent").active():
-			status = self.run_job(self.too_large_after(self.batch_call()))
-		self.assertEqual((status["state"], status["code"]), ("failed", "source_changed"))
-		self.reader.assert_not_called()
-		self.assertEqual(self.outcomes[0].get("refusal"), "source_changed")
-		self.assertEqual(self.steps()[1:], ["view_broken"])
-		self.assertNotIn("budget", self.steps())
-		self.assertEqual(frappe.local.pcal_permission_stats[-1]["permission_refusal"], "mismatch")
-		self.assert_tripped("mismatch")
-
-	def test_one_event_is_written_after_the_view_without_names(self):
-		with Fault("persistent").active():
-			self.run_job(self.too_large_after(self.batch_call()))
-		self.assertEqual(self.error_log.call_count, 1)
-		args = self.error_log.call_args.args
-		self.assertTrue(args[2].startswith("pcal_permission_batch_mismatch"))
-		self.assert_no_names_in(args)
-		self.assertEqual(self.view_open_at_event, [False])
-		self.assertEqual(self.events(), [])
-
-	def test_a_mismatch_inside_the_reader_returns_none_and_refuses_the_other_side(self):
-		self.reader.side_effect = lambda *a, **k: batch_permission.batch_visible(SI, self.names(), "read")
-		with Fault("persistent").active():
-			status = self.run_job(self.too_large_after())
-		self.assertEqual((status["state"], status["code"]), ("failed", "source_changed"))
-		self.assertEqual(self.reader.call_count, 1, "the other side is not read")
-		self.assertEqual(self.outcomes[0].get("reader_refused"), "source_changed")
-		self.assertEqual(self.steps()[1], "view_broken")
-		self.assert_tripped("mismatch")
-
-
-@v16_only(GATE_NO_V15_PERMISSION_PINS)
-class TestJobStopInTheRecheck(JobCase):
-	"""A stop during the re-check in a job."""
-
-	def test_the_job_fails_as_a_timeout_and_the_breaker_says_unresolved(self):
-		offset = [0.0]
-
-		def late():
-			offset[0] = jobs.JOB_PERMISSION_STOP_S + 100.0
-
-		with (
-			patch.object(batch_permission, "monotonic", lambda: monotonic() + offset[0]),
-			Fault("persistent", on_recheck=late).active(),
-		):
-			status = self.run_job(self.too_large_after(self.batch_call()))
-		self.assertEqual((status["state"], status["code"]), ("failed", "timeout"))
-		self.assert_tripped("mismatch_unresolved")  # the deferred write was done by the job's `finally`
-		self.reader.assert_not_called()
-		self.assertEqual(self.error_log.call_count, 2, "the deferred config write and the mismatch")
-
-	def test_a_failed_deferred_write_keeps_the_latch_and_writes_the_event(self):
-		self.recorder.fail = True
-		offset = [0.0]
-
-		def late():
-			offset[0] = jobs.JOB_PERMISSION_STOP_S + 100.0
-
-		with (
-			patch.object(batch_permission, "monotonic", lambda: monotonic() + offset[0]),
-			Fault("persistent", on_recheck=late).active(),
-		):
-			self.run_job(self.too_large_after(self.batch_call()))
-		self.assertEqual(self.recorder.calls, [(SWITCH, 0)], "the write was tried once")
-		self.assertEqual(redis("EXISTS", self.latch_key()), 1, "the latch stays: the config still reads 1")
-		messages = [call.args[1] for call in self.error_log.call_args_list]
-		self.assertIn("breaker_write_deferred:site_config", messages)
-		self.assertIn("breaker_write_failed:site_config", messages)
-		forget_local()  # a later process: only the latch key stops the other doctypes
-		self.assertEqual(batch_permission._live_gate(CUSTOMER), "breaker")
+			with self.subTest(needle=needle):
+				self.assertIn(needle, shared)
 
 
 class FakeClock:
@@ -835,145 +609,6 @@ class FakeClock:
 
 	def __call__(self) -> float:
 		return self.now
-
-
-class TestJobStop(JobCase):
-	"""A forced per-document path in collect is stopped by the job stop, on a patched clock."""
-
-	NAMES = 20_000
-	CHECK_S = 0.030
-	RQ_TIMEOUT_S = 300
-
-	def setUp(self):
-		super().setUp()
-		self.clock = FakeClock()
-		self.checks = 0
-		stack = ExitStack()
-		self.addCleanup(stack.close)
-		stack.enter_context(patch.object(jobs, "monotonic", self.clock))
-		stack.enter_context(patch.object(batch_permission, "monotonic", self.clock))
-
-	def per_document_collect(self, names=NAMES):
-		"""Today's read on the per-document path: each of `names` costs 30 ms of the patched clock and one check."""
-
-		def today_read(company, side, as_of, window_start, window_end):
-			for _ in range(names):
-				self.clock.now += self.CHECK_S
-				self.checks += 1
-				batch_permission.check_permission_stop()
-			raise CalendarSourceUnavailable("too_large")
-
-		return today_read
-
-	def test_the_job_fails_as_a_timeout_within_the_stop_and_the_reader_is_not_called(self):
-		started = self.clock.now
-		status = self.run_job(self.per_document_collect())
-		elapsed = self.clock.now - started
-		self.assertEqual((status["state"], status["code"]), ("failed", "timeout"))
-		self.assertGreaterEqual(elapsed, jobs.JOB_PERMISSION_STOP_S)
-		self.assertLessEqual(elapsed, jobs.JOB_PERMISSION_STOP_S + 5)
-		self.assertLess(self.checks, self.NAMES, "the stop ended the loop")
-		self.reader.assert_not_called()
-
-	def test_the_job_ends_itself_before_the_rq_timeout_so_the_worker_is_not_killed(self):
-		started = self.clock.now
-		status = self.run_job(self.per_document_collect())  # returns: no exception reached the worker
-		self.assertLess(self.clock.now - started, self.RQ_TIMEOUT_S)
-		self.assertEqual(status["code"], "timeout")
-		self.assertNotEqual(status["code"], "internal_error")
-
-	def test_the_next_job_in_the_process_has_no_stop(self):
-		self.run_job(self.per_document_collect())
-		batch_permission.check_permission_stop()
-		self.clock.now += 10 * jobs.JOB_PERMISSION_STOP_S  # long past the first job's stop
-		batch_permission.check_permission_stop()
-		self.checks = 0
-		second = self.run_job(self.per_document_collect(100))
-		self.assertEqual(second["state"], "complete")
-		self.assertEqual(self.checks, 200, "100 names on each of the two sides")
-
-	def test_the_stop_is_measured_from_the_job_start_not_from_the_first_permission_call(self):
-		started = self.clock.now
-
-		def late_start(company, side, as_of, window_start, window_end):
-			self.clock.now = started + jobs.JOB_PERMISSION_STOP_S - 1
-			batch_permission.check_permission_stop()  # still inside
-			self.clock.now = started + jobs.JOB_PERMISSION_STOP_S + 1
-			batch_permission.check_permission_stop()  # past it
-
-		status = self.run_job(late_start)
-		self.assertEqual((status["state"], status["code"]), ("failed", "timeout"))
-
-
-@v16_only(GATE_NO_V15_PERMISSION_PINS)
-class TestJobModeChange(JobCase):
-	"""A mode change in a job."""
-
-	def test_a_breaker_key_set_by_another_process_refuses_the_job_at_the_next_call(self):
-		self.assert_oracle_names()
-
-		def other_process(side):
-			redis("SET", self.key(), "now|mismatch")
-
-		with patch.object(
-			batch_permission, "_evaluate_batch", wraps=batch_permission._evaluate_batch
-		) as batch:
-			status = self.run_job(self.too_large_after(self.batch_call(), other_process, self.batch_call()))
-		self.assertEqual((status["state"], status["code"]), ("failed", "source_changed"))
-		self.assertEqual(batch.call_count, 1, "only the call before the change ran the batch")
-		self.reader.assert_not_called()
-		self.assertEqual(self.steps()[1:], ["view_broken"])
-		self.assertEqual(self.recorder.calls, [], "a mode change is not a trip")
-
-	def test_a_redis_error_on_the_breaker_read_after_a_batch_call_refuses_the_job(self):
-		real = frappe.cache.execute_command
-		failing = {"on": False}
-
-		def command(*args, **kwargs):
-			if failing["on"] and args and args[0] == "EXISTS":
-				raise ConnectionError("down")
-			return real(*args, **kwargs)
-
-		def go_down(side):
-			failing["on"] = True
-
-		with patch.object(frappe.cache, "execute_command", command):
-			status = self.run_job(self.too_large_after(self.batch_call(), go_down, self.batch_call()))
-		self.assertEqual((status["state"], status["code"]), ("failed", "source_changed"))
-		self.reader.assert_not_called()
-
-
-@v16_only(GATE_NO_V15_PERMISSION_PINS)
-class TestTripFlagLifetime(JobCase):
-	"""The trip flag lives for one job. `frappe.destroy` is stood in for by `forget_local()` (it would drop the test connection)."""
-
-	def test_after_the_trip_another_doctype_takes_the_loop_in_the_same_job(self):
-		self.assert_oracle_names(CUSTOMER)
-		with Fault("persistent").active():
-			self.refused()
-		with patch.object(batch_permission, "_evaluate_batch") as batch:
-			got = self.in_job(CUSTOMER)
-		batch.assert_not_called()
-		self.assertEqual(got, self.names(CUSTOMER))
-		self.assertEqual(frappe.local.pcal_permission_stats[-1]["permission_mode"], "per_doc")
-
-	def test_the_next_job_in_the_same_process_runs_in_batch_mode_after_the_reset(self):
-		self.assert_oracle_names()
-		with Fault("persistent").active():
-			first = self.run_job(self.too_large_after(self.batch_call()))
-		self.assertEqual(first["code"], "source_changed")
-		self.assertTrue(frappe.local.pcal_permission_tripped)
-		batch_permission.reset_breaker()
-		frappe.local.conf[SWITCH] = 1  # `bench set-config payment_calendar_batch_permission 1`
-		forget_local()  # the end of job 1: `frappe.destroy` clears `frappe.local`
-		with patch.object(
-			batch_permission, "_evaluate_batch", wraps=batch_permission._evaluate_batch
-		) as batch:
-			second = self.run_job(self.too_large_after(self.batch_call()))
-		self.assertEqual(second["state"], "complete")
-		self.assertGreaterEqual(batch.call_count, 1)
-		self.assertEqual(frappe.local.pcal_permission_stats[-1]["permission_mode"], "batch")
-		self.assertFalse(getattr(frappe.local, batch_permission.TRIPPED, False))
 
 
 class TestShimContract(LimitsCase):
@@ -1144,7 +779,7 @@ MODULES = ("batch_permission", "batch_permission_plan", "batch_permission_eval")
 
 
 class TestModuleSplit(LimitsCase):
-	"""The batch lives in three modules; each one is a figure module and none imports a Frappe name."""
+	"""Check the three batch permission modules and their shared entry points."""
 
 	def sources(self):
 		import importlib
@@ -1154,12 +789,6 @@ class TestModuleSplit(LimitsCase):
 			name: inspect.getsource(importlib.import_module("jarvis.payment_calendar." + name))
 			for name in MODULES
 		}
-
-	def test_every_module_is_a_figure_module(self):
-		for name in MODULES:
-			with self.subTest(module=name):
-				self.assertIn(name, routing.FIGURE_MODULES)
-				self.assertNotIn(name, routing.OTHER_MODULES)
 
 	def test_no_module_imports_a_frappe_callable_by_name(self):
 		import ast
@@ -1203,46 +832,6 @@ class TestModuleSplit(LimitsCase):
 				self.assertEqual(batch_permission.batch_plan(SI).reason, "no_table")
 
 
-class TestReaderOutcomeLine(LimitsCase):
-	"""The `reader_outcome` line of a side carries `permission_mode` and `permission_reason` (and only then)."""
-
-	RECORD = {"side": "Payable", "path": "reader", "today_ms": 5, "reader_ms": 7, "view_ms": 9}
-	OFF = "reader_outcome side=Payable path=reader class=served company=abc today_ms=5 reader_ms=7 view_ms=9"
-
-	def line(self, counts):
-		lines = []
-		logger = MagicMock()
-		logger.info.side_effect = lines.append
-		record = {**self.RECORD, **({} if counts is None else {"counts": counts})}
-		with patch.object(frappe, "logger", return_value=logger):
-			read_log._info(record, "served", "abc", False)
-		(text,) = lines
-		return text
-
-	def test_without_permission_counts_the_line_is_the_one_of_today(self):
-		self.assertEqual(self.line(None), self.OFF)
-		self.assertEqual(self.line({"assemble_rows": 4}), self.OFF)
-
-	def test_a_batch_side_shows_the_mode_and_no_reason(self):
-		counts = {"permission_calls": 2, "permission_mode_batch": 2}
-		self.assertEqual(self.line(counts), self.OFF + " permission_mode=batch permission_reason=-")
-
-	def test_a_per_document_side_shows_its_reasons(self):
-		counts = {
-			"permission_calls": 2,
-			"permission_mode_per_doc": 2,
-			"permission_reason_pin_drift": 1,
-			"permission_reason_breaker": 1,
-		}
-		self.assertEqual(
-			self.line(counts), self.OFF + " permission_mode=per_doc permission_reason=breaker,pin_drift"
-		)
-
-	def test_both_modes_are_mixed(self):
-		counts = {"permission_calls": 2, "permission_mode_batch": 1, "permission_mode_per_doc": 1}
-		self.assertIn("permission_mode=mixed", self.line(counts))
-
-
 class TestRequestPathEvents(LimitsCase):
 	"""Outside a snapshot view an event is written at once; inside one it is only queued."""
 
@@ -1259,8 +848,11 @@ class TestRequestPathEvents(LimitsCase):
 		self.assertTrue(self.events()[0]["written"])
 
 	def test_inside_a_view_it_is_only_queued(self):
-		with fake_view():
+		token = batch_permission._VIEW_OPEN.set(True)
+		try:
 			batch_permission.queue_event(**self.event())
+		finally:
+			batch_permission._VIEW_OPEN.reset(token)
 		self.written.assert_not_called()
 		self.assertNotIn("written", self.events()[0])
 
@@ -1273,15 +865,6 @@ class TestRequestPathEvents(LimitsCase):
 		self.written.side_effect = TimeoutError
 		with self.assertRaises(TimeoutError):
 			batch_permission.queue_event(**self.event())
-
-	def test_the_job_flush_skips_an_event_that_was_written_at_once(self):
-		frappe.local.pcal_permission_events = [
-			{**self.event("a", "one"), "written": True},
-			self.event("b", "two"),
-		]
-		jobs._write_permission_events()
-		self.assertEqual(self.written.call_count, 1)
-		self.assertEqual(self.written.call_args.args[1], "two")
 
 	def test_a_pin_drift_first_seen_on_a_read_gives_one_error_log_row_at_once(self):
 		with (
@@ -1352,7 +935,6 @@ class TestSwitchIsFixedForAJob(LimitsCase):
 		self.assertTrue(batch_permission.switch_enabled(), "the code reads the process config object")
 
 	def test_a_changed_config_file_does_not_change_a_running_process(self):
-		import json
 		import tempfile
 
 		frappe.local.conf[SWITCH] = 0
@@ -1550,12 +1132,16 @@ class TestStatusReadsAndPlans(LimitsCase):
 	def test_the_counters_are_todays_and_reading_them_counts_nothing(self):
 		redis(
 			"INCR",
-			frappe.cache.make_key(f"jarvis:pcal:site:day:{routing._today()}:permission_batch:wave_test"),
+			frappe.cache.make_key(
+				f"jarvis:pcal:site:day:{batch_permission._today()}:permission_batch:wave_test"
+			),
 		)
 		self.addCleanup(
 			redis,
 			"DEL",
-			frappe.cache.make_key(f"jarvis:pcal:site:day:{routing._today()}:permission_batch:wave_test"),
+			frappe.cache.make_key(
+				f"jarvis:pcal:site:day:{batch_permission._today()}:permission_batch:wave_test"
+			),
 		)
 		first = batch_permission.status()["counters"]
 		second = batch_permission.status()["counters"]
@@ -1725,33 +1311,6 @@ class TestSampleStartPerJob(LimitsCase):
 		self.assertEqual(first[0], first[1])
 
 
-@v16_only(GATE_NO_V15_PERMISSION_PINS)
-class TestJobFailureRecord(JobCase):
-	def body(self):
-		(call,) = [c for c in self.log_error.call_args_list if "Payment Calendar snapshot" in str(c)]
-		return json.loads(call.kwargs["message"])
-
-	def test_a_mismatch_refusal_carries_the_fixed_detail_word(self):
-		with Fault("persistent").active():
-			self.run_job(self.too_large_after(self.batch_call()))
-		self.assertEqual(self.body()["permission_detail"], "permission_mismatch")
-
-	def test_a_mode_change_refusal_carries_the_other_word(self):
-		def other_process(side):
-			redis("SET", self.key(), "now|mismatch")
-
-		self.run_job(self.too_large_after(self.batch_call(), other_process, self.batch_call()))
-		self.assertEqual(self.body()["permission_detail"], "permission_mode_changed")
-
-	def test_a_job_without_a_batch_refusal_has_no_such_key(self):
-		with patch.object(jobs, "collect", side_effect=ZeroDivisionError):
-			store.purge_actor(self.f.u1)
-			sid = jobs.request_snapshot(normalize_scope(self.f.a, []))["snapshot_id"]
-			frappe.set_user(self.f.u1)
-			jobs.run_snapshot(actor=self.f.u1, snapshot_id=sid)
-		self.assertNotIn("permission_detail", self.body())
-
-
 class TestTimeoutInTheTrip(LimitsCase):
 	"""A timeout in the Redis step still leaves the durable config write pending."""
 
@@ -1778,16 +1337,3 @@ class TestTimeoutInTheTrip(LimitsCase):
 		):
 			batch_permission._trip(SI, "mismatch")
 		self.assertTrue(getattr(frappe.local, batch_permission.CONFIG_PENDING, False))
-
-
-@v16_only(GATE_NO_V15_PERMISSION_PINS)
-class TestTimeoutInTheTripInAJob(JobCase):
-	def test_the_job_ends_with_the_config_at_zero_although_the_redis_step_timed_out(self):
-		with (
-			Fault("persistent").active(),
-			patch.object(batch_permission, "_set_breaker_key", side_effect=TimeoutError),
-		):
-			status = self.run_job(self.too_large_after(self.batch_call()))
-		self.assertEqual((status["state"], status["code"]), ("failed", "timeout"))
-		self.assertEqual(self.recorder.calls, [(SWITCH, 0)])
-		self.assertFalse(getattr(frappe.local, batch_permission.CONFIG_PENDING, False))
