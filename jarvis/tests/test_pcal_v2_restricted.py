@@ -9,6 +9,7 @@ from collections import defaultdict
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
+from inspect import getsource
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -529,6 +530,26 @@ class TestRestrictedRowGates(TestCase):
 					voucher_doctypes=(),
 					raise_on_failure=True,
 				)
+
+	def test_gate_failure_uses_propagation_helper(self):
+		self.enterContext(patch.object(frappe, "logger"))
+		error = ValueError()
+		with patch.object(pcal_gate, "_must_propagate", return_value=True):
+			with self.assertRaises(ValueError) as raised:
+				pcal_gate._gate_failed(error, raise_on_failure=False)
+		self.assertIs(raised.exception, error)
+
+		with patch.object(pcal_gate, "_must_propagate", return_value=False):
+			self.assertEqual(pcal_gate._gate_failed(error, raise_on_failure=False), (set(), True))
+
+		self.assertEqual(
+			[
+				line
+				for line in getsource(pcal_gate).splitlines()
+				if "routing." in line and not line.startswith(("import ", "from "))
+			],
+			[line for line in getsource(pcal_gate._must_propagate).splitlines() if "routing." in line],
+		)
 
 	def test_sales_person_rule_erpnext_both_majors(self):
 		by_customer = self.row(voucher_no="another")

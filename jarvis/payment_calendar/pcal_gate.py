@@ -576,7 +576,7 @@ def _query_allowed(doctype: str, names: set) -> set:
 
 def _gate_failed(exc: Exception, *, raise_on_failure: bool = False) -> tuple[set, bool]:
 	# Exports abort the read on a failed check, including a lost database connection.
-	if isinstance(exc, JobTimeoutException) or (not raise_on_failure and routing.may_have_rolled_back(exc)):
+	if isinstance(exc, JobTimeoutException) or (not raise_on_failure and _must_propagate(exc)):
 		raise exc
 	frappe.logger("payment_calendar").warning("pcal2 row gate failed class=%s", type(exc).__name__)
 	if raise_on_failure:
