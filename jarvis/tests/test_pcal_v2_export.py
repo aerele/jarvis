@@ -792,3 +792,79 @@ class TestExportLedger(V2ApiCase, TestCase):
 		self.assertTrue(result["ok"], result)
 		can_export.assert_called_once_with(PI)
 		self.assertIn(payroll.target.name.encode(), frappe.response.result)
+
+
+class TestInlineLedgerExport(V2ApiCase, TestCase):
+	def test_shared_export_uses_invoice_export_permission_for_claim(self):
+		from jarvis.tests.pcal_v2_hr_fixtures import employee, expense_claim_for
+		from jarvis.tests.test_pcal_v2_index_oracle import _first_fill, _wipe
+
+		require_calendar_test_site()
+		self.enterContext(patch.object(frappe, "enqueue", return_value="job"))
+		self.enterContext(patch.object(metrics, "flush_alerts"))
+		self.addCleanup(frappe.set_user, self._pcal_actor)
+		frappe.set_user("Administrator")
+		fx = MaskFixtures(f"_JPC2_hrcsv{uuid4().hex[:8]}")
+		self.addCleanup(self.clean_company, fx, _wipe)
+		claim = expense_claim_for(fx, employee(fx), 100)
+		frappe.db.commit()
+		_first_fill(fx.company)
+
+		role = fx._next_name("PIExport")
+		frappe.get_doc(doctype="Role", role_name=role).insert(ignore_permissions=True)
+		owned = [("Role", role)]
+		self.addCleanup(self.clean_permissions, owned)
+		before = set(frappe.get_all("Custom DocPerm", filters={"parent": PI}, pluck="name"))
+		try:
+			frappe.permissions.setup_custom_perms(PI)
+			frappe.get_doc(
+				doctype="Custom DocPerm",
+				parent=PI,
+				role=role,
+				permlevel=0,
+				read=1,
+				export=1,
+			).insert(ignore_permissions=True)
+		finally:
+			after = set(frappe.get_all("Custom DocPerm", filters={"parent": PI}, pluck="name"))
+			owned.extend(("Custom DocPerm", name) for name in after - before)
+		frappe.clear_cache(doctype=PI)
+		user = fx.mask_user("Accounts User", role)
+		owned.append(("User", user))
+		self.addCleanup(_clear_export_keys, (user,))
+		frappe.set_user(user)
+		self.assertFalse(pcal_gate._role_read("Expense Claim"))
+		self.assertTrue(frappe.permissions.can_export(PI))
+		self.assertFalse(frappe.permissions.can_export("Expense Claim"))
+
+		with (
+			patch_local("response", frappe._dict()),
+			patch_local("pcal_v2_csv", None),
+			patch.object(export, "make_access_log"),
+		):
+			result = api_v2.export_list(fx.company, "open_bucket", "payable", bucket="this_month")
+			if (result.get("data") or {}).get("mode") == "background":
+				self.addCleanup(frappe.cache.delete, keys.export_status_key(result["data"]["export_id"]))
+			self.assertTrue(result["ok"], result)
+			self.assertEqual(frappe.response.get("type"), "csv", result)
+			_, row = csv.reader(StringIO(frappe.response.result.decode("utf-8-sig")))
+			self.assertEqual(row[:2], [claim.name, "Expense Claim"])
+
+	def clean_permissions(self, owned):
+		frappe.db.rollback()
+		frappe.set_user("Administrator")
+		for doctype, name in reversed(owned):
+			if doctype == "User":
+				if frappe.db.exists(doctype, name):
+					frappe.delete_doc(doctype, name, force=True, ignore_permissions=True)
+			else:
+				frappe.db.delete(doctype, {"name": name})
+		frappe.db.commit()
+
+	def clean_company(self, fx, wipe):
+		frappe.db.rollback()
+		frappe.set_user("Administrator")
+		frappe.clear_cache(doctype=PI)
+		wipe(fx.company)
+		fx.cleanup()
+		frappe.db.commit()

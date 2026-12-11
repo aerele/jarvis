@@ -874,6 +874,38 @@ class FirstFillCase(RebuildBase):
 		self.assertGreaterEqual(progress["done"], invoices)  # a closure may build an invoice twice
 
 
+class ReportFormatRebuildCase(RebuildBase):
+	prefix_tag = "reportformat"
+
+	def test_old_format_flips_without_receivable_employee_rows(self):
+		from jarvis.tests.pcal_v2_hr_fixtures import advance_settled_claim, employee
+
+		claim, _ = advance_settled_claim(self.fx, employee(self.fx))
+		state.create(self.company)
+		_sql_set(self.company, index_format="pcal-index-1", build_version=7)
+		self.assertEqual(state.rebuild_reason(_state_row(self.company)), "format")
+		version = rebuild.start_if_needed(self.company)
+		self.assertTrue(version)
+		self.assertEqual(_state_row(self.company).build_version, 7)
+		self.run_full()
+		self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.FLIPPED)
+		current = _state_row(self.company)
+		self.assertEqual((current.build_version, current.index_format), (version, "pcal-index-2"))
+		filters = {"company": self.company, "build_version": version, "voucher_no": claim}
+		self.assertTrue(frappe.db.exists(DOCTYPE_OPEN_ITEM, {**filters, "side": "Payable"}))
+		self.assertFalse(
+			frappe.db.exists(
+				DOCTYPE_OPEN_ITEM,
+				{
+					"company": self.company,
+					"build_version": version,
+					"side": "Receivable",
+					"party_type": "Employee",
+				},
+			)
+		)
+
+
 class EmptySideCase(RebuildBase):
 	"""Only sales invoices: the payable side is empty (BN-15). The K-44 cases sit here too."""
 

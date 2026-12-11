@@ -15,6 +15,7 @@ from frappe.utils import add_days, getdate, now_datetime
 
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE
 from jarvis.tests.payment_calendar_fixtures import (
+	RawLedgerFixtures,
 	ensure_gender,
 	ensure_group_root,
 	ensure_party_types,
@@ -58,7 +59,7 @@ _PREFIXED_MASTERS = (
 _GROUPS = ("Customer Group", "Supplier Group", "Item Group", "Territory")
 
 
-class V2Fixtures:
+class V2Fixtures(RawLedgerFixtures):
 	"""Create one company and real vouchers. The caller owns the transaction."""
 
 	def __init__(self, prefix: str) -> None:
@@ -67,6 +68,7 @@ class V2Fixtures:
 			raise ValueError("Use a unique _JPC2_ prefix")
 		require_calendar_test_site()
 		ensure_party_types()
+		self.created = []
 		self.prefix = prefix
 		self.today = getdate()
 		self._serial = count(1)
@@ -439,6 +441,7 @@ class V2Fixtures:
 	def cleanup(self) -> None:
 		"""Remove committed fixture rows by prefix and exact fixture company."""
 		require_calendar_test_site()
+		self.delete_raw_ledger_rows()
 		companies = ("in", (self.company, self._peer))
 		for doctype in _COMPANY_ROWS:
 			if frappe.db.exists("DocType", doctype):
@@ -460,6 +463,12 @@ class V2Fixtures:
 		_delete_rows("Company", {"name": companies})
 		for company in (self.company, self._peer):
 			frappe.cache().hdel("fiscal_years", company)
+
+	def delete_raw_ledger_rows(self, start=0):
+		"""Delete only the named rows inserted by the raw ledger fixture helpers."""
+		for doctype, name in reversed(self.created[start:]):
+			frappe.db.delete(doctype, {"name": name})
+		del self.created[start:]
 
 	def _make_company(self, name: str) -> str:
 		"""Let ERPNext create the cost center and supply a small chart for the fixtures."""

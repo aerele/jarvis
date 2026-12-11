@@ -13,9 +13,11 @@ from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
 import frappe
+from pymysql.err import OperationalError
 from rq.timeouts import JobTimeoutException
 
 from jarvis import permission_hooks
+from jarvis.api_errors import _split_tag
 from jarvis.payment_calendar import (
 	batch_permission,
 	compatibility,
@@ -31,6 +33,7 @@ from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_DAY, DOCTY
 from jarvis.payment_calendar.open_index.keys import company_prefix
 from jarvis.payment_calendar.open_index.lock import writer_lock
 from jarvis.payment_calendar.v2 import (
+	constants,
 	csv_writer,
 	errors,
 	export,
@@ -51,8 +54,9 @@ from jarvis.tests.payment_calendar_fixtures import (
 	require_calendar_test_site,
 )
 from jarvis.tests.pcal_v2_majors import major_only
+from jarvis.tests.pcal_v2_mask_fixtures import MaskFixtures
 from jarvis.tests.pcal_v2_open_fixtures import CLOCK, freeze_site_time
-from jarvis.tests.test_pcal_v2_index_oracle import _ar_rows
+from jarvis.tests.test_pcal_v2_index_oracle import OracleBase, _ar_rows, _first_fill, _run_delta
 
 SAVEPOINT = "pcal_gate_unrestricted"
 BUILD = 4_611_686_018_427_387_001
@@ -137,21 +141,34 @@ class UnrestrictedCase(TestCase):
 		voucher_no=None,
 		party="P",
 		side="Receivable",
+		account=None,
 	):
 		"""One Open Item row; only the columns the unrestricted test reads are set."""
 		voucher_no = voucher_no or f"{voucher_type}-{party_type}-{build}"
+		if account is None:
+			account = self.fx.payable if side == "Payable" else self.fx.receivable
 		name = hashlib.sha1(f"{company or self.fx.company}|{build}|{voucher_no}".encode()).hexdigest()
 		frappe.db.sql(
 			f"""INSERT INTO `tab{DOCTYPE_OPEN_ITEM}`
 			(name, creation, modified, modified_by, owner, docstatus, idx, company, build_version, side,
-			 voucher_type, voucher_no, party_type, party)
-			VALUES (%s, NOW(), NOW(), 'Administrator', 'Administrator', 0, 0, %s, %s, %s, %s, %s, %s, %s)""",
-			(name, company or self.fx.company, build, side, voucher_type, voucher_no, party_type, party),
+			 voucher_type, voucher_no, party_type, party, account)
+			VALUES (%s, NOW(), NOW(), 'Administrator', 'Administrator', 0, 0, %s, %s, %s, %s, %s, %s, %s, %s)""",
+			(
+				name,
+				company or self.fx.company,
+				build,
+				side,
+				voucher_type,
+				voucher_no,
+				party_type,
+				party,
+				account,
+			),
 		)
 
 	def set_permlevel(self, doctype, fieldname, level=2):
 		self.admin()
-		frappe.get_doc(
+		setter = frappe.get_doc(
 			{
 				"doctype": "Property Setter",
 				"doctype_or_field": "DocField",
@@ -165,6 +182,7 @@ class UnrestrictedCase(TestCase):
 		frappe.clear_cache(doctype=doctype)
 		frappe.clear_cache(user=self.user)
 		frappe.set_user(self.user)
+		return setter.name
 
 	def hooks(self, **extra):
 		"""`frappe.get_hooks` with the given doctype -> paths added to the named hook kinds."""
@@ -319,9 +337,50 @@ class TestPartyPermissionBoundary(TestCase):
 				([], True),
 			)
 
-	def test_select_only_extra_voucher_is_unreadable(self):
+	def test_select_only_extra_voucher_uses_ledger_rule(self):
 		self.vouchers.add("Note")
-		self.assertIn("unreadable", self.reasons())
+		with (
+			patch_local("db", SimpleNamespace(exists=lambda *_: True)),
+			patch.object(pcal_gate, "_party_types", return_value=frozenset()),
+			patch.object(pcal_gate, "_report_guard", return_value=({}, "ok")),
+			patch.object(pcal_gate, "has_unrestricted_read_access", return_value=True),
+			patch.object(pcal_gate, "_ref_masked", return_value=False),
+		):
+			self.assertNotIn("unreadable", self.reasons())
+
+	def test_entry_and_unrestricted_run_timed_guard_once_after_statement_timeout(self):
+		self.vouchers.add("Note")
+		self.enterContext(patch_local("session", SimpleNamespace(user=self.user)))
+		self.enterContext(patch_local("initialised", True))
+		self.enterContext(patch_local("request_cache", defaultdict(dict)))
+		self.enterContext(
+			patch_local("db", SimpleNamespace(exists=lambda *_: True, is_interface_error=lambda _: False))
+		)
+		self.enterContext(patch.object(pcal_gate.access, "refresh_actor_access", return_value=self.user))
+		self.enterContext(patch.object(pcal_gate.permissions, "require_company"))
+		self.enterContext(patch.object(pcal_gate, "require_ledger"))
+		self.enterContext(patch.object(state, "get", return_value=SimpleNamespace(build_version=BUILD)))
+		self.enterContext(patch.object(pcal_gate, "indexed_master_masks"))
+		self.enterContext(patch.object(pcal_gate, "masked_fields", return_value=()))
+		self.enterContext(patch.object(pcal_gate, "_party_types", return_value=frozenset()))
+		self.enterContext(patch.object(pcal_gate, "has_unrestricted_read_access", return_value=True))
+		self.enterContext(patch.object(pcal_gate, "_ref_masked", return_value=False))
+		# The request must memoize the denial even when there is no Redis cache key.
+		self.enterContext(patch.object(pcal_gate, "_guard_stamp", return_value=None))
+		with (
+			patch.object(pcal_gate, "select", side_effect=OperationalError(1969, "timed out")) as query,
+			patch.object(frappe, "logger") as logger,
+		):
+			gate = pcal_gate.entry(self.company)
+			self.assertEqual(
+				(gate.ledger_types, gate.ledger_withheld, gate.ledger_guard), (set(), ("Note",), "error")
+			)
+			self.assertEqual(pcal_gate.unrestricted(self.company, BUILD), (False, ["unreadable"]))
+		query.assert_called_once()
+		self.assertEqual(query.call_args.args[1]["seconds"], constants.SYNC_STATEMENT_S)
+		logger.return_value.warning.assert_called_once_with(
+			"pcal2 ledger guard failed class=%s", "OperationalError"
+		)
 
 	def test_select_only_overlap_keeps_voucher_rule_in_routing_and_row_gate(self):
 		self.vouchers.add("Note")
@@ -1418,9 +1477,28 @@ class TestFiveConditions(UnrestrictedCase):
 			self.assertEqual(self.result(), (True, []))
 
 	def test_shared_only_el_voucher_type_restricted(self):
-		self.index_row("Expense Claim", "Shareholder")
+		self.index_row("Expense Claim", "Shareholder", side="Payable")
 		with self.shared_only("Expense Claim"):
-			self.assertIn("shared_only", self.reasons())
+			self.assertEqual(self.result(), (True, []))
+
+	def test_expense_claim_owner_only_reader_keeps_document_rule(self):
+		self.index_row("Expense Claim", "Shareholder", side="Payable")
+		self.admin()
+		role = self.fx.insert("Role", "ClaimsOwner", role_name=self.fx.prefix + "ClaimsOwner")
+		frappe.permissions.setup_custom_perms("Expense Claim")
+		frappe.get_doc(
+			doctype="Custom DocPerm",
+			parent="Expense Claim",
+			role=role,
+			permlevel=0,
+			read=1,
+			if_owner=1,
+		).insert(ignore_permissions=True)
+		frappe.get_doc("User", self.user).add_roles(role)
+		frappe.clear_cache(doctype="Expense Claim")
+		frappe.set_user(self.user)
+		self.assertTrue(pcal_gate._role_read("Expense Claim", self.user))
+		self.assertIn("owner_only", self.reasons())
 
 	def test_unreadable_doctype_restricted(self):
 		real = frappe.has_permission
@@ -1440,9 +1518,11 @@ class TestFiveConditions(UnrestrictedCase):
 		self.assertIn("masked_field", self.reasons())
 
 	def test_masked_el_voucher_field_restricted(self):
+		self.admin()
+		frappe.get_doc("User", self.user).add_roles("HR User")
 		self.set_permlevel("Expense Claim", "posting_date")
 		self.assertEqual(self.result(), (True, []))  # not in the index: not part of the test
-		self.index_row("Expense Claim", "Shareholder")
+		self.index_row("Expense Claim", "Shareholder", side="Payable")
 		self.assertIn("masked_field", self.reasons())
 
 	def test_masked_field_of_a_forbidden_side_is_ignored(self):
@@ -1856,3 +1936,838 @@ class TestElVoucherMasks(UnrestrictedCase):
 		access = overview.read_access(gate, BUILD)["receivable"]
 		self.assertIn("Supplier", {field["doctype"] for field in access["masked"]})
 		self.assertEqual(set(access["hidden"]["party"]), {"Journal Entry", "Payment Entry"})
+
+
+class TestLedgerRuleOffline(TestCase):
+	actor = "accountant@example.com"
+	vouchers = frozenset({"Expense Claim"})
+	parties = frozenset({"Employee"})
+
+	def setUp(self):
+		self.enterContext(patch_local("db", SimpleNamespace(is_interface_error=lambda _: False)))
+		self.enterContext(patch_local("request_cache", defaultdict(dict)))
+
+	def test_no_candidate_skips_entry_party_type_query(self):
+		with patch.object(pcal_gate, "_distinct_types", return_value={"Purchase Invoice"}) as read:
+			vouchers, parties = pcal_gate._index_doctypes("Company", BUILD, parties_for_ledger_only=True)
+		read.assert_called_once_with("voucher_type", "Company", BUILD, conn=None)
+		self.assertEqual((vouchers, parties), ({"Purchase Invoice"}, frozenset()))
+		with patch.object(pcal_gate, "_report_guard") as guard:
+			result = pcal_gate.ledger_types("Company", BUILD, vouchers, parties, ("Payable",), self.actor)
+		guard.assert_not_called()
+		self.assertEqual(result, (frozenset(), (), "none"))
+
+	def test_doctype_exists_is_cached_for_one_request(self):
+		with (
+			patch_local("initialised", True),
+			patch_local("request_cache", defaultdict(dict)),
+			patch_local("db", SimpleNamespace(exists=Mock(return_value=None))),
+			patch.object(pcal_gate, "_party_types", return_value=frozenset()),
+			patch.object(pcal_gate, "_role_read") as role,
+		):
+			for _ in range(2):
+				self.assertFalse(pcal_gate.ledger_only("Missing", frozenset(), self.actor))
+			frappe.db.exists.assert_called_once_with("DocType", "Missing")
+		role.assert_not_called()
+
+	def test_guard_negative_cache_and_lease_limit_retries_across_requests(self):
+		cache = Mock()
+		values = {}
+		cache.get.side_effect = values.get
+		cache.set.side_effect = lambda key, value, *, ex: values.update({key: value})
+		stamp = pcal_gate.IndexStamp(1, BUILD, CLOCK, CLOCK, 0)
+		with (
+			patch_local("initialised", True),
+			patch.object(frappe, "cache", cache),
+			patch.object(frappe, "logger"),
+			patch.object(pcal_gate, "company_key", side_effect=lambda *parts: ":".join(parts)),
+			patch.object(pcal_gate, "_guard_stamp", return_value=stamp),
+			patch.object(pcal_gate, "index_stamp", return_value=stamp),
+			patch.object(pcal_gate, "_account_digest", return_value="accounts"),
+			patch.object(
+				pcal_gate, "_read_report_guard", side_effect=[OperationalError(1969, "timeout"), {}]
+			) as read,
+			patch.object(pcal_gate.redis_slots, "claim", side_effect=[False, True, True]) as claim,
+			patch.object(pcal_gate.redis_slots, "release"),
+		):
+			for expected_reads in (0, 1, 1):
+				with patch_local("request_cache", defaultdict(dict)):
+					withheld, guard = pcal_gate._report_guard("Company", BUILD, self.vouchers)
+				self.assertEqual((set(withheld), guard), (self.vouchers, "error"))
+				self.assertEqual(read.call_count, expected_reads)
+			cache.set.assert_called_once()
+			self.assertEqual(cache.set.call_args.kwargs["ex"], 5)
+			values.clear()  # Redis expires the negative entry.
+			with patch_local("request_cache", defaultdict(dict)):
+				self.assertEqual(pcal_gate._report_guard("Company", BUILD, self.vouchers), ({}, "ok"))
+			self.assertEqual(read.call_count, 2)
+			self.assertEqual(claim.call_count, 3)
+
+	def test_guard_worker_uses_job_budget(self):
+		conn = Mock()
+		with patch.object(pcal_gate, "select", return_value=[]) as select:
+			self.assertEqual(pcal_gate._report_guard("Company", BUILD, self.vouchers, conn=conn), ({}, "ok"))
+		select.assert_called_once()
+		self.assertEqual(select.call_args.args[1]["seconds"], constants.STATEMENT_MAX_S)
+		self.assertIs(select.call_args.kwargs["conn"], conn)
+
+	def test_guard_alert_read_error_withholds_every_candidate(self):
+		with (
+			patch.object(
+				pcal_gate,
+				"_read_report_guard",
+				return_value={
+					"Expense Claim": pcal_gate._Withheld(True, False, None),
+				},
+			),
+			patch.object(pcal_gate, "_current_format", side_effect=RuntimeError),
+			patch.object(frappe, "logger") as logger,
+		):
+			withheld, guard = pcal_gate._report_guard(
+				"Company", BUILD, {"Expense Claim", "Gratuity"}, conn=object()
+			)
+		self.assertEqual((set(withheld), guard), ({"Expense Claim", "Gratuity"}, "error"))
+		logger.return_value.warning.assert_called_once()
+
+	def test_guard_timeout_propagates_through_unrestricted(self):
+		def reasons(company, build, *, conn, actor):
+			pcal_gate._report_guard(company, build, self.vouchers, conn=conn)
+			return {"unreadable"}
+
+		with (
+			patch.object(pcal_gate, "require_ledger"),
+			patch.object(pcal_gate, "_read_report_guard", side_effect=TimeoutError),
+			patch.object(pcal_gate, "_restriction_reasons", side_effect=reasons),
+			self.assertRaises(TimeoutError),
+		):
+			pcal_gate.unrestricted("Company", BUILD, conn=object(), actor=self.actor)
+
+	def test_account_digest_reads_only_typed_accounts(self):
+		with patch.object(pcal_gate, "select", return_value=[]) as select:
+			pcal_gate._account_digest("Company")
+		query, parameters = select.call_args.args
+		self.assertNotIn("COUNT(", query.upper())
+		self.assertIn("account_type IN ('Receivable', 'Payable')", query)
+		self.assertEqual(parameters, ("Company",))
+
+	def test_ref_mask_uses_raw_null_permlevel(self):
+		meta = Mock(fields=[frappe._dict(fieldname="currency", mask=1, permlevel=None)])
+		meta.get_permlevel_access.return_value = [0]
+		with (
+			patch.object(compatibility, "has_native_field_masks", return_value=True),
+			patch.object(frappe, "get_meta", return_value=meta),
+		):
+			self.assertTrue(pcal_gate._ref_masked("Purchase Invoice", self.actor))
+
+	def test_ledger_only_excludes_core_parties_readers_and_missing_doctypes(self):
+		def has_permission(doctype, permission, *, user, ignore_share_permissions):
+			if permission == "select":
+				return True
+			return user in ("hr@example.com", "owner@example.com") or not ignore_share_permissions
+
+		with (
+			patch_local("db", SimpleNamespace(exists=Mock(side_effect=lambda _, dt: dt != "Missing"))),
+			patch.object(frappe, "has_permission", side_effect=has_permission) as access,
+			patch.object(pcal_gate, "_party_types", return_value={"Employee", "Shareholder"}),
+			patch.object(pcal_gate, "_report_guard") as guard,
+			patch.object(pcal_gate, "has_unrestricted_read_access"),
+		):
+			cases = (
+				*((doctype, self.actor, False) for doctype in pcal_gate.VOUCHER_READ_DOCTYPES),
+				("Employee", self.actor, False),
+				("Shareholder", self.actor, False),
+				("Note", self.actor, False),
+				("Missing", self.actor, False),
+				("Expense Claim", self.actor, True),
+				("Expense Claim", "hr@example.com", False),
+				("Expense Claim", "owner@example.com", False),
+				("Gratuity", "select-only@example.com", True),
+			)
+			for doctype, user, expected in cases:
+				with self.subTest(doctype=doctype, user=user):
+					self.assertEqual(pcal_gate.ledger_only(doctype, frozenset({"Note"}), user), expected)
+			guard.assert_not_called()
+			self.assertTrue(all(call.kwargs["ignore_share_permissions"] for call in access.call_args_list))
+
+	def test_requires_unrestricted_read_only_on_open_sides(self):
+		with (
+			patch.object(pcal_gate, "ledger_only", return_value=True),
+			patch.object(
+				pcal_gate,
+				"has_unrestricted_read_access",
+				side_effect=lambda doctype, user: doctype == "Purchase Invoice",
+			) as read,
+			patch.object(pcal_gate, "_report_guard", return_value=({}, "ok")) as guard,
+			patch.object(pcal_gate, "_ref_masked", return_value=False),
+			patch.object(frappe, "logger") as logger,
+		):
+			both = pcal_gate.ledger_types(
+				"Company", BUILD, self.vouchers, self.parties, ("Payable", "Receivable"), self.actor
+			)
+			self.assertEqual((both.allowed, both.guard), (frozenset(), "ref_owner_only"))
+			self.assertEqual(
+				read.call_args_list, [call("Purchase Invoice", self.actor), call("Sales Invoice", self.actor)]
+			)
+			guard.assert_not_called()
+			logger.return_value.debug.assert_called_once_with(
+				"pcal2 ledger rule withheld ledger_guard=%s", "ref_owner_only"
+			)
+			read.reset_mock()
+			one = pcal_gate.ledger_types(
+				"Company", BUILD, self.vouchers, self.parties, ("Payable",), self.actor
+			)
+			self.assertEqual((one.allowed, one.guard), (self.vouchers, "ok"))
+			read.assert_called_once_with("Purchase Invoice", self.actor)
+			guard.assert_called_once()
+
+	def test_ref_mask_feature_absent(self):
+		with (
+			patch.object(compatibility, "has_native_field_masks", return_value=False),
+			patch.object(frappe, "get_meta") as meta,
+		):
+			self.assertFalse(pcal_gate._ref_masked("Purchase Invoice", self.actor))
+		meta.assert_not_called()
+
+	def test_ref_mask_checks_requested_actor_on_receivable_side(self):
+		meta = Mock(
+			fields=[frappe._dict(fieldname="currency", mask=1, permlevel=2)],
+			get_masked_fields=Mock(return_value=[]),
+		)
+		meta.get_permlevel_access.return_value = [0]
+		with (
+			patch_local("session", SimpleNamespace(user="Administrator")),
+			patch.object(compatibility, "has_native_field_masks", return_value=True),
+			patch.object(frappe, "get_meta", return_value=meta),
+			patch.object(pcal_gate, "ledger_only", return_value=True),
+			patch.object(pcal_gate, "has_unrestricted_read_access", return_value=True),
+			patch.object(pcal_gate, "_report_guard", return_value=({}, "ok")) as guard,
+			patch.object(frappe, "logger") as logger,
+		):
+			result = pcal_gate.ledger_types(
+				"Company", BUILD, self.vouchers, self.parties, ("Receivable",), self.actor
+			)
+		self.assertEqual((result.allowed, result.guard), (frozenset(), "ref_masked"))
+		meta.get_permlevel_access.assert_called_once_with("mask", user=self.actor)
+		guard.assert_not_called()
+		logger.return_value.debug.assert_called_once_with(
+			"pcal2 ledger rule withheld ledger_guard=%s", "ref_masked"
+		)
+
+	def test_guard_error_withholds_every_candidate(self):
+		with (
+			patch.object(pcal_gate, "_read_report_guard", side_effect=RuntimeError("guard failed")),
+			patch.object(pcal_gate, "_must_propagate", return_value=False),
+			patch.object(frappe, "logger") as logger,
+		):
+			withheld, state = pcal_gate._report_guard("Company", BUILD, self.vouchers, conn=object())
+		self.assertEqual(set(withheld), self.vouchers)
+		self.assertEqual(state, "error")
+		logger.return_value.warning.assert_called_once()
+
+	def test_guard_deletes_unknown_cached_shape_and_fails_closed(self):
+		stamp = pcal_gate.IndexStamp(1, BUILD, CLOCK, CLOCK, 0)
+		with (
+			patch.object(frappe, "cache", Mock(**{"get.return_value": b"[]"})) as cache,
+			patch.object(frappe, "logger"),
+			patch.object(pcal_gate, "company_key", return_value="site|ledger-guard"),
+			patch.object(pcal_gate, "_guard_stamp", return_value=stamp),
+			patch.object(pcal_gate, "_account_digest", return_value="accounts"),
+			patch.object(pcal_gate, "_read_report_guard") as query,
+		):
+			withheld, guard = pcal_gate._report_guard("Company", BUILD, self.vouchers)
+		self.assertEqual((set(withheld), guard), (self.vouchers, "error"))
+		cache.delete.assert_called_once_with("site|ledger-guard")
+		query.assert_not_called()
+
+	def test_visible_uses_the_ledger_rule_before_role_permissions(self):
+		with patch.object(pcal_gate, "_role_access") as role:
+			self.assertEqual(
+				pcal_gate.visible("Expense Claim", {"claim", "", None}, ledger_types=self.vouchers),
+				({"claim"}, False),
+			)
+		role.assert_not_called()
+
+	def test_alert_names_keep_spaces_and_reject_unsafe_values(self):
+		self.assertEqual(pcal_gate._alert_name("Creditors HR - ABC", "Fixture Co"), "Creditors HR - ABC")
+		for value in ("Acc&Co", "Fixture Co Account", "", "a" * 81):
+			with self.subTest(value=value):
+				self.assertEqual(pcal_gate._alert_name(value, "Fixture Co"), "unknown")
+
+
+class TestLedgerRule(UnrestrictedCase):
+	def setUp(self):
+		super().setUp()
+		self.admin()
+		ensure_party_types("Employee")
+		state.create(self.fx.company)
+		frappe.db.set_value(DOCTYPE_STATE, self.fx.company, "build_version", BUILD)
+		self.addCleanup(self.clear_guard_cache)
+		frappe.set_user(self.user)
+
+	def guard_cache_keys(self):
+		return list(frappe.cache.scan_iter(match=company_prefix(self.fx.company) + ":ledger-guard:*"))
+
+	def clear_guard_cache(self):
+		keys = self.guard_cache_keys()
+		if keys:
+			frappe.cache.delete(*keys)
+
+	def gate(self):
+		with patch_local("request_cache", defaultdict(dict)):
+			return pcal_gate.entry(self.fx.company)
+
+	def voucher(self, doctype="Expense Claim", *, party=None, side="Payable", account=None, suffix="Claim"):
+		party = party or self.fx.insert("Employee", suffix + "Employee", company=self.fx.company)
+		name = self.fx.prefix + suffix
+		self.index_row(doctype, "Employee", side=side, account=account, party=party, voucher_no=name)
+		return frappe._dict(voucher_type=doctype, voucher_no=name, party_type="Employee", party=party)
+
+	def visible(self, gate, rows):
+		return restricted.visible_rows(
+			self.fx.company,
+			"Payable",
+			rows,
+			None,
+			voucher_doctypes=gate.voucher_doctypes,
+			ledger_types=gate.ledger_types,
+		)
+
+	def test_payable_ledger_only_types_keep_accounts_manager_shared(self):
+		self.voucher()
+		self.voucher("Gratuity", suffix="Gratuity")
+		expected = {"Expense Claim", "Gratuity"}
+		if compatibility.source_profile().major == "16":
+			self.voucher("Payroll Entry", suffix="Payroll")
+			expected.add("Payroll Entry")
+		gate = self.gate()
+		self.assertEqual(self.result(), (True, []))
+		self.assertEqual(gate.ledger_types, expected)
+		vouchers, parties = pcal_gate._index_doctypes(self.fx.company, BUILD)
+		self.assertLessEqual(gate.ledger_types, vouchers - parties - pcal_gate._party_types())
+		self.assertNotIn("Employee", gate.ledger_types)
+
+	def test_payable_ledger_only_types_do_not_contribute_voucher_masks(self):
+		self.voucher()
+		self.voucher("Gratuity", suffix="Gratuity")
+		if compatibility.source_profile().major == "16":
+			self.voucher("Payroll Entry", suffix="Payroll")
+		self.assertEqual(self.gate().masked, {"Payable": (), "Receivable": ()})
+
+	def test_current_format_alerts_on_receivable_employee_rows(self):
+		from jarvis.payment_calendar.open_index.constants import INDEX_FORMAT
+
+		row = self.voucher(side="Receivable")
+		for index_format in ("pcal-index-1", INDEX_FORMAT):
+			frappe.db.set_value(DOCTYPE_STATE, self.fx.company, "index_format", index_format)
+			metrics._reset_queue()
+			gate = self.gate()
+			self.assertNotIn("Expense Claim", gate.ledger_types)
+			self.assertIn("Expense Claim", gate.ledger_withheld)
+			self.assertIn("unreadable", self.reasons())
+			self.assertEqual(self.visible(gate, [row]), ([], True))
+			queued = self.queued()
+			key = ("ledger_rule_stale_rows", self.digest())
+			self.assertEqual(key in queued, index_format == INDEX_FORMAT, queued)
+			self.assertNotIn(("ledger_rule_withheld", self.digest()), queued)
+
+	def test_missing_doctype_keeps_entry_safe_and_row_gate_closed(self):
+		row = self.voucher("PCal No Such Doctype")
+		gate = self.gate()
+		self.assertNotIn(row.voucher_type, gate.ledger_types)
+		self.assertIn(pcal_gate.EVALUATOR_ERROR, self.reasons())
+		self.assertEqual(pcal_gate.visible(row.voucher_type, {row.voucher_no}), (set(), True))
+
+	def test_hook_routes_ledger_only_vouchers_to_restricted_rows(self):
+		row = self.voucher()
+		with self.hooks(permission_query_conditions={"Expense Claim": [UNAUDITED_QUERY]}):
+			self.assertIn("permission_hook", self.reasons())
+			self.assertEqual(self.visible(self.gate(), [row]), ([row], False))
+
+	def test_changed_account_type_withholds_only_its_voucher_types(self):
+		from jarvis.tests.pcal_v2_report_parity import report_rows
+
+		claim = self.voucher(account=self.fx.payable)
+		control_account = self.fx.account("PayableControl", "Payable", "Liability")
+		control = self.voucher("Gratuity", account=control_account, suffix="Gratuity")
+		self.fx.invoice((100,), side="Payable", account=self.fx.payable)
+		self.fx.voucher_lines(
+			"Expense Claim",
+			claim.voucher_no,
+			[{"suffix": "ClaimPLE", "amount": 100, "party_type": "Employee", "party": claim.party}],
+			header={"employee": claim.party},
+		)
+		self.assertEqual(
+			report_rows(self.user, "Payable", self.fx.company, self.fx.today, {"Expense Claim"}),
+			{("Expense Claim", claim.voucher_no, "Employee", claim.party): Decimal(100)},
+		)
+		# Prime the cache with the current account types before changing the account.
+		self.assertEqual(self.gate().ledger_types, {"Expense Claim", "Gratuity"})
+		frappe.db.set_value("Account", self.fx.payable, "account_type", "Receivable")
+		gate = self.gate()
+		before = restricted.fingerprint(self.user, self.fx.company, gate)
+		self.assertEqual(gate.ledger_types, {"Gratuity"})
+		self.assertEqual(gate.ledger_withheld, ("Expense Claim",))
+		self.assertIn("unreadable", self.reasons())
+		self.assertEqual(self.visible(gate, [claim, control]), ([control], True))
+		for side in ("Payable", "Receivable"):
+			self.assertEqual(
+				report_rows(self.user, side, self.fx.company, self.fx.today, {"Expense Claim"}), {}
+			)
+		frappe.db.set_value("Account", self.fx.payable, "account_type", "Payable")
+		gate = self.gate()
+		self.assertEqual(gate.ledger_types, {"Expense Claim", "Gratuity"})
+		self.assertNotEqual(restricted.fingerprint(self.user, self.fx.company, gate), before)
+
+	def test_receivable_to_payable_account_type_change_withholds(self):
+		self.index_row("Gratuity", "Customer", side="Receivable", party=self.fx.customer)
+		self.assertEqual(self.gate().ledger_types, {"Gratuity"})
+		frappe.db.set_value("Account", self.fx.receivable, "account_type", "Payable")
+		self.assertEqual(self.gate().ledger_withheld, ("Gratuity",))
+		frappe.db.set_value("Account", self.fx.receivable, "account_type", "Receivable")
+		self.assertEqual(self.gate().ledger_types, {"Gratuity"})
+
+	def test_null_and_unknown_accounts_withhold_the_type(self):
+		row = self.voucher()
+		for value in (None, self.fx.prefix + "MissingAccount"):
+			with self.subTest(account=value):
+				frappe.db.set_value(
+					DOCTYPE_OPEN_ITEM,
+					{"company": self.fx.company, "voucher_no": row.voucher_no},
+					"account",
+					value,
+				)
+				self.clear_guard_cache()
+				gate = self.gate()
+				self.assertEqual(gate.ledger_types, frozenset())
+				self.assertEqual(gate.ledger_withheld, ("Expense Claim",))
+
+	def test_report_guard_checks_uncached_stamp_before_cache_write(self):
+		self.voucher()
+		stamp = pcal_gate.index_stamp(self.fx.company)
+		changed = stamp._replace(writer_epoch=stamp.writer_epoch + 1)
+		with (
+			patch_local("request_cache", defaultdict(dict)),
+			patch.object(pcal_gate, "index_stamp", side_effect=[stamp, changed]) as read,
+		):
+			self.assertEqual(pcal_gate._report_guard(self.fx.company, BUILD, {"Expense Claim"}), ({}, "ok"))
+		self.assertEqual(read.call_count, 2)
+		self.assertEqual(self.guard_cache_keys(), [])
+
+	def test_report_guard_rejects_an_unknown_cached_value(self):
+		self.voucher()
+		self.assertEqual(self.gate().ledger_types, {"Expense Claim"})
+		[key] = self.guard_cache_keys()
+		frappe.cache.set(key, "[]")
+		gate = self.gate()
+		self.assertEqual(gate.ledger_guard, "error")
+		self.assertEqual(gate.ledger_withheld, ("Expense Claim",))
+		self.assertEqual(gate.ledger_types, frozenset())
+		self.assertFalse(frappe.cache.exists(key))
+		self.assertEqual(self.gate().ledger_types, {"Expense Claim"})
+
+	def test_account_type_alert_includes_safe_names_once(self):
+		self.admin()
+		abbr = frappe.db.get_value("Company", self.fx.company, "abbr")
+		account = "Creditors HR - " + abbr
+		self.assertNotIn(self.fx.company, account)
+		frappe.get_doc(
+			doctype="Account",
+			name=account,
+			account_name="Creditors HR",
+			company=self.fx.company,
+			account_type="Receivable",
+			account_currency="INR",
+			root_type="Liability",
+		).db_insert()
+		row = self.voucher(account=account)
+		unchanged = "A HR - " + abbr
+		frappe.get_doc(
+			doctype="Account",
+			name=unchanged,
+			account_name="A HR",
+			company=self.fx.company,
+			account_type="Payable",
+			account_currency="INR",
+			root_type="Liability",
+		).db_insert()
+		self.voucher(account=unchanged, suffix="UnchangedClaim")
+		self.voucher("Gratuity", suffix="Control")
+		frappe.set_user(self.user)
+		self.assertIn("ledger_rule_withheld", metrics.ALERT_KINDS)
+		self.assertIn("ledger_rule_stale_rows", metrics.ALERT_KINDS)
+		digest = self.digest()
+		kind = "ledger_rule_withheld"
+		message = f"type=Expense Claim account={account} types=1"
+		self.addCleanup(frappe.cache.delete, read_log._window_key("pcal2:" + kind, digest))
+		self.assertEqual(self.gate().ledger_withheld, ("Expense Claim",))
+		self.assertEqual(getattr(frappe.local, metrics.LOCAL_QUEUE), {(kind, digest): message})
+		frappe.set_user("Administrator")
+		with patch.object(frappe.db, "commit"):
+			metrics.flush_alerts()
+			frappe.set_user(self.user)
+			self.assertEqual(self.gate().ledger_withheld, ("Expense Claim",))
+			frappe.set_user("Administrator")
+			metrics.flush_alerts()
+		written = frappe.get_all(
+			"Error Log",
+			filters={"method": metrics.error_title(kind), "error": ["like", f"company={digest} %"]},
+			pluck="error",
+		)
+		self.assertEqual([_split_tag(error)[0] for error in written], [f"company={digest} {message}"])
+		self.assertNotRegex(written[0], rf"(?:amount=|{row.party})")
+		renamed = f"Acc&Co - {abbr}"
+		frappe.db.sql("UPDATE `tabAccount` SET name = %s WHERE name = %s", (renamed, account))
+		frappe.db.set_value(
+			DOCTYPE_OPEN_ITEM,
+			{"company": self.fx.company, "voucher_no": row.voucher_no},
+			"account",
+			renamed,
+		)
+		frappe.set_user(self.user)
+		self.gate()
+		self.assertEqual(self.queued(), {(kind, digest): "type=Expense Claim account=unknown types=1"})
+		frappe.db.set_value("Account", renamed, "account_type", "Payable")
+		self.assertIn("Expense Claim", self.gate().ledger_types)
+		self.assertNotIn((kind, digest), self.queued())
+
+	def test_cost_center_user_permission_withholds_before_report_guard(self):
+		from jarvis.payment_calendar.v2 import export_job
+
+		self.voucher()
+		center = self.fx.insert(
+			"Cost Center", "Center", cost_center_name="Ledger scope", company=self.fx.company
+		)
+		self.add_user_permission("Cost Center", center)
+		run = export_job._ExportRun("pcx-0000000000000001", self.user)
+		run.company = self.fx.company
+		with (
+			patch.object(pcal_gate, "ledger_types", wraps=pcal_gate.ledger_types) as ledger,
+			patch.object(pcal_gate, "_report_guard", wraps=pcal_gate._report_guard) as guard,
+		):
+			for operation in (
+				lambda: pcal_gate.entry(self.fx.company),
+				lambda: self.result(),
+				lambda: run.recheck("Payable"),
+				lambda: run._snapshot_allowed(SimpleNamespace(actor=self.user), BUILD, BUILD, object()),
+			):
+				with self.assertRaises(errors.LedgerScoped):
+					operation()
+			self.assertFalse(visibility.can_view_payment_calendar())
+		ledger.assert_not_called()
+		guard.assert_not_called()
+		self.assertFalse(any(kind.startswith("ledger_rule_") for kind, _ in self.queued()))
+
+	def _set_report_mask(self, fieldname):
+		doctype = "Purchase Invoice"
+		level = self.set_permlevel(doctype, fieldname)
+		self.addCleanup(self._remove_report_setters, level)
+		self.admin()
+		mask = frappe.get_doc(
+			doctype="Property Setter",
+			doctype_or_field="DocField",
+			doc_type=doctype,
+			field_name=fieldname,
+			property="mask",
+			property_type="Check",
+			value="1",
+		).insert(ignore_permissions=True)
+		self.addCleanup(self._remove_report_setters, mask.name)
+		frappe.clear_cache(doctype=doctype)
+		frappe.set_user(self.user)
+		return level, mask.name
+
+	def _remove_report_setters(self, *names):
+		frappe.db.delete("Property Setter", {"name": ("in", names)})
+		frappe.clear_cache(doctype="Purchase Invoice")
+
+	def _grant_report_field_access(self, *, mask):
+		# Accounts Payable filters by posting_date before the report applies native masks.
+		self.admin()
+		frappe.permissions.setup_custom_perms("Purchase Invoice")
+		frappe.get_doc(
+			doctype="Custom DocPerm",
+			parent="Purchase Invoice",
+			role="Accounts Manager",
+			permlevel=2,
+			read=1,
+			mask=int(mask),
+		).insert(ignore_permissions=True)
+		frappe.clear_cache(doctype="Purchase Invoice")
+		frappe.set_user(self.user)
+
+	def _report_date_rows(self):
+		from frappe.desk import query_report
+
+		result = query_report.run(
+			"Accounts Payable",
+			filters={
+				"company": self.fx.company,
+				"report_date": self.fx.today,
+				# ERPNext can calculate ageing when the invoice due date is masked.
+				"ageing_based_on": "Posting Date",
+				"range": "30,60,90,120",
+			},
+			ignore_prepared_report=True,
+		)
+		return {
+			(row.get("voucher_type"), row.get("voucher_no")): row
+			for row in result["result"]
+			if isinstance(row, dict)
+		}
+
+	@major_only("16", pair="single:Frappe v15 has no native field mask")
+	def test_native_ref_masks_on_shown_fields_withhold_ledger_rows(self):
+		row = self.voucher()
+		self.fx.voucher_lines(
+			"Expense Claim",
+			row.voucher_no,
+			[
+				{
+					"suffix": "MaskClaim",
+					"amount": 100,
+					"party_type": "Employee",
+					"party": row.party,
+					"due_date": self.fx.today,
+				}
+			],
+			header={"employee": row.party},
+		)
+		self.admin()
+		invoice_no = self.fx.invoice(schedules=False)
+		self._grant_report_field_access(mask=False)
+		for fieldname in ("posting_date", "due_date"):
+			with self.subTest(field=fieldname):
+				setters = self._set_report_mask(fieldname)
+				try:
+					with patch.object(pcal_gate, "_report_guard", wraps=pcal_gate._report_guard) as guard:
+						gate = self.gate()
+					guard.assert_not_called()
+					self.assertEqual(gate.ledger_guard, "ref_masked")
+					self.assertEqual(gate.ledger_types, frozenset())
+					self.assertEqual(self.visible(gate, [row]), ([], True))
+					rows = self._report_date_rows()
+					self.assertEqual(rows["Purchase Invoice", invoice_no][fieldname], "XX-XX-XXXX")
+					claim = rows["Expense Claim", row.voucher_no]
+					self.assertEqual(claim[fieldname], "XX-XX-XXXX" if fieldname == "posting_date" else None)
+				finally:
+					self._remove_report_setters(*setters)
+				self.assertFalse(frappe.get_meta("Purchase Invoice").get_field(fieldname).mask)
+
+	@major_only("16", pair="single:Frappe v15 has no native field mask")
+	def test_native_ref_mask_on_unshown_field_keeps_ledger_rule(self):
+		self.voucher()
+		self._grant_report_field_access(mask=False)
+		self._set_report_mask("grand_total")
+		self.assertIn(
+			"grand_total", {df.fieldname for df in frappe.get_meta("Purchase Invoice").get_masked_fields()}
+		)
+		self.assertEqual(self.gate().ledger_types, {"Expense Claim"})
+
+	@major_only("16", pair="single:Frappe v15 has no native field mask")
+	def test_native_ref_mask_holder_keeps_ledger_rule(self):
+		self.voucher()
+		self._grant_report_field_access(mask=True)
+		self._set_report_mask("posting_date")
+		meta = frappe.get_meta("Purchase Invoice")
+		self.assertTrue(meta.get_field("posting_date").mask)
+		self.assertNotIn("posting_date", {df.fieldname for df in meta.get_masked_fields()})
+		self.assertEqual(self.gate().ledger_types, {"Expense Claim"})
+
+	def test_shared_request_metrics_keep_ledger_type_names_and_errors(self):
+		from jarvis.payment_calendar import api_v2
+
+		self.voucher()
+		with patch.object(frappe, "logger") as logger, patch.object(metrics, "flush_alerts"):
+			with patch_local("request_cache", defaultdict(dict)):
+				self.assertTrue(api_v2.get_overview(self.fx.company)["ok"])
+			self.clear_guard_cache()
+			with (
+				patch_local("request_cache", defaultdict(dict)),
+				patch.object(pcal_gate, "_read_report_guard", side_effect=RuntimeError("test guard error")),
+			):
+				api_v2.get_overview(self.fx.company)
+		first, second = [
+			call.args[0]
+			for call in logger.return_value.info.call_args_list
+			if "op=api_v2.get_overview " in call.args[0]
+		]
+		self.assertIn("ledger_types=Expense_Claim ", first)
+		self.assertIn("ledger_guard=ok", first)
+		self.assertIn("ledger_guard=error", second)
+		self.assertIn("ledger_withheld=Expense_Claim ", second)
+
+
+class TestLedgerCompanyParty(CompanyPartyCase):
+	def test_party_pass_never_takes_the_ledger_rule(self):
+		ensure_party_types("Employee")
+		local = self.journal_party("Local", "Employee", self.fx.company, side="Payable")
+		foreign = self.journal_party("Foreign", "Employee", self.other, side="Payable")
+		for row in (local, foreign):
+			row.voucher_type = "Expense Claim"
+			row.voucher_no += "-claim"
+			self.index_row(
+				row.voucher_type,
+				row.party_type,
+				party=row.party,
+				voucher_no=row.voucher_no,
+				side="Payable",
+			)
+		self.admin()
+		self.user = self.fx.user("Accounts User")
+		frappe.get_doc("User", self.user).add_roles("Jarvis User")
+		self.add_user_permission("Company", self.fx.company)
+		gate = pcal_gate.entry(self.fx.company)
+		vouchers, parties = pcal_gate._index_doctypes(self.fx.company, BUILD)
+		self.assertIn("Expense Claim", gate.ledger_types)
+		self.assertLessEqual(gate.ledger_types, vouchers - parties - pcal_gate._party_types())
+		self.assertEqual(
+			restricted.visible_rows(
+				self.fx.company,
+				"Payable",
+				[local, foreign],
+				None,
+				voucher_doctypes=gate.voucher_doctypes,
+				ledger_types=gate.ledger_types | {"Employee"},
+			),
+			([local], False),
+		)
+
+
+class TestLedgerRuleReader(UnrestrictedCase):
+	def test_department_permission_still_filters_claim_reader(self):
+		from uuid import uuid4
+
+		from jarvis.tests.pcal_v2_fixtures import V2Fixtures
+		from jarvis.tests.pcal_v2_hr_fixtures import department, employee, expense_claim_for
+
+		self.admin()
+		fx = V2Fixtures(f"_JPC2_hrreader{uuid4().hex[:8]}")
+		state.create(fx.company)
+		frappe.db.set_value(DOCTYPE_STATE, fx.company, "build_version", BUILD)
+		departments = [department(fx, name) for name in ("Allowed", "Other")]
+		rows = []
+		for value in departments:
+			worker = employee(fx, department=value)
+			claim = expense_claim_for(fx, worker, 100)
+			self.index_row(
+				"Expense Claim",
+				"Employee",
+				company=fx.company,
+				voucher_no=claim.name,
+				party=worker,
+				side="Payable",
+				account=fx.payable,
+			)
+			rows.append(
+				frappe._dict(
+					voucher_type="Expense Claim",
+					voucher_no=claim.name,
+					party_type="Employee",
+					party=worker,
+				)
+			)
+		frappe.get_doc("User", self.user).add_roles("HR User")
+		self.add_user_permission("Department", departments[0])
+		direct = frappe.get_list(
+			"Expense Claim",
+			filters={"name": ["in", [row.voucher_no for row in rows]]},
+			pluck="name",
+		)
+		self.assertEqual(direct, [rows[0].voucher_no])
+		gate = pcal_gate.entry(fx.company)
+		self.assertNotIn("Expense Claim", gate.ledger_types)
+		self.assertEqual(
+			restricted.visible_rows(
+				fx.company,
+				"Payable",
+				rows,
+				None,
+				voucher_doctypes=gate.voucher_doctypes,
+				ledger_types=gate.ledger_types,
+			),
+			(rows[:1], False),
+		)
+
+
+class TestLedgerRepost(OracleBase, TestCase):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		cls.open_company("reposthr", MaskFixtures)
+
+	@major_only("16", pair="single:PR-F verifies the Expense Claim repost on v16")
+	def test_repost_rewrites_the_account_type_and_releases_the_ledger_rule(self):
+		from erpnext.accounts.doctype.repost_accounting_ledger.repost_accounting_ledger import repost
+
+		from jarvis.tests.pcal_v2_hr_fixtures import employee, expense_claim_for
+
+		fx = self.fx
+		user = fx.mask_user("Accounts User")
+		self.addCleanup(self.clean_created, "User", user)
+		worker = employee(fx)
+		claim = expense_claim_for(fx, worker, 100)
+		control_account = fx._account("Other Creditors HR", "Liability", "Payable")
+		control = expense_claim_for(fx, worker, 60, account=control_account)
+		frappe.db.commit()
+		_first_fill(self.company)
+		frappe.db.set_value("Account", fx.payable, "account_type", "Receivable")
+		frappe.set_user(user)
+		self.assertEqual(pcal_gate.entry(self.company).ledger_withheld, ("Expense Claim",))
+		frappe.set_user("Administrator")
+
+		if not frappe.db.exists("Repost Allowed Types", {"document_type": "Expense Claim"}):
+			allowed = frappe.get_doc(
+				doctype="Repost Allowed Types",
+				parent="Accounts Settings",
+				parenttype="Accounts Settings",
+				parentfield="repost_allowed_types",
+				document_type="Expense Claim",
+			)
+			allowed.db_insert()
+			self.addCleanup(self.clean_created, allowed.doctype, allowed.name)
+		doc = frappe.get_doc(
+			doctype="Repost Accounting Ledger",
+			company=self.company,
+			delete_cancelled_entries=1,
+			vouchers=[{"voucher_type": "Expense Claim", "voucher_no": claim.name}],
+		).insert(ignore_permissions=True)
+		self.addCleanup(self.clean_created, doc.doctype, doc.name)
+		with (
+			patch.object(frappe, "publish_progress"),
+			patch.dict(frappe.flags, through_repost_accounting_ledger=False),
+		):
+			repost(doc.name, commit=False)
+		self.assertEqual(doc.reload().status, "Completed", doc.error_log)
+		self.assertEqual(
+			set(
+				frappe.get_all(
+					"Payment Ledger Entry",
+					filters={"company": self.company, "voucher_no": claim.name, "delinked": 0},
+					pluck="account_type",
+				)
+			),
+			{"Receivable"},
+		)
+		frappe.db.commit()
+		self.assertEqual(_run_delta(self.company)[-1], "done")
+		for voucher, remains in ((claim, False), (control, True)):
+			found = frappe.db.exists(
+				DOCTYPE_OPEN_ITEM,
+				{
+					"company": self.company,
+					"build_version": state.get(self.company).build_version,
+					"voucher_no": voucher.name,
+				},
+			)
+			self.assertEqual(bool(found), remains)
+		self.alerts.reset_mock()
+		frappe.set_user(user)
+		with patch_local("request_cache", defaultdict(dict)):
+			gate = pcal_gate.entry(self.company)
+		self.assertEqual(gate.ledger_types, {"Expense Claim"}, gate)
+		self.assertFalse(any(call.args[0].startswith("ledger_rule_") for call in self.alerts.call_args_list))
+
+	def clean_created(self, doctype, name):
+		frappe.set_user("Administrator")
+		frappe.delete_doc(doctype, name, force=True, ignore_permissions=True)
+		frappe.db.commit()

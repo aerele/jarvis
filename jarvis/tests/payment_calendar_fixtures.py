@@ -151,33 +151,8 @@ def sync_outstanding(company: str) -> int:
 	return changed
 
 
-class CalendarFixtures:
-	def __init__(self, prefix: str | None = None):
-		"""`prefix` names every record of the fixture (the F1 seed passes its fixed `pcal-f1-<date>-` prefix);
-		without one a random `_JPC_` prefix is used."""
-		require_calendar_test_site()
-		self.prefix = prefix or "_JPC_" + uuid4().hex[:10]
-		clear_error_throttle()
-		self.today = nowdate()
-		self.created = ensure_party_types("Supplier", "Customer")
-		self.company = self.insert(
-			"Company",
-			"Company",
-			company_name=self.prefix,
-			abbr=self.prefix[-5:],
-			default_currency="INR",
-			country="India",
-		)
-		self.supplier = self.insert(
-			"Supplier", "Supplier", supplier_name=self.prefix, supplier_type="Company", disabled=0
-		)
-		self.customer = self.insert(
-			"Customer", "Customer", customer_name=self.prefix, customer_type="Company", disabled=0
-		)
-		self.payable = self.account("Payable", "Payable", "Liability")
-		self.receivable = self.account("Receivable", "Receivable", "Asset")
-		self.bank = self.account("Bank", "Bank", "Asset")
-		self.serial = 0
+class RawLedgerFixtures:
+	"""Insert voucher headers and ledger rows by name for an existing fixture company."""
 
 	def insert(self, doctype, suffix, **fields):
 		name = self.prefix + suffix
@@ -284,6 +259,35 @@ class CalendarFixtures:
 			delinked=0,
 			**extra,
 		)
+
+
+class CalendarFixtures(RawLedgerFixtures):
+	def __init__(self, prefix: str | None = None):
+		"""`prefix` names every record of the fixture (the F1 seed passes its fixed `pcal-f1-<date>-` prefix);
+		without one a random `_JPC_` prefix is used."""
+		require_calendar_test_site()
+		self.prefix = prefix or "_JPC_" + uuid4().hex[:10]
+		clear_error_throttle()
+		self.today = nowdate()
+		self.created = ensure_party_types("Supplier", "Customer")
+		self.company = self.insert(
+			"Company",
+			"Company",
+			company_name=self.prefix,
+			abbr=self.prefix[-5:],
+			default_currency="INR",
+			country="India",
+		)
+		self.supplier = self.insert(
+			"Supplier", "Supplier", supplier_name=self.prefix, supplier_type="Company", disabled=0
+		)
+		self.customer = self.insert(
+			"Customer", "Customer", customer_name=self.prefix, customer_type="Company", disabled=0
+		)
+		self.payable = self.account("Payable", "Payable", "Liability")
+		self.receivable = self.account("Receivable", "Receivable", "Asset")
+		self.bank = self.account("Bank", "Bank", "Asset")
+		self.serial = 0
 
 	def account(self, suffix, account_type, root_type, **fields):
 		return self.insert(

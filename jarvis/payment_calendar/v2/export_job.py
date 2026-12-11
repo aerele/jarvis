@@ -438,6 +438,7 @@ def run_export(user, export_id, args, attempt):
 						run.company,
 						reason=type(exc).__name__,
 						cause=cause,
+						**run.ledger_fields,
 					)
 				_best_effort(run.fail, code, cause)
 	finally:
@@ -849,6 +850,7 @@ class _ExportRun:
 		self.final = None
 		self.active = False
 		self.terminal = False
+		self.ledger_fields = {}
 
 	def claim(self, attempt):
 		return _eval(
@@ -889,6 +891,7 @@ class _ExportRun:
 
 		side = args.side.capitalize()
 		gate = self.recheck(side)
+		self.ledger_fields = pcal_gate.ledger_metrics(gate)
 		version = snapshot.build_version(snapshot.stamp(self.company))
 		with closing(frappe.db.get_connection()) as conn:
 			with conn.cursor() as cursor:
@@ -906,10 +909,17 @@ class _ExportRun:
 				# Row gates use the main connection. Release its older read snapshot first.
 				frappe.db.rollback()
 				pcal_gate.clear_indexed_master_masks()
-			rows = _ExportRows(gate, args, snap, conn, allowed, check_heartbeat=self.heartbeat.check)
+			rows = _ExportRows(
+				gate,
+				args,
+				snap,
+				conn,
+				allowed,
+				check_heartbeat=self.heartbeat.check,
+				ledger_fields=self.ledger_fields,
+			)
 			written = self._write_csv(rows, estimated)
-			if rows.mask_metrics:
-				metrics.metrics_line("export", self.company, **rows.mask_metrics)
+			metrics.metrics_line("export", self.company, **self.ledger_fields, **rows.mask_metrics)
 			return written
 
 	def _snapshot_allowed(self, gate, version, current, conn):
@@ -1009,7 +1019,7 @@ class _ExportRun:
 
 
 class _ExportRows:
-	def __init__(self, gate, args, snap, conn, allowed, *, check_heartbeat):
+	def __init__(self, gate, args, snap, conn, allowed, *, check_heartbeat, ledger_fields=None):
 		from jarvis.payment_calendar.v2 import export
 
 		self.gate = gate
@@ -1042,9 +1052,31 @@ class _ExportRows:
 		else:
 			export._check_invoice_export(self.read.invoice)
 			# The export snapshot can see a newer build than the entry gate.
-			self.voucher_doctypes = pcal_gate.indexed_voucher_types(
-				gate.company, snap.build_version, conn=conn
-			)
+			if gate.ledger_types:
+				self.voucher_doctypes, parties = pcal_gate._index_doctypes(
+					gate.company, snap.build_version, conn=conn
+				)
+				ledger = pcal_gate.ledger_types(
+					gate.company,
+					snap.build_version,
+					self.voucher_doctypes,
+					parties,
+					gate.allowed_sides,
+					user=gate.actor,
+					conn=conn,
+				)
+				gate = self.gate = replace(
+					gate,
+					ledger_types=gate.ledger_types & ledger.allowed,
+					ledger_withheld=tuple(sorted(set(gate.ledger_withheld).union(ledger.withheld))),
+					ledger_guard=ledger.guard,
+				)
+				if ledger_fields is not None:
+					ledger_fields.update(pcal_gate.ledger_metrics(gate))
+			else:
+				self.voucher_doctypes = pcal_gate.indexed_voucher_types(
+					gate.company, snap.build_version, conn=conn
+				)
 			self.types = {row["voucher_type"] for batch in self._prescan(self.source) for row in batch}
 			self._refuse_restricted_mask(
 				export._hidden_map(gate, self.side, self.types, indexed_masks=self.indexed_masks)
@@ -1104,6 +1136,7 @@ class _ExportRows:
 			self.scope,
 			voucher_doctypes=self.voucher_doctypes,
 			raise_on_failure=True,
+			ledger_types=self.gate.ledger_types,
 		)
 		if partial:
 			raise ExportNotPermitted("row_gate")

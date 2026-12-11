@@ -3,7 +3,7 @@
 from datetime import date, timedelta
 from decimal import Decimal
 
-INDEX_FORMAT = "pcal-index-1"
+INDEX_FORMAT = "pcal-index-2"
 OVERLAP = timedelta(hours=4)
 SIDES = ("Receivable", "Payable")
 INVOICE_DOCTYPE = {"Receivable": "Sales Invoice", "Payable": "Purchase Invoice"}

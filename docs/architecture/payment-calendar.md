@@ -1216,6 +1216,22 @@ need Read permission. Party IDs can use Select permission. A type that also
 appears as a voucher in the build needs Read permission. The party name mask
 uses the row's party type.
 
+A user without Read permission on a ledger-only voucher type can see its
+ledger rows under the AR/AP report rule. The user needs unrestricted Read
+permission on the invoice type of each open side. On sites with native field
+masking, the report must also show the ledger dates, currency and opening
+status. Party checks still apply. A user with Read permission on the voucher
+type keeps the document checks and can see fewer rows if a User Permission
+limits those documents. Permission hooks and Permission Query scripts can
+still send a user to the restricted path.
+
+The open index always drops Receivable ledger rows whose party type is Employee
+or NULL. The Accounts Receivable report applies that filter when it has a
+Receivable Party Type. The format change starts one rebuild per company. While the old build
+serves, the ledger rule stays off for each voucher type with one of these rows
+or a row whose account type has changed since posting. Users with restricted
+access may see "Calculating totals" for longer once after the update.
+
 The check is quiet when ERPNext is absent, a report is missing, disabled or
 inaccessible, or the Company list raises `frappe.PermissionError`. The
 `jarvis.holiday_touch.report` helper rate-limits deferred Error Log rows to one
@@ -2292,6 +2308,20 @@ fails its access check.
 For `op=restricted`, `route_reasons` lists the permission and evaluator checks
 that sent the read to the restricted path.
 
+On request, restricted worker and export lines, `ledger_types` lists the voucher
+types that use the AR/AP report rule. `ledger_withheld` lists types that the
+guard withheld. Both fields use underscores in place of spaces and `-` for an
+empty list. `ledger_guard` records the decision.
+
+| Value | Meaning |
+|---|---|
+| `none` | No voucher type qualified for the guard. |
+| `ok` | The guard completed a fresh read. |
+| `cached` | The guard used a cached read. |
+| `error` | The guard withheld all candidate types after a failure or while another request read the same cache key. |
+| `ref_owner_only` | The actor lacks unrestricted Read on the invoice type of an open side. |
+| `ref_masked` | The invoice type of an open side masks a field used by ledger rows. |
+
 Search the Payment Calendar log for `pcal2_metrics op=export_refused`. The line
 has the `company` digest, the exception class in `reason`, and the refusal
 category in `cause`. Check the side's invoice Export permission for
@@ -2304,6 +2334,14 @@ the `permission_drift` alert.
 For `reason=internal_error`, check `class=` on the same metrics line. In Error Log, find
 `jarvis.payment_calendar.<op>` for that operation. The message gives the exception class and up to five code
 locations. Repeated errors from the same location and class share one Error Log window.
+
+#### HRMS due dates
+
+Standard HRMS documents have no due date. Payment Calendar and the Accounts Payable report
+use the posting date for these documents and show the same open balance. If a user sets a Due
+Date on a bank Journal Entry for a v16 Payroll Entry or on a v15 payroll accrual Journal Entry
+without a bill number, Payment Calendar uses that due date and the report ages the balance
+from the posting date. The open balance is the same in both views.
 
 ### Respond to alerts
 
@@ -2318,6 +2356,11 @@ find the related metrics. A repeat alert for the same kind and company usually a
 | `export_failed` | Check the export failure code and the `long` worker. A failed row check can give `temporarily_unavailable`. For `export_not_permitted` or `ledger_scope`, the worker sends a refusal notice and records `op=export_refused` without this alert. For a `janitor_path` or `janitor_shared_url` message, use the file procedure below. |
 | `export_revoke_failed` | Check the Payment Calendar log for the failure class. For `migrate`, check the retained File query. For `enqueue`, check the queue. For `revoke`, check the worker and use the file procedure below if a path is invalid or shared. After you correct the cause, run `revoke_scoped` for the affected user or rerun `enqueue_retained_export_revocations` to queue a check for all owners. |
 | `ledger_scope_failed` | Check the database and Payment Ledger Entry link-field configuration for the reported failure class. When the rule can read the permissions again, retry the Payment Calendar request. |
+| `ledger_rule_withheld` | The account in the alert changed type after posting. The AR/AP reports no longer show those entries on that side. The calendar keeps its document checks for that voucher type. Set the account type back, or run Repost Accounting Ledger for Journal Entry, Payment Entry, the journals behind Payroll Entry, or Expense Claim. On Frappe v15, first add Expense Claim to Accounts Settings → Repost Allowed Types. Repost Payment Ledger covers only Sales Invoice, Purchase Invoice, Payment Entry and Journal Entry. For Gratuity and Leave Encashment, set the account type back. The next delta updates the index. If the account was renamed, run the `start_rebuild` command below. |
+| `ledger_rule_stale_rows` | The current index still holds Receivable Employee rows. Run the `start_rebuild` command below for the company. Report a defect if the alert comes back. |
+| `ledger_guard=error` | Search the Payment Calendar log for `pcal2 ledger guard failed class=`. A failed read logs a warning and denies the rule for five seconds for that cache key. Overlapping requests can briefly report `error` while the first read is in progress. This signal is in the log. |
+| `ledger_guard=ref_owner_only` | Check Read grants on Purchase Invoice and Sales Invoice for the actor's open sides. The report rule requires unrestricted Read on each open side. |
+| `ledger_guard=ref_masked` | Check native masks and Mask access on the open sides' invoice types. A mask on a ledger date, currency or opening status turns off the rule. |
 | `updating_cap` | Check whether deltas advance `ple_wm`. Restore the delta so the next read can check the backlog again. |
 | `compute_failed` | Check the `default` worker for the failure class. Correct the cause and retry the read after the backoff, which can last 15 minutes. |
 | `precision_excess` | Ask the accounting administrator to check source amount precision against System Settings and the company currency format. |
@@ -2372,8 +2415,18 @@ bench --site "$SITE" execute jarvis.payment_calendar.v2.warm.dispatch
 bench --site "$SITE" execute jarvis.payment_calendar.v2.export_job.janitor
 bench --site "$SITE" execute jarvis.payment_calendar.open_index.jobs.enqueue_delta --kwargs "{'company': 'COMPANY'}"
 bench --site "$SITE" execute jarvis.payment_calendar.open_index.jobs.enqueue_reconcile --kwargs "{'company': 'COMPANY', 'full': True}"
+bench --site "$SITE" execute jarvis.payment_calendar.open_index.rebuild.start_rebuild --kwargs "{'company': 'COMPANY', 'reason': 'periodic'}"
 bench --site "$SITE" execute jarvis.payment_calendar.open_index.jobs.enqueue_rebuild_slice --kwargs "{'company': 'COMPANY', 'build_version': BUILD}"
 ```
+
+Deploy `pcal-index-2` outside business hours. Expect a burst of rebuild slices
+on the `default` queue. Large rebuilds share one site slot. The old and new builds
+can hold up to twice the usual open-item rows until the rebuild finishes and the
+janitor clears the old build. Companies with advance-settled claims can show
+“Incomplete data” while the old build serves. Reconcile can report
+`reconcile_mismatch` once per company after deploy as it removes rows from the
+old build. Investigate repeated alerts after the new build starts serving.
+Reverting the format also starts a rebuild and can cause the one-time alert.
 
 ### Check changes that need a reconcile
 
