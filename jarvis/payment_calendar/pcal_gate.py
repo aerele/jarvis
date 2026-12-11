@@ -27,7 +27,7 @@ from frappe.permissions import get_allowed_docs_for_doctype, get_role_permission
 from rq.timeouts import JobTimeoutException
 
 from jarvis import permission_hooks
-from jarvis.payment_calendar import access, batch_permission, compatibility, eligibility, permissions, routing
+from jarvis.payment_calendar import access, batch_permission, compatibility, eligibility, guard, permissions
 from jarvis.payment_calendar.errors import TIMEOUTS, CalendarSourceUnavailable, TemporarilyUnavailable
 from jarvis.payment_calendar.open_index import metrics, state
 from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_ITEM, INVOICE_DOCTYPE, SIDES
@@ -472,7 +472,7 @@ def _gate_failed(exc: Exception) -> tuple[set, bool]:
 
 def _must_propagate(exc: BaseException) -> bool:
 	"""A job deadline, or a database error that may have rolled the transaction back, is not a gate result."""
-	return isinstance(exc, JobTimeoutException) or routing.may_have_rolled_back(exc)
+	return isinstance(exc, JobTimeoutException) or guard.may_have_rolled_back(exc)
 
 
 def _restriction_reasons(company: str, build_version: int, *, conn, actor) -> set[str]:

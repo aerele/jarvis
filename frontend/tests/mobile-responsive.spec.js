@@ -21,9 +21,6 @@ const ALLOWLIST = new Set([
 	// to 50% inside a max-w-[280px], overflow-hidden container, so the 560px is
 	// clipped and never reaches the viewport. See PdfTemplatesPane.vue fit-mode.
 	"src/components/settings/PdfTemplatesPane.vue :: fixed-width-over-480px :: w-[560px]",
-	// The table sits in .table-wrap (overflow: auto in the scoped CSS), which the
-	// .vue-only scan cannot see.
-	"src/pages/payment-calendar/InvoiceDetailsDialog.vue :: table-without-overflow-scroller :: <table>",
 	// The Payment Calendar v2 tables sit in .pcal2-table-wrap (overflow: auto in the plain CSS files).
 	"src/pages/payment-calendar-v2/CalendarGrid.vue :: table-without-overflow-scroller :: <table>",
 	"src/components/payment-calendar-v2/ListTable.vue :: table-without-overflow-scroller :: <table>",

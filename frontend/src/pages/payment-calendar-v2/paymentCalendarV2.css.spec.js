@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -13,12 +13,7 @@ const rule = (css, selector) =>
 	)?.[2] ?? "";
 
 const page = read("./paymentCalendarV2.css");
-const tokens = read("../payment-calendar/tokens.css");
-const list = read("../../components/payment-calendar-v2/ListDialog.css");
-const v1 = readdirSync(here("../payment-calendar/"))
-	.filter((name) => name.endsWith(".css"))
-	.map((name) => read("../payment-calendar/" + name))
-	.join("\n");
+const tokens = read("./tokens.css");
 const BACK_TO_CHAT = ["pcal-back-row", "pcal-back", "pcal-text-button"];
 const SHARED = new Set([
 	"pcal-v2",
@@ -35,14 +30,6 @@ describe("Payment Calendar v2 styles", () => {
 				!name.startsWith("pcal2-") && !SHARED.has(name) && name !== "pcal-list-overlay"
 		);
 		expect(loose).toEqual([]);
-	});
-
-	it("shares only the named root, overlay and Back to chat classes with v1", () => {
-		const old = classes(v1);
-		const clash = [...classes(page), ...classes(list)].filter(
-			(name) => old.has(name) && !SHARED.has(name)
-		);
-		expect(clash).toEqual([]);
 	});
 
 	it("scopes the Back to chat styles to the v2 page", () => {

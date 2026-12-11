@@ -323,21 +323,6 @@ class TestApiBase(V2ApiCase, TestCase):
 				)
 				doc.save.assert_called_once_with()
 
-	def test_v1_reads_v2_shape_returns_company_and_accounts(self):
-		company = METHODS["set_preferences"]["company"]
-		stored = {"company": company, "basis": "posting", "amountBasis": "net", "currency": "party"}
-		for raw, accounts in ((stored, []), ({**stored, "accounts": ["A"]}, ["A"])):
-			with (
-				self.subTest(raw=raw),
-				patch.object(preferences, "refresh_actor_access", return_value=frappe.session.user),
-				patch.object(
-					preferences, "normalize_scope", return_value={"company": company, "accounts": accounts}
-				) as scope,
-			):
-				self.db.get_value.return_value = json.dumps(raw)
-				self.assertEqual(preferences.get_preferences(), {"company": company, "accounts": accounts})
-				scope.assert_called_once_with(company, accounts)
-
 	def test_post_only_each_method(self):
 		built = []
 		for name in METHODS:

@@ -253,7 +253,7 @@ import CalendarHeadlines from "./CalendarHeadlines.vue";
 import OutstandingPanel from "./OutstandingPanel.vue";
 import { withinMonth } from "./calendarDates";
 import { paymentFormatter } from "./format";
-import "@/pages/payment-calendar/tokens.css";
+import "./tokens.css";
 import "./paymentCalendarV2.css";
 
 const {
