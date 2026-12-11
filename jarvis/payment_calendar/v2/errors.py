@@ -23,7 +23,9 @@ class HiddenByMask(Exception):
 
 
 class ExportNotPermitted(Exception):
-	pass
+	def __init__(self, cause: str = "permission"):
+		super().__init__(cause)
+		self.cause = cause
 
 
 class CursorStale(Exception):

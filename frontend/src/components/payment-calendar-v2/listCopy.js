@@ -3,6 +3,12 @@ import { SIDES } from "@/api/paymentCalendarV2";
 import { bucketLabel } from "@/pages/payment-calendar-v2/figures";
 import { dateFieldLabel, isBookList } from "./listDisplay.js";
 
+export function exportReasonText(side) {
+	return side === "payable"
+		? __("Export needs the Export permission on Purchase Invoice. Ask your administrator.")
+		: __("Export needs the Export permission on Sales Invoice. Ask your administrator.");
+}
+
 export function listErrorText(code) {
 	switch (code) {
 		case "page_updated":
@@ -14,7 +20,9 @@ export function listErrorText(code) {
 		case "hidden_by_mask":
 			return __("You do not have permission to view this list.");
 		case "export_not_permitted":
-			return __("You do not have permission to export.");
+			return __(
+				"You do not have permission to export this Payment Calendar list. Ask your administrator."
+			);
 		case "rate_limited":
 			return __("Try again in a few minutes.");
 		case "not_found_or_expired":
@@ -38,11 +46,34 @@ const EXPORT_CODES = [
 	"page_updated",
 ];
 
-export function exportErrorText(code) {
-	if (code === "ledger_scope")
+export function exportErrorText(code, side, cause) {
+	if (code === "ledger_scope" || cause === "ledger_scope")
 		return __(
-			"This export is not available. Your User Permissions limit the ledger entries that you can see."
+			"Your User Permissions limit access to the ledger entries for this export. Ask your administrator."
 		);
+	if (code === "export_not_permitted") {
+		switch (cause) {
+			case "invoice_export":
+				if (SIDES.includes(side)) return exportReasonText(side);
+				break;
+			case "mask":
+				return __(
+					"Field permissions prevent this export. Ask your administrator to check which fields you can view."
+				);
+			case "row_gate":
+				return __(
+					"You cannot access all records in this export. Ask your administrator to check which records you can view."
+				);
+			case "side":
+				return __(
+					"You do not have access to this side. Ask your administrator to check your report access."
+				);
+			case "company_scope_evaluator":
+				return __(
+					"The export could not verify your company access. Ask your administrator to check your company permissions."
+				);
+		}
+	}
 	return EXPORT_CODES.includes(code)
 		? listErrorText(code)
 		: __("Unable to export payment data. Please try again.");
