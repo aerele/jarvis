@@ -1,0 +1,174 @@
+"""Keep this site in step with admin: connection status, templates and delivery events.
+
+Admin holds every Meta secret and the webhook. This site pulls its own events once a
+minute, but only while a number is connected, so sites without WhatsApp cost nothing.
+Events are applied and the cursor saved BEFORE the ack, so a crash in between replays
+events (harmless: statuses only move forward) and never loses one.
+"""
+
+import json
+from datetime import UTC, datetime
+
+import frappe
+from frappe.utils import convert_utc_to_system_timezone, now_datetime
+
+from jarvis._redis_lock import redis_lock
+from jarvis.whatsapp import client, install
+
+SETTINGS_DT = "Jarvis WhatsApp Settings"
+MESSAGE_DT = "Jarvis WhatsApp Message"
+TEMPLATE_DT = "Jarvis WhatsApp Template"
+MAX_PAGES = 10
+_RANK = {"Queued": 0, "Sent": 1, "Delivered": 2, "Read": 3}
+_ORPHAN_TTL_S = 3600
+_LOCK = "jarvis_whatsapp_pull"
+
+
+def pull_if_connected() -> None:
+	"""Cron entry, every minute."""
+	if frappe.db.get_single_value(SETTINGS_DT, "connected"):
+		pull()
+
+
+def pull() -> int:
+	"""Fetch, apply and ack pending events. Returns how many events were applied."""
+	applied = 0
+	try:
+		with redis_lock(_LOCK, timeout_s=120) as got:
+			if not got:
+				return 0  # another worker is already pulling
+			for _ in range(MAX_PAGES):
+				page = client.pull_events(_cursor())
+				applied += _apply_page(page)
+				if not page.get("has_more"):
+					break
+		_note(error="")
+	except Exception as exc:
+		_note(error=f"{type(exc).__name__}: {exc}"[:300])
+	return applied
+
+
+def refresh_status() -> dict:
+	"""Ask admin for the numbers' status and remember whether any is Active."""
+	data = client.get_status()
+	active = any(a.get("status") == "Active" for a in data.get("accounts") or [])
+	if active:
+		install.ensure_opt_in_field()
+	frappe.db.set_single_value(SETTINGS_DT, "connected", 1 if active else 0)
+	return data
+
+
+def refresh_templates() -> int:
+	"""Replace the template cache with admin's current list."""
+	rows = client.list_templates().get("templates") or []
+	keep = set()
+	for row in rows:
+		key = f"{row['name']}:{row['language']}"
+		keep.add(key)
+		_upsert_template(key, row)
+	for name in frappe.get_all(TEMPLATE_DT, pluck="name"):
+		if name not in keep:
+			frappe.delete_doc(TEMPLATE_DT, name, force=True, ignore_permissions=True)
+	return len(rows)
+
+
+def apply_orphan(wamid: str) -> None:
+	"""A status can arrive before the send call returns its wamid. Apply it once known."""
+	item = frappe.cache().get_value(_orphan_key(wamid))
+	if item:
+		_apply_status(item)
+
+
+# -- applying ------------------------------------------------------------------------------
+
+
+def _apply_page(page: dict) -> int:
+	items = page.get("items") or []
+	unknown = [item for item in items if not _apply(item)]
+	if unknown:
+		refresh_templates()  # a template made in Meta's own tools: fetch its full definition
+	frappe.db.set_single_value(SETTINGS_DT, "cursor", int(page.get("next_seq") or 0))
+	frappe.db.commit()  # the cursor and the changes must be saved before the ack  # nosemgrep: frappe-manual-commit
+	if page.get("next_seq"):
+		client.ack_events(int(page["next_seq"]))
+	return len(items)
+
+
+def _apply(item: dict) -> bool:
+	"""False only for a template this site has not seen yet."""
+	kind = item.get("kind")
+	if kind == "status":
+		_apply_status(item)
+	elif kind in ("template_status", "template_category"):
+		return _apply_template(item)
+	return True
+
+
+def _apply_status(item: dict) -> None:
+	name = frappe.db.get_value(MESSAGE_DT, {"wamid": item["wamid"]})
+	if not name:
+		frappe.cache().set_value(_orphan_key(item["wamid"]), item, expires_in_sec=_ORPHAN_TTL_S)
+		return
+	current = frappe.db.get_value(MESSAGE_DT, name, "status")
+	status = str(item["status"]).capitalize()
+	if status != "Failed" and _RANK.get(status, -1) <= _RANK.get(current, 0):
+		return  # statuses arrive out of order and never move backwards
+	changes = {"status": status, "status_at": _local_time(item.get("timestamp"))}
+	if status == "Failed":
+		changes.update(error_code=item.get("error_code") or "", error_message=item.get("error_message") or "")
+	frappe.db.set_value(MESSAGE_DT, name, changes)
+
+
+def _apply_template(item: dict) -> bool:
+	key = f"{item['name']}:{item['language']}"
+	if not frappe.db.exists(TEMPLATE_DT, key):
+		return False
+	field, value = ("status", item["value"]) if item["kind"] == "template_status" else ("category", item["value"])
+	changes = {field: value}
+	if item.get("reason") and item["reason"] != "NONE":
+		changes["reason"] = item["reason"]
+	frappe.db.set_value(TEMPLATE_DT, key, changes)
+	return True
+
+
+def _upsert_template(key: str, row: dict) -> None:
+	values = {
+		"template_key": key,
+		"template_name": row["name"],
+		"language": row["language"],
+		"category": row.get("category") or "",
+		"status": row.get("status") or "",
+		"reason": _reason(row.get("rejected_reason")),
+		"components": json.dumps(row.get("components") or []),
+	}
+	if frappe.db.exists(TEMPLATE_DT, key):
+		frappe.db.set_value(TEMPLATE_DT, key, values)
+	else:
+		frappe.get_doc({"doctype": TEMPLATE_DT, **values}).insert(ignore_permissions=True)
+
+
+# -- small helpers -------------------------------------------------------------------------
+
+
+def _reason(raw) -> str:
+	return "" if not raw or raw == "NONE" else str(raw)[:300]
+
+
+def _cursor() -> int:
+	return int(frappe.db.get_single_value(SETTINGS_DT, "cursor") or 0)
+
+
+def _note(error: str) -> None:
+	frappe.db.set_single_value(SETTINGS_DT, {"last_pull_at": now_datetime(), "last_error": error})
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- background job end
+
+
+def _orphan_key(wamid: str) -> str:
+	return f"jarvis:whatsapp:orphan:{wamid}"
+
+
+def _local_time(epoch) -> str:
+	try:
+		return str(convert_utc_to_system_timezone(datetime.fromtimestamp(int(epoch), tz=UTC)).replace(tzinfo=None))
+	except (TypeError, ValueError, OverflowError):
+		return str(now_datetime())

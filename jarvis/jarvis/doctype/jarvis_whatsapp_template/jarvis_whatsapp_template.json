@@ -1,0 +1,78 @@
+{
+  "doctype": "DocType",
+  "name": "Jarvis WhatsApp Template",
+  "module": "Jarvis",
+  "custom": 0,
+  "engine": "InnoDB",
+  "autoname": "field:template_key",
+  "sort_field": "modified",
+  "sort_order": "DESC",
+  "description": "Cache of this number's templates on Meta. Admin is the source of truth.",
+  "field_order": [
+    "template_key",
+    "template_name",
+    "language",
+    "category",
+    "status",
+    "reason",
+    "components"
+  ],
+  "fields": [
+    {
+      "fieldname": "template_key",
+      "fieldtype": "Data",
+      "label": "Key",
+      "reqd": 1,
+      "unique": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "template_name",
+      "fieldtype": "Data",
+      "label": "Name",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "language",
+      "fieldtype": "Data",
+      "label": "Language",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "category",
+      "fieldtype": "Data",
+      "label": "Category",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "status",
+      "fieldtype": "Data",
+      "label": "Status",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "reason",
+      "fieldtype": "Small Text",
+      "label": "Reason"
+    },
+    {
+      "fieldname": "components",
+      "fieldtype": "Long Text",
+      "label": "Components (JSON)"
+    }
+  ],
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1
+    },
+    {
+      "role": "Accounts Manager",
+      "read": 1
+    },
+    {
+      "role": "Accounts User",
+      "read": 1
+    }
+  ]
+}
