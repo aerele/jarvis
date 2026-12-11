@@ -770,7 +770,10 @@ class TestExportLedger(V2ApiCase, TestCase):
 		payroll = fixture.payroll_target(BUILD)
 		if current_major() == "16":
 			self.assertFalse(frappe.db.exists("Payment Ledger Entry", {"voucher_no": payroll.target.name}))
-		doctype = "Payroll Entry" if current_major() == "16" else JE
+			voucher = payroll.target
+		else:
+			voucher = payroll.accrual
+		doctype = voucher.doctype
 		self.assertEqual({row["voucher_type"] for row in payroll.items if row["kind"] == "due"}, {doctype})
 		state = SimpleNamespace(build_version=BUILD)
 		snap = open_reads.OpenSnapshot(
@@ -791,4 +794,6 @@ class TestExportLedger(V2ApiCase, TestCase):
 			result = api_v2.export_list(fixture.company, "overdue_and_today", "payable")
 		self.assertTrue(result["ok"], result)
 		can_export.assert_called_once_with(PI)
-		self.assertIn(payroll.target.name.encode(), frappe.response.result)
+		rows = csv.reader(StringIO(frappe.response.result.decode("utf-8-sig")))
+		next(rows)
+		self.assertIn([voucher.name, doctype], [row[:2] for row in rows])

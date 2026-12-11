@@ -120,7 +120,6 @@ class TestRestrictedRedis(TestCase):
 			patch.object(pcal_gate, "unrestricted", return_value=(False, ["drift"]))
 		)
 		self.enterContext(patch.object(snapshot, "stamp", return_value=(1, BUILD, CLOCK)))
-		self.enterContext(patch.object(frappe.db, "sql", return_value=[(0,)]))
 		self.enterContext(patch.object(frappe.db, "rollback"))
 
 	def poll(self, args=None, op="get_overview"):
@@ -128,7 +127,9 @@ class TestRestrictedRedis(TestCase):
 
 	def run_job(self):
 		kw = self.enqueue.call_args.kwargs
-		restricted.run(*(kw[name] for name in ("user", "company", "op", "args", "key")))
+		# The worker queries the session timeout. Polls use real metadata reads.
+		with patch.object(frappe.db, "sql", return_value=[(0,)]):
+			restricted.run(*(kw[name] for name in ("user", "company", "op", "args", "key")))
 
 	def test_key_differs_per_month_and_op(self):
 		key_for = restricted._result_key
