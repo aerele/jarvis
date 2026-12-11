@@ -1,7 +1,7 @@
 [pre_model_sync]
 # Patches added in this section will be executed before doctypes are migrated
 # Read docs to understand patches: https://docs.frappe.io/framework/user/en/database-migrations
-# Release v15.9.0 (2026-12-08): this line changes on each patch release so Frappe Cloud sees patches.txt and runs bench migrate.
+# Release v15.10.0 (2026-12-10): this line changes on each patch release so Frappe Cloud sees patches.txt and runs bench migrate.
 
 jarvis.patches.v1_0_migrate_legacy_agent_settings
 jarvis.patches.v2_32_rename_agent_write_log_report
@@ -91,4 +91,5 @@ jarvis.patches.v2_33_openai_subscription_default_sol
 jarvis.patches.v2_33_reset_intake_caps_stored_as_zero
 jarvis.patches.v2_34_chat_file_owner_fix
 jarvis.patches.v2_34_retire_chat_questions
+jarvis.patches.v2_36_remove_unserializable_pcal_rq_jobs
 jarvis.patches.v2_35_retire_payment_calendar_v1

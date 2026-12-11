@@ -68,7 +68,7 @@ export const ECHARTS_THEME_JS = `(function (w) {
 export const RUNTIME_JS = `(function () {
 	"use strict";
 	${ECHARTS_THEME_JS}
-	var sources = {}; // name -> {tool, spec}
+	var sources = Object.create(null); // name -> {tool, spec}
 	// Applied filter values, written by the parent before this script. Taken
 	// into the closure and removed from window so page code cannot rewrite them.
 	var filterValues = window.JARVIS_FILTER_VALUES || {};
@@ -383,6 +383,20 @@ export const RUNTIME_JS = `(function () {
 		return a;
 	}
 
+	// Runs fn and drops any fault: used only for the note's safety-net steps.
+	function attempt(fn) {
+		try {
+			fn();
+		} catch (ignored) {
+			// the note is a safety net; a fault here must not reach the page
+		}
+	}
+
+	// Reports the body height to the parent frame, which sizes the iframe from it.
+	function postHeight() {
+		post({ type: "height", height: document.body ? document.body.scrollHeight : 0 });
+	}
+
 	// Safety net for cut sources. When a result arrives with complete === false
 	// and the page never reads the complete flag on it, the runtime draws ONE small
 	// "Partial data" note at the end of the body naming those sources.
@@ -393,9 +407,14 @@ export const RUNTIME_JS = `(function () {
 	// source wins, so a later complete (or flag-less) result clears its entry.
 	var partialNote = {
 		IDLE_MS: 1500,
-		recs: {}, // source name -> {n: rows returned, read: page read the flag}
+		MAX_RESTORES: 20, // per page load: a page that keeps removing the note cannot loop us
+		recs: Object.create(null), // source name -> {n: rows returned, read: page read the flag}
 		el: null,
 		timer: 0,
+		showing: false,
+		observer: null,
+		watched: null,
+		restores: 0,
 
 		// A record for a result cut at its limit; null for any other result.
 		begin: function (complete) {
@@ -403,16 +422,19 @@ export const RUNTIME_JS = `(function () {
 			var self = this;
 			var rec = { n: 0, read: false };
 			rec.onRead = function () {
+				if (rec.read) return;
 				rec.read = true;
-				if (self.el) self.render();
+				if (self.el) self.renderSafe();
 			};
 			return rec;
 		},
 
 		arrive: function (name, rec, rows) {
-			if (rec && Array.isArray(rows)) {
+			// A cut with no rows has nothing to name, so it gets no note.
+			if (rec && Array.isArray(rows) && rows.length) {
 				rec.n = rows.length;
 				this.recs[name] = rec;
+				this.restores = 0; // a fresh partial result gets a fresh restore budget
 			} else {
 				delete this.recs[name];
 			}
@@ -424,8 +446,24 @@ export const RUNTIME_JS = `(function () {
 			clearTimeout(this.timer);
 			this.timer = setTimeout(function () {
 				if (Object.keys(pending).length) self.settleSoon();
-				else self.render();
+				else self.renderSafe();
 			}, this.IDLE_MS);
+		},
+
+		// The note is a safety net: a fault while drawing it must not reach the page's
+		// one page-error slot. The fault leaves a console trace and the observer is re-armed.
+		renderSafe: function () {
+			var self = this;
+			try {
+				this.render();
+			} catch (e) {
+				attempt(function () {
+					console.warn("jarvis partial-note render failed", e);
+				});
+				attempt(function () {
+					self.keep(); // re-arm the observer so a later body still gets the note
+				});
+			}
 		},
 
 		render: function () {
@@ -436,13 +474,45 @@ export const RUNTIME_JS = `(function () {
 				parts.push(name + " returned only the first " + rec.n + (rec.n === 1 ? " row" : " rows"));
 			}
 			if (!parts.length) {
+				this.showing = false;
 				if (this.el && this.el.parentNode) this.el.parentNode.removeChild(this.el);
+				postHeight();
 				return;
 			}
-			if (!document.body) return;
 			if (!this.el) this.el = this.create();
-			this.el.textContent = "Partial data: " + parts.join("; ") + "; more exist.";
-			if (!this.el.parentNode) document.body.appendChild(this.el);
+			this.showing = true;
+			if (!document.body) {
+				// No body right now: the root observer draws the note when one comes back.
+				this.keep();
+				return;
+			}
+			// Insert first, then set the text, so assistive tech sees a change in a live region.
+			if (this.el.parentNode !== document.body) document.body.appendChild(this.el);
+			var text = "Partial data: " + parts.join("; ") + "; more exist, so the figures may be incomplete.";
+			if (this.el.textContent !== text) this.el.textContent = text;
+			this.keep();
+			postHeight();
+		},
+
+		// Puts a shown note back when the page removes it, with its children or with
+		// the body element itself. Watches the root (a new body element shows there)
+		// and the current body (its children). A missing MutationObserver means no restore.
+		keep: function () {
+			if (typeof MutationObserver !== "function" || !document.documentElement) return;
+			var self = this;
+			if (!this.observer) {
+				this.observer = new MutationObserver(function () {
+					if (!document.body || !self.showing) return;
+					if (self.el && self.el.parentNode === document.body) return;
+					if (self.restores++ >= self.MAX_RESTORES) return;
+					self.renderSafe();
+				});
+				this.observer.observe(document.documentElement, { childList: true });
+			}
+			if (document.body && this.watched !== document.body) {
+				this.watched = document.body;
+				this.observer.observe(document.body, { childList: true });
+			}
 		},
 
 		// Theme tokens with neutral fallbacks; a normal-flow block, so it never
@@ -453,7 +523,7 @@ export const RUNTIME_JS = `(function () {
 			el.setAttribute("role", "status");
 			el.setAttribute("aria-live", "polite");
 			el.style.cssText =
-				"box-sizing:border-box;margin:0;padding:8px 16px;font-size:12px;line-height:1.4;" +
+				"box-sizing:border-box;margin:0;padding:8px 16px;font-size:12px;line-height:1.4;overflow-wrap:anywhere;" +
 				"font-family:var(--jd-font,system-ui,sans-serif);color:var(--jd-muted,inherit);" +
 				"border-top:1px solid var(--jd-line,currentColor);";
 			return el;
@@ -472,8 +542,11 @@ export const RUNTIME_JS = `(function () {
 			if (d.ok) {
 				var rec = partialNote.begin(d.complete);
 				var rows = asRows(d.rows, d.complete, rec && rec.onRead);
-				partialNote.arrive(p.name, rec, rows);
 				p.resolve(rows);
+				// the data is already delivered; a note fault is traced, never thrown
+				attempt(function () {
+					partialNote.arrive(p.name, rec, rows);
+				});
 			} else {
 				var err = new Error((d.error && d.error.message) || "Couldn't load this data");
 				err.code = (d.error && d.error.code) || "InternalError";
@@ -489,9 +562,6 @@ export const RUNTIME_JS = `(function () {
 
 	function boot() {
 		parseSources();
-		function postHeight() {
-			post({ type: "height", height: document.body ? document.body.scrollHeight : 0 });
-		}
 		if (typeof ResizeObserver !== "undefined" && document.body) {
 			new ResizeObserver(postHeight).observe(document.body);
 		}
