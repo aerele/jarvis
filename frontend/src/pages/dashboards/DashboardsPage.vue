@@ -387,7 +387,8 @@ watch(
 		const query = { ...route.query };
 		delete query.denied;
 		router.replace({ query, hash: route.hash });
-		calendarAccessNotice.value = route.name === "DashboardsPage" && activeTab.value === "saved";
+		calendarAccessNotice.value =
+			route.name === "DashboardsPage" && activeTab.value === "saved";
 	},
 	{ immediate: true }
 );

@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { expandFixture } from "@/api/paymentCalendarV2Stub";
 import { paymentFormatter } from "@/pages/payment-calendar-v2/format";
-import { exportErrorText, exportReasonText, listErrorText, listTabs, termLabel } from "./listCopy.js";
+import {
+	exportErrorText,
+	exportReasonText,
+	listErrorText,
+	listTabs,
+	termLabel,
+} from "./listCopy.js";
 
 const format = paymentFormatter(expandFixture("F02").data.formats, "INR");
 
@@ -16,7 +22,9 @@ describe("list copy", () => {
 		expect(exportErrorText("export_not_permitted", side, "invoice_export")).toBe(
 			exportReasonText(side)
 		);
-		expect(exportErrorText("export_not_permitted", side)).toBe(listErrorText("export_not_permitted"));
+		expect(exportErrorText("export_not_permitted", side)).toBe(
+			listErrorText("export_not_permitted")
+		);
 	});
 
 	it("explains why ledger permissions prevent export", () => {

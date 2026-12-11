@@ -191,7 +191,10 @@ describe("Payment Calendar v2 endpoint transport (contract section 8)", () => {
 		async (cause) => {
 			const message = expandFixture("F67");
 			production(async () =>
-				answer({ body: { message }, headers: { "X-Payment-Calendar-Export-Cause": cause } })
+				answer({
+					body: { message },
+					headers: { "X-Payment-Calendar-Export-Cause": cause },
+				})
 			);
 			await expect(exportList(listArgs)).resolves.toEqual({ ...message, cause });
 		}

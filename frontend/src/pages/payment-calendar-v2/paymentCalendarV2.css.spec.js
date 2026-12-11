@@ -30,7 +30,9 @@ const SHARED = new Set([
 
 describe("Payment Calendar v2 styles", () => {
 	it("displays the month scroll cue just below the grid minimum width", () => {
-		const gridWidth = Number(rule(page, ".pcal-v2 .pcal2-cal-grid").match(/min-width:\s*(\d+)px/)[1]);
+		const gridWidth = Number(
+			rule(page, ".pcal-v2 .pcal2-cal-grid").match(/min-width:\s*(\d+)px/)[1]
+		);
 		const [, hintWidth] = page.match(
 			/@container cal \(max-width: ([\d.]+)px\)\s*\{\s*\.pcal-v2 \.pcal2-month-scroll-hint\s*\{\s*display: block;/
 		);

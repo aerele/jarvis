@@ -87,8 +87,13 @@ it("keeps the calendar refusal on Saved until closed and clears the URL marker",
 	const wrapper = mount(DashboardsPage, options);
 	try {
 		const notice = wrapper.get('[role="alert"]');
-		expect(notice.text()).toContain("Ask your administrator to check your roles, company access or site setup.");
-		expect(navigation.replace).toHaveBeenCalledWith({ query: { filter: "mine" }, hash: "#saved" });
+		expect(notice.text()).toContain(
+			"Ask your administrator to check your roles, company access or site setup."
+		);
+		expect(navigation.replace).toHaveBeenCalledWith({
+			query: { filter: "mine" },
+			hash: "#saved",
+		});
 		await vi.advanceTimersByTimeAsync(10_000);
 		const close = notice.get("button");
 		expect(close.text()).toBe("Close notice");
@@ -109,26 +114,32 @@ it("keeps the calendar refusal on Saved until closed and clears the URL marker",
 	reloaded.unmount();
 });
 
-it.each(["", "#saved"])("clears the calendar refusal on Builder (initial hash %s)", async (hash) => {
-	navigation.route.hash = hash;
-	navigation.route.query = { denied: "payment-calendar" };
-	const wrapper = mount(DashboardsPage, { global: { stubs: { "router-link": true } } });
-	try {
-		await flushPromises();
-		const notice = () => wrapper.find('[role="alert"]');
-		if (hash) expect(notice().text()).toContain("You do not have access to the Payment Calendar.");
-		else expect(notice().exists()).toBe(false);
-		navigation.route.query = {};
-		navigation.route.hash = "";
-		await nextTick();
-		expect(notice().exists()).toBe(false);
-		navigation.route.hash = "#saved";
-		await nextTick();
-		expect(notice().exists()).toBe(false);
-	} finally {
-		wrapper.unmount();
+it.each(["", "#saved"])(
+	"clears the calendar refusal on Builder (initial hash %s)",
+	async (hash) => {
+		navigation.route.hash = hash;
+		navigation.route.query = { denied: "payment-calendar" };
+		const wrapper = mount(DashboardsPage, { global: { stubs: { "router-link": true } } });
+		try {
+			await flushPromises();
+			const notice = () => wrapper.find('[role="alert"]');
+			if (hash)
+				expect(notice().text()).toContain(
+					"You do not have access to the Payment Calendar."
+				);
+			else expect(notice().exists()).toBe(false);
+			navigation.route.query = {};
+			navigation.route.hash = "";
+			await nextTick();
+			expect(notice().exists()).toBe(false);
+			navigation.route.hash = "#saved";
+			await nextTick();
+			expect(notice().exists()).toBe(false);
+		} finally {
+			wrapper.unmount();
+		}
 	}
-});
+);
 
 async function openBuilder(defs = [COMPANY]) {
 	const w = mount(DashboardsPage, {

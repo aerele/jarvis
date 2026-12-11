@@ -70,9 +70,18 @@ describe("background export lifecycle", () => {
 
 	describe.each(["inline", "worker", "poll refusal"])("%s export refusal", (path) => {
 		it.each([
-			["invoice_export", "Export needs the Export permission on Sales Invoice. Ask your administrator."],
-			["mask", "Field permissions prevent this export. Ask your administrator to check which fields you can view."],
-			["row_gate", "You cannot access all records in this export. Ask your administrator to check which records you can view."],
+			[
+				"invoice_export",
+				"Export needs the Export permission on Sales Invoice. Ask your administrator.",
+			],
+			[
+				"mask",
+				"Field permissions prevent this export. Ask your administrator to check which fields you can view.",
+			],
+			[
+				"row_gate",
+				"You cannot access all records in this export. Ask your administrator to check which records you can view.",
+			],
 		])("uses the cause %s and the requested side", async (cause, text) => {
 			const refusal = { ...fixture("F67"), cause };
 			exportList.mockResolvedValue(path === "inline" ? refusal : fixture("F58"));

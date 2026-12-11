@@ -20,7 +20,9 @@ export function listErrorText(code) {
 		case "hidden_by_mask":
 			return __("You do not have permission to view this list.");
 		case "export_not_permitted":
-			return __("You do not have permission to export this Payment Calendar list. Ask your administrator.");
+			return __(
+				"You do not have permission to export this Payment Calendar list. Ask your administrator."
+			);
 		case "rate_limited":
 			return __("Try again in a few minutes.");
 		case "not_found_or_expired":

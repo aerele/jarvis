@@ -384,7 +384,10 @@ describe("Payment Calendar v2 list dialog", () => {
 	});
 
 	it.each([
-		["F67", "You do not have permission to export this Payment Calendar list. Ask your administrator."],
+		[
+			"F67",
+			"You do not have permission to export this Payment Calendar list. Ask your administrator.",
+		],
 		["F68", "You do not have access to this side."],
 		["F69", "You do not have permission to view this list."],
 		["F62", "Unable to export payment data. Please try again."],
