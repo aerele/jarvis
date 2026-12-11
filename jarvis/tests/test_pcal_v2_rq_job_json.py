@@ -25,8 +25,6 @@ from jarvis.tests._frappe_local import patch_local
 
 class TestPaymentCalendarRQJobJSON(TestCase):
 	def setUp(self):
-		if getattr(frappe.local, "site", None) != "test_jarvis":
-			self.skipTest("Requires test_jarvis")
 		self.addCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		self.token = uuid4().hex
