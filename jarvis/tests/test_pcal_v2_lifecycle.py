@@ -23,7 +23,8 @@ from uuid import uuid4
 import frappe
 from frappe.utils import add_days, now_datetime
 
-from jarvis.payment_calendar import cache_state, cache_store, lifecycle, read_log
+from jarvis import hooks
+from jarvis.payment_calendar import lifecycle, read_log
 from jarvis.payment_calendar.open_index import (
 	book_month,
 	jobs,
@@ -57,7 +58,6 @@ OUTLIER_TABLE = f"tab{DOCTYPE_OUTLIER}"
 INDEX_TABLES = (ITEM_TABLE, DAY_TABLE, OUTLIER_TABLE)
 ALL_TABLES = (*INDEX_TABLES, MONTH_TABLE)
 OLD, NEW, BUILDING = 7_400_000_000_000_001, 7_400_000_000_000_002, 7_400_000_000_000_003
-OFF = cache_state.CacheSettings("off", (), False)
 PKG = "jarvis.payment_calendar.open_index"
 
 
@@ -93,9 +93,6 @@ class LifecycleBase(TestCase):
 		patcher.start()
 		self.addCleanup(patcher.stop)
 		self.enqueue = patch.object(frappe, "enqueue", return_value=MagicMock()).start()
-		# The old cache hooks are not under test: the cache is off and no real head is touched.
-		self.old_purge = patch.object(cache_store, "purge_company", return_value=True).start()
-		patch.object(cache_state, "cache_settings", side_effect=lambda **_: OFF).start()
 		patch.object(state, "company_exists", return_value=True).start()  # made-up companies
 		self.addCleanup(patch.stopall)
 		self.companies: set[str] = set()
@@ -171,6 +168,48 @@ class LifecycleBase(TestCase):
 	def run_row_jobs(self) -> None:
 		for job in self.row_jobs():
 			purge.purge_rows_job(job.kwargs["company"], job.kwargs["versions"])
+
+
+class TestLifecycleHooks(TestCase):
+	def test_the_doc_events_keep_the_handlers_that_were_already_there(self):
+		on_update = frappe.get_hooks("doc_events").get("Company", {}).get("on_update", [])
+		on_update = [on_update] if isinstance(on_update, str) else on_update
+		self.assertIn("jarvis.holiday_touch.cache.rotate_after_commit", on_update)
+
+	def test_the_cache_table_deny_hooks_remain_registered(self):
+		self.assertEqual(len(hooks._PCAL_CACHE_DOCTYPES), 3)
+		for hook, path in (
+			("has_permission", "jarvis.permissions.deny_cache_table_permission"),
+			("permission_query_conditions", "jarvis.permissions.deny_cache_table_query_conditions"),
+		):
+			registered = frappe.get_hooks(hook)
+			for doctype in hooks._PCAL_CACHE_DOCTYPES:
+				with self.subTest(hook=hook, doctype=doctype):
+					found = registered.get(doctype)
+					self.assertEqual([found] if isinstance(found, str) else found, [path])
+					self.assertTrue(callable(frappe.get_attr(path)))
+
+	def test_deletion_record_scope_follows_both_row_lists(self):
+		with patch.object(frappe, "get_meta") as get_meta:
+			meta = get_meta.return_value
+			meta.has_field.return_value = True
+			doc = frappe._dict(
+				doctype=TDR,
+				company="Company A",
+				doctypes_to_delete=[{"company_field": "company"}],
+				doctypes=[{"docfield_name": "company"}],
+			)
+			self.assertFalse(lifecycle._is_site_wide(doc))
+			for field in ("", None, "represents_company"):
+				with self.subTest(field=field):
+					doc.doctypes_to_delete = [{"company_field": field}]
+					self.assertTrue(lifecycle._is_site_wide(doc))
+					doc.doctypes_to_delete = [{"company_field": "company"}]
+					doc.doctypes = [{"docfield_name": field}]
+					self.assertTrue(lifecycle._is_site_wide(doc))
+					doc.doctypes = [{"docfield_name": "company"}]
+			meta.has_field.return_value = False
+			self.assertTrue(lifecycle._is_site_wide(doc))
 
 
 class InertCase(LifecycleBase):
@@ -446,29 +485,6 @@ class PurgeCase(LifecycleBase):
 		message = " ".join(str(part) for part in logger.warning.call_args.args)
 		self.assertIn("RuntimeError", message)
 		self.assertNotIn(company, message)
-
-	def test_old_cache_off_v2_still_purged(self):
-		company = self.company()
-		self.full(company)
-		with patch.object(cache_state, "cache_settings", side_effect=lambda **_: OFF):
-			lifecycle.on_company_trash(frappe._dict(name=company))
-			self.assertEqual(_remaining_in_txn(company)[STATE_TABLE], 0)
-			other = self.company()
-			self.full(other)
-			with patch.object(lifecycle, "_is_site_wide", return_value=False):
-				lifecycle.on_deletion_record(_doc(other), "on_submit")
-			self.assertEqual(_remaining_in_txn(other)[STATE_TABLE], 0)
-		self.old_purge.assert_not_called()
-
-	def test_old_cache_still_purged_when_on(self):
-		company = self.company()
-		with patch.object(
-			cache_state,
-			"cache_settings",
-			side_effect=lambda **_: cache_state.CacheSettings("on", (company,), False),
-		):
-			lifecycle.on_company_trash(frappe._dict(name=company))
-		self.old_purge.assert_called_once_with(company)
 
 	def test_site_wide_detection_is_kept(self):
 		self.assertTrue(lifecycle._is_site_wide(frappe._dict(doctype=TDR, company="")))
