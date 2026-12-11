@@ -260,6 +260,7 @@ class TestPartyPermissionBoundary(TestCase):
 		self.parties = {"Employee"}
 		self.select_only = {"Employee", "Note"}
 		self.no_access = set()
+		self.enterContext(patch_local("request_cache", defaultdict(dict)))
 		self.enterContext(patch.object(pcal_gate, "get_user_permissions", return_value={}))
 		self.enterContext(patch.object(pcal_gate, "_side_status", return_value=pcal_gate.OPEN))
 		self.enterContext(patch.object(pcal_gate, "_has_sales_person_permission", return_value=False))
