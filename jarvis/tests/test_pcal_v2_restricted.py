@@ -80,6 +80,57 @@ class TestRestrictedReadBatches(TestCase):
 		self.assertTrue(all(values["batch"] == 1 for _, values in queries))
 
 
+class TestRestrictedFingerprint(TestCase):
+	def setUp(self):
+		self.gate = SimpleNamespace(
+			actor="user@example.test", company="Company", masked={}, status={}, voucher_doctypes=()
+		)
+		self.enterContext(patch_local("session", SimpleNamespace(user=self.gate.actor)))
+		self.enterContext(patch_local("db", SimpleNamespace(get_single_value=lambda *a, **kw: 0)))
+		self.enterContext(patch.object(frappe, "get_roles", return_value=[]))
+		self.enterContext(patch.object(frappe, "get_hooks", return_value={}))
+		self.enterContext(patch.object(access, "gl_dimension_doctypes", return_value=[]))
+		self.enterContext(patch.object(restricted, "get_server_script_map", return_value={}))
+		self.enterContext(patch.object(restricted, "is_safe_exec_enabled", return_value=True))
+		self.enterContext(patch.object(restricted, "has_native_field_masks", return_value=False))
+		self.enterContext(patch.object(formats, "settings_fp", return_value="settings"))
+
+	def test_report_link_property_change_invalidates_the_hash(self):
+		row = {"doc_type": "Project", "property": "track_changes", "value": "0"}
+		self.assert_row_edit_changes_hash("Property Setter", row, "value", "1")
+
+	def test_permission_query_script_edit_invalidates_the_hash(self):
+		row = {
+			"script_type": "Permission Query",
+			"reference_doctype": "Sales Invoice",
+			"script": "conditions = '1=1'",
+			"modified": "2026-03-01 08:00:00",
+		}
+		self.assert_row_edit_changes_hash("Server Script", row, "script", "conditions = '1=0'")
+
+	def assert_row_edit_changes_hash(self, table, row, field, value):
+		def get_all(doctype, *, filters, **kwargs):
+			if doctype != table:
+				return []
+			for key, condition in filters.items():
+				if isinstance(condition, tuple) and condition[0] == "in":
+					if row[key] not in condition[1]:
+						return []
+				elif row[key] != condition:
+					return []
+			return [dict(row)]
+
+		def fingerprint():
+			with patch_local("request_cache", defaultdict(dict)):
+				return restricted.fingerprint(self.gate.actor, self.gate.company, self.gate)
+
+		with patch.object(frappe, "get_all", side_effect=get_all):
+			before = fingerprint()
+			self.assertEqual(fingerprint(), before)
+			row[field] = value
+			self.assertNotEqual(fingerprint(), before)
+
+
 class TestRestrictedRedis(TestCase):
 	def setUp(self):
 		require_calendar_test_site()
@@ -302,9 +353,10 @@ class TestRestrictedRedis(TestCase):
 		self.run_job()
 		with (
 			patch.object(frappe.cache, "scan_iter", side_effect=AssertionError),
-			patch.object(lifecycle.store, "purge_actor"),
+			patch.object(restricted, "purge_user", wraps=restricted.purge_user) as purge_user,
 		):
 			lifecycle._purge_cache(self.user)
+		purge_user.assert_called_once_with(self.user)
 		self.assertIsNone(frappe.cache.get(self.key))
 		self.assertFalse(frappe.cache.execute_command("EXISTS", keys.restricted_index_key(self.user)))
 

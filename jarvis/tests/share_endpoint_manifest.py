@@ -22,25 +22,6 @@ _unrelated(
 )
 
 _unrelated(
-	"jarvis.payment_calendar.api",
-	"Company/report/ledger finance scope and actor-owned snapshots/preferences; shared chat identifiers grant no authority.",
-	"""
-    configure_floor
-    get_bucket_detail
-    get_account_balances_status
-    get_capabilities
-    get_day_detail
-    get_preferences
-    get_snapshot_status
-    get_upcoming
-    request_account_balances
-    request_snapshot
-    set_preferences
-    """,
-)
-
-
-_unrelated(
 	"jarvis.payment_calendar.api_v2",
 	"Company/report/ledger finance scope and actor-owned snapshots/preferences; shared chat identifiers grant no authority.",
 	"""

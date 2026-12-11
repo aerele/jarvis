@@ -252,7 +252,7 @@ import {
 } from "./listCopy.js";
 import { useListExport } from "./listExport.js";
 import { useListDialog } from "./useListDialog.js";
-import "@/pages/payment-calendar/tokens.css";
+import "@/pages/payment-calendar-v2/tokens.css";
 import "./ListDialog.css";
 
 const props = defineProps({

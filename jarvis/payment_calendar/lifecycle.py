@@ -1,11 +1,11 @@
-"""Purge actor snapshots and preferences and the open-item index."""
+"""Purge the Payment Calendar index, restricted cache and user preferences."""
 
 import contextlib
 from functools import partial
 
 import frappe
 
-from jarvis.payment_calendar import guard, store
+from jarvis.payment_calendar import guard
 from jarvis.payment_calendar.open_index import jobs, metrics, purge
 
 # Purge before, during and after a Transaction Deletion Record runs.
@@ -23,10 +23,6 @@ def _purge_restricted(actor):
 
 def _purge_cache(actor):
 	_purge_restricted(actor)
-	try:
-		store.purge_actor(actor)
-	except Exception:
-		frappe.logger().warning("Payment Calendar lifecycle: purge_unavailable")
 
 
 def _purge(actor, clear_preferences=False):
@@ -34,7 +30,6 @@ def _purge(actor, clear_preferences=False):
 	try:
 		# Retry after commit even if the immediate cache purge fails.
 		frappe.db.after_commit.add(lambda: _purge_cache(actor))
-		store.purge_actor(actor)
 		if clear_preferences and frappe.db.has_column("Jarvis User Settings", "payment_calendar_preferences"):
 			frappe.db.set_value(
 				"Jarvis User Settings",
@@ -140,20 +135,11 @@ def _flush_export_revocation_alerts():
 		metrics.flush_alerts()
 
 
-def _purge_site_cache():
-	try:
-		store.purge_site()
-	except Exception:
-		frappe.logger().warning("Payment Calendar lifecycle: purge_unavailable")
-
-
 def reset_workspace():
 	if frappe.db.has_column("Jarvis User Settings", "payment_calendar_preferences"):
 		frappe.db.set_value(
 			"Jarvis User Settings", {}, "payment_calendar_preferences", "", update_modified=False
 		)
-	_purge_site_cache()
-	frappe.db.after_commit.add(_purge_site_cache)
 
 
 def on_company_trash(doc, method=None, *args, **kwargs):

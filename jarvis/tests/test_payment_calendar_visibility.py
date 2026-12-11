@@ -187,13 +187,12 @@ class TestPaymentCalendarVisibility(TestCase):
 		self.assertIs(visibility.can_view_payment_calendar(), False)
 
 	def test_the_data_gate_still_refuses_a_non_standard_report(self):
-		from jarvis.payment_calendar.permissions import require_report
+		from jarvis.payment_calendar import pcal_gate
 
-		self.assertEqual(require_report(self.fx.company, "Payable").name, "Accounts Payable")
+		self.assertEqual(pcal_gate._side_status(self.fx.company, "Payable"), pcal_gate.OPEN)
 		frappe.db.set_value("Report", "Accounts Payable", "is_standard", "No")
 		frappe.clear_document_cache("Report", "Accounts Payable")
-		with self.assertRaises(frappe.PermissionError):
-			require_report(self.fx.company, "Payable")
+		self.assertEqual(pcal_gate._side_status(self.fx.company, "Payable"), pcal_gate.FORBIDDEN)
 
 	def test_custom_role_on_the_report_is_respected(self):
 		# Disable Receivable to test the custom role on Payable in isolation.
@@ -280,14 +279,13 @@ class TestPaymentCalendarVisibility(TestCase):
 			frappe.clear_document_cache("Report", "Accounts Payable")
 
 	def test_the_data_gate_refuses_a_query_report_and_another_module(self):
-		from jarvis.payment_calendar.permissions import require_report
+		from jarvis.payment_calendar import pcal_gate
 
 		for field, value in (("report_type", "Query Report"), ("module", "Buying")):
 			original = frappe.db.get_value("Report", "Accounts Payable", field)
 			frappe.db.set_value("Report", "Accounts Payable", field, value)
 			frappe.clear_document_cache("Report", "Accounts Payable")
-			with self.assertRaises(frappe.PermissionError, msg=field):
-				require_report(self.fx.company, "Payable")
+			self.assertEqual(pcal_gate._side_status(self.fx.company, "Payable"), pcal_gate.FORBIDDEN)
 			frappe.db.set_value("Report", "Accounts Payable", field, original)
 			frappe.clear_document_cache("Report", "Accounts Payable")
 

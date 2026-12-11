@@ -451,9 +451,6 @@ scheduler_events = {
 			"jarvis.payment_calendar.v2.schedule.pcal_daily",
 			"jarvis.payment_calendar.v2.schedule.pcal_parity_due",
 		],
-		# Payment Calendar shadow (S2): starts or resumes the night's reader-vs-today comparison, 02:00-05:59
-		# site time. ONE entry: Frappe keeps one Scheduled Job Type per method, so a second one would replace it.
-		"*/15 2-5 * * *": ["jarvis.payment_calendar.shadow.dispatch"],
 		"*/15 * * * *": [
 			# Behavioural pattern learning tick. Hooks cron is app-static
 			# (per-site rows are reset on migrate), so the window is
@@ -1257,7 +1254,7 @@ persistent_cache_keys = [
 	"jarvis:connection_heal:",  # The one-heal-a-minute latch, the no-progress backoff and the health notes.
 	"jarvis:pairing_proof:",  # One-time site-proof nonces: 600 s TTL must survive watchdog clears.
 	"jarvis:key_resync:",  # The 10-minute stale-key self-heal throttle must survive the 5-minute clear.
-	"jarvis:pcal:",  # Financial snapshots retain bounded TTLs across watchdog cache clears.
+	"jarvis:pcal:",  # kept: batch-permission breaker, errlog, site day counters and srcdefs keys live under this prefix
 	"jarvis:query:",  # Saved result IDs retain their own 24-hour TTL across cache clears.
 	"jarvis:llm_switch",
 	"jarvis:macro_reconcile",
