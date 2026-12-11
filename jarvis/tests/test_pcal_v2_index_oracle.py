@@ -748,6 +748,20 @@ class EmployeeReceivableCase(OracleBase, TestCase):
 		super().setUpClass()
 		cls.open_company(cls.tag)
 
+	def setUp(self):
+		settings = "Accounts Settings"
+		field = "enable_immutable_ledger"
+		previous = frappe.db.get_single_value(settings, field, cache=False)
+		self.addCleanup(self.restore_immutable_ledger, previous)
+		frappe.db.set_single_value(settings, field, int(self.IMMUTABLE), update_modified=False)
+
+	@staticmethod
+	def restore_immutable_ledger(previous):
+		# The test commits the override. Roll back unfinished work before committing the restore.
+		frappe.db.rollback()
+		frappe.db.set_single_value("Accounts Settings", "enable_immutable_ledger", previous, update_modified=False)
+		frappe.db.commit()
+
 	def test_employee_advances_stay_out_of_receivable(self):
 		from jarvis.tests.pcal_v2_hr_fixtures import (
 			advance_payment,
@@ -756,23 +770,22 @@ class EmployeeReceivableCase(OracleBase, TestCase):
 		)
 
 		fx = self.fx
-		with fx.immutable_ledger(self.IMMUTABLE):
-			worker = employee(fx)
-			claim, advance = advance_settled_claim(fx, worker)
-			invoice = fx.invoice(terms=0)
-			frappe.db.commit()
-			_first_fill(self.company)
-			self.assert_report_parity(claim, invoice.name)
+		worker = employee(fx)
+		claim, advance = advance_settled_claim(fx, worker)
+		invoice = fx.invoice(terms=0)
+		frappe.db.commit()
+		_first_fill(self.company)
+		self.assert_report_parity(claim, invoice.name)
 
-			advance_payment(fx, worker, advance, suffix="AdvanceDelta")
-			frappe.db.commit()
-			self.assertEqual(_run_delta(self.company)[-1], "done")
-			self.assert_report_parity(claim, invoice.name)
+		advance_payment(fx, worker, advance, suffix="AdvanceDelta")
+		frappe.db.commit()
+		self.assertEqual(_run_delta(self.company)[-1], "done")
+		self.assert_report_parity(claim, invoice.name)
 
-			status, stats = _full_reconcile(self.company)
-			self.assertEqual(status, "done")
-			self.assertEqual((stats.differing, stats.reread, stats.changed), (0, 0, 0))
-			self.assert_report_parity(claim, invoice.name)
+		status, stats = _full_reconcile(self.company)
+		self.assertEqual(status, "done")
+		self.assertEqual((stats.differing, stats.reread, stats.changed), (0, 0, 0))
+		self.assert_report_parity(claim, invoice.name)
 
 	def assert_report_parity(self, claim, invoice):
 		build = _current_build(self.company)
