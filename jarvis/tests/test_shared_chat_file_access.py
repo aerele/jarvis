@@ -4,8 +4,8 @@ from unittest.mock import patch
 
 import frappe
 
+from jarvis.tests import test_chat_share_files
 from jarvis.tests._share_helpers import OWNER, RECIPIENT, as_user
-from jarvis.tests.test_chat_share_files import TestSharedFiles
 from jarvis.tests.test_chat_sharing import SharingCase
 
 
@@ -17,7 +17,7 @@ def _readable_by(*allowed):
 
 
 class TestSharedChatFileAccess(SharingCase):
-	file = TestSharedFiles.file
+	file = test_chat_share_files.TestSharedFiles.file
 
 	def open_as(self, user, url):
 		from jarvis.chat.sharing import get_shared_file
