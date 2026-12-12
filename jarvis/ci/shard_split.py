@@ -39,6 +39,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import statistics
 import sys
 from collections.abc import Iterable, Sequence
@@ -263,13 +264,89 @@ def _cmd_timings(args) -> int:
 	return 0
 
 
+# TEMPORARY diagnostic for PR 3132 — remove before the PR leaves draft
+# Limit: an asynchronous signal at an arbitrary line is out of scope (owner decision for this temporary diagnostic).
+def _diag_label(name: str) -> str:
+	prefixes = (
+		"MainThread", "Thread-", "ThreadPoolExecutor-", "Dummy-", "Timer", "asyncio",
+		"python", "duckdb", "DuckDB", "openblas", "OpenBLAS", "jemalloc", "pump", "relay",
+		"mux", "heartbeat", "_pulse", "rq", "redis", "ssl", "grpc", "arrow", "pyarrow",
+		"numpy", "QueueFeeder", "pydevd", "coverage", "gc",
+	)  # fmt: skip
+	for prefix in prefixes:
+		if name.startswith(prefix):
+			return f"{prefix}*"
+	return "<other>"
+
+
+def _diag_read_task_file(path: Path) -> bytes:
+	fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+	try:
+		return os.read(fd, 4096)
+	finally:
+		os.close(fd)
+
+
+def _diag_collect() -> bytes:
+	lines = ["=== SHUTDOWN DIAGNOSTIC (temporary, PR 3132) ==="]
+	task_dir = Path("/proc/self/task")
+	tids = os.listdir(task_dir)
+	for tid in tids:
+		task = task_dir / tid
+		try:
+			comm = _diag_read_task_file(task / "comm")
+			task_stat = _diag_read_task_file(task / "stat")
+		except OSError:
+			continue
+		# Field 2 can contain spaces and parentheses. Field 3 follows its final parenthesis.
+		state = task_stat.rpartition(b") ")[2].partition(b" ")[0]
+		if len(state) == 1 and state.isalpha():
+			name = comm.decode("utf-8", errors="replace").removesuffix("\n")
+			lines.append(f"task {tid}: {_diag_label(name)} state={state.decode('ascii')}")
+	lines.append(f"Linux task count: {len(tids)}")
+	lines.append("=== END SHUTDOWN DIAGNOSTIC ===")
+	return ("\n".join(lines) + "\n").encode("ascii")
+
+
+def _diag_emit() -> None:
+	if os.isatty(2) or stat.S_ISREG(os.fstat(2).st_mode):
+		return
+	chunk = memoryview(_diag_collect())
+	fd = os.open("/proc/self/fd/2", os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+	try:
+		while chunk:
+			try:
+				written = os.write(fd, chunk)
+			except OSError:
+				break
+			if not written:
+				break
+			chunk = chunk[written:]
+	finally:
+		os.close(fd)
+
+
 def _cmd_run(args) -> int:
 	install(Path(args.timings))
 	from frappe.utils import bench_helper
 
 	rest = args.frappe_args[1:] if args.frappe_args[:1] == ["--"] else args.frappe_args
 	sys.argv = [sys.argv[0], "frappe", *rest]
-	bench_helper.main()
+	main_raised = False
+	try:
+		bench_helper.main()
+	except BaseException:
+		main_raised = True
+		raise
+	finally:
+		# TEMPORARY diagnostic for PR 3132 — remove before the PR leaves draft
+		try:
+			_diag_emit()
+		except (KeyboardInterrupt, SystemExit):
+			if not main_raised:
+				raise
+		except BaseException:
+			pass
 	return 0
 
 
