@@ -134,6 +134,7 @@ def export_status(export_id) -> dict:
 	file_url = _status_text(raw, b"file_url") if complete else None
 	if complete and not export_job.retained_export_file(file_url, owner=frappe.session.user):
 		raise NotFoundOrExpired
+	cause = _status_text(raw, b"cause") if state == "failed" else None
 	return {
 		"export_id": export_id,
 		"state": state,
@@ -145,6 +146,7 @@ def export_status(export_id) -> dict:
 		"file_url": file_url,
 		"expires_at": _status_text(raw, b"expires_at") if complete else None,
 		"code": _status_text(raw, b"code") if state == "failed" else None,
+		**({"cause": cause} if cause else {}),
 	}
 
 
@@ -163,13 +165,12 @@ def _read_export(gate, args, side, invoice):
 	company = gate.company
 	stamp = snapshot.stamp(company)
 	for attempt in range(2):
-		allowed, _reasons = pcal_gate.unrestricted(company, snapshot.build_version(stamp))
-		if allowed:
-			_check_export_types({invoice})
 		if side not in gate.allowed_sides:
 			raise SideForbidden
+		_check_invoice_export(invoice)
+		allowed, _reasons = pcal_gate.unrestricted(company, snapshot.build_version(stamp))
 		csv, rows, current = snapshot.consistent(
-			company, lambda: _read_current(gate, args, side, invoice, allowed, stamp)
+			company, lambda: _read_current(gate, args, side, allowed, stamp)
 		)
 		if current == stamp:
 			return csv, rows
@@ -179,7 +180,7 @@ def _read_export(gate, args, side, invoice):
 	raise TemporarilyUnavailable
 
 
-def _read_current(gate, args, side, invoice, allowed, stamp):
+def _read_current(gate, args, side, allowed, stamp):
 	current = snapshot.stamp(gate.company)
 	if current != stamp:
 		return None, 0, current
@@ -206,8 +207,8 @@ def _read_current(gate, args, side, invoice, allowed, stamp):
 	if voucher_types is None:
 		return None, 0, stamp
 	doctypes = {doctype for (doctype,) in voucher_types}
-	_check_export_types(doctypes - {invoice})
-	hidden = _hidden_map(gate, side, doctypes)
+	indexed_masks = pcal_gate.indexed_master_masks(gate.company, side, snap.build_version)
+	hidden = _hidden_map(gate, side, doctypes, indexed_masks=indexed_masks)
 	_refuse_mask(gate, args, side, snap, hidden)
 
 	count = _select_for_inline_export(f"SELECT COUNT(*) FROM ({source.sql}) AS export_rows", source.params)
@@ -220,7 +221,7 @@ def _read_current(gate, args, side, invoice, allowed, stamp):
 	sort, order = read.sort(hidden, doctypes)
 	if (sort, order) != (args.sort, args.order):
 		source = lists.list_source(gate, replace(args, sort=sort, order=order), snap)
-	body, written = _small_csv(gate, args, snap, source, doctypes, hidden, read, (sort, order))
+	body, written = _small_csv(gate, args, snap, source, doctypes, hidden, read, (sort, order), indexed_masks)
 	return body, written, stamp
 
 
@@ -234,12 +235,13 @@ def _select_for_inline_export(sql, params):
 		return None
 
 
-def _small_csv(gate, args, snap, source, checked_types, hidden, read, sort):
+def _small_csv(gate, args, snap, source, checked_types, hidden, read, sort, indexed_masks):
 	p = read.precision
 	company_currency = _company_currency(gate.company) if args.currency == "company" else None
 	list_kind = source.list_kind
 	headers = csv_writer.HEADERS["due" if list_kind == "open" else list_kind]
 	rows = [headers]
+	party_masks = _party_masks(gate, read.side, checked_types, hidden, indexed_masks=indexed_masks)
 	limit = constants.LARGE_EXPORT_ROWS
 	# The count can change at READ COMMITTED. Cap the buffered read itself.
 	if isinstance(source.params, dict):
@@ -254,11 +256,17 @@ def _small_csv(gate, args, snap, source, checked_types, hidden, read, sort):
 		new_types = {row["voucher_type"] for row in chunk} - checked_types
 		if new_types:
 			new_rows = [row for row in chunk if row["voucher_type"] in new_types]
-			hidden = _check_new_types(gate, args, snap, read, sort, checked_types, new_types, new_rows)
+			hidden = _check_new_types(
+				gate, args, snap, read, sort, checked_types, new_types, new_rows, indexed_masks
+			)
+			party_masks = _party_masks(gate, read.side, checked_types, hidden, indexed_masks=indexed_masks)
 		if len(rows) - 1 + len(chunk) > limit:
 			return None, len(rows) - 1 + len(chunk)
+		chunk_masks = _check_row_party_masks(read.side, chunk, party_masks, sort)
 		for row in chunk:
-			shown = payload._row_payload(lists._row_input(row), hidden, snap.open_state, p)
+			shown = payload._row_payload(
+				lists._row_input(row), hidden, snap.open_state, p, party_masks=chunk_masks
+			)
 			shown.update(
 				company_currency=company_currency,
 				open_state=snap.open_state,
@@ -268,28 +276,53 @@ def _small_csv(gate, args, snap, source, checked_types, hidden, read, sort):
 	return csv_writer.encode(rows), len(rows) - 1
 
 
-def _check_new_types(gate, args, snap, read, sort, checked_types, new_types, rows):
-	_check_export_types(new_types)
+def _check_new_types(gate, args, snap, read, sort, checked_types, new_types, rows, indexed_masks):
 	checked_types.update(new_types)
-	hidden = _hidden_map(gate, read.side, checked_types)
+	hidden = _hidden_map(gate, read.side, checked_types, indexed_masks=indexed_masks)
 	try:
 		_refuse_mask(gate, args, read.side, snap, hidden)
 	except HiddenByMask:
-		raise ExportNotPermitted from None
+		raise ExportNotPermitted("mask") from None
 	if read.sort(hidden, checked_types) != sort:
-		raise ExportNotPermitted
+		raise ExportNotPermitted("mask")
 	# A type that was absent from the routing gate has no unrestricted-read guarantee.
 	unchecked = new_types - set(gate.voucher_doctypes) - set(INVOICE_DOCTYPE.values())
 	extra = [row for row in rows if row["voucher_type"] in unchecked]
 	if extra:
-		visible, partial = restricted.visible_rows(gate.company, read.side, extra, None)
+		visible, partial = restricted.visible_rows(
+			gate.company,
+			read.side,
+			extra,
+			None,
+			voucher_doctypes=gate.voucher_doctypes,
+			raise_on_failure=True,
+		)
 		if partial or len(visible) != len(extra):
-			raise ExportNotPermitted
+			raise ExportNotPermitted("row_gate")
 	return hidden
 
 
-def _hidden_map(gate, side, doctypes):
-	return masks.hidden_map(gate, side, sorted(set(gate.voucher_doctypes) | doctypes))
+def _hidden_map(gate, side, doctypes, *, indexed_masks):
+	return masks.hidden_map(
+		gate, side, sorted(set(gate.voucher_doctypes) | doctypes), indexed_masks=indexed_masks
+	)
+
+
+def _party_masks(gate, side, doctypes, hidden, *, indexed_masks):
+	if "party" not in hidden:
+		return frozenset(), frozenset()
+	fields = masks.masked_payload(
+		gate, side, sorted(set(gate.voucher_doctypes) | doctypes), indexed_masks=indexed_masks
+	)
+	return masks.party_field_masks(fields)
+
+
+def _check_row_party_masks(side, rows, party_masks, sort):
+	masters, vouchers = party_masks
+	row_masks = masks.row_master_masks(side, rows, masters)
+	if row_masks and sort[0] == "party":
+		raise ExportNotPermitted("mask")
+	return masters | {field.doctype for field in row_masks}, vouchers
 
 
 def _refuse_mask(gate, args, side, snap, hidden):
@@ -303,14 +336,13 @@ def _refuse_mask(gate, args, side, snap, hidden):
 	masks.refuse(args.kind, args.view, side, hidden, sources)
 
 
-def _check_export_types(doctypes):
-	for doctype in sorted(doctypes):
-		try:
-			allowed = frappe.permissions.can_export(doctype)
-		except (frappe.PermissionError, frappe.DoesNotExistError):
-			raise ExportNotPermitted from None
-		if not allowed:
-			raise ExportNotPermitted
+def _check_invoice_export(invoice):
+	try:
+		allowed = frappe.permissions.can_export(invoice)
+	except (frappe.PermissionError, frappe.DoesNotExistError):
+		raise ExportNotPermitted("invoice_export") from None
+	if not allowed:
+		raise ExportNotPermitted("invoice_export")
 
 
 def _outstanding_hidden(hidden, doctype):

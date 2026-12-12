@@ -287,6 +287,8 @@ class _DoubleGateway:
 		self._hang_sessions_list = False  # CDX-17: when True, sessions.list never responds
 		self._closed = threading.Event()
 		self._players: list[threading.Thread] = []
+		self._ack_timers_lock = threading.Lock()  # The mux holds _lock during send().
+		self._ack_timers: list[threading.Timer] = []
 
 	# -- session seam ----------------------------------------------------- #
 
@@ -326,6 +328,13 @@ class _DoubleGateway:
 
 	def stop(self):
 		self._closed.set()
+		with self._ack_timers_lock:
+			timers, self._ack_timers = self._ack_timers, []
+		deadline = time.monotonic() + 5.0
+		for timer in timers:
+			timer.cancel()
+		for timer in timers:
+			timer.join(timeout=max(0.0, deadline - time.monotonic()))
 		for t in self._players:
 			t.join(timeout=2)
 
@@ -375,14 +384,19 @@ class _DoubleGateway:
 			self._push(AgentUnreachableError("fake ack-drop", code=None))
 			return
 		if ack_behavior == "timeout":
-			# Hold the ack past the caller's window (delivered late; the caller's
-			# bounded future fires the ack-timeout sentinel first).
-			threading.Timer(
+			# Schedule the ack after the caller's timeout so the future returns
+			# the ack-timeout sentinel first.
+			timer = threading.Timer(
 				(transcript.get("ack_hold_s") or 3.0),
 				lambda: self._push(
 					{"type": "res", "id": rid, "ok": True, "payload": {"runId": run_id, "status": "started"}}
 				),
-			).start()
+			)
+			timer.daemon = True
+			with self._ack_timers_lock:
+				if not self._closed.is_set():
+					timer.start()
+					self._ack_timers.append(timer)
 			return
 
 		ack = dict(transcript.get("ack") or {"status": "started"})
@@ -1106,7 +1120,6 @@ class TestRelayMuxYieldViaFinal(FrappeTestCase):
 
 class TestRelayMuxReaderLoop(FrappeTestCase):
 	def setUp(self):
-		self._doubles: list[_DoubleGateway] = []
 		self._muxes: list[RelayMux] = []
 		self._drivers: list[tuple[threading.Event, threading.Thread]] = []
 
@@ -1120,15 +1133,10 @@ class TestRelayMuxReaderLoop(FrappeTestCase):
 				mux.stop(timeout=3)
 			except Exception:
 				pass
-		for d in self._doubles:
-			try:
-				d.stop()
-			except Exception:
-				pass
 
 	def _start(self, *, drive: bool = True, **kw) -> tuple[_DoubleGateway, RelayMux]:
 		d = _DoubleGateway()
-		self._doubles.append(d)
+		self.addCleanup(d.stop)
 		mux = RelayMux(d, "rl-target", **kw).start()
 		self._muxes.append(mux)
 		if drive:

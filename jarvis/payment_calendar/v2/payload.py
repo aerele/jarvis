@@ -10,8 +10,11 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
+import frappe
+
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE
 from jarvis.payment_calendar.v2 import constants, masks
+from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
 from jarvis.payment_calendar.v2.money import money, nadd, nsub
 
 if TYPE_CHECKING:
@@ -237,7 +240,20 @@ def list_payload(
 	if totals is None:
 		raise ValueError("List totals are required when rows are available")
 
-	page_rows = [_row_payload(row, hidden, open_state, p) for row in rows]
+	entry = access[side]
+	party_masks = masks.party_field_masks(entry["masked"])
+	row_masks = masks.row_master_masks(side.capitalize(), rows, party_masks[0])
+	if row_masks:
+		if sort == "party":
+			# The page order could expose a party value that the row must hide.
+			raise TemporarilyUnavailable
+		entry["masked"].extend(masks.field_payload(row_masks))
+		party_masks[0].update(field.doctype for field in row_masks)
+		hidden["party"] = sorted(
+			set(hidden.get("party", ()))
+			| {row["voucher_type"] for row in rows if row["party_type"] in party_masks[0]}
+		)
+	page_rows = [_row_payload(row, hidden, open_state, p, party_masks=party_masks) for row in rows]
 	doctypes = set(totals.voucher_types) or (_masked_types(hidden) if totals.count else set())
 	doctypes.update(row["voucher_type"] for row in page_rows)
 	footer = _list_total(totals, hidden, doctypes, kind, open_state, p)
@@ -435,9 +451,15 @@ def _list_total(totals, hidden, doctypes, kind, open_state, p):
 	}
 
 
-def _row_payload(row, hidden, open_state, p):
+def _row_payload(row, hidden, open_state, p, *, party_masks=(frozenset(), frozenset()), mask_metrics=None):
 	doctype = row["voucher_type"]
 	nulls = {key for key, doctypes in hidden.items() if doctype in doctypes}
+	master_masks, voucher_masks = party_masks
+	party_hidden = "party" in nulls
+	if master_masks:
+		party_hidden = row["party_type"] in master_masks or doctype in voucher_masks
+	if party_hidden and (row.get("party") or row.get("party_name")):
+		_note_masked_party(mask_metrics)
 	kind = row["row_kind"]
 	term_count = row.get("term_count") or 1
 	term_idx = row.get("term_idx")
@@ -453,8 +475,8 @@ def _row_payload(row, hidden, open_state, p):
 		"term": {"idx": term_idx, "count": term_count} if kind == "term" and term_count > 1 else None,
 		"term_count": term_count if kind == "invoice" and term_count > 1 else None,
 		"party_type": row["party_type"],
-		"party": None if "party" in nulls else row.get("party"),
-		"party_name": None if "party" in nulls else row.get("party_name"),
+		"party": None if party_hidden else row.get("party"),
+		"party_name": None if party_hidden else row.get("party_name"),
 		"posting_date": None if "posting_basis" in nulls else posting,
 		"due_date": None if "due_basis" in nulls or ("posting_basis" in nulls and due_uses_posting) else due,
 		**{
@@ -468,6 +490,15 @@ def _row_payload(row, hidden, open_state, p):
 		"company": _row_amounts(row["company"], kind, nulls, open_null or updating, p),
 		"party_currency": _party_amounts(row, nulls, open_null or updating, p),
 	}
+
+
+def _note_masked_party(fields):
+	if fields is None:
+		fields = getattr(frappe.local, "pcal_v2_metrics", None)
+	if fields is not None:
+		reasons = fields.get("route_reasons", ())
+		if "masked_field" not in reasons:
+			fields["route_reasons"] = sorted((*reasons, "masked_field"))
 
 
 def _party_amounts(row, nulls, open_null, p):

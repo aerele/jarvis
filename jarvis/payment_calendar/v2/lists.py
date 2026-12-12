@@ -143,7 +143,7 @@ def _read_list(gate, args, snap):
 	side = args.side
 	if read.side not in gate.allowed_sides:
 		raise SideForbidden
-	access = overview.read_access(gate)
+	access = overview.read_access(gate, snap.build_version)
 	candidates = overview.read_candidates(gate, snap, access, ("due", "posting", "open", "el_placement"))
 	# Use the same membership sets for the refusal, side counts, and payload.
 	hidden, sets = payload._scope(access[side], candidates, side, view=args.view)
