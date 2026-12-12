@@ -94,7 +94,16 @@ from frappe import _
 from frappe.utils import cint, get_datetime, get_system_timezone, get_url, now_datetime
 
 from jarvis import connector_catalogue
-from jarvis.connectors import action_rows, broker, catalog, mcp_oauth, mcp_oauth_store, mcp_wire, oauth
+from jarvis.connectors import (
+	action_rows,
+	broker,
+	catalog,
+	mcp_oauth,
+	mcp_oauth_store,
+	mcp_wire,
+	oauth,
+	scope_access,
+)
 from jarvis.permissions import has_jarvis_admin_access, require_jarvis_user
 
 CONNECTOR = "Jarvis Connector"
@@ -402,7 +411,27 @@ def _mcp_oauth_status(doc) -> dict:
 		# An admin registering by hand needs the exact callback to paste at the
 		# provider, so ship it with the row rather than making them find it.
 		status["oauth_redirect_uri"] = oauth_redirect_uri()
+	status.update(_access_status(doc.get("preset"), _signin_scope(doc, client), token))
 	return status
+
+
+def _signin_scope(doc, client) -> str:
+	"""What a sign-in asks for. A catalog app asks for the catalog's scopes as they
+	are now, not the copy seeded into its client when the row was made, so a scope
+	added in a release reaches existing rows at their next sign-in with no patch.
+	Any other row asks for what discovery stored."""
+	provider = _catalog_seed_provider((doc.get("preset") or "").strip())
+	if provider is not None and (provider.scopes or "").strip():
+		return provider.scopes.strip()
+	return client.get("scope") or ""
+
+
+def _access_status(preset: str, requested: str, token) -> dict:
+	"""Whether this user's sign-in left out actions the app's scopes would allow
+	(they did not allow everything on the vendor's page). Signing in again can
+	unlock them."""
+	granted = token.get("granted_scopes") if token else ""
+	return {"signin_missing_scopes": scope_access.leaves_out_actions(preset, requested, granted or "")}
 
 
 def _oauth_status(doc) -> dict:
@@ -687,6 +716,7 @@ def persist_probe_result(doc, result, now, *, can_write: bool, background: bool 
 		)
 		_replace_allowed_actions(doc.name, merged)
 		wrote = True
+	scopes = _card_scopes(doc)
 	return {
 		"ok": True,
 		"tools": [
@@ -696,10 +726,22 @@ def persist_probe_result(doc, result, now, *, can_write: bool, background: bool 
 				"read_only": bool(m["read_only"]),
 				"destructive": bool(m["destructive"]),
 				"description": m["description"],
+				# False only when the sign-in is known not to cover it: the broker
+				# refuses such a call (scope_not_granted), so the card greys it out.
+				"granted": scope_access.covers(doc.get("preset"), m["action"], scopes) is not False,
 			}
 			for m in merged
 		],
 	}, wrote
+
+
+def _card_scopes(doc) -> str:
+	"""What the vendor granted the current user, the scopes the permissions card
+	is checked against. Blank (unknown, nothing greyed out) before a sign-in or
+	when the sign-in recorded no grant, as the broker treats it."""
+	if not oauth.is_oauth(doc):
+		return ""
+	return mcp_oauth_store.granted_scopes([doc.name], frappe.session.user).get(doc.name, "")
 
 
 # --------------------------------------------------------------------------- #
@@ -1202,6 +1244,7 @@ def test_connector(name: str) -> dict:
 				"code": "connector_not_ready",
 				"message": "Connect this app first, then test it.",
 			},
+			**_signed_out(doc),
 		}
 
 	# Read runs the probe, WRITE persists: only a writer may flip the stored status
@@ -1213,7 +1256,31 @@ def test_connector(name: str) -> dict:
 	envelope, wrote = persist_probe_result(doc, result, now_datetime(), can_write=can_write)
 	if wrote:
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- GET request writes
+	if oauth.is_oauth(doc):
+		envelope.update(_signin_state(doc, envelope["ok"]))
 	return envelope
+
+
+def _signin_state(doc, ok: bool) -> dict:
+	"""The sign-in facts a Test result refreshes in the dialog: whether the grant
+	leaves out actions (the "Sign in again" note), or, after a failure, whether the
+	sign-in is gone."""
+	state = {} if ok else _signed_out(doc)
+	if not state:
+		client = mcp_oauth_store.client_for(doc.name)
+		token = mcp_oauth_store.load_token(doc.name, frappe.session.user)
+		if client:
+			state = _access_status(doc.get("preset"), _signin_scope(doc, client), token)
+	return state
+
+
+def _signed_out(doc) -> dict:
+	"""``{"signed_out": True}`` when the current user's sign-in is gone: the vendor
+	revoked it and the broker dropped the token (see ``oauth.recheck_after_rejection``).
+	The dialog then resets as it does on Disconnect."""
+	if mcp_oauth_store.load_token(doc.name, frappe.session.user) is None:
+		return {"signed_out": True}
+	return {}
 
 
 # --------------------------------------------------------------------------- #
@@ -1470,6 +1537,7 @@ def _connect_mcp_oauth(doc) -> dict:
 	# ``mcp_oauth_store.resource_indicator``).
 	resource = client.get("resource") or ""
 	indicator = mcp_oauth_store.resource_indicator(client)
+	scope = _signin_scope(doc, client)
 	mcp_oauth_store.put_state(
 		state,
 		{
@@ -1481,14 +1549,14 @@ def _connect_mcp_oauth(doc) -> dict:
 			"redirect_uri": redirect_uri,
 			"resource": resource,
 			"resource_indicator": indicator,
-			"scope": client.get("scope") or "",
+			"scope": scope,
 		},
 	)
 	url = mcp_oauth.build_authorize_url(
 		mcp_oauth_store.discovery_from_client(client),
 		client_id,
 		redirect_uri,
-		scope=client.get("scope") or "",
+		scope=scope,
 		resource=indicator,
 		state=state,
 		code_challenge=mcp_oauth.pkce_challenge(code_verifier),

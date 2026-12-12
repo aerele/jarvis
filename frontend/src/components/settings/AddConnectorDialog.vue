@@ -234,6 +234,32 @@
 										<FeatherIcon name="external-link" class="size-3" />
 									</a>
 								</div>
+								<div
+									v-if="signinMissingScopes"
+									data-signin-missing
+									class="mt-3 jv-split-row"
+								>
+									<p class="jv-copy">
+										Your sign-in did not allow some of this app's actions. Sign
+										in again to allow them.
+									</p>
+									<Button
+										variant="subtle"
+										size="sm"
+										label="Sign in again"
+										class="shrink-0"
+										@click="beginSignIn"
+									/>
+								</div>
+								<!-- The sign-in stays: a failed "Sign in again" or Disconnect
+								shows its reason here, not in the signed-out block below. -->
+								<p
+									v-if="connectError"
+									data-connected-error
+									class="mt-3 text-xs leading-relaxed text-ink-red-4"
+								>
+									{{ connectError }}
+								</p>
 							</template>
 
 							<template v-else-if="connectError">
@@ -577,6 +603,10 @@
 				</div>
 
 				<template v-else>
+					<p v-if="!canEditActions" data-admin-policy class="jv-copy">
+						Your admin chooses the actions {{ brand.agentName }} may use for everyone.
+						Your own sign-in can allow fewer.
+					</p>
 					<FormControl
 						v-if="testState.tools.length > 5"
 						type="text"
@@ -634,6 +664,7 @@
 								<div class="shrink-0" @click.stop>
 									<Switch
 										:modelValue="sec.masterEnabled"
+										:disabled="!canEditActions || sec.noneGranted"
 										@update:modelValue="sec.toggleMaster"
 									/>
 								</div>
@@ -653,12 +684,14 @@
 											variant="ghost"
 											size="sm"
 											label="All"
+											:disabled="!canEditActions || sec.noneGranted"
 											@click="sec.setAll(true)"
 										/>
 										<Button
 											variant="ghost"
 											size="sm"
 											label="None"
+											:disabled="!canEditActions || sec.noneGranted"
 											@click="sec.setAll(false)"
 										/>
 									</div>
@@ -676,7 +709,8 @@
 									>
 										<Checkbox
 											class="mt-0.5 shrink-0"
-											:modelValue="!!selected[a.action]"
+											:modelValue="isOn(a)"
+											:disabled="!canEditActions || locked.has(a.action)"
 											@update:modelValue="
 												(on) => setActionAllowed(a.action, on)
 											"
@@ -696,6 +730,24 @@
 													variant="subtle"
 													size="sm"
 													label="Destructive"
+												/>
+												<Badge
+													v-if="!canEditActions && !selected[a.action]"
+													data-admin-off
+													theme="orange"
+													variant="subtle"
+													size="sm"
+													label="Turned off by your admin"
+												/>
+												<!-- An admin on a Shared row sets everyone's policy: their
+												own grant is not a reason to label an action here. -->
+												<Badge
+													v-if="a.granted === false && !setsSharedPolicy"
+													data-not-granted
+													theme="gray"
+													variant="subtle"
+													size="sm"
+													label="Not allowed by your sign-in"
 												/>
 											</span>
 											<span
@@ -740,7 +792,7 @@
 			</div>
 			<div v-else class="flex items-center justify-end gap-2">
 				<Button
-					v-if="isEdit"
+					v-if="isEdit && canEditActions"
 					variant="ghost"
 					theme="red"
 					label="Delete"
@@ -756,7 +808,13 @@
 					@click="openPermissionsTab"
 				/>
 				<Button
-					v-if="step === 2"
+					v-if="step === 2 && !canEditActions"
+					variant="solid"
+					label="Close"
+					@click="show = false"
+				/>
+				<Button
+					v-if="step === 2 && canEditActions"
 					variant="solid"
 					label="Save"
 					:loading="saving"
@@ -1010,6 +1068,7 @@ function resetCustomUrlOauthState() {
 	probeError.value = "";
 	probeDone.value = false;
 	rowNeedsStaticClient.value = false;
+	applyAccessMeta(null);
 	rowRedirectUri.value = "";
 	staticClient.id = "";
 	staticClient.secret = "";
@@ -1197,6 +1256,7 @@ function resetForEdit(row) {
 		probeDone.value = true;
 	}
 	rowNeedsStaticClient.value = !!row.needs_static_client;
+	applyAccessMeta(row);
 	rowRedirectUri.value = row.oauth_redirect_uri || "";
 	const alreadyConnected = rowOauthConnected.value || row.last_test_status === "Passed";
 	step.value = alreadyConnected ? 2 : 1;
@@ -1208,6 +1268,7 @@ watch(
 	(open) => {
 		if (!open) return;
 		sessionGen++; // invalidate any stale in-flight session from before this open
+		testing.value = false; // a stale test no longer owns the spinner
 		if (props.connector) resetForEdit(props.connector);
 		else resetForCreate();
 	}
@@ -1241,6 +1302,7 @@ async function discardPlaceholderRow() {
 	createdThisSession.value = false;
 	rowOauthConnected.value = false;
 	rowNeedsStaticClient.value = false;
+	applyAccessMeta(null);
 	rowRedirectUri.value = "";
 	testState.status = "idle";
 	testState.tools = [];
@@ -1293,8 +1355,15 @@ function applyOauthRowMeta(row) {
 	if (!row) return;
 	rowOauthConnected.value = !!row.oauth_connected;
 	rowNeedsStaticClient.value = !!row.needs_static_client;
+	applyAccessMeta(row);
 	rowRedirectUri.value = row.oauth_redirect_uri || "";
 	if (row.signin_host) signinHost.value = row.signin_host;
+}
+
+// Set when this user's sign-in did not allow every action the app asks for.
+const signinMissingScopes = ref(false);
+function applyAccessMeta(row) {
+	signinMissingScopes.value = !!(row && row.signin_missing_scopes);
 }
 // Shared shape for every "create the row this connect press needs" call -
 // always enabled:0 (F8): a row nobody has finished setting up yet stays
@@ -1401,26 +1470,37 @@ function cancelSignIn() {
 }
 async function runOauthTest() {
 	if (!rowName.value) return;
+	// A result that lands after Cancel or a reopen belongs to another row: drop it,
+	// or a signed_out reply would sign out the row that is open now.
+	const gen = sessionGen;
 	testing.value = true;
 	try {
-		applyTestResult(await testConnector(rowName.value));
+		const res = await testConnector(rowName.value);
+		if (gen === sessionGen) applyTestResult(res);
 	} catch (e) {
+		if (gen !== sessionGen) return;
 		testState.status = "failed";
 		testState.tools = [];
 		testState.message = errMessage(e);
 	} finally {
-		testing.value = false;
+		if (gen === sessionGen) testing.value = false;
 	}
+}
+// No sign-in any more: no permissions to show and nothing to sign in again for.
+function clearSignIn() {
+	rowOauthConnected.value = false;
+	applyAccessMeta(null);
+	testState.status = "idle";
+	testState.tools = [];
+	testState.message = "";
 }
 async function disconnectInline() {
 	if (!rowName.value || disconnectingInline.value) return;
 	disconnectingInline.value = true;
+	connectError.value = "";
 	try {
 		await disconnectOauth(rowName.value);
-		rowOauthConnected.value = false;
-		testState.status = "idle";
-		testState.tools = [];
-		testState.message = "";
+		clearSignIn();
 	} catch (e) {
 		connectError.value = errMessage(e, "Could not disconnect.");
 	} finally {
@@ -1547,6 +1627,19 @@ const canConnectKey = computed(() => {
 	return !!form.credential.trim();
 });
 function applyTestResult(res) {
+	if (res && res.signed_out) {
+		// The provider revoked this sign-in and the server dropped it: the same
+		// state as Disconnect, with the reason shown on the sign-in card.
+		clearSignIn();
+		connectError.value = (res.error && res.error.message) || "Connect this app again.";
+		step.value = 1;
+		return;
+	}
+	if (res && "signin_missing_scopes" in res) {
+		// Fresh from the server after every test, so the note follows the sign-in
+		// that just finished rather than the row as it was when the dialog opened.
+		signinMissingScopes.value = !!res.signin_missing_scopes;
+	}
 	if (res && res.ok) {
 		testState.status = "passed";
 		testState.tools = res.tools || [];
@@ -1635,29 +1728,52 @@ watch(
 		touchedActions.value = new Set();
 		const rTools = tools.filter((t) => t.read_only);
 		const wTools = tools.filter((t) => !t.read_only);
-		readMasterEnabled.value = rTools.length ? rTools.some((t) => !!next[t.action]) : true;
-		writeMasterEnabled.value = wTools.some((t) => !!next[t.action]);
+		const on = (t) => !locked.value.has(t.action) && !!next[t.action];
+		readMasterEnabled.value = rTools.length ? rTools.some(on) : true;
+		writeMasterEnabled.value = wTools.some(on);
 		readExpanded.value = true;
 		writeExpanded.value = true;
 	}
 );
 function setActionAllowed(action, value) {
+	// Not granted by this user's sign-in: left untouched, so Save keeps its stored
+	// setting for when the scope is granted again.
+	if (!canEditActions.value || locked.value.has(action)) return;
 	selected.value[action] = value;
 	touchedActions.value.add(action);
 	if (readOnlyTools.value.some((t) => t.action === action)) {
-		readMasterEnabled.value = readOnlyTools.value.some((t) => !!selected.value[t.action]);
+		readMasterEnabled.value = readOnlyTools.value.some(isOn);
 	} else {
-		writeMasterEnabled.value = writeTools.value.some((t) => !!selected.value[t.action]);
+		writeMasterEnabled.value = writeTools.value.some(isOn);
 	}
+}
+// Actions the user's own sign-in does not cover (the server refuses them).
+const notGranted = computed(
+	() => new Set(testState.tools.filter((t) => t.granted === false).map((t) => t.action))
+);
+// An admin on a Shared row sets the policy for everyone. Each user's call is
+// checked against their own sign-in, so the admin's own grant neither locks nor
+// labels anything here (step 1's "Sign in again" note still tells them).
+const setsSharedPolicy = computed(() => form.scope === "Shared" && isAdmin);
+// A plain user on a Shared row only sees the admin's policy: the server refuses
+// their save (can_edit_connector).
+const canEditActions = computed(() => form.scope !== "Shared" || isAdmin);
+// Actions this user cannot turn on: those their own sign-in does not cover.
+const locked = computed(() => (setsSharedPolicy.value ? new Set() : notGranted.value));
+// Switching between Shared and Personal changes what is locked: keep the section
+// switches in step with the checkboxes they summarize.
+watch(locked, () => {
+	const rTools = readOnlyTools.value;
+	readMasterEnabled.value = rTools.length ? rTools.some(isOn) : true;
+	writeMasterEnabled.value = writeTools.value.some(isOn);
+});
+function isOn(t) {
+	return !locked.value.has(t.action) && !!selected.value[t.action];
 }
 const readOnlyTools = computed(() => testState.tools.filter((t) => t.read_only));
 const writeTools = computed(() => testState.tools.filter((t) => !t.read_only));
-const readEnabledCount = computed(
-	() => readOnlyTools.value.filter((t) => !!selected.value[t.action]).length
-);
-const writeEnabledCount = computed(
-	() => writeTools.value.filter((t) => !!selected.value[t.action]).length
-);
+const readEnabledCount = computed(() => readOnlyTools.value.filter(isOn).length);
+const writeEnabledCount = computed(() => writeTools.value.filter(isOn).length);
 function matchesQuery(t) {
 	const q = actionQuery.value.trim().toLowerCase();
 	if (!q) return true;
@@ -1709,6 +1825,7 @@ const permissionSections = computed(() => {
 			enabledCount: readEnabledCount.value,
 			activeTheme: "green",
 			masterEnabled: readMasterEnabled.value,
+			noneGranted: readOnlyTools.value.every((t) => locked.value.has(t.action)),
 			expanded: readExpanded.value,
 			showDestructiveBadge: false,
 			toggleExpanded: () => (readExpanded.value = !readExpanded.value),
@@ -1728,6 +1845,7 @@ const permissionSections = computed(() => {
 			enabledCount: writeEnabledCount.value,
 			activeTheme: "blue",
 			masterEnabled: writeMasterEnabled.value,
+			noneGranted: writeTools.value.every((t) => locked.value.has(t.action)),
 			expanded: writeExpanded.value,
 			showDestructiveBadge: true,
 			toggleExpanded: () => (writeExpanded.value = !writeExpanded.value),
@@ -1743,7 +1861,9 @@ async function save() {
 	saving.value = true;
 	try {
 		const actions = testState.tools
-			.filter((t) => touchedActions.value.has(t.action))
+			// A locked action keeps its stored setting, even if it was touched
+			// before the row was switched from Shared to Personal.
+			.filter((t) => touchedActions.value.has(t.action) && !locked.value.has(t.action))
 			.map((t) => ({ action: t.action, allowed: !!selected.value[t.action] }));
 		await setConnectorAllowedActions(rowName.value, actions);
 		// F8: the row was created enabled:0 (or already was, in edit mode's case
@@ -1864,7 +1984,11 @@ async function onClosed() {
 	// saved (Cancel/close after a sign-in, or the late-arriving token just
 	// above) - the pane's own lists don't know about it yet, so ask for a
 	// reload. Skipped after a real Save, which already asked via "saved".
-	if (!wasSavedThisClose && wasCreatedThisSession && keep) {
+	// The same for a row kept for its saved own-app details, not signed in yet:
+	// unannounced, the pane would offer a blank form, and saving that would hit
+	// "You already have a Personal connector".
+	const survived = !!name && (!wasPlaceholder || keep);
+	if (!wasSavedThisClose && wasCreatedThisSession && survived) {
 		emit("kept");
 	}
 	testState.status = "idle";

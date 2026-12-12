@@ -40,7 +40,17 @@ from collections.abc import Callable
 
 import frappe
 
-from jarvis.connectors import approval, mcp_client, mcp_wire, oauth, policy, refresh, ssrf
+from jarvis.connectors import (
+	approval,
+	mcp_client,
+	mcp_oauth_store,
+	mcp_wire,
+	oauth,
+	policy,
+	refresh,
+	scope_access,
+	ssrf,
+)
 from jarvis.connectors.limits import AtCapacityError, CircuitBreaker, ConcurrencyCap
 from jarvis.connectors.result_view import scrubbed_window
 from jarvis.connectors.secret_scrub import is_secret_key
@@ -77,6 +87,12 @@ TOTAL_TIMEOUT_S = 20.0
 REFRESH_BUDGET_S = 10.0
 MIN_CALL_TIMEOUT_S = 5.0
 
+# A 401 rechecks the sign-in AFTER the concurrency slot is released, in what is
+# left of the same 25s ceiling, so a chat turn still ends before the plugin's 30s
+# abort. A call that used the whole ceiling skips the refresh; the next call, or
+# the token's expiry, checks the sign-in instead.
+CALL_CEILING_S = TOTAL_TIMEOUT_S + MIN_CALL_TIMEOUT_S
+
 # Circuit breaker + concurrency tunables.
 CB_THRESHOLD = 5
 CB_WINDOW_S = 60
@@ -85,6 +101,11 @@ CC_LIMIT = 4
 CC_TTL_S = int(TOTAL_TIMEOUT_S) + 20  # comfortably longer than one call
 
 NOT_READY_MESSAGE = "This connector needs to be tested in Settings before it can be used."
+# The user's sign-in did not grant a scope this action needs (scope_access).
+SCOPE_NOT_GRANTED_MESSAGE = (
+	"Your sign-in to this app does not allow this action. Sign in again in Settings > "
+	"Connectors and allow it on the provider's page."
+)
 # The app wants a person to approve this exact call (Gmail: every send / reply /
 # forward). Only a card the person confirmed can give that approval
 # (``jarvis.connectors.approval``); nothing ran.
@@ -151,6 +172,14 @@ class _BrokerError(Exception):
 
 	def as_dict(self) -> dict:
 		return {"ok": False, "error": {"code": self.code, "message": self.message}}
+
+
+class _SignInRejected(_BrokerError):
+	"""The connector answered 401. ``auth_error`` is its challenge's ``error``."""
+
+	def __init__(self, code: str, message: str, auth_error: str):
+		super().__init__(code, message)
+		self.auth_error = auth_error
 
 
 # --------------------------------------------------------------------------- #
@@ -323,6 +352,17 @@ def _gate(row, action: str) -> None:
 		raise _BrokerError(*denied)
 
 
+def _scope_gate(row, action: str) -> None:
+	"""Refuse an action the current user's own sign-in did not grant a scope for.
+	Unknown coverage (no map, no recorded grant) is never a refusal: the vendor's
+	own ``insufficient_scope`` answer still applies."""
+	if not oauth.is_oauth(row):
+		return
+	granted = mcp_oauth_store.granted_scopes([row.name], frappe.session.user).get(row.name, "")
+	if scope_access.covers(row.get("preset"), action, granted) is False:
+		raise _BrokerError("scope_not_granted", SCOPE_NOT_GRANTED_MESSAGE)
+
+
 def _validate_args(row, action: str, args, schema_obj) -> None:
 	err = policy.argument_error(row, action, args, schema_obj)
 	if err:
@@ -366,6 +406,9 @@ def _execute(row, action: str, args: dict, schema_obj=None) -> dict:
 			"at_capacity",
 			"This connector is handling too many requests right now. Please try again shortly.",
 		) from exc
+	except _SignInRejected as exc:
+		_recheck_sign_in(row, credential, exc, started)
+		raise
 
 
 def _do_call(
@@ -414,9 +457,28 @@ def _do_call(
 			raise _confirmation_required() from exc
 		if _is_transport_failure(exc):
 			breaker.record_failure()
-		raise _BrokerError(_mcp_code(exc), _clean(str(exc))) from exc
+		raise _call_error(exc) from exc
 	breaker.record_success()
 	return result
+
+
+def _call_error(exc: mcp_client.McpError) -> _BrokerError:
+	"""A 401 is a :class:`_SignInRejected`, so the caller can recheck the sign-in
+	once it has released the concurrency slot."""
+	if exc.kind == mcp_client.ERR_HTTP and exc.code == 401:
+		return _SignInRejected(_mcp_code(exc), _clean(str(exc)), exc.auth_error)
+	return _BrokerError(_mcp_code(exc), _clean(str(exc)))
+
+
+def _recheck_sign_in(row, credential: str, exc: _SignInRejected, started: float) -> None:
+	"""A 401 may mean the vendor no longer accepts this user's sign-in. Check it now
+	rather than at token expiry: a revoked grant is dropped, as on Disconnect."""
+	oauth.recheck_after_rejection(
+		row,
+		credential,
+		auth_error=exc.auth_error,
+		total_timeout=CALL_CEILING_S - (time.monotonic() - started),
+	)
 
 
 def _is_transport_failure(exc: mcp_client.McpError) -> bool:
@@ -507,6 +569,7 @@ def call(connector_key: str, action: str, args: dict | None = None, *, run_id: s
 		if not row.get("enabled"):
 			raise _BrokerError("connector_disabled", "This connector is turned off.")
 		_gate(row, action)
+		_scope_gate(row, action)
 		# Parsed once here: argument validation and the header mirrors both read it.
 		schema_obj = policy.input_schema(row, action)
 		_validate_args(row, action, args, schema_obj)
@@ -559,6 +622,7 @@ def precheck(connector_key: str, action: str, args: dict | None = None, *, run_i
 		if not has_passed_test(row):
 			raise _BrokerError("connector_not_ready", NOT_READY_MESSAGE)
 		_gate(row, action)
+		_scope_gate(row, action)
 		_validate_args(row, action, args, policy.input_schema(row, action))
 		return None
 	except _BrokerError as exc:
@@ -599,7 +663,7 @@ class _NullBreaker:
 
 
 def _test_probe(
-	base_url: str, credential: str | None, breaker, total_timeout: float = TOTAL_TIMEOUT_S
+	base_url: str, credential: str | None, breaker, total_timeout: float = TOTAL_TIMEOUT_S, *, row=None
 ) -> dict:
 	"""Run connect (era detection) + tools/list against ``base_url`` and return
 	``{ok: True, tools, protocol_version, tools_ttl_ms}`` or ``{ok: False, error: {code, message}}``,
@@ -631,7 +695,11 @@ def _test_probe(
 	except mcp_client.McpError as exc:
 		if _is_transport_failure(exc):
 			breaker.record_failure()
-		return {"ok": False, "error": {"code": _mcp_code(exc), "message": _clean(str(exc))}}
+		error = _call_error(exc)
+		if row is not None and isinstance(error, _SignInRejected):
+			# The caller rechecks the sign-in after it releases the slot.
+			raise error from exc
+		return error.as_dict()
 	breaker.record_success()
 	return {
 		"ok": True,
@@ -688,7 +756,10 @@ def test_connector(row) -> dict:
 	total_timeout = max(MIN_CALL_TIMEOUT_S, TOTAL_TIMEOUT_S - (time.monotonic() - started))
 	try:
 		with cap.slot():
-			return _test_probe(row.get("base_url"), credential, breaker, total_timeout)
+			return _test_probe(row.get("base_url"), credential, breaker, total_timeout, row=row)
+	except _SignInRejected as exc:
+		_recheck_sign_in(row, credential, exc, started)
+		return exc.as_dict()
 	except AtCapacityError:
 		return {
 			"ok": False,
@@ -723,7 +794,7 @@ def _log(row, action, error_code, message, started, run_id, args, result) -> Non
 # Map a broker error code (empty == success) to the DocType's status vocabulary
 # (Success / Failed / Denied / Blocked - see Jarvis Connector Log.validate).
 _DENIED_CODES = frozenset(
-	{"action_denied", "action_unknown", "connector_disabled", CONFIRMATION_REQUIRED_CODE}
+	{"action_denied", "action_unknown", "connector_disabled", "scope_not_granted", CONFIRMATION_REQUIRED_CODE}
 )
 _BLOCKED_CODES = frozenset({"ssrf_blocked", "egress_denied"})
 

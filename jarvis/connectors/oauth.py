@@ -67,6 +67,10 @@ REFRESH_CONNECT_TIMEOUT_S = 5.0
 #: budget, so a refresh can never quietly spend more of a chat turn than this.
 REFRESH_TOTAL_TIMEOUT_S = 10.0
 
+#: Below this much time left, a 401 recheck does not try a refresh: it could not
+#: finish, and a cut-off refresh of a rotating token can lose the new one.
+MIN_RECHECK_REFRESH_S = 3.0
+
 
 def is_oauth(row) -> bool:
 	"""True when this connector authenticates via the OAuth Connect flow rather
@@ -131,7 +135,9 @@ def resolve_mcp_oauth_token(row, *, total_timeout: float = REFRESH_TOTAL_TIMEOUT
 			# be the judge: some providers report an expiry but keep honouring the
 			# token, and a needless "connect again" prompt is worse than one 401.
 			return access_token
-		return _refresh_mcp_oauth_token(connector, refresh_token, resource, total_timeout)
+		return _refresh_mcp_oauth_token(
+			connector, refresh_token, resource, total_timeout, loaded=token.modified
+		)
 	except Exception:
 		frappe.logger("jarvis.connectors").warning("connector sign-in token resolution failed", exc_info=True)
 		return None
@@ -150,7 +156,12 @@ def _expiring_soon(expires_at) -> bool:
 
 
 def _refresh_mcp_oauth_token(
-	connector: str, refresh_token: str, resource: str, total_timeout: float = REFRESH_TOTAL_TIMEOUT_S
+	connector: str,
+	refresh_token: str,
+	resource: str,
+	total_timeout: float = REFRESH_TOTAL_TIMEOUT_S,
+	*,
+	loaded,
 ) -> str | None:
 	"""Refresh through the pinned transport and persist the rotation. Returns the
 	new access token, or ``None`` on any failure - a sign-in problem, surfaced as
@@ -160,7 +171,8 @@ def _refresh_mcp_oauth_token(
 	pinned to. What goes on the wire is the sign-in service's own declared form of
 	it (``mcp_oauth_store.resource_indicator``) - the two differ only by the
 	pedantry canonicalization removes, and a server may compare the indicator
-	against its own string.
+	against its own string. ``loaded`` is the token row's ``modified`` when
+	``refresh_token`` was read from it.
 
 	Deliberately NOT committed here: this runs inside ``broker._credential``,
 	before the concurrency slot and inside a caller's transaction, and committing
@@ -185,11 +197,82 @@ def _refresh_mcp_oauth_token(
 			read_timeout=REFRESH_READ_TIMEOUT_S,
 			total_timeout=total_timeout,
 		)
-	except Exception:
-		# The core's errors carry a stable code and a message that never embeds a
-		# token, code or secret, and a Python traceback carries no local values -
-		# so this is safe to log with exc_info.
-		frappe.logger("jarvis.connectors").warning("connector sign-in refresh failed", exc_info=True)
+	except mcp_oauth.OAuthTokenError as exc:
+		if exc.code == "invalid_grant":
+			# The vendor revoked the grant: the sign-in is over. Drop it the way
+			# Disconnect does, so Settings offers Connect and the permissions box
+			# no longer shows the old grant - unless a refresh racing this one
+			# already saved a new token. A temporary failure keeps the token.
+			mcp_oauth_store.delete_token_if_unchanged(connector, frappe.session.user, loaded)
+		_log_refresh_failure()
 		return None
-	mcp_oauth_store.save_token(connector, frappe.session.user, token_set, resource)
+	except Exception:
+		_log_refresh_failure()
+		return None
+	state = mcp_oauth_store.save_refreshed_token(connector, frappe.session.user, token_set, resource, loaded)
+	if state == mcp_oauth_store.GONE:
+		return None  # Disconnected meanwhile: this call does not use the sign-in either.
+	# CHANGED: a concurrent refresh saved first. Our new access token is still
+	# valid for this call; the stored row stays theirs.
 	return token_set.access_token
+
+
+def recheck_after_rejection(row, sent_token: str, *, auth_error: str, total_timeout: float) -> None:
+	"""The connector answered 401 to ``sent_token``, the CURRENT user's access
+	token. Refresh now instead of at expiry: a revoked grant then drops the sign-in
+	(see :func:`_refresh_mcp_oauth_token`), and a token the vendor stopped
+	honouring early is replaced.
+
+	With no refresh token nothing can renew it. It is dropped only when it is known
+	to be dead: it has expired, or the challenge said ``invalid_token``. Any other
+	401, such as a gateway's, fails that one call and keeps the sign-in.
+
+	A sign-in saved since ``sent_token`` was read (a reconnect, or another call's
+	refresh) is left alone: the 401 was for the old token. ``total_timeout`` is what
+	the caller's budget has left; with too little, no refresh is tried. Never
+	raises: it runs on a call's failure path."""
+	import frappe
+
+	from jarvis.connectors import mcp_oauth_store
+
+	try:
+		connector = row.get("name")
+		if not (connector and is_oauth(row)):
+			return
+		token = mcp_oauth_store.load_token(connector, frappe.session.user)
+		resource = mcp_oauth.canonical_resource(row.get("base_url") or "")
+		if token is None or (token.get("resource") or "") != resource:
+			return
+		if token.get_password("access_token", raise_exception=False) != sent_token:
+			return
+		refresh_token = token.get_password("refresh_token", raise_exception=False)
+		if not refresh_token:
+			if auth_error == "invalid_token" or _expired(token.get("expires_at")):
+				mcp_oauth_store.delete_token_if_unchanged(connector, frappe.session.user, token.modified)
+			return
+		if total_timeout < MIN_RECHECK_REFRESH_S:
+			return
+		_refresh_mcp_oauth_token(
+			connector,
+			refresh_token,
+			resource,
+			min(total_timeout, REFRESH_TOTAL_TIMEOUT_S),
+			loaded=token.modified,
+		)
+	except Exception:
+		frappe.logger("jarvis.connectors").warning("connector sign-in recheck failed", exc_info=True)
+
+
+def _expired(expires_at) -> bool:
+	from frappe.utils import get_datetime, now_datetime
+
+	return bool(expires_at) and get_datetime(expires_at) <= now_datetime()
+
+
+def _log_refresh_failure() -> None:
+	import frappe
+
+	# The core's errors carry a stable code and a message that never embeds a
+	# token, code or secret, and a Python traceback carries no local values -
+	# so this is safe to log with exc_info.
+	frappe.logger("jarvis.connectors").warning("connector sign-in refresh failed", exc_info=True)
