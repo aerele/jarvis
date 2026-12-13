@@ -47,6 +47,7 @@ from pathlib import Path
 
 TIMINGS_FILE = Path(__file__).parent / "data" / "test-timings.json"
 VERSION = 1
+_REDIS_WORKER_JOIN_TIMEOUT = 65
 
 # Above this share of the suite's estimated time sitting in untimed files, the run warns that the
 # timings file is stale. It still runs: a stale file degrades the balance, never correctness.
@@ -326,6 +327,35 @@ def _diag_emit() -> None:
 		os.close(fd)
 
 
+def _stop_redis_workers() -> None:
+	if "redis" not in sys.modules:
+		return
+	worker_type = getattr(sys.modules.get("redis.client"), "PubSubWorkerThread", None)
+	if worker_type is None:
+		return
+
+	import threading
+	import time
+
+	workers = [
+		worker for worker in threading.enumerate() if isinstance(worker, worker_type) and worker.is_alive()
+	]
+	deadline = time.monotonic() + _REDIS_WORKER_JOIN_TIMEOUT
+	# Waking the socket triggers a reconnect, so stop() only clears the loop flag. The worker
+	# ends after its current 60-second poll (or a partial reply) and closes its PubSub; the join
+	# is bounded, so a worker still alive at the deadline is left as before this change.
+	for worker in workers:
+		try:
+			worker.stop()
+		except (KeyboardInterrupt, SystemExit):
+			raise
+		except BaseException:
+			pass
+
+	for worker in workers:
+		worker.join(timeout=max(0.0, deadline - time.monotonic()))
+
+
 def _cmd_run(args) -> int:
 	# CI shutdown hygiene for PR 3132 — keep if shard 7 exits 0, else remove
 	os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
@@ -341,6 +371,15 @@ def _cmd_run(args) -> int:
 		main_raised = True
 		raise
 	finally:
+		# CI shutdown hygiene for PR 3132 — keep if shard 7 exits 0, else remove
+		try:
+			_stop_redis_workers()
+		except (KeyboardInterrupt, SystemExit):
+			if not main_raised:
+				raise
+		except BaseException:
+			pass
+
 		# TEMPORARY diagnostic for PR 3132 — remove before the PR leaves draft
 		try:
 			_diag_emit()
