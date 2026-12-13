@@ -212,10 +212,12 @@ def _masked_fields(gate, side, voucher_doctypes, indexed_masks):
 	if side not in gate.allowed_sides:
 		return ()
 	other_invoice_types = _INVOICE_TYPES - {INVOICE_DOCTYPE[side]}
+	# Preserve the existing mask-call signature when there is no ledger exemption.
+	ledger_options = {"ledger_types": gate.ledger_types} if gate.ledger_types else {}
 	return tuple(
 		field
 		for field in pcal_gate.masked_fields(
-			side, voucher_doctypes=voucher_doctypes, indexed_masks=indexed_masks
+			side, voucher_doctypes=voucher_doctypes, indexed_masks=indexed_masks, **ledger_options
 		)
 		if field.parent_doctype not in other_invoice_types
 	)
