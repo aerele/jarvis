@@ -327,6 +327,8 @@ def _diag_emit() -> None:
 
 
 def _cmd_run(args) -> int:
+	# CI shutdown hygiene for PR 3132 — keep if shard 7 exits 0, else remove
+	os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 	install(Path(args.timings))
 	from frappe.utils import bench_helper
 
