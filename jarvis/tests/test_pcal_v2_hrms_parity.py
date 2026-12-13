@@ -108,6 +108,9 @@ class TestHRMSReportParity(OracleBase, V2ApiCase, TestCase):
 			"Customer",
 			"Supplier",
 		)
+		if current_major() == "15":
+			# Frappe v15 has no Desk User select on Currency, and the report checks it.
+			doctypes += ("Currency",)
 		for doctype in doctypes:
 			before = set(frappe.get_all("Custom DocPerm", filters={"parent": doctype}, pluck="name"))
 			frappe.permissions.setup_custom_perms(doctype)
