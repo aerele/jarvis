@@ -112,12 +112,17 @@ def fingerprint(user, company, gate) -> str:
 		for side, fields in sorted(gate.masked.items())
 	)
 	return _fingerprint(
-		user, company, tuple(sorted(gate.status.items())), mask_ids, tuple(sorted(gate.voucher_doctypes))
+		user,
+		company,
+		tuple(sorted(gate.status.items())),
+		mask_ids,
+		tuple(sorted(gate.voucher_doctypes)),
+		tuple(sorted(gate.ledger_types)),
 	)
 
 
 @frappe.request_cache
-def _fingerprint(user, company, sides, masked, voucher_doctypes):
+def _fingerprint(user, company, sides, masked, voucher_doctypes, ledger_types):
 	return access.fingerprint_hash(
 		{
 			"format": constants.RESTRICTED_FORMAT,
@@ -126,6 +131,7 @@ def _fingerprint(user, company, sides, masked, voucher_doctypes):
 			"sides": sides,
 			"masked": masked,
 			"voucher_doctypes": voucher_doctypes,
+			"ledger_types": ledger_types,
 			"policy": _permission_data(user, voucher_doctypes),
 			"settings": formats.settings_fp(company),
 		}
@@ -168,7 +174,10 @@ def run(user, company, op, args, key):
 
 		def read():
 			gate = pcal_gate.entry(company)
+			fields.update(pcal_gate.ledger_metrics(gate))
 			version = snapshot.build_version(snapshot.stamp(company))
+			if gate.build_version != version:
+				raise errors.TemporarilyUnavailable
 			allowed, reasons = pcal_gate.unrestricted(company, version)
 			if not allowed:
 				fields["route_reasons"] = reasons
@@ -268,12 +277,16 @@ def _sales_scope(user):
 		return SalesPersonScope(frozenset(), frozenset()), partial
 
 
-def visible_rows(company, side, rows, scope, *, voucher_doctypes, raise_on_failure=False):
+def visible_rows(
+	company, side, rows, scope, *, voucher_doctypes, raise_on_failure=False, ledger_types=frozenset()
+):
 	"""Apply voucher, party and Sales Person gates to a company-scoped batch."""
 	voucher_types = pcal_gate.VOUCHER_READ_DOCTYPES.union(
 		voucher_doctypes, (row.get("voucher_type") for row in rows)
 	)
-	visible, partial = _filter_visible(rows, "voucher_type", "voucher_no", raise_on_failure=raise_on_failure)
+	visible, partial = _filter_visible(
+		rows, "voucher_type", "voucher_no", raise_on_failure=raise_on_failure, ledger_types=ledger_types
+	)
 	visible, party_partial = _filter_visible(
 		visible, "party_type", "party", read_types=voucher_types, raise_on_failure=raise_on_failure
 	)
@@ -469,18 +482,23 @@ def _permission_data(user, voucher_doctypes):
 	}
 
 
-def _filter_visible(rows, type_field, name_field, *, raise_on_failure, read_types=None):
+def _filter_visible(
+	rows, type_field, name_field, *, raise_on_failure, read_types=None, ledger_types=frozenset()
+):
 	names_by_type = defaultdict(set)
 	for row in rows:
 		if row.get(type_field) and row.get(name_field):
 			names_by_type[row[type_field]].add(row[name_field])
 	partial = False
+	# Preserve the existing permission-call signature when there is no ledger exemption.
+	ledger_options = {"ledger_types": ledger_types} if ledger_types else {}
 	for doctype, names in names_by_type.items():
 		names_by_type[doctype], failed = pcal_gate.visible(
 			doctype,
 			names,
 			need_read=read_types is None or doctype in read_types,
 			raise_on_failure=raise_on_failure,
+			**ledger_options,
 		)
 		partial |= failed
 	return [row for row in rows if row.get(name_field) in names_by_type.get(row.get(type_field), ())], partial
@@ -663,7 +681,12 @@ class _RestrictedRead:
 			self.access[side.lower()]["status"] = "partial"
 			return []
 		visible, partial = visible_rows(
-			self.gate.company, side, rows, scope, voucher_doctypes=self.gate.voucher_doctypes
+			self.gate.company,
+			side,
+			rows,
+			scope,
+			voucher_doctypes=self.gate.voucher_doctypes,
+			ledger_types=self.gate.ledger_types,
 		)
 		if partial:
 			self.access[side.lower()]["status"] = "partial"
@@ -1155,7 +1178,12 @@ def _deliver_list(gate, args, today, key, raw, result, stamp, older):
 			rows, partial = [], True
 		else:
 			rows, partial = visible_rows(
-				gate.company, read.side, rows, scope, voucher_doctypes=gate.voucher_doctypes
+				gate.company,
+				read.side,
+				rows,
+				scope,
+				voucher_doctypes=gate.voucher_doctypes,
+				ledger_types=gate.ledger_types,
 			)
 		partial |= len(rows) != len(selected)
 		open_state = snap.open_state

@@ -8,7 +8,11 @@ import frappe
 from frappe.utils.safe_exec import is_safe_exec_enabled
 
 from jarvis.exceptions import PermissionDeniedError
-from jarvis.payment_calendar.compatibility import has_native_field_masks, require_obligation_scope
+from jarvis.payment_calendar.compatibility import (
+	has_native_field_masks,
+	masked_at_unreadable_level,
+	require_obligation_scope,
+)
 from jarvis.payment_calendar.errors import CalendarSourceUnavailable, ScopeChanged
 from jarvis.payment_calendar.permissions import (
 	incomplete_scope_reasons,
@@ -314,10 +318,7 @@ def _check_masks(reports):
 		if doctype in ("Sales Invoice", "Customer") and not reports["Receivable"]:
 			continue
 		meta = frappe.get_meta(doctype)
-		levels = set(meta.get_permlevel_access("mask"))
-		if any(
-			df.get("mask") and df.fieldname in fields and df.permlevel not in levels for df in meta.fields
-		):
+		if masked_at_unreadable_level(meta, fields):
 			raise CalendarSourceUnavailable("masked_source_unsupported")
 
 
