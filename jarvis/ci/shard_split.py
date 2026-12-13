@@ -39,7 +39,6 @@ import argparse
 import json
 import os
 import re
-import stat
 import statistics
 import sys
 from collections.abc import Iterable, Sequence
@@ -47,7 +46,6 @@ from pathlib import Path
 
 TIMINGS_FILE = Path(__file__).parent / "data" / "test-timings.json"
 VERSION = 1
-_REDIS_WORKER_JOIN_TIMEOUT = 65
 
 # Above this share of the suite's estimated time sitting in untimed files, the run warns that the
 # timings file is stale. It still runs: a stale file degrades the balance, never correctness.
@@ -265,129 +263,13 @@ def _cmd_timings(args) -> int:
 	return 0
 
 
-# TEMPORARY diagnostic for PR 3132 — remove before the PR leaves draft
-# Limit: an asynchronous signal at an arbitrary line is out of scope (owner decision for this temporary diagnostic).
-def _diag_label(name: str) -> str:
-	prefixes = (
-		"MainThread", "Thread-", "ThreadPoolExecutor-", "Dummy-", "Timer", "asyncio",
-		"python", "duckdb", "DuckDB", "openblas", "OpenBLAS", "jemalloc", "pump", "relay",
-		"mux", "heartbeat", "_pulse", "rq", "redis", "ssl", "grpc", "arrow", "pyarrow",
-		"numpy", "QueueFeeder", "pydevd", "coverage", "gc",
-	)  # fmt: skip
-	for prefix in prefixes:
-		if name.startswith(prefix):
-			return f"{prefix}*"
-	return "<other>"
-
-
-def _diag_read_task_file(path: Path) -> bytes:
-	fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
-	try:
-		return os.read(fd, 4096)
-	finally:
-		os.close(fd)
-
-
-def _diag_collect() -> bytes:
-	lines = ["=== SHUTDOWN DIAGNOSTIC (temporary, PR 3132) ==="]
-	task_dir = Path("/proc/self/task")
-	tids = os.listdir(task_dir)
-	for tid in tids:
-		task = task_dir / tid
-		try:
-			comm = _diag_read_task_file(task / "comm")
-			task_stat = _diag_read_task_file(task / "stat")
-		except OSError:
-			continue
-		# Field 2 can contain spaces and parentheses. Field 3 follows its final parenthesis.
-		state = task_stat.rpartition(b") ")[2].partition(b" ")[0]
-		if len(state) == 1 and state.isalpha():
-			name = comm.decode("utf-8", errors="replace").removesuffix("\n")
-			lines.append(f"task {tid}: {_diag_label(name)} state={state.decode('ascii')}")
-	lines.append(f"Linux task count: {len(tids)}")
-	lines.append("=== END SHUTDOWN DIAGNOSTIC ===")
-	return ("\n".join(lines) + "\n").encode("ascii")
-
-
-def _diag_emit() -> None:
-	if os.isatty(2) or stat.S_ISREG(os.fstat(2).st_mode):
-		return
-	chunk = memoryview(_diag_collect())
-	fd = os.open("/proc/self/fd/2", os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-	try:
-		while chunk:
-			try:
-				written = os.write(fd, chunk)
-			except OSError:
-				break
-			if not written:
-				break
-			chunk = chunk[written:]
-	finally:
-		os.close(fd)
-
-
-def _stop_redis_workers() -> None:
-	if "redis" not in sys.modules:
-		return
-	worker_type = getattr(sys.modules.get("redis.client"), "PubSubWorkerThread", None)
-	if worker_type is None:
-		return
-
-	import threading
-	import time
-
-	workers = [
-		worker for worker in threading.enumerate() if isinstance(worker, worker_type) and worker.is_alive()
-	]
-	deadline = time.monotonic() + _REDIS_WORKER_JOIN_TIMEOUT
-	# Waking the socket triggers a reconnect, so stop() only clears the loop flag. The worker
-	# ends after its current 60-second poll (or a partial reply) and closes its PubSub; the join
-	# is bounded, so a worker still alive at the deadline is left as before this change.
-	for worker in workers:
-		try:
-			worker.stop()
-		except (KeyboardInterrupt, SystemExit):
-			raise
-		except BaseException:
-			pass
-
-	for worker in workers:
-		worker.join(timeout=max(0.0, deadline - time.monotonic()))
-
-
 def _cmd_run(args) -> int:
-	# CI shutdown hygiene for PR 3132 — keep if shard 7 exits 0, else remove
-	os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 	install(Path(args.timings))
 	from frappe.utils import bench_helper
 
 	rest = args.frappe_args[1:] if args.frappe_args[:1] == ["--"] else args.frappe_args
 	sys.argv = [sys.argv[0], "frappe", *rest]
-	main_raised = False
-	try:
-		bench_helper.main()
-	except BaseException:
-		main_raised = True
-		raise
-	finally:
-		# CI shutdown hygiene for PR 3132 — keep if shard 7 exits 0, else remove
-		try:
-			_stop_redis_workers()
-		except (KeyboardInterrupt, SystemExit):
-			if not main_raised:
-				raise
-		except BaseException:
-			pass
-
-		# TEMPORARY diagnostic for PR 3132 — remove before the PR leaves draft
-		try:
-			_diag_emit()
-		except (KeyboardInterrupt, SystemExit):
-			if not main_raised:
-				raise
-		except BaseException:
-			pass
+	bench_helper.main()
 	return 0
 
 
@@ -411,5 +293,61 @@ def main(argv=None) -> int:
 	return args.func(args)
 
 
+def _exit_status(code: object) -> int:
+	if code is None:
+		return 0
+	if issubclass(type(code), int):
+		return int.__index__(code)
+
+	from contextlib import suppress
+
+	stderr = getattr(sys, "stderr", None)
+	if stderr is None:
+		stderr = sys.__stderr__
+	# CPython still exits with status 1 if it cannot print the message.
+	with suppress(BaseException):
+		stderr.write(str(code))
+	try:
+		stderr.write("\n")
+	except BaseException:
+		with suppress(OSError):
+			os.write(2, b"\n")
+	return 1
+
+
+def _flush_and_exit(status: int) -> None:
+	from contextlib import suppress
+
+	for name, stream in (("stdout", sys.stdout), ("stderr", sys.stderr)):
+		if stream is None:
+			continue
+		try:
+			stream.flush()
+		except BaseException as exc:
+			if status == 0:
+				# CPython uses 120 for a failed flush at exit.
+				status = 120
+			with suppress(BaseException):
+				os.write(2, f"Error flushing {name}: {exc}\n".encode("utf-8", errors="backslashreplace"))
+
+	try:
+		os._exit(status)
+	except OverflowError:
+		# CPython casts a signed 64-bit status to a C int. CI sees its low byte.
+		os._exit(status & 0xFF if -(1 << 63) <= status < (1 << 63) else -1)
+
+
 if __name__ == "__main__":
-	sys.exit(main())
+	if len(sys.argv) > 1 and sys.argv[1] == "run":
+		try:
+			code = main()
+		except SystemExit as exc:
+			code = exc.code
+
+		# bench_helper.main() reports test results and saves coverage before exit.
+		# Skip finalization to avoid a C-extension abort in CI (PR 3132).
+		# This skips atexit cleanup for agent_session_pool.drain_all, Frappe's
+		# temporary test search store, and coverage. The results need none of these.
+		_flush_and_exit(_exit_status(code))
+	else:
+		sys.exit(main())
