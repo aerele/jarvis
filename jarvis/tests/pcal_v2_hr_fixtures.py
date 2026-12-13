@@ -49,6 +49,7 @@ def expense_claim_for(fx, worker, amount, *, account=None):
 		frappe.new_doc(
 			"Expense Claim",
 			employee=worker,
+			expense_approver="Administrator",
 			company=fx.company,
 			department=frappe.db.get_value("Employee", worker, "department"),
 			posting_date=fx.today,
