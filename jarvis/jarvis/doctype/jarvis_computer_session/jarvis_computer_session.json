@@ -15,6 +15,7 @@
   "placement",
   "kind",
   "lease_secret",
+  "expires_at",
   "state",
   "control",
   "live_key",
@@ -23,6 +24,7 @@
   "closed_at",
   "close_reason",
   "close_pending",
+  "close_tries",
   "keep_state",
   "kept_at",
   "kept_generation",
@@ -98,6 +100,14 @@
    "length": 512
   },
   {
+   "fieldname": "expires_at",
+   "fieldtype": "Datetime",
+   "label": "Expires At",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "The time limit of the box, as its host gave it at the open (the near-end save follows it)."
+  },
+  {
    "fieldname": "state",
    "fieldtype": "Select",
    "label": "State",
@@ -152,6 +162,15 @@
    "description": "Set when the computer closed and the admin app has not heard yet; the one-minute tick tries again."
   },
   {
+   "fieldname": "close_tries",
+   "fieldtype": "Int",
+   "label": "Close Report Tries",
+   "read_only": 1,
+   "no_copy": 1,
+   "default": "0",
+   "description": "Failed close reports to the admin app; the tick gives up after 20 tries or a day."
+  },
+  {
    "fieldname": "keep_state",
    "fieldtype": "Select",
    "label": "Work folder",
@@ -184,7 +203,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-14 10:00:00.000000",
+ "modified": "2026-12-14 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Computer Session",

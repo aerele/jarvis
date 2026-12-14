@@ -13,19 +13,35 @@ from urllib.parse import urlsplit
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
-from frappe.utils import add_to_date, now_datetime
+from frappe.utils import add_to_date, get_datetime, now_datetime
 from frappe.utils.password import get_decrypted_password
 
 from jarvis.agents import api_agents, api_computer, card, computer, computer_fleet, computer_keep
-from jarvis.chat import user_agents
+from jarvis.chat import site_pin, user_agent_sync, user_agents
 from jarvis.tests._user_agent_helpers import OWNER, _as
 from jarvis.tests.test_agents_card import data
-from jarvis.tests.test_agents_computer import POOL_URL, SESSION, ComputerCase
+from jarvis.tests.test_agents_computer import POOL_URL, SESSION, SETTINGS, ComputerCase
 from jarvis.tests.test_agents_computer_keep import KeepCase
 from jarvis.tests.test_api import _FakeRequest
 
-REMOVED_KEYS = ("computer_pool_url", "computer_pool_token", "computer_view_base", "computer_enabled")
+REMOVED_KEYS = (
+	"computer_pool_url",
+	"computer_pool_token",
+	"computer_view_base",
+	"computer_enabled",
+	"computer_pool_ttl_s",
+)
 OTHER_HOST = "https://pool-b.test"
+SITE = "https://tenant.example.com"
+SWITCH_JOB = "jarvis.chat.user_agent_sync.on_computer_switch_changed"
+# The real switch: ``ComputerCase`` fakes it; the switch tests below read admin's answer itself.
+REAL_ENABLED = computer_fleet.enabled
+
+
+def _clear_switch():
+	cache = frappe.cache()
+	for key in (computer_fleet.ENABLED_KEY, computer_fleet.LAST_KEY, computer_fleet.REFRESH_KEY):
+		cache.delete_value(key)
 
 
 class TestAdminSwitch(FrappeTestCase):
@@ -41,9 +57,7 @@ class TestAdminSwitch(FrappeTestCase):
 		self.addCleanup(enqueue.stop)
 
 	def _clear(self):
-		cache = frappe.cache()
-		for key in (computer_fleet.ENABLED_KEY, computer_fleet.LAST_KEY, computer_fleet.REFRESH_KEY):
-			cache.delete_value(key)
+		_clear_switch()
 
 	def test_admin_off_wins_over_an_old_site_config(self):
 		# Breaks if the switch (or a pool address) is read from site config again.
@@ -57,10 +71,30 @@ class TestAdminSwitch(FrappeTestCase):
 			computer_fleet.note_connection({"computer": {"enabled": False}})
 			self.assertFalse(computer_fleet.enabled())
 			self.assertFalse(computer.available())
-			computer_fleet.note_connection({"chat_readiness": "Ready"})  # an older admin: off
+			computer_fleet.note_connection({"chat_readiness": "Ready"})  # says nothing: unchanged
 			self.assertFalse(computer_fleet.enabled())
 			computer_fleet.note_connection({"computer": {"enabled": True}})
 			self.assertTrue(computer.available())
+
+	def test_only_an_answer_that_says_moves_the_switch(self):
+		# Breaks if an answer without computer.enabled (admin's pending, suspended and repair
+		# answers leave it out) turns the computer off, which closes every open computer.
+		computer_fleet.note_connection({"computer": {"enabled": True}})
+		self.jobs.clear()
+		for payload in (
+			{"chat_readiness": "Ready"},
+			{"computer": None},
+			{"computer": {}},
+			{"computer": {"enabled": "no"}},
+			None,
+		):
+			with self.subTest(payload=payload):
+				computer_fleet.note_connection(payload)
+				self.assertTrue(computer_fleet.enabled())
+		self.assertEqual(self.jobs, [])
+		computer_fleet.note_connection({"computer": {"enabled": 0}})
+		self.assertFalse(computer_fleet.enabled())
+		self.assertEqual(self.jobs, [SWITCH_JOB])
 
 	def test_an_admin_outage_keeps_the_last_answer_and_asks_once(self):
 		# Breaks if a failed refresh switches the computer off (final saves would be skipped), if
@@ -137,6 +171,9 @@ class TestOpenOnThePlacedHost(FleetCase):
 		self.assertEqual(self.secret(row), self.pool.secret_of(row.lease))
 		column = frappe.db.get_value(SESSION, row.name, "lease_secret")
 		self.assertNotEqual(column, self.pool.secret_of(row.lease))
+		# the host's expiry (UTC, one hour on) is kept in the site's own time
+		expires = get_datetime(frappe.db.get_value(SESSION, row.name, "expires_at"))
+		self.assertLess(abs((expires - now_datetime()).total_seconds() - 3600), 120)
 
 	def test_every_later_call_sends_the_lease_secret_to_the_rows_host(self):
 		# Breaks if a call goes to one fixed address, or with any credential but the row's.
@@ -164,28 +201,62 @@ class TestOpenOnThePlacedHost(FleetCase):
 
 
 class TestPlacementRefusals(FleetCase):
-	def test_a_busy_or_silent_host_is_skipped_once_then_all_computers_are_busy(self):
-		# Breaks if there is no second placement, the retry does not name the refused one, a
-		# refused placement is not given back, or the sentence is not the plan's.
-		for case in ("busy", "silent"):
+	def test_a_refusing_host_is_skipped_once_then_all_computers_are_busy(self):
+		# Breaks if a clean refusal (busy, a refused connection, a 5xx such as docker_failed)
+		# gets no second placement, the retry does not name the refused one, it retries more
+		# than once, the last placement is not given back, or the sentence is not the plan's.
+		for case in ("busy", "refused", "docker_failed"):
 			with self.subTest(case=case):
 				self.admin.places.clear()
 				self.admin.closed.clear()
 				computer.clear_open_refusal(self.agent_row.name, OWNER)
 				self.pool.status_for["acquire"] = 429
-				self.pool.down = case == "silent"
+				self.pool.down = case == "refused"
+				self.pool.acquire_error = (502, "docker_failed") if case == "docker_failed" else None
 				out = self.ok(self.call("computer_open", self.key))
 				self.pool.down = False
+				self.pool.acquire_error = None
 				del self.pool.status_for["acquire"]
 				self.assertEqual(out["message"], "All computers are busy. Try again soon.")
 				self.assertIn("Do not open it again now", out["instruction"])
-				(first, second) = self.admin.places
-				self.assertEqual((first[3], second[3]), (None, "CL-00000001"))
-				self.assertEqual(
-					self.admin.closed,
-					[("CL-00000001", "host_refused", 0), ("CL-00000002", "host_refused", 0)],
-				)
+				self.assertEqual([p[3] for p in self.admin.places], [None, "CL-00000001"])
+				# the retry_of call is admin's note of the first refusal; the last is reported
+				self.assertEqual(self.admin.closed, [("CL-00000002", "host_refused", 0)])
 				self.assertIsNone(self.live())
+
+	def test_a_lost_answer_is_tried_again_on_the_same_host_without_retry_of(self):
+		# Breaks if a read timeout is taken as a refusal: the first host may have opened the box,
+		# and a retry_of would open a second one elsewhere (one person, two boxes).
+		self.admin.sticky = "CL-STICKY"
+		self.pool.lost_answers = 1
+		self.ok(self.call("computer_open", self.key))
+		self.assertEqual([p[3] for p in self.admin.places], [None, None])
+		self.assertEqual(self.pool.kinds().count("acquire"), 2)
+		self.assertEqual(len(self.pool.leases), 1)  # the same box both times
+		row = self.live()
+		self.assertEqual(row.placement, "CL-STICKY")
+		self.assertEqual(self.secret(row), self.pool.secret_of(row.lease))
+		self.assertEqual(self.admin.closed, [])
+
+	def test_a_second_lost_answer_uses_retry_of_once(self):
+		# Breaks if two lost answers on the same host never move on, or move on more than once.
+		self.admin.sticky = "CL-STICKY"
+		self.pool.lost_answers = 2
+		self.ok(self.call("computer_open", self.key))
+		self.assertEqual([p[3] for p in self.admin.places], [None, None, "CL-STICKY"])
+		self.assertEqual(self.live().placement, "CL-00000003")
+
+	def test_admins_busy_answer_to_the_retry_ends_the_open(self):
+		# Breaks if a chained retry (admin answers busy: one retry per chain) loops, or the
+		# person is not told in the plan's words.
+		self.pool.status_for["acquire"] = 429
+		self.admin.retry_refusal = {"error": "busy", "retry_after_s": None}
+		out = self.ok(self.call("computer_open", self.key))
+		self.assertEqual(out["message"], "All computers are busy. Try again soon.")
+		self.assertEqual([p[3] for p in self.admin.places], [None, "CL-00000001"])
+		self.assertEqual(self.pool.kinds().count("acquire"), 1)
+		self.assertEqual(self.admin.closed, [("CL-00000001", "host_refused", 0)])
+		self.assertIsNone(self.live())
 
 	def test_a_busy_first_host_and_a_free_second_one_opens(self):
 		# Breaks if the second try reuses the first ticket or keeps the refused placement.
@@ -202,7 +273,8 @@ class TestPlacementRefusals(FleetCase):
 		with patch("jarvis.agents.computer._transport", side_effect=first_busy):
 			self.ok(self.call("computer_open", self.key))
 		self.assertEqual(self.live().placement, "CL-00000002")
-		self.assertEqual(self.admin.closed, [("CL-00000001", "host_refused", 0)])
+		self.assertEqual([p[3] for p in self.admin.places], [None, "CL-00000001"])
+		self.assertEqual(self.admin.closed, [])  # retry_of told admin; nothing else is owed
 		tickets = [c[3]["Authorization"] for c in self.pool.calls if c[1] == "/v1/computer/acquire"]
 		self.assertEqual(len(set(tickets)), 2)
 
@@ -334,29 +406,220 @@ class TestLostComputers(FleetCase):
 		computer_fleet.retry_reports()
 		self.assertEqual([c[:2] for c in self.admin.closed], [(row.placement, "closed")])
 		self.assertEqual(frappe.db.get_value(SESSION, row.name, "close_pending"), 0)
+		# the box was destroyed at the close: its secret is gone with it
+		self.assertFalse(self.secret(row))
+
+	def test_old_reports_go_first_and_a_hopeless_one_is_given_up(self):
+		# Breaks if a report admin keeps refusing is retried for ever and starves newer ones.
+		self.admin.close_fails = True
+		rows = []
+		for _ in range(4):
+			self.ok(self.call("computer_open", self.key))
+			rows.append(self.live())
+			self.ok(self.call("computer_close", self.key))
+		self.admin.close_fails = False
+		ago = lambda minutes: add_to_date(now_datetime(), minutes=-minutes)  # noqa: E731
+		state = {
+			rows[0].name: {"closed_at": ago(25 * 60), "close_tries": 1},  # a day old: given up
+			rows[1].name: {"closed_at": ago(30), "close_tries": computer_fleet.REPORT_MAX_TRIES},
+			rows[2].name: {"closed_at": ago(5), "close_tries": 3},
+			rows[3].name: {"closed_at": ago(10), "close_tries": 1},
+		}
+		for name, values in state.items():
+			frappe.db.set_value(SESSION, name, values, update_modified=False)
+		computer_fleet.retry_reports()
+		self.assertEqual([c[0] for c in self.admin.closed], [rows[3].placement, rows[2].placement])
+		pending = {r.name: frappe.db.get_value(SESSION, r.name, "close_pending") for r in rows}
+		self.assertEqual(pending, {r.name: 0 for r in rows})
 
 
 class TestWatchFromTheHost(FleetCase):
-	def test_watch_sends_the_browsers_origin_and_answers_the_hosts_link(self):
-		# Breaks if the watch link points at the site instead of the host, or the host is not
-		# told which origin may frame it.
-		self.ok(self.call("computer_open", self.key))
-		request = _FakeRequest({"Origin": "https://tenant.example.com:8443"})
-		with _as(OWNER), patch.object(frappe, "request", request, create=True):
-			watched = data(api_computer.watch(self.agent_row.name))
-		self.assertEqual(watched["view_url"], POOL_URL + "/view/viewtok_" + "a" * 24 + "/")
+	def origin_sent(self, headers: dict, host: str, *, control: bool = False) -> str:
+		"""The ``origin`` the site sends for a view token, for a request with ``headers`` to
+		``host``; the site's canonical URL is ``SITE`` (behind a TLS proxy: its request is http)."""
+		request = _FakeRequest(headers)
+		request.host = host
+		request.host_url = f"http://{host}/"
+		with (
+			_as(OWNER),
+			patch.object(frappe, "request", request, create=True),
+			patch("frappe.utils.get_url", return_value=SITE),
+		):
+			ask = api_computer.take_control if control else api_computer.watch
+			answer = data(ask(self.agent_row.name))
+		self.assertEqual(answer["view_url"], POOL_URL + "/view/viewtok_" + "a" * 24 + "/")
 		body = next(c[2] for c in reversed(self.pool.calls) if c[1].endswith("/view-token"))
-		self.assertEqual(body, {"mode": "watch", "origin": "https://tenant.example.com:8443"})
+		self.assertEqual(body["mode"], "control" if control else "watch")
+		return body["origin"]
 
-	def test_without_an_origin_header_the_request_address_is_used(self):
-		# Breaks if a browser that sends no Origin gets no watch link, or a path leaks in.
+	def test_the_browsers_origin_for_this_site_is_sent_as_it_is(self):
+		# Breaks if the host is not told the exact origin the browser frames it from (another
+		# port, upper case and a default port are the same origin to a browser).
 		self.ok(self.call("computer_open", self.key))
-		request = _FakeRequest({})
-		request.host_url = "https://tenant.example.com/"
-		with _as(OWNER), patch.object(frappe, "request", request, create=True):
-			data(api_computer.take_control(self.agent_row.name))
-		body = next(c[2] for c in reversed(self.pool.calls) if c[1].endswith("/view-token"))
-		self.assertEqual(body, {"mode": "control", "origin": "https://tenant.example.com"})
+		self.assertEqual(
+			self.origin_sent({"Origin": "https://tenant.example.com:8443"}, "tenant.example.com:8443"),
+			"https://tenant.example.com:8443",
+		)
+		self.assertEqual(
+			self.origin_sent({"Origin": "HTTPS://Tenant.Example.com:443"}, "tenant.example.com"),
+			"https://tenant.example.com",
+		)
+
+	def test_without_an_origin_header_the_sites_canonical_url_is_used(self):
+		# Breaks if the fallback takes the request's own scheme (http behind a TLS proxy: the
+		# host answers 422), or a browser that sends no Origin gets no watch link.
+		self.ok(self.call("computer_open", self.key))
+		self.assertEqual(self.origin_sent({}, "10.0.0.2:8000", control=True), SITE)
+
+	def test_a_foreign_origin_header_is_never_passed_on(self):
+		# Breaks if a caller-supplied origin of another host reaches the host: it would become
+		# the only page allowed to frame this person's screen.
+		self.ok(self.call("computer_open", self.key))
+		for origin in ("https://evil.example.net", "https://tenant.example.com.evil.net", "null"):
+			with self.subTest(origin=origin):
+				self.assertEqual(self.origin_sent({"Origin": origin}, "tenant.example.com"), SITE)
+
+
+class TestHostAddresses(FleetCase):
+	def test_only_public_hosts_other_than_the_site_itself(self):
+		# Breaks if a placement can point the site at an inner address (loopback, link-local,
+		# private: a request forgery into this server's network), or at the site's own origin
+		# (the frame's allow-same-origin would then give the screen the site's own rights).
+		table = (
+			("https://pool.example.com", True),
+			("https://pool.example.com/pc-a", True),
+			("https://8.8.8.8", True),
+			("https://computer.tenant.example.com", True),
+			("https://127.0.0.1", False),
+			("https://127.1", False),
+			("https://2130706433", False),
+			("https://0x7f000001", False),
+			("https://10.1.2.3:8443", False),
+			("https://192.168.1.10", False),
+			("https://172.16.0.1", False),
+			("https://169.254.169.254", False),
+			("https://0.0.0.0", False),
+			("https://[::1]", False),
+			("https://[fe80::1]", False),
+			("https://[fd00::1]", False),
+			("https://[::ffff:127.0.0.1]", False),
+			("https://tenant.example.com", False),
+			("https://TENANT.example.com:443/pc-a", False),
+			("http://pool.example.com", False),
+		)
+		with patch.dict(frappe.conf, {"developer_mode": 0}), patch("frappe.utils.get_url", return_value=SITE):
+			for url, allowed in table:
+				with self.subTest(url=url):
+					self.assertEqual(bool(computer_fleet.checked_host(url)), allowed)
+		with patch.dict(frappe.conf, {"developer_mode": 1}), patch("frappe.utils.get_url", return_value=SITE):
+			self.assertEqual(computer_fleet.checked_host("http://127.0.0.1:18840/"), "http://127.0.0.1:18840")
+			self.assertEqual(computer_fleet.checked_host("https://tenant.example.com/pc-a"), "")
+
+
+class TestSiteCopy(FleetCase):
+	def test_a_restored_copy_never_reaches_a_host(self):
+		# Breaks if a restored copy of this site, holding the live lease secrets, can drive or
+		# destroy the real site's boxes.
+		self.ok(self.call("computer_open", self.key))
+		row = self.live()
+		before = len(self.pool.calls)
+		copy = {"blocked": True, "paired_site": "real.example.com", "current_site": "x", "reason": "copy"}
+		with patch("jarvis.chat.site_pin.status", return_value=copy):
+			with self.assertRaises(computer.ComputerError) as caught:
+				computer_fleet.call(row, "GET", f"/v1/computer/{row.lease}", timeout=5)
+			computer.release_lease(row.lease, session=row.name)
+		self.assertEqual(str(caught.exception), site_pin.copy_message("real.example.com"))
+		self.assertNotIn(caught.exception.status, (None, 404))
+		self.assertEqual(len(self.pool.calls), before)
+		self.assertIn(row.lease, self.pool.leases)
+
+
+class TestStaleSitesList(FleetCase):
+	def test_a_stale_box_that_cannot_be_destroyed_is_never_kept(self):
+		# Breaks if the agent keeps a box with the owner's old sites list because its destroy
+		# failed (the old code swallowed it and kept the box).
+		self.pool.leases["leasestale0001"] = {"control": "agent", "files": {}, "key": None}
+		self.pool.stale_lease = "leasestale0001"
+		self.pool.status_for[None] = 500  # the DELETE of the box (a route with no kind) fails
+		out = self.ok(self.call("computer_open", self.key))
+		self.assertEqual(out["message"], computer.UNREACHABLE)
+		self.assertIsNone(self.live())
+		self.assertEqual(self.pool.kinds().count("acquire"), 1)
+		self.assertEqual(self.admin.closed, [("CL-00000001", "open_failed", 0)])
+
+	def test_a_fresh_open_that_still_has_the_old_list_is_not_kept(self):
+		# Breaks if the second acquire's answer is not checked again for allow_ignored.
+		real = self.pool.__call__
+
+		def always_stale(method, url, body, headers, timeout):
+			if urlsplit(url).path == "/v1/computer/acquire":
+				self.pool.leases.setdefault("leasestale0001", {"control": "agent", "files": {}, "key": None})
+				self.pool.stale_lease = "leasestale0001"
+			return real(method, url, body, headers, timeout)
+
+		with patch("jarvis.agents.computer._transport", side_effect=always_stale):
+			out = self.ok(self.call("computer_open", self.key))
+		self.assertEqual(out["message"], computer.UNREACHABLE)
+		self.assertIsNone(self.live())
+		self.assertEqual(self.deletes().count("leasestale0001"), 2)
+		self.assertEqual(
+			self.admin.closed, [("CL-00000001", "replaced", 0), ("CL-00000002", "open_failed", 0)]
+		)
+
+
+class TestTwoOpensAtOnce(FleetCase):
+	def test_the_losing_open_uses_the_winners_row_and_secret(self):
+		# Breaks if the open that lost the insert keeps its own box beside the winner's row (a
+		# box nobody can reach), or the row ends up with a secret of another box.
+		def the_other_request_won(lease):
+			self.pool.on_acquire = None
+			self.lost = lease
+			self.pool.leases["leasewinner0001"] = {"control": "agent", "files": {}, "key": None}
+			frappe.get_doc(
+				{
+					"doctype": SESSION,
+					"agent": self.agent_row.name,
+					"agent_id": self.agent_row.agent_id,
+					"person": OWNER,
+					"lease": "leasewinner0001",
+					"host_url": POOL_URL,
+					"placement": "CL-WINNER",
+					"kind": "live",
+					"lease_secret": self.pool.secret_of("leasewinner0001"),
+					"state": "ready",
+					"control": "agent",
+					"live_key": computer.live_key(self.agent_row.name, OWNER),
+				}
+			).insert(ignore_permissions=True)
+
+		self.pool.on_acquire = the_other_request_won
+		self.ok(self.call("computer_open", self.key))
+		row = self.live()
+		self.assertEqual((row.lease, row.placement), ("leasewinner0001", "CL-WINNER"))
+		self.assertEqual(self.secret(row), self.pool.secret_of("leasewinner0001"))
+		self.assertIn(self.lost, self.deletes())
+		self.assertEqual(self.admin.closed, [("CL-00000001", "open_failed", 0)])
+
+
+class TestSecretsStayOnTheServer(FleetCase):
+	def test_the_generic_password_reader_refuses_the_computers_secrets(self):
+		# Breaks if anyone (a System Manager, or an agent's run_method) reads a box's lease
+		# secret or the site's person salt through frappe.client.get_password.
+		self.ok(self.call("computer_open", self.key))
+		row = self.live()
+		method = frappe.get_attr(frappe.override_whitelisted_method("frappe.client.get_password"))
+		for doctype, name, field in (
+			(SESSION, row.name, "lease_secret"),
+			("jarvis computer session", row.name, "LEASE_SECRET"),
+			(SETTINGS, SETTINGS, "computer_person_salt"),
+			("JARVIS SETTINGS", SETTINGS, " computer_person_salt "),
+		):
+			with self.subTest(doctype=doctype, field=field), self.assertRaises(frappe.PermissionError):
+				method(doctype, name, field)
+		# Every other Password field still goes to Frappe's own reader, unchanged.
+		with patch("frappe.client.get_password", return_value="kept") as frappe_reader:
+			self.assertEqual(method(SETTINGS, SETTINGS, "api_secret"), "kept")
+		frappe_reader.assert_called_once_with(SETTINGS, SETTINGS, "api_secret")
 
 
 class TestKeepUsesTheRowsHost(KeepCase):
@@ -383,10 +646,95 @@ class TestKeepUsesTheRowsHost(KeepCase):
 
 class TestNoSiteConfigForThePool(ComputerCase):
 	def test_no_code_path_reads_the_removed_site_config_keys(self):
-		# Breaks if any of the six modules reads a pool address, key, view base or switch from
-		# site config again.
+		# Breaks if any of the six modules reads a pool address, key, view base, switch or the
+		# box's time limit from site config again.
 		for module in (computer, computer_keep, api_computer, user_agents, api_agents, card):
 			source = inspect.getsource(module)
 			for key in REMOVED_KEYS:
 				with self.subTest(module=module.__name__, key=key):
 					self.assertNotIn(key, source)
+
+
+class TestSwitchOffKeepsTheWork(KeepCase):
+	"""Admin's switch itself (the real ``enabled``, its cache and the switch hook) with open
+	computers that keep their work folder."""
+
+	def setUp(self):
+		super().setUp()
+		self._start(patch("jarvis.agents.computer_fleet.enabled", REAL_ENABLED))
+		_clear_switch()
+		self.addCleanup(_clear_switch)
+		computer_fleet.note_connection({"computer": {"enabled": True}})
+		self.assertTrue(computer.available())
+		self.jobs.clear()
+
+	def switch_jobs(self) -> int:
+		return sum(1 for m, _ in self.jobs if m == SWITCH_JOB)
+
+	def test_an_answer_without_the_switch_or_a_refused_open_keeps_every_computer(self):
+		# Breaks if admin's pending or suspended answer, or a "disabled" at one open (the tenant
+		# is rolling), closes and destroys the people's open computers.
+		agent = self.agent()
+		_, _, row = self.open_box(agent)
+		computer_fleet.note_connection({"chat_readiness": "Ready", "status": "Suspended"})
+		self.admin.refusal = {"error": "disabled", "retry_after_s": None}
+		out = self.ok(self.call("computer_open", self.thread(self.agent(agent_name="Second"))))
+		self.assertEqual(out["message"], computer_fleet.NOT_AVAILABLE)
+		self.assertTrue(computer.available())
+		self.assertEqual(self.switch_jobs(), 0)
+		self.assertEqual(frappe.db.get_value(SESSION, row.name, "state"), "ready")
+		self.assertNotIn(row.lease, self.deletes())
+		self.assertNotIn(row.lease, self.pool.closing)
+
+	def test_admin_switching_off_closes_every_computer_with_its_final_save(self):
+		# Breaks if a real switch-off destroys the boxes at once (the no-save path: the work of
+		# the last minutes is lost), or a new computer can still open meanwhile.
+		agent = self.agent()
+		key, _, row = self.open_box(agent)
+		self.pool.put_file(row.lease, "notes.txt", b"kept at the switch-off")
+		computer_fleet.note_connection({"computer": {"enabled": False}})
+		self.assertFalse(computer.available())
+		self.assertEqual(self.switch_jobs(), 1)
+		with patch.object(computer, "release_lease", wraps=computer.release_lease) as destroy:
+			user_agent_sync.on_computer_switch_changed()
+			closed = frappe.db.get_value(SESSION, row.name, ["state", "keep_state"], as_dict=True)
+			self.assertEqual((closed.state, closed.keep_state), ("closed", "final"))
+			destroy.assert_not_called()
+			self.assertNotIn(row.lease, self.deletes())
+			self.assertTrue(get_decrypted_password(SESSION, row.name, "lease_secret", raise_exception=False))
+			self.run_jobs()
+		self.assertIn(row.lease, self.pool.closing)
+		self.assertEqual(set(self.kept(agent)), {"notes.txt"})
+		self.assertIn(row.lease, self.deletes())  # destroyed after the save
+		self.assertEqual(frappe.db.get_value(SESSION, row.name, "keep_state"), "done")
+		self.assertFalse(get_decrypted_password(SESSION, row.name, "lease_secret", raise_exception=False))
+		self.refused(self.call("computer_open", key), user_agents.COMPUTER_SITE_OFF)
+		self.assertIsNone(frappe.db.get_value(SESSION, {"agent": agent.name, "state": "ready"}))
+
+
+class TestNearTheEnd(KeepCase):
+	def test_the_near_end_save_follows_the_boxs_own_expiry(self):
+		# Breaks if the last-minutes save follows a guessed time limit (site config, or an hour
+		# after the open) instead of the expiry the box's host gave at the open.
+		agent = self.agent()
+		_, _, row = self.open_box(agent)
+		self.pool.put_file(row.lease, "a.txt", b"one")
+		now = now_datetime()
+		# Opened a day ago, saved a moment ago, its host gave it hours more: no save yet.
+		frappe.db.set_value(
+			SESSION,
+			row.name,
+			{
+				"started_at": add_to_date(now, days=-1),
+				"kept_at": now,
+				"expires_at": add_to_date(now, hours=3),
+			},
+			update_modified=False,
+		)
+		computer_keep.check_job(row.name)
+		self.assertEqual(self.kept(agent), {})
+		frappe.db.set_value(
+			SESSION, row.name, "expires_at", add_to_date(now, minutes=2), update_modified=False
+		)
+		computer_keep.check_job(row.name)
+		self.assertEqual(set(self.kept(agent)), {"a.txt"})

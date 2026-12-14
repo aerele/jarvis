@@ -719,6 +719,10 @@ after_request = ["jarvis.api_errors.capture_failed_request"]
 before_request = ["jarvis.activity_actions.capture_request"]
 after_request.append("jarvis.activity_actions.record_request")
 
+# The generic Password reader refuses the computer's two secrets (a box's lease secret and the
+# site's person salt) for every caller; everything else goes to Frappe's own method unchanged.
+override_whitelisted_methods = {"frappe.client.get_password": "jarvis.password_guard.get_password"}
+
 # Org-scope wiki pages are mirrored as markdown into the tenant container
 # workspace; every page write/delete enqueues a debounced mirror sync (the
 # handler filters to Org scope itself and no-ops when the tenant is

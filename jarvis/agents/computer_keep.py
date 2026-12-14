@@ -32,6 +32,7 @@ import json
 import os
 import time
 from contextlib import contextmanager
+from datetime import timedelta
 
 import frappe
 from frappe.utils import add_days, cint, get_datetime, now_datetime
@@ -50,8 +51,7 @@ DEFAULTS = {TOTAL_CONF: 50, FILE_CONF: 20, COUNT_CONF: 200, DAYS_CONF: 30}
 SAVE_EVERY_S = 300
 RESTORE_STALE_S = 120
 RESTORE_PLAN_MAX = 1000
-TTL_CONF = "computer_pool_ttl_s"  # the pool's time limit (its ttl_s), 3600 unless set
-POOL_TTL_S = 3600
+POOL_TTL_S = 3600  # a row with no stored expiry (opened before the fleet): the old default
 NEAR_TTL_S = 330
 CLOSE_DEADLINE_S = 30  # the box waits at most this long for the final save after a close
 LOCK_S = 300
@@ -90,8 +90,17 @@ def enabled() -> bool:
 	from jarvis.agents import computer
 
 	try:
+		return computer.available() and folders_on()
+	except Exception:
+		return False
+
+
+def folders_on() -> bool:
+	"""``computer_keep`` is not 0, whether or not the computer is offered right now: when the
+	site stops offering it, the open computers still get their final save."""
+	try:
 		raw = frappe.conf.get(KEEP_CONF)
-		return computer.available() and (raw is None or bool(cint(raw)))
+		return raw is None or bool(cint(raw))
 	except Exception:
 		return False
 
@@ -248,14 +257,15 @@ def after_open(agent: str, person: str, session: str, saving_previous: bool = Fa
 	return out
 
 
-def on_row_closed(name: str, keep: bool) -> None:
+def on_row_closed(name: str, keep: bool, *, switching_off: bool = False) -> None:
 	"""A computer row was closed. ``keep``: queue the final save (the job saves, then destroys
-	the box); else the folder is not saved again from this computer. Only the FIRST close of a
-	row decides: a second close (two requests that both saw it gone) changes nothing, so a
-	finished final save is never run again."""
+	the box); else the folder is not saved again from this computer. ``switching_off``: the
+	site just stopped offering the computer; the save still runs when the site keeps folders.
+	Only the FIRST close of a row decides: a second close (two requests that both saw it gone)
+	changes nothing, so a finished final save is never run again."""
 	if frappe.db.get_value(SESSION, name, "keep_state"):
 		return
-	if keep and enabled():
+	if keep and (folders_on() if switching_off else enabled()):
 		frappe.db.set_value(SESSION, name, "keep_state", "final", update_modified=False)
 		_enqueue("jarvis.agents.computer_keep.final_job", f"final-{name}", session=name)
 	else:
@@ -360,10 +370,19 @@ def tick() -> None:
 	if user_agents.is_enabled():
 		computer_fleet.refresh()
 	computer_fleet.retry_reports()
+	now = now_datetime()
+	if folders_on():
+		# Also while the computer is off for the site: a switch-off closes every box with its
+		# final save, and a lost one of those jobs is queued again here.
+		# system context: the scheduler looks at every person's closed computer.
+		for row in frappe.get_all(
+			SESSION, filters={"state": "closed", "keep_state": "final"}, fields=["name", "closed_at"]
+		):
+			if row.closed_at and (now - get_datetime(row.closed_at)).total_seconds() > 120:
+				_enqueue("jarvis.agents.computer_keep.final_job", f"final-{row.name}", session=row.name)
 	if not enabled():
 		return
 	# system context: the scheduler looks at every person's open computer.
-	now = now_datetime()
 	for row in frappe.get_all(
 		SESSION, filters={"state": "ready"}, fields=["name", "restore_state", "started_at"]
 	):
@@ -384,11 +403,6 @@ def tick() -> None:
 		SESSION, filters={"state": "closed", "restore_state": "restoring"}, pluck="name"
 	):
 		_set(name, restore_state="failed")
-	for row in frappe.get_all(
-		SESSION, filters={"state": "closed", "keep_state": "final"}, fields=["name", "closed_at"]
-	):
-		if row.closed_at and (now - get_datetime(row.closed_at)).total_seconds() > 120:
-			_enqueue("jarvis.agents.computer_keep.final_job", f"final-{row.name}", session=row.name)
 
 
 def save_all_now() -> dict:
@@ -429,13 +443,24 @@ def check_job(session: str) -> None:
 		return
 	now = now_datetime()
 	last = get_datetime(row.kept_at or row.started_at)
-	age = (now - get_datetime(row.started_at)).total_seconds() if row.started_at else 0
-	# Every 5 minutes; in the last minutes before the pool's time limit, every minute: the pool
+	# Every 5 minutes; in the last minutes before the box's time limit, every minute: the host
 	# holds a box only 30 s for its final save, so this keeps what that window may miss small.
 	# (Idle needs nothing extra: no call for 10 minutes means the last 5-minute save has it.)
-	near_ttl = age >= cint(frappe.conf.get(TTL_CONF) or POOL_TTL_S) - NEAR_TTL_S
+	near_ttl = _left_s(row, now) <= NEAR_TTL_S
 	if last and ((now - last).total_seconds() >= SAVE_EVERY_S - 30 or near_ttl):
 		save(row, final=False)
+
+
+def _left_s(row, now) -> float:
+	"""Seconds until the box's time limit: the expiry its host gave at the open
+	(``expires_at``), else ``POOL_TTL_S`` after the open (a row from before the fleet)."""
+	if row.expires_at:
+		end = get_datetime(row.expires_at)
+	elif row.started_at:
+		end = get_datetime(row.started_at) + timedelta(seconds=POOL_TTL_S)
+	else:
+		return float(POOL_TTL_S)
+	return (end - now).total_seconds()
 
 
 def final_job(session: str) -> None:
@@ -880,6 +905,7 @@ def _session(name: str):
 			"kept_at",
 			"kept_generation",
 			"started_at",
+			"expires_at",
 			"restore_state",
 		],
 		as_dict=True,

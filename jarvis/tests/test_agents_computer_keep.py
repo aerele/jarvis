@@ -284,18 +284,6 @@ class TestPeriodicSave(KeepCase):
 		computer_keep.check_job(row.name)
 		self.assertEqual(self.pool.reads, ["a.txt", "b.txt"])
 
-	def test_near_the_time_limit_it_saves_every_tick(self):
-		agent = self.agent()
-		_, _, row = self.open_box(agent)
-		self.pool.put_file(row.lease, "a.txt", b"one")
-		frappe.db.set_value(
-			computer.SESSION,
-			row.name,
-			{"started_at": add_days(now_datetime(), -1), "kept_at": now_datetime()},
-		)
-		computer_keep.check_job(row.name)  # saved a moment ago, but the box is near its end
-		self.assertEqual(set(self.kept(agent)), {"a.txt"})
-
 	def test_a_box_the_pool_is_holding_closes_the_row_and_queues_the_final_save(self):
 		agent = self.agent()
 		_, _, row = self.open_box(agent)

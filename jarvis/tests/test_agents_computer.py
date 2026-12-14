@@ -14,10 +14,12 @@ import contextlib
 import json
 import re
 import time
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import frappe
+import requests
 
 from jarvis import api
 from jarvis.agents import api_agents, api_computer, computer, computer_fleet, site_logins
@@ -59,11 +61,16 @@ class FakeAdmin:
 		self.host_url = POOL_URL
 		self.close_fails = False
 		self.sticky = None  # one placement for every answer (admin's sticky re-place)
+		self.retry_refusal = None  # a forced answer to a call with retry_of (a chained retry: busy)
 
 	def place(self, person, agent_id, kind, retry_of=None):
 		self.places.append((person, agent_id, kind, retry_of))
 		if self.refusal:
 			return dict(self.refusal)
+		if retry_of and self.retry_refusal:
+			return dict(self.retry_refusal)
+		if retry_of and self.sticky:
+			self.sticky = None  # a retry skips the refused host: another lease
 		n = len(self.places)
 		return {
 			"placement": self.sticky or f"CL-{n:08d}",
@@ -94,6 +101,7 @@ class FakePool:
 		self.down = False
 		self.on_acquire = None
 		self.stale_lease = None  # a box the pool still holds with an older sites list
+		self.lost_answers = 0  # acquires that open the box, then their answer is lost (a read timeout)
 		self.page = None  # a forced browser answer
 		self.page_url = "https://example.com/"  # what the status call says the page is
 		self.page_title = "Example"
@@ -154,7 +162,7 @@ class FakePool:
 		self.calls.append((method, path, body, headers, timeout))
 		self.urls.append(url)
 		if self.down:
-			raise ConnectionError("refused")
+			raise ConnectionRefusedError("refused")
 		if not self.authorized(path, headers):
 			if path == "/v1/computer/acquire":
 				return 401, {"error": "bad_ticket", "detail": "replayed"}
@@ -189,11 +197,15 @@ class FakePool:
 				self.leases[lease]["files"][f["name"]] = f["b64"]
 			if self.on_acquire:
 				self.on_acquire(lease)
+			if self.lost_answers:
+				self.lost_answers -= 1
+				raise requests.exceptions.ReadTimeout("read timed out")
 			return 200, {
 				"lease": lease,
 				"lease_secret": self.secret_of(lease),
 				"reused": reused,
-				"expires_at": "2026-11-30 12:00:00",
+				# the pool's own format: UTC, one hour after the open
+				"expires_at": (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
 			}
 		lease, kind = _ROUTE.match(path).groups()
 		if kind in self.status_for:
@@ -337,6 +349,13 @@ class ComputerCase(AbilityCase):
 		self.fleet_on = True
 		self._start(patch("jarvis.agents.computer_fleet.enabled", side_effect=lambda: self.fleet_on))
 		self._start(patch("jarvis.agents.computer_fleet.refresh"))  # the tick never asks admin here
+		# This site is not a restored copy (a test that needs one says so).
+		self._start(
+			patch(
+				"jarvis.chat.site_pin.status",
+				return_value={"blocked": False, "paired_site": "", "current_site": "", "reason": ""},
+			)
+		)
 		self.admin = FakeAdmin()
 		self._start(patch("jarvis.admin_client.computer_place", side_effect=self.admin.place))
 		self._start(patch("jarvis.admin_client.computer_closed", side_effect=self.admin.close))
@@ -525,13 +544,16 @@ class TestComputerGates(ComputerCase):
 		self.assertFalse([t for t in entry["tools_allow"] if "computer_" in t])
 		self.assertEqual(self.pool.calls, [])
 
-	def test_admin_saying_disabled_at_the_open_is_the_switch_off(self):
+	def test_admin_saying_disabled_at_one_open_fails_that_open_only(self):
+		# Breaks if one refused open (admin also says "disabled" while the tenant rolls) moves
+		# the site's switch, which closes every open computer. A spy, not a stub: a call to
+		# _store would also change the cached switch.
 		agent = self.agent()
 		self.admin.refusal = {"error": "disabled", "retry_after_s": None}
-		with patch.object(computer_fleet, "_store") as store:
+		with patch.object(computer_fleet, "_store", wraps=computer_fleet._store) as store:
 			out = self.ok(self.call("computer_open", self.thread(agent), confirm=True))
-		self.assertEqual(out["message"], computer.SITE_OFF)
-		store.assert_called_once_with(False)
+		self.assertEqual(out["message"], "The computer is not available right now. Try again soon.")
+		store.assert_not_called()
 		self.assertEqual(self.pool.calls, [])
 		self.assertEqual(self.live_rows(agent), [])
 		self.assertFalse(frappe.get_meta(SETTINGS).has_field("computer_pool_token"))

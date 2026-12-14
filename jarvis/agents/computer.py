@@ -32,7 +32,7 @@ import frappe
 from frappe.utils import cint, now_datetime
 
 from jarvis._session import impersonate
-from jarvis.agents.computer_fleet import ALL_BUSY, LOST, TENANT_LIMIT
+from jarvis.agents.computer_fleet import ALL_BUSY, LOST, NOT_AVAILABLE, TENANT_LIMIT
 from jarvis.chat import txn, user_agents
 from jarvis.exceptions import InvalidArgumentError, JarvisError, PermissionDeniedError
 
@@ -646,7 +646,8 @@ def _insert_live(ctx: frappe._dict, lease: str, **box) -> str:
 	"""Insert the open row for (agent, person); when a call at the same moment already
 	did, keep that one (the unique ``live_key`` stops the second). The host hands the
 	same key the same lease, so both calls work the same computer. ``box``: ``host_url``,
-	``placement``, ``kind`` and ``lease_secret`` (``computer_fleet.open_box``); the secret is
+	``placement``, ``kind``, ``expires_at`` (the host's time limit of the box) and
+	``lease_secret`` (``computer_fleet.open_box``); the secret is
 	stored encrypted by the insert (a Password field), never in the row's column."""
 	now = now_datetime()
 	savepoint = "jarvis_computer_open"
@@ -664,6 +665,7 @@ def _insert_live(ctx: frappe._dict, lease: str, **box) -> str:
 				"placement": box.get("placement"),
 				"kind": box.get("kind"),
 				"lease_secret": box.get("lease_secret"),
+				"expires_at": box.get("expires_at"),
 				"state": "ready",
 				"control": "agent",
 				"live_key": live_key(ctx.agent, ctx.person),
@@ -680,12 +682,23 @@ def _insert_live(ctx: frappe._dict, lease: str, **box) -> str:
 	return doc.name
 
 
-def _close_row(name: str, reason: str, *, keep: bool = True, report_now: bool = False) -> None:
+def _close_row(
+	name: str,
+	reason: str,
+	*,
+	keep: bool = True,
+	report_now: bool = False,
+	releasing: bool = False,
+	switching_off: bool = False,
+) -> None:
 	"""Close the row. ``keep``: the computer's work folder gets its final save (a background
 	job saves it, then destroys the computer); else it is not saved again (a purge). Admin is
 	told after the commit (``computer_fleet.queue_report``), so the slot is free again; until
 	it heard, ``close_pending`` stays set and the one-minute tick tries again. ``report_now``:
-	tell admin in this request instead (a new box is placed right after)."""
+	tell admin in this request instead (a new box is placed right after). The row's lease
+	secret is deleted here unless a job still calls its host: the final save, or the destroy
+	(``releasing``, ``release_lease`` drops it then). ``switching_off``: the site stopped
+	offering the computer; the final save still runs (``computer_keep.on_row_closed``)."""
 	from jarvis.agents import computer_fleet, computer_keep
 
 	values = {"state": "closed", "live_key": None, "closed_at": now_datetime(), "close_reason": reason}
@@ -693,7 +706,9 @@ def _close_row(name: str, reason: str, *, keep: bool = True, report_now: bool = 
 	if placed:
 		values["close_pending"] = 1
 	frappe.db.set_value(SESSION, name, values, update_modified=False)
-	computer_keep.on_row_closed(name, keep)
+	computer_keep.on_row_closed(name, keep, switching_off=switching_off)
+	if not releasing and frappe.db.get_value(SESSION, name, "keep_state") != "final":
+		computer_fleet.drop_secret(name)
 	if placed and report_now:
 		computer_fleet.report_closed(name, reason)
 	elif placed:
@@ -801,6 +816,7 @@ def quick_look_detail(ctx, kind: str, target: str, exc: ComputerError | None = N
 		BUSY: "busy",
 		ALL_BUSY: "busy",
 		TENANT_LIMIT: "busy",
+		NOT_AVAILABLE: "busy",
 		UNREACHABLE: "unreachable",
 		ANY_PUBLIC_OFF: "not_allowed",
 	}.get(str(exc), "failed")
@@ -828,7 +844,14 @@ def _failed(ctx, row, kind: str, target: str, started: float, exc: ComputerError
 	out = {"done": False, "message": str(exc)}
 	if exc.status == 404:
 		out["closed"] = True
-	if kind == "open" and str(exc) in (BUSY, ALL_BUSY, TENANT_LIMIT, UNREACHABLE, ANY_PUBLIC_OFF):
+	if kind == "open" and str(exc) in (
+		BUSY,
+		ALL_BUSY,
+		TENANT_LIMIT,
+		NOT_AVAILABLE,
+		UNREACHABLE,
+		ANY_PUBLIC_OFF,
+	):
 		out["instruction"] = f"The computer could not be opened. {NOT_NOW}"
 		_note_open_refusal(ctx, str(exc))
 	return out
@@ -955,7 +978,10 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 				return _failed(ctx, row, "open", ", ".join(names), started, exc)
 			# Gone at its host (404), or its host does not answer (a host that died): the person
 			# asked for a computer that works, so this one is closed as lost and a new one is
-			# placed. Admin hears of a dead host's box at once, so the new box goes elsewhere.
+			# placed. Admin takes the close report as a hint only: it frees the old slot when the
+			# host confirms the box is gone, or when the host's stats go stale. Until then its
+			# sticky placement may name the same host again; that open then fails there and
+			# ``open_box`` asks once more with ``retry_of``.
 			_close_row(row.name, LOST_REASON, keep=exc.status == 404, report_now=exc.status is None)
 			row = None
 	if row:
@@ -2460,9 +2486,11 @@ def close_for_person_agent(agent: str, person: str, reason: str) -> None:
 
 
 def release_everything(reason: str) -> None:
-	"""Close every open computer of the site (the site stopped offering the computer)."""
+	"""Close every open computer of the site (the site stopped offering the computer). The
+	normal close: each work folder gets its final save first, then the box is destroyed; no
+	new computer opens meanwhile (``available`` is off)."""
 	# system context: an operator switch ends every computer of the site.
-	_close_and_release({"state": "ready"}, reason)
+	_close_and_release({"state": "ready"}, reason, keep=True, switching_off=True)
 
 
 def release_unreachable(agent_row, reason: str) -> None:
@@ -2477,16 +2505,22 @@ def release_unreachable(agent_row, reason: str) -> None:
 			_close_and_release({"agent": agent_row.name, "person": person, "state": "ready"}, reason)
 
 
-def _close_and_release(filters: dict, reason: str, *, keep: bool = False) -> None:
+def _close_and_release(
+	filters: dict, reason: str, *, keep: bool = False, switching_off: bool = False
+) -> None:
 	"""Close the matching open rows, then ask the pool to destroy each computer after the
 	commit, in the background. ``keep``: the final save job does that after saving the work
-	folder. A failed release never blocks the caller; the pool's idle reaper is the backstop."""
+	folder. ``switching_off``: the site stopped offering the computer, and the work folders
+	are still saved when the site keeps them. A failed release never blocks the caller; the
+	pool's idle reaper is the backstop."""
 	from jarvis.agents import computer_keep
 
-	keep = keep and computer_keep.enabled()
+	keep = keep and (computer_keep.folders_on() if switching_off else computer_keep.enabled())
 	rows = frappe.get_all(SESSION, filters=filters, fields=["name", "lease", "host_url", "placement"])
 	for row in rows:
-		_close_row(row.name, reason, keep=keep)
+		_close_row(
+			row.name, reason, keep=keep, releasing=bool(row.lease) and not keep, switching_off=switching_off
+		)
 		if not row.lease or keep:
 			continue
 		try:
@@ -2514,8 +2548,6 @@ def release_lease(
 	``host_url`` from the queue and the secret still stored for that row name are used, then
 	the secret is dropped and admin is told. Best effort; a failure is logged without the lease
 	or any secret. A row with no host owes nothing (its box went with the old pool)."""
-	from frappe.utils.password import remove_encrypted_password
-
 	from jarvis.agents import computer_fleet
 
 	# system context: the server's own clean-up of a row it closed.
@@ -2536,10 +2568,10 @@ def release_lease(
 	except ComputerError as exc:
 		if exc.status != 404:
 			frappe.logger("jarvis.computer").warning("computer release failed (status %s)", exc.status)
-	if deleted:
-		remove_encrypted_password(SESSION, session, computer_fleet.SECRET_FIELD)
-		if placement:
-			computer_fleet._tell_closed(placement, "closed")
+	# The last call to this box's host: its secret is of no use any more.
+	computer_fleet.drop_secret(row.name)
+	if deleted and placement:
+		computer_fleet._tell_closed(placement, "closed")
 
 
 def on_user_update(doc, method=None) -> None:
