@@ -53,7 +53,11 @@
 					/>
 					<div v-else-if="column.key === 'actions'" class="flex justify-end">
 						<Button
-							v-if="row.state === 'off' || row.state === 'forgotten' || row.state === 'stale'"
+							v-if="
+								row.state === 'off' ||
+								row.state === 'forgotten' ||
+								row.state === 'stale'
+							"
 							:label="__('Turn on')"
 							variant="subtle"
 							:loading="busy === row.name"

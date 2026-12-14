@@ -711,9 +711,7 @@ class TestApplyToCreate(DraftFillsCase):
 
 		original = self._args()
 		self.assertEqual(card["proposal_key"], create_key(original["doctype"], original["values"]))
-		self.assertNotEqual(
-			card["proposal_key"], create_key(original["doctype"], sealed_args["values"])
-		)
+		self.assertNotEqual(card["proposal_key"], create_key(original["doctype"], sealed_args["values"]))
 		# ...and the fill is tracked, waiting for the saved document.
 		uses = frappe.get_all(
 			"Jarvis Pattern Use",
@@ -1773,7 +1771,9 @@ class TestItemRowFills(AllDoctypesCase):
 		self.has_company_warehouse_default = bool(
 			frappe.db.get_value("Company", self.company, "default_warehouse")
 		)
-		self.has_company_cost_center_default = bool(frappe.db.get_value("Company", self.company, "cost_center"))
+		self.has_company_cost_center_default = bool(
+			frappe.db.get_value("Company", self.company, "cost_center")
+		)
 
 	def _rows(self, **row):
 		return [{"item_code": self.item, "qty": 1, **row}]
@@ -2034,9 +2034,7 @@ class TestSpecTable(FrappeTestCase):
 					"status": "Active",
 					"strength_band": "High",
 					"effective_sensitivity": "A",
-					"evidence": json.dumps(
-						{"antecedent": ig, "consequent": wh, "k": 10, "n_rows": 10}
-					),
+					"evidence": json.dumps({"antecedent": ig, "consequent": wh, "k": 10, "n_rows": 10}),
 				}
 			).insert(ignore_permissions=True)
 			doc2 = frappe.get_doc(
@@ -2048,9 +2046,7 @@ class TestSpecTable(FrappeTestCase):
 					"status": "Active",
 					"strength_band": "High",
 					"effective_sensitivity": "A",
-					"evidence": json.dumps(
-						{"antecedent": wh, "consequent": cc, "k": 10, "n_rows": 10}
-					),
+					"evidence": json.dumps({"antecedent": wh, "consequent": cc, "k": 10, "n_rows": 10}),
 				}
 			).insert(ignore_permissions=True)
 			p1, p2 = doc1.name, doc2.name

@@ -1741,9 +1741,7 @@ def autofill_overview() -> list[dict]:
 def set_autofill(pattern: str, on: bool) -> dict:
 	"""Turn a pattern's auto-fill off, or back on. On also clears a silent
 	forget and re-approves a Stale pattern, so it fills its current value again."""
-	row = frappe.db.get_value(
-		JLP, pattern, ["detector_id", "status", "evidence"], as_dict=True
-	)
+	row = frappe.db.get_value(JLP, pattern, ["detector_id", "status", "evidence"], as_dict=True)
 	if not row or row.detector_id not in fill_detectors():
 		frappe.throw(frappe._("This pattern does not auto-fill."))
 	fields: dict = {"autofill_off": 0 if on else 1}
