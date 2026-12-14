@@ -227,6 +227,9 @@ def _build(row, user: str, extras: dict) -> dict:
 			"made_from": extras["made_from"].get(row.name),
 			# BLD-1: a draft is seen by its owner only ("Draft, only you"; Go live).
 			"draft": bool(cint(row.get("is_draft"))),
+			# M-164: a draft made by the creation flow chats only after its routines are practised.
+			"needs_practice": bool(cint(row.get("needs_practice"))) and is_owner,
+			"practice_passed": _practice_passed(row) and is_owner,
 			# BLD-5: the guided test, the owner's only (questions, expected answers, marks).
 			"tests": guided_test.stored(row.get("test_questions")) if is_owner else [],
 			# TPL-1: the owner's company notes, the owner's only ("" for anyone else).
@@ -545,3 +548,15 @@ def _linked(agent_ids: list[str], user: str) -> set[str]:
 		pluck="account",
 	)
 	return set(rows)
+
+
+def _practice_passed(row) -> bool:
+	"""True when the agent needs no practice, or its practice passed (M-164)."""
+	if not cint(row.get("needs_practice")):
+		return True
+	import json
+
+	try:
+		return bool(json.loads(row.get("practice_json") or "{}").get("passed"))
+	except ValueError:
+		return False
