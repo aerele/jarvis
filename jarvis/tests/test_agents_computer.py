@@ -62,9 +62,13 @@ class FakeAdmin:
 		self.close_fails = False
 		self.sticky = None  # one placement for every answer (admin's sticky re-place)
 		self.retry_refusal = None  # a forced answer to a call with retry_of (a chained retry: busy)
+		self.place_error = None  # raised by place, as the real client does (a 429 is AdminRateLimitedError)
+		self.close_error = None  # raised by close
 
 	def place(self, person, agent_id, kind, retry_of=None):
 		self.places.append((person, agent_id, kind, retry_of))
+		if self.place_error:
+			raise self.place_error
 		if self.refusal:
 			return dict(self.refusal)
 		if retry_of and self.retry_refusal:
@@ -80,6 +84,8 @@ class FakeAdmin:
 		}
 
 	def close(self, placement, reason, seconds):
+		if self.close_error:
+			raise self.close_error
 		if self.close_fails:
 			raise ConnectionError("admin down")
 		self.closed.append((placement, reason, seconds))

@@ -18,6 +18,7 @@ from frappe.utils.password import get_decrypted_password
 
 from jarvis.agents import api_agents, api_computer, card, computer, computer_fleet, computer_keep
 from jarvis.chat import site_pin, user_agent_sync, user_agents
+from jarvis.exceptions import AdminRateLimitedError
 from jarvis.tests._user_agent_helpers import OWNER, _as
 from jarvis.tests.test_agents_card import data
 from jarvis.tests.test_agents_computer import POOL_URL, SESSION, SETTINGS, ComputerCase
@@ -258,6 +259,38 @@ class TestPlacementRefusals(FleetCase):
 		self.assertEqual(self.admin.closed, [("CL-00000001", "host_refused", 0)])
 		self.assertIsNone(self.live())
 
+	def test_admins_429_at_place_is_busy_with_one_call_and_no_retry_of(self):
+		# Breaks if admin's rate limit (the real client raises AdminRateLimitedError, not an
+		# answer dict) shows "not available" instead of the busy sentence, is asked again, or
+		# is followed by a retry_of call.
+		self.admin.place_error = AdminRateLimitedError(
+			"slow down", retry_after_seconds=30, code="RateLimitExceeded"
+		)
+		out = self.ok(self.call("computer_open", self.key))
+		self.assertEqual(out["message"], computer_fleet.ALL_BUSY)
+		self.assertEqual(len(self.admin.places), 1)
+		self.assertIsNone(self.admin.places[0][3])
+		self.assertEqual(self.admin.closed, [])
+		self.assertEqual(self.pool.calls, [])
+		self.assertIsNone(self.live())
+
+	def test_a_live_busy_answer_with_retry_after_ends_the_open_with_one_sentence(self):
+		# Breaks if busy with a retry_after_s (now possible for a live open and for the answer to
+		# a retry_of call) is waited on, looped, or shown as another sentence.
+		self.pool.status_for["acquire"] = 429
+		self.admin.retry_refusal = {"error": "busy", "retry_after_s": 30}
+		out = self.ok(self.call("computer_open", self.key))
+		self.assertEqual(out["message"], computer_fleet.ALL_BUSY)
+		self.assertEqual([p[3] for p in self.admin.places], [None, "CL-00000001"])
+		self.assertEqual(self.pool.kinds().count("acquire"), 1)
+		self.admin.places.clear()
+		computer.clear_open_refusal(self.agent_row.name, OWNER)
+		self.admin.retry_refusal = None
+		self.admin.refusal = {"error": "busy", "retry_after_s": 30}  # busy at the first ask
+		out = self.ok(self.call("computer_open", self.key))
+		self.assertEqual(out["message"], computer_fleet.ALL_BUSY)
+		self.assertEqual(len(self.admin.places), 1)
+
 	def test_a_busy_first_host_and_a_free_second_one_opens(self):
 		# Breaks if the second try reuses the first ticket or keeps the refused placement.
 		real = self.pool.__call__
@@ -408,6 +441,26 @@ class TestLostComputers(FleetCase):
 		self.assertEqual(frappe.db.get_value(SESSION, row.name, "close_pending"), 0)
 		# the box was destroyed at the close: its secret is gone with it
 		self.assertFalse(self.secret(row))
+
+	def test_admins_429_at_close_keeps_the_report_owed_and_costs_no_try(self):
+		# Breaks if a rate-limited close report is dropped (the slot stays taken), or counts
+		# toward the 20 tries (a busy admin would make the site give up a report it owes).
+		self.ok(self.call("computer_open", self.key))
+		row = self.live()
+		self.admin.close_error = AdminRateLimitedError(
+			"slow down", retry_after_seconds=30, code="RateLimitExceeded"
+		)
+		self.ok(self.call("computer_close", self.key))
+		for _ in range(computer_fleet.REPORT_MAX_TRIES + 1):
+			computer_fleet.report_closed(row.name, "closed")
+		pending = frappe.db.get_value(SESSION, row.name, ["close_pending", "close_tries"], as_dict=True)
+		self.assertEqual((pending.close_pending, pending.close_tries), (1, 0))
+		self.admin.close_error = None
+		old = add_to_date(now_datetime(), minutes=-2)
+		frappe.db.set_value(SESSION, row.name, "closed_at", old, update_modified=False)
+		computer_fleet.retry_reports()
+		self.assertEqual([c[:2] for c in self.admin.closed], [(row.placement, "closed")])
+		self.assertEqual(frappe.db.get_value(SESSION, row.name, "close_pending"), 0)
 
 	def test_old_reports_go_first_and_a_hopeless_one_is_given_up(self):
 		# Breaks if a report admin keeps refusing is retried for ever and starves newer ones.
@@ -685,6 +738,25 @@ class TestSwitchOffKeepsTheWork(KeepCase):
 		self.assertEqual(frappe.db.get_value(SESSION, row.name, "state"), "ready")
 		self.assertNotIn(row.lease, self.deletes())
 		self.assertNotIn(row.lease, self.pool.closing)
+
+	def test_not_running_and_an_unknown_code_fail_one_open_and_keep_every_computer(self):
+		# Breaks if admin's "not_running" (the tenant's container is restarting) or a code this
+		# site does not know raises a raw error, turns the switch off, or touches an open box.
+		agent = self.agent()
+		_, _, row = self.open_box(agent)
+		second = self.agent(agent_name="Second")
+		key = self.thread(second)
+		for code in ("not_running", "some_future_code"):
+			with self.subTest(code=code):
+				computer.clear_open_refusal(second.name, OWNER)
+				self.admin.refusal = {"error": code, "retry_after_s": None}
+				out = self.ok(self.call("computer_open", key))
+				self.assertEqual(out["message"], computer_fleet.NOT_AVAILABLE)
+				self.assertTrue(computer.available())
+				self.assertEqual(self.switch_jobs(), 0)
+				self.assertEqual(frappe.db.get_value(SESSION, row.name, "state"), "ready")
+				self.assertNotIn(row.lease, self.deletes())
+		self.assertEqual(self.admin.closed, [])
 
 	def test_admin_switching_off_closes_every_computer_with_its_final_save(self):
 		# Breaks if a real switch-off destroys the boxes at once (the no-save path: the work of

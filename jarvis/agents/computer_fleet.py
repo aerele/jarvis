@@ -33,7 +33,8 @@ SECRET_FIELD = "lease_secret"
 # User copy (plan task P1, word for word).
 ALL_BUSY = "All computers are busy. Try again soon."
 TENANT_LIMIT = "Your plan allows one computer at a time. Close the open one first."
-# Admin answered ``disabled`` to one open (also while the tenant is rolling): this open only.
+# Admin answered ``disabled`` or ``not_running`` (the tenant is rolling), or a code this site
+# does not know, to one open: this open only, never the stored switch.
 NOT_AVAILABLE = "The computer is not available right now. Try again soon."
 # The close reason of a computer its host no longer has (or that has no host on its row).
 LOST = "The computer was restarted"
@@ -506,9 +507,14 @@ def _place(person: str, agent_id: str, retry_of: str | None) -> frappe._dict:
 	sentence for the person."""
 	from jarvis import admin_client
 	from jarvis.agents import computer
+	from jarvis.exceptions import AdminRateLimitedError
 
 	try:
 		answer = admin_client.computer_place(person, agent_id, KIND_LIVE, retry_of)
+	except AdminRateLimitedError:
+		# Admin's 429 (``_do_post`` raises it for the 429 status of every admin call): the same
+		# as ``busy``. No wait, no second ask; ``retry_after_seconds`` is not used.
+		raise computer.ComputerError(ALL_BUSY, status=429, code="busy") from None
 	except Exception as exc:
 		frappe.logger("jarvis.computer").warning("computer placement failed (%s)", type(exc).__name__)
 		raise computer.ComputerError(computer.UNREACHABLE) from None
@@ -518,13 +524,15 @@ def _place(person: str, agent_id: str, retry_of: str | None) -> frappe._dict:
 	if error == "tenant_limit":
 		raise computer.ComputerError(TENANT_LIMIT, status=409, code="tenant_limit")
 	if error == "busy":
+		# Also for a live open and for the answer to a ``retry_of`` call; ``retry_after_s``
+		# is for routines, a live open never waits on it.
 		raise computer.ComputerError(ALL_BUSY, status=429, code="busy")
-	if error == "disabled":
-		# Admin also says this while the tenant is not Running (a container roll): only the
-		# ``get_connection`` answer moves the site's switch, never one refused open.
+	if error:
+		# ``disabled`` / ``not_running`` (the tenant is rolling) or a code this site does not
+		# know: only the ``get_connection`` answer moves the site's switch, never one refused open.
 		raise computer.ComputerError(NOT_AVAILABLE, status=503, code="disabled")
 	placement = answer.get("placement")
-	if error or not isinstance(placement, str) or not _PLACEMENT_RE.match(placement):
+	if not isinstance(placement, str) or not _PLACEMENT_RE.match(placement):
 		raise computer.ComputerError(computer.UNREACHABLE)
 	host = checked_host(answer.get("host_url"))
 	ticket = answer.get("ticket")
@@ -627,6 +635,7 @@ def report_closed(row, reason: str) -> None:
 	A failure leaves ``close_pending`` set and the one-minute tick tries again
 	(``retry_reports``). A row with no placement (opened before the fleet) owes nothing."""
 	from jarvis import admin_client
+	from jarvis.exceptions import AdminRateLimitedError
 
 	name = row if isinstance(row, str) else row.name
 	data = frappe.db.get_value(
@@ -645,6 +654,12 @@ def report_closed(row, reason: str) -> None:
 		seconds = max(0, int((end - get_datetime(data.started_at)).total_seconds()))
 	try:
 		admin_client.computer_closed(data.placement, str(reason or "closed")[:140], seconds)
+	except AdminRateLimitedError:
+		# Admin's 429: keep the report owed for the tick, but it is not one of the tries
+		# (``REPORT_MAX_TRIES`` counts refusals; the day limit still ends a stuck row).
+		frappe.logger("jarvis.computer").warning("computer close report rate limited")
+		_set(name, close_pending=1)
+		return
 	except Exception as exc:
 		frappe.logger("jarvis.computer").warning("computer close not reported (%s)", type(exc).__name__)
 		_set(name, close_pending=1, close_tries=cint(data.close_tries) + 1)
