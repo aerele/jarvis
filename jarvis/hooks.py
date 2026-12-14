@@ -568,6 +568,7 @@ scheduler_events = {
 		"jarvis.chat.file_owner_fix.sweep",  # Remove in the chat File owner fix sunset release (OD-DF-7).
 	],
 	"daily": [
+		"jarvis.jarvis.doctype.jarvis_agent_setup.jarvis_agent_setup.abandon_stale",
 		"jarvis.onboarding.scheduled_sync_connection",
 		# Jarvis Pending Action purge (D3): settled terminal rows older than 7 days,
 		# in committed batches; never Pending/Executing or a held row still resuming.
@@ -1533,3 +1534,25 @@ has_permission["Jarvis Agent Template"] = f"{_TEMPLATE_DT}.has_permission"
 # list engine applies the parent's rules to a child list; this hook is the guard for the
 # Frappe 15 engine, which keys the hook on the child doctype.
 permission_query_conditions["Jarvis Agent Template Access"] = f"{_TEMPLATE_DT}.get_access_query_conditions"
+
+# Agent creation (M-156..M-161): work profile, work parts and setup drafts are the person's own.
+permission_query_conditions.update(
+	{
+		dt: f"{_AF_DOCTYPES}.{mod}.{mod}.get_permission_query_conditions"
+		for dt, mod in (
+			("Jarvis Work Profile", "jarvis_work_profile"),
+			("Jarvis Work Part", "jarvis_work_part"),
+			("Jarvis Agent Setup", "jarvis_agent_setup"),
+		)
+	}
+)
+has_permission.update(
+	{
+		dt: f"{_AF_DOCTYPES}.{mod}.{mod}.has_permission"
+		for dt, mod in (
+			("Jarvis Work Profile", "jarvis_work_profile"),
+			("Jarvis Work Part", "jarvis_work_part"),
+			("Jarvis Agent Setup", "jarvis_agent_setup"),
+		)
+	}
+)

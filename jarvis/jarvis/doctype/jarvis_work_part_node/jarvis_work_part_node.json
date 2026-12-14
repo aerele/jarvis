@@ -1,0 +1,63 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-14 12:00:00.000000",
+ "modified": "2026-12-14 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "module": "Jarvis",
+ "name": "Jarvis Work Part Node",
+ "owner": "Administrator",
+ "custom": 0,
+ "autoname": "hash",
+ "description": "",
+ "field_order": [
+  "transition_key",
+  "node_type",
+  "step_type",
+  "config_json",
+  "from_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "transition_key",
+   "fieldtype": "Data",
+   "label": "Transition",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "node_type",
+   "fieldtype": "Select",
+   "label": "Node",
+   "options": "START\nREAD\nMATCH\nCALC\nCHECK\nTHINK\nCREATE\nCONVERT\nUPDATE\nSUBMIT\nHUMAN\nSEND\nNOTIFY",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "step_type",
+   "fieldtype": "Data",
+   "label": "Step type",
+   "in_list_view": 1,
+   "description": "The step library id that runs this node. Empty = no step type yet (a gap)."
+  },
+  {
+   "fieldname": "config_json",
+   "fieldtype": "JSON",
+   "label": "Config"
+  },
+  {
+   "fieldname": "from_json",
+   "fieldtype": "JSON",
+   "label": "Inputs",
+   "description": "Where each input comes from: node.field of an earlier node."
+  }
+ ],
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0,
+ "istable": 1,
+ "editable_grid": 1
+}

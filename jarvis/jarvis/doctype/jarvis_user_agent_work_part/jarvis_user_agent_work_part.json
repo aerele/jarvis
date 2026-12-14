@@ -1,0 +1,42 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-14 12:00:00.000000",
+ "modified": "2026-12-14 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "module": "Jarvis",
+ "name": "Jarvis User Agent Work Part",
+ "owner": "Administrator",
+ "custom": 0,
+ "autoname": "hash",
+ "description": "",
+ "field_order": [
+  "work_part",
+  "routine"
+ ],
+ "fields": [
+  {
+   "fieldname": "work_part",
+   "fieldtype": "Link",
+   "label": "Work part",
+   "options": "Jarvis Work Part",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "routine",
+   "fieldtype": "Link",
+   "label": "Routine",
+   "options": "Jarvis Routine",
+   "description": "Part 2: the routine made from this work part."
+  }
+ ],
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0,
+ "istable": 1,
+ "editable_grid": 1
+}

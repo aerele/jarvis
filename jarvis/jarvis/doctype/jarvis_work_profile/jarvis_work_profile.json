@@ -1,0 +1,73 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-14 12:00:00.000000",
+ "modified": "2026-12-14 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "module": "Jarvis",
+ "name": "Jarvis Work Profile",
+ "owner": "Administrator",
+ "custom": 0,
+ "autoname": "hash",
+ "description": "A person's work profile for agent creation: org context and one activity snapshot. Private to the person.",
+ "field_order": [
+  "user",
+  "employee",
+  "org_json",
+  "activity_json",
+  "looked_up_at"
+ ],
+ "fields": [
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "label": "Person",
+   "options": "User",
+   "reqd": 1,
+   "unique": 1,
+   "in_list_view": 1,
+   "description": "The person this profile is about. One row per person. Read and written only by that person (and code acting as them)."
+  },
+  {
+   "fieldname": "employee",
+   "fieldtype": "Link",
+   "label": "Employee",
+   "options": "Employee",
+   "description": "Her Employee record (user_id = this person), when one exists. Empty = the builder asks."
+  },
+  {
+   "fieldname": "org_json",
+   "fieldtype": "JSON",
+   "label": "Org context",
+   "read_only": 1,
+   "description": "Designation, department, branch, company, reports-to chain and approvers per DocType, from ERPNext. Names only where this person may read them."
+  },
+  {
+   "fieldname": "activity_json",
+   "fieldtype": "JSON",
+   "label": "Activity snapshot",
+   "read_only": 1,
+   "description": "One lookup of her ERP work (90 days): counts made and changed by state, top parties, time spread, linked next documents."
+  },
+  {
+   "fieldname": "looked_up_at",
+   "fieldtype": "Datetime",
+   "label": "Looked up at",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

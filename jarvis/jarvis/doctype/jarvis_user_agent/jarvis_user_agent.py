@@ -78,6 +78,7 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._validate_name_unique()
 		self._settle_level()
 		self._validate_apps()
+		self._validate_work_parts()
 		self._validate_tools()
 		self._validate_browser()
 		self._validate_routines()
@@ -90,6 +91,26 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._keep_server_fields()
 		self._mark_pending()
 		self._recompute_next_run()
+
+	def _validate_work_parts(self):
+		"""M-160: a shared agent links only generic work parts; a private agent links its owner's own
+		parts or generic ones. Never another person's personal work part."""
+		names = [row.work_part for row in self.get("work_parts") or [] if row.work_part]
+		if not names:
+			return
+		# system context: the owner and kind rules below decide
+		rows = frappe.get_all(
+			"Jarvis Work Part", filters={"name": ("in", names)}, fields=["name", "person", "kind", "title"]
+		)
+		for row in rows:
+			if row.kind == "generic":
+				continue
+			if self.visibility == "Shared":
+				frappe.throw(
+					_("A shared agent can only use generic work parts. {0} is personal.").format(row.title)
+				)
+			if row.person != self.owner:
+				frappe.throw(_("You can only add your own work parts."))
 
 	def on_update(self):
 		if self._sync_changed():

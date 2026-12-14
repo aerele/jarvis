@@ -34,6 +34,7 @@
   "routines_enabled",
   "apps_enabled",
   "apps",
+  "work_parts",
   "files_enabled",
   "web_enabled",
   "email_enabled",
@@ -270,6 +271,13 @@
    "label": "Apps",
    "options": "Jarvis User Agent App",
    "description": "The apps this agent may use. A new agent has none; a newly connected app is not added by itself."
+  },
+  {
+   "fieldname": "work_parts",
+   "fieldtype": "Table",
+   "label": "Work parts",
+   "options": "Jarvis User Agent Work Part",
+   "description": "The parts of its person's daily ERP work this agent helps with (links, no copies). A shared agent links only generic work parts (M-160)."
   },
   {
    "fieldname": "files_enabled",

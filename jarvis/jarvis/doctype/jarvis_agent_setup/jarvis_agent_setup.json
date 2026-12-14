@@ -1,0 +1,120 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-14 12:00:00.000000",
+ "modified": "2026-12-14 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "module": "Jarvis",
+ "name": "Jarvis Agent Setup",
+ "owner": "Administrator",
+ "custom": 0,
+ "autoname": "hash",
+ "description": "Saved progress of making one agent (steps 1-7). The agent record is made only after the gate. Owner only.",
+ "field_order": [
+  "owner_user",
+  "door",
+  "step",
+  "status",
+  "template",
+  "identity_json",
+  "day_text",
+  "answers_json",
+  "work_parts",
+  "dry_run_json",
+  "gate_json",
+  "agent"
+ ],
+ "fields": [
+  {
+   "fieldname": "owner_user",
+   "fieldtype": "Link",
+   "label": "Person",
+   "options": "User",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "door",
+   "fieldtype": "Select",
+   "label": "Door",
+   "options": "page\nhome\nchat",
+   "default": "page",
+   "reqd": 1
+  },
+  {
+   "fieldname": "step",
+   "fieldtype": "Int",
+   "label": "Step",
+   "default": "1",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "open\ngate_failed\ncreated\nabandoned",
+   "default": "open",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "template",
+   "fieldtype": "Data",
+   "label": "Template"
+  },
+  {
+   "fieldname": "identity_json",
+   "fieldtype": "JSON",
+   "label": "Name and look"
+  },
+  {
+   "fieldname": "day_text",
+   "fieldtype": "Long Text",
+   "label": "Your day"
+  },
+  {
+   "fieldname": "answers_json",
+   "fieldtype": "JSON",
+   "label": "Answers"
+  },
+  {
+   "fieldname": "work_parts",
+   "fieldtype": "Table",
+   "label": "Work parts",
+   "options": "Jarvis Agent Setup Part"
+  },
+  {
+   "fieldname": "dry_run_json",
+   "fieldtype": "JSON",
+   "label": "Dry run",
+   "read_only": 1
+  },
+  {
+   "fieldname": "gate_json",
+   "fieldtype": "JSON",
+   "label": "Gate",
+   "read_only": 1
+  },
+  {
+   "fieldname": "agent",
+   "fieldtype": "Link",
+   "label": "Agent",
+   "options": "Jarvis User Agent",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

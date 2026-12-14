@@ -1,0 +1,143 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-14 12:00:00.000000",
+ "modified": "2026-12-14 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "module": "Jarvis",
+ "name": "Jarvis Work Part",
+ "owner": "Administrator",
+ "custom": 0,
+ "autoname": "hash",
+ "description": "One part of a person's daily ERP work, as the document flow it follows. Agents link to it.",
+ "field_order": [
+  "person",
+  "kind",
+  "title",
+  "key",
+  "cadence",
+  "start_kind",
+  "start_detail",
+  "doctype_name",
+  "flow_source",
+  "workflow",
+  "status",
+  "evidence_json",
+  "transitions",
+  "nodes"
+ ],
+ "fields": [
+  {
+   "fieldname": "person",
+   "fieldtype": "Link",
+   "label": "Person",
+   "options": "User",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "kind",
+   "fieldtype": "Select",
+   "label": "Kind",
+   "options": "personal\ngeneric",
+   "default": "personal",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "personal = her own (private). generic = person-free (no who, approver or evidence); may go on a shared agent."
+  },
+  {
+   "fieldname": "title",
+   "fieldtype": "Data",
+   "label": "Title",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "key",
+   "fieldtype": "Data",
+   "label": "Key",
+   "reqd": 1,
+   "description": "Short slug, unique per person."
+  },
+  {
+   "fieldname": "cadence",
+   "fieldtype": "Data",
+   "label": "How often"
+  },
+  {
+   "fieldname": "start_kind",
+   "fieldtype": "Select",
+   "label": "Starts when",
+   "options": "ask\ntime\nrecord\napp\nfile",
+   "default": "ask"
+  },
+  {
+   "fieldname": "start_detail",
+   "fieldtype": "Small Text",
+   "label": "Start detail"
+  },
+  {
+   "fieldname": "doctype_name",
+   "fieldtype": "Link",
+   "label": "Document type",
+   "options": "DocType",
+   "reqd": 1
+  },
+  {
+   "fieldname": "flow_source",
+   "fieldtype": "Select",
+   "label": "Flow from",
+   "options": "docstatus\nworkflow",
+   "default": "docstatus",
+   "description": "workflow = the site's active Frappe Workflow on this DocType; docstatus = Draft, Submitted, Cancelled."
+  },
+  {
+   "fieldname": "workflow",
+   "fieldtype": "Data",
+   "label": "Workflow",
+   "description": "The Workflow name when flow_source is workflow."
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "draft\nconfirmed\nnot_backed\nchanged",
+   "default": "draft",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "evidence_json",
+   "fieldtype": "JSON",
+   "label": "Evidence",
+   "read_only": 1,
+   "description": "From her activity snapshot. Empty on generic work parts."
+  },
+  {
+   "fieldname": "transitions",
+   "fieldtype": "Table",
+   "label": "Steps",
+   "options": "Jarvis Work Part Transition"
+  },
+  {
+   "fieldname": "nodes",
+   "fieldtype": "Table",
+   "label": "How the agent helps",
+   "options": "Jarvis Work Part Node"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}
