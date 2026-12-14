@@ -199,8 +199,19 @@ def set_routine_enabled(name: str, enabled: int | str | bool) -> dict:
 	read renewed is kept, and the screen shows ``watch.text``. Refusals made before any read
 	(the app is not on the agent or not connected, the caps) still raise as before."""
 	from jarvis.agents import trigger_apps
+	from jarvis.agents.creation import practice
 
-	routine_store.set_enabled(name, _truthy(enabled), owner=frappe.session.user)
+	user = frappe.session.user
+	agent, owner, now_on = frappe.db.get_value(ROUTINE, name, ["agent", "routine_owner", "enabled"]) or (None, None, 0)
+	hold = practice.hold_of(practice.held_state(agent), name, now_on) if agent and owner == user else None
+	if hold is not None:
+		# A draft agent, or a live one with new routines to practise: the switch says "include it
+		# in the practice". The routine itself stays off, so nothing runs before it is live and practised.
+		practice.set_included(agent, name, _truthy(enabled))
+		out = get_routine(name)
+		out["data"]["watch"] = None
+		return out
+	routine_store.set_enabled(name, _truthy(enabled), owner=user)
 	watch = trigger_apps.take_watch(name)
 	out = get_routine(name)
 	out["data"]["watch"] = watch
@@ -821,7 +832,14 @@ def _routine_dtos(rows: list, user: str) -> list[dict]:
 	names = [r.name for r in rows]
 	steps = _steps_of(names)
 	last = _last_runs(names, user)
-	return [_routine_dto(r, steps.get(r.name, []), last.get(r.name), user) for r in rows]
+	from jarvis.agents.creation import practice
+
+	states = {a: practice.held_state(a) for a in {r.agent for r in rows if r.routine_owner == user}}
+	out = [_routine_dto(r, steps.get(r.name, []), last.get(r.name), user) for r in rows]
+	for dto in out:
+		# "practice": {included} while the routine waits for the practice run, else None
+		dto["practice"] = practice.hold_of(states.get(dto["agent"]), dto["name"], dto["enabled"]) if dto["is_owner"] else None
+	return out
 
 
 def _schedule_words(row) -> str:

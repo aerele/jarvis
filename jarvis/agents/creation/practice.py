@@ -125,7 +125,11 @@ def start(agent: str) -> dict:
 	missing = plan.missing_apps(rows)
 	if missing:
 		link = plan.app_connect(missing[0])
-		data["error"] = {"message": _("Connect {0} first, a routine needs it.").format(link["label"]), "app_connect": link}
+		users = [r["title"] for r in rows if r.get("enabled") and missing[0] in (r.get("apps") or [])]
+		data["error"] = {
+			"message": _("Connect {0} first: {1}.").format(link["label"], ", ".join(users) + (" needs it" if len(users) == 1 else " need it")),
+			"app_connect": link,
+		}
 		frappe.db.set_value(AGENT, agent, "practice_json", json.dumps(data, default=str))
 		return report(agent)
 	failures = []
@@ -167,21 +171,63 @@ def mark(agent: str, routine: str, verdict: str) -> dict:
 
 def turn_off(agent: str, routine: str) -> dict:
 	"""This routine will not be switched on at go live; the plan keeps it off too."""
+	set_included(agent, routine, False)
+	return report(agent)
+
+
+def set_included(agent: str, routine: str, on: bool) -> None:
+	"""Put a routine in the practice (and so in what goes on at go live) or take it out. The
+	routine itself stays off: a draft never runs it, a live agent switches it on when the practice
+	passes. Putting one IN clears its verdict and locks a draft's chat until it is practised."""
 	row = _own_draft(agent)
 	data = _data(row)
-	item = _item(data, routine)
-	item["enabled"] = False
+	item = next((i for i in data["routines"] if i.get("routine") == routine), None)
+	if item is None:
+		if not on:
+			return
+		item = {"key": "", "routine": routine, "run": "", "verdict": "", "enabled": False}
+		data["routines"].append(item)
+	item["enabled"] = bool(on)
 	item["verdict"] = ""
+	if on:
+		item["run"] = ""
+		item["error"] = ""
+		if not cint(row.needs_practice):
+			frappe.db.set_value(AGENT, agent, "needs_practice", 1)
 	_save(agent, data)
 	for setup in _setups_for(agent, frappe.session.user):
 		rows = plan.load(setup)
 		hit = [p for p in rows if p.get("routine") == routine]
 		for p in hit:
-			p["enabled"] = False
+			p["enabled"] = bool(on)
 		if hit:
 			setup.plan_json = json.dumps(rows, default=str)
 			setup.save()
-	return report(agent)
+
+
+def held_state(agent: str) -> dict | None:
+	"""``None`` when the agent's routines switch on and off as usual. Otherwise ``{draft, items}``:
+	a draft agent (its routines never run, the switch only means "include in the practice") or a live
+	agent with new routines still to practise. ``items`` maps routine -> practice item."""
+	row = frappe.db.get_value(AGENT, agent, ["is_draft", "needs_practice", "practice_json"], as_dict=True)
+	if not row:
+		return None
+	data = _data(row)
+	draft = bool(cint(row.is_draft))
+	if not draft and not (cint(row.needs_practice) and not is_passed(row.practice_json)):
+		return None
+	return {"draft": draft, "items": {i["routine"]: i for i in data["routines"] if i.get("routine")}}
+
+
+def hold_of(state: dict | None, routine: str, enabled: int) -> dict | None:
+	"""``{included}`` when this routine waits for the practice, else ``None``. A live agent's routine
+	that is already ON runs as usual; only an OFF one in the practice waits."""
+	if not state:
+		return None
+	item = state["items"].get(routine)
+	if not state["draft"] and (item is None or cint(enabled)):
+		return None
+	return {"included": bool(item and item.get("enabled"))}
 
 
 def _item(data: dict, routine: str) -> dict:

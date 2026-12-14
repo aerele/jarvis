@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import frappe
 
-from jarvis.agents import api_agents, door, runner
+from jarvis.agents import api_agents, api_routines, door, runner, triggers
 from jarvis.agents.creation import api, create, practice
 from jarvis.agents.creation import engine as engine_mod
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
@@ -248,3 +248,115 @@ class TestReportShowsWhatItWouldSend(PracticeCase):
 		with _as(OWNER), patch("jarvis.agents.api_routines.run_dto", return_value={"steps": [], "test": {"changes": []}}):
 			practice.start(agent)
 			self.assertIsNone(practice.report(agent)["routines"][0]["would_send"])
+
+
+class TestOffRowsAndLiveAddTo(PracticeCase):
+	"""A routine switched off in the final check is still made and linked; add-to on a live agent
+	asks for practice and shows it on the routine."""
+
+	def make_with_off_gmail_row(self) -> str:
+		parts = [
+			_make_part(OWNER, key="je", title="Journal Entry"),
+			_make_part(OWNER, key="purchase_invoice", title="Purchase Invoice", doctype="Purchase Invoice"),
+		]
+		setup = _make_setup(
+			OWNER,
+			parts,
+			identity_json=json.dumps({"agent_name": "Off row helper"}),
+			answers_json=json.dumps({"never": ["Never pay"], "never_confirmed": True}),
+		)
+		with _as(OWNER):
+			engine_mod.set_plan(setup.name, [{"key": "purchase_invoice", "enabled": False}])
+			return create.create(setup.name)["agent"]
+
+	def test_a_routine_switched_off_in_the_final_check_is_saved_off_and_linked(self):
+		"""Skipping an OFF row would leave the person no way to turn it on later."""
+		agent = self.make_with_off_gmail_row()
+		linked = {r.work_part: r.routine for r in frappe.get_doc(DOCTYPE, agent).work_parts}
+		self.assertEqual(len(linked), 2)
+		self.assertTrue(all(linked.values()))
+		items = {i["routine"]: i for i in json.loads(frappe.db.get_value(DOCTYPE, agent, "practice_json"))["routines"]}
+		self.assertEqual(sorted(i["enabled"] for i in items.values()), [False, True])
+		for routine in linked.values():
+			self.assertEqual(frappe.db.get_value("Jarvis Routine", routine, "enabled"), 0)
+		with _as(OWNER):
+			titles = {r["title"] for r in api_routines.list_routines(agent)["data"]}
+		self.assertEqual(len(titles), 2)
+
+	def test_add_to_never_drops_an_existing_off_routine(self):
+		agent = self.make_with_off_gmail_row()
+		before = {r.work_part: r.routine for r in frappe.get_doc(DOCTYPE, agent).work_parts}
+		invoice = _make_part(OWNER, key="si", title="Sales Invoice", doctype="Sales Invoice")
+		setup = _make_setup(
+			OWNER,
+			[*[frappe.get_doc("Jarvis Work Part", n) for n in before], invoice],
+			identity_json=json.dumps({"agent_name": "x"}),
+			answers_json=json.dumps({"add_to": agent, "never": ["Never pay"], "never_confirmed": True}),
+		)
+		with _as(OWNER):
+			create.create(setup.name)
+		after = {r.work_part: r.routine for r in frappe.get_doc(DOCTYPE, agent).work_parts}
+		self.assertEqual({k: after[k] for k in before}, before)
+		self.assertEqual(len(after), 3)
+
+	def test_adding_to_a_live_agent_marks_the_new_routine_as_needing_practice(self):
+		agent = self.made_agent()
+		frappe.db.set_value(DOCTYPE, agent, {"is_draft": 0, "needs_practice": 0, "practice_json": ""})
+		invoice = _make_part(OWNER, key="si", title="Sales Invoice", doctype="Sales Invoice")
+		setup = _make_setup(
+			OWNER,
+			[invoice],
+			identity_json=json.dumps({"agent_name": "x"}),
+			answers_json=json.dumps({"add_to": agent, "never": ["Never pay"], "never_confirmed": True}),
+		)
+		with _as(OWNER):
+			create.create(setup.name)
+			new = self.routines(agent)[-1]
+			self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "needs_practice"), 1)
+			self.assertEqual(frappe.db.get_value("Jarvis Routine", new, "enabled"), 0)
+			dto = next(r for r in api_routines.list_routines(agent)["data"] if r["name"] == new)
+			self.assertEqual(dto["practice"], {"included": True})
+			# the switch means "in the practice"; the routine itself stays off until practice passes
+			off = api_routines.set_routine_enabled(new, 0)["data"]
+			self.assertEqual((off["practice"], off["enabled"]), ({"included": False}, 0))
+			on = api_routines.set_routine_enabled(new, 1)["data"]
+			self.assertEqual((on["practice"], on["enabled"]), ({"included": True}, 0))
+			practice.start(agent)
+			self.assertEqual(frappe.db.get_value("Jarvis Routine", new, "enabled"), 0)
+			practice.mark(agent, new, "right")
+		self.assertEqual(frappe.db.get_value("Jarvis Routine", new, "enabled"), 1)
+		self.assertIsNone(
+			next(r for r in self._listed(agent) if r["name"] == new)["practice"]
+		)
+
+	def _listed(self, agent):
+		with _as(OWNER):
+			return api_routines.list_routines(agent)["data"]
+
+
+class TestDraftToggle(PracticeCase):
+	def test_switching_a_draft_routine_on_includes_it_in_the_practice_and_never_runs_it(self):
+		"""A 417 on a draft left the practice gate with no way to include a routine."""
+		agent = self.made_agent()
+		routine = self.routines(agent)[0]
+		with _as(OWNER):
+			practice.turn_off(agent, routine)
+			self.assertTrue(practice.report(agent)["chat_open"])
+			out = api_routines.set_routine_enabled(routine, 1)
+			self.assertEqual(out["data"]["practice"], {"included": True})
+			self.assertEqual(out["data"]["enabled"], 0)
+			self.assertFalse(practice.report(agent)["chat_open"])
+			self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "needs_practice"), 1)
+			# the routine would be due, but the scheduler only starts routines that are switched on
+			frappe.db.set_value("Jarvis Routine", routine, {"trigger_type": "schedule", "cron": "* * * * *", "next_run_at": "2000-01-01 00:00:00"})
+			runner.start.reset_mock()
+			triggers.run_due_routines()
+			runner.start.assert_not_called()
+			self.assertEqual(api_routines.set_routine_enabled(routine, 0)["data"]["practice"], {"included": False})
+			self.assertTrue(practice.report(agent)["chat_open"])
+
+	def test_another_person_cannot_switch_it(self):
+		agent = self.made_agent()
+		routine = self.routines(agent)[0]
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			api_routines.set_routine_enabled(routine, 1)

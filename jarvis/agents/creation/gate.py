@@ -81,7 +81,11 @@ def _apps_connected(rows: list) -> list[dict]:
 	out = []
 	for app in missing:
 		link = plan.app_connect(app)
-		item = _item(f"APPS:{app}", False, _("Connect {0}, a routine needs it.").format(link["label"]))
+		users = [r["title"] for r in rows if r.get("enabled") and app in (r.get("apps") or [])]
+		words = (_("Connect {0}: {1} needs it.") if len(users) == 1 else _("Connect {0}: {1} need it.")).format(
+			link["label"], ", ".join(users)
+		)
+		item = _item(f"APPS:{app}", False, words)
 		item["app_connect"] = link
 		out.append(item)
 	return out

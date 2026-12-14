@@ -249,6 +249,7 @@ class TestGateHard(CreationCase):
 		row = next(r for r in result["hard"] if r["id"].startswith("APPS") and not r["ok"])
 		self.assertEqual(row["app_connect"], link)
 		self.assertFalse(result["passed"])
+		self.assertEqual(row["message"], "Connect Gmail: Prepare Purchase Invoice drafts needs it.")
 		with patch("jarvis.agents.agent_apps.connected_apps", return_value=[{"key": "gmail"}]):
 			self.assertTrue(self.gate_items(setup)["passed"])
 
