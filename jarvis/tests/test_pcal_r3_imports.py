@@ -48,7 +48,7 @@ STUBS = {
 	"jarvis.payment_calendar.shadow.run_unit": {"n": 1, "night": "2026-12-10", "retry": True},
 }
 STUB_FILES = ("jobs.py", "shadow.py")
-RETIREMENT_PATCH = "jarvis.patches.v2_35_retire_payment_calendar_v1"
+RETIREMENT_PATCH = "jarvis.patches.v2_37_retire_payment_calendar_v1"
 
 
 class TestPaymentCalendarImports(TestCase):
