@@ -1102,8 +1102,19 @@ class TestSilentForgetting(DraftFillsCase):
 		)
 		self._save(self.terms_b, pattern=name)
 		self.assertEqual(self._outcomes(), [("Pending", None)])
-		draft_fills.daily_housekeeping()
-		self.assertEqual(self._outcomes(), [("Expired", None)])
+		# daily_housekeeping is a real scheduler job: unscoped by design (it expires or
+		# deletes rows for the WHOLE site, not just this test's) and commits as it goes.
+		# Neither belongs in a test: no-op its commit, and undo everything it touched
+		# (real rows it may have swept up included) the moment the assertion below has
+		# read it, before tearDown's own cleanup commit.
+		sp = "test_housekeeping_guard"
+		frappe.db.savepoint(sp)
+		try:
+			with mock.patch.object(frappe.db, "commit"):
+				draft_fills.daily_housekeeping()
+			self.assertEqual(self._outcomes(), [("Expired", None)])
+		finally:
+			frappe.db.rollback(save_point=sp)
 
 	def test_a_document_saved_outside_jarvis_settles_nothing(self):
 		name = self._finding("sell-customer-payment-terms", self.customer, self.terms_a)
@@ -1189,14 +1200,21 @@ class TestSkillCleanup(DraftFillsCase):
 
 		filled = self._approved_a("sell-group-payment-terms", self.group, self.terms_a)
 		frappe.db.set_value(JLP, filled, "materialized_skill", None)
+		# _finalize_autofill_handled is unscoped by design (a real scheduler job must
+		# sweep every matching site pattern, not just this test's): a savepoint undoes
+		# anything it touched, including a real non-test pattern it could sweep up,
+		# before tearDown's cleanup commits whatever is still pending.
+		sp = "test_finalize_guard"
+		frappe.db.savepoint(sp)
 		prev = frappe.flags.jarvis_pattern_engine
 		frappe.flags.jarvis_pattern_engine = True
 		try:
 			self.assertGreaterEqual(compiler._finalize_autofill_handled(), 1)
+			row = frappe.db.get_value(JLP, filled, ["status", "materialized_skill"], as_dict=True)
+			self.assertEqual((row.status, row.materialized_skill), ("Active", None))
 		finally:
 			frappe.flags.jarvis_pattern_engine = prev
-		row = frappe.db.get_value(JLP, filled, ["status", "materialized_skill"], as_dict=True)
-		self.assertEqual((row.status, row.materialized_skill), ("Active", None))
+			frappe.db.rollback(save_point=sp)
 
 
 class TestAutofillAdmin(DraftFillsCase):
