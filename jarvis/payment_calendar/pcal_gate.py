@@ -26,6 +26,7 @@ from frappe.core.doctype.server_script.server_script_utils import get_server_scr
 from frappe.core.doctype.user_permission.user_permission import get_user_permissions
 from frappe.desk.query_report import has_unrestricted_read_access
 from frappe.permissions import get_allowed_docs_for_doctype, get_role_permissions
+from pypika.terms import Parameter
 from rq.timeouts import JobTimeoutException
 
 from jarvis import permission_hooks
@@ -305,12 +306,15 @@ def ledger_scoped(company: str | None, actor: str, *, lock: bool = False) -> boo
 		return False
 	if company is None and not lock:
 		# Boot needs the party type on each permission row, without a second query.
-		query = """
-			SELECT p.`allow`, p.applicable_for, t.name AS ledger_party_type
-			FROM `tabUser Permission` p LEFT JOIN `tabParty Type` t
-				ON t.name = p.`allow` AND t.account_type IN ('Payable', 'Receivable')
-			WHERE p.user = %s
-		"""
+		permission = frappe.qb.DocType("User Permission")
+		party_type = frappe.qb.DocType("Party Type")
+		query = (
+			frappe.qb.from_(permission)
+			.left_join(party_type)
+			.on((party_type.name == permission.allow) & party_type.account_type.isin(SIDES))
+			.select(permission.allow, permission.applicable_for, party_type.name.as_("ledger_party_type"))
+			.where(permission.user == Parameter("%s"))
+		).get_sql()
 	else:
 		query = """
 			SELECT `allow`, for_value, applicable_for, hide_descendants
@@ -469,12 +473,21 @@ def _foreign_master_masks(company, side, build_version, conn):
 	hidden = party_master_masks(foreign)
 	if not hidden:
 		return ()
-	rows = select(
-		f"SELECT 1 FROM `tab{DOCTYPE_OPEN_ITEM}` FORCE INDEX (company_build_party) "
-		"WHERE company = %s AND build_version = %s AND party_type = %s AND side = %s LIMIT 1",
-		(company, build_version, foreign, side),
-		conn=conn,
+	item = frappe.qb.DocType(DOCTYPE_OPEN_ITEM)
+	bind = Parameter("%s")
+	query = (
+		frappe.qb.from_(item)
+		.force_index("company_build_party")
+		.select(1)
+		.where(
+			(item.company == bind)
+			& (item.build_version == bind)
+			& (item.party_type == bind)
+			& (item.side == bind)
+		)
+		.limit(1)
 	)
+	rows = select(query.get_sql(), (company, build_version, foreign, side), conn=conn)
 	return hidden if rows else ()
 
 

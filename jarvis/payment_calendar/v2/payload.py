@@ -14,7 +14,6 @@ import frappe
 
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE
 from jarvis.payment_calendar.v2 import constants, masks
-from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
 from jarvis.payment_calendar.v2.money import money, nadd, nsub
 
 if TYPE_CHECKING:
@@ -244,9 +243,6 @@ def list_payload(
 	party_masks = masks.party_field_masks(entry["masked"])
 	row_masks = masks.row_master_masks(side.capitalize(), rows, party_masks[0])
 	if row_masks:
-		if sort == "party":
-			# The page order could expose a party value that the row must hide.
-			raise TemporarilyUnavailable
 		entry["masked"].extend(masks.field_payload(row_masks))
 		party_masks[0].update(field.doctype for field in row_masks)
 		hidden["party"] = sorted(

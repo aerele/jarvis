@@ -54,7 +54,9 @@
 									{{ __("Sort by") }}
 									<select
 										:value="list?.sort ?? selection.sort ?? 'outstanding'"
-										:disabled="!list?.rows"
+										:disabled="
+											!list?.rows && error?.code !== 'party_sort_masked'
+										"
 										@change="chooseSort($event.target)"
 									>
 										<option

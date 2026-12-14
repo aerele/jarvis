@@ -363,6 +363,35 @@ describe("Payment Calendar v2 list dialog", () => {
 		expect(text()).toContain("Showing 1–3 of 3");
 	});
 
+	it("lets the user choose a different sort when party names are hidden", async () => {
+		const page = fixture("F40");
+		getList
+			.mockResolvedValueOnce({
+				ok: false,
+				code: "party_sort_masked",
+				state: "invalid",
+				retryable: false,
+			})
+			.mockResolvedValueOnce({
+				...page,
+				data: { ...page.data, sort: "date", order: "asc" },
+			});
+		await show({ args: { ...request, sort: "party" } });
+		expect(dialog().querySelector("[role=alert]").textContent).toContain(
+			"You cannot sort by Party because some party names are hidden. Choose a different sort."
+		);
+		expect(button("Retry")).toBeUndefined();
+		expect(sort().disabled).toBe(false);
+		expect(sort().querySelector('[value="party"]').disabled).toBe(true);
+
+		sort().value = "date";
+		sort().dispatchEvent(new Event("change", { bubbles: true }));
+		await flushPromises();
+		expect(getList.mock.lastCall[0]).toMatchObject({ sort: "date", order: "asc" });
+		expect(dialog().querySelector("[role=alert]")).toBeNull();
+		expect(sort().value).toBe("date");
+	});
+
 	it.each([
 		["F60", false],
 		["F61", false],
