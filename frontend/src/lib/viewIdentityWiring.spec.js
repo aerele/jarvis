@@ -220,4 +220,19 @@ describe("client view identity wiring", () => {
 			/v-if="\s*hasCurrentMessageSnapshot\s*&&\s*toolOpen\[item\.row\.name\]\s*"/
 		);
 	});
+
+	it("'Use it' on a pattern suggestion dismisses only its own card, not every pending one", () => {
+		// jarvis.learning.draft_fills: one chat can hold several pending cards
+		// (a batch or plan); "Use it" must not discard the ones it was not clicked
+		// on (regression for the card reviewer's finding on this function).
+		const fn = body(
+			desktop,
+			"async function sendPatternSuggestion(",
+			'provide("jvSendToJarvis"'
+		);
+		expect(fn).toContain("visiblePendingActions.value.find((p) => p.token === token)");
+		expect(fn).not.toMatch(/for\s*\(\s*const\s+\w+\s+of\s+(visiblePendingActions|pending)/);
+		expect(desktop).toContain('<PatternFillsNote\n\t\t\t\t\t\t\t\tv-if="cardOfItem(pa)"');
+		expect(desktop).toContain(':token="pa.token"');
+	});
 });

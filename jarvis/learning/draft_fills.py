@@ -355,7 +355,7 @@ def _header_field(spec: dict, doctype: str) -> str | None:
 		field = spec["field"]
 		try:
 			return field if frappe.get_meta(doctype).has_field(field) else None
-		except Exception:
+		except frappe.DoesNotExistError:
 			return None
 	if isinstance(targets, dict):
 		field = targets.get(doctype)
@@ -383,7 +383,7 @@ def _row_table(spec: dict, doctype: str) -> tuple[str, str] | None:
 		return None
 	try:
 		df = frappe.get_meta(doctype).get_field(table)
-	except Exception:
+	except frappe.DoesNotExistError:
 		return None
 	if not df or not df.options or not _meta_has(df.options, spec["row_field"]):
 		return None
@@ -393,7 +393,7 @@ def _row_table(spec: dict, doctype: str) -> tuple[str, str] | None:
 def _meta_has(doctype: str, field: str) -> bool:
 	try:
 		return bool(frappe.get_meta(doctype).has_field(field))
-	except Exception:
+	except frappe.DoesNotExistError:
 		return False
 
 
@@ -680,20 +680,61 @@ class _Compute:
 				source = party["defaults"] if master_doctype == party["doctype"] else party["group_defaults"]
 				if source.get(master_field):
 					return True
-		row = ctx.get("row")
-		if row is not None and spec.get("row_field") == "warehouse":
-			item = row.get("item_code")
-			if self.values.get("set_warehouse"):
-				return True  # the draft chose one warehouse for every row
+			# ERPNext's own payment-terms lookup (party.get_payment_terms_template)
+			# falls back to Company.payment_terms after the party and its group:
+			# that default wins too, the same as the party and group ones above.
 			if (
-				item
+				_header_field(spec, self.doctype) == "payment_terms_template"
 				and self.company
-				and frappe.db.get_value(
-					"Item Default", {"parent": item, "company": self.company}, "default_warehouse"
-				)
+				and frappe.db.get_value("Company", self.company, "payment_terms")
 			):
 				return True
+		row = ctx.get("row")
+		if row is not None and spec.get("row_field") == "warehouse":
+			if self.values.get("set_warehouse"):
+				return True  # the draft chose one warehouse for every row
+			item = row.get("item_code")
+			if item and self.company and self._item_default(item, "default_warehouse"):
+				return True
+			if self.company and frappe.db.get_value("Company", self.company, "default_warehouse"):
+				return True  # ERPNext's own last resort (get_item_warehouse_)
+		if row is not None and spec.get("row_field") == "cost_center":
+			# All the doctypes this detector targets are sell-side (_SELL_ROWS), so
+			# ERPNext's own lookup (get_default_cost_center) only ever reads the
+			# SELLING cost center, never the buying one.
+			item = row.get("item_code")
+			if item and self.company and self._item_default(item, "selling_cost_center"):
+				return True
+			if self.company and frappe.db.get_value("Company", self.company, "cost_center"):
+				return True  # ERPNext's own last resort, skipping a header Project's
+				# own cost center (rarer here, and not read elsewhere in this module)
 		return False
+
+	def _item_default(self, item: str, fieldname: str) -> str | None:
+		"""``fieldname``'s value from Item Default, read Item -> Item Group -> Brand
+		(each scoped to ``self.company``), the order ERPNext itself uses
+		(erpnext.stock.get_item_details.get_item_warehouse_ / get_default_cost_center)."""
+		value = frappe.db.get_value(
+			"Item Default", {"parent": item, "parenttype": "Item", "company": self.company}, fieldname
+		)
+		if value:
+			return value
+		item_group, brand = frappe.db.get_value("Item", item, ["item_group", "brand"]) or (None, None)
+		if item_group:
+			value = frappe.db.get_value(
+				"Item Default",
+				{"parent": item_group, "parenttype": "Item Group", "company": self.company},
+				fieldname,
+			)
+			if value:
+				return value
+		if brand:
+			value = frappe.db.get_value(
+				"Item Default", {"parent": brand, "parenttype": "Brand", "company": self.company}, fieldname
+			)
+			if value:
+				return value
+		return None
 
 	def _readable(self, spec: dict, value) -> bool:
 		link = spec.get("link")
@@ -785,21 +826,21 @@ def _named(value, said: str) -> bool:
 
 def _user_text(conversation: str | None, user: str) -> str:
 	"""The user's own recent messages in ``conversation`` (lower case), when the
-	user owns it. Empty for no conversation."""
+	user owns it. Empty for no conversation or no such conversation; anything else
+	(a DB fault) raises, since treating it as "the user said nothing" would let a
+	fill overwrite a value the user actually typed. Every caller is already inside
+	a fail-safe try/except of its own."""
 	if not conversation:
 		return ""
-	try:
-		if frappe.db.get_value("Jarvis Conversation", conversation, "owner") != user:
-			return ""
-		rows = frappe.get_all(
-			"Jarvis Chat Message",
-			filters={"conversation": conversation, "role": "user", "hidden": 0},
-			pluck="content",
-			order_by="creation desc",
-			limit=30,
-		)
-	except Exception:
-		return ""
+	if frappe.db.get_value("Jarvis Conversation", conversation, "owner") != user:
+		return ""  # no such conversation (owner None), or a different owner
+	rows = frappe.get_all(
+		"Jarvis Chat Message",
+		filters={"conversation": conversation, "role": "user", "hidden": 0},
+		pluck="content",
+		order_by="creation desc",
+		limit=30,
+	)
 	return _norm(" \n ".join(r or "" for r in rows))
 
 
