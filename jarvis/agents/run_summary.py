@@ -137,7 +137,7 @@ def _drafts_of(rows: list) -> dict:
 		except (TypeError, ValueError, RecursionError):
 			continue
 		kept = [
-			{"doctype": d["doctype"], "name": d["name"]}
+			{"doctype": d["doctype"], "name": d["name"], **({"creation": d["creation"]} if d.get("creation") else {})}
 			for d in (state.get(DRAFTS_KEY) if isinstance(state, dict) else None) or []
 			if isinstance(d, dict) and isinstance(d.get("doctype"), str) and isinstance(d.get("name"), str)
 		]
