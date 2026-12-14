@@ -6739,9 +6739,9 @@ const clearingHistory = ref(false);
 async function clearAllHistory() {
 	if (
 		!(await confirm({
-			title: "Delete ALL chat history?",
+			title: "Delete your chats?",
 			message: CLEAR_HISTORY_CONFIRM,
-			confirmLabel: "Delete everything",
+			confirmLabel: "Delete my chats",
 			danger: true,
 		}))
 	)

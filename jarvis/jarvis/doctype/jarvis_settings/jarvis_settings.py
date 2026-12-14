@@ -660,9 +660,12 @@ def _switch_or_enqueue(settings, job: str, *, is_switch: bool, **kwargs) -> None
 		llm_switch.begin(job, **kwargs)
 		return
 	run_inline = bool(frappe.flags.in_test or frappe.flags.run_admin_sync_inline)
+	# `short`, not `long`: a worker serves short, then default, then long, so on a bench with few
+	# workers a connect waited behind every scheduled job of every site (live: 232 s). The explicit
+	# timeout keeps the job's own bound; the job id and dedup are unchanged.
 	frappe.enqueue(
 		job,
-		queue="long",
+		queue="short",
 		timeout=ADMIN_SYNC_RQ_TIMEOUT_S,
 		enqueue_after_commit=not run_inline,
 		now=run_inline,
@@ -888,6 +891,25 @@ class JarvisSettings(Document):
 			):
 				self.llm_api_key = api_key_val
 
+	def _refuse_new_kimi_sign_in(self):
+		"""No NEW Kimi sign-in account (see ``pool_serialize.KIMI_SIGNIN_REMOVED_MESSAGE``); a saved
+		one keeps working. Runs in ``validate``, not ``on_update``: here the saved rows still read
+		their OLD encrypted accounts, while after the save both documents read the new ones and the
+		comparison would see no difference."""
+		from jarvis.jarvis.pool_serialize import new_kimi_subscription_errors
+
+		if not self.get("models"):
+			return
+		before = self.get_doc_before_save()
+		if before is None and not self.is_new():
+			# A save path that skipped the "before" load (a background job, flags): read the saved
+			# rows, so a Kimi sign-in that is already saved is never taken for a new one.
+			# Single doctype, fresh read of the stored rows; this is validate, before the new rows land.
+			before = frappe.get_single("Jarvis Settings")
+		errors = new_kimi_subscription_errors(self, before)
+		if errors:
+			frappe.throw("<br>".join(errors), title="LLM Configuration")
+
 	def _note_unset_zero_means_off(self):
 		"""Remember which zero-means-off fields are unset, so on_update can drop their rows.
 
@@ -915,6 +937,7 @@ class JarvisSettings(Document):
 		self._note_unset_zero_means_off()
 		self._preserve_agent_catalog_state()
 		self._guard_admin_only_fields()
+		self._refuse_new_kimi_sign_in()
 		# #731: a genuine ON -> OFF flip of the wiki toggle enqueues a container
 		# scrub in on_update. Capture the change here, the same way
 		# llm_auth_mode_changed is captured below: has_value_changed compares the
@@ -1591,6 +1614,18 @@ class JarvisSettings(Document):
 			return False
 		return bool(compute_proxy_active(self)) != bool(getattr(before, "proxy_active", 0))
 
+	def _needs_switch_hold(self) -> bool:
+		"""Whether this pool push must wait behind an ``llm_switch`` hold (open replies finish, chats
+		are told, then the container is recreated). A native tenant never needs one: it has no
+		proxy <-> direct leg to switch, and the runtime applies a pool save, a reorder and a new
+		primary by hot reload, with no restart (confirmed live 2026-11-25: a reorder held every
+		send for minutes and no restart followed)."""
+		from jarvis.native_runtime import is_native_pool
+
+		if is_native_pool(self):
+			return False
+		return bool(self._is_pool_switch() or self._primary_changed())
+
 	def _primary_changed(self) -> bool:
 		"""True when THIS save changes the FIRST enabled model of an already-
 		serving pool (admin-v2#629). The fleet renders the first model as the
@@ -1808,7 +1843,7 @@ class JarvisSettings(Document):
 		_switch_or_enqueue(
 			self,
 			"jarvis.jarvis.doctype.jarvis_settings.jarvis_settings._enqueued_sync_via_admin_pool",
-			is_switch=self._is_pool_switch() or self._primary_changed(),
+			is_switch=self._needs_switch_hold(),
 			# A teardown push carries its own job id. Sharing the ordinary one
 			# would let dedup drop it behind an already-queued normal sync, and
 			# the surviving job would run WITHOUT converge_teardown, hit the

@@ -21,7 +21,6 @@ The ERPNext computations themselves are tested upstream.
 from __future__ import annotations
 
 import contextlib
-import unittest
 from datetime import date as _date
 from unittest.mock import patch
 
@@ -29,6 +28,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
+from jarvis.tests import _erpnext_masters as masters
 from jarvis.tools.get_balance_on import get_balance_on
 from jarvis.tools.get_customer_outstanding import get_customer_outstanding
 from jarvis.tools.get_exchange_rate import get_exchange_rate
@@ -171,6 +171,18 @@ class TestScanBarcode(FrappeTestCase):
 # ---------------------------------------------------------------------
 
 
+def _lookup(answers):
+	"""A ``frappe.db.get_value`` stand-in that answers only the (doctype, field)
+	pairs a test names. Any other lookup gets None, so a wrong lookup fails the test."""
+
+	def get_value(doctype, name, field=None, *args, **kwargs):
+		if isinstance(field, list):
+			return {f: answers.get((doctype, f)) for f in field}
+		return answers.get((doctype, field))
+
+	return get_value
+
+
 class TestGetBalanceOn(FrappeTestCase):
 	def test_rejects_when_no_account_or_party(self):
 		with self.assertRaises(InvalidArgumentError):
@@ -193,7 +205,7 @@ class TestGetBalanceOn(FrappeTestCase):
 		with (
 			_all_exist(),
 			patch("erpnext.accounts.utils.get_balance_on", return_value=10.0) as helper,
-			patch("frappe.db.get_value", return_value="USD"),
+			patch("frappe.db.get_value", side_effect=_lookup({("Account", "account_currency"): "USD"})),
 		):
 			out = get_balance_on(account="_T-Acct")
 		self.assertIs(helper.call_args.kwargs["in_account_currency"], True)
@@ -205,7 +217,7 @@ class TestGetBalanceOn(FrappeTestCase):
 			with (
 				_all_exist(),
 				patch("erpnext.accounts.utils.get_balance_on", return_value=10.0) as helper,
-				patch("frappe.db.get_value", return_value="INR"),
+				patch("frappe.db.get_value", side_effect=_lookup({("Company", "default_currency"): "INR"})),
 			):
 				out = get_balance_on(account="_T-Acct", company="_T-Co", in_account_currency=flag)
 			self.assertIs(helper.call_args.kwargs["in_account_currency"], False, flag)
@@ -217,7 +229,7 @@ class TestGetBalanceOn(FrappeTestCase):
 			with (
 				_all_exist(),
 				patch("erpnext.accounts.utils.get_balance_on", return_value=10.0) as helper,
-				patch("frappe.db.get_value", return_value="USD"),
+				patch("frappe.db.get_value", side_effect=_lookup({("Account", "account_currency"): "USD"})),
 			):
 				get_balance_on(account="_T-Acct", in_account_currency=flag)
 			self.assertIs(helper.call_args.kwargs["in_account_currency"], True, flag)
@@ -251,45 +263,235 @@ class TestGetBalanceOn(FrappeTestCase):
 		lookup.assert_called_once_with("Customer", "_T-Cust", "_T-Co")
 		self.assertEqual(out["currency"], "USD")
 
-	def test_party_currency_lookup_failure_gives_null(self):
+	def test_company_basis_without_company_takes_the_accounts_company(self):
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
+			patch(
+				"frappe.db.get_value",
+				side_effect=_lookup(
+					{("Account", "company"): "_T-Co", ("Company", "default_currency"): "INR"}
+				),
+			) as lookup,
+		):
+			out = get_balance_on(account="_T-Acct", in_account_currency=False)
+		self.assertEqual(out["currency"], "INR")
+		account_reads = [c for c in lookup.call_args_list if c.args and c.args[0] == "Account"]
+		self.assertEqual(len(account_reads), 1, "the account facts are read in one query")
+
+	def test_party_balance_with_company_on_company_basis_is_the_company_currency(self):
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
+			patch("frappe.db.get_value", side_effect=_lookup({("Company", "default_currency"): "INR"})),
+		):
+			out = get_balance_on(
+				party_type="Customer", party="_T-Cust", company="_T-Co", in_account_currency=False
+			)
+		self.assertEqual(out["currency"], "INR")
+		self.assertIsNone(out["currency_note"])
+
+	def test_party_balance_without_company_carries_a_currency_note(self):
+		with _all_exist(), patch("erpnext.accounts.utils.get_balance_on", return_value=5.0):
+			out = get_balance_on(party_type="Customer", party="_T-Cust")
+		self.assertIsNotNone(out["currency_note"])
+		self.assertIn("company", out["currency_note"])
+
+	def test_account_balance_has_no_currency_note(self):
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
+			patch("frappe.db.get_value", side_effect=_lookup({("Account", "account_currency"): "USD"})),
+		):
+			out = get_balance_on(account="_T-Acct")
+		self.assertIsNone(out["currency_note"])
+
+	def test_non_group_account_in_a_foreign_currency_has_no_currency_note(self):
+		answers = {
+			("Account", "account_currency"): "USD",
+			("Account", "company"): "_T-Co",
+			("Company", "default_currency"): "INR",
+		}
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
+			patch("frappe.db.get_value", side_effect=_lookup(answers)),
+		):
+			out = get_balance_on(account="_T-Acct")
+		self.assertEqual(out["currency"], "USD")
+		self.assertIsNone(out["currency_note"])
+
+	def test_empty_account_currency_falls_back_to_the_company_currency(self):
+		answers = {
+			("Account", "account_currency"): None,
+			("Account", "company"): "_T-Co",
+			("Company", "default_currency"): "INR",
+		}
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
+			patch("frappe.db.get_value", side_effect=_lookup(answers)),
+		):
+			out = get_balance_on(account="_T-Acct")
+		self.assertEqual(out["currency"], "INR")
+		self.assertIsNone(out["currency_note"])
+
+	def test_party_currency_lookup_failure_gives_null_and_is_logged(self):
 		with (
 			_all_exist(),
 			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
 			patch("erpnext.accounts.party.get_party_account_currency", side_effect=frappe.ValidationError),
+			patch("frappe.log_error") as log_error,
 		):
 			out = get_balance_on(party_type="Customer", party="_T-Cust", company="_T-Co")
 		self.assertIsNone(out["currency"])
+		self.assertIn("could not be determined", out["currency_note"])
+		log_error.assert_called_once()
+		self.assertEqual(log_error.call_args.kwargs["title"], "jarvis.get_balance_on.currency_lookup")
+		self.assertIn(
+			"party_type=Customer party=_T-Cust company=_T-Co", log_error.call_args.kwargs["message"]
+		)
+
+	def test_failed_error_log_write_still_gives_the_degraded_result_and_a_trace(self):
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
+			patch("erpnext.accounts.party.get_party_account_currency", side_effect=frappe.ValidationError),
+			patch("frappe.get_traceback", return_value="TB-MARK"),
+			patch("frappe.log_error", side_effect=RuntimeError("log insert failed")),
+			patch("frappe.logger") as logger,
+		):
+			out = get_balance_on(party_type="Customer", party="_T-Cust", company="_T-Co")
+		self.assertIsNone(out["currency"])
+		self.assertIn("could not be determined", out["currency_note"])
+		logger.return_value.exception.assert_called_once()
+		self.assertIn("_T-Cust", str(logger.return_value.exception.call_args))
+		self.assertIn("TB-MARK", logger.return_value.exception.call_args.args)
+
+	def test_a_logger_that_cannot_open_its_file_still_gives_the_degraded_result(self):
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
+			patch("erpnext.accounts.party.get_party_account_currency", side_effect=frappe.ValidationError),
+			patch("frappe.log_error", side_effect=RuntimeError("log insert failed")),
+			patch("frappe.logger", side_effect=OSError("read-only logs")),
+		):
+			out = get_balance_on(party_type="Customer", party="_T-Cust", company="_T-Co")
+		self.assertIsNone(out["currency"])
+		self.assertIn("could not be determined", out["currency_note"])
+
+	def test_group_account_with_a_blank_account_currency_carries_a_currency_note(self):
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
+			patch(
+				"frappe.db.get_value",
+				side_effect=_lookup(
+					{
+						("Account", "is_group"): 1,
+						("Account", "account_currency"): None,
+						("Account", "company"): "_T-Co",
+						("Company", "default_currency"): "INR",
+					}
+				),
+			),
+		):
+			out = get_balance_on(account="_T-Group")
+		self.assertIn("group account", out["currency_note"])
+		self.assertEqual(out["currency"], "INR")
+
+	def test_group_account_in_company_currency_has_no_currency_note(self):
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
+			patch(
+				"frappe.db.get_value",
+				side_effect=_lookup(
+					{
+						("Account", "is_group"): 1,
+						("Account", "account_currency"): "INR",
+						("Account", "company"): "_T-Co",
+						("Company", "default_currency"): "INR",
+					}
+				),
+			),
+		):
+			out = get_balance_on(account="_T-Group")
+		self.assertIsNone(out["currency_note"])
+
+	def test_group_account_on_company_basis_has_no_currency_note(self):
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
+			patch(
+				"frappe.db.get_value",
+				side_effect=_lookup(
+					{
+						("Account", "is_group"): 1,
+						("Account", "account_currency"): "USD",
+						("Account", "company"): "_T-Co",
+						("Company", "default_currency"): "INR",
+					}
+				),
+			),
+		):
+			out = get_balance_on(account="_T-Group", in_account_currency=False)
+		self.assertIsNone(out["currency_note"])
+		self.assertEqual(out["currency"], "INR")
+
+	def test_group_account_in_a_foreign_currency_carries_a_currency_note(self):
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
+			patch(
+				"frappe.db.get_value",
+				side_effect=_lookup(
+					{
+						("Account", "is_group"): 1,
+						("Account", "account_currency"): "USD",
+						("Account", "company"): "_T-Co",
+						("Company", "default_currency"): "INR",
+					}
+				),
+			),
+		):
+			out = get_balance_on(account="_T-Group")
+		self.assertIn("group account", out["currency_note"])
+		self.assertEqual(out["currency"], "USD")
 
 
 class TestGetBalanceOnCurrencyBasis(FrappeTestCase):
 	"""A USD account with two GL Entries booked at 83 / 85: ERPNext sums the account
 	currency columns by default and the company currency columns when asked."""
 
-	COMPANY = "_J2A Failure Kind Co"
-	ACCOUNT = "_JBO USD Debtors - JBO"
+	COMPANY = masters.COMPANY
+	ACCOUNT = f"_JBO USD Debtors - {masters.ABBR}"
 
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()
 		frappe.set_user("Administrator")
-		if not frappe.db.exists("Company", cls.COMPANY):
-			raise unittest.SkipTest("test company missing on this site")
-		frappe.get_doc(
-			{
-				"doctype": "Account",
-				"name": cls.ACCOUNT,
-				"account_name": "_JBO USD Debtors",
-				"company": cls.COMPANY,
-				"account_currency": "USD",
-				"account_type": "Receivable",
-				"root_type": "Asset",
-				"report_type": "Balance Sheet",
-				"is_group": 0,
-			}
-		).db_insert()
+		masters.clear_cache_after_rollback(cls)
+		masters.ensure_fiscal_years("2026-06-18", "2026-06-30")
+		company = masters.ensure_ledger_company()
+		cls.COMPANY = company
+		cls.ACCOUNT = f"_JBO USD Debtors - {masters.ABBR}"
+		if not frappe.db.exists("Account", cls.ACCOUNT):
+			frappe.get_doc(
+				{
+					"doctype": "Account",
+					"account_name": "_JBO USD Debtors",
+					"company": company,
+					"account_currency": "USD",
+					"account_type": "Receivable",
+					"root_type": "Asset",
+					"report_type": "Balance Sheet",
+					"is_group": 0,
+				}
+			).db_insert()
 		gl = {
 			"account": cls.ACCOUNT,
-			"company": cls.COMPANY,
+			"company": company,
 			"account_currency": "USD",
 			"posting_date": "2026-06-18",
 			"is_cancelled": 0,

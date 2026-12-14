@@ -99,6 +99,7 @@ from jarvis.chat.generated_media import (
 	limit_terminal_media_urls,
 	strip_media_lines_with_count,
 )
+from jarvis.chat.runtime_notices import is_runtime_notice
 from jarvis.chat.steps import (
 	display_line,
 	is_preamble_step,
@@ -1014,6 +1015,11 @@ class RelayMux:
 			elif failed:
 				raw = {"kind_hint": "failed_final", "failure_detail": lane.failure_detail}
 			else:
+				if is_runtime_notice(text):
+					# The runtime's model-switch notice rode the final frame in place of the reply:
+					# never the answer. What streamed is; else nothing, and finalize fills the reply
+					# from the transcript (usage.run_answer_text).
+					text = lane.stream_text or None
 				# Not a failed-final. The pump will detect the MEDIA marker,
 				# step-strip the reply, then redact it once, then may need to
 				# re-show text the live view had hidden - BEFORE the terminal -

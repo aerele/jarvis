@@ -16,10 +16,10 @@ name: CI
 #     takes FRAPPE_BRANCH / PYTHON_VERSION / NODE_MAJOR build-args) and mirror develop's
 #     container job here.
 #
-#   - Sharded 4 ways (matrix below), like develop, but WITHOUT a prebaked image: every
-#     shard rebuilds the ~6 min bench from scratch, so this trades 4x build-minutes for a
-#     roughly halved wall-clock. That trade is only worth taking because jarvis is a PUBLIC
-#     repo where Actions minutes are free; on a billed repo the from-scratch rebuild x4
+#   - Sharded 8 ways (matrix below), without a prebaked image. Each
+#     shard rebuilds the ~6 min bench from scratch, so this trades 8x build-minutes for a
+#     shorter wall-clock. That trade is only worth taking because jarvis is a PUBLIC
+#     repo where Actions minutes are free; on a billed repo the from-scratch rebuild x8
 #     would be the wrong call. The real fix (fast AND cheap) is a prebaked :v15 image per
 #     the note above — add it and each shard's setup becomes a cheap pull like develop's.
 #     This line measures no coverage (see the test step); develop enforces the floor.
@@ -311,10 +311,10 @@ jobs:
       # Never fail-fast: the default cancels surviving shards on the first failure, so you
       # see one broken shard instead of all of them (a cancelled leg also reports neutral,
       # hiding a real regression). Each shard rebuilds the bench from scratch — see the
-      # header comment for why that x4 cost is acceptable on this public repo.
+      # header comment for why that build cost is acceptable on this public repo.
       fail-fast: false
       matrix:
-        # Shards are cut by measured TIME, not by test count (jarvis/ci/shard_split.py).
+        # The suite is split 8 ways by measured TIME, not by test count (jarvis/ci/shard_split.py).
         # Frappe's own splitter weights each test FILE by its `def test_` count, and test cost
         # is far from uniform: on 2026-10-31 (531 files, ~14k tests, ~67 min of tests) the
         # count split gave est. [17.5, 27.6, 11.5, 10.4] min, the holiday-touch files all
@@ -322,9 +322,9 @@ jobs:
         # contiguous in frappe's file order, so no file gains new neighbours. At 6 shards the
         # time split estimates a 12.0 min slowest shard, for 2 more from-scratch bench builds.
         #
-        # If you change this list, --total-builds in the test step and the shard-count guard
-        # in the `coverage` job move with it.
-        shard: [1, 2, 3, 4]
+        # The shard count lives in two places, this matrix list and the `-eq` guard in the
+        # `coverage` job. The test step reads `strategy.job-total`.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
 
     services:
       mariadb:
@@ -470,7 +470,7 @@ jobs:
             echo "${apps}" | grep -q "\"${a}\"" || { echo "missing app: ${a}"; exit 1; }
           done
 
-      - name: Run tests (shard ${{ matrix.shard }} of 4)
+      - name: Run tests (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         working-directory: frappe-bench
         run: |
           # gevent: needed by jarvis/realtime/handlers.py (socketio_backend=python) and its
@@ -498,7 +498,7 @@ jobs:
             --site jarvis-ci.test run-parallel-tests \
             --app jarvis \
             --build-number ${{ matrix.shard }} \
-            --total-builds 4
+            --total-builds ${{ strategy.job-total }}
 
       - name: Verify v15 landed costs with India Compliance
         if: matrix.shard == 1
@@ -530,11 +530,25 @@ jobs:
             bench --site jarvis-lcv-ci.test run-tests --module "jarvis.tests.${module}"
           done
 
-  # The coverage floor cannot be enforced inside a shard: each one exercises roughly a
-  # quarter of the code, so all four would "fail" the gate. Combine the four data files,
+  # One stable required check for the whole matrix, whatever the shard count. The rulesets
+  # require this name, so changing the matrix never needs a ruleset edit. `always()` (not
+  # `!cancelled()`): a skipped required check counts as passed, so outside a draft release PR
+  # this job must never be skipped. The draft condition is the same one every other job uses.
+  tests-all:
+    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft && contains(fromJSON('["version-15", "version-16"]'), github.base_ref)) }}
+    runs-on: ubuntu-latest
+    needs: tests
+    timeout-minutes: 5
+    steps:
+      - name: Every test shard passed
+        run: |
+          [ "${{ needs.tests.result }}" = "success" ] || { echo "::error::a test shard did not pass (tests: ${{ needs.tests.result }})"; exit 1; }
+
+  # The coverage floor cannot be enforced inside a shard: each one exercises roughly an
+  # eighth of the code, so all eight would "fail" the gate. Combine the eight data files,
   # then gate once. `needs: tests` against a matrix runs this only when EVERY leg
   # succeeded, so a failing shard surfaces as one honest test failure, not that plus a
-  # bogus coverage failure from the missing quarter.
+  # bogus coverage failure from the missing shard.
   coverage:
     # Never runs on this line: the shards measure no coverage (see the test step). The job
     # stays so the required `coverage` check exists; a skipped job satisfies it and takes no
@@ -573,14 +587,14 @@ jobs:
         run: |
           echo "shard data files:"; ls -l
 
-          # Guard 1: every shard must have UPLOADED. Keep this count in step with the
-          # matrix list in the tests job above (shard: [1, 2, 3, 4]).
+          # Guard 1: every shard must have UPLOADED. This count and the matrix list in the
+          # tests job above move together.
           found=$(ls coverage-data-* 2>/dev/null | wc -l)
-          [ "${found}" -eq 4 ] || { echo "expected 4 shard files, got ${found}"; exit 1; }
+          [ "${found}" -eq 8 ] || { echo "expected 8 shard files, got ${found}"; exit 1; }
 
           # Guard 2: every shard must have been READ. `coverage combine` is not
           # all-or-nothing: per file it catches the error, warns, and carries on, raising
-          # only when NOTHING combined. So one unreadable shard silently drops a quarter and
+          # only when NOTHING combined. So one unreadable shard silently drops its data and
           # --fail-under then judges a partial dataset. Treat any warning as fatal.
           out=$(coverage combine coverage-data-* 2>&1); rc=$?
           echo "${out}"

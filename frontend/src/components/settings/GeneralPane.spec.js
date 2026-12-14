@@ -63,7 +63,7 @@ vi.mock("@/stores/shell", () => ({
 	}),
 }));
 
-// Shared so the Reset-onboarding tests can drive the danger confirm's answer.
+// Shared so the workspace action tests can drive the confirm's answer.
 const { confirmMock } = vi.hoisted(() => ({ confirmMock: vi.fn() }));
 vi.mock("@/composables/useConfirm", () => ({
 	useConfirm: () => ({ confirm: confirmMock }),
@@ -314,12 +314,21 @@ describe("GeneralPane Status badge, admin seat", () => {
 	});
 });
 
-describe("GeneralPane Reset onboarding button", () => {
-	function resetBtn(w) {
-		return w
-			.findAll(".stub-button")
-			.find((b) => b.attributes("data-label") === "Reset to onboarding");
+it("stacks the three workspace action rows below the sm breakpoint", async () => {
+	const w = await mountAs({ admin: true });
+	for (const label of ["Reset workspace", "Delete my chats", "Erase and start over"]) {
+		const row = w.get(`[data-label="${label}"]`).element.parentElement;
+		expect([...row.classList], label).toEqual(
+			expect.arrayContaining(["flex-col", "sm:flex-row"])
+		);
 	}
+	w.unmount();
+});
+
+describe("GeneralPane Erase and start over button", () => {
+	const eraseButton = '[data-label="Erase and start over"]';
+	const description =
+		"Permanently delete this workspace's content for every user: chats, skills, macros, triggers, approvals, learned patterns, My Preferences, wiki pages and dashboards. Saved Payment Calendar views are reset. This also removes the connection and AI setup, then opens the setup wizard. Uploaded files and the subscription are kept. This cannot be undone.";
 
 	beforeEach(() => {
 		confirmMock.mockReset();
@@ -327,28 +336,26 @@ describe("GeneralPane Reset onboarding button", () => {
 		api.resetOnboarding.mockImplementation(() => Promise.resolve({ ok: true }));
 	});
 
-	it("is offered to an admin and hidden from a member", async () => {
-		const wAdmin = await mountAs({ admin: true });
-		expect(buttonLabels(wAdmin)).toContain("Reset to onboarding");
-		const wMember = await mountAs({ admin: false });
-		expect(buttonLabels(wMember)).not.toContain("Reset to onboarding");
+	it("shows the erase action and its scope to a System Manager", async () => {
+		const w = await mountAs({ admin: true });
+		expect(w.find(eraseButton).exists()).toBe(true);
+		expect(w.text()).toContain("Erase workspace and start over");
+		expect(w.text().replace(/\s+/g, " ")).toContain(description);
 	});
 
-	// The backend (dev.reset_onboarding) is only_for("System Manager"), stricter
-	// than the sibling Reset workspace. A Jarvis-Admin-only seat (is_jarvis_admin
-	// but not is_system_manager) must NOT see this button, or it 403s as a dead
-	// control. It still sees the rest of the danger zone (gated on isSM).
-	it("is hidden from a Jarvis-Admin-only seat that the backend would reject", async () => {
-		const w = await mountAs({ admin: false, jarvisAdmin: true });
-		expect(buttonLabels(w)).not.toContain("Reset to onboarding");
-		// The danger zone itself renders for this seat — only this stricter button is gone.
-		expect(buttonLabels(w)).toContain("Reset workspace");
+	it.each([
+		["a Jarvis Admin", { admin: false, jarvisAdmin: true }],
+		["a member", { admin: false }],
+	])("hides the erase action from %s", async (_role, roles) => {
+		const w = await mountAs(roles);
+		expect(w.find(eraseButton).exists()).toBe(false);
+		expect(buttonLabels(w)).toContain("Delete my chats");
 	});
 
 	it("does nothing when the danger confirm is dismissed", async () => {
 		confirmMock.mockResolvedValue(false);
 		const w = await mountAs({ admin: true });
-		await resetBtn(w).trigger("click");
+		await w.get(eraseButton).trigger("click");
 		await flushPromises();
 		expect(confirmMock).toHaveBeenCalledTimes(1);
 		expect(api.resetOnboarding).not.toHaveBeenCalled();
@@ -357,24 +364,42 @@ describe("GeneralPane Reset onboarding button", () => {
 	it("full-wipes only after the confirm is accepted", async () => {
 		confirmMock.mockResolvedValue(true);
 		const w = await mountAs({ admin: true });
-		await resetBtn(w).trigger("click");
+		await w.get(eraseButton).trigger("click");
 		await flushPromises();
 		// The danger confirm must have been the gate, and the call is the
 		// CLI-matching full reset (wipe_data=true), not connection-only.
 		expect(confirmMock).toHaveBeenCalledTimes(1);
-		expect(confirmMock.mock.calls[0][0]).toMatchObject({ danger: true });
+		expect(confirmMock).toHaveBeenCalledWith({
+			title: "Erase the workspace for all users?",
+			message: description,
+			confirmLabel: "Erase and start over",
+			danger: true,
+		});
 		expect(api.resetOnboarding).toHaveBeenCalledWith(true);
+		expect(toast.success).toHaveBeenCalledWith("Workspace content erased. Starting setup.");
 		// The success reload to /jarvis/onboarding is exercised in the browser
 		// flow review — jsdom makes window.location.assign non-stubbable.
 	});
+
+	it("shows the erase error when the request fails without a message", async () => {
+		confirmMock.mockResolvedValue(true);
+		api.resetOnboarding.mockRejectedValueOnce(new Error());
+		const w = await mountAs({ admin: true });
+		await w.get(eraseButton).trigger("click");
+		await flushPromises();
+		expect(toast.error).toHaveBeenCalledWith("Could not erase the workspace.");
+	});
 });
 
-describe("GeneralPane Reset workspace, data wipe option", () => {
+describe("GeneralPane Reset workspace", () => {
+	const resetButton = '[data-label="Reset workspace"]';
+	const admins = [
+		["a System Manager", { admin: true }],
+		["a Jarvis Admin", { admin: false, jarvisAdmin: true }],
+	];
+
 	async function openResetForm(w) {
-		await w
-			.findAll(".stub-button")
-			.find((b) => b.attributes("data-label") === "Reset workspace")
-			.trigger("click");
+		await w.get(resetButton).trigger("click");
 		await flushPromises();
 	}
 
@@ -390,34 +415,52 @@ describe("GeneralPane Reset workspace, data wipe option", () => {
 		delete Element.prototype.scrollIntoView;
 	});
 
-	it("offers the data wipe to a System Manager", async () => {
-		const w = await mountAs({ admin: true });
-		await openResetForm(w);
-		expect(w.text()).toContain("Also delete workspace content");
-		expect(w.text()).toContain("Also disconnect AI model connections");
+	it.each(admins)("puts the reset under Troubleshooting for %s", async (_role, roles) => {
+		const w = await mountAs(roles);
+		const headings = w.findAll("h3");
+		const reset = w.get(resetButton);
+		const precedingHeadings = headings.filter(
+			(h) =>
+				h.element.compareDocumentPosition(reset.element) & Node.DOCUMENT_POSITION_FOLLOWING
+		);
+		expect(precedingHeadings.at(-1)?.text()).toBe("Troubleshooting");
+		expect(headings.at(-1)?.text()).toBe("Danger zone");
+		expect(reset.attributes("data-theme")).toBe("gray");
+		expect(w.text().replace(/\s+/g, " ")).toContain(
+			"Deletes this workspace's container and creates a new one with the same settings, then reconnects automatically. Use it when chat is stuck or does not connect. Chat stops for everyone in this workspace while it runs, usually a few minutes. Chats, skills, macros and AI models are kept, because they are stored on your site, not in the container. The subscription is also kept. Saved Payment Calendar views are reset."
+		);
 	});
 
-	// The server (request_workspace_reset) refuses wipe_data from a Jarvis Admin who
-	// is not a System Manager, so that seat keeps the plain reset and no wipe option.
-	it("hides the data wipe from a Jarvis-Admin-only seat but keeps the plain reset", async () => {
-		const w = await mountAs({ admin: false, jarvisAdmin: true });
-		await openResetForm(w);
-		expect(w.text()).not.toContain("Also delete workspace content");
-		expect(w.text()).toContain("Also disconnect AI model connections");
+	it("hides Troubleshooting and its reset from a member", async () => {
+		const w = await mountAs({ admin: false });
+		expect(w.findAll("h3").map((h) => h.text())).not.toContain("Troubleshooting");
+		expect(w.find(resetButton).exists()).toBe(false);
 	});
 
-	it("never sends wipe_data from a Jarvis-Admin-only seat", async () => {
-		confirmMock.mockResolvedValue(true);
-		const w = await mountAs({ admin: false, jarvisAdmin: true });
-		await openResetForm(w);
-		const submit = w
-			.findAll(".stub-button")
-			.filter((b) => b.attributes("data-label") === "Reset workspace");
-		await submit[0].trigger("click");
-		await flushPromises();
-		expect(api.requestWorkspaceReset).toHaveBeenCalledTimes(1);
-		expect(api.requestWorkspaceReset.mock.calls[0][1]).toMatchObject({ wipeData: false });
-	});
+	it.each(admins)(
+		"offers no destructive options and sends only the reason for %s",
+		async (_role, roles) => {
+			confirmMock.mockResolvedValue(true);
+			const w = await mountAs(roles);
+			await openResetForm(w);
+			expect(w.get(resetButton).attributes("data-theme")).toBe("gray");
+			expect(w.find('input[type="checkbox"]').exists()).toBe(false);
+			expect(w.text()).not.toContain("Also delete workspace content");
+			expect(w.text()).not.toContain("Also disconnect AI model connections");
+			await w.get("textarea").setValue("Chat does not connect.");
+			await w.get(resetButton).trigger("click");
+			await flushPromises();
+			expect(confirmMock).toHaveBeenCalledWith({
+				title: "Reset workspace?",
+				message:
+					"This deletes the workspace's container and creates a new one with the same settings. Chat stops for everyone in this workspace until it reconnects, usually in a few minutes. Chats, skills, macros and AI models are kept. Saved Payment Calendar views are reset. If chat asks you to sign in to your AI account again, open Settings > AI models.",
+				confirmLabel: "Reset workspace",
+				danger: false,
+			});
+			expect(api.requestWorkspaceReset.mock.calls).toEqual([["Chat does not connect."]]);
+			w.unmount();
+		}
+	);
 });
 
 describe("GeneralPane, Context section", () => {
