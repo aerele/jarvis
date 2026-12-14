@@ -55,8 +55,11 @@
 									<select
 										:value="list?.sort ?? selection.sort ?? 'outstanding'"
 										:disabled="
-											!list?.rows && error?.code !== 'party_sort_masked'
+											!list?.rows &&
+											error?.code !== 'party_sort_masked' &&
+											!recoveringMaskedSort
 										"
+										:aria-disabled="recoveringMaskedSort || undefined"
 										@change="chooseSort($event.target)"
 									>
 										<option
@@ -280,6 +283,7 @@ const {
 	error,
 	pending,
 	refreshFailed,
+	recoveringMaskedSort,
 	selection,
 	side,
 	tabsResult,

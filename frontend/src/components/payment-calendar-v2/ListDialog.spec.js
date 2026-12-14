@@ -392,6 +392,84 @@ describe("Payment Calendar v2 list dialog", () => {
 		expect(sort().value).toBe("date");
 	});
 
+	it("keeps sort focus when Date replaces a masked Party sort", async () => {
+		const page = fixture("F40");
+		let resolvePage;
+		getList
+			.mockResolvedValueOnce({
+				ok: false,
+				code: "party_sort_masked",
+				state: "invalid",
+				retryable: false,
+			})
+			.mockImplementationOnce(() => new Promise((resolve) => (resolvePage = resolve)));
+		await show({ args: { ...request, sort: "party" } });
+		const select = sort();
+		select.focus();
+		expect(document.activeElement).toBe(select);
+
+		select.value = "date";
+		select.dispatchEvent(new Event("change", { bubbles: true }));
+		await nextTick();
+		// Chrome drops focus if the select becomes disabled. jsdom does not.
+		expect(select.disabled).toBe(false);
+
+		select.value = "outstanding";
+		select.dispatchEvent(new Event("change", { bubbles: true }));
+		expect(getList).toHaveBeenCalledTimes(2);
+		resolvePage({ ...page, data: { ...page.data, sort: "date", order: "asc" } });
+		await flushPromises();
+		expect(document.activeElement).toBe(select);
+		expect(select.value).toBe("date");
+		expect(dialog().querySelectorAll("tbody tr")).toHaveLength(3);
+	});
+
+	it("keeps sort focus and blocks another sort while Date is calculating", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const calculating = fixture("F45");
+		const page = fixture("F40");
+		getList
+			.mockResolvedValueOnce({
+				ok: false,
+				code: "party_sort_masked",
+				state: "invalid",
+				retryable: false,
+			})
+			.mockResolvedValueOnce({
+				...calculating,
+				data: { ...calculating.data, sort: "date", order: "asc" },
+			})
+			.mockResolvedValueOnce({
+				...page,
+				data: { ...page.data, sort: "date", order: "asc" },
+			});
+		await show({ args: { ...request, sort: "party" } });
+		const select = sort();
+		select.focus();
+		select.value = "date";
+		select.dispatchEvent(new Event("change", { bubbles: true }));
+		await flushPromises();
+		expect(text()).toContain("Calculating… 42%");
+		expect(select.disabled).toBe(false);
+
+		select.value = "outstanding";
+		select.dispatchEvent(new Event("change", { bubbles: true }));
+		expect(getList).toHaveBeenCalledTimes(2);
+		expect(getList).toHaveBeenNthCalledWith(2, {
+			...request,
+			page_size: 25,
+			sort: "date",
+			order: "asc",
+		});
+		expect(document.activeElement).toBe(select);
+
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(getList).toHaveBeenCalledTimes(3);
+		expect(getList.mock.calls[2]).toEqual(getList.mock.calls[1]);
+		expect(document.activeElement).toBe(select);
+		expect(select.value).toBe("date");
+	});
+
 	it.each([
 		["F60", false],
 		["F61", false],
