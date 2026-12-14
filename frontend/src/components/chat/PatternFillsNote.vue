@@ -2,12 +2,13 @@
 // PatternFillsNote - the "filled from a pattern" block on a create card (classic confirm card
 // and draft card). Lists the values Behavioural Learning filled into this document
 // (card.pattern_fills, sealed with the card) and the ones it only suggests
-// (card.pattern_suggestions: price list and other values that change the amount).
+// (card.pattern_suggestions: price list and other values that change the amount, and
+// any value that differs from the draft's own and is not known to be copied).
 //
 //   filled:    [zap] "Payment Terms: LRN Net 45 · Used on 30 of the last 30 invoices for ABC"
 //              [Save as default] -> inline confirm -> save_pattern_default
-//              Fills only empty fields. A fill with `replaces` (older cards) took the
-//              place of a value: "(replaces Net 30)". [Don't fill] brings that back.
+//              Fills an empty field, or replaces a value Jarvis copied from a past record.
+//              A fill with `replaces` shows "(replaces Net 30)"; [Don't fill] brings that back.
 //   matched:   [check] "Payment Terms: LRN Net 45 · Used on 30 of the last 30 invoices for ABC"
 //              (card.pattern_matches: the draft already had the finding's value,
 //              often copied by Jarvis from past invoices; nothing was filled, so

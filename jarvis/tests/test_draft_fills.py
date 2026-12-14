@@ -714,6 +714,40 @@ class TestUseRowsNeverBlockDeletes(DraftFillsCase):
 		self.assertFalse(frappe.db.exists("ToDo", todo.name))
 
 
+class TestQuietFailuresAreLogged(DraftFillsCase):
+	def _logged(self, title):
+		return frappe.db.count("Error Log", {"method": title})
+
+	def test_an_unreadable_card_settles_nothing_and_says_so(self):
+		before = self._logged("draft fills: card JSON unreadable")
+		self.assertEqual(draft_fills.card_fills("{not json"), [])
+		self.assertEqual(self._logged("draft fills: card JSON unreadable"), before + 1)
+		self.assertEqual(draft_fills.card_fills(None), [])  # no card: not an error
+		self.assertEqual(self._logged("draft fills: card JSON unreadable"), before + 1)
+
+	def test_a_failed_compute_names_the_draft(self):
+		with mock.patch.object(draft_fills._Compute, "run", side_effect=RuntimeError("boom")):
+			self.assertEqual(draft_fills.compute_fills("Sales Invoice", {}, "Administrator", "conv-x"), [])
+		log = frappe.get_all(
+			"Error Log",
+			filters={"method": "draft fills: compute failed"},
+			fields=["error"],
+			order_by="creation desc",
+			limit=1,
+		)[0]
+		self.assertIn("doctype=Sales Invoice", log.error)
+		self.assertIn("conversation=conv-x", log.error)
+
+	def test_parse_keeps_valid_falsy_json(self):
+		from jarvis.chat.draft_fills_api import _parse
+
+		self.assertEqual(_parse("0", "d"), 0)
+		self.assertEqual(_parse("[]", "d"), [])
+		self.assertEqual(_parse("null", "d"), "d")
+		self.assertEqual(_parse("{bad", "d"), "d")
+		self.assertEqual(_parse(None, "d"), "d")
+
+
 class TestSaveDefault(DraftFillsCase):
 	def test_writes_the_customer_default(self):
 		name = self._finding("sell-customer-payment-terms", self.customer, self.terms_a)
@@ -874,7 +908,7 @@ class TestSilentForgetting(DraftFillsCase):
 		self.assertFalse(frappe.db.get_value(JLP, name, "autofill_forgotten_value"))
 
 	def test_changed_rows_without_a_document_do_not_count(self):
-		"""Rows marked Changed before the fix (no saved document) are not counted."""
+		"""Changed rows with no saved document (``document`` unset) are not counted."""
 		name = self._weak()
 		for n in (1, 2):
 			self._park(name, user=self._user(n))
@@ -998,7 +1032,7 @@ class TestSilentForgetting(DraftFillsCase):
 
 
 class TestSkillCleanup(DraftFillsCase):
-	"""Phase 4: auto-fill patterns stay out of the pushed "apply silently" skill."""
+	"""Auto-fill patterns stay out of the pushed "apply silently" skill."""
 
 	def _approved_a(self, detector_id, antecedent, consequent):
 		return self._finding(

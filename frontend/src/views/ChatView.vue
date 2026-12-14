@@ -7805,8 +7805,8 @@ const activeAction = computed(() =>
 );
 const actionFor = computed(() => (activeAction.value ? _cardMessage.value.name : null));
 // Behavioural Learning fills for the in-chat create draft (jarvis.learning.draft_fills):
-// fetched whenever the draft's doctype / values change, shown under the summary as
-// as filled from a pattern. On Create, apply_action fills only the shown fields the person
+// fetched whenever the draft's doctype / values change and shown under the summary as
+// "filled from a pattern". On Create, apply_action fills only the shown fields the person
 // kept (keptActionFills): one they turned off with "Don't fill", or one that was
 // never shown (a value they cleared), stays blank.
 const actionFills = ref(null);

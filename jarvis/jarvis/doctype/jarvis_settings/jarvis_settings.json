@@ -610,7 +610,7 @@
    "fieldtype": "Check",
    "label": "Auto-fill Drafts From Behavioural Learning",
    "default": "1",
-   "description": "When someone drafts a document in chat, fill empty fields from Behavioural Learning findings (marked 'From pattern'). Price list and tax are offered, never filled on their own. Readers treat an unset value as ON."
+   "description": "When someone drafts a document in chat, fill empty fields (or replace a value copied from a past document) from Behavioural Learning findings (marked 'From pattern'). Price list and tax are offered, never filled on their own. Readers treat an unset value as ON."
   },
   {
    "fieldname": "personalise_col",

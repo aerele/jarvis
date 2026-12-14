@@ -79,9 +79,9 @@ def get_creation_context(
 	"""Field map + the most similar existing records, to decide a create from.
 
 	``limit`` defaults to 1: the newest similar record, in full, is enough to
-	learn the shape, and Behavioural Learning fills the values it has learned
-	(``jarvis.learning.draft_fills``) into empty fields, and suggests it where a
-	value copied from that record differs.
+	learn the shape. Behavioural Learning (``jarvis.learning.draft_fills``) fills
+	the values it has learned into empty fields, and replaces a value the agent
+	only copied from that record when a live finding differs.
 	Ask for more only when one record is not enough.
 
 	``context`` is what the agent already knows about the record - keyed by

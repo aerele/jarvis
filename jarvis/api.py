@@ -5413,6 +5413,28 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# R2-2, send_email/run_method/create_custom_skill/update_wiki) parks a
 		# described-intent card via _pending_preview: nothing runs until Confirm.
 		#
+		# Behavioural Learning fills (jarvis.learning.draft_fills): a proposed create of a
+		# supported doctype gets its empty fields filled (and a value the agent only copied
+		# from a past record replaced) from past-data findings, HERE, before the trial run and the seal, so the trial validates the filled values, the
+		# seal covers them and Confirm writes them. The card carries the markers
+		# ("From pattern") and the suggest-only values. Never in a shared chat (the
+		# drafter and the confirmer can differ) or on a structure write. Never raises.
+		_pattern_filled, _pattern_suggested, _pattern_matched = [], [], []
+		# The values as proposed, before any fill: the one-approval key below must match the
+		# reply's own (unfilled) proposal, or a save of its twin draft is refused (#777).
+		_proposed_values = args.get("values") if isinstance(args, dict) else None
+		if tool == "create_doc" and not _guarded and not shared_permit:
+			from jarvis.learning import draft_fills
+
+			# Set by actions_api for the in-chat draft's Create: those fills were already applied
+			# there and are only tracked here.
+			draft_filled = frappe.flags.get("jarvis_draft_pattern_filled")
+			if draft_filled is not None:
+				_pattern_filled = list(draft_filled)
+			else:
+				args, _pattern_filled, _pattern_suggested, _pattern_matched = draft_fills.apply_to_create(
+					args, conv, frappe.session.user
+				)
 		# Resolved HERE, before the trial run, because a write that offers "Approve & run" is
 		# not a draft card (``draft_card.wanted`` below and in the refusal path).
 		# "Approve & run" offer (skill "Approve & run the plan", design §3.3): if the
@@ -5430,26 +5452,6 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# invite an approve-a-NEVER-tool click. A NEVER first write parks as an ordinary
 		# card with no run offer.
 		# Never on a structure card: confirming it must not also open an approved run.
-		# Behavioural Learning fills (jarvis.learning.draft_fills): a proposed create of a
-		# supported doctype gets its empty fields filled from past-data findings, HERE,
-		# before the trial run and the seal, so the trial validates the filled values, the
-		# seal covers them and Confirm writes them. The card carries the markers
-		# ("From pattern") and the suggest-only values. Never in a shared chat (the
-		# drafter and the confirmer can differ) or on a structure write. Never raises.
-		_pattern_filled, _pattern_suggested, _pattern_matched = [], [], []
-		# The values as proposed, before any fill: the one-approval key below must match the
-		# reply's own (unfilled) proposal, or a save of its twin draft is refused (#777).
-		_proposed_values = args.get("values") if isinstance(args, dict) else None
-		if tool == "create_doc" and not _guarded and not shared_permit:
-			from jarvis.learning import draft_fills
-
-			draft_filled = frappe.flags.get("jarvis_draft_pattern_filled")
-			if draft_filled is not None:
-				_pattern_filled = list(draft_filled)
-			else:
-				args, _pattern_filled, _pattern_suggested, _pattern_matched = draft_fills.apply_to_create(
-					args, conv, frappe.session.user
-				)
 		skill_docname, skill_slug = (
 			_resolve_approve_run_offer(conv)
 			if tool in _SKILL_AUTORUN_COVERED and not _guarded and not shared_permit
