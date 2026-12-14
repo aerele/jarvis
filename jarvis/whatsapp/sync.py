@@ -128,7 +128,9 @@ def _apply_template(item: dict) -> bool:
 	key = f"{item['name']}:{item['language']}"
 	if not frappe.db.exists(TEMPLATE_DT, key):
 		return False
-	field, value = ("status", item["value"]) if item["kind"] == "template_status" else ("category", item["value"])
+	field, value = (
+		("status", item["value"]) if item["kind"] == "template_status" else ("category", item["value"])
+	)
 	changes = {field: value}
 	if item.get("reason") and item["reason"] != "NONE":
 		changes["reason"] = item["reason"]
@@ -192,6 +194,8 @@ def _orphan_key(wamid: str) -> str:
 
 def _local_time(epoch) -> str:
 	try:
-		return str(convert_utc_to_system_timezone(datetime.fromtimestamp(int(epoch), tz=UTC)).replace(tzinfo=None))
+		return str(
+			convert_utc_to_system_timezone(datetime.fromtimestamp(int(epoch), tz=UTC)).replace(tzinfo=None)
+		)
 	except (TypeError, ValueError, OverflowError):
 		return str(now_datetime())

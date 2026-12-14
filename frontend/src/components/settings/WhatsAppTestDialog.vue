@@ -2,9 +2,18 @@
 	<Dialog v-model="show" :options="{ title: `Send test: ${template?.name || ''}` }">
 		<template #body-content>
 			<div class="jv-scroll-overlay flex max-h-[60vh] flex-col gap-4 overflow-y-auto pr-2">
-				<p class="whitespace-pre-wrap rounded-lg bg-surface-gray-2 p-3 font-sans text-p-sm text-ink-gray-8">{{ body }}</p>
-				<FormControl v-model="to" type="text" label="Send to" placeholder="+91 99999 00000"
-					description="A WhatsApp number with its country code." />
+				<p
+					class="whitespace-pre-wrap rounded-lg bg-surface-gray-2 p-3 font-sans text-p-sm text-ink-gray-8"
+				>
+					{{ body }}
+				</p>
+				<FormControl
+					v-model="to"
+					type="text"
+					label="Send to"
+					placeholder="+91 99999 00000"
+					description="A WhatsApp number with its country code."
+				/>
 				<FormControl
 					v-for="(_, i) in values"
 					:key="i"
@@ -12,13 +21,21 @@
 					type="text"
 					:label="`Value for {{${i + 1}}}`"
 				/>
-				<p v-if="hasDocument" class="text-p-sm text-ink-gray-5">A one-page sample PDF is attached.</p>
+				<p v-if="hasDocument" class="text-p-sm text-ink-gray-5">
+					A one-page sample PDF is attached.
+				</p>
 			</div>
 		</template>
 		<template #actions>
 			<div class="flex items-center justify-end gap-2">
 				<Button label="Cancel" :disabled="sending" @click="show = false" />
-				<Button variant="solid" label="Send test" :loading="sending" :disabled="!complete" @click="sendTest" />
+				<Button
+					variant="solid"
+					label="Send test"
+					:loading="sending"
+					:disabled="!complete"
+					@click="sendTest"
+				/>
 			</div>
 		</template>
 	</Dialog>
@@ -62,7 +79,12 @@ async function sendTest() {
 	sending.value = true;
 	try {
 		const { template } = props;
-		await whatsappSendTest({ template: template.name, language: template.language, params: values.value, to: to.value });
+		await whatsappSendTest({
+			template: template.name,
+			language: template.language,
+			params: values.value,
+			to: to.value,
+		});
 		toast.success("Test message sent");
 		emit("sent");
 		show.value = false;

@@ -20,12 +20,20 @@ const countries = [
 	{ country: "Kuwait", code: "965" },
 ];
 const box = (wrapper) => wrapper.findComponent({ name: "Combobox" });
-const labels = (wrapper) => box(wrapper).props("options").map((o) => o.label);
+const labels = (wrapper) =>
+	box(wrapper)
+		.props("options")
+		.map((o) => o.label);
 
 describe("CountryPicker", () => {
 	it("offers No default first, and leaves out places without a dialling code", () => {
 		const wrapper = mount(CountryPicker, { props: { countries } });
-		expect(labels(wrapper)).toEqual(["No default", "British Indian Ocean Territory", "India", "Kuwait"]);
+		expect(labels(wrapper)).toEqual([
+			"No default",
+			"British Indian Ocean Territory",
+			"India",
+			"Kuwait",
+		]);
 		expect(box(wrapper).props("modelValue")).toBe("none");
 	});
 
@@ -39,7 +47,11 @@ describe("CountryPicker", () => {
 		const wrapper = mount(CountryPicker, { props: { countries } });
 		box(wrapper).vm.$emit("update:query", "Ind");
 		await wrapper.vm.$nextTick();
-		expect(labels(wrapper).slice(0, 3)).toEqual(["No default", "India", "British Indian Ocean Territory"]);
+		expect(labels(wrapper).slice(0, 3)).toEqual([
+			"No default",
+			"India",
+			"British Indian Ocean Territory",
+		]);
 	});
 
 	it("emits the country name, or an empty value for No default", () => {

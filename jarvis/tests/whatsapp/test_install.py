@@ -50,4 +50,6 @@ class TestOptInField(IntegrationTestCase):
 	def test_it_does_nothing_when_the_field_exists(self):
 		before = frappe.db.count("Custom Field", {"dt": "Contact", "fieldname": install.FIELD})
 		install.ensure_opt_in_field()
-		self.assertEqual(frappe.db.count("Custom Field", {"dt": "Contact", "fieldname": install.FIELD}), before)
+		self.assertEqual(
+			frappe.db.count("Custom Field", {"dt": "Contact", "fieldname": install.FIELD}), before
+		)

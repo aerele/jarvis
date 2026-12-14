@@ -65,7 +65,9 @@ def _contact_name(doc) -> str:
 	if doc.doctype == _SALES:
 		return doc.get("contact_person") or _primary_contact(doc.get("customer"))
 	if doc.get("reference_doctype") == _SALES and doc.get("reference_name"):
-		invoice = frappe.db.get_value(_SALES, doc.reference_name, ["contact_person", "customer"], as_dict=True)
+		invoice = frappe.db.get_value(
+			_SALES, doc.reference_name, ["contact_person", "customer"], as_dict=True
+		)
 		name = invoice and (invoice.contact_person or _primary_contact(invoice.customer))
 		if name:
 			return name

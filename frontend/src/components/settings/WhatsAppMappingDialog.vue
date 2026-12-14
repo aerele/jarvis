@@ -3,10 +3,20 @@
 		<template #body-content>
 			<div class="jv-scroll-overlay flex max-h-[60vh] flex-col gap-4 overflow-y-auto pr-2">
 				<p class="text-p-sm text-ink-gray-6">
-					Choose what fills each value. "Send on WhatsApp" on an invoice then fills them by itself.
+					Choose what fills each value. "Send on WhatsApp" on an invoice then fills them
+					by itself.
 				</p>
-				<p class="whitespace-pre-wrap rounded-lg bg-surface-gray-2 p-3 font-sans text-p-sm text-ink-gray-8">{{ body }}</p>
-				<FormControl v-model="useFor" type="select" label="Offer it first for" :options="PURPOSES" />
+				<p
+					class="whitespace-pre-wrap rounded-lg bg-surface-gray-2 p-3 font-sans text-p-sm text-ink-gray-8"
+				>
+					{{ body }}
+				</p>
+				<FormControl
+					v-model="useFor"
+					type="select"
+					label="Offer it first for"
+					:options="PURPOSES"
+				/>
 				<FormControl
 					v-for="(_, i) in fills"
 					:key="i"
@@ -16,13 +26,21 @@
 					:options="factOptions"
 					:description="examples[i] ? `Example: ${examples[i]}` : ''"
 				/>
-				<p v-if="!fills.length" class="text-p-sm text-ink-gray-5">This template has no values to fill.</p>
+				<p v-if="!fills.length" class="text-p-sm text-ink-gray-5">
+					This template has no values to fill.
+				</p>
 			</div>
 		</template>
 		<template #actions>
 			<div class="flex items-center justify-end gap-2">
 				<Button label="Cancel" :disabled="saving" @click="show = false" />
-				<Button variant="solid" label="Save" :loading="saving" :disabled="!complete" @click="save" />
+				<Button
+					variant="solid"
+					label="Save"
+					:loading="saving"
+					:disabled="!complete"
+					@click="save"
+				/>
 			</div>
 		</template>
 	</Dialog>
@@ -69,7 +87,8 @@ watch(
 	(t) => {
 		const slots = slotCount(body.value);
 		const stored = t?.fills || [];
-		fills.value = stored.length === slots ? [...stored] : Array.from({ length: slots }, () => "");
+		fills.value =
+			stored.length === slots ? [...stored] : Array.from({ length: slots }, () => "");
 		useFor.value = t?.use_for || "";
 	},
 	{ immediate: true }

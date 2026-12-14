@@ -188,9 +188,7 @@ const PdfTemplatesPane = defineAsyncComponent(() =>
 const ConnectorsPane = defineAsyncComponent(() =>
 	import("@/components/settings/ConnectorsPane.vue")
 );
-const WhatsAppPane = defineAsyncComponent(() =>
-	import("@/components/settings/WhatsAppPane.vue")
-);
+const WhatsAppPane = defineAsyncComponent(() => import("@/components/settings/WhatsAppPane.vue"));
 
 // ACCOUNT AND BILLING is the tenant-admin tier (System Manager OR Jarvis Admin,
 // matching the widened require_jarvis_admin endpoints). ADMINISTRATION is

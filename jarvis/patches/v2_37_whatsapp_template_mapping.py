@@ -10,7 +10,9 @@ TEMPLATE_DT = "Jarvis WhatsApp Template"
 
 
 def execute():
-	rows = frappe.get_all(TEMPLATE_DT, filters={"fills": ("is", "not set")}, fields=["name", "template_name", "components"])
+	rows = frappe.get_all(
+		TEMPLATE_DT, filters={"fills": ("is", "not set")}, fields=["name", "template_name", "components"]
+	)
 	for row in rows:
 		guess = mapping.guess(row.template_name, json.loads(row.components or "[]"))
 		frappe.db.set_value(
