@@ -185,6 +185,7 @@
 	flex: 1 1 auto;
 	min-height: 120px;
 	max-width: 100%;
+	container-type: inline-size;
 	overflow: auto;
 	overscroll-behavior: contain;
 	border-top: 1px solid var(--pc-border-soft);
@@ -277,11 +278,21 @@
 	text-underline-offset: 3px;
 }
 
+.pcal-list-dialog .list-empty-cell {
+	padding: 0;
+}
+
+/* Center the message in the scroll box, even when the table is wider. */
 .pcal-list-dialog .list-empty {
-	padding: 28px;
+	position: sticky;
+	inset-inline-start: 0;
+	box-sizing: border-box;
+	max-inline-size: 100cqi;
+	padding: 28px min(28px, 10cqi);
 	color: var(--pc-text-2);
 	text-align: center;
 	white-space: normal;
+	overflow-wrap: anywhere;
 }
 
 .pcal-list-dialog progress {
