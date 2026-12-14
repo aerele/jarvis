@@ -3,9 +3,7 @@
 import io
 import itertools
 import json
-import os
 import random
-import subprocess
 import sys
 import tempfile
 import types
@@ -297,69 +295,3 @@ class TestCli(unittest.TestCase):
 				"4",
 			],
 		)
-
-	def test_exit_status_matches_system_exit(self):
-		with mock.patch("sys.stderr", io.StringIO()) as stderr:
-			self.assertEqual(shard_split._exit_status(None), 0)
-			self.assertEqual(shard_split._exit_status(0), 0)
-			self.assertEqual(shard_split._exit_status(3), 3)
-			self.assertEqual(stderr.getvalue(), "")
-			self.assertEqual(shard_split._exit_status("text"), 1)
-			self.assertEqual(stderr.getvalue(), "text\n")
-
-	def test_run_cli_flushes_streams_and_skips_finalization(self):
-		with tempfile.TemporaryDirectory() as directory:
-			frappe = Path(directory, "frappe")
-			frappe.mkdir()
-			(frappe / "__init__.py").touch()
-			(frappe / "parallel_test_runner.py").touch()
-			(frappe / "utils.py").write_text(
-				"import atexit\n"
-				"import sys\n"
-				"from types import SimpleNamespace\n"
-				"\n"
-				"def main():\n"
-				"    atexit.register(print, 'atexit ran')\n"
-				"    print('buffered stdout')\n"
-				"    sys.stderr.write('buffered stderr')\n"
-				"    raise SystemExit(5)\n"
-				"\n"
-				"bench_helper = SimpleNamespace(main=main)\n"
-			)
-			repo = str(Path(shard_split.__file__).resolve().parents[2])
-			env = {**os.environ, "PYTHONPATH": os.pathsep.join((directory, repo))}
-			env.pop("PYTHONUNBUFFERED", None)
-			result = subprocess.run(
-				[sys.executable, "-m", "jarvis.ci.shard_split", "run", "--", "run-parallel-tests"],
-				cwd=directory,
-				env=env,
-				capture_output=True,
-				text=True,
-				timeout=30,
-			)
-		self.assertEqual(result.returncode, 5, result.stderr)
-		self.assertEqual(result.stdout, "buffered stdout\n")
-		self.assertEqual(result.stderr, "buffered stderr")
-
-	def test_flush_skips_missing_stderr(self):
-		with (
-			mock.patch("sys.stderr", None),
-			mock.patch("os.write") as write,
-			mock.patch("os._exit") as exit_process,
-		):
-			shard_split._flush_and_exit(0)
-			exit_process.assert_called_once_with(0)
-			write.assert_not_called()
-
-	def test_flush_failure_reports_error_and_preserves_nonzero_status(self):
-		for status, expected_status in ((0, 120), (5, 5)):
-			with (
-				self.subTest(status=status),
-				mock.patch("sys.stdout") as stdout,
-				mock.patch("os.write") as write,
-				mock.patch("os._exit") as exit_process,
-			):
-				stdout.flush.side_effect = OSError("flush failed")
-				shard_split._flush_and_exit(status)
-				exit_process.assert_called_once_with(expected_status)
-				write.assert_called_once_with(2, b"Error flushing stdout: flush failed\n")

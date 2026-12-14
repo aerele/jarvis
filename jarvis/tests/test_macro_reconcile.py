@@ -477,7 +477,7 @@ class TestAStepThatEndedWithNoHook(CheckBase):
 			dispatch_payload=json.dumps({"session_key": f"sess-{rid}", "message": "hi"}),
 		)
 		double = _RejectGateway()
-		self.addCleanup(double.stop)
+		self._doubles.append(double)
 		ctx = self._make_ctx(self._deps(double=double))
 		pump._dispatch_ready(ctx)
 		self._pump_until(ctx, lambda: self._state(rid) in ("errored", "recovering"))
