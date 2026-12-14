@@ -16,7 +16,8 @@
 			data-agent-setup-done
 			class="flex flex-wrap items-center gap-2.5 text-p-base text-ink-gray-8"
 		>
-			<span>{{ madeName }} is made as a draft. Next, it practises on your records.</span>
+			<span v-if="added" data-added-line>{{ addedLine }}</span>
+			<span v-else>{{ madeName }} is made as a draft. Next, it practises on your records.</span>
 			<Button data-open-agent variant="solid" label="Open it" @click="openAgent" />
 		</div>
 		<AgentSetupDialog v-if="loaded" v-model="open" door="chat" @created="onCreated" />
@@ -27,7 +28,7 @@
 // The agent setup in the main chat (door A). The card opens the same setup dialog as the Agents
 // page, over the chat, with no route change. When the agent is made, the card becomes one line
 // that says so and links to the agent on the Agents page.
-import { onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { Button } from "frappe-ui";
 import { AVATAR_COLORS } from "@/lib/agentAvatar";
@@ -51,6 +52,13 @@ const open = ref(false);
 const loaded = ref(false);
 const madeName = ref("");
 const row = ref(props.madeRow);
+// the setup added to an agent she already had: {routines}, or null for a new agent
+const added = ref(null);
+const addedLine = computed(() => {
+	const n = (added.value && added.value.routines) || 0;
+	const head = n ? `${madeName.value} has ${n} new ${n === 1 ? "routine" : "routines"}.` : `${madeName.value} has your new work.`;
+	return n ? `${head} Run practice to switch ${n === 1 ? "it" : "them"} on.` : `${head} Run practice to try it.`;
+});
 
 // the dialog is built the first time it is opened
 watch(open, (on) => on && (loaded.value = true), { immediate: true });
@@ -68,8 +76,9 @@ async function nameIt(name) {
 	}
 }
 
-function onCreated(name) {
+function onCreated(name, info) {
 	row.value = name;
+	added.value = info && info.added ? info : null;
 	fresh.name = name;
 	nameIt(name);
 	emit("created", name);

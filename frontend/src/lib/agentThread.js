@@ -61,9 +61,26 @@ export function briefJob(text, max = 140) {
 // that is not "You are ..." and not the stock line every brief starts with. "" when nothing is left.
 const JOB_MARK = /Your job, in the words of the person who made you:\s*/i;
 const STOCK = /^(Help the person who uses you with their work in Jarvis|Use only your tools)\.?$/i;
+// A brief written under "## Job" headings: the job's own first line, in plain words (no "#", bullet
+// or emphasis marks), so the greeting never shows markdown.
+const JOB_HEAD = /^#{1,3}\s*job\s*:?\s*$/im;
+const plain = (line) =>
+	line
+		.replace(/^\s*(?:#{1,6}\s*|[-*]\s+)/, "")
+		.replace(/[*_`]/g, "")
+		.trim();
+function headedJob(text) {
+	const m = text.match(JOB_HEAD);
+	if (!m) return "";
+	const body = text.slice(m.index + m[0].length).split(/^#{1,3}\s/m)[0];
+	const line = body.split("\n").map(plain).find(Boolean) || "";
+	return line.replace(/[:;,]$/, ".");
+}
 export function agentJobLine(agent, max = 140) {
-	if (typeof agent?.job === "string" && agent.job.trim()) return briefJob(agent.job, max);
+	if (typeof agent?.job === "string" && agent.job.trim()) return briefJob(plain(agent.job), max);
 	const text = String(agent?.instructions || "");
+	const headed = headedJob(text);
+	if (headed) return briefJob(headed, max);
 	const mark = text.match(JOB_MARK);
 	if (mark) {
 		const after = text.slice(mark.index + mark[0].length).split(/\n\s*\nRules:/i)[0];

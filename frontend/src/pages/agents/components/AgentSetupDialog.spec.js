@@ -17,8 +17,11 @@ const api = vi.hoisted(() => ({
 	connectUrl: vi.fn(),
 	runGate: vi.fn(),
 	create: vi.fn(),
+	setStep: vi.fn(),
 }));
+const limits = vi.hoisted(() => ({ getAgentLimits: vi.fn() }));
 vi.mock("@/api/agentCreation", () => api);
+vi.mock("@/api/agentsFramework", () => limits);
 vi.mock("@/components/VoiceRecorder.vue", () => ({ default: { template: "<span />" } }));
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 
@@ -58,6 +61,7 @@ const createBtn = (w) => w.find("[data-label='Create agent']");
 
 beforeEach(() => {
 	Object.values(api).forEach((f) => f.mockReset());
+	limits.getAgentLimits.mockReset().mockResolvedValue({ can_create: true, max_per_owner: 5 });
 });
 
 describe("AgentSetupDialog final check", () => {
@@ -83,7 +87,7 @@ describe("AgentSetupDialog final check", () => {
 		api.create.mockResolvedValue({ created: true, agent: "UA-1" });
 		await createBtn(w).trigger("click");
 		await vi.advanceTimersByTimeAsync(700);
-		expect(w.emitted("created")[0]).toEqual(["UA-1"]);
+		expect(w.emitted("created")[0]).toEqual(["UA-1", { added: false, routines: 0 }]);
 		vi.useRealTimers();
 	});
 
@@ -135,5 +139,46 @@ describe("AgentSetupDialog start from", () => {
 		await w.find("[data-icon='x']").trigger("click");
 		await flushPromises();
 		expect(api.saveDay).toHaveBeenCalledWith("SU-1", "I pay bills");
+	});
+
+	it("at the agent limit only Add to is offered, and a new agent is not", async () => {
+		limits.getAgentLimits.mockResolvedValue({ can_create: false, max_per_owner: 5, owned: 5 });
+		api.match.mockResolvedValue({
+			offers: { agents: [{ name: "UA-7", agent_name: "Bill helper", covers: [] }], templates: [{ template: "T1", name: "Accounts helper" }] },
+		});
+		const w = await mountIt(view({ step: 4 }));
+		await flushPromises();
+		expect(w.find("[data-at-cap]").text()).toContain("5 agents");
+		expect(w.find("[data-choice='template']").exists()).toBe(false);
+		expect(w.find("[data-choice='blank']").exists()).toBe(false);
+		expect(w.find("[data-choice='agent']").exists()).toBe(true);
+	});
+
+	it("adding to an agent goes from step 4 to the final check, with no step 5", async () => {
+		api.match.mockResolvedValue({
+			offers: { agents: [{ name: "UA-7", agent_name: "Bill helper", covers: [] }], templates: [] },
+		});
+		api.chooseAgent.mockResolvedValue(view({ step: 4, answers: { add_to: "UA-7" } }));
+		api.answer.mockResolvedValue(view());
+		const w = await mountIt(view({ step: 4 }));
+		await flushPromises();
+		await w.find("[data-choice='agent']").trigger("click");
+		await flushPromises();
+		await w.find("[data-label='Next']").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-step-name]").text()).toBe("Final check");
+		await w.find("[data-label='Back']").trigger("click");
+		expect(w.find("[data-step-name]").text()).toBe("Start from");
+	});
+
+	it("keeps the step she is on, so a resume opens there", async () => {
+		const w = await mountIt(view({ step: 4 }));
+		await flushPromises();
+		await w.find("[data-label='Back']").trigger("click");
+		await flushPromises();
+		expect(api.setStep).toHaveBeenLastCalledWith("SU-1", 3);
+		await w.find("[data-icon='x']").trigger("click");
+		await flushPromises();
+		expect(api.setStep).toHaveBeenLastCalledWith("SU-1", 3);
 	});
 });

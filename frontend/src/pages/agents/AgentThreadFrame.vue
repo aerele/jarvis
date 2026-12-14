@@ -19,8 +19,6 @@
 				:agents="roster.agents.value"
 				:selected="agentThread.agentRow"
 				:unread="unreadRows"
-				:disabled="!roster.limits.value.can_create"
-				:disabled-reason="roster.limitReason.value"
 				@select="pick"
 				@create="createOpen = true"
 			/>

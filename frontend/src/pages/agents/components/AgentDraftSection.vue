@@ -4,10 +4,19 @@
 			<Badge data-draft-badge variant="subtle" theme="orange" label="Draft, only you" />
 			<Button data-go-live label="Go live" variant="solid" @click="confirmOpen = true" />
 		</div>
-		<div data-try-hint class="text-center text-sm text-ink-gray-6">
-			Try a routine first: open its menu and choose Try it.
+		<div data-journey class="flex items-center justify-center gap-1.5 text-p-sm">
+			<template v-for="(j, i) in journey" :key="j.label">
+				<span v-if="i" class="text-ink-gray-5">·</span>
+				<span
+					:class="j.now ? 'font-semibold text-ink-gray-9' : 'text-ink-gray-7'"
+					:data-journey-step="j.label"
+					:data-state="j.state"
+					>{{ j.label }}<template v-if="j.note"> ({{ j.note }})</template></span
+				>
+			</template>
 		</div>
-		<div v-if="tests.length" data-tests class="flex flex-col gap-2">
+		<div data-try-hint class="text-center text-sm text-ink-gray-6">{{ hint }}</div>
+		<div v-if="tests.length && !practicePending" data-tests class="flex flex-col gap-2">
 			<div class="text-center text-sm text-ink-gray-7" data-test-marks>{{ marks }}</div>
 			<div v-for="(t, i) in tests" :key="i" class="flex flex-wrap items-center gap-2">
 				<Button
@@ -64,6 +73,34 @@ const tests = computed(() => props.agent.tests || []);
 const marks = computed(() => {
 	const right = tests.value.filter((t) => t.verdict === "right").length;
 	return `${right} of ${tests.value.length} right`;
+});
+
+// The way to go live: Practice (the routines it was made with; skipped when it has none), Try
+// (the test questions, asked here in the chat), Go live.
+const MIN_RIGHT = 3;
+const practicePending = computed(() => !!props.agent.needs_practice && !props.agent.practice_passed);
+const right = computed(() => tests.value.filter((t) => t.verdict === "right").length);
+const journey = computed(() => {
+	const practice = !props.agent.needs_practice ? "skipped" : practicePending.value ? "now" : "done";
+	const tryNow = practice !== "now";
+	return [
+		{
+			label: "Practice",
+			state: practice,
+			now: practice === "now",
+			note: practice === "skipped" ? "no routines" : practice === "done" ? "done" : "",
+		},
+		{ label: "Try", state: tryNow ? "now" : "next", now: tryNow, note: "" },
+		{ label: "Go live", state: "next", now: false, note: "" },
+	];
+});
+const hint = computed(() => {
+	if (practicePending.value) return "Run practice on its routines first. Then ask it the test questions here.";
+	const need = Math.max(MIN_RIGHT - right.value, 0);
+	if (!tests.value.length) return "Ask it a few things in the chat below, then go live.";
+	return need
+		? `Ask each question below in the chat, then mark the answer Right or Wrong. ${need} more right to go live.`
+		: "Three answers are right. You can go live.";
 });
 
 const asked = ref([]);

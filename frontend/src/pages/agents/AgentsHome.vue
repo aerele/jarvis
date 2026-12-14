@@ -92,8 +92,6 @@
 					:agents="agents"
 					:selected="current.name"
 					:unread="unreadRows"
-					:disabled="!limits.can_create"
-					:disabled-reason="limitReason"
 					@select="open"
 					@create="openCreate()"
 				/>

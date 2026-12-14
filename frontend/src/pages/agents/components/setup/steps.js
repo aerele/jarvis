@@ -26,3 +26,11 @@ export function approverWords(v) {
 
 // The key that names one Connect button: the row being connected.
 export const connectKey = (c) => (c && (c.connector || c.app || c.label)) || "";
+
+// A read of the person's ERPNext work older than this is done again when step 1 opens.
+export const SCAN_STALE_MS = 24 * 3600 * 1000;
+export const scanIsStale = (lookedUpAt, now = Date.now()) => {
+	if (!lookedUpAt) return true;
+	const at = new Date(String(lookedUpAt).replace(" ", "T")).getTime();
+	return Number.isNaN(at) || now - at > SCAN_STALE_MS;
+};

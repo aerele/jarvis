@@ -200,6 +200,13 @@ describe("agentJobLine", () => {
 		).toBe("Chase overdue invoices.");
 	});
 
+	it("shows a brief written under headings as one plain sentence, no markdown", async () => {
+		const { agentJobLine } = await import("./agentThread");
+		const brief =
+			"## Job\nHelp with this daily ERP work, step by step.\n- Purchase Invoice: Submit\n\n## Never\n- Never pay.";
+		expect(agentJobLine({ instructions: brief })).toBe("Help with this daily ERP work, step by step.");
+	});
+
 	it("takes the person's own words from a wizard-made brief, not the boilerplate", async () => {
 		const { agentJobLine } = await import("./agentThread");
 		const brief =

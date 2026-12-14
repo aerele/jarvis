@@ -68,10 +68,13 @@
 					</div>
 				</div>
 			</div>
-			<div>
+			<div class="flex items-center gap-2">
 				<Button variant="ghost" label="Look again" :loading="busy" @click="emit('read')">
 					<template #prefix><FeatherIcon name="rotate-cw" class="size-4" /></template>
 				</Button>
+				<span v-if="profile.looked_up_at" class="text-p-sm text-ink-gray-7" data-looked-at>
+					Read {{ timeAgo(profile.looked_up_at) }}
+				</span>
 			</div>
 		</template>
 	</div>
@@ -82,6 +85,7 @@
 // defensively: org.roles and the approvers may be missing, and there may be no employee record.
 import { computed } from "vue";
 import { Badge, Button, FeatherIcon, LoadingIndicator } from "frappe-ui";
+import { timeAgo } from "@/utils/datetime";
 import { approverWords } from "./steps";
 
 const props = defineProps({ setup: { type: Object, required: true }, busy: Boolean });

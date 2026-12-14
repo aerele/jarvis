@@ -5,7 +5,8 @@
 			class="flex shrink-0 flex-wrap items-center gap-3 border-b bg-surface-gray-2 px-5 py-2.5 text-p-base text-ink-gray-8"
 			data-practice-banner
 		>
-			<Badge variant="subtle" theme="gray" label="Draft" />
+			<Badge v-if="agent.draft" variant="subtle" theme="gray" label="Draft" />
+			<Badge v-else variant="subtle" theme="gray" label="New routines" />
 			<span class="flex items-center gap-1.5 text-p-sm" data-journey>
 				<span class="font-semibold text-ink-gray-9">Practice</span>
 				<span class="text-ink-gray-5">·</span>
@@ -40,7 +41,12 @@
 				<div class="flex flex-col items-center gap-1 text-center">
 					<AgentAvatar :avatar="agent.avatar || {}" size="xl" data-practice-face />
 					<span class="mt-1 text-lg font-semibold text-ink-gray-9">{{ agent.agent_name }}</span>
-					<span class="text-p-base text-ink-gray-7">Made as a draft. Only you can see it.</span>
+					<span v-if="agent.draft" class="text-p-base text-ink-gray-7"
+						>Made as a draft. Only you can see it.</span
+					>
+					<span v-else class="text-p-base text-ink-gray-7" data-added-note
+						>It has new routines. Run practice to switch them on.</span
+					>
 				</div>
 
 				<template v-if="status === 'none' || status === 'running'">

@@ -3,6 +3,10 @@
 		<p class="text-p-base text-ink-gray-7">
 			Pick where your agent starts. You keep everything you set up so far.
 		</p>
+		<p v-if="atCap" class="rounded-xl bg-surface-gray-2 p-4 text-p-base text-ink-gray-8" data-at-cap>
+			You already have {{ limit }} agents, the most one person can have. Pick one of them to add this
+			work to.
+		</p>
 		<p v-if="!offers" class="flex items-center gap-2 text-p-base text-ink-gray-7">
 			<LoadingIndicator class="size-4" /> Looking for a good start.
 		</p>
@@ -23,7 +27,7 @@
 					You already have this agent.<template v-if="coversOf(a)"> It does {{ coversOf(a) }}.</template>
 				</div>
 			</button>
-			<template v-for="(t, i) in templates" :key="t.template">
+			<template v-for="(t, i) in atCap ? [] : templates" :key="t.template">
 				<button
 					type="button"
 					role="radio"
@@ -61,6 +65,7 @@
 				</div>
 			</template>
 			<button
+				v-if="!atCap"
 				type="button"
 				role="radio"
 				:aria-checked="pick === ''"
@@ -87,6 +92,9 @@ const props = defineProps({
 	offers: { type: Object, default: null },
 	questions: { type: Array, default: () => [] },
 	busy: Boolean,
+	// she has the most agents one person can have: only "Add to" is open
+	atCap: Boolean,
+	limit: { type: Number, default: 0 },
 });
 const emit = defineEmits(["choose", "choose-agent", "save"]);
 

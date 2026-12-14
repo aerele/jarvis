@@ -28,3 +28,7 @@ export const connectUrl = (name, app) => post("connect_app", { name, app });
 export const runGate = (name) => post("run_gate", { name });
 // -> {created, agent, agent_name, gate} or {created: false, gate, setup}
 export const create = (name) => post("create", { name });
+// the step the dialog is on now (resume opens there)
+export const setStep = (name, step) => post("set_step", { name, step });
+// "Approved by" picker: people she may name -> [{name, full_name}]
+export const searchApprovers = (txt) => call(CR + "search_approvers", { txt: txt || "" });

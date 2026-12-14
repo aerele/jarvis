@@ -68,6 +68,8 @@
 							:offers="offers"
 							:questions="questions"
 							:busy="busy"
+							:at-cap="atCap"
+							:limit="limits.max_per_owner"
 							@choose="onChoose"
 							@choose-agent="onChooseAgent"
 							@save="onMatchSave"
@@ -111,7 +113,7 @@
 				</span>
 				<span class="flex-1" />
 				<template v-if="phase !== 'building'">
-					<Button v-if="cur > 1" label="Back" :disabled="creating" @click="cur--" />
+					<Button v-if="cur > 1" label="Back" :disabled="creating" @click="back" />
 					<Button
 						v-if="cur < 6"
 						ref="nextBtn"
@@ -143,6 +145,8 @@ import { signIn } from "@/components/settings/oauthSignin";
 import { computed, nextTick, ref, watch } from "vue";
 import { Button, Dialog, ErrorMessage, LoadingIndicator } from "frappe-ui";
 import * as api from "@/api/agentCreation";
+import { getAgentLimits } from "@/api/agentsFramework";
+import { AVATAR_COLORS } from "@/lib/agentAvatar";
 import { errMessage } from "@/lib/errors";
 import { timeAgo } from "@/utils/datetime";
 import AgentAvatar from "./AgentAvatar.vue";
@@ -152,7 +156,7 @@ import StepFlows from "./setup/StepFlows.vue";
 import StepMatch from "./setup/StepMatch.vue";
 import StepQuestions from "./setup/StepQuestions.vue";
 import StepCheck from "./setup/StepCheck.vue";
-import { STEP_NAMES, connectKey } from "./setup/steps";
+import { STEP_NAMES, connectKey, scanIsStale } from "./setup/steps";
 
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
@@ -164,6 +168,7 @@ const props = defineProps({
 const emit = defineEmits(["update:modelValue", "created"]);
 
 const HOLD_MS = 600; // the grown face stays at least this long
+const TEAL = AVATAR_COLORS.find((c) => c.label === "Teal").value; // the default face colour
 const LAST = STEP_NAMES.length;
 
 const setup = ref(null);
@@ -180,6 +185,17 @@ const error = ref("");
 const addTo = ref(null); // an existing agent the person chose on step 4: {name, agent_name}
 const connecting = ref("");
 const nextBtn = ref(null);
+// the most agents one person can have: at the limit only "Add to" is open (a new agent is not)
+const limits = ref({ can_create: true, max_per_owner: 0 });
+const atCap = computed(() => limits.value.can_create === false);
+
+// One server call at a time: two saves of the same setup row at once make the database refuse one.
+let tail = Promise.resolve();
+function serial(fn) {
+	const run = tail.then(fn, fn);
+	tail = run.catch(() => {});
+	return run;
+}
 
 // What step 5 holds right now (typed, not saved yet): the header follows it.
 const draftLook = ref(null);
@@ -189,7 +205,7 @@ const look = computed(() => {
 	const d = live.value;
 	return {
 		shape: (d && d.shape) || id.avatar_shape || "circle",
-		color: (d && d.color) || id.avatar_color || "",
+		color: (d && d.color) || id.avatar_color || TEAL,
 	};
 });
 const title = computed(() => {
@@ -219,7 +235,8 @@ async function act(fn, ...args) {
 	busy.value = true;
 	error.value = "";
 	try {
-		take(await fn(setup.value.name, ...args));
+		const name = setup.value.name;
+		take(await serial(() => fn(name, ...args)));
 		return true;
 	} catch (e) {
 		fail(e);
@@ -240,6 +257,9 @@ async function open() {
 	resumeStep.value = 0;
 	addTo.value = null;
 	draftLook.value = null;
+	getAgentLimits()
+		.then((l) => l && (limits.value = l))
+		.catch(() => {});
 	try {
 		take(await api.start(props.door));
 		if (props.job && !setup.value.day_text) setup.value.day_text = props.job;
@@ -247,8 +267,23 @@ async function open() {
 		cur.value = step;
 		if (step > 1) resumeStep.value = step;
 		else await enter(1);
+		await restoreAddTo();
 	} catch (e) {
 		fail(e);
+	}
+}
+
+// A setup that was adding to one of her agents comes back doing so.
+async function restoreAddTo() {
+	const id = ((setup.value && setup.value.answers) || {}).add_to;
+	if (!id) return;
+	try {
+		const res = await api.match(setup.value.name);
+		offers.value = res.offers || { agents: [], templates: [] };
+		const a = offers.value.agents.find((x) => x.name === id);
+		if (a) addTo.value = { name: a.name, agent_name: a.agent_name };
+	} catch {
+		// the choice shows again on step 4
 	}
 }
 
@@ -263,12 +298,25 @@ async function enter(step) {
 	if (!setup.value) return;
 	error.value = "";
 	const p = setup.value.profile || {};
-	if (step === 1 && !p.looked_up_at) await act(api.readYou);
+	if (step === 1 && scanIsStale(p.looked_up_at)) await act(api.readYou);
 	else if (step === 2 && !(setup.value.parts || []).length) await act(api.proposeParts, setup.value.day_text || "");
 	else if (step === 4) await loadOffers();
 	else if (step === 6) await act(api.runGate);
 }
-watch(cur, (s) => s !== 1 && enter(s));
+watch(cur, (s) => {
+	if (s !== 1) enter(s);
+	syncStep(s);
+});
+
+// The step she is on is kept on the setup, so coming back opens on it (not one later).
+function syncStep(s) {
+	if (!setup.value || phase.value !== "steps" || !props.modelValue) return;
+	serial(() => api.setStep(setup.value.name, s)).catch(() => {});
+}
+function back() {
+	// adding to an agent has no step 5: the agent keeps its own name, look and rules
+	cur.value = cur.value === 6 && addTo.value ? 4 : cur.value - 1;
+}
 
 // The first focus goes to the step's first field (step 1: Next), not to Close.
 async function focusFirst() {
@@ -293,13 +341,16 @@ async function saveDay() {
 	if (t === undefined || t === null || t === false || !setup.value) return;
 	if (t.trim() === (setup.value.day_text || "").trim()) return;
 	try {
-		take(await api.saveDay(setup.value.name, t));
+		take(await serial(() => api.saveDay(setup.value.name, t)));
 	} catch {
 		// the text stays on the step; closing must not fail
 	}
 }
 async function onDialog(v) {
-	if (!v) await saveDay();
+	if (!v) {
+		await saveDay();
+		if (setup.value && phase.value === "steps") await serial(() => api.setStep(setup.value.name, cur.value)).catch(() => {});
+	}
 	emit("update:modelValue", v);
 }
 
@@ -319,6 +370,10 @@ async function next() {
 	error.value = "";
 	if (cur.value === 3 && !(setup.value.parts || []).some((p) => p.included)) {
 		error.value = "Pick at least one part of your work first.";
+		return;
+	}
+	if (cur.value === 4 && atCap.value && !addTo.value) {
+		error.value = "Pick one of your agents to add this work to.";
 		return;
 	}
 	if (stepRef.value && stepRef.value.save) {
@@ -360,7 +415,7 @@ async function onChoose(template) {
 	}
 }
 async function onMatchSave(answers) {
-	if (!Object.keys(answers).length || (await act(api.answer, answers))) cur.value = 5;
+	if (!Object.keys(answers).length || (await act(api.answer, answers))) cur.value = addTo.value ? 6 : 5;
 }
 async function onAnswer(answers) {
 	if (await act(api.answer, answers)) cur.value = 6;
@@ -416,7 +471,7 @@ async function create() {
 		}
 		phase.value = "building";
 		await wait(HOLD_MS);
-		emit("created", res.agent);
+		emit("created", res.agent, { added: !!res.added, routines: res.routines || 0 });
 		emit("update:modelValue", false);
 	} catch (e) {
 		failed.value = true;

@@ -31,8 +31,21 @@ describe("AgentDraftSection", () => {
 		expect(w.find("[data-test-marks]").text()).toBe("1 of 3 right");
 	});
 
-	it("points the owner at Try it", () => {
-		expect(mountIt().find("[data-try-hint]").text()).toContain("Try it");
+	it("an agent with no routines skips Practice and Try is the test questions in chat", () => {
+		const w = mountIt(agent({ needs_practice: false }));
+		expect(w.find("[data-journey-step=Practice]").attributes("data-state")).toBe("skipped");
+		expect(w.find("[data-journey-step=Try]").attributes("data-state")).toBe("now");
+		const hint = w.find("[data-try-hint]").text();
+		expect(hint).toContain("Ask each question below in the chat");
+		expect(hint).not.toContain("menu");
+		expect(w.findAll("[data-test-ask]")).toHaveLength(3);
+	});
+
+	it("an agent that still has to practise says so and hides the questions", () => {
+		const w = mountIt(agent({ needs_practice: true, practice_passed: false }));
+		expect(w.find("[data-journey-step=Practice]").attributes("data-state")).toBe("now");
+		expect(w.find("[data-try-hint]").text()).toContain("Run practice");
+		expect(w.find("[data-tests]").exists()).toBe(false);
 	});
 
 	it("renders nothing for a live agent or a non-owner", () => {
