@@ -65,7 +65,9 @@ def delete_template(template_key: str) -> dict:
 	frappe.only_for(_SETUP_ROLES)
 	row = frappe.db.get_value(TEMPLATE_DT, template_key, ["template_name", "language"], as_dict=True)
 	if not row:
-		frappe.throw(_("This template is no longer on this site. Refresh the list."), frappe.DoesNotExistError)
+		frappe.throw(
+			_("This template is no longer on this site. Refresh the list."), frappe.DoesNotExistError
+		)
 	with _admin_errors():
 		client.delete_template(row.template_name, row.language)
 	frappe.delete_doc(TEMPLATE_DT, template_key, force=True, ignore_permissions=True)
@@ -93,7 +95,9 @@ def send_test(template: str, language: str, params: str, to: str) -> dict:
 	"""Send an approved template to a number, to see how it looks before using it with customers."""
 	frappe.only_for(_SETUP_ROLES)
 	with _admin_errors():
-		return send.send_test(template=template, language=language, params=_json(params, list, "params"), to=to)
+		return send.send_test(
+			template=template, language=language, params=_json(params, list, "params"), to=to
+		)
 
 
 @frappe.whitelist(methods=["POST"])

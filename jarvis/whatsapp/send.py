@@ -35,6 +35,7 @@ class WhatsAppOutcomeUnknown(frappe.ValidationError):
 	"""The message may have gone out. The Desk dialog closes on it instead of offering Send
 	again, because a second Send would be a new message with a new key."""
 
+
 _MAX_PARAM_LEN = 1000
 # A one-page PDF for test sends of templates with a document header.
 SAMPLE_PDF = (
@@ -71,7 +72,9 @@ def send_document(
 		frappe.throw(_("This customer has not opted in to WhatsApp messages. Confirm to send anyway."))
 	# Made before the row is saved: a PDF that fails must not leave a message stuck as Queued.
 	pdf = frappe.get_print(doctype, name, as_pdf=True) if _wants_pdf(tpl) else None
-	message = _queue(template, language, number, reference=(doctype, name), contact=contact, no_opt_in=no_opt_in)
+	message = _queue(
+		template, language, number, reference=(doctype, name), contact=contact, no_opt_in=no_opt_in
+	)
 	return _deliver(message, values, pdf, f"{name}.pdf")
 
 
@@ -94,9 +97,7 @@ def check_access(doctype: str, name: str) -> None:
 
 
 def _approved_template(template: str, language: str) -> dict:
-	row = frappe.db.get_value(
-		TEMPLATE_DT, f"{template}:{language}", ["status", "components"], as_dict=True
-	)
+	row = frappe.db.get_value(TEMPLATE_DT, f"{template}:{language}", ["status", "components"], as_dict=True)
 	if not row or row.status != "APPROVED":
 		frappe.throw(_("That template is not approved by WhatsApp yet."))
 	return {"components": json.loads(row.components or "[]")}
@@ -150,7 +151,9 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 	)
 	# Meta refuses a body component with no parameters, so a template without
 	# variables sends none.
-	components = [{"type": "body", "parameters": [{"type": "text", "text": v} for v in values]}] if values else []
+	components = (
+		[{"type": "body", "parameters": [{"type": "text", "text": v} for v in values]}] if values else []
+	)
 	body = {
 		"idempotency_key": row.idempotency_key,
 		"to": row.to_number,
@@ -198,7 +201,9 @@ def _after_refusal(message: str, exc: Exception) -> dict:
 	text = escape_html(str(exc))
 	if code in _UNCERTAIN_CODES:
 		frappe.throw(text, exc=WhatsAppOutcomeUnknown)
-	frappe.db.set_value(MESSAGE_DT, message, {"status": "Failed", "error_code": code, "error_message": str(exc)[:300]})
+	frappe.db.set_value(
+		MESSAGE_DT, message, {"status": "Failed", "error_code": code, "error_message": str(exc)[:300]}
+	)
 	frappe.db.commit()
 	frappe.throw(text)
 

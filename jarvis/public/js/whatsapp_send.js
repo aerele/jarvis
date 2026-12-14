@@ -10,7 +10,11 @@ const jarvis_whatsapp = {
 		if (!frappe.boot.jarvis_whatsapp_connected) return;
 		// Only a submitted document: a draft can still change after the customer has it.
 		if (frm.doc.docstatus !== 1) return;
-		frm.add_custom_button(__("Send on WhatsApp"), () => jarvis_whatsapp.prepare(frm), __("Actions"));
+		frm.add_custom_button(
+			__("Send on WhatsApp"),
+			() => jarvis_whatsapp.prepare(frm),
+			__("Actions")
+		);
 	},
 
 	prepare(frm) {
@@ -26,17 +30,23 @@ const jarvis_whatsapp = {
 	},
 
 	slots_of(t) {
-		return new Set([...jarvis_whatsapp.body_of(t).matchAll(jarvis_whatsapp.VARIABLE)].map((m) => m[1])).size;
+		return new Set(
+			[...jarvis_whatsapp.body_of(t).matchAll(jarvis_whatsapp.VARIABLE)].map((m) => m[1])
+		).size;
 	},
 
 	open(frm, data) {
 		// The boot flag can be stale after a disconnect in another tab.
 		if (!data.connected) {
-			frappe.msgprint(__("No WhatsApp number is connected. Connect one in Jarvis Settings > WhatsApp."));
+			frappe.msgprint(
+				__("No WhatsApp number is connected. Connect one in Jarvis Settings > WhatsApp.")
+			);
 			return;
 		}
 		if (!data.templates.length) {
-			frappe.msgprint(__("No approved WhatsApp templates yet. Template approval can take a few minutes."));
+			frappe.msgprint(
+				__("No approved WhatsApp templates yet. Template approval can take a few minutes.")
+			);
 			return;
 		}
 		const by_key = (t) => `${t.name}:${t.language}`;
@@ -44,18 +54,38 @@ const jarvis_whatsapp = {
 			title: __("Send on WhatsApp"),
 			fields: [
 				{ fieldname: "history", fieldtype: "HTML" },
-				{ fieldname: "to", fieldtype: "Data", label: __("WhatsApp number"), reqd: 1, default: data.number,
-					description: __("With country code, for example +91 99999 00000") },
-				{ fieldname: "template", fieldtype: "Select", label: __("Template"), reqd: 1,
-					options: data.templates.map(by_key).join("\n"), default: data.suggested || by_key(data.templates[0]) },
-				{ fieldname: "values", fieldtype: "Small Text", label: __("Template values (one per line)") },
+				{
+					fieldname: "to",
+					fieldtype: "Data",
+					label: __("WhatsApp number"),
+					reqd: 1,
+					default: data.number,
+					description: __("With country code, for example +91 99999 00000"),
+				},
+				{
+					fieldname: "template",
+					fieldtype: "Select",
+					label: __("Template"),
+					reqd: 1,
+					options: data.templates.map(by_key).join("\n"),
+					default: data.suggested || by_key(data.templates[0]),
+				},
+				{
+					fieldname: "values",
+					fieldtype: "Small Text",
+					label: __("Template values (one per line)"),
+				},
 				{ fieldname: "preview", fieldtype: "HTML" },
 				// The server decides who the document is for. It refuses without this when that
 				// person has not opted in, or when no contact is known at all.
-				{ fieldname: "opt_in", fieldtype: "Check", hidden: data.opt_in ? 1 : 0,
+				{
+					fieldname: "opt_in",
+					fieldtype: "Check",
+					hidden: data.opt_in ? 1 : 0,
 					label: data.contact
 						? __("This contact has not opted in to WhatsApp. Send anyway.")
-						: __("No contact on this document has opted in to WhatsApp. Send anyway.") },
+						: __("No contact on this document has opted in to WhatsApp. Send anyway."),
+				},
 			],
 			primary_action_label: __("Send"),
 			primary_action: (values) => jarvis_whatsapp.send(frm, data, dialog, values),
@@ -68,10 +98,19 @@ const jarvis_whatsapp = {
 			dialog.set_df_property("values", "hidden", slots ? 0 : 1);
 			dialog.set_df_property("values", "reqd", slots ? 1 : 0);
 			dialog.set_value("values", (t.prefill || []).join("\n"));
-			dialog.set_df_property("values", "description", t.ready || !slots ? "" :
-				__("Map this template's values once in Jarvis Settings > WhatsApp, and they fill in by themselves."));
+			dialog.set_df_property(
+				"values",
+				"description",
+				t.ready || !slots
+					? ""
+					: __(
+							"Map this template's values once in Jarvis Settings > WhatsApp, and they fill in by themselves."
+					  )
+			);
 			dialog.fields_dict.preview.$wrapper.html(
-				`<div class="text-muted small" style="white-space:pre-wrap">${frappe.utils.escape_html(jarvis_whatsapp.body_of(t))}</div>`
+				`<div class="text-muted small" style="white-space:pre-wrap">${frappe.utils.escape_html(
+					jarvis_whatsapp.body_of(t)
+				)}</div>`
 			);
 		};
 		dialog.fields_dict.template.df.onchange = refill;
@@ -86,10 +125,14 @@ const jarvis_whatsapp = {
 		const rows = history.slice(0, 3).map((h) => {
 			const text = __("{0} to +{1}: {2}", [h.template, h.to_number, __(h.status)]);
 			const when = frappe.datetime.comment_when(h.creation);
-			return `<div>${frappe.utils.escape_html(text)} <span class="text-muted">${when}</span></div>`;
+			return `<div>${frappe.utils.escape_html(
+				text
+			)} <span class="text-muted">${when}</span></div>`;
 		});
 		dialog.fields_dict.history.$wrapper.html(
-			`<div class="alert alert-warning small">${__("Earlier sends of this document:")}${rows.join("")}</div>`
+			`<div class="alert alert-warning small">${__(
+				"Earlier sends of this document:"
+			)}${rows.join("")}</div>`
 		);
 	},
 
@@ -108,8 +151,13 @@ const jarvis_whatsapp = {
 		frappe.call({
 			method: "jarvis.whatsapp.api.send_document",
 			args: {
-				doctype: frm.doctype, name: frm.doc.name, template: t.name, language: t.language,
-				params: JSON.stringify(lines), to: values.to, opt_in_confirmed: values.opt_in ? 1 : 0,
+				doctype: frm.doctype,
+				name: frm.doc.name,
+				template: t.name,
+				language: t.language,
+				params: JSON.stringify(lines),
+				to: values.to,
+				opt_in_confirmed: values.opt_in ? 1 : 0,
 			},
 			callback: () => {
 				dialog.hide();

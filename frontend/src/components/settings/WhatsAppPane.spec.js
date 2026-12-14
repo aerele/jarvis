@@ -98,7 +98,10 @@ describe("WhatsAppPane", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
 		popup = { closed: false, close: vi.fn(), location: { href: "" } };
-		vi.stubGlobal("open", vi.fn(() => popup));
+		vi.stubGlobal(
+			"open",
+			vi.fn(() => popup)
+		);
 		toast.error.mockReset();
 		Object.values(api).forEach((fn) => fn.mockReset());
 	});
@@ -179,7 +182,7 @@ describe("WhatsAppPane", () => {
 		expect(wrapper.text()).toContain("Invalid format");
 		await button(wrapper, "Send test").trigger("click");
 		expect(wrapper.findComponent({ name: "WhatsAppTestDialog" }).props("template").name).toBe(
-			"ok_one",
+			"ok_one"
 		);
 	});
 
@@ -335,7 +338,10 @@ describe("WhatsAppPane", () => {
 describe("WhatsAppPane, more", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
-		vi.stubGlobal("open", vi.fn(() => ({ closed: false, close: vi.fn(), location: { href: "" } })));
+		vi.stubGlobal(
+			"open",
+			vi.fn(() => ({ closed: false, close: vi.fn(), location: { href: "" } }))
+		);
 		Object.values(api).forEach((fn) => fn.mockReset());
 		toast.error.mockReset();
 		toast.success.mockReset();
@@ -349,7 +355,13 @@ describe("WhatsAppPane, more", () => {
 		const stuck = {
 			available: true,
 			templates: [],
-			accounts: [{ phone_number_id: "1", status: "Subscribed", last_error: "Turn off two-step verification." }],
+			accounts: [
+				{
+					phone_number_id: "1",
+					status: "Subscribed",
+					last_error: "Turn off two-step verification.",
+				},
+			],
 		};
 		api.whatsappStatus.mockResolvedValueOnce(idle).mockResolvedValue(stuck);
 		api.whatsappConnect.mockResolvedValue({ connect_url: "https://admin.example/c" });
@@ -388,7 +400,9 @@ describe("WhatsAppPane, more", () => {
 		await inDialog(wrapper, "Cancel").trigger("click");
 		expect(api.whatsappDisconnect).not.toHaveBeenCalled();
 		await button(wrapper, "Disconnect").trigger("click");
-		const action = wrapper.findAllComponents({ name: "Button" }).find((b) => b.props("label") === "Disconnect");
+		const action = wrapper
+			.findAllComponents({ name: "Button" })
+			.find((b) => b.props("label") === "Disconnect");
 		expect([action.props("theme"), action.props("variant")]).toEqual(["red", "solid"]);
 		await inDialog(wrapper, "Disconnect").trigger("click");
 		await flushPromises();
@@ -397,10 +411,18 @@ describe("WhatsAppPane, more", () => {
 	});
 
 	it("escapes a server message before it reaches the toast, which renders HTML", async () => {
-		const one = { name: "old_reminder", language: "en", status: "APPROVED", category: "UTILITY", components: [] };
+		const one = {
+			name: "old_reminder",
+			language: "en",
+			status: "APPROVED",
+			category: "UTILITY",
+			components: [],
+		};
 		api.whatsappStatus.mockResolvedValue({ ...active, templates: [one] });
 		// Frappe escapes a thrown message once; errMessage decodes it back to "<img ...>".
-		api.whatsappDeleteTemplate.mockRejectedValue({ messages: ["Meta said &lt;img src=x onerror=alert(1)&gt;"] });
+		api.whatsappDeleteTemplate.mockRejectedValue({
+			messages: ["Meta said &lt;img src=x onerror=alert(1)&gt;"],
+		});
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
 		await button(wrapper, "Delete").trigger("click");

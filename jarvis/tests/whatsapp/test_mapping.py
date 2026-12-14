@@ -78,19 +78,34 @@ class TestPickAndFill(IntegrationTestCase):
 
 	def test_without_a_template_for_the_state_an_invoice_template_with_values_wins(self):
 		templates = [
-			{"key": "dunning_static:en", "use_for": "Reminder", "ready": True, "components": _components("Please pay.")},
+			{
+				"key": "dunning_static:en",
+				"use_for": "Reminder",
+				"ready": True,
+				"components": _components("Please pay."),
+			},
 			{"key": "hello_world:en", "use_for": "", "ready": True, "components": _components("Hi {{1}}")},
-			{"key": "reminder:en", "use_for": "Reminder", "ready": True, "components": _components("Dear {{1}}")},
+			{
+				"key": "reminder:en",
+				"use_for": "Reminder",
+				"ready": True,
+				"components": _components("Dear {{1}}"),
+			},
 		]
 		self.assertEqual(mapping.suggest(_invoice(), templates), "reminder:en")
 
 	def test_a_due_date_label_is_the_due_date_not_the_invoice_date(self):
 		body = "Invoice Date:{{1}}\nDue Date:{{2}}\nOutstanding Amount:{{3}}"
-		self.assertEqual(mapping.guess("custom", _components(body))["fills"], ["invoice_date", "due", "amount"])
+		self.assertEqual(
+			mapping.guess("custom", _components(body))["fills"], ["invoice_date", "due", "amount"]
+		)
 
 	def test_values_come_from_the_invoice_in_mapping_order(self):
 		values = facts.values(_invoice(), ["invoice", "customer", "total", "company", "invoice_date"])
-		self.assertEqual(values, ["INV-0042", "Acme Traders", fmt_money(1500, currency="INR"), "Jarvis Demo Co", "01 Dec 2026"])
+		self.assertEqual(
+			values,
+			["INV-0042", "Acme Traders", fmt_money(1500, currency="INR"), "Jarvis Demo Co", "01 Dec 2026"],
+		)
 
 
 class TestMappingIsKept(IntegrationTestCase):
@@ -103,7 +118,12 @@ class TestMappingIsKept(IntegrationTestCase):
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- sync and save commit, so cleanup must too
 
 	def _sync(self, body=DUNNING):
-		row = {"name": "dunning_template", "language": "en", "status": "APPROVED", "components": _components(body)}
+		row = {
+			"name": "dunning_template",
+			"language": "en",
+			"status": "APPROVED",
+			"components": _components(body),
+		}
 		with patch("jarvis.whatsapp.sync.client.list_templates", return_value={"templates": [row]}):
 			sync.refresh_templates()
 
@@ -127,7 +147,11 @@ class TestMappingIsKept(IntegrationTestCase):
 
 	def test_a_mapping_must_fill_every_variable_with_a_known_fact(self):
 		self._sync()
-		for use_for, fills in (("", ["customer"]), ("", ["customer", "invoice", "amount", "due", "shoe_size"]), ("Spam", [])):
+		for use_for, fills in (
+			("", ["customer"]),
+			("", ["customer", "invoice", "amount", "due", "shoe_size"]),
+			("Spam", []),
+		):
 			with self.assertRaises(frappe.ValidationError):
 				api.set_template_mapping("dunning_template:en", use_for, json.dumps(fills))
 
@@ -157,11 +181,18 @@ class TestRecipient(IntegrationTestCase):
 		self.customer, self.contact = customer.name, contact.name
 
 	def test_a_payment_request_finds_its_customers_contact(self):
-		request = frappe._dict(doctype="Payment Request", party_type="Customer", party=self.customer, phone_number="")
+		request = frappe._dict(
+			doctype="Payment Request", party_type="Customer", party=self.customer, phone_number=""
+		)
 		self.assertEqual(
-			facts.contact_for(request), {"contact": self.contact, "number": "+91 99999 00007", "opt_in": False}
+			facts.contact_for(request),
+			{"contact": self.contact, "number": "+91 99999 00007", "opt_in": False},
 		)
 
 	def test_no_contact_means_consent_is_unknown_and_the_typed_number_is_offered(self):
-		request = frappe._dict(doctype="Payment Request", party_type="Supplier", party="X", phone_number="+91 99999 00008")
-		self.assertEqual(facts.contact_for(request), {"contact": "", "number": "+91 99999 00008", "opt_in": False})
+		request = frappe._dict(
+			doctype="Payment Request", party_type="Supplier", party="X", phone_number="+91 99999 00008"
+		)
+		self.assertEqual(
+			facts.contact_for(request), {"contact": "", "number": "+91 99999 00008", "opt_in": False}
+		)

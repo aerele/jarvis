@@ -168,7 +168,10 @@
 				</div>
 
 				<!-- Scrolls on its own, so a long list keeps Sending in view. -->
-				<div v-else class="jv-scroll-overlay flex max-h-80 flex-col gap-2.5 overflow-y-auto pr-1">
+				<div
+					v-else
+					class="jv-scroll-overlay flex max-h-80 flex-col gap-2.5 overflow-y-auto pr-1"
+				>
 					<div
 						v-for="t in status.templates"
 						:key="keyOf(t)"
@@ -277,25 +280,25 @@
 				@update:model-value="(v) => !v && (testTemplate = null)"
 			/>
 		</div>
-			<!-- Confirm for delete and disconnect: a frappe-ui Dialog like the others here, so it
+		<!-- Confirm for delete and disconnect: a frappe-ui Dialog like the others here, so it
 			     opens on top of the Settings dialog. -->
-			<Dialog v-model="confirmOpen" :options="{ title: pending?.title || '' }">
-				<template #body-content>
-					<p class="text-p-base text-ink-gray-7">{{ pending?.message }}</p>
-				</template>
-				<template #actions>
-					<div class="flex items-center justify-end gap-2">
-						<Button label="Cancel" :disabled="confirming" @click="confirmOpen = false" />
-						<Button
-							variant="solid"
-							theme="red"
-							:label="pending?.label"
-							:loading="confirming"
-							@click="runPending"
-						/>
-					</div>
-				</template>
-			</Dialog>
+		<Dialog v-model="confirmOpen" :options="{ title: pending?.title || '' }">
+			<template #body-content>
+				<p class="text-p-base text-ink-gray-7">{{ pending?.message }}</p>
+			</template>
+			<template #actions>
+				<div class="flex items-center justify-end gap-2">
+					<Button label="Cancel" :disabled="confirming" @click="confirmOpen = false" />
+					<Button
+						variant="solid"
+						theme="red"
+						:label="pending?.label"
+						:loading="confirming"
+						@click="runPending"
+					/>
+				</div>
+			</template>
+		</Dialog>
 	</SettingsPane>
 </template>
 
@@ -565,7 +568,9 @@ async function saveCountry(name) {
 		const { default_country_code } = await whatsappSetCountryCode(code);
 		// Keep Canada as picked, though +1 alone would read back as the United States.
 		if (default_country_code !== code) country.value = countryFor(default_country_code);
-		toast.success(code ? `Default country set to ${escapeHtml(chosen)}` : "Default country removed");
+		toast.success(
+			code ? `Default country set to ${escapeHtml(chosen)}` : "Default country removed"
+		);
 	} catch (e) {
 		country.value = previous;
 		error.value = errHtml(e, "Could not save the default country.");
