@@ -10,6 +10,7 @@
 		align="end"
 		placeholder="Search country or code"
 		empty-text="No country found"
+		data-country-search
 		@update:model-value="pick"
 		@update:query="(q) => (query = q || '')"
 	>
@@ -64,3 +65,12 @@ function pick(value) {
 	emit("update:modelValue", c ? c.country : "");
 }
 </script>
+
+<style>
+/* The popover's search box has no border of its own, so the app-wide 1px focus
+   outline (index.css) drew a square inside the popover. The open list and the
+   text cursor already show where focus is. Not scoped: the popover is portaled. */
+:root:root input[data-country-search]:focus-visible {
+	outline: none;
+}
+</style>
