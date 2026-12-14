@@ -981,6 +981,35 @@ class TestSilentForgetting(DraftFillsCase):
 		self._save(self.terms_a, pattern=name, parked_at=parked_at)
 		self.assertEqual(self._outcomes(), [("Kept", self.terms_a)])
 
+	def test_a_real_create_doc_insert_settles_through_the_real_hook(self):
+		"""Every other settle test here builds a frappe._dict by hand and calls
+		on_document_created directly, so none of them exercise the real wiring:
+		hooks.py's wildcard after_insert -> a REAL Document.insert() firing it.
+		This one does, through the actual create_doc tool."""
+		from jarvis.tools import create_doc
+
+		name = self._weak()
+		use_name = frappe.get_doc(
+			{
+				"doctype": self.USE,
+				"user": "Administrator",
+				"pattern": name,
+				"ref_doctype": "ToDo",
+				"field": "description",
+				"filled_value": "value-from-pattern",
+				"strong": 0,
+				"outcome": "Pending",
+			}
+		).insert(ignore_permissions=True)
+		fills = [{"pattern": name, "field": "description", "value": "value-from-pattern"}]
+		with draft_fills.confirmed_fills_context(fills, None):
+			res = create_doc.create_doc("ToDo", {"description": "value-from-pattern"})
+		self.addCleanup(lambda: frappe.delete_doc("ToDo", res["name"], force=True, ignore_permissions=True))
+		outcome, final_value, document = frappe.db.get_value(
+			self.USE, use_name.name, ["outcome", "final_value", "document"]
+		)
+		self.assertEqual((outcome, final_value, document), ("Kept", "value-from-pattern", res["name"]))
+
 	def test_weak_pattern_forgotten_on_the_second_user(self):
 		name = self._weak()
 		self._change_by(name, self._user(1))
