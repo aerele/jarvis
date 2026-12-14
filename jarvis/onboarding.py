@@ -2466,6 +2466,7 @@ _WIPE_DOCTYPES = (
 	"Jarvis Pattern Detector State",
 	"Jarvis Personalise Question Rule",
 	"Jarvis Personalise Question",
+	"Jarvis Pattern Use",
 	"Jarvis Preference Evidence",
 	"Jarvis Preference Suggestion",
 	"Jarvis User Preference",
