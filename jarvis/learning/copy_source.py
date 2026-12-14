@@ -10,6 +10,10 @@ from __future__ import annotations
 import frappe
 from frappe import _
 
+# How long a remembered copy source still tells "copied" apart from "typed" for a
+# draft that is still being worked on. Unrelated to draft_fills.MATCH_WINDOW_HOURS
+# (that one bounds how a CONFIRMED card's fills get settled, long after this cache
+# has already expired).
 TTL_SECONDS = 6 * 3600
 
 # Header fields that name the draft itself: equal values there are not "copied".
