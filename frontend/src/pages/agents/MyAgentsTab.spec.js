@@ -60,6 +60,13 @@ vi.mock("./components/AgentCreateDialog.vue", () => ({
 		template: `<div v-if="modelValue" class="wizard" />`,
 	},
 }));
+vi.mock("./components/AgentSetupDialog.vue", () => ({
+	default: {
+		name: "AgentSetupDialog",
+		props: ["modelValue", "door"],
+		template: `<div v-if="modelValue" class="wizard" />`,
+	},
+}));
 
 import { toast, confirmDialog } from "frappe-ui";
 import { isAgentThreadOn } from "@/lib/agentThread";

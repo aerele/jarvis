@@ -33,6 +33,15 @@ vi.mock("./components/AgentCreateDialog.vue", () => ({
 	},
 }));
 
+vi.mock("./components/AgentSetupDialog.vue", () => ({
+	default: {
+		props: ["modelValue", "door"],
+		emits: ["created"],
+		template:
+			"<div v-if='modelValue' class='create setup' :data-door='door'><button class='made' @click=\"$emit('created', 'UA-9')\" /></div>",
+	},
+}));
+
 const screen = vi.hoisted(() => ({ enterAgentsScreen: vi.fn(), leaveAgentsScreen: vi.fn() }));
 vi.mock("@/lib/agentsScreen", () => screen);
 
