@@ -104,9 +104,10 @@ def _add_to_agent(doc, parts: list, agent_name: str, result: dict) -> dict:
 			agent.append("work_parts", {"work_part": part.name})
 	rows = [r for r in plan.load(doc) if r.get("work_part") not in has_routine]
 	# Only the apps change: the agent's own on/off state is not ours to touch.
-	apps = list(dict.fromkeys([*agent_apps.keys(agent.name), *plan.enabled_apps(rows)]))
+	every = _all_on(rows)
+	apps = list(dict.fromkeys([*agent_apps.keys(agent.name), *plan.enabled_apps(every)]))
 	fields = {"apps": apps}
-	if plan.needs_email(rows):
+	if plan.needs_email(every):
 		fields["email_enabled"] = 1
 	api_agents.apply_fields(agent, fields)
 	agent.save()
@@ -121,6 +122,10 @@ def _add_to_agent(doc, parts: list, agent_name: str, result: dict) -> dict:
 	}
 
 
+def _all_on(rows: list[dict]) -> list[dict]:
+	return [{**r, "enabled": True} for r in rows]
+
+
 def _give_tools(agent, rows: list[dict]) -> None:
 	"""The apps of the enabled rows and the email extra, set on the level agent (never a ``tools``
 	list: that would make it Custom). Set before any routine is saved: its check reads the agent."""
@@ -128,8 +133,11 @@ def _give_tools(agent, rows: list[dict]) -> None:
 
 	# enabled: a routine can only be saved on, and a practice run admitted for, an enabled agent
 	# (``access.may_use``); the chat lock keeps the draft closed until practice passes.
-	fields = {"apps": plan.enabled_apps(rows), "enabled": 1}
-	if plan.needs_email(rows):
+	# Every row counts, switched off or not: a routine can only be saved on an agent that has its
+	# apps, and a row she switched off must still be saved so she can switch it on later.
+	every = _all_on(rows)
+	fields = {"apps": plan.enabled_apps(every), "enabled": 1}
+	if plan.needs_email(every):
 		fields["email_enabled"] = 1
 	api_agents.apply_fields(agent, fields)
 

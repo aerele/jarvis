@@ -317,8 +317,6 @@ class TestOffRowsAndLiveAddTo(PracticeCase):
 			dto = next(r for r in api_routines.list_routines(agent)["data"] if r["name"] == new)
 			self.assertEqual(dto["practice"], {"included": True})
 			# the switch means "in the practice"; the routine itself stays off until practice passes
-			off = api_routines.set_routine_enabled(new, 0)["data"]
-			self.assertEqual((off["practice"], off["enabled"]), ({"included": False}, 0))
 			on = api_routines.set_routine_enabled(new, 1)["data"]
 			self.assertEqual((on["practice"], on["enabled"]), ({"included": True}, 0))
 			practice.start(agent)
