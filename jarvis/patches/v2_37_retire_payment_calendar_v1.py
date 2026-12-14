@@ -40,6 +40,8 @@ def execute(
 	redis_key_root=REDIS_KEY_ROOT,
 	redis_families=REDIS_FAMILIES,
 ):
+	# Frappe starts each patch with a commit and rejects DROP after database writes.
+	tables_dropped = _drop_tables(doctypes)
 	for doctype in doctypes:
 		frappe.db.delete("Custom Field", {"dt": doctype})
 		frappe.db.delete("Property Setter", {"doc_type": doctype})
@@ -53,9 +55,6 @@ def execute(
 	frappe.clear_document_cache(settings_doctype, settings_doctype)
 	frappe.clear_cache(doctype=settings_doctype)
 
-	# Commit metadata changes before the first DDL. Orphan removal may have already deleted the records.
-	frappe.db.commit()
-	tables_dropped = _drop_tables(doctypes)
 	keys_removed = _purge_redis(redis_key_root, redis_families)
 	print(
 		f"Payment Calendar v1 retirement: {tables_dropped} tables dropped, "
@@ -89,7 +88,7 @@ def _drop_tables(doctypes):
 def _drop_table(doctype):
 	drop = DROP_STATEMENTS[doctype]
 	retry_errors = (frappe.QueryTimeoutError, frappe.QueryDeadlockError)
-	# Metadata is already committed. In v16, sql_ddl can leave transaction control changed on error.
+	# In v16, sql_ddl can leave transaction control changed on error.
 	try:
 		frappe.db.sql(drop)
 	except retry_errors:

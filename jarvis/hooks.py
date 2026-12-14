@@ -1312,8 +1312,10 @@ has_permission.update(
 # ---------------------------------------------------------------------------
 # Payment Calendar cache
 # ---------------------------------------------------------------------------
-# The three cache tables hold derived rows shared by every user. They carry no DocPerm row of their own
+# The three v1 cache tables held derived rows shared by every user, with no DocPerm row of their own
 # (Frappe adds a System Manager one), so these hooks close every path but Administrator.
+# v2_37_retire_payment_calendar_v1 drops them. The hooks stay until a later release: a migrate that
+# stops before that patch leaves the tables and their DocType rows in place, and must not open them.
 _PCAL_CACHE_DOCTYPES = (
 	"Jarvis Payment Calendar Cache Head",
 	"Jarvis Payment Calendar Cache Generation",
