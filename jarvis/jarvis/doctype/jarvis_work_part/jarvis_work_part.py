@@ -61,15 +61,20 @@ def has_permission(doc, ptype: str = "read", user: str | None = None) -> bool:
 		return True
 	if ptype != "read" or doc.get("kind") != "generic":
 		return False
-	return linked_by_usable_agent(doc.get("name"), user)
+	return linked_by_usable_agent(doc.get("name"), doc.get("person"), user)
 
 
-def linked_by_usable_agent(work_part: str, user: str) -> bool:
+def linked_by_usable_agent(work_part: str, person: str, user: str) -> bool:
+	"""Only an agent OWNED by the work part's author counts, so nobody gains read of another
+	person's work part by linking it to an agent of their own."""
 	from jarvis.agents import access
 
-	# system context: may_use below is the gate
+	# system context: the owner filter and may_use below are the gate
 	agents = frappe.get_all(LINK_TABLE, filters={"work_part": work_part, "parenttype": AGENT}, pluck="parent")
-	return any(access.may_use(agent, user) for agent in set(agents))
+	if not agents:
+		return False
+	owned = frappe.get_all(AGENT, filters={"name": ("in", list(set(agents))), "owner": person}, pluck="name")
+	return any(access.may_use(agent, user) for agent in owned)
 
 
 def on_doctype_update():

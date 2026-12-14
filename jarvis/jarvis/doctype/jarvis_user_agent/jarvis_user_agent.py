@@ -93,24 +93,25 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._recompute_next_run()
 
 	def _validate_work_parts(self):
-		"""M-160: a shared agent links only generic work parts; a private agent links its owner's own
-		parts or generic ones. Never another person's personal work part."""
-		names = [row.work_part for row in self.get("work_parts") or [] if row.work_part]
+		"""M-160: an agent links only its owner's own work parts (a template's generic parts are
+		copied into the owner's store first), and a shared agent only generic ones. A name that does
+		not exist is refused, never skipped."""
+		names = {row.work_part for row in self.get("work_parts") or [] if row.work_part}
 		if not names:
 			return
 		# system context: the owner and kind rules below decide
 		rows = frappe.get_all(
-			"Jarvis Work Part", filters={"name": ("in", names)}, fields=["name", "person", "kind", "title"]
+			"Jarvis Work Part", filters={"name": ("in", list(names))}, fields=["name", "person", "kind", "title"]
 		)
+		if len(rows) != len(names):
+			frappe.throw(_("A work part on this agent does not exist."))
 		for row in rows:
-			if row.kind == "generic":
-				continue
-			if self.visibility == "Shared":
+			if row.person != self.owner:
+				frappe.throw(_("You can only add your own work parts."))
+			if self.visibility == "Shared" and row.kind != "generic":
 				frappe.throw(
 					_("A shared agent can only use generic work parts. {0} is personal.").format(row.title)
 				)
-			if row.person != self.owner:
-				frappe.throw(_("You can only add your own work parts."))
 
 	def on_update(self):
 		if self._sync_changed():
