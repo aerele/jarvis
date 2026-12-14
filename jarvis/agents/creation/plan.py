@@ -60,8 +60,9 @@ def existing_routines(setup_doc) -> dict:
 	"""Add-to mode: ``{agent_name, parts}``, the target agent and the work parts that already have a
 	routine on it. Empty when the setup is not adding to an agent."""
 	agent = engine._json(setup_doc.answers_json).get("add_to")
-	if not agent:
-		return {"agent_name": "", "parts": set(), "linked": set()}
+	none = {"agent_name": "", "parts": set(), "linked": set()}
+	if not agent or frappe.db.get_value("Jarvis User Agent", agent, "owner") != setup_doc.owner_user:
+		return none  # not hers: never name it or its work
 	link = frappe.qb.DocType("Jarvis User Agent Work Part")
 	rows = (
 		frappe.qb.from_(link)

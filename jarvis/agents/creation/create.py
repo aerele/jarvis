@@ -22,6 +22,9 @@ def create(name: str) -> dict:
 	from jarvis.agents import api_agents
 
 	doc = engine.load(name)
+	add_to = engine._json(doc.answers_json).get("add_to")
+	if add_to:
+		_require_own_agent(add_to, doc.owner_user)  # before the gate: it names the agent and its work
 	result = gate.check(doc)
 	if not result["passed"]:
 		doc.save()
@@ -89,13 +92,19 @@ def _make_and_link(agent, doc, rows: list[dict]) -> list[dict]:
 	return made
 
 
+def _require_own_agent(agent_name: str, user: str) -> None:
+	from jarvis.agents import api_agents
+
+	if frappe.db.get_value(api_agents.DOCTYPE, agent_name, "owner") != user:
+		frappe.throw(_("This agent was not found, or it belongs to someone else."), frappe.PermissionError)
+
+
 def _add_to_agent(doc, parts: list, agent_name: str, result: dict) -> dict:
 	"""Add the setup's work parts and routines to an agent she owns (live or draft). No new agent.
 	The new routines are saved off and need practice; the agent's chat stays as it is."""
 	from jarvis.agents import agent_apps, api_agents
 
-	if frappe.db.get_value(api_agents.DOCTYPE, agent_name, "owner") != doc.owner_user:
-		frappe.throw(_("This agent was not found, or it belongs to someone else."), frappe.PermissionError)
+	_require_own_agent(agent_name, doc.owner_user)
 	agent = frappe.get_doc(api_agents.DOCTYPE, agent_name)  # add the links; saved below
 	linked = {r.work_part for r in agent.work_parts}
 	has_routine = {r.work_part for r in agent.work_parts if r.routine}
