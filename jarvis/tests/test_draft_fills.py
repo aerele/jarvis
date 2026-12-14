@@ -2025,6 +2025,11 @@ class TestSpecTable(FrappeTestCase):
 		if p1 is None:
 			from jarvis.learning.executor import _pattern_key
 
+			# Only the engine may insert a pattern above Proposed; do as it does.
+			prev = frappe.flags.jarvis_pattern_engine
+			frappe.flags.jarvis_pattern_engine = True
+			self.addCleanup(setattr, frappe.flags, "jarvis_pattern_engine", prev)
+
 			doc1 = frappe.get_doc(
 				{
 					"doctype": JLP,
