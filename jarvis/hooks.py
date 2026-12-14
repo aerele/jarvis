@@ -835,6 +835,9 @@ ignore_links_on_delete = [
 	# expiry instead of blocking the delete. `actor_name` keeps them attributable.
 	"Jarvis Activity Event",
 	"Jarvis Activity Daily",
+	# A pattern-fill use row links the document it was saved as and the user. It is history
+	# reaped after 90 days, so it must never block deleting either.
+	"Jarvis Pattern Use",
 ]
 
 # ---------------------------------------------------------------------------

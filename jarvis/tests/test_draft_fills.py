@@ -669,6 +669,15 @@ class TestApplyToCreate(DraftFillsCase):
 		self.assertEqual(sealed_args["values"]["payment_terms_template"], self.terms_a)
 		card = captured["preview"]["card"]
 		self.assertEqual([f["value"] for f in card["pattern_fills"]], [self.terms_a])
+		# The one-approval key (#777) is the proposal AS MADE, not the filled values:
+		# the reply's twin draft hashes the unfilled ones.
+		from jarvis.chat.one_approval import create_key
+
+		original = self._args()
+		self.assertEqual(card["proposal_key"], create_key(original["doctype"], original["values"]))
+		self.assertNotEqual(
+			card["proposal_key"], create_key(original["doctype"], sealed_args["values"])
+		)
 		# ...and the fill is tracked, waiting for the saved document.
 		uses = frappe.get_all(
 			"Jarvis Pattern Use",
@@ -679,6 +688,30 @@ class TestApplyToCreate(DraftFillsCase):
 			[(u.field, u.filled_value, u.outcome) for u in uses],
 			[("payment_terms_template", self.terms_a, "Pending")],
 		)
+
+
+class TestUseRowsNeverBlockDeletes(DraftFillsCase):
+	def test_a_tracked_document_and_user_can_still_be_deleted(self):
+		"""A use row links its saved document and the user for 90 days: it must not
+		block deleting either (Frappe refuses unless the doctype is listed)."""
+		self.assertIn("Jarvis Pattern Use", frappe.get_hooks("ignore_links_on_delete"))
+		name = self._finding("sell-customer-payment-terms", self.customer, self.terms_a)
+		todo = frappe.get_doc({"doctype": "ToDo", "description": f"{PFX} tracked"}).insert()
+		frappe.get_doc(
+			{
+				"doctype": "Jarvis Pattern Use",
+				"user": "Administrator",
+				"pattern": name,
+				"ref_doctype": "ToDo",
+				"document": todo.name,
+				"party": self.customer,
+				"field": "payment_terms_template",
+				"filled_value": self.terms_a,
+				"outcome": "Kept",
+			}
+		).insert(ignore_permissions=True)
+		frappe.delete_doc("ToDo", todo.name)  # raises LinkExistsError if the use row blocks it
+		self.assertFalse(frappe.db.exists("ToDo", todo.name))
 
 
 class TestSaveDefault(DraftFillsCase):
