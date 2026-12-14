@@ -5437,6 +5437,9 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# ("From pattern") and the suggest-only values. Never in a shared chat (the
 		# drafter and the confirmer can differ) or on a structure write. Never raises.
 		_pattern_filled, _pattern_suggested, _pattern_matched = [], [], []
+		# The values as proposed, before any fill: the one-approval key below must match the
+		# reply's own (unfilled) proposal, or a save of its twin draft is refused (#777).
+		_proposed_values = args.get("values") if isinstance(args, dict) else None
 		if tool == "create_doc" and not _guarded and not shared_permit:
 			from jarvis.learning import draft_fills
 
@@ -5569,7 +5572,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				# sensitive or structure card: its draft parks a card instead of saving.
 				from jarvis.chat.one_approval import create_key
 
-				card["proposal_key"] = create_key(args.get("doctype"), args.get("values"))
+				card["proposal_key"] = create_key(args.get("doctype"), _proposed_values)
 			if from_draft and isinstance(preview.get("card"), dict):
 				# On the card too: a reloaded desktop seeds the card from its message
 				# row (pending_card), which carries only the card.
