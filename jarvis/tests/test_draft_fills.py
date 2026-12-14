@@ -917,6 +917,7 @@ class TestSilentForgetting(DraftFillsCase):
 		fills=None,
 		pattern=None,
 		conversation=None,
+		parked_at=None,
 	):
 		"""A document made by Jarvis. ``fills`` (or ``pattern``) are the confirmed
 		card's markers; with neither, the document did not come from a card with fills."""
@@ -930,7 +931,7 @@ class TestSilentForgetting(DraftFillsCase):
 			payment_terms_template=terms,
 			flags=frappe._dict(jarvis_created=via_jarvis),
 		)
-		with draft_fills.confirmed_fills_context(fills, conversation):
+		with draft_fills.confirmed_fills_context(fills, conversation, parked_at=parked_at):
 			draft_fills.on_document_created(doc)
 		return doc.name
 
@@ -967,6 +968,18 @@ class TestSilentForgetting(DraftFillsCase):
 		self.assertEqual([o for o, _v in self._outcomes()], ["Changed", "Changed"])
 		self.assertFalse(frappe.db.get_value(JLP, name, "autofill_forgotten_value"))
 		self.assertIn("payment_terms_template", self._fills())
+
+	def test_a_card_parked_a_week_ago_still_settles_on_confirm(self):
+		"""A parked card never expires on its own (confirmed only days later is
+		routine, not an edge case): confirming it must still find its own Pattern
+		Use rows, not miss them because they are older than MATCH_WINDOW_HOURS."""
+		name = self._weak()
+		self._park(name)
+		row = frappe.get_all(self.USE, filters={"party": self.customer}, pluck="name")[0]
+		parked_at = frappe.utils.add_to_date(frappe.utils.now_datetime(), days=-7)
+		frappe.db.set_value(self.USE, row, "creation", parked_at)
+		self._save(self.terms_a, pattern=name, parked_at=parked_at)
+		self.assertEqual(self._outcomes(), [("Kept", self.terms_a)])
 
 	def test_weak_pattern_forgotten_on_the_second_user(self):
 		name = self._weak()
