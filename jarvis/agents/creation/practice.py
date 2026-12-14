@@ -132,6 +132,12 @@ def start(agent: str) -> dict:
 		}
 		frappe.db.set_value(AGENT, agent, "practice_json", json.dumps(data, default=str))
 		return report(agent)
+	refused = _model_refusal(agent)
+	if refused:
+		# No run is made: every routine would stop on the same model.
+		data["error"] = {"message": refused, "agent_settings": agent}
+		frappe.db.set_value(AGENT, agent, "practice_json", json.dumps(data, default=str))
+		return report(agent)
 	failures = []
 	for item in data["routines"]:
 		item["verdict"] = ""
@@ -149,6 +155,20 @@ def start(agent: str) -> dict:
 		data["error"] = {"message": failures[0]}
 	_save(agent, data)
 	return report(agent)
+
+
+def _model_refusal(agent: str) -> str:
+	"""The plain sentence when the agent's stored model is not in the pool routines may use, else ''."""
+	from jarvis.agents.steps import think
+
+	try:
+		think._model_override(agent)
+	except think.StepError:
+		values = frappe.db.get_value(AGENT, agent, ["agent_name", "model_ref"], as_dict=True)
+		return _(
+			"{0} uses {1}, which routines cannot use on this site. Pick another model in the agent's settings, then practise again."
+		).format(values.agent_name, values.model_ref)
+	return ""
 
 
 def mark(agent: str, routine: str, verdict: str) -> dict:

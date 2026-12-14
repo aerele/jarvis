@@ -93,6 +93,14 @@ def start(agent: str) -> str:
 	return doc.name
 
 
+def _face_changed(identity: dict, row) -> bool:
+	"""True only when the setup holds a shape or colour that differs from the stored one. A blank
+	value means "not chosen", so an agent stored without a colour keeps it that way."""
+	return any(
+		identity.get(key) and identity[key] != (row.get(key) or "") for key in ("avatar_shape", "avatar_color")
+	)
+
+
 def preview(doc) -> dict | None:
 	"""``{agent, agent_name, changes}`` for an edit row (what Save will change), else None."""
 	answers = engine._json(doc.answers_json)
@@ -106,9 +114,7 @@ def preview(doc) -> dict | None:
 	changes = []
 	if identity.get("agent_name") and identity["agent_name"] != row.agent_name:
 		changes.append(_("Name: {0} to {1}").format(row.agent_name, identity["agent_name"]))
-	if (identity.get("avatar_shape") or "") != (row.avatar_shape or "") or (identity.get("avatar_color") or "") != (
-		row.avatar_color or ""
-	):
+	if _face_changed(identity, row):
 		changes.append(_("New face"))
 	old, new = read_never(row.instructions), answers.get("never") or []
 	changes += [_("Will never: {0}").format(r) for r in new if r not in old]
@@ -134,12 +140,26 @@ def apply(name: str) -> dict:
 	if not never or not answers.get("never_confirmed"):
 		frappe.throw(_("Confirm what the agent must never do."))
 	agent_names.require_free(new_name, doc.owner_user, agent_name)
-	agent = frappe.get_doc(AGENT, agent_name)  # changed and saved below
-	agent.agent_name = new_name
-	agent.avatar_shape = identity.get("avatar_shape") or agent.avatar_shape
-	agent.avatar_color = identity.get("avatar_color") or agent.avatar_color
-	agent.instructions = write_never(agent.instructions, never)
-	agent.save()
-	doc.status = "abandoned"  # closed; it made no agent and no practice reads it
-	doc.save()
-	return {"saved": True, "agent": agent.name, "agent_name": agent.agent_name}
+	row = frappe.db.get_value(
+		AGENT, agent_name, ["agent_name", "avatar_shape", "avatar_color", "instructions"], as_dict=True
+	)
+	shape = identity.get("avatar_shape") or row.avatar_shape
+	color = identity.get("avatar_color") or row.avatar_color
+	instructions = write_never(row.instructions, never)
+	same = (new_name, shape or "", color or "", instructions) == (
+		row.agent_name,
+		row.avatar_shape or "",
+		row.avatar_color or "",
+		row.instructions or "",
+	)
+	if not same:
+		# One save, which asks for ONE background push to the runtime (``request_sync`` enqueues
+		# after the commit), so the request never waits for it. A save with nothing changed is skipped.
+		agent = frappe.get_doc(AGENT, agent_name)  # changed and saved below
+		agent.agent_name = new_name
+		agent.avatar_shape = shape
+		agent.avatar_color = color
+		agent.instructions = instructions
+		agent.save()
+	frappe.db.set_value(engine.SETUP, name, "status", "abandoned")  # closed; it made no agent and no practice reads it
+	return {"saved": True, "agent": agent_name, "agent_name": new_name}

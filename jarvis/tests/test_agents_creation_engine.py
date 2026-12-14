@@ -675,3 +675,53 @@ class TestEditRules(CreationCase):
 		name = self.edit(agent, agent_name="Taken")
 		with _as(OWNER), self.assertRaises(frappe.ValidationError):
 			edit_mod.apply(name)
+
+
+class TestEditPrefill(CreationCase):
+	def agent(self, **values):
+		return self.make_agent(
+			OWNER,
+			instructions="## Never\n- Never pay\n- Never submit, pay, post or file without the person's approval.",
+			**values,
+		).name
+
+	def test_start_holds_the_stored_rules_name_and_face_and_lists_no_change(self):
+		agent = self.agent(avatar_shape="hexagon", avatar_color="#2563eb")
+		with _as(OWNER):
+			name = edit_mod.start(agent)
+			view = engine.view(name)
+		self.assertEqual(view["answers"]["never"], ["Never pay"])
+		self.assertEqual(view["identity"]["avatar_shape"], "hexagon")
+		self.assertEqual(view["identity"]["avatar_color"], "#2563eb")
+		self.assertEqual(view["edit"]["changes"], [])
+
+	def test_a_blank_face_left_alone_is_no_new_face_and_stays_blank(self):
+		"""The dialog sends a blank face back when she picks none; the agent must keep what it had."""
+		agent = self.agent(avatar_color="")
+		with _as(OWNER):
+			name = edit_mod.start(agent)
+			api_mod.answer(
+				name, {"agent_name": "Same", "avatar_shape": "", "avatar_color": "", "never": ["Never pay"], "never_confirmed": True}
+			)
+			self.assertFalse(any("face" in c for c in engine.view(name)["edit"]["changes"]))
+			edit_mod.apply(name)
+		self.assertFalse(frappe.db.get_value(DOCTYPE, agent, "avatar_color"))
+
+	def test_save_is_one_save_with_one_background_push_and_no_save_when_nothing_changed(self):
+		"""Save must not wait on the runtime: the push is asked for once (it runs after the commit)."""
+		agent = self.agent(avatar_shape="hexagon", avatar_color="#2563eb")
+		with _as(OWNER):
+			name = edit_mod.start(agent)
+			api_mod.answer(name, {"never": ["Never pay", "Never email"], "never_confirmed": True})
+			self.sync.reset_mock()
+			out = edit_mod.apply(name)
+		self.assertEqual(self.sync.call_count, 1)
+		row = frappe.db.get_value(DOCTYPE, agent, ["avatar_shape", "avatar_color"], as_dict=True)
+		self.assertEqual((row.avatar_shape, row.avatar_color), ("hexagon", "#2563eb"))
+		self.assertEqual(frappe.db.get_value(SETUP, name, "status"), "abandoned")
+		self.assertTrue(out["saved"])
+		with _as(OWNER):
+			again = edit_mod.start(agent)
+			self.sync.reset_mock()
+			edit_mod.apply(again)
+		self.assertEqual(self.sync.call_count, 0)
