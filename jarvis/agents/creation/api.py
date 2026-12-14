@@ -5,7 +5,7 @@ person's own setup and work parts."""
 import frappe
 
 from jarvis.agents.creation import create as create_mod
-from jarvis.agents.creation import engine, gate
+from jarvis.agents.creation import dryrun, engine, gate
 from jarvis.chat import user_agents
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
@@ -104,3 +104,17 @@ def run_gate(name: str) -> dict:
 def create(name: str) -> dict:
 	_begin()
 	return create_mod.create(name)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def dry_run(name: str) -> dict:
+	_begin()
+	return dryrun.run(name)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def mark_dry_run(name: str, work_part: str, verdict: str = "") -> dict:
+	_begin()
+	return dryrun.mark(name, work_part, verdict)
