@@ -213,21 +213,19 @@ class TestContext(V2ApiCase, TestCase):
 		self.settings["currency_precision"] = "0" if current_major() == "16" else "1"
 		self.assertEqual(formats.share_precision(self.company), int(self.settings["currency_precision"]))
 
-	def test_can_export_counts_index_voucher_types(self):
+	def test_can_export_checks_only_the_invoice_for_each_side(self):
 		self.enterContext(freeze_site_time(CONTEXT_DAY))
 		self.gate.return_value = self._gate(voucher_doctypes=(SI, PI, "Journal Entry", "Journal Entry"))
-		self.can_export.side_effect = lambda doctype: doctype != "Journal Entry"
+		self.can_export.side_effect = lambda doctype: doctype == PI
 		result = api_v2.get_context(self.company)
-		self.assertEqual(result["data"]["can_export"], {"payable": False, "receivable": False})
-		self.assertCountEqual(
-			self.can_export.call_args_list, [call(PI), call(SI), call("Journal Entry"), call("Journal Entry")]
-		)
+		self.assertEqual(result["data"]["can_export"], {"payable": True, "receivable": False})
+		self.assertCountEqual(self.can_export.call_args_list, [call(PI), call(SI)])
 		self.assertIn(
-			call("Payable", voucher_doctypes=self.gate.return_value.voucher_doctypes),
+			call("Payable", voucher_doctypes=self.gate.return_value.voucher_doctypes, indexed_masks=()),
 			self.masks.call_args_list,
 		)
 		self.assertIn(
-			call("Receivable", voucher_doctypes=self.gate.return_value.voucher_doctypes),
+			call("Receivable", voucher_doctypes=self.gate.return_value.voucher_doctypes, indexed_masks=()),
 			self.masks.call_args_list,
 		)
 
