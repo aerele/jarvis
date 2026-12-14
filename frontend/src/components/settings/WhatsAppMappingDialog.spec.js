@@ -10,7 +10,11 @@ const api = vi.hoisted(() => ({ whatsappSetTemplateMapping: vi.fn() }));
 vi.mock("@/api", () => api);
 
 vi.mock("frappe-ui", () => ({
-	Dialog: { name: "Dialog", props: ["modelValue", "options"], template: "<div><slot name='body-content' /><slot name='actions' /></div>" },
+	Dialog: {
+		name: "Dialog",
+		props: ["modelValue", "options"],
+		template: "<div><slot name='body-content' /><slot name='actions' /></div>",
+	},
 	FormControl: {
 		name: "FormControl",
 		props: ["modelValue", "label", "options", "type", "description"],
@@ -40,12 +44,19 @@ const template = (over = {}) => ({
 	key: "dunning:en",
 	name: "dunning",
 	language: "en",
-	components: [{ type: "BODY", text: "Dear {{1}}, invoice {{2}} is due.", example: { body_text: [["Acme", "INV-1"]] } }],
+	components: [
+		{
+			type: "BODY",
+			text: "Dear {{1}}, invoice {{2}} is due.",
+			example: { body_text: [["Acme", "INV-1"]] },
+		},
+	],
 	fills: ["customer", "invoice"],
 	use_for: "Reminder",
 	...over,
 });
-const mountWith = (t) => mount(WhatsAppMappingDialog, { props: { modelValue: true, template: t, facts: FACTS } });
+const mountWith = (t) =>
+	mount(WhatsAppMappingDialog, { props: { modelValue: true, template: t, facts: FACTS } });
 const select = (wrapper, label) => wrapper.find(`label[data-label="${label}"] select`);
 
 describe("WhatsAppMappingDialog", () => {

@@ -41,6 +41,10 @@ def create_template(spec: dict) -> dict:
 	return _call("create_template", spec=spec)
 
 
+def delete_template(name: str, language: str) -> dict:
+	return _call("delete_template", name=name, language=language)
+
+
 def send_template(**body) -> dict:
 	# A PDF can take a while to upload to Meta, so allow more than the default.
 	return admin_client._post(

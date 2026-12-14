@@ -57,6 +57,22 @@ def create_template(spec: str) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
+def delete_template(template_key: str) -> dict:
+	"""Delete one template from WhatsApp, then from this site's copy.
+
+	Gone from Meta already counts as done, so a stale row can always be cleared.
+	"""
+	frappe.only_for(_SETUP_ROLES)
+	row = frappe.db.get_value(TEMPLATE_DT, template_key, ["template_name", "language"], as_dict=True)
+	if not row:
+		frappe.throw(_("This template is no longer on this site. Refresh the list."), frappe.DoesNotExistError)
+	with _admin_errors():
+		client.delete_template(row.template_name, row.language)
+	frappe.delete_doc(TEMPLATE_DT, template_key, force=True, ignore_permissions=True)
+	return {"templates": _templates()}
+
+
+@frappe.whitelist(methods=["POST"])
 def set_template_mapping(template_key: str, use_for: str = "", fills: str = "[]") -> dict:
 	"""Save which invoice fact fills each {{n}} of a template, and which invoices it is for."""
 	frappe.only_for(_SETUP_ROLES)

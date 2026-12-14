@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
 	whatsappConnect: vi.fn(),
 	whatsappRetrySetup: vi.fn(),
 	whatsappDisconnect: vi.fn(),
+	whatsappDeleteTemplate: vi.fn(),
 	whatsappSetCountryCode: vi.fn(),
 	whatsappRefreshTemplates: vi.fn(),
 }));
@@ -25,17 +26,20 @@ vi.mock("frappe-ui", () => {
 	return {
 		Badge: plain("Badge"),
 		ErrorMessage: plain("ErrorMessage"),
+		FeatherIcon: plain("FeatherIcon", "i"),
 		Combobox: {
 			name: "Combobox",
 			props: ["options", "modelValue"],
 			emits: ["update:modelValue", "update:query"],
-			template: "<div class='combobox'>{{ (options.find((o) => o.value === modelValue) || {}).label }}</div>",
+			template:
+				"<div class='combobox'>{{ (options.find((o) => o.value === modelValue) || {}).label }}</div>",
 		},
 		Button: {
 			name: "Button",
-			props: ["label", "variant", "theme", "loading"],
+			props: ["label", "tooltip", "icon", "variant", "theme", "loading"],
 			emits: ["click"],
-			template: `<button :data-label="label" @click="$emit('click', $event)"><slot /></button>`,
+			// Icon buttons have no label, only a tooltip: find them by either.
+			template: `<button :data-label="label || tooltip" @click="$emit('click', $event)"><slot /></button>`,
 		},
 		confirmDialog: vi.fn(),
 		toast: { success: vi.fn() },
@@ -43,25 +47,39 @@ vi.mock("frappe-ui", () => {
 });
 vi.mock("@/components/JvSpinner.vue", () => ({ default: { template: "<i />" } }));
 vi.mock("@/components/settings/SettingsPane.vue", () => ({
-	default: { props: ["error"], template: "<div><span class='err'>{{ error }}</span><slot /></div>" },
+	default: {
+		props: ["error"],
+		template: "<div><span class='err'>{{ error }}</span><slot /></div>",
+	},
 }));
 
 vi.mock("@/components/settings/WhatsAppTemplateDialog.vue", () => ({
-	default: { name: "WhatsAppTemplateDialog", props: ["modelValue", "presets"], template: "<i />" },
+	default: {
+		name: "WhatsAppTemplateDialog",
+		props: ["modelValue", "presets"],
+		template: "<i />",
+	},
 }));
 vi.mock("@/components/settings/WhatsAppMappingDialog.vue", () => ({
-	default: { name: "WhatsAppMappingDialog", props: ["modelValue", "template", "facts"], template: "<i />" },
+	default: {
+		name: "WhatsAppMappingDialog",
+		props: ["modelValue", "template", "facts"],
+		template: "<i />",
+	},
 }));
 vi.mock("@/components/settings/WhatsAppTestDialog.vue", () => ({
 	default: { name: "WhatsAppTestDialog", props: ["modelValue", "template"], template: "<i />" },
 }));
 
+import { confirmDialog } from "frappe-ui";
 import WhatsAppPane from "@/components/settings/WhatsAppPane.vue";
 
 const idle = { available: true, accounts: [], templates: [] };
 const active = {
 	available: true,
-	accounts: [{ phone_number_id: "1", display_phone_number: "+91 99999 00000", status: "Active" }],
+	accounts: [
+		{ phone_number_id: "1", display_phone_number: "+91 99999 00000", status: "Active" },
+	],
 	templates: [],
 };
 const button = (wrapper, label) => wrapper.find(`button[data-label="${label}"]`);
@@ -87,7 +105,9 @@ describe("WhatsAppPane", () => {
 
 	it("opens the connect window, then shows the number once setup finishes", async () => {
 		api.whatsappStatus.mockResolvedValueOnce(idle).mockResolvedValue(active);
-		api.whatsappConnect.mockResolvedValue({ connect_url: "https://admin.example/whatsapp/connect?ticket=t" });
+		api.whatsappConnect.mockResolvedValue({
+			connect_url: "https://admin.example/whatsapp/connect?ticket=t",
+		});
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
 		await button(wrapper, "Connect WhatsApp").trigger("click");
@@ -95,7 +115,7 @@ describe("WhatsAppPane", () => {
 		expect(window.open).toHaveBeenCalledWith(
 			"https://admin.example/whatsapp/connect?ticket=t",
 			expect.any(String),
-			expect.any(String)
+			expect.any(String),
 		);
 		expect(wrapper.text()).toContain("Waiting for you");
 		await vi.advanceTimersByTimeAsync(3100);
@@ -108,7 +128,13 @@ describe("WhatsAppPane", () => {
 		api.whatsappStatus.mockResolvedValue({
 			available: true,
 			templates: [],
-			accounts: [{ phone_number_id: "1", status: "Subscribed", last_error: "Turn off two-step verification." }],
+			accounts: [
+				{
+					phone_number_id: "1",
+					status: "Subscribed",
+					last_error: "Turn off two-step verification.",
+				},
+			],
 		});
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
@@ -120,8 +146,21 @@ describe("WhatsAppPane", () => {
 		api.whatsappStatus.mockResolvedValue({
 			...active,
 			templates: [
-				{ name: "ok_one", language: "en", status: "APPROVED", category: "UTILITY", components: [] },
-				{ name: "bad_one", language: "en", status: "REJECTED", category: "UTILITY", reason: "INVALID_FORMAT", components: [] },
+				{
+					name: "ok_one",
+					language: "en",
+					status: "APPROVED",
+					category: "UTILITY",
+					components: [],
+				},
+				{
+					name: "bad_one",
+					language: "en",
+					status: "REJECTED",
+					category: "UTILITY",
+					reason: "INVALID_FORMAT",
+					components: [],
+				},
 			],
 		});
 		const wrapper = mount(WhatsAppPane);
@@ -129,7 +168,33 @@ describe("WhatsAppPane", () => {
 		expect(wrapper.findAll('button[data-label="Send test"]')).toHaveLength(1);
 		expect(wrapper.text()).toContain("Invalid format");
 		await button(wrapper, "Send test").trigger("click");
-		expect(wrapper.findComponent({ name: "WhatsAppTestDialog" }).props("template").name).toBe("ok_one");
+		expect(wrapper.findComponent({ name: "WhatsAppTestDialog" }).props("template").name).toBe(
+			"ok_one",
+		);
+	});
+
+	it("deletes a template only after the confirm, and shows the list admin returns", async () => {
+		const one = {
+			name: "old_reminder",
+			language: "en",
+			status: "APPROVED",
+			category: "UTILITY",
+			components: [],
+		};
+		api.whatsappStatus.mockResolvedValue({ ...active, templates: [one] });
+		api.whatsappDeleteTemplate.mockResolvedValue({ templates: [] });
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		await button(wrapper, "Delete").trigger("click");
+		expect(api.whatsappDeleteTemplate).not.toHaveBeenCalled();
+		const hideDialog = vi.fn();
+		await confirmDialog.mock.calls.at(-1)[0].onConfirm({ hideDialog });
+		await flushPromises();
+		expect(api.whatsappDeleteTemplate).toHaveBeenCalledWith("old_reminder:en");
+		expect([hideDialog.mock.calls.length, wrapper.text().includes("old_reminder")]).toEqual([
+			1,
+			false,
+		]);
 	});
 
 	it("says which templates still need their values mapped, and opens the mapping for one", async () => {
@@ -138,19 +203,39 @@ describe("WhatsAppPane", () => {
 			...active,
 			facts,
 			templates: [
-				{ key: "mapped:en", name: "mapped", language: "en", status: "APPROVED", category: "UTILITY", components: [], use_for: "Receipt", ready: true },
-				{ key: "unmapped:en", name: "unmapped", language: "en", status: "PENDING", category: "UTILITY", components: [], ready: false },
+				{
+					key: "mapped:en",
+					name: "mapped",
+					language: "en",
+					status: "APPROVED",
+					category: "UTILITY",
+					components: [],
+					use_for: "Receipt",
+					ready: true,
+				},
+				{
+					key: "unmapped:en",
+					name: "unmapped",
+					language: "en",
+					status: "PENDING",
+					category: "UTILITY",
+					components: [],
+					ready: false,
+				},
 			],
 		});
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
 		expect(wrapper.text()).toContain("For paid invoices");
 		expect(wrapper.text().match(/Values not set/g)).toHaveLength(1);
-		const values = wrapper.findAll('button[data-label="Values"]');
+		const values = wrapper.findAll('button[data-label="Map values"]');
 		expect(values).toHaveLength(2);
 		await values[1].trigger("click");
 		const dialog = wrapper.findComponent({ name: "WhatsAppMappingDialog" });
-		expect([dialog.props("template").name, dialog.props("facts")]).toEqual(["unmapped", facts]);
+		expect([dialog.props("template").name, dialog.props("facts")]).toEqual([
+			"unmapped",
+			facts,
+		]);
 	});
 
 	it("offers templates only once a number is active", async () => {
@@ -210,7 +295,9 @@ describe("WhatsAppPane", () => {
 
 	it("finds a country by its code, and can remove the default", async () => {
 		api.whatsappStatus.mockResolvedValue(withCountries);
-		api.whatsappSetCountryCode.mockImplementation(async (code) => ({ default_country_code: code }));
+		api.whatsappSetCountryCode.mockImplementation(async (code) => ({
+			default_country_code: code,
+		}));
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
 		await choose(wrapper, "India");

@@ -8,129 +8,243 @@
 			<JvSpinner />
 		</div>
 
-		<p v-else-if="loadFailed" class="text-base text-ink-gray-6">Reopen this page to try again.</p>
+		<div v-else-if="loadFailed" class="flex flex-col items-center gap-3 py-12 text-center">
+			<FeatherIcon name="alert-triangle" class="size-8 text-ink-gray-4" />
+			<span class="text-base text-ink-gray-6">Could not load WhatsApp.</span>
+			<Button
+				variant="subtle"
+				label="Retry"
+				iconLeft="refresh-cw"
+				:loading="loading"
+				@click="load"
+			/>
+		</div>
 
 		<p v-else-if="!status.available" class="text-base text-ink-gray-6">
 			WhatsApp isn't set up on this Jarvis server yet. Contact Jarvis support.
 		</p>
 
-		<div v-else class="flex flex-col gap-8">
-			<section class="flex flex-col gap-3">
-				<h3 class="text-base font-semibold text-ink-gray-9">Number</h3>
-
-				<div v-if="!accounts.length" class="flex flex-col items-start gap-3">
-					<p class="max-w-md text-p-sm text-ink-gray-6">
-						Sign in with Facebook in a new window, and pick or create your WhatsApp Business
-						account there.
-					</p>
-					<Button variant="solid" label="Connect WhatsApp" :loading="connecting" @click="connect" />
+		<!-- Built only from the Connectors page's parts: ConnectorsPane's section
+		     headers and empty boxes, ConnectorRow's rows and ghost icon buttons,
+		     AddConnectorDialog's scrolling list and ToggleRow's setting row. -->
+		<div v-else class="flex flex-col gap-7">
+			<!-- ══════════════ Number ══════════════ -->
+			<div class="flex flex-col gap-3.5">
+				<div class="flex flex-wrap items-baseline gap-2">
+					<h3 class="text-base font-semibold text-ink-gray-9">Number</h3>
+					<span class="text-xs text-ink-gray-5">- The number customers see.</span>
 				</div>
 
-				<div v-for="account in accounts" :key="account.phone_number_id" class="flex flex-col gap-3">
-					<div class="flex items-center justify-between gap-4">
-						<div class="flex min-w-0 flex-col gap-0.5">
-							<span class="text-lg font-medium text-ink-gray-9">
-								{{ account.display_phone_number || account.phone_number_id }}
-							</span>
-							<span v-if="account.verified_name" class="text-sm text-ink-gray-6">
-								{{ account.verified_name }}
-							</span>
+				<div
+					v-if="!accounts.length"
+					class="flex flex-col items-center gap-1 rounded-xl border border-dashed border-outline-gray-2 bg-surface-gray-1/40 py-7 text-center gap-3"
+				>
+					<FeatherIcon name="phone" class="size-5 text-ink-gray-4" />
+					<div class="max-w-sm text-xs text-ink-gray-5">
+						Sign in with Facebook in a new window, and pick or create your WhatsApp
+						Business account there.
+					</div>
+					<Button
+						variant="solid"
+						label="Connect WhatsApp"
+						:loading="connecting"
+						@click="connect"
+					/>
+				</div>
+
+				<div
+					v-for="account in accounts"
+					:key="account.phone_number_id"
+					class="group flex min-w-0 items-center justify-between gap-3 rounded-xl border border-outline-gray-1 bg-surface-white px-4 py-3 transition-colors hover:border-outline-gray-2"
+				>
+					<div class="flex min-w-0 flex-1 items-center gap-3.5">
+						<div
+							class="flex size-8 shrink-0 items-center justify-center rounded-lg border border-outline-gray-1 bg-surface-gray-1"
+						>
+							<FeatherIcon name="phone" class="size-4 text-ink-gray-7" />
 						</div>
-						<Badge :label="account.status" :theme="theme(account.status)" />
+						<div class="min-w-0 flex-1">
+							<div class="flex flex-wrap items-center gap-2">
+								<span class="truncate text-sm font-medium text-ink-gray-9">
+									{{ account.display_phone_number || account.phone_number_id }}
+								</span>
+								<Badge
+									variant="subtle"
+									size="sm"
+									:label="account.status"
+									:theme="theme(account.status)"
+								/>
+							</div>
+							<div
+								v-if="account.last_error"
+								class="mt-0.5 truncate text-xs text-ink-red-4"
+							>
+								{{ account.last_error }}
+							</div>
+							<div
+								v-else-if="accountLine(account)"
+								class="mt-0.5 truncate text-xs text-ink-gray-5"
+							>
+								{{ accountLine(account) }}
+							</div>
+						</div>
 					</div>
-					<p v-if="account.last_error" class="text-p-sm text-ink-red-4">{{ account.last_error }}</p>
-					<div
-						v-if="account.quality_rating || account.messaging_limit_tier"
-						class="flex flex-col divide-y divide-outline-gray-1"
-					>
-						<KvRow v-if="account.quality_rating" label="Quality" :value="pretty(account.quality_rating)" />
-						<KvRow
-							v-if="account.messaging_limit_tier"
-							label="Daily limit"
-							:value="limitLabel(account.messaging_limit_tier)"
-						/>
-					</div>
-					<div class="flex items-center gap-2">
+					<div class="flex shrink-0 items-center gap-1">
 						<Button
 							v-if="isResumable(account.status)"
-							variant="subtle"
-							label="Retry setup"
+							variant="ghost"
+							size="sm"
+							icon="rotate-cw"
+							:tooltip="'Retry setup'"
 							:loading="busy === account.phone_number_id"
 							@click="retry(account)"
 						/>
 						<Button
 							v-if="needsReconnect(account.status)"
-							variant="subtle"
-							label="Connect again"
+							variant="ghost"
+							size="sm"
+							icon="link"
+							:tooltip="'Connect again'"
 							:loading="connecting"
 							@click="connect"
 						/>
 						<Button
-							class="ml-auto"
 							variant="ghost"
+							size="sm"
 							theme="red"
-							label="Disconnect"
+							icon="trash-2"
+							:tooltip="'Disconnect'"
 							@click="confirmDisconnect(account)"
 						/>
 					</div>
 				</div>
 
-				<p v-if="waiting" class="text-sm text-ink-gray-6">
+				<div v-if="waiting" class="text-xs text-ink-gray-5">
 					Waiting for you to finish in the Facebook window…
-					<a v-if="connectUrl" :href="connectUrl" target="_blank" rel="noopener" class="underline">
+					<a
+						v-if="connectUrl"
+						:href="connectUrl"
+						target="_blank"
+						rel="noopener"
+						class="underline"
+					>
 						Open it again
 					</a>
-				</p>
-			</section>
+				</div>
+			</div>
 
-			<section v-if="isActive" class="flex flex-col gap-3">
-				<div class="flex items-center justify-between gap-4">
-					<h3 class="text-base font-semibold text-ink-gray-9">Templates</h3>
-					<div class="flex gap-2">
-						<Button variant="ghost" label="Refresh" :loading="refreshing" @click="refreshTemplates" />
-						<Button variant="subtle" label="New template" @click="showNew = true" />
+			<!-- ══════════════ Templates ══════════════ -->
+			<div v-if="isActive" class="flex flex-col gap-3.5">
+				<div class="flex items-center justify-between gap-3">
+					<div class="flex flex-wrap items-baseline gap-2">
+						<h3 class="text-base font-semibold text-ink-gray-9">Templates</h3>
+						<span class="text-xs text-ink-gray-5">- Meta reviews each one.</span>
+					</div>
+					<div class="flex shrink-0 items-center gap-1">
+						<Button
+							variant="ghost"
+							size="sm"
+							icon="refresh-cw"
+							:tooltip="'Refresh from Meta'"
+							:loading="refreshing"
+							@click="refreshTemplates"
+						/>
+						<Button
+							variant="ghost"
+							size="sm"
+							icon="plus"
+							:tooltip="'New template'"
+							@click="showNew = true"
+						/>
 					</div>
 				</div>
-				<p class="max-w-md text-p-sm text-ink-gray-6">
-					Every message goes out through a template. Meta reviews each one, usually within minutes.
-				</p>
-				<p v-if="!status.templates.length" class="py-2 text-sm text-ink-gray-6">
-					No templates yet. Start from the invoice, reminder or receipt preset.
-				</p>
-				<div v-else class="flex flex-col divide-y divide-outline-gray-1">
-					<div v-for="t in status.templates" :key="keyOf(t)" class="flex items-center gap-3 py-2.5">
-						<div class="flex min-w-0 flex-1 flex-col gap-0.5">
-							<span class="truncate text-base text-ink-gray-8">{{ t.name }}</span>
-							<span class="text-sm text-ink-gray-6">
-								{{ pretty(t.category) }} · {{ t.language }}<template v-if="t.use_for"> · {{ FOR_LABEL[t.use_for] }}</template>
-							</span>
-							<span v-if="!t.ready" class="text-sm text-ink-amber-3">Values not set</span>
-							<span v-if="t.reason" class="text-sm text-ink-red-4">{{ pretty(t.reason) }}</span>
+
+				<div
+					v-if="!status.templates.length"
+					class="flex flex-col items-center gap-1 rounded-xl border border-dashed border-outline-gray-2 bg-surface-gray-1/40 py-7 text-center"
+				>
+					<FeatherIcon name="message-square" class="size-5 text-ink-gray-4" />
+					<div class="text-xs text-ink-gray-5">No templates yet.</div>
+				</div>
+
+				<!-- Scrolls on its own, so a long list keeps Sending in view. -->
+				<div v-else class="flex max-h-80 flex-col gap-2.5 overflow-y-auto pr-1">
+					<div
+						v-for="t in status.templates"
+						:key="keyOf(t)"
+						class="group flex min-w-0 items-center justify-between gap-3 rounded-xl border border-outline-gray-1 bg-surface-white px-4 py-3 transition-colors hover:border-outline-gray-2 shrink-0"
+					>
+						<div class="flex min-w-0 flex-1 items-center gap-3.5">
+							<div
+								class="flex size-8 shrink-0 items-center justify-center rounded-lg border border-outline-gray-1 bg-surface-gray-1"
+							>
+								<FeatherIcon
+									:name="hasDocument(t) ? 'file-text' : 'message-square'"
+									class="size-4 text-ink-gray-7"
+								/>
+							</div>
+							<div class="min-w-0 flex-1">
+								<div class="flex flex-wrap items-center gap-2">
+									<span class="truncate text-sm font-medium text-ink-gray-9">
+										{{ t.name }}
+									</span>
+									<Badge
+										variant="subtle"
+										size="sm"
+										:label="templateStatus(t.status)"
+										:theme="statusTheme(t.status)"
+									/>
+								</div>
+								<div
+									v-if="t.reason"
+									class="mt-0.5 truncate text-xs text-ink-red-4"
+								>
+									{{ pretty(t.reason) }}
+								</div>
+								<div v-else class="mt-0.5 truncate text-xs text-ink-gray-5">
+									{{ templateLine(t) }}
+								</div>
+							</div>
 						</div>
-						<div class="flex w-24 shrink-0 justify-end">
-							<Badge :label="templateStatus(t.status)" :theme="statusTheme(t.status)" />
-						</div>
-						<div class="flex w-20 shrink-0 justify-end">
-							<Button variant="ghost" label="Values" @click="mappingTemplate = t" />
-						</div>
-						<div class="flex w-24 shrink-0 justify-end">
+						<div class="flex shrink-0 items-center gap-1">
+							<Button
+								variant="ghost"
+								size="sm"
+								icon="git-merge"
+								:tooltip="'Map values'"
+								@click="mappingTemplate = t"
+							/>
 							<Button
 								v-if="t.status === 'APPROVED'"
 								variant="ghost"
-								label="Send test"
+								size="sm"
+								icon="send"
+								:tooltip="'Send test'"
 								@click="testTemplate = t"
+							/>
+							<Button
+								variant="ghost"
+								size="sm"
+								theme="red"
+								icon="trash-2"
+								:tooltip="'Delete'"
+								@click="confirmDeleteTemplate(t)"
 							/>
 						</div>
 					</div>
 				</div>
-			</section>
+			</div>
 
-			<section class="flex flex-col gap-3">
+			<!-- ══════════════ Sending ══════════════ -->
+			<div class="flex flex-col gap-3.5">
 				<h3 class="text-base font-semibold text-ink-gray-9">Sending</h3>
-				<div class="flex items-center justify-between gap-6">
+				<div class="flex items-start justify-between gap-4 py-3">
 					<div class="flex flex-col gap-0.5">
-						<span class="text-base text-ink-gray-8">Default country</span>
-						<span class="text-p-sm text-ink-gray-6">For customer numbers saved without a + code.</span>
+						<span class="text-base font-medium text-ink-gray-8">Default country</span>
+						<span class="max-w-lg text-p-sm text-ink-gray-6">
+							For customer numbers saved without a + code. Meta bills each message to
+							the payment method in your Meta Business Suite, with no markup from us.
+						</span>
 					</div>
 					<div class="w-60 shrink-0">
 						<CountryPicker
@@ -140,14 +254,13 @@
 						/>
 					</div>
 				</div>
-			</section>
+			</div>
 
-			<p class="max-w-md text-p-sm text-ink-gray-5">
-				Meta bills template messages to the payment method in your Meta Business Suite, with no
-				markup from us.
-			</p>
-
-			<WhatsAppTemplateDialog v-model="showNew" :presets="status.presets" @created="onCreated" />
+			<WhatsAppTemplateDialog
+				v-model="showNew"
+				:presets="status.presets"
+				@created="onCreated"
+			/>
 			<WhatsAppMappingDialog
 				:model-value="!!mappingTemplate"
 				:template="mappingTemplate"
@@ -166,10 +279,9 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { Badge, Button, confirmDialog, toast } from "frappe-ui";
+import { Badge, Button, confirmDialog, FeatherIcon, toast } from "frappe-ui";
 import JvSpinner from "@/components/JvSpinner.vue";
 import CountryPicker from "@/components/settings/CountryPicker.vue";
-import KvRow from "@/components/settings/KvRow.vue";
 import SettingsPane from "@/components/settings/SettingsPane.vue";
 import WhatsAppTemplateDialog from "@/components/settings/WhatsAppTemplateDialog.vue";
 import WhatsAppTestDialog from "@/components/settings/WhatsAppTestDialog.vue";
@@ -177,6 +289,7 @@ import WhatsAppMappingDialog from "@/components/settings/WhatsAppMappingDialog.v
 import { keyOf, statusTheme } from "@/components/settings/whatsappTemplates";
 import {
 	whatsappConnect,
+	whatsappDeleteTemplate,
 	whatsappDisconnect,
 	whatsappRefreshTemplates,
 	whatsappRetrySetup,
@@ -210,26 +323,67 @@ const isActive = computed(() => status.value.accounts.some((a) => a.status === "
 const accounts = computed(() => status.value.accounts.filter((a) => a.status !== "Disconnected"));
 
 // Only the dialling code is stored, and some codes are shared. Show the main country for those.
-const MAIN_COUNTRY = { 1: "United States", 7: "Russian Federation", 44: "United Kingdom", 61: "Australia" };
+const MAIN_COUNTRY = {
+	1: "United States",
+	7: "Russian Federation",
+	44: "United Kingdom",
+	61: "Australia",
+};
 const countries = computed(() => status.value.country_codes || []);
 const codeOf = (name) => countries.value.find((c) => c.country === name)?.code || "";
 
 function countryFor(code) {
 	if (!code) return "";
 	const list = countries.value;
-	return (list.find((c) => c.country === MAIN_COUNTRY[code]) || list.find((c) => c.code === code))?.country || "";
+	return (
+		(list.find((c) => c.country === MAIN_COUNTRY[code]) || list.find((c) => c.code === code))
+			?.country || ""
+	);
 }
 
 const isResumable = (s) => RESUMABLE.includes(s);
 // Meta sends upper-case codes such as GREEN or TIER_1K.
 const pretty = (s) => (s ? s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, " ") : "");
+// One muted line under the number: who it is, and how Meta rates it.
+function accountLine(account) {
+	return [
+		account.verified_name,
+		account.messaging_limit_tier && limitLabel(account.messaging_limit_tier),
+	]
+		.filter(Boolean)
+		.join(" · ");
+}
+
+// One muted line under a template: what it is for, and whether it can fill itself.
+function templateLine(t) {
+	const parts = [pretty(t.category), t.language];
+	if (t.use_for) parts.push(FOR_LABEL[t.use_for]);
+	if (!t.ready) parts.push("Values not set");
+	return parts.join(" · ");
+}
+
+// A document header means the invoice PDF goes with the message.
+const hasDocument = (t) =>
+	(t.components || []).some((c) => c.type === "HEADER" && c.format === "DOCUMENT");
+
 const limitLabel = (tier) => {
 	const n = /^TIER_(\w+)$/.exec(tier || "")?.[1];
 	if (!n) return pretty(tier);
 	return n === "UNLIMITED" ? "No limit" : `${n} customers a day`;
 };
-const TEMPLATE_STATUS = { APPROVED: "Approved", PENDING: "In review", REJECTED: "Rejected", PAUSED: "Paused", DISABLED: "Disabled", IN_APPEAL: "In appeal" };
-const FOR_LABEL = { Invoice: "For unpaid invoices", Reminder: "For past due invoices", Receipt: "For paid invoices" };
+const TEMPLATE_STATUS = {
+	APPROVED: "Approved",
+	PENDING: "In review",
+	REJECTED: "Rejected",
+	PAUSED: "Paused",
+	DISABLED: "Disabled",
+	IN_APPEAL: "In appeal",
+};
+const FOR_LABEL = {
+	Invoice: "For unpaid invoices",
+	Reminder: "For past due invoices",
+	Receipt: "For paid invoices",
+};
 const templateStatus = (s) => TEMPLATE_STATUS[s] || pretty(s);
 const needsReconnect = (s) => s === "Token Invalid" || s === "Disconnected" || s === "Failed";
 const theme = (s) => (s === "Active" ? "green" : isResumable(s) ? "orange" : "red");
@@ -310,6 +464,25 @@ function confirmDisconnect(account) {
 				await load();
 			} catch (e) {
 				error.value = errMessage(e, "Could not disconnect.");
+			}
+		},
+	});
+}
+
+function confirmDeleteTemplate(t) {
+	confirmDialog({
+		title: `Delete ${t.name}?`,
+		message:
+			`This removes the ${t.language} version from WhatsApp. ` +
+			"Meta keeps an approved name blocked for 30 days, so a new template needs a different name until then.",
+		onConfirm: async ({ hideDialog }) => {
+			try {
+				const { templates } = await whatsappDeleteTemplate(keyOf(t));
+				status.value = { ...status.value, templates };
+				hideDialog();
+				toast.success(`Deleted ${t.name}`);
+			} catch (e) {
+				error.value = errMessage(e, "Could not delete the template.");
 			}
 		},
 	});
