@@ -5,7 +5,6 @@ use WhatsApp keep their Contact form unchanged.
 """
 
 import frappe
-from frappe.custom.doctype.custom_field.custom_field import create_custom_field
 
 FIELD = "whatsapp_opt_in"
 _DEFINITION = {
@@ -18,8 +17,17 @@ _DEFINITION = {
 
 
 def ensure_opt_in_field() -> None:
-	if not frappe.db.exists("Custom Field", {"dt": "Contact", "fieldname": FIELD}):
-		create_custom_field("Contact", _DEFINITION, ignore_validate=True)
+	"""Add the field without checking the user's permission on Custom Field.
+
+	The first status read after a number connects runs this, and that user may be a
+	Jarvis Admin who is not a System Manager. The API has already checked their role,
+	and the field is setup that WhatsApp needs, not an edit the user makes.
+	"""
+	if frappe.db.exists("Custom Field", {"dt": "Contact", "fieldname": FIELD}):
+		return
+	field = frappe.get_doc({"doctype": "Custom Field", "dt": "Contact", "is_system_generated": 1, **_DEFINITION})
+	field.flags.ignore_validate = True
+	field.insert(ignore_permissions=True)
 
 
 def has_opt_in_field() -> bool:

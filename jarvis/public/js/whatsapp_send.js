@@ -63,7 +63,16 @@ const jarvis_whatsapp = {
 				frappe.show_alert({ message: __("Sent to WhatsApp"), indicator: "green" });
 				frm.reload_doc();
 			},
-			error: () => dialog.enable_primary_action(),
+			error: (r) => {
+				// Only a refusal before sending (wrong values, no opt-in) may be fixed and sent
+				// again. Anything else may have gone out, and Send would then message twice.
+				if (r && r.exc_type && r.exc_type !== "WhatsAppOutcomeUnknown") {
+					dialog.enable_primary_action();
+					return;
+				}
+				dialog.hide();
+				frm.reload_doc();
+			},
 		});
 	},
 };

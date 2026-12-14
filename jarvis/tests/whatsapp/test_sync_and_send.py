@@ -127,7 +127,7 @@ class TestSend(IntegrationTestCase):
 		frappe.db.set_single_value(SETTINGS_DT, "default_country_code", "")
 		frappe.db.commit()
 
-	def _send(self, reply=None, error=None, **over):
+	def _send(self, reply=None, error=None, reraise=False, **over):
 		args = {"template": "invoice_pdf_utility", "language": "en", "params": self.PARAMS, "to": "99999 00000"}
 		with patch.object(send, "check_access"), patch.object(send.frappe, "get_print", return_value=b"%PDF-1.4"), patch(
 			"jarvis.whatsapp.send.client.send_template", side_effect=error, return_value=reply or {"wamid": "wamid.OK"}
@@ -135,6 +135,8 @@ class TestSend(IntegrationTestCase):
 			try:
 				result = send.send_document("Sales Invoice", INVOICE, **{**args, **over})
 			except frappe.ValidationError:
+				if reraise:
+					raise
 				result = None
 		return result, call
 
@@ -162,6 +164,18 @@ class TestSend(IntegrationTestCase):
 		error = AdminContractError("still sending", code="SendInFlight")
 		self._send(error=error)
 		self.assertEqual(self._row()["status"], "Queued")
+
+	def _refusal(self, error) -> Exception:
+		"""The exception the Desk dialog would get when admin answers with `error`."""
+		with self.assertRaises(frappe.ValidationError) as ctx:
+			self._send(error=error, reraise=True)
+		return ctx.exception
+
+	def test_an_unknown_outcome_is_its_own_error_so_the_dialog_will_not_offer_send_again(self):
+		for error in (AdminUnreachableError("timeout"), AdminContractError("still sending", code="SendInFlight")):
+			self.assertIsInstance(self._refusal(error), send.WhatsAppOutcomeUnknown)
+		refused = self._refusal(AdminContractError("Add a payment method.", code="PaymentMethodMissing"))
+		self.assertNotIsInstance(refused, send.WhatsAppOutcomeUnknown)
 
 	def test_unapproved_template_wrong_value_count_and_blank_values_are_refused_before_queueing(self):
 		_template(status="PENDING")
