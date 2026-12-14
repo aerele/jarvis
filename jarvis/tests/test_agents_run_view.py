@@ -67,8 +67,8 @@ class TestRunView(EngineCase):
 
 	def test_a_failed_sign_in_gives_the_reason_a_connect_fix_and_stops_the_steps(self):
 		routine = self.routine(self.list_step(), self.write_step())
-		frappe.db.set_value("Jarvis Routine Step", {"parent": routine, "step_no": 1}, "params_json", json.dumps({"app": "gmail"}))
 		run = self.start(routine)
+		frappe.db.set_value("Jarvis Routine Step", {"parent": routine, "step_no": 1}, "params_json", json.dumps({"app": "gmail"}))
 		self.step_row(run, 1, "erp.list", "error", "sign_in_ended")
 		self.finish(run, "failed", error="It stopped.")
 		out = self.detail(run)
