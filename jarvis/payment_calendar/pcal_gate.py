@@ -937,9 +937,9 @@ def _cached_report_guard(company, stamp, candidates, account_digest):
 	if not redis_slots.claim(lease, token, _LEDGER_GUARD_LEASE_S):
 		return _guard_error(candidates)
 	try:
-		raw = frappe.cache.get(
+		raw = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- company_key is site-prefixed
 			key
-		)  # nosemgrep: frappe-cache-breaks-multitenancy -- company_key is site-prefixed
+		)
 		if raw is not None:
 			return _load_guard(company, key, raw, candidates)
 		return _fill_guard(company, key, stamp, candidates)
@@ -953,9 +953,9 @@ def _load_guard(company, key, raw, candidates):
 	try:
 		withheld = _decode_guard(raw, candidates)
 	except ValueError:
-		frappe.cache.delete(
+		frappe.cache.delete(  # nosemgrep: frappe-cache-breaks-multitenancy -- company_key is site-prefixed
 			key
-		)  # nosemgrep: frappe-cache-breaks-multitenancy -- company_key is site-prefixed
+		)
 		raise
 	_alert_ledger_rows(company, withheld, conn=None)
 	return withheld, _GUARD_CACHED
