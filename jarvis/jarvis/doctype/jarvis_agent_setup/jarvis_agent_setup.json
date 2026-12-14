@@ -2,7 +2,7 @@
  "actions": [],
  "allow_rename": 0,
  "creation": "2026-12-14 12:00:00.000000",
- "modified": "2026-12-14 12:00:00.000000",
+ "modified": "2026-12-14 15:00:00.000000",
  "doctype": "DocType",
  "engine": "InnoDB",
  "module": "Jarvis",
@@ -23,6 +23,7 @@
   "work_parts",
   "dry_run_json",
   "gate_json",
+  "plan_json",
   "agent"
  ],
  "fields": [
@@ -94,6 +95,12 @@
    "fieldname": "gate_json",
    "fieldtype": "JSON",
    "label": "Gate",
+   "read_only": 1
+  },
+  {
+   "fieldname": "plan_json",
+   "fieldtype": "Long Text",
+   "label": "Routine plan",
    "read_only": 1
   },
   {

@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 
 import frappe
+from unittest.mock import patch
+
 from frappe.utils import add_days, now_datetime
 
 from jarvis.agents import api_agents, guided_test
-from jarvis.agents.creation import create, engine, gate
+from jarvis.agents.creation import create, engine, gate, plan
 from jarvis.jarvis.doctype.jarvis_agent_setup import jarvis_agent_setup
 from jarvis.jarvis.doctype.jarvis_work_part import jarvis_work_part
 from jarvis.jarvis.doctype.jarvis_work_profile import jarvis_work_profile
@@ -30,7 +32,7 @@ def _make_part(person: str, may: str = "prepare", approver: str = "boss@example.
 			"kind": values.pop("kind", "personal"),
 			"title": values.pop("title", "Journal entries"),
 			"part_key": values.pop("key", "journal_entry"),
-			"doctype_name": "Journal Entry",
+			"doctype_name": values.pop("doctype", "Journal Entry"),
 			"status": "confirmed",
 			"evidence_json": values.pop("evidence_json", json.dumps({"made": 3})),
 			"transitions": [
@@ -85,7 +87,6 @@ class CreationCase(UserAgentCase):
 			[part],
 			identity_json=json.dumps({"agent_name": "Journal helper"}),
 			answers_json=json.dumps({"never": ["Never pay"], "never_confirmed": True}),
-			dry_run_json=json.dumps({"parts": {part.name: {"verdict": "right"}}}),
 		)
 		return setup, part
 
@@ -209,21 +210,79 @@ class TestGateHard(CreationCase):
 		self.assertFalse(items["G7"])
 		self.assertFalse(items["passed"])
 
-	def test_g11_fails_without_a_right_dry_run_verdict(self):
-		"""A preparing part never rehearsed must not go into an agent."""
-		setup, _part = self.ready_setup()
-		setup.dry_run_json = "{}"
-		setup.save()
-		items = self.gate_items(setup)
-		self.assertFalse(items["G11"])
-		self.assertFalse(items["passed"])
+	def test_every_failing_row_names_the_step_that_fixes_it(self):
+		"""The dialog sends her to the step of a blocked row; a row without one is a dead end."""
+		setup, _part = self.ready_setup(approver="")
+		with _as(OWNER):
+			result = gate.check(frappe.get_doc(SETUP, setup.name))
+		failing = [r for r in (*result["hard"], *result["fix"]) if not r["ok"]]
+		self.assertTrue(failing)
+		self.assertTrue(all(1 <= r["step"] <= 6 and r["message"] for r in failing))
+
+	def test_apps_connected_blocks_with_the_sign_in_link_until_gmail_is_connected(self):
+		"""An enabled Gmail routine with no sign-in must block Create and say which app to connect."""
+		setup, _part = self.ready_setup(doctype="Purchase Invoice", key="purchase_invoice", title="Purchase Invoice")
+		link = {"app": "gmail", "label": "Gmail", "connector": "CONN-1"}
+		with patch("jarvis.agents.agent_apps.connected_apps", return_value=[]), patch.object(
+			plan, "app_connect", return_value=link
+		):
+			with _as(OWNER):
+				result = gate.check(frappe.get_doc(SETUP, setup.name))
+		row = next(r for r in result["hard"] if r["id"].startswith("APPS") and not r["ok"])
+		self.assertEqual(row["app_connect"], link)
+		self.assertFalse(result["passed"])
+		with patch("jarvis.agents.agent_apps.connected_apps", return_value=[{"key": "gmail"}]):
+			self.assertTrue(self.gate_items(setup)["passed"])
+
+	def test_chat_only_parts_are_listed_as_what_it_will_not_do(self):
+		"""A part the agent only asks about must show up under 'will not do yet', not vanish."""
+		setup, _part = self.ready_setup(may="ask")
+		with _as(OWNER):
+			result = gate.check(frappe.get_doc(SETUP, setup.name))
+		self.assertEqual(len(result["info"]), 1)
+
+
+class TestPlan(CreationCase):
+	def test_plan_only_for_a_part_the_agent_prepares(self):
+		"""A chat-only part must get no routine, a preparing one exactly one."""
+		prepared = _make_part(OWNER, key="je", title="Journal Entry")
+		asked = _make_part(OWNER, may="ask", key="pe", title="Payment Entry", doctype="Payment Entry")
+		setup = _make_setup(OWNER, [prepared, asked])
+		with _as(OWNER):
+			rows = plan.build(frappe.get_doc(SETUP, setup.name))
+			view = engine.view(setup.name)
+		self.assertEqual([r["work_part"] for r in rows], [prepared.name])
+		self.assertEqual({p["work_part"]: p["chat_only"] for p in view["parts"]}, {prepared.name: False, asked.name: True})
+
+	def test_her_edits_survive_a_rebuild_of_the_plan(self):
+		"""Changing parts or flows rebuilds the plan; her time and her switch-off must stay."""
+		setup, part = self.ready_setup()
+		with _as(OWNER):
+			view = engine.set_plan(setup.name, [{"key": part.part_key, "when": "manual", "enabled": False}])
+			again = engine.set_parts(setup.name, [{"work_part": part.name, "included": True}])
+		row = again["routine_plan"][0]
+		self.assertEqual((row["when"], row["enabled"]), ("manual", False))
+		self.assertEqual(view["routine_plan"][0]["when"], "manual")
+		self.assertIn("modified", again)
+
+	def test_every_recipe_passes_the_routine_step_checks(self):
+		"""A recipe the routine save refuses would break Create for that DocType."""
+		from jarvis.agents import step_registry
+
+		for doctype in ("Purchase Invoice", "Sales Invoice", "Journal Entry"):
+			if not frappe.db.exists("DocType", doctype):
+				continue
+			part = _make_part(OWNER, key=frappe.scrub(doctype), title=doctype, doctype=doctype)
+			row = plan.recipe_for(part)
+			steps = [{**s, "idx": s["step_no"]} for s in plan.steps_for(row)]
+			step_registry.check_shape(steps)
 
 
 class TestCreate(CreationCase):
 	def test_failing_gate_makes_no_agent_and_marks_the_setup(self):
 		"""A failed gate must leave no half-made agent; the setup says gate_failed."""
 		setup, _part = self.ready_setup()
-		setup.dry_run_json = "{}"
+		setup.answers_json = "{}"
 		setup.save()
 		with _as(OWNER):
 			out = create.create(setup.name)
@@ -245,6 +304,20 @@ class TestCreate(CreationCase):
 		self.assertEqual(frappe.db.count(PART, {"person": OWNER}), 1)
 		self.assertEqual(frappe.db.get_value(SETUP, setup.name, "status"), "created")
 		self.assertEqual(frappe.db.get_value(SETUP, setup.name, "agent"), agent.name)
+
+	def test_create_saves_each_plan_row_as_a_switched_off_routine_linked_to_the_agent(self):
+		"""A routine that is on before practice would run on a draft; the link is how go live finds it."""
+		setup, part = self.ready_setup()
+		with _as(OWNER):
+			out = create.create(setup.name)
+		agent = frappe.get_doc(DOCTYPE, out["agent"])
+		routine = agent.work_parts[0].routine
+		self.assertTrue(routine)
+		values = frappe.db.get_value("Jarvis Routine", routine, ["enabled", "agent", "trigger_type", "cron", "routine_owner"], as_dict=True)
+		self.assertEqual((values.enabled, values.agent, values.trigger_type, values.cron), (0, agent.name, "schedule", "30 9 * * 1-5"))
+		self.assertEqual(values.routine_owner, OWNER)
+		self.assertEqual(agent.needs_practice, 1)
+		self.assertEqual(json.loads(agent.practice_json)["routines"][0]["routine"], routine)
 
 
 class TestTakeLive(CreationCase):

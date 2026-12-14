@@ -75,7 +75,9 @@
   "last_run_status",
   "last_run_error",
   "last_run_message",
-  "last_run_conversation"
+  "last_run_conversation",
+  "needs_practice",
+  "practice_json"
  ],
  "fields": [
   {
@@ -572,11 +574,27 @@
    "options": "Jarvis Conversation",
    "read_only": 1,
    "no_copy": 1
+  },
+  {
+   "fieldname": "needs_practice",
+   "fieldtype": "Check",
+   "label": "Needs practice",
+   "default": "0",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Set by agent creation: the chat opens only after the practice runs are right."
+  },
+  {
+   "fieldname": "practice_json",
+   "fieldtype": "Long Text",
+   "label": "Practice",
+   "read_only": 1,
+   "no_copy": 1
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-08 12:00:00.000000",
+ "modified": "2026-12-14 15:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

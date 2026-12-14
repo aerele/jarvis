@@ -5,7 +5,9 @@ person's own setup and work parts."""
 import frappe
 
 from jarvis.agents.creation import create as create_mod
-from jarvis.agents.creation import dryrun, engine, gate
+from jarvis.agents.creation import engine, gate
+from jarvis.agents.creation import plan as plan_mod
+from jarvis.agents.creation import practice as practice_mod
 from jarvis.chat import user_agents
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
@@ -108,13 +110,45 @@ def create(name: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def dry_run(name: str) -> dict:
+def set_plan(name: str, plan=None) -> dict:
 	_begin()
-	return dryrun.run(name)
+	return engine.set_plan(name, _list(plan))
 
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def mark_dry_run(name: str, work_part: str, verdict: str = "") -> dict:
+def connect_app(name: str, app: str) -> dict:
+	"""``{connector, label}``: the Jarvis Connector row the owner signs in against for this app
+	key. The SPA starts the sign-in itself (``oauthSignin.signIn``); no URL leaves here."""
 	_begin()
-	return dryrun.mark(name, work_part, verdict)
+	engine.own_setup_row(name)
+	link = plan_mod.app_connect(app)
+	return {"connector": link["connector"], "label": link["label"]}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def practice_start(agent: str) -> dict:
+	_begin()
+	return practice_mod.start(agent)
+
+
+@frappe.whitelist(methods=["GET"])
+@require_jarvis_user
+def practice(agent: str) -> dict:
+	_begin()
+	return practice_mod.report(agent)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def practice_mark(agent: str, routine: str, verdict: str = "") -> dict:
+	_begin()
+	return practice_mod.mark(agent, routine, verdict)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def practice_turn_off(agent: str, routine: str) -> dict:
+	_begin()
+	return practice_mod.turn_off(agent, routine)

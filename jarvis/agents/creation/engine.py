@@ -4,7 +4,8 @@ Every step reads and writes one ``Jarvis Agent Setup`` row, so a person can stop
 later from Jarvis chat, the Agents page or the Agents home. No agent exists until ``create``,
 and ``create`` runs only when the gate passes (``gate.check``).
 
-Steps: 1 read you, 2 your day, 3 flows, 4 match, 5 questions, 6 dry run, 7 gate, 8 create.
+Steps: 1 about you, 2 your day, 3 workflows, 4 start from (template), 5 name and rules, 6 final check.
+Create comes after step 6; practice (``practice.py``) comes after create.
 Everything runs AS the session person: the work parts and profile are theirs (M-157)."""
 
 import json
@@ -13,7 +14,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents.creation import flows, lookup
+from jarvis.agents.creation import flows, lookup, plan
 
 SETUP = "Jarvis Agent Setup"
 PART = "Jarvis Work Part"
@@ -23,6 +24,7 @@ AGENT_MAY = ("never", "ask", "prepare")
 OPEN = ("open", "gate_failed")
 MAX_PARTS = 5  # one agent keeps a short, checkable list (build spec B10 budget)
 MAX_DAY_TEXT = 4000
+FINAL_STEP = 6  # the final check; create follows it
 
 # Everyday words a person may type for a DocType in "your day" (accounts first, M-154). Only for
 # matching her text: every screen shows the DocType's own name (owner rule 12-14).
@@ -84,6 +86,12 @@ def load(name: str):
 	return doc
 
 
+def own_setup_row(name: str) -> None:
+	"""Raise the not-found words unless the setup is the session person's own (any status)."""
+	if not name or frappe.db.get_value(SETUP, name, "owner_user") != _user():
+		frappe.throw(_("This setup was not found."), frappe.PermissionError)
+
+
 def view(name: str) -> dict:
 	"""What a door shows: the step, the work parts with their flows, answers and last results."""
 	user = _user()
@@ -91,10 +99,11 @@ def view(name: str) -> dict:
 	if not row or row.owner_user != user:
 		frappe.throw(_("This setup was not found."), frappe.PermissionError)
 	doc = frappe.get_doc(SETUP, name)  # read with child rows; nothing saved
-	parts = [_part_view(r.work_part, cint(r.included)) for r in doc.work_parts]
+	parts = [_part_view(r.work_part, cint(r.included), user) for r in doc.work_parts]
 	return {
 		"name": doc.name,
 		"door": doc.door,
+		"modified": str(doc.modified),
 		"step": cint(doc.step),
 		"status": doc.status,
 		"template": doc.template or "",
@@ -102,7 +111,7 @@ def view(name: str) -> dict:
 		"day_text": doc.day_text or "",
 		"answers": _json(doc.answers_json),
 		"parts": parts,
-		"dry_run": _json(doc.dry_run_json),
+		"routine_plan": plan.load(doc),
 		"gate": _json(doc.gate_json),
 		"profile": _profile_view(user),
 		"agent": doc.agent or "",
@@ -149,6 +158,7 @@ def propose_parts(name: str, day_text: str = "") -> dict:
 			doc.append("work_parts", {"work_part": part, "included": 1})
 			have.add(part)
 	_advance(doc, 3 if doc.work_parts else 2)
+	plan.refresh(doc)
 	doc.save()
 	return view(name)
 
@@ -167,6 +177,7 @@ def set_parts(name: str, parts: list[dict]) -> dict:
 			_edit_part(row.work_part, edits)
 	if sum(cint(r.included) for r in doc.work_parts) > MAX_PARTS:
 		frappe.throw(_("Pick at most {0} work parts for one agent.").format(MAX_PARTS))
+	plan.refresh(doc)
 	doc.save()
 	return view(name)
 
@@ -200,6 +211,7 @@ def set_flow(name: str, work_part: str, transitions: list[dict]) -> dict:
 	part.save()
 	if _all_flows_set(doc):
 		_advance(doc, 4)
+	plan.refresh(doc)
 	doc.save()
 	return view(name)
 
@@ -254,6 +266,15 @@ def answer(name: str, answers: dict) -> dict:
 	return view(name)
 
 
+def set_plan(name: str, changes: list[dict]) -> dict:
+	"""She changes when a routine runs, or switches it off (``[{key, when, enabled}]``)."""
+	doc = load(name)
+	plan.edit(doc, changes)
+	_advance(doc, 6)
+	doc.save()
+	return view(name)
+
+
 def template_questions(name: str) -> list[dict]:
 	"""The chosen template's questions (max 5), as the template-use code reads them."""
 	from jarvis.agents import builder_template_use
@@ -294,7 +315,7 @@ def _user() -> str:
 
 def _advance(doc, step: int) -> None:
 	doc.step = max(cint(doc.step), step)
-	if doc.status == "gate_failed" and step < 7:
+	if doc.status == "gate_failed" and step < FINAL_STEP:
 		doc.status = "open"
 
 
@@ -319,10 +340,18 @@ def _profile_view(user: str) -> dict:
 	p = _profile(user)
 	org = p.get("org") or {}
 	return {
+		"org": {"roles": own_roles(user)},
 		"employee": org.get("employee") or {},
 		"managers": org.get("managers") or [],
 		"looked_up_at": str(p.get("looked_up_at") or ""),
 	}
+
+
+def own_roles(user: str) -> list[str]:
+	"""Her roles without the automatic ones (everyone has those)."""
+	from frappe.permissions import AUTOMATIC_ROLES
+
+	return sorted(r for r in frappe.get_roles(user) if r not in AUTOMATIC_ROLES)
 
 
 def _ensure_part(user: str, doctype: str, activity: dict) -> str:
@@ -388,6 +417,9 @@ def _approver_words(user: str, doctype: str) -> str:
 		who = rule.get("approving_user") or rule.get("approving_role")
 		if who and who not in roles:
 			roles.append(who)
+	for approver in approvers.get("department") or []:
+		if approver not in roles:
+			roles.append(approver)
 	return ", ".join(roles)[:280]
 
 
@@ -410,9 +442,18 @@ def _is_custom(doctype: str) -> bool:
 	return bool(frappe.db.exists("DocType", doctype) and frappe.get_meta(doctype).custom)
 
 
-def _part_view(work_part: str, included: int) -> dict:
+def _approver_source(user: str, part, approver: str) -> str:
+	"""``erpnext`` when the approver is what the site's own Workflow, Authorization Rule or
+	Department Approver gave, ``person`` when she typed something else, "" when none."""
+	if not (approver or "").strip():
+		return ""
+	return "erpnext" if approver == _approver_words(user, part.doctype_name) else "person"
+
+
+def _part_view(work_part: str, included: int, user: str = "") -> dict:
 	part = frappe.get_doc(PART, work_part)  # child rows needed; nothing saved
 	return {
+		"chat_only": plan.chat_only(part),
 		"work_part": part.name,
 		"included": bool(included),
 		"title": part.title,
@@ -433,6 +474,7 @@ def _part_view(work_part: str, included: int) -> dict:
 				"agent_may": t.agent_may,
 				"condition": t.condition or "",
 				"approver": t.approver or "",
+				"approver_source": _approver_source(user, part, t.approver or ""),
 				"readiness": t.readiness,
 			}
 			for t in part.transitions

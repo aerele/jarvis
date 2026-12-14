@@ -10,16 +10,18 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents.creation import engine
+from jarvis.agents.creation import engine, plan
 
 NEVER_DOS_MIN = 1
 
 
 def check(setup_doc) -> dict:
-	"""Run every check on a setup. Returns ``{passed, hard: [...], fix: [...]}``; each item is
-	``{id, ok, words}``. Stores the result on the setup (caller saves)."""
+	"""Run every check on a setup. Returns ``{passed, hard: [...], fix: [...], info: [...]}``; each
+	hard and fix item is ``{id, code, ok, words, message, step}`` (``step`` is the setup step that
+	fixes it; an app row also has ``app_connect``). Stores the result on the setup (caller saves)."""
 	user = setup_doc.owner_user
 	parts = engine.included_parts(setup_doc)
+	rows = plan.refresh(setup_doc)  # parts can change outside the setup: judge the plan as it is now
 	answers = engine._json(setup_doc.answers_json)
 	identity = engine._json(setup_doc.identity_json)
 	hard = [
@@ -28,19 +30,58 @@ def check(setup_doc) -> dict:
 		_g6_never(answers),
 		_g7_approver(parts),
 		_g8_template(setup_doc, identity, answers),
-		_g11_dry_run(setup_doc, parts),
+		*_apps_connected(rows),
 	]
 	fix = [_g2_rights(user, parts), _g3_data(parts), _g5_honest(parts), _g9_duplicate(user, parts)]
+	for item in (*hard, *fix):
+		item["step"] = STEP_OF.get(item["id"].split(":")[0], engine.FINAL_STEP)
 	passed = all(item["ok"] for item in hard)
-	result = {"passed": passed, "hard": hard, "fix": fix}
+	result = {"passed": passed, "hard": hard, "fix": fix, "info": _info(parts)}
 	setup_doc.gate_json = json.dumps(result, default=str)
 	setup_doc.status = "open" if passed else "gate_failed"
-	engine._advance(setup_doc, 7)
+	engine._advance(setup_doc, engine.FINAL_STEP)
 	return result
 
 
+# The setup step (1 About you, 2 Your day, 3 Your workflows, 4 Start from, 5 Name and rules,
+# 6 Final check) where a person fixes each check.
+STEP_OF = {"G0": 5, "G1": 3, "G6": 5, "G7": 3, "G8": 4, "APPS": 6, "G2": 3, "G3": 2, "G5": 3, "G9": 2}
+
+
 def _item(check_id: str, ok: bool, words: str) -> dict:
-	return {"id": check_id, "ok": bool(ok), "words": words}
+	return {"id": check_id, "code": check_id, "ok": bool(ok), "words": words, "message": words}
+
+
+def _info(parts: list) -> list[dict]:
+	"""What it will not do yet: work parts and steps that help in chat only, with the reason."""
+	out = []
+	for p in parts:
+		if plan.chat_only(p):
+			out.append({"message": _("{0}: helps in chat only, because {1}.").format(p.title, plan.chat_only_reason(p))})
+			continue
+		for t in p.transitions:
+			if t.agent_may == "prepare" and t.readiness == "gap":
+				out.append({"message": _("{0}: {1} helps in chat only, it has no routine step yet.").format(p.title, t.action)})
+			elif t.agent_may == "ask":
+				out.append({"message": _("{0}: {1} is only asked about in chat, not prepared.").format(p.title, t.action)})
+	return out
+
+
+def _apps_connected(rows: list) -> list[dict]:
+	"""Every app an ENABLED plan row needs is signed in for the owner (hard)."""
+	needed = plan.enabled_apps(rows)
+	if not needed:
+		return [_item("APPS", True, _("No app sign-in is needed."))]
+	missing = plan.missing_apps(rows)
+	if not missing:
+		return [_item("APPS", True, _("Every app it needs is connected."))]
+	out = []
+	for app in missing:
+		link = plan.app_connect(app)
+		item = _item(f"APPS:{app}", False, _("Connect {0}, a routine needs it.").format(link["label"]))
+		item["app_connect"] = link
+		out.append(item)
+	return out
 
 
 # -- HARD ---------------------------------------------------------------------- #
@@ -107,22 +148,6 @@ def _g8_template(setup_doc, identity: dict, answers: dict) -> dict:
 	if use.problems:
 		return _item("G8", False, "; ".join(p[1] for p in use.problems[:3]))
 	return _item("G8", True, _("Every template question is answered."))
-
-
-def _g11_dry_run(setup_doc, parts: list) -> dict:
-	"""At least one rehearsed work part marked right (plan sec 15b). A part that cannot be
-	rehearsed does not block the others; it is marked "helps in chat only"."""
-	runs = (engine._json(setup_doc.dry_run_json).get("parts")) or {}
-	preparing = [p for p in parts if any(t.agent_may == "prepare" for t in p.transitions)]
-	if not preparing:
-		return _item("G11", True, _("Nothing to rehearse: the agent only tells and asks."))
-	right = [p.title for p in preparing if (runs.get(p.name) or {}).get("verdict") == "right"]
-	wrong = [p.title for p in preparing if (runs.get(p.name) or {}).get("verdict") == "wrong"]
-	if wrong:
-		return _item("G11", False, _("Fix and rehearse again: {0}.").format(", ".join(wrong)))
-	if not right:
-		return _item("G11", False, _("Run the dry run and mark at least one work part right."))
-	return _item("G11", True, _("Rehearsed and right: {0}.").format(", ".join(right)))
 
 
 # -- FIX ----------------------------------------------------------------------- #

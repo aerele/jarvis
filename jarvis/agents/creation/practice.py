@@ -1,0 +1,319 @@
+"""Practice after creation (M-164): every routine of a new draft agent runs once as a dry run
+(``runner.DRY_RUN``: reads, thinks and checks run, the first write is only planned), and the owner
+marks each one right or wrong. The chat of a draft agent opens when every routine still ON is right
+(``door._gate`` reads ``practice_json``). Owner only, draft agent only; nothing here writes ERP data.
+
+``Jarvis User Agent.practice_json`` is ``{routines: [{key, routine, run, verdict, enabled}], passed,
+error}``; ``create.create`` seeds it. Turning a routine off also turns it off in the setup's plan."""
+
+import json
+
+import frappe
+from frappe import _
+from frappe.utils import cint, strip_html_tags
+
+from jarvis.agents.creation import engine, plan
+
+AGENT = "Jarvis User Agent"
+RUN = "Jarvis Routine Run"
+VERDICTS = ("right", "wrong", "")
+TEXT_CAP = 300
+COMPARE_CAP = 10
+NEVER_ALWAYS = "Submit, pay, post or file anything without your approval"
+STEP_STATE = {"ok": "ok", "error": "wrong"}
+
+
+# -- storage ------------------------------------------------------------------- #
+def _own_draft(agent: str) -> dict:
+	"""The session person's own draft agent row. Same words for missing and not yours."""
+	user = frappe.session.user
+	row = frappe.db.get_value(AGENT, agent, ["name", "owner", "is_draft", "practice_json"], as_dict=True) if agent else None
+	if not row or row.owner != user:
+		frappe.throw(_("This agent was not found, or it belongs to someone else."), frappe.PermissionError)
+	if not cint(row.is_draft):
+		frappe.throw(_("Practice is only for an agent that is still a draft."))
+	return row
+
+
+def _data(row) -> dict:
+	data = engine._json(row.practice_json)
+	data.setdefault("routines", [])
+	return data
+
+
+def _save(agent: str, data: dict) -> None:
+	data["passed"] = _chat_open(data)
+	frappe.db.set_value(AGENT, agent, "practice_json", json.dumps(data, default=str))
+
+
+def _on(data: dict) -> list[dict]:
+	return [r for r in data["routines"] if r.get("enabled") and r.get("routine")]
+
+
+def _chat_open(data: dict) -> bool:
+	"""Every routine still ON is marked right (none ON: a chat-only helper, open)."""
+	return all(r.get("verdict") == "right" for r in _on(data))
+
+
+def is_passed(practice_json: str) -> bool:
+	"""For the chat door: has practice passed."""
+	return bool(engine._json(practice_json).get("passed"))
+
+
+def _setup_for(agent: str, user: str):
+	"""The setup row that made this agent (its plan, parts and answers), or None."""
+	name = frappe.db.get_value(engine.SETUP, {"agent": agent, "owner_user": user})
+	if not name:
+		return None
+	doc = frappe.get_doc(engine.SETUP, name)  # read with child rows; changed only by turn_off
+	doc.flags.ignore_permissions = True  # owner checked by the caller
+	return doc
+
+
+# -- actions ------------------------------------------------------------------- #
+def start(agent: str) -> dict:
+	"""Dry-run every routine that is ON. A missing app stops it before anything runs."""
+	from jarvis.agents import runner
+
+	row = _own_draft(agent)
+	user = frappe.session.user
+	data = _data(row)
+	data["error"] = None
+	setup = _setup_for(agent, user)
+	rows = [{**p, "enabled": any(r.get("key") == p.get("key") and r.get("enabled") for r in _on(data))} for p in plan.load(setup)] if setup else []
+	missing = plan.missing_apps(rows)
+	if missing:
+		link = plan.app_connect(missing[0])
+		data["error"] = {"message": _("Connect {0} first, a routine needs it.").format(link["label"]), "app_connect": link}
+		frappe.db.set_value(AGENT, agent, "practice_json", json.dumps(data, default=str))
+		return report(agent)
+	failures = []
+	for item in data["routines"]:
+		item["verdict"] = ""
+		item["run"] = ""
+		item["error"] = ""
+		if not (item.get("enabled") and item.get("routine")):
+			continue
+		try:
+			item["run"] = runner.start(item["routine"], trigger=runner.DRY_RUN, run_user=user)
+		except (frappe.ValidationError, frappe.PermissionError) as e:
+			frappe.clear_last_message()
+			item["error"] = _cap(str(e))
+			failures.append(item["error"])
+	if failures and not any(r.get("run") for r in data["routines"]):
+		data["error"] = {"message": failures[0]}
+	_save(agent, data)
+	return report(agent)
+
+
+def mark(agent: str, routine: str, verdict: str) -> dict:
+	if verdict not in VERDICTS:
+		frappe.throw(_("Mark it right or wrong."))
+	row = _own_draft(agent)
+	data = _data(row)
+	item = _item(data, routine)
+	if verdict and not item.get("run"):
+		frappe.throw(_("Run the practice for this routine first."))
+	status = _run_status(item.get("run")) if verdict else ""
+	if verdict and status in runner_active():
+		frappe.throw(_("Wait for the practice run to finish."))
+	if verdict == "right" and status != "completed":
+		frappe.throw(_("This practice run did not finish, so it cannot be right. Fix it and practice again."))
+	item["verdict"] = verdict
+	_save(agent, data)
+	return report(agent)
+
+
+def turn_off(agent: str, routine: str) -> dict:
+	"""This routine will not be switched on at go live; the plan keeps it off too."""
+	row = _own_draft(agent)
+	data = _data(row)
+	item = _item(data, routine)
+	item["enabled"] = False
+	item["verdict"] = ""
+	_save(agent, data)
+	setup = _setup_for(agent, frappe.session.user)
+	if setup:
+		rows = plan.load(setup)
+		for p in rows:
+			if p.get("key") == item.get("key"):
+				p["enabled"] = False
+		setup.plan_json = json.dumps(rows, default=str)
+		setup.save()
+	return report(agent)
+
+
+def _item(data: dict, routine: str) -> dict:
+	for item in data["routines"]:
+		if item.get("routine") == routine:
+			return item
+	frappe.throw(_("This routine was not found on the agent."), frappe.PermissionError)
+
+
+# -- the report ---------------------------------------------------------------- #
+def report(agent: str) -> dict:
+	row = _own_draft(agent)
+	user = frappe.session.user
+	data = _data(row)
+	setup = _setup_for(agent, user)
+	rows = {p.get("key"): p for p in plan.load(setup)} if setup else {}
+	routines = [_routine_report(item, rows.get(item.get("key")) or {}, user) for item in data["routines"]]
+	running = any(r["running"] for r in routines if r["enabled"])
+	started = any(i.get("run") for i in _on(data))
+	error = data.get("error")
+	status = "error" if error else "running" if running else "done" if (started or not _on(data)) else "none"
+	return {
+		"status": status,
+		"error": error or None,
+		"purpose": purpose_card(setup) if setup else {"will": [], "never": [], "asks_before": [], "approvers": []},
+		"made_with": _made_with(agent, routines),
+		"reads_as": _reads_as(user, setup),
+		"will_not": _will_not(setup),
+		"routines": [{k: v for k, v in r.items() if k != "running"} for r in routines],
+		"chat_open": _chat_open(data),
+	}
+
+
+def purpose_card(setup) -> dict:
+	"""What the agent will do, never do, ask before, and who approves: from the setup's data."""
+	answers = engine._json(setup.answers_json)
+	will, asks, approvers = [], [], []
+	for part in engine.included_parts(setup):
+		for t in part.transitions:
+			if t.agent_may == "prepare":
+				will.append(_("{0}: prepare {1}").format(part.title, t.action))
+			elif t.agent_may == "ask":
+				asks.append(_("{0}: {1}").format(part.title, t.action))
+			if t.agent_may != "never" and t.approver and t.approver not in approvers:
+				approvers.append(t.approver)
+	never = list(answers.get("never") or []) + [_(NEVER_ALWAYS)]
+	return {"will": will, "never": never, "asks_before": asks, "approvers": approvers}
+
+
+def _made_with(agent: str, routines: list[dict]) -> dict:
+	from jarvis.agents import agent_apps
+
+	keys = agent_apps.keys(agent)
+	ready = {a["key"] for a in agent_apps.connected_apps()} if keys else set()
+	labels = agent_apps.labels(keys)
+	return {
+		"routines": [{k: r[k] for k in ("routine", "title", "when_words", "enabled")} for r in routines],
+		"apps": [{"key": k, "label": labels[k], "connected": k in ready} for k in keys],
+	}
+
+
+def _reads_as(user: str, setup) -> str:
+	org = (engine._profile(user).get("org") or {})
+	me = org.get("employee") or {}
+	who = ", ".join(x for x in (me.get("employee_name"), me.get("designation")) if x) or user
+	roles = ", ".join(engine.own_roles(user)[:6])
+	return _("It reads as you: {0}, with your roles ({1}). It sees only what you can see.").format(who, roles)
+
+
+def _will_not(setup) -> list[str]:
+	out = list(engine._json(setup.answers_json).get("never") or []) if setup else []
+	out.append(_(NEVER_ALWAYS))
+	if setup:
+		from jarvis.agents.creation import gate
+
+		out += [i["message"] for i in gate._info(engine.included_parts(setup))]
+	return [_cap(x) for x in out]
+
+
+def _routine_report(item: dict, prow: dict, user: str) -> dict:
+	from jarvis.agents import api_routines, schedule_text
+
+	routine = item.get("routine") or ""
+	meta = frappe.db.get_value("Jarvis Routine", routine, ["title", "trigger_type", "cron", "timezone"], as_dict=True) if routine else None
+	meta = meta or frappe._dict()
+	when = (
+		schedule_text.words(meta.cron, meta.timezone)[0] if meta.get("trigger_type") == "schedule" else _("Only when I ask")
+	)
+	status = _run_status(item.get("run"))
+	run = _run(item.get("run"), api_routines)
+	test = (run or {}).get("test") or {}
+	changes = test.get("changes") or []
+	doctype = prow.get("doctype") or ""
+	compare, yours_ref = _compare(doctype, changes[0] if changes else {}, user)
+	return {
+		"routine": routine,
+		"title": _cap(meta.get("title") or prow.get("title") or ""),
+		"when_words": when,
+		"enabled": bool(item.get("enabled")),
+		"verdict": item.get("verdict") or "",
+		"running": status in runner_active(),
+		"error": item.get("error") or "",
+		"steps": _steps(routine, run),
+		"compare": compare,
+		"yours_ref": yours_ref,
+		"would_send": _would_send(changes[0]) if changes and prow.get("recipe") == "reminder" else None,
+	}
+
+
+def _steps(routine: str, run: dict | None) -> list[dict]:
+	if not routine:
+		return []
+	# system context: the step list of the person's own routine (Jarvis User has no role read on routines)
+	defined = frappe.get_all("Jarvis Routine Step", filters={"parent": routine, "parenttype": "Jarvis Routine"}, fields=["step_no", "label", "step"], order_by="step_no asc")
+	done = {cint(s["step_no"]): s["status"] for s in (run or {}).get("steps") or []}
+	return [
+		{"label": _cap(s.label or s.step), "state": STEP_STATE.get(done.get(cint(s.step_no)), "stopped")} for s in defined
+	]
+
+
+def _compare(doctype: str, draft: dict, user: str) -> tuple[list[dict], str]:
+	"""Draft field values next to her most recent own record of that DocType (labels from meta)."""
+	if not doctype or not draft or not frappe.db.exists("DocType", doctype):
+		return [], ""
+	meta = frappe.get_meta(doctype)
+	keys = [k for k in draft if meta.has_field(k) and meta.get_field(k).fieldtype not in ("Table", "Table MultiSelect")][:COMPARE_CAP]
+	if not keys:
+		return [], ""
+	mine = frappe.get_list(doctype, filters={"owner": user}, fields=["name", *keys], order_by="creation desc", limit_page_length=1)
+	if not mine:
+		return [], ""
+	record = mine[0]
+	rows = [
+		{
+			"label": meta.get_label(k),
+			"value": _cap(draft[k]),
+			"yours": _cap(record.get(k)),
+			"differs": _cap(draft[k]) != _cap(record.get(k)),
+		}
+		for k in keys
+	]
+	return rows, record.name
+
+
+def _would_send(shown: dict) -> dict | None:
+	if not any(k in shown for k in ("to", "subject", "body")):
+		return None
+	return {k: _cap(shown.get(k)) for k in ("to", "subject", "body")}
+
+
+def _run(run: str | None, api_routines) -> dict | None:
+	if not run:
+		return None
+	try:
+		return api_routines.run_dto(run)
+	except frappe.PermissionError:
+		frappe.clear_last_message()
+		return None
+
+
+def runner_active() -> tuple:
+	from jarvis.agents import runner
+
+	return runner.ACTIVE
+
+
+def _run_status(run: str | None) -> str:
+	if not run:
+		return ""
+	# system context: the status of the person's own practice run (a name stored by ``start``)
+	return frappe.db.get_value(RUN, run, "status") or ""
+
+
+def _cap(value) -> str:
+	"""Untrusted text for the screen: no HTML, cut short."""
+	return strip_html_tags(str(value if value is not None else ""))[:TEXT_CAP]

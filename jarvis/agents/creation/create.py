@@ -9,7 +9,9 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents.creation import engine, gate
+import json
+
+from jarvis.agents.creation import engine, gate, plan
 
 MIN_TESTS_RIGHT = 3  # G10
 
@@ -40,12 +42,98 @@ def create(name: str) -> dict:
 	agent = frappe.get_doc(api_agents.DOCTYPE, agent.name)  # add the links; saved below
 	for part in parts:
 		agent.append("work_parts", {"work_part": part.name})
+	rows = plan.load(doc)
+	_give_tools(agent, rows)
 	agent.save()
+	made = make_routines(agent, rows, doc.owner_user)
+	agent.reload()
+	for link in agent.work_parts:
+		link.routine = next((m["routine"] for m in made if m["work_part"] == link.work_part), None)
+	agent.needs_practice = 1
+	agent.practice_json = json.dumps(
+		{
+			"routines": [
+				{"key": m["key"], "routine": m["routine"], "run": "", "verdict": "", "enabled": m["enabled"]}
+				for m in made
+			],
+			"passed": False,
+		}
+	)
+	agent.save()
+	doc.plan_json = json.dumps(made_rows(rows, made), default=str)
 	doc.agent = agent.name
 	doc.status = "created"
-	doc.step = 8
+	doc.step = engine.FINAL_STEP + 1
 	doc.save()
 	return {"created": True, "agent": agent.name, "agent_name": agent.agent_name, "gate": result}
+
+
+def _give_tools(agent, rows: list[dict]) -> None:
+	"""The apps of the enabled rows and the email extra, set on the level agent (never a ``tools``
+	list: that would make it Custom). Set before any routine is saved: its check reads the agent."""
+	from jarvis.agents import api_agents
+
+	fields = {"apps": plan.enabled_apps(rows)}
+	if plan.needs_email(rows):
+		fields["email_enabled"] = 1
+	api_agents.apply_fields(agent, fields)
+
+
+def make_routines(agent, rows: list[dict], owner: str) -> list[dict]:
+	"""Save every plan row as a real routine (saved off) and return ``[{key, work_part, routine,
+	enabled}]``. A disabled row whose routine the save refuses (its app is not on the agent) is
+	kept in the plan with no routine; an enabled row that cannot be saved raises."""
+	from jarvis.agents import routine_store, start_controls
+	from frappe.utils import get_system_timezone
+
+	made = []
+	for row in rows:
+		values = {
+			"title": row["title"][:140],
+			"agent": agent.name,
+			"ask_first": 1,
+			"steps": plan.steps_for(row),
+		}
+		settings = plan.WHEN[row.get("when") or plan.DEFAULT_WHEN][1]
+		if settings:
+			values.update(
+				trigger_type="schedule", cron=start_controls.cron_from_simple(settings), timezone=get_system_timezone()
+			)
+		else:
+			values["trigger_type"] = "manual"
+		try:
+			routine = routine_store.save_routine(values, owner=owner)
+		except (frappe.ValidationError, frappe.PermissionError):
+			if row.get("enabled"):
+				raise
+			routine = ""
+		made.append(
+			{"key": row["key"], "work_part": row["work_part"], "routine": routine, "enabled": bool(row.get("enabled"))}
+		)
+	return made
+
+
+def made_rows(rows: list[dict], made: list[dict]) -> list[dict]:
+	by_key = {m["key"]: m["routine"] for m in made}
+	return [{**r, "routine": by_key.get(r["key"], "")} for r in rows]
+
+
+def switch_on_routines(agent_doc) -> None:
+	"""Go live: switch on the routines the practice left ON (the plan's enabled flag, not turned
+	off). One routine that refuses stays off; the rest still go on."""
+	from jarvis.agents import routine_store
+
+	try:
+		data = json.loads(agent_doc.practice_json or "{}")
+	except ValueError:
+		return
+	for item in data.get("routines") or []:
+		if not (item.get("routine") and item.get("enabled")):
+			continue
+		try:
+			routine_store.set_enabled(item["routine"], True, owner=agent_doc.owner)
+		except (frappe.ValidationError, frappe.PermissionError):
+			frappe.clear_last_message()
 
 
 def take_live_check(agent_doc) -> None:

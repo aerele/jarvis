@@ -212,6 +212,7 @@ def take_live(name: str):
 		create.take_live_check(doc)  # M-159: Try must pass before Go live
 		doc.is_draft = 0
 		doc.save()
+		create.switch_on_routines(doc)  # M-164: the routines left ON in practice start now
 	return doc
 
 
