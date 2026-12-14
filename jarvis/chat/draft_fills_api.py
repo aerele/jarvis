@@ -75,8 +75,8 @@ def _parse(raw, default):
 def _fields_to_values(doctype: str, fields: list) -> dict:
 	try:
 		candidates = _panel_fields(doctype)
-	except Exception:
-		return {}
+	except frappe.DoesNotExistError:
+		return {}  # no such doctype: nothing to map labels against
 	by_name = {df.fieldname: df for df in candidates}
 	by_fill_label = _fill_labels(doctype, by_name)
 	out = {}
@@ -116,8 +116,8 @@ def _fill_labels(doctype: str, by_name: dict) -> dict:
 
 	try:
 		labels = draft_fills.header_labels(doctype)
-	except Exception:
-		return {}
+	except frappe.DoesNotExistError:
+		return {}  # no such doctype
 	return {_norm(label): by_name[field] for label, field in labels.items() if field in by_name}
 
 

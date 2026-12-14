@@ -1586,13 +1586,19 @@ class TestItemRowFills(AllDoctypesCase):
 				"Item Default", {"parent": self.item, "company": self.company}, "default_warehouse"
 			)
 		)
+		# ERP wins at the company level too (draft_fills._erp_default / Company.default_warehouse,
+		# .cost_center), the same last resort ERPNext's own get_item_details falls back to.
+		self.has_company_warehouse_default = bool(
+			frappe.db.get_value("Company", self.company, "default_warehouse")
+		)
+		self.has_company_cost_center_default = bool(frappe.db.get_value("Company", self.company, "cost_center"))
 
 	def _rows(self, **row):
 		return [{"item_code": self.item, "qty": 1, **row}]
 
 	def test_warehouse_by_item_group(self):
-		if self.has_item_default:
-			self.skipTest("the item has a default warehouse (ERP wins)")
+		if self.has_item_default or self.has_company_warehouse_default:
+			self.skipTest("the item or the company has a default warehouse (ERP wins)")
 		self.found[("stock-itemgroup-warehouse", self.group)] = self.wh
 		fill = self._fills("Sales Invoice", items=self._rows())["items.0.warehouse"]
 		self.assertEqual((fill["value"], fill["mode"]), (self.wh, "auto"))
@@ -1616,6 +1622,8 @@ class TestItemRowFills(AllDoctypesCase):
 		self.assertNotIn("items.0.warehouse", fills)
 
 	def test_cost_center_by_warehouse(self):
+		if self.has_company_cost_center_default:
+			self.skipTest("the company has a default cost center (ERP wins)")
 		cc = _first("Cost Center", {"is_group": 0, "company": self.company})
 		self._need(cc)
 		self.found[("acct-cost-center-dimension", self.wh)] = cc
@@ -1639,8 +1647,8 @@ class TestItemRowFills(AllDoctypesCase):
 		self.assertEqual((fill["value"], fill["mode"]), (1500.0, "suggest"))
 
 	def test_apply_to_create_fills_rows_and_leaves_the_call_alone(self):
-		if self.has_item_default:
-			self.skipTest("the item has a default warehouse (ERP wins)")
+		if self.has_item_default or self.has_company_warehouse_default:
+			self.skipTest("the item or the company has a default warehouse (ERP wins)")
 		self.found[("stock-itemgroup-warehouse", self.group)] = self.wh
 		original = {"doctype": "Sales Invoice", "values": {"company": self.company, "items": self._rows()}}
 		args, filled, _s, _m = draft_fills.apply_to_create(original, None, "Administrator")
@@ -1649,8 +1657,8 @@ class TestItemRowFills(AllDoctypesCase):
 		self.assertEqual([m["field"] for m in filled], ["items.0.warehouse"])
 
 	def test_draft_row_edit_wins_and_a_cleared_row_stays_blank(self):
-		if self.has_item_default:
-			self.skipTest("the item has a default warehouse (ERP wins)")
+		if self.has_item_default or self.has_company_warehouse_default:
+			self.skipTest("the item or the company has a default warehouse (ERP wins)")
 		other = _first("Warehouse", {"is_group": 0, "company": self.company}, 1)
 		self._need(other)
 		self.found[("stock-itemgroup-warehouse", self.group)] = self.wh
