@@ -136,3 +136,32 @@ class TestMappingIsKept(IntegrationTestCase):
 		frappe.db.set_value(TEMPLATE_DT, "dunning_template:en", {"use_for": "", "fills": None})
 		patch_mapping.execute()
 		self.assertEqual(self._stored(), ("Reminder", ["customer", "invoice", "amount", "due", "company"]))
+
+
+class TestRecipient(IntegrationTestCase):
+	"""Who a document is for decides the opt-in check, so it is read from the document itself."""
+
+	def setUp(self):
+		customer = frappe.get_doc({"doctype": "Customer", "customer_name": "WA Recipient Test"}).insert(
+			ignore_permissions=True
+		)
+		contact = frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": "WA Recipient",
+				# Contact copies its primary mobile from this table into mobile_no on save.
+				"phone_nos": [{"phone": "+91 99999 00007", "is_primary_mobile_no": 1}],
+			}
+		).insert(ignore_permissions=True)
+		frappe.db.set_value("Customer", customer.name, "customer_primary_contact", contact.name)
+		self.customer, self.contact = customer.name, contact.name
+
+	def test_a_payment_request_finds_its_customers_contact(self):
+		request = frappe._dict(doctype="Payment Request", party_type="Customer", party=self.customer, phone_number="")
+		self.assertEqual(
+			facts.contact_for(request), {"contact": self.contact, "number": "+91 99999 00007", "opt_in": False}
+		)
+
+	def test_no_contact_means_consent_is_unknown_and_the_typed_number_is_offered(self):
+		request = frappe._dict(doctype="Payment Request", party_type="Supplier", party="X", phone_number="+91 99999 00008")
+		self.assertEqual(facts.contact_for(request), {"contact": "", "number": "+91 99999 00008", "opt_in": False})

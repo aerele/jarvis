@@ -11,6 +11,7 @@ import re
 
 import frappe
 from frappe import _
+from frappe.utils import escape_html
 
 from jarvis.exceptions import (
 	AdminAuthError,
@@ -18,7 +19,7 @@ from jarvis.exceptions import (
 	AdminRejectedError,
 	AdminValidationError,
 )
-from jarvis.whatsapp import client, install, sync
+from jarvis.whatsapp import client, facts, mapping, sync
 from jarvis.whatsapp.facts import DOCTYPES
 from jarvis.whatsapp.numbers import to_whatsapp_number
 
@@ -28,7 +29,6 @@ SETTINGS_DT = "Jarvis WhatsApp Settings"
 # Admin answered and did not send: safe to mark Failed. Anything else may have gone out.
 _NOT_SENT = (AdminAuthError, AdminRateLimitedError, AdminRejectedError)
 _UNCERTAIN_CODES = {"SendInFlight", "OutcomeUnknown", "Unavailable"}
-_PLACEHOLDER = re.compile(r"\{\{(\d+)\}\}")
 
 
 class WhatsAppOutcomeUnknown(frappe.ValidationError):
@@ -53,19 +53,22 @@ def send_document(
 	language: str,
 	params: list[str],
 	to: str,
-	contact: str = "",
 	opt_in_confirmed: bool = False,
 ) -> dict:
-	"""Send an invoice or payment request. Its PDF rides along when the template has a document header."""
+	"""Send an invoice or payment request. Its PDF rides along when the template has a document header.
+
+	Who the document is for, and whether they opted in, is read here from the document,
+	never taken from the caller. With no opted-in contact the user must confirm, and the
+	message records that they did.
+	"""
 	check_access(doctype, name)
 	tpl = _approved_template(template, language)
 	values = _clean_params(params, _body_slots(tpl))
 	number = _number(to)
-	no_opt_in = bool(contact) and not (
-		install.has_opt_in_field() and frappe.db.get_value("Contact", contact, install.FIELD)
-	)
+	recipient = facts.recipient(doctype, name)
+	contact, no_opt_in = recipient["contact"], not recipient["opt_in"]
 	if no_opt_in and not opt_in_confirmed:
-		frappe.throw(_("This contact has not opted in to WhatsApp messages. Confirm to send anyway."))
+		frappe.throw(_("This customer has not opted in to WhatsApp messages. Confirm to send anyway."))
 	# Made before the row is saved: a PDF that fails must not leave a message stuck as Queued.
 	pdf = frappe.get_print(doctype, name, as_pdf=True) if _wants_pdf(tpl) else None
 	message = _queue(template, language, number, reference=(doctype, name), contact=contact, no_opt_in=no_opt_in)
@@ -85,6 +88,9 @@ def check_access(doctype: str, name: str) -> None:
 	if doctype not in DOCTYPES:
 		frappe.throw(_("{0} cannot be sent on WhatsApp.").format(doctype))
 	frappe.has_permission(doctype, "email", doc=name, throw=True)
+	# A draft can still change after the customer has it, and a cancelled one is void.
+	if frappe.db.get_value(doctype, name, "docstatus") != 1:
+		frappe.throw(_("Submit the {0} before you send it on WhatsApp.").format(_(doctype)))
 
 
 def _approved_template(template: str, language: str) -> dict:
@@ -97,8 +103,7 @@ def _approved_template(template: str, language: str) -> dict:
 
 
 def _body_slots(tpl: dict) -> int:
-	body = next((c for c in tpl["components"] if c.get("type") == "BODY"), {})
-	return len(set(_PLACEHOLDER.findall(body.get("text", ""))))
+	return mapping.slot_count(mapping.body_text(tpl["components"]))
 
 
 def _wants_pdf(tpl: dict) -> bool:
@@ -143,14 +148,15 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 	row = frappe.db.get_value(
 		MESSAGE_DT, message, ["idempotency_key", "to_number", "template", "language"], as_dict=True
 	)
+	# Meta refuses a body component with no parameters, so a template without
+	# variables sends none.
+	components = [{"type": "body", "parameters": [{"type": "text", "text": v} for v in values]}] if values else []
 	body = {
 		"idempotency_key": row.idempotency_key,
 		"to": row.to_number,
 		"template": row.template,
 		"language": row.language,
-		"components": json.dumps(
-			[{"type": "body", "parameters": [{"type": "text", "text": v} for v in values]}]
-		),
+		"components": json.dumps(components),
 	}
 	if pdf:
 		body.update(document_b64=_b64(pdf), document_filename=filename)
@@ -162,24 +168,45 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 		return _after_refusal(message, exc)
 	except Exception:
 		# No answer: the message may have gone out. Leave it Queued.
-		frappe.log_error(title="whatsapp send: no answer from admin")
+		_log("whatsapp send: no answer from admin")
 		frappe.throw(
 			_("WhatsApp did not confirm the message. Check its status before sending it again."),
 			exc=WhatsAppOutcomeUnknown,
 		)
-	frappe.db.set_value(MESSAGE_DT, message, {"status": "Sent", "wamid": reply["wamid"]})
+	wamid = (reply or {}).get("wamid")
+	if not wamid:
+		# Admin said it was sent but gave no id: the message stays Queued, as for no answer.
+		_log("whatsapp send: answer without a wamid")
+		frappe.throw(
+			_("WhatsApp did not confirm the message. Check its status before sending it again."),
+			exc=WhatsAppOutcomeUnknown,
+		)
+	frappe.db.set_value(MESSAGE_DT, message, {"status": "Sent", "wamid": wamid})
 	frappe.db.commit()
-	sync.apply_orphan(reply["wamid"])
-	return {"message": message, "wamid": reply["wamid"]}
+	# The message is out. Nothing after this may fail the request, or the dialog would
+	# offer Send again and the customer would get it twice.
+	try:
+		sync.apply_orphan(wamid)
+	except Exception:
+		_log("whatsapp send: early status not applied")
+	return {"message": message, "wamid": wamid}
 
 
 def _after_refusal(message: str, exc: Exception) -> dict:
 	code = getattr(exc, "code", "")
+	# Admin's text can quote Meta, and Desk shows a throw as HTML.
+	text = escape_html(str(exc))
 	if code in _UNCERTAIN_CODES:
-		frappe.throw(str(exc), exc=WhatsAppOutcomeUnknown)
+		frappe.throw(text, exc=WhatsAppOutcomeUnknown)
 	frappe.db.set_value(MESSAGE_DT, message, {"status": "Failed", "error_code": code, "error_message": str(exc)[:300]})
 	frappe.db.commit()
-	frappe.throw(str(exc))
+	frappe.throw(text)
+
+
+def _log(title: str) -> None:
+	"""An Error Log that survives the throw that follows it (the throw rolls back)."""
+	frappe.log_error(title=title)
+	frappe.db.commit()  # only the log is pending here: the message row was committed before
 
 
 def _number(raw: str) -> str:

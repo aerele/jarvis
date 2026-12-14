@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 import frappe
 from frappe import _
-from frappe.utils import cint
+from frappe.utils import cint, escape_html
 
 from jarvis.exceptions import AdminUnreachableError, AdminValidationError
 from jarvis.whatsapp import client, facts, mapping, presets, send, sync
@@ -51,7 +51,7 @@ def create_template(spec: str) -> dict:
 	"""Submit a new template to Meta for review. Admin checks it against Meta's rules first."""
 	frappe.only_for(_SETUP_ROLES)
 	with _admin_errors():
-		result = client.create_template(json.loads(spec))
+		result = client.create_template(_json(spec, dict, "spec"))
 		sync.refresh_templates()
 	return {**result, "templates": _templates()}
 
@@ -93,7 +93,7 @@ def send_test(template: str, language: str, params: str, to: str) -> dict:
 	"""Send an approved template to a number, to see how it looks before using it with customers."""
 	frappe.only_for(_SETUP_ROLES)
 	with _admin_errors():
-		return send.send_test(template=template, language=language, params=json.loads(params), to=to)
+		return send.send_test(template=template, language=language, params=_json(params, list, "params"), to=to)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -124,7 +124,7 @@ def disconnect(phone_number_id: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 def set_default_country_code(code: str = "") -> dict:
 	frappe.only_for(_SETUP_ROLES)
-	digits = "".join(ch for ch in str(code) if ch.isdigit())[:4]
+	digits = _ascii_digits(code)
 	frappe.db.set_single_value(SETTINGS_DT, "default_country_code", digits)
 	return {"default_country_code": digits}
 
@@ -156,7 +156,6 @@ def send_document(
 	language: str,
 	params: str,
 	to: str,
-	contact: str = "",
 	opt_in_confirmed: int = 0,
 ) -> dict:
 	return send.send_document(
@@ -164,9 +163,8 @@ def send_document(
 		name,
 		template=template,
 		language=language,
-		params=json.loads(params),
+		params=_json(params, list, "params"),
 		to=to,
-		contact=contact,
 		opt_in_confirmed=bool(cint(opt_in_confirmed)),
 	)
 
@@ -214,7 +212,8 @@ def _admin_errors():
 	try:
 		yield
 	except AdminValidationError as exc:
-		frappe.throw(str(exc), title=_("WhatsApp"))
+		# Admin's text can quote Meta, and Desk shows a throw as HTML.
+		frappe.throw(escape_html(str(exc)), title=_("WhatsApp"))
 	except AdminUnreachableError:
 		frappe.throw(_("Could not reach the Jarvis server. Try again in a minute."), title=_("WhatsApp"))
 
@@ -229,10 +228,26 @@ def _country_codes() -> list[dict]:
 
 	rows = []
 	for country, info in get_all().items():
-		digits = "".join(ch for ch in str(info.get("isd") or "") if ch.isdigit())[:4]
+		digits = _ascii_digits(info.get("isd"))
 		if digits:
 			rows.append({"country": country, "code": digits})
 	return sorted(rows, key=lambda row: row["country"])
+
+
+def _ascii_digits(value) -> str:
+	"""The 0-9 digits of a dialling code, at most 4. str.isdigit() would also keep "٩"."""
+	return "".join(ch for ch in str(value or "") if ch in "0123456789")[:4]
+
+
+def _json(raw: str, kind: type, name: str):
+	"""Parse a JSON form field. Bad input is the caller's mistake, not a server error."""
+	try:
+		value = json.loads(raw)
+	except (TypeError, ValueError):
+		value = None
+	if not isinstance(value, kind):
+		frappe.throw(_("{0} must be a JSON {1}.").format(name, "list" if kind is list else "object"))
+	return value
 
 
 def _last_error() -> str:

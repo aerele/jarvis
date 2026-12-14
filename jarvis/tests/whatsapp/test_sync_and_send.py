@@ -98,6 +98,24 @@ class TestSync(IntegrationTestCase):
 		sync.apply_orphan("wamid.EARLY")
 		self.assertEqual(frappe.db.get_value(MESSAGE_DT, name, "status"), "Delivered")
 
+	def test_an_empty_page_writes_nothing_and_acks_nothing(self):
+		frappe.db.set_single_value(SETTINGS_DT, "cursor", 9)
+		acked = self._pull({"items": [], "next_seq": 9})
+		self.assertEqual(acked, [])
+		self.assertEqual(frappe.db.get_single_value(SETTINGS_DT, "cursor"), 9)
+
+	def test_a_page_that_fails_half_way_is_not_kept_without_its_cursor(self):
+		name = _message()
+		frappe.db.commit()  # the pull rolls back what it could not finish
+		unknown = {"seq": 2, "kind": "template_status", "name": "made_in_meta", "language": "en", "value": "APPROVED"}
+		page = {"items": [_status("wamid.1", "read", 1), unknown], "next_seq": 2}
+		with patch("jarvis.whatsapp.sync.client.list_templates", side_effect=AdminUnreachableError("down")):
+			acked = self._pull(page)
+		self.assertEqual(acked, [])
+		self.assertEqual(frappe.db.get_value(MESSAGE_DT, name, "status"), "Sent")
+		self.assertEqual(frappe.db.get_single_value(SETTINGS_DT, "cursor"), 0)
+		self.assertIn("down", frappe.db.get_single_value(SETTINGS_DT, "last_error"))
+
 	def test_template_approval_updates_the_cache(self):
 		_template(status="PENDING")
 		item = {"seq": 1, "kind": "template_status", "name": "invoice_pdf_utility", "language": "en", "value": "APPROVED", "reason": "NONE"}
@@ -108,13 +126,14 @@ class TestSync(IntegrationTestCase):
 		self.assertEqual(numbers.to_whatsapp_number("+91 99999-00000"), "919999900000")
 		self.assertEqual(numbers.to_whatsapp_number("0091 99999 00000"), "919999900000")
 		self.assertEqual(numbers.to_whatsapp_number("099999 00000", "91"), "919999900000")
-		for bad in ("99999 00000", "+12", "abc"):
+		for bad in ("99999 00000", "+12", "abc", "+٩١ ٩٩٩٩٩ ٠٠٠٠٠"):
 			with self.assertRaises(numbers.BadNumber):
 				numbers.to_whatsapp_number(bad)
 
 
 class TestSend(IntegrationTestCase):
 	PARAMS = ["Acme", "INV-1", "INR 10.00", "01 Jan 2027"]
+	OPTED_IN = {"contact": "", "number": "", "opt_in": True}
 
 	def setUp(self):
 		self.addCleanup(self._cleanup)
@@ -127,9 +146,12 @@ class TestSend(IntegrationTestCase):
 		frappe.db.set_single_value(SETTINGS_DT, "default_country_code", "")
 		frappe.db.commit()
 
-	def _send(self, reply=None, error=None, reraise=False, **over):
+	def _send(self, reply=None, error=None, reraise=False, recipient=None, **over):
+		"""`recipient` is what the document says about who it is for (facts.contact_for)."""
 		args = {"template": "invoice_pdf_utility", "language": "en", "params": self.PARAMS, "to": "99999 00000"}
-		with patch.object(send, "check_access"), patch.object(send.frappe, "get_print", return_value=b"%PDF-1.4"), patch(
+		with patch.object(send, "check_access"), patch.object(
+			send.facts, "recipient", return_value=recipient or self.OPTED_IN
+		), patch.object(send.frappe, "get_print", return_value=b"%PDF-1.4"), patch(
 			"jarvis.whatsapp.send.client.send_template", side_effect=error, return_value=reply or {"wamid": "wamid.OK"}
 		) as call:
 			try:
@@ -185,14 +207,31 @@ class TestSend(IntegrationTestCase):
 		self._send(params=["Acme", "INV-1", " ", "x"])
 		self.assertEqual(frappe.db.count(MESSAGE_DT), 0)
 
-	def test_a_contact_without_opt_in_needs_explicit_confirmation(self):
+	def test_without_an_opted_in_contact_the_user_must_confirm_and_it_is_recorded(self):
 		contact = frappe.get_doc({"doctype": "Contact", "first_name": "WA Test"}).insert(ignore_permissions=True)
 		self.addCleanup(lambda: frappe.delete_doc("Contact", contact.name, force=True, ignore_permissions=True))
-		self.assertIsNone(self._send(contact=contact.name)[0])
-		self.assertEqual(frappe.db.count(MESSAGE_DT), 0)
-		result, _ = self._send(contact=contact.name, opt_in_confirmed=True)
+		# A contact that did not opt in, and a document with no contact at all (consent unknown).
+		for recipient in ({"contact": contact.name, "number": "", "opt_in": False}, {"contact": "", "number": "", "opt_in": False}):
+			self.assertIsNone(self._send(recipient=recipient)[0])
+			self.assertEqual(frappe.db.count(MESSAGE_DT), 0)
+		result, _ = self._send(recipient={"contact": contact.name, "number": "", "opt_in": False}, opt_in_confirmed=True)
 		self.assertTrue(result)
-		self.assertEqual(frappe.db.get_value(MESSAGE_DT, {"wamid": "wamid.OK"}, "opt_in_override"), 1)
+		row = frappe.db.get_value(MESSAGE_DT, {"wamid": "wamid.OK"}, ["opt_in_override", "contact"])
+		self.assertEqual(row, (1, contact.name))
+
+	def test_an_opted_in_contact_sends_without_an_override(self):
+		self._send()
+		self.assertEqual(frappe.db.get_value(MESSAGE_DT, {"wamid": "wamid.OK"}, "opt_in_override"), 0)
+
+	def test_a_template_without_variables_sends_no_body_component(self):
+		_template(components=[{"type": "BODY", "text": "Your statement is ready."}], name="statement_ready")
+		_, call = self._send(template="statement_ready", params=[])
+		self.assertEqual(json.loads(call.call_args.kwargs["components"]), [])
+
+	def test_a_reply_without_a_wamid_is_an_unknown_outcome_and_stays_queued(self):
+		with self.assertRaises(send.WhatsAppOutcomeUnknown):
+			self._send(reply={"duplicate": False}, reraise=True)
+		self.assertEqual(self._row()["status"], "Queued")
 
 	def test_line_breaks_in_values_are_flattened_for_whatsapp(self):
 		_, call = self._send(params=["Acme\nLtd", "INV-1", "INR\t10", "01 Jan"])

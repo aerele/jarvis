@@ -42,7 +42,7 @@ vi.mock("frappe-ui", () => {
 			template: `<button :data-label="label || tooltip" @click="$emit('click', $event)"><slot /></button>`,
 		},
 		confirmDialog: vi.fn(),
-		toast: { success: vi.fn() },
+		toast: { success: vi.fn(), error: vi.fn() },
 	};
 });
 vi.mock("@/components/JvSpinner.vue", () => ({ default: { template: "<i />" } }));
@@ -71,7 +71,7 @@ vi.mock("@/components/settings/WhatsAppTestDialog.vue", () => ({
 	default: { name: "WhatsAppTestDialog", props: ["modelValue", "template"], template: "<i />" },
 }));
 
-import { confirmDialog } from "frappe-ui";
+import { confirmDialog, toast } from "frappe-ui";
 import WhatsAppPane from "@/components/settings/WhatsAppPane.vue";
 
 const idle = { available: true, accounts: [], templates: [] };
@@ -85,9 +85,12 @@ const active = {
 const button = (wrapper, label) => wrapper.find(`button[data-label="${label}"]`);
 
 describe("WhatsAppPane", () => {
+	let popup;
 	beforeEach(() => {
 		vi.useFakeTimers();
-		vi.stubGlobal("open", vi.fn());
+		popup = { closed: false, close: vi.fn(), location: { href: "" } };
+		vi.stubGlobal("open", vi.fn(() => popup));
+		toast.error.mockReset();
 		Object.values(api).forEach((fn) => fn.mockReset());
 	});
 	afterEach(() => {
@@ -111,12 +114,10 @@ describe("WhatsAppPane", () => {
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
 		await button(wrapper, "Connect WhatsApp").trigger("click");
+		// Opened inside the click, before the await, so popup blockers allow it.
+		expect(window.open).toHaveBeenCalledTimes(1);
 		await flushPromises();
-		expect(window.open).toHaveBeenCalledWith(
-			"https://admin.example/whatsapp/connect?ticket=t",
-			expect.any(String),
-			expect.any(String),
-		);
+		expect(popup.location.href).toBe("https://admin.example/whatsapp/connect?ticket=t");
 		expect(wrapper.text()).toContain("Waiting for you");
 		await vi.advanceTimersByTimeAsync(3100);
 		await flushPromises();
@@ -316,5 +317,68 @@ describe("WhatsAppPane", () => {
 		await choose(wrapper, "India");
 		expect(shown(wrapper)).toContain("United States");
 		expect(wrapper.find(".err").text()).not.toBe("");
+	});
+});
+
+describe("WhatsAppPane, more", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.stubGlobal("open", vi.fn(() => ({ closed: false, close: vi.fn(), location: { href: "" } })));
+		Object.values(api).forEach((fn) => fn.mockReset());
+		toast.error.mockReset();
+		toast.success.mockReset();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	it("stops waiting once setup stops with a new error, so Retry is not polled for minutes", async () => {
+		const stuck = {
+			available: true,
+			templates: [],
+			accounts: [{ phone_number_id: "1", status: "Subscribed", last_error: "Turn off two-step verification." }],
+		};
+		api.whatsappStatus.mockResolvedValueOnce(idle).mockResolvedValue(stuck);
+		api.whatsappConnect.mockResolvedValue({ connect_url: "https://admin.example/c" });
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		await button(wrapper, "Connect WhatsApp").trigger("click");
+		await flushPromises();
+		await vi.advanceTimersByTimeAsync(3100);
+		await flushPromises();
+		expect(wrapper.text()).not.toContain("Waiting for you");
+		const calls = api.whatsappStatus.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(30000);
+		expect(api.whatsappStatus.mock.calls.length).toBe(calls);
+	});
+
+	it("keeps waiting for a second number while the first one is already Active", async () => {
+		api.whatsappStatus.mockResolvedValue(active);
+		api.whatsappConnect.mockResolvedValue({ connect_url: "https://admin.example/c" });
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		// The pane only offers Connect with no number; call it as "Connect again" would.
+		wrapper.vm.$.setupState.connect();
+		await flushPromises();
+		await vi.advanceTimersByTimeAsync(3100);
+		await flushPromises();
+		expect(wrapper.text()).toContain("Waiting for you");
+		expect(toast.success).not.toHaveBeenCalledWith("WhatsApp connected");
+	});
+
+	it("escapes a server message before it reaches the toast, which renders HTML", async () => {
+		const one = { name: "old_reminder", language: "en", status: "APPROVED", category: "UTILITY", components: [] };
+		api.whatsappStatus.mockResolvedValue({ ...active, templates: [one] });
+		// Frappe escapes a thrown message once; errMessage decodes it back to "<img ...>".
+		api.whatsappDeleteTemplate.mockRejectedValue({ messages: ["Meta said &lt;img src=x onerror=alert(1)&gt;"] });
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		await button(wrapper, "Delete").trigger("click");
+		await confirmDialog.mock.calls.at(-1)[0].onConfirm({ hideDialog: vi.fn() });
+		await flushPromises();
+		const shown = toast.error.mock.calls.at(-1)[0];
+		expect(shown).not.toContain("<img");
+		expect(shown).toContain("&lt;img");
 	});
 });

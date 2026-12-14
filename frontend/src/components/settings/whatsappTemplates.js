@@ -1,6 +1,8 @@
 // Small helpers shared by the WhatsApp pane and its dialogs.
 
-const VARIABLE = /\{\{\s*(\d+)\s*\}\}/g;
+// Exactly {{1}}, {{2}} ...: the rule admin checks a new template with, and the one the
+// server counts values with (mapping.slot_count). A spaced "{{ 1 }}" is not a variable.
+const VARIABLE = /\{\{([0-9]+)\}\}/g;
 
 export const bodyText = (template) =>
 	((template.components || []).find((c) => c.type === "BODY") || {}).text || "";
