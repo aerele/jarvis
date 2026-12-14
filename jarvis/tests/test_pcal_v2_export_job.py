@@ -49,7 +49,7 @@ from jarvis.payment_calendar.v2 import (
 	updating,
 )
 from jarvis.payment_calendar.v2.args import Args, validate
-from jarvis.payment_calendar.v2.errors import LedgerScoped, TemporarilyUnavailable
+from jarvis.payment_calendar.v2.errors import ExportNotPermitted, LedgerScoped, TemporarilyUnavailable
 from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_api_case import V2ApiCase
@@ -148,6 +148,7 @@ class TestExportRefusals(TestCase):
 		self.company = "Fixture"
 		self.user = "accountant@example.test"
 		self.run = MagicMock(terminal=False)
+		self.run.ledger_fields = {}
 		self.run.claim.return_value = "started"
 		self.run.user = self.user
 		self.run._finish.return_value = 1
@@ -173,6 +174,22 @@ class TestExportRefusals(TestCase):
 	def run_export(self):
 		export_job.run_export(self.user, "pcx-0000000000000001", {}, 1)
 		self.run.publish.assert_not_called()
+
+	def test_guard_error_fields_are_logged_with_export_refusal(self):
+		self.run.ledger_fields = {
+			"ledger_types": (),
+			"ledger_withheld": ("Expense_Claim",),
+			"ledger_guard": "error",
+		}
+		self.run.write.side_effect = ExportNotPermitted("row_gate")
+		self.run_export()
+		self.line.assert_called_once_with(
+			"export_refused",
+			self.company,
+			reason="ExportNotPermitted",
+			cause="row_gate",
+			**self.run.ledger_fields,
+		)
 
 	def test_ledger_scope_refusal_sends_notice_and_metric_without_failure_alert(self):
 		self.run.write.side_effect = LedgerScoped
@@ -306,8 +323,47 @@ class TestExportWriteRetry(TestCase):
 
 
 class TestExportSnapshotMasks(TestCase):
+	def test_snapshot_cannot_add_a_ledger_type_to_nonempty_entry_set(self):
+		claim, extra = "Expense Claim", "Gratuity"
+		gate = pcal_gate.Gate(
+			"Company",
+			"actor",
+			{"Payable": pcal_gate.OPEN, "Receivable": pcal_gate.FORBIDDEN},
+			{},
+			False,
+			ledger_types=frozenset({claim}),
+		)
+		args = Args(company=gate.company, side="payable", currency="party")
+		snap = SimpleNamespace(company=gate.company, build_version=BUILD, open_state="ready")
+		conn = Mock()
+		indexed = frozenset({claim, extra})
+		read = SimpleNamespace(side="Payable", invoice=PI, sort=Mock(return_value=(args.sort, args.order)))
+		source = Mock()
+		source.execute.return_value = [[_row("Claim", claim), _row("Gratuity", extra)]]
+		with (
+			patch.object(pcal_gate, "indexed_master_masks", return_value=()),
+			patch.object(pcal_gate, "_index_doctypes", return_value=(indexed, frozenset({"Supplier"}))),
+			patch.object(pcal_gate, "ledger_types", return_value=pcal_gate.LedgerSet(indexed, (), "ok")),
+			patch.object(pcal_gate, "_role_access", side_effect=lambda doctype, **kw: doctype == "Supplier"),
+			patch.object(pcal_gate.permissions, "visible_names", side_effect=lambda _, names: names),
+			patch.object(pcal_gate, "visible", wraps=pcal_gate.visible) as visible,
+			patch.object(export, "_check_invoice_export"),
+			patch.object(export, "_hidden_map", return_value={}),
+			patch.object(export, "_party_masks", return_value=(frozenset(), frozenset())),
+			patch.object(lists, "_ListRead", return_value=read),
+			patch.object(lists, "list_source", return_value=source),
+			patch.object(masks, "hidden_map", return_value={}),
+			self.assertRaises(ExportNotPermitted) as failure,
+		):
+			export_job._ExportRows(gate, args, snap, conn, False, check_heartbeat=Mock())
+		self.assertEqual(failure.exception.cause, "row_gate")
+		for doctype in (claim, extra):
+			[check] = [item for item in visible.call_args_list if item.args[0] == doctype]
+			self.assertEqual(check.kwargs["ledger_types"], {claim})
+
 	def test_restricted_export_checks_party_masks_on_the_snapshot_and_rows(self):
-		gate = _gate("Company")
+		with patch_local("session", SimpleNamespace(user="actor")):
+			gate = _gate("Company")
 		args = Args(
 			company=gate.company, side="receivable", sort="outstanding", order="desc", currency="party"
 		)
@@ -834,6 +890,134 @@ class TestExportWorker(_FileCase, TestCase):
 			"SET SESSION net_write_timeout = %s", (constants.EXPORT_TIMEOUT_S,)
 		)
 
+	def test_restricted_ledger_claim_exports_with_invoice_export_permission(self):
+		claim = "Expense Claim"
+		self.route.return_value = False, ["user_permission"]
+		self.entry.return_value = replace(
+			self.gate, voucher_doctypes=(claim,), ledger_types=frozenset({claim})
+		)
+		self.control.fetchmany.side_effect = self.one_chunk(_row("Claim-visible", claim)) * 2
+		self.can_export.side_effect = lambda doctype: doctype == PI
+		with (
+			patch.object(
+				pcal_gate, "_index_doctypes", return_value=(frozenset({claim}), frozenset({"Supplier"}))
+			),
+			patch.object(
+				pcal_gate, "ledger_types", return_value=pcal_gate.LedgerSet(frozenset({claim}), (), "ok")
+			),
+			patch.object(pcal_gate, "_role_access", side_effect=lambda doctype, **kw: doctype != claim),
+			patch.object(pcal_gate.permissions, "visible_names", side_effect=lambda _, names: names),
+		):
+			export_id = self.run_export()
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		self.assertIn(b"Claim-visible", self.path_for(export_id).read_bytes())
+		self.assertTrue(all(call.args[0] == PI for call in self.can_export.call_args_list))
+
+	def test_newer_snapshot_withholds_ledger_claim_before_writing_a_file(self):
+		claim = "Expense Claim"
+		self.route.return_value = False, ["unreadable"]
+		self.entry.return_value = replace(
+			self.gate, voucher_doctypes=(claim,), ledger_types=frozenset({claim})
+		)
+		self.stamp.side_effect = lambda company, conn=None: (1, BUILD + int(conn is not None), CLOCK)
+		self.snap.build_version = BUILD + 1
+		self.control.fetchmany.side_effect = self.one_chunk(_row("Claim-withheld", claim)) * 2
+		with (
+			patch.object(
+				pcal_gate, "_index_doctypes", return_value=(frozenset({claim}), frozenset({"Supplier"}))
+			),
+			patch.object(
+				pcal_gate, "ledger_types", return_value=pcal_gate.LedgerSet(frozenset(), (claim,), "error")
+			) as ledger,
+			patch.object(pcal_gate, "_role_access", side_effect=lambda doctype, **kw: doctype != claim),
+			patch.object(pcal_gate.permissions, "visible_names", side_effect=lambda _, names: names),
+			patch.object(metrics, "metrics_line") as line,
+		):
+			export_id = self.run_export()
+		ledger.assert_called_once_with(
+			self.company,
+			BUILD + 1,
+			frozenset({claim}),
+			frozenset({"Supplier"}),
+			self.gate.allowed_sides,
+			user=self.gate.actor,
+			conn=self.stream,
+		)
+		self.assert_failed(export_id, "export_not_permitted")
+		self.assertEqual(self.read(export_id, "cause"), "row_gate")
+		self.assertIsNone(self.read(export_id, "file_url"))
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+		line.assert_called_once_with(
+			"export_refused",
+			self.company,
+			reason="ExportNotPermitted",
+			cause="row_gate",
+			ledger_types=(),
+			ledger_withheld=("Expense_Claim",),
+			ledger_guard="error",
+		)
+
+	def test_restricted_export_masks_use_the_intersected_ledger_set(self):
+		claim = "Expense Claim"
+		self.route.return_value = False, ["unreadable"]
+		self.entry.return_value = replace(
+			self.gate, voucher_doctypes=(claim,), ledger_types=frozenset({claim})
+		)
+		self.control.fetchmany.side_effect = self.one_chunk(_row("PI-visible")) * 2
+		with (
+			patch.object(
+				pcal_gate, "_index_doctypes", return_value=(frozenset({claim, PI}), frozenset({"Supplier"}))
+			),
+			patch.object(
+				pcal_gate, "ledger_types", return_value=pcal_gate.LedgerSet(frozenset(), (claim,), "ok")
+			),
+			patch.object(pcal_gate.permissions, "visible_names", side_effect=lambda _, names: names),
+			patch.object(export, "_hidden_map", wraps=export._hidden_map) as hidden,
+		):
+			export_id = self.run_export()
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		self.assertTrue(hidden.called)
+		self.assertTrue(all(call.args[0].ledger_types == frozenset() for call in hidden.call_args_list))
+
+	def test_restricted_export_refuses_an_unknown_voucher_type(self):
+		missing = "PCal No Such Doctype"
+		claim = "Expense Claim"
+		# The real role check must load the missing DocType for this actor.
+		self.user = f"pcal-export-{uuid4().hex}@example.com"
+		self.route.return_value = False, [pcal_gate.EVALUATOR_ERROR]
+		self.entry.return_value = replace(
+			self.gate, actor=self.user, voucher_doctypes=(claim,), ledger_types=frozenset({claim})
+		)
+		row = _row("Unknown-claim", missing)
+
+		def execute(query, _params=()):
+			if query == self.source.sql:
+				self.control.fetchmany.side_effect = self.one_chunk(row)
+
+		self.control.execute.side_effect = execute
+		with (
+			patch.object(
+				pcal_gate, "_index_doctypes", return_value=(frozenset({claim, missing}), frozenset())
+			),
+			patch.object(pcal_gate, "_role_read", return_value=False) as read,
+			patch.object(pcal_gate, "has_unrestricted_read_access", return_value=True),
+			patch.object(pcal_gate, "_ref_masked", return_value=False),
+			patch.object(pcal_gate, "_report_guard", return_value=({}, "ok")) as snapshot_guard,
+			patch.object(pcal_gate, "visible", wraps=pcal_gate.visible) as visible,
+		):
+			export_id = self.run_export()
+		# The prescan fails before file creation, so the worker opens a new snapshot and retries once.
+		self.assertEqual(read.call_args_list, [call("Customer"), call(claim, self.user)] * 2)
+		guard_check = call(self.company, BUILD, frozenset({claim}), conn=self.stream)
+		self.assertEqual(snapshot_guard.call_args_list, [guard_check, guard_check])
+		row_check = call(
+			missing, {"Unknown-claim"}, need_read=True, raise_on_failure=True, ledger_types=frozenset({claim})
+		)
+		self.assertEqual(visible.call_args_list, [row_check, row_check])
+		self.assert_failed(export_id, "temporarily_unavailable")
+		self.assertIsNone(self.read(export_id, "file_url"))
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+
 	def test_job_exports_visible_journal_with_invoice_export_permission(self):
 		self.types.return_value = [frappe._dict(voucher_type=JE)]
 		self.control.fetchmany.side_effect = self.one_chunk(_row("JE-fixture", JE))
@@ -865,7 +1049,13 @@ class TestExportWorker(_FileCase, TestCase):
 		self.can_export.assert_called_once_with(PI)
 		self.assertEqual(list(self.temp_stage.iterdir()), [])
 		line.assert_called_once_with(
-			"export_refused", self.company, reason="ExportNotPermitted", cause="invoice_export"
+			"export_refused",
+			self.company,
+			reason="ExportNotPermitted",
+			cause="invoice_export",
+			ledger_types=(),
+			ledger_withheld=(),
+			ledger_guard="none",
 		)
 		self.notice.assert_called_once_with(
 			self.user,

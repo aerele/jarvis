@@ -85,6 +85,17 @@ def has_native_field_masks() -> bool:
 	return frappe.get_meta("DocField").has_field("mask")
 
 
+def masked_at_unreadable_level(meta, fieldnames, *, user=None) -> bool:
+	"""Check whether any named field has a native mask that applies to the actor."""
+	access = (
+		meta.get_permlevel_access("mask") if user is None else meta.get_permlevel_access("mask", user=user)
+	)
+	levels = set(access)
+	return any(
+		df.get("mask") and df.fieldname in fieldnames and df.permlevel not in levels for df in meta.fields
+	)
+
+
 def require_obligation_scope(account_type: str) -> None:
 	"""v15 AR lacks the canonical Sales Person user-permission filter in v16."""
 	if (
