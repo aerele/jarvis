@@ -12,7 +12,7 @@ row (``items.0.warehouse``: table, row index, field). Each fill is either:
   * ``suggest``: offered, never filled on its own (price list, tax template,
 	update stock, UOM, billing rate: a wrong value changes the amount or stock).
 
-Rules (in order):
+Rules:
   * ERP wins for party defaults: no fill when the Customer / Supplier (or its
 	group) already has that default, since ERP fills it itself. Company-wide
 	findings are only made when the habit differs from the configured default,
@@ -34,13 +34,15 @@ Rules (in order):
 	  - different, and the user's own chat messages name it, or the ERP mapped it
 		from a source document: it stays, nothing is said;
 	  - different, and copied from the past record the agent read
-		(``copy_source``): an ``auto`` fill replaces it (``copied_from``);
+		(``copy_source``): the finding's value replaces it in the spec's own mode
+		(``auto`` fills, ``suggest`` offers), carrying ``copied_from``; a due date
+		someone chose keeps it only offered;
 	  - different otherwise: the finding's value is only offered (``suggest``),
 		since someone may have chosen the draft's value.
 	A replacing fill carries ``replaces`` (the value it replaces).
 
 No admin approval is needed: the person drafting sees the marked value and
-confirms or changes it. Never raises: returns [] on any failure.
+confirms or changes it. ``compute_fills`` never raises: it logs and returns [].
 """
 
 from __future__ import annotations
@@ -492,14 +494,18 @@ def compute_fills(
 	would replace a value the draft has carries ``replaces``. ``conversation``
 	lets a value the user named in their own messages stay.
 	Each fill: ``{field, label, value, mode, pattern, detector_id, level,
-	strong, evidence, can_save_default, master, replaces}`` where ``field`` is a
+	strong, evidence, can_save_default, master, replaces, copied_from,
+	drop_due_date}`` (the last three only when set) where ``field`` is a
 	header field or ``<table>.<row>.<field>`` and ``master`` is
 	``{doctype, name, field}`` (where "Save as default" would write) or None.
 	"""
 	try:
 		return _Compute(doctype, values or {}, user or frappe.session.user, conversation).run()
 	except Exception:
-		frappe.log_error(title="draft fills: compute failed", message=frappe.get_traceback())
+		frappe.log_error(
+			title="draft fills: compute failed",
+			message=f"doctype={doctype} user={user} conversation={conversation}\n{frappe.get_traceback()}",
+		)
 		return []
 
 
@@ -927,6 +933,8 @@ def _default_company(user: str) -> str | None:
 			"Global Defaults", "default_company"
 		)
 	except Exception:
+		# No company: only company-less findings are looked up, so say why.
+		frappe.log_error(title="draft fills: default company failed", message=frappe.get_traceback())
 		return None
 
 
@@ -1098,8 +1106,9 @@ def apply_to_create(
 
 	``args`` is a NEW dict whose ``values`` carry the ``auto`` fills (the caller's
 	dict is left untouched), so the trial run validates them, the seal covers
-	them and Confirm writes them. ``auto`` fills only empty fields; a different
-	value already in the call is only suggested. ``filled`` /
+	them and Confirm writes them. ``auto`` fills empty fields and also replaces a
+	value the agent copied from the past record (``copied_from``); any other
+	different value already in the call is only suggested. ``filled`` /
 	``suggested`` / ``matched`` are the card's marker lists (``matched``: values
 	the call already had that equal a finding's; shown and tracked, never
 	changed). ``only_fields`` (the in-chat draft's Create) limits the fills to the
@@ -1137,7 +1146,11 @@ def apply_to_create(
 			[_marker(f) for f in matched],
 		)
 	except Exception:
-		frappe.log_error(title="draft fills: apply failed", message=frappe.get_traceback())
+		frappe.log_error(
+			title="draft fills: apply failed",
+			message=f"doctype={args.get('doctype') if isinstance(args, dict) else None} "
+			f"conversation={conversation}\n{frappe.get_traceback()}",
+		)
 		return args, [], [], []
 
 
@@ -1177,7 +1190,11 @@ def apply_draft_pattern_fields(
 			final = set_key(final, key, own if _filled(own) else None)
 		return final, [m for m in filled if _filled(get_key(values, m["field"]))]
 	except Exception:
-		frappe.log_error(title="draft fills: draft fields failed", message=frappe.get_traceback())
+		frappe.log_error(
+			title="draft fills: draft fields failed",
+			message=f"doctype={doctype} fields={pattern_fields} conversation={conversation}\n"
+			f"{frappe.get_traceback()}",
+		)
 		return values, []
 
 
@@ -1230,7 +1247,10 @@ def copied_note(doctype: str, values: dict, conversation: str | None, user: str,
 		]
 		return {"source": source.name, "doctype": doctype, "fields": labels} if labels else None
 	except Exception:
-		frappe.log_error(title="draft fills: copied note failed", message=frappe.get_traceback())
+		frappe.log_error(
+			title="draft fills: copied note failed",
+			message=f"doctype={doctype} user={user} conversation={conversation}\n{frappe.get_traceback()}",
+		)
 		return None
 
 
@@ -1238,12 +1258,14 @@ def copied_note(doctype: str, values: dict, conversation: str | None, user: str,
 # "Save as default" (the marker's button)
 # --------------------------------------------------------------------------- #
 def save_default(pattern: str, user: str | None = None) -> dict:
-	"""Write the finding's value into the ERP master default it maps to, as
-	``user`` (Frappe permission checks apply). Everything is re-derived on the
+	"""Write the finding's value into the ERP master default it maps to. The
+	permission check is made for ``user``; the save runs as the session user
+	(callers pass the session user). Everything is re-derived on the
 	server from the finding, never taken from the client: which master, which
 	field, which value. Refused when the finding is not live / not fillable, has
 	no master (company-wide findings), the user cannot edit the master, or the
-	master already has a default (ERP wins: never overwrite one)."""
+	master already has a different default (ERP wins: never overwrite one; the same
+	value returns ``{"already": True}``)."""
 	user = user or frappe.session.user
 	row = frappe.db.get_value(
 		JLP,
@@ -1297,10 +1319,10 @@ def save_default(pattern: str, user: str | None = None) -> dict:
 # tracking + silent forgetting
 # --------------------------------------------------------------------------- #
 USE = "Jarvis Pattern Use"
-# A document saved through Jarvis is matched to the user's open fills for the
-# same doctype (and party, when it has one) made within this window. A document
-# saved anywhere else (the ERPNext form) settles nothing: its fills just expire,
-# so an unrelated document can never "change" a pattern.
+# A document Jarvis saves from a confirmed card settles that card's open fills (same
+# user, doctype, party and conversation) made within this window. Anything else (the
+# ERPNext form, a card confirmed later) settles nothing, so an unrelated document can
+# never "change" a pattern; ``daily_housekeeping`` expires the unsettled rows after a day.
 MATCH_WINDOW_HOURS = 6
 # Distinct users who must change a pattern's value within FORGET_WINDOW_DAYS
 # before it is silently forgotten: weak patterns on the 2nd user, strong ones
@@ -1341,7 +1363,12 @@ def record_uses(
 				}
 			).insert(ignore_permissions=True)
 	except Exception:
-		frappe.log_error(title="draft fills: record uses failed", message=frappe.get_traceback())
+		frappe.log_error(
+			title="draft fills: record uses failed",
+			message=f"doctype={doctype} conversation={conversation} "
+			f"patterns={[f.get('pattern') for f in filled or [] if isinstance(f, dict)]}\n"
+			f"{frappe.get_traceback()}",
+		)
 
 
 def card_fills(card) -> list:
@@ -1350,7 +1377,11 @@ def card_fills(card) -> list:
 	if isinstance(card, str):
 		try:
 			card = json.loads(card or "{}")
-		except Exception:
+		except ValueError:
+			frappe.log_error(
+				title="draft fills: card JSON unreadable",
+				message="A confirmed card's JSON could not be read: its fills settle nothing.",
+			)
 			return []
 	if not isinstance(card, dict):
 		return []
@@ -1406,7 +1437,11 @@ def on_document_created(doc, method=None) -> None:
 			confirmed.get("submitted_values"),
 		)
 	except Exception:
-		frappe.log_error(title="draft fills: settle failed", message=frappe.get_traceback())
+		frappe.log_error(
+			title="draft fills: settle failed",
+			message=f"doctype={doc.doctype} document={doc.name} "
+			f"conversation={confirmed.get('conversation')}\n{frappe.get_traceback()}",
+		)
 
 
 def _settle(
@@ -1445,14 +1480,14 @@ def _settle(
 		seen.add(r.field)
 		final = doc_value(doc, r.field)
 		final = "" if final is None else str(final)
-		if _same(final, r.filled_value) or final == r.filled_value:
+		if _same(final, r.filled_value):
 			outcome = "Kept"
 		elif isinstance(submitted_values, dict):
 			sub = doc_value(submitted_values, r.field)
 			sub_str = "" if sub is None else str(sub)
 			# User submitted the filled value unchanged, so ERPNext's own
 			# validate/before_insert hook overrode it — not a user rejection.
-			outcome = "Expired" if (_same(sub_str, r.filled_value) or sub_str == r.filled_value) else "Changed"
+			outcome = "Expired" if _same(sub_str, r.filled_value) else "Changed"
 		else:
 			outcome = "Changed"
 		frappe.db.set_value(
@@ -1501,12 +1536,14 @@ def _maybe_forget(pattern: str, value: str, strong: bool) -> bool:
 	return True
 
 
-KEEP_USES_DAYS = 90  # forgetting only looks back FORGET_WINDOW_DAYS
+# Settled rows are kept this long for the Kept / Changed counts in ``autofill_overview``
+# (forgetting itself only looks back FORGET_WINDOW_DAYS).
+KEEP_USES_DAYS = 90
 
 
 def daily_housekeeping() -> None:
-	"""Close fills whose card was never confirmed (no effect on the pattern) and
-	drop old rows."""
+	"""Expire Pending fills older than a day (their card was never confirmed: no effect
+	on the pattern) and delete rows older than KEEP_USES_DAYS."""
 	try:
 		cutoff = frappe.utils.add_days(frappe.utils.now_datetime(), -1)
 		frappe.db.sql(
@@ -1525,7 +1562,9 @@ def daily_housekeeping() -> None:
 # --------------------------------------------------------------------------- #
 def autofill_overview() -> list[dict]:
 	"""Every finding of a fillable detector that is (or could be) used for fills,
-	with its use counts. For the reviewers' "Auto-filling" list."""
+	with its use counts (at most 500 findings). For the reviewers' "Auto-filling" list.
+	``state``: on, off (an admin turned it off), stale (not live), forgotten (users
+	kept changing it) or changed_recently (the nightly scan saw behaviour move away)."""
 	rows = frappe.get_all(
 		JLP,
 		filters={

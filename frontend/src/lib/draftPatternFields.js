@@ -1,9 +1,10 @@
 // The Behavioural Learning values the in-chat create draft shows as its own values
 // (card, Preview, Edit): the auto fills the person kept and the suggestions they
 // chose with "Use it". A fill targets a header field ("payment_terms_template") or
-// an item-row field ("items.0.warehouse"). A fill with `replaces` takes the place of
-// a value the agent copied from a past document (`copied_from` names it). Create sends the kept fields as
-// `pattern_fields`; apply_action checks each against its pattern, keeps an edit
+// an item-row field ("items.0.warehouse"). `replaces` is the draft value a fill takes
+// the place of; `copied_from`, when set, names the past record that value was copied
+// from. Create sends the kept fields as `pattern_fields`; apply_action checks each
+// against its pattern, keeps an edit
 // made in the panel and leaves a cleared one blank
 // (jarvis.learning.draft_fills.apply_draft_pattern_fields).
 import { normKey } from "./draftModel.js";

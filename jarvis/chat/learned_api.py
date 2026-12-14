@@ -2225,7 +2225,7 @@ def _publish_personalise_question(user: str) -> None:
 def list_autofill_patterns() -> dict:
 	"""Reviewers: the patterns Jarvis uses to fill drafts, each with how often
 	people kept or changed the filled value, and its state (on / off /
-	forgotten / changed recently)."""
+	stale / forgotten / changed recently)."""
 	_guard()
 	from jarvis.learning import draft_fills
 
