@@ -149,6 +149,7 @@ class _PumpTestCase(FrappeTestCase):
 		pump._LIFECYCLE_MODE_CACHE.pop(self._target, None)
 		ts.reset_lock_tracking()
 		self._muxes: list[RelayMux] = []
+		self._doubles: list[_DoubleGateway] = []
 		# Remove real waits from the DB-disconnect backoff path.
 		self._sleep_patch = patch.object(pump, "_sleep", lambda *_a, **_k: None)
 		self._sleep_patch.start()
@@ -168,6 +169,11 @@ class _PumpTestCase(FrappeTestCase):
 		for mux in self._muxes:
 			try:
 				mux.stop(timeout=3)
+			except Exception:
+				pass
+		for d in self._doubles:
+			try:
+				d.stop()
 			except Exception:
 				pass
 		ts.reset_lock_tracking()
@@ -237,7 +243,7 @@ class _PumpTestCase(FrappeTestCase):
 
 	def _double(self) -> _DoubleGateway:
 		d = _DoubleGateway()
-		self.addCleanup(d.stop)
+		self._doubles.append(d)
 		return d
 
 	def _deps(
@@ -892,7 +898,7 @@ class TestDispatchOutcomes(_PumpTestCase):
 		rid = "pmp_reject"
 		self._seed_ready(conv, rid)
 		double = _RejectGateway()
-		self.addCleanup(double.stop)
+		self._doubles.append(double)
 		deps = self._deps(double=double)
 		ctx = self._make_ctx(deps)
 		pump._dispatch_ready(ctx)  # OARF-5: non-blocking issue
