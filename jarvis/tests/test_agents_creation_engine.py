@@ -499,6 +499,17 @@ class TestApproverDefault(CreationCase):
 		self.assertTrue(self.gate_items(setup)["G7"])
 
 
+	def test_an_approver_who_is_not_a_person_she_may_name_is_refused_and_never_named(self):
+		"""A user id typed as approver must not turn into that person's full name."""
+		setup, part = self.bill_setup()
+		_ensure_user("ac-nobody@example.com", [])  # no Jarvis role: not a pickable person
+		frappe.db.set_value("User", "ac-nobody@example.com", "first_name", "Secret Name")
+		with _as(OWNER), self.assertRaises(frappe.ValidationError):
+			engine.set_flow(setup.name, part, [{"key": KEY, "agent_may": "prepare", "approver": "ac-nobody@example.com"}])
+		with _as(OWNER):
+			self.assertEqual(engine.approver_label("ac-nobody@example.com"), "ac-nobody@example.com")
+
+
 class TestChatOnlyGoLive(CreationCase):
 	def test_seeded_tests_are_three_to_five_even_when_no_step_is_prepared(self):
 		"""An agent with no routines goes live on its test questions, so it needs 3 of them to mark."""
