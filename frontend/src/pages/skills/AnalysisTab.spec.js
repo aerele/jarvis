@@ -129,6 +129,38 @@ describe("AnalysisTab", () => {
 		expect(w.text()).not.toContain("Site data");
 	});
 
+	it("Save sends the settings loaded from the server back, autofill toggle included", async () => {
+		api.getLearningSettings.mockResolvedValueOnce({
+			settings: {
+				pattern_learning_enabled: 1,
+				pattern_autofill_enabled: 0,
+				pattern_window_start: "22:00",
+				pattern_window_end: "05:00",
+				pattern_max_proposals_per_run: 20,
+				pattern_row_budget_per_night: 100000,
+			},
+		});
+		api.setLearningSettings.mockResolvedValue({ settings: {} });
+		const w = mount(AnalysisTab);
+		await flushPromises();
+		await btn(w, "Save").trigger("click");
+		await flushPromises();
+		expect(api.setLearningSettings).toHaveBeenCalledWith(
+			expect.objectContaining({ pattern_learning_enabled: 1, pattern_autofill_enabled: 0 })
+		);
+	});
+
+	it("a failed save reports the error and never claims success", async () => {
+		const { toast } = await import("frappe-ui");
+		api.setLearningSettings.mockRejectedValue(new Error("server unavailable"));
+		const w = mount(AnalysisTab);
+		await flushPromises();
+		await btn(w, "Save").trigger("click");
+		await flushPromises();
+		expect(toast.error).toHaveBeenCalledWith("Error: server unavailable");
+		expect(toast.success).not.toHaveBeenCalled();
+	});
+
 	it("How it works opens the guide", async () => {
 		const w = mount(AnalysisTab);
 		await flushPromises();
