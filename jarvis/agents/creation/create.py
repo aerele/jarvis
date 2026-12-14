@@ -60,15 +60,25 @@ def _make_and_link(agent, doc, rows: list[dict]) -> list[dict]:
 		routine = next((m["routine"] for m in made if m["work_part"] == link.work_part), None)
 		if routine:
 			link.routine = routine
+	# Routines the agent already has stay in the practice, with their verdicts; only new ones are added.
+	try:
+		old = json.loads(agent.practice_json or "{}")
+	except ValueError:
+		old = {}
+	kept = [r for r in (old.get("routines") or []) if isinstance(r, dict) and r.get("routine")] if isinstance(old, dict) else []
+	have = {r["routine"] for r in kept}
 	data = {
-		"routines": [
+		"routines": kept
+		+ [
 			{"key": m["key"], "routine": m["routine"], "run": "", "verdict": "", "enabled": m["enabled"]}
 			for m in made
+			if m["routine"] not in have
 		],
 	}
 	# All routines off (or none): a chat-only helper, nothing to practise, chat is open.
-	data["passed"] = not any(m["enabled"] and m["routine"] for m in made)
-	agent.needs_practice = 1 if made else 0
+	data["passed"] = not any(r["enabled"] and r["routine"] and r.get("verdict") != "right" for r in data["routines"])
+	if made or not kept:
+		agent.needs_practice = 1 if made else 0  # no new routine: an agent already practising stays as it is
 	agent.practice_json = json.dumps(data)
 	agent.save()
 	doc.plan_json = json.dumps(made_rows(rows, made), default=str)

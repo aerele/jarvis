@@ -20,6 +20,7 @@ VERDICTS = ("right", "wrong", "")
 TEXT_CAP = 300
 COMPARE_CAP = 10
 NEVER_ALWAYS = "Submit, pay, post or file anything without your approval"
+WRITE_STEPS = {"erp.send_email": "stopped before send", "erp.create_draft": "stopped before saving"}
 STEP_STATE = {"ok": "ok", "error": "wrong"}
 
 
@@ -77,6 +78,39 @@ def _setup_for(agent: str, user: str):
 	return doc
 
 
+def _setups_for(agent: str, user: str) -> list:
+	"""Every setup that made or added to this agent, oldest first (an add-to setup holds only its own rows)."""
+	names = frappe.get_all(  # system context: the owner's own setups of this agent, owner filtered
+		engine.SETUP, filters={"agent": agent, "owner_user": user}, pluck="name", order_by="modified asc"
+	)
+	out = []
+	for name in names:
+		doc = frappe.get_doc(engine.SETUP, name)  # read with child rows; changed only by turn_off
+		doc.flags.ignore_permissions = True  # owner checked by the caller
+		out.append(doc)
+	return out
+
+
+def _plan_rows(setups: list) -> list[dict]:
+	"""The plan rows of all the setups; a later setup wins for the same routine."""
+	by_routine, rest = {}, []
+	for setup in setups:
+		for row in plan.load(setup):
+			if row.get("routine"):
+				by_routine[row["routine"]] = row
+			else:
+				rest.append(row)
+	return [*rest, *by_routine.values()]
+
+
+def _row_of(rows: list[dict], item: dict) -> dict:
+	"""The plan row of a practice item: by its routine, else by its key."""
+	for row in rows:
+		if item.get("routine") and row.get("routine") == item["routine"]:
+			return row
+	return next((r for r in rows if r.get("key") and r.get("key") == item.get("key")), {})
+
+
 # -- actions ------------------------------------------------------------------- #
 def start(agent: str) -> dict:
 	"""Dry-run every routine that is ON. A missing app stops it before anything runs."""
@@ -86,8 +120,8 @@ def start(agent: str) -> dict:
 	user = frappe.session.user
 	data = _data(row)
 	data["error"] = None
-	setup = _setup_for(agent, user)
-	rows = [{**p, "enabled": any(r.get("key") == p.get("key") and r.get("enabled") for r in _on(data))} for p in plan.load(setup)] if setup else []
+	on_routines = {r["routine"] for r in _on(data)}
+	rows = [{**p, "enabled": p.get("routine") in on_routines} for p in _plan_rows(_setups_for(agent, user)) if p.get("routine")]
 	missing = plan.missing_apps(rows)
 	if missing:
 		link = plan.app_connect(missing[0])
@@ -139,14 +173,14 @@ def turn_off(agent: str, routine: str) -> dict:
 	item["enabled"] = False
 	item["verdict"] = ""
 	_save(agent, data)
-	setup = _setup_for(agent, frappe.session.user)
-	if setup:
+	for setup in _setups_for(agent, frappe.session.user):
 		rows = plan.load(setup)
-		for p in rows:
-			if p.get("key") == item.get("key"):
-				p["enabled"] = False
-		setup.plan_json = json.dumps(rows, default=str)
-		setup.save()
+		hit = [p for p in rows if p.get("routine") == routine]
+		for p in hit:
+			p["enabled"] = False
+		if hit:
+			setup.plan_json = json.dumps(rows, default=str)
+			setup.save()
 	return report(agent)
 
 
@@ -163,8 +197,8 @@ def report(agent: str) -> dict:
 	user = frappe.session.user
 	data = _data(row)
 	setup = _setup_for(agent, user)
-	rows = {p.get("key"): p for p in plan.load(setup)} if setup else {}
-	routines = [_routine_report(item, rows.get(item.get("key")) or {}, user) for item in data["routines"]]
+	rows = _plan_rows(_setups_for(agent, user))
+	routines = [_routine_report(item, _row_of(rows, item), user) for item in data["routines"]]
 	running = any(r["running"] for r in routines if r["enabled"])
 	started = any(i.get("run") for i in _on(data))
 	error = data.get("error")
@@ -178,6 +212,8 @@ def report(agent: str) -> dict:
 		"will_not": _will_not(setup),
 		"routines": [{k: v for k, v in r.items() if k != "running"} for r in routines],
 		"chat_open": _chat_open(data),
+		"routines_on": len(_on(data)),
+		"routines_right": len([r for r in _on(data) if r.get("verdict") == "right"]),
 	}
 
 
@@ -254,7 +290,7 @@ def _routine_report(item: dict, prow: dict, user: str) -> dict:
 		"steps": _steps(routine, run),
 		"compare": compare,
 		"yours_ref": yours_ref,
-		"would_send": _would_send(changes[0]) if changes and prow.get("recipe") == "reminder" else None,
+		"would_send": _would_send(changes[0]) if changes else None,
 	}
 
 
@@ -264,9 +300,15 @@ def _steps(routine: str, run: dict | None) -> list[dict]:
 	# system context: the step list of the person's own routine (Jarvis User has no role read on routines)
 	defined = frappe.get_all("Jarvis Routine Step", filters={"parent": routine, "parenttype": "Jarvis Routine"}, fields=["step_no", "label", "step"], order_by="step_no asc")
 	done = {cint(s["step_no"]): s["status"] for s in (run or {}).get("steps") or []}
-	return [
-		{"label": _cap(s.label or s.step), "state": STEP_STATE.get(done.get(cint(s.step_no)), "stopped")} for s in defined
-	]
+	out = []
+	for s in defined:
+		state = STEP_STATE.get(done.get(cint(s.step_no)), "stopped")
+		step = {"label": _cap(s.label or s.step), "state": state}
+		if run and state != "wrong" and s.step in WRITE_STEPS:
+			# a practice is a dry run: it planned this write and did not run it
+			step["state"], step["note"] = "stopped", _(WRITE_STEPS[s.step])
+		out.append(step)
+	return out
 
 
 def _compare(doctype: str, draft: dict, user: str) -> tuple[list[dict], str]:

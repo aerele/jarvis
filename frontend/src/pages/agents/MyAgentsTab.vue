@@ -206,7 +206,7 @@ import { deleteAgent } from "@/api/agentsFramework";
 import { timeAgo } from "@/utils/datetime";
 import { errHtml, escapeHtml } from "@/lib/errors";
 import { openAgentThread } from "@/lib/agentThread";
-import { fresh, isPracticeRefusal } from "@/lib/agentPractice";
+import { fresh, isPracticeRefusal, needsPractice } from "@/lib/agentPractice";
 import { canRetrySync, lastRun, scheduleSummary, stateBadge, syncMessage } from "@/lib/userAgents";
 
 const props = defineProps({
@@ -269,6 +269,7 @@ async function toggleEnabled(row, value) {
 
 async function chat(row) {
 	if (busy.value) return;
+	if (needsPractice(row)) return router.push({ name: "AgentsList", query: { agent: row.name } });
 	busy.value = row.name + ":chat";
 	try {
 		// The agent's one thread (get-or-create), the same chat the Agents page opens.

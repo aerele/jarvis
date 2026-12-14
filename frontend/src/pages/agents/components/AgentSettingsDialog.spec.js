@@ -1332,9 +1332,9 @@ describe("AgentSettingsDialog skills", () => {
 		expect((await mountAt("abilities")).find("[data-section='skills']").exists()).toBe(false);
 	});
 
-	it("shows Draft, only you in the header of an owner's draft only", async () => {
+	it("shows the grey Draft badge in the header of an owner's draft only", async () => {
 		const w = await mountDialog({ agent: agent({ draft: true }) });
-		expect(w.find("[data-draft-badge]").text()).toContain("Draft, only you");
+		expect(w.find("[data-draft-badge]").text()).toBe("Draft");
 		const live = await mountDialog();
 		expect(live.find("[data-draft-badge]").exists()).toBe(false);
 	});

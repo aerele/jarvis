@@ -86,6 +86,14 @@ def load(name: str):
 	return doc
 
 
+def abandon(name: str) -> dict:
+	"""She gives up an unfinished setup: it is closed and the next start makes a fresh one."""
+	doc = load(name)  # owner only, open setups only
+	doc.status = "abandoned"
+	doc.save()
+	return {"name": doc.name, "status": doc.status}
+
+
 def set_step(name: str, step: int) -> dict:
 	"""The step the person is on now (it can go back), so a resume opens where she left off."""
 	doc = load(name)
@@ -622,24 +630,32 @@ def _owned_agents(user: str, doctypes: set) -> list[dict]:
 		return []
 	part = frappe.qb.DocType(PART)
 	link = frappe.qb.DocType("Jarvis User Agent Work Part")
+	step = frappe.qb.DocType("Jarvis Work Part Transition")
 	rows = (
 		frappe.qb.from_(link)
 		.join(part)
 		.on(part.name == link.work_part)
-		.select(link.parent, part.doctype_name)
+		.left_join(step)
+		.on((step.parent == part.name) & (step.parenttype == PART) & (step.agent_may == "prepare"))
+		.select(link.parent, link.routine, part.doctype_name, step.name.as_("prepares"))
 		.where(link.parent.isin([a.name for a in mine]))
 		.where(link.parenttype == "Jarvis User Agent")
 		.run(as_dict=True)
 	)
+	# covers: DocTypes the agent has a routine or a preparing step for; also: the chat-only rest
 	covers: dict[str, set] = {}
+	seen: dict[str, set] = {}
 	for r in rows:
-		covers.setdefault(r.parent, set()).add(r.doctype_name)
+		seen.setdefault(r.parent, set()).add(r.doctype_name)
+		if r.routine or r.prepares:
+			covers.setdefault(r.parent, set()).add(r.doctype_name)
 	out = [
 		{
 			"name": a.name,
 			"agent_name": a.agent_name,
 			"covers": sorted(covers.get(a.name, ())),
-			"fits": bool(covers.get(a.name, set()) & doctypes),
+			"also": sorted(seen.get(a.name, set()) - covers.get(a.name, set())),
+			"fits": bool(seen.get(a.name, set()) & doctypes),
 		}
 		for a in mine
 	]

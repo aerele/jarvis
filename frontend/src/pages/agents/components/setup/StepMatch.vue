@@ -24,7 +24,8 @@
 			>
 				<div class="text-base font-medium text-ink-gray-9">Add to {{ a.agent_name }}</div>
 				<div class="text-p-sm text-ink-gray-7">
-					You already have this agent.<template v-if="coversOf(a)"> It does {{ coversOf(a) }}.</template>
+					You already have this agent.<template v-if="coversOf(a)"> It does {{ coversOf(a) }}.</template
+					><template v-if="alsoOf(a)"> It also helps in chat with {{ alsoOf(a) }}.</template>
 				</div>
 			</button>
 			<template v-for="(t, i) in atCap ? [] : templates" :key="t.template">
@@ -102,6 +103,7 @@ const agents = computed(() => (props.offers && props.offers.agents) || []);
 const templates = computed(() => (props.offers && props.offers.templates) || []);
 const pick = ref(props.setup.template || "");
 const coversOf = (a) => (Array.isArray(a.covers) ? a.covers.join(", ") : a.covers || "");
+const alsoOf = (a) => (Array.isArray(a.also) ? a.also.join(", ") : a.also || "");
 const tmpl = reactive({ ...((props.setup.answers || {}).template || {}) });
 watch(
 	() => props.questions,

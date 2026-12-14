@@ -1,3 +1,4 @@
+import { toLocalMs } from "@/utils/datetime";
 // The six steps of the agent creation dialog, in order (the words are the owner's).
 export const STEP_NAMES = [
 	"About you",
@@ -31,6 +32,7 @@ export const connectKey = (c) => (c && (c.connector || c.app || c.label)) || "";
 export const SCAN_STALE_MS = 24 * 3600 * 1000;
 export const scanIsStale = (lookedUpAt, now = Date.now()) => {
 	if (!lookedUpAt) return true;
-	const at = new Date(String(lookedUpAt).replace(" ", "T")).getTime();
-	return Number.isNaN(at) || now - at > SCAN_STALE_MS;
+	// the stamp is in the site's timezone: read it the way timeAgo does, not as browser time
+	const at = toLocalMs(lookedUpAt);
+	return at === null || now - at > SCAN_STALE_MS;
 };

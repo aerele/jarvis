@@ -237,6 +237,8 @@ def _build(row, user: str, extras: dict) -> dict:
 			"stacks": extras["stacks"].get(row.name, []) if is_owner else [],
 			"can_edit": is_owner and access.may_edit(row.name, user),
 			"routines_count": extras["routines"].get(row.name, 0),
+			# the checklist's "N routines right": the ON routines of the practice and those marked right
+			**(_practice_counts(row) if is_owner else {"routines_on": 0, "routines_right": 0}),
 			# Amendments 17: the agent's computer switch, and whether the site offers one.
 			"computer": bool(cint(row.get("computer"))),
 			# Amendments 21 (F): ask on a card before the owner's own chat opens it.
@@ -548,6 +550,18 @@ def _linked(agent_ids: list[str], user: str) -> set[str]:
 		pluck="account",
 	)
 	return set(rows)
+
+
+def _practice_counts(row) -> dict:
+	"""``routines_on`` (routines the practice will switch on) and ``routines_right`` (of those, marked right)."""
+	import json
+
+	try:
+		items = json.loads(row.get("practice_json") or "{}").get("routines") or []
+	except (ValueError, AttributeError):
+		items = []
+	on = [i for i in items if isinstance(i, dict) and i.get("enabled") and i.get("routine")]
+	return {"routines_on": len(on), "routines_right": len([i for i in on if i.get("verdict") == "right"])}
 
 
 def _practice_passed(row) -> bool:

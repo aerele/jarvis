@@ -48,6 +48,23 @@
 				>
 					<p v-if="!setup && !error" class="text-p-base text-ink-gray-7">Getting ready.</p>
 					<template v-else-if="setup">
+						<div
+							v-if="unfinished"
+							class="flex flex-wrap items-center gap-2 rounded-xl bg-surface-gray-2 px-4 py-3"
+							data-unfinished
+						>
+							<span class="min-w-40 flex-1 text-p-base text-ink-gray-9">
+								You have an unfinished setup from {{ unfinishedAt }}.
+							</span>
+							<Button data-continue label="Continue" variant="solid" @click="unfinished = false" />
+							<Button
+								data-start-over
+								label="Start over"
+								:loading="starting"
+								:disabled="busy"
+								@click="startOver"
+							/>
+						</div>
 						<p v-if="resumeLine && cur === resumeStep" class="text-p-sm text-ink-gray-7" data-resume>
 							{{ resumeLine }}
 						</p>
@@ -148,7 +165,7 @@ import * as api from "@/api/agentCreation";
 import { getAgentLimits } from "@/api/agentsFramework";
 import { AVATAR_COLORS } from "@/lib/agentAvatar";
 import { errMessage } from "@/lib/errors";
-import { timeAgo } from "@/utils/datetime";
+import { formatDate, timeAgo } from "@/utils/datetime";
 import AgentAvatar from "./AgentAvatar.vue";
 import StepReadYou from "./setup/StepReadYou.vue";
 import StepDay from "./setup/StepDay.vue";
@@ -178,6 +195,8 @@ const offers = ref(null);
 const questions = ref([]);
 const stepRef = ref(null);
 const busy = ref(false);
+const unfinished = ref(false); // an older open setup was resumed: Continue or Start over
+const starting = ref(false);
 const creating = ref(false);
 const failed = ref(false);
 const phase = ref("steps"); // "steps" | "building"
@@ -225,6 +244,12 @@ const resumeLine = computed(() => {
 	return `You stopped at ${STEP_NAMES[resumeStep.value - 1]}${saved}`;
 });
 
+const unfinishedAt = computed(() =>
+	setup.value && setup.value.modified ? formatDate(setup.value.modified, "MMM D, h:mm A") : "earlier"
+);
+// A resumed setup with something in it (a later step, her day, or parts); a fresh one is empty.
+const hasProgress = (s) => (s.step || 1) > 1 || !!(s.day_text || "").trim() || (s.parts || []).length > 0;
+
 function take(res) {
 	if (res && res.parts) setup.value = res;
 }
@@ -255,6 +280,7 @@ async function open() {
 	creating.value = false;
 	failed.value = false;
 	resumeStep.value = 0;
+	unfinished.value = false;
 	addTo.value = null;
 	draftLook.value = null;
 	getAgentLimits()
@@ -262,6 +288,7 @@ async function open() {
 		.catch(() => {});
 	try {
 		take(await api.start(props.door));
+		unfinished.value = hasProgress(setup.value);
 		if (props.job && !setup.value.day_text) setup.value.day_text = props.job;
 		const step = Math.min(Math.max(setup.value.step || 1, 1), LAST);
 		cur.value = step;
@@ -302,6 +329,17 @@ async function enter(step) {
 	else if (step === 2 && !(setup.value.parts || []).length) await act(api.proposeParts, setup.value.day_text || "");
 	else if (step === 4) await loadOffers();
 	else if (step === 6) await act(api.runGate);
+}
+async function startOver() {
+	starting.value = true;
+	try {
+		await serial(() => api.abandon(setup.value.name));
+		await open();
+	} catch (e) {
+		fail(e);
+	} finally {
+		starting.value = false;
+	}
 }
 watch(cur, (s) => {
 	if (s !== 1) enter(s);
@@ -368,6 +406,7 @@ async function loadOffers() {
 
 async function next() {
 	error.value = "";
+	unfinished.value = false; // going on is choosing Continue
 	if (cur.value === 3 && !(setup.value.parts || []).some((p) => p.included)) {
 		error.value = "Pick at least one part of your work first.";
 		return;

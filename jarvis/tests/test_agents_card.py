@@ -302,6 +302,22 @@ class TestAgentCard(AgentCardCase):
 		self.assertEqual(self.api(api_agents.get_agent, OWNER, agent.name)["routines_count"], 1)
 		self.assertEqual(self.api(api_agents.get_agent, OTHER, agent.name)["routines_count"], 0)
 
+	def test_routines_right_counts_only_the_on_routines_marked_right_and_only_for_the_owner(self):
+		agent = self.make_agent()
+		self.share(agent, ("User", OTHER))
+		practice = {
+			"routines": [
+				{"routine": "R1", "enabled": True, "verdict": "right"},
+				{"routine": "R2", "enabled": True, "verdict": "wrong"},
+				{"routine": "R3", "enabled": False, "verdict": "right"},
+			]
+		}
+		frappe.db.set_value("Jarvis User Agent", agent.name, "practice_json", json.dumps(practice))
+		mine = self.api(api_agents.get_agent, OWNER, agent.name)
+		self.assertEqual((mine["routines_on"], mine["routines_right"]), (2, 1))
+		theirs = self.api(api_agents.get_agent, OTHER, agent.name)
+		self.assertEqual((theirs["routines_on"], theirs["routines_right"]), (0, 0))
+
 	def test_telegram_linked_follows_the_active_link_of_the_caller(self):
 		agent = self.make_agent()
 		self.share(agent, ("User", OTHER))

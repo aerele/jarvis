@@ -10,6 +10,7 @@ from unittest.mock import patch
 from frappe.utils import add_days, now_datetime
 
 from jarvis.agents import api_agents, guided_test
+from jarvis.agents.creation import api as api_mod
 from jarvis.agents.creation import create, engine, gate, plan
 from jarvis.jarvis.doctype.jarvis_agent_setup import jarvis_agent_setup
 from jarvis.jarvis.doctype.jarvis_work_part import jarvis_work_part
@@ -401,7 +402,7 @@ class TestMatchAndAddTo(CreationCase):
 			agent = create.create(first.name)["agent"]
 			second, _p = self.made("pe", "Payment Entry")
 			offers = engine.match(second.name)["offers"]
-		self.assertEqual(offers["agents"], [{"name": agent, "agent_name": "Journal Entry helper", "covers": ["Journal Entry"], "fits": False}])
+		self.assertEqual(offers["agents"], [{"name": agent, "agent_name": "Journal Entry helper", "covers": ["Journal Entry"], "also": [], "fits": False}])
 		self.assertIn("templates", offers)
 
 	def test_add_to_links_the_parts_to_her_agent_and_makes_no_new_one(self):
@@ -418,9 +419,34 @@ class TestMatchAndAddTo(CreationCase):
 		self.assertEqual({r.work_part for r in doc.work_parts}, {part1.name, part2.name})
 		self.assertEqual(doc.needs_practice, 1)
 		routines = json.loads(doc.practice_json)["routines"]
-		self.assertEqual(len(routines), 1)
-		self.assertEqual(frappe.db.get_value("Jarvis Routine", routines[0]["routine"], "enabled"), 0)
+		self.assertEqual(len(routines), 2)  # the agent's own routine stays, the new one is added
+		self.assertEqual({frappe.db.get_value("Jarvis Routine", r["routine"], "enabled") for r in routines}, {0})
 		self.assertEqual(frappe.db.get_value(SETUP, second.name, "agent"), agent)
+
+	def test_start_from_lists_only_what_the_agent_prepares_as_covered(self):
+		first, _part = self.made()
+		chat_only = _make_part(OWNER, may="ask", key="pe", title="Payment Entry", doctype="Payment Entry")
+		doc = frappe.get_doc(SETUP, first.name)
+		doc.append("work_parts", {"work_part": chat_only.name, "included": 1})
+		doc.flags.ignore_permissions = True
+		doc.save()
+		with _as(OWNER):
+			agent = create.create(first.name)["agent"]
+			second, _p = self.made("pi", "Purchase Invoice")
+			offer = engine.match(second.name)["offers"]["agents"][0]
+		self.assertEqual((offer["name"], offer["covers"], offer["also"]), (agent, ["Journal Entry"], ["Payment Entry"]))
+
+	def test_only_the_owner_can_abandon_a_setup_and_the_next_start_is_fresh(self):
+		setup = _make_setup(OWNER, [])
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			api_mod.abandon(setup.name)
+		self.assertEqual(frappe.db.get_value(SETUP, setup.name, "status"), "open")
+		with _as(OWNER):
+			self.assertEqual(engine.start("page"), setup.name)
+			api_mod.abandon(setup.name)
+			fresh = engine.start("page")
+		self.assertEqual(frappe.db.get_value(SETUP, setup.name, "status"), "abandoned")
+		self.assertNotEqual(fresh, setup.name)
 
 	def test_another_person_cannot_add_to_an_agent_they_do_not_own(self):
 		agent = self.make_agent(OWNER)

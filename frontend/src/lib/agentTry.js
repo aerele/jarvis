@@ -38,7 +38,7 @@ export function steps(agent) {
 	const out = [];
 	const hasPractice = practiceWanted(agent);
 	if (hasPractice) {
-		const n = agent.routines_count || 0;
+		const n = agent.routines_right || 0; // ON routines marked right, not every routine
 		out.push({
 			key: "practice",
 			title: "Practice",

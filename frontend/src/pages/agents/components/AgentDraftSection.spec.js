@@ -15,7 +15,9 @@ const agent = (extra = {}) => ({
 	draft: true,
 	needs_practice: true,
 	practice_passed: true,
-	routines_count: 2,
+	routines_count: 3,
+	routines_on: 2,
+	routines_right: 2,
 	tests: verdicts("right", "", ""),
 	...extra,
 });
@@ -32,6 +34,7 @@ describe("AgentDraftSection", () => {
 		expect(w.text()).toContain("Get it ready");
 		expect(w.findAll("[data-step]").map((r) => r.attributes("data-step"))).toEqual(["practice", "try", "live"]);
 		expect(state(w, "practice")).toBe("done");
+		// routines_count is 3 (one is off): the line counts the ON routines marked right
 		expect(w.find("[data-step=practice]").text()).toContain("2 routines right");
 		expect(state(w, "try")).toBe("now");
 		expect(w.find("[data-step=try]").text()).toContain("1 of 3 right");

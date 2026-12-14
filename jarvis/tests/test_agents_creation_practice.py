@@ -164,3 +164,87 @@ class TestLiveAgentAndChatOnly(PracticeCase):
 		agent = self.make_agent(OWNER)
 		with _as(OWNER), self.assertRaises(frappe.ValidationError):
 			practice.report(agent.name)
+
+
+class TestAddToKeepsRoutines(PracticeCase):
+	def add_to(self, agent: str, part_names: list[str]) -> dict:
+		setup = _make_setup(
+			OWNER,
+			[frappe.get_doc("Jarvis Work Part", n) for n in part_names],
+			identity_json=json.dumps({"agent_name": "x"}),
+			answers_json=json.dumps({"add_to": agent, "never": ["Never pay"], "never_confirmed": True}),
+		)
+		with _as(OWNER):
+			return create.create(setup.name)
+
+	def linked(self, agent: str) -> dict:
+		return {r.work_part: r.routine for r in frappe.get_doc(DOCTYPE, agent).work_parts}
+
+	def test_adding_with_an_overlapping_part_keeps_both_routines_linked_and_in_the_report(self):
+		"""A part the agent already has a routine for is skipped: its routine must stay linked, in
+		the practice and in the report, with its verdict (it was dropped when practice_json was reset)."""
+		agent = self.made_agent(two=True)
+		before = self.linked(agent)
+		self.assertEqual(len(self.routines(agent)), 2)
+		first = self.routines(agent)[0]
+		with _as(OWNER):
+			practice.start(agent)
+			practice.mark(agent, first, "right")
+		invoice = _make_part(OWNER, key="si", title="Sales Invoice", doctype="Sales Invoice")
+		out = self.add_to(agent, [*before, invoice.name])  # both old parts again, plus a new one
+		self.assertEqual(out["routines"], 1)
+		after = self.linked(agent)
+		self.assertEqual({k: after[k] for k in before}, before)  # no old link lost or re-pointed
+		self.assertTrue(after[invoice.name])
+		data = json.loads(frappe.db.get_value(DOCTYPE, agent, "practice_json"))
+		self.assertEqual({r["routine"] for r in data["routines"]}, set(after.values()))
+		self.assertEqual([r["verdict"] for r in data["routines"] if r["routine"] == first], ["right"])
+		with _as(OWNER):
+			report = practice.report(agent)
+		self.assertEqual({r["routine"] for r in report["routines"]}, set(after.values()))
+		self.assertEqual(report["routines_on"], 3)
+		self.assertEqual(report["routines_right"], 1)
+		for routine in after.values():
+			self.assertTrue(frappe.db.exists("Jarvis Routine", routine))
+
+	def test_adding_only_a_part_it_already_has_changes_nothing(self):
+		agent = self.made_agent()
+		before, routines = self.linked(agent), self.routines(agent)
+		self.add_to(agent, list(before))
+		self.assertEqual(self.linked(agent), before)
+		self.assertEqual(self.routines(agent), routines)
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "needs_practice"), 1)
+
+
+class TestReportShowsWhatItWouldSend(PracticeCase):
+	def reminder_agent(self) -> tuple[str, str]:
+		part = _make_part(OWNER, key="si", title="Sales Invoice", doctype="Sales Invoice")
+		setup = _make_setup(
+			OWNER,
+			[part],
+			identity_json=json.dumps({"agent_name": "Reminder helper"}),
+			answers_json=json.dumps({"never": ["Never pay"], "never_confirmed": True}),
+		)
+		with _as(OWNER):
+			agent = create.create(setup.name)["agent"]
+		return agent, self.routines(agent)[0]
+
+	def test_a_routine_that_ends_with_an_email_shows_the_mail_and_stops_before_send(self):
+		agent, routine = self.reminder_agent()
+		dto = {
+			"steps": [{"step_no": n, "status": "ok"} for n in (1, 2, 3)],
+			"test": {"changes": [{"to": "a@b.com", "subject": "Overdue", "body": "Please pay <b>SINV-1</b>"}]},
+		}
+		with _as(OWNER), patch("jarvis.agents.api_routines.run_dto", return_value=dto):
+			practice.start(agent)
+			item = practice.report(agent)["routines"][0]
+		self.assertEqual(item["would_send"], {"to": "a@b.com", "subject": "Overdue", "body": "Please pay SINV-1"})
+		self.assertEqual(item["steps"][-1]["state"], "stopped")
+		self.assertEqual(item["steps"][-1]["note"], "stopped before send")
+		self.assertNotIn("note", item["steps"][0])
+
+	def test_a_routine_with_no_planned_write_has_no_mail_to_show(self):
+		agent, _routine = self.reminder_agent()
+		with _as(OWNER), patch("jarvis.agents.api_routines.run_dto", return_value={"steps": [], "test": {"changes": []}}):
+			practice.start(agent)
+			self.assertIsNone(practice.report(agent)["routines"][0]["would_send"])

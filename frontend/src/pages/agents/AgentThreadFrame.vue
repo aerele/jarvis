@@ -393,6 +393,11 @@ function togglePanel() {
 // /agents, which shows the refusal and the panel that holds its Enabled switch.
 async function pick(row) {
 	if (row === agentThread.agentRow) return;
+	// A locked draft opens on its practice card (the Agents page), not through a refused start.
+	if (needsPractice(roster.agents.value.find((a) => a.name === row))) {
+		router.push({ name: "AgentsList", query: { agent: row } });
+		return;
+	}
 	try {
 		openAgentThread(router, await startUserAgentChat(row));
 	} catch (e) {

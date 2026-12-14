@@ -18,8 +18,8 @@
 						v-if="agent.draft && agent.is_owner"
 						data-draft-badge
 						variant="subtle"
-						theme="orange"
-						label="Draft, only you"
+						theme="gray"
+						label="Draft"
 					/>
 					<p class="text-p-sm text-ink-gray-7" data-settings-sub>
 						{{

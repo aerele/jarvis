@@ -75,6 +75,9 @@
 						<span :class="s.state === 'wrong' ? 'text-ink-red-4' : 'text-ink-gray-9'">
 							{{ s.label }}
 						</span>
+						<span v-if="s.note" data-step-note class="text-p-sm text-ink-gray-7">
+							{{ s.note }}
+						</span>
 					</div>
 				</div>
 				<div v-if="r.compare?.length" data-compare>

@@ -72,3 +72,26 @@ describe("practice page", () => {
 		expect(w.find("[data-locked-composer]").text()).toContain("The chat is open");
 	});
 });
+
+describe("practice errors", () => {
+	it("says a failed load in plain words, never the raw refusal", async () => {
+		api.practice.mockRejectedValue({ message: "Not permitted", exc_type: "PermissionError" });
+		const w = mountIt();
+		await flushPromises();
+		expect(w.text()).not.toContain("Not permitted");
+		expect(w.find("[data-practice-card]").text()).toContain("could not be loaded");
+		w.unmount();
+	});
+
+	it("shows a stopped write step with its note", async () => {
+		api.practice.mockResolvedValue({
+			status: "done",
+			routines: [
+				{ routine: "R2", title: "Send reminders", when_words: "Weekdays", enabled: 1, verdict: "", steps: [{ label: "Email each reminder", state: "stopped", note: "stopped before send" }] },
+			],
+		});
+		const w = mountIt();
+		await flushPromises();
+		expect(w.find("[data-step-note]").text()).toBe("stopped before send");
+	});
+});

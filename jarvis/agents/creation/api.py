@@ -46,6 +46,14 @@ def start(door: str = "page") -> dict:
 	return engine.view(engine.start(door))
 
 
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+@_settled
+def abandon(name: str) -> dict:
+	_begin()
+	return engine.abandon(name)
+
+
 @frappe.whitelist(methods=["GET", "POST"])  # read only; the SPA calls with POST
 @require_jarvis_user
 def get(name: str) -> dict:

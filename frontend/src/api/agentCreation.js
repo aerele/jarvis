@@ -6,6 +6,8 @@ const CR = "jarvis.agents.creation.api.";
 const post = (fn, args) => call(CR + fn, args);
 
 export const start = (door) => post("start", { door });
+// the person gives up an unfinished setup; the next start makes a fresh one
+export const abandon = (name) => post("abandon", { name });
 export const readYou = (name) => post("read_you", { name });
 export const proposeParts = (name, day_text) => post("propose_parts", { name, day_text });
 // parts: [{work_part, included}]

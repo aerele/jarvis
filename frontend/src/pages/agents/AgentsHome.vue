@@ -222,6 +222,12 @@ async function open(name, { quiet = false } = {}) {
 		readyRun++; // another pick ends a running retry loop
 		preparing.value = false;
 	}
+	// A locked draft shows its practice card; asking the server to chat would only be refused.
+	if (needsPractice(agents.value.find((a) => a.name === name))) {
+		practiceFor.value = name;
+		preparing.value = false;
+		return false;
+	}
 	try {
 		openAgentThread(router, await startUserAgentChat(name), { replace: true });
 		return true;

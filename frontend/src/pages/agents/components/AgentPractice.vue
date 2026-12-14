@@ -11,7 +11,6 @@
 
 		<div class="min-h-0 flex-1 overflow-y-auto">
 			<div class="mx-auto flex max-w-[720px] flex-col gap-4 px-5 py-6">
-				<ErrorMessage :message="loadError" />
 				<section
 					v-if="status === 'none' || status === 'running'"
 					data-practice-card
@@ -45,6 +44,7 @@
 						/>
 						<span class="text-p-sm text-ink-gray-7">About 2 minutes</span>
 					</div>
+					<ErrorMessage data-practice-load-error :message="loadError" />
 				</section>
 
 				<template v-if="status === 'none' || status === 'running'">
@@ -164,6 +164,7 @@ const props = defineProps({
 const emit = defineEmits(["chat-open"]);
 
 const POLL_MS = 2000;
+const LOAD_ERROR = "The practice could not be loaded. It will try again in a moment.";
 
 const report = ref({ status: "none" });
 const loadError = ref("");
@@ -203,7 +204,8 @@ async function poll() {
 		if (mine === epoch) take(res);
 	} catch (e) {
 		if (mine === epoch) {
-			loadError.value = errMessage(e);
+			// plain words in the card, never the server's raw refusal (e.g. "Not permitted")
+			loadError.value = LOAD_ERROR;
 			timer = setTimeout(poll, POLL_MS);
 		}
 	}

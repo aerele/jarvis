@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
 	runGate: vi.fn(),
 	create: vi.fn(),
 	setStep: vi.fn(),
+	abandon: vi.fn(),
 }));
 const limits = vi.hoisted(() => ({ getAgentLimits: vi.fn() }));
 vi.mock("@/api/agentCreation", () => api);
@@ -180,5 +181,35 @@ describe("AgentSetupDialog start from", () => {
 		await w.find("[data-icon='x']").trigger("click");
 		await flushPromises();
 		expect(api.setStep).toHaveBeenLastCalledWith("SU-1", 3);
+	});
+});
+
+describe("AgentSetupDialog unfinished setup", () => {
+	it("says an older setup was resumed, and Continue keeps it", async () => {
+		const w = await mountIt(view({ step: 3, modified: "2026-12-14 09:30:00" }));
+		expect(w.find("[data-unfinished]").text()).toContain("You have an unfinished setup from");
+		await w.find("[data-continue]").trigger("click");
+		expect(w.find("[data-unfinished]").exists()).toBe(false);
+		expect(api.abandon).not.toHaveBeenCalled();
+		expect(w.find("[data-step-name]").text()).toBe("Your workflows");
+	});
+
+	it("Start over closes the old setup and opens a fresh one", async () => {
+		const fresh = view({ name: "SU-2", step: 1, parts: [], day_text: "", profile: { looked_up_at: "" } });
+		api.abandon.mockResolvedValue({ name: "SU-1", status: "abandoned" });
+		api.readYou.mockResolvedValue(fresh);
+		const w = await mountIt(view({ step: 3, modified: "2026-12-14 09:30:00" }));
+		api.start.mockResolvedValue(fresh);
+		await w.find("[data-start-over]").trigger("click");
+		await flushPromises();
+		expect(api.abandon).toHaveBeenCalledWith("SU-1");
+		expect(w.find("[data-unfinished]").exists()).toBe(false);
+		expect(w.find("[data-step-name]").text()).toBe("About you");
+	});
+
+	it("shows no banner for a fresh setup", async () => {
+		api.readYou.mockResolvedValue(view({ step: 1, parts: [], day_text: "" }));
+		const w = await mountIt(view({ step: 1, parts: [], day_text: "" }));
+		expect(w.find("[data-unfinished]").exists()).toBe(false);
 	});
 });
