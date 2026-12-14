@@ -646,6 +646,42 @@ class TestApplyToCreate(DraftFillsCase):
 		self.assertEqual(filled, [])
 		self.assertNotIn("payment_terms_template", args["values"])
 
+	def _conv(self, **fields):
+		conv = frappe.get_doc({"doctype": "Jarvis Conversation", "title": f"{PFX}-conv", **fields}).insert(
+			ignore_permissions=True
+		)
+		self.addCleanup(lambda: frappe.delete_doc("Jarvis Conversation", conv.name, force=True))
+		return conv.name
+
+	def test_skipped_in_a_real_file_box_conversation(self):
+		self._finding("sell-customer-payment-terms", self.customer, self.terms_a)
+		conv = self._conv(file_box=1)
+		args, filled, _s, _m = draft_fills.apply_to_create(self._args(), conv, "Administrator")
+		self.assertEqual(filled, [])
+		self.assertNotIn("payment_terms_template", args["values"])
+
+	def test_skipped_when_a_real_macro_run_owns_the_conversation(self):
+		self._finding("sell-customer-payment-terms", self.customer, self.terms_a)
+		conv = self._conv()
+		run = frappe.get_doc({"doctype": "Jarvis Macro Run", "conversation": conv}).insert(
+			ignore_permissions=True
+		)
+		self.addCleanup(lambda: frappe.delete_doc("Jarvis Macro Run", run.name, force=True))
+		args, filled, _s, _m = draft_fills.apply_to_create(self._args(), conv, "Administrator")
+		self.assertEqual(filled, [])
+		self.assertNotIn("payment_terms_template", args["values"])
+
+	def test_skipped_when_a_real_agent_run_owns_the_conversation(self):
+		self._finding("sell-customer-payment-terms", self.customer, self.terms_a)
+		conv = self._conv()
+		run = frappe.get_doc({"doctype": "Jarvis Agent Run", "conversation": conv}).insert(
+			ignore_permissions=True
+		)
+		self.addCleanup(lambda: frappe.delete_doc("Jarvis Agent Run", run.name, force=True))
+		args, filled, _s, _m = draft_fills.apply_to_create(self._args(), conv, "Administrator")
+		self.assertEqual(filled, [])
+		self.assertNotIn("payment_terms_template", args["values"])
+
 	def test_park_carries_the_fill_and_the_marker(self):
 		from jarvis import api
 		from jarvis.chat import pending_confirm
