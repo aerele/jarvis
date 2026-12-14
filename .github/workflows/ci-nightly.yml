@@ -33,9 +33,18 @@ jobs:
 
   tests:
     runs-on: ubuntu-latest
-    # One unsharded job: the PR CI splits the same suite eight ways at 10-14 min each, so
-    # 45 min cancelled every run that reached the tests. It runs once a night; time is cheap.
-    timeout-minutes: 180
+    # Split 8 ways like ci.yml's `tests` job. Unsharded, the suite ran 2 h 38 min and then a
+    # second runner pass, past even a 3-hour limit. A shard here also builds the bench from
+    # scratch (about 10 min) before its share of the tests (up to about 33 min in December).
+    timeout-minutes: 60
+
+    strategy:
+      # Never fail-fast: one broken shard must not cancel the others and hide their results.
+      fail-fast: false
+      matrix:
+        # Keep in step with ci.yml's shard list; the split itself comes from
+        # jarvis/ci/shard_split.py and its measured timings.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
 
     services:
       mariadb:
@@ -126,12 +135,17 @@ jobs:
           # "Throttled". -p stores an INT (a string limit breaks the count>limit compare).
           bench --site jarvis-ci.test set-config -p throttle_user_limit 100000
 
-      - name: Run tests + coverage
-        working-directory: frappe-bench
+      - name: Run tests (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+        working-directory: frappe-bench/sites
         run: |
           # gevent: needed by jarvis/realtime/handlers.py (socketio_backend=python) and its tests.
-          ./env/bin/pip install coverage gevent
-          bench --site jarvis-ci.test run-tests --app jarvis --coverage
-          # Enforced coverage floor. Baseline on 2026-07-02 was 87% (incl. test files, with
-          # the 9 quarantined tests skipped). Ratchet UP over time; never down.
-          ./env/bin/coverage report --data-file=sites/.coverage --fail-under=85
+          ../env/bin/pip install gevent
+          # The same split as ci.yml: frappe's run-parallel-tests, cut by the measured
+          # per-module seconds in jarvis/ci/data/test-timings.json (jarvis/ci/shard_split.py).
+          # No coverage here: this job exists to catch upstream frappe/erpnext/hrms breakage on
+          # a from-scratch bench; ci.yml gates the coverage floor on every PR.
+          ../env/bin/python -m jarvis.ci.shard_split run -- \
+            --site jarvis-ci.test run-parallel-tests \
+            --app jarvis \
+            --build-number ${{ matrix.shard }} \
+            --total-builds ${{ strategy.job-total }}
