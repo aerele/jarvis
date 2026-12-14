@@ -277,12 +277,31 @@
 				@update:model-value="(v) => !v && (testTemplate = null)"
 			/>
 		</div>
+			<!-- Confirm for delete and disconnect: a frappe-ui Dialog like the others here, so it
+			     opens on top of the Settings dialog. -->
+			<Dialog v-model="confirmOpen" :options="{ title: pending?.title || '' }">
+				<template #body-content>
+					<p class="text-p-base text-ink-gray-7">{{ pending?.message }}</p>
+				</template>
+				<template #actions>
+					<div class="flex items-center justify-end gap-2">
+						<Button label="Cancel" :disabled="confirming" @click="confirmOpen = false" />
+						<Button
+							variant="solid"
+							theme="red"
+							:label="pending?.label"
+							:loading="confirming"
+							@click="runPending"
+						/>
+					</div>
+				</template>
+			</Dialog>
 	</SettingsPane>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { Badge, Button, confirmDialog, FeatherIcon, toast } from "frappe-ui";
+import { Badge, Button, Dialog, FeatherIcon, toast } from "frappe-ui";
 import JvSpinner from "@/components/JvSpinner.vue";
 import CountryPicker from "@/components/settings/CountryPicker.vue";
 import SettingsPane from "@/components/settings/SettingsPane.vue";
@@ -481,40 +500,59 @@ async function retry(account) {
 	}
 }
 
+// Delete and disconnect ask first. `pending` is what the open confirm will do.
+const pending = ref(null);
+const confirming = ref(false);
+const confirmOpen = computed({
+	get: () => pending.value !== null,
+	// Closing is ignored while the request runs, so its result is never lost.
+	set: (open) => {
+		if (!open && !confirming.value) pending.value = null;
+	},
+});
+
+async function runPending() {
+	confirming.value = true;
+	try {
+		await pending.value.run();
+		confirming.value = false;
+		pending.value = null;
+	} catch (e) {
+		// Stays open, so the user can try again or cancel.
+		toast.error(errHtml(e, pending.value.failed));
+	} finally {
+		confirming.value = false;
+	}
+}
+
 function confirmDisconnect(account) {
-	confirmDialog({
+	pending.value = {
 		title: "Disconnect this number?",
 		message: "You will no longer be able to send WhatsApp messages from Jarvis with it.",
-		onConfirm: async ({ hideDialog }) => {
-			try {
-				await whatsappDisconnect(account.phone_number_id);
-				hideDialog();
-				toast.success("Disconnected");
-				await load();
-			} catch (e) {
-				toast.error(errHtml(e, "Could not disconnect."));
-			}
+		label: "Disconnect",
+		failed: "Could not disconnect.",
+		run: async () => {
+			await whatsappDisconnect(account.phone_number_id);
+			toast.success("Disconnected");
+			await load();
 		},
-	});
+	};
 }
 
 function confirmDeleteTemplate(t) {
-	confirmDialog({
+	pending.value = {
 		title: `Delete ${t.name}?`,
 		message:
-			`This removes the ${escapeHtml(t.language)} version from WhatsApp. ` +
+			`This removes the ${t.language} version from WhatsApp. ` +
 			"Meta keeps an approved name blocked for 30 days, so a new template needs a different name until then.",
-		onConfirm: async ({ hideDialog }) => {
-			try {
-				const { templates } = await whatsappDeleteTemplate(keyOf(t));
-				status.value = { ...status.value, templates };
-				hideDialog();
-				toast.success(`Deleted ${escapeHtml(t.name)}`);
-			} catch (e) {
-				toast.error(errHtml(e, "Could not delete the template."));
-			}
+		label: "Delete",
+		failed: "Could not delete the template.",
+		run: async () => {
+			const { templates } = await whatsappDeleteTemplate(keyOf(t));
+			status.value = { ...status.value, templates };
+			toast.success(`Deleted ${escapeHtml(t.name)}`);
 		},
-	});
+	};
 }
 
 async function saveCountry(name) {

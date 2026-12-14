@@ -41,7 +41,14 @@ vi.mock("frappe-ui", () => {
 			// Icon buttons have no label, only a tooltip: find them by either.
 			template: `<button :data-label="label || tooltip" @click="$emit('click', $event)"><slot /></button>`,
 		},
-		confirmDialog: vi.fn(),
+		// Renders its slots only while open, like the real one.
+		Dialog: {
+			name: "Dialog",
+			props: ["modelValue", "options"],
+			emits: ["update:modelValue"],
+			template:
+				"<div v-if='modelValue' class='dialog'><b class='dialog-title'>{{ options?.title }}</b><slot name='body-content' /><slot name='actions' /></div>",
+		},
 		toast: { success: vi.fn(), error: vi.fn() },
 	};
 });
@@ -71,7 +78,7 @@ vi.mock("@/components/settings/WhatsAppTestDialog.vue", () => ({
 	default: { name: "WhatsAppTestDialog", props: ["modelValue", "template"], template: "<i />" },
 }));
 
-import { confirmDialog, toast } from "frappe-ui";
+import { toast } from "frappe-ui";
 import WhatsAppPane from "@/components/settings/WhatsAppPane.vue";
 
 const idle = { available: true, accounts: [], templates: [] };
@@ -83,6 +90,8 @@ const active = {
 	templates: [],
 };
 const button = (wrapper, label) => wrapper.find(`button[data-label="${label}"]`);
+// A button in the open confirm, not the row button with the same label.
+const inDialog = (wrapper, label) => wrapper.find(`.dialog button[data-label="${label}"]`);
 
 describe("WhatsAppPane", () => {
 	let popup;
@@ -186,16 +195,19 @@ describe("WhatsAppPane", () => {
 		api.whatsappDeleteTemplate.mockResolvedValue({ templates: [] });
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
+		// Cancelled: the dialog closes and nothing is deleted.
 		await button(wrapper, "Delete").trigger("click");
+		expect(wrapper.find(".dialog-title").text()).toBe("Delete old_reminder?");
+		await inDialog(wrapper, "Cancel").trigger("click");
+		expect(wrapper.find(".dialog").exists()).toBe(false);
 		expect(api.whatsappDeleteTemplate).not.toHaveBeenCalled();
-		const hideDialog = vi.fn();
-		await confirmDialog.mock.calls.at(-1)[0].onConfirm({ hideDialog });
+		// Confirmed: deleted, the dialog closes, and the template is gone from the list.
+		await button(wrapper, "Delete").trigger("click");
+		await inDialog(wrapper, "Delete").trigger("click");
 		await flushPromises();
 		expect(api.whatsappDeleteTemplate).toHaveBeenCalledWith("old_reminder:en");
-		expect([hideDialog.mock.calls.length, wrapper.text().includes("old_reminder")]).toEqual([
-			1,
-			false,
-		]);
+		expect(wrapper.find(".dialog").exists()).toBe(false);
+		expect(wrapper.text().includes("old_reminder")).toBe(false);
 	});
 
 	it("says which templates still need their values mapped, and opens the mapping for one", async () => {
@@ -367,6 +379,23 @@ describe("WhatsAppPane, more", () => {
 		expect(toast.success).not.toHaveBeenCalledWith("WhatsApp connected");
 	});
 
+	it("disconnects only after the user confirms", async () => {
+		api.whatsappStatus.mockResolvedValue(active);
+		api.whatsappDisconnect.mockResolvedValue({});
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		await button(wrapper, "Disconnect").trigger("click");
+		await inDialog(wrapper, "Cancel").trigger("click");
+		expect(api.whatsappDisconnect).not.toHaveBeenCalled();
+		await button(wrapper, "Disconnect").trigger("click");
+		const action = wrapper.findAllComponents({ name: "Button" }).find((b) => b.props("label") === "Disconnect");
+		expect([action.props("theme"), action.props("variant")]).toEqual(["red", "solid"]);
+		await inDialog(wrapper, "Disconnect").trigger("click");
+		await flushPromises();
+		expect(api.whatsappDisconnect).toHaveBeenCalledWith(active.accounts[0].phone_number_id);
+		expect(toast.success).toHaveBeenCalledWith("Disconnected");
+	});
+
 	it("escapes a server message before it reaches the toast, which renders HTML", async () => {
 		const one = { name: "old_reminder", language: "en", status: "APPROVED", category: "UTILITY", components: [] };
 		api.whatsappStatus.mockResolvedValue({ ...active, templates: [one] });
@@ -375,10 +404,12 @@ describe("WhatsAppPane, more", () => {
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
 		await button(wrapper, "Delete").trigger("click");
-		await confirmDialog.mock.calls.at(-1)[0].onConfirm({ hideDialog: vi.fn() });
+		await inDialog(wrapper, "Delete").trigger("click");
 		await flushPromises();
 		const shown = toast.error.mock.calls.at(-1)[0];
 		expect(shown).not.toContain("<img");
 		expect(shown).toContain("&lt;img");
+		// A failure keeps the dialog open, so the user can try again or cancel.
+		expect(wrapper.find(".dialog").exists()).toBe(true);
 	});
 });
