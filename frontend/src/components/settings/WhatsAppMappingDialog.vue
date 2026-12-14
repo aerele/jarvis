@@ -1,11 +1,11 @@
 <template>
 	<Dialog v-model="show" :options="{ title: `Values for ${template?.name || ''}` }">
 		<template #body-content>
-			<div class="flex flex-col gap-4">
+			<div class="jv-scroll-overlay flex max-h-[60vh] flex-col gap-4 overflow-y-auto pr-2">
 				<p class="text-p-sm text-ink-gray-6">
 					Choose what fills each value. "Send on WhatsApp" on an invoice then fills them by itself.
 				</p>
-				<pre class="whitespace-pre-wrap rounded bg-surface-gray-2 p-3 text-p-sm text-ink-gray-8">{{ body }}</pre>
+				<p class="whitespace-pre-wrap rounded-lg bg-surface-gray-2 p-3 font-sans text-p-sm text-ink-gray-8">{{ body }}</p>
 				<FormControl v-model="useFor" type="select" label="Offer it first for" :options="PURPOSES" />
 				<FormControl
 					v-for="(_, i) in fills"
@@ -34,7 +34,7 @@
 import { computed, ref, watch } from "vue";
 import { Button, Dialog, FormControl, toast } from "frappe-ui";
 import { whatsappSetTemplateMapping } from "@/api";
-import { errMessage } from "@/lib/errors";
+import { errHtml } from "@/lib/errors";
 import { bodyText, slotCount } from "./whatsappTemplates";
 
 const PURPOSES = [
@@ -87,7 +87,7 @@ async function save() {
 		emit("saved", templates);
 		show.value = false;
 	} catch (e) {
-		toast.error(errMessage(e, "Could not save the values."));
+		toast.error(errHtml(e, "Could not save the values."));
 	} finally {
 		saving.value = false;
 	}

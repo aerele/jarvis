@@ -15,7 +15,7 @@ def to_whatsapp_number(raw: str, default_country_code: str = "") -> str:
 	"""`+91 99999-00000` -> `919999900000`. A number with no country code needs the
 	site's default; without one it is refused rather than guessed."""
 	text = str(raw or "").strip()
-	digits = re.sub(r"\D", "", text)
+	digits = re.sub(r"[^0-9]", "", text)  # ASCII only: \D keeps digits such as "٩"
 	if text.startswith("+"):
 		pass
 	elif digits.startswith("00"):
