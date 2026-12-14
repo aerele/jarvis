@@ -62,17 +62,19 @@ def send_document(
 
 	The values come from the template's saved mapping and the document, never from the
 	caller: `params`, when given, must match them, so a stale dialog is refused instead of
-	sending text nobody checked. Opt-in is read from the document's Contact and counts only
-	for that Contact's own mobile. Any other number needs the user's confirmation, and the
-	message records that they gave it.
+	sending text nobody checked. Opt-in belongs to the number messaged: it counts only when a
+	Contact of the document or its customer holds that number and opted in. Any other number
+	needs the user's confirmation, and the message records that they gave it.
 	"""
 	check_access(doctype, name)
 	doc = facts.load(doctype, name)
 	tpl = _approved_template(template, language)
 	values = _document_values(tpl, doc, params)
 	number = _number(to)
-	recipient = facts.contact_for(doc)
-	no_opt_in = not (recipient["opt_in"] and _same_number(recipient["mobile"], number))
+	# Opt-in belongs to the number that gets the message: the Contact that holds it, the
+	# document's own first, then the customer's. A number nobody holds has no opt-in.
+	recipient = facts.contact_for(doc, to)
+	no_opt_in = not recipient["opt_in"]
 	if no_opt_in and not opt_in_confirmed:
 		frappe.throw(_opt_in_message(recipient))
 	# Made before the row is saved: a PDF that fails must not leave a message stuck as Queued.
@@ -139,19 +141,10 @@ def _document_values(tpl: dict, doc, params: list[str] | None) -> list[str]:
 	return values
 
 
-def _same_number(mobile: str, number: str) -> bool:
-	"""True when the Contact's mobile is the number being messaged. A mobile that cannot be
-	read as a WhatsApp number matches nothing."""
-	try:
-		return bool(mobile) and _number(mobile) == number
-	except BadNumber:
-		return False
-
-
 def _opt_in_message(recipient: dict) -> str:
-	if recipient["opt_in"]:
-		return _("This number is not the contact's opted-in WhatsApp number. Confirm to send anyway.")
-	return _("This customer has not opted in to WhatsApp messages. Confirm to send anyway.")
+	if recipient["contact"]:
+		return _("This contact has not opted in to WhatsApp messages. Confirm to send anyway.")
+	return _("No contact who opted in to WhatsApp holds this number. Confirm to send anyway.")
 
 
 def _body_slots(tpl: dict) -> int:

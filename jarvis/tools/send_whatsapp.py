@@ -17,13 +17,11 @@ import re
 
 import frappe
 
-from jarvis.exceptions import InvalidArgumentError
+from jarvis.exceptions import InvalidArgumentError, InvalidFieldValueError
 from jarvis.tools import require_doctype_and_name
 
 _PLACEHOLDER_RE = re.compile(r"\{\{(\d+)\}\}")
-_CALL_KEYS = frozenset(
-	{"doctype", "name", "template", "language", "params", "to", "opt_in_confirmed"}
-)
+_CALL_KEYS = frozenset({"doctype", "name", "template", "language", "params", "to", "opt_in_confirmed"})
 
 
 def _as_bool(value) -> bool:
@@ -116,6 +114,21 @@ def _resolve_params(doc, tpl: dict, params: list[str] | None) -> list[str]:
 		raise InvalidArgumentError(str(exc)) from exc
 
 
+def _missing_number(doctype: str, name: str, choices: list[dict]) -> str:
+	if not choices:
+		return (
+			f"`to`: no WhatsApp number is known for {doctype} {name} (no Contact of the customer has a "
+			"mobile number). Ask the user for the number and pass it as `to`."
+		)
+	listed = "; ".join(
+		f"{c['contact']}: {c['number']}" + (" (opted in)" if c["opt_in"] else "") for c in choices
+	)
+	return (
+		f"`to`: the customer of {doctype} {name} has several Contacts with a mobile number ({listed}). "
+		"Ask the user which one to use and pass it as `to`."
+	)
+
+
 def render_body(components: list, values: list[str]) -> str:
 	"""Substitute ``{{1}}``..``{{N}}`` slots in the template body for confirmation preview."""
 	_facts, mapping, _send, _tpls = _whatsapp_modules()
@@ -123,9 +136,7 @@ def render_body(components: list, values: list[str]) -> str:
 	if not body:
 		return ""
 	return _PLACEHOLDER_RE.sub(
-		lambda m: values[int(m.group(1)) - 1]
-		if 1 <= int(m.group(1)) <= len(values)
-		else m.group(0),
+		lambda m: values[int(m.group(1)) - 1] if 1 <= int(m.group(1)) <= len(values) else m.group(0),
 		body,
 	)
 
@@ -168,23 +179,18 @@ def resolve_send(
 	tpl = _resolve_template(doc, approved, template, language)
 	values = _resolve_params(doc, tpl, params)
 
-	rec = facts.contact_for(doc)
-	raw_to = (to or "").strip() or rec["number"]
-	if not raw_to:
-		raise InvalidArgumentError(
-			f"Customer contact for {doctype} {name} has no WhatsApp phone number; pass `to` explicitly."
-		)
+	rec = facts.contact_for(doc, (to or "").strip())
+	if not rec["number"]:
+		raise InvalidFieldValueError(_missing_number(doctype, name, rec.get("choices") or []))
 	try:
-		number = send._number(raw_to)
+		number = send._number(rec["number"])
 	except frappe.ValidationError as exc:
-		raise InvalidArgumentError(str(exc)) from exc
+		raise InvalidFieldValueError(f"`to`: {exc}") from exc
 
+	# Not opted in does not refuse here: the confirmation card warns, and Confirm on it
+	# is the override (prepare_park_args). A call that skips the card refuses in send_whatsapp.
 	confirmed = _as_bool(opt_in_confirmed)
 	opt_in = bool(rec["opt_in"])
-	if not opt_in and not confirmed:
-		raise InvalidArgumentError(
-			"This customer has not opted in to WhatsApp messages. Ask the user to confirm and pass opt_in_confirmed=True to send anyway."
-		)
 
 	return {
 		"doctype": doctype,
@@ -217,6 +223,9 @@ def prepare_park_args(args: dict) -> tuple[dict, dict]:
 		opt_in_confirmed=args.get("opt_in_confirmed", False),
 	)
 	canonical_args = {k: resolved[k] for k in _CALL_KEYS if k in resolved}
+	# The card shows "not opted in" and Confirm on it is the user's consent, so the parked
+	# call carries it. Never taken from the model: a value it sent is replaced here.
+	canonical_args["opt_in_confirmed"] = not resolved["opt_in"]
 	# Preserve explicit international prefix so subsequent resolve_send / send._number
 	# calls are idempotent and never prepend default_country_code a second time.
 	canonical_args["to"] = f"+{resolved['to']}"
@@ -243,13 +252,21 @@ def send_whatsapp(
 		to=to,
 		opt_in_confirmed=opt_in_confirmed,
 	)
+	if not resolved["opt_in"] and not resolved["opt_in_confirmed"]:
+		# Only a confirmation card can override a missing opt-in. A run with no card
+		# (an armed macro, an approved skill run) stops here.
+		raise InvalidArgumentError(
+			"This customer has not opted in to WhatsApp messages. Send it from chat, where the "
+			"confirmation card lets the user send anyway."
+		)
 	result = send.send_document(
 		resolved["doctype"],
 		resolved["name"],
 		template=resolved["template"],
 		language=resolved["language"],
 		params=resolved["params"],
-		to=resolved["to"],
+		# With its "+": send_document normalises again and would add the country code twice.
+		to=f"+{resolved['to']}",
 		opt_in_confirmed=resolved["opt_in_confirmed"],
 	)
 	return {

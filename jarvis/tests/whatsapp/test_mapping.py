@@ -8,7 +8,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, fmt_money, today
 
-from jarvis.whatsapp import api, facts, mapping, sync
+from jarvis.whatsapp import api, facts, install, mapping, sync
 
 TEMPLATE_DT = "Jarvis WhatsApp Template"
 DUNNING = "Dear {{1}}, invoice {{2}} for {{3}} was due on {{4}}. Regards, {{5}}"
@@ -195,3 +195,79 @@ class TestRecipient(IntegrationTestCase):
 			facts.contact_for(request),
 			{"contact": "", "number": "+91 99999 00008", "mobile": "", "opt_in": False},
 		)
+
+
+class TestRecipientFromLinkedContacts(IntegrationTestCase):
+	"""With no contact on the invoice and no primary contact, the customer's linked Contacts
+	are used. Opt-in always follows the number that gets the message."""
+
+	def setUp(self):
+		self.customer = (
+			frappe.get_doc({"doctype": "Customer", "customer_name": "WA Linked Test"})
+			.insert(ignore_permissions=True)
+			.name
+		)
+
+	def _contact(self, first_name: str, mobile: str, opt_in: bool) -> str:
+		contact = frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": first_name,
+				"phone_nos": [{"phone": mobile, "is_primary_mobile_no": 1}] if mobile else [],
+				"links": [{"link_doctype": "Customer", "link_name": self.customer}],
+			}
+		).insert(ignore_permissions=True)
+		if opt_in and install.has_opt_in_field():
+			frappe.db.set_value("Contact", contact.name, install.FIELD, 1)
+		return contact.name
+
+	def _invoice(self):
+		return frappe._dict(doctype="Sales Invoice", customer=self.customer, contact_person=None)
+
+	def test_the_one_linked_contact_with_a_mobile_is_used(self):
+		self._contact("No Phone", "", opt_in=False)
+		only = self._contact("Accounts", "+91 99999 00011", opt_in=True)
+		self.assertEqual(
+			facts.contact_for(self._invoice()),
+			{
+				"contact": only,
+				"number": "+91 99999 00011",
+				"mobile": "+91 99999 00011",
+				"opt_in": install.has_opt_in_field(),
+			},
+		)
+
+	def test_several_linked_contacts_are_offered_as_choices(self):
+		first = self._contact("First", "+91 99999 00012", opt_in=True)
+		second = self._contact("Second", "+91 99999 00013", opt_in=False)
+		found = facts.contact_for(self._invoice())
+		self.assertEqual((found["contact"], found["number"], found["opt_in"]), ("", "", False))
+		self.assertEqual([c["contact"] for c in found["choices"]], [first, second])
+
+	def test_opt_in_follows_the_number_passed_as_to(self):
+		opted = self._contact("Opted", "+91 99999 00014", opt_in=True)
+		frappe.db.set_value("Customer", self.customer, "customer_primary_contact", opted)
+		other = self._contact("Other", "+91 99999 00015", opt_in=False)
+		invoice = self._invoice()
+
+		self.assertEqual(facts.contact_for(invoice, "+919999900014")["contact"], opted)
+		self.assertEqual(facts.contact_for(invoice, "+919999900014")["opt_in"], install.has_opt_in_field())
+		# The primary contact opted in, but this number is another Contact's.
+		self.assertEqual(
+			facts.contact_for(invoice, "+91 99999 00015"),
+			{"contact": other, "number": "+91 99999 00015", "opt_in": False},
+		)
+		# A number no Contact owns: consent is unknown.
+		self.assertEqual(
+			facts.contact_for(invoice, "+91 99999 00099"),
+			{"contact": "", "number": "+91 99999 00099", "opt_in": False},
+		)
+
+	def test_contacts_that_share_a_number_are_one_recipient(self):
+		self._contact("Old", "+91 99999 00016", opt_in=False)
+		opted = self._contact("New", "+91 99999 00016 ", opt_in=True)
+		found = facts.contact_for(self._invoice())
+		self.assertNotIn("choices", found)
+		self.assertEqual(found["number"], "+91 99999 00016")
+		if install.has_opt_in_field():
+			self.assertEqual((found["contact"], found["opt_in"]), (opted, True))

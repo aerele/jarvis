@@ -59,14 +59,7 @@ const jarvis_whatsapp = {
 			title: __("Send on WhatsApp"),
 			fields: [
 				{ fieldname: "history", fieldtype: "HTML" },
-				{
-					fieldname: "to",
-					fieldtype: "Data",
-					label: __("WhatsApp number"),
-					reqd: 1,
-					default: data.number,
-					description: __("With country code, for example +91 99999 00000"),
-				},
+				jarvis_whatsapp.number_field(data),
 				{
 					fieldname: "template",
 					fieldtype: "Select",
@@ -123,13 +116,50 @@ const jarvis_whatsapp = {
 		refill();
 	},
 
+	// Several Contacts of the customer have a number: offer them, and let the user type another.
+	number_field(data) {
+		const field = {
+			fieldname: "to",
+			fieldtype: "Data",
+			label: __("WhatsApp number"),
+			reqd: 1,
+			default: data.number,
+			description: __("With country code, for example +91 99999 00000"),
+		};
+		const choices = data.choices || [];
+		if (!choices.length) return field;
+		return {
+			...field,
+			fieldtype: "Autocomplete",
+			options: choices.map((c) => ({
+				value: c.number,
+				label: c.opt_in
+					? __("{0} ({1}, opted in)", [c.number, c.contact])
+					: __("{0} ({1})", [c.number, c.contact]),
+			})),
+			description: __("Several contacts have a number. Pick one, or type another."),
+		};
+	},
+
+	// The numbers whose opt-in the server will accept: the contact's mobile, or an
+	// opted-in choice. The server decides; this only hides the box when it plainly applies.
+	opted_numbers(data) {
+		const numbers = (data.choices || []).filter((c) => c.opt_in).map((c) => c.number);
+		if (data.opt_in && data.mobile) numbers.push(data.mobile);
+		return numbers.map(jarvis_whatsapp.digits);
+	},
+
+	digits(value) {
+		return String(value || "").replace(/[^0-9]/g, "");
+	},
+
 	check_opt_in(dialog, data) {
-		const digits = (v) => String(v || "").replace(/[^0-9]/g, "");
-		const own = digits(data.mobile);
-		const covered = data.opt_in && own && digits(dialog.get_value("to")) === own;
+		const opted = jarvis_whatsapp.opted_numbers(data);
+		const to = jarvis_whatsapp.digits(dialog.get_value("to"));
+		const covered = Boolean(to) && opted.includes(to);
 		let label = __("No contact on this document has opted in to WhatsApp. Send anyway.");
-		if (data.opt_in) {
-			label = __("This number is not the contact's opted-in mobile. Send anyway.");
+		if (opted.length) {
+			label = __("This number is not an opted-in contact's mobile. Send anyway.");
 		} else if (data.contact) {
 			label = __("This contact has not opted in to WhatsApp. Send anyway.");
 		}
