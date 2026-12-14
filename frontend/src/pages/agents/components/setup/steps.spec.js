@@ -1,4 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+// the real helper reads the site timezone from frappe-ui; here a naive stamp is browser time
+vi.mock("@/utils/datetime", () => ({
+	toLocalMs: (d) => (d ? new Date(String(d).replace(" ", "T")).getTime() : null),
+}));
 import { scanIsStale } from "./steps";
 
 describe("scanIsStale", () => {
