@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import frappe
 from frappe.utils import add_days, now_datetime
 
-from jarvis.agents import api_computer, computer, computer_keep
+from jarvis.agents import api_computer, computer, computer_fleet, computer_keep
 from jarvis.chat import agent_persona, user_agents_api
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_computer import ComputerCase, FakePool
@@ -148,7 +148,11 @@ class KeepCase(ComputerCase):
 	def _record_job(self, method, **kwargs):
 		self.jobs.append((method, kwargs))
 		if method == "jarvis.agents.computer.release_lease":
-			computer.release_lease(kwargs["lease"])
+			computer.release_lease(
+				**{k: kwargs[k] for k in ("lease", "session", "host_url", "placement") if k in kwargs}
+			)
+		elif method == "jarvis.agents.computer_fleet.report_closed_job":
+			computer_fleet.report_closed_job(kwargs["session"])
 
 	def _drop_kept(self):
 		for r in frappe.get_all(FILE_DT, fields=["name", "file"]):

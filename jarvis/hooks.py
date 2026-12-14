@@ -1460,6 +1460,7 @@ persistent_cache_keys = [
 	"jarvis:agent_routine_touch:",  # Records a routine just wrote (agents.triggers) stay quiet for 120 s.
 	"jarvis:user_agents_sweep:",  # The agent push sweep's back-off (user_agent_sync.retry_pending).
 	"jarvis:routine_model_slots",  # Routine model slots (chat.admission, R14) must survive the clear.
+	"jarvis:computer_fleet:",  # Admin's computer switch and its last value: a wipe would re-push every agent.
 ]
 
 # Durable background export state is owner-scoped, including direct REST reads.

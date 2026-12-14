@@ -204,8 +204,8 @@ def on_browser_switch_changed() -> None:
 
 
 def on_computer_switch_changed() -> None:
-	"""The site's computer switch (or its pool settings) decides whether an agent with the
-	computer gets the computer tools and the computer line, so those agents wait for a push
+	"""The site's computer switch (admin's, ``computer_fleet.enabled``) decides whether an
+	agent with the computer gets the computer tools and the computer line, so those agents wait for a push
 	again and one push is queued. When the site stops offering the computer, every open
 	computer is closed at once."""
 	from jarvis.agents import computer

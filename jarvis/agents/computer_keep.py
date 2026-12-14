@@ -276,12 +276,15 @@ def _plan_now(session: str, agent: str, person: str) -> None:
 	"""Hand the pool the restore plan inline. Best effort: the background job sends it too."""
 	from jarvis.agents import computer
 
-	lease = frappe.db.get_value(SESSION, session, "lease")
+	row = frappe.db.get_value(SESSION, session, ["name", "lease", "host_url"], as_dict=True)
+	if not row:
+		return
 	paths = [r.path for r in _rows(agent, person, ["path", "mtime"])][:RESTORE_PLAN_MAX]
 	try:
 		computer.pool_call(
+			row,
 			"POST",
-			f"/v1/computer/{lease}/work/restore-plan",
+			f"/v1/computer/{row.lease}/work/restore-plan",
 			{"paths": paths},
 			timeout=computer.STATUS_TIMEOUT_S,
 		)
@@ -301,7 +304,7 @@ def restore_one(session: str, path: str) -> None:
 
 	try:
 		row = frappe.db.get_value(
-			SESSION, session, ["name", "agent", "person", "lease", "restore_state"], as_dict=True
+			SESSION, session, ["name", "agent", "person", "lease", "host_url", "restore_state"], as_dict=True
 		)
 		if not row or row.restore_state != "restoring" or not enabled():
 			return
@@ -317,7 +320,7 @@ def restore_one(session: str, path: str) -> None:
 		blob = _file_bytes(kept.file)
 		if blob is None or hashlib.sha256(blob).hexdigest() != kept.sha256:
 			return
-		_put(row.lease, rel, blob, kept.sha256)
+		_put(row, rel, blob, kept.sha256)
 		frappe.db.set_value(
 			FILE_DT, kept.name, {"last_session": session, "used_at": now_datetime()}, update_modified=False
 		)
@@ -343,9 +346,20 @@ def _enqueue(method: str, key: str, queue: str = "short", **kw) -> None:
 # the cron and the jobs
 # --------------------------------------------------------------------------- #
 def tick() -> None:
-	"""Every minute: queue a check of each open computer (a save every 5 minutes when it
-	changed, the final save of a box the pool is holding) and re-queue a final save whose job
-	was lost. Only enqueues; one conf read when the site keeps nothing."""
+	"""Every minute: queue the close reports admin has not heard yet, a check of each open
+	computer (a save every 5 minutes when it changed, the final save of a box the host is
+	holding) and a final save whose job was lost. Only enqueues; one query and the cached
+	switch when the site keeps nothing."""
+	from jarvis.agents import computer_fleet
+
+	# Admin's switch (kept fresh here, never on a request), then the close reports admin has not
+	# heard yet: both also while the site keeps nothing or the computer is off, so a slot is
+	# always given back.
+	from jarvis.chat import user_agents
+
+	if user_agents.is_enabled():
+		computer_fleet.refresh()
+	computer_fleet.retry_reports()
 	if not enabled():
 		return
 	# system context: the scheduler looks at every person's open computer.
@@ -402,10 +416,12 @@ def check_job(session: str) -> None:
 	if not row or row.state != "ready":
 		return
 	try:
-		status = computer.pool_call("GET", f"/v1/computer/{row.lease}", timeout=computer.STATUS_TIMEOUT_S)
+		status = computer.pool_call(
+			row, "GET", f"/v1/computer/{row.lease}", timeout=computer.STATUS_TIMEOUT_S
+		)
 	except computer.ComputerError as exc:
 		if exc.status == 404:
-			computer.close_row(row.name, "gone")
+			computer.close_row(row.name, computer.LOST_REASON)
 		return
 	if status.get("state") == "closing":
 		why = {"idle": "idle", "ttl": "time limit"}.get(str(status.get("closing_reason")), "closed")
@@ -434,12 +450,13 @@ def final_job(session: str) -> None:
 		# The person can no longer use the agent: nothing of theirs is stored; the box goes.
 		state = "skip"
 		if row.lease:
-			computer.release_lease(row.lease)
+			computer.release_lease(row.lease, session=row.name)
 		frappe.db.set_value(SESSION, session, "keep_state", state, update_modified=False)
 		return
 	if row.lease:
 		try:
 			computer.pool_call(
+				row,
 				"POST",
 				f"/v1/computer/{row.lease}/closing",
 				{"deadline_s": CLOSE_DEADLINE_S},
@@ -449,7 +466,7 @@ def final_job(session: str) -> None:
 		except computer.ComputerError as exc:
 			if exc.status != 404:
 				raise
-		computer.release_lease(row.lease)
+		computer.release_lease(row.lease, session=row.name)
 	if (frappe.db.get_value(SESSION, session, "keep_state") or "") == "final":
 		frappe.db.set_value(SESSION, session, "keep_state", state, update_modified=False)
 
@@ -478,6 +495,7 @@ def restore_job(session: str) -> None:
 		try:
 			# Always, also with nothing to restore: an empty plan releases a reopen that waits for it.
 			computer.pool_call(
+				row,
 				"POST",
 				f"/v1/computer/{row.lease}/work/restore-plan",
 				{"paths": [r.path for r in rows]},
@@ -488,7 +506,7 @@ def restore_job(session: str) -> None:
 				if blob is None or hashlib.sha256(blob).hexdigest() != r.sha256:
 					failed.append(r.path)
 					continue
-				answer = _put(row.lease, r.path, blob, r.sha256)
+				answer = _put(row, r.path, blob, r.sha256)
 				if answer.get("written"):
 					restored += 1
 					size += len(blob)
@@ -545,7 +563,7 @@ def save(row, *, final: bool) -> bool:
 			return True  # another save of this folder is running; the next tick follows it
 		try:
 			man = computer.pool_call(
-				"GET", f"/v1/computer/{row.lease}/work/manifest?max_file={lim.file}", timeout=90
+				row, "GET", f"/v1/computer/{row.lease}/work/manifest?max_file={lim.file}", timeout=90
 			)
 		except computer.ComputerError as exc:
 			if exc.status == 404:
@@ -632,7 +650,7 @@ def _store(row, man: dict, lim):
 		if _purged(row.name):
 			return None
 		try:
-			blob, sha = _read(row.lease, f["path"])
+			blob, sha = _read(row, f["path"])
 		except computer.ComputerError as exc:
 			if exc.status == 404 and exc.code == "not_found":
 				continue  # deleted since the manifest: the next save sees it
@@ -856,6 +874,7 @@ def _session(name: str):
 			"agent",
 			"person",
 			"lease",
+			"host_url",
 			"state",
 			"keep_state",
 			"kept_at",
@@ -965,25 +984,25 @@ def _audit(row, kind: str, target: str, started: float, ok: bool) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# the pool's byte routes (tests replace _read and _put)
+# the host's byte routes, on the row's own host with its lease secret
 # --------------------------------------------------------------------------- #
-def _read(lease: str, path: str) -> tuple[bytes, str]:
+def _read(row, path: str) -> tuple[bytes, str]:
 	"""``(bytes, sha256)`` of one kept file; the sha256 is computed here, not trusted."""
 	from urllib.parse import quote
 
 	from jarvis.agents import computer
 
 	blob, _ = computer.pool_bytes(
-		f"/v1/computer/{lease}/work/file?path={quote(path, safe='')}", limits().file + 1, timeout=90
+		row, f"/v1/computer/{row.lease}/work/file?path={quote(path, safe='')}", limits().file + 1, timeout=90
 	)
 	return blob, hashlib.sha256(blob).hexdigest()
 
 
-def _put(lease: str, path: str, blob: bytes, sha: str) -> dict:
+def _put(row, path: str, blob: bytes, sha: str) -> dict:
 	from urllib.parse import quote
 
 	from jarvis.agents import computer
 
 	return computer.pool_put(
-		f"/v1/computer/{lease}/work/file?path={quote(path, safe='')}&sha256={sha}", blob, timeout=90
+		row, f"/v1/computer/{row.lease}/work/file?path={quote(path, safe='')}&sha256={sha}", blob, timeout=90
 	)

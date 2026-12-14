@@ -7,7 +7,7 @@ ONLY the session user that ``jarvis.api.call_tool`` resolved from the session ke
 tool takes a user or an agent argument.
 
 A computer action runs only when all hold, checked here before any pool call: the site
-switch (``Jarvis Settings.computer_enabled`` with a pool address and credential), the
+switch (admin offers this site the computer: ``computer_fleet.enabled``), the
 agent's own ``computer`` switch, the call is the person's own web chat with the agent (not
 Telegram, not a routine, not a scheduled run), and the person may use the agent
 (``access.may_use``). ``user_agents.tool_refusal`` refuses the same calls earlier with the
@@ -32,19 +32,17 @@ import frappe
 from frappe.utils import cint, now_datetime
 
 from jarvis._session import impersonate
+from jarvis.agents.computer_fleet import ALL_BUSY, LOST, TENANT_LIMIT
 from jarvis.chat import txn, user_agents
 from jarvis.exceptions import InvalidArgumentError, JarvisError, PermissionDeniedError
 
 SESSION = "Jarvis Computer Session"
 ACTION = "Jarvis Computer Action"
 AGENT = user_agents.DOCTYPE
-# Site config keys (operator values, never DocType fields).
-FLAG_CONF = "computer_enabled"
+# Site config keys (operator values, never DocType fields). Where each computer runs, and
+# whether the site offers it at all, come from admin (``computer_fleet``), never from here.
 # Saved logins (RC23) are off until the operator switches them on, per site.
 LOGINS_CONF = "computer_logins_enabled"
-URL_CONF = "computer_pool_url"
-TOKEN_CONF = "computer_pool_token"
-VIEW_BASE_CONF = "computer_view_base"
 SEARCH_CONF = "computer_search"
 SEARCH_SITES = ("google", "bing", "duckduckgo")
 DEFAULT_SEARCH = "bing"  # M-057: Google robot-checks this server
@@ -180,6 +178,8 @@ RESTORING = "Your files are still being copied back. Try again in a moment."
 FILE_MISSING = "There is no such file in the work folder."
 # A computer the pool no longer has, minutes after it opened: not "idle or its time ran out".
 STOPPED = "The computer stopped. Open it again to continue."
+# The close reason of a computer its host no longer has (computer fleet, design section 9).
+LOST_REASON = LOST
 # The box refuses a click that would show a typed password on the screen (S5).
 REVEAL_REFUSED = "That would show the typed password on the screen, so I did not click it."
 _CODE_SENTENCES = {
@@ -210,29 +210,16 @@ class ComputerError(JarvisError):
 # --------------------------------------------------------------------------- #
 # settings and the pool client
 # --------------------------------------------------------------------------- #
-def _config() -> tuple[str, str]:
-	"""The pool address and this site's credential from site config ("" when not set).
-	Operator values: a tenant's System Manager cannot change them, and Desk never shows
-	them. The credential goes nowhere but the Authorization header. An address that is not
-	http or https with a host counts as not set."""
-	url = str(frappe.conf.get(URL_CONF) or "").strip()
-	token = str(frappe.conf.get(TOKEN_CONF) or "").strip()
-	parts = urlsplit(url)
-	if parts.scheme not in ("http", "https") or not parts.hostname:
-		url = ""
-	return url, token
-
-
 def available() -> bool:
-	"""The site offers the computer: user agents on, site config ``computer_enabled`` on,
-	and a pool address and credential in site config. False on any read failure."""
+	"""The site offers the computer: user agents on and admin offers it to this site
+	(``computer_fleet.enabled``, from the cached ``get_connection`` answer). False on any read
+	failure."""
+	from jarvis.agents import computer_fleet
+
 	try:
-		if not user_agents.is_enabled() or not cint(frappe.conf.get(FLAG_CONF)):
-			return False
-		url, token = _config()
+		return bool(user_agents.is_enabled() and computer_fleet.enabled())
 	except Exception:
 		return False
-	return bool(url and token)
 
 
 def enable_for_all() -> dict:
@@ -325,25 +312,13 @@ def _fetch_bytes(url: str, headers: dict, timeout: int, limit: int) -> tuple[int
 		return resp.status_code, b"".join(chunks), resp.headers.get("X-Masked") == "1"
 
 
-def pool_bytes(path: str, limit: int, *, timeout: int = STATUS_TIMEOUT_S) -> tuple[bytes, bool]:
-	"""GET a pool route that answers bytes (the desktop picture): ``(bytes, masked)``.
-	Raises ``ComputerError`` like ``pool_call``; an answer over ``limit`` is ``PREVIEW_TOO_BIG``."""
-	url, token = _config()
-	if not url or not token:
-		raise ComputerError(UNREACHABLE)
-	headers = {"Authorization": f"Bearer {token}"}
-	try:
-		status, blob, masked = _fetch_bytes(url.rstrip("/") + path, headers, timeout, limit)
-	except Exception as exc:
-		frappe.logger("jarvis.computer").warning(
-			"computer pool unreachable: GET %s (%s)", _route(path), type(exc).__name__
-		)
-		raise ComputerError(UNREACHABLE) from None
-	if status == 200 and blob is None:
-		raise ComputerError(PREVIEW_TOO_BIG, status=413)
-	if status == 200:
-		return blob, masked
-	raise ComputerError(_SENTENCES.get(status, UNREACHABLE), status=status, code=_code_of(blob))
+def pool_bytes(row, path: str, limit: int, *, timeout: int = STATUS_TIMEOUT_S) -> tuple[bytes, bool]:
+	"""GET a route of ``row``'s computer that answers bytes (the desktop picture): ``(bytes,
+	masked)``. Raises ``ComputerError`` like ``pool_call``; an answer over ``limit`` is
+	``PREVIEW_TOO_BIG``."""
+	from jarvis.agents import computer_fleet
+
+	return computer_fleet.call(row, "GET", path, timeout=timeout, limit=limit)
 
 
 def _code_of(blob) -> str:
@@ -369,54 +344,25 @@ def _put_bytes(url: str, blob: bytes, headers: dict, timeout: int) -> tuple[int,
 	return resp.status_code, data
 
 
-def pool_put(path: str, blob: bytes, *, timeout: int = ACTION_TIMEOUT_S) -> dict:
-	"""PUT raw bytes to a pool route (the kept work folder's restore). Errors as ``pool_call``."""
-	url, token = _config()
-	if not url or not token:
-		raise ComputerError(UNREACHABLE)
-	headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/octet-stream"}
-	try:
-		status, data = _put_bytes(url.rstrip("/") + path, blob, headers, timeout)
-	except Exception as exc:
-		frappe.logger("jarvis.computer").warning(
-			"computer pool unreachable: PUT %s (%s)", _route(path.split("?", 1)[0]), type(exc).__name__
-		)
-		raise ComputerError(UNREACHABLE) from None
-	if status == 200 and isinstance(data, dict):
-		return data
-	code = str(data.get("error") or "")[:64] if isinstance(data, dict) else ""
-	raise ComputerError(_SENTENCES.get(status, UNREACHABLE), status=status, code=code)
+def pool_put(row, path: str, blob: bytes, *, timeout: int = ACTION_TIMEOUT_S) -> dict:
+	"""PUT raw bytes to a route of ``row``'s computer (the kept work folder's restore). Errors as
+	``pool_call``."""
+	from jarvis.agents import computer_fleet
+
+	return computer_fleet.call(row, "PUT", path, timeout=timeout, blob=blob)
 
 
-def pool_call(method: str, path: str, body: dict | None = None, *, timeout: int = ACTION_TIMEOUT_S) -> dict:
-	"""Call the pool and return its JSON answer, or raise ``ComputerError`` with the plain
-	sentence: 429 busy, 423 the person holds control, 404 the computer is gone, anything
-	else (or no answer) not available. The credential is never logged."""
-	url, token = _config()
-	if not url or not token:
-		raise ComputerError(UNREACHABLE)
-	headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-	try:
-		status, data = _transport(method, url.rstrip("/") + path, body, headers, timeout)
-	except Exception as exc:
-		# The route kind and the error class only: no lease, no credential, no body.
-		frappe.logger("jarvis.computer").warning(
-			"computer pool unreachable: %s %s (%s)", method, _route(path), type(exc).__name__
-		)
-		raise ComputerError(UNREACHABLE) from None
-	if status == 200 and isinstance(data, dict):
-		return data
-	code = str(data.get("error") or "")[:64] if isinstance(data, dict) else ""
-	if status in (409, 503) and code in _CODE_SENTENCES:
-		raise ComputerError(_CODE_SENTENCES[code], status=status, code=code)
-	if status == 400:
-		# The pool's own checks (unknown field, bad value, a ref no longer on the page).
-		raise ComputerError(REF_GONE if code == "ref_not_found" else INVALID, status=400, code=code)
-	if status not in _SENTENCES:
-		frappe.logger("jarvis.computer").warning(
-			"computer pool refused: %s %s -> %s", method, _route(path), status
-		)
-	raise ComputerError(_SENTENCES.get(status, UNREACHABLE), status=status, code=code)
+def pool_call(
+	row, method: str, path: str, body: dict | None = None, *, timeout: int = ACTION_TIMEOUT_S
+) -> dict:
+	"""Call the host of ``row``'s computer (``computer_fleet.call``: the row's host and lease
+	secret) and return its JSON answer, or raise ``ComputerError`` with the plain sentence: 429
+	busy, 423 the person holds control, 404 the computer is gone (also a host that no longer
+	knows the lease, or a row with no host), anything else (or no answer) not available. No
+	secret is ever logged."""
+	from jarvis.agents import computer_fleet
+
+	return computer_fleet.call(row, method, path, body, timeout=timeout)
 
 
 def _route(path: str) -> str:
@@ -428,11 +374,11 @@ def _route(path: str) -> str:
 
 
 def person_key(user: str) -> str:
-	"""The pool's name for a person: a hash of the user id and the User row's creation
-	time, never the id itself. Stable for one account; a user deleted and created again
-	with the same id gets another key, so it can never reach the old account's computer."""
-	created = frappe.db.get_value("User", user, "creation")
-	return hashlib.sha256(f"jarvis-computer-person:{user}:{created}".encode()).hexdigest()[:32]
+	"""The id admin and the host know a person by (``computer_fleet.person_id``): never the
+	user id itself, and another id for a user deleted and created again."""
+	from jarvis.agents import computer_fleet
+
+	return computer_fleet.person_id(user)
 
 
 def live_key(agent: str, person: str) -> str:
@@ -685,7 +631,7 @@ def _live(agent: str, person: str, *, lock: bool = False) -> frappe._dict | None
 	return frappe.db.get_value(
 		SESSION,
 		{"live_key": live_key(agent, person), "agent": agent, "person": person, "state": "ready"},
-		["name", "lease", "control", "agent", "person"],
+		["name", "lease", "control", "agent", "person", "host_url"],
 		as_dict=True,
 		for_update=lock,
 	)
@@ -696,10 +642,12 @@ def has_live(agent: str, person: str) -> bool:
 	return bool(_live(agent, person))
 
 
-def _insert_live(ctx: frappe._dict, lease: str) -> str:
+def _insert_live(ctx: frappe._dict, lease: str, **box) -> str:
 	"""Insert the open row for (agent, person); when a call at the same moment already
-	did, keep that one (the unique ``live_key`` stops the second). The pool hands the
-	same key the same lease, so both calls work the same computer."""
+	did, keep that one (the unique ``live_key`` stops the second). The host hands the
+	same key the same lease, so both calls work the same computer. ``box``: ``host_url``,
+	``placement``, ``kind`` and ``lease_secret`` (``computer_fleet.open_box``); the secret is
+	stored encrypted by the insert (a Password field), never in the row's column."""
 	now = now_datetime()
 	savepoint = "jarvis_computer_open"
 	frappe.db.savepoint(savepoint)
@@ -712,6 +660,10 @@ def _insert_live(ctx: frappe._dict, lease: str) -> str:
 				"agent_id": ctx.agent_id,
 				"person": ctx.person,
 				"lease": lease,
+				"host_url": box.get("host_url"),
+				"placement": box.get("placement"),
+				"kind": box.get("kind"),
+				"lease_secret": box.get("lease_secret"),
 				"state": "ready",
 				"control": "agent",
 				"live_key": live_key(ctx.agent, ctx.person),
@@ -728,18 +680,24 @@ def _insert_live(ctx: frappe._dict, lease: str) -> str:
 	return doc.name
 
 
-def _close_row(name: str, reason: str, *, keep: bool = True) -> None:
+def _close_row(name: str, reason: str, *, keep: bool = True, report_now: bool = False) -> None:
 	"""Close the row. ``keep``: the computer's work folder gets its final save (a background
-	job saves it, then destroys the computer); else it is not saved again (a purge)."""
-	frappe.db.set_value(
-		SESSION,
-		name,
-		{"state": "closed", "live_key": None, "closed_at": now_datetime(), "close_reason": reason},
-		update_modified=False,
-	)
-	from jarvis.agents import computer_keep
+	job saves it, then destroys the computer); else it is not saved again (a purge). Admin is
+	told after the commit (``computer_fleet.queue_report``), so the slot is free again; until
+	it heard, ``close_pending`` stays set and the one-minute tick tries again. ``report_now``:
+	tell admin in this request instead (a new box is placed right after)."""
+	from jarvis.agents import computer_fleet, computer_keep
 
+	values = {"state": "closed", "live_key": None, "closed_at": now_datetime(), "close_reason": reason}
+	placed = bool(frappe.db.get_value(SESSION, name, "placement"))
+	if placed:
+		values["close_pending"] = 1
+	frappe.db.set_value(SESSION, name, values, update_modified=False)
 	computer_keep.on_row_closed(name, keep)
+	if placed and report_now:
+		computer_fleet.report_closed(name, reason)
+	elif placed:
+		computer_fleet.queue_report(name)
 
 
 close_row = _close_row
@@ -749,11 +707,11 @@ def _touch(name: str, **values) -> None:
 	frappe.db.set_value(SESSION, name, {"last_used_at": now_datetime(), **values}, update_modified=False)
 
 
-def pool_status(lease: str) -> dict:
+def pool_status(row) -> dict:
 	"""The pool's state of a computer. One the pool is holding only for its final save
 	(``closing``: idle, time limit, or closed) is gone for every agent and person purpose:
 	``ComputerError`` 404 like a computer that no longer exists."""
-	status = pool_call("GET", f"/v1/computer/{lease}", timeout=STATUS_TIMEOUT_S)
+	status = pool_call(row, "GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
 	if status.get("state") == "closing":
 		raise ComputerError(GONE, status=404, code="closing")
 	return status
@@ -763,7 +721,7 @@ def _pool_holder(row) -> str:
 	"""Who holds control at the pool, "agent" or "person". The row follows the answer (the
 	pool gives control back by itself when the person's window is gone). An answer that
 	cannot be read counts as the row's own value."""
-	status = pool_status(row.lease)
+	status = pool_status(row)
 	holder = status.get("control")
 	holder = holder if holder in ("agent", "person") else (row.control or "agent")
 	if holder != row.control:
@@ -778,7 +736,7 @@ def _close_gone(row) -> None:
 	def unit():
 		fresh = _live(row.agent, row.person, lock=True)
 		if fresh:
-			_close_row(fresh.name, "gone")
+			_close_row(fresh.name, LOST_REASON)
 
 	txn.replay_on_conflict(unit, label="computer.close_gone")
 
@@ -839,7 +797,13 @@ def quick_look_detail(ctx, kind: str, target: str, exc: ComputerError | None = N
 			return ""
 	except Exception:
 		return ""
-	code = {BUSY: "busy", UNREACHABLE: "unreachable", ANY_PUBLIC_OFF: "not_allowed"}.get(str(exc), "failed")
+	code = {
+		BUSY: "busy",
+		ALL_BUSY: "busy",
+		TENANT_LIMIT: "busy",
+		UNREACHABLE: "unreachable",
+		ANY_PUBLIC_OFF: "not_allowed",
+	}.get(str(exc), "failed")
 	return f"{web.QUICK_LOOK} {code}"
 
 
@@ -847,7 +811,7 @@ def _failed(ctx, row, kind: str, target: str, started: float, exc: ComputerError
 	"""The answer of an action the pool refused. Returned, not raised, so the audit row and
 	a close of a computer that is gone are kept."""
 	if exc.status == 404 and row:
-		_close_row(row.name, "gone")
+		_close_row(row.name, LOST_REASON)
 		if str(exc) == GONE and _young(row.name):
 			exc = ComputerError(STOPPED, status=404, code=exc.code)
 	if exc.status == 423 and row:
@@ -864,7 +828,7 @@ def _failed(ctx, row, kind: str, target: str, started: float, exc: ComputerError
 	out = {"done": False, "message": str(exc)}
 	if exc.status == 404:
 		out["closed"] = True
-	if kind == "open" and str(exc) in (BUSY, UNREACHABLE, ANY_PUBLIC_OFF):
+	if kind == "open" and str(exc) in (BUSY, ALL_BUSY, TENANT_LIMIT, UNREACHABLE, ANY_PUBLIC_OFF):
 		out["instruction"] = f"The computer could not be opened. {NOT_NOW}"
 		_note_open_refusal(ctx, str(exc))
 	return out
@@ -885,7 +849,7 @@ def _file_refusal(row, exc: ComputerError) -> ComputerError:
 		return exc
 	if exc.code == "not_found":
 		try:
-			pool_status(row.lease)
+			pool_status(row)
 		except ComputerError:
 			return exc
 	from jarvis.agents import computer_keep
@@ -944,7 +908,7 @@ def _act(
 	# The pool is the one who knows who holds control (it can give it back by itself), so it
 	# is asked every time and its 423 is the refusal; the row only follows its answer.
 	try:
-		data = pool_call("POST", f"/v1/computer/{row.lease}/{route}", body, timeout=timeout)
+		data = pool_call(row, "POST", f"/v1/computer/{row.lease}/{route}", body, timeout=timeout)
 	except ComputerError as exc:
 		if refine:
 			exc = refine(row, exc)
@@ -985,9 +949,20 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 	row = _live(ctx.agent, ctx.person)
 	if row:
 		try:
-			pool_status(row.lease)
+			pool_status(row)
+		except ComputerError as exc:
+			if exc.status not in (404, None):
+				return _failed(ctx, row, "open", ", ".join(names), started, exc)
+			# Gone at its host (404), or its host does not answer (a host that died): the person
+			# asked for a computer that works, so this one is closed as lost and a new one is
+			# placed. Admin hears of a dead host's box at once, so the new box goes elsewhere.
+			_close_row(row.name, LOST_REASON, keep=exc.status == 404, report_now=exc.status is None)
+			row = None
+	if row:
+		try:
 			for blob in blobs:
 				pool_call(
+					row,
 					"POST",
 					f"/v1/computer/{row.lease}/file",
 					{"op": "write", "path": blob["name"], "b64": blob["b64"]},
@@ -995,7 +970,7 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 		except ComputerError as exc:
 			if exc.status != 404:
 				return _failed(ctx, row, "open", ", ".join(names), started, exc)
-			_close_row(row.name, "gone")
+			_close_row(row.name, LOST_REASON)
 			row = None
 	if row:
 		_touch(row.name)
@@ -1005,39 +980,25 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 		# The confirmed computer is gone: a new one needs a new confirm.
 		_audit(ctx, None, "open", "", started, ok=False)
 		return {"done": False, "closed": True, "message": GONE}
-	body = {
-		"tenant": frappe.local.site,
-		"person": person_key(ctx.person),
-		"agent_id": ctx.agent_id,
-		"files": blobs,
-		# The agent's own list of sites, or ["*"] for any public website (RC19); the pool
-		# enforces it together with its own rules.
-		"allow": ctx.sites,
-	}
+	from jarvis.agents import computer_fleet
+
 	try:
-		data = pool_call("POST", "/v1/computer/acquire", body, timeout=ACQUIRE_TIMEOUT_S)
-		if data.get("allow_ignored") and isinstance(data.get("lease"), str):
-			# A computer the pool still holds from before the owner changed the sites list
-			# keeps its first list: destroy it and start a fresh one with the current list.
-			pool_call("DELETE", f"/v1/computer/{data['lease']}", timeout=STATUS_TIMEOUT_S)
-			data = pool_call("POST", "/v1/computer/acquire", body, timeout=ACQUIRE_TIMEOUT_S)
+		# Admin places the box; the host opens it. The agent's own list of sites, or ["*"] for
+		# any public website (RC19); the host enforces it together with its own rules.
+		box = computer_fleet.open_box(ctx, blobs, ctx.sites)
 	except ComputerError as exc:
 		if exc.code == "any_public_disabled":
 			exc = ComputerError(ANY_PUBLIC_OFF, exc.status, exc.code)
 		return _failed(ctx, None, "open", ", ".join(names), started, exc)
-	lease = data.get("lease")
-	if not isinstance(lease, str) or not _LEASE_RE.match(lease):
-		return _failed(ctx, None, "open", ", ".join(names), started, ComputerError(UNREACHABLE))
-	name = _insert_live(ctx, lease)
-	_audit(ctx, name, "open", ", ".join(names), started, ok=True)
+	_audit(ctx, box.name, "open", ", ".join(names), started, ok=True)
 	clear_open_refusal(ctx.agent, ctx.person)
 	from jarvis.agents import computer_keep
 
 	# The kept work folder: the list from the index now, the copy into the computer after
 	# the commit in a background job (nothing here waits for it).
 	return {
-		**_opened(bool(data.get("reused")), names, say=ctx.direct),
-		**computer_keep.after_open(ctx.agent, ctx.person, name, bool(data.get("saving_previous"))),
+		**_opened(box.reused, names, say=ctx.direct),
+		**computer_keep.after_open(ctx.agent, ctx.person, box.name, box.saving_previous),
 	}
 
 
@@ -1194,7 +1155,7 @@ def _upload_refusal(row, exc: ComputerError) -> ComputerError:
 		if exc.code != "not_found":
 			return exc
 		try:
-			pool_call("GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
+			pool_call(row, "GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
 		except ComputerError:
 			return exc
 	return ComputerError(INVALID, status=400, code=exc.code)
@@ -1556,6 +1517,7 @@ def _type_login(
 	code, answer = "", None
 	try:
 		answer = pool_call(
+			row,
 			"POST",
 			f"/v1/computer/{row.lease}/browser",
 			{
@@ -1685,7 +1647,7 @@ def _page_host(row, sites) -> tuple[str, str]:
 	it is locked to a list. ``ComputerError`` or ``InvalidArgumentError`` otherwise."""
 	from jarvis.agents import site_logins
 
-	status = pool_call("GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
+	status = pool_call(row, "GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
 	if status.get("browser") == "closed":
 		# The person closed the window: there is no page to sign in on (its status has no url).
 		raise ComputerError(BROWSER_CLOSED, code="browser_closed")
@@ -2201,13 +2163,14 @@ def _release(row) -> bool:
 	try:
 		if keep:
 			pool_call(
+				row,
 				"POST",
 				f"/v1/computer/{row.lease}/closing",
 				{"deadline_s": computer_keep.CLOSE_DEADLINE_S},
 				timeout=STATUS_TIMEOUT_S,
 			)
 		else:
-			pool_call("DELETE", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
+			pool_call(row, "DELETE", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
 		ok = True
 	except ComputerError as exc:
 		ok = exc.status == 404
@@ -2243,7 +2206,7 @@ def view(agent_row, person: str) -> dict:
 	if not row:
 		return {**out, "state": "closed"}
 	try:
-		status = pool_status(row.lease)
+		status = pool_status(row)
 	except ComputerError as exc:
 		if exc.status == 404:
 			_close_gone(row)
@@ -2280,24 +2243,27 @@ def _take_control(agent_row, person: str) -> dict:
 	ctx = frappe._dict(agent=agent_row.name, person=person)
 	started = time.monotonic()
 	try:
-		data = _control_link(row.lease)
+		data = _control_link(row)
 	except ComputerError as exc:
 		frappe.throw(AGENT_WORKING if exc.code == "agent_in_control" else str(exc), ComputerUnavailable)
-	view_url = _view_url(data)
+	view_url = _view_url(row, data)
 	_touch(row.name, control="person")
 	_audit(ctx, row.name, "take_control", "", started, ok=True)
 	return {"view_url": view_url, "expires_at": data.get("expires_at"), "control": "person"}
 
 
-def _control_link(lease: str) -> dict:
+def _control_link(row) -> dict:
 	"""Give the person control, then ask for the interactive link. The pool answers 423
 	``agent_in_control`` when the agent took control again between the two calls: set it
 	again and ask once more, then give up."""
+	body = _view_token_body("control")
 	for attempt in (1, 2):
-		pool_call("POST", f"/v1/computer/{lease}/control", {"holder": "person"}, timeout=STATUS_TIMEOUT_S)
+		pool_call(
+			row, "POST", f"/v1/computer/{row.lease}/control", {"holder": "person"}, timeout=STATUS_TIMEOUT_S
+		)
 		try:
 			return pool_call(
-				"POST", f"/v1/computer/{lease}/view-token", {"mode": "control"}, timeout=STATUS_TIMEOUT_S
+				row, "POST", f"/v1/computer/{row.lease}/view-token", body, timeout=STATUS_TIMEOUT_S
 			)
 		except ComputerError as exc:
 			if exc.code != "agent_in_control" or attempt == 2:
@@ -2314,25 +2280,45 @@ def watch(agent_row, person: str) -> dict:
 	started = time.monotonic()
 	try:
 		data = pool_call(
-			"POST", f"/v1/computer/{row.lease}/view-token", {"mode": "watch"}, timeout=STATUS_TIMEOUT_S
+			row,
+			"POST",
+			f"/v1/computer/{row.lease}/view-token",
+			_view_token_body("watch"),
+			timeout=STATUS_TIMEOUT_S,
 		)
 	except ComputerError as exc:
 		if exc.status == 404:
 			_close_gone(row)
 		frappe.throw(TOO_MANY_VIEWERS if exc.code == "too_many_viewers" else str(exc), ComputerUnavailable)
-	view_url = _view_url(data)
+	view_url = _view_url(row, data)
 	# Watching does not keep the computer alive (the pool does not count it), so no touch.
 	_audit(ctx, row.name, "watch", "", started, ok=True)
 	return {"view_url": view_url, "expires_at": data.get("expires_at"), "control": row.control or "agent"}
 
 
-def _view_url(data: dict) -> str:
-	"""The viewer page for a one use token the pool minted, or a plain refusal."""
+def _view_token_body(mode: str) -> dict:
+	"""The view token's body: the mode and the origin the person's browser uses for this site
+	(the host lets only that origin frame the watch screen). A plain refusal without one."""
+	from jarvis.agents import computer_fleet
+
+	origin = computer_fleet.view_origin()
+	if not origin:
+		frappe.throw(UNREACHABLE, ComputerUnavailable)
+	return {"mode": mode, "origin": origin}
+
+
+def _view_url(row, data: dict) -> str:
+	"""The viewer page on the computer's own host for a one use token it minted
+	(``{host_url}/view/{token}/``), or a plain refusal."""
+	from jarvis.agents import computer_fleet
+
 	token = data.get("view_token")
 	if not isinstance(token, str) or not _TOKEN_RE.match(token):
 		frappe.throw(UNREACHABLE, ComputerUnavailable)
-	base = str(frappe.conf.get(VIEW_BASE_CONF) or "").rstrip("/")
-	return f"{base}/view/{token}/"
+	url = computer_fleet.view_url(row, token)
+	if not url:
+		frappe.throw(UNREACHABLE, ComputerUnavailable)
+	return url
 
 
 CLOSED_PICTURE = {"image": None, "at": None, "closed": True}
@@ -2352,7 +2338,7 @@ def preview(agent_row, person: str) -> dict:
 	if isinstance(cached, dict) and cached.get("lease") == row.lease:
 		return {"image": cached["image"], "at": cached["at"], "masked": bool(cached.get("masked"))}
 	try:
-		blob, masked = pool_bytes(f"/v1/computer/{row.lease}/preview", MAX_PREVIEW_BYTES)
+		blob, masked = pool_bytes(row, f"/v1/computer/{row.lease}/preview", MAX_PREVIEW_BYTES)
 	except ComputerError as exc:
 		if exc.status == 404:
 			_close_gone(row)
@@ -2428,7 +2414,9 @@ def _hand_back(agent_row, person: str) -> None:
 	ctx = frappe._dict(agent=agent_row.name, person=person)
 	started = time.monotonic()
 	try:
-		pool_call("POST", f"/v1/computer/{row.lease}/control", {"holder": "agent"}, timeout=STATUS_TIMEOUT_S)
+		pool_call(
+			row, "POST", f"/v1/computer/{row.lease}/control", {"holder": "agent"}, timeout=STATUS_TIMEOUT_S
+		)
 	except ComputerError as exc:
 		if exc.status != 404:
 			frappe.throw(str(exc), ComputerUnavailable)
@@ -2496,30 +2484,62 @@ def _close_and_release(filters: dict, reason: str, *, keep: bool = False) -> Non
 	from jarvis.agents import computer_keep
 
 	keep = keep and computer_keep.enabled()
-	rows = frappe.get_all(SESSION, filters=filters, fields=["name", "lease"])
+	rows = frappe.get_all(SESSION, filters=filters, fields=["name", "lease", "host_url", "placement"])
 	for row in rows:
 		_close_row(row.name, reason, keep=keep)
 		if not row.lease or keep:
 			continue
 		try:
+			# The host and the placement ride along (never the secret): a caller that deletes the
+			# row in the same transaction (a deleted person) still gets its box destroyed.
 			frappe.enqueue(
 				"jarvis.agents.computer.release_lease",
 				queue="short",
 				lease=row.lease,
+				session=row.name,
+				host_url=row.host_url,
+				placement=row.placement,
 				enqueue_after_commit=True,
 			)
 		except Exception as exc:
 			frappe.logger("jarvis.computer").warning("computer release not queued (%s)", type(exc).__name__)
 
 
-def release_lease(lease: str) -> None:
-	"""Background job: tell the pool to destroy a computer. Best effort; a failure is
-	logged without the lease or the credential."""
+def release_lease(
+	lease: str, session: str | None = None, host_url: str | None = None, placement: str | None = None
+) -> None:
+	"""Background job: tell the computer's host to destroy it, with its row's host and lease
+	secret. ``session``: the row (a job queued before the fleet names only the lease; the
+	newest row of that lease is used). When the row was deleted meanwhile (a deleted person),
+	``host_url`` from the queue and the secret still stored for that row name are used, then
+	the secret is dropped and admin is told. Best effort; a failure is logged without the lease
+	or any secret. A row with no host owes nothing (its box went with the old pool)."""
+	from frappe.utils.password import remove_encrypted_password
+
+	from jarvis.agents import computer_fleet
+
+	# system context: the server's own clean-up of a row it closed.
+	row = frappe.db.get_value(
+		SESSION,
+		{"name": session} if session else {"lease": lease},
+		["name", "lease", "host_url"],
+		as_dict=True,
+		order_by="creation desc",
+	)
+	deleted = not row and bool(session and host_url)
+	if deleted:
+		row = frappe._dict(name=session, lease=lease, host_url=host_url)
+	if not row or row.lease != lease or not row.host_url:
+		return
 	try:
-		pool_call("DELETE", f"/v1/computer/{lease}", timeout=STATUS_TIMEOUT_S)
+		pool_call(row, "DELETE", f"/v1/computer/{lease}", timeout=STATUS_TIMEOUT_S)
 	except ComputerError as exc:
 		if exc.status != 404:
 			frappe.logger("jarvis.computer").warning("computer release failed (status %s)", exc.status)
+	if deleted:
+		remove_encrypted_password(SESSION, session, computer_fleet.SECRET_FIELD)
+		if placement:
+			computer_fleet._tell_closed(placement, "closed")
 
 
 def on_user_update(doc, method=None) -> None:

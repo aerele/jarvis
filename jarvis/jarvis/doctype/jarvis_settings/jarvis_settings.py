@@ -1346,8 +1346,8 @@ class JarvisSettings(Document):
 
 			on_browser_switch_changed()
 		if before and self.has_value_changed("enable_user_agents"):
-			# The computer is offered only while user agents are on (its operator values
-			# live in site config): close every open computer and re-sync when it changes.
+			# The computer is offered only while user agents are on (admin decides the rest,
+			# computer_fleet): close every open computer and re-sync when it changes.
 			from jarvis.chat.user_agent_sync import on_computer_switch_changed
 
 			on_computer_switch_changed()
