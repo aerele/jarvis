@@ -119,6 +119,9 @@ def org(user: str, doctypes: list[str]) -> dict:
 
 
 def _employee_of(user: str):
+	"""Her Employee row, read as her. No read right on Employee = none: the builder asks her."""
+	if not frappe.has_permission("Employee", "read", user=user):
+		return None
 	rows = frappe.get_list(
 		"Employee",
 		filters={"user_id": user},
