@@ -11,6 +11,7 @@ from pathlib import Path
 from threading import Event, Thread
 from unittest import TestCase
 
+from jarvis.tests._duckdb import close_default_connection
 from jarvis.tests.test_pcal_v2_duck_proofs_lock import (
 	WAIT_S,
 	_result,
@@ -28,6 +29,8 @@ WINDOW_QUERY = """
 	SELECT count(*), sum(i * row_num)
 	FROM (SELECT i, row_number() OVER (ORDER BY h) AS row_num FROM spill_input)
 """
+
+tearDownModule = close_default_connection
 
 
 class TestDuckSpillProofs(TestCase):
