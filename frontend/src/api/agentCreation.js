@@ -20,6 +20,7 @@ export const answer = (name, answers) => post("answer", { name, answers });
 // plan: [{key, when, enabled}], the routines the agent will run
 export const setPlan = (name, plan) => post("set_plan", { name, plan });
 // -> the url that signs the person in to `app`
+// -> {connector, label}: the row the shared sign-in helper (oauthSignin.signIn) signs in against
 export const connectUrl = (name, app) => post("connect_app", { name, app });
 export const runGate = (name) => post("run_gate", { name });
 // -> {created, agent, agent_name, gate} or {created: false, gate, setup}

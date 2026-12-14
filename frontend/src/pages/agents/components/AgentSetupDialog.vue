@@ -126,6 +126,7 @@
 </template>
 
 <script setup>
+import { signIn } from "@/components/settings/oauthSignin";
 // New agent: the setup flow in one Dialog, 6 steps. The server owns the setup row and its `step`;
 // every call returns the setup view and the dialog shows what it says. Progress is saved per step,
 // so closing and coming back resumes. Create asks the server, which runs the gate again.
@@ -305,19 +306,19 @@ async function onPlan(key, change) {
 	if (await act(api.setPlan, plan)) await act(api.runGate);
 }
 
-// Connect opens the sign-in in a new window; when this one gets the focus back, check again.
-async function onConnect(app) {
-	const win = window.open("", "_blank");
-	try {
-		const res = await api.connectUrl(setup.value.name, app);
-		const url = typeof res === "string" ? res : res && res.url;
-		if (win && url) win.location.href = url;
-		else if (url) window.open(url, "_blank");
-		window.addEventListener("focus", () => act(api.runGate), { once: true });
-	} catch (e) {
-		if (win) win.close();
-		fail(e);
-	}
+// Connect: the shared sign-in helper opens the tab (opener nulled), starts the vendor flow and
+// polls; when it is done the gate runs again.
+async function onConnect(row) {
+	const res = await signIn(
+		async () => {
+			if (row.connector) return row.connector;
+			const out = await api.connectUrl(setup.value.name, row.app);
+			return out && out.connector;
+		},
+		{ label: row.label }
+	);
+	if (res && res.status === "error") error.value = res.message;
+	await act(api.runGate);
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));

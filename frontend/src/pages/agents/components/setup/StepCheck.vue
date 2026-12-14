@@ -25,7 +25,7 @@
 						variant="solid"
 						:label="`Connect ${r.app_connect.label}`"
 						:loading="busy"
-						@click="emit('connect', r.app_connect.app)"
+						@click="emit('connect', r.app_connect)"
 					/>
 					<Button v-else-if="r.step" label="Answer" @click="emit('goto', r.step)" />
 				</div>
