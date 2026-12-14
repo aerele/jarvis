@@ -83,7 +83,12 @@ NOT_RENAMABLE = (
 	"Jarvis Physical Count",
 	"Jarvis User Preference",
 	"Jarvis Preference Suggestion",
+<<<<<<< HEAD
 	"Jarvis Pattern Use",
+=======
+	"Jarvis WhatsApp Message",
+	"Jarvis WhatsApp Template",
+>>>>>>> 3cbe549 (fix(whatsapp): register the WhatsApp doctypes and endpoints, drop the square focus)
 )
 
 NOT_RENAMABLE_CHILD = (
