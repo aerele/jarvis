@@ -266,6 +266,7 @@ class TestOffRowsAndLiveAddTo(PracticeCase):
 					"scope": "Shared",
 					"enabled": 1,
 					"base_url": "https://example.invalid/mcp",
+					"allowed_actions": [{"action": "search_threads", "allowed": 1, "read_only": 1, "destructive": 0}],
 				}
 			).insert(ignore_permissions=True)
 
