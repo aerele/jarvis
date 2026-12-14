@@ -1,6 +1,9 @@
 # PLAN-QUESTION: If the other side cannot be counted within the remaining budget,
 # leave its count unknown. A hidden or forbidden other side never blocks this list.
 
+import json
+import re
+import sqlite3
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
@@ -19,10 +22,14 @@ from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_ITEM, DOCT
 from jarvis.payment_calendar.open_index.keys import company_prefix
 from jarvis.payment_calendar.v2 import (
 	constants,
+	cursor,
 	due_book,
+	errors,
 	formats,
 	key_lists,
+	key_records,
 	lists,
+	masks,
 	month_book,
 	open_reads,
 	restricted,
@@ -32,6 +39,7 @@ from jarvis.payment_calendar.v2 import (
 from jarvis.payment_calendar.v2.args import validate
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
 from jarvis.payment_calendar.v2.updating import UpdatingSet
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_api_case import V2ApiCase
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
@@ -117,6 +125,252 @@ class TestListSource(TestCase):
 			self.assertEqual(list(source.execute(db, 1)), [[{"total": "1.20"}], [{"total": "2.30"}]])
 			db.sql.assert_called_once()
 			db.unbuffered_cursor.assert_not_called()
+
+
+class TestPartySort(TestCase):
+	def setUp(self):
+		self.company = "Company"
+		self.gate = pcal_gate.Gate(
+			self.company, "reader", {RECEIVABLE: "ok", PAYABLE: "forbidden"}, {}, False
+		)
+		self.snap = SimpleNamespace(
+			company=self.company, today=TODAY, state=None, open_state="ready", build_version=BUILD
+		)
+		self.db = sqlite3.connect(":memory:")
+		self.db.row_factory = sqlite3.Row
+		self.addCleanup(self.db.close)
+		self.db.execute(f"CREATE TABLE items ({', '.join(lists._COLUMNS)}, selected)")
+		self.master_mask = (pcal_gate.MaskedField("Supplier", "supplier_name", "Supplier", "Supplier Name"),)
+		self.enterContext(patch_local("session", frappe._dict(user=self.gate.actor)))
+		self.enterContext(patch_local("pcal_indexed_master_masks", {}))
+		self.enterContext(patch.object(frappe, "db", Mock(get_value=Mock(return_value="USD"))))
+		self.enterContext(patch.object(formats, "share_precision", return_value=2))
+		self.enterContext(patch.object(lists, "now_datetime", return_value=CLOCK))
+		self.enterContext(patch.object(cursor.secret, "derive", return_value=b"party-sort-test"))
+		self.enterContext(patch.object(lists, "_over_budget", return_value=False))
+		self.enterContext(patch.object(lists._ListRead, "examined_bound", return_value=2))
+		self.enterContext(
+			patch.object(
+				lists._ListRead,
+				"query",
+				return_value=("SELECT * FROM items WHERE selected", {"undated": "1900-01-01"}),
+			)
+		)
+		self.enterContext(patch.object(lists, "_rows_for_keys", side_effect=self.rows_for_keys))
+		self.enterContext(patch.object(month_book, "_select", side_effect=self.select))
+		self.enterContext(patch.object(lists.overview, "read_access", side_effect=self.read_access))
+		self.enterContext(patch.object(lists.overview, "read_candidates", return_value={}))
+		self.enterContext(
+			patch.object(pcal_gate, "_read_indexed_master_masks", side_effect=self.indexed_masks)
+		)
+		self.permission = self.enterContext(patch.object(pcal_gate, "party_master_masks", return_value=()))
+		self.add_party("Customer", "Visible")
+
+	def test_party_sort_refuses_every_page_with_a_masked_foreign_master(self):
+		self.add_party("Supplier", "!Foreign")
+		requests = []
+		for order in ("asc", "desc"):
+			first = self.read(order=order, page_size=1)
+			self.assertIsNotNone(first["next_cursor"])
+			requests.extend(
+				(order, size, token) for size, token in ((1, None), (1, first["next_cursor"]), (2, None))
+			)
+		self.permission.return_value = self.master_mask
+		for order, size, token in requests:
+			with self.subTest(order=order, page_size=size, last_page=token is not None):
+				self.assert_party_sort_masked(order=order, cursor=token, page_size=size)
+
+	def test_party_sort_ignores_masked_foreign_rows_outside_the_filter(self):
+		self.add_party("Supplier", "!Foreign", selected=False)
+		self.add_party("Customer", "A customer")
+		self.permission.return_value = self.master_mask
+		data = self.read()
+		self.assertEqual(data["sort"], "party")
+		self.assertEqual([row["party"] for row in data["rows"]], ["A customer", "Visible"])
+
+	def test_party_sort_refuses_a_foreign_row_added_after_the_mask_cache_read(self):
+		self.permission.return_value = self.master_mask
+		self.assertEqual(pcal_gate.indexed_master_masks(self.company, RECEIVABLE, BUILD), ())
+		self.add_party("Supplier", "!Foreign")
+		self.assertEqual(pcal_gate.indexed_master_masks(self.company, RECEIVABLE, BUILD), ())
+		self.assert_party_sort_masked(order="desc", page_size=1)
+		data = self.read(sort="date", page_size=2)
+		self.assertEqual(data["sort"], "date")
+		self.assertEqual(data["total"], 2)
+		self.assertIsNone(next(row for row in data["rows"] if row["party_type"] == "Supplier")["party"])
+
+	def test_party_sort_refuses_when_the_full_order_cannot_be_checked(self):
+		self.add_party("Supplier", "!Foreign")
+		self.permission.return_value = self.master_mask
+		with patch.object(constants, "DIRECT_LIST_MAX", 1):
+			self.assert_party_sort_masked(page_size=1)
+
+	def test_posting_party_sort_uses_key_list_when_over_direct_limit(self):
+		self.add_party("Customer", "Another customer")
+		self.db.execute("UPDATE items SET voucher_type = 'Sales Invoice'")
+		self.add_party("Supplier", "!Foreign", selected=False)
+		self.permission.return_value = self.master_mask
+		for over_budget in (False, True):
+			with (
+				self.subTest(over_budget=over_budget),
+				patch.object(constants, "DIRECT_LIST_MAX", 1),
+				patch.object(lists, "_over_budget", return_value=over_budget),
+				patch.object(lists, "_key_list_page", return_value=lists._Page()) as key_list,
+			):
+				data = self.read(kind="day", view="posting", date=DAY)
+				self.assertEqual(data["sort"], "party")
+				self.assertEqual(key_list.call_args.args[1:], ("party", "asc"))
+
+	def test_masked_date_and_outstanding_sorts_return_a_page(self):
+		self.permission.return_value = self.master_mask
+		# The mask cache was read before the foreign row arrived.
+		self.assertEqual(pcal_gate.indexed_master_masks(self.company, RECEIVABLE, BUILD), ())
+		self.add_party("Supplier", "!Foreign")
+		selection = {"kind": "day", "view": "due", "date": DAY, "page_size": 1}
+		hidden = {"outstanding": ["Journal Entry"], "posting_basis": ["Journal Entry"]}
+		candidates = {"receivable": {"el_placement": []}}
+		access = self.read_access(self.gate, BUILD)
+		access["receivable"]["hidden"] = hidden
+
+		with (
+			patch.object(lists.overview, "read_access", return_value=access),
+			patch.object(lists.overview, "read_candidates", return_value=candidates),
+			patch.object(lists._ListRead, "window", object()),
+			patch.object(
+				restricted._RestrictedRead, "book_state", return_value=lists.states.StateInfo("ready")
+			),
+			patch.object(restricted, "_open_snapshot", return_value=self.snap),
+			patch.object(restricted, "_sales_scope", return_value=(None, False)),
+			patch.object(
+				restricted, "visible_rows", side_effect=lambda _, side, rows, scope, **kw: (rows, False)
+			),
+		):
+			for sort in ("outstanding", "date"):
+				with self.subTest(sort=sort):
+					args = self.args(sort=sort, **selection)
+					read = self.restricted_read()
+					read.access = access
+					read.candidates = candidates
+					result, records = read.build_list(args)
+					result["stamp"] = [BUILD]
+					selected = key_records.page(
+						1, args.page_size, 2, lambda start, end: records[start : end + 1]
+					)
+					with patch.object(restricted, "_page_keys", return_value=selected):
+						delivered = restricted._deliver_list(
+							self.gate, args, TODAY, "key", b"", result, [BUILD], False
+						)
+					for data in (delivered, self.read(sort=sort, **selection)):
+						self.assertEqual((data["sort"], data["order"]), ("voucher", "asc"))
+						self.assertEqual(data["total"], 2)
+						self.assertEqual([row["voucher_no"] for row in data["rows"]], ["!Foreign"])
+						self.assertIsNone(data["rows"][0]["party"])
+
+	def test_restricted_build_refuses_before_ordering_and_packing_keys(self):
+		self.add_party("Supplier", "!Foreign")
+		self.permission.return_value = self.master_mask
+		read = self.restricted_read()
+		with (
+			patch.object(restricted, "_ordered_keys") as order,
+			self.assertRaises(errors.PartySortMasked),
+		):
+			read.build_list(self.args())
+		order.assert_not_called()
+
+	def test_restricted_result_without_party_types_queues_a_rebuild(self):
+		args = self.args()
+		result, _ = self.restricted_read().build_list(args)
+		result.pop("party_types")
+		self.permission.return_value = self.master_mask
+		self.assert_restricted_result_queues(args, result, [BUILD, 0, "", "", 0], [BUILD, 0, "", "", 0])
+
+	def test_restricted_party_sort_queues_a_rebuild_after_a_delta(self):
+		self.permission.return_value = self.master_mask
+		requests = [self.args(order=order) for order in ("asc", "desc")]
+		cached = [self.restricted_read().build_list(args)[0] for args in requests]
+		self.add_party("Supplier", "!Foreign")
+		for args, result in zip(requests, cached, strict=True):
+			with self.subTest(order=args.order):
+				self.assert_restricted_result_queues(
+					args, result, [BUILD, 0, "", "", 0], [BUILD, 0, CLOCK.isoformat(), "", 0]
+				)
+				with self.assertRaises(errors.PartySortMasked):
+					self.restricted_read().build_list(args)
+
+	def assert_restricted_result_queues(self, args, result, stored, current):
+		raw = json.dumps({**result, "stamp": stored}).encode()
+		with (
+			patch.object(frappe, "cache", Mock(get=Mock(return_value=raw))),
+			patch.object(restricted, "_data_stamp", return_value=current),
+			patch.object(restricted, "_admit") as admit,
+			patch.object(restricted, "_pending_payload", return_value={"state": "calculating"}),
+			patch.object(restricted, "_page_keys") as page_keys,
+		):
+			data = restricted._answer(self.gate, "get_list", args, TODAY, "key")
+		self.assertEqual(data["state"], "calculating")
+		admit.assert_called_once_with(self.gate, "get_list", args, "key")
+		page_keys.assert_not_called()
+
+	def assert_party_sort_masked(self, **kwargs):
+		with self.assertRaises(errors.PartySortMasked) as failure:
+			self.read(**kwargs)
+		self.assertEqual(
+			errors.envelope(failure.exception),
+			{"ok": False, "state": "invalid", "code": "party_sort_masked", "retryable": False},
+		)
+
+	def read(self, **kwargs):
+		return lists._read_list(self.gate, self.args(**kwargs), self.snap)
+
+	def args(self, **kwargs):
+		return validate(
+			"get_list",
+			company=self.company,
+			side="receivable",
+			**{"kind": "overdue_and_today", "sort": "party", **kwargs},
+		)
+
+	def restricted_read(self):
+		read = restricted._RestrictedRead.__new__(restricted._RestrictedRead)
+		read.gate = self.gate
+		read.snap = self.snap
+		read.candidates = {}
+		read.access = self.read_access(self.gate, BUILD)
+		read.head = Mock(return_value={"state": "ready", "access": read.access})
+		read.list_rows = lambda _: map(
+			frappe._dict, self.select("SELECT * FROM items WHERE selected", {}, as_dict=True)
+		)
+		return read
+
+	def add_party(self, master, party, *, selected=True):
+		self.db.execute(
+			"INSERT INTO items (row_id, row_kind, voucher_type, voucher_no, party_type, party, party_name, term_idx, selected) "
+			"VALUES (?, 'due', 'Journal Entry', ?, ?, ?, ?, 1, ?)",
+			(party, party, master, party, party, selected),
+		)
+
+	def select(self, sql, params, *, as_dict):
+		return [dict(row) for row in self.db.execute(re.sub(r"%\((\w+)\)s", r":\1", sql), params)]
+
+	def rows_for_keys(self, read, selected, *, allow_missing=False):
+		rows = self.select(*read.query(), as_dict=True)
+		by_key = {key_records.row_key(row): row for row in rows}
+		return [by_key[key] for key in selected]
+
+	def read_access(self, gate, version):
+		fields = pcal_gate.indexed_master_masks(gate.company, RECEIVABLE, version)
+		return {
+			"receivable": {
+				"status": "ok",
+				"masked": masks.field_payload(fields),
+				"hidden": {"party": ["Journal Entry"]} if fields else {},
+			}
+		}
+
+	def indexed_masks(self, company, side, build, conn):
+		if self.db.execute("SELECT 1 FROM items WHERE party_type = 'Supplier'").fetchone():
+			return self.permission.return_value
+		return ()
 
 
 class TestListLedger(V2ApiCase, TestCase):

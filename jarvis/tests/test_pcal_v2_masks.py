@@ -241,7 +241,7 @@ class TestMaskRules(TestCase):
 			self.assertEqual(
 				masks.hidden_map(gate, PAYABLE, gate.voucher_doctypes), {"posting_basis": [PAYROLL]}
 			)
-		masked_fields.assert_called_once_with(PAYABLE, voucher_doctypes=(PAYROLL,))
+		masked_fields.assert_called_once_with(PAYABLE, voucher_doctypes=(PAYROLL,), indexed_masks=())
 
 	def hidden(self, doctype, fieldname):
 		field = pcal_gate.MaskedField(doctype, fieldname, doctype, fieldname)

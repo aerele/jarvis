@@ -2,7 +2,7 @@
 # run heartbeats and keep the B14 ISO timestamp for queued_at.
 # PLAN-QUESTION: A restricted membership check must cover the whole side, even
 # for a one-day export. Check bounded batches of visible candidates only when a
-# membership field is masked. Refuse the export if a row gate fails.
+# membership field is masked. Fail the export if a row gate cannot complete.
 # PLAN-QUESTION: A poll still calls dispatch_next after an enqueue error, but
 # dispatch skips handouts for that turn. A later poll can retry the failed enqueue.
 
@@ -11,6 +11,7 @@
 import csv
 import json
 import os
+from collections import defaultdict
 from dataclasses import replace
 from datetime import timedelta
 from hashlib import md5
@@ -24,12 +25,13 @@ from uuid import uuid4
 import frappe
 from frappe import translate
 from frappe.core.doctype.file import file as file_controller
+from frappe.model.meta import Meta
 from frappe.utils.response import download_private_file
 from rq.timeouts import JobTimeoutException
 from werkzeug.exceptions import Forbidden
 from werkzeug.test import EnvironBuilder
 
-from jarvis.payment_calendar import api_v2, pcal_gate
+from jarvis.payment_calendar import access, api_v2, pcal_gate
 from jarvis.payment_calendar.open_index import metrics, purge
 from jarvis.payment_calendar.v2 import (
 	constants,
@@ -46,8 +48,8 @@ from jarvis.payment_calendar.v2 import (
 	snapshot,
 	updating,
 )
-from jarvis.payment_calendar.v2.args import validate
-from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
+from jarvis.payment_calendar.v2.args import Args, validate
+from jarvis.payment_calendar.v2.errors import LedgerScoped, TemporarilyUnavailable
 from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_api_case import V2ApiCase
@@ -81,6 +83,8 @@ class TestExportLanguage(TestCase):
 			patch.object(export_job, "refresh_actor_access"),
 			patch.object(export_job, "_ExportRun", return_value=run),
 			patch.object(export_job, "_record", return_value=record),
+			patch.object(frappe.permissions, "can_export", return_value=True),
+			patch.object(pcal_gate, "require_ledger"),
 			patch.object(metrics, "flush_alerts"),
 			patch.object(translate, "get_user_lang", side_effect={worker: "en", owner: "fr"}.get),
 			patch.object(
@@ -91,6 +95,7 @@ class TestExportLanguage(TestCase):
 		):
 			export_job.run_export(owner, "pcx-0000000000000001", {}, 1)
 			self.assertIn(b'"Total net"', headers[0])
+			run.complete.assert_called_once_with(0, "")
 			self.assertEqual(frappe.local.lang, "en")
 			self.assertEqual(frappe.session.user, worker)
 			self.assertNotIn("lang_resolved", job)
@@ -102,7 +107,7 @@ class TestExportLanguage(TestCase):
 		with (
 			patch.object(frappe, "local", SimpleNamespace(lang="en")),
 			patch.object(export_job, "_notice") as notice,
-			patch.object(metrics, "queue_alert"),
+			patch.object(metrics, "queue_alert") as alert,
 			patch.object(metrics, "flush_alerts"),
 			patch.object(translate, "get_user_lang", side_effect={owner: "fr"}.get),
 			patch.object(
@@ -112,6 +117,207 @@ class TestExportLanguage(TestCase):
 			export_job._failure_notice(owner, "", "internal_error")
 			notice.assert_called_once_with(owner, translated)
 			self.assertEqual(frappe.local.lang, "en")
+		alert.assert_called_once_with("export_failed", "", "internal_error")
+
+
+class TestExportRefusals(TestCase):
+	def setUp(self):
+		self.company = "Fixture"
+		self.user = "accountant@example.test"
+		self.run = MagicMock(terminal=False)
+		self.run.claim.return_value = "started"
+		self.run.user = self.user
+		self.run._finish.return_value = 1
+		fail = export_job._ExportRun.fail
+		self.run.fail.side_effect = lambda code, cause: fail(self.run, code, cause)
+		record = {"args": json.dumps({"company": self.company, **SELECTED}), "rows": "1"}
+		self.enterContext(patch.object(frappe, "local", SimpleNamespace(lang="en")))
+		self.enterContext(patch.object(frappe, "session", SimpleNamespace(user=self.user)))
+		self.enterContext(patch.object(frappe, "set_user"))
+		self.enterContext(patch.object(frappe, "set_user_lang"))
+		db = SimpleNamespace(rollback=Mock(), is_interface_error=lambda exc: False)
+		self.enterContext(patch.object(frappe, "db", db))
+		self.refresh = self.enterContext(patch.object(export_job, "refresh_actor_access"))
+		self.enterContext(patch.object(export_job, "_ExportRun", return_value=self.run))
+		self.enterContext(patch.object(export_job, "_record", return_value=record))
+		self.enterContext(patch.object(translate, "get_user_lang", return_value="en"))
+		self.enterContext(patch.object(translate, "get_all_translations", return_value={}))
+		self.enterContext(patch.object(metrics, "flush_alerts"))
+		self.notice = self.enterContext(patch.object(export_job, "_notice"))
+		self.alert = self.enterContext(patch.object(metrics, "queue_alert"))
+		self.line = self.enterContext(patch.object(metrics, "metrics_line"))
+
+	def run_export(self):
+		export_job.run_export(self.user, "pcx-0000000000000001", {}, 1)
+		self.run.publish.assert_not_called()
+
+	def test_ledger_scope_refusal_sends_notice_and_metric_without_failure_alert(self):
+		self.run.write.side_effect = LedgerScoped
+		self.run_export()
+		self.run._finish.assert_called_once_with(state="failed", code="ledger_scope", cause="ledger_scope")
+		self.alert.assert_not_called()
+		self.line.assert_called_once_with(
+			"export_refused", self.company, reason="LedgerScoped", cause="ledger_scope"
+		)
+		self.notice.assert_called_once_with(
+			self.user,
+			"Your User Permissions limit access to the ledger entries for this export. Ask your administrator.",
+		)
+
+	def test_invoice_export_refusal_reports_its_cause(self):
+		with patch.object(frappe.permissions, "can_export", return_value=False):
+			self.run.write.side_effect = lambda *_: export._check_invoice_export(PI)
+			self.run_export()
+		self.run._finish.assert_called_once_with(
+			state="failed", code="export_not_permitted", cause="invoice_export"
+		)
+		self.alert.assert_not_called()
+		self.line.assert_called_once_with(
+			"export_refused", self.company, reason="ExportNotPermitted", cause="invoice_export"
+		)
+		self.notice.assert_called_once_with(
+			self.user,
+			"You do not have permission to export this Payment Calendar list. Ask your administrator.",
+		)
+
+	def test_disabled_actor_is_a_refusal_before_reading_rows(self):
+		self.refresh.side_effect = access.refresh_actor_access
+		with patch.object(frappe, "db", Mock(**{"get_value.return_value": frappe._dict(enabled=False)})):
+			self.run_export()
+		self.run.write.assert_not_called()
+		self.assert_actor_refusal()
+
+	def test_lost_jarvis_role_is_a_refusal_before_publication(self):
+		self.refresh.side_effect = access.refresh_actor_access
+		account = frappe._dict(enabled=True, user_type="System User")
+		with (
+			patch.object(frappe, "db", Mock(**{"get_value.return_value": account})),
+			patch.object(frappe, "cache", Mock()),
+			patch.object(frappe, "clear_document_cache"),
+			patch.object(access, "require_jarvis_access", side_effect=[None, frappe.PermissionError]),
+			patch.object(export_job, "_begin_publication"),
+		):
+			self.run_export()
+		self.run.write.assert_called_once()
+		self.run.recheck.assert_not_called()
+		self.assert_actor_refusal()
+
+	def assert_actor_refusal(self):
+		self.run._finish.assert_called_once_with(
+			state="failed", code="export_not_permitted", cause="permission"
+		)
+		self.line.assert_called_once_with(
+			"export_refused", self.company, reason="ExportNotPermitted", cause="permission"
+		)
+		self.notice.assert_called_once_with(
+			self.user,
+			"You do not have permission to export this Payment Calendar list. Ask your administrator.",
+		)
+		self.alert.assert_not_called()
+
+	def test_refusal_metric_does_not_swallow_job_deadline(self):
+		self.run.write.side_effect = LedgerScoped
+		self.line.side_effect = JobTimeoutException
+		with self.assertRaises(JobTimeoutException):
+			self.run_export()
+
+	def test_failed_row_gate_in_restricted_prescan_sends_retry_notice_and_alert(self):
+		rows = export_job._ExportRows.__new__(export_job._ExportRows)
+		rows.gate = _gate(self.company)
+		rows.side = "Payable"
+		rows.scope = None
+		rows.voucher_doctypes = ()
+		rows.stream = Mock()
+		rows.check_heartbeat = Mock()
+		source = Mock()
+		source.execute.return_value = [[_row("PI-fixture")]]
+		self.run.write.side_effect = lambda *_: list(rows._prescan(source))
+		with (
+			patch.object(frappe, "has_permission", return_value=True),
+			patch.object(pcal_gate.permissions, "visible_names", side_effect=RuntimeError),
+			patch.object(frappe, "logger", return_value=Mock()),
+		):
+			self.run_export()
+		self.run._finish.assert_called_once_with(state="failed", code="temporarily_unavailable")
+		self.alert.assert_called_once_with("export_failed", self.company, "temporarily_unavailable")
+		self.line.assert_not_called()
+		self.notice.assert_called_once_with(self.user, "Payment Calendar export failed. Please try again.")
+
+	def test_unexpected_permission_error_remains_an_export_failure(self):
+		self.run.write.side_effect = frappe.PermissionError
+		self.run_export()
+		self.run._finish.assert_called_once_with(state="failed", code="internal_error")
+		self.alert.assert_called_once_with("export_failed", self.company, "internal_error")
+		self.line.assert_not_called()
+
+
+class TestExportWriteRetry(TestCase):
+	def setUp(self):
+		self.enterContext(patch.object(export_job, "_Heartbeat"))
+
+	def test_write_retries_only_once_before_creating_the_part(self):
+		run = export_job._ExportRun("export", "actor")
+		args = object()
+		with (
+			patch.object(run, "_write_snapshot", side_effect=TemporarilyUnavailable) as write,
+			patch.object(run.heartbeat, "check") as heartbeat,
+			patch.object(frappe, "db", SimpleNamespace(rollback=Mock())) as db,
+			self.assertRaises(TemporarilyUnavailable),
+		):
+			run.write(args, 1)
+		self.assertEqual(write.call_args_list, [call(args, 1)] * 2)
+		heartbeat.assert_called_once_with()
+		db.rollback.assert_called_once_with()
+
+	def test_write_does_not_retry_once_the_part_exists(self):
+		run = export_job._ExportRun("export", "actor")
+		run.part = Path("started.part")
+		with (
+			patch.object(run, "_write_snapshot", side_effect=TemporarilyUnavailable) as write,
+			patch.object(run.heartbeat, "check") as heartbeat,
+			self.assertRaises(TemporarilyUnavailable),
+		):
+			run.write(None, 1)
+		write.assert_called_once_with(None, 1)
+		heartbeat.assert_not_called()
+
+
+class TestExportSnapshotMasks(TestCase):
+	def test_restricted_export_checks_party_masks_on_the_snapshot_and_rows(self):
+		gate = _gate("Company")
+		args = Args(
+			company=gate.company, side="receivable", sort="outstanding", order="desc", currency="party"
+		)
+		snap = SimpleNamespace(company=gate.company, build_version=BUILD, open_state="ready")
+		conn = Mock()
+		field = pcal_gate.MaskedField("Supplier", "supplier_name", "Supplier", "Supplier Name")
+		read = SimpleNamespace(
+			side="Receivable",
+			invoice="Sales Invoice",
+			precision=2,
+			sort=Mock(return_value=("outstanding", "desc")),
+		)
+		row = _row("JE-fixture", JE)
+		source = SimpleNamespace(list_kind="due", execute=lambda *_: iter(([row],)))
+		for indexed in ((field,), ()):
+			with (
+				self.subTest(indexed=bool(indexed)),
+				patch.object(pcal_gate, "indexed_master_masks", return_value=indexed) as indexed_masks,
+				patch.object(pcal_gate, "party_master_masks", return_value=(field,)) as master_masks,
+				patch.object(pcal_gate, "mask_list", return_value=[]),
+				patch.object(pcal_gate, "indexed_voucher_types", return_value={JE}),
+				patch.object(export, "_check_invoice_export"),
+				patch.object(restricted, "sales_person_scope", return_value=None),
+				patch.object(restricted, "visible_rows", return_value=([row], False)),
+				patch.object(lists, "_ListRead", return_value=read),
+				patch.object(lists, "list_source", return_value=source),
+			):
+				export_rows = export_job._ExportRows(gate, args, snap, conn, False, check_heartbeat=Mock())
+				((cells,),) = export_rows.chunks()
+				indexed_masks.assert_called_once_with(gate.company, "Receivable", BUILD, conn=conn)
+				self.assertEqual(master_masks.call_args_list, [] if indexed else [call("Supplier")])
+				self.assertIsNone(cells[3])
+				self.assertEqual(export_rows.mask_metrics, {"route_reasons": ["masked_field"]})
 
 
 class _QueueCase(V2ApiCase):
@@ -183,7 +389,8 @@ class _QueueCase(V2ApiCase):
 		self.assertEqual(self.read(export_id, "state"), "failed")
 		self.assertEqual(self.read(export_id, "code"), code)
 		self.notice.assert_called_once()
-		self.assertEqual([entry.args[0] for entry in self.alert.call_args_list], ["export_failed"])
+		expected = [] if code in ("ledger_scope", "export_not_permitted") else ["export_failed"]
+		self.assertEqual([entry.args[0] for entry in self.alert.call_args_list], expected)
 
 
 class TestExportQueue(_QueueCase, TestCase):
@@ -612,22 +819,56 @@ class TestExportWorker(_FileCase, TestCase):
 			"SET SESSION net_write_timeout = %s", (constants.EXPORT_TIMEOUT_S,)
 		)
 
-	def test_new_voucher_type_in_stream_checked_and_refused(self):
-		self.control.fetchmany.side_effect = self.one_chunk(_row("JE-fixture", "Journal Entry"))
-		self.can_export.side_effect = lambda doctype: doctype == PI
-		self.assert_failed(self.run_export(), "export_not_permitted")
-		self.can_export.assert_any_call("Journal Entry")
-		self.assertEqual(list(self.temp_stage.iterdir()), [])
-
-	def test_worker_rechecks_export_right_for_written_voucher_type(self):
+	def test_job_exports_visible_journal_with_invoice_export_permission(self):
+		self.types.return_value = [frappe._dict(voucher_type=JE)]
 		self.control.fetchmany.side_effect = self.one_chunk(_row("JE-fixture", JE))
 		self.entry.return_value = replace(self.gate, voucher_doctypes=(JE,))
+		self.can_export.side_effect = lambda doctype: doctype == PI
+		export_id = self.run_export()
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		self.assertIn(b"JE-fixture", self.path_for(export_id).read_bytes())
+		self.can_export.assert_any_call(PI)
+
+	def test_new_voucher_type_in_stream_passes_the_row_gate_without_export_permission(self):
+		self.control.fetchmany.side_effect = self.one_chunk(_row("JE-fixture", JE))
+		self.can_export.side_effect = lambda doctype: doctype == PI
+		with patch.object(
+			pcal_gate, "visible", side_effect=lambda _, names, **kw: (set(names), False)
+		) as gate:
+			export_id = self.run_export()
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		self.assertIn(b"JE-fixture", self.path_for(export_id).read_bytes())
+		gate.assert_any_call(JE, {"JE-fixture"}, need_read=True, raise_on_failure=True)
+		self.can_export.assert_any_call(PI)
+
+	def test_unrestricted_worker_refuses_if_invoice_export_was_removed_before_start(self):
+		self.can_export.return_value = False
+		with patch.object(metrics, "metrics_line") as line:
+			self.assert_failed(self.run_export(), "export_not_permitted")
+		self.open.assert_not_called()
+		self.control.fetchmany.assert_not_called()
+		self.can_export.assert_called_once_with(PI)
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+		line.assert_called_once_with(
+			"export_refused", self.company, reason="ExportNotPermitted", cause="invoice_export"
+		)
+		self.notice.assert_called_once_with(
+			self.user,
+			"You do not have permission to export this Payment Calendar list. Ask your administrator.",
+		)
+
+	def test_worker_rechecks_invoice_export_before_publication(self):
+		self.types.return_value = [frappe._dict(voucher_type=JE)]
+		self.control.fetchmany.side_effect = self.one_chunk(_row("JE-fixture", JE))
+		self.entry.return_value = replace(self.gate, voucher_doctypes=(JE,))
+		self.can_export.side_effect = lambda doctype: doctype == PI
 		write = export_job._ExportRun.write
 
 		def remove_export_right(run, args, estimated):
 			count = write(run, args, estimated)
 			self.assertEqual(count, 1)
-			self.can_export.side_effect = lambda doctype: doctype != JE
+			self.can_export.side_effect = None
+			self.can_export.return_value = False
 			return count
 
 		with (
@@ -636,7 +877,7 @@ class TestExportWorker(_FileCase, TestCase):
 		):
 			self.assert_failed(self.run_export(), "export_not_permitted")
 			publish.assert_not_called()
-		self.assertEqual([call.args[0] for call in self.can_export.call_args_list].count(JE), 2)
+		self.assertEqual(self.can_export.call_args_list, [call(PI), call(PI)])
 		self.assertEqual(list(self.temp_stage.iterdir()), [])
 
 	def company_party_gate(self, allowed_companies, read_values, *, book_party=None):
@@ -650,20 +891,34 @@ class TestExportWorker(_FileCase, TestCase):
 		self.enterContext(
 			patch.object(pcal_gate, "get_server_script_map", return_value={"permission_query": {}})
 		)
-		self.enterContext(
-			patch.object(
-				pcal_gate,
-				"_company_link_fields",
-				side_effect=lambda doctype: ("company",) if doctype in ("Employee", book_party) else (),
+		if book_party:
+			field = frappe._dict(fieldname="custom_pcal_company", options="Company")
+			get_link_fields = Meta.get_link_fields
+
+			def party_links(meta):
+				if meta.name in ("Customer", "Supplier"):
+					return [field] if meta.name == book_party else []
+				return get_link_fields(meta)
+
+			self.enterContext(patch_local("request_cache", defaultdict(dict)))
+			self.enterContext(patch.object(Meta, "get_link_fields", party_links))
+		else:
+			self.enterContext(
+				patch.object(
+					pcal_gate,
+					"_company_link_fields",
+					side_effect=lambda doctype: ("company",) if doctype == "Employee" else (),
+				)
 			)
-		)
 		permissions = self.enterContext(
 			patch.object(
 				pcal_gate,
 				"get_user_permissions",
-				side_effect=lambda user: {"Company": [{"doc": company} for company in allowed_companies]}
-				if user == self.gate.actor
-				else {},
+				side_effect=lambda user: (
+					{"Company": [{"doc": company} for company in allowed_companies]}
+					if user == self.gate.actor
+					else {}
+				),
 			)
 		)
 
@@ -689,7 +944,7 @@ class TestExportWorker(_FileCase, TestCase):
 			* 2
 		)
 
-		def check_visible(doctype, names):
+		def check_visible(doctype, names, **kwargs):
 			rollback.assert_called_once_with()
 			return (set(names) - {"PI-foreign"} if doctype == "Employee" else set(names), False)
 
@@ -702,7 +957,9 @@ class TestExportWorker(_FileCase, TestCase):
 		with self.path_for(export_id).open(encoding="utf-8-sig", newline="") as exported:
 			_, row = csv.reader(exported)
 		self.assertEqual(row[0], "PI-visible")
-		visible.assert_any_call("Employee", {"PI-visible", "PI-foreign"})
+		visible.assert_any_call(
+			"Employee", {"PI-visible", "PI-foreign"}, need_read=False, raise_on_failure=True
+		)
 		permissions.assert_called_once_with(self.gate.actor)
 		self.assertEqual(sum("JOIN `tabEmployee`" in args.args[0] for args in read.call_args_list), 1)
 
@@ -726,9 +983,7 @@ class TestExportWorker(_FileCase, TestCase):
 			export_id = self.run_export()
 		self.assertEqual(self.read(export_id, "state"), "failed")
 		self.assertEqual(self.read(export_id, "code"), "export_not_permitted")
-		self.assertEqual(
-			[entry.args[0] for entry in self.alert.call_args_list], ["permission_drift", "export_failed"]
-		)
+		self.assertEqual([entry.args[0] for entry in self.alert.call_args_list], ["permission_drift"])
 		log.assert_any_call(
 			"export_gate_refused", self.company, route_reasons=[pcal_gate.DRIFT, pcal_gate.EVALUATOR_ERROR]
 		)
@@ -752,13 +1007,13 @@ class TestExportWorker(_FileCase, TestCase):
 		with patch.object(
 			pcal_gate,
 			"visible",
-			side_effect=lambda doctype, names: (set() if doctype == "Supplier" else set(names), False),
+			side_effect=lambda doctype, names, **kw: (set() if doctype == "Supplier" else set(names), False),
 		) as visible:
 			export_id = self.run_export()
 		self.assertEqual(self.read(export_id, "state"), "complete")
 		self.assertEqual(self.read(export_id, "rows"), "0")
 		self.assertTrue(self.path_for(export_id).is_file())
-		visible.assert_any_call("Supplier", {"PI-foreign"})
+		visible.assert_any_call("Supplier", {"PI-foreign"}, need_read=False, raise_on_failure=True)
 		permissions.assert_called_once_with(self.gate.actor)
 		self.assertFalse(any("JOIN" in args.args[0] for args in read.call_args_list))
 
@@ -773,7 +1028,9 @@ class TestExportWorker(_FileCase, TestCase):
 				)
 				self.can_export.reset_mock()
 				with patch.object(
-					pcal_gate, "visible", side_effect=lambda _, names: (set(names) - {"JE-hidden"}, False)
+					pcal_gate,
+					"visible",
+					side_effect=lambda _, names, **kw: (set(names) - {"JE-hidden"}, False),
 				):
 					export_id = self.run_export()
 				self.assertEqual(self.read(export_id, "state"), "complete")
@@ -781,7 +1038,7 @@ class TestExportWorker(_FileCase, TestCase):
 				with self.path_for(export_id).open(encoding="utf-8-sig", newline="") as exported:
 					_, row = csv.reader(exported)
 				self.assertEqual(row[0], "PI-visible")
-				self.assertEqual(self.can_export.call_args_list, [call(PI), call(PI)])
+				self.can_export.assert_any_call(PI)
 
 	def test_restricted_export_sort_ignores_hidden_types(self):
 		self.route.return_value = False, ["row_scope"]
@@ -791,7 +1048,7 @@ class TestExportWorker(_FileCase, TestCase):
 		self.control.fetchmany.side_effect = self.one_chunk(_row("PI-visible"), _row("JE-hidden", JE)) * 2
 		with (
 			patch.object(
-				pcal_gate, "visible", side_effect=lambda _, names: (set(names) - {"JE-hidden"}, False)
+				pcal_gate, "visible", side_effect=lambda _, names, **kw: (set(names) - {"JE-hidden"}, False)
 			),
 			patch.object(masks, "effective_sort", wraps=masks.effective_sort) as effective_sort,
 		):
@@ -799,20 +1056,24 @@ class TestExportWorker(_FileCase, TestCase):
 		self.assertEqual(self.read(export_id, "state"), "complete")
 		effective_sort.assert_called_once()
 		self.assertEqual(effective_sort.call_args.args[:4], ("party", "desc", {}, {PI}))
-		self.hidden.assert_any_call(self.gate, "Payable", [PI])
-		self.assertEqual(self.can_export.call_args_list, [call(PI), call(PI)])
+		with self.path_for(export_id).open(encoding="utf-8-sig", newline="") as exported:
+			_, row = csv.reader(exported)
+		self.assertEqual(row[0], "PI-visible")
+		self.can_export.assert_any_call(PI)
 
-	def test_restricted_visible_journal_without_export_permission_fails(self):
+	def test_restricted_visible_journal_exports_with_invoice_export_permission(self):
 		self.route.return_value = False, ["row_scope"]
 		self.types.return_value = [frappe._dict(voucher_type=JE)]
 		self.can_export.side_effect = lambda doctype: doctype != JE
 		self.control.fetchmany.side_effect = self.one_chunk(_row("JE-visible", JE)) * 2
-		with patch.object(pcal_gate, "visible", side_effect=lambda _, names: (set(names), False)) as visible:
+		with patch.object(
+			pcal_gate, "visible", side_effect=lambda _, names, **kw: (set(names), False)
+		) as visible:
 			export_id = self.run_export()
-		self.assert_failed(export_id, "export_not_permitted")
-		visible.assert_any_call(JE, {"JE-visible"})
-		self.assertEqual(self.can_export.call_args_list, [call(PI), call(JE)])
-		self.assertEqual(list(self.temp_stage.iterdir()), [])
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		self.assertIn(b"JE-visible", self.path_for(export_id).read_bytes())
+		visible.assert_any_call(JE, {"JE-visible"}, need_read=True, raise_on_failure=True)
+		self.can_export.assert_any_call(PI)
 
 	def test_restricted_empty_export_requires_invoice_export_permission(self):
 		self.route.return_value = False, ["row_scope"]
@@ -823,6 +1084,23 @@ class TestExportWorker(_FileCase, TestCase):
 		self.control.fetchmany.assert_not_called()
 		self.assertEqual(list(self.temp_stage.iterdir()), [])
 
+	def test_restricted_export_uses_the_snapshot_voucher_rule_for_overlapping_party_types(self):
+		self.route.return_value = False, ["row_scope"]
+		self.control.fetchmany.side_effect = self.one_chunk(_row("PI-fixture", party_type="Note")) * 2
+
+		def visible(doctype, names, *, need_read, raise_on_failure):
+			return (set(), True) if doctype == "Note" and need_read else (set(names), False)
+
+		with (
+			patch.object(
+				pcal_gate, "indexed_voucher_types", return_value=frozenset({"Note"})
+			) as voucher_types,
+			patch.object(pcal_gate, "visible", side_effect=visible),
+		):
+			self.assert_failed(self.run_export(), "export_not_permitted")
+		voucher_types.assert_called_once_with(self.company, BUILD, conn=self.stream)
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+
 	def test_restricted_export_checks_heartbeat_during_prescan(self):
 		self.route.return_value = False, ["row_scope"]
 		self.control.fetchmany.side_effect = [[_row("PI-first")], [_row("PI-next")], []]
@@ -831,7 +1109,9 @@ class TestExportWorker(_FileCase, TestCase):
 			patch.object(export_job, "_Heartbeat") as heartbeat,
 			patch.object(export_job._ExportRun, "_write_csv") as write_csv,
 			patch.object(
-				restricted, "visible_rows", side_effect=lambda _company, _side, batch, _scope: (batch, False)
+				restricted,
+				"visible_rows",
+				side_effect=lambda _company, _side, batch, _scope, **kw: (batch, False),
 			),
 		):
 			heartbeat.return_value.check.side_effect = [None, export_job._StopRun]
@@ -1005,7 +1285,7 @@ class TestExportWorker(_FileCase, TestCase):
 		self.control.fetchmany.side_effect = self.one_chunk(row, hidden_row) * 2
 		with (
 			patch.object(restricted, "sales_person_scope", return_value=scope) as sales_scope,
-			patch.object(pcal_gate, "visible", side_effect=lambda _, names: (set(names), False)),
+			patch.object(pcal_gate, "visible", side_effect=lambda _, names, **kw: (set(names), False)),
 		):
 			path = self.path_for(self.run_export())
 		sales_scope.assert_called_once_with(self.user)
