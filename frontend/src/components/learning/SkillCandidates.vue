@@ -142,8 +142,8 @@
 
 <script setup>
 // SkillCandidates - Review tab > "Skill candidates": organisation-level
-// Behavioural Learning findings waiting for a decision (customer/supplier
-// findings are never candidates). One
+// Behavioural Learning findings waiting for a decision (auto-fill findings live in
+// Review > Auto-filling; customer/supplier findings are never candidates). One
 // click "Apply to skills" approves and applies; "Reject" rejects. Past decisions
 // show under History, only when asked for.
 import { ref, reactive, onMounted, watch } from "vue";

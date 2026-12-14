@@ -1106,6 +1106,10 @@ def _dispatch_from_session(
 				):
 					result = _run_tool(tool, parsed_args, conversation=conv)
 				run_ms = int((time.monotonic() - started_ms) * 1000)
+				if tool == "get_creation_context":
+					from jarvis.learning import copy_source
+
+					copy_source.remember(conv, result)
 			except Exception as exc:
 				# A tool that raised past _run_tool's envelope translation is a real
 				# fault; try to leave an honest step saying the attempt happened and
@@ -5420,6 +5424,23 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# invite an approve-a-NEVER-tool click. A NEVER first write parks as an ordinary
 		# card with no run offer.
 		# Never on a structure card: confirming it must not also open an approved run.
+		# Behavioural Learning fills (jarvis.learning.draft_fills): a proposed create of a
+		# supported doctype gets its empty fields filled from past-data findings, HERE,
+		# before the trial run and the seal, so the trial validates the filled values, the
+		# seal covers them and Confirm writes them. The card carries the markers
+		# ("From pattern") and the suggest-only values. Never in a shared chat (the
+		# drafter and the confirmer can differ) or on a structure write. Never raises.
+		_pattern_filled, _pattern_suggested, _pattern_matched = [], [], []
+		if tool == "create_doc" and not _guarded and not shared_permit:
+			from jarvis.learning import draft_fills
+
+			draft_filled = frappe.flags.get("jarvis_draft_pattern_filled")
+			if draft_filled is not None:
+				_pattern_filled = list(draft_filled)
+			else:
+				args, _pattern_filled, _pattern_suggested, _pattern_matched = draft_fills.apply_to_create(
+					args, conv, frappe.session.user
+				)
 		skill_docname, skill_slug = (
 			_resolve_approve_run_offer(conv)
 			if tool in _SKILL_AUTORUN_COVERED and not _guarded and not shared_permit
@@ -5508,6 +5529,29 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				# On the card BEFORE it is parked, so the seal's card hash covers it.
 				if draft_card.attach(card, tool, args, preview.get("would")):
 					draft_for_model = card["draft"]
+			if tool == "create_doc" and not _guarded and not shared_permit and isinstance(card, dict):
+				_copied = draft_fills.copied_note(
+					args.get("doctype"),
+					args.get("values"),
+					conv,
+					frappe.session.user,
+					[*_pattern_filled, *_pattern_suggested, *_pattern_matched],
+				)
+				if _copied:
+					card["copied_from"] = _copied
+			if isinstance(card, dict) and (_pattern_filled or _pattern_suggested or _pattern_matched):
+				# Also before the park: the seal covers the markers like the values.
+				card["pattern_fills"] = _pattern_filled
+				card["pattern_suggestions"] = _pattern_suggested
+				card["pattern_matches"] = _pattern_matched
+				# Track each filled value against the document that gets saved
+				# (kept or changed: a change may silently forget the pattern).
+				draft_fills.record_uses(
+					args.get("doctype"),
+					args.get("values") or {},
+					[*_pattern_filled, *_pattern_matched],
+					conv,
+				)
 			preview["card"] = card
 			if _merge_note and isinstance(card, dict):
 				# What the merge left out (rows with no valid address, repeated addresses,

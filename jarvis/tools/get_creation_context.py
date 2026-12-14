@@ -74,9 +74,15 @@ _MAX_VALUE_FIELDS = 40  # cap header fields echoed per similar record
 def get_creation_context(
 	doctype: str,
 	context: dict | str | None = None,
-	limit: int = 5,
+	limit: int = 1,
 ) -> dict:
 	"""Field map + the most similar existing records, to decide a create from.
+
+	``limit`` defaults to 1: the newest similar record, in full, is enough to
+	learn the shape, and Behavioural Learning fills the values it has learned
+	(``jarvis.learning.draft_fills``) into empty fields, and suggests it where a
+	value copied from that record differs.
+	Ask for more only when one record is not enough.
 
 	``context`` is what the agent already knows about the record - keyed by
 	fieldname where possible (``{"customer": "Acme"}``, ``{"item_group":
