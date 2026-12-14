@@ -146,11 +146,8 @@ def propose_parts(name: str, day_text: str = "") -> dict:
 	doc.day_text = text
 	activity = (_profile(user).get("activity") or {}).get("doctypes") or {}
 	ranked = sorted(activity.items(), key=lambda kv: -cint((kv[1] or {}).get("made")))
-	wanted = [dt for dt, a in ranked if cint((a or {}).get("made")) > 0]
-	words = text.lower()
-	for dt, title in DAY_WORDS.items():
-		if dt not in wanted and (dt.lower() in words or title.lower() in words) and dt in activity:
-			wanted.append(dt)
+	named = _named_doctypes(user, text, activity)
+	wanted = named + [dt for dt, a in ranked if cint((a or {}).get("made")) > 0 and dt not in named]
 	have = {r.work_part for r in doc.work_parts}
 	for dt in wanted[:MAX_PARTS]:
 		part = _ensure_part(user, dt, activity.get(dt) or {})
@@ -159,6 +156,38 @@ def propose_parts(name: str, day_text: str = "") -> dict:
 			have.add(part)
 	_advance(doc, 3 if doc.work_parts else 2)
 	plan.refresh(doc)
+	doc.save()
+	return view(name)
+
+
+def _plural(word: str) -> str:
+	return word[:-1] + "ies" if word.endswith("y") else word + "s"
+
+
+def _named_doctypes(user: str, text: str, activity: dict) -> list[str]:
+	"""DocTypes her day text names (the DocType's own name, its plural, or its everyday word),
+	even with no records of hers. Without records she needs the right to create one."""
+	words = text.lower()
+	if not words:
+		return []
+	known = [*activity, *DAY_WORDS, *lookup.candidate_doctypes(user, [])]
+	out: list[str] = []
+	for dt in dict.fromkeys(known):
+		singular = dt.lower()
+		spoken = (singular, _plural(singular), (DAY_WORDS.get(dt) or "").lower())
+		if dt in out or not any(w and w in words for w in spoken):
+			continue
+		if cint((activity.get(dt) or {}).get("made")) or (
+			frappe.db.exists("DocType", dt) and frappe.has_permission(dt, "create", user=user)
+		):
+			out.append(dt)
+	return out
+
+
+def save_day(name: str, day_text: str = "") -> dict:
+	"""Keep what she typed about her day, nothing else, so a resume brings it back."""
+	doc = load(name)
+	doc.day_text = (day_text or "").strip()[:MAX_DAY_TEXT]
 	doc.save()
 	return view(name)
 
@@ -228,13 +257,38 @@ def match(name: str) -> dict:
 	doc = load(name)
 	user = doc.owner_user
 	doctypes = {_part_doctype(r.work_part) for r in doc.work_parts if cint(r.included)}
-	covering = _agents_covering(user, doctypes)
-	return {**view(name), "offers": {"agents": covering, "templates": builder_template_use.listed(user)}}
+	return {
+		**view(name),
+		"offers": {"agents": _owned_agents(user, doctypes), "templates": builder_template_use.listed(user)},
+	}
+
+
+def choose_agent(name: str, agent: str = "") -> dict:
+	""""Add to an existing agent": her own agent that gets these work parts and routines instead of
+	a new one. An empty ``agent`` clears the choice. Picking one drops any template."""
+	doc = load(name)
+	user = doc.owner_user
+	answers = _json(doc.answers_json)
+	if agent:
+		if frappe.db.get_value("Jarvis User Agent", agent, "owner") != user:
+			frappe.throw(_("This agent was not found, or it belongs to someone else."), frappe.PermissionError)
+		answers["add_to"] = agent
+		doc.template = ""
+	else:
+		answers.pop("add_to", None)
+	doc.answers_json = json.dumps(answers)
+	_advance(doc, 5)
+	doc.save()
+	return view(name)
 
 
 def choose_template(name: str, template: str = "") -> dict:
 	doc = load(name)
 	doc.template = (template or "").strip()[:200]
+	if doc.template:
+		answers = _json(doc.answers_json)
+		if answers.pop("add_to", None):
+			doc.answers_json = json.dumps(answers)
 	_advance(doc, 5)
 	doc.save()
 	return view(name)
@@ -339,8 +393,16 @@ def _profile(user: str) -> dict:
 def _profile_view(user: str) -> dict:
 	p = _profile(user)
 	org = p.get("org") or {}
+	activity = p.get("activity") or {}
 	return {
 		"org": {"roles": own_roles(user)},
+		"activity": {
+			"days": activity.get("days") or lookup.WINDOW_DAYS,
+			"doctypes": {
+				dt: {k: (a or {}).get(k) or ({} if k == "top_parties" else 0) for k in ("made", "changed", "top_parties")}
+				for dt, a in (activity.get("doctypes") or {}).items()
+			},
+		},
 		"employee": org.get("employee") or {},
 		"managers": org.get("managers") or [],
 		"looked_up_at": str(p.get("looked_up_at") or ""),
@@ -355,7 +417,9 @@ def own_roles(user: str) -> list[str]:
 
 
 def _ensure_part(user: str, doctype: str, activity: dict) -> str:
-	"""Her personal work part for ``doctype``: the existing one, or a new draft with evidence."""
+	"""Her personal work part for ``doctype``: the existing one, or a new draft with evidence.
+	Either way it carries its flow (Workflow or docstatus) with defaults, so step 3 has its
+	timeline before she answers anything."""
 	key = frappe.scrub(doctype)[:60]
 	existing = frappe.db.get_value(PART, {"person": user, "part_key": key}, "name")
 	evidence = {
@@ -366,6 +430,7 @@ def _ensure_part(user: str, doctype: str, activity: dict) -> str:
 	}
 	if existing:
 		frappe.db.set_value(PART, existing, "evidence_json", json.dumps(evidence))
+		_prime_flow(own_part(existing), user)
 		return existing
 	doc = frappe.get_doc(
 		{
@@ -381,7 +446,18 @@ def _ensure_part(user: str, doctype: str, activity: dict) -> str:
 	)
 	doc.flags.ignore_permissions = True  # System Manager-only DocType; the row is the session person's own
 	doc.insert()
+	_prime_flow(doc, user)
 	return doc.name
+
+
+def _prime_flow(part, user: str) -> None:
+	"""Read the DocType's flow into the part. Every step starts as "never" (the agent does
+	nothing until she says so) and shows in the timeline with its chooser. Rows she already
+	answered stay as they are."""
+	flows.overlay_transitions(part, flows.read_flow(part.doctype_name))
+	_ensure_nodes(part)
+	part.flags.ignore_permissions = True
+	part.save()
 
 
 def _edit_part(work_part: str, edits: dict) -> None:
@@ -506,3 +582,35 @@ def _agents_covering(user: str, doctypes: set) -> list[dict]:
 		hit.setdefault(r.parent, set()).add(r.doctype_name)
 	names = {a.name: a.agent_name for a in mine}
 	return [{"agent": a, "agent_name": names[a], "doctypes": sorted(d)} for a, d in hit.items()]
+
+
+def _owned_agents(user: str, doctypes: set) -> list[dict]:
+	"""Every agent she owns with the DocTypes its linked work parts cover. Those that cover
+	this setup's DocTypes come first (``fits``)."""
+	mine = frappe.get_list("Jarvis User Agent", filters={"owner": user}, fields=["name", "agent_name"], order_by="creation asc")
+	if not mine:
+		return []
+	part = frappe.qb.DocType(PART)
+	link = frappe.qb.DocType("Jarvis User Agent Work Part")
+	rows = (
+		frappe.qb.from_(link)
+		.join(part)
+		.on(part.name == link.work_part)
+		.select(link.parent, part.doctype_name)
+		.where(link.parent.isin([a.name for a in mine]))
+		.where(link.parenttype == "Jarvis User Agent")
+		.run(as_dict=True)
+	)
+	covers: dict[str, set] = {}
+	for r in rows:
+		covers.setdefault(r.parent, set()).add(r.doctype_name)
+	out = [
+		{
+			"name": a.name,
+			"agent_name": a.agent_name,
+			"covers": sorted(covers.get(a.name, ())),
+			"fits": bool(covers.get(a.name, set()) & doctypes),
+		}
+		for a in mine
+	]
+	return sorted(out, key=lambda o: not o["fits"])

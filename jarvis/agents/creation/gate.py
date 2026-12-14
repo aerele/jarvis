@@ -25,14 +25,13 @@ def check(setup_doc) -> dict:
 	answers = engine._json(setup_doc.answers_json)
 	identity = engine._json(setup_doc.identity_json)
 	hard = [
-		_g0_basic(user, identity),
-		_g1_purpose(parts),
+		_g0_basic(user, identity, answers),
 		_g6_never(answers),
 		_g7_approver(parts),
 		_g8_template(setup_doc, identity, answers),
 		*_apps_connected(rows),
 	]
-	fix = [_g2_rights(user, parts), _g3_data(parts), _g5_honest(parts), _g9_duplicate(user, parts)]
+	fix = [_g1_purpose(parts), _g2_rights(user, parts), _g3_data(parts), _g5_honest(parts), _g9_duplicate(user, parts, answers)]
 	for item in (*hard, *fix):
 		item["step"] = STEP_OF.get(item["id"].split(":")[0], engine.FINAL_STEP)
 	passed = all(item["ok"] for item in hard)
@@ -48,8 +47,12 @@ def check(setup_doc) -> dict:
 STEP_OF = {"G0": 5, "G1": 3, "G6": 5, "G7": 3, "G8": 4, "APPS": 6, "G2": 3, "G3": 2, "G5": 3, "G9": 2}
 
 
-def _item(check_id: str, ok: bool, words: str) -> dict:
-	return {"id": check_id, "code": check_id, "ok": bool(ok), "words": words, "message": words}
+def _item(check_id: str, ok: bool, words: str, quiet: bool = False) -> dict:
+	"""``quiet`` marks an ok row that says nothing worth showing: the screen hides it."""
+	item = {"id": check_id, "code": check_id, "ok": bool(ok), "words": words, "message": words}
+	if quiet:
+		item["quiet"] = True
+	return item
 
 
 def _info(parts: list) -> list[dict]:
@@ -71,7 +74,7 @@ def _apps_connected(rows: list) -> list[dict]:
 	"""Every app an ENABLED plan row needs is signed in for the owner (hard)."""
 	needed = plan.enabled_apps(rows)
 	if not needed:
-		return [_item("APPS", True, _("No app sign-in is needed."))]
+		return [_item("APPS", True, _("No app sign-in is needed."), quiet=True)]
 	missing = plan.missing_apps(rows)
 	if not missing:
 		return [_item("APPS", True, _("Every app it needs is connected."))]
@@ -85,10 +88,13 @@ def _apps_connected(rows: list) -> list[dict]:
 
 
 # -- HARD ---------------------------------------------------------------------- #
-def _g0_basic(user: str, identity: dict) -> dict:
-	"""Name given and free, under the agent limit."""
+def _g0_basic(user: str, identity: dict, answers: dict) -> dict:
+	"""Name given and free, under the agent limit. Adding to her own agent makes no new one."""
 	from jarvis.agents import agent_names
 	from jarvis.chat import user_agents
+
+	if answers.get("add_to"):
+		return _item("G0", True, _("The work is added to an agent you already have."), quiet=True)
 
 	name = (identity.get("agent_name") or "").strip()
 	if not name:
@@ -106,15 +112,18 @@ def _g0_basic(user: str, identity: dict) -> dict:
 def _g1_purpose(parts: list) -> dict:
 	helps = [p for p in parts if any(t.agent_may != "never" for t in p.transitions)]
 	if not helps:
-		return _item("G1", False, _("Pick at least one work part and one step the agent helps with."))
+		# Never blocks: an agent with no step still works in chat (no routines).
+		return _item("G1", False, _("Your agent has no step to help with yet."))
 	return _item("G1", True, _("It helps with: {0}.").format(", ".join(p.title for p in helps)))
 
 
 def _g6_never(answers: dict) -> dict:
+	if answers.get("add_to"):
+		return _item("G6", True, _("The agent keeps its own rules."), quiet=True)
 	never = answers.get("never") or []
 	if len(never) < NEVER_DOS_MIN or not answers.get("never_confirmed"):
 		return _item("G6", False, _("Confirm what the agent must never do."))
-	return _item("G6", True, _("Never-dos confirmed ({0}).").format(len(never)))
+	return _item("G6", True, _("Never rules confirmed"))
 
 
 def _g7_approver(parts: list) -> dict:
@@ -132,7 +141,7 @@ def _g7_approver(parts: list) -> dict:
 def _g8_template(setup_doc, identity: dict, answers: dict) -> dict:
 	"""Every template blank answered (``use.missing``) and no make problem (``use.problems``)."""
 	if not setup_doc.template:
-		return _item("G8", True, _("No template: nothing to fill."))
+		return _item("G8", True, _("No template: nothing to fill."), quiet=True)
 	from jarvis.agents import builder_template_use
 
 	spec = {
@@ -180,7 +189,9 @@ def _g5_honest(parts: list) -> dict:
 	return _item("G5", True, _("Every step it helps with can run."))
 
 
-def _g9_duplicate(user: str, parts: list) -> dict:
+def _g9_duplicate(user: str, parts: list, answers: dict) -> dict:
+	if answers.get("add_to"):
+		return _item("G9", True, _("The work is added to an agent you already have."), quiet=True)
 	covering = engine._agents_covering(user, {p.doctype_name for p in parts})
 	if covering:
 		names = ", ".join(c["agent_name"] for c in covering)

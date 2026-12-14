@@ -23,6 +23,17 @@ ACCOUNTS_DEFAULTS = (
 	"Journal Entry",
 	"Bank Transaction",
 )
+# DocTypes a role usually works on. Only a starting list: each one still needs her read right.
+ROLE_DOCTYPES = {
+	"Accounts User": ACCOUNTS_DEFAULTS,
+	"Accounts Manager": ACCOUNTS_DEFAULTS,
+	"Sales User": ("Sales Order", "Sales Invoice", "Quotation", "Delivery Note", "Payment Entry"),
+	"Sales Manager": ("Sales Order", "Sales Invoice", "Quotation", "Delivery Note"),
+	"Purchase User": ("Purchase Order", "Purchase Receipt", "Purchase Invoice", "Supplier Quotation"),
+	"Purchase Manager": ("Purchase Order", "Purchase Receipt", "Purchase Invoice", "Supplier Quotation"),
+	"Stock User": ("Delivery Note", "Purchase Receipt", "Stock Entry"),
+	"Stock Manager": ("Delivery Note", "Purchase Receipt", "Stock Entry"),
+}
 PARTY_FIELDS = ("supplier", "customer", "party")
 MANAGER_LEVELS = 3
 # One window of her own records is read for the weekday/hour spread; more adds no signal.
@@ -31,15 +42,21 @@ APPROVAL_WORDS = ("approv", "authori", "sanction")
 
 
 def candidate_doctypes(user: str, template_doctypes: list[str]) -> list[str]:
-	"""Template DocTypes plus the accounts defaults that she may read, unique, in order."""
+	"""Template DocTypes, the DocTypes her roles work on, and the accounts defaults that she
+	may read, unique, in order."""
+	roles = frappe.get_roles(user)
+	from_roles = [dt for role, dts in ROLE_DOCTYPES.items() if role in roles for dt in dts]
 	seen: list[str] = []
-	for dt in [*template_doctypes, *ACCOUNTS_DEFAULTS]:
+	for dt in [*template_doctypes, *from_roles, *ACCOUNTS_DEFAULTS]:
 		if dt not in seen and frappe.db.exists("DocType", dt) and frappe.has_permission(dt, "read", user=user):
 			seen.append(dt)
 	return seen
 
 
-def activity(user: str, doctypes: list[str], days: int = 90) -> dict:
+WINDOW_DAYS = 90
+
+
+def activity(user: str, doctypes: list[str], days: int = WINDOW_DAYS) -> dict:
 	"""Per DocType she may read: what she made and changed in the window, and how it looks."""
 	since = add_days(now_datetime(), -days)
 	result: dict = {"days": days, "doctypes": {}, "skipped": []}

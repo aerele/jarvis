@@ -9,6 +9,7 @@ import frappe
 
 from jarvis.agents import api_agents, door, runner
 from jarvis.agents.creation import api, create, practice
+from jarvis.agents.creation import engine as engine_mod
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_creation_engine import CreationCase, _make_part, _make_setup
 
@@ -122,3 +123,44 @@ class TestGoLive(PracticeCase):
 				api_agents.take_live(agent)
 		self.assertEqual(frappe.db.get_value("Jarvis Routine", first, "enabled"), 1)
 		self.assertEqual(frappe.db.get_value("Jarvis Routine", second, "enabled"), 0)
+
+
+class TestLiveAgentAndChatOnly(PracticeCase):
+	def test_all_routines_off_means_chat_is_open(self):
+		"""A chat-only helper has nothing to practise."""
+		agent = self.made_agent()
+		with _as(OWNER):
+			report = practice.turn_off(agent, self.routines(agent)[0])
+		self.assertTrue(report["chat_open"])
+		self.assertIsNone(self.chat_refusal(agent))
+
+	def test_a_plan_with_every_routine_off_creates_an_agent_whose_chat_is_open(self):
+		part = _make_part(OWNER)
+		setup = _make_setup(
+			OWNER,
+			[part],
+			identity_json=json.dumps({"agent_name": "Quiet helper"}),
+			answers_json=json.dumps({"never": ["Never pay"], "never_confirmed": True}),
+		)
+		with _as(OWNER):
+			engine_mod.set_plan(setup.name, [{"key": "journal_entry", "enabled": False}])
+			agent = create.create(setup.name)["agent"]
+			self.assertTrue(practice.report(agent)["chat_open"])
+		self.assertIsNone(self.chat_refusal(agent))
+
+	def test_practice_runs_for_a_live_agent_and_a_pass_switches_its_routines_on(self):
+		"""Routines added to a live agent are practised like a draft's; the chat lock stays drafts-only."""
+		agent = self.made_agent()
+		frappe.db.set_value(DOCTYPE, agent, "is_draft", 0)
+		self.assertIsNone(self.chat_refusal(agent))
+		routine = self.routines(agent)[0]
+		with _as(OWNER):
+			practice.start(agent)
+			self.assertEqual(frappe.db.get_value("Jarvis Routine", routine, "enabled"), 0)
+			practice.mark(agent, routine, "right")
+		self.assertEqual(frappe.db.get_value("Jarvis Routine", routine, "enabled"), 1)
+
+	def test_practice_refuses_a_live_agent_with_nothing_to_practise(self):
+		agent = self.make_agent(OWNER)
+		with _as(OWNER), self.assertRaises(frappe.ValidationError):
+			practice.report(agent.name)

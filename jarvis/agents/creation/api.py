@@ -51,6 +51,13 @@ def propose_parts(name: str, day_text: str = "") -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+def save_day(name: str, day_text: str = "") -> dict:
+	_begin()
+	return engine.save_day(name, day_text)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
 def set_parts(name: str, parts=None) -> dict:
 	_begin()
 	return engine.set_parts(name, _list(parts))
@@ -68,6 +75,13 @@ def set_flow(name: str, work_part: str, transitions=None) -> dict:
 def match(name: str) -> dict:
 	_begin()
 	return engine.match(name)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def choose_agent(name: str, agent: str = "") -> dict:
+	_begin()
+	return engine.choose_agent(name, agent)
 
 
 @frappe.whitelist(methods=["POST"])

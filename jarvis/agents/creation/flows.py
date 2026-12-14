@@ -58,7 +58,8 @@ def _docstatus_flow(submittable: bool) -> dict:
 			"workflow": None,
 			"submittable": False,
 			"states": [{"state": "Saved", "doc_status": 0}],
-			"transitions": [],
+			# One step so a DocType that is only saved still has a step she can let the agent prepare.
+			"transitions": [_transition("Saved", "Save", "Saved")],
 		}
 	draft, submitted, cancelled = "Draft", "Submitted", "Cancelled"
 	return {

@@ -187,12 +187,29 @@ class TestGateHard(CreationCase):
 		setup, _part = self.ready_setup()
 		self.assertTrue(self.gate_items(setup)["passed"])
 
-	def test_g1_fails_when_every_step_is_never(self):
-		"""An agent that may do nothing must not be created."""
+	def test_a_person_with_no_step_to_prepare_may_still_make_a_chat_only_agent(self):
+		"""A person with no records has nothing to prepare; the gate must not block her."""
 		setup, _part = self.ready_setup(may="never", approver="")
-		items = self.gate_items(setup)
-		self.assertFalse(items["G1"])
-		self.assertFalse(items["passed"])
+		with _as(OWNER):
+			result = gate.check(frappe.get_doc(SETUP, setup.name))
+		self.assertTrue(result["passed"])
+		g1 = next(i for i in result["fix"] if i["id"] == "G1")
+		self.assertFalse(g1["ok"])
+		self.assertEqual(g1["message"], "Your agent has no step to help with yet.")
+		self.assertNotIn("G1", [i["id"] for i in result["hard"]])
+		with _as(OWNER):
+			out = create.create(setup.name)
+		self.assertTrue(out["created"])
+		agent = frappe.get_doc(DOCTYPE, out["agent"])
+		self.assertEqual(json.loads(agent.practice_json)["routines"], [])
+		self.assertTrue(json.loads(agent.practice_json)["passed"])
+
+	def test_ok_rows_that_say_nothing_are_marked_quiet(self):
+		setup, _part = self.ready_setup()
+		with _as(OWNER):
+			result = gate.check(frappe.get_doc(SETUP, setup.name))
+		quiet = {i["id"] for i in result["hard"] if i.get("quiet")}
+		self.assertEqual(quiet, {"G8", "APPS"})
 
 	def test_g6_fails_until_never_dos_are_confirmed(self):
 		"""Never-dos she has not confirmed are a guess about her limits."""
@@ -318,6 +335,101 @@ class TestCreate(CreationCase):
 		self.assertEqual(values.routine_owner, OWNER)
 		self.assertEqual(agent.needs_practice, 1)
 		self.assertEqual(json.loads(agent.practice_json)["routines"][0]["routine"], routine)
+
+
+class TestProposeParts(CreationCase):
+	def setUp(self):
+		super().setUp()
+		frappe.get_doc("User", OWNER).add_roles("Accounts User")
+
+	def propose(self, text: str) -> dict:
+		setup = _make_setup(OWNER, [])
+		with _as(OWNER):
+			return engine.propose_parts(setup.name, text)
+
+	def test_a_day_text_naming_a_doctype_proposes_it_with_no_records_and_with_its_flow(self):
+		"""She has made no Journal Entry, yet her words name it and her roles may create one.
+		The part must come with its transitions or step 3 shows nothing."""
+		out = self.propose("I post journal entries every morning")
+		part = next(p for p in out["parts"] if p["doctype"] == "Journal Entry")
+		self.assertEqual(part["status"], "not_backed")
+		self.assertEqual([t["key"] for t in part["transitions"]], [KEY, "Submitted|Cancel|Cancelled"])
+		self.assertTrue(all(t["agent_may"] == "never" for t in part["transitions"]))
+
+	def test_a_doctype_she_may_not_create_is_not_proposed_from_her_words(self):
+		setup = _make_setup(OTHER, [])
+		with _as(OTHER):
+			out = engine.propose_parts(setup.name, "journal entries")
+		self.assertEqual(out["parts"], [])
+
+	def test_roles_add_their_doctypes_to_the_candidates(self):
+		from jarvis.agents.creation import lookup
+
+		frappe.get_doc("User", OWNER).add_roles("Sales User")
+		with _as(OWNER):
+			found = lookup.candidate_doctypes(OWNER, [])
+		self.assertIn("Sales Order", found)
+		self.assertIn("Journal Entry", found)
+
+	def test_the_profile_view_always_has_activity_and_lists_each_candidate_with_zero_made(self):
+		from jarvis.agents.creation import lookup
+
+		setup = _make_setup(OWNER, [])
+		with _as(OWNER):
+			self.assertEqual(engine.view(setup.name)["profile"]["activity"]["doctypes"], {})
+			lookup.build_profile(OWNER, ["Journal Entry"])
+			profile = engine.view(setup.name)["profile"]
+		self.assertEqual(profile["activity"]["doctypes"]["Journal Entry"]["made"], 0)
+		self.assertIn("Accounts User", profile["org"]["roles"])
+
+
+class TestMatchAndAddTo(CreationCase):
+	def made(self, key: str = "journal_entry", doctype: str = "Journal Entry", **setup_values):
+		part = _make_part(OWNER, key=key, doctype=doctype, title=doctype)
+		setup = _make_setup(
+			OWNER,
+			[part],
+			identity_json=json.dumps({"agent_name": f"{doctype} helper"}),
+			answers_json=json.dumps({"never": ["Never pay"], "never_confirmed": True}),
+			**setup_values,
+		)
+		return setup, part
+
+	def test_match_offers_every_agent_she_owns_with_what_it_covers(self):
+		first, _part = self.made()
+		with _as(OWNER):
+			agent = create.create(first.name)["agent"]
+			second, _p = self.made("pe", "Payment Entry")
+			offers = engine.match(second.name)["offers"]
+		self.assertEqual(offers["agents"], [{"name": agent, "agent_name": "Journal Entry helper", "covers": ["Journal Entry"], "fits": False}])
+		self.assertIn("templates", offers)
+
+	def test_add_to_links_the_parts_to_her_agent_and_makes_no_new_one(self):
+		first, part1 = self.made()
+		with _as(OWNER):
+			agent = create.create(first.name)["agent"]
+			second, part2 = self.made("pe", "Payment Entry")
+			engine.choose_agent(second.name, agent)
+			count = frappe.db.count(DOCTYPE, {"owner": OWNER})
+			out = create.create(second.name)
+		self.assertEqual((out["created"], out["agent"], out["added"]), (True, agent, True))
+		self.assertEqual(frappe.db.count(DOCTYPE, {"owner": OWNER}), count)
+		doc = frappe.get_doc(DOCTYPE, agent)
+		self.assertEqual({r.work_part for r in doc.work_parts}, {part1.name, part2.name})
+		self.assertEqual(doc.needs_practice, 1)
+		routines = json.loads(doc.practice_json)["routines"]
+		self.assertEqual(len(routines), 1)
+		self.assertEqual(frappe.db.get_value("Jarvis Routine", routines[0]["routine"], "enabled"), 0)
+		self.assertEqual(frappe.db.get_value(SETUP, second.name, "agent"), agent)
+
+	def test_another_person_cannot_add_to_an_agent_they_do_not_own(self):
+		agent = self.make_agent(OWNER)
+		setup = _make_setup(OTHER, [])
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			engine.choose_agent(setup.name, agent.name)
+		frappe.db.set_value(SETUP, setup.name, "answers_json", json.dumps({"add_to": agent.name, "never": ["x"], "never_confirmed": True}))
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			create.create(setup.name)
 
 
 class TestTakeLive(CreationCase):

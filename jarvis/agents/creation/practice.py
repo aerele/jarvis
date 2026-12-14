@@ -25,13 +25,14 @@ STEP_STATE = {"ok": "ok", "error": "wrong"}
 
 # -- storage ------------------------------------------------------------------- #
 def _own_draft(agent: str) -> dict:
-	"""The session person's own draft agent row. Same words for missing and not yours."""
+	"""The session person's own agent row that is a draft or still needs practice (a live agent
+	she added routines to). Same words for missing and not yours."""
 	user = frappe.session.user
-	row = frappe.db.get_value(AGENT, agent, ["name", "owner", "is_draft", "practice_json"], as_dict=True) if agent else None
+	row = frappe.db.get_value(AGENT, agent, ["name", "owner", "is_draft", "needs_practice", "practice_json"], as_dict=True) if agent else None
 	if not row or row.owner != user:
 		frappe.throw(_("This agent was not found, or it belongs to someone else."), frappe.PermissionError)
-	if not cint(row.is_draft):
-		frappe.throw(_("Practice is only for an agent that is still a draft."))
+	if not (cint(row.is_draft) or cint(row.needs_practice)):
+		frappe.throw(_("Practice is only for an agent that is a draft or has new routines to try."))
 	return row
 
 
@@ -42,8 +43,14 @@ def _data(row) -> dict:
 
 
 def _save(agent: str, data: dict) -> None:
+	was = bool(data.get("passed"))
 	data["passed"] = _chat_open(data)
 	frappe.db.set_value(AGENT, agent, "practice_json", json.dumps(data, default=str))
+	if data["passed"] and not was and not cint(frappe.db.get_value(AGENT, agent, "is_draft")):
+		# A live agent: the routines practised and left ON start now (a draft waits for go live).
+		from jarvis.agents.creation import create
+
+		create.switch_on_routines(frappe.get_doc(AGENT, agent))  # reads owner and practice_json
 
 
 def _on(data: dict) -> list[dict]:
@@ -62,7 +69,7 @@ def is_passed(practice_json: str) -> bool:
 
 def _setup_for(agent: str, user: str):
 	"""The setup row that made this agent (its plan, parts and answers), or None."""
-	name = frappe.db.get_value(engine.SETUP, {"agent": agent, "owner_user": user})
+	name = frappe.db.get_value(engine.SETUP, {"agent": agent, "owner_user": user}, "name", order_by="modified desc")
 	if not name:
 		return None
 	doc = frappe.get_doc(engine.SETUP, name)  # read with child rows; changed only by turn_off

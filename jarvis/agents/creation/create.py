@@ -28,6 +28,8 @@ def create(name: str) -> dict:
 	parts = engine.included_parts(doc)
 	identity = engine._json(doc.identity_json)
 	answers = engine._json(doc.answers_json)
+	if answers.get("add_to"):
+		return _add_to_agent(doc, parts, answers["add_to"], result)
 	tests = _seed_tests(parts)
 	if doc.template:
 		agent = _make_from_template(doc, identity, answers, tests)
@@ -45,27 +47,59 @@ def create(name: str) -> dict:
 	rows = plan.load(doc)
 	_give_tools(agent, rows)
 	agent.save()
+	_make_and_link(agent, doc, rows)
+	return {"created": True, "agent": agent.name, "agent_name": agent.agent_name, "gate": result}
+
+
+def _make_and_link(agent, doc, rows: list[dict]) -> None:
+	"""Save the plan rows as routines on ``agent``, link them, seed the practice and close the setup."""
 	made = make_routines(agent, rows, doc.owner_user)
 	agent.reload()
 	for link in agent.work_parts:
-		link.routine = next((m["routine"] for m in made if m["work_part"] == link.work_part), None)
-	agent.needs_practice = 1
-	agent.practice_json = json.dumps(
-		{
-			"routines": [
-				{"key": m["key"], "routine": m["routine"], "run": "", "verdict": "", "enabled": m["enabled"]}
-				for m in made
-			],
-			"passed": False,
-		}
-	)
+		routine = next((m["routine"] for m in made if m["work_part"] == link.work_part), None)
+		if routine:
+			link.routine = routine
+	data = {
+		"routines": [
+			{"key": m["key"], "routine": m["routine"], "run": "", "verdict": "", "enabled": m["enabled"]}
+			for m in made
+		],
+	}
+	# All routines off (or none): a chat-only helper, nothing to practise, chat is open.
+	data["passed"] = not any(m["enabled"] and m["routine"] for m in made)
+	agent.needs_practice = 1 if made else 0
+	agent.practice_json = json.dumps(data)
 	agent.save()
 	doc.plan_json = json.dumps(made_rows(rows, made), default=str)
 	doc.agent = agent.name
 	doc.status = "created"
 	doc.step = engine.FINAL_STEP + 1
 	doc.save()
-	return {"created": True, "agent": agent.name, "agent_name": agent.agent_name, "gate": result}
+
+
+def _add_to_agent(doc, parts: list, agent_name: str, result: dict) -> dict:
+	"""Add the setup's work parts and routines to an agent she owns (live or draft). No new agent.
+	The new routines are saved off and need practice; the agent's chat stays as it is."""
+	from jarvis.agents import agent_apps, api_agents
+
+	if frappe.db.get_value(api_agents.DOCTYPE, agent_name, "owner") != doc.owner_user:
+		frappe.throw(_("This agent was not found, or it belongs to someone else."), frappe.PermissionError)
+	agent = frappe.get_doc(api_agents.DOCTYPE, agent_name)  # add the links; saved below
+	linked = {r.work_part for r in agent.work_parts}
+	has_routine = {r.work_part for r in agent.work_parts if r.routine}
+	for part in parts:
+		if part.name not in linked:
+			agent.append("work_parts", {"work_part": part.name})
+	rows = [r for r in plan.load(doc) if r.get("work_part") not in has_routine]
+	# Only the apps change: the agent's own on/off state is not ours to touch.
+	apps = list(dict.fromkeys([*agent_apps.keys(agent.name), *plan.enabled_apps(rows)]))
+	fields = {"apps": apps}
+	if plan.needs_email(rows):
+		fields["email_enabled"] = 1
+	api_agents.apply_fields(agent, fields)
+	agent.save()
+	_make_and_link(agent, doc, rows)
+	return {"created": True, "agent": agent.name, "agent_name": agent.agent_name, "added": True, "gate": result}
 
 
 def _give_tools(agent, rows: list[dict]) -> None:

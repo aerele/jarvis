@@ -31,13 +31,13 @@ def _part(*rows):
 
 
 class TestReadFlow(FrappeTestCase):
-	def test_non_submittable_has_one_saved_state_and_no_transitions(self):
+	def test_non_submittable_has_one_saved_state_and_one_save_step(self):
 		with patch.object(flows, "get_workflow_name", return_value=None):
 			flow = flows.read_flow("ToDo")
 		self.assertFalse(flow["submittable"])
 		self.assertEqual(flow["source"], "docstatus")
 		self.assertEqual([s["doc_status"] for s in flow["states"]], [0])
-		self.assertEqual(flow["transitions"], [])
+		self.assertEqual([t["key"] for t in flow["transitions"]], ["Saved|Save|Saved"])
 
 	def test_submittable_without_workflow_is_draft_submitted_cancelled(self):
 		if not frappe.db.exists("DocType", "Purchase Invoice"):
