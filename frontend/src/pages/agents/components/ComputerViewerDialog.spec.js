@@ -21,6 +21,7 @@ const mounted = [];
 const open = async (props = {}) => {
 	const w = mount(ComputerViewerDialog, {
 		props: { modelValue: true, agent, ...props },
+		attachTo: document.body, // an iframe has a contentWindow only inside the document
 	});
 	mounted.push(w);
 	await flushPromises();
@@ -302,5 +303,162 @@ describe("recent activity", () => {
 		await btn(w, "Recent activity").trigger("click");
 		await flushPromises();
 		expect(w.find("[data-activity-row]").text()).toContain("Opened a page · en.wikipedia.org");
+	});
+});
+
+describe("the screen reconnects by itself", () => {
+	const HOST = "https://computer.h1.example.com";
+	const hostLink = (n) => ({ view_url: `${HOST}/view/t${n}/`, control: "agent" });
+	// the viewer page's own message: from the iframe window, from the host origin
+	const closedMsg = (w, extra = {}) => {
+		const win = w.find("iframe").element.contentWindow;
+		window.dispatchEvent(
+			new MessageEvent("message", {
+				data: { type: "jarvis-computer-view", state: "closed" },
+				origin: HOST,
+				source: win,
+				...extra,
+			})
+		);
+	};
+	const src = (w) => w.find("iframe").attributes("src");
+
+	beforeEach(() => {
+		api.watchComputer.mockResolvedValueOnce(hostLink(0));
+	});
+
+	it("swaps in a new link after the wait; a message that comes while the wait runs adds no second request", async () => {
+		// catches: a dropped socket leaving a dead picture, or two requests for one drop
+		const w = await open();
+		api.watchComputer.mockResolvedValue(hostLink(1));
+		closedMsg(w);
+		closedMsg(w);
+		await vi.advanceTimersByTimeAsync(999);
+		expect(api.watchComputer).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1);
+		await flushPromises();
+		expect(api.watchComputer).toHaveBeenCalledTimes(2);
+		expect(src(w)).toBe(`${HOST}/view/t1/`);
+	});
+
+	it("asks in control mode when the person is in control", async () => {
+		// catches: a drop while in control quietly turning the person into a watcher
+		api.takeControl.mockReset();
+		api.takeControl.mockResolvedValueOnce({ view_url: `${HOST}/view/c0/`, control: "person" });
+		const w = await open({ control: "person" });
+		api.takeControl.mockResolvedValue({ view_url: `${HOST}/view/c1/`, control: "person" });
+		closedMsg(w);
+		await vi.advanceTimersByTimeAsync(1000);
+		await flushPromises();
+		expect(api.takeControl).toHaveBeenCalledTimes(2);
+		expect(api.watchComputer).not.toHaveBeenCalled();
+		expect(src(w)).toBe(`${HOST}/view/c1/`);
+	});
+
+	it("waits 1, 2, 4, 8, 8 seconds, then shows the sentence and Retry", async () => {
+		// catches: wrong waits, a sixth try, or an endless loop with no word to the person
+		const w = await open();
+		let n = 0;
+		api.watchComputer.mockImplementation(async () => hostLink(++n));
+		for (const wait of [1000, 2000, 4000, 8000, 8000]) {
+			const before = api.watchComputer.mock.calls.length;
+			closedMsg(w);
+			await vi.advanceTimersByTimeAsync(wait - 1);
+			expect(api.watchComputer.mock.calls.length).toBe(before);
+			await vi.advanceTimersByTimeAsync(1);
+			await flushPromises();
+			expect(api.watchComputer.mock.calls.length).toBe(before + 1);
+		}
+		expect(w.find("[data-stopped]").exists()).toBe(false);
+		closedMsg(w);
+		await vi.advanceTimersByTimeAsync(60000);
+		expect(api.watchComputer).toHaveBeenCalledTimes(6);
+		expect(w.find("[data-stopped]").text()).toContain("The screen stopped. Open it again.");
+		expect(btn(w, "Retry").exists()).toBe(true);
+	});
+
+	it("Retry starts again from the first wait", async () => {
+		// catches: a Retry button that does nothing or stays stuck at the last wait
+		const w = await open();
+		api.watchComputer.mockRejectedValue({ messages: ["Server error"] });
+		closedMsg(w);
+		await vi.advanceTimersByTimeAsync(30000);
+		await flushPromises();
+		expect(w.find("[data-stopped]").exists()).toBe(true);
+		api.watchComputer.mockReset();
+		api.watchComputer.mockResolvedValue(hostLink(9));
+		await btn(w, "Retry").trigger("click");
+		await vi.advanceTimersByTimeAsync(1000);
+		await flushPromises();
+		expect(src(w)).toBe(`${HOST}/view/t9/`);
+		expect(w.find("[data-stopped]").exists()).toBe(false);
+	});
+
+	it("a page that stays up resets the count, so later drops start at 1 second", async () => {
+		// catches: tries piling up over a long session until one drop gives up at once
+		const w = await open();
+		let n = 0;
+		api.watchComputer.mockImplementation(async () => hostLink(++n));
+		for (let i = 0; i < 3; i++) {
+			closedMsg(w);
+			await vi.advanceTimersByTimeAsync(8000);
+			await flushPromises();
+			await w.find("iframe").trigger("load");
+			await vi.advanceTimersByTimeAsync(10000);
+		}
+		const before = api.watchComputer.mock.calls.length;
+		closedMsg(w);
+		await vi.advanceTimersByTimeAsync(1000);
+		await flushPromises();
+		expect(api.watchComputer.mock.calls.length).toBe(before + 1);
+	});
+
+	it("ignores another origin, another window and another message", async () => {
+		// catches: any web page, or a script in another frame, forcing a new link
+		const w = await open();
+		closedMsg(w, { origin: "https://evil.example.com" });
+		closedMsg(w, { source: window });
+		closedMsg(w, { data: { type: "other", state: "closed" } });
+		closedMsg(w, { data: { type: "jarvis-computer-view", state: "open" } });
+		await vi.advanceTimersByTimeAsync(20000);
+		expect(api.watchComputer).toHaveBeenCalledTimes(1);
+		expect(src(w)).toBe(`${HOST}/view/t0/`);
+	});
+
+	it("closing the window cancels a pending retry and removes the listener", async () => {
+		// catches: a link requested for a window nobody sees, or a listener left on the page
+		const w = await open();
+		const off = vi.spyOn(window, "removeEventListener");
+		closedMsg(w);
+		dialog(w).vm.$emit("update:modelValue", false);
+		await flushPromises();
+		await vi.advanceTimersByTimeAsync(20000);
+		expect(api.watchComputer).toHaveBeenCalledTimes(1);
+		expect(off.mock.calls.some((c) => c[0] === "message")).toBe(true);
+	});
+
+	it("a computer that was closed stops the retries and shows the closed state", async () => {
+		// catches: five pointless tries against a computer that is gone
+		const toast = vi.spyOn(stubs.toast, "error");
+		const w = await open();
+		api.watchComputer.mockRejectedValue({ messages: ["The computer is closed."] });
+		closedMsg(w);
+		await vi.advanceTimersByTimeAsync(1000);
+		await flushPromises();
+		await vi.advanceTimersByTimeAsync(30000);
+		expect(api.watchComputer).toHaveBeenCalledTimes(2);
+		expect(toast).toHaveBeenCalledWith("The computer was closed.");
+		expect(w.emitted("update:modelValue").at(-1)).toEqual([false]);
+	});
+
+	it("no retry while the person is closing the box", async () => {
+		// catches: a new link for a box the person just chose to close
+		const w = await open();
+		api.closeComputer.mockReturnValue(new Promise(() => {}));
+		await btn(w, "Close the computer").trigger("click");
+		await w.find("[data-close-confirm] [data-label='Close']").trigger("click");
+		closedMsg(w);
+		await vi.advanceTimersByTimeAsync(20000);
+		expect(api.watchComputer).toHaveBeenCalledTimes(1);
 	});
 });
