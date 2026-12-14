@@ -327,7 +327,7 @@ def _profile_view(user: str) -> dict:
 def _ensure_part(user: str, doctype: str, activity: dict) -> str:
 	"""Her personal work part for ``doctype``: the existing one, or a new draft with evidence."""
 	key = frappe.scrub(doctype)[:60]
-	existing = frappe.db.get_value(PART, {"person": user, "key": key}, "name")
+	existing = frappe.db.get_value(PART, {"person": user, "part_key": key}, "name")
 	evidence = {
 		"made": cint(activity.get("made")),
 		"changed": cint(activity.get("changed")),
@@ -343,7 +343,7 @@ def _ensure_part(user: str, doctype: str, activity: dict) -> str:
 			"person": user,
 			"kind": "personal",
 			"title": _(PART_TITLES.get(doctype) or doctype),
-			"key": key,
+			"part_key": key,
 			"doctype_name": doctype,
 			"status": "draft" if evidence["made"] else "not_backed",
 			"evidence_json": json.dumps(evidence),

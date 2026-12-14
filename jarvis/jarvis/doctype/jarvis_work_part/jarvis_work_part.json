@@ -15,7 +15,7 @@
   "person",
   "kind",
   "title",
-  "key",
+  "part_key",
   "cadence",
   "start_kind",
   "start_detail",
@@ -55,7 +55,7 @@
    "in_list_view": 1
   },
   {
-   "fieldname": "key",
+   "fieldname": "part_key",
    "fieldtype": "Data",
    "label": "Key",
    "reqd": 1,

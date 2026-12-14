@@ -29,7 +29,7 @@ def _make_part(person: str, may: str = "prepare", approver: str = "boss@example.
 			"person": person,
 			"kind": values.pop("kind", "personal"),
 			"title": values.pop("title", "Journal entries"),
-			"key": values.pop("key", "journal_entry"),
+			"part_key": values.pop("key", "journal_entry"),
 			"doctype_name": "Journal Entry",
 			"status": "confirmed",
 			"evidence_json": values.pop("evidence_json", json.dumps({"made": 3})),

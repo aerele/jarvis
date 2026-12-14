@@ -41,10 +41,10 @@ class JarvisWorkPart(NotRenamable, Document):
 
 	def _validate_key(self):
 		taken = frappe.db.exists(
-			DOCTYPE, {"person": self.person, "key": self.key, "name": ("!=", self.name or "")}
+			DOCTYPE, {"person": self.person, "part_key": self.part_key, "name": ("!=", self.name or "")}
 		)
 		if taken:
-			frappe.throw(_("You already have a work part with the key {0}.").format(self.key))
+			frappe.throw(_("You already have a work part with the key {0}.").format(self.part_key))
 
 	def _validate_generic(self):
 		"""A generic work part carries no person's facts, so a shared agent can use it."""
@@ -91,4 +91,4 @@ def linked_by_usable_agent(work_part: str, person: str, user: str) -> bool:
 
 def on_doctype_update():
 	"""One key per person. ``add_unique`` no-ops when the index is already there."""
-	frappe.db.add_unique(DOCTYPE, ["person", "key"], constraint_name="person_key")
+	frappe.db.add_unique(DOCTYPE, ["person", "part_key"], constraint_name="person_key")
