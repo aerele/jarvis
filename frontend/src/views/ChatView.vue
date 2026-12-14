@@ -2332,7 +2332,11 @@
 							/>
 							<!-- Behavioural Learning fills on this draft: drawn by the desktop host,
 							     not inside the shared DraftCard (the phone app imports DraftCard). -->
-							<PatternFillsNote v-if="cardOfItem(pa)" :card="cardOfItem(pa)" />
+							<PatternFillsNote
+								v-if="cardOfItem(pa)"
+								:card="cardOfItem(pa)"
+								:token="pa.token"
+							/>
 							<div v-if="pa.error" style="margin: 8px 0 12px">
 								<ActionError
 									:error="pa.error"
@@ -2391,6 +2395,7 @@
 										v-if="pendingCardOf(pa)"
 										:card="pendingCardOf(pa)"
 										:details="pendingDetailsOf(pa)"
+										:token="pa.token"
 									/>
 									<template v-else>
 										<div v-if="pendingNoteOf(pa)" class="jv-pending-note">
@@ -14110,16 +14115,23 @@ onBeforeRouteLeave(async () => {
 // get_pending_suggestion when a chat opens): { name, text, anchor_message,
 // conversation, ... } or null. Rendered in the chat column, above the composer.
 // "Use it" on a Behavioural Learning suggestion (PatternFillsNote, inside the
-// confirm / draft cards) sends its request to Jarvis as the user. If a
-// confirmation card is already parked on this conversation, dismiss it first
-// so the single-flight guard does not reject the message.
-async function sendPatternSuggestion(text) {
+// confirm / draft cards) sends its request to Jarvis as the user. The card it
+// came from (`token`, when it was a parked confirm card: the live draft has
+// no token and no other card to clear) is dismissed first, so the single-flight
+// guard does not reject the message; any OTHER parked card in this chat is left
+// alone (one plan can hold several). A failed dismiss leaves its own error on
+// that card instead of silently dropping the "Use it" message.
+async function sendPatternSuggestion(text, token) {
 	if (!text) return;
-	const pending = visiblePendingActions.value.filter((pa) => !pa.busy);
-	for (const pa of pending) {
-		await discardPending(pa);
+	if (token) {
+		const pa = visiblePendingActions.value.find((p) => p.token === token);
+		if (pa) {
+			if (pa.busy) return;
+			await discardPending(pa);
+			const failed = visiblePendingActions.value.find((p) => p.token === token && p.error);
+			if (failed) return; // dismiss failed: its own error already shows on the card
+		}
 	}
-	if (visiblePendingActions.value.length) return;
 	sendSuggestion(text);
 }
 provide("jvSendToJarvis", sendPatternSuggestion);

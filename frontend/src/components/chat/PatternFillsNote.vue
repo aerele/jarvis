@@ -38,6 +38,10 @@ const props = defineProps({
 	skipped: { type: Array, default: null },
 	// Suggested fields chosen with "Use it" on the in-chat draft; null = sealed card.
 	used: { type: Array, default: null },
+	// The parked confirm card this note is on (null for the live in-chat draft,
+	// which has none): passed to jvSendToJarvis so "Use it" dismisses only ITS
+	// card, not every pending card in the chat.
+	token: { type: String, default: null },
 });
 const emit = defineEmits(["say", "skip", "use"]);
 // Provided by ChatView: sends a chat message as the user.
@@ -97,7 +101,7 @@ function useSuggestion(s) {
 		return;
 	}
 	const text = `Use ${s.label} "${s.value}" for this ${props.card.doctype || "document"}.`;
-	if (sendToJarvis) sendToJarvis(text);
+	if (sendToJarvis) sendToJarvis(text, props.token);
 	else emit("say", text);
 }
 </script>

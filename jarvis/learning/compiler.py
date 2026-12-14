@@ -284,6 +284,19 @@ def apply_learned_skills() -> dict:
 
 
 def _apply_learned_skills_locked() -> dict:
+	# Decided once for the whole Apply, below: compile_domain_skills (excludes
+	# handled patterns from the pushed body) and _finalize_autofill_handled
+	# (flips them to Active instead) must agree, even if auto-fill flips or a
+	# lookup fails between the two calls.
+	prev_handled = frappe.flags.get("jarvis_autofill_handled")
+	frappe.flags.jarvis_autofill_handled = autofill_handled_detectors()
+	try:
+		return _apply_learned_skills_with_handled_pinned()
+	finally:
+		frappe.flags.jarvis_autofill_handled = prev_handled
+
+
+def _apply_learned_skills_with_handled_pinned() -> dict:
 	compiled = compile_domain_skills()
 	_precheck_learned_cap(compiled)
 	_precheck_slug_ownership()
@@ -553,14 +566,25 @@ def _upsert_managed_skill(spec: dict) -> str:
 
 def autofill_handled_detectors() -> frozenset:
 	"""Detector ids whose patterns the draft auto-fill uses, while it is on.
-	With auto-fill off they compile into the skill as before."""
+	With auto-fill off they compile into the skill as before.
+
+	Memoized for the span of one Apply (``frappe.flags.jarvis_autofill_handled``,
+	set by ``_apply_learned_skills_locked``): compile and finalize must agree on
+	the same set even if auto-fill flips, or a lookup transiently fails, between
+	the two calls. Outside an Apply (the read-only compile preview, and the
+	Review > Skill candidates badge/list) it is computed fresh each time."""
+	cached = frappe.flags.get("jarvis_autofill_handled")
+	if cached is not None:
+		return cached
 	try:
 		from jarvis.learning import draft_fills
 
 		if draft_fills.enabled():
 			return frozenset(draft_fills.fill_detectors())
 	except Exception:
-		pass
+		frappe.log_error(
+			title="draft fills: autofill_handled_detectors failed", message=frappe.get_traceback()
+		)
 	return frozenset()
 
 

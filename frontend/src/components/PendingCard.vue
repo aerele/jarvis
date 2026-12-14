@@ -31,6 +31,9 @@ const props = defineProps({
 	card: { type: Object, required: true },
 	// Raw preview text (pretty JSON) for the Details expander; "" hides it.
 	details: { type: String, default: "" },
+	// The parked confirm card's own token (forwarded to PatternFillsNote, so its
+	// "Use it" dismisses only this card).
+	token: { type: String, default: null },
 });
 
 const sentence = computed(() => (props.card.kind === "verb" ? verbSentence(props.card) : ""));
@@ -120,7 +123,7 @@ function tableNote(t) {
 				<div v-if="tableNote(t)" class="jv-pcard-more">{{ tableNote(t) }}</div>
 			</div>
 			<!-- values Behavioural Learning filled / suggests (jarvis.learning.draft_fills) -->
-			<PatternFillsNote :card="card" />
+			<PatternFillsNote :card="card" :token="token" />
 		</template>
 
 		<!-- update: from -> to diff -->

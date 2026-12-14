@@ -155,8 +155,27 @@ describe("PatternFillsNote", () => {
 			global: { provide: { jvSendToJarvis: sent } },
 		});
 		await btn(w, "Use it").trigger("click");
-		expect(sent).toHaveBeenCalledWith('Use Price List "Wholesale" for this Sales Order.');
+		expect(sent).toHaveBeenCalledWith(
+			'Use Price List "Wholesale" for this Sales Order.',
+			null,
+		);
 		expect(w.emitted("say")).toBeFalsy();
+	});
+
+	it("Use it passes this note's own token, not some other card's", async () => {
+		const sent = vi.fn();
+		const w = mount(PatternFillsNote, {
+			props: {
+				card: { doctype: "Sales Order", pattern_suggestions: [SUGGEST] },
+				token: "this-cards-token",
+			},
+			global: { provide: { jvSendToJarvis: sent } },
+		});
+		await btn(w, "Use it").trigger("click");
+		expect(sent).toHaveBeenCalledWith(
+			'Use Price List "Wholesale" for this Sales Order.',
+			"this-cards-token",
+		);
 	});
 	it("the sealed confirm card has no Don't fill toggle", () => {
 		const w = mount(PatternFillsNote, { props: { card: { pattern_fills: [FILL] } } });
