@@ -34,7 +34,25 @@
 			</div>
 		</div>
 
-		<div v-else class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
+		<div
+			v-if="loaded && !error && waiting.length"
+			data-practice-need
+			class="flex items-center gap-3 rounded-xl bg-surface-gray-1 px-4 py-3"
+		>
+			<FeatherIcon name="play-circle" class="size-4 shrink-0 text-ink-gray-6" />
+			<div class="min-w-0 flex-1">
+				<div class="text-base text-ink-gray-9">
+					{{ waiting.length === 1 ? "1 new routine needs" : `${waiting.length} new routines need` }}
+					a practice run
+				</div>
+				<div class="text-p-sm text-ink-gray-7">
+					Run practice to switch {{ waiting.length === 1 ? "it" : "them" }} on.
+				</div>
+			</div>
+			<Button data-run-practice variant="solid" label="Run practice" @click="practiceOpen = true" />
+		</div>
+
+		<div v-if="loaded && !error && routines.length" class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
 			<div v-for="r in shown" :key="r.name" class="flex items-center gap-3 px-4 py-3">
 				<FeatherIcon
 					v-if="failed(r)"
@@ -44,8 +62,15 @@
 				/>
 				<FeatherIcon v-else name="clock" class="size-4 shrink-0 text-ink-gray-6" />
 				<div class="min-w-0 flex-1">
-					<div class="truncate text-base text-ink-gray-9">
-						{{ r.title }}
+					<div class="flex items-center gap-2">
+						<span class="truncate text-base text-ink-gray-9">{{ r.title }}</span>
+						<Badge
+							v-if="waitsLive(r)"
+							data-needs-practice
+							variant="subtle"
+							theme="gray"
+							label="Needs practice"
+						/>
 					</div>
 					<div
 						class="truncate text-p-sm"
@@ -62,7 +87,7 @@
 				/>
 				<Switch
 					v-if="r.is_owner"
-					:modelValue="!!r.enabled"
+					:modelValue="r.practice ? !!r.practice.included : !!r.enabled"
 					:disabled="busy === r.name"
 					@update:modelValue="(v) => toggle(r, v)"
 				/>
@@ -104,6 +129,13 @@
 			@update:modelValue="(v) => !v && (deleting = null)"
 			@confirm="confirmDelete"
 		/>
+		<Dialog v-model="practiceOpen" :options="{ title: 'Practise the new routines', size: '3xl' }">
+			<template #body-content>
+				<div class="h-[70vh] overflow-hidden rounded-lg border">
+					<AgentPractice :agent="agent" @chat-open="onPracticed" />
+				</div>
+			</template>
+		</Dialog>
 		<RoutineStartDialog v-model="startOpen" :routine="starting" @saved="load" />
 		<RoutineStepsDialog v-model="stepsOpen" :routine="stepsOf" />
 		<RoutineRunDrawer
@@ -124,13 +156,14 @@
 // to my routines. A run opens in RoutineRunDrawer. New routine hands a sentence to the
 // composer of this agent's thread ("ask"); it never sends it.
 import { computed, onMounted, ref, watch } from "vue";
-import { Button, Dropdown, FeatherIcon, Switch, toast } from "frappe-ui";
+import { Badge, Button, Dialog, Dropdown, FeatherIcon, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { setIfChanged } from "@/lib/sameData";
 import { errHtml, errMessage } from "@/lib/errors";
 import { routineWhen } from "@/lib/agentRoutineWhen";
 import { formatDate, formatLocalMs, timeAgo } from "@/utils/datetime";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
+import AgentPractice from "./AgentPractice.vue";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
 import RoutineStartDialog from "./RoutineStartDialog.vue";
 import RoutineStepsDialog from "./RoutineStepsDialog.vue";
@@ -144,7 +177,7 @@ const props = defineProps({
 	// the agent has at least one run: View runs only shows then
 	hasRuns: { type: Boolean, default: false },
 });
-const emit = defineEmits(["ask", "view-runs"]);
+const emit = defineEmits(["ask", "view-runs", "practiced"]);
 
 // Two rows by default, the soonest next run first, paused ones last.
 const SHOWN = 2;
@@ -164,6 +197,16 @@ const startOpen = ref(false);
 const starting = ref(null);
 const stepsOpen = ref(false);
 const stepsOf = ref(null);
+
+// A routine of a live agent that waits for its practice run (the server says so in `practice`).
+const waitsLive = (r) => !!r.practice && !props.agent.draft;
+const waiting = computed(() => routines.value.filter((r) => r.is_owner && waitsLive(r)));
+const practiceOpen = ref(false);
+// The practice passed: its routines are on now. Read them and the agent again.
+function onPracticed() {
+	load();
+	emit("practiced");
+}
 
 const paused = (r) => !r.enabled && !r.is_template;
 // The time of the next run as a sortable number; a routine with no next run (manual, an event) sorts after the timed ones.
@@ -207,6 +250,13 @@ async function toggle(r, on) {
 	try {
 		const res = await api.setRoutineEnabled(r.name, on);
 		routines.value = routines.value.map((x) => (x.name === r.name ? res : x));
+		// A routine that waits for practice (a draft's, or a live agent's new one) is only put in
+		// the practice or left out of it; it runs after that.
+		if (res?.practice) {
+			toast.success(on ? "It will be in the practice." : "It is left out of the practice.");
+			emit("practiced");
+			return;
+		}
 		// A switch-on that the app check refused is not an error: the routine comes back off,
 		// with the sentence that says why.
 		if (on && !res?.enabled) {
@@ -282,7 +332,9 @@ async function confirmDelete() {
 function statusLine(r) {
 	if (r.needs_fix && !r.enabled) return "Needs a clearer step";
 	// A draft's routines run only once it is live.
-	if (props.agent.draft && r.enabled) return `${routineWhen(r)} · starts when live`;
+	if (props.agent.draft && r.practice?.included) return `${routineWhen(r)} · starts when live`;
+	// A live agent's new routine says what it waits for (the badge on its title), not a plain Off.
+	if (waitsLive(r)) return routineWhen(r);
 	const when = r.enabled || r.is_template ? routineWhen(r) : "Off";
 	const line = r.ask_first ? `${when}. Asks you before changes` : when;
 	// The owner allowed changes that follow outside text to run with no question: say so.

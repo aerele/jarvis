@@ -60,6 +60,17 @@ describe("Right / Wrong under an answer", () => {
 		expect(card.find("[data-step=try]").text()).toContain("1 of 3 right");
 	});
 
+	it("after go live the marked answers keep a read-only pill", async () => {
+		const live = agent(tests("right", "wrong", ""), { draft: false });
+		const w = mount(AgentAnswerVerdict, { props: { agent: live, question: "Q0?", last: true } });
+		expect(w.find("[data-verdict-pill]").attributes("data-verdict")).toBe("right");
+		await w.find("[data-verdict-pill]").trigger("click");
+		expect(api.markTest).not.toHaveBeenCalled();
+		// an unmarked answer of a live agent gets nothing
+		const plain = mount(AgentAnswerVerdict, { props: { agent: live, question: "Q2?", last: true } });
+		expect(plain.find("[data-answer-verdict]").exists()).toBe(false);
+	});
+
 	it("a wrong mark is a red pill; a click on it clears the mark", async () => {
 		const a = agent(tests("wrong", "", ""));
 		const w = mount(AgentAnswerVerdict, { props: { agent: a, question: "Q0?", last: false } });

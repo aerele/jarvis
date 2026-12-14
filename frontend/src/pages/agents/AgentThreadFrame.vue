@@ -163,7 +163,7 @@ import { isAgentUnread, setOpenAgent } from "@/lib/agentUnread";
 import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
 import { errMessage } from "@/lib/errors";
 import { isNotReady } from "@/lib/agentStartLoop";
-import { fresh, needsPractice } from "@/lib/agentPractice";
+import { addedLine, fresh, needsPractice } from "@/lib/agentPractice";
 import { useShellStore } from "@/stores/shell";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
@@ -408,7 +408,8 @@ async function pick(row) {
 
 // The setup made the agent (its row name): the roster is read again, then the Agents page
 // selects it and shows its practice, as it does for a setup started there.
-async function onCreated(name) {
+async function onCreated(name, made = {}) {
+	if (made.added && made.routines) toast.success(addedLine(made.agent_name || "Your agent", made.routines));
 	fresh.name = name;
 	try {
 		await roster.refresh();

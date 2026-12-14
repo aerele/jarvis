@@ -56,3 +56,7 @@ export function composerText(report) {
 		? "The chat opens when every routine still on is marked right."
 		: "The chat opens after the practice run passes.";
 }
+
+// After "add to": the line that says what is left to do (also the practice card of the routines).
+export const addedLine = (agentName, n) =>
+	`${agentName} has ${n} new ${n === 1 ? "routine" : "routines"}. Run practice to switch ${n === 1 ? "it" : "them"} on.`;

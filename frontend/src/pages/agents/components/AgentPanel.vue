@@ -65,6 +65,7 @@
 								:has-runs="hasRuns"
 								@ask="(text) => emit('ask', text)"
 								@view-runs="openRuns"
+								@practiced="reloadAgent"
 							/>
 							<AgentComputerSection :agent="agent" @setup="openComputerSettings" />
 							<section data-section="connections" class="flex flex-col gap-2">
@@ -144,7 +145,7 @@
 // what it may do, model, memory, Enabled, Start over, Delete). The chat itself is the page.
 import { computed, ref, watch } from "vue";
 import { Badge, Button, TabButtons, Tooltip, toast } from "frappe-ui";
-import { deleteAgent } from "@/api/agentsFramework";
+import { deleteAgent, getAgent } from "@/api/agentsFramework";
 import { resetUserAgentChat } from "@/api/userAgents";
 import { errHtml } from "@/lib/errors";
 import { useAgentRefresh } from "@/lib/agentRefresh";
@@ -221,6 +222,15 @@ function askRestart() {
 function askDelete() {
 	settingsOpen.value = false;
 	deleteOpen.value = true;
+}
+
+// A routine was put in the practice, or the practice passed: the agent row says what is left.
+async function reloadAgent() {
+	try {
+		emit("updated", await getAgent(props.agent.name));
+	} catch {
+		// the next roster read catches up
+	}
 }
 
 // A fresh thread; the old one is archived by the server. The frame routes to the new one.

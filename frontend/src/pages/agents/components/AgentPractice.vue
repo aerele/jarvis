@@ -129,7 +129,7 @@
 		</div>
 
 		<!-- The chat is locked until the practice passes. -->
-		<div class="shrink-0 px-5 pb-5 pt-2">
+		<div v-if="agent.draft" class="shrink-0 px-5 pb-5 pt-2">
 			<div
 				data-locked-composer
 				class="mx-auto flex max-w-[720px] items-center gap-2 rounded-2xl border border-dashed px-4 py-3 text-p-base text-ink-gray-7"

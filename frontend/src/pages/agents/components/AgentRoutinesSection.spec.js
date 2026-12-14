@@ -71,6 +71,34 @@ const menu = async (w, row = 0) => {
 };
 
 describe("AgentRoutinesSection", () => {
+	it("a live agent's new routine says Needs practice and the section offers Run practice", async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("r1", { practice: { included: true } }),
+			routine("r2", { enabled: true }),
+		]);
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", draft: false } } });
+		await flushPromises();
+		expect(w.find("[data-practice-need]").text()).toContain("1 new routine needs a practice run");
+		expect(w.findAll("[data-needs-practice]")).toHaveLength(1);
+		expect(w.findAll("[data-needs-practice]")[0].text()).toBe("Needs practice");
+		expect(w.text()).not.toContain("Off");
+	});
+
+	it("a draft's switch means include in the practice, and says so", async () => {
+		api.listRoutines.mockResolvedValue([routine("r1", { practice: { included: false } })]);
+		api.setRoutineEnabled.mockResolvedValue(routine("r1", { practice: { included: true } }));
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", draft: true } } });
+		await flushPromises();
+		expect(w.find("[data-practice-need]").exists()).toBe(false);
+		expect(w.text()).toContain("Off");
+		const ok = vi.spyOn(toast, "success");
+		await w.find("input.toggle").setValue(true);
+		await flushPromises();
+		expect(api.setRoutineEnabled).toHaveBeenCalledWith("r1", true);
+		expect(ok).toHaveBeenCalledWith("It will be in the practice.");
+		expect(w.text()).toContain("starts when live");
+	});
+
 	it("loads the routines of the agent and shows steps in words", async () => {
 		const w = mount(AgentRoutinesSection, {
 			props: { agent: { name: "a1", can_edit: true } },

@@ -88,7 +88,7 @@ describe("AgentSetupDialog final check", () => {
 		api.create.mockResolvedValue({ created: true, agent: "UA-1" });
 		await createBtn(w).trigger("click");
 		await vi.advanceTimersByTimeAsync(700);
-		expect(w.emitted("created")[0]).toEqual(["UA-1", { added: false, routines: 0 }]);
+		expect(w.emitted("created")[0]).toEqual(["UA-1", { added: false, routines: 0, agent_name: "" }]);
 		vi.useRealTimers();
 	});
 
@@ -195,7 +195,8 @@ describe("AgentSetupDialog unfinished setup", () => {
 	});
 
 	it("Start over closes the old setup and opens a fresh one", async () => {
-		const fresh = view({ name: "SU-2", step: 1, parts: [], day_text: "", profile: { looked_up_at: "" } });
+		const recent = new Date().toISOString().slice(0, 19).replace("T", " ");
+		const fresh = view({ name: "SU-2", step: 1, parts: [], day_text: "", profile: { looked_up_at: recent } });
 		api.abandon.mockResolvedValue({ name: "SU-1", status: "abandoned" });
 		api.readYou.mockResolvedValue(fresh);
 		const w = await mountIt(view({ step: 3, modified: "2026-12-14 09:30:00" }));
@@ -205,6 +206,8 @@ describe("AgentSetupDialog unfinished setup", () => {
 		expect(api.abandon).toHaveBeenCalledWith("SU-1");
 		expect(w.find("[data-unfinished]").exists()).toBe(false);
 		expect(w.find("[data-step-name]").text()).toBe("About you");
+		// the profile is read again even when the last read is recent
+		expect(api.readYou).toHaveBeenCalled();
 	});
 
 	it("shows no banner for a fresh setup", async () => {

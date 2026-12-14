@@ -136,7 +136,7 @@
 // the legacy hashes on /agents forward there.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { Breadcrumbs, Button, FeatherIcon } from "frappe-ui";
+import { Breadcrumbs, Button, FeatherIcon, toast } from "frappe-ui";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import JvSpinner from "@/components/JvSpinner.vue";
 import { startUserAgentChat } from "@/api/userAgents";
@@ -153,7 +153,7 @@ import AgentPanel from "./components/AgentPanel.vue";
 import AgentAvatar from "./components/AgentAvatar.vue";
 import AgentSetupDialog from "./components/AgentSetupDialog.vue";
 import AgentPractice from "./components/AgentPractice.vue";
-import { fresh, isPracticeRefusal, needsPractice } from "@/lib/agentPractice";
+import { addedLine, fresh, isPracticeRefusal, needsPractice } from "@/lib/agentPractice";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
 const route = useRoute();
@@ -312,7 +312,8 @@ async function onDeleted(name) {
 }
 
 // The setup made the agent: reload the roster, then open its chat (with "Getting the agent ready").
-async function onCreated(name) {
+async function onCreated(name, made = {}) {
+	if (made.added && made.routines) toast.success(addedLine(made.agent_name || "Your agent", made.routines));
 	selected.value = name; // so the page is not blank if the dialog closes before the thread opens
 	fresh.name = name;
 	await refresh();

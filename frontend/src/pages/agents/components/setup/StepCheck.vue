@@ -117,10 +117,11 @@ const blockers = computed(() => hard.value.filter((r) => r.ok !== true));
 const passed = computed(() => hard.value.filter((r) => r.ok === true && !r.quiet));
 const info = computed(() => (gate.value && gate.value.info) || []);
 const plan = computed(() => props.setup.routine_plan || []);
-// Schedule words and the condition; the chosen label of the time Select when the server sent none.
+// Schedule words and the condition. A row with a time Select already shows the time there, so the
+// line then holds the condition only (the same words twice read as a duplicate).
 function routineSub(r) {
-	const label = ((r.when_options || []).find((o) => o.value === r.when) || {}).label;
-	return [r.when_words || label, r.condition].filter(Boolean).join(" · ");
+	const hasSelect = (r.when_options || []).length > 0;
+	return [hasSelect ? "" : r.when_words, r.condition].filter(Boolean).join(" · ");
 }
 const text = (r) => r.message || r.words || (typeof r === "string" ? r : "");
 </script>

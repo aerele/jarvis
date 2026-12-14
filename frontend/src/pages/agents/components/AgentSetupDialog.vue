@@ -37,7 +37,7 @@
 					<AgentAvatar :avatar="look" size="xl" thinking class="cv-grow" />
 					<div class="text-lg font-semibold text-ink-gray-9">{{ title }}</div>
 					<div class="flex items-center gap-2 text-p-base text-ink-gray-7">
-						<LoadingIndicator class="size-4" /> {{ addTo ? "Adding to your agent" : "Making your agent" }}
+						<LoadingIndicator class="size-4" /> {{ addTo ? `Adding to ${addTo.agent_name}` : "Making your agent" }}
 					</div>
 				</div>
 				<div
@@ -122,7 +122,9 @@
 				<span class="text-p-sm text-ink-gray-7">
 					{{
 						phase === "building"
-							? "You can close this. Your agent will still be made."
+							? addTo
+								? "You can close this. The new work will still be added."
+								: "You can close this. Your agent will still be made."
 							: failed
 								? "Your agent was not made."
 								: "Saved. You can close and come back."
@@ -325,19 +327,25 @@ async function enter(step) {
 	if (!setup.value) return;
 	error.value = "";
 	const p = setup.value.profile || {};
-	if (step === 1 && scanIsStale(p.looked_up_at)) await act(api.readYou);
-	else if (step === 2 && !(setup.value.parts || []).length) await act(api.proposeParts, setup.value.day_text || "");
+	if (step === 1 && (readFresh || scanIsStale(p.looked_up_at))) {
+		readFresh = false;
+		await act(api.readYou);
+	} else if (step === 2 && !(setup.value.parts || []).length) await act(api.proposeParts, setup.value.day_text || "");
 	else if (step === 4) await loadOffers();
 	else if (step === 6) await act(api.runGate);
 }
+// Start over reads the person again (the last read is reused for a day otherwise).
+let readFresh = false;
 async function startOver() {
 	starting.value = true;
 	try {
 		await serial(() => api.abandon(setup.value.name));
+		readFresh = true;
 		await open();
 	} catch (e) {
 		fail(e);
 	} finally {
+		readFresh = false;
 		starting.value = false;
 	}
 }
@@ -510,7 +518,11 @@ async function create() {
 		}
 		phase.value = "building";
 		await wait(HOLD_MS);
-		emit("created", res.agent, { added: !!res.added, routines: res.routines || 0 });
+		emit("created", res.agent, {
+			added: !!res.added,
+			routines: res.routines || 0,
+			agent_name: res.agent_name || "",
+		});
 		emit("update:modelValue", false);
 	} catch (e) {
 		failed.value = true;

@@ -14,8 +14,10 @@
 			type="button"
 			data-verdict-pill
 			:data-verdict="mode"
-			title="Click to change the mark"
-			@click="clear"
+			:title="trying ? 'Click to change the mark' : ''"
+			:class="trying ? '' : 'cursor-default'"
+			:disabled="!trying"
+			@click="trying && clear()"
 		>
 			<Badge
 				variant="subtle"
@@ -27,7 +29,7 @@
 </template>
 
 <script setup>
-// Under an answer of a draft agent being tried: "Is this answer right?  Wrong / Right". Once marked
+// Under an answer of a draft agent being tried (and, read only, of the same agent once live): "Is this answer right?  Wrong / Right". Once marked
 // it is a pill, "Marked right" (green) or "Marked wrong" (red); a click on the pill clears the mark.
 // A question typed in the chat gets the box too (on the latest answer only) and is stored as a new
 // test question with its verdict, within the cap of five.
@@ -47,7 +49,12 @@ const props = defineProps({
 const emit = defineEmits(["updated"]);
 
 const found = computed(() => testFor(props.agent, props.question));
+const trying = computed(() => isTrying(props.agent));
 const mode = computed(() => {
+	// Once live, the answers that were marked while trying keep their pill (read only, no new boxes).
+	if (!trying.value) {
+		return props.agent?.is_owner && props.question.trim() ? found.value?.test?.verdict || "" : "";
+	}
 	if (!isTrying(props.agent) || practicePending(props.agent) || !props.question.trim()) return "";
 	const t = found.value?.test;
 	if (t) return t.verdict || "ask";
