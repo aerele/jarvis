@@ -24,6 +24,7 @@
 				flex-direction: column;
 				height: 100%;
 				min-width: 0;
+				position: relative;
 				background: var(--surface);
 			"
 		>
@@ -525,6 +526,17 @@
 			</header>
 			<!-- Agents frame (pages/agents/AgentThreadFrame.vue): the panel sheet on a phone, only for an agent thread. -->
 			<slot name="agent-strip" />
+			<!-- Opened with ?agent_setup=1: the agent setup dialog opens over the chat at once. -->
+			<div v-if="agentSetupAuto" style="padding: 0 40px">
+				<AgentSetupCard auto-open />
+			</div>
+			<!-- Agents frame: a draft agent's practice run covers the thread and the composer (below the 52px header) until it passes. -->
+			<div
+				v-if="$slots['agent-practice']"
+				style="position: absolute; top: 52px; right: 0; bottom: 0; left: 0; z-index: 5"
+			>
+				<slot name="agent-practice" />
+			</div>
 
 			<!-- recurring every-third-new-chat business-note banner. Lives at the top of
 			     the chat area (booting/welcome/thread all render below it) so it never
@@ -2376,6 +2388,14 @@
 							</button>
 						</div>
 					</div>
+					<!-- One line for each agent made from a setup card above. -->
+					<AgentSetupCard v-for="row in setupDone" :key="row" :made-row="row" />
+					<!-- A new agent is set up in the dialog, not confirmed here. -->
+					<AgentSetupCard
+						v-for="pa in newAgentCards"
+						:key="pa.token"
+						@created="onNewAgentMade(pa, $event)"
+					/>
 					<template v-for="(pa, pi) in visiblePendingActions" :key="pa.token">
 						<!-- A server draft card (a card with a draft and no risk) is the shared
 					     DraftCard; every other pending item keeps the card below. Create is
@@ -2910,6 +2930,7 @@
 							booting ||
 							!!chosenSuggestion ||
 							agentLocked ||
+							agentThread.practice ||
 							agentThread.sync === 'syncing'
 						"
 						:canSend="canSend"
@@ -4449,6 +4470,7 @@ import { setMacroPrefill } from "@/composables/macroPrefill";
 import { pendingChatPrefill, takeChatPrefill } from "@/composables/chatPrefill";
 import { agentComposerFill } from "@/composables/agentComposer";
 import AgentGreeting from "@/components/chat/AgentGreeting.vue";
+import AgentSetupCard from "@/components/chat/AgentSetupCard.vue";
 import AgentAvatar from "@/pages/agents/components/AgentAvatar.vue";
 import { setDashboardPrefill } from "@/composables/dashboardPrefill";
 import { useConfirm } from "@/composables/useConfirm";
@@ -4733,6 +4755,24 @@ const socket = inject("$socket");
 provide(DRAFT_DATE_CONTROL, markRaw(DateControl));
 const route = useRoute();
 const router = useRouter();
+// A new-agent proposal is answered by the setup dialog, never by the old Confirm card.
+const isNewAgentCard = (pa) => {
+	const c = pendingCardOf(pa);
+	return c?.kind === "agent" && c.action === "create";
+};
+// Agents made from a setup card in this chat: each stays as one line after its card is gone.
+const setupDone = ref([]);
+function onNewAgentMade(pa, row) {
+	setupDone.value.push(row);
+	discardPending(pa);
+}
+// ?agent_setup=1 opens the setup over the chat. The query goes at once, so a reload does not reopen it.
+const agentSetupAuto = ref(!!route.query.agent_setup);
+if (agentSetupAuto.value) {
+	const rest = { ...route.query };
+	delete rest.agent_setup;
+	router.replace({ query: rest });
+}
 
 // Shared shell state (DESIGN-V3 §4): the sidebar/conversation list lives in
 // the app shell now; ChatView is the only writer of currentConvId /
@@ -7818,7 +7858,7 @@ const safetySettledTokens = ref(new Set());
 // numbers never shuffle: a typed "confirm 1 and 3" binds to the tokens THIS screen
 // numbered (approval_tokens), and a resync merges cards in whatever order the store
 // returned them.
-const visiblePendingActions = computed(() =>
+const shownPendingActions = computed(() =>
 	// Ordered by the shared, unit-tested comparator (sortPendingCards): stable
 	// numbers for a typed "confirm N". See lib/sortPendingCards.js.
 	sortPendingCards(
@@ -7826,6 +7866,11 @@ const visiblePendingActions = computed(() =>
 			(pa) => pa.conversation === currentId.value && !safetySettledTokens.value.has(pa.token)
 		)
 	)
+);
+// A new-agent proposal gets the setup card; every other card keeps the confirm card.
+const newAgentCards = computed(() => shownPendingActions.value.filter(isNewAgentCard));
+const visiblePendingActions = computed(() =>
+	shownPendingActions.value.filter((pa) => !isNewAgentCard(pa))
 );
 // This chat has a server draft card on screen (lib/toolDraftHost): then no typed draft is live
 // (_liveDraft), and a typed edit panel that is open turns stale (draftPanelStale).

@@ -206,6 +206,7 @@ import { deleteAgent } from "@/api/agentsFramework";
 import { timeAgo } from "@/utils/datetime";
 import { errHtml, escapeHtml } from "@/lib/errors";
 import { openAgentThread } from "@/lib/agentThread";
+import { fresh, isPracticeRefusal } from "@/lib/agentPractice";
 import { canRetrySync, lastRun, scheduleSummary, stateBadge, syncMessage } from "@/lib/userAgents";
 
 const props = defineProps({
@@ -240,10 +241,13 @@ function openNew() {
 // The setup made the agent: refresh the list and open its chat.
 async function onCreated(name) {
 	emit("reload");
+	fresh.name = name;
 	try {
 		openAgentThread(router, (await userAgentsApi.startUserAgentChat(name)) || {});
-	} catch {
-		// not ready yet: the agent shows in the list and opens from there
+	} catch (e) {
+		// A draft that has not practised: the Agents page shows its practice. Any other refusal
+		// (not ready yet): the agent shows in the list and opens from there.
+		if (isPracticeRefusal(e)) router.push({ name: "AgentsList", query: { agent: name } });
 	}
 }
 

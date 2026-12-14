@@ -67,6 +67,14 @@
 				</template>
 			</Dialog>
 		</template>
+		<!-- A draft agent that has not practised yet: the practice page covers the chat. -->
+		<template v-if="active && practiceLocked" #agent-practice>
+			<AgentPractice
+				:agent="current"
+				:autofocus="fresh.name === current.name"
+				@chat-open="onChatOpen"
+			/>
+		</template>
 		<!-- The agent catches up after a settings change: a slim line above the composer. -->
 		<template v-if="active && current && agentThread.sync" #agent-sync-note>
 			<div
@@ -143,6 +151,7 @@ import { isAgentUnread, setOpenAgent } from "@/lib/agentUnread";
 import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
 import { errMessage } from "@/lib/errors";
 import { isNotReady } from "@/lib/agentStartLoop";
+import { fresh, needsPractice } from "@/lib/agentPractice";
 import { useShellStore } from "@/stores/shell";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
@@ -150,6 +159,7 @@ import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 const AgentsPauseBar = defineAsyncComponent(() => import("./components/AgentsPauseBar.vue"));
 const AgentStrip = defineAsyncComponent(() => import("./components/AgentStrip.vue"));
 const AgentPanel = defineAsyncComponent(() => import("./components/AgentPanel.vue"));
+const AgentPractice = defineAsyncComponent(() => import("./components/AgentPractice.vue"));
 const AgentCreateDialog = defineAsyncComponent(() => import("./components/AgentCreateDialog.vue"));
 
 const route = useRoute();
@@ -380,6 +390,29 @@ async function pick(row) {
 // The wizard made the agent and opens its thread itself: the frame only keeps the roster current.
 function onCreated(agent) {
 	roster.upsert(agent);
+}
+
+// A draft agent that must practise before its chat opens: the practice page covers the chat.
+// The report saying "chat open" unlocks it at once; the agent is read again to keep the row true.
+const practiceOpened = ref({});
+const practiceLocked = computed(
+	() => !!current.value && needsPractice(current.value) && !practiceOpened.value[current.value.name]
+);
+watch(
+	() => active.value && practiceLocked.value,
+	(on) => (agentThread.practice = !!on),
+	{ immediate: true }
+);
+onBeforeUnmount(() => (agentThread.practice = false));
+async function onChatOpen() {
+	const name = current.value?.name;
+	if (!name) return;
+	practiceOpened.value = { ...practiceOpened.value, [name]: true };
+	try {
+		roster.upsert(await getAgent(name));
+	} catch {
+		// the page already unlocked; the next roster read catches up
+	}
 }
 
 // A sentence from the panel goes into this thread's composer. It never sends.

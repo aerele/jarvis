@@ -99,6 +99,7 @@
 				/>
 			</div>
 			<div
+				v-if="practiceFor !== current.name"
 				class="flex shrink-0 items-center gap-3 border-b px-5 py-3 text-p-base text-ink-gray-7"
 			>
 				<template v-if="preparing">
@@ -110,7 +111,15 @@
 					<Button v-if="current.enabled" label="Retry" @click="getReady(current.name)" />
 				</template>
 			</div>
+			<AgentPractice
+				v-if="practiceFor === current.name"
+				:agent="current"
+				:autofocus="fresh.name === current.name"
+				class="min-h-0 flex-1"
+				@chat-open="onPracticeOpen"
+			/>
 			<AgentPanel
+				v-else
 				:agent="current"
 				:thread="false"
 				@updated="onUpdated"
@@ -145,6 +154,8 @@ import AgentStrip from "./components/AgentStrip.vue";
 import AgentPanel from "./components/AgentPanel.vue";
 import AgentAvatar from "./components/AgentAvatar.vue";
 import AgentSetupDialog from "./components/AgentSetupDialog.vue";
+import AgentPractice from "./components/AgentPractice.vue";
+import { fresh, isPracticeRefusal, needsPractice } from "@/lib/agentPractice";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
 const route = useRoute();
@@ -204,8 +215,10 @@ function forwardMarketplaceHash() {
 
 // The agent's thread (true), or (when the server refuses) its panel with the refusal (false).
 // `quiet` keeps the message on screen while a retry loop asks again.
+const practiceFor = ref("");
 async function open(name, { quiet = false } = {}) {
 	selected.value = name;
+	if (practiceFor.value !== name) practiceFor.value = "";
 	if (!quiet) {
 		startError.value = "";
 		readyRun++; // another pick ends a running retry loop
@@ -216,6 +229,12 @@ async function open(name, { quiet = false } = {}) {
 		return true;
 	} catch (e) {
 		lastStartError = errMessage(e);
+		// A draft that has not practised: its page is the practice, not an error.
+		if (isPracticeRefusal(e)) {
+			practiceFor.value = name;
+			preparing.value = false;
+			return false;
+		}
 		if (!quiet) {
 			startError.value = lastStartError;
 			if (isNotReady(e)) getReady(name); // still syncing: keep asking, then open by itself
@@ -234,7 +253,7 @@ async function getReady(name) {
 	const run = ++readyRun;
 	preparing.value = true;
 	await waitForAgentChat(() => open(name, { quiet: true }), {
-		shouldStop: () => gone || run !== readyRun,
+		shouldStop: () => gone || run !== readyRun || practiceFor.value === name,
 	});
 	if (gone || run !== readyRun) return;
 	preparing.value = false;
@@ -291,8 +310,20 @@ async function onDeleted(name) {
 // The setup made the agent: reload the roster, then open its chat (with "Getting the agent ready").
 async function onCreated(name) {
 	selected.value = name; // so the page is not blank if the dialog closes before the thread opens
+	fresh.name = name;
 	await refresh();
-	getReady(name);
+	// A new draft starts with its practice, focus on Run practice.
+	if (needsPractice(agents.value.find((a) => a.name === name))) practiceFor.value = name;
+	else getReady(name);
+}
+
+// The practice report opened the chat: ask for the thread now.
+async function onPracticeOpen() {
+	const name = practiceFor.value;
+	if (!name) return;
+	await refresh(); // the row now says practised, so the thread does not lock again
+	practiceFor.value = "";
+	open(name);
 }
 
 onMounted(() => {

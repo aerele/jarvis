@@ -18,6 +18,7 @@ export const agentThread = reactive({
 	avatar: null, // {shape, color} of the agent, set by the Agents frame (greeting, theme)
 	job: "", // the first sentence of the agent's brief, set by the Agents frame (greeting)
 	sync: "", // "" | "syncing" | "stuck": the agent is catching up after a settings change
+	practice: false, // a draft agent that has not passed its practice: the composer stays locked
 	resolved: "", // the conversation the server has said "agent thread or not" for
 });
 
@@ -39,6 +40,7 @@ export function clearAgentThread() {
 		avatar: null,
 		job: "",
 		sync: "",
+		practice: false,
 		resolved: "",
 	});
 }
