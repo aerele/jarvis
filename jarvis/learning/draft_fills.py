@@ -1361,9 +1361,13 @@ def save_default(pattern: str, user: str | None = None) -> dict:
 # --------------------------------------------------------------------------- #
 USE = "Jarvis Pattern Use"
 # A document Jarvis saves from a confirmed card settles that card's open fills (same
-# user, doctype, party and conversation) made within this window. Anything else (the
-# ERPNext form, a card confirmed later) settles nothing, so an unrelated document can
-# never "change" a pattern; ``daily_housekeeping`` expires the unsettled rows after a day.
+# user, doctype, party and conversation): made no earlier than the card was parked
+# (confirmed_fills_context's own parked_at, since a parked card never expires on its
+# own), or within this window when there was no parking to time it from (an immediate
+# apply, e.g. the draft panel's own Create). Anything else (the ERPNext form, a card
+# confirmed so late its rows already expired) settles nothing, so an unrelated
+# document can never "change" a pattern; ``daily_housekeeping`` expires unsettled rows
+# after a day regardless of how they were being matched.
 MATCH_WINDOW_HOURS = 6
 # Distinct users who must change a pattern's value within FORGET_WINDOW_DAYS
 # before it is silently forgotten: weak patterns on the 2nd user, strong ones
@@ -1445,10 +1449,19 @@ def confirmed_fills_context(
 	fills,
 	conversation: str | None = None,
 	submitted_values: dict | None = None,
+	parked_at=None,
 ):
 	"""Run a confirmed write: a document created inside this block settles only
 	the open fills of THIS card (its pattern + field pairs), so a document whose
-	fill did not run never marks a pattern "Changed"."""
+	fill did not run never marks a pattern "Changed".
+
+	``parked_at``: when this card was parked (a Jarvis Pending Action's own
+	``creation``, essentially the same instant ``record_uses`` wrote its rows).
+	A parked card never expires on its own, so confirming it a day or a week
+	later must still find those rows: passed, it replaces MATCH_WINDOW_HOURS'
+	"recently" with "no earlier than the card itself". Omitted (an immediate
+	apply with no parking in between, e.g. the draft panel's own Create) keeps
+	the MATCH_WINDOW_HOURS bound, since there "now" already is the right time."""
 	pairs = {
 		(f.get("pattern"), f.get("field"))
 		for f in fills or []
@@ -1462,6 +1475,7 @@ def confirmed_fills_context(
 		"pairs": pairs,
 		"conversation": conversation or None,
 		"submitted_values": submitted_values if isinstance(submitted_values, dict) else None,
+		"parked_at": parked_at,
 	}
 	try:
 		yield
@@ -1486,6 +1500,7 @@ def on_document_created(doc, method=None) -> None:
 			confirmed["pairs"],
 			confirmed.get("conversation"),
 			confirmed.get("submitted_values"),
+			confirmed.get("parked_at"),
 		)
 	except frappe.QueryDeadlockError:
 		# InnoDB's own rollback already dropped the WHOLE transaction, including
@@ -1506,6 +1521,7 @@ def _settle(
 	pairs: set,
 	conversation: str | None,
 	submitted_values: dict | None = None,
+	parked_at=None,
 ) -> None:
 	# A savepoint, not the bare writes below: this runs inside the document's own
 	# after_insert, so an error partway through the loop must undo only ITS own
@@ -1514,7 +1530,7 @@ def _settle(
 	sp = f"draft_fills_settle_{frappe.generate_hash(length=8)}"
 	frappe.db.savepoint(sp)
 	try:
-		_settle_rows(doc, pairs, conversation, submitted_values)
+		_settle_rows(doc, pairs, conversation, submitted_values, parked_at)
 	except Exception:
 		frappe.db.rollback(save_point=sp)
 		raise
@@ -1529,8 +1545,15 @@ def _settle_rows(
 	pairs: set,
 	conversation: str | None,
 	submitted_values: dict | None = None,
+	parked_at=None,
 ) -> None:
-	since = frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-MATCH_WINDOW_HOURS)
+	if parked_at:
+		# record_uses wrote its rows just BEFORE the card's own park (jarvis.api,
+		# in the same request): a short margin for that gap, not MATCH_WINDOW_HOURS
+		# from now, since a parked card can sit for days before it is confirmed.
+		since = frappe.utils.add_to_date(frappe.utils.get_datetime(parked_at), minutes=-10)
+	else:
+		since = frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-MATCH_WINDOW_HOURS)
 	filters = {
 		"user": doc.owner,
 		"ref_doctype": doc.doctype,
