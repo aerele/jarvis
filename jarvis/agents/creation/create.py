@@ -73,7 +73,9 @@ def _give_tools(agent, rows: list[dict]) -> None:
 	list: that would make it Custom). Set before any routine is saved: its check reads the agent."""
 	from jarvis.agents import api_agents
 
-	fields = {"apps": plan.enabled_apps(rows)}
+	# enabled: a routine can only be saved on, and a practice run admitted for, an enabled agent
+	# (``access.may_use``); the chat lock keeps the draft closed until practice passes.
+	fields = {"apps": plan.enabled_apps(rows), "enabled": 1}
 	if plan.needs_email(rows):
 		fields["email_enabled"] = 1
 	api_agents.apply_fields(agent, fields)
