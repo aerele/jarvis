@@ -22,6 +22,10 @@ class HiddenByMask(Exception):
 	pass
 
 
+class PartySortMasked(Exception):
+	pass
+
+
 class ExportNotPermitted(Exception):
 	def __init__(self, cause: str = "permission"):
 		super().__init__(cause)
@@ -50,6 +54,7 @@ _ERRORS = {
 	"ledger_scope": ("forbidden", False),
 	"side_forbidden": ("forbidden", False),
 	"hidden_by_mask": ("forbidden", False),
+	"party_sort_masked": ("invalid", False),
 	"export_not_permitted": ("forbidden", False),
 	"rate_limited": ("unavailable", True),
 	"temporarily_unavailable": ("unavailable", True),
@@ -66,6 +71,7 @@ _EXCEPTION_CODES = (
 	(LedgerScoped, "ledger_scope"),
 	(SideForbidden, "side_forbidden"),
 	(HiddenByMask, "hidden_by_mask"),
+	(PartySortMasked, "party_sort_masked"),
 	(ExportNotPermitted, "export_not_permitted"),
 	(CursorStale, "cursor_stale"),
 	(NotFoundOrExpired, "not_found_or_expired"),

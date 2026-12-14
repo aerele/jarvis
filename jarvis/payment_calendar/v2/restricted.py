@@ -59,6 +59,7 @@ _CACHED_ERRORS = {
 	"ledger_scope": errors.LedgerScoped,
 	"side_forbidden": errors.SideForbidden,
 	"hidden_by_mask": errors.HiddenByMask,
+	"party_sort_masked": errors.PartySortMasked,
 	"invalid_request": errors.InvalidRequest,
 }
 _READ_FIELDS = (
@@ -181,7 +182,12 @@ def run(user, company, op, args, key):
 				raise errors.TemporarilyUnavailable
 			try:
 				data, records = _build_result(gate, op, args, today, version)
-			except (errors.SideForbidden, errors.HiddenByMask, errors.InvalidRequest) as exc:
+			except (
+				errors.SideForbidden,
+				errors.HiddenByMask,
+				errors.PartySortMasked,
+				errors.InvalidRequest,
+			) as exc:
 				data, records = {"error": errors.envelope(exc)}, None
 			return {"stamp": stamp, **data}, records
 
@@ -314,13 +320,14 @@ def _answer(gate, op, args, today, key):
 					if op == "get_list"
 					else result["data"]
 				)
-				if older:
-					job = _admit(gate, op, args, key, has_older=True)
-					if (op != "get_calendar" or data.get("month") is not None) and (
-						job is None or data["state"] == "ready"
-					):
-						data.update(state="refreshing", job=None)
-				return data
+				if data is not None:
+					if older:
+						job = _admit(gate, op, args, key, has_older=True)
+						if (op != "get_calendar" or data.get("month") is not None) and (
+							job is None or data["state"] == "ready"
+						):
+							data.update(state="refreshing", job=None)
+					return data
 
 	job = _admit(gate, op, args, key)
 	return _pending_payload(gate, op, args, today, job, stamp[0])
@@ -812,7 +819,24 @@ class _RestrictedRead:
 			)
 			return {"data": data}, None
 
-		entries, totals = _list_entries(self.list_rows(read), read.day_field, args.kind)
+		entries, totals, party_types = _list_entries(self.list_rows(read), read.day_field, args.kind)
+		hidden, candidates = payload._scope(
+			self.access[args.side], self.candidates, args.side, view=args.view
+		)
+		masks.refuse(args.kind, args.view, read.side, hidden, candidates)
+		doctypes = totals["voucher_types"]
+		sort, order = read.sort(hidden, doctypes)
+		if args.view != "posting" and (args.sort == "party" or sort == "party"):
+			masked = self.access[args.side]["masked"]
+			foreign = masks.masked_foreign_master(read.side, masked)
+			if foreign is not None:
+				if foreign in party_types:
+					if args.sort == "party":
+						raise errors.PartySortMasked
+					sort, order = read.sort(hidden, doctypes, lists._NON_PARTY_SORTS)
+				else:
+					hidden = masks.party_sort_hidden(hidden, masked, foreign)
+					sort, order = read.sort(hidden, doctypes)
 		counts = {}
 		if read.book:
 			counts[args.side] = totals["count"]
@@ -823,12 +847,6 @@ class _RestrictedRead:
 				if self.book_state(other).state != "calculating":
 					counts[other.side] = sum(1 for _ in self.list_rows(lists._ListRead(other, self.snap)))
 
-		hidden, candidates = payload._scope(
-			self.access[args.side], self.candidates, args.side, view=args.view
-		)
-		masks.refuse(args.kind, args.view, read.side, hidden, candidates)
-		doctypes = totals["voucher_types"]
-		sort, order = read.sort(hidden, doctypes)
 		compressed = len(entries) * constants.KEY_RECORD_BYTES > constants.KEY_LIST_MAX_BYTES
 		if compressed:
 			sort, order = read.sort(hidden, doctypes, ("date", "voucher"))
@@ -840,6 +858,7 @@ class _RestrictedRead:
 			"candidates": self.candidates,
 			"counts": counts,
 			"totals": totals,
+			"party_types": sorted(party_types),
 			"sort": sort,
 			"order": order,
 			"list_digest": sha256(records).hexdigest(),
@@ -1064,12 +1083,15 @@ class _ListEntry(NamedTuple):
 def _list_entries(rows, day_field, kind):
 	totals = dict.fromkeys(("net", "grand", "total", "open_company"), Decimal(0))
 	doctypes = set()
+	party_types = set()
 	entries = []
 	for row in rows:
 		for field in totals:
 			if row[field] is not None:
 				totals[field] += dec(row[field])
 		doctypes.add(row.voucher_type)
+		if row.party_type:
+			party_types.add(row.party_type)
 		entries.append(
 			_ListEntry(
 				key_records.row_key(row),
@@ -1081,11 +1103,12 @@ def _list_entries(rows, day_field, kind):
 		)
 	if kind == "adjustments":
 		totals.update(net=None, grand=None)
-	return entries, {
+	stored_totals = {
 		"count": len(entries),
 		**{field: str(value) if value is not None else None for field, value in totals.items()},
 		"voucher_types": sorted(doctypes),
 	}
+	return entries, stored_totals, party_types
 
 
 def _ordered_keys(entries, sort, order):
@@ -1126,6 +1149,22 @@ def _deliver_list(gate, args, today, key, raw, result, stamp, older):
 			raise errors.CursorStale
 		return {**result["data"], "page_size": args.page_size}
 
+	party_types = result.get("party_types")
+	if party_types is None:
+		return None
+
+	access = read_access(gate, stamp[0])
+	if args.view != "posting" and (args.sort == "party" or result["sort"] == "party"):
+		foreign = masks.masked_foreign_master(args.side.capitalize(), access[args.side]["masked"])
+		if foreign is not None:
+			# A delta can change the party types in the filtered list.
+			if older:
+				return None
+			if foreign in party_types:
+				if args.sort == "party":
+					raise errors.PartySortMasked
+				return None
+
 	stored = result["totals"]
 	count = stored["count"]
 	size = args.page_size
@@ -1161,7 +1200,6 @@ def _deliver_list(gate, args, today, key, raw, result, stamp, older):
 		open_state = snap.open_state
 
 	head = result["head"]
-	access = read_access(gate, stamp[0])
 	for side, entry in access.items():
 		if head["access"][side]["status"] == "partial":
 			entry["status"] = "partial"

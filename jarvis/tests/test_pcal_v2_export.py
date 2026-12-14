@@ -413,6 +413,27 @@ class TestExportRequest(V2ApiCase, TestCase):
 		self.assertEqual(header[5], "Nettosumme")
 		self.assertEqual(row[3], "Cash")
 
+	def test_small_csv_hides_a_foreign_party_master_found_in_the_rows(self):
+		self.types = [JE]
+		self.gate = replace(self.gate, voucher_doctypes=(JE,))
+		self.rows = [
+			_row("JE-customer", JE, party_type="Customer", party_name="Hidden customer"),
+			_row("JE-supplier", JE, party_name="Visible supplier"),
+		]
+		customer_mask = pcal_gate.MaskedField("Customer", "customer_name", "Customer", "Customer Name")
+		with (
+			patch.object(pcal_gate, "indexed_master_masks", return_value=()),
+			patch.object(pcal_gate, "party_master_masks", return_value=(customer_mask,)) as master_masks,
+		):
+			result = self._export()
+
+		self.assertTrue(result["ok"])
+		self.assertEqual(frappe.response.type, "csv")
+		master_masks.assert_called_once_with("Customer")
+		_, customer, supplier = csv.reader(StringIO(frappe.response.result.decode("utf-8-sig")))
+		self.assertEqual((customer[0], customer[3]), ("JE-customer", ""))
+		self.assertEqual((supplier[0], supplier[3]), ("JE-supplier", "Visible supplier"))
+
 	def test_updating_preparing_cells(self):
 		self.rows = [_row("PI-fixture", updating=True)]
 		for state, cell in (("ready", "updating"), ("preparing", "preparing")):

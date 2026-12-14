@@ -360,13 +360,13 @@ const caps = ref({
 const accessDenied = ref(false);
 
 // ── hash-synced tabs (TriggersPage precedent) ────────────────────────────────
-const activeTab = ref("builder");
+const activeTab = ref(tabFromHash(route.hash));
 const tabBar = ref(null);
 const calendarAccessNotice = ref(false);
-function applyHash() {
+function tabFromHash(hash) {
 	// tolerate suffixed forms like "#saved?x=1"
-	const h = (route.hash || "").replace(/^#/, "").split("?")[0];
-	activeTab.value = h === "saved" ? "saved" : "builder";
+	const tab = (hash || "").replace(/^#/, "").split("?")[0];
+	return tab === "saved" ? "saved" : "builder";
 }
 function setTab(v) {
 	if (v === activeTab.value) return;
@@ -376,7 +376,6 @@ function setTab(v) {
 	// day anything mutates it mid-navigation.
 	router.push({ hash: v === "builder" ? "" : `#${v}`, query: { ...route.query } });
 }
-applyHash();
 watch(activeTab, (tab) => {
 	if (tab !== "saved") calendarAccessNotice.value = false;
 });
@@ -386,9 +385,8 @@ watch(
 		if (route.name !== "DashboardsPage" || denied !== "payment-calendar") return;
 		const query = { ...route.query };
 		delete query.denied;
+		calendarAccessNotice.value = tabFromHash(route.hash) === "saved";
 		router.replace({ query, hash: route.hash });
-		calendarAccessNotice.value =
-			route.name === "DashboardsPage" && activeTab.value === "saved";
 	},
 	{ immediate: true }
 );
@@ -403,8 +401,8 @@ async function closeCalendarAccessNotice() {
 // are ignored - the SkillsPage rule)
 watch(
 	() => route.hash,
-	() => {
-		if (route.name === "DashboardsPage") applyHash();
+	(hash) => {
+		if (route.name === "DashboardsPage") activeTab.value = tabFromHash(hash);
 	}
 );
 

@@ -114,6 +114,29 @@ it("keeps the calendar refusal on Saved until closed and clears the URL marker",
 	reloaded.unmount();
 });
 
+it("shows the calendar refusal when the guard redirects from Builder to Saved", async () => {
+	const wrapper = mount(DashboardsPage, { global: { stubs: { "router-link": true } } });
+	try {
+		await flushPromises();
+		const selectedTab = () => wrapper.get('[role="tab"][aria-selected="true"]').text();
+		expect(selectedTab()).toBe("Builder");
+		expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+
+		// Vue Router exposes /dashboards?denied=payment-calendar#saved as query and hash.
+		navigation.route.query = { denied: "payment-calendar" };
+		navigation.route.hash = "#saved";
+		await nextTick();
+
+		expect(selectedTab()).toBe("Saved");
+		expect(wrapper.get('[role="alert"]').text()).toContain(
+			"You do not have access to the Payment Calendar."
+		);
+		expect(navigation.replace).toHaveBeenCalledWith({ query: {}, hash: "#saved" });
+	} finally {
+		wrapper.unmount();
+	}
+});
+
 it.each(["", "#saved"])(
 	"clears the calendar refusal on Builder (initial hash %s)",
 	async (hash) => {
