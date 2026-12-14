@@ -66,8 +66,10 @@ const DEFAULT_NEVER = [
 const id = props.setup.identity || {};
 const ans = props.setup.answers || {};
 const name = ref(id.agent_name || "");
-const shape = ref(id.avatar_shape || AVATAR_SHAPES[0].value);
-const color = ref(id.avatar_color || TEAL);
+// Change rules: the agent's own face is shown as stored; a blank colour stays blank unless she picks one.
+const editing = !!props.setup.edit;
+const shape = ref(id.avatar_shape || (editing ? "" : AVATAR_SHAPES[0].value));
+const color = ref(id.avatar_color || (editing ? "" : TEAL));
 const never = ref([...(ans.never || DEFAULT_NEVER)]);
 const confirmed = ref(!!ans.never_confirmed);
 // The dialog header follows what is typed and picked here, before anything is saved.

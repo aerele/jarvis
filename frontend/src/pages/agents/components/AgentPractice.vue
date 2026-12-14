@@ -127,9 +127,17 @@
 					@turn-off="turnOff"
 					@run="run"
 					@connect="connect"
-					@change="editOpen = true"
+					@change="changeRules"
+					@open-settings="openSettings"
 				/>
-				<AgentSetupDialog v-if="editOpen" v-model="editOpen" :edit-agent="{ name: agent.name, agent_name: agent.agent_name || agent.name }" @edited="edited" />
+				<AgentSettingsDialog
+					v-if="settingsOpen && !outside"
+					v-model="settingsOpen"
+					:agent="agent"
+					:thread="false"
+					@updated="emit('edited')"
+				/>
+				<AgentSetupDialog v-if="editOpen && !outside" v-model="editOpen" :edit-agent="{ name: agent.name, agent_name: agent.agent_name || agent.name }" @edited="edited" />
 			</div>
 		</div>
 
@@ -160,14 +168,17 @@ import { errMessage } from "@/lib/errors";
 import { signIn } from "@/components/settings/oauthSignin";
 import AgentPracticeReport from "./AgentPracticeReport.vue";
 import AgentSetupDialog from "./AgentSetupDialog.vue";
+import AgentSettingsDialog from "./AgentSettingsDialog.vue";
 
 const props = defineProps({
 	agent: { type: Object, required: true },
 	// put the keyboard focus on Run practice (the person just made the agent)
 	autofocus: { type: Boolean, default: false },
+	// true when a Dialog holds this page: the host closes it, then opens the rules (one dialog at a time)
+	outside: { type: Boolean, default: false },
 });
 // chat-open: the report says the chat can open now
-const emit = defineEmits(["chat-open", "edited"]);
+const emit = defineEmits(["chat-open", "edited", "change-rules", "open-settings"]);
 
 const POLL_MS = 2000;
 const LOAD_ERROR = "The practice could not be loaded. It will try again in a moment.";
@@ -177,6 +188,15 @@ const loadError = ref("");
 const starting = ref(false);
 const busy = ref("");
 const editOpen = ref(false);
+const settingsOpen = ref(false);
+function openSettings() {
+	if (props.outside) emit("open-settings");
+	else settingsOpen.value = true;
+}
+function changeRules() {
+	if (props.outside) emit("change-rules");
+	else editOpen.value = true;
+}
 function edited() {
 	toast.success("Rules saved");
 	emit("edited");

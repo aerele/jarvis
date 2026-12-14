@@ -46,4 +46,13 @@ describe("practice report", () => {
 		await w.find("[data-change-rules]").trigger("click");
 		expect(w.emitted("change")[0]).toEqual(["rules"]);
 	});
+
+	it("a model refusal offers the agent settings, not Run again", async () => {
+		const error = { message: "Skills Test uses anthropic/claude-sonnet-5, which routines cannot use on this site.", agent_settings: "UA-1" };
+		const w = mount(AgentPracticeReport, { props: { report: report({ status: "error", error }) } });
+		expect(w.find("[data-practice-error]").text()).toContain("cannot use on this site");
+		expect(w.find("[data-run-again]").exists()).toBe(false);
+		await w.find("[data-open-settings]").trigger("click");
+		expect(w.emitted("open-settings")).toHaveLength(1);
+	});
 });

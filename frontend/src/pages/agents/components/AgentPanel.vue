@@ -69,6 +69,8 @@
 								:last-run="lastRun"
 								@ask="(text) => emit('ask', text)"
 								@view-runs="runsOpen = true"
+								@change-rules="askChangeRules"
+								@open-settings="openSettings"
 								@practiced="reloadAgent"
 							/>
 							<AgentComputerSection :agent="agent" @setup="openComputerSettings" />
@@ -115,6 +117,13 @@
 			@updated="(a) => emit('updated', a)"
 			@restart="askRestart"
 			@delete="askDelete"
+			@change-rules="askChangeRules"
+		/>
+		<AgentSetupDialog
+			v-if="rulesOpen"
+			v-model="rulesOpen"
+			:edit-agent="{ name: agent.name, agent_name: agent.agent_name || agent.name }"
+			@edited="rulesSaved"
 		/>
 		<AgentConfirmDialog
 			v-model="restartOpen"
@@ -163,6 +172,7 @@ import AgentRunsSection from "./AgentRunsSection.vue";
 import AgentRunsView from "./AgentRunsView.vue";
 import AgentTelegramSection from "./AgentTelegramSection.vue";
 import AgentSettingsDialog from "./AgentSettingsDialog.vue";
+import AgentSetupDialog from "./AgentSetupDialog.vue";
 import AgentAccessDialog from "./AgentAccessDialog.vue";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
 import AgentDraftSection from "./AgentDraftSection.vue";
@@ -226,6 +236,15 @@ const deleting = ref(false);
 function askRestart() {
 	settingsOpen.value = false;
 	restartOpen.value = true;
+}
+const rulesOpen = ref(false);
+function askChangeRules() {
+	settingsOpen.value = false;
+	rulesOpen.value = true;
+}
+function rulesSaved() {
+	toast.success("Rules saved");
+	reloadAgent();
 }
 function askDelete() {
 	settingsOpen.value = false;

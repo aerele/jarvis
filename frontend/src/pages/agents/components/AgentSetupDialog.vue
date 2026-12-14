@@ -10,18 +10,18 @@
 					<AgentAvatar :avatar="look" size="md" :thinking="busy || creating" />
 					<div class="min-w-0 flex-1">
 						<h2 class="truncate text-lg font-semibold text-ink-gray-9">{{ title }}</h2>
-						<div class="text-p-sm text-ink-gray-7" data-step-name>{{ STEP_NAMES[cur - 1] }}</div>
+						<div class="text-p-sm text-ink-gray-7" data-step-name>{{ stepName }}</div>
 					</div>
 					<Button variant="ghost" icon="x" aria-label="Close" @click="onDialog(false)" />
 				</div>
-				<div class="flex gap-1" role="progressbar" :aria-valuenow="cur" aria-valuemin="1" :aria-valuemax="6" data-bars>
+				<div class="flex gap-1" role="progressbar" :aria-valuenow="shownStep" aria-valuemin="1" :aria-valuemax="shownNames.length" data-bars>
 					<span
-						v-for="(n, i) in STEP_NAMES"
+						v-for="(n, i) in shownNames"
 						:key="n"
 						:title="n"
 						class="h-[3px] flex-1 rounded-full"
-						:class="i + 1 <= cur ? 'bg-surface-gray-7' : 'bg-surface-gray-3'"
-						:data-bar="i + 1 <= cur ? 'on' : 'off'"
+						:class="i + 1 <= shownStep ? 'bg-surface-gray-7' : 'bg-surface-gray-3'"
+						:data-bar="i + 1 <= shownStep ? 'on' : 'off'"
 					/>
 				</div>
 			</div>
@@ -201,6 +201,11 @@ const editing = computed(() => !!props.editAgent);
 const HOLD_MS = 600; // the grown face stays at least this long
 const TEAL = AVATAR_COLORS.find((c) => c.label === "Teal").value; // the default face colour
 const LAST = STEP_NAMES.length;
+// Edit mode is two steps, Rules then Check (the setup's steps 5 and 6).
+const EDIT_NAMES = ["Rules", "Check"];
+const shownNames = computed(() => (editing.value ? EDIT_NAMES : STEP_NAMES));
+const shownStep = computed(() => (editing.value ? Math.max(cur.value - 4, 1) : cur.value));
+const stepName = computed(() => shownNames.value[shownStep.value - 1]);
 
 const setup = ref(null);
 const cur = ref(1);

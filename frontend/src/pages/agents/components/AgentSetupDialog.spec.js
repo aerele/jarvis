@@ -166,6 +166,7 @@ describe("AgentSetupDialog start from", () => {
 		expect(w.find("[data-choice='template']").exists()).toBe(false);
 		expect(w.find("[data-choice='blank']").exists()).toBe(false);
 		expect(w.find("[data-choice='agent']").exists()).toBe(true);
+		expect(w.find("[data-cap-hint]").text()).toBe("To make a new agent, delete one first.");
 	});
 
 	it("adding to an agent goes from step 4 to the final check, with no step 5", async () => {
@@ -269,8 +270,28 @@ describe("AgentSetupDialog edit mode", () => {
 		const w = await open();
 		expect(api.startEdit).toHaveBeenCalledWith("UA-1");
 		expect(api.start).not.toHaveBeenCalled();
-		expect(w.find("[data-step-name]").text()).toBe("Name and rules");
+		expect(w.find("[data-step-name]").text()).toBe("Rules");
 		expect(w.find("[data-label='Back']").exists()).toBe(false);
+	});
+
+	it("shows a two step header, Rules then Check, not six bars", async () => {
+		const w = await open();
+		expect(w.findAll("[data-bar]")).toHaveLength(2);
+		expect(w.findAll("[data-bar='on']")).toHaveLength(1);
+		await w.find("[data-label='Next']").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-step-name]").text()).toBe("Check");
+		expect(w.findAll("[data-bar='on']")).toHaveLength(2);
+	});
+
+	it("shows the existing never rules and keeps the stored face when she changes none", async () => {
+		const w = await open();
+		expect(w.find("[data-never]").text()).toContain("Pay");
+		await w.find("[data-label='Next']").trigger("click");
+		await flushPromises();
+		const sent = api.answer.mock.calls.at(-1)[1];
+		expect(sent.avatar_shape).toBe("");
+		expect(sent.avatar_color).toBe("");
 	});
 
 	it("shows what changes on the last step and Save writes it to the agent", async () => {

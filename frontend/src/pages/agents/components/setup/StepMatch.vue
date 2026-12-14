@@ -78,6 +78,7 @@
 				<div class="text-base font-medium text-ink-gray-9">Start blank</div>
 				<div class="text-p-sm text-ink-gray-7">Only what you set up here.</div>
 			</button>
+			<p v-if="atCap" class="text-p-sm text-ink-gray-7" data-cap-hint>To make a new agent, delete one first.</p>
 		</div>
 	</div>
 </template>

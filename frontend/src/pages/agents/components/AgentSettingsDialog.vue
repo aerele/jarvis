@@ -160,6 +160,19 @@
 							<div
 								class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2"
 							>
+								<div class="flex items-center gap-3 px-4 py-3" data-change-rules-row>
+									<FeatherIcon
+										name="shield"
+										class="size-4 shrink-0 text-ink-gray-7"
+									/>
+									<div class="min-w-0 flex-1">
+										<div class="text-base text-ink-gray-9">Change rules</div>
+										<div class="text-p-sm text-ink-gray-7">
+											What it will never do.
+										</div>
+									</div>
+									<Button data-change-rules label="Change rules" @click="emit('change-rules')" />
+								</div>
 								<div v-if="thread" class="flex items-center gap-3 px-4 py-3">
 									<FeatherIcon
 										name="rotate-ccw"
@@ -740,7 +753,7 @@ const props = defineProps({
 	// false where no chat is open (nothing to start over)
 	thread: { type: Boolean, default: true },
 });
-const emit = defineEmits(["update:modelValue", "updated", "restart", "delete"]);
+const emit = defineEmits(["update:modelValue", "updated", "restart", "delete", "change-rules"]);
 
 const DEFAULT_MODEL = { label: "Workspace default", value: "" };
 const FIELDS = [

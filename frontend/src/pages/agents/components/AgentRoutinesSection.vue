@@ -136,7 +136,13 @@
 		<Dialog v-model="practiceOpen" :options="{ title: 'Practise the new routines', size: '3xl' }">
 			<template #body-content>
 				<div class="h-[70vh] overflow-hidden rounded-lg border">
-					<AgentPractice :agent="agent" @chat-open="onPracticed" />
+					<AgentPractice
+						:agent="agent"
+						outside
+						@chat-open="onPracticed"
+						@change-rules="leavePractice('change-rules')"
+						@open-settings="leavePractice('open-settings')"
+					/>
 				</div>
 			</template>
 		</Dialog>
@@ -183,7 +189,7 @@ const props = defineProps({
 	// "Last run 9:00 am, done": the line under View runs
 	lastRun: { type: String, default: "" },
 });
-const emit = defineEmits(["ask", "view-runs", "practiced"]);
+const emit = defineEmits(["ask", "view-runs", "practiced", "change-rules", "open-settings"]);
 
 // Two rows by default, the soonest next run first, paused ones last.
 const SHOWN = 2;
@@ -208,6 +214,11 @@ const stepsOf = ref(null);
 const waitsLive = (r) => !!r.practice && !props.agent.draft;
 const waiting = computed(() => routines.value.filter((r) => r.is_owner && waitsLive(r)));
 const practiceOpen = ref(false);
+// The practice dialog closes first, then the host opens the rules or the settings: one dialog at a time.
+function leavePractice(what) {
+	practiceOpen.value = false;
+	emit(what);
+}
 // The practice passed: its routines are on now. Read them and the agent again.
 function onPracticed() {
 	if (practiceOpen.value) {

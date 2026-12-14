@@ -42,7 +42,14 @@
 					:loading="busy === 'connect'"
 					@click="emit('connect', report.error.app_connect)"
 				/>
-				<Button data-run-again label="Run again" @click="emit('run')" />
+				<Button
+					v-if="report.error?.agent_settings"
+					data-open-settings
+					variant="solid"
+					label="Open agent settings"
+					@click="emit('open-settings')"
+				/>
+				<Button v-else data-run-again label="Run again" @click="emit('run')" />
 			</div>
 		</div>
 
@@ -198,7 +205,7 @@ const props = defineProps({
 	report: { type: Object, required: true },
 	busy: { type: String, default: "" },
 });
-const emit = defineEmits(["mark", "turn-off", "change", "run", "connect"]);
+const emit = defineEmits(["mark", "turn-off", "change", "run", "connect", "open-settings"]);
 
 // "Would send to <to>: <subject>", on one line.
 const wouldSendHead = (w) =>
