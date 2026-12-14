@@ -2003,6 +2003,35 @@ class TestLedgerRuleOffline(TestCase):
 			self.assertEqual(read.call_count, 2)
 			self.assertEqual(claim.call_count, 3)
 
+	def test_guard_cache_separates_candidate_sets(self):
+		cache = Mock()
+		values = {}
+		cache.get.side_effect = values.get
+		cache.set.side_effect = lambda key, value, *, ex: values.update({key: value})
+		stamp = pcal_gate.IndexStamp(1, BUILD, CLOCK, CLOCK, 0)
+		expanded = self.vouchers | {"Gratuity"}
+		withheld = {"Gratuity": pcal_gate._Withheld(False, True, "Payable")}
+		with (
+			patch_local("initialised", True),
+			patch.object(frappe, "cache", cache),
+			patch.object(pcal_gate, "company_key", side_effect=lambda *parts: ":".join(parts)),
+			patch.object(pcal_gate, "_guard_stamp", return_value=stamp),
+			patch.object(pcal_gate, "index_stamp", return_value=stamp),
+			patch.object(pcal_gate, "_account_digest", return_value="accounts"),
+			patch.object(pcal_gate, "_read_report_guard", side_effect=[{}, withheld]) as read,
+			patch.object(pcal_gate, "_alert_ledger_rows"),
+			patch.object(pcal_gate.redis_slots, "claim", return_value=True),
+			patch.object(pcal_gate.redis_slots, "release"),
+		):
+			with patch_local("request_cache", defaultdict(dict)):
+				self.assertEqual(pcal_gate._report_guard("Company", BUILD, self.vouchers), ({}, "ok"))
+			cache.set.assert_called_once()
+			with patch_local("request_cache", defaultdict(dict)):
+				self.assertEqual(pcal_gate._report_guard("Company", BUILD, expanded), (withheld, "ok"))
+		self.assertEqual(
+			read.call_args_list, [call("Company", BUILD, self.vouchers), call("Company", BUILD, expanded)]
+		)
+
 	def test_guard_worker_uses_job_budget(self):
 		conn = Mock()
 		with patch.object(pcal_gate, "select", return_value=[]) as select:
@@ -2043,12 +2072,19 @@ class TestLedgerRuleOffline(TestCase):
 			pcal_gate.unrestricted("Company", BUILD, conn=object(), actor=self.actor)
 
 	def test_account_digest_reads_only_typed_accounts(self):
-		with patch.object(pcal_gate, "select", return_value=[]) as select:
+		from frappe.query_builder.utils import get_query_builder, patch_query_execute
+
+		with (
+			patch_local("qb", get_query_builder("mariadb")),
+			patch_local("flags", frappe._dict()),
+			patch.object(pcal_gate, "select", return_value=[]) as select,
+		):
+			patch_query_execute()  # frappe.init does this; an offline unittest run has no init.
 			pcal_gate._account_digest("Company")
 		query, parameters = select.call_args.args
 		self.assertNotIn("COUNT(", query.upper())
-		self.assertIn("account_type IN ('Receivable', 'Payable')", query)
-		self.assertEqual(parameters, ("Company",))
+		self.assertIn("`account_type` IN (", query)
+		self.assertEqual(tuple(parameters.values()), ("Company", "Receivable", "Payable"))
 
 	def test_ref_mask_uses_raw_null_permlevel(self):
 		meta = Mock(fields=[frappe._dict(fieldname="currency", mask=1, permlevel=None)])
