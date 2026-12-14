@@ -141,7 +141,7 @@ def _queue(template, language, number, *, reference, contact, no_opt_in) -> str:
 	# This row is a log. It must still save if the invoice is deleted a moment later.
 	doc.flags.ignore_links = True
 	doc.insert(ignore_permissions=True)
-	frappe.db.commit()  # the attempt must be on record before admin is called
+	frappe.db.commit()  # the attempt must be on record before admin is called  # nosemgrep: frappe-manual-commit
 	return doc.name
 
 
@@ -185,7 +185,7 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 			exc=WhatsAppOutcomeUnknown,
 		)
 	frappe.db.set_value(MESSAGE_DT, message, {"status": "Sent", "wamid": wamid})
-	frappe.db.commit()
+	frappe.db.commit()  # Meta accepted it: keep Sent even if a later step fails  # nosemgrep: frappe-manual-commit
 	# The message is out. Nothing after this may fail the request, or the dialog would
 	# offer Send again and the customer would get it twice.
 	try:
@@ -204,14 +204,14 @@ def _after_refusal(message: str, exc: Exception) -> dict:
 	frappe.db.set_value(
 		MESSAGE_DT, message, {"status": "Failed", "error_code": code, "error_message": str(exc)[:300]}
 	)
-	frappe.db.commit()
+	frappe.db.commit()  # keep Failed: the throw below rolls back  # nosemgrep: frappe-manual-commit
 	frappe.throw(text)
 
 
 def _log(title: str) -> None:
 	"""An Error Log that survives the throw that follows it (the throw rolls back)."""
 	frappe.log_error(title=title)
-	frappe.db.commit()  # only the log is pending here: the message row was committed before
+	frappe.db.commit()  # only the log is pending here: the message row was committed before  # nosemgrep: frappe-manual-commit
 
 
 def _number(raw: str) -> str:
