@@ -255,3 +255,37 @@ class TestFootprint(IntegrationTestCase):
 			frappe.db.get_value(TEMPLATE_DT, "made_in_meta:en", ["status", "reason"]), ("REJECTED", "INVALID_FORMAT")
 		)
 		frappe.db.set_single_value(SETTINGS_DT, "cursor", 0)
+
+
+class TestDeleteTemplate(IntegrationTestCase):
+	def setUp(self):
+		frappe.set_user("Administrator")
+		_template(name="old_reminder")
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		frappe.db.delete(TEMPLATE_DT, {"name": "old_reminder:en"})
+
+	def test_the_template_leaves_whatsapp_and_then_this_site(self):
+		from jarvis.whatsapp import api
+
+		with patch.object(api.client, "delete_template", return_value={"deleted": True}) as admin:
+			api.delete_template("old_reminder:en")
+		admin.assert_called_once_with("old_reminder", "en")
+		self.assertFalse(frappe.db.exists(TEMPLATE_DT, "old_reminder:en"))
+
+	def test_the_row_stays_when_admin_cannot_be_reached(self):
+		from jarvis.whatsapp import api
+
+		down = AdminUnreachableError("admin is down")
+		with patch.object(api.client, "delete_template", side_effect=down), self.assertRaises(frappe.ValidationError):
+			api.delete_template("old_reminder:en")
+		self.assertTrue(frappe.db.exists(TEMPLATE_DT, "old_reminder:en"))
+
+	def test_only_setup_roles_can_delete(self):
+		from jarvis.whatsapp import api
+
+		frappe.set_user("Guest")
+		with patch.object(api.client, "delete_template") as admin, self.assertRaises(frappe.PermissionError):
+			api.delete_template("old_reminder:en")
+		admin.assert_not_called()
