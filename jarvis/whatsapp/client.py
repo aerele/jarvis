@@ -46,7 +46,5 @@ def delete_template(name: str, language: str) -> dict:
 
 
 def send_template(**body) -> dict:
-	# A PDF can take a while to upload to Meta, so allow more than the default.
-	return admin_client._post(
-		path=admin_client._m(f"{_MODULE}.send_template"), body=body, timeout_s=admin_client.DEFAULT_TIMEOUT_S
-	)
+	# The default timeout (150 s) leaves room for admin to upload a PDF to Meta first.
+	return _call("send_template", **body)

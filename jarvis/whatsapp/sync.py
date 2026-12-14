@@ -44,6 +44,9 @@ def pull() -> int:
 					break
 		_note(error="")
 	except Exception as exc:
+		# A page half applied must not be committed by _note without its cursor. Its events
+		# come again on the next pull.
+		frappe.db.rollback()
 		_note(error=f"{type(exc).__name__}: {exc}"[:300])
 	return applied
 
@@ -87,10 +90,12 @@ def _apply_page(page: dict) -> int:
 	unknown = [item for item in items if not _apply(item)]
 	if unknown:
 		refresh_templates()  # a template made in Meta's own tools: fetch its full definition
-	frappe.db.set_single_value(SETTINGS_DT, "cursor", int(page.get("next_seq") or 0))
+	before, after = _cursor(), int(page.get("next_seq") or 0)
+	if after <= before:
+		return len(items)  # nothing new: no write and no ack, which an idle minute would repeat
+	frappe.db.set_single_value(SETTINGS_DT, "cursor", after)
 	frappe.db.commit()  # the cursor and the changes must be saved before the ack  # nosemgrep: frappe-manual-commit
-	if page.get("next_seq"):
-		client.ack_events(int(page["next_seq"]))
+	client.ack_events(after)
 	return len(items)
 
 

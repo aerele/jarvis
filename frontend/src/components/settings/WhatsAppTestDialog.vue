@@ -1,8 +1,8 @@
 <template>
 	<Dialog v-model="show" :options="{ title: `Send test: ${template?.name || ''}` }">
 		<template #body-content>
-			<div class="flex flex-col gap-4">
-				<pre class="whitespace-pre-wrap rounded bg-surface-gray-2 p-3 text-p-sm text-ink-gray-8">{{ body }}</pre>
+			<div class="jv-scroll-overlay flex max-h-[60vh] flex-col gap-4 overflow-y-auto pr-2">
+				<p class="whitespace-pre-wrap rounded-lg bg-surface-gray-2 p-3 font-sans text-p-sm text-ink-gray-8">{{ body }}</p>
 				<FormControl v-model="to" type="text" label="Send to" placeholder="+91 99999 00000"
 					description="A WhatsApp number with its country code." />
 				<FormControl
@@ -18,7 +18,7 @@
 		<template #actions>
 			<div class="flex items-center justify-end gap-2">
 				<Button label="Cancel" :disabled="sending" @click="show = false" />
-				<Button variant="solid" label="Send test" :loading="sending" @click="sendTest" />
+				<Button variant="solid" label="Send test" :loading="sending" :disabled="!complete" @click="sendTest" />
 			</div>
 		</template>
 	</Dialog>
@@ -30,7 +30,7 @@
 import { computed, ref, watch } from "vue";
 import { Button, Dialog, FormControl, toast } from "frappe-ui";
 import { whatsappSendTest } from "@/api";
-import { errMessage } from "@/lib/errors";
+import { errHtml } from "@/lib/errors";
 import { bodyText, slotCount } from "./whatsappTemplates";
 
 const props = defineProps({
@@ -47,6 +47,8 @@ const hasDocument = computed(() =>
 const to = ref("");
 const values = ref([]);
 const sending = ref(false);
+// Like the mapping dialog: Send stays off until the number and every value are in.
+const complete = computed(() => !!to.value.trim() && values.value.every((v) => v.trim()));
 
 watch(
 	() => props.template,
@@ -65,7 +67,7 @@ async function sendTest() {
 		emit("sent");
 		show.value = false;
 	} catch (e) {
-		toast.error(errMessage(e, "Could not send the test message."));
+		toast.error(errHtml(e, "Could not send the test message."));
 	} finally {
 		sending.value = false;
 	}

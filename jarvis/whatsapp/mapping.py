@@ -24,7 +24,9 @@ FACTS = {
 }
 PURPOSES = ("Invoice", "Reminder", "Receipt")
 
-_VARIABLE = re.compile(r"\{\{\s*(\d+)\s*\}\}")
+# Exactly {{1}}, {{2}} ...: what Meta stores, and what admin accepts when a template is made.
+# Send and the Vue pane count with this same rule (slot_count), so they agree on how many values.
+_VARIABLE = re.compile(r"\{\{([0-9]+)\}\}")
 # The words just before a variable say most about it, so they are checked first.
 _BEFORE = (
 	(re.compile(r"\b(hello|hi|dear|hey)\W*$"), "customer"),
@@ -124,7 +126,7 @@ def _guess_purpose(text: str) -> str:
 
 
 def _text_before(body: str, n: int) -> str:
-	match = re.search(r"\{\{\s*%d\s*\}\}" % n, body)
+	match = re.search(r"\{\{%d\}\}" % n, body)
 	return body[: match.start()][-30:].lower() if match else ""
 
 

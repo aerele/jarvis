@@ -1,7 +1,7 @@
 <template>
 	<Dialog v-model="show" :options="{ title: 'New WhatsApp template', size: 'xl' }">
 		<template #body-content>
-			<div class="flex flex-col gap-4">
+			<div class="jv-scroll-overlay flex max-h-[60vh] flex-col gap-4 overflow-y-auto pr-2">
 				<FormControl
 					type="select"
 					label="Start from"
@@ -18,7 +18,7 @@
 				<FormControl v-model="form.header_type" type="select" label="Header" :options="HEADERS" />
 				<FormControl v-if="form.header_type === 'TEXT'" v-model="form.header_text" type="text" label="Header text" />
 				<FormControl v-model="form.body" type="textarea" label="Message" :rows="4"
-					description="Use {{1}}, {{2}} … for the parts that change, such as a name or an amount." />
+					description="Use {{1}}, {{2}} … (no spaces inside) for the parts that change, such as a name or an amount." />
 				<FormControl
 					v-for="(_, i) in form.body_examples"
 					:key="i"
@@ -48,7 +48,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import { Button, Dialog, FormControl, toast } from "frappe-ui";
 import { whatsappCreateTemplate } from "@/api";
-import { errMessage } from "@/lib/errors";
+import { errHtml } from "@/lib/errors";
 import { slotCount } from "./whatsappTemplates";
 
 const props = defineProps({
@@ -94,13 +94,15 @@ function usePreset(name) {
 async function submit() {
 	saving.value = true;
 	try {
-		const result = await whatsappCreateTemplate({ ...form, body_examples: [...form.body_examples] });
+		// Header text left over from switching away from Text is not sent.
+		const header_text = form.header_type === "TEXT" ? form.header_text : "";
+		const result = await whatsappCreateTemplate({ ...form, header_text, body_examples: [...form.body_examples] });
 		toast.success("Sent to Meta for review");
 		emit("created", result.templates);
 		show.value = false;
 		usePreset("");
 	} catch (e) {
-		toast.error(errMessage(e, "Could not submit the template."));
+		toast.error(errHtml(e, "Could not submit the template."));
 	} finally {
 		saving.value = false;
 	}

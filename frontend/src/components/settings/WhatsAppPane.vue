@@ -37,7 +37,7 @@
 
 				<div
 					v-if="!accounts.length"
-					class="flex flex-col items-center gap-1 rounded-xl border border-dashed border-outline-gray-2 bg-surface-gray-1/40 py-7 text-center gap-3"
+					class="flex flex-col items-center gap-3 rounded-xl border border-dashed border-outline-gray-2 bg-surface-gray-1/40 px-4 py-7 text-center"
 				>
 					<FeatherIcon name="phone" class="size-5 text-ink-gray-4" />
 					<div class="max-w-sm text-xs text-ink-gray-5">
@@ -55,7 +55,7 @@
 				<div
 					v-for="account in accounts"
 					:key="account.phone_number_id"
-					class="group flex min-w-0 items-center justify-between gap-3 rounded-xl border border-outline-gray-1 bg-surface-white px-4 py-3 transition-colors hover:border-outline-gray-2"
+					class="flex min-w-0 items-center justify-between gap-3 rounded-xl border border-outline-gray-1 bg-surface-white px-4 py-3"
 				>
 					<div class="flex min-w-0 flex-1 items-center gap-3.5">
 						<div
@@ -168,11 +168,11 @@
 				</div>
 
 				<!-- Scrolls on its own, so a long list keeps Sending in view. -->
-				<div v-else class="flex max-h-80 flex-col gap-2.5 overflow-y-auto pr-1">
+				<div v-else class="jv-scroll-overlay flex max-h-80 flex-col gap-2.5 overflow-y-auto pr-1">
 					<div
 						v-for="t in status.templates"
 						:key="keyOf(t)"
-						class="group flex min-w-0 items-center justify-between gap-3 rounded-xl border border-outline-gray-1 bg-surface-white px-4 py-3 transition-colors hover:border-outline-gray-2 shrink-0"
+						class="flex min-w-0 shrink-0 items-center justify-between gap-3 rounded-xl border border-outline-gray-1 bg-surface-white px-4 py-3"
 					>
 						<div class="flex min-w-0 flex-1 items-center gap-3.5">
 							<div
@@ -207,13 +207,8 @@
 							</div>
 						</div>
 						<div class="flex shrink-0 items-center gap-1">
-							<Button
-								variant="ghost"
-								size="sm"
-								icon="git-merge"
-								:tooltip="'Map values'"
-								@click="mappingTemplate = t"
-							/>
+							<!-- Fixed lanes, so the icons line up down the list. A template
+							     that cannot be sent keeps its Send test lane empty. -->
 							<Button
 								v-if="t.status === 'APPROVED'"
 								variant="ghost"
@@ -221,6 +216,14 @@
 								icon="send"
 								:tooltip="'Send test'"
 								@click="testTemplate = t"
+							/>
+							<span v-else class="size-7 shrink-0" aria-hidden="true" />
+							<Button
+								variant="ghost"
+								size="sm"
+								icon="git-merge"
+								:tooltip="'Map values'"
+								@click="mappingTemplate = t"
 							/>
 							<Button
 								variant="ghost"
@@ -296,11 +299,13 @@ import {
 	whatsappSetCountryCode,
 	whatsappStatus,
 } from "@/api";
-import { errMessage } from "@/lib/errors";
+import { errHtml, escapeHtml } from "@/lib/errors";
 
 const POLL_MS = 3000;
 const POLL_LIMIT_MS = 5 * 60 * 1000;
-const RESUMABLE = ["Token Exchanged", "Subscribed", "Registered"];
+const POPUP_NAME = "jarvis-whatsapp-connect";
+const POPUP_FEATURES = "width=560,height=760";
+const RESUMABLE = ["Token Exchanged", "Subscribed"];
 
 const status = ref({ available: false, accounts: [], templates: [], presets: [] });
 const loaded = ref(false);
@@ -317,6 +322,9 @@ const showNew = ref(false);
 const testTemplate = ref(null);
 const mappingTemplate = ref(null);
 let timer = null;
+// Each startPolling() gets a new number. A tick from an older run that was still
+// waiting on the server sees the change and stops, so two chains never run at once.
+let pollRun = 0;
 
 const isActive = computed(() => status.value.accounts.some((a) => a.status === "Active"));
 // A disconnected number stays on admin for the record, but is no longer this site's.
@@ -396,7 +404,7 @@ async function load() {
 		error.value = "";
 		loadFailed.value = false;
 	} catch (e) {
-		error.value = errMessage(e, "Could not load WhatsApp.");
+		error.value = errHtml(e, "Could not load WhatsApp.");
 		// A failed poll keeps what is already on screen.
 		if (!loaded.value) loadFailed.value = true;
 	} finally {
@@ -407,35 +415,55 @@ async function load() {
 
 async function connect() {
 	connecting.value = true;
+	// Open the window inside the click. Opened after the await, Safari and some
+	// popup blockers refuse it, and the user would only see "Open it again".
+	const popup = window.open("", POPUP_NAME, POPUP_FEATURES);
 	try {
 		const { connect_url } = await whatsappConnect();
 		connectUrl.value = connect_url;
-		window.open(connect_url, "jarvis-whatsapp-connect", "width=560,height=760");
+		if (popup && !popup.closed) popup.location.href = connect_url;
 		startPolling();
 	} catch (e) {
-		error.value = errMessage(e, "Could not start the connection.");
+		popup?.close();
+		error.value = errHtml(e, "Could not start the connection.");
 	} finally {
 		connecting.value = false;
 	}
 }
 
+const signature = (a) => `${a.status}|${a.last_error || ""}`;
+
 // The Facebook window finishes on its own and closes. This page only watches for the result.
+// It stops when a number is Active, when setup stops with a new error (the Retry prompt is
+// then on screen), or after POLL_LIMIT_MS. One request at a time, however slow the server.
 function startPolling() {
 	stopPolling();
 	waiting.value = true;
+	const run = ++pollRun;
 	const started = Date.now();
-	timer = setInterval(async () => {
+	const before = new Map(status.value.accounts.map((a) => [a.phone_number_id, signature(a)]));
+	// Only a number that changed counts: one that was already Active or already
+	// showing an error says nothing about this connection.
+	const changed = (a) => before.get(a.phone_number_id) !== signature(a);
+	const tick = async () => {
 		await load();
-		const done = status.value.accounts.some((a) => a.status === "Active");
-		if (done || Date.now() - started > POLL_LIMIT_MS) {
+		if (run !== pollRun) return;
+		const list = status.value.accounts;
+		const done = list.some((a) => a.status === "Active" && changed(a));
+		const stuck = list.some((a) => a.last_error && changed(a));
+		if (done || stuck || Date.now() - started > POLL_LIMIT_MS) {
 			stopPolling();
 			if (done) toast.success("WhatsApp connected");
+			return;
 		}
-	}, POLL_MS);
+		timer = setTimeout(tick, POLL_MS);
+	};
+	timer = setTimeout(tick, POLL_MS);
 }
 
 function stopPolling() {
-	if (timer) clearInterval(timer);
+	pollRun++;
+	if (timer) clearTimeout(timer);
 	timer = null;
 	waiting.value = false;
 }
@@ -446,7 +474,7 @@ async function retry(account) {
 		await whatsappRetrySetup(account.phone_number_id);
 		toast.success("WhatsApp connected");
 	} catch (e) {
-		error.value = errMessage(e, "Setup did not finish.");
+		error.value = errHtml(e, "Setup did not finish.");
 	} finally {
 		busy.value = "";
 		await load();
@@ -461,9 +489,10 @@ function confirmDisconnect(account) {
 			try {
 				await whatsappDisconnect(account.phone_number_id);
 				hideDialog();
+				toast.success("Disconnected");
 				await load();
 			} catch (e) {
-				error.value = errMessage(e, "Could not disconnect.");
+				toast.error(errHtml(e, "Could not disconnect."));
 			}
 		},
 	});
@@ -473,16 +502,16 @@ function confirmDeleteTemplate(t) {
 	confirmDialog({
 		title: `Delete ${t.name}?`,
 		message:
-			`This removes the ${t.language} version from WhatsApp. ` +
+			`This removes the ${escapeHtml(t.language)} version from WhatsApp. ` +
 			"Meta keeps an approved name blocked for 30 days, so a new template needs a different name until then.",
 		onConfirm: async ({ hideDialog }) => {
 			try {
 				const { templates } = await whatsappDeleteTemplate(keyOf(t));
 				status.value = { ...status.value, templates };
 				hideDialog();
-				toast.success(`Deleted ${t.name}`);
+				toast.success(`Deleted ${escapeHtml(t.name)}`);
 			} catch (e) {
-				error.value = errMessage(e, "Could not delete the template.");
+				toast.error(errHtml(e, "Could not delete the template."));
 			}
 		},
 	});
@@ -498,10 +527,10 @@ async function saveCountry(name) {
 		const { default_country_code } = await whatsappSetCountryCode(code);
 		// Keep Canada as picked, though +1 alone would read back as the United States.
 		if (default_country_code !== code) country.value = countryFor(default_country_code);
-		toast.success(code ? `Default country set to ${chosen}` : "Default country removed");
+		toast.success(code ? `Default country set to ${escapeHtml(chosen)}` : "Default country removed");
 	} catch (e) {
 		country.value = previous;
-		error.value = errMessage(e, "Could not save the default country.");
+		error.value = errHtml(e, "Could not save the default country.");
 	}
 }
 
@@ -511,7 +540,7 @@ async function refreshTemplates() {
 		const { templates } = await whatsappRefreshTemplates();
 		status.value = { ...status.value, templates };
 	} catch (e) {
-		error.value = errMessage(e, "Could not refresh the templates.");
+		error.value = errHtml(e, "Could not refresh the templates.");
 	} finally {
 		refreshing.value = false;
 	}
