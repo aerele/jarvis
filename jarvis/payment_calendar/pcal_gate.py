@@ -43,6 +43,7 @@ from jarvis.payment_calendar.errors import TIMEOUTS, CalendarSourceUnavailable, 
 from jarvis.payment_calendar.open_index import metrics, state
 from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_OPEN_ITEM,
+	DOCTYPE_STATE,
 	INDEX_FORMAT,
 	INVOICE_DOCTYPE,
 	SIDES,
@@ -268,6 +269,7 @@ def ledger_metrics(gate):
 
 @frappe.request_cache
 def _party_types() -> frozenset:
+	# The gate needs all Party Type names regardless of user permissions.
 	return frozenset(frappe.get_all("Party Type", pluck="name"))
 
 
@@ -911,12 +913,14 @@ def _guard_stamp(company):
 
 @frappe.request_cache
 def _account_digest(company):
-	rows = select(
-		"""SELECT name, account_type FROM `tabAccount`
-		WHERE company = %s AND account_type IN ('Receivable', 'Payable')
-		ORDER BY name""",
-		(company,),
+	account = frappe.qb.DocType("Account")
+	query = (
+		frappe.qb.from_(account)
+		.select(account.name, account.account_type)
+		.where((account.company == company) & account.account_type.isin(("Receivable", "Payable")))
+		.orderby(account.name)
 	)
+	rows = select(*query.walk())
 	return sha256(repr([(row.name, row.account_type) for row in rows]).encode()).hexdigest()
 
 
@@ -996,6 +1000,7 @@ def _decode_guard(raw, candidates):
 
 def _read_report_guard(company, build_version, candidates, *, conn=None):
 	# Old builds can contain Receivable Employee rows. A missing account also fails the current side check.
+	# This read needs SET STATEMENT for its time limit and FORCE INDEX for the voucher lookup.
 	rows = select(
 		f"""SET STATEMENT max_statement_time = %(seconds)s FOR
 		SELECT oi.voucher_type,
@@ -1036,7 +1041,9 @@ def _alert_ledger_rows(company, withheld, *, conn):
 
 
 def _current_format(company, *, conn):
-	rows = select(f"SELECT index_format FROM `{state.TABLE}` WHERE name = %s", (company,), conn=conn)
+	index_state = frappe.qb.DocType(DOCTYPE_STATE)
+	query = frappe.qb.from_(index_state).select(index_state.index_format).where(index_state.name == company)
+	rows = select(*query.walk(), conn=conn)
 	return bool(rows and rows[0].index_format == INDEX_FORMAT)
 
 
