@@ -18,7 +18,9 @@
 				class="grid grid-cols-[7.5rem_1fr] gap-3 px-4 py-2.5 text-p-base"
 			>
 				<span class="text-ink-gray-7">{{ row.label }}</span>
-				<span class="text-ink-gray-9">{{ row.text }}</span>
+				<ul class="flex flex-col gap-1 text-ink-gray-9" :data-purpose-list="row.label">
+					<li v-for="(item, i) in row.items" :key="i">{{ item }}</li>
+				</ul>
 			</div>
 		</div>
 
@@ -113,6 +115,13 @@
 				</div>
 			</div>
 
+			<p v-if="r.note && !r.would_send" data-outcome-note class="text-p-base text-ink-gray-8">
+				{{ r.note }}
+			</p>
+			<p v-else-if="r.note && !r.compare?.length" data-outcome-note class="text-p-sm text-ink-gray-7">
+				{{ r.note }}
+			</p>
+
 			<div v-if="r.would_send" data-would-send class="rounded-lg bg-surface-white p-3 text-p-base">
 				<div class="text-p-sm text-ink-gray-7">
 					{{ wouldSendHead(r.would_send) }}
@@ -185,19 +194,20 @@ const props = defineProps({
 const emit = defineEmits(["mark", "turn-off", "change", "run", "connect"]);
 
 // "Would send to <to>: <subject>", on one line.
-const wouldSendHead = (w) => `Would send to ${w.to}${w.subject ? `: ${w.subject}` : ""}`;
+const wouldSendHead = (w) =>
+	`Would send${w.to ? ` to ${w.to}` : ""}${w.subject ? `: ${w.subject}` : ""}`;
 
 const routines = computed(() => routinesOn(props.report));
 
 const purposeRows = computed(() => {
 	const p = props.report.purpose || {};
-	const join = (a) => (a || []).join(" ");
-	const approvers = p.approvers || [];
+	const list = (a) => (Array.isArray(a) ? a : a ? [a] : []).filter(Boolean);
+	const approvers = list(p.approvers);
 	return [
-		{ label: "I will", text: join(p.will) },
-		{ label: "I never", text: join(p.never) },
-		{ label: "I ask before", text: join(p.asks_before) },
-		{ label: approvers.length > 1 ? "Approvers" : "Approver", text: approvers.join(", ") },
-	].filter((r) => r.text);
+		{ label: "I will", items: list(p.will) },
+		{ label: "I never", items: list(p.never) },
+		{ label: "I ask before", items: list(p.asks_before) },
+		{ label: approvers.length > 1 ? "Approvers" : "Approver", items: approvers },
+	].filter((r) => r.items.length);
 });
 </script>

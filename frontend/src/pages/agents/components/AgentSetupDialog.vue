@@ -105,6 +105,7 @@
 							:setup="setup"
 							:busy="busy"
 							:connecting="connecting"
+							:add-to="addTo"
 							@connect="onConnect"
 							@goto="(s) => (cur = s)"
 							@plan="onPlan"
@@ -175,7 +176,14 @@ import StepFlows from "./setup/StepFlows.vue";
 import StepMatch from "./setup/StepMatch.vue";
 import StepQuestions from "./setup/StepQuestions.vue";
 import StepCheck from "./setup/StepCheck.vue";
-import { STEP_NAMES, connectKey, scanIsStale } from "./setup/steps";
+import {
+	STEP_NAMES,
+	UNFINISHED_AFTER_MS,
+	connectKey,
+	hasSavedAnswer,
+	savedAgoMs,
+	scanIsStale,
+} from "./setup/steps";
 
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
@@ -240,17 +248,19 @@ const blockers = computed(() => {
 	return g && "passed" in g ? (g.hard || []).filter((r) => r.ok !== true) : null;
 });
 const canCreate = computed(() => !!setup.value && blockers.value !== null && !blockers.value.length && !busy.value);
+// When the resumed setup was saved, as it was on open (a re-read of the profile saves it again).
+const resumedAt = ref("");
 const resumeLine = computed(() => {
 	if (!resumeStep.value || !setup.value) return "";
-	const saved = setup.value.modified ? `, saved ${timeAgo(setup.value.modified)}` : "";
+	const saved = resumedAt.value ? `, saved ${timeAgo(resumedAt.value)}` : "";
 	return `You stopped at ${STEP_NAMES[resumeStep.value - 1]}${saved}`;
 });
 
 const unfinishedAt = computed(() =>
-	setup.value && setup.value.modified ? formatDate(setup.value.modified, "MMM D, h:mm A") : "earlier"
+	resumedAt.value ? formatDate(resumedAt.value, "MMM D, h:mm A") : "earlier"
 );
-// A resumed setup with something in it (a later step, her day, or parts); a fresh one is empty.
-const hasProgress = (s) => (s.step || 1) > 1 || !!(s.day_text || "").trim() || (s.parts || []).length > 0;
+// An open setup with any saved answer that was left more than a minute ago; a fresh one is empty.
+const isUnfinished = (s) => hasSavedAnswer(s) && savedAgoMs(s.modified) > UNFINISHED_AFTER_MS;
 
 function take(res) {
 	if (res && res.parts) setup.value = res;
@@ -282,6 +292,7 @@ async function open() {
 	creating.value = false;
 	failed.value = false;
 	resumeStep.value = 0;
+	resumedAt.value = "";
 	unfinished.value = false;
 	addTo.value = null;
 	draftLook.value = null;
@@ -290,12 +301,16 @@ async function open() {
 		.catch(() => {});
 	try {
 		take(await api.start(props.door));
-		unfinished.value = hasProgress(setup.value);
+		unfinished.value = isUnfinished(setup.value);
+		resumedAt.value = setup.value.modified || "";
 		if (props.job && !setup.value.day_text) setup.value.day_text = props.job;
 		const step = Math.min(Math.max(setup.value.step || 1, 1), LAST);
 		cur.value = step;
-		if (step > 1) resumeStep.value = step;
-		else await enter(1);
+		if (step > 1) {
+			resumeStep.value = step;
+			// the read of her work is older than an hour: read it again, whatever step she is on
+			if (scanIsStale((setup.value.profile || {}).looked_up_at)) await act(api.readYou);
+		} else await enter(1);
 		await restoreAddTo();
 	} catch (e) {
 		fail(e);

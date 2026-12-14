@@ -24,6 +24,11 @@ const limits = vi.hoisted(() => ({ getAgentLimits: vi.fn() }));
 vi.mock("@/api/agentCreation", () => api);
 vi.mock("@/api/agentsFramework", () => limits);
 vi.mock("@/components/VoiceRecorder.vue", () => ({ default: { template: "<span />" } }));
+// the stubbed frappe-ui has no site clock: a naive stamp is read as browser time here
+vi.mock("@/utils/datetime", async (orig) => ({
+	...(await orig()),
+	toLocalMs: (d) => (d ? new Date(String(d).replace(" ", "T")).getTime() : null),
+}));
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 
 import AgentSetupDialog from "./AgentSetupDialog.vue";
@@ -57,6 +62,12 @@ const mountIt = async (v) => {
 	const w = mount(AgentSetupDialog, { props: { modelValue: true } });
 	await flushPromises();
 	return w;
+};
+// a site-time stamp this many ms ago, written the way the server writes it
+const ago = (ms) => {
+	const d = new Date(Date.now() - ms);
+	const p = (n) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 };
 const createBtn = (w) => w.find("[data-label='Create agent']");
 
@@ -195,11 +206,11 @@ describe("AgentSetupDialog unfinished setup", () => {
 	});
 
 	it("Start over closes the old setup and opens a fresh one", async () => {
-		const recent = new Date().toISOString().slice(0, 19).replace("T", " ");
+		const recent = ago(0);
 		const fresh = view({ name: "SU-2", step: 1, parts: [], day_text: "", profile: { looked_up_at: recent } });
 		api.abandon.mockResolvedValue({ name: "SU-1", status: "abandoned" });
 		api.readYou.mockResolvedValue(fresh);
-		const w = await mountIt(view({ step: 3, modified: "2026-12-14 09:30:00" }));
+		const w = await mountIt(view({ step: 3, modified: "2026-12-14 09:30:00", profile: { looked_up_at: recent } }));
 		api.start.mockResolvedValue(fresh);
 		await w.find("[data-start-over]").trigger("click");
 		await flushPromises();
@@ -208,6 +219,22 @@ describe("AgentSetupDialog unfinished setup", () => {
 		expect(w.find("[data-step-name]").text()).toBe("About you");
 		// the profile is read again even when the last read is recent
 		expect(api.readYou).toHaveBeenCalled();
+	});
+
+	it("asks about a step-1 setup that holds her day text, and reads an old profile again", async () => {
+		api.readYou.mockResolvedValue(view({ step: 1, day_text: "I pay bills", modified: "2026-12-14 09:30:00" }));
+		const w = await mountIt(
+			view({ step: 1, parts: [], day_text: "I pay bills", modified: ago(3 * 3600e3), profile: { looked_up_at: ago(3 * 3600e3) } })
+		);
+		expect(w.find("[data-unfinished]").exists()).toBe(true);
+		expect(api.readYou).toHaveBeenCalled(); // its profile read is older than an hour
+	});
+
+	it("does not ask about a setup saved a moment ago", async () => {
+		const now = ago(0);
+		api.readYou.mockResolvedValue(view({ step: 1, parts: [], day_text: "I pay bills" }));
+		const w = await mountIt(view({ step: 1, parts: [], day_text: "I pay bills", modified: now }));
+		expect(w.find("[data-unfinished]").exists()).toBe(false);
 	});
 
 	it("shows no banner for a fresh setup", async () => {

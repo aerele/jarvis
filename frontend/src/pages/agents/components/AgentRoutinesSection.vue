@@ -406,4 +406,6 @@ watch(drawerOpen, (open) => {
 onMounted(load);
 watch(() => props.agent.name, load);
 watch(() => props.tick, load);
+// Go live flips the agent out of draft: its routines (and their practice marks) are read again.
+watch(() => props.agent.draft, load);
 </script>

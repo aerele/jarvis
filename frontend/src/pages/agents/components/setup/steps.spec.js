@@ -3,15 +3,31 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@/utils/datetime", () => ({
 	toLocalMs: (d) => (d ? new Date(String(d).replace(" ", "T")).getTime() : null),
 }));
-import { scanIsStale } from "./steps";
+import { hasSavedAnswer, savedAgoMs, scanIsStale } from "./steps";
 
 describe("scanIsStale", () => {
 	const now = new Date("2026-12-14T12:00:00").getTime();
-	it("reads again when the scan is over a day old or missing", () => {
+	it("reads again when the scan is over an hour old or missing", () => {
 		expect(scanIsStale("", now)).toBe(true);
 		expect(scanIsStale("2026-12-12 09:00:00", now)).toBe(true);
+		expect(scanIsStale("2026-12-14 10:30:00", now)).toBe(true);
 	});
-	it("keeps a scan from today", () => {
-		expect(scanIsStale("2026-12-14 08:00:00", now)).toBe(false);
+	it("keeps a scan from the last hour", () => {
+		expect(scanIsStale("2026-12-14 11:30:00", now)).toBe(false);
+	});
+});
+
+describe("resumed setup helpers", () => {
+	const now = new Date("2026-12-14T12:00:00").getTime();
+	it("counts any saved answer, not only a later step", () => {
+		expect(hasSavedAnswer({ step: 1, parts: [], day_text: "" })).toBe(false);
+		expect(hasSavedAnswer({ step: 1, day_text: "I pay bills" })).toBe(true);
+		expect(hasSavedAnswer({ step: 1, identity: { agent_name: "Bill helper" } })).toBe(true);
+		expect(hasSavedAnswer({ step: 1, answers: { never: ["x"] } })).toBe(true);
+		expect(hasSavedAnswer({ step: 3 })).toBe(true);
+	});
+	it("says how long ago it was saved, and treats a missing stamp as old", () => {
+		expect(savedAgoMs("2026-12-14 11:59:30", now)).toBe(30000);
+		expect(savedAgoMs("", now)).toBe(Infinity);
 	});
 });

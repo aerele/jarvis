@@ -683,3 +683,18 @@ describe("AgentRoutinesSection: how it starts and a steady order", () => {
 		expect(all).toEqual(["Alpha", "Beta", "Newest"]);
 	});
 });
+
+describe("Go live clears the practice marks", () => {
+	it("reads the routines again when the agent stops being a draft", async () => {
+		api.listRoutines.mockResolvedValueOnce([routine("r1", { practice: { included: true } })]);
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", draft: 1, can_edit: true } } });
+		await flushPromises();
+		expect(w.find("[data-needs-practice]").exists()).toBe(false); // a draft: the card above says it
+		api.listRoutines.mockResolvedValue([routine("r1", { practice: null, enabled: true })]);
+		await w.setProps({ agent: { name: "a1", draft: 0, can_edit: true } });
+		await flushPromises();
+		expect(api.listRoutines).toHaveBeenCalledTimes(2);
+		expect(w.find("[data-practice-need]").exists()).toBe(false);
+		expect(w.find("[data-needs-practice]").exists()).toBe(false);
+	});
+});

@@ -36,7 +36,7 @@
 			v-show="!runsOpen"
 			:agent="agent"
 			class="shrink-0 pb-3"
-			@updated="(a) => emit('updated', a)"
+			@updated="onDraftUpdated"
 		/>
 
 		<!-- One scrollable column: Needs you, the Activity | Library switch, then the view. Both
@@ -230,6 +230,13 @@ function askRestart() {
 function askDelete() {
 	settingsOpen.value = false;
 	deleteOpen.value = true;
+}
+
+// Go live (or any draft change): the new agent row goes up, and the routines are read again at once,
+// so a stale "needs practice" never shows until the next reload.
+function onDraftUpdated(a) {
+	emit("updated", a);
+	bump();
 }
 
 // A routine was put in the practice, or the practice passed: the agent row says what is left.

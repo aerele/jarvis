@@ -8,7 +8,9 @@
 				{{
 					blockers.length
 						? `${blockers.length === 1 ? "One thing" : blockers.length + " things"} to do before your agent can be made.`
-						: "Everything is ready. Check it, then create your agent."
+						: addTo
+							? `Everything is ready. Check it, then add it to ${addTo.agent_name}.`
+							: "Everything is ready. Check it, then create your agent."
 				}}
 			</p>
 			<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2" data-checks>
@@ -56,7 +58,9 @@
 
 			<div v-if="plan.length" class="flex flex-col gap-2">
 				<div class="flex items-center justify-between">
-					<span class="text-base font-medium text-ink-gray-9">Routines it will run</span>
+					<span class="text-base font-medium text-ink-gray-9">
+						{{ addTo ? "New routines to add" : "Routines it will run" }}
+					</span>
 					<span class="text-p-sm text-ink-gray-7">Turn off what you do not want</span>
 				</div>
 				<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2" data-plan>
@@ -87,6 +91,16 @@
 				</div>
 			</div>
 
+			<div v-if="already.length" class="flex flex-col gap-2" data-already>
+				<div class="text-base font-medium text-ink-gray-9">Already on {{ already[0].existing }}</div>
+				<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
+					<div v-for="r in already" :key="r.key" class="flex items-center gap-3 px-4 py-3" :data-existing="r.key">
+						<FeatherIcon name="check" class="size-4 shrink-0 text-ink-gray-6" />
+						<span class="min-w-0 flex-1 text-base text-ink-gray-8">{{ r.title }}</span>
+					</div>
+				</div>
+			</div>
+
 			<p class="text-p-sm text-ink-gray-7" data-next>
 				Next: it practises on your real records for about 2 minutes. Then you try it and put it live.
 			</p>
@@ -107,6 +121,8 @@ const props = defineProps({
 	busy: Boolean,
 	// the key of the row whose Connect is running (see connectKey)
 	connecting: { type: String, default: "" },
+	// adding to one of her agents: {name, agent_name}
+	addTo: { type: Object, default: null },
 });
 const emit = defineEmits(["connect", "goto", "plan"]);
 
@@ -116,7 +132,9 @@ const blockers = computed(() => hard.value.filter((r) => r.ok !== true));
 // Rows the server marks trivial (quiet) stay out of the list.
 const passed = computed(() => hard.value.filter((r) => r.ok === true && !r.quiet));
 const info = computed(() => (gate.value && gate.value.info) || []);
-const plan = computed(() => props.setup.routine_plan || []);
+// A row whose work the target agent already has a routine for is only named, never switched.
+const plan = computed(() => (props.setup.routine_plan || []).filter((r) => !r.existing));
+const already = computed(() => (props.setup.routine_plan || []).filter((r) => r.existing));
 // Schedule words and the condition. A row with a time Select already shows the time there, so the
 // line then holds the condition only (the same words twice read as a duplicate).
 function routineSub(r) {

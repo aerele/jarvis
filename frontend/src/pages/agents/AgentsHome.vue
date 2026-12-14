@@ -317,7 +317,8 @@ async function onCreated(name, made = {}) {
 	selected.value = name; // so the page is not blank if the dialog closes before the thread opens
 	fresh.name = name;
 	await refresh();
-	// A new draft starts with its practice, focus on Run practice.
+	// A new draft starts with its practice, focus on Run practice. A draft that was added to and has
+	// new routines to practise is a draft that needs practice too: its chat is never asked for here.
 	if (needsPractice(agents.value.find((a) => a.name === name))) practiceFor.value = name;
 	else getReady(name);
 }

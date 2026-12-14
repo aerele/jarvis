@@ -48,7 +48,7 @@
 				</section>
 
 				<template v-if="status === 'none' || status === 'running'">
-					<section v-if="madeRoutines.length || madeApps.length" data-made-with>
+					<section v-if="madeRoutines.length || madeApps.length || leftOut.length" data-made-with>
 						<h3 class="mb-1.5 text-p-sm font-medium text-ink-gray-7">It was made with</h3>
 						<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
 							<div
@@ -86,13 +86,16 @@
 								</div>
 							</div>
 						</div>
+						<p v-if="leftOut.length" class="mt-1.5 text-p-sm text-ink-gray-6" data-left-out>
+							Not in this practice: {{ leftOut.join(", ") }}
+						</p>
 					</section>
 					<section v-if="readsAs.length" data-reads-as>
 						<h3 class="mb-1.5 text-p-sm font-medium text-ink-gray-7">
 							The practice reads, as you
 						</h3>
 						<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
-							<div v-for="l in readsAs" :key="l.title" class="px-4 py-2.5">
+							<div v-for="(l, i) in readsAs" :key="i" class="px-4 py-2.5">
 								<div class="text-p-base text-ink-gray-9">{{ l.title }}</div>
 								<div v-if="l.sub" class="text-p-sm text-ink-gray-7">{{ l.sub }}</div>
 							</div>
@@ -102,8 +105,8 @@
 						<h3 class="mb-1.5 text-p-sm font-medium text-ink-gray-7">It will not</h3>
 						<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
 							<div
-								v-for="l in willNot"
-								:key="l.title"
+								v-for="(l, i) in willNot"
+								:key="i"
 								class="flex items-start gap-3 px-4 py-2.5"
 							>
 								<FeatherIcon name="x" class="mt-0.5 size-4 text-ink-red-4" />
@@ -176,9 +179,11 @@ const status = computed(() => report.value.status || "none");
 const banner = computed(() => bannerText(report.value));
 const madeRoutines = computed(() => report.value.made_with?.routines || []);
 const routineWords = computed(() => {
-	const n = madeRoutines.value.length || props.agent.routines_count || 0;
+	// only the routines that are ON are practised: count those, never the agent's whole list
+	const n = report.value.routines_on ?? (madeRoutines.value.length || props.agent.routines_count || 0);
 	return n === 1 ? "routine" : n ? `${n} routines` : "routines";
 });
+const leftOut = computed(() => report.value.made_with?.left_out || []);
 const madeApps = computed(() => report.value.made_with?.apps || []);
 // The app's own icon when the server sends one; a mail icon only for Gmail; else a link icon.
 const appIcon = (a) => (/gmail/i.test(`${a.key || ""} ${a.label || ""}`) ? "mail" : "link");

@@ -355,3 +355,21 @@ describe("MyAgentsTab: actions", () => {
 		expect(w.emitted("upsert")).toHaveLength(1);
 	});
 });
+
+describe("MyAgentsTab: work added to an agent she has", () => {
+	it("says what is left, opens its page and never asks for its chat", async () => {
+		const w = mountTab();
+		await w.findAll('button[data-label="New agent"]')[0].trigger("click");
+		w.findComponent({ name: "AgentSetupDialog" }).vm.$emit("created", "a", {
+			added: true,
+			routines: 2,
+			agent_name: "Bill helper",
+		});
+		await flushPromises();
+		expect(toast.success).toHaveBeenCalledWith(
+			"Bill helper has 2 new routines. Run practice to switch them on.",
+		);
+		expect(api.startUserAgentChat).not.toHaveBeenCalled();
+		expect(router.push).toHaveBeenCalledWith({ name: "AgentsList", query: { agent: "a" } });
+	});
+});

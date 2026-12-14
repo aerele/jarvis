@@ -95,3 +95,25 @@ describe("practice errors", () => {
 		expect(w.find("[data-step-note]").text()).toBe("stopped before send");
 	});
 });
+
+describe("practice card counts only the routines that are on", () => {
+	it("says 2 routines, lists those, and names the one left out in a grey line", async () => {
+		api.practice.mockResolvedValue({
+			status: "none",
+			routines_on: 2,
+			made_with: {
+				routines: [
+					{ routine: "A", title: "Routine A", when_words: "Weekdays at 9:30", enabled: true },
+					{ routine: "B", title: "Routine B", when_words: "Weekdays at 9:30", enabled: true },
+				],
+				left_out: ["Routine C"],
+				apps: [],
+			},
+		});
+		const w = mountIt();
+		await flushPromises();
+		expect(w.find("[data-practice-card]").text()).toContain("its 2 routines");
+		expect(w.find("[data-made-with]").text()).not.toContain("Routine C Weekdays");
+		expect(w.find("[data-left-out]").text()).toBe("Not in this practice: Routine C");
+	});
+});
