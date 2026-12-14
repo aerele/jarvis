@@ -45,13 +45,13 @@ vi.mock("./components/AgentsPauseBar.vue", () => ({
 	__esModule: true,
 	default: { name: "AgentsPauseBar", template: "<div />" },
 }));
-vi.mock("./components/AgentCreateDialog.vue", () => ({
+vi.mock("./components/AgentSetupDialog.vue", () => ({
 	__esModule: true,
 	default: {
-		props: ["modelValue"],
+		props: ["modelValue", "door"],
 		emits: ["created"],
 		template:
-			"<div v-if='modelValue' class='create'><button class='made' @click=\"$emit('created', { name: 'UA-9', agent_name: 'Nine' })\" /></div>",
+			"<div v-if='modelValue' class='create' :data-door='door'><button class='made' @click=\"$emit('created', 'UA-9')\" /></div>",
 	},
 }));
 
@@ -325,16 +325,6 @@ describe("AgentThreadFrame, an agent thread", () => {
 		expect(router.push).toHaveBeenCalledWith({ name: "AgentsList", query: { agent: "b" } });
 	});
 
-	it("New agent opens the wizard; the made agent joins the roster and the root chat is not used", async () => {
-		thread();
-		const w = await mountFrame();
-		await w.find("[data-label='New agent']").trigger("click");
-		await w.find(".made").trigger("click");
-		expect(w.find("[data-agent='UA-9']").exists()).toBe(true);
-		expect(composer.fillAgentComposer).not.toHaveBeenCalled();
-		expect(router.push).not.toHaveBeenCalled();
-	});
-
 	it("a sentence from the panel goes to this thread's composer and is not sent", async () => {
 		thread();
 		const w = await mountFrame();
@@ -418,6 +408,16 @@ describe("AgentThreadFrame, the composer and the header", () => {
 });
 
 describe("AgentThreadFrame, the create dialog", () => {
+	it("New agent opens the setup dialog (door page) and sends the made agent to the Agents page", async () => {
+		thread("C1", "a");
+		const w = await mountFrame();
+		await w.find("[data-label='New agent']").trigger("click");
+		expect(w.find(".create").attributes("data-door")).toBe("page");
+		await w.find(".made").trigger("click");
+		await flushPromises();
+		expect(router.push).toHaveBeenCalledWith({ name: "AgentsList", query: { agent: "UA-9" } });
+	});
+
 	it("is closed when the thread page is swapped around it and is not reopened after", async () => {
 		thread("C1", "a");
 		const w = await mountFrame();

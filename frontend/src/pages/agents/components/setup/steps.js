@@ -23,3 +23,6 @@ export function approverWords(v) {
 		""
 	);
 }
+
+// The key that names one Connect button: the row being connected.
+export const connectKey = (c) => (c && (c.connector || c.app || c.label)) || "";

@@ -9,18 +9,18 @@
 		<div v-else class="flex flex-col gap-2" role="radiogroup" aria-label="Start from">
 			<button
 				v-for="a in agents"
-				:key="a.agent"
+				:key="a.name"
 				type="button"
 				role="radio"
-				:aria-checked="pick === 'agent:' + a.agent"
+				:aria-checked="pick === 'agent:' + a.name"
 				class="choice"
-				:class="pick === 'agent:' + a.agent ? 'choice-on' : ''"
+				:class="pick === 'agent:' + a.name ? 'choice-on' : ''"
 				data-choice="agent"
-				@click="pick = 'agent:' + a.agent"
+				@click="chooseAgent(a)"
 			>
 				<div class="text-base font-medium text-ink-gray-9">Add to {{ a.agent_name }}</div>
 				<div class="text-p-sm text-ink-gray-7">
-					You already have this agent. It does {{ (a.doctypes || []).join(", ") }}.
+					You already have this agent.<template v-if="coversOf(a)"> It does {{ coversOf(a) }}.</template>
 				</div>
 			</button>
 			<template v-for="(t, i) in templates" :key="t.template">
@@ -88,11 +88,12 @@ const props = defineProps({
 	questions: { type: Array, default: () => [] },
 	busy: Boolean,
 });
-const emit = defineEmits(["choose", "save"]);
+const emit = defineEmits(["choose", "choose-agent", "save"]);
 
 const agents = computed(() => (props.offers && props.offers.agents) || []);
 const templates = computed(() => (props.offers && props.offers.templates) || []);
 const pick = ref(props.setup.template || "");
+const coversOf = (a) => (Array.isArray(a.covers) ? a.covers.join(", ") : a.covers || "");
 const tmpl = reactive({ ...((props.setup.answers || {}).template || {}) });
 watch(
 	() => props.questions,
@@ -106,6 +107,10 @@ watch(
 const kindOf = (q) =>
 	q.type === "choice" ? "select" : q.type === "yesno" ? "checkbox" : q.type === "number" ? "number" : "text";
 
+function chooseAgent(a) {
+	pick.value = "agent:" + a.name;
+	emit("choose-agent", a);
+}
 function choose(t) {
 	pick.value = t;
 	emit("choose", t);

@@ -115,7 +115,7 @@ describe("AgentStrip unread mark", () => {
 		});
 		for (const n of ["a", "g"]) {
 			const dot = w.find(`[data-agent='${n}'] [data-unread]`);
-			expect(dot.classes()).toContain("bg-ink-gray-9");
+			expect(dot.classes()).toContain("bg-surface-gray-7");
 			expect(dot.attributes("aria-label")).toBe("New reply");
 		}
 	});

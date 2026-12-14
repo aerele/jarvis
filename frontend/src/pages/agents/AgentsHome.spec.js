@@ -24,14 +24,6 @@ vi.mock("./components/AgentPanel.vue", () => ({
 			"<div class='panel' :data-agent='agent.name' :data-thread='String(thread)'><button class='gone' @click=\"$emit('deleted', agent.name)\" /><button class='enable' @click=\"$emit('updated', { ...agent, enabled: 1 })\" /></div>",
 	},
 }));
-vi.mock("./components/AgentCreateDialog.vue", () => ({
-	default: {
-		props: ["modelValue", "job"],
-		emits: ["created"],
-		template:
-			"<div v-if='modelValue' class='create' :data-job='job'><button class='made' @click=\"$emit('created', { name: 'UA-9', agent_name: 'Nine' })\" /></div>",
-	},
-}));
 
 vi.mock("./components/AgentSetupDialog.vue", () => ({
 	default: {

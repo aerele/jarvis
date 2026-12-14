@@ -88,7 +88,7 @@ const DRAFT = {
 const DOT = {
 	role: "img",
 	"aria-label": "New reply",
-	class: "absolute -right-0.5 -top-0.5 size-2 rounded-full bg-ink-gray-9 ring-2 ring-surface-white",
+	class: "absolute -right-0.5 -top-0.5 size-2 rounded-full bg-surface-gray-7 ring-2 ring-surface-white",
 };
 
 defineProps({

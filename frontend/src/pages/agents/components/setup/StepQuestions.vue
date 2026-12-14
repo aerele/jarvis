@@ -49,14 +49,15 @@
 <script setup>
 // Step 5, Name and rules: name, face and colour, the "It will never" list and its confirm.
 // The template's questions are on step 4 now. Next saves through `save()`.
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import { Button, FeatherIcon, FormControl } from "frappe-ui";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "@/lib/agentAvatar";
 import AgentLookFields from "../AgentLookFields.vue";
 
 const props = defineProps({ setup: { type: Object, required: true }, busy: Boolean });
-const emit = defineEmits(["save", "invalid"]);
+const emit = defineEmits(["save", "invalid", "look"]);
 
+const TEAL = AVATAR_COLORS.find((c) => c.label === "Teal").value; // the default face colour
 const DEFAULT_NEVER = [
 	"Approve, submit or cancel a document",
 	"Make a payment final",
@@ -66,9 +67,15 @@ const id = props.setup.identity || {};
 const ans = props.setup.answers || {};
 const name = ref(id.agent_name || "");
 const shape = ref(id.avatar_shape || AVATAR_SHAPES[0].value);
-const color = ref(id.avatar_color || AVATAR_COLORS[0].value);
+const color = ref(id.avatar_color || TEAL);
 const never = ref([...(ans.never || DEFAULT_NEVER)]);
 const confirmed = ref(!!ans.never_confirmed);
+// The dialog header follows what is typed and picked here, before anything is saved.
+watch(
+	[name, shape, color],
+	() => emit("look", { name: name.value.trim(), shape: shape.value, color: color.value }),
+	{ immediate: true }
+);
 const adding = ref(false);
 const draft = ref("");
 

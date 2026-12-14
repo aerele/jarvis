@@ -9,6 +9,8 @@ const api = vi.hoisted(() => ({
 	setFlow: vi.fn(),
 	match: vi.fn(),
 	chooseTemplate: vi.fn(),
+	chooseAgent: vi.fn(),
+	saveDay: vi.fn(),
 	templateQuestions: vi.fn(),
 	answer: vi.fn(),
 	setPlan: vi.fn(),
@@ -59,11 +61,11 @@ beforeEach(() => {
 });
 
 describe("AgentSetupDialog final check", () => {
-	it("keeps Create off while a blocker is left, and Answer jumps to its step", async () => {
+	it("keeps Create off while a blocker is left, and its button jumps to the step", async () => {
 		const v = view({ gate: { passed: false, hard: [{ id: "n", ok: false, message: "Name it", step: 5 }], info: [] } });
 		const w = await mountIt(v);
 		expect(createBtn(w).attributes("disabled")).toBeDefined();
-		await w.find("[data-label='Answer']").trigger("click");
+		await w.find("[data-label='Go to Name and rules']").trigger("click");
 		expect(w.find("[data-step-name]").text()).toBe("Name and rules");
 	});
 
@@ -107,5 +109,31 @@ describe("AgentSetupDialog start from", () => {
 		const html = w.html();
 		expect(html.indexOf("Accounts helper")).toBeLessThan(html.indexOf("Which company?"));
 		expect(html.indexOf("Which company?")).toBeLessThan(html.indexOf("Start blank"));
+	});
+
+	it("choosing an agent calls chooseAgent and relabels the title and Create", async () => {
+		api.match.mockResolvedValue({
+			offers: { agents: [{ name: "UA-7", agent_name: "Bill helper", covers: ["Purchase Invoice"] }], templates: [] },
+		});
+		api.chooseAgent.mockResolvedValue(view({ step: 4 }));
+		const w = await mountIt(view({ step: 4 }));
+		await flushPromises();
+		await w.find("[data-choice='agent']").trigger("click");
+		await flushPromises();
+		expect(api.chooseAgent).toHaveBeenCalledWith("SU-1", "UA-7");
+		expect(w.find("h2").text()).toBe("Add to Bill helper");
+		await w.find("[data-choice='blank']").trigger("click");
+		await flushPromises();
+		expect(api.chooseAgent).toHaveBeenLastCalledWith("SU-1", "");
+		expect(w.find("h2").text()).toBe("New agent");
+	});
+
+	it("keeps the typed day when the dialog closes on step 2", async () => {
+		api.saveDay.mockResolvedValue(view({ step: 2, day_text: "I pay bills" }));
+		const w = await mountIt(view({ step: 2, day_text: "" }));
+		await w.find("textarea").setValue("I pay bills");
+		await w.find("[data-icon='x']").trigger("click");
+		await flushPromises();
+		expect(api.saveDay).toHaveBeenCalledWith("SU-1", "I pay bills");
 	});
 });

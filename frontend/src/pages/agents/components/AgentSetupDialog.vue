@@ -1,8 +1,8 @@
 <template>
 	<Dialog
 		:modelValue="modelValue"
-		:options="{ title: 'New agent', size: '3xl' }"
-		@update:modelValue="(v) => emit('update:modelValue', v)"
+		:options="{ title: addTo ? `Add to ${addTo.agent_name}` : 'New agent', size: '3xl' }"
+		@update:modelValue="onDialog"
 	>
 		<template #body-header>
 			<div class="flex flex-col gap-3 pb-1" data-head>
@@ -12,7 +12,7 @@
 						<h2 class="truncate text-lg font-semibold text-ink-gray-9">{{ title }}</h2>
 						<div class="text-p-sm text-ink-gray-7" data-step-name>{{ STEP_NAMES[cur - 1] }}</div>
 					</div>
-					<Button variant="ghost" icon="x" aria-label="Close" @click="emit('update:modelValue', false)" />
+					<Button variant="ghost" icon="x" aria-label="Close" @click="onDialog(false)" />
 				</div>
 				<div class="flex gap-1" role="progressbar" :aria-valuenow="cur" aria-valuemin="1" :aria-valuemax="6" data-bars>
 					<span
@@ -20,7 +20,7 @@
 						:key="n"
 						:title="n"
 						class="h-[3px] flex-1 rounded-full"
-						:class="i + 1 <= cur ? 'bg-ink-gray-9' : 'bg-outline-gray-2'"
+						:class="i + 1 <= cur ? 'bg-surface-gray-7' : 'bg-surface-gray-3'"
 						:data-bar="i + 1 <= cur ? 'on' : 'off'"
 					/>
 				</div>
@@ -37,7 +37,7 @@
 					<AgentAvatar :avatar="look" size="xl" thinking class="cv-grow" />
 					<div class="text-lg font-semibold text-ink-gray-9">{{ title }}</div>
 					<div class="flex items-center gap-2 text-p-base text-ink-gray-7">
-						<LoadingIndicator class="size-4" /> Making your agent
+						<LoadingIndicator class="size-4" /> {{ addTo ? "Adding to your agent" : "Making your agent" }}
 					</div>
 				</div>
 				<div
@@ -69,6 +69,7 @@
 							:questions="questions"
 							:busy="busy"
 							@choose="onChoose"
+							@choose-agent="onChooseAgent"
 							@save="onMatchSave"
 						/>
 						<StepQuestions
@@ -77,12 +78,14 @@
 							:setup="setup"
 							:busy="busy"
 							@save="onAnswer"
+							@look="(v) => (draftLook = v)"
 							@invalid="(m) => (error = m)"
 						/>
 						<StepCheck
 							v-else
 							:setup="setup"
 							:busy="busy"
+							:connecting="connecting"
 							@connect="onConnect"
 							@goto="(s) => (cur = s)"
 							@plan="onPlan"
@@ -98,13 +101,20 @@
 				data-foot
 			>
 				<span class="text-p-sm text-ink-gray-7">
-					{{ failed ? "Your agent was not made." : "Saved. You can close and come back." }}
+					{{
+						phase === "building"
+							? "You can close this. Your agent will still be made."
+							: failed
+								? "Your agent was not made."
+								: "Saved. You can close and come back."
+					}}
 				</span>
 				<span class="flex-1" />
 				<template v-if="phase !== 'building'">
 					<Button v-if="cur > 1" label="Back" :disabled="creating" @click="cur--" />
 					<Button
 						v-if="cur < 6"
+						ref="nextBtn"
 						variant="solid"
 						label="Next"
 						:loading="busy"
@@ -114,7 +124,7 @@
 					<Button
 						v-else
 						variant="solid"
-						:label="failed ? 'Try again' : creating ? 'Creating' : 'Create agent'"
+						:label="failed ? 'Try again' : creating ? 'Creating' : addTo ? `Add to ${addTo.agent_name}` : 'Create agent'"
 						:loading="creating"
 						:disabled="!canCreate"
 						@click="create"
@@ -130,7 +140,7 @@ import { signIn } from "@/components/settings/oauthSignin";
 // New agent: the setup flow in one Dialog, 6 steps. The server owns the setup row and its `step`;
 // every call returns the setup view and the dialog shows what it says. Progress is saved per step,
 // so closing and coming back resumes. Create asks the server, which runs the gate again.
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { Button, Dialog, ErrorMessage, LoadingIndicator } from "frappe-ui";
 import * as api from "@/api/agentCreation";
 import { errMessage } from "@/lib/errors";
@@ -142,7 +152,7 @@ import StepFlows from "./setup/StepFlows.vue";
 import StepMatch from "./setup/StepMatch.vue";
 import StepQuestions from "./setup/StepQuestions.vue";
 import StepCheck from "./setup/StepCheck.vue";
-import { STEP_NAMES } from "./setup/steps";
+import { STEP_NAMES, connectKey } from "./setup/steps";
 
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
@@ -167,14 +177,27 @@ const creating = ref(false);
 const failed = ref(false);
 const phase = ref("steps"); // "steps" | "building"
 const error = ref("");
+const addTo = ref(null); // an existing agent the person chose on step 4: {name, agent_name}
+const connecting = ref("");
+const nextBtn = ref(null);
 
+// What step 5 holds right now (typed, not saved yet): the header follows it.
+const draftLook = ref(null);
+const live = computed(() => (cur.value === 5 && phase.value === "steps" ? draftLook.value : null));
 const look = computed(() => {
 	const id = (setup.value && setup.value.identity) || {};
-	return { shape: id.avatar_shape || "circle", color: id.avatar_color || "" };
+	const d = live.value;
+	return {
+		shape: (d && d.shape) || id.avatar_shape || "circle",
+		color: (d && d.color) || id.avatar_color || "",
+	};
 });
-const title = computed(
-	() => (setup.value && setup.value.identity && setup.value.identity.agent_name) || "New agent"
-);
+const title = computed(() => {
+	if (addTo.value) return `Add to ${addTo.value.agent_name}`;
+	const id = (setup.value && setup.value.identity) || {};
+	const typed = live.value ? live.value.name : "";
+	return typed || id.agent_name || "New agent";
+});
 const blockers = computed(() => {
 	const g = setup.value && setup.value.gate;
 	return g && "passed" in g ? (g.hard || []).filter((r) => r.ok !== true) : null;
@@ -215,6 +238,8 @@ async function open() {
 	creating.value = false;
 	failed.value = false;
 	resumeStep.value = 0;
+	addTo.value = null;
+	draftLook.value = null;
 	try {
 		take(await api.start(props.door));
 		if (props.job && !setup.value.day_text) setup.value.day_text = props.job;
@@ -245,6 +270,39 @@ async function enter(step) {
 }
 watch(cur, (s) => s !== 1 && enter(s));
 
+// The first focus goes to the step's first field (step 1: Next), not to Close.
+async function focusFirst() {
+	await nextTick();
+	await nextTick();
+	if (cur.value === 1) {
+		const el = nextBtn.value && (nextBtn.value.$el || nextBtn.value);
+		return el && el.focus && el.focus();
+	}
+	const root = document.querySelector("[data-step]");
+	const f = root && root.querySelector("textarea, input:not([type=checkbox]), select");
+	if (f) f.focus();
+}
+watch(
+	() => [!!setup.value, cur.value, props.modelValue],
+	([ready, , on]) => ready && on && focusFirst()
+);
+
+// The typed day is kept when the dialog closes, even if "Update the list" was never pressed.
+async function saveDay() {
+	const t = cur.value === 2 && stepRef.value && stepRef.value.dayText && stepRef.value.dayText();
+	if (t === undefined || t === null || t === false || !setup.value) return;
+	if (t.trim() === (setup.value.day_text || "").trim()) return;
+	try {
+		take(await api.saveDay(setup.value.name, t));
+	} catch {
+		// the text stays on the step; closing must not fail
+	}
+}
+async function onDialog(v) {
+	if (!v) await saveDay();
+	emit("update:modelValue", v);
+}
+
 async function loadOffers() {
 	try {
 		if (!offers.value) {
@@ -263,7 +321,10 @@ async function next() {
 		error.value = "Pick at least one part of your work first.";
 		return;
 	}
-	if (stepRef.value && stepRef.value.save) return stepRef.value.save();
+	if (stepRef.value && stepRef.value.save) {
+		await saveDay();
+		return stepRef.value.save();
+	}
 	cur.value++;
 }
 
@@ -280,8 +341,17 @@ async function onFlow(work_part, transitions) {
 	if (await act(api.setFlow, work_part, transitions)) offers.value = null;
 }
 
+async function onChooseAgent(a) {
+	questions.value = [];
+	if (await act(api.chooseAgent, a.name)) addTo.value = { name: a.name, agent_name: a.agent_name };
+}
 async function onChoose(template) {
 	questions.value = [];
+	if (addTo.value) {
+		// a template or blank replaces the agent that was chosen
+		if (!(await act(api.chooseAgent, ""))) return;
+		addTo.value = null;
+	}
 	if (!(await act(api.chooseTemplate, template))) return;
 	try {
 		if (template) questions.value = (await api.templateQuestions(setup.value.name)) || [];
@@ -309,6 +379,14 @@ async function onPlan(key, change) {
 // Connect: the shared sign-in helper opens the tab (opener nulled), starts the vendor flow and
 // polls; when it is done the gate runs again.
 async function onConnect(row) {
+	connecting.value = connectKey(row);
+	try {
+		await connect(row);
+	} finally {
+		connecting.value = "";
+	}
+}
+async function connect(row) {
 	const res = await signIn(
 		async () => {
 			if (row.connector) return row.connector;

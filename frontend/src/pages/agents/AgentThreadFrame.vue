@@ -43,9 +43,10 @@
 		<template v-if="active" #agent-strip>
 			<!-- Pause all agents (admins) and the paused banner: a strip under the header. -->
 			<AgentsPauseBar v-if="roster.loaded.value" />
-			<AgentCreateDialog
+			<AgentSetupDialog
 				v-if="roster.loaded.value"
 				v-model="createOpen"
+				door="page"
 				@created="onCreated"
 			/>
 			<Dialog
@@ -160,7 +161,7 @@ const AgentsPauseBar = defineAsyncComponent(() => import("./components/AgentsPau
 const AgentStrip = defineAsyncComponent(() => import("./components/AgentStrip.vue"));
 const AgentPanel = defineAsyncComponent(() => import("./components/AgentPanel.vue"));
 const AgentPractice = defineAsyncComponent(() => import("./components/AgentPractice.vue"));
-const AgentCreateDialog = defineAsyncComponent(() => import("./components/AgentCreateDialog.vue"));
+const AgentSetupDialog = defineAsyncComponent(() => import("./components/AgentSetupDialog.vue"));
 
 const route = useRoute();
 const router = useRouter();
@@ -387,9 +388,16 @@ async function pick(row) {
 	}
 }
 
-// The wizard made the agent and opens its thread itself: the frame only keeps the roster current.
-function onCreated(agent) {
-	roster.upsert(agent);
+// The setup made the agent (its row name): the roster is read again, then the Agents page
+// selects it and shows its practice, as it does for a setup started there.
+async function onCreated(name) {
+	fresh.name = name;
+	try {
+		await roster.refresh();
+	} catch {
+		// the Agents page reads the list again
+	}
+	router.push({ name: "AgentsList", query: { agent: name } });
 }
 
 // A draft agent that must practise before its chat opens: the practice page covers the chat.

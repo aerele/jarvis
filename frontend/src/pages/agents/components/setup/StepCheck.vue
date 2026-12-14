@@ -24,10 +24,16 @@
 						v-if="r.app_connect"
 						variant="solid"
 						:label="`Connect ${r.app_connect.label}`"
-						:loading="busy"
+						:loading="connecting === connectKey(r.app_connect)"
+						:disabled="busy"
 						@click="emit('connect', r.app_connect)"
 					/>
-					<Button v-else-if="r.step" label="Answer" @click="emit('goto', r.step)" />
+					<Button
+						v-else-if="r.step"
+						variant="subtle"
+						:label="`Go to ${STEP_NAMES[r.step - 1] || 'the step'}`"
+						@click="emit('goto', r.step)"
+					/>
 				</div>
 				<div v-for="(r, i) in passed" :key="r.id || i" class="flex items-center gap-3 px-4 py-3">
 					<FeatherIcon name="check" class="size-4 shrink-0 text-ink-green-3" />
@@ -58,7 +64,9 @@
 						<FeatherIcon name="clock" class="size-4 shrink-0 text-ink-gray-6" />
 						<div class="min-w-0 flex-1">
 							<div class="text-base text-ink-gray-9">{{ r.title }}</div>
-							<div v-if="r.doctype" class="text-p-sm text-ink-gray-7">{{ r.doctype }}</div>
+							<div v-if="routineSub(r)" class="text-p-sm text-ink-gray-7" data-routine-sub>
+								{{ routineSub(r) }}
+							</div>
 						</div>
 						<Select
 							v-if="(r.when_options || []).length"
@@ -91,16 +99,28 @@
 // routines with a time and an on/off switch. Create lives in the dialog footer; it is off while
 // any blocker is left. Every field the backend adds late (info, plan, step, app_connect) is optional.
 import { computed } from "vue";
+import { STEP_NAMES, connectKey } from "./steps";
 import { Button, FeatherIcon, LoadingIndicator, Select, Switch } from "frappe-ui";
 
-const props = defineProps({ setup: { type: Object, required: true }, busy: Boolean });
+const props = defineProps({
+	setup: { type: Object, required: true },
+	busy: Boolean,
+	// the key of the row whose Connect is running (see connectKey)
+	connecting: { type: String, default: "" },
+});
 const emit = defineEmits(["connect", "goto", "plan"]);
 
 const gate = computed(() => (props.setup.gate && "passed" in props.setup.gate ? props.setup.gate : null));
 const hard = computed(() => (gate.value && gate.value.hard) || []);
 const blockers = computed(() => hard.value.filter((r) => r.ok !== true));
-const passed = computed(() => hard.value.filter((r) => r.ok === true));
+// Rows the server marks trivial (quiet) stay out of the list.
+const passed = computed(() => hard.value.filter((r) => r.ok === true && !r.quiet));
 const info = computed(() => (gate.value && gate.value.info) || []);
 const plan = computed(() => props.setup.routine_plan || []);
+// Schedule words and the condition; the chosen label of the time Select when the server sent none.
+function routineSub(r) {
+	const label = ((r.when_options || []).find((o) => o.value === r.when) || {}).label;
+	return [r.when_words || label, r.condition].filter(Boolean).join(" · ");
+}
 const text = (r) => r.message || r.words || (typeof r === "string" ? r : "");
 </script>

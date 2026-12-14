@@ -40,13 +40,13 @@ vi.mock("./components/AgentPanel.vue", () => ({
 			"<div class='panel' :data-agent='agent.name'><button class='ask' @click=\"$emit('ask', 'Help me add a routine to this agent.')\" /><button class='gone' @click=\"$emit('deleted', agent.name)\" /><button class='again' @click=\"$emit('restarted', { conversation: 'C-NEW', agent: agent.name })\" /></div>",
 	},
 }));
-vi.mock("./components/AgentCreateDialog.vue", () => ({
+vi.mock("./components/AgentSetupDialog.vue", () => ({
 	__esModule: true,
 	default: {
-		props: ["modelValue"],
+		props: ["modelValue", "door"],
 		emits: ["created"],
 		template:
-			"<div v-if='modelValue' class='create'><button class='made' @click=\"$emit('created', { name: 'UA-9', agent_name: 'Nine' })\" /></div>",
+			"<div v-if='modelValue' class='create' :data-door='door'><button class='made' @click=\"$emit('created', 'UA-9')\" /></div>",
 	},
 }));
 

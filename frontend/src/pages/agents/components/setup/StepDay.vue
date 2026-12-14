@@ -55,7 +55,7 @@
 					</div>
 					<Badge v-if="p.is_custom" theme="gray" label="Custom" />
 					<Badge v-if="chatOnly(p)" theme="orange" label="Chat only for now" />
-					<Badge v-if="made(p) === 0" theme="gray" label="No records" />
+					<Badge v-else-if="made(p) === 0" theme="gray" label="No records" />
 				</div>
 			</div>
 		</div>
@@ -89,7 +89,7 @@ const chatOnly = (p) => {
 	return ts.length > 0 && ts.every((t) => t.readiness !== "ready");
 };
 const sub = (p) =>
-	made(p) ? `${made(p)} in 90 days` : "No records yet. The agent can only help in chat.";
+	made(p) ? `${made(p)} in 90 days` : "No records in 90 days";
 
 function onVoice(t) {
 	text.value = [text.value.trim(), t].filter(Boolean).join(" ");
@@ -101,5 +101,7 @@ function save() {
 		parts.value.map((p) => ({ work_part: p.work_part, included: !!included[p.work_part] }))
 	);
 }
-defineExpose({ save });
+// the typed day, so the dialog can keep it when it closes
+const dayText = () => text.value;
+defineExpose({ save, dayText });
 </script>

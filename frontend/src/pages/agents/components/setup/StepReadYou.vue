@@ -40,10 +40,14 @@
 					<span class="text-base text-ink-gray-7">Approves your {{ a.doctype }}</span>
 					<span class="text-base text-ink-gray-9">{{ a.who }}</span>
 				</div>
-				<div v-if="roles.length" class="flex items-center justify-between gap-3 px-4 py-3" data-row="roles">
-					<span class="text-base text-ink-gray-7">Your roles</span>
-					<span class="text-right text-base text-ink-gray-9">{{ roles.join(", ") }}</span>
-				</div>
+			</div>
+			<div
+				v-if="roles.length"
+				class="flex items-start justify-between gap-3 rounded-xl bg-surface-gray-2 px-4 py-3"
+				data-row="roles"
+			>
+				<span class="text-base text-ink-gray-7">Your roles</span>
+				<span class="text-right text-base text-ink-gray-9">{{ roles.join(", ") }}</span>
 			</div>
 
 			<div v-if="activity.length" class="flex flex-col gap-2">
@@ -59,7 +63,7 @@
 						<Badge v-if="a.is_custom" theme="gray" label="Custom" />
 						<span class="flex-1" />
 						<span class="text-base" :class="a.made ? 'text-ink-gray-9' : 'text-ink-gray-7'">{{
-							a.made ? `${a.made} made` : "None yet"
+							a.made ? `${a.made} made` : "No records"
 						}}</span>
 					</div>
 				</div>

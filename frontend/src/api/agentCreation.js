@@ -15,6 +15,9 @@ export const setFlow = (name, work_part, transitions) =>
 	post("set_flow", { name, work_part, transitions });
 export const match = (name) => post("match", { name });
 export const chooseTemplate = (name, template) => post("choose_template", { name, template });
+export const chooseAgent = (name, agent) => post("choose_agent", { name, agent });
+// the typed day text, saved on its own (resume keeps it) -> setup view
+export const saveDay = (name, day_text) => post("save_day", { name, day_text });
 export const templateQuestions = (name) => call(CR + "template_questions", { name });
 export const answer = (name, answers) => post("answer", { name, answers });
 // plan: [{key, when, enabled}], the routines the agent will run

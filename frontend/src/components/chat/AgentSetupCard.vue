@@ -4,9 +4,7 @@
 			v-if="!madeName"
 			class="flex max-w-[420px] flex-1 items-center gap-3 rounded-xl border px-3.5 py-3"
 		>
-			<span class="flex size-8 shrink-0 items-center justify-center rounded-full bg-surface-gray-3">
-				<FeatherIcon name="user-plus" class="size-4 text-ink-gray-6" />
-			</span>
+			<AgentAvatar :avatar="REST" size="md" />
 			<div class="min-w-0 flex-1">
 				<div class="text-base font-medium text-ink-gray-9">New agent</div>
 				<div class="text-p-sm text-ink-gray-7">6 short steps · saved as you go</div>
@@ -31,7 +29,9 @@
 // that says so and links to the agent on the Agents page.
 import { onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { Button, FeatherIcon } from "frappe-ui";
+import { Button } from "frappe-ui";
+import { AVATAR_COLORS } from "@/lib/agentAvatar";
+import AgentAvatar from "@/pages/agents/components/AgentAvatar.vue";
 import { getAgent } from "@/api/agentsFramework";
 import { fresh } from "@/lib/agentPractice";
 import AgentSetupDialog from "@/pages/agents/components/AgentSetupDialog.vue";
@@ -44,6 +44,8 @@ const props = defineProps({
 });
 const emit = defineEmits(["created"]);
 
+// the grey resting face: no agent yet
+const REST = { shape: "circle", color: AVATAR_COLORS.find((c) => c.label === "Gray")?.value || "" };
 const router = useRouter();
 const open = ref(false);
 const loaded = ref(false);

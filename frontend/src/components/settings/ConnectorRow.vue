@@ -92,7 +92,7 @@
 				@click="emit('delete')"
 			/>
 
-			<span class="mx-1 h-4 w-px bg-outline-gray-1" aria-hidden="true" />
+			<span class="mx-1 h-4 w-px bg-surface-gray-3" aria-hidden="true" />
 			<Tooltip :text="row.enabled ? 'Disable' : 'Enable'">
 				<Switch
 					:modelValue="!!row.enabled"

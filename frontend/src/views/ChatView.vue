@@ -526,9 +526,9 @@
 			</header>
 			<!-- Agents frame (pages/agents/AgentThreadFrame.vue): the panel sheet on a phone, only for an agent thread. -->
 			<slot name="agent-strip" />
-			<!-- Opened with ?agent_setup=1: the agent setup dialog opens over the chat at once. -->
-			<div v-if="agentSetupAuto" style="padding: 0 40px">
-				<AgentSetupCard auto-open />
+			<!-- ?agent_setup=1 on an empty chat: there is no message and no thread yet, so the card stays here. -->
+			<div v-if="agentSetupAuto && showWelcome" style="padding: 0 40px">
+				<AgentSetupCard :key="'welcome' + agentSetupAuto" auto-open />
 			</div>
 			<!-- Agents frame: a draft agent's practice run covers the thread and the composer (below the 52px header) until it passes. -->
 			<div
@@ -2388,6 +2388,9 @@
 							</button>
 						</div>
 					</div>
+					<!-- Opened with ?agent_setup=1: the card sits in Jarvis's reply, below the person's
+					     message, and the setup dialog opens over the chat at once. -->
+					<AgentSetupCard v-if="agentSetupAuto && !showWelcome" :key="'auto' + agentSetupAuto" auto-open />
 					<!-- One line for each agent made from a setup card above. -->
 					<AgentSetupCard v-for="row in setupDone" :key="row" :made-row="row" />
 					<!-- A new agent is set up in the dialog, not confirmed here. -->
@@ -4767,12 +4770,20 @@ function onNewAgentMade(pa, row) {
 	discardPending(pa);
 }
 // ?agent_setup=1 opens the setup over the chat. The query goes at once, so a reload does not reopen it.
-const agentSetupAuto = ref(!!route.query.agent_setup);
-if (agentSetupAuto.value) {
-	const rest = { ...route.query };
-	delete rest.agent_setup;
-	router.replace({ query: rest });
-}
+// It works on every chat route (/ and /c/<id>): the frame is reused between them, so the query is
+// watched, not read once.
+const agentSetupAuto = ref(0);
+watch(
+	() => route.query.agent_setup,
+	(on) => {
+		if (!on) return;
+		agentSetupAuto.value++;
+		const rest = { ...route.query };
+		delete rest.agent_setup;
+		router.replace({ name: route.name, params: route.params, query: rest, hash: route.hash });
+	},
+	{ immediate: true }
+);
 
 // Shared shell state (DESIGN-V3 §4): the sidebar/conversation list lives in
 // the app shell now; ChatView is the only writer of currentConvId /

@@ -58,4 +58,17 @@ describe("practice page", () => {
 		expect(api.practiceTurnOff).toHaveBeenCalledWith("UA-1", "R1");
 		expect(w.find("[data-routine-card]").exists()).toBe(false);
 	});
+
+	it("opens the chat when no routine is on (chat-only helper)", async () => {
+		api.practice.mockResolvedValue({
+			status: "done",
+			chat_open: true,
+			routines: [{ routine: "R1", title: "Draft bills", enabled: 0 }],
+		});
+		const w = mountIt();
+		await flushPromises();
+		expect(w.emitted("chat-open")).toBeTruthy();
+		expect(w.find("[data-banner-text]").text()).toContain("chat is open");
+		expect(w.find("[data-locked-composer]").text()).toContain("The chat is open");
+	});
 });

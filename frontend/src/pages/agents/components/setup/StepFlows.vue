@@ -10,10 +10,14 @@
 						This is how a {{ part.doctype || part.title }} moves in your company today. Your
 						agent can help with the steps that are yours.
 					</p>
-					<div class="flex flex-col">
+					<p v-if="!(part.transitions || []).length" class="text-p-base text-ink-gray-7" data-no-steps>
+						Jarvis found no steps for {{ part.doctype || part.title }} yet. Your agent can help with it in
+						chat.
+					</p>
+					<div v-else class="flex flex-col">
 						<template v-for="(s, i) in timeline.states" :key="s">
 							<div v-if="i > 0" class="flex items-stretch gap-4">
-								<span class="ml-[5px] w-0.5 shrink-0 bg-outline-gray-2" />
+								<span class="ml-[5px] w-0.5 shrink-0 bg-surface-gray-3" />
 								<div class="flex min-w-0 flex-1 flex-col gap-2">
 									<div
 										v-for="t in timeline.into[s]"
@@ -32,18 +36,23 @@
 											:label="`Only ${t.approver || t.who}`"
 										/>
 										<template v-else>
-											<Badge
-												:theme="t.agent_may === 'prepare' ? 'green' : 'gray'"
-												:label="BADGE[t.agent_may] || 'Agent never'"
-											/>
-											<Select
-												class="w-36"
-												size="sm"
-												:options="MAY"
-												:modelValue="t.agent_may"
-												:disabled="busy"
-												@update:modelValue="(v) => change(t, v)"
-											/>
+											<Dropdown :options="menu(t)" placement="right">
+												<template #default>
+													<button
+														type="button"
+														class="flex items-center gap-1 disabled:opacity-50"
+														:disabled="busy"
+														:data-chooser="t.key"
+														:aria-label="`${t.action}: ${BADGE[t.agent_may] || 'Never'}`"
+													>
+														<Badge
+															:theme="t.agent_may === 'prepare' ? 'green' : 'gray'"
+															:label="BADGE[t.agent_may] || 'Never'"
+														/>
+														<FeatherIcon name="chevron-down" class="size-3.5 text-ink-gray-6" />
+													</button>
+												</template>
+											</Dropdown>
 										</template>
 									</div>
 								</div>
@@ -66,20 +75,21 @@
 
 <script setup>
 // Step 3, Your workflows: one tab per included DocType, a timeline of its states. Each transition
-// has ONE badge: green "Agent prepares" (with a chooser), grey "Only <approver>" (fixed), or orange
+// has ONE badge: green "Agent prepares" (the badge is the chooser: a Dropdown), grey "Only <approver>" (fixed), or orange
 // "Chat only" (Jarvis has no step for it yet, fixed). A change is saved at once.
 import { computed, ref } from "vue";
-import { Badge, Select, Tabs } from "frappe-ui";
+import { Badge, Dropdown, FeatherIcon, Tabs } from "frappe-ui";
 
 const props = defineProps({ setup: { type: Object, required: true }, busy: Boolean });
 const emit = defineEmits(["change"]);
 
 const MAY = [
-	{ label: "Prepare it", value: "prepare" },
-	{ label: "Ask first", value: "ask" },
-	{ label: "Never do this", value: "never" },
+	{ label: "Agent prepares", value: "prepare" },
+	{ label: "Ask me first", value: "ask" },
+	{ label: "Never", value: "never" },
 ];
-const BADGE = { prepare: "Agent prepares", ask: "Asks you first" };
+const BADGE = { prepare: "Agent prepares", ask: "Ask me first", never: "Never" };
+const menu = (t) => MAY.map((o) => ({ label: o.label, onClick: () => change(t, o.value) }));
 
 const tab = ref(0);
 const parts = computed(() => (props.setup.parts || []).filter((p) => p.included));

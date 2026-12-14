@@ -53,13 +53,6 @@ vi.mock("frappe-ui", () => ({
 	},
 }));
 vi.mock("@/components/list/PlainRows.vue", () => ({ default: { template: "<div />" } }));
-vi.mock("./components/AgentCreateDialog.vue", () => ({
-	default: {
-		name: "AgentCreateDialog",
-		props: ["modelValue"],
-		template: `<div v-if="modelValue" class="wizard" />`,
-	},
-}));
 vi.mock("./components/AgentSetupDialog.vue", () => ({
 	default: {
 		name: "AgentSetupDialog",

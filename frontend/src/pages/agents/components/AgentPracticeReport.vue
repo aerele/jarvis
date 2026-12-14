@@ -90,18 +90,18 @@
 							</tr>
 						</thead>
 						<tbody>
-							<tr v-for="c in r.compare" :key="c.label" :data-differs="!!c.differs">
+							<tr
+								v-for="c in r.compare"
+								:key="c.label"
+								:data-differs="!!c.differs"
+								:class="c.differs ? 'bg-surface-amber-1' : ''"
+							>
 								<td class="px-2.5 py-1.5 text-ink-gray-7">{{ c.label }}</td>
 								<td class="px-2.5 py-1.5 text-ink-gray-9">{{ c.value }}</td>
 								<td class="px-2.5 py-1.5 text-ink-gray-9">
 									<span class="flex items-center gap-2">
 										{{ c.yours }}
-										<Badge
-											v-if="c.differs"
-											variant="subtle"
-											theme="gray"
-											label="differs"
-										/>
+										<span v-if="c.differs" class="text-ink-amber-3" data-differs-word>differs</span>
 									</span>
 								</td>
 							</tr>
@@ -112,9 +112,7 @@
 
 			<div v-if="r.would_send" data-would-send class="rounded-lg bg-surface-white p-3 text-p-base">
 				<div class="text-p-sm text-ink-gray-7">
-					Would send to {{ r.would_send.to }}<template v-if="r.would_send.subject">
-						. {{ r.would_send.subject }}</template
-					>
+					{{ wouldSendHead(r.would_send) }}
 				</div>
 				<div class="mt-1 whitespace-pre-line text-ink-gray-9">{{ r.would_send.body }}</div>
 			</div>
@@ -124,14 +122,18 @@
 				<Button
 					data-mark-wrong
 					label="Wrong"
-					:variant="r.verdict === 'wrong' ? 'solid' : 'subtle'"
+					variant="subtle"
+					:theme="r.verdict === 'wrong' ? 'red' : 'gray'"
+					:iconLeft="r.verdict === 'wrong' ? 'x' : undefined"
 					:disabled="!!busy"
 					@click="emit('mark', r.routine, 'wrong')"
 				/>
 				<Button
 					data-mark-right
 					label="Right"
-					:variant="r.verdict === 'right' ? 'solid' : 'subtle'"
+					variant="subtle"
+					:theme="r.verdict === 'right' ? 'green' : 'gray'"
+					:iconLeft="r.verdict === 'right' ? 'check' : undefined"
 					:disabled="!!busy"
 					@click="emit('mark', r.routine, 'right')"
 				/>
@@ -152,8 +154,7 @@
 					:disabled="!!busy"
 					@click="emit('turn-off', r.routine)"
 				/>
-				<Button label="Change rules" @click="emit('change', 'rules')" />
-				<Button label="Change workflow" @click="emit('change', 'workflow')" />
+				<!-- Change rules and Change workflow come back when the setup has an edit mode. -->
 				<Button
 					data-run-again
 					variant="solid"
@@ -171,7 +172,7 @@
 // the steps it took, its record next to the person's own, and Right or Wrong. The page
 // (AgentPractice.vue) owns the calls; this file only draws and says what was pressed.
 import { computed } from "vue";
-import { Badge, Button, FeatherIcon } from "frappe-ui";
+import { Button, FeatherIcon } from "frappe-ui";
 import { routinesOn } from "@/lib/agentPractice";
 
 const props = defineProps({
@@ -179,6 +180,9 @@ const props = defineProps({
 	busy: { type: String, default: "" },
 });
 const emit = defineEmits(["mark", "turn-off", "change", "run", "connect"]);
+
+// "Would send to <to>: <subject>", on one line.
+const wouldSendHead = (w) => `Would send to ${w.to}${w.subject ? `: ${w.subject}` : ""}`;
 
 const routines = computed(() => routinesOn(props.report));
 

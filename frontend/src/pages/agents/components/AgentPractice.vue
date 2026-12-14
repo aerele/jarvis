@@ -38,7 +38,8 @@
 			<div class="mx-auto flex max-w-[720px] flex-col gap-4 px-5 py-6">
 				<ErrorMessage :message="loadError" />
 				<div class="flex flex-col items-center gap-1 text-center">
-					<span class="text-lg font-semibold text-ink-gray-9">{{ agent.agent_name }}</span>
+					<AgentAvatar :avatar="agent.avatar || {}" size="xl" data-practice-face />
+					<span class="mt-1 text-lg font-semibold text-ink-gray-9">{{ agent.agent_name }}</span>
 					<span class="text-p-base text-ink-gray-7">Made as a draft. Only you can see it.</span>
 				</div>
 
@@ -62,7 +63,17 @@
 								:key="a.key"
 								class="flex items-start gap-3 px-4 py-2.5"
 							>
-								<FeatherIcon name="mail" class="mt-0.5 size-4 text-ink-gray-6" />
+								<img
+									v-if="a.icon"
+									:src="a.icon"
+									alt=""
+									class="mt-0.5 size-4 shrink-0 rounded-sm object-contain"
+								/>
+								<FeatherIcon
+									v-else
+									:name="appIcon(a)"
+									class="mt-0.5 size-4 text-ink-gray-6"
+								/>
 								<div class="text-p-base text-ink-gray-9">
 									{{ a.label }}
 									<span class="text-ink-gray-7">
@@ -110,7 +121,6 @@
 					:busy="busy"
 					@mark="mark"
 					@turn-off="turnOff"
-					@change="onChange"
 					@run="run"
 					@connect="connect"
 				/>
@@ -128,7 +138,6 @@
 			</div>
 		</div>
 
-		<AgentSetupDialog v-model="setupOpen" door="page" />
 	</div>
 </template>
 
@@ -140,11 +149,11 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { Badge, Button, ErrorMessage, FeatherIcon, toast } from "frappe-ui";
 import * as api from "@/api/agentPractice";
-import { bannerText, composerText, lines } from "@/lib/agentPractice";
+import { bannerText, chatOnly, composerText, lines } from "@/lib/agentPractice";
 import { errMessage } from "@/lib/errors";
 import { signIn } from "@/components/settings/oauthSignin";
+import AgentAvatar from "./AgentAvatar.vue";
 import AgentPracticeReport from "./AgentPracticeReport.vue";
-import AgentSetupDialog from "./AgentSetupDialog.vue";
 
 const props = defineProps({
 	agent: { type: Object, required: true },
@@ -160,13 +169,14 @@ const report = ref({ status: "none" });
 const loadError = ref("");
 const starting = ref(false);
 const busy = ref("");
-const setupOpen = ref(false);
 const runBtn = ref(null);
 
 const status = computed(() => report.value.status || "none");
 const banner = computed(() => bannerText(report.value));
 const madeRoutines = computed(() => report.value.made_with?.routines || []);
 const madeApps = computed(() => report.value.made_with?.apps || []);
+// The app's own icon when the server sends one; a mail icon only for Gmail; else a link icon.
+const appIcon = (a) => (/gmail/i.test(`${a.key || ""} ${a.label || ""}`) ? "mail" : "link");
 const readsAs = computed(() => lines(report.value.reads_as));
 const willNot = computed(() => lines(report.value.will_not));
 
@@ -249,15 +259,10 @@ async function connect(app) {
 	}
 }
 
-// "Change rules" and "Change workflow" open the setup. It has no start step yet, so both open it
-// the same way.
-function onChange() {
-	setupOpen.value = true;
-}
-
 watch(
-	() => report.value.chat_open,
-	(open) => open && emit("chat-open")
+	() => !!report.value.chat_open || chatOnly(report.value),
+	(open) => open && emit("chat-open"),
+	{ immediate: true }
 );
 watch(() => props.agent.name, load, { immediate: true });
 onBeforeUnmount(() => {
