@@ -277,6 +277,16 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.agents.api_run_view",
+	"The caller's own runs of one agent, keyed by agent and run names and the run person; no conversation lookup.",
+	"""
+    list_run_view
+    get_run_view
+    """,
+)
+
+
+_unrelated(
 	"jarvis.agents.api_routines",
 	"The caller's own routines and their runs (routine owner or run person only), keyed by routine and run names; no conversation lookup.",
 	"""

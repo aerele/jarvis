@@ -172,6 +172,7 @@ ENDPOINTS = {
 		"check_routine_watch",
 		"make_routine_secret",
 	),
+	"api_run_view": ("list_run_view", "get_run_view"),
 	"api_channels": ("start_channel_link", "unlink_channel"),
 	"api_computer": (
 		"get_computer",

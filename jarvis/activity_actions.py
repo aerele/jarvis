@@ -159,6 +159,8 @@ CLASSIFICATION = {
 	"jarvis.agents.api_routines.stop_run": ("LOGGED", "name", "action", "Jarvis Routine Run", 0),
 	"jarvis.agents.api_routines.submit_run_drafts": ("LOGGED", "run", "action", "Jarvis Routine Run", 0),
 	"jarvis.agents.api_routines.try_routine": ("LOGGED", "name", "action", "Jarvis Routine", 0),
+	"jarvis.agents.api_run_view.get_run_view": ("SKIPPED", "read"),
+	"jarvis.agents.api_run_view.list_run_view": ("SKIPPED", "read"),
 	"jarvis.agents.api_web.list_web_activity": ("SKIPPED", "read"),
 	"jarvis.agents.site_templates.api.delete_template": ("LOGGED", "name", "action", "Jarvis Agent Template", 0),
 	"jarvis.agents.site_templates.api.export_template": ("LOGGED", "name", "export", "Jarvis Agent Template", 0),
