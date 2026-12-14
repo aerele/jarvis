@@ -49,6 +49,9 @@ vi.mock("@/components/settings/SettingsPane.vue", () => ({
 vi.mock("@/components/settings/WhatsAppTemplateDialog.vue", () => ({
 	default: { name: "WhatsAppTemplateDialog", props: ["modelValue", "presets"], template: "<i />" },
 }));
+vi.mock("@/components/settings/WhatsAppMappingDialog.vue", () => ({
+	default: { name: "WhatsAppMappingDialog", props: ["modelValue", "template", "facts"], template: "<i />" },
+}));
 vi.mock("@/components/settings/WhatsAppTestDialog.vue", () => ({
 	default: { name: "WhatsAppTestDialog", props: ["modelValue", "template"], template: "<i />" },
 }));
@@ -127,6 +130,27 @@ describe("WhatsAppPane", () => {
 		expect(wrapper.text()).toContain("Invalid format");
 		await button(wrapper, "Send test").trigger("click");
 		expect(wrapper.findComponent({ name: "WhatsAppTestDialog" }).props("template").name).toBe("ok_one");
+	});
+
+	it("says which templates still need their values mapped, and opens the mapping for one", async () => {
+		const facts = [{ value: "customer", label: "Customer name" }];
+		api.whatsappStatus.mockResolvedValue({
+			...active,
+			facts,
+			templates: [
+				{ key: "mapped:en", name: "mapped", language: "en", status: "APPROVED", category: "UTILITY", components: [], use_for: "Receipt", ready: true },
+				{ key: "unmapped:en", name: "unmapped", language: "en", status: "PENDING", category: "UTILITY", components: [], ready: false },
+			],
+		});
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		expect(wrapper.text()).toContain("For paid invoices");
+		expect(wrapper.text().match(/Values not set/g)).toHaveLength(1);
+		const values = wrapper.findAll('button[data-label="Values"]');
+		expect(values).toHaveLength(2);
+		await values[1].trigger("click");
+		const dialog = wrapper.findComponent({ name: "WhatsAppMappingDialog" });
+		expect([dialog.props("template").name, dialog.props("facts")]).toEqual(["unmapped", facts]);
 	});
 
 	it("offers templates only once a number is active", async () => {

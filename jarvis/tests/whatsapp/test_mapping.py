@@ -1,0 +1,138 @@
+"""Send on WhatsApp fills itself: a template's mapping is guessed once, kept by every sync,
+and used to pick the template for an invoice and fill its values."""
+
+import json
+from unittest.mock import patch
+
+import frappe
+from frappe.tests import IntegrationTestCase
+from frappe.utils import add_days, fmt_money, today
+
+from jarvis.patches import v2_37_whatsapp_template_mapping as patch_mapping
+from jarvis.whatsapp import api, facts, mapping, sync
+
+TEMPLATE_DT = "Jarvis WhatsApp Template"
+DUNNING = "Dear {{1}}, invoice {{2}} for {{3}} was due on {{4}}. Regards, {{5}}"
+
+
+def _components(body: str, examples: list[str] | None = None) -> list[dict]:
+	component = {"type": "BODY", "text": body}
+	if examples:
+		component["example"] = {"body_text": [examples]}
+	return [component]
+
+
+def _invoice(**over):
+	base = {
+		"doctype": "Sales Invoice",
+		"name": "INV-0042",
+		"customer": "CUST-1",
+		"customer_name": "Acme Traders",
+		"currency": "INR",
+		"grand_total": 1500,
+		"outstanding_amount": 500,
+		"posting_date": "2026-12-01",
+		"due_date": add_days(today(), 10),
+		"company": "Jarvis Demo Co",
+	}
+	return frappe._dict({**base, **over})
+
+
+class TestGuess(IntegrationTestCase):
+	def test_a_preset_is_mapped_exactly(self):
+		guess = mapping.guess("payment_receipt_utility", _components("Hello {{1}}, payment of {{2}}"))
+		self.assertEqual(guess, {"use_for": "Receipt", "fills": ["customer", "paid", "invoice", "today"]})
+
+	def test_the_words_before_a_variable_name_it(self):
+		guess = mapping.guess("dunning_template", _components(DUNNING))
+		self.assertEqual(guess["fills"], ["customer", "invoice", "amount", "due", "company"])
+		self.assertEqual(guess["use_for"], "Reminder")
+
+	def test_example_values_name_a_variable_the_words_do_not(self):
+		body = "Ref {{1}}, value {{2}}, on {{3}} ok"
+		guess = mapping.guess("custom", _components(body, ["INV-0042", "₹1,200.00", "15 Jan 2027"]))
+		self.assertEqual(guess["fills"], ["invoice", "amount", "due"])
+
+	def test_a_template_without_variables_still_gets_a_purpose(self):
+		guess = mapping.guess("invoice_ready", _components("Your invoice is ready. Thank you."))
+		self.assertEqual(guess, {"use_for": "Invoice", "fills": []})
+
+
+class TestPickAndFill(IntegrationTestCase):
+	def test_the_purpose_follows_the_invoice_state(self):
+		self.assertEqual(mapping.purpose_for(_invoice(outstanding_amount=0)), "Receipt")
+		self.assertEqual(mapping.purpose_for(_invoice(due_date=add_days(today(), -1))), "Reminder")
+		self.assertEqual(mapping.purpose_for(_invoice()), "Invoice")
+		self.assertEqual(mapping.purpose_for(frappe._dict(doctype="Payment Request")), "Invoice")
+
+	def test_a_ready_template_for_the_state_is_suggested_first(self):
+		templates = [
+			{"key": "a:en", "use_for": "Invoice", "ready": True},
+			{"key": "b:en", "use_for": "Reminder", "ready": True},
+			{"key": "c:en", "use_for": "Reminder", "ready": False},
+		]
+		self.assertEqual(mapping.suggest(_invoice(due_date=add_days(today(), -1)), templates), "b:en")
+		# No receipt template: the first one that can be filled completely.
+		self.assertEqual(mapping.suggest(_invoice(outstanding_amount=0), templates), "a:en")
+		self.assertEqual(mapping.suggest(_invoice(), []), "")
+
+	def test_without_a_template_for_the_state_an_invoice_template_with_values_wins(self):
+		templates = [
+			{"key": "dunning_static:en", "use_for": "Reminder", "ready": True, "components": _components("Please pay.")},
+			{"key": "hello_world:en", "use_for": "", "ready": True, "components": _components("Hi {{1}}")},
+			{"key": "reminder:en", "use_for": "Reminder", "ready": True, "components": _components("Dear {{1}}")},
+		]
+		self.assertEqual(mapping.suggest(_invoice(), templates), "reminder:en")
+
+	def test_a_due_date_label_is_the_due_date_not_the_invoice_date(self):
+		body = "Invoice Date:{{1}}\nDue Date:{{2}}\nOutstanding Amount:{{3}}"
+		self.assertEqual(mapping.guess("custom", _components(body))["fills"], ["invoice_date", "due", "amount"])
+
+	def test_values_come_from_the_invoice_in_mapping_order(self):
+		values = facts.values(_invoice(), ["invoice", "customer", "total", "company", "invoice_date"])
+		self.assertEqual(values, ["INV-0042", "Acme Traders", fmt_money(1500, currency="INR"), "Jarvis Demo Co", "01 Dec 2026"])
+
+
+class TestMappingIsKept(IntegrationTestCase):
+	def setUp(self):
+		self.addCleanup(self._cleanup)
+		self._cleanup()
+
+	def _cleanup(self):
+		frappe.db.delete(TEMPLATE_DT)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- sync and save commit, so cleanup must too
+
+	def _sync(self, body=DUNNING):
+		row = {"name": "dunning_template", "language": "en", "status": "APPROVED", "components": _components(body)}
+		with patch("jarvis.whatsapp.sync.client.list_templates", return_value={"templates": [row]}):
+			sync.refresh_templates()
+
+	def _stored(self):
+		row = frappe.db.get_value(TEMPLATE_DT, "dunning_template:en", ["use_for", "fills"], as_dict=True)
+		return row.use_for, json.loads(row.fills)
+
+	def test_sync_guesses_once_and_then_keeps_what_the_user_saved(self):
+		self._sync()
+		self.assertEqual(self._stored(), ("Reminder", ["customer", "invoice", "amount", "due", "company"]))
+		saved = ["company", "invoice", "total", "due", "customer"]
+		api.set_template_mapping("dunning_template:en", "Invoice", json.dumps(saved))
+		self._sync()
+		self.assertEqual(self._stored(), ("Invoice", saved))
+
+	def test_a_template_whose_text_changed_is_guessed_again(self):
+		self._sync()
+		api.set_template_mapping("dunning_template:en", "Invoice", json.dumps(["company"] * 5))
+		self._sync("Dear {{1}}, invoice {{2}} is ready.")
+		self.assertEqual(self._stored(), ("Invoice", ["customer", "invoice"]))
+
+	def test_a_mapping_must_fill_every_variable_with_a_known_fact(self):
+		self._sync()
+		for use_for, fills in (("", ["customer"]), ("", ["customer", "invoice", "amount", "due", "shoe_size"]), ("Spam", [])):
+			with self.assertRaises(frappe.ValidationError):
+				api.set_template_mapping("dunning_template:en", use_for, json.dumps(fills))
+
+	def test_the_patch_maps_templates_cached_before_templates_had_a_mapping(self):
+		self._sync()
+		frappe.db.set_value(TEMPLATE_DT, "dunning_template:en", {"use_for": "", "fills": None})
+		patch_mapping.execute()
+		self.assertEqual(self._stored(), ("Reminder", ["customer", "invoice", "amount", "due", "company"]))
