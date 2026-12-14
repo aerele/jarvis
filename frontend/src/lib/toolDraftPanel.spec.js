@@ -81,11 +81,15 @@ describe("resolveDraftField: a Behavioural Learning field resolves by fieldname"
 			value: "Net 30",
 			[PATTERN_FIELD]: true,
 		};
-		expect(resolveDraftField(entry, META, byLabel, false).fieldname).toBe("payment_terms_template");
+		expect(resolveDraftField(entry, META, byLabel, false).fieldname).toBe(
+			"payment_terms_template"
+		);
 	});
 	it("a model-written entry (no marker) still resolves by label", () => {
 		const entry = { label: "Payment Terms", fieldname: "payment_terms_template", value: "x" };
-		expect(resolveDraftField(entry, META, byLabel, false).fieldname).toBe("payment_terms_section");
+		expect(resolveDraftField(entry, META, byLabel, false).fieldname).toBe(
+			"payment_terms_section"
+		);
 	});
 	it("a marked entry whose fieldname the form does not hold is left out", () => {
 		const entry = { label: "Payment Terms", fieldname: "nope", [PATTERN_FIELD]: true };
