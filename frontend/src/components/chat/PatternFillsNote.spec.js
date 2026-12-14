@@ -157,7 +157,7 @@ describe("PatternFillsNote", () => {
 		await btn(w, "Use it").trigger("click");
 		expect(sent).toHaveBeenCalledWith(
 			'Use Price List "Wholesale" for this Sales Order.',
-			null,
+			null
 		);
 		expect(w.emitted("say")).toBeFalsy();
 	});
@@ -174,7 +174,7 @@ describe("PatternFillsNote", () => {
 		await btn(w, "Use it").trigger("click");
 		expect(sent).toHaveBeenCalledWith(
 			'Use Price List "Wholesale" for this Sales Order.',
-			"this-cards-token",
+			"this-cards-token"
 		);
 	});
 	it("the sealed confirm card has no Don't fill toggle", () => {

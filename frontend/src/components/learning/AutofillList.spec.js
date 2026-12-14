@@ -118,7 +118,11 @@ describe("AutofillList", () => {
 
 	it("a stale pattern offers Turn on and uses server-returned state", async () => {
 		api.listAutofillPatterns.mockResolvedValue({ rows: [{ ...ROW, state: "stale" }] });
-		api.setPatternAutofill.mockResolvedValue({ ok: true, on: true, state: "changed_recently" });
+		api.setPatternAutofill.mockResolvedValue({
+			ok: true,
+			on: true,
+			state: "changed_recently",
+		});
 		const w = mount(AutofillList);
 		await flushPromises();
 		expect(w.text()).toContain("Paused: rule changed");

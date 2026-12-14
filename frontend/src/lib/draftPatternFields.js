@@ -86,7 +86,12 @@ export function withPatternFields(action, fills) {
 		const i = fields.findIndex((f) => sameField(f, x));
 		const inValues = values && Object.prototype.hasOwnProperty.call(values, x.field);
 		if (i === -1 && !inValues) {
-			fields.push({ label: x.label || x.field, fieldname: x.field, value: x.value, [PATTERN_FIELD]: true });
+			fields.push({
+				label: x.label || x.field,
+				fieldname: x.field,
+				value: x.value,
+				[PATTERN_FIELD]: true,
+			});
 			changed = true;
 			continue;
 		}
