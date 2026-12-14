@@ -22,20 +22,18 @@
 				data-agent-name
 				>{{ agent.agent_name }}</span
 			>
-			<!-- Under the name: Share for the owner, "Shared with you" for everyone else. -->
-			<Button
-				v-if="agent.is_owner"
-				label="Share"
-				iconLeft="users"
-				@click="accessOpen = true"
-			/>
-			<Badge v-else variant="subtle" theme="gray" label="Shared with you" />
+			<!-- Under the name: a live agent's owner sees Live and Share; a draft has neither (it is
+			     only theirs until it goes live); everyone else sees "Shared with you". -->
+			<div v-if="agent.is_owner && !agent.draft" class="flex items-center gap-2">
+				<Badge data-live-badge variant="subtle" theme="green" label="Live" />
+				<Button label="Share" iconLeft="users" @click="accessOpen = true" />
+			</div>
+			<Badge v-else-if="!agent.is_owner" variant="subtle" theme="gray" label="Shared with you" />
 		</div>
 
 		<AgentDraftSection
 			:agent="agent"
 			class="shrink-0 pb-3"
-			@ask="(text) => emit('ask', text)"
 			@updated="(a) => emit('updated', a)"
 		/>
 

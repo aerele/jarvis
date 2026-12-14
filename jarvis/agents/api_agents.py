@@ -231,6 +231,20 @@ def mark_test(name: str, index: int | str, verdict: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+def mark_chat_answer(name: str, question: str, verdict: str) -> dict:
+	"""Owner only: mark the answer to ``question`` "right" or "wrong" while trying the agent in
+	its chat. A question that is not a test question yet is added as one (within the cap of 5).
+	``data``: AgentDTO."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	doc = _owned_doc(name)
+	doc.test_questions = guided_test.mark_question(doc.test_questions, question, verdict)
+	doc.save()
+	return _ok(_dto(name))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
 def delete_agent(name: str) -> dict:
 	"""Owner only. ``data``: ``{"name": name}``."""
 	refuse_in_tool_dispatch()

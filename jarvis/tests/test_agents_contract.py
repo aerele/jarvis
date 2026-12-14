@@ -142,6 +142,7 @@ ENDPOINTS = {
 		"delete_agent",
 		"go_live",
 		"mark_test",
+		"mark_chat_answer",
 		"set_access",
 		"list_models",
 		"list_connector_actions_for_pick",

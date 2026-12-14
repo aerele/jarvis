@@ -23,8 +23,14 @@
 		>
 			<FeatherIcon name="clock" class="size-4 shrink-0 text-ink-gray-6" />
 			<div class="min-w-0 flex-1">
-				<div class="text-base text-ink-gray-9">No routines yet</div>
-				<div class="text-p-sm text-ink-gray-6">Run a task on a schedule</div>
+				<template v-if="agent.draft">
+					<div class="text-base text-ink-gray-9">No routines</div>
+					<div class="text-p-sm text-ink-gray-6">It helps in chat only</div>
+				</template>
+				<template v-else>
+					<div class="text-base text-ink-gray-9">No routines yet</div>
+					<div class="text-p-sm text-ink-gray-6">Run a task on a schedule</div>
+				</template>
 			</div>
 		</div>
 
@@ -275,6 +281,8 @@ async function confirmDelete() {
 // step that is not clear says so (Amendments 35); one that asks before its changes says that too.
 function statusLine(r) {
 	if (r.needs_fix && !r.enabled) return "Needs a clearer step";
+	// A draft's routines run only once it is live.
+	if (props.agent.draft && r.enabled) return `${routineWhen(r)} · starts when live`;
 	const when = r.enabled || r.is_template ? routineWhen(r) : "Off";
 	const line = r.ask_first ? `${when}. Asks you before changes` : when;
 	// The owner allowed changes that follow outside text to run with no question: say so.

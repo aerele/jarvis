@@ -2202,6 +2202,13 @@
 									:agent="agentThread.agentRow"
 									:offer="m.offer"
 								/>
+								<!-- Agents frame: Right / Wrong under the answer of a draft agent being tried -->
+								<slot
+									v-if="agentMode && !m.streaming"
+									name="agent-answer"
+									:question="questionBefore(mi)"
+									:last="m === _lastAssistant"
+								/>
 								<FeedbackBar
 									v-if="feedbackViewIsCurrent(m)"
 									@rate="onFeedbackRate($event, feedbackViewFor(m))"
@@ -2908,6 +2915,14 @@
 
 				<!-- Agents frame: "Updating the agent" while the agent catches up after a settings change. -->
 				<slot name="agent-sync-note" />
+				<!-- Agents frame: "Try asking" chips of a draft agent; a click sends the question. -->
+				<slot
+					v-if="agentMode"
+					name="agent-try"
+					:send="send"
+					:messages="visibleMessages"
+					:busy="busy"
+				/>
 				<!-- A user agent chat with a goal: one pill (read when the chat opens and after each turn). -->
 				<GoalPill
 					v-if="agentMode && currentId"
@@ -7837,6 +7852,15 @@ const retryText = computed(() =>
 );
 // The last assistant message (finished, turn idle) decides which card is live —
 // once the user clicks, a new message lands and the card retires automatically.
+// The question a reply answers: the text of the user message just before it (for the Agents frame,
+// which marks the answer of a draft agent right or wrong).
+function questionBefore(mi) {
+	for (let i = mi - 1; i >= 0; i--) {
+		const m = visibleMessages.value[i];
+		if (m.role === "user") return m.content || "";
+	}
+	return "";
+}
 const _lastAssistant = computed(() => {
 	if (!hasCurrentMessageSnapshot.value || busy.value) return null;
 	// visibleMessages now also carries receipt-chip tool rows (a confirmed /

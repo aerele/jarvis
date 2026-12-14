@@ -86,6 +86,26 @@ def mark(value, index, verdict: str) -> str:
 	return json.dumps(tests)
 
 
+def mark_question(value, question: str, verdict: str) -> str:
+	"""The stored list (JSON) with the answer to ``question`` marked ``verdict``. A question
+	the list does not have yet is added (a question typed in the chat while trying), within
+	``MAX_TESTS``; its expected answer is the plain line "Marked in the chat"."""
+	if verdict not in ("right", "wrong"):
+		frappe.throw(_("Mark the answer right or wrong."))
+	question = _line(question, _("The question"))
+	if not question:
+		frappe.throw(_("The question is empty."))
+	tests = stored(value)
+	for t in tests:
+		if t["question"] == question:
+			t["verdict"] = verdict
+			return json.dumps(tests)
+	if len(tests) >= MAX_TESTS:
+		frappe.throw(_("Give at most {0} test questions.").format(MAX_TESTS))
+	tests.append({"question": question, "expect": "Marked in the chat", "verdict": verdict})
+	return json.dumps(tests)
+
+
 def summary(value) -> dict:
 	"""``{count, right, wrong, open}`` of the stored tests."""
 	tests = stored(value)

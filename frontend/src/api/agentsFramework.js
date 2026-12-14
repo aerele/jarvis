@@ -46,6 +46,10 @@ export const deleteAgent = (name) => post(AG + "delete_agent", { name });
 export const goLive = (name) => post(AG + "go_live", { name });
 // BLD-5: mark the answer to test question `index` (from 0) "right" / "wrong" ("" clears) -> AgentDTO
 export const markTest = (name, index, verdict) => post(AG + "mark_test", { name, index, verdict });
+// Mark the answer to `question` right / wrong while trying the agent in its chat; a question that is
+// not a test question yet is added as one (at most 5) -> AgentDTO
+export const markChatAnswer = (name, question, verdict) =>
+	post(AG + "mark_chat_answer", { name, question, verdict });
 // -> {feature_enabled, can_create, owned, max_per_owner}
 export const getAgentLimits = () => post(AG + "get_agent_limits");
 // -> [{type: "User" | "Role", principal, label}]

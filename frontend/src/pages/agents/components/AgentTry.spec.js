@@ -1,0 +1,94 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
+
+const api = vi.hoisted(() => ({ markChatAnswer: vi.fn(), markTest: vi.fn() }));
+vi.mock("@/api/agentsFramework", () => api);
+vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
+
+import AgentTryChips from "./AgentTryChips.vue";
+import AgentAnswerVerdict from "./AgentAnswerVerdict.vue";
+import AgentDraftSection from "./AgentDraftSection.vue";
+
+const tests = (...v) => v.map((verdict, i) => ({ question: `Q${i}?`, expect: "a", verdict }));
+const agent = (t, extra = {}) => ({
+	name: "UA-1",
+	agent_name: "Bot",
+	is_owner: true,
+	draft: true,
+	needs_practice: false,
+	practice_passed: true,
+	tests: t,
+	...extra,
+});
+
+describe("Try asking chips", () => {
+	it("a click sends the question; asked and marked questions have no chip", async () => {
+		const messages = [{ role: "user", content: "Q1?" }, { role: "assistant", content: "x" }];
+		const w = mount(AgentTryChips, { props: { agent: agent(tests("right", "", "")), messages } });
+		const chips = w.findAll("[data-try-chip]");
+		expect(chips.map((c) => c.attributes("data-label"))).toEqual(["Q2?"]);
+		await chips[0].trigger("click");
+		expect(w.emitted("send")[0]).toEqual(["Q2?"]);
+	});
+
+	it("shows no chips while practice is pending, or for a live agent", () => {
+		const pending = agent(tests("", "", ""), { needs_practice: true, practice_passed: false });
+		expect(mount(AgentTryChips, { props: { agent: pending } }).find("[data-try-chips]").exists()).toBe(false);
+		const live = agent(tests("", "", ""), { draft: false });
+		expect(mount(AgentTryChips, { props: { agent: live } }).find("[data-try-chips]").exists()).toBe(false);
+	});
+});
+
+describe("Right / Wrong under an answer", () => {
+	beforeEach(() => vi.clearAllMocks());
+
+	it("an unmarked answer to a test question has the box; Right marks it and the card counts it", async () => {
+		const a = agent(tests("", "", ""));
+		const w = mount(AgentAnswerVerdict, { props: { agent: a, question: "Q0?", last: false } });
+		expect(w.find("[data-verdict-box]").text()).toContain("Is this answer right?");
+		api.markChatAnswer.mockResolvedValue(agent(tests("right", "", "")));
+		await w.find("[data-mark-right]").trigger("click");
+		await flushPromises();
+		expect(api.markChatAnswer).toHaveBeenCalledWith("UA-1", "Q0?", "right");
+		const fresh = w.emitted("updated")[0][0];
+		// the parent hands the new agent back: the box becomes a pill and the checklist moves
+		await w.setProps({ agent: fresh });
+		expect(w.find("[data-verdict-box]").exists()).toBe(false);
+		expect(w.find("[data-verdict-pill]").attributes("data-verdict")).toBe("right");
+		expect(w.text()).toContain("Marked right");
+		const card = mount(AgentDraftSection, { props: { agent: fresh } });
+		expect(card.find("[data-step=try]").text()).toContain("1 of 3 right");
+	});
+
+	it("a wrong mark is a red pill; a click on it clears the mark", async () => {
+		const a = agent(tests("wrong", "", ""));
+		const w = mount(AgentAnswerVerdict, { props: { agent: a, question: "Q0?", last: false } });
+		expect(w.find("[data-verdict-pill]").attributes("data-verdict")).toBe("wrong");
+		expect(w.text()).toContain("Marked wrong");
+		api.markTest.mockResolvedValue(agent(tests("", "", "")));
+		await w.find("[data-verdict-pill]").trigger("click");
+		await flushPromises();
+		expect(api.markTest).toHaveBeenCalledWith("UA-1", 0, "");
+	});
+
+	it("a free-typed question gets the box on the latest answer only, and is stored by its text", async () => {
+		const a = agent(tests("", "", ""));
+		const old = mount(AgentAnswerVerdict, { props: { agent: a, question: "Mine?", last: false } });
+		expect(old.find("[data-answer-verdict]").exists()).toBe(false);
+		const w = mount(AgentAnswerVerdict, { props: { agent: a, question: "Mine?", last: true } });
+		api.markChatAnswer.mockResolvedValue(a);
+		await w.find("[data-mark-wrong]").trigger("click");
+		expect(api.markChatAnswer).toHaveBeenCalledWith("UA-1", "Mine?", "wrong");
+	});
+
+	it("a free-typed question at the cap of five gets no box", () => {
+		const full = agent(tests("", "", "", "", ""));
+		const w = mount(AgentAnswerVerdict, { props: { agent: full, question: "Sixth?", last: true } });
+		expect(w.find("[data-answer-verdict]").exists()).toBe(false);
+	});
+
+	it("shows nothing for a live agent or while practice is pending", () => {
+		const live = agent(tests("", "", ""), { draft: false });
+		expect(mount(AgentAnswerVerdict, { props: { agent: live, question: "Q0?", last: true } }).find("[data-answer-verdict]").exists()).toBe(false);
+	});
+});

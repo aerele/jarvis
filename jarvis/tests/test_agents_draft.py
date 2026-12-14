@@ -260,6 +260,22 @@ class TestGuidedTest(DraftCase):
 			read = builder.propose_agent(agent=self.draft.name)
 		self.assertEqual(read["tests"][1], {**TESTS[1], "verdict": "wrong"})
 
+	def test_a_question_typed_in_the_chat_is_added_marked_within_the_cap(self):
+		with _as(OWNER):
+			api_agents.update_agent(self.draft.name, tests=TESTS)
+			same = api_agents.mark_chat_answer(self.draft.name, TESTS[0]["question"], "right")["data"]
+			self.assertEqual([t["verdict"] for t in same["tests"]], ["right", "", ""], "a known question is marked")
+			new = api_agents.mark_chat_answer(self.draft.name, "Who pays  the rent?", "wrong")["data"]
+			self.assertEqual(new["tests"][3]["question"], "Who pays the rent?")
+			self.assertEqual(new["tests"][3]["verdict"], "wrong")
+			api_agents.mark_chat_answer(self.draft.name, "Fifth one?", "right")
+			with self.assertRaisesRegex(frappe.ValidationError, "at most 5"):
+				api_agents.mark_chat_answer(self.draft.name, "Sixth one?", "right")
+			with self.assertRaisesRegex(frappe.ValidationError, "right or wrong"):
+				api_agents.mark_chat_answer(self.draft.name, TESTS[0]["question"], "")
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			api_agents.mark_chat_answer(self.draft.name, "Mine now?", "right")
+
 	def test_other_people_never_get_the_tests(self):
 		with _as(OWNER):
 			api_agents.update_agent(self.draft.name, tests=TESTS)

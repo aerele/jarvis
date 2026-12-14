@@ -103,6 +103,7 @@ CLASSIFICATION = {
 	"jarvis.agents.api_agents.list_models": ("SKIPPED", "read"),
 	"jarvis.agents.api_agents.list_my_apps": ("SKIPPED", "read"),
 	"jarvis.agents.api_agents.list_skills_for_pick": ("SKIPPED", "read"),
+	"jarvis.agents.api_agents.mark_chat_answer": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
 	"jarvis.agents.api_agents.mark_test": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
 	"jarvis.agents.api_agents.search_share_targets": ("SKIPPED", "read"),
 	"jarvis.agents.api_agents.set_access": ("LOGGED", "name", "action", "Jarvis User Agent", 0),

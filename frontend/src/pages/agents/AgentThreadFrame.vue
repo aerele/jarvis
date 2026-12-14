@@ -74,6 +74,19 @@
 				@chat-open="onChatOpen"
 			/>
 		</template>
+		<!-- A draft agent being tried: "Try asking" chips above the composer, and Right / Wrong under
+		     each answer. Both hide themselves unless the owner's draft is on screen. -->
+		<template v-if="active && current" #agent-try="{ send, messages, busy }">
+			<AgentTryChips :agent="current" :messages="messages" :busy="busy" @send="send" />
+		</template>
+		<template v-if="active && current" #agent-answer="{ question, last }">
+			<AgentAnswerVerdict
+				:agent="current"
+				:question="question"
+				:last="last"
+				@updated="roster.upsert"
+			/>
+		</template>
 		<!-- The agent catches up after a settings change: a slim line above the composer. -->
 		<template v-if="active && current && agentThread.sync" #agent-sync-note>
 			<div
@@ -158,6 +171,8 @@ import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 const AgentsPauseBar = defineAsyncComponent(() => import("./components/AgentsPauseBar.vue"));
 const AgentStrip = defineAsyncComponent(() => import("./components/AgentStrip.vue"));
 const AgentPanel = defineAsyncComponent(() => import("./components/AgentPanel.vue"));
+const AgentTryChips = defineAsyncComponent(() => import("./components/AgentTryChips.vue"));
+const AgentAnswerVerdict = defineAsyncComponent(() => import("./components/AgentAnswerVerdict.vue"));
 const AgentPractice = defineAsyncComponent(() => import("./components/AgentPractice.vue"));
 const AgentSetupDialog = defineAsyncComponent(() => import("./components/AgentSetupDialog.vue"));
 

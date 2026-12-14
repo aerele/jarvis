@@ -1,53 +1,51 @@
 <template>
 	<div class="flex h-full min-h-0 flex-col bg-surface-white" data-agent-practice>
-		<!-- The stage: Practice, Try, Go live. -->
+		<!-- After a run: what the report says (the side panel holds the steps). -->
 		<div
-			class="flex shrink-0 flex-wrap items-center gap-3 border-b bg-surface-gray-2 px-5 py-2.5 text-p-base text-ink-gray-8"
+			v-if="status === 'done' || status === 'error'"
+			class="shrink-0 border-b bg-surface-gray-2 px-5 py-2.5 text-p-base text-ink-gray-8"
 			data-practice-banner
 		>
-			<Badge v-if="agent.draft" variant="subtle" theme="gray" label="Draft" />
-			<Badge v-else variant="subtle" theme="gray" label="New routines" />
-			<span class="flex items-center gap-1.5 text-p-sm" data-journey>
-				<span class="font-semibold text-ink-gray-9">Practice</span>
-				<span class="text-ink-gray-5">·</span>
-				<span class="text-ink-gray-7">Try</span>
-				<span class="text-ink-gray-5">·</span>
-				<span class="text-ink-gray-7">Go live</span>
-			</span>
-			<span class="min-w-40 flex-1" data-banner-text>{{ banner }}</span>
-			<Button
-				v-if="status === 'none'"
-				ref="runBtn"
-				data-run-practice
-				variant="solid"
-				iconLeft="play"
-				label="Run practice"
-				:loading="starting"
-				@click="run"
-			/>
-			<Button
-				v-else-if="status === 'running'"
-				data-run-practice
-				variant="solid"
-				label="Running"
-				loading
-				disabled
-			/>
+			<span data-banner-text>{{ banner }}</span>
 		</div>
 
 		<div class="min-h-0 flex-1 overflow-y-auto">
 			<div class="mx-auto flex max-w-[720px] flex-col gap-4 px-5 py-6">
 				<ErrorMessage :message="loadError" />
-				<div class="flex flex-col items-center gap-1 text-center">
-					<AgentAvatar :avatar="agent.avatar || {}" size="xl" data-practice-face />
-					<span class="mt-1 text-lg font-semibold text-ink-gray-9">{{ agent.agent_name }}</span>
-					<span v-if="agent.draft" class="text-p-base text-ink-gray-7"
-						>Made as a draft. Only you can see it.</span
-					>
-					<span v-else class="text-p-base text-ink-gray-7" data-added-note
-						>It has new routines. Run practice to switch them on.</span
-					>
-				</div>
+				<section
+					v-if="status === 'none' || status === 'running'"
+					data-practice-card
+					class="mt-6 flex flex-col items-start gap-3 rounded-xl border p-5"
+				>
+					<h2 class="text-lg font-semibold text-ink-gray-9">
+						{{ agent.draft ? "Practise before you chat" : "Practise the new routines" }}
+					</h2>
+					<p class="text-p-base text-ink-gray-8">
+						Your agent runs its {{ routineWords }} on your real records, as you. It stops
+						before it saves or sends anything. Then you mark each one right or wrong.
+					</p>
+					<div class="flex items-center gap-3">
+						<Button
+							v-if="status === 'none'"
+							ref="runBtn"
+							data-run-practice
+							variant="solid"
+							iconLeft="play"
+							label="Run practice"
+							:loading="starting"
+							@click="run"
+						/>
+						<Button
+							v-else
+							data-run-practice
+							variant="solid"
+							label="Running"
+							loading
+							disabled
+						/>
+						<span class="text-p-sm text-ink-gray-7">About 2 minutes</span>
+					</div>
+				</section>
 
 				<template v-if="status === 'none' || status === 'running'">
 					<section v-if="madeRoutines.length || madeApps.length" data-made-with>
@@ -116,9 +114,6 @@
 							</div>
 						</div>
 					</section>
-					<p class="text-p-sm text-ink-gray-7" data-takes-long>
-						Takes about 2 minutes. You then mark each routine right or wrong.
-					</p>
 				</template>
 
 				<AgentPracticeReport
@@ -153,12 +148,11 @@
 // each routine right or wrong; the chat opens when every routine still on is right. Until then the
 // composer is a locked line. The report comes from the server; this page polls while it runs.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { Badge, Button, ErrorMessage, FeatherIcon, toast } from "frappe-ui";
+import { Button, ErrorMessage, FeatherIcon, toast } from "frappe-ui";
 import * as api from "@/api/agentPractice";
 import { bannerText, chatOnly, composerText, lines } from "@/lib/agentPractice";
 import { errMessage } from "@/lib/errors";
 import { signIn } from "@/components/settings/oauthSignin";
-import AgentAvatar from "./AgentAvatar.vue";
 import AgentPracticeReport from "./AgentPracticeReport.vue";
 
 const props = defineProps({
@@ -180,6 +174,10 @@ const runBtn = ref(null);
 const status = computed(() => report.value.status || "none");
 const banner = computed(() => bannerText(report.value));
 const madeRoutines = computed(() => report.value.made_with?.routines || []);
+const routineWords = computed(() => {
+	const n = madeRoutines.value.length || props.agent.routines_count || 0;
+	return n === 1 ? "routine" : n ? `${n} routines` : "routines";
+});
 const madeApps = computed(() => report.value.made_with?.apps || []);
 // The app's own icon when the server sends one; a mail icon only for Gmail; else a link icon.
 const appIcon = (a) => (/gmail/i.test(`${a.key || ""} ${a.label || ""}`) ? "mail" : "link");

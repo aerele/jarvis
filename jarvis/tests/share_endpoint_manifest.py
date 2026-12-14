@@ -192,6 +192,7 @@ _unrelated(
     list_my_apps
     go_live
     mark_test
+    mark_chat_answer
     """,
 )
 
