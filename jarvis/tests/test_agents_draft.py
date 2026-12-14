@@ -55,6 +55,11 @@ class DraftCase(UserAgentCase):
 		)
 		child.db_insert()
 
+	def pass_try(self, name):
+		"""M-159: Go live needs 3 test answers marked right; these tests are about the draft doors."""
+		tests = [{"question": f"Q{n}", "expect": f"A{n}", "verdict": "right"} for n in range(3)]
+		frappe.db.set_value(DOCTYPE, name, "test_questions", json.dumps(tests))
+
 	def save_as(self, user, name, **values):
 		with _as(user):
 			doc = frappe.get_doc(DOCTYPE, name)
@@ -140,6 +145,7 @@ class TestDraftDoors(DraftCase):
 	def test_go_live_is_the_owners_and_a_live_agent_stays_live(self):
 		with _as(OTHER), self.assertRaises(frappe.PermissionError):
 			api_agents.go_live(self.draft.name)
+		self.pass_try(self.draft.name)
 		with _as(OWNER):
 			out = api_agents.go_live(self.draft.name)["data"]
 		self.assertFalse(out["draft"])
@@ -184,6 +190,7 @@ class TestBuilderDraft(DraftCase):
 		self.assertTrue(card["goes_live"])
 		self.assertIn("goes live", line)
 		self.assertEqual(frappe.db.get_value(DOCTYPE, self.draft.name, "is_draft"), 1, "nothing saved yet")
+		self.pass_try(self.draft.name)
 		with _as(OWNER):
 			r = api.dispatch_confirmed("save_agent", sealed, allow_risky=True)
 		self.assertTrue(r["ok"], r)
@@ -256,6 +263,8 @@ class TestGuidedTest(DraftCase):
 	def test_other_people_never_get_the_tests(self):
 		with _as(OWNER):
 			api_agents.update_agent(self.draft.name, tests=TESTS)
+		self.pass_try(self.draft.name)
+		with _as(OWNER):
 			api_agents.go_live(self.draft.name)
 			api_agents.set_access(self.draft.name, "Shared", [{"type": "User", "principal": OTHER}])
 		with _as(OTHER):
