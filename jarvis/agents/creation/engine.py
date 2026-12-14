@@ -1,0 +1,459 @@
+"""Agent creation engine (M-155, M-156): one builder for every door.
+
+Every step reads and writes one ``Jarvis Agent Setup`` row, so a person can stop and go on
+later from Jarvis chat, the Agents page or the Agents home. No agent exists until ``create``,
+and ``create`` runs only when the gate passes (``gate.check``).
+
+Steps: 1 read you, 2 your day, 3 flows, 4 match, 5 questions, 6 dry run, 7 gate, 8 create.
+Everything runs AS the session person: the work parts and profile are theirs (M-157)."""
+
+import json
+
+import frappe
+from frappe import _
+from frappe.utils import cint
+
+from jarvis.agents.creation import flows, lookup
+
+SETUP = "Jarvis Agent Setup"
+PART = "Jarvis Work Part"
+PROFILE = "Jarvis Work Profile"
+DOORS = ("page", "home", "chat")
+AGENT_MAY = ("never", "ask", "prepare")
+OPEN = ("open", "gate_failed")
+MAX_PARTS = 5  # one agent keeps a short, checkable list (build spec B10 budget)
+MAX_DAY_TEXT = 4000
+
+# Plain titles for the DocTypes a person works on most (accounts first, M-154).
+PART_TITLES = {
+	"Purchase Invoice": "Supplier bills",
+	"Sales Invoice": "Customer invoices",
+	"Payment Entry": "Payments",
+	"Journal Entry": "Journal entries",
+	"Bank Transaction": "Bank matching",
+	"Purchase Order": "Purchase orders",
+	"Sales Order": "Sales orders",
+}
+
+# How the agent prepares a Draft of a DocType: typed nodes (M-158), each backed by a step type
+# of the step library (N2). An empty step type is a gap: that step "helps in chat only".
+PREPARE_NODES = (
+	("READ", "erp.list"),
+	("MATCH", "check.exists"),
+	("CHECK", "check.rule"),
+	("CREATE", "erp.create_draft"),
+	("NOTIFY", "notify.owner"),
+)
+
+
+# --------------------------------------------------------------------------- #
+# setup row
+# --------------------------------------------------------------------------- #
+def start(door: str) -> str:
+	"""Resume the person's newest open setup, or start one. Returns its name."""
+	user = _user()
+	if door not in DOORS:
+		frappe.throw(_("Unknown door: {0}.").format(door))
+	# system context: the DocType is System Manager-only; the owner filter is the gate (like Agent Memory)
+	open_rows = frappe.get_all(
+		SETUP,
+		filters={"owner_user": user, "status": ("in", OPEN)},
+		pluck="name",
+		order_by="modified desc",
+		limit=1,
+	)
+	if open_rows:
+		return open_rows[0]
+	doc = frappe.get_doc({"doctype": SETUP, "owner_user": user, "door": door, "step": 1, "status": "open"})
+	doc.flags.ignore_permissions = True  # the person's own row; ownership is the gate
+	doc.insert()
+	return doc.name
+
+
+def load(name: str):
+	"""The person's own open setup, for a change. Raises the same words for missing and not yours."""
+	user = _user()
+	owner = frappe.db.get_value(SETUP, name, "owner_user") if name else None
+	if owner != user:
+		frappe.throw(_("This setup was not found."), frappe.PermissionError)
+	doc = frappe.get_doc(SETUP, name)  # mutated by the step that loads it
+	doc.flags.ignore_permissions = True  # owner checked above
+	if doc.status not in OPEN:
+		frappe.throw(_("This setup is closed. Start a new one."))
+	return doc
+
+
+def view(name: str) -> dict:
+	"""What a door shows: the step, the work parts with their flows, answers and last results."""
+	user = _user()
+	row = frappe.db.get_value(SETUP, name, ["owner_user", "name"], as_dict=True) if name else None
+	if not row or row.owner_user != user:
+		frappe.throw(_("This setup was not found."), frappe.PermissionError)
+	doc = frappe.get_doc(SETUP, name)  # read with child rows; nothing saved
+	parts = [_part_view(r.work_part, cint(r.included)) for r in doc.work_parts]
+	return {
+		"name": doc.name,
+		"door": doc.door,
+		"step": cint(doc.step),
+		"status": doc.status,
+		"template": doc.template or "",
+		"identity": _json(doc.identity_json),
+		"day_text": doc.day_text or "",
+		"answers": _json(doc.answers_json),
+		"parts": parts,
+		"dry_run": _json(doc.dry_run_json),
+		"gate": _json(doc.gate_json),
+		"profile": _profile_view(user),
+		"agent": doc.agent or "",
+	}
+
+
+# --------------------------------------------------------------------------- #
+# 1 read you
+# --------------------------------------------------------------------------- #
+def read_you(name: str, template_doctypes: list[str] | None = None) -> dict:
+	"""ONE lookup of the person's ERP work and org context (M-158 PP2, owner comment 12-14)."""
+	doc = load(name)
+	user = doc.owner_user
+	doctypes = lookup.candidate_doctypes(user, list(template_doctypes or []))
+	lookup.build_profile(user, doctypes)
+	_advance(doc, 2)
+	doc.save()
+	return view(name)
+
+
+# --------------------------------------------------------------------------- #
+# 2 your day
+# --------------------------------------------------------------------------- #
+def propose_parts(name: str, day_text: str = "") -> dict:
+	"""Work parts from her activity (what she really does) + her words. She ticks them next.
+
+	Deterministic first: a DocType becomes a proposed part when the lookup found records she
+	made, or her words name it. Existing parts of hers for the same DocType are reused."""
+	doc = load(name)
+	user = doc.owner_user
+	text = (day_text or "").strip()[:MAX_DAY_TEXT]
+	doc.day_text = text
+	activity = (_profile(user).get("activity") or {}).get("doctypes") or {}
+	ranked = sorted(activity.items(), key=lambda kv: -cint((kv[1] or {}).get("made")))
+	wanted = [dt for dt, a in ranked if cint((a or {}).get("made")) > 0]
+	words = text.lower()
+	for dt, title in PART_TITLES.items():
+		if dt not in wanted and (dt.lower() in words or title.lower() in words) and dt in activity:
+			wanted.append(dt)
+	have = {r.work_part for r in doc.work_parts}
+	for dt in wanted[:MAX_PARTS]:
+		part = _ensure_part(user, dt, activity.get(dt) or {})
+		if part not in have:
+			doc.append("work_parts", {"work_part": part, "included": 1})
+			have.add(part)
+	_advance(doc, 3 if doc.work_parts else 2)
+	doc.save()
+	return view(name)
+
+
+def set_parts(name: str, parts: list[dict]) -> dict:
+	"""She ticks or unticks parts; optional title and cadence edits on her own parts."""
+	doc = load(name)
+	by_part = {r.work_part: r for r in doc.work_parts}
+	for item in parts or []:
+		row = by_part.get((item or {}).get("work_part"))
+		if not row:
+			continue
+		row.included = 1 if item.get("included") else 0
+		edits = {k: item[k] for k in ("title", "cadence") if isinstance(item.get(k), str) and item[k].strip()}
+		if edits:
+			_edit_part(row.work_part, edits)
+	if sum(cint(r.included) for r in doc.work_parts) > MAX_PARTS:
+		frappe.throw(_("Pick at most {0} work parts for one agent.").format(MAX_PARTS))
+	doc.save()
+	return view(name)
+
+
+# --------------------------------------------------------------------------- #
+# 3 flows
+# --------------------------------------------------------------------------- #
+def set_flow(name: str, work_part: str, transitions: list[dict]) -> dict:
+	"""For one part: re-read the site's flow (Workflow or docstatus, M-160), keep her overlay,
+	and apply her answers: who does each step, what the agent may do, her condition, approver.
+	Approvers are pre-filled from the org lookup; she confirms or changes them."""
+	doc = load(name)
+	if work_part not in {r.work_part for r in doc.work_parts}:
+		frappe.throw(_("This work part is not in this setup."))
+	part = own_part(work_part)
+	flow = flows.read_flow(part.doctype_name)
+	flows.overlay_transitions(part, flow)
+	approvers = _approver_words(doc.owner_user, part.doctype_name)
+	given = {(t or {}).get("key"): t for t in transitions or [] if isinstance(t, dict)}
+	for row in part.transitions:
+		t = given.get(row.transition_key) or {}
+		if t.get("agent_may") in AGENT_MAY:
+			row.agent_may = t["agent_may"]
+		for field in ("who", "condition", "approver"):
+			if isinstance(t.get(field), str):
+				row.set(field, t[field].strip()[:280])
+		if row.agent_may != "never" and not row.approver and approvers:
+			row.approver = approvers
+	_ensure_nodes(part)
+	part.status = "confirmed" if part.status in ("draft", "confirmed") else part.status
+	part.save()
+	if _all_flows_set(doc):
+		_advance(doc, 4)
+	doc.save()
+	return view(name)
+
+
+# --------------------------------------------------------------------------- #
+# 4 match
+# --------------------------------------------------------------------------- #
+def match(name: str) -> dict:
+	"""Offers before making a new agent: her own agents that already cover these DocTypes, and
+	templates she may use. She picks a template, or none (a blank start = an empty template,
+	M-161 Q5). The model fit check (Q7) is added on top of this list later."""
+	from jarvis.agents import builder_template_use
+
+	doc = load(name)
+	user = doc.owner_user
+	doctypes = {_part_doctype(r.work_part) for r in doc.work_parts if cint(r.included)}
+	covering = _agents_covering(user, doctypes)
+	return {**view(name), "offers": {"agents": covering, "templates": builder_template_use.listed(user)}}
+
+
+def choose_template(name: str, template: str = "") -> dict:
+	doc = load(name)
+	doc.template = (template or "").strip()[:200]
+	_advance(doc, 5)
+	doc.save()
+	return view(name)
+
+
+# --------------------------------------------------------------------------- #
+# 5 questions
+# --------------------------------------------------------------------------- #
+def answer(name: str, answers: dict) -> dict:
+	"""Store answers: name and look, never-dos (confirmed), template answers, gate gaps."""
+	doc = load(name)
+	if not isinstance(answers, dict):
+		frappe.throw(_("Answers must be a list of key and value."))
+	stored = _json(doc.answers_json)
+	identity = _json(doc.identity_json)
+	for key, value in answers.items():
+		if key in ("agent_name", "avatar_shape", "avatar_color"):
+			identity[key] = str(value or "").strip()[:140]
+		elif key == "never":
+			stored["never"] = [str(v).strip()[:200] for v in (value or []) if str(v).strip()][:12]
+		elif key == "never_confirmed":
+			stored["never_confirmed"] = bool(value)
+		else:
+			stored.setdefault("template", {})[str(key)[:80]] = value
+	doc.answers_json = json.dumps(stored)
+	doc.identity_json = json.dumps(identity)
+	_advance(doc, 6)
+	doc.save()
+	return view(name)
+
+
+def template_questions(name: str) -> list[dict]:
+	"""The chosen template's questions (max 5), as the template-use code reads them."""
+	from jarvis.agents import builder_template_use
+
+	doc = load(name)
+	if not doc.template:
+		return []
+	spec = {"agent_name": _json(doc.identity_json).get("agent_name") or "", "template": {"use": doc.template}}
+	use = builder_template_use.Use.build(doc.owner_user, spec, need_answers=False)
+	return [builder_template_use._question_out(q) for q in use.questions]
+
+
+# --------------------------------------------------------------------------- #
+# helpers
+# --------------------------------------------------------------------------- #
+def included_parts(doc) -> list:
+	"""The included work part documents of a setup (read only)."""
+	names = [r.work_part for r in doc.work_parts if cint(r.included)]
+	return [frappe.get_doc(PART, n) for n in names]  # child rows needed; nothing saved
+
+
+def own_part(name: str):
+	"""The session person's own work part, loaded for a change. Same words for missing and not yours."""
+	user = _user()
+	if not name or frappe.db.get_value(PART, name, "person") != user:
+		frappe.throw(_("This work part was not found."), frappe.PermissionError)
+	doc = frappe.get_doc(PART, name)  # mutated by the caller
+	doc.flags.ignore_permissions = True  # System Manager-only DocType; the person check above is the gate
+	return doc
+
+
+def _user() -> str:
+	user = frappe.session.user
+	if user in ("Guest", "Administrator"):
+		frappe.throw(_("Sign in as yourself to make an agent."), frappe.PermissionError)
+	return user
+
+
+def _advance(doc, step: int) -> None:
+	doc.step = max(cint(doc.step), step)
+	if doc.status == "gate_failed" and step < 7:
+		doc.status = "open"
+
+
+def _json(value) -> dict:
+	if isinstance(value, dict):
+		return dict(value)
+	try:
+		out = json.loads(value or "{}")
+	except ValueError:
+		return {}
+	return out if isinstance(out, dict) else {}
+
+
+def _profile(user: str) -> dict:
+	row = frappe.db.get_value(PROFILE, {"user": user}, ["org_json", "activity_json", "looked_up_at"], as_dict=True)
+	if not row:
+		return {}
+	return {"org": _json(row.org_json), "activity": _json(row.activity_json), "looked_up_at": row.looked_up_at}
+
+
+def _profile_view(user: str) -> dict:
+	p = _profile(user)
+	org = p.get("org") or {}
+	return {
+		"employee": org.get("employee") or {},
+		"managers": org.get("managers") or [],
+		"looked_up_at": str(p.get("looked_up_at") or ""),
+	}
+
+
+def _ensure_part(user: str, doctype: str, activity: dict) -> str:
+	"""Her personal work part for ``doctype``: the existing one, or a new draft with evidence."""
+	key = frappe.scrub(doctype)[:60]
+	existing = frappe.db.get_value(PART, {"person": user, "key": key}, "name")
+	evidence = {
+		"made": cint(activity.get("made")),
+		"changed": cint(activity.get("changed")),
+		"top_parties": activity.get("top_parties") or [],
+		"recent": activity.get("recent") or [],
+	}
+	if existing:
+		frappe.db.set_value(PART, existing, "evidence_json", json.dumps(evidence))
+		return existing
+	doc = frappe.get_doc(
+		{
+			"doctype": PART,
+			"person": user,
+			"kind": "personal",
+			"title": _(PART_TITLES.get(doctype) or doctype),
+			"key": key,
+			"doctype_name": doctype,
+			"status": "draft" if evidence["made"] else "not_backed",
+			"evidence_json": json.dumps(evidence),
+		}
+	)
+	doc.flags.ignore_permissions = True  # System Manager-only DocType; the row is the session person's own
+	doc.insert()
+	return doc.name
+
+
+def _edit_part(work_part: str, edits: dict) -> None:
+	part = own_part(work_part)
+	part.update({k: v.strip()[:140] for k, v in edits.items()})
+	part.save()
+
+
+def _ensure_nodes(part) -> None:
+	"""Default how nodes for each transition the agent prepares (a Draft), when none are set.
+	Readiness: ready when every node has a step type, gap when one has none (G5)."""
+	have = {n.transition_key for n in part.nodes}
+	for row in part.transitions:
+		if row.agent_may == "prepare" and row.transition_key not in have and row.state in ("Draft", "Saved"):
+			for node_type, step_type in PREPARE_NODES:
+				part.append(
+					"nodes", {"transition_key": row.transition_key, "node_type": node_type, "step_type": step_type}
+				)
+	for row in part.transitions:
+		nodes = [n for n in part.nodes if n.transition_key == row.transition_key]
+		if row.agent_may == "never":
+			row.readiness = "ready"
+		elif not nodes:
+			row.readiness = "missing" if row.agent_may == "prepare" else "ready"
+		else:
+			row.readiness = "ready" if all(n.step_type for n in nodes) else "gap"
+
+
+def _approver_words(user: str, doctype: str) -> str:
+	approvers = ((_profile(user).get("org") or {}).get("approvers") or {}).get(doctype) or {}
+	roles = list(approvers.get("workflow") or [])
+	for rule in (approvers.get("authorization_rules") or {}).get("rules") or []:
+		who = rule.get("approving_user") or rule.get("approving_role")
+		if who and who not in roles:
+			roles.append(who)
+	return ", ".join(roles)[:280]
+
+
+def _all_flows_set(doc) -> bool:
+	for r in doc.work_parts:
+		if not cint(r.included):
+			continue
+		status = frappe.db.get_value(PART, r.work_part, "status")
+		if status not in ("confirmed", "not_backed", "changed"):
+			return False
+	return True
+
+
+def _part_doctype(work_part: str) -> str:
+	return frappe.db.get_value(PART, work_part, "doctype_name") or ""
+
+
+def _part_view(work_part: str, included: int) -> dict:
+	part = frappe.get_doc(PART, work_part)  # child rows needed; nothing saved
+	return {
+		"work_part": part.name,
+		"included": bool(included),
+		"title": part.title,
+		"kind": part.kind,
+		"doctype": part.doctype_name,
+		"status": part.status,
+		"flow_source": part.flow_source,
+		"workflow": part.workflow or "",
+		"evidence": _json(part.evidence_json),
+		"transitions": [
+			{
+				"key": t.transition_key,
+				"state": t.state,
+				"action": t.action,
+				"next_state": t.next_state,
+				"who": t.who or "",
+				"agent_may": t.agent_may,
+				"condition": t.condition or "",
+				"approver": t.approver or "",
+				"readiness": t.readiness,
+			}
+			for t in part.transitions
+		],
+	}
+
+
+def _agents_covering(user: str, doctypes: set) -> list[dict]:
+	"""Her own agents that already link a work part on one of these DocTypes (G9 input)."""
+	if not doctypes:
+		return []
+	mine = frappe.get_list("Jarvis User Agent", filters={"owner": user}, fields=["name", "agent_name"])
+	if not mine:
+		return []
+	part = frappe.qb.DocType(PART)
+	link = frappe.qb.DocType("Jarvis User Agent Work Part")
+	rows = (
+		frappe.qb.from_(link)
+		.join(part)
+		.on(part.name == link.work_part)
+		.select(link.parent, part.doctype_name)
+		.where(link.parent.isin([a.name for a in mine]))
+		.where(link.parenttype == "Jarvis User Agent")
+		.where(part.doctype_name.isin(list(doctypes)))
+		.run(as_dict=True)
+	)
+	hit: dict[str, set] = {}
+	for r in rows:
+		hit.setdefault(r.parent, set()).add(r.doctype_name)
+	names = {a.name: a.agent_name for a in mine}
+	return [{"agent": a, "agent_name": names[a], "doctypes": sorted(d)} for a, d in hit.items()]

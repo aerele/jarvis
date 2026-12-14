@@ -207,6 +207,9 @@ def take_live(name: str):
 	Returns the document."""
 	doc = _owned_doc(name)
 	if cint(doc.is_draft):
+		from jarvis.agents.creation import create
+
+		create.take_live_check(doc)  # M-159: Try must pass before Go live
 		doc.is_draft = 0
 		doc.save()
 	return doc

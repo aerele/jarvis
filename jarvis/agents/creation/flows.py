@@ -144,8 +144,9 @@ def overlay_transitions(work_part_doc, flow: dict) -> None:
 def refresh_part(name: str) -> dict:
 	"""Re-read the flow for a saved work part and save the overlay. The caller must be
 	signed in as someone who may write the part."""
-	doc = frappe.get_doc("Jarvis Work Part", name)  # mutated and saved below
-	doc.check_permission("write")
+	from jarvis.agents.creation.engine import own_part
+
+	doc = own_part(name)
 	flow = read_flow(doc.doctype_name)
 	changed = vanished_keys(doc, flow)
 	overlay_transitions(doc, flow)
