@@ -95,6 +95,19 @@ describe("AutofillList", () => {
 		expect(w.text()).toContain("Filling");
 	});
 
+	it("a failed toggle leaves the row's state alone and reports the error", async () => {
+		api.listAutofillPatterns.mockResolvedValue({ rows: [{ ...ROW }] });
+		api.setPatternAutofill.mockRejectedValue(new Error("network down"));
+		const { toast } = await import("frappe-ui");
+		const w = mount(AutofillList);
+		await flushPromises();
+		await btn(w, "Turn off").trigger("click");
+		await flushPromises();
+		expect(toast.error).toHaveBeenCalledWith("Error: network down");
+		expect(w.text()).toContain("Filling"); // unchanged: the toggle never took effect
+		expect(w.text()).not.toContain("Turned off");
+	});
+
 	it("a forgotten pattern offers Turn on", async () => {
 		api.listAutofillPatterns.mockResolvedValue({ rows: [{ ...ROW, state: "forgotten" }] });
 		const w = mount(AutofillList);
