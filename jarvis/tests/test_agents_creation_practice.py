@@ -254,6 +254,10 @@ class TestOffRowsAndLiveAddTo(PracticeCase):
 	"""A routine switched off in the final check is still made and linked; add-to on a live agent
 	asks for practice and shows it on the routine."""
 
+	def setUp(self):
+		super().setUp()
+		self._start(patch("jarvis.agents.agent_apps.connected_apps", return_value=[{"key": "gmail"}]))
+
 	def make_with_off_gmail_row(self) -> str:
 		parts = [
 			_make_part(OWNER, key="je", title="Journal Entry"),

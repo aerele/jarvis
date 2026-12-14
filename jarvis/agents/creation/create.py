@@ -123,7 +123,16 @@ def _add_to_agent(doc, parts: list, agent_name: str, result: dict) -> dict:
 
 
 def _all_on(rows: list[dict]) -> list[dict]:
-	return [{**r, "enabled": True} for r in rows]
+	"""The rows as if all were on, for the apps and email the agent gets. A row switched off asks
+	only for the apps she has connected (an app she has not signed in cannot be given: its routine
+	then stays unsaved, as before)."""
+	from jarvis.agents import agent_apps
+
+	ready = {a["key"] for a in agent_apps.connected_apps()}
+	return [
+		{**r, "enabled": True, "apps": [a for a in r.get("apps") or [] if r.get("enabled") or a in ready]}
+		for r in rows
+	]
 
 
 def _give_tools(agent, rows: list[dict]) -> None:
