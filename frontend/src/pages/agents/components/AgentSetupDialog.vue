@@ -96,6 +96,8 @@ const props = defineProps({
 	modelValue: { type: Boolean, default: false },
 	// where the person opened it: "page" (Agents page) or "home" (empty Agents home)
 	door: { type: String, default: "page" },
+	// a starter job picked on the empty page: the first words of "your day"
+	job: { type: String, default: "" },
 });
 const emit = defineEmits(["update:modelValue", "created"]);
 
@@ -139,6 +141,7 @@ async function open() {
 	reached.value = 1;
 	try {
 		take(await api.start(props.door));
+		if (props.job && !setup.value.day_text) setup.value.day_text = props.job;
 		cur.value = Math.min(Math.max(setup.value.step || 1, 1), 7);
 	} catch (e) {
 		error.value = errMessage(e);

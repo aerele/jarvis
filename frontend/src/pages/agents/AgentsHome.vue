@@ -118,7 +118,7 @@
 			/>
 		</div>
 
-		<AgentSetupDialog v-model="createOpen" door="home" @created="onCreated" />
+		<AgentSetupDialog v-model="createOpen" door="home" :job="createJob" @created="onCreated" />
 	</div>
 </template>
 
@@ -290,8 +290,8 @@ async function onDeleted(name) {
 
 // The setup made the agent: reload the roster, then open its chat (with "Getting the agent ready").
 async function onCreated(name) {
+	selected.value = name; // so the page is not blank if the dialog closes before the thread opens
 	await refresh();
-	selected.value = name;
 	getReady(name);
 }
 

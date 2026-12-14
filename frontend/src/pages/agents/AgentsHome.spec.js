@@ -35,10 +35,10 @@ vi.mock("./components/AgentCreateDialog.vue", () => ({
 
 vi.mock("./components/AgentSetupDialog.vue", () => ({
 	default: {
-		props: ["modelValue", "door"],
+		props: ["modelValue", "door", "job"],
 		emits: ["created"],
 		template:
-			"<div v-if='modelValue' class='create setup' :data-door='door'><button class='made' @click=\"$emit('created', 'UA-9')\" /></div>",
+			"<div v-if='modelValue' class='create setup' :data-door='door' :data-job='job'><button class='made' @click=\"$emit('created', 'UA-9')\" /></div>",
 	},
 }));
 
@@ -157,7 +157,9 @@ describe("AgentsHome states", () => {
 		api.listAgents.mockResolvedValue([]);
 		const w = await mountHome();
 		await w.find("[data-label='New agent']").trigger("click");
+		api.listAgents.mockResolvedValue([agent("UA-9")]); // the dialog made it on the server
 		await w.find(".made").trigger("click");
+		await flushPromises();
 		expect(router.push).not.toHaveBeenCalled();
 		// the new agent is selected, so closing the wizard early leaves its panel, not a blank page
 		expect(w.find(".panel").exists()).toBe(true);
