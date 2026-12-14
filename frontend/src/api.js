@@ -1233,5 +1233,7 @@ export const whatsappSetCountryCode = (code) =>
 export const whatsappRefreshTemplates = () => call(WA + "refresh_templates");
 export const whatsappCreateTemplate = (spec) =>
 	call(WA + "create_template", { spec: JSON.stringify(spec) });
+export const whatsappSetTemplateMapping = ({ templateKey, useFor, fills }) =>
+	call(WA + "set_template_mapping", { template_key: templateKey, use_for: useFor, fills: JSON.stringify(fills) });
 export const whatsappSendTest = ({ template, language, params, to }) =>
 	call(WA + "send_test", { template, language, params: JSON.stringify(params), to });

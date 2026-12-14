@@ -13,7 +13,7 @@ import frappe
 from frappe.utils import convert_utc_to_system_timezone, now_datetime
 
 from jarvis._redis_lock import redis_lock
-from jarvis.whatsapp import client, install
+from jarvis.whatsapp import client, install, mapping
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 MESSAGE_DT = "Jarvis WhatsApp Message"
@@ -141,10 +141,28 @@ def _upsert_template(key: str, row: dict) -> None:
 		"reason": _reason(row.get("rejected_reason")),
 		"components": json.dumps(row.get("components") or []),
 	}
-	if frappe.db.exists(TEMPLATE_DT, key):
-		frappe.db.set_value(TEMPLATE_DT, key, values)
-	else:
-		frappe.get_doc({"doctype": TEMPLATE_DT, **values}).insert(ignore_permissions=True)
+	if not frappe.db.exists(TEMPLATE_DT, key):
+		frappe.get_doc({"doctype": TEMPLATE_DT, **values, **_guessed(row)}).insert(ignore_permissions=True)
+		return
+	values.update(_mapping_update(key, row))
+	frappe.db.set_value(TEMPLATE_DT, key, values)
+
+
+def _mapping_update(key: str, row: dict) -> dict:
+	"""A saved mapping survives every sync. A template never mapped (NULL fills) gets the
+	guess. One whose text no longer has the same number of {{n}} gets new fills, and keeps
+	the purpose the user chose."""
+	stored = frappe.db.get_value(TEMPLATE_DT, key, "fills")
+	if stored is None:
+		return _guessed(row)
+	if mapping.is_ready(mapping.stored_fills(stored), row.get("components") or []):
+		return {}
+	return {"fills": _guessed(row)["fills"]}
+
+
+def _guessed(row: dict) -> dict:
+	guess = mapping.guess(row["name"], row.get("components") or [])
+	return {"use_for": guess["use_for"], "fills": json.dumps(guess["fills"])}
 
 
 # -- small helpers -------------------------------------------------------------------------

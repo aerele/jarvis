@@ -1,21 +1,18 @@
-"""What a starter template needs from an invoice or payment request, in template order."""
+"""The values an invoice or payment request offers a template: one per fact in mapping.FACTS."""
 
 import frappe
 from frappe.utils import fmt_money, formatdate, today
 
-from jarvis.whatsapp import install, presets
+from jarvis.whatsapp import install
 
 DOCTYPES = ("Sales Invoice", "Payment Request")
 _SALES = "Sales Invoice"
 
 
-def prefill(doctype: str, name: str, template: str) -> list[str]:
-	"""Suggested values for the {{1}}..{{n}} of a preset template; empty for any other template."""
-	order = presets.fills(template)
-	if not order:
-		return []
-	f = facts(frappe.get_doc(doctype, name))
-	return [f[key] for key in order]
+def values(doc, fills: list[str]) -> list[str]:
+	"""The value for each {{n}} of a template, in order, from its stored mapping."""
+	known = facts(doc)
+	return [known.get(fact, "") for fact in fills]
 
 
 def facts(doc) -> dict:
@@ -26,10 +23,17 @@ def facts(doc) -> dict:
 		"customer": (doc.customer_name or doc.customer) if sales else (doc.party_name or doc.party or ""),
 		"invoice": doc.name if sales else (doc.reference_name or doc.name),
 		"amount": fmt_money(amount, currency=doc.currency),
+		"total": fmt_money(doc.grand_total, currency=doc.currency),
 		"paid": fmt_money(paid, currency=doc.currency),
-		"due": formatdate(doc.due_date if sales else doc.transaction_date, "dd MMM yyyy"),
-		"today": formatdate(today(), "dd MMM yyyy"),
+		"due": _date(doc.due_date if sales else doc.transaction_date),
+		"invoice_date": _date(doc.posting_date if sales else doc.transaction_date),
+		"today": _date(today()),
+		"company": doc.get("company") or "",
 	}
+
+
+def _date(value) -> str:
+	return formatdate(value, "dd MMM yyyy") if value else ""
 
 
 def contact_for(doc) -> dict:

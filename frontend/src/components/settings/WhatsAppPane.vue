@@ -101,11 +101,17 @@
 					<div v-for="t in status.templates" :key="keyOf(t)" class="flex items-center gap-3 py-2.5">
 						<div class="flex min-w-0 flex-1 flex-col gap-0.5">
 							<span class="truncate text-base text-ink-gray-8">{{ t.name }}</span>
-							<span class="text-sm text-ink-gray-6">{{ pretty(t.category) }} · {{ t.language }}</span>
+							<span class="text-sm text-ink-gray-6">
+								{{ pretty(t.category) }} · {{ t.language }}<template v-if="t.use_for"> · {{ FOR_LABEL[t.use_for] }}</template>
+							</span>
+							<span v-if="!t.ready" class="text-sm text-ink-amber-3">Values not set</span>
 							<span v-if="t.reason" class="text-sm text-ink-red-4">{{ pretty(t.reason) }}</span>
 						</div>
 						<div class="flex w-24 shrink-0 justify-end">
 							<Badge :label="templateStatus(t.status)" :theme="statusTheme(t.status)" />
+						</div>
+						<div class="flex w-20 shrink-0 justify-end">
+							<Button variant="ghost" label="Values" @click="mappingTemplate = t" />
 						</div>
 						<div class="flex w-24 shrink-0 justify-end">
 							<Button
@@ -142,6 +148,13 @@
 			</p>
 
 			<WhatsAppTemplateDialog v-model="showNew" :presets="status.presets" @created="onCreated" />
+			<WhatsAppMappingDialog
+				:model-value="!!mappingTemplate"
+				:template="mappingTemplate"
+				:facts="status.facts || []"
+				@update:model-value="(v) => !v && (mappingTemplate = null)"
+				@saved="onCreated"
+			/>
 			<WhatsAppTestDialog
 				:model-value="!!testTemplate"
 				:template="testTemplate"
@@ -160,6 +173,7 @@ import KvRow from "@/components/settings/KvRow.vue";
 import SettingsPane from "@/components/settings/SettingsPane.vue";
 import WhatsAppTemplateDialog from "@/components/settings/WhatsAppTemplateDialog.vue";
 import WhatsAppTestDialog from "@/components/settings/WhatsAppTestDialog.vue";
+import WhatsAppMappingDialog from "@/components/settings/WhatsAppMappingDialog.vue";
 import { keyOf, statusTheme } from "@/components/settings/whatsappTemplates";
 import {
 	whatsappConnect,
@@ -188,6 +202,7 @@ const country = ref("");
 const refreshing = ref(false);
 const showNew = ref(false);
 const testTemplate = ref(null);
+const mappingTemplate = ref(null);
 let timer = null;
 
 const isActive = computed(() => status.value.accounts.some((a) => a.status === "Active"));
@@ -214,6 +229,7 @@ const limitLabel = (tier) => {
 	return n === "UNLIMITED" ? "No limit" : `${n} customers a day`;
 };
 const TEMPLATE_STATUS = { APPROVED: "Approved", PENDING: "In review", REJECTED: "Rejected", PAUSED: "Paused", DISABLED: "Disabled", IN_APPEAL: "In appeal" };
+const FOR_LABEL = { Invoice: "For unpaid invoices", Reminder: "For past due invoices", Receipt: "For paid invoices" };
 const templateStatus = (s) => TEMPLATE_STATUS[s] || pretty(s);
 const needsReconnect = (s) => s === "Token Invalid" || s === "Disconnected" || s === "Failed";
 const theme = (s) => (s === "Active" ? "green" : isResumable(s) ? "orange" : "red");

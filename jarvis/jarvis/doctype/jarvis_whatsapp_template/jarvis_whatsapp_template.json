@@ -15,7 +15,9 @@
     "category",
     "status",
     "reason",
-    "components"
+    "components",
+    "use_for",
+    "fills"
   ],
   "fields": [
     {
@@ -59,6 +61,19 @@
       "fieldname": "components",
       "fieldtype": "Long Text",
       "label": "Components (JSON)"
+    },
+    {
+      "fieldname": "use_for",
+      "fieldtype": "Select",
+      "label": "Use For",
+      "options": "\nInvoice\nReminder\nReceipt",
+      "description": "Which invoices the Send on WhatsApp dialog offers this template for first."
+    },
+    {
+      "fieldname": "fills",
+      "fieldtype": "Small Text",
+      "label": "Fills",
+      "description": "JSON list: the invoice fact for each {{n}}, in order. Guessed at sync, kept after."
     }
   ],
   "permissions": [
