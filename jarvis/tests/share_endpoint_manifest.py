@@ -193,6 +193,7 @@ _unrelated(
     go_live
     mark_test
     mark_chat_answer
+    rename_agent_card
     """,
 )
 
@@ -273,6 +274,36 @@ _unrelated(
     get_my_memory
     set_my_memory
     clear_my_memory
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.creation.api",
+	"The caller's own agent setup (owner-only setup and agent names), their own ERP read and their own draft agent's practice; no conversation lookup.",
+	"""
+    start
+    abandon
+    get
+    read_you
+    propose_parts
+    save_day
+    set_parts
+    set_flow
+    set_step
+    search_approvers
+    match
+    choose_agent
+    choose_template
+    template_questions
+    answer
+    run_gate
+    create
+    set_plan
+    connect_app
+    practice_start
+    practice
+    practice_mark
+    practice_turn_off
     """,
 )
 
