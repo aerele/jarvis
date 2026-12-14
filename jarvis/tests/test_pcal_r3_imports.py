@@ -56,7 +56,7 @@ STUBS = {
 	"jarvis.payment_calendar.lifecycle.run_sitewide_purge": {"digest": "queued"},
 }
 STUB_FILES = ("jobs.py", "cache_refresh.py", "shadow.py", "cache_store.py")
-RETIREMENT_PATCH = "jarvis.patches.v2_35_retire_payment_calendar_v1"
+RETIREMENT_PATCH = "jarvis.patches.v2_37_retire_payment_calendar_v1"
 
 
 class TestPaymentCalendarImports(TestCase):

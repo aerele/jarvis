@@ -9,7 +9,7 @@ from uuid import uuid4
 import frappe
 from redis.exceptions import ConnectionError, ResponseError
 
-from jarvis.patches import v2_35_retire_payment_calendar_v1 as retire
+from jarvis.patches import v2_37_retire_payment_calendar_v1 as retire
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 
 DOCTYPES = (
@@ -39,6 +39,21 @@ class TestPatchContract(TestCase):
 		self.assertEqual(retire.SETTINGS_FIELDS, FIELDS)
 		self.assertEqual(retire.REDIS_KEY_ROOT, "jarvis:pcal:")
 		self.assertEqual(retire.REDIS_FAMILIES, REDIS_FAMILIES)
+
+	def test_drops_tables_before_database_writes_without_committing(self):
+		db = Mock()
+		db.exists.return_value = False
+		db.sql.return_value = [(0,)]
+		stub = SimpleNamespace(db=db, clear_cache=Mock(), clear_document_cache=Mock())
+		with (
+			patch.object(retire, "frappe", stub),
+			patch.object(retire, "_drop_tables", return_value=0) as drop_tables,
+			patch.object(retire, "_purge_redis", return_value=0),
+		):
+			db.attach_mock(drop_tables, "drop_tables")
+			retire.execute()
+		self.assertEqual(db.mock_calls[0], call.drop_tables(DOCTYPES))
+		db.commit.assert_not_called()
 
 	def test_i_unlinks_in_batches_of_500(self):
 		site_root = b"test|jarvis:pcal:"
@@ -272,6 +287,8 @@ class TestPatchData(TestCase):
 		self.assertEqual(list(peer), [(peer_field, self.run_id)])
 
 	def run_patch(self):
+		# Match the transaction boundaries in Frappe's patch handler.
+		frappe.db.commit()
 		with patch.object(retire, "DROP_STATEMENTS", self.drop_statements):
 			retire.execute(
 				doctypes=tuple(map(self.scratch_doctype, retire.DOCTYPES)),
@@ -279,6 +296,7 @@ class TestPatchData(TestCase):
 				settings_fields=tuple(map(self.scratch_field, retire.SETTINGS_FIELDS)),
 				redis_key_root=f"jarvis:pcal:r3t{self.run_id}:",
 			)
+		frappe.db.commit()
 
 	def scratch_doctype(self, doctype):
 		return f"R3T {self.run_id} {doctype.removeprefix('Jarvis Payment Calendar ')}"
