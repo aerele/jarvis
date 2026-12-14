@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 
+from unittest.mock import patch
+
 import frappe
 
 from jarvis.agents import api_run_view, runner
@@ -64,6 +66,20 @@ class TestRunView(EngineCase):
 		(rec,) = out["records"]
 		self.assertEqual((rec["doctype"], rec["name"], rec["url"]), ("ToDo", todo, f"/app/todo/{todo}"))
 		self.assertEqual(rec["status"], "Draft")
+
+	def test_a_record_is_offered_for_submit_all_only_when_the_person_may_submit_it(self):
+		run = self.start()
+		with _as(OWNER):
+			todo = frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} sub"}).insert().name
+			kept = {"doctype": "ToDo", "name": todo, "creation": str(frappe.db.get_value("ToDo", todo, "creation"))}
+		self.finish(run, state_json=json.dumps({S.DRAFTS_KEY: [kept]}))
+		self.assertTrue(self.detail(run)["records"][0]["modified"])
+		self.assertFalse(self.detail(run)["records"][0]["can_submit"])  # no submit right on a ToDo
+		with patch("frappe.has_permission", return_value=True):
+			self.assertTrue(self.detail(run)["records"][0]["can_submit"])
+		frappe.db.set_value(RUN, run, "state_json", json.dumps({S.DRAFTS_KEY: [{"doctype": "ToDo", "name": todo}]}))
+		with patch("frappe.has_permission", return_value=True):
+			self.assertFalse(self.detail(run)["records"][0]["can_submit"])  # kept without its creation stamp: Open only
 
 	def test_a_failed_sign_in_gives_the_reason_a_connect_fix_and_stops_the_steps(self):
 		routine = self.routine(self.list_step(), self.write_step())

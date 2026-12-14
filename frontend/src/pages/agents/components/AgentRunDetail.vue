@@ -87,6 +87,16 @@
 			</div>
 		</div>
 
+		<div v-if="submittable.length" class="flex items-center gap-2" data-submit-row>
+			<span class="min-w-0 flex-1 text-p-sm text-ink-gray-7">{{ submittable.length }} to submit</span>
+			<Button
+				data-submit-all
+				size="sm"
+				label="Submit all drafts"
+				:loading="busy === 'submit'"
+				@click="emit('submit-all', submittable)"
+			/>
+		</div>
 		<div
 			v-if="run.records && run.records.length"
 			data-records
@@ -126,7 +136,12 @@ const props = defineProps({
 	run: { type: Object, required: true },
 	busy: { type: String, default: "" },
 });
-const emit = defineEmits(["stop", "retry", "connect", "review"]);
+const emit = defineEmits(["stop", "retry", "connect", "review", "submit-all"]);
+
+// Only a finished run: the drafts it made that this person may still submit from here.
+const submittable = computed(() =>
+	props.run.status === "done" ? (props.run.records || []).filter((r) => r.can_submit) : []
+);
 
 const statusWord = computed(
 	() => ({ done: "Done", failed: "Failed", running: "Running", waiting: "Waiting for you", stopped: "Stopped" })[props.run.status] || ""

@@ -59,6 +59,7 @@ def one(name: str) -> dict:
 	out = _row(run, steps, drafts)
 	out["steps"] = _step_lines(run, steps)
 	out["records"] = _records(drafts)
+	out["drafts_total"] = draft_submit.total_line([r for r in out["records"] if r["can_submit"]])
 	out["headline"] = _headline(out, out["records"])
 	if out["status"] == "failed":
 		out.update(_failure(run, steps, bool(out["records"])))
@@ -344,6 +345,15 @@ def _records(drafts: list) -> list[dict]:
 			{
 				"doctype": d["doctype"],
 				"name": d["name"],
+				# what "Submit all" sends back: the stamp it compares, and whether this person may
+				# submit it from here (still a draft, no workflow, her own submit right)
+				"modified": fact.get("modified", ""),
+				"can_submit": bool(fact.get("can_submit"))
+				and cint(row.docstatus) == 0
+				and bool(frappe.has_permission(d["doctype"], "submit")),
+				"priced": bool(fact.get("priced")),
+				"total": total,
+				"currency": fact.get("currency") or "",
 				"title": (row.get(row.get("_title_field")) if row.get("_title_field") else "") or "",
 				"amount": fmt_money(total, currency=fact.get("currency") or None) if total is not None else "",
 				"status": {0: _("Draft"), 1: _("Submitted"), 2: _("Cancelled")}.get(cint(row.docstatus), ""),

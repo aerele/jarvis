@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({
 	stopRun: vi.fn(),
 	retryRun: vi.fn(),
 	getRun: vi.fn(),
+	submitRunDrafts: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("@/api/agentPractice", () => ({ connectApp: vi.fn() }));
@@ -19,6 +20,7 @@ vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 vi.mock("./RoutineRunDrawer.vue", () => ({ default: { template: "<i />" } }));
 
 import AgentRunsView from "./AgentRunsView.vue";
+import { confirmCalls } from "./frappeUiStubs.js";
 
 const NOW = new Date(2026, 11, 14, 10, 0, 0);
 const at = (day, time) => `2026-12-${day} ${time}`;
@@ -156,5 +158,42 @@ describe("AgentRunsView run", () => {
 		api.listRunView.mockClear();
 		await vi.advanceTimersByTimeAsync(9000);
 		expect(api.listRunView).not.toHaveBeenCalled();
+	});
+});
+
+describe("AgentRunsView submit all", () => {
+	const rec = (name, extra = {}) => ({ doctype: "Purchase Invoice", name, url: `/app/purchase-invoice/${name}`, modified: "2026-12-14 09:00:00", can_submit: true, ...extra });
+	const done = (extra = {}) => ({ ...row("a"), steps: [], records: [rec("PI-1"), rec("PI-2"), rec("PI-3", { can_submit: false })], drafts_total: "Total: 900.00 INR.", ...extra });
+	const openIt = async (detail) => {
+		api.listRunView.mockResolvedValue([row("a")]);
+		api.getRunView.mockResolvedValue(detail);
+		const w = mountView();
+		await flushPromises();
+		await w.find("[data-run='a']").trigger("click");
+		await flushPromises();
+		return w;
+	};
+
+	it("asks first, then submits only the drafts she may submit and reads the run again", async () => {
+		confirmCalls.length = 0;
+		api.submitRunDrafts.mockResolvedValue({ results: [], submitted: 2 });
+		const w = await openIt(done());
+		await w.find("[data-submit-all]").trigger("click");
+		expect(api.submitRunDrafts).not.toHaveBeenCalled();
+		expect(confirmCalls.at(-1).title).toBe("Submit 2 drafts?");
+		expect(confirmCalls.at(-1).message).toContain("Total: 900.00 INR.");
+		await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
+		expect(api.submitRunDrafts).toHaveBeenCalledWith("a", [
+			{ doctype: "Purchase Invoice", name: "PI-1", modified: "2026-12-14 09:00:00" },
+			{ doctype: "Purchase Invoice", name: "PI-2", modified: "2026-12-14 09:00:00" },
+		]);
+		expect(api.getRunView).toHaveBeenCalledTimes(2);
+	});
+
+	it("has no button on a run that is not done or has nothing she may submit", async () => {
+		const w1 = await openIt(done({ status: "waiting" }));
+		expect(w1.find("[data-submit-all]").exists()).toBe(false);
+		const w2 = await openIt(done({ records: [rec("PI-1", { can_submit: false })] }));
+		expect(w2.find("[data-submit-all]").exists()).toBe(false);
 	});
 });

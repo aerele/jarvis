@@ -25,6 +25,7 @@
 					@retry="retry"
 					@connect="connect"
 					@review="review"
+					@submit-all="confirmSubmitAll"
 				/>
 			</template>
 
@@ -106,7 +107,7 @@
 // when nothing is, or when the view closes. Review (a run waiting for approval) opens the run
 // drawer, which holds approve and reject.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Badge, Button, FeatherIcon, LoadingIndicator, toast } from "frappe-ui";
+import { Badge, Button, FeatherIcon, LoadingIndicator, confirmDialog, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { connectApp } from "@/api/agentPractice";
 import { setIfChanged } from "@/lib/sameData";
@@ -177,6 +178,36 @@ async function stop() {
 	busy.value = "stop";
 	try {
 		await api.stopRun(detail.value.name);
+		await loadDetail(detail.value.name);
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
+}
+
+// Submit all asks once, with the total, before it submits anything. The server submits each draft
+// as her, only while it is still a draft and unchanged since this view showed it.
+function confirmSubmitAll(list) {
+	const total = detail.value.drafts_total ? ` ${detail.value.drafts_total}` : "";
+	confirmDialog({
+		title: `Submit ${list.length} ${list.length === 1 ? "draft" : "drafts"}?`,
+		message: `You submit these yourself.${total}`,
+		onConfirm: async ({ hideDialog }) => {
+			hideDialog();
+			await submitAll(list);
+		},
+	});
+}
+
+async function submitAll(list) {
+	busy.value = "submit";
+	try {
+		const items = list.map((d) => ({ doctype: d.doctype, name: d.name, modified: d.modified }));
+		const res = await api.submitRunDrafts(detail.value.name, items);
+		if (res.submitted) toast.success(res.submitted === 1 ? "Submitted." : `Submitted ${res.submitted}.`);
+		const failed = (res.results || []).filter((r) => !r.ok);
+		if (failed.length) toast.error(failed.map((r) => r.message).join(" "));
 		await loadDetail(detail.value.name);
 	} catch (e) {
 		toast.error(errHtml(e));
