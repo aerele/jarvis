@@ -2,12 +2,14 @@
 
 Wording is transactional on purpose. A promotional phrase makes Meta reclassify a Utility
 template as Marketing, which costs the customer several times more. `fills` names the
-invoice fact that goes into each {{n}}, so the Desk send dialog can prefill the values.
+invoice fact that goes into each {{n}} and `use_for` the invoice state it suits, so a preset
+is mapped exactly when it syncs (see mapping.py).
 """
 
 PRESETS = (
 	{
 		"name": "invoice_pdf_utility",
+		"use_for": "Invoice",
 		"label": "Invoice with PDF",
 		"category": "UTILITY",
 		"header_type": "DOCUMENT",
@@ -17,6 +19,7 @@ PRESETS = (
 	},
 	{
 		"name": "payment_reminder_utility",
+		"use_for": "Reminder",
 		"label": "Payment reminder",
 		"category": "UTILITY",
 		"header_type": "NONE",
@@ -27,6 +30,7 @@ PRESETS = (
 	},
 	{
 		"name": "payment_receipt_utility",
+		"use_for": "Receipt",
 		"label": "Payment receipt",
 		"category": "UTILITY",
 		"header_type": "NONE",
@@ -37,10 +41,13 @@ PRESETS = (
 )
 
 
+_SERVER_ONLY = ("fills", "use_for")
+
+
 def for_form() -> list[dict]:
-	"""The presets without the server-only `fills`."""
-	return [{k: v for k, v in p.items() if k != "fills"} for p in PRESETS]
+	"""The presets as the New template form needs them, without the server-only keys."""
+	return [{k: v for k, v in p.items() if k not in _SERVER_ONLY} for p in PRESETS]
 
 
-def fills(template: str) -> tuple[str, ...]:
-	return next((p["fills"] for p in PRESETS if p["name"] == template), ())
+def get(template: str) -> dict | None:
+	return next((p for p in PRESETS if p["name"] == template), None)

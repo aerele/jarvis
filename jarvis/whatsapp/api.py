@@ -8,7 +8,7 @@ from frappe import _
 from frappe.utils import cint
 
 from jarvis.exceptions import AdminUnreachableError, AdminValidationError
-from jarvis.whatsapp import client, facts, presets, send, sync
+from jarvis.whatsapp import client, facts, mapping, presets, send, sync
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 MESSAGE_DT = "Jarvis WhatsApp Message"
@@ -30,6 +30,8 @@ def get_status() -> dict:
 		**data,
 		"templates": _templates(),
 		"presets": presets.for_form(),
+		"facts": [{"value": key, "label": label} for key, label in mapping.FACTS.items()],
+		"purposes": list(mapping.PURPOSES),
 		"default_country_code": frappe.db.get_single_value(SETTINGS_DT, "default_country_code") or "",
 		"country_codes": _country_codes(),
 		"last_error": _last_error(),
@@ -52,6 +54,22 @@ def create_template(spec: str) -> dict:
 		result = client.create_template(json.loads(spec))
 		sync.refresh_templates()
 	return {**result, "templates": _templates()}
+
+
+@frappe.whitelist(methods=["POST"])
+def set_template_mapping(template_key: str, use_for: str = "", fills: str = "[]") -> dict:
+	"""Save which invoice fact fills each {{n}} of a template, and which invoices it is for."""
+	frappe.only_for(_SETUP_ROLES)
+	components = frappe.db.get_value(TEMPLATE_DT, template_key, "components")
+	if components is None:
+		frappe.throw(_("That template is not on this site. Refresh the templates."))
+	chosen = mapping.stored_fills(fills)
+	if use_for and use_for not in mapping.PURPOSES:
+		frappe.throw(_("Choose invoice, reminder or receipt."))
+	if not mapping.is_ready(chosen, json.loads(components or "[]")):
+		frappe.throw(_("Choose a value for every variable in the template."))
+	frappe.db.set_value(TEMPLATE_DT, template_key, {"use_for": use_for, "fills": json.dumps(chosen)})
+	return {"templates": _templates()}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -101,10 +119,15 @@ def prepare_send(doctype: str, name: str) -> dict:
 	send.check_access(doctype, name)
 	doc = frappe.get_doc(doctype, name)
 	approved = [t for t in _templates() if t["status"] == "APPROVED"]
+	suggested = mapping.suggest(doc, approved)
+	approved.sort(key=lambda t: t["key"] != suggested)  # the suggestion first, then by name
+	for t in approved:
+		t["prefill"] = facts.values(doc, t["fills"]) if t["ready"] else []
 	return {
 		"connected": bool(frappe.db.get_single_value(SETTINGS_DT, "connected")),
 		**facts.contact_for(doc),
-		"templates": [{**t, "prefill": facts.prefill(doctype, name, t["name"])} for t in approved],
+		"templates": approved,
+		"suggested": suggested,
 		"history": _history(doctype, name),
 	}
 
@@ -135,11 +158,23 @@ def send_document(
 def _templates() -> list[dict]:
 	rows = frappe.get_all(
 		TEMPLATE_DT,
-		fields=["template_name as name", "language", "category", "status", "reason", "components"],
+		fields=[
+			"template_key as key",
+			"template_name as name",
+			"language",
+			"category",
+			"status",
+			"reason",
+			"components",
+			"use_for",
+			"fills",
+		],
 		order_by="template_name asc",
 	)
 	for row in rows:
 		row["components"] = json.loads(row["components"] or "[]")
+		row["fills"] = mapping.stored_fills(row["fills"])
+		row["ready"] = mapping.is_ready(row["fills"], row["components"])
 	return rows
 
 

@@ -1,6 +1,7 @@
 // "Send on WhatsApp" for invoices and payment requests. The button comes from a boot flag,
-// so a site without a connected number makes no request when a form opens. The server is
-// only asked for contact and template details when the user clicks.
+// so a site without a connected number makes no request when a form opens. On click the
+// server picks the template that suits the invoice (paid, past due or neither) and fills
+// its values from the template's mapping. The user checks them and sends.
 const jarvis_whatsapp = {
 	refresh(frm) {
 		if (!frappe.boot.jarvis_whatsapp_connected) return;
@@ -28,7 +29,7 @@ const jarvis_whatsapp = {
 				{ fieldname: "to", fieldtype: "Data", label: __("WhatsApp number"), reqd: 1, default: data.number,
 					description: __("With country code, for example +91 99999 00000") },
 				{ fieldname: "template", fieldtype: "Select", label: __("Template"), reqd: 1,
-					options: data.templates.map(by_key).join("\n"), default: by_key(data.templates[0]) },
+					options: data.templates.map(by_key).join("\n"), default: data.suggested || by_key(data.templates[0]) },
 				{ fieldname: "values", fieldtype: "Small Text", label: __("Template values (one per line)"), reqd: 1 },
 				{ fieldname: "preview", fieldtype: "HTML" },
 				{ fieldname: "opt_in", fieldtype: "Check", hidden: data.opt_in !== false,
@@ -40,6 +41,8 @@ const jarvis_whatsapp = {
 		const refill = () => {
 			const t = data.templates.find((x) => by_key(x) === dialog.get_value("template"));
 			dialog.set_value("values", (t.prefill || []).join("\n"));
+			dialog.set_df_property("values", "description", t.ready ? "" :
+				__("Map this template's values once in Jarvis Settings > WhatsApp, and they fill in by themselves."));
 			const body = (t.components.find((c) => c.type === "BODY") || {}).text || "";
 			dialog.fields_dict.preview.$wrapper.html(`<pre style="white-space:pre-wrap">${frappe.utils.escape_html(body)}</pre>`);
 		};
