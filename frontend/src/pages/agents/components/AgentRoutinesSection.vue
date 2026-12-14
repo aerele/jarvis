@@ -210,6 +210,10 @@ const waiting = computed(() => routines.value.filter((r) => r.is_owner && waitsL
 const practiceOpen = ref(false);
 // The practice passed: its routines are on now. Read them and the agent again.
 function onPracticed() {
+	if (practiceOpen.value) {
+		practiceOpen.value = false;
+		toast.success("Practice passed. Its routines are on.");
+	}
 	load();
 	emit("practiced");
 }

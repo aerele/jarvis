@@ -283,6 +283,7 @@ class TestPlan(CreationCase):
 		self.assertEqual((row["when"], row["enabled"]), ("manual", False))
 		self.assertEqual(view["routine_plan"][0]["when"], "manual")
 		self.assertIn("modified", again)
+		self.assertIn("created", again)  # the SPA's "unfinished setup" prompt keys on the start time
 
 	def test_every_recipe_passes_the_routine_step_checks(self):
 		"""A recipe the routine save refuses would break Create for that DocType."""

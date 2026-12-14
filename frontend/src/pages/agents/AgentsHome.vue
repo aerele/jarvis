@@ -228,6 +228,12 @@ async function open(name, { quiet = false } = {}) {
 		preparing.value = false;
 		return false;
 	}
+	// Still syncing (the card says so): wait on the card, do not ask the server to chat and be refused.
+	const card = agents.value.find((a) => a.name === name);
+	if (!quiet && card?.enabled && card.sync?.status === "Pending") {
+		getReady(name);
+		return false;
+	}
 	try {
 		openAgentThread(router, await startUserAgentChat(name), { replace: true });
 		return true;
@@ -250,14 +256,29 @@ async function open(name, { quiet = false } = {}) {
 // An agent that was off or not synced: ask again every 3 s for up to 2 minutes (the loop is
 // shared with the create wizard), then open the thread by itself. It stops when the page goes
 // or another agent is picked.
+let refused = false;
+async function readyThenOpen(name) {
+	await refresh();
+	const row = agents.value.find((a) => a.name === name);
+	if (!row) return true; // deleted meanwhile: nothing to wait for
+	if (needsPractice(row)) return open(name, { quiet: true });
+	const waiting = row.enabled && row.sync?.status === "Pending";
+	if (waiting) return false;
+	const opened = await open(name, { quiet: true });
+	if (!opened) refused = true; // asked once with a settled card: the refusal stands, stop asking
+	return opened;
+}
 let lastStartError = "";
 let gone = false;
 let readyRun = 0;
 async function getReady(name) {
 	const run = ++readyRun;
+	refused = false;
 	preparing.value = true;
-	await waitForAgentChat(() => open(name, { quiet: true }), {
-		shouldStop: () => gone || run !== readyRun || practiceFor.value === name,
+	// Read the card (cheap, read only) until it says ready, then ask for the thread once. A card
+	// that is off or Failed never mends by itself: ask once so the panel shows the real refusal.
+	await waitForAgentChat(() => readyThenOpen(name), {
+		shouldStop: () => gone || refused || run !== readyRun || practiceFor.value === name,
 	});
 	if (gone || run !== readyRun) return;
 	preparing.value = false;

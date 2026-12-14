@@ -270,13 +270,16 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 			ua.startUserAgentChat.mockRejectedValue(new Error("This agent is switched off."));
 			const w = await mountHome();
 			expect(w.text()).toContain("This agent is switched off.");
+			ua.startUserAgentChat.mockClear();
+			api.listAgents.mockResolvedValue([{ ...agent("a"), enabled: 1, sync: { status: "Pending" } }]);
 			await w.find(".enable").trigger("click");
 			await flushPromises();
 			expect(w.text()).toContain("Getting the agent ready");
 			expect(w.text()).not.toContain("This agent is switched off.");
-			ua.startUserAgentChat.mockRejectedValue(new Error("not ready"));
 			await vi.advanceTimersByTimeAsync(3000);
 			expect(w.text()).toContain("Getting the agent ready");
+			expect(ua.startUserAgentChat).not.toHaveBeenCalled(); // the card is read, not the chat
+			api.listAgents.mockResolvedValue([{ ...agent("a"), enabled: 1, sync: { status: "Synced" } }]);
 			ua.startUserAgentChat.mockResolvedValue(thread("C7", "a"));
 			await vi.advanceTimersByTimeAsync(3000);
 			expect(router.replace).toHaveBeenCalledWith("/c/C7");
@@ -291,16 +294,19 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 	it("a still-syncing agent: getting ready starts by itself and opens the thread when ready", async () => {
 		vi.useFakeTimers();
 		try {
-			api.listAgents.mockResolvedValue([{ ...agent("a"), enabled: 1 }]);
+			const card = (status) => [{ ...agent("a"), enabled: 1, sync: { status } }];
+			api.listAgents.mockResolvedValue(card("Pending"));
 			route.query = { agent: "a" };
-			ua.startUserAgentChat.mockRejectedValue(notReady());
+			ua.startUserAgentChat.mockResolvedValue(thread("C9", "a"));
 			const w = await mountHome();
 			expect(w.text()).toContain("Getting the agent ready");
-			expect(w.text()).not.toContain("not ready yet");
-			await vi.advanceTimersByTimeAsync(3000);
+			// still syncing: only the card is read, the chat is never asked for (no 417, no Error Log)
+			await vi.advanceTimersByTimeAsync(9000);
+			expect(ua.startUserAgentChat).not.toHaveBeenCalled();
 			expect(router.replace).not.toHaveBeenCalled();
-			ua.startUserAgentChat.mockResolvedValue(thread("C9", "a"));
+			api.listAgents.mockResolvedValue(card("Synced"));
 			await vi.advanceTimersByTimeAsync(3000);
+			expect(ua.startUserAgentChat).toHaveBeenCalledTimes(1);
 			expect(router.replace).toHaveBeenCalledWith("/c/C9");
 		} finally {
 			vi.useRealTimers();
@@ -329,15 +335,15 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 	it("a not-ready refusal the strip got starts the loop without a second call first", async () => {
 		vi.useFakeTimers();
 		try {
-			api.listAgents.mockResolvedValue([agent("a"), agent("b")]);
+			const b = (status) => [agent("a"), { ...agent("b"), enabled: 1, sync: { status } }];
+			api.listAgents.mockResolvedValue(b("Pending"));
 			route.query = { agent: "b" };
 			refuseAgentStart("b", "This agent is not ready yet.", true);
-			ua.startUserAgentChat
-				.mockRejectedValueOnce(notReady())
-				.mockResolvedValue(thread("C4", "b"));
+			ua.startUserAgentChat.mockResolvedValue(thread("C4", "b"));
 			const w = await mountHome();
 			expect(w.text()).toContain("Getting the agent ready");
 			expect(router.replace).not.toHaveBeenCalled();
+			api.listAgents.mockResolvedValue(b("Synced"));
 			await vi.advanceTimersByTimeAsync(3000);
 			expect(router.replace).toHaveBeenCalledWith("/c/C4");
 		} finally {

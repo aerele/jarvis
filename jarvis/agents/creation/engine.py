@@ -120,6 +120,7 @@ def view(name: str) -> dict:
 		"name": doc.name,
 		"door": doc.door,
 		"modified": str(doc.modified),
+		"created": str(doc.creation),
 		"step": cint(doc.step),
 		"status": doc.status,
 		"template": doc.template or "",

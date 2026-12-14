@@ -7,7 +7,9 @@
 			<p class="text-p-base text-ink-gray-7">
 				{{
 					blockers.length
-						? `${blockers.length === 1 ? "One thing" : blockers.length + " things"} to do before your agent can be made.`
+						? addTo && !plan.length
+							? "Nothing new to add yet."
+							: `${blockers.length === 1 ? "One thing" : blockers.length + " things"} to do before ${addTo ? "the work can be added" : "your agent can be made"}.`
 						: addTo
 							? `Everything is ready. Check it, then add it to ${addTo.agent_name}.`
 							: "Everything is ready. Check it, then create your agent."

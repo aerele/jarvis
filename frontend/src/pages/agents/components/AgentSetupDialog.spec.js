@@ -237,6 +237,14 @@ describe("AgentSetupDialog unfinished setup", () => {
 		expect(w.find("[data-unfinished]").exists()).toBe(false);
 	});
 
+	it("asks when the setup was started earlier, even if the row was saved a moment ago", async () => {
+		api.readYou.mockResolvedValue(view({ step: 1, parts: [], day_text: "I pay bills" }));
+		const w = await mountIt(
+			view({ step: 1, parts: [], day_text: "I pay bills", modified: ago(0), created: ago(3 * 3600e3) })
+		);
+		expect(w.find("[data-unfinished]").exists()).toBe(true);
+	});
+
 	it("shows no banner for a fresh setup", async () => {
 		api.readYou.mockResolvedValue(view({ step: 1, parts: [], day_text: "" }));
 		const w = await mountIt(view({ step: 1, parts: [], day_text: "" }));

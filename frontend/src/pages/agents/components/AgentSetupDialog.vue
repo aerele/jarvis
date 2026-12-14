@@ -259,8 +259,10 @@ const resumeLine = computed(() => {
 const unfinishedAt = computed(() =>
 	resumedAt.value ? formatDate(resumedAt.value, "MMM D, h:mm A") : "earlier"
 );
-// An open setup with any saved answer that was left more than a minute ago; a fresh one is empty.
-const isUnfinished = (s) => hasSavedAnswer(s) && savedAgoMs(s.modified) > UNFINISHED_AFTER_MS;
+// An open setup with any saved answer that was started more than a minute ago. The start time
+// (not the last save) decides: opening the wizard saves the row again (a re-read of her work), which
+// would make an old setup look new.
+const isUnfinished = (s) => hasSavedAnswer(s) && savedAgoMs(s.created || s.modified) > UNFINISHED_AFTER_MS;
 
 function take(res) {
 	if (res && res.parts) setup.value = res;
