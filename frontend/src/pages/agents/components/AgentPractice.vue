@@ -127,7 +127,9 @@
 					@turn-off="turnOff"
 					@run="run"
 					@connect="connect"
+					@change="editOpen = true"
 				/>
+				<AgentSetupDialog v-if="editOpen" v-model="editOpen" :edit-agent="{ name: agent.name, agent_name: agent.agent_name || agent.name }" @edited="edited" />
 			</div>
 		</div>
 
@@ -157,6 +159,7 @@ import { bannerText, chatOnly, composerText, lines } from "@/lib/agentPractice";
 import { errMessage } from "@/lib/errors";
 import { signIn } from "@/components/settings/oauthSignin";
 import AgentPracticeReport from "./AgentPracticeReport.vue";
+import AgentSetupDialog from "./AgentSetupDialog.vue";
 
 const props = defineProps({
 	agent: { type: Object, required: true },
@@ -164,7 +167,7 @@ const props = defineProps({
 	autofocus: { type: Boolean, default: false },
 });
 // chat-open: the report says the chat can open now
-const emit = defineEmits(["chat-open"]);
+const emit = defineEmits(["chat-open", "edited"]);
 
 const POLL_MS = 2000;
 const LOAD_ERROR = "The practice could not be loaded. It will try again in a moment.";
@@ -173,6 +176,11 @@ const report = ref({ status: "none" });
 const loadError = ref("");
 const starting = ref(false);
 const busy = ref("");
+const editOpen = ref(false);
+function edited() {
+	toast.success("Rules saved");
+	emit("edited");
+}
 const runBtn = ref(null);
 
 const status = computed(() => report.value.status || "none");

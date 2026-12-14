@@ -19,6 +19,8 @@ const api = vi.hoisted(() => ({
 	create: vi.fn(),
 	setStep: vi.fn(),
 	abandon: vi.fn(),
+	startEdit: vi.fn(),
+	saveEdit: vi.fn(),
 }));
 const limits = vi.hoisted(() => ({ getAgentLimits: vi.fn() }));
 vi.mock("@/api/agentCreation", () => api);
@@ -249,5 +251,37 @@ describe("AgentSetupDialog unfinished setup", () => {
 		api.readYou.mockResolvedValue(view({ step: 1, parts: [], day_text: "" }));
 		const w = await mountIt(view({ step: 1, parts: [], day_text: "" }));
 		expect(w.find("[data-unfinished]").exists()).toBe(false);
+	});
+});
+
+describe("AgentSetupDialog edit mode", () => {
+	const edit = { agent: "UA-1", agent_name: "Bills", changes: ["Name: Bills to Invoices"] };
+	const open = async () => {
+		api.startEdit.mockResolvedValue(view({ step: 5, edit, identity: { agent_name: "Invoices" }, answers: { never: ["Pay"], never_confirmed: true } }));
+		api.answer.mockResolvedValue(view({ step: 6, edit, identity: { agent_name: "Invoices" } }));
+		api.saveEdit.mockResolvedValue({ saved: true, agent: "UA-1", agent_name: "Invoices" });
+		const w = mount(AgentSetupDialog, { props: { modelValue: true, editAgent: { name: "UA-1", agent_name: "Bills" } } });
+		await flushPromises();
+		return w;
+	};
+
+	it("opens on Name and rules without a Back, and never starts a new setup", async () => {
+		const w = await open();
+		expect(api.startEdit).toHaveBeenCalledWith("UA-1");
+		expect(api.start).not.toHaveBeenCalled();
+		expect(w.find("[data-step-name]").text()).toBe("Name and rules");
+		expect(w.find("[data-label='Back']").exists()).toBe(false);
+	});
+
+	it("shows what changes on the last step and Save writes it to the agent", async () => {
+		const w = await open();
+		await w.find("[data-label='Next']").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-edit-changes]").text()).toContain("Name: Bills to Invoices");
+		expect(api.runGate).not.toHaveBeenCalled();
+		await w.find("[data-label='Save']").trigger("click");
+		await flushPromises();
+		expect(api.saveEdit).toHaveBeenCalledWith("SU-1");
+		expect(w.emitted("edited")).toBeTruthy();
 	});
 });

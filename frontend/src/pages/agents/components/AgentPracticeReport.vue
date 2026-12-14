@@ -166,7 +166,14 @@
 					:disabled="!!busy"
 					@click="emit('turn-off', r.routine)"
 				/>
-				<!-- Change rules and Change workflow come back when the setup has an edit mode. -->
+				<!-- Change workflow is not here: workflows sit on work parts her other agents share. -->
+				<Button
+					data-change-rules
+					variant="ghost"
+					label="Change rules"
+					:disabled="!!busy"
+					@click="emit('change', 'rules')"
+				/>
 				<Button
 					data-run-again
 					variant="solid"

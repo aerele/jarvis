@@ -1,8 +1,16 @@
 <template>
 	<div class="flex flex-col gap-4" data-step="check">
-		<p v-if="!gate" class="flex items-center gap-2 text-p-base text-ink-gray-7" data-checking>
+		<p v-if="!gate && !edit" class="flex items-center gap-2 text-p-base text-ink-gray-7" data-checking>
 			<LoadingIndicator class="size-4" /> Checking everything.
 		</p>
+		<div v-else-if="edit" class="flex flex-col gap-3" data-edit-changes>
+			<p class="text-p-base text-ink-gray-7">
+				{{ edit.changes.length ? `Save to change ${edit.agent_name}.` : "Nothing changed." }}
+			</p>
+			<div v-if="edit.changes.length" class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
+				<div v-for="c in edit.changes" :key="c" class="px-4 py-3 text-base text-ink-gray-9" data-change>{{ c }}</div>
+			</div>
+		</div>
 		<template v-else>
 			<p class="text-p-base text-ink-gray-7">
 				{{
@@ -125,6 +133,8 @@ const props = defineProps({
 	connecting: { type: String, default: "" },
 	// adding to one of her agents: {name, agent_name}
 	addTo: { type: Object, default: null },
+	// changing the rules of an agent: {agent_name, changes: [words]}
+	edit: { type: Object, default: null },
 });
 const emit = defineEmits(["connect", "goto", "plan"]);
 

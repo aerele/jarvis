@@ -14,7 +14,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents.creation import flows, lookup, plan
+from jarvis.agents.creation import edit, flows, lookup, plan
 
 SETUP = "Jarvis Agent Setup"
 PART = "Jarvis Work Part"
@@ -61,10 +61,11 @@ def start(door: str) -> str:
 	open_rows = frappe.get_all(
 		SETUP,
 		filters={"owner_user": user, "status": ("in", OPEN)},
-		pluck="name",
+		fields=["name", "answers_json"],
 		order_by="modified desc",
-		limit=1,
 	)
+	# an edit of one agent's rules is not a setup to go on with
+	open_rows = [r.name for r in open_rows if not _json(r.answers_json).get("edit_agent")]
 	if open_rows:
 		return open_rows[0]
 	doc = frappe.get_doc({"doctype": SETUP, "owner_user": user, "door": door, "step": 1, "status": "open"})
@@ -132,6 +133,7 @@ def view(name: str) -> dict:
 		"gate": _json(doc.gate_json),
 		"profile": _profile_view(user),
 		"agent": doc.agent or "",
+		"edit": edit.preview(doc),
 	}
 
 

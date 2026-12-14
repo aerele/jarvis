@@ -7,6 +7,7 @@ import functools
 import frappe
 
 from jarvis.agents.creation import create as create_mod
+from jarvis.agents.creation import edit as edit_mod
 from jarvis.agents.creation import engine, gate
 from jarvis.agents.creation import plan as plan_mod
 from jarvis.agents.creation import practice as practice_mod
@@ -44,6 +45,21 @@ def _list(value) -> list:
 def start(door: str = "page") -> dict:
 	_begin()
 	return engine.view(engine.start(door))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def start_edit(agent: str) -> dict:
+	"""Open the Name and rules step for one of her own agents."""
+	_begin()
+	return engine.view(edit_mod.start(agent))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def save_edit(name: str) -> dict:
+	_begin()
+	return edit_mod.apply(name)
 
 
 @frappe.whitelist(methods=["POST"])

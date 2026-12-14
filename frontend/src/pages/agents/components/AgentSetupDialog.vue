@@ -1,7 +1,7 @@
 <template>
 	<Dialog
 		:modelValue="modelValue"
-		:options="{ title: addTo ? `Add to ${addTo.agent_name}` : 'New agent', size: '3xl' }"
+		:options="{ title: editAgent ? `Change rules of ${editAgent.agent_name}` : addTo ? `Add to ${addTo.agent_name}` : 'New agent', size: '3xl' }"
 		@update:modelValue="onDialog"
 	>
 		<template #body-header>
@@ -106,6 +106,7 @@
 							:busy="busy"
 							:connecting="connecting"
 							:add-to="addTo"
+							:edit="editing ? setup.edit : null"
 							@connect="onConnect"
 							@goto="(s) => (cur = s)"
 							@plan="onPlan"
@@ -133,7 +134,7 @@
 				</span>
 				<span class="flex-1" />
 				<template v-if="phase !== 'building'">
-					<Button v-if="cur > 1" label="Back" :disabled="creating" @click="back" />
+					<Button v-if="cur > (editing ? 5 : 1)" label="Back" :disabled="creating" @click="back" />
 					<Button
 						v-if="cur < 6"
 						ref="nextBtn"
@@ -146,7 +147,7 @@
 					<Button
 						v-else
 						variant="solid"
-						:label="failed ? 'Try again' : creating ? 'Creating' : addTo ? `Add to ${addTo.agent_name}` : 'Create agent'"
+						:label="editing ? (creating ? 'Saving' : 'Save') : failed ? 'Try again' : creating ? 'Creating' : addTo ? `Add to ${addTo.agent_name}` : 'Create agent'"
 						:loading="creating"
 						:disabled="!canCreate"
 						@click="create"
@@ -191,8 +192,11 @@ const props = defineProps({
 	door: { type: String, default: "page" },
 	// a starter job picked on the empty page: the first words of "your day"
 	job: { type: String, default: "" },
+	// change the rules of one of her agents: {name, agent_name}. Only Name and rules, then the check.
+	editAgent: { type: Object, default: null },
 });
-const emit = defineEmits(["update:modelValue", "created"]);
+const emit = defineEmits(["update:modelValue", "created", "edited"]);
+const editing = computed(() => !!props.editAgent);
 
 const HOLD_MS = 600; // the grown face stays at least this long
 const TEAL = AVATAR_COLORS.find((c) => c.label === "Teal").value; // the default face colour
@@ -238,6 +242,7 @@ const look = computed(() => {
 	};
 });
 const title = computed(() => {
+	if (props.editAgent) return `Change rules of ${props.editAgent.agent_name}`;
 	if (addTo.value) return `Add to ${addTo.value.agent_name}`;
 	const id = (setup.value && setup.value.identity) || {};
 	const typed = live.value ? live.value.name : "";
@@ -247,7 +252,7 @@ const blockers = computed(() => {
 	const g = setup.value && setup.value.gate;
 	return g && "passed" in g ? (g.hard || []).filter((r) => r.ok !== true) : null;
 });
-const canCreate = computed(() => !!setup.value && blockers.value !== null && !blockers.value.length && !busy.value);
+const canCreate = computed(() => !!setup.value && (editing.value || blockers.value !== null) && (editing.value || !blockers.value.length) && !busy.value);
 // When the resumed setup was saved, as it was on open (a re-read of the profile saves it again).
 const resumedAt = ref("");
 const resumeLine = computed(() => {
@@ -302,6 +307,11 @@ async function open() {
 		.then((l) => l && (limits.value = l))
 		.catch(() => {});
 	try {
+		if (props.editAgent) {
+			take(await api.startEdit(props.editAgent.name));
+			cur.value = 5;
+			return;
+		}
 		take(await api.start(props.door));
 		unfinished.value = isUnfinished(setup.value);
 		resumedAt.value = setup.value.modified || "";
@@ -349,7 +359,7 @@ async function enter(step) {
 		await act(api.readYou);
 	} else if (step === 2 && !(setup.value.parts || []).length) await act(api.proposeParts, setup.value.day_text || "");
 	else if (step === 4) await loadOffers();
-	else if (step === 6) await act(api.runGate);
+	else if (step === 6 && !editing.value) await act(api.runGate);
 }
 // Start over reads the person again (the last read is reused for a day otherwise).
 let readFresh = false;
@@ -373,7 +383,7 @@ watch(cur, (s) => {
 
 // The step she is on is kept on the setup, so coming back opens on it (not one later).
 function syncStep(s) {
-	if (!setup.value || phase.value !== "steps" || !props.modelValue) return;
+	if (!setup.value || phase.value !== "steps" || !props.modelValue || editing.value) return;
 	serial(() => api.setStep(setup.value.name, s)).catch(() => {});
 }
 function back() {
@@ -410,6 +420,7 @@ async function saveDay() {
 	}
 }
 async function onDialog(v) {
+	if (!v && editing.value) return emit("update:modelValue", false);
 	if (!v) {
 		await saveDay();
 		if (setup.value && phase.value === "steps") await serial(() => api.setStep(setup.value.name, cur.value)).catch(() => {});
@@ -520,7 +531,22 @@ async function connect(row) {
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+async function saveEdit() {
+	creating.value = true;
+	error.value = "";
+	try {
+		const res = await api.saveEdit(setup.value.name);
+		emit("edited", res);
+		emit("update:modelValue", false);
+	} catch (e) {
+		fail(e);
+	} finally {
+		creating.value = false;
+	}
+}
+
 async function create() {
+	if (editing.value) return saveEdit();
 	creating.value = true;
 	failed.value = false;
 	error.value = "";

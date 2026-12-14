@@ -40,4 +40,10 @@ describe("practice report", () => {
 		expect(w.find("[data-would-send]").text()).toContain("Would send to a@b.com: Overdue");
 		expect(w.find("[data-outcome-note]").exists()).toBe(false);
 	});
+
+	it("a wrong routine offers Change rules, which asks the page to open the rules edit", async () => {
+		const w = mount(AgentPracticeReport, { props: { report: report({ routines: [routine({ verdict: "wrong" })] }) } });
+		await w.find("[data-change-rules]").trigger("click");
+		expect(w.emitted("change")[0]).toEqual(["rules"]);
+	});
 });

@@ -12,6 +12,7 @@ from frappe.utils import add_days, now_datetime
 from jarvis.agents import api_agents, guided_test
 from jarvis.agents.creation import api as api_mod
 from jarvis.agents.creation import create, engine, gate, plan
+from jarvis.agents.creation import edit as edit_mod
 from jarvis.jarvis.doctype.jarvis_agent_setup import jarvis_agent_setup
 from jarvis.jarvis.doctype.jarvis_work_part import jarvis_work_part
 from jarvis.jarvis.doctype.jarvis_work_profile import jarvis_work_profile
@@ -611,3 +612,66 @@ class TestStaleSetups(CreationCase):
 		jarvis_agent_setup.abandon_stale()
 		self.assertEqual(frappe.db.get_value(SETUP, old.name, "status"), "abandoned")
 		self.assertEqual(frappe.db.get_value(SETUP, fresh.name, "status"), "open")
+
+
+class TestEditRules(CreationCase):
+	"""Change the rules of an agent she already has: name, face and the never list only."""
+
+	def agent(self, owner=OWNER, **values):
+		return self.make_agent(
+			owner,
+			instructions="## Job\nHelp.\n\n## Never\n- Never pay\n- Never submit, pay, post or file without the person's approval.\n\n## Voice\nShort.",
+			**values,
+		).name
+
+	def edit(self, agent, **answers):
+		with _as(OWNER):
+			name = edit_mod.start(agent)
+			api_mod.answer(
+				name,
+				{
+					"agent_name": answers.get("agent_name", "Renamed"),
+					"avatar_shape": "square",
+					"avatar_color": "#111111",
+					"never": answers.get("never", ["Never pay", "Never email"]),
+					"never_confirmed": True,
+				},
+			)
+			return name
+
+	def test_save_writes_name_face_and_rules_and_keeps_the_rest_of_the_instructions(self):
+		agent = self.agent()
+		name = self.edit(agent)
+		with _as(OWNER):
+			out = edit_mod.apply(name)
+		row = frappe.db.get_value(DOCTYPE, agent, ["agent_name", "avatar_shape", "instructions"], as_dict=True)
+		self.assertEqual((out["saved"], row.agent_name, row.avatar_shape), (True, "Renamed", "square"))
+		self.assertEqual(edit_mod.read_never(row.instructions), ["Never pay", "Never email"])
+		self.assertIn("## Job\nHelp.", row.instructions)
+		self.assertIn("## Voice\nShort.", row.instructions)
+		self.assertEqual(frappe.db.get_value(SETUP, name, "status"), "abandoned")
+
+	def test_the_view_lists_what_will_change_and_a_normal_start_ignores_an_edit(self):
+		agent = self.agent()
+		name = self.edit(agent)
+		with _as(OWNER):
+			changes = engine.view(name)["edit"]["changes"]
+			self.assertTrue(any("Renamed" in c for c in changes))
+			self.assertTrue(any("Never email" in c for c in changes))
+			self.assertNotEqual(engine.start("page"), name)
+
+	def test_someone_else_cannot_open_or_save_it(self):
+		agent = self.agent()
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			edit_mod.start(agent)
+		name = self.edit(agent)
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			edit_mod.apply(name)
+		self.assertNotEqual(frappe.db.get_value(DOCTYPE, agent, "agent_name"), "Renamed")
+
+	def test_a_name_she_already_uses_is_refused(self):
+		agent = self.agent()
+		self.make_agent(OWNER, agent_name="Taken")
+		name = self.edit(agent, agent_name="Taken")
+		with _as(OWNER), self.assertRaises(frappe.ValidationError):
+			edit_mod.apply(name)
