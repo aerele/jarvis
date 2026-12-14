@@ -307,12 +307,15 @@ class TestReportShowsWhatItWouldSend(PracticeCase):
 		agent, routine = self.reminder_agent()
 		dto = {
 			"steps": [{"step_no": n, "status": "ok"} for n in (1, 2, 3)],
-			"test": {"changes": [{"to": "a@b.com", "subject": "Overdue", "body": "Please pay <b>SINV-1</b>"}]},
+			# longer than a label's cap: the person must see the whole mail before marking it right
+			"test": {"changes": [{"to": "a@b.com", "subject": "Overdue", "body": "Please pay <b>SINV-1</b>." + " Thank you." * 60}]},
 		}
 		with _as(OWNER), patch("jarvis.agents.api_routines.run_dto", return_value=dto):
 			practice.start(agent)
 			item = practice.report(agent)["routines"][0]
-		self.assertEqual(item["would_send"], {"to": "a@b.com", "subject": "Overdue", "body": "Please pay SINV-1"})
+		self.assertEqual(
+			item["would_send"], {"to": "a@b.com", "subject": "Overdue", "body": "Please pay SINV-1." + " Thank you." * 60}
+		)
 		self.assertEqual(item["steps"][-1]["state"], "stopped")
 		self.assertEqual(item["steps"][-1]["note"], "stopped before send")
 		self.assertNotIn("note", item["steps"][0])

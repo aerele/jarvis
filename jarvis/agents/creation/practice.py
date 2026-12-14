@@ -18,6 +18,8 @@ AGENT = "Jarvis User Agent"
 RUN = "Jarvis Routine Run"
 VERDICTS = ("right", "wrong", "")
 TEXT_CAP = 300
+# a whole email the run would send: the person checks all of it before marking it right
+MAIL_CAP = 5000
 COMPARE_CAP = 10
 NEVER_ALWAYS = "Submit, pay, post or file anything without your approval"
 WRITE_STEPS = {"erp.send_email": "stopped before send", "erp.create_draft": "stopped before saving"}
@@ -459,7 +461,7 @@ def _would_send(shown: dict, args: dict | None = None) -> dict | None:
 	body = shown.get("body") if shown.get("body") is not None else shown.get("text")
 	if to is None and subject is None and body is None:
 		return None
-	return {"to": _cap(to), "subject": _cap(subject), "body": _cap(body)}
+	return {"to": _cap(to), "subject": _cap(subject), "body": _cap(body, MAIL_CAP)}
 
 
 def _run(run: str | None, api_routines) -> dict | None:
@@ -485,6 +487,6 @@ def _run_status(run: str | None) -> str:
 	return frappe.db.get_value(RUN, run, "status") or ""
 
 
-def _cap(value) -> str:
+def _cap(value, limit: int = TEXT_CAP) -> str:
 	"""Untrusted text for the screen: no HTML, cut short."""
-	return strip_html_tags(str(value if value is not None else ""))[:TEXT_CAP]
+	return strip_html_tags(str(value if value is not None else ""))[:limit]
