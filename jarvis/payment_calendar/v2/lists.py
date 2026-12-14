@@ -34,13 +34,15 @@ from jarvis.payment_calendar.v2.args import _canonical_json
 from jarvis.payment_calendar.v2.errors import (
 	CursorStale,
 	InvalidRequest,
+	PartySortMasked,
 	SideForbidden,
 	TemporarilyUnavailable,
 )
 from jarvis.payment_calendar.v2.money import nadd
 
 _BOOK_KINDS = ("day", "month")
-_SORTS = ("outstanding", "date", "party", "voucher")
+_NON_PARTY_SORTS = ("outstanding", "date", "voucher")
+_SORTS = (*_NON_PARTY_SORTS, "party")
 _AMOUNTS = ("net", "grand", "total")
 _PARTY_AMOUNTS = ("party_net", "party_grand", "party_total")
 _MONEY = (*_AMOUNTS, *_PARTY_AMOUNTS, "open_company", "open_account")
@@ -161,13 +163,30 @@ def _read_list(gate, args, snap):
 
 	budget = constants.SYNC_ROWS_MAX
 	spent, query, params, totals = _sync_totals(read, budget)
-	doctypes = (
-		totals.voucher_types
-		if totals is not None
-		else set().union(*sets.values()) | set(gate.voucher_doctypes) | {read.invoice}
-	)
+	if totals is not None:
+		doctypes = totals.voucher_types
+	elif args.view == "posting":
+		doctypes = {read.invoice}
+	else:
+		doctypes = set().union(*sets.values()) | set(gate.voucher_doctypes) | {read.invoice}
 	sort, order = read.sort(hidden, doctypes)
-	if totals is None:
+	foreign = None
+	if args.view != "posting" and (args.sort == "party" or sort == "party"):
+		masked = access[side]["masked"]
+		foreign = masks.masked_foreign_master(read.side, masked)
+		if foreign is not None:
+			if args.sort == "party":
+				sort, order = read.sort(masks.party_sort_hidden(hidden, masked, foreign), doctypes)
+			else:
+				sort, order = read.sort(hidden, doctypes, _NON_PARTY_SORTS)
+				foreign = None
+	if foreign is not None:
+		if totals is None or totals.count > constants.DIRECT_LIST_MAX:
+			raise PartySortMasked
+		page = _direct_page(
+			read, query, params, totals, sort, order, _binding(read, sort, order), masked_master=foreign
+		)
+	elif totals is None:
 		page = _key_list_page(read, sort, order)
 	elif totals.count > constants.DIRECT_LIST_MAX and key_lists.over_capacity(totals.count):
 		page = _Capacity(totals)
@@ -356,28 +375,52 @@ def _binding(read, sort, order):
 	}
 
 
-def _direct_page(read, query, params, totals, sort, order, binding):
+def _direct_page(read, query, params, totals, sort, order, binding, *, masked_master=None):
 	size = read.args.page_size
 	ordered = read.ordered(sort, order)
-	sort_columns = _sort_values(sort, read.day_field)
-	columns = ", ".join((*key_records.FIELDS, *sort_columns))
-	keys = month_book._select(
-		f"SELECT {columns} FROM ({query}) AS list_rows ORDER BY {ordered} LIMIT %(direct_limit)s",
-		dict(params, direct_limit=constants.DIRECT_LIST_MAX + 1),
-		as_dict=True,
+	fields = (*key_records.FIELDS, *_sort_values(sort, read.day_field))
+	sql = (
+		_project(query, ordered)
+		if masked_master
+		else f"SELECT {', '.join(fields)} FROM ({query}) AS list_rows ORDER BY {ordered}"
 	)
-	if len(keys) != totals.count:
-		raise TemporarilyUnavailable
-	digest = sha256(
-		_canonical_json(
-			[[_stable(row[field]) for field in (*key_records.FIELDS, *sort_columns)] for row in keys]
+	limit = constants.DIRECT_LIST_MAX
+	try:
+		keys = month_book._select(
+			f"{sql} LIMIT %(direct_limit)s", dict(params, direct_limit=limit + 1), as_dict=True
 		)
-	).hexdigest()
+	except Exception as exc:
+		if masked_master and statement_timeout(exc):
+			raise PartySortMasked from None
+		raise
+	if masked_master:
+		# The sorted rows and their party types come from the same statement.
+		types = frozenset(row["voucher_type"] for row in keys)
+		if (
+			len(keys) > limit
+			or not types.issubset(totals.voucher_types)
+			or any(row["party_type"] == masked_master for row in keys)
+		):
+			raise PartySortMasked
+		totals = payload.ListTotals(
+			len(keys),
+			*(
+				nadd(*(row[field] for row in keys if row[field] is not None))
+				for field in (*_AMOUNTS, "open_company")
+			),
+			types,
+		)
+	elif len(keys) != totals.count:
+		raise TemporarilyUnavailable
+	digest = sha256(_canonical_json([[_stable(row[field]) for field in fields] for row in keys])).hexdigest()
 	binding = {**binding, "mode": "direct", "digest": digest}
 	number = _page_number(read.args.cursor, binding, totals.count, size)
 	offset = (number - 1) * size
-	selected = [_row_key(row) for row in keys[offset : offset + size]]
-	rows = _rows_for_keys(read, selected) if selected else ()
+	selected = keys[offset : offset + size]
+	if masked_master:
+		rows = tuple(selected)
+	else:
+		rows = _rows_for_keys(read, [_row_key(row) for row in selected]) if selected else ()
 	return _numbered_page(totals, rows, number, size, binding)
 
 

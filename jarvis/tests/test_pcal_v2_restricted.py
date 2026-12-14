@@ -163,7 +163,7 @@ class TestRestrictedRedis(TestCase):
 
 	def test_new_format_misses_the_base_format_and_legacy_results(self):
 		self.fingerprint.side_effect = self.real_fingerprint
-		base_format = 1
+		base_format = 2
 		legacy_fingerprint = access.fingerprint_hash(
 			{
 				"user": self.user,

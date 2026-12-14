@@ -19,6 +19,10 @@ export function listErrorText(code) {
 			return __("You do not have access to this side.");
 		case "hidden_by_mask":
 			return __("You do not have permission to view this list.");
+		case "party_sort_masked":
+			return __(
+				"You cannot sort by Party because some party names are hidden. Choose a different sort."
+			);
 		case "export_not_permitted":
 			return __(
 				"You do not have permission to export this Payment Calendar list. Ask your administrator."
