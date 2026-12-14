@@ -9,8 +9,12 @@ Two signals, and only the strong one alerts anyone:
 - unknown key (``record``): weak. A deleted chat or a re-pair also causes it, so it is
   counted and reported, with no admin email and no System Manager notice.
 - instance mismatch (``record_instance_mismatch``): strong. A chat this site knows was
-  sent by a plugin pinned to another instance id, i.e. a copy of this site. Reported with
-  ``instance_mismatch``, so admin emails ops, and System Managers are told once a day.
+  sent by a plugin pinned to another instance id: the site was restored, moved to a new
+  server, or copied. Reported with ``instance_mismatch``, so admin emails ops, and System
+  Managers are told once a day.
+
+A copy that starts its own chats shows up here only as unknown keys (the agent calls back
+the real site), so it is counted but no longer emailed.
 """
 
 import hashlib
@@ -30,11 +34,11 @@ _KEY_PREFIX = "jarvis:foreign_session:"
 _NOTICE_KEY = "jarvis:foreign_session:notice"
 _INSTANCE_CHANGED = "instance_changed"
 
-NOTICE_SUBJECT = "Another site is using this site's Jarvis connection"
+NOTICE_SUBJECT = "This site's Jarvis identity changed"
 NOTICE_MESSAGE = (
-	"A chat from this site was sent through a Jarvis linked to a different copy of this site. "
-	"A copy or backup restore of this site is still running Jarvis. Turn off Jarvis on that copy, "
-	"or contact support."
+	"Jarvis saw this site's identity change. This happens after a backup restore or a move to a "
+	"new server. If you did that, press Re-verify in Jarvis. If not, a copy of this site may be "
+	"running Jarvis: turn Jarvis off there, or contact support."
 )
 
 

@@ -9,7 +9,7 @@ from jarvis.exceptions import AdminUnreachableError
 from jarvis.tests._settings_snapshot import JarvisSettingsSnapshot
 
 _SETTINGS = "Jarvis Settings"
-_NOTICE_SUBJECT = "Another site is using this site's Jarvis connection"
+_NOTICE_SUBJECT = "This site's Jarvis identity changed"
 
 
 def _count() -> int:
