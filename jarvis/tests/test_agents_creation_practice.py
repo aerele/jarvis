@@ -9,6 +9,7 @@ import frappe
 
 from jarvis.agents import api_agents, api_routines, door, runner, triggers
 from jarvis.agents.creation import api, create, practice
+from jarvis.agents.creation import plan as plan_mod
 from jarvis.agents.creation import engine as engine_mod
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_creation_engine import CreationCase, _make_part, _make_setup
@@ -125,6 +126,53 @@ class TestGoLive(PracticeCase):
 		self.assertEqual(frappe.db.get_value("Jarvis Routine", second, "enabled"), 0)
 
 
+class TestGoLiveReadsFresh(PracticeCase):
+	def test_after_go_live_no_routine_is_still_held_for_practice(self):
+		"""The panel read the routines while the agent was a draft: after go live the server must say
+		nothing is waiting, so the card cannot keep showing 'needs a practice run'."""
+		agent = self.made_agent(two=True)
+		first, second = self.routines(agent)
+		with _as(OWNER):
+			practice.start(agent)
+			practice.mark(agent, first, "right")
+			practice.mark(agent, second, "right")
+			self.assertTrue(all(r["practice"] for r in api_routines.list_routines(agent)["data"]))
+			with patch.object(create, "take_live_check"):
+				live = api_agents.go_live(agent)["data"]
+			self.assertEqual([r["practice"] for r in api_routines.list_routines(agent)["data"]], [None, None])
+		self.assertFalse(live["draft"])
+
+
+class TestCardOnlyCountsRoutinesThatAreOn(PracticeCase):
+	def test_an_off_routine_is_left_out_and_its_schedule_words_match_the_final_check(self):
+		agent = self.made_agent(two=True)
+		first, second = self.routines(agent)
+		with _as(OWNER):
+			report = practice.turn_off(agent, second)
+		made = report["made_with"]
+		self.assertEqual([r["routine"] for r in made["routines"]], [first])
+		self.assertEqual(made["left_out"], [next(r["title"] for r in report["routines"] if r["routine"] == second)])
+		self.assertEqual(report["routines_on"], 1)
+		label = plan_mod.WHEN[plan_mod.DEFAULT_WHEN][0]
+		self.assertEqual({r["when_words"] for r in report["routines"]}, {label})
+
+	def test_a_row_with_no_saved_routine_still_reads_the_final_checks_words(self):
+		"""A row switched off whose app was missing has no routine: its words came out as 'Only when I ask'."""
+		prow = {"when": "daily_0900"}
+		self.assertEqual(practice.when_words(prow, frappe._dict()), plan_mod.WHEN["daily_0900"][0])
+
+	def test_the_card_lists_one_line_per_thing(self):
+		agent = self.made_agent(two=True)
+		with _as(OWNER):
+			report = practice.report(agent)
+		self.assertEqual(
+			report["purpose"]["will"],
+			["Journal Entry: prepares Submit", "Payment Entry: prepares Submit"],
+		)
+		self.assertIsInstance(report["reads_as"], list)
+		self.assertGreater(len(report["reads_as"]), 1)
+
+
 class TestLiveAgentAndChatOnly(PracticeCase):
 	def test_all_routines_off_means_chat_is_open(self):
 		"""A chat-only helper has nothing to practise."""
@@ -207,13 +255,39 @@ class TestAddToKeepsRoutines(PracticeCase):
 		for routine in after.values():
 			self.assertTrue(frappe.db.exists("Jarvis Routine", routine))
 
-	def test_adding_only_a_part_it_already_has_changes_nothing(self):
+	def test_adding_only_a_part_it_already_has_is_refused_in_words_and_changes_nothing(self):
 		agent = self.made_agent()
 		before, routines = self.linked(agent), self.routines(agent)
-		self.add_to(agent, list(before))
+		out = self.add_to(agent, list(before))
+		self.assertFalse(out["created"])
+		self.assertEqual(
+			[(i["id"], i["message"]) for i in out["gate"]["hard"] if not i["ok"]],
+			[("NEW", "Nothing new to add. Practice helper already does this work.")],
+		)
 		self.assertEqual(self.linked(agent), before)
 		self.assertEqual(self.routines(agent), routines)
 		self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "needs_practice"), 1)
+
+	def test_the_final_check_marks_what_the_agent_already_has_and_counts_only_the_new_rows(self):
+		agent = self.made_agent()
+		invoice = _make_part(OWNER, key="si", title="Sales Invoice", doctype="Sales Invoice")
+		setup = _make_setup(
+			OWNER,
+			[*[frappe.get_doc("Jarvis Work Part", n) for n in self.linked(agent)], invoice],
+			identity_json=json.dumps({"agent_name": "x"}),
+			answers_json=json.dumps({"add_to": agent, "never": ["Never pay"], "never_confirmed": True}),
+		)
+		with _as(OWNER):
+			view = api.run_gate(setup.name)
+		rows = {r["key"]: r for r in view["routine_plan"]}
+		self.assertEqual(rows["je"]["existing"], "Practice helper")
+		self.assertFalse(rows["je"]["enabled"])
+		self.assertNotIn("existing", rows["si"])
+		self.assertTrue(rows["si"]["enabled"])
+		self.assertTrue(view["gate"]["passed"])
+		with _as(OWNER):  # a switch on the old row is ignored: it is not hers to toggle here
+			after = api.set_plan(setup.name, [{"key": "je", "enabled": True}])
+		self.assertFalse({r["key"]: r for r in after["routine_plan"]}["je"]["enabled"])
 
 
 class TestReportShowsWhatItWouldSend(PracticeCase):
@@ -378,3 +452,97 @@ class TestDraftToggle(PracticeCase):
 		routine = self.routines(agent)[0]
 		with _as(OTHER), self.assertRaises(frappe.PermissionError):
 			api_routines.set_routine_enabled(routine, 1)
+
+
+class TestRealDryRun(CreationCase):
+	"""A real dry run of the Sales Invoice reminder routine (no mock of the runner or the report)."""
+
+	def setUp(self):
+		super().setUp()
+		self._start(patch("jarvis.chat.user_agent_scheduler.entitlement_code", return_value=None))
+		self._start(patch("jarvis.agents.runner._commit"))
+		self._start(patch("jarvis.agents.runner._enqueue"))
+		self._start(patch("jarvis.agents.runner._sleep"))
+		real = frappe.db.rollback
+		self._start(
+			patch.object(
+				frappe.db, "rollback", side_effect=lambda *a, **kw: real(*a, **kw) if a or kw.get("save_point") else None
+			)
+		)
+
+	def reminder_agent(self) -> str:
+		part = _make_part(OWNER, key="si", title="Sales Invoice", doctype="Sales Invoice")
+		setup = _make_setup(
+			OWNER,
+			[part],
+			identity_json=json.dumps({"agent_name": "Reminder helper"}),
+			answers_json=json.dumps({"never": ["Never pay"], "never_confirmed": True}),
+		)
+		with _as(OWNER):
+			return create.create(setup.name)["agent"]
+
+	def dry_run(self, agent: str) -> dict:
+		"""Practice the agent's one routine for real (the runner executes it here) and return its report row."""
+		with _as(OWNER):
+			practice.start(agent)
+			run = json.loads(frappe.db.get_value(DOCTYPE, agent, "practice_json"))["routines"][0]["run"]
+			runner.execute(run)
+			return practice.report(agent)["routines"][0]
+
+	def test_no_overdue_invoice_says_so_in_words_instead_of_showing_nothing(self):
+		"""The dry run stops before the email because there is nothing to write: say that."""
+		item = self.dry_run(self.reminder_agent())
+		self.assertIsNone(item["would_send"])
+		self.assertEqual(item["note"], "No overdue Sales Invoice today, so nothing would be sent.")
+		self.assertEqual(item["steps"][-1]["label"], "Email each reminder")
+		self.assertEqual(item["steps"][-1]["note"], "stopped before send")
+
+	def test_an_overdue_invoice_shows_the_first_mail_with_its_recipient(self):
+		"""The change card names the mail text ``text`` and keeps the address in the call: the report
+		must still show to, subject and body."""
+		agent = self.reminder_agent()
+		invoice = frappe.get_doc(
+			{"doctype": "Sales Invoice", "name": "SINV-PRACTICE-1", "customer": "Practice Customer", "docstatus": 1}
+		)
+		frappe.db.delete("Sales Invoice", {"name": invoice.name})  # a run may commit it past the rollback
+		self.addCleanup(frappe.db.delete, "Sales Invoice", {"name": invoice.name})
+		invoice.db_insert()  # a bare row: the list step only reads it
+		frappe.db.set_value(
+			"Sales Invoice",
+			invoice.name,
+			{"status": "Overdue", "contact_email": "pay@example.com", "outstanding_amount": 50, "due_date": "2020-01-01"},
+			update_modified=False,
+		)
+
+		def write(ctx, prompt, unit, schema, model):
+			return {
+				**{k: unit[k] for k in ("name", "customer", "contact_email", "outstanding_amount")},
+				"subject": f"Payment reminder {unit['name']}",
+				"body": f"Please pay {unit['name']}, 50 is due.",
+			}
+
+		with patch("jarvis.agents.steps.think._ask_in_slot", side_effect=write):
+			item = self.dry_run(agent)
+		self.assertEqual(
+			item["would_send"],
+			{
+				"to": "pay@example.com",
+				"subject": "Payment reminder SINV-PRACTICE-1",
+				"body": "Please pay SINV-PRACTICE-1, 50 is due.",
+			},
+		)
+		self.assertEqual(item["note"], "")
+
+	def test_the_run_detail_uses_the_same_step_labels_as_the_practice_card(self):
+		from jarvis.agents import run_summary
+
+		agent = self.reminder_agent()
+		with _as(OWNER):
+			practice.start(agent)
+			run = json.loads(frappe.db.get_value(DOCTYPE, agent, "practice_json"))["routines"][0]["run"]
+			runner.execute(run)
+			detail = [s["label"] for s in run_summary.one(run)["steps"]]
+			card = [s["label"] for s in practice.report(agent)["routines"][0]["steps"]]
+		self.assertNotIn("Prepare the changes", " ".join(detail))
+		self.assertEqual(detail[-1], "Email each reminder: stopped before send")
+		self.assertEqual(detail[:-1], card[:-1])

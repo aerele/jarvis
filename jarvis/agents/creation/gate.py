@@ -30,6 +30,7 @@ def check(setup_doc) -> dict:
 		_g7_approver(parts),
 		_g8_template(setup_doc, identity, answers),
 		*_apps_connected(rows),
+		*_something_new(setup_doc, parts, rows),
 	]
 	fix = [_g1_purpose(parts), _g2_rights(user, parts), _g3_data(parts), _g5_honest(parts), _g9_duplicate(user, parts, answers)]
 	for item in (*hard, *fix):
@@ -44,7 +45,7 @@ def check(setup_doc) -> dict:
 
 # The setup step (1 About you, 2 Your day, 3 Your workflows, 4 Start from, 5 Name and rules,
 # 6 Final check) where a person fixes each check.
-STEP_OF = {"G0": 5, "G1": 3, "G6": 5, "G7": 3, "G8": 4, "APPS": 6, "G2": 3, "G3": 2, "G5": 3, "G9": 2}
+STEP_OF = {"NEW": 3, "G0": 5, "G1": 3, "G6": 5, "G7": 3, "G8": 4, "APPS": 6, "G2": 3, "G3": 2, "G5": 3, "G9": 2}
 
 
 def _item(check_id: str, ok: bool, words: str, quiet: bool = False) -> dict:
@@ -68,6 +69,18 @@ def _info(parts: list) -> list[dict]:
 			elif t.agent_may == "ask":
 				out.append({"message": _("{0}: {1} is only asked about in chat, not prepared.").format(p.title, t.action)})
 	return out
+
+
+def _something_new(setup_doc, parts: list, rows: list) -> list[dict]:
+	"""Add-to: at least one new routine, or a work part the agent does not have yet (hard)."""
+	target = plan.existing_routines(setup_doc)
+	if not target["agent_name"]:
+		return []
+	new_rows = [r for r in rows if not r.get("existing")]
+	new_parts = [p for p in parts if p.name not in target["linked"]]
+	if new_rows or new_parts:
+		return []
+	return [_item("NEW", False, _("Nothing new to add. {0} already does this work.").format(target["agent_name"]))]
 
 
 def _apps_connected(rows: list) -> list[dict]:

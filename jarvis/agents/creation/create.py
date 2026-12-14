@@ -102,7 +102,7 @@ def _add_to_agent(doc, parts: list, agent_name: str, result: dict) -> dict:
 	for part in parts:
 		if part.name not in linked:
 			agent.append("work_parts", {"work_part": part.name})
-	rows = [r for r in plan.load(doc) if r.get("work_part") not in has_routine]
+	rows = [r for r in plan.load(doc) if not r.get("existing") and r.get("work_part") not in has_routine]
 	# Only the apps change: the agent's own on/off state is not ours to touch.
 	every = _all_on(rows)
 	apps = list(dict.fromkeys([*agent_apps.keys(agent.name), *plan.enabled_apps(every)]))

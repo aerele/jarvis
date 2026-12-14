@@ -270,7 +270,7 @@ def purpose_card(setup) -> dict:
 	for part in engine.included_parts(setup):
 		for t in part.transitions:
 			if t.agent_may == "prepare":
-				will.append(_("{0}: prepare {1}").format(part.title, t.action))
+				will.append(_("{0}: prepares {1}").format(part.title, t.action))
 			elif t.agent_may == "ask":
 				asks.append(_("{0}: {1}").format(part.title, t.action))
 			label = engine.approver_label(t.approver or "")
@@ -287,17 +287,22 @@ def _made_with(agent: str, routines: list[dict]) -> dict:
 	ready = {a["key"] for a in agent_apps.connected_apps()} if keys else set()
 	labels = agent_apps.labels(keys)
 	return {
-		"routines": [{k: r[k] for k in ("routine", "title", "when_words", "enabled")} for r in routines],
+		"routines": [{k: r[k] for k in ("routine", "title", "when_words", "enabled")} for r in routines if r["enabled"]],
+		"left_out": [r["title"] for r in routines if not r["enabled"] and r["title"]],
 		"apps": [{"key": k, "label": labels[k], "connected": k in ready} for k in keys],
 	}
 
 
-def _reads_as(user: str, setup) -> str:
+def _reads_as(user: str, setup) -> list[str]:
 	org = (engine._profile(user).get("org") or {})
 	me = org.get("employee") or {}
 	who = ", ".join(x for x in (me.get("employee_name"), me.get("designation")) if x) or user
 	roles = ", ".join(engine.own_roles(user)[:6])
-	return _("It reads as you: {0}, with your roles ({1}). It sees only what you can see.").format(who, roles)
+	return [
+		_("You: {0}").format(who),
+		_("Your roles: {0}").format(roles),
+		_("It sees only what you can see."),
+	]
 
 
 def _will_not(setup) -> list[str]:
@@ -316,15 +321,16 @@ def _routine_report(item: dict, prow: dict, user: str) -> dict:
 	routine = item.get("routine") or ""
 	meta = frappe.db.get_value("Jarvis Routine", routine, ["title", "trigger_type", "cron", "timezone"], as_dict=True) if routine else None
 	meta = meta or frappe._dict()
-	when = (
-		schedule_text.words(meta.cron, meta.timezone)[0] if meta.get("trigger_type") == "schedule" else _("Only when I ask")
-	)
+	when = when_words(prow, meta)
 	status = _run_status(item.get("run"))
 	run = _run(item.get("run"), api_routines)
 	test = (run or {}).get("test") or {}
 	changes = test.get("changes") or []
 	doctype = prow.get("doctype") or ""
 	compare, yours_ref = _compare(doctype, changes[0] if changes else {}, user)
+	first = _first_change(item.get("run")) if changes else {}
+	steps = _steps(routine, run)
+	note = _outcome_note(prow, steps, status, test, changes, compare)
 	return {
 		"routine": routine,
 		"title": _cap(meta.get("title") or prow.get("title") or ""),
@@ -333,11 +339,54 @@ def _routine_report(item: dict, prow: dict, user: str) -> dict:
 		"verdict": item.get("verdict") or "",
 		"running": status in runner_active(),
 		"error": item.get("error") or "",
-		"steps": _steps(routine, run),
+		"steps": steps,
 		"compare": compare,
 		"yours_ref": yours_ref,
-		"would_send": _would_send(changes[0]) if changes else None,
+		"would_send": _would_send(changes[0], first.get("args") or {}) if changes else None,
+		"note": note,
 	}
+
+
+def when_words(prow: dict, meta) -> str:
+	"""The schedule in the words the Final check shows (the plan's own label), so the two never
+	differ. A routine whose schedule was changed since, or that was never saved, falls back to the
+	routine's own cron words, or to the plan row's label."""
+	from jarvis.agents import schedule_text, start_controls
+
+	chosen = plan.WHEN.get(prow.get("when") or "")
+	label = _(chosen[0]) if chosen else ""
+	if not meta.get("trigger_type"):
+		return label or _("Only when I ask")  # no routine saved (a row switched off whose app was missing)
+	if meta.get("trigger_type") != "schedule":
+		return _("Only when I ask")
+	if chosen and chosen[1] and meta.get("cron") == start_controls.cron_from_simple(chosen[1]):
+		return label
+	return schedule_text.words(meta.cron, meta.timezone)[0]
+
+
+def _first_change(run: str | None) -> dict:
+	"""The first change a dry run planned (``{args, shown}``), read from the run's plan snapshot."""
+	from jarvis.agents.steps import plan as run_plan
+
+	if not run:
+		return {}
+	# system context: the state of the person's own practice run (a name stored by ``start``)
+	state = engine._json(frappe.db.get_value(RUN, run, "state_json"))
+	_no, snap = run_plan.snapshot(state)
+	items = [e for e in (snap or {}).get("items") or [] if isinstance(e, dict)]
+	return items[0] if items else {}
+
+
+def _outcome_note(prow: dict, steps: list[dict], status: str, test: dict, changes: list, compare: list) -> str:
+	"""Plain words for what the report cannot show: why a finished practice has no mail or record to
+	look at (nothing was found), or why there is no record of hers to compare with."""
+	if status != "completed" or not any(s.get("note") for s in steps):
+		return ""
+	if not changes:
+		return plan.empty_words(prow)
+	if not compare and prow.get("doctype") and prow.get("recipe") != "reminder":
+		return _("You have no {0} of your own yet, so there is nothing to compare it with.").format(_(prow["doctype"]))
+	return ""
 
 
 def _steps(routine: str, run: dict | None) -> list[dict]:
@@ -381,10 +430,16 @@ def _compare(doctype: str, draft: dict, user: str) -> tuple[list[dict], str]:
 	return rows, record.name
 
 
-def _would_send(shown: dict) -> dict | None:
-	if not any(k in shown for k in ("to", "subject", "body")):
+def _would_send(shown: dict, args: dict | None = None) -> dict | None:
+	"""The first mail the run would send: ``to`` from the planned call, the subject and text from
+	what the change card shows (it names the text ``text``)."""
+	args = args or {}
+	to = args.get("recipients") or shown.get("to")
+	subject = shown.get("subject")
+	body = shown.get("body") if shown.get("body") is not None else shown.get("text")
+	if to is None and subject is None and body is None:
 		return None
-	return {k: _cap(shown.get(k)) for k in ("to", "subject", "body")}
+	return {"to": _cap(to), "subject": _cap(subject), "body": _cap(body)}
 
 
 def _run(run: str | None, api_routines) -> dict | None:

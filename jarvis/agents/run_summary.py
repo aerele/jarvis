@@ -269,12 +269,25 @@ def _label(step_no, step: str, label: str | None) -> str:
 	return spec.label if spec else _("Step {0}").format(step_no)
 
 
+def _as_defined(run, steps: list) -> list:
+	"""A dry run stops at its first write: the runner's own "Prepare the changes" step stands in
+	for it. Show it under the routine's own step title (the words the practice report uses)."""
+	if run.trigger != runner.DRY_RUN or not any(s.step == runner.PREPARE for s in steps):
+		return steps
+	defined = {cint(d.step_no): d for d in _defined(run.routine)}
+	out = []
+	for s in steps:
+		d = defined.get(cint(s.step_no))
+		out.append(frappe._dict({**s, "step": d.step, "label": d.label}) if s.step == runner.PREPARE and d else s)
+	return out
+
+
 def _step_lines(run, steps: list) -> list[dict]:
 	"""``[{state, label}]``: ok, warn (a planned write a practice did not run, or one that waits),
 	wrong (the step that stopped it), running (the step in hand). A run still going shows the
 	steps done and the one it is on; a failed run stops at the step that failed."""
 	out = []
-	for s in steps:
+	for s in _as_defined(run, steps):
 		label = _label(s.step_no, s.step, s.label)
 		if s.status == "error":
 			out.append({"state": "wrong", "label": _("{0}: stopped here").format(label)})

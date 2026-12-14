@@ -33,6 +33,7 @@ def when_options() -> list[dict]:
 def build(setup_doc) -> list[dict]:
 	"""The plan rows for the setup's included parts, keeping her ``when`` and ``enabled``."""
 	kept = {r.get("key"): r for r in load(setup_doc)}
+	target = existing_routines(setup_doc)
 	rows = []
 	for part in engine.included_parts(setup_doc):
 		recipe = recipe_for(part)
@@ -40,15 +41,39 @@ def build(setup_doc) -> list[dict]:
 			continue
 		old = kept.get(recipe["key"]) or {}
 		when = old.get("when") if old.get("when") in WHEN else DEFAULT_WHEN
-		rows.append(
-			{
-				**recipe,
-				"when": when,
-				"when_options": when_options(),
-				"enabled": bool(old["enabled"]) if "enabled" in old else True,
-			}
-		)
+		row = {
+			**recipe,
+			"when": when,
+			"when_options": when_options(),
+			"when_words": _(WHEN[when][0]),
+			"enabled": bool(old["enabled"]) if "enabled" in old else True,
+		}
+		if part.name in target["parts"]:
+			# add-to: the target agent already has a routine for this part. Not toggled, not counted.
+			row["existing"] = target["agent_name"]
+			row["enabled"] = False
+		rows.append(row)
 	return rows[:MAX_ROWS]
+
+
+def existing_routines(setup_doc) -> dict:
+	"""Add-to mode: ``{agent_name, parts}``, the target agent and the work parts that already have a
+	routine on it. Empty when the setup is not adding to an agent."""
+	agent = engine._json(setup_doc.answers_json).get("add_to")
+	if not agent:
+		return {"agent_name": "", "parts": set(), "linked": set()}
+	link = frappe.qb.DocType("Jarvis User Agent Work Part")
+	rows = (
+		frappe.qb.from_(link)
+		.select(link.work_part, link.routine)
+		.where(link.parent == agent)
+		.where(link.parenttype == "Jarvis User Agent")
+	).run(as_dict=True)
+	return {
+		"agent_name": frappe.db.get_value("Jarvis User Agent", agent, "agent_name") or agent,
+		"parts": {r.work_part for r in rows if r.routine},
+		"linked": {r.work_part for r in rows},
+	}
 
 
 def refresh(setup_doc) -> list[dict]:
@@ -72,7 +97,7 @@ def edit(setup_doc, changes: list) -> list[dict]:
 	by_key = {r["key"]: r for r in rows if r.get("key")}
 	for item in changes or []:
 		row = by_key.get((item or {}).get("key"))
-		if not row:
+		if not row or row.get("existing"):
 			continue
 		if item.get("when") is not None:
 			if item["when"] not in WHEN:
@@ -82,6 +107,15 @@ def edit(setup_doc, changes: list) -> list[dict]:
 			row["enabled"] = bool(item["enabled"])
 	setup_doc.plan_json = json.dumps(rows, default=str)
 	return rows
+
+
+def empty_words(row: dict) -> str:
+	"""Why a practice run of this row has nothing to show: it found no record to work on."""
+	if row.get("recipe") == "reminder":
+		return _("No overdue {0} today, so nothing would be sent.").format(_("Sales Invoice"))
+	if row.get("recipe") == "purchase_bill":
+		return _("No new supplier bill in Gmail, so no draft {0} would be made.").format(_("Purchase Invoice"))
+	return _("It found nothing to work on today, so nothing would be saved or sent.")
 
 
 def chat_only(part) -> bool:
