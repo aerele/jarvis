@@ -191,8 +191,9 @@ def purpose_card(setup) -> dict:
 				will.append(_("{0}: prepare {1}").format(part.title, t.action))
 			elif t.agent_may == "ask":
 				asks.append(_("{0}: {1}").format(part.title, t.action))
-			if t.agent_may != "never" and t.approver and t.approver not in approvers:
-				approvers.append(t.approver)
+			label = engine.approver_label(t.approver or "")
+			if t.agent_may != "never" and label and label not in approvers:
+				approvers.append(label)
 	never = list(answers.get("never") or []) + [_(NEVER_ALWAYS)]
 	return {"will": will, "never": never, "asks_before": asks, "approvers": approvers}
 

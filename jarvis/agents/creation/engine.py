@@ -86,6 +86,14 @@ def load(name: str):
 	return doc
 
 
+def set_step(name: str, step: int) -> dict:
+	"""The step the person is on now (it can go back), so a resume opens where she left off."""
+	doc = load(name)
+	doc.step = min(max(cint(step), 1), FINAL_STEP)
+	doc.save()
+	return {"name": doc.name, "step": cint(doc.step)}
+
+
 def own_setup_row(name: str) -> None:
 	"""Raise the not-found words unless the setup is the session person's own (any status)."""
 	if not name or frappe.db.get_value(SETUP, name, "owner_user") != _user():
@@ -233,8 +241,8 @@ def set_flow(name: str, work_part: str, transitions: list[dict]) -> dict:
 		for field in ("who", "condition", "approver"):
 			if isinstance(t.get(field), str):
 				row.set(field, t[field].strip()[:280])
-		if row.agent_may != "never" and not row.approver and approvers:
-			row.approver = approvers
+		if row.agent_may != "never" and not row.approver:
+			row.approver = approvers or _own_approver(doc.owner_user, row)
 	_ensure_nodes(part)
 	part.status = "confirmed" if part.status in ("draft", "confirmed") else part.status
 	part.save()
@@ -277,7 +285,7 @@ def choose_agent(name: str, agent: str = "") -> dict:
 	else:
 		answers.pop("add_to", None)
 	doc.answers_json = json.dumps(answers)
-	_advance(doc, 5)
+	_advance(doc, 6 if agent else 5)  # adding to an agent keeps its name, look and rules: no step 5
 	doc.save()
 	return view(name)
 
@@ -499,6 +507,22 @@ def _approver_words(user: str, doctype: str) -> str:
 	return ", ".join(roles)[:280]
 
 
+def _own_approver(user: str, row) -> str:
+	"""Who approves a step the site names no approver for: she does, when the step is hers
+	(a plain Draft, Submit, Cancel flow has no "who", or says "You"). "" when it is someone else's."""
+	who = (row.who or "").strip().lower()
+	if who and who not in ("you", user.lower(), (frappe.utils.get_fullname(user) or "").lower()):
+		return ""
+	return user
+
+
+def approver_label(approver: str) -> str:
+	"""A user id shown as the person's name; any other approver words stay as they are."""
+	if not approver:
+		return ""
+	return frappe.db.get_value("User", approver, "full_name") or approver
+
+
 def _all_flows_set(doc) -> bool:
 	for r in doc.work_parts:
 		if not cint(r.included):
@@ -550,6 +574,7 @@ def _part_view(work_part: str, included: int, user: str = "") -> dict:
 				"agent_may": t.agent_may,
 				"condition": t.condition or "",
 				"approver": t.approver or "",
+				"approver_label": approver_label(t.approver or ""),
 				"approver_source": _approver_source(user, part, t.approver or ""),
 				"readiness": t.readiness,
 			}

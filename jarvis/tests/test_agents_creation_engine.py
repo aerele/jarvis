@@ -459,6 +459,101 @@ class TestTakeLive(CreationCase):
 		self.assertEqual(frappe.db.get_value(DOCTYPE, ok, "is_draft"), 0)
 
 
+class TestApproverDefault(CreationCase):
+	"""A person who sets a step to "Agent prepares" with no one else named approves it herself."""
+
+	def bill_setup(self):
+		if not frappe.db.exists("DocType", "Purchase Invoice"):
+			self.skipTest("ERPNext is not installed: Purchase Invoice is the DocType used here")
+		with _as(OWNER):
+			name = engine._ensure_part(OWNER, "Purchase Invoice", {"made": 2})
+		setup = _make_setup(
+			OWNER,
+			[frappe.get_doc(PART, name)],
+			identity_json=json.dumps({"agent_name": "Bill helper"}),
+			answers_json=json.dumps({"never": ["Never pay"], "never_confirmed": True}),
+		)
+		return setup, name
+
+	def test_a_docstatus_step_set_to_prepare_passes_g7_and_makes_a_routine(self):
+		"""Blocker found in the browser: "Say who approves: Purchase Invoice: Submit" stopped Create."""
+		setup, part = self.bill_setup()
+		with _as(OWNER):
+			view = engine.set_flow(setup.name, part, [{"key": KEY, "agent_may": "prepare"}])
+		step = next(t for t in view["parts"][0]["transitions"] if t["key"] == KEY)
+		self.assertEqual((step["approver"], step["approver_source"]), (OWNER, "person"))
+		self.assertTrue(self.gate_items(setup)["G7"])
+		self.assertEqual([r["recipe"] for r in view["routine_plan"]], ["purchase_bill"])
+		self.assertEqual(view["routine_plan"][0]["work_part"], part)
+
+	def test_a_step_that_is_someone_elses_is_not_given_to_her(self):
+		setup, part = self.bill_setup()
+		with _as(OWNER):
+			engine.set_flow(setup.name, part, [{"key": KEY, "agent_may": "never", "who": "Finance head"}])
+			view = engine.set_flow(setup.name, part, [{"key": KEY, "agent_may": "prepare"}])
+		step = next(t for t in view["parts"][0]["transitions"] if t["key"] == KEY)
+		self.assertEqual(step["approver"], "")
+		self.assertFalse(self.gate_items(setup)["G7"])
+		with _as(OWNER):
+			view = engine.set_flow(setup.name, part, [{"key": KEY, "agent_may": "prepare", "approver": ADMIN}])
+		self.assertTrue(self.gate_items(setup)["G7"])
+
+
+class TestChatOnlyGoLive(CreationCase):
+	def test_seeded_tests_are_three_to_five_even_when_no_step_is_prepared(self):
+		"""An agent with no routines goes live on its test questions, so it needs 3 of them to mark."""
+		_setup, part = self.ready_setup(may="never", approver="")
+		tests = create._seed_tests([part])
+		self.assertGreaterEqual(len(tests), create.MIN_TESTS_RIGHT)
+		many = [_make_part(OWNER, key=f"k{n}", title=f"Part {n}") for n in range(5)]
+		self.assertEqual(len(create._seed_tests(many)), guided_test.MAX_TESTS)
+
+	def test_a_chat_only_agent_goes_live_after_three_right_test_answers(self):
+		setup, _part = self.ready_setup(may="never", approver="")
+		with _as(OWNER):
+			agent = create.create(setup.name)["agent"]
+			value = frappe.db.get_value(DOCTYPE, agent, "test_questions")
+			self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "needs_practice"), 0)
+			for index in range(3):
+				value = guided_test.mark(value, index, "right")
+			frappe.db.set_value(DOCTYPE, agent, "test_questions", value)
+			api_agents.take_live(agent)
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "is_draft"), 0)
+
+
+class TestAddToDialog(CreationCase):
+	def test_adding_skips_step_5_and_says_how_many_routines_were_made(self):
+		first, _p = TestMatchAndAddTo.made(self)
+		with _as(OWNER):
+			agent = create.create(first.name)["agent"]
+			second, _p2 = TestMatchAndAddTo.made(self, "pe", "Payment Entry")
+			self.assertEqual(engine.choose_agent(second.name, agent)["step"], 6)
+			out = create.create(second.name)
+		self.assertEqual(out["routines"], 1)
+
+	def test_the_step_she_is_on_is_kept_and_can_go_back(self):
+		setup, _part = self.ready_setup()
+		with _as(OWNER):
+			engine.read_you(setup.name)
+			self.assertEqual(engine.view(setup.name)["step"], 2)
+			self.assertEqual(engine.set_step(setup.name, 1)["step"], 1)
+			self.assertEqual(engine.view(setup.name)["step"], 1)
+
+	def test_a_write_the_database_refused_is_run_once_more(self):
+		from jarvis.agents.creation import api
+
+		calls = []
+
+		def refused_once():
+			calls.append(1)
+			if len(calls) == 1:
+				raise frappe.QueryDeadlockError("record has changed since last read")
+			return "saved"
+
+		self.assertEqual(api._settled(refused_once)(), "saved")
+		self.assertEqual(len(calls), 2)
+
+
 class TestStaleSetups(CreationCase):
 	def test_abandon_stale_marks_only_old_open_setups(self):
 		"""A setup untouched for 30 days closes; a fresh one stays open for its person."""

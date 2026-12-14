@@ -2,6 +2,8 @@
 door's builder tools call the same engine). Owner only: every call works on the session
 person's own setup and work parts."""
 
+import functools
+
 import frappe
 
 from jarvis.agents.creation import create as create_mod
@@ -15,6 +17,22 @@ from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 def _begin() -> None:
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
+
+
+def _settled(fn):
+	"""Two requests that save the same setup row at once (the dialog saves the day text while the
+	next step reads) make MariaDB refuse the second ("record has changed since last read", the
+	deadlock error). Nothing of it was kept, so run it once more on a fresh read."""
+
+	@functools.wraps(fn)
+	def run(*args, **kwargs):
+		try:
+			return fn(*args, **kwargs)
+		except frappe.QueryDeadlockError:
+			frappe.db.rollback()  # the refused write left nothing; start the request again
+			return fn(*args, **kwargs)
+
+	return run
 
 
 def _list(value) -> list:
@@ -37,6 +55,7 @@ def get(name: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+@_settled
 def read_you(name: str, template_doctypes=None) -> dict:
 	_begin()
 	return engine.read_you(name, _list(template_doctypes))
@@ -44,6 +63,7 @@ def read_you(name: str, template_doctypes=None) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+@_settled
 def propose_parts(name: str, day_text: str = "") -> dict:
 	_begin()
 	return engine.propose_parts(name, day_text)
@@ -51,6 +71,7 @@ def propose_parts(name: str, day_text: str = "") -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+@_settled
 def save_day(name: str, day_text: str = "") -> dict:
 	_begin()
 	return engine.save_day(name, day_text)
@@ -58,6 +79,7 @@ def save_day(name: str, day_text: str = "") -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+@_settled
 def set_parts(name: str, parts=None) -> dict:
 	_begin()
 	return engine.set_parts(name, _list(parts))
@@ -65,9 +87,32 @@ def set_parts(name: str, parts=None) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+@_settled
 def set_flow(name: str, work_part: str, transitions=None) -> dict:
 	_begin()
 	return engine.set_flow(name, work_part, _list(transitions))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+@_settled
+def set_step(name: str, step: int = 1) -> dict:
+	"""The step the dialog is on, so closing and coming back opens on the same one."""
+	_begin()
+	return engine.set_step(name, step)
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+@require_jarvis_user
+def search_approvers(txt: str = "") -> list:
+	"""``[{name, full_name}]``: up to 20 enabled people with Jarvis access, for the "Approved by"
+	picker. The same people an agent owner may share an agent with."""
+	from jarvis.agents import api_agents
+
+	_begin()
+	api_agents._rate_limit(frappe.session.user)
+	rows = api_agents._user_targets((txt or "").strip()[:100], 20)
+	return [{"name": r["principal"], "full_name": r["label"]} for r in rows]
 
 
 @frappe.whitelist(methods=["POST"])
@@ -79,6 +124,7 @@ def match(name: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+@_settled
 def choose_agent(name: str, agent: str = "") -> dict:
 	_begin()
 	return engine.choose_agent(name, agent)
@@ -86,6 +132,7 @@ def choose_agent(name: str, agent: str = "") -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+@_settled
 def choose_template(name: str, template: str = "") -> dict:
 	_begin()
 	return engine.choose_template(name, template)
@@ -100,6 +147,7 @@ def template_questions(name: str) -> list:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+@_settled
 def answer(name: str, answers=None) -> dict:
 	_begin()
 	return engine.answer(name, frappe.parse_json(answers) if isinstance(answers, str) else (answers or {}))
@@ -107,6 +155,7 @@ def answer(name: str, answers=None) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+@_settled
 def run_gate(name: str) -> dict:
 	_begin()
 	doc = engine.load(name)
@@ -124,6 +173,7 @@ def create(name: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+@_settled
 def set_plan(name: str, plan=None) -> dict:
 	_begin()
 	return engine.set_plan(name, _list(plan))
