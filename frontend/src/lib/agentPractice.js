@@ -12,8 +12,11 @@ export const needsPractice = (agent) =>
 
 // The server's refusal of a chat for an agent that has not practised.
 export const PRACTICE_CODE = "practice_needed";
+// The start-chat path sends the exception class (PracticeNeededError); the send path a reason code.
+const PRACTICE_EXC = "PracticeNeededError";
 export const isPracticeRefusal = (e) =>
-	!!e && (e.exc_type === PRACTICE_CODE || e.code === PRACTICE_CODE);
+	!!e &&
+	[e.exc_type, e.code, e.reason].some((v) => v === PRACTICE_CODE || v === PRACTICE_EXC);
 
 const asList = (x) => (Array.isArray(x) ? x : x ? [x] : []);
 
