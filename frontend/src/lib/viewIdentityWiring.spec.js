@@ -134,7 +134,9 @@ describe("client view identity wiring", () => {
 		expect(panel).toContain("if (!draftActionViewIsCurrent(view)) return false;");
 
 		const summary = body(desktop, "async function ensureActionSummary(", "// A create card");
-		expect(summary).toContain("summaryState.value.messageKey !== messageKey");
+		// a newer message (or pattern fill) supersedes the build: same() checks all three
+		expect(summary).toContain("summaryState.value.messageKey === messageKey");
+		expect(summary).toContain("if (!draftActionViewIsCurrent(view) || !same()) return;");
 		expect(summary).toContain("!draftActionViewIsCurrent(view)");
 
 		const apply = body(desktop, "async function applyDraft(", "// SUX-3/SUXI-2:");

@@ -2466,6 +2466,13 @@ _WIPE_DOCTYPES = (
 	"Jarvis Pattern Detector State",
 	"Jarvis Personalise Question Rule",
 	"Jarvis Personalise Question",
+<<<<<<< HEAD
+=======
+	"Jarvis Pattern Use",
+	"Jarvis Preference Evidence",
+	"Jarvis Preference Suggestion",
+	"Jarvis User Preference",
+>>>>>>> 0db93e8 (feat(learning): autofill chat drafts from behavioural-learning patterns)
 	"Jarvis App Learning Run",
 	# wiki + dashboards
 	"Jarvis Wiki Page",

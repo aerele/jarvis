@@ -387,6 +387,11 @@ _unrelated(
     get_learning_status
     get_review_access
     go_to_chat_context
+<<<<<<< HEAD
+=======
+    list_autofill_patterns
+    list_candidate_history
+>>>>>>> 0db93e8 (feat(learning): autofill chat drafts from behavioural-learning patterns)
     list_learned_patterns_page
     list_promotion_requests_page
     pending_learned_count
@@ -395,6 +400,7 @@ _unrelated(
     restore_rejected_pattern
     run_pattern_analysis_now
     set_learning_settings
+    set_pattern_autofill
     snooze_learned_pattern
     trigger_followup_question
     unapprove_learned_pattern
@@ -1277,3 +1283,44 @@ ENDPOINTS.update(
 		},
 	}
 )
+<<<<<<< HEAD
+=======
+
+
+_unrelated(
+	"jarvis.chat.preferences_api",
+	"Caller-owned presentation preferences and suggestion cards (owner-checked by name); shared chat identifiers grant no authority.",
+	"""
+    get_pending_suggestion
+    list_my_preferences
+    mark_suggestion_seen
+    remove_preference
+    respond_to_suggestion
+    restore_preference
+    set_suggest_preferences
+    undo_preference
+    """,
+)
+
+
+_unrelated(
+	"jarvis.chat.draft_fills_api",
+	"Save as default on a master the caller can edit, by finding name; no conversation identifier is taken.",
+	"""
+    save_pattern_default
+    """,
+)
+
+# The conversation only tells the fills which values the person typed: it is
+# read only when the caller owns the chat, and never echoed.
+ENDPOINTS["jarvis.chat.draft_fills_api.get_draft_fills"] = {
+	"arguments": {
+		"doctype": "Sales Invoice",
+		"values": "{}",
+		"fields": "[]",
+		"tables": "[]",
+		"conversation": "$conversation",
+	},
+	"scope": "chat_scoped",
+}
+>>>>>>> 0db93e8 (feat(learning): autofill chat drafts from behavioural-learning patterns)

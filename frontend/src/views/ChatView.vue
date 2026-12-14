@@ -1498,6 +1498,20 @@
 										<div v-else class="jv-summary-body jv-summary-loading">
 											Preparing summary...
 										</div>
+										<!-- Behavioural Learning fills for this create draft: shown before
+										     Create; apply_action fills the same values on Create. -->
+										<div
+											v-if="activeAction.verb === 'create' && actionFills"
+											style="margin: 0 14px 10px"
+										>
+											<PatternFillsNote
+												:card="actionFills"
+												:skipped="actionFills.skipped"
+												:used="actionFills.used"
+												@skip="toggleActionFill"
+												@use="toggleActionUse"
+											/>
+										</div>
 
 										<div
 											v-if="summaryState.model && summaryState.model.error"
@@ -2316,6 +2330,9 @@
 								@edit="openToolDraft(pa)"
 								@cancel="cancelToolDraft(pa)"
 							/>
+							<!-- Behavioural Learning fills on this draft: drawn by the desktop host,
+							     not inside the shared DraftCard (the phone app imports DraftCard). -->
+							<PatternFillsNote v-if="cardOfItem(pa)" :card="cardOfItem(pa)" />
 							<div v-if="pa.error" style="margin: 8px 0 12px">
 								<ActionError
 									:error="pa.error"
@@ -4390,6 +4407,12 @@ import { chartsForSheet, tablePreviewFields } from "@/components/sheetCharts";
 import ModelEffortPicker from "@/components/chat/ModelEffortPicker.vue";
 import AskCard from "@/components/chat/AskCard.vue";
 import SuggestedReplies from "@/components/chat/SuggestedReplies.vue";
+<<<<<<< HEAD
+=======
+import PreferenceSuggestionCard from "@/components/chat/PreferenceSuggestionCard.vue";
+import PatternFillsNote from "@/components/chat/PatternFillsNote.vue";
+import { getPendingSuggestion } from "@/api/preferences";
+>>>>>>> 0db93e8 (feat(learning): autofill chat drafts from behavioural-learning patterns)
 import { suggestRepliesOn } from "@/lib/suggestRepliesPref";
 import FileBoxWaits from "@/components/chat/FileBoxWaits.vue";
 import FileBoxSheetReview from "@/components/chat/FileBoxSheetReview.vue";
@@ -4439,6 +4462,11 @@ import { draftBlockError } from "@/lib/chatAction";
 import { isSilentRun, shouldStopSpinning, streamingRowIsLive } from "@/lib/silentRun";
 import { markMissing } from "@/lib/docFields";
 import { makeDraftModelBuilder } from "@/lib/draftModel";
+import {
+	keptPatternFields,
+	patternFieldValues,
+	withPatternFields as withPatternFieldsOf,
+} from "@/lib/draftPatternFields";
 import { useDraftLink } from "@/lib/useDraftLink";
 import { alignComputedRows, blankComputedColumns, draftValues } from "@/lib/draftApply";
 import { applyAutoOpen, markMissingRows } from "@/lib/draftTables";
@@ -7776,6 +7804,72 @@ const activeAction = computed(() =>
 	hasCurrentMessageSnapshot.value ? _rawActiveAction.value : null
 );
 const actionFor = computed(() => (activeAction.value ? _cardMessage.value.name : null));
+// Behavioural Learning fills for the in-chat create draft (jarvis.learning.draft_fills):
+// fetched whenever the draft's doctype / values change, shown under the summary as
+// as filled from a pattern. On Create, apply_action fills only the shown fields the person
+// kept (keptActionFills): one they turned off with "Don't fill", or one that was
+// never shown (a value they cleared), stays blank.
+const actionFills = ref(null);
+function toggleActionFill(field, off) {
+	const f = actionFills.value;
+	if (!f) return;
+	f.skipped = off ? [...new Set([...f.skipped, field])] : f.skipped.filter((x) => x !== field);
+}
+// "Use it" on a suggested value: Create fills it like an auto-filled one.
+function toggleActionUse(field, on) {
+	const f = actionFills.value;
+	if (!f) return;
+	f.used = on ? [...new Set([...f.used, field])] : f.used.filter((x) => x !== field);
+}
+function keptActionFills() {
+	return keptPatternFields(actionFills.value);
+}
+// The pattern values the draft shows as its own fields: lib/draftPatternFields.
+function withPatternFields(a) {
+	return withPatternFieldsOf(a, actionFills.value);
+}
+const patternFieldsSig = computed(() =>
+	JSON.stringify(patternFieldValues(actionFills.value, activeAction.value))
+);
+function _actionFillsKey() {
+	const a = activeAction.value;
+	return a && a.verb === "create" && a.doctype
+		? JSON.stringify([a.doctype, a.values || {}, a.fields || [], a.tables || []])
+		: "";
+}
+watch(
+	_actionFillsKey,
+	async (key) => {
+		actionFills.value = null;
+		if (!key) return;
+		const a = activeAction.value;
+		try {
+			const { getDraftFills } = await import("@/api/draftFills");
+			const out = await getDraftFills(
+				a.doctype,
+				a.values || {},
+				a.fields || [],
+				a.tables || [],
+				currentId.value
+			);
+			if (_actionFillsKey() !== key) return; // the draft moved on meanwhile
+			const fills = out?.fills || [];
+			if (!fills.length && !out?.copied) return;
+			actionFills.value = {
+				doctype: a.doctype,
+				pattern_fills: fills.filter((f) => f.mode === "auto"),
+				pattern_suggestions: fills.filter((f) => f.mode === "suggest"),
+				pattern_matches: fills.filter((f) => f.mode === "matched"),
+				copied_from: out.copied,
+				skipped: [],
+				used: [],
+			};
+		} catch {
+			// best-effort: the draft works without the hint
+		}
+	},
+	{ immediate: true }
+);
 function captureDraftActionView(
 	a = activeAction.value,
 	messageKey = actionFor.value || "",
@@ -7982,7 +8076,7 @@ async function openDraftPanel(a, capturedView = null) {
 	// a guard throw cannot escape a @click handler. The summary card already shows
 	// the error. Do not "fix" this into a rethrow.
 	try {
-		model = await buildDraftModel(a);
+		model = await buildDraftModel(withPatternFields(a));
 	} catch (e) {
 		return false;
 	}
@@ -8065,45 +8159,53 @@ async function ensureActionSummary(a) {
 	const card = activeAction.value || null;
 	const view = captureDraftActionView(a, messageKey, key);
 	if (!draftActionViewIsCurrent(view)) return;
-	if (summaryState.value.key === key && summaryState.value.messageKey === messageKey) return;
-	summaryState.value = { key, messageKey, model: null, view: null, error: "" };
+	const fillsSig = patternFieldsSig.value;
+	const same = () =>
+		summaryState.value.key === key &&
+		summaryState.value.messageKey === messageKey &&
+		summaryState.value.fillsSig === fillsSig;
+	if (same()) return;
+	summaryState.value = { key, messageKey, model: null, view: null, error: "", fillsSig };
+	const shown = withPatternFields(a);
 	let model;
 	try {
-		model = await buildDraftModel({ verb: a.verb || "create", ...a });
+		model = await buildDraftModel({ verb: a.verb || "create", ...shown });
 	} catch (e) {
 		const msg = (e && e.jvUserMessage) || "Could not load this draft. Tell me to try again.";
-		if (
-			draftActionViewIsCurrent(view) &&
-			summaryState.value.key === key &&
-			summaryState.value.messageKey === messageKey
-		)
-			summaryState.value = { key, messageKey, model: null, view: null, error: msg };
+		if (draftActionViewIsCurrent(view) && same())
+			summaryState.value = {
+				key,
+				messageKey,
+				model: null,
+				view: null,
+				error: msg,
+				fillsSig,
+			};
 		return;
 	}
 	if (!model) {
-		if (
-			draftActionViewIsCurrent(view) &&
-			summaryState.value.key === key &&
-			summaryState.value.messageKey === messageKey
-		)
+		if (draftActionViewIsCurrent(view) && same())
 			summaryState.value = {
 				key,
 				messageKey,
 				model: null,
 				view: null,
 				error: "Could not load this draft. Tell me to try again.",
+				fillsSig,
 			};
 		return;
 	}
-	if (
-		!draftActionViewIsCurrent(view) ||
-		summaryState.value.key !== key ||
-		summaryState.value.messageKey !== messageKey
-	)
-		return; // a newer action or view superseded this build
+	if (!draftActionViewIsCurrent(view) || !same()) return; // a newer action, view or fill superseded this build
 	stampDraftModel(model, { messageKey, card, editable: false, actionKey: key });
-	summaryState.value = { key, messageKey, model, view: summarize(model, a), error: "" };
-	if (model.verb === "create") fillComputedCells(key, model, a, view);
+	summaryState.value = {
+		key,
+		messageKey,
+		model,
+		view: summarize(model, shown),
+		error: "",
+		fillsSig,
+	};
+	if (model.verb === "create") fillComputedCells(key, model, shown, view);
 }
 // A create card's blank read-only cells (amounts, tax totals) are what ERPNext
 // computes on save: ask a dry run for them and show them on the card, marked as
@@ -8257,6 +8359,14 @@ watch(actionFor, () => {
 	}
 });
 
+// A pattern value kept, turned off or chosen with "Use it": the card shows it (or
+// stops showing it) as one of the draft's fields.
+watch(patternFieldsSig, () => {
+	const a = activeAction.value;
+	if (!a || a.kind === "email" || !isEditVerb(a)) return;
+	ensureActionSummary(a);
+});
+
 // --- apply wiring: draft panel create/update round-trip via apply_action ---
 
 async function applyDraft(submitFlag, model = draftPanel.value, capturedView = null) {
@@ -8295,6 +8405,7 @@ async function applyDraft(submitFlag, model = draftPanel.value, capturedView = n
 				submit: submitFlag,
 				conversation: view.conversation,
 				fallback: { messageKey: draftKey, card },
+				patternFields: p.verb === "create" ? keptActionFills() : [],
 			})
 		);
 		if (!draftStillCurrent()) return;
@@ -13993,6 +14104,63 @@ onBeforeRouteLeave(async () => {
 // Set by the realtime `wiki:nudge` event for the on-screen conversation; the
 // card renders above the composer only while that conversation stays current.
 // ref(object) is deeply reactive, so per-field writes (mode/text/saving) stick.
+<<<<<<< HEAD
+=======
+// In-chat preference suggestion card (preference:suggest realtime event, or
+// get_pending_suggestion when a chat opens): { name, text, anchor_message,
+// conversation, ... } or null. Rendered in the chat column, above the composer.
+// "Use it" on a Behavioural Learning suggestion (PatternFillsNote, inside the
+// confirm / draft cards) sends its request to Jarvis as the user. If a
+// confirmation card is already parked on this conversation, dismiss it first
+// so the single-flight guard does not reject the message.
+async function sendPatternSuggestion(text) {
+	if (!text) return;
+	const pending = visiblePendingActions.value.filter((pa) => !pa.busy);
+	for (const pa of pending) {
+		await discardPending(pa);
+	}
+	if (visiblePendingActions.value.length) return;
+	sendSuggestion(text);
+}
+provide("jvSendToJarvis", sendPatternSuggestion);
+const prefCard = ref(null);
+// A card that already showed (answered or closed) never pops up again
+// in this browser session. The server waits longer before offering an ignored
+// card again; it never declines it.
+const _PREF_SEEN_KEY = "jarvis-pref-cards-shown";
+function _prefShown() {
+	try {
+		return new Set(JSON.parse(sessionStorage.getItem(_PREF_SEEN_KEY) || "[]"));
+	} catch {
+		return new Set();
+	}
+}
+function _rememberPrefShown(name) {
+	try {
+		const seen = _prefShown();
+		seen.add(name);
+		sessionStorage.setItem(_PREF_SEEN_KEY, JSON.stringify([...seen].slice(-50)));
+	} catch {
+		/* storage unavailable: the card may show again after a reload */
+	}
+}
+function onPrefCardDone() {
+	if (prefCard.value) _rememberPrefShown(prefCard.value.name);
+	prefCard.value = null;
+}
+async function loadPrefCard(id) {
+	try {
+		const out = await getPendingSuggestion(id);
+		if (out && out.suggestion && _prefShown().has(out.suggestion.name)) return;
+		if (currentId.value === id && out && out.suggestion) {
+			prefCard.value = { ...out.suggestion, conversation: id };
+		}
+	} catch (e) {
+		// Best-effort: no card is a fine fallback. Keep a trace for debugging.
+		console.warn("preference card: load failed", e);
+	}
+}
+>>>>>>> 0db93e8 (feat(learning): autofill chat drafts from behavioural-learning patterns)
 const nudge = ref(null); // { conversationId, entities: [{doctype,name,label,has_page}], mode: 'idle'|'recording'|'transcribing'|'edit', text, saving }
 const nudgeTaEl = ref(null);
 const nudgeLabels = computed(() =>

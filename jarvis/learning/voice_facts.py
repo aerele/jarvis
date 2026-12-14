@@ -88,6 +88,14 @@ _SETTINGS_DEFAULTS = {
 	"wiki_enabled": 1,
 	"wiki_nudge_cooldown_hours": 24,
 	"knowledge_language": "English",
+<<<<<<< HEAD
+=======
+	# Chat preference cards and Behavioural Learning draft fills (NULL=ON). Seeded
+	# so a later whole-doc save of Jarvis Settings cannot store them as 0.
+	"chat_preference_suggestions_enabled": 1,
+	"preference_suggestion_daily_cap": 1,
+	"pattern_autofill_enabled": 1,
+>>>>>>> 0db93e8 (feat(learning): autofill chat drafts from behavioural-learning patterns)
 }
 
 

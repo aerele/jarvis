@@ -81,6 +81,12 @@ NOT_RENAMABLE = (
 	"Jarvis Trigger Activity",
 	"Jarvis Wiki Graph History",
 	"Jarvis Physical Count",
+<<<<<<< HEAD
+=======
+	"Jarvis User Preference",
+	"Jarvis Preference Suggestion",
+	"Jarvis Pattern Use",
+>>>>>>> 0db93e8 (feat(learning): autofill chat drafts from behavioural-learning patterns)
 )
 
 NOT_RENAMABLE_CHILD = (

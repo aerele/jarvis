@@ -31,6 +31,45 @@
 					     accepted two-pane structure is otherwise untouched. The Promotions
 					     count is its Pending list total (seeded from the access probe). -->
 					<div class="flex flex-wrap items-center gap-2">
+<<<<<<< HEAD
+=======
+						<!-- One inbox for every decision. `only` (unused by the Skills page now)
+						     shows a single queue without chips. -->
+						<template v-if="!only">
+							<Button
+								:label="
+									pendingCandidates
+										? `Skill candidates · ${pendingCandidates}`
+										: 'Skill candidates'
+								"
+								:variant="queueType === 'candidates' ? 'solid' : 'subtle'"
+								@click="setQueueType('candidates')"
+							/>
+							<Button
+								:label="
+									skillPromo.total
+										? `Skill sharing · ${skillPromo.total}`
+										: 'Skill sharing'
+								"
+								:variant="queueType === 'skillpromotions' ? 'solid' : 'subtle'"
+								@click="setQueueType('skillpromotions')"
+							/>
+							<Button
+								:label="
+									promo.total ? `Wiki sharing · ${promo.total}` : 'Wiki sharing'
+								"
+								:variant="queueType === 'promotions' ? 'solid' : 'subtle'"
+								@click="setQueueType('promotions')"
+							/>
+							<Button
+								label="Auto-filling"
+								:variant="queueType === 'autofill' ? 'solid' : 'subtle'"
+								@click="setQueueType('autofill')"
+							/>
+						</template>
+						<!-- Skill candidates' History, on the tab row (right side) so no empty
+						     row sits between the tabs and the table. -->
+>>>>>>> 0db93e8 (feat(learning): autofill chat drafts from behavioural-learning patterns)
 						<Button
 							:label="
 								pendingCandidates
@@ -841,8 +880,15 @@
 							>
 						</div>
 					</template>
+<<<<<<< HEAD
 
 					<!-- ────────── Promotions (wiki User→Role/Org publish requests) ────────── -->
+=======
+					<!-- ────────── Auto-filling (Behavioural Learning draft fills) ────────── -->
+					<template v-else-if="queueType === 'autofill'">
+						<AutofillList />
+					</template>
+>>>>>>> 0db93e8 (feat(learning): autofill chat drafts from behavioural-learning patterns)
 					<template v-else-if="queueType === 'promotions'">
 						<div class="min-w-0">
 							<div class="text-base font-semibold text-ink-gray-9">Promotions</div>
@@ -1842,6 +1888,11 @@ import { useRouter } from "vue-router";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import SyncPill from "./SyncPill.vue";
 import InsightApplyDialog from "@/components/learning/InsightApplyDialog.vue";
+<<<<<<< HEAD
+=======
+import AutofillList from "@/components/learning/AutofillList.vue";
+import SkillCandidates from "@/components/learning/SkillCandidates.vue";
+>>>>>>> 0db93e8 (feat(learning): autofill chat drafts from behavioural-learning patterns)
 import { applyCustomSkills } from "@/api";
 import JvSpinner from "@/components/JvSpinner.vue";
 import Banner from "@/components/Banner.vue";

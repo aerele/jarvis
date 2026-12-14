@@ -1,0 +1,1710 @@
+"""Behavioural Learning fills for a document being drafted in Jarvis chat.
+
+Behavioural Learning keeps finding patterns exactly as before (nightly, over the
+past 12-24 months, with each detector's own gates). This module USES those
+findings at the moment of work: given a draft (doctype + field values, item rows
+included) and the user drafting it, ``compute_fills`` returns the values the
+findings give for its fields.
+
+A fill targets a header field (``payment_terms_template``) or a field of an item
+row (``items.0.warehouse``: table, row index, field). Each fill is either:
+  * ``auto``: filled straight into the draft, marked "Used on N of the last M"; or
+  * ``suggest``: offered, never filled on its own (price list, tax template,
+	update stock, UOM, billing rate: a wrong value changes the amount or stock).
+
+Rules (in order):
+  * ERP wins for party defaults: no fill when the Customer / Supplier (or its
+	group) already has that default, since ERP fills it itself. Company-wide
+	findings are only made when the habit differs from the configured default,
+	so they fill.
+  * The user must be able to read the party the finding names and to create the
+	document. "Save as default" is offered only when the user can write the
+	master record.
+  * Only live findings: Proposed / Approved / Active, plus party findings an
+	admin merely acknowledged (stored as Rejected with ``ACK_NOTE``). Not
+	really-rejected, stale, snoozed or superseded rows, not rows an admin turned
+	off (``autofill_off``), not while the finding's value is the one users kept
+	changing (``autofill_forgotten_value``), and not when the nightly scan saw
+	recent behaviour move away from it (``evidence.recency``).
+  * A more specific finding beats a less specific one for the same field (a
+	customer's finding beats its group's). When the more specific one is off,
+	forgotten or out of date, the less specific one does not fill in for it.
+  * A value already in the draft:
+	  - equal to the finding's: ``matched``, shown and tracked like a fill;
+	  - different, and the user's own chat messages name it, or the ERP mapped it
+		from a source document: it stays, nothing is said;
+	  - different, and copied from the past record the agent read
+		(``copy_source``): an ``auto`` fill replaces it (``copied_from``);
+	  - different otherwise: the finding's value is only offered (``suggest``),
+		since someone may have chosen the draft's value.
+	A replacing fill carries ``replaces`` (the value it replaces).
+
+No admin approval is needed: the person drafting sees the marked value and
+confirms or changes it. Never raises: returns [] on any failure.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+
+import frappe
+from frappe import _
+
+from jarvis.learning.copy_source import CopySource
+
+JLP = "Jarvis Learned Pattern"
+ACK_NOTE = "Acknowledged - insight only"  # jarvis.chat.learned_api.ACK_NOTE
+LIVE_STATUSES = ("Proposed", "Approved", "Active")
+STRONG_BANDS = ("High",)
+
+# The party of each party document: (party doctype, draft field holding it).
+PARTY = {
+	"Sales Invoice": ("Customer", "customer"),
+	"Sales Order": ("Customer", "customer"),
+	"Delivery Note": ("Customer", "customer"),
+	"Quotation": ("Customer", "party_name"),
+	"Purchase Invoice": ("Supplier", "supplier"),
+	"Purchase Order": ("Supplier", "supplier"),
+	"Purchase Receipt": ("Supplier", "supplier"),
+}
+_GROUP_FIELD = {"Customer": "customer_group", "Supplier": "supplier_group"}
+_GROUP_DOCTYPE = {"Customer": "Customer Group", "Supplier": "Supplier Group"}
+
+_SELL = ("Sales Invoice", "Sales Order", "Quotation")
+_SELL_ROWS = {dt: "items" for dt in ("Sales Invoice", "Sales Order", "Delivery Note", "Quotation")}
+_BUY = ("Purchase Invoice", "Purchase Order")
+
+# One entry per fill. Keys are detector ids; a detector whose findings fill two
+# fields has one entry per field, named "<detector>:<part>" with "detector" set.
+#   targets:     {draft doctype: header field}, or "*" (every doctype with the field)
+#   rows:        {draft doctype: table field} + "row_field" (a fill per item row)
+#   key:         how the finding's antecedent is read from the draft:
+#                  "party" / "party_group"   the draft's customer or supplier / its group
+#                  "const:<text>"            a fixed antecedent ("org")
+#                  "field:<name>"            a header field of the draft
+#                  "doctype"                 the draft's doctype
+#                  "segment"                 a party segment ("Customer.gst_category=X")
+#                  "row:<name>[::<name>]"    item-row field(s), "item_group" read from
+#                                            the row's item when the row lacks it
+#   party:       the party doctype the finding names (key party / party_group / segment)
+#   master:      ERP defaults that already cover this field, checked in order;
+#                the first entry is where "Save as default" writes.
+#   link:        doctype the value must exist in (or None)
+#   value:       how the finding's consequent becomes the field value:
+#                  None (as is), "check", "float", "series",
+#                  "days_after:<date field>", "route_from" / "route_to"
+#   mode:        "auto" or "suggest"
+#   specificity: higher wins when two findings fill the same field
+FILL_SPECS: dict[str, dict] = {
+	# -- selling, header -------------------------------------------------------
+	"sell-customer-payment-terms": {
+		"label": "Payment Terms",
+		"targets": {dt: "payment_terms_template" for dt in _SELL},
+		"key": "party",
+		"party": "Customer",
+		"link": "Payment Terms Template",
+		"master": [("Customer", "payment_terms"), ("Customer Group", "payment_terms")],
+		"mode": "auto",
+		"specificity": 2,
+	},
+	"sell-group-payment-terms": {
+		"label": "Payment Terms",
+		"targets": {dt: "payment_terms_template" for dt in _SELL},
+		"key": "party_group",
+		"party": "Customer",
+		"link": "Payment Terms Template",
+		"master": [("Customer Group", "payment_terms"), ("Customer", "payment_terms")],
+		"mode": "auto",
+		"specificity": 1,
+	},
+	"sell-customer-price-list": {
+		"label": "Price List",
+		"targets": {dt: "selling_price_list" for dt in (*_SELL, "Delivery Note")},
+		"key": "party",
+		"party": "Customer",
+		"link": "Price List",
+		"master": [("Customer", "default_price_list"), ("Customer Group", "default_price_list")],
+		"mode": "suggest",  # changes prices
+		"specificity": 2,
+	},
+	"acct-party-tax-template:customer": {
+		"detector": "acct-party-tax-template",
+		"label": "Taxes and Charges Template",
+		"targets": {dt: "taxes_and_charges" for dt in _SELL},
+		"key": "segment",
+		"party": "Customer",
+		"link": "Sales Taxes and Charges Template",
+		"master": [],
+		"mode": "suggest",  # changes tax
+		"specificity": 1,
+	},
+	"acct-party-tax-template:supplier": {
+		"detector": "acct-party-tax-template",
+		"label": "Taxes and Charges Template",
+		"targets": {dt: "taxes_and_charges" for dt in _BUY},
+		"key": "segment",
+		"party": "Supplier",
+		"link": "Purchase Taxes and Charges Template",
+		"master": [],
+		"mode": "suggest",  # changes tax
+		"specificity": 1,
+	},
+	"sell-quotation-validity": {
+		"label": "Valid Till",
+		"targets": {"Quotation": "valid_till"},
+		"key": "const:org",
+		"link": None,
+		"value": "days_after:transaction_date",
+		"master": [],
+		"mode": "auto",
+		"specificity": 1,
+	},
+	"sell-tc-letterhead:letter_head": {
+		"detector": "sell-tc-letterhead",
+		"label": "Letter Head",
+		"targets": {"Sales Invoice": "letter_head"},
+		"key": "const:org:letter_head",
+		"link": "Letter Head",
+		"master": [],
+		"mode": "auto",
+		"specificity": 1,
+	},
+	"sell-tc-letterhead:tc_name": {
+		"detector": "sell-tc-letterhead",
+		"label": "Terms",
+		"targets": {"Sales Invoice": "tc_name"},
+		"key": "const:org:tc_name",
+		"link": "Terms and Conditions",
+		"master": [],
+		"mode": "auto",
+		"specificity": 1,
+	},
+	# -- buying, header --------------------------------------------------------
+	"buy-supplier-payment-terms-realized": {
+		"label": "Payment Terms",
+		"targets": {dt: "payment_terms_template" for dt in _BUY},
+		"key": "party",
+		"party": "Supplier",
+		"link": "Payment Terms Template",
+		"master": [("Supplier", "payment_terms"), ("Supplier Group", "payment_terms")],
+		"mode": "auto",
+		"specificity": 2,
+	},
+	"buy-supplier-tax-template": {
+		"label": "Taxes and Charges Template",
+		"targets": {dt: "taxes_and_charges" for dt in _BUY},
+		"key": "party",
+		"party": "Supplier",
+		"link": "Purchase Taxes and Charges Template",
+		"master": [],
+		"mode": "suggest",  # changes tax
+		"specificity": 2,
+	},
+	"buy-pi-update-stock": {
+		"label": "Update Stock",
+		"targets": {"Purchase Invoice": "update_stock"},
+		"key": "const:org",
+		"link": None,
+		"value": "check",
+		"master": [],
+		"mode": "suggest",  # moves stock
+		"specificity": 1,
+	},
+	# -- other header ----------------------------------------------------------
+	"acct-mode-of-payment": {
+		"label": "Mode of Payment",
+		"targets": {"Payment Entry": "mode_of_payment"},
+		"key": "field:payment_type",
+		"link": "Mode of Payment",
+		"master": [],
+		"mode": "auto",
+		"specificity": 1,
+	},
+	"mfg-default-bom-usage": {
+		"label": "BOM",
+		"targets": {"Work Order": "bom_no"},
+		"key": "field:production_item",
+		"link": "BOM",
+		"master": [],
+		"mode": "auto",
+		"specificity": 1,
+	},
+	"stock-entry-purpose-mix:from": {
+		"detector": "stock-entry-purpose-mix",
+		"label": "Default Source Warehouse",
+		"targets": {"Stock Entry": "from_warehouse"},
+		"key": "field:purpose",
+		"link": "Warehouse",
+		"value": "route_from",
+		"master": [],
+		"mode": "auto",
+		"specificity": 1,
+	},
+	"stock-entry-purpose-mix:to": {
+		"detector": "stock-entry-purpose-mix",
+		"label": "Default Target Warehouse",
+		"targets": {"Stock Entry": "to_warehouse"},
+		"key": "field:purpose",
+		"link": "Warehouse",
+		"value": "route_to",
+		"master": [],
+		"mode": "auto",
+		"specificity": 1,
+	},
+	"cfg-naming-series": {
+		"label": "Series",
+		"targets": "*",
+		"field": "naming_series",
+		"key": "doctype",
+		"link": None,
+		"value": "series",
+		"master": [],
+		"mode": "auto",
+		"specificity": 1,
+	},
+	# -- item rows -------------------------------------------------------------
+	"stock-itemgroup-warehouse-dimensioned": {
+		"label": "Warehouse",
+		"rows": _SELL_ROWS,
+		"row_field": "warehouse",
+		"key": "row:item_group::cost_center",
+		"link": "Warehouse",
+		"master": [],
+		"mode": "auto",
+		"specificity": 2,
+	},
+	"stock-itemgroup-warehouse": {
+		"label": "Warehouse",
+		"rows": _SELL_ROWS,
+		"row_field": "warehouse",
+		"key": "row:item_group",
+		"link": "Warehouse",
+		"master": [],
+		"mode": "auto",
+		"specificity": 1,
+	},
+	"acct-cost-center-dimension": {
+		"label": "Cost Center",
+		"rows": _SELL_ROWS,
+		"row_field": "cost_center",
+		"key": "row:warehouse",
+		"link": "Cost Center",
+		"master": [],
+		"mode": "auto",
+		"specificity": 1,
+	},
+	"stock-uom-conversion": {
+		"label": "UOM",
+		"rows": _SELL_ROWS,
+		"row_field": "uom",
+		"key": "row:item_group",
+		"link": "UOM",
+		"master": [],
+		"mode": "suggest",  # changes the stock quantity
+		"specificity": 1,
+	},
+	"proj-timesheet-rate-defaults": {
+		"label": "Billing Rate",
+		"rows": {"Timesheet": "time_logs"},
+		"row_field": "billing_rate",
+		"key": "row:activity_type",
+		"link": None,
+		"value": "float",
+		"master": [],
+		"mode": "suggest",  # changes the amount
+		"specificity": 1,
+	},
+}
+# Consequents that are not a value ("mixed", "the item's stock UOM").
+_NOT_A_VALUE = ("__mixed__", "__stock_uom__", "__manual__")
+
+
+def detector_of(spec_id: str) -> str:
+	return FILL_SPECS[spec_id].get("detector", spec_id)
+
+
+def fill_detectors() -> set[str]:
+	"""The detector ids whose findings fill drafts."""
+	return {detector_of(s) for s in FILL_SPECS}
+
+
+def _specs_of_detector(detector_id: str) -> list[tuple[str, dict]]:
+	return [(sid, s) for sid, s in FILL_SPECS.items() if detector_of(sid) == detector_id]
+
+
+def spec_for(detector_id: str, antecedent: str | None = None) -> tuple[str, dict] | tuple[None, None]:
+	"""The fill spec of a finding (a detector with two parts is told apart by the
+	finding's antecedent)."""
+	specs = _specs_of_detector(detector_id)
+	if antecedent is not None:
+		for sid, s in specs:
+			if s["key"].startswith("const:") and s["key"][len("const:") :] == antecedent:
+				return sid, s
+			if s["key"] == "segment" and s.get("party") and antecedent.startswith(f"{s['party']}."):
+				return sid, s
+	return specs[0] if specs else (None, None)
+
+
+def _header_field(spec: dict, doctype: str) -> str | None:
+	targets = spec.get("targets")
+	if targets == "*":
+		field = spec["field"]
+		try:
+			return field if frappe.get_meta(doctype).has_field(field) else None
+		except Exception:
+			return None
+	if isinstance(targets, dict):
+		field = targets.get(doctype)
+		if field and _meta_has(doctype, field):
+			return field
+	return None
+
+
+def header_labels(doctype: str) -> dict[str, str]:
+	"""``{fill label: header field}`` for the fields a fill can target on
+	``doctype``: the agent may label a field the way the fill note does
+	("Payment Terms" for payment_terms_template, labelled "Payment Terms Template")."""
+	out: dict[str, str] = {}
+	for spec in FILL_SPECS.values():
+		field = _header_field(spec, doctype)
+		if field:
+			out.setdefault(spec["label"], field)
+	return out
+
+
+def _row_table(spec: dict, doctype: str) -> tuple[str, str] | None:
+	"""(table field, row doctype) when this spec fills rows of ``doctype``."""
+	table = (spec.get("rows") or {}).get(doctype)
+	if not table:
+		return None
+	try:
+		df = frappe.get_meta(doctype).get_field(table)
+	except Exception:
+		return None
+	if not df or not df.options or not _meta_has(df.options, spec["row_field"]):
+		return None
+	return table, df.options
+
+
+def _meta_has(doctype: str, field: str) -> bool:
+	try:
+		return bool(frappe.get_meta(doctype).has_field(field))
+	except Exception:
+		return False
+
+
+def supported_doctypes() -> set[str]:
+	"""The doctypes a fill names. Naming series fills every doctype that has the
+	field, so ``supports`` is the real test."""
+	out: set[str] = set()
+	for spec in FILL_SPECS.values():
+		if isinstance(spec.get("targets"), dict):
+			out.update(spec["targets"])
+		out.update(spec.get("rows") or {})
+	return out
+
+
+def supports(doctype: str) -> bool:
+	if not isinstance(doctype, str) or not doctype:
+		return False
+	if doctype in supported_doctypes():
+		return True
+	return _meta_has(doctype, "naming_series")
+
+
+def enabled() -> bool:
+	if frappe.conf.get("jarvis_draft_fills_disabled"):
+		return False
+	from jarvis.learning import voice_facts
+
+	return voice_facts._flag_on("pattern_autofill_enabled")
+
+
+# --------------------------------------------------------------------------- #
+# keys: "payment_terms_template" or "items.0.warehouse"
+# --------------------------------------------------------------------------- #
+def row_key(table: str, idx: int, field: str) -> str:
+	return f"{table}.{idx}.{field}"
+
+
+def split_key(key: str) -> tuple[str, int, str] | None:
+	parts = key.split(".") if isinstance(key, str) else []
+	if len(parts) == 3 and parts[1].isdigit():
+		return parts[0], int(parts[1]), parts[2]
+	return None
+
+
+def get_key(values: dict, key: str):
+	parts = split_key(key)
+	if not parts:
+		return values.get(key)
+	table, idx, field = parts
+	rows = values.get(table)
+	if isinstance(rows, list) and 0 <= idx < len(rows) and isinstance(rows[idx], dict):
+		return rows[idx].get(field)
+	return None
+
+
+def set_key(values: dict, key: str, value) -> dict:
+	"""A copy of ``values`` with ``key`` set (``None`` removes it). Rows are copied."""
+	out = dict(values)
+	parts = split_key(key)
+	if not parts:
+		if value is None:
+			out.pop(key, None)
+		else:
+			out[key] = value
+		return out
+	table, idx, field = parts
+	rows = out.get(table)
+	if not isinstance(rows, list) or not (0 <= idx < len(rows)) or not isinstance(rows[idx], dict):
+		return out
+	rows = [dict(r) if isinstance(r, dict) else r for r in rows]
+	if value is None:
+		rows[idx].pop(field, None)
+	else:
+		rows[idx][field] = value
+	out[table] = rows
+	return out
+
+
+def doc_value(doc, key: str):
+	parts = split_key(key)
+	if not parts:
+		return doc.get(key)
+	table, idx, field = parts
+	rows = doc.get(table) or []
+	return rows[idx].get(field) if 0 <= idx < len(rows) else None
+
+
+# --------------------------------------------------------------------------- #
+# public
+# --------------------------------------------------------------------------- #
+def compute_fills(
+	doctype: str, values: dict | None, user: str | None = None, conversation: str | None = None
+) -> list[dict]:
+	"""Fills for a draft of ``doctype`` with ``values`` (item rows as lists).
+
+	``mode`` is ``auto`` (fill it), ``suggest`` (offer it) or ``matched`` (the
+	draft already has this value: only show where it comes from). A fill that
+	would replace a value the draft has carries ``replaces``. ``conversation``
+	lets a value the user named in their own messages stay.
+	Each fill: ``{field, label, value, mode, pattern, detector_id, level,
+	strong, evidence, can_save_default, master, replaces}`` where ``field`` is a
+	header field or ``<table>.<row>.<field>`` and ``master`` is
+	``{doctype, name, field}`` (where "Save as default" would write) or None.
+	"""
+	try:
+		return _Compute(doctype, values or {}, user or frappe.session.user, conversation).run()
+	except Exception:
+		frappe.log_error(title="draft fills: compute failed", message=frappe.get_traceback())
+		return []
+
+
+# --------------------------------------------------------------------------- #
+# internals
+# --------------------------------------------------------------------------- #
+class _Compute:
+	def __init__(self, doctype: str, values: dict, user: str, conversation: str | None):
+		self.doctype = doctype
+		self.values = values if isinstance(values, dict) else {}
+		self.user = user
+		self.conversation = conversation
+		self.company = self.values.get("company") or _default_company(user)
+		self._party: dict | bool | None = False  # False = not read yet
+		self._said: str | None = None
+		self._items: dict[str, str | None] = {}
+		self._segments: list[dict] | None = None
+		self.source = CopySource.load(conversation, user, doctype, self.values)
+
+	def run(self) -> list[dict]:
+		if not enabled() or not supports(self.doctype):
+			return []
+		if _special_invoice(self.values):
+			return []
+		if not frappe.has_permission(self.doctype, "create", user=self.user):
+			return []
+		best: dict[str, dict] = {}
+		blocked: set[str] = set()
+		specs = sorted(FILL_SPECS.items(), key=lambda item: -item[1]["specificity"])
+		# Two passes so an auto-filled field (e.g. item warehouse) can feed a
+		# dependent rule (e.g. warehouse -> cost_center) in the same compute.
+		for _pass in range(2):
+			progressed = False
+			for spec_id, spec in specs:
+				for key, antecedent, ctx in self._targets(spec_id, spec, best):
+					if key in blocked or key in best:
+						continue  # a more specific finding already decided this field
+					fill = self._one(spec_id, spec, key, antecedent, ctx, blocked)
+					if fill:
+						best[key] = fill
+						if fill["mode"] == "auto":
+							progressed = True
+			if not progressed:
+				break
+		return list(best.values())
+
+	# -- where each spec applies ------------------------------------------- #
+	def _targets(self, spec_id: str, spec: dict, best: dict | None = None):
+		"""(key, antecedent, ctx) for every field ``spec`` can fill on this draft."""
+		field = _header_field(spec, self.doctype)
+		if field:
+			antecedent, ctx = self._header_antecedent(spec, best)
+			if antecedent:
+				yield field, antecedent, ctx
+			return
+		table = _row_table(spec, self.doctype)
+		if not table:
+			return
+		table_field, _row_doctype = table
+		rows = self.values.get(table_field)
+		if not isinstance(rows, list):
+			return
+		for idx, row in enumerate(rows):
+			if not isinstance(row, dict):
+				continue
+			antecedent = self._row_antecedent(spec, row, table_field, idx, best)
+			if antecedent:
+				yield row_key(table_field, idx, spec["row_field"]), antecedent, {"row": row, "idx": idx}
+
+	def _header_antecedent(self, spec: dict, best: dict | None = None) -> tuple[str | None, dict]:
+		key = spec["key"]
+		if key.startswith("const:"):
+			return key[len("const:") :], {}
+		if key == "doctype":
+			return self.doctype, {}
+		if key.startswith("field:"):
+			fname = key[len("field:") :]
+			value = self.values.get(fname)
+			if (not isinstance(value, str) or not value) and best:
+				filled = best.get(fname)
+				if filled and filled.get("mode") == "auto":
+					value = filled.get("value")
+			return (value if isinstance(value, str) and value else None), {}
+		party = self.party(spec)
+		if not party:
+			return None, {}
+		if key == "party":
+			return party["name"], {"party": party}
+		if key == "party_group":
+			return party.get("group"), {"party": party}
+		if key == "segment":
+			return self._segment(party), {"party": party}
+		return None, {}
+
+	def _row_antecedent(
+		self,
+		spec: dict,
+		row: dict,
+		table_field: str | None = None,
+		idx: int | None = None,
+		best: dict | None = None,
+	) -> str | None:
+		names = spec["key"][len("row:") :].split("::")
+		parts = []
+		for name in names:
+			value = row.get(name)
+			if not value and best and table_field is not None and idx is not None:
+				filled = best.get(row_key(table_field, idx, name))
+				if filled and filled.get("mode") == "auto":
+					value = filled.get("value")
+			if not value and name == "item_group":
+				value = self._item_group(row.get("item_code"))
+			if not value and name in ("warehouse", "cost_center"):
+				hfield = "set_warehouse" if name == "warehouse" else "cost_center"
+				value = self.values.get(hfield)
+				if not value and best:
+					filled = best.get(hfield)
+					if filled and filled.get("mode") == "auto":
+						value = filled.get("value")
+			if not isinstance(value, str) or not value:
+				return None
+			parts.append(value)
+		return " :: ".join(parts)
+
+	# -- one field --------------------------------------------------------- #
+	def _one(self, spec_id, spec, key, antecedent, ctx, blocked) -> dict | None:
+		preset = get_key(self.values, key)
+		preset = preset if _filled(preset) else None
+		parts = split_key(key)
+		field = parts[2] if parts else key
+		terms = field == "payment_terms_template"
+		due_chosen = terms and _due_date_chosen(self.values, self.source, self.said())
+		if preset is None and due_chosen:
+			return None  # someone set a due date or schedule: payment terms would change it
+		if self._erp_default(spec, ctx):
+			return None  # ERP wins
+		pattern, suppressed = _find_pattern(detector_of(spec_id), antecedent, self.company)
+		if not pattern:
+			if suppressed:
+				blocked.add(key)  # off / forgotten / out of date: nothing less specific fills in
+			return None
+		value = _value(spec, pattern["consequent"], self.values, self.doctype)
+		if value is None:
+			return None
+		if not self._readable(spec, value):
+			return None
+		fill = _fill(spec_id, spec, key, value, pattern, ctx, self.user, antecedent)
+		if terms and not due_chosen and _has_other_due_date(self.values):
+			fill["drop_due_date"] = True  # copied from the past record: ERPNext recomputes it
+		if preset is None:
+			return fill
+		if _same(preset, value):
+			fill["mode"] = "matched"
+			return fill
+		if _named(preset, self.said()) or self._mapped(key, preset):
+			blocked.add(key)  # asked for, or from the source document: say nothing
+			return None
+		fill["replaces"] = str(preset)
+		if self.source and self.source.has(self.values, key, preset) and not due_chosen:
+			fill["copied_from"] = self.source.name
+		else:
+			fill["mode"] = "suggest"  # someone may have chosen it: only offer
+		return fill
+
+	def _mapped(self, key: str, value) -> bool:
+		return bool(self.source and self.source.mapped and self.source.has(self.values, key, value))
+
+	def _erp_default(self, spec: dict, ctx: dict) -> bool:
+		if spec["master"] and ctx.get("party"):
+			party = ctx["party"]
+			for master_doctype, master_field in spec["master"]:
+				source = party["defaults"] if master_doctype == party["doctype"] else party["group_defaults"]
+				if source.get(master_field):
+					return True
+		row = ctx.get("row")
+		if row is not None and spec.get("row_field") == "warehouse":
+			item = row.get("item_code")
+			if self.values.get("set_warehouse"):
+				return True  # the draft chose one warehouse for every row
+			if (
+				item
+				and self.company
+				and frappe.db.get_value(
+					"Item Default", {"parent": item, "company": self.company}, "default_warehouse"
+				)
+			):
+				return True
+		return False
+
+	def _readable(self, spec: dict, value) -> bool:
+		link = spec.get("link")
+		if not link:
+			return True
+		if not frappe.db.exists(link, value):
+			return False
+		return frappe.has_permission(link, "read", doc=value, user=self.user)
+
+	# -- lookups ----------------------------------------------------------- #
+	def party(self, spec: dict) -> dict | None:
+		if self._party is False:
+			self._party = self._read_party()
+		party = self._party
+		if not party or party["doctype"] != spec.get("party"):
+			return None
+		return party
+
+	def _read_party(self) -> dict | None:
+		party_doctype, party_field = PARTY.get(self.doctype, (None, None))
+		if not party_doctype:
+			return None
+		if self.doctype == "Quotation" and (self.values.get("quotation_to") or "Customer") != "Customer":
+			return None
+		name = self.values.get(party_field)
+		if not isinstance(name, str) or not name or not frappe.db.exists(party_doctype, name):
+			return None
+		if not frappe.has_permission(party_doctype, "read", doc=name, user=self.user):
+			return None
+		group_field = _GROUP_FIELD[party_doctype]
+		row = frappe.db.get_value(party_doctype, name, ["*"], as_dict=True) or {}
+		group = row.get(group_field)
+		group_row = {}
+		if group:
+			group_row = frappe.db.get_value(_GROUP_DOCTYPE[party_doctype], group, ["*"], as_dict=True) or {}
+		return {
+			"doctype": party_doctype,
+			"name": name,
+			"group": group,
+			"defaults": row,
+			"group_defaults": group_row,
+		}
+
+	def _segment(self, party: dict) -> str | None:
+		"""The party-segment antecedent a live tax finding names for this party,
+		e.g. ``Customer.gst_category=Registered Regular``."""
+		prefix = f"{party['doctype']}."
+		if self._segments is None:
+			self._segments = _live_evidence("acct-party-tax-template", self.company)
+		for ev in self._segments:
+			seg_field = str(ev.get("segment_field") or "")
+			if not seg_field.startswith(prefix):
+				continue
+			fieldname = seg_field[len(prefix) :]
+			value = party["defaults"].get(fieldname)
+			if value not in (None, ""):
+				antecedent = f"{seg_field}={value}"
+				if str(ev.get("antecedent") or "") == antecedent:
+					return antecedent
+		return None
+
+	def _item_group(self, item_code) -> str | None:
+		if not isinstance(item_code, str) or not item_code:
+			return None
+		if item_code not in self._items:
+			self._items[item_code] = frappe.db.get_value("Item", item_code, "item_group")
+		return self._items[item_code]
+
+	def said(self) -> str:
+		if self._said is None:
+			self._said = _user_text(self.conversation, self.user)
+		return self._said
+
+
+def _norm(value) -> str:
+	return re.sub(r"\s+", " ", str(value or "")).strip().lower()
+
+
+def _named(value, said: str) -> bool:
+	"""Did the user's messages name ``value``? Also by its short forms, since people
+	say "Net 30" for "LRP Net 30" and "Stores" for "Stores - LRP"."""
+	full = _norm(value)
+	if len(full) < 2 or not said:
+		return False
+	short = full.rsplit(" - ", 1)[0]
+	forms = {full, short, *re.findall(r"[a-z]+ \d+", short)}
+	return any(re.search(rf"(?<!\w){re.escape(f)}(?!\w)", said) for f in forms if len(f) >= 3 or f == full)
+
+
+def _user_text(conversation: str | None, user: str) -> str:
+	"""The user's own recent messages in ``conversation`` (lower case), when the
+	user owns it. Empty for no conversation."""
+	if not conversation:
+		return ""
+	try:
+		if frappe.db.get_value("Jarvis Conversation", conversation, "owner") != user:
+			return ""
+		rows = frappe.get_all(
+			"Jarvis Chat Message",
+			filters={"conversation": conversation, "role": "user", "hidden": 0},
+			pluck="content",
+			order_by="creation desc",
+			limit=30,
+		)
+	except Exception:
+		return ""
+	return _norm(" \n ".join(r or "" for r in rows))
+
+
+def _same(a, b) -> bool:
+	if isinstance(b, (int, float)) and not isinstance(b, bool):
+		try:
+			return abs(float(a) - float(b)) < 0.005
+		except (TypeError, ValueError):
+			return False
+	return str(a) == str(b)
+
+
+def _value(spec: dict, consequent, values: dict, doctype: str):
+	"""The field value a finding's consequent gives, or None when it gives none."""
+	if not isinstance(consequent, str) or not consequent or consequent in _NOT_A_VALUE:
+		return None
+	how = spec.get("value")
+	if not how:
+		return consequent
+	if how == "check":
+		return 1 if consequent.strip() in ("1", "update_stock==1") else None
+	if how == "float":
+		try:
+			return round(float(consequent), 2)
+		except ValueError:
+			return None
+	if how == "series":
+		try:
+			options = (frappe.get_meta(doctype).get_field("naming_series").options or "").split("\n")
+		except Exception:
+			return None
+		return consequent if consequent in [o.strip() for o in options] else None
+	if how.startswith("days_after:"):
+		try:
+			days = int(consequent)
+		except ValueError:
+			return None
+		base = values.get(how[len("days_after:") :]) or frappe.utils.today()
+		try:
+			return str(frappe.utils.add_days(frappe.utils.getdate(base), days))
+		except Exception:
+			return None
+	if how in ("route_from", "route_to"):
+		source, _sep, target = consequent.partition(" to ")
+		part = (source if how == "route_from" else target).strip()
+		return part or None
+	return None
+
+
+def _live_evidence(detector_id: str, company: str | None = None) -> list[dict]:
+	rows = frappe.get_all(
+		JLP,
+		filters={"detector_id": detector_id, "status": ["in", (*LIVE_STATUSES, "Rejected")]},
+		fields=["status", "review_note", "company", "evidence"],
+		order_by="modified desc",
+		limit=500,
+	)
+	out = []
+	for r in rows:
+		if r.status == "Rejected" and (r.review_note or "") != ACK_NOTE:
+			continue
+		if r.company and company and r.company != company:
+			continue
+		out.append(_evidence(r.evidence))
+	return out
+
+
+def _special_invoice(values: dict) -> bool:
+	"""POS, opening and return invoices take no pattern fills: their values come
+	from the POS profile, the migration or the original."""
+	if frappe.utils.cint(values.get("is_pos")) or frappe.utils.cint(values.get("is_return")):
+		return True
+	return str(values.get("is_opening") or "").strip().lower() in ("yes", "1", "true")
+
+
+def _filled(value) -> bool:
+	return value not in (None, "", [], {})
+
+
+def _due_date_chosen(values: dict, source: CopySource | None = None, said: str = "") -> bool:
+	"""Did someone choose the due date (or payment schedule)? Payment terms would
+	overwrite it. Not a choice: the bill or posting date (ERPNext's own default),
+	and a date copied from the past record that the user did not name. A value that
+	is not a date counts as chosen."""
+	dates = _due_dates(values)
+	if dates is None:
+		return True
+	copied = source.due_dates() if source and not source.mapped else set()
+	return any(str(d) not in copied or _date_named(d, said) for d in dates)
+
+
+def _has_other_due_date(values: dict) -> bool:
+	return bool(_due_dates(values))
+
+
+def _due_dates(values: dict) -> list | None:
+	"""The draft's due dates that differ from ERPNext's default; None when one
+	cannot be read."""
+	dates = [values["due_date"]] if _filled(values.get("due_date")) else []
+	schedule = values.get("payment_schedule")
+	if _filled(schedule):
+		if not isinstance(schedule, list):
+			return None
+		for row in schedule:
+			due = row.get("due_date") if isinstance(row, dict) else None
+			if not _filled(due):
+				return None
+			dates.append(due)
+	base = values.get("bill_date") or values.get("posting_date") or frappe.utils.today()
+	try:
+		default = frappe.utils.getdate(base)
+		return [d for d in (frappe.utils.getdate(v) for v in dates) if d != default]
+	except Exception:
+		return None
+
+
+def _date_named(date, said: str) -> bool:
+	forms = (
+		f"{date:%Y-%m-%d}",
+		f"{date:%d-%m}",
+		f"{date:%d/%m}",
+		f"{date.day} {date:%b}",
+		f"{date:%b} {date.day}",
+	)
+	return any(f.lower() in said for f in forms)
+
+
+def _default_company(user: str) -> str | None:
+	try:
+		return frappe.defaults.get_user_default("Company", user=user) or frappe.db.get_single_value(
+			"Global Defaults", "default_company"
+		)
+	except Exception:
+		return None
+
+
+def _find_pattern(detector_id: str, antecedent: str, company: str | None) -> tuple[dict | None, bool]:
+	"""The live finding of ``detector_id`` naming ``antecedent`` for this company
+	(or a company-less one). Returns ``(match, suppressed)``: ``suppressed`` is
+	True when the deciding finding exists but is off, forgotten, or out of date.
+	Looked up by ``pattern_key`` (unique, indexed): the pattern engine keys each
+	finding on (detector, antecedent, company) (jarvis.learning.executor._pattern_key),
+	so this reads at most two rows whatever the table size."""
+	from jarvis.learning.executor import _pattern_key
+
+	keys = {_pattern_key(detector_id, antecedent, None)}
+	if company:
+		keys.add(_pattern_key(detector_id, antecedent, company))
+	rows = frappe.get_all(
+		JLP,
+		filters={
+			"pattern_key": ["in", list(keys)],
+			"detector_id": detector_id,
+			"status": ["in", (*LIVE_STATUSES, "Rejected")],
+		},
+		fields=[
+			"name",
+			"status",
+			"review_note",
+			"company",
+			"evidence",
+			"strength_band",
+			"effective_sensitivity",
+			"autofill_off",
+			"autofill_forgotten_value",
+		],
+	)
+	# The company-specific finding decides before a company-less one. When the
+	# deciding finding is off, forgotten or out of date, nothing less specific
+	# fills in for it: the caller gets ``suppressed`` and stops.
+	rows = sorted(rows, key=lambda r: 0 if r.company else 1)
+	for r in rows:
+		if r.status == "Rejected" and (r.review_note or "") != ACK_NOTE:
+			continue  # really rejected by a reviewer
+		if r.company and company and r.company != company:
+			continue
+		ev = _evidence(r.evidence)
+		if str(ev.get("antecedent") or "") != antecedent:
+			continue
+		consequent = ev.get("consequent")
+		if not isinstance(consequent, str) or not consequent:
+			continue
+		if frappe.utils.cint(r.autofill_off):
+			return None, True  # an admin turned it off
+		if r.autofill_forgotten_value and r.autofill_forgotten_value == consequent:
+			return None, True  # users kept changing this value: silently forgotten
+		if ev.get("recency"):
+			return None, True  # the last 90 days moved away from this value
+		return {
+			"name": r.name,
+			"consequent": consequent,
+			"k": ev.get("k"),
+			"n": ev.get("n_rows") or ev.get("n_units"),
+			"strong": (r.strength_band or ev.get("band")) in STRONG_BANDS,
+			"level": r.effective_sensitivity or "",
+			"company": r.company,
+		}, False
+	return None, False
+
+
+def _evidence(raw) -> dict:
+	if isinstance(raw, dict):
+		return raw
+	try:
+		out = json.loads(raw or "{}")
+		return out if isinstance(out, dict) else {}
+	except Exception:
+		return {}
+
+
+def _unit(detector_id: str) -> str:
+	try:
+		from jarvis.learning import registry
+
+		return (registry.get_detector(detector_id) or {}).get("unit_doctype") or "documents"
+	except Exception:
+		return "documents"
+
+
+def _evidence_text(spec_id: str, spec: dict, pattern: dict, antecedent: str, ctx: dict) -> str:
+	"""Why this value, in plain words: "Used on 30 of the last 30 Sales Invoices
+	for ABC". The count covers every user's documents, so it never says "your"."""
+	k, n = pattern.get("k"), pattern.get("n")
+	unit = _(_unit(detector_of(spec_id)))
+	if not (k and n):
+		return _("Learned from past {0}").format(unit)
+	key = spec["key"]
+	if spec.get("value", "") and str(spec.get("value")).startswith("days_after:"):
+		return _("Valid for {0} days on {1} of the last {2} {3}").format(pattern["consequent"], k, n, unit)
+	if key == "party":
+		return _("Used on {0} of the last {1} {2} for {3}").format(k, n, unit, antecedent)
+	if key == "party_group":
+		kind = _("customers") if spec.get("party") == "Customer" else _("suppliers")
+		return _("Used on {0} of the last {1} {2} for {3} in {4}").format(k, n, unit, kind, antecedent)
+	if key == "segment":
+		_dt_field, _eq, value = antecedent.partition("=")
+		return _("Used on {0} of the last {1} {2} for parties with {3}").format(k, n, unit, value)
+	if key.startswith("field:") or key.startswith("row:"):
+		return _("Used on {0} of the last {1} {2} for {3}").format(k, n, unit, antecedent)
+	return _("Used on {0} of the last {1} {2}").format(k, n, unit)
+
+
+def _fill(spec_id, spec, key, value, pattern, ctx, user, antecedent) -> dict:
+	label = _(spec["label"])
+	row = ctx.get("row")
+	if row is not None:
+		item = row.get("item_code") or row.get("activity_type") or ""
+		label = _("{0} (row {1}{2})").format(label, ctx["idx"] + 1, f", {item}" if item else "")
+	master = None
+	can_save = False
+	party = ctx.get("party")
+	if spec["master"] and party:
+		master_doctype, master_field = spec["master"][0]
+		master_name = party["name"] if master_doctype == party["doctype"] else party.get("group")
+		if master_name:
+			master = {"doctype": master_doctype, "name": master_name, "field": master_field}
+			can_save = frappe.has_permission(master_doctype, "write", doc=master_name, user=user)
+	return {
+		"field": key,
+		"label": label,
+		"value": value,
+		"mode": spec["mode"],
+		"pattern": pattern["name"],
+		"detector_id": detector_of(spec_id),
+		"level": pattern["level"],
+		"strong": pattern["strong"],
+		"evidence": _evidence_text(spec_id, spec, pattern, antecedent, ctx),
+		"can_save_default": bool(can_save),
+		"master": master,
+	}
+
+
+# --------------------------------------------------------------------------- #
+# the create_doc hook (jarvis.api._run_tool, before the trial run and the seal)
+# --------------------------------------------------------------------------- #
+# Fields ERPNext works out from the payment terms: dropped when a fill replaces
+# the terms the agent copied, so ERPNext recomputes them from the new terms.
+_TERMS_DERIVED = ("due_date", "payment_schedule")
+
+
+def _apply(values: dict, fills: list) -> dict:
+	for f in fills:
+		values = set_key(values, f["field"], f["value"])
+		if f["field"] == "payment_terms_template":
+			values = _without_terms_derived(values)
+	return values
+
+
+def _without_terms_derived(values: dict) -> dict:
+	for derived in _TERMS_DERIVED:
+		values = set_key(values, derived, None)
+	return values
+
+
+def apply_to_create(
+	args: dict,
+	conversation: str | None,
+	user: str | None = None,
+	only_fields: set[str] | None = None,
+) -> tuple[dict, list, list, list]:
+	"""For a proposed ``create_doc``: return ``(args, filled, suggested, matched)``.
+
+	``args`` is a NEW dict whose ``values`` carry the ``auto`` fills (the caller's
+	dict is left untouched), so the trial run validates them, the seal covers
+	them and Confirm writes them. ``auto`` fills only empty fields; a different
+	value already in the call is only suggested. ``filled`` /
+	``suggested`` / ``matched`` are the card's marker lists (``matched``: values
+	the call already had that equal a finding's; shown and tracked, never
+	changed). ``only_fields`` (the in-chat draft's Create) limits the fills to the
+	auto fields the draft showed and the user kept, plus the suggested fields the
+	user chose with "Use it": a field the user cleared or turned off is never
+	filled again. Skipped in machine flows (File Box, macro and agent runs: there
+	the printed / scripted values win and nobody is asked). Never raises: on any
+	failure the call is returned unchanged with no fills."""
+	try:
+		if not isinstance(args, dict) or not isinstance(args.get("values"), dict):
+			return args, [], [], []
+		doctype = args.get("doctype")
+		if not supports(doctype) or _machine_conversation(conversation):
+			return args, [], [], []
+		fills = compute_fills(doctype, args["values"], user, conversation)
+		if not fills:
+			return args, [], [], []
+		auto = [f for f in fills if f["mode"] == "auto"]
+		if only_fields is not None:
+			# The in-chat draft's Create: the auto fills the user kept, plus the
+			# suggestions they chose with "Use it".
+			auto = [f for f in fills if f["mode"] in ("auto", "suggest") and f["field"] in only_fields]
+		chosen = {f["field"] for f in auto}
+		suggested = [f for f in fills if f["mode"] == "suggest" and f["field"] not in chosen]
+		matched = [f for f in fills if f["mode"] == "matched"]
+		values = _apply(dict(args["values"]), auto)
+		if any(f.get("drop_due_date") for f in matched):
+			values = _without_terms_derived(values)
+		if values != args["values"]:
+			args = {**args, "values": values}
+		return (
+			args,
+			[_marker(f) for f in auto],
+			[_marker(f) for f in suggested],
+			[_marker(f) for f in matched],
+		)
+	except Exception:
+		frappe.log_error(title="draft fills: apply failed", message=frappe.get_traceback())
+		return args, [], [], []
+
+
+def apply_draft_pattern_fields(
+	doctype: str, values: dict, pattern_fields: list, conversation: str | None, user: str | None = None
+) -> tuple[dict, list]:
+	"""The in-chat draft's Create: return ``(values, filled)``.
+
+	``pattern_fields`` are the fields (header or ``<table>.<row>.<field>``) the
+	draft showed with a pattern value (an auto fill the user kept, or a suggestion
+	chosen with "Use it"); the draft sends them as its own values. Each is
+	re-derived from its pattern, so a field with no live pattern behind it is
+	never tracked. The draft's value is saved: when the user edited it in the
+	panel, the edit wins (and the tracked fill later counts as changed). A field
+	the user cleared stays blank and is not tracked. ``filled`` are the markers to
+	track. Never raises."""
+	try:
+		offered = {f for f in pattern_fields or [] if isinstance(f, str)}
+		if not offered or not isinstance(values, dict):
+			return values, []
+		base = dict(values)
+		for key in offered:
+			base = set_key(base, key, None)
+		if "payment_terms_template" in offered:
+			# The draft shows the pattern's terms: a due date nobody chose belongs to them.
+			user = user or frappe.session.user
+			source = CopySource.load(conversation, user, doctype, values)
+			if not _due_date_chosen(values, source, _user_text(conversation, user)):
+				base = _without_terms_derived(base)
+		args, filled, _suggested, _matched = apply_to_create(
+			{"doctype": doctype, "values": base}, conversation, user, only_fields=offered
+		)
+		# The draft's own value for each shown field wins (a cleared one stays blank).
+		final = dict(args["values"])
+		for key in offered:
+			own = get_key(values, key)
+			final = set_key(final, key, own if _filled(own) else None)
+		return final, [m for m in filled if _filled(get_key(values, m["field"]))]
+	except Exception:
+		frappe.log_error(title="draft fills: draft fields failed", message=frappe.get_traceback())
+		return values, []
+
+
+def _marker(fill: dict) -> dict:
+	"""What the card carries for one fill (sealed with it)."""
+	out = {
+		"field": fill["field"],
+		"label": fill["label"],
+		"value": fill["value"],
+		"evidence": fill["evidence"],
+		"pattern": fill["pattern"],
+		"strong": bool(fill["strong"]),
+		"can_save_default": bool(fill["can_save_default"]),
+		"master": fill["master"],
+	}
+	for optional in ("replaces", "copied_from", "drop_due_date"):
+		if fill.get(optional) is not None:
+			out[optional] = fill[optional]
+	return out
+
+
+def _machine_conversation(conversation: str | None) -> bool:
+	if not conversation:
+		return False
+	if frappe.utils.cint(frappe.db.get_value("Jarvis Conversation", conversation, "file_box")):
+		return True
+	return bool(
+		frappe.db.exists("Jarvis Macro Run", {"conversation": conversation})
+		or frappe.db.exists("Jarvis Agent Run", {"conversation": conversation})
+	)
+
+
+def copied_note(doctype: str, values: dict, conversation: str | None, user: str, fills: list) -> dict | None:
+	"""``{source, fields}``: the draft values copied from the past record that no
+	pattern speaks for. Shown with its own label, never tracked. Never raises."""
+	try:
+		if not isinstance(values, dict) or _machine_conversation(conversation):
+			return None
+		source = CopySource.load(conversation, user, doctype, values)
+		if not source or source.mapped:
+			return None
+		skip = {f["field"] for f in fills}
+		if any(f["field"] == "payment_terms_template" and f.get("mode") != "suggest" for f in fills):
+			skip.update(_TERMS_DERIVED)
+		said = _user_text(conversation, user)
+		labels = [
+			label
+			for key, label, value in source.copied(doctype, values)
+			if key not in skip and not _named(value, said)
+		]
+		return {"source": source.name, "doctype": doctype, "fields": labels} if labels else None
+	except Exception:
+		frappe.log_error(title="draft fills: copied note failed", message=frappe.get_traceback())
+		return None
+
+
+# --------------------------------------------------------------------------- #
+# "Save as default" (the marker's button)
+# --------------------------------------------------------------------------- #
+def save_default(pattern: str, user: str | None = None) -> dict:
+	"""Write the finding's value into the ERP master default it maps to, as
+	``user`` (Frappe permission checks apply). Everything is re-derived on the
+	server from the finding, never taken from the client: which master, which
+	field, which value. Refused when the finding is not live / not fillable, has
+	no master (company-wide findings), the user cannot edit the master, or the
+	master already has a default (ERP wins: never overwrite one)."""
+	user = user or frappe.session.user
+	row = frappe.db.get_value(
+		JLP,
+		pattern,
+		["detector_id", "status", "review_note", "evidence", "autofill_off"],
+		as_dict=True,
+	)
+	ev = _evidence(row.evidence) if row else {}
+	_sid, spec = spec_for(row.detector_id, ev.get("antecedent")) if row else (None, None)
+	if not row or not spec or not spec["master"] or spec["key"] not in ("party", "party_group"):
+		frappe.throw(frappe._("This pattern cannot set a default."))
+	live = row.status in LIVE_STATUSES or (row.status == "Rejected" and (row.review_note or "") == ACK_NOTE)
+	if not live or frappe.utils.cint(row.autofill_off):
+		frappe.throw(frappe._("This pattern is no longer in use."))
+	antecedent, value = ev.get("antecedent"), ev.get("consequent")
+	if not antecedent or not value or not frappe.db.exists(spec["link"], value):
+		frappe.throw(frappe._("This pattern has no usable value."))
+	master_doctype, master_field = spec["master"][0]
+	# The finding names the master record directly: the party, or its group.
+	master_name = antecedent
+	if not frappe.db.exists(master_doctype, master_name):
+		frappe.throw(frappe._("The record for this pattern no longer exists."))
+	if not frappe.has_permission(master_doctype, "write", doc=master_name, user=user):
+		frappe.throw(
+			frappe._("You cannot edit {0} {1}.").format(frappe._(master_doctype), master_name),
+			frappe.PermissionError,
+		)
+	current = frappe.db.get_value(master_doctype, master_name, master_field)
+	if current:
+		if current == value:
+			return {
+				"ok": True,
+				"already": True,
+				"doctype": master_doctype,
+				"name": master_name,
+				"field": master_field,
+				"value": value,
+			}
+		frappe.throw(
+			frappe._("{0} {1} already has a default. Change it on the record itself.").format(
+				frappe._(master_doctype), master_name
+			)
+		)
+	doc = frappe.get_doc(master_doctype, master_name)
+	doc.set(master_field, value)
+	doc.save()  # as the session user: normal permission + validation apply
+	return {"ok": True, "doctype": master_doctype, "name": master_name, "field": master_field, "value": value}
+
+
+# --------------------------------------------------------------------------- #
+# tracking + silent forgetting
+# --------------------------------------------------------------------------- #
+USE = "Jarvis Pattern Use"
+# A document saved through Jarvis is matched to the user's open fills for the
+# same doctype (and party, when it has one) made within this window. A document
+# saved anywhere else (the ERPNext form) settles nothing: its fills just expire,
+# so an unrelated document can never "change" a pattern.
+MATCH_WINDOW_HOURS = 6
+# Distinct users who must change a pattern's value within FORGET_WINDOW_DAYS
+# before it is silently forgotten: weak patterns on the 2nd user, strong ones
+# on the 3rd user. One user's change never stops a pattern for everyone.
+USERS_TO_FORGET = {False: 2, True: 3}
+FORGET_WINDOW_DAYS = 30
+
+
+def _party_value(doctype: str, values) -> str | None:
+	_party_doctype, field = PARTY.get(doctype, (None, None))
+	if not field:
+		return None
+	value = values.get(field) if values is not None else None
+	return value if isinstance(value, str) and value else None
+
+
+def record_uses(
+	doctype: str, values: dict, filled: list, conversation: str | None, user: str | None = None
+) -> None:
+	"""One ``Jarvis Pattern Use`` row per filled value on a parked card.
+	Best-effort: never raises."""
+	try:
+		user = user or frappe.session.user
+		party = _party_value(doctype, values or {})
+		for f in filled or []:
+			frappe.get_doc(
+				{
+					"doctype": USE,
+					"user": user,
+					"pattern": f["pattern"],
+					"ref_doctype": doctype,
+					"party": party,
+					"field": f["field"],
+					"filled_value": str(f["value"]),
+					"strong": 1 if f.get("strong") else 0,
+					"outcome": "Pending",
+					"conversation": conversation or None,
+				}
+			).insert(ignore_permissions=True)
+	except Exception:
+		frappe.log_error(title="draft fills: record uses failed", message=frappe.get_traceback())
+
+
+def card_fills(card) -> list:
+	"""The tracked markers of a parked card (a dict or its JSON): the filled values
+	and the ones that already matched."""
+	if isinstance(card, str):
+		try:
+			card = json.loads(card or "{}")
+		except Exception:
+			return []
+	if not isinstance(card, dict):
+		return []
+	lists = (card.get("pattern_fills"), card.get("pattern_matches"))
+	return [f for fills in lists if isinstance(fills, list) for f in fills]
+
+
+@contextlib.contextmanager
+def confirmed_fills_context(
+	fills,
+	conversation: str | None = None,
+	submitted_values: dict | None = None,
+):
+	"""Run a confirmed write: a document created inside this block settles only
+	the open fills of THIS card (its pattern + field pairs), so a document whose
+	fill did not run never marks a pattern "Changed"."""
+	pairs = {
+		(f.get("pattern"), f.get("field"))
+		for f in fills or []
+		if isinstance(f, dict) and f.get("pattern") and f.get("field")
+	}
+	if not pairs:
+		yield
+		return
+	prev = getattr(frappe.flags, "jarvis_confirmed_fills", None)
+	frappe.flags.jarvis_confirmed_fills = {
+		"pairs": pairs,
+		"conversation": conversation or None,
+		"submitted_values": submitted_values if isinstance(submitted_values, dict) else None,
+	}
+	try:
+		yield
+	finally:
+		frappe.flags.jarvis_confirmed_fills = prev
+
+
+def on_document_created(doc, method=None) -> None:
+	"""doc_events ``after_insert`` (every doctype): settle the user's open fills
+	when Jarvis made the document from a confirmed card or draft
+	(``flags.jarvis_created`` inside ``confirmed_fills_context``). The same value
+	-> Kept; anything else -> Changed, which may silently forget the pattern.
+	Never raises into the save."""
+	if not (getattr(doc, "flags", None) or {}).get("jarvis_created"):
+		return
+	confirmed = getattr(frappe.flags, "jarvis_confirmed_fills", None)
+	if not isinstance(confirmed, dict) or not confirmed.get("pairs"):
+		return
+	try:
+		_settle(
+			doc,
+			confirmed["pairs"],
+			confirmed.get("conversation"),
+			confirmed.get("submitted_values"),
+		)
+	except Exception:
+		frappe.log_error(title="draft fills: settle failed", message=frappe.get_traceback())
+
+
+def _settle(
+	doc,
+	pairs: set,
+	conversation: str | None,
+	submitted_values: dict | None = None,
+) -> None:
+	since = frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-MATCH_WINDOW_HOURS)
+	filters = {
+		"user": doc.owner,
+		"ref_doctype": doc.doctype,
+		"outcome": "Pending",
+		"creation": [">=", since],
+		"pattern": ["in", sorted({p for p, _f in pairs})],
+	}
+	party = _party_value(doc.doctype, doc)
+	if party:
+		filters["party"] = party
+	if conversation:
+		filters["conversation"] = conversation
+	rows = frappe.get_all(
+		USE,
+		filters=filters,
+		fields=["name", "pattern", "field", "filled_value", "strong"],
+		order_by="creation desc",
+	)
+	seen: set[str] = set()
+	for r in rows:
+		if (r.pattern, r.field) not in pairs:
+			continue
+		if r.field in seen:
+			# An older card for the same field: superseded by the newer one.
+			frappe.db.set_value(USE, r.name, "outcome", "Expired", update_modified=False)
+			continue
+		seen.add(r.field)
+		final = doc_value(doc, r.field)
+		final = "" if final is None else str(final)
+		if _same(final, r.filled_value) or final == r.filled_value:
+			outcome = "Kept"
+		elif isinstance(submitted_values, dict):
+			sub = doc_value(submitted_values, r.field)
+			sub_str = "" if sub is None else str(sub)
+			# User submitted the filled value unchanged, so ERPNext's own
+			# validate/before_insert hook overrode it — not a user rejection.
+			outcome = "Expired" if (_same(sub_str, r.filled_value) or sub_str == r.filled_value) else "Changed"
+		else:
+			outcome = "Changed"
+		frappe.db.set_value(
+			USE,
+			r.name,
+			{"outcome": outcome, "final_value": final, "document": doc.name},
+			update_modified=False,
+		)
+		if outcome == "Changed":
+			_maybe_forget(r.pattern, r.filled_value, bool(frappe.utils.cint(r.strong)))
+
+
+def _maybe_forget(pattern: str, value: str, strong: bool) -> bool:
+	"""Silently stop filling ``value`` from ``pattern`` once enough distinct users
+	changed it on confirmed documents (a settled row names its ``document``)
+	within ``FORGET_WINDOW_DAYS``. Does not touch the finding's status
+	(the nightly scan keeps refreshing it; a move to a different value re-enables
+	filling). Returns True when it forgot."""
+	row = frappe.db.get_value(JLP, pattern, ["detector_id", "evidence"], as_dict=True)
+	if not row:
+		return False
+	ev = _evidence(row.evidence)
+	consequent = ev.get("consequent")
+	_sid, spec = spec_for(row.detector_id, ev.get("antecedent"))
+	if not spec or not isinstance(consequent, str):
+		return False
+	# A computed value (a date, a number, one side of a route) differs from the
+	# finding's consequent and, for a date, from one fill to the next: count the
+	# pattern's changes. A plain value must still be the finding's value.
+	computed = bool(spec.get("value"))
+	if not computed and consequent != value:
+		return False  # the finding already moved on
+	since = frappe.utils.add_days(frappe.utils.now_datetime(), -FORGET_WINDOW_DAYS)
+	sql = (
+		"select count(distinct user) from `tabJarvis Pattern Use`"
+		" where pattern = %(pattern)s and outcome = 'Changed'"
+		" and ifnull(document, '') != '' and creation >= %(since)s"
+	)
+	if not computed:
+		sql += " and filled_value = %(value)s"
+	counted = frappe.db.sql(sql, {"pattern": pattern, "since": since, "value": value})
+	distinct_users = counted[0][0] if counted else 0
+	if distinct_users < USERS_TO_FORGET[strong]:
+		return False
+	frappe.db.set_value(JLP, pattern, "autofill_forgotten_value", consequent, update_modified=False)
+	return True
+
+
+KEEP_USES_DAYS = 90  # forgetting only looks back FORGET_WINDOW_DAYS
+
+
+def daily_housekeeping() -> None:
+	"""Close fills whose card was never confirmed (no effect on the pattern) and
+	drop old rows."""
+	try:
+		cutoff = frappe.utils.add_days(frappe.utils.now_datetime(), -1)
+		frappe.db.sql(
+			"update `tabJarvis Pattern Use` set outcome='Expired' where outcome='Pending' and creation < %s",
+			(cutoff,),
+		)
+		old = frappe.utils.add_days(frappe.utils.now_datetime(), -KEEP_USES_DAYS)
+		frappe.db.delete(USE, {"creation": ["<", old]})
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler batch
+	except Exception:
+		frappe.log_error(title="draft fills: housekeeping failed", message=frappe.get_traceback())
+
+
+# --------------------------------------------------------------------------- #
+# admin view: what is auto-filling, and the on/off switch
+# --------------------------------------------------------------------------- #
+def autofill_overview() -> list[dict]:
+	"""Every finding of a fillable detector that is (or could be) used for fills,
+	with its use counts. For the reviewers' "Auto-filling" list."""
+	rows = frappe.get_all(
+		JLP,
+		filters={
+			"detector_id": ["in", sorted(fill_detectors())],
+			"status": ["in", (*LIVE_STATUSES, "Stale", "Rejected")],
+		},
+		fields=[
+			"name",
+			"detector_id",
+			"status",
+			"review_note",
+			"company",
+			"evidence",
+			"strength_band",
+			"autofill_off",
+			"autofill_forgotten_value",
+		],
+		order_by="modified desc",
+		limit_page_length=500,
+	)
+	counts: dict[tuple, int] = {}
+	for c in frappe.db.sql(
+		"select pattern, outcome, count(*) from `tabJarvis Pattern Use` group by pattern, outcome"
+	):
+		counts[(c[0], c[1])] = c[2]
+	out = []
+	for r in rows:
+		if r.status == "Rejected" and (r.review_note or "") != ACK_NOTE:
+			continue
+		ev = _evidence(r.evidence)
+		spec_id, spec = spec_for(r.detector_id, ev.get("antecedent"))
+		if not spec:
+			continue
+		value = ev.get("consequent") or ""
+		if value in _NOT_A_VALUE:
+			continue
+		if frappe.utils.cint(r.autofill_off):
+			state = "off"
+		elif r.status == "Stale":
+			state = "stale"
+		elif r.autofill_forgotten_value and r.autofill_forgotten_value == value:
+			state = "forgotten"
+		elif ev.get("recency"):
+			state = "changed_recently"
+		else:
+			state = "on"
+		kept, changed = counts.get((r.name, "Kept"), 0), counts.get((r.name, "Changed"), 0)
+		out.append(
+			{
+				**_describe_fill(spec_id, spec, ev),
+				"name": r.name,
+				"for": _for_text(spec, ev),
+				"for_kind": _for_kind(spec),
+				"field": _(spec["label"]),
+				"value": value,
+				"mode": spec["mode"],
+				"evidence": f"{ev.get('k')} of {ev.get('n_rows') or ev.get('n_units')}"
+				if ev.get("k")
+				else "",
+				"strong": (r.strength_band or ev.get("band")) in STRONG_BANDS,
+				"company": r.company,
+				"state": state,
+				"filled": kept + changed,
+				"kept": kept,
+				"changed": changed,
+			}
+		)
+	return out
+
+
+def set_autofill(pattern: str, on: bool) -> dict:
+	"""Turn a pattern's auto-fill off, or back on. On also clears a silent
+	forget and re-approves a Stale pattern, so it fills its current value again."""
+	row = frappe.db.get_value(
+		JLP, pattern, ["detector_id", "status", "evidence"], as_dict=True
+	)
+	if not row or row.detector_id not in fill_detectors():
+		frappe.throw(frappe._("This pattern does not auto-fill."))
+	fields: dict = {"autofill_off": 0 if on else 1}
+	if on:
+		fields["autofill_forgotten_value"] = None
+		if row.status == "Stale":
+			fields["status"] = "Approved"
+			fields["stale_reason"] = ""
+	frappe.db.set_value(JLP, pattern, fields, update_modified=False)
+	ev = _evidence(row.evidence)
+	if not on:
+		state = "off"
+	elif ev.get("recency"):
+		state = "changed_recently"
+	else:
+		state = "on"
+	return {"ok": True, "on": bool(on), "state": state}
+
+
+def _for_kind(spec: dict) -> str:
+	key = spec["key"]
+	if key == "party":
+		return spec.get("party") or ""
+	if key == "party_group":
+		return _GROUP_DOCTYPE.get(spec.get("party"), "")
+	if key == "segment":
+		return _("Party segment")
+	if key.startswith("row:"):
+		return " / ".join(frappe.unscrub(p) for p in key[len("row:") :].split("::"))
+	if key.startswith("field:"):
+		return frappe.unscrub(key[len("field:") :])
+	if key == "doctype":
+		return _("Document type")
+	return _("Company")
+
+
+def _for_text(spec: dict, ev: dict) -> str:
+	antecedent = str(ev.get("antecedent") or "")
+	if spec["key"].startswith("const:"):
+		return _("Everyone")
+	if spec["key"] == "segment":
+		return antecedent.partition("=")[2] or antecedent
+	return antecedent
+
+
+def _target_docs(spec: dict) -> str:
+	if spec.get("targets") == "*":
+		return _("document")
+	names = [_(dt) for dt in (spec.get("targets") or spec.get("rows") or {})]
+	if not names:
+		return _("document")
+	return names[0] if len(names) == 1 else _("{0} or {1}").format(", ".join(names[:-1]), names[-1])
+
+
+def _describe_fill(spec_id: str, spec: dict, ev: dict) -> dict:
+	"""Plain-language lines for the admin "Auto-filling" list: where the fill
+	applies, how it fills, and what it was learned from."""
+	docs = _target_docs(spec)
+	value = ev.get("consequent") or ""
+	label = _(spec["label"])
+	key = spec["key"]
+	who = _for_text(spec, ev)
+	if key == "party":
+		target = _("for {0} {1}").format(_(spec.get("party") or "").lower(), who)
+	elif key == "party_group":
+		kind = _("a customer") if spec.get("party") == "Customer" else _("a supplier")
+		target = _("for {0} in group {1}").format(kind, who)
+	elif key == "segment":
+		target = _("for a party with {0}").format(who)
+	elif key.startswith("row:"):
+		target = _("with an item row for {0} {1}").format(_for_kind(spec).lower(), who)
+	elif key.startswith("field:"):
+		target = _("with {0} {1}").format(_for_kind(spec).lower(), who)
+	else:
+		target = ""
+	if spec.get("value", "") and str(spec.get("value")).startswith("days_after:"):
+		value = _("{0} days after the quotation date").format(value)
+	elif spec.get("value") in ("route_from", "route_to"):
+		source, _sep, dest = str(value).partition(" to ")
+		value = source if spec["value"] == "route_from" else dest
+	where = f"{docs} {target}".strip()
+	if spec["mode"] == "auto":
+		applies = _("When anyone creates a {0}, {1} is filled with {2}.").format(where, label, value)
+		how = _(
+			"Filled in automatically, with a note that says how often it was used. People can change it before saving."
+		)
+	else:
+		applies = _("When anyone creates a {0}, {1} is suggested for {2}.").format(where, value, label)
+		how = _("Only suggested, never filled on its own, because it changes the amount or stock.")
+	learned = ""
+	try:
+		from jarvis.learning import registry
+
+		det = registry.get_detector(detector_of(spec_id)) or {}
+		k, n = ev.get("k"), ev.get("n_rows") or ev.get("n_units")
+		source_dt = _(det.get("doctype") or "documents")
+		months = det.get("window_months")
+		if k and n and months:
+			learned = _("Learned from {0} of {1} past {2} documents in the last {3} months.").format(
+				k, n, source_dt, months
+			)
+		elif k and n:
+			learned = _("Learned from {0} of {1} past {2} documents.").format(k, n, source_dt)
+	except Exception:
+		pass
+	return {"applies_to": applies, "how": how, "learned_from": learned}
