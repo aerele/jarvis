@@ -257,6 +257,17 @@ class TestOffRowsAndLiveAddTo(PracticeCase):
 	def setUp(self):
 		super().setUp()
 		self._start(patch("jarvis.agents.agent_apps.connected_apps", return_value=[{"key": "gmail"}]))
+		if not frappe.db.exists("Jarvis Connector", {"key": "gmail"}):  # an agent can only hold an app that exists
+			frappe.get_doc(
+				{
+					"doctype": "Jarvis Connector",
+					"key": "gmail",
+					"label": "Gmail",
+					"scope": "Shared",
+					"enabled": 1,
+					"base_url": "https://example.invalid/mcp",
+				}
+			).insert(ignore_permissions=True)
 
 	def make_with_off_gmail_row(self) -> str:
 		parts = [
