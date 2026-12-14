@@ -250,6 +250,8 @@ def _card_of(tool: str, args: dict, preview, draft: bool = False) -> dict | None
 			# None.)
 			return _bulk_email_card(bulk_items) if bulk_key == "messages" else None
 		return _email_card(args)
+	if tool == "send_whatsapp":
+		return _whatsapp_card(args)
 	if tool == "create_custom_skill":
 		return _skill_card(args)
 	if tool == "update_wiki":
@@ -1175,6 +1177,56 @@ def _bulk_email_card(messages: list) -> dict | None:
 			fmt(_recips(m.get("recipients") or "")) for m in messages if isinstance(m, dict)
 		]
 	return card
+
+
+def _whatsapp_card(args: dict) -> dict:
+	"""Confirmation card for a WhatsApp template send.
+
+	Resolves the template body with parameters substituted so the user sees the
+	real message and PDF attachment before confirming, plus opt-in status.
+	Falls back to raw call args if the record cannot be loaded here.
+	"""
+	from jarvis.tools.send_whatsapp import resolve_send
+
+	try:
+		resolved = resolve_send(
+			args.get("doctype") or "",
+			args.get("name") or "",
+			template=args.get("template"),
+			language=args.get("language"),
+			params=args.get("params"),
+			to=args.get("to"),
+			opt_in_confirmed=args.get("opt_in_confirmed", False),
+		)
+	except Exception:
+		params = args.get("params") if isinstance(args.get("params"), list) else []
+		fallback_body = ", ".join(str(p) for p in params)
+		return {
+			"kind": "whatsapp",
+			"doctype": fmt(args.get("doctype") or ""),
+			"name": fmt(args.get("name") or ""),
+			"to": fmt(args.get("to") or ""),
+			"contact": "",
+			"opt_in": not bool(args.get("opt_in_confirmed")),
+			"opt_in_confirmed": bool(args.get("opt_in_confirmed")),
+			"template": fmt(args.get("template") or ""),
+			"language": fmt(args.get("language") or ""),
+			"attachment": "",
+			"body": fmt(fallback_body, limit=_MAX_BODY),
+		}
+	return {
+		"kind": "whatsapp",
+		"doctype": fmt(resolved["doctype"]),
+		"name": fmt(resolved["name"]),
+		"to": fmt(resolved["to"]),
+		"contact": fmt(resolved["contact"]),
+		"opt_in": bool(resolved["opt_in"]),
+		"opt_in_confirmed": bool(resolved["opt_in_confirmed"]),
+		"template": fmt(resolved["template"]),
+		"language": fmt(resolved["language"]),
+		"attachment": fmt(f"{resolved['name']}.pdf") if resolved["has_pdf"] else "",
+		"body": fmt(resolved["rendered_body"], limit=_MAX_BODY),
+	}
 
 
 def _skill_card(args: dict) -> dict:

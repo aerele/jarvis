@@ -144,6 +144,7 @@ _TOOL_NAMES: tuple[str, ...] = (
 	# mutating; descriptors in tool-defs.ts carry ALWAYS-CONFIRM
 	# language for the side-effectful ones.
 	"send_email",
+	"send_whatsapp",
 	"add_comment",
 	"update_comment",
 	# Read side of the comment pair: a record's timeline comments under the

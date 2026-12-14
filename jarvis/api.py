@@ -2333,6 +2333,7 @@ _WRITE_TOOLS = frozenset(
 		"run_import",
 		"apply_workflow_action",
 		"send_email",
+		"send_whatsapp",
 		"add_comment",
 		"update_comment",
 		"share_doc",
@@ -2447,6 +2448,7 @@ _GATED_WRITES = frozenset(
 		"run_import",
 		"apply_workflow_action",
 		"send_email",
+		"send_whatsapp",
 		"create_custom_skill",
 		"update_wiki",
 		"share_doc",
@@ -2497,7 +2499,15 @@ FILE_BOX_WIKI_SOURCE = "File Box Wiki"
 # Irreversible/consequential subset - gated even when a user has auto-apply
 # on (Task 4 uses this; define it here so the sets live together).
 _DESTRUCTIVE = frozenset(
-	{"delete_doc", "cancel_doc", "amend_doc", "send_email", "apply_workflow_action", "run_import"}
+	{
+		"delete_doc",
+		"cancel_doc",
+		"amend_doc",
+		"send_email",
+		"send_whatsapp",
+		"apply_workflow_action",
+		"run_import",
+	}
 )
 # The create/update pair: the only gated tools whose catalog badge reads "asks you
 # first". They ask in ordinary chat and run without a card in the uncarded modes
@@ -2574,7 +2584,7 @@ _COVERED = _GATED_WRITES - _BRAKE
 # locks a document, an email goes out, an import writes in bulk, and a run_method calls
 # any whitelisted method. An armed macro and an approved skill run are unchanged: they
 # use _COVERED, and run these four uncarded.
-_CARDED_IN_AUTO = frozenset({"submit_doc", "send_email", "run_import", "run_method"})
+_CARDED_IN_AUTO = frozenset({"submit_doc", "send_email", "send_whatsapp", "run_import", "run_method"})
 _AUTO_COVERED = _COVERED - _CARDED_IN_AUTO
 # Back-compat aliases: the gate branches and the existing suites refer to the
 # per-mode names; both modes now point at the SAME unified sets so they cannot drift
@@ -3129,6 +3139,7 @@ def _describe_call(tool: str, args: dict) -> str:
 		"recipients",
 		"to",
 		"subject",
+		"template",
 		"user",
 		"skill_name",
 		"slug",
@@ -5396,6 +5407,14 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 			try:
 				require_outgoing_account(call_doctypes(args))
 			except frappe.OutgoingEmailError as e:
+				frappe.clear_messages()
+				return _translate_write_error(e, _msglog_mark(), is_write=True)
+		if tool == "send_whatsapp" and isinstance(args, dict):
+			from jarvis.tools.send_whatsapp import prepare_park_args
+
+			try:
+				args, _wa_preview = prepare_park_args(args)
+			except (JarvisError, frappe.PermissionError, frappe.ValidationError) as e:
 				frappe.clear_messages()
 				return _translate_write_error(e, _msglog_mark(), is_write=True)
 		# Validate BEFORE parking. For a create/update (build-from-args) write,

@@ -1,0 +1,266 @@
+"""Send an approved WhatsApp template for a Sales Invoice or Payment Request.
+
+Mirrors the Desk "Send on WhatsApp" button: validates permissions and
+submitted status, checks opt-in on the customer's primary contact, picks or
+resolves an approved template + parameters, attaches the document PDF when
+the template has a document header, and delivers via
+``jarvis.whatsapp.send.send_document`` (which writes a ``Jarvis WhatsApp
+Message`` audit row with an idempotency key).
+
+ALWAYS-CONFIRM territory: sending a WhatsApp message reaches a real customer
+and cannot be recalled.
+"""
+
+from __future__ import annotations
+
+import re
+
+import frappe
+
+from jarvis.exceptions import InvalidArgumentError
+from jarvis.tools import require_doctype_and_name
+
+_PLACEHOLDER_RE = re.compile(r"\{\{(\d+)\}\}")
+_CALL_KEYS = frozenset(
+	{"doctype", "name", "template", "language", "params", "to", "opt_in_confirmed"}
+)
+
+
+def _as_bool(value) -> bool:
+	if isinstance(value, bool):
+		return value
+	if isinstance(value, str):
+		return value.strip().lower() in ("1", "true", "yes", "on")
+	return bool(value)
+
+
+def _canonical_doctype(doctype: str) -> str:
+	from jarvis.tools.registry import canonical_doctype
+
+	return canonical_doctype(doctype) if doctype else doctype
+
+
+def _whatsapp_modules():
+	from jarvis.whatsapp import facts, mapping, send
+	from jarvis.whatsapp.api import _templates
+
+	return facts, mapping, send, _templates
+
+
+def _resolve_template(doc, approved: list[dict], template: str | None, language: str | None) -> dict:
+	_facts, mapping, send, _tpls = _whatsapp_modules()
+	if not approved:
+		raise InvalidArgumentError(
+			"No approved WhatsApp templates are available. Sync approved templates in WhatsApp settings first."
+		)
+	name_arg = (template or "").strip()
+	lang_arg = (language or "").strip()
+	if not name_arg:
+		suggested_key = mapping.suggest(doc, approved)
+		if not suggested_key:
+			raise InvalidArgumentError(
+				"No approved WhatsApp template matches this document. Pass `template` explicitly."
+			)
+		for row in approved:
+			if row["key"] == suggested_key:
+				return row
+		raise InvalidArgumentError("Suggested WhatsApp template is no longer available.")
+
+	if not lang_arg:
+		for row in approved:
+			if row["key"] == name_arg:
+				return row
+		if ":" in name_arg:
+			split_name, split_lang = name_arg.rsplit(":", 1)
+			matches = [r for r in approved if r["name"] == split_name and r["language"] == split_lang]
+			if len(matches) == 1:
+				return matches[0]
+		matches = [r for r in approved if r["name"] == name_arg]
+	else:
+		matches = [r for r in approved if r["name"] == name_arg and r["language"] == lang_arg]
+
+	if len(matches) == 1:
+		return matches[0]
+	if len(matches) > 1:
+		langs = ", ".join(sorted(r["language"] for r in matches))
+		raise InvalidArgumentError(
+			f"Template '{name_arg}' is approved in multiple languages ({langs}); pass `language` explicitly."
+		)
+	exists = frappe.db.exists(send.TEMPLATE_DT, {"template_name": name_arg})
+	if exists:
+		raise InvalidArgumentError(f"WhatsApp template '{name_arg}' is not approved by WhatsApp yet.")
+	raise InvalidArgumentError(f"unknown WhatsApp template: {name_arg}")
+
+
+def _resolve_params(doc, tpl: dict, params: list[str] | None) -> list[str]:
+	facts, _mapping, send, _tpls = _whatsapp_modules()
+	slots = send._body_slots(tpl)
+	if params is None:
+		if slots == 0:
+			return []
+		if tpl["ready"]:
+			values = facts.values(doc, tpl["fills"])
+			if all(str(v).strip() for v in values) and len(values) == slots:
+				return values
+			raise InvalidArgumentError(
+				f"Template '{tpl['name']}' could not auto-fill all {slots} params from {doc.doctype} {doc.name}; pass `params` explicitly."
+			)
+		raise InvalidArgumentError(
+			f"Template '{tpl['name']}' requires {slots} params and has no saved field mapping; pass `params` explicitly."
+		)
+	if not isinstance(params, list):
+		raise InvalidArgumentError("params must be a list of strings")
+	try:
+		return send._clean_params(params, slots)
+	except frappe.ValidationError as exc:
+		raise InvalidArgumentError(str(exc)) from exc
+
+
+def render_body(components: list, values: list[str]) -> str:
+	"""Substitute ``{{1}}``..``{{N}}`` slots in the template body for confirmation preview."""
+	_facts, mapping, _send, _tpls = _whatsapp_modules()
+	body = mapping.body_text(components)
+	if not body:
+		return ""
+	return _PLACEHOLDER_RE.sub(
+		lambda m: values[int(m.group(1)) - 1]
+		if 1 <= int(m.group(1)) <= len(values)
+		else m.group(0),
+		body,
+	)
+
+
+def resolve_send(
+	doctype: str,
+	name: str,
+	*,
+	template: str | None = None,
+	language: str | None = None,
+	params: list[str] | None = None,
+	to: str | None = None,
+	opt_in_confirmed: bool = False,
+) -> dict:
+	"""Validate permissions, WhatsApp connection, template, params, number, and opt-in."""
+	facts, _mapping, send, _templates = _whatsapp_modules()
+	doctype = _canonical_doctype((doctype or "").strip())
+	name = (name or "").strip()
+	require_doctype_and_name(doctype, name)
+	if doctype not in facts.DOCTYPES:
+		allowed = ", ".join(facts.DOCTYPES)
+		raise InvalidArgumentError(f"{doctype} cannot be sent on WhatsApp (supported: {allowed}).")
+	if not frappe.db.exists(doctype, name):
+		raise InvalidArgumentError(f"unknown {doctype}: {name}")
+
+	try:
+		send.check_access(doctype, name)
+	except frappe.PermissionError:
+		raise
+	except frappe.ValidationError as exc:
+		raise InvalidArgumentError(str(exc)) from exc
+
+	if not frappe.db.get_single_value(send.SETTINGS_DT, "connected"):
+		raise InvalidArgumentError(
+			"WhatsApp is not connected for this site. Connect a WhatsApp Business number in Jarvis Settings first."
+		)
+
+	doc = frappe.get_doc(doctype, name)
+	approved = [row for row in _templates() if row["status"] == "APPROVED"]
+	tpl = _resolve_template(doc, approved, template, language)
+	values = _resolve_params(doc, tpl, params)
+
+	rec = facts.contact_for(doc)
+	raw_to = (to or "").strip() or rec["number"]
+	if not raw_to:
+		raise InvalidArgumentError(
+			f"Customer contact for {doctype} {name} has no WhatsApp phone number; pass `to` explicitly."
+		)
+	try:
+		number = send._number(raw_to)
+	except frappe.ValidationError as exc:
+		raise InvalidArgumentError(str(exc)) from exc
+
+	confirmed = _as_bool(opt_in_confirmed)
+	opt_in = bool(rec["opt_in"])
+	if not opt_in and not confirmed:
+		raise InvalidArgumentError(
+			"This customer has not opted in to WhatsApp messages. Ask the user to confirm and pass opt_in_confirmed=True to send anyway."
+		)
+
+	return {
+		"doctype": doctype,
+		"name": name,
+		"template": tpl["name"],
+		"language": tpl["language"],
+		"params": values,
+		"to": number,
+		"opt_in_confirmed": confirmed,
+		"opt_in": opt_in,
+		"contact": rec["contact"],
+		"has_pdf": send._wants_pdf(tpl),
+		"rendered_body": render_body(tpl["components"], values),
+	}
+
+
+def prepare_park_args(args: dict) -> tuple[dict, dict]:
+	"""Pre-park validation and canonicalization for ``api._run_tool``.
+
+	Freezes resolved ``template``, ``language``, ``params``, and ``to`` into the
+	parked call so Confirm sends the exact message shown on the confirmation card.
+	"""
+	resolved = resolve_send(
+		args.get("doctype") or "",
+		args.get("name") or "",
+		template=args.get("template"),
+		language=args.get("language"),
+		params=args.get("params"),
+		to=args.get("to"),
+		opt_in_confirmed=args.get("opt_in_confirmed", False),
+	)
+	canonical_args = {k: resolved[k] for k in _CALL_KEYS if k in resolved}
+	# Preserve explicit international prefix so subsequent resolve_send / send._number
+	# calls are idempotent and never prepend default_country_code a second time.
+	canonical_args["to"] = f"+{resolved['to']}"
+	return canonical_args, resolved
+
+
+def send_whatsapp(
+	doctype: str,
+	name: str,
+	template: str | None = None,
+	language: str | None = None,
+	params: list[str] | None = None,
+	to: str | None = None,
+	opt_in_confirmed: bool = False,
+) -> dict:
+	"""Send a Sales Invoice or Payment Request to a customer using an approved WhatsApp template."""
+	_facts, _mapping, send, _tpls = _whatsapp_modules()
+	resolved = resolve_send(
+		doctype,
+		name,
+		template=template,
+		language=language,
+		params=params,
+		to=to,
+		opt_in_confirmed=opt_in_confirmed,
+	)
+	result = send.send_document(
+		resolved["doctype"],
+		resolved["name"],
+		template=resolved["template"],
+		language=resolved["language"],
+		params=resolved["params"],
+		to=resolved["to"],
+		opt_in_confirmed=resolved["opt_in_confirmed"],
+	)
+	return {
+		"doctype": resolved["doctype"],
+		"name": resolved["name"],
+		"to": resolved["to"],
+		"template": resolved["template"],
+		"language": resolved["language"],
+		"message": result["message"],
+		"wamid": result["wamid"],
+		"has_pdf": resolved["has_pdf"],
+		"opt_in": resolved["opt_in"],
+		"opt_in_confirmed": resolved["opt_in_confirmed"],
+	}
