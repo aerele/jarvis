@@ -172,8 +172,8 @@
 			</ListView>
 		</div>
 
-		<!-- New agent is the same wizard as on the Agents page. It opens the agent's own thread. -->
-		<AgentCreateDialog v-model="dialogOpen" @created="emit('reload')" />
+		<!-- New agent is the same setup as on the Agents page. It opens the agent's own thread. -->
+		<AgentSetupDialog v-model="dialogOpen" door="page" @created="onCreated" />
 	</div>
 </template>
 
@@ -200,7 +200,7 @@ import {
 	toast,
 } from "frappe-ui";
 import PlainRows from "@/components/list/PlainRows.vue";
-import AgentCreateDialog from "./components/AgentCreateDialog.vue";
+import AgentSetupDialog from "./components/AgentSetupDialog.vue";
 import * as userAgentsApi from "@/api/userAgents";
 import { deleteAgent } from "@/api/agentsFramework";
 import { timeAgo } from "@/utils/datetime";
@@ -235,6 +235,16 @@ const dialogOpen = ref(false);
 
 function openNew() {
 	dialogOpen.value = true;
+}
+
+// The setup made the agent: refresh the list and open its chat.
+async function onCreated(name) {
+	emit("reload");
+	try {
+		openAgentThread(router, (await userAgentsApi.startUserAgentChat(name)) || {});
+	} catch {
+		// not ready yet: the agent shows in the list and opens from there
+	}
 }
 
 // ── row actions ──────────────────────────────────────────────────────────────

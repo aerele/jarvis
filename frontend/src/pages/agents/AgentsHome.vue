@@ -118,7 +118,7 @@
 			/>
 		</div>
 
-		<AgentCreateDialog v-model="createOpen" :job="createJob" @created="onCreated" />
+		<AgentSetupDialog v-model="createOpen" door="home" @created="onCreated" />
 	</div>
 </template>
 
@@ -144,7 +144,7 @@ import AgentsPauseBar from "./components/AgentsPauseBar.vue";
 import AgentStrip from "./components/AgentStrip.vue";
 import AgentPanel from "./components/AgentPanel.vue";
 import AgentAvatar from "./components/AgentAvatar.vue";
-import AgentCreateDialog from "./components/AgentCreateDialog.vue";
+import AgentSetupDialog from "./components/AgentSetupDialog.vue";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
 const route = useRoute();
@@ -288,10 +288,11 @@ async function onDeleted(name) {
 	if (next) await open(next.name);
 }
 
-// The wizard made the agent and opens its thread itself (with "Getting the agent ready").
-function onCreated(agent) {
-	upsert(agent);
-	selected.value = agent.name; // so the page is not blank if the wizard closes before the thread opens
+// The setup made the agent: reload the roster, then open its chat (with "Getting the agent ready").
+async function onCreated(name) {
+	await refresh();
+	selected.value = name;
+	getReady(name);
 }
 
 onMounted(() => {
