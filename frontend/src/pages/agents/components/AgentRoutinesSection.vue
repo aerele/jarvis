@@ -101,7 +101,7 @@
 					/>
 				</Dropdown>
 			</div>
-			<!-- The card's footer rows: the rest of the routines, in place, and the runs Dialog. -->
+			<!-- The card's footer rows: the rest of the routines, in place, and View runs. -->
 			<Button
 				v-if="sorted.length > SHOWN"
 				variant="ghost"
@@ -111,15 +111,19 @@
 				:iconRight="expanded ? 'chevron-up' : 'chevron-down'"
 				@click="expanded = !expanded"
 			/>
-			<Button
+			<button
 				v-if="hasRuns"
-				variant="ghost"
+				type="button"
 				data-view-runs
-				:class="FOOTER"
-				label="View runs"
-				iconRight="chevron-right"
+				class="flex w-full items-center gap-3 px-4 py-3 text-left"
 				@click="emit('view-runs')"
-			/>
+			>
+				<span class="min-w-0 flex-1">
+					<span class="block text-base text-ink-gray-9">View runs</span>
+					<span v-if="lastRun" data-last-run class="block truncate text-p-sm text-ink-gray-7">{{ lastRun }}</span>
+				</span>
+				<FeatherIcon name="chevron-right" class="size-3.5 shrink-0 text-ink-gray-4" />
+			</button>
 		</div>
 
 		<AgentConfirmDialog
@@ -150,7 +154,7 @@
 <script setup>
 // Routines section of the Activity view: two rows by default (the soonest next run first, paused
 // last), "View all N routines" opens the rest in place and "Show less" folds them, "View runs"
-// asks the panel for the runs Dialog. The row order is set when the agent's routines first load and stays put after that. A row is a clock, its title, a muted line (Off, or when
+// asks the panel for the Runs view. The row order is set when the agent's routines first load and stays put after that. A row is a clock, its title, a muted line (Off, or when
 // it runs), its Switch and a small menu with Run now, Try it, How it starts and What it does (each a Dialog), Always ask first (only when the routine acts on its own on outside text) and Delete (asks first). When the last run
 // failed the clock is a red x and the line says so. A template (the owner's routine) only offers Copy
 // to my routines. A run opens in RoutineRunDrawer. New routine hands a sentence to the
@@ -176,6 +180,8 @@ const props = defineProps({
 	tick: { type: Number, default: 0 },
 	// the agent has at least one run: View runs only shows then
 	hasRuns: { type: Boolean, default: false },
+	// "Last run 9:00 am, done": the line under View runs
+	lastRun: { type: String, default: "" },
 });
 const emit = defineEmits(["ask", "view-runs", "practiced"]);
 

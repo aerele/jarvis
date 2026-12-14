@@ -45,68 +45,7 @@
 		</section>
 
 		<!-- Everything under Needs you: the tabs and their views. The panel fills it in. -->
-		<slot :has-runs="runs.length > 0" :open-runs="openRuns" />
-
-		<!-- The last 50 runs open in a Dialog (View runs), filtered by routine; a click opens the run. -->
-		<Dialog v-model="allOpen" :options="{ title: 'Runs', size: '3xl' }">
-			<template #body-content>
-				<Select
-					v-if="routineOptions.length > 2"
-					v-model="routineFilter"
-					class="mb-3"
-					:options="routineOptions"
-				/>
-				<ListView
-					class="!w-full"
-					:columns="COLUMNS"
-					:rows="shownRuns"
-					row-key="name"
-					:options="{
-						selectable: false,
-						onRowClick: open,
-						rowHeight: 48,
-						resizeColumn: false,
-						showTooltip: true,
-					}"
-				>
-					<template #default>
-						<ListHeader>
-							<ListHeaderItem v-for="c in COLUMNS" :key="c.key" :item="c" />
-						</ListHeader>
-						<ListRows />
-					</template>
-					<template #cell="{ column, row }">
-						<div class="text-base">
-							<Badge
-								v-if="column.key === 'status'"
-								variant="subtle"
-								:theme="runStatusTheme(row.status)"
-								:label="runStatusLabel(row.status)"
-							/>
-							<span
-								v-else-if="column.key === 'routine_title'"
-								class="flex items-center gap-2 text-ink-gray-8"
-							>
-								{{ row.routine_title || "Routine" }}
-								<Badge
-									v-if="row.trigger === 'dry_run'"
-									data-test-badge
-									variant="subtle"
-									theme="blue"
-									:label="runStartLabel('dry_run')"
-								/>
-							</span>
-							<span v-else-if="column.key === 'started_at'" class="text-ink-gray-7">
-								{{ timeAgo(row.started_at) || "-" }}
-							</span>
-							<span v-else class="text-ink-gray-7">{{
-								runDuration(row) || "-"
-							}}</span>
-						</div>
-					</template>
-				</ListView>
-			</template>
-		</Dialog>
+		<slot :has-runs="runs.length > 0" :last-run="lastRun" />
 
 		<RoutineRunDrawer
 			v-model="drawerOpen"
@@ -118,29 +57,18 @@
 </template>
 
 <script setup>
-// Needs you (runs held at an approval, one row each with a Review button) and the Runs Dialog
-// (the last 50 runs of this agent's routines, the caller's own, filtered by routine). Review or a
-// row opens the run in RoutineRunDrawer, which holds approve, reject, stop and retry. The run is
-// read again (get_run) before it opens, since a list row may lack the items to approve. The
-// default slot is everything under Needs you; it gets `hasRuns` and `openRuns` for the
-// View runs row of the routines card.
+// Needs you (runs held at an approval, one row each with a Review button). Review opens the run
+// in RoutineRunDrawer, which holds approve, reject, stop and retry. The run is read again
+// (get_run) before it opens, since a list row may lack the items to approve. The default slot is
+// everything under Needs you; it gets `hasRuns` and `lastRun` (the line under View runs). The
+// Runs view itself is AgentRunsView, in the panel.
 import { onMounted, ref, watch, computed } from "vue";
-import {
-	Badge,
-	Button,
-	Dialog,
-	ListHeader,
-	ListHeaderItem,
-	ListRows,
-	ListView,
-	Select,
-	toast,
-} from "frappe-ui";
+import { Button, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { setIfChanged } from "@/lib/sameData";
 import { errHtml } from "@/lib/errors";
-import { runDuration, runStartLabel, runStatusLabel, runStatusTheme } from "@/lib/agentRuns";
-import { formatDate, timeAgo } from "@/utils/datetime";
+import { lastRunLine } from "@/lib/agentRuns";
+import { formatDate } from "@/utils/datetime";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
 
 const props = defineProps({
@@ -149,35 +77,16 @@ const props = defineProps({
 	tick: { type: Number, default: 0 },
 });
 
-const COLUMNS = [
-	{ label: "Routine", key: "routine_title", width: "14rem" },
-	{ label: "Status", key: "status", width: "9rem" },
-	{ label: "Started", key: "started_at", width: "12rem" },
-	{ label: "Duration", key: "duration", width: "8rem" },
-];
-
 const runs = ref([]);
-const allOpen = ref(false);
 const drawerOpen = ref(false);
 const selected = ref(null);
-const routineFilter = ref("");
 
 const waiting = computed(() => runs.value.filter((r) => r.status === "waiting_approval"));
-const titleOf = (r) => r.routine_title || "Routine";
-const routineOptions = computed(() => [
-	{ label: "All routines", value: "" },
-	...[...new Set(runs.value.map(titleOf))].map((t) => ({ label: t, value: t })),
-]);
-const shownRuns = computed(() =>
-	routineFilter.value ? runs.value.filter((r) => titleOf(r) === routineFilter.value) : runs.value
+const WORD = { completed: "done", waiting_approval: "waiting", queued: "running" };
+const lastRun = computed(() =>
+	lastRunLine(runs.value.map((r) => ({ ...r, status: WORD[r.status] || r.status })))
 );
-
 const waitingSince = (d) => formatDate(d, "MMM D, h:mm A");
-
-function openRuns() {
-	routineFilter.value = "";
-	allOpen.value = true;
-}
 
 async function load() {
 	try {
@@ -190,7 +99,6 @@ async function load() {
 async function open(row) {
 	try {
 		selected.value = await api.getRun(row.name);
-		allOpen.value = false;
 		drawerOpen.value = true;
 	} catch (e) {
 		toast.error(errHtml(e));

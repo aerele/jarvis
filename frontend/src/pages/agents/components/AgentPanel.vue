@@ -3,6 +3,7 @@
 		<!-- The agent: a large avatar and its name centred, the gear at the
 		     top right, Share under the name for the owner. -->
 		<div
+			v-show="!runsOpen"
 			data-panel-head
 			class="relative flex shrink-0 flex-col items-center gap-2 px-5 pb-3 pt-6"
 		>
@@ -32,6 +33,7 @@
 		</div>
 
 		<AgentDraftSection
+			v-show="!runsOpen"
 			:agent="agent"
 			class="shrink-0 pb-3"
 			@updated="(a) => emit('updated', a)"
@@ -39,13 +41,14 @@
 
 		<!-- One scrollable column: Needs you, the Activity | Library switch, then the view. Both
 		     views stay mounted (v-show), so switching refetches nothing. -->
-		<div data-activity class="min-h-0 flex-1 overflow-y-auto">
+		<AgentRunsView v-if="runsOpen" :agent="agent" @back="runsOpen = false" />
+		<div v-show="!runsOpen" data-activity class="min-h-0 flex-1 overflow-y-auto">
 			<h2 class="sr-only">Activity</h2>
 			<div class="flex flex-col gap-6 px-5 pb-6 pt-3">
 				<!-- A shared person has runs too (their own copies of routines): the run view with
 				     its Approve and Reject must stay reachable for them. -->
 				<AgentRunsSection :key="'runs-' + agent.name" :agent="agent" :tick="tick">
-					<template #default="{ hasRuns, openRuns }">
+					<template #default="{ hasRuns, lastRun }">
 						<TabButtons
 							data-panel-tabs
 							class="w-full [&>div]:flex [&>div]:w-full"
@@ -63,8 +66,9 @@
 								:thread="thread"
 								:tick="tick"
 								:has-runs="hasRuns"
+								:last-run="lastRun"
 								@ask="(text) => emit('ask', text)"
-								@view-runs="openRuns"
+								@view-runs="runsOpen = true"
 								@practiced="reloadAgent"
 							/>
 							<AgentComputerSection :agent="agent" @setup="openComputerSettings" />
@@ -156,6 +160,7 @@ import AgentChangesList from "./AgentChangesList.vue";
 import AgentComputerSection from "./AgentComputerSection.vue";
 import AgentRoutinesSection from "./AgentRoutinesSection.vue";
 import AgentRunsSection from "./AgentRunsSection.vue";
+import AgentRunsView from "./AgentRunsView.vue";
 import AgentTelegramSection from "./AgentTelegramSection.vue";
 import AgentSettingsDialog from "./AgentSettingsDialog.vue";
 import AgentAccessDialog from "./AgentAccessDialog.vue";
@@ -181,6 +186,9 @@ useAgentRefresh(bump, { intervalMs: 30000 });
 
 // Activity (routines, computer, connections) or Library; the Library label carries its count.
 const tab = ref("activity");
+// the Runs view swaps the whole body (head, draft card and Activity) until Back
+const runsOpen = ref(false);
+watch(() => props.agent.name, () => (runsOpen.value = false));
 const libraryCount = ref(0);
 const tabButtons = computed(() => [
 	{ label: "Activity", value: "activity", class: "flex-1" },

@@ -230,3 +230,9 @@ export const deleteTemplate = (name) => post(TP + "delete_template", { name });
 export const exportTemplate = (name) => post(TP + "export_template", { name });
 // -> {name}. A Jarvis admin takes any template down.
 export const removeTemplate = (name) => post(TP + "remove_template", { name });
+// The Runs view of the agent panel. One row per run (caller's own): {name, routine, title, kind
+// "practice" | "live", status done|failed|running|waiting|stopped, started_at, duration_s, outcome}
+export const listRunView = (agent, limit = 50) => post("jarvis.agents.api_run_view.list_run_view", { agent, limit });
+// One run: the row plus headline, steps [{state ok|warn|wrong|running, label}], records [{doctype,
+// name, title, amount, status, url}], and for a failed run reason, made_nothing, fix {kind, app_connect}
+export const getRunView = (name) => post("jarvis.agents.api_run_view.get_run_view", { name });

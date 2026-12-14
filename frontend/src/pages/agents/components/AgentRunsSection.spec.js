@@ -97,21 +97,18 @@ describe("AgentRunsSection", () => {
 		expect(w.find(".drawer").attributes("data-run")).toBe("w1");
 	});
 
-	it("gives the slot hasRuns and openRuns: View runs opens the Runs Dialog with every run", async () => {
-		const many = Array.from({ length: 8 }, (_, i) => run("r" + i));
-		api.listAgentRuns.mockResolvedValue(many);
+	it("gives the slot hasRuns and the Last run line; no Runs Dialog is left", async () => {
+		api.listAgentRuns.mockResolvedValue([run("r1"), run("r2", "failed")]);
 		const w = mount(AgentRunsSection, {
 			props: { agent: { name: "a1" } },
 			slots: {
-				default: `<template #default="{ hasRuns, openRuns }"><button class="vr" :data-has="String(hasRuns)" @click="openRuns" /></template>`,
+				default: `<template #default="{ hasRuns, lastRun }"><i class="vr" :data-has="String(hasRuns)" :data-last="lastRun" /></template>`,
 			},
 		});
 		await flushPromises();
 		expect(w.find(".vr").attributes("data-has")).toBe("true");
+		expect(w.find(".vr").attributes("data-last")).toMatch(/^Last run .*, done$/);
 		expect(w.find(".dialog").exists()).toBe(false);
-		await w.find(".vr").trigger("click");
-		expect(w.find(".dialog h2").text()).toBe("Runs");
-		expect(w.findAll(".dialog .row")).toHaveLength(8);
 	});
 
 	it("hasRuns is false with no runs", async () => {
@@ -124,51 +121,6 @@ describe("AgentRunsSection", () => {
 		});
 		await flushPromises();
 		expect(w.find(".vr").attributes("data-has")).toBe("false");
-	});
-
-	it("filters the Runs Dialog by routine", async () => {
-		api.listAgentRuns.mockResolvedValue([
-			run("r1", "completed", { routine_title: "Daily" }),
-			run("r2", "completed", { routine_title: "Weekly" }),
-			run("r3", "failed", { routine_title: "Daily" }),
-		]);
-		const w = mount(AgentRunsSection, {
-			props: { agent: { name: "a1" } },
-			slots: {
-				default: `<template #default="{ openRuns }"><button class="vr" @click="openRuns" /></template>`,
-			},
-		});
-		await flushPromises();
-		await w.find(".vr").trigger("click");
-		const select = w.find(".dialog select.select");
-		expect([...select.findAll("option")].map((o) => o.text())).toEqual([
-			"All routines",
-			"Daily",
-			"Weekly",
-		]);
-		await select.setValue("Daily");
-		expect(w.findAll(".dialog .row").map((r) => r.attributes("data-name"))).toEqual([
-			"r1",
-			"r3",
-		]);
-		await select.setValue("");
-		expect(w.findAll(".dialog .row")).toHaveLength(3);
-	});
-
-	it("a row of the Runs Dialog closes it and opens the run", async () => {
-		api.listAgentRuns.mockResolvedValue([run("r1")]);
-		const w = mount(AgentRunsSection, {
-			props: { agent: { name: "a1" } },
-			slots: {
-				default: `<template #default="{ openRuns }"><button class="vr" @click="openRuns" /></template>`,
-			},
-		});
-		await flushPromises();
-		await w.find(".vr").trigger("click");
-		await w.find(".dialog .row").trigger("click");
-		await flushPromises();
-		expect(w.find(".dialog").exists()).toBe(false);
-		expect(w.find(".drawer").attributes("data-run")).toBe("r1");
 	});
 
 	it("reads the list again after the run view closes", async () => {

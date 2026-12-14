@@ -14,11 +14,14 @@ vi.mock("frappe-ui", async () => ({
 		template: `<div class="tab-buttons"><button v-for="b in buttons" :key="b.value" class="tab" :data-tab="b.value" :aria-selected="modelValue === b.value" @click="$emit('update:modelValue', b.value)">{{ b.label }}</button></div>`,
 	},
 }));
-const runsSection = vi.hoisted(() => ({ hasRuns: true, openRuns: vi.fn() }));
+const runsSection = vi.hoisted(() => ({ hasRuns: true }));
+vi.mock("./AgentRunsView.vue", () => ({
+	default: { emits: ["back"], template: "<div data-runs-view />" },
+}));
 vi.mock("./AgentRunsSection.vue", () => ({
 	default: {
 		template:
-			"<div data-section='runs'><slot :has-runs='runsSection.hasRuns' :open-runs='runsSection.openRuns' /></div>",
+			"<div data-section='runs'><slot :has-runs='runsSection.hasRuns' /></div>",
 		setup: () => ({ runsSection }),
 	},
 }));
@@ -161,11 +164,19 @@ describe("AgentPanel as one column with an Activity | Library switch", () => {
 		expect(w.find("[data-tab='library']").text()).toBe("Library 11");
 	});
 
-	it("hands the run count and View runs between the routines and the runs section", async () => {
+	it("View runs swaps the panel body for the Runs view and Back returns to the panel", async () => {
 		const w = mountPanel();
 		expect(w.find("[data-section='routines']").attributes("data-has-runs")).toBe("true");
+		expect(w.find("[data-runs-view]").exists()).toBe(false);
 		await w.find(".view-runs").trigger("click");
-		expect(runsSection.openRuns).toHaveBeenCalledTimes(1);
+		expect(w.find("[data-runs-view]").exists()).toBe(true);
+		expect(w.find("[data-panel-head]").element.style.display).toBe("none");
+		expect(w.find("[data-activity]").element.style.display).toBe("none");
+		w.findComponent("[data-runs-view]").vm.$emit("back");
+		await flushPromises();
+		expect(w.find("[data-runs-view]").exists()).toBe(false);
+		expect(w.find("[data-panel-head]").element.style.display).not.toBe("none");
+		expect(w.find("[data-activity]").element.style.display).not.toBe("none");
 	});
 
 	it("passes a sentence from New routine up to the frame", async () => {
