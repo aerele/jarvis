@@ -179,7 +179,15 @@ class TestReadJobPayloads(TestCase):
 					self.warning.assert_called_once_with("pcal2_key_list_invalid_job_binding")
 
 	def _stub_restricted_worker(self):
-		gate = SimpleNamespace(company=self.company, actor=self.user)
+		# run() checks the gate's build version and logs its ledger metrics.
+		gate = SimpleNamespace(
+			company=self.company,
+			actor=self.user,
+			build_version=42,
+			ledger_types=(),
+			ledger_withheld=(),
+			ledger_guard=None,
+		)
 		frappe.db.sql.return_value = [(0,)]
 		self.enterContext(patch.object(frappe, "set_user"))
 		self.enterContext(patch.object(restricted, "getdate", return_value=self.today))
