@@ -24,8 +24,9 @@ OPEN = ("open", "gate_failed")
 MAX_PARTS = 5  # one agent keeps a short, checkable list (build spec B10 budget)
 MAX_DAY_TEXT = 4000
 
-# Plain titles for the DocTypes a person works on most (accounts first, M-154).
-PART_TITLES = {
+# Everyday words a person may type for a DocType in "your day" (accounts first, M-154). Only for
+# matching her text: every screen shows the DocType's own name (owner rule 12-14).
+DAY_WORDS = {
 	"Purchase Invoice": "Supplier bills",
 	"Sales Invoice": "Customer invoices",
 	"Payment Entry": "Payments",
@@ -138,7 +139,7 @@ def propose_parts(name: str, day_text: str = "") -> dict:
 	ranked = sorted(activity.items(), key=lambda kv: -cint((kv[1] or {}).get("made")))
 	wanted = [dt for dt, a in ranked if cint((a or {}).get("made")) > 0]
 	words = text.lower()
-	for dt, title in PART_TITLES.items():
+	for dt, title in DAY_WORDS.items():
 		if dt not in wanted and (dt.lower() in words or title.lower() in words) and dt in activity:
 			wanted.append(dt)
 	have = {r.work_part for r in doc.work_parts}
@@ -342,7 +343,7 @@ def _ensure_part(user: str, doctype: str, activity: dict) -> str:
 			"doctype": PART,
 			"person": user,
 			"kind": "personal",
-			"title": _(PART_TITLES.get(doctype) or doctype),
+			"title": doctype,
 			"part_key": key,
 			"doctype_name": doctype,
 			"status": "draft" if evidence["made"] else "not_backed",
@@ -404,6 +405,11 @@ def _part_doctype(work_part: str) -> str:
 	return frappe.db.get_value(PART, work_part, "doctype_name") or ""
 
 
+def _is_custom(doctype: str) -> bool:
+	"""A DocType made on this site (Customize / DocType "custom"), shown with a Custom tag."""
+	return bool(frappe.db.exists("DocType", doctype) and frappe.get_meta(doctype).custom)
+
+
 def _part_view(work_part: str, included: int) -> dict:
 	part = frappe.get_doc(PART, work_part)  # child rows needed; nothing saved
 	return {
@@ -412,6 +418,7 @@ def _part_view(work_part: str, included: int) -> dict:
 		"title": part.title,
 		"kind": part.kind,
 		"doctype": part.doctype_name,
+		"is_custom": _is_custom(part.doctype_name),
 		"status": part.status,
 		"flow_source": part.flow_source,
 		"workflow": part.workflow or "",
