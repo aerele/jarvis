@@ -46,7 +46,7 @@ def start(door: str = "page") -> dict:
 	return engine.view(engine.start(door))
 
 
-@frappe.whitelist(methods=["GET"])
+@frappe.whitelist(methods=["GET", "POST"])  # read only; the SPA calls with POST
 @require_jarvis_user
 def get(name: str) -> dict:
 	_begin()
@@ -138,7 +138,7 @@ def choose_template(name: str, template: str = "") -> dict:
 	return engine.choose_template(name, template)
 
 
-@frappe.whitelist(methods=["GET"])
+@frappe.whitelist(methods=["GET", "POST"])  # read only; the SPA calls with POST
 @require_jarvis_user
 def template_questions(name: str) -> list:
 	_begin()
@@ -197,7 +197,7 @@ def practice_start(agent: str) -> dict:
 	return practice_mod.start(agent)
 
 
-@frappe.whitelist(methods=["GET"])
+@frappe.whitelist(methods=["GET", "POST"])  # read only; the SPA calls with POST
 @require_jarvis_user
 def practice(agent: str) -> dict:
 	_begin()
