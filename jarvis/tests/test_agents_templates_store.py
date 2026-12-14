@@ -217,6 +217,11 @@ AGENT_CASES = (
 		None,
 	),
 	(
+		("work_parts", "needs_practice", "practice_json"),
+		{"needs_practice": 1, "practice_json": '{"routines": [{"routine": "zz-practice-routine"}]}'},
+		None,
+	),
+	(
 		(
 			"schedule_enabled",
 			"schedule_frequency",
