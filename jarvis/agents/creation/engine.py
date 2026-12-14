@@ -238,8 +238,6 @@ def set_flow(name: str, work_part: str, transitions: list[dict]) -> dict:
 		t = given.get(row.transition_key) or {}
 		if t.get("agent_may") in AGENT_MAY:
 			row.agent_may = t["agent_may"]
-		if isinstance(t.get("approver"), str):
-			_check_approver(t["approver"].strip())
 		for field in ("who", "condition", "approver"):
 			if isinstance(t.get(field), str):
 				row.set(field, t[field].strip()[:280])
@@ -528,15 +526,6 @@ def approver_label(approver: str) -> str:
 	if approver != frappe.session.user and not api_agents.is_user_target(approver):
 		return approver
 	return frappe.db.get_value("User", approver, "full_name") or approver
-
-
-def _check_approver(approver: str) -> None:
-	"""A user id as approver must be someone she may name (the people the pickers list)."""
-	from jarvis.agents import api_agents
-
-	if approver and approver != frappe.session.user and frappe.db.exists("User", approver):
-		if not api_agents.is_user_target(approver):
-			frappe.throw(_("You cannot name {0} as an approver.").format(approver))
 
 
 def _all_flows_set(doc) -> bool:

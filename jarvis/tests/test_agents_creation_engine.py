@@ -499,15 +499,22 @@ class TestApproverDefault(CreationCase):
 		self.assertTrue(self.gate_items(setup)["G7"])
 
 
-	def test_an_approver_who_is_not_a_person_she_may_name_is_refused_and_never_named(self):
-		"""A user id typed as approver must not turn into that person's full name."""
+	def test_an_approver_who_is_not_a_person_she_may_name_is_kept_as_text_and_never_named(self):
+		"""A user id typed as approver stays plain text: no refusal that tells it exists, no full name."""
 		setup, part = self.bill_setup()
 		_ensure_user("ac-nobody@example.com", [])  # no Jarvis role: not a pickable person
 		frappe.db.set_value("User", "ac-nobody@example.com", "first_name", "Secret Name")
-		with _as(OWNER), self.assertRaises(frappe.ValidationError):
-			engine.set_flow(setup.name, part, [{"key": KEY, "agent_may": "prepare", "approver": "ac-nobody@example.com"}])
-		with _as(OWNER):
-			self.assertEqual(engine.approver_label("ac-nobody@example.com"), "ac-nobody@example.com")
+		seen = {}
+		for approver in ("ac-nobody@example.com", "ac-made-up@example.com"):
+			with _as(OWNER):
+				view = engine.set_flow(setup.name, part, [{"key": KEY, "agent_may": "prepare", "approver": approver}])
+			step = next(t for t in view["parts"][0]["transitions"] if t["key"] == KEY)
+			seen[approver] = step
+			self.assertEqual((step["approver"], step["approver_label"]), (approver, approver))
+		self.assertEqual(
+			{k: v for k, v in seen["ac-nobody@example.com"].items() if k not in ("approver", "approver_label")},
+			{k: v for k, v in seen["ac-made-up@example.com"].items() if k not in ("approver", "approver_label")},
+		)
 
 
 class TestChatOnlyGoLive(CreationCase):
