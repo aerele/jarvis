@@ -26,6 +26,9 @@
 				}}
 			</p>
 			<p>
+				{{ __("Items of a customer or supplier that you cannot open are not shown.") }}
+			</p>
+			<p>
 				<strong>{{ __("Net Difference:") }}</strong>
 				{{
 					__(

@@ -71,6 +71,17 @@ def has_native_field_masks() -> bool:
 	return frappe.get_meta("DocField").has_field("mask")
 
 
+def masked_at_unreadable_level(meta, fieldnames, *, user=None) -> bool:
+	"""Check whether any named field has a native mask that applies to the actor."""
+	access = (
+		meta.get_permlevel_access("mask") if user is None else meta.get_permlevel_access("mask", user=user)
+	)
+	levels = set(access)
+	return any(
+		df.get("mask") and df.fieldname in fieldnames and df.permlevel not in levels for df in meta.fields
+	)
+
+
 # The built-in reader copies or narrows the logic of these upstream functions, so each one is pinned by the
 # hash of the source it was audited against. Names are fully qualified (module path, then attribute path).
 # 16: ERPNext 16.55.0 (8e10a348) and version-16 head 16.60.0 (886ab6ae, 2026-11-17) have the same source for
