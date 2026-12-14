@@ -257,6 +257,10 @@ class TestOffRowsAndLiveAddTo(PracticeCase):
 	def setUp(self):
 		super().setUp()
 		self._start(patch("jarvis.agents.agent_apps.connected_apps", return_value=[{"key": "gmail"}]))
+		# the step check reads the connector's allowed actions and test: the sign-in is what these tests assume
+		for target in ("jarvis.connectors.broker.is_safe_read", "jarvis.connectors.broker.has_passed_test"):
+			self._start(patch(target, return_value=True))
+		self._start(patch("jarvis.connectors.policy.argument_error", return_value=None))
 		if not frappe.db.exists("Jarvis Connector", {"key": "gmail"}):  # an agent can only hold an app that exists
 			frappe.get_doc(
 				{
