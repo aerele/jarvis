@@ -133,7 +133,7 @@ def set_default_country_code(code: str = "") -> dict:
 	return {"default_country_code": digits}
 
 
-@frappe.whitelist(methods=["GET", "POST"])
+@frappe.whitelist(methods=["POST"])
 def prepare_send(doctype: str, name: str) -> dict:
 	"""Everything the Send dialog needs: who to message, which templates, suggested values."""
 	send.check_access(doctype, name)
