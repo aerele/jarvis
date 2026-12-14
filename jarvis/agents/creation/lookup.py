@@ -87,7 +87,7 @@ def _activity_one(dt: str, user: str, since) -> dict:
 
 def _count(dt: str, filters: list) -> int:
 	"""One permission-checked ``count(name)`` query."""
-	rows = frappe.get_list(dt, filters=filters, fields=["count(name) as n"])
+	rows = frappe.get_list(dt, filters=filters, fields=[{"COUNT": "name", "as": "n"}])
 	return int(rows[0].n) if rows else 0
 
 
@@ -96,7 +96,7 @@ def _group(dt: str, filters: list, field: str, top: int | None = None) -> dict:
 	rows = frappe.get_list(
 		dt,
 		filters=filters,
-		fields=[field, "count(name) as n"],
+		fields=[field, {"COUNT": "name", "as": "n"}],
 		group_by=field,
 		order_by="n desc",
 		limit_page_length=top or 0,
