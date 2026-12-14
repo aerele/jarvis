@@ -122,8 +122,32 @@ def delete_routine(name: str, *, owner: str) -> None:
 	if run_in_progress([name]):
 		frappe.throw(_(IN_PROGRESS))
 	delete_runs(name, owner)
+	_unlink_creation(name)
 	# system context: owner checked by the caller and again by _owned; Jarvis User has no write role on purpose
 	frappe.delete_doc("Jarvis Routine", name, ignore_permissions=True)
+
+
+def _unlink_creation(routine: str) -> None:
+	"""Clear what the creation flow keeps about a routine, so its delete is not blocked as a
+	link: the work part row that names it and its entry in the agent's practice list."""
+	import json
+
+	# system context: the routine is the caller's own (checked by _owned); child rows and the
+	# practice list are the maker's bookkeeping about it.
+	frappe.db.set_value("Jarvis User Agent Work Part", {"routine": routine}, "routine", None, update_modified=False)
+	agent = frappe.db.get_value("Jarvis Routine", routine, "agent")
+	raw = frappe.db.get_value("Jarvis User Agent", agent, "practice_json") if agent else None
+	if not raw:
+		return
+	try:
+		data = json.loads(raw)
+	except ValueError:
+		return
+	rows = data.get("routines") if isinstance(data, dict) else None
+	if not rows or not any(isinstance(r, dict) and r.get("routine") == routine for r in rows):
+		return
+	data["routines"] = [r for r in rows if not (isinstance(r, dict) and r.get("routine") == routine)]
+	frappe.db.set_value("Jarvis User Agent", agent, "practice_json", json.dumps(data), update_modified=False)
 
 
 def run_in_progress(routines: list[str]) -> bool:

@@ -546,3 +546,19 @@ class TestRealDryRun(CreationCase):
 		self.assertNotIn("Prepare the changes", " ".join(detail))
 		self.assertEqual(detail[-1], "Email each reminder: stopped before send")
 		self.assertEqual(detail[:-1], card[:-1])
+
+
+class TestDeleteCreationMadeAgent(PracticeCase):
+	def test_deleting_an_agent_made_by_creation_and_practised_removes_its_routines_and_links(self):
+		"""The work part row names the routine, so the routine delete used to fail as a linked doc."""
+		agent = self.made_agent()
+		routines = self.routines(agent)
+		self.assertTrue(routines)
+		self.assertTrue(frappe.db.exists("Jarvis User Agent Work Part", {"parent": agent, "routine": routines[0]}))
+		with _as(OWNER):
+			practice.start(agent)
+			api_agents.delete_agent(agent)
+		self.assertFalse(frappe.db.exists(DOCTYPE, agent))
+		self.assertFalse(frappe.db.exists("Jarvis Routine", {"agent": agent}))
+		self.assertFalse(frappe.db.exists("Jarvis Routine Run", {"routine": ["in", routines]}))
+		self.assertFalse(frappe.db.exists("Jarvis Agent Setup", {"agent": agent}))
