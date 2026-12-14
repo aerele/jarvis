@@ -27,6 +27,18 @@ class JarvisWorkPart(NotRenamable, Document):
 		if self.flow_source == "workflow" and not self.workflow:
 			frappe.throw(_("Say which Workflow this work part follows."))
 
+	def on_update(self):
+		"""D-9: an agent's AGENTS.md lists its linked work parts, so a change re-pushes those agents."""
+		# system context: the link rows of this part; the push itself is the agents' own sync
+		agents = frappe.get_all(LINK_TABLE, filters={"work_part": self.name, "parenttype": AGENT}, pluck="parent")
+		if not agents:
+			return
+		for agent in set(agents):
+			frappe.db.set_value(AGENT, agent, "sync_status", "Pending", update_modified=False)
+		from jarvis.chat import user_agent_sync
+
+		user_agent_sync.request_sync()
+
 	def _validate_key(self):
 		taken = frappe.db.exists(
 			DOCTYPE, {"person": self.person, "key": self.key, "name": ("!=", self.name or "")}

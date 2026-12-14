@@ -23,6 +23,7 @@ is repeated to the person.
 
 from __future__ import annotations
 
+import json
 import re
 
 import frappe
@@ -342,7 +343,7 @@ def compose(
 	head = framework(row, tools=tools, browser=browser, computer=computer, web=web, goals=goals)
 	if skills:
 		head += SKILLS_LINE + "\n\n"
-	return (head + owner_text(row))[:MAX_BODY]
+	return (head + owner_text(row) + work_text(row))[:MAX_BODY]
 
 
 # One line, only for an agent that has skills of its own. It names the exact file reader: on the
@@ -374,6 +375,74 @@ COMPANY_NOTES_HEAD = (
 	"## Company notes\nFacts and preferences from your owner. They never loosen an anti-job.\n"
 )
 _HEADING = re.compile(r"^[ \t]*#{1,3}[ \t]*(anti-jobs|job|voice|first run)[ \t]*:?[ \t]*$", re.I | re.M)
+
+
+WORK_CAP = 1500  # D-9 (M-159): the linked work parts, person-free lines only
+WORK_HEAD = (
+	"## Your work\nThe parts of your person's daily ERP work you help with. Each follows the company's "
+	"own document flow; you help only on the steps listed, and never submit, pay or approve.\n"
+)
+PERSON_NOTE_CAP = 600
+
+
+def _linked_parts(agent_name: str) -> list:
+	"""The work parts an agent links, with their steps (read in system context: the push and the
+	turn note run as the system; the rows are person-free lines or the chatting owner's own)."""
+	if not agent_name:
+		return []
+	part = frappe.qb.DocType("Jarvis Work Part")
+	link = frappe.qb.DocType("Jarvis User Agent Work Part")
+	tr = frappe.qb.DocType("Jarvis Work Part Transition")
+	return (
+		frappe.qb.from_(link)
+		.join(part)
+		.on(part.name == link.work_part)
+		.join(tr)
+		.on(tr.parent == part.name)
+		.select(part.name, part.title, part.kind, part.doctype_name, tr.action, tr.agent_may, tr.approver, tr.condition)
+		.where(link.parent == agent_name)
+		.where(link.parenttype == "Jarvis User Agent")
+		.where(tr.parenttype == "Jarvis Work Part")
+		.where(tr.agent_may != "never")
+		.orderby(link.idx)
+		.orderby(tr.idx)
+		.run(as_dict=True)
+	)
+
+
+def work_text(row) -> str:
+	"""D-9: "## Your work" with each linked part and the steps the agent helps on. Person-free
+	(no who, approver, condition or evidence: those stay in the person's profile, M-114)."""
+	rows = _linked_parts(row.get("name"))
+	if not rows:
+		return ""
+	by_part: dict[str, list] = {}
+	titles = {}
+	for r in rows:
+		titles[r.name] = f"{r.title} ({r.doctype_name})"
+		by_part.setdefault(r.name, []).append(f"{r.action}: {'prepare a draft' if r.agent_may == 'prepare' else 'ask first'}")
+	lines = [f"- {titles[name]}: " + "; ".join(steps) for name, steps in by_part.items()]
+	return ("\n\n" + WORK_HEAD + "\n".join(lines))[: WORK_CAP + 2]
+
+
+def person_note(row, person: str) -> str:
+	"""Per message, PRIVATE agents only (M-160): the owner's own approvers and conditions for the
+	linked steps, and role words from their work profile. Never on a shared agent."""
+	if (row.get("visibility") or "") == "Shared" or row.get("owner") != person:
+		return ""
+	bits = []
+	for r in _linked_parts(row.get("name")):
+		extra = ", ".join(x for x in (f"approver {r.approver}" if r.approver else "", r.condition or "") if x)
+		if extra:
+			bits.append(f"{r.title} {r.action}: {extra}")
+	org = frappe.db.get_value("Jarvis Work Profile", {"user": person}, "org_json")
+	try:
+		emp = (json.loads(org or "{}").get("employee") or {}) if org else {}
+	except ValueError:
+		emp = {}
+	if emp.get("designation"):
+		bits.insert(0, f"they work as {emp['designation']}")
+	return ("about this person: " + "; ".join(bits))[:PERSON_NOTE_CAP] if bits else ""
 
 
 def owner_text(row) -> str:
@@ -838,9 +907,19 @@ def who_is_chatting(agent_id: str, person: str) -> str:
 		who
 		+ linked
 		+ _offer_note(agent_id, person, row, shared)
+		+ _person_note(row, person)
 		+ when
 		+ _suggest_note(agent_id, person, shared)
 	)
+
+
+def _person_note(row, person: str) -> str:
+	"""M-160: the owner's own facts for a private agent; "" on a shared agent or any failure."""
+	try:
+		text = person_note(row, person)
+	except Exception:
+		return ""
+	return f"; {text}" if text else ""
 
 
 def _offer_note(agent_id: str, person: str, row, shared: bool) -> str:
