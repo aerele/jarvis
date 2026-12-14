@@ -44,9 +44,14 @@ const options = computed(() => {
 	const q = query.value.trim().toLowerCase();
 	const first = (c) => (q && c.country.toLowerCase().startsWith(q) ? 0 : 1);
 	const sorted = [...dialable.value].sort((a, b) => first(a) - first(b));
-	return [{ label: "No default", value: NONE }, ...sorted.map((c) => ({ label: c.country, value: valueOf(c) }))];
+	return [
+		{ label: "No default", value: NONE },
+		...sorted.map((c) => ({ label: c.country, value: valueOf(c) })),
+	];
 });
-const codes = computed(() => Object.fromEntries(dialable.value.map((c) => [valueOf(c), `+${c.code}`])));
+const codes = computed(() =>
+	Object.fromEntries(dialable.value.map((c) => [valueOf(c), `+${c.code}`]))
+);
 
 const selectedValue = computed(() => {
 	const c = props.countries.find((x) => x.country === props.modelValue);

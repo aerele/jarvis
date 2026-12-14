@@ -25,7 +25,9 @@ def ensure_opt_in_field() -> None:
 	"""
 	if frappe.db.exists("Custom Field", {"dt": "Contact", "fieldname": FIELD}):
 		return
-	field = frappe.get_doc({"doctype": "Custom Field", "dt": "Contact", "is_system_generated": 1, **_DEFINITION})
+	field = frappe.get_doc(
+		{"doctype": "Custom Field", "dt": "Contact", "is_system_generated": 1, **_DEFINITION}
+	)
 	field.flags.ignore_validate = True
 	field.insert(ignore_permissions=True)
 

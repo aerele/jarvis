@@ -12,6 +12,8 @@ KEY = "jarvis_whatsapp_connected"
 def extend_bootinfo(bootinfo) -> None:
 	try:
 		if frappe.session.user != "Guest":
-			bootinfo[KEY] = bool(frappe.db.get_single_value("Jarvis WhatsApp Settings", "connected", cache=True))
+			bootinfo[KEY] = bool(
+				frappe.db.get_single_value("Jarvis WhatsApp Settings", "connected", cache=True)
+			)
 	except Exception:
 		bootinfo[KEY] = False
