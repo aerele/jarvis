@@ -29,6 +29,12 @@ SETTINGS_DT = "Jarvis WhatsApp Settings"
 _NOT_SENT = (AdminAuthError, AdminRateLimitedError, AdminRejectedError)
 _UNCERTAIN_CODES = {"SendInFlight", "OutcomeUnknown", "Unavailable"}
 _PLACEHOLDER = re.compile(r"\{\{(\d+)\}\}")
+
+
+class WhatsAppOutcomeUnknown(frappe.ValidationError):
+	"""The message may have gone out. The Desk dialog closes on it instead of offering Send
+	again, because a second Send would be a new message with a new key."""
+
 _MAX_PARAM_LEN = 1000
 # A one-page PDF for test sends of templates with a document header.
 SAMPLE_PDF = (
@@ -157,7 +163,10 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 	except Exception:
 		# No answer: the message may have gone out. Leave it Queued.
 		frappe.log_error(title="whatsapp send: no answer from admin")
-		frappe.throw(_("WhatsApp did not confirm the message. Check its status before sending it again."))
+		frappe.throw(
+			_("WhatsApp did not confirm the message. Check its status before sending it again."),
+			exc=WhatsAppOutcomeUnknown,
+		)
 	frappe.db.set_value(MESSAGE_DT, message, {"status": "Sent", "wamid": reply["wamid"]})
 	frappe.db.commit()
 	sync.apply_orphan(reply["wamid"])
@@ -166,9 +175,10 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 
 def _after_refusal(message: str, exc: Exception) -> dict:
 	code = getattr(exc, "code", "")
-	if code not in _UNCERTAIN_CODES:
-		frappe.db.set_value(MESSAGE_DT, message, {"status": "Failed", "error_code": code, "error_message": str(exc)[:300]})
-		frappe.db.commit()
+	if code in _UNCERTAIN_CODES:
+		frappe.throw(str(exc), exc=WhatsAppOutcomeUnknown)
+	frappe.db.set_value(MESSAGE_DT, message, {"status": "Failed", "error_code": code, "error_message": str(exc)[:300]})
+	frappe.db.commit()
 	frappe.throw(str(exc))
 
 

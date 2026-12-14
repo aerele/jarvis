@@ -25,7 +25,12 @@ vi.mock("frappe-ui", () => {
 	return {
 		Badge: plain("Badge"),
 		ErrorMessage: plain("ErrorMessage"),
-		FormControl: plain("FormControl", "input"),
+		Combobox: {
+			name: "Combobox",
+			props: ["options", "modelValue"],
+			emits: ["update:modelValue", "update:query"],
+			template: "<div class='combobox'>{{ (options.find((o) => o.value === modelValue) || {}).label }}</div>",
+		},
 		Button: {
 			name: "Button",
 			props: ["label", "variant", "theme", "loading"],
@@ -119,7 +124,7 @@ describe("WhatsAppPane", () => {
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
 		expect(wrapper.findAll('button[data-label="Send test"]')).toHaveLength(1);
-		expect(wrapper.text()).toContain("INVALID_FORMAT");
+		expect(wrapper.text()).toContain("Invalid format");
 		await button(wrapper, "Send test").trigger("click");
 		expect(wrapper.findComponent({ name: "WhatsAppTestDialog" }).props("template").name).toBe("ok_one");
 	});
@@ -135,10 +140,70 @@ describe("WhatsAppPane", () => {
 		expect(button(activeWrapper, "New template").exists()).toBe(true);
 	});
 
-	it("shows a load failure instead of an empty pane", async () => {
+	it("shows a load failure instead of an empty pane, and does not blame the server setup", async () => {
 		api.whatsappStatus.mockRejectedValue(new Error("boom"));
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
+		expect(wrapper.find(".err").text()).not.toBe("");
+		expect(wrapper.text()).not.toContain("isn't set up");
+	});
+
+	const withCountries = {
+		...active,
+		default_country_code: "1",
+		country_codes: [
+			{ country: "Canada", code: "1" },
+			{ country: "India", code: "91" },
+			{ country: "United States", code: "1" },
+		],
+	};
+	// The picker, driven through the Combobox it wraps. The click path itself was checked in a
+	// real browser inside the Settings dialog.
+	const shown = (wrapper) => wrapper.find(".combobox").text();
+	async function choose(wrapper, country) {
+		const box = wrapper.findComponent({ name: "Combobox" });
+		const option = box.props("options").find((o) => o.label === country);
+		box.vm.$emit("update:modelValue", option.value);
+		await flushPromises();
+	}
+
+	it("shows the main country for a code that several countries share", async () => {
+		api.whatsappStatus.mockResolvedValue(withCountries);
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		expect(shown(wrapper)).toBe("United States");
+	});
+
+	it("saves the code as soon as a country is picked, and keeps the country that was picked", async () => {
+		api.whatsappStatus.mockResolvedValue(withCountries);
+		api.whatsappSetCountryCode.mockResolvedValue({ default_country_code: "1" });
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		await choose(wrapper, "Canada");
+		expect(api.whatsappSetCountryCode).toHaveBeenCalledWith("1");
+		expect(shown(wrapper)).toBe("Canada");
+	});
+
+	it("finds a country by its code, and can remove the default", async () => {
+		api.whatsappStatus.mockResolvedValue(withCountries);
+		api.whatsappSetCountryCode.mockImplementation(async (code) => ({ default_country_code: code }));
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		await choose(wrapper, "India");
+		expect(api.whatsappSetCountryCode).toHaveBeenLastCalledWith("91");
+		expect(shown(wrapper)).toContain("India");
+		await choose(wrapper, "No default");
+		expect(api.whatsappSetCountryCode).toHaveBeenLastCalledWith("");
+		expect(shown(wrapper)).toContain("No default");
+	});
+
+	it("puts the old country back when saving fails", async () => {
+		api.whatsappStatus.mockResolvedValue(withCountries);
+		api.whatsappSetCountryCode.mockRejectedValue(new Error("nope"));
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		await choose(wrapper, "India");
+		expect(shown(wrapper)).toContain("United States");
 		expect(wrapper.find(".err").text()).not.toBe("");
 	});
 });

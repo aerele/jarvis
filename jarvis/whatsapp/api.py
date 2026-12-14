@@ -1,10 +1,13 @@
 """Whitelisted calls behind the /jarvis WhatsApp pane and the Desk "Send on WhatsApp" button."""
 
 import json
+from contextlib import contextmanager
 
 import frappe
+from frappe import _
 from frappe.utils import cint
 
+from jarvis.exceptions import AdminUnreachableError, AdminValidationError
 from jarvis.whatsapp import client, facts, presets, send, sync
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
@@ -21,12 +24,14 @@ def get_status() -> dict:
 	Meta itself is only asked when the user presses Refresh.
 	"""
 	frappe.only_for(_SETUP_ROLES)
-	data = sync.refresh_status()
+	with _admin_errors():
+		data = sync.refresh_status()
 	return {
 		**data,
 		"templates": _templates(),
 		"presets": presets.for_form(),
 		"default_country_code": frappe.db.get_single_value(SETTINGS_DT, "default_country_code") or "",
+		"country_codes": _country_codes(),
 		"last_error": _last_error(),
 	}
 
@@ -34,7 +39,8 @@ def get_status() -> dict:
 @frappe.whitelist(methods=["POST"])
 def refresh_templates() -> dict:
 	frappe.only_for(_SETUP_ROLES)
-	sync.refresh_templates()
+	with _admin_errors():
+		sync.refresh_templates()
 	return {"templates": _templates()}
 
 
@@ -42,8 +48,9 @@ def refresh_templates() -> dict:
 def create_template(spec: str) -> dict:
 	"""Submit a new template to Meta for review. Admin checks it against Meta's rules first."""
 	frappe.only_for(_SETUP_ROLES)
-	result = client.create_template(json.loads(spec))
-	sync.refresh_templates()
+	with _admin_errors():
+		result = client.create_template(json.loads(spec))
+		sync.refresh_templates()
 	return {**result, "templates": _templates()}
 
 
@@ -51,28 +58,32 @@ def create_template(spec: str) -> dict:
 def send_test(template: str, language: str, params: str, to: str) -> dict:
 	"""Send an approved template to a number, to see how it looks before using it with customers."""
 	frappe.only_for(_SETUP_ROLES)
-	return send.send_test(template=template, language=language, params=json.loads(params), to=to)
+	with _admin_errors():
+		return send.send_test(template=template, language=language, params=json.loads(params), to=to)
 
 
 @frappe.whitelist(methods=["POST"])
 def connect() -> dict:
 	frappe.only_for(_SETUP_ROLES)
-	return client.create_ticket()
+	with _admin_errors():
+		return client.create_ticket()
 
 
 @frappe.whitelist(methods=["POST"])
 def retry_setup(phone_number_id: str) -> dict:
 	frappe.only_for(_SETUP_ROLES)
-	result = client.retry_setup(phone_number_id)
-	sync.refresh_status()
+	with _admin_errors():
+		result = client.retry_setup(phone_number_id)
+		sync.refresh_status()
 	return result
 
 
 @frappe.whitelist(methods=["POST"])
 def disconnect(phone_number_id: str) -> dict:
 	frappe.only_for(_SETUP_ROLES)
-	result = client.disconnect(phone_number_id)
-	sync.refresh_status()
+	with _admin_errors():
+		result = client.disconnect(phone_number_id)
+		sync.refresh_status()
 	return result
 
 
@@ -140,6 +151,37 @@ def _history(doctype: str, name: str) -> list[dict]:
 		order_by="creation desc",
 		limit=10,
 	)
+
+
+@contextmanager
+def _admin_errors():
+	"""Show admin's refusal to the user instead of a bare server error.
+
+	Admin explains what to change, for example a template variable without an example.
+	Those exceptions are not Frappe's own, so without this the pane gets a 500 and no text.
+	"""
+	try:
+		yield
+	except AdminValidationError as exc:
+		frappe.throw(str(exc), title=_("WhatsApp"))
+	except AdminUnreachableError:
+		frappe.throw(_("Could not reach the Jarvis server. Try again in a minute."), title=_("WhatsApp"))
+
+
+def _country_codes() -> list[dict]:
+	"""Countries with their dialing code, for the default country code dropdown.
+
+	Several countries share a code (+1, +7), so the country name is the choice the user
+	sees and the digits are what is stored.
+	"""
+	from frappe.geo.country_info import get_all
+
+	rows = []
+	for country, info in get_all().items():
+		digits = "".join(ch for ch in str(info.get("isd") or "") if ch.isdigit())[:4]
+		if digits:
+			rows.append({"country": country, "code": digits})
+	return sorted(rows, key=lambda row: row["country"])
 
 
 def _last_error() -> str:
