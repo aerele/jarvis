@@ -1,34 +1,106 @@
 <template>
 	<div class="flex flex-col gap-4" data-step="check">
-		<div><Button label="Run the check" :loading="busy" @click="emit('check')" /></div>
-		<template v-if="gate">
-			<div class="rounded-xl bg-surface-gray-2">
-				<div v-for="c in hard" :key="c.id" class="flex items-center gap-3 px-4 py-3">
-					<FeatherIcon :name="c.ok ? 'check' : 'x'" class="size-4 shrink-0" :class="c.ok ? 'text-ink-green-3' : 'text-ink-red-3'" />
-					<span class="min-w-0 flex-1 text-base text-ink-gray-9">{{ c.words }}</span>
-					<Badge v-if="!c.ok" theme="red" label="Blocks" />
+		<p v-if="!gate" class="flex items-center gap-2 text-p-base text-ink-gray-7" data-checking>
+			<LoadingIndicator class="size-4" /> Checking everything.
+		</p>
+		<template v-else>
+			<p class="text-p-base text-ink-gray-7">
+				{{
+					blockers.length
+						? `${blockers.length === 1 ? "One thing" : blockers.length + " things"} to do before your agent can be made.`
+						: "Everything is ready. Check it, then create your agent."
+				}}
+			</p>
+			<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2" data-checks>
+				<div
+					v-for="(r, i) in blockers"
+					:key="r.id || i"
+					class="flex items-center gap-3 px-4 py-3"
+					data-blocker
+				>
+					<FeatherIcon name="alert-circle" class="size-4 shrink-0 text-ink-red-3" />
+					<span class="min-w-0 flex-1 text-base text-ink-gray-9">{{ text(r) }}</span>
+					<Button
+						v-if="r.app_connect"
+						variant="solid"
+						:label="`Connect ${r.app_connect.label}`"
+						:loading="busy"
+						@click="emit('connect', r.app_connect.app)"
+					/>
+					<Button v-else-if="r.step" label="Answer" @click="emit('goto', r.step)" />
 				</div>
-				<div v-for="c in fix" :key="c.id || c.words || c" class="flex items-center gap-3 px-4 py-3">
-					<FeatherIcon name="info" class="size-4 shrink-0 text-ink-gray-7" />
-					<span class="min-w-0 flex-1 text-base text-ink-gray-9">{{ c.words || c }}</span>
-					<Badge theme="blue" label="Fixed claim" />
+				<div v-for="(r, i) in passed" :key="r.id || i" class="flex items-center gap-3 px-4 py-3">
+					<FeatherIcon name="check" class="size-4 shrink-0 text-ink-green-3" />
+					<span class="min-w-0 flex-1 text-base text-ink-gray-9">{{ text(r) }}</span>
 				</div>
 			</div>
-			<div>
-				<Button variant="solid" label="Create agent" :disabled="!gate.passed" :loading="busy" @click="emit('create')" />
+
+			<div v-if="info.length" class="flex flex-col gap-2">
+				<div class="text-base font-medium text-ink-gray-9">What it will not do yet</div>
+				<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2" data-info>
+					<div v-for="(r, i) in info" :key="i" class="flex items-start gap-3 px-4 py-3">
+						<FeatherIcon name="info" class="mt-0.5 size-4 shrink-0 text-ink-gray-6" />
+						<div class="min-w-0">
+							<div v-if="r.title" class="text-base text-ink-gray-9">{{ r.title }}</div>
+							<div class="text-base text-ink-gray-8">{{ text(r) }}</div>
+						</div>
+					</div>
+				</div>
 			</div>
+
+			<div v-if="plan.length" class="flex flex-col gap-2">
+				<div class="flex items-center justify-between">
+					<span class="text-base font-medium text-ink-gray-9">Routines it will run</span>
+					<span class="text-p-sm text-ink-gray-7">Turn off what you do not want</span>
+				</div>
+				<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2" data-plan>
+					<div v-for="r in plan" :key="r.key" class="flex items-center gap-3 px-4 py-3" :data-routine="r.key">
+						<FeatherIcon name="clock" class="size-4 shrink-0 text-ink-gray-6" />
+						<div class="min-w-0 flex-1">
+							<div class="text-base text-ink-gray-9">{{ r.title }}</div>
+							<div v-if="r.doctype" class="text-p-sm text-ink-gray-7">{{ r.doctype }}</div>
+						</div>
+						<Select
+							v-if="(r.when_options || []).length"
+							class="w-44"
+							size="sm"
+							:options="r.when_options"
+							:modelValue="r.when"
+							:disabled="busy"
+							@update:modelValue="(v) => emit('plan', r.key, { when: v })"
+						/>
+						<Switch
+							:modelValue="!!r.enabled"
+							:disabled="busy"
+							:aria-label="`Run ${r.title}`"
+							@update:modelValue="(v) => emit('plan', r.key, { enabled: !!v })"
+						/>
+					</div>
+				</div>
+			</div>
+
+			<p class="text-p-sm text-ink-gray-7" data-next>
+				Next: it practises on your real records for about 2 minutes. Then you try it and put it live.
+			</p>
 		</template>
 	</div>
 </template>
 
 <script setup>
+// Step 6, Final check: blockers first (with Connect or Answer), what it will not do yet, and the
+// routines with a time and an on/off switch. Create lives in the dialog footer; it is off while
+// any blocker is left. Every field the backend adds late (info, plan, step, app_connect) is optional.
 import { computed } from "vue";
-import { Badge, Button, FeatherIcon } from "frappe-ui";
+import { Button, FeatherIcon, LoadingIndicator, Select, Switch } from "frappe-ui";
 
 const props = defineProps({ setup: { type: Object, required: true }, busy: Boolean });
-const emit = defineEmits(["check", "create"]);
+const emit = defineEmits(["connect", "goto", "plan"]);
 
 const gate = computed(() => (props.setup.gate && "passed" in props.setup.gate ? props.setup.gate : null));
 const hard = computed(() => (gate.value && gate.value.hard) || []);
-const fix = computed(() => (gate.value && gate.value.fix) || []);
+const blockers = computed(() => hard.value.filter((r) => r.ok !== true));
+const passed = computed(() => hard.value.filter((r) => r.ok === true));
+const info = computed(() => (gate.value && gate.value.info) || []);
+const plan = computed(() => props.setup.routine_plan || []);
+const text = (r) => r.message || r.words || (typeof r === "string" ? r : "");
 </script>

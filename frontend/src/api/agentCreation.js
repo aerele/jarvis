@@ -17,9 +17,10 @@ export const match = (name) => post("match", { name });
 export const chooseTemplate = (name, template) => post("choose_template", { name, template });
 export const templateQuestions = (name) => call(CR + "template_questions", { name });
 export const answer = (name, answers) => post("answer", { name, answers });
-export const dryRun = (name) => post("dry_run", { name });
-export const markDryRun = (name, work_part, verdict) =>
-	post("mark_dry_run", { name, work_part, verdict });
+// plan: [{key, when, enabled}], the routines the agent will run
+export const setPlan = (name, plan) => post("set_plan", { name, plan });
+// -> the url that signs the person in to `app`
+export const connectUrl = (name, app) => post("connect_app", { name, app });
 export const runGate = (name) => post("run_gate", { name });
 // -> {created, agent, agent_name, gate} or {created: false, gate, setup}
 export const create = (name) => post("create", { name });

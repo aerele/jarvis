@@ -4,93 +4,144 @@
 		:options="{ title: 'New agent', size: '3xl' }"
 		@update:modelValue="(v) => emit('update:modelValue', v)"
 	>
-		<template #body-content>
-			<div class="flex flex-col gap-4">
-				<!-- the step header: driven by the server step; earlier steps can be revisited -->
-				<div class="flex flex-wrap gap-1" data-steps>
-					<Button
-						v-for="(label, i) in STEPS"
-						:key="label"
-						size="sm"
-						:label="`${i + 1} ${label}`"
-						:variant="cur === i + 1 ? 'subtle' : 'ghost'"
-						:disabled="!setup || i + 1 > reached"
-						:data-step-tab="i + 1"
-						@click="cur = i + 1"
+		<template #body-header>
+			<div class="flex flex-col gap-3 pb-1" data-head>
+				<div class="flex items-center gap-3">
+					<AgentAvatar :avatar="look" size="md" :thinking="busy || creating" />
+					<div class="min-w-0 flex-1">
+						<h2 class="truncate text-lg font-semibold text-ink-gray-9">{{ title }}</h2>
+						<div class="text-p-sm text-ink-gray-7" data-step-name>{{ STEP_NAMES[cur - 1] }}</div>
+					</div>
+					<Button variant="ghost" icon="x" aria-label="Close" @click="emit('update:modelValue', false)" />
+				</div>
+				<div class="flex gap-1" role="progressbar" :aria-valuenow="cur" aria-valuemin="1" :aria-valuemax="6" data-bars>
+					<span
+						v-for="(n, i) in STEP_NAMES"
+						:key="n"
+						:title="n"
+						class="h-[3px] flex-1 rounded-full"
+						:class="i + 1 <= cur ? 'bg-ink-gray-9' : 'bg-outline-gray-2'"
+						:data-bar="i + 1 <= cur ? 'on' : 'off'"
 					/>
 				</div>
-
-				<p v-if="!setup && !error" class="text-p-base text-ink-gray-7">Getting ready.</p>
-				<template v-else-if="setup">
-					<StepReadYou v-if="cur === 1" :setup="setup" :busy="busy" @read="act(api.readYou, 2)" />
-					<StepDay
-						v-else-if="cur === 2"
-						:setup="setup"
-						:busy="busy"
-						@propose="(t) => act(api.proposeParts, 2, t)"
-						@next="onParts"
-					/>
-					<StepFlows v-else-if="cur === 3" :setup="setup" :busy="busy" @save="onFlows" />
-					<StepMatch
-						v-else-if="cur === 4"
-						:key="offers ? 'ready' : 'wait'"
-						:setup="setup"
-						:offers="offers"
-						:busy="busy"
-						@choose="(t) => act(api.chooseTemplate, 5, t)"
-					/>
-					<StepQuestions
-						v-else-if="cur === 5"
-						:key="questions.length"
-						:setup="setup"
-						:questions="questions"
-						:busy="busy"
-						@save="(a) => act(api.answer, 6, a)"
-						@invalid="(m) => (error = m)"
-					/>
-					<StepDryRun
-						v-else-if="cur === 6"
-						:setup="setup"
-						:busy="busy"
-						@rehearse="act(api.dryRun, 6)"
-						@mark="(p, v) => act(api.markDryRun, 6, p, v)"
-						@next="cur = 7"
-					/>
-					<StepCheck
-						v-else
-						:setup="setup"
-						:busy="busy"
-						@check="act(api.runGate, 7)"
-						@create="create"
-					/>
-				</template>
-				<ErrorMessage :message="error" />
 			</div>
 		</template>
+		<template #body-content>
+			<Transition name="cv-fade" mode="out-in">
+				<div
+					v-if="phase === 'building'"
+					key="build"
+					class="flex min-h-[420px] flex-col items-center justify-center gap-4"
+					data-building
+				>
+					<AgentAvatar :avatar="look" size="xl" thinking class="cv-grow" />
+					<div class="text-lg font-semibold text-ink-gray-9">{{ title }}</div>
+					<div class="flex items-center gap-2 text-p-base text-ink-gray-7">
+						<LoadingIndicator class="size-4" /> Making your agent
+					</div>
+				</div>
+				<div
+					v-else
+					key="steps"
+					class="flex min-h-[320px] flex-col gap-4 transition-opacity duration-150"
+					:class="creating ? 'pointer-events-none opacity-50' : ''"
+				>
+					<p v-if="!setup && !error" class="text-p-base text-ink-gray-7">Getting ready.</p>
+					<template v-else-if="setup">
+						<p v-if="resumeLine && cur === resumeStep" class="text-p-sm text-ink-gray-7" data-resume>
+							{{ resumeLine }}
+						</p>
+						<StepReadYou v-if="cur === 1" :setup="setup" :busy="busy" @read="act(api.readYou)" />
+						<StepDay
+							v-else-if="cur === 2"
+							ref="stepRef"
+							:setup="setup"
+							:busy="busy"
+							@propose="(t) => act(api.proposeParts, t)"
+							@save="onParts"
+						/>
+						<StepFlows v-else-if="cur === 3" :setup="setup" :busy="busy" @change="onFlow" />
+						<StepMatch
+							v-else-if="cur === 4"
+							ref="stepRef"
+							:setup="setup"
+							:offers="offers"
+							:questions="questions"
+							:busy="busy"
+							@choose="onChoose"
+							@save="onMatchSave"
+						/>
+						<StepQuestions
+							v-else-if="cur === 5"
+							ref="stepRef"
+							:setup="setup"
+							:busy="busy"
+							@save="onAnswer"
+							@invalid="(m) => (error = m)"
+						/>
+						<StepCheck
+							v-else
+							:setup="setup"
+							:busy="busy"
+							@connect="onConnect"
+							@goto="(s) => (cur = s)"
+							@plan="onPlan"
+						/>
+					</template>
+					<ErrorMessage :message="error" />
+				</div>
+			</Transition>
+		</template>
 		<template #actions>
-			<div class="-mx-6 -mb-1 flex justify-end gap-2 border-t border-outline-gray-1 px-6 pt-4">
-				<Button v-if="cur > 1" label="Back" @click="cur--" />
-				<Button label="Close" @click="emit('update:modelValue', false)" />
+			<div
+				class="-mx-6 -mb-1 flex items-center gap-2 border-t border-outline-gray-1 px-6 pt-4"
+				data-foot
+			>
+				<span class="text-p-sm text-ink-gray-7">
+					{{ failed ? "Your agent was not made." : "Saved. You can close and come back." }}
+				</span>
+				<span class="flex-1" />
+				<template v-if="phase !== 'building'">
+					<Button v-if="cur > 1" label="Back" :disabled="creating" @click="cur--" />
+					<Button
+						v-if="cur < 6"
+						variant="solid"
+						label="Next"
+						:loading="busy"
+						:disabled="!setup"
+						@click="next"
+					/>
+					<Button
+						v-else
+						variant="solid"
+						:label="failed ? 'Try again' : creating ? 'Creating' : 'Create agent'"
+						:loading="creating"
+						:disabled="!canCreate"
+						@click="create"
+					/>
+				</template>
 			</div>
 		</template>
 	</Dialog>
 </template>
 
 <script setup>
-// New agent: the setup flow in one Dialog. The server owns the setup row and its `step`; every
-// call below returns the setup view, and the dialog shows the step the server says (the person
-// can step back to an earlier one). Create asks the server, which runs the gate again.
-import { ref, watch } from "vue";
-import { Button, Dialog, ErrorMessage } from "frappe-ui";
+// New agent: the setup flow in one Dialog, 6 steps. The server owns the setup row and its `step`;
+// every call returns the setup view and the dialog shows what it says. Progress is saved per step,
+// so closing and coming back resumes. Create asks the server, which runs the gate again.
+import { computed, ref, watch } from "vue";
+import { Button, Dialog, ErrorMessage, LoadingIndicator } from "frappe-ui";
 import * as api from "@/api/agentCreation";
 import { errMessage } from "@/lib/errors";
+import { timeAgo } from "@/utils/datetime";
+import AgentAvatar from "./AgentAvatar.vue";
 import StepReadYou from "./setup/StepReadYou.vue";
 import StepDay from "./setup/StepDay.vue";
 import StepFlows from "./setup/StepFlows.vue";
 import StepMatch from "./setup/StepMatch.vue";
 import StepQuestions from "./setup/StepQuestions.vue";
-import StepDryRun from "./setup/StepDryRun.vue";
 import StepCheck from "./setup/StepCheck.vue";
+import { STEP_NAMES } from "./setup/steps";
 
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
@@ -101,32 +152,53 @@ const props = defineProps({
 });
 const emit = defineEmits(["update:modelValue", "created"]);
 
-const STEPS = ["Read you", "Your day", "Flows", "Match", "Questions", "Dry run", "Check"];
+const HOLD_MS = 600; // the grown face stays at least this long
+const LAST = STEP_NAMES.length;
 
 const setup = ref(null);
 const cur = ref(1);
-const reached = ref(1); // the furthest step the server has reached
+const resumeStep = ref(0);
 const offers = ref(null);
 const questions = ref([]);
+const stepRef = ref(null);
 const busy = ref(false);
+const creating = ref(false);
+const failed = ref(false);
+const phase = ref("steps"); // "steps" | "building"
 const error = ref("");
 
+const look = computed(() => {
+	const id = (setup.value && setup.value.identity) || {};
+	return { shape: id.avatar_shape || "circle", color: id.avatar_color || "" };
+});
+const title = computed(
+	() => (setup.value && setup.value.identity && setup.value.identity.agent_name) || "New agent"
+);
+const blockers = computed(() => {
+	const g = setup.value && setup.value.gate;
+	return g && "passed" in g ? (g.hard || []).filter((r) => r.ok !== true) : null;
+});
+const canCreate = computed(() => !!setup.value && blockers.value !== null && !blockers.value.length && !busy.value);
+const resumeLine = computed(() => {
+	if (!resumeStep.value || !setup.value) return "";
+	const saved = setup.value.modified ? `, saved ${timeAgo(setup.value.modified)}` : "";
+	return `You stopped at ${STEP_NAMES[resumeStep.value - 1]}${saved}`;
+});
+
 function take(res) {
-	if (!res || !res.parts) return;
-	setup.value = res;
-	reached.value = Math.min(Math.max(res.step || 1, reached.value, 1), 7);
+	if (res && res.parts) setup.value = res;
 }
+const fail = (e) => (error.value = errMessage(e));
 
 // One server call: busy while it runs, the server's words on a failure, the new view kept.
-async function act(fn, step, ...args) {
+async function act(fn, ...args) {
 	busy.value = true;
 	error.value = "";
 	try {
 		take(await fn(setup.value.name, ...args));
-		cur.value = step;
 		return true;
 	} catch (e) {
-		error.value = errMessage(e);
+		fail(e);
 		return false;
 	} finally {
 		busy.value = false;
@@ -138,13 +210,19 @@ async function open() {
 	offers.value = null;
 	questions.value = [];
 	error.value = "";
-	reached.value = 1;
+	phase.value = "steps";
+	creating.value = false;
+	failed.value = false;
+	resumeStep.value = 0;
 	try {
 		take(await api.start(props.door));
 		if (props.job && !setup.value.day_text) setup.value.day_text = props.job;
-		cur.value = Math.min(Math.max(setup.value.step || 1, 1), 7);
+		const step = Math.min(Math.max(setup.value.step || 1, 1), LAST);
+		cur.value = step;
+		if (step > 1) resumeStep.value = step;
+		else await enter(1);
 	} catch (e) {
-		error.value = errMessage(e);
+		fail(e);
 	}
 }
 
@@ -154,57 +232,147 @@ watch(
 	{ immediate: true }
 );
 
-// step 4 and 5 read their own data when they are shown
-watch(cur, async (step) => {
+// a step reads what it needs when it is shown
+async function enter(step) {
 	if (!setup.value) return;
+	error.value = "";
+	const p = setup.value.profile || {};
+	if (step === 1 && !p.looked_up_at) await act(api.readYou);
+	else if (step === 2 && !(setup.value.parts || []).length) await act(api.proposeParts, setup.value.day_text || "");
+	else if (step === 4) await loadOffers();
+	else if (step === 6) await act(api.runGate);
+}
+watch(cur, (s) => s !== 1 && enter(s));
+
+async function loadOffers() {
 	try {
-		if (step === 4 && !offers.value) {
+		if (!offers.value) {
 			const res = await api.match(setup.value.name);
 			offers.value = res.offers || { agents: [], templates: [] };
-		} else if (step === 5) {
-			questions.value = (await api.templateQuestions(setup.value.name)) || [];
 		}
+		if (setup.value.template) questions.value = (await api.templateQuestions(setup.value.name)) || [];
 	} catch (e) {
-		error.value = errMessage(e);
+		fail(e);
 	}
-});
-
-async function onParts(parts) {
-	if (await act(api.setParts, 3, parts)) offers.value = null;
 }
 
-// Each included part is saved in turn; then the match step opens.
-async function onFlows(list) {
-	busy.value = true;
+async function next() {
 	error.value = "";
-	try {
-		for (const f of list) take(await api.setFlow(setup.value.name, f.work_part, f.transitions));
+	if (cur.value === 3 && !(setup.value.parts || []).some((p) => p.included)) {
+		error.value = "Pick at least one part of your work first.";
+		return;
+	}
+	if (stepRef.value && stepRef.value.save) return stepRef.value.save();
+	cur.value++;
+}
+
+async function onParts(list) {
+	if (!list.some((p) => p.included)) return (error.value = "Tick at least one part of your work.");
+	if (await act(api.setParts, list)) {
 		offers.value = null;
-		cur.value = 4;
-	} catch (e) {
-		error.value = errMessage(e);
-	} finally {
-		busy.value = false;
+		cur.value = 3;
 	}
 }
+
+// A chooser change on step 3 is saved at once.
+async function onFlow(work_part, transitions) {
+	if (await act(api.setFlow, work_part, transitions)) offers.value = null;
+}
+
+async function onChoose(template) {
+	questions.value = [];
+	if (!(await act(api.chooseTemplate, template))) return;
+	try {
+		if (template) questions.value = (await api.templateQuestions(setup.value.name)) || [];
+	} catch (e) {
+		fail(e);
+	}
+}
+async function onMatchSave(answers) {
+	if (!Object.keys(answers).length || (await act(api.answer, answers))) cur.value = 5;
+}
+async function onAnswer(answers) {
+	if (await act(api.answer, answers)) cur.value = 6;
+}
+
+async function onPlan(key, change) {
+	const plan = (setup.value.routine_plan || []).map((r) => ({
+		key: r.key,
+		when: r.key === key && change.when !== undefined ? change.when : r.when,
+		enabled: r.key === key && change.enabled !== undefined ? change.enabled : !!r.enabled,
+	}));
+	// a routine off or moved can drop a blocker (its app), so the gate runs again
+	if (await act(api.setPlan, plan)) await act(api.runGate);
+}
+
+// Connect opens the sign-in in a new window; when this one gets the focus back, check again.
+async function onConnect(app) {
+	const win = window.open("", "_blank");
+	try {
+		const res = await api.connectUrl(setup.value.name, app);
+		const url = typeof res === "string" ? res : res && res.url;
+		if (win && url) win.location.href = url;
+		else if (url) window.open(url, "_blank");
+		window.addEventListener("focus", () => act(api.runGate), { once: true });
+	} catch (e) {
+		if (win) win.close();
+		fail(e);
+	}
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function create() {
-	busy.value = true;
+	creating.value = true;
+	failed.value = false;
 	error.value = "";
 	try {
 		const res = await api.create(setup.value.name);
-		if (res.created) {
-			emit("created", res.agent);
-			emit("update:modelValue", false);
-		} else {
+		if (!res.created) {
 			take(res.setup);
-			error.value = "The check did not pass. Fix what is marked Blocks.";
-			if (setup.value) setup.value.gate = res.gate;
+			if (setup.value && res.gate) setup.value.gate = res.gate;
+			failed.value = true;
+			error.value = "The check did not pass. Fix what is marked first.";
+			return;
 		}
+		phase.value = "building";
+		await wait(HOLD_MS);
+		emit("created", res.agent);
+		emit("update:modelValue", false);
 	} catch (e) {
-		error.value = errMessage(e);
+		failed.value = true;
+		phase.value = "steps";
+		fail(e);
 	} finally {
-		busy.value = false;
+		creating.value = false;
 	}
 }
 </script>
+
+<style scoped>
+.cv-fade-enter-active,
+.cv-fade-leave-active {
+	transition: opacity 150ms ease;
+}
+.cv-fade-enter-from,
+.cv-fade-leave-to {
+	opacity: 0;
+}
+.cv-grow {
+	animation: cv-grow 300ms ease-out;
+	transform: scale(1.6);
+}
+@keyframes cv-grow {
+	from {
+		transform: scale(1);
+	}
+	to {
+		transform: scale(1.6);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.cv-grow {
+		animation: none;
+	}
+}
+</style>

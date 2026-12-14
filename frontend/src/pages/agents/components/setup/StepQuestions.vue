@@ -4,61 +4,80 @@
 			<FormControl
 				type="text"
 				label="Name"
-				placeholder="e.g. Supplier bills"
+				placeholder="e.g. Accounts helper"
 				:modelValue="name"
 				@update:modelValue="(v) => (name = v)"
 			/>
 		</AgentLookFields>
-		<FormControl
-			type="textarea"
-			label="Things it must never do (one on each line)"
-			:rows="4"
-			:modelValue="never"
-			@update:modelValue="(v) => (never = v)"
-		/>
+
+		<div class="flex flex-col gap-2">
+			<div class="text-base font-medium text-ink-gray-9">It will never</div>
+			<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2" data-never>
+				<div v-for="(r, i) in never" :key="r" class="flex items-center gap-3 px-4 py-3">
+					<FeatherIcon name="x" class="size-4 shrink-0 text-ink-red-3" />
+					<span class="min-w-0 flex-1 text-base text-ink-gray-9">{{ r }}</span>
+					<Button variant="ghost" icon="trash-2" :aria-label="`Remove ${r}`" @click="never.splice(i, 1)" />
+				</div>
+				<div v-if="adding" class="flex items-center gap-2 px-4 py-3">
+					<FormControl
+						class="flex-1"
+						type="text"
+						placeholder="e.g. Email a supplier without asking you"
+						:modelValue="draft"
+						@update:modelValue="(v) => (draft = v)"
+						@keydown.enter="addRule"
+					/>
+					<Button label="Add" data-add-rule @click="addRule" />
+				</div>
+				<div v-else class="px-2 py-1">
+					<Button variant="ghost" label="Add a rule" @click="adding = true">
+						<template #prefix><FeatherIcon name="plus" class="size-4" /></template>
+					</Button>
+				</div>
+			</div>
+		</div>
+
 		<FormControl
 			type="checkbox"
-			label="I confirm the agent must never do these"
+			label="I confirm my agent must never do these."
 			:modelValue="confirmed"
 			@update:modelValue="(v) => (confirmed = !!v)"
 		/>
-		<FormControl
-			v-for="q in questions"
-			:key="q.key"
-			:type="q.type === 'choice' ? 'select' : q.type === 'yesno' ? 'checkbox' : q.type === 'number' ? 'number' : 'text'"
-			:label="q.text"
-			:options="(q.choices || []).map((c) => ({ label: String(c), value: c }))"
-			:modelValue="tmpl[q.key]"
-			@update:modelValue="(v) => (tmpl[q.key] = v)"
-		/>
-		<div><Button variant="solid" label="Next" :loading="busy" @click="save" /></div>
 	</div>
 </template>
 
 <script setup>
-import { reactive, ref } from "vue";
-import { Button, FormControl } from "frappe-ui";
+// Step 5, Name and rules: name, face and colour, the "It will never" list and its confirm.
+// The template's questions are on step 4 now. Next saves through `save()`.
+import { ref } from "vue";
+import { Button, FeatherIcon, FormControl } from "frappe-ui";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "@/lib/agentAvatar";
 import AgentLookFields from "../AgentLookFields.vue";
 
-const props = defineProps({
-	setup: { type: Object, required: true },
-	questions: { type: Array, default: () => [] },
-	busy: Boolean,
-});
+const props = defineProps({ setup: { type: Object, required: true }, busy: Boolean });
 const emit = defineEmits(["save", "invalid"]);
 
+const DEFAULT_NEVER = [
+	"Approve, submit or cancel a document",
+	"Make a payment final",
+	"Email a supplier without asking you",
+];
 const id = props.setup.identity || {};
 const ans = props.setup.answers || {};
 const name = ref(id.agent_name || "");
 const shape = ref(id.avatar_shape || AVATAR_SHAPES[0].value);
 const color = ref(id.avatar_color || AVATAR_COLORS[0].value);
-const never = ref((ans.never || []).join("\n"));
+const never = ref([...(ans.never || DEFAULT_NEVER)]);
 const confirmed = ref(!!ans.never_confirmed);
-const tmpl = reactive({ ...(ans.template || {}) });
-props.questions.forEach((q) => {
-	if (tmpl[q.key] === undefined && q.default !== undefined) tmpl[q.key] = q.default;
-});
+const adding = ref(false);
+const draft = ref("");
+
+function addRule() {
+	const r = draft.value.trim();
+	if (r && !never.value.includes(r)) never.value.push(r);
+	draft.value = "";
+	adding.value = false;
+}
 
 function save() {
 	if (!name.value.trim()) return emit("invalid", "Give your agent a name.");
@@ -66,9 +85,9 @@ function save() {
 		agent_name: name.value.trim(),
 		avatar_shape: shape.value,
 		avatar_color: color.value,
-		never: never.value.split("\n").map((s) => s.trim()).filter(Boolean),
+		never: never.value,
 		never_confirmed: confirmed.value,
-		...tmpl,
 	});
 }
+defineExpose({ save });
 </script>

@@ -1,0 +1,111 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
+
+const api = vi.hoisted(() => ({
+	start: vi.fn(),
+	readYou: vi.fn(),
+	proposeParts: vi.fn(),
+	setParts: vi.fn(),
+	setFlow: vi.fn(),
+	match: vi.fn(),
+	chooseTemplate: vi.fn(),
+	templateQuestions: vi.fn(),
+	answer: vi.fn(),
+	setPlan: vi.fn(),
+	connectUrl: vi.fn(),
+	runGate: vi.fn(),
+	create: vi.fn(),
+}));
+vi.mock("@/api/agentCreation", () => api);
+vi.mock("@/components/VoiceRecorder.vue", () => ({ default: { template: "<span />" } }));
+vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
+
+import AgentSetupDialog from "./AgentSetupDialog.vue";
+
+const part = {
+	work_part: "WP-1",
+	included: true,
+	title: "Purchase Invoice",
+	doctype: "Purchase Invoice",
+	evidence: { made: 4 },
+	transitions: [
+		{ key: "t1", state: "Draft", action: "Send", next_state: "Waiting", who: "You", agent_may: "prepare", approver: "", condition: "", readiness: "ready" },
+	],
+};
+const view = (extra = {}) => ({
+	name: "SU-1",
+	step: 6,
+	parts: [part],
+	profile: { looked_up_at: "x" },
+	identity: {},
+	answers: {},
+	gate: { passed: true, hard: [], info: [] },
+	routine_plan: [
+		{ key: "r1", title: "Draft Purchase Invoices", when: "09:00", when_options: [{ value: "09:00", label: "9:00 am" }], enabled: true },
+	],
+	...extra,
+});
+const mountIt = async (v) => {
+	api.start.mockResolvedValue(v);
+	api.runGate.mockResolvedValue(v);
+	const w = mount(AgentSetupDialog, { props: { modelValue: true } });
+	await flushPromises();
+	return w;
+};
+const createBtn = (w) => w.find("[data-label='Create agent']");
+
+beforeEach(() => {
+	Object.values(api).forEach((f) => f.mockReset());
+});
+
+describe("AgentSetupDialog final check", () => {
+	it("keeps Create off while a blocker is left, and Answer jumps to its step", async () => {
+		const v = view({ gate: { passed: false, hard: [{ id: "n", ok: false, message: "Name it", step: 5 }], info: [] } });
+		const w = await mountIt(v);
+		expect(createBtn(w).attributes("disabled")).toBeDefined();
+		await w.find("[data-label='Answer']").trigger("click");
+		expect(w.find("[data-step-name]").text()).toBe("Name and rules");
+	});
+
+	it("calls setPlan with enabled false when a routine is switched off", async () => {
+		const w = await mountIt(view());
+		expect(createBtn(w).attributes("disabled")).toBeUndefined();
+		api.setPlan.mockResolvedValue(view());
+		await w.find("[data-routine='r1'] input.toggle").setValue(false);
+		expect(api.setPlan).toHaveBeenCalledWith("SU-1", [{ key: "r1", when: "09:00", enabled: false }]);
+	});
+
+	it("emits created with the agent after the hold", async () => {
+		vi.useFakeTimers();
+		const w = await mountIt(view());
+		api.create.mockResolvedValue({ created: true, agent: "UA-1" });
+		await createBtn(w).trigger("click");
+		await vi.advanceTimersByTimeAsync(700);
+		expect(w.emitted("created")[0]).toEqual(["UA-1"]);
+		vi.useRealTimers();
+	});
+
+	it("stays open with the error and a Try again button when Create fails", async () => {
+		const w = await mountIt(view());
+		api.create.mockRejectedValue(new Error("boom"));
+		await createBtn(w).trigger("click");
+		await flushPromises();
+		expect(w.find(".err").exists()).toBe(true);
+		expect(w.find("[data-label='Try again']").exists()).toBe(true);
+	});
+});
+
+describe("AgentSetupDialog start from", () => {
+	it("shows the chosen template's questions below that template", async () => {
+		api.match.mockResolvedValue({ offers: { agents: [], templates: [{ template: "T1", name: "Accounts helper" }] } });
+		api.chooseTemplate.mockResolvedValue(view({ step: 4, template: "T1" }));
+		api.templateQuestions.mockResolvedValue([{ key: "co", text: "Which company?", type: "text" }]);
+		const w = await mountIt(view({ step: 4, template: "" }));
+		await flushPromises();
+		await w.find("[data-choice='template']").trigger("click");
+		await flushPromises();
+		const html = w.html();
+		expect(html.indexOf("Accounts helper")).toBeLessThan(html.indexOf("Which company?"));
+		expect(html.indexOf("Which company?")).toBeLessThan(html.indexOf("Start blank"));
+	});
+});

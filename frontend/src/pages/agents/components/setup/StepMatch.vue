@@ -1,46 +1,134 @@
 <template>
 	<div class="flex flex-col gap-4" data-step="match">
-		<div v-if="agents.length" class="rounded-xl bg-surface-gray-2 p-4" data-have>
-			<div class="mb-2 text-base font-medium text-ink-gray-9">You already have</div>
-			<div v-for="a in agents" :key="a.agent" class="text-p-base text-ink-gray-8">
-				{{ a.agent_name }}
-				<span class="text-ink-gray-6">({{ (a.doctypes || []).join(", ") }})</span>
-			</div>
+		<p class="text-p-base text-ink-gray-7">
+			Pick where your agent starts. You keep everything you set up so far.
+		</p>
+		<p v-if="!offers" class="flex items-center gap-2 text-p-base text-ink-gray-7">
+			<LoadingIndicator class="size-4" /> Looking for a good start.
+		</p>
+		<div v-else class="flex flex-col gap-2" role="radiogroup" aria-label="Start from">
+			<button
+				v-for="a in agents"
+				:key="a.agent"
+				type="button"
+				role="radio"
+				:aria-checked="pick === 'agent:' + a.agent"
+				class="choice"
+				:class="pick === 'agent:' + a.agent ? 'choice-on' : ''"
+				data-choice="agent"
+				@click="pick = 'agent:' + a.agent"
+			>
+				<div class="text-base font-medium text-ink-gray-9">Add to {{ a.agent_name }}</div>
+				<div class="text-p-sm text-ink-gray-7">
+					You already have this agent. It does {{ (a.doctypes || []).join(", ") }}.
+				</div>
+			</button>
+			<template v-for="(t, i) in templates" :key="t.template">
+				<button
+					type="button"
+					role="radio"
+					:aria-checked="pick === t.template"
+					class="choice"
+					:class="pick === t.template ? 'choice-on' : ''"
+					data-choice="template"
+					@click="choose(t.template)"
+				>
+					<div class="flex items-center gap-2">
+						<span class="text-base font-medium text-ink-gray-9">{{ t.name || t.template }}</span>
+						<Badge v-if="i === 0" theme="green" label="Best fit" />
+					</div>
+					<div v-if="t.description" class="text-p-sm text-ink-gray-7">{{ t.description }}</div>
+				</button>
+				<!-- the chosen template's questions sit right below it -->
+				<div
+					v-if="pick === t.template && questions.length"
+					class="flex flex-col gap-3 rounded-xl bg-surface-gray-2 p-4"
+					data-questions
+				>
+					<div class="text-base font-medium text-ink-gray-9">
+						{{ questions.length }} {{ questions.length === 1 ? "question" : "questions" }} from
+						{{ t.name || t.template }}
+					</div>
+					<FormControl
+						v-for="q in questions"
+						:key="q.key"
+						:type="kindOf(q)"
+						:label="q.text"
+						:options="(q.choices || []).map((c) => ({ label: String(c), value: c }))"
+						:modelValue="tmpl[q.key]"
+						@update:modelValue="(v) => (tmpl[q.key] = v)"
+					/>
+				</div>
+			</template>
+			<button
+				type="button"
+				role="radio"
+				:aria-checked="pick === ''"
+				class="choice"
+				:class="pick === '' ? 'choice-on' : ''"
+				data-choice="blank"
+				@click="choose('')"
+			>
+				<div class="text-base font-medium text-ink-gray-9">Start blank</div>
+				<div class="text-p-sm text-ink-gray-7">Only what you set up here.</div>
+			</button>
 		</div>
-		<div class="flex flex-col gap-2">
-			<div class="text-base font-medium text-ink-gray-9">Start from a template</div>
-			<div v-for="t in templates" :key="t.template" class="flex items-center gap-3">
-				<Button
-					class="!justify-start"
-					:variant="pick === key(t) ? 'subtle' : 'outline'"
-					:label="t.name || t.template"
-					@click="pick = key(t)"
-				/>
-			</div>
-			<Button
-				class="!justify-start"
-				:variant="pick === '' ? 'subtle' : 'outline'"
-				label="Start blank"
-				@click="pick = ''"
-			/>
-		</div>
-		<div><Button variant="solid" label="Next" :loading="busy" @click="emit('choose', pick)" /></div>
 	</div>
 </template>
 
 <script setup>
-import { computed, ref } from "vue";
-import { Button } from "frappe-ui";
+// Step 4, Start from: agents you already have, templates (the first is the best fit), or blank.
+// A chosen template's questions show right below it; Next saves the answers with `save()`.
+import { computed, reactive, ref, watch } from "vue";
+import { Badge, FormControl, LoadingIndicator } from "frappe-ui";
 
 const props = defineProps({
 	setup: { type: Object, required: true },
 	offers: { type: Object, default: null },
+	questions: { type: Array, default: () => [] },
 	busy: Boolean,
 });
-const emit = defineEmits(["choose"]);
+const emit = defineEmits(["choose", "save"]);
 
 const agents = computed(() => (props.offers && props.offers.agents) || []);
 const templates = computed(() => (props.offers && props.offers.templates) || []);
-const key = (t) => t.template;
 const pick = ref(props.setup.template || "");
+const tmpl = reactive({ ...((props.setup.answers || {}).template || {}) });
+watch(
+	() => props.questions,
+	(qs) =>
+		qs.forEach((q) => {
+			if (tmpl[q.key] === undefined && q.default !== undefined) tmpl[q.key] = q.default;
+		}),
+	{ immediate: true }
+);
+
+const kindOf = (q) =>
+	q.type === "choice" ? "select" : q.type === "yesno" ? "checkbox" : q.type === "number" ? "number" : "text";
+
+function choose(t) {
+	pick.value = t;
+	emit("choose", t);
+}
+function save() {
+	const answers = {};
+	props.questions.forEach((q) => tmpl[q.key] !== undefined && (answers[q.key] = tmpl[q.key]));
+	emit("save", answers);
+}
+defineExpose({ save });
 </script>
+
+<style scoped>
+.choice {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	text-align: left;
+	padding: 14px 16px;
+	border-radius: 12px;
+	background: var(--surface-gray-2, #f3f3f3);
+}
+.choice-on {
+	box-shadow: inset 0 0 0 1.5px var(--ink-gray-9, #171717);
+}
+</style>
