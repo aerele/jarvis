@@ -1812,6 +1812,21 @@ class TestItemRowFills(AllDoctypesCase):
 		fill = self._fills("Sales Invoice", items=self._rows(warehouse=self.wh))["items.0.cost_center"]
 		self.assertEqual(fill["value"], cc)
 
+	def test_row_fills_chain_warehouse_to_cost_center_in_one_pass(self):
+		if (
+			self.has_item_default
+			or self.has_company_warehouse_default
+			or self.has_company_cost_center_default
+		):
+			self.skipTest("the item or the company has a default warehouse or cost center (ERP wins)")
+		cc = _first("Cost Center", {"is_group": 0, "company": self.company})
+		self._need(cc)
+		self.found[("stock-itemgroup-warehouse", self.group)] = self.wh
+		self.found[("acct-cost-center-dimension", self.wh)] = cc
+		fills = self._fills("Sales Invoice", items=self._rows())
+		self.assertEqual(fills["items.0.warehouse"]["value"], self.wh)
+		self.assertEqual(fills["items.0.cost_center"]["value"], cc)
+
 	def test_uom_is_only_suggested(self):
 		uom = _first("UOM")
 		self.found[("stock-uom-conversion", self.group)] = uom
@@ -2014,63 +2029,6 @@ class TestSpecTable(FrappeTestCase):
 			draft_fills.spec_for("acct-party-tax-template", "Supplier.gst_category=Registered")[0],
 			"acct-party-tax-template:supplier",
 		)
-
-	def test_row_fills_chain_warehouse_to_cost_center_in_one_pass(self):
-		wh = _first("Warehouse", {"is_group": 0})
-		cc = _first("Cost Center", {"is_group": 0})
-		ig = _first("Item Group")
-		if not (wh and cc and ig):
-			self.skipTest("Need a Warehouse, Cost Center and Item Group")
-		p1 = self._jlp("stock-itemgroup-warehouse", ig, wh) if hasattr(self, "_jlp") else None
-		if p1 is None:
-			from jarvis.learning.executor import _pattern_key
-
-			# Only the engine may insert a pattern above Proposed; do as it does.
-			prev = frappe.flags.jarvis_pattern_engine
-			frappe.flags.jarvis_pattern_engine = True
-			self.addCleanup(setattr, frappe.flags, "jarvis_pattern_engine", prev)
-
-			doc1 = frappe.get_doc(
-				{
-					"doctype": JLP,
-					"pattern_key": _pattern_key("stock-itemgroup-warehouse", ig, None),
-					"detector_id": "stock-itemgroup-warehouse",
-					"domain": "stock",
-					"pattern_statement": f"{ig} usually {wh}",
-					"skill_draft": f"- {ig} -> {wh}",
-					"status": "Active",
-					"strength_band": "High",
-					"effective_sensitivity": "A",
-					"evidence": json.dumps({"antecedent": ig, "consequent": wh, "k": 10, "n_rows": 10}),
-				}
-			).insert(ignore_permissions=True)
-			doc2 = frappe.get_doc(
-				{
-					"doctype": JLP,
-					"pattern_key": _pattern_key("acct-cost-center-dimension", wh, None),
-					"detector_id": "acct-cost-center-dimension",
-					"domain": "accounts",
-					"pattern_statement": f"{wh} usually {cc}",
-					"skill_draft": f"- {wh} -> {cc}",
-					"status": "Active",
-					"strength_band": "High",
-					"effective_sensitivity": "A",
-					"evidence": json.dumps({"antecedent": wh, "consequent": cc, "k": 10, "n_rows": 10}),
-				}
-			).insert(ignore_permissions=True)
-			p1, p2 = doc1.name, doc2.name
-		else:
-			p2 = self._jlp("acct-cost-center-dimension", wh, cc)
-		res = draft_fills.fill_draft(
-			"Sales Invoice",
-			{"items": [{"item_group": ig}]},
-			user="Administrator",
-		)
-		filled_fields = {f["field"]: f["value"] for f in res["filled"]}
-		self.assertEqual(filled_fields.get("items.0.warehouse"), wh)
-		self.assertEqual(filled_fields.get("items.0.cost_center"), cc)
-		frappe.delete_doc(JLP, p1, force=True, ignore_permissions=True)
-		frappe.delete_doc(JLP, p2, force=True, ignore_permissions=True)
 
 	def test_erpnext_server_override_is_expired_not_changed(self):
 		from jarvis.learning.executor import _pattern_key
