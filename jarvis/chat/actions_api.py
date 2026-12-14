@@ -934,7 +934,7 @@ def apply_action(action: dict | str | None = None) -> dict:
 			verb,
 			name,
 			(a.get("message") or "").strip(),
-			pattern_filled=_pattern_filled if isinstance(pattern_fields, list) else None,
+			pattern_filled=_pattern_filled,
 		)
 
 	# Only the live draft can be applied (``jarvis.chat.live_draft``, the rule both apps draw

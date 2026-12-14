@@ -65,9 +65,10 @@ def get_draft_fills(
 def _parse(raw, default):
 	if isinstance(raw, str):
 		try:
-			return json.loads(raw or "null") or default
+			parsed = json.loads(raw or "null")
 		except ValueError:
 			return default
+		return parsed if parsed is not None else default
 	return raw if raw is not None else default
 
 
