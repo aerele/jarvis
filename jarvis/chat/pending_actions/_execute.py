@@ -378,7 +378,7 @@ def _dispatch(
 
 			fills = draft_fills.card_fills(row.get("card"))
 			with draft_fills.confirmed_fills_context(
-				fills, row.get("conversation"), (args or {}).get("values")
+				fills, row.get("conversation"), (args or {}).get("values"), row.get("creation")
 			):
 				# allow_risky: a human approved this row, so the write-risk guard admits
 				# the sensitive records its arguments name (and nothing else).
