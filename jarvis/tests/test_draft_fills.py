@@ -748,6 +748,92 @@ class TestQuietFailuresAreLogged(DraftFillsCase):
 		self.assertEqual(_parse(None, "d"), "d")
 
 
+class TestRecordAndSettleAreAllOrNothing(DraftFillsCase):
+	"""record_uses and _settle write several rows in a loop: a mid-loop failure
+	must undo the whole batch (a savepoint), not leave some fills tracked and
+	others not -- which would misread as "the user changed it" later."""
+
+	def test_a_failed_insert_leaves_no_use_rows_behind(self):
+		name = self._finding("sell-customer-payment-terms", self.customer, self.terms_a)
+		filled = [
+			{"pattern": name, "field": "payment_terms_template", "value": self.terms_a, "strong": True},
+			{"pattern": name, "field": "selling_price_list", "value": self.price_list, "strong": False},
+		]
+		real_insert = frappe.model.document.Document.insert
+		calls = []
+
+		def flaky_insert(self, *a, **kw):
+			if self.doctype != "Jarvis Pattern Use":
+				return real_insert(self, *a, **kw)  # not our row (e.g. Error Log itself)
+			calls.append(self.field)
+			if len(calls) == 2:
+				raise RuntimeError("boom on the second row")
+			return real_insert(self, *a, **kw)
+
+		with mock.patch.object(frappe.model.document.Document, "insert", flaky_insert):
+			draft_fills.record_uses("Sales Invoice", {"customer": self.customer}, filled, None)
+		self.assertEqual(len(calls), 2)  # the failure really did happen mid-loop
+		self.assertEqual(frappe.db.count("Jarvis Pattern Use", {"pattern": name}), 0)
+
+	def test_a_failed_settle_leaves_no_row_half_updated(self):
+		name = self._finding("sell-customer-payment-terms", self.customer, self.terms_a)
+		rows = [
+			frappe.get_doc(
+				{
+					"doctype": "Jarvis Pattern Use",
+					"user": "Administrator",
+					"pattern": name,
+					"ref_doctype": "Sales Invoice",
+					"party": self.customer,
+					"field": field,
+					"filled_value": self.terms_a,
+					"strong": 1,
+					"outcome": "Pending",
+				}
+			).insert(ignore_permissions=True)
+			for field in ("payment_terms_template", "selling_price_list")
+		]
+		doc = frappe._dict(
+			doctype="Sales Invoice",
+			name="SINV-TEST-0001",
+			owner="Administrator",
+			customer=self.customer,
+			payment_terms_template=self.terms_a,
+		)
+		real_set_value = frappe.db.set_value
+		calls = []
+
+		def flaky_set_value(doctype, name_, *a, **kw):
+			if doctype == "Jarvis Pattern Use":
+				calls.append(name_)
+				if len(calls) == 2:
+					raise RuntimeError("boom on the second row")
+			return real_set_value(doctype, name_, *a, **kw)
+
+		pairs = {(name, "payment_terms_template"), (name, "selling_price_list")}
+		with mock.patch.object(frappe.db, "set_value", side_effect=flaky_set_value):
+			with self.assertRaises(RuntimeError):
+				draft_fills._settle(doc, pairs, None)
+		self.assertEqual(len(calls), 2)  # the failure really did happen mid-loop
+		outcomes = {r.name: frappe.db.get_value("Jarvis Pattern Use", r.name, "outcome") for r in rows}
+		self.assertEqual(set(outcomes.values()), {"Pending"})  # neither row was left "Kept"/"Changed"
+
+	def test_a_deadlock_is_never_swallowed(self):
+		"""InnoDB's own rollback after a deadlock already dropped the whole
+		transaction: the document's own after_insert must see that, not a
+		caught-and-logged no-op that leaves the caller thinking it saved."""
+		doc = frappe._dict(doctype="Sales Invoice", name="SINV-TEST-0002", owner="Administrator")
+		doc.flags = {"jarvis_created": True}
+		prev = frappe.flags.jarvis_confirmed_fills
+		frappe.flags.jarvis_confirmed_fills = {"pairs": {("some-pattern", "some_field")}}
+		try:
+			with mock.patch.object(draft_fills, "_settle", side_effect=frappe.QueryDeadlockError("x")):
+				with self.assertRaises(frappe.QueryDeadlockError):
+					draft_fills.on_document_created(doc)
+		finally:
+			frappe.flags.jarvis_confirmed_fills = prev
+
+
 class TestSaveDefault(DraftFillsCase):
 	def test_writes_the_customer_default(self):
 		name = self._finding("sell-customer-payment-terms", self.customer, self.terms_a)

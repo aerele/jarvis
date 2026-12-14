@@ -1384,7 +1384,11 @@ def record_uses(
 	doctype: str, values: dict, filled: list, conversation: str | None, user: str | None = None
 ) -> None:
 	"""One ``Jarvis Pattern Use`` row per filled value on a parked card.
-	Best-effort: never raises."""
+	All or nothing (one failed insert must not leave some fills tracked and
+	others not, which would misread as "the user changed it"): a savepoint
+	around the whole loop. Best-effort: never raises."""
+	sp = f"draft_fills_record_uses_{frappe.generate_hash(length=8)}"
+	frappe.db.savepoint(sp)
 	try:
 		user = user or frappe.session.user
 		party = _party_value(doctype, values or {})
@@ -1404,12 +1408,18 @@ def record_uses(
 				}
 			).insert(ignore_permissions=True)
 	except Exception:
+		frappe.db.rollback(save_point=sp)  # all-or-nothing; recover the outer txn
 		frappe.log_error(
 			title="draft fills: record uses failed",
 			message=f"doctype={doctype} conversation={conversation} "
 			f"patterns={[f.get('pattern') for f in filled or [] if isinstance(f, dict)]}\n"
 			f"{frappe.get_traceback()}",
 		)
+	else:
+		try:
+			frappe.db.release_savepoint(sp)
+		except Exception:
+			pass
 
 
 def card_fills(card) -> list:
@@ -1477,6 +1487,12 @@ def on_document_created(doc, method=None) -> None:
 			confirmed.get("conversation"),
 			confirmed.get("submitted_values"),
 		)
+	except frappe.QueryDeadlockError:
+		# InnoDB's own rollback already dropped the WHOLE transaction, including
+		# this document's own insert (jarvis.chat.pending_actions._execute makes
+		# the same distinction): swallowing this would let the save appear to
+		# have gone through on a transaction that no longer exists.
+		raise
 	except Exception:
 		frappe.log_error(
 			title="draft fills: settle failed",
@@ -1486,6 +1502,29 @@ def on_document_created(doc, method=None) -> None:
 
 
 def _settle(
+	doc,
+	pairs: set,
+	conversation: str | None,
+	submitted_values: dict | None = None,
+) -> None:
+	# A savepoint, not the bare writes below: this runs inside the document's own
+	# after_insert, so an error partway through the loop must undo only ITS own
+	# writes (a half-settled card, worse than an unsettled one) and never the
+	# document's own insert, already flushed earlier in the same transaction.
+	sp = f"draft_fills_settle_{frappe.generate_hash(length=8)}"
+	frappe.db.savepoint(sp)
+	try:
+		_settle_rows(doc, pairs, conversation, submitted_values)
+	except Exception:
+		frappe.db.rollback(save_point=sp)
+		raise
+	try:
+		frappe.db.release_savepoint(sp)
+	except Exception:
+		pass
+
+
+def _settle_rows(
 	doc,
 	pairs: set,
 	conversation: str | None,
