@@ -13,7 +13,11 @@ from jarvis.payment_calendar import pcal_gate
 from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_ITEM, INVOICE_DOCTYPE
 from jarvis.payment_calendar.open_index.keys import key as company_key
 from jarvis.payment_calendar.v2 import constants, snapshot
-from jarvis.payment_calendar.v2.errors import HiddenByMask, SideForbidden, TemporarilyUnavailable
+from jarvis.payment_calendar.v2.errors import (
+	HiddenByMask,
+	SideForbidden,
+	TemporarilyUnavailable,
+)
 
 FIELD_IDS = {
 	"due_date": ("due_basis",),
@@ -119,12 +123,35 @@ def field_payload(fields) -> list[dict]:
 
 def row_master_masks(side, rows, known_masters) -> tuple[pcal_gate.MaskedField, ...]:
 	"""Check for a foreign party master that the up-front mask list missed."""
-	foreign = pcal_gate.PARTY_MASTER["Payable" if side == "Receivable" else "Receivable"]
+	foreign = _foreign_party_master(side)
 	if foreign in known_masters or not any(
 		row["party_type"] == foreign and (row.get("party") or row.get("party_name")) for row in rows
 	):
 		return ()
 	return pcal_gate.party_master_masks(foreign)
+
+
+def masked_foreign_master(side, masked) -> str | None:
+	"""Check field access even if the entry gate saw no rows for this master."""
+	foreign = _foreign_party_master(side)
+	masters, _ = party_field_masks(masked)
+	try:
+		if foreign in masters or pcal_gate.party_master_masks(foreign):
+			return foreign
+	except Exception as exc:
+		if pcal_gate._must_propagate(exc):
+			raise
+		# Treat an unknown permission as a mask.
+		return foreign
+	return None
+
+
+def party_sort_hidden(hidden, masked, foreign):
+	"""Use the remaining party masks when the full list has no foreign party."""
+	masters, vouchers = party_field_masks(masked)
+	if foreign not in masters or masters - {foreign}:
+		return hidden
+	return {**hidden, "party": vouchers}
 
 
 def party_field_masks(masked) -> tuple[set[str], set[str]]:
@@ -138,6 +165,10 @@ def party_field_masks(masked) -> tuple[set[str], set[str]]:
 		elif "party" in FIELD_IDS.get(name, ()):
 			vouchers.add(doctype)
 	return masters, vouchers
+
+
+def _foreign_party_master(side):
+	return pcal_gate.PARTY_MASTER["Payable" if side == "Receivable" else "Receivable"]
 
 
 def _is_party_master_field(doctype, name):

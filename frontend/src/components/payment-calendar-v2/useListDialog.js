@@ -133,6 +133,8 @@ export function useListDialog(request, onRefused) {
 		}
 		if (issue.code === "ledger_scope" || TOAST_ERRORS.includes(issue.code))
 			onRefused(issue.code);
+		if (issue.code === "party_sort_masked" && !rejectedSorts.value.includes("party"))
+			rejectedSorts.value = [...rejectedSorts.value, "party"];
 		list.value = null;
 		error.value = issue;
 		refreshFailed.value = false;

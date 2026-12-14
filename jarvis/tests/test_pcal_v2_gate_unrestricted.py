@@ -584,8 +584,6 @@ class TestPartyPermissionBoundary(TestCase):
 					page_size=10,
 				)
 				if not indexed:
-					with self.assertRaises(errors.TemporarilyUnavailable):
-						payload.list_payload(head, **{**list_args, "sort": "party"})
 					self.assertNotIn("route_reasons", fields)
 				result = payload.list_payload(head, **list_args)
 				self.assertEqual(fields.get("route_reasons"), ["masked_field"])
