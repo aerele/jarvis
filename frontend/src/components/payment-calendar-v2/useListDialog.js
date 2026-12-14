@@ -13,6 +13,7 @@ export function useListDialog(request, onRefused) {
 	const pending = ref(true);
 	// A refresh failed while the list was on the screen. The rows stay and a line says so.
 	const refreshFailed = ref(false);
+	const recoveringMaskedSort = ref(false);
 	const selection = shallowRef(null);
 	const rejectedSorts = ref([]);
 	const tabsResult = shallowRef(null);
@@ -50,6 +51,7 @@ export function useListDialog(request, onRefused) {
 		error,
 		pending,
 		refreshFailed,
+		recoveringMaskedSort,
 		rejectedSorts,
 		selection,
 		tabsResult,
@@ -74,6 +76,7 @@ export function useListDialog(request, onRefused) {
 			list.value = null;
 			rejectedSorts.value = [];
 		}
+		recoveringMaskedSort.value = !reset && error.value?.code === "party_sort_masked";
 		error.value = null;
 		refreshFailed.value = false;
 		pending.value = true;
@@ -96,7 +99,7 @@ export function useListDialog(request, onRefused) {
 	}
 
 	function setSort(sort) {
-		if (!pending.value)
+		if (!pending.value && !recoveringMaskedSort.value)
 			replace({ ...selection.value, sort, order: defaultOrder(sort), cursor: null });
 	}
 
@@ -138,6 +141,7 @@ export function useListDialog(request, onRefused) {
 		list.value = null;
 		error.value = issue;
 		refreshFailed.value = false;
+		recoveringMaskedSort.value = false;
 		pending.value = false;
 	}
 
@@ -156,6 +160,7 @@ export function useListDialog(request, onRefused) {
 		if (data.counts) tabsResult.value = data;
 		error.value = null;
 		refreshFailed.value = false;
+		if (data.rows != null || !isListJob(data)) recoveringMaskedSort.value = false;
 		pending.value = false;
 	}
 }
