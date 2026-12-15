@@ -74,6 +74,13 @@
 			</template>
 		</ListView>
 		<div v-else-if="loading" class="flex justify-center py-10"><JvSpinner /></div>
+		<div v-else-if="loadError" class="flex flex-col items-center gap-2 py-16 text-center">
+			<FeatherIcon name="alert-circle" class="size-7.5 text-ink-red-3" />
+			<span class="text-lg font-medium text-ink-gray-8" role="alert">{{
+				__("Could not load the auto-filling list")
+			}}</span>
+			<Button :label="__('Try again')" variant="subtle" @click="reload" />
+		</div>
 		<div v-else class="flex flex-col items-center gap-1 py-16 text-center">
 			<FeatherIcon name="edit-3" class="size-7.5 text-ink-gray-5" />
 			<span class="text-lg font-medium text-ink-gray-8">{{
@@ -134,13 +141,16 @@ const stateOf = (row) => STATE[row.state] || { label: row.state || __("Unknown")
 
 const rows = ref([]);
 const loading = ref(false);
+const loadError = ref(false);
 const busy = ref(null);
 
 async function reload() {
 	loading.value = true;
+	loadError.value = false;
 	try {
 		rows.value = ((await listAutofillPatterns()) || {}).rows || [];
 	} catch (e) {
+		loadError.value = true;
 		toast.error(errHtml(e));
 	} finally {
 		loading.value = false;

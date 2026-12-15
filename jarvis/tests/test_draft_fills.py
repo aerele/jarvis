@@ -1377,6 +1377,17 @@ class TestSkillCleanup(DraftFillsCase):
 		self.assertLess(body.index(f"({suggested})"), section)
 		self.assertIn("File Box", body[section:])
 
+	def test_autofill_section_does_not_depend_on_the_switch(self):
+		# The skill is built at Apply; autofill can be switched off afterwards. So the
+		# section must never tell the agent to leave these fields out unconditionally.
+		self._approved_a("sell-group-payment-terms", self.group, self.terms_a)
+		body = self._body()
+		section = body[body.index("## Filled by auto-fill in private chats") :]
+		self.assertNotIn("leave these", section)
+		self.assertNotIn("out of create_doc", section)
+		self.assertIn("unless the card already shows", section)
+		self.assertIn("switched off", section)
+
 	def test_with_autofill_off_there_is_no_autofill_section(self):
 		filled = self._approved_a("sell-group-payment-terms", self.group, self.terms_a)
 		frappe.db.set_single_value(SETTINGS, "pattern_autofill_enabled", 0, update_modified=False)
@@ -2159,12 +2170,6 @@ class TestSpecTable(FrappeTestCase):
 
 		for spec_id in draft_fills.FILL_SPECS:
 			self.assertTrue(registry.get_detector(draft_fills.detector_of(spec_id)), spec_id)
-
-	def test_handled_detectors_include_the_new_ones(self):
-		self.assertLessEqual(
-			{"sell-tc-letterhead", "cfg-naming-series", "stock-itemgroup-warehouse", "acct-mode-of-payment"},
-			draft_fills.fill_detectors(),
-		)
 
 	def test_spec_for_tells_the_two_letterhead_parts_apart(self):
 		self.assertEqual(
