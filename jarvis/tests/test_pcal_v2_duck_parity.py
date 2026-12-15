@@ -34,6 +34,7 @@ from jarvis.payment_calendar.open_index.constants import STATE_TABLE
 from jarvis.payment_calendar.open_index.jobs import company_hash
 from jarvis.payment_calendar.open_index.lock import WriterBusy
 from jarvis.payment_calendar.v2 import month_book
+from jarvis.tests._duckdb import close_default_connection
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
 from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
@@ -50,6 +51,8 @@ AP = "Payable"
 AMOUNT = Decimal("100000001.123456789")
 GRAND = AMOUNT + Decimal("2")
 TOTAL = AMOUNT + Decimal("3")
+
+tearDownModule = close_default_connection
 
 
 class TestParitySelection(TestCase):

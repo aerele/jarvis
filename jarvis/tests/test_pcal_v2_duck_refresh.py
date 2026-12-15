@@ -23,6 +23,7 @@ from jarvis.payment_calendar.duck.meter import RowMeter
 from jarvis.payment_calendar.open_index import bench_slots, change_sources, keys, lock, metrics, state
 from jarvis.payment_calendar.open_index.constants import OVERLAP, STATE_TABLE
 from jarvis.payment_calendar.open_index.jobs import company_hash, major
+from jarvis.tests._duckdb import close_default_connection
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
@@ -33,6 +34,8 @@ W0 = NOW - timedelta(minutes=10)
 W1 = NOW - timedelta(minutes=5)
 AR, AP = "Receivable", "Payable"
 SI, PI = "Sales Invoice", "Purchase Invoice"
+
+tearDownModule = close_default_connection
 
 
 def _insert(table, **fields):

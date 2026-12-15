@@ -94,7 +94,7 @@ class TestDeleteAllDuringALiveReply(_PumpTestCase):
 		self._mk_msg(idle, content="an older chat")
 
 		double = _HeldGateway()
-		self._doubles.append(double)
+		self.addCleanup(double.stop)
 		deps = self._deps(double=double, prepare=self._prepare_stub(live, double, "success"))
 		seen = {}
 		real_slice = pump.drain_slice
