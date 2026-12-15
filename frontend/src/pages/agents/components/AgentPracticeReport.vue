@@ -136,7 +136,32 @@
 				<div class="mt-1 whitespace-pre-line text-ink-gray-9">{{ r.would_send.body }}</div>
 			</div>
 
-			<div class="flex flex-wrap items-center gap-2 border-t pt-3">
+			<div
+				v-if="r.failed"
+				data-failed
+				class="flex flex-wrap items-center gap-2 rounded-lg bg-surface-white p-3"
+			>
+				<span data-failed-reason class="min-w-40 flex-1 text-p-base text-ink-red-4">
+					{{ r.error || "This practice run did not finish." }}
+				</span>
+				<Button
+					data-turn-off
+					variant="ghost"
+					label="Turn off"
+					:disabled="!!busy"
+					@click="emit('turn-off', r.routine)"
+				/>
+				<Button
+					data-run-again
+					variant="solid"
+					iconLeft="rotate-cw"
+					label="Run again"
+					:disabled="!!busy"
+					@click="emit('run')"
+				/>
+			</div>
+
+			<div v-else class="flex flex-wrap items-center gap-2 border-t pt-3">
 				<span class="flex-1 text-p-base text-ink-gray-9">Is this how you would do it?</span>
 				<Button
 					data-mark-wrong
@@ -159,7 +184,7 @@
 			</div>
 
 			<div
-				v-if="r.verdict === 'wrong'"
+				v-if="!r.failed && r.verdict === 'wrong'"
 				data-fix
 				class="flex flex-wrap items-center gap-2 rounded-lg bg-surface-white p-3"
 			>

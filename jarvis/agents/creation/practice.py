@@ -23,6 +23,7 @@ MAIL_CAP = 5000
 COMPARE_CAP = 10
 NEVER_ALWAYS = "Submit, pay, post or file anything without your approval"
 WRITE_STEPS = {"erp.send_email": "stopped before send", "erp.create_draft": "stopped before saving"}
+FAILED_STATUSES = ("failed", "stopped")
 STEP_STATE = {"ok": "ok", "error": "wrong"}
 
 
@@ -360,7 +361,8 @@ def _routine_report(item: dict, prow: dict, user: str) -> dict:
 		"enabled": bool(item.get("enabled")),
 		"verdict": item.get("verdict") or "",
 		"running": status in runner_active(),
-		"error": item.get("error") or "",
+		"failed": status in FAILED_STATUSES,
+		"error": item.get("error") or (_run_error(item.get("run")) if status in FAILED_STATUSES else ""),
 		"steps": steps,
 		"compare": compare,
 		"yours_ref": yours_ref,
@@ -478,6 +480,14 @@ def runner_active() -> tuple:
 	from jarvis.agents import runner
 
 	return runner.ACTIVE
+
+
+def _run_error(run: str | None) -> str:
+	"""The reason a practice run ended without finishing, in the words the runner stored."""
+	if not run:
+		return ""
+	# system context: the error of the person's own practice run (a name stored by ``start``)
+	return _cap(frappe.db.get_value(RUN, run, "error") or "")
 
 
 def _run_status(run: str | None) -> str:

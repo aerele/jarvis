@@ -55,4 +55,16 @@ describe("practice report", () => {
 		await w.find("[data-open-settings]").trigger("click");
 		expect(w.emitted("open-settings")).toHaveLength(1);
 	});
+
+	it("a failed run shows its reason with Run again and Turn off, and no Right or Wrong", async () => {
+		const error = "The model did not answer for any of the 1 items. Try the run again later.";
+		const w = mount(AgentPracticeReport, { props: { report: report({ routines: [routine({ failed: true, error })] }) } });
+		expect(w.find("[data-failed-reason]").text()).toBe(error);
+		expect(w.find("[data-mark-right]").exists()).toBe(false);
+		expect(w.find("[data-mark-wrong]").exists()).toBe(false);
+		await w.find("[data-turn-off]").trigger("click");
+		expect(w.emitted("turn-off")[0]).toEqual(["R1"]);
+		await w.find("[data-run-again]").trigger("click");
+		expect(w.emitted("run")).toHaveLength(1);
+	});
 });

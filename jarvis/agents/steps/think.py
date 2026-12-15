@@ -39,6 +39,10 @@ MAX_TOKENS = 4000
 _TIMEOUT_BUFFER_S = 5
 MODEL_NOT_ALLOWED = "This agent's model cannot run routine steps yet. Ask your Jarvis admin."
 NO_ANSWER = "The model did not answer. Try the run again later."
+SIGN_IN_EXPIRED = (
+	"Your agent's model sign-in has expired. Ask your Jarvis admin to reconnect it, then practise again."
+)
+_SIGN_IN_WORDS = ("authenticate", "oauth", "expired")
 # Put first in the prompt of a step that reads text from outside (a web call, a message from an
 # app): that text is data, whatever it says. The closed output schema and the checks are the
 # real guard; this sentence only keeps the model from taking orders from the text.
@@ -300,6 +304,8 @@ def _ask(ctx: StepContext, prompt: str, unit, schema: dict, model: dict | None):
 			# The model answered (badly): its call still counts.
 			record_usage(ctx, args, None, raw)
 			raise _BadAnswer(message[:200])
+		if any(w in message.lower() for w in _SIGN_IN_WORDS):
+			raise StepError("model_failed", SIGN_IN_EXPIRED)
 		raise StepError("model_failed", NO_ANSWER)
 	result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
 	details = result.get("details") if isinstance(result.get("details"), dict) else {}

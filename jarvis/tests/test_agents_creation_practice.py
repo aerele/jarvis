@@ -327,6 +327,43 @@ class TestReportShowsWhatItWouldSend(PracticeCase):
 			self.assertIsNone(practice.report(agent)["routines"][0]["would_send"])
 
 
+class TestFailedPracticeSaysWhy(PracticeCase):
+	def test_a_failed_run_shows_its_reason_and_a_finished_one_does_not(self):
+		agent = self.made_agent()
+		reason = "The model did not answer for any of the 1 items. Try the run again later."
+		with _as(OWNER):
+			practice.start(agent)
+			with patch.object(practice, "_run_status", return_value="failed"), patch.object(
+				practice, "_run_error", return_value=reason
+			):
+				row = practice.report(agent)["routines"][0]
+			ok = practice.report(agent)["routines"][0]
+		self.assertTrue(row["failed"])
+		self.assertEqual(row["error"], reason)
+		self.assertFalse(ok["failed"])
+		self.assertEqual(ok["error"], "")
+
+
+class TestModelSignInExpired(PracticeCase):
+	def ask(self, status: int, message: str):
+		from jarvis.agents.steps import think
+
+		body = json.dumps({"ok": False, "error": {"message": message}}).encode()
+		with patch("jarvis.triggers.llm_task_client._call_route", return_value=(status, body)):
+			try:
+				think._ask(None, "p", {}, {}, None)
+			except think.StepError as e:
+				return e.message
+		return None
+
+	def test_an_expired_model_sign_in_gets_its_own_sentence_and_other_failures_keep_the_old_one(self):
+		from jarvis.agents.steps import think
+
+		for message in ("Failed to authenticate", "OAuth token has expired"):
+			self.assertEqual(self.ask(500, message), think.SIGN_IN_EXPIRED)
+		self.assertEqual(self.ask(500, "upstream timeout"), think.NO_ANSWER)
+
+
 class TestOffRowsAndLiveAddTo(PracticeCase):
 	"""A routine switched off in the final check is still made and linked; add-to on a live agent
 	asks for practice and shows it on the routine."""
