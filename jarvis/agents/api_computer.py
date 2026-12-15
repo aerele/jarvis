@@ -188,10 +188,13 @@ def save_site_login(
 		from jarvis.chat.actions_api import _confirm_core
 
 		frappe.flags.jarvis_login_card_save = card
+		# The login this answer saved: "Save and sign in" types exactly this one (computer.login_saved).
+		frappe.flags.jarvis_login_saved_name = saved.get("name")
 		try:
 			answer = _confirm_core(card, request.conversation)
 		finally:
 			frappe.flags.jarvis_login_card_save = None
+			frappe.flags.jarvis_login_saved_name = None
 		continued = bool(isinstance(answer, dict) and answer.get("ok"))
 	return _ok({**saved, "continued": continued})
 

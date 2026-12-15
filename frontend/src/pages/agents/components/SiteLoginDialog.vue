@@ -59,7 +59,12 @@
 		<template #actions>
 			<div class="flex justify-end gap-2">
 				<Button label="Cancel" @click="emit('update:modelValue', false)" />
-				<Button variant="solid" label="Save" :loading="saving" @click="submit" />
+				<Button
+					variant="solid"
+					:label="card ? 'Save and sign in' : 'Save'"
+					:loading="saving"
+					@click="submit"
+				/>
 			</div>
 		</template>
 	</Dialog>
@@ -140,7 +145,7 @@ async function submit() {
 			conversation: props.conversation,
 			...(props.card ? {} : { agent: props.agent }),
 		});
-		toast.success(res && res.continued ? "Saved. The agent is signing in." : "Saved.");
+		toast.success(res && res.continued ? "Saved. Signing in now." : "Saved.");
 		emit("saved", res);
 		emit("update:modelValue", false);
 	} catch (e) {

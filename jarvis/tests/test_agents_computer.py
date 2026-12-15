@@ -2368,13 +2368,14 @@ class TestSignIn(_SignInBase):
 			(answer["host"], answer["username"], answer["continued"]), ("example.com", "alice", True)
 		)
 		self.assertEqual(frappe.db.get_value("Jarvis Pending Action", token, "status"), "Executed")
-		self.assertIn(computer.LOGIN_SAVED.format(host="example.com"), self.everything_stored())
-		self.assertEqual(self.pool.logins, [])
+		# "Save and sign in": the login just saved is typed once, on the sealed page.
+		self.assertEqual(len(self.pool.logins), 1)
 		self.assertNotIn(CANARY, str(answer) + self.everything_stored())
-		# The answered card cannot be used again.
+		# The answered card cannot be used again, and types nothing more.
 		with self.assertRaises(frappe.PermissionError):
 			self.save_with_card(token, username="bob")
 		self.assertFalse(frappe.db.exists(LOGIN, {"person": OWNER, "username": "bob"}))
+		self.assertEqual(len(self.pool.logins), 1)
 		# Saved from this agent's card: allowed for this agent, and still asked before use.
 		self.assertTrue(_parked(self.sign_in()))
 		self.assertEqual(self.pool.logins, [])
@@ -2572,14 +2573,20 @@ class TestSignIn(_SignInBase):
 		self.assertEqual(computer._recent_login(ctx), "L2")
 		self.assertNotIn(CANARY, str(computer._hide_typed_login(ctx, page)))
 
-	def test_the_agent_is_told_to_sign_in_now(self):
+	def test_a_failed_sign_in_after_saving_keeps_the_login_and_says_why(self):
 		token = self.park()[0]
+		self.pool.page_url = "https://other.example.org/login"  # the page moved after the card
 		with patch(
 			"jarvis.chat.actions_api.enqueue_continuation", wraps=actions_api.enqueue_continuation
 		) as cont:
-			self.save_with_card(token, conversation=self.conv)
+			answer = self.save_with_card(token, conversation=self.conv)
 		receipts = " ".join(str(c.args[1]) for c in cont.call_args_list)
-		self.assertIn(computer.LOGIN_SAVED.format(host="example.com"), receipts)
+		self.assertTrue(answer["continued"])
+		self.assertEqual(self.pool.logins, [])
+		self.assertTrue(frappe.db.exists(LOGIN, {"person": OWNER, "username": "alice"}))
+		self.assertIn(
+			computer.LOGIN_SAVED_NOT_SIGNED.format(host="example.com", why=computer.HOST_CHANGED), receipts
+		)
 		self.assertNotIn(CANARY, receipts)
 
 	def calm_pause_only(self):
