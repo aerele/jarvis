@@ -1602,7 +1602,8 @@ class TestWatchAndPreview(ComputerCase):
 		self.assertEqual(watched["control"], "agent")
 		self.assertEqual(next(iter(self.pool.leases.values()))["control"], "agent")
 		tokens = [c[2] for c in self.pool.calls if c[1].endswith("/view-token")]
-		self.assertEqual(tokens, [{"mode": "watch"}])
+		self.assertEqual([t["mode"] for t in tokens], ["watch"])
+		self.assertTrue(tokens[0]["origin"])  # the one site that may show the screen
 		with _as(OWNER):
 			api_computer.take_control(agent.name)
 			self.assertEqual(data(api_computer.watch(agent.name))["control"], "person")

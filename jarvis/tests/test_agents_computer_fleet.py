@@ -210,6 +210,7 @@ class TestPlacementRefusals(FleetCase):
 			with self.subTest(case=case):
 				self.admin.places.clear()
 				self.admin.closed.clear()
+				self.pool.used_tickets.clear()  # clearing places restarts the fake ticket numbers
 				computer.clear_open_refusal(self.agent_row.name, OWNER)
 				self.pool.status_for["acquire"] = 429
 				self.pool.down = case == "refused"
