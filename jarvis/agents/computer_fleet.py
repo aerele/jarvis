@@ -55,6 +55,8 @@ CACHE_PREFIX = "jarvis:computer_fleet:"  # in hooks.persistent_cache_keys
 ENABLED_KEY = CACHE_PREFIX + "enabled"  # admin's answer, fresh for ENABLED_TTL_S
 LAST_KEY = CACHE_PREFIX + "enabled_last"  # the last answer, no expiry
 REFRESH_KEY = CACHE_PREFIX + "refresh"  # one admin call at a time
+# The last answer in the database (a Frappe default), for when the cache server restarts empty.
+REMEMBERED_KEY = "jarvis_computer_offered"
 ENABLED_TTL_S = 300
 MISS_TTL_S = 60
 CONNECTION_TIMEOUT_S = 8
@@ -76,12 +78,29 @@ def enabled() -> bool:
 	answer this site saw (``note_connection``). A cache read only, never a call to admin (it
 	sits on hot paths); ``refresh`` keeps it fresh from the one-minute tick, and every other
 	``get_connection`` (the connection heal, onboarding) updates it too. False when admin never
-	answered. Old site config keys are never read. False on any cache failure."""
+	answered. Old site config keys are never read. A cache without the answer (its server
+	restarted) falls back to the one in the database."""
+	return bool(_last_answer())
+
+
+def _last_answer() -> bool | None:
+	"""The last answer of admin, from the cache, else from the database. None: never answered."""
 	try:
 		last = frappe.cache().get_value(LAST_KEY, use_local_cache=False)
 	except Exception:
-		return False
-	return bool(cint(last)) if last is not None else False
+		last = None
+	if last is None:
+		last = frappe.db.get_default(REMEMBERED_KEY)
+	return None if last in (None, "") else bool(cint(last))
+
+
+def _remember() -> None:
+	"""Write the last answer to the database when it changed. Only the tick's job calls this: a
+	request that sees an answer may be a GET, which never commits."""
+	last = _last_answer()
+	stored = frappe.db.get_default(REMEMBERED_KEY)
+	if last is not None and (stored in (None, "") or bool(cint(stored)) != last):
+		frappe.db.set_default(REMEMBERED_KEY, int(last))
 
 
 def refresh() -> None:
@@ -101,6 +120,7 @@ def refresh() -> None:
 	try:
 		# ``get_connection`` hands its answer to ``note_connection``, which fills the cache.
 		admin_client.get_connection(timeout_s=CONNECTION_TIMEOUT_S)
+		_remember()
 		if enabled():
 			_salt()  # made here, so the first opens do not wait for each other on it
 	except Exception as exc:
@@ -143,10 +163,10 @@ def _store(value: bool) -> None:
 	"""Keep ``value``; when it differs from the last one, every agent with the computer is
 	pushed again (and every open computer closed, with its final save, when it went off)."""
 	cache = frappe.cache()
-	last = cache.get_value(LAST_KEY, use_local_cache=False)
+	last = _last_answer()
 	cache.set_value(ENABLED_KEY, int(value), expires_in_sec=ENABLED_TTL_S)
 	cache.set_value(LAST_KEY, int(value))
-	changed = bool(cint(last)) != value if last is not None else value
+	changed = last != value if last is not None else value
 	if not changed:
 		return
 	try:

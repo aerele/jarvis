@@ -44,6 +44,7 @@ def _clear_switch():
 	cache = frappe.cache()
 	for key in (computer_fleet.ENABLED_KEY, computer_fleet.LAST_KEY, computer_fleet.REFRESH_KEY):
 		cache.delete_value(key)
+	frappe.defaults.clear_default(key=computer_fleet.REMEMBERED_KEY)
 
 
 class TestAdminSwitch(FrappeTestCase):
@@ -135,6 +136,21 @@ class TestAdminSwitch(FrappeTestCase):
 		):
 			computer_fleet.refresh()
 		salt.assert_called_once_with()
+
+	def test_a_restarted_cache_server_does_not_turn_the_computer_off(self):
+		# Breaks if the answer lives in the cache only: after a restart every agent then says "not
+		# available on this site" until the next tick, and the first answer pushes every agent again.
+		on = {"computer": {"enabled": True}}
+		with patch(
+			"jarvis.admin_client.get_connection", side_effect=lambda **kw: computer_fleet.note_connection(on)
+		):
+			computer_fleet.refresh()
+		self.jobs.clear()
+		for key in (computer_fleet.ENABLED_KEY, computer_fleet.LAST_KEY):
+			frappe.cache().delete_value(key)
+		self.assertTrue(computer_fleet.enabled())
+		computer_fleet.note_connection(on)
+		self.assertEqual(self.jobs, [])
 
 	def test_a_change_of_admins_switch_pushes_the_agents_again(self):
 		# Breaks if agents never gain or lose the computer tools when admin flips the switch.
