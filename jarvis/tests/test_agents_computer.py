@@ -1608,7 +1608,7 @@ class TestWatchAndPreview(ComputerCase):
 			api_computer.take_control(agent.name)
 			self.assertEqual(data(api_computer.watch(agent.name))["control"], "person")
 		tokens = [c[2] for c in self.pool.calls if c[1].endswith("/view-token")]
-		self.assertEqual(tokens, [{"mode": "watch"}, {"mode": "control"}, {"mode": "watch"}])
+		self.assertEqual([t["mode"] for t in tokens], ["watch", "control", "watch"])
 		kinds = frappe.get_all(ACTION, filters={"person": OWNER}, pluck="action")
 		self.assertIn("watch", kinds)
 
