@@ -190,6 +190,7 @@ _unrelated(
     get_agent_limits
     search_share_targets
     list_my_apps
+    connect_card
     go_live
     mark_test
     mark_chat_answer
