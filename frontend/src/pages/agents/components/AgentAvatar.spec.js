@@ -31,7 +31,7 @@ describe("AgentAvatar", () => {
 	it("falls back to a bubble and the default colour", () => {
 		const w = tile({ shape: "blob", color: "red" });
 		expect(w.attributes("style")).toContain("border-radius: 50%");
-		expect(w.attributes("style")).toContain("#4b5563");
+		expect(w.attributes("style")).toContain("#0d9488");
 	});
 });
 
