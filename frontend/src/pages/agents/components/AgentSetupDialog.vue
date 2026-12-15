@@ -46,7 +46,15 @@
 					class="flex min-h-[320px] flex-col gap-4 transition-opacity duration-150"
 					:class="creating ? 'pointer-events-none opacity-50' : ''"
 				>
-					<p v-if="!setup && !error" class="text-p-base text-ink-gray-7">Getting ready.</p>
+					<StepSkeleton v-if="!setup && !error" :text="editAgent ? 'Getting ready...' : undefined" />
+					<div
+						v-else-if="!setup"
+						class="flex flex-col items-start gap-3 rounded-xl bg-surface-gray-2 p-4"
+						data-load-failed
+					>
+						<span class="text-p-base text-ink-gray-9">The setup did not load.</span>
+						<Button data-retry label="Retry" :loading="starting" @click="retryOpen" />
+					</div>
 					<template v-else-if="setup">
 						<div
 							v-if="unfinished"
@@ -68,6 +76,15 @@
 						<p v-if="resumeLine && cur === resumeStep" class="text-p-sm text-ink-gray-7" data-resume>
 							{{ resumeLine }}
 						</p>
+						<div
+							v-if="stepFailed"
+							class="flex flex-col items-start gap-3 rounded-xl bg-surface-gray-2 p-4"
+							data-load-failed
+						>
+							<span class="text-p-base text-ink-gray-9">This step did not load.</span>
+							<Button data-retry label="Retry" :loading="busy" @click="retryStep" />
+						</div>
+						<div v-else class="cv-in" :key="cur">
 						<StepReadYou v-if="cur === 1" :setup="setup" :busy="busy" @read="act(api.readYou)" />
 						<StepDay
 							v-else-if="cur === 2"
@@ -76,6 +93,7 @@
 							:busy="busy"
 							@propose="(t) => act(api.proposeParts, t)"
 							@save="onParts"
+							@typed="(t) => (dayTyped = t)"
 						/>
 						<StepFlows v-else-if="cur === 3" :setup="setup" :busy="busy" @change="onFlow" />
 						<StepMatch
@@ -111,6 +129,7 @@
 							@goto="(s) => (cur = s)"
 							@plan="onPlan"
 						/>
+						</div>
 					</template>
 					<ErrorMessage :message="error" />
 				</div>
@@ -121,9 +140,11 @@
 				class="-mx-6 -mb-1 flex items-center gap-2 border-t border-outline-gray-1 px-6 pt-4"
 				data-foot
 			>
-				<span class="text-p-sm text-ink-gray-7">
+				<span class="text-p-sm text-ink-gray-7" data-hint>
 					{{
-						phase === "building"
+						phase === "steps" && nextHint
+							? nextHint
+							: phase === "building"
 							? addTo
 								? "You can close this. The new work will still be added."
 								: "You can close this. Your agent will still be made."
@@ -143,7 +164,7 @@
 						variant="solid"
 						label="Next"
 						:loading="busy"
-						:disabled="!setup"
+						:disabled="!setup || !!nextHint || busy || stepFailed"
 						@click="next"
 					/>
 					<Button
@@ -179,6 +200,7 @@ import StepFlows from "./setup/StepFlows.vue";
 import StepMatch from "./setup/StepMatch.vue";
 import StepQuestions from "./setup/StepQuestions.vue";
 import StepCheck from "./setup/StepCheck.vue";
+import StepSkeleton from "./setup/StepSkeleton.vue";
 import {
 	STEP_NAMES,
 	UNFINISHED_AFTER_MS,
@@ -225,6 +247,9 @@ const error = ref("");
 const addTo = ref(null); // an existing agent the person chose on step 4: {name, agent_name}
 const connecting = ref("");
 const nextBtn = ref(null);
+const stepFailed = ref(false); // the step's own load failed: Retry, never an empty step
+const dayTyped = ref(""); // what is typed on Your day, saved or not
+const picked = ref(false); // a choice was made on Start from
 // the most agents one person can have: at the limit only "Add to" is open (a new agent is not)
 const limits = ref({ can_create: true, max_per_owner: 0 });
 const atCap = computed(() => limits.value.can_create === false);
@@ -276,6 +301,16 @@ const unfinishedAt = computed(() =>
 // would make an old setup look new.
 const isUnfinished = (s) => hasSavedAnswer(s) && savedAgoMs(s.created || s.modified) > UNFINISHED_AFTER_MS;
 
+// Why Next is closed, in one plain line ("" when it is open). Each step has its minimum.
+const nextHint = computed(() => {
+	if (!setup.value || editing.value || phase.value !== "steps") return "";
+	const parts = setup.value.parts || [];
+	if (cur.value === 2 && !dayTyped.value.trim()) return "Write a line about your day to go on.";
+	if (cur.value === 3 && !parts.some((p) => p.included)) return "Tick at least one part of your work to go on.";
+	if (cur.value === 4 && !(picked.value || addTo.value || setup.value.template)) return "Pick where to start to go on.";
+	return "";
+});
+
 function take(res) {
 	if (res && res.parts) setup.value = res;
 }
@@ -310,6 +345,9 @@ async function open() {
 	unfinished.value = false;
 	addTo.value = null;
 	draftLook.value = null;
+	stepFailed.value = false;
+	dayTyped.value = "";
+	picked.value = false;
 	getAgentLimits()
 		.then((l) => l && (limits.value = l))
 		.catch(() => {});
@@ -360,13 +398,25 @@ watch(
 async function enter(step) {
 	if (!setup.value) return;
 	error.value = "";
+	stepFailed.value = false;
 	const p = setup.value.profile || {};
+	let ok = true;
 	if (step === 1 && (readFresh || scanIsStale(p.looked_up_at))) {
 		readFresh = false;
-		await act(api.readYou);
-	} else if (step === 2 && !(setup.value.parts || []).length) await act(api.proposeParts, setup.value.day_text || "");
-	else if (step === 4) await loadOffers();
+		ok = await act(api.readYou);
+	} else if (step === 2 && !(setup.value.parts || []).length) ok = await act(api.proposeParts, setup.value.day_text || "");
+	else if (step === 4) ok = await loadOffers();
 	else if (step === 6 && !editing.value) await act(api.runGate);
+	stepFailed.value = !ok;
+}
+const retryStep = () => enter(cur.value);
+async function retryOpen() {
+	starting.value = true;
+	try {
+		await open();
+	} finally {
+		starting.value = false;
+	}
 }
 // Start over reads the person again (the last read is reused for a day otherwise).
 let readFresh = false;
@@ -442,8 +492,10 @@ async function loadOffers() {
 			offers.value = res.offers || { agents: [], templates: [] };
 		}
 		if (setup.value.template) questions.value = (await api.templateQuestions(setup.value.name)) || [];
+		return true;
 	} catch (e) {
 		fail(e);
+		return false;
 	}
 }
 
@@ -479,10 +531,12 @@ async function onFlow(work_part, transitions) {
 }
 
 async function onChooseAgent(a) {
+	picked.value = true;
 	questions.value = [];
 	if (await act(api.chooseAgent, a.name)) addTo.value = { name: a.name, agent_name: a.agent_name };
 }
 async function onChoose(template) {
+	picked.value = true;
 	questions.value = [];
 	if (addTo.value) {
 		// a template or blank replaces the agent that was chosen
@@ -592,6 +646,17 @@ async function create() {
 .cv-fade-enter-from,
 .cv-fade-leave-to {
 	opacity: 0;
+}
+.cv-in {
+	animation: cv-in 200ms ease-out;
+}
+@keyframes cv-in {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
 }
 .cv-grow {
 	animation: cv-grow 300ms ease-out;

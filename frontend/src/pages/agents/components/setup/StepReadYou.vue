@@ -1,9 +1,6 @@
 <template>
 	<div class="flex flex-col gap-4" data-step="read-you">
-		<div v-if="busy && !looked" class="flex items-center gap-2 text-p-base text-ink-gray-7" data-loading>
-			<LoadingIndicator class="size-4" />
-			Looking at your role and your last 90 days.
-		</div>
+		<StepSkeleton v-if="busy && !looked" />
 		<template v-else>
 			<p class="text-p-base text-ink-gray-7">
 				Jarvis read your role and your last 90 days in ERPNext. Nothing was changed. Only you see
@@ -84,7 +81,8 @@
 // Step 1, About you: what Jarvis read (role, manager, approvers, roles, the last 90 days). Reads
 // defensively: org.roles and the approvers may be missing, and there may be no employee record.
 import { computed } from "vue";
-import { Badge, Button, FeatherIcon, LoadingIndicator } from "frappe-ui";
+import { Badge, Button, FeatherIcon } from "frappe-ui";
+import StepSkeleton from "./StepSkeleton.vue";
 import { timeAgo } from "@/utils/datetime";
 import { approverWords } from "./steps";
 

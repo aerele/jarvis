@@ -70,9 +70,10 @@ import { Badge, Button, FormControl } from "frappe-ui";
 import VoiceRecorder from "@/components/VoiceRecorder.vue";
 
 const props = defineProps({ setup: { type: Object, required: true }, busy: Boolean });
-const emit = defineEmits(["propose", "save"]);
+const emit = defineEmits(["propose", "save", "typed"]);
 
 const text = ref(props.setup.day_text || "");
+watch(text, (v) => emit("typed", v), { immediate: true });
 const parts = computed(() => props.setup.parts || []);
 const changed = computed(() => text.value.trim() !== (props.setup.day_text || "").trim());
 const included = reactive({});
