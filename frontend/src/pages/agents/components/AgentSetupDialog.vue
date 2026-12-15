@@ -105,6 +105,7 @@
 							:busy="busy"
 							:at-cap="atCap"
 							:limit="limits.max_per_owner"
+							:chosen="!!(picked || addTo || setup.template)"
 							@choose="onChoose"
 							@choose-agent="onChooseAgent"
 							@save="onMatchSave"

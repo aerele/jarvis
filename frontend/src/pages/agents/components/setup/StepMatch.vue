@@ -3,9 +3,13 @@
 		<p class="text-p-base text-ink-gray-7">
 			Pick where your agent starts. You keep everything you set up so far.
 		</p>
-		<p v-if="atCap" class="rounded-xl bg-surface-gray-2 p-4 text-p-base text-ink-gray-8" data-at-cap>
-			You already have {{ limit }} agents, the most one person can have. Pick one of them to add this
-			work to.
+		<p
+			v-if="atCap"
+			class="rounded-xl bg-surface-gray-2 p-4 text-p-base text-ink-gray-8"
+			data-at-cap
+		>
+			You already have {{ limit }} agents, the most one person can have. Pick one of them to
+			add this work to.
 		</p>
 		<p v-if="!offers" class="flex items-center gap-2 text-p-base text-ink-gray-7">
 			<LoadingIndicator class="size-4" /> Looking for a good start.
@@ -22,11 +26,23 @@
 				data-choice="agent"
 				@click="chooseAgent(a)"
 			>
-				<div class="text-base font-medium text-ink-gray-9">Add to {{ a.agent_name }}</div>
-				<div class="text-p-sm text-ink-gray-7">
-					You already have this agent.<template v-if="coversOf(a)"> It does {{ coversOf(a) }}.</template
-					><template v-if="alsoOf(a)"> It also helps in chat with {{ alsoOf(a) }}.</template>
+				<div class="min-w-0 flex-1">
+					<div class="text-base font-medium text-ink-gray-9">
+						Add to {{ a.agent_name }}
+					</div>
+					<div class="text-p-sm text-ink-gray-7">
+						You already have this agent.<template v-if="coversOf(a)">
+							It does {{ coversOf(a) }}.</template
+						><template v-if="alsoOf(a)">
+							It also helps in chat with {{ alsoOf(a) }}.</template
+						>
+					</div>
 				</div>
+				<span
+					class="dot"
+					:class="{ 'dot-on': pick === 'agent:' + a.name }"
+					aria-hidden="true"
+				/>
 			</button>
 			<template v-for="t in atCap ? [] : templates" :key="t.template">
 				<button
@@ -38,11 +54,22 @@
 					data-choice="template"
 					@click="choose(t.template)"
 				>
-					<div class="flex items-center gap-2">
-						<span class="text-base font-medium text-ink-gray-9">{{ titleOf(t) }}</span>
-						<Badge v-if="t.best_fit" theme="green" label="Best fit" />
+					<div class="min-w-0 flex-1">
+						<div class="flex items-center gap-2">
+							<span class="text-base font-medium text-ink-gray-9">{{
+								titleOf(t)
+							}}</span>
+							<Badge v-if="t.best_fit" theme="green" label="Best fit" />
+						</div>
+						<div v-if="descOf(t)" class="text-p-sm text-ink-gray-7">
+							{{ descOf(t) }}
+						</div>
 					</div>
-					<div v-if="descOf(t)" class="text-p-sm text-ink-gray-7">{{ descOf(t) }}</div>
+					<span
+						class="dot"
+						:class="{ 'dot-on': pick === t.template }"
+						aria-hidden="true"
+					/>
 				</button>
 				<!-- the chosen template's questions sit right below it -->
 				<div
@@ -51,7 +78,8 @@
 					data-questions
 				>
 					<div class="text-base font-medium text-ink-gray-9">
-						{{ questions.length }} {{ questions.length === 1 ? "question" : "questions" }} from
+						{{ questions.length }}
+						{{ questions.length === 1 ? "question" : "questions" }} from
 						{{ titleOf(t) }}
 					</div>
 					<FormControl
@@ -75,10 +103,15 @@
 				data-choice="blank"
 				@click="choose('')"
 			>
-				<div class="text-base font-medium text-ink-gray-9">Start blank</div>
-				<div class="text-p-sm text-ink-gray-7">Only what you set up here.</div>
+				<div class="min-w-0 flex-1">
+					<div class="text-base font-medium text-ink-gray-9">Start blank</div>
+					<div class="text-p-sm text-ink-gray-7">Only what you set up here.</div>
+				</div>
+				<span class="dot" :class="{ 'dot-on': pick === '' }" aria-hidden="true" />
 			</button>
-			<p v-if="atCap" class="text-p-sm text-ink-gray-7" data-cap-hint>To make a new agent, delete one first.</p>
+			<p v-if="atCap" class="text-p-sm text-ink-gray-7" data-cap-hint>
+				To make a new agent, delete one first.
+			</p>
 		</div>
 	</div>
 </template>
@@ -97,6 +130,8 @@ const props = defineProps({
 	// she has the most agents one person can have: only "Add to" is open
 	atCap: Boolean,
 	limit: { type: Number, default: 0 },
+	// a start was already chosen (this visit or saved): only then does blank show as picked
+	chosen: Boolean,
 });
 const emit = defineEmits(["choose", "choose-agent", "save"]);
 
@@ -106,7 +141,8 @@ const agents = computed(() => (props.offers && props.offers.agents) || []);
 const titleOf = (t) => t.title || t.name || "Template";
 const descOf = (t) => t.description || t.summary || "";
 const templates = computed(() => (props.offers && props.offers.templates) || []);
-const pick = ref(props.setup.template || "");
+// null = nothing picked yet, "" = blank, a template id, or "agent:<name>"
+const pick = ref(props.setup.template || (props.chosen ? "" : null));
 const coversOf = (a) => (Array.isArray(a.covers) ? a.covers.join(", ") : a.covers || "");
 const alsoOf = (a) => (Array.isArray(a.also) ? a.also.join(", ") : a.also || "");
 const tmpl = reactive({ ...((props.setup.answers || {}).template || {}) });
@@ -116,11 +152,33 @@ watch(
 		qs.forEach((q) => {
 			if (tmpl[q.key] === undefined && q.default !== undefined) tmpl[q.key] = q.default;
 		}),
-	{ immediate: true }
+	{ immediate: true },
+);
+
+// Blank is the only start on offer: pick it, so Next is open and the screen says so.
+watch(
+	() => props.offers,
+	(o) => {
+		if (
+			o &&
+			pick.value === null &&
+			!props.atCap &&
+			!agents.value.length &&
+			!templates.value.length
+		)
+			choose("");
+	},
+	{ immediate: true },
 );
 
 const kindOf = (q) =>
-	q.type === "choice" ? "select" : q.type === "yesno" ? "checkbox" : q.type === "number" ? "number" : "text";
+	q.type === "choice"
+		? "select"
+		: q.type === "yesno"
+			? "checkbox"
+			: q.type === "number"
+				? "number"
+				: "text";
 
 function chooseAgent(a) {
 	pick.value = "agent:" + a.name;
@@ -141,8 +199,8 @@ defineExpose({ save });
 <style scoped>
 .choice {
 	display: flex;
-	flex-direction: column;
-	gap: 2px;
+	align-items: center;
+	gap: 12px;
 	text-align: left;
 	padding: 14px 16px;
 	border-radius: 12px;
@@ -150,5 +208,15 @@ defineExpose({ save });
 }
 .choice-on {
 	box-shadow: inset 0 0 0 1.5px var(--ink-gray-9, #171717);
+}
+.dot {
+	flex-shrink: 0;
+	width: 16px;
+	height: 16px;
+	border-radius: 9999px;
+	box-shadow: inset 0 0 0 1.5px var(--outline-gray-4, #b0b0b0);
+}
+.dot-on {
+	box-shadow: inset 0 0 0 5px var(--ink-gray-9, #171717);
 }
 </style>
