@@ -238,6 +238,6 @@ describe("stale tool events cannot reopen the activity list", () => {
 		expect(src).toContain("function toolEventIsStale(p)");
 		expect(src).toContain("if (!currentRunId.value) return true;");
 		const guards = src.match(/if \(toolEventIsStale\(p\)\) break;/g) || [];
-		expect(guards).toHaveLength(3); // tool:start, tool:end AND run:step
+		expect(guards).toHaveLength(4); // tool:start, tool:end, tool:args AND run:step
 	});
 });

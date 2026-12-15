@@ -460,3 +460,23 @@ export function liveBox({
 		announce: rows[cur].text,
 	};
 }
+
+/**
+ * Put the args of a starting computer step (realtime `tool:args`) on the running
+ * tool they belong to: by tool_call_id when it matches, else the newest running
+ * tool with the same name. Returns the same array when nothing matches.
+ */
+export function applyToolArgs(tools, p) {
+	if (!p || !p.args || typeof p.args !== "object") return tools;
+	let idx = p.tool_call_id ? tools.findIndex((t) => t.id === p.tool_call_id) : -1;
+	if (idx < 0) {
+		for (let i = tools.length - 1; i >= 0; i--) {
+			if (tools[i].status === "running" && toolBaseName(tools[i].name) === toolBaseName(p.tool_name)) {
+				idx = i;
+				break;
+			}
+		}
+	}
+	if (idx < 0) return tools;
+	return tools.map((t, i) => (i === idx ? { ...t, args: { ...(t.args || {}), ...p.args } } : t));
+}

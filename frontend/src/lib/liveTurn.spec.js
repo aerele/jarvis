@@ -4,6 +4,7 @@ import {
 	SESSION_PREP,
 	activityItems,
 	addStep,
+	applyToolArgs,
 	candidateAfterDelta,
 	countLabel,
 	foldedHead,
@@ -674,5 +675,22 @@ describe("turnToolNames", () => {
 			"jarvis__get_schema",
 		]);
 		expect(turnToolNames(undefined, undefined)).toEqual([]);
+	});
+});
+
+describe("applyToolArgs", () => {
+	const tools = [
+		{ id: "a", name: "jarvis__computer_act", status: "completed" },
+		{ id: "b", name: "jarvis__computer_act", status: "running" },
+	];
+	it("binds by tool_call_id, else the newest running tool of that name", () => {
+		const byId = applyToolArgs(tools, { tool_call_id: "a", tool_name: "computer_act", args: { action: "click" } });
+		expect(byId[0].args).toEqual({ action: "click" });
+		const byName = applyToolArgs(tools, { tool_call_id: null, tool_name: "computer_act", args: { key: "Enter" } });
+		expect(byName[1].args).toEqual({ key: "Enter" });
+		expect(byName[0].args).toBeUndefined();
+	});
+	it("leaves the list alone when nothing matches", () => {
+		expect(applyToolArgs(tools, { tool_name: "computer_browse", args: { host: "x.io" } })).toBe(tools);
 	});
 });
