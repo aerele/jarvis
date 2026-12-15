@@ -19,6 +19,7 @@ from frappe.utils.password import get_decrypted_password
 from jarvis.agents import api_agents, api_computer, card, computer, computer_fleet, computer_keep
 from jarvis.chat import site_pin, user_agent_sync, user_agents
 from jarvis.exceptions import AdminRateLimitedError
+from jarvis.tests import race_harness
 from jarvis.tests._user_agent_helpers import OWNER, _as
 from jarvis.tests.test_agents_card import data
 from jarvis.tests.test_agents_computer import POOL_URL, SESSION, SETTINGS, ComputerCase
@@ -316,7 +317,7 @@ class TestPlacementRefusals(FleetCase):
 		# Breaks if admin's limit reaches the person as anything but the plan's sentence.
 		self.admin.refusal = {"error": "tenant_limit", "retry_after_s": None}
 		out = self.ok(self.call("computer_open", self.key))
-		self.assertEqual(out["message"], "Your plan allows one computer at a time. Close the open one first.")
+		self.assertEqual(out["message"], "You have reached your computer limit. Close an open computer first.")
 		self.assertEqual(self.pool.calls, [])
 
 	def test_a_plain_http_host_is_refused_unless_developer_mode(self):
@@ -653,6 +654,38 @@ class TestTwoOpensAtOnce(FleetCase):
 		self.assertEqual(self.secret(row), self.pool.secret_of("leasewinner0001"))
 		self.assertIn(self.lost, self.deletes())
 		self.assertEqual(self.admin.closed, [("CL-00000001", "open_failed", 0)])
+
+
+class TestFirstUseByTwoAgentsAtOnce(FrappeTestCase):
+	def test_the_second_first_use_reads_the_salt_the_first_one_stored(self):
+		# Breaks if, on a site's very first use, every open but one fails with MariaDB's 1020
+		# (a snapshot race on ``__Auth``), or the two opens end with two different person ids.
+		from frappe.utils.password import encrypt
+
+		where = (SETTINGS, SETTINGS, computer_fleet.SALT_FIELD)
+		drop = "DELETE FROM `__Auth` WHERE doctype=%s AND name=%s AND fieldname=%s"
+		before = computer_fleet._read_salt()
+		frappe.db.rollback()
+
+		def scenario():
+			with race_harness.other_connection() as other, race_harness.snapshot_isolation_on():
+				other.sql(drop, where)
+				other.commit()
+				race_harness.open_read_view()
+				self.assertEqual(computer_fleet._read_salt(), "")
+				add = "INSERT INTO `__Auth` (doctype, name, fieldname, password, encrypted) VALUES (%s, %s, %s, %s, 1)"
+				other.sql(add, (*where, encrypt("first")))
+				other.commit()
+				try:
+					return computer_fleet._salt()
+				finally:
+					frappe.db.rollback()
+					other.sql(drop, where)
+					if before:
+						other.sql(add, (*where, encrypt(before)))
+					other.commit()
+
+		self.assertEqual(race_harness.assert_fix_closes_race(self, scenario), "first")
 
 
 class TestSecretsStayOnTheServer(FleetCase):

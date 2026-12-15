@@ -25,6 +25,8 @@ from urllib.parse import urlsplit
 import frappe
 from frappe.utils import cint, get_datetime, now_datetime
 
+from jarvis.chat import txn
+
 SESSION = "Jarvis Computer Session"
 SETTINGS = "Jarvis Settings"
 SALT_FIELD = "computer_person_salt"
@@ -32,7 +34,7 @@ SECRET_FIELD = "lease_secret"
 
 # User copy (plan task P1, word for word).
 ALL_BUSY = "All computers are busy. Try again soon."
-TENANT_LIMIT = "Your plan allows one computer at a time. Close the open one first."
+TENANT_LIMIT = "You have reached your computer limit. Close an open computer first."
 # Admin answered ``disabled`` or ``not_running`` (the tenant is rolling), or a code this site
 # does not know, to one open: this open only, never the stored switch.
 NOT_AVAILABLE = "The computer is not available right now. Try again soon."
@@ -182,25 +184,28 @@ def _salt() -> str:
 		return salt
 	auth = Table("__Auth")
 	new = secrets.token_hex(32)
-	frappe.db.savepoint("jarvis_computer_salt")
-	try:
-		(
-			frappe.qb.into(auth)
-			.columns(auth.doctype, auth.name, auth.fieldname, auth.password, auth.encrypted)
-			.insert(SETTINGS, SETTINGS, SALT_FIELD, encrypt(new), 1)
-			.run()
-		)
-	except Exception as exc:
-		if not frappe.db.is_duplicate_entry(exc):
-			raise
-		frappe.db.rollback(save_point="jarvis_computer_salt")
-		salt = _read_salt(lock=True)
-		if not salt:
-			raise
-		return salt
-	# The column holds a mask only: a later save of the settings sees a dummy password and keeps
-	# the stored one (an empty column would make that save delete it).
-	frappe.db.set_single_value(SETTINGS, SALT_FIELD, "*" * 10, update_modified=False)
+	# ``current_reads``: two agents opening at once (a customer's first use) must not fail with a
+	# lost snapshot race here; the second one reads the salt that the first one stored.
+	with txn.current_reads():
+		frappe.db.savepoint("jarvis_computer_salt")
+		try:
+			(
+				frappe.qb.into(auth)
+				.columns(auth.doctype, auth.name, auth.fieldname, auth.password, auth.encrypted)
+				.insert(SETTINGS, SETTINGS, SALT_FIELD, encrypt(new), 1)
+				.run()
+			)
+		except Exception as exc:
+			if not frappe.db.is_duplicate_entry(exc):
+				raise
+			frappe.db.rollback(save_point="jarvis_computer_salt")
+			salt = _read_salt(lock=True)
+			if not salt:
+				raise
+			return salt
+		# The column holds a mask only: a later save of the settings sees a dummy password and keeps
+		# the stored one (an empty column would make that save delete it).
+		frappe.db.set_single_value(SETTINGS, SALT_FIELD, "*" * 10, update_modified=False)
 	return new
 
 
