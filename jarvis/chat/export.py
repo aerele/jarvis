@@ -59,6 +59,7 @@ BLOCK_TAGS = frozenset(
 		"jarvis-macro",
 		"jarvis-chart",
 		"jarvis-goto",
+		"jarvis-connect",
 	}
 )
 CHART_TYPES = frozenset(
@@ -284,7 +285,7 @@ def _render_chart(body: str, mermaid: bool = False) -> str:
 def _render_blocks(text: str) -> str:
 	def block(match):
 		tag, body = match[1], match[2]
-		if tag in {"jarvis-action", "confirm", "jarvis-goto"}:
+		if tag in {"jarvis-action", "confirm", "jarvis-goto", "jarvis-connect"}:
 			return ""
 		if tag == "jarvis-chart" or (tag == "mermaid" and re.match(r"\s*xychart-beta\b", body)):
 			return _render_chart(body, mermaid=tag == "mermaid") + "\n\n"

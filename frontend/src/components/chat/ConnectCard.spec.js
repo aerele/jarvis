@@ -7,6 +7,8 @@ vi.mock(
 );
 vi.mock("@/api/agentsFramework", () => ({ connectCard: vi.fn() }));
 vi.mock("@/components/settings/oauthSignin", () => ({ signIn: vi.fn() }));
+const openSettings = vi.fn();
+vi.mock("@/stores/shell", () => ({ useShellStore: () => ({ openSettings }) }));
 
 import { connectCard } from "@/api/agentsFramework";
 import { signIn } from "@/components/settings/oauthSignin";
@@ -57,5 +59,19 @@ describe("ConnectCard", () => {
 			connected: false,
 		});
 		expect(w.html()).toBe("<!--v-if-->");
+	});
+
+	it("an app she has not added yet opens the Connectors page, never a sign-in", async () => {
+		const w = await mountCard({
+			app: "gmail",
+			label: "Gmail",
+			connector: "",
+			connected: false,
+			browse: true,
+		});
+		expect(w.text()).toContain("Connect Gmail");
+		await w.find("button").trigger("click");
+		expect(openSettings).toHaveBeenCalledWith("connectors", { browse: true });
+		expect(signIn).not.toHaveBeenCalled();
 	});
 });
