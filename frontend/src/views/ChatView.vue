@@ -2011,6 +2011,30 @@
 						</div>
 					</div>
 
+					<!-- Text added while a reply runs: held here, sent when the reply ends. -->
+					<div
+						v-if="heldMessage"
+						class="jv-held"
+						style="display: flex; flex-direction: column; align-items: flex-end"
+					>
+						<Message variant="bubble" :text="heldMessage.text" :copyable="false" />
+						<div
+							style="
+								display: flex;
+								align-items: center;
+								gap: 6px;
+								margin-top: 4px;
+								font-size: 12px;
+								color: var(--text-3);
+							"
+						>
+							<span class="jv-held-note">Sends when this reply ends</span>
+							<Button class="jv-held-cancel" variant="subtle" size="sm" @click="cancelHeld">
+								Cancel
+							</Button>
+						</div>
+					</div>
+
 					<!-- action:pending - gated ERP writes parked awaiting the owner's
 					     Confirm click (issue #186). The authoritative confirm UI: each
 					     carries its own server-minted one-time token. A single turn can
@@ -2596,6 +2620,7 @@
 							agentThread.sync === 'syncing'
 						"
 						:canSend="canSend"
+						:canSteer="canSteer"
 						:sendTitle="voiceSendBlockReason"
 						:placeholder="composerPlaceholder"
 						:disclaimer="`${brand.agentName} can make mistakes. Verify important actions before submitting to ERPNext.`"
@@ -3206,6 +3231,7 @@
 							     connector focus holds for the chat (setConnectorFocus). -->
 							<ComposerPlusMenu
 								:disabled="holdActive"
+								:attach-disabled="busy"
 								:skills="customSkills"
 								:selected-skill="armedSkill"
 								:connectors="connectorFocusOptions"
@@ -6879,6 +6905,22 @@ const canSend = computed(
 		!voiceSendBlockReason.value
 );
 const busy = computed(() => sending.value || waiting.value);
+// While a reply runs, text in the box can be held for after it (text only: no files, no skill).
+const heldMessage = ref(null);
+const canSteer = computed(
+	() =>
+		busy.value &&
+		!booting.value &&
+		!!currentId.value &&
+		input.value.trim().length > 0 &&
+		!pendingFiles.value.length &&
+		!armedSkill.value &&
+		!compacting.value &&
+		!suspendedNotice.value &&
+		!holdActive.value &&
+		!noAiConnected.value &&
+		!voiceSendBlockReason.value
+);
 // A parked write's Confirm dispatches a follow-up agent turn (continuation).
 // The action:pending card is published MID-TURN (the gate parks inside the
 // model's tool callback while the parent reply is still streaming), so a click
@@ -11895,9 +11937,36 @@ async function dismissUncertain(m) {
 // optional `context`, e.g. a dashboard): consumed by the first send below.
 let _prefillSendContext = null;
 let _prefillSendRevision = 0;
+// Hold the box's text while a reply runs (one held message; a second Send joins it). It goes out
+// through the normal send when the reply ends.
+function holdMessage() {
+	const text = input.value.trim();
+	if (!text) return;
+	const held = heldMessage.value;
+	heldMessage.value = {
+		conversation: currentId.value,
+		text: held && held.conversation === currentId.value ? `${held.text}\n${text}` : text,
+	};
+	input.value = "";
+}
+function cancelHeld() {
+	heldMessage.value = null;
+}
+// The reply ended (Stop included): send what was held, as if Send were pressed now.
+function flushHeld() {
+	const held = heldMessage.value;
+	heldMessage.value = null;
+	if (!held || held.conversation !== currentId.value) return;
+	return send(held.text);
+}
+
 async function send(textArg, resendAck) {
 	// Restoration must choose the destination before a send captures its conversation scope.
 	if (booting.value) return;
+	// A reply is running and the person typed more: hold it until the reply ends.
+	if (busy.value && typeof textArg !== "string" && !textArg?.retryBubble && canSteer.value) {
+		return holdMessage();
+	}
 	// Any send attempt is a stay signal: cancel a running hand-off countdown synchronously,
 	// before any await. This runs before most refusals below on purpose - a send that is then
 	// refused (a hold, a dictation in flight) still means the user is here and acting.
@@ -14209,6 +14278,10 @@ const composerAttachments = computed(() => {
 async function uploadFiles(list) {
 	const files = Array.from(list || []);
 	if (!files.length) return;
+	if (busy.value) {
+		notify("Files cannot be added while a reply is running.", { type: "info" });
+		return;
+	}
 	// Uploads run CONCURRENTLY now. The old loop awaited each file in turn, so
 	// picking five made the fifth wait on the four before it with a single
 	// anonymous pill for the whole batch.
@@ -14521,7 +14594,9 @@ function onResync() {
 // server has nothing running or queued for this chat. Once per silent stretch.
 watch(busy, (b) => {
 	if (b) noteRunSignal();
+	else if (heldMessage.value) nextTick(flushHeld);
 });
+watch(currentId, () => (heldMessage.value = null));
 let _silentCheck = false;
 async function checkSilentRun() {
 	const view = captureChatView();
