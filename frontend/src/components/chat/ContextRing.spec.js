@@ -17,9 +17,9 @@ vi.mock("frappe-ui", () => ({
 import ContextRing from "./ContextRing.vue";
 
 const ctx = (over = {}) => ({
-	used: 42000,
+	used: 144000,
 	capacity: 200000,
-	pct: 21,
+	pct: 72,
 	warn_pct: 80,
 	auto_compact_pct: 90,
 	route: "fits",
@@ -42,8 +42,23 @@ describe("ContextRing", () => {
 	it("accessible name leads with used of capacity", () => {
 		const w = mount(ContextRing, { props: { context: ctx() } });
 		expect(w.find("[data-testid=context-ring]").attributes("aria-label")).toMatch(
-			/^42k of 200k/
+			/^144k of 200k/
 		);
+	});
+
+	it("is hidden under 70 percent and shows the number from 70", () => {
+		const ring = (pct) =>
+			mount(ContextRing, { props: { context: ctx({ used: pct * 2000, pct }) } }).find(
+				"[data-testid=context-ring]"
+			);
+		expect(ring(69).exists()).toBe(false);
+		expect(ring(70).text()).toBe("70%");
+		expect(ring(70).classes()).not.toContain("jv-ctx-warn");
+	});
+
+	it("a compaction under way shows the ring at any level", () => {
+		const w = mount(ContextRing, { props: { context: ctx({ pct: 12 }), compacting: true } });
+		expect(w.find("[data-testid=context-ring]").exists()).toBe(true);
 	});
 
 	it("turns warn at 84 percent", () => {

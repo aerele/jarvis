@@ -40,6 +40,12 @@ describe("AgentStrip", () => {
 		expect(plain.getAttribute("style") || "").not.toContain("drop-shadow");
 	});
 
+	it("the open face is 28px, the others 22px", () => {
+		const w = mount(AgentStrip, { props: { agents: [agent("a"), agent("b")], selected: "a" } });
+		expect(w.find("[data-agent='a'] .agent-avatar").classes()).toContain("size-7");
+		expect(w.find("[data-agent='b'] .agent-avatar").classes()).toContain("size-[22px]");
+	});
+
 	it("a turned-off agent sleeps and says so in its Tooltip", () => {
 		const offAgent = { ...agent("o"), enabled: 0 };
 		const w = mount(AgentStrip, { props: { agents: [agent("a"), offAgent], selected: "a" } });
