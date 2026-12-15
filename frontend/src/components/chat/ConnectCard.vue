@@ -7,13 +7,14 @@ import { Button, FeatherIcon } from "frappe-ui";
 import { connectCard } from "@/api/agentsFramework";
 import { signIn } from "@/components/settings/oauthSignin";
 import { errMessage } from "@/lib/errors";
+import { useShellStore } from "@/stores/shell";
 
 const props = defineProps({
 	// the app key from the block
 	app: { type: String, required: true },
 });
 
-// {app, label, connector, connected}, or null while loading and when the app is unknown
+// {app, label, connector, connected, browse?}, or null while loading and when the app is unknown
 const info = ref(null);
 const busy = ref(false);
 const error = ref("");
@@ -21,13 +22,15 @@ const error = ref("");
 onMounted(async () => {
 	try {
 		const res = await connectCard(props.app);
-		if (res && (res.connected || res.connector)) info.value = res;
+		if (res && (res.connected || res.connector || res.browse)) info.value = res;
 	} catch (e) {
 		info.value = null;
 	}
 });
 
 async function connect() {
+	// Not added for her yet: the Connectors page (Browse) is where she adds it, then signs in.
+	if (!info.value.connector) return useShellStore().openSettings("connectors", { browse: true });
 	busy.value = true;
 	error.value = "";
 	try {
@@ -54,9 +57,11 @@ async function connect() {
 					{{ info.connected ? `${info.label} is connected` : `Connect ${info.label}` }}
 				</span>
 				<span v-if="error" class="jv-ccard-sub jv-ccard-err">{{ error }}</span>
-				<span v-else-if="!info.connected" class="jv-ccard-sub"
-					>Needs your own sign-in.</span
-				>
+				<span v-else-if="!info.connected" class="jv-ccard-sub">{{
+					info.connector
+						? "Needs your own sign-in."
+						: `Add ${info.label} in Connectors, then sign in.`
+				}}</span>
 			</div>
 			<Button v-if="!info.connected" variant="solid" :loading="busy" @click="connect">
 				Connect

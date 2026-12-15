@@ -37,7 +37,8 @@ CATALOGUE_ROUTE = "/?settings=connectors"
 CONNECT_HOW = (
 	"To ask the person to connect an app, end your reply with a jarvis-connect block, for example:\n"
 	'```jarvis-connect\n{"app": "gmail"}\n```\n'
-	"(the app key). Never write a link, a web address or a settings path."
+	"(the app key). On Telegram, say they can connect it in their Jarvis chat. Never write a link, "
+	"a web address or a settings path."
 )
 # What ``update_agent`` accepts (Amendments 1). Anything else is refused.
 UPDATE_KEYS = frozenset(
@@ -354,10 +355,21 @@ def connect_card(app: str) -> dict:
 	key = str(app or "").strip().lower()[:80]
 	link = plan.app_connect(key)
 	connected = any(a["key"] == key for a in agent_apps.connected_apps())
-	if not (link.get("connector") or connected):
-		# An app she has no connector for: nothing to show, and the key is not echoed back.
+	if link.get("connector") or connected:
+		return _ok({**link, "connected": connected})
+	# No connector of hers yet: a catalogue app opens the Connectors page to add it. Any other
+	# key gets nothing (and is never echoed back).
+	from jarvis.connectors import catalog
+
+	provider = next((p for p in catalog.PROVIDERS if p.enabled and _app_key(p.name) == key), None)
+	if not provider:
 		return _ok({})
-	return _ok({**link, "connected": connected})
+	return _ok({"app": key, "label": provider.name, "connector": "", "connected": False, "browse": True})
+
+
+def _app_key(name: str) -> str:
+	"""A catalogue name as an app key: "Google Calendar" -> "google_calendar"."""
+	return "_".join(str(name).lower().replace("-", " ").replace(".", " ").split())
 
 
 @frappe.whitelist(methods=["POST"])

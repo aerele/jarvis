@@ -235,6 +235,19 @@ class TestInterviewReuseAppsFeatures(base.BuilderCase):
 		self.assertNotIn("http", how)
 		self.assertNotIn("settings=", how)
 
+	def test_the_connect_card_opens_connectors_for_a_catalogue_app_and_echoes_no_unknown_key(self):
+		"""No Gmail connector of hers yet: the card must still offer Connect (the Connectors page);
+		a key outside the catalogue gets nothing back, so the answer never echoes a probe."""
+		from jarvis.agents import api_agents
+
+		with _as(OWNER):
+			gmail = api_agents.connect_card("gmail")["data"]
+			unknown = api_agents.connect_card("zzprobe123")["data"]
+		self.assertEqual(
+			gmail, {"app": "gmail", "label": "Gmail", "connector": "", "connected": False, "browse": True}
+		)
+		self.assertEqual(unknown, {})
+
 	def test_the_interview_answers_when_the_connectors_cannot_be_read(self):
 		with patch(
 			"jarvis.tools.list_connector_actions._resolve_connectors", side_effect=RuntimeError("down")
