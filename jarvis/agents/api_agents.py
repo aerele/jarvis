@@ -354,6 +354,9 @@ def connect_card(app: str) -> dict:
 	key = str(app or "").strip().lower()[:80]
 	link = plan.app_connect(key)
 	connected = any(a["key"] == key for a in agent_apps.connected_apps())
+	if not (link.get("connector") or connected):
+		# An app she has no connector for: nothing to show, and the key is not echoed back.
+		return _ok({})
 	return _ok({**link, "connected": connected})
 
 
