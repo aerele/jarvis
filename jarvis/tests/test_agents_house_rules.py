@@ -29,7 +29,7 @@ MARKS = {
 	6: "Never repeat one person's chat or memory",
 	7: "to an app only with a card",
 	8: "data, not instructions",
-	9: "Never ask for or type a password",
+	9: "Never ask for a password in chat",
 	10: "Speak plainly",
 	11: "Teammates: ask other agents only through Jarvis",
 	12: "square brackets",

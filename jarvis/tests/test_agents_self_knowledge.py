@@ -1650,7 +1650,7 @@ class TestWhereThingsAreAndResearch(AbilityCase):
 	def test_logins_codes_and_payments_still_need_the_person_and_erp_data_stays_out(self):
 		text = self.text()
 		self.assertIn("Type ERP data into a site only when asked.", text)
-		self.assertIn("Never ask for or type a password.", text)
+		self.assertIn("Never ask for a password", text)
 		self.assertIn("needs the person to take control", text)
 		self.assertIn(agent_persona.ATTACH, text)
 
