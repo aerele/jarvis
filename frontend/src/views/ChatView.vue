@@ -4468,8 +4468,8 @@ import { isSilentRun, shouldStopSpinning, streamingRowIsLive } from "@/lib/silen
 import { markMissing } from "@/lib/docFields";
 import { makeDraftModelBuilder } from "@/lib/draftModel";
 import {
-	keptPatternFields,
 	patternFieldValues,
+	patternFieldsPayload,
 	withPatternFields as withPatternFieldsOf,
 } from "@/lib/draftPatternFields";
 import { useDraftLink } from "@/lib/useDraftLink";
@@ -7811,9 +7811,11 @@ const activeAction = computed(() =>
 const actionFor = computed(() => (activeAction.value ? _cardMessage.value.name : null));
 // Behavioural Learning fills for the in-chat create draft (jarvis.learning.draft_fills):
 // fetched whenever the draft's doctype / values change and shown under the summary as
-// "filled from a pattern". On Create, apply_action fills only the shown fields the person
-// kept (keptActionFills): one they turned off with "Don't fill", or one that was
-// never shown (a value they cleared), stays blank.
+// "filled from a pattern". On Create, apply_action fills only the pattern fields the
+// draft model itself was built with (model.patternFields, lib/draftPatternFields
+// patternFieldsPayload): one the person turned off with "Don't fill", one that was
+// never shown (a value they cleared), or one that arrived after the panel opened,
+// stays blank.
 const actionFills = ref(null);
 function toggleActionFill(field, off) {
 	const f = actionFills.value;
@@ -7825,9 +7827,6 @@ function toggleActionUse(field, on) {
 	const f = actionFills.value;
 	if (!f) return;
 	f.used = on ? [...new Set([...f.used, field])] : f.used.filter((x) => x !== field);
-}
-function keptActionFills() {
-	return keptPatternFields(actionFills.value);
 }
 // The pattern values the draft shows as its own fields: lib/draftPatternFields.
 function withPatternFields(a) {
@@ -8077,6 +8076,9 @@ async function openDraftPanel(a, capturedView = null) {
 	// note. Returns whether it rebuilt.
 	if (openPanelFor(draftPanel.value, actionKey)) return false;
 	let model;
+	// The pattern values the panel is built with (none when Edit opens before the fills
+	// arrive): Create sends exactly these, never fills the panel does not hold.
+	const patternFields = patternFieldsPayload(actionFills.value, a);
 	// Deliberate: swallow to the SAME dead-end the old `if (!model) return` gave, so
 	// a guard throw cannot escape a @click handler. The summary card already shows
 	// the error. Do not "fix" this into a rethrow.
@@ -8086,6 +8088,7 @@ async function openDraftPanel(a, capturedView = null) {
 		return false;
 	}
 	if (!model || !draftActionViewIsCurrent(view)) return false;
+	model.patternFields = patternFields;
 	markDraftBaseline(model);
 	// An update's changed rows (1 to 3) open on the first build, or when a re-emit changes
 	// what the agent proposed (the same draft re-sent keeps its panel above). A rebuild
@@ -8170,8 +8173,22 @@ async function ensureActionSummary(a) {
 		summaryState.value.messageKey === messageKey &&
 		summaryState.value.fillsSig === fillsSig;
 	if (same()) return;
-	summaryState.value = { key, messageKey, model: null, view: null, error: "", fillsSig };
+	const prev = summaryState.value;
+	// Only the fills changed (a late fills reply, a value kept or turned off): keep the
+	// card's current model and buttons while the new one builds, and never swap the model
+	// under a Create already in flight (applyDraft checks the summary still holds it).
+	const sameDraft = prev.key === key && prev.messageKey === messageKey && !!prev.model;
+	if (sameDraft && prev.model.applying) return;
+	summaryState.value = {
+		key,
+		messageKey,
+		model: sameDraft ? prev.model : null,
+		view: sameDraft ? prev.view : null,
+		error: "",
+		fillsSig,
+	};
 	const shown = withPatternFields(a);
+	const patternFields = patternFieldsPayload(actionFills.value, a);
 	let model;
 	try {
 		model = await buildDraftModel({ verb: a.verb || "create", ...shown });
@@ -8201,6 +8218,9 @@ async function ensureActionSummary(a) {
 		return;
 	}
 	if (!draftActionViewIsCurrent(view) || !same()) return; // a newer action, view or fill superseded this build
+	if (summaryState.value.model && summaryState.value.model.applying) return; // a Create started meanwhile
+	// The pattern values THIS model holds: Create sends exactly these (lib/draftPatternFields).
+	model.patternFields = patternFields;
 	stampDraftModel(model, { messageKey, card, editable: false, actionKey: key });
 	summaryState.value = {
 		key,
@@ -8410,7 +8430,7 @@ async function applyDraft(submitFlag, model = draftPanel.value, capturedView = n
 				submit: submitFlag,
 				conversation: view.conversation,
 				fallback: { messageKey: draftKey, card },
-				patternFields: p.verb === "create" ? keptActionFills() : [],
+				patternFields: p.verb === "create" ? p.patternFields || [] : [],
 			})
 		);
 		if (!draftStillCurrent()) return;
@@ -14119,10 +14139,30 @@ onBeforeRouteLeave(async () => {
 // came from (`token`, when it was a parked confirm card: the live draft has
 // no token and no other card to clear) is dismissed first, so the single-flight
 // guard does not reject the message; any OTHER parked card in this chat is left
-// alone (one plan can hold several). A failed dismiss leaves its own error on
-// that card instead of silently dropping the "Use it" message.
+// alone (one plan can hold several). Nothing is dismissed unless the message can
+// be sent right now (no turn running, nothing blocking the composer): dismissing
+// and then failing to send would lose the draft and never ask for the
+// replacement. A failed dismiss leaves its own error on that card instead.
+function canSendPatternSuggestion(view) {
+	return (
+		chatViewIsCurrent(view) &&
+		!booting.value &&
+		!busy.value &&
+		!convStreaming.value &&
+		!compacting.value &&
+		!holdActive.value &&
+		!suspendedNotice.value &&
+		!noAiConnected.value &&
+		!voiceSendBlockReason.value
+	);
+}
 async function sendPatternSuggestion(text, token) {
 	if (!text) return;
+	const view = captureChatView();
+	if (!canSendPatternSuggestion(view)) {
+		notify("Wait for the current reply to finish, then try again.", { type: "info" });
+		return;
+	}
 	if (token) {
 		const pa = visiblePendingActions.value.find((p) => p.token === token);
 		if (pa) {
@@ -14132,7 +14172,8 @@ async function sendPatternSuggestion(text, token) {
 			if (failed) return; // dismiss failed: its own error already shows on the card
 		}
 	}
-	sendSuggestion(text);
+	if (!chatViewIsCurrent(view)) return;
+	await send(text);
 }
 provide("jvSendToJarvis", sendPatternSuggestion);
 const prefCard = ref(null);

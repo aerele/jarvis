@@ -164,12 +164,6 @@ def compile_domain_skills() -> dict:
 			"last_seen_run",
 		],
 	)
-	# Patterns the draft auto-fill handles (jarvis.learning.draft_fills) stay OUT
-	# of the pushed body: there the agent would apply them silently, filling the
-	# field before auto-fill runs, so the value would carry no "From pattern"
-	# marker and a change would never be learned. Auto-fill fills them instead.
-	handled = autofill_handled_detectors()
-	rows = [r for r in rows if r["detector_id"] not in handled]
 	if not rows:
 		return {}
 
@@ -284,19 +278,6 @@ def apply_learned_skills() -> dict:
 
 
 def _apply_learned_skills_locked() -> dict:
-	# Decided once for the whole Apply, below: compile_domain_skills (excludes
-	# handled patterns from the pushed body) and _finalize_autofill_handled
-	# (flips them to Active instead) must agree, even if auto-fill flips or a
-	# lookup fails between the two calls.
-	prev_handled = frappe.flags.get("jarvis_autofill_handled")
-	frappe.flags.jarvis_autofill_handled = autofill_handled_detectors()
-	try:
-		return _apply_learned_skills_with_handled_pinned()
-	finally:
-		frappe.flags.jarvis_autofill_handled = prev_handled
-
-
-def _apply_learned_skills_with_handled_pinned() -> dict:
 	compiled = compile_domain_skills()
 	_precheck_learned_cap(compiled)
 	_precheck_slug_ownership()
@@ -339,7 +320,6 @@ def _apply_learned_skills_with_handled_pinned() -> dict:
 				deleted_domains.append(domain)
 
 		activated = _finalize_patterns(compiled, skill_by_domain)
-		activated += _finalize_autofill_handled()
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before restoring flags
 	finally:
 		frappe.flags.jarvis_pattern_engine = prev_engine
@@ -565,59 +545,24 @@ def _upsert_managed_skill(spec: dict) -> str:
 
 
 def autofill_handled_detectors() -> frozenset:
-	"""Detector ids whose patterns the draft auto-fill uses, while it is on.
-	With auto-fill off they compile into the skill as before.
-
-	Memoized for the span of one Apply (``frappe.flags.jarvis_autofill_handled``,
-	set by ``_apply_learned_skills_locked``): compile and finalize must agree on
-	the same set even if auto-fill flips, or a lookup transiently fails, between
-	the two calls. Outside an Apply (the read-only compile preview, and the
-	Review > Skill candidates badge/list) it is computed fresh each time."""
-	cached = frappe.flags.get("jarvis_autofill_handled")
-	if cached is not None:
-		return cached
+	"""Detector ids whose patterns the draft auto-fill FILLS (every fill spec of
+	the detector is ``auto``), while auto-fill is on. Their bullets go into the
+	skill's own "auto-fill" section: in a private chat the agent leaves those
+	fields to auto-fill (so the value is marked "From pattern" and a change is
+	learned); in the flows auto-fill skips (shared chats, File Box, macro and
+	agent runs) the agent still applies them. Suggest-only detectors (price list,
+	tax template, update stock, UOM, billing rate) are never in this set: the
+	agent keeps applying them from the skill as before. Empty with auto-fill off."""
 	try:
 		from jarvis.learning import draft_fills
 
 		if draft_fills.enabled():
-			return frozenset(draft_fills.fill_detectors())
+			return frozenset(draft_fills.auto_fill_detectors())
 	except Exception:
 		frappe.log_error(
 			title="draft fills: autofill_handled_detectors failed", message=frappe.get_traceback()
 		)
 	return frozenset()
-
-
-def _finalize_autofill_handled() -> int:
-	"""Approved A-class patterns the auto-fill handles: flip to Active (in use,
-	by auto-fill) with NO materialized skill, so the pending-apply bar drains;
-	clear the skill pointer of Active ones that were in the previous push (this
-	apply drops their bullet). Runs with the engine flag set."""
-	handled = autofill_handled_detectors()
-	if not handled:
-		return 0
-	activated = 0
-	rows = frappe.get_all(
-		JLP,
-		filters={
-			"status": ["in", ["Approved", "Active"]],
-			"effective_sensitivity": "A",
-			"detector_id": ["in", list(handled)],
-		},
-		fields=["name", "status", "materialized_skill"],
-	)
-	now = now_datetime()
-	for r in rows:
-		if r.status == "Approved":
-			doc = frappe.get_doc(JLP, r.name)
-			doc.status = "Active"
-			doc.materialized_skill = None
-			doc.last_validated_at = now
-			doc.save(ignore_permissions=True)
-			activated += 1
-		elif r.materialized_skill:
-			frappe.db.set_value(JLP, r.name, "materialized_skill", None, update_modified=False)
-	return activated
 
 
 def _finalize_patterns(compiled: dict, skill_by_domain: dict) -> int:
@@ -667,6 +612,30 @@ def _mark_compile_deferred(name: str) -> None:
 # --------------------------------------------------------------------------- #
 # body / description rendering
 # --------------------------------------------------------------------------- #
+def _section_bullets(
+	patterns: list, companies: list, multi_company: bool, heading: str | None = None
+) -> list[str]:
+	"""The bullets of one section: all together under ``heading``, or (when the
+	patterns span several companies) the org-level ones under ``heading``, then one
+	sub-heading per company."""
+	if not multi_company:
+		return ([heading] if heading else []) + [_bullet(p) for p in patterns]
+	org_level = [_bullet(p) for p in patterns if not p.get("company")]
+	lines = []
+	if org_level:
+		lines = ([heading] if heading else []) + org_level + [""]
+	for company in companies:
+		in_company = [p for p in patterns if (p.get("company") or "") == company]
+		if not in_company:
+			continue
+		# safe_value (not sanitize_value): an injection-shaped mined company
+		# name is swapped for a neutral placeholder, matching antecedent handling.
+		lines.append(f"### Company: {safe_value(company)}")
+		lines.extend(_bullet(p) for p in in_company)
+		lines.append("")
+	return lines
+
+
 def _render_body(domain: str, patterns: list, run_label: str) -> str:
 	noun = _DOMAIN_NOUN.get(domain, domain)
 	lines = [
@@ -689,25 +658,26 @@ def _render_body(domain: str, patterns: list, run_label: str) -> str:
 	companies = sorted({(p.get("company") or "") for p in patterns if p.get("company")})
 	multi_company = len(companies) > 1
 
-	if not multi_company:
-		lines.append("## All roles")
-		for p in patterns:
-			lines.append(_bullet(p))
-	else:
-		org_level = [p for p in patterns if not p.get("company")]
-		if org_level:
-			lines.append("## All roles")
-			for p in org_level:
-				lines.append(_bullet(p))
+	handled = autofill_handled_detectors()
+	autofilled = [p for p in patterns if p.get("detector_id") in handled]
+	applied = [p for p in patterns if p.get("detector_id") not in handled]
+
+	if applied:
+		lines.extend(_section_bullets(applied, companies, multi_company, "## All roles"))
+	if autofilled:
+		if applied and lines[-1] != "":
 			lines.append("")
-		for company in companies:
-			# safe_value (not sanitize_value): an injection-shaped mined company
-			# name is swapped for a neutral placeholder, matching antecedent handling.
-			lines.append(f"### Company: {safe_value(company)}")
-			for p in patterns:
-				if (p.get("company") or "") == company:
-					lines.append(_bullet(p))
-			lines.append("")
+		lines.extend(
+			[
+				"## Filled by auto-fill in private chats",
+				"- When you propose a create in a private chat, Jarvis fills these fields itself on the",
+				"  card, marked 'From pattern' (and learns when the user changes them): leave these",
+				"  fields out of create_doc there, and do not copy them from a past record.",
+				"- Auto-fill does not run in shared chats, File Box, macro or agent runs: there, apply",
+				"  these rules yourself, as learned defaults.",
+			]
+		)
+		lines.extend(_section_bullets(autofilled, companies, multi_company))
 
 	lines.append("")
 	lines.append("## Interplay")

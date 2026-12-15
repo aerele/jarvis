@@ -46,8 +46,14 @@
       "reqd": 1
     },
     {
-      "fieldname": "filled_value",
+      "fieldname": "row_item",
       "fieldtype": "Data",
+      "label": "Row Item",
+      "description": "For a fill in an item row: the row's item (or activity). The fill is settled against the row holding it, not the row's position."
+    },
+    {
+      "fieldname": "filled_value",
+      "fieldtype": "Small Text",
       "label": "Filled Value",
       "reqd": 1
     },
@@ -70,7 +76,7 @@
     },
     {
       "fieldname": "final_value",
-      "fieldtype": "Data",
+      "fieldtype": "Small Text",
       "label": "Saved Value"
     },
     {
@@ -104,6 +110,7 @@
     "ref_doctype",
     "party",
     "field",
+    "row_item",
     "filled_value",
     "strong",
     "outcome",

@@ -1630,9 +1630,14 @@ def pending_learned_count() -> int:
 	``approvals_api.pending_count``)."""
 =======
 	"""Board badge: skill candidates still awaiting a decision, the same rows the
+<<<<<<< HEAD
 	Review tab lists (``_skill_candidate_filters``: surfaced, organisation-level,
 	not handled by auto-fill). The sibling of ``approvals_api.pending_count``."""
 >>>>>>> 0db93e8 (feat(learning): autofill chat drafts from behavioural-learning patterns)
+=======
+	Review tab lists (``_skill_candidate_filters``: surfaced, organisation-level).
+	The sibling of ``approvals_api.pending_count``."""
+>>>>>>> de0564e (fix(learning): address review comments on pattern autofill)
 	_guard()
 	return frappe.db.count(JLP, {"status": "Proposed", "surfaced": 1})
 
@@ -1670,10 +1675,10 @@ def get_learning_settings(include_preflight: int | str = 0) -> dict:
 			val = _SETTINGS_DEFAULTS[f]
 		settings[f] = val
 	settings["pattern_learning_enabled"] = int(settings.get("pattern_learning_enabled") or 0)
-	# NULL=ON (seeded by voice_facts.after_migrate): read the row, not the coerced doc value.
-	from jarvis.learning import voice_facts
+	# Ships OFF (NULL=OFF): the same reader auto-fill itself uses.
+	from jarvis.learning import draft_fills
 
-	settings["pattern_autofill_enabled"] = 1 if voice_facts._flag_on("pattern_autofill_enabled") else 0
+	settings["pattern_autofill_enabled"] = 1 if draft_fills.autofill_switch_on() else 0
 	for tf in ("pattern_window_start", "pattern_window_end"):
 		settings[tf] = str(settings.get(tf) or "")
 
@@ -1788,7 +1793,7 @@ def get_review_access() -> dict:
 		"pending_patterns": frappe.db.count(JLP, {"status": "Proposed", "surfaced": 1}),
 =======
 		# Skill candidates only: organisation-level findings that need a decision
-		# (auto-fill findings and customer/supplier findings are not candidates).
+		# (customer/supplier findings are not candidates).
 		"pending_patterns": frappe.db.count(JLP, _skill_candidate_filters()),
 >>>>>>> 0db93e8 (feat(learning): autofill chat drafts from behavioural-learning patterns)
 	}
@@ -2255,21 +2260,17 @@ def set_pattern_autofill(name: str, on: int | str) -> dict:
 
 # --------------------------------------------------------------------------- #
 # Skill candidates (the Review tab's clean list): organisation-level findings
-# that need a person's decision. Auto-fill findings are used inline instead
-# (Review > Auto-filling), and customer/supplier findings are never candidates.
+# that need a person's decision. Customer/supplier findings are never candidates.
+# An org-level finding auto-fill also uses stays a candidate: applying it puts it
+# in the skill, where the agent uses it in the flows auto-fill skips (shared
+# chats, File Box, macro and agent runs).
 # --------------------------------------------------------------------------- #
 CANDIDATE_REJECT_NOTE = "Rejected from Skill candidates"
 _CANDIDATE_STATUSES = ("Proposed", "Stale")
 
 
 def _skill_candidate_filters() -> dict:
-	from jarvis.learning import compiler
-
-	filters = {"status": ["in", list(_CANDIDATE_STATUSES)], "surfaced": 1, "effective_sensitivity": "A"}
-	handled = compiler.autofill_handled_detectors()
-	if handled:
-		filters["detector_id"] = ["not in", list(handled)]
-	return filters
+	return {"status": ["in", list(_CANDIDATE_STATUSES)], "surfaced": 1, "effective_sensitivity": "A"}
 
 
 def _evidence_line(row) -> str:

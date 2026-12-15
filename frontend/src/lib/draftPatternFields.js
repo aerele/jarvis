@@ -3,10 +3,10 @@
 // chose with "Use it". A fill targets a header field ("payment_terms_template") or
 // an item-row field ("items.0.warehouse"). `replaces` is the draft value a fill takes
 // the place of; `copied_from`, when set, names the past record that value was copied
-// from. Create sends the kept fields as `pattern_fields`; apply_action checks each
-// against its pattern, keeps an edit
-// made in the panel and leaves a cleared one blank
-// (jarvis.learning.draft_fills.apply_draft_pattern_fields).
+// from. Create sends the kept fields as `pattern_fields` ({field, pattern, value}, see
+// patternFieldsPayload); apply_action checks each against its pattern, keeps an edit
+// made in the panel, leaves a cleared one blank and drops one whose pattern no longer
+// applies (jarvis.learning.draft_fills.apply_draft_pattern_fields).
 import { normKey } from "./draftModel.js";
 import { PATTERN_FIELD } from "./toolDraftPanel.js";
 
@@ -43,6 +43,32 @@ export function patternFieldValues(fills, action) {
 			if (x.replaces !== undefined && x.replaces !== null) out.replaces = x.replaces;
 			return out;
 		});
+}
+
+// What Create sends as `pattern_fields` for a model built from `action` with `fills`:
+// [{ field, pattern, value }] for every kept fill, chosen suggestion and matched value.
+// The server re-derives each from the submitted values and drops (never saves or
+// tracks) one whose pattern no longer applies, e.g. after the customer was changed
+// in the panel. Captured when the model is built, so it lists only values the
+// model holds.
+export function patternFieldsPayload(fills, action) {
+	if (!fills || !action || action.doctype !== fills.doctype) return [];
+	if (action.verb && action.verb !== "create") return [];
+	const kept = keptPatternFields(fills);
+	const out = [];
+	const seen = new Set();
+	for (const x of [
+		...(fills.pattern_fills || []),
+		...(fills.pattern_suggestions || []),
+		...(fills.pattern_matches || []),
+	]) {
+		if (!x || !kept.includes(x.field) || seen.has(x.field)) continue;
+		seen.add(x.field);
+		const entry = { field: x.field, value: x.value };
+		if (x.pattern) entry.pattern = x.pattern;
+		out.push(entry);
+	}
+	return out;
 }
 
 function sameField(f, x) {

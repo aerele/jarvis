@@ -89,6 +89,7 @@ _SETTINGS_DEFAULTS = {
 	"wiki_nudge_cooldown_hours": 24,
 	"knowledge_language": "English",
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 	# Chat preference cards and Behavioural Learning draft fills (NULL=ON). Seeded
 	# so a later whole-doc save of Jarvis Settings cannot store them as 0.
@@ -96,6 +97,15 @@ _SETTINGS_DEFAULTS = {
 	"preference_suggestion_daily_cap": 1,
 	"pattern_autofill_enabled": 1,
 >>>>>>> 0db93e8 (feat(learning): autofill chat drafts from behavioural-learning patterns)
+=======
+	# Chat preference cards (NULL=ON). Seeded so a later whole-doc save of
+	# Jarvis Settings cannot store them as 0.
+	"chat_preference_suggestions_enabled": 1,
+	"preference_suggestion_daily_cap": 1,
+	# Behavioural Learning draft fills ship OFF (NULL=OFF): an admin turns them on
+	# per site (Skills > Analysis), since they change how the agent drafts.
+	"pattern_autofill_enabled": 0,
+>>>>>>> de0564e (fix(learning): address review comments on pattern autofill)
 }
 
 

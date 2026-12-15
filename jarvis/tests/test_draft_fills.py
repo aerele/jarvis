@@ -2,8 +2,14 @@
 into fills for a draft (auto vs suggest, ERP-wins, permissions, live-finding
 rules, silent forgetting, admin turn-off) and the ``draft_fills_api`` endpoint.
 
-Uses throwaway Customers / Customer Groups plus Payment Terms Templates and
-Price Lists that already exist on the site (skipped if there are none).
+Every master a test reads (Payment Terms Templates, a selling Price List, a
+Territory, Supplier Group, tax templates, Letter Head, Modes of Payment,
+Warehouses, an Item) is created under the ``dfill-test`` prefix in
+``setUpClass`` when missing and deleted again in ``tearDownClass``, so the
+tests run (never skip) on a fresh CI site that never ran the setup wizard. The
+Company is the site's own, or the shared ``_J2A`` test company
+(jarvis.tests._erpnext_masters), which other suites also reuse and which is not
+deleted.
 """
 
 from __future__ import annotations
@@ -27,20 +33,152 @@ def _first(doctype, filters=None, offset=0):
 	return rows[offset] if len(rows) > offset else None
 
 
+def _insert(doctype, **fields) -> str:
+	return frappe.get_doc({"doctype": doctype, **fields}).insert(ignore_permissions=True).name
+
+
+def _named(doctype, name, **fields) -> str:
+	"""``doctype`` ``name`` (named by a field), inserted when missing."""
+	return name if frappe.db.exists(doctype, name) else _insert(doctype, **fields)
+
+
+def _of_company(doctype, filters, **fields) -> str:
+	"""A company-scoped master (its name gets the company abbreviation), inserted when missing."""
+	return frappe.db.get_value(doctype, filters) or _insert(doctype, **fields)
+
+
+def ensure_masters() -> frappe._dict:
+	"""The masters the draft-fill tests read, created under PFX when missing."""
+	from jarvis.tests._erpnext_masters import ensure_item, ensure_ledger_company
+	from jarvis.tests.payment_calendar_fixtures import ensure_group_root
+
+	company = _first("Company") or ensure_ledger_company()
+	currency = frappe.db.get_value("Company", company, "default_currency") or "INR"
+	after_invoice = "Day(s) after invoice date"
+	term = _named(
+		"Payment Term",
+		f"{PFX}-term",
+		payment_term_name=f"{PFX}-term",
+		invoice_portion=100,
+		due_date_based_on=after_invoice,
+		credit_days=30,
+	)
+
+	def terms(name, days):
+		row = {"payment_term": term, "invoice_portion": 100, "due_date_based_on": after_invoice}
+		return _named(
+			"Payment Terms Template", name, template_name=name, terms=[{**row, "credit_days": days}]
+		)
+
+	def warehouse(name):
+		return _of_company(
+			"Warehouse",
+			{"warehouse_name": name, "company": company},
+			warehouse_name=name,
+			company=company,
+			is_group=0,
+		)
+
+	def tax(doctype, title):
+		return _of_company(doctype, {"title": title, "company": company}, title=title, company=company)
+
+	def mode(name):
+		return _named("Mode of Payment", name, mode_of_payment=name, type="Cash")
+
+	return frappe._dict(
+		company=company,
+		terms_a=terms(f"{PFX}-terms-a", 30),
+		terms_b=terms(f"{PFX}-terms-b", 45),
+		price_list=_named(
+			"Price List",
+			f"{PFX}-selling",
+			price_list_name=f"{PFX}-selling",
+			currency=currency,
+			selling=1,
+			enabled=1,
+		),
+		territory=_named(
+			"Territory",
+			f"{PFX}-territory",
+			territory_name=f"{PFX}-territory",
+			parent_territory=ensure_group_root("Territory"),
+			is_group=0,
+		),
+		customer_root=ensure_group_root("Customer Group"),
+		supplier_group=_named(
+			"Supplier Group",
+			f"{PFX}-supplier-group",
+			supplier_group_name=f"{PFX}-supplier-group",
+			parent_supplier_group=ensure_group_root("Supplier Group"),
+			is_group=0,
+		),
+		sales_tax=tax("Sales Taxes and Charges Template", f"{PFX}-sales-tax"),
+		purchase_tax=tax("Purchase Taxes and Charges Template", f"{PFX}-purchase-tax"),
+		letter_head=_named(
+			"Letter Head",
+			f"{PFX}-letter-head",
+			letter_head_name=f"{PFX}-letter-head",
+			# Disabled: a site with no letter head would make the first one its
+			# default (a site default the raw delete below would leave dangling).
+			disabled=1,
+		),
+		mode_a=mode(f"{PFX}-mop-a"),
+		mode_b=mode(f"{PFX}-mop-b"),
+		wh_a=warehouse(f"{PFX}-wh-a"),
+		wh_b=warehouse(f"{PFX}-wh-b"),
+		cost_center=frappe.db.get_value("Cost Center", {"is_group": 0, "company": company}),
+		item=ensure_item(f"{PFX}-item", is_stock_item=1),
+	)
+
+
+# Masters made by ensure_masters (the prefix keeps them apart from real ones), with
+# the field that holds the prefix when it is not the name.
+_MASTERS = (
+	("Payment Terms Template", "name"),
+	("Payment Term", "name"),
+	("Price List", "name"),
+	("Territory", "name"),
+	("Supplier Group", "name"),
+	("Sales Taxes and Charges Template", "title"),
+	("Purchase Taxes and Charges Template", "title"),
+	("Letter Head", "name"),
+	("Mode of Payment", "name"),
+	("Warehouse", "warehouse_name"),
+	("Item", "name"),
+)
+
+
+def drop_masters() -> None:
+	"""Delete what ensure_masters made, child rows included, and commit (the
+	tests' own tearDown commits too, so the inserts were committed)."""
+	for doctype, field in _MASTERS:
+		names = frappe.get_all(doctype, filters={field: ["like", f"{PFX}%"]}, pluck="name")
+		if not names:
+			continue
+		for df in frappe.get_meta(doctype).get_table_fields():
+			frappe.db.delete(df.options, {"parenttype": doctype, "parent": ["in", names]})
+		frappe.db.delete(doctype, {"name": ["in", names]})
+	frappe.db.commit()
+
+
 class DraftFillsCase(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()
 		frappe.set_user("Administrator")
-		cls.terms_a = _first("Payment Terms Template")
-		cls.terms_b = _first("Payment Terms Template", offset=1)
-		cls.price_list = _first("Price List", {"selling": 1, "enabled": 1})
-		cls.territory = _first("Territory")
-		cls.company = _first("Company")
-		if not (cls.terms_a and cls.terms_b and cls.price_list and cls.territory and cls.company):
-			raise cls.skipTest(
-				cls, "needs 2 Payment Terms Templates, a selling Price List, a Territory and a Company"
-			)
+		m = ensure_masters()
+		frappe.db.commit()
+		cls.masters = m
+		cls.terms_a, cls.terms_b = m.terms_a, m.terms_b
+		cls.price_list = m.price_list
+		cls.territory = m.territory
+		cls.company = m.company
+
+	@classmethod
+	def tearDownClass(cls):
+		frappe.set_user("Administrator")
+		drop_masters()
+		super().tearDownClass()
 
 	# The fill specs a test class works with. Real findings on the site (letter
 	# head, naming series...) must not leak into a test about payment terms.
@@ -79,7 +217,7 @@ class DraftFillsCase(FrappeTestCase):
 				{
 					"doctype": "Customer Group",
 					"customer_group_name": name,
-					"parent_customer_group": "All Customer Groups",
+					"parent_customer_group": self.masters.customer_root,
 				}
 			).insert(ignore_permissions=True)
 		return name
@@ -1205,50 +1343,52 @@ class TestSilentForgetting(DraftFillsCase):
 
 
 class TestSkillCleanup(DraftFillsCase):
-	"""Auto-fill patterns stay out of the pushed "apply silently" skill."""
+	"""Auto-fill patterns stay in the pushed skill, in their own section: the agent
+	leaves those fields to auto-fill in a private chat and applies them itself in
+	the flows auto-fill skips. Suggest-only patterns stay ordinary bullets."""
 
 	def _approved_a(self, detector_id, antecedent, consequent):
 		return self._finding(
 			detector_id, antecedent, consequent, status="Approved", effective_sensitivity="A"
 		)
 
-	def _compiled_names(self):
+	def _compiled(self):
 		from jarvis.learning import compiler
 
-		return {n for spec in compiler.compile_domain_skills().values() for n in spec["pattern_names"]}
+		return compiler.compile_domain_skills()
 
-	def test_autofill_pattern_is_left_out_of_the_skill(self):
+	def _names(self):
+		return {n for spec in self._compiled().values() for n in spec["pattern_names"]}
+
+	def _body(self):
+		return "\n".join(spec["body"] for spec in self._compiled().values())
+
+	def test_auto_and_suggest_patterns_both_stay_in_the_skill(self):
 		filled = self._approved_a("sell-group-payment-terms", self.group, self.terms_a)
-		kept = self._approved_a("sell-quotation-validity", "org", "30")
-		names = self._compiled_names()
-		self.assertNotIn(filled, names)
-		self.assertIn(kept, names)
+		suggested = self._approved_a("sell-customer-price-list", self.customer, self.price_list)
+		self.assertLessEqual({filled, suggested}, self._names())
 
-	def test_with_autofill_off_it_stays_in_the_skill(self):
+	def test_auto_patterns_get_their_own_section(self):
+		filled = self._approved_a("sell-group-payment-terms", self.group, self.terms_a)
+		suggested = self._approved_a("sell-customer-price-list", self.customer, self.price_list)
+		body = self._body()
+		section = body.index("## Filled by auto-fill in private chats")
+		self.assertGreater(body.index(f"({filled})"), section)
+		self.assertLess(body.index(f"({suggested})"), section)
+		self.assertIn("File Box", body[section:])
+
+	def test_with_autofill_off_there_is_no_autofill_section(self):
 		filled = self._approved_a("sell-group-payment-terms", self.group, self.terms_a)
 		frappe.db.set_single_value(SETTINGS, "pattern_autofill_enabled", 0, update_modified=False)
-		self.assertIn(filled, self._compiled_names())
+		self.assertIn(filled, self._names())
+		self.assertNotIn("## Filled by auto-fill", self._body())
 
-	def test_apply_marks_it_in_use_without_a_skill(self):
+	def test_handled_detectors_are_the_auto_only_ones(self):
 		from jarvis.learning import compiler
 
-		filled = self._approved_a("sell-group-payment-terms", self.group, self.terms_a)
-		frappe.db.set_value(JLP, filled, "materialized_skill", None)
-		# _finalize_autofill_handled is unscoped by design (a real scheduler job must
-		# sweep every matching site pattern, not just this test's): a savepoint undoes
-		# anything it touched, including a real non-test pattern it could sweep up,
-		# before tearDown's cleanup commits whatever is still pending.
-		sp = "test_finalize_guard"
-		frappe.db.savepoint(sp)
-		prev = frappe.flags.jarvis_pattern_engine
-		frappe.flags.jarvis_pattern_engine = True
-		try:
-			self.assertGreaterEqual(compiler._finalize_autofill_handled(), 1)
-			row = frappe.db.get_value(JLP, filled, ["status", "materialized_skill"], as_dict=True)
-			self.assertEqual((row.status, row.materialized_skill), ("Active", None))
-		finally:
-			frappe.flags.jarvis_pattern_engine = prev
-			frappe.db.rollback(save_point=sp)
+		handled = compiler.autofill_handled_detectors()
+		self.assertIn("sell-group-payment-terms", handled)
+		self.assertNotIn("sell-customer-price-list", handled)  # suggest only
 
 
 class TestAutofillAdmin(DraftFillsCase):
@@ -1343,20 +1483,19 @@ class TestAutofillSwitch(FrappeTestCase):
 		self.assertTrue(draft_fills.enabled())
 
 
-class TestSkillCandidatesSkipAutofill(DraftFillsCase):
-	"""Findings that auto-fill handles are used on drafts, so they never show in
-	Review > Skill candidates (the rest is in test_skill_candidates.py)."""
+class TestSkillCandidatesKeepAutofill(DraftFillsCase):
+	"""An org-level finding auto-fill uses is still a skill candidate: applying it
+	is how the agent gets it for the flows auto-fill skips (the rest is in
+	test_skill_candidates.py)."""
 
-	def test_autofill_findings_are_not_candidates(self):
+	def test_autofill_findings_are_candidates(self):
 		from jarvis.chat import learned_api
 
-		org = self._finding("sell-quotation-validity", "org", "30", effective_sensitivity="A", surfaced=1)
 		autofill_org = self._finding(
 			"sell-group-payment-terms", self.group, self.terms_a, effective_sensitivity="A", surfaced=1
 		)
 		names = [r["name"] for r in learned_api.list_skill_candidates()["rows"]]
-		self.assertIn(org, names)
-		self.assertNotIn(autofill_org, names)
+		self.assertIn(autofill_org, names)
 		self.assertEqual(learned_api.pending_learned_count(), len(names))
 
 
@@ -1561,11 +1700,24 @@ class AllDoctypesCase(FrappeTestCase):
 	lookup (``_find_pattern``, covered by the tests above) is replaced by
 	``self.found``, so real findings on the site never collide with test ones."""
 
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		frappe.set_user("Administrator")
+		cls.masters = ensure_masters()
+		frappe.db.commit()
+
+	@classmethod
+	def tearDownClass(cls):
+		frappe.set_user("Administrator")
+		drop_masters()
+		super().tearDownClass()
+
 	def setUp(self):
 		frappe.set_user("Administrator")
 		self._settings_before = _singles_snapshot.snapshot(SETTINGS, ("pattern_autofill_enabled",))
 		frappe.db.set_single_value(SETTINGS, "pattern_autofill_enabled", 1, update_modified=False)
-		self.company = _first("Company")
+		self.company = self.masters.company
 		self.found: dict[tuple, str] = {}
 		finder = mock.patch.object(draft_fills, "_find_pattern", side_effect=self._find)
 		finder.start()
@@ -1580,7 +1732,7 @@ class AllDoctypesCase(FrappeTestCase):
 		if mine:
 			frappe.db.delete("Jarvis Pattern Use", {"pattern": ["in", mine]})
 			frappe.db.delete(JLP, {"name": ["in", mine]})
-		for dt in ("Supplier", "Customer", "Terms and Conditions"):
+		for dt in ("Supplier", "Customer", "Customer Group", "Terms and Conditions"):
 			frappe.db.delete(dt, {"name": ["like", f"{PFX}%"]})
 		_singles_snapshot.restore(SETTINGS, self._settings_before)
 		frappe.db.commit()
@@ -1606,8 +1758,8 @@ class AllDoctypesCase(FrappeTestCase):
 		}
 
 	def _need(self, *records):
-		if not all(records):
-			self.skipTest("needs master records this site does not have")
+		# ensure_masters made every record these tests read: a missing one is a bug.
+		self.assertTrue(all(records), "a test master is missing")
 
 
 class TestHeaderFillsForOtherDoctypes(AllDoctypesCase):
@@ -1618,15 +1770,14 @@ class TestHeaderFillsForOtherDoctypes(AllDoctypesCase):
 				{
 					"doctype": "Supplier",
 					"supplier_name": name,
-					"supplier_group": _first("Supplier Group", {"is_group": 0}),
+					"supplier_group": self.masters.supplier_group,
 					**fields,
 				}
 			).insert(ignore_permissions=True)
 		return name
 
 	def test_supplier_payment_terms_on_purchase_invoice_and_order(self):
-		terms = _first("Payment Terms Template")
-		self._need(terms, _first("Supplier Group", {"is_group": 0}))
+		terms = self.masters.terms_a
 		supp = self._supplier()
 		self.found[("buy-supplier-payment-terms-realized", supp)] = terms
 		for dt in ("Purchase Invoice", "Purchase Order"):
@@ -1635,15 +1786,13 @@ class TestHeaderFillsForOtherDoctypes(AllDoctypesCase):
 			self.assertEqual(fill["master"], {"doctype": "Supplier", "name": supp, "field": "payment_terms"})
 
 	def test_supplier_master_default_wins(self):
-		terms = _first("Payment Terms Template")
-		self._need(terms, _first("Supplier Group", {"is_group": 0}))
+		terms = self.masters.terms_a
 		supp = self._supplier(payment_terms=terms)
 		self.found[("buy-supplier-payment-terms-realized", supp)] = terms
 		self.assertNotIn("payment_terms_template", self._fills("Purchase Invoice", supplier=supp))
 
 	def test_supplier_tax_template_is_only_suggested(self):
-		tax = _first("Purchase Taxes and Charges Template")
-		self._need(tax, _first("Supplier Group", {"is_group": 0}))
+		tax = self.masters.purchase_tax
 		supp = self._supplier()
 		self.found[("buy-supplier-tax-template", supp)] = tax
 		self.assertEqual(self._fills("Purchase Order", supplier=supp)["taxes_and_charges"]["mode"], "suggest")
@@ -1660,8 +1809,7 @@ class TestHeaderFillsForOtherDoctypes(AllDoctypesCase):
 		self.assertIn("Valid for 45 days", fill["evidence"])
 
 	def test_letter_head_and_terms_are_two_fills(self):
-		letter_head = _first("Letter Head")
-		self._need(letter_head)
+		letter_head = self.masters.letter_head
 		tc = frappe.get_doc(
 			{"doctype": "Terms and Conditions", "title": f"{PFX}-tc", "terms": "Net terms"}
 		).insert(ignore_permissions=True)
@@ -1672,8 +1820,7 @@ class TestHeaderFillsForOtherDoctypes(AllDoctypesCase):
 		self.assertEqual(fills["tc_name"]["value"], tc.name)
 
 	def test_mode_of_payment_follows_the_payment_type(self):
-		mode = _first("Mode of Payment")
-		self._need(mode)
+		mode = self.masters.mode_a
 		self.found[("acct-mode-of-payment", "Receive")] = mode
 		self.assertEqual(
 			self._fills("Payment Entry", payment_type="Receive")["mode_of_payment"]["value"], mode
@@ -1681,22 +1828,27 @@ class TestHeaderFillsForOtherDoctypes(AllDoctypesCase):
 		self.assertNotIn("mode_of_payment", self._fills("Payment Entry", payment_type="Pay"))
 
 	def test_work_order_bom(self):
-		bom = _first("BOM", {"docstatus": 1, "is_active": 1})
-		self._need(bom)
-		item = frappe.db.get_value("BOM", bom, "item")
+		# The BOM itself is not built here (it needs a costed, submitted bill of
+		# materials): only the link check is answered, the lookup is the real one.
+		item, bom = self.masters.item, f"{PFX}-BOM"
+		real_exists = frappe.db.exists
+
+		def bom_exists(doctype, *args, **kwargs):
+			return doctype == "BOM" or real_exists(doctype, *args, **kwargs)
+
 		self.found[("mfg-default-bom-usage", item)] = bom
-		self.assertEqual(self._fills("Work Order", production_item=item)["bom_no"]["value"], bom)
+		with mock.patch.object(frappe.db, "exists", side_effect=bom_exists):
+			fills = self._fills("Work Order", production_item=item)
+		self.assertEqual(fills["bom_no"]["value"], bom)
 
 	def test_stock_entry_route_fills_both_warehouses(self):
-		source, target = _first("Warehouse", {"is_group": 0}), _first("Warehouse", {"is_group": 0}, 1)
-		self._need(source, target)
+		source, target = self.masters.wh_a, self.masters.wh_b
 		self.found[("stock-entry-purpose-mix", "Material Transfer")] = f"{source} to {target}"
 		fills = self._fills("Stock Entry", purpose="Material Transfer")
 		self.assertEqual((fills["from_warehouse"]["value"], fills["to_warehouse"]["value"]), (source, target))
 
 	def test_stock_entry_route_with_one_side_fills_one_warehouse(self):
-		target = _first("Warehouse", {"is_group": 0})
-		self._need(target)
+		target = self.masters.wh_a
 		self.found[("stock-entry-purpose-mix", "Material Receipt")] = f" to {target}"
 		fills = self._fills("Stock Entry", purpose="Material Receipt")
 		self.assertNotIn("from_warehouse", fills)
@@ -1715,15 +1867,21 @@ class TestHeaderFillsForOtherDoctypes(AllDoctypesCase):
 		self.assertNotIn("naming_series", self._fills("Journal Entry"))
 
 	def test_party_segment_tax_template_is_suggested(self):
-		tax = _first("Sales Taxes and Charges Template")
-		self._need(tax, _first("Customer Group", {"is_group": 0}), _first("Territory"))
+		tax = self.masters.sales_tax
+		group = _named(
+			"Customer Group",
+			f"{PFX}-seg-group",
+			customer_group_name=f"{PFX}-seg-group",
+			parent_customer_group=self.masters.customer_root,
+			is_group=0,
+		)
 		cust = frappe.get_doc(
 			{
 				"doctype": "Customer",
 				"customer_name": f"{PFX}-segcust",
 				"customer_type": "Company",
-				"customer_group": _first("Customer Group", {"is_group": 0}),
-				"territory": _first("Territory"),
+				"customer_group": group,
+				"territory": self.masters.territory,
 			}
 		).insert(ignore_permissions=True)
 		antecedent = "Customer.customer_type=Company"
@@ -1755,32 +1913,32 @@ class TestHeaderFillsForOtherDoctypes(AllDoctypesCase):
 
 
 class TestItemRowFills(AllDoctypesCase):
+	"""The ERP's own row defaults (Item Default, the company's last resort) are
+	answered per test, so a site's real defaults never decide (or skip) a test."""
+
 	def setUp(self):
 		super().setUp()
-		self.item = _first("Item", {"disabled": 0, "is_stock_item": 1}) or _first("Item", {"disabled": 0})
-		self.group = frappe.db.get_value("Item", self.item, "item_group") if self.item else None
-		self.wh = _first("Warehouse", {"is_group": 0, "company": self.company})
-		self._need(self.item, self.group, self.wh)
-		self.has_item_default = bool(
-			frappe.db.get_value(
-				"Item Default", {"parent": self.item, "company": self.company}, "default_warehouse"
-			)
-		)
-		# ERP wins at the company level too (draft_fills._erp_default / Company.default_warehouse,
-		# .cost_center), the same last resort ERPNext's own get_item_details falls back to.
-		self.has_company_warehouse_default = bool(
-			frappe.db.get_value("Company", self.company, "default_warehouse")
-		)
-		self.has_company_cost_center_default = bool(
-			frappe.db.get_value("Company", self.company, "cost_center")
-		)
+		self.item = self.masters.item
+		self.group = frappe.db.get_value("Item", self.item, "item_group")
+		self.wh = self.masters.wh_a
+		self.cc = self.masters.cost_center
+		self._need(self.item, self.group, self.wh, self.cc)
+		self.item_defaults = {}  # {fieldname: value} Item Default answers
+		self.company_values = {}  # {fieldname: value} Company answers
+		self.company_warehouse = None
+		for name, side_effect in (
+			("_read_item_default", lambda _self, item, field: self.item_defaults.get(field)),
+			("_company_value", lambda _self, field: self.company_values.get(field)),
+			("_company_warehouse", lambda _self: self.company_warehouse),
+		):
+			patcher = mock.patch.object(draft_fills._Compute, name, autospec=True, side_effect=side_effect)
+			patcher.start()
+			self.addCleanup(patcher.stop)
 
 	def _rows(self, **row):
 		return [{"item_code": self.item, "qty": 1, **row}]
 
 	def test_warehouse_by_item_group(self):
-		if self.has_item_default or self.has_company_warehouse_default:
-			self.skipTest("the item or the company has a default warehouse (ERP wins)")
 		self.found[("stock-itemgroup-warehouse", self.group)] = self.wh
 		fill = self._fills("Sales Invoice", items=self._rows())["items.0.warehouse"]
 		self.assertEqual((fill["value"], fill["mode"]), (self.wh, "auto"))
@@ -1794,38 +1952,43 @@ class TestItemRowFills(AllDoctypesCase):
 
 	def test_item_default_warehouse_wins(self):
 		self.found[("stock-itemgroup-warehouse", self.group)] = self.wh
-		real = frappe.db.get_value
+		self.item_defaults["default_warehouse"] = self.wh
+		self.assertNotIn("items.0.warehouse", self._fills("Sales Invoice", items=self._rows()))
 
-		def with_item_default(doctype, *args, **kwargs):
-			return self.wh if doctype == "Item Default" else real(doctype, *args, **kwargs)
+	def test_company_default_warehouse_wins(self):
+		self.found[("stock-itemgroup-warehouse", self.group)] = self.wh
+		self.company_warehouse = self.wh
+		self.assertNotIn("items.0.warehouse", self._fills("Sales Invoice", items=self._rows()))
 
-		with mock.patch.object(frappe.db, "get_value", side_effect=with_item_default):
-			fills = self._fills("Sales Invoice", items=self._rows())
-		self.assertNotIn("items.0.warehouse", fills)
+	def test_company_default_cost_center_wins(self):
+		self.found[("acct-cost-center-dimension", self.wh)] = self.cc
+		self.company_values["cost_center"] = self.cc
+		self.assertNotIn(
+			"items.0.cost_center", self._fills("Sales Invoice", items=self._rows(warehouse=self.wh))
+		)
 
 	def test_cost_center_by_warehouse(self):
-		if self.has_company_cost_center_default:
-			self.skipTest("the company has a default cost center (ERP wins)")
-		cc = _first("Cost Center", {"is_group": 0, "company": self.company})
-		self._need(cc)
-		self.found[("acct-cost-center-dimension", self.wh)] = cc
+		self.found[("acct-cost-center-dimension", self.wh)] = self.cc
 		fill = self._fills("Sales Invoice", items=self._rows(warehouse=self.wh))["items.0.cost_center"]
-		self.assertEqual(fill["value"], cc)
+		self.assertEqual(fill["value"], self.cc)
 
 	def test_row_fills_chain_warehouse_to_cost_center_in_one_pass(self):
-		if (
-			self.has_item_default
-			or self.has_company_warehouse_default
-			or self.has_company_cost_center_default
-		):
-			self.skipTest("the item or the company has a default warehouse or cost center (ERP wins)")
-		cc = _first("Cost Center", {"is_group": 0, "company": self.company})
-		self._need(cc)
 		self.found[("stock-itemgroup-warehouse", self.group)] = self.wh
-		self.found[("acct-cost-center-dimension", self.wh)] = cc
+		self.found[("acct-cost-center-dimension", self.wh)] = self.cc
 		fills = self._fills("Sales Invoice", items=self._rows())
 		self.assertEqual(fills["items.0.warehouse"]["value"], self.wh)
-		self.assertEqual(fills["items.0.cost_center"]["value"], cc)
+		self.assertEqual(fills["items.0.cost_center"]["value"], self.cc)
+
+	def test_lookups_are_made_once_per_compute(self):
+		"""A long invoice asks the same questions per row and per pass: each
+		finding and each item's defaults are read once."""
+		self.found[("stock-itemgroup-warehouse", self.group)] = self.wh
+		rows = self._rows() * 20
+		self._fills("Sales Invoice", items=rows)
+		looked_up = [c.args[:2] for c in draft_fills._find_pattern.call_args_list]
+		self.assertEqual(len(looked_up), len(set(looked_up)))
+		item_reads = [c.args[1:] for c in draft_fills._Compute._read_item_default.call_args_list]
+		self.assertEqual(len(item_reads), len(set(item_reads)))
 
 	def test_uom_is_only_suggested(self):
 		uom = _first("UOM")
@@ -1844,8 +2007,6 @@ class TestItemRowFills(AllDoctypesCase):
 		self.assertEqual((fill["value"], fill["mode"]), (1500.0, "suggest"))
 
 	def test_apply_to_create_fills_rows_and_leaves_the_call_alone(self):
-		if self.has_item_default or self.has_company_warehouse_default:
-			self.skipTest("the item or the company has a default warehouse (ERP wins)")
 		self.found[("stock-itemgroup-warehouse", self.group)] = self.wh
 		original = {"doctype": "Sales Invoice", "values": {"company": self.company, "items": self._rows()}}
 		args, filled, _s, _m = draft_fills.apply_to_create(original, None, "Administrator")
@@ -1854,10 +2015,7 @@ class TestItemRowFills(AllDoctypesCase):
 		self.assertEqual([m["field"] for m in filled], ["items.0.warehouse"])
 
 	def test_draft_row_edit_wins_and_a_cleared_row_stays_blank(self):
-		if self.has_item_default or self.has_company_warehouse_default:
-			self.skipTest("the item or the company has a default warehouse (ERP wins)")
-		other = _first("Warehouse", {"is_group": 0, "company": self.company}, 1)
-		self._need(other)
+		other = self.masters.wh_b
 		self.found[("stock-itemgroup-warehouse", self.group)] = self.wh
 		values = {"company": self.company, "items": self._rows(warehouse=other) + self._rows()}
 		final, filled = draft_fills.apply_draft_pattern_fields(
@@ -1871,11 +2029,8 @@ class TestItemRowFills(AllDoctypesCase):
 class TestOverrideRule(AllDoctypesCase):
 	def setUp(self):
 		super().setUp()
-		self.terms_a = _first("Payment Terms Template")
-		self.terms_b = _first("Payment Terms Template", offset=1)
-		self.mode = _first("Mode of Payment")
-		self.mode_b = _first("Mode of Payment", offset=1)
-		self._need(self.terms_a, self.terms_b, self.mode, self.mode_b)
+		self.terms_a, self.terms_b = self.masters.terms_a, self.masters.terms_b
+		self.mode, self.mode_b = self.masters.mode_a, self.masters.mode_b
 		self.found[("acct-mode-of-payment", "Receive")] = self.mode
 
 	def test_a_copied_value_is_only_suggested(self):
@@ -1967,8 +2122,7 @@ class TestTrackingWithoutAParty(AllDoctypesCase):
 			frappe.flags.jarvis_pattern_engine = False
 
 	def test_a_row_fill_is_settled_by_its_row(self):
-		wh = _first("Warehouse", {"is_group": 0})
-		self._need(wh)
+		wh = self.masters.wh_a
 		name = self._jlp("stock-itemgroup-warehouse", "grp", wh)
 		marker = {"pattern": name, "field": "items.0.warehouse", "value": wh, "strong": False}
 		draft_fills.record_uses("Stock Entry", {}, [marker], None, "Administrator")
@@ -2033,9 +2187,7 @@ class TestSpecTable(FrappeTestCase):
 	def test_erpnext_server_override_is_expired_not_changed(self):
 		from jarvis.learning.executor import _pattern_key
 
-		terms_a = _first("Payment Terms Template")
-		if not terms_a:
-			self.skipTest("Need a Payment Terms Template")
+		terms_a = f"{PFX}-terms-override"  # settling compares text: no record is read
 		p = frappe.get_doc(
 			{
 				"doctype": JLP,
@@ -2080,10 +2232,330 @@ class TestSpecTable(FrappeTestCase):
 		self.assertEqual(draft_fills.set_key(values, "items.5.warehouse", "W"), values)
 
 
-class TestAgentReadsOneExample(FrappeTestCase):
-	def test_get_creation_context_reads_one_record_by_default(self):
-		import inspect
+class TestAgentExampleCount(FrappeTestCase):
+	"""get_creation_context shows 5 similar records, or 1 (and says how to ask for
+	more) while auto-fill is on for the doctype."""
 
-		from jarvis.tools.get_creation_context import get_creation_context
+	def _ctx(self, enabled, doctype="ToDo", **kwargs):
+		from jarvis.tools import get_creation_context as gcc
 
-		self.assertEqual(inspect.signature(get_creation_context).parameters["limit"].default, 1)
+		with (
+			mock.patch.object(draft_fills, "enabled", return_value=enabled),
+			mock.patch.object(draft_fills, "supports", return_value=True),
+			mock.patch.object(gcc, "_similar_records", return_value=([], "")) as similar,
+		):
+			out = gcc.get_creation_context(doctype, **kwargs)
+		return out, similar.call_args.args[3]
+
+	def test_five_with_autofill_off(self):
+		out, limit = self._ctx(False)
+		self.assertEqual(limit, 5)
+		self.assertNotIn("call again with `limit`", out["note"])
+
+	def test_one_with_autofill_on_and_the_note_says_so(self):
+		out, limit = self._ctx(True)
+		self.assertEqual(limit, 1)
+		self.assertIn("call again with `limit`", out["note"])
+
+	def test_an_explicit_limit_wins(self):
+		out, limit = self._ctx(True, limit=4)
+		self.assertEqual(limit, 4)
+		self.assertNotIn("call again with `limit`", out["note"])
+
+
+class TestForgetRateAndPerUserOverride(DraftFillsCase):
+	"""Forgetting needs a high change rate as well as enough users; one user who
+	keeps changing a value gets it offered, not filled."""
+
+	USE = "Jarvis Pattern Use"
+
+	def tearDown(self):
+		frappe.db.delete(self.USE, {"user": ["like", f"{PFX}%"]})
+		frappe.db.delete(self.USE, {"document": ["like", f"{PFX}%"]})
+		for name in frappe.get_all("User", {"name": ["like", f"{PFX}%"]}, pluck="name"):
+			frappe.delete_doc("User", name, force=True, ignore_permissions=True)
+		super().tearDown()
+
+	def _user(self, n):
+		email = f"{PFX}-r{n}@example.com"
+		if not frappe.db.exists("User", email):
+			frappe.get_doc(
+				{"doctype": "User", "email": email, "first_name": f"dfill r{n}", "send_welcome_email": 0}
+			).insert(ignore_permissions=True)
+		return email
+
+	def _use(self, pattern, outcome, user="Administrator", value=None):
+		frappe.get_doc(
+			{
+				"doctype": self.USE,
+				"user": user,
+				"pattern": pattern,
+				"ref_doctype": "Sales Invoice",
+				"party": self.customer,
+				"field": "payment_terms_template",
+				"filled_value": value or self.terms_a,
+				"outcome": outcome,
+				"document": f"{PFX}-SINV-{frappe.generate_hash(length=6)}",
+			}
+		).insert(ignore_permissions=True, ignore_links=True)
+
+	def _weak(self):
+		return self._finding("sell-customer-payment-terms", self.customer, self.terms_a, band="Medium")
+
+	def test_a_mostly_kept_pattern_is_not_forgotten(self):
+		name = self._weak()
+		for _n in range(10):
+			self._use(name, "Kept")
+		self._use(name, "Changed", self._user(1))
+		self._use(name, "Changed", self._user(2))
+		# 2 users changed it, but on 2 of 12 documents (17%): below FORGET_CHANGE_RATE.
+		self.assertFalse(draft_fills._maybe_forget(name, self.terms_a, False))
+
+	def test_a_mostly_changed_pattern_is_forgotten(self):
+		name = self._weak()
+		self._use(name, "Kept")
+		self._use(name, "Changed", self._user(1))
+		self._use(name, "Changed", self._user(2))
+		self.assertTrue(draft_fills._maybe_forget(name, self.terms_a, False))
+
+	def test_one_user_who_keeps_changing_it_gets_it_offered(self):
+		name = self._weak()
+		for _n in range(draft_fills.USER_CHANGES_TO_SUGGEST):
+			self._use(name, "Changed")  # Administrator, again and again
+		self.assertEqual(self._fills()["payment_terms_template"]["mode"], "suggest")
+		# Only for that user: anyone else's changes are not counted.
+		self.assertFalse(draft_fills._user_changed_often(name, self.terms_a, self._user(3)))
+
+	def test_a_user_who_mostly_keeps_it_still_gets_it_filled(self):
+		name = self._weak()
+		for _n in range(draft_fills.USER_CHANGES_TO_SUGGEST):
+			self._use(name, "Changed")
+		for _n in range(draft_fills.USER_CHANGES_TO_SUGGEST + 1):
+			self._use(name, "Kept")
+		self.assertEqual(self._fills()["payment_terms_template"]["mode"], "auto")
+
+
+class TestHousekeepingKeepsParkedCards(DraftFillsCase):
+	USE = "Jarvis Pattern Use"
+
+	def test_a_parked_cards_fill_stays_pending(self):
+		name = self._finding("sell-customer-payment-terms", self.customer, self.terms_a)
+		marker = {"pattern": name, "field": "payment_terms_template", "value": self.terms_a}
+		parked_conv, gone_conv = f"{PFX}-conv-parked", f"{PFX}-conv-gone"
+		old = frappe.utils.add_days(frappe.utils.now_datetime(), -2)
+		for conv in (parked_conv, gone_conv):
+			use = frappe.get_doc(
+				{
+					"doctype": self.USE,
+					"user": "Administrator",
+					"pattern": name,
+					"ref_doctype": "Sales Invoice",
+					"party": self.customer,
+					"field": "payment_terms_template",
+					"filled_value": self.terms_a,
+					"outcome": "Pending",
+					"conversation": conv,
+				}
+			).insert(ignore_permissions=True, ignore_links=True)
+			frappe.db.set_value(self.USE, use.name, "creation", old, update_modified=False)
+		card = {"pattern_fills": [marker]}
+		pending = [frappe._dict(conversation=parked_conv, card=json.dumps(card))]
+		real_get_all = frappe.get_all
+
+		def get_all(doctype, *args, **kwargs):
+			return pending if doctype == "Jarvis Pending Action" else real_get_all(doctype, *args, **kwargs)
+
+		# daily_housekeeping is unscoped by design: undo whatever it touched.
+		sp = "test_housekeeping_parked"
+		frappe.db.savepoint(sp)
+		try:
+			with mock.patch.object(frappe, "get_all", side_effect=get_all):
+				draft_fills.daily_housekeeping()
+			outcomes = dict(
+				real_get_all(
+					self.USE,
+					filters={"pattern": name},
+					fields=["conversation", "outcome"],
+					as_list=True,
+				)
+			)
+			self.assertEqual(outcomes, {parked_conv: "Pending", gone_conv: "Expired"})
+		finally:
+			frappe.db.rollback(save_point=sp)
+
+	def test_housekeeping_does_not_commit(self):
+		sp = "test_housekeeping_no_commit"
+		frappe.db.savepoint(sp)
+		try:
+			with mock.patch.object(frappe.db, "commit") as commit:
+				draft_fills.daily_housekeeping()
+			commit.assert_not_called()
+		finally:
+			frappe.db.rollback(save_point=sp)
+
+
+class TestRowFillsSettleByItem(DraftFillsCase):
+	USE = "Jarvis Pattern Use"
+
+	def _settle(self, filled_rows, saved_rows):
+		name = self._finding("sell-customer-payment-terms", self.customer, self.terms_a)
+		marker = {"pattern": name, "field": "items.0.warehouse", "value": "WH-A"}
+		draft_fills.record_uses(
+			"Sales Invoice", {"customer": self.customer, "items": filled_rows}, [marker], None
+		)
+		doc = frappe._dict(
+			doctype="Sales Invoice",
+			owner="Administrator",
+			name=f"{PFX}-SINV-rows",
+			customer=self.customer,
+			items=[frappe._dict(r) for r in saved_rows],
+		)
+		draft_fills._settle(doc, {(name, "items.0.warehouse")}, None)
+		return frappe.db.get_value(self.USE, {"pattern": name}, ["row_item", "outcome"])
+
+	def test_a_reordered_row_is_still_kept(self):
+		row_item, outcome = self._settle(
+			[{"item_code": "A"}, {"item_code": "B"}],
+			[{"item_code": "B", "warehouse": "WH-B"}, {"item_code": "A", "warehouse": "WH-A"}],
+		)
+		self.assertEqual((row_item, outcome), ("A", "Kept"))
+
+	def test_a_deleted_row_is_expired_not_changed(self):
+		_item, outcome = self._settle(
+			[{"item_code": "A"}, {"item_code": "B"}], [{"item_code": "B", "warehouse": "WH-B"}]
+		)
+		self.assertEqual(outcome, "Expired")
+
+	def test_a_changed_row_is_changed(self):
+		_item, outcome = self._settle([{"item_code": "A"}], [{"item_code": "A", "warehouse": "WH-Z"}])
+		self.assertEqual(outcome, "Changed")
+
+	def test_a_long_value_is_tracked(self):
+		"""filled_value / final_value are Small Text: a value past 140 characters
+		must not fail the insert (record_uses would hide that)."""
+		name = self._finding("sell-customer-payment-terms", self.customer, self.terms_a)
+		long_value = "x" * 300
+		marker = {"pattern": name, "field": "payment_terms_template", "value": long_value}
+		draft_fills.record_uses("Sales Invoice", {"customer": self.customer}, [marker], None)
+		self.assertEqual(frappe.db.get_value(self.USE, {"pattern": name}, "filled_value"), long_value)
+
+
+class TestDraftFieldsFromAnotherParty(DraftFillsCase):
+	"""The user changed the customer in the panel: the fill shown for the first
+	customer is neither saved on the second one's invoice nor tracked."""
+
+	def setUp(self):
+		super().setUp()
+		self.other = self._customer(f"{PFX}-cust-b", self.group)
+		self.name = self._finding("sell-customer-payment-terms", self.customer, self.terms_a)
+		patcher = mock.patch.object(draft_fills, "_user_text", return_value="")
+		patcher.start()
+		self.addCleanup(patcher.stop)
+
+	def _create(self, customer, value, shown_pattern):
+		values = {"customer": customer, "company": self.company, "payment_terms_template": value}
+		shown = [{"field": "payment_terms_template", "pattern": shown_pattern, "value": self.terms_a}]
+		return draft_fills.apply_draft_pattern_fields("Sales Invoice", values, shown, None, "Administrator")
+
+	def test_the_stale_value_is_dropped_and_not_tracked(self):
+		final, filled = self._create(self.other, self.terms_a, self.name)
+		self.assertNotIn("payment_terms_template", final)
+		self.assertEqual(filled, [])
+
+	def test_a_value_the_user_typed_stays_but_is_not_tracked(self):
+		final, filled = self._create(self.other, self.terms_b, self.name)
+		self.assertEqual(final["payment_terms_template"], self.terms_b)
+		self.assertEqual(filled, [])
+
+	def test_the_same_party_still_saves_and_tracks(self):
+		final, filled = self._create(self.customer, self.terms_a, self.name)
+		self.assertEqual(final["payment_terms_template"], self.terms_a)
+		self.assertEqual([m["pattern"] for m in filled], [self.name])
+
+	def test_a_bare_field_name_still_works(self):
+		values = {"customer": self.customer, "company": self.company, "payment_terms_template": self.terms_a}
+		final, filled = draft_fills.apply_draft_pattern_fields(
+			"Sales Invoice", values, ["payment_terms_template"], None, "Administrator"
+		)
+		self.assertEqual((final["payment_terms_template"], len(filled)), (self.terms_a, 1))
+
+
+class TestTurnOnKeepsTheReviewStatus(DraftFillsCase):
+	def test_turn_on_leaves_a_stale_pattern_stale_and_records_who(self):
+		name = self._finding(
+			"sell-customer-payment-terms", self.customer, self.terms_a, status="Stale", autofill_off=1
+		)
+		out = draft_fills.set_autofill(name, True)
+		self.assertEqual(out["state"], "stale")
+		self.assertEqual(frappe.db.get_value(JLP, name, "status"), "Stale")
+		self.assertEqual(self._fills(), {})  # still not filling
+		comment = frappe.get_all(
+			"Comment",
+			filters={"reference_doctype": JLP, "reference_name": name},
+			fields=["content", "comment_email"],
+		)
+		self.assertEqual(len(comment), 1)
+		self.assertIn("turned on", comment[0].content)
+		self.assertEqual(comment[0].comment_email, "Administrator")
+		frappe.db.delete("Comment", {"reference_doctype": JLP, "reference_name": name})
+
+
+class TestCompanyWarehouseOnEveryErpnext(FrappeTestCase):
+	"""ERPNext's last-resort row warehouse: Company.default_warehouse only where the
+	installed ERPNext has it, else Stock Settings (for the same company)."""
+
+	def _compute(self):
+		with mock.patch.object(draft_fills.CopySource, "load", return_value=None):
+			return draft_fills._Compute("Sales Invoice", {"company": "Co A"}, "Administrator", None)
+
+	def _warehouse(self, company_has_field, stock_settings=None, warehouse_company="Co A"):
+		real_meta_has = draft_fills._meta_has
+
+		def meta_has(doctype, field):
+			if (doctype, field) == ("Company", "default_warehouse"):
+				return company_has_field
+			return real_meta_has(doctype, field)
+
+		with (
+			mock.patch.object(draft_fills, "_meta_has", side_effect=meta_has),
+			mock.patch.object(frappe.db, "get_single_value", return_value=stock_settings) as single,
+			mock.patch.object(frappe.db, "get_value") as get_value,
+		):
+			get_value.side_effect = lambda doctype, name, field, **kw: (
+				warehouse_company
+				if doctype == "Warehouse"
+				else frappe._dict(default_warehouse="Co WH", payment_terms=None, cost_center=None)
+			)
+			out = self._compute()._company_warehouse()
+			fields_read = [c.args[2] for c in get_value.call_args_list if c.args[0] == "Company"]
+		return out, single, fields_read
+
+	def test_reads_company_default_warehouse_where_it_exists(self):
+		out, single, fields_read = self._warehouse(True)
+		self.assertEqual(out, "Co WH")
+		single.assert_not_called()
+		self.assertIn("default_warehouse", fields_read[0])
+
+	def test_falls_back_to_stock_settings_without_the_field(self):
+		out, single, fields_read = self._warehouse(False, stock_settings="SS WH")
+		self.assertEqual(out, "SS WH")
+		single.assert_called_once_with("Stock Settings", "default_warehouse")
+		self.assertFalse(any("default_warehouse" in f for f in fields_read))
+
+	def test_a_stock_settings_warehouse_of_another_company_is_ignored(self):
+		out, _single, _fields = self._warehouse(False, stock_settings="SS WH", warehouse_company="Co B")
+		self.assertIsNone(out)
+
+
+class TestAutofillShipsOff(FrappeTestCase):
+	def test_an_unset_switch_reads_off(self):
+		with mock.patch.object(frappe.db, "get_single_value", return_value=None):
+			self.assertFalse(draft_fills.autofill_switch_on())
+			self.assertFalse(draft_fills.enabled())
+
+	def test_seeded_and_field_defaults_are_off(self):
+		from jarvis.learning import voice_facts
+
+		self.assertEqual(voice_facts._SETTINGS_DEFAULTS["pattern_autofill_enabled"], 0)
+		df = frappe.get_meta(SETTINGS).get_field("pattern_autofill_enabled")
+		self.assertEqual(str(df.default), "0")

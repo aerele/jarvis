@@ -140,9 +140,9 @@ def _mk(
 
 # These tests cover how the learned skill is BUILT, and their sample patterns use
 # fillable detectors (sell-group-payment-terms, sell-customer-price-list). With
-# draft auto-fill on, those detectors are left out of the pushed body on purpose
-# (jarvis.learning.draft_fills; covered in test_draft_fills). Switch that
-# exclusion off here so these tests keep testing the builder itself.
+# draft auto-fill on, the auto-filled ones move to the body's own "auto-fill"
+# section (jarvis.learning.draft_fills; covered in test_draft_fills). Switch that
+# split off here so these tests keep testing the builder itself.
 _autofill_patch = None
 
 

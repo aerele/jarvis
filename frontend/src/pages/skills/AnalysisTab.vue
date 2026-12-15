@@ -322,7 +322,7 @@ const runningNow = ref(false);
 
 const settings = reactive({
 	pattern_learning_enabled: false,
-	pattern_autofill_enabled: true,
+	pattern_autofill_enabled: false,
 	pattern_window_start: "",
 	pattern_window_end: "",
 	pattern_max_proposals_per_run: 10,
@@ -400,8 +400,8 @@ async function loadSettings() {
 		const res = await getLearningSettings();
 		const s = res.settings || {};
 		settings.pattern_learning_enabled = !!s.pattern_learning_enabled;
-		settings.pattern_autofill_enabled =
-			s.pattern_autofill_enabled !== 0 && s.pattern_autofill_enabled !== false;
+		// Ships OFF: only an explicit 1 reads as on.
+		settings.pattern_autofill_enabled = !!s.pattern_autofill_enabled;
 		settings.pattern_window_start = toHHMM(s.pattern_window_start);
 		settings.pattern_window_end = toHHMM(s.pattern_window_end);
 		settings.pattern_max_proposals_per_run = intOr(s.pattern_max_proposals_per_run, 10);

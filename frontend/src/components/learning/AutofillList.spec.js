@@ -116,19 +116,26 @@ describe("AutofillList", () => {
 		expect(btn(w, "Turn on")).toBeTruthy();
 	});
 
-	it("a stale pattern offers Turn on and uses server-returned state", async () => {
+	it("a stale pattern has no Turn on (it would skip review), only Turn off", async () => {
 		api.listAutofillPatterns.mockResolvedValue({ rows: [{ ...ROW, state: "stale" }] });
-		api.setPatternAutofill.mockResolvedValue({
-			ok: true,
-			on: true,
-			state: "changed_recently",
-		});
+		api.setPatternAutofill.mockResolvedValue({ ok: true, on: false, state: "off" });
 		const w = mount(AutofillList);
 		await flushPromises();
-		expect(w.text()).toContain("Paused: rule changed");
+		expect(w.text()).toContain("Paused: waiting for review");
+		expect(btn(w, "Turn on")).toBeFalsy();
+		await btn(w, "Turn off").trigger("click");
+		await flushPromises();
+		expect(api.setPatternAutofill).toHaveBeenLastCalledWith("JLP-9", false);
+		expect(w.text()).toContain("Turned off");
+	});
+
+	it("Turn on of a turned-off stale pattern shows the server's stale state", async () => {
+		api.listAutofillPatterns.mockResolvedValue({ rows: [{ ...ROW, state: "off" }] });
+		api.setPatternAutofill.mockResolvedValue({ ok: true, on: true, state: "stale" });
+		const w = mount(AutofillList);
+		await flushPromises();
 		await btn(w, "Turn on").trigger("click");
 		await flushPromises();
-		expect(api.setPatternAutofill).toHaveBeenLastCalledWith("JLP-9", true);
-		expect(w.text()).toContain("Paused: recent change");
+		expect(w.text()).toContain("Paused: waiting for review");
 	});
 });
