@@ -23,7 +23,7 @@ from jarvis.tests.test_agents_self_knowledge import (
 MARKS = {
 	1: "never with more rights than they have",
 	2: "Never claim what you did not do",
-	3: "pick the likely one, say so",
+	3: "pick the likely one and say so",
 	4: "every change makes a card first",
 	5: "anti-jobs come before your job",
 	6: "Never repeat one person's chat or memory",

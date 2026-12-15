@@ -295,7 +295,7 @@ class TestPersonaComposer(AbilityCase):
 	def test_the_style_allows_blocks_in_the_jarvis_chat_and_keeps_groups_short(self):
 		# BASE-3: blocks are allowed (text first), a group gets 2 lines. A number names its source
 		# through house rule HR-3 (every number comes from a record or report).
-		self.assertIn("Every number comes from a record or report", agent_persona.FACTS)
+		self.assertIn("each comes from a record or report", agent_persona.FACTS)
 		for must in (
 			"In Jarvis chat, text first, then a table, chart, cards or questions only if it helps.",
 			"On Telegram plain text, 2 lines in a group.",
