@@ -179,7 +179,12 @@ class TestRecipient(IntegrationTestCase):
 		)
 		self.assertEqual(
 			facts.contact_for(request),
-			{"contact": self.contact, "number": "+91 99999 00007", "opt_in": False},
+			{
+				"contact": self.contact,
+				"number": "+91 99999 00007",
+				"mobile": "+91 99999 00007",
+				"opt_in": False,
+			},
 		)
 
 	def test_no_contact_means_consent_is_unknown_and_the_typed_number_is_offered(self):
@@ -187,5 +192,6 @@ class TestRecipient(IntegrationTestCase):
 			doctype="Payment Request", party_type="Supplier", party="X", phone_number="+91 99999 00008"
 		)
 		self.assertEqual(
-			facts.contact_for(request), {"contact": "", "number": "+91 99999 00008", "opt_in": False}
+			facts.contact_for(request),
+			{"contact": "", "number": "+91 99999 00008", "mobile": "", "opt_in": False},
 		)

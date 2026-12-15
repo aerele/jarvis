@@ -297,6 +297,10 @@ scheduler_events = {
 			"jarvis.triggers.llm_action.release_held",
 		],
 		"*/5 * * * *": [
+			# WhatsApp: keep `connected` true to admin when the pane is closed, and settle
+			# sends that never got an answer. Both do nothing on a site without WhatsApp.
+			"jarvis.whatsapp.sync.refresh_status_if_due",
+			"jarvis.whatsapp.recheck.settle_queued",
 			# Document Intake: start Queued files whose job was lost or found no slot.
 			"jarvis.intake.worker.pump",
 			"jarvis.chat.stale_scan.scan_and_mark_errored",
