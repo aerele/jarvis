@@ -111,7 +111,12 @@ LOGINS_OFF = (
 )
 KEEP_OPEN = (
 	"Keep the computer open while the conversation continues. Close it only when the person says "
-	"they are done or asks you to close it; it also closes by itself after 10 idle minutes."
+	"they are done or asks you to close it; it also closes by itself after 10 idle minutes. "
+	# Owner 2026-12-15: a filled-in timesheet was lost when the idle computer closed.
+	"What you typed into a web form is lost then, unless it was saved on the site. So when you stop with a "
+	"form filled in but not saved, end your answer with a warning that it is not saved and is lost when the "
+	"computer closes, and ask if you should save it. Save only after the person says yes or if they already "
+	"told you to save."
 )
 # The owner's own chat opens the computer without a card; the model says so in one line.
 OPENING_LINE = "Opening my computer."
