@@ -124,6 +124,21 @@ describe("AgentSetupDialog start from", () => {
 		expect(text).not.toContain("supplier");
 	});
 
+	it("says Saved in the new-agent setup, where each step is saved", async () => {
+		const w = await mountIt(view({ step: 5, template: "", answers: {} }));
+		await flushPromises();
+		expect(w.find("[data-foot]").text()).toContain("Saved. You can close and come back.");
+	});
+
+	it("lists the fixed approval rule as Always on, with no remove button", async () => {
+		const w = await mountIt(view({ step: 5, template: "", answers: {} }));
+		await flushPromises();
+		const fixed = w.find("[data-always-never]");
+		expect(fixed.text()).toContain("Submit, pay, post or file anything without your approval");
+		expect(fixed.text()).toContain("Always on");
+		expect(fixed.find("button").exists()).toBe(false);
+	});
+
 	it("shows a template's title and line, never its id, and tags Best fit only when scored", async () => {
 		api.match.mockResolvedValue({
 			offers: {
@@ -309,6 +324,11 @@ describe("AgentSetupDialog edit mode", () => {
 		await flushPromises();
 		expect(w.find("[data-step-name]").text()).toBe("Check");
 		expect(w.findAll("[data-bar='on']")).toHaveLength(2);
+	});
+
+	it("does not say Saved in Change rules, where nothing is saved until Save", async () => {
+		const w = await open();
+		expect(w.find("[data-foot]").text()).not.toContain("Saved");
 	});
 
 	it("shows the existing never rules and keeps the stored face when she changes none", async () => {

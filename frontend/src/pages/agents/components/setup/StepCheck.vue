@@ -112,7 +112,7 @@
 			</div>
 
 			<p class="text-p-sm text-ink-gray-7" data-next>
-				Next: it practises on your real records for about 2 minutes. Then you try it and put it live.
+				Next: it practises on your real records usually in under a minute. Then you try it and put it live.
 			</p>
 		</template>
 	</div>

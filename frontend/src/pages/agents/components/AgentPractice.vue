@@ -42,7 +42,7 @@
 							loading
 							disabled
 						/>
-						<span class="text-p-sm text-ink-gray-7">About 2 minutes</span>
+						<span class="text-p-sm text-ink-gray-7">Usually under a minute</span>
 					</div>
 					<ErrorMessage data-practice-load-error :message="loadError" />
 				</section>

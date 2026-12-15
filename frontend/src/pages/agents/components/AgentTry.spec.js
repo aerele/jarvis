@@ -31,6 +31,11 @@ describe("Try asking chips", () => {
 		expect(w.emitted("send")[0]).toEqual(["Q2?"]);
 	});
 
+	it("shows at most 3 chips, as the card says Try 3 questions", () => {
+		const w = mount(AgentTryChips, { props: { agent: agent(tests("", "", "", "")) } });
+		expect(w.findAll("[data-try-chip]")).toHaveLength(3);
+	});
+
 	it("shows no chips while practice is pending, or for a live agent", () => {
 		const pending = agent(tests("", "", ""), { needs_practice: true, practice_passed: false });
 		expect(mount(AgentTryChips, { props: { agent: pending } }).find("[data-try-chips]").exists()).toBe(false);

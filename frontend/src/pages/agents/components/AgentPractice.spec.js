@@ -29,6 +29,14 @@ const mountIt = () => mount(AgentPractice, { props: { agent } });
 beforeEach(() => vi.clearAllMocks());
 
 describe("practice page", () => {
+	it("says the wait is usually under a minute, not 2 minutes", async () => {
+		api.practice.mockResolvedValue({ status: "none", routines: [] });
+		const w = mountIt();
+		await flushPromises();
+		expect(w.text()).toContain("Usually under a minute");
+		expect(w.text()).not.toContain("2 minutes");
+	});
+
 	it("locks the chat while practice is needed and says so", async () => {
 		api.practice.mockResolvedValue(wrongReport);
 		const w = mountIt();

@@ -129,7 +129,9 @@
 								: "You can close this. Your agent will still be made."
 							: failed
 								? "Your agent was not made."
-								: "Saved. You can close and come back."
+								: editing || addTo
+									? ""
+									: "Saved. You can close and come back."
 					}}
 				</span>
 				<span class="flex-1" />

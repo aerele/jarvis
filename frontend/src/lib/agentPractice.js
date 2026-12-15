@@ -40,7 +40,7 @@ export function bannerText(report) {
 	const status = report?.status || "none";
 	if (chatOnly(report)) return "No routine is on, so there is nothing to practise. The chat is open.";
 	if (report?.chat_open) return "The practice passed. Now try it.";
-	if (status === "running") return "Practising on your records. This takes about 2 minutes.";
+	if (status === "running") return "Practising on your records. This usually takes under a minute.";
 	if (status === "error") return "The practice run stopped. Fix it and run again.";
 	if (status !== "done") return "Run a practice first. The chat opens when it passes.";
 	const on = routinesOn(report);
