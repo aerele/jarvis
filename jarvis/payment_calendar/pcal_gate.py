@@ -35,9 +35,9 @@ from jarvis.payment_calendar import (
 	batch_permission,
 	compatibility,
 	eligibility,
+	guard,
 	permissions,
 	redis_slots,
-	routing,
 )
 from jarvis.payment_calendar.errors import TIMEOUTS, CalendarSourceUnavailable, TemporarilyUnavailable
 from jarvis.payment_calendar.open_index import metrics, state
@@ -724,7 +724,7 @@ def _gate_failed(exc: Exception, *, raise_on_failure: bool = False) -> tuple[set
 
 def _must_propagate(exc: BaseException) -> bool:
 	"""A job deadline, or a database error that may have rolled the transaction back, is not a gate result."""
-	return isinstance(exc, JobTimeoutException) or routing.may_have_rolled_back(exc)
+	return isinstance(exc, JobTimeoutException) or guard.may_have_rolled_back(exc)
 
 
 def _restriction_reasons(company: str, build_version: int, *, conn, actor) -> set[str]:
