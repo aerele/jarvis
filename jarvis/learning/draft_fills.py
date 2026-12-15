@@ -53,6 +53,7 @@ import re
 
 import frappe
 from frappe import _
+from frappe.query_builder.functions import Count, IfNull
 
 from jarvis.learning.copy_source import CopySource
 
@@ -328,8 +329,15 @@ def detector_of(spec_id: str) -> str:
 
 
 def fill_detectors() -> set[str]:
-	"""The detector ids whose findings fill drafts."""
+	"""The detector ids whose findings fill drafts (or are offered on them)."""
 	return {detector_of(s) for s in FILL_SPECS}
+
+
+def auto_fill_detectors() -> set[str]:
+	"""The detector ids every fill spec of which is ``auto`` (filled straight
+	into the draft). A detector with any suggest-only spec is not one."""
+	suggest = {detector_of(sid) for sid, s in FILL_SPECS.items() if s["mode"] != "auto"}
+	return fill_detectors() - suggest
 
 
 def _specs_of_detector(detector_id: str) -> list[tuple[str, dict]]:
@@ -419,9 +427,18 @@ def supports(doctype: str) -> bool:
 def enabled() -> bool:
 	if frappe.conf.get("jarvis_draft_fills_disabled"):
 		return False
-	from jarvis.learning import voice_facts
+	return autofill_switch_on()
 
-	return voice_facts._flag_on("pattern_autofill_enabled")
+
+def autofill_switch_on() -> bool:
+	"""The site's ``pattern_autofill_enabled`` switch. Ships OFF: an unset value
+	reads as off, so a deploy changes nothing until an admin turns it on."""
+	try:
+		return bool(
+			frappe.utils.cint(frappe.db.get_single_value("Jarvis Settings", "pattern_autofill_enabled"))
+		)
+	except Exception:
+		return False
 
 
 # --------------------------------------------------------------------------- #
@@ -523,6 +540,14 @@ class _Compute:
 		self._said: str | None = None
 		self._items: dict[str, str | None] = {}
 		self._segments: list[dict] | None = None
+		# Per-compute caches: a 50-row draft asks the same questions per row, per
+		# spec and per pass (finding lookups, Item Defaults, the Company row).
+		self._patterns: dict[tuple, tuple[dict | None, bool]] = {}
+		self._item_defaults: dict[tuple, str | None] = {}
+		self._company_row: dict | None = None
+		self._stock_settings_warehouse: str | None | bool = False  # False = not read yet
+		self._changed_by_user: dict[tuple, bool] = {}
+		self._readable_cache: dict[tuple, bool] = {}
 		self.source = CopySource.load(conversation, user, doctype, self.values)
 
 	def run(self) -> list[dict]:
@@ -642,7 +667,7 @@ class _Compute:
 			return None  # someone set a due date or schedule: payment terms would change it
 		if self._erp_default(spec, ctx):
 			return None  # ERP wins
-		pattern, suppressed = _find_pattern(detector_of(spec_id), antecedent, self.company)
+		pattern, suppressed = self._pattern(detector_of(spec_id), antecedent)
 		if not pattern:
 			if suppressed:
 				blocked.add(key)  # off / forgotten / out of date: nothing less specific fills in
@@ -653,6 +678,12 @@ class _Compute:
 		if not self._readable(spec, value):
 			return None
 		fill = _fill(spec_id, spec, key, value, pattern, ctx, self.user, antecedent)
+		if fill["mode"] == "auto" and self._user_keeps_changing(
+			pattern["name"], value, bool(spec.get("value"))
+		):
+			# This user changed this value again and again: offer it to them only,
+			# the pattern still fills for everyone else.
+			fill["mode"] = "suggest"
 		if terms and not due_chosen and _has_other_due_date(self.values):
 			fill["drop_due_date"] = True  # copied from the past record: ERPNext recomputes it
 		if preset is None:
@@ -683,10 +714,8 @@ class _Compute:
 			# ERPNext's own payment-terms lookup (party.get_payment_terms_template)
 			# falls back to Company.payment_terms after the party and its group:
 			# that default wins too, the same as the party and group ones above.
-			if (
-				_header_field(spec, self.doctype) == "payment_terms_template"
-				and self.company
-				and frappe.db.get_value("Company", self.company, "payment_terms")
+			if _header_field(spec, self.doctype) == "payment_terms_template" and self._company_value(
+				"payment_terms"
 			):
 				return True
 		row = ctx.get("row")
@@ -696,7 +725,7 @@ class _Compute:
 			item = row.get("item_code")
 			if item and self.company and self._item_default(item, "default_warehouse"):
 				return True
-			if self.company and frappe.db.get_value("Company", self.company, "default_warehouse"):
+			if self._company_warehouse():
 				return True  # ERPNext's own last resort (get_item_warehouse_)
 		if row is not None and spec.get("row_field") == "cost_center":
 			# All the doctypes this detector targets are sell-side (_SELL_ROWS), so
@@ -705,12 +734,60 @@ class _Compute:
 			item = row.get("item_code")
 			if item and self.company and self._item_default(item, "selling_cost_center"):
 				return True
-			if self.company and frappe.db.get_value("Company", self.company, "cost_center"):
+			if self._company_value("cost_center"):
 				return True  # ERPNext's own last resort, skipping a header Project's
 				# own cost center (rarer here, and not read elsewhere in this module)
 		return False
 
+	def _pattern(self, detector_id: str, antecedent: str) -> tuple[dict | None, bool]:
+		key = (detector_id, antecedent, self.company)
+		if key not in self._patterns:
+			self._patterns[key] = _find_pattern(detector_id, antecedent, self.company)
+		return self._patterns[key]
+
+	def _user_keeps_changing(self, pattern: str, value, computed: bool) -> bool:
+		key = (pattern, str(value), computed)
+		if key not in self._changed_by_user:
+			self._changed_by_user[key] = _user_changed_often(pattern, value, self.user, computed)
+		return self._changed_by_user[key]
+
+	def _company_value(self, fieldname: str):
+		"""A field of this draft's Company, read once per compute (only fields
+		every supported ERPNext version has, plus ``default_warehouse`` when the
+		installed one has it)."""
+		if not self.company:
+			return None
+		if self._company_row is None:
+			fields = ["payment_terms", "cost_center"]
+			if _meta_has("Company", "default_warehouse"):
+				fields.append("default_warehouse")
+			self._company_row = (
+				frappe.db.get_value("Company", self.company, fields, as_dict=True) or frappe._dict()
+			)
+		return self._company_row.get(fieldname)
+
+	def _company_warehouse(self) -> str | None:
+		"""ERPNext's last-resort row warehouse: ``Company.default_warehouse`` on the
+		builds that have it (v16 from 2026-10-08); before that (v15 and older v16)
+		``Stock Settings.default_warehouse`` when it belongs to the draft's company."""
+		if not self.company:
+			return None
+		if _meta_has("Company", "default_warehouse"):
+			return self._company_value("default_warehouse")
+		if self._stock_settings_warehouse is False:
+			warehouse = frappe.db.get_single_value("Stock Settings", "default_warehouse")
+			if warehouse and frappe.db.get_value("Warehouse", warehouse, "company") != self.company:
+				warehouse = None
+			self._stock_settings_warehouse = warehouse
+		return self._stock_settings_warehouse
+
 	def _item_default(self, item: str, fieldname: str) -> str | None:
+		key = (item, fieldname)
+		if key not in self._item_defaults:
+			self._item_defaults[key] = self._read_item_default(item, fieldname)
+		return self._item_defaults[key]
+
+	def _read_item_default(self, item: str, fieldname: str) -> str | None:
 		"""``fieldname``'s value from Item Default, read Item -> Item Group -> Brand
 		(each scoped to ``self.company``), the order ERPNext itself uses
 		(erpnext.stock.get_item_details.get_item_warehouse_ / get_default_cost_center)."""
@@ -740,9 +817,13 @@ class _Compute:
 		link = spec.get("link")
 		if not link:
 			return True
-		if not frappe.db.exists(link, value):
-			return False
-		return frappe.has_permission(link, "read", doc=value, user=self.user)
+		key = (link, str(value))
+		if key not in self._readable_cache:
+			self._readable_cache[key] = bool(
+				frappe.db.exists(link, value)
+				and frappe.has_permission(link, "read", doc=value, user=self.user)
+			)
+		return self._readable_cache[key]
 
 	# -- lookups ----------------------------------------------------------- #
 	def party(self, spec: dict) -> dict | None:
@@ -1195,6 +1276,24 @@ def apply_to_create(
 		return args, [], [], []
 
 
+def _offered_fields(pattern_fields) -> dict[str, dict]:
+	"""``{field: {pattern?, value?}}`` from the draft's ``pattern_fields``: each entry
+	is the field name, or ``{field, pattern, value}`` (the pattern and value the
+	draft showed for it)."""
+	out: dict[str, dict] = {}
+	for entry in pattern_fields or []:
+		if isinstance(entry, str) and entry:
+			out.setdefault(entry, {})
+		elif isinstance(entry, dict) and isinstance(entry.get("field"), str) and entry["field"]:
+			shown = {}
+			if isinstance(entry.get("pattern"), str) and entry["pattern"]:
+				shown["pattern"] = entry["pattern"]
+			if "value" in entry and not isinstance(entry["value"], (dict, list)):
+				shown["value"] = entry["value"]
+			out[entry["field"]] = shown
+	return out
+
+
 def apply_draft_pattern_fields(
 	doctype: str, values: dict, pattern_fields: list, conversation: str | None, user: str | None = None
 ) -> tuple[dict, list]:
@@ -1202,14 +1301,19 @@ def apply_draft_pattern_fields(
 
 	``pattern_fields`` are the fields (header or ``<table>.<row>.<field>``) the
 	draft showed with a pattern value (an auto fill the user kept, or a suggestion
-	chosen with "Use it"); the draft sends them as its own values. Each is
-	re-derived from its pattern, so a field with no live pattern behind it is
-	never tracked. The draft's value is saved: when the user edited it in the
-	panel, the edit wins (and the tracked fill later counts as changed). A field
-	the user cleared stays blank and is not tracked. ``filled`` are the markers to
-	track. Never raises."""
+	chosen with "Use it"), each a field name or ``{field, pattern, value}``; the
+	draft sends them as its own values. Each is re-derived from the SUBMITTED
+	values, so a field with no live pattern behind it is never tracked:
+	  * the same pattern still applies: the draft's value is saved (an edit made in
+		the panel wins, and the tracked fill later counts as changed);
+	  * no pattern, or a different one, applies now (e.g. the user changed the
+		customer in the panel): the field is not tracked, and when it still holds
+		the value the draft showed, that stale value is dropped (left blank for
+		ERPNext's own default) rather than saved on the wrong record.
+	A field the user cleared stays blank and is not tracked. ``filled`` are the
+	markers to track. Never raises."""
 	try:
-		offered = {f for f in pattern_fields or [] if isinstance(f, str)}
+		offered = _offered_fields(pattern_fields)
 		if not offered or not isinstance(values, dict):
 			return values, []
 		base = dict(values)
@@ -1222,14 +1326,22 @@ def apply_draft_pattern_fields(
 			if not _due_date_chosen(values, source, _user_text(conversation, user)):
 				base = _without_terms_derived(base)
 		args, filled, _suggested, _matched = apply_to_create(
-			{"doctype": doctype, "values": base}, conversation, user, only_fields=offered
+			{"doctype": doctype, "values": base}, conversation, user, only_fields=set(offered)
 		)
-		# The draft's own value for each shown field wins (a cleared one stays blank).
+		derived = {m["field"]: m for m in filled}
 		final = dict(args["values"])
-		for key in offered:
+		tracked = []
+		for key, shown in offered.items():
 			own = get_key(values, key)
+			marker = derived.get(key)
+			current = marker is not None and shown.get("pattern", marker["pattern"]) == marker["pattern"]
+			if not current and "value" in shown and _filled(own) and _same(own, shown["value"]):
+				own = None  # shown from a pattern that no longer applies to this draft
+			# The draft's own value for each shown field wins (a cleared one stays blank).
 			final = set_key(final, key, own if _filled(own) else None)
-		return final, [m for m in filled if _filled(get_key(values, m["field"]))]
+			if current and _filled(own):
+				tracked.append(marker)
+		return final, tracked
 	except Exception:
 		frappe.log_error(
 			title="draft fills: draft fields failed",
@@ -1365,15 +1477,22 @@ USE = "Jarvis Pattern Use"
 # (confirmed_fills_context's own parked_at, since a parked card never expires on its
 # own), or within this window when there was no parking to time it from (an immediate
 # apply, e.g. the draft panel's own Create). Anything else (the ERPNext form, a card
-# confirmed so late its rows already expired) settles nothing, so an unrelated
-# document can never "change" a pattern; ``daily_housekeeping`` expires unsettled rows
-# after a day regardless of how they were being matched.
+# never confirmed) settles nothing, so an unrelated document can never "change" a
+# pattern. ``daily_housekeeping`` expires unsettled rows after a day, except those of
+# a card still parked (it can be confirmed later and must still settle them).
 MATCH_WINDOW_HOURS = 6
-# Distinct users who must change a pattern's value within FORGET_WINDOW_DAYS
-# before it is silently forgotten: weak patterns on the 2nd user, strong ones
-# on the 3rd user. One user's change never stops a pattern for everyone.
+# A pattern is silently forgotten only when BOTH hold within FORGET_WINDOW_DAYS:
+#   * enough distinct users changed its value (weak: 2, strong: 3), so one user's
+#     change never stops a pattern for everyone; and
+#   * the change rate (changed / (kept + changed)) reaches FORGET_CHANGE_RATE, so a
+#     few changes on a busy site, where the value is mostly kept, forget nothing.
 USERS_TO_FORGET = {False: 2, True: 3}
+FORGET_CHANGE_RATE = 0.3
 FORGET_WINDOW_DAYS = 30
+# One user who keeps changing the same filled value (at least this many changes in
+# FORGET_WINDOW_DAYS, and more often changed than kept) gets it offered, not filled.
+# Only for that user: the pattern still fills for everyone else.
+USER_CHANGES_TO_SUGGEST = 3
 
 
 def _party_value(doctype: str, values) -> str | None:
@@ -1382,6 +1501,45 @@ def _party_value(doctype: str, values) -> str | None:
 		return None
 	value = values.get(field) if values is not None else None
 	return value if isinstance(value, str) and value else None
+
+
+def _row_item(values, key: str) -> str | None:
+	"""The item (or activity) of the row a row-fill key names in ``values``: a
+	row fill is settled against the row holding that item, never its position."""
+	parts = split_key(key)
+	if not parts or values is None:
+		return None
+	table, idx, _field = parts
+	rows = values.get(table) if isinstance(values, dict) else getattr(values, table, None)
+	if not isinstance(rows, list) or not (0 <= idx < len(rows)):
+		return None
+	row = rows[idx]
+	for match in ("item_code", "activity_type"):
+		value = row.get(match) if hasattr(row, "get") else None
+		if isinstance(value, str) and value:
+			return value
+	return None
+
+
+def _final_values(source, key: str, row_item: str | None) -> list | None:
+	"""The values ``source`` (a saved document or the submitted values) holds for
+	a fill at ``key``: ``[value]`` for a header field; for a row field, the field's
+	value in every row with ``row_item`` (rows added, deleted or reordered do not
+	matter). None when no row holds that item any more (the row was removed)."""
+	parts = split_key(key)
+	if not parts:
+		return [source.get(key) if source is not None else None]
+	if not row_item:
+		return [doc_value(source, key)]
+	table, _idx, field = parts
+	rows = source.get(table) or []
+	found = []
+	for row in rows:
+		if not hasattr(row, "get"):
+			continue
+		if row.get("item_code") == row_item or row.get("activity_type") == row_item:
+			found.append(row.get(field))
+	return found or None
 
 
 def record_uses(
@@ -1405,6 +1563,7 @@ def record_uses(
 					"ref_doctype": doctype,
 					"party": party,
 					"field": f["field"],
+					"row_item": _row_item(values or {}, f["field"]),
 					"filled_value": str(f["value"]),
 					"strong": 1 if f.get("strong") else 0,
 					"outcome": "Pending",
@@ -1569,28 +1728,36 @@ def _settle_rows(
 	rows = frappe.get_all(
 		USE,
 		filters=filters,
-		fields=["name", "pattern", "field", "filled_value", "strong"],
+		fields=["name", "pattern", "field", "row_item", "filled_value", "strong"],
 		order_by="creation desc",
 	)
-	seen: set[str] = set()
+	seen: set[tuple] = set()
 	for r in rows:
 		if (r.pattern, r.field) not in pairs:
 			continue
-		if r.field in seen:
+		slot = (r.field, r.row_item or "")
+		if slot in seen:
 			# An older card for the same field: superseded by the newer one.
 			frappe.db.set_value(USE, r.name, "outcome", "Expired", update_modified=False)
 			continue
-		seen.add(r.field)
-		final = doc_value(doc, r.field)
-		final = "" if final is None else str(final)
+		seen.add(slot)
+		finals = _final_values(doc, r.field, r.row_item)
+		if finals is None:
+			# The row the value was filled into is gone: nothing was kept or changed.
+			frappe.db.set_value(
+				USE, r.name, {"outcome": "Expired", "document": doc.name}, update_modified=False
+			)
+			continue
+		finals = ["" if v is None else str(v) for v in finals]
+		final = next((v for v in finals if _same(v, r.filled_value)), finals[0])
 		if _same(final, r.filled_value):
 			outcome = "Kept"
 		elif isinstance(submitted_values, dict):
-			sub = doc_value(submitted_values, r.field)
-			sub_str = "" if sub is None else str(sub)
+			subs = _final_values(submitted_values, r.field, r.row_item) or []
 			# User submitted the filled value unchanged, so ERPNext's own
 			# validate/before_insert hook overrode it — not a user rejection.
-			outcome = "Expired" if _same(sub_str, r.filled_value) else "Changed"
+			kept_on_submit = any(_same("" if v is None else str(v), r.filled_value) for v in subs)
+			outcome = "Expired" if kept_on_submit else "Changed"
 		else:
 			outcome = "Changed"
 		frappe.db.set_value(
@@ -1603,12 +1770,43 @@ def _settle_rows(
 			_maybe_forget(r.pattern, r.filled_value, bool(frappe.utils.cint(r.strong)))
 
 
+def _use_counts(pattern: str, value: str | None, user: str | None = None) -> tuple[int, int, int]:
+	"""``(kept, changed, distinct users who changed)`` of ``pattern``'s settled uses
+	(a settled row names its ``document``) within FORGET_WINDOW_DAYS; only the uses
+	that filled ``value`` when given, only ``user``'s when given."""
+	use = frappe.qb.DocType(USE)
+	since = frappe.utils.add_days(frappe.utils.now_datetime(), -FORGET_WINDOW_DAYS)
+	query = (
+		frappe.qb.from_(use)
+		.select(use.outcome, use.user, Count("*").as_("n"))
+		.where(use.pattern == pattern)
+		.where(use.outcome.isin(["Kept", "Changed"]))
+		.where(IfNull(use.document, "") != "")
+		.where(use.creation >= since)
+		.groupby(use.outcome, use.user)
+	)
+	if value is not None:
+		query = query.where(use.filled_value == value)
+	if user:
+		query = query.where(use.user == user)
+	kept = changed = 0
+	changers: set[str] = set()
+	for outcome, who, n in query.run():
+		if outcome == "Kept":
+			kept += n
+		else:
+			changed += n
+			changers.add(who)
+	return kept, changed, len(changers)
+
+
 def _maybe_forget(pattern: str, value: str, strong: bool) -> bool:
 	"""Silently stop filling ``value`` from ``pattern`` once enough distinct users
-	changed it on confirmed documents (a settled row names its ``document``)
-	within ``FORGET_WINDOW_DAYS``. Does not touch the finding's status
-	(the nightly scan keeps refreshing it; a move to a different value re-enables
-	filling). Returns True when it forgot."""
+	changed it on confirmed documents within ``FORGET_WINDOW_DAYS`` AND it was
+	changed on at least ``FORGET_CHANGE_RATE`` of those documents (a value kept on
+	most documents is not forgotten for a few changes). Does not touch the
+	finding's status (the nightly scan keeps refreshing it; a move to a different
+	value re-enables filling). Returns True when it forgot."""
 	row = frappe.db.get_value(JLP, pattern, ["detector_id", "evidence"], as_dict=True)
 	if not row:
 		return False
@@ -1623,20 +1821,25 @@ def _maybe_forget(pattern: str, value: str, strong: bool) -> bool:
 	computed = bool(spec.get("value"))
 	if not computed and consequent != value:
 		return False  # the finding already moved on
-	since = frappe.utils.add_days(frappe.utils.now_datetime(), -FORGET_WINDOW_DAYS)
-	sql = (
-		"select count(distinct user) from `tabJarvis Pattern Use`"
-		" where pattern = %(pattern)s and outcome = 'Changed'"
-		" and ifnull(document, '') != '' and creation >= %(since)s"
-	)
-	if not computed:
-		sql += " and filled_value = %(value)s"
-	counted = frappe.db.sql(sql, {"pattern": pattern, "since": since, "value": value})
-	distinct_users = counted[0][0] if counted else 0
-	if distinct_users < USERS_TO_FORGET[strong]:
+	kept, changed, changers = _use_counts(pattern, None if computed else value)
+	if changers < USERS_TO_FORGET[strong]:
+		return False
+	if not changed or changed / (kept + changed) < FORGET_CHANGE_RATE:
 		return False
 	frappe.db.set_value(JLP, pattern, "autofill_forgotten_value", consequent, update_modified=False)
 	return True
+
+
+def _user_changed_often(pattern: str, value, user: str, computed: bool = False) -> bool:
+	"""Did ``user`` change ``value`` from ``pattern`` at least USER_CHANGES_TO_SUGGEST
+	times within FORGET_WINDOW_DAYS, and more often than they kept it? Then the
+	fill is only offered to them. Never raises (False on a fault)."""
+	try:
+		kept, changed, _users = _use_counts(pattern, None if computed else str(value), user)
+	except Exception:
+		frappe.log_error(title="draft fills: user change count failed", message=frappe.get_traceback())
+		return False
+	return changed >= USER_CHANGES_TO_SUGGEST and changed > kept
 
 
 # Settled rows are kept this long for the Kept / Changed counts in ``autofill_overview``
@@ -1644,19 +1847,49 @@ def _maybe_forget(pattern: str, value: str, strong: bool) -> bool:
 KEEP_USES_DAYS = 90
 
 
+def _parked_slots(conversations: set) -> set[tuple]:
+	"""``(conversation, pattern, field)`` of the fills on cards still parked
+	(waiting for Confirm) in ``conversations``: their rows must stay Pending."""
+	if not conversations:
+		return set()
+	out: set[tuple] = set()
+	for pa in frappe.get_all(
+		"Jarvis Pending Action",
+		filters={"status": "Pending", "conversation": ["in", sorted(conversations)]},
+		fields=["conversation", "card"],
+	):
+		for f in card_fills(pa.card):
+			if isinstance(f, dict) and f.get("pattern") and f.get("field"):
+				out.add((pa.conversation, f["pattern"], f["field"]))
+	return out
+
+
 def daily_housekeeping() -> None:
 	"""Expire Pending fills older than a day (their card was never confirmed: no effect
-	on the pattern) and delete rows older than KEEP_USES_DAYS."""
+	on the pattern), except those of a card still parked (it can be confirmed later,
+	see ``confirmed_fills_context``), and delete rows older than KEEP_USES_DAYS.
+	The scheduler commits the job; a failure rolls back both steps."""
 	try:
 		cutoff = frappe.utils.add_days(frappe.utils.now_datetime(), -1)
-		frappe.db.sql(
-			"update `tabJarvis Pattern Use` set outcome='Expired' where outcome='Pending' and creation < %s",
-			(cutoff,),
+		stale = frappe.get_all(
+			USE,
+			filters={"outcome": "Pending", "creation": ["<", cutoff]},
+			fields=["name", "conversation", "pattern", "field"],
 		)
+		parked = _parked_slots({r.conversation for r in stale if r.conversation})
+		expire = [r.name for r in stale if (r.conversation, r.pattern, r.field) not in parked]
+		use = frappe.qb.DocType(USE)
+		for i in range(0, len(expire), 500):
+			(
+				frappe.qb.update(use)
+				.set(use.outcome, "Expired")
+				.where(use.name.isin(expire[i : i + 500]))
+				.where(use.outcome == "Pending")
+			).run()
 		old = frappe.utils.add_days(frappe.utils.now_datetime(), -KEEP_USES_DAYS)
 		frappe.db.delete(USE, {"creation": ["<", old]})
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler batch
 	except Exception:
+		frappe.db.rollback()
 		frappe.log_error(title="draft fills: housekeeping failed", message=frappe.get_traceback())
 
 
@@ -1688,11 +1921,7 @@ def autofill_overview() -> list[dict]:
 		order_by="modified desc",
 		limit_page_length=500,
 	)
-	counts: dict[tuple, int] = {}
-	for c in frappe.db.sql(
-		"select pattern, outcome, count(*) from `tabJarvis Pattern Use` group by pattern, outcome"
-	):
-		counts[(c[0], c[1])] = c[2]
+	counts = _overview_counts([r.name for r in rows])
 	out = []
 	for r in rows:
 		if r.status == "Rejected" and (r.review_note or "") != ACK_NOTE:
@@ -1738,27 +1967,69 @@ def autofill_overview() -> list[dict]:
 	return out
 
 
+def _overview_counts(patterns: list[str]) -> dict[tuple, int]:
+	"""``{(pattern, outcome): count}`` of the Kept / Changed uses of ``patterns``."""
+	counts: dict[tuple, int] = {}
+	if not patterns:
+		return counts
+	use = frappe.qb.DocType(USE)
+	for i in range(0, len(patterns), 500):
+		for pattern, outcome, n in (
+			frappe.qb.from_(use)
+			.select(use.pattern, use.outcome, Count("*"))
+			.where(use.pattern.isin(patterns[i : i + 500]))
+			.where(use.outcome.isin(["Kept", "Changed"]))
+			.groupby(use.pattern, use.outcome)
+		).run():
+			counts[(pattern, outcome)] = n
+	return counts
+
+
 def set_autofill(pattern: str, on: bool) -> dict:
-	"""Turn a pattern's auto-fill off, or back on. On also clears a silent
-	forget and re-approves a Stale pattern, so it fills its current value again."""
+	"""Turn a pattern's auto-fill off, or back on. On also clears a silent forget.
+	It never changes the finding's review status: a Stale finding stays Stale (and
+	does not fill) until the nightly scan or a reviewer makes it live again; the
+	returned ``state`` says so. Who did it, and when, is kept as a Comment on the
+	finding."""
 	row = frappe.db.get_value(JLP, pattern, ["detector_id", "status", "evidence"], as_dict=True)
 	if not row or row.detector_id not in fill_detectors():
 		frappe.throw(frappe._("This pattern does not auto-fill."))
 	fields: dict = {"autofill_off": 0 if on else 1}
 	if on:
 		fields["autofill_forgotten_value"] = None
-		if row.status == "Stale":
-			fields["status"] = "Approved"
-			fields["stale_reason"] = ""
 	frappe.db.set_value(JLP, pattern, fields, update_modified=False)
+	_note_autofill_change(pattern, on)
 	ev = _evidence(row.evidence)
 	if not on:
 		state = "off"
+	elif row.status == "Stale":
+		state = "stale"
 	elif ev.get("recency"):
 		state = "changed_recently"
 	else:
 		state = "on"
 	return {"ok": True, "on": bool(on), "state": state}
+
+
+def _note_autofill_change(pattern: str, on: bool) -> None:
+	"""A Comment on the finding: who turned its auto-fill on or off (the Comment's
+	own ``creation`` is when)."""
+	user = frappe.session.user
+	text = (
+		frappe._("Auto-fill turned on by {0}").format(user)
+		if on
+		else frappe._("Auto-fill turned off by {0}").format(user)
+	)
+	frappe.get_doc(
+		{
+			"doctype": "Comment",
+			"comment_type": "Info",
+			"reference_doctype": JLP,
+			"reference_name": pattern,
+			"comment_email": user,
+			"content": text,
+		}
+	).insert(ignore_permissions=True)
 
 
 def _for_kind(spec: dict) -> str:

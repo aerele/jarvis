@@ -231,6 +231,14 @@ describe("client view identity wiring", () => {
 			'provide("jvSendToJarvis"'
 		);
 		expect(fn).toContain("visiblePendingActions.value.find((p) => p.token === token)");
+		// A send must be possible BEFORE the card is dismissed, and the message goes
+		// out through send() (sendSuggestion needs a message id this path has not).
+		expect(fn.indexOf("canSendPatternSuggestion(view)")).toBeGreaterThan(-1);
+		expect(fn.indexOf("canSendPatternSuggestion(view)")).toBeLessThan(
+			fn.indexOf("await discardPending(pa)")
+		);
+		expect(fn).toContain("await send(text)");
+		expect(fn).not.toContain("sendSuggestion(text)");
 		expect(fn).not.toMatch(/for\s*\(\s*const\s+\w+\s+of\s+(visiblePendingActions|pending)/);
 		expect(desktop).toContain('<PatternFillsNote\n\t\t\t\t\t\t\t\tv-if="cardOfItem(pa)"');
 		expect(desktop).toContain(':token="pa.token"');

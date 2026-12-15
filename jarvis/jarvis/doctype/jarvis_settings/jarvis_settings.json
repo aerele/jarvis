@@ -628,8 +628,8 @@
    "fieldname": "pattern_autofill_enabled",
    "fieldtype": "Check",
    "label": "Auto-fill Drafts From Behavioural Learning",
-   "default": "1",
-   "description": "When someone drafts a document in chat, fill empty fields (or replace a value copied from a past document) from Behavioural Learning findings (marked 'From pattern'). Price list and tax are offered, never filled on their own. Readers treat an unset value as ON."
+   "default": "0",
+   "description": "When someone drafts a document in chat, fill empty fields (or replace a value copied from a past document) from Behavioural Learning findings (marked 'From pattern'). Price list and tax are offered, never filled on their own. Off until an admin turns it on for this site; an unset value reads as OFF."
   },
   {
    "fieldname": "personalise_col",
