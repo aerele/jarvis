@@ -699,6 +699,15 @@ class TestFirstUseByTwoAgentsAtOnce(FrappeTestCase):
 		self.assertEqual(race_harness.assert_fix_closes_race(self, scenario), "first")
 
 
+class TestAnEmptyStoredSalt(FrappeTestCase):
+	def test_no_person_id_is_made_without_the_secret(self):
+		# Breaks if a salt row that reads back empty gives ids made from the email alone, which
+		# admin or a host could work out.
+		with patch.object(computer_fleet, "_read_salt", return_value=""):
+			with self.assertRaises(computer.ComputerError):
+				computer_fleet.person_id(OWNER)
+
+
 class TestSecretsStayOnTheServer(FleetCase):
 	def test_the_generic_password_reader_refuses_the_computers_secrets(self):
 		# Breaks if anyone (a System Manager, or an agent's run_method) reads a box's lease
