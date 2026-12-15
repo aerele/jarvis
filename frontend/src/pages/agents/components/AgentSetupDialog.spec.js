@@ -395,13 +395,21 @@ describe("AgentSetupDialog step minimums and loading", () => {
 		expect(w.find("[data-hint]").text()).toBe("Tick at least one part of your work to go on.");
 	});
 
-	it("Start from needs a choice", async () => {
-		api.match.mockResolvedValue({ offers: { agents: [], templates: [] } });
+	it("Start from needs a choice when there is more than one start", async () => {
+		api.match.mockResolvedValue({ offers: { agents: [], templates: [{ template: "t1", title: "T" }] } });
 		const w = await mountIt(view({ step: 4, template: "" }));
 		expect(stuck(w)).toBe(true);
 		expect(w.find("[data-hint]").text()).toBe("Pick where to start to go on.");
 		api.chooseTemplate.mockResolvedValue(view({ step: 4, template: "" }));
 		await w.find("[data-choice='blank']").trigger("click");
+		await flushPromises();
+		expect(stuck(w)).toBe(false);
+	});
+
+	it("Start from with blank as the only start opens Next by itself", async () => {
+		api.match.mockResolvedValue({ offers: { agents: [], templates: [] } });
+		api.chooseTemplate.mockResolvedValue(view({ step: 4, template: "" }));
+		const w = await mountIt(view({ step: 4, template: "" }));
 		await flushPromises();
 		expect(stuck(w)).toBe(false);
 	});
