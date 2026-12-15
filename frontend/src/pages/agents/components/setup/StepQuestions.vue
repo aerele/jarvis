@@ -22,7 +22,7 @@
 					<FormControl
 						class="flex-1"
 						type="text"
-						placeholder="e.g. Email a supplier without asking you"
+						placeholder="e.g. Email anyone outside the company without asking you"
 						:modelValue="draft"
 						@update:modelValue="(v) => (draft = v)"
 						@keydown.enter="addRule"
@@ -61,7 +61,7 @@ const TEAL = AVATAR_COLORS.find((c) => c.label === "Teal").value; // the default
 const DEFAULT_NEVER = [
 	"Approve, submit or cancel a document",
 	"Make a payment final",
-	"Email a supplier without asking you",
+	"Email anyone outside the company without asking you",
 ];
 const id = props.setup.identity || {};
 const ans = props.setup.answers || {};

@@ -119,8 +119,9 @@ def delete_routine(name: str, *, owner: str) -> None:
 	running or waiting for approval. Runs are the person's history of this routine, so
 	they go with it: the run steps and the gate requests of those runs too."""
 	_owned(name, owner)
-	if run_in_progress([name]):
+	if run_in_progress([name], working_only=True):
 		frappe.throw(_(IN_PROGRESS))
+	stop_waiting_runs([name])
 	delete_runs(name, owner)
 	_unlink_creation(name)
 	# system context: owner checked by the caller and again by _owned; Jarvis User has no write role on purpose
@@ -150,16 +151,38 @@ def _unlink_creation(routine: str) -> None:
 	frappe.db.set_value("Jarvis User Agent", agent, "practice_json", json.dumps(data), update_modified=False)
 
 
-def run_in_progress(routines: list[str]) -> bool:
-	"""True when any of the routines has a queued, running or waiting run."""
+def stop_waiting_runs(routines: list[str]) -> None:
+	"""A run that only waits for an answer does no work: stop it (its request is dismissed) so the
+	routine can go. Queued and running runs are left for ``run_in_progress`` to refuse."""
+	from jarvis.agents import runner
+
+	if not routines:
+		return
+	run = frappe.qb.DocType(RUN)
+	# system context: the waiting runs of routines the caller owns (checked by the caller); each is
+	# stopped as its own person, as the Stop button does
+	waiting = (
+		frappe.qb.from_(run)
+		.select(run.name, run.run_user)
+		.where(run.routine.isin(routines) & (run.status == "waiting_approval"))
+		.run(as_dict=True)
+	)
+	for row in waiting:
+		runner.stop(row.name, row.run_user, commit=False)
+
+
+def run_in_progress(routines: list[str], working_only: bool = False) -> bool:
+	"""True when any of the routines has a queued, running or waiting run; with ``working_only``
+	a run that only waits for an answer does not count."""
 	if not routines:
 		return False
+	statuses = ("queued", "running") if working_only else ACTIVE_STATUSES
 	run = frappe.qb.DocType(RUN)
 	# system context: a yes/no about runs of routines the caller owns (checked by the caller)
 	return bool(
 		frappe.qb.from_(run)
 		.select(run.name)
-		.where(run.routine.isin(routines) & run.status.isin(ACTIVE_STATUSES))
+		.where(run.routine.isin(routines) & run.status.isin(statuses))
 		.limit(1)
 		.run()
 	)

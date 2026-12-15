@@ -972,6 +972,7 @@ def stop(run: str, by: str, *, commit: bool = True) -> None:
 	# SE9: an Approved run that was stopped half way says how many changes landed (a Pending one
 	# was dismissed above, which ``record_apply`` leaves alone).
 	routine_ask.record_apply(run, "stopped", _(STOPPED))
+	run_reply.mark_stopped(run, row.approval_request)
 	if commit:
 		_commit()
 

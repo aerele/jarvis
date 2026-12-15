@@ -305,6 +305,7 @@ describe("RoutineRunDrawer", () => {
 		await flushPromises();
 		expect(api.stopRun).toHaveBeenCalledWith("run1");
 		expect(w.emitted("changed")[0][0].status).toBe("stopped");
+		expect(w.emitted("update:modelValue")[0]).toEqual([false]);
 	});
 
 	it("shows the DocType labels for the items to approve, a readable key without one", async () => {

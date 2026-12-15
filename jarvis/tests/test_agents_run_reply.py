@@ -132,6 +132,15 @@ class TestRunReply(_Runner):
 		run_reply.tell(run, "waiting")  # a retry of the hook
 		self.assertEqual(len(self.said(conv)), 1)
 
+	def test_stopping_a_waiting_run_turns_its_chat_line_into_stopped_without_the_review_link(self):
+		conv = self.chat()
+		run = self.go(self.gated(), conv)
+		with _as(OWNER):
+			runner.stop(run, OWNER)
+		(msg,) = self.said(conv)
+		self.assertTrue(msg.content.endswith(": stopped."))
+		self.assertNotIn("Review", msg.content)
+
 	def test_wait_then_end_are_two_messages_in_order(self):
 		conv = self.chat()
 		run = self.go(self.gated(), conv)

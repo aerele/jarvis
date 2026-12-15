@@ -275,7 +275,7 @@ def _clear_own_routines(agent: str, user: str) -> None:
 	if any(reach.values()):
 		frappe.throw(_("Other people still have routines on this agent. Unshare it first."))
 	mine = frappe.get_list("Jarvis Routine", filters={"agent": agent, "routine_owner": user}, pluck="name")
-	if routine_store.run_in_progress(mine + [r.name for r in others]):
+	if routine_store.run_in_progress(mine + [r.name for r in others], working_only=True):
 		frappe.throw(_(routine_store.IN_PROGRESS))
 	for routine in mine:
 		routine_store.delete_routine(routine, owner=user)

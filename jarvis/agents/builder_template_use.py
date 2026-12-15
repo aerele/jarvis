@@ -212,12 +212,19 @@ def wanted(spec: dict) -> bool:
 	return isinstance(tpl, dict) and "use" in tpl
 
 
-def listed(user: str) -> list[dict]:
+def listed_for_screen(user: str) -> list[dict]:
+	"""``listed`` for the person's own screen (the Start from list): each template also carries a
+	plain ``title`` and one-line ``description``. They are shown to a person, never given to the
+	model, so another person's words are stripped of markup but need no fence."""
+	return listed(user, plain=True)
+
+
+def listed(user: str, plain: bool = False) -> list[dict]:
 	"""``templates`` of the interview: at most ``MAX_LISTED`` templates the person may make an
 	agent from, their own first (oldest first), then the ones shared with them. Another person's
 	name, summary and owner name are inside the untrusted fence (``about``)."""
 	try:
-		return _listed(user)
+		return _listed(user, plain)
 	except Exception:
 		# The interview still answers when the templates cannot be read.
 		frappe.log_error(title="jarvis.builder.templates", message=frappe.get_traceback())
@@ -1050,7 +1057,7 @@ class Use:
 # --------------------------------------------------------------------------- #
 # helpers
 # --------------------------------------------------------------------------- #
-def _listed(user: str) -> list[dict]:
+def _listed(user: str, plain: bool = False) -> list[dict]:
 	from jarvis.agents import access
 	from jarvis.agents.site_templates import api
 
@@ -1076,6 +1083,9 @@ def _listed(user: str) -> list[dict]:
 			"routines": c["counts"]["routines"],
 			"questions": c["counts"]["questions"],
 		}
+		if plain:
+			item["title"] = strip.label_text(c["template_name"] or "")
+			item["description"] = strip.label_text(c["summary"] or "")
 		about = {"name": c["template_name"], "summary": c["summary"]}
 		if c["mine"] and c["template_id"] not in marked:
 			item.update(about)

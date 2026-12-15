@@ -61,6 +61,24 @@ def tell(run: str, status: str, label: str | None = None) -> None:
 			frappe.log_error(title="Routine drafts message failed")
 
 
+def mark_stopped(run: str, request: str | None) -> None:
+	"""A run stopped while it waited: its "waiting for your approval ... Review" line in the chat
+	now reads "<title>: stopped." with no link, so the person cannot open a dead card. The
+	message is the one ``_post`` made under the key run + approval request; none, no change."""
+	if not request:
+		return
+	routine = frappe.db.get_value(RUN, run, "routine")
+	title = _plain(frappe.db.get_value(ROUTINE, routine, "title") or routine or "") if routine else ""
+	# system context: the app's own line about the person's own run (stopped by that person)
+	frappe.db.set_value(
+		"Jarvis Chat Message",
+		{"ref_doctype": RUN, "ref_name": f"{run}:{request}"},
+		"content",
+		_cap(_("{0}: stopped.").format(title)),
+		update_modified=False,
+	)
+
+
 def _tell(run: str, status: str, label: str | None) -> None:
 	row = frappe.db.get_value(
 		RUN, run, ["routine", "run_user", "state_json", "error", "approval_request", "trigger"], as_dict=True

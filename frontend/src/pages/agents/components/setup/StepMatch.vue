@@ -28,7 +28,7 @@
 					><template v-if="alsoOf(a)"> It also helps in chat with {{ alsoOf(a) }}.</template>
 				</div>
 			</button>
-			<template v-for="(t, i) in atCap ? [] : templates" :key="t.template">
+			<template v-for="t in atCap ? [] : templates" :key="t.template">
 				<button
 					type="button"
 					role="radio"
@@ -39,10 +39,10 @@
 					@click="choose(t.template)"
 				>
 					<div class="flex items-center gap-2">
-						<span class="text-base font-medium text-ink-gray-9">{{ t.name || t.template }}</span>
-						<Badge v-if="i === 0" theme="green" label="Best fit" />
+						<span class="text-base font-medium text-ink-gray-9">{{ titleOf(t) }}</span>
+						<Badge v-if="t.best_fit" theme="green" label="Best fit" />
 					</div>
-					<div v-if="t.description" class="text-p-sm text-ink-gray-7">{{ t.description }}</div>
+					<div v-if="descOf(t)" class="text-p-sm text-ink-gray-7">{{ descOf(t) }}</div>
 				</button>
 				<!-- the chosen template's questions sit right below it -->
 				<div
@@ -52,7 +52,7 @@
 				>
 					<div class="text-base font-medium text-ink-gray-9">
 						{{ questions.length }} {{ questions.length === 1 ? "question" : "questions" }} from
-						{{ t.name || t.template }}
+						{{ titleOf(t) }}
 					</div>
 					<FormControl
 						v-for="q in questions"
@@ -101,6 +101,10 @@ const props = defineProps({
 const emit = defineEmits(["choose", "choose-agent", "save"]);
 
 const agents = computed(() => (props.offers && props.offers.agents) || []);
+// A template shows its title and one line, never its id. "Best fit" shows only when the server
+// scored the template against the ticked parts (`best_fit`); with no score there is no tag.
+const titleOf = (t) => t.title || t.name || "Template";
+const descOf = (t) => t.description || t.summary || "";
 const templates = computed(() => (props.offers && props.offers.templates) || []);
 const pick = ref(props.setup.template || "");
 const coversOf = (a) => (Array.isArray(a.covers) ? a.covers.join(", ") : a.covers || "");

@@ -427,6 +427,9 @@ async function stop() {
 		const stopped = await api.stopRun(props.run.name);
 		acted++;
 		emit("changed", stopped); // shown at once, not at the next poll
+		// A stopped run has nothing left to approve, reject or stop: close, so no button stays live.
+		emit("update:modelValue", false);
+		toast.success("Stopped.");
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {

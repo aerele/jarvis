@@ -278,7 +278,7 @@ def match(name: str) -> dict:
 	doctypes = {_part_doctype(r.work_part) for r in doc.work_parts if cint(r.included)}
 	return {
 		**view(name),
-		"offers": {"agents": _owned_agents(user, doctypes), "templates": builder_template_use.listed(user)},
+		"offers": {"agents": _owned_agents(user, doctypes), "templates": builder_template_use.listed_for_screen(user)},
 	}
 
 

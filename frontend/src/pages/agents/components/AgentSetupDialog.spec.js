@@ -116,6 +116,33 @@ describe("AgentSetupDialog final check", () => {
 });
 
 describe("AgentSetupDialog start from", () => {
+	it("default never rules name no supplier, so they fit an agent that emails customers", async () => {
+		const w = await mountIt(view({ step: 5, template: "", answers: {} }));
+		await flushPromises();
+		const text = w.find("[data-never]").text();
+		expect(text).toContain("Email anyone outside the company without asking you");
+		expect(text).not.toContain("supplier");
+	});
+
+	it("shows a template's title and line, never its id, and tags Best fit only when scored", async () => {
+		api.match.mockResolvedValue({
+			offers: {
+				agents: [],
+				templates: [
+					{ template: "site.quote-follow-up-93da", title: "Quote follow up", description: "Chases open quotes." },
+					{ template: "site.other-1", title: "Other", description: "x", best_fit: true },
+				],
+			},
+		});
+		const w = await mountIt(view({ step: 4, template: "" }));
+		await flushPromises();
+		const text = w.text();
+		expect(text).toContain("Quote follow up");
+		expect(text).toContain("Chases open quotes.");
+		expect(text).not.toContain("site.quote-follow-up-93da");
+		expect(text.match(/Best fit/g)).toHaveLength(1);
+	});
+
 	it("shows the chosen template's questions below that template", async () => {
 		api.match.mockResolvedValue({ offers: { agents: [], templates: [{ template: "T1", name: "Accounts helper" }] } });
 		api.chooseTemplate.mockResolvedValue(view({ step: 4, template: "T1" }));

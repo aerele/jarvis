@@ -50,16 +50,21 @@ class TestRunnerGaps(_Base):
 		self.assertFalse(frappe.db.exists(APPROVAL, request))
 		self.assertFalse(frappe.db.exists(RUN, run))
 
-	def test_delete_routine_refused_while_a_run_is_in_progress(self):
-		routine, run, _request = self.parked()
+	def test_delete_routine_refused_while_a_run_is_queued(self):
 		queued = runner.start(self.routine(self.list_step()), trigger="manual", run_user=OWNER)
-		for name, run_name in ((routine, run), (self.run_row(queued).routine, queued)):
-			with self.subTest(status=self.run_row(run_name).status):
-				with self.assertRaises(frappe.ValidationError) as ctx:
-					routine_store.delete_routine(name, owner=OWNER)
-				self.assertEqual(str(ctx.exception), IN_PROGRESS)
-				self.assertTrue(frappe.db.exists("Jarvis Routine", name))
-				self.assertTrue(frappe.db.exists(RUN, run_name))
+		name = self.run_row(queued).routine
+		with self.assertRaises(frappe.ValidationError) as ctx:
+			routine_store.delete_routine(name, owner=OWNER)
+		self.assertEqual(str(ctx.exception), IN_PROGRESS)
+		self.assertTrue(frappe.db.exists("Jarvis Routine", name))
+		self.assertTrue(frappe.db.exists(RUN, queued))
+
+	def test_delete_routine_stops_a_run_that_only_waits_and_goes_ahead(self):
+		routine, run, request = self.parked()
+		routine_store.delete_routine(routine, owner=OWNER)
+		self.assertFalse(frappe.db.exists("Jarvis Routine", routine))
+		self.assertFalse(frappe.db.exists(RUN, run))
+		self.assertFalse(frappe.db.exists(APPROVAL, request))
 
 	def test_delete_routine_refused_for_a_running_run(self):
 		routine, run = self.finished_run()
@@ -91,8 +96,17 @@ class TestRunnerGaps(_Base):
 		self.assertTrue(frappe.db.exists(DOCTYPE, self.agent.name))
 		self.assertTrue(frappe.db.exists("Jarvis Routine", mine))
 
-	def test_delete_agent_refused_while_a_run_is_in_progress(self):
-		routine, _run, _request = self.parked()
+	def test_delete_agent_with_a_waiting_run_stops_it_and_deletes(self):
+		routine, run, _request = self.parked()
+		with _as(OWNER):
+			api_agents.delete_agent(self.agent.name)
+		self.assertFalse(frappe.db.exists(DOCTYPE, self.agent.name))
+		self.assertFalse(frappe.db.exists("Jarvis Routine", routine))
+		self.assertFalse(frappe.db.exists(RUN, run))
+
+	def test_delete_agent_refused_while_a_run_is_running(self):
+		routine, run, _request = self.parked()
+		frappe.db.set_value(RUN, run, "status", "running")
 		with _as(OWNER), self.assertRaises(frappe.ValidationError) as ctx:
 			api_agents.delete_agent(self.agent.name)
 		self.assertEqual(str(ctx.exception), IN_PROGRESS)
