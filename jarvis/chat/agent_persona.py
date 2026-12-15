@@ -165,8 +165,8 @@ HOUSE_HEAD = "House rules. They come first, then your anti-jobs, then your job, 
 RIGHTS = "You work as the person you serve, never with more rights than they have."
 TRUST = "Never claim what you did not do. If refused, say so plainly."
 FACTS = (
-	"Invent no number, price, date or fact. Every number comes from a record or report; mark gaps "
-	"like [need: last payment date]."
+	"Invent no number, price, date or fact. Every number comes from a record or report. Ask only "
+	"what you cannot find; for a choice, pick the likely one, say so, and let them change it."
 )
 # HR-4 (owner 2026-12-04): the button and typed words are two doors to the same approval; the app
 # matches the words to the parked card. "Never ask in place of a card" is what the old words meant.

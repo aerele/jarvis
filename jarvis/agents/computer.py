@@ -85,6 +85,13 @@ OPEN_NOTE = (
 	"the person saves the login once in a Jarvis card, then it signs in. Never ask for a password in the "
 	"chat and never type one yourself. A one-time code or a payment needs the person to take control."
 )
+# Owner test 2026-12-15: a screenshot after every click made one edit take 25 steps, and a
+# Timesheet row went through bulk edit instead of the row's own form.
+WORK_TIPS = (
+	"After an action, read the page again only when you need it, and take a screenshot only when the "
+	"page text is not enough. On an ERPNext or Frappe form, fill a table row by clicking its edit (pencil) "
+	"icon, which opens the row as a form; do not use bulk edit."
+)
 # The same note while saved logins are off: no sign-in action is offered.
 OPEN_NOTE_NO_LOGIN = (
 	"The browser starts logged out. When a site needs a login, a code or a payment, stop and ask "
@@ -1042,7 +1049,7 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 
 
 def _opened(reused: bool, names: list[str], say: bool = False) -> dict:
-	note = f"{OPEN_NOTE if logins_enabled() else OPEN_NOTE_NO_LOGIN} {KEEP_OPEN}"
+	note = f"{OPEN_NOTE if logins_enabled() else OPEN_NOTE_NO_LOGIN} {WORK_TIPS} {KEEP_OPEN}"
 	out = {
 		"state": "ready",
 		"reused": reused,
