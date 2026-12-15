@@ -73,14 +73,14 @@ describe("AgentRoutineSuggestion", () => {
 		expect(w.find("[data-routine-suggestion]").exists()).toBe(false);
 	});
 
-	it("re-checks an empty first load up to 4 times, 5 s apart, then stops", async () => {
+	it("re-checks an empty first load up to 12 times, 10 s apart, then stops", async () => {
 		api.getRoutineSuggestions.mockResolvedValue({ state: "pending", routines: [] });
 		const w = make();
 		await flushPromises();
-		for (let i = 0; i < 6; i++) {
-			await vi.advanceTimersByTimeAsync(5000);
+		for (let i = 0; i < 14; i++) {
+			await vi.advanceTimersByTimeAsync(10000);
 		}
-		expect(api.getRoutineSuggestions).toHaveBeenCalledTimes(5);
+		expect(api.getRoutineSuggestions).toHaveBeenCalledTimes(13);
 		expect(w.find("[data-routine-suggestion]").exists()).toBe(false);
 	});
 
@@ -90,7 +90,7 @@ describe("AgentRoutineSuggestion", () => {
 			.mockResolvedValue(ready());
 		const w = make();
 		await flushPromises();
-		await vi.advanceTimersByTimeAsync(5000);
+		await vi.advanceTimersByTimeAsync(10000);
 		expect(w.find("[data-routine-suggestion]").exists()).toBe(true);
 	});
 

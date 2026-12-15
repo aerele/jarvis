@@ -59,8 +59,9 @@ const props = defineProps({
 const emit = defineEmits(["send"]);
 
 // The background job can finish a few seconds after Create: look again, then stop.
-const RECHECKS = 4;
-const RECHECK_MS = 5000;
+// The suggestion job runs on the short queue after Create: ~80 s seen live (2026-12-16).
+const RECHECKS = 12;
+const RECHECK_MS = 10000;
 
 const routines = ref([]);
 const state = ref("");
