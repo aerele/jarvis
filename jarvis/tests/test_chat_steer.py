@@ -33,6 +33,11 @@ def _msg(conversation: str, seq: int, role: str, **fields):
 
 class _SteerCase(FrappeTestCase):
 	def setUp(self):
+		# Steer is off on live turns (api.STEER_ENABLED); these tests pin the code path it
+		# switches on.
+		on = patch.object(api, "STEER_ENABLED", True)
+		on.start()
+		self.addCleanup(on.stop)
 		_ensure_test_user()
 		self._orig_user = frappe.session.user
 		frappe.set_user(TEST_USER)
@@ -156,6 +161,16 @@ class TestSteerMessage(_SteerCase):
 		self.sess.chat_send.assert_not_called()
 		self.assertEqual(self.count(role="user"), 1)
 		self.assertEqual(frappe.db.get_value(MSG, self.reply.name, "seq"), 2)
+
+
+class TestSteerIsOff(FrappeTestCase):
+	def test_steer_answers_not_running_while_off(self):
+		# Break caught: switching steer back on while the gateway still runs it as an unrelayed
+		# follow-up, which loses the answer.
+		self.assertFalse(api.STEER_ENABLED)
+		with patch.object(api, "_steer_message") as real:
+			self.assertEqual(api.steer_message("x", "hi"), {"ok": False, "reason": "not_running"})
+		real.assert_not_called()
 
 
 class TestSteeredRowIsNotAPendingTurn(_SteerCase):
