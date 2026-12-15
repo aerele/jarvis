@@ -181,6 +181,8 @@ def _salt() -> str:
 	from frappe.query_builder import Table
 	from frappe.utils.password import encrypt
 
+	from jarvis.agents import computer
+
 	salt = _read_salt()
 	if salt:
 		return salt
@@ -198,6 +200,8 @@ def _salt() -> str:
 			.run()
 		)
 		salt = _read_salt(lock=True)
+		if not salt:  # an empty stored value: never an id without the secret
+			raise computer.ComputerError(NOT_AVAILABLE, code="no_salt")
 		if salt == new:
 			# The column holds a mask only: a later save of the settings sees a dummy password and
 			# keeps the stored one (an empty column would make that save delete it).
