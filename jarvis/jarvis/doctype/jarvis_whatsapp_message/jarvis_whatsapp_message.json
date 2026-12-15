@@ -21,7 +21,8 @@
     "opt_in_override",
     "wamid",
     "error_code",
-    "error_message"
+    "error_message",
+    "request_components"
   ],
   "fields": [
     {
@@ -36,7 +37,7 @@
       "fieldname": "status",
       "fieldtype": "Select",
       "label": "Status",
-      "options": "Queued\nSent\nDelivered\nRead\nFailed",
+      "options": "Queued\nSent\nDelivered\nRead\nFailed\nUnconfirmed",
       "default": "Queued",
       "in_list_view": 1,
       "search_index": 1
@@ -111,6 +112,13 @@
       "fieldname": "error_message",
       "fieldtype": "Small Text",
       "label": "Error"
+    },
+    {
+      "fieldname": "request_components",
+      "fieldtype": "Long Text",
+      "label": "Request Components",
+      "hidden": 1,
+      "read_only": 1
     }
   ],
   "permissions": [

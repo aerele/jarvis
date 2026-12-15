@@ -1,12 +1,50 @@
 """The values an invoice or payment request offers a template: one per fact in mapping.FACTS."""
 
 import frappe
+from frappe import _
 from frappe.utils import fmt_money, formatdate, today
 
 from jarvis.whatsapp import install
 
 DOCTYPES = ("Sales Invoice", "Payment Request")
 _SALES = "Sales Invoice"
+# The columns facts() and contact_for() read, so a send never loads the whole document.
+_FIELDS = {
+	"Sales Invoice": (
+		"customer",
+		"customer_name",
+		"outstanding_amount",
+		"grand_total",
+		"currency",
+		"due_date",
+		"posting_date",
+		"company",
+		"contact_person",
+		"contact_mobile",
+	),
+	"Payment Request": (
+		"party_type",
+		"party",
+		"party_name",
+		"reference_doctype",
+		"reference_name",
+		"grand_total",
+		"currency",
+		"transaction_date",
+		"company",
+		"phone_number",
+	),
+}
+
+
+def load(doctype: str, name: str) -> frappe._dict:
+	"""The document's fields that a send needs, with `doctype` set, as facts() expects."""
+	meta = frappe.get_meta(doctype)
+	fields = [f for f in _FIELDS[doctype] if meta.has_field(f)]
+	row = frappe.db.get_value(doctype, name, ["name", *fields], as_dict=True)
+	if not row:
+		frappe.throw(_("{0} {1} not found").format(doctype, name), frappe.DoesNotExistError)
+	return frappe._dict({f: None for f in _FIELDS[doctype]}, **row, doctype=doctype)
 
 
 def values(doc, fills: list[str]) -> list[str]:
@@ -36,25 +74,23 @@ def _date(value) -> str:
 	return formatdate(value, "dd MMM yyyy") if value else ""
 
 
-def recipient(doctype: str, name: str) -> dict:
-	return contact_for(frappe.get_doc(doctype, name))
-
-
 def contact_for(doc) -> dict:
-	"""The Contact this document is addressed to, its mobile number, and its opt-in.
+	"""The Contact this document is addressed to, the number to offer, and the opt-in.
 
-	`opt_in` is True only for a Contact that opted in. No Contact means consent is
-	unknown, which counts as not opted in.
+	`opt_in` is True only for a Contact that opted in, and it covers only that Contact's
+	own mobile (`mobile`), not any other number. No Contact means consent is unknown,
+	which counts as not opted in.
 	"""
 	name = _contact_name(doc)
 	typed = doc.get("contact_mobile") or doc.get("phone_number") or ""
 	if not name:
-		return {"contact": "", "number": typed, "opt_in": False}
+		return {"contact": "", "number": typed, "mobile": "", "opt_in": False}
 	fields = ["mobile_no", install.FIELD] if install.has_opt_in_field() else ["mobile_no"]
 	row = frappe.db.get_value("Contact", name, fields, as_dict=True) or {}
 	return {
 		"contact": name,
 		"number": row.get("mobile_no") or typed,
+		"mobile": row.get("mobile_no") or "",
 		"opt_in": bool(row.get(install.FIELD)),
 	}
 

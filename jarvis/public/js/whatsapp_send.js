@@ -70,10 +70,13 @@ const jarvis_whatsapp = {
 					options: data.templates.map(by_key).join("\n"),
 					default: data.suggested || by_key(data.templates[0]),
 				},
+				// Filled from the template's mapping and this document. The server makes the same
+				// values itself and refuses a dialog that no longer matches them.
 				{
 					fieldname: "values",
 					fieldtype: "Small Text",
 					label: __("Template values (one per line)"),
+					read_only: 1,
 				},
 				{ fieldname: "preview", fieldtype: "HTML" },
 				// The server decides who the document is for. It refuses without this when that
@@ -139,14 +142,13 @@ const jarvis_whatsapp = {
 	send(frm, data, dialog, values) {
 		const t = data.templates.find((x) => `${x.name}:${x.language}` === values.template);
 		const slots = jarvis_whatsapp.slots_of(t);
-		// Keep every line in place: a blank middle line must read as a missing value, not
-		// shift the rest up. Only trailing blank lines are dropped.
-		const lines = slots ? (values.values || "").split("\n").map((v) => v.trim()) : [];
-		while (lines.length > slots && !lines[lines.length - 1]) lines.pop();
-		if (lines.length !== slots || lines.some((v) => !v)) {
-			frappe.msgprint(__("Write {0} values, one per line, with none left blank.", [slots]));
+		if (slots && !t.ready) {
+			frappe.msgprint(
+				__("Map this template's values in Jarvis Settings > WhatsApp before you send it.")
+			);
 			return;
 		}
+		const lines = t.prefill || [];
 		dialog.disable_primary_action();
 		frappe.call({
 			method: "jarvis.whatsapp.api.send_document",

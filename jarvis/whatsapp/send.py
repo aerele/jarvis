@@ -8,6 +8,7 @@ gone out, and sending it again could message the customer twice.
 import base64
 import json
 import re
+from contextlib import contextmanager
 
 import frappe
 from frappe import _
@@ -21,7 +22,7 @@ from jarvis.exceptions import (
 )
 from jarvis.whatsapp import client, facts, mapping, sync
 from jarvis.whatsapp.facts import DOCTYPES
-from jarvis.whatsapp.numbers import to_whatsapp_number
+from jarvis.whatsapp.numbers import BadNumber, to_whatsapp_number
 
 MESSAGE_DT = "Jarvis WhatsApp Message"
 TEMPLATE_DT = "Jarvis WhatsApp Template"
@@ -52,28 +53,37 @@ def send_document(
 	*,
 	template: str,
 	language: str,
-	params: list[str],
 	to: str,
+	params: list[str] | None = None,
 	opt_in_confirmed: bool = False,
 ) -> dict:
 	"""Send an invoice or payment request. Its PDF rides along when the template has a document header.
 
-	Who the document is for, and whether they opted in, is read here from the document,
-	never taken from the caller. With no opted-in contact the user must confirm, and the
-	message records that they did.
+	The values come from the template's saved mapping and the document, never from the
+	caller: `params`, when given, must match them, so a stale dialog is refused instead of
+	sending text nobody checked. Opt-in is read from the document's Contact and counts only
+	for that Contact's own mobile. Any other number needs the user's confirmation, and the
+	message records that they gave it.
 	"""
 	check_access(doctype, name)
+	doc = facts.load(doctype, name)
 	tpl = _approved_template(template, language)
-	values = _clean_params(params, _body_slots(tpl))
+	values = _document_values(tpl, doc, params)
 	number = _number(to)
-	recipient = facts.recipient(doctype, name)
-	contact, no_opt_in = recipient["contact"], not recipient["opt_in"]
+	recipient = facts.contact_for(doc)
+	no_opt_in = not (recipient["opt_in"] and _same_number(recipient["mobile"], number))
 	if no_opt_in and not opt_in_confirmed:
-		frappe.throw(_("This customer has not opted in to WhatsApp messages. Confirm to send anyway."))
+		frappe.throw(_opt_in_message(recipient))
 	# Made before the row is saved: a PDF that fails must not leave a message stuck as Queued.
 	pdf = frappe.get_print(doctype, name, as_pdf=True) if _wants_pdf(tpl) else None
 	message = _queue(
-		template, language, number, reference=(doctype, name), contact=contact, no_opt_in=no_opt_in
+		template,
+		language,
+		number,
+		reference=(doctype, name),
+		contact=recipient["contact"],
+		no_opt_in=no_opt_in,
+		components=None if pdf else _components(values),
 	)
 	return _deliver(message, values, pdf, f"{name}.pdf")
 
@@ -83,8 +93,17 @@ def send_test(*, template: str, language: str, params: list[str], to: str) -> di
 	gets a one-page sample PDF instead of a real invoice."""
 	tpl = _approved_template(template, language)
 	values = _clean_params(params, _body_slots(tpl))
-	message = _queue(template, language, _number(to), reference=None, contact="", no_opt_in=False)
-	return _deliver(message, values, SAMPLE_PDF if _wants_pdf(tpl) else None, "sample.pdf")
+	pdf = SAMPLE_PDF if _wants_pdf(tpl) else None
+	message = _queue(
+		template,
+		language,
+		_number(to),
+		reference=None,
+		contact="",
+		no_opt_in=False,
+		components=None if pdf else _components(values),
+	)
+	return _deliver(message, values, pdf, "sample.pdf")
 
 
 def check_access(doctype: str, name: str) -> None:
@@ -97,10 +116,38 @@ def check_access(doctype: str, name: str) -> None:
 
 
 def _approved_template(template: str, language: str) -> dict:
-	row = frappe.db.get_value(TEMPLATE_DT, f"{template}:{language}", ["status", "components"], as_dict=True)
+	row = frappe.db.get_value(
+		TEMPLATE_DT, f"{template}:{language}", ["status", "components", "fills"], as_dict=True
+	)
 	if not row or row.status != "APPROVED":
 		frappe.throw(_("That template is not approved by WhatsApp yet."))
-	return {"components": json.loads(row.components or "[]")}
+	return {"components": json.loads(row.components or "[]"), "fills": mapping.stored_fills(row.fills)}
+
+
+def _document_values(tpl: dict, doc, params: list[str] | None) -> list[str]:
+	"""The values the mapping gives this document. An unmapped template has no trusted
+	values, so it cannot be sent to a customer until someone maps it."""
+	if not mapping.is_ready(tpl["fills"], tpl["components"]):
+		frappe.throw(_("Map this template's values in Jarvis Settings > WhatsApp before you send it."))
+	values = _clean_params(facts.values(doc, tpl["fills"]), _body_slots(tpl))
+	if params is not None and _clean_params(params, len(values)) != values:
+		frappe.throw(_("The values for this template have changed. Close the dialog and open it again."))
+	return values
+
+
+def _same_number(mobile: str, number: str) -> bool:
+	"""True when the Contact's mobile is the number being messaged. A mobile that cannot be
+	read as a WhatsApp number matches nothing."""
+	try:
+		return bool(mobile) and _number(mobile) == number
+	except BadNumber:
+		return False
+
+
+def _opt_in_message(recipient: dict) -> str:
+	if recipient["opt_in"]:
+		return _("This number is not the contact's opted-in WhatsApp number. Confirm to send anyway.")
+	return _("This customer has not opted in to WhatsApp messages. Confirm to send anyway.")
 
 
 def _body_slots(tpl: dict) -> int:
@@ -121,7 +168,9 @@ def _clean_params(params: list[str], slots: int) -> list[str]:
 	return cleaned
 
 
-def _queue(template, language, number, *, reference, contact, no_opt_in) -> str:
+def _queue(template, language, number, *, reference, contact, no_opt_in, components) -> str:
+	"""`components` is kept only for a message without a PDF: recheck.py can then repeat the
+	exact request, which admin answers from its record instead of sending again."""
 	doctype, name = reference or (None, None)
 	doc = frappe.get_doc(
 		{
@@ -136,12 +185,13 @@ def _queue(template, language, number, *, reference, contact, no_opt_in) -> str:
 			"contact": contact or None,
 			"sent_by": frappe.session.user,
 			"opt_in_override": 1 if no_opt_in else 0,
+			"request_components": json.dumps(components) if components is not None else None,
 		}
 	)
 	# This row is a log. It must still save if the invoice is deleted a moment later.
 	doc.flags.ignore_links = True
-	doc.insert(ignore_permissions=True)
-	frappe.db.commit()  # the attempt must be on record before admin is called  # nosemgrep: frappe-manual-commit
+	with committed():  # the attempt must be on record before admin is called
+		doc.insert(ignore_permissions=True)
 	return doc.name
 
 
@@ -149,17 +199,12 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 	row = frappe.db.get_value(
 		MESSAGE_DT, message, ["idempotency_key", "to_number", "template", "language"], as_dict=True
 	)
-	# Meta refuses a body component with no parameters, so a template without
-	# variables sends none.
-	components = (
-		[{"type": "body", "parameters": [{"type": "text", "text": v} for v in values]}] if values else []
-	)
 	body = {
 		"idempotency_key": row.idempotency_key,
 		"to": row.to_number,
 		"template": row.template,
 		"language": row.language,
-		"components": json.dumps(components),
+		"components": json.dumps(_components(values)),
 	}
 	if pdf:
 		body.update(document_b64=_b64(pdf), document_filename=filename)
@@ -184,8 +229,8 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 			_("WhatsApp did not confirm the message. Check its status before sending it again."),
 			exc=WhatsAppOutcomeUnknown,
 		)
-	frappe.db.set_value(MESSAGE_DT, message, {"status": "Sent", "wamid": wamid})
-	frappe.db.commit()  # Meta accepted it: keep Sent even if a later step fails  # nosemgrep: frappe-manual-commit
+	with committed():  # Meta accepted it: keep Sent even if a later step fails
+		mark_sent(message, wamid)
 	# The message is out. Nothing after this may fail the request, or the dialog would
 	# offer Send again and the customer would get it twice.
 	try:
@@ -201,17 +246,43 @@ def _after_refusal(message: str, exc: Exception) -> dict:
 	text = escape_html(str(exc))
 	if code in _UNCERTAIN_CODES:
 		frappe.throw(text, exc=WhatsAppOutcomeUnknown)
-	frappe.db.set_value(
-		MESSAGE_DT, message, {"status": "Failed", "error_code": code, "error_message": str(exc)[:300]}
-	)
-	frappe.db.commit()  # keep Failed: the throw below rolls back  # nosemgrep: frappe-manual-commit
+	with committed():  # keep Failed: the throw below rolls back
+		frappe.db.set_value(
+			MESSAGE_DT, message, {"status": "Failed", "error_code": code, "error_message": str(exc)[:300]}
+		)
 	frappe.throw(text)
 
 
+def mark_sent(message: str, wamid: str) -> None:
+	frappe.db.set_value(MESSAGE_DT, message, {"status": "Sent", "wamid": wamid})
+
+
+@contextmanager
+def committed():
+	"""Commit what the block wrote, or roll all of it back if the block fails.
+
+	Used only where a row must outlive a throw that comes later in the same request: the
+	throw rolls the request back, and these rows are the record of what happened.
+	"""
+	try:
+		yield
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see the docstring
+	except Exception:
+		frappe.db.rollback()
+		raise
+
+
+def _components(values: list[str]) -> list[dict]:
+	"""Meta refuses a body component with no parameters, so a template without variables
+	sends none."""
+	return [{"type": "body", "parameters": [{"type": "text", "text": v} for v in values]}] if values else []
+
+
 def _log(title: str) -> None:
-	"""An Error Log that survives the throw that follows it (the throw rolls back)."""
-	frappe.log_error(title=title)
-	frappe.db.commit()  # only the log is pending here: the message row was committed before  # nosemgrep: frappe-manual-commit
+	"""An Error Log that survives the throw that follows it (the throw rolls back).
+	Only the log is pending here: the message row was committed before."""
+	with committed():
+		frappe.log_error(title=title)
 
 
 def _number(raw: str) -> str:
