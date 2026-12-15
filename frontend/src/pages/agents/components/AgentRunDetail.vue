@@ -87,6 +87,44 @@
 			</div>
 		</div>
 
+		<div v-if="run.worked_on && run.worked_on.length" data-worked-on class="flex flex-col gap-1.5">
+			<span class="text-p-sm font-medium text-ink-gray-7">It worked on</span>
+			<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
+				<a
+					v-for="r in run.worked_on"
+					:key="r.doctype + r.name"
+					:href="r.url"
+					target="_blank"
+					rel="noopener"
+					data-worked-record
+					class="flex items-center gap-3 px-3 py-2.5"
+				>
+					<FeatherIcon name="file-text" class="size-4 shrink-0 text-ink-gray-6" />
+					<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9">{{ r.doctype }} · {{ r.name }}</span>
+					<FeatherIcon name="chevron-right" class="size-3.5 shrink-0 text-ink-gray-4" />
+				</a>
+			</div>
+		</div>
+
+		<div v-if="run.would_send" data-would-send class="flex flex-col gap-2 rounded-xl bg-surface-gray-2 p-4">
+			<div class="flex items-center gap-2">
+				<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9">
+					Would send to {{ run.would_send.to }}
+				</span>
+				<Button
+					data-toggle-email
+					size="sm"
+					variant="ghost"
+					:label="showEmail ? 'Hide email' : 'Show email'"
+					@click="showEmail = !showEmail"
+				/>
+			</div>
+			<div v-if="showEmail" data-email class="flex flex-col gap-1.5">
+				<span class="text-p-base font-medium text-ink-gray-9">{{ run.would_send.subject }}</span>
+				<p class="whitespace-pre-wrap text-p-base text-ink-gray-8">{{ run.would_send.body }}</p>
+			</div>
+		</div>
+
 		<div v-if="submittable.length" class="flex items-center gap-2" data-submit-row>
 			<span class="min-w-0 flex-1 text-p-sm text-ink-gray-7">{{ submittable.length }} to submit</span>
 			<Button
@@ -129,7 +167,7 @@
 <script setup>
 // One run in the Runs view: its status line, a failed run's reason with the one fix, the step
 // lines (the practice report's look) and the records it made, each opening in the desk.
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { Button, FeatherIcon, LoadingIndicator } from "frappe-ui";
 
 const props = defineProps({
@@ -137,6 +175,7 @@ const props = defineProps({
 	busy: { type: String, default: "" },
 });
 const emit = defineEmits(["stop", "retry", "connect", "review", "submit-all"]);
+const showEmail = ref(false);
 
 // Only a finished run: the drafts it made that this person may still submit from here.
 const submittable = computed(() =>

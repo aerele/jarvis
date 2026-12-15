@@ -50,6 +50,13 @@ class TestHouseRules(FrappeTestCase):
 				self.assertIn(mark, rules[number])
 		self.assertEqual(len(agent_persona.HOUSE_RULE_LINES), 13)
 
+	def test_every_agent_is_told_to_write_plain_sentences_without_em_dashes(self):
+		line = "Write plain sentences. Do not use em dashes."
+		with SiteOffers():
+			text = framework_of(stand_in(), browser=True)
+		self.assertIn(line, text)
+		self.assertIn(line, agent_persona.house_rules(True))
+
 	def test_the_head_says_the_clash_order(self):
 		head = agent_persona.HOUSE_RULES.split("\n", 1)[0]
 		self.assertEqual(head, agent_persona.HOUSE_HEAD)
