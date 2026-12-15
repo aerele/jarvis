@@ -114,13 +114,31 @@ describe("draft pattern fields", () => {
 				],
 				values: { due_date: "2027-01-17", payment_schedule: [] },
 			}),
-			fills({ pattern_fills: [{ ...TERMS, replaces: "Net 30" }] })
+			fills({ pattern_fills: [{ ...TERMS, replaces: "Net 30", drop_due_date: true }] })
 		);
 		expect(out.fields.map((f) => f.label || f.fieldname)).toEqual([
 			"Customer",
 			"payment_terms_template",
 		]);
 		expect(out.values).toEqual({});
+	});
+
+	it("keeps a due date someone chose: the server sets no drop_due_date", () => {
+		const out = withPatternFields(
+			action({
+				fields: [
+					{ fieldname: "payment_terms_template", value: "Net 30" },
+					{ label: "Due Date", value: "2027-01-17" },
+				],
+				values: { due_date: "2027-01-17" },
+			}),
+			fills({ pattern_fills: [{ ...TERMS, replaces: "Net 30" }] })
+		);
+		expect(out.fields.map((f) => f.label || f.fieldname)).toEqual([
+			"payment_terms_template",
+			"Due Date",
+		]);
+		expect(out.values.due_date).toBe("2027-01-17");
 	});
 
 	it("a value in `values` is replaced there too", () => {

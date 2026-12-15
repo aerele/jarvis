@@ -88,7 +88,15 @@ function isTermsDerived(f) {
 export function withPatternFields(action, fills) {
 	if (!action || (action.verb && action.verb !== "create")) return action;
 	const vals = patternFieldValues(fills, action);
-	const dropsDueDate = (fills?.pattern_matches || []).some((x) => x.drop_due_date);
+	// The server sets `drop_due_date` only when the due date was copied, not chosen
+	// (jarvis.learning.draft_fills._due_date_chosen), on a fill, a chosen suggestion
+	// or a matched value. A due date someone chose stays.
+	const keptFields = keptPatternFields(fills);
+	const dropsDueDate = [
+		...(fills?.pattern_fills || []),
+		...(fills?.pattern_suggestions || []),
+		...(fills?.pattern_matches || []),
+	].some((x) => x && x.drop_due_date && keptFields.includes(x.field));
 	if (!vals.length && !dropsDueDate) return action;
 	let fields = [...(action.fields || [])];
 	let values = action.values ? { ...action.values } : action.values;
@@ -96,8 +104,8 @@ export function withPatternFields(action, fills) {
 		? action.tables.map((t) => ({ ...t, rows: (t.rows || []).map((r) => ({ ...r })) }))
 		: action.tables;
 	let changed = false;
-	// Payment terms a fill writes bring their own due date.
-	const termsWritten = dropsDueDate || vals.some((x) => x.field === "payment_terms_template");
+	// Payment terms a fill writes bring their own due date, unless one was chosen.
+	const termsWritten = dropsDueDate;
 	for (const x of vals) {
 		const rk = splitRowKey(x.field);
 		if (rk) {
