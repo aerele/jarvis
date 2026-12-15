@@ -358,7 +358,8 @@ class TestProposeParts(CreationCase):
 		part = next(p for p in out["parts"] if p["doctype"] == "Journal Entry")
 		self.assertEqual(part["status"], "not_backed")
 		self.assertEqual([t["key"] for t in part["transitions"]], [KEY, "Submitted|Cancel|Cancelled"])
-		self.assertTrue(all(t["agent_may"] == "never" for t in part["transitions"]))
+		# Submit and Cancel start as "ask me first", not "never" (owner decision 2026-12-15).
+		self.assertEqual({t["action"]: t["agent_may"] for t in part["transitions"]}, {"Submit": "ask", "Cancel": "ask"})
 
 	def test_a_doctype_she_may_not_create_is_not_proposed_from_her_words(self):
 		setup = _make_setup(OTHER, [])
@@ -586,6 +587,15 @@ class TestChatOnlyGoLive(CreationCase):
 		self.assertIn("I check sales invoices and create the payment entry daily.", text)
 		self.assertFalse([line for line in text.splitlines() if line.rstrip().endswith(":") and line.startswith("- ")])
 		self.assertLessEqual(len(text), create.BRIEF_CAP)
+
+	def test_an_ask_first_submit_gets_a_job_line_and_is_not_on_the_never_list(self):
+		"""Submit used to start as never and put "Approve, submit or cancel a document" on the Never
+		list. A part whose only step is "ask" must still get a job line that says to ask first."""
+		part = _make_part(OWNER, may="ask", key="si", title="Sales Invoice", doctype="Sales Invoice")
+		text = create.brief([part], {"never": ["Make a payment final"]})
+		self.assertIn("- Sales Invoice: Submit (ask first)", text)
+		self.assertNotIn("Approve, submit or cancel a document", text)
+		self.assertIn("Never submit, pay, post or file without the person's approval.", text)
 
 	def test_first_test_questions_come_from_her_real_work_not_the_generic_ones(self):
 		part = _make_part(OWNER, may="never", approver="", key="si", title="Sales Invoice", doctype="Sales Invoice")

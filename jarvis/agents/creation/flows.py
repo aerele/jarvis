@@ -31,6 +31,17 @@ def transition_key(state: str, action: str, next_state: str) -> str:
 	return f"{state}|{action}|{next_state}"
 
 
+# Steps that make a document final or undo it. The agent may do them, but only with the person's
+# clear OK each time, so they start as "ask". Every other step starts as "never".
+ASK_FIRST_ACTIONS = ("submit", "cancel", "approve")
+
+
+def default_agent_may(action: str) -> str:
+	"""Where a new step starts: "ask" for submit, cancel and approve steps, else "never"."""
+	text = (action or "").lower()
+	return "ask" if any(word in text for word in ASK_FIRST_ACTIONS) else "never"
+
+
 def _transition(state: str, action: str, next_state: str, allowed: str = "", condition: str = "") -> dict:
 	return {
 		"key": transition_key(state, action, next_state),
@@ -118,7 +129,7 @@ def overlay_transitions(work_part_doc, flow: dict) -> None:
 	"""Make the part's transition rows match the flow without losing what the person said.
 
 	Kept rows keep who, agent_may, condition and approver. New flow transitions arrive as
-	"never / missing". A row whose key left the flow stays (we never guess what replaced it)
+	"missing", with agent_may from ``default_agent_may`` (ask for submit, cancel and approve, else never). A row whose key left the flow stays (we never guess what replaced it)
 	and the part is marked "changed" so the person looks at it. The caller saves."""
 	have = {row.transition_key for row in work_part_doc.get("transitions") or []}
 	for t in flow["transitions"]:
@@ -132,7 +143,7 @@ def overlay_transitions(work_part_doc, flow: dict) -> None:
 				"action": t["action"],
 				"next_state": t["next_state"],
 				"condition": t["condition"],
-				"agent_may": "never",
+				"agent_may": default_agent_may(t["action"]),
 				"readiness": "missing",
 			},
 		)
