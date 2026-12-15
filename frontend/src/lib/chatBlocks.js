@@ -6,8 +6,8 @@
  * surfaces render as real UI: the draft summary card (```jarvis-action), the
  * confirmation card (```confirm), the clarifying question (```jarvis-ask), the
  * suggestion cards, the skill/macro markers, the charts, and the redirect to
- * another page (```jarvis-goto). Every one of them must be cut out of the
- * markdown body, or the same payload would be drawn twice: once as its card,
+ * another page (```jarvis-goto), the Connect card (```jarvis-connect). Every one
+ * of them must be cut out of the markdown body, or the same payload would be drawn twice: once as its card,
  * once as a raw code block underneath it.
  *
  * The subtle part is STREAMING. The closing fence is the last thing to arrive,
@@ -37,6 +37,7 @@ export const BLOCK_TAGS = [
 	"jarvis-macro",
 	"jarvis-chart",
 	"jarvis-goto",
+	"jarvis-connect",
 ];
 
 // Completed blocks. `mermaid` is special: only the xychart-beta variant is a

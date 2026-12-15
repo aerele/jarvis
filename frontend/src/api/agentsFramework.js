@@ -63,6 +63,8 @@ export const listModels = () => post(AG + "list_models");
 // The apps the person has connected, for the Apps section of the panel.
 // -> {apps: [{connector, label, connected}], catalogue_route}
 export const listMyApps = () => post(AG + "list_my_apps");
+// One app for the chat Connect card -> {app, label, connector, connected}
+export const connectCard = (app) => post(AG + "connect_card", { app });
 
 // ── memory (the caller's own, per agent) ──────────────────────────────────────
 // -> {agent, content, version, bytes, max_bytes}

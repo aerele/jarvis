@@ -1862,6 +1862,8 @@
 										@resume="onGotoCardResume(m, $event)"
 									/>
 								</template>
+								<!-- Connect card: the agent asked the person to connect an app (```jarvis-connect) -->
+								<ConnectCard v-if="connectOf(m)" :app="connectOf(m).app" />
 								<!-- inline charts: ECharts rendered from the agent's jarvis-chart spec -->
 								<div
 									v-for="(spec, ci) in chartsOf(m)"
@@ -4421,6 +4423,8 @@ import DateControl from "@/components/forms/DateControl.vue";
 import { DRAFT_DATE_CONTROL } from "@/lib/draftSurface";
 import ExportCard from "@/components/chat/ExportCard.vue";
 import GotoCard from "@/components/chat/GotoCard.vue";
+import ConnectCard from "@/components/chat/ConnectCard.vue";
+import { parseConnect } from "@/lib/chatConnect";
 import { createGotoCountdown, GOTO_COUNTDOWN_MS, PAUSE } from "@/lib/gotoCountdown";
 import { exportSummary } from "@/lib/exportJobs.js";
 import ReportScope from "@/components/chat/ReportScope.vue";
@@ -7573,6 +7577,9 @@ function askOf(m) {
 }
 function gotoOf(m) {
 	return parseGoto((m && m.content) || "");
+}
+function connectOf(m) {
+	return m && m.role === "assistant" ? parseConnect(m.content || "") : null;
 }
 // The Dashboards leg of openGotoAction (the card's button and the hand-off
 // countdown's open both reach it through that dispatcher): stash the restated

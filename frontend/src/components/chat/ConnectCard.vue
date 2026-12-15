@@ -1,0 +1,113 @@
+<script setup>
+// The Connect card: the agent asked the person to connect an app (a ```jarvis-connect block).
+// The button starts the same sign-in the agent setup dialog uses. Nothing is shown for an app
+// that is not in the catalogue, and a connected app says so with no button.
+import { onMounted, ref } from "vue";
+import { Button, FeatherIcon } from "frappe-ui";
+import { connectCard } from "@/api/agentsFramework";
+import { signIn } from "@/components/settings/oauthSignin";
+import { errMessage } from "@/lib/errors";
+
+const props = defineProps({
+	// the app key from the block
+	app: { type: String, required: true },
+});
+
+// {app, label, connector, connected}, or null while loading and when the app is unknown
+const info = ref(null);
+const busy = ref(false);
+const error = ref("");
+
+onMounted(async () => {
+	try {
+		const res = await connectCard(props.app);
+		if (res && (res.connected || res.connector)) info.value = res;
+	} catch (e) {
+		info.value = null;
+	}
+});
+
+async function connect() {
+	busy.value = true;
+	error.value = "";
+	try {
+		const res = await signIn(info.value.connector, { label: info.value.label });
+		if (res && res.status === "error") error.value = res.message;
+		else if (res && res.status === "connected")
+			info.value = { ...info.value, connected: true };
+	} catch (e) {
+		error.value = errMessage(e);
+	} finally {
+		busy.value = false;
+	}
+}
+</script>
+
+<template>
+	<div v-if="info" class="jv-ccard">
+		<div class="jv-ccard-box">
+			<div class="jv-ccard-ic">
+				<FeatherIcon :name="info.connected ? 'check' : 'link'" class="size-4" />
+			</div>
+			<div class="jv-ccard-txt">
+				<span class="jv-ccard-title">
+					{{ info.connected ? `${info.label} is connected` : `Connect ${info.label}` }}
+				</span>
+				<span v-if="error" class="jv-ccard-sub jv-ccard-err">{{ error }}</span>
+				<span v-else-if="!info.connected" class="jv-ccard-sub"
+					>Needs your own sign-in.</span
+				>
+			</div>
+			<Button v-if="!info.connected" variant="solid" :loading="busy" @click="connect">
+				Connect
+			</Button>
+		</div>
+	</div>
+</template>
+
+<style scoped>
+.jv-ccard {
+	width: 100%;
+	max-width: 640px;
+	margin-top: 12px;
+}
+.jv-ccard-box {
+	display: flex;
+	align-items: center;
+	gap: 11px;
+	padding: 11px 12px;
+	border: 1px solid var(--border);
+	background: var(--surface-1);
+	border-radius: 11px;
+}
+.jv-ccard-ic {
+	flex: none;
+	width: 34px;
+	height: 34px;
+	border-radius: 8px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--cta-bg);
+	color: var(--cta);
+}
+.jv-ccard-txt {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+.jv-ccard-title {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--text);
+}
+.jv-ccard-sub {
+	font-size: 11.5px;
+	color: var(--text-3);
+}
+.jv-ccard-err {
+	color: var(--text-2);
+}
+</style>

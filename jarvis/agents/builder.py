@@ -88,10 +88,9 @@ TEXT_KEYS = (
 	("avatar_shape", "The avatar shape"),
 	("avatar_color", "The avatar color"),
 )
-# BLD-4 (M-131, U22): where the person connects an app (the connector catalogue in Settings).
-# The SPA lives under /jarvis; the chat makes only full http(s) addresses into links
-# (``frontend/src/markdown.js``), so the builder gets the full address (``connect_link``).
-CONNECT_PATH = "/jarvis" + api_agents.CATALOGUE_ROUTE
+# BLD-4 (M-131, U22): the person connects an app with a Connect card the chat draws from a
+# ``jarvis-connect`` block. The model is never given an address or a settings path.
+CONNECT_HOW = api_agents.CONNECT_HOW
 NOT_READY_WORDS = {
 	"not_signed_in": "connected by the company; you have not signed in yet",
 	"not_tested": "added, but its connection test has not passed",
@@ -106,7 +105,7 @@ FEATURES = (
 	{
 		"feature": "apps",
 		"default": "none",
-		"place": "this chat (apps=[key]); connect a new app with connect_link",
+		"place": "this chat (apps=[key]); connect a new app with a jarvis-connect block",
 		"suggest_when": "email customers, post to Slack, Shopify orders",
 	},
 	{
@@ -792,13 +791,13 @@ def _reuse_row(r, user: str, owners: dict, apps: dict, routines: dict, foreign: 
 def _app_choices() -> dict:
 	"""BLD-4 (M-131, U22): the apps for this job. ``connected``: ready now, may go on the agent
 	(``apps=[key]``). ``not_ready``: visible to the person but not usable yet, with why.
-	``can_add``: catalogue apps nobody added yet. ``connect_link``: where the person connects
+	``can_add``: catalogue apps nobody added yet. ``how_to_connect``: how to ask the person to connect
 	one (their own sign-in, never through the model, M-053). The interview still answers when
 	the connectors cannot be read."""
 	from jarvis.connectors import action_rows, catalog, readiness
 	from jarvis.tools.list_connector_actions import _resolve_connectors
 
-	out: dict = {"connected": [], "not_ready": [], "can_add": [], "connect_link": connect_link()}
+	out: dict = {"connected": [], "not_ready": [], "can_add": [], "how_to_connect": CONNECT_HOW}
 	try:
 		out["connected"] = [{"key": a["key"], "label": a["label"]} for a in agent_apps.connected_apps()]
 		rows = list(_resolve_connectors(None, extra_fields=readiness.ROW_FIELDS).values())
@@ -824,7 +823,7 @@ def _app_choices() -> dict:
 
 def _to_connect(doc, user: str) -> list[dict]:
 	"""The apps new on the draft that the person has not connected (signed in to) yet, each
-	with its label and ``connect_link``. The save may still pass (a company app the person has
+	with its label. The save may still pass (a company app the person has
 	not signed in to is allowed on the list); the agent cannot use it until they connect."""
 	before = doc.get_doc_before_save() if not doc.is_new() else None
 	kept = {r.app_key for r in (before.get("apps") or [])} if before else set()
@@ -837,13 +836,7 @@ def _to_connect(doc, user: str) -> list[dict]:
 		frappe.log_error(title="jarvis.builder.to_connect", message=frappe.get_traceback())
 		ready = set()
 	labels = agent_apps.labels([k for k in new if k not in ready])
-	link = connect_link()
-	return [{"key": k, "label": labels[k], "link": link} for k in new if k not in ready]
-
-
-def connect_link() -> str:
-	"""The full address of the connector catalogue on this site, for a chat link."""
-	return frappe.utils.get_url(CONNECT_PATH)
+	return [{"key": k, "label": labels[k]} for k in new if k not in ready]
 
 
 def _connected_app_labels() -> list[str]:
