@@ -125,6 +125,17 @@ class TestAdminSwitch(FrappeTestCase):
 		self.assertTrue(computer_fleet.enabled())
 		self.assertEqual(conn.call_count, 1)
 
+	def test_the_tick_that_turns_the_computer_on_makes_the_person_salt(self):
+		# Breaks if the salt is left to the first open: that open then holds its row lock for the
+		# whole start of a box, and every other first open waits behind it.
+		on = {"computer": {"enabled": True}}
+		with (
+			patch("jarvis.admin_client.get_connection", side_effect=lambda **kw: computer_fleet.note_connection(on)),
+			patch.object(computer_fleet, "_salt") as salt,
+		):
+			computer_fleet.refresh()
+		salt.assert_called_once_with()
+
 	def test_a_change_of_admins_switch_pushes_the_agents_again(self):
 		# Breaks if agents never gain or lose the computer tools when admin flips the switch.
 		push = "jarvis.chat.user_agent_sync.on_computer_switch_changed"

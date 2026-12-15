@@ -101,6 +101,8 @@ def refresh() -> None:
 	try:
 		# ``get_connection`` hands its answer to ``note_connection``, which fills the cache.
 		admin_client.get_connection(timeout_s=CONNECTION_TIMEOUT_S)
+		if enabled():
+			_salt()  # made here, so the first opens do not wait for each other on it
 	except Exception as exc:
 		frappe.logger("jarvis.computer").warning(
 			"computer switch not read from admin (%s)", type(exc).__name__
@@ -173,9 +175,9 @@ def person_id(user: str) -> str:
 
 def _salt() -> str:
 	"""The site's person salt (``Jarvis Settings.computer_person_salt``, a hidden Password
-	field), made on first use. Written with a plain insert, never over another value: two
-	first uses at once both end with the one that was stored first. ASSUMED: losing it (a
-	restore without ``__Auth``) only gives every person a new id once."""
+	field), made by the tick that learns admin offers the computer (``refresh``), else on first
+	use. Never written over another value: first uses at once all end with the one stored first.
+	ASSUMED: losing it (a restore without ``__Auth``) only gives every person a new id once."""
 	from frappe.query_builder import Table
 	from frappe.utils.password import encrypt
 
@@ -184,29 +186,23 @@ def _salt() -> str:
 		return salt
 	auth = Table("__Auth")
 	new = secrets.token_hex(32)
-	# ``current_reads``: two agents opening at once (a customer's first use) must not fail with a
-	# lost snapshot race here; the second one reads the salt that the first one stored.
+	# Opens at once on a customer's first use: the upsert takes the row's write lock straight away
+	# (a plain insert that meets the key keeps a shared lock, and two waiting opens then deadlock),
+	# and ``current_reads`` lets the later ones read the salt that the first one stored.
 	with txn.current_reads():
-		frappe.db.savepoint("jarvis_computer_salt")
-		try:
-			(
-				frappe.qb.into(auth)
-				.columns(auth.doctype, auth.name, auth.fieldname, auth.password, auth.encrypted)
-				.insert(SETTINGS, SETTINGS, SALT_FIELD, encrypt(new), 1)
-				.run()
-			)
-		except Exception as exc:
-			if not frappe.db.is_duplicate_entry(exc):
-				raise
-			frappe.db.rollback(save_point="jarvis_computer_salt")
-			salt = _read_salt(lock=True)
-			if not salt:
-				raise
-			return salt
-		# The column holds a mask only: a later save of the settings sees a dummy password and keeps
-		# the stored one (an empty column would make that save delete it).
-		frappe.db.set_single_value(SETTINGS, SALT_FIELD, "*" * 10, update_modified=False)
-	return new
+		(
+			frappe.qb.into(auth)
+			.columns(auth.doctype, auth.name, auth.fieldname, auth.password, auth.encrypted)
+			.insert(SETTINGS, SETTINGS, SALT_FIELD, encrypt(new), 1)
+			.on_duplicate_key_update(auth.password, auth.password)
+			.run()
+		)
+		salt = _read_salt(lock=True)
+		if salt == new:
+			# The column holds a mask only: a later save of the settings sees a dummy password and
+			# keeps the stored one (an empty column would make that save delete it).
+			frappe.db.set_single_value(SETTINGS, SALT_FIELD, "*" * 10, update_modified=False)
+	return salt
 
 
 def _read_salt(lock: bool = False) -> str:
