@@ -703,12 +703,15 @@ defineExpose({ el: inputEl, focusInput });
 .jv-composer--accent:focus-within {
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--agent-line) 28%, transparent) !important;
 }
-/* Stop: white on the red; the dark theme's red is light, so its label turns dark. */
+/* Stop: white on the red. The dark theme's --red is light (#f87171, 2.8:1 with white), so
+   dark uses the frame's red family darkened to #d24246: white on it is 4.56:1 (#e5484d is
+   3.9:1 and fails). !important beats the inline background above. */
 .jv-stopbtn {
 	color: #ffffff;
 }
 .jv-dark .jv-stopbtn {
-	color: #1c1c22;
+	background: #d24246 !important;
+	color: #ffffff;
 }
 .jv-stopbtn:hover {
 	filter: brightness(0.92);

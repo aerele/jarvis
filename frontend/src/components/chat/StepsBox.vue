@@ -155,9 +155,6 @@
 							<span :class="part.cls">{{ part.text }}</span>
 						</template>
 					</span>
-					<span v-if="view.head.subline" class="jv-steps-head-subline">{{
-						view.head.subline
-					}}</span>
 				</span>
 			</component>
 			<div v-if="open && view.head.expandable" class="jv-steps-body">
@@ -411,10 +408,6 @@ button.jv-steps-head:hover {
 .jv-steps-head-finishing {
 	color: var(--text-2);
 	animation: jv-steps-shim 1.8s ease-in-out infinite;
-}
-.jv-steps-head-subline {
-	font-size: 11.5px;
-	color: var(--text-2);
 }
 .jv-steps-body {
 	padding: 6px 0 0;

@@ -110,6 +110,23 @@ class TestDraftCallPure(unittest.TestCase):
 			{"employee": "EMP-1", "time_logs": [{"doctype": "Timesheet Detail", "from_time": "09:00"}]},
 		)
 
+	def test_payload_carries_is_custom_for_the_custom_badge(self):
+		"""The card draws a "Custom" badge from `draft.is_custom`: a builder that stops
+		sending it (or sends a truthy non-bool) hides the badge or shows it on every card."""
+		self.assertIs(_build("create", "", {"employee": "E"})["is_custom"], False)
+		out = draft_card.payload_from(
+			"create",
+			"Timesheet",
+			"",
+			{},
+			None,
+			has_field=_has_field,
+			child_has=_child_has,
+			skip=SKIP,
+			is_custom=1,
+		)
+		self.assertIs(out["is_custom"], True)
+
 	def test_a_row_with_only_its_doctype_key_ignores_nothing(self):
 		"""The spike card flagged a child row's own `doctype` key as an unrecognized field."""
 		out = _build("create", "", {"time_logs": [{"doctype": "Timesheet Detail", "from_time": "9"}]})
@@ -741,6 +758,18 @@ if FrappeTestCase is not None:
 			self.assertNotIn("draft", card)
 			self.assertEqual(card, expected)
 			_seal.unseal_call(row)
+
+	class TestDraftIsCustomOnSite(FrappeTestCase):
+		def test_only_a_custom_doctype_is_flagged(self):
+			"""`is_custom` reads DocType.custom: a core DocType is not flagged, one made on the
+			site is, so the Custom badge shows on the right cards only."""
+			from frappe.core.doctype.doctype.test_doctype import new_doctype
+
+			custom = new_doctype(custom=True).insert().name
+			args = {"doctype": "ToDo", "values": {"description": "x"}}
+			self.assertIs(draft_card.payload("create_doc", args, None)["is_custom"], False)
+			args = {"doctype": custom, "values": {"some_fieldname": "x"}}
+			self.assertIs(draft_card.payload("create_doc", args, None)["is_custom"], True)
 
 	class TestFixturesMatchTheRealBuilder(FrappeTestCase):
 		"""The builder-sourced fixture cards (`frontend/src/lib/draftCardFixtures.json`) equal

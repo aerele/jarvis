@@ -107,15 +107,15 @@ onBeforeUnmount(() => {
 <style scoped>
 .jv-followup-wrap {
 	display: flex;
-	flex-direction: column;
-	align-items: flex-start;
+	flex-wrap: wrap;
+	align-items: center;
 	gap: 8px;
 	margin-top: 10px;
 }
 .jv-followups {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 6px;
+	gap: 8px;
 	max-width: 100%;
 }
 .jv-followup {
@@ -126,7 +126,7 @@ onBeforeUnmount(() => {
 	padding: 7px 12px;
 	background: var(--surface, var(--card));
 	border: 1px solid var(--border);
-	border-radius: 9px;
+	border-radius: 999px;
 	font-family: inherit;
 	font-size: 13px;
 	line-height: 1.35;
@@ -141,8 +141,8 @@ onBeforeUnmount(() => {
 	color: var(--text, var(--ink9));
 }
 .jv-followup.on {
-	border-color: var(--cta, var(--accent));
-	background: var(--surface-2, var(--card2));
+	border-color: var(--text, var(--ink9));
+	background: var(--surface, var(--card));
 	color: var(--text, var(--ink9));
 }
 .jv-followup:disabled {
@@ -158,14 +158,14 @@ onBeforeUnmount(() => {
 	color: var(--text-3, var(--ink5));
 }
 .jv-followup.on .jv-followup-tick {
-	color: var(--cta, var(--accent));
+	color: var(--text, var(--ink9));
 }
 /* the ticked box is filled, the tick drawn in the button's own text colour on it */
 .jv-followup.on .jv-followup-tick rect {
-	fill: var(--cta, var(--accent));
+	fill: var(--text, var(--ink9));
 }
 .jv-followup.on .jv-followup-tick path {
-	stroke: var(--cta-fg, #fff);
+	stroke: var(--surface, #fff);
 }
 .jv-followup-send {
 	display: inline-flex;
@@ -174,13 +174,12 @@ onBeforeUnmount(() => {
 	padding: 6px 12px;
 	border: 0;
 	border-radius: 8px;
-	background: var(--cta, var(--inv-bg));
-	color: var(--cta-fg, var(--inv-ink));
+	background: var(--agent-accent, var(--cta, var(--inv-bg)));
+	color: var(--agent-on-accent, var(--cta-fg, var(--inv-ink)));
 	font-family: inherit;
 	font-size: 13px;
 	font-weight: 600;
 	cursor: pointer;
-	box-shadow: 0 0 0 3px color-mix(in srgb, var(--cta, var(--accent)) 22%, transparent);
 }
 /* keeps its room while hidden, so choosing one does not shift the chat */
 .jv-followup-send.hidden {
