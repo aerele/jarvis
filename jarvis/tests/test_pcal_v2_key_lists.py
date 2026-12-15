@@ -42,6 +42,13 @@ from jarvis.tests.pcal_v2_list_fixtures import ListFixtures
 from jarvis.tests.pcal_v2_open_fixtures import BUILD, CLOCK, TODAY, freeze_site_time
 
 
+def _run_enqueued(enqueued):
+	kwargs = enqueued.kwargs.copy()
+	for option in ("queue", "timeout", "enqueue_after_commit", "job_id", "deduplicate"):
+		kwargs.pop(option, None)
+	key_lists.build(**kwargs)
+
+
 class TestKeyListRedis(TestCase):
 	def setUp(self):
 		super().setUp()
@@ -198,13 +205,7 @@ class TestKeyListRedis(TestCase):
 		key_lists.build(self.company, self.binding, "outstanding")
 
 	def run_enqueued(self):
-		key_lists.build(
-			**{
-				key: value
-				for key, value in self.enqueue.call_args.kwargs.items()
-				if key in ("company", "binding", "sort", "lease_token")
-			}
-		)
+		_run_enqueued(self.enqueue.call_args)
 
 	def start_continuation(self):
 		with patch.object(
@@ -375,13 +376,7 @@ class TestKeyListLedger(V2ApiCase, TestCase):
 
 	def run_enqueued(self):
 		call_ = next(item for item in self.enqueue.call_args_list if item.args[0] == jobs.KEY_LIST_METHOD)
-		key_lists.build(
-			**{
-				key: value
-				for key, value in call_.kwargs.items()
-				if key in ("company", "binding", "sort", "lease_token")
-			}
-		)
+		_run_enqueued(call_)
 
 	def request(self, **kwargs):
 		return api_v2.get_list(

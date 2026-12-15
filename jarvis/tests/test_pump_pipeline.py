@@ -2195,7 +2195,7 @@ class TestSuxf2AckFailureContract(_PipelineCase):
 			dispatch_payload=json.dumps({"session_key": f"sess-{rid}", "message": "hi"}),
 		)
 		double = _RejectGateway()
-		self._doubles.append(double)
+		self.addCleanup(double.stop)
 		deps = self._deps(double=double)
 		ctx = self._make_ctx(deps)
 		self._pubs.clear()
@@ -2233,7 +2233,7 @@ class TestSuxf2AckFailureContract(_PipelineCase):
 			dispatch_payload=json.dumps({"session_key": f"sess-{rid}", "message": "hi"}),
 		)
 		double = _RejectGateway()
-		self._doubles.append(double)
+		self.addCleanup(double.stop)
 		deps = self._deps(double=double)
 		ctx = self._make_ctx(deps)
 		self._pubs.clear()
