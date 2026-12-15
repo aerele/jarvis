@@ -86,6 +86,7 @@ function harness({
 					openSupportInFlight: s.openSupportInFlight,
 					hasCurrentMessageSnapshot: s.hasCurrentMessageSnapshot,
 					errorInfo: s.errorInfo,
+					msgTime: () => "10:58 AM",
 					...actions,
 					m,
 					mi: index,
