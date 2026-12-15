@@ -3,7 +3,16 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@/utils/datetime", () => ({
 	toLocalMs: (d) => (d ? new Date(String(d).replace(" ", "T")).getTime() : null),
 }));
-import { hasSavedAnswer, savedAgoMs, scanIsStale } from "./steps";
+import { durationWords, hasSavedAnswer, savedAgoMs, scanIsStale } from "./steps";
+
+describe("durationWords", () => {
+	it("says minutes and hours short", () => {
+		expect(durationWords(45)).toBe("45 min");
+		expect(durationWords(90)).toBe("1 h 30 min");
+		expect(durationWords(120)).toBe("2 h");
+		expect(durationWords(undefined)).toBe("0 min");
+	});
+});
 
 describe("scanIsStale", () => {
 	const now = new Date("2026-12-14T12:00:00").getTime();

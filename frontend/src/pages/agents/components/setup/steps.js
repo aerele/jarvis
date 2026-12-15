@@ -11,6 +11,15 @@ export const STEP_NAMES = [
 
 // An approver in whatever shape the lookup sends: words, a list, or the workflow / rule / department
 // sources. Returns the first name or role it finds, or "".
+// Minutes as short words: 45 -> "45 min", 90 -> "1 h 30 min", 120 -> "2 h".
+export function durationWords(minutes) {
+	const m = Math.max(0, Math.round(Number(minutes) || 0));
+	const h = Math.floor(m / 60);
+	const rest = m % 60;
+	if (!h) return `${rest} min`;
+	return rest ? `${h} h ${rest} min` : `${h} h`;
+}
+
 export function approverWords(v) {
 	if (!v) return "";
 	if (typeof v === "string") return v;
