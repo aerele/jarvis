@@ -9,7 +9,7 @@ from jarvis.payment_calendar.open_index import constants as c
 
 class ConstantsCase(TestCase):
 	def test_values_match_design(self):
-		self.assertEqual(c.INDEX_FORMAT, "pcal-index-1")
+		self.assertEqual(c.INDEX_FORMAT, "pcal-index-2")
 		self.assertEqual(c.OVERLAP, timedelta(hours=4))
 		self.assertEqual(c.SIDES, ("Receivable", "Payable"))
 		self.assertEqual(c.INVOICE_DOCTYPE, {"Receivable": "Sales Invoice", "Payable": "Purchase Invoice"})

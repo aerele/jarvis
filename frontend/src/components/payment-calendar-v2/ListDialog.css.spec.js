@@ -34,6 +34,23 @@ describe("list dialog styles", () => {
 		expect(rule).toMatch(/min-width:/);
 	});
 
+	it("keeps table messages within the visible width when the table scrolls", () => {
+		const wrap = css.match(/\.pcal-list-dialog \.pcal2-table-wrap\s*\{([^}]*)\}/)?.[1];
+		const cell = css.match(/\.pcal-list-dialog \.list-empty-cell\s*\{([^}]*)\}/)?.[1];
+		const message = css.match(/\.pcal-list-dialog \.list-empty\s*\{([^}]*)\}/)?.[1];
+		expect(wrap).toContain("container-type: inline-size;");
+		// The table must still scroll sideways on a phone.
+		expect(wrap).toContain("overflow: auto;");
+		expect(wrap).not.toMatch(/overflow(-x)?:\s*(hidden|clip)/);
+		expect(cell).toContain("padding: 0;");
+		expect(message).toContain("position: sticky;");
+		expect(message).toContain("inset-inline-start: 0;");
+		expect(message).toContain("box-sizing: border-box;");
+		expect(message).toContain("max-inline-size: 100cqi;");
+		expect(message).toContain("white-space: normal;");
+		expect(message).toContain("overflow-wrap: anywhere;");
+	});
+
 	it("shows voucher numbers and party names on one line with an ellipsis", () => {
 		const rule = css.match(/\.pcal-list-dialog \.list-truncate\s*\{[^}]*\}/s)?.[0] ?? "";
 		expect(rule).toContain("display: block;");
