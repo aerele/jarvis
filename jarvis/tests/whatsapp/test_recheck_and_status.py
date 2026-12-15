@@ -80,11 +80,38 @@ class TestSettleQueued(IntegrationTestCase):
 		self._settle().assert_not_called()
 		self.assertEqual(_status(name), "Queued")
 
-	def test_any_admin_refusal_leaves_the_row_for_the_age_limit(self):
+	def test_a_refusal_that_says_nothing_about_the_first_attempt_leaves_the_row_queued(self):
+		# Admin checks the account and the request before it looks up the key, so NoAccount
+		# (a disconnect after the first attempt went out) proves nothing.
 		name = _queued(minutes_old=5)
-		for error in (AdminUnreachableError("down"), AdminRateLimitedError("slow"), AdminAuthError("no")):
+		for error in (
+			AdminUnreachableError("down"),
+			AdminRateLimitedError("slow"),
+			AdminAuthError("no"),
+			AdminContractError("no number", code="NoAccount"),
+			AdminContractError("other message", code="KeyReused"),
+			AdminContractError("in flight", code="SendInFlight"),
+		):
 			self._settle(side_effect=error)
 			self.assertEqual(_status(name), "Queued")
+
+	def test_a_refusal_from_meta_marks_the_row_failed(self):
+		name = _queued(minutes_old=5)
+		self._settle(side_effect=AdminContractError("Template gone.", code="TemplateMissing"))
+		self.assertEqual(
+			frappe.db.get_value(MESSAGE_DT, name, ["status", "error_code"]), ("Failed", "TemplateMissing")
+		)
+
+	def test_one_row_that_fails_does_not_stop_the_others_or_the_age_limit(self):
+		first, second = _queued(minutes_old=6), _queued(minutes_old=5)
+		old_pdf = _queued(minutes_old=12, components=None)
+		replies = [{"wamid": "wamid.A"}, {"wamid": "wamid.B"}]
+		with patch.object(recheck.sync, "apply_orphan", side_effect=[RuntimeError("bug"), None]):
+			self._settle(side_effect=replies)
+		self.assertEqual(_status(first), "Sent")  # committed before the failing step
+		self.assertEqual(_status(second), "Sent")
+		self.assertEqual(_status(old_pdf), "Unconfirmed")
+		self.assertTrue(frappe.db.exists("Error Log", {"reference_name": first}))
 
 	def test_a_site_that_is_not_connected_asks_admin_nothing_but_still_ages_rows(self):
 		frappe.db.set_single_value(SETTINGS_DT, "connected", 0)
