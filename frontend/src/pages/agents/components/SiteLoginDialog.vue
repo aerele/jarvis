@@ -145,7 +145,7 @@ async function submit() {
 			conversation: props.conversation,
 			...(props.card ? {} : { agent: props.agent }),
 		});
-		toast.success(res && res.continued ? "Saved. Signing in now." : "Saved.");
+		toast.success(res && res.continued ? "Saved. The agent is signing in." : "Saved.");
 		emit("saved", res);
 		emit("update:modelValue", false);
 	} catch (e) {
