@@ -2188,20 +2188,30 @@ class TestSpecTable(FrappeTestCase):
 		from jarvis.learning.executor import _pattern_key
 
 		terms_a = f"{PFX}-terms-override"  # settling compares text: no record is read
-		p = frappe.get_doc(
-			{
-				"doctype": JLP,
-				"pattern_key": _pattern_key("sell-customer-payment-terms", "Test Cust Override", None),
-				"detector_id": "sell-customer-payment-terms",
-				"domain": "selling",
-				"status": "Active",
-				"strength_band": "Medium",
-				"effective_sensitivity": "A",
-				"evidence": json.dumps(
-					{"antecedent": "Test Cust Override", "consequent": terms_a, "k": 10, "n_units": 10}
-				),
-			}
-		).insert(ignore_permissions=True)
+		# A new pattern may start Active only as the pattern engine: set the flag here,
+		# never lean on an earlier test having left it on (CI orders tests differently).
+		prev = frappe.flags.jarvis_pattern_engine
+		frappe.flags.jarvis_pattern_engine = True
+		try:
+			p = frappe.get_doc(
+				{
+					"doctype": JLP,
+					"pattern_key": _pattern_key("sell-customer-payment-terms", "Test Cust Override", None),
+					"detector_id": "sell-customer-payment-terms",
+					"domain": "selling",
+					"pattern_statement": f"{PFX} override",
+					"skill_draft": "- x",
+					"status": "Active",
+					"strength_band": "Medium",
+					"effective_sensitivity": "A",
+					"evidence": json.dumps(
+						{"antecedent": "Test Cust Override", "consequent": terms_a, "k": 10, "n_units": 10}
+					),
+				}
+			).insert(ignore_permissions=True)
+		finally:
+			frappe.flags.jarvis_pattern_engine = prev
+		self.addCleanup(frappe.delete_doc, JLP, p.name, force=True, ignore_permissions=True)
 		marker = {"pattern": p.name, "field": "payment_terms_template", "value": terms_a, "strong": False}
 		draft_fills.record_uses("Sales Invoice", {}, [marker], None, "Administrator")
 		doc = frappe._dict(
@@ -2221,7 +2231,6 @@ class TestSpecTable(FrappeTestCase):
 		)
 		self.assertEqual(use.outcome, "Expired")
 		self.assertEqual(use.final_value, "Some ERP Override")
-		frappe.delete_doc(JLP, p.name, force=True, ignore_permissions=True)
 
 	def test_row_keys(self):
 		values = {"items": [{"item_code": "A"}]}
