@@ -27,7 +27,11 @@ def propose_agent(
 	role_hint: str | None = None,
 	template: dict | None = None,
 ) -> dict:
-	"""``skills``: the agent's own skills, a list of ``{name, description, body, copied_from?}``.
+	"""To make a NEW agent, call this with no card fields (give ``role_hint``: the person's own words
+	about their work). The chat then shows a "Set up an agent" button that opens the setup steps; do
+	not interview the person or call save_agent for a new agent. With ``agent`` or card fields it
+	checks the draft of an agent that already exists.
+	``skills``: the agent's own skills, a list of ``{name, description, body, copied_from?}``.
 	To copy a Jarvis skill pass ``{name, copied_from}`` (the skill's name as ``find_skills`` shows it) and no body:
 	the text is copied once. A bare name string also copies that Jarvis skill.
 	``tests``: the guided test, a list of ``{question, expect}`` (at most 5) the owner asks

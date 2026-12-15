@@ -6,10 +6,22 @@
 		>
 			<AgentAvatar :avatar="REST" size="md" />
 			<div class="min-w-0 flex-1">
-				<div class="text-base font-medium text-ink-gray-9">New agent</div>
-				<div class="text-p-sm text-ink-gray-7">6 short steps · saved as you go</div>
+				<template v-if="handoff">
+					<div data-handoff-line class="text-base text-ink-gray-9">
+						{{ handoff.atCap ? `You have ${handoff.max} agents, the most allowed. Delete one first, or add this work to one of them.` : "Set up your agent in a few short steps." }}
+					</div>
+				</template>
+				<template v-else>
+					<div class="text-base font-medium text-ink-gray-9">New agent</div>
+					<div class="text-p-sm text-ink-gray-7">6 short steps · saved as you go</div>
+				</template>
 			</div>
-			<Button data-open-setup variant="solid" label="Open agent setup" @click="open = true" />
+			<Button
+				data-open-setup
+				variant="solid"
+				:label="handoff ? 'Set up an agent' : 'Open agent setup'"
+				@click="open = true"
+			/>
 		</div>
 		<div
 			v-else
@@ -20,7 +32,7 @@
 			<span v-else>{{ madeName }} is made as a draft. Next, it practises on your records.</span>
 			<Button data-open-agent variant="solid" label="Open it" @click="openAgent" />
 		</div>
-		<AgentSetupDialog v-if="loaded" v-model="open" door="chat" @created="onCreated" />
+		<AgentSetupDialog v-if="loaded" v-model="open" door="chat" :job="handoff ? handoff.job : ''" @created="onCreated" />
 	</div>
 </template>
 
@@ -42,6 +54,8 @@ const props = defineProps({
 	autoOpen: { type: Boolean, default: false },
 	// the agent this card already made: it starts as the done line
 	madeRow: { type: String, default: "" },
+	// from Jarvis's propose_agent answer (lib/setupHandoff): {job, atCap, max}
+	handoff: { type: Object, default: null },
 });
 const emit = defineEmits(["created"]);
 

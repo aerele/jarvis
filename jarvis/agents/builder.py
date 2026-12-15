@@ -650,6 +650,12 @@ def _agent_preview(doc) -> list[str]:
 	return lines
 
 
+SETUP_NOTE = (
+	"A card with a button to set up the agent is now shown to the person. Say in one short line "
+	"that they can press it. Do not ask the questions yourself and do not call save_agent for a new agent."
+)
+
+
 def _interview(user: str, role_hint) -> dict:
 	"""What the root agent needs to ask good questions: the caller's roles, the tools an
 	agent may be given, the starter routines (the ones that suit the caller first)."""
@@ -678,7 +684,7 @@ def _interview(user: str, role_hint) -> dict:
 			question["choices"] = [*apps, *question["choices"]]
 	owned = frappe.db.count(api_agents.DOCTYPE, {"owner": user})
 	return {
-		"guide": guide_text(),
+		"guide": f"{_(SETUP_NOTE)}\n\n{guide_text()}",
 		"roles": roles[:MAX_CHOICES],
 		"tool_choices": {g["label"]: [t["id"] for t in g["tools"]] for g in user_agents.pickable_groups()},
 		"core_tools": len(user_agents.level_tools(user_agents.LEVEL_CHANGE)),
@@ -686,8 +692,18 @@ def _interview(user: str, role_hint) -> dict:
 		"questions": questions,
 		"ask": {
 			"max_questions": MAX_ASKED,
-			"how": "Read the ERP first and pre-pick. Ask only the missing ones, on one jarvis-ask card.",
+			"how": "Only for an agent that already exists. A NEW agent is set up on the card in `setup`.",
 		},
+		# A new agent is made in the setup dialog, not by interviewing in chat: the chat shows a
+		# card with a button that opens it (``AgentSetupCard``).
+		"setup": {
+			"card": "agent_setup",
+			"job": (role_hint or "").strip()[:300],
+			"owned": owned,
+			"max": user_agents.MAX_PER_OWNER,
+			"at_cap": owned >= user_agents.MAX_PER_OWNER,
+		},
+		"note": _(SETUP_NOTE),
 		"connected_apps": apps,
 		"limits": {"owned": owned, "max_per_owner": user_agents.MAX_PER_OWNER},
 		"reuse": _reuse(user),
