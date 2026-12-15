@@ -77,11 +77,7 @@
 		/>
 		<AnalysisTab
 			v-else-if="activeTab === 'analysis'"
-			class="min-h-0 flex-1"
-			@changed="refreshBadge"
-		/>
-		<ReviewTab
-			v-else-if="activeTab === 'review'"
+			:can-admin="analysisAllowed"
 			class="min-h-0 flex-1"
 			@changed="refreshBadge"
 		/>
@@ -179,9 +175,8 @@ const tabs = computed(() => {
 		t.push({ label: "Wiki", value: "wiki" });
 		if (graph3dOn) t.push({ label: "Knowledge Graph", value: "graph" });
 	}
-	if (analysisAllowed.value) t.push({ label: "Analysis", value: "analysis" });
-	if (reviewAllowed.value)
-		t.push({ label: "Review", value: "review", count: learningPending.value || null });
+	if (analysisAllowed.value || reviewAllowed.value)
+		t.push({ label: "Behavioural learning", value: "analysis" });
 	// Other people's skills (the former Admin tab) are a view inside Skills now: the
 	// "All users' skills" switch above the list, for the same admin roles.
 	return t;
@@ -199,13 +194,13 @@ function applyHash() {
 	// tolerate suffixed forms like "#wiki?page=x" - land on the right tab
 	// instead of silently falling through to Skills
 	const h = (route.hash || "").replace(/^#/, "").split("?")[0];
-	if (h === "review" && reviewAllowed.value) activeTab.value = "review";
-	else if (h === "analysis" && analysisAllowed.value) activeTab.value = "analysis";
+	if (h === "analysis" && (analysisAllowed.value || reviewAllowed.value))
+		activeTab.value = "analysis";
 	else if (h === "admin" && adminAllowed.value) activeTab.value = "admin";
 	else if (h === "skill-requests" && reviewAllowed.value) activeTab.value = "skill-requests";
-	else if (h === "learning" && reviewAllowed.value) {
-		activeTab.value = "review";
-		router.replace({ hash: "#review", query: { ...route.query } });
+	else if ((h === "review" || h === "learning") && (analysisAllowed.value || reviewAllowed.value)) {
+		activeTab.value = "analysis";
+		router.replace({ hash: "#analysis", query: { ...route.query } });
 	} else if (h === "business" && personaliseAllowed.value) {
 		activeTab.value = "personalise";
 		router.replace({ hash: "#personalise", query: { ...route.query } });
@@ -228,10 +223,9 @@ function applyHash() {
 let probeSettled = false;
 function setTab(v) {
 	if (v === activeTab.value) return;
-	if (v === "analysis" && !analysisAllowed.value) return;
+	if (v === "analysis" && !(analysisAllowed.value || reviewAllowed.value)) return;
 	if (v === "admin" && !adminAllowed.value) return;
 	if (v === "skill-requests" && !reviewAllowed.value) return;
-	if (v === "review" && !reviewAllowed.value) return;
 	if ((v === "personalise" || v === "wiki") && !personaliseAllowed.value) return;
 	if (v === "wiki-requests" && !(personaliseAllowed.value && reviewAllowed.value)) return;
 	if (v === "graph" && !(graph3dOn && personaliseAllowed.value)) return;

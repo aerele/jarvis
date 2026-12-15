@@ -5,7 +5,7 @@
 				<Breadcrumbs
 					:items="[
 						{ label: 'Skills', route: { name: 'SkillsList' } },
-						{ label: 'Analysis' },
+						{ label: 'Behavioural learning' },
 					]"
 				/>
 			</template>
@@ -23,6 +23,7 @@
 					@click="reloadAll"
 				/>
 				<Button
+					v-if="canAdmin"
 					variant="subtle"
 					:label="status.latestRun ? 'Run analysis now' : 'Run first analysis now'"
 					iconLeft="play"
@@ -34,7 +35,43 @@
 
 		<div class="min-h-0 flex-1 overflow-y-auto">
 			<div class="flex w-full flex-col gap-6 px-5 py-4">
-				<!-- ══════════════ Settings ══════════════ -->
+				<!-- Sub-view chips: Settings (admin-only), Skill candidates, Auto-filling -->
+				<div class="flex flex-wrap items-center gap-2">
+					<Button
+						v-if="canAdmin"
+						label="Settings"
+						:variant="section === 'settings' ? 'solid' : 'subtle'"
+						@click="section = 'settings'"
+					/>
+					<Button
+						:label="
+							pendingCandidates
+								? `Skill candidates · ${pendingCandidates}`
+								: 'Skill candidates'
+						"
+						:variant="section === 'candidates' ? 'solid' : 'subtle'"
+						@click="section = 'candidates'"
+					/>
+					<Button
+						label="Auto-filling"
+						:variant="section === 'autofill' ? 'solid' : 'subtle'"
+						@click="section = 'autofill'"
+					/>
+					<Button
+						v-if="section === 'candidates'"
+						class="ml-auto"
+						:label="candidatesHistory ? 'Back to candidates' : 'History'"
+						:icon-left="candidatesHistory ? 'arrow-left' : 'clock'"
+						variant="subtle"
+						@click="candidatesHistory = !candidatesHistory"
+					/>
+				</div>
+				<div class="flex empty:hidden">
+					<SyncPill ref="syncPill" />
+				</div>
+
+				<template v-if="section === 'settings' && canAdmin">
+					<!-- ══════════════ Settings ══════════════ -->
 				<section class="flex flex-col gap-4">
 					<div class="flex items-center justify-between gap-3">
 						<div class="text-base font-semibold text-ink-gray-9">
@@ -183,6 +220,17 @@
 
 				<!-- ══════════════ Learn from custom apps ══════════════ -->
 				<AppLearningCard ref="appLearningCard" class="border-t pt-6" />
+				</template>
+
+				<SkillCandidates
+					v-else-if="section === 'candidates'"
+					ref="candidatesView"
+					v-model:history="candidatesHistory"
+					@count="pendingCandidates = $event"
+					@applied="syncPill && syncPill.checkNow && syncPill.checkNow()"
+				/>
+
+				<AutofillList v-else-if="section === 'autofill'" />
 			</div>
 		</div>
 
@@ -217,6 +265,9 @@ import { useRouter } from "vue-router";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import AppLearningCard from "@/components/learning/AppLearningCard.vue";
 import LearningGuide from "@/components/learning/LearningGuide.vue";
+import SkillCandidates from "@/components/learning/SkillCandidates.vue";
+import AutofillList from "@/components/learning/AutofillList.vue";
+import SyncPill from "./SyncPill.vue";
 import { timeAgo, exactDate } from "@/utils/datetime";
 import {
 	runPatternAnalysisNow,
@@ -228,10 +279,18 @@ import {
 import { brand } from "@/branding";
 import { errHtml } from "@/lib/errors";
 
+const props = defineProps({
+	canAdmin: { type: Boolean, default: true },
+});
 const emit = defineEmits(["changed"]);
 const router = useRouter();
 
 // ── state ────────────────────────────────────────────────────────────────────
+const section = ref(props.canAdmin ? "settings" : "candidates");
+const pendingCandidates = ref(0);
+const candidatesHistory = ref(false);
+const candidatesView = ref(null);
+const syncPill = ref(null);
 const savingSettings = ref(false);
 const runningNow = ref(false);
 // "How it works" guide + the on-demand "Past runs" list.
@@ -357,11 +416,14 @@ async function loadSettings() {
 const appLearningCard = ref(null);
 
 function reloadAll() {
-	loadStatus();
-	loadSettings();
-	// the header Refresh also refreshes the app-learning overview + run list
-	if (appLearningCard.value) appLearningCard.value.reload();
-	if (runsOpen.value) loadRuns();
+	if (props.canAdmin) {
+		loadStatus();
+		loadSettings();
+		// the header Refresh also refreshes the app-learning overview + run list
+		if (appLearningCard.value) appLearningCard.value.reload();
+		if (runsOpen.value) loadRuns();
+	}
+	if (candidatesView.value && candidatesView.value.reload) candidatesView.value.reload();
 }
 
 function goReview() {
@@ -411,7 +473,7 @@ function runNow() {
 	confirmDialog({
 		title: "Run analysis now?",
 		message:
-			"Runs now instead of waiting for the nightly window. This can add load to your database. New findings become Personalise questions, and skill-shaped ones land pending in Review.",
+			"Runs now instead of waiting for the nightly window. This can add load to your database. New findings become Personalise questions, and skill-shaped ones land pending in Skill candidates.",
 		onConfirm: async ({ hideDialog }) => {
 			runningNow.value = true;
 			try {
@@ -435,6 +497,7 @@ function runNow() {
 
 // ── init ─────────────────────────────────────────────────────────────────────
 onMounted(async () => {
+	if (!props.canAdmin) return;
 	await loadStatus();
 	loadSettings();
 });

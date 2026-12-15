@@ -36,7 +36,7 @@ vi.mock("@/pages/wiki/KnowledgeGraph.vue", () => ({ default: { template: "<i />"
 const tab = vi.hoisted(() => (name) => ({
 	default: {
 		name,
-		props: ["only", "crumb"],
+		props: ["only", "crumb", "canAdmin"],
 		template: `<div :class="only ? 'tab-${name}-' + only : 'tab-${name}'" />`,
 	},
 }));
@@ -95,7 +95,7 @@ describe("SkillsPage, all users' skills (the former Admin tab)", () => {
 
 	it("is no longer a tab of its own", async () => {
 		const w = await mountAs({ analysis: true, review: true });
-		expect(labels(w)).toEqual(["Skills", "Analysis", "Review"]);
+		expect(labels(w)).toEqual(["Skills", "Behavioural learning"]);
 	});
 
 	it("is a switch inside Skills, for administrators only", async () => {
@@ -233,5 +233,15 @@ describe("SkillsPage, wiki sharing requests live in Wiki", () => {
 		const w = await mountAs({ personalise: true }, "#wiki-requests");
 		expect(body(w)).toEqual(["skills"]);
 		expect(router.replace).toHaveBeenCalledWith({ hash: "", query: {} });
+	});
+
+	it("redirects #review and #learning to Behavioural learning (#analysis)", async () => {
+		const w1 = await mountAs({ review: true }, "#review");
+		expect(body(w1)).toEqual(["analysis"]);
+		expect(router.replace).toHaveBeenCalledWith({ hash: "#analysis", query: {} });
+
+		const w2 = await mountAs({ analysis: true }, "#learning");
+		expect(body(w2)).toEqual(["analysis"]);
+		expect(router.replace).toHaveBeenCalledWith({ hash: "#analysis", query: {} });
 	});
 });
