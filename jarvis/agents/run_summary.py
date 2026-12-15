@@ -59,6 +59,9 @@ def one(name: str) -> dict:
 	out = _row(run, steps, drafts)
 	out["steps"] = _step_lines(run, steps)
 	out["records"] = _records(drafts)
+	items = _plan_items(run.name)
+	out["worked_on"] = _worked_on(items, {(r["doctype"], r["name"]) for r in out["records"]})
+	out["would_send"] = _would_send(items) if out["kind"] == "practice" else None
 	out["drafts_total"] = draft_submit.total_line([r for r in out["records"] if r["can_submit"]])
 	out["headline"] = _headline(out, out["records"])
 	if out["status"] == "failed":
@@ -361,6 +364,52 @@ def _records(drafts: list) -> list[dict]:
 			}
 		)
 	return out
+
+
+def _plan_items(run_name: str) -> list[dict]:
+	"""The changes the run's plan holds (``{tool, args, shown, check}``), from its kept state."""
+	from jarvis.agents.steps import plan
+
+	run = frappe.qb.DocType(RUN)
+	# system context: the state of the caller's own run (``one`` checked run_user already)
+	raw = frappe.qb.from_(run).select(run.state_json).where(run.name == run_name).run(pluck=True)
+	try:
+		state = json.loads(raw[0]) if raw and raw[0] else {}
+	except (TypeError, ValueError, RecursionError):
+		return []
+	_no, snap = plan.snapshot(state if isinstance(state, dict) else {})
+	return [e for e in (snap or {}).get("items") or [] if isinstance(e, dict)]
+
+
+def _worked_on(items: list, made: set) -> list[dict]:
+	"""``[{doctype, name, url}]``: the records the plan reads or changes (not the ones the run made),
+	as far as the caller may read them."""
+	seen: dict[tuple, None] = {}
+	for e in items:
+		check = e.get("check") if isinstance(e.get("check"), dict) else {}
+		doctype, name = check.get("doctype"), check.get("name")
+		if isinstance(doctype, str) and isinstance(name, str) and (doctype, name) not in made:
+			seen[(doctype, name)] = None
+	out = []
+	for doctype, name in list(seen)[:MAX_RECORDS]:
+		try:
+			readable = bool(frappe.get_list(doctype, filters={"name": name}, pluck="name", limit=1))
+		except frappe.PermissionError:
+			frappe.clear_last_message()
+			readable = False
+		if readable:
+			out.append({"doctype": doctype, "name": name, "url": f"/app/{frappe.scrub(doctype).replace('_', '-')}/{name}"})
+	return out
+
+
+def _would_send(items: list) -> dict | None:
+	"""The first mail a practice run planned: ``{to, subject, body}``, the same shape the practice report shows."""
+	from jarvis.agents.creation import practice
+
+	for e in items:
+		if e.get("tool") == "send_email":
+			return practice._would_send(e.get("shown") or {}, e.get("args") or {})
+	return None
 
 
 def _headline(row: dict, records: list) -> str:

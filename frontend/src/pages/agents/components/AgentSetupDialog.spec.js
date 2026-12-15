@@ -124,6 +124,21 @@ describe("AgentSetupDialog start from", () => {
 		expect(text).not.toContain("supplier");
 	});
 
+	it("says Saved in the new-agent setup, where each step is saved", async () => {
+		const w = await mountIt(view({ step: 5, template: "", answers: {} }));
+		await flushPromises();
+		expect(w.find("[data-foot]").text()).toContain("Saved. You can close and come back.");
+	});
+
+	it("lists the fixed approval rule as Always on, with no remove button", async () => {
+		const w = await mountIt(view({ step: 5, template: "", answers: {} }));
+		await flushPromises();
+		const fixed = w.find("[data-always-never]");
+		expect(fixed.text()).toContain("Submit, pay, post or file anything without your approval");
+		expect(fixed.text()).toContain("Always on");
+		expect(fixed.find("button").exists()).toBe(false);
+	});
+
 	it("shows a template's title and line, never its id, and tags Best fit only when scored", async () => {
 		api.match.mockResolvedValue({
 			offers: {
@@ -311,6 +326,11 @@ describe("AgentSetupDialog edit mode", () => {
 		expect(w.findAll("[data-bar='on']")).toHaveLength(2);
 	});
 
+	it("does not say Saved in Change rules, where nothing is saved until Save", async () => {
+		const w = await open();
+		expect(w.find("[data-foot]").text()).not.toContain("Saved");
+	});
+
 	it("shows the existing never rules and keeps the stored face when she changes none", async () => {
 		const w = await open();
 		expect(w.find("[data-never]").text()).toContain("Pay");
@@ -331,5 +351,83 @@ describe("AgentSetupDialog edit mode", () => {
 		await flushPromises();
 		expect(api.saveEdit).toHaveBeenCalledWith("SU-1");
 		expect(w.emitted("edited")).toBeTruthy();
+	});
+});
+
+describe("AgentSetupDialog step minimums and loading", () => {
+	const next = (w) => w.find("[data-label='Next']");
+	const stuck = (w) => next(w).attributes("disabled") !== undefined;
+
+	it("shows a calm loading state, not plain text, while the first screen loads", async () => {
+		let release;
+		api.start.mockReturnValue(new Promise((r) => (release = r)));
+		const w = mount(AgentSetupDialog, { props: { modelValue: true } });
+		await flushPromises();
+		expect(w.find("[data-loading]").text()).toContain("Reading your work from the last 90 days...");
+		expect(stuck(w)).toBe(true);
+		release(view({ step: 1, parts: [] }));
+		api.readYou.mockResolvedValue(view({ step: 1, parts: [] }));
+		await flushPromises();
+		expect(w.find("[data-loading]").exists()).toBe(false);
+	});
+
+	it("keeps Next closed while About you is read, and opens it after", async () => {
+		let release;
+		api.readYou.mockReturnValue(new Promise((r) => (release = r)));
+		const w = await mountIt(view({ step: 1, profile: {}, parts: [] }));
+		expect(stuck(w)).toBe(true);
+		release(view({ step: 1, parts: [] }));
+		await flushPromises();
+		expect(stuck(w)).toBe(false);
+	});
+
+	it("Your day needs a line about the day, and says so", async () => {
+		const w = await mountIt(view({ step: 2, day_text: "", parts: [] }));
+		expect(stuck(w)).toBe(true);
+		expect(w.find("[data-hint]").text()).toBe("Write a line about your day to go on.");
+		await w.find("textarea").setValue("I approve bills");
+		expect(stuck(w)).toBe(false);
+	});
+
+	it("Your workflows needs one part ticked", async () => {
+		const w = await mountIt(view({ step: 3, parts: [{ ...part, included: false }] }));
+		expect(stuck(w)).toBe(true);
+		expect(w.find("[data-hint]").text()).toBe("Tick at least one part of your work to go on.");
+	});
+
+	it("Start from needs a choice", async () => {
+		api.match.mockResolvedValue({ offers: { agents: [], templates: [] } });
+		const w = await mountIt(view({ step: 4, template: "" }));
+		expect(stuck(w)).toBe(true);
+		expect(w.find("[data-hint]").text()).toBe("Pick where to start to go on.");
+		api.chooseTemplate.mockResolvedValue(view({ step: 4, template: "" }));
+		await w.find("[data-choice='blank']").trigger("click");
+		await flushPromises();
+		expect(stuck(w)).toBe(false);
+	});
+
+	it("a failed load shows the error and Retry, never an empty step", async () => {
+		api.start.mockRejectedValueOnce(new Error("boom"));
+		const w = mount(AgentSetupDialog, { props: { modelValue: true } });
+		await flushPromises();
+		expect(w.find("[data-load-failed]").exists()).toBe(true);
+		api.start.mockResolvedValue(view({ step: 1 }));
+		api.readYou.mockResolvedValue(view({ step: 1 }));
+		await w.find("[data-retry]").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-load-failed]").exists()).toBe(false);
+		expect(w.find("[data-step='read-you']").exists()).toBe(true);
+	});
+
+	it("a step whose read fails offers Retry in its place", async () => {
+		api.readYou.mockRejectedValueOnce(new Error("nope"));
+		const w = await mountIt(view({ step: 1, profile: {}, parts: [] }));
+		expect(w.find("[data-load-failed]").exists()).toBe(true);
+		expect(w.find("[data-step='read-you']").exists()).toBe(false);
+		expect(stuck(w)).toBe(true);
+		api.readYou.mockResolvedValue(view({ step: 1, parts: [] }));
+		await w.find("[data-retry]").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-step='read-you']").exists()).toBe(true);
 	});
 });

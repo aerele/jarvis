@@ -2400,6 +2400,13 @@
 					<AgentSetupCard v-if="agentSetupAuto && !showWelcome" :key="'auto' + agentSetupAuto" auto-open />
 					<!-- One line for each agent made from a setup card above. -->
 					<AgentSetupCard v-for="row in setupDone" :key="row" :made-row="row" />
+					<!-- Jarvis was asked for a new agent: its propose_agent answer becomes this button. -->
+					<AgentSetupCard
+						v-for="h in setupHandoffCards"
+						:key="'handoff' + h.key"
+						:handoff="h"
+						@created="setupDone.push($event)"
+					/>
 					<!-- A new agent is set up in the dialog, not confirmed here. -->
 					<AgentSetupCard
 						v-for="pa in newAgentCards"
@@ -4765,6 +4772,8 @@ import {
 	plainSummary,
 	toolFailureCopy,
 } from "@/lib/actionSummary";
+
+import { setupHandoffs } from "@/lib/setupHandoff";
 
 const session = inject("$session");
 const socket = inject("$socket");
@@ -7903,6 +7912,7 @@ const shownPendingActions = computed(() =>
 	)
 );
 // A new-agent proposal gets the setup card; every other card keeps the confirm card.
+const setupHandoffCards = computed(() => setupHandoffs(messages.value));
 const newAgentCards = computed(() => shownPendingActions.value.filter(isNewAgentCard));
 const visiblePendingActions = computed(() =>
 	shownPendingActions.value.filter((pa) => !isNewAgentCard(pa))

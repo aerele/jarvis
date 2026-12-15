@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import frappe
 
-from jarvis.agents import api_run_view, runner
+from jarvis.agents import api_run_view, run_summary, runner
 from jarvis.agents import steps as S
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
 from jarvis.tests.test_agents_engine_b2 import EngineCase
@@ -66,6 +66,28 @@ class TestRunView(EngineCase):
 		(rec,) = out["records"]
 		self.assertEqual((rec["doctype"], rec["name"], rec["url"]), ("ToDo", todo, f"/app/todo/{todo}"))
 		self.assertEqual(rec["status"], "Draft")
+
+	def test_a_practice_run_shows_the_records_it_worked_on_and_the_mail_it_would_send(self):
+		run = self.start(trigger="dry_run")
+		with _as(OWNER):
+			todo = frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} read"}).insert().name
+		item = {
+			"tool": "send_email",
+			"args": {"recipients": "a@x.com"},
+			"shown": {"subject": "Overdue", "text": "Hello. Please pay."},
+			"check": {"doctype": "ToDo", "name": todo, "modified": None},
+		}
+		self.finish(run, state_json=json.dumps({S.GATE_KEY: {"1": {"items": [item]}}}))
+		out = self.detail(run)
+		self.assertEqual([(r["doctype"], r["name"]) for r in out["worked_on"]], [("ToDo", todo)])
+		self.assertEqual(out["worked_on"][0]["url"], f"/app/todo/{todo}")
+		self.assertEqual(out["would_send"], {"to": "a@x.com", "subject": "Overdue", "body": "Hello. Please pay."})
+		# a live run never shows a would-send, and a record she cannot read is left out
+		live = self.start()
+		self.finish(live, state_json=json.dumps({S.GATE_KEY: {"1": {"items": [item]}}}))
+		self.assertIsNone(self.detail(live)["would_send"])
+		with _as(OTHER):
+			self.assertEqual(run_summary._worked_on([item], set()), [])
 
 	def test_a_record_is_offered_for_submit_all_only_when_the_person_may_submit_it(self):
 		run = self.start()

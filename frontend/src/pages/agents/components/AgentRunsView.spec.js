@@ -137,6 +137,25 @@ describe("AgentRunsView run", () => {
 		expect(rec.text()).toContain("₹48,260 · Draft");
 	});
 
+	it("lists the records it worked on and keeps the would-send email folded until Show email", async () => {
+		api.listRunView.mockResolvedValue([row("a", { kind: "practice" })]);
+		api.getRunView.mockResolvedValue({
+			...row("a", { kind: "practice" }),
+			steps: [],
+			records: [],
+			worked_on: [{ doctype: "Sales Invoice", name: "SINV-1", url: "/app/sales-invoice/SINV-1" }],
+			would_send: { to: "a@x.com", subject: "Overdue", body: "Hello\nPlease pay." },
+		});
+		const w = mountView();
+		await flushPromises();
+		await w.find("[data-run='a']").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-worked-record]").attributes("href")).toBe("/app/sales-invoice/SINV-1");
+		expect(w.find("[data-email]").exists()).toBe(false);
+		await w.find("[data-toggle-email]").trigger("click");
+		expect(w.find("[data-email]").text()).toContain("Please pay.");
+	});
+
 	it("polls every 3 s while a run is going, and stops when the view closes", async () => {
 		const running = row("r", { status: "running", outcome: "" });
 		api.listRunView.mockResolvedValue([running]);

@@ -78,6 +78,15 @@ class TestProposeAgent(BuilderCase):
 		self.assertIn("one job", out["guide"].lower())
 		self.assertNotIn("name: agent-builder", out["guide"])
 
+	def test_a_new_agent_request_hands_off_to_the_setup_dialog(self):
+		out = self.tool("propose_agent", role_hint="I chase overdue invoices")
+		self.assertEqual(
+			out["setup"],
+			{"card": "agent_setup", "job": "I chase overdue invoices", "owned": 0, "max": 5, "at_cap": False},
+		)
+		self.assertIn("Do not ask the questions yourself", out["note"])
+		self.assertTrue(out["guide"].startswith("A card with a button"))
+
 	def test_the_interview_asks_the_must_haves_on_one_card(self):
 		"""BLD-2 (M-130): the must-have facts with card types, at most 5 asked, the person's
 		connected apps as choices, and a guide that says read first, then one jarvis-ask card."""

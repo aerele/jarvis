@@ -90,5 +90,6 @@ export function chipQuestions(agent, messages) {
 	);
 	return testsOf(agent)
 		.filter((t) => !t.verdict && !asked.has(normQuestion(t.question)))
-		.map((t) => t.question);
+		.map((t) => t.question)
+		.slice(0, MIN_RIGHT); // the card says "Try 3 questions": never show more chips than that
 }
