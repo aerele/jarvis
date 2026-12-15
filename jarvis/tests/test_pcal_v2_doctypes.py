@@ -20,7 +20,7 @@ import frappe.handler
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis.payment_calendar.open_index import constants, state
-from jarvis.tests.test_pcal_v2_r1b_guard import SWITCH_SCHEDULE, V1_SCHEDULE
+from jarvis.tests.test_pcal_v2_r1b_guard import SWITCH_SCHEDULE
 
 PREFIX = "Jarvis Payment Calendar "
 OPEN_ITEM = PREFIX + "Open Item"
@@ -744,4 +744,4 @@ class TestHooksRegistered(FrappeTestCase):
 			for path in (paths if isinstance(paths, list) else [x for group in paths.values() for x in group])
 			if path.startswith("jarvis.payment_calendar.")
 		}
-		self.assertEqual(scheduled, V1_SCHEDULE | set(SWITCH_SCHEDULE))
+		self.assertEqual(scheduled, set(SWITCH_SCHEDULE))

@@ -42,7 +42,6 @@ ENQUEUE_MODULES = (
 	"payment_calendar/duck/jobs.py",
 )
 SCHEDULE_GUARDED = ("jarvis.payment_calendar.v2", "jarvis.payment_calendar.duck")
-V1_SCHEDULE = frozenset({"jarvis.payment_calendar.cache.tick", "jarvis.payment_calendar.shadow.dispatch"})
 SWITCH_SCHEDULE = (
 	"jarvis.payment_calendar.v2.schedule.pcal_tick",
 	"jarvis.payment_calendar.v2.schedule.pcal_duck_turns",
@@ -184,7 +183,7 @@ class R1bGuardCase(TestCase):
 				(key, path)
 				for key, paths in groups.items()
 				for path in scheduler_paths(paths)
-				if path.startswith("jarvis.payment_calendar.") and path not in V1_SCHEDULE
+				if path.startswith("jarvis.payment_calendar.")
 			],
 			[
 				(key, f"jarvis.payment_calendar.v2.schedule.{name}")

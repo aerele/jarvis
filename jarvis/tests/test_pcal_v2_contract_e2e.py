@@ -305,6 +305,7 @@ class TestPaymentCalendarContractE2E(V2ApiCase, TestCase):
 		normalize(result)
 		self.assertEqual(result["data"]["state"], expected["data"]["state"])
 		self.assertEqual(result["data"]["code"], expected["data"]["code"])
+		self.assertEqual(result["data"].get("cause"), expected["data"].get("cause"))
 		progress = result["data"]["progress"]
 		if fid == "F53":
 			self.assertTrue(0 < progress < 100)
