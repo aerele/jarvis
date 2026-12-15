@@ -148,6 +148,15 @@ class TestSync(IntegrationTestCase):
 		self.assertEqual(frappe.db.get_single_value(SETTINGS_DT, "cursor"), 0)
 		self.assertIn("bug", frappe.db.get_single_value(SETTINGS_DT, "last_error"))
 
+	def test_a_malformed_event_is_skipped_and_the_page_still_moves_on(self):
+		name = _message()
+		broken = [{"seq": 1, "kind": "status"}, {"seq": 2, "kind": "template_status"}, None]
+		page = {"items": [*broken, _status("wamid.1", "read", 3)], "next_seq": 3}
+		self.assertEqual(self._pull(page), [3])
+		self.assertEqual(frappe.db.get_value(MESSAGE_DT, name, "status"), "Read")
+		self.assertEqual(frappe.db.get_single_value(SETTINGS_DT, "cursor"), 3)
+		self.assertTrue(frappe.db.exists("Error Log", {"method": "whatsapp sync: malformed event skipped"}))
+
 	def test_a_refused_template_refresh_skips_those_events_and_statuses_still_land(self):
 		name = _message()
 		page = {"items": [_status("wamid.1", "read", 1), _UNKNOWN_TEMPLATE], "next_seq": 2}
@@ -372,6 +381,15 @@ class TestSend(IntegrationTestCase):
 	def test_a_reply_without_a_wamid_is_an_unknown_outcome_and_stays_queued(self):
 		with self.assertRaises(send.WhatsAppOutcomeUnknown):
 			self._send(reply={"duplicate": False}, reraise=True)
+		self.assertEqual(self._row()["status"], "Queued")
+
+	def test_a_send_that_went_out_but_could_not_be_recorded_is_an_unknown_outcome(self):
+		# Desk offers Send again only after a refusal; this must not read as one.
+		with (
+			patch.object(send, "mark_sent", side_effect=frappe.QueryDeadlockError("deadlock")),
+			self.assertRaises(send.WhatsAppOutcomeUnknown),
+		):
+			self._send(reraise=True)
 		self.assertEqual(self._row()["status"], "Queued")
 
 	def test_line_breaks_in_values_are_flattened_for_whatsapp(self):

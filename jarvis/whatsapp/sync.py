@@ -27,6 +27,7 @@ _LOCK = "jarvis_whatsapp_pull"
 _REFRESH_SAVEPOINT = "whatsapp_template_refresh"
 STATUS_EVERY_MIN = 60
 PENDING_FOR_H = 24
+_MALFORMED = (KeyError, TypeError, ValueError, AttributeError)
 
 
 def pull_if_connected() -> None:
@@ -122,7 +123,7 @@ def apply_orphan(wamid: str) -> None:
 
 def _apply_page(page: dict) -> int:
 	items = page.get("items") or []
-	unknown = [item for item in items if not _apply(item)]
+	unknown = [item for item in items if not _apply_or_skip(item)]
 	if unknown:
 		_refresh_for_unknown()
 	before, after = _cursor(), int(page.get("next_seq") or 0)
@@ -148,6 +149,17 @@ def _refresh_for_unknown() -> None:
 	except JarvisError:
 		frappe.db.rollback(save_point=_REFRESH_SAVEPOINT)
 		frappe.log_error(title="whatsapp sync: template refresh refused, events skipped")
+
+
+def _apply_or_skip(item: dict) -> bool:
+	"""A malformed event is logged and skipped, or it would hold back every event after it
+	on every pull. Nothing is written before its keys are read. Database errors still undo
+	the whole page, because skipping those would lose good events."""
+	try:
+		return _apply(item)
+	except _MALFORMED:
+		frappe.log_error(title="whatsapp sync: malformed event skipped")
+		return True
 
 
 def _apply(item: dict) -> bool:

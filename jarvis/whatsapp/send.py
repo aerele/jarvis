@@ -6,6 +6,7 @@ gone out, and sending it again could message the customer twice.
 """
 
 import base64
+import contextlib
 import json
 import re
 
@@ -234,8 +235,18 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 			_("WhatsApp did not confirm the message. Check its status before sending it again."),
 			exc=WhatsAppOutcomeUnknown,
 		)
-	with committed():  # Meta accepted it: keep Sent even if a later step fails
-		mark_sent(message, wamid)
+	try:
+		with committed():  # Meta accepted it: keep Sent even if a later step fails
+			mark_sent(message, wamid)
+	except Exception:
+		# The message is out but not on record. The dialog must not offer Send again; the
+		# recheck replays the same key and settles the row.
+		with contextlib.suppress(Exception):
+			_log("whatsapp send: sent but not recorded")
+		frappe.throw(
+			_("WhatsApp sent the message, but Jarvis could not record it. Do not send it again."),
+			exc=WhatsAppOutcomeUnknown,
+		)
 	# The message is out. Nothing after this may fail the request, or the dialog would
 	# offer Send again and the customer would get it twice.
 	try:
