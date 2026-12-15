@@ -30,7 +30,7 @@
 			class="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
 			data-feature-off
 		>
-			<AgentAvatar :avatar="{ shape: 'circle', color: GRAY }" size="xl" sleeping />
+			<AgentAvatar :avatar="{ shape: 'circle', color: SLEEP }" size="xl" sleeping />
 			<span class="mt-3 text-lg font-semibold text-ink-gray-9"
 				>Agents are not turned on</span
 			>
@@ -43,7 +43,7 @@
 			class="flex flex-1 flex-col items-center justify-center gap-2 overflow-y-auto px-6 py-8 text-center"
 			data-empty
 		>
-			<AgentAvatar :avatar="{ shape: 'circle', color: BLUE }" size="xl" animated />
+			<AgentAvatar :avatar="{ shape: 'circle', color: AWAKE }" size="xl" animated />
 			<span class="mt-3 text-lg font-semibold text-ink-gray-9">Make your first agent</span>
 			<span class="max-w-sm text-p-base text-ink-gray-7">
 				An agent does one job for you, every day. Tell it what to do in plain words.
@@ -173,8 +173,8 @@ const STARTER_SUBS = [
 	"Tells you when an item runs low, and how much to reorder.",
 ];
 const colorOf = (label) => AVATAR_COLORS.find((c) => c.label === label).value;
-const BLUE = colorOf("Blue");
-const GRAY = colorOf("Gray");
+const AWAKE = colorOf("Teal");
+const SLEEP = colorOf("Slate");
 function openCreate(job = "") {
 	createJob.value = job;
 	createOpen.value = true;

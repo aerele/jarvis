@@ -33,10 +33,10 @@ describe("AgentLookFields", () => {
 	});
 
 	it("rings the chosen swatch", () => {
-		const w = mountLook({ color: "#16a34a" });
-		expect(w.find("[data-color='#16a34a']").classes()).toContain("ring-2");
-		expect(w.find("[data-color='#2563eb']").classes()).not.toContain("ring-2");
-		expect(w.find("[data-color='#16a34a']").attributes("aria-pressed")).toBe("true");
+		const w = mountLook({ color: "#db2777" });
+		expect(w.find("[data-color='#db2777']").classes()).toContain("ring-2");
+		expect(w.find("[data-color='#7c3aed']").classes()).not.toContain("ring-2");
+		expect(w.find("[data-color='#db2777']").attributes("aria-pressed")).toBe("true");
 	});
 
 	it("with no stored colour shows the neutral avatar and picks no swatch", () => {
@@ -46,7 +46,7 @@ describe("AgentLookFields", () => {
 			expect(c.attributes("aria-pressed")).toBe("false");
 			expect(c.classes()).not.toContain("ring-2");
 		}
-		expect(w.find("[data-look-preview]").attributes("style")).toContain("#4b5563");
+		expect(w.find("[data-look-preview]").attributes("style")).toContain("#0d9488");
 	});
 
 	it("emits the pick from a tile and from a swatch", async () => {

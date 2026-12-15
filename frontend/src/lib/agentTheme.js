@@ -1,25 +1,36 @@
 // The accent an agent gives its chat, so agents are easy to tell apart. It replaces the Jarvis
 // purple (the --brand-* tokens, --link, the focus ring) inside the agent's chat column, plus the
-// strip pill, a 2px header line, the user's own bubble, the send button and the avatar.
+// strip pill, the user's own bubble, the send button and the avatar.
 // Never a page background or body text. Only the 8 preset colours of lib/agentAvatar.js
 // count; an empty or free-hex colour gets no accent. Plain functions so a node test loads them.
 import { AVATAR_COLORS } from "./agentAvatar.js";
 
-// Preset colour -> the accent used for the send button (white label) and the header line.
-// Every accent keeps at least 4.5:1 contrast with white (WCAG AA for the 14px label).
-// Ratios with white: blue 5.17, red 4.83, purple 5.70, gray 7.56 (kept as they are);
-// green 3.30 -> #12863d 4.66, orange 3.56 -> #c94c0a 4.64, teal 3.74 -> #0b8278 4.69,
-// pink 4.60 -> #d72675 4.75 (darkened). The stored avatar colours stay unchanged.
-export const AGENT_ACCENTS = {
-	"#2563eb": "#2563eb",
-	"#16a34a": "#12863d",
-	"#ea580c": "#c94c0a",
-	"#dc2626": "#dc2626",
-	"#7c3aed": "#7c3aed",
-	"#0d9488": "#0b8278",
-	"#db2777": "#d72675",
-	"#4b5563": "#4b5563",
+// Preset face colour -> how the chat paints it. Values are the design table (chat revamp, option C):
+//   send   the Send fill (white or dark arrow, 4.5:1) and the soft tints' base
+//   on     the arrow or label on the fill: Coral needs a dark one, so use --agent-on-accent
+//   line   the border (composer, active face ring) per theme, 3:1 against the surface
+// `tint` is the share of the face colour in the user bubble (light, dark) and `tintLine` its line.
+// Slate is low colour, so it gets a stronger tint to never match the grey reply box.
+const LOOK = {
+	"#0d9488": { send: "#0c857a", on: "#ffffff", line: ["#0d9488", "#0d9488"] },
+	"#7c3aed": { send: "#7c3aed", on: "#ffffff", line: ["#7c3aed", "#9b69f1"] },
+	"#db2777": { send: "#db2777", on: "#ffffff", line: ["#db2777", "#df5191"] },
+	"#f0765a": { send: "#f0765a", on: "#1c1c22", line: ["#e0664a", "#f0765a"] },
+	"#6b7a1f": { send: "#6b7a1f", on: "#ffffff", line: ["#6b7a1f", "#8f9f3a"] },
+	"#a24c9a": { send: "#a24c9a", on: "#ffffff", line: ["#a24c9a", "#b96bb1"] },
+	"#b08a5a": { send: "#90714a", on: "#ffffff", line: ["#9a774b", "#b08a5a"] },
+	"#4b5563": {
+		send: "#4b5563",
+		on: "#ffffff",
+		line: ["#4b5563", "#8b93a1"],
+		tint: [18, 30],
+		tintLine: [45, 55],
+	},
 };
+const TINT = [11, 20];
+const TINT_LINE = [26, 38];
+
+export const AGENT_ACCENTS = Object.fromEntries(Object.entries(LOOK).map(([k, v]) => [k, v.send]));
 
 // The accent of a stored colour, or "" when it is not one of the presets.
 export function agentAccent(color) {
@@ -68,7 +79,6 @@ function mix(a, b, t) {
 // The chat surface of each theme (theme.js --surface) and the share of the accent in the soft tint.
 export const SURFACE = { light: "#ffffff", dark: "#16161a" };
 const SOFT = 0.09;
-const NEAR_BLACK = "#16161a";
 
 // Move `hex` toward `toward` in 4% steps until `ok(colour)` holds (white or black always end it).
 function shift(hex, toward, ok) {
@@ -79,7 +89,8 @@ function shift(hex, toward, ok) {
 
 // Everything the agent's chat needs from one preset colour, for one theme. Every pair is checked
 // by agentTheme.spec.js for all 8 presets in both themes:
-//   solid   fills (send button, ring, spinner mark): 3:1 against the surface
+//   solid   the send fill (no shift: it is the design table's value in both themes)
+//   line    the composer border and face ring: 3:1 against the surface
 //   onSolid the label on a solid fill: 4.5:1
 //   text    links, small labels: 4.5:1 against the surface AND against the soft tint
 //   hover   the solid, one step further from its label colour (the label keeps 4.5:1)
@@ -89,9 +100,10 @@ export function agentTokens(color, dark = false) {
 	if (!accent) return null;
 	const surface = dark ? SURFACE.dark : SURFACE.light;
 	const lift = dark ? "#ffffff" : "#000000";
-	const solid = shift(accent, lift, (c) => contrast(c, surface) >= 3);
-	const white = contrast(solid, "#ffffff") >= 4.5;
-	const onSolid = white ? "#ffffff" : NEAR_BLACK;
+	const look = LOOK[String(color).toLowerCase()];
+	const solid = accent; // the table's send fill, in both themes
+	const onSolid = look.on;
+	const white = onSolid === "#ffffff";
 	const hover = mix(solid, white ? "#000000" : "#ffffff", 0.14);
 	const softBg = mix(surface, solid, SOFT);
 	const text = shift(
@@ -99,7 +111,7 @@ export function agentTokens(color, dark = false) {
 		lift,
 		(c) => contrast(c, surface) >= 4.5 && contrast(c, softBg) >= 4.5
 	);
-	return { solid, onSolid, hover, text, softBg };
+	return { solid, onSolid, hover, text, softBg, line: look.line[dark ? 1 : 0] };
 }
 
 // The CSS variables for the frame root, or null (normal chats, no preset colour). They are set
@@ -113,7 +125,13 @@ export function agentThemeVars(color, dark = false) {
 	const t = agentTokens(color, dark);
 	if (!t) return null;
 	const light = `color-mix(in srgb, ${t.solid} 65%, white)`;
+	const look = LOOK[String(color).toLowerCase()];
+	const [tint, tintLine] = [look.tint || TINT, look.tintLine || TINT_LINE].map((p) => p[dark ? 1 : 0]);
+	const face = String(color).toLowerCase();
 	return {
+		"--agent-bubble": `color-mix(in srgb, ${face} ${tint}%, var(--surface, #fff))`,
+		"--agent-bubble-line": `color-mix(in srgb, ${face} ${tintLine}%, var(--surface, #fff))`,
+		"--agent-line": t.line,
 		"--agent-accent": t.solid,
 		"--agent-accent-hover": t.hover,
 		"--agent-accent-soft": `color-mix(in srgb, ${t.solid} 9%, var(--surface, #fff))`,

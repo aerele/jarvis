@@ -72,7 +72,7 @@ window.matchMedia ||= () => ({ matches: false, addEventListener() {}, removeEven
 const agent = (name, extra = {}) => ({
 	name,
 	agent_name: `Agent ${name}`,
-	avatar: { shape: "circle", color: "#2563eb" },
+	avatar: { shape: "circle", color: "#7c3aed" },
 	...extra,
 });
 const conv = (row = "a", extra = {}) => ({
@@ -164,19 +164,19 @@ describe("AgentThreadFrame, the agent theme", () => {
 		const w = await mountFrame();
 		expect(root(w).classes()).toContain("agent-themed");
 		const style = root(w).attributes("style");
-		expect(style).toContain("--agent-accent: #2563eb");
+		expect(style).toContain("--agent-accent: #7c3aed");
 		expect(style).toContain(
-			"--agent-accent-soft: color-mix(in srgb, #2563eb 9%, var(--surface"
+			"--agent-accent-soft: color-mix(in srgb, #7c3aed 9%, var(--surface"
 		);
 	});
 
 	it("uses the darker accent where the preset is too light for a white label", async () => {
 		fw.listAgents.mockResolvedValue([
-			agent("a", { avatar: { shape: "circle", color: "#16a34a" } }),
+			agent("a", { avatar: { shape: "circle", color: "#0d9488" } }),
 		]);
 		thread("C1", "a");
 		const w = await mountFrame();
-		expect(root(w).attributes("style")).toContain("--agent-accent: #12863d");
+		expect(root(w).attributes("style")).toContain("--agent-accent: #0c857a");
 	});
 
 	it("replaces the Jarvis purple tokens with the agent's own inside the chat root", async () => {
@@ -197,8 +197,9 @@ describe("AgentThreadFrame, the agent theme", () => {
 		try {
 			thread("C1", "a");
 			const w = await mountFrame();
-			// the light accent #2563eb stays (3.5:1 on the dark surface); the text colour is lifted
-			expect(root(w).attributes("style")).toContain("--agent-accent-text: #5182ef");
+			// the send fill stays; the composer line is the lighter dark-theme one
+			expect(root(w).attributes("style")).toContain("--agent-accent: #7c3aed");
+			expect(root(w).attributes("style")).toContain("--agent-line: #9b69f1");
 		} finally {
 			theme.value = "light";
 		}
@@ -340,7 +341,7 @@ describe("AgentThreadFrame, an agent thread", () => {
 		]);
 		thread("C1", "a");
 		await mountFrame();
-		expect(agentThread.avatar).toEqual({ shape: "circle", color: "#2563eb" });
+		expect(agentThread.avatar).toEqual({ shape: "circle", color: "#7c3aed" });
 		expect(agentThread.job).toBe("Chase overdue invoices.");
 	});
 

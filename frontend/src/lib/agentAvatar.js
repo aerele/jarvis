@@ -10,17 +10,18 @@ export const AVATAR_SHAPES = [
 
 // Presets for the create dialog (a Select, not a free colour input).
 export const AVATAR_COLORS = [
-	{ label: "Blue", value: "#2563eb" },
-	{ label: "Green", value: "#16a34a" },
-	{ label: "Orange", value: "#ea580c" },
-	{ label: "Red", value: "#dc2626" },
-	{ label: "Purple", value: "#7c3aed" },
 	{ label: "Teal", value: "#0d9488" },
+	{ label: "Violet", value: "#7c3aed" },
 	{ label: "Pink", value: "#db2777" },
-	{ label: "Gray", value: "#4b5563" },
+	{ label: "Coral", value: "#f0765a" },
+	{ label: "Olive", value: "#6b7a1f" },
+	{ label: "Plum", value: "#a24c9a" },
+	{ label: "Sand", value: "#b08a5a" },
+	{ label: "Slate", value: "#4b5563" },
 ];
 
-export const DEFAULT_AVATAR_COLOR = "#4b5563";
+// Teal is the default face colour of a new agent.
+export const DEFAULT_AVATAR_COLOR = "#0d9488";
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 // Soft border-radius shapes. The stored values stay circle/square/hexagon/star.
