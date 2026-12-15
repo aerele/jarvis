@@ -2,23 +2,18 @@
 	<div class="flex flex-col gap-3" data-step="read-you">
 		<StepSkeleton v-if="busy && !looked" />
 		<template v-else>
-			<div v-if="employee" class="flex items-center gap-3">
+			<div v-if="looked && personName" class="flex items-center gap-3" data-person>
 				<span
 					class="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-surface-gray-3 text-p-sm font-medium text-ink-gray-8"
 					>{{ initials }}</span
 				>
 				<div class="min-w-0">
-					<div class="text-base text-ink-gray-9">
-						{{ employee.employee_name || employee.name }}
-					</div>
+					<div class="text-base text-ink-gray-9">{{ personName }}</div>
 					<div v-if="employeeSub" class="text-p-sm text-ink-gray-7">
 						{{ employeeSub }}
 					</div>
 				</div>
 			</div>
-			<p v-else-if="looked" class="text-p-sm text-ink-gray-7" data-no-employee>
-				No employee record found. You can go on.
-			</p>
 
 			<div
 				v-if="facts.length"
@@ -32,9 +27,20 @@
 					:data-row="f.key"
 				>
 					<span class="shrink-0 text-ink-gray-7">{{ f.label }}</span>
-					<span class="text-right text-ink-gray-9">{{ f.value }}</span>
+					<span class="text-right">
+						<span class="block text-ink-gray-9">{{ f.value }}</span>
+						<span v-if="f.sub" class="block text-p-xs text-ink-gray-6">{{
+							f.sub
+						}}</span>
+					</span>
 				</div>
 			</div>
+
+			<p v-if="timeInErp" class="-mt-1 text-p-xs text-ink-gray-6" data-time-how>
+				Active time counts reports, lists and pages you opened, records you saved, exports,
+				prints and logins in ERPNext. Each 15 minutes with any of these counts as 15
+				minutes. Opening a form without saving it is not logged by ERPNext.
+			</p>
 
 			<div v-if="activity.length" class="flex flex-col gap-1.5">
 				<div class="text-p-sm font-medium text-ink-gray-8">
@@ -98,13 +104,18 @@ const manager = computed(() => {
 	if (typeof m === "string") return m;
 	return [m.name || m.role_words, m.designation].filter(Boolean).join(", ");
 });
+const personName = computed(() =>
+	employee.value
+		? employee.value.employee_name || employee.value.name
+		: profile.value.full_name || "",
+);
 const employeeSub = computed(() =>
-	[employee.value.designation, employee.value.department, employee.value.branch]
+	[employee.value?.designation, employee.value?.department, employee.value?.branch]
 		.filter(Boolean)
 		.join(" · "),
 );
 const initials = computed(() =>
-	String(employee.value.employee_name || employee.value.name || "")
+	String(personName.value)
 		.split(/\s+/)
 		.filter(Boolean)
 		.slice(0, 2)
@@ -134,9 +145,11 @@ const activity = computed(() => {
 });
 const timeInErp = computed(() => {
 	const t = (profile.value.activity && profile.value.activity.time) || {};
-	return t.active_days
-		? `About ${durationWords(t.minutes_per_day)} a day, on ${t.active_days} days`
-		: "";
+	if (!t.active_days) return null;
+	return {
+		value: `About ${durationWords(t.minutes_per_day)} a day`,
+		sub: `on ${t.active_days} of the last ${t.days || days.value} days`,
+	};
 });
 // The small rows under her name, empty ones left out.
 const facts = computed(() =>
@@ -148,7 +161,7 @@ const facts = computed(() =>
 			value: a.who,
 		})),
 		{ key: "roles", label: "Roles", value: roles.value.join(", ") },
-		{ key: "time", label: "Time in ERPNext", value: timeInErp.value },
+		{ key: "time", label: "Active in ERPNext", ...(timeInErp.value || {}) },
 	].filter((f) => f.value),
 );
 </script>
