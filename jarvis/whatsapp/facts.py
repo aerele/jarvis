@@ -94,23 +94,30 @@ def contact_for(doc, to: str = "") -> dict:
 	number that opt-in covers ("" when none), for the Desk dialog to compare against.
 	"""
 	own = _contact_name(doc)
+	customer = _customer(doc)
 	typed = doc.get("contact_mobile") or doc.get("phone_number") or ""
 	if to:
-		return _owner_of(to, own, _customer(doc))
+		return _owner_of(to, own, customer)
 	if own:
 		row = _contact_row(own)
-		return {
-			"contact": own,
-			"number": row["mobile_no"] or typed,
-			"mobile": row["mobile_no"],
-			"opt_in": row["opt_in"],
-		}
-	groups = _by_number([row for row in _linked_contacts(_customer(doc)) if row["mobile_no"]])
-	if len(groups) == 1:
-		return {**groups[0], "mobile": groups[0]["number"]}
-	if len(groups) > 1 and not typed:
-		return {"contact": "", "number": "", "mobile": "", "opt_in": False, "choices": groups}
-	return {"contact": "", "number": typed, "mobile": "", "opt_in": False}
+		if row["mobile_no"]:
+			return {
+				"contact": own,
+				"number": row["mobile_no"],
+				"mobile": row["mobile_no"],
+				"opt_in": row["opt_in"],
+			}
+	else:
+		groups = _by_number([row for row in _linked_contacts(customer) if row["mobile_no"]])
+		if len(groups) == 1:
+			return {**groups[0], "mobile": groups[0]["number"]}
+		if len(groups) > 1 and not typed:
+			return {"contact": "", "number": "", "mobile": "", "opt_in": False, "choices": groups}
+	if not typed:
+		return {"contact": "", "number": "", "mobile": "", "opt_in": False}
+	# The number typed on the document: judged as Confirm will judge it, by who holds it.
+	owner = _owner_of(typed, own, customer)
+	return {**owner, "mobile": typed if owner["opt_in"] else ""}
 
 
 def _owner_of(to: str, own: str, customer: str) -> dict:

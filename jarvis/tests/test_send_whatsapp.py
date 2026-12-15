@@ -12,7 +12,6 @@ from frappe.tests import IntegrationTestCase
 
 from jarvis import api
 from jarvis.chat import confirm_card, pending_confirm
-from jarvis.chat.pending_actions import _execute
 from jarvis.exceptions import AdminContractError, AdminUnreachableError, InvalidArgumentError
 from jarvis.tests._conv_helpers import CONV, _make_conv
 from jarvis.tools import send_whatsapp as tool
@@ -287,10 +286,19 @@ class TestCard(_Fixture):
 		)
 
 	def test_a_card_that_cannot_resolve_logs_why_and_never_claims_an_opt_in(self):
-		args = {"doctype": "Sales Invoice", "name": INVOICE, "opt_in_confirmed": False, "params": ["a"]}
-		with patch.object(tool, "resolve_send", side_effect=RuntimeError("boom")):
+		args = {"doctype": "Sales Invoice", "name": INVOICE, "opt_in_confirmed": "false", "params": ["a"]}
+
+		def fail(*_a, **_kw):
+			# nosemgrep: frappe-missing-translate-function-python -- test text
+			frappe.msgprint("left by a failed resolve")
+			raise RuntimeError("boom")
+
+		frappe.clear_messages()
+		with patch.object(tool, "resolve_send", side_effect=fail):
 			card = confirm_card.build_card("send_whatsapp", args, {})
 		self.assertFalse(card["opt_in"])
+		self.assertFalse(card["opt_in_confirmed"])  # "false" is not a yes
+		self.assertEqual(frappe.local.message_log, [])
 		self.assertTrue(
 			frappe.db.exists("Error Log", {"method": "jarvis whatsapp card: could not resolve the send"})
 		)
@@ -382,17 +390,75 @@ class TestSend(_Fixture):
 		self.assertEqual(res["data"]["wamid"], "wamid.ARMED")
 
 
-class TestConfirmOutcome(IntegrationTestCase):
-	"""send_whatsapp commits its audit row on purpose. Only an unknown outcome is partial."""
+class TestLegacyConfirm(_Fixture):
+	"""The older token confirm (actions_api._dispatch_call): send_whatsapp commits its audit
+	row on purpose, so that commit must not turn a plain refusal into "partial"."""
 
-	def test_a_refusal_failed_plainly_and_an_unknown_outcome_is_partial(self):
-		refused = api._error("InvalidArgumentError", "WhatsApp refused the request")
-		unknown = api._error("OutcomeUnknownError", "may have gone out")
-		self.assertEqual(_execute._whatsapp_code(refused), "failed")
-		self.assertEqual(_execute._whatsapp_code(unknown), "partial")
-		self.assertEqual(_execute._whatsapp_code(None), "failed")
+	def _confirm_legacy(self, error):
+		from jarvis.chat.actions_api import _dispatch_call
 
-	def test_a_meta_refusal_at_confirm_is_not_an_unknown_outcome(self):
-		# The code _whatsapp_code reads for a refusal is not OutcomeUnknownError.
-		err = AdminContractError("Add a payment method.", code="PaymentMethodMissing")
-		self.assertNotEqual(err.code, "OutcomeUnknownError")
+		_res, args, _preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+		with (
+			patch("jarvis.whatsapp.send.frappe.get_print", return_value=b"%PDF-1.4"),
+			patch("jarvis.whatsapp.send.client.send_template", side_effect=error),
+		):
+			return _dispatch_call(
+				{"tool": "send_whatsapp", "args": args, "exec_user": TEST_USER},
+				"test-wa-token",
+				None,
+				"confirm dispatch crashed",
+			)
+
+	def test_a_refusal_from_whatsapp_failed_and_sent_nothing(self):
+		env = self._confirm_legacy(AdminContractError("Add a payment method.", code="PaymentMethodMissing"))
+		self.assertFalse(env["ok"])
+		self.assertNotEqual(env.get("outcome"), "partial")
+		self.assertEqual(frappe.db.get_value(MESSAGE_DT, {}, "status"), "Failed")
+
+	def test_an_unknown_outcome_is_partial_and_keeps_its_own_hint(self):
+		env = self._confirm_legacy(AdminUnreachableError("timeout"))
+		self.assertEqual((env["outcome"], env["error"]["code"]), ("partial", "OutcomeUnknownError"))
+		self.assertIn("Do not send it again", env["error"]["hint"])
+
+	def test_may_have_sent_reads_only_the_unknown_outcome(self):
+		self.assertTrue(tool.may_have_sent(api._error("OutcomeUnknownError", "may be out")))
+		self.assertFalse(tool.may_have_sent(api._error("InvalidArgumentError", "refused")))
+		self.assertFalse(tool.may_have_sent(None))
+
+
+class TestBadInput(_Fixture):
+	def test_a_value_of_the_wrong_type_is_a_fixable_error_not_a_crash(self):
+		for args in (
+			{"doctype": "Sales Invoice", "name": INVOICE, "to": 919999900001},
+			{"doctype": "Sales Invoice", "name": INVOICE, "template": ["x"]},
+		):
+			with self.subTest(args=args):
+				res, _args, _preview = self._park(args)
+				self.assertEqual(res["error"]["code"], "InvalidArgumentError", res)
+				self.assertIn("must be text", res["error"]["message"])
+
+	def test_params_that_are_not_a_list_are_refused(self):
+		with self.assertRaisesRegex(InvalidArgumentError, "changed after it was shown"):
+			tool.send_whatsapp("Sales Invoice", INVOICE, params=5)
+
+	def test_an_armed_run_ignores_values_a_macro_step_recorded(self):
+		conv = _make_conv(TEST_USER)
+		with (
+			patch("jarvis.whatsapp.send.frappe.get_print", return_value=b"%PDF-1.4"),
+			patch("jarvis.whatsapp.send.client.send_template", return_value={"wamid": "wamid.MACRO"}),
+		):
+			res = api._run_covered_write(
+				"send_whatsapp",
+				{"doctype": "Sales Invoice", "name": INVOICE, "params": ["old", "values", "from", "before"]},
+				conv=conv,
+				owner_user=TEST_USER,
+				provenance_kind="skip_confirmation",
+				provenance_name=None,
+			)
+		self.assertTrue(res["ok"], res)
+
+	def test_whatsapp_settings_and_templates_are_sensitive_to_write(self):
+		from jarvis.tools import _write_risk
+
+		self.assertEqual(_write_risk.risk_class("Jarvis WhatsApp Settings"), "settings")
+		self.assertEqual(_write_risk.risk_class("Jarvis WhatsApp Template"), "settings")

@@ -2525,8 +2525,8 @@ def _gating_badge(tool: str) -> str:
 	armed macro (skip_confirmation), an approved skill run (skill_autorun), and a
 	request-scoped "confirm all" (request_autorun), and a per-chat auto mode
 	(auto_mode, chosen with the chat's first message) can run some tools uncarded -
-	the catalog legend says so. submit_doc, send_email, run_import and run_method are
-	not among those for auto mode and "confirm all": they always ask there
+	the catalog legend says so. submit_doc, send_email, send_whatsapp, run_import and
+	run_method are not among those for auto mode and "confirm all": they always ask there
 	(``_CARDED_IN_AUTO``). (Admin Auto-Apply was removed.) Total over any string.
 	"""
 	if tool not in _WRITE_TOOLS:
@@ -2579,11 +2579,12 @@ _BRAKE = frozenset(
 # approved skill). Bulk covered writes skip too; the F16 over-size cap still bounces
 # an oversized batch.
 _COVERED = _GATED_WRITES - _BRAKE
-# Auto mode and a typed "confirm all" run the covered tools uncarded EXCEPT these four,
+# Auto mode and a typed "confirm all" run the covered tools uncarded EXCEPT these five,
 # which always show their confirm card there, as the _BRAKE tools do: a submit posts and
-# locks a document, an email goes out, an import writes in bulk, and a run_method calls
-# any whitelisted method. An armed macro and an approved skill run are unchanged: they
-# use _COVERED, and run these four uncarded.
+# locks a document, an email or a WhatsApp message goes out, an import writes in bulk,
+# and a run_method calls any whitelisted method. An armed macro and an approved skill run
+# are unchanged: they use _COVERED, and run these five uncarded (send_whatsapp never to a
+# number that has not opted in: _run_covered_write drops the override).
 _CARDED_IN_AUTO = frozenset({"submit_doc", "send_email", "send_whatsapp", "run_import", "run_method"})
 _AUTO_COVERED = _COVERED - _CARDED_IN_AUTO
 # Back-compat aliases: the gate branches and the existing suites refer to the
@@ -4264,7 +4265,9 @@ def _run_covered_write(
 	if tool == "send_whatsapp" and isinstance(args, dict):
 		# Only Confirm on a card can send to a number that has not opted in. A run with no
 		# card never carries that override, whoever wrote the call (the model, a macro step).
-		args = {**args, "opt_in_confirmed": False}
+		# Nor does it carry values to check: no card showed any, and a macro step recorded
+		# from an old card would refuse every send once the document moved on.
+		args = {k: v for k, v in args.items() if k != "params"} | {"opt_in_confirmed": False}
 	result = dispatch_confirmed(
 		tool, args, provenance=provenance_kind, provenance_name=provenance_name or "", uncarded=True
 	)
@@ -5300,7 +5303,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 			except Exception:
 				pass  # the park below is the safe outcome either way
 		# Request-scoped "confirm all" (design Layer B): the user approved this whole
-		# request's fan-out at once, so a write in _AUTO_COVERED (_COVERED less the four
+		# request's fan-out at once, so a write in _AUTO_COVERED (_COVERED less the five
 		# _CARDED_IN_AUTO tools) runs uncarded while the request is live - armed by
 		# _typed_confirmation / the upfront detector, sliding request_autorun_at within
 		# the TTL. The brake is NOT covered, so delete/cancel/amend/create_custom_skill/
@@ -5354,8 +5357,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# Per-chat auto mode (#581): the user chose it with the chat's first message and
 		# it never turns off, so unlike request_autorun there is no TTL and a failed
 		# write does not end it. The brake is not covered, so delete/cancel/amend/
-		# create_custom_skill/connector writes still park below, and so do the four
-		# _CARDED_IN_AUTO tools (submit_doc, send_email, run_import, run_method). Placed AFTER the
+		# create_custom_skill/connector writes still park below, and so do the five
+		# _CARDED_IN_AUTO tools (submit_doc, send_email, send_whatsapp, run_import, run_method). Placed AFTER the
 		# request branch (an armed request keeps its own provenance and TTL) and after
 		# the File Box wiki fence. Halt refuses the write and clears the cancel signal
 		# but leaves the mode on (it is a chat property, not a run).
@@ -5428,11 +5431,14 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		if tool == "send_whatsapp" and isinstance(args, dict):
 			from jarvis.tools.send_whatsapp import prepare_park_args
 
+			mark = _msglog_mark()
 			try:
 				args, _wa_preview = prepare_park_args(args)
 			except (JarvisError, frappe.PermissionError, frappe.ValidationError) as e:
+				# Harvest the reason (a User Permission's, say) before clearing the rest.
+				envelope = _translate_write_error(e, mark, is_write=True)
 				frappe.clear_messages()
-				return _translate_write_error(e, _msglog_mark(), is_write=True)
+				return envelope
 		# Validate BEFORE parking. For a create/update (build-from-args) write,
 		# run the real call in the rollback sandbox now: a deterministic failure
 		# (missing mandatory field, bad link, no create permission) means the

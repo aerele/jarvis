@@ -1660,7 +1660,16 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 		return result
 	# After a deadlock the write path rolled back (CommitWatch skips the probe then);
 	# a lock timeout keeps the savepoint, so a commit before it is still seen.
-	if watch.disarm(probe=True):
+	committed = watch.disarm(probe=True)
+	if record["tool"] == "send_whatsapp":
+		from jarvis.tools.send_whatsapp import may_have_sent
+
+		# Its audit row is committed on purpose, so the commit says nothing. Its own error
+		# says whether the message may be out, and keeps the "do not send again" hint.
+		if may_have_sent(result):
+			return {**result, "outcome": "partial"}
+		return result
+	if committed:
 		from jarvis.chat.panel_failure import mark_partial
 
 		result = mark_partial(dict(result) if isinstance(result, dict) else {"ok": False})

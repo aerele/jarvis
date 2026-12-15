@@ -6,10 +6,11 @@ saved mapping and the document (never from the model), finds the number and its
 opt-in, and delivers via ``jarvis.whatsapp.send.send_document``, which writes a
 ``Jarvis WhatsApp Message`` audit row with an idempotency key.
 
-A message reaches a real customer and cannot be recalled. Ordinary chat and auto mode
-show a confirmation card. An armed macro or an approved skill run sends without one,
-as it does email, but never sends to a number that has not opted in: only Confirm on
-a card can override a missing opt-in (``api._run_covered_write`` clears the flag).
+A message reaches a real customer and cannot be recalled. Ordinary chat, auto mode and
+"confirm all" show a confirmation card; a File Box run refuses it. An armed macro or an
+approved skill run sends without one, as it does email, but never sends to a number that
+has not opted in: only Confirm on a card can override a missing opt-in
+(``api._run_covered_write`` clears the flag).
 """
 
 from __future__ import annotations
@@ -23,6 +24,23 @@ from jarvis.tools import require_doctype_and_name
 
 _PLACEHOLDER_RE = re.compile(r"\{\{(\d+)\}\}")
 _CALL_KEYS = frozenset({"doctype", "name", "template", "language", "params", "to", "opt_in_confirmed"})
+
+
+def may_have_sent(result) -> bool:
+	"""Whether a failed send_whatsapp may still have reached the customer.
+
+	Its audit row is committed on purpose (Queued, then Failed), so a commit during the call
+	is no sign of a partial write. Only its own unknown-outcome error says the message may
+	be out; any other refusal sent nothing."""
+	error = result.get("error") if isinstance(result, dict) else None
+	return isinstance(error, dict) and error.get("code") == "OutcomeUnknownError"
+
+
+def _require_text(**values) -> None:
+	"""The model sends JSON: a number or a list where text belongs is its mistake to fix."""
+	for key, value in values.items():
+		if value is not None and not isinstance(value, str):
+			raise InvalidArgumentError(f"`{key}` must be text, not {type(value).__name__}.")
 
 
 def _as_bool(value) -> bool:
@@ -147,6 +165,7 @@ def resolve_send(
 	opt_in_confirmed: bool = False,
 ) -> dict:
 	"""Validate permissions, WhatsApp connection, template, values, number, and opt-in."""
+	_require_text(doctype=doctype, name=name, template=template, language=language, to=to)
 	facts, _mapping, send, _templates = _whatsapp_modules()
 	doctype = _canonical_doctype((doctype or "").strip())
 	name = (name or "").strip()
@@ -202,7 +221,7 @@ def resolve_send(
 	}
 
 
-def prepare_park_args(args: dict) -> tuple[dict, dict]:
+def prepare_park_args(call: dict) -> tuple[dict, dict]:
 	"""Pre-park validation and canonicalization for ``api._run_tool``.
 
 	Freezes the resolved ``template``, ``language``, ``to`` and the values the card shows
@@ -210,12 +229,12 @@ def prepare_park_args(args: dict) -> tuple[dict, dict]:
 	refuses when they differ, so a card never sends text it did not show.
 	"""
 	resolved = resolve_send(
-		args.get("doctype") or "",
-		args.get("name") or "",
-		template=args.get("template"),
-		language=args.get("language"),
-		to=args.get("to"),
-		opt_in_confirmed=args.get("opt_in_confirmed", False),
+		call.get("doctype") or "",
+		call.get("name") or "",
+		template=call.get("template"),
+		language=call.get("language"),
+		to=call.get("to"),
+		opt_in_confirmed=call.get("opt_in_confirmed", False),
 	)
 	canonical_args = {k: resolved[k] for k in _CALL_KEYS if k in resolved}
 	# The card shows "not opted in" and Confirm on it is the user's consent, so the parked
@@ -250,7 +269,7 @@ def send_whatsapp(
 		to=to,
 		opt_in_confirmed=opt_in_confirmed,
 	)
-	if params is not None and list(params) != resolved["params"]:
+	if params is not None and (not isinstance(params, list) or params != resolved["params"]):
 		raise InvalidArgumentError(
 			"The message changed after it was shown (the document or the template's mapping "
 			"changed). Nothing was sent. Send it again to see the new message."

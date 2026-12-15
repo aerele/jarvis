@@ -807,7 +807,9 @@ describe("PendingCard whatsapp kind", () => {
 			},
 		});
 		expect(w.find(".jv-pcard-warn").exists()).toBe(true);
-		expect(w.find(".jv-pcard-warn").text()).toContain("not opted in");
+		expect(w.find(".jv-pcard-warn").text()).toContain(
+			"No contact with this number has opted in"
+		);
 		expect(w.find("img").exists()).toBe(false);
 		expect(w.text()).toContain("<img src=x onerror=alert(1)>");
 	});

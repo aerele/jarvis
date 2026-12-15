@@ -244,6 +244,43 @@ class TestRecipientFromLinkedContacts(IntegrationTestCase):
 		self.assertEqual((found["contact"], found["number"], found["opt_in"]), ("", "", False))
 		self.assertEqual([c["contact"] for c in found["choices"]], [first, second])
 
+	def test_a_number_typed_on_the_invoice_is_judged_by_who_holds_it(self):
+		# The invoice's contact opted in but has no mobile: the typed number is someone else's.
+		own = self._contact("No Mobile", "", opt_in=True)
+		other = self._contact("Warehouse", "+91 99999 00016", opt_in=False)
+		invoice = frappe._dict(
+			doctype="Sales Invoice",
+			customer=self.customer,
+			contact_person=own,
+			contact_mobile="+91 99999 00016",
+		)
+		self.assertEqual(
+			facts.contact_for(invoice),
+			{"contact": other, "number": "+91 99999 00016", "mobile": "", "opt_in": False},
+		)
+		# What the card shows is what Confirm, passing the number as `to`, decides.
+		self.assertEqual(facts.contact_for(invoice, "+91 99999 00016")["opt_in"], False)
+
+	def test_a_typed_number_beside_several_contacts_takes_its_holders_opt_in(self):
+		self._contact("First", "+91 99999 00017", opt_in=False)
+		second = self._contact("Second", "+91 99999 00018", opt_in=True)
+		invoice = frappe._dict(
+			doctype="Sales Invoice",
+			customer=self.customer,
+			contact_person=None,
+			contact_mobile="+91 99999 00018",
+		)
+		opted = install.has_opt_in_field()
+		self.assertEqual(
+			facts.contact_for(invoice),
+			{
+				"contact": second,
+				"number": "+91 99999 00018",
+				"mobile": "+91 99999 00018" if opted else "",
+				"opt_in": opted,
+			},
+		)
+
 	def test_opt_in_follows_the_number_passed_as_to(self):
 		opted = self._contact("Opted", "+91 99999 00014", opt_in=True)
 		frappe.db.set_value("Customer", self.customer, "customer_primary_contact", opted)

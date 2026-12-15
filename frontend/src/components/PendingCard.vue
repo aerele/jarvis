@@ -307,20 +307,26 @@ function tableNote(t) {
 		<template v-else-if="card.kind === 'whatsapp'">
 			<div class="jv-pcard-kv">
 				<span>To</span>
-				<b>{{ card.to }}<template v-if="card.contact"> ({{ card.contact }})</template></b>
+				<b
+					>{{ card.to }}<template v-if="card.contact"> ({{ card.contact }})</template></b
+				>
 			</div>
 			<div v-if="card.doctype || card.name" class="jv-pcard-kv">
 				<span>About</span><b>{{ [card.doctype, card.name].filter(Boolean).join(" ") }}</b>
 			</div>
 			<div v-if="card.template" class="jv-pcard-kv">
 				<span>Template</span>
-				<b>{{ card.template }}<template v-if="card.language"> ({{ card.language }})</template></b>
+				<b
+					>{{ card.template
+					}}<template v-if="card.language"> ({{ card.language }})</template></b
+				>
 			</div>
 			<div v-if="card.attachment" class="jv-pcard-kv">
 				<span>Attachment</span><b>{{ card.attachment }}</b>
 			</div>
 			<div v-if="card.opt_in === false" class="jv-pcard-warn">
-				This customer has not opted in to WhatsApp messages — confirming will record an opt-in override.
+				No contact with this number has opted in to WhatsApp. Confirm sends it anyway and
+				records the override.
 			</div>
 			<details v-if="card.body" class="jv-pcard-expand" open>
 				<summary>Message</summary>
