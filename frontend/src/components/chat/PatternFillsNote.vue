@@ -215,7 +215,7 @@ function useSuggestion(s) {
 					size="sm"
 					variant="subtle"
 					:label="__('Undo')"
-				:aria-label="__('Undo: {0}', [s.label])"
+					:aria-label="__('Undo: {0}', [s.label])"
 					@click="emit('use', s.field, false)"
 				/>
 			</template>
