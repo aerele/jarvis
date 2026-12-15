@@ -60,7 +60,7 @@ const props = defineProps({
 const emit = defineEmits(["created"]);
 
 // the grey resting face: no agent yet
-const REST = { shape: "circle", color: AVATAR_COLORS.find((c) => c.label === "Gray")?.value || "" };
+const REST = { shape: "circle", color: AVATAR_COLORS.find((c) => c.label === "Slate")?.value || "" };
 const router = useRouter();
 const open = ref(false);
 const loaded = ref(false);

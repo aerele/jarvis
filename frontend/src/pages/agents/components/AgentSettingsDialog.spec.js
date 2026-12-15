@@ -39,7 +39,7 @@ const agent = (extra = {}) => ({
 	enabled: 1,
 	can_edit: true,
 	is_owner: true,
-	avatar: { shape: "circle", color: "#2563eb" },
+	avatar: { shape: "circle", color: "#7c3aed" },
 	model_ref: "",
 	ability: "change",
 	ability_label: "Standard",
@@ -278,7 +278,7 @@ describe("AgentSettingsDialog saving", () => {
 		await w.findAll("input.fc")[0].setValue("Bot 2");
 		await w.find("textarea.fc").setValue("New brief.");
 		await w.find("[data-section='enabled'] input.toggle").setValue(false);
-		await w.find("[data-color='#16a34a']").trigger("click");
+		await w.find("[data-color='#db2777']").trigger("click");
 		await w.find("select.fc").setValue("a/two");
 		await save(w).trigger("click");
 		await flushPromises();
@@ -286,7 +286,7 @@ describe("AgentSettingsDialog saving", () => {
 		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", {
 			agent_name: "Bot 2",
 			instructions: "New brief.",
-			avatar_color: "#16a34a",
+			avatar_color: "#db2777",
 			model_ref: "a/two",
 			enabled: 0,
 		});

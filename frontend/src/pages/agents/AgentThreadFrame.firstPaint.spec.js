@@ -68,7 +68,7 @@ window.matchMedia ||= () => ({ matches: false, addEventListener() {}, removeEven
 const agent = (name, extra = {}) => ({
 	name,
 	agent_name: `Agent ${name}`,
-	avatar: { shape: "circle", color: "#2563eb" },
+	avatar: { shape: "circle", color: "#7c3aed" },
 	...extra,
 });
 const conv = (row = "a", extra = {}) => ({
@@ -190,7 +190,7 @@ describe("first paint of /c/<id> on a reload", () => {
 		expect(w.find("[data-agent-pending]").exists()).toBe(false);
 		expect(w.find("[data-agent-strip]").exists()).toBe(true);
 		expect(w.attributes("style")).toContain("--agent-accent");
-		expect(JSON.parse(localStorage.getItem(THREADS)).C1.avatar.color).toBe("#2563eb");
+		expect(JSON.parse(localStorage.getItem(THREADS)).C1.avatar.color).toBe("#7c3aed");
 	});
 
 	it("a main chat reload never shows an agent frame", async () => {
@@ -238,7 +238,7 @@ describe("first paint of /c/<id> on a reload", () => {
 
 	it("starting another agent clears the last agent's look", () => {
 		seedAgentThread({ conversation: "C1", agent: "a" });
-		agentThread.avatar = { shape: "circle", color: "#2563eb" };
+		agentThread.avatar = { shape: "circle", color: "#7c3aed" };
 		seedAgentThread({ conversation: "C2", agent: "b" });
 		expect(agentThread.avatar).toBe(null);
 	});
