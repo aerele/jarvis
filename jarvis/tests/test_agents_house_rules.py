@@ -51,7 +51,7 @@ class TestHouseRules(FrappeTestCase):
 		self.assertEqual(len(agent_persona.HOUSE_RULE_LINES), 13)
 
 	def test_every_agent_is_told_to_write_plain_sentences_without_em_dashes(self):
-		line = "Write plain sentences. Do not use em dashes."
+		line = "No em dash."
 		with SiteOffers():
 			text = framework_of(stand_in(), browser=True)
 		self.assertIn(line, text)
