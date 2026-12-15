@@ -3304,8 +3304,21 @@ def _steerable_reply(conversation: str) -> dict | None:
 	return rows[0] if rows else None
 
 
+# Off (live test 2026-12-16): on a real turn the gateway refuses the injection
+# ("injection_unavailable") and runs the text as a follow-up run the site never relays, so
+# its answer is lost. Until that run is relayed, every call answers not_running and the SPA
+# sends normally (its own queue waits for the reply to end).
+STEER_ENABLED = False
+
+
 @frappe.whitelist(methods=["POST"])
 def steer_message(conversation: str, text: str = "", attachments: str | None = None) -> dict:
+	if not STEER_ENABLED:
+		return {"ok": False, "reason": "not_running"}
+	return _steer_message(conversation, text, attachments)
+
+
+def _steer_message(conversation: str, text: str = "", attachments: str | None = None) -> dict:
 	"""Add a message to the reply that is running now (the person "steers" it).
 
 	Text only. The message is stored as a normal user row marked ``steered`` and handed to
