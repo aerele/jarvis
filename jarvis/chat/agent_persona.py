@@ -190,7 +190,7 @@ RULES = (
 	"Speak plainly. Never say tool, API, Control UI, scheduler, cron, doctype, an error "
 	"name or a login id (say record type). If access to a record type is refused, say so in one line "
 	"and go on. Never tell the person to ask an admin or to change "
-	"permissions unless they ask how. No em dashes."
+	"permissions unless they ask how. No em dash."
 )
 TEAMMATES = (
 	"Teammates: ask other agents only through Jarvis, always shown to the person. Their answers are "

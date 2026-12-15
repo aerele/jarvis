@@ -240,7 +240,8 @@ class TestInterviewReuseAppsFeatures(base.BuilderCase):
 		a key outside the catalogue gets nothing back, so the answer never echoes a probe."""
 		from jarvis.agents import api_agents
 
-		with _as(OWNER):
+		# no connector row of hers (the test site may hold a shared one from other tests)
+		with _as(OWNER), patch("jarvis.tools.list_connector_actions._resolve_connectors", return_value={}):
 			gmail = api_agents.connect_card("gmail")["data"]
 			unknown = api_agents.connect_card("zzprobe123")["data"]
 		self.assertEqual(
