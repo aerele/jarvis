@@ -670,11 +670,11 @@ def _render_body(domain: str, patterns: list, run_label: str) -> str:
 		lines.extend(
 			[
 				"## Filled by auto-fill in private chats",
-				"- When you propose a create in a private chat, Jarvis fills these fields itself on the",
-				"  card, marked 'From pattern' (and learns when the user changes them): leave these",
-				"  fields out of create_doc there, and do not copy them from a past record.",
-				"- Auto-fill does not run in shared chats, File Box, macro or agent runs: there, apply",
-				"  these rules yourself, as learned defaults.",
+				"- In a private chat, Jarvis may fill these fields itself on the card, marked 'From",
+				"  pattern' (and learn when the user changes them). Do not copy them from a past record.",
+				"- Apply these rules yourself, as learned defaults, unless the card already shows the",
+				"  field as 'From pattern'. Auto-fill does not run in shared chats, File Box, macro or",
+				"  agent runs, and it can be switched off: there, always apply them yourself.",
 			]
 		)
 		lines.extend(_section_bullets(autofilled, companies, multi_company))

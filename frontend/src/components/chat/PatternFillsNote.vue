@@ -100,7 +100,11 @@ function useSuggestion(s) {
 		emit("use", s.field, true);
 		return;
 	}
-	const text = `Use ${s.label} "${s.value}" for this ${props.card.doctype || "document"}.`;
+	const text = __('Use {0} "{1}" for this {2}.', [
+		s.label,
+		s.value,
+		props.card.doctype || __("document"),
+	]);
 	if (sendToJarvis) sendToJarvis(text, props.token);
 	else emit("say", text);
 }
@@ -144,6 +148,7 @@ function useSuggestion(s) {
 						size="sm"
 						variant="subtle"
 						:label="__('Fill it')"
+						:aria-label="__('Fill it: {0}', [f.label])"
 						@click="emit('skip', f.field, false)"
 					/>
 				</template>
@@ -152,6 +157,7 @@ function useSuggestion(s) {
 					size="sm"
 					variant="subtle"
 					:label="__('Don\'t fill')"
+					:aria-label="__('Don\'t fill: {0}', [f.label])"
 					@click="emit('skip', f.field, true)"
 				/>
 			</template>
@@ -181,6 +187,7 @@ function useSuggestion(s) {
 					size="sm"
 					variant="subtle"
 					:label="__('Save as default')"
+					:aria-label="__('Save as default: {0}', [f.label])"
 					@click="state[f.pattern] = 'confirm'"
 				/>
 			</template>
@@ -208,6 +215,7 @@ function useSuggestion(s) {
 					size="sm"
 					variant="subtle"
 					:label="__('Undo')"
+				:aria-label="__('Undo: {0}', [s.label])"
 					@click="emit('use', s.field, false)"
 				/>
 			</template>
@@ -216,6 +224,7 @@ function useSuggestion(s) {
 				size="sm"
 				variant="subtle"
 				:label="__('Use it')"
+				:aria-label="__('Use it: {0}', [s.label])"
 				@click="useSuggestion(s)"
 			/>
 			<template v-if="s.can_save_default && s.master">
@@ -244,6 +253,7 @@ function useSuggestion(s) {
 					size="sm"
 					variant="subtle"
 					:label="__('Save as default')"
+					:aria-label="__('Save as default: {0}', [s.label])"
 					@click="state[s.pattern] = 'confirm'"
 				/>
 			</template>
