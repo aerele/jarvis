@@ -174,7 +174,7 @@
 				<!-- boxed (chat): the reply sits in one grey box (steps line + text);
 				     cards, notices and the metabar stay outside it, under it. -->
 				<template v-if="boxed">
-					<div v-if="html || boxHead" class="jv-reply-box">
+					<div v-if="html || (boxHead && !plainHead)" class="jv-reply-box">
 						<slot name="box-head" />
 						<div
 							v-if="html"
@@ -184,6 +184,11 @@
 							v-html="html"
 							@click="onBodyClick"
 						></div>
+					</div>
+					<!-- A settled reply with steps but no text (a failure, a stop): the steps line stands alone,
+					     no grey box (frame C-6). -->
+					<div v-else-if="boxHead" class="jv-reply-plain">
+						<slot name="box-head" />
 					</div>
 					<div class="jv-reply-notice">
 						<slot name="notice" />
@@ -332,6 +337,8 @@ const props = defineProps({
 	// Chat only: the reply sits in a grey box; `boxHead` says the #box-head slot has a line to show.
 	boxed: { type: Boolean, default: false },
 	boxHead: { type: Boolean, default: false },
+	// The steps line is a settled one: with no text to hold it, it sits plain, outside any box.
+	plainHead: { type: Boolean, default: false },
 	// Draw a leading Markdown blockquote of `text` (a Reply to part of an earlier
 	// reply, aerele/jarvis#2191) as a quote block above the question. Chat only.
 	quotes: { type: Boolean, default: false },
@@ -556,6 +563,11 @@ const quoted = computed(() =>
 	border-radius: 14px;
 	background: var(--surface-2);
 }
+.jv-reply-plain {
+	min-width: 0;
+	padding: 2px 0 0;
+}
+.jv-reply-plain + .jv-reply-notice:has(> *),
 .jv-reply-box + .jv-reply-notice:has(> *) {
 	margin-top: 10px;
 }

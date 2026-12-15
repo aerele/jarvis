@@ -94,6 +94,14 @@
 						>
 							<path d="M20 6 9 17l-5-5" />
 						</svg>
+						<!-- Before any tool or narration (frame C-13): three dots beside "Thinking…". -->
+						<span
+							v-else-if="row.state === 'current' && view.rows.length === 1 && row.text === IDLE_TEXT"
+							class="jv-steps-dots"
+							data-steps-thinking
+							aria-hidden="true"
+							><i /><i /><i
+						/></span>
 						<span v-else-if="row.state === 'current'" class="jv-steps-dot" />
 						<span v-else class="jv-steps-ring" />
 					</span>
@@ -174,6 +182,9 @@
 // Appendix B). Pure rendering of the view liveTurn.js's liveBox()/foldedHead()
 // produce; no state of its own beyond the `open` prop ChatView already tracks.
 import { computed } from "vue";
+
+// The only idle word the live box uses (ChatView THINK_WORDS); it shows as three dots + the word.
+const IDLE_TEXT = "Thinking\u2026";
 
 const props = defineProps({
 	view: { type: Object, required: true },
@@ -272,8 +283,25 @@ const earlierLabel = computed(() => {
 	width: 8px;
 	height: 8px;
 	border-radius: 50%;
-	background: var(--brand-2);
+	background: var(--text);
 	animation: jv-steps-pulse 1.4s ease-in-out infinite;
+}
+.jv-steps-dots {
+	display: inline-flex;
+	gap: 2px;
+}
+.jv-steps-dots i {
+	width: 4px;
+	height: 4px;
+	border-radius: 50%;
+	background: var(--text-2);
+	animation: jv-steps-pulse 1.4s ease-in-out infinite;
+}
+.jv-steps-dots i:nth-child(2) {
+	animation-delay: 0.2s;
+}
+.jv-steps-dots i:nth-child(3) {
+	animation-delay: 0.4s;
 }
 .jv-steps-ring {
 	width: 8px;

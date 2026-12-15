@@ -116,412 +116,12 @@
 					     my Jarvis" status; click opens What's-new. Hidden when the target
 					     version is unknown (VersionPill's own v-if). -->
 					<VersionPill ref="versionPillRef" />
-					<!-- "Go to Desk" — at the rightmost end of the cluster (chat only, via CSS order)
-					     (uniform with LayoutHeader across every page) -->
-					<button
-						class="jv-iconbtn"
-						@click="openErpDesk"
-						title="Open ERPNext Desk"
-						aria-label="Open ERPNext Desk"
-						style="
-							order: 99;
-							width: 32px;
-							height: 32px;
-							display: flex;
-							align-items: center;
-							justify-content: center;
-							background: transparent;
-							border: 1px solid var(--border);
-							border-radius: 7px;
-							cursor: pointer;
-						"
-					>
-						<svg
-							width="16"
-							height="16"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="var(--text-2)"
-							stroke-width="1.7"
-							stroke-linecap="round"
-							stroke-linejoin="round"
-						>
-							<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-							<path d="M15 3h6v6M10 14 21 3" />
-						</svg>
-					</button>
-					<!-- Create: save this chat as a macro, or build a trigger from it. -->
-					<div class="jv-create-wrap jv-hide-narrow" style="position: relative">
-						<button
-							ref="createBtnEl"
-							class="jv-modelpill"
-							@click.stop="createMenuOpen = !createMenuOpen"
-							:aria-expanded="String(createMenuOpen)"
-							aria-haspopup="menu"
-							title="Actions for this chat"
-							style="
-								display: flex;
-								align-items: center;
-								gap: 6px;
-								padding: 5px 10px;
-								background: var(--surface-1);
-								border: 1px solid var(--border);
-								border-radius: 20px;
-								cursor: pointer;
-								font-family: inherit;
-							"
-						>
-							<svg
-								width="13"
-								height="13"
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="var(--text-2)"
-								stroke-width="1.8"
-								stroke-linecap="round"
-							>
-								<path
-									d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"
-								></path>
-							</svg>
-							<span style="font-size: 12px; color: var(--text-2); font-weight: 500"
-								>Action</span
-							>
-							<svg
-								width="12"
-								height="12"
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="var(--text-3)"
-								stroke-width="2"
-								stroke-linecap="round"
-								stroke-linejoin="round"
-							>
-								<path d="m6 9 6 6 6-6" />
-							</svg>
-						</button>
-						<template v-if="createMenuOpen">
-							<div
-								@click="createMenuOpen = false"
-								style="position: fixed; inset: 0; z-index: 40"
-							></div>
-							<div
-								role="menu"
-								@keydown.esc.stop="closeCreateMenu"
-								style="
-									position: absolute;
-									right: 0;
-									top: calc(100% + 6px);
-									z-index: 41;
-									width: 252px;
-									background: var(--surface);
-									border: 1px solid var(--border);
-									border-radius: 12px;
-									box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
-									padding: 6px;
-								"
-							>
-								<button
-									v-if="canSaveAsMacro"
-									role="menuitem"
-									class="jv-create-item"
-									data-create-item
-									@click="onCreateMacro"
-								>
-									<svg
-										width="17"
-										height="17"
-										viewBox="0 0 24 24"
-										fill="none"
-										stroke="var(--text-2)"
-										stroke-width="1.7"
-										stroke-linecap="round"
-										stroke-linejoin="round"
-									>
-										<polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-										<polyline points="2 17 12 22 22 17"></polyline>
-										<polyline points="2 12 12 17 22 12"></polyline>
-									</svg>
-									<span class="jv-create-item-txt">
-										<span class="jv-create-item-t">Save as macro</span>
-										<span class="jv-create-item-s"
-											>Reuse these prompts on demand</span
-										>
-									</span>
-								</button>
-								<button
-									role="menuitem"
-									class="jv-create-item"
-									data-create-item
-									@click="startTriggerCreation"
-								>
-									<svg
-										width="17"
-										height="17"
-										viewBox="0 0 24 24"
-										fill="none"
-										stroke="var(--cta)"
-										stroke-width="1.7"
-										stroke-linecap="round"
-										stroke-linejoin="round"
-									>
-										<line x1="6" y1="3" x2="6" y2="15"></line>
-										<circle cx="18" cy="6" r="3"></circle>
-										<circle cx="6" cy="18" r="3"></circle>
-										<path d="M18 9a9 9 0 0 1-9 9"></path>
-									</svg>
-									<span class="jv-create-item-txt">
-										<span class="jv-create-item-t">Create a trigger</span>
-										<span class="jv-create-item-s"
-											>Runs by itself on a record event</span
-										>
-									</span>
-								</button>
-								<!-- an agent thread is the caller's own, never shared as a chat -->
-								<button
-									v-if="
-										!agentMode &&
-										store.conversations.some(
-											(c) =>
-												c.name === currentId &&
-												!c.file_box &&
-												c.origin_page !== 'dashboards'
-										)
-									"
-									type="button"
-									role="menuitem"
-									data-create-item="share"
-									class="jv-create-item"
-									@click="
-										createMenuOpen = false;
-										openChatShare(currentId, loadedConvTitle);
-									"
-								>
-									<span class="jv-create-item-t">{{ __("Share…") }}</span>
-								</button>
-								<Dropdown
-									:options="downloadMenuOption.submenu"
-									:disabled="downloadMenuOption.disabled"
-									side="right"
-									align="start"
-								>
-									<template #trigger>
-										<button
-											role="menuitem"
-											class="jv-create-item"
-											:disabled="downloadMenuOption.disabled"
-										>
-											<span class="jv-create-item-t">{{
-												downloadMenuOption.label
-											}}</span>
-											<span aria-hidden="true" style="margin-left: auto"
-												>›</span
-											>
-										</button>
-									</template>
-								</Dropdown>
-							</div>
-						</template>
-					</div>
-					<!-- Connect phone: shows a QR the mobile app scans to onboard -->
-					<button
-						class="jv-iconbtn"
-						@click="showConnect = true"
-						title="Connect phone"
-						aria-label="Connect phone"
-						style="
-							width: 32px;
-							height: 32px;
-							display: flex;
-							align-items: center;
-							justify-content: center;
-							background: transparent;
-							border: 1px solid var(--border);
-							border-radius: 7px;
-							cursor: pointer;
-						"
-					>
-						<svg
-							width="16"
-							height="16"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="var(--text-2)"
-							stroke-width="1.7"
-							stroke-linecap="round"
-							stroke-linejoin="round"
-						>
-							<rect x="7" y="2" width="10" height="20" rx="2" />
-							<path d="M11 18h2" />
-						</svg>
-					</button>
-					<!-- Support: hidden outright when off/error (see supportEntryVisible);
-					     shown-but-explanatory when an operator hasn't finished configuring
-					     it yet, same two states UserMenu's old menu entry handled - this
-					     button replaces that entry rather than duplicating it. Unconfigured
-					     gets the same jv-unavailable + aria-disabled treatment the STT/wiki
-					     buttons use for their own "visible but not usable yet" state, so a
-					     screen-reader user hears it's inert before clicking, not after.
-
-					     A waiting reply now surfaces HERE too (a red count pill, see
-					     jv-support-pill below) rather than only on the sidebar avatar dot -
-					     that dot is gone (UserMenu.vue). Two branches render the SAME
-					     button markup: with a waiting reply the button becomes a
-					     frappe-ui Dropdown trigger (two rows: go to the awaiting list, or
-					     start a new ticket); with nothing waiting it stays the plain
-					     new-ticket button it always was, so a zero-count click is byte-for-
-					     byte the old behaviour. No jv- palette rebind needed on the portal:
-					     the menu is pure frappe-ui (label/icon/text-ink-red-4 suffix), and
-					     frappe-ui's own theming already flips off the `data-theme` attribute
-					     theme.js sets on <html> - jv-* vars are only for THIS view's own
-					     hand-styled surface, which the portal content never touches. -->
-					<Dropdown
-						v-if="supportEntryVisible && supportHasAwaiting"
-						:options="supportMenuOptions"
-						placement="right"
-					>
-						<template #trigger>
-							<button
-								class="jv-iconbtn jv-support-btn"
-								:title="supportAwaitingPhraseText"
-								:aria-label="`Support, ${supportAwaitingPhraseText}`"
-								style="
-									position: relative;
-									width: 32px;
-									height: 32px;
-									display: flex;
-									align-items: center;
-									justify-content: center;
-									background: transparent;
-									border: 1px solid var(--border);
-									border-radius: 7px;
-									cursor: pointer;
-								"
-							>
-								<svg
-									width="16"
-									height="16"
-									viewBox="0 0 24 24"
-									fill="none"
-									stroke="var(--text-2)"
-									stroke-width="1.7"
-									stroke-linecap="round"
-									stroke-linejoin="round"
-								>
-									<path d="M3 18v-6a9 9 0 0 1 18 0v6" />
-									<path
-										d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"
-									/>
-								</svg>
-								<span
-									class="jv-support-pill bg-surface-red-5"
-									role="status"
-									aria-live="polite"
-								>
-									<span aria-hidden="true">{{ supportPillLabel }}</span>
-									<!-- sr-only: the button's own aria-label already carries this
-									     phrase for a focused/click read, but role="status" here is
-									     what makes it ANNOUNCE on its own while the user is heads-
-									     down typing elsewhere in chat - the same job the removed
-									     avatar dot's role="status" did. jv-sr is the same visually-
-									     hidden utility the turn-completion live region (srMessage,
-									     below in this template) uses. -->
-									<span class="jv-sr">{{ supportAwaitingPhraseText }}</span>
-								</span>
-							</button>
-						</template>
+					<!-- One More menu holds the rest: save as macro, trigger, share, download, phone, support,
+					     theme, ERPNext Desk (chat revamp, option C). Plain frappe-ui, so the portal needs no
+					     palette rebind. -->
+					<Dropdown :options="moreMenuOptions" placement="right">
+						<Button data-more-menu variant="ghost" icon="more-horizontal" label="More" />
 					</Dropdown>
-					<button
-						v-else-if="supportEntryVisible"
-						class="jv-iconbtn jv-support-btn"
-						:class="{ 'jv-unavailable': supportUnconfigured }"
-						:aria-disabled="supportUnconfigured ? 'true' : undefined"
-						@click="openSupport"
-						:title="
-							supportUnconfigured
-								? 'Support is not set up on this workspace yet'
-								: 'Support'
-						"
-						:aria-label="
-							supportUnconfigured
-								? 'Support is not set up on this workspace yet'
-								: 'Support'
-						"
-						style="
-							position: relative;
-							width: 32px;
-							height: 32px;
-							display: flex;
-							align-items: center;
-							justify-content: center;
-							background: transparent;
-							border: 1px solid var(--border);
-							border-radius: 7px;
-							cursor: pointer;
-						"
-					>
-						<svg
-							width="16"
-							height="16"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="var(--text-2)"
-							stroke-width="1.7"
-							stroke-linecap="round"
-							stroke-linejoin="round"
-						>
-							<path d="M3 18v-6a9 9 0 0 1 18 0v6" />
-							<path
-								d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"
-							/>
-						</svg>
-					</button>
-					<button
-						class="jv-iconbtn"
-						@click="toggleTheme"
-						title="Change theme (light / dark / system)"
-						style="
-							width: 32px;
-							height: 32px;
-							display: flex;
-							align-items: center;
-							justify-content: center;
-							background: transparent;
-							border: 1px solid var(--border);
-							border-radius: 7px;
-							cursor: pointer;
-						"
-					>
-						<svg
-							v-if="effectiveDark"
-							width="16"
-							height="16"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="var(--text-2)"
-							stroke-width="1.7"
-							stroke-linecap="round"
-							stroke-linejoin="round"
-						>
-							<circle cx="12" cy="12" r="4" />
-							<path
-								d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"
-							/>
-						</svg>
-						<svg
-							v-else
-							width="16"
-							height="16"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="var(--text-2)"
-							stroke-width="1.7"
-							stroke-linecap="round"
-							stroke-linejoin="round"
-						>
-							<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
-						</svg>
-					</button>
 				</div>
 			</header>
 			<!-- Agents frame (pages/agents/AgentThreadFrame.vue): the panel sheet on a phone, only for an agent thread. -->
@@ -920,6 +520,7 @@
 							variant="row"
 							boxed
 							:box-head="boxHasHead(m)"
+							:plain-head="boxViewByMsg[m.name]?.mode === 'folded'"
 							:html="
 								(m.error && !keepsPartial(m)) || exportSummary(m)
 									? ''
@@ -2945,7 +2546,7 @@
 					:busy="busy"
 					can-end
 				/>
-				<div style="max-width: 1280px; margin: 0 auto">
+				<div style="max-width: 720px; margin: 0 auto">
 					<!-- DO NOT REMOVE `@submit="send()"`: the Send BUTTON's click is
 					     `emit('submit')` inside Composer, so this binding is the
 					     button's ONLY path to send(). (It is Composer's built-in
@@ -2956,6 +2557,7 @@
 					<Composer
 						ref="composerRef"
 						v-model="input"
+						accent
 						:attachments="composerAttachments"
 						:busy="busy"
 						:disabled="
@@ -4438,7 +4040,6 @@ import { useConversationActivity } from "@/lib/useConversationActivity";
 import { reportToolsByAssistant } from "@/lib/reportScope";
 import { toolRowFromResult, upsertToolRow, withLiveToolRows } from "@/lib/liveToolRows";
 import { collectDocRefs } from "@/lib/docRefs";
-import { focusOpenMenu } from "@/lib/focusOpenMenu";
 import {
 	heldNewestSeq,
 	mergeNewestPage,
@@ -7478,16 +7079,7 @@ function openMacroFromCard(card, messageId) {
 // the Triggers page's Create-with-chat pane uses), and the gated create it
 // proposes surfaces as the existing action:pending Approve card. Cleared on New
 // chat / conversation switch / dismiss.
-const createMenuOpen = ref(false);
 const { downloadMenuOption } = useConversationExport(() => currentId.value);
-// Opening it moves focus to its first item (the hand-made menu has no library to do
-// it); Escape closes it and gives focus back to the button.
-const createBtnEl = ref(null);
-watch(createMenuOpen, (open) => open && focusOpenMenu("[data-create-item]"));
-function closeCreateMenu() {
-	createMenuOpen.value = false;
-	createBtnEl.value?.focus();
-}
 const triggerMode = ref(false);
 // While building a trigger the composer placeholder becomes a faded example (the
 // "Ask Jarvis" style) instead of a chip list, and a small marker sits above it.
@@ -7508,14 +7100,74 @@ const composerPlaceholder = computed(() =>
 		: `Ask ${brand.agentName}…   @ to mention a user, / for a doctype or tool`
 );
 function onCreateMacro() {
-	createMenuOpen.value = false;
 	saveConversationAsMacro();
 }
 function startTriggerCreation() {
-	createMenuOpen.value = false;
 	triggerMode.value = true;
 	nextTick(() => composerRef.value?.focusInput?.());
 }
+// The header's one More menu (chat revamp, option C): everything the header used to spread over
+// five buttons. Every row keeps its old handler. Plain frappe-ui, so the teleported menu needs no
+// palette rebind.
+const moreMenuOptions = computed(() => {
+	const canShare =
+		!agentMode.value &&
+		store.conversations.some(
+			(c) => c.name === currentId.value && !c.file_box && c.origin_page !== "dashboards"
+		);
+	const support = supportHasAwaiting.value
+		? supportMenuOptions.value[0].items
+		: [
+				{
+					label: "Support",
+					icon: "life-buoy",
+					description: supportUnconfigured ? "Not set up on this workspace yet" : undefined,
+					onClick: openSupport,
+				},
+		  ];
+	return [
+		{
+			group: "Chat",
+			hideLabel: true,
+			items: [
+				{
+					label: "Save as macro",
+					icon: "layers",
+					description: "Reuse these prompts on demand",
+					condition: () => canSaveAsMacro.value,
+					onClick: onCreateMacro,
+				},
+				{
+					label: "Create a trigger",
+					icon: "git-branch",
+					description: "Runs by itself on a record event",
+					onClick: startTriggerCreation,
+				},
+				{
+					label: __("Share…"),
+					key: "share",
+					condition: () => canShare,
+					onClick: () => openChatShare(currentId.value, loadedConvTitle.value),
+				},
+				downloadMenuOption.value,
+			],
+		},
+		{
+			group: "More",
+			hideLabel: true,
+			items: [
+				{ label: "Connect phone", icon: "smartphone", onClick: () => (showConnect.value = true) },
+				...(supportEntryVisible ? support : []),
+				{
+					label: "Change theme",
+					icon: effectiveDark.value ? "sun" : "moon",
+					onClick: toggleTheme,
+				},
+				{ label: "Open ERPNext Desk in a new tab", icon: "external-link", onClick: openErpDesk },
+			],
+		},
+	];
+});
 
 function macroCardOf(m) {
 	const content = (m && m.content) || "";
@@ -10531,14 +10183,26 @@ function boxHasHead(m) {
 // agent chats use their face colour. An agent chat gets the --agent-* tokens from its frame, so
 // this adds nothing there.
 const JARVIS_ORANGE = { light: "#c2410c", dark: "#fb923c" };
+// The orange also paints the composer border, the Send button (arrow 5.2:1 light, 8:1 dark), and
+// the context ring's focus; an agent chat gets the same tokens from its frame.
 const jarvisBubbleVars = computed(() => {
 	if (agentMode.value) return {};
-	const [orange, surface, tint, line] = effectiveDark.value
-		? [JARVIS_ORANGE.dark, "var(--surface)", 20, 38]
-		: [JARVIS_ORANGE.light, "var(--surface)", 11, 26];
+	const dark = effectiveDark.value;
+	const [orange, tint, line] = dark ? [JARVIS_ORANGE.dark, 20, 38] : [JARVIS_ORANGE.light, 11, 26];
 	return {
-		"--agent-bubble": `color-mix(in srgb, ${orange} ${tint}%, ${surface})`,
-		"--agent-bubble-line": `color-mix(in srgb, ${orange} ${line}%, ${surface})`,
+		"--agent-bubble": `color-mix(in srgb, ${orange} ${tint}%, var(--surface))`,
+		"--agent-bubble-line": `color-mix(in srgb, ${orange} ${line}%, var(--surface))`,
+		"--agent-line": orange,
+		"--agent-accent": orange,
+		"--agent-accent-hover": dark ? "#fdba74" : "#9a3412",
+		"--agent-on-accent": dark ? "#1c1c22" : "#ffffff",
+		// The purple of the Jarvis tokens goes too: spinner, steps, links and the focus ring follow
+		// the orange, as an agent's chat follows its colour (lib/agentTheme.js agentThemeVars).
+		"--brand-1": `color-mix(in srgb, ${orange} 65%, white)`,
+		"--brand-2": orange,
+		"--brand-grad": `linear-gradient(135deg, color-mix(in srgb, ${orange} 65%, white), ${orange})`,
+		"--link": orange,
+		"--focus-ring": orange,
 	};
 });
 // Scaled-preview geometry for the finished-canvas thumbnail card (below);
@@ -11095,7 +10759,6 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 	armedSkill.value = "";
 	// Trigger-build mode is per-conversation too: switching chats clears it.
 	triggerMode.value = false;
-	createMenuOpen.value = false;
 	// Default to no focus; the id branch below reloads THIS conversation's own
 	// pick (unlike groundNextTurn/triggerMode, the pill persists — see
 	// _loadConnectorFocusFor).
@@ -15422,43 +15085,6 @@ onUnmounted(() => {
 .jv-menuitem:hover,
 .jv-menuitem.on {
 	background: var(--surface-1);
-}
-/* Create menu (header dropdown): two-line items. */
-.jv-create-item {
-	display: flex;
-	align-items: flex-start;
-	gap: 10px;
-	width: 100%;
-	padding: 9px 10px;
-	border: none;
-	background: transparent;
-	border-radius: 9px;
-	font-family: inherit;
-	text-align: left;
-	cursor: pointer;
-}
-.jv-create-item:hover {
-	background: var(--surface-1);
-}
-.jv-create-item svg {
-	flex: none;
-	margin-top: 1px;
-}
-.jv-create-item-txt {
-	display: flex;
-	flex-direction: column;
-	gap: 1px;
-	min-width: 0;
-}
-.jv-create-item-t {
-	font-size: 13px;
-	font-weight: 600;
-	color: var(--text);
-}
-.jv-create-item-s {
-	font-size: 11.5px;
-	color: var(--text-3);
-	line-height: 1.35;
 }
 /* "Trigger" marker above the composer while building a trigger (Action menu). */
 .jv-trigtag {

@@ -113,24 +113,3 @@ describe("sidebar user menu", () => {
 		w.unmount();
 	});
 });
-
-describe("chat Action menu", () => {
-	// ChatView is too large to mount here: the wiring is read from its source.
-	const src = fs.readFileSync(path.join(process.cwd(), "src/views/ChatView.vue"), "utf8");
-
-	it("focuses its first item when it opens", () => {
-		expect(src).toContain(
-			'watch(createMenuOpen, (open) => open && focusOpenMenu("[data-create-item]"))'
-		);
-		const items = src.match(/data-create-item\n/g) || [];
-		expect(items.length).toBe(2);
-	});
-
-	it("closes on Escape and gives focus back to its button", () => {
-		expect(src).toContain('@keydown.esc.stop="closeCreateMenu"');
-		expect(src).toContain('ref="createBtnEl"');
-		expect(src).toMatch(
-			/function closeCreateMenu\(\) \{\s+createMenuOpen\.value = false;\s+createBtnEl\.value\?\.focus\(\);/
-		);
-	});
-});

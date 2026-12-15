@@ -2,7 +2,7 @@
 	<div data-agent-strip class="flex min-w-0 items-center gap-1">
 		<!-- Faces only: the name of the open agent is already in the chat header beside them. The
 		     open one has a ring in its own colour; the row scrolls, "+" stays in view. -->
-		<div data-agent-scroll class="flex min-w-0 items-center gap-0.5 overflow-x-auto p-0.5">
+		<div data-agent-scroll class="flex min-w-0 items-center gap-1.5 overflow-x-auto p-0.5">
 			<Tooltip
 				v-for="a in agents"
 				:key="a.name"
@@ -15,8 +15,11 @@
 				"
 			>
 				<Button
-					class="relative !size-8 shrink-0 !rounded-full !p-0 [&>span]:!overflow-visible"
-					:class="off(a) && a.name !== selected ? 'opacity-60' : ''"
+					class="relative shrink-0 !rounded-full !p-0 [&>span]:!overflow-visible"
+					:class="[
+						a.name === selected ? '!size-9' : '!size-7',
+						off(a) && a.name !== selected ? 'opacity-60' : '',
+					]"
 					variant="ghost"
 					:aria-pressed="String(a.name === selected)"
 					:aria-label="a.agent_name"
@@ -28,7 +31,11 @@
 							class="inline-flex"
 							:style="a.name === selected ? pickedStyle(a) : null"
 						>
-							<AgentAvatar :avatar="a.avatar" size="sm" :sleeping="off(a)" />
+							<AgentAvatar
+								:avatar="a.avatar"
+								:size="a.name === selected ? 'chat' : 'strip'"
+								:sleeping="off(a)"
+							/>
 						</span>
 						<span v-if="a.draft && a.is_owner" data-draft-badge v-bind="DRAFT" />
 						<span v-if="unread.includes(a.name)" data-unread v-bind="DOT" />
@@ -62,7 +69,8 @@ const HEX = /^#[0-9a-fA-F]{6}$/;
 const off = (a) => a.enabled === 0 || a.enabled === false;
 
 // The open agent: a ring that follows the face's own outline (a circle would cut into the
-// bubble): a 1.5px gap in the page colour, then 1.5px in the agent's colour (neutral without one).
+// bubble): a 2px gap in the page colour, then 2px in the agent's line colour (--agent-line, set
+// by the frame; the face colour, or neutral, without one). The face is 28px, the others 22px.
 const outline = (c, w) =>
 	[
 		[w, 0],
@@ -74,7 +82,7 @@ const outline = (c, w) =>
 		.join(" ");
 function pickedStyle(a) {
 	const c = a.avatar && HEX.test(a.avatar.color || "") ? a.avatar.color : "#4b5563";
-	return { filter: `${outline("var(--surface, #fff)", 1.5)} ${outline(c, 1.5)}` };
+	return { filter: `${outline("var(--surface, #fff)", 2)} ${outline(`var(--agent-line, ${c})`, 2)}` };
 }
 
 // An owner's draft agent: a small orange dot at the bottom right (the reply dot is at the top).

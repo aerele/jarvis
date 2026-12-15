@@ -23,13 +23,14 @@
 	<slot name="above" />
 	<div
 		class="jv-composer"
+		:class="{ 'jv-composer--accent': accent }"
 		@dragover.prevent
 		@dragenter.prevent="onDragEnter"
 		@dragleave.prevent="onDragLeave"
 		@drop.prevent="onDrop"
 		style="
 			position: relative;
-			border: 1px solid var(--border);
+			border: 1px solid var(--agent-line, var(--border));
 			border-radius: 13px;
 			background: var(--surface-2);
 			box-shadow: 0 2px 12px rgba(0, 0, 0, 0.07);
@@ -328,32 +329,33 @@
 				<!-- Host buttons on the RIGHT (chat: dictation mic + model picker),
 				     between the left cluster and the Enter hint + send button. -->
 				<slot name="right-toolbar" />
-				<!-- Only the "Stop" label survives here: it labels a real action the
-				     user can take mid-reply. The idle "Enter" hint was noise next to a
-				     send button that already says what it does. -->
-				<span v-if="busy" style="font-size: 11px; color: var(--text-3); margin-right: 2px"
-					>Stop</span
-				>
+				<!-- Stop is always the red of the theme, never the agent colour (chat revamp, option C). -->
 				<button
 					v-if="busy"
+					class="jv-stopbtn"
 					@click="emit('stop')"
 					title="Stop generating"
+					aria-label="Stop generating"
 					style="
 						flex-shrink: 0;
-						width: 32px;
 						height: 32px;
+						padding: 0 10px;
 						display: flex;
 						align-items: center;
-						justify-content: center;
-						background: var(--cta);
+						gap: 6px;
+						background: var(--red);
 						border: none;
 						border-radius: 8px;
 						cursor: pointer;
+						font-family: inherit;
+						font-size: 13px;
+						font-weight: 500;
 					"
 				>
-					<svg width="13" height="13" viewBox="0 0 24 24" fill="var(--cta-fg)">
+					<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
 						<rect x="6" y="6" width="12" height="12" rx="2.5" />
 					</svg>
+					Stop
 				</button>
 				<button
 					v-else
@@ -369,7 +371,7 @@
 						display: 'flex',
 						alignItems: 'center',
 						justifyContent: 'center',
-						background: sendable ? 'var(--cta)' : 'var(--surface-3)',
+						background: sendable ? 'var(--agent-accent, var(--cta))' : 'var(--surface-3)',
 						border: 'none',
 						borderRadius: '8px',
 						cursor: sendable ? 'pointer' : 'default',
@@ -380,7 +382,7 @@
 						height="16"
 						viewBox="0 0 24 24"
 						fill="none"
-						:stroke="sendable ? 'var(--cta-fg)' : 'var(--text-3)'"
+						:stroke="sendable ? 'var(--agent-on-accent, var(--cta-fg))' : 'var(--text-3)'"
 						stroke-width="2.1"
 						stroke-linecap="round"
 						stroke-linejoin="round"
@@ -428,6 +430,9 @@ const props = defineProps({
 	disclaimer: { type: String, default: "" },
 	// Auto-grow ceiling, in px — past this the textarea scrolls.
 	maxHeight: { type: Number, default: 140 },
+	// The host sets --agent-line / --agent-accent / --agent-on-accent (an agent's colour, or Jarvis
+	// orange): the box shows a solid border in that colour instead of the brand gradient ring.
+	accent: { type: Boolean, default: false },
 });
 
 const emit = defineEmits([
@@ -684,10 +689,33 @@ defineExpose({ el: inputEl, focusInput });
 	}
 }
 .jv-sendbtn:hover:not(:disabled) {
-	background: var(--text) !important;
+	background: var(--agent-accent-hover, var(--text)) !important;
 }
 .jv-sendbtn:hover:not(:disabled) svg {
-	stroke: var(--surface) !important;
+	stroke: var(--agent-on-accent, var(--surface)) !important;
+}
+/* Accent composer (an agent's colour or Jarvis orange): a solid border instead of the animated
+   brand ring, and a soft ring in the same colour on focus. The border and shadow are inline, so
+   the focus ring needs !important. */
+.jv-composer--accent::after {
+	display: none;
+}
+.jv-composer--accent:focus-within {
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--agent-line) 28%, transparent) !important;
+}
+/* Stop: white on the red; the dark theme's red is light, so its label turns dark. */
+.jv-stopbtn {
+	color: #ffffff;
+}
+.jv-dark .jv-stopbtn {
+	color: #1c1c22;
+}
+.jv-stopbtn:hover {
+	filter: brightness(0.92);
+}
+.jv-stopbtn:focus-visible {
+	outline: 2px solid var(--red);
+	outline-offset: 2px;
 }
 /* buttons invert to black/white on hover (theme-adaptive: black on light,
    white on dark) — var(--text)/var(--surface) flip, with an svg-stroke
@@ -741,13 +769,13 @@ defineExpose({ el: inputEl, focusInput });
 	stroke: var(--text) !important;
 }
 .jv-dark .jv-sendbtn:hover:not(:disabled) {
-	background: var(--cta) !important;
+	background: var(--agent-accent-hover, var(--cta)) !important;
 	color: var(--cta-fg) !important;
-	border-color: var(--cta) !important;
+	border-color: var(--agent-accent-hover, var(--cta)) !important;
 	filter: brightness(1.18);
 }
 .jv-dark .jv-sendbtn:hover:not(:disabled) svg {
-	stroke: var(--cta-fg) !important;
+	stroke: var(--agent-on-accent, var(--cta-fg)) !important;
 }
 
 /* Attachment status pills. Both sit in the same row as the thumbnails/chips, so

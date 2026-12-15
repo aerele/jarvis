@@ -1,5 +1,5 @@
 <template>
-	<Popover v-if="context && context.fresh" placement="top-end">
+	<Popover v-if="visible" placement="top-end">
 		<template #target="{ togglePopover }">
 			<button
 				type="button"
@@ -14,21 +14,14 @@
 				:aria-label="title"
 				@click="togglePopover()"
 			>
-				<svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
-					<defs>
-						<linearGradient :id="gradId" x1="0" y1="0" x2="1" y2="1">
-							<stop offset="0%" style="stop-color: var(--brand-1, #6e8bff)" />
-							<stop offset="100%" style="stop-color: var(--brand-2, #8b5cf6)" />
-						</linearGradient>
-					</defs>
+				<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
 					<circle
 						cx="10"
 						cy="10"
 						r="7.5"
 						fill="none"
-						stroke="var(--text-3)"
-						stroke-opacity="0.45"
-						stroke-width="2.6"
+						stroke="var(--border-2)"
+						stroke-width="2.5"
 					/>
 					<circle
 						v-if="!compacted"
@@ -38,8 +31,8 @@
 						cy="10"
 						r="7.5"
 						fill="none"
-						:stroke="warn ? 'var(--jv-terra)' : `url(#${gradId})`"
-						stroke-width="2.6"
+						:stroke="warn ? 'var(--amber)' : 'var(--text-2)'"
+						stroke-width="2.5"
 						stroke-linecap="round"
 						:stroke-dasharray="compacting ? '22 47.12' : dashArray"
 					/>
@@ -53,6 +46,7 @@
 						stroke-linejoin="round"
 					/>
 				</svg>
+				<span v-if="!compacting && !compacted" data-ctx-pct class="jv-ctx-pct">{{ pct }}%</span>
 			</button>
 		</template>
 		<template #body="{ close }">
@@ -105,17 +99,9 @@
 	</Popover>
 </template>
 
-<script>
-// Module-scope counter (shared across instances, unlike anything declared in
-// <script setup>) so two mounted rings never collide on the same gradient id.
-let gradSeq = 0;
-</script>
-
 <script setup>
-// ContextRing replaces ContextPill (#1136, design variant A): an 18px ring
-// with no text and no tick line - details move into a click-to-open popover.
-// Same fill-gradient / warn / busy / done language the pill used, just drawn
-// as an SVG arc instead of a bar.
+// ContextRing: a 20px ring plus the percent, shown from 70% (grey), warning tone from warn_pct.
+// Details live in a click-to-open popover. Busy / done keep their own look.
 import { computed } from "vue";
 import { Popover, Button } from "frappe-ui";
 import KvRow from "@/components/settings/KvRow.vue";
@@ -129,7 +115,6 @@ const props = defineProps({
 });
 defineEmits(["compact"]);
 
-const gradId = `jv-ctx-grad-${++gradSeq}`;
 
 const used = computed(() => Number(props.context?.used || 0));
 const capacity = computed(() => Number(props.context?.capacity || 0));
@@ -140,6 +125,15 @@ const pct = computed(() =>
 	Math.round(Math.min(100, Math.max(0, Number(props.context?.pct || 0))))
 );
 const warn = computed(() => !!props.context && pct.value >= warnPct.value);
+// Shown only from 70% full (chat revamp, option C): a ring at every level read as a spinner. A
+// compaction under way or just done always shows it, so its progress and tick are never hidden.
+const SHOW_FROM_PCT = 70;
+const visible = computed(
+	() =>
+		!!props.context &&
+		!!props.context.fresh &&
+		(pct.value >= SHOW_FROM_PCT || props.compacting || props.compacted)
+);
 const lastIn = computed(() => Number(props.context?.last_in || 0));
 const lastOut = computed(() => Number(props.context?.last_out || 0));
 const compactionCount = computed(() => Number(props.context?.compaction_count || 0));
@@ -190,14 +184,25 @@ const title = computed(() => {
 
 <style scoped>
 .jv-ctx-ring {
-	width: 30px;
-	height: 30px;
-	display: grid;
-	place-items: center;
+	height: 28px;
+	padding: 0 8px 0 6px;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--text-2);
 	border: 0;
 	background: transparent;
 	border-radius: 8px;
 	cursor: pointer;
+}
+/* The warning tone: the amber ring, and a darker amber for the 12px number (contrast 4.5:1). */
+.jv-ctx-ring.jv-ctx-warn {
+	color: color-mix(in srgb, var(--amber) 72%, black);
+}
+.jv-dark .jv-ctx-ring.jv-ctx-warn {
+	color: var(--amber);
 }
 .jv-ctx-ring:hover {
 	background: var(--surface-3);
