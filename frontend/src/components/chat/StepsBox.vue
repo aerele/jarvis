@@ -86,7 +86,7 @@
 							class="jv-steps-check"
 							viewBox="0 0 24 24"
 							fill="none"
-							stroke="var(--text-3)"
+							stroke="var(--text-2)"
 							stroke-width="2.4"
 							stroke-linecap="round"
 							stroke-linejoin="round"
@@ -211,17 +211,17 @@ const earlierLabel = computed(() => {
 </script>
 
 <style scoped>
+/* Flat: the grey reply box around it (Message.vue .jv-reply-box) is the surface. */
 .jv-steps-box {
-	margin: 0 0 10px;
-	border: 1px solid var(--border);
-	border-radius: 10px;
-	background: var(--surface-1);
-	overflow: hidden;
+	margin: 0 0 8px;
+}
+.jv-steps-box:last-child {
+	margin-bottom: 0;
 }
 
 /* ---- live ---------------------------------------------------------- */
 .jv-steps-live {
-	padding: 14px 16px 12px;
+	padding: 0;
 	display: flex;
 	flex-direction: column;
 }
@@ -231,7 +231,7 @@ const earlierLabel = computed(() => {
 	gap: 8px;
 	padding-bottom: 11px;
 	margin-bottom: 12px;
-	border-bottom: 1px solid var(--border);
+	border-bottom: 1px solid var(--border-2);
 	font-size: 12.5px;
 	font-weight: 600;
 	color: var(--text);
@@ -243,7 +243,7 @@ const earlierLabel = computed(() => {
 .jv-steps-earlier {
 	padding: 0 0 8px 28px;
 	font-size: 12px;
-	color: var(--text-3);
+	color: var(--text-2);
 }
 .jv-steps-row {
 	display: flex;
@@ -317,11 +317,11 @@ const earlierLabel = computed(() => {
 }
 .jv-steps-row-upcoming .jv-steps-text {
 	font-size: 13px;
-	color: var(--text-3);
+	color: var(--text-2);
 }
 .jv-steps-sub {
 	font-size: 12px;
-	color: var(--text-3);
+	color: var(--text-2);
 	animation: jv-steps-shim 1.8s ease-in-out infinite;
 }
 @media (max-width: 640px) {
@@ -338,13 +338,14 @@ const earlierLabel = computed(() => {
 .jv-steps-head {
 	display: flex;
 	align-items: center;
-	gap: 7px;
+	gap: 6px;
 	width: 100%;
-	padding: 7px 11px;
+	min-height: 22px;
+	padding: 0;
 	background: transparent;
 	border: none;
 	font-family: inherit;
-	font-size: 12px;
+	font-size: 13px;
 	color: var(--text-2);
 	text-align: left;
 }
@@ -352,11 +353,11 @@ button.jv-steps-head {
 	cursor: pointer;
 }
 button.jv-steps-head:hover {
-	background: var(--surface-2);
+	color: var(--text);
 }
 .jv-steps-chev {
 	flex: none;
-	color: var(--text-3);
+	color: var(--text-2);
 	transition: transform 0.15s ease;
 }
 .jv-steps-chev.open {
@@ -374,23 +375,21 @@ button.jv-steps-head:hover {
 	white-space: nowrap;
 }
 .jv-steps-head-label {
-	font-weight: 600;
-	color: var(--text);
+	color: var(--text-2);
 }
 .jv-steps-head-count {
-	color: var(--text-3);
+	color: var(--text-2);
 }
 .jv-steps-head-finishing {
-	color: var(--text-3);
+	color: var(--text-2);
 	animation: jv-steps-shim 1.8s ease-in-out infinite;
 }
 .jv-steps-head-subline {
 	font-size: 11.5px;
-	color: var(--text-3);
+	color: var(--text-2);
 }
 .jv-steps-body {
-	border-top: 1px solid var(--border);
-	padding: 5px;
+	padding: 6px 0 0;
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
@@ -418,7 +417,7 @@ button.jv-steps-head:hover {
 	margin: 0;
 	font: inherit;
 	font-size: 12px;
-	color: var(--text-3);
+	color: var(--text-2);
 	text-decoration: underline;
 	cursor: pointer;
 	border-radius: 5px;

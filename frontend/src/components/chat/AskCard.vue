@@ -455,9 +455,9 @@ function submit() {
 .jv-ask {
 	margin-top: 12px;
 	padding: 14px;
-	border: 1px solid var(--border);
-	background: var(--surface-1);
-	border-radius: 12px;
+	border: 1px solid var(--border-2);
+	background: var(--surface);
+	border-radius: 14px;
 }
 .jv-ask-q {
 	padding-bottom: 13px;

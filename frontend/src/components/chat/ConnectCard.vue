@@ -81,9 +81,9 @@ async function connect() {
 	align-items: center;
 	gap: 11px;
 	padding: 11px 12px;
-	border: 1px solid var(--border);
-	background: var(--surface-1);
-	border-radius: 11px;
+	border: 1px solid var(--border-2);
+	background: var(--surface);
+	border-radius: 14px;
 }
 .jv-ccard-ic {
 	flex: none;

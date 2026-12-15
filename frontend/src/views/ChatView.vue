@@ -3,7 +3,7 @@
 		ref="rootEl"
 		class="jv-root"
 		:class="{ 'jv-dark': effectiveDark }"
-		:style="paletteVars"
+		:style="[paletteVars, jarvisBubbleVars]"
 		style="
 			--rad: 8px;
 			font-family: 'Inter', system-ui, sans-serif;
@@ -738,7 +738,7 @@
 					class="jv-thread-inner"
 					:class="{ 'jv-thread-agent': agentMode }"
 					style="
-						max-width: 1280px;
+						max-width: 800px;
 						margin: 0 auto;
 						padding: 26px 40px 36px;
 						display: flex;
@@ -918,6 +918,8 @@
 						<Message
 							v-else
 							variant="row"
+							boxed
+							:box-head="boxHasHead(m)"
 							:html="
 								(m.error && !keepsPartial(m)) || exportSummary(m)
 									? ''
@@ -957,7 +959,7 @@
 									style="margin-top: 2px"
 								/>
 							</template>
-							<template #above-body>
+							<template #box-head>
 								<!-- One box per turn (T5b, design canvas rule 2): boxViewByMsg
 								     (script) is the live/folded/null view boxViewFor built in
 								     T5a; StepsBox (components/chat/StepsBox.vue) is pure
@@ -1084,6 +1086,8 @@
 										</template>
 									</template>
 								</StepsBox>
+							</template>
+							<template #above-body>
 								<!-- "Reports consulted" provenance card: a LEAD decision (T5c)
 								     overrides the plan line that moved this into StepsBox's
 								     #details — it stays always visible, independent of the box
@@ -1127,15 +1131,17 @@
 										<path d="M15 9l-6 6M9 9l6 6" />
 									</svg>
 									<span>{{ m.error }}</span>
+									<span style="flex: 1"></span>
+									<span>{{ msgTime(m) }}</span>
 								</div>
 								<div
 									v-else-if="m.error"
 									role="alert"
 									style="
 										border: 1px solid var(--red-bd);
-										border-radius: 11px;
+										border-radius: 14px;
 										background: var(--red-bg);
-										padding: 13px 15px;
+										padding: 14px 16px;
 										display: flex;
 										align-items: flex-start;
 										gap: 10px;
@@ -2372,7 +2378,7 @@
 							:mood="queuedTurn ? 'star' : 'thinking'"
 							style="margin-top: 2px"
 						/>
-						<div style="flex: 1; min-width: 0; padding-top: 3px">
+						<div class="jv-reply-box" style="flex: 1">
 							<StepsBox :view="inFlightView" @cancel="cancelQueued" />
 						</div>
 					</div>
@@ -10515,6 +10521,26 @@ const boxViewByMsg = computed(() =>
 			.map((m) => [m.name, boxViewFor(m)])
 	)
 );
+// Does the reply's grey box have a steps line to show? A folded turn with no head renders nothing,
+// so a reply with no text and no head gets no (empty) box.
+function boxHasHead(m) {
+	const v = boxViewByMsg.value[m.name];
+	return !!v && (v.mode !== "folded" || !!v.head);
+}
+// Jarvis's own chat has no agent colour: its user bubble is orange (chat revamp, option C), as the
+// agent chats use their face colour. An agent chat gets the --agent-* tokens from its frame, so
+// this adds nothing there.
+const JARVIS_ORANGE = { light: "#c2410c", dark: "#fb923c" };
+const jarvisBubbleVars = computed(() => {
+	if (agentMode.value) return {};
+	const [orange, surface, tint, line] = effectiveDark.value
+		? [JARVIS_ORANGE.dark, "var(--surface)", 20, 38]
+		: [JARVIS_ORANGE.light, "var(--surface)", 11, 26];
+	return {
+		"--agent-bubble": `color-mix(in srgb, ${orange} ${tint}%, ${surface})`,
+		"--agent-bubble-line": `color-mix(in srgb, ${orange} ${line}%, ${surface})`,
+	};
+});
 // Scaled-preview geometry for the finished-canvas thumbnail card (below);
 // fixed source viewport since the canvas itself has no set design width.
 const dashboardThumbGeom = computed(() => dashboardThumbnailTransform(220));
@@ -15992,7 +16018,7 @@ onUnmounted(() => {
 	margin: 4px 0;
 	padding: 9px 13px;
 	border: 1px solid var(--red-bd, color-mix(in srgb, var(--red) 32%, var(--border)));
-	border-radius: 11px;
+	border-radius: 14px;
 	background: var(--red-bg, var(--surface-2));
 	font-size: 13px;
 	line-height: 1.45;
@@ -16254,15 +16280,15 @@ onUnmounted(() => {
 /* inline canvas/chart artifacts (rendered sandboxed) */
 .jv-canvas {
 	margin-top: 12px;
-	border: 1px solid var(--border);
-	border-radius: 10px;
+	border: 1px solid var(--border-2);
+	border-radius: 14px;
 	overflow: hidden;
 	background: var(--surface);
 }
 .jv-chartwrap {
 	margin: 10px 0;
-	border: 1px solid var(--border);
-	border-radius: 10px;
+	border: 1px solid var(--border-2);
+	border-radius: 14px;
 	padding: 8px 10px;
 	background: var(--surface);
 }
@@ -16390,13 +16416,16 @@ onUnmounted(() => {
 	margin: 6px 0 2px;
 }
 .jv-daydivider span {
-	font-size: 11px;
-	font-weight: 550;
+	font-size: 12px;
 	color: var(--text-3);
-	background: var(--surface-1);
-	border: 1px solid var(--border);
-	border-radius: 999px;
-	padding: 2px 10px;
+}
+/* The reply's grey box for the in-flight row, which is not a Message. The same rules sit in
+   components/chat/Message.vue (.jv-reply-box). */
+.jv-reply-box {
+	min-width: 0;
+	padding: 12px 16px;
+	border-radius: 14px;
+	background: var(--surface-2);
 }
 /* ===== settings panel (slide-over console) ===== */
 /* The settings modal's CSS lived here (.jv-settings-overlay / .jv-settings, a
@@ -17758,7 +17787,7 @@ onUnmounted(() => {
 	padding: 10px 12px;
 	border: 1px solid var(--amber-bd);
 	background: var(--amber-bg);
-	border-radius: 10px;
+	border-radius: 14px;
 }
 .jv-confirm > svg {
 	flex: none;
@@ -18222,15 +18251,15 @@ onUnmounted(() => {
 .jv-action,
 .jv-email {
 	margin-top: 12px;
-	border: 1px solid var(--border);
-	border-radius: 11px;
+	border: 1px solid var(--border-2);
+	border-radius: 14px;
 	background: var(--surface);
 }
 .jv-email {
 	overflow: hidden;
 }
 .jv-action-foot {
-	border-radius: 0 0 10px 10px;
+	border-radius: 0 0 13px 13px;
 }
 .jv-action-head {
 	display: flex;
