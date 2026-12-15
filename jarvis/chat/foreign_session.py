@@ -31,7 +31,9 @@ from jarvis.exceptions import (
 
 _ONE_DAY = 24 * 3600
 _KEY_PREFIX = "jarvis:foreign_session:"
-_NOTICE_KEY = "jarvis:foreign_session:notice"
+# Own key for the identity-change notice: a latch left by the old weak-signal notice
+# (before the mismatch-only change) must not hide a real one during rollout.
+_NOTICE_KEY = "jarvis:foreign_session:notice:identity"
 _INSTANCE_CHANGED = "instance_changed"
 
 NOTICE_SUBJECT = "This site's Jarvis identity changed"
@@ -184,6 +186,8 @@ def _record(key: str, session_key: str, *, skip_known: bool, mismatch: bool = Fa
 			# Own job id per signal, so a pending weak report never swallows a mismatch.
 			job_id="jarvis-foreign-session-report" + ("-mismatch" if mismatch else ""),
 			instance_mismatch=mismatch,
+			# A mismatch report that admin never takes must not stay throttled for 24 h.
+			claim_key=key if mismatch else None,
 			deduplicate=True,
 			enqueue_after_commit=True,
 		)
@@ -197,9 +201,11 @@ def _record(key: str, session_key: str, *, skip_known: bool, mismatch: bool = Fa
 		return False
 
 
-def report(instance_mismatch: bool = False) -> None:
+def report(instance_mismatch: bool = False, claim_key: str | None = None) -> None:
 	"""Send the count and last time to admin. Only an instance mismatch asks admin to email
-	ops and notifies System Managers (once a day): an unknown key alone is too weak to alarm."""
+	ops and notifies System Managers (once a day): an unknown key alone is too weak to alarm.
+	When admin does not take a mismatch report, ``claim_key`` (that session's 24 h throttle)
+	is released, so the next vouch on it reports again instead of losing the alert."""
 	from jarvis import admin_client
 
 	count = int(frappe.db.get_single_value("Jarvis Settings", "foreign_sessions_seen") or 0)
@@ -208,6 +214,11 @@ def report(instance_mismatch: bool = False) -> None:
 		admin_client.report_foreign_session(count, last_seen_at, instance_mismatch=instance_mismatch)
 	except (AdminUnreachableError, AdminAuthError, AdminRateLimitedError, AdminValidationError):
 		frappe.logger("jarvis.foreign_session").warning("admin did not accept the foreign session report")
+		if claim_key:
+			try:
+				frappe.cache().delete_value(claim_key)
+			except Exception:
+				pass
 	if instance_mismatch:
 		_notify_system_managers_once_a_day()
 

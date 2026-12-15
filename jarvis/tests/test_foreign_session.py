@@ -22,7 +22,7 @@ def _clear_cache(keys: list[str]) -> None:
 	cache = frappe.cache()
 	for key in keys:
 		cache.delete_value("jarvis:foreign_session:" + hashlib.sha256(key.encode()).hexdigest()[:12])
-	cache.delete_value("jarvis:foreign_session:notice")
+	cache.delete_value(foreign_session._NOTICE_KEY)
 
 
 KEYS = ["agent:main:dashboard:x", "agent:main:dashboard:y", "agent:main:dashboard:legacy", "jarvis:shared:z"]
@@ -251,6 +251,25 @@ class TestForeignSessionHardening(JarvisSettingsSnapshot, FrappeTestCase):
 		self.assertEqual(strong["job_id"], "jarvis-foreign-session-report-mismatch")
 		self.assertTrue(strong["instance_mismatch"])
 		self.assertTrue(weak["deduplicate"] and strong["deduplicate"])
+		self.assertIsNone(weak["claim_key"])
+		self.assertEqual(strong["claim_key"], mismatch_key)
+
+	def test_rejected_mismatch_report_releases_the_throttle(self):
+		"""Admin down or older than the flag: the next vouch on that chat must report again."""
+		mismatch_key = "jarvis:foreign_session:mismatch:" + foreign_session._digest(KEYS[2])
+		frappe.cache().delete_value(mismatch_key)
+		self.addCleanup(frappe.cache().delete_value, mismatch_key)
+		self.addCleanup(foreign_session.clear_instance_changed)
+		with patch("frappe.enqueue"):
+			self.assertTrue(foreign_session.record_instance_mismatch(KEYS[2]))
+			self.assertFalse(foreign_session.record_instance_mismatch(KEYS[2]))  # throttled
+		with (
+			patch("jarvis.admin_client._post", side_effect=AdminUnreachableError("down")),
+			patch("jarvis.learning.lifecycle.notify_system_managers"),
+		):
+			foreign_session.report(instance_mismatch=True, claim_key=mismatch_key)
+		with patch("frappe.enqueue"):
+			self.assertTrue(foreign_session.record_instance_mismatch(KEYS[2]))
 
 	def test_notice_is_claimed_before_notifying(self):
 		with patch("jarvis.learning.lifecycle.notify_system_managers") as notify:
