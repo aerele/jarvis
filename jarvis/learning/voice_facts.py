@@ -92,6 +92,9 @@ _SETTINGS_DEFAULTS = {
 	# Jarvis Settings cannot store them as 0.
 	"chat_preference_suggestions_enabled": 1,
 	"preference_suggestion_daily_cap": 1,
+	# Behavioural Learning draft fills ship OFF (NULL=OFF): an admin turns them on
+	# per site (Skills > Analysis), since they change how the agent drafts.
+	"pattern_autofill_enabled": 0,
 }
 
 

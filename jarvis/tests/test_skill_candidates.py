@@ -55,8 +55,15 @@ class TestSkillCandidates(FrappeTestCase):
 		return doc.name
 
 	def _org(self, status="Proposed"):
+		# A company-wide finding auto-fill does not use (auto-fill findings are
+		# used on drafts instead of becoming candidates).
 		return self._finding(
-			"sell-quotation-validity", "org", "30", status=status, effective_sensitivity="A", surfaced=1
+			"acct-je-usage",
+			"Journal Entry",
+			"from_template",
+			status=status,
+			effective_sensitivity="A",
+			surfaced=1,
 		)
 
 	def _customer(self):

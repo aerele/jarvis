@@ -1,7 +1,20 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 
 import PendingCard from "./PendingCard.vue";
+
+// PatternFillsNote (inside the card) uses frappe-ui Buttons; frappe-ui's full
+// module does not load under vitest, so stand in a plain button.
+vi.mock("frappe-ui", () => ({
+	FeatherIcon: { props: ["name"], template: '<i class="feather" :data-icon="name" />' },
+	Button: {
+		inheritAttrs: false,
+		props: ["label", "disabled", "loading", "variant", "size", "icon", "route"],
+		emits: ["click"],
+		template:
+			'<button v-bind="$attrs" :aria-label="label" :disabled="disabled || loading" @click="$emit(\'click\')">{{ label }}</button>',
+	},
+}));
 
 // The `import` confirmation-card kind (run_import). The card is the human's independent
 // check on the agent, so these pin what it shows AND that untrusted file cell values can

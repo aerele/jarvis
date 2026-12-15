@@ -146,7 +146,7 @@ describe("Review tab: the History button sits on the tab row", () => {
 	);
 
 	it("is in the same row as the queue tabs, pushed right", () => {
-		const row = src.slice(src.indexOf("setQueueType('promotions')"), src.indexOf("<SyncPill"));
+		const row = src.slice(src.indexOf('label="Auto-filling"'), src.indexOf("<SyncPill"));
 		expect(row).toMatch(/class="ml-auto"/);
 		expect(row).toContain("candidatesHistory ? 'Back to candidates' : 'History'");
 	});

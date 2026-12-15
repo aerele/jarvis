@@ -59,6 +59,34 @@
 								</tr>
 							</thead>
 							<tbody>
+								<tr class="border-b align-top">
+									<td class="py-1.5 pr-3">
+										{{ __("Customer or group value") }}
+									</td>
+									<td class="py-1.5 pr-3">
+										{{ __("Payment terms for a customer") }}
+									</td>
+									<td class="py-1.5">
+										{{
+											__(
+												"Filled into new invoices and orders made in chat, with a note that says how often it was used. No approval needed."
+											)
+										}}
+									</td>
+								</tr>
+								<tr class="border-b align-top">
+									<td class="py-1.5 pr-3">
+										{{ __("Value that changes the amount") }}
+									</td>
+									<td class="py-1.5 pr-3">{{ __("Price list") }}</td>
+									<td class="py-1.5">
+										{{
+											__(
+												"Only suggested on the draft, never filled on its own."
+											)
+										}}
+									</td>
+								</tr>
 								<tr class="align-top">
 									<td class="py-1.5 pr-3">{{ __("Company-wide habit") }}</td>
 									<td class="py-1.5 pr-3">
@@ -86,7 +114,41 @@
 						<li>
 							{{ __("Findings are re-checked every night against new documents.") }}
 						</li>
+						<li>
+							{{
+								__(
+									"If people change an auto-filled value, the habit is dropped on its own once 2 different people change it within 30 days (3 for a strong habit)."
+								)
+							}}
+						</li>
+						<li>
+							{{
+								__(
+									"ERPNext defaults always win: nothing is filled when a default is set."
+								)
+							}}
+						</li>
+						<li>
+							{{
+								__(
+									"Admins can see and turn off any auto-fill in Review > Auto-filling."
+								)
+							}}
+						</li>
 					</ul>
+				</section>
+
+				<section>
+					<h3 class="mb-1 text-base font-semibold text-ink-gray-9">
+						{{ __("5. Who sees what") }}
+					</h3>
+					<p>
+						{{
+							__(
+								'Customer and supplier values appear only to people who can open that customer or supplier in ERPNext. "Save as default" appears only to people allowed to edit it.'
+							)
+						}}
+					</p>
 				</section>
 			</div>
 		</template>
