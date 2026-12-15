@@ -836,7 +836,7 @@ class TestComputerPersona(ComputerCase):
 		for words in (
 			"run code, work on data",
 			"connected app",
-			"sign-in action",
+			"login action",
 			"one-time code or a payment",
 		):
 			self.assertIn(words, line)
@@ -1953,8 +1953,8 @@ class TestSavedLoginsSwitch(ComputerCase):
 				bodies[on] = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)[
 					"body"
 				]
-		self.assertIn("use the sign-in action", bodies[True])
-		self.assertNotIn("sign-in action", bodies[False])
+		self.assertIn("use the login action", bodies[True])
+		self.assertNotIn("login action", bodies[False])
 		self.assertIn(
 			"For a login, code or payment, ask the person to take control.",
 			bodies[False],
@@ -1963,9 +1963,9 @@ class TestSavedLoginsSwitch(ComputerCase):
 
 	def test_the_open_note_follows_the_switch(self):
 		self.logins(False)
-		self.assertNotIn("sign-in action", computer._opened(False, [])["note"])
+		self.assertNotIn("login action", computer._opened(False, [])["note"])
 		self.logins(True)
-		self.assertIn("sign-in action", computer._opened(False, [])["note"])
+		self.assertIn("login action", computer._opened(False, [])["note"])
 
 	def test_flipping_the_key_needs_the_resync_function_to_queue_a_push(self):
 		frappe.db.set_value(DOCTYPE, self.agent_row.name, "sync_status", "Synced")

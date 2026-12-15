@@ -305,7 +305,7 @@ LIMIT_ANY = " Any public website opens."
 ATTACH = "Attach files from /work/uploads."
 LOGIN_ON = (
 	"For a login use the login action: the person saves it once in a card (never in the chat), then "
-	"you sign in with it. Never type a password. A one-time code or a payment needs the person."
+	"you sign in with it. Never type a password. A one-time code or a payment needs the person to take control."
 )
 LOGIN_OFF = "For a login, code or payment, ask the person to take control. Never ask for or type a password."
 OWNER_HEAD = "Your owner's instructions:\n"
