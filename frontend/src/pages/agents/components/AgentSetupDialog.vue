@@ -5,7 +5,7 @@
 		@update:modelValue="onDialog"
 	>
 		<template #body-header>
-			<div class="flex flex-col gap-3 pb-1" data-head>
+			<div class="flex flex-col gap-3 pb-5" data-head>
 				<div class="flex items-center gap-3">
 					<AgentAvatar :avatar="look" size="md" :thinking="busy || creating" />
 					<div class="min-w-0 flex-1">

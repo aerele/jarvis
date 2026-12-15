@@ -26,7 +26,16 @@
 					class="flex items-start justify-between gap-3 px-3 py-2 text-p-sm"
 					:data-row="f.key"
 				>
-					<span class="shrink-0 text-ink-gray-7">{{ f.label }}</span>
+					<span class="inline-flex shrink-0 items-center gap-1 text-ink-gray-7">
+						{{ f.label }}
+						<Tooltip v-if="f.how" :text="f.how">
+							<FeatherIcon
+								name="info"
+								class="size-3.5 text-ink-gray-5"
+								data-time-how
+							/>
+						</Tooltip>
+					</span>
 					<span class="text-right">
 						<span class="block text-ink-gray-9">{{ f.value }}</span>
 						<span v-if="f.sub" class="block text-p-xs text-ink-gray-6">{{
@@ -35,12 +44,6 @@
 					</span>
 				</div>
 			</div>
-
-			<p v-if="timeInErp" class="-mt-1 text-p-xs text-ink-gray-6" data-time-how>
-				Active time counts reports, lists and pages you opened, records you saved, exports,
-				prints and logins in ERPNext. Each 15 minutes with any of these counts as 15
-				minutes. Opening a form without saving it is not logged by ERPNext.
-			</p>
 
 			<div v-if="activity.length" class="flex flex-col gap-1.5">
 				<div class="text-p-sm font-medium text-ink-gray-8">
@@ -82,7 +85,7 @@
 // Step 1, About you: what Jarvis read (role, manager, approvers, roles, time in the ERP, the last 90 days). Reads
 // defensively: org.roles and the approvers may be missing, and there may be no employee record.
 import { computed } from "vue";
-import { Badge, Button, FeatherIcon } from "frappe-ui";
+import { Badge, Button, FeatherIcon, Tooltip } from "frappe-ui";
 import StepSkeleton from "./StepSkeleton.vue";
 import { timeAgo } from "@/utils/datetime";
 import { approverWords, durationWords } from "./steps";
@@ -149,6 +152,7 @@ const timeInErp = computed(() => {
 	return {
 		value: `About ${durationWords(t.minutes_per_day)} a day`,
 		sub: `on ${t.active_days} of the last ${t.days || days.value} days`,
+		how: "Counts reports, lists and pages you opened, records you saved and logins.",
 	};
 });
 // The small rows under her name, empty ones left out.
