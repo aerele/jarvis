@@ -77,7 +77,9 @@
   "last_run_message",
   "last_run_conversation",
   "needs_practice",
-  "practice_json"
+  "practice_json",
+  "suggested_routines",
+  "routine_suggestion_state"
  ],
  "fields": [
   {
@@ -590,11 +592,28 @@
    "label": "Practice",
    "read_only": 1,
    "no_copy": 1
+  },
+  {
+   "fieldname": "suggested_routines",
+   "fieldtype": "Long Text",
+   "label": "Suggested routines",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "routine_suggestion_state",
+   "fieldtype": "Select",
+   "label": "Routine suggestion state",
+   "options": "\nshown\ndismissed\nstarted",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-14 15:00:00.000000",
+ "modified": "2026-12-15 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

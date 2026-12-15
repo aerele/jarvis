@@ -11,7 +11,7 @@ from frappe.utils import cint
 
 import json
 
-from jarvis.agents.creation import engine, gate, plan
+from jarvis.agents.creation import engine, gate, plan, routine_suggest
 
 MIN_TESTS_RIGHT = 3  # G10
 DEFAULT_COLOR = "#0d9488"  # teal: the face colour of a setup that never picked one
@@ -52,6 +52,7 @@ def create(name: str) -> dict:
 	_give_tools(agent, rows)
 	agent.save()
 	_make_and_link(agent, doc, rows)
+	routine_suggest.enqueue(agent.name, doc.day_text, parts, answers)  # a failure here never blocks Create
 	return {"created": True, "agent": agent.name, "agent_name": agent.agent_name, "gate": result}
 
 
