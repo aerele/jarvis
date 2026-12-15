@@ -26,7 +26,7 @@ describe("Try asking chips", () => {
 		const messages = [{ role: "user", content: "Q1?" }, { role: "assistant", content: "x" }];
 		const w = mount(AgentTryChips, { props: { agent: agent(tests("right", "", "")), messages } });
 		const chips = w.findAll("[data-try-chip]");
-		expect(chips.map((c) => c.attributes("data-label"))).toEqual(["Q2?"]);
+		expect(chips.map((c) => c.text())).toEqual(["Q2?"]);
 		await chips[0].trigger("click");
 		expect(w.emitted("send")[0]).toEqual(["Q2?"]);
 	});

@@ -1,20 +1,24 @@
 <template>
+	<!-- Same box as the composer below it (max 1280px, centred), so the left edges line up. -->
 	<div
 		v-if="questions.length"
 		data-try-chips
-		class="mx-auto flex max-w-[720px] flex-wrap items-center gap-2 px-5 pb-2"
+		class="mx-auto flex w-full max-w-[1280px] flex-col gap-1.5 pb-2.5"
 	>
-		<span class="text-p-sm text-ink-gray-7">Try asking</span>
-		<Button
-			v-for="q in questions"
-			:key="q"
-			data-try-chip
-			class="max-w-full"
-			variant="outline"
-			:label="q"
-			:disabled="busy"
-			@click="emit('send', q)"
-		/>
+		<span class="text-p-xs text-ink-gray-6">Try asking</span>
+		<div class="flex flex-wrap gap-2">
+			<Button
+				v-for="q in questions"
+				:key="q"
+				data-try-chip
+				class="!h-auto max-w-full !py-1.5 text-left"
+				variant="outline"
+				:disabled="busy"
+				@click="emit('send', q)"
+			>
+				<span class="whitespace-normal text-p-sm text-ink-gray-8">{{ q }}</span>
+			</Button>
+		</div>
 	</div>
 </template>
 
