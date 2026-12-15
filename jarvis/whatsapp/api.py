@@ -5,9 +5,14 @@ from contextlib import contextmanager
 
 import frappe
 from frappe import _
-from frappe.utils import cint, escape_html
+from frappe.utils import cint, escape_html, now_datetime
 
-from jarvis.exceptions import AdminUnreachableError, AdminValidationError
+from jarvis.exceptions import (
+	AdminAuthError,
+	AdminRateLimitedError,
+	AdminUnreachableError,
+	AdminValidationError,
+)
 from jarvis.whatsapp import client, facts, mapping, presets, send, sync
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
@@ -104,7 +109,11 @@ def send_test(template: str, language: str, params: str, to: str) -> dict:
 def connect() -> dict:
 	frappe.only_for(_SETUP_ROLES)
 	with _admin_errors():
-		return client.create_ticket()
+		ticket = client.create_ticket()
+	# The number turns Active on Meta's side, maybe after this pane is closed: the status
+	# cron watches for it (sync.refresh_status_if_due).
+	frappe.db.set_single_value(SETTINGS_DT, "connect_pending_since", now_datetime())
+	return ticket
 
 
 @frappe.whitelist(methods=["POST"])
@@ -137,7 +146,7 @@ def set_default_country_code(code: str = "") -> dict:
 def prepare_send(doctype: str, name: str) -> dict:
 	"""Everything the Send dialog needs: who to message, which templates, suggested values."""
 	send.check_access(doctype, name)
-	doc = frappe.get_doc(doctype, name)
+	doc = facts.load(doctype, name)
 	approved = [t for t in _templates() if t["status"] == "APPROVED"]
 	suggested = mapping.suggest(doc, approved)
 	approved.sort(key=lambda t: t["key"] != suggested)  # the suggestion first, then by name
@@ -158,22 +167,26 @@ def send_document(
 	name: str,
 	template: str,
 	language: str,
-	params: str,
 	to: str,
+	params: str | None = None,
 	opt_in_confirmed: int = 0,
 ) -> dict:
+	"""`params`, when sent, must be the values the dialog showed: the server makes the real
+	ones from the template's mapping, and refuses a dialog that has gone stale."""
 	return send.send_document(
 		doctype,
 		name,
 		template=template,
 		language=language,
-		params=_json(params, list, "params"),
 		to=to,
+		params=_json(params, list, "params") if params else None,
 		opt_in_confirmed=bool(cint(opt_in_confirmed)),
 	)
 
 
 def _templates() -> list[dict]:
+	# get_all on purpose: the Send dialog lists templates for users who may send an invoice
+	# (Sales User) but hold no role on this settings-only doctype.
 	rows = frappe.get_all(
 		TEMPLATE_DT,
 		fields=[
@@ -197,6 +210,8 @@ def _templates() -> list[dict]:
 
 
 def _history(doctype: str, name: str) -> list[dict]:
+	# get_all on purpose: the caller passed check_access for this document, and the message
+	# log has no roles of its own for the users who send invoices.
 	return frappe.get_all(
 		MESSAGE_DT,
 		filters={"reference_doctype": doctype, "reference_name": name},
@@ -220,6 +235,13 @@ def _admin_errors():
 		frappe.throw(escape_html(str(exc)), title=_("WhatsApp"))
 	except AdminUnreachableError:
 		frappe.throw(_("Could not reach the Jarvis server. Try again in a minute."), title=_("WhatsApp"))
+	except AdminRateLimitedError:
+		frappe.throw(_("Too many WhatsApp requests at once. Try again in a minute."), title=_("WhatsApp"))
+	except AdminAuthError:
+		frappe.throw(
+			_("The Jarvis server refused this site. Check that your Jarvis plan is active, then try again."),
+			title=_("WhatsApp"),
+		)
 
 
 def _country_codes() -> list[dict]:

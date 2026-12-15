@@ -11,7 +11,9 @@
     "default_country_code",
     "cursor",
     "last_pull_at",
-    "last_error"
+    "last_error",
+    "connect_pending_since",
+    "status_checked_at"
   ],
   "fields": [
     {
@@ -43,6 +45,18 @@
       "fieldname": "last_error",
       "fieldtype": "Small Text",
       "label": "Last Error",
+      "read_only": 1
+    },
+    {
+      "fieldname": "connect_pending_since",
+      "fieldtype": "Datetime",
+      "label": "Connect Pending Since",
+      "read_only": 1
+    },
+    {
+      "fieldname": "status_checked_at",
+      "fieldtype": "Datetime",
+      "label": "Status Checked At",
       "read_only": 1
     }
   ],

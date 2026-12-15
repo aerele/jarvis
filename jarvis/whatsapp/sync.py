@@ -10,9 +10,10 @@ import json
 from datetime import UTC, datetime
 
 import frappe
-from frappe.utils import convert_utc_to_system_timezone, now_datetime
+from frappe.utils import add_to_date, cint, convert_utc_to_system_timezone, get_datetime, now_datetime
 
 from jarvis._redis_lock import redis_lock
+from jarvis.exceptions import JarvisError
 from jarvis.whatsapp import client, install, mapping
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
@@ -22,6 +23,9 @@ MAX_PAGES = 10
 _RANK = {"Queued": 0, "Sent": 1, "Delivered": 2, "Read": 3}
 _ORPHAN_TTL_S = 3600
 _LOCK = "jarvis_whatsapp_pull"
+_REFRESH_SAVEPOINT = "whatsapp_template_refresh"
+STATUS_EVERY_MIN = 60
+PENDING_FOR_H = 24
 
 
 def pull_if_connected() -> None:
@@ -57,8 +61,37 @@ def refresh_status() -> dict:
 	active = any(a.get("status") == "Active" for a in data.get("accounts") or [])
 	if active:
 		install.ensure_opt_in_field()
-	frappe.db.set_single_value(SETTINGS_DT, "connected", 1 if active else 0)
+	changes = {"connected": 1 if active else 0, "status_checked_at": now_datetime()}
+	if active:
+		changes["connect_pending_since"] = None
+	frappe.db.set_single_value(SETTINGS_DT, changes)
 	return data
+
+
+def refresh_status_if_due() -> None:
+	"""Cron entry, every 5 minutes. Keeps `connected` true to admin when nobody opens the pane:
+	a number that turns Active after the pane closed, or one Meta disconnected.
+
+	Asks admin only while a connect is pending (every run, for a day), or while connected
+	(every STATUS_EVERY_MIN). A site that never started a connect makes no call.
+	"""
+	row = frappe.db.get_singles_dict(SETTINGS_DT)
+	now = now_datetime()
+	pending = row.connect_pending_since and get_datetime(row.connect_pending_since) > add_to_date(
+		now, hours=-PENDING_FOR_H
+	)
+	checked = row.status_checked_at and get_datetime(row.status_checked_at) > add_to_date(
+		now, minutes=-STATUS_EVERY_MIN
+	)
+	if not pending and row.connect_pending_since:
+		frappe.db.set_single_value(SETTINGS_DT, "connect_pending_since", None)  # gave up waiting
+	if not (pending or (cint(row.connected) and not checked)):
+		return
+	try:
+		refresh_status()
+	except JarvisError as exc:
+		# Admin is down or refused: try again on the next run.
+		frappe.db.set_single_value(SETTINGS_DT, "last_error", f"{type(exc).__name__}: {exc}"[:300])
 
 
 def refresh_templates() -> int:
@@ -69,6 +102,7 @@ def refresh_templates() -> int:
 		key = f"{row['name']}:{row['language']}"
 		keep.add(key)
 		_upsert_template(key, row)
+	# The whole cache is replaced, whoever asked: permissions do not apply to it.
 	for name in frappe.get_all(TEMPLATE_DT, pluck="name"):
 		if name not in keep:
 			frappe.delete_doc(TEMPLATE_DT, name, force=True, ignore_permissions=True)
@@ -89,7 +123,7 @@ def _apply_page(page: dict) -> int:
 	items = page.get("items") or []
 	unknown = [item for item in items if not _apply(item)]
 	if unknown:
-		refresh_templates()  # a template made in Meta's own tools: fetch its full definition
+		_refresh_for_unknown()
 	before, after = _cursor(), int(page.get("next_seq") or 0)
 	if after <= before:
 		return len(items)  # nothing new: no write and no ack, which an idle minute would repeat
@@ -97,6 +131,21 @@ def _apply_page(page: dict) -> int:
 	frappe.db.commit()  # the cursor and the changes must be saved before the ack  # nosemgrep: frappe-manual-commit
 	client.ack_events(after)
 	return len(items)
+
+
+def _refresh_for_unknown() -> None:
+	"""A template made in Meta's own tools: fetch its full definition.
+
+	If admin refuses (no number after a disconnect, a token Meta revoked, Meta down) those
+	template events are skipped and the page still moves on. Otherwise one refusal would
+	hold back every delivery status behind it. The next Refresh in the pane fetches them.
+	"""
+	frappe.db.savepoint(_REFRESH_SAVEPOINT)
+	try:
+		refresh_templates()
+	except JarvisError:
+		frappe.db.rollback(save_point=_REFRESH_SAVEPOINT)
+		frappe.log_error(title="whatsapp sync: template refresh refused, events skipped")
 
 
 def _apply(item: dict) -> bool:
