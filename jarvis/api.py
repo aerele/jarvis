@@ -1448,6 +1448,7 @@ def _dispatch_from_session(
 					_agent_read_time_limit(tool),
 					_report_snapshots.agent_reload_scope(),
 				):
+					publish_computer_step_args(tool, parsed_args, conv, tool_call_id)
 					result = _run_tool(tool, parsed_args, conversation=conv)
 				run_ms = int((time.monotonic() - started_ms) * 1000)
 			except Exception as exc:
@@ -2481,6 +2482,80 @@ def _maybe_attach_artifact(conv_name: str, user: str, result: dict) -> None:
 		user,
 		{"kind": "canvas", "conversation_id": conv_name, "message_id": msg_name, "items": items},
 	)
+
+
+_COMPUTER_STEP_TOOLS = frozenset(
+	{
+		"computer_open",
+		"computer_browse",
+		"computer_look",
+		"computer_act",
+		"computer_screenshot",
+		"computer_shell",
+		"computer_file",
+		"computer_save",
+		"computer_close",
+	}
+)
+
+
+def _computer_step_args(tool: str, args) -> dict:
+	"""The few args of a computer step that are safe to show as a status line:
+	the action, a plain key word (Enter, Tab) and the bare host. Never text, value,
+	ref, selector, command, path or a URL path/query."""
+	from urllib.parse import urlsplit
+
+	if not isinstance(args, dict):
+		return {}
+	safe: dict = {}
+	if tool == "computer_act":
+		action = args.get("action")
+		if isinstance(action, str) and re.fullmatch(r"[A-Za-z_]{1,24}", action):
+			safe["action"] = action
+		key = args.get("key")
+		if isinstance(key, str) and re.fullmatch(r"[A-Za-z]{1,12}", key):
+			safe["key"] = key
+	if tool == "computer_browse":
+		raw = args.get("url") or args.get("host")
+		if isinstance(raw, str) and raw.strip():
+			raw = raw.strip()
+			try:
+				host = urlsplit(raw if "//" in raw else f"//{raw}").hostname
+			except ValueError:
+				host = None
+			if host and re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host):
+				safe["host"] = host.lower()
+	return safe
+
+
+def publish_computer_step_args(tool: str, args, conversation: str | None, tool_call_id: str | None = None) -> None:
+	"""Tell the chat which computer step is starting (the live ``tool:start`` event
+	carries no args). Best effort: it can never fail the tool."""
+	try:
+		name = str(tool or "").removeprefix("jarvis__")
+		if name not in _COMPUTER_STEP_TOOLS or not conversation:
+			return
+		from jarvis.chat.collaboration_realtime import is_shared
+		from jarvis.tools import _private_output
+
+		owner = frappe.db.get_value("Jarvis Conversation", conversation, "owner")
+		if not owner:
+			return
+		payload = {
+			"kind": "tool:args",
+			"conversation_id": conversation,
+			"tool_name": name,
+			"tool_call_id": _private_output.safe_tool_call_id(tool_call_id),
+			"args": _computer_step_args(name, args),
+		}
+		if is_shared(conversation):
+			from jarvis.chat.events import publish_to_user
+
+			publish_to_user(owner, payload)
+		else:
+			frappe.publish_realtime("jarvis:event", payload, user=owner)
+	except Exception:
+		frappe.log_error(title="jarvis: computer step args publish failed")
 
 
 def publish_realtime_tool_result(

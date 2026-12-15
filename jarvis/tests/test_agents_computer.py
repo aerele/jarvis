@@ -3070,3 +3070,27 @@ class TestSearchSite(ComputerCase):
 			entry = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)
 		self.assertIn("open https://www.google.com/search?q=", entry["body"])
 		self.assertNotIn("open https://www.bing.com", entry["body"])
+
+
+class TestComputerStepArgsEvent(ComputerCase):
+	def _payload(self, tool, args):
+		with (
+			patch.object(api.frappe.db, "get_value", return_value=OWNER),
+			patch("jarvis.chat.collaboration_realtime.is_shared", return_value=False),
+			patch.object(api.frappe, "publish_realtime") as pub,
+		):
+			api.publish_computer_step_args(tool, args, "CONV-1", "call-1")
+		self.assertEqual(pub.call_count, 1)
+		self.assertEqual(pub.call_args.kwargs["user"], OWNER)
+		return pub.call_args.args[1]
+
+	def test_act_carries_the_action_but_never_the_typed_text_or_ref(self):
+		payload = self._payload("computer_act", {"action": "type", "ref": "e94", "text": "secret123"})
+		self.assertEqual(payload["kind"], "tool:args")
+		self.assertEqual(payload["args"], {"action": "type"})
+		self.assertNotIn("secret123", json.dumps(payload))
+		self.assertNotIn("e94", json.dumps(payload))
+
+	def test_browse_carries_only_the_host(self):
+		payload = self._payload("computer_browse", {"url": "https://insider.frappe.cloud/app/timesheet?x=1"})
+		self.assertEqual(payload["args"], {"host": "insider.frappe.cloud"})

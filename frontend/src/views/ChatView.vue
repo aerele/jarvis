@@ -4711,6 +4711,7 @@ import { canSelectFileBoxSource } from "@/lib/fileboxSourceOwner";
 import {
 	activityItems,
 	addStep,
+	applyToolArgs,
 	candidateAfterDelta,
 	foldedHead,
 	hasSavedModelTools,
@@ -13195,6 +13196,13 @@ function onEvent(p) {
 			nextTick(() => {
 				if (chatViewIsCurrent(eventView)) scrollBottomIfPinned();
 			});
+			break;
+		}
+		case "tool:args": {
+			// The few safe args of a computer step (action, key word, host), so the
+			// status line can say "Pressing Enter" instead of "Using the page".
+			if (toolEventIsStale(p)) break;
+			activeTools.value = applyToolArgs(activeTools.value, p);
 			break;
 		}
 		case "tool:end": {
