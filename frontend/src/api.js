@@ -515,6 +515,12 @@ export async function sendMessage(
 	return call("jarvis.chat.api.send_message", args);
 }
 
+// Steer: add a text message to the reply that is running now. Returns
+// {ok, message, reply_seq}, or {ok: false, reason}; reason "not_running" means no
+// reply is running, so send the text as a normal message instead.
+export const steerMessage = (conversation, text) =>
+	call("jarvis.chat.api.steer_message", { conversation, text });
+
 // Actually abort a running turn (agent chat.abort) — best-effort; on failure
 // the UI stop stands and the turn finishes server-side.
 export async function stopRun(conversation, runId) {
