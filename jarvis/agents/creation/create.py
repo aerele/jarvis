@@ -243,13 +243,18 @@ def _day_section(day_text: str, room: int) -> list[str]:
 	return [head + text] if text else []
 
 
+def _job_word(t) -> str:
+	"""A step's name in the brief; an "ask" step says so, so the agent asks before it acts."""
+	return _("{0} (ask first)").format(t.action) if t.agent_may == "ask" else t.action
+
+
 def brief(parts: list, answers: dict, day_text: str = "") -> str:
 	"""A blank start's brief (an empty template, M-161 Q5): her day in her words, the job from the
 	work parts, never-dos from her answers. Person-free: names, approvers and evidence stay in her
 	profile (M-114); the day text is the one thing of hers that goes in, and only what she wrote."""
 	job, look_up = [], []
 	for p in parts:
-		helps = [t.action for t in p.transitions if t.agent_may != "never"]
+		helps = [_job_word(t) for t in p.transitions if t.agent_may != "never"]
 		if helps:
 			job.append(f"- {p.title}: " + ", ".join(helps))
 		else:

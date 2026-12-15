@@ -473,7 +473,7 @@ def _ensure_part(user: str, doctype: str, activity: dict) -> str:
 
 def _prime_flow(part, user: str) -> None:
 	"""Read the DocType's flow into the part. Every step starts as "never" (the agent does
-	nothing until she says so) and shows in the timeline with its chooser. Rows she already
+	nothing until she says so), except submit, cancel and approve, which start as "ask" and shows in the timeline with its chooser. Rows she already
 	answered stay as they are."""
 	flows.overlay_transitions(part, flows.read_flow(part.doctype_name))
 	_ensure_nodes(part)

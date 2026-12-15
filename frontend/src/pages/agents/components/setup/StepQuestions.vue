@@ -66,7 +66,6 @@ const emit = defineEmits(["save", "invalid", "look"]);
 
 const TEAL = AVATAR_COLORS.find((c) => c.label === "Teal").value; // the default face colour
 const DEFAULT_NEVER = [
-	"Approve, submit or cancel a document",
 	"Make a payment final",
 	"Email anyone outside the company without asking you",
 ];

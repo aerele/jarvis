@@ -96,6 +96,29 @@ class TestReadFlow(FrappeTestCase):
 		frappe.cache.hdel("workflow", "ToDo")
 
 
+class TestDefaultAgentMay(FrappeTestCase):
+	def test_a_fresh_flow_starts_submit_and_cancel_as_ask_and_other_steps_as_never(self):
+		"""Submit and Cancel defaulted to never, which put them on the agent's Never list. They must
+		start as "ask"; a plain Save or Reject must still start as never."""
+		flow = {
+			"source": "docstatus",
+			"workflow": None,
+			"transitions": [
+				flows._transition("Draft", "Submit", "Submitted"),
+				flows._transition("Submitted", "Cancel", "Cancelled"),
+				flows._transition("Pending", "Approve", "Approved"),
+				flows._transition("Pending", "Reject", "Rejected"),
+				flows._transition("Saved", "Save", "Saved"),
+			],
+		}
+		part = frappe.new_doc("Jarvis Work Part")
+		flows.overlay_transitions(part, flow)
+		self.assertEqual(
+			{r.action: r.agent_may for r in part.transitions},
+			{"Submit": "ask", "Cancel": "ask", "Approve": "ask", "Reject": "never", "Save": "never"},
+		)
+
+
 class TestOverlay(FrappeTestCase):
 	FLOW = {
 		"source": "docstatus",
@@ -114,7 +137,7 @@ class TestOverlay(FrappeTestCase):
 		kept = rows["Draft|Submit|Submitted"]
 		self.assertEqual((kept.who, kept.agent_may, kept.approver), ("clerk@example.com", "prepare", "boss@example.com"))
 		new = rows["Submitted|Cancel|Cancelled"]
-		self.assertEqual((new.agent_may, new.readiness, new.who or ""), ("never", "missing", ""))
+		self.assertEqual((new.agent_may, new.readiness, new.who or ""), ("ask", "missing", ""))
 		self.assertEqual(part.status, "confirmed")
 		self.assertEqual(part.flow_source, "docstatus")
 
