@@ -11957,6 +11957,12 @@ function flushHeld() {
 	const held = heldMessage.value;
 	heldMessage.value = null;
 	if (!held || held.conversation !== currentId.value) return;
+	// Through the box when it is empty: a send that is then refused (a hold, a gate) leaves the
+	// text in the box instead of losing it.
+	if (!input.value.trim()) {
+		input.value = held.text;
+		return send();
+	}
 	return send(held.text);
 }
 

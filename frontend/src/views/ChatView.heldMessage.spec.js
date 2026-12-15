@@ -86,12 +86,23 @@ describe("held message", () => {
 		expect(h.state.send).not.toHaveBeenCalled();
 	});
 
-	it("goes through the normal send when the reply ends", () => {
+	it("goes through the box and the normal send when the reply ends", () => {
+		// Break caught: a held send that is then refused loses the text (it must sit in the box).
 		const h = harness();
 		h.holdMessage();
 		h.flushHeld();
-		expect(h.state.send).toHaveBeenCalledWith("also do X");
+		expect(h.state.input.value).toBe("also do X");
+		expect(h.state.send).toHaveBeenCalledWith();
 		expect(h.heldMessage.value).toBeNull();
+	});
+
+	it("sends the held text directly when the person typed something new meanwhile", () => {
+		const h = harness();
+		h.holdMessage();
+		h.state.input.value = "a newer draft";
+		h.flushHeld();
+		expect(h.state.send).toHaveBeenCalledWith("also do X");
+		expect(h.state.input.value).toBe("a newer draft");
 	});
 
 	it("is dropped, not sent, when the conversation changed", () => {
