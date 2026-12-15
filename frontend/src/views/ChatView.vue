@@ -1825,6 +1825,33 @@
 								/>
 							</template>
 						</Message>
+						<!-- "You stopped this reply." is an event row (icon, words, time) like the
+						     receipts, under the reply, not a line inside its steps box. Shown
+						     exactly when the folded head carries the stopped sub-line. -->
+						<div
+							v-if="boxViewByMsg[m.name]?.head?.subline"
+							class="jv-stopped"
+							data-stopped-note
+							role="status"
+						>
+							<svg
+								class="jv-stopped-ico"
+								width="14"
+								height="14"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.7"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								aria-hidden="true"
+							>
+								<circle cx="12" cy="12" r="10" />
+								<path d="m15 9-6 6M9 9l6 6" />
+							</svg>
+							<span class="jv-stopped-text">{{ boxViewByMsg[m.name].head.subline }}</span>
+							<span v-if="msgTime(m)" class="jv-stopped-time">{{ msgTime(m) }}</span>
+						</div>
 						<!-- a File Box file's open questions, right after the reply whose turn
 						     filed them (also on the Approval Board) -->
 						<FileBoxWaits
@@ -15867,10 +15894,10 @@ onUnmounted(() => {
    !important. The "Connect phone" QR flow ships people straight here. */
 @media (max-width: 640px) {
 	.jv-thread-inner {
-		padding: 22px 16px 28px !important;
+		padding: 22px 12px 28px !important;
 	}
 	.jv-composer-wrap {
-		padding: 10px 14px 14px !important;
+		padding: 10px 12px 14px !important;
 	}
 	.jv-greeting-banner {
 		padding: 10px 14px 0 !important;
@@ -18208,6 +18235,30 @@ onUnmounted(() => {
    stays. User bubbles, day dividers and the full-width banners are not listed on purpose. */
 .jv-thread-inner > :is(.jv-receipt, .jv-toolfail, .jv-action, .jv-tool-draft, .jv-fbw, .jv-rrc) {
 	margin-left: var(--jv-reply-indent);
+}
+/* The stopped-reply event row: one plain line, as a receipt (ReceiptChip .jv-receipt). */
+.jv-stopped {
+	margin-left: var(--jv-reply-indent);
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	font-size: 13px;
+	line-height: 1.45;
+	color: var(--text);
+}
+.jv-stopped-ico {
+	flex: none;
+	color: var(--text-3);
+}
+.jv-stopped-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.jv-stopped-time {
+	margin-left: auto;
+	flex: none;
+	font-size: 12px;
+	color: var(--text-3);
 }
 /* The two lines that already carry a 14px left margin keep it on top of the indent. */
 .jv-thread-inner > :is(.jv-stack-hint, .jv-pending-older-note) {

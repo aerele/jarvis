@@ -24,7 +24,8 @@
     },
     "ignored": [],
     "dropped": [],
-    "continue": false
+    "continue": false,
+    "is_custom": false
    }
   }
  },
@@ -93,7 +94,8 @@
     },
     "ignored": [],
     "dropped": [],
-    "continue": false
+    "continue": false,
+    "is_custom": false
    }
   }
  },
@@ -124,7 +126,8 @@
      "colour"
     ],
     "dropped": [],
-    "continue": false
+    "continue": false,
+    "is_custom": false
    }
   }
  },
@@ -154,7 +157,8 @@
     },
     "ignored": [],
     "dropped": [],
-    "continue": false
+    "continue": false,
+    "is_custom": false
    }
   }
  },
@@ -249,7 +253,8 @@
      "time_logs.hrs_worked"
     ],
     "dropped": [],
-    "continue": false
+    "continue": false,
+    "is_custom": false
    }
   }
  },
@@ -285,7 +290,8 @@
     "values": "not an object",
     "ignored": [],
     "dropped": [],
-    "continue": false
+    "continue": false,
+    "is_custom": false
    }
   }
  }

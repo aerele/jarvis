@@ -226,8 +226,8 @@ defineExpose({ focusOpen });
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	background: var(--cta-bg);
-	color: var(--cta);
+	background: var(--surface-2);
+	color: var(--text-2);
 }
 .jv-gcard-txt {
 	flex: 1;
@@ -245,8 +245,8 @@ defineExpose({ focusOpen });
 	text-overflow: ellipsis;
 }
 .jv-gcard-sub {
-	font-size: 11.5px;
-	color: var(--text-3);
+	font-size: 12px;
+	color: var(--text-2);
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -263,11 +263,17 @@ defineExpose({ focusOpen });
 	cursor: pointer;
 	transition: opacity 0.12s;
 }
-.jv-gcard-btn,
 .jv-gcard-now {
 	background: var(--cta);
 	border: 1px solid var(--cta);
 	color: var(--cta-fg);
+}
+/* The Open button is the subtle kind (C-16): grey fill, normal ink. */
+.jv-gcard-btn {
+	background: var(--surface-2);
+	border: 1px solid transparent;
+	color: var(--text);
+	font-weight: 500;
 }
 .jv-gcard-btn:hover,
 .jv-gcard-now:hover {

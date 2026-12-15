@@ -93,8 +93,8 @@ async function connect() {
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	background: var(--cta-bg);
-	color: var(--cta);
+	background: var(--surface-2);
+	color: var(--text-2);
 }
 .jv-ccard-txt {
 	flex: 1;
@@ -109,8 +109,8 @@ async function connect() {
 	color: var(--text);
 }
 .jv-ccard-sub {
-	font-size: 11.5px;
-	color: var(--text-3);
+	font-size: 12px;
+	color: var(--text-2);
 }
 .jv-ccard-err {
 	color: var(--text-2);

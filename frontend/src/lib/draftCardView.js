@@ -323,6 +323,7 @@ const EMPTY = {
 	hint: "",
 	footer: "",
 	tag: "",
+	custom: false,
 	number: "",
 	message: "",
 	useLegacyCard: false,
@@ -399,6 +400,7 @@ function build(card, ctx) {
 		hint: ready ? hintOf(ctx, state) : "",
 		footer: state === "S3" ? "Editing" : state === "S13" ? "Jarvis is replying" : "",
 		tag: state === "S2" ? "Earlier" : "",
+		custom: draft.is_custom === true,
 		number: stackOf(ctx) ? `${ctx.position} of ${ctx.count}` : "",
 		message: "",
 	};
