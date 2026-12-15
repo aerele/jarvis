@@ -60,15 +60,50 @@ def activity(user: str, doctypes: list[str], days: int = WINDOW_DAYS) -> dict:
 	"""Per DocType she may read: what she made and changed in the window, and how it looks."""
 	since = add_days(now_datetime(), -days)
 	result: dict = {"days": days, "doctypes": {}, "skipped": []}
+	stamps: list = []
 	for dt in doctypes:
 		if not frappe.db.exists("DocType", dt) or not frappe.has_permission(dt, "read", user=user):
 			result["skipped"].append(dt)
 			continue
-		result["doctypes"][dt] = _activity_one(dt, user, since)
+		result["doctypes"][dt] = _activity_one(dt, user, since, stamps)
+	result["time"] = active_time([*stamps, *_own_log_stamps(user, since)])
 	return result
 
 
-def _activity_one(dt: str, user: str, since) -> dict:
+SLOT_MINUTES = 15
+# Her own trail in Frappe's logs: page visits, saves, logins. Read in system context (these
+# DocTypes are System Manager only), always filtered to her own rows.
+LOG_SOURCES = (("Route History", "user"), ("Version", "owner"), ("Activity Log", "user"))
+LOG_CAP = 20000
+
+
+def _own_log_stamps(user: str, since) -> list:
+	stamps: list = []
+	for dt, who in LOG_SOURCES:
+		if frappe.db.exists("DocType", dt):
+			stamps += frappe.get_all(
+				dt,
+				filters=[[who, "=", user], ["creation", ">=", since]],
+				pluck="creation",
+				limit_page_length=LOG_CAP,
+			)
+	return stamps
+
+
+def active_time(stamps: list) -> dict:
+	"""Rough time she spends in the ERP: every 15-minute slot with at least one action counts
+	as 15 minutes; the total is averaged over the days she did anything."""
+	slots: set = set()
+	for stamp in stamps:
+		at = get_datetime(stamp)
+		slots.add((at.date(), at.hour, at.minute // SLOT_MINUTES))
+	active_days = len({slot[0] for slot in slots})
+	if not active_days:
+		return {"active_days": 0, "minutes_per_day": 0}
+	return {"active_days": active_days, "minutes_per_day": round(len(slots) * SLOT_MINUTES / active_days)}
+
+
+def _activity_one(dt: str, user: str, since, stamps: list) -> dict:
 	meta = frappe.get_meta(dt)
 	made = [["owner", "=", user], ["creation", ">=", since]]
 	changed = [["modified_by", "=", user], ["owner", "!=", user], ["modified", ">=", since]]
@@ -96,6 +131,7 @@ def _activity_one(dt: str, user: str, since) -> dict:
 	)
 	for row in rows:
 		created = get_datetime(row.creation)
+		stamps.append(created)
 		out["weekday"][created.weekday()] += 1
 		out["hour"][created.hour] += 1
 	out["recent"] = [row.name for row in rows[:3]]

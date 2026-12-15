@@ -386,6 +386,30 @@ class TestProposeParts(CreationCase):
 		self.assertEqual(profile["activity"]["doctypes"]["Journal Entry"]["made"], 0)
 		self.assertIn("Accounts User", profile["org"]["roles"])
 
+	def test_time_in_erp_reads_only_her_own_trail_and_counts_15_minute_slots(self):
+		"""The logs are read in system context: another person's rows must never count."""
+		from frappe.utils import get_datetime
+
+		from jarvis.agents.creation import lookup
+
+		day = add_days(now_datetime(), -40).replace(hour=10, minute=0, second=0, microsecond=0)
+		mine, theirs = day.replace(minute=7), day.replace(minute=9)
+		for user, at in ((OWNER, mine), (OTHER, theirs)):
+			log = frappe.get_doc(
+				{"doctype": "Activity Log", "user": user, "subject": "t", "operation": "Login", "status": "Success"}
+			).insert(ignore_permissions=True)
+			frappe.db.set_value("Activity Log", log.name, "creation", at, update_modified=False)
+		stamps = [get_datetime(s) for s in lookup._own_log_stamps(OWNER, add_days(day, -1))]
+		self.assertIn(mine, stamps)
+		self.assertNotIn(theirs, stamps)
+		# day 1: 10:00 and 10:05 share a slot, 10:20 is a second; day 2: two slots. 4 x 15 min / 2 days.
+		other_day = add_days(day, 1)
+		got = lookup.active_time(
+			[day, day.replace(minute=5), day.replace(minute=20), other_day, other_day.replace(minute=40)]
+		)
+		self.assertEqual(got, {"active_days": 2, "minutes_per_day": 30})
+		self.assertEqual(lookup.active_time([]), {"active_days": 0, "minutes_per_day": 0})
+
 
 class TestMatchAndAddTo(CreationCase):
 	def made(self, key: str = "journal_entry", doctype: str = "Journal Entry", **setup_values):

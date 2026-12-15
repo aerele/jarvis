@@ -421,6 +421,7 @@ def _profile_view(user: str) -> dict:
 				dt: {k: (a or {}).get(k) or ({} if k == "top_parties" else 0) for k in ("made", "changed", "top_parties")}
 				for dt, a in (activity.get("doctypes") or {}).items()
 			},
+			"time": activity.get("time") or {},
 		},
 		"employee": org.get("employee") or {},
 		"managers": org.get("managers") or [],
