@@ -7,6 +7,8 @@ control. D3: a picture request after the close is a normal answer.
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import frappe
 
 from jarvis.agents import api_computer, computer
@@ -145,6 +147,34 @@ class TestSnapshotRaces(ControlCase):
 			check=check,
 			replayed=False,
 		)
+
+	def test_a_step_whose_row_a_save_job_wrote_meanwhile_still_gives_its_answer(self):
+		"""Breaks when the agent's page step is done but its answer fails with 1020, because the job that
+		puts the kept files back wrote the session row during the step."""
+		real = computer.pool_call
+
+		def pool_call(*args, **kwargs):
+			out = real(*args, **kwargs)
+			with other_connection() as other:
+				other.sql(
+					"UPDATE `tabJarvis Computer Session` SET last_used_at=NOW(6) - INTERVAL 1 SECOND"
+					" WHERE name=%s",
+					(self.row,),
+				)
+				other.commit()
+			return out
+
+		def scenario():
+			frappe.db.commit()  # the fixtures must be visible to the second connection
+			with snapshot_isolation_on(), _as(OWNER), patch.object(computer, "pool_call", pool_call):
+				return computer._act("look", "browser", {"action": "snapshot"}, "", ctx=self._ctx())
+
+		answer, failed = assert_fix_closes_race(self, scenario)
+		self.assertIsNone(failed)
+		self.assertTrue(answer)
+
+	def _ctx(self):
+		return computer._ctx(self.agent_row, OWNER, self.key)
 
 
 class TestIdempotent(ControlCase):
