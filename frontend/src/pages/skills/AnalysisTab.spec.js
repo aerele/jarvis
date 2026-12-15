@@ -136,13 +136,13 @@ describe("AnalysisTab", () => {
 		});
 		const w = mount(AnalysisTab);
 		await flushPromises();
-		await btn(w, "Show").trigger("click");
+		await btn(w, "Past runs").trigger("click");
 		await flushPromises();
 		expect(api.listLearningRuns).toHaveBeenCalled();
 		expect(w.text()).toContain("Site data");
 		expect(w.text()).toContain("Scheduled");
 		expect(w.text()).toContain("12");
-		await btn(w, "Hide").trigger("click");
+		await btn(w, "Back to settings").trigger("click");
 		expect(w.text()).not.toContain("Site data");
 	});
 

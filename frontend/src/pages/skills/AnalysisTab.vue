@@ -65,6 +65,15 @@
 						variant="subtle"
 						@click="candidatesHistory = !candidatesHistory"
 					/>
+					<Button
+						v-else-if="canAdmin"
+						class="ml-auto"
+						:label="section === 'runs' ? 'Back to settings' : 'Past runs'"
+						:icon-left="section === 'runs' ? 'arrow-left' : 'clock'"
+						variant="subtle"
+						:loading="runs.loading"
+						@click="toggleRuns"
+					/>
 				</div>
 				<div class="flex empty:hidden">
 					<SyncPill ref="syncPill" />
@@ -141,86 +150,75 @@
 					</div>
 				</section>
 
-				<!-- ══════════════ Past runs (on demand) ══════════════ -->
-				<section class="flex flex-col gap-3 border-t pt-6">
-					<div class="flex items-center justify-between">
-						<div class="text-base font-semibold text-ink-gray-9">Past runs</div>
-						<Button
-							variant="subtle"
-							:label="runsOpen ? 'Hide' : 'Show'"
-							:iconLeft="runsOpen ? 'chevron-up' : 'chevron-down'"
-							:loading="runs.loading"
-							@click="toggleRuns"
-						/>
-					</div>
-					<template v-if="runsOpen">
-						<div
-							v-if="!runs.loading && !runs.rows.length"
-							class="flex flex-col items-center gap-1 py-10 text-center"
-						>
-							<FeatherIcon name="activity" class="size-7.5 text-ink-gray-5" />
-							<span class="text-lg font-medium text-ink-gray-8">No runs yet</span>
-							<span class="text-p-base text-ink-gray-6"
-								>Use "Run analysis now" to find habits in your past
-								documents.</span
-							>
-						</div>
-						<ListView
-							v-else
-							class="!w-full"
-							:columns="RUN_COLUMNS"
-							:rows="runs.rows"
-							row-key="name"
-							:options="{
-								selectable: false,
-								resizeColumn: false,
-								showTooltip: true,
-							}"
-						>
-							<template #default>
-								<ListHeader>
-									<ListHeaderItem
-										v-for="c in RUN_COLUMNS"
-										:key="c.key"
-										:item="c"
-									/>
-								</ListHeader>
-								<ListRows />
-							</template>
-							<template #cell="{ column, row }">
-								<div class="text-base">
-									<Badge
-										v-if="column.key === 'status'"
-										variant="subtle"
-										:theme="runStatusTheme(row.status)"
-										:label="row.status || 'Unknown'"
-									/>
-									<span
-										v-else-if="column.key === 'started_at'"
-										class="text-ink-gray-7"
-										:title="row.started_at ? exactDate(row.started_at) : ''"
-										>{{ row.started_at ? timeAgo(row.started_at) : "" }}</span
-									>
-									<a
-										v-else-if="column.key === 'details'"
-										:href="deskUrl('Jarvis Pattern Run', row.name)"
-										target="_blank"
-										rel="noopener"
-										class="text-ink-gray-6 hover:underline"
-										>Details</a
-									>
-									<span v-else class="text-ink-gray-7">{{
-										row[column.key]
-									}}</span>
-								</div>
-							</template>
-						</ListView>
-					</template>
-				</section>
-
 				<!-- ══════════════ Learn from custom apps ══════════════ -->
-				<AppLearningCard ref="appLearningCard" class="border-t pt-6" />
+				<AppLearningCard ref="appLearningCard" />
 				</template>
+
+				<!-- ══════════════ Past runs (from the right-end button) ══════════════ -->
+				<section v-else-if="section === 'runs' && canAdmin" class="flex flex-col gap-3">
+					<div class="text-base font-semibold text-ink-gray-9">Past runs</div>
+					<div
+						v-if="!runs.loading && !runs.rows.length"
+						class="flex flex-col items-center gap-1 rounded-lg border border-dashed py-10 text-center"
+					>
+						<FeatherIcon name="activity" class="size-7.5 text-ink-gray-5" />
+						<span class="text-lg font-medium text-ink-gray-8">No runs yet</span>
+						<span class="text-p-base text-ink-gray-6"
+							>Use "Run analysis now" to find habits in your past
+							documents.</span
+						>
+					</div>
+					<ListView
+						v-else
+						class="!w-full"
+						:columns="RUN_COLUMNS"
+						:rows="runs.rows"
+						row-key="name"
+						:options="{
+							selectable: false,
+							resizeColumn: false,
+							showTooltip: true,
+						}"
+					>
+						<template #default>
+							<ListHeader>
+								<ListHeaderItem
+									v-for="c in RUN_COLUMNS"
+									:key="c.key"
+									:item="c"
+								/>
+							</ListHeader>
+							<ListRows />
+						</template>
+						<template #cell="{ column, row }">
+							<div class="text-base">
+								<Badge
+									v-if="column.key === 'status'"
+									variant="subtle"
+									:theme="runStatusTheme(row.status)"
+									:label="row.status || 'Unknown'"
+								/>
+								<span
+									v-else-if="column.key === 'started_at'"
+									class="text-ink-gray-7"
+									:title="row.started_at ? exactDate(row.started_at) : ''"
+									>{{ row.started_at ? timeAgo(row.started_at) : "" }}</span
+								>
+								<a
+									v-else-if="column.key === 'details'"
+									:href="deskUrl('Jarvis Pattern Run', row.name)"
+									target="_blank"
+									rel="noopener"
+									class="text-ink-gray-6 hover:underline"
+									>Details</a
+								>
+								<span v-else class="text-ink-gray-7">{{
+									row[column.key]
+								}}</span>
+							</div>
+						</template>
+					</ListView>
+				</section>
 
 				<SkillCandidates
 					v-else-if="section === 'candidates'"
@@ -318,8 +316,12 @@ async function loadRuns() {
 	}
 }
 function toggleRuns() {
-	runsOpen.value = !runsOpen.value;
-	if (runsOpen.value) loadRuns();
+	if (section.value === "runs") {
+		section.value = "settings";
+		return;
+	}
+	section.value = "runs";
+	loadRuns();
 }
 
 const settings = reactive({
@@ -421,7 +423,7 @@ function reloadAll() {
 		loadSettings();
 		// the header Refresh also refreshes the app-learning overview + run list
 		if (appLearningCard.value) appLearningCard.value.reload();
-		if (runsOpen.value) loadRuns();
+		if (section.value === "runs") loadRuns();
 	}
 	if (candidatesView.value && candidatesView.value.reload) candidatesView.value.reload();
 }
