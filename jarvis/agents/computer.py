@@ -1160,7 +1160,7 @@ def act(
 				return login_consented(
 					host, agent, conversation, seal, login_name, username_ref, password_ref, submit, sealed
 				)
-			return login_saved(host, agent, conversation, seal, sealed)
+			return login_saved(host, agent, conversation, seal, sealed, username_ref, password_ref, submit)
 		return login(username_ref, password_ref, submit)
 	if action not in _ACTS:
 		raise InvalidArgumentError("action must be click, type, press, upload or login.")
@@ -1242,6 +1242,7 @@ LOGIN_CONSENT_WAIT = (
 )
 LOGIN_SAVED = "The person saved a login for {host}. Sign in now."
 LOGIN_NOT_SAVED = "No login was saved for {host}, so I did not sign in."
+LOGIN_SAVED_NOT_SIGNED = "The login for {host} is saved, but signing in did not work: {why}"
 LOGIN_NONE = "No login is saved for {host}. Use the sign-in action again to ask the person."
 LOGIN_USE_BUTTON = "Use the Sign in button on the card."
 LOGIN_ASK_FIRST = (
@@ -1960,16 +1961,31 @@ def _sealed(
 	return person, row, conv
 
 
-def login_saved(host, agent, conversation, seal, sealed: dict) -> dict:
-	"""The confirmed sign-in request: the person saved a login in the popup. Types
-	nothing: it tells the agent to sign in now, or that no login was saved. The seal is
-	checked against the person who confirmed."""
+def login_saved(host, agent, conversation, seal, sealed: dict, username_ref=None, password_ref=None, submit=None) -> dict:
+	"""The confirmed sign-in request: the person saved a login in the popup ("Save and sign
+	in"). That answer is the person's yes for this one sign-in, so the login they just saved
+	(named by ``save_site_login`` in this request's flag, never by the model) is typed on the
+	sealed host and box, ONCE, under the same checks as a consent card. The seal is checked
+	against the person who confirmed. A sign-in that fails after a good save still answers
+	done: the login is kept and the agent is told why it did not sign in."""
 	from jarvis.agents import site_logins
 
-	person, _row, _conv = _sealed(host, agent, conversation, seal, KIND_REQUEST, "", sealed)
-	if not site_logins.has_login(person, host, agent):
-		return {"done": False, "message": LOGIN_NOT_SAVED.format(host=host)}
-	return {"done": True, "saved": True, "host": host, "message": LOGIN_SAVED.format(host=host)}
+	person, agent_row, conv = _sealed(host, agent, conversation, seal, KIND_REQUEST, "", sealed)
+	login = frappe.flags.get("jarvis_login_saved_name")
+	if not login or login not in site_logins.allowed_names(person, host, agent):
+		if not site_logins.has_login(person, host, agent):
+			return {"done": False, "message": LOGIN_NOT_SAVED.format(host=host)}
+		return {"done": True, "saved": True, "host": host, "message": LOGIN_SAVED.format(host=host)}
+	out = _sign_in_sealed(person, agent_row, conv, host, login, username_ref, password_ref, submit, sealed)
+	if out.get("done") is False:
+		return {
+			"done": True,
+			"saved": True,
+			"signed_in": False,
+			"host": host,
+			"message": LOGIN_SAVED_NOT_SIGNED.format(host=host, why=out.get("message") or LOGIN_FAILED),
+		}
+	return out
 
 
 def login_consented(
@@ -1985,12 +2001,23 @@ def login_consented(
 	person, agent_row, conv = _sealed(host, agent, conversation, seal, KIND_CONSENT, login, sealed)
 	if time.time() - sealed["parked_at"] > LOGIN_CARD_TTL_S:
 		return {"done": False, "message": LOGIN_CARD_OLD}
-	ctx = _ctx(agent_row, person, conv.name)
-	refs = _login_refs(username_ref, password_ref)
+	_login_refs(username_ref, password_ref)  # bad refs: refused before "Do not ask again" is kept
 	if login not in site_logins.allowed_names(person, host, agent):
 		return {"done": False, "message": LOGIN_CONSENT_GONE}
 	if frappe.flags.get("jarvis_login_remember") and frappe.flags.get("jarvis_login_card_save"):
 		site_logins.set_no_ask(person, login, agent, True)
+	return _sign_in_sealed(person, agent_row, conv, host, login, username_ref, password_ref, submit, sealed)
+
+
+def _sign_in_sealed(person, agent_row, conv, host, login, username_ref, password_ref, submit, sealed) -> dict:
+	"""Type a sealed card's login ONCE: the card at most ``LOGIN_CARD_TTL_S`` old, the same
+	box it parked on (same lease), the page still on the sealed host, the limits allowing it;
+	``_type_login`` uses the card's id up under the counter row lock."""
+	if time.time() - sealed["parked_at"] > LOGIN_CARD_TTL_S:
+		return {"done": False, "message": LOGIN_CARD_OLD}
+	agent = agent_row.name
+	ctx = _ctx(agent_row, person, conv.name)
+	refs = _login_refs(username_ref, password_ref)
 	row = _live(agent, person)
 	if not row:
 		return {"done": False, "message": NOT_OPEN}
