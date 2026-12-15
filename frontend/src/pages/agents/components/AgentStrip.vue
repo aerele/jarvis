@@ -4,7 +4,7 @@
 		     open one has a ring in its own colour; the row scrolls, "+" stays in view. -->
 		<div data-agent-scroll class="flex min-w-0 items-center gap-1.5 overflow-x-auto p-0.5">
 			<Tooltip
-				v-for="a in agents"
+				v-for="a in shown"
 				:key="a.name"
 				:text="
 					off(a)
@@ -43,6 +43,10 @@
 				</Button>
 			</Tooltip>
 		</div>
+		<!-- Phone: the open face and two more; the rest are one tap away under "+N". -->
+		<Dropdown v-if="rest.length" :options="restOptions" placement="bottom">
+			<Button data-agent-more class="shrink-0" variant="ghost" :label="`+${rest.length}`" />
+		</Dropdown>
 		<Tooltip :text="disabled && disabledReason ? disabledReason : 'New agent'">
 			<Button
 				data-new-agent
@@ -62,7 +66,9 @@
 // them; the open one has a ring in its own colour, "+" makes a new one. A turned-off agent
 // sleeps; an owner's draft has a small orange dot. The app sidebar
 // only links to the Agents page: it never lists the agents.
-import { Button, Tooltip } from "frappe-ui";
+import { computed } from "vue";
+import { Button, Dropdown, Tooltip } from "frappe-ui";
+import { useShellStore } from "@/stores/shell";
 import AgentAvatar from "./AgentAvatar.vue";
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
@@ -99,7 +105,7 @@ const DOT = {
 	class: "absolute -right-0.5 -top-0.5 size-2 rounded-full bg-surface-gray-7 ring-2 ring-surface-white",
 };
 
-defineProps({
+const props = defineProps({
 	agents: { type: Array, default: () => [] },
 	selected: { type: String, default: "" },
 	// row names of the agents with a reply the person has not looked at
@@ -108,4 +114,18 @@ defineProps({
 	disabledReason: { type: String, default: "" },
 });
 const emit = defineEmits(["select", "create"]);
+
+const shell = useShellStore();
+const PHONE_FACES = 3;
+// On a phone only PHONE_FACES show: the open agent first, then the next ones in order.
+const ordered = computed(() => {
+	const open = props.agents.find((a) => a.name === props.selected);
+	return open ? [open, ...props.agents.filter((a) => a !== open)] : props.agents;
+});
+const capped = computed(() => shell.mobile && props.agents.length > PHONE_FACES);
+const shown = computed(() => (capped.value ? ordered.value.slice(0, PHONE_FACES) : props.agents));
+const rest = computed(() => (capped.value ? ordered.value.slice(PHONE_FACES) : []));
+const restOptions = computed(() =>
+	rest.value.map((a) => ({ label: a.agent_name, onClick: () => emit("select", a.name) }))
+);
 </script>

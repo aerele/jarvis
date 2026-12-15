@@ -152,10 +152,11 @@ describe("StepsBox, folded mode", () => {
 		expect(w.find(".jv-steps-head-line").text()).toBe("2 tools · finishing");
 	});
 
-	it("shows the stopped subline on a second line", () => {
+	it("keeps the stopped note out of the box: ChatView draws it as an event row under the reply", () => {
 		const head = foldedHead({ seconds: 21, toolNames: ["get_doc", "query"], stopped: true });
+		expect(head.subline).toBe("You stopped this reply.");
 		const w = mount(StepsBox, { props: { view: { mode: "folded", head } } });
-		expect(w.find(".jv-steps-head-subline").text()).toBe("You stopped this reply.");
+		expect(w.text()).not.toContain("You stopped this reply.");
 	});
 
 	it("renders the details slot only when open and expandable", async () => {

@@ -54,6 +54,9 @@ function press(button) {
 		<template v-else>
 			<header class="dc-head">
 				<h3 class="dc-title">{{ view.title }}</h3>
+				<!-- A DocType made on this site. Plain span: this card is shared with the phone app,
+				     which has no frappe-ui (see the note at the top), so it copies .dc-tag. -->
+				<span v-if="view.custom" class="dc-tag dc-custom" data-custom>Custom</span>
 				<span v-if="view.tag" class="dc-tag">{{ view.tag }}</span>
 				<!-- A card in a stack: the number a typed "confirm N" selects it by. -->
 				<span v-if="view.number" class="dc-tag dc-num">{{ view.number }}</span>
@@ -323,6 +326,9 @@ function press(button) {
 	border-radius: 999px;
 	background: var(--dc-bg-soft);
 	color: var(--dc-muted);
+}
+.dc-custom {
+	border-color: transparent;
 }
 .dc-num {
 	margin-left: auto;

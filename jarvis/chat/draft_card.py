@@ -168,6 +168,7 @@ def payload_from(
 	child_has,
 	skip,
 	cont: bool = False,
+	is_custom: bool = False,
 ) -> dict:
 	"""The ``draft`` payload from plain inputs: ``title`` ("New {doctype}" / "{doctype}
 	{name}"; ``card["title"]`` keeps what the card always had), the call's ``values``,
@@ -207,6 +208,7 @@ def payload_from(
 		"ignored": ignored,
 		"dropped": dropped,
 		"continue": bool(cont),
+		"is_custom": bool(is_custom),
 	}
 
 
@@ -242,6 +244,14 @@ def _site_lookups(doctype: str):
 	return has_field, child_has
 
 
+def _is_custom(doctype: str) -> bool:
+	"""Whether ``doctype`` was made on this site (``DocType.custom``): the card shows a
+	"Custom" badge for it. One cached read."""
+	import frappe
+
+	return bool(frappe.get_cached_value("DocType", doctype, "custom"))
+
+
 def payload(tool: str, args: dict, would) -> dict:
 	"""The ``draft`` payload of a draft call, read as the write will STORE it
 	(``confirm_card._stored_args``) against the site's field list."""
@@ -263,6 +273,7 @@ def payload(tool: str, args: dict, would) -> dict:
 			child_has=child_has,
 			skip=skip,
 			cont=cont,
+			is_custom=_is_custom(doctype),
 		)
 	import frappe
 
@@ -278,6 +289,7 @@ def payload(tool: str, args: dict, would) -> dict:
 		child_has=child_has,
 		skip=skip,
 		cont=cont,
+		is_custom=_is_custom(doctype),
 	)
 
 

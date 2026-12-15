@@ -12,6 +12,16 @@ const draw = (id, ctx = {}) => mount(DraftCard, { props: { card: card(id), ctx }
 const labelled = (w, label) => w.findAll("button").find((b) => b.text() === label);
 
 describe("DraftCard", () => {
+	// Break: the Custom badge shows on every card, or never (draft.is_custom ignored).
+	it("shows the Custom badge only for a custom DocType", () => {
+		const base = card("create-simple");
+		const on = { ...base, draft: { ...base.draft, is_custom: true } };
+		expect(mount(DraftCard, { props: { card: on, ctx: {} } }).find("[data-custom]").text()).toBe(
+			"Custom"
+		);
+		expect(draw("create-simple").find("[data-custom]").exists()).toBe(false);
+	});
+
 	// Break: a button emits the wrong event, or twice.
 	it.each([
 		["Create", "create"],
