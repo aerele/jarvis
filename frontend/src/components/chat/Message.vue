@@ -951,6 +951,14 @@ const quoted = computed(() =>
 .jv-md-body.jv-md :deep(.jv-md-table tr:last-child td) {
 	border-bottom: 0;
 }
+/* Phone: cells keep their words on one line and the table scrolls sideways in its box,
+   instead of squeezing every column to a letter or two. */
+@media (max-width: 640px) {
+	.jv-md-body.jv-md :deep(.jv-md-table th),
+	.jv-md-body.jv-md :deep(.jv-md-table td) {
+		white-space: nowrap;
+	}
+}
 /* honor reduced-motion on the markdown body (moved from ChatView's shared
    reduced-motion block). */
 @media (prefers-reduced-motion: reduce) {

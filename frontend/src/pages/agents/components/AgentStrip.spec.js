@@ -158,4 +158,21 @@ describe("AgentStrip long names", () => {
 		const w3 = mount(AgentStrip, { props: { agents: [shared], selected: "d" } });
 		expect(w3.find("[data-draft-badge]").exists()).toBe(false);
 	});
+
+	// Break: a phone header with five faces overflows the row (clipped faces) instead of
+	// showing the open one, two more and "+N".
+	it("on a phone shows the open agent, two more and +N", async () => {
+		const { useShellStore } = await import("@/stores/shell");
+		const shell = useShellStore();
+		shell.mobile = true;
+		const agents = ["a", "b", "c", "d", "e"].map(agent);
+		const w = mount(AgentStrip, { props: { agents, selected: "d" } });
+		expect(w.findAll("[data-agent]").map((n) => n.attributes("data-agent"))).toEqual([
+			"d",
+			"a",
+			"b",
+		]);
+		expect(w.find("[data-agent-more]").exists()).toBe(true);
+		shell.mobile = false;
+	});
 });
