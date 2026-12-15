@@ -8,7 +8,6 @@ gone out, and sending it again could message the customer twice.
 import base64
 import json
 import re
-from contextlib import contextmanager
 
 import frappe
 from frappe import _
@@ -21,6 +20,7 @@ from jarvis.exceptions import (
 	AdminValidationError,
 )
 from jarvis.whatsapp import client, facts, mapping, sync
+from jarvis.whatsapp.db import committed
 from jarvis.whatsapp.facts import DOCTYPES
 from jarvis.whatsapp.numbers import BadNumber, to_whatsapp_number
 
@@ -260,21 +260,6 @@ def _after_refusal(message: str, exc: Exception) -> dict:
 
 def mark_sent(message: str, wamid: str) -> None:
 	frappe.db.set_value(MESSAGE_DT, message, {"status": "Sent", "wamid": wamid})
-
-
-@contextmanager
-def committed():
-	"""Commit what the block wrote, or roll all of it back if the block fails.
-
-	Used only where a row must outlive a throw that comes later in the same request: the
-	throw rolls the request back, and these rows are the record of what happened.
-	"""
-	try:
-		yield
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see the docstring
-	except Exception:
-		frappe.db.rollback()
-		raise
 
 
 def _components(values: list[str]) -> list[dict]:

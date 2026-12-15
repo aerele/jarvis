@@ -15,6 +15,7 @@ from frappe.utils import add_to_date, cint, convert_utc_to_system_timezone, get_
 from jarvis._redis_lock import redis_lock
 from jarvis.exceptions import JarvisError
 from jarvis.whatsapp import client, install, mapping
+from jarvis.whatsapp.db import committed
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 MESSAGE_DT = "Jarvis WhatsApp Message"
@@ -127,8 +128,9 @@ def _apply_page(page: dict) -> int:
 	before, after = _cursor(), int(page.get("next_seq") or 0)
 	if after <= before:
 		return len(items)  # nothing new: no write and no ack, which an idle minute would repeat
-	frappe.db.set_single_value(SETTINGS_DT, "cursor", after)
-	frappe.db.commit()  # the cursor and the changes must be saved before the ack  # nosemgrep: frappe-manual-commit
+	# The cursor and the page's changes must be saved before admin is told to drop the events.
+	with committed():
+		frappe.db.set_single_value(SETTINGS_DT, "cursor", after)
 	client.ack_events(after)
 	return len(items)
 
@@ -234,7 +236,6 @@ def _cursor() -> int:
 
 def _note(error: str) -> None:
 	frappe.db.set_single_value(SETTINGS_DT, {"last_pull_at": now_datetime(), "last_error": error})
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- background job end
 
 
 def _orphan_key(wamid: str) -> str:

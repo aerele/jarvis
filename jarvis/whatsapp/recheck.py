@@ -14,6 +14,7 @@ from frappe.utils import add_to_date, now_datetime
 
 from jarvis.exceptions import JarvisError
 from jarvis.whatsapp import client, send, sync
+from jarvis.whatsapp.db import committed
 
 MESSAGE_DT = "Jarvis WhatsApp Message"
 SETTINGS_DT = "Jarvis WhatsApp Settings"
@@ -52,7 +53,7 @@ def _recheck(message: str) -> None:
 		return
 	wamid = (reply or {}).get("wamid")
 	if wamid:
-		with send.committed():  # one settled row must not wait on the next one
+		with committed():  # one settled row must not wait on the next one
 			send.mark_sent(message, wamid)
 		sync.apply_orphan(wamid)
 
