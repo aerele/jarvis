@@ -32,6 +32,13 @@ MAX_JOB = 2000
 # The connector catalogue: the Settings pane, opened by its deep link (router relative,
 # like ``spa_route``).
 CATALOGUE_ROUTE = "/?settings=connectors"
+# What the model is told when the person must connect an app: a block the chat draws as a
+# Connect card (frontend ``lib/chatConnect.js``). It never gets an address or a settings path.
+CONNECT_HOW = (
+	"To ask the person to connect an app, end your reply with a jarvis-connect block, for example:\n"
+	'```jarvis-connect\n{"app": "gmail"}\n```\n'
+	"(the app key). Never write a link, a web address or a settings path."
+)
 # What ``update_agent`` accepts (Amendments 1). Anything else is refused.
 UPDATE_KEYS = frozenset(
 	{
@@ -331,6 +338,23 @@ def list_my_apps() -> dict:
 	user_agents.require_enabled()
 	apps = [{**app, "connected": True} for app in agent_apps.connected_apps()]
 	return _ok({"apps": apps, "catalogue_route": CATALOGUE_ROUTE})
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def connect_card(app: str) -> dict:
+	"""``data``: ``{app, label, connector, connected}`` for the chat's Connect card
+	(```jarvis-connect```). ``connector`` is the row the caller signs in against ("" when no
+	connector of that key is visible to them: the card then shows nothing). Read only; the
+	SPA starts the sign-in itself (``oauthSignin.signIn``), so no address leaves here."""
+	from jarvis.agents import agent_apps
+	from jarvis.agents.creation import plan
+
+	user_agents.require_enabled()
+	key = str(app or "").strip().lower()[:80]
+	link = plan.app_connect(key)
+	connected = any(a["key"] == key for a in agent_apps.connected_apps())
+	return _ok({**link, "connected": connected})
 
 
 @frappe.whitelist(methods=["POST"])

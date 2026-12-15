@@ -53,7 +53,7 @@ SWITCH_WORDS = {
 	"groups": "Answer in Telegram groups",
 }
 CHANGE_FIELDS = {"agent_name": "Name", "instructions": "Instructions", "model_ref": "Model"}
-CONNECT_LINK = api_agents.CATALOGUE_ROUTE
+CONNECT_HOW = api_agents.CONNECT_HOW
 OWNER_ONLY = "Only my owner can change my settings."
 NOT_HERE = "I can change my settings only in my own chat in Jarvis, with the person at the screen."
 CUSTOM_EXTRA = (
@@ -68,11 +68,11 @@ CHANGED = "My settings changed after the card was made, so nothing was done. Ask
 NOT_AN_APP = "You have no connected app by that name."
 # Amendments 34: the agent's own app list, changed from its chat with ``on`` / ``off`` ``apps``.
 APP_WHICH = "Say which app to add: {0}."
-APP_NONE_CONNECTED = "You have no connected apps yet. Connect one first: {0}"
+APP_NONE_CONNECTED = "You have no connected apps yet. Connect one first. {0}"
 APP_NONE_TO_ADD = (
-	"Every app you have connected is already on my list. To use another app, connect it first: {0}"
+	"Every app you have connected is already on my list. To use another app, connect it first. {0}"
 )
-APP_NOT_CONNECTED = "{0} is not one of your connected apps. Connect it first: {1}"
+APP_NOT_CONNECTED = "{0} is not one of your connected apps. Connect it first. {1}"
 APP_ALREADY = "{0} is already on my list."
 APP_NOT_LISTED = "{0} is not on my list."
 APPS_NOTE = (
@@ -83,7 +83,7 @@ CONNECT_ON_TELEGRAM = (
 	"Connecting an app needs the person's own sign-in in the browser. Open Jarvis to connect it."
 )
 CONNECT_NOTE = (
-	"Connecting an app needs your own sign-in, so only you can do it: open this link and pick the app."
+	"Connecting an app needs the person's own sign-in, so only they can do it, with a Connect button. " + CONNECT_HOW
 )
 
 
@@ -135,7 +135,7 @@ def run(args: dict) -> dict:
 		if context is not None and context.get("channel"):
 			# Telegram (owner, 2026-12-02): connecting needs the person's own sign-in in the browser.
 			return {"note": CONNECT_ON_TELEGRAM}
-		return {"link": CONNECT_LINK, "note": CONNECT_NOTE}
+		return {"note": CONNECT_NOTE}
 	if action == "disconnect":
 		return disconnect(user, args.get("app"))
 	_require_owner(agent, user)
@@ -174,10 +174,10 @@ def show(agent: str, user: str) -> dict:
 
 
 def apps(agent: str, user: str) -> dict:
-	"""The agent's own list, which of the PERSON's connected apps it does not have, and the
-	link to connect more. A legacy Custom agent has its owner's picked actions instead."""
+	"""The agent's own list, which of the PERSON's connected apps it does not have, and how to
+	ask them to connect more. A legacy Custom agent has its owner's picked actions instead."""
 	if agent_apps.agent_scope(agent) is None:
-		return {"custom": CUSTOM_EXTRA, "connect_link": CONNECT_LINK, "note": CONNECT_NOTE}
+		return {"custom": CUSTOM_EXTRA, "note": CONNECT_NOTE}
 	connected = agent_apps.connected_apps()
 	ready = {a["key"] for a in connected}
 	listed = agent_apps.keys(agent)
@@ -185,7 +185,6 @@ def apps(agent: str, user: str) -> dict:
 	return {
 		"my_apps": [{"app": names[k], "connected_for_you": k in ready} for k in listed],
 		"your_apps_not_on_my_list": [a["label"] for a in connected if a["key"] not in listed],
-		"connect_link": CONNECT_LINK,
 		"note": f"{APPS_NOTE} {CONNECT_NOTE}",
 	}
 
@@ -216,13 +215,13 @@ def _app_to_add(agent: str, ref) -> tuple[str, str]:
 	addable = {k: v for k, v in connected.items() if k not in listed}
 	if not str(ref or "").strip():
 		if not connected:
-			frappe.throw(_(APP_NONE_CONNECTED).format(CONNECT_LINK))
+			frappe.throw(_(APP_NONE_CONNECTED).format(CONNECT_HOW))
 		if not addable:
-			frappe.throw(_(APP_NONE_TO_ADD).format(CONNECT_LINK))
+			frappe.throw(_(APP_NONE_TO_ADD).format(CONNECT_HOW))
 		frappe.throw(_(APP_WHICH).format(", ".join(addable.values())))
 	key = _match(ref, connected)
 	if key is None:
-		frappe.throw(_(APP_NOT_CONNECTED).format(str(ref)[:80], CONNECT_LINK))
+		frappe.throw(_(APP_NOT_CONNECTED).format(str(ref)[:80], CONNECT_HOW))
 	if key in listed:
 		frappe.throw(_(APP_ALREADY).format(connected[key]))
 	return key, connected[key]

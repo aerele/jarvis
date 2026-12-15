@@ -225,13 +225,15 @@ class TestInterviewReuseAppsFeatures(base.BuilderCase):
 			apps["not_ready"],
 			[{"key": "afbslack", "label": "Slack", "why": builder.NOT_READY_WORDS["not_signed_in"]}],
 		)
-		self.assertEqual(apps["connect_link"], builder.connect_link())
+		self.assertEqual(apps["how_to_connect"], builder.CONNECT_HOW)
+		self.assertNotIn("settings=connectors", json.dumps(apps))
 		self.assertEqual(apps["can_add"], list(catalog.preset_names())[: builder.MAX_CHOICES])
 
-	def test_the_connect_link_is_a_full_address_the_chat_makes_a_link(self):
-		link = builder.connect_link()
-		self.assertTrue(link.startswith(("http://", "https://")), link)
-		self.assertTrue(link.endswith("/jarvis/?settings=connectors"), link)
+	def test_the_model_is_told_to_use_a_connect_block_never_an_address(self):
+		how = builder.CONNECT_HOW
+		self.assertIn("```jarvis-connect", how)
+		self.assertNotIn("http", how)
+		self.assertNotIn("settings=", how)
 
 	def test_the_interview_answers_when_the_connectors_cannot_be_read(self):
 		with patch(
@@ -239,7 +241,7 @@ class TestInterviewReuseAppsFeatures(base.BuilderCase):
 		):
 			out = self.tool("propose_agent")
 		self.assertEqual(out["apps"]["not_ready"], [])
-		self.assertEqual(out["apps"]["connect_link"], builder.connect_link())
+		self.assertEqual(out["apps"]["how_to_connect"], builder.CONNECT_HOW)
 
 
 class TestFeaturesOnTheCard(base.CardCase):
@@ -318,12 +320,12 @@ class TestFeaturesOnTheCard(base.CardCase):
 
 	def test_an_app_not_connected_comes_back_with_where_to_connect_it(self):
 		"""BLD-4: the connector is visible but its test never passed, so the person cannot use
-		it yet: the draft is valid and ``connect`` names it with the link."""
+		it yet: the draft is valid and ``connect`` names it."""
 		self.connector("afbgmail", actions=("send",))
 		out = self.tool("propose_agent", agent_name="Mailer", apps=["afbgmail"])
 		self.assertTrue(out["valid"], out)
 		self.assertEqual(
-			out["connect"], [{"key": "afbgmail", "label": "AF afbgmail", "link": builder.connect_link()}]
+			out["connect"], [{"key": "afbgmail", "label": "AF afbgmail"}]
 		)
 		self.assertIn("Apps: AF afbgmail", out["preview"])
 		ready = [{"connector": "x", "key": "afbgmail", "label": "AF afbgmail"}]

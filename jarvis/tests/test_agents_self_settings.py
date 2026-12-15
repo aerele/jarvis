@@ -42,10 +42,12 @@ class TestReadsAndLinks(SettingsCase):
 		self.assertTrue(r["data"]["switches"]["routines"])
 		r, token, _c = self.settings({"action": "apps"}, conv=conv)
 		self.assertTrue(r["ok"], r)
-		self.assertEqual(r["data"]["connect_link"], self_settings.CONNECT_LINK)
+		self.assertNotIn("/?settings", json.dumps(r["data"]))
+		self.assertIn("jarvis-connect", r["data"]["note"])
 		r, token, _c = self.settings({"action": "connect"}, conv=conv)
-		self.assertEqual(r["data"]["link"], self_settings.CONNECT_LINK)
-		self.assertIn("only you can do it", r["data"]["note"])
+		self.assertNotIn("/?settings", json.dumps(r["data"]))
+		self.assertIn("jarvis-connect", r["data"]["note"])
+		self.assertIn("own sign-in", r["data"]["note"])
 
 	def test_a_shared_person_sees_less(self):
 		conv = self.thread(OTHER)

@@ -56,8 +56,10 @@ long.
 ## Apps and other features
 
 An app in `apps.connected` goes on the agent with `apps=["<key>"]`. An app the job
-needs that is not connected gets one line, "Gmail is not connected. [Connect
-Gmail](<apps.connect_link>)", and I offer to go on without it, then check again.
+needs that is not connected gets one line, "Gmail is not connected.", then a
+`jarvis-connect` block with its key (`apps.how_to_connect` shows how; the chat
+draws a Connect button). I never write a link. I offer to go on without it, then
+check again.
 
 `features` lists what an agent can have, its default, where it is set and its
 cue. I suggest one only when the person's words match its cue, never a list of

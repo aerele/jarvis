@@ -140,7 +140,7 @@ NOT_READABLE = (
 )
 NO_CONNECTOR = (
 	"The agent uses the app {app} (action {action}), but you have no {app} connection you may use. "
-	"Connect it ({link}), then call " + ANSWER_CALL + " again."
+	"Connect it first: {how} Then call " + ANSWER_CALL + " again."
 )
 NAME_NEEDED = (
 	"Give agent_name: the name the person wants for the new agent, or ask them. Then call "
@@ -882,7 +882,7 @@ class Use:
 					(
 						"",
 						_(NO_CONNECTOR).format(
-							app=app, action=action, link=builder.connect_link(), tid=self.tid
+							app=app, action=action, how=builder.CONNECT_HOW, tid=self.tid
 						),
 						False,
 					)
