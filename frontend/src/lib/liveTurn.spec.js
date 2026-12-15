@@ -418,6 +418,19 @@ describe("live box, plain turns", () => {
 		expect(box.announce).toBe("Thinking");
 	});
 
+	it("a running tool is the heading when there is no narration, with no Thinking above it", () => {
+		const box = liveBox({
+			activeTools: [{ name: "jarvis__computer_act", status: "running" }],
+			toolPhrase: "Clicking on the page\u2026",
+			elapsed: "8s",
+			idleText: "Thinking",
+		});
+		expect(box.rows).toEqual([{ text: "Clicking on the page\u2026", state: "current", sub: "8s" }]);
+		expect(liveBox({ toolPhrase: "Clicking on the page\u2026", showDetail: false }).rows[0].text).toBe(
+			"Thinking"
+		);
+	});
+
 	it("done steps are muted and the newest is current, with one sub-line", () => {
 		const box = liveBox({
 			steps: stepsFromTexts([S1, S2, S3]),

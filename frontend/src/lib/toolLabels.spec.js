@@ -95,20 +95,29 @@ describe("the open-computer receipt", () => {
 	});
 });
 
-describe("stepLabelFor reads the arguments of a finished row", () => {
-	it("a computer_act sign-in reads Signing in, any other act keeps its table label", () => {
-		expect(stepLabelFor("computer_act", { action: "login" })).toBe("Signing in");
-		expect(stepLabelFor("jarvis__computer_act", { action: "login", submit: true })).toBe(
-			"Signing in"
-		);
-		expect(stepLabelFor("computer_act", { action: "click", ref: "e1" })).toBe(
-			stepLabel("computer_act")
-		);
-		expect(stepLabelFor("computer_act", null)).toBe(stepLabel("computer_act"));
-		expect(stepLabelFor("computer_look", { action: "login" })).toBe(
-			stepLabel("computer_look")
-		);
-		expect(stepLabel("computer_act")).not.toBe("Signing in");
+describe("stepLabelFor reads the arguments of a computer row", () => {
+	const cases = [
+		["computer_browse", { host: "insider.frappe.cloud" }, "Opening insider.frappe.cloud"],
+		["computer_browse", { url: "https://a.example.com/x?y=1" }, "Opening a.example.com"],
+		["computer_browse", {}, "Opening a web page"],
+		["computer_look", {}, "Reading the page"],
+		["computer_screenshot", {}, "Checking the screen"],
+		["computer_act", { action: "click", ref: "e94" }, "Clicking on the page"],
+		["computer_act", { action: "type", ref: "e7", text: "hunter2" }, "Typing in a field"],
+		["jarvis__computer_act", { action: "press", key: "Enter" }, "Pressing Enter"],
+		["computer_act", { action: "press", key: "Tab" }, "Pressing Tab"],
+		["computer_act", { action: "press", key: "a secret phrase" }, "Pressing a key"],
+		["computer_act", { action: "login", submit: true }, "Signing in"],
+		["computer_act", { action: "upload", ref: "e3" }, "Attaching a file"],
+		["computer_act", { action: "select", ref: "e4" }, "Choosing an option"],
+		["computer_act", { action: "wiggle" }, "Using the page"],
+		["computer_act", null, "Using the page"],
+		["computer_shell", { cmd: "ls" }, "Running a command on the computer"],
+	];
+	it.each(cases)("%s %j reads %s, never a ref or typed text", (tool, args, words) => {
+		expect(stepLabelFor(tool, args)).toBe(words);
+		expect(workingLine(tool, { args })).toBe(`${words}\u2026`);
+		expect(words).not.toMatch(/\be\d+\b|hunter2|secret|[\u2013\u2014]/);
 	});
 });
 

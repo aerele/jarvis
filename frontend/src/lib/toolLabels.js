@@ -114,14 +114,55 @@ export function stepLabel(tool) {
 	return Object.prototype.hasOwnProperty.call(STEP_LABELS, id) ? STEP_LABELS[id] : GENERIC_STEP;
 }
 
-// The label of a finished tool row, which may read its arguments: a computer_act row with
-// action "login" is the sign-in step. Every other row keeps its table label.
-export function stepLabelFor(tool, args) {
-	const id = String(tool || "").replace(/^jarvis__/, "");
-	if (id === "computer_act" && args && typeof args === "object" && args.action === "login") {
-		return "Signing in";
+// The host of a browse call, from args.host or the hostname of args.url; "" when neither is there.
+function browseHost(args) {
+	if (typeof args.host === "string" && args.host.trim()) return args.host.trim();
+	if (typeof args.url !== "string" || !args.url.trim()) return "";
+	try {
+		return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(args.url) ? args.url : `https://${args.url}`)
+			.hostname;
+	} catch (e) {
+		return "";
 	}
-	return stepLabel(tool);
+}
+
+// Press words: a key name that is plain letters or digits only, so nothing typed leaks in.
+function pressPhrase(key) {
+	return typeof key === "string" && /^[A-Za-z][A-Za-z0-9]{0,14}$/.test(key.trim())
+		? `Pressing ${key.trim()}`
+		: "Pressing a key";
+}
+
+const ACT_PHRASES = {
+	click: "Clicking on the page",
+	type: "Typing in a field",
+	login: "Signing in",
+	upload: "Attaching a file",
+	select: "Choosing an option",
+};
+
+// The specific step of a computer tool, read from its arguments. Never shows a ref or typed text.
+// "" for a tool that has no specific phrase.
+export function computerStepPhrase(tool, args) {
+	const id = String(tool || "").replace(/^jarvis__/, "");
+	const a = args && typeof args === "object" ? args : {};
+	if (id === "computer_browse") {
+		const host = browseHost(a);
+		return host ? `Opening ${host}` : "Opening a web page";
+	}
+	if (id === "computer_look") return "Reading the page";
+	if (id === "computer_screenshot") return "Checking the screen";
+	if (id === "computer_act") {
+		if (a.action === "press") return pressPhrase(a.key);
+		return ACT_PHRASES[a.action] || "Using the page";
+	}
+	return "";
+}
+
+// The label of a finished tool row, which may read its arguments: a computer tool says its
+// real step. Every other row keeps its table label.
+export function stepLabelFor(tool, args) {
+	return computerStepPhrase(tool, args) || stepLabel(tool);
 }
 
 // The live "working" line (BASE-3 moment 1): ONE line of words made by code, never model text.
