@@ -3357,6 +3357,9 @@ def steer_message(conversation: str, text: str = "", attachments: str | None = N
 	reply = _steerable_reply(conversation)
 	if not reply:
 		return {"ok": False, "reason": "not_running"}
+	# A failed hand-off undoes only the steer's own writes (the row, the seq move), not the
+	# rest of the request.
+	frappe.db.savepoint("jarvis_steer")
 	seq = _next_seq(conversation)
 	m = frappe.qb.DocType(MSG)
 	frappe.qb.update(m).set(m.seq, seq + 1).where(m.name == reply["name"]).run()
@@ -3395,7 +3398,7 @@ def steer_message(conversation: str, text: str = "", attachments: str | None = N
 				timeout_s=_STEER_ACK_TIMEOUT_S,
 			)
 	except Exception:
-		frappe.db.rollback()
+		frappe.db.rollback(save_point="jarvis_steer")
 		frappe.log_error(title="jarvis.chat.steer_failed", message=frappe.get_traceback())
 		door.refund(run_receipt)
 		return {"ok": False, "reason": "steer_failed"}
