@@ -29,6 +29,7 @@ function harness({ busy = true, text = "also do X" } = {}) {
 		noAiConnected: ref(false),
 		voiceSendBlockReason: ref(""),
 		send: vi.fn(),
+		scrollBottom: vi.fn(),
 		api: { steerMessage: vi.fn(), sendMessage: vi.fn() },
 	};
 	const fns = new Function(

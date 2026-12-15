@@ -11948,6 +11948,8 @@ function holdMessage() {
 		text: held && held.conversation === currentId.value ? `${held.text}\n${text}` : text,
 	};
 	input.value = "";
+	// The held bubble sits at the end of the list: keep it in view above the composer.
+	nextTick(() => scrollBottom(true));
 }
 function cancelHeld() {
 	heldMessage.value = null;
