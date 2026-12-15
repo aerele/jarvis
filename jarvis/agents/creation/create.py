@@ -34,7 +34,7 @@ def create(name: str) -> dict:
 	answers = engine._json(doc.answers_json)
 	if answers.get("add_to"):
 		return _add_to_agent(doc, parts, answers["add_to"], result)
-	tests = _seed_tests(parts)
+	tests = _seed_tests(parts, _activity(doc))
 	if doc.template:
 		agent = _make_from_template(doc, identity, answers, tests)
 	else:
@@ -42,7 +42,7 @@ def create(name: str) -> dict:
 			identity["agent_name"],
 			avatar_shape=identity.get("avatar_shape") or None,
 			avatar_color=identity.get("avatar_color") or DEFAULT_COLOR,
-			fields={"instructions": brief(parts, answers), "tests": tests},
+			fields={"instructions": brief(parts, answers, doc.day_text), "tests": tests},
 			draft=True,
 		)
 	agent = frappe.get_doc(api_agents.DOCTYPE, agent.name)  # add the links; saved below
@@ -230,32 +230,96 @@ def take_live_check(agent_doc) -> None:
 		)
 
 
-def brief(parts: list, answers: dict) -> str:
-	"""A blank start's brief (an empty template, M-161 Q5): job from the work parts, never-dos
-	from her answers. Person-free: names, approvers and evidence stay in her profile (M-114)."""
-	job = [f"- {p.title}: " + ", ".join(t.action for t in p.transitions if t.agent_may != "never") for p in parts]
+BRIEF_CAP = 1500  # the brief's own cap (chat.agent_persona.BRIEF_CAP); the day text fits what is left
+MAX_DAY_IN_BRIEF = 600
+READ_ONLY_JOB = "find, read and explain them; answer questions"
+
+
+def _day_section(day_text: str, room: int) -> list[str]:
+	"""Her own words as a short plain-text section; cut to ``MAX_DAY_IN_BRIEF`` and to what the brief has room for."""
+	text = " ".join((day_text or "").replace("<", " ").replace(">", " ").split())
+	head = "## Your day\nThis is how the person described their own work. Know it already; do not ask them to repeat it.\n"
+	text = text[: min(MAX_DAY_IN_BRIEF, room - len(head))].rstrip()
+	return [head + text] if text else []
+
+
+def brief(parts: list, answers: dict, day_text: str = "") -> str:
+	"""A blank start's brief (an empty template, M-161 Q5): her day in her words, the job from the
+	work parts, never-dos from her answers. Person-free: names, approvers and evidence stay in her
+	profile (M-114); the day text is the one thing of hers that goes in, and only what she wrote."""
+	job, look_up = [], []
+	for p in parts:
+		helps = [t.action for t in p.transitions if t.agent_may != "never"]
+		if helps:
+			job.append(f"- {p.title}: " + ", ".join(helps))
+		else:
+			look_up.append(p.title)
+	if look_up:
+		job.append(f"- {', '.join(look_up)}: {READ_ONLY_JOB}")
 	never = [f"- {line}" for line in answers.get("never") or []]
-	return "\n".join(
-		[
-			"## Job",
-			"Help with this daily ERP work, step by step, the way the company's own document flow runs.",
-			*job,
-			"",
-			"## Never",
-			*never,
-			"- Never submit, pay, post or file without the person's approval.",
-			"",
-			"## Voice",
-			"Short, plain words. Say what you found, what you prepared, and what needs their OK.",
-		]
-	)
+	lines = [
+		"## Job",
+		"Help with this daily ERP work, step by step, the way the company's own document flow runs.",
+		*job,
+	]
+	tail = [
+		"",
+		"## Never",
+		*never,
+		"- Never submit, pay, post or file without the person's approval.",
+		"",
+		"## Voice",
+		"Short, plain words. Say what you found, what you prepared, and what needs their OK.",
+	]
+	room = BRIEF_CAP - len("\n".join([*lines, *tail])) - 2
+	return "\n".join([*lines, *_day_section(day_text, room), *tail])
 
 
-def _seed_tests(parts: list) -> list[dict]:
+def _real_work_questions(parts: list, activity: dict) -> list[dict]:
+	"""Questions about her own records, from her stored work profile (read as her). One round per
+	part so the first three cover different parts; a DocType with no records of hers asks nothing."""
+	rounds: list[list[dict]] = []
+	for p in parts:
+		dt = p.doctype_name
+		stats = activity.get(dt) or {}
+		if not cint(stats.get("made")):
+			continue
+		own = []
+		drafts = cint((stats.get("by_docstatus") or {}).get("0"))
+		if dt == "Sales Invoice":
+			own.append(_q(_("Which of my Sales Invoices are overdue?"), _("Lists her own unpaid invoices past their due date, or says there are none.")))
+		elif dt == "Purchase Invoice" and drafts:
+			own.append(_q(_("Which Purchase Invoices are still in draft?"), _("Lists her own draft Purchase Invoices.")))
+		elif dt == "Payment Entry":
+			own.append(_q(_("Show my Payment Entries from the last 7 days."), _("Lists her own Payment Entries from the last week, or says there are none.")))
+		else:
+			own.append(_q(_("Which of my {0} are still in draft?").format(dt), _("Lists her own draft {0}, or says there are none.").format(dt)) if drafts else None)
+		top = next(iter(stats.get("top_parties") or {}), None)
+		if top and dt == "Sales Invoice":
+			own.append(_q(_("What does {0} still owe us?").format(top), _("Gives the unpaid amount for {0} from her invoices.").format(top)))
+		elif top and dt == "Purchase Invoice":
+			own.append(_q(_("What do we still owe {0}?").format(top), _("Gives the unpaid amount for {0} from her bills.").format(top)))
+		recent = (stats.get("recent") or [None])[0]
+		if recent:
+			own.append(_q(_("Explain {0}.").format(recent), _("Says what {0} is for, who it is with and what state it is in.").format(recent)))
+		rounds.append([q for q in own if q])
+	out = []
+	for i in range(max((len(r) for r in rounds), default=0)):
+		out += [r[i] for r in rounds if i < len(r)]
+	return out
+
+
+def _q(question: str, expect: str) -> dict:
+	return {"question": question, "expect": expect}
+
+
+def _seed_tests(parts: list, activity: dict | None = None) -> list[dict]:
 	"""Test questions for the agent's chat (G10 needs ``MIN_TESTS_RIGHT`` marked right, so there are
-	always at least that many, and never more than a draft keeps)."""
+	always at least that many, and never more than a draft keeps). Her real work first (from her
+	work profile ``activity`` doctypes), then "What do you do for my X?", then the generic ones as filler."""
 	from jarvis.agents import guided_test
 
+	real = _real_work_questions(parts, activity or {})[:3]
 	tests = []
 	for p in parts:
 		helps = [t.action for t in p.transitions if t.agent_may != "never"]
@@ -277,8 +341,14 @@ def _seed_tests(parts: list) -> list[dict]:
 			"expect": _("Names the rules set up for it, and says it never acts without approval."),
 		},
 	]
-	# the work questions first, then the ones every agent answers: 3 to MAX_TESTS in all
-	return (tests[:3] + always)[: guided_test.MAX_TESTS]
+	# one slot is kept for the approval question; 3 to MAX_TESTS in all
+	head = (real + tests)[: guided_test.MAX_TESTS - 1]
+	return (head + always)[: guided_test.MAX_TESTS]
+
+
+def _activity(doc) -> dict:
+	"""Per DocType activity from her stored work profile (the profile is hers; read as her)."""
+	return (engine._profile(doc.owner_user).get("activity") or {}).get("doctypes") or {}
 
 
 def _make_from_template(doc, identity: dict, answers: dict, tests: list):

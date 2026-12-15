@@ -579,6 +579,21 @@ class TestChatOnlyGoLive(CreationCase):
 		many = [_make_part(OWNER, key=f"k{n}", title=f"Part {n}") for n in range(5)]
 		self.assertEqual(len(create._seed_tests(many)), guided_test.MAX_TESTS)
 
+	def test_brief_keeps_her_day_text_and_never_writes_an_empty_job_line(self):
+		"""Never-only parts once gave "- Sales Invoice: " and her own words never reached the agent."""
+		parts = [_make_part(OWNER, may="never", approver="", key=f"k{n}", title=t) for n, t in enumerate(["Sales Invoice", "Payment Entry"])]
+		text = create.brief(parts, {"never": ["Never pay"]}, "I check sales invoices and create the payment entry daily.")
+		self.assertIn("I check sales invoices and create the payment entry daily.", text)
+		self.assertFalse([line for line in text.splitlines() if line.rstrip().endswith(":") and line.startswith("- ")])
+		self.assertLessEqual(len(text), create.BRIEF_CAP)
+
+	def test_first_test_questions_come_from_her_real_work_not_the_generic_ones(self):
+		part = _make_part(OWNER, may="never", approver="", key="si", title="Sales Invoice", doctype="Sales Invoice")
+		activity = {"Sales Invoice": {"made": 10, "top_parties": {"Sri Lakshmi Traders": 6}, "recent": ["SINV-0001"]}}
+		questions = [t["question"] for t in create._seed_tests([part], activity)]
+		self.assertEqual(questions[:3], ["Which of my Sales Invoices are overdue?", "What does Sri Lakshmi Traders still owe us?", "Explain SINV-0001."])
+		self.assertGreaterEqual(len(questions), create.MIN_TESTS_RIGHT)
+
 	def test_a_chat_only_agent_goes_live_after_three_right_test_answers(self):
 		setup, _part = self.ready_setup(may="never", approver="")
 		with _as(OWNER):
