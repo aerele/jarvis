@@ -110,9 +110,14 @@ def check_access(doctype: str, name: str) -> None:
 	if doctype not in DOCTYPES:
 		frappe.throw(_("{0} cannot be sent on WhatsApp.").format(doctype))
 	frappe.has_permission(doctype, "email", doc=name, throw=True)
+	fields = ["docstatus", "is_return"] if doctype == "Sales Invoice" else ["docstatus"]
+	row = frappe.db.get_value(doctype, name, fields, as_dict=True) or {}
 	# A draft can still change after the customer has it, and a cancelled one is void.
-	if frappe.db.get_value(doctype, name, "docstatus") != 1:
+	if row.get("docstatus") != 1:
 		frappe.throw(_("Submit the {0} before you send it on WhatsApp.").format(_(doctype)))
+	# No template fits a credit note: with nothing outstanding it would get the payment receipt.
+	if row.get("is_return"):
+		frappe.throw(_("Credit notes cannot be sent on WhatsApp yet."))
 
 
 def _approved_template(template: str, language: str) -> dict:
