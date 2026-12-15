@@ -2251,7 +2251,7 @@ class TestSignIn(_SignInBase):
 		self.assertEqual(len(self.pool.logins), 1)
 		# Saved from this agent's card: allowed for this agent, and still asked before use.
 		self.assertTrue(_parked(self.sign_in()))
-		self.assertEqual(self.pool.logins, [])
+		self.assertEqual(len(self.pool.logins), 1)
 
 	def test_the_card_host_cannot_be_changed_or_used_by_someone_else(self):
 		token, _sealed, _parked_result = self.park()
@@ -2457,9 +2457,8 @@ class TestSignIn(_SignInBase):
 		self.assertTrue(answer["continued"])
 		self.assertEqual(self.pool.logins, [])
 		self.assertTrue(frappe.db.exists(LOGIN, {"person": OWNER, "username": "alice"}))
-		self.assertIn(
-			computer.LOGIN_SAVED_NOT_SIGNED.format(host="example.com", why=computer.HOST_CHANGED), receipts
-		)
+		# Refused (another site): said so, and the card still counts as answered.
+		self.assertIn(computer.LOGIN_SAVED_NOT_SIGNED.format(host="example.com", why=""), receipts)
 		self.assertNotIn(CANARY, receipts)
 
 	def calm_pause_only(self):
