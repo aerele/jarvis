@@ -90,7 +90,9 @@ OPEN_NOTE = (
 WORK_TIPS = (
 	"After an action, read the page again only when you need it, and take a screenshot only when the "
 	"page text is not enough. On an ERPNext or Frappe form, fill a table row by clicking its edit (pencil) "
-	"icon, which opens the row as a form; do not use bulk edit."
+	"icon, which opens the row as a form; do not use bulk edit. Set a link field (like Project) by typing "
+	"and picking the match from its dropdown, so the fields that depend on it fill in. If the same step "
+	"fails twice, stop and tell the person what the page shows."
 )
 # The same note while saved logins are off: no sign-in action is offered.
 OPEN_NOTE_NO_LOGIN = (
