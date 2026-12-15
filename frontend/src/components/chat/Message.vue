@@ -40,8 +40,8 @@
 				style="
 					max-width: 78%;
 					min-width: 0;
-					background: var(--surface-2);
-					border: 1px solid var(--border);
+					background: var(--agent-bubble, var(--surface-2));
+					border: 1px solid var(--agent-bubble-line, var(--border));
 					border-radius: 14px 14px 4px 14px;
 					padding: 10px 14px;
 					font-size: 14px;
@@ -93,20 +93,7 @@
 					:title="'Preview ' + cv.title"
 					@click.prevent="emit('open-attachment', cv)"
 				>
-					<svg
-						class="jv-file-clip"
-						aria-hidden="true"
-						viewBox="0 0 24 24"
-						fill="none"
-						stroke="currentColor"
-						stroke-width="1.7"
-						stroke-linecap="round"
-						stroke-linejoin="round"
-					>
-						<path
-							d="M21.44 11.05l-9.19 9.19a5 5 0 0 1-7.07-7.07l9.19-9.19a3.5 3.5 0 0 1 4.95 4.95l-9.2 9.19a1.5 1.5 0 0 1-2.12-2.12l8.49-8.49"
-						/></svg
-					>{{ cv.title }}
+					<svg class="jv-file-clip" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" /><path d="M14 2v6h6" /></svg>{{ cv.title }}
 				</a>
 			</template>
 			<div class="jv-msgbar">
@@ -184,21 +171,42 @@
 					<span v-if="role" class="jv-msg-role">{{ role }}</span>
 					<span v-if="timestamp" class="jv-msg-when">{{ timestamp }}</span>
 				</div>
-				<slot name="above-body" />
-				<slot :name="noticeBefore" />
-				<!-- v-html body: markdown (chat, bodyClass="jv-md") or bare
-				     Helpdesk HTML (support, bodyClass="jv-html"). Both style
-				     blocks live in this component's scoped <style> and use
-				     :deep() because v-html children carry no scope id. The base
-				     font/line/color match chat's assistant body exactly. -->
-				<div
-					class="jv-md-body"
-					:class="bodyClass"
-					style="font-size: 14px; line-height: 1.6; color: var(--text)"
-					v-html="html"
-					@click="onBodyClick"
-				></div>
-				<slot :name="noticeAfter" />
+				<!-- boxed (chat): the reply sits in one grey box (steps line + text);
+				     cards, notices and the metabar stay outside it, under it. -->
+				<template v-if="boxed">
+					<div v-if="html || boxHead" class="jv-reply-box">
+						<slot name="box-head" />
+						<div
+							v-if="html"
+							class="jv-md-body"
+							:class="bodyClass"
+							style="font-size: 14px; line-height: 1.6; color: var(--text)"
+							v-html="html"
+							@click="onBodyClick"
+						></div>
+					</div>
+					<div class="jv-reply-notice">
+						<slot name="notice" />
+					</div>
+					<slot name="above-body" />
+				</template>
+				<template v-else>
+					<slot name="above-body" />
+					<slot :name="noticeBefore" />
+					<!-- v-html body: markdown (chat, bodyClass="jv-md") or bare
+					     Helpdesk HTML (support, bodyClass="jv-html"). Both style
+					     blocks live in this component's scoped <style> and use
+					     :deep() because v-html children carry no scope id. The base
+					     font/line/color match chat's assistant body exactly. -->
+					<div
+						class="jv-md-body"
+						:class="bodyClass"
+						style="font-size: 14px; line-height: 1.6; color: var(--text)"
+						v-html="html"
+						@click="onBodyClick"
+					></div>
+					<slot :name="noticeAfter" />
+				</template>
 				<slot name="below-body" />
 				<!-- Built-in trailer (attachments + Copy bar) for consumers that
 				     do NOT take over the post-body region via #below-body — i.e.
@@ -222,20 +230,7 @@
 							target="_blank"
 							rel="noopener"
 						>
-							<svg
-								class="jv-file-clip"
-								aria-hidden="true"
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="currentColor"
-								stroke-width="1.7"
-								stroke-linecap="round"
-								stroke-linejoin="round"
-							>
-								<path
-									d="M21.44 11.05l-9.19 9.19a5 5 0 0 1-7.07-7.07l9.19-9.19a3.5 3.5 0 0 1 4.95 4.95l-9.2 9.19a1.5 1.5 0 0 1-2.12-2.12l8.49-8.49"
-								/></svg
-							>{{ cv.title }}
+							<svg class="jv-file-clip" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" /><path d="M14 2v6h6" /></svg>{{ cv.title }}
 						</a>
 					</template>
 					<div v-if="copyable" class="jv-msgbar">
@@ -334,6 +329,9 @@ const props = defineProps({
 	// customer's photo attachment showing a preview read as a worse "vague"
 	// crop than just naming the file, per feedback.
 	imagesAsChips: { type: Boolean, default: false },
+	// Chat only: the reply sits in a grey box; `boxHead` says the #box-head slot has a line to show.
+	boxed: { type: Boolean, default: false },
+	boxHead: { type: Boolean, default: false },
 	// Draw a leading Markdown blockquote of `text` (a Reply to part of an earlier
 	// reply, aerele/jarvis#2191) as a quote block above the question. Chat only.
 	quotes: { type: Boolean, default: false },
@@ -547,8 +545,19 @@ const quoted = computed(() =>
 }
 .jv-file-clip {
 	flex: 0 0 auto;
-	width: 13px;
-	height: 13px;
+	width: 14px;
+	height: 14px;
+}
+/* The chat's reply: one grey box holding the steps line and the text. Cards sit under it.
+   ChatView.vue repeats these rules for the in-flight row, which is not a Message. */
+.jv-reply-box {
+	min-width: 0;
+	padding: 12px 16px;
+	border-radius: 14px;
+	background: var(--surface-2);
+}
+.jv-reply-box + .jv-reply-notice:has(> *) {
+	margin-top: 10px;
 }
 
 /* ===== variant="row" identity line (support-agent name + role + time) ===== */
@@ -754,9 +763,9 @@ const quoted = computed(() =>
 .jv-md-body.jv-md :deep(.jv-md-pre) {
 	margin: 6px 0 12px;
 	padding: 12px 14px;
-	background: var(--surface-2);
-	border: 1px solid var(--border);
-	border-radius: 8px;
+	background: var(--surface);
+	border: 1px solid var(--border-2);
+	border-radius: 10px;
 	overflow-x: auto;
 }
 .jv-md-body.jv-md :deep(.jv-md-pre code) {
@@ -900,7 +909,8 @@ const quoted = computed(() =>
    hidden so the rounded corners survive the scroll. */
 .jv-md-body.jv-md :deep(.jv-md-tablewrap) {
 	max-width: 100%;
-	border: 1px solid var(--border);
+	background: var(--surface);
+	border: 1px solid var(--border-2);
 	border-radius: 10px;
 	overflow-x: auto;
 	overflow-y: hidden;
@@ -918,8 +928,8 @@ const quoted = computed(() =>
 .jv-md-body.jv-md :deep(.jv-md-table th) {
 	font-weight: 550;
 	color: var(--text-3);
-	background: var(--surface-1);
-	border-bottom: 1px solid var(--border);
+	background: var(--surface);
+	border-bottom: 1px solid var(--border-2);
 }
 .jv-md-body.jv-md :deep(.jv-md-table td) {
 	border-bottom: 1px solid var(--border);

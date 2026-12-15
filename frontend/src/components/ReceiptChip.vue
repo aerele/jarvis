@@ -345,26 +345,13 @@ const ts = computed(() => {
 	display: flex;
 	align-items: flex-start;
 	gap: 9px;
-	margin: 4px 0;
-	padding: 8px 12px;
-	border: 1px solid var(--border);
-	border-radius: 10px;
-	background: var(--surface-2);
+	margin: 0;
+	padding: 0;
 	font-size: 13px;
 	line-height: 1.45;
 	color: var(--text);
 }
-.jv-receipt--success {
-	border-color: color-mix(in srgb, var(--green) 32%, var(--border));
-}
-.jv-receipt--danger {
-	border-color: var(--red-bd, color-mix(in srgb, var(--red) 32%, var(--border)));
-	background: var(--red-bg, var(--surface-2));
-}
-.jv-receipt--warning {
-	border-color: var(--amber-bd, color-mix(in srgb, var(--amber) 32%, var(--border)));
-	background: var(--amber-bg, var(--surface-2));
-}
+/* An event row is one plain line (icon, words, time), no box. The tone shows in the icon. */
 .jv-receipt-ico {
 	flex: none;
 	margin-top: 1px;
@@ -451,7 +438,7 @@ const ts = computed(() => {
 .jv-receipt-time {
 	margin-left: auto;
 	flex: none;
-	font-size: 11px;
+	font-size: 12px;
 	color: var(--text-3);
 }
 .jv-receipt-teaser {

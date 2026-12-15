@@ -278,7 +278,7 @@ async function cancel() {
 	position: relative;
 	margin: 12px 0;
 	border: 1px solid var(--x-border2);
-	border-radius: 12px;
+	border-radius: 14px;
 	background: var(--x-surface);
 	color: var(--x-text);
 	font-size: 14px;

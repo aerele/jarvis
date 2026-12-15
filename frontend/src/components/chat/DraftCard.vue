@@ -293,7 +293,7 @@ function press(button) {
 	margin: 12px 0;
 	padding: 14px;
 	border: 1px solid var(--dc-border);
-	border-radius: 12px;
+	border-radius: 14px;
 	background: var(--dc-bg);
 	color: var(--dc-text);
 	font-size: 14px;
