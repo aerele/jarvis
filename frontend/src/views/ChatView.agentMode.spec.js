@@ -71,11 +71,10 @@ describe("ChatView agent mode", () => {
 	});
 
 	it("hides Share chat in agent mode", () => {
-		const share = template.slice(
-			template.indexOf('data-create-item="share"') - 700,
-			template.indexOf('data-create-item="share"')
-		);
-		expect(share).toContain("!agentMode");
+		const at = source.indexOf("const moreMenuOptions = computed");
+		const menu = source.slice(at, source.indexOf("\n});", at));
+		expect(menu).toMatch(/const canShare =\s+!agentMode\.value/);
+		expect(menu).toMatch(/label: __\("Share…"\),[\s\S]*?condition: \(\) => canShare/);
 	});
 
 	it("hides the per-chat model picker only when the agent has its own model", () => {

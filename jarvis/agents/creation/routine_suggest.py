@@ -78,14 +78,21 @@ def run(agent_name: str, day_text: str, job: list, never: list) -> None:
 		answer = llm_task_client.llm_task_complete(PROMPT, payload, timeout=60, expect_object=True)
 		routines = clamp(answer)
 		if routines:
-			frappe.db.set_value(
-				"Jarvis User Agent",
-				agent_name,
-				{"suggested_routines": json.dumps(routines), "routine_suggestion_state": ""},
-				update_modified=False,
-			)
+			_store(agent_name, routines)
 	except Exception:
 		frappe.log_error(title="Routine suggestions failed")
+
+
+def _store(agent_name: str, routines: list[dict]) -> None:
+	values = {"suggested_routines": json.dumps(routines), "routine_suggestion_state": ""}
+	try:
+		frappe.db.set_value("Jarvis User Agent", agent_name, values, update_modified=False)
+	except frappe.QueryDeadlockError:
+		# The model call takes ~15 s and the agent row changes meanwhile (sync status right
+		# after Create), so a write on the job's old read view fails with MariaDB 1020.
+		# Nothing else is written yet: end the read view and write once on a fresh one.
+		frappe.db.rollback()
+		frappe.db.set_value("Jarvis User Agent", agent_name, values, update_modified=False)
 
 
 def clamp(answer) -> list[dict]:

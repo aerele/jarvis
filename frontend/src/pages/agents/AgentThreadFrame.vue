@@ -213,9 +213,11 @@ const current = computed(
 	() => roster.agents.value.find((a) => a.name === agentThread.agentRow) || null
 );
 
+// The agent colour reaches the chat through CSS variables only (--agent-* in lib/agentTheme.js):
+// the composer border and Send read them in Composer.vue, the user bubble in Message.vue, the
+// active face ring in AgentStrip.vue. There are no style rules in this frame.
 // The agent's accent (never on a normal chat or an agent without a preset colour): CSS variables
-// on the chat root plus a class that scopes the rules in the style block below. The accent
-// variables of the open agent thread, or null (normal chat, no preset colour).
+// on the chat root plus a class. The accent variables of the open agent thread, or null (normal chat, no preset colour).
 const { effectiveDark } = useJarvisTheme();
 // The agent's look: the row once the roster is read, the hint from the last visit before that.
 const themeAvatar = computed(() =>
@@ -462,49 +464,3 @@ async function onDeleted(name) {
 	await roster.remove(name);
 }
 </script>
-
-<style>
-/* Agent accent, scoped to the chat root of an agent that has a preset colour. ACCENT ONLY: the
-   selected pill, a 2px line on the chat header, the user's own bubble, the send button. Never a
-   background of the page or the colour of body text. --agent-accent is dark enough for a white
-   label (lib/agentTheme.js: every preset keeps 4.5:1 or more). The soft tint is mixed with the
-   theme's own surface, so the dark theme gets a dark tint. The rules need !important and the
-   extra class: the chat sets these colours inline and in scoped rules of its own. */
-.jv-root.agent-themed .jv-chat-header {
-	border-top: 2px solid var(--agent-accent);
-}
-/* The composer: a 1px edge in the agent's colour and a slightly stronger ring on focus. The
-   chat draws an always-on brand ring over the edge (a masked ::after), which would hide the
-   colour: it is off here. The border and shadow are inline, so they need !important. */
-.jv-root.agent-themed .jv-composer {
-	border-color: var(--agent-accent) !important;
-}
-.jv-root.agent-themed .jv-composer::after {
-	display: none;
-}
-.jv-root.agent-themed .jv-composer:focus-within {
-	box-shadow: 0 0 0 3px color-mix(in srgb, var(--agent-accent) 28%, transparent) !important;
-}
-.jv-root.agent-themed [data-agent][aria-pressed="true"] {
-	background: var(--agent-accent-soft) !important;
-}
-.jv-root.agent-themed .jv-ububble {
-	background: var(--agent-accent-soft) !important;
-}
-.jv-root.agent-themed .jv-sendbtn.ready:not(:disabled),
-.jv-root.agent-themed .jv-sendbtn.ready:hover:not(:disabled) {
-	background: var(--agent-accent) !important;
-	border-color: var(--agent-accent) !important;
-}
-.jv-root.agent-themed .jv-sendbtn.ready:hover:not(:disabled) {
-	background: var(--agent-accent-hover) !important;
-	border-color: var(--agent-accent-hover) !important;
-}
-.jv-root.agent-themed .jv-sendbtn.ready svg,
-.jv-root.agent-themed .jv-sendbtn.ready:hover:not(:disabled) svg {
-	stroke: var(--agent-on-accent) !important;
-}
-/* The rest of the Jarvis purple in the agent's chat comes from tokens, not from rules: the frame
-   sets --brand-1, --brand-2, --brand-grad, --link and --focus-ring on this root (lib/agentTheme.js),
-   so the spinner, the steps dot, the reply-quote bar, the context ring and every link follow. */
-</style>

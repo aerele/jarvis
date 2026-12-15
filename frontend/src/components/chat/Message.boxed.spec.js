@@ -35,6 +35,15 @@ describe("Message boxed reply", () => {
 		expect(w.find(".t-notice").exists()).toBe(true);
 	});
 
+	it("a settled reply with steps but no text shows the steps line plain, with no box", () => {
+		const w = mount(Message, {
+			props: { variant: "row", boxed: true, boxHead: true, plainHead: true, html: "" },
+			slots,
+		});
+		expect(w.find(".jv-reply-box").exists()).toBe(false);
+		expect(w.find(".jv-reply-plain .t-head").exists()).toBe(true);
+	});
+
 	it("is unchanged for the support row (not boxed)", () => {
 		const w = mount(Message, { props: { variant: "row", html: "<p>hi</p>" }, slots });
 		expect(w.find(".jv-reply-box").exists()).toBe(false);

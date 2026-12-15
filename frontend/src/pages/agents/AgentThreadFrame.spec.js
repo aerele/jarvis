@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import frameSource from "./AgentThreadFrame.vue?raw";
 import { mount, flushPromises } from "@vue/test-utils";
 
 const fw = vi.hoisted(() => ({ listAgents: vi.fn(), getAgentLimits: vi.fn(), getAgent: vi.fn() }));
@@ -372,21 +371,6 @@ describe("AgentThreadFrame, an agent thread", () => {
 });
 
 describe("AgentThreadFrame, the composer and the header", () => {
-	it("colours the composer edge with the accent, drops the brand ring, and rings on focus", () => {
-		const css = frameSource.slice(frameSource.indexOf("<style>"));
-		expect(css).toMatch(
-			/\.jv-root\.agent-themed \.jv-composer \{[^}]*border-color: var\(--agent-accent\) !important/
-		);
-		expect(css).toMatch(/\.jv-root\.agent-themed \.jv-composer::after \{[^}]*display: none/);
-		expect(css).toMatch(
-			/\.jv-root\.agent-themed \.jv-composer:focus-within \{[^}]*0 0 0 3px color-mix\(in srgb, var\(--agent-accent\)/
-		);
-		// nothing here touches a normal chat: every composer rule sits behind the themed class
-		expect(css.match(/\.jv-composer/g).length).toBe(
-			css.match(/\.jv-root\.agent-themed \.jv-composer/g).length
-		);
-	});
-
 	it("puts the agents' faces in the middle of the header and no avatar or title of its own", async () => {
 		thread("C1", "b");
 		const w = await mountFrame();

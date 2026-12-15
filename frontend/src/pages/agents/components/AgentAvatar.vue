@@ -47,6 +47,7 @@ defineProps({
 // the create dialog preview (72px).
 const SIZE = {
 	xs: "size-5 text-[20px]",
+	strip: "size-[22px] text-[22px]",
 	sm: "size-6 text-[24px]",
 	chat: "size-7 text-[28px]",
 	md: "size-9 text-[36px]",
