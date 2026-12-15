@@ -2568,3 +2568,23 @@ class TestAutofillShipsOff(FrappeTestCase):
 		self.assertEqual(voice_facts._SETTINGS_DEFAULTS["pattern_autofill_enabled"], 0)
 		df = frappe.get_meta(SETTINGS).get_field("pattern_autofill_enabled")
 		self.assertEqual(str(df.default), "0")
+
+
+class TestSettleAndDeadlockEdges(DraftFillsCase):
+	def test_a_kept_number_is_not_counted_as_changed(self):
+		"""A filled "100.0" saved as 100 (or "100.00") is the same number."""
+		self.assertTrue(draft_fills._same_saved("Timesheet", "time_logs.0.billing_rate", "100", "100.0"))
+		self.assertTrue(draft_fills._same_saved("Timesheet", "time_logs.0.billing_rate", "100.00", "100.0"))
+		self.assertFalse(draft_fills._same_saved("Timesheet", "time_logs.0.billing_rate", "120", "100.0"))
+
+	def test_text_is_still_compared_as_text(self):
+		self.assertFalse(draft_fills._same_saved("Sales Invoice", "payment_terms_template", "100", "100.0"))
+
+	def test_record_uses_lets_a_deadlock_through(self):
+		"""InnoDB already dropped the transaction: swallowing it would let the
+		caller go on, and rolling back to a dropped savepoint would raise again."""
+		name = self._finding("sell-customer-payment-terms", self.customer, self.terms_a)
+		marker = {"pattern": name, "field": "payment_terms_template", "value": self.terms_a}
+		with mock.patch.object(frappe, "get_doc", side_effect=frappe.QueryDeadlockError):
+			with self.assertRaises(frappe.QueryDeadlockError):
+				draft_fills.record_uses("Sales Invoice", {"customer": self.customer}, [marker], None)

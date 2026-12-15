@@ -8194,7 +8194,7 @@ async function ensureActionSummary(a) {
 		model = await buildDraftModel({ verb: a.verb || "create", ...shown });
 	} catch (e) {
 		const msg = (e && e.jvUserMessage) || "Could not load this draft. Tell me to try again.";
-		if (draftActionViewIsCurrent(view) && same())
+		if (draftActionViewIsCurrent(view) && same() && !summaryState.value.model?.applying)
 			summaryState.value = {
 				key,
 				messageKey,
@@ -8206,7 +8206,7 @@ async function ensureActionSummary(a) {
 		return;
 	}
 	if (!model) {
-		if (draftActionViewIsCurrent(view) && same())
+		if (draftActionViewIsCurrent(view) && same() && !summaryState.value.model?.applying)
 			summaryState.value = {
 				key,
 				messageKey,
