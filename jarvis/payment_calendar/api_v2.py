@@ -28,8 +28,8 @@ from jarvis.payment_calendar.v2 import (
 	errors,
 	export,
 	formats,
+	http,
 	lists,
-	masks,
 	overview,
 	payload,
 	prefs,
@@ -143,23 +143,15 @@ def list_companies(txt: str = "", cursor: str | None = None, page_size: int | st
 def get_context(company: str):
 	request = args.validate("get_context", company=company)
 	gate = pcal_gate.entry(request.company)
-	access = {}
+	access = overview.read_access(gate, gate.build_version)
 	can_export = {}
-	# The gate supplies one set of indexed types for the whole build.
-	extra_types = sorted(set(gate.voucher_doctypes) - set(INVOICE_DOCTYPE.values()))
 	for side, invoice in INVOICE_DOCTYPE.items():
 		key = side.lower()
-		status = gate.status[side]
-		if status == pcal_gate.FORBIDDEN:
-			access[key] = {"status": status, "masked": [], "hidden": {}}
+		if gate.status[side] == pcal_gate.FORBIDDEN:
+			access[key] = {"status": pcal_gate.FORBIDDEN, "masked": [], "hidden": {}}
 			can_export[key] = False
 			continue
-		access[key] = {
-			"status": status,
-			"masked": masks.masked_payload(gate, side, gate.voucher_doctypes),
-			"hidden": masks.hidden_map(gate, side, gate.voucher_doctypes),
-		}
-		can_export[key] = all(frappe.permissions.can_export(doctype) for doctype in (invoice, *extra_types))
+		can_export[key] = frappe.permissions.can_export(invoice)
 
 	display = formats.context_formats(gate.company)
 	currency = next(iter(display["currency"]))
@@ -242,7 +234,11 @@ def export_list(
 	)
 	gate = pcal_gate.entry(request.company)
 	export.rate_limit(frappe.session.user)
-	return export.export_list(gate, request)
+	try:
+		return export.export_list(gate, request)
+	except errors.ExportNotPermitted as exc:
+		http.mark_export_refusal(exc.cause)
+		raise
 
 
 @frappe.whitelist(methods=["POST"])

@@ -1,14 +1,16 @@
 """Who sees the Payment Calendar entry points: the boot flag helper."""
 
 import sys
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import call, patch
 
 import frappe
 
 from jarvis.holiday_touch import report
-from jarvis.payment_calendar import visibility
+from jarvis.payment_calendar import pcal_gate, permissions, visibility
 from jarvis.payment_calendar.open_index.change_sources import SourceContractUnavailable
+from jarvis.payment_calendar.open_index.constants import SIDES
 from jarvis.tests.payment_calendar_fixtures import CalendarFixtures, require_calendar_test_site
 
 REPORTER = "jarvis.holiday_touch.report.report"
@@ -17,6 +19,106 @@ APPS = "jarvis.chat.agent_installability.installed_apps"
 AR = "Accounts Receivable"
 AP = "Accounts Payable"
 PLE = "Payment Ledger Entry"
+
+
+class TestPaymentCalendarSideRule(TestCase):
+	def test_d7_custom_role_keeps_visibility_without_ledger_read(self):
+		read_types = {"Sales Invoice", "Purchase Invoice", "Payment Entry", "Journal Entry"}
+		with (
+			patch(APPS, return_value={"erpnext"}),
+			patch.object(visibility, "_source_contract_ok", return_value=True),
+			patch.object(frappe, "local", SimpleNamespace(message_log=[])),
+			patch.object(frappe, "session", SimpleNamespace(user="custom-role@example.test")),
+			patch.object(frappe, "get_list", return_value=["Company"]),
+			patch.object(pcal_gate, "ledger_scoped", return_value=False),
+			patch.object(permissions, "require_company"),
+			patch.object(permissions, "can_run_standard_report", side_effect=lambda report: report == AP),
+			patch.object(
+				frappe, "has_permission", side_effect=lambda doctype, *a, **kw: doctype in read_types
+			),
+		):
+			available = any(pcal_gate._side_status("Company", side) == pcal_gate.OPEN for side in SIDES)
+			self.assertTrue(available)
+			self.assertIs(visibility.can_view_payment_calendar(), available)
+
+	def test_ledger_scope_refusal_hides_the_entry_points(self):
+		user = "accounts-user@example.test"
+		with (
+			patch(APPS, return_value={"erpnext"}),
+			patch.object(visibility, "_source_contract_ok", return_value=True),
+			patch.object(visibility, "_side_available", return_value=True),
+			patch.object(frappe, "local", SimpleNamespace(message_log=[])),
+			patch.object(frappe, "session", SimpleNamespace(user=user)),
+			patch.object(frappe, "get_list", return_value=["Company"]),
+			patch.object(pcal_gate, "ledger_scoped", return_value=True) as scoped,
+			patch.object(visibility, "_report_failure") as failure,
+		):
+			self.assertFalse(visibility.can_view_payment_calendar())
+		scoped.assert_called_once_with(None, user)
+		failure.assert_not_called()
+
+	def test_boot_reads_the_ledger_scope_once_per_user_and_fails_closed(self):
+		session = SimpleNamespace(user="allowed@example.test")
+		local = SimpleNamespace(message_log=[])
+		party_rule = frappe._dict(
+			allow="Supplier", applicable_for="Purchase Invoice", ledger_party_type="Supplier"
+		)
+		with (
+			patch(APPS, return_value={"erpnext"}),
+			patch.object(visibility, "_source_contract_ok", return_value=True),
+			patch.object(visibility, "_side_available", return_value=True),
+			patch.object(frappe, "local", local),
+			patch.object(frappe, "session", session),
+			patch.object(frappe, "get_list", return_value=["Company"]),
+			patch.object(frappe, "db", SimpleNamespace()),
+			patch.object(
+				frappe.db, "sql", side_effect=[[], [party_rule], RuntimeError, []], create=True
+			) as sql,
+			patch("erpnext.accounts.utils.get_link_fields_grouped_by_option", return_value={}),
+			patch("erpnext.accounts.utils.get_party_types_from_account_type", side_effect=AssertionError),
+			patch.object(visibility, "_report_failure") as report_failure,
+		):
+			for user, available in (
+				(session.user, True),
+				("scoped@example.test", False),
+				("error@example.test", False),
+			):
+				session.user = user
+				self.assertIs(visibility.can_view_payment_calendar(), available)
+				self.assertIs(visibility.can_view_payment_calendar(), available)
+			self.assertEqual(sql.call_count, 3)
+			self.assertIn("LEFT JOIN `tabParty Type`", sql.call_args.args[0])
+			report_failure.assert_called_once()
+			with patch.object(frappe, "local", SimpleNamespace(message_log=[])):
+				self.assertTrue(visibility.can_view_payment_calendar())
+			self.assertEqual(sql.call_count, 4)
+
+	def test_missing_payment_entry_read_hides_a_report_user(self):
+		with (
+			patch.object(permissions, "can_run_standard_report", return_value=True),
+			patch.object(pcal_gate, "_role_read", side_effect=lambda doctype: doctype != "Payment Entry"),
+		):
+			self.assertFalse(pcal_gate.side_open_for_role("Payable"))
+
+	def test_report_permission_error_is_quiet(self):
+		with (
+			patch.object(permissions, "can_run_standard_report", side_effect=frappe.PermissionError),
+			patch.object(visibility, "_report_failure") as failure,
+		):
+			self.assertFalse(visibility._side_available("Payable"))
+			failure.assert_not_called()
+			self.assertFalse(pcal_gate.side_open_for_role("Payable"))
+
+	def test_visibility_and_company_gate_share_the_same_side_rule(self):
+		with (
+			patch.object(permissions, "require_company") as company,
+			patch.object(pcal_gate, "side_open_for_role", side_effect=[False, False, True, True]),
+		):
+			self.assertFalse(visibility._side_available("Payable"))
+			self.assertEqual(pcal_gate._side_status("Company", "Payable"), pcal_gate.FORBIDDEN)
+			self.assertTrue(visibility._side_available("Payable"))
+			self.assertEqual(pcal_gate._side_status("Company", "Payable"), pcal_gate.OPEN)
+		company.assert_any_call("Company")
 
 
 class TestPaymentCalendarVisibility(TestCase):
@@ -62,21 +164,44 @@ class TestPaymentCalendarVisibility(TestCase):
 	def test_administrator_sees_it(self):
 		self.assertIs(visibility.can_view_payment_calendar(), True)
 
-	def test_accounts_user_sees_it(self):
-		self.as_user("Jarvis User", "Accounts User")
-		self.assertIs(visibility.can_view_payment_calendar(), True)
+	def test_visibility_agrees_with_the_side_gate(self):
+		for role, expected in (
+			("Purchase User", False),
+			("Auditor", False),
+			("Accounts User", True),
+			("Accounts Manager", True),
+		):
+			with self.subTest(role=role):
+				frappe.set_user("Administrator")
+				self.as_user("Jarvis User", role)
+				self.check_visibility_parity(expected)
 
-	def test_auditor_sees_it(self):
-		self.as_user("Jarvis User", "Auditor")
-		self.assertIs(visibility.can_view_payment_calendar(), True)
+	def test_accounts_user_with_company_permission_has_visibility_parity(self):
+		user = self.as_user("Jarvis User", "Accounts User")
+		frappe.set_user("Administrator")
+		frappe.get_doc(
+			doctype="User Permission",
+			user=user,
+			allow="Company",
+			for_value=self.fx.company,
+			apply_to_all_doctypes=1,
+		).insert(ignore_permissions=True)
+		frappe.clear_cache(user=user)
+		frappe.set_user(user)
+		self.check_visibility_parity(True)
+
+	def check_visibility_parity(self, expected):
+		available = any(pcal_gate._side_status(self.fx.company, side) == pcal_gate.OPEN for side in SIDES)
+		self.assertIs(available, expected)
+		self.assertIs(visibility.can_view_payment_calendar(), available)
 
 	def test_user_without_report_access_is_hidden_at_the_report_check(self):
 		# The report gate now checks both sides.
 		self.as_user("Jarvis User", "HR Manager")
 		with patch(REPORTER) as reporter:
 			self.assertIs(visibility.can_view_payment_calendar(), False)
-		self.assertIs(visibility._can_run_standard_report(AR), False)
-		self.assertIs(visibility._can_run_standard_report(AP), False)
+		self.assertIs(permissions.can_run_standard_report(AR), False)
+		self.assertIs(permissions.can_run_standard_report(AP), False)
 		self.assertTrue(frappe.get_list("Company", pluck="name", limit=1))
 		reporter.assert_not_called()
 
@@ -148,7 +273,7 @@ class TestPaymentCalendarVisibility(TestCase):
 		with (
 			patch(APPS, return_value={"erpnext"}),
 			patch(CONTRACT, side_effect=["creation", SourceContractUnavailable()]) as contract,
-			patch.object(visibility, "_can_run_standard_report", return_value=True),
+			patch.object(permissions, "can_run_standard_report", return_value=True),
 			self.company_list(rows=["visible"]),
 			patch(REPORTER),
 		):
@@ -220,7 +345,7 @@ class TestPaymentCalendarVisibility(TestCase):
 	def test_payable_check_failure_does_not_hide_receivable(self):
 		with (
 			patch.object(
-				visibility, "_can_run_standard_report", side_effect=[RuntimeError("private"), True]
+				permissions, "can_run_standard_report", side_effect=[RuntimeError("private"), True]
 			) as check,
 			patch(REPORTER) as reporter,
 		):
@@ -234,7 +359,7 @@ class TestPaymentCalendarVisibility(TestCase):
 
 	def test_both_report_failures_are_reported(self):
 		with (
-			patch.object(visibility, "_can_run_standard_report", side_effect=RuntimeError("private")),
+			patch.object(permissions, "can_run_standard_report", side_effect=RuntimeError("private")),
 			patch(REPORTER) as reporter,
 		):
 			self.assertIs(visibility.can_view_payment_calendar(), False)
@@ -313,7 +438,7 @@ class TestPaymentCalendarVisibility(TestCase):
 
 		frappe.local.message_log = [{"message": "before"}]
 		before = list(frappe.local.message_log)
-		with patch.object(visibility, "_can_run_standard_report", side_effect=throws), patch(REPORTER):
+		with patch.object(permissions, "can_run_standard_report", side_effect=throws), patch(REPORTER):
 			self.assertIs(visibility.can_view_payment_calendar(), False)
 		self.assertEqual(frappe.local.message_log, before)
 		frappe.local.message_log = []

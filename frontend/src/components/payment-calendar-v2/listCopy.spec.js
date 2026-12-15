@@ -1,14 +1,35 @@
 import { describe, expect, it } from "vitest";
 import { expandFixture } from "@/api/paymentCalendarV2Stub";
 import { paymentFormatter } from "@/pages/payment-calendar-v2/format";
-import { exportErrorText, listErrorText, listTabs, termLabel } from "./listCopy.js";
+import {
+	exportErrorText,
+	exportReasonText,
+	listErrorText,
+	listTabs,
+	termLabel,
+} from "./listCopy.js";
 
 const format = paymentFormatter(expandFixture("F02").data.formats, "INR");
 
 describe("list copy", () => {
+	it.each([
+		["payable", "Purchase Invoice"],
+		["receivable", "Sales Invoice"],
+	])("names the required Export permission for %s", (side, invoice) => {
+		expect(exportReasonText(side)).toBe(
+			`Export needs the Export permission on ${invoice}. Ask your administrator.`
+		);
+		expect(exportErrorText("export_not_permitted", side, "invoice_export")).toBe(
+			exportReasonText(side)
+		);
+		expect(exportErrorText("export_not_permitted", side)).toBe(
+			listErrorText("export_not_permitted")
+		);
+	});
+
 	it("explains why ledger permissions prevent export", () => {
 		expect(exportErrorText("ledger_scope")).toBe(
-			"This export is not available. Your User Permissions limit the ledger entries that you can see."
+			"Your User Permissions limit access to the ledger entries for this export. Ask your administrator."
 		);
 	});
 
@@ -47,7 +68,10 @@ describe("list copy", () => {
 	it.each([
 		["side_forbidden", "You do not have access to this side."],
 		["hidden_by_mask", "You do not have permission to view this list."],
-		["export_not_permitted", "You do not have permission to export."],
+		[
+			"export_not_permitted",
+			"You do not have permission to export this Payment Calendar list. Ask your administrator.",
+		],
 		["rate_limited", "Try again in a few minutes."],
 		["page_updated", "Page updated. Reload."],
 		[

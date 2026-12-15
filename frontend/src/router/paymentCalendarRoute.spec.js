@@ -79,9 +79,9 @@ it("drops invalid v1 dates and keeps an explicit v2 month", async () => {
 it("guard blocks when can_view_payment_calendar is false", async () => {
 	vi.stubGlobal("can_view_payment_calendar", false);
 	await router.push(PATH);
-	expect(router.currentRoute.value.fullPath).toBe("/dashboards#saved");
+	expect(router.currentRoute.value.fullPath).toBe("/dashboards?denied=payment-calendar#saved");
 
 	await router.push("/");
 	await router.push(`${PATH}-v2?basis=posting`);
-	expect(router.currentRoute.value.fullPath).toBe("/dashboards#saved");
+	expect(router.currentRoute.value.fullPath).toBe("/dashboards?denied=payment-calendar#saved");
 });
