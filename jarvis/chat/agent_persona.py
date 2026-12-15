@@ -299,10 +299,13 @@ SEARCH_URLS = {
 SEARCH_OTHER = {"google": "bing", "bing": "google", "duckduckgo": "bing"}
 LIMIT_LIST_CAN_ASK = " Only allowed sites open: ask at once for the card to open any public site."
 LIMIT_LIST = " Only allowed sites open; your owner can allow more."
+# Any public website (the default for a new agent with the computer on): say so, or the computer
+# tools' own words ("your allowed list") make the agent think it has a list.
+LIMIT_ANY = " Any public website opens."
 ATTACH = "Attach files from /work/uploads."
 LOGIN_ON = (
-	"For a login use the sign-in action. Never ask for or type a "
-	"password. A one-time code or a payment needs the person to take control."
+	"For a login use the login action: the person saves it once in a card (never in the chat), then "
+	"you sign in with it. Never type a password. A one-time code or a payment needs the person."
 )
 LOGIN_OFF = "For a login, code or payment, ask the person to take control. Never ask for or type a password."
 OWNER_HEAD = "Your owner's instructions:\n"
@@ -625,7 +628,7 @@ def machine_lines(row, *, browser: bool, computer: bool, settings: bool = True, 
 		search = ""
 		if web != "search":
 			search = SEARCH_BASE.format(url=SEARCH_URLS[site], other=SEARCH_URLS[SEARCH_OTHER[site]])
-		limit = ""
+		limit = LIMIT_ANY
 		if computer_module.sites_mode(row) == "list":
 			limit = LIMIT_LIST_CAN_ASK if settings else LIMIT_LIST
 		from jarvis.agents import computer_keep
