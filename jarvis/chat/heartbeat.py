@@ -224,6 +224,17 @@ def _apply_max_concurrent_chats_safely(reply) -> None:
 		_log_failure_throttled()
 
 
+def _apply_native_facts_safely(reply) -> None:
+	"""Store admin's native-pool flag and agent runtime version (``jarvis.native_runtime``). The
+	heartbeat already landed, so a fault here must not skip the steps after it."""
+	try:
+		from jarvis import native_runtime
+
+		native_runtime.persist(reply)
+	except Exception:
+		_log_failure_throttled()
+
+
 def _add_site_connection(vector: dict) -> None:
 	"""The site's connection report (jarvis.connection_heal.site_report). A failure leaves it out;
 	the liveness heartbeat must go regardless."""
@@ -268,6 +279,7 @@ def push_bench_heartbeat() -> None:
 			_requeue_subscription_signals(signals)
 			raise
 		_apply_max_concurrent_chats_safely(reply)
+		_apply_native_facts_safely(reply)
 		_apply_subscription_health(reply)
 		_consider_connection(reply)
 	except (AdminAuthError, AdminUnreachableError, AdminRateLimitedError, AdminValidationError):

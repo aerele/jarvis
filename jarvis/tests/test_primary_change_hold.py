@@ -92,6 +92,8 @@ class TestPrimaryChanged(TestCase):
 class TestEnqueuePoolSyncRoutesPrimaryChange(TestCase):
 	def _is_switch(self, primary_changed, pool_switch):
 		fake = SimpleNamespace(_is_pool_switch=lambda: pool_switch, _primary_changed=lambda: primary_changed)
+		# A proxied tenant: the one predicate both save paths use (native is never held).
+		fake._needs_switch_hold = lambda: pool_switch or primary_changed
 		with (
 			patch(f"{_JS}._stamp_pool_pending"),
 			patch(f"{_JS}._switch_or_enqueue") as route,
