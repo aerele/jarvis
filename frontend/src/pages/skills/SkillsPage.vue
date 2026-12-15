@@ -17,15 +17,20 @@
 			v-if="personaliseAllowed || analysisAllowed || reviewAllowed || adminAllowed"
 			class="shrink-0"
 			:tabs="tabs"
-			:model-value="SKILL_VIEWS.includes(activeTab) ? 'skills' : activeTab"
+			:model-value="
+				SKILL_VIEWS.includes(activeTab)
+					? 'skills'
+					: WIKI_VIEWS.includes(activeTab)
+						? 'wiki'
+						: activeTab
+			"
 			@update:model-value="setTab"
 		/>
 
-		<!-- Admins: one Skills tab with two views - the skills they can use, and every
-		     user's skills (hold / release / hand over / delete; the former Admin tab,
-		     #admin). Skill sharing requests are decided in Review. -->
+		<!-- Skills views: Your skills (everyone), All users' skills (admins),
+		     and Skill sharing (reviewers/admins). -->
 		<div
-			v-if="adminAllowed && SKILL_VIEWS.includes(activeTab)"
+			v-if="(adminAllowed || reviewAllowed) && SKILL_VIEWS.includes(activeTab)"
 			class="flex shrink-0 gap-2 px-5 pt-3"
 		>
 			<Button
@@ -34,13 +39,42 @@
 				@click="setTab('skills')"
 			/>
 			<Button
+				v-if="adminAllowed"
 				label="All users' skills"
 				:variant="activeTab === 'admin' ? 'solid' : 'subtle'"
 				@click="setTab('admin')"
 			/>
+			<Button
+				v-if="reviewAllowed"
+				label="Skill sharing"
+				:variant="activeTab === 'skill-requests' ? 'solid' : 'subtle'"
+				@click="setTab('skill-requests')"
+			/>
+		</div>
+		<div
+			v-if="personaliseAllowed && reviewAllowed && WIKI_VIEWS.includes(activeTab)"
+			class="flex shrink-0 gap-2 px-5 pt-3"
+		>
+			<Button
+				label="Wiki pages"
+				:variant="activeTab === 'wiki' ? 'solid' : 'subtle'"
+				@click="setTab('wiki')"
+			/>
+			<Button
+				label="Wiki sharing"
+				:variant="activeTab === 'wiki-requests' ? 'solid' : 'subtle'"
+				@click="setTab('wiki-requests')"
+			/>
 		</div>
 
 		<SkillsList v-if="activeTab === 'skills'" class="min-h-0 flex-1" />
+		<ReviewTab
+			v-else-if="activeTab === 'skill-requests'"
+			only="skillpromotions"
+			crumb="Skill sharing"
+			class="min-h-0 flex-1"
+			@changed="refreshBadge"
+		/>
 		<AnalysisTab
 			v-else-if="activeTab === 'analysis'"
 			class="min-h-0 flex-1"
@@ -53,6 +87,13 @@
 		/>
 		<AdminTab v-else-if="activeTab === 'admin'" class="min-h-0 flex-1" />
 		<WikiTab v-else-if="activeTab === 'wiki'" class="min-h-0 flex-1" />
+		<ReviewTab
+			v-else-if="activeTab === 'wiki-requests'"
+			only="promotions"
+			crumb="Wiki sharing"
+			class="min-h-0 flex-1"
+			@changed="refreshBadge"
+		/>
 		<KnowledgeGraph v-else-if="activeTab === 'graph'" class="min-h-0 flex-1" />
 		<PersonaliseTab v-else class="min-h-0 flex-1" :caps="capsSeed" />
 	</div>
@@ -122,7 +163,8 @@ const capsSeed = ref({});
 const unansweredCount = ref(0);
 const activeTab = ref("skills");
 // The views that live inside the Skills tab (the tab strip highlights Skills for all).
-const SKILL_VIEWS = ["skills", "admin"];
+const SKILL_VIEWS = ["skills", "admin", "skill-requests"];
+const WIKI_VIEWS = ["wiki", "wiki-requests"];
 const adminAllowed = computed(() => analysisAllowed.value);
 // Knowledge Graph tab is behind the per-surface renderer flag (R10, default off);
 // flip via localStorage.wg3d = "on" until the 3D renderer soaks in prod.
@@ -160,11 +202,8 @@ function applyHash() {
 	if (h === "review" && reviewAllowed.value) activeTab.value = "review";
 	else if (h === "analysis" && analysisAllowed.value) activeTab.value = "analysis";
 	else if (h === "admin" && adminAllowed.value) activeTab.value = "admin";
-	else if (h === "skill-requests" && reviewAllowed.value) {
-		// briefly lived under Skills; skill sharing requests are decided in Review
-		activeTab.value = "review";
-		router.replace({ hash: "#review", query: { ...route.query } });
-	} else if (h === "learning" && reviewAllowed.value) {
+	else if (h === "skill-requests" && reviewAllowed.value) activeTab.value = "skill-requests";
+	else if (h === "learning" && reviewAllowed.value) {
 		activeTab.value = "review";
 		router.replace({ hash: "#review", query: { ...route.query } });
 	} else if (h === "business" && personaliseAllowed.value) {
@@ -172,6 +211,8 @@ function applyHash() {
 		router.replace({ hash: "#personalise", query: { ...route.query } });
 	} else if (h === "personalise" && personaliseAllowed.value) activeTab.value = "personalise";
 	else if (h === "wiki" && personaliseAllowed.value) activeTab.value = "wiki";
+	else if (h === "wiki-requests" && personaliseAllowed.value && reviewAllowed.value)
+		activeTab.value = "wiki-requests";
 	else if (h === "graph" && graph3dOn && personaliseAllowed.value) activeTab.value = "graph";
 	else {
 		activeTab.value = "skills";
@@ -189,8 +230,10 @@ function setTab(v) {
 	if (v === activeTab.value) return;
 	if (v === "analysis" && !analysisAllowed.value) return;
 	if (v === "admin" && !adminAllowed.value) return;
+	if (v === "skill-requests" && !reviewAllowed.value) return;
 	if (v === "review" && !reviewAllowed.value) return;
 	if ((v === "personalise" || v === "wiki") && !personaliseAllowed.value) return;
+	if (v === "wiki-requests" && !(personaliseAllowed.value && reviewAllowed.value)) return;
 	if (v === "graph" && !(graph3dOn && personaliseAllowed.value)) return;
 	activeTab.value = v;
 	// The query rides along: a `{hash}` location resolves WITHOUT the current

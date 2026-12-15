@@ -34,7 +34,11 @@ vi.mock("wiki-graph-core", () => ({ renderer3dEnabled: () => false }));
 vi.mock("@/pages/wiki/KnowledgeGraph.vue", () => ({ default: { template: "<i />" } }));
 
 const tab = vi.hoisted(() => (name) => ({
-	default: { name, template: `<div class="tab-${name}" />` },
+	default: {
+		name,
+		props: ["only", "crumb"],
+		template: `<div :class="only ? 'tab-${name}-' + only : 'tab-${name}'" />`,
+	},
 }));
 vi.mock("./SkillsList.vue", () => tab("skills"));
 vi.mock("./AnalysisTab.vue", () => tab("analysis"));
@@ -62,9 +66,16 @@ async function mountAs(flags, hash = "") {
 }
 const labels = (w) => w.findAll('[role="tab"]').map((t) => t.text());
 const body = (w) =>
-	["skills", "analysis", "review", "personalise", "wiki", "admin"].filter((n) =>
-		w.find(`.tab-${n}`).exists()
-	);
+	[
+		"skills",
+		"analysis",
+		"review",
+		"review-skillpromotions",
+		"review-promotions",
+		"personalise",
+		"wiki",
+		"admin",
+	].filter((n) => w.find(`.tab-${n}`).exists());
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -91,7 +102,7 @@ describe("SkillsPage, all users' skills (the former Admin tab)", () => {
 		const admin = await mountAs({ analysis: true });
 		expect(switchButtons(admin)).toEqual(["Your skills", "All users' skills"]);
 		const reviewer = await mountAs({ review: true });
-		expect(switchButtons(reviewer)).toEqual([]);
+		expect(switchButtons(reviewer)).toEqual(["Your skills", "Skill sharing"]);
 	});
 
 	it("is not offered to anyone the probe gives nothing", async () => {
@@ -151,15 +162,76 @@ describe("SkillsPage, all users' skills (the former Admin tab)", () => {
 	});
 });
 
-describe("SkillsPage, skill sharing requests stay in Review", () => {
-	it("reviewers get no switch inside Skills", async () => {
+describe("SkillsPage, skill sharing requests live in Skills", () => {
+	const press = (w, text) =>
+		w
+			.findAll(".stub-button")
+			.find((b) => b.text() === text)
+			.trigger("click");
+
+	it("reviewers and admins see Skill sharing inside Skills", async () => {
 		const reviewer = await mountAs({ review: true });
-		expect(reviewer.findAll(".stub-button").map((b) => b.text())).toEqual([]);
+		expect(reviewer.findAll(".stub-button").map((b) => b.text())).toEqual([
+			"Your skills",
+			"Skill sharing",
+		]);
+		const admin = await mountAs({ analysis: true, review: true });
+		expect(admin.findAll(".stub-button").map((b) => b.text())).toEqual([
+			"Your skills",
+			"All users' skills",
+			"Skill sharing",
+		]);
 	});
 
-	it("an old #skill-requests link opens Review", async () => {
+	it("opens on #skill-requests inside Skills and highlights Skills", async () => {
 		const w = await mountAs({ review: true }, "#skill-requests");
-		expect(body(w)).toEqual(["review"]);
-		expect(router.replace).toHaveBeenCalledWith({ hash: "#review", query: {} });
+		expect(body(w)).toEqual(["review-skillpromotions"]);
+		expect(router.replace).not.toHaveBeenCalled();
+		expect(w.find('[role="tab"][aria-selected="true"]').text()).toBe("Skills");
+	});
+
+	it("sends a non-reviewer on #skill-requests to Skills and clears the hash", async () => {
+		const w = await mountAs({}, "#skill-requests");
+		expect(body(w)).toEqual(["skills"]);
+		expect(router.replace).toHaveBeenCalledWith({ hash: "", query: {} });
+	});
+
+	it("switches to #skill-requests when clicking Skill sharing", async () => {
+		const w = await mountAs({ review: true });
+		await press(w, "Skill sharing");
+		expect(body(w)).toEqual(["review-skillpromotions"]);
+		expect(router.push).toHaveBeenCalledWith({ hash: "#skill-requests", query: {} });
+	});
+});
+
+describe("SkillsPage, wiki sharing requests live in Wiki", () => {
+	const press = (w, text) =>
+		w
+			.findAll(".stub-button")
+			.find((b) => b.text() === text)
+			.trigger("click");
+
+	it("reviewers see Wiki pages / Wiki sharing switch inside Wiki", async () => {
+		const w = await mountAs({ personalise: true, review: true }, "#wiki");
+		expect(w.findAll(".stub-button").map((b) => b.text())).toEqual([
+			"Wiki pages",
+			"Wiki sharing",
+		]);
+		await press(w, "Wiki sharing");
+		expect(body(w)).toEqual(["review-promotions"]);
+		expect(router.push).toHaveBeenCalledWith({ hash: "#wiki-requests", query: {} });
+	});
+
+	it("opens on #wiki-requests inside Wiki and highlights Wiki", async () => {
+		const w = await mountAs({ personalise: true, review: true }, "#wiki-requests");
+		expect(body(w)).toEqual(["review-promotions"]);
+		expect(router.replace).not.toHaveBeenCalled();
+		expect(w.find('[role="tab"][aria-selected="true"]').text()).toBe("Wiki");
+	});
+
+	it("sends a non-reviewer on #wiki-requests to Skills and clears the hash", async () => {
+		const w = await mountAs({ personalise: true }, "#wiki-requests");
+		expect(body(w)).toEqual(["skills"]);
+		expect(router.replace).toHaveBeenCalledWith({ hash: "", query: {} });
 	});
 });
