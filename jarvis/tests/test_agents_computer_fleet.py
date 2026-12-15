@@ -140,11 +140,12 @@ class TestAdminSwitch(FrappeTestCase):
 	def test_a_restarted_cache_server_does_not_turn_the_computer_off(self):
 		# Breaks if the answer lives in the cache only: after a restart every agent then says "not
 		# available on this site" until the next tick, and the first answer pushes every agent again.
+		# The answer came with another caller's ``get_connection``, so the tick asks nothing itself.
 		on = {"computer": {"enabled": True}}
-		with patch(
-			"jarvis.admin_client.get_connection", side_effect=lambda **kw: computer_fleet.note_connection(on)
-		):
+		computer_fleet.note_connection(on)
+		with patch("jarvis.admin_client.get_connection") as conn:
 			computer_fleet.refresh()
+		conn.assert_not_called()
 		self.jobs.clear()
 		for key in (computer_fleet.ENABLED_KEY, computer_fleet.LAST_KEY):
 			frappe.cache().delete_value(key)

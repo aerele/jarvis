@@ -104,7 +104,20 @@ def _remember() -> None:
 
 
 def refresh() -> None:
-	"""The one-minute tick: when the last answer is older than ``ENABLED_TTL_S``, ask admin
+	"""The one-minute tick (a job): ask admin when the last answer is old, then keep in the
+	database what this site needs when the cache is empty or at a first open. The second part
+	runs every time: any other ``get_connection`` may have brought the answer. Never raises."""
+	_ask_admin()
+	try:
+		_remember()
+		if enabled():
+			_salt()  # made here, so the first opens do not wait for each other on it
+	except Exception as exc:
+		frappe.logger("jarvis.computer").warning("computer switch not stored (%s)", type(exc).__name__)
+
+
+def _ask_admin() -> None:
+	"""When the last answer is older than ``ENABLED_TTL_S``, ask admin
 	(``get_connection``; one worker at a time). When admin does not answer, the last answer
 	stays and the next try waits ``MISS_TTL_S``. Never raises."""
 	from jarvis import _redis_lock, admin_client
@@ -120,9 +133,6 @@ def refresh() -> None:
 	try:
 		# ``get_connection`` hands its answer to ``note_connection``, which fills the cache.
 		admin_client.get_connection(timeout_s=CONNECTION_TIMEOUT_S)
-		_remember()
-		if enabled():
-			_salt()  # made here, so the first opens do not wait for each other on it
 	except Exception as exc:
 		frappe.logger("jarvis.computer").warning(
 			"computer switch not read from admin (%s)", type(exc).__name__
