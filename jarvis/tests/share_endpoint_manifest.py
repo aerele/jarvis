@@ -153,6 +153,15 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.password_guard",
+	"Frappe's System Manager Password reader with the computer's two secrets refused; keyed by doctype, name and field, no conversation lookup.",
+	"""
+    get_password
+    """,
+)
+
+
+_unrelated(
 	"jarvis.agents.api_computer",
 	"The caller's own computer with an agent they may use, keyed by agent and session user (never an argument); no conversation lookup.",
 	"""

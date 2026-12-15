@@ -566,8 +566,8 @@ def routines_fit(row) -> bool:
 
 
 def computer_on(row) -> bool:
-	"""The agent has its ``computer`` switch on and the site offers the computer (the
-	switch, a pool address and a credential). The agent's field is read first, so an agent
+	"""The agent has its ``computer`` switch on and the site offers the computer (admin's
+	switch, ``computer_fleet.enabled``). The agent's field is read first, so an agent
 	without a computer costs no settings read."""
 	if row is None or not cint(row.get("computer")):
 		return False

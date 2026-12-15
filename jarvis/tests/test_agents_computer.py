@@ -1,8 +1,10 @@
 """The agent's private computer (Amendments 17 of docs/agents-framework-contract.md).
 
-A fake pool stands in for the computer pool (its HTTP API is the slice contract of the
-design, section 11). Every tool call goes through the real ``call_tool`` chain or the
-real ``_run_tool``, so identity comes from the session key exactly as in production.
+A fake pool stands in for the computer host (its HTTP API is the slice contract of the
+design, section 11, with the fleet's tickets and lease secrets, contract C2) and a fake
+admin places every computer on it (contract C6). Every tool call goes through the real
+``call_tool`` chain or the real ``_run_tool``, so identity comes from the session key
+exactly as in production.
 """
 
 from __future__ import annotations
@@ -12,13 +14,15 @@ import contextlib
 import json
 import re
 import time
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import frappe
+import requests
 
 from jarvis import api
-from jarvis.agents import api_agents, api_computer, computer, site_logins
+from jarvis.agents import api_agents, api_computer, computer, computer_fleet, site_logins
 from jarvis.chat import actions_api, agent_persona, user_agent_sync, user_agents
 from jarvis.chat.actions_api import confirm_tool
 from jarvis.exceptions import PermissionDeniedError
@@ -42,22 +46,68 @@ SESSION = computer.SESSION
 ACTION = computer.ACTION
 SETTINGS = "Jarvis Settings"
 ADMIN = "uac-sysman@example.com"  # a System Manager, still not the person
-POOL_URL = "http://127.0.0.1:18850"
-POOL_TOKEN = "pool-credential-for-tests"
+POOL_URL = "https://pool.test"
 _ROUTE = re.compile(r"^/v1/computer/([^/]+)(?:/([a-z-]+))?$")
 
 
+class FakeAdmin:
+	"""Admin's placement API (contract C6), in memory: every computer goes to ``host_url``.
+	The ticket names the person and the agent, as the signed ticket does for the host."""
+
+	def __init__(self):
+		self.places: list[tuple] = []  # (person, agent_id, kind, retry_of)
+		self.closed: list[tuple] = []  # (placement, reason, seconds)
+		self.refusal = None  # a forced answer, e.g. {"error": "busy"}
+		self.host_url = POOL_URL
+		self.close_fails = False
+		self.sticky = None  # one placement for every answer (admin's sticky re-place)
+		self.retry_refusal = None  # a forced answer to a call with retry_of (a chained retry: busy)
+		self.place_error = None  # raised by place, as the real client does (a 429 is AdminRateLimitedError)
+		self.close_error = None  # raised by close
+
+	def place(self, person, agent_id, kind, retry_of=None):
+		self.places.append((person, agent_id, kind, retry_of))
+		if self.place_error:
+			raise self.place_error
+		if self.refusal:
+			return dict(self.refusal)
+		if retry_of and self.retry_refusal:
+			return dict(self.retry_refusal)
+		if retry_of and self.sticky:
+			self.sticky = None  # a retry skips the refused host: another lease
+		n = len(self.places)
+		return {
+			"placement": self.sticky or f"CL-{n:08d}",
+			"host_url": self.host_url,
+			"ticket": f"tkt|{person}|{agent_id}|{n}",
+			"expires_at": 2000000000,
+		}
+
+	def close(self, placement, reason, seconds):
+		if self.close_error:
+			raise self.close_error
+		if self.close_fails:
+			raise ConnectionError("admin down")
+		self.closed.append((placement, reason, seconds))
+
+
 class FakePool:
-	"""The pool's HTTP API (design section 11), in memory. ``calls`` records every call."""
+	"""The pool's HTTP API (design section 11), in memory. ``calls`` records every call;
+	``urls`` the full address of each. Acquire takes a ticket once; every other route takes
+	the lease's own secret (a wrong one is 401 ``bad_lease``)."""
 
 	def __init__(self):
 		self.calls: list[tuple] = []
+		self.urls: list[str] = []
+		self.secrets: dict[str, str] = {}  # lease -> lease secret
+		self.used_tickets: set[str] = set()
 		self.leases: dict[str, dict] = {}
 		self.by_key: dict[tuple, str] = {}
 		self.status_for: dict[str, int] = {}  # route kind -> forced HTTP status
 		self.down = False
 		self.on_acquire = None
 		self.stale_lease = None  # a box the pool still holds with an older sites list
+		self.lost_answers = 0  # acquires that open the box, then their answer is lost (a read timeout)
 		self.page = None  # a forced browser answer
 		self.page_url = "https://example.com/"  # what the status call says the page is
 		self.page_title = "Example"
@@ -79,7 +129,7 @@ class FakePool:
 
 	# The pool's strict bodies (design section 11): an unknown field is a 400.
 	FIELDS = {
-		"acquire": {"tenant", "person", "agent_id", "files", "allow"},
+		"acquire": {"files", "allow"},
 		"browser": {
 			"action",
 			"url",
@@ -97,16 +147,32 @@ class FakePool:
 		"shell": {"cmd", "timeout_s"},
 		"file": {"op", "path", "b64"},
 		"control": {"holder"},
-		"view-token": {"mode"},
+		"view-token": {"mode", "origin"},
 	}
+
+	def secret_of(self, lease: str) -> str:
+		return self.secrets.setdefault(lease, f"secret-{lease}-" + frappe.generate_hash(length=16))
+
+	def authorized(self, path: str, headers) -> bool:
+		bearer = (headers.get("Authorization") or "").removeprefix("Bearer ")
+		if path == "/v1/computer/acquire":
+			if not bearer.startswith("tkt|") or bearer in self.used_tickets:
+				return False
+			self.used_tickets.add(bearer)
+			return True
+		lease = _ROUTE.match(path).group(1)
+		return lease in self.secrets and bearer == self.secrets[lease]
 
 	def __call__(self, method, url, body, headers, timeout):
 		path = urlsplit(url).path
 		self.calls.append((method, path, body, headers, timeout))
+		self.urls.append(url)
 		if self.down:
-			raise ConnectionError("refused")
-		if headers.get("Authorization") != f"Bearer {POOL_TOKEN}":
-			return 401, {"error": "unauthorized"}
+			raise ConnectionRefusedError("refused")
+		if not self.authorized(path, headers):
+			if path == "/v1/computer/acquire":
+				return 401, {"error": "bad_ticket", "detail": "replayed"}
+			return 401, {"error": "bad_lease"}
 		kind_of = "acquire" if path == "/v1/computer/acquire" else (_ROUTE.match(path).group(2) or "")
 		if body is not None and set(body) - self.FIELDS.get(kind_of, set()):
 			return 400, {"error": "invalid_request"}
@@ -115,12 +181,18 @@ class FakePool:
 		if path == "/v1/computer/acquire":
 			if self.stale_lease:
 				lease, self.stale_lease = self.stale_lease, None
-				return 200, {"lease": lease, "reused": True, "allow_ignored": True}
+				return 200, {
+					"lease": lease,
+					"lease_secret": self.secret_of(lease),
+					"reused": True,
+					"allow_ignored": True,
+				}
 			if self.acquire_error:
 				return self.acquire_error[0], {"error": self.acquire_error[1]}
 			if "acquire" in self.status_for:
 				return self.status_for["acquire"], {"error": "busy"}
-			key = (body["tenant"], body["person"], body["agent_id"])
+			_, person, agent_id, _ = headers["Authorization"].removeprefix("Bearer ").split("|")
+			key = (person, agent_id)
 			lease = self.by_key.get(key)
 			reused = lease in self.leases
 			if not reused:
@@ -131,7 +203,16 @@ class FakePool:
 				self.leases[lease]["files"][f["name"]] = f["b64"]
 			if self.on_acquire:
 				self.on_acquire(lease)
-			return 200, {"lease": lease, "reused": reused, "expires_at": "2026-11-30 12:00:00"}
+			if self.lost_answers:
+				self.lost_answers -= 1
+				raise requests.exceptions.ReadTimeout("read timed out")
+			return 200, {
+				"lease": lease,
+				"lease_secret": self.secret_of(lease),
+				"reused": reused,
+				# the pool's own format: UTC, one hour after the open
+				"expires_at": (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+			}
 		lease, kind = _ROUTE.match(path).groups()
 		if kind in self.status_for:
 			return self.status_for[kind], {"error": "forced"}
@@ -237,8 +318,11 @@ class FakePool:
 		"""``computer._fetch_bytes``: the picture route answers PNG bytes."""
 		path = urlsplit(url).path
 		self.calls.append(("GET", path, None, headers, timeout))
+		self.urls.append(url)
 		if self.down:
 			raise ConnectionError("refused")
+		if not self.authorized(path, headers):
+			return 401, b'{"error": "bad_lease"}', False
 		lease, kind = _ROUTE.match(path).groups()
 		if kind in self.status_for:
 			return self.status_for[kind], b"", False
@@ -259,17 +343,28 @@ class ComputerCase(AbilityCase):
 		super().setUp()
 		_ensure_user(ADMIN, ["Jarvis User"])
 		frappe.get_doc("User", ADMIN).add_roles("System Manager")
-		# Operator values live in site config, never on Jarvis Settings.
+		# Operator values live in site config, never on Jarvis Settings. Whether the site offers
+		# the computer, and where each one runs, come from admin (faked here).
 		self.conf = {
-			"computer_enabled": 1,
 			"computer_logins_enabled": 1,
-			"computer_pool_url": POOL_URL,
-			"computer_pool_token": POOL_TOKEN,
 			# These classes test the computer itself; the kept work folder (Amendments 30) has
 			# its own tests (test_agents_computer_keep), where it is on.
 			"computer_keep": 0,
 		}
 		self._start(patch.dict(frappe.conf, self.conf))
+		self.fleet_on = True
+		self._start(patch("jarvis.agents.computer_fleet.enabled", side_effect=lambda: self.fleet_on))
+		self._start(patch("jarvis.agents.computer_fleet.refresh"))  # the tick never asks admin here
+		# This site is not a restored copy (a test that needs one says so).
+		self._start(
+			patch(
+				"jarvis.chat.site_pin.status",
+				return_value={"blocked": False, "paired_site": "", "current_site": "", "reason": ""},
+			)
+		)
+		self.admin = FakeAdmin()
+		self._start(patch("jarvis.admin_client.computer_place", side_effect=self.admin.place))
+		self._start(patch("jarvis.admin_client.computer_closed", side_effect=self.admin.close))
 		self.pool = FakePool()
 		self._start(patch("jarvis.agents.computer._transport", self.pool))
 		self._start(patch("jarvis.agents.computer._fetch_bytes", self.pool.fetch))
@@ -283,15 +378,21 @@ class ComputerCase(AbilityCase):
 
 	@staticmethod
 	def _run_release_now(method, **kwargs):
-		"""The background release, run at once so the fake pool sees it."""
+		"""The background release and the close report to admin, run at once so the fakes
+		see them."""
 		if method == "jarvis.agents.computer.release_lease":
-			computer.release_lease(kwargs["lease"])
+			computer.release_lease(
+				**{k: kwargs[k] for k in ("lease", "session", "host_url", "placement") if k in kwargs}
+			)
+		elif method == "jarvis.agents.computer_fleet.report_closed_job":
+			computer_fleet.report_closed_job(kwargs["session"])
 
 	def deletes(self) -> list[str]:
 		return [p.rsplit("/", 1)[-1] for m, p, *_ in self.pool.calls if m == "DELETE"]
 
 	def switch(self, on: bool):
-		frappe.conf["computer_enabled"] = 1 if on else 0
+		"""Admin's switch for this site (``computer.enabled`` of ``get_connection``)."""
+		self.fleet_on = on
 
 	def agent(self, level=READ, owner=OWNER, **values):
 		# The computer opens without a card for its owner (Amendments 21, F); these tests are about
@@ -399,30 +500,39 @@ class TestComputerIdentity(ComputerCase):
 			)
 		)
 		self.ok(self.call("computer_open", theirs, person=OWNER, agent_id=other_agent.agent_id))
-		acquires = [c[2] for c in self.pool.calls if c[1] == "/v1/computer/acquire"]
+		# Admin places each computer for the session's person and agent; the host's body names
+		# neither (the ticket does), and no email leaves the site.
 		self.assertEqual(
-			[a["person"] for a in acquires], [computer.person_key(OWNER), computer.person_key(OTHER)]
+			[(p[0], p[1]) for p in self.admin.places],
+			[(computer.person_key(OWNER), agent.agent_id), (computer.person_key(OTHER), agent.agent_id)],
 		)
-		self.assertEqual({a["agent_id"] for a in acquires}, {agent.agent_id})
-		self.assertEqual({a["tenant"] for a in acquires}, {frappe.local.site})
-		self.assertNotIn(OWNER, str(acquires))
+		self.assertTrue(all(re.fullmatch(r"[0-9a-f]{64}", p[0]) for p in self.admin.places))
+		acquires = [c[2] for c in self.pool.calls if c[1] == "/v1/computer/acquire"]
+		self.assertEqual([set(a) for a in acquires], [{"files", "allow"}] * 2)
+		self.assertNotIn(OWNER, str(self.admin.places) + str(acquires))
 		self.assertEqual(len(self.live_rows(agent, OWNER)), 1)
 		self.assertEqual(len(self.live_rows(agent, OTHER)), 1)
 		self.assertEqual(self.live_rows(other_agent), [])
 		# Two people of one shared agent get two computers.
 		self.assertEqual(len(self.pool.leases), 2)
 
-	def test_the_pool_credential_is_sent_and_never_logged(self):
+	def test_the_ticket_and_the_lease_secret_are_sent_and_never_logged(self):
 		agent = self.agent()
 		key = self.thread(agent)
+		self.ok(self.call("computer_open", key))
+		lease = next(iter(self.pool.leases))
 		self.pool.down = True
 		with patch("jarvis.agents.computer.frappe.logger") as logger:
-			out = self.ok(self.call("computer_open", key))
-		self.assertEqual(out["message"], computer.UNREACHABLE)
+			self.ok(self.call("computer_look", key))
 		logged = str(logger.mock_calls)
 		self.assertIn("unreachable", logged)
-		self.assertNotIn(POOL_TOKEN, logged)
-		self.assertEqual(self.pool.calls[0][3]["Authorization"], f"Bearer {POOL_TOKEN}")
+		self.assertEqual(
+			self.pool.calls[0][3]["Authorization"], "Bearer tkt|" + "|".join(self.admin.places[0][:2]) + "|1"
+		)
+		self.assertEqual(self.pool.calls[-1][3]["Authorization"], f"Bearer {self.pool.secret_of(lease)}")
+		self.assertNotIn(self.pool.secret_of(lease), logged)
+		self.assertNotIn("tkt|", logged)
+		self.assertNotIn(lease, logged)
 
 
 class TestComputerGates(ComputerCase):
@@ -440,18 +550,19 @@ class TestComputerGates(ComputerCase):
 		self.assertFalse([t for t in entry["tools_allow"] if "computer_" in t])
 		self.assertEqual(self.pool.calls, [])
 
-	def test_a_missing_pool_credential_is_the_switch_off(self):
+	def test_admin_saying_disabled_at_one_open_fails_that_open_only(self):
+		# Breaks if one refused open (admin also says "disabled" while the tenant rolls) moves
+		# the site's switch, which closes every open computer. A spy, not a stub: a call to
+		# _store would also change the cached switch.
 		agent = self.agent()
-		frappe.conf.pop("computer_pool_token")
-		self.assertFalse(computer.available())
-		frappe.conf["computer_pool_token"] = POOL_TOKEN
-		for bad in ("ftp://pool.example.com", "pool.example.com:18850", "http://"):
-			with self.subTest(url=bad), patch.dict(frappe.conf, {"computer_pool_url": bad}):
-				self.assertFalse(computer.available())
-		self.assertFalse(frappe.get_meta(SETTINGS).has_field("computer_pool_token"))
-		frappe.conf.pop("computer_pool_token")
-		self.refused(self.call("computer_open", self.thread(agent)), user_agents.COMPUTER_SITE_OFF)
+		self.admin.refusal = {"error": "disabled", "retry_after_s": None}
+		with patch.object(computer_fleet, "_store", wraps=computer_fleet._store) as store:
+			out = self.ok(self.call("computer_open", self.thread(agent), confirm=True))
+		self.assertEqual(out["message"], "The computer is not available right now. Try again soon.")
+		store.assert_not_called()
 		self.assertEqual(self.pool.calls, [])
+		self.assertEqual(self.live_rows(agent), [])
+		self.assertFalse(frappe.get_meta(SETTINGS).has_field("computer_pool_token"))
 
 	def test_an_agent_without_the_computer_is_refused(self):
 		agent = self.agent(computer=0)
@@ -647,7 +758,7 @@ class TestComputerPoolAnswers(ComputerCase):
 		agent = self.agent()
 		key = self.thread(agent)
 		self.pool.status_for["acquire"] = 429
-		self.assertEqual(self.ok(self.call("computer_open", key))["message"], computer.BUSY)
+		self.assertEqual(self.ok(self.call("computer_open", key))["message"], computer_fleet.ALL_BUSY)
 		self.assertEqual(self.live_rows(agent), [])
 		del self.pool.status_for["acquire"]
 		computer.clear_open_refusal(agent.name, OWNER)  # the pause after a busy answer is over
@@ -673,7 +784,14 @@ class TestComputerPoolAnswers(ComputerCase):
 		failed = frappe.get_all(ACTION, filters={"person": OWNER, "ok": 0}, pluck="action")
 		# a refusal because the person is in control never reached the page: no row
 		self.assertEqual(sorted(failed), ["browse", "look", "open"])
-		for sentence in (computer.BUSY, computer.PERSON_IN_CONTROL, computer.GONE, computer.UNREACHABLE):
+		for sentence in (
+			computer.BUSY,
+			computer.PERSON_IN_CONTROL,
+			computer.GONE,
+			computer.UNREACHABLE,
+			computer_fleet.ALL_BUSY,
+			computer_fleet.TENANT_LIMIT,
+		):
 			self.assertNotIn("computer_", sentence)
 			self.assertFalse(set(sentence) & {chr(0x2013), chr(0x2014)})
 
@@ -692,6 +810,11 @@ class TestComputerPoolAnswers(ComputerCase):
 					"agent_id": agent.agent_id,
 					"person": OWNER,
 					"lease": lease,
+					# admin is sticky: both requests got the same placement and host
+					"host_url": POOL_URL,
+					"placement": "CL-00000001",
+					"kind": "live",
+					"lease_secret": self.pool.secret_of(lease),
 					"state": "ready",
 					"control": "agent",
 					"live_key": computer.live_key(agent.name, OWNER),
@@ -713,14 +836,14 @@ class TestTakeControl(ComputerCase):
 		with _as(OWNER):
 			self.assertEqual(data(api_computer.get_computer(agent.name))["state"], "closed")
 		self.ok(self.call("computer_open", key))
-		with _as(OWNER), patch.dict(frappe.conf, {"computer_view_base": "/computer-view"}):
+		with _as(OWNER):
 			view = data(api_computer.get_computer(agent.name))
 			taken = data(api_computer.take_control(agent.name))
 		self.assertEqual(
 			(view["state"], view["control"], view["available"], view["enabled"]),
 			("ready", "agent", True, True),
 		)
-		self.assertEqual(taken["view_url"], "/computer-view/view/viewtok_" + "a" * 24 + "/")
+		self.assertEqual(taken["view_url"], POOL_URL + "/view/viewtok_" + "a" * 24 + "/")
 		self.assertEqual(taken["control"], "person")
 		before = len(self.pool.calls)
 		# While the person holds it, the agent waits: the pool is asked and refuses (423).
@@ -1145,6 +1268,9 @@ class TestComputerPoolFacts(ComputerCase):
 		self.ok(self.call("computer_open", self.key))
 		self.assertIn("leasestale0001", self.deletes())
 		self.assertEqual(self.pool.kinds().count("acquire"), 2)
+		# the first placement is given back before the second one is asked for
+		self.assertEqual(self.admin.closed, [("CL-00000001", "replaced", 0)])
+		self.assertEqual([p[3] for p in self.admin.places], [None, None])
 		rows = self.live_rows(self.agent_row)
 		self.assertEqual(len(rows), 1)
 		self.assertNotEqual(frappe.db.get_value(SESSION, rows[0], "lease"), "leasestale0001")
@@ -1352,7 +1478,7 @@ class TestOpenFailuresReachThePerson(ComputerCase):
 	def test_a_busy_computer_fails_the_card_with_the_plain_sentence(self):
 		done = self.busy_confirm()
 		self.assertEqual(done.get("outcome"), "failed", done)
-		self.assertEqual(done["error"]["message"], computer.BUSY)
+		self.assertEqual(done["error"]["message"], computer_fleet.ALL_BUSY)
 		self.assertEqual(self.live_rows(self.agent_row), [])
 		self.assertEqual(frappe.get_all(ACTION, filters={"person": OWNER, "ok": 0}, pluck="action"), ["open"])
 
@@ -1362,14 +1488,14 @@ class TestOpenFailuresReachThePerson(ComputerCase):
 		done = self.busy_confirm()
 		text = _confirm_receipt_text({"tool": "computer_open", "args": {}}, done)
 		self.assertIn("FAILED", text)
-		self.assertIn(computer.BUSY, text)
+		self.assertIn(computer_fleet.ALL_BUSY, text)
 		self.assertIn("Do not open it again now", text)
 		self.assertNotIn("succeeded", text)
 
-	def test_an_unreachable_pool_fails_the_card_the_same_way(self):
-		self.pool.down = True
+	def test_an_unreachable_admin_fails_the_card_the_same_way(self):
 		self.assertTrue(_parked(self.call("computer_open", self.key, confirm=False)))
-		done = self.confirm_real(self.last_token)
+		with patch("jarvis.admin_client.computer_place", side_effect=ConnectionError("admin down")):
+			done = self.confirm_real(self.last_token)
 		self.assertEqual(done.get("outcome"), "failed", done)
 		self.assertEqual(done["error"]["message"], computer.UNREACHABLE)
 
@@ -1377,7 +1503,7 @@ class TestOpenFailuresReachThePerson(ComputerCase):
 		self.pool.status_for["acquire"] = 429
 		answer = self.ok(self.call("computer_open", self.key))
 		self.assertFalse(answer["done"])
-		self.assertEqual(answer["message"], computer.BUSY)
+		self.assertEqual(answer["message"], computer_fleet.ALL_BUSY)
 		self.assertIn("Do not open it again now", answer["instruction"])
 
 	def test_a_second_open_after_a_busy_answer_parks_no_second_card(self):
@@ -1386,7 +1512,7 @@ class TestOpenFailuresReachThePerson(ComputerCase):
 		again = self.call("computer_open", self.key, confirm=False)
 		self.assertFalse(_parked(again), again)
 		self.refused(again)
-		self.assertIn(computer.BUSY, again["error"]["message"])
+		self.assertIn(computer_fleet.ALL_BUSY, again["error"]["message"])
 		self.assertIn("Do not open it again now", again["error"]["message"])
 		self.assertEqual(len(self.pool.calls), calls)
 		# The pause is short: once it is over the person is asked again.
@@ -1468,20 +1594,21 @@ class TestWatchAndPreview(ComputerCase):
 	def test_watch_any_time_and_who_is_in_control_does_not_change(self):
 		agent = self.agent()
 		self.ok(self.call("computer_open", self.thread(agent)))
-		with _as(OWNER), patch.dict(frappe.conf, {"computer_view_base": "/computer-view"}):
+		with _as(OWNER):
 			view = data(api_computer.get_computer(agent.name))
 			watched = data(api_computer.watch(agent.name))
 		self.assertTrue(view["can_watch"])
-		self.assertEqual(watched["view_url"], "/computer-view/view/viewtok_" + "a" * 24 + "/")
+		self.assertEqual(watched["view_url"], POOL_URL + "/view/viewtok_" + "a" * 24 + "/")
 		self.assertEqual(watched["control"], "agent")
 		self.assertEqual(next(iter(self.pool.leases.values()))["control"], "agent")
 		tokens = [c[2] for c in self.pool.calls if c[1].endswith("/view-token")]
-		self.assertEqual(tokens, [{"mode": "watch"}])
+		self.assertEqual([t["mode"] for t in tokens], ["watch"])
+		self.assertTrue(tokens[0]["origin"])  # the one site that may show the screen
 		with _as(OWNER):
 			api_computer.take_control(agent.name)
 			self.assertEqual(data(api_computer.watch(agent.name))["control"], "person")
 		tokens = [c[2] for c in self.pool.calls if c[1].endswith("/view-token")]
-		self.assertEqual(tokens, [{"mode": "watch"}, {"mode": "control"}, {"mode": "watch"}])
+		self.assertEqual([t["mode"] for t in tokens], ["watch", "control", "watch"])
 		kinds = frappe.get_all(ACTION, filters={"person": OWNER}, pluck="action")
 		self.assertIn("watch", kinds)
 
@@ -1659,7 +1786,7 @@ class TestSitesMode(ComputerCase):
 		self.ok(self.call("computer_act", key, action="type", ref="e1", text="typed secret words"))
 		self.ok(self.call("computer_shell", key, command="cat /work/secret-plan.txt"))
 		self.ok(self.call("computer_screenshot", key))
-		with _as(OWNER), patch.dict(frappe.conf, {"computer_view_base": "/v"}):
+		with _as(OWNER):
 			api_computer.watch(agent.name)
 			rows = data(api_computer.list_computer_activity(agent.name, 10))
 		self.assertEqual([r["kind"] for r in rows], ["look", "shell", "act", "browse", "open"])
@@ -2080,7 +2207,7 @@ class TestPoolRoundTwo(ComputerCase):
 
 	def test_taking_control_retries_once_when_the_agent_grabs_it_back(self):
 		self.pool.agent_takes_control = 1
-		with _as(OWNER), patch.dict(frappe.conf, {"computer_view_base": "/v"}):
+		with _as(OWNER):
 			taken = data(api_computer.take_control(self.agent_row.name))
 		self.assertEqual(taken["control"], "person")
 		holders = [c[2] for c in self.pool.calls if c[1].endswith("/control")]
@@ -2109,7 +2236,7 @@ class TestPoolRoundTwo(ComputerCase):
 		name = self.live_rows(self.agent_row)[0]
 		old = frappe.utils.add_to_date(frappe.utils.now_datetime(), minutes=-9)
 		frappe.db.set_value(SESSION, name, "last_used_at", old, update_modified=False)
-		with _as(OWNER), patch.dict(frappe.conf, {"computer_view_base": "/v"}):
+		with _as(OWNER):
 			api_computer.watch(self.agent_row.name)
 		self.assertEqual(frappe.db.get_value(SESSION, name, "last_used_at"), old)
 
@@ -2402,11 +2529,11 @@ class TestSignIn(_SignInBase):
 		real = computer.pool_call
 		seen = []
 
-		def pool(method, path, body=None, **kw):
+		def pool(row, method, path, body=None, **kw):
 			if body and body.get("action") == "login":
 				seen.append(_attempts())
 				raise computer.ComputerError(computer.UNREACHABLE)
-			return real(method, path, body, **kw)
+			return real(row, method, path, body, **kw)
 
 		with patch.object(computer, "pool_call", side_effect=pool):
 			self.ok(self.sign_in())

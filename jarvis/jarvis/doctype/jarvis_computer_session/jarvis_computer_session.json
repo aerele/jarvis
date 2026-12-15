@@ -11,6 +11,11 @@
   "agent_id",
   "person",
   "lease",
+  "host_url",
+  "placement",
+  "kind",
+  "lease_secret",
+  "expires_at",
   "state",
   "control",
   "live_key",
@@ -18,6 +23,8 @@
   "last_used_at",
   "closed_at",
   "close_reason",
+  "close_pending",
+  "close_tries",
   "keep_state",
   "kept_at",
   "kept_generation",
@@ -56,6 +63,49 @@
    "read_only": 1,
    "no_copy": 1,
    "description": "The pool's lease for this computer."
+  },
+  {
+   "fieldname": "host_url",
+   "fieldtype": "Data",
+   "label": "Host",
+   "read_only": 1,
+   "no_copy": 1,
+   "length": 500,
+   "description": "The address of the host this computer runs on, as the admin app placed it. Every call for this computer goes there."
+  },
+  {
+   "fieldname": "placement",
+   "fieldtype": "Data",
+   "label": "Placement",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "The admin app's lease for this computer. Admin is told when it closes."
+  },
+  {
+   "fieldname": "kind",
+   "fieldtype": "Data",
+   "label": "Kind",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "live (a person's chat) or routine."
+  },
+  {
+   "fieldname": "lease_secret",
+   "fieldtype": "Password",
+   "label": "Lease secret",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1,
+   "description": "The host's secret for this computer. Read only by the server to call the host; never shown.",
+   "length": 512
+  },
+  {
+   "fieldname": "expires_at",
+   "fieldtype": "Datetime",
+   "label": "Expires At",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "The time limit of the box, as its host gave it at the open (the near-end save follows it)."
   },
   {
    "fieldname": "state",
@@ -103,6 +153,24 @@
    "label": "Why it closed"
   },
   {
+   "fieldname": "close_pending",
+   "fieldtype": "Check",
+   "label": "Close not reported",
+   "read_only": 1,
+   "no_copy": 1,
+   "default": "0",
+   "description": "Set when the computer closed and the admin app has not heard yet; the one-minute tick tries again."
+  },
+  {
+   "fieldname": "close_tries",
+   "fieldtype": "Int",
+   "label": "Close Report Tries",
+   "read_only": 1,
+   "no_copy": 1,
+   "default": "0",
+   "description": "Failed close reports to the admin app; the tick gives up after 20 tries or a day."
+  },
+  {
    "fieldname": "keep_state",
    "fieldtype": "Select",
    "label": "Work folder",
@@ -135,7 +203,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-02 10:00:00.000000",
+ "modified": "2026-12-14 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Computer Session",

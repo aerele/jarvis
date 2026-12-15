@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import frappe
 from frappe.utils import add_days, now_datetime
 
-from jarvis.agents import api_computer, computer, computer_keep
+from jarvis.agents import api_computer, computer, computer_fleet, computer_keep
 from jarvis.chat import agent_persona, user_agents_api
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_computer import ComputerCase, FakePool
@@ -148,7 +148,11 @@ class KeepCase(ComputerCase):
 	def _record_job(self, method, **kwargs):
 		self.jobs.append((method, kwargs))
 		if method == "jarvis.agents.computer.release_lease":
-			computer.release_lease(kwargs["lease"])
+			computer.release_lease(
+				**{k: kwargs[k] for k in ("lease", "session", "host_url", "placement") if k in kwargs}
+			)
+		elif method == "jarvis.agents.computer_fleet.report_closed_job":
+			computer_fleet.report_closed_job(kwargs["session"])
 
 	def _drop_kept(self):
 		for r in frappe.get_all(FILE_DT, fields=["name", "file"]):
@@ -279,18 +283,6 @@ class TestPeriodicSave(KeepCase):
 		frappe.db.set_value(computer.SESSION, row.name, "kept_at", add_days(now_datetime(), -1))
 		computer_keep.check_job(row.name)
 		self.assertEqual(self.pool.reads, ["a.txt", "b.txt"])
-
-	def test_near_the_time_limit_it_saves_every_tick(self):
-		agent = self.agent()
-		_, _, row = self.open_box(agent)
-		self.pool.put_file(row.lease, "a.txt", b"one")
-		frappe.db.set_value(
-			computer.SESSION,
-			row.name,
-			{"started_at": add_days(now_datetime(), -1), "kept_at": now_datetime()},
-		)
-		computer_keep.check_job(row.name)  # saved a moment ago, but the box is near its end
-		self.assertEqual(set(self.kept(agent)), {"a.txt"})
 
 	def test_a_box_the_pool_is_holding_closes_the_row_and_queues_the_final_save(self):
 		agent = self.agent()

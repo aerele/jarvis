@@ -228,7 +228,8 @@
   "holiday_policy_disabled_designs",
   "holiday_policy_col",
   "holiday_policy_synced_at",
-  "holiday_policy_names"
+  "holiday_policy_names",
+  "computer_person_salt"
  ],
  "fields": [
   {
@@ -1717,6 +1718,16 @@
    "label": "Holiday Policy Names",
    "read_only": 1,
    "description": "JSON {aliases, near_misses} of extra holiday names from the operator."
+  },
+  {
+   "fieldname": "computer_person_salt",
+   "fieldtype": "Password",
+   "permlevel": 1,
+   "hidden": 1,
+   "label": "Computer Person Salt",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Made once by the server. Turns a user id into the opaque person id the admin app and the computer hosts see (computer fleet). Never sent anywhere."
   }
  ],
  "permissions": [
@@ -1756,5 +1767,5 @@
    "write": 1
   }
  ],
- "modified": "2026-12-07 12:00:00.000000"
+ "modified": "2026-12-14 10:00:00.000000"
 }

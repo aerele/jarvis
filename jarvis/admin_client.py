@@ -1279,8 +1279,11 @@ def get_connection(*, timeout_s: int = DEFAULT_TIMEOUT_S, proof_nonce: str | Non
 
 	data = _post(path=_m("api.tenant.get_connection"), body=body, timeout_s=timeout_s)
 	from jarvis import connection_heal
+	from jarvis.agents import computer_fleet
 
 	connection_heal.note_admin_pull()
+	# Computer fleet: admin decides whether this site offers the private computer (never raises).
+	computer_fleet.note_connection(data)
 	try:
 		ingest_current(data)
 		if data.get("chat_readiness") == "Ready":
@@ -1290,6 +1293,28 @@ def get_connection(*, timeout_s: int = DEFAULT_TIMEOUT_S, proof_nonce: str | Non
 		data["chat_readiness"] = "Unavailable"
 		data["chat_readiness_reason"] = str(exc)
 	return data
+
+
+def computer_place(person: str, agent_id: str, kind: str, retry_of: str | None = None) -> dict:
+	"""Computer fleet (contract C6): ask admin where to open a private computer. Success
+	``{placement, host_url, ticket, expires_at}``; a refusal ``{error: disabled | tenant_limit |
+	busy, retry_after_s}``. ``person`` is the opaque person id, never an email. ``retry_of``:
+	the placement whose host refused, so admin skips that host once. The ticket in the answer
+	is a secret: callers never log it."""
+	body = {"person": person, "agent_id": agent_id, "kind": kind}
+	if retry_of:
+		body["retry_of"] = retry_of
+	return _post(path=_m("api.tenant.computer_place"), body=body, timeout_s=15)
+
+
+def computer_closed(placement: str, reason: str, seconds: int) -> None:
+	"""Computer fleet (contract C6): tell admin a placed computer is closed, so its slot is
+	free. Idempotent on admin's side. Raises like every admin call."""
+	_post(
+		path=_m("api.tenant.computer_closed"),
+		body={"placement": placement, "reason": reason, "seconds": int(seconds or 0)},
+		timeout_s=10,
+	)
 
 
 def get_role_profile_config(*, timeout_s: int = DEFAULT_TIMEOUT_S) -> dict:

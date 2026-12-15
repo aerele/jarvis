@@ -720,6 +720,10 @@ after_request = ["jarvis.api_errors.capture_failed_request"]
 before_request = ["jarvis.activity_actions.capture_request"]
 after_request.append("jarvis.activity_actions.record_request")
 
+# The generic Password reader refuses the computer's two secrets (a box's lease secret and the
+# site's person salt) for every caller; everything else goes to Frappe's own method unchanged.
+override_whitelisted_methods = {"frappe.client.get_password": "jarvis.password_guard.get_password"}
+
 # Org-scope wiki pages are mirrored as markdown into the tenant container
 # workspace; every page write/delete enqueues a debounced mirror sync (the
 # handler filters to Org scope itself and no-ops when the tenant is
@@ -1461,6 +1465,7 @@ persistent_cache_keys = [
 	"jarvis:agent_routine_touch:",  # Records a routine just wrote (agents.triggers) stay quiet for 120 s.
 	"jarvis:user_agents_sweep:",  # The agent push sweep's back-off (user_agent_sync.retry_pending).
 	"jarvis:routine_model_slots",  # Routine model slots (chat.admission, R14) must survive the clear.
+	"jarvis:computer_fleet:",  # Admin's computer switch and its last value: a wipe would re-push every agent.
 ]
 
 # Durable background export state is owner-scoped, including direct REST reads.

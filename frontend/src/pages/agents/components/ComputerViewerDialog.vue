@@ -9,8 +9,10 @@
 				<div
 					class="aspect-video max-h-[68vh] w-full overflow-hidden rounded-lg border border-outline-gray-2 bg-surface-gray-2"
 				>
-					<!-- The viewer is a page of this same origin. It needs scripts, and same-origin for
-					     its own live connection and cookie, so those two stay; everything else is off. -->
+					<!-- The viewer page comes from the computer host, another origin. It needs scripts,
+					     and its own origin for its live connection, so those two stay; everything
+					     else is off. Safe only while the host origin differs from the site origin
+					     (the backend refuses a host on the site's own origin). -->
 					<iframe
 						v-if="url"
 						ref="frame"
@@ -58,6 +60,10 @@
 				</div>
 
 				<p v-if="notice" data-notice class="text-p-base text-ink-gray-7">{{ notice }}</p>
+				<div v-if="stopped" data-stopped class="flex flex-wrap items-center gap-2">
+					<p class="text-p-base text-ink-gray-7">{{ STOPPED }}</p>
+					<Button label="Retry" :disabled="!!busy" @click="retryNow" />
+				</div>
 				<ErrorMessage :message="error" />
 				<ComputerActivityList v-if="activityOpen" :agent="agent.name" />
 
@@ -103,7 +109,9 @@
 // waits; Hand back swaps the view-only link in again. Closing the window only closes the
 // window. If the person still holds control then, it is handed back first, so the agent is
 // never left waiting on a window nobody sees. While open the card is read every 5 seconds:
-// a closed computer closes the window too.
+// a closed computer closes the window too. When the viewer page says its video socket closed,
+// a new link is asked for in the same mode (see reconnect). The page is another origin, so
+// only its messages tell how it is: "open" when its socket is up, "closed" when it drops.
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Button, Dialog, ErrorMessage, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
@@ -111,9 +119,7 @@ import { errMessage } from "@/lib/errors";
 import ComputerActivityList from "./ComputerActivityList.vue";
 
 const POLL_MS = 5000;
-// error pages are short: only a short page is read for the words of an expired link
-const SHORT_PAGE = 300;
-// the pool answers a bad link with a short JSON page ("unknown_view_token", "this view link is not valid")
+// a link request the backend refused because the link it was making expired
 const EXPIRED = /expired|not valid|unknown_view_token|not found|forbidden|no longer/i;
 
 const props = defineProps({
@@ -123,6 +129,16 @@ const props = defineProps({
 	control: { type: String, default: "agent" },
 });
 const emit = defineEmits(["update:modelValue", "closed", "closing"]);
+
+// waits before each new link after the video socket drops; five tries, then the person decides
+const RETRY_WAITS_MS = [1000, 2000, 4000, 8000, 8000];
+// a screen that stays connected this long after its "open" counts as a good connection
+const STABLE_MS = 10000;
+// a loaded page that never says "open" in this time (a used or stale link: the host answers
+// an error page) is replaced with a new link
+const OPEN_WAIT_MS = 8000;
+const STOPPED = "The screen stopped. Open it again.";
+const VIEW_MESSAGE = "jarvis-computer-view";
 
 const HAND_BACK_FAILED = "Could not hand back. Click Hand back on the Computer card.";
 const CONTROL_RETURNED = "Control went back to the agent.";
@@ -135,7 +151,13 @@ const notice = ref("");
 const activityOpen = ref(false);
 const confirmClose = ref(false);
 const frame = ref(null);
-let retried = false;
+const stopped = ref(false);
+let tries = 0;
+let retryTimer = null;
+let stableTimer = null;
+let openTimer = null;
+let swapping = false; // a new-link request is out
+let listening = false;
 let timer = null;
 let alive = 0; // a newer open, or a closed window, ends the running one
 let handingBack = null; // the one hand back in flight: every caller shares it
@@ -166,7 +188,8 @@ async function open() {
 	notice.value = "";
 	activityOpen.value = false;
 	confirmClose.value = false;
-	retried = false;
+	resetReconnect();
+	listen();
 	try {
 		const person = props.control === "person";
 		const next = await link(person ? "control" : "watch");
@@ -203,7 +226,7 @@ async function take() {
 			return;
 		}
 		mode.value = "control";
-		retried = false;
+		resetReconnect();
 		url.value = next;
 	} catch (e) {
 		if (mine === alive) error.value = errMessage(e);
@@ -220,7 +243,7 @@ async function back() {
 		await handBackOnce();
 		mode.value = "watch";
 		if (mine !== alive) return;
-		retried = false;
+		resetReconnect();
 		url.value = await link("watch");
 	} catch (e) {
 		if (mine === alive) error.value = errMessage(e);
@@ -229,37 +252,132 @@ async function back() {
 	}
 }
 
-// The viewer is the same origin, so a short error page in the frame can be read. An expired
-// link is asked for again once; a second failure is the backend's own plain sentence.
-async function onLoad() {
-	let doc = null;
+// The page is another origin: its content cannot be read. A page that loaded and does not say
+// "open" in time (a used or stale link) is replaced; that counts as one try.
+function onLoad() {
+	clearTimeout(openTimer);
+	if (!url.value) return;
+	const mine = alive;
+	openTimer = setTimeout(() => {
+		openTimer = null;
+		if (mine !== alive || busy.value === "close") return;
+		clearTimeout(stableTimer);
+		reconnect(true);
+	}, OPEN_WAIT_MS);
+}
+
+// One listener for the whole life of the open window: a new link (take, hand back, a
+// reconnect) keeps it, only closing the window removes it.
+function listen() {
+	if (listening) return;
+	window.addEventListener("message", onViewMessage);
+	listening = true;
+}
+function unlisten() {
+	window.removeEventListener("message", onViewMessage);
+	listening = false;
+}
+
+// A new link of the person's own choice (take, hand back) or a new window: counters and
+// timers start again; the listener stays.
+function resetReconnect() {
+	clearTimeout(retryTimer);
+	clearTimeout(stableTimer);
+	clearTimeout(openTimer);
+	retryTimer = stableTimer = openTimer = null;
+	tries = 0;
+	stopped.value = false;
+}
+
+// The viewer page is another origin: only its own message, from this frame, counts.
+function viewOrigin() {
 	try {
-		doc = frame.value && frame.value.contentDocument;
+		return new URL(url.value, window.location.href).origin;
 	} catch {
-		doc = null;
+		return "";
 	}
-	if (!doc) return;
-	// the live viewer page always has its #screen; only another, short page can be an error
-	if (doc.getElementById && doc.getElementById("screen")) {
-		retried = false;
+}
+function onViewMessage(event) {
+	const win = frame.value && frame.value.contentWindow;
+	if (!url.value || !win || event.source !== win || event.origin !== viewOrigin()) return;
+	const d = event.data;
+	if (!d || d.type !== VIEW_MESSAGE) return;
+	if (d.state === "open") {
+		// the screen is connected: the link is good; a connection that stays up resets the tries
+		clearTimeout(openTimer);
+		clearTimeout(stableTimer);
+		openTimer = null;
+		stableTimer = setTimeout(() => (tries = 0), STABLE_MS);
 		return;
 	}
-	const text = String(doc.body ? doc.body.innerText || "" : "");
-	const short = text.length < SHORT_PAGE;
-	if (!(short && EXPIRED.test(`${doc.title} ${text}`))) {
-		retried = false;
+	if (d.state !== "closed") return;
+	if (busy.value === "close") return; // the person is closing the box: nothing to bring back
+	clearTimeout(stableTimer);
+	clearTimeout(openTimer);
+	openTimer = null;
+	reconnect();
+}
+
+// Ask for a new link in the same mode and swap the frame; five tries with growing waits
+// (now: at once, the load already waited for its "open"). One request at a time.
+function reconnect(now = false) {
+	if (retryTimer || swapping) return;
+	if (tries >= RETRY_WAITS_MS.length) {
+		stopped.value = true;
 		return;
 	}
-	if (retried) {
-		error.value = "The link expired. Close this window and open it again.";
+	const mine = alive;
+	const wait = RETRY_WAITS_MS[tries++];
+	if (now) {
+		swapLink(mine);
 		return;
 	}
-	retried = true;
+	retryTimer = setTimeout(() => {
+		retryTimer = null;
+		swapLink(mine);
+	}, wait);
+}
+
+async function swapLink(mine) {
+	if (mine !== alive) return;
+	swapping = true;
+	let failed = null;
 	try {
-		url.value = await link(mode.value);
+		const next = await link(mode.value);
+		if (mine === alive) url.value = next;
 	} catch (e) {
-		error.value = errMessage(e);
+		failed = e;
+	} finally {
+		swapping = false;
 	}
+	if (!failed || mine !== alive) return;
+	if (await computerIsClosed(failed)) return;
+	reconnect();
+}
+
+// The new-link call can fail because the computer is gone: then the existing closed state
+// shows (a toast and the window closes) and nothing retries.
+async function computerIsClosed(e) {
+	let gone = /closed/i.test(errMessage(e));
+	if (!gone) {
+		try {
+			gone = (await api.getComputer(props.agent.name)).state !== "ready";
+		} catch {
+			gone = false;
+		}
+	}
+	if (gone) {
+		mode.value = "watch";
+		toast.error("The computer was closed.");
+		finish();
+	}
+	return gone;
+}
+
+function retryNow() {
+	tries = 0;
+	stopped.value = false;
+	reconnect();
 }
 
 async function readCard() {
@@ -292,6 +410,8 @@ function stopPolling() {
 function finish() {
 	alive++;
 	stopPolling();
+	resetReconnect();
+	unlisten();
 	url.value = "";
 	emit("update:modelValue", false);
 	emit("closed");
@@ -340,6 +460,8 @@ watch(
 		else {
 			alive++;
 			stopPolling();
+			resetReconnect();
+			unlisten();
 		}
 	},
 	{ immediate: true }
@@ -347,6 +469,8 @@ watch(
 onBeforeUnmount(() => {
 	alive++;
 	stopPolling();
+	resetReconnect();
+	unlisten();
 	// the page left while holding control: best effort, the agent is not left waiting
 	if (mode.value === "control") {
 		handBackOnce().catch(() => toast.error(HAND_BACK_FAILED));
