@@ -1,0 +1,128 @@
+"""Routine suggestions drawn from the person's own "day text" (agent creation).
+
+After Create, one background job asks the tenant's model for at most 2 routines the new agent
+could run, using only what the agent may do. The answer is clamped and stored on the agent
+(``suggested_routines``). Nothing is created from it: the agent offers it in its first chat and
+the person says yes or no. Any failure stores nothing and is only logged."""
+
+import json
+import re
+
+import frappe
+
+from jarvis.triggers import llm_task_client
+
+MAX_ROUTINES = 2
+MAX_TITLE = 60
+MAX_WHEN = 60
+MIN_STEPS, MAX_STEPS = 2, 5
+MAX_STEP = 160
+MAX_OUTCOME = 200
+MAX_NEEDS = 3
+MAX_NEED = 40
+MAX_DAY = 1500
+STATES = ("", "shown", "dismissed", "started")
+
+PROMPT = (
+	"You help a person set up routines for their work agent. The input is JSON with the person's "
+	"own description of their day (day_text), the work the agent may do (job), and its rules (rules). "
+	f"Suggest at most {MAX_ROUTINES} routines drawn from the day text. Use only what the agent may do "
+	"(the job list); an action marked ask first needs the person's OK. Never suggest anything "
+	"that submits, pays or files without approval. Use plain words, no jargon, and never invent "
+	"numbers, names or amounts. Reply with a JSON object only: "
+	'{"routines": [{"name": "short title, at most 60 characters", '
+	'"when": "plain schedule words, for example Every weekday at 9:00", '
+	f'"steps": ["{MIN_STEPS} to {MAX_STEPS} short plain steps"], '
+	'"outcome": "one sentence on what the person gets", '
+	'"needs": ["connections it needs such as Gmail, or an empty list"]}]}. '
+	'If nothing in the day text fits, reply {"routines": []}.'
+)
+
+
+def enqueue(agent_name: str, day_text: str, parts: list, answers: dict) -> None:
+	"""Queue the draft. An empty day text queues nothing."""
+	day = _clean(day_text, MAX_DAY)
+	if not day:
+		return
+	frappe.enqueue(
+		"jarvis.agents.creation.routine_suggest.run",
+		queue="short",
+		enqueue_after_commit=True,
+		job_id=f"routine_suggest:{agent_name}",
+		agent_name=agent_name,
+		day_text=day,
+		job=job_lines(parts),
+		never=[_clean(n, 200) for n in (answers.get("never") or [])[:10] if isinstance(n, str)],
+	)
+
+
+def job_lines(parts: list) -> list[str]:
+	"""What the agent may do, per work part, in plain words (never-steps left out)."""
+	lines = []
+	for p in parts:
+		helps = [f"{t.action} (ask first)" if t.agent_may == "ask" else t.action for t in p.transitions if t.agent_may != "never"]
+		lines.append(f"{p.title} ({p.doctype_name}): " + (", ".join(helps) or "read and explain only"))
+	return lines
+
+
+def run(agent_name: str, day_text: str, job: list, never: list) -> None:
+	"""The background job: one model call, then store the clamped answer. Never raises."""
+	try:
+		payload = json.dumps(
+			{
+				"day_text": day_text,
+				"job": job,
+				"rules": ["Read only unless a step says otherwise", "Ask first before any change", *never],
+			}
+		)
+		answer = llm_task_client.llm_task_complete(PROMPT, payload, timeout=60, expect_object=True)
+		routines = clamp(answer)
+		if routines:
+			frappe.db.set_value(
+				"Jarvis User Agent",
+				agent_name,
+				{"suggested_routines": json.dumps(routines), "routine_suggestion_state": ""},
+				update_modified=False,
+			)
+	except Exception:
+		frappe.log_error(title="Routine suggestions failed")
+
+
+def clamp(answer) -> list[dict]:
+	"""Valid routines only: at most 2, text capped and stripped of markup, 2 to 5 steps."""
+	items = answer.get("routines") if isinstance(answer, dict) else None
+	if not isinstance(items, list):
+		return []
+	out = []
+	for item in items:
+		if not isinstance(item, dict):
+			continue
+		title = _clean(item.get("name"), MAX_TITLE)
+		steps = [s for s in (_clean(s, MAX_STEP) for s in _list(item.get("steps"))) if s][:MAX_STEPS]
+		if not title or len(steps) < MIN_STEPS:
+			continue
+		needs = [n for n in (_clean(n, MAX_NEED) for n in _list(item.get("needs"))) if n][:MAX_NEEDS]
+		out.append(
+			{
+				"title": title,
+				"when": _clean(item.get("when"), MAX_WHEN),
+				"steps": steps,
+				"outcome": _clean(item.get("outcome"), MAX_OUTCOME),
+				"needs": needs,
+			}
+		)
+		if len(out) == MAX_ROUTINES:
+			break
+	return out
+
+
+def _list(value) -> list:
+	return value if isinstance(value, list) else []
+
+
+def _clean(value, cap: int) -> str:
+	"""Plain one-line text: tags and angle brackets removed, spaces folded, cut to ``cap``."""
+	if not isinstance(value, str):
+		return ""
+	text = re.sub(r"<[^>]*>", " ", value).replace("<", " ").replace(">", " ")
+	return " ".join(text.split())[:cap].rstrip()
