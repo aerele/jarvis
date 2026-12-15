@@ -5,6 +5,9 @@
 const jarvis_whatsapp = {
 	// Exactly {{1}}, {{2}} ...: the same rule as mapping.slot_count on the server.
 	VARIABLE: /\{\{([0-9]+)\}\}/g,
+	// Errors the server raises before anything reaches WhatsApp. Any other error, one
+	// nobody planned for included, may follow a send, so Send is not offered again.
+	REFUSED_BEFORE_SEND: ["ValidationError", "PermissionError"],
 
 	refresh(frm) {
 		if (!frappe.boot.jarvis_whatsapp_connected) return;
@@ -81,16 +84,9 @@ const jarvis_whatsapp = {
 					read_only: 1,
 				},
 				{ fieldname: "preview", fieldtype: "HTML" },
-				// The server decides who the document is for. It refuses without this when that
-				// person has not opted in, or when no contact is known at all.
-				{
-					fieldname: "opt_in",
-					fieldtype: "Check",
-					hidden: data.opt_in ? 1 : 0,
-					label: data.contact
-						? __("This contact has not opted in to WhatsApp. Send anyway.")
-						: __("No contact on this document has opted in to WhatsApp. Send anyway."),
-				},
+				// The server refuses without this unless the number is the opted-in contact's own
+				// mobile. Shown whenever that is not plainly so; the server decides.
+				{ fieldname: "opt_in", fieldtype: "Check" },
 			],
 			primary_action_label: __("Send"),
 			primary_action: (values) => jarvis_whatsapp.send(frm, data, dialog, values),
@@ -119,9 +115,27 @@ const jarvis_whatsapp = {
 			);
 		};
 		dialog.fields_dict.template.df.onchange = refill;
+		const check_opt_in = () => jarvis_whatsapp.check_opt_in(dialog, data);
+		dialog.fields_dict.to.df.onchange = check_opt_in;
+		check_opt_in();
 		jarvis_whatsapp.show_history(dialog, data.history || []);
 		dialog.show();
 		refill();
+	},
+
+	check_opt_in(dialog, data) {
+		const digits = (v) => String(v || "").replace(/[^0-9]/g, "");
+		const own = digits(data.mobile);
+		const covered = data.opt_in && own && digits(dialog.get_value("to")) === own;
+		let label = __("No contact on this document has opted in to WhatsApp. Send anyway.");
+		if (data.opt_in) {
+			label = __("This number is not the contact's opted-in mobile. Send anyway.");
+		} else if (data.contact) {
+			label = __("This contact has not opted in to WhatsApp. Send anyway.");
+		}
+		dialog.set_df_property("opt_in", "label", label);
+		dialog.set_df_property("opt_in", "hidden", covered ? 1 : 0);
+		if (covered) dialog.set_value("opt_in", 0);
 	},
 
 	// Earlier attempts for this document, so nobody sends the same invoice twice by mistake.
@@ -171,7 +185,7 @@ const jarvis_whatsapp = {
 			error: (r) => {
 				// Only a refusal before sending (wrong values, no opt-in) may be fixed and sent
 				// again. Anything else may have gone out, and Send would then message twice.
-				if (r && r.exc_type && r.exc_type !== "WhatsAppOutcomeUnknown") {
+				if (r && jarvis_whatsapp.REFUSED_BEFORE_SEND.includes(r.exc_type)) {
 					dialog.enable_primary_action();
 					return;
 				}
