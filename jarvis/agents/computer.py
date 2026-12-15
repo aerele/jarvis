@@ -79,9 +79,9 @@ NOT_NOW = "Do not open it again now. Tell the person this in one plain sentence.
 OPEN_PAUSE_S = 60  # after such an answer a second open asks no new card for this long
 # RC23: what the model is told when the computer opens.
 OPEN_NOTE = (
-	"The browser starts logged out. When a site needs a login, use the sign-in action; never "
-	"ask for a password in the chat and never type one yourself. A one-time code or a payment "
-	"needs the person to take control."
+	"The browser starts logged out. When a site needs a login, use the login action: the person "
+	"saves it once in a Jarvis card, then it signs in. Never ask for a password in the chat and never "
+	"type one yourself. A one-time code or a payment needs the person to take control."
 )
 # The same note while saved logins are off: no sign-in action is offered.
 OPEN_NOTE_NO_LOGIN = (
