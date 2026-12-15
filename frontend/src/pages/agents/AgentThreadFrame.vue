@@ -77,6 +77,7 @@
 		<!-- A draft agent being tried: "Try asking" chips above the composer, and Right / Wrong under
 		     each answer. Both hide themselves unless the owner's draft is on screen. -->
 		<template v-if="active && current" #agent-try="{ send, messages, busy }">
+			<AgentRoutineSuggestion :agent="current" :messages="messages" :busy="busy" @send="send" />
 			<AgentTryChips :agent="current" :messages="messages" :busy="busy" @send="send" />
 		</template>
 		<template v-if="active && current" #agent-answer="{ question, last }">
@@ -171,6 +172,9 @@ import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 const AgentsPauseBar = defineAsyncComponent(() => import("./components/AgentsPauseBar.vue"));
 const AgentStrip = defineAsyncComponent(() => import("./components/AgentStrip.vue"));
 const AgentPanel = defineAsyncComponent(() => import("./components/AgentPanel.vue"));
+const AgentRoutineSuggestion = defineAsyncComponent(
+	() => import("./components/AgentRoutineSuggestion.vue")
+);
 const AgentTryChips = defineAsyncComponent(() => import("./components/AgentTryChips.vue"));
 const AgentAnswerVerdict = defineAsyncComponent(() => import("./components/AgentAnswerVerdict.vue"));
 const AgentPractice = defineAsyncComponent(() => import("./components/AgentPractice.vue"));

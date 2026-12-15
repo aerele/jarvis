@@ -9,6 +9,7 @@ const ME = "jarvis.agents.api_memory.";
 const RT = "jarvis.agents.api_routines.";
 const CH = "jarvis.agents.api_channels.";
 const CT = "jarvis.agents.api_controls.";
+const RS = "jarvis.agents.api_routine_suggest.";
 
 function unwrap(res) {
 	return res && typeof res === "object" && res.data !== undefined ? res.data : res;
@@ -238,3 +239,10 @@ export const listRunView = (agent, limit = 50) => post("jarvis.agents.api_run_vi
 // One run: the row plus headline, steps [{state ok|warn|wrong|running, label}], records [{doctype,
 // name, title, amount, status, url}], and for a failed run reason, made_nothing, fix {kind, app_connect}
 export const getRunView = (name) => post("jarvis.agents.api_run_view.get_run_view", { name });
+
+// ── routine suggestions (first chat of a new agent) ───────────────────────────
+export const getRoutineSuggestions = (agent) => post(RS + "get_routine_suggestions", { agent });
+export const startRoutineSuggestion = (agent, index) =>
+	post(RS + "start_routine_suggestion", { agent, index });
+export const dismissRoutineSuggestions = (agent) =>
+	post(RS + "dismiss_routine_suggestions", { agent });
