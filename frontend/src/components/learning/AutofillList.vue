@@ -52,12 +52,11 @@
 						:label="STATE[row.state].label"
 					/>
 					<div v-else-if="column.key === 'actions'" class="flex justify-end">
+						<!-- A Stale pattern has no Turn on: that would skip the review
+						     lifecycle. It fills again once the nightly scan or a reviewer
+						     makes it live; Turn off still keeps it from ever filling. -->
 						<Button
-							v-if="
-								row.state === 'off' ||
-								row.state === 'forgotten' ||
-								row.state === 'stale'
-							"
+							v-if="row.state === 'off' || row.state === 'forgotten'"
 							:label="__('Turn on')"
 							variant="subtle"
 							:loading="busy === row.name"
@@ -127,7 +126,7 @@ const STATE = {
 	off: { label: __("Turned off"), theme: "gray" },
 	forgotten: { label: __("Dropped: people changed it"), theme: "orange" },
 	changed_recently: { label: __("Paused: recent change"), theme: "orange" },
-	stale: { label: __("Paused: rule changed"), theme: "orange" },
+	stale: { label: __("Paused: waiting for review"), theme: "orange" },
 };
 
 const rows = ref([]);

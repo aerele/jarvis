@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
 	keptPatternFields,
 	patternFieldValues,
+	patternFieldsPayload,
 	splitRowKey,
 	withPatternFields,
 } from "./draftPatternFields";
@@ -191,5 +192,34 @@ describe("values already in the draft", () => {
 
 	it("drops a copied due date when the matched terms say so", () => {
 		expect(withPatternFields(action, fills).fields).toEqual([]);
+	});
+});
+
+describe("patternFieldsPayload", () => {
+	const fills = {
+		doctype: "Sales Invoice",
+		pattern_fills: [
+			{ field: "payment_terms_template", value: "Net 30", pattern: "JLP-1" },
+			{ field: "items.0.warehouse", value: "Stores", pattern: "JLP-2" },
+		],
+		pattern_suggestions: [{ field: "selling_price_list", value: "Retail", pattern: "JLP-3" }],
+		pattern_matches: [{ field: "letter_head", value: "Main", pattern: "JLP-4" }],
+		skipped: ["items.0.warehouse"],
+		used: ["selling_price_list"],
+	};
+	const action = { verb: "create", doctype: "Sales Invoice" };
+
+	it("sends field, pattern and value for every kept, used and matched fill", () => {
+		expect(patternFieldsPayload(fills, action)).toEqual([
+			{ field: "payment_terms_template", value: "Net 30", pattern: "JLP-1" },
+			{ field: "selling_price_list", value: "Retail", pattern: "JLP-3" },
+			{ field: "letter_head", value: "Main", pattern: "JLP-4" },
+		]);
+	});
+
+	it("sends nothing when the fills have not arrived, or for another doctype or an update", () => {
+		expect(patternFieldsPayload(null, action)).toEqual([]);
+		expect(patternFieldsPayload(fills, { ...action, doctype: "Sales Order" })).toEqual([]);
+		expect(patternFieldsPayload(fills, { ...action, verb: "update" })).toEqual([]);
 	});
 });

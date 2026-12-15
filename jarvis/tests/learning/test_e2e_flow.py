@@ -108,8 +108,8 @@ class TestPatternLearningE2E(FrappeTestCase):
 				learned_api.batch_approve([bc[0].name])
 
 		# 6. compile: only A-class content reaches the pushed body
-		# Auto-fill keeps its own patterns out of the skills (test_draft_fills),
-		# so this compile check runs with it off.
+		# Auto-fill moves its own patterns into a section of their own
+		# (test_draft_fills), so this compile check reads the plain body, with it off.
 		with patch.dict(frappe.conf, {"jarvis_draft_fills_disabled": 1}):
 			bodies = compiler.compile_domain_skills()
 		compiled = {d: (b.get("body") if isinstance(b, dict) else b) or "" for d, b in bodies.items()}
