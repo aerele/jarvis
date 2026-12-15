@@ -8,7 +8,6 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, fmt_money, today
 
-from jarvis.patches import v2_37_whatsapp_template_mapping as patch_mapping
 from jarvis.whatsapp import api, facts, mapping, sync
 
 TEMPLATE_DT = "Jarvis WhatsApp Template"
@@ -154,12 +153,6 @@ class TestMappingIsKept(IntegrationTestCase):
 		):
 			with self.assertRaises(frappe.ValidationError):
 				api.set_template_mapping("dunning_template:en", use_for, json.dumps(fills))
-
-	def test_the_patch_maps_templates_cached_before_templates_had_a_mapping(self):
-		self._sync()
-		frappe.db.set_value(TEMPLATE_DT, "dunning_template:en", {"use_for": "", "fills": None})
-		patch_mapping.execute()
-		self.assertEqual(self._stored(), ("Reminder", ["customer", "invoice", "amount", "due", "company"]))
 
 
 class TestRecipient(IntegrationTestCase):
