@@ -77,6 +77,8 @@
 					type="button"
 					role="menuitem"
 					class="jv-plus-item"
+					:disabled="attachDisabled"
+					:title="attachDisabled ? 'Files cannot be added while a reply is running' : null"
 					@mouseenter="hoverMain"
 					@click="choose('attach')"
 				>
@@ -350,6 +352,8 @@ import SkillPill from "./SkillPill.vue";
 
 const props = defineProps({
 	disabled: { type: Boolean, default: false },
+	// Files cannot be added now (a reply is running: a message added then is text only).
+	attachDisabled: { type: Boolean, default: false },
 	// {name, skill_name, description, enabled, shared_by?}: list_custom_skills rows.
 	skills: { type: Array, default: () => [] },
 	// skill_name of the skill armed for the next message, or "".
@@ -647,6 +651,11 @@ onBeforeUnmount(() => {
 .jv-plus-item:focus-visible {
 	background: var(--surface-2, var(--card2));
 	outline: none;
+}
+.jv-plus-item:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+	background: transparent;
 }
 .jv-plus-item--two {
 	align-items: flex-start;

@@ -329,6 +329,40 @@
 				<!-- Host buttons on the RIGHT (chat: dictation mic + model picker),
 				     between the left cluster and the Enter hint + send button. -->
 				<slot name="right-toolbar" />
+				<!-- While a reply runs, text in the box shows Send next to Stop (the host holds the text until the reply ends). Empty box: Stop alone. -->
+				<button
+					v-if="!busy || canSteer"
+					class="jv-sendbtn"
+					:class="{ ready: sendReady }"
+					@click="emit('submit')"
+					:disabled="!sendReady"
+					:title="sendTitle || null"
+					:style="{
+						flexShrink: 0,
+						width: '32px',
+						height: '32px',
+						display: 'flex',
+						alignItems: 'center',
+						justifyContent: 'center',
+						background: sendReady ? 'var(--agent-accent, var(--cta))' : 'var(--surface-3)',
+						border: 'none',
+						borderRadius: '8px',
+						cursor: sendReady ? 'pointer' : 'default',
+					}"
+				>
+					<svg
+						width="16"
+						height="16"
+						viewBox="0 0 24 24"
+						fill="none"
+						:stroke="sendReady ? 'var(--agent-on-accent, var(--cta-fg))' : 'var(--text-3)'"
+						stroke-width="2.1"
+						stroke-linecap="round"
+						stroke-linejoin="round"
+					>
+						<path d="M12 19V5M5 12l7-7 7 7" />
+					</svg>
+				</button>
 				<!-- Stop is always the red of the theme, never the agent colour (chat revamp, option C). -->
 				<button
 					v-if="busy"
@@ -356,39 +390,6 @@
 						<rect x="6" y="6" width="12" height="12" rx="2.5" />
 					</svg>
 					Stop
-				</button>
-				<button
-					v-else
-					class="jv-sendbtn"
-					:class="{ ready: sendable }"
-					@click="emit('submit')"
-					:disabled="!sendable"
-					:title="sendTitle || null"
-					:style="{
-						flexShrink: 0,
-						width: '32px',
-						height: '32px',
-						display: 'flex',
-						alignItems: 'center',
-						justifyContent: 'center',
-						background: sendable ? 'var(--agent-accent, var(--cta))' : 'var(--surface-3)',
-						border: 'none',
-						borderRadius: '8px',
-						cursor: sendable ? 'pointer' : 'default',
-					}"
-				>
-					<svg
-						width="16"
-						height="16"
-						viewBox="0 0 24 24"
-						fill="none"
-						:stroke="sendable ? 'var(--agent-on-accent, var(--cta-fg))' : 'var(--text-3)'"
-						stroke-width="2.1"
-						stroke-linecap="round"
-						stroke-linejoin="round"
-					>
-						<path d="M12 19V5M5 12l7-7 7 7" />
-					</svg>
 				</button>
 			</div>
 		</div>
@@ -422,6 +423,8 @@ const props = defineProps({
 	// it from text/attachments; chat passes its own (it also blocks on
 	// `sending` and a suspended subscription).
 	canSend: { type: Boolean, default: null },
+	// A reply is running and the box holds text the host can add to it: Send shows next to Stop.
+	canSteer: { type: Boolean, default: false },
 	// Tooltip for the Send button. A host that disables Send for a reason the user can't see
 	// (chat: a dictation still landing) says why here, so the dead button isn't a mystery.
 	sendTitle: { type: String, default: "" },
@@ -470,6 +473,9 @@ const sendable = computed(() => {
 		? props.modelValue.trim().length > 0 || props.attachments.length > 0
 		: props.canSend;
 });
+
+// The Send button's armed state: while a reply runs it follows the canSteer gate, not the send gate.
+const sendReady = computed(() => (props.busy ? props.canSteer && !props.disabled : sendable.value));
 
 // ---- auto-grow ----
 function autoGrow() {
