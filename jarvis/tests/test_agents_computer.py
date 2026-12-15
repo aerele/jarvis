@@ -2080,7 +2080,7 @@ class TestSavedLoginsSwitch(ComputerCase):
 				bodies[on] = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)[
 					"body"
 				]
-		self.assertIn("use the login action", bodies[True])
+		self.assertIn("call the login action", bodies[True])
 		self.assertNotIn("login action", bodies[False])
 		self.assertIn(
 			"For a login, code or payment, ask the person to take control.",
