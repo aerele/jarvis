@@ -728,7 +728,10 @@ close_row = _close_row
 
 
 def _touch(name: str, **values) -> None:
-	frappe.db.set_value(SESSION, name, {"last_used_at": now_datetime(), **values}, update_modified=False)
+	"""``current_reads``: the step on the computer took seconds, and a save or restore job may have written
+	the row meanwhile. The step is done then; its answer must not fail with 1020."""
+	with txn.current_reads():
+		frappe.db.set_value(SESSION, name, {"last_used_at": now_datetime(), **values}, update_modified=False)
 
 
 def pool_status(row) -> dict:
