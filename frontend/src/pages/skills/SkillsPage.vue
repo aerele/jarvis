@@ -21,8 +21,8 @@
 				SKILL_VIEWS.includes(activeTab)
 					? 'skills'
 					: WIKI_VIEWS.includes(activeTab)
-						? 'wiki'
-						: activeTab
+					? 'wiki'
+					: activeTab
 			"
 			@update:model-value="setTab"
 		/>
@@ -198,7 +198,10 @@ function applyHash() {
 		activeTab.value = "analysis";
 	else if (h === "admin" && adminAllowed.value) activeTab.value = "admin";
 	else if (h === "skill-requests" && reviewAllowed.value) activeTab.value = "skill-requests";
-	else if ((h === "review" || h === "learning") && (analysisAllowed.value || reviewAllowed.value)) {
+	else if (
+		(h === "review" || h === "learning") &&
+		(analysisAllowed.value || reviewAllowed.value)
+	) {
 		activeTab.value = "analysis";
 		router.replace({ hash: "#analysis", query: { ...route.query } });
 	} else if (h === "business" && personaliseAllowed.value) {

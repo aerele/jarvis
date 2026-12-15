@@ -81,77 +81,79 @@
 
 				<template v-if="section === 'settings' && canAdmin">
 					<!-- ══════════════ Settings ══════════════ -->
-				<section class="flex flex-col gap-4">
-					<div class="flex items-center justify-between gap-3">
-						<div class="text-base font-semibold text-ink-gray-9">
-							Behavioural learning
+					<section class="flex flex-col gap-4">
+						<div class="flex items-center justify-between gap-3">
+							<div class="text-base font-semibold text-ink-gray-9">
+								Behavioural learning
+							</div>
+							<Switch v-model="settings.pattern_learning_enabled" size="md" />
 						</div>
-						<Switch v-model="settings.pattern_learning_enabled" size="md" />
-					</div>
-					<div class="flex items-center justify-between gap-3">
-						<div class="text-sm font-medium text-ink-gray-9">
-							Auto-fill invoices and orders from past data
+						<div class="flex items-center justify-between gap-3">
+							<div class="text-sm font-medium text-ink-gray-9">
+								Auto-fill invoices and orders from past data
+							</div>
+							<Switch v-model="settings.pattern_autofill_enabled" size="md" />
 						</div>
-						<Switch v-model="settings.pattern_autofill_enabled" size="md" />
-					</div>
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-						<FormControl
-							type="time"
-							label="Run from"
-							:modelValue="settings.pattern_window_start"
-							@update:modelValue="(v) => (settings.pattern_window_start = v)"
-						/>
-						<FormControl
-							type="time"
-							label="Run until"
-							:modelValue="settings.pattern_window_end"
-							@update:modelValue="(v) => (settings.pattern_window_end = v)"
-						/>
-						<FormControl
-							type="number"
-							label="Max findings per run"
-							:modelValue="settings.pattern_max_proposals_per_run"
-							@update:modelValue="
-								(v) => (settings.pattern_max_proposals_per_run = v)
-							"
-						/>
-					</div>
-					<div class="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
-						<div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-							<Badge
-								variant="subtle"
-								:theme="status.enabled ? 'green' : 'gray'"
-								:label="status.enabled ? 'On' : 'Off'"
+						<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+							<FormControl
+								type="time"
+								label="Run from"
+								:modelValue="settings.pattern_window_start"
+								@update:modelValue="(v) => (settings.pattern_window_start = v)"
 							/>
-							<template v-if="status.lastRunAt">
-								<span class="text-ink-gray-5">Last run</span>
-								<Tooltip :text="exactDate(status.lastRunAt)">
-									<span class="text-ink-gray-8">{{
-										timeAgo(status.lastRunAt)
-									}}</span>
-								</Tooltip>
-							</template>
-							<template v-if="status.nextRunAt">
-								<span class="text-ink-gray-4">·</span>
-								<span class="text-ink-gray-5">Next</span>
-								<Tooltip :text="exactDate(status.nextRunAt)">
-									<span class="text-ink-gray-8">{{
-										timeAgo(status.nextRunAt)
-									}}</span>
-								</Tooltip>
-							</template>
+							<FormControl
+								type="time"
+								label="Run until"
+								:modelValue="settings.pattern_window_end"
+								@update:modelValue="(v) => (settings.pattern_window_end = v)"
+							/>
+							<FormControl
+								type="number"
+								label="Max findings per run"
+								:modelValue="settings.pattern_max_proposals_per_run"
+								@update:modelValue="
+									(v) => (settings.pattern_max_proposals_per_run = v)
+								"
+							/>
 						</div>
-						<Button
-							variant="solid"
-							label="Save"
-							:loading="savingSettings"
-							@click="saveSettings"
-						/>
-					</div>
-				</section>
+						<div
+							class="flex flex-wrap items-center justify-between gap-3 border-t pt-3"
+						>
+							<div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+								<Badge
+									variant="subtle"
+									:theme="status.enabled ? 'green' : 'gray'"
+									:label="status.enabled ? 'On' : 'Off'"
+								/>
+								<template v-if="status.lastRunAt">
+									<span class="text-ink-gray-5">Last run</span>
+									<Tooltip :text="exactDate(status.lastRunAt)">
+										<span class="text-ink-gray-8">{{
+											timeAgo(status.lastRunAt)
+										}}</span>
+									</Tooltip>
+								</template>
+								<template v-if="status.nextRunAt">
+									<span class="text-ink-gray-4">·</span>
+									<span class="text-ink-gray-5">Next</span>
+									<Tooltip :text="exactDate(status.nextRunAt)">
+										<span class="text-ink-gray-8">{{
+											timeAgo(status.nextRunAt)
+										}}</span>
+									</Tooltip>
+								</template>
+							</div>
+							<Button
+								variant="solid"
+								label="Save"
+								:loading="savingSettings"
+								@click="saveSettings"
+							/>
+						</div>
+					</section>
 
-				<!-- ══════════════ Learn from custom apps ══════════════ -->
-				<AppLearningCard ref="appLearningCard" />
+					<!-- ══════════════ Learn from custom apps ══════════════ -->
+					<AppLearningCard ref="appLearningCard" />
 				</template>
 
 				<!-- ══════════════ Past runs (from the right-end button) ══════════════ -->
@@ -164,8 +166,7 @@
 						<FeatherIcon name="activity" class="size-7.5 text-ink-gray-5" />
 						<span class="text-lg font-medium text-ink-gray-8">No runs yet</span>
 						<span class="text-p-base text-ink-gray-6"
-							>Use "Run analysis now" to find habits in your past
-							documents.</span
+							>Use "Run analysis now" to find habits in your past documents.</span
 						>
 					</div>
 					<ListView
@@ -182,11 +183,7 @@
 					>
 						<template #default>
 							<ListHeader>
-								<ListHeaderItem
-									v-for="c in RUN_COLUMNS"
-									:key="c.key"
-									:item="c"
-								/>
+								<ListHeaderItem v-for="c in RUN_COLUMNS" :key="c.key" :item="c" />
 							</ListHeader>
 							<ListRows />
 						</template>
@@ -212,9 +209,7 @@
 									class="text-ink-gray-6 hover:underline"
 									>Details</a
 								>
-								<span v-else class="text-ink-gray-7">{{
-									row[column.key]
-								}}</span>
+								<span v-else class="text-ink-gray-7">{{ row[column.key] }}</span>
 							</div>
 						</template>
 					</ListView>
