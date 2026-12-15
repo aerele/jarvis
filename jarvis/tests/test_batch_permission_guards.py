@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import frappe
 
-from jarvis.payment_calendar import batch_permission, compatibility, permissions, routing
+from jarvis.payment_calendar import batch_permission, compatibility, permissions
 from jarvis.payment_calendar.errors import CalendarSourceUnavailable
 from jarvis.tests.batch_permission_fixtures import (
 	SI,
@@ -328,7 +328,7 @@ class TestBatchPermissionJobFreeze(GuardCase):
 			other = batch_permission.BatchPlan("per_doc", "pin_drift", ())
 			with (
 				patch.object(batch_permission, "batch_plan", return_value=other),
-				patch.object(routing, "_poison_view") as poison,
+				patch.object(batch_permission, "_poison_view") as poison,
 				self.assertRaises(CalendarSourceUnavailable) as raised,
 			):
 				batch_permission.batch_visible(SI, set(names), "read")
@@ -350,7 +350,7 @@ class TestBatchPermissionJobFreeze(GuardCase):
 			frappe.cache.execute_command("SET", key, "now|test")
 			try:
 				with (
-					patch.object(routing, "_poison_view") as poison,
+					patch.object(batch_permission, "_poison_view") as poison,
 					self.assertRaises(CalendarSourceUnavailable) as raised,
 				):
 					batch_permission.batch_visible(SI, set(names), "read")

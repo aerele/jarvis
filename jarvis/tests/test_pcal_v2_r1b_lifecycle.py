@@ -5,7 +5,7 @@ from inspect import isfunction, signature
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import frappe
@@ -15,11 +15,36 @@ from jarvis.payment_calendar.open_index import keys as index_keys
 from jarvis.payment_calendar.open_index import metrics, purge, state
 from jarvis.payment_calendar.open_index.constants import DOCTYPE_STATE, REDIS_PREFIX
 from jarvis.payment_calendar.v2 import book_cache, export_job, keys, restricted, warm
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 CLOCK = datetime(2026, 3, 1, 8)
 YM = "2026-03"
+
+
+class TestUserPurgeFailure(TestCase):
+	def test_user_trash_logs_preference_write_failure_and_keeps_purge_retry(self):
+		doc = SimpleNamespace(name="calendar-user@example.test")
+		db = Mock()
+		db.has_column.return_value = True
+		db.set_value.side_effect = RuntimeError("preferences write failed")
+
+		with (
+			patch_local("db", db),
+			patch.object(restricted, "purge_user") as purge_user,
+			patch.object(frappe, "logger") as logger,
+		):
+			lifecycle.on_user_trash(doc)
+
+			logger.return_value.warning.assert_called_once_with(
+				"Payment Calendar lifecycle: purge_unavailable"
+			)
+			purge_user.assert_called_once_with(doc.name)
+			db.after_commit.add.assert_called_once()
+			(retry,) = db.after_commit.add.call_args.args
+			retry()
+			self.assertEqual([call.args for call in purge_user.call_args_list], [(doc.name,)] * 2)
 
 
 class TestR1bLifecycle(TestCase):
@@ -102,7 +127,7 @@ class TestR1bLifecycle(TestCase):
 		result_keys = {key for user, company in affected for key in self._store_restricted(user, company)}
 		doc = SimpleNamespace(user=self.user, get_doc_before_save=lambda: SimpleNamespace(user=previous))
 
-		with patch.object(lifecycle.store, "purge_actor", side_effect=RuntimeError):
+		with patch.object(restricted, "purge_user", wraps=restricted.purge_user) as purge_user:
 			lifecycle.on_permission_change(doc, "on_update")
 			self.assertFalse(self.cache.execute_command("EXISTS", *result_keys))
 			# A job can store a result again before the permission change commits.
@@ -110,6 +135,9 @@ class TestR1bLifecycle(TestCase):
 				self._store_restricted(user, company)
 			frappe.db.commit()
 
+		self.assertCountEqual(
+			[call.args for call in purge_user.call_args_list], [(self.user,), (previous,)] * 2
+		)
 		self.assertFalse(self.cache.execute_command("EXISTS", *result_keys))
 		self.assertEqual(self.cache.execute_command("EXISTS", *other_keys), len(other_keys))
 
@@ -118,12 +146,16 @@ class TestR1bLifecycle(TestCase):
 			name=self.user, enabled=0, get_doc_before_save=lambda: SimpleNamespace(enabled=1)
 		)
 		for handler in (lifecycle.on_user_update, lifecycle.on_user_trash):
-			with self.subTest(handler=handler.__name__), patch.object(lifecycle.store, "purge_actor"):
+			with (
+				self.subTest(handler=handler.__name__),
+				patch.object(restricted, "purge_user", wraps=restricted.purge_user) as purge_user,
+			):
 				result_keys = self._store_restricted(self.user, self.company)
 				handler(doc)
 				self.assertFalse(self.cache.execute_command("EXISTS", *result_keys))
 				self._store_restricted(self.user, self.company)
 				frappe.db.commit()
+				self.assertEqual([call.args for call in purge_user.call_args_list], [(self.user,)] * 2)
 				self.assertFalse(self.cache.execute_command("EXISTS", *result_keys))
 
 	def test_inert_without_index_state(self):
