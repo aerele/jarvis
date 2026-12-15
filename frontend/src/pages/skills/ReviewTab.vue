@@ -54,6 +54,11 @@
 								:variant="queueType === 'promotions' ? 'solid' : 'subtle'"
 								@click="setQueueType('promotions')"
 							/>
+							<Button
+								label="Auto-filling"
+								:variant="queueType === 'autofill' ? 'solid' : 'subtle'"
+								@click="setQueueType('autofill')"
+							/>
 						</template>
 						<!-- Skill candidates' History, on the tab row (right side) so no empty
 						     row sits between the tabs and the table. -->
@@ -81,6 +86,10 @@
 							@count="pendingCandidates = $event"
 							@applied="syncPill && syncPill.checkNow && syncPill.checkNow()"
 						/>
+					</template>
+					<!-- ────────── Auto-filling (Behavioural Learning draft fills) ────────── -->
+					<template v-else-if="queueType === 'autofill'">
+						<AutofillList />
 					</template>
 					<template v-else-if="queueType === 'promotions'">
 						<div class="min-w-0">
@@ -775,6 +784,7 @@ import { useRouter } from "vue-router";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import SyncPill from "./SyncPill.vue";
 import InsightApplyDialog from "@/components/learning/InsightApplyDialog.vue";
+import AutofillList from "@/components/learning/AutofillList.vue";
 import SkillCandidates from "@/components/learning/SkillCandidates.vue";
 import { applyCustomSkills } from "@/api";
 import JvSpinner from "@/components/JvSpinner.vue";

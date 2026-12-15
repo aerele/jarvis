@@ -53,8 +53,8 @@ LEARNING_ORIGINS = ("Behavioural Learning", "From your chat patterns")
 ORG_ORIGIN = "From your organisation"
 
 # Learning and chat-pattern questions are not shown anywhere now: Personalise lists
-# only organisation and reviewer questions, and admins handle findings in the
-# Review tab instead.
+# only organisation and reviewer questions, and findings are used where people
+# work instead (jarvis.learning.draft_fills auto-fill; the Review tab for admins).
 # So they are not created at all, whatever personalise_daily_question_cap says. The
 # cap an admin set is left as it is, and applies again if this is turned back on
 # together with a screen that shows these questions.

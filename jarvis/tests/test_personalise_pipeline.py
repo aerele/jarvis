@@ -111,8 +111,8 @@ def _cleanup():
 
 
 # These tests cover the question-minting MECHANISM. Since Behavioural Learning
-# questions are off by default (DEFAULT_DAILY_CAP = 0: admins handle findings in
-# the Review tab instead), give this module the old per-user cap so the
+# questions are off by default (DEFAULT_DAILY_CAP = 0: findings are used as
+# draft auto-fill instead), give this module the old per-user cap so the
 # mechanism is still exercised; the site's row is restored exactly afterwards.
 _cap_snapshot = None
 
