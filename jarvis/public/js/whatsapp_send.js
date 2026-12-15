@@ -10,6 +10,8 @@ const jarvis_whatsapp = {
 		if (!frappe.boot.jarvis_whatsapp_connected) return;
 		// Only a submitted document: a draft can still change after the customer has it.
 		if (frm.doc.docstatus !== 1) return;
+		// The server refuses credit notes: no template fits them yet.
+		if (frm.doc.is_return) return;
 		frm.add_custom_button(
 			__("Send on WhatsApp"),
 			() => jarvis_whatsapp.prepare(frm),

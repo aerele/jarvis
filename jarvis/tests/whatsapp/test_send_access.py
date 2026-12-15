@@ -11,11 +11,13 @@ MESSAGE_DT = "Jarvis WhatsApp Message"
 _USER = "wa-no-access@example.com"
 
 
-def _invoice_row(name: str, docstatus: int) -> str:
-	"""A bare Sales Invoice row. check_access reads only permissions and docstatus, so the
-	ledger an ERPNext submit would need is not made."""
+def _invoice_row(name: str, docstatus: int, is_return: int = 0) -> str:
+	"""A bare Sales Invoice row. check_access reads only permissions, docstatus and
+	is_return, so the ledger an ERPNext submit would need is not made."""
 	frappe.db.delete("Sales Invoice", {"name": name})
-	frappe.get_doc({"doctype": "Sales Invoice", "name": name, "docstatus": docstatus}).db_insert()
+	frappe.get_doc(
+		{"doctype": "Sales Invoice", "name": name, "docstatus": docstatus, "is_return": is_return}
+	).db_insert()
 	return name
 
 
@@ -38,6 +40,18 @@ class TestSendAccess(IntegrationTestCase):
 		for name in (self.draft, self.cancelled):
 			with self.assertRaises(frappe.ValidationError):
 				send.check_access("Sales Invoice", name)
+
+	def test_a_submitted_payment_request_may_be_sent(self):
+		# Payment Request has no is_return column; the check must not read one.
+		frappe.db.delete("Payment Request", {"name": "ACC-PRQ-WA-1"})
+		frappe.get_doc({"doctype": "Payment Request", "name": "ACC-PRQ-WA-1", "docstatus": 1}).db_insert()
+		self.addCleanup(frappe.db.delete, "Payment Request", {"name": "ACC-PRQ-WA-1"})
+		send.check_access("Payment Request", "ACC-PRQ-WA-1")
+
+	def test_a_credit_note_is_refused(self):
+		credit_note = _invoice_row("ACC-SINV-WA-RETURN", 1, is_return=1)
+		with self.assertRaisesRegex(frappe.ValidationError, "Credit notes"):
+			send.check_access("Sales Invoice", credit_note)
 
 	def test_a_doctype_that_is_not_an_invoice_or_payment_request_is_refused(self):
 		with self.assertRaises(frappe.ValidationError):
