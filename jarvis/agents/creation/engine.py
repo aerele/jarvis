@@ -12,7 +12,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import cint
+from frappe.utils import cint, get_fullname
 
 from jarvis.agents.creation import edit, flows, lookup, plan
 
@@ -423,6 +423,7 @@ def _profile_view(user: str) -> dict:
 			},
 			"time": activity.get("time") or {},
 		},
+		"full_name": get_fullname(user),
 		"employee": org.get("employee") or {},
 		"managers": org.get("managers") or [],
 		"looked_up_at": str(p.get("looked_up_at") or ""),

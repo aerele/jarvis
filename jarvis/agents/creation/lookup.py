@@ -66,15 +66,30 @@ def activity(user: str, doctypes: list[str], days: int = WINDOW_DAYS) -> dict:
 			result["skipped"].append(dt)
 			continue
 		result["doctypes"][dt] = _activity_one(dt, user, since, stamps)
-	result["time"] = active_time([*stamps, *_own_log_stamps(user, since)])
+	time_since = add_days(now_datetime(), -_trail_days(days))
+	trail = [at for at in stamps if at >= time_since] + _own_log_stamps(user, time_since)
+	result["time"] = {**active_time(trail), "days": _trail_days(days)}
 	return result
 
 
 SLOT_MINUTES = 15
-# Her own trail in Frappe's logs: page visits, saves, logins. Read in system context (these
-# DocTypes are System Manager only), always filtered to her own rows.
-LOG_SOURCES = (("Route History", "user"), ("Version", "owner"), ("Activity Log", "user"))
+# Her own trail in Frappe's logs: reports, lists and pages opened (Route History; a form open is
+# not logged there), saves (Version), exports and prints (Access Log), logins (Activity Log).
+# Read in system context (these DocTypes are System Manager only), always filtered to her rows.
+LOG_SOURCES = (
+	("Route History", "user"),
+	("Version", "owner"),
+	("Access Log", "user"),
+	("Activity Log", "user"),
+)
 LOG_CAP = 20000
+
+
+def _trail_days(days: int) -> int:
+	"""The window, cut to how long the site keeps page visits (Log Settings), so days whose
+	visits were already cleared do not pull the average down."""
+	kept = frappe.db.get_value("Logs To Clear", {"ref_doctype": "Route History"}, "days")
+	return min(days, int(kept)) if kept else days
 
 
 def _own_log_stamps(user: str, since) -> list:
