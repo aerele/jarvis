@@ -3327,6 +3327,22 @@ def steer_message(conversation: str, text: str = "", attachments: str | None = N
 	from jarvis.chat.collaboration import require_legacy_conversation
 
 	require_legacy_conversation(conversation)
+	# Same front gates as send_message, in its order, before anything is stored or sent.
+	_reject_send_into_armed_conversation(conv_doc)
+	user = frappe.session.user
+	with no_gate_bookkeeping():
+		ok, reason = validate_can_send(user)
+	if not ok:
+		return _send_rejection(user, reason)
+	from jarvis.agents import door
+	from jarvis.chat.user_agents import refuse_send
+
+	try:
+		with no_gate_bookkeeping():
+			refuse_send(conv_doc)
+	except (frappe.ValidationError, frappe.PermissionError) as refusal:
+		frappe.clear_last_message()
+		return {"ok": False, "reason": door.refusal_code(refusal), "message": str(refusal)}
 	if attachments:
 		return {"ok": False, "reason": "attachments_not_supported"}
 	content = (text or "").strip()
@@ -3358,6 +3374,10 @@ def steer_message(conversation: str, text: str = "", attachments: str | None = N
 	)
 	msg_doc.flags.jarvis_server_write = True
 	msg_doc.insert()
+	# A steer is one more message: it uses a run and counts like a send does.
+	with no_gate_bookkeeping():
+		run_receipt = refuse_send(conv_doc, count=True)
+	flush_gate_bookkeeping()
 
 	from jarvis.chat import agent_session_pool
 
@@ -3377,6 +3397,7 @@ def steer_message(conversation: str, text: str = "", attachments: str | None = N
 	except Exception:
 		frappe.db.rollback()
 		frappe.log_error(title="jarvis.chat.steer_failed", message=frappe.get_traceback())
+		door.refund(run_receipt)
 		return {"ok": False, "reason": "steer_failed"}
 
 	return {

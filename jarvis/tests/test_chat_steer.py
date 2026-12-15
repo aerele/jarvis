@@ -137,6 +137,27 @@ class TestSteerMessage(_SteerCase):
 		self.assertEqual(self.count(role="user"), 1)
 
 
+	def test_armed_macro_conversation_is_refused(self):
+		# Break caught: a steer injecting a message into an armed (skip_confirmation) macro run log.
+		frappe.db.set_value(CONV, self.conv, "skip_confirmation", 1)
+		with self.gateway(), self.assertRaises(frappe.ValidationError):
+			api.steer_message(self.conv, "run the covered set")
+		self.sess.chat_send.assert_not_called()
+		self.assertEqual(self.count(role="user"), 1)
+
+	def test_quota_refusal_stores_nothing_and_calls_no_gateway(self):
+		# Break caught: steering past a usage limit or suspended plan that a normal send would hit.
+		with (
+			self.gateway(),
+			patch.object(api, "validate_can_send", return_value=(False, "usage_limit")),
+		):
+			out = api.steer_message(self.conv, "more")
+		self.assertEqual(out["reason"], "usage_limit")
+		self.sess.chat_send.assert_not_called()
+		self.assertEqual(self.count(role="user"), 1)
+		self.assertEqual(frappe.db.get_value(MSG, self.reply.name, "seq"), 2)
+
+
 class TestSteeredRowIsNotAPendingTurn(_SteerCase):
 	def test_orphan_sweep_does_not_start_a_turn_for_a_steered_row(self):
 		# Break caught: the orphan sweep (user row, no Turn, no later assistant row) re-dispatching
