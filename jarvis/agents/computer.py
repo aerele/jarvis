@@ -1048,10 +1048,6 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 
 def _opened(reused: bool, names: list[str], say: bool = False) -> dict:
 	note = f"{OPEN_NOTE if logins_enabled() else OPEN_NOTE_NO_LOGIN} {KEEP_OPEN}"
-	from jarvis.agents import computer_keep
-
-	if computer_keep.enabled():
-		note = f"{note} {WRITE_STOP_NOTE}"
 	out = {
 		"state": "ready",
 		"reused": reused,
@@ -1062,6 +1058,10 @@ def _opened(reused: bool, names: list[str], say: bool = False) -> dict:
 	if say and not reused:
 		# No card asked first, so the model says what it is doing (Amendments 21, F).
 		out["say"] = SAY_OPENING
+	from jarvis.agents import computer_keep
+
+	if computer_keep.enabled():
+		out["note"] = f"{out['note']} {WRITE_STOP_NOTE}"
 	return out
 
 
