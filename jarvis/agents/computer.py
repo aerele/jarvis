@@ -109,6 +109,13 @@ KEEP_OPEN = (
 	"computer closes, and ask if you should save it. Save only after the person says yes or if they already "
 	"told you to save."
 )
+# Written when the agent stops, never at the close: an idle computer closes without the agent.
+WRITE_STOP_NOTE = (
+	"When you stop and the work on the computer is not finished, first write a short note with computer_file "
+	"(op write) to /work/where-i-stopped.md, over the old one: what is done and saved, what is next, and the "
+	"page address. You get it back the next time you open the computer, also in a new chat. When the work "
+	"in the note is finished, write that nothing is open. Never put a password or a code in it."
+)
 # The owner's own chat opens the computer without a card; the model says so in one line.
 OPENING_LINE = "Opening my computer."
 # The persona says the same words before the first step; this repeats it in the answer to the open
@@ -975,6 +982,8 @@ def open_computer(files=None, agent=None, conversation=None, sites=None, seal=No
 
 
 def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
+	from jarvis.agents import computer_keep
+
 	started = time.monotonic()
 	names = [b["name"] for b in blobs]
 	row = _live(ctx.agent, ctx.person)
@@ -1009,7 +1018,10 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 	if row:
 		_touch(row.name)
 		_audit(ctx, row.name, "open", ", ".join(names), started, ok=True)
-		return _opened(True, names)
+		out = _opened(True, names)
+		if computer_keep.enabled():
+			out["last_time"] = computer_keep.STOP_NOTE_READ
+		return out
 	if not may_acquire:
 		# The confirmed computer is gone: a new one needs a new confirm.
 		_audit(ctx, None, "open", "", started, ok=False)
@@ -1026,8 +1038,6 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 		return _failed(ctx, None, "open", ", ".join(names), started, exc)
 	_audit(ctx, box.name, "open", ", ".join(names), started, ok=True)
 	clear_open_refusal(ctx.agent, ctx.person)
-	from jarvis.agents import computer_keep
-
 	# The kept work folder: the list from the index now, the copy into the computer after
 	# the commit in a background job (nothing here waits for it).
 	return {
@@ -1038,6 +1048,10 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 
 def _opened(reused: bool, names: list[str], say: bool = False) -> dict:
 	note = f"{OPEN_NOTE if logins_enabled() else OPEN_NOTE_NO_LOGIN} {KEEP_OPEN}"
+	from jarvis.agents import computer_keep
+
+	if computer_keep.enabled():
+		note = f"{note} {WRITE_STOP_NOTE}"
 	out = {
 		"state": "ready",
 		"reused": reused,

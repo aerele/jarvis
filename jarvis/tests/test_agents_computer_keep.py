@@ -452,6 +452,38 @@ class TestOpenAndRestore(KeepCase):
 		self.assertNotIn(agent_persona.KEEP.strip(), agent_persona.computer_line(row))
 
 
+class TestStopNote(KeepCase):
+	"""The agent's own note about unfinished work comes back at the next open."""
+
+	def write_note(self, agent, user, text):
+		key, _, row = self.open_box(agent, user)
+		self.pool.put_file(row.lease, computer_keep.STOP_NOTE, text)
+		self.ok(self.call("computer_close", key))
+
+	def test_each_person_of_a_shared_agent_gets_only_their_own_note_in_a_new_chat(self):
+		agent = self.agent()
+		self.share(agent, OTHER)
+		self.write_note(agent, OWNER, b"Monday is saved. Tuesday is next.")
+		self.run_jobs()
+		_, theirs, _ = self.open_box(agent, OTHER)
+		self.assertNotIn("last_time", theirs)
+		_, mine, _ = self.open_box(agent, OWNER)
+		self.assertEqual(mine["last_time"]["text"], "Monday is saved. Tuesday is next.")
+
+	def test_a_note_that_may_be_old_is_never_handed_out_as_the_last_one(self):
+		# Breaks if an open returns the kept copy while a newer one can exist: the last computer is
+		# still being saved, or the computer is still open and the agent wrote in it since.
+		agent = self.agent()
+		self.write_note(agent, OWNER, b"old note")
+		self.run_jobs()
+		saving = computer_keep.after_open(agent.name, OWNER, "no-such-row", saving_previous=True)
+		self.assertEqual(saving["last_time"], computer_keep.STOP_NOTE_READ)
+		self.open_box(agent)
+		_, reused, _ = self.open_box(agent)
+		self.assertTrue(reused["reused"])
+		self.assertEqual(reused["last_time"], computer_keep.STOP_NOTE_READ)
+
+
 class TestIsolation(KeepCase):
 	def test_a_shared_agent_keeps_each_persons_folder_apart(self):
 		agent = self.agent()
