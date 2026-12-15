@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 import frappe
 
+from jarvis.payment_calendar import pcal_gate
 from jarvis.payment_calendar.open_index import metrics, state
 from jarvis.payment_calendar.pcal_gate import index_stamp as stamp
 from jarvis.payment_calendar.pcal_gate import select as select
@@ -34,6 +35,7 @@ def consistent(company, fn, *, conn=None):
 		answer = fn()
 		if before == stamp(company, conn=conn):
 			return answer
+		pcal_gate.clear_indexed_master_masks()
 	raise TemporarilyUnavailable
 
 

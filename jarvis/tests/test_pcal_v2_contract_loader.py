@@ -30,7 +30,7 @@ class TestContractLoader(TestCase):
 	def test_pinned_sha256(self):
 		self.assertEqual(
 			sha256(_FIXTURE_PATH.read_bytes()).hexdigest(),
-			"d3127f298e71449827e704563dcae46903d438540e735704d63853e560e334f6",
+			"2ad9f16662d6bdaad5247331557607f63d33380f2c647a72e4ce502bc8f8e0aa",
 		)
 
 	def test_duckdb_declared_with_frappe_range(self):

@@ -26,6 +26,7 @@ ERROR_CASES = (
 	(PermissionDeniedError, "forbidden", "forbidden", False),
 	(errors.SideForbidden, "side_forbidden", "forbidden", False),
 	(errors.HiddenByMask, "hidden_by_mask", "forbidden", False),
+	(errors.PartySortMasked, "party_sort_masked", "invalid", False),
 	(errors.ExportNotPermitted, "export_not_permitted", "forbidden", False),
 	(errors.PcalExportRateLimited, "rate_limited", "unavailable", True),
 	(errors.TemporarilyUnavailable, "temporarily_unavailable", "unavailable", True),
