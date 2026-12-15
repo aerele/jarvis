@@ -98,7 +98,9 @@ class TestAutoModesCardTheFourTools(FrappeTestCase):
 		for mode in ("auto_mode", "confirm_all"):
 			with (
 				self.subTest(mode=mode),
-				patch("jarvis.tools.send_whatsapp.prepare_park_args", return_value=(fake_args, fake_resolved)),
+				patch(
+					"jarvis.tools.send_whatsapp.prepare_park_args", return_value=(fake_args, fake_resolved)
+				),
 				patch("jarvis.tools.send_whatsapp.resolve_send", return_value=fake_resolved),
 			):
 				res, _ = self.run_tool("send_whatsapp", CALLS["send_whatsapp"], self.conv(mode))

@@ -397,6 +397,15 @@ def _dispatch(
 	return result, watch.disarm(probe=savepoint and not deadlock), crash_tb
 
 
+def _whatsapp_code(result) -> str:
+	"""send_whatsapp commits its audit row on purpose (the Queued attempt, then Failed), which
+	reads as interference. Only an unknown outcome may have reached the customer; any other
+	refusal sent nothing, so it failed plainly."""
+	error = result.get("error") if isinstance(result, dict) else None
+	unknown = isinstance(error, dict) and error.get("code") == "OutcomeUnknownError"
+	return "partial" if unknown else "failed"
+
+
 def _record_failed_write(
 	row, args: dict, outcome: str, *, actor: str | None = None, ref_doctype: str | None = None
 ) -> None:
@@ -727,6 +736,8 @@ def _claim_and_run(
 	if code == "failed" and row.tool == "call_connector" and not crash_tb:
 		# A refusal raised before the app was called reads "nothing changed", not "unknown".
 		code = connector_reason(result)
+	if code == "partial" and row.tool == "send_whatsapp" and not crash_tb:
+		code = _whatsapp_code(result)
 	outcome = outcome_for(status, code, row.tool)
 	if crash_tb:
 		result = api._error(

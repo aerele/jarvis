@@ -45,6 +45,8 @@ def load(doctype: str, name: str) -> frappe._dict:
 	if not row:
 		frappe.throw(_("{0} {1} not found").format(doctype, name), frappe.DoesNotExistError)
 	return frappe._dict({f: None for f in _FIELDS[doctype]}, **row, doctype=doctype)
+
+
 _SETTINGS = "Jarvis WhatsApp Settings"
 
 

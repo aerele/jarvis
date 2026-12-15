@@ -3305,6 +3305,11 @@ _ERROR_HINTS = {
 	"OutgoingEmailError": (
 		"Ask your administrator to configure an enabled default outgoing Email Account before retrying."
 	),
+	# The WhatsApp message may have gone out: sending again could reach the customer twice.
+	"OutcomeUnknownError": (
+		"The message may already have been sent. Do not send it again; check its status "
+		"in Jarvis WhatsApp Message first."
+	),
 	# R2-3: a deadlock, a lock wait that timed out, or a lock another write holds.
 	"RetryLaterError": "Nothing was changed. Try again in a moment.",
 	# JF-017. The agent's tool surface is fixed when it is published, so unlike a
@@ -3463,8 +3468,15 @@ def _translate_write_error(
 		envelope["error"]["kind"] = _failure_kind.NOT_FIXABLE
 		return envelope
 
+	from jarvis.whatsapp.send import WhatsAppOutcomeUnknown
+
 	kind = _failure_kind.kind_of(e)
-	if isinstance(e, JarvisError):
+	if isinstance(e, WhatsAppOutcomeUnknown):
+		# A ValidationError to Desk, but nothing about the call was wrong: the message may
+		# be out. "Fix the value and retry" would send it again, under a new key.
+		code, message = "OutcomeUnknownError", strip_html(str(e)).strip()
+		kind = _failure_kind.NOT_FIXABLE
+	elif isinstance(e, JarvisError):
 		code, message = _error_code(e), strip_html(str(e)).strip()
 	elif isinstance(e, frappe.PermissionError):
 		code = "PermissionDeniedError"
@@ -4249,6 +4261,10 @@ def _run_covered_write(
 	live-disarm re-check + sliding TTL) and their OWN post-dispatch flag handling (skill:
 	slide/clear on ``result.ok``). This helper is ONLY the dispatch + filter + announce +
 	provenance core - deliberately not the receipt/continuation settlement tail."""
+	if tool == "send_whatsapp" and isinstance(args, dict):
+		# Only Confirm on a card can send to a number that has not opted in. A run with no
+		# card never carries that override, whoever wrote the call (the model, a macro step).
+		args = {**args, "opt_in_confirmed": False}
 	result = dispatch_confirmed(
 		tool, args, provenance=provenance_kind, provenance_name=provenance_name or "", uncarded=True
 	)

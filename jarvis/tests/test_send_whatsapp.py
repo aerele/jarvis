@@ -1,4 +1,8 @@
-"""Tests for jarvis.tools.send_whatsapp, pre-park validation, confirm card, and delivery."""
+"""send_whatsapp: pre-park validation, the confirmation card, armed runs and delivery.
+
+Real records throughout: an invoice row, the customer's Contacts with their opt-in, and
+the template's saved mapping. Only admin (the WhatsApp send) and the PDF render are faked.
+"""
 
 import json
 from unittest.mock import patch
@@ -8,25 +12,36 @@ from frappe.tests import IntegrationTestCase
 
 from jarvis import api
 from jarvis.chat import confirm_card, pending_confirm
-from jarvis.exceptions import AdminUnreachableError, InvalidArgumentError
+from jarvis.chat.pending_actions import _execute
+from jarvis.exceptions import AdminContractError, AdminUnreachableError, InvalidArgumentError
 from jarvis.tests._conv_helpers import CONV, _make_conv
-from jarvis.tests.test_chat_api import TEST_USER, _ensure_test_user
-from jarvis.whatsapp import facts, send
+from jarvis.tools import send_whatsapp as tool
+from jarvis.whatsapp import facts, install
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 TEMPLATE_DT = "Jarvis WhatsApp Template"
 MESSAGE_DT = "Jarvis WhatsApp Message"
 MSG_CHAT = "Jarvis Chat Message"
+INVOICE = "ACC-SINV-WA-TOOL-1"
+FILLS = ["customer", "invoice", "amount", "due"]
+_NO_ACCESS_USER = "wa-tool-no-access@example.com"
+# Sending a document on WhatsApp needs the email permission on it, as emailing it does.
+# System Manager alone does not have it on Sales Invoice; Accounts User does.
+TEST_USER = "wa-tool-sender@example.com"
+
+
+def _ensure_user(email: str, roles: tuple[str, ...]) -> None:
+	if not frappe.db.exists("User", email):
+		frappe.get_doc(
+			{"doctype": "User", "email": email, "first_name": "WA Tool", "send_welcome_email": 0}
+		).insert(ignore_permissions=True)
+	if roles:
+		frappe.get_doc("User", email).add_roles(*roles)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- parking commits, and must see the user
 
 
 def _make_template(
-	*,
-	name="invoice_pdf_utility",
-	language="en",
-	status="APPROVED",
-	components=None,
-	use_for="Invoice",
-	fills=None,
+	*, name="invoice_pdf_utility", language="en", status="APPROVED", components=None, fills=FILLS
 ):
 	key = f"{name}:{language}"
 	frappe.db.delete(TEMPLATE_DT, {"name": key})
@@ -45,336 +60,339 @@ def _make_template(
 			"template_name": name,
 			"language": language,
 			"status": status,
-			"use_for": use_for,
+			"use_for": "Invoice",
 			"components": json.dumps(components),
-			"fills": json.dumps(["customer", "invoice", "amount", "due"] if fills is None else fills),
+			"fills": json.dumps(fills),
 		}
 	).insert(ignore_permissions=True)
 	return key
 
 
-class TestSendWhatsAppTool(IntegrationTestCase):
-	DOC = frappe._dict(
+def _invoice(customer: str, *, contact: str = "", is_return: int = 0, name: str = INVOICE) -> str:
+	"""A bare submitted Sales Invoice row: the tool reads only these columns, so the ledger
+	an ERPNext submit would need is not made."""
+	frappe.db.delete("Sales Invoice", {"name": name})
+	frappe.get_doc(
 		{
 			"doctype": "Sales Invoice",
-			"name": "SINV-WA-001",
+			"name": name,
 			"docstatus": 1,
+			"is_return": is_return,
+			"customer": customer,
 			"customer_name": "Acme Ltd",
+			"contact_person": contact or None,
+			"outstanding_amount": 1200,
+			"grand_total": 1200,
+			"currency": "INR",
+			"due_date": "2026-12-31",
+			"posting_date": "2026-12-01",
 		}
-	)
-	REC = {"contact": "CONT-WA-1", "number": "99999 00001", "opt_in": True}
+	).db_insert()
+	return name
 
+
+class _Fixture(IntegrationTestCase):
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()
-		_ensure_test_user()
+		_ensure_user(TEST_USER, ("System Manager", "Accounts User"))
+		_ensure_user(_NO_ACCESS_USER, ())
+		install.ensure_opt_in_field()
 
 	def setUp(self):
-		self._orig = frappe.session.user
-		frappe.set_user(TEST_USER)
-		self.addCleanup(frappe.set_user, self._orig)
 		self.addCleanup(self._cleanup)
 		frappe.db.set_single_value(SETTINGS_DT, {"connected": 1, "default_country_code": "91"})
 		_make_template()
-		frappe.db.commit()
+		self.customer = (
+			frappe.get_doc(
+				{"doctype": "Customer", "customer_name": f"WA Tool {frappe.generate_hash(length=6)}"}
+			)
+			.insert(ignore_permissions=True)
+			.name
+		)
+		self.contact = self._contact("Accounts", "+91 99999 00001", opt_in=True)
+		_invoice(self.customer, contact=self.contact)
+		self._orig_user = frappe.session.user
+		frappe.set_user(TEST_USER)
 		pub = patch("jarvis.chat.events.publish_to_user")
 		pub.start()
 		self.addCleanup(pub.stop)
 
+	def _contact(self, first_name: str, mobile: str, *, opt_in: bool) -> str:
+		contact = frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": first_name,
+				"phone_nos": [{"phone": mobile, "is_primary_mobile_no": 1}],
+				"links": [{"link_doctype": "Customer", "link_name": self.customer}],
+			}
+		).insert(ignore_permissions=True)
+		frappe.db.set_value("Contact", contact.name, install.FIELD, 1 if opt_in else 0)
+		return contact.name
+
 	def _cleanup(self):
+		frappe.set_user(self._orig_user)
 		for conv in frappe.get_all(CONV, filters={"owner": TEST_USER}, pluck="name"):
 			pending_confirm.clear_for_conversation(TEST_USER, conv)
 			frappe.db.delete(MSG_CHAT, {"conversation": conv})
 			frappe.delete_doc(CONV, conv, force=True, ignore_permissions=True)
+		frappe.db.delete("Sales Invoice", {"name": ("like", "ACC-SINV-WA-TOOL-%")})
+		for name in frappe.get_all(
+			"Dynamic Link", filters={"link_name": self.customer, "parenttype": "Contact"}, pluck="parent"
+		):
+			frappe.delete_doc("Contact", name, force=True, ignore_permissions=True)
+		frappe.delete_doc("Customer", self.customer, force=True, ignore_permissions=True)
 		frappe.db.delete(MESSAGE_DT)
 		frappe.db.delete(TEMPLATE_DT)
 		frappe.db.set_single_value(SETTINGS_DT, {"connected": 0, "default_country_code": ""})
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- parking and sending commit their rows
 
-	def _patch_doc(self, recipient=None, fact_values=None):
-		rec = recipient or self.REC
-		vals = (
-			fact_values
-			if fact_values is not None
-			else ["Acme Ltd", "SINV-WA-001", "INR 1,200.00", "2026-12-31"]
-		)
-		orig_exists = frappe.db.exists
-		orig_get_doc = frappe.get_doc
+	def _values(self, name: str = INVOICE) -> list[str]:
+		return facts.values(facts.load("Sales Invoice", name), FILLS)
 
-		def fake_exists(*a, **kw):
-			if len(a) >= 2 and a[0] == "Sales Invoice" and a[1] == self.DOC.name:
-				return a[1]
-			return orig_exists(*a, **kw)
+	def _park(self, args: dict):
+		"""Park a call from chat; return (result, the args the card froze, the preview)."""
+		conv = _make_conv(TEST_USER)
+		captured = {}
+		mint = pending_confirm.mint
 
-		def fake_get_doc(*a, **kw):
-			if len(a) >= 2 and a[0] == "Sales Invoice" and a[1] == self.DOC.name:
-				return self.DOC
-			return orig_get_doc(*a, **kw)
+		def spy(*a, **kw):
+			token = mint(*a, **kw)
+			captured["args"] = a[2] if len(a) > 2 else kw.get("args")
+			captured["preview"] = a[3] if len(a) > 3 else kw.get("preview")
+			return token
 
-		return (
-			patch.object(frappe.db, "exists", side_effect=fake_exists),
-			patch.object(frappe, "get_doc", side_effect=fake_get_doc),
-			patch.object(send, "check_access"),
-			patch.object(facts, "contact_for", return_value=rec),
-			patch.object(facts, "recipient", return_value=rec),
-			patch.object(facts, "values", return_value=vals),
-		)
+		with (
+			patch.object(pending_confirm, "mint", side_effect=spy),
+			patch("jarvis.whatsapp.send.client.send_template") as send_call,
+		):
+			res = api._run_tool("send_whatsapp", args, conversation=conv)
+		self.assertFalse(send_call.called, "parking must not send")
+		return res, captured.get("args"), captured.get("preview")
 
+	def _confirm(self, args: dict, *, reply=None, error=None):
+		with (
+			patch("jarvis.whatsapp.send.frappe.get_print", return_value=b"%PDF-1.4"),
+			patch(
+				"jarvis.whatsapp.send.client.send_template",
+				return_value=reply or {"wamid": "wamid.TOOL1"},
+				side_effect=error,
+			) as send_call,
+		):
+			res = api.dispatch_confirmed("send_whatsapp", args)
+		return res, send_call
+
+
+class TestPark(_Fixture):
 	def test_classification_and_gating_badge(self):
-		self.assertIn("send_whatsapp", api._WRITE_TOOLS)
 		self.assertIn("send_whatsapp", api._GATED_WRITES)
-		self.assertIn("send_whatsapp", api._DESTRUCTIVE)
 		self.assertIn("send_whatsapp", api._CARDED_IN_AUTO)
+		self.assertIn("send_whatsapp", api._COVERED)  # an armed run sends, as it does email
 		self.assertNotIn("send_whatsapp", api._AUTO_COVERED)
 		self.assertEqual(api._gating_badge("send_whatsapp"), "always_asks")
 
-	def test_parks_card_with_resolved_args_and_preview_without_sending(self):
-		conv = _make_conv(TEST_USER)
-		captured = {}
-		orig_mint = pending_confirm.mint
-
-		def spy_mint(*a, **kw):
-			tok = orig_mint(*a, **kw)
-			captured["token"] = tok
-			captured["args"] = a[2] if len(a) > 2 else kw.get("args")
-			captured["preview"] = a[3] if len(a) > 3 else kw.get("preview")
-			return tok
-
-		p1, p2, p3, p4, p5, p6 = self._patch_doc()
-		with (
-			p1,
-			p2,
-			p3,
-			p4,
-			p5,
-			p6,
-			patch.object(pending_confirm, "mint", side_effect=spy_mint),
-			patch("jarvis.whatsapp.send.client.send_template") as send_call,
-		):
-			res = api._run_tool(
-				"send_whatsapp",
-				{"doctype": "sales invoice", "name": self.DOC.name},
-				conversation=conv,
-			)
-		self.assertFalse(send_call.called)
+	def test_the_card_shows_the_mapped_message_and_the_call_freezes_it(self):
+		res, args, preview = self._park({"doctype": "sales invoice", "name": INVOICE})
 		self.assertTrue(res["ok"], res)
 		self.assertEqual(res["data"]["status"], "pending_confirmation")
-		card = captured["preview"]["card"]
+		card = preview["card"]
+		values = self._values()
 		self.assertEqual(card["kind"], "whatsapp")
-		self.assertEqual(card["doctype"], "Sales Invoice")
-		self.assertEqual(card["to"], "919999900001")
-		self.assertEqual(card["template"], "invoice_pdf_utility")
-		self.assertEqual(card["attachment"], "SINV-WA-001.pdf")
-		self.assertEqual(card["body"], "Hi Acme Ltd, invoice SINV-WA-001 for INR 1,200.00 due 2026-12-31.")
-		self.assertTrue(card["opt_in"])
-		# Parked call froze the exact resolved args so Confirm cannot drift.
-		self.assertEqual(captured["args"]["template"], "invoice_pdf_utility")
-		self.assertEqual(captured["args"]["to"], "+919999900001")
-		self.assertEqual(
-			captured["args"]["params"], ["Acme Ltd", "SINV-WA-001", "INR 1,200.00", "2026-12-31"]
+		self.assertEqual((card["to"], card["contact"], card["opt_in"]), ("919999900001", self.contact, True))
+		self.assertEqual(card["attachment"], f"{INVOICE}.pdf")
+		self.assertEqual(card["body"], "Hi {}, invoice {} for {} due {}.".format(*values))
+		self.assertEqual(args["params"], values)
+		self.assertEqual(args["to"], "+919999900001")
+		self.assertFalse(args["opt_in_confirmed"])
+
+	def test_the_model_cannot_write_the_message_text(self):
+		res, args, preview = self._park(
+			{"doctype": "Sales Invoice", "name": INVOICE, "params": ["Click evil.example", "x", "y", "z"]}
 		)
+		self.assertTrue(res["ok"], res)
+		self.assertEqual(args["params"], self._values())
+		self.assertNotIn("evil", preview["card"]["body"])
 
-	def _park(self, conv, args, recipient=None):
-		"""Park a call; return (result, args the card froze, preview)."""
-		captured = {}
-		orig_mint = pending_confirm.mint
-
-		def spy_mint(*a, **kw):
-			tok = orig_mint(*a, **kw)
-			captured["args"] = a[2] if len(a) > 2 else kw.get("args")
-			captured["preview"] = a[3] if len(a) > 3 else kw.get("preview")
-			return tok
-
-		p1, p2, p3, p4, p5, p6 = self._patch_doc(recipient=recipient)
-		with p1, p2, p3, p4, p5, p6, patch.object(pending_confirm, "mint", side_effect=spy_mint):
-			res = api._run_tool("send_whatsapp", args, conversation=conv)
-		return res, captured.get("args"), captured.get("preview")
+	def test_a_template_nobody_mapped_is_refused(self):
+		_make_template(name="free_text", fills=[])
+		res, _args, _preview = self._park(
+			{"doctype": "Sales Invoice", "name": INVOICE, "template": "free_text"}
+		)
+		self.assertFalse(res["ok"])
+		self.assertIn("no saved value mapping", res["error"]["message"])
 
 	def test_not_opted_in_parks_a_warning_card_and_confirm_is_the_override(self):
-		conv = _make_conv(TEST_USER)
-		no_opt = {"contact": "CONT-WA-1", "number": "99999 00001", "opt_in": False}
-		res, args, preview = self._park(conv, {"doctype": "Sales Invoice", "name": self.DOC.name}, no_opt)
+		frappe.db.set_value("Contact", self.contact, install.FIELD, 0)
+		res, args, preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
 		self.assertTrue(res["ok"], res)
 		self.assertFalse(preview["card"]["opt_in"])
-		self.assertTrue(preview["card"]["opt_in_confirmed"])
 		self.assertTrue(args["opt_in_confirmed"])
 
 	def test_the_model_cannot_set_opt_in_confirmed(self):
-		conv = _make_conv(TEST_USER)
 		res, args, _preview = self._park(
-			conv, {"doctype": "Sales Invoice", "name": self.DOC.name, "opt_in_confirmed": True}
+			{"doctype": "Sales Invoice", "name": INVOICE, "opt_in_confirmed": True}
 		)
 		self.assertTrue(res["ok"], res)
 		self.assertFalse(args["opt_in_confirmed"])  # opted in: no override is recorded
 
-	def test_a_send_without_a_card_refuses_without_opt_in(self):
-		from jarvis.tools.send_whatsapp import send_whatsapp
-
-		no_opt = {"contact": "CONT-WA-1", "number": "99999 00001", "opt_in": False}
-		p1, p2, p3, p4, p5, p6 = self._patch_doc(recipient=no_opt)
-		with p1, p2, p3, p4, p5, p6, patch("jarvis.whatsapp.send.client.send_template") as send_call:
-			with self.assertRaises(InvalidArgumentError) as ctx:
-				send_whatsapp("Sales Invoice", self.DOC.name)
-		self.assertIn("not opted in", str(ctx.exception))
-		self.assertFalse(send_call.called)
+	def test_another_number_is_judged_by_its_own_contact(self):
+		other = self._contact("Warehouse", "+91 99999 00002", opt_in=False)
+		res, args, preview = self._park(
+			{"doctype": "Sales Invoice", "name": INVOICE, "to": "+91 99999 00002"}
+		)
+		self.assertTrue(res["ok"], res)
+		self.assertEqual((preview["card"]["contact"], preview["card"]["opt_in"]), (other, False))
+		self.assertTrue(args["opt_in_confirmed"])
 
 	def test_a_missing_number_is_fixable_and_names_the_choices(self):
-		conv = _make_conv(TEST_USER)
-		nobody = {"contact": "", "number": "", "opt_in": False}
-		res, _args, _preview = self._park(conv, {"doctype": "Sales Invoice", "name": self.DOC.name}, nobody)
+		_invoice(self.customer)  # no contact on the invoice, and no primary contact
+		second = self._contact("Second", "+91 99999 00003", opt_in=False)
+		res, _args, _preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
 		self.assertFalse(res["ok"])
 		self.assertEqual(res["error"]["kind"], "fixable")
-		self.assertIn("pass it as `to`", res["error"]["message"])
+		message = res["error"]["message"]
+		self.assertIn(f"{self.contact}: +91 99999 00001 (opted in)", message)
+		self.assertIn(f"{second}: +91 99999 00003", message)
 
-		several = {
-			**nobody,
-			"choices": [
-				{"contact": "CONT-A", "number": "+91 99999 00002", "opt_in": True},
-				{"contact": "CONT-B", "number": "+91 99999 00003", "opt_in": False},
-			],
-		}
-		res, _args, _preview = self._park(conv, {"doctype": "Sales Invoice", "name": self.DOC.name}, several)
-		self.assertEqual(res["error"]["kind"], "fixable")
-		self.assertIn("CONT-A: +91 99999 00002 (opted in); CONT-B: +91 99999 00003", res["error"]["message"])
+	def test_refuses_before_park_when_unsupported_disconnected_or_unapproved(self):
+		res, _a, _p = self._park({"doctype": "ToDo", "name": "TODO-1"})
+		self.assertEqual(res["error"]["code"], "InvalidArgumentError")
 
-	def test_refuses_before_park_when_disconnected_unsupported_or_unapproved(self):
-		conv = _make_conv(TEST_USER)
-		with patch("jarvis.chat.pending_confirm.mint") as mint:
-			res_dt = api._run_tool("send_whatsapp", {"doctype": "ToDo", "name": "TODO-1"}, conversation=conv)
-			self.assertFalse(res_dt["ok"])
-			self.assertEqual(res_dt["error"]["code"], "InvalidArgumentError")
+		frappe.db.set_single_value(SETTINGS_DT, "connected", 0)
+		res, _a, _p = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+		self.assertIn("not connected", res["error"]["message"])
 
-			frappe.db.set_single_value(SETTINGS_DT, "connected", 0)
-			p1, p2, p3, p4, p5, p6 = self._patch_doc()
-			with p1, p2, p3, p4, p5, p6:
-				res_conn = api._run_tool(
-					"send_whatsapp",
-					{"doctype": "Sales Invoice", "name": self.DOC.name},
-					conversation=conv,
-				)
-			self.assertFalse(res_conn["ok"])
-			self.assertIn("not connected", res_conn["error"]["message"])
-
-			frappe.db.set_single_value(SETTINGS_DT, "connected", 1)
-			_make_template(name="pending_tpl", status="PENDING")
-			p1, p2, p3, p4, p5, p6 = self._patch_doc()
-			with p1, p2, p3, p4, p5, p6:
-				res_tpl = api._run_tool(
-					"send_whatsapp",
-					{"doctype": "Sales Invoice", "name": self.DOC.name, "template": "pending_tpl"},
-					conversation=conv,
-				)
-			self.assertFalse(res_tpl["ok"])
-			self.assertIn("not approved", res_tpl["error"]["message"])
-			self.assertFalse(mint.called)
-
-	def test_zero_variable_template_without_pdf(self):
-		_make_template(
-			name="statement_ready",
-			components=[{"type": "BODY", "text": "Your invoice is ready."}],
-			use_for="",
-			fills=[],
-		)
-		p1, p2, p3, p4, p5, p6 = self._patch_doc(fact_values=[])
-		with p1, p2, p3, p4, p5, p6:
-			card = confirm_card.build_card(
-				"send_whatsapp",
-				{"doctype": "Sales Invoice", "name": self.DOC.name, "template": "statement_ready"},
-				{},
-			)
-		self.assertEqual(card["kind"], "whatsapp")
-		self.assertEqual(card["template"], "statement_ready")
-		self.assertEqual(card["attachment"], "")
-		self.assertEqual(card["body"], "Your invoice is ready.")
+		frappe.db.set_single_value(SETTINGS_DT, "connected", 1)
+		_make_template(name="pending_tpl", status="PENDING")
+		res, _a, _p = self._park({"doctype": "Sales Invoice", "name": INVOICE, "template": "pending_tpl"})
+		self.assertIn("not approved", res["error"]["message"])
 
 	def test_ambiguous_template_language_requires_explicit_language(self):
 		_make_template(name="multi_lang", language="en")
 		_make_template(name="multi_lang", language="de")
-		conv = _make_conv(TEST_USER)
-		p1, p2, p3, p4, p5, p6 = self._patch_doc()
-		with p1, p2, p3, p4, p5, p6:
-			res = api._run_tool(
-				"send_whatsapp",
-				{"doctype": "Sales Invoice", "name": self.DOC.name, "template": "multi_lang"},
-				conversation=conv,
-			)
-		self.assertFalse(res["ok"])
+		res, _a, _p = self._park({"doctype": "Sales Invoice", "name": INVOICE, "template": "multi_lang"})
 		self.assertIn("multiple languages", res["error"]["message"])
 
-	def test_dispatch_confirmed_delivers_and_records_opt_in_override(self):
-		conv = _make_conv(TEST_USER)
-		no_opt = {"contact": "CONT-WA-1", "number": "99999 00001", "opt_in": False}
-		captured = {}
-		orig_mint = pending_confirm.mint
 
-		def spy_mint(*a, **kw):
-			tok = orig_mint(*a, **kw)
-			captured["token"] = tok
-			captured["args"] = a[2] if len(a) > 2 else kw.get("args")
-			return tok
+class TestCard(_Fixture):
+	def test_zero_variable_template_without_pdf(self):
+		_make_template(
+			name="statement_ready", components=[{"type": "BODY", "text": "Your invoice is ready."}], fills=[]
+		)
+		card = confirm_card.build_card(
+			"send_whatsapp", {"doctype": "Sales Invoice", "name": INVOICE, "template": "statement_ready"}, {}
+		)
+		self.assertEqual(
+			(card["kind"], card["attachment"], card["body"]), ("whatsapp", "", "Your invoice is ready.")
+		)
 
-		p1, p2, p3, p4, p5, p6 = self._patch_doc(recipient=no_opt)
-		with p1, p2, p3, p4, p5, p6, patch.object(pending_confirm, "mint", side_effect=spy_mint):
-			parked = api._run_tool(
-				"send_whatsapp",
-				{"doctype": "Sales Invoice", "name": self.DOC.name},
-				conversation=conv,
-			)
-		self.assertTrue(parked["ok"], parked)
+	def test_a_card_that_cannot_resolve_logs_why_and_never_claims_an_opt_in(self):
+		args = {"doctype": "Sales Invoice", "name": INVOICE, "opt_in_confirmed": False, "params": ["a"]}
+		with patch.object(tool, "resolve_send", side_effect=RuntimeError("boom")):
+			card = confirm_card.build_card("send_whatsapp", args, {})
+		self.assertFalse(card["opt_in"])
+		self.assertTrue(
+			frappe.db.exists("Error Log", {"method": "jarvis whatsapp card: could not resolve the send"})
+		)
 
-		p1, p2, p3, p4, p5, p6 = self._patch_doc(recipient=no_opt)
-		with (
-			p1,
-			p2,
-			p3,
-			p4,
-			p5,
-			p6,
-			patch.object(send.frappe, "get_print", return_value=b"%PDF-1.4"),
-			patch("jarvis.whatsapp.send.client.send_template", return_value={"wamid": "wamid.TOOL1"}),
-		):
-			res = api.dispatch_confirmed("send_whatsapp", captured["args"])
 
+class TestAccess(_Fixture):
+	"""check_access runs for real here: nothing patches it."""
+
+	def test_a_user_without_permission_on_the_invoice_is_refused(self):
+		frappe.set_user(_NO_ACCESS_USER)
+		with self.assertRaises(frappe.PermissionError):
+			tool.resolve_send("Sales Invoice", INVOICE)
+
+	def test_a_credit_note_is_refused(self):
+		credit_note = _invoice(self.customer, contact=self.contact, is_return=1, name="ACC-SINV-WA-TOOL-RET")
+		with self.assertRaisesRegex(InvalidArgumentError, "Credit notes"):
+			tool.resolve_send("Sales Invoice", credit_note)
+
+
+class TestSend(_Fixture):
+	def test_confirm_delivers_and_records_the_opt_in_override(self):
+		frappe.db.set_value("Contact", self.contact, install.FIELD, 0)
+		_res, args, _preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+		res, send_call = self._confirm(args)
 		self.assertTrue(res["ok"], res)
 		self.assertEqual(res["data"]["wamid"], "wamid.TOOL1")
-		self.assertEqual(res["data"]["doctype"], "Sales Invoice")
-		self.assertEqual(res["data"]["name"], self.DOC.name)
+		body = json.loads(send_call.call_args.kwargs["components"])[0]["parameters"]
+		self.assertEqual([p["text"] for p in body], self._values())
 		row = frappe.db.get_value(
 			MESSAGE_DT, res["data"]["message"], ["status", "opt_in_override", "wamid", "to_number"]
 		)
 		# The country code is added once, though the number is normalised at park and at send.
 		self.assertEqual(row, ("Sent", 1, "wamid.TOOL1", "919999900001"))
 
-	def test_outcome_unknown_is_translated_cleanly_at_confirm(self):
-		conv = _make_conv(TEST_USER)
-		captured = {}
-		orig_mint = pending_confirm.mint
-
-		def spy_mint(*a, **kw):
-			tok = orig_mint(*a, **kw)
-			captured["token"] = tok
-			captured["args"] = a[2] if len(a) > 2 else kw.get("args")
-			return tok
-
-		p1, p2, p3, p4, p5, p6 = self._patch_doc()
-		with p1, p2, p3, p4, p5, p6, patch.object(pending_confirm, "mint", side_effect=spy_mint):
-			api._run_tool(
-				"send_whatsapp", {"doctype": "Sales Invoice", "name": self.DOC.name}, conversation=conv
-			)
-
-		p1, p2, p3, p4, p5, p6 = self._patch_doc()
-		with (
-			p1,
-			p2,
-			p3,
-			p4,
-			p5,
-			p6,
-			patch.object(send.frappe, "get_print", return_value=b"%PDF-1.4"),
-			patch("jarvis.whatsapp.send.client.send_template", side_effect=AdminUnreachableError("timeout")),
-		):
-			res = api.dispatch_confirmed("send_whatsapp", captured["args"])
-
+	def test_a_confirm_after_the_document_changed_sends_nothing(self):
+		_res, args, _preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+		frappe.db.set_value("Sales Invoice", INVOICE, "outstanding_amount", 999)
+		res, send_call = self._confirm(args)
 		self.assertFalse(res["ok"])
-		self.assertEqual(res["error"]["code"], "InvalidArgumentError")
-		self.assertIn("Check its status before sending it again", res["error"]["message"])
+		self.assertIn("changed after it was shown", res["error"]["message"])
+		self.assertFalse(send_call.called)
+
+	def test_an_unknown_outcome_is_not_a_fixable_argument_error(self):
+		_res, args, _preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+		res, _send_call = self._confirm(args, error=AdminUnreachableError("timeout"))
+		self.assertFalse(res["ok"])
+		self.assertEqual((res["error"]["code"], res["error"]["kind"]), ("OutcomeUnknownError", "not_fixable"))
+		self.assertIn("Do not send it again", res["error"]["hint"])
+
+	def test_a_send_without_a_card_refuses_without_opt_in(self):
+		frappe.db.set_value("Contact", self.contact, install.FIELD, 0)
+		with patch("jarvis.whatsapp.send.client.send_template") as send_call:
+			with self.assertRaisesRegex(InvalidArgumentError, "not opted in"):
+				tool.send_whatsapp("Sales Invoice", INVOICE)
+		self.assertFalse(send_call.called)
+
+	def test_an_armed_run_never_carries_the_opt_in_override(self):
+		# A macro step or the model may hold opt_in_confirmed=True: an armed run drops it.
+		frappe.db.set_value("Contact", self.contact, install.FIELD, 0)
+		conv = _make_conv(TEST_USER)
+		with patch("jarvis.whatsapp.send.client.send_template") as send_call:
+			res = api._run_covered_write(
+				"send_whatsapp",
+				{"doctype": "Sales Invoice", "name": INVOICE, "opt_in_confirmed": True},
+				conv=conv,
+				owner_user=TEST_USER,
+				provenance_kind="skip_confirmation",
+				provenance_name=None,
+			)
+		self.assertFalse(res["ok"])
+		self.assertIn("not opted in", res["error"]["message"])
+		self.assertFalse(send_call.called)
+
+	def test_an_armed_run_sends_to_an_opted_in_contact(self):
+		conv = _make_conv(TEST_USER)
+		with (
+			patch("jarvis.whatsapp.send.frappe.get_print", return_value=b"%PDF-1.4"),
+			patch("jarvis.whatsapp.send.client.send_template", return_value={"wamid": "wamid.ARMED"}),
+		):
+			res = api._run_covered_write(
+				"send_whatsapp",
+				{"doctype": "Sales Invoice", "name": INVOICE},
+				conv=conv,
+				owner_user=TEST_USER,
+				provenance_kind="skip_confirmation",
+				provenance_name=None,
+			)
+		self.assertTrue(res["ok"], res)
+		self.assertEqual(res["data"]["wamid"], "wamid.ARMED")
+
+
+class TestConfirmOutcome(IntegrationTestCase):
+	"""send_whatsapp commits its audit row on purpose. Only an unknown outcome is partial."""
+
+	def test_a_refusal_failed_plainly_and_an_unknown_outcome_is_partial(self):
+		refused = api._error("InvalidArgumentError", "WhatsApp refused the request")
+		unknown = api._error("OutcomeUnknownError", "may have gone out")
+		self.assertEqual(_execute._whatsapp_code(refused), "failed")
+		self.assertEqual(_execute._whatsapp_code(unknown), "partial")
+		self.assertEqual(_execute._whatsapp_code(None), "failed")
+
+	def test_a_meta_refusal_at_confirm_is_not_an_unknown_outcome(self):
+		# The code _whatsapp_code reads for a refusal is not OutcomeUnknownError.
+		err = AdminContractError("Add a payment method.", code="PaymentMethodMissing")
+		self.assertNotEqual(err.code, "OutcomeUnknownError")

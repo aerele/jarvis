@@ -1,14 +1,15 @@
 """Send an approved WhatsApp template for a Sales Invoice or Payment Request.
 
-Mirrors the Desk "Send on WhatsApp" button: validates permissions and
-submitted status, checks opt-in on the customer's primary contact, picks or
-resolves an approved template + parameters, attaches the document PDF when
-the template has a document header, and delivers via
-``jarvis.whatsapp.send.send_document`` (which writes a ``Jarvis WhatsApp
-Message`` audit row with an idempotency key).
+Mirrors the Desk "Send on WhatsApp" button: validates permissions and submitted
+status, picks or resolves an approved template, fills its values from the template's
+saved mapping and the document (never from the model), finds the number and its
+opt-in, and delivers via ``jarvis.whatsapp.send.send_document``, which writes a
+``Jarvis WhatsApp Message`` audit row with an idempotency key.
 
-ALWAYS-CONFIRM territory: sending a WhatsApp message reaches a real customer
-and cannot be recalled.
+A message reaches a real customer and cannot be recalled. Ordinary chat and auto mode
+show a confirmation card. An armed macro or an approved skill run sends without one,
+as it does email, but never sends to a number that has not opted in: only Confirm on
+a card can override a missing opt-in (``api._run_covered_write`` clears the flag).
 """
 
 from __future__ import annotations
@@ -90,28 +91,23 @@ def _resolve_template(doc, approved: list[dict], template: str | None, language:
 	raise InvalidArgumentError(f"unknown WhatsApp template: {name_arg}")
 
 
-def _resolve_params(doc, tpl: dict, params: list[str] | None) -> list[str]:
-	facts, _mapping, send, _tpls = _whatsapp_modules()
-	slots = send._body_slots(tpl)
-	if params is None:
-		if slots == 0:
-			return []
-		if tpl["ready"]:
-			values = facts.values(doc, tpl["fills"])
-			if all(str(v).strip() for v in values) and len(values) == slots:
-				return values
-			raise InvalidArgumentError(
-				f"Template '{tpl['name']}' could not auto-fill all {slots} params from {doc.doctype} {doc.name}; pass `params` explicitly."
-			)
+def _template_values(doc, tpl: dict) -> list[str]:
+	"""The values the template's saved mapping gives this document, as the Desk dialog
+	sends them. The model never writes the message text: in an armed run nobody would
+	read it before the customer does."""
+	_facts, _mapping, send, _tpls = _whatsapp_modules()
+	if not tpl["ready"]:
 		raise InvalidArgumentError(
-			f"Template '{tpl['name']}' requires {slots} params and has no saved field mapping; pass `params` explicitly."
+			f"WhatsApp template '{tpl['name']}' has no saved value mapping, so it cannot be "
+			"sent to a customer. Ask the user to map it in Jarvis Settings > WhatsApp, or "
+			"pick another template."
 		)
-	if not isinstance(params, list):
-		raise InvalidArgumentError("params must be a list of strings")
 	try:
-		return send._clean_params(params, slots)
+		return send._document_values(tpl, doc, None)
 	except frappe.ValidationError as exc:
-		raise InvalidArgumentError(str(exc)) from exc
+		raise InvalidArgumentError(
+			f"WhatsApp template '{tpl['name']}' could not be filled from {doc.doctype} {doc.name}: {exc}"
+		) from exc
 
 
 def _missing_number(doctype: str, name: str, choices: list[dict]) -> str:
@@ -147,11 +143,10 @@ def resolve_send(
 	*,
 	template: str | None = None,
 	language: str | None = None,
-	params: list[str] | None = None,
 	to: str | None = None,
 	opt_in_confirmed: bool = False,
 ) -> dict:
-	"""Validate permissions, WhatsApp connection, template, params, number, and opt-in."""
+	"""Validate permissions, WhatsApp connection, template, values, number, and opt-in."""
 	facts, _mapping, send, _templates = _whatsapp_modules()
 	doctype = _canonical_doctype((doctype or "").strip())
 	name = (name or "").strip()
@@ -174,10 +169,10 @@ def resolve_send(
 			"WhatsApp is not connected for this site. Connect a WhatsApp Business number in Jarvis Settings first."
 		)
 
-	doc = frappe.get_doc(doctype, name)
+	doc = facts.load(doctype, name)
 	approved = [row for row in _templates() if row["status"] == "APPROVED"]
 	tpl = _resolve_template(doc, approved, template, language)
-	values = _resolve_params(doc, tpl, params)
+	values = _template_values(doc, tpl)
 
 	rec = facts.contact_for(doc, (to or "").strip())
 	if not rec["number"]:
@@ -210,15 +205,15 @@ def resolve_send(
 def prepare_park_args(args: dict) -> tuple[dict, dict]:
 	"""Pre-park validation and canonicalization for ``api._run_tool``.
 
-	Freezes resolved ``template``, ``language``, ``params``, and ``to`` into the
-	parked call so Confirm sends the exact message shown on the confirmation card.
+	Freezes the resolved ``template``, ``language``, ``to`` and the values the card shows
+	(``params``) into the parked call. Confirm makes the values again from the mapping and
+	refuses when they differ, so a card never sends text it did not show.
 	"""
 	resolved = resolve_send(
 		args.get("doctype") or "",
 		args.get("name") or "",
 		template=args.get("template"),
 		language=args.get("language"),
-		params=args.get("params"),
 		to=args.get("to"),
 		opt_in_confirmed=args.get("opt_in_confirmed", False),
 	)
@@ -237,21 +232,29 @@ def send_whatsapp(
 	name: str,
 	template: str | None = None,
 	language: str | None = None,
-	params: list[str] | None = None,
 	to: str | None = None,
 	opt_in_confirmed: bool = False,
+	params: list[str] | None = None,
 ) -> dict:
-	"""Send a Sales Invoice or Payment Request to a customer using an approved WhatsApp template."""
+	"""Send a Sales Invoice or Payment Request to a customer using an approved WhatsApp template.
+
+	The values always come from the template's mapping and the document. `params` is not
+	for the model: a parked call carries the values its card showed, and a send whose
+	values no longer match them (the document or the mapping changed) is refused."""
 	_facts, _mapping, send, _tpls = _whatsapp_modules()
 	resolved = resolve_send(
 		doctype,
 		name,
 		template=template,
 		language=language,
-		params=params,
 		to=to,
 		opt_in_confirmed=opt_in_confirmed,
 	)
+	if params is not None and list(params) != resolved["params"]:
+		raise InvalidArgumentError(
+			"The message changed after it was shown (the document or the template's mapping "
+			"changed). Nothing was sent. Send it again to see the new message."
+		)
 	if not resolved["opt_in"] and not resolved["opt_in_confirmed"]:
 		# Only a confirmation card can override a missing opt-in. A run with no card
 		# (an armed macro, an approved skill run) stops here.

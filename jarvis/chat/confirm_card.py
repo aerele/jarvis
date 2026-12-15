@@ -1182,9 +1182,10 @@ def _bulk_email_card(messages: list) -> dict | None:
 def _whatsapp_card(args: dict) -> dict:
 	"""Confirmation card for a WhatsApp template send.
 
-	Resolves the template body with parameters substituted so the user sees the
-	real message and PDF attachment before confirming, plus opt-in status.
-	Falls back to raw call args if the record cannot be loaded here.
+	Resolves the template body with its values substituted so the user sees the real
+	message and PDF attachment before confirming, plus opt-in status. If that fails here,
+	the card falls back to the call's own arguments, logs why, and shows the opt-in warning:
+	it never claims an opt-in it could not check. Confirm resolves the send again anyway.
 	"""
 	from jarvis.tools.send_whatsapp import resolve_send
 
@@ -1194,11 +1195,11 @@ def _whatsapp_card(args: dict) -> dict:
 			args.get("name") or "",
 			template=args.get("template"),
 			language=args.get("language"),
-			params=args.get("params"),
 			to=args.get("to"),
 			opt_in_confirmed=args.get("opt_in_confirmed", False),
 		)
 	except Exception:
+		frappe.log_error(title="jarvis whatsapp card: could not resolve the send")
 		params = args.get("params") if isinstance(args.get("params"), list) else []
 		fallback_body = ", ".join(str(p) for p in params)
 		return {
@@ -1207,7 +1208,7 @@ def _whatsapp_card(args: dict) -> dict:
 			"name": fmt(args.get("name") or ""),
 			"to": fmt(args.get("to") or ""),
 			"contact": "",
-			"opt_in": not bool(args.get("opt_in_confirmed")),
+			"opt_in": False,
 			"opt_in_confirmed": bool(args.get("opt_in_confirmed")),
 			"template": fmt(args.get("template") or ""),
 			"language": fmt(args.get("language") or ""),

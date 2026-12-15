@@ -257,6 +257,10 @@ class TestRecipientFromLinkedContacts(IntegrationTestCase):
 			facts.contact_for(invoice, "+91 99999 00015"),
 			{"contact": other, "number": "+91 99999 00015", "opt_in": False},
 		)
+		# The same number written another way, with the site's default country code.
+		frappe.db.set_single_value("Jarvis WhatsApp Settings", "default_country_code", "91")
+		self.addCleanup(frappe.db.set_single_value, "Jarvis WhatsApp Settings", "default_country_code", "")
+		self.assertEqual(facts.contact_for(invoice, "099999-00014")["contact"], opted)
 		# A number no Contact owns: consent is unknown.
 		self.assertEqual(
 			facts.contact_for(invoice, "+91 99999 00099"),
