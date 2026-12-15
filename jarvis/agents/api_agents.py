@@ -361,13 +361,13 @@ def connect_card(app: str) -> dict:
 	# key gets nothing (and is never echoed back).
 	from jarvis.connectors import catalog
 
-	provider = next((p for p in catalog.PROVIDERS if p.enabled and _app_key(p.name) == key), None)
+	provider = next((p for p in catalog.PROVIDERS if p.enabled and _catalogue_key(p.name) == key), None)
 	if not provider:
 		return _ok({})
 	return _ok({"app": key, "label": provider.name, "connector": "", "connected": False, "browse": True})
 
 
-def _app_key(name: str) -> str:
+def _catalogue_key(name: str) -> str:
 	"""A catalogue name as an app key: "Google Calendar" -> "google_calendar"."""
 	return "_".join(str(name).lower().replace("-", " ").replace(".", " ").split())
 
