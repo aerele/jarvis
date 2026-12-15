@@ -180,6 +180,7 @@ def _sweep_orphan_turns(now) -> int:
 		FROM `tabJarvis Chat Message` m
 		LEFT JOIN `tabJarvis Conversation` c ON c.name = m.conversation
 		WHERE m.role = 'user'
+		  AND COALESCE(m.steered, 0) = 0
 		  AND m.creation BETWEEN %(lo)s AND %(hi)s
 		  AND NOT EXISTS (
 			SELECT 1 FROM `tabJarvis Chat Turn` t WHERE t.seed_message = m.name)

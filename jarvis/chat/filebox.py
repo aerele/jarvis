@@ -640,7 +640,7 @@ _LM = _latest(
 # The last prompt (hidden continuations included) + the state of its latest turn
 # (NULL on the legacy dispatch path, which has no Turn rows).
 _LU = _latest(
-	"m.role = 'user'",
+	"m.role = 'user' AND COALESCE(m.steered, 0) = 0",
 	"uc",
 	"m.conversation, m.name, m.seq, m.creation, "
 	"(SELECT ct.state FROM `tabJarvis Chat Turn` ct WHERE ct.seed_message = m.name "
