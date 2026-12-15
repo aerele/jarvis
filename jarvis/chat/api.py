@@ -806,6 +806,8 @@ def _conversation_history(doc, limit=0, before=0, refresh=None, after=0):
 		"seq",
 		"role",
 		"content",
+		# A user message added while a reply ran (steer): rendered like any user message.
+		"steered",
 		"streaming",
 		"error",
 		"recovering",
@@ -3276,6 +3278,149 @@ def send_message(
 	return result
 
 
+_STEER_ACK_TIMEOUT_S = 8
+
+
+def _steerable_reply(conversation: str) -> dict | None:
+	"""The assistant row of the reply running now (``name``, ``seq``), or None.
+
+	Same in-progress test the send refusals use (``_conversation_busy``), narrowed to a
+	live reply: a compaction, a queued turn (no reply row yet) and a reply parked for
+	recovery are not steerable."""
+	from jarvis.chat import compaction
+
+	if compaction.is_compacting(conversation) or not _conversation_busy(conversation):
+		return None
+	m = frappe.qb.DocType(MSG)
+	rows = (
+		frappe.qb.from_(m)
+		.select(m.name, m.seq)
+		.where((m.conversation == conversation) & (m.role == "assistant") & (m.streaming == 1))
+		.where(m.recovering == 0)
+		.orderby(m.seq, order=Order.desc)
+		.limit(1)
+		.run(as_dict=True)
+	)
+	return rows[0] if rows else None
+
+
+@frappe.whitelist(methods=["POST"])
+def steer_message(conversation: str, text: str = "", attachments: str | None = None) -> dict:
+	"""Add a message to the reply that is running now (the person "steers" it).
+
+	Text only. The message is stored as a normal user row marked ``steered`` and handed to
+	the agent on the running turn's own session (the gateway folds it into that run, whose
+	one final answer then covers it). It makes NO turn, NO assistant placeholder and NO
+	relay: the running turn stays the only one, and its reply keeps the last place in the
+	list (the reply row moves just past the steered row).
+
+	Returns ``{ok: True, message, reply_seq}`` (``message`` is the stored row in the shape
+	of the history list) or ``{ok: False, reason}``. ``reason == "not_running"`` means no
+	reply is running, so the caller sends the text as a normal message instead. Other
+	reasons: ``attachments_not_supported``, ``empty``, ``steer_failed`` (the gateway refused;
+	nothing is stored). Raises ``frappe.PermissionError`` for another user's conversation.
+	"""
+	refuse_in_tool_dispatch()
+	if not has_jarvis_access():
+		frappe.throw(_("You need the Jarvis User role to use Jarvis."), frappe.PermissionError)
+	conv_doc = _get_owned_conversation(conversation)
+	from jarvis.chat.collaboration import require_legacy_conversation
+
+	require_legacy_conversation(conversation)
+	# Same front gates as send_message, in its order, before anything is stored or sent.
+	_reject_send_into_armed_conversation(conv_doc)
+	user = frappe.session.user
+	with no_gate_bookkeeping():
+		ok, reason = validate_can_send(user)
+	if not ok:
+		return _send_rejection(user, reason)
+	from jarvis.agents import door
+	from jarvis.chat.user_agents import refuse_send
+
+	try:
+		with no_gate_bookkeeping():
+			refuse_send(conv_doc)
+	except (frappe.ValidationError, frappe.PermissionError) as refusal:
+		frappe.clear_last_message()
+		return {"ok": False, "reason": door.refusal_code(refusal), "message": str(refusal)}
+	if attachments:
+		return {"ok": False, "reason": "attachments_not_supported"}
+	content = (text or "").strip()
+	if not content:
+		return {"ok": False, "reason": "empty"}
+	if not conv_doc.session_key or not _steerable_reply(conversation):
+		return {"ok": False, "reason": "not_running"}
+
+	# Under the conversation lock, re-read the running reply so a turn that just ended is not
+	# steered, then store the row and move the reply past it.
+	admission._lock_conversation(conversation)
+	reply = _steerable_reply(conversation)
+	if not reply:
+		return {"ok": False, "reason": "not_running"}
+	# A failed hand-off undoes only the steer's own writes (the row, the seq move), not the
+	# rest of the request.
+	frappe.db.savepoint("jarvis_steer")
+	seq = _next_seq(conversation)
+	m = frappe.qb.DocType(MSG)
+	frappe.qb.update(m).set(m.seq, seq + 1).where(m.name == reply["name"]).run()
+	msg_doc = frappe.get_doc(
+		{
+			"doctype": MSG,
+			"conversation": conversation,
+			"seq": seq,
+			"role": "user",
+			"content": content,
+			"streaming": 0,
+			"steered": 1,
+			"origin": "human",
+		}
+	)
+	msg_doc.flags.jarvis_server_write = True
+	msg_doc.insert()
+	# A steer is one more message: it uses a run and counts like a send does.
+	with no_gate_bookkeeping():
+		run_receipt = refuse_send(conv_doc, count=True)
+	flush_gate_bookkeeping()
+
+	from jarvis.chat import agent_session_pool
+
+	gateway_url = (frappe.get_cached_doc("Jarvis Settings").agent_url or "").replace(
+		"http://", "ws://"
+	).replace("https://", "wss://")
+	try:
+		with agent_session_pool.checkout(gateway_url) as sess:
+			# The ack names a ghost run (the gateway folds the text into the running one):
+			# nothing to relay for it.
+			sess.chat_send(
+				conv_doc.session_key,
+				content,
+				f"steer-{uuid.uuid4().hex}",
+				timeout_s=_STEER_ACK_TIMEOUT_S,
+			)
+	except Exception:
+		frappe.db.rollback(save_point="jarvis_steer")
+		frappe.log_error(title="jarvis.chat.steer_failed", message=frappe.get_traceback())
+		door.refund(run_receipt)
+		return {"ok": False, "reason": "steer_failed"}
+
+	return {
+		"ok": True,
+		"reply_seq": seq + 1,
+		"message": {
+			"name": msg_doc.name,
+			"seq": seq,
+			"role": "user",
+			"content": content,
+			"streaming": 0,
+			"steered": 1,
+			"error": None,
+			"canvas": None,
+			"creation": str(msg_doc.creation),
+			"modified": str(msg_doc.modified),
+		},
+	}
+
+
 def _api_key_models(catalog: list | None = None) -> dict[str, list[dict]]:
 	"""Provider label -> api-key-tier model rows for the pool editor's datalist.
 
@@ -4220,7 +4365,7 @@ def retry_message(message: str) -> dict:
 	# The user message right before this reply: the seed when no turn is bound to it.
 	prev_rows = frappe.db.sql(
 		"""SELECT name FROM `tabJarvis Chat Message`
-		WHERE conversation = %s AND role = 'user' AND seq < %s
+		WHERE conversation = %s AND role = 'user' AND COALESCE(steered, 0) = 0 AND seq < %s
 		ORDER BY seq DESC LIMIT 1""",
 		(doc.conversation, doc.seq),
 	)
