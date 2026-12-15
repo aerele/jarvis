@@ -609,10 +609,9 @@ class _Compute:
 		if key.startswith("field:"):
 			fname = key[len("field:") :]
 			value = self.values.get(fname)
-			if (not isinstance(value, str) or not value) and best:
-				filled = best.get(fname)
-				if filled and filled.get("mode") == "auto":
-					value = filled.get("value")
+			filled = (best or {}).get(fname)
+			if filled and filled.get("mode") == "auto":
+				value = filled.get("value")  # pass 1 filled (or replaced) it: that is the draft's value
 			return (value if isinstance(value, str) and value else None), {}
 		party = self.party(spec)
 		if not party:
@@ -637,19 +636,18 @@ class _Compute:
 		parts = []
 		for name in names:
 			value = row.get(name)
-			if not value and best and table_field is not None and idx is not None:
+			if best and table_field is not None and idx is not None:
 				filled = best.get(row_key(table_field, idx, name))
 				if filled and filled.get("mode") == "auto":
-					value = filled.get("value")
+					value = filled.get("value")  # pass 1 filled (or replaced) it
 			if not value and name == "item_group":
 				value = self._item_group(row.get("item_code"))
 			if not value and name in ("warehouse", "cost_center"):
 				hfield = "set_warehouse" if name == "warehouse" else "cost_center"
 				value = self.values.get(hfield)
-				if not value and best:
-					filled = best.get(hfield)
-					if filled and filled.get("mode") == "auto":
-						value = filled.get("value")
+				filled = (best or {}).get(hfield)
+				if filled and filled.get("mode") == "auto":
+					value = filled.get("value")
 			if not isinstance(value, str) or not value:
 				return None
 			parts.append(value)
@@ -932,6 +930,40 @@ def _same(a, b) -> bool:
 		except (TypeError, ValueError):
 			return False
 	return str(a) == str(b)
+
+
+_NUMBER_FIELDTYPES = ("Float", "Currency", "Int", "Percent")
+
+
+def _is_number_field(doctype: str, key: str) -> bool:
+	"""Is the field ``key`` names (a header field or ``<table>.<row>.<field>``) a number?"""
+	try:
+		meta = frappe.get_meta(doctype)
+		parts = split_key(key)
+		if parts:
+			table = meta.get_field(parts[0])
+			meta, field = frappe.get_meta(table.options), parts[2]
+		else:
+			field = key
+		df = meta.get_field(field)
+		return bool(df and df.fieldtype in _NUMBER_FIELDTYPES)
+	except Exception:
+		return False
+
+
+def _same_saved(doctype: str, key: str, saved, filled) -> bool:
+	"""Does the saved document hold what was filled? A number field is compared as a
+	number (a filled "100.0" is kept as 100 or "100.00"), anything else as text."""
+	if _same(saved, filled):
+		return True
+	if saved in (None, "") or filled in (None, ""):
+		return False
+	if _is_number_field(doctype, key):
+		try:
+			return abs(float(saved) - float(filled)) < 0.005
+		except (TypeError, ValueError):
+			return False
+	return False
 
 
 def _value(spec: dict, consequent, values: dict, doctype: str):
@@ -1570,6 +1602,10 @@ def record_uses(
 					"conversation": conversation or None,
 				}
 			).insert(ignore_permissions=True)
+	except frappe.QueryDeadlockError:
+		# InnoDB's own rollback already dropped the WHOLE transaction and this
+		# savepoint with it: rolling back to it would only raise a second error.
+		raise
 	except Exception:
 		frappe.db.rollback(save_point=sp)  # all-or-nothing; recover the outer txn
 		frappe.log_error(
@@ -1750,13 +1786,15 @@ def _settle_rows(
 			continue
 		finals = ["" if v is None else str(v) for v in finals]
 		final = next((v for v in finals if _same(v, r.filled_value)), finals[0])
-		if _same(final, r.filled_value):
+		if _same_saved(doc.doctype, r.field, final, r.filled_value):
 			outcome = "Kept"
 		elif isinstance(submitted_values, dict):
 			subs = _final_values(submitted_values, r.field, r.row_item) or []
 			# User submitted the filled value unchanged, so ERPNext's own
 			# validate/before_insert hook overrode it — not a user rejection.
-			kept_on_submit = any(_same("" if v is None else str(v), r.filled_value) for v in subs)
+			kept_on_submit = any(
+				_same_saved(doc.doctype, r.field, "" if v is None else str(v), r.filled_value) for v in subs
+			)
 			outcome = "Expired" if kept_on_submit else "Changed"
 		else:
 			outcome = "Changed"

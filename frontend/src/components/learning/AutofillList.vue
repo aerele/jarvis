@@ -48,8 +48,8 @@
 					<Badge
 						v-else-if="column.key === 'state'"
 						variant="subtle"
-						:theme="STATE[row.state].theme"
-						:label="STATE[row.state].label"
+						:theme="stateOf(row).theme"
+						:label="stateOf(row).label"
 					/>
 					<div v-else-if="column.key === 'actions'" class="flex justify-end">
 						<!-- A Stale pattern has no Turn on: that would skip the review
@@ -128,6 +128,9 @@ const STATE = {
 	changed_recently: { label: __("Paused: recent change"), theme: "orange" },
 	stale: { label: __("Paused: waiting for review"), theme: "orange" },
 };
+
+// An unknown state (a newer server) still renders, as a gray badge with its name.
+const stateOf = (row) => STATE[row.state] || { label: row.state || __("Unknown"), theme: "gray" };
 
 const rows = ref([]);
 const loading = ref(false);
