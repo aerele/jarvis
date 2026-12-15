@@ -54,7 +54,7 @@ describe("the sign-in card", () => {
 		await w.find("[data-label='Sign in']").trigger("click");
 		await field(w, "User name").setValue("ann");
 		await field(w, "Password").setValue(SECRET);
-		await w.find(".dialog [data-label='Save']").trigger("click");
+		await w.find(".dialog [data-label='Save and sign in']").trigger("click");
 		await flushPromises();
 		expect(toast).toHaveBeenCalledWith("Saved.");
 		expect(w.text()).toContain("Saved.");
@@ -122,7 +122,7 @@ describe("the sign-in card", () => {
 		await field(w, "User name").setValue("ann");
 		await field(w, "Password").setValue(SECRET);
 		await field(w, "Label (optional)").setValue("Work");
-		await w.find(".dialog [data-label='Save']").trigger("click");
+		await w.find(".dialog [data-label='Save and sign in']").trigger("click");
 		await flushPromises();
 		expect(api.saveSiteLogin).toHaveBeenCalledTimes(1);
 		expect(api.saveSiteLogin).toHaveBeenCalledWith({
