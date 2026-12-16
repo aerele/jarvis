@@ -128,6 +128,10 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 		return _("Read {0} from {1}, keeping {2}.").format(
 			params.get("action") or "?", params.get("app") or "?", _list(params.get("fields"))
 		)
+	if step == "app.act":
+		from jarvis.agents.steps import app_act
+
+		return app_act.words(params, _out(params.get("input_from"), before))
 	if step == "file.read":
 		if params.get("from_record"):
 			return _("Read the text of the file attached to the record that started the run.")
@@ -250,6 +254,7 @@ WORDED_PARAMS = {
 	"check.exists": frozenset({"input_from", "doctype", "match_from", "when_found"}),
 	"code.method": frozenset({"method", "input_from", "inputs", "keep", "join_from"}),
 	"app.read": frozenset({"app", "action", "fields", "input_from", "args_from", "items"}),
+	"app.act": frozenset({"app", "action", "input_from", "values_from", "args", "args_from", "fields", "bound"}),
 	"file.read": frozenset({"input_from", "from_record"}),
 	"erp.create_draft": frozenset({"doctype", "values_from", "fields", "name_from", "from_write"}),
 	"erp.upsert": frozenset(

@@ -1496,6 +1496,9 @@ GUIDE_STEPS = (
 	"notify.owner {template, body_from} tells the person who made the routine: body_from is "
 	"'out.key' of an earlier step's text. app.read {app, action, fields, args, input_from, "
 	"args_from, items} reads ONE read-only action of an app on the agent's list: see outside_text. "
+	"app.act {app, action, input_from, args, args_from, fields} makes ONE change in an app for each "
+	"item: args are fixed values, args_from {app argument: field} reads an address or target from the "
+	"fetched record (never from a think answer), fields are the only values the model writes. "
 	"Each step may have out (its name) and label."
 )
 # The step library after STEP-1, STEP-2 and STEP-4 (design 1d, 1e, 1i): plain, a few lines each.
@@ -1659,7 +1662,7 @@ def _routine_draft(user: str, spec: dict) -> dict:
 	return {"values": values, "steps": rows, "target": target}
 
 
-def routine_rows(user: str, spec: dict, agent: str, holder=None) -> tuple[list[dict], dict]:
+def routine_rows(user: str, spec: dict, agent: str, holder=None, settings=()) -> tuple[list[dict], dict]:
 	"""``(rows, values)`` of a routine call: the steps, trigger, title and ``ask_first`` it
 	resolves to (``_plan``), the start kind, every step check and the record-change start's
 	checks. ``holder``: an agent not saved yet (a template make, TPL-2 S3), whose tools the
@@ -1679,7 +1682,7 @@ def routine_rows(user: str, spec: dict, agent: str, holder=None) -> tuple[list[d
 	if holder is None:
 		_check_steps(rows, agent)
 	else:
-		_check_steps_for(rows, holder)
+		_check_steps_for(rows, holder, settings)
 	values = {
 		"agent": agent,
 		"title": title,
@@ -1708,11 +1711,12 @@ def _check_steps(rows: list[dict], agent: str) -> None:
 		frappe.throw(app_step_guide.refusal_for(message, tool))
 
 
-def _check_steps_for(rows: list[dict], holder) -> None:
+def _check_steps_for(rows: list[dict], holder, settings=()) -> None:
 	"""``step_registry.check_steps`` against an agent that is not saved yet: the same shape
-	checks, and the same tool rule read from the unsaved document (its level, its tools)."""
+	checks, and the same tool rule read from the unsaved document (its level, its tools).
+	``settings``: the keys the new agent will declare."""
 	try:
-		step_registry.check_shape(rows)
+		step_registry.check_shape(rows, settings)
 	except step_registry.VagueSteps:
 		raise
 	except frappe.ValidationError as e:

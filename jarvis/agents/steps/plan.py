@@ -76,6 +76,9 @@ WRITE_TOOLS = {
 	"erp.send_email": "send_email",
 	# find by key, then create_doc (none found) or update_doc (one, ``when_found: update``)
 	"erp.upsert": "create_doc",
+	# one call of one connected app for each item (``steps.app_act``); sent by the step itself,
+	# never by ``dispatch_confirmed``, so the broker's own checks and its audit rows apply
+	"app.act": "call_connector",
 }
 # Write steps whose result (``{doctype, name, made}`` per item) a later write may use (1i-2).
 CHAIN_STEPS = ("erp.create_draft", "erp.update", "erp.upsert")
@@ -296,7 +299,7 @@ def write_rows(state: dict, from_no: int = 0) -> list[dict]:
 
 def source_of(row: dict) -> str:
 	params = _params(row)
-	return params.get("input_from" if row.get("step") == "erp.send_email" else "values_from") or ""
+	return params.get("input_from" if row.get("step") in ("erp.send_email", "app.act") else "values_from") or ""
 
 
 # Building the plan
@@ -459,6 +462,10 @@ class _Item:
 			return None
 		if self.step == "erp.send_email":
 			return self._email()
+		if self.step == "app.act":
+			from jarvis.agents.steps import app_act
+
+			return app_act.build(self)
 		values = self._values()
 		if values is None:
 			return None
@@ -807,6 +814,8 @@ def _caps(row: dict) -> dict:
 	params = _params(row)
 	if row["step"] == "erp.send_email":
 		return {params.get("subject_from"): SUBJECT_MAX, params.get("body_from"): BODY_MAX}
+	if row["step"] == "app.act":
+		return {}
 	return _field_caps(params["doctype"], [*(params.get("fields") or []), *(params.get("key") or {})])
 
 
@@ -841,6 +850,9 @@ def needed_fields(ctx: StepContext) -> list[str]:
 		for param, fixed in (("to_from", "to"), ("name_from", "name")):
 			key = params.get(param)
 			if isinstance(key, str) and key and not params.get(fixed) and key not in fields:
+				fields.append(key)
+		for key in (params.get("args_from") or {}).values():
+			if isinstance(key, str) and key and key not in fields:
 				fields.append(key)
 	return fields
 
@@ -932,6 +944,10 @@ def will_line(step: str, params: dict, count: int | None = None) -> str:
 	"""The plain line for one write step. ``count`` is the number of changes; None (a routine
 	being saved, nothing fetched yet) leaves the number out."""
 	doctype = params.get("doctype") or ""
+	if step == "app.act":
+		from jarvis.agents.steps import app_act
+
+		return app_act.will_line(params, count)
 	fixed = ", ".join(
 		f"{k} = {json.dumps(v, default=str)}" for k, v in (params.get("defaults") or {}).items()
 	)
@@ -1217,6 +1233,10 @@ def match_saved(row: dict, entry: dict, chained: dict | None = None) -> str | No
 	chained = chained or {}
 	if step not in WRITE_TOOLS or tool != _tool_of(step, entry):
 		return _("it is another action than the saved step")
+	if step == "app.act":
+		from jarvis.agents.steps import app_act
+
+		return app_act.problem(params, entry)
 	if args.get("doctype") != params.get("doctype"):
 		return _("it changes another kind of record than the saved step")
 	if _has_slot(args):
