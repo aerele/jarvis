@@ -251,7 +251,15 @@ describe("grid scrolls inside its box", () => {
 	it("scrolls sideways and keeps its columns at full width", () => {
 		expect(formCss).toMatch(/\.jv-draft-gridwrap\s*\{[^}]*overflow-x:\s*auto/);
 		expect(formCss).toMatch(/\.jv-draft-gridwrap\s*\{[^}]*min-width:\s*0/);
-		expect(formCss).toMatch(/\.jv-grid\s*\{[^}]*min-width:\s*max-content/);
 		expect(formCss).toMatch(/\.jv-grid td\.jv-grid-wide[^{]*\{[^}]*min-width:\s*170px/);
+	});
+});
+
+describe("grid columns share the panel", () => {
+	// Break: an input's own default width stretches the first column over the panel and pushes the
+	// other columns off to the right.
+	it("counts a cell's control as zero wide and gives links 136px", () => {
+		expect(formCss).toMatch(/\.jv-grid td :deep\(input\)[^{]*\{[^}]*width:\s*0;[^}]*min-width:\s*100%/);
+		expect(formCss).toMatch(/th\.jv-grid-wide\s*\{[^}]*min-width:\s*136px/);
 	});
 });

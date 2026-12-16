@@ -113,8 +113,9 @@ describe("card summary currency", () => {
 	it("keeps the currency symbol when draft.currency is empty but the record holds one", () => {
 		const c = payment({ currency: "" });
 		c.draft.values.paid_to_account_currency = "INR";
-		expect(draftCardView(c, { surface: "desktop" }).summary).toBe(
-			"Receive ₹ 76,000.00 from Maruti Hardware into Cash - ATD"
-		);
+		const view = draftCardView(c, { surface: "desktop" });
+		expect(view.summary).toBe("Receive ₹ 76,000.00 from Maruti Hardware into Cash - ATD");
+		// Break: the key field reads "76,000.00" while the summary above it has the symbol.
+		expect(view.rows.find((r) => r.label === "Paid Amount").value).toBe("₹ 76,000.00");
 	});
 });
