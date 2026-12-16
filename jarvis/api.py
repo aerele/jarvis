@@ -6297,6 +6297,11 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 					"still fails, tell the user the confirmation could not be shown right "
 					"now and stop - do not loop.",
 				)
+		if tool == "computer_act" and conv:
+			# A pay or sign-in card parked in a scheduled run's chat: status, bell, Telegram line.
+			from jarvis.agents import computer_routine
+
+			computer_routine.card_parked(tool, args, conv)
 		# Deliver the token to the human's UI out-of-band, over the realtime
 		# channel, NEVER via the function return below - the model must never
 		# see it. Published to the OWNER (the subscribed browser), not the acting

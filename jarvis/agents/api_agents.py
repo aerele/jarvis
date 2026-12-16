@@ -70,6 +70,7 @@ UPDATE_KEYS = frozenset(
 		"telegram_groups",
 		"computer",
 		"computer_ask_first",
+		"computer_in_routines",
 		"computer_sites",
 		"computer_sites_mode",
 	}
@@ -616,6 +617,7 @@ def _apply(doc, key: str, value) -> None:
 		"telegram_enabled",
 		"computer",
 		"computer_ask_first",
+		"computer_in_routines",
 		"web_enabled",
 		*user_agents.ADDON_DEFAULTS,
 	):

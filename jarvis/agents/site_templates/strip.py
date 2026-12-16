@@ -126,7 +126,7 @@ AGENT_RULES = (
 		("allow_browser", "browser_sites"),
 	),
 	Rule(
-		("computer", "computer_ask_first", "computer_sites_mode", "computer_sites"),
+		("computer", "computer_ask_first", "computer_in_routines", "computer_sites_mode", "computer_sites"),
 		STRIP,
 		"The computer is left out. It is switched on in Settings only.",
 		("computer", "computer_sites"),

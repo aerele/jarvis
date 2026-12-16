@@ -243,6 +243,8 @@ def _build(row, user: str, extras: dict) -> dict:
 			"computer": bool(cint(row.get("computer"))),
 			# Amendments 21 (F): ask on a card before the owner's own chat opens it.
 			"computer_ask_first": bool(cint(row.get("computer_ask_first"))),
+			# Computer in routines: a scheduled run may use it; each payment still waits for the owner.
+			"computer_in_routines": bool(cint(row.get("computer_in_routines"))),
 			"computer_available": extras["computer_available"],
 			# Saved logins need the computer and the operator's switch.
 			"logins_available": extras["computer_available"] and _logins_enabled(),
