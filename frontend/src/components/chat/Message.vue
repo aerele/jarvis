@@ -890,22 +890,20 @@ const quoted = computed(() =>
 	text-decoration: none;
 	font-weight: 500;
 }
-/* Auto-linked document IDs → open the record in ERPNext Desk. Dashed underline
-   marks them as record links, distinct from plain markdown links. */
+/* Record links (auto-linked document IDs and /app/ links): ONE style in prose and in tables
+   (C-19 option B). Plain markdown links keep the rule above. */
 .jv-md-body.jv-md :deep(.jv-doclink),
 .jv-md-body.jv-md :deep(.jv-md-link[href^="/app/"]) {
 	color: var(--cta);
 	text-decoration: none;
-	font-weight: 550;
-	border-bottom: 1px dashed var(--cta);
+	font-weight: 500;
+	border-bottom: 1px dashed color-mix(in srgb, var(--cta) 40%, transparent);
 	cursor: pointer;
-	transition: background 0.12s;
+	transition: border-color 0.12s;
 }
 .jv-md-body.jv-md :deep(.jv-doclink:hover),
 .jv-md-body.jv-md :deep(.jv-md-link[href^="/app/"]:hover) {
-	border-bottom-style: solid;
-	background: var(--cta-bg);
-	border-radius: 3px;
+	border-bottom-color: var(--cta);
 }
 /* Scroll container: `.jv-md-table` itself stays a normal `display: table` box
    (default) so its own auto column-layout algorithm runs and stretches to
@@ -948,19 +946,6 @@ const quoted = computed(() =>
 	border-bottom: 1px solid var(--border);
 	color: var(--text);
 	font-variant-numeric: tabular-nums;
-}
-/* Record links in a cell: regular weight, quiet solid underline (not the dashed bold of prose). */
-.jv-md-body.jv-md :deep(.jv-md-table .jv-md-link),
-.jv-md-body.jv-md :deep(.jv-md-table .jv-doclink) {
-	font-weight: 400;
-	border-bottom: 0;
-	text-decoration: underline solid var(--border-2);
-	text-underline-offset: 3px;
-}
-.jv-md-body.jv-md :deep(.jv-md-table .jv-md-link:hover),
-.jv-md-body.jv-md :deep(.jv-md-table .jv-doclink:hover) {
-	background: transparent;
-	text-decoration-color: var(--text-3);
 }
 /* Status cells: a 6px dot before the word. */
 .jv-md-body.jv-md :deep(.jv-md-status) {
