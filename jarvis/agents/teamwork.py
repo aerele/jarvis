@@ -167,11 +167,10 @@ def native_tools(row) -> list[str]:
 def native_reads_only(row) -> bool:
 	"""The answering turn runs on the runtime, where a native tool acts without passing the app's
 	door, so the read only gate cannot hold it. The agent is askable only when every native tool
-	it really gets is in ``NATIVE_READS``. The goal tools do not block it: goals only exist where the
-	pool is all Claude plan (``goals_runtime_ok``), where a goal never continues by itself (each
-	goal turn is a person's message through the door), the answering chat takes no further person
-	message, and it is archived once the answer is recorded."""
-	return set(native_tools(row)) - set(user_agents.GOAL_TOOLS) <= NATIVE_READS
+	it really gets is in ``NATIVE_READS``. The goal tools block it: a goal is kept on the runtime's
+	session after the turn, and the app does not drop that session when the answer is recorded
+	(the chat is only archived), so it is not proved that nothing can run on from it."""
+	return set(native_tools(row)) <= NATIVE_READS
 
 
 def has_teammates(row) -> bool:

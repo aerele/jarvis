@@ -177,14 +177,11 @@ class TestAskAgent(TeamCase):
 				frappe.db.set_value(DOCTYPE, self.mate.name, field, 0)
 		self.enqueue.assert_not_called()
 
-	def test_goal_tools_do_not_block_askability_but_an_unknown_native_tool_does(self):
-		"""Goal tools never start a turn by themselves where they exist (all Claude plan pools, each goal
-		turn is a person's message) and the answering chat is archived, so they stay askable. Any other
-		native name not known as a read is refused."""
+	def test_a_goal_tool_or_an_unknown_native_tool_makes_the_agent_not_askable(self):
+		"""A goal stays on the runtime session after the turn (the chat is only archived), so goal tools
+		block askability, and so does any native name not known as a read."""
 		self.agents()
-		with patch.object(teamwork, "native_tools", return_value=["get_goal", "create_goal", "update_goal", "web_fetch"]):
-			self.assertEqual(self.ask()["answered_by"], "Manufacturing")
-		for native in (["get_goal", "mystery"], ["web_fetch", "mystery"]):
+		for native in (["get_goal", "create_goal", "update_goal"], ["get_goal"], ["web_fetch", "mystery"]):
 			with self.subTest(native=native), patch.object(teamwork, "native_tools", return_value=native):
 				with self.assertRaises(PermissionDeniedError):
 					self.ask()
