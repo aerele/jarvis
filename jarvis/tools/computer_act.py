@@ -45,6 +45,8 @@ def computer_act(
 	parked_at: int | None = None,
 	amount: str | None = None,
 	what: str | None = None,
+	page_url: str | None = None,
+	target: str | None = None,
 ) -> dict:
 	return computer.act(
 		action,
@@ -67,4 +69,6 @@ def computer_act(
 		parked_at=parked_at,
 		amount=amount,
 		what=what,
+		page_url=page_url,
+		target=target,
 	)

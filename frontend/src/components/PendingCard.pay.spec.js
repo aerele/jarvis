@@ -3,7 +3,10 @@ import { mount, flushPromises } from "@vue/test-utils";
 
 const api = vi.hoisted(() => ({ confirmPay: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => api);
-vi.mock("frappe-ui", async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs);
+vi.mock(
+	"frappe-ui",
+	async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs,
+);
 
 import { pendingCardOf } from "@/lib/actionSummary";
 import PendingCard from "./PendingCard.vue";
@@ -11,8 +14,9 @@ import PendingCard from "./PendingCard.vue";
 const CARD = {
 	kind: "pay_approval",
 	headline: "Approve payment",
-	what: "2 items from amazon.in",
-	amount: "₹2,499.00",
+	button: "Place your order",
+	agent_says: "2 items from amazon.in, ₹2,499.00",
+	page_title_untrusted: "<b>Checkout</b>",
 	host: "www.amazon.in",
 	origin: "https://www.amazon.in",
 	agent: "UA-1",
@@ -29,9 +33,29 @@ describe("the Approve payment card", () => {
 		expect(pendingCardOf({ preview: { card: CARD } })).toBeTruthy();
 		const w = mount(PendingCard, { props: { card: CARD, itemId: TOKEN } });
 		expect(w.find("[data-pay-head]").text()).toBe("Approve payment");
-		expect(w.find("[data-pay-what]").text()).toContain("2 items from amazon.in");
-		expect(w.find("[data-pay-amount]").text()).toContain("₹2,499.00");
 		expect(w.find("[data-pay-host]").text()).toContain("www.amazon.in");
+		expect(w.find("[data-pay-button]").text()).toContain("Place your order");
+		expect(w.find("[data-pay-says]").text()).toBe(
+			"The agent says: 2 items from amazon.in, ₹2,499.00",
+		);
+		expect(w.find("[data-pay-title]").text()).toBe("Page title: <b>Checkout</b>");
+		expect(w.find("[data-pay-warning]").exists()).toBe(false);
+	});
+
+	it("warns when the button does not look like a payment button", () => {
+		const w = mount(PendingCard, {
+			props: {
+				card: {
+					...CARD,
+					button: "Add to cart",
+					warning: "This button does not look like a payment button.",
+				},
+				itemId: TOKEN,
+			},
+		});
+		expect(w.find("[data-pay-warning]").text()).toBe(
+			"This button does not look like a payment button.",
+		);
 	});
 
 	it("Pay answers only this card, once the person presses it", async () => {
@@ -45,11 +69,13 @@ describe("the Approve payment card", () => {
 	});
 
 	it("shows the server's sentence when the payment is refused", async () => {
-		api.confirmPay.mockRejectedValue({ messages: ["This sign-in request is no longer open."] });
+		api.confirmPay.mockRejectedValue({
+			messages: ["This payment request is no longer open."],
+		});
 		const w = mount(PendingCard, { props: { card: CARD, itemId: TOKEN } });
 		await w.find("[data-pay-yes]").trigger("click");
 		await flushPromises();
-		expect(w.text()).toContain("This sign-in request is no longer open.");
+		expect(w.text()).toContain("This payment request is no longer open.");
 		expect(w.text()).not.toContain("Paying.");
 	});
 

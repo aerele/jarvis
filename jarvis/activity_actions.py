@@ -120,6 +120,7 @@ CLASSIFICATION = {
 	"jarvis.agents.api_computer.ask_before_sign_in": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
 	"jarvis.agents.api_computer.close_computer": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
 	"jarvis.agents.api_computer.confirm_site_login": ("LOGGED", None, "action", None, 0),
+	"jarvis.agents.api_computer.confirm_pay": ("LOGGED", None, "action", None, 0),
 	"jarvis.agents.api_computer.delete_site_login": ("LOGGED", None, "action", None, 0),
 	"jarvis.agents.api_computer.get_computer": ("SKIPPED", "read"),
 	"jarvis.agents.api_computer.get_preview": ("SKIPPED", "poll"),

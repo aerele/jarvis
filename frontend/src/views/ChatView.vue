@@ -2115,7 +2115,7 @@
 								</svg>
 								<span class="jv-action-title">{{
 									pendingCardOf(pa)?.kind === "pay_approval"
-										? "Approve payment"
+										? "Payment waiting"
 										: ["login_request", "login_consent"].includes(
 													pendingCardOf(pa)?.kind
 											  )

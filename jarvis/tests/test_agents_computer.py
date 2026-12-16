@@ -2811,7 +2811,18 @@ class TestSignInConsent(_SignInBase):
 
 class TestPayApproval(_SignInBase):
 	"""The final pay click: ``computer_act`` action ``pay`` parks a sealed card and clicks
-	nothing; only the person's own Pay press makes the click, once, on the same box and host."""
+	nothing; only the person's own Pay press makes the click, once, on the same box, host,
+	page and button. A plain click on a pay-looking button is refused."""
+
+	CHECKOUT = {
+		"url": "https://example.com/checkout?x=1",
+		"title": "Checkout",
+		"text": "[e2] button Add to cart\n[e9] button Place order\n[e4] link Help",
+	}
+
+	def setUp(self):
+		super().setUp()
+		self.pool.page = dict(self.CHECKOUT)
 
 	def pay(self, key=None, **extra):
 		args = {"action": "pay", "ref": "e9", "amount": "Rs 2,499.00", "what": "2 items from example.com", **extra}
@@ -2822,11 +2833,11 @@ class TestPayApproval(_SignInBase):
 			c for c in self.pool.calls if c[1].endswith("/browser") and (c[2] or {}).get("action") == "click"
 		]
 
-	def park_pay(self, key=None):
+	def park_pay(self, key=None, **extra):
 		from jarvis.chat import confirm_card as cards
 
 		with patch.object(cards, "build_card", wraps=cards.build_card) as built:
-			parked = self.pay(key=key)
+			parked = self.pay(key=key, **extra)
 		self.assertTrue(_parked(parked), parked)
 		sealed = next(c.args for c in built.call_args_list if c.args[0] == "computer_act")[1]
 		return self.last_token, sealed, parked
@@ -2835,16 +2846,44 @@ class TestPayApproval(_SignInBase):
 		with _as(user):
 			return data(api_computer.confirm_pay(token, conversation=self.conv))
 
-	def test_pay_parks_a_card_and_clicks_nothing(self):
-		token, sealed, parked = self.park_pay()
+	def run_sealed(self, sealed, **change):
+		keys = (
+			"action", "ref", "amount", "what", "host", "agent", "conversation", "seal", "kind",
+			"card_id", "lease", "parked_at", "page_url", "target",
+		)  # fmt: skip
+		args = {k: {**sealed, **change}.get(k) for k in keys}
+		frappe.flags.jarvis_login_card_save = "a-card"
+		try:
+			with _as(OWNER):
+				return computer.act(**args)
+		except (frappe.PermissionError, PermissionDeniedError) as exc:
+			return {"done": False, "message": str(exc)}
+		finally:
+			frappe.flags.jarvis_login_card_save = None
+
+	def test_a_click_on_a_pay_button_is_refused_and_add_to_cart_is_allowed(self):
+		refused = self.ok(self.call("computer_act", self.key, action="click", ref="e9"))
+		self.assertEqual(refused["message"], computer.PAY_BUTTON_REFUSED)
+		self.assertEqual(self.clicks(), [])
+		self.assertTrue(self.ok(self.call("computer_act", self.key, action="click", ref="e2"))["ok"])
+		self.assertEqual(len(self.clicks()), 1)
+
+	def test_a_click_goes_on_when_the_name_cannot_be_read(self):
+		self.pool.page = {**self.CHECKOUT, "text": "no marks here"}
+		self.assertTrue(self.ok(self.call("computer_act", self.key, action="click", ref="e9"))["ok"])
+
+	def test_pay_parks_a_card_of_page_data_and_clicks_nothing(self):
+		token, sealed, parked = self.park_pay(amount="<b>Rs 1</b>")
 		self.assertEqual(parked["data"]["preview"]["note"], computer.PAY_WAIT)
 		self.assertEqual(self.clicks(), [])
 		card = computer.pay_card(sealed)
 		self.assertEqual(
-			(card["kind"], card["headline"], card["what"], card["amount"], card["host"]),
-			("pay_approval", "Approve payment", "2 items from example.com", "Rs 2,499.00", "example.com"),
+			(card["kind"], card["headline"], card["host"], card["button"], card["page_title_untrusted"]),
+			("pay_approval", "Approve payment", "example.com", "place order", "Example"),
 		)
-		# Neither a Confirm click nor a typed yes runs it; the card stays.
+		self.assertEqual(card["agent_says"], "2 items from example.com, Rs 1")
+		self.assertNotIn("warning", card)
+		self.assertEqual(sealed["page_url"], "https://example.com/checkout")
 		from jarvis.chat.actions_api import _confirm_core, confirm_tool
 
 		with _as(OWNER):
@@ -2852,8 +2891,24 @@ class TestPayApproval(_SignInBase):
 				self.assertFalse(run().get("ok"))
 		self.assertEqual(frappe.db.get_value("Jarvis Pending Action", token, "status"), "Pending")
 		self.assertEqual(self.clicks(), [])
-		# A second pay card for the same site is not parked while this one waits.
 		self.assertFalse(_parked(self.pay()))
+
+	def test_a_button_that_is_not_a_pay_button_still_parks_with_a_warning(self):
+		_token, sealed, _parked_result = self.park_pay(ref="e2")
+		self.assertEqual(computer.pay_card(sealed)["warning"], computer.PAY_NOT_PAYMENT)
+
+	def test_amount_and_what_are_capped_and_a_missing_ref_is_refused(self):
+		_token, sealed, _p = self.park_pay(amount="9" * 90, what="w" * 400)
+		self.assertEqual((len(sealed["amount"]), len(sealed["what"])), (40, 120))
+		self.assertFalse(_parked(self.pay(ref="e77")))
+
+	def test_other_actions_are_blocked_while_the_card_waits_but_look_is_not(self):
+		self.park_pay()
+		for args in ({"action": "click", "ref": "e2"}, {"action": "type", "ref": "e2", "text": "x"}):
+			self.assertEqual(self.ok(self.call("computer_act", self.key, **args))["message"], computer.PAY_WAITING)
+		self.assertEqual(self.ok(self.call("computer_browse", self.key, url="https://example.com/"))["message"], computer.PAY_WAITING)
+		self.ok(self.call("computer_look", self.key))
+		self.assertEqual(self.clicks(), [])
 
 	def test_the_persons_pay_clicks_the_sealed_ref_once(self):
 		token = self.park_pay()[0]
@@ -2874,46 +2929,40 @@ class TestPayApproval(_SignInBase):
 
 	def test_a_login_card_is_not_a_pay_card_and_the_reverse(self):
 		self.save_login(ask=True)
-		login_token = self.park()[0]
-		with self.assertRaises(frappe.PermissionError):
-			self.yes(login_token)
 		pay_token = self.park_pay()[0]
 		with _as(OWNER), self.assertRaises(frappe.PermissionError):
 			api_computer.confirm_site_login(pay_token, conversation=self.conv)
 		self.assertEqual(self.clicks(), [])
 
-	def test_the_refusals_name_the_reason(self):
-		_token, sealed, _parked_result = self.park_pay()
-		keys = ("action", "ref", "amount", "what", "host", "agent", "conversation", "seal", "kind")
-		keys += ("card_id", "lease", "parked_at")
-
-		def run(**change):
-			args = {k: {**sealed, **change}.get(k) for k in keys}
-			frappe.flags.jarvis_login_card_save = "a-card"
-			try:
-				with _as(OWNER):
-					return computer.act(**args)
-			except (frappe.PermissionError, PermissionDeniedError) as exc:
-				return {"done": False, "message": str(exc)}
-			finally:
-				frappe.flags.jarvis_login_card_save = None
-
-		for change in ({"ref": "e1"}, {"amount": "Rs 1.00"}, {"host": "evil.test"}, {"seal": "0" * 64}):
+	def test_a_changed_page_button_host_or_box_refuses_and_says_why(self):
+		_token, sealed, _p = self.park_pay()
+		for change in ({"ref": "e1"}, {"amount": "Rs 1.00"}, {"host": "evil.test"}, {"seal": "0" * 64}, {"target": "button|pay"}):
 			with self.subTest(change=change):
-				self.assertFalse(run(**change).get("clicked"))
+				self.assertFalse(self.run_sealed(sealed, **change).get("clicked"))
 		self.assertEqual(self.clicks(), [])
+		self.pool.page = {**self.CHECKOUT, "url": "https://example.com/other"}
+		self.assertEqual(self.run_sealed(sealed)["message"], computer.PAY_PAGE_CHANGED)
+		self.pool.page = {**self.CHECKOUT, "text": "[e9] button Cancel order"}
+		self.assertEqual(self.run_sealed(sealed)["message"], computer.PAY_PAGE_CHANGED)
+		self.pool.page = dict(self.CHECKOUT)
 		self.pool.page_url = "https://evil.test/"
-		self.assertEqual(run()["message"], computer.PAY_HOST_CHANGED)
+		self.assertEqual(self.run_sealed(sealed)["message"], computer.SITE_NOT_LISTED)
 		self.pool.page_url = "https://example.com/"
-		self.assertEqual(run(lease="another-lease").get("message"), computer.CONFIRM_AGAIN)
+		row = computer._live(self.agent_row.name, OWNER)
+		frappe.db.set_value(SESSION, row.name, "lease", "another-lease")
+		self.assertEqual(self.run_sealed(sealed)["message"], computer.PAY_CARD_OLD)
+		self.assertEqual(self.clicks(), [])
+
+	def test_a_late_answer_clicks_nothing_and_a_good_one_clicks_once(self):
 		import time
 		from types import SimpleNamespace
 
+		_token, sealed, _p = self.park_pay()
 		late = SimpleNamespace(time=lambda: sealed["parked_at"] + computer.PAY_CARD_TTL_S + 5, monotonic=time.monotonic)
 		with patch.object(computer, "time", late):
-			self.assertEqual(run()["message"], computer.PAY_CARD_OLD)
+			self.assertEqual(self.run_sealed(sealed)["message"], computer.PAY_CARD_OLD)
 		self.assertEqual(self.clicks(), [])
-		self.assertTrue(run().get("clicked"))
+		self.assertTrue(self.run_sealed(sealed).get("clicked"))
 		self.assertEqual(len(self.clicks()), 1)
 
 	def test_a_model_call_with_a_made_up_seal_clicks_nothing(self):

@@ -82,7 +82,7 @@ describe("the pending block routes on the card", () => {
 	// commit 8d0e95fed, before the draft branch existed (4005 characters).
 	// TO CHANGE THE LEGACY CARD ON PURPOSE: edit it, run this spec, copy the new hash from the
 	// failure message into LEGACY_CARD_SHA256 and the new length into LEGACY_CARD_LENGTH.
-	const LEGACY_CARD_SHA256 = "6d8eebd6d612784a7d02fcf241561f5bb63a0143c7281b1d4dfb1987a5dac024";
+	const LEGACY_CARD_SHA256 = "924ba705d927eed2b292f0134c343128213e5082ba018ad72ef9fe1fab5430a3";
 	const LEGACY_CARD_LENGTH = 4290;
 	it("the legacy card's inner markup is exactly what it was before drafts", () => {
 		const open = '<div v-else class="jv-action jv-pending">';

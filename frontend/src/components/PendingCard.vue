@@ -704,17 +704,22 @@ function tableNote(t) {
 			<div class="jv-pcard-head" data-pay-head>{{ card.headline }}</div>
 			<p v-if="payDone" class="jv-pcard-caption">Paying.</p>
 			<template v-else>
-				<div class="jv-pcard-kv" data-pay-what>
-					<span>What</span
-					><b class="jv-pcard-lines">{{ card.what }}</b>
-				</div>
-				<div class="jv-pcard-kv" data-pay-amount>
-					<span>Amount</span
-					><b class="jv-pcard-lines">{{ card.amount }}</b>
-				</div>
 				<div class="jv-pcard-kv" data-pay-host>
-					<span>Website</span
+					<span>Site</span
 					><b class="jv-pcard-lines break-all">{{ card.host }}</b>
+				</div>
+				<div v-if="card.page_title_untrusted" class="jv-pcard-caption" data-pay-title>
+					Page title: {{ card.page_title_untrusted }}
+				</div>
+				<div class="jv-pcard-kv" data-pay-button>
+					<span>Button</span
+					><b class="jv-pcard-lines">{{ card.button }}</b>
+				</div>
+				<p v-if="card.warning" class="jv-pcard-caption" data-pay-warning>
+					{{ card.warning }}
+				</p>
+				<div v-if="card.agent_says" class="jv-pcard-caption" data-pay-says>
+					The agent says: {{ card.agent_says }}
 				</div>
 				<ErrorMessage :message="payError" />
 				<div class="jv-pcard-actions">
