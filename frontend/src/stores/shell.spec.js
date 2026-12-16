@@ -112,7 +112,7 @@ describe("shell store: approvals badge", () => {
 			return store.reviewHash;
 		};
 		expect(await hashFor({ pending_patterns: 1, pending_skill_promotions: 2 })).toBe(
-			"#analysis"
+			"#analysis?section=candidates"
 		);
 		expect(await hashFor({ pending_skill_promotions: 2, pending_promotions: 1 })).toBe(
 			"#skill-requests"

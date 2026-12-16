@@ -672,7 +672,7 @@ function refreshReviewCount() {
 				skillSharingCount.value = a.pending_skill_promotions || 0;
 				wikiSharingCount.value = a.pending_promotions || 0;
 				reviewHash.value = a.pending_patterns
-					? "#analysis"
+					? "#analysis?section=candidates"
 					: a.pending_skill_promotions
 					? "#skill-requests"
 					: a.pending_promotions
