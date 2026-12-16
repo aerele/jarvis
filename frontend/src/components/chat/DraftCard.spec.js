@@ -324,7 +324,8 @@ describe("DraftCard", () => {
 			"Cancel",
 		]);
 		expect(w.find(".fui-badge").text()).toBe("Draft");
-		expect(w.find(".dc-summary").text()).toBe("Nothing is saved until you press Create.");
+		// Break: the summary line talks about the button instead of the record.
+		expect(w.find(".dc-summary").text()).toBe("Create ToDo for Maruti Hardware");
 	});
 
 	// Break: a table with 10 rows draws all of them, or loses the way to the rest, or the total.

@@ -1,6 +1,7 @@
 <script setup>
-// The safety confirm for a sensitive change (a card whose risk is "sensitive"): a red-tinted frame,
-// a strip that says why it is different, the card body in the default slot, and one red button.
+// The safety confirm for a sensitive change (a card whose risk is "sensitive"): only the top strip
+// is red, the body stays default white. The card body is in the default slot, then Confirm change
+// (red) with Cancel (ghost) right after it, left-aligned.
 // The host owns the calls: Confirm and Cancel only emit.
 import { Button } from "frappe-ui";
 
@@ -47,10 +48,10 @@ defineEmits(["confirm", "cancel"]);
 			>
 				Confirm change
 			</Button>
-			<span v-if="hint" class="sc-hint">{{ hint }}</span>
 			<Button variant="ghost" class="sc-cancel" :disabled="busy" @click="$emit('cancel')">
 				Cancel
 			</Button>
+			<span v-if="hint" class="sc-hint">{{ hint }}</span>
 		</div>
 	</div>
 </template>
@@ -59,7 +60,7 @@ defineEmits(["confirm", "cancel"]);
 .sc-card {
 	margin-top: 12px;
 	border: 1px solid var(--red-bd, #f3b4b4);
-	background: var(--red-bg, #fff8f8);
+	background: transparent;
 	border-radius: 10px;
 	overflow: hidden;
 }
@@ -93,14 +94,5 @@ defineEmits(["confirm", "cancel"]);
 	margin-left: auto;
 	font-size: 12px;
 	color: var(--text-3, #6b7280);
-}
-.sc-hint + .sc-cancel {
-	margin-left: 0;
-}
-.sc-cancel {
-	margin-left: auto;
-}
-.sc-hint ~ .sc-cancel {
-	margin-left: 0;
 }
 </style>

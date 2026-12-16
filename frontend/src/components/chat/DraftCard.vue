@@ -256,14 +256,25 @@ function press(button) {
 						</caption>
 						<thead v-if="t.columns.length">
 							<tr>
-								<th v-for="(c, ci) in t.columns" :key="'c' + ci" scope="col">
+								<th
+									v-for="(c, ci) in t.columns"
+									:key="'c' + ci"
+									scope="col"
+									:class="{ 'dc-right': t.numeric[ci] }"
+								>
 									{{ c }}
 								</th>
 							</tr>
 						</thead>
 						<tbody>
 							<tr v-for="(r, ri) in t.rows" :key="'tr' + ri">
-								<td v-for="(c, ci) in r" :key="'td' + ci">{{ c }}</td>
+								<td
+									v-for="(c, ci) in r"
+									:key="'td' + ci"
+									:class="{ 'dc-right': t.numeric[ci] }"
+								>
+									{{ c }}
+								</td>
 							</tr>
 						</tbody>
 					</table>
@@ -521,8 +532,23 @@ function press(button) {
 	font-weight: 600;
 	color: color-mix(in srgb, var(--dc-warn) 70%, var(--dc-text));
 }
+/* The same bordered box as a table in a chat reply (Message.vue .jv-md-tablewrap): a grey header
+   row, hairlines between rows, rounded corners. */
 .dc-scroll {
 	overflow-x: auto;
+	border: 1px solid var(--dc-border);
+	border-radius: 10px;
+}
+.dc-scroll thead th {
+	background: var(--dc-band);
+	border-bottom: 1px solid var(--dc-border);
+}
+.dc-scroll tbody tr:last-child td {
+	border-bottom: 0;
+}
+.dc th.dc-right,
+.dc td.dc-right {
+	text-align: right;
 }
 .dc table {
 	border-collapse: collapse;

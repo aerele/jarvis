@@ -71,6 +71,25 @@ describe("PendingCard on a sensitive update", () => {
 		expect(w.find(".jv-pcard-diffblock").exists()).toBe(true);
 	});
 
+	// Break: a sensitive update is titled twice ("Update Jarvis Settings · Jarvis Settings"), or a Check
+	// field still reads 0 / 1 in the table.
+	it("has one title (verb + DocType, no repeated Single name) and shows a Check as Off / On", () => {
+		const card = updateCard({
+			doctype: "Jarvis Settings",
+			name: "Jarvis Settings",
+			title: "Jarvis Settings",
+			diff: [{ label: "Allow Auto Approve", from: "0", to: "1", fieldtype: "Check" }],
+		});
+		const w = mount(PendingCard, { props: { card } });
+		const heads = w.findAll(".jv-pcard-head");
+		expect(heads).toHaveLength(1);
+		expect(heads[0].text()).toBe("Change Jarvis Settings");
+		expect(w.findAll(".jv-pcard-safetable tbody td").map((t) => t.text())).toEqual([
+			"Allow Auto Approve", "Off", "On",
+		]);
+		expect(w.find(".jv-pcard-banner").text()).toBe("This changes who gets paid.");
+	});
+
 	// Break: a routine update gets the safety table too.
 	it("leaves a routine update as it was", () => {
 		const w = mount(PendingCard, { props: { card: updateCard({ risk: undefined }) } });

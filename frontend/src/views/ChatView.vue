@@ -1581,13 +1581,17 @@
 										@share="openChatShare(currentId, loadedConvTitle)"
 										@retry="retry(m.name)"
 									/>
-									<BadReplyCard
-										v-if="badCardFor === m.name"
-										:key="'bad-' + m.name"
-										:message-id="m.name"
-										@close="badCardFor = ''"
-									/>
 								</div>
+								<!-- Its own block under the row (not in the row's flex): the row is shrink-to-fit
+								     and absolute on older replies, so inside it the card sat beside the icons. -->
+								<BadReplyCard
+									v-if="badCardFor === m.name"
+									:key="'bad-' + m.name"
+									class="jv-badcard-block"
+									:class="{ 'jv-badcard-block--older': m !== _lastAssistant }"
+									:message-id="m.name"
+									@close="badCardFor = ''"
+								/>
 								<!-- the user's likely next messages, under the latest reply only
 								     (jarvis.chat.suggest_replies); one tap sends it -->
 								<SuggestedReplies
@@ -1881,9 +1885,6 @@
 									{{ pi + 1 }} of {{ visiblePendingActions.length }}
 								</span>
 							</template>
-							<div v-if="pendingSummaryOf(pa)" class="jv-pending-summary">
-								{{ pendingSummaryOf(pa) }}
-							</div>
 							<div v-if="pendingExpiredOf(pa)" class="jv-pending-expired">
 								This confirmation expired. Tell me the action again to retry it.
 							</div>
@@ -18348,6 +18349,15 @@ onUnmounted(() => {
 }
 .jv-safety-update {
 	border-color: var(--border-2);
+}
+/* "What went wrong?" under a Bad reply: its own block, left-aligned with the reply text. An older
+   reply's row is a 26px overlay under the reply, so the card starts below it. */
+.jv-badcard-block {
+	margin-top: 8px;
+	max-width: 560px;
+}
+.jv-badcard-block--older {
+	margin-top: 34px;
 }
 .jv-pending .jv-action-head {
 	border-bottom-color: var(--border);

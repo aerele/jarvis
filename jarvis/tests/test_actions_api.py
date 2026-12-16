@@ -110,6 +110,30 @@ class TestFormMeta(FrappeTestCase):
 			{c["fieldtype"] for c in extra.values()} & {"Section Break", "Column Break", "Table"}
 		)
 
+	def test_required_fields_erpnext_fills_on_save_are_flagged(self):
+		"""A Payment Entry draft with no company or series: Create must not wait on the fields ERPNext
+		fills in itself (series, company, the two exchange rates), only on the truly empty required ones."""
+		company = frappe.db.get_value("Company", {}, "name")
+		if not company:
+			self.skipTest("no Company on this site")
+		frappe.defaults.set_user_default("Company", company)
+		fields = {f["fieldname"]: f for f in get_doctype_form_meta("Payment Entry")["fields"]}
+		for name in ("naming_series", "company", "source_exchange_rate", "target_exchange_rate"):
+			self.assertTrue(fields[name]["reqd"] and fields[name]["fills_on_save"], name)
+		really_missing = {n for n, f in fields.items() if f["reqd"] and not f["fills_on_save"]}
+		self.assertTrue({"paid_from", "paid_to", "paid_amount", "received_amount"} <= really_missing)
+		self.assertFalse(
+			{"naming_series", "company", "source_exchange_rate", "target_exchange_rate"} & really_missing
+		)
+
+	def test_required_field_without_default_does_not_fill_on_save(self):
+		from jarvis.chat.actions_api import _fills_on_save
+
+		bare = frappe._dict(fieldname="custom_note", reqd=1, fieldtype="Data", options="", parent="ToDo")
+		self.assertFalse(_fills_on_save(bare, "ToDo"))
+		self.assertTrue(_fills_on_save(frappe._dict({**bare, "default": "Open"}), "ToDo"))
+		self.assertTrue(_fills_on_save(frappe._dict({**bare, "fetch_from": "x.y"}), "ToDo"))
+
 	def test_form_meta_unknown_doctype(self):
 		self.assertFalse(get_doctype_form_meta("No Such DocType")["ok"])
 

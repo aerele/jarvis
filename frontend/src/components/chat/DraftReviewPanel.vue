@@ -200,13 +200,10 @@ defineExpose({ panelEl, bodyEl });
 										<s class="rp-old">{{ f.old || "-" }}</s>
 										<b class="rp-new">{{ f.value || "-" }}</b>
 									</template>
-									<a
-										v-else-if="f.href"
-										:href="f.href"
-										target="_blank"
-										rel="noopener"
-										class="rp-link"
-										>{{ f.value }}</a
+									<span v-else-if="f.href" class="rp-box"
+										><a :href="f.href" target="_blank" rel="noopener" class="rp-link">{{
+											f.value
+										}}</a></span
 									>
 									<span v-else-if="f.setOnSave" class="rp-set">set on save</span>
 									<span v-else class="rp-box" :class="{ 'rp-empty': !f.value }">{{
@@ -438,8 +435,14 @@ defineExpose({ panelEl, bodyEl });
 }
 .rp-fld dt {
 	font-size: 12px;
+	font-weight: 400;
 	color: var(--text-2, #4a4a4f);
 	margin-bottom: 4px;
+}
+/* Edit draws the host's form in the same place: no second padding, same grid as the read view. */
+.rp-body :deep(.jv-draft-body) {
+	padding: 0;
+	overflow: visible;
 }
 .rp-star {
 	color: var(--red, #dc2626);
@@ -448,12 +451,11 @@ defineExpose({ panelEl, bodyEl });
 	margin: 0;
 	overflow-wrap: anywhere;
 }
+/* The read view is plain text: no filled box. Same 28px row as an Edit input, so nothing jumps. */
 .rp-box {
 	display: block;
 	min-height: 28px;
-	padding: 4px 8px;
-	border-radius: 6px;
-	background: var(--surface-2, #f1f1f3);
+	padding: 4px 0;
 	border: 1px solid transparent;
 	line-height: 20px;
 	white-space: pre-line;
@@ -463,12 +465,13 @@ defineExpose({ panelEl, bodyEl });
 }
 /* An empty required value: a red-bordered empty box, no words in it. */
 .rp-box-missing {
-	background: var(--surface, #fff);
+	border-radius: 6px;
 	border-color: var(--red, #dc2626);
 }
 .rp-set {
 	display: block;
-	padding: 4px 8px;
+	padding: 4px 0;
+	line-height: 20px;
 	font-size: 12px;
 	color: var(--text-3, #7c7c7c);
 }
