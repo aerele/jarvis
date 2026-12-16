@@ -213,9 +213,7 @@ describe("client view identity wiring", () => {
 		expect(tool).toContain("const view = captureChatView(name);");
 		expect(tool).toContain("!messageActionIsCurrent(view)");
 		expect(tool).toContain("const detailViewIsCurrent = () => messageActionIsCurrent(view);");
-		expect(desktop).toContain(':disabled="!hasCurrentMessageSnapshot"');
-		expect(desktop).toMatch(
-			/v-if="\s*hasCurrentMessageSnapshot\s*&&\s*toolOpen\[item\.row\.name\]\s*"/
-		);
+		// C-20 removed the chat's tool-detail list on purpose: no control is left to guard in the template.
+		expect(desktop).not.toContain('class="jv-tool-head"');
 	});
 });

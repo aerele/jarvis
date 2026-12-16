@@ -12,13 +12,15 @@ describe("Message boxed reply", () => {
 		"below-body": "<div class='t-below'>draft card</div>",
 	};
 
-	it("keeps the steps line and text in the box and every card outside it", () => {
+	// C-20 changed this on purpose: a finished reply has no steps line, so the box holds only the
+	// text; a card, an error or the metabar still sit outside it.
+	it("keeps the text in the box, no steps line, and every card outside it", () => {
 		const w = mount(Message, {
-			props: { variant: "row", boxed: true, boxHead: true, html: "<p>answer</p>" },
+			props: { variant: "row", boxed: true, html: "<p>answer</p>" },
 			slots,
 		});
 		const box = w.find(".jv-reply-box");
-		expect(box.find(".t-head").exists()).toBe(true);
+		expect(box.find(".t-head").exists()).toBe(false);
 		expect(box.text()).toContain("answer");
 		for (const cls of [".t-notice", ".t-above", ".t-below"]) {
 			expect(w.find(cls).exists()).toBe(true);

@@ -162,7 +162,7 @@
 	</template>
 	<template v-else>
 		<div class="jv-amsg" style="display: flex; gap: 12px">
-			<slot name="avatar" />
+			<slot v-if="!boxed" name="avatar" />
 			<div style="flex: 1; min-width: 0">
 				<!-- support-agent identity line: name + role + time. Chat's
 				     assistant passes no `sender`, so this never renders there. -->
@@ -174,21 +174,33 @@
 				<!-- boxed (chat): the reply sits in one grey box (steps line + text);
 				     cards, notices and the metabar stay outside it, under it. -->
 				<template v-if="boxed">
-					<div v-if="html || (boxHead && !plainHead)" class="jv-reply-box">
+					<!-- Working (C-20): ONE row, the avatar or mark and one status word. No streamed text
+					     is painted until the turn ends; cards that need the user still slot in below. -->
+					<div v-if="working" class="jv-live-row" role="status" aria-live="polite">
+						<span class="jv-live-av"><slot name="avatar" /></span>
+						<span class="jv-live-wordbox">
+							<Transition :name="reduced ? '' : 'jv-live-word'" mode="out-in">
+								<span
+									:key="word"
+									class="jv-live-word"
+									:class="{ 'jv-live-shimmer': !reduced }"
+									>{{ word }}</span
+								>
+							</Transition>
+						</span>
+					</div>
+					<!-- A turn waiting for a slot keeps its one queued line; a finished reply has no steps line. -->
+					<div v-else-if="boxHead" class="jv-reply-plain">
 						<slot name="box-head" />
+					</div>
+					<div v-if="html && !working" class="jv-reply-box">
 						<div
-							v-if="html"
 							class="jv-md-body"
-							:class="bodyClass"
+							:class="[bodyClass, { 'jv-reveal': revealing && !reduced }]"
 							style="font-size: 14px; line-height: 1.6; color: var(--text)"
 							v-html="html"
 							@click="onBodyClick"
 						></div>
-					</div>
-					<!-- A settled reply with steps but no text (a failure, a stop): the steps line stands alone,
-					     no grey box (frame C-6). -->
-					<div v-else-if="boxHead" class="jv-reply-plain">
-						<slot name="box-head" />
 					</div>
 					<div class="jv-reply-notice">
 						<slot name="notice" />
@@ -285,7 +297,7 @@
 </template>
 
 <script setup>
-import { computed, useSlots } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, useSlots, watch } from "vue";
 import { splitQuote } from "@jsshared/reply_quote.mjs";
 import DeliveryStatus from "./DeliveryStatus.vue";
 
@@ -339,6 +351,10 @@ const props = defineProps({
 	boxHead: { type: Boolean, default: false },
 	// The steps line is a settled one: with no text to hold it, it sits plain, outside any box.
 	plainHead: { type: Boolean, default: false },
+	// Chat only (C-20): the turn is still running. The row shows one loader line (the slotted
+	// avatar plus `word`) and paints no text; when it turns false the reply appears whole, once.
+	working: { type: Boolean, default: false },
+	word: { type: String, default: "Thinking" },
 	// Draw a leading Markdown blockquote of `text` (a Reply to part of an earlier
 	// reply, aerele/jarvis#2191) as a quote block above the question. Chat only.
 	quotes: { type: Boolean, default: false },
@@ -353,6 +369,32 @@ const emit = defineEmits([
 	"open-attachment",
 	"code-copy",
 ]);
+
+// prefers-reduced-motion: no shimmer, no slide of the word, no fade of the reply. Read live.
+const reduced = ref(false);
+let reducedMql = null;
+const onReducedChange = () => {
+	reduced.value = !!(reducedMql && reducedMql.matches);
+};
+onMounted(() => {
+	if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+	reducedMql = window.matchMedia("(prefers-reduced-motion: reduce)");
+	onReducedChange();
+	if (reducedMql && reducedMql.addEventListener) reducedMql.addEventListener("change", onReducedChange);
+});
+onBeforeUnmount(() => {
+	if (reducedMql && reducedMql.removeEventListener)
+		reducedMql.removeEventListener("change", onReducedChange);
+});
+// The reveal plays only when THIS row was seen working and then finished. A reply that arrives
+// already settled (opening an old chat) has no animation.
+const revealing = ref(false);
+watch(
+	() => props.working,
+	(now, was) => {
+		if (was && !now) revealing.value = true;
+	}
+);
 
 // When a consumer supplies #below-body it OWNS the whole post-body region
 // (chat does — its activity/cards/metabar live there, byte-identical), so the
@@ -571,6 +613,84 @@ const quoted = computed(() =>
 .jv-reply-plain + .jv-reply-notice:has(> *),
 .jv-reply-box + .jv-reply-notice:has(> *) {
 	margin-top: 10px;
+}
+
+/* ===== C-20: the loader row and the reply reveal ===== */
+.jv-live-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: 24px;
+}
+.jv-live-av {
+	display: inline-flex;
+	flex: none;
+}
+.jv-live-wordbox {
+	display: inline-flex;
+	overflow: hidden;
+	min-width: 0;
+}
+.jv-live-word {
+	display: inline-block;
+	font-size: 14px;
+	font-weight: 500;
+	line-height: 24px;
+	color: var(--text-3);
+	white-space: nowrap;
+}
+.jv-live-shimmer {
+	background: linear-gradient(90deg, var(--text-3) 0 35%, var(--text) 50%, var(--text-3) 65% 100%);
+	background-size: 250% 100%;
+	background-position: 100% 0;
+	-webkit-background-clip: text;
+	background-clip: text;
+	-webkit-text-fill-color: transparent;
+	color: transparent;
+	animation: jv-live-shimmer 1.8s linear infinite;
+}
+@keyframes jv-live-shimmer {
+	from {
+		background-position: 100% 0;
+	}
+	to {
+		background-position: -150% 0;
+	}
+}
+.jv-live-word-enter-active,
+.jv-live-word-leave-active {
+	transition: transform 0.2s ease, opacity 0.2s ease;
+}
+.jv-live-word-leave-to {
+	transform: translateY(-6px);
+	opacity: 0;
+}
+.jv-live-word-enter-from {
+	transform: translateY(6px);
+	opacity: 0;
+}
+.jv-reveal {
+	animation: jv-reveal 0.25s ease-out;
+}
+@keyframes jv-reveal {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.jv-live-shimmer,
+	.jv-reveal {
+		animation: none;
+	}
+	.jv-live-word-enter-active,
+	.jv-live-word-leave-active {
+		transition: none;
+	}
 }
 
 /* ===== variant="row" identity line (support-agent name + role + time) ===== */

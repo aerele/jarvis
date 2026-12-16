@@ -88,3 +88,44 @@ export function createHeadingLatch() {
 		},
 	};
 }
+
+/** The words the loader row turns through before a step shows (C-20). */
+export const IDLE_WORDS = ["Thinking", "Mulling it over", "Checking that"];
+/** Seconds each idle word stays. */
+export const IDLE_WORD_SECONDS = 3;
+
+/** The idle word for a second count on the turn's clock. */
+export function idleWordAt(tick) {
+	const at = Math.floor(Math.max(0, Number(tick) || 0) / IDLE_WORD_SECONDS);
+	return IDLE_WORDS[at % IDLE_WORDS.length];
+}
+
+const trimEllipsis = (s) => String(s || "").replace(/[….]+$/, "").trim();
+
+/**
+ * The one word of the loader row. A state that owns the step (preparing the session,
+ * recovering, compacting) or a running tool says its friendly label; narration, the idle
+ * "Thinking" and the gaps between steps turn through IDLE_WORDS. `view` is the live view
+ * the heading latch built, so "Preparing your session" keeps its first-turn-only rule.
+ * @param {{view?: object, toolPhrase?: string, overrideText?: string, tick?: number}} a
+ */
+export function loaderWord({ view = null, toolPhrase = "", overrideText = "", tick = 0 } = {}) {
+	if (view && view.mode === "queued") return trimEllipsis(view.label);
+	const rows = (view && view.rows) || [];
+	const cur = rows.find((r) => r.state === "current");
+	const text = cur ? cur.text : "";
+	if (!text && overrideText) return trimEllipsis(overrideText);
+	const owned = [overrideText, toolPhrase, SESSION_PREP.text].filter(Boolean);
+	if (text && owned.includes(text)) return trimEllipsis(text);
+	return idleWordAt(tick);
+}
+
+/**
+ * Whether a reply row is still working: the placeholder, or a streaming row that has
+ * neither failed nor been stopped. While it is, no streamed text is painted.
+ */
+export function isWorkingRow(m) {
+	if (!m) return false;
+	if (m.name === INFLIGHT_ROW) return !!m.streaming;
+	return !!m.streaming && !m.error && !m.stopped;
+}

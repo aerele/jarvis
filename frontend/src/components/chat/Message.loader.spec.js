@@ -1,0 +1,94 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mount } from "@vue/test-utils";
+import { nextTick } from "vue";
+import Message from "@/components/chat/Message.vue";
+
+// C-20: loader and reply reveal.
+const slots = {
+	avatar: "<i class='t-av'>face</i>",
+	"box-head": "<div class='t-head'>Worked 5s</div>",
+	"above-body": "<div class='t-card'>approval card</div>",
+};
+const base = { variant: "row", boxed: true };
+
+afterEach(() => vi.unstubAllGlobals());
+
+function reducedMotion(on) {
+	vi.stubGlobal("matchMedia", (q) => ({
+		matches: on && q.includes("reduce"),
+		addEventListener() {},
+		removeEventListener() {},
+	}));
+}
+
+describe("Message loader row", () => {
+	// Break: the working turn paints dots, a step list or a Worked row beside the mark.
+	it("shows exactly one row, the avatar and one word, and nothing else", () => {
+		const w = mount(Message, { props: { ...base, working: true, word: "Thinking" }, slots });
+		expect(w.findAll(".jv-live-row")).toHaveLength(1);
+		expect(w.findAll(".t-av")).toHaveLength(1);
+		expect(w.find(".jv-live-word").text()).toBe("Thinking");
+		expect(w.find(".jv-steps-dots").exists()).toBe(false);
+		expect(w.find(".jv-steps-row").exists()).toBe(false);
+		expect(w.text()).not.toContain("Worked");
+	});
+
+	// Break: streamed tokens paint before run:end.
+	it("paints no reply text while working, even when html is passed", () => {
+		const w = mount(Message, {
+			props: { ...base, working: true, html: "<p>partial words</p>" },
+			slots,
+		});
+		expect(w.text()).not.toContain("partial words");
+		expect(w.find(".jv-md-body").exists()).toBe(false);
+	});
+
+	// Break: a card that needs the user waits for run:end.
+	it("renders an approval or ask card at once, mid-turn, under the loader row", () => {
+		const w = mount(Message, { props: { ...base, working: true }, slots });
+		expect(w.find(".t-card").exists()).toBe(true);
+		expect(w.find(".jv-live-row").exists()).toBe(true);
+	});
+
+	// Break: the whole reply does not appear, or appears without the reveal.
+	it("renders the whole reply at once with the reveal class when the turn ends", async () => {
+		const w = mount(Message, { props: { ...base, working: true, html: "" }, slots });
+		await w.setProps({ working: false, html: "<p>the whole answer</p>" });
+		await nextTick();
+		expect(w.find(".jv-live-row").exists()).toBe(false);
+		const body = w.find(".jv-md-body");
+		expect(body.text()).toContain("the whole answer");
+		expect(body.classes()).toContain("jv-reveal");
+	});
+
+	// Break: opening an old chat fades every reply in.
+	it("shows a reply that never worked with no animation", () => {
+		const w = mount(Message, { props: { ...base, html: "<p>old reply</p>" }, slots });
+		expect(w.find(".jv-md-body").classes()).not.toContain("jv-reveal");
+	});
+
+	// Break: a finished reply keeps an avatar and indents its text.
+	it("shows no avatar next to a finished reply", () => {
+		const w = mount(Message, { props: { ...base, html: "<p>done</p>" }, slots });
+		expect(w.find(".t-av").exists()).toBe(false);
+		expect(w.find(".jv-live-row").exists()).toBe(false);
+	});
+
+	// Break: motion survives prefers-reduced-motion.
+	it("drops the shimmer and the reveal under reduced motion", async () => {
+		reducedMotion(true);
+		const w = mount(Message, { props: { ...base, working: true, word: "Thinking" }, slots });
+		await nextTick();
+		expect(w.find(".jv-live-shimmer").exists()).toBe(false);
+		await w.setProps({ working: false, html: "<p>answer</p>" });
+		await nextTick();
+		expect(w.find(".jv-md-body").classes()).not.toContain("jv-reveal");
+	});
+
+	it("shimmers the word when motion is allowed", async () => {
+		reducedMotion(false);
+		const w = mount(Message, { props: { ...base, working: true, word: "Thinking" }, slots });
+		await nextTick();
+		expect(w.find(".jv-live-word").classes()).toContain("jv-live-shimmer");
+	});
+});

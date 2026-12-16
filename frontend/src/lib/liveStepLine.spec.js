@@ -184,7 +184,7 @@ describe("live steps box wiring", () => {
 		// Mounted in the reply row's #above-body, replacing the old jv-activity
 		// strip; toggle/open state is the same activityOpen ChatView already kept.
 		expect(src).toMatch(
-			/<StepsBox\s+v-if="boxViewByMsg\[m\.name\]"\s+:view="boxViewByMsg\[m\.name\]"\s+:open="!!activityOpen\[m\.name\]"\s+@toggle="toggleActivity\(m\.name\)"/
+			/<StepsBox\s+v-if="boxViewByMsg\[m\.name\]\?\.mode === 'queued'"\s+:view="boxViewByMsg\[m\.name\]"/
 		);
 	});
 
@@ -307,7 +307,7 @@ describe("live steps box wiring", () => {
 		// A confirm/discard receipt is never merged into the live reply (/code-review).
 		expect(res).toContain("if (p.action_outcome) break;");
 		// The expanded head lists saved (or live) steps with the tool rows.
-		expect(src).toContain('v-for="item in activityDetailsFor(m)"');
+		// (C-20: the expanded steps list is no longer drawn in the chat; activityDetailsFor stays as data.)
 		expect(src).toContain(
 			"return activityItems(steps, activityByAssistant.value[m.name] || []);"
 		);

@@ -18,4 +18,13 @@ describe("ChatView hands the live turn to one row", () => {
 	it("a mid-turn reload keeps the streaming row", () => {
 		expect(src).toContain("keepLiveRow(messages.value, page.messages, liveId)");
 	});
+	// Break: the thread paints streamed text, or keeps the old step list / Worked row, or the
+	// loader row stops being one stable row.
+	it("C-20: the reply row takes working + word, paints no streamed text, mounts no step list", () => {
+		expect(src).toContain(':working="isWorkingRow(m)"');
+		expect(src).toContain(':word="loaderWordFor(m)"');
+		expect(src).toMatch(/\|\| isWorkingRow\(m\)\s*\? ''/);
+		expect(src).not.toContain("v-for=\"item in activityDetailsFor(m)\"");
+		expect(src).not.toContain('<template #details>');
+	});
 });
