@@ -132,73 +132,33 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 	)
 
 	ran = 0
-	for name in _EFFECT_ORDER:
-		outcome, token = ts.claim_effect(run_id, name)
-		# Persist the EXCLUSIVE claim (status='running' + attempt increment) so a
-		# crash mid-effect still counts toward the force-done budget AND another
-		# finalizer sees the live claim (never runs the same effect twice, CDX-4).
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist claim before effect
-		if shared_binding and name == "usage" and outcome in {"done", "force_done"}:
-			from jarvis.chat.collaboration_usage import mark_unavailable
-
-			# Repair a crash after force-done committed but before the
-			# explicit accounting disposition was recorded.
-			mark_unavailable(shared_binding, run_id)
-		# 'done' (not required / already applied), 'busy' (another finalizer holds a
-		# live claim), or 'force_done' (budget spent) — skip.
-		if outcome != "attempt":
-			continue
-		try:
-			if shared_binding:
-				from jarvis.chat.collaboration_finalize import run_effect
-
-				run_effect(name, ctx)
-			else:
-				_RUNNERS[name](ctx)
-			ts.complete_effect(run_id, name, token)
-			frappe.db.commit()
-			ran += 1
-		except Exception as exc:
-			# Roll back this effect's uncommitted work (e.g. the usage guard CAS),
-			# then RELEASE the claim back to pending (CDX-4) so the next finalize
-			# cycle / the watchdog effect-scan retries it; claim_effect force-dones
-			# it after 3 attempts. NEVER errors the turn.
-			try:
-				frappe.db.rollback()
-			except Exception:
-				pass
-			try:
-				ts.release_effect(run_id, name, token)
-				frappe.db.commit()
-			except Exception:
-				pass
-			frappe.log_error(
-				title=f"finalize.{name}",
-				message=f"run={run_id} cause={type(exc).__name__}"
-				if shared_binding
-				else frappe.get_traceback(),
-			)
-
-	# jarvis#737: release the VISIBLE "Finishing..." affordance as soon as the
-	# perceivable effects are done, without waiting on usage/telemetry, which
-	# legitimately keep retrying on their own cadence. This does NOT flip the
-	# turn's state; 'finalizing' -> 'done' below still requires EVERY required
-	# effect, so ledger semantics (the force-done budget, the usage soft-cap
-	# guard) are unchanged, only WHEN the publish fires moves earlier.
-	# claim_enrichment_publish is the single exactly-once gate shared with the
-	# finalize_done branch below, so whichever of the two fires first wins and
-	# the other is a no-op, never a double publish.
 	published = False
 	assistant_message = turn.get("assistant_message")
-	if (
-		state == "finalizing"
-		and owner
-		and assistant_message
-		and ts.visible_effects_done(run_id)
-		and ts.claim_enrichment_publish(run_id)
-	):
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist claim before publish
-		published = _publish_enriched(run_id, conversation, owner, assistant_message)
+	t_final = time.monotonic()
+	# The visible effects run first, then ``message:enriched`` goes out, THEN the invisible
+	# ones (reply suggestions, usage, telemetry). ``usage`` polls the gateway
+	# (sessions.list + transcript, 2 s or more) and used to run before the publish, so the
+	# "Finishing..." line stayed up for that whole poll.
+	for group in (ts.VISIBLE_EFFECT_NAMES, ts.INVISIBLE_EFFECT_NAMES):
+		for name in (n for n in _EFFECT_ORDER if n in group):
+			ran += _run_effect_once(ctx, name, shared_binding)
+		if group is ts.VISIBLE_EFFECT_NAMES:
+			# jarvis#737: release the VISIBLE "Finishing..." affordance as soon as the
+			# perceivable effects are done. Does NOT flip the turn's state; 'finalizing' ->
+			# 'done' below still requires EVERY required effect.
+			# claim_enrichment_publish is the single exactly-once gate shared with the
+			# finalize_done branch below.
+			if (
+				state == "finalizing"
+				and owner
+				and assistant_message
+				and ts.visible_effects_done(run_id)
+				and ts.claim_enrichment_publish(run_id)
+			):
+				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist claim before publish
+				published = _publish_enriched(run_id, conversation, owner, assistant_message)
+				_log_finalize_timing(run_id, "enriched_published", t_final)
+	_log_finalize_timing(run_id, "all_effects", t_final)
 
 	# Success path only: flip finalizing -> done once every required effect is done
 	# (force-done counts as done, including usage/telemetry). An errored/cancelled
@@ -213,6 +173,68 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist claim before publish
 				published = _publish_enriched(run_id, conversation, owner, assistant_message)
 	return {"ok": True, "ran": ran, "done": done, "published": published, "state": state}
+
+
+def _run_effect_once(ctx: "_Ctx", name: str, shared_binding) -> int:
+	"""Claim and run one effect; returns 1 when it ran to done, else 0. Never raises."""
+	run_id = ctx.run_id
+	outcome, token = ts.claim_effect(run_id, name)
+	# Persist the EXCLUSIVE claim (status='running' + attempt increment) so a
+	# crash mid-effect still counts toward the force-done budget AND another
+	# finalizer sees the live claim (never runs the same effect twice, CDX-4).
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist claim before effect
+	if shared_binding and name == "usage" and outcome in {"done", "force_done"}:
+		from jarvis.chat.collaboration_usage import mark_unavailable
+
+		# Repair a crash after force-done committed but before the
+		# explicit accounting disposition was recorded.
+		mark_unavailable(shared_binding, run_id)
+	# 'done' (not required / already applied), 'busy' (another finalizer holds a
+	# live claim), or 'force_done' (budget spent) - skip.
+	if outcome != "attempt":
+		return 0
+	started = time.monotonic()
+	try:
+		if shared_binding:
+			from jarvis.chat.collaboration_finalize import run_effect
+
+			run_effect(name, ctx)
+		else:
+			_RUNNERS[name](ctx)
+		ts.complete_effect(run_id, name, token)
+		frappe.db.commit()
+		_log_finalize_timing(run_id, f"effect_{name}", started)
+		return 1
+	except Exception as exc:
+		# Roll back this effect's uncommitted work, then RELEASE the claim back to
+		# pending (CDX-4) so the next cycle retries it; claim_effect force-dones it
+		# after 3 attempts. NEVER errors the turn.
+		try:
+			frappe.db.rollback()
+		except Exception:
+			pass
+		try:
+			ts.release_effect(run_id, name, token)
+			frappe.db.commit()
+		except Exception:
+			pass
+		frappe.log_error(
+			title=f"finalize.{name}",
+			message=f"run={run_id} cause={type(exc).__name__}"
+			if shared_binding
+			else frappe.get_traceback(),
+		)
+		return 0
+
+
+def _log_finalize_timing(run_id: str, what: str, since: float) -> None:
+	"""Latency line ``finalize <what> run_id=.. ms=..``; best-effort."""
+	try:
+		from jarvis.chat.latency import get_logger
+
+		get_logger().info("finalize %s run_id=%s ms=%d", what, run_id, int((time.monotonic() - since) * 1000))
+	except Exception:
+		pass
 
 
 def _conversation_owner(conversation: str) -> str | None:

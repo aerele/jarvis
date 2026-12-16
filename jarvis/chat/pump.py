@@ -1834,6 +1834,8 @@ class PumpContext:
 	gateway_active_known: bool = True
 	conservative_hold_done: bool = False  # retained field (CDX-11 hold telemetry); unused gate
 	last_snapshot_mono: float = 0.0
+	# Idle linger (``jarvis_pump_idle_linger_s``): when this hop first found the shard idle.
+	idle_since: float | None = None
 	lease_lost: str | None = None
 	identity_lost: bool = False
 	soft_deadline: float = 0.0
@@ -2232,6 +2234,9 @@ def drain_slice(ctx: PumpContext) -> str:
 	)
 	_heartbeat_and_renew(ctx, progressed)
 
+	# Any work this slice (or a lane/ack still open) restarts the idle-linger clock.
+	if promoted or dispatched or applied or ctx.runs or ctx.pending_acks or ctx.pending_recoveries:
+		ctx.idle_since = None
 	if _idle_exit(ctx):
 		return "idle_exit"
 	return "continue"
@@ -3705,13 +3710,46 @@ def _renew_lease(ctx: PumpContext) -> None:
 # --------------------------------------------------------------------------- #
 
 
+IDLE_LINGER_MAX_S = 60.0
+# A linger that would run into the soft budget is skipped: the budget ends in a handoff,
+# which would start a successor hop for a shard with nothing to do.
+IDLE_LINGER_BUDGET_MARGIN_S = 2.0
+
+
+def _idle_linger_s() -> float:
+	"""Seconds an idle hop stays up before releasing the lease (site config
+	``jarvis_pump_idle_linger_s``, default 0 = release at once).
+
+	A hop that exits the moment the shard is idle makes the NEXT turn wait for a new job:
+	worker start, lease acquire, gateway connect and the cold capacity snapshot, about 1 s
+	before the turn is even promoted. Staying up a few seconds lets a follow-up turn be
+	promoted by the next slice (the wake bus pokes it at once)."""
+	try:
+		value = float(frappe.conf.get("jarvis_pump_idle_linger_s") or 0)
+	except (TypeError, ValueError):
+		return 0.0
+	return min(max(value, 0.0), IDLE_LINGER_MAX_S)
+
+
 def _idle_exit(ctx: PumpContext) -> bool:
 	"""Idle exit = ONE atomic conditional release (never check-then-release). The
 	release affects 1 row ONLY if this pump still holds the epoch AND no
 	nonterminal turn remains on the shard. Acting on the affected-rows count is
 	NORMATIVE (OAR-12): 0 rows ⇒ work remains (a turn committed during exit) OR
 	the epoch was lost ⇒ KEEP the lease and CONTINUE the drain loop. True ⇒
-	released, the hop exits."""
+	released, the hop exits.
+
+	With ``jarvis_pump_idle_linger_s`` set, the release waits until the hop has been idle
+	that long (``drain_slice`` restarts the clock on any work), unless the wait would
+	reach the soft budget."""
+	linger = _idle_linger_s()
+	if linger > 0:
+		now = _monotonic()
+		if ctx.idle_since is None:
+			ctx.idle_since = now
+		release_at = ctx.idle_since + linger
+		if now < release_at and release_at < ctx.soft_deadline - IDLE_LINGER_BUDGET_MARGIN_S:
+			return False
 	if ts.lease_release_if_idle(ctx.relay_target_id, ctx.epoch):
 		_clear_lease_mirror(ctx.relay_target_id)
 		return True
