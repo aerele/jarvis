@@ -138,10 +138,9 @@ describe("SkillCandidates", () => {
 	});
 });
 
-describe("Review tab: the History button sits on the tab row", () => {
-	// ReviewTab is too large to mount here, so read its template.
+describe("Behavioural learning tab: the History button sits on the tab row", () => {
 	const src = fs.readFileSync(
-		path.resolve(__dirname, "../../pages/skills/ReviewTab.vue"),
+		path.resolve(__dirname, "../../pages/skills/AnalysisTab.vue"),
 		"utf8"
 	);
 
