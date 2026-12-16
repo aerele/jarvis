@@ -151,6 +151,9 @@ const CARD_KINDS = new Set([
 	// A saved login the agent may use: "Sign in to <host> as <user>?", answered only by its own
 	// Sign in button (confirm_site_login), with "Do not ask again for this site and this agent".
 	"login_consent",
+	// The agent is at a final pay or place-order button: {kind, headline, what, amount, host,
+	// origin, agent, conversation}. Answered only by its own Pay button (confirm_pay).
+	"pay_approval",
 ]);
 
 // The structured card for a parked action ({kind, ...}), or null when the server

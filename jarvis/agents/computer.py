@@ -83,7 +83,8 @@ OPEN_PAUSE_S = 60  # after such an answer a second open asks no new card for thi
 OPEN_NOTE = (
 	"The browser starts logged out. On a sign-in page, call the login action first (not take control): "
 	"the person saves the login once in a Jarvis card, then it signs in. Never ask for a password in the "
-	"chat and never type one yourself. A one-time code or a payment needs the person to take control."
+	"chat and never type one yourself. Card numbers, CVV and one-time codes need the person to take "
+	"control. Before a final pay or place-order click, use computer_act action pay; the person approves it in a card."
 )
 # Owner test 2026-12-15: a screenshot after every click made one edit take 25 steps, and a
 # Timesheet row went through bulk edit instead of the row's own form.
@@ -96,8 +97,9 @@ WORK_TIPS = (
 )
 # The same note while saved logins are off: no sign-in action is offered.
 OPEN_NOTE_NO_LOGIN = (
-	"The browser starts logged out. When a site needs a login, a code or a payment, stop and ask "
-	"the person to take control; never ask for a password in the chat and never type one yourself."
+	"The browser starts logged out. When a site needs a login, a card number, CVV or a code, stop and ask "
+	"the person to take control; never ask for a password in the chat and never type one yourself. "
+	"Before a final pay or place-order click, use computer_act action pay; the person approves it in a card."
 )
 LOGIN_NOT_SUBMITTED = "I typed the login. Press the sign-in button on the page."
 ANY_PUBLIC_OFF = (
@@ -1137,6 +1139,8 @@ def act(
 	card_id=None,
 	lease=None,
 	parked_at=None,
+	amount=None,
+	what=None,
 ) -> dict:
 	"""Click an element, type into it, press a key, attach one file from ``/work/uploads`` to a
 	file field (``upload``: ``ref`` and ``path``), or sign in (``login``, RC23). A sign-in
@@ -1162,8 +1166,16 @@ def act(
 				)
 			return login_saved(host, agent, conversation, seal, sealed, username_ref, password_ref, submit)
 		return login(username_ref, password_ref, submit)
+	if action == "pay":
+		# Never clicks from a tool call: the gate parks a card and the person's own answer in
+		# the app runs it (``pay_confirmed``). A call that got here unsealed was not parked.
+		if seal is None or not frappe.flags.get("jarvis_login_card_save") or kind != KIND_PAY:
+			return {"done": False, "message": PAY_ASK_FIRST}
+		return pay_confirmed(
+			ref, amount, what, host, agent, conversation, seal, {"card_id": card_id, "lease": lease, "parked_at": parked_at}
+		)
 	if action not in _ACTS:
-		raise InvalidArgumentError("action must be click, type, press, upload or login.")
+		raise InvalidArgumentError("action must be click, type, press, upload, login or pay.")
 	ctx = _context()
 	body: dict = {"action": action}
 	if action in ("click", "type", "upload"):
@@ -1311,6 +1323,19 @@ LOGIN_CARD_OLD = (
 )
 KIND_REQUEST = "request"  # no login this agent may use: the person saves one in a popup
 KIND_CONSENT = "consent"  # a login the agent may use: the person says yes before it is typed
+KIND_PAY = "pay"  # the final pay or place-order click: the person says yes before it is made
+PAY_CARD_TTL_S = 900  # a pay card answered later than this clicks nothing
+MAX_PAY_AMOUNT = 40
+MAX_PAY_WHAT = 120
+PAY_WAIT = "The person is asked to approve the payment. End your turn and wait."
+PAY_ASK_FIRST = (
+	"The person must approve this payment in Jarvis on the web. Use the pay action again and wait for them."
+)
+PAY_ALREADY_ASKED = "The person is already being asked to approve a payment on {host}. Wait for them."
+PAY_CARD_OLD = "This payment card is too old or the computer was opened again. I did not click. Use the pay action again."
+PAY_HOST_CHANGED = "The page changed before I could pay. I did not click."
+PAY_CARD_TITLE = "Approve payment"
+PAY_DONE = "The person approved and I clicked the pay button. Look at the page to see whether it went through."
 # An attempt's audit row: ``detail`` = "attempt <login> open" while it runs, "attempt <login>"
 # after a success, "attempt <login> <code>" after a failure; ``modified`` = when it ended.
 ATTEMPT = "attempt"
@@ -1727,6 +1752,8 @@ def login_needs_request(args) -> bool:
 	still asks first (a consent card). False on any doubt: the call then runs, answers in
 	plain words, and types nothing without the person's yes."""
 	try:
+		if isinstance(args, dict) and args.get("action") == "pay":
+			return _pay_needs_card(args)
 		if not isinstance(args, dict) or args.get("action") != "login" or args.get("seal") is not None:
 			return False
 		if not logins_enabled():
@@ -1781,6 +1808,8 @@ def login_precheck(args: dict) -> dict:
 	``LOGIN_REQUESTS_PER_CHAT`` cards in this chat within ``LOGIN_REQUESTS_WINDOW_S``."""
 	from jarvis.agents import site_logins
 
+	if (args or {}).get("action") == "pay":
+		return pay_precheck(args)
 	if not logins_enabled():
 		raise InvalidArgumentError(LOGINS_OFF)
 	ctx = _context()
@@ -1817,8 +1846,9 @@ def login_precheck(args: dict) -> dict:
 	}
 
 
-def _request_waiting(ctx, host: str) -> bool:
-	"""A sign-in card of this person for this agent and host still waits."""
+def _request_waiting(ctx, host: str, kinds=None) -> bool:
+	"""A sign-in card (or, with ``kinds``, a card of those kinds) of this person for this agent
+	and host still waits."""
 	import json
 
 	# system context: the person's own pending cards, read by the server.
@@ -1835,7 +1865,7 @@ def _request_waiting(ctx, host: str) -> bool:
 		except (TypeError, ValueError):
 			continue
 		if (
-			card.get("kind") in LOGIN_CARD_KINDS
+			card.get("kind") in (kinds or LOGIN_CARD_KINDS)
 			and card.get("host") == host
 			and card.get("agent") == ctx.agent
 		):
@@ -1872,6 +1902,8 @@ def login_card(args: dict) -> dict:
 	"Do not ask again for this site and this agent"). Neither carries a secret. ``origin``
 	comes from the pool's report of the page, never from the model; ``page_title_untrusted``
 	is the page's own title (plain text, capped)."""
+	if args.get("action") == "pay":
+		return pay_card(args)
 	host = str(args.get("host") or "")
 	agent = str(args.get("agent") or "")
 	common = {
@@ -1908,12 +1940,16 @@ def login_card(args: dict) -> dict:
 
 
 def describe_login(args: dict) -> str:
+	if args.get("action") == "pay":
+		return f"Click the pay button on {args.get('host') or 'the website'} after the person approves"
 	if args.get("kind") == KIND_CONSENT:
 		return f"Sign in to {args.get('host') or 'the website'} with the person's saved login"
 	return f"Ask the person to sign in to {args.get('host') or 'the website'}"
 
 
 def login_wait(args: dict) -> str:
+	if args.get("action") == "pay":
+		return PAY_WAIT
 	host = args.get("host") or "the website"
 	return (LOGIN_CONSENT_WAIT if args.get("kind") == KIND_CONSENT else LOGIN_WAIT).format(host=host)
 
@@ -2035,6 +2071,159 @@ def _sign_in_sealed(person, agent_row, conv, host, login, username_ref, password
 	if not saved:
 		return {"done": False, "message": LOGIN_CONSENT_GONE}
 	return _type_login(ctx, row, host, saved, 1, refs, submit, started, card=sealed["card_id"])
+
+
+# --------------------------------------------------------------------------- #
+# The final pay click: the person says yes on a card first
+# --------------------------------------------------------------------------- #
+PAY_CARD_KINDS = ("pay_approval",)
+
+
+def _pay_text(raw, label: str, limit: int) -> str:
+	"""Page-controlled or model text as one plain line: control characters dropped, spaces
+	collapsed, at most ``limit`` characters, never empty."""
+	import unicodedata
+
+	text = "".join(c for c in str(raw or "") if unicodedata.category(c)[0] != "C")
+	text = " ".join(text.split())[:limit]
+	if not text:
+		raise InvalidArgumentError(f"{label} is required.")
+	return text
+
+
+def _pay_digest(ref: str, amount: str, what: str) -> str:
+	"""What the pay card shows and clicks, as one value the seal binds."""
+	import json
+
+	return hashlib.sha256(json.dumps([ref, amount, what], separators=(",", ":")).encode()).hexdigest()
+
+
+def _pay_needs_card(args: dict) -> bool:
+	"""The gate's question for a ``pay`` call: any unsealed one parks a card. False for a
+	sealed one (a model's forged values: ``act`` clicks nothing for it)."""
+	return args.get("seal") is None
+
+
+def pay_precheck(args: dict) -> dict:
+	"""The gate's park step for ``pay``: the call in its sealed form. The agent and chat come
+	from the session, the host and title from the pool's report of the page it shows now,
+	never from the model. Nothing is clicked. Refused (no card) with no open computer, while
+	the person holds control, or while a pay card for this host still waits."""
+	ctx = _context()
+	ref = _short((args or {}).get("ref"), "ref", 64)
+	amount = _pay_text((args or {}).get("amount"), "amount", MAX_PAY_AMOUNT)
+	what = _pay_text((args or {}).get("what"), "what", MAX_PAY_WHAT)
+	row = _live(ctx.agent, ctx.person)
+	if not row:
+		raise InvalidArgumentError(NOT_OPEN)
+	if row.control == "person":
+		raise InvalidArgumentError(PERSON_IN_CONTROL)
+	host, title = _page_host(row, ctx.sites)
+	if _request_waiting(ctx, host, PAY_CARD_KINDS):
+		raise InvalidArgumentError(PAY_ALREADY_ASKED.format(host=host))
+	card = frappe.generate_hash(length=24)
+	parked_at = int(time.time())
+	return {
+		"action": "pay",
+		"ref": ref,
+		"amount": amount,
+		"what": what,
+		"host": host,
+		"page_title": title,
+		"agent": ctx.agent,
+		"conversation": ctx.conversation,
+		"kind": KIND_PAY,
+		"card_id": card,
+		"lease": row.lease,
+		"parked_at": parked_at,
+		"seal": _login_seal(
+			ctx.person,
+			ctx.agent,
+			ctx.conversation,
+			host,
+			KIND_PAY,
+			_pay_digest(ref, amount, what),
+			card,
+			row.lease,
+			parked_at,
+		),
+	}
+
+
+def pay_card(args: dict) -> dict:
+	"""The "Approve payment" card, built from the sealed call. It carries no secret and no
+	ref; ``pay_confirmed`` (from ``confirm_pay``) is the only thing that clicks."""
+	host = str(args.get("host") or "")
+	agent = str(args.get("agent") or "")
+	amount = _plain_title(args.get("amount"))
+	what = _plain_title(args.get("what"))
+	return {
+		"kind": "pay_approval",
+		"doctype": "",
+		"count": 1,
+		"targets": [],
+		"extra": 0,
+		"headline": PAY_CARD_TITLE,
+		"rows": [
+			{"label": "What", "value": what},
+			{"label": "Amount", "value": amount},
+			{"label": "Website", "value": host},
+		],
+		"what": what,
+		"amount": amount,
+		"host": host,
+		"origin": f"https://{host}",
+		"agent": agent,
+		"agent_name": (frappe.db.get_value(AGENT, agent, "agent_name") or "") if agent else "",
+		"conversation": str(args.get("conversation") or ""),
+		"digest": str(args.get("seal") or "")[:16],
+	}
+
+
+def pay_confirmed(ref, amount, what, host, agent, conversation, seal, sealed: dict) -> dict:
+	"""The person pressed Pay on their own card (``confirm_pay``): click the sealed ref ONCE,
+	through the same box call a normal click uses. The seal is checked against the person who
+	answered; the card at most ``PAY_CARD_TTL_S`` old, the same box (same lease), the page
+	still on the sealed host, the person not holding control. The card is single use: its
+	pending token is consumed by the confirm."""
+	person, agent_row, conv = _sealed(
+		host,
+		agent,
+		conversation,
+		seal,
+		KIND_PAY,
+		_pay_digest(str(ref or ""), str(amount or ""), str(what or "")),
+		sealed,
+	)
+	if time.time() - sealed["parked_at"] > PAY_CARD_TTL_S:
+		return {"done": False, "message": PAY_CARD_OLD}
+	ctx = _ctx(agent_row, person, conv.name)
+	row = _live(agent_row.name, person)
+	if not row:
+		return {"done": False, "message": NOT_OPEN}
+	if row.lease != sealed["lease"]:
+		return {"done": False, "message": PAY_CARD_OLD}
+	try:
+		if row.control == "person" and _pool_holder(row) == "person":
+			raise ComputerError(PERSON_IN_CONTROL, 423)
+		page, _title = _page_host(row, ctx.sites)
+	except ComputerError as exc:
+		return {"done": False, "message": str(exc)}
+	except InvalidArgumentError as exc:
+		return {"done": False, "message": str(exc)}
+	if page != host:
+		return {"done": False, "message": PAY_HOST_CHANGED}
+	data, failed = _act("act", "browser", {"action": "click", "ref": ref}, f"pay {ref}", ctx=ctx)
+	if failed:
+		return failed
+	out = {
+		"ok": bool(data.get("ok", True)),
+		"clicked": True,
+		"url": data.get("url") or "",
+		"title": data.get("title") or "",
+		"message": PAY_DONE,
+	}
+	return _with_reopened(out, data)
 
 
 def screenshot() -> dict:

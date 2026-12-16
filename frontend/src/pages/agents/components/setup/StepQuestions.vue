@@ -65,10 +65,7 @@ const props = defineProps({ setup: { type: Object, required: true }, busy: Boole
 const emit = defineEmits(["save", "invalid", "look"]);
 
 const TEAL = AVATAR_COLORS.find((c) => c.label === "Teal").value; // the default face colour
-const DEFAULT_NEVER = [
-	"Make a payment final",
-	"Email anyone outside the company without asking you",
-];
+const DEFAULT_NEVER = ["Email anyone outside the company without asking you"];
 const id = props.setup.identity || {};
 const ans = props.setup.answers || {};
 const name = ref(id.agent_name || "");

@@ -262,6 +262,29 @@ def confirm_site_login(card: str, conversation: str | None = None, remember: int
 	return _ok({"continued": bool(isinstance(answer, dict) and answer.get("ok"))})
 
 
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def confirm_pay(card: str, conversation: str | None = None) -> dict:
+	"""The caller presses Pay on their own waiting "Approve payment" card (``pay_approval``):
+	the sealed pay click is made now, once, if the box, the page host and the card's age still
+	match. Only the person the card is for, from the app (never from a tool call or the chat).
+	``data``: ``{continued}``."""
+	refuse_in_tool_dispatch()
+	_refuse_impersonated()
+	user_agents.require_enabled()
+	if not computer.available():
+		frappe.throw(_(computer.SITE_OFF), computer.ComputerUnavailable)
+	request = _login_request(card, frappe.session.user, conversation, "pay_approval")
+	from jarvis.chat.actions_api import _confirm_core
+
+	frappe.flags.jarvis_login_card_save = card
+	try:
+		answer = _confirm_core(card, request.conversation)
+	finally:
+		frappe.flags.jarvis_login_card_save = None
+	return _ok({"continued": bool(isinstance(answer, dict) and answer.get("ok"))})
+
+
 def _login_request(card, user: str, conversation, kind: str) -> frappe._dict:
 	"""The caller's own waiting sign-in card of ``kind``: ``{host, agent, conversation}`` as
 	sealed at park, or a refusal."""

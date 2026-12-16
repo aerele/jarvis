@@ -177,6 +177,9 @@ export const confirmSiteLogin = ({ card, conversation = "", remember = false }) 
 		...(conversation ? { conversation } : {}),
 		remember: remember ? 1 : 0,
 	});
+// The person's yes on an "Approve payment" card: the sealed pay click is made once.
+export const confirmPay = ({ card, conversation = "" }) =>
+	post(CP + "confirm_pay", { card, ...(conversation ? { conversation } : {}) });
 // w71: the person's own name for a NEW agent on their waiting builder card. -> {card, name}
 export const renameAgentCard = ({ token, name }) => post(AG + "rename_agent_card", { token, name });
 export const deleteSiteLogin = (name) => post(CP + "delete_site_login", { name });

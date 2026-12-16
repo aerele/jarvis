@@ -2114,11 +2114,13 @@
 									<path d="M12 9v4M12 17h.01" />
 								</svg>
 								<span class="jv-action-title">{{
-									["login_request", "login_consent"].includes(
-										pendingCardOf(pa)?.kind
-									)
-										? "Sign in needed"
-										: "Confirm before this runs"
+									pendingCardOf(pa)?.kind === "pay_approval"
+										? "Approve payment"
+										: ["login_request", "login_consent"].includes(
+													pendingCardOf(pa)?.kind
+											  )
+											? "Sign in needed"
+											: "Confirm before this runs"
 								}}</span>
 								<!-- Parked before the user's latest message: a bare "yes"/"no"
 							     no longer binds it, only its number or its buttons. -->
@@ -2205,7 +2207,7 @@
 							</p>
 							<div
 								v-if="
-									!['login_request', 'login_consent'].includes(
+									!['login_request', 'login_consent', 'pay_approval'].includes(
 										pendingCardOf(pa)?.kind
 									)
 								"
