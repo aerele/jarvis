@@ -1106,6 +1106,10 @@ def _dispatch_from_session(
 				):
 					result = _run_tool(tool, parsed_args, conversation=conv)
 				run_ms = int((time.monotonic() - started_ms) * 1000)
+				if tool == "get_creation_context":
+					from jarvis.learning import copy_source
+
+					copy_source.remember(conv, result)
 			except Exception as exc:
 				# A tool that raised past _run_tool's envelope translation is a real
 				# fault; try to leave an honest step saying the attempt happened and
@@ -5405,6 +5409,28 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# R2-2, send_email/run_method/create_custom_skill/update_wiki) parks a
 		# described-intent card via _pending_preview: nothing runs until Confirm.
 		#
+		# Behavioural Learning fills (jarvis.learning.draft_fills): a proposed create of a
+		# supported doctype gets its empty fields filled (and a value the agent only copied
+		# from a past record replaced) from past-data findings, HERE, before the trial run and the seal, so the trial validates the filled values, the
+		# seal covers them and Confirm writes them. The card carries the markers
+		# ("From pattern") and the suggest-only values. Never in a shared chat (the
+		# drafter and the confirmer can differ) or on a structure write. Never raises.
+		_pattern_filled, _pattern_suggested, _pattern_matched = [], [], []
+		# The values as proposed, before any fill: the one-approval key below must match the
+		# reply's own (unfilled) proposal, or a save of its twin draft is refused (#777).
+		_proposed_values = args.get("values") if isinstance(args, dict) else None
+		if tool == "create_doc" and not _guarded and not shared_permit:
+			from jarvis.learning import draft_fills
+
+			# Set by actions_api for the in-chat draft's Create: those fills were already applied
+			# there and are only tracked here.
+			draft_filled = frappe.flags.get("jarvis_draft_pattern_filled")
+			if draft_filled is not None:
+				_pattern_filled = list(draft_filled)
+			else:
+				args, _pattern_filled, _pattern_suggested, _pattern_matched = draft_fills.apply_to_create(
+					args, conv, frappe.session.user
+				)
 		# Resolved HERE, before the trial run, because a write that offers "Approve & run" is
 		# not a draft card (``draft_card.wanted`` below and in the refusal path).
 		# "Approve & run" offer (skill "Approve & run the plan", design §3.3): if the
@@ -5510,6 +5536,29 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				# On the card BEFORE it is parked, so the seal's card hash covers it.
 				if draft_card.attach(card, tool, args, preview.get("would")):
 					draft_for_model = card["draft"]
+			if tool == "create_doc" and not _guarded and not shared_permit and isinstance(card, dict):
+				_copied = draft_fills.copied_note(
+					args.get("doctype"),
+					args.get("values"),
+					conv,
+					frappe.session.user,
+					[*_pattern_filled, *_pattern_suggested, *_pattern_matched],
+				)
+				if _copied:
+					card["copied_from"] = _copied
+			if isinstance(card, dict) and (_pattern_filled or _pattern_suggested or _pattern_matched):
+				# Also before the park: the seal covers the markers like the values.
+				card["pattern_fills"] = _pattern_filled
+				card["pattern_suggestions"] = _pattern_suggested
+				card["pattern_matches"] = _pattern_matched
+				# Track each filled value against the document that gets saved
+				# (kept or changed: a change may silently forget the pattern).
+				draft_fills.record_uses(
+					args.get("doctype"),
+					args.get("values") or {},
+					[*_pattern_filled, *_pattern_matched],
+					conv,
+				)
 			preview["card"] = card
 			if _merge_note and isinstance(card, dict):
 				# What the merge left out (rows with no valid address, repeated addresses,
@@ -5521,7 +5570,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				# sensitive or structure card: its draft parks a card instead of saving.
 				from jarvis.chat.one_approval import create_key
 
-				card["proposal_key"] = create_key(args.get("doctype"), args.get("values"))
+				card["proposal_key"] = create_key(args.get("doctype"), _proposed_values)
 			if from_draft and isinstance(preview.get("card"), dict):
 				# On the card too: a reloaded desktop seeds the card from its message
 				# row (pending_card), which carries only the card.

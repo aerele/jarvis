@@ -374,15 +374,21 @@ def _dispatch(
 	deadlock = False
 	try:
 		with impersonate(user or row.exec_user):
-			# allow_risky: a human approved this row, so the write-risk guard admits
-			# the sensitive records its arguments name (and nothing else).
-			result = api.dispatch_confirmed(
-				row.tool,
-				args,
-				provenance=_PROVENANCE[row.kind],
-				provenance_name=row.name if row.kind != "chat" else "",
-				allow_risky=allow_risky,
-			)
+			from jarvis.learning import draft_fills
+
+			fills = draft_fills.card_fills(row.get("card"))
+			with draft_fills.confirmed_fills_context(
+				fills, row.get("conversation"), (args or {}).get("values"), row.get("creation")
+			):
+				# allow_risky: a human approved this row, so the write-risk guard admits
+				# the sensitive records its arguments name (and nothing else).
+				result = api.dispatch_confirmed(
+					row.tool,
+					args,
+					provenance=_PROVENANCE[row.kind],
+					provenance_name=row.name if row.kind != "chat" else "",
+					allow_risky=allow_risky,
+				)
 			api._apply_run_method_read_filter(row.tool, result)
 	except Exception as e:
 		# InnoDB's own rollback after a deadlock drops the savepoint too: not a commit.

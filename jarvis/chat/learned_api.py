@@ -136,6 +136,8 @@ _SETTINGS_FIELDS = (
 	"pattern_window_end",
 	"pattern_max_proposals_per_run",
 	"pattern_row_budget_per_night",
+	# Fill empty fields of chat drafts from findings (jarvis.learning.draft_fills).
+	"pattern_autofill_enabled",
 )
 
 # Server-side defaults for the pattern_* config. Frappe does NOT backfill Single
@@ -1663,6 +1665,10 @@ def get_learning_settings(include_preflight: int | str = 0) -> dict:
 			val = _SETTINGS_DEFAULTS[f]
 		settings[f] = val
 	settings["pattern_learning_enabled"] = int(settings.get("pattern_learning_enabled") or 0)
+	# Ships OFF (NULL=OFF): the same reader auto-fill itself uses.
+	from jarvis.learning import draft_fills
+
+	settings["pattern_autofill_enabled"] = 1 if draft_fills.autofill_switch_on() else 0
 	for tf in ("pattern_window_start", "pattern_window_end"):
 		settings[tf] = str(settings.get(tf) or "")
 
@@ -1701,6 +1707,10 @@ def set_learning_settings(payload: str | dict | None = None) -> dict:
 	# frappe.db.set_value(update_modified=False), so on_update never fires (plan
 	# section 5.1). The enabled + zero/blank-window guard rides the same
 	# validator (it throws when enabled with no/sub-1h window).
+	if "pattern_autofill_enabled" in payload:
+		payload["pattern_autofill_enabled"] = (
+			1 if frappe.utils.cint(payload["pattern_autofill_enabled"]) else 0
+		)
 	doc = frappe.get_single(SETTINGS)
 	for k, v in payload.items():
 		doc.set(k, v)
@@ -2209,8 +2219,35 @@ def _publish_personalise_question(user: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Auto-filling (Behavioural Learning draft fills, jarvis.learning.draft_fills)
+# --------------------------------------------------------------------------- #
+@frappe.whitelist(methods=["POST"])
+def list_autofill_patterns() -> dict:
+	"""Reviewers: the patterns Jarvis uses to fill drafts, each with how often
+	people kept or changed the filled value, and its state (on / off /
+	stale / forgotten / changed recently)."""
+	_guard()
+	from jarvis.learning import draft_fills
+
+	return {"rows": draft_fills.autofill_overview()}
+
+
+@frappe.whitelist(methods=["POST"])
+def set_pattern_autofill(name: str, on: int | str) -> dict:
+	"""Reviewers: turn one pattern's auto-fill off, or back on (on also clears a
+	silent forget)."""
+	_guard()
+	from jarvis.learning import draft_fills
+
+	return draft_fills.set_autofill(name, bool(frappe.utils.cint(on)))
+
+
+# --------------------------------------------------------------------------- #
 # Skill candidates (the Review tab's clean list): organisation-level findings
 # that need a person's decision. Customer/supplier findings are never candidates.
+# An org-level finding auto-fill also uses stays a candidate: applying it puts it
+# in the skill, where the agent uses it in the flows auto-fill skips (shared
+# chats, File Box, macro and agent runs).
 # --------------------------------------------------------------------------- #
 CANDIDATE_REJECT_NOTE = "Rejected from Skill candidates"
 _CANDIDATE_STATUSES = ("Proposed", "Stale")

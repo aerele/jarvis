@@ -85,6 +85,7 @@ NOT_RENAMABLE = (
 	"Jarvis Preference Suggestion",
 	"Jarvis WhatsApp Message",
 	"Jarvis WhatsApp Template",
+	"Jarvis Pattern Use",
 )
 
 NOT_RENAMABLE_CHILD = (

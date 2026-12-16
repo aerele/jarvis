@@ -39,20 +39,9 @@
 								@click="setQueueType('candidates')"
 							/>
 							<Button
-								:label="
-									skillPromo.total
-										? `Skill sharing · ${skillPromo.total}`
-										: 'Skill sharing'
-								"
-								:variant="queueType === 'skillpromotions' ? 'solid' : 'subtle'"
-								@click="setQueueType('skillpromotions')"
-							/>
-							<Button
-								:label="
-									promo.total ? `Wiki sharing · ${promo.total}` : 'Wiki sharing'
-								"
-								:variant="queueType === 'promotions' ? 'solid' : 'subtle'"
-								@click="setQueueType('promotions')"
+								label="Auto-filling"
+								:variant="queueType === 'autofill' ? 'solid' : 'subtle'"
+								@click="setQueueType('autofill')"
 							/>
 						</template>
 						<!-- Skill candidates' History, on the tab row (right side) so no empty
@@ -81,6 +70,10 @@
 							@count="pendingCandidates = $event"
 							@applied="syncPill && syncPill.checkNow && syncPill.checkNow()"
 						/>
+					</template>
+					<!-- ────────── Auto-filling (Behavioural Learning draft fills) ────────── -->
+					<template v-else-if="queueType === 'autofill'">
+						<AutofillList />
 					</template>
 					<template v-else-if="queueType === 'promotions'">
 						<div class="min-w-0">
@@ -775,6 +768,7 @@ import { useRouter } from "vue-router";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import SyncPill from "./SyncPill.vue";
 import InsightApplyDialog from "@/components/learning/InsightApplyDialog.vue";
+import AutofillList from "@/components/learning/AutofillList.vue";
 import SkillCandidates from "@/components/learning/SkillCandidates.vue";
 import { applyCustomSkills } from "@/api";
 import JvSpinner from "@/components/JvSpinner.vue";
@@ -1909,6 +1903,7 @@ function startApplyPoll() {
 // ── init ─────────────────────────────────────────────────────────────────────
 onMounted(async () => {
 	await loadStatus();
+	if (props.only === "promotions") fetchPromotions("reset");
 	if (props.only === "skillpromotions") fetchSkillPromotions("reset");
 	// resume progress if an Apply is already in flight (page reloaded mid-push)
 	try {

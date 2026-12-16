@@ -589,6 +589,8 @@ scheduler_events = {
 		"jarvis.learning.chat_mining.process_daily",
 		# Settle in-chat preference cards left unanswered for a day.
 		"jarvis.learning.preference_suggest.daily_housekeeping",
+		# Close Behavioural Learning fills whose card was never confirmed.
+		"jarvis.learning.draft_fills.daily_housekeeping",
 		# Daily push of the User/Role/Org wiki-utilization graph to admin (the
 		# DB-only scope/role tiers; admin overlays telemetry activity). Not on
 		# every wiki save — too chatty for an analytics view.
@@ -811,6 +813,16 @@ for _holiday_dt, _holiday_events in (
 			_holiday_handlers = doc_events[_holiday_dt][_holiday_event] = [_holiday_handlers]
 		_holiday_handlers.append(_HOLIDAY_ROTATE)
 
+# Behavioural Learning draft fills: when Jarvis creates a document from a confirmed
+# card or draft, compare it with the values it auto-filled (kept or changed; a
+# change may silently forget the pattern). Every doctype ("*"): naming series fills
+# any doctype. The handler returns at once unless Jarvis made the document.
+# setdefault + append, like above.
+_fill_handlers = doc_events.setdefault("*", {}).setdefault("after_insert", [])
+if isinstance(_fill_handlers, str):
+	_fill_handlers = doc_events["*"]["after_insert"] = [_fill_handlers]
+_fill_handlers.append("jarvis.learning.draft_fills.on_document_created")
+
 # A pending action never blocks deleting the conversation it points at; the
 # on_trash hook above cleans it up instead.
 # A skill promotion request never blocks deleting the skill it names, for its owner
@@ -833,6 +845,9 @@ ignore_links_on_delete = [
 	# expiry instead of blocking the delete. `actor_name` keeps them attributable.
 	"Jarvis Activity Event",
 	"Jarvis Activity Daily",
+	# A pattern-fill use row links the document it was saved as and the user. It is history
+	# reaped after 90 days, so it must never block deleting either.
+	"Jarvis Pattern Use",
 ]
 
 # ---------------------------------------------------------------------------
