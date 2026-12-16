@@ -5106,6 +5106,7 @@ def _enqueue_turn(
 	claim=None,
 	run_id: str | None = None,
 	on_seed=None,
+	answering: bool = False,
 ) -> dict:
 	"""Persist a user message + dispatch an agent turn for ``prompt`` (no
 	attachments / no auto-context). The macro engine (``jarvis.chat.macros``) uses
@@ -5140,6 +5141,10 @@ def _enqueue_turn(
 	from jarvis.chat.collaboration import require_legacy_conversation
 
 	require_legacy_conversation(conv_doc)
+	# A chat an agent answers another agent's question in takes exactly one turn, started by
+	# teamwork (``answering=True``); no other producer (macro, continuation, retry) may start one.
+	if conv_doc.get("answering_ask") and not answering:
+		return {"ok": False, "reason": "answering_chat_closed"}
 	# Every field this call changes on the conversation row is collected here and
 	# persisted as ONE locked, targeted write below, right before msg_doc.insert(),
 	# the same reasoning as send_message's targeted write (see there): a

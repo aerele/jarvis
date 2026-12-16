@@ -310,7 +310,7 @@ def _dispatch(ask: str, conversation: str, scope, text: str) -> bool:
 	from jarvis.chat import api as chat_api
 	from jarvis.chat import user_agent_scheduler
 
-	out = chat_api._enqueue_turn(conversation, prompt_for(scope.row, text), origin="macro", interactive=True) or {}
+	out = chat_api._enqueue_turn(conversation, prompt_for(scope.row, text), origin="macro", interactive=True, answering=True) or {}
 	if out.get("ok") is False:
 		user_agent_scheduler.discard_conversation(conversation)
 		frappe.delete_doc(ASK, ask, ignore_permissions=True, force=True)

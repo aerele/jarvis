@@ -17,6 +17,9 @@ from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
 from jarvis.tools import _agent_run_ctx
 
+from jarvis.chat import api as _chat_api
+
+REAL_ENQUEUE = _chat_api._enqueue_turn  # before any test patches it
 ASK = "Jarvis Agent Ask"
 CONV = "Jarvis Conversation"
 MSG = "Jarvis Chat Message"
@@ -253,6 +256,18 @@ class TestAskAgent(TeamCase):
 				pass
 			self.assertFalse(out and out.get("ok"))
 			self.enqueue.assert_not_called()
+
+	def test_no_other_producer_can_start_a_turn_in_an_answering_chat(self):
+		"""A macro step, continuation or retry reaches ``_enqueue_turn``, not ``send_message``: it
+		refuses an answering chat unless teamwork passes ``answering=True``."""
+		self.agents()
+		self.settle_with = None
+		self.ask()
+		ask = frappe.get_doc(ASK, {"asked_agent": self.mate.name})
+		with patch("jarvis.chat.api._dispatch_turn") as dispatch:
+			out = REAL_ENQUEUE(ask.asked_conversation, "go on", origin="macro")
+		self.assertEqual(out, {"ok": False, "reason": "answering_chat_closed"})
+		dispatch.assert_not_called()
 
 	def test_a_teammate_with_can_be_asked_off_refuses(self):
 		self.agents()
