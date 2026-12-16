@@ -36,7 +36,8 @@ describe("reply Copy wiring", () => {
 		expect(src).toMatch(/:aria-label="replyCopyLabel\(m\.name\)"/);
 	});
 	it("document links escape the DocType they put in the page", () => {
-		const fn = body("linkifyDocs");
+		// linkifyDocs moved to lib/docLinkify.js (12-16 R1), so its source is read from there.
+		const fn = fs.readFileSync(path.join(__dirname, "docLinkify.js"), "utf8");
 		expect(fn).toMatch(/title="Open \$\{_escAttr\(\s*dt\s*,?\s*\)\} in ERPNext"/);
 		expect(fn).toMatch(/encodeURIComponent\(_deskSlug\(dt\)\)/);
 		expect(fn).not.toMatch(/title="Open \$\{dt\}/);

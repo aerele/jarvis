@@ -343,7 +343,7 @@
 						padding: 26px 40px 36px;
 						display: flex;
 						flex-direction: column;
-						gap: 26px;
+						gap: 16px;
 					"
 				>
 					<!-- History paging (#715 F13): older pages load as the reader nears
@@ -2744,33 +2744,20 @@
 									z-index: 30;
 								"
 							>
-								<button
-									v-for="(it, i) in mention.items"
-									:key="it.value"
-									class="jv-menuitem"
-									:class="{ on: i === mention.index }"
-									@click="applyMention(it)"
-									@mouseenter="mention.index = i"
-								>
-									<span
-										style="
-											flex: 1;
-											overflow: hidden;
-											text-overflow: ellipsis;
-											white-space: nowrap;
-										"
-										>{{ mention.type }}{{ it.value }}</span
+								<template v-for="(it, i) in mention.items" :key="it.value">
+									<div v-if="sectionAt(mention.items, i)" class="jv-mn-head">
+										{{ sectionAt(mention.items, i) }}
+									</div>
+									<button
+										class="jv-menuitem jv-mn-item"
+										:class="{ on: i === mention.index }"
+										@click="applyMention(it)"
+										@mouseenter="mention.index = i"
 									>
-									<span
-										style="
-											font-size: 10px;
-											color: var(--text-3);
-											text-transform: uppercase;
-											letter-spacing: 0.03em;
-										"
-										>{{ it.sub }}</span
-									>
-								</button>
+										<span class="jv-mn-label">{{ it.label || it.value }}</span>
+										<span v-if="it.help" class="jv-mn-help">{{ it.help }}</span>
+									</button>
+								</template>
 							</div>
 							<!-- clipboard held only a file PATH, not the image bytes -->
 							<div
@@ -4026,6 +4013,8 @@ import { BOOT_TIMEOUT_MS, withDeadline } from "@/utils/bootDeadline";
 import { createEnrichmentPending, ENRICHMENT_CUE_DELAY_MS } from "@/lib/enrichmentPending";
 import { currentThreadModel, modelBadgeFor, modelBadgeTitleFor } from "@/utils/modelBadge";
 import { renderMarkdown } from "@/markdown";
+import { linkifyDocs as linkifyDocsIn } from "@/lib/docLinkify.js";
+import { sectionAt, userItem, skillItem, toolItem, doctypeItem } from "@/lib/mentionMenu.js";
 import { copyReply } from "@/lib/richCopy";
 import { report as reportError } from "@/lib/errorReporter";
 import JvChart from "@/charts/JvChart.vue";
@@ -7029,7 +7018,7 @@ const composerPlaceholder = computed(() =>
 		? TRIGGER_PLACEHOLDER
 		: agentMode.value && agentThread.agentName
 		? `Message ${agentThread.agentName}` // agent thread: the agent's name, not the brand
-		: `Ask ${brand.agentName}…   @ to mention a user, / for a doctype or tool`
+		: `Ask ${brand.agentName}`
 );
 function onCreateMacro() {
 	saveConversationAsMacro();
@@ -7380,7 +7369,7 @@ function render(text, streaming = false) {
 	// copyCode: each settled code block gets a copy button, handled by Message.vue
 	// (#2170). Not while streaming: the block may still be growing.
 	const out = linkifyDocs(
-		renderMarkdown(stripBlocks(text, streaming), { copyCode: !streaming })
+		renderMarkdown(stripBlocks(text, streaming), { copyCode: !streaming, recordNames: true })
 	);
 	if (_renderCache.size >= 800) _renderCache.clear();
 	_renderCache.set(key, out);
@@ -7406,47 +7395,8 @@ const docNameRegex = computed(() => {
 	}
 });
 const _deskSlug = (dt) => String(dt).toLowerCase().replace(/ /g, "-");
-const _escAttr = (s) =>
-	String(s).replace(
-		/[&<>"']/g,
-		(c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
-	);
-// Turn known document IDs in the rendered markdown HTML into Desk links, without
-// touching text already inside an <a> (so markdown links stay intact).
-function linkifyDocs(html) {
-	const re = docNameRegex.value;
-	const refs = docRefs.value;
-	if (!re || !html) return html;
-	let inAnchor = 0;
-	return html.replace(
-		/(<a\b[^>]*>)|(<\/a>)|(<[^>]+>)|([^<]+)/gi,
-		(m, aOpen, aClose, otherTag, text) => {
-			if (aOpen) {
-				inAnchor++;
-				return aOpen;
-			}
-			if (aClose) {
-				inAnchor = Math.max(0, inAnchor - 1);
-				return aClose;
-			}
-			if (otherTag != null) return otherTag;
-			if (inAnchor) return text;
-			return text.replace(re, (name) => {
-				const dt = refs[name];
-				if (!dt) return name;
-				// `dt` comes from tool args/results (LLM- or user-written data), so it is
-				// encoded for the URL and escaped for the attribute. `name` already matched
-				// escaped text.
-				const url = `/app/${encodeURIComponent(_deskSlug(dt))}/${encodeURIComponent(
-					name
-				)}`;
-				return `<a href="${url}" target="_blank" rel="noopener" class="jv-doclink" title="Open ${_escAttr(
-					dt
-				)} in ERPNext">${name}</a>`;
-			});
-		}
-	);
-}
+// linkifyDocs(html, refs, re): lib/docLinkify.js
+const linkifyDocs = (html) => linkifyDocsIn(html, docRefs.value, docNameRegex.value);
 // The one message that may show Retry: the last visible one, not counting a macro
 // run's closing message (lib/retryTarget.js says why). For Retry only; the cards
 // below keep their own "last assistant" rule.
@@ -14475,18 +14425,18 @@ async function queryMentions(type, query) {
 	try {
 		if (type === "@") {
 			const r = await api.searchLink("User", query);
-			items = (r || []).map((x) => ({ value: x.value, sub: x.description || "user" }));
+			items = (r || []).map(userItem);
 		} else {
 			const q = query.toLowerCase();
 			// Customer's own skills first (the "/" command, Claude-style).
 			const skills = customSkills.value
 				.filter((s) => s.enabled && (s.skill_name || "").includes(q))
-				.map((s) => ({ value: s.skill_name, sub: "skill" }));
+				.map(skillItem);
 			const tools = jarvisTools.value
-				.filter((t) => t.includes(q))
-				.map((t) => ({ value: t, sub: "tool" }));
+				.filter((t) => (typeof t === "string" ? t : t.name).includes(q))
+				.map(toolItem);
 			const r = await api.searchLink("DocType", query);
-			const dts = (r || []).map((x) => ({ value: x.value, sub: "doctype" }));
+			const dts = (r || []).map(doctypeItem);
 			items = [...skills, ...tools, ...dts].slice(0, 8);
 		}
 	} catch (e) {
@@ -15111,6 +15061,30 @@ onUnmounted(() => {
 }
 .jv-modelpill:hover span {
 	color: var(--surface) !important;
+}
+.jv-mn-head {
+	padding: 6px 9px 2px;
+	font-size: 11.5px;
+	color: var(--text-3);
+}
+.jv-mn-item {
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 1px;
+}
+.jv-mn-label {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.jv-mn-help {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 11.5px;
+	color: var(--text-3);
 }
 .jv-menuitem {
 	display: flex;
@@ -18281,7 +18255,13 @@ onUnmounted(() => {
 .jv-thread-inner
 	> .jv-amsg:has(.jv-metabar:not(:empty))
 	+ :is(.jv-receipt, .jv-toolfail, .jv-action, .jv-tool-draft, .jv-fbw, .jv-rrc) {
-	margin-top: -18px;
+	margin-top: -8px;
+}
+/* Message rhythm (12-16 R2). The thread gap is 16px: a reply sits 16px under the user message
+   above it (that bubble's hover row overlays, see Message.vue), and a user message that follows
+   anything else gets 8px on top of the gap, so 24px under a reply's time/copy row. */
+.jv-thread-inner > :not(.jv-umsg) + .jv-umsg {
+	margin-top: 8px;
 }
 .jv-tool-draft :deep(.dc) {
 	margin: 0;

@@ -1,0 +1,69 @@
+// The composer's "/" and "@" menus: what each row shows. Inserting uses `value`,
+// which stays the raw id (tool name, skill name, DocType, user email).
+import { STEP_LABELS } from "./toolLabels.js";
+
+export const SECTION_TITLES = { skill: "Skills", tool: "Actions", doctype: "DocTypes" };
+
+// "add_comment" -> "Add comment"
+export function humanise(id) {
+	const words = String(id || "")
+		.replace(/^jarvis__/, "")
+		.replace(/[_-]+/g, " ")
+		.trim();
+	return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
+}
+
+// First sentence of a description, capped, for the one help line.
+export function helpLine(text) {
+	const t = String(text || "")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (!t) return "";
+	const first = t.split(/(?<=[.!?])\s/)[0].replace(/\.$/, "");
+	return first.length > 70 ? first.slice(0, 69).trimEnd() + "…" : first;
+}
+
+// A tool is its id (string) or {name, description}; plain words come from the
+// existing step labels, else the id made readable.
+export function toolItem(t) {
+	const name = typeof t === "string" ? t : t.name;
+	const id = String(name).replace(/^jarvis__/, "");
+	const known = Object.prototype.hasOwnProperty.call(STEP_LABELS, id);
+	return {
+		value: name,
+		sub: "tool",
+		label: known ? STEP_LABELS[id] : humanise(id),
+		help: typeof t === "string" ? "" : helpLine(t.description),
+	};
+}
+
+export function skillItem(s) {
+	return {
+		value: s.skill_name,
+		sub: "skill",
+		label: humanise(s.skill_name),
+		help: helpLine(s.description),
+	};
+}
+
+export function doctypeItem(x) {
+	return { value: x.value, sub: "doctype", label: x.value, help: "" };
+}
+
+// Full name first, email second. Frappe's link search puts the name in
+// `description`; with none, the email is the only line.
+export function userItem(x) {
+	const name = String(x.description || "").trim();
+	return {
+		value: x.value,
+		sub: "user",
+		label: name && name !== x.value ? name : x.value,
+		help: name && name !== x.value ? x.value : "",
+	};
+}
+
+// Heading shown above row `i`: only when its kind differs from the row before.
+export function sectionAt(items, i) {
+	if (!items[i] || !SECTION_TITLES[items[i].sub]) return "";
+	return i === 0 || items[i - 1].sub !== items[i].sub ? SECTION_TITLES[items[i].sub] : "";
+}
