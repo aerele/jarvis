@@ -29,8 +29,13 @@ the one ``today`` the run started with. A form that is not exactly one of these 
 ``{{today-7.5}}``, ``{{today-9999}}``, ``{{week_start+1}}``) is refused at save. A question can
 give the number at make time: ``{{today-{{ask.days}}}}`` becomes ``{{today-7}}`` (``fill_ask``).
 
-No routine has settings yet (no store exists for them), so ``{{settings.x}}`` is refused at save
-with a plain sentence until one does.
+``{{settings.x}}`` names a setting the routine's agent declares (``agent_settings``: the owner's
+answer, else the default). The save check takes the declared keys (``check(..., settings=...)``);
+a name the agent does not declare is refused. The runner reads the values once, when the run
+starts (``fill_run``, system context: they are the agent's), and a run whose setting has no value
+stops there with a plain sentence. A setting may stand only in a value position, like every
+run-time placeholder: it never picks a record type, a record, an address, a field, an app or an
+action.
 """
 
 from __future__ import annotations
@@ -88,7 +93,10 @@ BAD_DATE = (
 )
 TOO_LONG = "Step {0} has a text in {1} that is too long. Shorten it."
 UNANSWERED = "Step {0} still has the question {1}. Answer it before you save."
-NO_SETTINGS = "Step {0} uses the setting {1}, but this routine has no settings."
+NO_SETTINGS = "Step {0} uses the setting {1}, but this agent has no setting with that name."
+NO_SETTING_VALUE = (
+	"The setting {0} has no value, so this routine did not start. Set it in the agent's settings."
+)
 NOT_A_VALUE = (
 	"Step {0} uses {1} in {2}. A value filled at run time may stand only in a filter value, "
 	"a prompt, a fixed field value, the words of a notice or a calculation setting."
@@ -173,24 +181,25 @@ def _whole(value):
 # The save check
 
 
-def check(n: int, step: str, params: dict) -> None:
-	"""Refuse an unknown placeholder, an unanswered question, a setting this routine does
-	not have, and a run-time placeholder outside a value position. ``n`` is the step's place."""
+def check(n: int, step: str, params: dict, settings=()) -> None:
+	"""Refuse an unknown placeholder, an unanswered question, a setting the agent does not
+	declare (``settings``: its keys) and a run-time placeholder outside a value position. ``n`` is
+	the step's place."""
 	for text, value_position, where in _strings(step, params):
 		if len(text) > MAX_TEXT:
 			frappe.throw(_(TOO_LONG).format(n, where))
 		for name in tokens(text):
-			_check_one(n, name, value_position, where)
+			_check_one(n, name, value_position, where, settings)
 
 
-def _check_one(n: int, name: str, value_position: bool, where: str) -> None:
+def _check_one(n: int, name: str, value_position: bool, where: str, settings=()) -> None:
 	shown = "{{" + name + "}}"
 	if not is_known(name):
 		frappe.throw(_(BAD_DATE if date_like(name) else UNKNOWN).format(n, shown))
 	root = name.partition(".")[0]
 	if root == "ask":
 		frappe.throw(_(UNANSWERED).format(n, shown))
-	if root == "settings":
+	if root == "settings" and name.partition(".")[2] not in (settings or ()):
 		frappe.throw(_(NO_SETTINGS).format(n, name.partition(".")[2]))
 	if not value_position:
 		frappe.throw(_(NOT_A_VALUE).format(n, shown, where))
@@ -254,12 +263,14 @@ def _walk(node, allowed: bool, where: str):
 # The runner: run-time placeholders, once per run
 
 
-def fill_run(rows: list[dict], user: str) -> list[dict]:
-	"""A copy of the step rows with every run-time placeholder filled for ``user``, today.
-	Rows without one come back unchanged. The values are read only when a row needs them."""
+def fill_run(rows: list[dict], user: str, agent: str | None = None) -> list[dict]:
+	"""A copy of the step rows with every run-time placeholder filled for ``user``, today, and
+	the settings of ``agent``. Rows without one come back unchanged. The values are read only when
+	a row needs them. A setting with no value stops the run's start with a plain sentence."""
 	if not any(_run_time(row) for row in rows or []):
 		return rows
 	values = run_values(user)
+	values.update(_setting_values(agent, rows))
 	for row in rows:
 		for name in tokens(_row_text(row)):
 			if is_date(name) and name not in values:
@@ -274,6 +285,25 @@ def fill_run(rows: list[dict], user: str) -> list[dict]:
 		params = step_registry.params_of(row) or {}
 		filled = _fill(params, lambda name: name in values, values)
 		out.append({**row, "params_json": json.dumps(filled, default=str)})
+	return out
+
+
+def _setting_values(agent: str | None, rows: list[dict]) -> dict:
+	"""``{"settings.<key>": value}`` for each setting the rows use, read now (design SQ9: one edit
+	reaches every routine). A key with no value, or no agent to read it from, is refused: left as
+	text it would reach a filter as the words ``{{settings.x}}``."""
+	wanted = {name for row in rows for name in tokens(_row_text(row)) if name.startswith("settings.")}
+	if not wanted:
+		return {}
+	from jarvis.agents import agent_settings
+
+	have = agent_settings.values_of(agent) if agent else {}
+	out = {}
+	for name in sorted(wanted):
+		key = name.partition(".")[2]
+		if key not in have:
+			frappe.throw(_(NO_SETTING_VALUE).format(key))
+		out[name] = have[key]
 	return out
 
 

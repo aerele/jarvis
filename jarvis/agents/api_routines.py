@@ -19,6 +19,7 @@ from frappe.utils import cint
 
 from jarvis.agents import (
 	access,
+	agent_settings,
 	draft_submit,
 	outcome_table,
 	routine_store,
@@ -252,7 +253,10 @@ def _start_for_person(name: str, trigger: str) -> str:
 		raise
 	except frappe.ValidationError as e:
 		try:
-			step_registry.check_shape(runner._routine_steps(name))
+			step_registry.check_shape(
+				runner._routine_steps(name),
+				agent_settings.keys_of(frappe.db.get_value("Jarvis Routine", name, "agent")),
+			)
 		except step_registry.VagueSteps:
 			raise e
 		except frappe.ValidationError as shape:

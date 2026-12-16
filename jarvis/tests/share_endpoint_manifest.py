@@ -279,6 +279,15 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.agents.api_settings",
+	"The settings of one agent, owner only (access.may_edit), keyed by the agent name; no conversation lookup.",
+	"""
+    get_agent_settings
+    set_agent_settings
+    """,
+)
+
+_unrelated(
 	"jarvis.agents.api_memory",
 	"The session user's own memory row of one agent, keyed by agent and user (never an argument); no conversation lookup.",
 	"""

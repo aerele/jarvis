@@ -165,6 +165,9 @@ class JarvisUserAgent(NotRenamable, Document):
 
 		# Every ask this agent made or answered goes with it (the question and the answer are its work).
 		teamwork.delete_for_agent(self.name)
+		from jarvis.agents import agent_settings
+
+		agent_settings.delete_for_agent(self.name)
 		# A saved setup of the agent keeps its words but no longer names it (the link would block the delete).
 		# system context: the person deleting is the owner, checked above.
 		frappe.db.set_value("Jarvis Agent Setup", {"agent": self.name}, "agent", None, update_modified=False)

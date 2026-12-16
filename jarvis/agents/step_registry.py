@@ -253,6 +253,25 @@ STEPS: dict[str, StepSpec] = {
 			tools=("get_list", "create_doc"),
 		),
 		StepSpec(
+			"app.act",
+			"commit",
+			"Change an app",
+			_params(
+				("app", "action", "input_from"),
+				app=_STR,
+				action=_STR,
+				input_from=_STR,
+				values_from=_STR,
+				args=_OBJ,
+				args_from=_OBJ,
+				fields=_STRS,
+				bound=_STR,
+			),
+			"list",
+			writes=True,
+			tools=("call_connector",),
+		),
+		StepSpec(
 			"erp.send_email",
 			"commit",
 			"Send emails",
@@ -322,7 +341,9 @@ def check_steps(rows, *, agent: str, owner: str | None = None) -> None:
 	(``steps.app.check_agent``) and a fixed Warehouse or Company default of a write step is looked
 	up (``_check_link_defaults``), never at a run's start (the run checks it itself)."""
 	rows = ordered(rows)
-	check_shape(rows)
+	from jarvis.agents import agent_settings
+
+	check_shape(rows, agent_settings.keys_of(agent))
 	level, picked = _agent_level_and_tools(agent)
 	for n, row in enumerate(rows, start=1):
 		missing = [t for t in step_tools(row) if t not in picked]
@@ -332,6 +353,10 @@ def check_steps(rows, *, agent: str, owner: str | None = None) -> None:
 			from jarvis.agents.steps import app
 
 			app.check_agent(n, params_of(row), agent, owner)
+		if row.get("step") == "app.act":
+			from jarvis.agents.steps import app_act
+
+			app_act.check_agent(n, params_of(row), agent, owner)
 		# Only with an owner (the save and the switch-on): a run's own check (``runner``) has none.
 		if owner and (found := spec(row.get("step"))) is not None and found.writes:
 			_check_link_defaults(n, params_of(row) or {}, owner)
@@ -408,9 +433,11 @@ def _link_rows(wanted: list) -> dict:
 	return out
 
 
-def check_shape(rows) -> None:
+def check_shape(rows, settings=()) -> None:
 	"""Every check of ``check_steps`` that does not depend on the agent: what a routine says,
-	not who runs it. The migration patch uses it to find routines that need a clearer step."""
+	not who runs it. The migration patch uses it to find routines that need a clearer step.
+	``settings``: the keys of the settings the agent declares (``{{settings.x}}`` may name only
+	those)."""
 	rows = ordered(rows)
 	if len(rows) > MAX_STEPS:
 		frappe.throw(_("A routine can have at most {0} steps.").format(MAX_STEPS))
@@ -436,7 +463,7 @@ def check_shape(rows) -> None:
 		problems = checks.schema_errors(params, step.params_schema, "settings")
 		if problems:
 			frappe.throw(_("Step {0} has a wrong setting: {1}.").format(n, problems[0]))
-		placeholders.check(n, step.name, params)
+		placeholders.check(n, step.name, params, settings)
 		_check_refs(n, params, outs, step)
 		_check_step_specifics(n, step, params)
 		if step.name == "check.exists":
@@ -453,6 +480,10 @@ def check_shape(rows) -> None:
 			from jarvis.agents.steps import app
 
 			app.check_shape(n, params, rows[: n - 1])
+		if step.name == "app.act":
+			from jarvis.agents.steps import app_act
+
+			app_act.check_shape(n, params, rows[: n - 1])
 		if step.name == "file.read":
 			from jarvis.agents.steps import files
 
@@ -501,7 +532,7 @@ class VagueSteps(frappe.ValidationError):
 		super().__init__(_("This routine is not clear yet. {0}").format(" ".join(lines)))
 
 
-WRITE_STEPS = ("erp.create_draft", "erp.update", "erp.send_email", "erp.upsert")
+WRITE_STEPS = ("erp.create_draft", "erp.update", "erp.send_email", "erp.upsert", "app.act")
 FETCH_STEPS = ("erp.list", "erp.get")
 RETIRED = {
 	"gate.approval": (
@@ -550,6 +581,9 @@ class _Vague:
 		self.asks.append({"step": self.n, "missing": missing, "ask": text})
 
 	def run(self) -> None:
+		if self.step == "app.act":
+			self._act()
+			return
 		if not self._doctype_ok():
 			return
 		if not isinstance(self.source, str) or not self.source.strip():
@@ -591,6 +625,19 @@ class _Vague:
 		for f in fields:
 			if f != target_key and keys is not None and f not in keys:
 				self.ask("fields", _(ASK_NOT_GIVEN).format(self.n, f, found.get("label")))
+
+	def _act(self) -> None:
+		"""``app.act``: no record type; it needs the app, the action, its items and, for each argument
+		that names an address or a target, a fixed value or a field of the fetched records."""
+		from jarvis.agents.steps import app_act
+
+		source = self.params.get("input_from")
+		if isinstance(self.params.get("app"), str) and self.params["app"].strip() and (
+			not isinstance(source, str) or not source.strip()
+		):
+			self.ask("items", _(ASK_ITEMS).format(self.n, _("change an app for")))
+			return
+		app_act.vague(self, item_source(self.before, source) if isinstance(source, str) else {})
 
 	def _target(self, found: dict, param: str, missing: str) -> None:
 		"""A fixed record ``name`` or the field ``param`` of the fetched record that names it."""
@@ -898,7 +945,7 @@ def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 		fields = params.get("fields") or []
 		if not fields or any("*" in f for f in fields):
 			frappe.throw(_("Step {0} must list the fields it reads, by name.").format(n))
-	if step.writes and step.name != "erp.send_email":
+	if step.writes and step.name not in ("erp.send_email", "app.act"):
 		_check_written_fields(n, params)
 	words = params.get("template") or params.get("body_from") or params.get("review_drafts")
 	if step.name == "notify.owner" and not words:
@@ -1114,7 +1161,7 @@ def check_filled(rows) -> None:
 	value a write step sets passes the save checks again (plain, no < or >, not too long)."""
 	for row in ordered(rows):
 		step = spec(row.get("step"))
-		if step is not None and step.writes and step.name != "erp.send_email":
+		if step is not None and step.writes and step.name not in ("erp.send_email", "app.act"):
 			_check_written_fields(int(row.get("step_no") or 0), params_of(row) or {})
 
 

@@ -58,7 +58,7 @@ from frappe.utils import cint, now_datetime
 
 from jarvis.agents import access, door, error_words, outside_text, routine_ask, run_reply, step_registry
 from jarvis.agents import steps as S
-from jarvis.agents.steps import app, code, erp, files, flow, placeholders, plan, think, trial
+from jarvis.agents.steps import app, app_act, code, erp, files, flow, placeholders, plan, think, trial
 from jarvis.chat import txn, user_agents
 
 ROUTINE = "Jarvis Routine"
@@ -104,6 +104,7 @@ HANDLERS = {
 	"erp.update": erp.update,
 	"erp.send_email": erp.send_email,
 	"erp.upsert": erp.upsert,
+	"app.act": app_act.act,
 	"notify.owner": flow.notify_owner,
 }
 NOT_APPROVER = "Only the routine owner can approve this run."
@@ -280,8 +281,8 @@ def start(
 	step_rows = _routine_steps(routine)
 	step_registry.check_steps(step_rows, agent=row.agent)
 	_check_web_call_steps(trigger, step_rows)
-	# {{today}} and {{person.x}} are filled once, into the run's own copy (design 1f).
-	step_rows = placeholders.fill_run(step_rows, run_user)
+	# {{today}}, {{person.x}} and {{settings.x}} are filled once, into the run's own copy (design 1f).
+	step_rows = placeholders.fill_run(step_rows, run_user, row.agent)
 	step_registry.check_filled(step_rows)
 	receipt = _admit_and_count(routine, row.agent, run_user, trigger)
 	state = {
@@ -627,6 +628,12 @@ def _prepare(ctx: S.StepContext, params: dict) -> dict:
 	mail = _mail_lines(entries)
 	if mail and not ctx.test:
 		ask = True
+	# An app change (``app.act``) is made only after the owner's answer, unless the owner turned on
+	# "apps by itself" for this routine (``routine_store.set_apps_by_itself``): the broker grant skips
+	# the app's own per-call card, so this card is the only question the owner is asked.
+	if not ctx.test and any(e.get("tool") == "call_connector" for e in entries):
+		if not outside_text.by_itself(ctx.routine, ctx.state):
+			ask = True
 	asked = ask
 	if over and not ctx.test:
 		ask = True
@@ -867,6 +874,7 @@ def _persist_committed(ctx: S.StepContext) -> None:
 def _reload_committed(ctx: S.StepContext) -> None:
 	stored = _loads(frappe.db.get_value(RUN, ctx.run, "state_json")) or {}
 	ctx.state[S.COMMITTED_KEY] = list(stored.get(S.COMMITTED_KEY) or [])
+	ctx.state[S.SENDING_KEY] = list(stored.get(S.SENDING_KEY) or [])
 	# What the stored writes made, with the keys (1i-2): never a record of a write that is gone.
 	ctx.state[S.CHAIN_KEY] = dict(stored.get(S.CHAIN_KEY) or {})
 
@@ -912,6 +920,8 @@ def retry(run: str, by: str) -> str:
 		{
 			S.STEPS_KEY: rows,
 			S.COMMITTED_KEY: list(old.get(S.COMMITTED_KEY) or []),
+			# calls that were about to be made: unknown to a retry, never repeated (``steps.app_act``)
+			S.SENDING_KEY: list(old.get(S.SENDING_KEY) or []),
 			S.LIMITS_KEY: old.get(S.LIMITS_KEY) or {},
 			S.ORIGIN_KEY: old.get(S.ORIGIN_KEY) or run,
 			# the lineage of the outputs kept

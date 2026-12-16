@@ -37,6 +37,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 
 import frappe
 
@@ -323,6 +324,25 @@ def _gate(row, action: str) -> None:
 		raise _BrokerError(*denied)
 
 
+@contextmanager
+def granted_act(connector_key: str, action: str):
+	"""Inside this block a routine of an agent that "Can make changes" may use ``action`` of the
+	connector ``connector_key``, and nothing else. Only ``steps.app_act`` opens it, around its one
+	call (the routine's own change step, after the owner's card or the routine's own say-so);
+	every other call in a routine still gets "A routine can only read". The grant is the exact
+	pair and is taken away when the block ends, however it ends."""
+	previous = frappe.flags.get("app_act_grant")
+	frappe.flags.app_act_grant = (connector_key, action)
+	try:
+		yield
+	finally:
+		frappe.flags.app_act_grant = previous
+
+
+def _app_act_granted(row, action: str) -> bool:
+	return frappe.flags.get("app_act_grant") == (row.get("key"), action)
+
+
 def is_safe_read(row, action: str) -> bool:
 	"""The one safe-read rule (also ``jarvis.api._connector_call_is_safe_read``): the
 	resolved row has a child row for ``action`` that is allowed, read only and not
@@ -382,6 +402,8 @@ def _agent_action_denial(
 		if is_safe_read(row, action):
 			return None
 		if level == user_agents.LEVEL_CHANGE and not routine and not channel:
+			return None
+		if level == user_agents.LEVEL_CHANGE and routine and not channel and _app_act_granted(row, action):
 			return None
 		if channel:
 			return ("action_needs_web", user_agents.TELEGRAM_READ_ONLY)

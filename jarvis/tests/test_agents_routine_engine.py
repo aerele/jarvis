@@ -380,7 +380,7 @@ class TestPlaceholders(EngineCase):
 			"{{todya}}": "does not know",
 			"{{person.password}}": "does not know",
 			"{{ask.threshold}}": "still has the question",
-			"{{settings.pack_size}}": "has no settings",
+			"{{settings.pack_size}}": "has no setting with that name",
 		}
 		for text, words in cases.items():
 			with self.subTest(text=text), self.assertRaisesRegex(frappe.ValidationError, words):

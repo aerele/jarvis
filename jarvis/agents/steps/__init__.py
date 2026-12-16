@@ -39,6 +39,10 @@ NOTES_KEY = "__notes__"
 # A finished test run's own closing line ("Nothing to change."), kept for its note
 # (``runner.test_line``): a test stores no error.
 CLOSING_KEY = "__closing__"
+# Items of an ``app.act`` step whose call was about to be made: ``["<step>:<item>"]``. Written and
+# committed BEFORE the call. A key here that is not in ``COMMITTED_KEY`` is "unknown" (a crash, or an
+# answer that does not say whether the app did it): reported and never repeated, also by a retry.
+SENDING_KEY = "__sending__"
 # Lineage of derived outputs: ``{ref: [[[fetched ref, index], ...] per item]}``.
 SOURCES_KEY = "__sources__"
 # Records a lookup step read for each item (``code.method`` with ``records_of``):
@@ -58,6 +62,7 @@ START_KEY = "__start__"
 META_KEYS = (
 	STEPS_KEY,
 	COMMITTED_KEY,
+	SENDING_KEY,
 	APPROVER_KEY,
 	ORIGIN_KEY,
 	LIMITS_KEY,

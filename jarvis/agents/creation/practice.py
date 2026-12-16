@@ -22,7 +22,7 @@ TEXT_CAP = 300
 MAIL_CAP = 5000
 COMPARE_CAP = 10
 NEVER_ALWAYS = "Submit, pay, post or file anything without your approval"
-WRITE_STEPS = {"erp.send_email": "stopped before send", "erp.create_draft": "stopped before saving"}
+WRITE_STEPS = {"erp.send_email": "stopped before send", "erp.create_draft": "stopped before saving", "app.act": "stopped before the app change"}
 FAILED_STATUSES = ("failed", "stopped")
 STEP_STATE = {"ok": "ok", "error": "wrong"}
 

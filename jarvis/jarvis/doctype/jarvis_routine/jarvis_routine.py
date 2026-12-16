@@ -289,11 +289,29 @@ class JarvisRoutine(NotRenamable, Document):
 			and not switching_on
 			and _steps_of(before) == _steps_of(self)
 		):
+			self._bind_app_acts(force=False)
 			return
 		step_registry.check_steps(
 			[row.as_dict() for row in self.steps or []], agent=self.agent, owner=self.routine_owner
 		)
+		self._bind_app_acts(force=True)
 		self.needs_fix = None
+
+	def _bind_app_acts(self, force: bool) -> None:
+		"""Each ``app.act`` step keeps which connection it was saved with (``bound``, written here,
+		never by the person): a run stops when the connection is another one now (design 6.2, "account
+		changed"). Set again whenever the steps are saved or switched on; a step with none gets one."""
+		from jarvis.agents.steps import app_act
+
+		for row in self.steps or []:
+			if row.step != "app.act":
+				continue
+			params = _parsed(row.params_json)
+			if not isinstance(params, dict) or (params.get("bound") and not force):
+				continue
+			value = app_act.stamp(self.routine_owner, params.get("app"))
+			if value and params.get("bound") != value:
+				row.params_json = json.dumps({**params, "bound": value}, sort_keys=True)
 
 
 # Start columns; an empty one and a missing one are the same (see ``_behaviour_of``).
