@@ -133,6 +133,7 @@ AGENT_RULES = (
 	),
 	Rule(("sync_status", "sync_error", "sync_error_message", "synced_at"), STRIP),
 	Rule(("work_parts", "needs_practice", "practice_json"), STRIP),  # the maker's own work parts and practice; a made agent practises again
+	Rule(("suggested_routines", "routine_suggestion_state"), STRIP),  # the maker's own routine ideas; a made agent gets its own
 	Rule(
 		(
 			"schedule_enabled",
