@@ -7,8 +7,9 @@ import ReplyActionRow from "@/components/chat/ReplyActionRow.vue";
 vi.mock("frappe-ui", () => ({
 	Button: {
 		inheritAttrs: false,
-		props: ["variant", "disabled"],
-		template: '<button v-bind="$attrs" :disabled="disabled"><slot name="icon" /></button>',
+		// Like the real Button: aria-label comes from the label prop (see ReplyActionRow.realButton.spec.js).
+		props: ["variant", "disabled", "label"],
+		template: '<button v-bind="$attrs" :aria-label="label" :disabled="disabled"><slot name="icon" /></button>',
 	},
 	Tooltip: { props: ["text"], template: "<span><slot /></span>" },
 }));
