@@ -103,8 +103,16 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 	returns a small status dict. Never raises out (a prepare crash must not kill the
 	pump hop; the deadline watchdog reclaims a stuck ``preparing`` turn)."""
 	from jarvis.chat.collaboration import is_collaborative
+	from jarvis.chat.new_chat_warmup import is_warming
 
-	if is_collaborative(frappe.db.get_value(TURN, run_id, "conversation")):
+	conversation_id = frappe.db.get_value(TURN, run_id, "conversation")
+	if is_warming(conversation_id):
+		# A first message sent mid warm-up: leave the turn unclaimed. The pump offers a
+		# still-queued turn again every slice, and the next offer runs in a fresh
+		# transaction that sees the warm session's key, so no twin session is minted.
+		# Not a sleep: jarvis_chat has one worker for every user's prepare and finalize.
+		return {"ok": True, "skipped": "warming"}
+	if is_collaborative(conversation_id):
 		from jarvis.chat.collaboration_workers import prepare_shared
 
 		return prepare_shared(run_id, relay_target_id)

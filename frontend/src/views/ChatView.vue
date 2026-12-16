@@ -251,6 +251,10 @@
 			     art on a layer above. Every other day takes the normal layout below. -->
 			<!-- Agent thread with no messages: the agent's own greeting, never the generic welcome
 			     (Agents UX). Static; its suggestions fill the composer. -->
+			<!-- New-chat warm-up: the server is warming this chat's agent session. -->
+			<div v-else-if="showWelcome && (warmupLoader || warmupPending)" class="jv-welcome-scroll">
+				<NewChatLoader v-if="warmupLoader" :slow="warmupSlow" :done="warmupFinishing" />
+			</div>
 			<div v-else-if="showWelcome && agentMode" class="jv-welcome-scroll">
 				<div class="jv-welcome-col">
 					<AgentGreeting
@@ -4016,6 +4020,8 @@ import HolidayStage from "@/components/holiday/HolidayStage.vue";
 import { holidayTouch } from "@/holidayTouch";
 import { stageEligible, withFestiveCard } from "@/lib/holidayStage";
 import WelcomeStarters from "@/components/chat/WelcomeStarters.vue";
+import NewChatLoader from "@/components/NewChatLoader.vue";
+import { useNewChatWarmup } from "@/composables/useNewChatWarmup";
 import DraftPreview from "@/components/doc/DraftPreview.vue";
 import SafetyConfirm from "@/components/chat/SafetyConfirm.vue";
 import DraftReviewPanel from "@/components/chat/DraftReviewPanel.vue";
@@ -4320,6 +4326,15 @@ watch(
 const store = useShellStore();
 
 const currentId = ref(null);
+// New-chat warm-up: loader + composer lock while the server warms a fresh chat.
+const warmup = useNewChatWarmup(currentId);
+const {
+	pending: warmupPending,
+	showLoader: warmupLoader,
+	locked: warmupLocked,
+	slow: warmupSlow,
+	finishing: warmupFinishing,
+} = warmup;
 // Receipt next-step controls are scoped to the conversation view. Declare their
 // state with the other view identity state so the synchronous switch fence can
 // clear it before any old async continuation settles.
@@ -6727,6 +6742,8 @@ const headerSub = computed(() => {
 const canSend = computed(
 	() =>
 		!booting.value &&
+		// New chat still warming: typing is fine, Send waits for the session.
+		!warmupLocked.value &&
 		(input.value.trim().length > 0 || pendingFiles.value.length > 0 || !!armedSkill.value) &&
 		!sending.value &&
 		// A compaction (auto mid-turn, or one we started) must never race a turn
@@ -7004,6 +7021,8 @@ const composerPlaceholder = computed(() =>
 		? "You can no longer use this agent."
 		: booting.value
 		? "Loading conversation…"
+		: warmupLocked.value
+		? "Getting ready… you can start typing"
 		: compacting.value
 		? "Compacting this chat, try again in a moment"
 		: triggerMode.value
@@ -11451,6 +11470,7 @@ async function newChat() {
 	// take scope to the real id via the shared promotion helper so the text follows the conversation
 	// and a later send can release the records by the real scope instead of stranding them (R2-2/R3-2).
 	if (currentId.value) _promoteNewChatScope(currentId.value);
+	if (currentId.value) warmup.begin(currentId.value);
 	resetAutoModeFor(true);
 	messages.value = [];
 	// A brand-new chat is not in the recent list and loadConversation does not
@@ -11914,6 +11934,8 @@ function flushHeld() {
 async function send(textArg, resendAck) {
 	// Restoration must choose the destination before a send captures its conversation scope.
 	if (booting.value) return;
+	// Covers Enter too: onKey calls send() directly, past canSend.
+	if (warmupLocked.value) return;
 	// A reply is running and the person typed more: hold it until the reply ends.
 	if (busy.value && typeof textArg !== "string" && !textArg?.retryBubble && canSteer.value) {
 		return holdMessage();
@@ -13494,6 +13516,7 @@ const voiceBusyCount = computed(
 // lies about what it will do reads as broken, which is the one thing this feature's copy is
 // careful about everywhere else.
 const voiceSendBlockReason = computed(() => {
+	if (warmupLocked.value) return "Getting ready. Send unlocks in a few seconds.";
 	if (micState.value === "recording")
 		return "Stop the dictation first. Its words are still coming.";
 	if (voiceBusyCount.value > 0)
