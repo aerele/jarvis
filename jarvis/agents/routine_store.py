@@ -50,6 +50,7 @@ def save_routine(
 	name: str | None = None,
 	seen: str | None = None,
 	switch_off: bool = False,
+	slots_open: bool = False,
 ) -> str:
 	"""Insert a routine for ``owner``, or update the routine ``name``; return its name.
 
@@ -60,7 +61,11 @@ def save_routine(
 
 	For a confirmed update (internal callers only, never from tool input): ``seen`` is the
 	routine's ``modified`` the card showed, compared again with the row locked; ``switch_off``
-	saves it off in the same write, so it cannot be switched on between a check and the save."""
+	saves it off in the same write, so it cannot be switched on between a check and the save.
+
+	``slots_open`` (internal, a NEW routine only: a routine made from a template whose agent step
+	has no agent yet): the steps are not checked on this first save, so the routine can be kept off
+	with its agent step empty. Switching it on checks every step, as always."""
 	fields = {k: v for k, v in (values or {}).items() if k not in _NOT_SETTABLE}
 	if name:
 		doc = _owned(name, owner, for_update=seen is not None or switch_off)
@@ -73,6 +78,8 @@ def save_routine(
 		check_room(fields.get("agent"), owner)
 		doc = frappe.new_doc("Jarvis Routine")
 		doc.update(fields)
+		if slots_open:
+			doc.flags.template_slots_open = True
 		doc.routine_owner = owner
 	doc.owner = owner
 	doc.flags.from_agents_api = True

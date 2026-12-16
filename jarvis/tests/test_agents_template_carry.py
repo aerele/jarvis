@@ -1,0 +1,359 @@
+"""Template carry: a template carries what a use case needs (stack pins, teammate slots, the
+settings its routines read, agent steps as slots) and a make puts each in place for the person who
+uses it, never more than that person could set by hand.
+
+Each test names the break it catches. Nothing is committed."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import frappe
+
+from jarvis.agents import agent_settings, routine_store
+from jarvis.agents.site_templates import api, carry, sharing, shipped, store, strip
+from jarvis.agents.stacks import pins
+from jarvis.agents.stacks import store as stack_store
+from jarvis.chat.actions_api import confirm_tool
+from jarvis.tests import test_agents_shipped_templates as shipped_base
+from jarvis.tests import test_agents_templates_store as base
+from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
+from jarvis.tests.test_agents_builder_templates import NOTIFY_STEP, TemplateSaveCase
+from jarvis.tests.test_agents_stacks import VALUES as STACK_VALUES
+
+TEMPLATE = sharing.TEMPLATE
+ROUTINE = "Jarvis Routine"
+ASK_TEXT = "Which of these notes matter most?"
+TASK_TEXT = "Write a short summary of the notes."
+
+
+def _step(no: int, step: str, params: dict, out: str = "") -> dict:
+	return {"step_no": no, "step": step, "out": out, "params_json": json.dumps(params)}
+
+
+class CarryCase(TemplateSaveCase):
+	"""OWNER's agent A has a teammate B, one pinned site stack, one setting ``word`` (answered secretword)
+	and a routine: list notes (limit = the setting), ask B a question, task A itself, tell the owner."""
+
+	def setUp(self):
+		super().setUp()
+		self.helper = self.make_agent(OWNER, agent_name="Notes helper", enabled=1)
+		frappe.db.set_value(
+			DOCTYPE,
+			self.agent.name,
+			{"teammates_json": json.dumps([self.helper.name]), "computer": 1, "computer_in_routines": 1},
+		)
+		frappe.clear_document_cache(DOCTYPE, self.agent.name)
+		agent_settings.declare(
+			self.agent.name,
+			[{"key": "word", "label": "Word to look for", "type": "text", "default": "invoice"}],
+		)
+		agent_settings.set_values(self.agent.name, {"word": "secretword"}, OWNER)
+		# The base case made one routine of its own; this case saves only its own.
+		frappe.db.delete("Jarvis Routine Step", {"parent": self.routine_name})
+		frappe.db.delete(ROUTINE, {"name": self.routine_name})
+		self.routine_name = self.carry_routine()
+
+	def carry_routine(self) -> str:
+		rows = [
+			_step(
+				1,
+				"erp.list",
+				{"doctype": "Note", "fields": ["name"], "filters": {"title": ["like", "{{settings.word}}%"]}},
+				"n",
+			),
+			_step(2, "agent.ask", {"agent": self.helper.name, "question": ASK_TEXT, "input_from": "n"}, "pick"),
+			_step(
+				3,
+				"agent.task",
+				{"agent": self.agent.name, "task": TASK_TEXT, "input_from": "n", "allow_computer": True},
+				"summary",
+			),
+			dict(NOTIFY_STEP, step_no=4),
+		]
+		name = routine_store.save_routine({"agent": self.agent.name, "title": "Notes review", "steps": rows}, owner=OWNER)
+		self.finish_run(name)
+		return name
+
+	def stack(self, owner: str = OWNER, with_user: str | None = OTHER, **values):
+		with _as(owner):
+			doc = stack_store.save(owner, {**STACK_VALUES, **values})
+			stack_store.publish(owner, doc.name, "minor")
+		if with_user:
+			with _as(owner):
+				stack_store.set_access(
+					owner, doc.name, "Shared", [{"principal_type": "User", "principal": with_user}]
+				)
+		return doc
+
+	def pin(self, stack) -> None:
+		with _as(OWNER):
+			pins.add(OWNER, self.agent.name, stack.name)
+
+	def saved_template(self):
+		row = self.save_now(questions=[])
+		with _as(OWNER):
+			store.set_access(OWNER, row.name, sharing.SHARED, [{"principal_type": "User", "principal": OTHER}])
+		return row
+
+	def slot_key(self, row) -> str:
+		[slot] = [s for s in json.loads(row.snapshot_json)["agent"]["teammates"]]
+		return slot["slot"]
+
+	def make_as_other(self, row, *, slot_answer=None, name: str = "Made notes") -> dict:
+		answers = {"word": "alpha"}
+		if slot_answer is not None:
+			answers["slot_" + self.slot_key(row)] = slot_answer
+		args = {"agent_name": name, "template": {"use": row.template_id, "answers": answers}}
+		_card, _sealed, token = self.parked("save_agent", args, user=OTHER)
+		with _as(OTHER):
+			out = confirm_tool(token)
+		self.assertTrue(out["ok"], out)
+		return out
+
+	def made(self, name: str = "Made notes"):
+		agent = frappe.db.get_value(DOCTYPE, {"owner": OTHER, "agent_name": name}, "*", as_dict=True)
+		routines = frappe.get_all(  # test read
+			ROUTINE, filters={"agent": agent.name}, fields=["name", "enabled", "needs_fix", "ask_first", "apps_by_itself"]
+		)
+		return agent, routines
+
+	def step_params(self, routine: str, step_no: int) -> dict:
+		raw = frappe.db.get_value("Jarvis Routine Step", {"parent": routine, "step_no": step_no}, "params_json")
+		return json.loads(raw)
+
+
+class TestSaveCarries(CarryCase):
+	def test_the_snapshot_holds_slots_stacks_and_settings_and_no_row_name(self):
+		# Catches: a template that still drops its stacks, teammates or settings, or leaks a row name.
+		stack = self.stack()
+		self.pin(stack)
+		row = self.saved_template()
+		snapshot = json.loads(row.snapshot_json)
+		agent = snapshot["agent"]
+		self.assertEqual(agent["stacks"], [{"id": stack.stack_id, "version": "1.0.0"}])
+		self.assertEqual(
+			agent["teammates"], [{"slot": "notes_helper", "role": "Notes helper", "team": True}]
+		)
+		self.assertEqual(agent["can_be_asked"], 1)
+		steps = {s["step"]: s["params"] for s in snapshot["routines"][0]["steps"]}
+		self.assertEqual(steps["agent.ask"]["agent"], "slot:notes_helper")
+		self.assertEqual(steps["agent.task"]["agent"], "slot:self")
+		[setting] = [q for q in snapshot["questions"] if q["key"] == "word"]
+		self.assertEqual((setting["setting"], setting["default"], setting["type"]), (True, "invoice", "text"))
+		text = json.dumps(snapshot)
+		self.assertNotIn("value", setting, "the owner's own answer never travels")
+		self.assertNotIn("secretword", text)
+		for private in (self.agent.name, self.helper.name, self.agent.agent_id, self.helper.agent_id, stack.name):
+			if private != stack.stack_id:
+				self.assertNotIn(private, text)
+
+	def test_a_step_that_names_an_agent_row_is_refused(self):
+		# Catches: a hand-edited or old template that carries another person's agent row name.
+		row = self.saved_template()
+		snapshot = json.loads(row.snapshot_json)
+		snapshot["routines"][0]["steps"][1]["params"]["agent"] = self.helper.name
+		with self.assertRaises(frappe.ValidationError):
+			store.check_snapshot(snapshot, "Notes watch", "x")
+
+	def test_slots_count_toward_the_question_cap(self):
+		# Catches: questions plus slots passing the cap of 5 install questions.
+		row = self.saved_template()
+		snapshot = json.loads(row.snapshot_json)
+		snapshot["questions"] = [
+			{"key": f"q{n}", "text": f"Question {n}?", "type": "text", "default": f"word{n}", "setting": True}
+			for n in range(5)
+		]
+		with self.assertRaises(frappe.ValidationError):
+			store.check_snapshot(snapshot, "Notes watch", "x")
+
+
+class TestInstall(CarryCase):
+	def test_round_trip_installs_a_working_agent_for_another_person(self):
+		# Catches: any carried part (stack, teammate, setting, agent steps) missing after the make.
+		stack = self.stack(
+			settings=[{"key": "tone", "label": "Tone", "type": "text", "default": "polite"}]
+		)
+		self.pin(stack)
+		row = self.saved_template()
+		mine = self.make_agent(OTHER, agent_name="Other reader", enabled=1)
+		self.make_as_other(row, slot_answer="Other reader")
+		agent, routines = self.made()
+		self.assertEqual(json.loads(agent.teammates_json), [mine.name])
+		self.assertEqual(
+			[(p.stack_id, p.version) for p in pins.pins_by_agent([agent.name])[agent.name]],
+			[(stack.stack_id, "1.0.0")],
+		)
+		declared = {s["key"]: s for s in agent_settings.declared(agent.name)}
+		self.assertEqual(set(declared), {"word", "tone"})
+		self.assertEqual(declared["word"]["value"], "alpha")
+		[routine] = routines
+		self.assertEqual(routine.enabled, 0)
+		self.assertFalse(routine.needs_fix)
+		self.assertEqual(self.step_params(routine.name, 2)["agent"], mine.name)
+		self.assertEqual(self.step_params(routine.name, 3)["agent"], agent.name)
+		self.assertNotIn(self.helper.name, json.dumps(self.step_params(routine.name, 2)))
+
+	def test_an_unfilled_slot_leaves_the_routine_off_with_a_plain_note(self):
+		# Catches: an unresolved slot failing the install, or a routine that could run with no agent.
+		row = self.saved_template()
+		self.make_agent(OTHER, agent_name="Other reader", enabled=1)
+		out = self.make_as_other(row, slot_answer=carry.NO_ONE)
+		agent, [routine] = self.made()
+		self.assertEqual(routine.enabled, 0)
+		self.assertIn("needs one of your agents", routine.needs_fix)
+		self.assertEqual(self.step_params(routine.name, 2)["agent"], "")
+		self.assertFalse(agent.teammates_json)
+		self.assertTrue(any("Routine 1 is off" in n for n in out["data"]["notes"]))
+		with self.assertRaises(frappe.ValidationError), _as(OTHER):
+			routine_store.set_enabled(routine.name, True, owner=OTHER)
+
+	def test_a_person_with_no_agent_to_offer_installs_with_the_slot_empty(self):
+		# Catches: a slot question nobody can answer blocking the install.
+		row = self.saved_template()
+		out = self.make_as_other(row)
+		agent, [routine] = self.made()
+		self.assertTrue(routine.needs_fix)
+		self.assertFalse(agent.teammates_json)
+		self.assertTrue(out["data"]["notes"])
+
+	def test_dangerous_switches_arrive_off(self):
+		# Catches: the computer, a step's computer switch or apps-by-itself riding in on a template.
+		row = self.saved_template()
+		self.make_as_other(row)
+		agent, [routine] = self.made()
+		self.assertEqual((agent.computer, agent.computer_in_routines, agent.allow_shell), (0, 0, 0))
+		self.assertEqual(routine.apps_by_itself, 0)
+		self.assertEqual(routine.ask_first, 1)
+		self.assertFalse(self.step_params(routine.name, 3).get("allow_computer"))
+
+	def test_a_slot_offers_only_the_persons_own_agents_that_may_be_asked(self):
+		# Catches: a slot filled with an agent that may not be asked, or that is not the person's.
+		blocked = self.make_agent(OTHER, agent_name="Closed one", enabled=1, can_be_asked=0)
+		open_one = self.make_agent(OWNER, agent_name="Owner only", enabled=1)
+		slots = [{"slot": "notes_helper", "role": "Notes helper", "team": True}]
+		found = carry.slot_agents(OTHER, slots)
+		self.assertEqual(found, {"notes_helper": {}})
+		self.make_agent(OTHER, agent_name="Open one", enabled=1)
+		self.assertEqual(set(carry.slot_agents(OTHER, slots)["notes_helper"]), {"Open one"})
+		self.assertNotIn(open_one.name, json.dumps(carry.slot_agents(OTHER, slots)))
+		self.assertNotIn(blocked.name, json.dumps(carry.slot_agents(OTHER, slots)))
+		# An answer that is not on the offered list fills nothing.
+		self.assertEqual(
+			carry.slot_rows(slots, {"notes_helper": {"Open one": "x"}}, {"slot_notes_helper": "Owner only"}),
+			{"notes_helper": None},
+		)
+
+
+class TestStacks(CarryCase):
+	def test_a_stack_the_installer_cannot_see_is_left_out_and_the_install_goes_on(self):
+		# Catches: a private stack reaching another person, or a missing stack failing the install.
+		stack = self.stack(with_user=None)
+		self.pin(stack)
+		row = self.saved_template()
+		out = self.make_as_other(row)
+		agent, _routines = self.made()
+		self.assertEqual(pins.pins_by_agent([agent.name]), {})
+		self.assertTrue(any("stack(s) of the template were left out" in n for n in out["data"]["notes"]))
+
+	def test_a_version_that_is_gone_takes_the_newest_compatible_one(self):
+		# Catches: a carried version that no longer exists failing, or an incompatible one being pinned.
+		stack = self.stack()
+		with _as(OWNER):
+			stack_store.save(OWNER, {"description": "Polite wording for reminders. Use when one is drafted."}, stack.name)
+			stack_store.publish(OWNER, stack.name, "minor")  # 1.1.0
+		for carried, expected in (("1.0.5", "1.1.0"), ("0.9.0", None), ("1.0.0", "1.0.0")):
+			plan, left = carry.stack_plan(OTHER, [{"id": stack.stack_id, "version": carried}], False)
+			self.assertEqual([p["version"] for p in plan], [expected] if expected else [], carried)
+			self.assertEqual(left, 0 if expected else 1)
+
+	def test_a_shipped_template_carries_aerele_stacks_only(self):
+		# Catches: a site stack of one person riding in a template every site imports.
+		plan, left = carry.stack_plan(OTHER, [{"id": "site.collections-tone", "version": "1.0.0"}], True)
+		self.assertEqual((plan, left), ([], 1))
+
+
+class TestShippedFolders(shipped_base.ShippedCase):
+	def setUp(self):
+		super().setUp()
+		self.content = Path(tempfile.mkdtemp(prefix="content-templates-"))
+		self._start(patch("jarvis.agents.content_bundle.templates_dir", return_value=self.content))
+
+	def put(self, data: dict, **change) -> Path:
+		data = {**data, **change}
+		path = self.content / f"{data['template_id'].split('.', 1)[1]}.json"
+		path.write_text(shipped.file_text(data), encoding="utf-8")
+		return path
+
+	def test_files_come_from_the_app_folder_and_the_content_folder(self):
+		# Catches: the content repo folder ignored, or the app folder dropped once it is set.
+		_doc, data = self.exported()
+		self.write(data)
+		other = {**data, "template_id": "aerele.second"}
+		self.put(other)
+		counts = shipped.sync_shipped()
+		self.assertEqual((counts["imported"], counts["skipped"]), (2, 0))
+		self.assertTrue(self.row("aerele.collections-watch"))
+		self.assertTrue(self.row("aerele.second"))
+
+	def test_the_content_copy_wins_for_the_same_id(self):
+		# Catches: the older app copy shadowing the content repo's newer one.
+		_doc, data = self.exported()
+		self.write(data, None)
+		self.put(data, summary="From the content repo.")
+		shipped.sync_shipped()
+		self.assertEqual(self.row("aerele.collections-watch").summary, "From the content repo.")
+
+	def test_a_bad_content_file_is_skipped_and_logged(self):
+		# Catches: an edited content file importing, or one bad file stopping the others.
+		_doc, data = self.exported()
+		self.put(data, checksum="0" * 64)
+		good = {**data, "template_id": "aerele.good-one"}
+		self.put(good)
+		with patch("frappe.log_error") as log:
+			counts = shipped.sync_shipped()
+		self.assertEqual((counts["imported"], counts["skipped"]), (1, 1))
+		self.assertIsNone(self.row("aerele.collections-watch"))
+		self.assertEqual(self.skipped_titles(log), [shipped.SKIPPED])
+
+	def test_a_shipped_file_with_a_site_stack_is_skipped(self):
+		# Catches: a site stack inside a shipped file passing the import.
+		_doc, data = self.exported()
+		snapshot = json.loads(json.dumps(data["snapshot"]))
+		snapshot["agent"]["stacks"] = [{"id": "site.collections-tone", "version": "1.0.0"}]
+		data = {**data, "snapshot": snapshot, "checksum": store.checksum(snapshot)}
+		self.put(data)
+		with patch("frappe.log_error"):
+			counts = shipped.sync_shipped()
+		self.assertEqual((counts["imported"], counts["skipped"]), (0, 1))
+
+	def test_restore_finds_a_content_file(self):
+		# Catches: restore reading only the app folder, so a taken-down content template never returns.
+		_doc, data = self.exported()
+		self.put(data)
+		shipped.sync_shipped()
+		row = self.row("aerele.collections-watch")
+		with _as(base.SM_USER):
+			api.remove_template(row.name)
+		self.assertIn("aerele.collections-watch", shipped.removed_ids())
+		with _as(base.SM_USER):
+			out = api.restore_shipped_template("aerele.collections-watch")
+		self.assertEqual(out["data"]["result"], "imported")
+
+
+class TestStripSlots(CarryCase):
+	def test_slot_keys_are_their_own_and_never_the_row(self):
+		# Catches: two agents with the same name getting one slot, or a slot named by the row.
+		used = set()
+		keys = []
+		for text in ("Notes helper", "Notes helper", "123", "Ünïcode agent", ""):
+			key = strip.slot_key(text, used)
+			used.add(key)
+			keys.append(key)
+		self.assertEqual(len(set(keys)), len(keys))
+		for key in keys:
+			self.assertRegex(key, strip.SLOT_KEY_RE.pattern)
+			self.assertNotEqual(key, strip.SLOT_SELF)

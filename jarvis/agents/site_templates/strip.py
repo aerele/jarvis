@@ -35,7 +35,7 @@ from frappe.query_builder import Case, Order
 from frappe.utils import cint, flt
 
 from jarvis.agents import contract, date_forms, step_registry
-from jarvis.agents.stacks import lint
+from jarvis.agents.stacks import lint, model, semver
 
 AGENT = "Jarvis User Agent"
 ROUTINE = "Jarvis Routine"
@@ -70,7 +70,17 @@ class Rule:
 
 
 EMAIL_LEFT_OUT = "Email is left out. Switch it on in the agent's settings."
-TEAMMATES_LEFT_OUT = "Teammates are left out. Add them in the agent's settings."
+TEAMMATES_AS_SLOTS = "Teammates travel as roles ({count}), never as agents. Whoever uses the template picks who fills each."
+STEPS_AGENT_LEFT_OUT = "A step names an agent that cannot be carried. It is left empty."
+SLOT_SELF = "self"
+SLOT_PREFIX = "slot:"
+MAX_SLOTS = 5
+MAX_ROLE = 80
+SLOT_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,29}$")
+SLOT_REF_RE = re.compile(r"^slot:([a-z][a-z0-9_]{0,29})$")
+# The steps whose ``agent`` setting names one of the person's agents (a row name on a site).
+AGENT_STEPS = ("agent.task", "agent.ask")
+MAX_STACKS = 6
 
 # --------------------------------------------------------------------------- #
 # the strip table (design 3c), one tuple per row
@@ -94,14 +104,19 @@ AGENT_RULES = (
 	# account). At make, dropped with a Connect line when the installer cannot use it (S3).
 	Rule(("connector_actions",), KEEP),
 	Rule(("money_cap",), ASK),
-	# Teamwork: the list names the sharer's own agents, so it never travels (a template suggests
-	# teammates by role, never by name). The installer's agent starts at the defaults: "Only these",
-	# an empty list, and "Can be asked" on.
-	Rule(("teammates_mode", "teammates_json", "can_be_asked"), STRIP, TEAMMATES_LEFT_OUT, ("teammates_json",)),
+	# Teamwork: the list names the sharer's own agents, so it never travels by name. It becomes
+	# SLOTS (a role word and a flag, ``agent.teammates``); the installer fills each slot with one of
+	# their OWN agents, or leaves it empty. The mode is never carried (the installer's agent starts
+	# at "Only these"); "Can be asked" is carried and only ever set on the new agent itself.
+	Rule(("teammates_mode",), STRIP),
+	Rule(("teammates_json",), KEEP),
+	Rule(("can_be_asked",), KEEP),
 	Rule(("own_skills",), KEEP),  # name, description, body; ``copied_from`` is left out
 	Rule(("skills_json",), STRIP),
-	# A count only (F6): ``stripped`` is shown to every sharee, so it never names a stack.
-	Rule(("stack_pins",), STRIP, "Stacks are left out ({stacks}). Add them again on the new agent."),
+	# Carried as ``{id, version}`` (``agent.stacks``): the stack's id and the version the maker
+	# used, never a row name. At make each is pinned again when the installer may use it. A count
+	# only (F6): ``stripped`` is shown to every sharee, so it never names a stack.
+	Rule(("stack_pins",), KEEP),
 	Rule(
 		("test_questions",),
 		STRIP,
@@ -225,7 +240,12 @@ AGENT_KEYS = (
 	"apps",
 	"tools",
 	"connector_actions",
+	"stacks",
+	"teammates",
+	"can_be_asked",
 )
+STACK_KEYS = ("id", "version")
+TEAMMATE_KEYS = ("slot", "role", "team")
 SKILL_KEYS = ("name", "description", "body")
 CONNECTOR_ACTION_KEYS = ("app", "action")
 ROUTINE_KEYS = ("key", "title", "ask_first", "max_items", "max_model_calls", "trigger", "steps")
@@ -340,6 +360,9 @@ SHAPES = {
 	("agent", "tools", "*"): _re(TOOL_RE),
 	("agent", "connector_actions", "*", "app"): _re(APP_KEY_RE),
 	("agent", "connector_actions", "*", "action"): _re(ACTION_RE),
+	("agent", "stacks", "*", "id"): lambda v: bool(model.split_id(v)),
+	("agent", "stacks", "*", "version"): lambda v: semver.is_version(v) or semver.is_range(v),
+	("agent", "teammates", "*", "slot"): _re(SLOT_KEY_RE),
 	("routines", "*", "key"): _re(ROUTINE_KEY_RE),
 	("routines", "*", "trigger", "type"): lambda v: v in TRIGGER_KINDS,
 	("routines", "*", "trigger", "timezone"): is_timezone,
@@ -375,6 +398,12 @@ class Built:
 	stripped: list[str] = field(default_factory=list)
 	candidates: list[dict] = field(default_factory=list)
 	problems: list[dict] = field(default_factory=list)
+	# The agent slots (design 6 teammates): ``{row name: slot key}`` of the maker's agent
+	# itself (``self``), its teammates and every agent a step names; ``{slot key: role}``; and the
+	# slots that are teammates (the rest are named by a step only).
+	slot_of: dict = field(default_factory=dict)
+	roles: dict = field(default_factory=dict)
+	team: set = field(default_factory=set)
 
 
 # --------------------------------------------------------------------------- #
@@ -385,13 +414,64 @@ def build(agent: str, user: str, routines: list[str] | tuple = ()) -> Built:
 	order), owned by ``user``. The caller has checked that ``user`` owns the agent."""
 	doc = frappe.get_cached_doc(AGENT, agent)
 	out = Built(snapshot={"format": FORMAT})
+	rows = read_routines(agent, user, routines)
+	find_slots(doc, user, rows, out)
 	agent_part, skills = strip_agent(doc, out)
 	out.snapshot.update({"agent": agent_part, "skills": skills, "routines": [], "questions": []})
-	rows = read_routines(agent, user, routines)
 	for n, row in enumerate(rows, start=1):
 		out.snapshot["routines"].append(strip_routine(row, f"r{n}", out))
 	out.problems = problems_of(out.snapshot)
 	return out
+
+
+def find_slots(doc, user: str, rows: list, out: Built) -> None:
+	"""Fill ``out.slot_of`` / ``roles`` / ``team``: the maker's agent is ``self``; each teammate and
+	each other agent a step names gets a slot named from the agent's own name (never its row name).
+	Only the person's own agents get one; any other name is left out (``strip_params``)."""
+	from jarvis.chat import user_agents
+
+	team = user_agents.teammate_names(doc) if doc.get("teammates_json") else []
+	named = []
+	for row in rows:
+		for step in row.get("steps") or []:
+			if step.get("step") in AGENT_STEPS:
+				params = step_registry.params_of(step)
+				value = params.get("agent") if isinstance(params, dict) else None
+				if isinstance(value, str) and value and value not in named:
+					named.append(value)
+	out.slot_of[doc.name] = SLOT_SELF
+	wanted = [n for n in dict.fromkeys([*team, *named]) if n != doc.name]
+	if not wanted:
+		return
+	table = frappe.qb.DocType(AGENT)
+	found = (
+		frappe.qb.from_(table)
+		.select(table.name, table.agent_name)
+		.where(table.name.isin(wanted) & (table.owner == user))
+		.run(as_dict=True)
+	)
+	names = {r.name: r.agent_name for r in found}
+	used = {SLOT_SELF}
+	for row_name in wanted:
+		if row_name not in names:
+			continue
+		key = slot_key(names[row_name], used)
+		used.add(key)
+		out.slot_of[row_name] = key
+		out.roles[key] = label_text(names[row_name])[:MAX_ROLE]
+		if row_name in team:
+			out.team.add(key)
+
+
+def slot_key(text: str, taken) -> str:
+	"""A slot key from a role word: lower case letters, digits and ``_``; its own."""
+	base = re.sub(r"[^a-z0-9]+", "_", fold(text or "").lower()).strip("_")[:24]
+	if not base or not base[0].isalpha():
+		base = "agent_" + base
+	key, n = base, 2
+	while key in taken or key == SLOT_SELF:
+		key, n = f"{base}_{n}", n + 1
+	return key[:30]
 
 
 def read_routines(agent: str, user: str, names) -> list[dict]:
@@ -439,10 +519,9 @@ def strip_agent(doc, out: Built) -> tuple[dict, list[dict]]:
 	"""``(agent part, skills)`` of the snapshot, by ``AGENT_RULES``."""
 	agent: dict = {}
 	skills: list[dict] = []
-	stacks = _stack_count(doc)
 	for rule in AGENT_RULES:
 		if rule.result == STRIP:
-			_strip_line(rule, doc, out, stacks=stacks)
+			_strip_line(rule, doc, out)
 			continue
 		for name in rule.fields:
 			if name == "own_skills":
@@ -464,6 +543,20 @@ def strip_agent(doc, out: Built) -> tuple[dict, list[dict]]:
 				agent["apps"] = [r.app_key for r in doc.get("apps") or [] if r.app_key]
 			elif name == "connector_actions":
 				agent["connector_actions"] = _connector_actions(doc)
+			elif name == "stack_pins":
+				stacks = _stacks(doc)
+				if stacks:
+					agent["stacks"] = stacks
+			elif name == "teammates_json":
+				teammates = [
+					{"slot": key, "role": out.roles[key], "team": key in out.team}
+					for key in sorted(out.roles)
+				]
+				if teammates:
+					agent["teammates"] = teammates
+					out.stripped.append(TEAMMATES_AS_SLOTS.format(count=len(teammates)))
+			elif name == "can_be_asked":
+				agent["can_be_asked"] = 0 if doc.get("can_be_asked") in (0, "0", False) else 1
 			elif name == "money_cap":
 				agent["money_cap"] = flt(doc.get("money_cap"))
 				if agent["money_cap"]:
@@ -535,11 +628,23 @@ def strip_params(step: str, params: dict, where: str, out: Built) -> dict:
 		if name not in allowed:
 			continue
 		kept[name] = value
+		if name == "agent" and step in AGENT_STEPS:
+			kept[name] = _slot_ref(value, params, where, out)
 		rule = _rule_of(PARAM_RULES, name)
 		if rule is not None and rule.result == ASK:
 			for value_where, leaf in _number_or_date_leaves(value, f"{where}.{name}"):
 				out.candidates.append({"where": value_where, "value": leaf})
 	return kept
+
+
+def _slot_ref(value, params: dict, where: str, out: Built) -> str:
+	"""An agent step's ``agent`` as ``slot:<key>`` (``slot:self`` for the maker's own agent). An agent
+	that is not the maker's own gives an empty setting and a line: a row name never travels."""
+	key = out.slot_of.get(value) if isinstance(value, str) else None
+	if key:
+		return SLOT_PREFIX + key
+	out.stripped.append(STEPS_AGENT_LEFT_OUT)
+	return ""
 
 
 def problems_of(snapshot: dict) -> list[dict]:
@@ -597,6 +702,10 @@ def clean(snapshot) -> dict:
 	agent = _only(snapshot.get("agent"), AGENT_KEYS)
 	if "connector_actions" in agent:
 		agent["connector_actions"] = _items(agent["connector_actions"], CONNECTOR_ACTION_KEYS)
+	if "stacks" in agent:
+		agent["stacks"] = _items(agent["stacks"], STACK_KEYS)
+	if "teammates" in agent:
+		agent["teammates"] = _items(agent["teammates"], TEAMMATE_KEYS)
 	routines = []
 	for routine in _items(snapshot.get("routines"), ROUTINE_KEYS):
 		routine["trigger"] = _only(routine.get("trigger"), TRIGGER_KEYS)
@@ -881,8 +990,17 @@ def _strip_line(rule: Rule, row, out: Built, **words) -> None:
 		out.stripped.append(rule.line.format(**{k: v or "" for k, v in words.items()}))
 
 
-def _stack_count(doc) -> str:
-	return str(sum(1 for r in doc.get("stack_pins") or [] if (r.get("stack_id") or r.get("stack"))))
+def _stacks(doc) -> list[dict]:
+	"""The agent's switched-on stack pins as ``{id, version}`` (the stack's id and the version it
+	is pinned at; never a row name), in pin order."""
+	out = []
+	for pin in doc.get("stack_pins") or []:
+		stack_id, version = pin.get("stack_id"), pin.get("version")
+		if pin.get("enabled") in (0, "0", False) or not model.split_id(stack_id) or not semver.is_version(version):
+			continue
+		if stack_id not in [p["id"] for p in out]:
+			out.append({"id": stack_id, "version": version})
+	return out[:MAX_STACKS]
 
 
 def _custom_tools(doc) -> list[str] | None:

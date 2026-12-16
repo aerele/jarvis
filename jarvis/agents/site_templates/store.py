@@ -534,6 +534,7 @@ def check_snapshot(snapshot: dict, template_name: str = "", summary: str = "", p
 	_check_agent(snapshot.get("agent") or {})
 	_check_skills(snapshot.get("skills") or [])
 	_check_questions(snapshot.get("questions") or [])
+	_check_slots(snapshot)
 	_check_placeholders(snapshot)
 	_check_question_places(snapshot)
 	_check_text_slots(snapshot)
@@ -574,6 +575,7 @@ def _check_agent(agent: dict) -> None:
 			not isinstance(values, list) or not all(strip.shape_ok(place, v) for v in values)
 		):
 			frappe.throw(_("The agent's {0} must be a list of plain keys.").format(key))
+	_check_carried(agent)
 	actions = agent.get("connector_actions")
 	if actions is not None and (not isinstance(actions, list) or len(actions) > MAX_CONNECTOR_ACTIONS):
 		frappe.throw(_("A template can hold at most {0} app actions.").format(MAX_CONNECTOR_ACTIONS))
@@ -583,6 +585,71 @@ def _check_agent(agent: dict) -> None:
 			and strip.shape_ok(("agent", "connector_actions", "*", "action"), row.get("action"))
 		):
 			frappe.throw(_("Each app action must name an app key and an action."))
+
+
+def _check_carried(agent: dict) -> None:
+	"""The stacks, the teammate slots and "can be asked" a template carries (template carry)."""
+	stacks = agent.get("stacks")
+	if stacks is not None:
+		if not isinstance(stacks, list) or len(stacks) > strip.MAX_STACKS:
+			frappe.throw(_("A template can carry at most {0} stacks.").format(strip.MAX_STACKS))
+		ids = [s.get("id") for s in stacks if isinstance(s, dict)]
+		if len(ids) != len(stacks) or len(set(ids)) != len(ids):
+			frappe.throw(_("Each stack of a template needs its own id and a version."))
+		for item in stacks:
+			if not (
+				strip.shape_ok(("agent", "stacks", "*", "id"), item.get("id"))
+				and strip.shape_ok(("agent", "stacks", "*", "version"), item.get("version"))
+			):
+				frappe.throw(_("Each stack of a template needs its own id and a version."))
+	slots = agent.get("teammates")
+	if slots is not None:
+		if not isinstance(slots, list) or len(slots) > strip.MAX_SLOTS:
+			frappe.throw(_("A template can have at most {0} teammate slots.").format(strip.MAX_SLOTS))
+		keys = [s.get("slot") for s in slots if isinstance(s, dict)]
+		if len(keys) != len(slots) or len(set(keys)) != len(keys):
+			frappe.throw(_("Every teammate slot needs its own key."))
+		for item in slots:
+			role = item.get("role")
+			if (
+				not strip.shape_ok(("agent", "teammates", "*", "slot"), item.get("slot"))
+				or item["slot"] == strip.SLOT_SELF
+				or not isinstance(role, str)
+				or not role.strip()
+				or len(role) > strip.MAX_ROLE
+				or not isinstance(item.get("team"), bool)
+			):
+				frappe.throw(_("Every teammate slot needs a key, a role and a team flag."))
+			_check_label(role, _("A teammate role"))
+	if agent.get("can_be_asked") not in (None, 0, 1):
+		frappe.throw(_("Can be asked is yes or no."))
+
+
+def _check_slots(snapshot: dict) -> None:
+	"""Slots count toward the question cap, every agent step names a slot (never a row name), and
+	a slot is used: an ask step needs a teammate slot, ``self`` fits a task step only."""
+	agent = snapshot.get("agent") or {}
+	slots = {s["slot"]: s for s in agent.get("teammates") or []}
+	if len(snapshot.get("questions") or []) + len(slots) > MAX_QUESTIONS:
+		frappe.throw(
+			_("Questions and teammate slots together can be at most {0}.").format(MAX_QUESTIONS)
+		)
+	used = set()
+	for routine in snapshot.get("routines") or []:
+		for step in routine.get("steps") or []:
+			if step.get("step") not in strip.AGENT_STEPS:
+				continue
+			found = strip.SLOT_REF_RE.match((step.get("params") or {}).get("agent") or "")
+			key = found.group(1) if found else None
+			ok = key in slots or (key == strip.SLOT_SELF and step["step"] == "agent.task")
+			if not ok or (step["step"] == "agent.ask" and not slots[key]["team"]):
+				frappe.throw(
+					_("An agent step must name a teammate slot of the template (slot:key), never an agent.")
+				)
+			used.add(key)
+	unused = [k for k, s in slots.items() if not s["team"] and k not in used]
+	if unused:
+		frappe.throw(_("A teammate slot is not used by any step or teammate list."))
 
 
 def _check_skills(skills: list) -> None:

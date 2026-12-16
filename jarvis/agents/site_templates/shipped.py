@@ -28,7 +28,7 @@ from frappe import _
 from frappe.utils import cint
 
 from jarvis._session import impersonate
-from jarvis.agents import own_skills
+from jarvis.agents import content_bundle, own_skills
 from jarvis.agents.site_templates import sharing, store, strip
 
 TEMPLATE = sharing.TEMPLATE
@@ -59,6 +59,22 @@ FILE_KEYS = frozenset(
 		"snapshot",
 	}
 )
+
+
+def files() -> dict[str, Path]:
+	"""``{file stem: path}`` of every template file this site can import: the app's own folder
+	(``FOLDER``) and, when ``jarvis_agent_templates_path`` or ``jarvis_agent_content_path`` is set,
+	the content repo's folder. The same stem in both: the content repo's file wins (it is the newer
+	content; a bad one is skipped and the stored row stays as it is). Read fresh on each call."""
+	found: dict[str, Path] = {}
+	folders = [FOLDER if FOLDER.is_dir() else None, content_bundle.templates_dir()]
+	for folder in folders:
+		if folder is None:
+			continue
+		for path in sorted(folder.glob("*.json")):
+			if path.is_file() and not path.is_symlink():
+				found[path.stem] = path
+	return found
 
 
 # --------------------------------------------------------------------------- #
@@ -102,11 +118,13 @@ def sync_shipped() -> dict:
 	System context: this runs from migrate or install with no person; the rows are read by
 	their id with ``db.get_value`` and written as Administrator through the controller."""
 	counts = {"imported": 0, "updated": 0, "unchanged": 0, "skipped": 0}
-	if not FOLDER.is_dir():
+	found = files()
+	if not found:
 		return counts
 	removed = removed_ids()
 	with _as_owner():
-		for path in sorted(FOLDER.glob("*.json")):
+		for stem in sorted(found):
+			path = found[stem]
 			if ID_PREFIX + path.stem in removed:
 				# A Jarvis admin took it down: it stays down (``restore`` brings it back). Not an
 				# error, so no Error Log row and no count.
@@ -149,8 +167,8 @@ def restore(template_id) -> dict:
 	removed = removed_ids()
 	if not isinstance(template_id, str) or template_id not in removed:
 		frappe.throw(_(NOT_REMOVED))
-	path = FOLDER / f"{template_id[len(ID_PREFIX) :]}.json"
-	if not ID_RE.match(template_id) or not path.is_file():
+	path = files().get(template_id[len(ID_PREFIX) :]) if ID_RE.match(template_id) else None
+	if path is None:
 		frappe.throw(_(NOT_SHIPPED))
 	try:
 		with _as_owner():
@@ -260,6 +278,10 @@ def _read(path: Path) -> dict:
 		raise ShippedError("the snapshot holds keys the template form does not allow")
 	if store.checksum(snapshot) != data["checksum"]:
 		raise ShippedError("the checksum does not match the snapshot (the file was edited by hand)")
+	from jarvis.agents.stacks import aerele
+
+	if any(not aerele.is_id(s.get("id")) for s in (snapshot.get("agent") or {}).get("stacks") or []):
+		raise ShippedError("a shipped template carries Aerele stacks only")
 	return data
 
 
@@ -284,6 +306,7 @@ __all__ = [
 	"SKIPPED",
 	"after_migrate",
 	"export",
+	"files",
 	"file_text",
 	"mark_removed",
 	"removed_ids",

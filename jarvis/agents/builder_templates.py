@@ -44,13 +44,14 @@ from frappe import _
 from frappe.utils import cint
 from frappe.utils.messages import clear_last_message
 
-from jarvis.agents import access, api_agents
+from jarvis.agents import access, agent_settings, api_agents
 from jarvis.agents.site_templates import sharing, store, strip
 from jarvis.agents.site_templates.api import RESIDUAL
 from jarvis.exceptions import PermissionDeniedError
 
 ROUTINE = "Jarvis Routine"
 TEMPLATE = sharing.TEMPLATE
+_SETTING_READ = re.compile(r"\{\{\s*settings\.([A-Za-z0-9_]+)\s*\}\}")
 # The keys of ``template`` in save mode. Any other key is dropped, never sealed.
 # ``agent_name`` and ``shared_with`` are the server's (S3 review F12): the summary line reads them
 # from the sealed call, never from live rows; a model value is overwritten.
@@ -486,6 +487,7 @@ class Plan:
 	def __init__(self):
 		self.problems: list[str] = []
 		self.questions: list[dict] = []
+		self.carried: list[dict] = []
 		self.again = ""
 		self.again_row = None
 		# L6: findings past ``MAX_PROBLEMS`` are counted, never looked up or worded.
@@ -515,6 +517,7 @@ class Plan:
 		plan._take_questions(tpl.get("questions"))
 		plan._private_defaults()
 		filled, used, plan.counts = plan.fill(plan.built.snapshot)
+		plan._carry_settings(filled)
 		for q in plan.questions:
 			q["used_in"] = used.get(q["key"], [])
 			if not q["used_in"]:
@@ -679,8 +682,39 @@ class Plan:
 		return {q["key"]: q.get("value") for q in self.questions}
 
 	def stored_questions(self) -> list[dict]:
-		"""The questions as the template stores them (``strip.QUESTION_KEYS``; no ``value``)."""
-		return [{k: q[k] for k in strip.QUESTION_KEYS if k in q} for q in self.questions]
+		"""The questions as the template stores them (``strip.QUESTION_KEYS``; no ``value``): the
+		person's own, then the settings of the agent the routines read (``_carry_settings``)."""
+		own = [{k: q[k] for k in strip.QUESTION_KEYS if k in q} for q in self.questions]
+		return own + self.carried
+
+	def _carry_settings(self, filled: dict) -> None:
+		"""The settings the agent declares that a picked routine reads (``{{settings.key}}``) travel as
+		questions with ``setting: true``, each with its declared default, never the owner's own
+		answer. They count toward the question cap with the teammate slots."""
+		self.carried = []
+		text = json.dumps({k: v for k, v in filled.items() if k != "questions"}, ensure_ascii=False)
+		read = set(_SETTING_READ.findall(text))
+		if not read:
+			return
+		taken = {q["key"] for q in self.questions}
+		for spec in agent_settings.declared(self.agent):
+			if spec["key"] not in read or spec["key"] in taken:
+				continue
+			q = {"key": spec["key"], "text": spec["label"], "type": spec["type"], "setting": True}
+			for key in ("choices", "doctype", "min", "max"):
+				if spec.get(key) not in (None, "", []):
+					q[key] = spec[key]
+			if spec.get("default") is not None and spec["type"] != "link":
+				q["default"] = spec["default"]
+			self.carried.append(q)
+		slots = len((filled.get("agent") or {}).get("teammates") or [])
+		if len(self.questions) + len(self.carried) + slots > store.MAX_QUESTIONS:
+			self.problems.append(
+				_(
+					"The questions, the settings the routines read and the teammate slots are more than {0}. "
+					"Keep fewer."
+				).format(store.MAX_QUESTIONS)
+			)
 
 	# -- the checks ----------------------------------------------------------- #
 	def _check(self) -> None:

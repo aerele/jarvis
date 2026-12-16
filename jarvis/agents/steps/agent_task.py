@@ -97,16 +97,18 @@ def agent_row(name):
 	return frappe.db.get_value("Jarvis User Agent", name, AGENT_FIELDS, as_dict=True) if name else None
 
 
-def refusal(params: dict, owner: str, prefix: str = "") -> str | None:
+def refusal(params: dict, owner: str, prefix: str = "", asker: str | None = None) -> str | None:
 	"""The plain sentence for an agent this person may not hand the task to, else None. The same words
-	for a missing agent and another person's: a name says nothing about who has it."""
+	for a missing agent and another person's: a name says nothing about who has it. ``asker``: the
+	agent the routine belongs to; a routine may name that agent while it is still a draft (the routine
+	cannot run before the agent is live either)."""
 	row = agent_row(params.get("agent"))
 	if not row or row.owner != owner:
 		return _(NOT_YOURS).format(prefix)
 	name = row.agent_name or _("The agent")
 	if not frappe.utils.cint(row.enabled):
 		return _(OFF).format(prefix, name)
-	if frappe.utils.cint(row.is_draft):
+	if frappe.utils.cint(row.is_draft) and not (asker and row.name == asker):
 		return _(DRAFT).format(prefix, name)
 	if params.get("allow_computer") and not frappe.utils.cint(row.computer_in_routines):
 		return _(COMPUTER_OFF).format(prefix, name)
@@ -118,7 +120,7 @@ def check_agent(n: int, params: dict, agent: str, owner: str | None = None) -> N
 	the computer is only asked for when the agent allows it in routines."""
 	if not owner:
 		return
-	if problem := refusal(params, owner, _("Step {0}: ").format(n)):
+	if problem := refusal(params, owner, _("Step {0}: ").format(n), agent):
 		frappe.throw(problem)
 
 

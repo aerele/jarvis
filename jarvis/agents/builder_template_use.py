@@ -46,7 +46,7 @@ from frappe.utils import cint, get_fullname
 from frappe.utils.messages import clear_last_message
 
 from jarvis.agents import agent_names, agent_settings, api_agents, builder_templates, routine_store
-from jarvis.agents.site_templates import sharing, store, strip
+from jarvis.agents.site_templates import carry, sharing, store, strip
 from jarvis.chat import user_agents
 from jarvis.exceptions import PermissionDeniedError
 
@@ -194,6 +194,13 @@ MADE = (
 	"chat with it. Test each routine with try_routine(routine=ID), ask the test questions in "
 	"its chat, then take it live with save_agent(agent={agent}, live=true)."
 )
+# Template carry: what a routine step's ``agent`` is while the make is checked and sealed. The real
+# agent (the new one, for ``slot:self``) is put in when the routine is saved; an empty slot saves
+# the routine off, with the note below, and its agent left empty.
+SELF_MARK = "@self"
+OPEN_MARK = "@open"
+OPEN_ROUTINE = "Routine {n} is off: a step needs one of your agents. Pick one in the routine, then switch it on."
+STACKS_NOTE = carry.STACKS_LEFT_OUT
 # Every refusal on this path names one of these calls.
 NEXT_CALLS = ("propose_agent", "save_agent", "propose_routine", "try_routine")
 
@@ -346,10 +353,28 @@ def save(user: str, spec: dict) -> dict:
 			agent_settings.declare(
 				doc.name, use.setting_specs(), {k: v for k, v in use.answers.items() if k in use.setting_keys()}
 			)
+			notes = list(use.notes)
+			# Template carry: the stacks pinned again as this person (one that fails is left out, the make
+			# goes on), then the settings those stacks ask for beside the template's own.
+			failed = carry.apply_stacks(user, doc.name, use.stack_plan)
+			if failed:
+				notes.append(_(STACKS_NOTE).format(count=failed))
+			if carry.merge_stack_settings(doc.name):
+				notes.append(_(carry.SETTINGS_LEFT_OUT).format(count=1))
 			made = []
 			for routine in use.routines:
+				if routine.open_slots:
+					# A step has no agent to go to: saved off, with its agent empty and a note, never
+					# an agent that is not the person's.
+					values = {**routine.values, "agent": doc.name, "steps": routine.rows_for(doc.name)}
+					name = routine_store.save_routine({**values, **routine.caps}, owner=user, slots_open=True)
+					frappe.db.set_value(
+						"Jarvis Routine", name, "needs_fix", _(OPEN_ROUTINE).format(n=routine.n), update_modified=False
+					)
+					made.append({"routine": name, "title": values["title"]})
+					continue
 				# The builder's own routine save, against the agent just made: every check again.
-				draft = builder._routine_draft(user, {**routine.spec, "agent": doc.name})
+				draft = builder._routine_draft(user, {**routine.spec_for(doc.name), "agent": doc.name})
 				name = routine_store.save_routine({**draft["values"], **routine.caps}, owner=user)
 				made.append({"routine": name, "title": draft["values"]["title"]})
 			store.record_made(use.name)
@@ -373,6 +398,8 @@ def save(user: str, spec: dict) -> dict:
 		# Each routine id with its title from the person's own template; from another person's
 		# template the id alone (its title is their text), and the person reads it on the card.
 		"routines": [{"routine": r["routine"], "title": r["title"] if use.own_text else ""} for r in made],
+		# Plain lines that quote no template text: what was left out or is waiting for the person.
+		"notes": notes,
 		"spa_route": builder.spa_route(doc.name),
 		"ids_note": _(builder.IDS_NOTE),
 		"note": _(MADE).format(count=len(made), agent=doc.name),
@@ -414,8 +441,9 @@ def fence_made(data) -> str:
 class Routine:
 	"""One routine of the template, filled with the answers, as ``builder.routine_rows`` takes it."""
 
-	def __init__(self, n: int, routine: dict, force_ask_first: bool):
+	def __init__(self, n: int, routine: dict, force_ask_first: bool, slot_rows: dict | None = None):
 		self.n = n
+		self.open_slots = False
 		trigger = {k: v for k, v in (routine.get("trigger") or {}).items() if v not in (None, "")}
 		self.stored_ask_first = bool(routine.get("ask_first"))
 		self.forced = force_ask_first and not self.stored_ask_first
@@ -438,6 +466,43 @@ class Routine:
 		}
 		self.rows: list[dict] = []
 		self.values: dict = {}
+		self._resolve_agents(slot_rows or {})
+
+	def _resolve_agents(self, slot_rows: dict) -> None:
+		"""Each agent step's ``slot:<key>`` becomes the agent that fills it, the marker for the new
+		agent itself (``slot:self``, a task step only) or the open marker. A step's computer switch is
+		never carried on."""
+		for step in self.spec["steps"]:
+			if step["step"] not in strip.AGENT_STEPS:
+				continue
+			params = step["params"]
+			found = carry.slot_param(params.get("agent"), slot_rows, SELF_MARK)
+			if found == SELF_MARK and step["step"] != "agent.task":
+				found = None  # an ask never goes to the agent itself (``agent_ask``)
+			params["agent"] = found or OPEN_MARK
+			self.open_slots = self.open_slots or found is None
+			if "allow_computer" in params:
+				params["allow_computer"] = False
+
+	def rows_for(self, own: str) -> list[dict]:
+		"""The step rows as saved: ``own`` (the new agent) where a step names itself, nothing where a
+		slot is open."""
+		rows = []
+		for row in self.values["steps"]:
+			params = json.loads(row["params_json"] or "{}")
+			if params.get("agent") in (SELF_MARK, OPEN_MARK):
+				params["agent"] = own if params["agent"] == SELF_MARK else ""
+				row = {**row, "params_json": json.dumps(params, sort_keys=True)}
+			rows.append(row)
+		return rows
+
+	def spec_for(self, own: str) -> dict:
+		"""The routine spec with ``own`` where a step names the new agent itself."""
+		spec = copy.deepcopy(self.spec)
+		for step in spec["steps"]:
+			if step["params"].get("agent") == SELF_MARK:
+				step["params"]["agent"] = own
+		return spec
 
 	def check(self, user: str, holder, settings=()) -> None:
 		"""Every check a hand-built routine gets before its card, against the unsaved agent
@@ -502,6 +567,7 @@ class Routine:
 		return {
 			"values": {k: v for k, v in self.values.items() if k != "steps"},
 			"rows": self.rows,
+			"open_slots": self.open_slots,
 			**self.caps,
 		}
 
@@ -521,6 +587,12 @@ class Use:
 		self.name_given = False
 		self.name_clash = False
 		self.spec_name = None
+		self.slots: list[dict] = []
+		self.candidates: dict = {}
+		self.slot_rows: dict = {}
+		self.stack_plan: list[dict] = []
+		self.stack_left = 0
+		self.notes: list[str] = []
 
 	@classmethod
 	def build(cls, user: str, spec: dict, *, need_answers: bool) -> Use:
@@ -533,6 +605,7 @@ class Use:
 		use._read(tpl["use"])
 		use._check_room()
 		use.questions = list(use.snapshot.get("questions") or [])
+		use._read_slots()
 		given = tpl.get("answers")
 		if given is None and not need_answers:
 			use.missing = [q["key"] for q in use.questions]
@@ -741,6 +814,14 @@ class Use:
 		if frappe.db.count(api_agents.DOCTYPE, {"owner": self.user}) >= user_agents.MAX_PER_OWNER:
 			self.problems.append(("", _(FULL).format(cap=user_agents.MAX_PER_OWNER, tid=self.tid), False))
 
+	def _read_slots(self) -> None:
+		"""The teammate slots of the template and the person's own agents that may fill each: one
+		question per slot that has an agent to offer, after the template's own questions."""
+		agent = self.snapshot.get("agent") or {}
+		self.slots = list(agent.get("teammates") or [])
+		self.candidates = carry.slot_agents(self.user, self.slots)
+		self.questions += carry.slot_questions(self.slots, self.candidates)
+
 	def setting_keys(self) -> set[str]:
 		return {q["key"] for q in self.setting_specs()}
 
@@ -813,6 +894,12 @@ class Use:
 			self.problems.append(("", agent_names.taken_message(self.agent_name), False))
 			return
 		self.description = agent.get("description") or ""
+		self.slot_rows = carry.slot_rows(self.slots, self.candidates, self.answers)
+		self.stack_plan, self.stack_left = carry.stack_plan(
+			self.user, agent.get("stacks"), self.row.origin == store.ORIGIN_AERELE
+		)
+		if self.stack_left:
+			self.notes.append(_(STACKS_NOTE).format(count=self.stack_left))
 		fields = self._fields(agent, filled.get("skills") or [], spec)
 		try:
 			self.doc = builder._check_agent(
@@ -834,7 +921,7 @@ class Use:
 		force = FORCE_ASK_FIRST and not self.own_text
 		titles = set()
 		for n, routine in enumerate(filled.get("routines") or [], start=1):
-			item = Routine(n, routine, force)
+			item = Routine(n, routine, force, self.slot_rows)
 			try:
 				item.check(self.user, self.doc, [q["key"] for q in self.setting_specs()])
 				if item.values["title"] in titles:
@@ -849,6 +936,8 @@ class Use:
 				self.problems.append((_(ROUTINE_PROBLEM).format(n=n), _(FAILS_CHECKS), False))
 				continue
 			self.routines.append(item)
+			if item.open_slots:
+				self.notes.append(_(OPEN_ROUTINE).format(n=n))
 
 	def _fields(self, agent: dict, skills: list, spec: dict) -> dict:
 		"""The new agent's settings from the filled template, in the builder's own keys. The
@@ -873,6 +962,13 @@ class Use:
 			for s in skills
 		]
 		fields["connector_actions"] = self._connector_actions(agent.get("connector_actions") or [])
+		# Teammates: only the person's OWN agents they picked for a slot, on the new agent's list. The
+		# mode stays the default ("Only these"); "can be asked" is the new agent's own switch.
+		team = carry.team_rows(self.slots, self.slot_rows)
+		if team:
+			fields["teammates_json"] = team
+		if agent.get("can_be_asked") == 0:
+			fields["can_be_asked"] = 0
 		if spec.get("tests") is not None:
 			fields["tests"] = spec["tests"]
 		return fields
@@ -973,6 +1069,8 @@ class Use:
 				out["agent_name"] = self.agent_name
 			out["connect"] = builder._to_connect(self.doc, self.user)
 			out["preview"] = self._preview()
+			if self.notes:
+				out["notes"] = list(self.notes)
 		if ready:
 			out["note"] = _(READY_NOTE).format(count=len(self.routines), tid=self.tid)
 			if ask:
@@ -1036,7 +1134,15 @@ class Use:
 		skills = own_skills.names_of(doc)
 		if skills:
 			lines.append(f"Skills: {len(skills)}")
+		if self.stack_plan:
+			lines.append(f"Stacks: {len(self.stack_plan)}")
+		team = carry.team_rows(self.slots, self.slot_rows)
+		if team:
+			lines.append(f"Teammates: {len(team)}")
+		waiting = sum(1 for r in self.routines if r.open_slots)
 		lines.append(f"Routines: {len(self.routines)}, all saved off")
+		if waiting:
+			lines.append(f"Routines that need an agent picked: {waiting}")
 		lines.append("Memory: on" if cint(doc.memory_enabled) else "Memory: off")
 		lines.append("Web search: on" if cint(doc.get("web_enabled")) else "Web search: off")
 		return lines
@@ -1063,6 +1169,8 @@ class Use:
 			"agent_name": self.agent_name,
 			"description": self.description,
 			"fields": self.fields,
+			"slots": self.slot_rows,
+			"stacks": self.stack_plan,
 			"routines": [r.seal_body() for r in self.routines],
 		}
 		return hashlib.sha256(strip.canonical(json.loads(json.dumps(body, default=str))).encode()).hexdigest()

@@ -6,10 +6,10 @@ fill the same folder later. Nothing here reads the network and nothing here hold
 
 Site config keys (read fresh on each call, so a change needs no restart):
 
-- ``jarvis_agent_content_path``: a folder that holds ``jarvis-agent-base/`` and
-  ``jarvis-agent-stacks/`` (the usual one key to set);
-- ``jarvis_agent_base_path`` / ``jarvis_agent_stacks_path``: one repo's own folder, when it
-  lives elsewhere. A repo key wins over the folder key.
+- ``jarvis_agent_content_path``: a folder that holds ``jarvis-agent-base/``,
+  ``jarvis-agent-stacks/`` and ``jarvis-agent-templates/`` (the usual one key to set);
+- ``jarvis_agent_base_path`` / ``jarvis_agent_stacks_path`` / ``jarvis_agent_templates_path``:
+  one repo's own folder, when it lives elsewhere. A repo key wins over the folder key.
 
 No key set means no bundle: the app uses what it ships. This module imports no Frappe at load.
 """
@@ -21,10 +21,13 @@ from pathlib import Path
 CONF_ROOT = "jarvis_agent_content_path"
 CONF_BASE = "jarvis_agent_base_path"
 CONF_STACKS = "jarvis_agent_stacks_path"
+CONF_TEMPLATES = "jarvis_agent_templates_path"
 BASE_REPO = "jarvis-agent-base"
 STACKS_REPO = "jarvis-agent-stacks"
+TEMPLATES_REPO = "jarvis-agent-templates"
 BASE_CARD = "base.json"
 STACKS_FOLDER = "stacks"
+TEMPLATES_FOLDER = "templates"
 
 
 def _conf(key: str) -> str:
@@ -62,6 +65,17 @@ def stacks_dir() -> Path | None:
 	if folder is None:
 		return None
 	inner = folder / STACKS_FOLDER
+	return inner if inner.is_dir() else folder
+
+
+def templates_dir() -> Path | None:
+	"""The folder that holds one ``<slug>.json`` per shipped agent template
+	(``jarvis-agent-templates/templates``), or None. A set path may name the repo or the
+	``templates`` folder itself. Read fresh on each call."""
+	folder = _repo(CONF_TEMPLATES, TEMPLATES_REPO)
+	if folder is None:
+		return None
+	inner = folder / TEMPLATES_FOLDER
 	return inner if inner.is_dir() else folder
 
 

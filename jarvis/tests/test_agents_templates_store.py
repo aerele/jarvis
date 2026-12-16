@@ -162,16 +162,19 @@ AGENT_CASES = (
 	(("apps",), {"apps": [frappe._dict(app_key="gmail", added_by="zz-added-by")]}, {"apps": ["gmail"]}),
 	(("apps_enabled",), {"apps_enabled": 1}, None),
 	(("email_enabled",), {"email_enabled": 1}, None),
-	(
-		("teammates_mode", "teammates_json", "can_be_asked"),
-		{"teammates_mode": "Any agent I can use", "teammates_json": '["zz-agent-row"]', "can_be_asked": 0},
-		None,
-	),
+	(("teammates_mode",), {"teammates_mode": "Any agent I can use"}, None),
+	# The list becomes slots in ``build`` (``find_slots``); a bare strip of the row never copies a row name.
+	(("teammates_json",), {"teammates_json": '["zz-agent-row"]'}, None),
+	(("can_be_asked",), {"can_be_asked": 0}, {"can_be_asked": 0}),
 	(("connector_actions",), "connector", None),  # its own test: needs a connector row
 	(("money_cap",), {"money_cap": 50000}, {"money_cap": 50000.0}),
 	(("own_skills",), "skills", None),  # its own test: skills go to the top level
 	(("skills_json",), {"skills_json": '["zz-old-skill"]'}, None),
-	(("stack_pins",), {"stack_pins": [frappe._dict(stack="zz-stack-row", stack_id="site.zz-stack")]}, None),
+	(
+		("stack_pins",),
+		{"stack_pins": [frappe._dict(stack="zz-stack-row", stack_id="site.zz-stack", version="1.2.0", enabled=1)]},
+		{"stacks": [{"id": "site.zz-stack", "version": "1.2.0"}]},
+	),
 	(("test_questions",), {"test_questions": '[{"q": "zz-test-question"}]'}, None),
 	(
 		("visibility", "access"),
@@ -517,13 +520,12 @@ class TestStripTable(TemplateCase):
 	def test_stripped_lines_say_what_was_left_out(self):
 		_agent, out = self.agent(
 			company_notes="zz-notes",
-			stack_pins=[frappe._dict(stack="zz-stack-row", stack_id="site.collections")],
 			telegram_bot_token="*****",
 			test_questions='["zz"]',
 			access=[frappe._dict(principal_type="User", principal="zz")],
 		)
 		lines = " ".join(out.stripped)
-		for words in ("Company notes", "Stacks are left out (1).", "Telegram", "test questions", "Sharing"):
+		for words in ("Company notes", "Telegram", "test questions", "Sharing"):
 			self.assertIn(words, lines)
 		# F6: the lines go to every sharee: a count, never a stack id or row name.
 		for private in ("zz-notes", "site.collections", "zz-stack-row"):

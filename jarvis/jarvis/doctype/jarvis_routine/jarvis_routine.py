@@ -289,6 +289,10 @@ class JarvisRoutine(NotRenamable, Document):
 				frappe.throw(_("Step {0} needs a step type.").format(row.idx))
 			row.step = row.step.strip()
 		before = self.get_doc_before_save()
+		if self.flags.get("template_slots_open") and not before and not cint(self.enabled):
+			# A routine made from a template whose agent step has no agent yet: kept off, its steps
+			# are checked when it is switched on (``routine_store.save_routine``).
+			return
 		switching_on = cint(self.enabled) and not (before and cint(before.enabled))
 		if (
 			before
