@@ -2240,7 +2240,7 @@ def _pay_key_refusal(ctx, key: str) -> dict | None:
 		frappe.log_error(title="jarvis computer: pay guard could not read the page")
 		return {"done": False, "message": PAY_GUARD_UNREADABLE}
 	# Any element line (button, link, menu item, input), not only buttons.
-	if any(_looks_like_pay(line) for line in text.splitlines() if re.search(r"\[e\d+\]", line)):
+	if any(_looks_like_pay(line) for line in text.splitlines() if re.search(r"\[[^\]\s]{1,16}\]", line)):
 		return {"done": False, "message": PAY_KEY_REFUSED}
 	return None
 
