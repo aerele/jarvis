@@ -363,33 +363,30 @@
 						<path d="M12 19V5M5 12l7-7 7 7" />
 					</svg>
 				</button>
-				<!-- Stop is always the red of the theme, never the agent colour (chat revamp, option C). -->
+				<!-- Stop: a calm black (light) / white (dark) square button, the size and place of Send (C-17 option A). -->
 				<button
 					v-if="busy"
 					class="jv-stopbtn"
 					@click="emit('stop')"
-					title="Stop generating"
+					title="Stop"
 					aria-label="Stop generating"
 					style="
 						flex-shrink: 0;
+						width: 32px;
 						height: 32px;
-						padding: 0 10px;
+						padding: 0;
 						display: flex;
 						align-items: center;
-						gap: 6px;
-						background: var(--red);
+						justify-content: center;
+						background: var(--text);
 						border: none;
 						border-radius: 8px;
 						cursor: pointer;
-						font-family: inherit;
-						font-size: 13px;
-						font-weight: 500;
 					"
 				>
-					<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-						<rect x="6" y="6" width="12" height="12" rx="2.5" />
+					<svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+						<rect x="5" y="5" width="14" height="14" rx="3" fill="var(--surface)" />
 					</svg>
-					Stop
 				</button>
 			</div>
 		</div>
@@ -709,21 +706,16 @@ defineExpose({ el: inputEl, focusInput });
 .jv-composer--accent:focus-within {
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--agent-line) 28%, transparent) !important;
 }
-/* Stop: white on the red. The dark theme's --red is light (#f87171, 2.8:1 with white), so
-   dark uses the frame's red family darkened to #d24246: white on it is 4.56:1 (#e5484d is
-   3.9:1 and fails). !important beats the inline background above. */
-.jv-stopbtn {
-	color: #ffffff;
-}
-.jv-dark .jv-stopbtn {
-	background: #d24246 !important;
-	color: #ffffff;
-}
+/* Stop: var(--text) square with a var(--surface) stop mark; no red, no word. */
 .jv-stopbtn:hover {
 	filter: brightness(0.92);
 }
+.jv-dark .jv-stopbtn:hover {
+	filter: none;
+	opacity: 0.88;
+}
 .jv-stopbtn:focus-visible {
-	outline: 2px solid var(--red);
+	outline: 2px solid var(--text);
 	outline-offset: 2px;
 }
 /* buttons invert to black/white on hover (theme-adaptive: black on light,

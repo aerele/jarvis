@@ -3,11 +3,16 @@ import { mount } from "@vue/test-utils";
 import Composer from "@/components/chat/Composer.vue";
 
 describe("Composer colours", () => {
-	it("Stop is the theme red, never the agent colour, even in an accent composer", () => {
+	it("Stop is a calm text-colour square the size of Send, never red or the agent colour (C-17 A)", () => {
 		const w = mount(Composer, { props: { modelValue: "", busy: true, accent: true } });
-		const style = w.get(".jv-stopbtn").attributes("style");
-		expect(style).toContain("var(--red)");
+		const stop = w.get(".jv-stopbtn");
+		const style = stop.attributes("style");
+		expect(style).toContain("var(--text)");
+		expect(style).toContain("width: 32px");
+		expect(style).not.toContain("var(--red)");
 		expect(style).not.toContain("agent");
+		expect(stop.text()).toBe("");
+		expect(stop.attributes("aria-label")).toBe("Stop generating");
 	});
 
 	it("an accent composer takes its border and Send from the --agent-* tokens", () => {
