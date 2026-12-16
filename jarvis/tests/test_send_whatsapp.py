@@ -12,7 +12,13 @@ from frappe.tests import IntegrationTestCase
 
 from jarvis import api
 from jarvis.chat import confirm_card, pending_confirm
-from jarvis.exceptions import AdminContractError, AdminUnreachableError, InvalidArgumentError
+from jarvis.exceptions import (
+	AdminAuthError,
+	AdminContractError,
+	AdminRateLimitedError,
+	AdminUnreachableError,
+	InvalidArgumentError,
+)
 from jarvis.tests._conv_helpers import CONV, _make_conv
 from jarvis.tools import send_whatsapp as tool
 from jarvis.whatsapp import facts, install
@@ -197,7 +203,7 @@ class TestPark(_Fixture):
 		card = preview["card"]
 		values = self._values()
 		self.assertEqual(card["kind"], "whatsapp")
-		self.assertEqual((card["to"], card["contact"], card["opt_in"]), ("919999900001", self.contact, True))
+		self.assertEqual((card["to"], card["contact"], card["opt_in"]), ("+919999900001", self.contact, True))
 		self.assertEqual(card["attachment"], f"{INVOICE}.pdf")
 		self.assertEqual(card["body"], "Hi {}, invoice {} for {} due {}.".format(*values))
 		self.assertEqual(args["params"], values)
@@ -415,9 +421,9 @@ class TestLegacyConfirm(_Fixture):
 		self.assertNotEqual(env.get("outcome"), "partial")
 		self.assertEqual(frappe.db.get_value(MESSAGE_DT, {}, "status"), "Failed")
 
-	def test_an_unknown_outcome_is_partial_and_keeps_its_own_hint(self):
+	def test_an_unknown_outcome_is_unknown_and_keeps_its_own_hint(self):
 		env = self._confirm_legacy(AdminUnreachableError("timeout"))
-		self.assertEqual((env["outcome"], env["error"]["code"]), ("partial", "OutcomeUnknownError"))
+		self.assertEqual((env["outcome"], env["error"]["code"]), ("unknown", "OutcomeUnknownError"))
 		self.assertIn("Do not send it again", env["error"]["hint"])
 
 	def test_may_have_sent_reads_only_the_unknown_outcome(self):
@@ -462,3 +468,126 @@ class TestBadInput(_Fixture):
 
 		self.assertEqual(_write_risk.risk_class("Jarvis WhatsApp Settings"), "settings")
 		self.assertEqual(_write_risk.risk_class("Jarvis WhatsApp Template"), "settings")
+
+
+class TestTemplateName(_Fixture):
+	def test_name_and_language_may_be_given_together(self):
+		res, args, _preview = self._park(
+			{
+				"doctype": "Sales Invoice",
+				"name": INVOICE,
+				"template": "invoice_pdf_utility:en",
+				"language": "en",
+			}
+		)
+		self.assertTrue(res["ok"], res)
+		self.assertEqual((args["template"], args["language"]), ("invoice_pdf_utility", "en"))
+
+	def test_a_language_that_disagrees_is_refused(self):
+		res, _args, _preview = self._park(
+			{
+				"doctype": "Sales Invoice",
+				"name": INVOICE,
+				"template": "invoice_pdf_utility:en",
+				"language": "de",
+			}
+		)
+		self.assertIn("says language 'en'", res["error"]["message"])
+
+	def test_an_unapproved_name_with_its_language_says_not_approved(self):
+		_make_template(name="pending_tpl", status="PENDING")
+		res, _args, _preview = self._park(
+			{"doctype": "Sales Invoice", "name": INVOICE, "template": "pending_tpl:en"}
+		)
+		self.assertIn("not approved", res["error"]["message"])
+
+
+class TestRefusals(_Fixture):
+	def test_the_returned_number_keeps_its_plus_so_it_can_be_passed_back(self):
+		_res, args, _preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+		res, _call = self._confirm(args)
+		self.assertEqual(res["data"]["to"], "+919999900001")
+		_res, again, _preview = self._park(
+			{"doctype": "Sales Invoice", "name": INVOICE, "to": res["data"]["to"]}
+		)
+		self.assertEqual(again["to"], "+919999900001")  # the country code is not added twice
+
+	def test_a_sign_in_or_rate_limit_refusal_is_not_fixable_and_sent_nothing(self):
+		for error in (AdminAuthError("token rejected"), AdminRateLimitedError("slow down")):
+			with self.subTest(error=type(error).__name__):
+				_res, args, _preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+				res, _call = self._confirm(args, error=error)
+				self.assertEqual(
+					(res["error"]["code"], res["error"]["kind"]), ("WhatsAppUnavailableError", "not_fixable")
+				)
+				self.assertIn("Nothing was sent", res["error"]["hint"])
+
+	def test_a_refusal_reads_as_plain_text(self):
+		_res, args, _preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+		error = AdminContractError('Template "invoice" isn\'t approved & ready', code="TemplateRejected")
+		res, _call = self._confirm(args, error=error)
+		self.assertIn('Template "invoice" isn\'t approved & ready', res["error"]["message"])
+		self.assertNotIn("&quot;", res["error"]["message"] + res["error"].get("detail", ""))
+
+	def test_a_failed_error_log_after_the_send_still_reports_it_sent(self):
+		_res, args, _preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+		with (
+			patch("jarvis.whatsapp.send.sync.apply_orphan", side_effect=RuntimeError("status")),
+			patch("jarvis.whatsapp.send.frappe.log_error", side_effect=RuntimeError("no log")),
+		):
+			res, _call = self._confirm(args)
+		self.assertTrue(res["ok"], res)
+
+
+class TestUnknownOutcome(_Fixture):
+	"""A message that may be out reads "unknown" everywhere, never "failed" or "partly"."""
+
+	def test_the_card_confirm_settles_as_unknown_and_a_refusal_as_failed(self):
+		from jarvis.chat import pending_actions as pa
+
+		for error, outcome in (
+			(AdminUnreachableError("timeout"), "unknown"),
+			(AdminContractError("Add a payment method.", code="PaymentMethodMissing"), "failed"),
+		):
+			with self.subTest(outcome=outcome):
+				_res, args, preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+				conv = _make_conv(TEST_USER)
+				name = pa.park(
+					kind="chat",
+					owner_user=TEST_USER,
+					exec_user=TEST_USER,
+					tool="send_whatsapp",
+					args=args,
+					card=preview["card"],
+					preview=preview,
+					summary="Send on WhatsApp",
+					conversation=conv,
+				)
+				self.addCleanup(frappe.db.delete, "Jarvis Pending Action", {"name": name})
+				with (
+					patch("jarvis.whatsapp.send.frappe.get_print", return_value=b"%PDF-1.4"),
+					patch("jarvis.whatsapp.send.client.send_template", side_effect=error),
+				):
+					out = pa.execute(name, conversation=conv)
+				self.assertEqual(out["outcome"], outcome, out)
+
+	def test_an_armed_run_does_not_ask_to_re_approve_a_message_that_may_be_out(self):
+		unknown = api._error("OutcomeUnknownError", "may be out")
+		refused = api._error("InvalidArgumentError", "refused")
+		self.assertNotIn("re-approve", api._run_ended_note("approved run", "send_whatsapp", unknown))
+		self.assertIn("re-approve", api._run_ended_note("approved run", "send_whatsapp", refused))
+		self.assertIn("re-approve", api._run_ended_note("approved run", "send_email", unknown))
+
+	def test_the_older_confirm_says_unknown(self):
+		from jarvis.chat.actions_api import _dispatch_call, _legacy_chip
+
+		_res, args, _preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+		with (
+			patch("jarvis.whatsapp.send.frappe.get_print", return_value=b"%PDF-1.4"),
+			patch("jarvis.whatsapp.send.client.send_template", side_effect=AdminUnreachableError("timeout")),
+		):
+			env = _dispatch_call(
+				{"tool": "send_whatsapp", "args": args, "exec_user": TEST_USER}, "t", None, "crashed"
+			)
+		self.assertEqual(env["outcome"], "unknown")
+		self.assertEqual(_legacy_chip("send_whatsapp", env), "unknown")

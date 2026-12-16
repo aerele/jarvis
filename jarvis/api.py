@@ -1,3 +1,4 @@
+import html
 import json
 import re
 import time
@@ -1584,6 +1585,11 @@ def _persist_and_publish_tool_call(
 	# it), so it only drives the outcome label, not an armed_by_* field.
 	if armed_by_macro or armed_by_skill or request_applied:
 		armed_outcome = "auto_applied" if (isinstance(result, dict) and result.get("ok")) else "failed"
+		if tool == "send_whatsapp" and armed_outcome == "failed":
+			from jarvis.tools.send_whatsapp import may_have_sent
+
+			# "Failed" reads "was not sent"; this message may be out.
+			armed_outcome = "unknown" if may_have_sent(result) else armed_outcome
 	else:
 		armed_outcome = None
 	persist_tool_receipt(
@@ -3311,6 +3317,11 @@ _ERROR_HINTS = {
 		"The message may already have been sent. Do not send it again; check its status "
 		"in Jarvis WhatsApp Message first."
 	),
+	"WhatsAppUnavailableError": (
+		"Nothing was sent. Jarvis could not use WhatsApp just now (its sign-in to the WhatsApp "
+		"service, or a rate limit). Try again later, or ask an administrator to check Jarvis "
+		"Settings > WhatsApp."
+	),
 	# R2-3: a deadlock, a lock wait that timed out, or a lock another write holds.
 	"RetryLaterError": "Nothing was changed. Try again in a moment.",
 	# JF-017. The agent's tool surface is fixed when it is published, so unlike a
@@ -3469,14 +3480,20 @@ def _translate_write_error(
 		envelope["error"]["kind"] = _failure_kind.NOT_FIXABLE
 		return envelope
 
-	from jarvis.whatsapp.send import WhatsAppOutcomeUnknown
+	from jarvis.whatsapp.send import WhatsAppOutcomeUnknown, WhatsAppRefused, WhatsAppUnavailable
 
 	kind = _failure_kind.kind_of(e)
-	if isinstance(e, WhatsAppOutcomeUnknown):
-		# A ValidationError to Desk, but nothing about the call was wrong: the message may
-		# be out. "Fix the value and retry" would send it again, under a new key.
-		code, message = "OutcomeUnknownError", strip_html(str(e)).strip()
-		kind = _failure_kind.NOT_FIXABLE
+	if isinstance(e, WhatsAppOutcomeUnknown | WhatsAppRefused):
+		# Escaped for Desk, which shows a throw as HTML; the model reads plain text.
+		message = html.unescape(strip_html(str(e))).strip()
+		if isinstance(e, WhatsAppOutcomeUnknown):
+			# A ValidationError to Desk, but nothing about the call was wrong: the message
+			# may be out. "Fix the value and retry" would send it again, under a new key.
+			code, kind = "OutcomeUnknownError", _failure_kind.NOT_FIXABLE
+		elif isinstance(e, WhatsAppUnavailable):
+			code, kind = "WhatsAppUnavailableError", _failure_kind.NOT_FIXABLE
+		else:
+			code = "InvalidArgumentError"
 	elif isinstance(e, JarvisError):
 		code, message = _error_code(e), strip_html(str(e)).strip()
 	elif isinstance(e, frappe.PermissionError):
@@ -3502,7 +3519,7 @@ def _translate_write_error(
 		return None
 	detail = _harvest_reason(mark)
 	# Don't repeat the message under "Show details".
-	if detail and detail == strip_html(message).strip():
+	if detail and html.unescape(detail) == html.unescape(strip_html(message).strip()):
 		detail = ""
 	envelope = _error(code, message, detail=detail, hint=_hint_for(code, detail, kind=kind))
 	envelope["error"]["kind"] = kind
@@ -4230,6 +4247,17 @@ def _auto_mode_fields() -> tuple[str, ...]:
 	conversation's flags by column name, so new code running ahead of its migrate must
 	not name a column the table does not have yet (every gated write would error)."""
 	return ("auto_mode",) if frappe.get_meta("Jarvis Conversation").has_field("auto_mode") else ()
+
+
+def _run_ended_note(what: str, tool: str, result) -> str:
+	"""The sentence a failed armed write adds. Re-approving would send a WhatsApp message
+	that may already be out a second time, so that one is told to check instead."""
+	if tool == "send_whatsapp":
+		from jarvis.tools.send_whatsapp import may_have_sent
+
+		if may_have_sent(result):
+			return f" The {what} has also ended. Check the message's status before anything is sent again."
+	return f" The {what} has also ended - re-approve to continue."
 
 
 def _run_covered_write(
@@ -5290,7 +5318,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 					_skill_autorun_clear(conv)
 					err_obj = result.get("error")
 					if isinstance(err_obj, dict) and err_obj.get("message"):
-						err_obj["message"] += " The approved run has also ended - re-approve to continue."
+						err_obj["message"] += _run_ended_note("approved run", tool, result)
 				return result
 			# No recent activity / no timestamp: fall through to the normal park, and
 			# end the run unless one of this chat's cards is waiting (a card the run
@@ -5351,7 +5379,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 					_request_autorun_clear(conv)
 					err_obj = result.get("error")
 					if isinstance(err_obj, dict) and err_obj.get("message"):
-						err_obj["message"] += " The approved request has also ended - re-approve to continue."
+						err_obj["message"] += _run_ended_note("approved request", tool, result)
 				return result
 			# TTL-expired / no timestamp: fall through to the normal park.
 		# Per-chat auto mode (#581): the user chose it with the chat's first message and

@@ -83,30 +83,32 @@ def _resolve_template(doc, approved: list[dict], template: str | None, language:
 				return row
 		raise InvalidArgumentError("Suggested WhatsApp template is no longer available.")
 
-	if not lang_arg:
-		for row in approved:
-			if row["key"] == name_arg:
-				return row
-		if ":" in name_arg:
-			split_name, split_lang = name_arg.rsplit(":", 1)
-			matches = [r for r in approved if r["name"] == split_name and r["language"] == split_lang]
-			if len(matches) == 1:
-				return matches[0]
-		matches = [r for r in approved if r["name"] == name_arg]
-	else:
-		matches = [r for r in approved if r["name"] == name_arg and r["language"] == lang_arg]
-
+	name, lang = _split_template(name_arg, lang_arg)
+	matches = [r for r in approved if r["name"] == name and (not lang or r["language"] == lang)]
 	if len(matches) == 1:
 		return matches[0]
 	if len(matches) > 1:
 		langs = ", ".join(sorted(r["language"] for r in matches))
 		raise InvalidArgumentError(
-			f"Template '{name_arg}' is approved in multiple languages ({langs}); pass `language` explicitly."
+			f"Template '{name}' is approved in multiple languages ({langs}); pass `language` explicitly."
 		)
-	exists = frappe.db.exists(send.TEMPLATE_DT, {"template_name": name_arg})
-	if exists:
+	filters = {"template_name": name, **({"language": lang} if lang else {})}
+	if frappe.db.exists(send.TEMPLATE_DT, filters):
 		raise InvalidArgumentError(f"WhatsApp template '{name_arg}' is not approved by WhatsApp yet.")
 	raise InvalidArgumentError(f"unknown WhatsApp template: {name_arg}")
+
+
+def _split_template(name_arg: str, lang_arg: str) -> tuple[str, str]:
+	"""`name` or `name:language`. WhatsApp template names hold no colon, so a colon always
+	starts the language; `language`, when also given, must agree with it."""
+	if ":" not in name_arg:
+		return name_arg, lang_arg
+	name, lang = name_arg.rsplit(":", 1)
+	if lang_arg and lang_arg != lang:
+		raise InvalidArgumentError(
+			f"`template` says language '{lang}' but `language` says '{lang_arg}'. Pass one of them."
+		)
+	return name, lang
 
 
 def _template_values(doc, tpl: dict) -> list[str]:
@@ -294,7 +296,8 @@ def send_whatsapp(
 	return {
 		"doctype": resolved["doctype"],
 		"name": resolved["name"],
-		"to": resolved["to"],
+		# With its "+": passed back as `to`, bare digits would get the country code again.
+		"to": f"+{resolved['to']}",
 		"template": resolved["template"],
 		"language": resolved["language"],
 		"message": result["message"],

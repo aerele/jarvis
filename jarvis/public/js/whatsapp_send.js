@@ -5,9 +5,16 @@
 const jarvis_whatsapp = {
 	// Exactly {{1}}, {{2}} ...: the same rule as mapping.slot_count on the server.
 	VARIABLE: /\{\{([0-9]+)\}\}/g,
-	// Errors the server raises before anything reaches WhatsApp. Any other error, one
-	// nobody planned for included, may follow a send, so Send is not offered again.
-	REFUSED_BEFORE_SEND: ["ValidationError", "PermissionError", "BadNumber"],
+	// Errors that mean nothing was sent: refused before sending, or refused by WhatsApp.
+	// Any other error, one nobody planned for included, may follow a send, so Send is not
+	// offered again.
+	REFUSED_BEFORE_SEND: [
+		"ValidationError",
+		"PermissionError",
+		"BadNumber",
+		"WhatsAppRefused",
+		"WhatsAppUnavailable",
+	],
 
 	refresh(frm) {
 		if (!frappe.boot.jarvis_whatsapp_connected) return;
@@ -146,16 +153,23 @@ const jarvis_whatsapp = {
 	opted_numbers(data) {
 		const numbers = (data.choices || []).filter((c) => c.opt_in).map((c) => c.number);
 		if (data.opt_in && data.mobile) numbers.push(data.mobile);
-		return numbers.map(jarvis_whatsapp.digits);
+		return numbers.map((n) => jarvis_whatsapp.normalised(n, data.default_country_code));
 	},
 
-	digits(value) {
-		return String(value || "").replace(/[^0-9]/g, "");
+	// The same rule as numbers.to_whatsapp_number on the server, so "099999 00000" and
+	// "+91 99999 00000" are one number on a site whose default code is 91.
+	normalised(value, country_code) {
+		const text = String(value || "").trim();
+		const digits = text.replace(/[^0-9]/g, "");
+		if (text.startsWith("+")) return digits;
+		if (digits.startsWith("00")) return digits.slice(2);
+		if (country_code && digits) return country_code + digits.replace(/^0+/, "");
+		return digits;
 	},
 
 	check_opt_in(dialog, data) {
 		const opted = jarvis_whatsapp.opted_numbers(data);
-		const to = jarvis_whatsapp.digits(dialog.get_value("to"));
+		const to = jarvis_whatsapp.normalised(dialog.get_value("to"), data.default_country_code);
 		const covered = Boolean(to) && opted.includes(to);
 		let label = __("No contact on this document has opted in to WhatsApp. Send anyway.");
 		if (opted.length) {
@@ -187,6 +201,10 @@ const jarvis_whatsapp = {
 
 	send(frm, data, dialog, values) {
 		const t = data.templates.find((x) => `${x.name}:${x.language}` === values.template);
+		if (!t) {
+			frappe.msgprint(__("Pick an approved template."));
+			return;
+		}
 		const slots = jarvis_whatsapp.slots_of(t);
 		if (slots && !t.ready) {
 			frappe.msgprint(
@@ -221,6 +239,17 @@ const jarvis_whatsapp = {
 				}
 				dialog.hide();
 				frm.reload_doc();
+				// A known server error has already said what happened. A dropped connection
+				// or a proxy error says nothing, and the message may have gone out.
+				if (!(r && r.exc_type)) {
+					frappe.msgprint({
+						title: __("WhatsApp send not confirmed"),
+						indicator: "orange",
+						message: __(
+							"The connection ended before Jarvis answered, so the message may have been sent. Check its status in Jarvis WhatsApp Message before you send it again."
+						),
+					});
+				}
 			},
 		});
 	},

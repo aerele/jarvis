@@ -9,6 +9,7 @@ import base64
 import contextlib
 import json
 import re
+import sys
 
 import frappe
 from frappe import _
@@ -31,6 +32,15 @@ SETTINGS_DT = "Jarvis WhatsApp Settings"
 # Admin answered and did not send: safe to mark Failed. Anything else may have gone out.
 _NOT_SENT = (AdminAuthError, AdminRateLimitedError, AdminRejectedError)
 _UNCERTAIN_CODES = {"SendInFlight", "OutcomeUnknown", "Unavailable"}
+
+
+class WhatsAppRefused(frappe.ValidationError):
+	"""WhatsApp or admin answered and did not send. Nothing went out."""
+
+
+class WhatsAppUnavailable(WhatsAppRefused):
+	"""Admin refused before sending, for a reason the call cannot fix: the site's sign-in
+	to admin, or a rate limit. Nothing was sent; it may work later."""
 
 
 class WhatsAppOutcomeUnknown(frappe.ValidationError):
@@ -210,7 +220,7 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 		return _after_refusal(message, exc)
 	except Exception:
 		# No answer: the message may have gone out. Leave it Queued.
-		_log("whatsapp send: no answer from admin")
+		_log("whatsapp send: no answer from admin", message)
 		frappe.throw(
 			_("WhatsApp did not confirm the message. Check its status before sending it again."),
 			exc=WhatsAppOutcomeUnknown,
@@ -218,7 +228,7 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 	wamid = (reply or {}).get("wamid")
 	if not wamid:
 		# Admin said it was sent but gave no id: the message stays Queued, as for no answer.
-		_log("whatsapp send: answer without a wamid")
+		_log("whatsapp send: answer without a wamid", message, f"reply: {reply!r}"[:500])
 		frappe.throw(
 			_("WhatsApp did not confirm the message. Check its status before sending it again."),
 			exc=WhatsAppOutcomeUnknown,
@@ -229,8 +239,7 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 	except Exception:
 		# The message is out but not on record. The dialog must not offer Send again; the
 		# recheck reads the key's result from admin and settles the row.
-		with contextlib.suppress(Exception):
-			_log("whatsapp send: sent but not recorded")
+		_log("whatsapp send: sent but not recorded", message, f"wamid: {wamid}")
 		frappe.throw(
 			_("WhatsApp sent the message, but Jarvis could not record it. Do not send it again."),
 			exc=WhatsAppOutcomeUnknown,
@@ -240,7 +249,7 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 	try:
 		sync.apply_orphan(wamid)
 	except Exception:
-		_log("whatsapp send: early status not applied")
+		_log("whatsapp send: early status not applied", message, f"wamid: {wamid}")
 	return {"message": message, "wamid": wamid}
 
 
@@ -254,7 +263,8 @@ def _after_refusal(message: str, exc: Exception) -> dict:
 		frappe.db.set_value(
 			MESSAGE_DT, message, {"status": "Failed", "error_code": code, "error_message": str(exc)[:300]}
 		)
-	frappe.throw(text)
+	unavailable = isinstance(exc, (AdminAuthError, AdminRateLimitedError))
+	frappe.throw(text, exc=WhatsAppUnavailable if unavailable else WhatsAppRefused)
 
 
 def mark_sent(message: str, wamid: str) -> None:
@@ -267,11 +277,14 @@ def _components(values: list[str]) -> list[dict]:
 	return [{"type": "body", "parameters": [{"type": "text", "text": v} for v in values]}] if values else []
 
 
-def _log(title: str) -> None:
-	"""An Error Log that survives the throw that follows it (the throw rolls back).
-	Only the log is pending here: the message row was committed before."""
-	with committed():
-		frappe.log_error(title=title)
+def _log(title: str, message: str, detail: str = "") -> None:
+	"""An Error Log that survives the throw that follows it (the throw rolls back). Only
+	the log is pending here: the message row was committed before. It never raises: it
+	runs when the message may be out, where a crash would read as "not sent"."""
+	trace = frappe.get_traceback() if sys.exc_info()[0] else ""
+	parts = [f"Jarvis WhatsApp Message {message}", detail, trace]
+	with contextlib.suppress(Exception), committed():
+		frappe.log_error(title=title, message="\n".join(part for part in parts if part))
 
 
 def _number(raw: str) -> str:

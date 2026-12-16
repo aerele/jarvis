@@ -1220,7 +1220,7 @@ def _whatsapp_card(call: dict) -> dict:
 		"kind": "whatsapp",
 		"doctype": fmt(resolved["doctype"]),
 		"name": fmt(resolved["name"]),
-		"to": fmt(resolved["to"]),
+		"to": fmt(f"+{resolved['to']}"),
 		"contact": fmt(resolved["contact"]),
 		"opt_in": bool(resolved["opt_in"]),
 		"opt_in_confirmed": bool(resolved["opt_in_confirmed"]),

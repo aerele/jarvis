@@ -84,31 +84,28 @@ def contact_for(doc, to: str = "") -> dict:
 	Contact, else one linked to the customer. Opt-in always follows the number, so
 	a number no Contact owns counts as not opted in.
 
-	Without `to`: the document's own Contact (its contact, else the customer's primary
-	contact), else the customer's linked Contacts that have a mobile number. Contacts
-	that share one number are one recipient. When they hold several numbers,
-	`choices` lists one entry per number and `number` is empty.
+	Without `to`: the mobile of the document's own Contact (its contact, else the
+	customer's primary contact). If it has no mobile, the number typed on the document,
+	else the customer's linked Contacts that have one. With no Contact at all, those
+	linked Contacts come first and the typed number after. Contacts that share one number are one recipient. When they
+	hold several numbers, `choices` lists one entry per number and `number` is empty.
 
 	`opt_in` is True only when a Contact that holds the number opted in. No Contact
 	means consent is unknown, which counts as not opted in. Without `to`, `mobile` is the
 	number that opt-in covers ("" when none), for the Desk dialog to compare against.
 	"""
 	own = _contact_name(doc)
-	customer = _customer(doc)
+	book = _Recipients(own, _customer(doc))
 	typed = doc.get("contact_mobile") or doc.get("phone_number") or ""
 	if to:
-		return _owner_of(to, own, customer)
-	if own:
-		row = _contact_row(own)
-		if row["mobile_no"]:
-			return {
-				"contact": own,
-				"number": row["mobile_no"],
-				"mobile": row["mobile_no"],
-				"opt_in": row["opt_in"],
-			}
-	else:
-		groups = _by_number([row for row in _linked_contacts(customer) if row["mobile_no"]])
+		return book.owner_of(to)
+	mobile = book.row(own)["mobile_no"] if own else ""
+	if mobile:
+		# Judged by who holds the number, as Confirm judges it: another Contact of the
+		# customer may share it and have opted in.
+		return {**book.owner_of(mobile), "mobile": mobile}
+	if not (own and typed):
+		groups = book.by_number()
 		if len(groups) == 1:
 			return {**groups[0], "mobile": groups[0]["number"]}
 		if len(groups) > 1 and not typed:
@@ -116,31 +113,54 @@ def contact_for(doc, to: str = "") -> dict:
 	if not typed:
 		return {"contact": "", "number": "", "mobile": "", "opt_in": False}
 	# The number typed on the document: judged as Confirm will judge it, by who holds it.
-	owner = _owner_of(typed, own, customer)
+	owner = book.owner_of(typed)
 	return {**owner, "mobile": typed if owner["opt_in"] else ""}
 
 
-def _owner_of(to: str, own: str, customer: str) -> dict:
-	"""The Contacts whose numbers include `to`: the document's own Contact first, then the
-	customer's. A number nobody holds has no Contact and no opt-in."""
-	target = _normalised(to)
-	candidates = ([own] if own else []) + [r["name"] for r in _linked_contacts(customer) if r["name"] != own]
-	owners = [
-		_contact_row(name)
-		for name in candidates
-		if target and target in {_normalised(n) for n in _numbers_of(name)}
-	]
-	if not owners:
-		return {"contact": "", "number": to, "opt_in": False}
-	return {**_one_recipient(owners), "number": to}
+class _Recipients:
+	"""The document's own Contact and the customer's Contacts, read once: their numbers and
+	opt-in, and the site's default country code for comparing numbers."""
 
+	def __init__(self, own: str, customer: str):
+		self.code = frappe.db.get_single_value(_SETTINGS, "default_country_code") or ""
+		self.linked = _linked_names(customer)
+		names = list(dict.fromkeys(([own] if own else []) + self.linked))
+		self.own = own
+		self.rows = _contact_rows(names)
+		self.numbers = _contact_numbers(names, self.rows)
 
-def _by_number(rows: list[dict]) -> list[dict]:
-	"""One recipient per distinct number, in the order the numbers first appear."""
-	groups: dict[str, list[dict]] = {}
-	for row in rows:
-		groups.setdefault(_normalised(row["mobile_no"]) or row["mobile_no"], []).append(row)
-	return [{**_one_recipient(same), "number": same[0]["mobile_no"]} for same in groups.values()]
+	def row(self, name: str) -> dict:
+		return self.rows.get(name) or {"name": name, "mobile_no": "", "opt_in": False}
+
+	def owner_of(self, to: str) -> dict:
+		"""The Contacts whose numbers include `to`: the document's own Contact first, then
+		the customer's. A number nobody holds has no Contact and no opt-in."""
+		target = self.normalised(to)
+		candidates = ([self.own] if self.own else []) + [n for n in self.linked if n != self.own]
+		owners = [
+			self.row(name)
+			for name in candidates
+			if target and target in {self.normalised(n) for n in self.numbers.get(name, ())}
+		]
+		if not owners:
+			return {"contact": "", "number": to, "opt_in": False}
+		return {**_one_recipient(owners), "number": to}
+
+	def by_number(self) -> list[dict]:
+		"""One recipient per distinct mobile among the customer's Contacts, in the order the
+		numbers first appear."""
+		groups: dict[str, list[dict]] = {}
+		for row in (self.row(name) for name in self.linked):
+			if row["mobile_no"]:
+				groups.setdefault(self.normalised(row["mobile_no"]) or row["mobile_no"], []).append(row)
+		return [{**_one_recipient(same), "number": same[0]["mobile_no"]} for same in groups.values()]
+
+	def normalised(self, raw: str) -> str:
+		"""Digits with the country code, or "" for something that is not a number."""
+		try:
+			return numbers.to_whatsapp_number(raw, self.code)
+		except numbers.BadNumber:
+			return ""
 
 
 def _one_recipient(rows: list[dict]) -> dict:
@@ -150,13 +170,7 @@ def _one_recipient(rows: list[dict]) -> dict:
 	return {"contact": (opted or rows)[0]["name"], "opt_in": bool(opted)}
 
 
-def _contact_row(name: str) -> dict:
-	fields = ["name", "mobile_no", install.FIELD] if install.has_opt_in_field() else ["name", "mobile_no"]
-	row = frappe.db.get_value("Contact", name, fields, as_dict=True) or {}
-	return {**row, "mobile_no": (row.get("mobile_no") or "").strip(), "opt_in": bool(row.get(install.FIELD))}
-
-
-def _linked_contacts(customer: str) -> list[dict]:
+def _linked_names(customer: str) -> list[str]:
 	"""Contacts linked to the customer, oldest first so the order is stable."""
 	if not customer:
 		return []
@@ -166,24 +180,37 @@ def _linked_contacts(customer: str) -> list[dict]:
 		pluck="parent",
 		order_by="creation asc",
 	)
-	return [_contact_row(name) for name in dict.fromkeys(names)]
+	return list(dict.fromkeys(names))
 
 
-def _numbers_of(contact: str) -> list[str]:
-	row = frappe.db.get_value("Contact", contact, ["mobile_no", "phone"], as_dict=True) or {}
-	listed = frappe.get_all(
-		"Contact Phone", filters={"parent": contact, "parenttype": "Contact"}, pluck="phone"
-	)
-	return [n for n in (row.get("mobile_no"), row.get("phone"), *listed) if n]
+def _contact_rows(names: list[str]) -> dict[str, dict]:
+	if not names:
+		return {}
+	opt_in = install.has_opt_in_field()
+	fields = ["name", "mobile_no", "phone", *([install.FIELD] if opt_in else [])]
+	rows = frappe.get_all("Contact", filters={"name": ["in", names]}, fields=fields)
+	return {
+		r.name: {
+			"name": r.name,
+			"mobile_no": (r.mobile_no or "").strip(),
+			"phone": (r.phone or "").strip(),
+			"opt_in": bool(r.get(install.FIELD)) if opt_in else False,
+		}
+		for r in rows
+	}
 
 
-def _normalised(raw: str) -> str:
-	"""Digits with the country code, or "" for something that is not a number."""
-	default = frappe.db.get_single_value(_SETTINGS, "default_country_code") or ""
-	try:
-		return numbers.to_whatsapp_number(raw, default)
-	except numbers.BadNumber:
-		return ""
+def _contact_numbers(names: list[str], rows: dict[str, dict]) -> dict[str, list[str]]:
+	"""Every number a Contact holds: its mobile, its phone, and its phone table."""
+	found = {name: [rows[name]["mobile_no"], rows[name]["phone"]] for name in rows}
+	if names:
+		for row in frappe.get_all(
+			"Contact Phone",
+			filters={"parent": ["in", names], "parenttype": "Contact"},
+			fields=["parent", "phone"],
+		):
+			found.setdefault(row.parent, []).append(row.phone)
+	return {name: [n for n in listed if n] for name, listed in found.items()}
 
 
 def _customer(doc) -> str:

@@ -281,6 +281,26 @@ class TestRecipientFromLinkedContacts(IntegrationTestCase):
 			},
 		)
 
+	def test_a_number_shared_with_an_opted_in_contact_counts_as_opted_in(self):
+		# The invoice's own contact did not opt in; another of the customer's contacts holds
+		# the same number and did. The card and Confirm must agree on it.
+		own = self._contact("Own", "+91 99999 00019", opt_in=False)
+		sibling = self._contact("Sibling", "+91 99999 00019", opt_in=True)
+		invoice = frappe._dict(doctype="Sales Invoice", customer=self.customer, contact_person=own)
+		found = facts.contact_for(invoice)
+		at_confirm = facts.contact_for(invoice, found["number"])
+		self.assertEqual(found["opt_in"], at_confirm["opt_in"])
+		self.assertEqual(found["opt_in"], install.has_opt_in_field())
+		if install.has_opt_in_field():
+			self.assertEqual(found["contact"], sibling)
+
+	def test_a_contact_without_a_mobile_falls_back_to_the_customers_contacts(self):
+		own = self._contact("No Mobile", "", opt_in=False)
+		other = self._contact("Accounts", "+91 99999 00020", opt_in=True)
+		invoice = frappe._dict(doctype="Sales Invoice", customer=self.customer, contact_person=own)
+		found = facts.contact_for(invoice)
+		self.assertEqual((found["contact"], found["number"]), (other, "+91 99999 00020"))
+
 	def test_opt_in_follows_the_number_passed_as_to(self):
 		opted = self._contact("Opted", "+91 99999 00014", opt_in=True)
 		frappe.db.set_value("Customer", self.customer, "customer_primary_contact", opted)

@@ -1667,7 +1667,7 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 		# Its audit row is committed on purpose, so the commit says nothing. Its own error
 		# says whether the message may be out, and keeps the "do not send again" hint.
 		if may_have_sent(result):
-			return {**result, "outcome": "partial"}
+			return {**result, "outcome": "unknown"}
 		return result
 	if committed:
 		from jarvis.chat.panel_failure import mark_partial
@@ -1677,11 +1677,11 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 
 
 def _legacy_chip(tool: str, result) -> str:
-	"""The receipt chip of a LEGACY confirm: confirmed, failed, or partial."""
+	"""The receipt chip of a LEGACY confirm: confirmed, failed, partial or unknown."""
 	from jarvis import api
 
-	if isinstance(result, dict) and result.get("outcome") == "partial":
-		return "partial"
+	if isinstance(result, dict) and result.get("outcome") in ("partial", "unknown"):
+		return result["outcome"]
 	# envelope_ok unwraps a connector tool's inner {ok:false} so a blocked/denied
 	# connector call reads "failed", consistent with its receipt status; non-connector
 	# tools keep the outer ok.
@@ -2141,6 +2141,8 @@ def _legacy_outcome(result, tool: str = "") -> str:
 		return chat_api.OUTCOME_OK
 	if isinstance(result, dict) and result.get("outcome") == "partial":
 		return chat_api.OUTCOME_PARTIAL
+	if isinstance(result, dict) and result.get("outcome") == "unknown":
+		return chat_api.OUTCOME_UNKNOWN
 	if _failure_kind.envelope_kind(result) == _failure_kind.RETRY_LATER:
 		return chat_api.OUTCOME_RETRY_LATER
 	return chat_api.OUTCOME_NOT_FIXABLE
