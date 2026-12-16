@@ -1121,4 +1121,30 @@ defineExpose({ parkedRegion });
 .jv-draft-table .jv-grid td.jv-grid-opencell {
 	min-width: 0;
 }
+/* Column floors by what the cell holds (the template has no column classes): an editable number
+   needs 104px for "76000", text and link cells 136px, dates and selects 76px. A read-only cell takes
+   its content width, and the # column is 32px (the 76px floor above used to land on it too). */
+.jv-draft-table .jv-grid td {
+	min-width: 0;
+}
+.jv-draft-table .jv-grid td:has(input[type="number"]) {
+	min-width: 104px;
+}
+.jv-draft-table .jv-grid td:has(textarea),
+.jv-draft-table .jv-grid td:has(input:not([type="number"], [type="date"], [type="time"], [type="datetime-local"])) {
+	min-width: 136px;
+}
+.jv-draft-table .jv-grid td:has(input[type="date"], input[type="time"], input[type="datetime-local"], select) {
+	min-width: 76px;
+}
+.jv-draft-table .jv-grid td.jv-grid-ro,
+.jv-draft-table .jv-grid td.jv-grid-opencell {
+	min-width: 0;
+}
+.jv-draft-table .jv-grid td.jv-grid-lead,
+.jv-draft-table .jv-grid th.jv-grid-lead {
+	width: 32px;
+	max-width: 32px;
+	min-width: 0;
+}
 </style>
