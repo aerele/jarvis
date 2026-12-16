@@ -74,14 +74,47 @@ describe("R4 placeholder", () => {
 
 describe("R2 spacing", () => {
 	const chatCss = css("../views/ChatView.vue");
-	it("thread gap 16 and user message after a reply adds 8 (= 24); card tuck matches", () => {
+	it("thread gap 16; whatever follows a reply with a hover row adds 16 (= 32 from its last line)", () => {
 		expect(chatCss).toMatch(/flex-direction: column;\s*gap: 16px;/);
-		expect(chatCss).toMatch(/> :not\(\.jv-umsg\) \+ \.jv-umsg \{\s*margin-top: 8px;/);
-		expect(chatCss).toMatch(/\.jv-rrc\) \{\s*margin-top: -8px;/);
+		expect(chatCss).toMatch(
+			/> \.jv-amsg:has\(\.jv-metabar:not\(:empty\)\) \+ \* \{\s*margin-top: 16px;/
+		);
+	});
+	it("the reply's hover row overlays under it (26px row fits inside the 32px) and is reachable by focus", () => {
+		expect(chatCss).toMatch(
+			/\.jv-metabar \{\s*position: absolute;\s*left: 0;\s*top: 100%;\s*margin-top: 0;[^}]*pointer-events: none;/
+		);
+		expect(chatCss).toMatch(/\.jv-amsg:focus-within \.jv-metabar \{\s*pointer-events: auto;/);
+		expect(css("../components/chat/Message.vue")).toMatch(/\.jv-amsg \{\s*position: relative;/);
 	});
 	it("a user message's hover row overlays instead of taking height", () => {
 		expect(css("../components/chat/Message.vue")).toMatch(
 			/\.jv-umsg > \.jv-msgbar \{\s*position: absolute;\s*top: 100%;/
 		);
+	});
+});
+
+describe("R3 menu rows are left-aligned", () => {
+	it("the row beats .jv-menuitem's centring and aligns start", () => {
+		expect(css("../views/ChatView.vue")).toMatch(
+			/\.jv-menuitem\.jv-mn-item \{\s*flex-direction: column;\s*align-items: flex-start;\s*justify-content: flex-start;\s*text-align: left;/
+		);
+	});
+});
+
+describe("R1 names with a company abbreviation", () => {
+	it("known ones link, unknown ones are plain, arithmetic stays code", () => {
+		const r = { "Cash - ATD": "Account" };
+		const re2 = /(?<![\w&-])(Cash - ATD)(?![\w-])/g;
+		const h = linkifyDocs(
+			renderMarkdown("`Cash - ATD` and `Demo Bank Account - ATD` and `a - b`", { recordNames: true }),
+			r,
+			re2
+		);
+		expect(h).toContain("/app/account/Cash%20-%20ATD");
+		expect(h).toContain("and Demo Bank Account - ATD and");
+		expect(h).toContain('<code class="jv-md-code">a - b</code>');
+		expect(renderMarkdown("`Stores (Main) - ATD`", { recordNames: true })).not.toContain("<code");
+		expect(renderMarkdown("`f(x) - Y`", { recordNames: true })).toContain("<code");
 	});
 });

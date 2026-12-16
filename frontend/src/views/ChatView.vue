@@ -15067,9 +15067,11 @@ onUnmounted(() => {
 	font-size: 11.5px;
 	color: var(--text-3);
 }
-.jv-mn-item {
+.jv-menuitem.jv-mn-item {
 	flex-direction: column;
 	align-items: flex-start;
+	justify-content: flex-start;
+	text-align: left;
 	gap: 1px;
 }
 .jv-mn-label {
@@ -15247,7 +15249,6 @@ onUnmounted(() => {
 	align-items: center;
 	flex-wrap: wrap;
 	gap: 14px;
-	margin-top: 9px;
 }
 .jv-metabar:empty {
 	display: none;
@@ -18248,20 +18249,31 @@ onUnmounted(() => {
 .jv-thread-inner > :is(.jv-stack-hint, .jv-pending-older-note) {
 	margin-left: calc(var(--jv-reply-indent) + 14px);
 }
-/* A card or note right after a reply belongs to that reply: it sits 8px under the reply's hover
-   row (time, copy), not a full thread gap (26px) below it. The hover row keeps its place. Only the
-   first one after a reply moves; the next items keep the thread gap. A reply with no hover row
-   (still streaming) is left alone: there the row's own height is not there to keep the distance. */
-.jv-thread-inner
-	> .jv-amsg:has(.jv-metabar:not(:empty))
-	+ :is(.jv-receipt, .jv-toolfail, .jv-action, .jv-tool-draft, .jv-fbw, .jv-rrc) {
-	margin-top: -8px;
+/* A reply's time/copy row (metabar) overlays under the reply instead of taking height (12-16 R2),
+   like a user message's hover row. Whatever follows a reply that has one sits 16px (thread gap)
+   + 16px = 32px below the reply's last line, so the 26px row fits inside that space and never
+   covers a card or the next message. Hidden, the row ignores the pointer; hover or keyboard focus
+   inside the reply brings it back. */
+.jv-metabar {
+	position: absolute;
+	left: 0;
+	top: 100%;
+	margin-top: 0;
+	gap: 14px;
+	z-index: 1;
+	pointer-events: none;
 }
-/* Message rhythm (12-16 R2). The thread gap is 16px: a reply sits 16px under the user message
-   above it (that bubble's hover row overlays, see Message.vue), and a user message that follows
-   anything else gets 8px on top of the gap, so 24px under a reply's time/copy row. */
-.jv-thread-inner > :not(.jv-umsg) + .jv-umsg {
-	margin-top: 8px;
+.jv-amsg:hover .jv-metabar,
+.jv-amsg:focus-within .jv-metabar {
+	pointer-events: auto;
+}
+@media (hover: none) {
+	.jv-metabar {
+		pointer-events: auto;
+	}
+}
+.jv-thread-inner > .jv-amsg:has(.jv-metabar:not(:empty)) + * {
+	margin-top: 16px;
 }
 .jv-tool-draft :deep(.dc) {
 	margin: 0;

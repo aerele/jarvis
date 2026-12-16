@@ -727,18 +727,12 @@ describe("every agent-side card and note starts where the agent's replies do", (
 			expect(listed, left).not.toContain(left);
 	});
 
-	// Break: a new card type gets the indent but not the pull, so it hangs a full thread gap below
-	// its reply while its siblings sit close.
-	it("the card or note pulled up under a reply is the same list that gets the indent", () => {
-		const cards =
-			/\.jv-thread-inner > :is\(([^)]+)\) \{\s*margin-left: var\(--jv-reply-indent\)/.exec(
-				src
-			)?.[1];
-		const pulled =
-			/\.jv-thread-inner\s*> \.jv-amsg:has\(\.jv-metabar:not\(:empty\)\)\s*\+ :is\(([^)]+)\) \{\s*margin-top: -\d+px;/.exec(
-				src
-			)?.[1];
-		expect(cards).toBeTruthy();
-		expect(pulled).toBe(cards);
+	// Break: a card after a reply with a hover row sits closer than 32px and the overlaid row covers
+	// it. Since 12-16 R2 the spacing rule is "+ *": every sibling (cards included) is spaced the
+	// same, so a new card type needs no entry in a list.
+	it("every sibling after a reply with a hover row gets the same 16px on top of the thread gap", () => {
+		expect(src).toMatch(
+			/\.jv-thread-inner\s*> \.jv-amsg:has\(\.jv-metabar:not\(:empty\)\)\s*\+ \* \{\s*margin-top: 16px;/
+		);
 	});
 });

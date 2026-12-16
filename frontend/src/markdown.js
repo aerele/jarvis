@@ -25,9 +25,16 @@ const CODE_PATH_RE = /\w\.\w|[a-z]_[a-z]|^[/~$@#]|\/\/|^-/;
 const CODE_SPACED_OP_RE = /\s[-+*/%!|&^~?:,]+\s|\s[-+*/%!|&^~?:]+\S|\S[+*/%!|&^~?]+\s/;
 // Set by renderMarkdown for the duration of one render; off for wiki, notes, etc.
 let nameMode = false;
+// ERPNext names that carry the company abbreviation: "Cash - ATD", "Demo Bank Account - ATD",
+// "Stores (Main) - ATD". The " - " is part of the name. The suffix must be UPPERCASE or digits
+// and the name at least 3 characters, so lower-case arithmetic such as `a - b` stays code.
+// One " (Word)" group is allowed; no underscores, so a snake_case id is never a name here.
+const NAME_ABBR_RE =
+	/^[A-Za-z0-9][A-Za-z0-9 .&'\/,]{2,}?(?: \([A-Za-z0-9 .&'\/,]+\))?(?: [A-Za-z0-9 .&'\/,]+?)? - [A-Z0-9]{1,10}$/;
 function isNameText(text) {
 	if (!nameMode) return false;
 	if (!text || text.length > 80 || text.includes("\n")) return false;
+	if (NAME_ABBR_RE.test(text)) return true;
 	if (CODE_CHARS_RE.test(text) || CODE_PATH_RE.test(text) || CODE_SPACED_OP_RE.test(text)) {
 		return false;
 	}
