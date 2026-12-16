@@ -69,8 +69,8 @@ describe("live steps box wiring", () => {
 		// overrideFor's recovering branch is keyed off message_id too, not
 		// currentRunId/currentMsgId — the two stay in lockstep.
 		const overrideFn = src.slice(
-			src.indexOf("function overrideFor(m) {"),
-			src.indexOf("function overrideFor(m) {") + 400
+			src.indexOf("function overrideFor(m, allowPrep = true) {"),
+			src.indexOf("function overrideFor(m, allowPrep = true) {") + 400
 		);
 		expect(overrideFn).toContain("recovering.value.message_id === m.name");
 	});
@@ -188,10 +188,10 @@ describe("live steps box wiring", () => {
 		);
 	});
 
-	it("T5b: exactly one synthetic in-flight row (one JarvisMark + StepsBox), replacing the old queued chip", () => {
+	it("T5b: the in-flight placeholder is a thread row sharing the real row's key (one mark + one StepsBox), replacing the old queued chip", () => {
 		expect(src).not.toContain("jv-queued-cancel");
 		expect(src).toMatch(
-			/<div v-if="inFlightRowVisible" style="display: flex; gap: 12px">[\s\S]{0,300}<(?:Holiday|Jarvis)Mark[\s\S]{0,260}<StepsBox :view="inFlightView" @cancel="cancelQueued" \/>/
+			/v-for="\(m, mi\) in threadRows" :key="threadKey\(m\)"[\s\S]*<StepsBox[^>]*@cancel="cancelQueued"/
 		);
 	});
 
@@ -225,7 +225,7 @@ describe("live steps box wiring", () => {
 	});
 
 	it("flow F6: a mid-turn reload splits the stored text like a live delta, so narration types into the box", () => {
-		const at = src.indexOf("if (_streaming.run_id) {");
+		const at = src.indexOf("if (_streaming.run_id && !(alreadyLive && _streaming.name === liveId)) {");
 		const seed = src.slice(at, at + 2600);
 		expect(seed).toContain('splitNarration(_streaming.content || "", { ended })');
 		expect(seed).toContain("const ended = RUN_ENDED_STATES.has(_streaming.turn_state);");
@@ -235,7 +235,7 @@ describe("live steps box wiring", () => {
 	});
 
 	it("flow F1: a mid-turn reload starts the run clock from the reply row's creation", () => {
-		const at = src.indexOf("if (_streaming.run_id) {");
+		const at = src.indexOf("if (_streaming.run_id && !(alreadyLive && _streaming.name === liveId)) {");
 		expect(at).toBeGreaterThan(-1);
 		const seed = src.slice(at, at + 1400);
 		expect(seed).toContain('Date.parse(String(_streaming.creation || "").replace(" ", "T"))');
@@ -275,8 +275,8 @@ describe("live steps box wiring", () => {
 
 	it("a first reply prepares its session: waking survives run:start and nothing else shows yet", () => {
 		const status = caseBody("run:status");
-		expect(status).toContain("sessionPrepRunId.value = p.run_id || null;");
-		const at = src.indexOf("function overrideFor(m) {");
+		expect(status).toContain("sessionPrepWaking.value = true;");
+		const at = src.indexOf("function overrideFor(m, allowPrep = true) {");
 		const body = src.slice(at, src.indexOf("\n}", at));
 		expect(body).toMatch(/isPreparingSession\(\{[\s\S]*sessionTurn: sessionTurnFor\(m\),/);
 		expect(body).toContain("return SESSION_PREP;");

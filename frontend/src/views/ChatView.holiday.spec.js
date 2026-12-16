@@ -53,16 +53,13 @@ describe("ChatView holiday call sites", () => {
 		expect(avatar.style).toBe("margin-top: 2px");
 	});
 
-	it("the in-flight row is a HolidayMark, thinking once the turn runs", () => {
-		const row = tagAfter("HolidayMark", '<div v-if="inFlightRowVisible"');
-		expect(row[":size"]).toBe("28");
-		expect(row[":radius"]).toBe("7");
-		expect(row[":mood"]).toBe("queuedTurn ? 'star' : 'thinking'");
-		expect(row.welcome).toBeUndefined();
+	it("the in-flight placeholder is a row of the thread, so it wears the reply's own mark", () => {
+		expect(template).toContain('v-for="(m, mi) in threadRows" :key="threadKey(m)"');
+		expect(template).not.toContain('<div v-if="inFlightRowVisible"');
 	});
 
-	it("only those two places use HolidayMark; the rest keep the plain mark", () => {
-		expect(template.match(/<HolidayMark\b/g)).toHaveLength(2);
+	it("only the reply avatar and the welcome hero use HolidayMark; the rest keep the plain mark", () => {
+		expect(template.match(/<HolidayMark\b/g)).toHaveLength(1);
 		// The compacting banner and the proactive toast stay plain JarvisMark.
 		expect(template).toMatch(/<JarvisMark[^>]*mood="thinking"/);
 		expect(template).toMatch(/<JarvisMark :size="30" :radius="8" \/>/);

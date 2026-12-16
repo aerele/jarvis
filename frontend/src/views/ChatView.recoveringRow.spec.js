@@ -5,6 +5,7 @@ import { toolFailureCopy } from "@/lib/actionSummary";
 import { clearAgentThread, syncAgentThread } from "@/lib/agentThread";
 import { conversationLoadFailure } from "@/lib/conversationLoadFailure";
 import { heldNewestSeq, mergeNewestPage, refreshNames } from "@/lib/historyPaging";
+import { keepLiveRow } from "@/lib/liveRow";
 import { streamingRowIsLive } from "@/lib/silentRun";
 import { createPendingSends, injectPendingBubbles } from "@/utils/voiceSendGlue";
 
@@ -76,6 +77,7 @@ function harness(rows) {
 		conversationLoadFailure,
 		heldNewestSeq,
 		mergeNewestPage,
+		keepLiveRow,
 		refreshNames,
 		injectPendingBubbles,
 		_pendingSends: createPendingSends(),

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAgentThread, syncAgentThread } from "@/lib/agentThread";
 import { conversationLoadFailure } from "@/lib/conversationLoadFailure";
 import { heldNewestSeq, mergeNewestPage, refreshNames } from "@/lib/historyPaging";
+import { keepLiveRow } from "@/lib/liveRow";
 import { createPendingSends, injectPendingBubbles } from "@/utils/voiceSendGlue";
 
 // Execute the actual SFC functions at their API boundary, following the existing
@@ -65,6 +66,7 @@ function harness(initial = "A") {
 		conversationLoadFailure,
 		heldNewestSeq,
 		mergeNewestPage,
+		keepLiveRow,
 		refreshNames,
 		injectPendingBubbles,
 		_pendingSends: createPendingSends(),
