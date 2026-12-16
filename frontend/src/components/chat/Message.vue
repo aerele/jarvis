@@ -556,12 +556,14 @@ const quoted = computed(() =>
 	height: 14px;
 }
 /* The chat's reply: one grey box holding the steps line and the text. Cards sit under it.
-   ChatView.vue repeats these rules for the in-flight row, which is not a Message. */
+   The in-flight placeholder is a thread row of this same component. */
 .jv-reply-box {
 	min-width: 0;
 	padding: 12px 16px;
 	border-radius: 14px;
-	background: var(--surface-2);
+	/* Softer than the surface-2 cards: about halfway to the page surface, the edge carries the box. */
+	background: color-mix(in srgb, var(--surface-2) 45%, var(--surface));
+	border: 1px solid var(--border);
 }
 .jv-reply-plain {
 	min-width: 0;

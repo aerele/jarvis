@@ -201,11 +201,10 @@ describe("ChatView agent mode", () => {
 		});
 
 		it("shows it on the in-flight row too, calm while the turn is only queued", () => {
-			const at = template.indexOf('<div v-if="inFlightRowVisible"');
-			const row = template.slice(at, template.indexOf("<StepsBox", at));
-			expect(row).toMatch(/<AgentAvatar\s+v-if="agentMode"\s+size="chat"/);
-			expect(row).toContain(':thinking="!queuedTurn"');
-			expect(row).toMatch(/<HolidayMark\s+v-else\s+:size="28"/);
+			// the placeholder is a thread row: same avatar slot, streaming only once the turn runs
+			expect(template).toMatch(/<AgentAvatar\s+v-if="agentMode"\s+size="chat"/);
+			expect(template).toContain(':thinking="!!m.streaming"');
+			expect(source).toContain("streaming: !queuedTurn.value");
 		});
 
 		it("keeps the normal 40px reply indent for agent threads", () => {

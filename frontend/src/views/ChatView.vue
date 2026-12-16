@@ -431,7 +431,7 @@
 							><span class="jv-macrobar-chip">⏹ Macro stopped</span></template
 						>
 					</div>
-					<template v-for="(m, mi) in visibleMessages" :key="m.name">
+					<template v-for="(m, mi) in threadRows" :key="threadKey(m)">
 						<div v-if="dayDividers[mi]" class="jv-daydivider">
 							<span>{{ dayDividers[mi] }}</span>
 						</div>
@@ -571,6 +571,7 @@
 									:view="boxViewByMsg[m.name]"
 									:open="!!activityOpen[m.name]"
 									@toggle="toggleActivity(m.name)"
+									@cancel="cancelQueued"
 								>
 									<template #details>
 										<template
@@ -1984,32 +1985,8 @@
 						<span>Change saved</span>
 					</div>
 
-					<!-- Synthetic in-flight row (design canvas rule 1): a turn is
-					     running (queued, or sent and waiting on run:start) with no
-					     assistant row yet to hang a mark + box on. inFlightRowVisible
-					     goes false the same tick run:start upserts the real row (T5a),
-					     so this never renders alongside it — exactly one mark per turn.
-					     StepsBox's own Cancel button (queued mode) calls the same
-					     cancelQueued the old chip's button did. -->
-					<div v-if="inFlightRowVisible" style="display: flex; gap: 12px">
-						<AgentAvatar
-							v-if="agentMode"
-							size="chat"
-							:avatar="agentThread.avatar || {}"
-							:thinking="!queuedTurn"
-							style="margin-top: 2px"
-						/>
-						<HolidayMark
-							v-else
-							:size="28"
-							:radius="7"
-							:mood="queuedTurn ? 'star' : 'thinking'"
-							style="margin-top: 2px"
-						/>
-						<div class="jv-reply-box" style="flex: 1">
-							<StepsBox :view="inFlightView" @cancel="cancelQueued" />
-						</div>
-					</div>
+					<!-- The in-flight placeholder is a row of the thread above (threadRows):
+					     it shares the real row's key, so run:start hands off without a remount. -->
 
 					<!-- Text added while a reply runs: held here, sent when the reply ends. -->
 					<div
@@ -4216,6 +4193,13 @@ import {
 const SEND_DEADLINE_MS = 30000;
 const CHECK_DEADLINE_MS = 15000;
 import StepsBox from "@/components/chat/StepsBox.vue";
+import {
+	INFLIGHT_ROW,
+	createHeadingLatch,
+	isSessionTurn,
+	keepLiveRow,
+	rowKey,
+} from "@/lib/liveRow";
 import Composer from "@/components/chat/Composer.vue";
 import ConnectorLogo from "@/components/settings/ConnectorLogo.vue";
 import ComposerPlusMenu from "@/components/chat/ComposerPlusMenu.vue";
@@ -6023,7 +6007,14 @@ function snapCandidateInto(messageId) {
 // The run the server said is creating the chat's agent session (run:status
 // "waking", published before run:start): the box shows "Preparing your
 // session" for it until anything of the turn shows (sessionTurnFor below).
-const sessionPrepRunId = ref(null);
+const sessionPrepWaking = ref(false); // latched for the turn: a flip back to Thinking at run:start is what made the label blink
+// One key per turn, shared by the placeholder and the real row (see rowKey), and the
+// per-turn heading latch (Preparing -> Thinking -> step, never backwards).
+const inflightKey = ref("turn-0");
+let _turnCounter = 0;
+const rowKeys = {};
+const headingLatch = createHeadingLatch();
+const threadKey = (m) => rowKey(m, rowKeys, inflightKey.value);
 // Tool rows the bench published live (tool:result) for the running reply,
 // merged into `transcript` below so the box count, its details and "Reports
 // consulted" are right before the answer lands (@/lib/liveToolRows).
@@ -10075,7 +10066,7 @@ const MEDIA_YIELD_TOOLS = new Set([
 ]);
 // The live box's `override`: whichever state currently owns the CURRENT
 // step, in precedence order. Only one ever applies to a given row at a time.
-function overrideFor(m) {
+function overrideFor(m, allowPrep = true) {
 	if (gotoMorph.value) return { text: gotoPageInfo(gotoMorph.value.page).morph };
 	if (recovering.value && m && recovering.value.message_id === m.name) {
 		// agent-yield after a media tool means the model handed back control
@@ -10099,6 +10090,7 @@ function overrideFor(m) {
 	const preConnect = preConnectStatusLabel(statusPhase.value);
 	if (preConnect) return { text: "Starting", sub: preConnect };
 	if (
+		allowPrep &&
 		isPreparingSession({
 			sessionTurn: sessionTurnFor(m),
 			steps: stepsFor(m),
@@ -10117,9 +10109,11 @@ function overrideFor(m) {
 // (still statusPhase before run:start, sessionPrepRunId after it; covers a
 // chat whose session was recreated).
 function sessionTurnFor(m) {
-	if (statusPhase.value === "waking") return true;
-	if (sessionPrepRunId.value && sessionPrepRunId.value === currentRunId.value) return true;
-	return !messages.value.some((x) => x.role === "assistant" && (!m || x.name !== m.name));
+	return isSessionTurn({
+		waking: sessionPrepWaking.value,
+		messages: messages.value,
+		ownName: m ? m.name : currentMsgId.value,
+	});
 }
 // The live signals shared by every row that is currently the running turn —
 // the real row once one exists, and the synthetic in-flight row before it
@@ -10128,18 +10122,26 @@ function sessionTurnFor(m) {
 // need a real message anyway). liveBox (@/lib/liveTurn) turns them into one
 // view.
 function liveBoxViewFor(m) {
-	return liveBox({
-		steps: stepsFor(m),
-		candidate: candidateFor(m),
-		activeTools: visibleActiveTools.value,
-		waiting: waiting.value,
-		statusPhase: statusPhase.value,
-		artifactKind: artifactKind.value,
-		elapsed: liveElapsedLabel.value,
-		showDetail: showActivityDetail.value,
-		toolPhrase: currentTool.value ? toolPhrase(currentTool.value) : "",
-		override: overrideFor(m),
-		idleText: thinkingWord.value,
+	const build = (allowPrep) =>
+		liveBox({
+			steps: stepsFor(m),
+			candidate: candidateFor(m),
+			activeTools: visibleActiveTools.value,
+			waiting: waiting.value,
+			statusPhase: statusPhase.value,
+			artifactKind: artifactKind.value,
+			elapsed: liveElapsedLabel.value,
+			showDetail: showActivityDetail.value,
+			toolPhrase: currentTool.value ? toolPhrase(currentTool.value) : "",
+			override: overrideFor(m, allowPrep),
+			idleText: thinkingWord.value,
+		});
+	// The placeholder and the real row of a turn are one turn: one key, one latch, so the
+	// heading only moves forward (Preparing, Thinking, a step) across the hand-off.
+	const ov = overrideFor(m);
+	return headingLatch.apply(m ? threadKey(m) : inflightKey.value, build, {
+		idle: thinkingWord.value,
+		overridden: !!ov && ov !== SESSION_PREP,
 	});
 }
 /**
@@ -10224,6 +10226,31 @@ const inFlightRowVisible = computed(() => {
 	if (!queuedTurn.value && !busy.value) return false;
 	return !(currentMsgId.value && messages.value.some((m) => m.name === currentMsgId.value));
 });
+// What the thread's v-for walks: the rows plus, while a turn waits for its row, a
+// placeholder that takes the real row's key at run:start (rowKeys), so the box is
+// patched, not remounted.
+const threadRows = computed(() =>
+	inFlightRowVisible.value
+		? [
+				...visibleMessages.value,
+				{
+					name: INFLIGHT_ROW,
+					role: "assistant",
+					content: "",
+					streaming: !queuedTurn.value,
+				},
+		  ]
+		: visibleMessages.value
+);
+watch(
+	inFlightRowVisible,
+	(on) => {
+		if (!on) return;
+		inflightKey.value = `turn-${++_turnCounter}`;
+		headingLatch.clear();
+	},
+	{ flush: "sync" }
+);
 const inFlightView = computed(() =>
 	queuedTurn.value
 		? {
@@ -10237,9 +10264,9 @@ const inFlightView = computed(() =>
 // object instead of recomputing it once per row per re-render.
 const boxViewByMsg = computed(() =>
 	Object.fromEntries(
-		visibleMessages.value
+		threadRows.value
 			.filter((m) => m.role === "assistant")
-			.map((m) => [m.name, boxViewFor(m)])
+			.map((m) => [m.name, m.name === INFLIGHT_ROW ? inFlightView.value : boxViewFor(m)])
 	)
 );
 // Does the reply's grey box have a steps line to show? A folded turn with no head renders nothing,
@@ -10929,7 +10956,11 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 		d,
 		refresh
 	);
-	messages.value = page.messages;
+	// A reload during THIS tab's own live turn must not swap the row it is streaming into:
+	// the saved copy lags the stream (text and steps jump back, the box flicks).
+	const liveId = currentRunId.value ? currentMsgId.value : null;
+	const alreadyLive = !!liveId && messages.value.some((x) => x.name === liveId && x.streaming);
+	messages.value = keepLiveRow(messages.value, page.messages, liveId);
 	historyPaging.value = { ...page.paging, conv: id };
 	recentPrompts = d?.recent_prompts || [];
 	// VR4-2: re-inject any failed optimistic bubbles whose send was rejected while THIS conversation
@@ -11048,7 +11079,7 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 			// would sit frozen at whatever live_steps carried until then. Setting
 			// currentRunId (and seeding the fence's watermark so an already-seen
 			// event doesn't replay) is what makes those later events attach.
-			if (_streaming.run_id) {
+			if (_streaming.run_id && !(alreadyLive && _streaming.name === liveId)) {
 				currentRunId.value = _streaming.run_id;
 				currentMsgId.value = _streaming.name;
 				// The run started before this tab loaded: start the elapsed clock
@@ -11360,7 +11391,7 @@ function resetRunState() {
 	waiting.value = false;
 	activeTools.value = [];
 	currentRunId.value = null;
-	sessionPrepRunId.value = null;
+	sessionPrepWaking.value = false;
 	liveToolRows.value = { msgId: null, rows: [] };
 	store.streamingConvId = null;
 	pendingFiles.value = [];
@@ -12729,7 +12760,7 @@ function onEvent(p) {
 			// (sessionTurnFor), past the run:start that resets statusPhase.
 			if (p.status === "waking") {
 				statusPhase.value = "waking";
-				sessionPrepRunId.value = p.run_id || null;
+				sessionPrepWaking.value = true;
 			}
 			// One-time device (re)pair (agent 9.3 connect-first): shown as
 			// "Setting up your assistant…" while the bench pairs with the gateway.
@@ -12765,6 +12796,9 @@ function onEvent(p) {
 			pumpFenceAccept(p, false);
 			currentRunId.value = p.run_id;
 			currentMsgId.value = p.message_id;
+			// The placeholder's key becomes the real row's: same component, patched.
+			if (p.message_id && !rowKeys[p.message_id] && inFlightRowVisible.value)
+				rowKeys[p.message_id] = inflightKey.value;
 			recovering.value = null;
 			liveToolRows.value = { msgId: p.message_id || null, rows: [] };
 			// T5a: there is no assistant row yet at this point (the message is
@@ -13074,6 +13108,7 @@ function onEvent(p) {
 			// the streamed text already equals the final text, which is only true once
 			// the reveal cursor has caught up.
 			flushReveal(p.message_id);
+			sessionPrepWaking.value = false;
 			const m = messages.value.find((x) => x.name === p.message_id);
 			if (m) m.streaming = false;
 			// One-off smile on the brand avatar the moment the answer lands. Success
@@ -13185,6 +13220,8 @@ function onEvent(p) {
 			// enrichment follow-up to reconcile a non-streamed terminal (e.g. a
 			// stopped turn: !enrichment_pending). On the ordinary success path the
 			// message:enriched event reloads once enrichment lands — no churn here.
+			if (!p.was_recovered && p.enrichment_pending && p.message_id)
+				settleFinalText(currentId.value, p.message_id);
 			if (p.was_recovered || !p.enrichment_pending) {
 				loadConversation(currentId.value);
 				// Re-render charts after the reload settles — late re-renders can swap a
@@ -13304,6 +13341,7 @@ function onEvent(p) {
 			// the step box, at the moment the run errors).
 			snapCandidateInto(p.message_id);
 			flushReveal(p.message_id); // whatever streamed before the error stays whole
+			sessionPrepWaking.value = false;
 			recovering.value = null;
 			waiting.value = false;
 			sending.value = false;
@@ -13320,6 +13358,26 @@ function onEvent(p) {
 			loadConversation(currentId.value);
 			break;
 	}
+}
+
+// The reply as saved lands the moment run:end does, not at message:enriched seconds later.
+// A lost or throttled last delta leaves the streamed text short of the saved answer, and
+// the full text then only showed at the enrichment reload ("comes partially, then fully").
+// One read at the terminal; ONLY this row's text is patched (no array swap, no flash).
+async function settleFinalText(convId, messageId) {
+	if (!convId) return;
+	let d = null;
+	try {
+		d = await api.getConversation(convId, { refresh: [], after: null });
+	} catch {
+		return; // best-effort: message:enriched still reloads
+	}
+	if (currentId.value !== convId || !d) return;
+	const saved = (d.messages || []).find((x) => x.name === messageId);
+	const row = messages.value.find((x) => x.name === messageId);
+	if (!saved || !row || saved.streaming || row.streaming || row.error) return;
+	const next = saved.content || "";
+	if (next.trim() && next !== row.content) row.content = next;
 }
 
 // A brief "answer landed" smile on the assistant avatar, success path only.
@@ -16146,14 +16204,6 @@ onUnmounted(() => {
 .jv-daydivider span {
 	font-size: 12px;
 	color: var(--text-3);
-}
-/* The reply's grey box for the in-flight row, which is not a Message. The same rules sit in
-   components/chat/Message.vue (.jv-reply-box). */
-.jv-reply-box {
-	min-width: 0;
-	padding: 12px 16px;
-	border-radius: 14px;
-	background: var(--surface-2);
 }
 /* ===== settings panel (slide-over console) ===== */
 /* The settings modal's CSS lived here (.jv-settings-overlay / .jv-settings, a
