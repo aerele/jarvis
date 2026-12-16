@@ -1084,4 +1084,17 @@ defineExpose({ parkedRegion });
 	text-transform: none;
 	letter-spacing: normal;
 }
+/* The grid scrolls sideways inside its bordered box: the wrapper may shrink to the panel and the
+   table keeps its columns at full width, so the last column stays reachable. */
+.jv-draft-table {
+	min-width: 0;
+	max-width: 100%;
+}
+.jv-draft-gridwrap {
+	max-width: 100%;
+	min-width: 0;
+}
+.jv-grid {
+	min-width: max-content;
+}
 </style>

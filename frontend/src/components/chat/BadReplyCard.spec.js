@@ -94,3 +94,13 @@ describe("BadReplyCard", () => {
 		expect(api.submitFeedback).not.toHaveBeenCalled();
 	});
 });
+
+describe("BadReplyCard textarea look", () => {
+	// Break: the forms-plugin reset wins and the note box shows a heavy outline on focus.
+	it("writes its own soft focus ring for the textarea", async () => {
+		const fs = await import("node:fs");
+		const path = await import("node:path");
+		const src = fs.readFileSync(path.resolve(__dirname, "BadReplyCard.vue"), "utf8");
+		expect(src).toMatch(/\.jv-badcard :deep\(textarea:focus\)[^{]*\{[^}]*outline:\s*none[^}]*box-shadow:\s*0 0 0 3px/);
+	});
+});

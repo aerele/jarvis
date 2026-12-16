@@ -391,10 +391,24 @@ const firstOf = (values, keys) => {
 	return "";
 };
 
-function paymentSummary(v, cur) {
+// The currency a summary's amount is written in: the record's own (`draft.currency`), else the one
+// the amount's field names on this record (as the Review panel looks it up), else a currency the
+// record itself holds, so the line keeps its symbol when the card carries no default currency.
+const HELD_CURRENCY = ["currency", "paid_to_account_currency", "paid_from_account_currency"];
+function amountCurrency(card, draft, key) {
+	const own = text(draft.currency);
+	if (own) return own;
+	const v = isObject(draft.values) ? draft.values : {};
+	const row = (Array.isArray(card.rows) ? card.rows : []).find((r) => r && text(r.fieldname) === key);
+	const named = currencyOf(row, v, "");
+	if (named) return named;
+	return currencyOf({ currency_field: HELD_CURRENCY.find((k) => /^[A-Z]{3}$/.test(text(v[k]))) }, v, "");
+}
+
+function paymentSummary(card, draft, v) {
 	const type = text(v.payment_type);
 	const key = firstOf(v, ["paid_amount", "received_amount"]);
-	const amount = key ? money(text(v[key]), cur) : "";
+	const amount = key ? money(text(v[key]), amountCurrency(card, draft, key)) : "";
 	const party = text(v.party);
 	const parts = { Receive: ["from", "into", "paid_to"], Pay: ["to", "from", "paid_from"] }[type];
 	if (!parts || !amount) return "";
@@ -413,17 +427,16 @@ function summaryFor(card, draft) {
 	const given = text(card.summary);
 	if (given) return given;
 	const v = isObject(draft.values) ? draft.values : {};
-	const cur = text(draft.currency);
 	const doctype = text(draft.doctype);
 	if (doctype === "Payment Entry") {
-		const line = paymentSummary(v, cur);
+		const line = paymentSummary(card, draft, v);
 		if (line) return line;
 	}
 	const verb = draft.verb === "update" ? "Update" : "Create";
 	const what = draft.verb === "update" ? `${doctype} ${text(draft.name)}`.trim() : doctype;
 	const party = text(v[firstOf(v, PARTY_KEYS)]);
 	const totalKey = firstOf(v, TOTAL_KEYS);
-	const total = totalKey ? money(text(v[totalKey]), cur) : "";
+	const total = totalKey ? money(text(v[totalKey]), amountCurrency(card, draft, totalKey)) : "";
 	return [`${verb} ${what}${party ? ` for ${party}` : ""}`.trim(), total].filter(Boolean).join(" · ");
 }
 
