@@ -44,11 +44,8 @@ describe("ChatView keys draft rows by __key", () => {
 });
 
 describe("ChatView focus for the row form", () => {
-	it("only the toggle click moves focus in, through toggleRowForm", () => {
-		const toggle = between(grid, ':id="rowToggleId', "</button>");
-		expect(toggle).toMatch(/@click="toggleRowForm\(ti, r\)"/);
-		expect(toggle).toMatch(/:id="rowToggleId\(ti, r\.__key\)"/);
-		expect(toggle).toMatch(/rowFormId\(ti, r\.__key\)/);
+	it("no per-row toggle button is left in the grid; the row form opens from the changed-rows list", () => {
+		expect(grid).not.toMatch(/class="jv-grid-more"/);
 		expect(both).not.toMatch(/r\.__open = !r\.__open/);
 	});
 	it("Done and Escape close through closeRowForm, which returns focus by key", () => {

@@ -118,14 +118,15 @@ describe("the pending block routes on the card", () => {
 
 	// Break: Preview or Edit points at the wrong handler (or at nothing), Create / Cancel point at
 	// the wrong one, or the card is told the wrong state.
-	it("hands DraftCard the card, the ctx, and its four events", () => {
+	it("hands DraftCard the card, the ctx, and its three events", () => {
 		const mount = squash(slice("<DraftCard", "/>", src.indexOf('v-if="isToolDraftItem(pa)"')));
 		expect(mount).toContain(':card="cardOfItem(pa)"');
 		expect(mount).toContain(':ctx="draftCtxByToken[pa.token]"');
 		expect(mount).toContain('@create="createToolDraft(pa)"');
 		expect(mount).toContain('@cancel="cancelToolDraft(pa)"');
-		expect(mount).toContain('@preview="previewToolDraft(pa)"');
-		expect(mount).toContain('@edit="openToolDraft(pa)"');
+		expect(mount).toContain('@review="previewToolDraft(pa)"');
+		expect(mount).not.toContain("@preview");
+		expect(mount).not.toContain("@edit");
 	});
 
 	// Break: a failed Create / Cancel shows nothing for a draft card (the error line is drawn
@@ -572,19 +573,24 @@ describe("a server draft card's edit form in the panel", () => {
 
 	// Break: the second preview replaces the typed one (pinned elsewhere) or confirms something
 	// other than the card's Create, or says other words.
-	it("has its own preview mount; its Confirm is the card's Create and its Edit opens the form", () => {
+	it("has one Review panel; its Create is the card's Create and its Edit opens the form", () => {
 		expect(src).toContain(':model="cardModel"');
-		const mount = squash(slice("<DraftPreview", "/>", src.indexOf('v-if="toolPreview"') - 20));
+		const mount = squash(slice("<DraftReviewPanel", "<template #notices>", src.indexOf('v-if="toolReviewModel"') - 40));
 		for (const want of [
-			':model="toolPreview.model"',
-			':confirm-label="toolPrimaryLabel(toolPreview.model)"',
-			'@confirm="onToolPreviewConfirm"',
-			'@edit="onToolPreviewEdit"',
-			'@close="toolPreview = null"',
+			':model="toolReviewModel"',
+			':mode="toolReviewMode"',
+			'@create="onReviewCreate"',
+			'@edit="onReviewEdit"',
+			'@done="onReviewDone"',
+			'@cancel="onReviewCancel"',
+			'@close="onReviewClose"',
 		])
 			expect(mount, want).toContain(want);
 		expect(slice("function onToolPreviewConfirm()", "\n}\n")).toContain("createToolDraft(pa)");
-		expect(slice("function onToolPreviewEdit()", "\n}\n")).toContain("openToolDraft(pa)");
+		expect(slice("async function onToolPreviewEdit()", "\n}\n")).toContain(
+			"openToolDraftPanel(pa, toolDeps)"
+		);
+		expect(slice("function onReviewCreate()", "\n}\n")).toContain("saveToolDraft()");
 	});
 });
 

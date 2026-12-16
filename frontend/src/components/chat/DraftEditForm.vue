@@ -28,9 +28,12 @@
 				<div class="jv-draft-ctl">
 					<span v-if="f.read_only" class="jv-draft-ro">{{ readonlyDisplay(f) }}</span>
 					<template v-else-if="f.control === 'link' || isDynamicLink(f)">
-						<input
-							class="jv-action-input"
+						<FormControl
+							type="text"
+							variant="subtle"
+							class="jv-fc"
 							v-model="f.value"
+							:aria-label="f.label"
 							@input="
 								onDraftLink(
 									'f:' + f.fieldname,
@@ -48,7 +51,11 @@
 								)
 							"
 							@blur="closeDraftLink"
-							:placeholder="'Search ' + (linkTarget(f) || 'records') + '…'"
+							:placeholder="
+								isFieldMissing(f, ruleRequired(f))
+									? ''
+									: 'Search ' + (linkTarget(f) || 'records') + '…'
+							"
 							autocomplete="off"
 						/>
 						<DraftLinkMenu
@@ -69,23 +76,27 @@
 							@close="emit('link-close')"
 						/>
 					</template>
-					<select
+					<FormControl
 						v-else-if="f.control === 'select'"
-						class="jv-action-input jv-action-sel"
+						type="select"
+						variant="subtle"
+						class="jv-fc"
 						v-model="f.value"
-					>
-						<option v-for="o in f.options" :key="o" :value="o">
-							{{ o }}
-						</option>
-					</select>
-					<select
+						:aria-label="f.label"
+						:options="f.options.map((o) => ({ label: o, value: o }))"
+					/>
+					<FormControl
 						v-else-if="f.control === 'check'"
-						class="jv-action-input jv-action-sel"
+						type="select"
+						variant="subtle"
+						class="jv-fc"
 						v-model="f.value"
-					>
-						<option>Yes</option>
-						<option>No</option>
-					</select>
+						:aria-label="f.label"
+						:options="[
+							{ label: 'Yes', value: 'Yes' },
+							{ label: 'No', value: 'No' },
+						]"
+					/>
 					<component
 						:is="dateControl"
 						v-else-if="dateControl && ['date', 'datetime', 'time'].includes(f.control)"
@@ -111,19 +122,31 @@
 						class="jv-action-input"
 						v-model="f.value"
 					/>
-					<input
+					<FormControl
 						v-else-if="f.control === 'number'"
 						type="number"
-						class="jv-action-input"
+						variant="subtle"
+						class="jv-fc jv-fc-num"
 						v-model="f.value"
+						:aria-label="f.label"
 					/>
-					<textarea
+					<FormControl
 						v-else-if="f.control === 'text'"
-						class="jv-action-input"
+						type="textarea"
+						variant="subtle"
+						class="jv-fc"
 						v-model="f.value"
-						rows="3"
-					></textarea>
-					<input v-else class="jv-action-input" v-model="f.value" />
+						:aria-label="f.label"
+						:rows="3"
+					/>
+					<FormControl
+						v-else
+						type="text"
+						variant="subtle"
+						class="jv-fc"
+						v-model="f.value"
+						:aria-label="f.label"
+					/>
 				</div>
 			</div>
 		</div>
@@ -208,51 +231,16 @@
 								<td class="jv-grid-lead">
 									<div class="jv-grid-lead-in">
 										<span class="jv-grid-num">{{ ri + 1 }}</span>
-										<button
-											v-if="t.formFields && t.formFields.length"
-											type="button"
-											:id="rowToggleId(ti, r.__key)"
-											class="jv-grid-more"
-											:class="{
-												'jv-grid-more-warn': rowStatusFor(t, r, ri)
-													.missing,
-											}"
-											:aria-expanded="r.__open ? 'true' : 'false'"
-											:aria-controls="
-												r.__open ? rowFormId(ti, r.__key) : undefined
-											"
+										<!-- No pencil per row: the cells are edited in place. A row that needs
+										     attention keeps its small note. -->
+										<span
+											v-for="part in toggleParts(rowStatusFor(t, r, ri))"
+											:key="part.kind"
+											class="jv-grid-badge"
+											:class="{ 'jv-grid-badge-warn': part.kind === 'missing' }"
 											:title="rowToggleLabel(t, r, ri)"
-											:aria-label="rowToggleLabel(t, r, ri)"
-											@click="toggleRowForm(ti, r)"
+											>{{ part.text }}</span
 										>
-											<!-- Desk's row edit icon: opens the row's full form. -->
-											<svg
-												width="14"
-												height="14"
-												viewBox="0 0 24 24"
-												fill="none"
-												stroke="currentColor"
-												stroke-width="2"
-												stroke-linecap="round"
-												stroke-linejoin="round"
-												aria-hidden="true"
-											>
-												<path
-													d="M21.17 6.81a1 1 0 0 0-3.99-3.98L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"
-												/>
-												<path d="m15 5 4 4" />
-											</svg>
-											<span
-												v-for="part in toggleParts(rowStatusFor(t, r, ri))"
-												:key="part.kind"
-												class="jv-grid-badge"
-												:class="{
-													'jv-grid-badge-warn': part.kind === 'missing',
-												}"
-												aria-hidden="true"
-												>{{ part.text }}</span
-											>
-										</button>
 									</div>
 								</td>
 								<td
@@ -292,7 +280,13 @@
 					</tbody>
 				</table>
 			</div>
-			<button class="jv-draft-addrow" @click="addDraftRow(ti)">＋ Add row</button>
+			<Button
+				class="jv-draft-addrow"
+				variant="ghost"
+				size="sm"
+				label="+ Add row"
+				@click="addDraftRow(ti)"
+			/>
 		</div>
 		<div v-if="draftTotals" class="jv-draft-totals">
 			<div class="jv-draft-total-fld">
@@ -378,6 +372,7 @@
 // signatures DraftCell and DraftRowBlock emit) and shown from the read-only `draftLink`.
 // Relative imports only (see draftFormImportGraph.spec.js): the phone resolves `@/` elsewhere.
 import { computed, inject, onMounted, onUpdated, provide, ref, toRef, watch } from "vue";
+import { Button, FormControl } from "frappe-ui";
 import DraftCell from "./DraftCell.vue";
 import DraftLinkMenu from "./DraftLinkMenu.vue";
 import DraftRowBlock from "./DraftRowBlock.vue";
@@ -387,13 +382,7 @@ import { blankRow, openChangedRows, toggleLabel, toggleParts } from "../../lib/d
 import { draftTotals as totalsOf } from "../../lib/draftTotals";
 import { DRAFT_DATE_CONTROL, DRAFT_SURFACE } from "../../lib/draftSurface";
 import { createRowStatusMemo } from "../../lib/rowStatusMemo";
-import {
-	closeRowForm,
-	rowFormId,
-	rowToggleId,
-	showRowForm,
-	toggleRowForm,
-} from "../../lib/rowFormFocus";
+import { closeRowForm, showRowForm } from "../../lib/rowFormFocus";
 
 const props = defineProps({
 	// The draft model the panel edits (lib/draftSave stampDraftModel): fields, tables, error, parked, ...
@@ -1029,5 +1018,25 @@ defineExpose({ parkedRegion });
 	font-weight: 500;
 	letter-spacing: normal;
 	text-transform: none;
+}
+/* The frappe-ui controls of the 12-16 Review panel (appended: the rules above are unchanged). */
+.jv-draft-fld.missing :deep(input),
+.jv-draft-fld.missing :deep(button),
+.jv-draft-fld.missing :deep(textarea) {
+	border-color: var(--red, #dc2626) !important;
+}
+.jv-fc {
+	width: 100%;
+}
+.jv-fc-num :deep(input) {
+	text-align: right;
+}
+/* No uppercase labels: sentence case everywhere (the rules above are kept, these come last). */
+.jv-draft-fld label,
+.jv-grid th,
+.jv-draft-total-fld label,
+.jv-surface-phone .jv-grid td[data-label]::before {
+	text-transform: none;
+	letter-spacing: normal;
 }
 </style>

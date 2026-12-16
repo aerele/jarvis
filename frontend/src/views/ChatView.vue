@@ -1844,8 +1844,7 @@
 								:card="cardOfItem(pa)"
 								:ctx="draftCtxByToken[pa.token]"
 								@create="createToolDraft(pa)"
-								@preview="previewToolDraft(pa)"
-								@edit="openToolDraft(pa)"
+								@review="previewToolDraft(pa)"
 								@cancel="cancelToolDraft(pa)"
 							/>
 							<div v-if="pa.error" style="margin: 8px 0 12px">
@@ -3561,7 +3560,7 @@
 		<!-- Record draft panel — the agent's proposed create/update, fully editable, applied directly -->
 		<transition name="jv-slide">
 			<div
-				v-if="draftPanel"
+				v-if="draftPanel && !draftPanel.tool"
 				class="jv-artifact-overlay"
 				@mousedown="onOverlayMouseDown"
 				@click.self="onOverlayBackdropClick(dismissDraftPanel)"
@@ -3718,23 +3717,58 @@
 			@edit="onPreviewEdit"
 			@confirm="onPreviewConfirm"
 		/>
-		<!-- Preview of a server draft card: its own model, the card's own numbers; Confirm is the
-		     card's Create. -->
-		<DraftPreview
-			v-if="toolPreview"
-			ref="toolPreviewRef"
-			:model="toolPreview.model"
-			:confirm-label="toolPrimaryLabel(toolPreview.model)"
-			:disabled="
-				previewPrimaryDisabled({
-					streaming: convStreaming,
-					busy: toolPreviewItem && toolPreviewItem.busy,
-				})
-			"
-			@close="toolPreview = null"
-			@edit="onToolPreviewEdit"
-			@confirm="onToolPreviewConfirm"
-		/>
+		<!-- The one Review panel of a server draft card: the read view (the card's own numbers) and,
+		     through Edit, the form, in the same place. Create is the card's Create or the form's Save. -->
+		<DraftReviewPanel
+			v-if="toolReviewModel"
+			ref="toolReviewRef"
+			:model="toolReviewModel"
+			:mode="toolReviewMode"
+			:create-label="toolReviewFoot.label"
+			:create-disabled="toolReviewFoot.disabled"
+			:create-title="toolReviewFoot.title"
+			:cancel-disabled="toolReviewFoot.cancelDisabled"
+			@close="onReviewClose"
+			@create="onReviewCreate"
+			@edit="onReviewEdit"
+			@done="onReviewDone"
+			@cancel="onReviewCancel"
+		>
+			<template #notices>
+				<div v-if="draftPanel && draftPanel.tool">
+					<div
+						v-for="n in toolNotices"
+						:key="n.text"
+						:role="n.type === 'error' ? 'alert' : 'status'"
+						style="margin-bottom: 10px"
+					>
+						<Banner :type="n.type" :message="n.text" />
+					</div>
+				</div>
+			</template>
+			<template #edit>
+				<DraftEditForm
+					v-if="draftPanel && draftPanel.tool"
+					ref="draftFormEl"
+					:model="draftPanel"
+					:draft-link="draftLink"
+					:palette="paletteVars"
+					:link-error="draftLinkError"
+					@link-search="onDraftLink"
+					@link-blur="closeDraftLink"
+					@link-pick="pickDraftLink"
+					@link-close="draftLink.open = false"
+				>
+					<template #error>
+						<ActionError
+							:error="draftPanel.error"
+							:can-report="!!supportOn"
+							@report="openActionErrorSupport"
+						/>
+					</template>
+				</DraftEditForm>
+			</template>
+		</DraftReviewPanel>
 
 		<FileBoxSheetReview
 			v-if="fileboxReviewSession"
@@ -3941,6 +3975,7 @@ import { holidayTouch } from "@/holidayTouch";
 import { stageEligible, withFestiveCard } from "@/lib/holidayStage";
 import WelcomeStarters from "@/components/chat/WelcomeStarters.vue";
 import DraftPreview from "@/components/doc/DraftPreview.vue";
+import DraftReviewPanel from "@/components/chat/DraftReviewPanel.vue";
 import ActionError from "@/components/ActionError.vue";
 import Banner from "@/components/Banner.vue";
 import ThreadSkeleton from "@/components/chat/ThreadSkeleton.vue";
@@ -8722,7 +8757,7 @@ const toolDeps = {
 	agent: () => brand.agentName,
 	thrown: (e, fallback) => thrownActionError(e, fallback),
 	metaFields: (doctype) => (_formMetaCache[doctype] || {}).fields,
-	afterMarks: (mark) => nextTick(() => focusFirstMark(draftPanelEl.value, mark)),
+	afterMarks: (mark) => nextTick(() => focusFirstMark(toolPreviewPanel() || draftPanelEl.value, mark)),
 	create: (pa) => createToolDraft(pa),
 	discard: (pa) => withBusyKind(pa, "cancel", discardPending),
 };
@@ -8750,19 +8785,75 @@ function onToolPreviewConfirm() {
 	toolPreview.value = null;
 	if (pa) createToolDraft(pa);
 }
-function onToolPreviewEdit() {
+// Edit in the Review panel: the form is built first and the read view stays up until it is ready,
+// so the panel is never closed and reopened between the two.
+async function onToolPreviewEdit() {
 	const pa = toolPreviewItem.value;
-	toolPreview.value = null;
-	if (pa) openToolDraft(pa);
+	if (!pa) return;
+	const result = await openToolDraftPanel(pa, toolDeps);
+	if (result !== "failed") toolPreview.value = null;
 }
 
+// ---- the one Review panel (DraftReviewPanel) over a server draft ---------------------------
+// The read view shows the preview's model (the card's own numbers); once the form is built, the same
+// panel shows it (mode "edit"); Done goes back to the read view of the form's model, edits kept.
+const toolReviewRef = ref(null);
+const toolReviewModel = computed(() =>
+	draftPanel.value && draftPanel.value.tool
+		? draftPanel.value
+		: toolPreview.value
+			? toolPreview.value.model
+			: null
+);
+const toolReviewMode = computed(() =>
+	draftPanel.value && draftPanel.value.tool && !draftPanel.value.reviewRead ? "edit" : "read"
+);
+const toolReviewFoot = computed(() => {
+	const form = draftPanel.value && draftPanel.value.tool ? draftPanel.value : null;
+	if (form)
+		return {
+			label: toolFoot.value.primaryLabel,
+			disabled: toolFoot.value.primaryDisabled,
+			title: toolFoot.value.primaryTitle,
+			cancelDisabled: toolFoot.value.discardDisabled,
+		};
+	const busy = !!(toolPreviewItem.value && toolPreviewItem.value.busy);
+	return {
+		label: toolPreview.value ? toolPrimaryLabel(toolPreview.value.model) : "Create",
+		disabled: previewPrimaryDisabled({ streaming: convStreaming.value, busy }),
+		title: "",
+		cancelDisabled: busy,
+	};
+});
+function onReviewClose() {
+	if (draftPanel.value && draftPanel.value.tool) return onDraftCloseClick();
+	toolPreview.value = null;
+}
+function onReviewCreate() {
+	if (draftPanel.value && draftPanel.value.tool) return saveToolDraft();
+	return onToolPreviewConfirm();
+}
+function onReviewEdit() {
+	if (draftPanel.value && draftPanel.value.tool) {
+		draftPanel.value.reviewRead = false;
+		return undefined;
+	}
+	return onToolPreviewEdit();
+}
+function onReviewDone() {
+	if (draftPanel.value && draftPanel.value.tool) draftPanel.value.reviewRead = true;
+}
+async function onReviewCancel() {
+	if (draftPanel.value && draftPanel.value.tool) return discardToolPanel();
+	const pa = toolPreviewItem.value;
+	toolPreview.value = null;
+	if (pa) await cancelToolDraft(pa);
+	return undefined;
+}
 // ---- the keyboard, focus and upkeep of the panels of a server draft card -------------------
 // (lib/toolDraftKeys; the typed edit panel and the typed Preview are not touched.)
-const toolPreviewRef = ref(null);
-const toolPreviewPanel = () =>
-	(toolPreviewRef.value && toolPreviewRef.value.$el && toolPreviewRef.value.$el.querySelector
-		? toolPreviewRef.value.$el.querySelector(".dp-panel")
-		: null) || document.querySelector(".dp-panel");
+// The element of the Review panel (read view and form alike), or null while it is not open.
+const toolPreviewPanel = () => (toolReviewRef.value && toolReviewRef.value.panelEl) || null;
 const toolFormOpen = computed(() => !!draftPanel.value && !!draftPanel.value.tool);
 
 // Escape closes an open Link menu first, then the Preview and a clean form; a form with edits stays (as a click on the
@@ -8773,7 +8864,7 @@ function onToolPanelKey(e) {
 	if (e.key === "Tab") {
 		if (e.defaultPrevented || e.isComposing || store.settingsOpen || modalIsOpen(document))
 			return;
-		const root = toolPreview.value ? toolPreviewPanel() : draftPanelEl.value;
+		const root = toolPreview.value ? toolPreviewPanel() : toolPreviewPanel() || draftPanelEl.value;
 		const to = tabWrapTarget(root, document.activeElement, e.shiftKey);
 		if (to) {
 			e.preventDefault();
@@ -8798,7 +8889,7 @@ function onToolPanelKey(e) {
 	if (action === "close-menu") draftLink.value = { ...draftLink.value, open: false };
 	else if (action === "close-preview") toolPreview.value = null;
 	else if (action === "close-form") closeDraftPanel();
-	else if (draftPanelEl.value) draftPanelEl.value.focus();
+	else if (toolPreviewPanel() || draftPanelEl.value) (toolPreviewPanel() || draftPanelEl.value).focus();
 }
 onMounted(() => window.addEventListener("keydown", onToolPanelKey));
 onBeforeUnmount(() => window.removeEventListener("keydown", onToolPanelKey));
@@ -8815,7 +8906,7 @@ watch(
 	async (token) => {
 		if (!token) return;
 		await nextTick();
-		const el = firstEditable(draftPanelEl.value);
+		const el = firstEditable(toolPreviewPanel() || draftPanelEl.value);
 		if (el && typeof el.focus === "function") el.focus({ preventScroll: true });
 	}
 );

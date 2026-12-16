@@ -27,6 +27,10 @@ const ENTRIES = [
 	here("DraftRowBlock.vue"),
 	here("DraftRowForm.vue"),
 	here("../doc/DraftPreview.vue"),
+	// The one Review panel of a server draft (the phone sheet mounts it too) and its pure rules.
+	here("DraftReviewPanel.vue"),
+	here("DraftCard.vue"),
+	here("../../lib/draftReview.js"),
 	// The link-search state the phone sheet will call with its own search function.
 	here("../../lib/useDraftLink.js"),
 	// The helpers a server draft card's host uses (the phone shares them through @shared).
@@ -49,7 +53,9 @@ const ENTRIES = [
 	here("../../lib/chatCardActions.js"),
 ];
 // The only package a file in the graph may import.
-const ALLOWED_PACKAGES = new Set(["vue"]);
+// frappe-ui: the draft parts use its Button, Badge and FormControl; the phone resolves it from its own
+// node_modules and its Tailwind config scans the files they import (pwa/tailwind.config.js).
+const ALLOWED_PACKAGES = new Set(["vue", "frappe-ui"]);
 // Relative imports that reach app singletons (router, stores, api client, entry point).
 const FORBIDDEN_AREAS = [/^(stores?|router|api|main)(\/|\.|$)/];
 
@@ -146,7 +152,7 @@ describe("the draft edit form imports nothing the phone cannot resolve", () => {
 				bad,
 				[
 					'import { a } from "@/lib/x";',
-					'import { Button } from "frappe-ui";',
+					'import { Chart } from "echarts";',
 					'import { useRouter } from "vue-router";',
 					'import { ref } from "vue";',
 					'export { y } from "@/lib/y";',
@@ -157,7 +163,7 @@ describe("the draft edit form imports nothing the phone cannot resolve", () => {
 			expect(problems).toHaveLength(5);
 			expect(problems.join("\n")).toMatch(/"@\/lib\/x"/);
 			expect(problems.join("\n")).toMatch(/"@\/lib\/y"/);
-			expect(problems.join("\n")).toMatch(/package "frappe-ui"/);
+			expect(problems.join("\n")).toMatch(/package "echarts"/);
 			expect(problems.join("\n")).toMatch(/package "vue-router"/);
 			expect(problems.join("\n")).toMatch(/package "pinia"/);
 		} finally {

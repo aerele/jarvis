@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// frappe-ui does not load under vitest: plain stand-ins (src/test/frappeUiStubs.js).
+vi.mock("frappe-ui", async () => await import("@/test/frappeUiStubs.js"));
 import { mount, flushPromises } from "@vue/test-utils";
 import { ref } from "vue";
 vi.mock("vue-router", () => ({

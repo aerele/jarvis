@@ -1,19 +1,18 @@
 <script setup>
-// The full-screen sheet of a server draft card: the edit form (header, the shared form, a sticky
-// footer) or the shared preview (its own header, body and footer: Create, Edit, Close). Everything
-// it shows or does comes from `host` (lib/draftSheetHost.js makeDraftSheet); this file is the
-// markup and the phone's look.
-// The sheet is the phone's own Sheet (focus trap, Escape, scroll lock) at full height. The wrapper
-// carries `jv-draft-tokens` so the shared components read the phone's colours (index.css); the
+// The full-screen sheet of a server draft card: the SAME Review panel the desktop draws (shared
+// DraftReviewPanel: the read view, Edit to the form in place, Create / Done / Cancel draft). Everything it
+// shows or does comes from `host` (lib/draftSheetHost.js makeDraftSheet); this file is the markup and the
+// phone's look. The sheet is the phone's own Sheet (focus trap, Escape, scroll lock) at full height. The
+// wrapper carries `jv-draft-tokens` so the shared components read the phone's colours (index.css); the
 // teleported link menu takes the same values as its `palette`.
 import { computed, nextTick, ref, watch } from "vue";
+import { Button } from "frappe-ui";
 import DraftEditForm from "@shared/components/chat/DraftEditForm.vue";
-import DraftPreview from "@shared/components/doc/DraftPreview.vue";
+import DraftReviewPanel from "@shared/components/chat/DraftReviewPanel.vue";
 import { toolPrimaryLabel } from "@shared/lib/toolDraftPanel.js";
-import { draftBadgeText } from "@shared/lib/draftBadge.js";
 import { toolDeadText } from "@shared/lib/toolDraftHost.js";
 import { draftPalette } from "../lib/draftTokens.js";
-import { bannerVisible, errorLineOf, footerStatus, sheetTitle } from "../lib/draftSheetView.js";
+import { bannerVisible, errorLineOf, footerStatus } from "../lib/draftSheetView.js";
 import { scrollFocusedIntoView } from "../lib/viewportFit.js";
 import Sheet from "./Sheet.vue";
 
@@ -39,20 +38,34 @@ const palette = draftPalette();
 
 const keepButton = ref(null);
 const keepDraftButton = ref(null);
-const title = computed(() => sheetTitle(panel.value));
-// the same words as the Preview's badge (one function for both sheets)
-const badge = computed(() =>
-	draftBadgeText(!!panel.value && panel.value.verb === "update", "phone")
+// One model for the panel: the form's once it is built, else the Preview's.
+const reviewModel = computed(() => panel.value || (preview.value && preview.value.model) || null);
+// Edit shows the form; Done goes back to the read view of the same model, edits kept.
+const mode = computed(() => (panel.value && !panel.value.reviewRead ? "edit" : "read"));
+const createFoot = computed(() =>
+	panel.value
+		? {
+				label: footer.value.primaryLabel,
+				disabled: footer.value.primaryDisabled,
+				title: footer.value.primaryTitle,
+				cancelDisabled: footer.value.discardDisabled,
+			}
+		: {
+				label: preview.value ? toolPrimaryLabel(preview.value.model) : "Create",
+				disabled: !!previewOff.value,
+				title: "",
+				cancelDisabled: false,
+			}
 );
 const errorLine = computed(() => errorLineOf(panel.value && panel.value.error));
 const label = computed(() =>
-	preview.value ? "Preview of the draft" : panel.value ? "Edit draft" : "Draft"
+	preview.value ? "Review of the draft" : panel.value ? "Edit draft" : "Draft"
 );
 // The question shows in the footer: its safe answer takes focus.
 watch(confirming, async (asking) => {
 	if (!asking) return;
 	await nextTick();
-	if (keepButton.value) keepButton.value.focus();
+	if (keepButton.value) (keepButton.value.$el || keepButton.value).focus();
 });
 // the footer's one line: a failed Save or a dead card, said where the thumb is
 const status = computed(() =>
@@ -84,8 +97,28 @@ watch(
 watch(confirmingDiscard, async (asking) => {
 	if (!asking) return;
 	await nextTick();
-	if (keepDraftButton.value) keepDraftButton.value.focus();
+	if (keepDraftButton.value) (keepDraftButton.value.$el || keepDraftButton.value).focus();
 });
+// The panel's scrolling body is where the first mark is found and the banner measured.
+const panelRef = ref(null);
+watch(
+	panelRef,
+	async (inst) => {
+		await nextTick();
+		setBody(inst && inst.bodyEl ? inst.bodyEl : null);
+	},
+	{ flush: "post" }
+);
+function onCreate() {
+	return panel.value ? props.host.save() : props.host.createFromPreview();
+}
+function onEdit() {
+	if (panel.value) panel.value.reviewRead = false;
+	else props.host.editFromPreview();
+}
+function onCancelDraft() {
+	return panel.value ? props.host.askDiscardDraft() : props.host.cancelFromPreview();
+}
 // A field focused behind the virtual keyboard is scrolled into view.
 const onFocusIn = (event) => scrollFocusedIntoView(event.target);
 </script>
@@ -93,49 +126,48 @@ const onFocusIn = (event) => scrollFocusedIntoView(event.target);
 <template>
 	<Sheet :open="open" full :label="label" @close="host.requestClose()">
 		<div class="jv-dsheet jv-draft-tokens" @focusin="onFocusIn">
-			<!-- The shared preview, drawn without its side-panel chrome. Create is the card's Create. -->
 			<p v-if="previewNote && !panel" class="jv-dsheet-note is-error" role="alert">
 				{{ previewNote }}
 			</p>
-			<DraftPreview
-				v-if="preview && !panel"
+			<DraftReviewPanel
+				v-if="reviewModel"
+				ref="panelRef"
 				surface="phone"
-				:model="preview.model"
-				:confirm-label="toolPrimaryLabel(preview.model)"
-				:disabled="previewOff"
+				:model="reviewModel"
+				:mode="mode"
+				:create-label="createFoot.label"
+				:create-disabled="createFoot.disabled"
+				:create-title="createFoot.title"
+				:cancel-disabled="createFoot.cancelDisabled"
+				:asking="confirming || confirmingDiscard"
+				@scroll.capture="measureBanner"
+				:status="panel && footer.primaryTitle ? { text: footer.primaryTitle } : status && !bannerSeen ? status : null"
 				@close="host.requestClose()"
-				@edit="host.editFromPreview()"
-				@confirm="host.createFromPreview()"
-			/>
-			<template v-else-if="panel">
-				<header class="jv-dsheet-head">
-					<div class="jv-dsheet-titles">
-						<h2 class="jv-dsheet-title">{{ title }}</h2>
-						<span class="jv-dsheet-badge">{{ badge }}</span>
-					</div>
-					<button
-						type="button"
-						class="jv-dsheet-close"
-						aria-label="Close"
-						@click="host.requestClose()"
-					>
-						<svg
-							viewBox="0 0 24 24"
-							width="20"
-							height="20"
-							fill="none"
-							stroke="currentColor"
-							stroke-width="1.9"
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							aria-hidden="true"
+				@create="onCreate"
+				@edit="onEdit"
+				@done="panel && (panel.reviewRead = true)"
+				@cancel="onCancelDraft"
+			>
+				<template #notices>
+					<div v-if="mode === 'read' && (notices.length || errorLine)" class="jv-dsheet-notes">
+						<p
+							v-for="n in notices"
+							:key="n.text"
+							class="jv-dsheet-note"
+							:class="n.type === 'error' ? 'is-error' : 'is-warn'"
+							:role="n.type === 'error' ? 'alert' : 'status'"
 						>
-							<path d="M18 6 6 18M6 6l12 12" />
-						</svg>
-					</button>
-				</header>
-				<div :ref="setBody" class="jv-dsheet-body" @scroll.capture="measureBanner">
+							{{ n.text }}
+						</p>
+						<p v-if="errorLine" class="jv-dsheet-note is-error" role="alert">
+							{{ errorLine.message }}
+							<span v-if="errorLine.hint" class="jv-dsheet-hint">{{ errorLine.hint }}</span>
+						</p>
+					</div>
+				</template>
+				<template #edit>
 					<DraftEditForm
+						v-if="panel"
 						surface="phone"
 						:model="panel"
 						:draft-link="draftLink"
@@ -159,15 +191,13 @@ const onFocusIn = (event) => scrollFocusedIntoView(event.target);
 								</p>
 								<p v-if="errorLine" class="jv-dsheet-note is-error" role="alert">
 									{{ errorLine.message }}
-									<span v-if="errorLine.hint" class="jv-dsheet-hint">{{
-										errorLine.hint
-									}}</span>
+									<span v-if="errorLine.hint" class="jv-dsheet-hint">{{ errorLine.hint }}</span>
 								</p>
 							</div>
 						</template>
 					</DraftEditForm>
-				</div>
-				<footer class="jv-dsheet-foot">
+				</template>
+				<template #ask>
 					<div
 						v-if="confirming"
 						class="jv-dsheet-ask"
@@ -176,80 +206,46 @@ const onFocusIn = (event) => scrollFocusedIntoView(event.target);
 					>
 						<p class="jv-dsheet-ask-text">Discard your changes?</p>
 						<div class="jv-dsheet-actions">
-							<button
+							<Button
 								ref="keepButton"
-								type="button"
-								class="jv-btn is-primary"
+								variant="solid"
+								size="lg"
+								label="Keep editing"
 								@click="host.keepEditing()"
-							>
-								Keep editing
-							</button>
-							<button
-								type="button"
-								class="jv-btn is-ghost"
+							/>
+							<Button
+								variant="ghost"
+								size="lg"
+								label="Discard changes"
 								@click="host.discardChanges()"
-							>
-								Discard changes
-							</button>
+							/>
 						</div>
 					</div>
 					<div
-						v-else-if="confirmingDiscard"
+						v-else
 						class="jv-dsheet-ask"
 						role="group"
-						aria-label="Discard this draft?"
+						aria-label="Cancel this draft?"
 					>
-						<p class="jv-dsheet-ask-text">Discard this draft?</p>
+						<p class="jv-dsheet-ask-text">Cancel this draft?</p>
 						<div class="jv-dsheet-actions">
-							<button
+							<Button
 								ref="keepDraftButton"
-								type="button"
-								class="jv-btn is-primary"
+								variant="solid"
+								size="lg"
+								label="Keep draft"
 								@click="host.keepDraft()"
-							>
-								Keep draft
-							</button>
-							<button
-								type="button"
-								class="jv-btn is-ghost"
+							/>
+							<Button
+								variant="ghost"
+								size="lg"
+								label="Cancel draft"
 								@click="host.discardDraft()"
-							>
-								Discard draft
-							</button>
+							/>
 						</div>
 					</div>
-					<template v-else>
-						<p v-if="footer.primaryTitle" class="jv-dsheet-wait" role="status">
-							{{ footer.primaryTitle }}
-						</p>
-						<p
-							v-else-if="status && !bannerSeen"
-							class="jv-dsheet-wait is-error"
-							role="status"
-						>
-							{{ status.text }}
-						</p>
-						<div class="jv-dsheet-actions">
-							<button
-								type="button"
-								class="jv-btn is-primary"
-								:disabled="footer.primaryDisabled"
-								@click="host.save()"
-							>
-								{{ footer.primaryLabel }}
-							</button>
-							<button
-								type="button"
-								class="jv-btn is-ghost"
-								:disabled="footer.discardDisabled"
-								@click="host.askDiscardDraft()"
-							>
-								Discard draft
-							</button>
-						</div>
-					</template>
-				</footer>
-			</template>
+				</template>
+			</DraftReviewPanel>
 		</div>
 	</Sheet>
 </template>

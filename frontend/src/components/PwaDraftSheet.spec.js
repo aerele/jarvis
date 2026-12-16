@@ -4,6 +4,9 @@
 // WIRING: that the phone's host feeds them what they need and shows what they answer. The phone's
 // own runner (node --test) cannot import the shared host chain, hence vitest.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// frappe-ui does not load under vitest: plain stand-ins (src/test/frappeUiStubs.js).
+vi.mock("frappe-ui", async () => await import("@/test/frappeUiStubs.js"));
 import { mount, flushPromises } from "@vue/test-utils";
 import { defineComponent, h, nextTick, reactive, ref, watch } from "vue";
 import DraftCard from "./chat/DraftCard.vue";
@@ -252,7 +255,7 @@ describe("open: build, snapshot, guard, then show", () => {
 		const buttons = Object.fromEntries(
 			card.findAll("button").map((b) => [b.text(), b.attributes("disabled") !== undefined])
 		);
-		expect(buttons.Edit).toBe(true);
+		expect(buttons.Review).toBe(true);
 		expect(buttons.Cancel).toBe(false);
 	});
 
@@ -849,9 +852,9 @@ describe("DraftSheet: what the person sees", () => {
 		expect(w.find(".jv-sheet").classes()).toContain("is-full");
 		expect(w.find(".jv-sheet .jv-draft-tokens").exists()).toBe(true);
 		expect(w.find(".jv-draft-body").classes()).toContain("jv-surface-phone");
-		expect(w.find(".jv-dsheet-title").text()).toBe("New Timesheet");
-		expect(w.find(".jv-dsheet-badge").text()).toBe("Draft, not saved");
-		expect(buttonsOf(w)).toEqual(["Create", "Discard draft"]);
+		expect(w.find(".rp-title").text()).toBe("New Timesheet");
+		expect(w.find(".fui-badge").text()).toBe("Draft, editing");
+		expect(buttonsOf(w)).toEqual(["Create", "Done", "Cancel draft"]);
 		// a grid cell carries its column's name for the stacked row card
 		const labels = w
 			.findAll(".jv-grid tbody tr:first-child td[data-label]")
@@ -882,7 +885,7 @@ describe("DraftSheet: what the person sees", () => {
 		const t = await opened();
 		const w = await mountSheet(t);
 		edit(t.host, "parent_project", "PROJ-0002");
-		await w.find("footer .is-primary").trigger("click");
+		await w.find(".rp-foot .fui-button[data-variant='solid']").trigger("click");
 		await flushPromises();
 		expect(t.calls.save).toEqual([["t1", "C1", { parent_project: "PROJ-0002" }]]);
 		w.unmount();
@@ -892,8 +895,8 @@ describe("DraftSheet: what the person sees", () => {
 		d.items.value = [];
 		await flushPromises();
 		expect(w2.find(".jv-draft-body [role=alert]").text()).toBe(DRAFT_STALE_TEXT);
-		expect(w2.find("footer .is-primary").attributes("disabled")).toBeDefined();
-		expect(byText(w2, "Discard draft").attributes("disabled")).toBeDefined();
+		expect(w2.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")).toBeDefined();
+		expect(byText(w2, "Cancel draft").attributes("disabled")).toBeDefined();
 		w2.unmount();
 	});
 
@@ -904,7 +907,7 @@ describe("DraftSheet: what the person sees", () => {
 		const w = await mountSheet(t);
 		edit(t.host, "parent_project", "PROJ-0002");
 		t.replies.save = FIXABLE;
-		await w.find("footer .is-primary").trigger("click");
+		await w.find(".rp-foot .fui-button[data-variant='solid']").trigger("click");
 		await flushPromises();
 		await nextTick();
 		const banner = w.find(".jv-draft-body [role=alert]");
@@ -934,7 +937,7 @@ describe("DraftSheet: what the person sees", () => {
 			ok: false,
 			error: { code: "InvalidArgumentError", message, fields: [] },
 		};
-		await w.find("footer .is-primary").trigger("click");
+		await w.find(".rp-foot .fui-button[data-variant='solid']").trigger("click");
 		await flushPromises();
 		await nextTick();
 		await nextTick();
@@ -992,7 +995,7 @@ describe("DraftSheet: a message must be seen where the person tapped", () => {
 		const offline =
 			"Jarvis could not reach the server. Check your internet connection and try again.";
 		expect(t.host.panel.value.error.message).toBe(offline);
-		expect(w.find(".jv-dsheet-foot .jv-dsheet-wait").text()).toBe(offline);
+		expect(w.find(".rp-foot .rp-status").text()).toBe(offline);
 		expect(w.html()).not.toContain("Load failed");
 		expect(scroll).toHaveBeenCalledTimes(1);
 		expect(scroll.mock.contexts[0].getAttribute("role")).toBe("alert");
@@ -1015,9 +1018,9 @@ describe("DraftSheet: a message must be seen where the person tapped", () => {
 		expect(w.findAll(".jv-dsheet-notes .jv-dsheet-note").map((n) => n.text())).toEqual([
 			reason,
 		]);
-		expect(w.find(".jv-dsheet-foot .jv-dsheet-wait").text()).toBe(reason);
+		expect(w.find(".rp-foot .rp-status").text()).toBe(reason);
 		expect(scroll).toHaveBeenCalled();
-		const area = w.find(".jv-dsheet-body");
+		const area = w.find(".rp-body");
 		area.element.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 });
 		w.find(".jv-dsheet-notes").element.getBoundingClientRect = () => ({
 			top: 10,
@@ -1025,14 +1028,14 @@ describe("DraftSheet: a message must be seen where the person tapped", () => {
 			height: 50,
 		});
 		await area.trigger("scroll");
-		expect(w.find(".jv-dsheet-foot .jv-dsheet-wait").exists()).toBe(false);
+		expect(w.find(".rp-foot .rp-status").exists()).toBe(false);
 		w.find(".jv-dsheet-notes").element.getBoundingClientRect = () => ({
 			top: -80,
 			bottom: -30,
 			height: 50,
 		});
 		await area.trigger("scroll");
-		expect(w.find(".jv-dsheet-foot .jv-dsheet-wait").text()).toBe(reason);
+		expect(w.find(".rp-foot .rp-status").text()).toBe(reason);
 		w.unmount();
 		delete Element.prototype.scrollIntoView;
 	});
@@ -1084,7 +1087,7 @@ describe("DraftSheet: a message must be seen where the person tapped", () => {
 			reason,
 		]);
 		expect(w.html()).not.toContain(DRAFT_STALE_TEXT);
-		expect(w.find(".jv-dsheet-foot .jv-dsheet-wait").text()).toBe(reason);
+		expect(w.find(".rp-foot .rp-status").text()).toBe(reason);
 		expect(scroll).toHaveBeenCalled();
 		w.unmount();
 		delete Element.prototype.scrollIntoView;
@@ -1099,7 +1102,7 @@ describe("DraftSheet: a message must be seen where the person tapped", () => {
 		t.replies.save = FIXABLE;
 		await byText(w, "Create").trigger("click");
 		await flushPromises();
-		expect(w.find(".jv-dsheet-foot .jv-dsheet-wait").text()).toBe(
+		expect(w.find(".rp-foot .rp-status").text()).toBe(
 			"Fix the marked fields, then save again."
 		);
 		w.unmount();
@@ -1223,7 +1226,7 @@ describe("DraftSheet: closing", () => {
 	it("clean: the close control closes; dirty: the question shows in the footer, Escape answers Keep editing", async () => {
 		const clean = await opened();
 		const w = await mountSheet(clean);
-		await w.find(".jv-dsheet-close").trigger("click");
+		await w.find(".rp-close").trigger("click");
 		await flushPromises();
 		expect(clean.host.open.value).toBe(false);
 		w.unmount();
@@ -1231,7 +1234,7 @@ describe("DraftSheet: closing", () => {
 		const t = await opened();
 		const w2 = await mountSheet(t);
 		edit(t.host, "parent_project", "PROJ-0002");
-		await w2.find(".jv-dsheet-close").trigger("click");
+		await w2.find(".rp-close").trigger("click");
 		await flushPromises();
 		expect(t.host.open.value).toBe(true);
 		expect(w2.find(".jv-dsheet-ask-text").text()).toBe("Discard your changes?");
@@ -1241,21 +1244,21 @@ describe("DraftSheet: closing", () => {
 		document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 		await flushPromises();
 		expect(w2.find(".jv-dsheet-ask-text").exists()).toBe(false);
-		expect(buttonsOf(w2)).toEqual(["Create", "Discard draft"]);
+		expect(buttonsOf(w2)).toEqual(["Create", "Done", "Cancel draft"]);
 		w2.unmount();
 	});
 
-	// Break: "Discard draft" (a server cancel, not undone) happens on one tap with no question, the
+	// Break: "Cancel draft" (a server cancel, not undone) happens on one tap with no question, the
 	// question steals focus from its safe answer, Escape or back answers it "discard", "Keep draft"
 	// cancels the card anyway, or it uses window.confirm.
 	it("Discard draft asks first: Keep draft is focused and safe, the second Discard draft cancels", async () => {
 		const confirmSpy = vi.spyOn(window, "confirm");
 		const t = await opened();
 		const w = await mountSheet(t);
-		await byText(w, "Discard draft").trigger("click");
+		await byText(w, "Cancel draft").trigger("click");
 		await flushPromises();
-		expect(w.find(".jv-dsheet-ask-text").text()).toBe("Discard this draft?");
-		expect(buttonsOf(w)).toEqual(["Keep draft", "Discard draft"]);
+		expect(w.find(".jv-dsheet-ask-text").text()).toBe("Cancel this draft?");
+		expect(buttonsOf(w)).toEqual(["Keep draft", "Cancel draft"]);
 		expect(document.activeElement).toBe(byText(w, "Keep draft").element);
 		expect(t.calls.dismiss).toEqual([]);
 		// Escape (the Sheet's close) answers Keep draft
@@ -1265,16 +1268,16 @@ describe("DraftSheet: closing", () => {
 		expect(t.host.open.value).toBe(true);
 		expect(t.calls.dismiss).toEqual([]);
 		// Keep draft closes the question and cancels nothing
-		await byText(w, "Discard draft").trigger("click");
+		await byText(w, "Cancel draft").trigger("click");
 		await flushPromises();
 		await byText(w, "Keep draft").trigger("click");
 		await flushPromises();
-		expect(buttonsOf(w)).toEqual(["Create", "Discard draft"]);
+		expect(buttonsOf(w)).toEqual(["Create", "Done", "Cancel draft"]);
 		expect(t.calls.dismiss).toEqual([]);
 		// the question's Discard draft is the card's Cancel
-		await byText(w, "Discard draft").trigger("click");
+		await byText(w, "Cancel draft").trigger("click");
 		await flushPromises();
-		await byText(w, "Discard draft").trigger("click");
+		await byText(w, "Cancel draft").trigger("click");
 		await flushPromises();
 		expect(t.calls.dismiss).toEqual([["t1", "C1"]]);
 		expect(confirmSpy).not.toHaveBeenCalled();
@@ -1286,7 +1289,7 @@ describe("DraftSheet: closing", () => {
 		const t = await opened();
 		const w = await mountSheet(t);
 		edit(t.host, "parent_project", "PROJ-0002");
-		await w.find(".jv-dsheet-close").trigger("click");
+		await w.find(".rp-close").trigger("click");
 		await byText(w, "Discard changes").trigger("click");
 		await flushPromises();
 		expect(t.host.open.value).toBe(false);
@@ -1369,9 +1372,9 @@ const opensPreview = async (over) => {
 };
 // The text of every grid cell the Preview draws, by column name, row by row.
 const previewGrid = (w) => {
-	const heads = w.findAll(".dp-grid th").map((th) => th.text());
+	const heads = w.findAll(".rp-table table th").map((th) => th.text());
 	return w
-		.findAll(".dp-grid tbody tr")
+		.findAll(".rp-table table tbody tr")
 		.map((tr) => Object.fromEntries(tr.findAll("td").map((td, i) => [heads[i], td.text()])));
 };
 
@@ -1392,7 +1395,7 @@ describe("Preview of a draft card on the phone", () => {
 		expect(rows.map((r) => r.Hrs)).toEqual(["3", "1.50", "2"]);
 		expect(rows[0]["From Time"]).toBe("08-12-2026 09:30:00");
 		// the main fields too, in the card's date format
-		expect(w.findAll(".dp-fields dd").map((d) => d.text())).toContain("08-12-2026");
+		expect(w.findAll(".rp-fields dd").map((d) => d.text())).toContain("08-12-2026");
 		w.unmount();
 	});
 
@@ -1404,16 +1407,16 @@ describe("Preview of a draft card on the phone", () => {
 		});
 		const t = await opensPreview();
 		const w = await mountSheet(t);
-		expect(w.find(".dp-resizer").exists()).toBe(false);
-		expect(w.find(".dp-overlay").classes()).toContain("dp-surface-phone");
+		expect(w.find(".rp-resizer").exists()).toBe(false);
+		expect(w.find(".rp-overlay").classes()).toContain("rp-phone");
 		expect(w.find(".jv-sheet").classes()).toContain("is-full");
-		expect(w.find(".jv-sheet .jv-draft-tokens .dp-panel").exists()).toBe(true);
-		expect(w.find(".dp-panel").attributes("style")).toContain("width");
+		expect(w.find(".jv-sheet .jv-draft-tokens .rp-panel").exists()).toBe(true);
+		expect(w.find(".rp-panel").attributes("style")).toBeUndefined();
 		expect(get).not.toHaveBeenCalled();
-		expect(w.findAll(".dp-foot button").map((b) => b.text())).toEqual([
+		expect(w.findAll(".rp-foot button").map((b) => b.text())).toEqual([
 			"Create",
 			"Edit",
-			"Close",
+			"Cancel draft",
 		]);
 		get.mockRestore();
 		w.unmount();
@@ -1427,7 +1430,7 @@ describe("Preview of a draft card on the phone", () => {
 		// the confirm call is held open, so the second tap lands while the first is in flight
 		let release;
 		t.state.confirmGate = new Promise((r) => (release = r));
-		const primary = w.find(".dp-foot .dp-btn-primary");
+		const primary = w.find(".rp-foot .fui-button[data-variant='solid']");
 		await primary.trigger("click");
 		await primary.trigger("click");
 		await flushPromises();
@@ -1454,16 +1457,18 @@ describe("Preview of a draft card on the phone", () => {
 			{ flush: "sync" }
 		);
 		// the Preview and the form of one draft say the same thing in the same case
-		expect(w.find(".dp-badge").text()).toBe("Draft, not saved");
-		await w.find(".dp-foot .dp-btn:not(.dp-btn-primary)").trigger("click");
+		expect(w.find(".fui-badge").text()).toBe("Draft, not saved");
+		await w.find(".rp-foot .fui-button[data-variant='subtle']").trigger("click");
 		await flushPromises();
-		expect(w.find(".jv-dsheet-badge").text()).toBe("Draft, not saved");
+		// the same panel, now with the form in it
+		expect(w.find(".fui-badge").text()).toBe("Draft, editing");
 		expect(seen).toEqual([]); // `open` never changed: it was never false
 		expect(t.host.open.value).toBe(true);
 		expect(t.host.preview.value).toBeNull();
 		expect(t.host.panel.value.token).toBe("t1");
-		expect(w.find(".dp-panel").exists()).toBe(false);
-		expect(w.find(".jv-dsheet-title").text()).toBe("New Timesheet");
+		// one panel: the read view became the form in place
+		expect(w.find(".rp-panel").exists()).toBe(true);
+		expect(w.find(".rp-title").text()).toBe("New Timesheet");
 		expect(t.calls.confirm).toEqual([]);
 		w.unmount();
 	});
@@ -1480,7 +1485,7 @@ describe("Preview of a draft card on the phone", () => {
 		expect(t.host.previewNote.value).toBe("");
 		expect(t.host.createFromPreview()).toBeUndefined();
 		expect(t.host.previewOff.value).toBe(true);
-		expect(w.find(".dp-btn-primary").attributes("disabled")).toBeDefined();
+		expect(w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")).toBeDefined();
 		expect(t.calls.confirm).toEqual([]);
 		expect(t.host.preview.value).not.toBeNull();
 		w.unmount();
@@ -1516,7 +1521,7 @@ describe("Preview of a draft card on the phone", () => {
 		const w = await mountSheet(t);
 		// the card was replaced by one the form cannot read
 		t.items.value[0].preview.card = { title: "x", draft: { verb: "nothing" } };
-		await w.find(".dp-foot .dp-btn:not(.dp-btn-primary)").trigger("click");
+		await w.find(".rp-foot .fui-button[data-variant='subtle']").trigger("click");
 		await flushPromises();
 		expect(t.host.open.value).toBe(true);
 		expect(t.host.preview.value).not.toBeNull();
@@ -1524,7 +1529,7 @@ describe("Preview of a draft card on the phone", () => {
 		expect(w.find(".jv-dsheet > .jv-dsheet-note").text()).toBe(
 			"Couldn't open this draft. Ask Jarvis to send it again."
 		);
-		expect(w.find(".dp-panel").exists()).toBe(true);
+		expect(w.find(".rp-panel").exists()).toBe(true);
 		// the note belongs to that Preview
 		t.host.requestClose();
 		await flushPromises();
@@ -1552,13 +1557,13 @@ describe("Preview of a draft card on the phone", () => {
 	it("Create is off while a turn runs or the card is busy", async () => {
 		const t = await opensPreview({ streaming: true });
 		const w = await mountSheet(t);
-		expect(w.find(".dp-btn-primary").attributes("disabled")).toBeDefined();
+		expect(w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")).toBeDefined();
 		t.flags.streaming = false;
 		await nextTick();
-		expect(w.find(".dp-btn-primary").attributes("disabled")).toBeUndefined();
+		expect(w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")).toBeUndefined();
 		t.ui.setKind("t1", "cancel");
 		await nextTick();
-		expect(w.find(".dp-btn-primary").attributes("disabled")).toBeDefined();
+		expect(w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")).toBeDefined();
 		w.unmount();
 	});
 
@@ -1579,7 +1584,7 @@ describe("Preview of a draft card on the phone", () => {
 	it("closes with the close control, Escape and back, and never asks", async () => {
 		const t = await opensPreview();
 		const w = await mountSheet(t);
-		await w.find(".dp-close").trigger("click");
+		await w.find(".rp-close").trigger("click");
 		expect(t.host.open.value).toBe(false);
 		await t.host.openPreview(t.items.value[0]);
 		expect(t.host.requestClose()).toBe("closed");

@@ -68,6 +68,7 @@ export const FormControl = defineComponent({
 	emits: ["update:modelValue"],
 	setup(props, { emit, attrs }) {
 		const common = () => ({
+			...attrs,
 			class: ["fui-control", attrs.class],
 			"data-type": props.type,
 			"aria-label": attrs["aria-label"] || props.label,

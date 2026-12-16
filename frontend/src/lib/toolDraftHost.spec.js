@@ -153,7 +153,7 @@ describe("a stack of pending cards: the hint and the number each draft card show
 	// Break: a legacy or sensitive card gets a draft ctx, Preview or Edit stays disabled, the open
 	// form's card does not read "Editing", or a card can be pressed while a form is being built
 	// (the press would be ignored: the buttons must look disabled).
-	it("only server draft cards get a ctx; Preview and Edit are live; editing shows", () => {
+	it("only server draft cards get a ctx; Review is live; editing shows", () => {
 		const items = [make(["legacy"], 0), make(["draft"], 1), make(["draft"], 2)];
 		const map = toolDraftCtxMap({
 			items,
@@ -166,10 +166,10 @@ describe("a stack of pending cards: the hint and the number each draft card show
 			const v = draftCardView(card("create-simple"), ctx);
 			return [v.state, v.buttons.map((b) => `${b.id}${b.disabled ? ":off" : ""}`)];
 		};
-		expect(seen(map.t2)).toEqual(["S3", ["create:off", "preview:off", "edit:off", "cancel"]]);
-		expect(seen(map.t3)).toEqual(["S1", ["create", "preview", "edit", "cancel"]]);
+		expect(seen(map.t2)).toEqual(["S3", ["create:off", "review:off", "cancel"]]);
+		expect(seen(map.t3)).toEqual(["S1", ["create", "review", "cancel"]]);
 		const idle = toolDraftCtxMap({ items, streaming: false, stackHint: ALL3 });
-		expect(seen(idle.t2)).toEqual(["S1", ["create", "preview", "edit", "cancel"]]);
+		expect(seen(idle.t2)).toEqual(["S1", ["create", "review", "cancel"]]);
 	});
 
 	// Break: while the form of card A is being built, card B's Edit and Preview look pressable but
@@ -187,8 +187,8 @@ describe("a stack of pending cards: the hint and the number each draft card show
 			return [v.state, v.buttons.map((b) => b.disabled)];
 		};
 		expect([state("t1"), state("t2")]).toEqual([
-			["S4", [true, true, true, true]],
-			["S4", [true, true, true, true]],
+			["S4", [true, true, true]],
+			["S4", [true, true, true]],
 		]);
 	});
 });
@@ -208,8 +208,8 @@ describe("toolDraftCtxMap surface: the same card draws fewer table rows on the p
 		const view = draftCardView(tall(), map.t1);
 		return [view.tables[0].rows.length, view.tables[0].more];
 	};
-	it("the default is the desktop's 7 of 7", () => {
-		expect(rowsShown({})).toEqual([7, 0]);
+	it("the default is the desktop's 5 of 7 (the card draws 5 rows on both)", () => {
+		expect(rowsShown({})).toEqual([5, 2]);
 	});
 	it('surface "phone" shows 5 and says 2 more', () => {
 		expect(rowsShown({ surface: "phone" })).toEqual([5, 2]);

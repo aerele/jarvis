@@ -1,6 +1,9 @@
 // The phone's host of the shared server draft card (pwa/src/lib/draftCardHost.js). The phone's own
 // runner (node --test) cannot import the shared host chain, so the parts that need it run here.
 import { describe, expect, it, vi } from "vitest";
+
+// frappe-ui does not load under vitest: plain stand-ins (src/test/frappeUiStubs.js).
+vi.mock("frappe-ui", async () => await import("@/test/frappeUiStubs.js"));
 import { mount } from "@vue/test-utils";
 import { reactive } from "vue";
 import fs from "fs";
@@ -82,8 +85,8 @@ describe("phoneDraftModel: what the chat draws for its pending list", () => {
 		expect(model([]).parked).toBe(false);
 	});
 
-	// Break: the phone card is drawn on the desktop surface (8 table rows, 28px buttons), or a button
-	// stays drawn off now that the Preview and Edit sheets open.
+	// Break: the phone card is drawn on the desktop surface (touch-size buttons), or a button
+	// stays drawn off now that the Review sheet opens.
 	it("draws on the phone surface with every button live", () => {
 		const items = [item("t1", cardOf("create-with-table"))];
 		const ctx = model(items).ctxMap.t1;
@@ -92,7 +95,7 @@ describe("phoneDraftModel: what the chat draws for its pending list", () => {
 		const states = Object.fromEntries(
 			w.findAll("button").map((b) => [b.text(), b.attributes("disabled") !== undefined])
 		);
-		expect(states).toEqual({ Create: false, Preview: false, Edit: false, Cancel: false });
+		expect(states).toEqual({ Create: false, Review: false, Cancel: false });
 	});
 
 	// Break (P5): the typed hint is wrong for where the card sits. The stack hint is drawn ONCE, on

@@ -59,24 +59,18 @@ describe("toolFooterState is the footer of the form, on the desktop and the phon
 		expect(view).toContain(
 			"toolFooterState(draftPanel.value, {\n\t\tdead: draftPanelDead.value,\n\t\tstreaming: convStreaming.value,\n\t})"
 		);
+		// the Review panel's footer reads the form's state from toolFoot, and the read view's from the card
 		const foot = squash(
-			cut(
-				'<div v-else class="jv-draft-foot">',
-				"</aside>",
-				view.indexOf('<div v-else class="jv-draft-foot">')
-			)
+			cut("const toolReviewFoot = computed(", "function onReviewClose", view.indexOf("const toolReviewFoot"))
 		);
 		for (const text of [
-			':disabled="toolFoot.primaryDisabled"',
-			':title="toolFoot.primaryTitle"',
-			"{{ toolFoot.primaryLabel }}",
-			':disabled="toolFoot.discardDisabled"',
+			"label:toolFoot.value.primaryLabel",
+			"disabled:toolFoot.value.primaryDisabled",
+			"title:toolFoot.value.primaryTitle",
+			"cancelDisabled:toolFoot.value.discardDisabled",
+			"previewPrimaryDisabled({streaming:convStreaming.value,busy})",
 		])
-			expect(foot).toContain(text);
-		expect(foot).not.toContain("convStreaming");
-		expect(view.replace(/\s+/g, "")).toContain(
-			':disabled="previewPrimaryDisabled({streaming:convStreaming,busy:toolPreviewItem&&toolPreviewItem.busy,})"'
-		);
+			expect(foot.replace(/\s+/g, ""), text).toContain(text);
 	});
 });
 
