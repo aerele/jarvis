@@ -244,6 +244,14 @@ describe("SkillsPage, wiki sharing requests live in Wiki", () => {
 		expect(w.find('[role="tab"][aria-selected="true"]').text()).toBe("Wiki");
 	});
 
+	it("lets a reviewer without Personalise open Wiki sharing", async () => {
+		const w = await mountAs({ review: true }, "#wiki-requests");
+		expect(body(w)).toEqual(["review-promotions"]);
+		expect(router.replace).not.toHaveBeenCalled();
+		// no Wiki pages button: that view needs Personalise
+		expect(w.findAll(".stub-button").map((b) => b.text())).toEqual(["Wiki sharing"]);
+	});
+
 	it("sends a non-reviewer on #wiki-requests to Skills and clears the hash", async () => {
 		const w = await mountAs({ personalise: true }, "#wiki-requests");
 		expect(body(w)).toEqual(["skills"]);

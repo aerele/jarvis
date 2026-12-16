@@ -56,10 +56,11 @@
 			/>
 		</div>
 		<div
-			v-if="personaliseAllowed && reviewAllowed && WIKI_VIEWS.includes(activeTab)"
+			v-if="reviewAllowed && WIKI_VIEWS.includes(activeTab)"
 			class="flex shrink-0 gap-2 px-5 pt-3"
 		>
 			<Button
+				v-if="personaliseAllowed"
 				label="Wiki pages"
 				:variant="activeTab === 'wiki' ? 'solid' : 'subtle'"
 				@click="setTab('wiki')"
@@ -216,8 +217,7 @@ function applyHash() {
 		router.replace({ hash: "#personalise", query: { ...route.query } });
 	} else if (h === "personalise" && personaliseAllowed.value) activeTab.value = "personalise";
 	else if (h === "wiki" && personaliseAllowed.value) activeTab.value = "wiki";
-	else if (h === "wiki-requests" && personaliseAllowed.value && reviewAllowed.value)
-		activeTab.value = "wiki-requests";
+	else if (h === "wiki-requests" && reviewAllowed.value) activeTab.value = "wiki-requests";
 	else if (h === "graph" && graph3dOn && personaliseAllowed.value) activeTab.value = "graph";
 	else {
 		activeTab.value = "skills";
@@ -237,7 +237,7 @@ function setTab(v) {
 	if (v === "admin" && !adminAllowed.value) return;
 	if (v === "skill-requests" && !reviewAllowed.value) return;
 	if ((v === "personalise" || v === "wiki") && !personaliseAllowed.value) return;
-	if (v === "wiki-requests" && !(personaliseAllowed.value && reviewAllowed.value)) return;
+	if (v === "wiki-requests" && !reviewAllowed.value) return;
 	if (v === "graph" && !(graph3dOn && personaliseAllowed.value)) return;
 	activeTab.value = v;
 	// The query rides along: a `{hash}` location resolves WITHOUT the current
