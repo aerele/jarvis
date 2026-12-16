@@ -82,8 +82,12 @@ class ActCase(ReadCase):
 			"todos",
 		)
 
-	def act_routine(self, params=None, **values) -> str:
-		return self.routine(self.list_step(), ("app.act", params or act_params()), **values)
+	def act_routine(self, params=None, by_itself=True, **values) -> str:
+		"""``by_itself``: the owner turned "apps by itself" on (a fresh routine has it off, and then the
+		changes always wait for the owner's answer)."""
+		name = self.routine(self.list_step(), ("app.act", params or act_params()), **values)
+		frappe.db.set_value("Jarvis Routine", name, "apps_by_itself", 1 if by_itself else 0)
+		return name
 
 	def calls(self) -> list:
 		return [c for c in self.execute.call_args_list if c.args[1] == "add_note"]
@@ -300,6 +304,15 @@ class TestActRun(ActCase):
 		runner.execute(again)
 		self.assertEqual(self.execute.call_count, made)
 		self.assertEqual(sorted(json.loads(self.run_row(again).state_json)["__sending__"]), ["2:0", "2:1"])
+
+	def test_a_fresh_routine_parks_for_the_owner_and_sends_nothing(self):
+		"""The break: the broker grant skips an app's own per-call card, so a routine that applies by
+		itself would send (mail, a post) with nobody watching. With "apps by itself" off (the default)
+		the run waits for the owner even when "ask first" is off, and nothing leaves."""
+		name = self.act_routine(by_itself=False, ask_first=0)
+		row = self.run_it(name)
+		self.assertEqual(row.status, "waiting_approval")
+		self.assertEqual(self.execute.call_count, 0)
 
 	def test_the_card_run_never_calls_the_app_before_the_answer(self):
 		"""Ask me first: the trial before the card and the card itself make no call."""

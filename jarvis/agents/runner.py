@@ -628,6 +628,12 @@ def _prepare(ctx: S.StepContext, params: dict) -> dict:
 	mail = _mail_lines(entries)
 	if mail and not ctx.test:
 		ask = True
+	# An app change (``app.act``) is made only after the owner's answer, unless the owner turned on
+	# "apps by itself" for this routine (``routine_store.set_apps_by_itself``): the broker grant skips
+	# the app's own per-call card, so this card is the only question the owner is asked.
+	if not ctx.test and any(e.get("tool") == "call_connector" for e in entries):
+		if not outside_text.by_itself(ctx.routine, ctx.state):
+			ask = True
 	asked = ask
 	if over and not ctx.test:
 		ask = True

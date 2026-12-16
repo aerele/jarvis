@@ -80,7 +80,7 @@ def get(name: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 @_settled
-def read_you(name: str, template_doctypes=None) -> dict:
+def read_you(name: str, template_doctypes: list | str | None = None) -> dict:
 	_begin()
 	return engine.read_you(name, _list(template_doctypes))
 
@@ -104,7 +104,7 @@ def save_day(name: str, day_text: str = "") -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 @_settled
-def set_parts(name: str, parts=None) -> dict:
+def set_parts(name: str, parts: list | str | None = None) -> dict:
 	_begin()
 	return engine.set_parts(name, _list(parts))
 
@@ -112,7 +112,7 @@ def set_parts(name: str, parts=None) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 @_settled
-def set_flow(name: str, work_part: str, transitions=None) -> dict:
+def set_flow(name: str, work_part: str, transitions: list | str | None = None) -> dict:
 	_begin()
 	return engine.set_flow(name, work_part, _list(transitions))
 
@@ -172,7 +172,7 @@ def template_questions(name: str) -> list:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 @_settled
-def answer(name: str, answers=None) -> dict:
+def answer(name: str, answers: list | dict | str | None = None) -> dict:
 	_begin()
 	return engine.answer(name, frappe.parse_json(answers) if isinstance(answers, str) else (answers or {}))
 
@@ -198,7 +198,7 @@ def create(name: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 @_settled
-def set_plan(name: str, plan=None) -> dict:
+def set_plan(name: str, plan: dict | str | None = None) -> dict:
 	_begin()
 	return engine.set_plan(name, _list(plan))
 
