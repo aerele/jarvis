@@ -34,7 +34,7 @@ JOB_TIMEOUT_S = WARM_TIMEOUT_S + 30
 # so a first message is never skipped by prepare for longer than this.
 WARMING_TTL_S = JOB_TIMEOUT_S + 15
 ACTIVE_KEY = "jarvis:chat:warmup:active"
-WARM_MESSAGE = "(Automatic session start, not from the user.) Do not use any tools. Reply with only: ok"
+WARM_MESSAGE = "(Automatic session start, not from the user.) Reply with only: ok"
 
 OFF, WARMING, READY, STALE, FAILED = "off", "warming", "ready", "stale", "failed"
 
@@ -116,19 +116,10 @@ class Warmup:
 		except Exception:
 			frappe.log_error(title="jarvis.chat.new_chat_warmup", message=frappe.get_traceback())
 			ok = False
-		self._drop_warm_rows()
 		self._set(READY if ok else FAILED)
 		if not ok:
 			self.cache.hdel(ACTIVE_KEY, self.conversation)
 		self.cache.delete_value(f"{self.key}:claim")
-
-	def _drop_warm_rows(self) -> None:
-		# A tool the warm turn calls saves a receipt row into the chat. That row made the
-		# chat look used, so the next New Chat made (and warmed) another chat. Skip once
-		# the user has sent something: their turn owns the rows from then on.
-		conv = {"conversation": self.conversation}
-		if not frappe.db.exists("Jarvis Chat Message", {**conv, "role": "user"}):
-			frappe.db.delete("Jarvis Chat Message", conv)
 
 	def _send_warm_turn(self, user: str) -> bool:
 		from jarvis.chat import agent_session_pool, session_model_memo, turn_handler
