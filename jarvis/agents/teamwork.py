@@ -39,7 +39,8 @@ from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 ASK = "Jarvis Agent Ask"
 CONV = "Jarvis Conversation"
 MSG = "Jarvis Chat Message"
-WAIT_SECONDS = 15
+# Replies take 11 to 26 s; the plugin gives a tool call 30 s, so the wait stays under that.
+WAIT_SECONDS = 25
 POLL_SECONDS = 0.5
 # Past this an ask with no answer is closed as failed (``sweep``).
 EXPIRE_MINUTES = 15
@@ -63,20 +64,29 @@ PENDING = (
 )
 FAILED = "{0} could not answer. Carry on without it and tell the person."
 READ_ONLY = "You are answering another agent's question, so you can only read. You cannot change anything."
-# Never allowed in an answering chat, whatever the tool kind says (belt and braces: the pure read
-# test already fails closed on anything it does not know).
-_NEVER_IN_ANSWER = (
-	*user_agents.SETTINGS_TOOLS,
-	*user_agents.ROUTINE_TOOLS,
-	*user_agents.AGENT_BUILDER_TOOLS,
-	*user_agents.TEAM_TOOLS,
-	*user_agents.COMPUTER_TOOLS,
-	*user_agents.EXPORT_TOOLS,
-	*user_agents.EMAIL_TOOLS,
-	"remember",
-	"web_search",
-	user_agents.CONNECTOR_CALL,
+# The ONLY tools an answering chat may call (frozen: a test pins this set, so a new tool is
+# refused until someone reads it and adds it here). Each is a read of what the person may read:
+# no write, no file made, no job started, no message sent. Left out on purpose: run_method (any
+# method), exports, report_pdf, download_*, preview_* that stage anything, connectors, routines,
+# memory writes, wiki writes, record_agent_run, stage_*, share/assign/tag/follow tools.
+ANSWER_ALLOWED = frozenset(
+	"""
+compute describe_customizations find_skills get_balance_on get_bank_recon_inputs get_comments
+get_creation_context get_customer_outstanding get_doc get_employee_shift get_engagement_config
+get_exchange_rate get_file_pages get_fiscal_year get_gstr1_summary get_holidays_for_employee
+get_itemised_tax_breakup get_leave_balance_on get_leave_details get_leaves_for_period
+get_linked_docs get_list get_my_access get_naming_series_preview get_party_dashboard_info
+get_report_filters get_schema get_skill get_stock_balance get_submitted_linked_docs
+get_valuation_rate get_workflow_transitions list_connector_actions preview_doc preview_import
+preview_landed_cost_voucher query query_file query_report read_file read_wiki recall
+resolve_links run_report scan_barcode summarize_dataset validate_script
+""".split()
 )
+# What the runtime may also hold for an asked agent, beyond ``jarvis__`` tools: reads that cannot
+# change anything. Anything else in its real allow list (a browser, exec and the sandbox set,
+# the goal tools, a name this code does not know) makes the agent not askable (fail closed).
+NATIVE_READS = frozenset({"read", "web_fetch", "ToolSearch"})
+SANDBOX_TOOLS = ("exec", "process", "read", "write", "edit", "apply_patch", "ls")
 
 
 # --- the tool ------------------------------------------------------------------------------------
@@ -127,16 +137,38 @@ def directory(asker, user: str) -> list[dict]:
 
 
 def _askable(row, user: str) -> bool:
-	# The answering turn runs on the runtime, where a shell or a browser acts without passing the
-	# app's door, so the read only gate cannot hold it: such an agent is not askable.
 	return (
 		bool(cint(row.get("enabled")))
-		and not cint(row.get("allow_shell"))
-		and not cint(row.get("allow_browser"))
+		and native_reads_only(row)
 		and not access.is_draft(row)
 		and cint(row.get("can_be_asked", 1)) == 1
 		and access.reaches(row, user)
 	)
+
+
+def native_tools(row) -> list[str]:
+	"""The runtime's own tool names the agent really gets beside its ``jarvis__`` ones, as the sync
+	and the fleet build them (``user_agent_sync._entry``, fleet ``entry_fields``): the web reader,
+	the goal tools, a browser, ``read`` for its skills, and the whole sandbox set with a shell."""
+	from jarvis.agents import web
+
+	tools = user_agents.effective_tools(row)
+	web_names = web.tools_for(row, tools)
+	others = [user_agents.TOOL_PREFIX + t for t in tools] + web_names
+	names = [n for n in web_names if not n.startswith(user_agents.TOOL_PREFIX)]
+	names += user_agents.goal_tools(row, others)
+	if cint(row.get("allow_browser")):
+		names.append("browser")
+	if cint(row.get("allow_shell")):
+		names += SANDBOX_TOOLS
+	return names
+
+
+def native_reads_only(row) -> bool:
+	"""The answering turn runs on the runtime, where a native tool acts without passing the app's
+	door, so the read only gate cannot hold it. The agent is askable only when every native tool
+	it really gets is in ``NATIVE_READS``. The goal tools block it: a goal outlives the turn."""
+	return set(native_tools(row)) <= NATIVE_READS
 
 
 def _good_at(row) -> str:
@@ -160,23 +192,8 @@ def _owned_rows(owner: str) -> list:
 
 def _rows(condition) -> list:
 	agent = frappe.qb.DocType(user_agents.DOCTYPE)
-	fields = [
-		agent.name,
-		agent.owner,
-		agent.agent_name,
-		agent.agent_id,
-		agent.enabled,
-		agent.visibility,
-		agent.is_draft,
-		agent.allow_shell,
-		agent.allow_browser,
-		agent.description,
-		agent.instructions,
-	]
-	if frappe.db.has_column(user_agents.DOCTYPE, "can_be_asked"):
-		fields.append(agent.can_be_asked)
 	return (
-		frappe.qb.from_(agent).select(*fields).where(condition).orderby(agent.creation, order=Order.asc).run(as_dict=True)
+		frappe.qb.from_(agent).select(agent.star).where(condition).orderby(agent.creation, order=Order.asc).run(as_dict=True)
 	)
 
 
@@ -327,7 +344,7 @@ def read_only_refusal(session_key: str, tool: str) -> str | None:
 	conversation = frappe.db.get_value(CONV, {"session_key": session_key}, ["name", "agent_initiated"], as_dict=True)
 	if not conversation or not cint(conversation.agent_initiated) or not is_answering(conversation.name):
 		return None
-	if tool == "recall" or (tool not in _NEVER_IN_ANSWER and user_agents.is_pure_read(tool)):
+	if tool in ANSWER_ALLOWED and (tool == "recall" or user_agents.is_pure_read(tool)):
 		return None
 	return READ_ONLY
 
@@ -463,3 +480,47 @@ def _note(kind: str, asked: str, row) -> str:
 def _short(text) -> str:
 	text = " ".join(str(text or "").split())
 	return text if len(text) <= SHOWN_CAP else text[: SHOWN_CAP - 3].rstrip() + "..."
+
+
+# --- who may read an ask, and clean-up -------------------------------------------------------------
+
+
+def ask_query_conditions(user: str | None = None) -> str:
+	"""List scope for ``Jarvis Agent Ask``: the person who asked, and the owner of the asking or
+	the asked agent. Administrator sees all (Frappe bypasses this hook for it anyway)."""
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return ""
+	me = frappe.db.escape(user)
+	agents = f"SELECT name FROM `tabJarvis User Agent` WHERE owner = {me}"
+	return (
+		f"(`tabJarvis Agent Ask`.person = {me} OR `tabJarvis Agent Ask`.asker_agent IN ({agents})"
+		f" OR `tabJarvis Agent Ask`.asked_agent IN ({agents}))"
+	)
+
+
+def has_ask_permission(doc, ptype=None, user=None, **kwargs) -> bool:
+	"""One ask: read for the person who asked and the owner of either agent; nobody writes it
+	(the server writes it with ``ignore_permissions``)."""
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return True
+	if ptype not in (None, "read"):
+		return False
+	owners = frappe.db.get_all(
+		user_agents.DOCTYPE, filters={"name": ("in", [doc.asker_agent or "", doc.asked_agent or ""])}, pluck="owner"
+	)  # system context: only a yes or no leaves this function
+	return doc.person == user or user in owners
+
+
+def delete_for_agent(agent: str) -> None:
+	"""Every ask the agent made or answered, with its answering chat, when the agent is deleted."""
+	table = frappe.qb.DocType(ASK)
+	rows = (
+		frappe.qb.from_(table)
+		.select(table.name, table.asked_conversation)
+		.where((table.asker_agent == agent) | (table.asked_agent == agent))
+		.run(as_dict=True)
+	)
+	for row in rows:
+		frappe.delete_doc(ASK, row.name, ignore_permissions=True, force=True)

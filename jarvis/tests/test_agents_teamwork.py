@@ -177,6 +177,16 @@ class TestAskAgent(TeamCase):
 				frappe.db.set_value(DOCTYPE, self.mate.name, field, 0)
 		self.enqueue.assert_not_called()
 
+	def test_a_goal_tool_or_an_unknown_native_tool_makes_the_agent_not_askable(self):
+		"""The runtime's goal tools outlive the turn, and any native name not known as a read is refused."""
+		self.agents()
+		for native in (["get_goal", "create_goal", "update_goal"], ["web_fetch", "mystery"]):
+			with self.subTest(native=native), patch.object(teamwork, "native_tools", return_value=native):
+				with self.assertRaises(PermissionDeniedError):
+					self.ask()
+		with patch.object(teamwork, "native_tools", return_value=["web_fetch", "read"]):
+			self.assertEqual(self.ask()["answered_by"], "Manufacturing")
+
 	def test_a_teammate_with_can_be_asked_off_refuses(self):
 		self.agents()
 		frappe.db.set_value(DOCTYPE, self.mate.name, "can_be_asked", 0)
@@ -244,6 +254,19 @@ class TestAskAgent(TeamCase):
 			teamwork.ask_agent(self.mate.name, "Hello?")
 
 
+PINNED_ANSWER_TOOLS = (
+	"compute describe_customizations find_skills get_balance_on get_bank_recon_inputs get_comments "
+	"get_creation_context get_customer_outstanding get_doc get_employee_shift get_engagement_config "
+	"get_exchange_rate get_file_pages get_fiscal_year get_gstr1_summary get_holidays_for_employee "
+	"get_itemised_tax_breakup get_leave_balance_on get_leave_details get_leaves_for_period "
+	"get_linked_docs get_list get_my_access get_naming_series_preview get_party_dashboard_info "
+	"get_report_filters get_schema get_skill get_stock_balance get_submitted_linked_docs "
+	"get_valuation_rate get_workflow_transitions list_connector_actions preview_doc preview_import "
+	"preview_landed_cost_voucher query query_file query_report read_file read_wiki recall "
+	"resolve_links run_report scan_barcode summarize_dataset validate_script"
+).split()
+
+
 class TestAnsweringChat(TeamCase):
 	"""The chat an asked agent answers in: read only, and one hop."""
 
@@ -267,6 +290,71 @@ class TestAnsweringChat(TeamCase):
 		for tool in ("create_doc", "send_email", "export_excel", "my_settings", "save_routine", "remember", "computer_shell"):
 			with self.subTest(tool=tool):
 				self.assertEqual(self.refusal(key, tool), teamwork.READ_ONLY)
+
+	def test_the_answering_tool_set_is_pinned_and_every_other_registry_tool_is_refused(self):
+		"""A new tool must be read and added by hand: until then an answering chat refuses it."""
+		from jarvis.tools.registry import list_tools
+
+		self.assertEqual(sorted(teamwork.ANSWER_ALLOWED), sorted(PINNED_ANSWER_TOOLS))
+		_ask, key = self.answering()
+		for tool in list_tools():
+			with self.subTest(tool=tool):
+				got = self.refusal(key, tool)
+				if tool in PINNED_ANSWER_TOOLS:  # past this gate; the agent's own tool list decides next
+					self.assertNotEqual(got, teamwork.READ_ONLY)
+				else:
+					self.assertEqual(got, teamwork.READ_ONLY)
+		for tool in ("run_method", "export_query", "report_pdf", "download_vcard", "try_routine", "schedule_run", "record_agent_run", "stage_ticket_triage_proposals", "share_doc", "add_tag", "assign_to", "follow_document"):
+			self.assertEqual(self.refusal(key, tool), teamwork.READ_ONLY, tool)
+
+	def test_the_answering_chat_is_a_web_chat_hidden_from_the_list_and_untitled_by_effects(self):
+		"""Not a Telegram key, not in the person's sidebar or palette, and finalize adds no title,
+		suggestions or nudge to it."""
+		ask, key = self.answering()
+		self.assertTrue(user_agents.DASHBOARD_RE.fullmatch(key))
+		self.assertFalse(key.startswith(f"agent:{self.mate.agent_id}:telegram"))
+		from jarvis.chat import api as chat_api
+
+		frappe.set_user(OWNER)
+		self.assertNotIn(ask.asked_conversation, [r["name"] for r in chat_api.list_conversations(refresh=1, include_agent_threads=1)])
+		self.assertNotIn(ask.asked_conversation, [r["name"] for r in chat_api.search_conversations()["rows"]])
+		self.assertTrue(teamwork.is_answering(ask.asked_conversation))
+
+	def test_recall_in_an_answering_chat_reads_the_asking_persons_memory_only(self):
+		"""Shared-person leakage: the memory is keyed by (agent, person); never the owner's."""
+		from jarvis.agents import memory
+		from jarvis.tools import _agent_memory
+
+		self.agents()
+		with _as(OWNER):
+			doc = frappe.get_doc(DOCTYPE, self.mate.name)
+			doc.visibility = "Shared"
+			doc.set("access", [{"principal_type": "User", "principal": OTHER}])
+			doc.save()
+		memory.write(self.mate.name, OWNER, "owner secret", memory.EMPTY_VERSION)
+		memory.write(self.mate.name, OTHER, "other fact", memory.EMPTY_VERSION)
+		frappe.db.set_value(DOCTYPE, self.mate.name, "memory_enabled", 1)
+		_c, key = self.chat_of(self.mate, OTHER)
+		frappe.set_user(OTHER)
+		_agent_run_ctx.set_session_key(key)
+		self.assertEqual(_agent_memory.recall_for()["content"], "other fact")
+
+	def test_an_ask_is_readable_by_the_asker_and_the_owner_only_and_goes_with_the_agent(self):
+		self.agents()
+		self.ask()
+		ask = frappe.get_doc(ASK, {"asked_agent": self.mate.name})
+		third = "ua-third@example.com"
+		from jarvis.tests.test_part3_security import _ensure_user
+
+		_ensure_user(third, ["Jarvis User"])
+		self.assertTrue(teamwork.has_ask_permission(ask, "read", OWNER))
+		self.assertFalse(teamwork.has_ask_permission(ask, "read", OTHER))
+		self.assertFalse(teamwork.has_ask_permission(ask, "write", OWNER))
+		self.assertIn(OWNER, teamwork.ask_query_conditions(OWNER))
+		self.assertEqual(frappe.get_list(ASK, user=OTHER, pluck="name"), [])
+		self.assertIn(ask.name, frappe.get_list(ASK, user=OWNER, pluck="name"))
+		teamwork.delete_for_agent(self.mate.name)
+		self.assertFalse(frappe.db.exists(ASK, ask.name))
 
 	def test_the_gate_is_on_the_chat_so_a_new_key_of_it_stays_read_only(self):
 		"""A re-minted session key moves to the same chat; a marker on the key would be lost."""

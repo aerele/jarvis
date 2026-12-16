@@ -448,8 +448,11 @@ def _effect_macro_advance(ctx: _Ctx) -> None:
 
 def _effect_auto_title(ctx: _Ctx) -> None:
 	# Job re-gates on title=="New chat".
+	from jarvis.agents import teamwork
 	from jarvis.chat import title as title_mod
 
+	if teamwork.is_answering(ctx.conversation):
+		return  # an answering chat keeps its fixed title
 	title_mod.enqueue_autotitle(ctx.conversation, ctx.owner)
 
 
@@ -458,8 +461,11 @@ def _effect_wiki_nudge(ctx: _Ctx) -> None:
 	(which rides this effect rather than adding a new name to the
 	turn_state.EFFECT_NAMES ledger). Both are fire-and-forget short-queue jobs
 	that re-check every gate themselves and share one card slot per turn."""
+	from jarvis.agents import teamwork
 	from jarvis.chat import wiki as wiki_mod
 
+	if teamwork.is_answering(ctx.conversation):
+		return  # no nudge or preference card in a chat nobody reads
 	# Nudge goes to the turn's actual sender (chat_user), not conv.owner — they
 	# diverge in shared conversations. prepare stashes chat_user; fall back to owner.
 	chat_user = ctx.payload.get("chat_user") or ctx.owner
@@ -484,7 +490,11 @@ def _effect_suggest_replies(ctx: _Ctx) -> None:
 	# chat (SHARED_FINAL_EFFECTS); the errored check is a belt for a replayed ledger.
 	if ctx.errored:
 		return
+	from jarvis.agents import teamwork
 	from jarvis.chat import suggest_replies
+
+	if teamwork.is_answering(ctx.conversation):
+		return  # no reply suggestions in a chat nobody reads
 
 	suggest_replies.enqueue(ctx.conversation, ctx.turn.get("assistant_message"), ctx.owner)
 
