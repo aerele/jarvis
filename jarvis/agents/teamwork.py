@@ -152,7 +152,7 @@ def native_tools(row) -> list[str]:
 	the goal tools, a browser, ``read`` for its skills, and the whole sandbox set with a shell."""
 	from jarvis.agents import web
 
-	tools = user_agents.effective_tools(row)
+	tools = user_agents.effective_tools(row, team=False)
 	web_names = web.tools_for(row, tools)
 	others = [user_agents.TOOL_PREFIX + t for t in tools] + web_names
 	names = [n for n in web_names if not n.startswith(user_agents.TOOL_PREFIX)]
@@ -167,8 +167,19 @@ def native_tools(row) -> list[str]:
 def native_reads_only(row) -> bool:
 	"""The answering turn runs on the runtime, where a native tool acts without passing the app's
 	door, so the read only gate cannot hold it. The agent is askable only when every native tool
-	it really gets is in ``NATIVE_READS``. The goal tools block it: a goal outlives the turn."""
-	return set(native_tools(row)) <= NATIVE_READS
+	it really gets is in ``NATIVE_READS``. The goal tools do not block it: goals only exist where the
+	pool is all Claude plan (``goals_runtime_ok``), where a goal never continues by itself (each
+	goal turn is a person's message through the door), the answering chat takes no further person
+	message, and it is archived once the answer is recorded."""
+	return set(native_tools(row)) - set(user_agents.GOAL_TOOLS) <= NATIVE_READS
+
+
+def has_teammates(row) -> bool:
+	"""Whether the agent has anyone to ask once the native check is applied (the owner's view, as
+	targets are the owner's own agents). A row that is not saved has none."""
+	if not row.get("name") or not row.get("owner"):
+		return False
+	return bool(directory(row, row.owner))
 
 
 def _good_at(row) -> str:

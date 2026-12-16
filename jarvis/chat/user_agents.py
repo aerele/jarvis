@@ -527,17 +527,20 @@ def custom_picks(row) -> list[str]:
 	return [t for t in picked_tools(row.get("tools_json")) if t not in skip]
 
 
-def effective_tools(row) -> list[str]:
+def effective_tools(row, *, team: bool = True) -> list[str]:
 	"""The tools an agent may call: its level's tools (or the owner's picks for Custom),
 	plus ``recall`` and ``remember`` while ``memory_enabled`` is on, plus the computer
 	tools while the agent and the site have the computer on (``computer_on``). The runtime
 	allowlist, ``tool_refusal``, the builder card and ``step_registry`` all use this, so
 	they never differ. At most ``MAX_TOOLS``, the memory tools kept. When the computer
 	block does not fit, the computer gives way, never a level tool (the controller refuses
-	to switch it on in that case, ``computer_fits``)."""
+	to switch it on in that case, ``computer_fits``). ``ask_agent`` is in the list only while the
+	agent has someone it may ask (``teamwork.has_teammates``), so the model never sees a tool
+	that always refuses; ``team=False`` leaves it out without that look-up (the askability check
+	of another agent uses it, so two agents that list each other cannot recurse)."""
 	picked = ability_tools(row)
 	memory = list(MEMORY_TOOLS) if cint(row.get("memory_enabled")) else []
-	team = list(TEAM_TOOLS) if teamwork_on(row) else []
+	team = list(TEAM_TOOLS) if team and teamwork_on(row) and _teamwork().has_teammates(row) else []
 	reserved = memory + list(SETTINGS_TOOLS) + team
 	base = picked[: MAX_TOOLS - len(reserved)]
 	if computer_on(row) and len(base) + len(COMPUTER_TOOLS) + len(reserved) <= MAX_TOOLS:

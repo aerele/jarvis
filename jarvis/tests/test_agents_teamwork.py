@@ -177,10 +177,14 @@ class TestAskAgent(TeamCase):
 				frappe.db.set_value(DOCTYPE, self.mate.name, field, 0)
 		self.enqueue.assert_not_called()
 
-	def test_a_goal_tool_or_an_unknown_native_tool_makes_the_agent_not_askable(self):
-		"""The runtime's goal tools outlive the turn, and any native name not known as a read is refused."""
+	def test_goal_tools_do_not_block_askability_but_an_unknown_native_tool_does(self):
+		"""Goal tools never start a turn by themselves where they exist (all Claude plan pools, each goal
+		turn is a person's message) and the answering chat is archived, so they stay askable. Any other
+		native name not known as a read is refused."""
 		self.agents()
-		for native in (["get_goal", "create_goal", "update_goal"], ["web_fetch", "mystery"]):
+		with patch.object(teamwork, "native_tools", return_value=["get_goal", "create_goal", "update_goal", "web_fetch"]):
+			self.assertEqual(self.ask()["answered_by"], "Manufacturing")
+		for native in (["get_goal", "mystery"], ["web_fetch", "mystery"]):
 			with self.subTest(native=native), patch.object(teamwork, "native_tools", return_value=native):
 				with self.assertRaises(PermissionDeniedError):
 					self.ask()
@@ -416,6 +420,17 @@ class TestTeamworkTool(TeamCase):
 		self.assertNotIn("ask_agent", user_agents.effective_tools(frappe._dict(empty)))
 		anyone = {**empty, "teammates_mode": ANY}
 		self.assertIn("ask_agent", user_agents.effective_tools(frappe._dict(anyone)))
+
+	def test_ask_agent_is_hidden_when_no_teammate_is_askable(self):
+		self.agents()
+		self.assertIn("ask_agent", user_agents.effective_tools(self.asker))
+		with patch.object(teamwork, "native_tools", return_value=["exec"]):
+			self.assertNotIn("ask_agent", user_agents.effective_tools(self.asker))
+
+	def test_two_agents_that_list_each_other_do_not_recurse(self):
+		self.agents()
+		frappe.db.set_value(DOCTYPE, self.mate.name, {"teammates_mode": ANY})
+		self.assertIn("ask_agent", user_agents.effective_tools(frappe.get_cached_doc(DOCTYPE, self.mate.name)))
 
 	def test_the_teamwork_skill_ships_with_the_tool_and_not_without_it(self):
 		self.agents()
