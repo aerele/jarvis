@@ -62,6 +62,8 @@ def new_stack_id(stack_name) -> str:
 	slug = own_skills.slugify(stack_name)
 	while slug.startswith(model.RESERVED_NAME_PREFIX):
 		slug = slug[len(model.RESERVED_NAME_PREFIX) :]
+	while model.stack_key(f"{model.SITE}.{slug}").startswith(model.AERELE):
+		slug = f"my-{slug}"  # ``aerele`` keys are Aerele's: see ``model.stack_key``
 	slug = slug[: model.MAX_STACK_NAME].strip("-") or "stack"
 	# system context: ids of every owner's stacks. Two stacks never share a wire key
 	# (``model.stack_key``: ``site.a-b`` and ``site.ab`` would), so one agent can pin both.

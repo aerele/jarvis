@@ -16,7 +16,7 @@ from unittest.mock import patch
 import frappe
 
 from jarvis.agents import base_skills, content_bundle
-from jarvis.agents.stacks import aerele, api, env, fork, lint, model, pins
+from jarvis.agents.stacks import aerele, api, env, fork, lint, model, pins, store
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
 from jarvis.tests.test_agents_stack_pins import PinCase
 from jarvis.tests.test_agents_stacks import BOOK
@@ -134,7 +134,7 @@ class TestAereleStacks(AereleCase):
 		self.assertEqual(
 			(pin["stack"], pin["version"], pin["state"], pin["aerele"]), (ID, "1.0.0", "ok", True)
 		)
-		self.assertEqual([s["slug"] for s in pin["skills"]], ["stk-finance-payment-terms"])
+		self.assertEqual([s["slug"] for s in pin["skills"]], ["stk-aerelefinance-payment-terms"])
 		got = pins.delivery([{"name": agent.name, "owner": OWNER}])[agent.name]
 		self.assertEqual([s["name"] for s in got["stacks"]], ["Finance"])
 		self.assertEqual(got["principles"], [("Finance", "Never post to a closed period.")])
@@ -163,6 +163,34 @@ class TestAereleStacks(AereleCase):
 		pin = pins.view(agent.name, OWNER)[0]
 		self.assertEqual((pin["state"], pin["update_available"]), ("ok", False))
 		self.assertIn(agent.name, pins.delivery([{"name": agent.name, "owner": OWNER}]))
+
+	def test_an_aerele_and_a_site_stack_with_the_same_names_get_different_slugs(self):
+		write_stack(self.root)
+		agent = self.agent()
+		site = self.make(OWNER, stack_name="Finance")  # site.finance, skill payment-terms below
+		with _as(OWNER):
+			store.save(
+				OWNER,
+				{"skills": [{"name": "payment-terms", "description": "Terms. Use when asked.", "body": "x"}]},
+				site.name,
+			)
+		self.publish(site.name)
+		self.add(agent, frappe._dict(name=ID))
+		data = self.add(agent, site)
+		slugs = sorted(s["slug"] for pin in data for s in pin["skills"])
+		self.assertEqual(slugs, ["stk-aerelefinance-payment-terms", "stk-finance-payment-terms"])
+		got = pins.delivery([{"name": agent.name, "owner": OWNER}])[agent.name]
+		self.assertEqual(got["left_out"], [])
+		self.assertEqual(len(got["sources"]), 2)
+
+	def test_a_person_cannot_make_a_site_stack_that_maps_to_an_aerele_slug(self):
+		for name in ("aerele.finance", "Aerele Finance", "aerele-finance", "aerelefinance"):
+			doc = self.make(OWNER, stack_name=name)
+			with self.subTest(name=name):
+				self.assertTrue(doc.stack_id.startswith("site."), doc.stack_id)
+				self.assertFalse(model.stack_key(doc.stack_id).startswith("aerele"), doc.stack_id)
+		with _as(OWNER), self.assertRaises(frappe.PermissionError):
+			store.save(OWNER, {"stack_name": "x"}, ID)
 
 	def test_copy_and_change_comes_from_the_folder(self):
 		write_stack(self.root)
