@@ -263,3 +263,14 @@ describe("grid columns share the panel", () => {
 		expect(formCss).toMatch(/th\.jv-grid-wide\s*\{[^}]*min-width:\s*136px/);
 	});
 });
+
+describe("grid column floors by content", () => {
+	// Break: an editable number column is too narrow and shows "760(" for 76000, or the # column
+	// takes a text column's width.
+	it("gives numbers 104px, text 136px, read-only cells none, the # column 32px", () => {
+		expect(formCss).toMatch(/td:has\(input\[type="number"\]\)\s*\{[^}]*min-width:\s*104px/);
+		expect(formCss).toMatch(/td:has\(textarea\)[^{]*\{[^}]*min-width:\s*136px/);
+		expect(formCss).toMatch(/td\.jv-grid-ro,[^{]*\{[^}]*min-width:\s*0/);
+		expect(formCss).toMatch(/td\.jv-grid-lead,\s*\.jv-draft-table \.jv-grid th\.jv-grid-lead\s*\{[^}]*width:\s*32px[^}]*min-width:\s*0/);
+	});
+});
