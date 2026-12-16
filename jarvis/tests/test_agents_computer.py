@@ -3020,6 +3020,13 @@ class TestPayApproval(_SignInBase):
 		self.assertEqual(refused["message"], computer.PAY_BUTTON_REFUSED)
 		self.assertEqual(self.clicks(), [])
 
+	def test_a_click_is_refused_when_the_page_cannot_be_read(self):
+		# Catches the guard failing open when the snapshot call breaks (live bug 12-16).
+		with patch.object(computer, "_snapshot", side_effect=RuntimeError("pool down")):
+			refused = self.ok(self.call("computer_act", self.key, action="click", ref="e9"))
+		self.assertEqual(refused["message"], computer.PAY_GUARD_UNREADABLE)
+		self.assertEqual(self.clicks(), [])
+
 	def test_a_click_goes_on_when_the_name_cannot_be_read(self):
 		self.pool.page = {**self.CHECKOUT, "text": "no marks here"}
 		self.assertTrue(self.ok(self.call("computer_act", self.key, action="click", ref="e9"))["ok"])

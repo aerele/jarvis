@@ -2151,7 +2151,7 @@ def _looks_like_pay(name: str) -> bool:
 
 def _snapshot(row) -> dict:
 	"""The page outline as the pool reports it now (no audit row, no touch)."""
-	data = pool_call("POST", f"/v1/computer/{row.lease}/browser", {"action": "snapshot"}, timeout=ACTION_TIMEOUT_S)
+	data = pool_call(row, "POST", f"/v1/computer/{row.lease}/browser", {"action": "snapshot"}, timeout=ACTION_TIMEOUT_S)
 	return data if isinstance(data, dict) else {}
 
 
@@ -2189,17 +2189,22 @@ def _path_key(url, host: str) -> str:
 	return f"https://{host}{parts.path or '/'}"
 
 
+PAY_GUARD_UNREADABLE = "I could not check that button. Look at the page again, then try once more."
+
+
 def _pay_click_refusal(ctx, ref: str) -> dict | None:
 	"""A plain click on a button named like a final payment is refused: ``pay`` is the way.
-	The name comes from the same outline ``computer_look`` shows; when it cannot be read
-	(no row, the pool does not answer, the ref is not in the outline) the click goes on."""
+	The name comes from the same outline ``computer_look`` shows. With no open box the click
+	goes on (it fails on its own); when the outline cannot be read the click is REFUSED (fail
+	closed); a ref not in the outline goes on."""
+	row = _live(ctx.agent, ctx.person)
+	if not row:
+		return None
 	try:
-		row = _live(ctx.agent, ctx.person)
-		if not row:
-			return None
 		text = str(_snapshot(row).get("text") or "")
 	except Exception:
-		return None
+		frappe.log_error(title="jarvis computer: pay guard could not read the page")
+		return {"done": False, "message": PAY_GUARD_UNREADABLE}
 	# Fail closed: the text after EVERY ``[ref]`` anywhere, to the end of its line. A quote in a
 	# name, a second mark or a mark not at the line start must not hide a pay button.
 	mark = f"[{ref}]"
