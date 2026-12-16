@@ -495,28 +495,51 @@ def close_chat(conversation: str | None, turn_id: str | None = None) -> None:
 
 
 def _end_turn(conversation: str, key: str | None, turn_id: str | None) -> None:
-	"""Cancel the task's turn the way Stop does: a turn still queued is cancelled, a running one gets
-	``chat.abort`` on the gateway. Best-effort: a failure leaves the archive and the session drop."""
+	"""End the task's turn through the path the Stop button uses (``chat.api.stop_run``), each step
+	best-effort and on its own: a queued turn is cancelled; a turn in flight is MARKED
+	(``cancel_requested``, and the pump's cancel flag with a wake), so the pump and the watchdog go
+	on enforcing the stop and finalize settles it, even when the gateway cannot be reached now;
+	then ``chat.abort`` is sent once through the pool, the way ``stop_run`` sends it."""
 	if not turn_id:
 		return
-	try:
-		from jarvis.chat import admission
+	from jarvis.chat import admission
 
-		admission.cancel_queued_on_stop(conversation, turn_id)
+	try:
+		if admission.cancel_queued_on_stop(conversation, turn_id):
+			return
 	except Exception:
 		frappe.db.rollback()
 		frappe.log_error(title="jarvis agent task: queued turn not cancelled")
+	_mark_cancel(conversation, turn_id)
 	if not key:
 		return
 	try:
 		from jarvis.chat import agent_session_pool
+		from jarvis.chat import api as chat_api
 
 		url = (frappe.get_cached_doc("Jarvis Settings").agent_url or "").replace("http://", "ws://").replace("https://", "wss://")
 		if url:
 			with agent_session_pool.checkout(url) as sess:
-				sess.chat_abort(key, turn_id)
+				sess.chat_abort(key, chat_api._gateway_run_id(conversation, turn_id))
 	except Exception:
 		frappe.log_error(title="jarvis agent task: turn not aborted")
+
+
+def _mark_cancel(conversation: str, turn_id: str) -> None:
+	"""The stop marks on the Chat Turn row (what ``stop_run`` does before it calls the gateway)."""
+	from jarvis.chat import admission
+
+	try:
+		admission.mark_cancel_requested(conversation, turn_id)
+	except Exception:
+		frappe.log_error(title="jarvis agent task: turn not marked")
+	try:
+		from jarvis.chat import pump
+
+		if pump.pump_lifecycle_configured(admission.relay_target_id(conversation)):
+			pump.request_cancel_conversation(conversation, turn_id)
+	except Exception:
+		frappe.log_error(title="jarvis agent task: pump cancel not requested")
 
 
 def drop_leftovers() -> None:
@@ -755,7 +778,8 @@ def _queue(job: str, name: str) -> None:
 def check_job(name: str) -> None:
 	"""One task: end it when its time ran out, keep the computer of a waiting card open."""
 	row = frappe.db.get_value(
-		DOCTYPE, name, ["name", "deadline", "wait_note", "agent", "run", "allow_computer", "status"], as_dict=True
+		DOCTYPE, name, ["name", "deadline", "wait_note", "agent", "run", "allow_computer", "status", "kind", "conversation"],
+		as_dict=True,
 	)
 	if not row or row.status != "started":
 		return
@@ -767,6 +791,10 @@ def settle_job(name: str) -> None:
 
 
 def _check(row) -> None:
+	if row.kind == "ask" and _ask_failed(row.conversation):
+		# ``teamwork.sweep`` (or a failed turn) closed the ask before our own deadline: do not wait for it
+		fail(row.name, _(ASK_FAILED).format(agent_name(row.agent)))
+		return
 	if row.deadline and get_datetime(row.deadline) <= now_datetime():
 		expire(row.name)
 		return
@@ -777,6 +805,10 @@ def _check(row) -> None:
 
 			if not computer_routine.keep_open(row.agent, person):
 				expire(row.name)
+
+
+def _ask_failed(conversation: str | None) -> bool:
+	return bool(conversation) and frappe.db.get_value(ASK_DOC, {"asked_conversation": conversation}, "status") == "Failed"
 
 
 def expire(task: str) -> None:

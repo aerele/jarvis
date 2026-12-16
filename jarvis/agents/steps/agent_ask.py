@@ -35,6 +35,10 @@ NOT_ASKABLE = (
 	"{0}{1} does not take questions. Switch on \"Can be asked by other agents\" in its settings, or "
 	"pick another agent."
 )
+NOT_TEAMMATE = (
+	"{0}{1} is not one of the agents {2} may ask. Add it to the Teammates of {2} in its settings, or "
+	"pick another agent."
+)
 CAN_ACT = (
 	"{0}{1} can do more than read (it has the browser, a shell or other tools that act), so it cannot "
 	"answer a routine's question. Pick another agent, or hand it a task with the Ask an agent step."
@@ -75,9 +79,11 @@ def agent_row(name):
 	return frappe.db.get_value("Jarvis User Agent", name, "*", as_dict=True) if name else None
 
 
-def refusal(params: dict, owner: str, prefix: str = "") -> str | None:
+def refusal(params: dict, owner: str, prefix: str = "", asker: str | None = None) -> str | None:
 	"""The plain sentence for an agent this person's routine may not ask, else None. The same words for
-	a missing agent and another person's. Used at save and again at every run."""
+	a missing agent and another person's. Used at save and again at every run. ``asker`` is the agent
+	the routine belongs to: it may ask only its own teammates (``teamwork.directory``), never itself,
+	so a routine is no way round the Teammates setting."""
 	row = agent_row(params.get("agent"))
 	if not row or row.owner != owner:
 		return _(NOT_YOURS).format(prefix)
@@ -92,6 +98,16 @@ def refusal(params: dict, owner: str, prefix: str = "") -> str | None:
 		return _(CAN_ACT).format(prefix, name)
 	if not teamwork.askable(row, owner):
 		return _(NOT_ASKABLE).format(prefix, name)
+	return _teammate_refusal(row, asker, owner, prefix)
+
+
+def _teammate_refusal(row, asker: str | None, owner: str, prefix: str) -> str | None:
+	"""A routine of an agent asks only that agent's teammates; one of the owner alone has no list."""
+	if not asker:
+		return None
+	mine = frappe.db.get_value("Jarvis User Agent", asker, "*", as_dict=True)
+	if not mine or row.name == mine.name or row.name not in {e["agent"] for e in teamwork.directory(mine, owner)}:
+		return _(NOT_TEAMMATE).format(prefix, row.agent_name or _("The agent"), (mine or {}).get("agent_name") or _("this agent"))
 	return None
 
 
@@ -100,7 +116,7 @@ def check_agent(n: int, params: dict, agent: str, owner: str | None = None) -> N
 	askable."""
 	if not owner:
 		return
-	if problem := refusal(params, owner, _("Step {0}: ").format(n)):
+	if problem := refusal(params, owner, _("Step {0}: ").format(n), agent):
 		frappe.throw(problem)
 
 
@@ -119,7 +135,7 @@ def words(params: dict, source: str) -> str:
 def agent_ask(ctx: StepContext, params: dict) -> dict:
 	"""Put the question, or (after the wake-up) return the answer. Raises ``AgentParked`` while the
 	agent answers."""
-	if problem := refusal(params, ctx.run_user):
+	if problem := refusal(params, ctx.run_user, asker=ctx.agent):
 		raise StepError("agent_refused", problem)
 	row = agent_row(params.get("agent"))
 	name = row.agent_name or _("The agent")
