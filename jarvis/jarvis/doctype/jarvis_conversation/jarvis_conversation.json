@@ -21,6 +21,7 @@
   "compacting_since",
   "agent_initiated",
   "routine_task",
+  "answering_ask",
   "user_agent",
   "turn_count",
   "session_feedback_asked_at",
@@ -381,6 +382,15 @@
    "read_only": 1,
    "no_copy": 1,
    "description": "Set by the routine runner on the chat it opens for an agent.task step. Such a chat is a run log: hidden from the sidebar, and it may use the computer only while its task row allows it (fails closed when the row is gone). Server-set only."
+  },
+  {
+   "fieldname": "answering_ask",
+   "fieldtype": "Data",
+   "label": "Answering an ask",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Set when the server opens this chat for an agent to answer another agent's question (teamwork). While set, every tool call of the chat is read only and it never asks onward. Lives on the chat, so deleting the ask record never lifts it. Server-set only."
   },
   {
    "fieldname": "user_agent",

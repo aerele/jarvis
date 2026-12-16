@@ -310,6 +310,8 @@ scheduler_events = {
 			"jarvis.agents.trigger_pending.drain",
 		],
 		"*/5 * * * *": [
+			# Teamwork: an ask no agent answered within 15 minutes is closed as failed.
+			"jarvis.agents.teamwork.sweep",
 			# Telegram change cards past their 10 minutes: closed, message edited (Amendments 26).
 			"jarvis.agents.telegram_cards.expire_cards",
 			# Telegram group ask cards past their 10 minutes: closed, one line in the group (Amendments 29).
@@ -1061,6 +1063,8 @@ has_permission = {
 permission_query_conditions.update(
 	{
 		"Jarvis Conversation": "jarvis.chat.chat_permissions.conversation_query_conditions",
+		# Teamwork asks: the person who asked, and the owner of the agents involved.
+		"Jarvis Agent Ask": "jarvis.agents.teamwork.ask_query_conditions",
 		"Jarvis Chat Message": "jarvis.chat.chat_permissions.message_query_conditions",
 		"Jarvis Chat Turn": "jarvis.chat.chat_permissions.turn_query_conditions",
 		"Jarvis Chat Session": "jarvis.chat.chat_permissions.session_query_conditions",
@@ -1085,6 +1089,7 @@ permission_query_conditions.update(
 has_permission.update(
 	{
 		"Jarvis Conversation": "jarvis.chat.chat_permissions.has_conversation_permission",
+		"Jarvis Agent Ask": "jarvis.agents.teamwork.has_ask_permission",
 		"Jarvis Chat Message": "jarvis.chat.chat_permissions.has_message_permission",
 		"Jarvis Chat Turn": "jarvis.chat.chat_permissions.has_turn_permission",
 		"Jarvis Chat Session": "jarvis.chat.chat_permissions.has_session_permission",

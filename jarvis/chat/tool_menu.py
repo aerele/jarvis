@@ -12,6 +12,7 @@ TOOL_MENU: dict[str, tuple[str, str]] = {
 	"add_tag": ("Add a tag", "Label a record"),
 	"amend_doc": ("Amend a document", "Fix a cancelled one"),
 	"apply_workflow_action": ("Apply a workflow step", "Move it to the next step"),
+	"ask_agent": ("Ask another agent", "A teammate answers, read only"),
 	"assign_to": ("Assign to someone", "Give a record an owner"),
 	"attach_to_doc": ("Attach a file", "Add a file to a record"),
 	"call_connector": ("Use a connected app", "Gmail, Drive and more"),

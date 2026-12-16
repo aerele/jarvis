@@ -41,6 +41,9 @@ SYNC_FIELDS = (
 	"allow_browser",
 	"browser_mode",
 	"browser_sites",
+	# Teamwork: whether the agent gets ask_agent follows these two.
+	"teammates_mode",
+	"teammates_json",
 	"model_ref",
 	"memory_enabled",
 	"routines_enabled",
@@ -83,6 +86,7 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._validate_tools()
 		self._validate_browser()
 		self._validate_routines()
+		self._validate_teammates()
 		self._validate_computer()
 		self._validate_runnable()
 		self._validate_card()
@@ -157,6 +161,10 @@ class JarvisUserAgent(NotRenamable, Document):
 
 		# Everyone's memory of this agent goes with it (it would block the delete as a link).
 		memory.delete_for_agent(self.name)
+		from jarvis.agents import teamwork
+
+		# Every ask this agent made or answered goes with it (the question and the answer are its work).
+		teamwork.delete_for_agent(self.name)
 		from jarvis.agents import agent_settings
 
 		agent_settings.delete_for_agent(self.name)
@@ -559,13 +567,35 @@ class JarvisUserAgent(NotRenamable, Document):
 		elif self._changed("routines_enabled"):
 			frappe.throw(_(user_agents.ROUTINES_NO_ROOM))
 
+	def _validate_teammates(self):
+		"""The Teammates list: a list of agent row names, at most ``MAX_TEAMMATES``, each an agent
+		the OWNER may use and none the agent itself. Stored clean (strings, no repeat). Checked
+		again on every ask, so a later unshare or switch-off stops the link."""
+		raw = self.get("teammates_json")
+		if not raw:
+			self.teammates_json = None
+			return
+		try:
+			items = frappe.parse_json(raw) if isinstance(raw, str) else raw
+		except Exception:
+			items = None
+		if not isinstance(items, list) or not all(isinstance(i, str) and i for i in items):
+			frappe.throw(_("The teammates list holds agent names."))
+		names = list(dict.fromkeys(items))
+		if len(names) > user_agents.MAX_TEAMMATES:
+			frappe.throw(_("Give at most {0} teammates.").format(user_agents.MAX_TEAMMATES))
+		for name in names:
+			if name == self.name or frappe.db.get_value(user_agents.DOCTYPE, name, "owner") != self.owner:
+				frappe.throw(_("A teammate must be another agent you own."))
+		self.teammates_json = json.dumps(names) if names else None
+
 	def _validate_runnable(self):
 		"""The runtime refuses a whole push for an agent with no tools and no shell, so
 		an agent is switched on only when it has a tool, a shell or its memory tools."""
 		if not cint(self.enabled) or cint(self.allow_shell):
 			return
 		# The routine and settings tools alone are no job to run: a legacy Custom agent needs a pick or memory.
-		skip = (*user_agents.ROUTINE_TOOLS, *user_agents.SETTINGS_TOOLS)
+		skip = (*user_agents.ROUTINE_TOOLS, *user_agents.SETTINGS_TOOLS, *user_agents.TEAM_TOOLS)
 		if not [t for t in user_agents.effective_tools(self) if t not in skip]:
 			frappe.throw(_("Pick at least one tool, or turn on memory, before you switch this agent on."))
 

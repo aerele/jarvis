@@ -505,6 +505,15 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.chat.new_chat_warmup",
+	"Warms the caller's own empty chat (Warmup.owned refuses any other); never a shared conversation.",
+	"""
+    start
+    status
+    """,
+)
+
+_unrelated(
 	"jarvis.chat.api",
 	"Workspace catalogue/search/prewarm or doctype metadata, not a conversation-directed operation.",
 	"""

@@ -200,7 +200,7 @@ class TestL2Skills(unittest.TestCase):
 
 	def test_slug_shape(self):
 		self.assertEqual(model.skill_slug("site.finance", "payment-terms"), "stk-finance-payment-terms")
-		self.assertEqual(model.skill_slug("aerele.finance", "payment-terms"), "stk-finance-payment-terms")
+		self.assertEqual(model.skill_slug("aerele.finance", "payment-terms"), "stk-aerelefinance-payment-terms")
 		self.assertTrue(model.slug_ok("stk-finance-payment-terms"))
 		self.assertFalse(model.slug_ok("stk-" + "a" * 61))
 
@@ -217,7 +217,7 @@ class TestL3Clash(unittest.TestCase):
 
 	def test_the_stack_key_is_one_wire_segment(self):
 		self.assertEqual(model.stack_key("site.collections-tone"), "collectionstone")
-		self.assertEqual(model.stack_key("aerele.finance"), "finance")
+		self.assertEqual(model.stack_key("aerele.finance"), "aerelefinance")
 		self.assertTrue(contract.STACK_KEY_RE.fullmatch(model.stack_key("site.a-1-b")))
 		slug = model.skill_slug("site.collections-tone", "polite-reminder")
 		self.assertEqual(contract.STACK_SKILL_RE.fullmatch(slug).group(1), "collectionstone")

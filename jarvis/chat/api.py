@@ -89,14 +89,14 @@ def _reject_send_into_armed_conversation(conv_doc) -> None:
 	endpoints, so they are unaffected. Disarming (``skip_confirmation`` -> 0, e.g.
 	when the run ends) reopens the conversation."""
 	if conv_doc and conv_doc.get("skip_confirmation"):
-		from frappe import _
-
 		frappe.throw(
 			_(
 				"This is a macro run - you can watch it, but not chat into it. "
 				"Start a new chat to talk to Jarvis."
 			)
 		)
+	if conv_doc and conv_doc.get("answering_ask"):
+		frappe.throw(_("This chat answered another agent's question and is closed."))
 
 
 # Every attachment (image or not) is stored as a canvas item on the user message
@@ -300,10 +300,8 @@ def list_conversations(refresh: bool = False, include_agent_threads: int = 0) ->
 		    SELECT 1 FROM `tabJarvis Macro Run` r
 		    WHERE r.conversation = c.name
 		  )
-		  AND NOT EXISTS (
-		    SELECT 1 FROM `tabJarvis Routine Agent Task` t
-		    WHERE t.conversation = c.name
-		  )
+		  AND COALESCE(c.answering_ask, '') = ''
+		  AND COALESCE(c.routine_task, 0) = 0
 		ORDER BY c.starred DESC, c.last_active_at DESC
 		""",
 		(user, 1 if frappe.utils.cint(include_agent_threads) else 0),
@@ -382,7 +380,6 @@ def search_conversations(search: str = "", start: int = 0, page_length: int = 20
 	c = frappe.qb.DocType("Jarvis Conversation")
 	m = frappe.qb.DocType("Jarvis Chat Message")
 	r = frappe.qb.DocType("Jarvis Macro Run")
-	t = frappe.qb.DocType("Jarvis Routine Agent Task")
 	query = (
 		frappe.qb.from_(c)
 		.where(c.owner == me)
@@ -397,8 +394,10 @@ def search_conversations(search: str = "", start: int = 0, page_length: int = 20
 		# list_conversations.
 		.where(ExistsCriterion(frappe.qb.from_(m).select(1).where(m.conversation == c.name)))
 		.where(ExistsCriterion(frappe.qb.from_(r).select(1).where(r.conversation == c.name)).negate())
-		# a chat made for a routine's agent task is a run log, not a chat of the person
-		.where(ExistsCriterion(frappe.qb.from_(t).select(1).where(t.conversation == c.name)).negate())
+		# The one-turn chat an agent answers another agent in is not the person's chat.
+		.where(Coalesce(c.answering_ask, "") == "")
+		# nor is the chat made for a routine's agent task: a run log
+		.where(Coalesce(c.routine_task, 0) == 0)
 	)
 	if search:
 		escaped = (search or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -5110,6 +5109,7 @@ def _enqueue_turn(
 	claim=None,
 	run_id: str | None = None,
 	on_seed=None,
+	answering: bool = False,
 ) -> dict:
 	"""Persist a user message + dispatch an agent turn for ``prompt`` (no
 	attachments / no auto-context). The macro engine (``jarvis.chat.macros``) uses
@@ -5144,6 +5144,10 @@ def _enqueue_turn(
 	from jarvis.chat.collaboration import require_legacy_conversation
 
 	require_legacy_conversation(conv_doc)
+	# A chat an agent answers another agent's question in takes exactly one turn, started by
+	# teamwork (``answering=True``); no other producer (macro, continuation, retry) may start one.
+	if conv_doc.get("answering_ask") and not answering:
+		return {"ok": False, "reason": "answering_chat_closed"}
 	# Every field this call changes on the conversation row is collected here and
 	# persisted as ONE locked, targeted write below, right before msg_doc.insert(),
 	# the same reasoning as send_message's targeted write (see there): a

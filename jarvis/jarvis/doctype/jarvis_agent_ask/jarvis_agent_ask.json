@@ -1,0 +1,48 @@
+{
+ "actions": [],
+ "autoname": "hash",
+ "creation": "2026-12-16 12:00:00.000000",
+ "description": "One question an agent asked another agent for a person (teamwork, ask_agent). The visible record of the ask: who asked whom, the question and the answer. Written by the server only; no role writes it.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "person",
+  "asker_agent",
+  "asked_agent",
+  "asking_conversation",
+  "asked_conversation",
+  "status",
+  "waiter_gone",
+  "question",
+  "answer",
+  "error"
+ ],
+ "fields": [
+  {"fieldname": "person", "fieldtype": "Link", "options": "User", "label": "Person", "search_index": 1, "read_only": 1, "in_list_view": 1},
+  {"fieldname": "asker_agent", "fieldtype": "Data", "label": "Asking agent", "search_index": 1, "read_only": 1, "in_list_view": 1},
+  {"fieldname": "asked_agent", "fieldtype": "Data", "label": "Asked agent", "search_index": 1, "read_only": 1, "in_list_view": 1},
+  {"fieldname": "asking_conversation", "fieldtype": "Data", "label": "Asking chat", "read_only": 1},
+  {"fieldname": "asked_conversation", "fieldtype": "Data", "label": "Answering chat", "search_index": 1, "read_only": 1, "description": "The one-turn chat the asked agent answers in. Its tools are read only for as long as it exists (jarvis.agents.teamwork.read_only_refusal)."},
+  {"fieldname": "status", "fieldtype": "Select", "options": "Asking\nAnswered\nFailed", "default": "Asking", "label": "Status", "read_only": 1, "in_list_view": 1},
+  {"fieldname": "waiter_gone", "fieldtype": "Check", "label": "Asker stopped waiting", "read_only": 1, "description": "On: the ask tool returned a pending note before the answer came, so the answer is posted into the asking chat when it arrives."},
+  {"fieldname": "question", "fieldtype": "Long Text", "label": "Question", "read_only": 1},
+  {"fieldname": "answer", "fieldtype": "Long Text", "label": "Answer", "read_only": 1},
+  {"fieldname": "error", "fieldtype": "Small Text", "label": "Why it failed", "read_only": 1}
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-16 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Agent Ask",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {"read": 1, "role": "Jarvis User"},
+  {"read": 1, "report": 1, "export": 1, "role": "System Manager"}
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

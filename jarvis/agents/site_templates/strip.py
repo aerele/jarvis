@@ -70,6 +70,7 @@ class Rule:
 
 
 EMAIL_LEFT_OUT = "Email is left out. Switch it on in the agent's settings."
+TEAMMATES_LEFT_OUT = "Teammates are left out. Add them in the agent's settings."
 
 # --------------------------------------------------------------------------- #
 # the strip table (design 3c), one tuple per row
@@ -93,6 +94,10 @@ AGENT_RULES = (
 	# account). At make, dropped with a Connect line when the installer cannot use it (S3).
 	Rule(("connector_actions",), KEEP),
 	Rule(("money_cap",), ASK),
+	# Teamwork: the list names the sharer's own agents, so it never travels (a template suggests
+	# teammates by role, never by name). The installer's agent starts at the defaults: "Only these",
+	# an empty list, and "Can be asked" on.
+	Rule(("teammates_mode", "teammates_json", "can_be_asked"), STRIP, TEAMMATES_LEFT_OUT, ("teammates_json",)),
 	Rule(("own_skills",), KEEP),  # name, description, body; ``copied_from`` is left out
 	Rule(("skills_json",), STRIP),
 	# A count only (F6): ``stripped`` is shown to every sharee, so it never names a stack.

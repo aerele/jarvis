@@ -16,8 +16,9 @@ a plain code. Desk or REST could write a pin row past this module's checks; this
 the gate that holds.
 
 ASSUMED (not owner-decided):
-- Pins are for SITE stacks only, at an exact version; there is no Aerele stack source on a site
-  yet (STK-4), so the Aerele rule "minor and patch follow by themselves" (design 2e) is not built.
+- Pins are at an exact version, for site stacks and for Aerele stacks (``aerele``, STK-4). An
+  Aerele pin waits for Accept like a site stack: the Aerele rule "minor and patch follow by
+  themselves" (design 2e) is not built.
 - At most ``MAX_PINS`` stacks per agent (the design caps skills, not stacks).
 - A role taken away, or a disabled stack owner, is seen at the next push only (no hook fires);
   ``resync_pinned_daily`` pushes every pinned agent once a day, so that is within a day.
@@ -33,7 +34,7 @@ from frappe.utils import cint, now_datetime
 
 from jarvis.agents import access as agent_access
 from jarvis.agents import contract
-from jarvis.agents.stacks import model, semver, sharing
+from jarvis.agents.stacks import aerele, model, semver, sharing
 
 AGENT = "Jarvis User Agent"
 PIN = "Jarvis User Agent Stack Pin"
@@ -127,12 +128,17 @@ def _stack_rows(names) -> dict[str, frappe._dict]:
 	if not names:
 		return {}
 	# system context: other owners' stacks; ``sharing.row_allows`` decides on each one.
-	rows = frappe.get_all(
-		STACK,
-		filters={"name": ["in", names]},
-		fields=[*sharing.ROW_FIELDS, "stack_id", "stack_name", "description"],
+	own = [n for n in names if not aerele.is_id(n)]
+	rows = (
+		frappe.get_all(
+			STACK,
+			filters={"name": ["in", own]},
+			fields=[*sharing.ROW_FIELDS, "stack_id", "stack_name", "description"],
+		)
+		if own
+		else []
 	)
-	return {r.name: r for r in rows}
+	return {**{r.name: r for r in rows}, **aerele.rows(names)}
 
 
 def _version_rows(names) -> dict[str, frappe._dict]:
@@ -299,6 +305,8 @@ def _usable_stack(stack: str, user: str) -> frappe._dict:
 			_("This stack was not found, it is not published, or it is not shared with you."),
 			frappe.PermissionError,
 		)
+	if aerele.is_id(stack):
+		return row
 	return frappe.db.get_value(STACK, stack, [*sharing.ROW_FIELDS, "stack_id", "stack_name"], as_dict=True)
 
 
@@ -459,7 +467,7 @@ def views_by_agent(agents: list[str], user: str) -> dict[str, list[dict]]:
 	and the snapshots of pins with an update. ``StackPin``:
 
 	``{stack, stack_id, stack_name, description, version, enabled, state, problem,
-	problem_message, latest_version, update_available, changes, skills, mine}``
+	problem_message, latest_version, update_available, changes, skills, mine, aerele}``
 
 	``state``: ``ok``, ``off`` (switched off) or ``unavailable`` (``problem`` says why).
 	``latest_version`` / ``changes``: only while the stack is usable by ``user``; ``changes``
@@ -509,6 +517,7 @@ def _view(pin, stacks: dict, versions: dict, latest: dict, user: str, keys: set)
 		"changes": [],
 		"skills": [],
 		"mine": bool(stack_row) and stack_row.owner == user,
+		"aerele": aerele.is_id(pin.stack),
 	}
 	if readable and version_row and version_row.stack == pin.stack:
 		snapshot = _snapshot(version_row)

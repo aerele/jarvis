@@ -293,6 +293,8 @@ CLASSIFICATION = {
 	"jarvis.chat.api.steer_message": ("SKIPPED", "chat"),
 	"jarvis.chat.api.stop_run": ("SKIPPED", "chat"),
 	"jarvis.chat.api.warm_session": ("SKIPPED", "ui_state"),
+	"jarvis.chat.new_chat_warmup.start": ("SKIPPED", "ui_state"),
+	"jarvis.chat.new_chat_warmup.status": ("SKIPPED", "read"),
 	"jarvis.chat.app_learning_api.cancel_app_learning_run": ("LOGGED", None, "action", None, 0),
 	"jarvis.chat.app_learning_api.get_app_learning_overview": ("SKIPPED", "read"),
 	"jarvis.chat.app_learning_api.list_app_learning_runs_page": ("SKIPPED", "read"),

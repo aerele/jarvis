@@ -402,6 +402,8 @@ def build_payload(
 			# the persona's routine line reads it; absent on a bench that has not migrated yet
 			*(["computer_in_routines"] if frappe.db.has_column("Jarvis User Agent", "computer_in_routines") else []),
 			*_web_field(),
+			# Teamwork: the Teammates setting decides whether the agent gets ask_agent
+			*user_agents.team_fields(),
 			# the persona's Telegram line reads it; absent on a bench that has not migrated yet
 			*(["telegram_changes"] if frappe.db.has_column("Jarvis User Agent", "telegram_changes") else []),
 			# TPL-1: the owner's company notes, after the brief; absent before the migrate

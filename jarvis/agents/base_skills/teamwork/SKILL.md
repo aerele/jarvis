@@ -7,7 +7,8 @@ tools: ask_agent
 # Teamwork
 
 You can ask other agents of this company through `jarvis__ask_agent`. The person sees every
-ask and every answer.
+ask and every answer. Call it with no agent to see who you may ask and what each one is good at.
+An answer that takes long arrives in the chat later: say you asked, and carry on.
 
 ## When to ask
 

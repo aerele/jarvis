@@ -131,6 +131,7 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 		shared_binding=shared_binding,
 	)
 
+	_ask_settled(conversation, errored, turn.get("assistant_message"))
 	if not errored:
 		_routine_done(conversation)
 	_agent_task_ended(conversation, run_id, errored)
@@ -177,6 +178,18 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist claim before publish
 				published = _publish_enriched(run_id, conversation, owner, assistant_message)
 	return {"ok": True, "ran": ran, "done": done, "published": published, "state": state}
+
+
+def _ask_settled(conversation: str, errored: bool, message: str | None) -> None:
+	"""The turn of a chat an agent answers another agent's question in (teamwork) ended: record the
+	answer. One indexed read for any other chat; never raises."""
+	try:
+		from jarvis.agents import teamwork
+
+		if teamwork.is_answering(conversation):
+			teamwork.settled(conversation, errored, message)
+	except Exception:
+		frappe.log_error(title="finalize.ask_settled")
 
 
 def _routine_done(conversation: str) -> None:
@@ -446,8 +459,11 @@ def _effect_macro_advance(ctx: _Ctx) -> None:
 
 def _effect_auto_title(ctx: _Ctx) -> None:
 	# Job re-gates on title=="New chat".
+	from jarvis.agents import teamwork
 	from jarvis.chat import title as title_mod
 
+	if teamwork.is_answering(ctx.conversation):
+		return  # an answering chat keeps its fixed title
 	title_mod.enqueue_autotitle(ctx.conversation, ctx.owner)
 
 
@@ -456,8 +472,11 @@ def _effect_wiki_nudge(ctx: _Ctx) -> None:
 	(which rides this effect rather than adding a new name to the
 	turn_state.EFFECT_NAMES ledger). Both are fire-and-forget short-queue jobs
 	that re-check every gate themselves and share one card slot per turn."""
+	from jarvis.agents import teamwork
 	from jarvis.chat import wiki as wiki_mod
 
+	if teamwork.is_answering(ctx.conversation):
+		return  # no nudge or preference card in a chat nobody reads
 	# Nudge goes to the turn's actual sender (chat_user), not conv.owner — they
 	# diverge in shared conversations. prepare stashes chat_user; fall back to owner.
 	chat_user = ctx.payload.get("chat_user") or ctx.owner
@@ -482,7 +501,11 @@ def _effect_suggest_replies(ctx: _Ctx) -> None:
 	# chat (SHARED_FINAL_EFFECTS); the errored check is a belt for a replayed ledger.
 	if ctx.errored:
 		return
+	from jarvis.agents import teamwork
 	from jarvis.chat import suggest_replies
+
+	if teamwork.is_answering(ctx.conversation):
+		return  # no reply suggestions in a chat nobody reads
 
 	suggest_replies.enqueue(ctx.conversation, ctx.turn.get("assistant_message"), ctx.owner)
 
