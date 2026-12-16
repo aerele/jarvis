@@ -83,7 +83,10 @@ def stack_key(stack_id) -> str:
 	``site.a-b`` and ``site.ab``, share a key: one agent never gets both (``pins``)."""
 	parts = split_id(stack_id)
 	name = parts[1] if parts else str(stack_id or "")
-	return name.replace("-", "")
+	# An Aerele stack's key starts with ``aerele``, and ``store.new_stack_id`` never gives a site
+	# stack such a key, so a site stack can never share a skill slug with (or shadow) an Aerele one.
+	key = name.replace("-", "")
+	return f"{AERELE}{key}" if parts and parts[0] == AERELE else key
 
 
 def skill_slug(stack_id: str, skill: str) -> str:

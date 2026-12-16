@@ -15,14 +15,13 @@ import frappe
 from frappe import _
 from frappe.utils import escape_html
 
-from jarvis.agents.stacks import model, semver, store
+from jarvis.agents.stacks import aerele, model, semver, store
 
 
 def aerele_stack(stack_id: str) -> dict | None:
-	"""The newest Aerele stack ``stack_id`` this site has, in the model shape, or None.
-	Nothing delivers Aerele stacks to a site yet (STK-4, the signed ``agent-stacks``
-	bundle); that item points this at the unpacked bundle. Never content a client sent."""
-	return None
+	"""The newest Aerele stack ``stack_id`` this site has, in the model shape, or None: from the
+	folder of ``jarvis-agent-stacks`` (``aerele.newest``, STK-4). Never content a client sent."""
+	return aerele.newest(stack_id)
 
 
 def fork(user: str, stack_id: str, *, source: dict | None = None):

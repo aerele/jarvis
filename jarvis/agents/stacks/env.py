@@ -20,13 +20,14 @@ _NAME_SOURCES = (
 )
 
 
-def site_context(*, taken_slugs=(), private_names: bool = True) -> lint.Context:
+def site_context(*, taken_slugs=(), private_names: bool = True, kind: str = model.SITE) -> lint.Context:
 	"""The Context for a site stack. ``taken_slugs``: skill slugs the agent already has (other
-	stacks, base), when the stack is checked for one agent (L3)."""
+	stacks, base), when the stack is checked for one agent (L3). ``kind``: ``aerele`` when the folder of an Aerele stack
+	is checked (``aerele.available``)."""
 	from jarvis.chat import user_agents
 
 	return lint.Context(
-		kind=model.SITE,
+		kind=kind,
 		framework_version=contract.FRAMEWORK_VERSION,
 		platform_tools=frozenset(user_agents.pickable_tools()),
 		base_tools=frozenset(user_agents.level_tools(user_agents.LEVEL_CHANGE)),

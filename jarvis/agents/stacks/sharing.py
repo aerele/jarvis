@@ -16,6 +16,7 @@ from frappe import _
 from frappe.utils import cint, escape_html
 
 from jarvis.agents import access as agent_access
+from jarvis.agents.stacks import aerele
 
 STACK = "Jarvis Agent Stack"
 VERSION = "Jarvis Agent Stack Version"
@@ -33,11 +34,16 @@ _READ_PTYPES = ("read", "select")
 def stack_row(name) -> frappe._dict | None:
 	if not name or not isinstance(name, str):
 		return None
+	if aerele.is_id(name):
+		return aerele.row(name)
 	return frappe.db.get_value(STACK, name, ROW_FIELDS, as_dict=True)
 
 
 def may_edit(name, user: str) -> bool:
-	"""The owner only, and only a real, enabled person with Jarvis access."""
+	"""The owner only, and only a real, enabled person with Jarvis access. Never an Aerele
+	stack: it is read only for everyone."""
+	if aerele.is_id(name):
+		return False
 	row = stack_row(name)
 	return bool(row) and row.owner == user and agent_access.person_ok(user)
 
@@ -53,6 +59,8 @@ def row_allows(row, user: str) -> bool:
 		return False
 	if not agent_access.person_ok(user):
 		return False
+	if aerele.is_id(row.get("name")):
+		return True  # an Aerele stack is shared with every person who may use Jarvis
 	if row.get("owner") == user:
 		return True
 	return row.get("visibility") == SHARED and _in_access(row.get("name"), user)
