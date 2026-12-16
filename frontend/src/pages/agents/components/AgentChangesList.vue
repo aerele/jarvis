@@ -19,7 +19,7 @@
 			<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
 				<div v-for="r in g.rows" :key="r.name" class="flex flex-col gap-0.5 px-4 py-2" data-change-row>
 					<div class="truncate text-p-base text-ink-gray-9" data-change-text>
-						{{ r.change }}
+						{{ changeText(r) }}
 						<a
 							v-if="r.record && r.record.name"
 							data-record-link
@@ -27,13 +27,13 @@
 							:href="docUrl(r.record.doctype, r.record.name)"
 							target="_blank"
 							rel="noopener"
-							>{{ r.record.name }}</a
+							>{{ r.record.title || r.record.name }}</a
 						>
 					</div>
 					<div class="flex min-w-0 items-center gap-1.5 text-p-sm text-ink-gray-5" data-change-meta>
 						<span
 							class="size-[7px] shrink-0 rounded-full"
-							:class="(OUTCOME[r.outcome] || OUTCOME.applied).dot"
+							:style="{ background: `rgb(var(${(OUTCOME[r.outcome] || OUTCOME.applied).dot}))` }"
 							data-dot
 						/>
 						<span class="min-w-0 truncate">
@@ -70,9 +70,9 @@ import { formatDate, toLocalMs } from "@/utils/datetime";
 
 const PAGE = 20;
 const OUTCOME = {
-	applied: { label: "Done", dot: "bg-ink-green-3" },
-	partial: { label: "Partly done", dot: "bg-ink-amber-3" },
-	failed: { label: "Failed", dot: "bg-ink-red-4" },
+	applied: { label: "Done", dot: "--text-ink-green-3" },
+	partial: { label: "Partly done", dot: "--text-ink-amber-3" },
+	failed: { label: "Failed", dot: "--text-ink-red-4" },
 };
 
 const props = defineProps({ agent: { type: String, required: true } });
@@ -87,6 +87,8 @@ function who(r) {
 	return r.approved_by ? `Approved by ${r.approved_by_name || r.approved_by}` : "-";
 }
 
+// "Updated ToDo" then the linked title (or name); no record, just the verb.
+const changeText = (r) => [r.change, r.record && r.record.doctype].filter(Boolean).join(" ");
 const timeOf = (r) => formatDate(r.at, "h:mm A");
 
 function dayLabel(r) {

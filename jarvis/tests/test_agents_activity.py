@@ -142,11 +142,26 @@ class TestAgentActivity(_Runner):
 			todo = frappe.get_doc({"doctype": "ToDo", "description": "private to other"}).insert()
 		self.write(actor=OTHER, ref_name=todo.name)
 		(row,) = [r for r in self.activity(OWNER)["rows"] if r["by"] == OTHER]
-		self.assertEqual(row["record"], {"doctype": "ToDo", "name": ""})
+		self.assertEqual(row["record"], {"doctype": "ToDo", "name": "", "title": ""})
 		with _as(SM_USER):
 			admin = api_controls.list_agent_activity(self.agent.name)["data"]
 		(seen,) = [r for r in admin["rows"] if r["by"] == OTHER]
 		self.assertEqual(seen["record"]["name"], todo.name)
+
+	def test_a_row_carries_the_record_title_when_the_doctype_has_one(self):
+		todo = frappe.get_doc({"doctype": "Note", "title": "Follow up Ravi", "public": 1}).insert()
+		self.write(ref_name="TD-0001")
+		with agent_audit.agent_scope(self.agent.name):
+			agent_audit.record_write(
+				actor=OWNER, tool="update_doc", args={"doctype": "Note", "name": todo.name},
+				result=None, outcome="applied", provenance="chat",
+			)
+		rows = self.activity()["rows"]
+		note = [r for r in rows if r["record"]["doctype"] == "Note"]
+		self.assertEqual(note[0]["record"], {"doctype": "Note", "name": todo.name, "title": "Follow up Ravi"})
+		# ToDo has no title field: the title stays empty, the name is shown
+		plain = [r for r in rows if r["record"]["doctype"] == "ToDo"]
+		self.assertEqual(plain[0]["record"]["title"], "")
 
 	def test_the_owner_does_not_see_the_title_of_another_persons_routine(self):
 		"""Security review finding 7: a shared person's routine is private to them."""
