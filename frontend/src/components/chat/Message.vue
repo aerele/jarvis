@@ -736,6 +736,9 @@ const quoted = computed(() =>
    plain scoped rule would stamp data-v-<message> and miss the parent-scoped
    nodes). The originals were deleted from ChatView.vue; this is their only
    home now. The bubble variant keeps its own plain copies above. */
+.jv-amsg {
+	position: relative;
+}
 .jv-amsg :deep(.jv-msgbar) {
 	display: flex;
 	align-items: center;
