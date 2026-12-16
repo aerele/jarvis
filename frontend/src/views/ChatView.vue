@@ -14651,11 +14651,20 @@ onMounted(async () => {
 	window.addEventListener("focus", onResync);
 	// Live tool list for the "Tools available" count + /tool autocomplete
 	// (best-effort; falls back to the seeded core set on failure).
-	api.listTools()
+	// Menu rows ({name, label, help}) first; if that endpoint fails, plain names.
+	api.listToolMenu()
 		.then((t) => {
-			if (Array.isArray(t) && t.length) jarvisTools.value = t;
+			if (!Array.isArray(t) || !t.length) throw new Error("empty tool menu");
+			jarvisTools.value = t;
 		})
-		.catch(() => {});
+		.catch(() =>
+			api
+				.listTools()
+				.then((t) => {
+					if (Array.isArray(t) && t.length) jarvisTools.value = t;
+				})
+				.catch(() => {})
+		);
 	// Connector-focus pill's own options, fetched eagerly (not only on first
 	// picker open) so the picker already has a row list ready the first time
 	// it's opened rather than a flash of "No connected apps yet." while the

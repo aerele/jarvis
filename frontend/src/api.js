@@ -76,6 +76,8 @@ export const recordHolidayShown = () => call("jarvis.holiday_touch.api.record_sh
 export const listConversations = ({ refresh = false } = {}) =>
 	call("jarvis.chat.api.list_conversations", refresh ? { refresh: 1 } : {});
 export const listTools = () => call("jarvis.chat.api.list_tools");
+// Same tools with a plain label and a short help line, for the composer "/" menu.
+export const listToolMenu = () => call("jarvis.chat.api.list_tool_menu");
 // The open chat reads its history a page at a time (#715 F13): the newest page, or
 // with {before} the page older than that cursor; {refresh} names held older rows
 // the server should send fresh, and {after} (the newest seq held) lets the newest

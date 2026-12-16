@@ -240,6 +240,17 @@ def list_tools() -> list[str]:
 
 
 @frappe.whitelist(methods=["POST"])
+def list_tool_menu() -> list[dict]:
+	"""The same tools as ``list_tools``, in registry order, each with a plain
+	imperative ``label`` and a short ``help`` line for the composer "/" menu."""
+	require_jarvis_access()
+	from jarvis.chat.tool_menu import menu_entry
+	from jarvis.tools.registry import list_tools as _registry_list_tools
+
+	return [menu_entry(name) for name in _registry_list_tools()]
+
+
+@frappe.whitelist(methods=["POST"])
 def list_conversations(refresh: bool = False, include_agent_threads: int = 0) -> list[dict]:
 	"""Return active, non-empty conversations owned by the current user, newest
 	first.

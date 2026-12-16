@@ -799,6 +799,7 @@ NON_LIST_ENDPOINTS: dict[str, str] = {
 	),
 	# Not document collections at all: option/name strings for a control.
 	"jarvis.chat.api.list_tools": "tool NAMES available to the caller — strings, not documents",
+	"jarvis.chat.api.list_tool_menu": "label and help for each tool name, a fixed menu and not documents",
 	"jarvis.chat.personalise_api.list_role_options": "role name strings for a picker",
 	"jarvis.chat.custom_skills_api.list_shareable_users": "user picker feed for the share dialog",
 	"jarvis.chat.app_learning_api.list_custom_apps": "installed app names on the bench — not documents",

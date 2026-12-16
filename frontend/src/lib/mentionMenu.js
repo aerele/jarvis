@@ -23,17 +23,19 @@ export function helpLine(text) {
 	return first.length > 70 ? first.slice(0, 69).trimEnd() + "…" : first;
 }
 
-// A tool is its id (string) or {name, description}; plain words come from the
-// existing step labels, else the id made readable.
+// A tool is its id (string), {name, description}, or a menu row {name, label, help}
+// from the server. A menu row's own label and help win; else plain words come from
+// the existing step labels, else the id made readable.
 export function toolItem(t) {
 	const name = typeof t === "string" ? t : t.name;
 	const id = String(name).replace(/^jarvis__/, "");
 	const known = Object.prototype.hasOwnProperty.call(STEP_LABELS, id);
+	const own = typeof t === "string" ? "" : String(t.label || "").trim();
 	return {
 		value: name,
 		sub: "tool",
-		label: known ? STEP_LABELS[id] : humanise(id),
-		help: typeof t === "string" ? "" : helpLine(t.description),
+		label: own || (known ? STEP_LABELS[id] : humanise(id)),
+		help: typeof t === "string" ? "" : t.help ? String(t.help) : helpLine(t.description),
 	};
 }
 
