@@ -137,6 +137,7 @@ STARTED = "Started. The result will appear in this chat."
 STATE_WORDS = {
 	"queued": "Waiting to start.",
 	"running": "Running.",
+	"waiting_agent": "Waiting for an agent.",
 	"completed": "Done.",
 	"stopped": "Stopped.",
 	"failed": "Failed.",

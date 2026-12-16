@@ -41,6 +41,11 @@
 					<li v-for="(line, i) in exceptionLines" :key="i">{{ line }}</li>
 				</ul>
 
+				<p v-if="agentWait" data-agent-wait class="mt-3 text-sm text-ink-gray-6">
+					{{ agentWait.note }}.
+					<a v-if="agentWait.chat" :href="agentWait.chat" class="underline">Open its chat</a>
+				</p>
+
 				<div v-if="gate" data-gate class="mt-4 rounded-lg border p-3">
 					<div class="text-base font-medium text-ink-gray-8">Approve these changes?</div>
 					<p data-gate-waiting class="mt-1 text-sm text-ink-gray-6">{{ waiting }}</p>
@@ -277,8 +282,12 @@ const waiting = computed(() => {
 	const since = g.since ? timeAgo(g.since) : "";
 	return `Waiting for your OK on ${what}.${since ? ` Asked ${since}.` : ""}`;
 });
+// The agent a run waits for (a routine step handed it a task): "Waiting for Sales" or, while a pay or
+// sign-in card of its turn waits, "Waiting for your approval".
+const agentWait = computed(() => (props.run && props.run.agent_wait) || null);
 const canStop = computed(
-	() => props.run && ["queued", "running", "waiting_approval"].includes(props.run.status)
+	() =>
+		props.run && ["queued", "running", "waiting_approval", "waiting_agent"].includes(props.run.status)
 );
 
 const hasActions = computed(
@@ -312,7 +321,7 @@ async function reload() {
 // While the dialog is open and the run has not finished, ask for it again every 3 seconds. The
 // timer stops on close, on unmount and as soon as the status is final.
 const POLL_MS = 3000;
-const LIVE = ["queued", "running", "waiting_approval"];
+const LIVE = ["queued", "running", "waiting_approval", "waiting_agent"];
 let timer = null;
 function stopPolling() {
 	clearInterval(timer);

@@ -69,6 +69,29 @@ beforeEach(() => {
 	approvals.decideApproval.mockReset();
 });
 
+describe("RoutineRunDrawer, a run waiting for an agent", () => {
+	it("says who it waits for, links the agent's chat and can be stopped", () => {
+		// the break: a run in waiting_agent that looks stuck, with no way to stop it
+		const wait = { agent: "Buyer", note: "Waiting for Buyer", deadline: "", chat: "/jarvis/c/abc" };
+		const w = mount(RoutineRunDrawer, {
+			props: { modelValue: true, run: run("waiting_agent", { agent_wait: wait }) },
+		});
+		expect(w.find("[data-agent-wait]").text()).toContain("Waiting for Buyer.");
+		expect(w.find("[data-agent-wait] a").attributes("href")).toBe("/jarvis/c/abc");
+		expect(w.text()).toContain("Waiting for an agent");
+		expect(w.text()).toContain("Stop");
+	});
+
+	it("shows Waiting for your approval while a card of the task waits", () => {
+		const wait = { agent: "Buyer", note: "Waiting for your approval: shop.example", chat: "" };
+		const w = mount(RoutineRunDrawer, {
+			props: { modelValue: true, run: run("waiting_agent", { agent_wait: wait }) },
+		});
+		expect(w.find("[data-agent-wait]").text()).toContain("Waiting for your approval: shop.example");
+		expect(w.find("[data-agent-wait] a").exists()).toBe(false);
+	});
+});
+
 describe("RoutineRunDrawer", () => {
 	it("shows each step with status, run as, model and output", () => {
 		const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: run("completed") } });

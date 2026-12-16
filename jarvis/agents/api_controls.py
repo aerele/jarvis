@@ -38,7 +38,7 @@ RUN = "Jarvis Routine Run"
 PAUSED_RUN = "Stopped: all agents were paused on this site."
 # A run waiting for its owner's answer keeps waiting: its approval is refused while paused
 # (``routine_ask.decide``), and it can be approved once the agents are back on.
-STOP_STATUSES = ("queued", "running")
+STOP_STATUSES = ("queued", "running", "waiting_agent")
 REALTIME_EVENT = "jarvis_agents_paused"
 
 AGENT_WRITE = "Jarvis Agent Write"

@@ -420,6 +420,9 @@ ROUTINE_OFF = (
 )
 
 
+TASK_NO_COMPUTER = "This task was not given the computer. The routine's owner can allow it in the step."
+
+
 def routine_chat(conv, row) -> bool:
 	"""``conv`` is the chat of a scheduled run of agent ``row``: made by the scheduler for the owner
 	(``user_agent_scheduler.start_run``: the only chat that is both agent initiated and bound to a
@@ -503,6 +506,11 @@ def _check_conversation(conv, person: str, row) -> bool:
 		raise PermissionDeniedError(NOT_HERE)
 	if not cint(row.get("computer_in_routines")):
 		raise PermissionDeniedError(ROUTINE_OFF)
+	from jarvis.agents import agent_wait
+
+	if not agent_wait.computer_allowed(conv.name):
+		# the chat of a routine's agent task that was not given the computer: read from the stored row
+		raise PermissionDeniedError(TASK_NO_COMPUTER)
 	return True
 
 

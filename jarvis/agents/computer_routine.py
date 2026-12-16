@@ -92,7 +92,7 @@ def card_parked(tool: str, args: dict, conversation: str | None) -> None:
 
 
 def _parked(args: dict, conversation: str, kind: str) -> None:
-	from jarvis.agents import computer
+	from jarvis.agents import agent_wait, computer
 
 	agent = str(args.get("agent") or "")
 	row = frappe.db.get_value(
@@ -104,6 +104,9 @@ def _parked(args: dict, conversation: str, kind: str) -> None:
 	host = str(args.get("host") or "")
 	what = _kinds()[kind][0]
 	text = (WAITING_PAY if what == "pay" else WAITING_LOGIN).format(host=host)
+	# The chat of a routine's agent task: the TASK shows "Waiting for your approval" (its run), never
+	# the agent row's own scheduled-run status.
+	agent_wait.note(conversation, what, host)
 	if row.last_run_conversation == conversation:
 		frappe.db.set_value(
 			AGENT,
@@ -170,6 +173,9 @@ def tell_telegram(agent: str, owner: str, host: str, what: str, conversation: st
 def resumed(agent: str, conversation: str) -> None:
 	"""The person answered: the run is going on again. Only the run this chat belongs to, and only
 	while it waits."""
+	from jarvis.agents import agent_wait
+
+	agent_wait.answered(conversation)
 	row = frappe.db.get_value(AGENT, agent, ["last_run_conversation", "last_run_status"], as_dict=True)
 	if not row or row.last_run_conversation != conversation or row.last_run_status != WAITING:
 		return
@@ -202,6 +208,9 @@ def turn_finished(conversation: str) -> None:
 def tick() -> None:
 	"""Every minute: queue one check per run waiting for an approval (the pool calls of a check
 	never run inside the cron). One indexed query when none wait."""
+	from jarvis.agents import agent_wait
+
+	agent_wait.tick()  # the tasks that routines handed to agents (their time, their waiting cards)
 	# system context: the scheduler looks at every owner's waiting run.
 	for name in frappe.get_all(AGENT, filters={"last_run_status": WAITING}, pluck="name", limit=100):
 		try:

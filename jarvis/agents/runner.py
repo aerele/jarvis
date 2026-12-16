@@ -56,9 +56,9 @@ import frappe
 from frappe import _
 from frappe.utils import cint, now_datetime
 
-from jarvis.agents import access, door, error_words, outside_text, routine_ask, run_reply, step_registry
+from jarvis.agents import access, agent_wait, door, error_words, outside_text, routine_ask, run_reply, step_registry
 from jarvis.agents import steps as S
-from jarvis.agents.steps import app, app_act, code, erp, files, flow, placeholders, plan, think, trial
+from jarvis.agents.steps import agent_task, app, app_act, code, erp, files, flow, placeholders, plan, think, trial
 from jarvis.chat import txn, user_agents
 
 ROUTINE = "Jarvis Routine"
@@ -105,6 +105,7 @@ HANDLERS = {
 	"erp.send_email": erp.send_email,
 	"erp.upsert": erp.upsert,
 	"app.act": app_act.act,
+	"agent.task": agent_task.agent_task,
 	"notify.owner": flow.notify_owner,
 }
 NOT_APPROVER = "Only the routine owner can approve this run."
@@ -131,7 +132,9 @@ NO_MAIL_ACCOUNT = (
 	"cannot be sent. Ask an administrator to add one."
 )
 WAITS_FOR_ANSWER = "This routine has a run waiting for your answer. Answer it first, then try it again."
-ACTIVE = ("queued", "running", "waiting_approval")
+# ``waiting_agent``: the run handed a task to an agent and waits for that agent's turn
+# (``agent_wait``); it holds no job and no slot, and no second run of the routine starts.
+ACTIVE = ("queued", "running", "waiting_approval", "waiting_agent")
 BUDGET = "The run used all its model calls, so it stopped."
 MODEL_BUSY = "Jarvis was busy with other work, so this run stopped. Run it again in a few minutes."
 INTERNAL = "This step stopped with an error. An administrator can read the Error Log."
@@ -418,9 +421,9 @@ def execute(run: str) -> None:
 		resume(run)  # a queued run with a request is an approved "Ask me first" run
 		return
 	token = frappe.generate_hash(length=16)
-	if not _claim(
-		run, "queued", "running", started_at=now_datetime(), job_token=token, heartbeat_at=now_datetime()
-	):
+	# A run that waited for an agent (``agent_wait``) keeps its first start, so its length counts the wait.
+	started = {} if frappe.db.get_value(RUN, run, "started_at") else {"started_at": now_datetime()}
+	if not _claim(run, "queued", "running", job_token=token, heartbeat_at=now_datetime(), **started):
 		return
 	_commit()
 	_drive(run, token)
@@ -551,7 +554,9 @@ def _drive(run: str, token: str | None = None) -> None:
 				summary_line = ctx.summary_line or summary_line
 				if outcome != "ok":
 					return
-			if test and writes:
+			if test and (writes or spec.kind == "agent"):
+				# "Try it" stops at its first write, and at an agent step: it starts no agent turn, so
+				# the steps after it would work on an answer that does not exist.
 				break
 		final = frappe.db.get_value(RUN, run, ["status", "job_token"], as_dict=True)
 		if final.status == "running" and final.job_token == token:
@@ -740,6 +745,24 @@ def _run_step(ctx: S.StepContext, step_row: dict, spec=None) -> str:
 		_commit()
 		routine_ask.announce(ctx.run)
 		run_reply.tell(ctx.run, "waiting")
+		return "parked"
+	except S.AgentParked:
+		# The task's turn is on its way: free the slot and wait (``agent_wait``). The row of the turn
+		# was committed before it started; an answer that comes before this commit wakes the run below.
+		_record(ctx, base, "waiting", started)
+		frappe.db.set_value(
+			RUN,
+			ctx.run,
+			{
+				"status": "waiting_agent",
+				"current_step": ctx.step_no,
+				"state_json": S.dumps(ctx.state),
+				"heartbeat_at": now_datetime(),
+				**_progress(ctx),
+			},
+		)
+		_commit()
+		agent_wait.parked(ctx)
 		return "parked"
 	except S.RunLost:
 		_rollback_to(savepoint)
@@ -978,6 +1001,7 @@ def stop(run: str, by: str, *, commit: bool = True) -> None:
 		)
 		routine_ask.close_card(run, "Expired", _(STOPPED))
 	frappe.db.set_value(RUN_STEP, {"run": run, "status": "waiting"}, "status", "skipped")
+	agent_wait.cancel_for_run(run)  # an agent task of the run ends, its cards are cancelled
 	frappe.db.set_value(RUN, run, {"status": "stopped", "finished_at": now_datetime(), "error": _(STOPPED)})
 	# SE9: an Approved run that was stopped half way says how many changes landed (a Pending one
 	# was dismissed above, which ``record_apply`` leaves alone).

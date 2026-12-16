@@ -81,6 +81,7 @@ class TestEveryStepKindHasWords(FrappeTestCase):
 			"subject_from": "s",
 			"body_from": "b",
 		},
+		"agent.task": {"agent": "a1", "task": "Find the three cheapest quotes for these items.", "input_from": "items"},
 		"notify.owner": {"template": "Done"},
 	}
 

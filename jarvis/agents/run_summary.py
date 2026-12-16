@@ -30,6 +30,7 @@ STATUS_OF = {
 	"running": "running",
 	"queued": "running",
 	"waiting_approval": "waiting",
+	"waiting_agent": "waiting",
 	"stopped": "stopped",
 }
 # A sign-in the person can repair with one button

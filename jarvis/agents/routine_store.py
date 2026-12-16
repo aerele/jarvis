@@ -19,7 +19,7 @@ from frappe.utils import cint
 RUN = "Jarvis Routine Run"
 RUN_STEP = "Jarvis Routine Run Step"
 APPROVAL = "Jarvis Approval Request"
-ACTIVE_STATUSES = ("queued", "running", "waiting_approval")
+ACTIVE_STATUSES = ("queued", "running", "waiting_approval", "waiting_agent")
 IN_PROGRESS = "This routine has a run in progress. Wait for it to finish or stop it first."
 # Routines one person may keep on one agent (Amendments 9).
 MAX_PER_AGENT = 20
@@ -164,7 +164,7 @@ def stop_waiting_runs(routines: list[str]) -> None:
 	waiting = (
 		frappe.qb.from_(run)
 		.select(run.name, run.run_user)
-		.where(run.routine.isin(routines) & (run.status == "waiting_approval"))
+		.where(run.routine.isin(routines) & run.status.isin(["waiting_approval", "waiting_agent"]))
 		.run(as_dict=True)
 	)
 	for row in waiting:
@@ -199,6 +199,7 @@ def delete_runs(routine: str, owner: str) -> None:
 		return
 	requests = frappe.get_all(APPROVAL, filters={"routine_run": ["in", runs]}, pluck="name")
 	frappe.db.delete(RUN_STEP, {"run": ["in", runs]})
+	frappe.db.delete("Jarvis Routine Agent Task", {"run": ["in", runs]})
 	frappe.db.delete(RUN, {"name": ["in", runs]})
 	if requests:
 		frappe.db.delete("DocShare", {"share_doctype": APPROVAL, "share_name": ["in", requests]})

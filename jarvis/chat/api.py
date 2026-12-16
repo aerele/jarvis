@@ -300,6 +300,10 @@ def list_conversations(refresh: bool = False, include_agent_threads: int = 0) ->
 		    SELECT 1 FROM `tabJarvis Macro Run` r
 		    WHERE r.conversation = c.name
 		  )
+		  AND NOT EXISTS (
+		    SELECT 1 FROM `tabJarvis Routine Agent Task` t
+		    WHERE t.conversation = c.name
+		  )
 		ORDER BY c.starred DESC, c.last_active_at DESC
 		""",
 		(user, 1 if frappe.utils.cint(include_agent_threads) else 0),
@@ -378,6 +382,7 @@ def search_conversations(search: str = "", start: int = 0, page_length: int = 20
 	c = frappe.qb.DocType("Jarvis Conversation")
 	m = frappe.qb.DocType("Jarvis Chat Message")
 	r = frappe.qb.DocType("Jarvis Macro Run")
+	t = frappe.qb.DocType("Jarvis Routine Agent Task")
 	query = (
 		frappe.qb.from_(c)
 		.where(c.owner == me)
@@ -392,6 +397,8 @@ def search_conversations(search: str = "", start: int = 0, page_length: int = 20
 		# list_conversations.
 		.where(ExistsCriterion(frappe.qb.from_(m).select(1).where(m.conversation == c.name)))
 		.where(ExistsCriterion(frappe.qb.from_(r).select(1).where(r.conversation == c.name)).negate())
+		# a chat made for a routine's agent task is a run log, not a chat of the person
+		.where(ExistsCriterion(frappe.qb.from_(t).select(1).where(t.conversation == c.name)).negate())
 	)
 	if search:
 		escaped = (search or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

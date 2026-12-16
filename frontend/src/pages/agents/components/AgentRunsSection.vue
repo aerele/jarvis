@@ -82,7 +82,7 @@ const drawerOpen = ref(false);
 const selected = ref(null);
 
 const waiting = computed(() => runs.value.filter((r) => r.status === "waiting_approval"));
-const WORD = { completed: "done", waiting_approval: "waiting", queued: "running" };
+const WORD = { completed: "done", waiting_approval: "waiting", waiting_agent: "waiting", queued: "running" };
 const lastRun = computed(() =>
 	lastRunLine(runs.value.map((r) => ({ ...r, status: WORD[r.status] || r.status })))
 );

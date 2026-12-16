@@ -20,6 +20,7 @@ from frappe.utils import cint
 from jarvis.agents import (
 	access,
 	agent_settings,
+	agent_wait,
 	draft_submit,
 	outcome_table,
 	routine_store,
@@ -1035,6 +1036,9 @@ def _run_dtos(rows: list) -> list[dict]:
 			"exceptions": _loads(r.exceptions_json) or [],
 			"approval_request": r.approval_request,
 			"approval": gates.get(r.name),
+			# An agent task the run waits for: ``{agent, note, deadline, chat}`` ("Waiting for your
+			# approval" while a card of the task waits), None for any other run.
+			"agent_wait": agent_wait.wait_words(r.name) if r.status == "waiting_agent" else None,
 			# SLC-RC2: the result of a test run ("Try it"), None for every other run.
 			"test": tries.get(r.name),
 			# STEP-3: the drafts this run made that are still drafts and that the caller may read.

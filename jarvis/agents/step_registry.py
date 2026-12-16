@@ -80,7 +80,7 @@ def _params(required: tuple, **props) -> dict:
 
 @dataclass(frozen=True)
 class StepSpec:
-	"""One step type. ``kind`` is one of fetch, think, check, gate, commit, notify.
+	"""One step type. ``kind`` is one of fetch, think, check, agent, gate, commit, notify.
 	``tools`` are the agent tools the step calls (checked against the agent's list),
 	``writes`` marks a step that changes ERP data, ``required_ptype`` the permission the
 	run person needs on ``doctype`` (the tool checks it as that person)."""
@@ -291,6 +291,20 @@ STEPS: dict[str, StepSpec] = {
 			tools=("send_email",),
 		),
 		StepSpec(
+			"agent.task",
+			"agent",
+			"Ask an agent",
+			_params(
+				("agent", "task"),
+				agent=_STR,
+				task=_STR,
+				input_from=_STR,
+				output_schema=_OBJ,
+				allow_computer=_BOOL,
+			),
+			"object",
+		),
+		StepSpec(
 			"notify.owner",
 			"notify",
 			"Tell the owner",
@@ -357,6 +371,10 @@ def check_steps(rows, *, agent: str, owner: str | None = None) -> None:
 			from jarvis.agents.steps import app_act
 
 			app_act.check_agent(n, params_of(row), agent, owner)
+		if row.get("step") == AGENT_STEP:
+			from jarvis.agents.steps import agent_task
+
+			agent_task.check_agent(n, params_of(row), agent, owner)
 		# Only with an owner (the save and the switch-on): a run's own check (``runner``) has none.
 		if owner and (found := spec(row.get("step"))) is not None and found.writes:
 			_check_link_defaults(n, params_of(row) or {}, owner)
@@ -452,6 +470,9 @@ def check_shape(rows, settings=()) -> None:
 	# Outputs that come from a think step without the names check (directly or through
 	# a check step): a write step may not read them.
 	unchecked: set[str] = set()
+	# Outputs that come from an agent's turn, and from every step that reads one: model text, never
+	# a source of a change (a think step over it does not clear it, whatever its checks).
+	agent_outs: set[str] = set()
 	wrote = False
 	for n, row in enumerate(rows, start=1):
 		step = spec(row.get("step"))
@@ -488,17 +509,23 @@ def check_shape(rows, settings=()) -> None:
 			from jarvis.agents.steps import files
 
 			files.check_shape(n, params, rows[: n - 1])
+		if step.name == AGENT_STEP:
+			from jarvis.agents.steps import agent_task
+
+			agent_task.check_shape(n, params, rows[: n - 1])
 		if step.writes:
 			_check_chain(n, step.name, params, rows[: n - 1])
 		if params.get("rows") is not None:
 			_check_rows(n, params, rows[: n - 1])
 		if step.name == "erp.upsert":
 			_check_upsert(n, params, rows[: n - 1])
-		if wrote and step.kind in ("fetch", "think", "check"):
+		if wrote and step.kind in ("fetch", "think", "check", "agent"):
 			frappe.throw(_(WRITES_LAST).format(n))
 		if step.writes:
 			wrote = True
 			source = (params.get("values_from") or params.get("input_from") or "").split(".", 1)[0]
+			if source in agent_outs:
+				frappe.throw(_(AGENT_WRITE).format(n))
 			if source in unchecked:
 				frappe.throw(
 					_(
@@ -507,6 +534,9 @@ def check_shape(rows, settings=()) -> None:
 				)
 		out = (row.get("out") or "").strip()
 		reads = (params.get("input_from") or "").split(".", 1)[0]
+		if out and (step.name == AGENT_STEP or reads in agent_outs):
+			agent_outs.add(out)
+			unchecked.add(out)
 		if out and (
 			(step.name == "think.json" and not _checked_think(params))
 			or ((step.kind == "check" or step.name == "code.method") and reads in unchecked)
@@ -533,6 +563,12 @@ class VagueSteps(frappe.ValidationError):
 
 
 WRITE_STEPS = ("erp.create_draft", "erp.update", "erp.send_email", "erp.upsert", "app.act")
+# The step that hands one task to an agent and waits for that agent's turn (``steps.agent_task``).
+AGENT_STEP = "agent.task"
+AGENT_WRITE = (
+	"Step {0} writes what an agent answered. A routine only shows an agent's answer to you or lets a "
+	"think step read it. Let the agent make the change in its own chat, where you approve it."
+)
 FETCH_STEPS = ("erp.list", "erp.get")
 RETIRED = {
 	"gate.approval": (
@@ -559,10 +595,15 @@ def vague_steps(rows) -> list[dict]:
 	rows = ordered(rows)
 	asks: list[dict] = []
 	for n, row in enumerate(rows, start=1):
-		if row.get("step") not in WRITE_STEPS:
+		if row.get("step") not in (*WRITE_STEPS, AGENT_STEP):
 			continue
 		params = params_of(row)
 		if not isinstance(params, dict):
+			continue
+		if row["step"] == AGENT_STEP:
+			from jarvis.agents.steps import agent_task
+
+			asks.extend(agent_task.vague_asks(n, params))
 			continue
 		before = rows[: n - 1]
 		_Vague(n, row["step"], params, before, asks).run()

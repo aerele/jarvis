@@ -133,6 +133,7 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 
 	if not errored:
 		_routine_done(conversation)
+	_agent_task_ended(conversation, run_id, errored)
 
 	ran = 0
 	published = False
@@ -186,6 +187,16 @@ def _routine_done(conversation: str) -> None:
 		computer_routine.turn_finished(conversation)
 	except Exception:
 		frappe.log_error(title="finalize.routine_done")
+
+
+def _agent_task_ended(conversation: str, run_id: str, errored: bool) -> None:
+	"""A settled turn may be the answer of a routine's agent task (best-effort, never blocks finalize)."""
+	try:
+		from jarvis.agents import agent_wait
+
+		agent_wait.turn_ended(conversation, run_id, errored)
+	except Exception:
+		frappe.log_error(title="finalize.agent_task_ended")
 
 
 def _run_effect_once(ctx: "_Ctx", name: str, shared_binding) -> int:

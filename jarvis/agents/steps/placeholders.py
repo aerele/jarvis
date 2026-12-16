@@ -78,6 +78,7 @@ _DEFAULT_KEYS = ("company", "currency", "country")
 # placeholder, per step type. ``filters`` is handled on its own (values only).
 VALUE_PARAMS = {
 	"think.json": ("prompt",),
+	"agent.task": ("task",),
 	"notify.owner": ("template",),
 	"erp.create_draft": ("defaults",),
 	"erp.update": ("defaults",),

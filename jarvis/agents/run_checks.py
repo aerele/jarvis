@@ -140,6 +140,9 @@ _NOISE = re.compile(
 _LIST_NUMBER = re.compile(r"^[ \t]*(?:[-*•][ \t]*)?\(?\d{1,3}[.)][ \t]", re.MULTILINE)
 _TOLERANCE = Decimal("0.005")
 _THINK = "think.json"
+# An agent step writes text like a think step: its numbers are checked against the data too, but
+# its own answer is never data for another text (``_data_numbers``).
+_AGENT = "agent.task"
 
 
 def unfound_numbers(state: dict, text: str, *, out: str | None = None, step_no=None) -> list[str]:
@@ -180,12 +183,12 @@ def warning_line(numbers: list[str]) -> str:
 def _think_step(state: dict, out, step_no) -> tuple[str, str] | None:
 	"""``(out name, prompt)`` of the think step that made a text, else None."""
 	for row in (state or {}).get("__steps__") or []:
-		if not isinstance(row, dict) or row.get("step") != _THINK:
+		if not isinstance(row, dict) or row.get("step") not in (_THINK, _AGENT):
 			continue
 		name = (row.get("out") or "").strip()
 		if (out and name == out.partition(".")[0]) or (step_no is not None and _same_no(row, step_no)):
 			params = _params(row)
-			return (name or "", str(params.get("prompt") or ""))
+			return (name or "", str(params.get("prompt") or params.get("task") or ""))
 	return None
 
 
@@ -225,7 +228,16 @@ def _data_numbers(state: dict, skip_out: str) -> set[Decimal]:
 	"""The numbers of every earlier output (and ``context``) except ``skip_out``: its numbers,
 	the numbers inside its texts, the length of each list, each also rounded."""
 	found: set[Decimal] = set()
-	stack = [v for k, v in state.items() if not (k.startswith("__") and k.endswith("__")) and k != skip_out]
+	agents = {
+		(row.get("out") or "").strip()
+		for row in state.get("__steps__") or []
+		if isinstance(row, dict) and row.get("step") == _AGENT
+	}
+	stack = [
+		v
+		for k, v in state.items()
+		if not (k.startswith("__") and k.endswith("__")) and k != skip_out and k not in agents
+	]
 	while stack:
 		value = stack.pop()
 		if isinstance(value, dict):

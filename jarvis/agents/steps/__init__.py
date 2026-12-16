@@ -127,6 +127,16 @@ class GateParked(Exception):
 		self.request = request
 
 
+class AgentParked(Exception):
+	"""The step handed a task to an agent and the run waits for that agent's turn
+	(``agent_wait``): the run frees its slot and enters ``waiting_agent``. ``task`` is the
+	``Jarvis Routine Agent Task`` row that holds the turn."""
+
+	def __init__(self, task: str):
+		super().__init__(task)
+		self.task = task
+
+
 def plain(text) -> str:
 	"""One short line: no line breaks, no em or en dashes, at most 200 characters."""
 	value = " ".join(frappe.utils.strip_html(str(text or "")).split())

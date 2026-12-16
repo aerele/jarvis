@@ -1,0 +1,145 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-16 10:00:00.000000",
+ "description": "One agent turn that a routine step handed to one of the owner's agents. Written only by the runner.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "unique_key",
+  "run",
+  "step_no",
+  "kind",
+  "agent",
+  "status",
+  "conversation",
+  "turn_id",
+  "allow_computer",
+  "wait_note",
+  "wait_host",
+  "started_at",
+  "deadline",
+  "result_json",
+  "error"
+ ],
+ "fields": [
+  {
+   "fieldname": "unique_key",
+   "fieldtype": "Data",
+   "label": "Key",
+   "unique": 1,
+   "reqd": 1,
+   "read_only": 1,
+   "description": "<run lineage>:<step>. One agent turn per lineage and step: a retry never starts the task again."
+  },
+  {
+   "fieldname": "run",
+   "fieldtype": "Link",
+   "label": "Run",
+   "options": "Jarvis Routine Run",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "step_no",
+   "fieldtype": "Int",
+   "label": "Step"
+  },
+  {
+   "fieldname": "kind",
+   "fieldtype": "Select",
+   "label": "Kind",
+   "options": "task\nask",
+   "default": "task"
+  },
+  {
+   "fieldname": "agent",
+   "fieldtype": "Link",
+   "label": "Agent",
+   "options": "Jarvis User Agent"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "starting\nstarted\nanswered\nfailed\ncancelled",
+   "default": "starting",
+   "search_index": 1
+  },
+  {
+   "fieldname": "conversation",
+   "fieldtype": "Data",
+   "label": "Conversation",
+   "search_index": 1
+  },
+  {
+   "fieldname": "turn_id",
+   "fieldtype": "Data",
+   "label": "Turn"
+  },
+  {
+   "fieldname": "allow_computer",
+   "fieldtype": "Check",
+   "label": "Computer allowed",
+   "default": "0"
+  },
+  {
+   "fieldname": "wait_note",
+   "fieldtype": "Select",
+   "label": "Waiting for",
+   "options": "\npay\nlogin\nchange"
+  },
+  {
+   "fieldname": "wait_host",
+   "fieldtype": "Data",
+   "label": "Waiting host"
+  },
+  {
+   "fieldname": "started_at",
+   "fieldtype": "Datetime",
+   "label": "Started at"
+  },
+  {
+   "fieldname": "deadline",
+   "fieldtype": "Datetime",
+   "label": "Answer by"
+  },
+  {
+   "fieldname": "result_json",
+   "fieldtype": "JSON",
+   "label": "Result"
+  },
+  {
+   "fieldname": "error",
+   "fieldtype": "Small Text",
+   "label": "Error"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-16 11:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Routine Agent Task",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

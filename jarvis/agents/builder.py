@@ -1511,7 +1511,12 @@ GUIDE_NEW_STEPS = (
 	"erp.upsert {doctype, values_from, key {record field: item key}, fields, defaults, when_found: "
 	"use | update} finds each record by key, else creates it; update only when the key comes from "
 	"records a step read. erp.create_draft and erp.upsert take rows {table, rows_from: an item key "
-	"that holds a list, fields} for item rows. A later change on the same items uses what an "
+	"that holds a list, fields} for item rows. agent.task {agent, task, input_from, output_schema, "
+	"allow_computer} hands ONE task to one of the person's own agents (its row name), which runs one "
+	"turn and gives back values: its answer is text (out.text, or the keys of output_schema), only "
+	"notify.owner and think.json may read it, and a change step never may. Its own changes wait for "
+	"the person's card in its chat. allow_computer only when that agent has the computer on in "
+	"routines. A later change on the same items uses what an "
 	"earlier create, update or upsert made (its out): from_write {link field: 'out.name'}, or "
 	"name_from 'out.name' as the target. There is no submit step: drafts go to the person."
 )
