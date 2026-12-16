@@ -830,14 +830,15 @@ class TestComputerPersona(ComputerCase):
 
 	def test_the_computer_line_says_when_to_use_the_command_line_and_the_browser(self):
 		"""Owner reference 2026-11-30: the agent uses the command line for code, data and files, the
-		browser for sites with no connected app (a connected app first), and stops for a login, a
-		code or a payment."""
+		browser for sites with no connected app (a connected app first), and stops for a login or a
+		code; a payment goes through the pay action (owner 2026-12-16)."""
 		line = agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
 		for words in (
 			"run code, work on data",
 			"connected app",
 			"login action",
-			"one-time code or a payment",
+			"one-time codes need the person",
+			"pay action",
 		):
 			self.assertIn(words, line)
 		self.assertNotIn("password you", line)

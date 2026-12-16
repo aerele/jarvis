@@ -287,6 +287,7 @@ CLASSIFICATION = {
 	"jarvis.chat.api.set_conversation_model": ("SKIPPED", "ui_state"),
 	"jarvis.chat.api.set_conversation_thinking": ("SKIPPED", "ui_state"),
 	"jarvis.chat.api.set_star": ("SKIPPED", "ui_state"),
+	"jarvis.chat.api.steer_message": ("SKIPPED", "chat"),
 	"jarvis.chat.api.stop_run": ("SKIPPED", "chat"),
 	"jarvis.chat.api.warm_session": ("SKIPPED", "ui_state"),
 	"jarvis.chat.app_learning_api.cancel_app_learning_run": ("LOGGED", None, "action", None, 0),
