@@ -204,9 +204,10 @@ def list_agent_activity(agent: str, start: int | str = 0, page_length: int | str
 	admins, and ``"mine"`` for a person the agent is shared with: they see only the
 	changes they made through it. Anyone else gets ``frappe.PermissionError``.
 
-	ActivityRow: ``{name, at, change, tool, outcome, count, record: {doctype, name} | None,
+	ActivityRow: ``{name, at, change, tool, outcome, count, record: {doctype, name, title} | None,
 	approved_by, approved_by_name, run_by_itself, by, by_name, run, routine_title}``.
-	``record.name`` is empty when the owner may not read a record another person changed;
+	``record.title`` is the record's title (its DocType's title field), empty when the
+	DocType has none or the viewer may not read the record; ``record.name`` is empty when the owner may not read a record another person changed;
 	``routine_title`` is empty unless the viewer owns that routine or is a Jarvis admin."""
 	user = frappe.session.user
 	scope = _activity_scope(agent, user)
@@ -214,9 +215,10 @@ def list_agent_activity(agent: str, start: int | str = 0, page_length: int | str
 	size = min(max(cint(page_length) or DEFAULT_PAGE, 1), MAX_PAGE)
 	rows = _activity_rows(agent, user if scope == "mine" else None, start, size + 1)
 	admin = has_jarvis_admin_access(user)
+	titles = _record_titles(rows[:size])
 	return _ok(
 		{
-			"rows": [_activity_row(r, user, admin) for r in rows[:size]],
+			"rows": [_activity_row(r, user, admin, titles) for r in rows[:size]],
 			"has_more": len(rows) > size,
 			"scope": scope,
 		}
@@ -278,14 +280,36 @@ def _activity_rows(agent: str, only_actor: str | None, start: int, limit: int) -
 	return query.run(as_dict=True)
 
 
-def _activity_row(row, viewer: str, admin: bool) -> dict:
+def _record_titles(rows: list) -> dict:
+	"""``{(doctype, name): title}`` for the rows' records: one permitted ``get_list`` per
+	DocType (the viewer's own permissions), only for DocTypes that have a title field."""
+	wanted: dict[str, set] = {}
+	for r in rows:
+		if r.ref_doctype and r.ref_name:
+			wanted.setdefault(r.ref_doctype, set()).add(r.ref_name)
+	titles = {}
+	for doctype, names in wanted.items():
+		try:
+			field = frappe.get_meta(doctype).title_field
+			if not field or field == "name":
+				continue
+			for rec in frappe.get_list(doctype, filters={"name": ["in", list(names)]}, fields=["name", field]):
+				titles[(doctype, rec.name)] = rec.get(field) or ""
+		except Exception:
+			# A deleted DocType or one the viewer may not list: the name is shown instead.
+			frappe.clear_messages()
+	return titles
+
+
+def _activity_row(row, viewer: str, admin: bool, titles: dict | None = None) -> dict:
 	by_itself = row.provenance in RUN_BY_ITSELF
 	record = None
 	if row.ref_doctype:
 		name = row.ref_name or ""
 		if name and row.actor != viewer and not admin and not _may_read(row.ref_doctype, name, viewer):
 			name = ""  # HR-6: another person's record the viewer may not read
-		record = {"doctype": row.ref_doctype, "name": name}
+		title = (titles or {}).get((row.ref_doctype, name), "") if name else ""
+		record = {"doctype": row.ref_doctype, "name": name, "title": title}
 	return {
 		"name": row.name,
 		"at": str(row.at) if row.at else None,

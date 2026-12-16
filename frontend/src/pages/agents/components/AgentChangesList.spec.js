@@ -63,10 +63,10 @@ describe("AgentChangesList", () => {
 			scope: "all",
 		});
 		const w = await mountIt();
-		expect(w.find("[data-change-text]").text()).toContain("Updated");
+		expect(w.find("[data-change-text]").text()).toBe("Updated Sales Order SO-1");
 		expect(w.find("[data-record-link]").attributes("href")).toBe("/app/sales-order/SO-1");
 		const meta = w.find("[data-change-meta]");
-		expect(meta.find("[data-dot]").classes()).toContain("bg-ink-amber-3");
+		expect(meta.find("[data-dot]").attributes("style")).toContain("var(--text-ink-amber-3)");
 		expect(meta.text()).toBe("Partly done · 10:00 AM · Approved by Asha · Daily chase");
 	});
 
@@ -79,9 +79,26 @@ describe("AgentChangesList", () => {
 		const w = await mountIt();
 		const [bad, ok] = w.findAll("[data-change-meta]");
 		expect(bad.find("[data-result]").classes()).toContain("text-ink-red-4");
-		expect(bad.find("[data-dot]").classes()).toContain("bg-ink-red-4");
+		expect(bad.find("[data-dot]").attributes("style")).toContain("var(--text-ink-red-4)");
 		expect(ok.find("[data-result]").classes()).not.toContain("text-ink-red-4");
-		expect(ok.find("[data-dot]").classes()).toContain("bg-ink-green-3");
+		expect(ok.find("[data-dot]").attributes("style")).toContain("var(--text-ink-green-3)");
+	});
+
+	it("line 1 is verb, DocType and the linked record title, falling back to the name", async () => {
+		api.listAgentActivity.mockResolvedValue({
+			rows: [
+				row(1, { change: "Updated", record: { doctype: "ToDo", name: "v9bq", title: "Follow up Ravi" } }),
+				row(2, { change: "Created", record: null }),
+			],
+			has_more: false,
+			scope: "all",
+		});
+		const w = await mountIt();
+		const [a, b] = w.findAll("[data-change-text]");
+		expect(a.text()).toBe("Updated ToDo Follow up Ravi");
+		expect(a.find("[data-record-link]").text()).toBe("Follow up Ravi");
+		expect(b.text()).toBe("Created");
+		expect(b.find("[data-record-link]").exists()).toBe(false);
 	});
 
 	it("no link without a record name, and Run by itself", async () => {
