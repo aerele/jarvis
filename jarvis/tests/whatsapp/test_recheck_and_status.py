@@ -7,15 +7,20 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_to_date, now_datetime
 
-from jarvis.exceptions import AdminAuthError, AdminContractError, AdminRateLimitedError, AdminUnreachableError
+from jarvis.exceptions import (
+	AdminAuthError,
+	AdminContractError,
+	AdminRateLimitedError,
+	AdminUnreachableError,
+	AdminValidationError,
+)
 from jarvis.whatsapp import api, recheck, sync
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 MESSAGE_DT = "Jarvis WhatsApp Message"
-_COMPONENTS = json.dumps([{"type": "body", "parameters": [{"type": "text", "text": "Acme"}]}])
 
 
-def _queued(minutes_old: int, components: str | None = _COMPONENTS) -> str:
+def _queued(minutes_old: int) -> str:
 	name = (
 		frappe.get_doc(
 			{
@@ -25,7 +30,6 @@ def _queued(minutes_old: int, components: str | None = _COMPONENTS) -> str:
 				"template": "hello",
 				"language": "en",
 				"status": "Queued",
-				"request_components": components,
 			}
 		)
 		.insert(ignore_permissions=True)
@@ -51,17 +55,34 @@ class TestSettleQueued(IntegrationTestCase):
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the code under test commits its rows
 
 	def _settle(self, **admin):
-		with patch.object(recheck.client, "send_template", **admin) as call:
+		with (
+			patch.object(recheck.client, "send_status", **admin) as call,
+			patch.object(recheck.client, "send_template") as send_again,
+		):
 			recheck.settle_queued()
+		# The recheck only ever reads: a call to send_template would be a second message.
+		send_again.assert_not_called()
 		return call
 
-	def test_a_lost_reply_is_asked_again_with_the_same_key_and_settles_as_sent(self):
+	def test_a_lost_reply_is_looked_up_by_its_key_and_settles_as_sent(self):
 		name = _queued(minutes_old=5)
 		key = frappe.db.get_value(MESSAGE_DT, name, "idempotency_key")
-		call = self._settle(return_value={"wamid": "wamid.LATE", "duplicate": True})
-		self.assertEqual(call.call_args.kwargs["idempotency_key"], key)
-		self.assertEqual(call.call_args.kwargs["components"], _COMPONENTS)
+		call = self._settle(return_value={"state": "Sent", "wamid": "wamid.LATE"})
+		call.assert_called_once_with(idempotency_key=key)
 		self.assertEqual(frappe.db.get_value(MESSAGE_DT, name, ["status", "wamid"]), ("Sent", "wamid.LATE"))
+
+	def test_a_send_admin_never_received_is_failed_and_never_sent(self):
+		name = _queued(minutes_old=5)
+		self._settle(
+			return_value={
+				"state": "Failed",
+				"error_code": "NeverReceived",
+				"error_message": "nothing was sent",
+			}
+		)
+		self.assertEqual(
+			frappe.db.get_value(MESSAGE_DT, name, ["status", "error_code"]), ("Failed", "NeverReceived")
+		)
 
 	def test_a_young_row_may_still_be_in_flight_and_is_left_alone(self):
 		name = _queued(minutes_old=1)
@@ -69,48 +90,38 @@ class TestSettleQueued(IntegrationTestCase):
 		self.assertEqual(_status(name), "Queued")
 
 	def test_a_row_still_unsure_after_ten_minutes_becomes_unconfirmed(self):
-		still_unknown = _queued(minutes_old=12)
-		with_pdf = _queued(minutes_old=12, components=None)  # a PDF send is never repeated
-		self._settle(side_effect=AdminContractError("unknown", code="OutcomeUnknown"))
-		self.assertEqual(_status(still_unknown), "Unconfirmed")
-		self.assertEqual(_status(with_pdf), "Unconfirmed")
+		name = _queued(minutes_old=12)
+		self._settle(return_value={"state": "Pending"})
+		self.assertEqual(_status(name), "Unconfirmed")
 
-	def test_a_pdf_send_is_never_asked_again(self):
-		name = _queued(minutes_old=5, components=None)
-		self._settle().assert_not_called()
-		self.assertEqual(_status(name), "Queued")
-
-	def test_a_refusal_that_says_nothing_about_the_first_attempt_leaves_the_row_queued(self):
-		# Admin checks the account and the request before it looks up the key, so NoAccount
-		# (a disconnect after the first attempt went out) proves nothing.
+	def test_no_answer_leaves_the_row_queued(self):
+		# AdminValidationError is also what an admin without send_status answers.
 		name = _queued(minutes_old=5)
-		for error in (
-			AdminUnreachableError("down"),
-			AdminRateLimitedError("slow"),
-			AdminAuthError("no"),
-			AdminContractError("no number", code="NoAccount"),
-			AdminContractError("other message", code="KeyReused"),
-			AdminContractError("in flight", code="SendInFlight"),
+		for reply in (
+			{"side_effect": AdminUnreachableError("down")},
+			{"side_effect": AdminRateLimitedError("slow")},
+			{"side_effect": AdminAuthError("no")},
+			{"side_effect": AdminValidationError("no such method")},
+			{"return_value": {"state": "Pending"}},
+			{"return_value": {"state": "Sent"}},  # no wamid: nothing to settle with
 		):
-			self._settle(side_effect=error)
-			self.assertEqual(_status(name), "Queued")
-
-	def test_a_refusal_from_meta_marks_the_row_failed(self):
-		name = _queued(minutes_old=5)
-		self._settle(side_effect=AdminContractError("Template gone.", code="TemplateMissing"))
-		self.assertEqual(
-			frappe.db.get_value(MESSAGE_DT, name, ["status", "error_code"]), ("Failed", "TemplateMissing")
-		)
+			self._settle(**reply)
+			self.assertEqual(_status(name), "Queued", reply)
 
 	def test_one_row_that_fails_does_not_stop_the_others_or_the_age_limit(self):
 		first, second = _queued(minutes_old=6), _queued(minutes_old=5)
-		old_pdf = _queued(minutes_old=12, components=None)
-		replies = [{"wamid": "wamid.A"}, {"wamid": "wamid.B"}]
+		old = _queued(minutes_old=12)
+		# Oldest first: the 12-minute row is asked first and is still unsure.
+		replies = [
+			{"state": "Pending"},
+			{"state": "Sent", "wamid": "wamid.A"},
+			{"state": "Sent", "wamid": "wamid.B"},
+		]
 		with patch.object(recheck.sync, "apply_orphan", side_effect=[RuntimeError("bug"), None]):
 			self._settle(side_effect=replies)
 		self.assertEqual(_status(first), "Sent")  # committed before the failing step
 		self.assertEqual(_status(second), "Sent")
-		self.assertEqual(_status(old_pdf), "Unconfirmed")
+		self.assertEqual(_status(old), "Unconfirmed")
 		self.assertTrue(frappe.db.exists("Error Log", {"reference_name": first}))
 
 	def test_a_site_that_is_not_connected_asks_admin_nothing_but_still_ages_rows(self):

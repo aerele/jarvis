@@ -397,17 +397,6 @@ class TestSend(IntegrationTestCase):
 		texts = [p["text"] for p in json.loads(call.call_args.kwargs["components"])[0]["parameters"]]
 		self.assertEqual(texts[0], "Acme Ltd")
 
-	def test_only_a_message_without_a_pdf_keeps_its_request_for_a_recheck(self):
-		self._send()
-		self.assertIsNone(frappe.db.get_value(MESSAGE_DT, {"wamid": "wamid.OK"}, "request_components"))
-		frappe.db.delete(MESSAGE_DT)
-		_template(components=[{"type": "BODY", "text": "Hi {{1}}."}], name="hello", fills=["customer"])
-		_, call = self._send(template="hello", params=None)
-		self.assertEqual(
-			frappe.db.get_value(MESSAGE_DT, {"wamid": "wamid.OK"}, "request_components"),
-			call.call_args.kwargs["components"],
-		)
-
 	def test_a_pdf_that_fails_to_render_leaves_no_queued_message(self):
 		with (
 			patch.object(send, "check_access"),

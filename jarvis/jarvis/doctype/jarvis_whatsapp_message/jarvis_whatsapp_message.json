@@ -21,8 +21,7 @@
     "opt_in_override",
     "wamid",
     "error_code",
-    "error_message",
-    "request_components"
+    "error_message"
   ],
   "fields": [
     {
@@ -112,13 +111,6 @@
       "fieldname": "error_message",
       "fieldtype": "Small Text",
       "label": "Error"
-    },
-    {
-      "fieldname": "request_components",
-      "fieldtype": "Long Text",
-      "label": "Request Components",
-      "hidden": 1,
-      "read_only": 1
     }
   ],
   "permissions": [
