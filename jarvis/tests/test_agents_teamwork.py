@@ -353,8 +353,33 @@ class TestAnsweringChat(TeamCase):
 		self.assertIn(OWNER, teamwork.ask_query_conditions(OWNER))
 		self.assertEqual(frappe.get_list(ASK, user=OTHER, pluck="name"), [])
 		self.assertIn(ask.name, frappe.get_list(ASK, user=OWNER, pluck="name"))
+		# A shared person's ask is theirs: the agent's owner cannot read it.
+		theirs = frappe.get_doc(
+			{"doctype": ASK, "person": OTHER, "asker_agent": self.asker.name, "asked_agent": self.mate.name, "question": "q"}
+		).insert(ignore_permissions=True)
+		self.assertFalse(teamwork.has_ask_permission(theirs, "read", OWNER))
+		self.assertTrue(teamwork.has_ask_permission(theirs, "read", OTHER))
+		self.assertNotIn(theirs.name, frappe.get_list(ASK, user=OWNER, pluck="name"))
+		self.assertIn(theirs.name, frappe.get_list(ASK, user=OTHER, pluck="name"))
 		teamwork.delete_for_agent(self.mate.name)
 		self.assertFalse(frappe.db.exists(ASK, ask.name))
+
+	def test_the_read_only_gate_survives_deleting_the_ask_row_and_the_agent_clean_up(self):
+		"""Fail open if the gate hung on the ask row: the marker is on the chat itself."""
+		ask, key = self.answering()
+		chat = ask.asked_conversation
+		self.assertEqual(frappe.db.get_value(CONV, chat, "answering_ask"), ask.name)
+		frappe.delete_doc(ASK, ask.name, ignore_permissions=True, force=True)
+		self.assertEqual(self.refusal(key, "create_doc"), teamwork.READ_ONLY)
+		self.assertEqual(self.refusal(key, "ask_agent"), teamwork.READ_ONLY)
+		self.assertTrue(teamwork.is_answering(chat))
+
+	def test_deleting_the_agent_closes_the_answering_chat_and_drops_its_session(self):
+		ask, key = self.answering()
+		teamwork.delete_for_agent(self.mate.name)
+		self.assertEqual(frappe.db.get_value(CONV, ask.asked_conversation, "status"), "Archived")
+		self.assertFalse(frappe.db.exists("Jarvis Chat Session", {"session_key": key}))
+		self.assertEqual(self.refusal(key, "create_doc"), teamwork.READ_ONLY)
 
 	def test_the_gate_is_on_the_chat_so_a_new_key_of_it_stays_read_only(self):
 		"""A re-minted session key moves to the same chat; a marker on the key would be lost."""

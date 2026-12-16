@@ -300,10 +300,7 @@ def list_conversations(refresh: bool = False, include_agent_threads: int = 0) ->
 		    SELECT 1 FROM `tabJarvis Macro Run` r
 		    WHERE r.conversation = c.name
 		  )
-		  AND NOT EXISTS (
-		    SELECT 1 FROM `tabJarvis Agent Ask` ak
-		    WHERE ak.asked_conversation = c.name
-		  )
+		  AND COALESCE(c.answering_ask, '') = ''
 		ORDER BY c.starred DESC, c.last_active_at DESC
 		""",
 		(user, 1 if frappe.utils.cint(include_agent_threads) else 0),
@@ -382,7 +379,6 @@ def search_conversations(search: str = "", start: int = 0, page_length: int = 20
 	c = frappe.qb.DocType("Jarvis Conversation")
 	m = frappe.qb.DocType("Jarvis Chat Message")
 	r = frappe.qb.DocType("Jarvis Macro Run")
-	ak = frappe.qb.DocType("Jarvis Agent Ask")
 	query = (
 		frappe.qb.from_(c)
 		.where(c.owner == me)
@@ -398,7 +394,7 @@ def search_conversations(search: str = "", start: int = 0, page_length: int = 20
 		.where(ExistsCriterion(frappe.qb.from_(m).select(1).where(m.conversation == c.name)))
 		.where(ExistsCriterion(frappe.qb.from_(r).select(1).where(r.conversation == c.name)).negate())
 		# The one-turn chat an agent answers another agent in is not the person's chat.
-		.where(ExistsCriterion(frappe.qb.from_(ak).select(1).where(ak.asked_conversation == c.name)).negate())
+		.where(Coalesce(c.answering_ask, "") == "")
 	)
 	if search:
 		escaped = (search or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

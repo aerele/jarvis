@@ -272,6 +272,8 @@ def _open(scope, row, text: str):
 	ask.insert(ignore_permissions=True)  # system record of the person's own ask; no role writes it
 	conversation = user_agents.open_conversation(row, agent_initiated=True)
 	frappe.db.set_value(ASK, ask.name, "asked_conversation", conversation, update_modified=False)
+	# The marker lives on the chat itself, so nothing that happens to the ask row lifts the gate.
+	frappe.db.set_value(CONV, conversation, "answering_ask", ask.name, update_modified=False)
 	frappe.db.set_value(CONV, conversation, "title", _title(scope.row, text), update_modified=False)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the worker must see the ask and its chat
 	return ask.name, conversation
@@ -332,8 +334,8 @@ def _wait(ask: str, name: str) -> dict:
 
 
 def is_answering(conversation: str) -> bool:
-	"""Whether ``conversation`` is the chat an asked agent answers in (one indexed read)."""
-	return bool(frappe.db.exists(ASK, {"asked_conversation": conversation}))
+	"""Whether ``conversation`` is the chat an asked agent answers in: the marker on the chat."""
+	return bool(frappe.db.get_value(CONV, conversation, "answering_ask"))
 
 
 def read_only_refusal(session_key: str, tool: str) -> str | None:
@@ -341,8 +343,8 @@ def read_only_refusal(session_key: str, tool: str) -> str | None:
 	``tool`` is not a pure read. None for every other chat. Resolved by the conversation that
 	holds the key now (a re-minted key stays on its conversation), and only a chat made by an
 	agent run is looked at, so an ordinary chat costs one read."""
-	conversation = frappe.db.get_value(CONV, {"session_key": session_key}, ["name", "agent_initiated"], as_dict=True)
-	if not conversation or not cint(conversation.agent_initiated) or not is_answering(conversation.name):
+	conversation = frappe.db.get_value(CONV, {"session_key": session_key}, ["name", "answering_ask"], as_dict=True)
+	if not conversation or not conversation.answering_ask:
 		return None
 	if tool in ANSWER_ALLOWED and (tool == "recall" or user_agents.is_pure_read(tool)):
 		return None
@@ -486,31 +488,24 @@ def _short(text) -> str:
 
 
 def ask_query_conditions(user: str | None = None) -> str:
-	"""List scope for ``Jarvis Agent Ask``: the person who asked, and the owner of the asking or
-	the asked agent. Administrator sees all (Frappe bypasses this hook for it anyway)."""
+	"""List scope for ``Jarvis Agent Ask``: only the person who asked. The agent's owner reads an ask
+	only when the owner is that person: a shared person's questions are theirs. Administrator sees all (Frappe bypasses this hook for it anyway)."""
 	user = user or frappe.session.user
 	if user == "Administrator":
 		return ""
 	me = frappe.db.escape(user)
-	agents = f"SELECT name FROM `tabJarvis User Agent` WHERE owner = {me}"
-	return (
-		f"(`tabJarvis Agent Ask`.person = {me} OR `tabJarvis Agent Ask`.asker_agent IN ({agents})"
-		f" OR `tabJarvis Agent Ask`.asked_agent IN ({agents}))"
-	)
+	return f"`tabJarvis Agent Ask`.person = {me}"
 
 
 def has_ask_permission(doc, ptype=None, user=None, **kwargs) -> bool:
-	"""One ask: read for the person who asked and the owner of either agent; nobody writes it
-	(the server writes it with ``ignore_permissions``)."""
+	"""One ask: read for the person who asked, nobody else; nobody writes it (the server writes
+	it with ``ignore_permissions``)."""
 	user = user or frappe.session.user
 	if user == "Administrator":
 		return True
 	if ptype not in (None, "read"):
 		return False
-	owners = frappe.db.get_all(
-		user_agents.DOCTYPE, filters={"name": ("in", [doc.asker_agent or "", doc.asked_agent or ""])}, pluck="owner"
-	)  # system context: only a yes or no leaves this function
-	return doc.person == user or user in owners
+	return doc.person == user
 
 
 def delete_for_agent(agent: str) -> None:
@@ -523,4 +518,10 @@ def delete_for_agent(agent: str) -> None:
 		.run(as_dict=True)
 	)
 	for row in rows:
+		if row.asked_conversation:
+			# The chat stays marked (still read only); it is closed and its runtime session removed.
+			key = frappe.db.get_value(CONV, row.asked_conversation, "session_key")
+			frappe.db.set_value(CONV, row.asked_conversation, "status", "Archived", update_modified=False)
+			if key:
+				frappe.db.delete(user_agents.CHAT_SESSION, {"session_key": key})
 		frappe.delete_doc(ASK, row.name, ignore_permissions=True, force=True)
