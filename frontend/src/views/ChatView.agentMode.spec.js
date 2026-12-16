@@ -55,11 +55,10 @@ describe("ChatView agent mode", () => {
 		const body = source.slice(at, source.indexOf("function onCreateMacro"));
 		expect(body).toContain("`Message ${agentThread.agentName}`");
 		expect(body).toMatch(/agentMode\.value && agentThread\.agentName/);
-		// locked, chosen follow-up, booting, compacting and trigger building keep priority
+		// locked, booting, compacting and trigger building keep priority
 		const msg = body.indexOf("`Message ${agentThread.agentName}`");
 		for (const early of [
 			"agentLocked.value",
-			"chosenSuggestion.value",
 			"booting.value",
 			"compacting.value",
 			"triggerMode.value",

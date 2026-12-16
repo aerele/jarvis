@@ -1270,10 +1270,8 @@ function suggestionsFor(it) {
 	const s = it.msg.suggested_replies;
 	return s && Array.isArray(s.replies) && s.replies.length ? s : null;
 }
-// A tap ticks one (never sends) and locks the composer until it is sent or unticked
-// (SuggestedReplies emits "" then, or when it goes away). Send sends it through the same
-// recoverable path as a typed message, leaving the composer's text and Reply quote alone.
-const chosenSuggestion = ref("");
+// One tap sends the chip's text through the same recoverable path as a typed message,
+// leaving the composer's text and Reply quote alone.
 async function sendSuggestion(text) {
 	const cid = convId.value;
 	const generation = viewGeneration;
@@ -2261,13 +2259,12 @@ onUnmounted(() => {
 						</button>
 					</div>
 					<!-- the user's likely next messages, under the latest reply only
-					     (jarvis.chat.suggest_replies); a tap ticks one, Send sends it -->
+					     (jarvis.chat.suggest_replies); one tap sends it -->
 					<SuggestedReplies
 						v-if="suggestionsFor(it)"
 						:key="'sr-' + it.key"
 						:replies="suggestionsFor(it).replies"
 						:disabled="sending"
-						@pick="chosenSuggestion = $event"
 						@send="sendSuggestion"
 					/>
 					<ActionCard
@@ -2614,10 +2611,7 @@ onUnmounted(() => {
 		:sending="sending"
 		:attachments="attachments"
 		:mic-enabled="micEnabled"
-		:disabled="holdActive || !!chosenSuggestion"
-		:placeholder="
-			chosenSuggestion ? 'Send the chosen follow-up, or untick it to type' : undefined
-		"
+		:disabled="holdActive"
 		:extra-sendable="!!armedSkill"
 		:show-attach="false"
 		:auto-mode="!!conversation?.auto_mode"

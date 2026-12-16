@@ -1579,13 +1579,12 @@
 									/>
 								</div>
 								<!-- the user's likely next messages, under the latest reply only
-								     (jarvis.chat.suggest_replies); a tap ticks one, Send sends it -->
+								     (jarvis.chat.suggest_replies); one tap sends it -->
 								<SuggestedReplies
 									v-if="suggestionsFor(m)"
 									:key="'sr-' + m.name"
 									:replies="suggestionsFor(m).replies"
 									:disabled="busy"
-									@pick="chosenSuggestion = $event"
 									@send="sendSuggestion($event, m.name)"
 								/>
 								<!-- BASE-14: the agent made an offer (the server marked this reply):
@@ -2377,7 +2376,6 @@
 						:disabled="
 							holdActive ||
 							booting ||
-							!!chosenSuggestion ||
 							agentLocked ||
 							agentThread.practice ||
 							agentThread.sync === 'syncing'
@@ -6926,8 +6924,6 @@ const TRIGGER_PLACEHOLDER = "e.g. Warn me when a Sales Invoice over 1 lakh is su
 const composerPlaceholder = computed(() =>
 	agentLocked.value
 		? "You can no longer use this agent."
-		: chosenSuggestion.value
-		? "Send the chosen follow-up, or untick it to type"
 		: booting.value
 		? "Loading conversation…"
 		: compacting.value
@@ -7511,10 +7507,7 @@ function answerAsk(answer, messageId) {
 // next messages, stored on the reply and pushed over realtime (message:replies). Shown
 // under the LATEST finished reply only (_lastAssistant: none mid-turn), and not while
 // that reply already offers its own next step: a clarifying question (AskCard), a
-// confirmation card or an unsaved draft. A tap ticks one (never sends); its Send sends
-// it as the next message. While one is ticked the composer is locked, so exactly the
-// chosen text goes out (SuggestedReplies emits "" when it is unticked or goes away).
-const chosenSuggestion = ref("");
+// confirmation card or an unsaved draft. One tap sends that chip's text as the next message.
 function suggestionsFor(m) {
 	if (!suggestRepliesOn.value || !m || m !== _lastAssistant.value) return null;
 	const s = m.suggested_replies;
