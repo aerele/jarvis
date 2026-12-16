@@ -45,6 +45,11 @@ def delete_template(name: str, language: str) -> dict:
 	return _call("delete_template", name=name, language=language)
 
 
+def send_status(idempotency_key: str) -> dict:
+	"""What became of one send. Admin only reads it: this never sends."""
+	return _call("send_status", idempotency_key=idempotency_key)
+
+
 def send_template(**body) -> dict:
 	# The default timeout (150 s) leaves room for admin to upload a PDF to Meta first.
 	return _call("send_template", **body)
