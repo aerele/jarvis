@@ -44,3 +44,20 @@ class TestNewChatWarmup(FrappeTestCase):
 		# An entry older than the live-process window has lost its process: not counted.
 		cache.hset(ncw.ACTIVE_KEY, self.conv, 0)
 		self.assertFalse(ncw._at_cap())
+
+	def test_warm_leaves_the_chat_blank_but_never_drops_user_turns(self):
+		# Breaks if a warm-up tool row makes the chat look used (every New Chat then
+		# warms a fresh chat), or if cleanup deletes a turn the user already sent.
+		def tool_row(*_):
+			frappe.get_doc({"doctype": "Jarvis Chat Message", "conversation": self.conv, "role": "tool", "seq": 1, "content": "recall → completed"}).insert(ignore_permissions=True)
+			return True
+
+		w = ncw.Warmup(self.conv)
+		w._send_warm_turn = tool_row
+		w.warm("Administrator")
+		self.assertTrue(w._is_blank_chat())
+		self.assertEqual(w.state(), ncw.READY)
+
+		frappe.get_doc({"doctype": "Jarvis Chat Message", "conversation": self.conv, "role": "user", "seq": 2, "content": "hi"}).insert(ignore_permissions=True)
+		w.warm("Administrator")
+		self.assertEqual(frappe.db.count("Jarvis Chat Message", {"conversation": self.conv}), 2)
