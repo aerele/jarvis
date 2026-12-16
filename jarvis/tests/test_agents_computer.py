@@ -2868,6 +2868,12 @@ class TestPayApproval(_SignInBase):
 		self.assertTrue(self.ok(self.call("computer_act", self.key, action="click", ref="e2"))["ok"])
 		self.assertEqual(len(self.clicks()), 1)
 
+	def test_a_quote_in_the_name_does_not_hide_a_pay_button(self):
+		self.pool.page = {**self.CHECKOUT, "text": '[e9] button "Ok" Place order"'}
+		refused = self.ok(self.call("computer_act", self.key, action="click", ref="e9"))
+		self.assertEqual(refused["message"], computer.PAY_BUTTON_REFUSED)
+		self.assertEqual(self.clicks(), [])
+
 	def test_a_click_goes_on_when_the_name_cannot_be_read(self):
 		self.pool.page = {**self.CHECKOUT, "text": "no marks here"}
 		self.assertTrue(self.ok(self.call("computer_act", self.key, action="click", ref="e9"))["ok"])

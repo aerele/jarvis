@@ -2154,6 +2154,15 @@ def _ref_identity(text, ref: str) -> tuple[str, str] | None:
 	return None
 
 
+def _ref_line(text, ref: str) -> str:
+	"""The outline text after ``[ref]`` on its line, or ``""``."""
+	mark = f"[{ref}]"
+	for line in str(text or "").splitlines():
+		if mark in line:
+			return line.partition(mark)[2]
+	return ""
+
+
 def _path_key(url, host: str) -> str:
 	"""``https://host/path`` of a page address: query and fragment dropped."""
 	parts = urlsplit(str(url or ""))
@@ -2168,10 +2177,12 @@ def _pay_click_refusal(ctx, ref: str) -> dict | None:
 		row = _live(ctx.agent, ctx.person)
 		if not row:
 			return None
-		found = _ref_identity(_snapshot(row).get("text"), ref)
+		text = _snapshot(row).get("text")
+		found = _ref_identity(text, ref)
 	except Exception:
 		return None
-	if found and _looks_like_pay(found[1]):
+	# The whole line too, not only the parsed name: a name with a quote in it must not slip past.
+	if found and (_looks_like_pay(found[1]) or _looks_like_pay(_ref_line(text, ref))):
 		return {"done": False, "message": PAY_BUTTON_REFUSED}
 	return None
 
