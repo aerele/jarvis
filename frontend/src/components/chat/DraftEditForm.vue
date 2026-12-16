@@ -1094,7 +1094,31 @@ defineExpose({ parkedRegion });
 	max-width: 100%;
 	min-width: 0;
 }
-.jv-grid {
-	min-width: max-content;
+/* Column widths. An input's own default width (~170px) counted toward its column, so the first
+   column took the whole panel and pushed the rest off to the right. A cell's control now counts as
+   zero wide and fills whatever its column gets: # 44, links 136, every other column 76 or more,
+   the rest shared by content. A Payment Entry's six reference columns fit the 720px panel; the
+   box scrolls sideways only when a grid really has more. */
+.jv-draft-table .jv-grid td :deep(input),
+.jv-draft-table .jv-grid td :deep(select),
+.jv-draft-table .jv-grid td .jv-action-input {
+	width: 0;
+	min-width: 100%;
+	box-sizing: border-box;
+}
+.jv-draft-table .jv-grid td {
+	min-width: 76px;
+}
+.jv-draft-table .jv-grid td.jv-grid-wide,
+.jv-draft-table .jv-grid th.jv-grid-wide {
+	min-width: 136px;
+}
+.jv-draft-table .jv-grid td.jv-grid-lead,
+.jv-draft-table .jv-grid th.jv-grid-lead {
+	width: 44px;
+	max-width: 44px;
+}
+.jv-draft-table .jv-grid td.jv-grid-opencell {
+	min-width: 0;
 }
 </style>

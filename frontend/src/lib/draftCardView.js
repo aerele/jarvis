@@ -166,6 +166,23 @@ export const deskHref = (doctype, name) =>
 		name
 	)}`;
 
+// The currency a card writes its money in: the record's own (`draft.currency`), else one the record
+// itself holds, so the card keeps its symbol when it carries no default currency. A field that
+// names its own currency still wins (currencyOf).
+const HELD_CURRENCY = ["currency", "paid_to_account_currency", "paid_from_account_currency"];
+function cardCurrency(draft) {
+	const own = text(draft.currency);
+	if (own) return own;
+	const v = isObject(draft.values) ? draft.values : {};
+	const k = HELD_CURRENCY.find((x) => /^[A-Z]{3}$/.test(text(v[x])));
+	return k ? text(v[k]) : "";
+}
+// The currency one summary amount is written in: the amount field's own, else the card's.
+function amountCurrency(card, draft, key) {
+	const row = (Array.isArray(card.rows) ? card.rows : []).find((r) => r && text(r.fieldname) === key);
+	return currencyOf(row, isObject(draft.values) ? draft.values : {}, cardCurrency(draft));
+}
+
 // One key field. A row that names its field type (`fieldtype`, `options`, `fieldname`: the server
 // sends them with a draft's rows) is drawn as the field is: a Date as "16 Dec 2026", a Currency as
 // "₹ 76,000.00", a Link or Dynamic Link as a record link. Every other row is the server's text.
@@ -207,7 +224,7 @@ function rowsView(card) {
 		.filter(
 			(r) => text(r && r.value) !== "" && text(r.value) !== "-" && text(r && r.label) !== ""
 		)
-		.map((r) => fieldView(r, draft.values, text(draft.currency), refs));
+		.map((r) => fieldView(r, draft.values, cardCurrency(draft), refs));
 	const shown = all.slice(0, MAX_CARD_FIELDS);
 	// The date is a key field: if it is past the cut, it takes the last place.
 	const date = all.findIndex((r) => r.type === "Date");
@@ -226,7 +243,7 @@ function totalView(card) {
 	);
 	if (!row) return "";
 	const draft = draftOf(card);
-	return `Total ${fieldView(row, draft.values, text(draft.currency), {}).value}`;
+	return `Total ${fieldView(row, draft.values, cardCurrency(draft), {}).value}`;
 }
 
 const STATUS_LABEL = { changed: "Changed", new: "New" };
@@ -391,20 +408,6 @@ const firstOf = (values, keys) => {
 	return "";
 };
 
-// The currency a summary's amount is written in: the record's own (`draft.currency`), else the one
-// the amount's field names on this record (as the Review panel looks it up), else a currency the
-// record itself holds, so the line keeps its symbol when the card carries no default currency.
-const HELD_CURRENCY = ["currency", "paid_to_account_currency", "paid_from_account_currency"];
-function amountCurrency(card, draft, key) {
-	const own = text(draft.currency);
-	if (own) return own;
-	const v = isObject(draft.values) ? draft.values : {};
-	const row = (Array.isArray(card.rows) ? card.rows : []).find((r) => r && text(r.fieldname) === key);
-	const named = currencyOf(row, v, "");
-	if (named) return named;
-	return currencyOf({ currency_field: HELD_CURRENCY.find((k) => /^[A-Z]{3}$/.test(text(v[k]))) }, v, "");
-}
-
 function paymentSummary(card, draft, v) {
 	const type = text(v.payment_type);
 	const key = firstOf(v, ["paid_amount", "received_amount"]);
@@ -514,7 +517,7 @@ function build(card, ctx) {
 	const state = stateOf(ctx);
 	const tables = (Array.isArray(card.tables) ? card.tables : [])
 		.filter(isObject)
-		.map((t) => tableView(t, ctx.surface, text(draft.currency)));
+		.map((t) => tableView(t, ctx.surface, cardCurrency(draft)));
 	const ready = state === "S1" || state === "S2";
 	return {
 		...EMPTY,
