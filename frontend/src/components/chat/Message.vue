@@ -502,6 +502,20 @@ const quoted = computed(() =>
 .jv-umsg .jv-msgbar:focus-within {
 	opacity: 1;
 }
+/* A user message's hover row overlays the gap under the bubble instead of taking height, so the
+   reply below sits 16px under the message (12-16 R2). Hidden, it ignores the pointer. */
+.jv-umsg {
+	position: relative;
+}
+.jv-umsg > .jv-msgbar {
+	position: absolute;
+	top: 100%;
+	right: 0;
+	z-index: 1;
+}
+.jv-umsg:not(:hover) > .jv-msgbar:not(:focus-within) {
+	pointer-events: none;
+}
 .jv-msgtime {
 	font-size: 11.5px;
 	color: var(--text-3);

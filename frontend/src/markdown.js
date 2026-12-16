@@ -16,6 +16,23 @@ function esc(s) {
 // so the href percent-encodes them while the visible text stays exactly what
 // the agent wrote.
 const APP_PATH_RE = /^\/app\/\S[^\n]*$/;
+const EMAIL_RE = /^[^\s@<>()=;"'`]+@[^\s@<>()=;"'`]+\.[A-Za-z]{2,}$/;
+// Backtick text that is really code: brackets, operators, quotes, a dotted or
+// snake_case field path, a path, or spaces around an operator. Anything else
+// (a record id, an account or party name) is a name, not code.
+const CODE_CHARS_RE = /[=(){}\[\]<>;"'`\\]/;
+const CODE_PATH_RE = /\w\.\w|[a-z]_[a-z]|^[/~$@#]|\/\/|^-/;
+const CODE_SPACED_OP_RE = /\s[-+*/%!|&^~?:,]+\s|\s[-+*/%!|&^~?:]+\S|\S[+*/%!|&^~?]+\s/;
+// Set by renderMarkdown for the duration of one render; off for wiki, notes, etc.
+let nameMode = false;
+function isNameText(text) {
+	if (!nameMode) return false;
+	if (!text || text.length > 80 || text.includes("\n")) return false;
+	if (CODE_CHARS_RE.test(text) || CODE_PATH_RE.test(text) || CODE_SPACED_OP_RE.test(text)) {
+		return false;
+	}
+	return true;
+}
 
 function appPathHref(path) {
 	return path.replace(/ /g, "%20");
@@ -118,9 +135,15 @@ function inline(s) {
 			// literal code span; arbitrary code is never auto-linked.
 			const raw = codes[Number(codeIdx)];
 			const trimmed = raw.trim();
-			return !inAnchor && APP_PATH_RE.test(trimmed)
-				? appPathLink(trimmed)
-				: `<code class="jv-md-code">${esc(raw)}</code>`;
+			if (!inAnchor && APP_PATH_RE.test(trimmed)) return appPathLink(trimmed);
+			if (!inAnchor && nameMode && EMAIL_RE.test(trimmed)) return esc(trimmed);
+			// A record id or party name: no code chip. ChatView's linkifyDocs turns
+			// it into the record link when this reply's tool results name it;
+			// otherwise it stays plain text.
+			if (!inAnchor && isNameText(trimmed)) {
+				return `<span class="jv-md-name">${esc(trimmed)}</span>`;
+			}
+			return `<code class="jv-md-code">${esc(raw)}</code>`;
 		}
 	);
 	return t;
@@ -289,7 +312,18 @@ const CODE_COPY_BUTTON =
 
 // ``opts.copyCode``: give every fenced code block (not a mermaid diagram) a copy
 // button. Off by default, so a view that does not handle its click shows none.
+// ``opts.recordNames`` (chat only): inline code that is a bare record or party
+// name loses its code chip (see isNameText); the chat view links the known ones.
 export function renderMarkdown(src, opts = {}) {
+	const prev = nameMode;
+	nameMode = !!opts.recordNames;
+	try {
+		return renderMarkdownBody(src, opts);
+	} finally {
+		nameMode = prev;
+	}
+}
+function renderMarkdownBody(src, opts) {
 	if (!src) return "";
 	const lines = String(src).replace(/\r\n/g, "\n").split("\n");
 	const out = [];
