@@ -66,6 +66,23 @@ vi.mock("@/components/learning/AppLearningCard.vue", () => ({
 		methods: { reload() {} },
 	},
 }));
+vi.mock("@/components/learning/SkillCandidates.vue", () => ({
+	default: {
+		props: ["history"],
+		template: "<section class='skill-candidates'>Skill candidates list</section>",
+	},
+}));
+vi.mock("@/components/learning/AutofillList.vue", () => ({
+	default: {
+		template: "<section class='autofill-list'>Autofill list</section>",
+	},
+}));
+vi.mock("./SyncPill.vue", () => ({
+	default: {
+		template: "<div class='sync-pill' />",
+		methods: { checkNow() {} },
+	},
+}));
 vi.mock("@/utils/datetime", () => ({ timeAgo: () => "1 day ago", exactDate: (d) => String(d) }));
 vi.mock("@/branding", () => ({ brand: { agentName: "Jarvis" } }));
 vi.mock("@/lib/errors", () => ({ errHtml: (e) => String(e) }));
@@ -119,13 +136,13 @@ describe("AnalysisTab", () => {
 		});
 		const w = mount(AnalysisTab);
 		await flushPromises();
-		await btn(w, "Show").trigger("click");
+		await btn(w, "Past runs").trigger("click");
 		await flushPromises();
 		expect(api.listLearningRuns).toHaveBeenCalled();
 		expect(w.text()).toContain("Site data");
 		expect(w.text()).toContain("Scheduled");
 		expect(w.text()).toContain("12");
-		await btn(w, "Hide").trigger("click");
+		await btn(w, "Back to settings").trigger("click");
 		expect(w.text()).not.toContain("Site data");
 	});
 
@@ -168,5 +185,24 @@ describe("AnalysisTab", () => {
 		await btn(w, "How it works").trigger("click");
 		expect(w.text()).toContain("How Behavioural Learning works");
 		expect(w.text()).toContain("Where findings go");
+	});
+
+	it("switches between Settings, Skill candidates, and Auto-filling", async () => {
+		const w = mount(AnalysisTab);
+		await flushPromises();
+		await btn(w, "Skill candidates").trigger("click");
+		expect(w.find(".skill-candidates").exists()).toBe(true);
+		expect(btn(w, "History")).toBeTruthy();
+		await btn(w, "Auto-filling").trigger("click");
+		expect(w.find(".autofill-list").exists()).toBe(true);
+	});
+
+	it("non-admin reviewers land on Skill candidates without Settings or Run analysis", async () => {
+		const w = mount(AnalysisTab, { props: { canAdmin: false } });
+		await flushPromises();
+		expect(w.find(".skill-candidates").exists()).toBe(true);
+		expect(btn(w, "Settings")).toBeFalsy();
+		expect(btn(w, "Run analysis now")).toBeFalsy();
+		expect(api.getLearningStatus).not.toHaveBeenCalled();
 	});
 });
