@@ -1647,11 +1647,13 @@ class TestWhereThingsAreAndResearch(AbilityCase):
 		):
 			self.assertIn("To research, open " + want, self.text(search=site))
 
-	def test_logins_codes_and_payments_still_need_the_person_and_erp_data_stays_out(self):
+	def test_codes_and_card_numbers_need_the_person_payments_use_the_pay_card_and_erp_data_stays_out(self):
 		text = self.text()
 		self.assertIn("Type ERP data into a site only when asked.", text)
 		self.assertIn("Never ask for a password", text)
-		self.assertIn("needs the person to take control", text)
+		self.assertIn("Card numbers, CVV and one-time codes need the person to take control", text)
+		self.assertIn("use the pay action", text)
+		self.assertNotIn("a payment needs the person", text)
 		self.assertIn(agent_persona.ATTACH, text)
 
 	def test_a_list_of_sites_says_so_and_can_ask_for_any_public_site_on_a_card(self):

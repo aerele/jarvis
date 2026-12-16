@@ -2138,8 +2138,8 @@ def _snapshot(row) -> dict:
 
 
 def _ref_identity(text, ref: str) -> tuple[str, str] | None:
-	"""``(role, name)`` of the element ``[ref]`` in an outline, lower-cased with spaces
-	collapsed, or None when the ref is not there. The role is the word before the mark (when
+	"""``(role, name)`` of the element ``[ref]`` in an outline (the role lower-cased, the name
+	as shown with spaces collapsed), or None when the ref is not there. The role is the word before the mark (when
 	the outline has one), the name the text after it on that line."""
 	mark = f"[{ref}]"
 	for line in str(text or "").splitlines():
@@ -2148,7 +2148,7 @@ def _ref_identity(text, ref: str) -> tuple[str, str] | None:
 		before, _sep, after = line.partition(mark)
 		words = re.findall(r"[A-Za-z]+", before)
 		role = words[-1].lower() if words else ""
-		name = " ".join(after.strip().strip("\"'").split()).lower()
+		name = " ".join(after.strip().strip("\"'").split())
 		return role, name
 	return None
 

@@ -2817,7 +2817,7 @@ class TestPayApproval(_SignInBase):
 	CHECKOUT = {
 		"url": "https://example.com/checkout?x=1",
 		"title": "Checkout",
-		"text": "[e2] button Add to cart\n[e9] button Place order\n[e4] link Help",
+		"text": "[e2] Add to cart\n[e9] Place order\n[e4] Help",
 	}
 
 	def setUp(self):
@@ -2879,7 +2879,7 @@ class TestPayApproval(_SignInBase):
 		card = computer.pay_card(sealed)
 		self.assertEqual(
 			(card["kind"], card["headline"], card["host"], card["button"], card["page_title_untrusted"]),
-			("pay_approval", "Approve payment", "example.com", "place order", "Example"),
+			("pay_approval", "Approve payment", "example.com", "Place order", "Example"),
 		)
 		self.assertEqual(card["agent_says"], "2 items from example.com, Rs 1")
 		self.assertNotIn("warning", card)
@@ -2936,13 +2936,13 @@ class TestPayApproval(_SignInBase):
 
 	def test_a_changed_page_button_host_or_box_refuses_and_says_why(self):
 		_token, sealed, _p = self.park_pay()
-		for change in ({"ref": "e1"}, {"amount": "Rs 1.00"}, {"host": "evil.test"}, {"seal": "0" * 64}, {"target": "button|pay"}):
+		for change in ({"ref": "e1"}, {"amount": "Rs 1.00"}, {"host": "evil.test"}, {"seal": "0" * 64}, {"target": "|pay"}):
 			with self.subTest(change=change):
 				self.assertFalse(self.run_sealed(sealed, **change).get("clicked"))
 		self.assertEqual(self.clicks(), [])
 		self.pool.page = {**self.CHECKOUT, "url": "https://example.com/other"}
 		self.assertEqual(self.run_sealed(sealed)["message"], computer.PAY_PAGE_CHANGED)
-		self.pool.page = {**self.CHECKOUT, "text": "[e9] button Cancel order"}
+		self.pool.page = {**self.CHECKOUT, "text": "[e9] Cancel order"}
 		self.assertEqual(self.run_sealed(sealed)["message"], computer.PAY_PAGE_CHANGED)
 		self.pool.page = dict(self.CHECKOUT)
 		self.pool.page_url = "https://evil.test/"
