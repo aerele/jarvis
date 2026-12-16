@@ -163,6 +163,18 @@ class TestAgentActivity(_Runner):
 		plain = [r for r in rows if r["record"]["doctype"] == "ToDo"]
 		self.assertEqual(plain[0]["record"]["title"], "")
 
+	def test_a_comment_row_shows_the_record_it_is_on(self):
+		# Catches an activity row that says only "Comment" and not what was commented on.
+		note = frappe.get_doc({"doctype": "Note", "title": "Call Ravi", "public": 1}).insert()
+		comment = note.add_comment("Comment", "sent the quote")
+		with agent_audit.agent_scope(self.agent.name):
+			agent_audit.record_write(
+				actor=OWNER, tool="create_doc", args={"doctype": "Comment", "name": comment.name},
+				result=None, outcome="applied", provenance="chat",
+			)
+		rows = [r for r in self.activity()["rows"] if r["tool"] == "create_doc"]
+		self.assertEqual(rows[0]["record"], {"doctype": "Note", "name": note.name, "title": "Call Ravi"})
+
 	def test_the_owner_does_not_see_the_title_of_another_persons_routine(self):
 		"""Security review finding 7: a shared person's routine is private to them."""
 		run = self.run_now(self.auto_routine())

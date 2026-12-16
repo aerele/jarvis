@@ -262,6 +262,18 @@ class TestGateHard(CreationCase):
 		self.assertEqual(len(result["info"]), 1)
 
 
+class TestAvatarColor(CreationCase):
+	def test_a_color_name_is_refused_when_answered_not_later_at_create(self):
+		# Catches "blue" passing the answer step and the gate, then failing create.
+		setup, _part = self.ready_setup()
+		with _as(OWNER):
+			with self.assertRaises(frappe.ValidationError):
+				engine.answer(setup.name, {"avatar_color": "blue"})
+			engine.answer(setup.name, {"avatar_color": "#2f80ed"})
+		identity = json.loads(frappe.db.get_value(SETUP, setup.name, "identity_json"))
+		self.assertEqual(identity["avatar_color"], "#2f80ed")
+
+
 class TestPlan(CreationCase):
 	def test_plan_only_for_a_part_the_agent_prepares(self):
 		"""A chat-only part must get no routine, a preparing one exactly one."""

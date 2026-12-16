@@ -213,7 +213,7 @@ def list_agent_activity(agent: str, start: int | str = 0, page_length: int | str
 	scope = _activity_scope(agent, user)
 	start = max(cint(start), 0)
 	size = min(max(cint(page_length) or DEFAULT_PAGE, 1), MAX_PAGE)
-	rows = _activity_rows(agent, user if scope == "mine" else None, start, size + 1)
+	rows = _comments_on_their_records(_activity_rows(agent, user if scope == "mine" else None, start, size + 1))
 	admin = has_jarvis_admin_access(user)
 	titles = _record_titles(rows[:size])
 	return _ok(
@@ -278,6 +278,27 @@ def _activity_rows(agent: str, only_actor: str | None, start: int, limit: int) -
 	if only_actor:
 		query = query.where(aw.actor == only_actor)
 	return query.run(as_dict=True)
+
+
+def _comments_on_their_records(rows: list) -> list:
+	"""A created Comment shows the record it is on. One read for the page's comments. Jarvis
+	users have no read right on Comment itself, so this is a system read of two link fields;
+	what the viewer sees of the target is still decided by ``_may_read`` and ``_record_titles``."""
+	names = {r.ref_name for r in rows if r.ref_doctype == "Comment" and r.ref_name}
+	if not names:
+		return rows
+	on = {
+		c.name: c
+		for c in frappe.get_all(  # system context: see the docstring
+			"Comment", filters={"name": ["in", list(names)]}, fields=["name", "reference_doctype", "reference_name"]
+		)
+		if c.reference_doctype and c.reference_name
+	}
+	for r in rows:
+		target = on.get(r.ref_name) if r.ref_doctype == "Comment" else None
+		if target:
+			r.ref_doctype, r.ref_name = target.reference_doctype, target.reference_name
+	return rows
 
 
 def _record_titles(rows: list) -> dict:
