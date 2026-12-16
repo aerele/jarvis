@@ -2187,11 +2187,14 @@ def _pay_click_refusal(ctx, ref: str) -> dict | None:
 		row = _live(ctx.agent, ctx.person)
 		if not row:
 			return None
-		lines = _ref_lines(_snapshot(row).get("text"), ref)
+		text = str(_snapshot(row).get("text") or "")
 	except Exception:
 		return None
-	# Every line that carries the mark, whole: a quote in a name or a second mark must not hide it.
-	if any(_looks_like_pay(line) for line in lines):
+	# Fail closed: the text after EVERY ``[ref]`` anywhere, to the end of its line. A quote in a
+	# name, a second mark or a mark not at the line start must not hide a pay button.
+	mark = f"[{ref}]"
+	tails = [line.split(mark, 1)[1] for line in text.splitlines() if mark in line]
+	if any(_looks_like_pay(tail) for tail in tails):
 		return {"done": False, "message": PAY_BUTTON_REFUSED}
 	return None
 

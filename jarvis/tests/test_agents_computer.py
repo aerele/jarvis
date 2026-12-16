@@ -2886,6 +2886,12 @@ class TestPayApproval(_SignInBase):
 		self.assertEqual(refused["message"], computer.PAY_BUTTON_REFUSED)
 		self.assertEqual(self.clicks(), [])
 
+	def test_a_mark_after_other_text_is_still_checked(self):
+		self.pool.page = {**self.CHECKOUT, "text": '- item [e9] button "Place order"'}
+		refused = self.ok(self.call("computer_act", self.key, action="click", ref="e9"))
+		self.assertEqual(refused["message"], computer.PAY_BUTTON_REFUSED)
+		self.assertEqual(self.clicks(), [])
+
 	def test_a_click_goes_on_when_the_name_cannot_be_read(self):
 		self.pool.page = {**self.CHECKOUT, "text": "no marks here"}
 		self.assertTrue(self.ok(self.call("computer_act", self.key, action="click", ref="e9"))["ok"])
