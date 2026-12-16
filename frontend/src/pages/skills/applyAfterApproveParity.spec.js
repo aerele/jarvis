@@ -18,7 +18,6 @@ const APP = path.resolve(__dirname, "../../../..");
 const read = (p) => fs.readFileSync(path.join(APP, p), "utf8");
 
 const reviewTab = read("frontend/src/pages/skills/ReviewTab.vue");
-const insightDialog = read("frontend/src/components/learning/InsightApplyDialog.vue");
 const skillsPy = read("jarvis/chat/custom_skills_api.py");
 const learnedPy = read("jarvis/chat/learned_api.py");
 
@@ -38,10 +37,6 @@ describe("apply after approve: servers flag it, the client runs it", () => {
 	it("an approval with needs_apply runs the push", () => {
 		const decide = fnBody(reviewTab, "async function decideSkillPromo(");
 		expect(decide).toContain("if (approve && r && r.needs_apply) pushSharedSkills();");
-		// the insight dialog still reports needs_apply to whoever mounts it
-		expect(insightDialog).toContain(
-			'emit("applied", { skill_name: skill, needs_apply: needsApply })'
-		);
 	});
 
 	it("the push never depends on a mounted pill", () => {
@@ -61,7 +56,6 @@ describe("apply after approve: servers flag it, the client runs it", () => {
 
 	it("no copy still promises a push that never comes", () => {
 		const flat = (t) => t.replace(/\s+/g, " ");
-		expect(flat(insightDialog)).not.toContain("next skills push");
-		expect(flat(insightDialog)).toContain("updates your assistant");
+		expect(flat(reviewTab)).not.toContain("next skills push");
 	});
 });

@@ -21,7 +21,9 @@
 				SKILL_VIEWS.includes(activeTab)
 					? 'skills'
 					: WIKI_VIEWS.includes(activeTab)
-					? 'wiki'
+					? personaliseAllowed
+						? 'wiki'
+						: 'skills'
 					: activeTab
 			"
 			@update:model-value="setTab"
