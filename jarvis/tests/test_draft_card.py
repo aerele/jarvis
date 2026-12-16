@@ -808,6 +808,29 @@ if FrappeTestCase is not None:
 			}
 			self._same("create-with-table", _park_card("create_doc", args, would, True))
 
+		def test_draft_rows_name_a_date_and_a_link(self):
+			"""A draft's Date and Link rows say which field they are (the SPA draws a date as
+			"16 Dec 2026" and a link as a record link); a text row stays {label, value}."""
+			values = {"description": "Call", "date": "2026-12-16", "allocated_to": "Administrator"}
+			card = _park_card("create_doc", {"doctype": "ToDo", "values": values}, dict(values), True)
+			rows = {r["label"]: r for r in card["rows"]}
+			self.assertEqual(
+				rows["Due Date"],
+				{
+					"label": "Due Date",
+					"value": rows["Due Date"]["value"],
+					"fieldname": "date",
+					"fieldtype": "Date",
+					"options": "",
+				},
+			)
+			self.assertEqual(
+				(rows["Allocated To"]["fieldtype"], rows["Allocated To"]["options"]), ("Link", "User")
+			)
+			self.assertEqual(set(rows["Description"]), {"label", "value"})
+			plain = _park_card("create_doc", {"doctype": "ToDo", "values": values}, dict(values), False)
+			self.assertNotIn("fieldtype", plain["rows"][0])
+
 		def test_update_diff(self):
 			"""A ToDo status change; the record's name is replaced by the fixture's TD-0001."""
 			todo = frappe.get_doc(

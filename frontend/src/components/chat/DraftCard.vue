@@ -1,33 +1,36 @@
 <script setup>
 // The one card both apps draw for a draft the server has stored. It only draws
-// draftCardView(card, ctx): no API calls, no router, no store. The host maps the four events.
+// draftCardView(card, ctx): no API calls, no router, no store. The host maps the three events:
+// create (also "Save changes"), review (the one panel that shows the draft and edits it) and cancel.
 //
 // ROUTING: hosts must check `view.state === "S11"` (or `useLegacyCard`, or isSensitiveCard)
 // and mount their existing PendingCard for a sensitive card instead. This component draws no
 // button for it, so a host that mounts it by mistake cannot confirm a change blind.
 //
-// Plain elements and its own --dc-* tokens, so it needs nothing from either app's stylesheet.
-// frappe-ui is not used because the phone app's Tailwind config deliberately has no frappe-ui
-// content glob (its components would render unstyled there), and both existing draft cards and
-// ExportCard use plain buttons. Swapping in frappe-ui Button belongs with the Phase 2 form work.
+// Real frappe-ui Badge and Button (the phone's Tailwind config scans the frappe-ui files it imports,
+// see pwa/tailwind.config.js). The rest is plain elements with its own --dc-* tokens, so the card
+// needs nothing else from either app's stylesheet.
 import { computed } from "vue";
+import { Badge, Button } from "frappe-ui";
 import { draftCardView } from "../../lib/draftCardView.js";
 
 const props = defineProps({
 	card: { type: Object, required: true },
 	ctx: { type: Object, default: () => ({}) },
 });
-const emit = defineEmits(["create", "preview", "edit", "cancel"]);
+const emit = defineEmits(["create", "review", "cancel"]);
 
 const view = computed(() => draftCardView(props.card, props.ctx));
 // "Save changes" is the primary of an update: the host confirms it exactly like Create.
 const EVENT = {
 	create: "create",
 	save: "create",
-	preview: "preview",
-	edit: "edit",
+	review: "review",
 	cancel: "cancel",
 };
+const phone = computed(() => props.ctx.surface === "phone");
+// primary: solid; Review: subtle; Cancel: ghost
+const variantOf = (b) => (b.primary ? "solid" : b.id === "cancel" ? "ghost" : "subtle");
 
 // "+N more" rows and "N more columns" under a table.
 function notes(t) {
@@ -54,21 +57,38 @@ function press(button) {
 		<template v-else>
 			<header class="dc-head">
 				<h3 class="dc-title">{{ view.title }}</h3>
-				<!-- A DocType made on this site. Plain span: this card is shared with the phone app,
-				     which has no frappe-ui (see the note at the top), so it copies .dc-tag. -->
-				<span v-if="view.custom" class="dc-tag dc-custom" data-custom>Custom</span>
-				<span v-if="view.tag" class="dc-tag">{{ view.tag }}</span>
+				<Badge v-if="view.badge" theme="gray" variant="subtle" :label="view.badge" />
+				<!-- A DocType made on this site. -->
+				<Badge v-if="view.custom" data-custom theme="gray" variant="outline" label="Custom" />
+				<Badge v-if="view.tag" theme="gray" variant="outline" :label="view.tag" />
 				<!-- A card in a stack: the number a typed "confirm N" selects it by. -->
-				<span v-if="view.number" class="dc-tag dc-num">{{ view.number }}</span>
+				<Badge
+					v-if="view.number"
+					class="dc-num"
+					theme="gray"
+					variant="outline"
+					:label="view.number"
+				/>
 			</header>
-			<p v-if="view.summary" class="dc-summary">{{ view.summary }}</p>
+			<div class="dc-body">
+				<p v-if="view.summary" class="dc-summary">{{ view.summary }}</p>
 
-			<dl v-if="view.rows.length" class="dc-fields">
-				<div v-for="(r, i) in view.rows" :key="'r' + i" class="dc-field">
-					<dt>{{ r.label }}</dt>
-					<dd>{{ r.value }}</dd>
-				</div>
-			</dl>
+				<dl v-if="view.rows.length" class="dc-fields">
+					<div v-for="(r, i) in view.rows" :key="'r' + i" class="dc-field">
+						<dt>{{ r.label }}</dt>
+						<dd>
+							<a
+								v-if="r.href"
+								:href="r.href"
+								target="_blank"
+								rel="noopener"
+								class="dc-link"
+								>{{ r.value }}</a
+							>
+							<template v-else>{{ r.value }}</template>
+						</dd>
+					</div>
+				</dl>
 
 			<ul v-if="view.diff.length" class="dc-diff" aria-label="Changes">
 				<li v-for="(d, i) in view.diff" :key="'d' + i">
@@ -248,33 +268,44 @@ function press(button) {
 						</tbody>
 					</table>
 				</div>
-				<p v-if="notes(t)" class="dc-more">{{ notes(t) }}</p>
+				<p v-if="notes(t) && !t.showAll" class="dc-more">{{ notes(t) }}</p>
+				<!-- More rows than the card draws: "Show all 10 items" opens Review; the total is the
+				     server's number, never added up here. -->
+				<div v-if="t.showAll" class="dc-showall">
+					<Button
+						variant="ghost"
+						size="sm"
+						:label="t.showAll"
+						@click="emit('review')"
+					/>
+					<span v-if="view.total" class="dc-total">{{ view.total }}</span>
+				</div>
 			</div>
 
 			<p v-if="view.ignoredNote" class="dc-note">{{ view.ignoredNote }}</p>
 			<p v-if="view.warning" class="dc-note dc-warning" role="note">{{ view.warning }}</p>
+			</div>
 		</template>
 
 		<div v-if="view.buttons.length" class="dc-buttons">
-			<button
+			<Button
 				v-for="b in view.buttons"
 				:key="b.id"
-				type="button"
-				class="dc-btn"
-				:class="{ 'dc-primary': b.primary, 'dc-loading': b.loading }"
+				:variant="variantOf(b)"
+				:size="phone ? 'lg' : 'sm'"
+				:label="b.label"
 				:disabled="b.disabled"
+				:loading="b.loading"
 				:aria-busy="b.loading ? 'true' : undefined"
 				@click="press(b)"
-			>
-				<span v-if="b.loading" class="dc-spin" aria-hidden="true"></span>
-				<span class="dc-label">{{ b.label }}</span>
-			</button>
+			/>
+			<span v-if="!view.footer && view.hint" class="dc-hint">{{ view.hint }}</span>
 		</div>
 		<!-- Always one line tall, so the card does not change height between states. The live
 		     region is always in the DOM; only its text changes, so it is announced. -->
 		<p v-if="!view.useLegacyCard" class="dc-foot">
 			<span aria-live="polite">{{ view.footer }}</span>
-			<template v-if="!view.footer">{{ view.hint || "\u00a0" }}</template>
+			<template v-if="!view.footer && !view.buttons.length">{{ view.hint || "\u00a0" }}</template>
 		</p>
 	</section>
 </template>
@@ -285,16 +316,16 @@ function press(button) {
 .dc {
 	--dc-bg: var(--surface, var(--card, #ffffff));
 	--dc-bg-soft: var(--surface-1, var(--card2, #f7f7f8));
+	/* The grey band of the header: the shade of the chat table's header row. */
+	--dc-band: color-mix(in srgb, var(--surface-2, var(--card2, #f1f1f3)) 50%, var(--dc-bg));
 	--dc-border: var(--border-2, var(--border2, #e2e2e6));
 	--dc-text: var(--text, var(--ink9, #171717));
 	--dc-muted: var(--text-2, var(--ink7, #4a4a4f));
-	--dc-primary-bg: var(--cta, var(--inv-bg, #171717));
-	--dc-primary-fg: var(--cta-fg, var(--inv-ink, #ffffff));
+	--dc-link: var(--cta, var(--accent-solid, #171717));
 	--dc-focus: var(--link, var(--accent, #2563eb));
 	--dc-warn: var(--amber, #d97706);
 
 	margin: 12px 0;
-	padding: 14px;
 	border: 1px solid var(--dc-border);
 	border-radius: 14px;
 	background: var(--dc-bg);
@@ -302,7 +333,11 @@ function press(button) {
 	font-size: 14px;
 	line-height: 1.45;
 	overflow-wrap: anywhere;
+	overflow: hidden;
 	min-width: 0;
+}
+.dc-body {
+	padding: 12px 14px 4px;
 }
 .dc-warning {
 	color: color-mix(in srgb, var(--dc-warn) 70%, var(--dc-text));
@@ -311,6 +346,9 @@ function press(button) {
 	display: flex;
 	align-items: center;
 	gap: 8px;
+	padding: 10px 14px;
+	background: var(--dc-band);
+	border-bottom: 1px solid var(--dc-border);
 }
 .dc-title {
 	margin: 0;
@@ -318,29 +356,17 @@ function press(button) {
 	font-weight: 600;
 	min-width: 0;
 }
-.dc-tag {
-	flex: 0 0 auto;
-	font-size: 11.5px;
-	padding: 1px 8px;
-	border: 1px solid var(--dc-border);
-	border-radius: 999px;
-	background: var(--dc-bg-soft);
-	color: var(--dc-muted);
-}
-.dc-custom {
-	border-color: transparent;
-}
 .dc-num {
 	margin-left: auto;
-	font-weight: 600;
 	white-space: nowrap;
 }
-.dc-summary,
-.dc-message {
-	margin: 2px 0 0;
+.dc-summary {
+	margin: 0;
 	color: var(--dc-muted);
 }
 .dc-message {
+	margin: 0;
+	padding: 14px;
 	color: var(--dc-text);
 }
 .dc-field dd,
@@ -351,19 +377,30 @@ function press(button) {
 }
 .dc-fields {
 	display: grid;
-	gap: 6px;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 10px 20px;
 	margin: 12px 0 0;
 }
 .dc-field {
-	display: grid;
-	grid-template-columns: minmax(80px, 32%) minmax(0, 1fr);
-	gap: 10px;
+	min-width: 0;
 }
 .dc-field dt {
+	font-size: 12px;
 	color: var(--dc-muted);
 }
 .dc-field dd {
-	margin: 0;
+	margin: 1px 0 0;
+	font-size: 14px;
+}
+/* One record-link style (the same as a record link in a reply). */
+.dc-link {
+	color: var(--dc-link);
+	font-weight: 500;
+	text-decoration: none;
+	border-bottom: 1px dashed color-mix(in srgb, var(--dc-link) 40%, transparent);
+}
+.dc-link:hover {
+	border-bottom-color: var(--dc-link);
 }
 .dc-diff {
 	list-style: none;
@@ -526,138 +563,51 @@ function press(button) {
 .dc-buttons {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 8px;
-	margin-top: 14px;
-}
-.dc-btn {
-	font: inherit;
-	font-size: 13px;
-	font-weight: 500;
-	display: inline-flex;
 	align-items: center;
-	justify-content: center;
-	gap: 6px;
-	height: 28px;
-	padding: 0 10px;
-	line-height: 1;
-	white-space: nowrap;
-	flex: 0 0 auto;
-	border-radius: 8px;
-	border: 1px solid var(--dc-border);
-	background: var(--dc-bg-soft);
-	color: var(--dc-text);
-	cursor: pointer;
-	position: relative;
+	gap: 8px;
+	padding: 12px 14px 0;
 }
-.dc-primary {
-	background: var(--dc-primary-bg);
-	color: var(--dc-primary-fg);
-	border-color: var(--dc-primary-bg);
-	font-weight: 500;
+.dc-hint {
+	margin-left: auto;
+	font-size: 12.5px;
+	color: var(--dc-muted);
 }
-.dc-btn:hover:not(:disabled) {
-	background: color-mix(in srgb, var(--dc-text) 8%, var(--dc-bg-soft));
+.dc-showall {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 4px 0 0;
 }
-.dc-primary:hover:not(:disabled) {
-	background: color-mix(in srgb, var(--dc-text) 12%, var(--dc-primary-bg));
-}
-.dc-btn:disabled {
-	opacity: 0.55;
-	cursor: not-allowed;
-}
-.dc-btn.dc-loading:disabled {
-	cursor: progress;
-}
-.dc-btn:focus-visible {
-	outline: 2px solid var(--dc-focus);
-	outline-offset: 2px;
-}
-.dc-spin {
-	position: absolute;
-	width: 12px;
-	height: 12px;
-	border: 2px solid currentColor;
-	border-right-color: transparent;
-	border-radius: 50%;
-	animation: dc-spin 0.8s linear infinite;
-}
-/* The spinner sits over the label, which stays in the layout (hidden) so the button keeps its width. */
-.dc-loading .dc-label {
-	opacity: 0;
-}
-@keyframes dc-spin {
-	to {
-		transform: rotate(360deg);
-	}
-}
-@media (prefers-reduced-motion: reduce) {
-	.dc-spin {
-		animation-duration: 2.4s;
-	}
+.dc-total {
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
 }
 .dc-foot {
-	margin: 8px 0 0;
-	min-height: 1.45em;
+	margin: 0;
+	padding: 6px 14px 10px;
+	min-height: 2em;
 	font-size: 12.5px;
 	color: var(--dc-muted);
 }
 @media (max-width: 420px) {
-	.dc-field {
-		grid-template-columns: minmax(0, 1fr);
-		gap: 0;
-	}
-}
-/* The phone app always gets touch-size buttons, whatever the screen width. */
-.dc-phone .dc-primary {
-	font-weight: 600;
-}
-.dc-phone .dc-btn {
-	flex: 1 1 auto;
-	height: auto;
-	min-height: 40px;
-	padding: 6px 14px;
-}
-/* ---- the phone's buttons and tables (appended; everything is behind .dc-phone) ---------------------
-   The four buttons share ONE row, evenly (each its words plus an equal share of what is left), while
-   the card is wide enough for them; narrower, they sit two and two. Never one button alone on a line:
-   the old wrap left "Cancel" full width under three others for an update ("Save changes" is the long
-   word) and not for a create. The card is its own container, so this follows the card's width. */
-.dc-phone {
-	container-type: inline-size;
-	--dc-shade: color-mix(in srgb, var(--dc-text) 20%, transparent);
-}
-.dc-phone .dc-buttons {
-	flex-wrap: nowrap;
-	gap: 8px;
-}
-.dc-phone .dc-btn {
-	flex: 1 1 auto;
-	min-width: 0;
-	padding: 6px 8px;
-}
-@container (max-width: 319px) {
-	.dc-phone .dc-buttons {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-	}
-	.dc-phone .dc-btn:only-child {
-		grid-column: 1 / -1;
-	}
-}
-/* Exactly THREE buttons (e.g. Save changes, Cancel, Discard, or a create's Create, Edit, Discard)
-   never leave one alone under two: three equal columns while the card is wide enough, else one
-   column of three. Two and four are as above. */
-.dc-phone .dc-buttons:has(> .dc-btn:nth-child(3):last-child) {
-	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-@container (max-width: 359px) {
-	.dc-phone .dc-buttons:has(> .dc-btn:nth-child(3):last-child) {
+	.dc-fields {
 		grid-template-columns: minmax(0, 1fr);
 	}
+}
+/* The phone: the buttons share the row, a touch-size tall (Button size lg). */
+.dc-phone .dc-buttons > button {
+	flex: 1 1 auto;
+}
+.dc-phone .dc-hint {
+	flex: 1 1 100%;
+	margin-left: 0;
 }
 /* A table wider than the card scrolls inside it: a fade on the edge that has more, gone at the end of
    the scroll (the cover gradients scroll with the content, the shades stay at the edges). */
+.dc-phone {
+	--dc-shade: color-mix(in srgb, var(--dc-text) 20%, transparent);
+}
 .dc-phone .dc-scroll {
 	background: linear-gradient(to right, var(--dc-bg) 30%, transparent) 0 0 / 28px 100% no-repeat
 			local,
