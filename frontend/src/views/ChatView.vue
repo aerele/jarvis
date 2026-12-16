@@ -251,6 +251,10 @@
 			     art on a layer above. Every other day takes the normal layout below. -->
 			<!-- Agent thread with no messages: the agent's own greeting, never the generic welcome
 			     (Agents UX). Static; its suggestions fill the composer. -->
+			<!-- New-chat warm-up: the server is warming this chat's agent session. -->
+			<div v-else-if="showWelcome && warmupLoader" class="jv-welcome-scroll">
+				<NewChatLoader :slow="warmupSlow" :done="warmupFinishing" />
+			</div>
 			<div v-else-if="showWelcome && agentMode" class="jv-welcome-scroll">
 				<div class="jv-welcome-col">
 					<AgentGreeting
@@ -2374,6 +2378,7 @@
 						:attachments="composerAttachments"
 						:busy="busy"
 						:disabled="
+							warmupLocked ||
 							holdActive ||
 							booting ||
 							agentLocked ||
@@ -3940,6 +3945,8 @@ import HolidayStage from "@/components/holiday/HolidayStage.vue";
 import { holidayTouch } from "@/holidayTouch";
 import { stageEligible, withFestiveCard } from "@/lib/holidayStage";
 import WelcomeStarters from "@/components/chat/WelcomeStarters.vue";
+import NewChatLoader from "@/components/NewChatLoader.vue";
+import { useNewChatWarmup } from "@/composables/useNewChatWarmup";
 import DraftPreview from "@/components/doc/DraftPreview.vue";
 import ActionError from "@/components/ActionError.vue";
 import Banner from "@/components/Banner.vue";
@@ -4242,6 +4249,14 @@ watch(
 const store = useShellStore();
 
 const currentId = ref(null);
+// New-chat warm-up: loader + composer lock while the server warms a fresh chat.
+const warmup = useNewChatWarmup(currentId);
+const {
+	showLoader: warmupLoader,
+	locked: warmupLocked,
+	slow: warmupSlow,
+	finishing: warmupFinishing,
+} = warmup;
 // Receipt next-step controls are scoped to the conversation view. Declare their
 // state with the other view identity state so the synchronous switch fence can
 // clear it before any old async continuation settles.
@@ -11306,6 +11321,7 @@ async function newChat() {
 	// take scope to the real id via the shared promotion helper so the text follows the conversation
 	// and a later send can release the records by the real scope instead of stranding them (R2-2/R3-2).
 	if (currentId.value) _promoteNewChatScope(currentId.value);
+	if (currentId.value) warmup.begin(currentId.value);
 	resetAutoModeFor(true);
 	messages.value = [];
 	// A brand-new chat is not in the recent list and loadConversation does not

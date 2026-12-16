@@ -143,6 +143,10 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 	except Exception:
 		frappe.log_error(title="prepare.bind_turn_message", message=frappe.get_traceback())
 
+	# A message sent while the new-chat warm-up runs waits for it, then reuses its session.
+	from jarvis.chat.new_chat_warmup import hold_while_warming
+
+	hold_while_warming(conversation)
 	conv = frappe.get_doc(CONV, conversation)
 	owner = conv.owner
 	chat_user = frappe.db.get_value(MSG, turn["seed_message"], "owner") or owner
