@@ -4,7 +4,9 @@ One agent asks another agent of the same person a question. Every rule is enforc
 ``user_agents.tool_refusal``, never by skill text:
 
 * same person (T2): the ask runs as the person of the asking chat, never a model argument;
-* only agents that person may use (T3), and only the ones the asking agent's Teammates setting
+* only agents that person may use (T3) AND that the asking agent's owner owns: another owner's
+  agent is a different trust domain, so its answer (data, HR-8) never reaches this agent's model.
+  Only the ones the asking agent's Teammates setting
   allows ("Only these" with its list, "Any agent I can use", or "None"); the asked agent's
   "Can be asked by other agents" must be on (T6);
 * one hop (T5): an agent answering an ask has no ``ask_agent``;
@@ -115,18 +117,22 @@ def directory(asker, user: str) -> list[dict]:
 	mode = user_agents.teammates_mode(asker)
 	if mode == user_agents.TEAMMATES_NONE:
 		return []
-	rows = _usable_rows(user) if mode == user_agents.TEAMMATES_ANY else _listed_rows(asker, user)
+	rows = _owned_rows(asker.owner) if mode == user_agents.TEAMMATES_ANY else _listed_rows(asker, user)
 	out = []
 	for row in rows:
-		if row.name == asker.name or not _askable(row, user):
+		if row.name == asker.name or row.owner != asker.owner or not _askable(row, user):
 			continue
 		out.append({"agent": row.name, "name": row.agent_name, "good_at": _good_at(row)})
 	return out
 
 
 def _askable(row, user: str) -> bool:
+	# The answering turn runs on the runtime, where a shell or a browser acts without passing the
+	# app's door, so the read only gate cannot hold it: such an agent is not askable.
 	return (
 		bool(cint(row.get("enabled")))
+		and not cint(row.get("allow_shell"))
+		and not cint(row.get("allow_browser"))
 		and not access.is_draft(row)
 		and cint(row.get("can_be_asked", 1)) == 1
 		and access.reaches(row, user)
@@ -147,15 +153,9 @@ def _listed_rows(asker, user: str) -> list:
 	return _rows(frappe.qb.DocType(user_agents.DOCTYPE).name.isin(names))
 
 
-def _usable_rows(user: str) -> list:
-	"""Every agent ``user`` owns, and every enabled, shared, non-draft agent of others that names
-	them (``access.reaches`` still decides each)."""
-	from jarvis.agents import api_agents
-
-	owned = _rows(frappe.qb.DocType(user_agents.DOCTYPE).owner == user)
-	shared = api_agents._shared_candidates(user) if access.person_ok(user) else []
-	seen = {r.name for r in owned}
-	return owned + [r for r in shared if r.name not in seen]
+def _owned_rows(owner: str) -> list:
+	"""Every agent ``owner`` owns (``access.reaches`` still decides each for the person)."""
+	return _rows(frappe.qb.DocType(user_agents.DOCTYPE).owner == owner)
 
 
 def _rows(condition) -> list:
@@ -168,6 +168,8 @@ def _rows(condition) -> list:
 		agent.enabled,
 		agent.visibility,
 		agent.is_draft,
+		agent.allow_shell,
+		agent.allow_browser,
 		agent.description,
 		agent.instructions,
 	]

@@ -323,7 +323,7 @@
    "label": "Teammates",
    "options": "Only these\nAny agent I can use\nNone",
    "default": "Only these",
-   "description": "Which agents this agent may ask (answer only, shown to the person). Only these: the list below. Any agent I can use: any agent the person chatting may use. None: it asks nobody."
+   "description": "Which agents this agent may ask (answer only, shown to the person). Only these: the list below. Any agent I can use: any other agent of this owner that the person chatting may use. Another owner's agent is never asked. None: it asks nobody."
   },
   {
    "fieldname": "teammates_json",

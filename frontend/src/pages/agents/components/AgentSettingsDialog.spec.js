@@ -93,8 +93,9 @@ beforeEach(() => {
 	api.listAgents.mockReset();
 	api.listAgents.mockResolvedValue([
 		{ name: "UA-1", agent_name: "Sales bot", enabled: true },
-		{ name: "UA-2", agent_name: "Manufacturing", enabled: true },
-		{ name: "UA-3", agent_name: "Old draft", enabled: true, draft: true },
+		{ name: "UA-2", agent_name: "Manufacturing", enabled: true, is_owner: true },
+		{ name: "UA-4", agent_name: "Ravi bot", enabled: true, is_owner: false },
+		{ name: "UA-3", agent_name: "Old draft", enabled: true, is_owner: true, draft: true },
 	]);
 	shell.openSettings.mockReset();
 	syncLoop.waitForAgentSync.mockReset();

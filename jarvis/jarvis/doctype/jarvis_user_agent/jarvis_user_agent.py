@@ -564,8 +564,6 @@ class JarvisUserAgent(NotRenamable, Document):
 		"""The Teammates list: a list of agent row names, at most ``MAX_TEAMMATES``, each an agent
 		the OWNER may use and none the agent itself. Stored clean (strings, no repeat). Checked
 		again on every ask, so a later unshare or switch-off stops the link."""
-		from jarvis.agents import access
-
 		raw = self.get("teammates_json")
 		if not raw:
 			self.teammates_json = None
@@ -580,8 +578,8 @@ class JarvisUserAgent(NotRenamable, Document):
 		if len(names) > user_agents.MAX_TEAMMATES:
 			frappe.throw(_("Give at most {0} teammates.").format(user_agents.MAX_TEAMMATES))
 		for name in names:
-			if name == self.name or not access.may_use(name, self.owner):
-				frappe.throw(_("A teammate must be another agent you can use."))
+			if name == self.name or frappe.db.get_value(user_agents.DOCTYPE, name, "owner") != self.owner:
+				frappe.throw(_("A teammate must be another agent you own."))
 		self.teammates_json = json.dumps(names) if names else None
 
 	def _validate_runnable(self):

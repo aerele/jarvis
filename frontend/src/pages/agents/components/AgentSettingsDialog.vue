@@ -1020,7 +1020,9 @@ async function loadOtherAgents() {
 	}
 }
 const teammateRows = computed(() =>
-	otherAgents.value.filter((a) => a.name !== props.agent.name && !a.draft && a.enabled),
+	otherAgents.value.filter(
+		(a) => a.name !== props.agent.name && a.is_owner && !a.draft && a.enabled,
+	),
 );
 function tickTeammate(name, on) {
 	const rest = draft.teammates_json.filter((k) => k !== name);

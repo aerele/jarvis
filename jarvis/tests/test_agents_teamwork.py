@@ -144,8 +144,9 @@ class TestAskAgent(TeamCase):
 		self.assertEqual([(a["name"], a["good_at"]) for a in listed], [("Manufacturing", "Stock and production plans")])
 		self.assertNotIn(other.name, [a["agent"] for a in listed], "Only these: unlisted agents stay out")
 
-	def test_any_agent_i_can_use_reaches_shared_agents_and_not_private_ones(self):
-		"""The same-person rule: another person's private agent is never askable, a shared one is."""
+	def test_any_mode_reaches_the_owners_own_agents_never_another_owners_even_when_shared(self):
+		"""Trust boundary (HR-8): another owner's agent writes its own brief and answers, so its text
+		must never reach this agent's model, shared with the person or not."""
 		self.agents(mode=ANY, listed=False)
 		private = self.make_agent(OTHER, agent_name="Hidden")
 		shared = self.make_agent(
@@ -158,10 +159,23 @@ class TestAskAgent(TeamCase):
 		frappe.set_user(OWNER)
 		_agent_run_ctx.set_session_key(key)
 		names = {a["agent"] for a in teamwork.ask_agent()["agents"]}
-		self.assertIn(shared.name, names)
-		self.assertNotIn(private.name, names)
-		with self.assertRaises(PermissionDeniedError):
-			teamwork.ask_agent(private.name, "Hello?")
+		self.assertEqual(names, {self.mate.name})
+		for other in (private, shared):
+			with self.assertRaises(PermissionDeniedError):
+				teamwork.ask_agent(other.name, "Hello?")
+		self.enqueue.assert_not_called()
+
+	def test_an_agent_with_a_shell_or_browser_is_not_askable(self):
+		"""The answering turn runs on the runtime, where a shell or a browser acts without passing
+		the app's read only gate, so such an agent is never asked."""
+		self.agents()
+		for field in ("allow_shell", "allow_browser"):
+			with self.subTest(field=field):
+				frappe.db.set_value(DOCTYPE, self.mate.name, field, 1)
+				with self.assertRaises(PermissionDeniedError):
+					self.ask()
+				frappe.db.set_value(DOCTYPE, self.mate.name, field, 0)
+		self.enqueue.assert_not_called()
 
 	def test_a_teammate_with_can_be_asked_off_refuses(self):
 		self.agents()
@@ -296,9 +310,14 @@ class TestTeamworkTool(TeamCase):
 		self.assertIn("base-teamwork", slugs(self.asker))
 		self.assertNotIn("base-teamwork", slugs({**self.asker, "teammates_mode": NONE}))
 
-	def test_a_teammate_the_owner_cannot_use_is_refused_on_save(self):
+	def test_a_teammate_another_person_owns_is_refused_on_save(self):
 		self.agents()
-		private = self.make_agent(OTHER, agent_name="Not yours")
+		private = self.make_agent(
+			OTHER,
+			agent_name="Not yours",
+			visibility="Shared",
+			access=[{"principal_type": "User", "principal": OWNER}],
+		)
 		with _as(OWNER):
 			doc = frappe.get_doc(DOCTYPE, self.asker.name)
 			doc.teammates_json = json.dumps([private.name])
