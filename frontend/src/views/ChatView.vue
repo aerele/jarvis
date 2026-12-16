@@ -1602,11 +1602,6 @@
 									:question="questionBefore(mi)"
 									:last="m === _lastAssistant"
 								/>
-								<FeedbackBar
-									v-if="feedbackViewIsCurrent(m)"
-									@rate="onFeedbackRate($event, feedbackViewFor(m))"
-									@close="onFeedbackClose(feedbackViewFor(m))"
-								/>
 							</template>
 						</Message>
 						<!-- "You stopped this reply." is an event row (icon, words, time) like the
@@ -3959,8 +3954,6 @@ import {
 import { useAutoModeConsent } from "@/composables/useAutoModeConsent";
 import { useConversationExport } from "@/composables/useConversationExport";
 import * as api from "@/api";
-import FeedbackBar from "@/components/chat/FeedbackBar.vue";
-import { shouldOfferFeedback, markRated, markIgnored } from "@/lib/feedbackGate";
 import * as voice from "@/api/voice";
 import { brand, workerWarningMessage } from "@/branding";
 import { useAudioRecorder } from "@/composables/useAudioRecorder";
@@ -4382,9 +4375,6 @@ watch(
 			compactSubmitting.value = false;
 			compactDialogOpen.value = false;
 			compactHintSeed.value = "";
-			feedbackFor.value = null;
-			feedbackRated.value = false;
-			feedbackView.value = null;
 			toolOpen.value = {};
 			// Draft panels, summaries, previews, and their action identity are just
 			// as view-scoped as a pending confirmation. Clear them synchronously so
@@ -4461,92 +4451,33 @@ const histIdx = ref(null);
 const histDraft = ref("");
 const sending = ref(false);
 
-// ---- post-reply feedback line (lib/feedbackGate decides IF/when it appears) ----
-const feedbackFor = ref(null); // message name currently showing the feedback bar
-// Feedback belongs to the reply that earned it. Keep the full view identity so
-// a late child event from A cannot rate or close feedback that B later shows.
-const feedbackView = ref(null);
-const feedbackRated = ref(false); // did the user rate the current bar?
-const feedbackEvaluated = new Set(); // message names already run through the gate
-function feedbackViewFor(m) {
-	const view = feedbackView.value;
-	return view?.token === m?.name ? view : null;
-}
-function feedbackViewIsCurrent(m) {
-	const view = feedbackViewFor(m);
-	return !!view && feedbackFor.value === view.token && messageActionIsCurrent(view);
-}
-function maybeOfferFeedback(m) {
-	if (!m || m.role !== "assistant" || m.error || m.stopped) return;
-	if (feedbackEvaluated.has(m.name)) return;
-	const view = captureChatView(m.name);
-	if (!messageActionIsCurrent(view)) return;
-	feedbackEvaluated.add(m.name); // gate each reply exactly once
-	const secs = parseFloat(elapsedOf(m)) || 0;
-	if (shouldOfferFeedback(secs * 1000)) {
-		feedbackFor.value = m.name;
-		feedbackView.value = view;
-		feedbackRated.value = false;
-	}
-}
-// Session popup takes priority over the per-message thumbs bar on the SAME
-// reply: if it fires, FeedbackBar is suppressed for this reply (maybeOfferFeedback,
-// the only writer of feedbackFor, is simply never called for this m) and the
-// popup counts against feedbackGate's own per-day cap (markIgnored keeps the
-// bar's cooldown/cap bookkeeping consistent either way).
+// ---- once-per-session feedback popup (server decides when it is due) ----
+const feedbackEvaluated = new Set(); // message names already checked for the popup
 async function maybeCheckSessionFeedback(m) {
 	if (!m || m.role !== "assistant" || m.error || m.stopped) return;
-	// Same one-shot guard maybeOfferFeedback uses, checked up front so a reply
-	// already evaluated (belt-and-braces alongside the CDX-3 run:end fence
-	// upstream, which already blocks a repeat equal-epoch terminal) never
-	// re-polls the server or double-counts.
+	// One-shot guard: a reply already evaluated (belt-and-braces alongside the
+	// CDX-3 run:end fence upstream) never re-polls the server.
 	if (feedbackEvaluated.has(m.name)) return;
 	const view = captureChatView(m.name);
 	const feedbackViewIsCurrent = () =>
 		chatViewIsCurrent(view) && messages.value.some((row) => row.name === view.token);
 	const conv = view.conversation;
-	if (!conv) {
-		maybeOfferFeedback(m);
-		return;
-	}
+	if (!conv) return;
 	let due = false;
 	try {
 		const status = await api.sessionFeedbackStatus(conv);
 		due = !!(status && status.due);
 	} catch (e) {
-		due = false; // offline / error: fall back to the thumbs bar behavior
+		due = false; // offline / error: no popup
 	}
 	// The user may have switched conversations while this read was in flight.
-	// Never surface a popup for a chat no longer on screen (matches "never on
-	// history load" — the reply just gets no prompt), and re-check the guard
-	// in case a second run:end for this same reply raced in during the await.
+	// Never surface a popup for a chat no longer on screen, and re-check the
+	// guard in case a second run:end for this same reply raced in during the await.
 	if (!feedbackViewIsCurrent() || feedbackEvaluated.has(m.name)) return;
 	if (due) {
-		feedbackEvaluated.add(m.name); // gate this reply exactly once, like maybeOfferFeedback
-		markIgnored();
+		feedbackEvaluated.add(m.name); // gate this reply exactly once
 		openSessionFeedback(conv);
-	} else {
-		maybeOfferFeedback(m);
 	}
-}
-function onFeedbackRate({ rating, note }, view) {
-	if (feedbackView.value !== view || !messageActionIsCurrent(view)) return;
-	feedbackRated.value = true;
-	markRated(); // any rating stops further asks this session
-	api.submitFeedback(view.token, rating, note || "").catch(() => {}); // best-effort
-}
-
-function onFeedbackClose(view) {
-	if (feedbackView.value !== view || !messageActionIsCurrent(view)) return;
-	feedbackFor.value = null;
-	feedbackView.value = null;
-}
-function dismissFeedback() {
-	// Starting the next query clears a still-unanswered bar (counts as an ignore).
-	if (!feedbackFor.value) return;
-	if (!feedbackRated.value) markIgnored();
-	feedbackFor.value = null;
-	feedbackView.value = null;
 }
 const waiting = ref(false);
 // Phase-0 admission (chat concurrency): when a send is accepted but QUEUED
@@ -11923,7 +11854,6 @@ async function send(textArg, resendAck) {
 	// refused (a hold, a dictation in flight) still means the user is here and acting.
 	gotoCd.cancel("send");
 	_recoveryRefreshEpoch++;
-	dismissFeedback(); // sending the next turn clears any pending feedback line
 	// Maintenance HARD block: once a hold is known, no send runs — this guards the paths that call
 	// send() directly (AskCard/answer/resend/prefill), not just the disabled composer. On the FIRST
 	// mid-session send holdActive is still false, so the detection branch below is preserved.
@@ -13070,10 +13000,7 @@ function onEvent(p) {
 					},
 				};
 			}
-			// Post-reply feedback line: offer it (throttled) now the reply is
-			// finalized and its duration is stamped. Only here - never on history load.
-			// The once-per-session popup takes priority on this same reply (see
-			// maybeCheckSessionFeedback) - never both prompts on one reply.
+			// Once-per-session feedback popup, only here - never on history load.
 			if (m) maybeCheckSessionFeedback(m);
 			// The compacted after-chip and the compacting lock are both scoped to a
 			// single turn: the NEXT run:end always clears them and refetches the
@@ -14482,7 +14409,6 @@ function browseConnectors() {
 let _mentionSeq = 0;
 function onInput() {
 	gotoCd.cancel("typing"); // the user is writing: the hand-off must not take the page away
-	dismissFeedback(); // starting the next query clears any pending feedback line
 	histIdx.value = null; // typing exits prompt-history navigation
 	const el = composerRef.value?.el;
 	if (!el) return;

@@ -92,7 +92,7 @@ async function submit() {
 // outside click) so ANY dismissal claims the offer, not just this explicit
 // button — otherwise session_feedback_asked_at never gets stamped, the next
 // reply re-polls as still due, and the popup reopens on top of it, silently
-// burning through feedbackGate's IGNORE_CAP on repeat Escapes. Safe to call
+// burning the server-side ask cap on repeat Escapes. Safe to call
 // more than once: closeSessionFeedback()/submitSessionFeedback are idempotent
 // no-ops on an already-closed dialog, and the explicit Skip click here never
 // re-triggers Dialog's `close` emit (that only fires from Dialog's OWN
