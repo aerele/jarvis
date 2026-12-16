@@ -122,3 +122,39 @@ describe("keepLiveRow: a mid-turn reload does not rewind the row being streamed"
 		expect(keepLiveRow([{ name: "A1", streaming: true }], rows, null)).toBe(rows);
 	});
 });
+
+import { IDLE_WORDS, idleWordAt, isWorkingRow, loaderWord } from "@/lib/liveRow";
+
+describe("loader word (C-20)", () => {
+	const idleView = { mode: "live", rows: [{ text: "Thinking…", state: "current" }] };
+	// Break: the word never turns before the first tool, or it shows narration as the label.
+	it("rotates the idle words every few seconds before a tool runs", () => {
+		expect(idleWordAt(0)).toBe(IDLE_WORDS[0]);
+		expect(idleWordAt(3)).toBe(IDLE_WORDS[1]);
+		expect(idleWordAt(6)).toBe(IDLE_WORDS[2]);
+		expect(idleWordAt(9)).toBe(IDLE_WORDS[0]);
+		expect(loaderWord({ view: idleView, tick: 3 })).toBe(IDLE_WORDS[1]);
+	});
+	it("says the tool label, without its ellipsis, while a tool runs", () => {
+		const view = { mode: "live", rows: [{ text: "Checking Sales Invoices…", state: "current" }] };
+		expect(loaderWord({ view, toolPhrase: "Checking Sales Invoices…", tick: 7 })).toBe(
+			"Checking Sales Invoices"
+		);
+	});
+	it("turns the idle words between steps, not the last step's label", () => {
+		const stale = { mode: "live", rows: [{ text: "Opening Customer…", state: "current" }] };
+		expect(loaderWord({ view: stale, toolPhrase: "", tick: 0 })).toBe(IDLE_WORDS[0]);
+	});
+	it("keeps Preparing your session as its own word", () => {
+		const view = { mode: "live", rows: [{ text: "Preparing your session", state: "current" }] };
+		expect(loaderWord({ view, tick: 4 })).toBe("Preparing your session");
+	});
+	// Break: stopped or failed rows stay stuck on the loader and hide their text.
+	it("a row is working only while streaming and not failed or stopped", () => {
+		expect(isWorkingRow({ name: "a", streaming: true })).toBe(true);
+		expect(isWorkingRow({ name: "a", streaming: true, error: "x" })).toBe(false);
+		expect(isWorkingRow({ name: "a", streaming: true, stopped: 1 })).toBe(false);
+		expect(isWorkingRow({ name: "a", streaming: false })).toBe(false);
+		expect(isWorkingRow({ name: "__inflight__", streaming: true })).toBe(true);
+	});
+});

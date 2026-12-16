@@ -194,23 +194,22 @@ describe("ChatView agent mode", () => {
 		it("shows it in agent mode and the Jarvis mark otherwise, beside each answer", () => {
 			const at = template.indexOf("<template #avatar>");
 			const slot = template.slice(at, template.indexOf("</template>", at));
-			expect(slot).toMatch(/<AgentAvatar\s+v-if="agentMode"\s+size="chat"/);
+			// C-20: the avatar is the loader row's only (24px, always thinking); a finished reply has none.
+			expect(slot).toMatch(/<AgentAvatar\s+v-if="agentMode"\s+size="sm"/);
 			expect(slot).toContain(':avatar="agentThread.avatar || {}"');
-			expect(slot).toContain(':thinking="!!m.streaming"');
-			expect(slot).toMatch(/<HolidayMark\s+:size="28"\s+v-else/);
+			expect(slot).toContain(':thinking="true"');
+			expect(slot).toMatch(/<HolidayMark v-else :size="24"/);
 		});
 
 		it("shows it on the in-flight row too, calm while the turn is only queued", () => {
 			// the placeholder is a thread row: same avatar slot, streaming only once the turn runs
-			expect(template).toMatch(/<AgentAvatar\s+v-if="agentMode"\s+size="chat"/);
-			expect(template).toContain(':thinking="!!m.streaming"');
+			expect(template).toMatch(/<AgentAvatar\s+v-if="agentMode"\s+size="sm"/);
 			expect(source).toContain("streaming: !queuedTurn.value");
 		});
 
-		it("keeps the normal 40px reply indent for agent threads", () => {
-			expect(source).toMatch(/\.jv-thread-inner \{\s*--jv-reply-indent: 40px;/);
+		it("starts replies at the column's left edge (no avatar column) for agent threads", () => {
+			expect(source).toMatch(/\.jv-thread-inner \{\s*--jv-reply-indent: 0px;/);
 			expect(source).not.toMatch(/\.jv-thread-agent \{\s*--jv-reply-indent/);
-			expect(source).not.toContain("--jv-reply-indent: 0px");
 		});
 	});
 });

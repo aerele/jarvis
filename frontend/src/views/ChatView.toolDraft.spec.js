@@ -711,14 +711,8 @@ describe("every agent-side card and note starts where the agent's replies do", (
 		return src.slice(at, src.indexOf("}", at));
 	};
 
-	it("the indent is the reply avatar plus the row's gap", () => {
-		const avatar = Number(
-			/<HolidayMark\s+:size="(\d+)"/.exec(slice("<!-- assistant -->", "#above-body"))?.[1]
-		);
-		const gap = Number(
-			/class="jv-amsg" style="display: flex; gap: (\d+)px"/.exec(message)?.[1]
-		);
-		expect(indent).toBe(avatar + gap);
+	it("the indent is 0: a finished reply has no avatar, so cards start at the column's left edge", () => {
+		expect(indent).toBe(0);
 	});
 
 	it("receipts, tiles and pending cards use the indent, and user bubbles and banners do not", () => {

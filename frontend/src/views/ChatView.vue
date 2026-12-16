@@ -520,9 +520,10 @@
 							variant="row"
 							boxed
 							:box-head="boxHasHead(m)"
-							:plain-head="boxViewByMsg[m.name]?.mode === 'folded'"
+							:working="isWorkingRow(m)"
+							:word="loaderWordFor(m)"
 							:html="
-								(m.error && !keepsPartial(m)) || exportSummary(m)
+								(m.error && !keepsPartial(m)) || exportSummary(m) || isWorkingRow(m)
 									? ''
 									: render(m.content, m.streaming)
 							"
@@ -536,158 +537,25 @@
 							@open-attachment="openArtifact(m, $event)"
 						>
 							<template #avatar>
-								<!-- An agent's chat shows the agent's own avatar where the Jarvis mark
-								     stands (owner 2026-12-01). -->
+								<!-- The loader row only (C-20): a finished reply has no avatar. An agent's
+								     chat shows the agent's own avatar, Jarvis's the mark, both 24px. -->
 								<AgentAvatar
 									v-if="agentMode"
-									size="chat"
+									size="sm"
 									:avatar="agentThread.avatar || {}"
-									:thinking="!!m.streaming"
-									:done="justCompletedId === m.name"
-									style="margin-top: 2px"
+									:thinking="true"
 								/>
-								<HolidayMark
-									:size="28"
-									v-else
-									:radius="7"
-									:mood="
-										m.streaming
-											? 'thinking'
-											: justCompletedId === m.name
-											? 'happy'
-											: 'star'
-									"
-									style="margin-top: 2px"
-								/>
+								<HolidayMark v-else :size="24" :radius="6" mood="thinking" />
 							</template>
 							<template #box-head>
-								<!-- One box per turn (T5b, design canvas rule 2): boxViewByMsg
-								     (script) is the live/folded/null view boxViewFor built in
-								     T5a; StepsBox (components/chat/StepsBox.vue) is pure
-								     rendering of it, mode-switched, with null-head folded
-								     rendering nothing. #details is only mounted while open. -->
+								<!-- Only a queued turn mounts StepsBox here now (C-20): the live steps, the dots
+								     and the Worked row are gone from the chat (the shared read-only chat keeps them). -->
 								<StepsBox
-									v-if="boxViewByMsg[m.name]"
+									v-if="boxViewByMsg[m.name]?.mode === 'queued'"
 									:view="boxViewByMsg[m.name]"
-									:open="!!activityOpen[m.name]"
-									@toggle="toggleActivity(m.name)"
+									:open="false"
 									@cancel="cancelQueued"
-								>
-									<template #details>
-										<template
-											v-for="item in activityDetailsFor(m)"
-											:key="item.key"
-										>
-											<div v-if="item.kind === 'step'" class="jv-tool-step">
-												<svg
-													width="12"
-													height="12"
-													viewBox="0 0 24 24"
-													fill="none"
-													stroke="currentColor"
-													stroke-width="2.4"
-													stroke-linecap="round"
-													stroke-linejoin="round"
-													aria-hidden="true"
-												>
-													<path d="M20 6 9 17l-5-5" />
-												</svg>
-												<span>{{ item.text }}</span>
-											</div>
-											<div
-												v-else
-												class="jv-tool"
-												:class="{ open: toolOpen[item.row.name] }"
-											>
-												<button
-													class="jv-tool-head"
-													:disabled="!hasCurrentMessageSnapshot"
-													@click="toggleTool(item.row.name)"
-												>
-													<span
-														class="jv-tool-dot"
-														:class="
-															item.row.tool_status === 'completed'
-																? 'ok'
-																: item.row.tool_status ===
-																  'running'
-																? 'run'
-																: 'err'
-														"
-													></span>
-													<ConnectorLogo
-														v-if="toolCallPreset(item.row)"
-														:preset="toolCallPreset(item.row)"
-														:size="13"
-													/>
-													<span class="jv-tool-name">{{
-														toolCallLabel(item.row)
-													}}</span>
-													<span class="jv-tool-status">{{
-														item.row.tool_status
-													}}</span>
-													<svg
-														class="jv-tool-chev"
-														:class="{ open: toolOpen[item.row.name] }"
-														width="11"
-														height="11"
-														viewBox="0 0 24 24"
-														fill="none"
-														stroke="currentColor"
-														stroke-width="2.2"
-														stroke-linecap="round"
-														stroke-linejoin="round"
-													>
-														<path d="M9 18l6-6-6-6" />
-													</svg>
-												</button>
-												<div
-													v-if="
-														hasCurrentMessageSnapshot &&
-														toolOpen[item.row.name]
-													"
-													class="jv-tool-detail"
-												>
-													<template
-														v-if="
-															prettyJson(
-																toolShown(item.row).tool_args
-															)
-														"
-													>
-														<div class="jv-tool-io-k">Input</div>
-														<pre class="jv-tool-io">{{
-															prettyJson(
-																toolShown(item.row).tool_args
-															)
-														}}</pre>
-													</template>
-													<div
-														v-if="toolLoading(item.row)"
-														class="jv-tool-io-k"
-														role="status"
-													>
-														Loading output…
-													</div>
-													<template
-														v-else-if="
-															prettyJson(
-																toolShown(item.row).tool_result
-															)
-														"
-													>
-														<div class="jv-tool-io-k">Output</div>
-														<pre class="jv-tool-io">{{
-															prettyJson(
-																toolShown(item.row).tool_result
-															)
-														}}</pre>
-													</template>
-												</div>
-											</div>
-										</template>
-									</template>
-								</StepsBox>
+								/>
 							</template>
 							<template #above-body>
 								<!-- "Reports consulted" provenance card: a LEAD decision (T5c)
@@ -1967,7 +1835,7 @@
 							gap: 7px;
 							font-size: 12px;
 							color: var(--text-3);
-							padding-left: 40px;
+							padding-left: 0;
 						"
 					>
 						<svg
@@ -4201,6 +4069,8 @@ import {
 	isSessionTurn,
 	keepLiveRow,
 	rowKey,
+	isWorkingRow,
+	loaderWord,
 } from "@/lib/liveRow";
 import Composer from "@/components/chat/Composer.vue";
 import ConnectorLogo from "@/components/settings/ConnectorLogo.vue";
@@ -10275,7 +10145,20 @@ const boxViewByMsg = computed(() =>
 // so a reply with no text and no head gets no (empty) box.
 function boxHasHead(m) {
 	const v = boxViewByMsg.value[m.name];
-	return !!v && (v.mode !== "folded" || !!v.head);
+	return !!v && v.mode === "queued";
+}
+// The one word of a working row (C-20): a step's friendly label, else the turning idle words.
+// Reads the heading latch's view, so "Preparing your session" stays first-turn only.
+function loaderWordFor(m) {
+	if (!isWorkingRow(m)) return "";
+	const own = m.name === INFLIGHT_ROW ? null : m;
+	const ov = overrideFor(own);
+	return loaderWord({
+		view: boxViewByMsg.value[m.name],
+		toolPhrase: currentTool.value ? toolPhrase(currentTool.value) : "",
+		overrideText: ov ? ov.text : "",
+		tick: thinkTick.value,
+	});
 }
 // Jarvis's own chat paints its bubble, composer border and Send like an agent chat does with its
 // face colour. An agent chat gets the --agent-* tokens from its frame, so this adds nothing there.
@@ -18349,10 +18232,10 @@ onUnmounted(() => {
 	font-size: 12px;
 	color: var(--text-3);
 }
-/* Where an assistant reply's text starts in the thread: the 28px HolidayMark plus the 12px gap
-   of Message.vue's row. ChatView.toolDraft.spec.js ties this number to those two. */
+/* Where an assistant reply's text starts in the thread: the composer's left edge. A finished reply
+   has no avatar (C-20), so the indent is 0; ChatView.toolDraft.spec.js pins it. */
 .jv-thread-inner {
-	--jv-reply-indent: 40px;
+	--jv-reply-indent: 0px;
 }
 /* Every agent-side card and note that is a direct child of the thread starts where the replies
    do, not under the avatar: the receipts, the "didn't run" tile, the pending cards, the draft

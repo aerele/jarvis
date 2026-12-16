@@ -41,16 +41,13 @@ describe("ChatView holiday call sites", () => {
 		expect(template).not.toContain("<span>{{ greeting }}, {{ firstName }}</span>");
 	});
 
-	it("the reply avatar is a HolidayMark: thinking while streaming, happy once on completion", () => {
+	it("the loader row's mark is a 24px HolidayMark in the thinking mood (C-20: no mark on a finished reply)", () => {
 		const avatar = tagAfter("HolidayMark", "<template #avatar>");
-		expect(avatar[":size"]).toBe("28");
-		expect(avatar[":radius"]).toBe("7");
-		expect(squash(avatar[":mood"])).toBe(
-			"m.streaming ? 'thinking' : justCompletedId === m.name ? 'happy' : 'star'"
-		);
+		expect(avatar[":size"]).toBe("24");
+		expect(avatar[":radius"]).toBe("6");
+		expect(avatar.mood).toBe("thinking");
 		// Not the welcome mark: no smile, no button on a reply.
 		expect(avatar.welcome).toBeUndefined();
-		expect(avatar.style).toBe("margin-top: 2px");
 	});
 
 	it("the in-flight placeholder is a row of the thread, so it wears the reply's own mark", () => {
