@@ -3,6 +3,11 @@
 ``action: "upload"`` attaches one file from ``/work/uploads`` (``path``) to the file field
 ``ref``; the page's own file picker does not open in the computer.
 
+``action: "pay"`` is the final pay or place-order click: ``ref`` (the button), ``amount`` (as the page
+shows it) and ``what`` (one short line). It clicks nothing: the gate parks an "Approve payment" card
+(``computer.pay_precheck``) and the person's own Pay answer in the app makes the click
+(``computer.pay_confirmed``).
+
 ``action: "login"`` (RC23) signs in on the open page with the chatting person's saved login
 for the page's host: the model names only the refs of the user name and password fields
 (``username_ref``, ``password_ref``) and whether to ``submit``. The login is never an
@@ -38,6 +43,10 @@ def computer_act(
 	card_id: str | None = None,
 	lease: str | None = None,
 	parked_at: int | None = None,
+	amount: str | None = None,
+	what: str | None = None,
+	page_url: str | None = None,
+	target: str | None = None,
 ) -> dict:
 	return computer.act(
 		action,
@@ -58,4 +67,8 @@ def computer_act(
 		card_id=card_id,
 		lease=lease,
 		parked_at=parked_at,
+		amount=amount,
+		what=what,
+		page_url=page_url,
+		target=target,
 	)

@@ -178,6 +178,7 @@ _unrelated(
     allow_site_login
     ask_before_sign_in
     confirm_site_login
+    confirm_pay
     list_saved_files
     delete_saved_file
     """,

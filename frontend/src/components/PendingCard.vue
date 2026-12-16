@@ -61,6 +61,26 @@ const noAsk = ref(false);
 const consentBusy = ref(false);
 const consentDone = ref(false);
 const consentError = ref("");
+// The pay card (pay_approval): the final pay click is made only after this person's own
+// Pay press here, never from the chat, a typed "yes" or a batch approval.
+const payBusy = ref(false);
+const payDone = ref(false);
+const payError = ref("");
+async function payNow() {
+	payBusy.value = true;
+	payError.value = "";
+	try {
+		await agentsApi.confirmPay({
+			card: props.itemId,
+			conversation: props.card.conversation || "",
+		});
+		payDone.value = true;
+	} catch (e) {
+		payError.value = errMessage(e);
+	} finally {
+		payBusy.value = false;
+	}
+}
 async function signInNow() {
 	consentBusy.value = true;
 	consentError.value = "";
@@ -675,6 +695,44 @@ function tableNote(t) {
 					/>
 					<span v-else class="jv-pcard-caption">Sign in from the chat.</span>
 					<Button v-if="canDismiss" label="Not now" @click="emit('dismiss')" />
+				</div>
+			</template>
+		</template>
+
+		<!-- The final pay click: the person says yes here first. -->
+		<template v-else-if="card.kind === 'pay_approval'">
+			<div class="jv-pcard-head" data-pay-head>{{ card.headline }}</div>
+			<p v-if="payDone" class="jv-pcard-caption">Paying.</p>
+			<template v-else>
+				<div class="jv-pcard-kv" data-pay-host>
+					<span>Site</span
+					><b class="jv-pcard-lines break-all">{{ card.host }}</b>
+				</div>
+				<div v-if="card.page_title_untrusted" class="jv-pcard-caption" data-pay-title>
+					Page title: {{ card.page_title_untrusted }}
+				</div>
+				<div class="jv-pcard-kv" data-pay-button>
+					<span>Button</span
+					><b class="jv-pcard-lines">{{ card.button }}</b>
+				</div>
+				<p v-if="card.warning" class="jv-pcard-caption" data-pay-warning>
+					{{ card.warning }}
+				</p>
+				<div v-if="card.agent_says" class="jv-pcard-caption" data-pay-says>
+					The agent says: {{ card.agent_says }}
+				</div>
+				<ErrorMessage :message="payError" />
+				<div class="jv-pcard-actions">
+					<Button
+						v-if="itemId"
+						variant="solid"
+						label="Pay"
+						:loading="payBusy"
+						data-pay-yes
+						@click="payNow"
+					/>
+					<span v-else class="jv-pcard-caption">Pay from the chat card.</span>
+					<Button v-if="canDismiss" variant="subtle" label="Not now" data-pay-no @click="emit('dismiss')" />
 				</div>
 			</template>
 		</template>
