@@ -119,6 +119,33 @@ def submit_feedback(message_id: str, rating: str, note: str | None = None) -> di
 	return {"ok": True, "delivered": False}
 
 
+@frappe.whitelist(methods=["POST"])
+def set_reply_reaction(message_id: str, value: str) -> dict:
+	"""Store the owner's one thumbs choice (good, bad or clear) on an assistant reply.
+
+	The choice lives on the message row so the filled thumb survives a reload. It is
+	separate from ``submit_feedback``, which only queues the rating for admin. Only the
+	owner of the parent conversation may set it (``_get_owned_conversation``).
+	POST-only: it writes.
+	"""
+	require_jarvis_access()
+	value = (value or "").strip().lower()
+	stored = {"good": "Good", "bad": "Bad", "clear": ""}.get(value)
+	if stored is None:
+		frappe.throw("value must be 'good', 'bad' or 'clear'", frappe.ValidationError)
+	msg = frappe.db.get_value(MSG, message_id, ["conversation", "role"], as_dict=True)
+	if not msg:
+		frappe.throw("message not found", frappe.DoesNotExistError)
+	if msg.role != "assistant":
+		frappe.throw("can only react to assistant replies", frappe.ValidationError)
+	_get_owned_conversation(msg.conversation)
+	from jarvis.chat.collaboration import require_legacy_conversation
+
+	require_legacy_conversation(msg.conversation)
+	frappe.db.set_value(MSG, message_id, "reaction", stored, update_modified=False)
+	return {"ok": True, "reaction": stored}
+
+
 def _session_uuid(session_key: str | None) -> str:
 	"""Bare agent session UUID from a composite session_key, or "" when absent."""
 	tail = (session_key or "").rsplit(":", 1)[-1]

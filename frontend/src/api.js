@@ -115,6 +115,10 @@ export const submitFeedback = (message, rating, note) =>
 		rating,
 		note: note || "",
 	});
+// The owner's one thumbs choice on a reply ("good" | "bad" | "clear"), kept on the message row
+// so the filled thumb survives a reload. submitFeedback separately queues the rating for admin.
+export const setReplyReaction = (message, value) =>
+	call("jarvis.chat.feedback.set_reply_reaction", { message_id: message, value });
 // Once-per-session popup ("How did this session go?"): status poll (is it due
 // for this conversation right now?) and the answer/Skip submission. Mirrors
 // submitFeedback's best-effort contract - see SessionFeedbackDialog.vue.

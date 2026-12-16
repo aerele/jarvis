@@ -15,7 +15,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis.chat.api import create_conversation
-from jarvis.chat.feedback import submit_feedback
+from jarvis.chat.feedback import set_reply_reaction, submit_feedback
 
 CONV = "Jarvis Conversation"
 MSG = "Jarvis Chat Message"
@@ -172,6 +172,42 @@ class TestSubmitFeedback(_FeedbackTestCase):
 		"""It writes, and the delivery is queued for after the commit: reached over
 		GET the rating would be rolled back and never sent."""
 		self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[submit_feedback]), ["POST"])
+
+
+class TestSetReplyReaction(_FeedbackTestCase):
+	def _stored(self, name=None):
+		return frappe.db.get_value(MSG, name or self.msg, "reaction") or ""
+
+	# Break: the filled thumb is lost on reload because nothing stores it on the row.
+	def test_choice_is_stored_replaced_and_cleared(self):
+		self.assertEqual(set_reply_reaction(self.msg, "good")["reaction"], "Good")
+		self.assertEqual(self._stored(), "Good")
+		set_reply_reaction(self.msg, "bad")
+		self.assertEqual(self._stored(), "Bad")
+		set_reply_reaction(self.msg, "clear")
+		self.assertEqual(self._stored(), "")
+
+	# Break: another user can write a reaction onto a chat they do not own.
+	def test_another_users_reply_is_refused(self):
+		frappe.set_user("Administrator")
+		other = create_conversation()
+		other_msg = _add_msg(other)
+		self.addCleanup(_delete_conv, other)
+		frappe.set_user(TEST_USER)
+		with self.assertRaises(frappe.PermissionError):
+			set_reply_reaction(other_msg, "good")
+		self.assertEqual(self._stored(other_msg), "")
+
+	# Break: a free-text value or a user message reaches the Select column.
+	def test_bad_value_and_user_message_are_refused(self):
+		with self.assertRaises(frappe.ValidationError):
+			set_reply_reaction(self.msg, "meh")
+		user_msg = _add_msg(self.conv, role="user", seq=1)
+		with self.assertRaises(frappe.ValidationError):
+			set_reply_reaction(user_msg, "good")
+
+	def test_is_post_only(self):
+		self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[set_reply_reaction]), ["POST"])
 
 
 if __name__ == "__main__":

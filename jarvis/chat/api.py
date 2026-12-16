@@ -847,6 +847,8 @@ def _conversation_history(doc, limit=0, before=0, refresh=None, after=0):
 		# to a steady thread.
 		"model",
 		"provider",
+		# The owner's thumbs choice on the reply (Good / Bad / empty).
+		"reaction",
 		# The user's likely next messages, offered as chips under the latest reply
 		# (jarvis.chat.suggest_replies): {replies}, or empty.
 		"suggested_replies",

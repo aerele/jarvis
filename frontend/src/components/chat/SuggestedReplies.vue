@@ -1,87 +1,53 @@
 <!--
   The user's likely next messages under the latest reply (jarvis.chat.suggest_replies),
-  after Frappe Flow's suggested replies (flow/harness/ui/core/src/components/SuggestedReplies.vue).
-  A tap never sends: it ticks that one suggestion (one at a time; tapping it again unticks
-  it) and lights the Send button beside them, so a stray tap costs nothing. The chat
-  locks its composer while one is chosen ("pick" tells it), so what goes out is exactly
-  the chosen text. Shared by the desktop chat and the PWA (through @shared): the colours
-  fall back from the desktop palette (theme.js) to the PWA's (pwa/src/index.css).
+  after Frappe Flow's suggested replies. One tap sends that chip's text at once; the chat
+  removes the chips after a send. Plain pill buttons: on hover or keyboard focus the border
+  and fill firm up and a small up-arrow shows after the text. They fade in on arrival
+  (opacity and blur, no slide; none under reduced motion). Shared by the desktop chat and
+  the PWA (through @shared): the colours fall back from the desktop palette (theme.js) to
+  the PWA's (pwa/src/index.css).
 -->
 <template>
 	<div class="jv-followup-wrap">
-		<div class="jv-followups" role="radiogroup" aria-label="Suggested replies">
+		<div class="jv-followups" role="group" aria-label="Suggested replies">
 			<button
 				v-for="reply in replies"
 				:key="reply"
 				type="button"
-				role="radio"
 				class="jv-followup"
-				:class="{ on: picked === reply }"
 				:title="reply"
-				:aria-checked="picked === reply"
+				:aria-label="'Send: ' + reply"
 				:disabled="disabled"
 				@click="tap(reply)"
 			>
+				<span class="jv-followup-text">{{ reply }}</span>
 				<svg
-					class="jv-followup-tick"
-					width="14"
-					height="14"
+					class="jv-followup-arrow"
+					width="13"
+					height="13"
 					viewBox="0 0 24 24"
 					fill="none"
 					stroke="currentColor"
-					stroke-width="2"
+					stroke-width="2.2"
 					stroke-linecap="round"
 					stroke-linejoin="round"
 					aria-hidden="true"
 				>
-					<rect x="3" y="3" width="18" height="18" rx="4" />
-					<path v-if="picked === reply" d="m8 12 3 3 5-6" />
+					<path d="M12 19V5" />
+					<path d="m5 12 7-7 7 7" />
 				</svg>
-				<span class="jv-followup-text">{{ reply }}</span>
 			</button>
 		</div>
-		<button
-			type="button"
-			class="jv-followup-send"
-			:class="{ hidden: !picked }"
-			:disabled="disabled || !picked"
-			@click="send"
-		>
-			Send
-			<svg
-				width="13"
-				height="13"
-				viewBox="0 0 24 24"
-				fill="none"
-				stroke="currentColor"
-				stroke-width="2.2"
-				stroke-linecap="round"
-				stroke-linejoin="round"
-				aria-hidden="true"
-			>
-				<path d="M12 19V5" />
-				<path d="m5 12 7-7 7 7" />
-			</svg>
-		</button>
 	</div>
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref } from "vue";
-
 const props = defineProps({
 	replies: { type: Array, required: true },
 	disabled: { type: Boolean, default: false },
 });
-// pick: the chosen text, or "" when none is (the chat locks its composer meanwhile).
-// send: the chosen text, on Send.
-const emit = defineEmits(["pick", "send"]);
-
-const picked = ref("");
-function choose(reply) {
-	picked.value = reply;
-	emit("pick", reply);
-}
+// send: the tapped chip's text.
+const emit = defineEmits(["send"]);
 
 // On a touch screen they come up as the run ends, under a finger that may be going
 // elsewhere: a tap in their first moment does nothing (as Flow does).
@@ -90,18 +56,8 @@ const coarse =
 	typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)")?.matches;
 function tap(reply) {
 	if (props.disabled || (coarse && Date.now() - shownAt < 400)) return;
-	choose(picked.value === reply ? "" : reply);
+	emit("send", reply);
 }
-function send() {
-	if (props.disabled || !picked.value) return;
-	const text = picked.value;
-	choose("");
-	emit("send", text);
-}
-// Gone (a new reply, a sent message, the switch turned off): never leave the composer locked.
-onBeforeUnmount(() => {
-	if (picked.value) emit("pick", "");
-});
 </script>
 
 <style scoped>
@@ -111,6 +67,22 @@ onBeforeUnmount(() => {
 	align-items: center;
 	gap: 8px;
 	margin-top: 10px;
+	animation: jv-followup-in 0.6s cubic-bezier(0.2, 0.6, 0.2, 1);
+}
+@keyframes jv-followup-in {
+	from {
+		opacity: 0;
+		filter: blur(4px);
+	}
+	to {
+		opacity: 1;
+		filter: blur(0);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.jv-followup-wrap {
+		animation: none;
+	}
 }
 .jv-followups {
 	display: flex;
@@ -135,14 +107,10 @@ onBeforeUnmount(() => {
 	cursor: pointer;
 	transition: border-color 0.12s, background 0.12s, color 0.12s;
 }
-.jv-followup:hover:not(:disabled) {
+.jv-followup:hover:not(:disabled),
+.jv-followup:focus-visible {
 	border-color: var(--border-2, var(--border2));
 	background: var(--surface-2, var(--card2));
-	color: var(--text, var(--ink9));
-}
-.jv-followup.on {
-	border-color: var(--text, var(--ink9));
-	background: var(--surface, var(--card));
 	color: var(--text, var(--ink9));
 }
 .jv-followup:disabled {
@@ -153,36 +121,14 @@ onBeforeUnmount(() => {
 	min-width: 0;
 	overflow-wrap: anywhere;
 }
-.jv-followup-tick {
+/* Shown on hover or focus only; it keeps no room otherwise. */
+.jv-followup-arrow {
+	display: none;
 	flex: none;
 	color: var(--text-3, var(--ink5));
 }
-.jv-followup.on .jv-followup-tick {
-	color: var(--text, var(--ink9));
-}
-/* the ticked box is filled, the tick drawn in the button's own text colour on it */
-.jv-followup.on .jv-followup-tick rect {
-	fill: var(--text, var(--ink9));
-}
-.jv-followup.on .jv-followup-tick path {
-	stroke: var(--surface, #fff);
-}
-.jv-followup-send {
-	display: inline-flex;
-	align-items: center;
-	gap: 5px;
-	padding: 6px 12px;
-	border: 0;
-	border-radius: 8px;
-	background: var(--agent-accent, var(--cta, var(--inv-bg)));
-	color: var(--agent-on-accent, var(--cta-fg, var(--inv-ink)));
-	font-family: inherit;
-	font-size: 13px;
-	font-weight: 600;
-	cursor: pointer;
-}
-/* keeps its room while hidden, so choosing one does not shift the chat */
-.jv-followup-send.hidden {
-	visibility: hidden;
+.jv-followup:hover:not(:disabled) .jv-followup-arrow,
+.jv-followup:focus-visible .jv-followup-arrow {
+	display: block;
 }
 </style>

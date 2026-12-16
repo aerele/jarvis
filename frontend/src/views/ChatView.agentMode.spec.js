@@ -55,11 +55,10 @@ describe("ChatView agent mode", () => {
 		const body = source.slice(at, source.indexOf("function onCreateMacro"));
 		expect(body).toContain("`Message ${agentThread.agentName}`");
 		expect(body).toMatch(/agentMode\.value && agentThread\.agentName/);
-		// locked, chosen follow-up, booting, compacting and trigger building keep priority
+		// locked, booting, compacting and trigger building keep priority
 		const msg = body.indexOf("`Message ${agentThread.agentName}`");
 		for (const early of [
 			"agentLocked.value",
-			"chosenSuggestion.value",
 			"booting.value",
 			"compacting.value",
 			"triggerMode.value",
@@ -71,9 +70,9 @@ describe("ChatView agent mode", () => {
 	});
 
 	it("hides Share chat in agent mode", () => {
-		const at = source.indexOf("const moreMenuOptions = computed");
-		const menu = source.slice(at, source.indexOf("\n});", at));
-		expect(menu).toMatch(/const canShare =\s+!agentMode\.value/);
+		const at = source.indexOf("const canShareChat = computed");
+		expect(source.slice(at, at + 120)).toMatch(/\(\) =>\s+!agentMode\.value/);
+		const menu = source.slice(at, source.indexOf("\n});", source.indexOf("const moreMenuOptions = computed")));
 		expect(menu).toMatch(/label: __\("Share…"\),[\s\S]*?condition: \(\) => canShare/);
 	});
 

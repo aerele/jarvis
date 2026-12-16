@@ -31,7 +31,7 @@ describe("desktop export card message", () => {
 		expect(view).toMatch(
 			/function canCopyReply\(m\) \{\s*return replyBarParts\(m\)\.showCopy && !exportSummary\(m\);\s*\}/
 		);
-		expect(view).toContain(`:disabled="!canCopyReply(m)"`);
+		expect(view).toContain(`:can-copy="canCopyReply(m)"`);
 		expect(view).not.toMatch(/:disabled="!replyBarParts\(m\)\.showCopy"/);
 	});
 

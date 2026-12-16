@@ -704,7 +704,26 @@ defineExpose({ el: inputEl, focusInput });
 	display: none;
 }
 .jv-composer--accent:focus-within {
-	box-shadow: 0 0 0 3px color-mix(in srgb, var(--agent-line) 28%, transparent) !important;
+	border-color: color-mix(in srgb, var(--agent-line) 55%, var(--border)) !important;
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--agent-line) 8%, transparent),
+		0 2px 10px color-mix(in srgb, var(--agent-line) 10%, transparent) !important;
+}
+/* The brand ring of the plain composer (the ::after above) must not look brighter than the accent
+   focus: on focus it holds a still, soft value (no blink up to 0.8) and takes the same soft border
+   and glow in the brand colour. */
+.jv-composer:not(.jv-composer--accent):focus-within {
+	border-color: color-mix(in srgb, var(--brand-2) 55%, var(--border)) !important;
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-2) 8%, transparent),
+		0 2px 10px color-mix(in srgb, var(--brand-2) 10%, transparent) !important;
+}
+.jv-composer:not(.jv-composer--accent):focus-within::after {
+	animation: jv-comp-flow 2.6s linear infinite;
+	opacity: 0.5;
+}
+@media (prefers-reduced-motion: reduce) {
+	.jv-composer:not(.jv-composer--accent):focus-within::after {
+		animation: none;
+	}
 }
 /* Stop: var(--text) square with a var(--surface) stop mark; no red, no word. */
 .jv-stopbtn:hover {

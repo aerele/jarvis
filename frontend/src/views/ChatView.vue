@@ -1529,7 +1529,7 @@
 										>{{ sk }}</span
 									>
 								</div>
-								<div class="jv-metabar">
+								<div class="jv-metabar" :class="{ 'jv-metabar--last': m === _lastAssistant }">
 									<div
 										v-if="!m.error && !m.streaming && modelBadgeOf(m)"
 										class="jv-meta"
@@ -1557,119 +1557,34 @@
 											>{{ modelBadgeOf(m) }}</span
 										>
 									</div>
-									<div v-if="replyBarParts(m).showBar" class="jv-msgbar">
-										<span
-											v-if="msgTime(m)"
-											class="jv-msgtime"
-											:title="msgTimeFull(m)"
-											>{{ msgTime(m) }}</span
-										>
-										<!-- read the reply aloud with the device's own voice -->
-										<button
-											v-if="reader.supported && canCopyReply(m)"
-											class="jv-msgbtn"
-											:class="{ 'jv-msgbtn-on': speakingId === m.name }"
-											@click="reader.toggle(m.name, replyBodyText($event))"
-											:title="
-												speakingId === m.name
-													? 'Stop reading'
-													: 'Read aloud'
-											"
-											:aria-label="
-												speakingId === m.name
-													? 'Stop reading'
-													: 'Read aloud'
-											"
-										>
-											<svg
-												v-if="speakingId === m.name"
-												width="14"
-												height="14"
-												viewBox="0 0 24 24"
-												fill="currentColor"
-											>
-												<rect x="6" y="6" width="12" height="12" rx="2" />
-											</svg>
-											<svg
-												v-else
-												width="14"
-												height="14"
-												viewBox="0 0 24 24"
-												fill="none"
-												stroke="currentColor"
-												stroke-width="1.8"
-												stroke-linecap="round"
-												stroke-linejoin="round"
-											>
-												<path d="M11 5 6 9H2v6h4l5 4z" />
-												<path d="M15.5 8.5a5 5 0 0 1 0 7" />
-												<path d="M19 5a10 10 0 0 1 0 14" />
-											</svg>
-										</button>
-										<!-- hidden (not removed) while streaming so the bar keeps its
-										     height; copying half a reply would be wrong -->
-										<button
-											class="jv-msgbtn"
-											:style="canCopyReply(m) ? null : 'visibility: hidden'"
-											:disabled="!canCopyReply(m)"
-											@click="copyReplyMsg(m.name, m.content)"
-											:title="replyCopyLabel(m.name)"
-											:aria-label="replyCopyLabel(m.name)"
-										>
-											<svg
-												v-if="copiedId === m.name"
-												width="14"
-												height="14"
-												viewBox="0 0 24 24"
-												fill="none"
-												stroke="var(--green)"
-												stroke-width="2.2"
-												stroke-linecap="round"
-												stroke-linejoin="round"
-											>
-												<path d="M20 6 9 17l-5-5" />
-											</svg>
-											<svg
-												v-else-if="copyFailedId === m.name"
-												width="14"
-												height="14"
-												viewBox="0 0 24 24"
-												fill="none"
-												stroke="var(--red)"
-												stroke-width="2"
-												stroke-linecap="round"
-												stroke-linejoin="round"
-											>
-												<circle cx="12" cy="12" r="9" />
-												<path d="M12 8v5M12 16h.01" />
-											</svg>
-											<svg
-												v-else
-												width="14"
-												height="14"
-												viewBox="0 0 24 24"
-												fill="none"
-												stroke="currentColor"
-												stroke-width="1.8"
-												stroke-linecap="round"
-												stroke-linejoin="round"
-											>
-												<rect x="9" y="9" width="13" height="13" rx="2" />
-												<path
-													d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"
-												/>
-											</svg>
-										</button>
-									</div>
+									<ReplyActionRow
+										v-if="replyBarParts(m).showBar"
+										:final="replyBarParts(m).showCopy"
+										:can-copy="canCopyReply(m)"
+										:copy-label="replyCopyLabel(m.name)"
+										:copy-state="copiedId === m.name ? 'copied' : copyFailedId === m.name ? 'failed' : ''"
+										:can-read="reader.supported && canCopyReply(m)"
+										:reading="speakingId === m.name"
+										:reaction="reactionOf(m)"
+										:can-share="canShareChat"
+										:can-retry="m === _lastAssistant"
+										:retry-busy="busy || retrying"
+										:time="msgTime(m)"
+										:time-full="msgTimeFull(m)"
+										@copy="copyReplyMsg(m.name, m.content)"
+										@read="reader.toggle(m.name, replyBodyText($event))"
+										@react="onReact(m, $event)"
+										@share="openChatShare(currentId, loadedConvTitle)"
+										@retry="retry(m.name)"
+									/>
 								</div>
 								<!-- the user's likely next messages, under the latest reply only
-								     (jarvis.chat.suggest_replies); a tap ticks one, Send sends it -->
+								     (jarvis.chat.suggest_replies); one tap sends it -->
 								<SuggestedReplies
 									v-if="suggestionsFor(m)"
 									:key="'sr-' + m.name"
 									:replies="suggestionsFor(m).replies"
 									:disabled="busy"
-									@pick="chosenSuggestion = $event"
 									@send="sendSuggestion($event, m.name)"
 								/>
 								<!-- BASE-14: the agent made an offer (the server marked this reply):
@@ -2461,7 +2376,6 @@
 						:disabled="
 							holdActive ||
 							booting ||
-							!!chosenSuggestion ||
 							agentLocked ||
 							agentThread.practice ||
 							agentThread.sync === 'syncing'
@@ -4199,6 +4113,8 @@ import {
 import { __ } from "@/lib/i18n";
 import { conversationLoadFailure } from "@/lib/conversationLoadFailure";
 import { openChatShare } from "@/composables/useChatSharing";
+import ReplyActionRow from "@/components/chat/ReplyActionRow.vue";
+import { relativeTime } from "@/lib/relativeTime";
 import { canOpenInDashboards, dashboardOpenRoute } from "@/lib/dashboardOpen";
 import {
 	dashboardThumbnailTransform,
@@ -7008,8 +6924,6 @@ const TRIGGER_PLACEHOLDER = "e.g. Warn me when a Sales Invoice over 1 lakh is su
 const composerPlaceholder = computed(() =>
 	agentLocked.value
 		? "You can no longer use this agent."
-		: chosenSuggestion.value
-		? "Send the chosen follow-up, or untick it to type"
 		: booting.value
 		? "Loading conversation…"
 		: compacting.value
@@ -7030,12 +6944,16 @@ function startTriggerCreation() {
 // The header's one More menu (chat revamp, option C): everything the header used to spread over
 // five buttons. Every row keeps its old handler. Plain frappe-ui, so the teleported menu needs no
 // palette rebind.
-const moreMenuOptions = computed(() => {
-	const canShare =
+// Whether this chat can be shared: the More menu's Share row and the reply row's Share icon.
+const canShareChat = computed(
+	() =>
 		!agentMode.value &&
 		store.conversations.some(
 			(c) => c.name === currentId.value && !c.file_box && c.origin_page !== "dashboards"
-		);
+		)
+);
+const moreMenuOptions = computed(() => {
+	const canShare = canShareChat.value;
 	const support = supportHasAwaiting.value
 		? supportMenuOptions.value[0].items
 		: [
@@ -7589,10 +7507,7 @@ function answerAsk(answer, messageId) {
 // next messages, stored on the reply and pushed over realtime (message:replies). Shown
 // under the LATEST finished reply only (_lastAssistant: none mid-turn), and not while
 // that reply already offers its own next step: a clarifying question (AskCard), a
-// confirmation card or an unsaved draft. A tap ticks one (never sends); its Send sends
-// it as the next message. While one is ticked the composer is locked, so exactly the
-// chosen text goes out (SuggestedReplies emits "" when it is unticked or goes away).
-const chosenSuggestion = ref("");
+// confirmation card or an unsaved draft. One tap sends that chip's text as the next message.
 function suggestionsFor(m) {
 	if (!suggestRepliesOn.value || !m || m !== _lastAssistant.value) return null;
 	const s = m.suggested_replies;
@@ -9171,17 +9086,42 @@ function msgStamp(m) {
 	if (m.role === "assistant" && m.modified) return m.modified;
 	return m.creation;
 }
+// Relative times ("5 minutes ago") move on their own: one tick a minute re-reads the clock.
+const relNow = ref(Date.now());
+const relTimer = setInterval(() => (relNow.value = Date.now()), 60 * 1000);
+onBeforeUnmount(() => clearInterval(relTimer));
 function msgTime(m) {
 	const ts = msgStamp(m);
-	if (ts) return formatDate(ts, "h:mm A");
-	if (m.creation_browser) return formatLocalMs(m.creation_browser, "h:mm A");
-	return "";
+	const ms = ts ? toLocalMs(ts) : m.creation_browser || 0;
+	return relativeTime(ms, relNow.value);
 }
 function msgTimeFull(m) {
 	const ts = msgStamp(m);
 	if (ts) return exactDate(ts);
 	if (m.creation_browser) return formatLocalMs(m.creation_browser, "ddd, MMM D, YYYY h:mm A");
 	return "";
+}
+// The thumbs choice on a reply: what the row carries (Good / Bad), over by this tab's own taps.
+const reactionTaps = ref({});
+function reactionOf(m) {
+	const own = reactionTaps.value[m.name];
+	if (own !== undefined) return own;
+	return String(m.reaction || "").toLowerCase();
+}
+// One choice per reply: tapping the other thumb swaps it, tapping the same one clears it.
+// The choice is stored on the row (setReplyReaction); the rating also goes to admin as before.
+function onReact(m, value) {
+	if (!m?.name) return;
+	const view = captureChatView(m.name);
+	if (!messageActionIsCurrent(view)) return;
+	const prev = reactionOf(m);
+	const next = prev === value ? "" : value;
+	reactionTaps.value = { ...reactionTaps.value, [m.name]: next };
+	api.setReplyReaction(m.name, next || "clear").catch((e) => {
+		reactionTaps.value = { ...reactionTaps.value, [m.name]: prev };
+		notifyActionError("Couldn't save that", e);
+	});
+	if (next) api.submitFeedback(m.name, next === "good" ? "up" : "down", "").catch(() => {}); // best-effort
 }
 // Day bucket for a message (timezone-safe via dayLabel), for the "Today /
 // Yesterday / 3 July" separators between message groups (UX #23). Empty for a
@@ -18283,6 +18223,20 @@ onUnmounted(() => {
 }
 .jv-thread-inner > .jv-amsg:has(.jv-metabar:not(:empty)) + * {
 	margin-top: 16px;
+}
+/* The LAST finished reply keeps its row always, in the flow with its real height, so it covers
+   nothing; what follows it sits the normal 16px thread gap below the row. Older replies keep the
+   hover/focus overlay above (touch: always). */
+.jv-metabar--last {
+	position: static;
+	margin-top: 4px;
+	pointer-events: auto;
+}
+.jv-metabar--last .jv-msgbar {
+	opacity: 1 !important;
+}
+.jv-thread-inner > .jv-amsg:has(.jv-metabar--last:not(:empty)) + * {
+	margin-top: 0;
 }
 .jv-tool-draft :deep(.dc) {
 	margin: 0;
