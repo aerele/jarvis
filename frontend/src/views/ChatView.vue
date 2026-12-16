@@ -1581,6 +1581,12 @@
 										@share="openChatShare(currentId, loadedConvTitle)"
 										@retry="retry(m.name)"
 									/>
+									<BadReplyCard
+										v-if="badCardFor === m.name"
+										:key="'bad-' + m.name"
+										:message-id="m.name"
+										@close="badCardFor = ''"
+									/>
 								</div>
 								<!-- the user's likely next messages, under the latest reply only
 								     (jarvis.chat.suggest_replies); one tap sends it -->
@@ -4198,6 +4204,8 @@ import { __ } from "@/lib/i18n";
 import { conversationLoadFailure } from "@/lib/conversationLoadFailure";
 import { openChatShare } from "@/composables/useChatSharing";
 import ReplyActionRow from "@/components/chat/ReplyActionRow.vue";
+import BadReplyCard from "@/components/chat/BadReplyCard.vue";
+import { badCardAfterTap } from "@/lib/badReplyCard";
 import { relativeTime } from "@/lib/relativeTime";
 import { canOpenInDashboards, dashboardOpenRoute } from "@/lib/dashboardOpen";
 import {
@@ -9267,6 +9275,8 @@ function msgTimeFull(m) {
 }
 // The thumbs choice on a reply: what the row carries (Good / Bad), over by this tab's own taps.
 const reactionTaps = ref({});
+// The reply whose "What went wrong?" card is open (Bad opens it; Good, clearing or Skip close it).
+const badCardFor = ref("");
 function reactionOf(m) {
 	const own = reactionTaps.value[m.name];
 	if (own !== undefined) return own;
@@ -9281,6 +9291,7 @@ function onReact(m, value) {
 	const prev = reactionOf(m);
 	const next = prev === value ? "" : value;
 	reactionTaps.value = { ...reactionTaps.value, [m.name]: next };
+	badCardFor.value = badCardAfterTap(badCardFor.value, m.name, next);
 	api.setReplyReaction(m.name, next || "clear").catch((e) => {
 		reactionTaps.value = { ...reactionTaps.value, [m.name]: prev };
 		notifyActionError("Couldn't save that", e);
