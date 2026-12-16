@@ -39,6 +39,7 @@ from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 ASK = "Jarvis Agent Ask"
 CONV = "Jarvis Conversation"
 MSG = "Jarvis Chat Message"
+TURN = "Jarvis Chat Turn"
 # Replies take 11 to 26 s; the plugin gives a tool call 30 s, so the wait stays under that.
 WAIT_SECONDS = 25
 POLL_SECONDS = 0.5
@@ -405,9 +406,16 @@ def _settled(conversation: str, errored: bool, message: str | None) -> None:
 def drop_session(conversation: str) -> bool:
 	"""Delete the answering chat's runtime session (``sessions.delete`` through the plugin route, as
 	the session sweep does), so no goal or context outlives the answer; then its Chat Session row.
-	False when it could not be done now (the run is still going, the agent cannot be reached): the
-	row stays and ``sweep`` tries again. Never raises."""
+	False when it could not be done now (the run is still going, the turn is still finalizing, the
+	agent cannot be reached): the row stays and the finalize that closes the turn, the minute tick
+	and ``sweep`` try again. Never raises.
+
+	A turn still ``finalizing`` keeps its session: the usage effect reads the session's token row
+	from the gateway, and a deleted session makes it lose the turn's usage and retry until it is
+	forced done (live 2026-12-17, turn 799af065158b)."""
 	try:
+		if frappe.db.exists(TURN, {"conversation": conversation, "state": "finalizing"}):
+			return False
 		key = frappe.db.get_value(CONV, conversation, "session_key")
 		if not key or not frappe.db.exists(user_agents.CHAT_SESSION, {"session_key": key}):
 			return True
@@ -435,7 +443,7 @@ def _delete_runtime_session(key: str) -> bool:
 		return _delete_gateway_session(sess, key, {"errors": 0, "timeouts": 0})
 
 
-def _drop_leftover_sessions() -> None:
+def drop_leftover_sessions() -> None:
 	"""Answering chats that are closed but whose runtime session is still there (the run was still
 	going when the answer came in, the agent was unreachable, or the ask timed out)."""
 	chat, session = frappe.qb.DocType(CONV), frappe.qb.DocType(user_agents.CHAT_SESSION)
@@ -484,7 +492,7 @@ def sweep() -> None:
 		except Exception:
 			frappe.db.rollback()
 			frappe.log_error(title=f"Agent ask sweep failed: {name}")
-	_drop_leftover_sessions()
+	drop_leftover_sessions()
 
 
 # --- what the person sees ------------------------------------------------------------------------

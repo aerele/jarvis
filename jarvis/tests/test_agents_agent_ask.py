@@ -336,6 +336,37 @@ class TestClosingTheChat(AskCase):
 		self.assertEqual(self.ask_row().status, "Failed")
 		self.assertEqual(self.run_row(run).status, "stopped")
 
+	def test_a_stopped_asks_leftover_session_is_dropped_by_the_minute_tick(self):
+		# the break: a stopped ask whose session row waits for the 5-minute sweep because the stop
+		# found the run still active and nothing in the minute tick looks at answering chats
+		run = self.park()
+		conv = self.task_row(run).conversation
+		key = self.session_row(conv)
+		with patch.object(agent_wait, "_end_turn"), patch.object(teamwork, "_delete_runtime_session", return_value=False), _as(OWNER):
+			runner.stop(run, OWNER)
+		self.assertTrue(frappe.db.exists("Jarvis Chat Session", {"session_key": key}), "the run was live: it stays")
+		agent_wait.drop_leftovers()
+		self.assertEqual(self.deleted, [key])
+		self.assertFalse(frappe.db.exists("Jarvis Chat Session", {"session_key": key}))
+
+	def test_the_session_is_kept_while_the_answering_turn_finalizes_and_dropped_when_it_is_done(self):
+		# the break: finalize's usage effect reads the session the answer already deleted ("session
+		# row never went fresh"), loses the turn's usage and leaves the turn finalizing for retries
+		run = self.park()
+		conv = self.task_row(run).conversation
+		key = self.session_row(conv)
+		turn = frappe.generate_hash(length=12)
+		seed = frappe.get_doc({"doctype": MSG, "conversation": conv, "seq": 5, "role": "user", "content": "go"}).insert(ignore_permissions=True)
+		frappe.get_doc({"doctype": "Jarvis Chat Turn", "run_id": turn, "conversation": conv, "relay_target_id": turn, "seed_message": seed.name, "state": "finalizing"}).insert(ignore_permissions=True)
+		self.answer(run)
+		agent_wait.drop_leftovers()  # the minute tick must not beat usage to it either
+		self.assertEqual(self.deleted, [])
+		self.assertTrue(frappe.db.exists("Jarvis Chat Session", {"session_key": key}))
+		frappe.db.set_value("Jarvis Chat Turn", turn, "state", "done")
+		finalize._ask_session_drop(conv)
+		self.assertEqual(self.deleted, [key])
+		self.assertFalse(frappe.db.exists("Jarvis Chat Session", {"session_key": key}))
+
 
 class TestTeammatesRule(AskCase):
 	def narrow(self, mode, listed=()):
