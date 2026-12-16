@@ -58,8 +58,10 @@ describe("reply without a box", () => {
 		expect(rule).toMatch(/padding:\s*4px 0 0/);
 	});
 
-	it("table links use a solid --border-2 underline and the status tones use the theme tokens", () => {
-		expect(css).toMatch(/text-underline-offset:\s*3px/);
+	it("record links have one style in prose and tables (C-19 B) and status tones use the theme tokens", () => {
+		// Catches a table-only link override coming back.
+		expect(css).not.toMatch(/jv-md-table \.jv-doclink/);
+		expect(css).toMatch(/border-bottom:\s*1px dashed color-mix\(in srgb, var\(--cta\) 40%, transparent\)/);
 		expect(css).toMatch(/jv-md-status-warn\)\s*\{\s*color:\s*var\(--amber\)/);
 		expect(css).toMatch(/jv-md-status-ok\)\s*\{\s*color:\s*var\(--green\)/);
 	});
