@@ -14,6 +14,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, get_fullname
 
+from jarvis.agents import contract
 from jarvis.agents.creation import edit, flows, lookup, plan
 
 SETUP = "Jarvis Agent Setup"
@@ -326,6 +327,8 @@ def answer(name: str, answers: dict) -> dict:
 	for key, value in answers.items():
 		if key in ("agent_name", "avatar_shape", "avatar_color"):
 			identity[key] = str(value or "").strip()[:140]
+			if key == "avatar_color" and identity[key] and not contract.AVATAR_COLOR_RE.fullmatch(identity[key]):
+				frappe.throw(_("Write the avatar color as a hex color, for example #2f80ed."))
 		elif key == "never":
 			stored["never"] = [str(v).strip()[:200] for v in (value or []) if str(v).strip()][:12]
 		elif key == "never_confirmed":
