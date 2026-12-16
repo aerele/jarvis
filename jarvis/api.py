@@ -2004,6 +2004,13 @@ def persist_tool_receipt(
 	``only_if``: a no-argument check run under the conversation lock just before the
 	fallback insert; when false nothing is written. Returns True when a row was written
 	or flipped, False when nothing was (a duplicate, a failed ``only_if``, a lost flip)."""
+	from jarvis.chat.new_chat_warmup import is_warming
+
+	if is_warming(conv_name):
+		# The hidden warm-up turn's own tool calls (its session-start recall). No user
+		# asked, and a row would make the blank chat look used: New Chat then makes and
+		# warms another one. No user turn runs tools here: prepare waits out the warm-up.
+		return False
 	from jarvis.tools import _private_output
 
 	if flip_token and not action_outcome:

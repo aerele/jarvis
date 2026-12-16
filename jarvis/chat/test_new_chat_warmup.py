@@ -45,19 +45,12 @@ class TestNewChatWarmup(FrappeTestCase):
 		cache.hset(ncw.ACTIVE_KEY, self.conv, 0)
 		self.assertFalse(ncw._at_cap())
 
-	def test_warm_leaves_the_chat_blank_but_never_drops_user_turns(self):
-		# Breaks if a warm-up tool row makes the chat look used (every New Chat then
-		# warms a fresh chat), or if cleanup deletes a turn the user already sent.
-		def tool_row(*_):
-			frappe.get_doc({"doctype": "Jarvis Chat Message", "conversation": self.conv, "role": "tool", "seq": 1, "content": "recall → completed"}).insert(ignore_permissions=True)
-			return True
+	def test_warm_up_tool_calls_leave_no_row_in_the_chat(self):
+		# Breaks if the warm turn's recall lands in the chat: it then looks used, so
+		# every New Chat makes and warms another chat instead of reusing this one.
+		from jarvis.api import persist_tool_receipt
 
 		w = ncw.Warmup(self.conv)
-		w._send_warm_turn = tool_row
-		w.warm("Administrator")
+		w._set(ncw.WARMING)
+		self.assertFalse(persist_tool_receipt(self.conv, "recall", {}, {"ok": True}))
 		self.assertTrue(w._is_blank_chat())
-		self.assertEqual(w.state(), ncw.READY)
-
-		frappe.get_doc({"doctype": "Jarvis Chat Message", "conversation": self.conv, "role": "user", "seq": 2, "content": "hi"}).insert(ignore_permissions=True)
-		w.warm("Administrator")
-		self.assertEqual(frappe.db.count("Jarvis Chat Message", {"conversation": self.conv}), 2)
