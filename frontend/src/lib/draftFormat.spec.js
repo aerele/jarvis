@@ -107,3 +107,14 @@ describe("the draft card", () => {
 		expect(t.rows[0]).toEqual(["Bolt", "2", "₹ 1,500.00"]);
 	});
 });
+
+describe("card summary currency", () => {
+	// Break: a card with no default currency writes "Receive 76,000.00 ..." with no rupee sign.
+	it("keeps the currency symbol when draft.currency is empty but the record holds one", () => {
+		const c = payment({ currency: "" });
+		c.draft.values.paid_to_account_currency = "INR";
+		expect(draftCardView(c, { surface: "desktop" }).summary).toBe(
+			"Receive ₹ 76,000.00 from Maruti Hardware into Cash - ATD"
+		);
+	});
+});

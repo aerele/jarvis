@@ -245,3 +245,13 @@ describe("ChatView keeps no rule for what moved", () => {
 			expect(sels, s).toContain(s);
 	});
 });
+
+describe("grid scrolls inside its box", () => {
+	// Break: a wide child grid overflows the Review panel and cuts off its last column.
+	it("scrolls sideways and keeps its columns at full width", () => {
+		expect(formCss).toMatch(/\.jv-draft-gridwrap\s*\{[^}]*overflow-x:\s*auto/);
+		expect(formCss).toMatch(/\.jv-draft-gridwrap\s*\{[^}]*min-width:\s*0/);
+		expect(formCss).toMatch(/\.jv-grid\s*\{[^}]*min-width:\s*max-content/);
+		expect(formCss).toMatch(/\.jv-grid td\.jv-grid-wide[^{]*\{[^}]*min-width:\s*170px/);
+	});
+});

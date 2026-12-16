@@ -124,6 +124,28 @@ onBeforeUnmount(() => timers.forEach(clearTimeout));
 	border-radius: 8px;
 	transition: opacity 0.3s ease;
 }
+/* The chat's forms-plugin reset (index.css) beats frappe-ui's subtle variant on a bare textarea and
+   leaves a heavy outline on focus. Written out here like DraftEditForm's inputs: filled grey,
+   no outline, the soft accent ring on focus. */
+.jv-badcard :deep(textarea) {
+	width: 100%;
+	box-sizing: border-box;
+	font-size: 13px;
+	color: var(--text);
+	background: var(--surface-gray-2, #f3f3f3);
+	border: 1px solid transparent;
+	border-radius: 7px;
+	padding: 6px 9px;
+	outline: none;
+	resize: vertical;
+	transition: border-color 0.12s, box-shadow 0.12s;
+}
+.jv-badcard :deep(textarea:focus),
+.jv-badcard :deep(textarea:focus-visible) {
+	outline: none;
+	border-color: var(--cta);
+	box-shadow: 0 0 0 3px var(--cta-bg);
+}
 .jv-badcard-fade {
 	opacity: 0;
 }
