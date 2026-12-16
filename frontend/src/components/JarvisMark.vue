@@ -191,19 +191,7 @@ const markStyle = computed(() => ({
 	/* --brand-grad is defined on :root in main.css (theme-invariant). The literal
 	   fallback keeps the mark correct if this component is ever rendered outside
 	   the app's stylesheet (e.g. an isolated story or a test harness). */
-	/* Jarvis orange, no longer the purple gradient (chat revamp, option C). An agent chat or the
-	   Jarvis chat sets --agent-accent / --agent-on-accent on its root; the sidebar logo sits
-	   outside it and takes the light or dark orange of the theme. */
-	--jv-mark-bg: #c2410c;
-	--jv-mark-fg: #ffffff;
-	background: var(--agent-accent, var(--jv-mark-bg));
-}
-:root[data-theme="dark"] .jv-mark {
-	--jv-mark-bg: #fb923c;
-	--jv-mark-fg: #1c1c22;
-}
-.jv-star {
-	fill: var(--agent-on-accent, var(--jv-mark-fg));
+	background: var(--brand-grad, linear-gradient(135deg, #6e8bff, #8b5cf6));
 }
 /* A tenant logo fills the same square footprint; cover keeps it edge-to-edge
    at any aspect ratio without distortion. */
@@ -241,7 +229,7 @@ const markStyle = computed(() => ({
 .jv-eye {
 	width: calc(var(--jv-mark-size) * 0.135);
 	height: calc(var(--jv-mark-size) * 0.2);
-	background: var(--agent-on-accent, var(--jv-mark-fg));
+	background: #fff;
 	border-radius: 999px;
 	transform-origin: center;
 }
@@ -336,8 +324,8 @@ const markStyle = computed(() => ({
 	display: block;
 	width: calc(var(--jv-mark-size) * 0.42);
 	height: calc(var(--jv-mark-size) * 0.34);
-	border: calc(var(--jv-mark-size) * 0.07) solid var(--agent-on-accent, var(--jv-mark-fg));
-	border-color: transparent transparent var(--agent-on-accent, var(--jv-mark-fg)) transparent;
+	border: calc(var(--jv-mark-size) * 0.07) solid #fff;
+	border-color: transparent transparent #fff transparent;
 	border-radius: 50%;
 	margin-top: calc(var(--jv-mark-size) * -0.1);
 }
@@ -403,7 +391,7 @@ const markStyle = computed(() => ({
 .jv-zzz i {
 	font-style: normal;
 	font-weight: 800;
-	color: var(--agent-on-accent, var(--jv-mark-fg));
+	color: #fff;
 	opacity: 0;
 }
 .jv-zzz i:nth-child(1) {
