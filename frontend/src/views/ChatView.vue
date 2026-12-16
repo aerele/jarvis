@@ -338,7 +338,7 @@
 					class="jv-thread-inner"
 					:class="{ 'jv-thread-agent': agentMode }"
 					style="
-						max-width: 800px;
+						max-width: 920px;
 						margin: 0 auto;
 						padding: 26px 40px 36px;
 						display: flex;
@@ -2576,7 +2576,7 @@
 					:busy="busy"
 					can-end
 				/>
-				<div style="max-width: 720px; margin: 0 auto">
+				<div style="max-width: 840px; margin: 0 auto">
 					<!-- DO NOT REMOVE `@submit="send()"`: the Send BUTTON's click is
 					     `emit('submit')` inside Composer, so this binding is the
 					     button's ONLY path to send(). (It is Composer's built-in

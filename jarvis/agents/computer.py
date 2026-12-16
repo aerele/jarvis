@@ -2137,8 +2137,16 @@ def _pay_text(raw, label: str, limit: int) -> str:
 	return text
 
 
+def _pay_norm(text: str) -> str:
+	"""NFKC, invisible format characters (soft hyphen, zero-width) removed, spaces collapsed."""
+	import unicodedata
+
+	folded = unicodedata.normalize("NFKC", str(text or ""))
+	return " ".join("".join(c for c in folded if unicodedata.category(c) != "Cf").split())
+
+
 def _looks_like_pay(name: str) -> bool:
-	return bool(_PAY_NAME.search(name or ""))
+	return bool(_PAY_NAME.search(_pay_norm(name)))
 
 
 def _snapshot(row) -> dict:
@@ -2147,30 +2155,32 @@ def _snapshot(row) -> dict:
 	return data if isinstance(data, dict) else {}
 
 
+def _ref_lines(text, ref: str) -> list[str]:
+	"""The text after ``[ref]`` on every outline line that STARTS with that mark. The box puts
+	an element's own mark first on its line; a ``[ref]`` inside page text further along a line
+	is not the element."""
+	mark = re.compile(r"\s*(?:-\s*)?\[" + re.escape(ref) + r"\]")
+	found = []
+	for line in str(text or "").splitlines():
+		head = mark.match(line)
+		if head:
+			found.append(line[head.end():])
+	return found
+
+
 def _ref_identity(text, ref: str) -> tuple[str, str] | None:
 	"""``(role, name)`` of the element ``[ref]`` in a ``computer_look`` outline, or None when
-	the ref is not there. The box writes ``[e9] button "Place order"``: the role is the word
-	after the mark (lower-cased, ``textbox(password)`` kept whole), the name the quoted text
-	with spaces collapsed."""
-	mark = f"[{ref}]"
-	for line in str(text or "").splitlines():
-		if mark not in line:
-			continue
-		after = line.partition(mark)[2].strip()
-		found = re.match(r'([A-Za-z]+(?:\([^)]*\))?)\s*"([^"]*)"', after)
-		if found:
-			return found.group(1).lower(), " ".join(found.group(2).split())
-		return "", " ".join(after.strip("\"'").split())
-	return None
-
-
-def _ref_line(text, ref: str) -> str:
-	"""The outline text after ``[ref]`` on its line, or ``""``."""
-	mark = f"[{ref}]"
-	for line in str(text or "").splitlines():
-		if mark in line:
-			return line.partition(mark)[2]
-	return ""
+	the ref is not there or is there more than once (fail closed). The box writes
+	``[e9] button "Place order"``: the role is the word after the mark (lower-cased,
+	``textbox(password)`` kept whole), the name the quoted text with spaces collapsed."""
+	lines = _ref_lines(text, ref)
+	if len(lines) != 1:
+		return None
+	after = lines[0].strip()
+	found = re.match(r'([A-Za-z]+(?:\([^)]*\))?)\s*"([^"]*)"', after)
+	if found:
+		return found.group(1).lower(), " ".join(found.group(2).split())
+	return "", " ".join(after.strip("\"'").split())
 
 
 def _path_key(url, host: str) -> str:
@@ -2187,12 +2197,14 @@ def _pay_click_refusal(ctx, ref: str) -> dict | None:
 		row = _live(ctx.agent, ctx.person)
 		if not row:
 			return None
-		text = _snapshot(row).get("text")
-		found = _ref_identity(text, ref)
+		text = str(_snapshot(row).get("text") or "")
 	except Exception:
 		return None
-	# The whole line too, not only the parsed name: a name with a quote in it must not slip past.
-	if found and (_looks_like_pay(found[1]) or _looks_like_pay(_ref_line(text, ref))):
+	# Fail closed: the text after EVERY ``[ref]`` anywhere, to the end of its line. A quote in a
+	# name, a second mark or a mark not at the line start must not hide a pay button.
+	mark = f"[{ref}]"
+	tails = [line.split(mark, 1)[1] for line in text.splitlines() if mark in line]
+	if any(_looks_like_pay(tail) for tail in tails):
 		return {"done": False, "message": PAY_BUTTON_REFUSED}
 	return None
 
