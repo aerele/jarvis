@@ -78,6 +78,8 @@ describe("thread rows: last reply vs older replies", () => {
 	// Break: the last reply's row is hover-only or overlays the next element again.
 	it("the last reply's row is in flow and always on; older ones keep the hover overlay", () => {
 		expect(chat).toMatch(/\.jv-metabar--last \{\s*position: static;[^}]*pointer-events: auto;/);
+		// 12px between the last line of the reply and its always-on row (owner, 12-16).
+		expect(chat).toMatch(/\.jv-metabar--last \{\s*position: static;\s*margin-top: 12px;/);
 		expect(chat).toMatch(/\.jv-metabar--last \.jv-msgbar \{\s*opacity: 1 !important;/);
 		expect(chat).toMatch(/\.jv-metabar \{\s*position: absolute;[^}]*pointer-events: none;/);
 		expect(chat).toMatch(/\.jv-amsg:hover \.jv-metabar,\s*\.jv-amsg:focus-within \.jv-metabar \{\s*pointer-events: auto;/);
