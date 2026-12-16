@@ -399,6 +399,8 @@ def build_payload(
 			"telegram_enabled",
 			"computer",
 			"computer_sites_mode",
+			# the persona's routine line reads it; absent on a bench that has not migrated yet
+			*(["computer_in_routines"] if frappe.db.has_column("Jarvis User Agent", "computer_in_routines") else []),
 			*_web_field(),
 			# the persona's Telegram line reads it; absent on a bench that has not migrated yet
 			*(["telegram_changes"] if frappe.db.has_column("Jarvis User Agent", "telegram_changes") else []),

@@ -85,12 +85,15 @@ export function scheduleSummary(agent) {
 	});
 }
 
-// {status, message} for the Last run cell: Started, Failed (with the stored
-// sentence) or nothing yet.
+// {status, message} for the Last run cell: Started, Failed or Stopped (with the stored
+// sentence), Waiting for your approval, or nothing yet.
 export function lastRun(agent) {
 	const r = agent.last_run || {};
 	if (r.status === "Failed") return { status: "Failed", message: r.message || "", at: r.at };
 	if (r.status === "Started") return { status: "Started", message: "", at: r.at };
+	// a scheduled run that waits for the owner's press on a payment, or stopped without it
+	if (r.status === "Waiting for your approval" || r.status === "Stopped")
+		return { status: r.status, message: r.message || "", at: r.at };
 	return null;
 }
 

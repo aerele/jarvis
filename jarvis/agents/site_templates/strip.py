@@ -126,13 +126,14 @@ AGENT_RULES = (
 		("allow_browser", "browser_sites"),
 	),
 	Rule(
-		("computer", "computer_ask_first", "computer_sites_mode", "computer_sites"),
+		("computer", "computer_ask_first", "computer_in_routines", "computer_sites_mode", "computer_sites"),
 		STRIP,
 		"The computer is left out. It is switched on in Settings only.",
 		("computer", "computer_sites"),
 	),
 	Rule(("sync_status", "sync_error", "sync_error_message", "synced_at"), STRIP),
 	Rule(("work_parts", "needs_practice", "practice_json"), STRIP),  # the maker's own work parts and practice; a made agent practises again
+	Rule(("suggested_routines", "routine_suggestion_state"), STRIP),  # the maker's own routine ideas; a made agent gets its own
 	Rule(
 		(
 			"schedule_enabled",

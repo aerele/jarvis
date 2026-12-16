@@ -302,6 +302,9 @@ scheduler_events = {
 			# (a save every 5 minutes when it changed, the final save of one that is going).
 			# Only enqueues; one config read when the site keeps nothing.
 			"jarvis.agents.computer_keep.tick",
+			# Computer in a scheduled run: keep a box open while its pay or sign-in card waits (up to
+			# 30 minutes), and stop the run when the card ends unanswered. One query when none wait.
+			"jarvis.agents.computer_routine.tick",
 			# SLC-T1: start routine events kept while their routine was busy (one indexed
 			# query when nothing is kept).
 			"jarvis.agents.trigger_pending.drain",

@@ -965,6 +965,40 @@ describe("AgentSettingsDialog ask before opening the computer", () => {
 	});
 });
 
+describe("AgentSettingsDialog use the computer in routines", () => {
+	const computerAgent = (extra = {}) =>
+		agent({
+			computer_available: true,
+			computer: true,
+			computer_in_routines: false,
+			computer_sites: [],
+			...extra,
+		});
+	const routinesSwitch = (w) => w.find("[data-computer-routines] .toggle");
+
+	it("is off by default and saved with Save as computer_in_routines", async () => {
+		api.updateAgent.mockResolvedValue(computerAgent({ computer_in_routines: true }));
+		const w = await more(await mountAt("computer", { agent: computerAgent() }));
+		expect(w.find("[data-computer-routines]").text()).toContain(
+			"Use the computer in routines"
+		);
+		expect(routinesSwitch(w).element.checked).toBe(false);
+		await routinesSwitch(w).setValue(true);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { computer_in_routines: 1 });
+	});
+
+	it("reflects an agent that has it on, and hides when the agent has no computer", async () => {
+		let w = await more(
+			await mountAt("computer", { agent: computerAgent({ computer_in_routines: true }) })
+		);
+		expect(routinesSwitch(w).element.checked).toBe(true);
+		w = await mountAt("computer", { agent: computerAgent({ computer: false }) });
+		expect(w.find("[data-computer-routines]").exists()).toBe(false);
+	});
+});
+
 describe("AgentSettingsDialog Telegram section", () => {
 	const withBot = (telegram = {}, extra = {}) =>
 		agent({

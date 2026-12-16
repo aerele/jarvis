@@ -9,7 +9,8 @@ tool takes a user or an agent argument.
 A computer action runs only when all hold, checked here before any pool call: the site
 switch (admin offers this site the computer: ``computer_fleet.enabled``), the
 agent's own ``computer`` switch, the call is the person's own web chat with the agent (not
-Telegram, not a routine, not a scheduled run), and the person may use the agent
+Telegram, not a step of a saved routine; a scheduled run of the agent is allowed only while its
+``computer_in_routines`` switch is on, and then only for the agent's owner), and the person may use the agent
 (``access.may_use``). ``user_agents.tool_refusal`` refuses the same calls earlier with the
 same words; this module is the gate that cannot be skipped.
 
@@ -412,6 +413,28 @@ def live_key(agent: str, person: str) -> str:
 # --------------------------------------------------------------------------- #
 # who is calling
 # --------------------------------------------------------------------------- #
+CONV_FIELDS = ["name", "owner", "agent_initiated", "file_box", "skip_confirmation", "user_agent"]
+ROUTINE_OFF = (
+	"The computer is switched off for scheduled runs. The agent's owner can switch on "
+	"\"Use the computer in routines\" in its settings."
+)
+
+
+def routine_chat(conv, row) -> bool:
+	"""``conv`` is the chat of a scheduled run of agent ``row``: made by the scheduler for the owner
+	(``user_agent_scheduler.start_run``: the only chat that is both agent initiated and bound to a
+	user agent), never a macro run (armed) or a File Box run. Read from the stored rows, never
+	from a flag or an argument."""
+	return bool(
+		conv
+		and cint(conv.agent_initiated)
+		and not cint(conv.file_box)
+		and not cint(conv.get("skip_confirmation"))
+		and conv.user_agent == row.agent_id
+		and conv.owner == row.owner
+	)
+
+
 def _context() -> frappe._dict:
 	"""The agent and the person of this tool call, or ``PermissionDeniedError`` with a plain
 	sentence. Identity comes only from the session key (``agent_context``) and the session
@@ -419,18 +442,17 @@ def _context() -> frappe._dict:
 	from jarvis.tools._agent_run_ctx import get_session_key
 
 	ctx = user_agents.agent_context()
+	# ``ctx.routine`` is a step of a saved routine, run in the server with no chat and no card to
+	# park: it never has the computer. A scheduled run of the agent is a chat (see ``routine_chat``).
 	if not ctx or ctx.routine or ctx.channel or not ctx.agent:
 		raise PermissionDeniedError(NOT_HERE)
 	person = frappe.session.user
 	conv = frappe.db.get_value(
-		user_agents.CONV,
-		{"session_key": get_session_key()},
-		["name", "owner", "agent_initiated", "file_box", "user_agent"],
-		as_dict=True,
+		user_agents.CONV, {"session_key": get_session_key()}, CONV_FIELDS, as_dict=True
 	)
 	row = _check_agent(ctx.agent, person)
-	_check_conversation(conv, person, row)
-	return _ctx(row, person, conv.name)
+	routine = _check_conversation(conv, person, row)
+	return _ctx(row, person, conv.name, routine=routine)
 
 
 def _check_agent(agent: str, person: str) -> frappe._dict:
@@ -451,6 +473,7 @@ def _check_agent(agent: str, person: str) -> frappe._dict:
 			"visibility",
 			"computer",
 			"computer_ask_first",
+			"computer_in_routines",
 			"tools_json",
 			"memory_enabled",
 			"ability_level",
@@ -468,21 +491,25 @@ def _check_agent(agent: str, person: str) -> frappe._dict:
 	return row
 
 
-def _check_conversation(conv, person: str, row) -> None:
-	"""The person's own web chat with this agent, with them present: not a scheduled run's
-	chat, not a File Box run."""
-	if (
-		not conv
-		or conv.owner != person
-		or cint(conv.agent_initiated)
-		or cint(conv.file_box)
-		or conv.user_agent != row.agent_id
-	):
+def _check_conversation(conv, person: str, row) -> bool:
+	"""The person's own web chat with this agent, with them present; or, while the agent's
+	``computer_in_routines`` switch is on, the chat of its scheduled run for its owner. Never a
+	File Box run or a macro run. True for a scheduled run's chat."""
+	if not conv or conv.owner != person or cint(conv.file_box) or conv.user_agent != row.agent_id:
 		raise PermissionDeniedError(NOT_HERE)
+	if not cint(conv.agent_initiated):
+		return False
+	if not routine_chat(conv, row) or person != row.owner:
+		raise PermissionDeniedError(NOT_HERE)
+	if not cint(row.get("computer_in_routines")):
+		raise PermissionDeniedError(ROUTINE_OFF)
+	return True
 
 
-def _ctx(row, person: str, conversation: str) -> frappe._dict:
+def _ctx(row, person: str, conversation: str, routine: bool = False) -> frappe._dict:
 	return frappe._dict(
+		# a scheduled run's chat: its cards wait 30 minutes and the owner is told (computer_routine)
+		routine=routine,
 		agent=row.name,
 		agent_id=row.agent_id,
 		person=person,
@@ -630,14 +657,9 @@ def _sealed_context(agent, conversation, sites, files, seal) -> frappe._dict:
 	if not hmac.compare_digest(_seal(person, agent, conversation, sites, files), seal):
 		raise PermissionDeniedError(CONFIRM_AGAIN)
 	row = _check_agent(agent, person)
-	conv = frappe.db.get_value(
-		user_agents.CONV,
-		conversation,
-		["name", "owner", "agent_initiated", "file_box", "user_agent"],
-		as_dict=True,
-	)
-	_check_conversation(conv, person, row)
-	ctx = _ctx(row, person, conv.name)
+	conv = frappe.db.get_value(user_agents.CONV, conversation, CONV_FIELDS, as_dict=True)
+	routine = _check_conversation(conv, person, row)
+	ctx = _ctx(row, person, conv.name, routine=routine)
 	if ctx.sites != sites:
 		raise PermissionDeniedError(SITES_CHANGED)
 	return ctx
@@ -1353,6 +1375,9 @@ KIND_REQUEST = "request"  # no login this agent may use: the person saves one in
 KIND_CONSENT = "consent"  # a login the agent may use: the person says yes before it is typed
 KIND_PAY = "pay"  # the final pay or place-order click: the person says yes before it is made
 PAY_CARD_TTL_S = 300  # a pay card answered later than this clicks nothing
+# Owner 2026-12-16: in a scheduled run nobody is at the screen, so the person has 30 minutes.
+PAY_CARD_TTL_ROUTINE_S = 1800
+LOGIN_CARD_TTL_ROUTINE_S = 1800
 MAX_PAY_AMOUNT = 40
 MAX_PAY_WHAT = 120
 PAY_WAIT = "The person is asked to approve the payment. End your turn and wait."
@@ -2003,6 +2028,19 @@ def login_card_allowed(tool: str, token: str) -> bool:
 	return bool(allowed) and allowed == token
 
 
+def _resume_run(ctx) -> None:
+	"""The person answered a card of a scheduled run: the run shows "Started" again."""
+	if ctx.get("routine"):
+		from jarvis.agents import computer_routine
+
+		computer_routine.resumed(ctx.agent, ctx.conversation)
+
+
+def card_ttl(conv, live_s: int, routine_s: int) -> int:
+	"""How old a card of chat ``conv`` (as ``_sealed`` read it) may be when it is answered."""
+	return routine_s if conv.get("routine") else live_s
+
+
 def _sealed(
 	host, agent, conversation, seal, kind, login, sealed: dict
 ) -> tuple[str, frappe._dict, frappe._dict]:
@@ -2026,13 +2064,9 @@ def _sealed(
 	):
 		raise PermissionDeniedError(CONFIRM_AGAIN)
 	row = _check_agent(agent, person)
-	conv = frappe.db.get_value(
-		user_agents.CONV,
-		conversation,
-		["name", "owner", "agent_initiated", "file_box", "user_agent"],
-		as_dict=True,
-	)
-	_check_conversation(conv, person, row)
+	conv = frappe.db.get_value(user_agents.CONV, conversation, CONV_FIELDS, as_dict=True)
+	routine = _check_conversation(conv, person, row)
+	conv.routine = routine
 	return person, row, conv
 
 
@@ -2074,7 +2108,7 @@ def login_consented(
 	from jarvis.agents import site_logins
 
 	person, agent_row, conv = _sealed(host, agent, conversation, seal, KIND_CONSENT, login, sealed)
-	if time.time() - sealed["parked_at"] > LOGIN_CARD_TTL_S:
+	if time.time() - sealed["parked_at"] > card_ttl(conv, LOGIN_CARD_TTL_S, LOGIN_CARD_TTL_ROUTINE_S):
 		return {"done": False, "message": LOGIN_CARD_OLD}
 	_login_refs(username_ref, password_ref)  # bad refs: refused before "Do not ask again" is kept
 	if login not in site_logins.allowed_names(person, host, agent):
@@ -2088,10 +2122,11 @@ def _sign_in_sealed(person, agent_row, conv, host, login, username_ref, password
 	"""Type a sealed card's login ONCE: the card at most ``LOGIN_CARD_TTL_S`` old, the same
 	box it parked on (same lease), the page still on the sealed host, the limits allowing it;
 	``_type_login`` uses the card's id up under the counter row lock."""
-	if time.time() - sealed["parked_at"] > LOGIN_CARD_TTL_S:
+	if time.time() - sealed["parked_at"] > card_ttl(conv, LOGIN_CARD_TTL_S, LOGIN_CARD_TTL_ROUTINE_S):
 		return {"done": False, "message": LOGIN_CARD_OLD}
 	agent = agent_row.name
-	ctx = _ctx(agent_row, person, conv.name)
+	ctx = _ctx(agent_row, person, conv.name, routine=bool(conv.get("routine")))
+	_resume_run(ctx)
 	refs = _login_refs(username_ref, password_ref)
 	row = _live(agent, person)
 	if not row:
@@ -2246,7 +2281,7 @@ def _pay_key_refusal(ctx, key: str) -> dict | None:
 
 
 def _pay_waiting_in_chat(ctx) -> bool:
-	"""A pay card of this person, agent and chat, parked less than ``PAY_CARD_TTL_S`` ago,
+	"""A pay card of this person, agent and chat, parked less than its card lifetime ago (``PAY_CARD_TTL_S``, 30 minutes in a scheduled run),
 	still waits."""
 	import json
 
@@ -2263,7 +2298,9 @@ def _pay_waiting_in_chat(ctx) -> bool:
 		fields=["preview", "creation"],
 	)
 	for r in rows:
-		if (now_datetime() - r.creation).total_seconds() > PAY_CARD_TTL_S:
+		if (now_datetime() - r.creation).total_seconds() > (
+			PAY_CARD_TTL_ROUTINE_S if ctx.get("routine") else PAY_CARD_TTL_S
+		):
 			continue
 		try:
 			card = (json.loads(r.preview) if isinstance(r.preview, str) else r.preview or {}).get("card") or {}
@@ -2408,9 +2445,10 @@ def pay_confirmed(ref, amount, what, host, agent, conversation, seal, sealed: di
 		_pay_digest(str(ref or ""), str(amount or ""), str(what or ""), page_url, target),
 		sealed,
 	)
-	if time.time() - sealed["parked_at"] > PAY_CARD_TTL_S:
+	if time.time() - sealed["parked_at"] > card_ttl(conv, PAY_CARD_TTL_S, PAY_CARD_TTL_ROUTINE_S):
 		return {"done": False, "message": PAY_CARD_OLD}
-	ctx = _ctx(agent_row, person, conv.name)
+	ctx = _ctx(agent_row, person, conv.name, routine=bool(conv.get("routine")))
+	_resume_run(ctx)
 	row = _live(agent_row.name, person)
 	if not row:
 		return {"done": False, "message": NOT_OPEN}

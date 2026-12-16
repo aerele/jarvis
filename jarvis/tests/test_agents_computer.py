@@ -111,6 +111,7 @@ class FakePool:
 		self.page = None  # a forced browser answer
 		self.page_url = "https://example.com/"  # what the status call says the page is
 		self.page_title = "Example"
+		self.idle_s = 0  # what the status call says about the box's quiet time
 		self.login_answer = None  # a forced answer to a sign-in
 		self.logins: list[dict] = []  # every sign-in body the pool got
 		self.preview_png = b"\x89PNG\r\n\x1a\n" + b"x" * 64
@@ -223,7 +224,7 @@ class FakePool:
 			return 200, {
 				"state": "ready",
 				"control": box["control"],
-				"idle_s": 0,
+				"idle_s": self.idle_s,
 				# the real box: a closed browser has no page
 				"url": "" if self.browser_state == "closed" else self.page_url,
 				"title": "" if self.browser_state == "closed" else self.page_title,

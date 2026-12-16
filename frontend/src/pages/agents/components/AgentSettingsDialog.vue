@@ -503,6 +503,30 @@
 										"
 									/>
 								</div>
+								<div
+									data-computer-routines
+									class="flex items-center gap-3 border-t border-outline-gray-1 px-4 py-3"
+								>
+									<div class="min-w-0 flex-1">
+										<div class="text-base text-ink-gray-9">
+											Use the computer in routines
+										</div>
+										<div class="text-p-sm text-ink-gray-7">
+											Off: scheduled runs cannot open it. On: they can, but
+											every payment waits up to 30 minutes for your press.
+										</div>
+									</div>
+									<Switch
+										:label="'Use the computer in routines'"
+										labelClasses="sr-only"
+										class="!py-0"
+										:modelValue="!!draft.computer_in_routines"
+										:disabled="!editable"
+										@update:modelValue="
+											(v) => (draft.computer_in_routines = v ? 1 : 0)
+										"
+									/>
+								</div>
 							</div>
 						</div>
 					</div>
@@ -766,6 +790,7 @@ const FIELDS = [
 	"enabled",
 	"computer",
 	"computer_ask_first",
+	"computer_in_routines",
 	"computer_sites_mode",
 	"computer_sites",
 	"telegram_enabled",
@@ -795,6 +820,7 @@ const ProblemDot = () =>
 const TAB_OF = {
 	computer: "computer",
 	computer_ask_first: "computer",
+	computer_in_routines: "computer",
 	computer_sites_mode: "computer",
 	computer_sites: "computer",
 	telegram_enabled: "telegram",
@@ -823,6 +849,7 @@ function fromAgent(a) {
 		enabled: a.enabled ? 1 : 0,
 		computer: a.computer ? 1 : 0,
 		computer_ask_first: a.computer_ask_first ? 1 : 0,
+		computer_in_routines: a.computer_in_routines ? 1 : 0,
 		// the agent's real mode; anything but "any" is the list (the server fails closed)
 		computer_sites_mode: a.computer_sites_mode === "any" ? "any" : "list",
 		computer_sites: (a.computer_sites || []).join("\n"),
@@ -1043,7 +1070,12 @@ const changed = computed(() => {
 	return FIELDS.filter((k) => {
 		// the computer's own settings ride along only while it is on
 		if (
-			["computer_ask_first", "computer_sites", "computer_sites_mode"].includes(k) &&
+			[
+				"computer_ask_first",
+				"computer_in_routines",
+				"computer_sites",
+				"computer_sites_mode",
+			].includes(k) &&
 			!draft.computer
 		)
 			return false;

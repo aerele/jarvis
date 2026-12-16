@@ -202,10 +202,11 @@ AGENT_CASES = (
 		None,
 	),
 	(
-		("computer", "computer_ask_first", "computer_sites_mode", "computer_sites"),
+		("computer", "computer_ask_first", "computer_in_routines", "computer_sites_mode", "computer_sites"),
 		{
 			"computer": 1,
 			"computer_ask_first": 1,
+			"computer_in_routines": 1,
 			"computer_sites_mode": "zz-cmode",
 			"computer_sites": "zz-c.example",
 		},
@@ -219,6 +220,11 @@ AGENT_CASES = (
 	(
 		("work_parts", "needs_practice", "practice_json"),
 		{"needs_practice": 1, "practice_json": '{"routines": [{"routine": "zz-practice-routine"}]}'},
+		None,
+	),
+	(
+		("suggested_routines", "routine_suggestion_state"),
+		{"suggested_routines": '[{"title": "zz-suggested-routine"}]', "routine_suggestion_state": "shown"},
 		None,
 	),
 	(

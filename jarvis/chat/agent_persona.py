@@ -261,6 +261,11 @@ COMPUTER = (
 	"app. {keep}{search} {attach} "
 	"{erp_data} {login}{limit}"
 )
+# Owner 2026-12-16: only while the agent's "use the computer in routines" switch is on.
+ROUTINE_NOTE = (
+	"In a routine you may use the computer; for the final payment use the pay action and the person "
+	"approves it within 30 minutes."
+)
 # Amendments 30: only while the site keeps work folders.
 # Amendments 30 also cut the opening and the attach sentences so the fullest agent keeps the ceiling.
 KEEP = "Your work folder stays between uses; check the saved list before saying a file is gone. "
@@ -638,6 +643,7 @@ def machine_lines(row, *, browser: bool, computer: bool, settings: bool = True, 
 			limit = LIMIT_LIST_CAN_ASK if settings else LIMIT_LIST
 		from jarvis.agents import computer_keep
 
+		routine = ROUTINE_NOTE if cint(row.get("computer_in_routines")) else ""
 		text = COMPUTER.format(
 			keep=KEEP if computer_keep.enabled() else "",
 			login=login,
@@ -646,6 +652,7 @@ def machine_lines(row, *, browser: bool, computer: bool, settings: bool = True, 
 			limit=limit,
 			erp_data=ERP_DATA_WEB if web == "search" else ERP_DATA,
 		)
+		text = f"{text} {routine}" if routine else text
 		# Without the search sentences the template leaves a double space: one space it is.
 		return " ".join(part for part in (research, re.sub(r" {2,}", " ", text)) if part)
 	lines = [research, SHELL if cint(row.get("allow_shell")) else NO_SHELL, BROWSER if browser else ""]

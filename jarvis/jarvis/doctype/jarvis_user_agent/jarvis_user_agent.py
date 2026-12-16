@@ -51,6 +51,7 @@ SYNC_FIELDS = (
 	"telegram_enabled",
 	"telegram_bot_token",
 	"computer",
+	"computer_in_routines",
 	"computer_sites_mode",
 )
 _SCHEDULE_FIELDS = (

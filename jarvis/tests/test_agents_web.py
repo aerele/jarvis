@@ -221,6 +221,7 @@ class TestWebPersona(WebCase):
 			yield {
 				"memory_enabled": memory,
 				"computer": comp,
+				"computer_in_routines": comp,  # the routine line is part of the fullest agent
 				"routines_enabled": routines,
 				"apps_enabled": apps,
 				"files_enabled": files,
