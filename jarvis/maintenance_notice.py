@@ -144,15 +144,55 @@ def check() -> dict:
 			title="maintenance_notice.check llm_switch.reconcile failed", message=frappe.get_traceback()
 		)
 
+	refresh()
+	return boot_payload()
+
+
+def refresh() -> None:
+	"""One admin round-trip that refreshes both mirrors, at most once per
+	``_CHECK_CACHE_TTL_S`` across every caller. Never raises. Also the body of the
+	short job the relay pump queues while it holds turns back for a hold
+	(``enqueue_refresh``), so a hold the control plane lifts reaches the bench with
+	no chat tab open."""
 	from jarvis import admin_client, release_notice
 
-	cache = frappe.cache()
-	if not cache.get_value(_CHECK_CACHE_KEY, expires=True):
+	try:
+		cache = frappe.cache()
+		if cache.get_value(_CHECK_CACHE_KEY, expires=True):
+			return
 		cache.set_value(_CHECK_CACHE_KEY, "1", expires_in_sec=_CHECK_CACHE_TTL_S)
-		try:
-			conn = admin_client.get_connection(timeout_s=8) or {}
-			release_notice.persist(conn.get("release_notice") or {})
-			persist_from_connection(conn)
-		except Exception:
-			frappe.log_error(title="maintenance_notice.check failed", message=frappe.get_traceback())
-	return boot_payload()
+		conn = admin_client.get_connection(timeout_s=8) or {}
+		release_notice.persist(conn.get("release_notice") or {})
+		persist_from_connection(conn)
+	except Exception:
+		frappe.log_error(title="maintenance_notice.check failed", message=frappe.get_traceback())
+
+
+_REFRESH_JOB_ID = "jarvis-maintenance-refresh"
+
+
+def enqueue_refresh() -> None:
+	"""Queue ``refresh`` on the short queue, once: a job already queued or running
+	under the same id is not queued again. Never raises."""
+	try:
+		frappe.enqueue(
+			"jarvis.maintenance_notice.refresh",
+			queue="short",
+			job_id=_REFRESH_JOB_ID,
+			deduplicate=True,
+		)
+	except Exception:
+		frappe.log_error(title="maintenance_notice.enqueue_refresh failed", message=frappe.get_traceback())
+
+
+def hold_active_now() -> bool:
+	"""The control-plane hold, read from the database now: no request cache, so a
+	long-running job (the relay pump, the watchdog) sees a hold set or lifted since it
+	started. The bench-local model-switch hold is not included: it already gates
+	sends and waits for in-flight turns itself. Fails to not-held."""
+	try:
+		return bool(
+			frappe.utils.cint(frappe.db.get_single_value(SETTINGS, "maintenance_active", cache=False))
+		)
+	except Exception:
+		return False

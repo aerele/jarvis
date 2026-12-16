@@ -13,6 +13,7 @@ from jarvis.chat.error_taxonomy import (
 	model_failures,
 	subscription_upstream_from_error,
 )
+from jarvis.chat.turn_recovery import RESTART_ERROR_MESSAGE
 
 
 class TestErrorTaxonomy(unittest.TestCase):
@@ -45,6 +46,19 @@ class TestErrorTaxonomy(unittest.TestCase):
 		self.assertGreater(codes.index("directive_refused"), codes.index("session-ended"))
 		for text in (REFUSAL_TEXT, NUL_TEXT):
 			self.assertEqual(headline_for(text), "This message was not sent")
+
+	def test_the_restart_error_the_server_writes_gets_the_restarted_rule(self):
+		# The PWA and desk show the restart copy and Resend only when this rule matches.
+		self.assertEqual(classify_error_text(RESTART_ERROR_MESSAGE), "restarted")
+
+	def test_the_update_and_restart_copy_names_no_product(self):
+		# Catches a renamed (white-labelled) site showing "Jarvis" in the messages a customer sees
+		# during an image update: the cut answer, the cancelled queued message, the skipped trigger.
+		from jarvis.chat import pump
+		from jarvis.triggers import llm_action
+
+		for text in (RESTART_ERROR_MESSAGE, pump._HOLD_AGE_OUT_REASON, llm_action.HOLD_SKIPPED_MESSAGE):
+			self.assertNotIn("jarvis", text.lower())
 
 	def test_structured_error(self):
 		self.assertEqual(classify_error_text({"error": {"type": "overloaded_error"}}), "service-unavailable")

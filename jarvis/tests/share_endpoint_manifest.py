@@ -32,38 +32,18 @@ _unrelated(
 )
 
 _unrelated(
-	"jarvis.payment_calendar.api",
+	"jarvis.payment_calendar.api_v2",
 	"Company/report/ledger finance scope and actor-owned snapshots/preferences; shared chat identifiers grant no authority.",
 	"""
-    configure_floor
-    get_bucket_detail
-    get_account_balances_status
-    get_capabilities
-    get_day_detail
+    export_list
+    get_calendar
+    get_context
+    get_export_status
+    get_list
+    get_overview
     get_preferences
-    get_snapshot_status
-    get_upcoming
-    request_account_balances
-    request_snapshot
+    list_companies
     set_preferences
-    """,
-)
-
-
-_unrelated(
-	"jarvis.payment_calendar.cache",
-	"System Manager operator command on the per-company cache (company and side only); shared chat identifiers grant no authority.",
-	"""
-    reset
-    """,
-)
-
-
-_unrelated(
-	"jarvis.payment_calendar.cache_status",
-	"System Manager operator status of the per-company cache (counters, no row, party or voucher name); shared chat identifiers grant no authority.",
-	"""
-    cache_status
     """,
 )
 

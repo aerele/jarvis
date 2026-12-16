@@ -186,6 +186,29 @@ def _workflow(cancel_step=True):
 	return w
 
 
+def _any_company() -> str:
+	"""Supply a Company when a fresh shard site has none."""
+	companies = frappe.get_all("Company", pluck="name", limit=1)
+	if companies:
+		return companies[0]
+
+	company_name = "_Jarvis Test Company WF"
+	company = frappe.get_doc(
+		{
+			"doctype": "Company",
+			"company_name": company_name,
+			"abbr": "JTCWF",
+			"default_currency": "INR",
+			"country": "India",
+		}
+	)
+	company.name = company_name
+	company.flags.ignore_links = True
+	company.flags.ignore_mandatory = True
+	company.db_insert()
+	return company_name
+
+
 class _RealWorkflow(FrappeTestCase):
 	cancel_step = True
 
@@ -203,7 +226,7 @@ class _RealWorkflow(FrappeTestCase):
 			_ensure("Role", role, role_name=role, desk_access=1)
 		_user(EDITOR, "Accounts Manager", EDITOR_ROLE)
 		_user(APPROVER, "Accounts Manager", APPROVER_ROLE)
-		self.company = frappe.get_all("Company", pluck="name", limit=1)[0]
+		self.company = _any_company()
 		self.made = []
 		_workflow(self.cancel_step)
 		self.assertEqual(fw.get_workflow_name(BT), WF)

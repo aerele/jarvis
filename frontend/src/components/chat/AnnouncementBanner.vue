@@ -1,17 +1,16 @@
 <template>
 	<!-- Soft, dismissible operator announcement: top-of-chat, coloured by severity
-	     (Info -> blue, Warning -> amber). Title + body render as PLAIN TEXT through
-	     Banner's {{ }} interpolation - NEVER v-html - so untrusted operator prose
-	     can't inject markup. The CTA is scheme-gated (isSafeLink) and only ever an
-	     http(s) link. Visibility (yield to greeting/booting/urgent alerts; win the
-	     top slot over the update banner) is decided by the caller's v-if. -->
+	     (Info -> blue, Warning -> amber). The title renders as PLAIN TEXT through
+	     Banner's {{ }} interpolation. The body is markdown (the console's Message
+	     field is a markdown editor), so it renders through renderMarkdown: that
+	     escapes the whole source first, only then builds its own tags, and links
+	     only http(s) targets, so operator prose can format text but can't inject
+	     markup. The CTA is scheme-gated (isSafeLink) and only ever an http(s) link.
+	     Visibility (yield to greeting/booting/urgent alerts; win the top slot over
+	     the update banner) is decided by the caller's v-if. -->
 	<div class="jv-announcementbanner">
-		<Banner
-			:type="tone"
-			:title="announcement.title"
-			:message="announcement.message"
-			align="start"
-		>
+		<Banner :type="tone" :title="announcement.title" align="start">
+			<div v-if="messageHtml" class="jv-an-md" :class="bodyClass" v-html="messageHtml"></div>
 			<template #action>
 				<a
 					v-if="isSafeLink(announcement.link_url)"
@@ -44,13 +43,56 @@ import Banner from "@/components/Banner.vue";
 import { FeatherIcon } from "frappe-ui";
 import { bannerToneFor, isSafeLink } from "@/announcementNudge";
 import { announcement, dismissAnnouncement } from "@/announcementGate";
+import { renderMarkdown } from "@/markdown";
 
 const tone = bannerToneFor(announcement);
+const messageHtml = renderMarkdown(announcement.message);
+// Same look as Banner.vue's own message line: muted under a title, or the primary
+// line in the tone's ink when there is no title.
+const bodyClass = announcement.title
+	? "mt-0.5 text-p-xs text-ink-gray-7"
+	: ["text-sm", tone === "warning" ? "text-ink-amber-3" : "text-ink-blue-3"];
 </script>
 
 <style scoped>
 .jv-announcementbanner {
 	margin: 12px 18px 0;
+}
+
+/* The rendered markdown body. Its nodes come from v-html and carry no scope
+   attribute, so they are styled via :deep(). Compact spacing keeps a short notice
+   reading as a strip, not a document. */
+.jv-an-md :deep(p) {
+	margin: 0;
+}
+.jv-an-md :deep(p + p),
+.jv-an-md :deep(ul),
+.jv-an-md :deep(ol) {
+	margin-top: 4px;
+}
+.jv-an-md :deep(ul),
+.jv-an-md :deep(ol) {
+	margin-bottom: 0;
+	padding-left: 18px;
+}
+.jv-an-md :deep(ul) {
+	list-style: disc;
+}
+.jv-an-md :deep(ol) {
+	list-style: decimal;
+}
+.jv-an-md :deep(strong) {
+	font-weight: 600;
+}
+.jv-an-md :deep(a) {
+	color: inherit;
+	text-decoration: underline;
+}
+.jv-an-md :deep(code) {
+	font-size: 0.95em;
+	padding: 0 3px;
+	border-radius: 4px;
+	background: color-mix(in srgb, var(--text) 8%, transparent);
 }
 
 /* The CTA link + dismiss ×, styled here since Banner is a child scope. Real

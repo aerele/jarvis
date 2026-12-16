@@ -1,0 +1,165 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "Prompt",
+ "creation": "2026-12-05 00:00:00.000000",
+ "custom": 0,
+ "description": "One open item of a voucher in one index build. Derived data written only by jarvis.payment_calendar.open_index with SQL; no user but Administrator may read it.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "build_version",
+  "side",
+  "voucher_type",
+  "voucher_no",
+  "account",
+  "party_type",
+  "party",
+  "term_idx",
+  "due_date",
+  "posting_date",
+  "kind",
+  "adjustment_kind",
+  "amount_company",
+  "open_company",
+  "open_account",
+  "account_currency",
+  "amount_account",
+  "is_opening",
+  "return_against",
+  "row_hash"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "fieldtype": "Data",
+   "label": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "build_version",
+   "fieldtype": "Long Int",
+   "label": "Build Version",
+   "reqd": 1
+  },
+  {
+   "fieldname": "side",
+   "fieldtype": "Data",
+   "label": "Side",
+   "length": 12,
+   "reqd": 1
+  },
+  {
+   "fieldname": "voucher_type",
+   "fieldtype": "Data",
+   "label": "Voucher Type"
+  },
+  {
+   "fieldname": "voucher_no",
+   "fieldtype": "Data",
+   "label": "Voucher No"
+  },
+  {
+   "fieldname": "account",
+   "fieldtype": "Data",
+   "label": "Account"
+  },
+  {
+   "fieldname": "party_type",
+   "fieldtype": "Data",
+   "label": "Party Type"
+  },
+  {
+   "fieldname": "party",
+   "fieldtype": "Data",
+   "label": "Party"
+  },
+  {
+   "fieldname": "term_idx",
+   "fieldtype": "Int",
+   "label": "Term Idx"
+  },
+  {
+   "fieldname": "due_date",
+   "fieldtype": "Date",
+   "label": "Due Date"
+  },
+  {
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "label": "Posting Date"
+  },
+  {
+   "fieldname": "kind",
+   "fieldtype": "Data",
+   "label": "Kind",
+   "length": 12
+  },
+  {
+   "fieldname": "adjustment_kind",
+   "fieldtype": "Data",
+   "label": "Adjustment Kind",
+   "length": 24
+  },
+  {
+   "fieldname": "amount_company",
+   "fieldtype": "Currency",
+   "label": "Amount Company"
+  },
+  {
+   "fieldname": "open_company",
+   "fieldtype": "Currency",
+   "label": "Open Company"
+  },
+  {
+   "fieldname": "open_account",
+   "fieldtype": "Currency",
+   "label": "Open Account"
+  },
+  {
+   "fieldname": "account_currency",
+   "fieldtype": "Data",
+   "label": "Account Currency",
+   "length": 10
+  },
+  {
+   "fieldname": "amount_account",
+   "fieldtype": "Currency",
+   "label": "Amount Account"
+  },
+  {
+   "fieldname": "is_opening",
+   "fieldtype": "Check",
+   "label": "Is Opening"
+  },
+  {
+   "fieldname": "return_against",
+   "fieldtype": "Data",
+   "label": "Return Against"
+  },
+  {
+   "fieldname": "row_hash",
+   "fieldtype": "Data",
+   "label": "Row Hash",
+   "length": 40
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "issingle": 0,
+ "istable": 0,
+ "links": [],
+ "modified": "2026-12-05 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Payment Calendar Open Item",
+ "naming_rule": "Set by user",
+ "owner": "Administrator",
+ "permissions": [],
+ "read_only": 1,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

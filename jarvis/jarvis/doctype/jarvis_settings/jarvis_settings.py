@@ -2,7 +2,6 @@ import re
 
 import frappe
 from frappe.model.document import Document
-from frappe.utils import escape_html
 
 # The write-conflict policy (#713) lives in jarvis.chat.txn so every shared-row writer
 # in chat uses the same rules; the private names stay for this module and its tests.
@@ -252,6 +251,37 @@ def _admin_chat_readiness(*, timeout_s: int = _POOL_CONVERGE_PROBE_TIMEOUT_S):
 	except Exception as e:
 		return None, str(e)
 	return (data.get("chat_readiness") or ""), (data.get("chat_readiness_reason") or "")
+
+
+#: admin's chat_readiness for a workspace whose subscription must be signed in again.
+_ADMIN_RECONNECT_REQUIRED = "ReconnectRequired"
+#: The genuine-rejection status a "blocked" pool apply already writes; account's
+#: _is_genuine_rejection_status recognises it, so the Connect step stops waiting.
+_RECONNECT_REQUIRED_STATUS = "failed: subscription needs re-authentication (blocked)"
+
+
+def _record_reconnect_required(settings) -> bool:
+	"""Turn a FIRST apply this bench left ``pending:`` into admin's terminal verdict
+	when admin reports ``ReconnectRequired``.
+
+	A first subscription connect whose admin leg outlived the bench's wait (the
+	2026.11 runtime's doctor step alone takes ~3 min) is left ``pending: admin
+	applying config``. If admin's apply then fails and it asks for a reconnect,
+	nothing ever wrote that outcome back: the success-only probes kept the
+	workspace "applying" until the Connect step's five-minute ceiling. Admin's
+	``ReconnectRequired`` is its own decided state, not a guess from silence, and
+	"only a fresh sign-in clears it" is exactly what this status means.
+
+	Callers must only use it while the leg has never applied (no synced marker), so
+	an established workspace is never sent back to setup by it. Only a ``pending:``
+	status is replaced; a terminal one is left as it is. Returns whether it wrote."""
+	status = (settings.get("last_sync_status") or "").strip()
+	if not status.startswith("pending:"):
+		return False
+	if not _write_settings_fields(settings, {"last_sync_status": _RECONNECT_REQUIRED_STATUS}):
+		return False
+	_commit_terminal_sync_status()
+	return True
 
 
 #: How many times a Jarvis Settings status write is replayed through a write
@@ -629,9 +659,12 @@ def _switch_or_enqueue(settings, job: str, *, is_switch: bool, **kwargs) -> None
 		llm_switch.begin(job, **kwargs)
 		return
 	run_inline = bool(frappe.flags.in_test or frappe.flags.run_admin_sync_inline)
+	# `short`, not `long`: a worker serves short, then default, then long, so on a bench with few
+	# workers a connect waited behind every scheduled job of every site (live: 232 s). The explicit
+	# timeout keeps the job's own bound; the job id and dedup are unchanged.
 	frappe.enqueue(
 		job,
-		queue="long",
+		queue="short",
 		timeout=ADMIN_SYNC_RQ_TIMEOUT_S,
 		enqueue_after_commit=not run_inline,
 		now=run_inline,
@@ -857,6 +890,25 @@ class JarvisSettings(Document):
 			):
 				self.llm_api_key = api_key_val
 
+	def _refuse_new_kimi_sign_in(self):
+		"""No NEW Kimi sign-in account (see ``pool_serialize.KIMI_SIGNIN_REMOVED_MESSAGE``); a saved
+		one keeps working. Runs in ``validate``, not ``on_update``: here the saved rows still read
+		their OLD encrypted accounts, while after the save both documents read the new ones and the
+		comparison would see no difference."""
+		from jarvis.jarvis.pool_serialize import new_kimi_subscription_errors
+
+		if not self.get("models"):
+			return
+		before = self.get_doc_before_save()
+		if before is None and not self.is_new():
+			# A save path that skipped the "before" load (a background job, flags): read the saved
+			# rows, so a Kimi sign-in that is already saved is never taken for a new one.
+			# Single doctype, fresh read of the stored rows; this is validate, before the new rows land.
+			before = frappe.get_single("Jarvis Settings")
+		errors = new_kimi_subscription_errors(self, before)
+		if errors:
+			frappe.throw("<br>".join(errors), title="LLM Configuration")
+
 	def _note_unset_zero_means_off(self):
 		"""Remember which zero-means-off fields are unset, so on_update can drop their rows.
 
@@ -884,6 +936,7 @@ class JarvisSettings(Document):
 		self._note_unset_zero_means_off()
 		self._preserve_agent_catalog_state()
 		self._guard_admin_only_fields()
+		self._refuse_new_kimi_sign_in()
 		# #731: a genuine ON -> OFF flip of the wiki toggle enqueues a container
 		# scrub in on_update. Capture the change here, the same way
 		# llm_auth_mode_changed is captured below: has_value_changed compares the
@@ -930,61 +983,6 @@ class JarvisSettings(Document):
 		# The Desk boot carries the name and the logo; on_update drops its cache on a change.
 		self.flags.brand_changed = any(self.has_value_changed(f) for f in ("agent_name", "brand_logo"))
 		self.flags.shortcut_visibility_changed = self.has_value_changed("hide_shortcut_without_access")
-		self._validate_payment_calendar_reader()
-		self.flags.reader_routing_save_only = self._is_reader_routing_save_only()
-
-	def _validate_payment_calendar_reader(self):
-		"""Normalize the company lists (reader and cache), and refuse a company added in THIS save that does not exist.
-
-		Names are exact. Lines that were already saved are not re-checked, so a company deleted later
-		never blocks an unrelated save."""
-		from jarvis.payment_calendar.cache_state import CACHE_LIST_FIELDS
-		from jarvis.payment_calendar.routing import READER_LIST_FIELDS, parse_company_lines
-
-		before = self.get_doc_before_save()
-		for fieldname in (*READER_LIST_FIELDS, *CACHE_LIST_FIELDS):
-			lines = parse_company_lines(self.get(fieldname))
-			normalized = "\n".join(lines)
-			# An untouched empty list stays NULL: rewriting it to "" would read as a change.
-			if normalized != (self.get(fieldname) or ""):
-				self.set(fieldname, normalized)
-			already_saved = set(parse_company_lines(before.get(fieldname) if before else ""))
-			self._refuse_unknown_companies([name for name in lines if name not in already_saved])
-
-	@staticmethod
-	def _refuse_unknown_companies(added):
-		if not added:
-			return
-		# The database compares names without case, so the match is made exactly here.
-		found = set(frappe.get_all("Company", filters={"name": ("in", added)}, pluck="name"))
-		unknown = [name for name in added if name not in found]
-		if unknown:
-			# Administrator-typed text goes into the message: escape it.
-			names = ", ".join(frappe.bold(escape_html(name)) for name in unknown)
-			frappe.throw(
-				"Unknown company in the Payment Calendar reader or cache list: " + names,
-				frappe.ValidationError,
-			)
-
-	def _is_reader_routing_save_only(self) -> bool:
-		"""True when this save changes a reader or cache field and nothing the LLM sync reads.
-
-		Such a save is inert: it must not enqueue a sync, even on a site whose last sync did not end
-		ok (an unrelated re-save is the retry lever, but flipping the reader or cache switch is not a retry).
-		A change to the LLM config, a forced sync or a new key keeps the normal path."""
-		from jarvis.payment_calendar.cache_state import CACHE_FIELDS
-		from jarvis.payment_calendar.routing import READER_FIELDS
-
-		old = self.get_doc_before_save()
-		if old is None or not any(self.has_value_changed(f) for f in (*READER_FIELDS, *CACHE_FIELDS)):
-			return False
-		if self.flags.get("force_admin_sync") or self.flags.get("llm_api_key_changed"):
-			return False
-		if self.flags.get("llm_auth_mode_changed"):
-			return False
-		if any((self.get(f) or "") != (old.get(f) or "") for f in LLM_STRUCTURAL_FIELDS):
-			return False
-		return self.flags.get("pool_state_snapshot") == self._pool_state_snapshot(old)
 
 	def _preserve_agent_catalog_state(self):
 		"""Keep server-owned Apply state out of a crafted Settings save.
@@ -1257,9 +1255,6 @@ class JarvisSettings(Document):
 			# Invalidate again once the new preference is visible to other sessions.
 			frappe.db.after_commit.add(clear_brand_boot_cache)
 
-		if self.flags.get("reader_routing_save_only"):
-			return
-
 		# ------------------------------------------------------------------ #
 		# Unified LLM path (2026-06-26): models table rows or preset present.
 		# ------------------------------------------------------------------ #
@@ -1301,18 +1296,11 @@ class JarvisSettings(Document):
 	# Fields that only the Administrator identity may change (field -> label for the refusal).
 	_ADMIN_ONLY_FIELDS = {
 		"enforce_agent_min_model": "Enforce Agent Minimum Model",
-		"payment_calendar_chat_handoff": "Payment Calendar chat hand-off",
-		"payment_calendar_reader": "Payment Calendar reader mode",
-		"payment_calendar_reader_companies": "Payment Calendar reader served companies",
-		"payment_calendar_reader_shadow_companies": "Payment Calendar reader shadow companies",
-		"payment_calendar_cache": "Payment Calendar cache mode",
-		"payment_calendar_cache_companies": "Payment Calendar cache companies",
-		"payment_calendar_cache_full_cadence": "Payment Calendar cache full cadence",
 	}
 
 	def _guard_admin_only_fields(self):
 		"""Security review F4: the fields in ``_ADMIN_ONLY_FIELDS``
-		(enforce_agent_min_model, payment_calendar_chat_handoff) may change ONLY as
+		(enforce_agent_min_model) may change ONLY as
 		Administrator. Frappe's own permlevel gate (validate_higher_perm_levels,
 		runs before validate()) already reverts these permlevel-2 fields for a user
 		genuinely lacking write access there - but a tenant System Manager can
@@ -1566,6 +1554,18 @@ class JarvisSettings(Document):
 			return False
 		return bool(compute_proxy_active(self)) != bool(getattr(before, "proxy_active", 0))
 
+	def _needs_switch_hold(self) -> bool:
+		"""Whether this pool push must wait behind an ``llm_switch`` hold (open replies finish, chats
+		are told, then the container is recreated). A native tenant never needs one: it has no
+		proxy <-> direct leg to switch, and the runtime applies a pool save, a reorder and a new
+		primary by hot reload, with no restart (confirmed live 2026-11-25: a reorder held every
+		send for minutes and no restart followed)."""
+		from jarvis.native_runtime import is_native_pool
+
+		if is_native_pool(self):
+			return False
+		return bool(self._is_pool_switch() or self._primary_changed())
+
 	def _primary_changed(self) -> bool:
 		"""True when THIS save changes the FIRST enabled model of an already-
 		serving pool (admin-v2#629). The fleet renders the first model as the
@@ -1783,7 +1783,7 @@ class JarvisSettings(Document):
 		_switch_or_enqueue(
 			self,
 			"jarvis.jarvis.doctype.jarvis_settings.jarvis_settings._enqueued_sync_via_admin_pool",
-			is_switch=self._is_pool_switch() or self._primary_changed(),
+			is_switch=self._needs_switch_hold(),
 			# A teardown push carries its own job id. Sharing the ordinary one
 			# would let dedup drop it behind an already-queued normal sync, and
 			# the surviving job would run WITHOUT converge_teardown, hit the
@@ -3850,6 +3850,15 @@ def reconcile_pending_llm_sync() -> None:
 						# consistency with every other stamp-then-reconcile site.
 						_commit_terminal_sync_status()
 						llm_switch.reconcile()
+			return
+		if (
+			state == _ADMIN_RECONNECT_REQUIRED
+			and (is_unproven_pool or is_unproven_direct)
+			and not llm_switch.blocks_stamp()
+		):
+			# A first apply admin finished as "reconnect required": record it, so the
+			# Connect step asks for a new sign-in instead of waiting (see helper).
+			_record_reconnect_required(settings)
 			return
 		if not (may_be_disconnected and _admin_says_llm_gone(state, reason)):
 			return

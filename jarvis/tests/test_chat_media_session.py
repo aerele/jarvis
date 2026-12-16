@@ -93,9 +93,12 @@ def outgoing(part: str, att: str, tail: str = "full") -> str:
 	return f"/api/chat/media/outgoing/{part}/{att}/{tail}"
 
 
-def tmsg(role: str, content, seq: int | None = None) -> dict:
-	"""One raw transcript message; ``seq=None`` leaves the metadata out."""
-	m = {"role": role, "content": content}
+def tmsg(role: str, content, seq: int | None = None, **extra) -> dict:
+	"""One raw transcript message; ``seq=None`` leaves the metadata out. An assistant message
+	is a finished reply (``stopReason`` "stop") unless ``extra`` says otherwise."""
+	if role == "assistant":
+		extra = {"stopReason": "stop", **extra}
+	m = {"role": role, "content": content, **extra}
 	if seq is not None:
 		m[META] = {"seq": seq}
 	return m

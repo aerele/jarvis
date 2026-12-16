@@ -570,6 +570,7 @@ class TestChatFileOwner(FileOwnerCase):
 			{
 				"role": "assistant",
 				"content": [{"type": "image", "url": item["url"], "mimeType": "image/png"}],
+				"stopReason": "stop",
 				TEST_PROFILE.message_metadata_key: {"seq": 3},
 			},
 		]

@@ -126,6 +126,7 @@ _STANDARD_TOOLS_ALLOW = [
 	"jarvis__find_skills",
 	"jarvis__follow_document",
 	"jarvis__get_comments",
+	"jarvis__get_conversation_history",
 	"jarvis__get_creation_context",
 	"jarvis__get_doc",
 	"jarvis__get_file_pages",

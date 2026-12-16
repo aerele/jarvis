@@ -1,0 +1,889 @@
+"""R1a-AC120: rebuild part 2 of the open-item index: replay, flip, janitor (design 4.2, E-o, A2, A3, A6;
+plan T12, BN-31, BN-34, BN-35).
+
+A rebuild is run for real with the T11 slices up to the replay, then the replay slice (`rebuild_flip`) is
+driven. The writer lock lives on a connection of its own, so the rows of these tests are committed. They carry
+the `_JPC2_` prefix and the classes delete them in `tearDownClass`. No test starts a worker: `frappe.enqueue` is
+replaced by a recorder.
+
+Run: bench --site test_jarvis run-tests --module jarvis.tests.test_pcal_v2_rebuild_flip
+"""
+
+import dataclasses
+import json
+from datetime import timedelta
+from unittest.mock import patch
+from uuid import uuid4
+
+import frappe
+from frappe.utils import add_days, now_datetime
+
+from jarvis.payment_calendar.open_index import (
+	bench_slots,
+	change_sources,
+	delta,
+	purge,
+	rebuild,
+	rebuild_flip,
+	state,
+	voucher_build,
+	writer,
+)
+from jarvis.payment_calendar.open_index import lock as lock_mod
+from jarvis.payment_calendar.open_index.constants import (
+	DOCTYPE_OPEN_DAY,
+	DOCTYPE_OPEN_ITEM,
+	DOCTYPE_OUTLIER,
+	INDEX_FORMAT,
+)
+from jarvis.payment_calendar.open_index.lock import writer_lock
+from jarvis.tests.pcal_v2_fixtures import V2Fixtures
+from jarvis.tests.test_pcal_v2_rebuild import (
+	ITEM_TABLE,
+	PREFIX,
+	SI,
+	STATE_TABLE,
+	RebuildBase,
+	_count,
+	_expected_outliers,
+	_expected_window,
+	_items,
+	_outliers,
+	_signature,
+	_sql_set,
+	_state_row,
+)
+
+DAY_TABLE = f"tab{DOCTYPE_OPEN_DAY}"
+OUTLIER_TABLE = f"tab{DOCTYPE_OUTLIER}"
+OLD_BUILD = 7_300_000_000_000_001
+STALE_BUILD = 7_300_000_000_000_002
+NEW_BUILD = 7_300_000_000_000_003
+SOURCES = change_sources.SOURCES
+
+
+class FlipBase(RebuildBase):
+	"""A rebuild helper layer on top of the T11 base: drive it to the replay, then through the replay."""
+
+	def to_replay(self, company=None, reason="first_fill") -> state.IndexState:
+		"""Start a rebuild and run its slices until the replay phase."""
+		company = company or self.company
+		self.started(company, reason)
+		return self.run_full(company)
+
+	def flip(self, company=None, limit: int = 8) -> state.IndexState:
+		"""Run slices from the replay until the flip; return the state after it."""
+		company = company or self.company
+		for _ in range(limit):
+			outcome = rebuild.run_rebuild_slice(company, _state_row(company).building_version)
+			if outcome == rebuild.FLIPPED:
+				return _state_row(company)
+			self.assertEqual(outcome, rebuild.CONTINUE)
+		self.fail("the rebuild did not flip")
+
+	def flipped_first_fill(self) -> state.IndexState:
+		self.to_replay()
+		return self.flip()
+
+	def sql_json(self, **columns) -> None:
+		_sql_set(self.company, **{key: json.dumps(value, default=str) for key, value in columns.items()})
+
+	def party_invoice(self, **fields):
+		"""An invoice of its own party: no other test of the class shares its ledger rows."""
+		party = self.fx._make_party("Customer", f"F{uuid4().hex[:8]}")
+		invoice = self.fx.invoice(customer=party, **fields)
+		frappe.db.commit()  # the slices read what is committed
+		return invoice
+
+	def enqueued(self, name: str) -> list:
+		return [call for call in self.enqueue.call_args_list if call.args[0].endswith(name)]
+
+
+class FlipCase(FlipBase):
+	prefix_tag = "flip"
+
+	@classmethod
+	def build_data(cls) -> None:
+		fx = cls.fx
+		cls.si1 = fx.invoice(amount=100, terms=2)
+		fx.payment_entry(cls.si1, amount=25, term=f"{fx.prefix}-Term-1")
+		fx.invoice(terms=0, due_date=add_days(fx.today, 600))  # an outlier term
+		fx.invoice(side="Payable", terms=2)
+		fx.journal_entry()
+
+	def test_fixture_imports_resolve(self):
+		self.assertTrue(frappe.db.exists(SI, self.si1.name))
+		for name in ("replay_slice", "janitor", "janitor_company", "sweep_orphans", "FLIPPED"):
+			self.assertTrue(hasattr(rebuild, name), name)  # re-exported from rebuild.py
+			self.assertIs(getattr(rebuild, name), getattr(rebuild_flip, name))
+		self.assertEqual((rebuild.CONTINUE, rebuild.BUSY, rebuild.STALE, rebuild.LOST), (
+			rebuild_flip.CONTINUE, rebuild_flip.BUSY, rebuild_flip.STALE, rebuild_flip.LOST))  # fmt: skip
+
+	def test_first_fill_flips_to_the_building_build(self):
+		replay = self.to_replay()
+		version = replay.building_version
+		self.assertEqual(replay.build_version, 0)
+		row = self.flip()
+		self.assertEqual((row.build_version, row.building_version), (version, 0))
+		self.assertIsNone(row.rebuild_checkpoint)
+		self.assertIsNone(row.rebuild_start)
+		self.assertIsNone(row.rebuild_reason)
+		self.assertEqual(row.building_large, 0)
+		self.assertEqual(row.last_rebuild_outcome, "done")
+		self.assertIsNotNone(row.last_rebuild_at)
+		self.assertGreater(len(_items(self.company, version)), 5)
+		self.assertEqual(row.index_rows, _count(ITEM_TABLE, self.company, version))
+
+	def test_flip_sets_all_watermarks(self):
+		row = self.to_replay()
+		self.assertTrue(
+			all(getattr(row, f"{source}_wm") is None for source in SOURCES)
+		)  # a first fill: none yet
+		row = self.flip()
+		for source in SOURCES:
+			self.assertIsNotNone(getattr(row, f"{source}_wm"), source)
+
+	def test_flip_keeps_a_higher_current_watermark_and_takes_the_replay_one(self):
+		self.flipped_first_fill()
+		early = now_datetime() - timedelta(days=3)
+		late = now_datetime() + timedelta(days=1)
+		_sql_set(self.company, index_format="pcal-index-0", ple_wm=early, unreconcile_wm=late)
+		self.to_replay(reason="format")
+		row = self.flip()
+		self.assertGreater(row.ple_wm, early)  # the replay reached more than the old build
+		self.assertEqual(row.unreconcile_wm, late)  # max(current, reached)
+
+	def test_flip_clears_cursors(self):
+		self.to_replay()
+		cursor = {"run_from": "2026-01-01T00:00:00", "value": None, "name": None, "done": False}
+		self.sql_json(ple_cursor=cursor, invoice_cursor=cursor)
+		row = self.flip()
+		self.assertIsNone(row.ple_cursor)
+		self.assertIsNone(row.invoice_cursor)
+
+	def test_flip_sets_format_and_timezone_of_the_build(self):
+		self.flipped_first_fill()
+		_sql_set(self.company, index_format="pcal-index-0", system_timezone="Asia/Tokyo")
+		self.to_replay(reason="format")
+		row = self.flip()
+		self.assertEqual(row.index_format, INDEX_FORMAT)
+		self.assertEqual(row.system_timezone, state.system_timezone())
+		self.assertIsNone(state.rebuild_reason(row))  # no second rebuild for the same reason
+
+	def test_building_window_copied_at_flip(self):
+		replay = self.to_replay()
+		self.assertEqual(replay.window_set, 0)
+		row = self.flip()
+		self.assertEqual(row.window_set, 1)
+		self.assertEqual(
+			(row.lmin_receivable, row.lmax_receivable), _expected_window(self.company, "Receivable")
+		)
+		self.assertEqual((row.lmin_payable, row.lmax_payable), _expected_window(self.company, "Payable"))
+		self.assertEqual(row.building_window_set, 0)
+		for column in ("lmin", "lmax"):
+			for side in ("receivable", "payable"):
+				self.assertEqual(getattr(row, f"building_{column}_{side}"), 0)
+		self.assertEqual(voucher_build.window_of(row, building=True), {})
+
+	def test_site_slot_is_freed_at_flip(self):
+		with (
+			patch.object(rebuild, "LARGE_REBUILD_ROWS", 0),
+			patch.object(bench_slots, "_SLOT_PREFIX", f"jarvis:pcal2:bench_build:test:{uuid4().hex}:"),
+		):
+			self.addCleanup(frappe.cache.execute_command, "DEL", *bench_slots._keys())
+			self.to_replay()
+			self.assertEqual(_state_row(self.company).building_large, 1)
+			self.assertEqual(self.flip().building_large, 0)
+			self.assertFalse(bench_slots.renew(self.company, "index"))
+
+	def test_change_during_rebuild_present_after_flip(self):
+		version = self.to_replay().building_version
+		invoice = self.party_invoice(amount=70, terms=0)
+		payment = self.fx.payment_entry(self.si1, amount=10, term=self.si1.payment_schedule[1].payment_term)
+		frappe.db.commit()
+		self.flip()
+		keys = [(SI, invoice.name), (SI, self.si1.name), ("Payment Entry", payment.name)]
+		closure = voucher_build.closure(self.company, version, keys)
+		window = voucher_build.window_of(_state_row(self.company))
+		expected = voucher_build.build(self.company, version, closure.batch, window).items
+		frappe.db.rollback()
+		got = {
+			name: row_hash
+			for name, row_hash in frappe.db.sql(
+				f"SELECT name, row_hash FROM `{ITEM_TABLE}` WHERE company = %s AND build_version = %s "
+				"AND voucher_no IN %s",
+				(self.company, version, tuple(key[1] for key in closure.batch)),
+			)
+		}
+		self.assertTrue(expected)
+		self.assertEqual(got, {item["name"]: item["row_hash"] for item in expected})
+
+	def test_replay_ignores_seen_set(self):
+		"""A row the DELTA has seen is still replayed: the replay has its own seen-set (A2)."""
+		self.to_replay()
+		invoice = self.party_invoice(amount=45, terms=0)
+		frappe.db.rollback()
+		seen = state.SeenSet()
+		column = change_sources.change_column("Payment Ledger Entry")
+		for name, change in frappe.db.sql(
+			f"SELECT name, {column} FROM `tabPayment Ledger Entry` WHERE company = %s AND voucher_no = %s",
+			(self.company, invoice.name),
+		):
+			seen.add(name, change)
+		seen.add("marker-of-the-delta", now_datetime())
+		_sql_set(self.company, seen_set=seen.encode())
+		version = _state_row(self.company).building_version
+		row = self.flip()
+		self.assertTrue(
+			frappe.db.sql(
+				f"SELECT 1 FROM `{ITEM_TABLE}` WHERE company = %s AND build_version = %s AND voucher_no = %s",
+				(self.company, version, invoice.name),
+			)
+		)
+		self.assertNotIn(
+			"marker-of-the-delta", state.get_seen(self.company).encode()
+		)  # the replay's set was kept
+		self.assertIsNotNone(row.ple_wm)
+
+	def test_flip_only_when_caught_up_same_tenure(self):
+		"""A change made after the replay run, before the lock is taken, is applied by the final catch-up."""
+		version = self.to_replay().building_version
+		made = []
+		original = rebuild_flip._Replay._recompute_windows
+
+		def change_then_recompute(replay):
+			made.append(
+				self.party_invoice(amount=33, terms=0)
+			)  # lands between the replay run and the final step
+			return original(replay)
+
+		with patch.object(rebuild_flip._Replay, "_recompute_windows", change_then_recompute):
+			outcome = rebuild.run_rebuild_slice(self.company, version)
+		self.assertEqual(outcome, rebuild.FLIPPED)
+		self.assertEqual(_state_row(self.company).build_version, version)
+		self.assertTrue(
+			frappe.db.sql(
+				f"SELECT 1 FROM `{ITEM_TABLE}` WHERE company = %s AND build_version = %s AND voucher_no = %s",
+				(self.company, version, made[0].name),
+			)
+		)
+
+	def test_no_flip_while_catch_up_is_unfinished(self):
+		version = self.to_replay().building_version
+		results = iter([delta.DeltaOutcome("done"), delta.DeltaOutcome("continue")])
+		with patch.object(delta, "run_delta", side_effect=lambda *a, **k: next(results)):
+			self.enqueue.reset_mock()
+			outcome = rebuild.run_rebuild_slice(self.company, version)
+		self.assertEqual(outcome, rebuild.CONTINUE)
+		row = _state_row(self.company)
+		self.assertEqual((row.build_version, row.building_version), (0, version))
+		self.assertEqual(len(self.enqueued("job_rebuild_slice")), 1)  # the REBUILD slice is queued again
+
+	def test_final_catchup_reuses_held_lock(self):
+		version = self.to_replay().building_version
+		events = []
+		real_acquire, real_release = lock_mod._acquire, lock_mod.HeldLock.release
+		real_run, real_save = delta.run_delta, state.save
+
+		def acquire(name, timeout):
+			events.append("acquire")
+			return real_acquire(name, timeout)
+
+		def release(held):
+			events.append("release")
+			return real_release(held)
+
+		def run(company, **kwargs):
+			events.append("run-held" if kwargs.get("lock") is not None else "run-own")
+			return real_run(company, **kwargs)
+
+		def save(lock, row, fields):
+			events.append("flip" if "build_version" in fields else "save")
+			return real_save(lock, row, fields)
+
+		with (
+			patch.object(lock_mod, "_acquire", acquire),
+			patch.object(lock_mod.HeldLock, "release", release),
+			patch.object(delta, "run_delta", run),
+			patch.object(state, "save", save),
+		):
+			self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.FLIPPED)
+		tenure = events[events.index("run-held") - 1 :]
+		self.assertEqual(tenure[0], "acquire")  # the one grant of the final step
+		self.assertEqual(tenure.count("acquire"), 1)
+		self.assertLess(tenure.index("flip"), tenure.index("release"))  # nothing is let go before the flip
+		self.assertEqual(events.count("flip"), 1)
+
+	def test_flip_is_atomic(self):
+		"""One UPDATE moves every pointer: a REPEATABLE READ reader sees all old values, then (new snapshot) all new."""
+		version = self.to_replay().building_version
+		connection = frappe.db.get_connection()
+		query = (
+			f"SELECT build_version, building_version, window_set, ple_wm FROM `{STATE_TABLE}` WHERE name = %s"
+		)
+		try:
+			with connection.cursor() as cursor:
+				cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+				cursor.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT")
+				cursor.execute(query, (self.company,))
+				before = cursor.fetchone()
+				with patch.object(state, "save", wraps=state.save) as spy:
+					self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.FLIPPED)
+				cursor.execute(query, (self.company,))
+				seen_by_old_snapshot = cursor.fetchone()
+			connection.rollback()
+		finally:
+			connection.close()
+		self.assertEqual(before[:3], (0, version, 0))
+		self.assertEqual(seen_by_old_snapshot, before)
+		self.assertEqual(len([c for c in spy.call_args_list if "build_version" in c.args[2]]), 1)
+		row = _state_row(self.company)
+		self.assertEqual((row.build_version, row.building_version, row.window_set), (version, 0, 1))
+
+	def test_old_build_served_until_flip(self):
+		old = self.flipped_first_fill()
+		old_rows = _signature(self.company, old.build_version)
+		_sql_set(self.company, index_format="pcal-index-0")
+		replay = self.to_replay(reason="format")
+		self.assertEqual(replay.build_version, old.build_version)  # phases 1 and 2 never moved the pointer
+		self.assertEqual(_signature(self.company, old.build_version), old_rows)
+		row = self.flip()
+		self.assertEqual(row.build_version, replay.building_version)
+		self.assertNotEqual(row.build_version, old.build_version)
+		self.assertEqual(_signature(self.company, row.build_version), old_rows)  # same data, new build
+		self.assertEqual(
+			_signature(self.company, old.build_version), old_rows
+		)  # the old rows wait for the janitor
+
+	def test_threshold_delta_then_flip_no_second_rebuild(self):
+		"""A rebuild that a threshold delta started ends with fresh watermarks: the next delta is quiet."""
+		self.flipped_first_fill()
+		then = now_datetime() - timedelta(hours=10)
+		for _ in range(4):
+			self.party_invoice(terms=0)
+		frappe.db.sql(
+			"UPDATE `tabPayment Ledger Entry` SET creation = %s, modified = %s WHERE company = %s",
+			(then, then, self.company),
+		)
+		_sql_set(self.company, ple_wm=now_datetime() - timedelta(hours=30))
+		with (
+			patch.object(delta, "REBUILD_VOUCHERS", 3),
+			patch.object(change_sources, "site_max_change", return_value=now_datetime()),
+		):
+			self.assertEqual(delta.run_delta(self.company).status, "rebuild_started")
+			self.assertEqual(_state_row(self.company).rebuild_reason, "threshold")
+			self.run_full()
+			row = self.flip()
+			self.enqueue.reset_mock()
+			outcome = delta.run_delta(self.company)
+		self.assertEqual(outcome.status, "done")
+		self.assertEqual(_state_row(self.company).building_version, 0)
+		self.assertEqual(self.enqueued("job_rebuild_slice"), [])
+		self.assertGreater(row.ple_wm, then + timedelta(hours=4))
+
+
+class ReadyRuleCase(FlipBase):
+	"""COR-m1: the flip rule is decided per source, not on the whole `reached` dict."""
+
+	prefix_tag = "rule"
+
+	@classmethod
+	def build_data(cls) -> None:
+		cls.fx.invoice(terms=0)
+
+	def row(self, **marks) -> state.IndexState:
+		return state.IndexState(**{f"{source}_wm": mark for source, mark in marks.items()})
+
+	def test_one_source_stuck_below_another_moving_flips(self):
+		high, low = now_datetime(), now_datetime() - timedelta(hours=2)
+		row = self.row(ple=high, invoice=high, unreconcile=high, ral=high)
+		previous = {
+			"ple": low.isoformat(),
+			"invoice": high.isoformat(),
+			"unreconcile": high.isoformat(),
+			"ral": high.isoformat(),
+		}
+		# ple has not moved since the last run and is below the watermark; invoice moved but is above it
+		reached = {**previous, "invoice": (high + timedelta(minutes=5)).isoformat()}
+		self.assertTrue(rebuild_flip._ready(row, reached, previous))
+
+	def test_a_source_below_that_still_moves_does_not_flip(self):
+		high, low = now_datetime(), now_datetime() - timedelta(hours=2)
+		row = self.row(ple=high, invoice=high, unreconcile=high, ral=high)
+		previous = {source: high.isoformat() for source in SOURCES}
+		previous["ple"] = (low - timedelta(minutes=5)).isoformat()
+		reached = {**previous, "ple": low.isoformat()}  # moved, and still below
+		self.assertFalse(rebuild_flip._ready(row, reached, previous))
+
+	def test_first_round_needs_every_source_reached(self):
+		high, low = now_datetime(), now_datetime() - timedelta(hours=2)
+		row = self.row(ple=high, invoice=high, unreconcile=high, ral=high)
+		reached = {source: high.isoformat() for source in SOURCES}
+		self.assertTrue(rebuild_flip._ready(row, reached, None))
+		reached["ral"] = low.isoformat()
+		self.assertFalse(rebuild_flip._ready(row, reached, None))  # no previous run: nothing "did not move"
+
+	def test_null_watermark_has_nothing_to_reach(self):
+		self.assertTrue(rebuild_flip._ready(self.row(), {}, None))
+
+
+class TimezoneFlipCase(FlipBase):
+	"""CDX-2: the watermarks of the old clock must not outlive a timezone rebuild."""
+
+	prefix_tag = "tzfl"
+
+	@classmethod
+	def build_data(cls) -> None:
+		cls.fx.invoice(terms=0)
+
+	def test_timezone_flip_takes_the_replay_watermarks_only(self):
+		self.flipped_first_fill()
+		late = now_datetime() + timedelta(
+			days=1
+		)  # a clock hours ahead: later than anything the replay reaches
+		_sql_set(
+			self.company,
+			system_timezone="Asia/Tokyo",
+			**{f"{source}_wm": late for source in SOURCES},
+		)
+		self.to_replay(reason="timezone")
+		row = self.flip()
+		for source in SOURCES:
+			self.assertLess(getattr(row, f"{source}_wm"), late, source)
+
+	def test_precision_flip_stores_the_precisions_of_the_build(self):
+		self.flipped_first_fill()
+		_sql_set(self.company, precisions="9,9")
+		self.assertEqual(state.rebuild_reason(_state_row(self.company)), "precision")
+		self.to_replay(reason="precision")
+		row = self.flip()
+		self.assertEqual(row.precisions, state.precisions(self.company))
+		self.assertIsNone(state.rebuild_reason(row))  # no second rebuild for the same reason
+
+	def test_same_timezone_flip_still_keeps_the_higher_watermark(self):
+		self.flipped_first_fill()
+		late = now_datetime() + timedelta(days=1)
+		_sql_set(self.company, index_format="pcal-index-0", unreconcile_wm=late)
+		self.to_replay(reason="format")
+		self.assertEqual(self.flip().unreconcile_wm, late)
+
+
+class ReplayDeferredCase(FlipBase):
+	"""A party the replay deferred (too large for a slice) is reconciled after the flip."""
+
+	prefix_tag = "defr"
+
+	@classmethod
+	def build_data(cls) -> None:
+		cls.fx.invoice(terms=0)
+
+	def flip_with_deferred(self, deferred: int) -> None:
+		self.to_replay()
+		real = delta.run_delta
+
+		def run(*args, **kwargs):
+			return dataclasses.replace(real(*args, **kwargs), deferred=deferred)
+
+		self.enqueue.reset_mock()
+		with patch.object(delta, "run_delta", side_effect=run):
+			self.flip()
+
+	def test_deferred_party_queues_a_partial_reconcile_after_the_flip(self):
+		self.flip_with_deferred(2)
+		calls = self.enqueued("job_reconcile")
+		self.assertEqual(len(calls), 1)
+		self.assertIs(calls[0].kwargs["full"], False)
+		self.assertEqual(_state_row(self.company).building_version, 0)
+
+	def test_nothing_deferred_queues_no_reconcile(self):
+		self.flip_with_deferred(0)
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+
+
+class ReplayHeartbeatCase(FlipBase):
+	"""RES-m5: a replay slice touches the heartbeat, so the site slot and `resume_if_dead` see it alive."""
+
+	prefix_tag = "beat"
+
+	def setUp(self):
+		super().setUp()
+		prefix = f"jarvis:pcal2:bench_build:test:{uuid4().hex}:"
+		self.enterContext(patch.object(bench_slots, "_SLOT_PREFIX", prefix))
+		self.enterContext(patch.object(bench_slots.constants, "BENCH_BUILD_SLOTS", 1))
+		self.addCleanup(frappe.cache.execute_command, "DEL", frappe.cache.make_key(prefix + "0", shared=True))
+
+	@classmethod
+	def build_data(cls) -> None:
+		cls.fx.invoice(terms=0)
+
+	def test_replay_slice_touches_heartbeat(self):
+		version = self.to_replay().building_version
+		old = now_datetime() - timedelta(hours=1)
+		_sql_set(self.company, building_heartbeat=old)
+		with patch.object(delta, "run_delta", return_value=delta.DeltaOutcome("continue")):
+			self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.CONTINUE)
+		self.assertGreater(_state_row(self.company).building_heartbeat, old + timedelta(minutes=30))
+
+	def test_replay_heartbeat_checks_chain_alive_and_renews_slot(self):
+		with patch.object(rebuild, "LARGE_REBUILD_ROWS", 0):
+			row = self.to_replay()
+		self.assertEqual(row.building_large, 1)
+		slot = bench_slots.claim(self.company, "index")
+		self.assertIsNotNone(slot)
+		frappe.cache.execute_command("EXPIRE", slot.key, 10)
+		_sql_set(self.company, building_heartbeat=now_datetime() - timedelta(hours=1))
+
+		def replay(*args, **kwargs):
+			self.assertGreater(frappe.cache.execute_command("TTL", slot.key), 10)
+			return delta.DeltaOutcome("continue")
+
+		with (
+			patch.object(rebuild, "chain_alive", wraps=rebuild.chain_alive) as alive,
+			patch.object(rebuild.jobs, "chain_job_status", return_value="queued"),
+			patch.object(
+				bench_slots.Slot, "keep_alive", autospec=True, side_effect=bench_slots.Slot.keep_alive
+			) as keep_alive,
+			patch.object(delta, "run_delta", side_effect=replay),
+		):
+			self.assertEqual(rebuild_flip.replay_slice(self.company, row.building_version), rebuild.CONTINUE)
+		alive.assert_called()
+		keep_alive.assert_called_once_with(slot)
+
+	def test_failed_renewal_during_final_replay_parks_index_build(self):
+		with patch.object(rebuild, "LARGE_REBUILD_ROWS", 0):
+			row = self.to_replay()
+		self.assertEqual(row.building_large, 1)
+		self.enqueue.reset_mock()
+		peer = f"{PREFIX}slot_holder"
+
+		def replay(*args, lock, **kwargs):
+			if lock is not None:
+				bench_slots.release(self.company, "index")
+				self.assertIsNotNone(bench_slots.claim(peer, "duck"))
+			return delta.DeltaOutcome("done")
+
+		with patch.object(delta, "run_delta", side_effect=replay):
+			self.assertEqual(rebuild.run_rebuild_slice(self.company, row.building_version), rebuild.WAITING)
+		parked = _state_row(self.company)
+		self.assertEqual(parked.building_version, row.building_version)
+		self.assertEqual(parked.build_version, row.build_version)
+		self.assertEqual(parked.building_large, 0)
+		self.assertTrue(rebuild.is_parked(parked))
+		self.assertEqual(parked.rebuild_checkpoint["slice_seq"], row.rebuild_checkpoint["slice_seq"] + 1)
+		self.assertTrue(bench_slots.renew(peer, "duck"))
+		self.enqueue.assert_not_called()
+
+
+class ReplayOutcomeCase(FlipBase):
+	prefix_tag = "outc"
+
+	@classmethod
+	def build_data(cls) -> None:
+		cls.fx.invoice(terms=0)
+
+	def test_replay_continue_requeues_rebuild_slice(self):
+		version = self.to_replay().building_version
+		self.enqueue.reset_mock()
+		with patch.object(delta, "run_delta", return_value=delta.DeltaOutcome("continue")) as run:
+			self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.CONTINUE)
+		self.assertEqual(run.call_args.kwargs["target"], version)
+		self.assertEqual(len(self.enqueued("job_rebuild_slice")), 1)
+		self.assertEqual(self.enqueue.call_args.kwargs["build_version"], version)
+		self.assertEqual(self.enqueued("job_delta"), [])  # a replay never queues a delta
+		self.assertEqual(_state_row(self.company).building_version, version)
+
+	def test_replay_busy_requeues_rebuild_slice(self):
+		version = self.to_replay().building_version
+		self.enqueue.reset_mock()
+		with writer_lock(self.company):
+			self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.BUSY)
+		self.assertEqual(len(self.enqueued("job_rebuild_slice")), 1)
+		self.assertEqual(self.enqueued("job_delta"), [])
+		self.assertEqual(_state_row(self.company).building_version, version)
+
+	def test_busy_during_the_final_step_requeues(self):
+		version = self.to_replay().building_version
+		self.enqueue.reset_mock()
+
+		def busy(company):
+			raise lock_mod.WriterBusy("held")
+
+		with patch.object(rebuild_flip, "writer_lock", busy):
+			self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.BUSY)
+		self.assertEqual(len(self.enqueued("job_rebuild_slice")), 1)
+
+	def test_deadlock_runs_the_slice_again(self):
+		version = self.to_replay().building_version
+		real = delta.run_delta
+		calls = []
+
+		def conflict_once(company, **kwargs):
+			calls.append(kwargs)
+			if len(calls) == 1:
+				raise writer.WriteConflict("deadlock")
+			return real(company, **kwargs)
+
+		with patch.object(delta, "run_delta", conflict_once), patch("time.sleep"):
+			self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.FLIPPED)
+		self.assertGreaterEqual(len(calls), 2)
+
+	def test_stale_and_lost(self):
+		version = self.to_replay().building_version
+		self.assertEqual(rebuild_flip.replay_slice(self.company, version + 1), rebuild_flip.STALE)
+		self.assertEqual(rebuild_flip.replay_slice(f"{PREFIX}nobody", version), rebuild_flip.LOST)
+		self.assertEqual(_state_row(self.company).building_version, version)
+
+	def test_failed_rebuild_alerts_and_keeps_old(self):
+		old = self.flipped_first_fill()
+		old_rows = _signature(self.company, old.build_version)
+		_sql_set(self.company, index_format="pcal-index-0")
+		version = self.to_replay(reason="format").building_version
+		self.enqueue.reset_mock()
+		with (
+			patch.object(delta, "run_delta", side_effect=RuntimeError("boom")),
+			patch.object(rebuild.metrics, "queue_alert") as alert,
+		):
+			self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.FAILED)
+		alert.assert_called_once()
+		self.assertEqual(alert.call_args.args[0], "rebuild_failed")
+		self.assertNotIn(self.company, alert.call_args.args[2])
+		row = _state_row(self.company)
+		self.assertEqual(
+			(row.build_version, row.building_version), (old.build_version, version)
+		)  # kept for resume
+		self.assertEqual(_signature(self.company, old.build_version), old_rows)  # the old build still serves
+		self.assertEqual(self.enqueued("job_rebuild_slice"), [])  # a failure must not loop
+
+	def test_slice_that_reaches_the_replay_queues_the_next_one(self):
+		version = self.started().building_version
+		self.enqueue.reset_mock()
+		self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.REPLAY)
+		self.assertEqual(len(self.enqueued("job_rebuild_slice")), 1)
+		self.assertEqual(_state_row(self.company).build_version, 0)  # the flip is the next slice's
+
+
+class WindowRecomputeCase(FlipBase):
+	"""BN-31: the first invoice of an empty side arrives while the rebuild runs."""
+
+	prefix_tag = "wind"
+
+	@classmethod
+	def build_data(cls) -> None:
+		cls.fx.invoice(terms=0)  # receivable only: the payable side is empty
+
+	def test_first_payable_invoices_get_their_window_at_the_flip(self):
+		replay = self.to_replay()
+		self.assertEqual(rebuild.empty_sides(replay, building=True), {"Payable"})
+		for due in (None, None, add_days(self.fx.today, 600)):
+			extra = {"due_date": due} if due else {}
+			self.fx.invoice(side="Payable", terms=0, **extra)
+		frappe.db.commit()
+		version = replay.building_version
+		row = self.flip()
+		self.assertEqual(rebuild.empty_sides(row), set())
+		self.assertEqual((row.lmin_payable, row.lmax_payable), _expected_window(self.company, "Payable"))
+		expected = _expected_outliers(self.company, "Payable")
+		self.assertEqual(len(expected), 1)
+		self.assertEqual({o for o in _outliers(self.company, version) if o[0] == "Payable"}, expected)
+		self.assertEqual(row.window_set, 1)
+
+
+class EmptySideRecomputeCase(FlipBase):
+	prefix_tag = "wnd2"
+
+	@classmethod
+	def build_data(cls) -> None:
+		cls.fx.invoice(terms=0)
+
+	def test_side_without_k44_invoice_stays_empty(self):
+		"""The recompute is asked for, but the side has no K-44 invoice any more: still ready, no window."""
+		replay = self.to_replay()
+		checkpoint = {**replay.rebuild_checkpoint, "window_recompute": ["Payable"]}
+		_sql_set(self.company, rebuild_checkpoint=json.dumps(checkpoint))
+		row = self.flip()
+		self.assertEqual(rebuild.empty_sides(row), {"Payable"})
+		self.assertEqual({o for o in _outliers(self.company, row.build_version) if o[0] == "Payable"}, set())
+
+
+class JanitorBase(FlipBase):
+	"""Rows are seeded by hand: the janitor only looks at (company, build_version) and the names."""
+
+	prefix_tag = "jani"
+
+	@classmethod
+	def build_data(cls) -> None:
+		cls.fx.invoice(terms=0)
+
+	def seed(self, company: str, version: int, rows: int = 3) -> None:
+		"""`rows` Open Day, Open Item and Outlier Term rows of the build."""
+		stamp = now_datetime()
+		stamps = (stamp, stamp, "Administrator", "Administrator")
+		day = [
+			(
+				f"{company}-{version}-{n}",
+				company,
+				version,
+				"Receivable",
+				"due",
+				add_days(stamp, n),
+				"term",
+				*stamps,
+			)
+			for n in range(rows)
+		]
+		frappe.db.bulk_insert(
+			DOCTYPE_OPEN_DAY,
+			["name", "company", "build_version", "side", "date_basis", "day", "kind", "creation", "modified", "modified_by", "owner"],
+			day,
+		)  # fmt: skip
+		item = [(f"{n[0]}-i", *n[1:4], *stamps) for n in day]
+		frappe.db.bulk_insert(
+			DOCTYPE_OPEN_ITEM, ["name", "company", "build_version", "side", "creation", "modified", "modified_by", "owner"], item
+		)  # fmt: skip
+		outlier = [(f"{n[0]}-o", *n[1:4], *stamps) for n in day]
+		frappe.db.bulk_insert(
+			DOCTYPE_OUTLIER, ["name", "company", "build_version", "side", "creation", "modified", "modified_by", "owner"], outlier
+		)  # fmt: skip
+		frappe.db.commit()
+
+	def rows(self, company: str, version: int) -> int:
+		return sum(_count(table, company, version) for table in (ITEM_TABLE, DAY_TABLE, OUTLIER_TABLE))
+
+	def state_with(self, company: str, **columns) -> None:
+		state.create(company)
+		frappe.db.commit()
+		_sql_set(company, **columns)
+
+	def orphan_company(self) -> str:
+		company = f"{PREFIX}orph{uuid4().hex[:10]}"
+		self.extra_companies.add(company)
+		return company
+
+
+class JanitorCase(JanitorBase):
+	def test_janitor_deletes_old_build_in_chunks(self):
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, OLD_BUILD, rows=5)
+		self.seed(self.company, NEW_BUILD, rows=2)
+		real = rebuild_flip.delete_build_chunk
+		sizes = []
+
+		def spy(table, company, version):
+			sizes.append(real(table, company, version))
+			return sizes[-1]
+
+		with patch.object(purge, "DELETE_CHUNK", 2), patch.object(rebuild_flip, "delete_build_chunk", spy):
+			deleted = rebuild_flip.janitor_company(self.company)
+		self.assertEqual(deleted, 15)
+		self.assertEqual(max(sizes), 2)  # never more than a chunk
+		self.assertEqual(len([s for s in sizes if s]), 9)  # 5 rows of each table: 3 chunks of 2, 2, 1
+		self.assertEqual(self.rows(self.company, OLD_BUILD), 0)
+		self.assertEqual(self.rows(self.company, NEW_BUILD), 6)
+
+	def test_janitor_never_touches_current_or_building(self):
+		self.state_with(self.company, build_version=NEW_BUILD, building_version=OLD_BUILD)
+		for version in (NEW_BUILD, OLD_BUILD, STALE_BUILD):
+			self.seed(self.company, version)
+		self.assertEqual(rebuild_flip.janitor_company(self.company), 9)
+		self.assertEqual(self.rows(self.company, STALE_BUILD), 0)
+		self.assertEqual(self.rows(self.company, NEW_BUILD), 9)
+		self.assertEqual(self.rows(self.company, OLD_BUILD), 9)
+
+	def test_janitor_spares_build_started_mid_sweep(self):
+		"""Between two batches a rebuild claims the version: the pointer is read again and the rows stay."""
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, STALE_BUILD, rows=4)
+		real = rebuild_flip._guarded_batch
+		calls = []
+
+		def claim_then_batch(company, table, version):
+			calls.append(table)
+			if len(calls) == 2:
+				_sql_set(company, building_version=version)
+			return real(company, table, version)
+
+		with (
+			patch.object(purge, "DELETE_CHUNK", 1),
+			patch.object(rebuild_flip, "_guarded_batch", claim_then_batch),
+		):
+			self.assertEqual(rebuild_flip.janitor_company(self.company), 1)  # one row, before the claim
+		self.assertEqual(self.rows(self.company, STALE_BUILD), 11)
+
+	def test_janitor_busy_lock_stops_the_company(self):
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, OLD_BUILD)
+		with writer_lock(self.company):
+			self.assertEqual(rebuild_flip.janitor_company(self.company), 0)
+		self.assertEqual(self.rows(self.company, OLD_BUILD), 9)
+		calls = self.enqueued("janitor_job")  # RES-m4: a busy lock queues the janitor again
+		self.assertEqual([call.kwargs["company"] for call in calls], [self.company])
+
+	def test_janitor_past_its_budget_queues_itself_again(self):
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, OLD_BUILD, rows=5)
+		with patch.object(purge, "DELETE_CHUNK", 2), patch.object(rebuild_flip, "JANITOR_SLICE_S", 0):
+			deleted = rebuild_flip.janitor_company(self.company)
+		self.assertEqual(deleted, 2)  # one batch, then the budget is spent
+		self.assertEqual(self.rows(self.company, OLD_BUILD), 13)
+		self.assertEqual(len(self.enqueued("janitor_job")), 1)
+
+	def test_orphan_sweep_past_its_budget_queues_the_janitor_again(self):
+		orphan = self.orphan_company()
+		self.seed(orphan, OLD_BUILD, rows=5)
+		with patch.object(purge, "DELETE_CHUNK", 2), patch.object(rebuild_flip, "JANITOR_SLICE_S", 0):
+			self.assertEqual(rebuild_flip.sweep_orphans(), 2)
+		self.assertEqual(self.rows(orphan, OLD_BUILD), 13)
+		self.assertEqual([call.kwargs["company"] for call in self.enqueued("janitor_job")], [orphan])
+
+	def test_janitor_deletes_orphans_after_purge(self):
+		orphan = self.orphan_company()
+		self.seed(orphan, OLD_BUILD)
+		self.seed(orphan, STALE_BUILD)
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, NEW_BUILD, rows=1)
+		self.assertGreaterEqual(rebuild_flip.janitor(), 18)
+		self.assertEqual(self.rows(orphan, OLD_BUILD) + self.rows(orphan, STALE_BUILD), 0)
+		self.assertEqual(self.rows(self.company, NEW_BUILD), 3)  # a company with state is not an orphan
+
+	def test_orphan_sweep_only_captured_versions(self):
+		orphan = self.orphan_company()
+		self.seed(orphan, OLD_BUILD, rows=3)
+		real = rebuild_flip.delete_build_chunk
+		written = []
+
+		def write_new_version_then_delete(table, company, version):
+			if not written:
+				written.append(True)
+				self.seed(company, NEW_BUILD)  # written after the sweep began
+			return real(table, company, version)
+
+		with patch.object(rebuild_flip, "delete_build_chunk", write_new_version_then_delete):
+			self.assertGreaterEqual(rebuild_flip.sweep_orphans(), 9)
+		self.assertEqual(self.rows(orphan, OLD_BUILD), 0)
+		self.assertEqual(self.rows(orphan, NEW_BUILD), 9)
+
+	def test_orphan_sweep_stops_when_the_state_appears(self):
+		orphan = self.orphan_company()
+		self.seed(orphan, OLD_BUILD, rows=3)
+		real = rebuild_flip.delete_build_chunk
+		calls = []
+
+		def create_state_then_delete(table, company, version):
+			calls.append(table)
+			count = real(table, company, version)
+			if len(calls) == 1:
+				state.create(company)  # the company is back: its rows are not orphans any more
+				frappe.db.commit()
+			return count
+
+		with (
+			patch.object(rebuild_flip, "delete_build_chunk", create_state_then_delete),
+			patch.object(
+				state,
+				"company_exists",
+				return_value=True,  # the orphan has no Company document (SEC-m3)
+			),
+		):
+			rebuild_flip.sweep_orphans()
+		self.assertEqual(self.rows(orphan, OLD_BUILD), 6)  # one table was cleared before the state came back
+		self.assertEqual(len(calls), 1)

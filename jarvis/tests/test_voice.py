@@ -204,6 +204,11 @@ class TestAudioFormatMapping(FrappeTestCase):
 				voice._audio_format(_FakeUpload(b"x", mime, filename))
 
 
+# A model name no default uses, so a leak from the STT side is visible even while the
+# STT and text defaults name the same model.
+_STT_ONLY_MODEL = "vendor/stt-only-model"
+
+
 class TestTextModelDecoupledFromStt(FrappeTestCase):
 	"""openrouter_complete's TEXT callers (wiki ingest, voice facts, chat
 	mining, wiki lint, insight drafts, trigger LLM actions) all pass no model,
@@ -213,11 +218,16 @@ class TestTextModelDecoupledFromStt(FrappeTestCase):
 	def setUp(self):
 		frappe.set_user("Administrator")
 
-	def test_default_text_model_is_not_the_stt_model(self):
-		self.assertNotEqual(voice._DEFAULT_TEXT_MODEL, voice._STT_MODEL)
+	def test_changing_the_stt_model_does_not_move_the_text_default(self):
+		# The two may name the same model; what must hold is that they are independent.
+		with patch.object(voice, "_STT_MODEL", _STT_ONLY_MODEL):
+			with _conf(jarvis_stt_openrouter_api_key=TEST_KEY):
+				_key, model = voice._credentials()
+		self.assertEqual(model, voice._DEFAULT_TEXT_MODEL)
+		self.assertNotEqual(model, _STT_ONLY_MODEL)
 
 	def test_site_stt_model_does_not_leak_into_completions(self):
-		with _conf(jarvis_stt_openrouter_api_key=TEST_KEY, jarvis_stt_model=voice._STT_MODEL):
+		with _conf(jarvis_stt_openrouter_api_key=TEST_KEY, jarvis_stt_model=_STT_ONLY_MODEL):
 			key, model = voice._credentials()
 		self.assertEqual(key, TEST_KEY)
 		self.assertEqual(model, voice._DEFAULT_TEXT_MODEL)
@@ -226,7 +236,7 @@ class TestTextModelDecoupledFromStt(FrappeTestCase):
 		with _conf(jarvis_stt_openrouter_api_key=""):
 			with patch(
 				"jarvis.admin_client.get_stt_config",
-				return_value={"enabled": True, "api_key": "admin-key", "model": voice._STT_MODEL},
+				return_value={"enabled": True, "api_key": "admin-key", "model": _STT_ONLY_MODEL},
 			):
 				key, model = voice._credentials()
 		self.assertEqual(key, "admin-key")
@@ -433,7 +443,7 @@ class TestTranscribeAudio(FrappeTestCase):
 			with _audio_request():
 				with patch("jarvis.chat.voice.requests.post", return_value=_ok_response()) as mock_post:
 					out = voice.transcribe_audio()
-		self.assertEqual(voice._STT_MODEL, "google/gemini-2.5-flash")
+		self.assertEqual(voice._STT_MODEL, "google/gemini-2.5-flash-lite")
 		self.assertEqual(out["model"], voice._STT_MODEL)
 		self.assertEqual(mock_post.call_args.kwargs["json"]["model"], voice._STT_MODEL)
 

@@ -87,6 +87,8 @@ export const sendMessage = (
 		...(autoMode ? { auto_mode: 1 } : {}),
 	});
 
+// Re-runs the user message of a failed reply (the reply stays as history).
+export const retryMessage = (message) => call(CHAT + "retry_message", { message });
 export const stopRun = (conversation, runId) =>
 	call(CHAT + "stop_run", { conversation, run_id: runId || "" });
 

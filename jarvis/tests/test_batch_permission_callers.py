@@ -1,175 +1,81 @@
-"""AC-B9: every caller of `visible_names` reaches the batch with the switch on, and the loop with it off.
+"""Check the batch event writer and fixture retries."""
 
-The callers are `sources._visible_rows` (the collect of the reader and of today's read) and, in `access`,
-`_check_vouchers` and `_check_parties` through `validate_result_visibility` (publish) and
-`verify_returned_rows` (read). The spies sit on internal helpers only: `batch_visible`, `_evaluate_batch` and
-`permissions._visible_names_per_doc`. No pinned Frappe callable is patched.
-"""
-
-from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import NonCallableMock, patch
+from unittest.mock import NonCallableMock, call, patch
 
 import frappe
 
-from jarvis.payment_calendar import access, batch_permission, read_log, sources
-from jarvis.payment_calendar import permissions as calendar_permissions
+from jarvis.payment_calendar import batch_permission, permissions, read_log
 from jarvis.tests import batch_permission_fixtures
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.batch_permission_fixtures import (
-	HOOK_PATH,
-	HOOK_STATE,
-	SI,
 	BatchCase,
-	hooks,
-	session_as,
 )
-from jarvis.tests.payment_calendar_majors import GATE_NO_V15_PERMISSION_PINS, v16_only
 from jarvis.tools._preview_sandbox import preview_sandbox
 
-CUSTOMER = "Customer"
-ALLOW_ALL = HOOK_PATH + "deny_listed"
 
-
-class Spies:
-	def __init__(self, visible, evaluate, per_doc):
-		self.visible, self.evaluate, self.per_doc = visible, evaluate, per_doc
-
-	def batch_doctypes(self) -> set[str]:
-		return {call.args[0] for call in self.visible.call_args_list}
-
-	def batch_names(self, doctype: str) -> set[str]:
-		(names,) = [set(call.args[1]) for call in self.visible.call_args_list if call.args[0] == doctype]
-		return names
-
-
-@contextmanager
-def spied():
-	with (
-		patch.object(batch_permission, "batch_visible", wraps=batch_permission.batch_visible) as visible,
-		patch.object(batch_permission, "_evaluate_batch", wraps=batch_permission._evaluate_batch) as evaluate,
-		patch.object(
-			calendar_permissions, "_visible_names_per_doc", wraps=calendar_permissions._visible_names_per_doc
-		) as per_doc,
-	):
-		yield Spies(visible, evaluate, per_doc)
-
-
-class CallerCase(BatchCase):
-	"""A user with a Company User Permission is never a small input, so the batch path is the one that runs."""
-
-	def setUp(self):
-		super().setUp()
-		self.addCleanup(HOOK_STATE.clear)
-		f = self.f
-		self.voucher_names = [f.si_plain, f.si_twe_a, f.si_wrong_parentfield]
-		self.party_names = [f.fx.customer, f.cust_plain]
-		self.rows = [
-			{
-				"voucher_type": SI,
-				"voucher_no": name,
-				"party_type": CUSTOMER,
-				"party": f.fx.customer,
-				"_permission": {},
-			}
-			for name in self.voucher_names
-		]
-		self.scope = {"company": f.a, "actor": f.u1}
-
-	def run_caller(self, caller, *, switch: bool):
-		"""`(spies)` for one call of `caller(self)` as the Company-permission user, with a hook on both doctypes."""
+class TestCalendarPermissionFallbacks(TestCase):
+	def test_batch_preserves_the_query_result_for_administrator(self):
 		with (
-			hooks({SI: [ALLOW_ALL], CUSTOMER: [ALLOW_ALL]}),
-			session_as(self.f.u1),
-			spied() as spy,
-			patch.dict(frappe.local.conf, {batch_permission.SWITCH: int(switch)}),
+			patch_local("session", SimpleNamespace(user="Administrator")),
+			patch.object(batch_permission, "_live_gate", return_value=None),
+			patch.object(batch_permission, "batch_plan") as plan,
 		):
-			caller(self)
-		return spy
+			names = {"INV-001", "INV-002"}
+			self.assertEqual(batch_permission.batch_visible("Sales Invoice", names, "read"), names)
+		plan.assert_not_called()
 
-	def assert_reaches_the_batch(self, caller, doctypes):
-		spy = self.run_caller(caller, switch=True)
-		self.assertEqual(spy.batch_doctypes(), set(doctypes))
-		self.assertEqual({call.args[0] for call in spy.evaluate.call_args_list}, set(doctypes))
-		spy.per_doc.assert_not_called()
-		return spy
+	def test_query_permission_error_discards_partial_visibility(self):
+		names = {f"INV-{number:03d}" for number in range(501)}
+		with patch.object(frappe, "get_list", side_effect=[["INV-000"], frappe.PermissionError]) as query:
+			self.assertEqual(permissions.visible_names("Sales Invoice", names), set())
+		self.assertEqual(query.call_count, 2)
 
-	def assert_stays_per_document(self, caller, doctypes):
-		spy = self.run_caller(caller, switch=False)
-		self.assertEqual(spy.batch_doctypes(), set(doctypes), "the entry point is the same")
-		spy.evaluate.assert_not_called()
-		self.assertEqual({call.args[0] for call in spy.per_doc.call_args_list}, set(doctypes))
-		return spy
-
-
-def visible_rows(case):
-	engine = SimpleNamespace(columns=[], filters=frappe._dict(company=case.f.a))
-	report = SimpleNamespace(ref_doctype=SI)
-	rows = [frappe._dict(row) for row in case.rows]
-	kept = sources._visible_rows(engine, report, rows)
-	case.assertEqual([row.voucher_no for row in kept], case.voucher_names)
-
-
-def check_vouchers(case):
-	access._check_vouchers(case.f.a, case.rows)
+	def test_fallback_still_returns_visible_names_if_the_counter_is_unavailable(self):
+		with (
+			patch_local(batch_permission.FREEZE, None),
+			patch_local(batch_permission.STATS, []),
+			patch.object(batch_permission, "_live_gate", return_value="breaker"),
+			patch.object(batch_permission, "_today", return_value="2026-03-01"),
+			patch.object(batch_permission, "_per_doc", return_value={"INV-001"}),
+			patch.object(read_log, "site_count", side_effect=[ConnectionError, TimeoutError]) as count,
+		):
+			names = {"INV-001", "INV-002"}
+			self.assertEqual(batch_permission.batch_visible("Sales Invoice", names, "read"), {"INV-001"})
+			with self.assertRaises(TimeoutError):
+				batch_permission.batch_visible("Sales Invoice", names, "read")
+		self.assertEqual(count.call_args_list, [call("permission_batch:breaker", "2026-03-01")] * 2)
 
 
-def check_parties(case):
-	access._check_parties({(CUSTOMER, name) for name in case.party_names})
+class TestRequestEventDeduplication(TestCase):
+	def test_distinct_messages_have_separate_error_log_windows(self):
+		keys = set()
 
+		def claim(command, key, value, mode, expiry, window):
+			self.assertEqual((command, value, mode, expiry), ("SET", "1", "NX", "EX"))
+			self.assertEqual(window, batch_permission.PERSISTENT_EVENT_WINDOW_S)
+			if key in keys:
+				return False
+			keys.add(key)
+			return True
 
-def publish(case):
-	result = {"sources": {"Receivable": {"permission_columns": [], "rows": case.rows, "excluded_rows": []}}}
-	with patch.object(access, "require_report", return_value=SimpleNamespace(ref_doctype=SI)):
-		access.validate_result_visibility(case.scope, result)
-
-
-def read(case):
-	with patch.object(access, "require_report", return_value=SimpleNamespace(ref_doctype=SI)):
-		access.verify_returned_rows(
-			case.scope, "Receivable", [], case.rows, [(CUSTOMER, name) for name in case.party_names]
+		cache = SimpleNamespace(make_key=lambda key: key, execute_command=claim)
+		operation = batch_permission.EVENT_PLAN
+		title = f"{batch_permission.EVENT_TITLE} {operation}"
+		with (
+			patch_local(batch_permission.EVENTS, []),
+			patch_local(batch_permission.QUIET, False),
+			patch.object(frappe, "cache", cache),
+			patch.object(frappe, "log_error") as log_error,
+		):
+			for message in ("first plan change", "first plan change", "second plan change"):
+				batch_permission.queue_event(operation, message)
+		self.assertEqual(
+			log_error.call_args_list,
+			[call(title=title, message=message) for message in ("first plan change", "second plan change")],
 		)
-
-
-@v16_only(GATE_NO_V15_PERMISSION_PINS)
-class TestEveryCallerUsesTheBatch(CallerCase):
-	def test_collect_reaches_the_batch_for_vouchers_and_parties(self):
-		spy = self.assert_reaches_the_batch(visible_rows, (SI, CUSTOMER))
-		self.assertEqual(spy.batch_names(SI), set(self.voucher_names))
-		self.assertEqual(spy.batch_names(CUSTOMER), {self.f.fx.customer})
-
-	def test_the_voucher_check_reaches_the_batch(self):
-		spy = self.assert_reaches_the_batch(check_vouchers, (SI,))
-		self.assertEqual(spy.batch_names(SI), set(self.voucher_names))
-
-	def test_the_party_check_reaches_the_batch(self):
-		spy = self.assert_reaches_the_batch(check_parties, (CUSTOMER,))
-		self.assertEqual(spy.batch_names(CUSTOMER), set(self.party_names))
-
-	def test_publish_reaches_the_batch_for_vouchers_and_parties(self):
-		spy = self.assert_reaches_the_batch(publish, (SI, CUSTOMER))
-		self.assertEqual(spy.batch_names(SI), set(self.voucher_names))
-
-	def test_a_read_reaches_the_batch_for_vouchers_and_parties(self):
-		spy = self.assert_reaches_the_batch(read, (SI, CUSTOMER))
-		self.assertEqual(spy.batch_names(CUSTOMER), set(self.party_names))
-
-
-class TestEveryCallerStaysPerDocumentWithTheSwitchOff(CallerCase):
-	def test_collect_runs_the_loop_only(self):
-		self.assert_stays_per_document(visible_rows, (SI, CUSTOMER))
-
-	def test_the_voucher_check_runs_the_loop_only(self):
-		self.assert_stays_per_document(check_vouchers, (SI,))
-
-	def test_the_party_check_runs_the_loop_only(self):
-		self.assert_stays_per_document(check_parties, (CUSTOMER,))
-
-	def test_publish_runs_the_loop_only(self):
-		self.assert_stays_per_document(publish, (SI, CUSTOMER))
-
-	def test_a_read_runs_the_loop_only(self):
-		self.assert_stays_per_document(read, (SI, CUSTOMER))
+		self.assertEqual(len(keys), 2)
 
 
 class TestNoTestLeavesAnErrorLogRow(BatchCase):

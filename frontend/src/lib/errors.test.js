@@ -393,6 +393,7 @@ test("the plain word together never attributes a failure to Together AI", () => 
 // Retry is the headline UX change: pin which codes offer it, in one place.
 test("retryable is pinned per code", () => {
 	const retryable = new Set([
+		"restarted",
 		"internal",
 		"models-exhausted",
 		"unreachable",
