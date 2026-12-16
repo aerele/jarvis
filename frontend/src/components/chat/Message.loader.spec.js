@@ -11,7 +11,10 @@ const slots = {
 };
 const base = { variant: "row", boxed: true };
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.useRealTimers();
+});
 
 function reducedMotion(on) {
 	vi.stubGlobal("matchMedia", (q) => ({
@@ -50,15 +53,35 @@ describe("Message loader row", () => {
 		expect(w.find(".jv-live-row").exists()).toBe(true);
 	});
 
-	// Break: the whole reply does not appear, or appears without the reveal.
-	it("renders the whole reply at once with the reveal class when the turn ends", async () => {
+	// Break: the reply pops in over the loader, or the loader vanishes with no fade.
+	it("fades the loader out for 0.3s, then the whole reply in with the reveal class", async () => {
+		vi.useFakeTimers();
 		const w = mount(Message, { props: { ...base, working: true, html: "" }, slots });
 		await w.setProps({ working: false, html: "<p>the whole answer</p>" });
+		await nextTick();
+		expect(w.find(".jv-live-row").classes()).toContain("jv-live-out");
+		expect(w.find(".jv-md-body").exists()).toBe(false);
+		vi.advanceTimersByTime(300);
 		await nextTick();
 		expect(w.find(".jv-live-row").exists()).toBe(false);
 		const body = w.find(".jv-md-body");
 		expect(body.text()).toContain("the whole answer");
 		expect(body.classes()).toContain("jv-reveal");
+	});
+
+	// Break: a step word is swapped before it was readable, or the old word is removed
+	// before the new one fades in (a slide or a gap instead of a cross-fade).
+	it("keeps each word 2s, drops the words in between, and overlaps old and new", async () => {
+		vi.useFakeTimers();
+		const w = mount(Message, { props: { ...base, working: true, word: "Thinking" }, slots });
+		await w.setProps({ word: "Reading" });
+		await w.setProps({ word: "Checking totals" });
+		expect(w.find(".jv-live-word").text()).toBe("Thinking");
+		vi.advanceTimersByTime(2000);
+		await nextTick();
+		const words = w.findAll(".jv-live-word").map((x) => x.text());
+		expect(words).toContain("Checking totals");
+		expect(words).not.toContain("Reading");
 	});
 
 	// Break: opening an old chat fades every reply in.
@@ -82,6 +105,8 @@ describe("Message loader row", () => {
 		expect(w.find(".jv-live-shimmer").exists()).toBe(false);
 		await w.setProps({ working: false, html: "<p>answer</p>" });
 		await nextTick();
+		// No fade-out wait either: the reply is there at once, without the reveal class.
+		expect(w.find(".jv-live-row").exists()).toBe(false);
 		expect(w.find(".jv-md-body").classes()).not.toContain("jv-reveal");
 	});
 

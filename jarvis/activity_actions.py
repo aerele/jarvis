@@ -393,6 +393,7 @@ CLASSIFICATION = {
 	"jarvis.chat.export.download_conversation": ("LOGGED", "conversation", "export", "Jarvis Conversation", 0),
 	"jarvis.chat.feedback.pulse_context": ("SKIPPED", "read"),
 	"jarvis.chat.feedback.session_feedback_status": ("SKIPPED", "read"),
+	"jarvis.chat.feedback.set_reply_reaction": ("SKIPPED", "ui_state"),
 	"jarvis.chat.feedback.submit_feedback": ("SKIPPED", "ui_state"),
 	"jarvis.chat.feedback.submit_pulse_feedback": ("SKIPPED", "ui_state"),
 	"jarvis.chat.feedback.submit_session_feedback": ("SKIPPED", "ui_state"),

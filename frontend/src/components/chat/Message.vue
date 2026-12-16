@@ -176,15 +176,23 @@
 				<template v-if="boxed">
 					<!-- Working (C-20): ONE row, the avatar or mark and one status word. No streamed text
 					     is painted until the turn ends; cards that need the user still slot in below. -->
-					<div v-if="working" class="jv-live-row" role="status" aria-live="polite">
+					<div
+						v-if="showLoader"
+						class="jv-live-row"
+						:class="{ 'jv-live-out': loaderLeaving }"
+						role="status"
+						aria-live="polite"
+					>
 						<span class="jv-live-av"><slot name="avatar" /></span>
 						<span class="jv-live-wordbox">
-							<Transition :name="reduced ? '' : 'jv-live-word'" mode="out-in">
+							<!-- Old and new words overlap (the leaving one is lifted out of flow): a
+							     cross-fade, no slide, so no out-in mode. -->
+							<Transition :name="reduced ? '' : 'jv-live-word'">
 								<span
-									:key="word"
+									:key="shownWord"
 									class="jv-live-word"
 									:class="{ 'jv-live-shimmer': !reduced }"
-									>{{ word }}</span
+									>{{ shownWord }}</span
 								>
 							</Transition>
 						</span>
@@ -193,7 +201,7 @@
 					<div v-else-if="boxHead" class="jv-reply-plain">
 						<slot name="box-head" />
 					</div>
-					<div v-if="html && !working" class="jv-reply-box">
+					<div v-if="html && !showLoader" class="jv-reply-box">
 						<div
 							class="jv-md-body"
 							:class="[bodyClass, { 'jv-reveal': revealing && !reduced }]"
@@ -300,6 +308,11 @@
 import { computed, onBeforeUnmount, onMounted, ref, useSlots, watch } from "vue";
 import { splitQuote } from "@jsshared/reply_quote.mjs";
 import DeliveryStatus from "./DeliveryStatus.vue";
+import { createWordGate } from "@/lib/wordGate";
+
+// A step word stays at least this long; the loader row fades out in LOADER_FADE_MS.
+const WORD_MIN_MS = 2000;
+const LOADER_FADE_MS = 300;
 
 const props = defineProps({
 	// 'bubble' (right-aligned chat/support-customer message) | 'row'
@@ -389,12 +402,46 @@ onBeforeUnmount(() => {
 // The reveal plays only when THIS row was seen working and then finished. A reply that arrives
 // already settled (opening an old chat) has no animation.
 const revealing = ref(false);
+// The word on screen: each new word waits until the current one has stayed 2s, and only the
+// newest waiting word is kept (lib/wordGate.js).
+const shownWord = ref(props.word);
+const gate = createWordGate((w) => (shownWord.value = w), { minMs: WORD_MIN_MS });
+watch(
+	() => props.word,
+	(w) => {
+		if (props.working) gate.push(w);
+	},
+	{ immediate: true }
+);
+// When the turn ends the loader row fades out (0.3s) and only then does the reply fade in.
+const loaderLeaving = ref(false);
+let leaveTimer = null;
+const showLoader = computed(() => props.working || loaderLeaving.value);
 watch(
 	() => props.working,
 	(now, was) => {
-		if (was && !now) revealing.value = true;
+		if (now) {
+			if (leaveTimer) clearTimeout(leaveTimer);
+			leaveTimer = null;
+			loaderLeaving.value = false;
+			revealing.value = false;
+			return;
+		}
+		if (!was) return;
+		revealing.value = true;
+		gate.reset();
+		if (reduced.value) return;
+		loaderLeaving.value = true;
+		leaveTimer = setTimeout(() => {
+			loaderLeaving.value = false;
+			leaveTimer = null;
+		}, LOADER_FADE_MS);
 	}
 );
+onBeforeUnmount(() => {
+	if (leaveTimer) clearTimeout(leaveTimer);
+	gate.reset();
+});
 
 // When a consumer supplies #below-body it OWNS the whole post-body region
 // (chat does — its activity/cards/metabar live there, byte-identical), so the
@@ -641,8 +688,8 @@ const quoted = computed(() =>
 	flex: none;
 }
 .jv-live-wordbox {
+	position: relative;
 	display: inline-flex;
-	overflow: hidden;
 	min-width: 0;
 }
 .jv-live-word {
@@ -671,29 +718,39 @@ const quoted = computed(() =>
 		background-position: -150% 0;
 	}
 }
+/* Cross-fade: the new word fades in while the old one fades out on top of it. */
 .jv-live-word-enter-active,
 .jv-live-word-leave-active {
-	transition: transform 0.2s ease, opacity 0.2s ease;
+	transition: opacity 0.4s ease, filter 0.4s ease;
 }
-.jv-live-word-leave-to {
-	transform: translateY(-6px);
-	opacity: 0;
+.jv-live-word-leave-active {
+	position: absolute;
+	left: 0;
+	top: 0;
 }
+.jv-live-word-leave-to,
 .jv-live-word-enter-from {
-	transform: translateY(6px);
 	opacity: 0;
+	filter: blur(3px);
+}
+.jv-live-row {
+	transition: opacity 0.3s ease, filter 0.3s ease;
+}
+.jv-live-row.jv-live-out {
+	opacity: 0;
+	filter: blur(3px);
 }
 .jv-reveal {
-	animation: jv-reveal 0.25s ease-out;
+	animation: jv-reveal 0.6s cubic-bezier(0.2, 0.6, 0.2, 1);
 }
 @keyframes jv-reveal {
 	from {
 		opacity: 0;
-		transform: translateY(6px);
+		filter: blur(4px);
 	}
 	to {
 		opacity: 1;
-		transform: none;
+		filter: blur(0);
 	}
 }
 @media (prefers-reduced-motion: reduce) {
@@ -702,8 +759,14 @@ const quoted = computed(() =>
 		animation: none;
 	}
 	.jv-live-word-enter-active,
-	.jv-live-word-leave-active {
+	.jv-live-word-leave-active,
+	.jv-live-row {
 		transition: none;
+	}
+	.jv-live-word-leave-to,
+	.jv-live-word-enter-from,
+	.jv-live-row.jv-live-out {
+		filter: none;
 	}
 }
 

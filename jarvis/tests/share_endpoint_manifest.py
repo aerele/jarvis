@@ -1374,6 +1374,10 @@ ENDPOINTS.update(
 			"arguments": {"conversation": "$conversation"},
 			"scope": "chat_scoped",
 		},
+		"jarvis.chat.feedback.set_reply_reaction": {
+			"arguments": {"message_id": "$message", "value": "good"},
+			"scope": "chat_scoped",
+		},
 		"jarvis.chat.feedback.submit_feedback": {
 			"arguments": {"message_id": "$message", "rating": "up"},
 			"scope": "chat_scoped",

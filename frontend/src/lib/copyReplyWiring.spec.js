@@ -17,8 +17,8 @@ function body(name) {
 
 describe("reply Copy wiring", () => {
 	it("both reply Copy buttons use the rendered copy", () => {
-		expect(src.match(/@copy="copyReplyMsg\(m\.name, m\.content\)"/g)).toHaveLength(1);
-		expect(src.match(/@click="copyReplyMsg\(m\.name, m\.content\)"/g)).toHaveLength(1);
+		// Message's built-in trailer and the reply action row.
+		expect(src.match(/@copy="copyReplyMsg\(m\.name, m\.content\)"/g)).toHaveLength(2);
 		expect(src).not.toMatch(/copyMsg\(m\.name, stripBlocks\(m\.content\)\)/);
 	});
 	it("the user's own message still copies its raw text", () => {
@@ -33,7 +33,7 @@ describe("reply Copy wiring", () => {
 		expect(fn).toMatch(/reportError\(/);
 	});
 	it("the reply Copy button is named for assistive tech", () => {
-		expect(src).toMatch(/:aria-label="replyCopyLabel\(m\.name\)"/);
+		expect(src).toMatch(/:copy-label="replyCopyLabel\(m\.name\)"/);
 	});
 	it("document links escape the DocType they put in the page", () => {
 		// linkifyDocs moved to lib/docLinkify.js (12-16 R1), so its source is read from there.
