@@ -18335,7 +18335,7 @@ onUnmounted(() => {
    hover/focus overlay above (touch: always). */
 .jv-metabar--last {
 	position: static;
-	margin-top: 4px;
+	margin-top: 12px;
 	pointer-events: auto;
 }
 .jv-metabar--last .jv-msgbar {
