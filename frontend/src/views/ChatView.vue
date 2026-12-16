@@ -10248,30 +10248,22 @@ function boxHasHead(m) {
 	const v = boxViewByMsg.value[m.name];
 	return !!v && (v.mode !== "folded" || !!v.head);
 }
-// Jarvis's own chat has no agent colour: its user bubble is orange (chat revamp, option C), as the
-// agent chats use their face colour. An agent chat gets the --agent-* tokens from its frame, so
-// this adds nothing there.
-const JARVIS_ORANGE = { light: "#c2410c", dark: "#fb923c" };
-// The orange also paints the composer border, the Send button (arrow 5.2:1 light, 8:1 dark), and
-// the context ring's focus; an agent chat gets the same tokens from its frame.
+// Jarvis's own chat paints its bubble, composer border and Send like an agent chat does with its
+// face colour. An agent chat gets the --agent-* tokens from its frame, so this adds nothing there.
+// Jarvis keeps its purple (owner 2026-12-16, not the orange of the option C canvas). White on
+// #7c3aed is 5.7:1; the dark #a78bfa takes a dark arrow.
+const JARVIS_ACCENT = { light: "#7c3aed", dark: "#a78bfa" };
 const jarvisBubbleVars = computed(() => {
 	if (agentMode.value) return {};
 	const dark = effectiveDark.value;
-	const [orange, tint, line] = dark ? [JARVIS_ORANGE.dark, 20, 38] : [JARVIS_ORANGE.light, 11, 26];
+	const [accent, tint, line] = dark ? [JARVIS_ACCENT.dark, 20, 38] : [JARVIS_ACCENT.light, 11, 26];
 	return {
-		"--agent-bubble": `color-mix(in srgb, ${orange} ${tint}%, var(--surface))`,
-		"--agent-bubble-line": `color-mix(in srgb, ${orange} ${line}%, var(--surface))`,
-		"--agent-line": orange,
-		"--agent-accent": orange,
-		"--agent-accent-hover": dark ? "#fdba74" : "#9a3412",
+		"--agent-bubble": `color-mix(in srgb, ${accent} ${tint}%, var(--surface))`,
+		"--agent-bubble-line": `color-mix(in srgb, ${accent} ${line}%, var(--surface))`,
+		"--agent-line": accent,
+		"--agent-accent": accent,
+		"--agent-accent-hover": dark ? "#c4b5fd" : "#6d28d9",
 		"--agent-on-accent": dark ? "#1c1c22" : "#ffffff",
-		// The purple of the Jarvis tokens goes too: spinner, steps, links and the focus ring follow
-		// the orange, as an agent's chat follows its colour (lib/agentTheme.js agentThemeVars).
-		"--brand-1": `color-mix(in srgb, ${orange} 65%, white)`,
-		"--brand-2": orange,
-		"--brand-grad": `linear-gradient(135deg, color-mix(in srgb, ${orange} 65%, white), ${orange})`,
-		"--link": orange,
-		"--focus-ring": orange,
 	};
 });
 // Scaled-preview geometry for the finished-canvas thumbnail card (below);
