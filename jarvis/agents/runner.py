@@ -284,6 +284,7 @@ def start(
 	step_rows = _routine_steps(routine)
 	step_registry.check_steps(step_rows, agent=row.agent)
 	_check_web_call_steps(trigger, step_rows)
+	_check_agent_outside(trigger, step_rows)
 	# {{today}}, {{person.x}} and {{settings.x}} are filled once, into the run's own copy (design 1f).
 	step_rows = placeholders.fill_run(step_rows, run_user, row.agent)
 	step_registry.check_filled(step_rows)
@@ -325,6 +326,12 @@ def _check_web_call_steps(trigger: str, step_rows: list) -> None:
 	from jarvis.agents import trigger_webhook
 
 	if refusal := trigger_webhook.steps_refusal(step_rows):
+		frappe.throw(_(refusal), frappe.PermissionError)
+
+
+def _check_agent_outside(trigger: str, step_rows: list) -> None:
+	"""An agent step never gets text from outside, whatever started the run (``step_registry``)."""
+	if refusal := step_registry.agent_outside_refusal(step_rows, trigger):
 		frappe.throw(_(refusal), frappe.PermissionError)
 
 
@@ -931,6 +938,7 @@ def retry(run: str, by: str) -> str:
 	rows = old.get(S.STEPS_KEY) or []
 	step_registry.check_steps(rows, agent=routine.agent)
 	_check_web_call_steps(row.trigger, rows)
+	_check_agent_outside(row.trigger, rows)
 	receipt = _admit_and_count(row.routine, routine.agent, by, row.trigger)
 	start_no = cint(row.current_step)
 	before = {

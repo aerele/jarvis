@@ -201,6 +201,13 @@ class JarvisRoutine(NotRenamable, Document):
 			trigger_apps.validate(self)
 		if self.event_condition and str(self.event_condition).strip():
 			self._validate_condition_shape()
+		from jarvis.agents import step_registry
+
+		refusal = step_registry.agent_outside_refusal(
+			[r.as_dict() for r in self.get("steps") or []], self.trigger_type
+		)
+		if refusal:
+			frappe.throw(_(refusal))
 
 	def _validate_condition_shape(self):
 		"""A JSON object within the size, list and nesting limits (``triggers.parse_condition``)."""

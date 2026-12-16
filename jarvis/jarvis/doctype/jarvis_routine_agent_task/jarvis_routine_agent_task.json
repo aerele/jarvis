@@ -55,9 +55,8 @@
   },
   {
    "fieldname": "agent",
-   "fieldtype": "Link",
-   "label": "Agent",
-   "options": "Jarvis User Agent"
+   "fieldtype": "Data",
+   "label": "Agent"
   },
   {
    "fieldname": "status",

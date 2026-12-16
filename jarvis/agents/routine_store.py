@@ -199,6 +199,9 @@ def delete_runs(routine: str, owner: str) -> None:
 		return
 	requests = frappe.get_all(APPROVAL, filters={"routine_run": ["in", runs]}, pluck="name")
 	frappe.db.delete(RUN_STEP, {"run": ["in", runs]})
+	from jarvis.agents import agent_wait
+
+	agent_wait.close_chats_of_runs(runs)  # the task chats close first: no turn of theirs can go on
 	frappe.db.delete("Jarvis Routine Agent Task", {"run": ["in", runs]})
 	frappe.db.delete(RUN, {"name": ["in", runs]})
 	if requests:

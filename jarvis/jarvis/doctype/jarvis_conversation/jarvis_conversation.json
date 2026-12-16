@@ -20,6 +20,7 @@
   "origin_page",
   "compacting_since",
   "agent_initiated",
+  "routine_task",
   "user_agent",
   "turn_count",
   "session_feedback_asked_at",
@@ -372,6 +373,16 @@
    "description": "Set at insert by the server-side producers that open a conversation the user did not ask for: macro runs, macro merges, app-learning runs, scheduled agent audits, proactive messages, and the act-on-a-finding chat. Such a conversation is a run log the user may reply to, not a chat session they chose to start, so it is excluded from turn counting and from the once-per-session feedback popup (spec: \"agent-initiated conversations are excluded from both\"). Distinct from skip_confirmation, which is armed-macro-only and is cleared when the run ends. Server-set only."
   },
   {
+   "fieldname": "routine_task",
+   "fieldtype": "Check",
+   "label": "Routine agent task chat",
+   "default": "0",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Set by the routine runner on the chat it opens for an agent.task step. Such a chat is a run log: hidden from the sidebar, and it may use the computer only while its task row allows it (fails closed when the row is gone). Server-set only."
+  },
+  {
    "fieldname": "user_agent",
    "fieldtype": "Data",
    "label": "User agent",
@@ -445,5 +456,6 @@
  ],
  "sort_field": "last_active_at",
  "sort_order": "DESC",
- "track_changes": 1
+ "track_changes": 1,
+ "modified": "2026-12-16 12:00:00.000000"
 }

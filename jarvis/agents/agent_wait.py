@@ -83,7 +83,7 @@ STOPPED_PAY = "Stopped at checkout, nothing was paid."
 STOPPED_LOGIN = "Stopped at the sign-in, nothing was typed."
 STOPPED_CHANGE = "Nobody answered the card in time, so nothing was changed."
 WAITING_APPROVAL = "Waiting for your approval"
-CHANGES_WAIT = "{0} left {1} for your approval in its chat. Nothing was changed yet."
+CHANGES_WAIT = "{0} left {1} for your approval in its chat ({2}). Nothing was changed yet."
 COMPUTER_BUSY = (
 	"{0} is already using its computer for another run that waits for you. Answer that first, then run this again."
 )
@@ -215,6 +215,8 @@ def _start_turn(ctx, task: str, agent, prompt: str, receipt) -> None:
 			{"conversation": conversation, "status": "started", "deadline": now_plus(turn_minutes(allow))},
 			update_modified=False,
 		)
+		# the durable mark of a task chat: the computer gate fails closed on it (``computer_allowed``)
+		frappe.db.set_value(user_agents.CONV, conversation, "routine_task", 1, update_modified=False)
 		runner._commit()
 		out = chat_api._enqueue_turn(conversation, prompt, origin="macro", interactive=False, run_id=turn) or {}
 		if out.get("ok") is False:
@@ -237,9 +239,14 @@ def _start_failed(task: str, conversation: str | None, turn: str, exc: Exception
 	from jarvis.agents import runner
 	from jarvis.chat import user_agent_scheduler
 
-	if conversation and not frappe.db.exists(TURN, turn):
+	# A turn may exist without a Turn row (the id is honoured only where Turn rows are written), so a
+	# chat that holds any message counts as started: its mark stays and the task is never given again.
+	started = frappe.db.exists(TURN, turn) or (
+		conversation and frappe.db.exists(MSG, {"conversation": conversation})
+	)
+	if conversation and not started:
 		user_agent_scheduler.discard_conversation(conversation)
-	if not frappe.db.exists(TURN, turn):
+	if not started:
 		frappe.db.delete(DOCTYPE, {"name": task})
 	else:
 		frappe.db.set_value(DOCTYPE, task, {"status": "failed", "error": S.plain(str(exc))}, update_modified=False)
@@ -292,7 +299,7 @@ def turn_ended(conversation: str, run_id: str | None, errored: bool) -> None:
 
 		card = computer_routine.waiting_card(conversation, person, row.agent)
 		if card:
-			note(conversation, card.kind, card.host)
+			note(conversation, computer_routine._kinds()[card.kind][0], card.host, since=card.creation)
 			return
 	reply = _reply_of(run_id)
 	if reply is None:
@@ -368,10 +375,11 @@ def _note_changes(run: str, task: str, count: int) -> None:
 	from jarvis.agents import runner
 	from jarvis.agents.steps import plan
 
-	agent = frappe.db.get_value(DOCTYPE, task, "agent")
+	agent, conversation = frappe.db.get_value(DOCTYPE, task, ["agent", "conversation"])
+	link = f"/jarvis/c/{conversation}"
 	count_words = _("1 change") if count == 1 else _("{0} changes").format(count)
 	state = runner._loads(frappe.db.get_value(RUN, run, "state_json")) or {}
-	plan.note(state, S.plain(_(CHANGES_WAIT).format(agent_name(agent), count_words)))
+	plan.note(state, S.plain(_(CHANGES_WAIT).format(agent_name(agent), count_words, link)))
 	frappe.db.set_value(RUN, run, "state_json", S.dumps(state))
 
 
@@ -388,6 +396,26 @@ def fail(task: str, sentence: str) -> None:
 	settle(row.run)
 
 
+def close_chat(conversation: str | None) -> None:
+	"""A task chat whose run ended: archived, and its runtime session dropped, so nothing more can be
+	said in it (a late turn cannot reopen the computer or park a new card)."""
+	if not conversation:
+		return
+	key = frappe.db.get_value(user_agents.CONV, conversation, "session_key")
+	frappe.db.set_value(user_agents.CONV, conversation, "status", "Archived", update_modified=False)
+	if key:
+		frappe.db.delete(user_agents.CHAT_SESSION, {"session_key": key})
+
+
+def close_chats_of_runs(runs: list[str]) -> None:
+	"""Runs are being deleted: their task chats are closed first (``routine_store.delete_runs``)."""
+	for row in frappe.get_all(DOCTYPE, filters={"run": ["in", runs]}, fields=["conversation", "status"]):
+		if row.status in ("starting", "started"):
+			_cancel_waiting(frappe._dict(row, run=None, agent=None, allow_computer=0))
+		else:
+			close_chat(row.conversation)
+
+
 def _cancel_waiting(row) -> None:
 	"""Cancel the cards that wait in the task's chat (a late Pay or Confirm clicks nothing) and close
 	the computer the turn had."""
@@ -398,6 +426,7 @@ def _cancel_waiting(row) -> None:
 			pending_actions.cancel_for_conversation(row.conversation, reason="expired")
 		except Exception:
 			frappe.log_error(title="jarvis agent task: cards not cancelled")
+	close_chat(row.conversation)
 	person = frappe.db.get_value(RUN, row.run, "run_user")
 	if cint(row.allow_computer) and person and row.agent:
 		try:
@@ -459,10 +488,11 @@ def cancel_for_run(run: str) -> None:
 # --------------------------------------------------------------------------- #
 # a pay or sign-in card parks in the task's chat, the owner answers it
 # --------------------------------------------------------------------------- #
-def note(conversation: str, what: str, host: str) -> bool:
+def note(conversation: str, what: str, host: str, since=None) -> bool:
 	"""A pay or sign-in card waits in this task's chat: the run says "Waiting for your approval" and
-	its deadline becomes the card's own time plus the turn that follows. True when the chat is a
-	task's (the caller then rings the bell as for any scheduled run)."""
+	its deadline is the card's own time (``since``, else now); the owner's answer starts the clock of
+	the rest of the turn (``answered``). Repeating it changes nothing. True when the chat is a task's
+	(the caller then rings the bell as for any scheduled run)."""
 	row = frappe.db.get_value(DOCTYPE, {"conversation": conversation}, ["name", "status"], as_dict=True)
 	if not row:
 		return False
@@ -473,7 +503,7 @@ def note(conversation: str, what: str, host: str) -> bool:
 			{
 				"wait_note": what if what in ("pay", "login") else "change",
 				"wait_host": (host or "")[:140],
-				"deadline": now_plus(CARD_MINUTES + COMPUTER_TURN_MINUTES),
+				"deadline": add_to_date(get_datetime(since) if since else now_datetime(), minutes=CARD_MINUTES),
 			},
 			update_modified=False,
 		)
@@ -495,10 +525,13 @@ def answered(conversation: str) -> None:
 
 
 def computer_allowed(conversation: str) -> bool:
-	"""False for the chat of a task that may not use the computer. True for every other chat (the
-	agent's own rules decide there). Read from the stored row, never from an argument."""
-	row = frappe.db.get_value(DOCTYPE, {"conversation": conversation}, "allow_computer")
-	return row is None or bool(cint(row))
+	"""False for the chat of a task that may not use the computer, or whose task is over. Fails closed:
+	a chat marked as a task's (``routine_task``) whose row is gone is refused. True for every other chat
+	(the agent's own rules decide there). Read from stored rows, never from an argument."""
+	row = frappe.db.get_value(DOCTYPE, {"conversation": conversation}, ["allow_computer", "status"], as_dict=True)
+	if row:
+		return bool(cint(row.allow_computer)) and row.status == "started"
+	return not cint(frappe.db.get_value(user_agents.CONV, conversation, "routine_task"))
 
 
 def is_task_chat(conversation: str) -> bool:
@@ -535,27 +568,48 @@ def wait_words(run: str) -> dict | None:
 # the one-minute check
 # --------------------------------------------------------------------------- #
 def tick() -> None:
-	"""Every minute (called by ``computer_routine.tick``): end a task whose time ran out, keep the
-	computer of a waiting card open, and wake a run whose answer arrived while it was parking. One
-	indexed query each when nothing waits. Never raises."""
+	"""Every minute (called by ``computer_routine.tick``): queue one check per task that is working
+	and one per run that waits, so the pool calls and the commits happen in jobs, never in the cron.
+	One indexed query each when nothing waits. Never raises."""
 	try:
-		rows = frappe.get_all(  # system context: the scheduler looks at every owner's tasks
-			DOCTYPE,
-			filters={"status": "started"},
-			fields=["name", "deadline", "wait_note", "agent", "run", "allow_computer"],
-			limit=200,
-		)
-		for row in rows:
-			_check(row)
+		for name in frappe.get_all(  # system context: the scheduler looks at every owner's tasks
+			DOCTYPE, filters={"status": "started"}, pluck="name", limit=200
+		):
+			_queue("check_job", name)
 		for run in frappe.get_all(RUN, filters={"status": "waiting_agent"}, pluck="name", limit=200):
-			_guarded(settle, run)
+			_queue("settle_job", run)
 	except Exception:
 		frappe.log_error(title="jarvis agent task: check failed")
 
 
+def _queue(job: str, name: str) -> None:
+	frappe.enqueue(
+		f"jarvis.agents.agent_wait.{job}",
+		queue="short",
+		job_id=f"jarvis-agent-task-{job}-{name}",
+		deduplicate=True,
+		enqueue_after_commit=True,
+		name=name,
+	)
+
+
+def check_job(name: str) -> None:
+	"""One task: end it when its time ran out, keep the computer of a waiting card open."""
+	row = frappe.db.get_value(
+		DOCTYPE, name, ["name", "deadline", "wait_note", "agent", "run", "allow_computer", "status"], as_dict=True
+	)
+	if not row or row.status != "started":
+		return
+	_guarded(_check, row)
+
+
+def settle_job(name: str) -> None:
+	_guarded(settle, name)
+
+
 def _check(row) -> None:
 	if row.deadline and get_datetime(row.deadline) <= now_datetime():
-		_guarded(expire, row.name)
+		expire(row.name)
 		return
 	if row.wait_note in ("pay", "login") and cint(row.allow_computer):
 		person = frappe.db.get_value(RUN, row.run, "run_user")
@@ -563,7 +617,7 @@ def _check(row) -> None:
 			from jarvis.agents import computer_routine
 
 			if not computer_routine.keep_open(row.agent, person):
-				_guarded(expire, row.name)
+				expire(row.name)
 
 
 def expire(task: str) -> None:
@@ -584,10 +638,10 @@ def expire(task: str) -> None:
 
 
 def _guarded(fn, arg) -> None:
-	"""One task per transaction: a failure rolls that one back and logs, the others go on."""
+	"""One task per job: a failure rolls that job back and logs it. The job's end commits (the
+	runtime does), and ``runner._finish`` commits its own end of a run."""
 	try:
 		fn(arg)
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- a scheduled job, one task per unit
 	except Exception:
 		frappe.db.rollback()
 		frappe.log_error(title=f"jarvis agent task check failed: {arg}")

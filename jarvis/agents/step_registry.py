@@ -524,7 +524,7 @@ def check_shape(rows, settings=()) -> None:
 		if step.writes:
 			wrote = True
 			source = (params.get("values_from") or params.get("input_from") or "").split(".", 1)[0]
-			if source in agent_outs:
+			if any(h in agent_outs for h in _ref_heads(params)):
 				frappe.throw(_(AGENT_WRITE).format(n))
 			if source in unchecked:
 				frappe.throw(
@@ -534,7 +534,8 @@ def check_shape(rows, settings=()) -> None:
 				)
 		out = (row.get("out") or "").strip()
 		reads = (params.get("input_from") or "").split(".", 1)[0]
-		if out and (step.name == AGENT_STEP or reads in agent_outs):
+		tainted = step.name == AGENT_STEP or any(h in agent_outs for h in _ref_heads(params))
+		if out and tainted:
 			agent_outs.add(out)
 			unchecked.add(out)
 		if out and (
@@ -565,9 +566,15 @@ class VagueSteps(frappe.ValidationError):
 WRITE_STEPS = ("erp.create_draft", "erp.update", "erp.send_email", "erp.upsert", "app.act")
 # The step that hands one task to an agent and waits for that agent's turn (``steps.agent_task``).
 AGENT_STEP = "agent.task"
+AGENT_OUTSIDE = (
+	"Step {0} gives an agent text that came from outside (a web call, an app message or a record's "
+	"text). Anyone who can send that text could steer the agent. Give the agent a fixed task, or "
+	"start this routine another way."
+)
 AGENT_WRITE = (
-	"Step {0} writes what an agent answered. A routine only shows an agent's answer to you or lets a "
-	"think step read it. Let the agent make the change in its own chat, where you approve it."
+	"Step {0} takes records, targets or values from what an agent answered. A routine only shows an "
+	"agent's answer to you or lets a think step read it. Let the agent make the change in its own "
+	"chat, where you approve it."
 )
 FETCH_STEPS = ("erp.list", "erp.get")
 RETIRED = {
@@ -583,6 +590,32 @@ WRITES_LAST = (
 _CONTEXT_KEYS = frozenset(("doctype", "docname", "event", "slot"))
 # Context keys the engine sets from a record event, never from what a caller sent.
 TRUSTED_CONTEXT_KEYS = frozenset(("doctype", "docname"))
+
+
+def _ref_heads(params: dict) -> set[str]:
+	"""The output names a step reads through ANY reference it has: its input, the records it takes a
+	target, an address or a text from, a chained write, the rows of a table, a join."""
+	refs = [params.get(k) for k in (*REF_PARAMS, *ITEM_KEY_PARAMS, "join_from")]
+	for key in ("from_write", "rows"):
+		node = params.get(key)
+		if isinstance(node, dict):
+			refs.extend(node.values())
+	return {r.split(".", 1)[0] for r in refs if isinstance(r, str) and REF_RE.match(r)}
+
+
+def agent_outside_refusal(rows, start: str | None) -> str | None:
+	"""The sentence for an agent step whose data follows text from outside (a web call, an app
+	message, the text of a record event): anyone who can send it could steer an agent that may
+	have the computer. Static, so it holds at save and at every start."""
+	rows = ordered(rows)
+	for index, row in enumerate(rows):
+		if row.get("step") != AGENT_STEP:
+			continue
+		params = params_of(row) or {}
+		ref = params.get("input_from")
+		if ref and outside_fed(rows[:index], ref, start):
+			return _(AGENT_OUTSIDE).format(row.get("step_no") or index + 1)
+	return None
 
 
 def vague_steps(rows) -> list[dict]:
