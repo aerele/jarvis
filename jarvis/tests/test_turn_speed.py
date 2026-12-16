@@ -25,7 +25,7 @@ class TestModelMemoSurvivesCacheClear(FrappeTestCase):
 
 class TestIdleLinger(_PumpTestCase):
 	def _linger(self, seconds):
-		return patch.object(frappe.conf, "get", side_effect=lambda k, d=None: seconds if k == "jarvis_pump_idle_linger_s" else d)
+		return patch.object(pump, "_idle_linger_s", return_value=seconds)
 
 	def test_default_releases_at_once(self):
 		ctx = self._make_ctx(self._deps(), with_mux=False)
