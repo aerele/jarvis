@@ -296,6 +296,25 @@ class TestRoutineStops(RoutineCase):
 		self.assertEqual(self.run_status().last_run_status, computer_routine.STARTED)
 
 
+class TestRoutineDone(RoutineCase):
+	def test_a_finished_turn_ends_the_run_as_done_but_not_while_a_card_waits(self):
+		# Catches a run that stays "Started" after the agent's last turn, or a Done that hides a
+		# card still waiting for the person's press.
+		token = self.park_pay()[0]
+		computer_routine.turn_finished(self.conv)
+		self.assertEqual(self.run_status().last_run_status, computer_routine.WAITING)
+		with patch("jarvis.chat.actions_api.enqueue_continuation"):
+			self.yes(token)
+		self.assertEqual(self.run_status().last_run_status, computer_routine.STARTED)
+		computer_routine.turn_finished(self.conv)
+		self.assertEqual(self.run_status().last_run_status, computer_routine.DONE)
+
+	def test_a_turn_of_another_chat_does_not_end_the_run(self):
+		# Catches the live chat's turn ending a scheduled run it is not part of.
+		computer_routine.turn_finished(self.live_conv)
+		self.assertEqual(self.run_status().last_run_status, computer_routine.STARTED)
+
+
 class TestRoutinePersona(RoutineCase):
 	def test_the_routine_line_shows_only_with_the_switch_on_and_fits_the_budgets(self):
 		# Catches the line costing every computer agent's persona, or breaking its ceiling.

@@ -560,7 +560,7 @@
    "fieldname": "last_run_status",
    "fieldtype": "Select",
    "label": "Last run status",
-   "options": "\nStarted\nFailed\nWaiting for your approval\nStopped",
+   "options": "\nStarted\nFailed\nWaiting for your approval\nStopped\nDone",
    "read_only": 1,
    "no_copy": 1
   },

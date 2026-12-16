@@ -34,6 +34,7 @@ AGENT = user_agents.DOCTYPE
 PENDING = "Jarvis Pending Action"
 WAITING = "Waiting for your approval"
 STARTED = "Started"
+DONE = "Done"
 STOPPED = "Stopped"
 STOPPED_PAY = "Stopped at checkout, nothing was paid."
 STOPPED_LOGIN = "Stopped at the sign-in, nothing was typed."
@@ -177,6 +178,21 @@ def resumed(agent: str, conversation: str) -> None:
 		agent,
 		{"last_run_status": STARTED, "last_run_message": "", "last_run_error": ""},
 		update_modified=False,
+	)
+
+
+def turn_finished(conversation: str) -> None:
+	"""A turn of this chat settled without error: the run it belongs to is done, unless a pay or
+	sign-in card still waits (it keeps "Waiting for your approval"; the answer sets the run going
+	again, and the turn that follows ends it). Called by the turn's finalize; one indexed read
+	for a chat that is no run's."""
+	row = frappe.db.get_value(
+		AGENT, {"last_run_conversation": conversation, "last_run_status": STARTED}, ["name", "owner"], as_dict=True
+	)
+	if not row or waiting_card(conversation, row.owner, row.name):
+		return
+	frappe.db.set_value(
+		AGENT, row.name, {"last_run_status": DONE, "last_run_message": "", "last_run_error": ""}, update_modified=False
 	)
 
 
