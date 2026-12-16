@@ -15,6 +15,9 @@ const jarvis_whatsapp = {
 		"WhatsAppRefused",
 		"WhatsAppUnavailable",
 	],
+	// HTTP statuses where Frappe stopped the request before the method ran: sign-in,
+	// permission, not found, too big, locked by another transaction.
+	STOPPED_BEFORE_SEND: [401, 403, 404, 413, 508],
 
 	refresh(frm) {
 		if (!frappe.boot.jarvis_whatsapp_connected) return;
@@ -97,7 +100,9 @@ const jarvis_whatsapp = {
 			// A template without variables has nothing to fill, so the box is hidden.
 			const slots = jarvis_whatsapp.slots_of(t);
 			dialog.set_df_property("values", "hidden", slots ? 0 : 1);
-			dialog.set_df_property("values", "reqd", slots ? 1 : 0);
+			// Only a mapped template has values to require: an unmapped one gets send()'s
+			// "map this template" message, not Frappe's "mandatory fields" one.
+			dialog.set_df_property("values", "reqd", slots && t.ready ? 1 : 0);
 			dialog.set_value("values", (t.prefill || []).join("\n"));
 			dialog.set_df_property(
 				"values",
@@ -214,44 +219,54 @@ const jarvis_whatsapp = {
 		}
 		const lines = t.prefill || [];
 		dialog.disable_primary_action();
-		frappe.call({
-			method: "jarvis.whatsapp.api.send_document",
-			args: {
-				doctype: frm.doctype,
-				name: frm.doc.name,
-				template: t.name,
-				language: t.language,
-				params: JSON.stringify(lines),
-				to: values.to,
-				opt_in_confirmed: values.opt_in ? 1 : 0,
-			},
-			callback: () => {
-				dialog.hide();
-				frappe.show_alert({ message: __("Sent to WhatsApp"), indicator: "green" });
-				frm.reload_doc();
-			},
-			error: (r) => {
-				// Only a refusal before sending (wrong values, no opt-in) may be fixed and sent
-				// again. Anything else may have gone out, and Send would then message twice.
-				if (r && jarvis_whatsapp.REFUSED_BEFORE_SEND.includes(r.exc_type)) {
-					dialog.enable_primary_action();
-					return;
-				}
-				dialog.hide();
-				frm.reload_doc();
-				// A known server error has already said what happened. A dropped connection
-				// or a proxy error says nothing, and the message may have gone out.
-				if (!(r && r.exc_type)) {
-					frappe.msgprint({
-						title: __("WhatsApp send not confirmed"),
-						indicator: "orange",
-						message: __(
-							"The connection ended before Jarvis answered, so the message may have been sent. Check its status in Jarvis WhatsApp Message before you send it again."
-						),
-					});
-				}
-			},
-		});
+		frappe
+			.call({
+				method: "jarvis.whatsapp.api.send_document",
+				args: {
+					doctype: frm.doctype,
+					name: frm.doc.name,
+					template: t.name,
+					language: t.language,
+					params: JSON.stringify(lines),
+					to: values.to,
+					opt_in_confirmed: values.opt_in ? 1 : 0,
+				},
+				callback: () => {
+					dialog.hide();
+					frappe.show_alert({ message: __("Sent to WhatsApp"), indicator: "green" });
+					frm.reload_doc();
+				},
+			})
+			.fail((xhr) => jarvis_whatsapp.after_failure(frm, dialog, xhr));
+	},
+
+	// Frappe calls `error` with nothing for a 403, 404 or 5xx, so the status decides here.
+	// A refusal (wrong values, no opt-in, WhatsApp said no) or a request Frappe stopped
+	// (sign-in, permission, not found, too big, locked) sent nothing: fix it and send
+	// again. Anything else may have gone out, and Send would then message twice.
+	after_failure(frm, dialog, xhr) {
+		const exc_type = (xhr && xhr.responseJSON && xhr.responseJSON.exc_type) || "";
+		const status = (xhr && xhr.status) || 0;
+		if (
+			jarvis_whatsapp.REFUSED_BEFORE_SEND.includes(exc_type) ||
+			jarvis_whatsapp.STOPPED_BEFORE_SEND.includes(status)
+		) {
+			dialog.enable_primary_action();
+			return;
+		}
+		dialog.hide();
+		frm.reload_doc();
+		// A known error has already said what happened. No answer, or a server error,
+		// says nothing, and the message may have gone out.
+		if (!exc_type || status >= 500) {
+			frappe.msgprint({
+				title: __("WhatsApp send not confirmed"),
+				indicator: "orange",
+				message: __(
+					"Jarvis did not answer, so the message may have been sent. Check its status in Jarvis WhatsApp Message before you send it again."
+				),
+			});
+		}
 	},
 };
 

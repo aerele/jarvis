@@ -727,13 +727,14 @@ def _claim_and_run(
 	if code == "failed" and row.tool == "call_connector" and not crash_tb:
 		# A refusal raised before the app was called reads "nothing changed", not "unknown".
 		code = connector_reason(result)
-	if code and row.tool == "send_whatsapp" and not crash_tb:
+	if code and row.tool == "send_whatsapp":
 		from jarvis.tools.send_whatsapp import may_have_sent
 
 		# Its audit row is committed on purpose, so a commit says nothing. Its own error
 		# does: an unknown outcome reads "unknown" (MAY_HAVE_EXTERNAL_EFFECT), anything
-		# else was refused before or by WhatsApp and nothing was sent.
-		code = "failed" if may_have_sent(result) else "not_sent"
+		# else was refused before or by WhatsApp and nothing was sent. A crash says
+		# nothing either way, so it is unknown too.
+		code = "failed" if crash_tb or may_have_sent(result) else "not_sent"
 	outcome = outcome_for(status, code, row.tool)
 	if crash_tb:
 		result = api._error(

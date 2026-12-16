@@ -571,6 +571,30 @@ class TestUnknownOutcome(_Fixture):
 					out = pa.execute(name, conversation=conv)
 				self.assertEqual(out["outcome"], outcome, out)
 
+	def test_a_crash_during_the_send_settles_as_unknown(self):
+		from jarvis.chat import pending_actions as pa
+
+		_res, args, preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+		conv = _make_conv(TEST_USER)
+		name = pa.park(
+			kind="chat",
+			owner_user=TEST_USER,
+			exec_user=TEST_USER,
+			tool="send_whatsapp",
+			args=args,
+			card=preview["card"],
+			preview=preview,
+			summary="Send on WhatsApp",
+			conversation=conv,
+		)
+		self.addCleanup(frappe.db.delete, "Jarvis Pending Action", {"name": name})
+		with (
+			patch("jarvis.whatsapp.send.send_document", side_effect=RuntimeError("crashed mid-send")),
+			patch("frappe.log_error"),
+		):
+			out = pa.execute(name, conversation=conv)
+		self.assertEqual(out["outcome"], "unknown", out)
+
 	def test_an_armed_run_does_not_ask_to_re_approve_a_message_that_may_be_out(self):
 		unknown = api._error("OutcomeUnknownError", "may be out")
 		refused = api._error("InvalidArgumentError", "refused")
