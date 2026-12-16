@@ -98,10 +98,68 @@ def parse(text: str, folder: str) -> BaseSkill:
 	return BaseSkill(name=name, description=description, tools=tools, body=body)
 
 
-@functools.cache
 def load() -> tuple[BaseSkill, ...]:
-	"""Every base skill, in ``ORDER``, read once per process. Raises ValueError when a file
-	breaks a rule or the folder and ``ORDER`` disagree, OSError when a file cannot be read.
+	"""Every base skill, in order. From the ``jarvis-agent-base`` folder when the site names one
+	(``content_bundle``) and every file in it passes ``parse``; otherwise, and on ANY problem
+	with the folder, the copy this app ships (``_load_app``): an agent never loses its base
+	skills to a bad bundle. Raises ValueError / OSError only when the app's own copy is broken."""
+	from jarvis.agents import content_bundle
+
+	folder = content_bundle.base_dir()
+	if folder is not None:
+		try:
+			return _load_bundle(str(folder), content_bundle.signature(folder))
+		except (OSError, ValueError, KeyError, TypeError) as exc:
+			import frappe
+
+			frappe.logger("jarvis").warning(f"base bundle {folder} not used, the app's copy is: {exc}")
+	return _load_app()
+
+
+def source() -> tuple[str, str | None]:
+	"""``("bundle", version)`` when ``load`` reads the base folder, else ``("app", None)``."""
+	from jarvis.agents import content_bundle
+
+	folder = content_bundle.base_dir()
+	if folder is not None:
+		try:
+			_load_bundle(str(folder), content_bundle.signature(folder))
+			return "bundle", _bundle_card(folder)["version"]
+		except (OSError, ValueError, KeyError, TypeError):
+			pass
+	return "app", None
+
+
+def _bundle_card(folder) -> dict:
+	import json
+
+	card = json.loads((Path(folder) / "base.json").read_text(encoding="utf-8"))
+	order, version = card.get("order"), card.get("version")
+	if not isinstance(order, list) or not all(isinstance(n, str) for n in order):
+		raise ValueError("base.json needs an order list")
+	if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+		raise ValueError("base.json needs a version like 1.0.0")
+	return card
+
+
+@functools.lru_cache(maxsize=4)
+def _load_bundle(folder: str, _signature: tuple) -> tuple[BaseSkill, ...]:
+	"""The skills of a base folder, all or nothing: the folders and the card's order must be
+	the same set, and every file must pass ``parse``. Kept until a file in the folder changes."""
+	root = Path(folder)
+	order = _bundle_card(root)["order"]
+	folders = sorted(p.parent.name for p in (root / "skills").glob("*/SKILL.md"))
+	if sorted(order) != folders or len(set(order)) != len(order):
+		raise ValueError(f"base skills on disk {folders} do not match the order {sorted(order)}")
+	return tuple(
+		parse((root / "skills" / name / "SKILL.md").read_text(encoding="utf-8"), name) for name in order
+	)
+
+
+@functools.cache
+def _load_app() -> tuple[BaseSkill, ...]:
+	"""The skills this app ships, in ``ORDER``, read once per process. Raises ValueError when a
+	file breaks a rule or the folder and ``ORDER`` disagree, OSError when a file cannot be read.
 	(That 20 own skills still leave room for all of them is a test, not a runtime check.)"""
 	folders = sorted(p.parent.name for p in DIR.glob("*/SKILL.md"))
 	if sorted(ORDER) != folders:

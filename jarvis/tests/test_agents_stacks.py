@@ -57,6 +57,8 @@ class StackCase(UserAgentCase):
 			frappe.db.delete(doctype)
 		# Real customer and people names on the test site are not this test's concern (L6).
 		self._start(patch("jarvis.agents.stacks.env.site_names", return_value=[]))
+		# A site that has the Aerele stacks folder set lists them too; these tests count site stacks.
+		self._start(patch("jarvis.agents.content_bundle.stacks_dir", return_value=None))
 
 	def make(self, owner: str = OWNER, **values):
 		with _as(owner):

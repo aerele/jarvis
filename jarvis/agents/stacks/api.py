@@ -15,7 +15,7 @@ import frappe
 from frappe import _
 
 from jarvis.agents import access as agent_access
-from jarvis.agents.stacks import fork, model, pins, semver, sharing, store
+from jarvis.agents.stacks import aerele, fork, model, pins, semver, sharing, store
 from jarvis.chat import user_agents
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
@@ -55,7 +55,8 @@ def _json(raw, default):
 @require_jarvis_user
 def list_stacks() -> dict:
 	"""``data``: [StackCard], the caller's own stacks and the published stacks shared with them
-	(oldest first). An empty list while custom agents are off."""
+	(oldest first), then the Aerele stacks (read only, ``aerele`` true). An empty list while
+	custom agents are off."""
 	if not user_agents.is_enabled():
 		return _ok([])
 	user = frappe.session.user
@@ -63,6 +64,7 @@ def list_stacks() -> dict:
 	cards = [_own_card(row) for row in own]
 	if agent_access.person_ok(user):
 		cards += [_shared_card(row) for row in sharing.shared_rows(user)]
+		cards += [_shared_card(row) for row in aerele.listed()]
 	return _ok(cards)
 
 
@@ -306,6 +308,7 @@ def _shared_card(row) -> dict:
 		"cost": card.get("cost") or {},
 		"mine": False,
 		"owner": row.owner,
+		"aerele": aerele.is_id(row.name),
 	}
 
 
