@@ -2138,18 +2138,19 @@ def _snapshot(row) -> dict:
 
 
 def _ref_identity(text, ref: str) -> tuple[str, str] | None:
-	"""``(role, name)`` of the element ``[ref]`` in an outline (the role lower-cased, the name
-	as shown with spaces collapsed), or None when the ref is not there. The role is the word before the mark (when
-	the outline has one), the name the text after it on that line."""
+	"""``(role, name)`` of the element ``[ref]`` in a ``computer_look`` outline, or None when
+	the ref is not there. The box writes ``[e9] button "Place order"``: the role is the word
+	after the mark (lower-cased, ``textbox(password)`` kept whole), the name the quoted text
+	with spaces collapsed."""
 	mark = f"[{ref}]"
 	for line in str(text or "").splitlines():
 		if mark not in line:
 			continue
-		before, _sep, after = line.partition(mark)
-		words = re.findall(r"[A-Za-z]+", before)
-		role = words[-1].lower() if words else ""
-		name = " ".join(after.strip().strip("\"'").split())
-		return role, name
+		after = line.partition(mark)[2].strip()
+		found = re.match(r'([A-Za-z]+(?:\([^)]*\))?)\s*"([^"]*)"', after)
+		if found:
+			return found.group(1).lower(), " ".join(found.group(2).split())
+		return "", " ".join(after.strip("\"'").split())
 	return None
 
 

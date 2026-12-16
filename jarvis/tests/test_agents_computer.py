@@ -2817,7 +2817,7 @@ class TestPayApproval(_SignInBase):
 	CHECKOUT = {
 		"url": "https://example.com/checkout?x=1",
 		"title": "Checkout",
-		"text": "[e2] Add to cart\n[e9] Place order\n[e4] Help",
+		"text": "[e2] button \"Add to cart\"\n[e9] button \"Place order\"\n[e4] link \"Help\"",
 	}
 
 	def setUp(self):
@@ -2942,7 +2942,7 @@ class TestPayApproval(_SignInBase):
 		self.assertEqual(self.clicks(), [])
 		self.pool.page = {**self.CHECKOUT, "url": "https://example.com/other"}
 		self.assertEqual(self.run_sealed(sealed)["message"], computer.PAY_PAGE_CHANGED)
-		self.pool.page = {**self.CHECKOUT, "text": "[e9] Cancel order"}
+		self.pool.page = {**self.CHECKOUT, "text": "[e9] button \"Cancel order\""}
 		self.assertEqual(self.run_sealed(sealed)["message"], computer.PAY_PAGE_CHANGED)
 		self.pool.page = dict(self.CHECKOUT)
 		self.pool.page_url = "https://evil.test/"
