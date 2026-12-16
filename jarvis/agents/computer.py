@@ -2220,14 +2220,16 @@ PAY_KEY_REFUSED = (
 	"This page has a payment button, so Enter and Space are off here. Click the button you mean, "
 	"or use computer_act action pay for the final payment."
 )
-_SUBMIT_KEYS = {"enter", "return", "numpadenter", "space", " ", "spacebar"}
+_SUBMIT_KEYS = {"enter", "return", "numpadenter", "space", "", "spacebar", "kpenter"}
 
 
 def _pay_key_refusal(ctx, key: str) -> dict | None:
 	"""Enter or Space can press a focused pay button or submit a checkout form, and the box does
 	not say what has focus. So on a page whose outline shows a pay-looking button, those keys are
 	refused (fail closed when the outline cannot be read). Other keys go on."""
-	if str(key or "").strip().lower().split("+")[-1] not in _SUBMIT_KEYS:
+	# Every part of a chord counts ("Enter+Shift", "Numpad Enter"); a newline is Enter too.
+	parts = [p.strip().replace(" ", "") for p in str(key or "").lower().split("+")]
+	if not any(p in _SUBMIT_KEYS for p in parts) and not any(c in str(key or "") for c in "\r\n"):
 		return None
 	row = _live(ctx.agent, ctx.person)
 	if not row:
@@ -2237,7 +2239,8 @@ def _pay_key_refusal(ctx, key: str) -> dict | None:
 	except Exception:
 		frappe.log_error(title="jarvis computer: pay guard could not read the page")
 		return {"done": False, "message": PAY_GUARD_UNREADABLE}
-	if any(_looks_like_pay(line) for line in text.splitlines() if "[" in line and "button" in line.lower()):
+	# Any element line (button, link, menu item, input), not only buttons.
+	if any(_looks_like_pay(line) for line in text.splitlines() if re.search(r"\[e\d+\]", line)):
 		return {"done": False, "message": PAY_KEY_REFUSED}
 	return None
 

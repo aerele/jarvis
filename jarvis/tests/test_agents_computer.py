@@ -3029,10 +3029,15 @@ class TestPayApproval(_SignInBase):
 
 	def test_enter_is_refused_on_a_page_with_a_pay_button(self):
 		# Catches Enter pressing a focused "Place order" (or submitting the checkout form) unasked.
-		for key in ("Enter", "Space", "Shift+Enter"):
+		for key in ("Enter", "Space", "Shift+Enter", "Enter+Shift", "Numpad Enter"):
 			refused = self.ok(self.call("computer_act", self.key, action="press", key=key))
 			self.assertEqual(refused["message"], computer.PAY_KEY_REFUSED)
 		self.assertNotIn("press", [c[2].get("action") for c in self.pool.calls if c[1].endswith("/browser") and c[2]])
+
+	def test_enter_is_refused_when_the_pay_control_is_a_link(self):
+		self.pool.page = {**self.CHECKOUT, "text": '[e5] textbox "Search"\n[e7] link "Place your order"'}
+		refused = self.ok(self.call("computer_act", self.key, action="press", key="Enter"))
+		self.assertEqual(refused["message"], computer.PAY_KEY_REFUSED)
 
 	def test_enter_goes_on_without_a_pay_button_and_other_keys_always(self):
 		self.assertTrue(self.ok(self.call("computer_act", self.key, action="press", key="Tab"))["ok"])
