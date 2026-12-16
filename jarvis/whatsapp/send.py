@@ -84,7 +84,6 @@ def send_document(
 		reference=(doctype, name),
 		contact=recipient["contact"],
 		no_opt_in=no_opt_in,
-		components=None if pdf else _components(values),
 	)
 	return _deliver(message, values, pdf, f"{name}.pdf")
 
@@ -102,7 +101,6 @@ def send_test(*, template: str, language: str, params: list[str], to: str) -> di
 		reference=None,
 		contact="",
 		no_opt_in=False,
-		components=None if pdf else _components(values),
 	)
 	return _deliver(message, values, pdf, "sample.pdf")
 
@@ -174,9 +172,7 @@ def _clean_params(params: list[str], slots: int) -> list[str]:
 	return cleaned
 
 
-def _queue(template, language, number, *, reference, contact, no_opt_in, components) -> str:
-	"""`components` is kept only for a message without a PDF: recheck.py can then repeat the
-	exact request, which admin answers from its record instead of sending again."""
+def _queue(template, language, number, *, reference, contact, no_opt_in) -> str:
 	doctype, name = reference or (None, None)
 	doc = frappe.get_doc(
 		{
@@ -191,7 +187,6 @@ def _queue(template, language, number, *, reference, contact, no_opt_in, compone
 			"contact": contact or None,
 			"sent_by": frappe.session.user,
 			"opt_in_override": 1 if no_opt_in else 0,
-			"request_components": json.dumps(components) if components is not None else None,
 		}
 	)
 	# This row is a log. It must still save if the invoice is deleted a moment later.
@@ -240,7 +235,7 @@ def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) 
 			mark_sent(message, wamid)
 	except Exception:
 		# The message is out but not on record. The dialog must not offer Send again; the
-		# recheck replays the same key and settles the row.
+		# recheck reads the key's result from admin and settles the row.
 		with contextlib.suppress(Exception):
 			_log("whatsapp send: sent but not recorded")
 		frappe.throw(
