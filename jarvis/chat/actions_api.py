@@ -21,6 +21,7 @@ from frappe.utils import cint, get_datetime
 from jarvis import agent_audit, audit
 from jarvis._commit_watch import CommitWatch
 from jarvis._session import impersonate
+from jarvis.chat import draft_card
 from jarvis.chat.api import _NON_EDIT_FIELDTYPES, _next_seq, enqueue_continuation
 from jarvis.chat.link_filters import draft_link_query_filters
 from jarvis.exceptions import InvalidArgumentError
@@ -38,6 +39,48 @@ _SKIP_CHILD_FIELDTYPES = _NON_EDIT_FIELDTYPES | {"Table", "Table MultiSelect", "
 _LAYOUT_FIELDTYPES = {"Section Break", "Column Break", "Tab Break"}
 
 
+# Required fields a controller fills in before it saves, whatever the DocType's field list says:
+# exchange rates, company-currency amounts and the currencies they come from. Kept short on
+# purpose; anything else is judged by its default, user default, fetch_from or naming series.
+_FILLED_BY_CONTROLLER = frozenset(
+	{
+		"exchange_rate",
+		"conversion_rate",
+		"plc_conversion_rate",
+		"source_exchange_rate",
+		"target_exchange_rate",
+		"currency",
+		"price_list_currency",
+		"party_account_currency",
+		"paid_from_account_currency",
+		"paid_to_account_currency",
+		"party_name",
+	}
+)
+
+
+def _fills_on_save(df, doctype=None) -> bool:
+	"""True when a REQUIRED field is left empty on a draft but ERPNext fills it in on save: it has
+	a DocField default, a user or global default (Company, a naming series), a ``fetch_from``, a
+	naming series the DocType uses, or it is one of the controller-filled fields above. Only a
+	required field for which this is False needs the person to fill it in."""
+	if not df.reqd:
+		return False
+	name = df.fieldname or ""
+	if name in _FILLED_BY_CONTROLLER or name.startswith("base_") or name.endswith("_exchange_rate"):
+		return True
+	if df.get("default") not in (None, "") or df.get("fetch_from"):
+		return True
+	if name == "naming_series":
+		autoname = frappe.get_meta(doctype or df.parent).autoname or ""
+		if autoname.startswith("naming_series:"):
+			return True
+	defaults = frappe.defaults.get_defaults()  # the user's own, over the site's (Global Defaults)
+	if defaults.get(name):
+		return True
+	return bool(df.fieldtype == "Link" and df.options and defaults.get(df.options))
+
+
 def _field_dict(df, doctype=None, parent_doctype=None, parentfield=None, writable=None) -> dict:
 	"""One field for the card. ``writable`` is the set of permlevels the user may
 	write (None = unrestricted): a field they may read but not write is shown
@@ -53,6 +96,8 @@ def _field_dict(df, doctype=None, parent_doctype=None, parentfield=None, writabl
 		"fieldtype": df.fieldtype,
 		"options": df.options or "",
 		"reqd": int(df.reqd or 0),
+		# A required field ERPNext fills in on save: the draft shows "set on save", not a red box.
+		"fills_on_save": int(_fills_on_save(df, doctype)),
 		"read_only": int(read_only),
 		# A plain default (not "Today", "__user" or a ":" lookup), so a rule reading
 		# `parent.<field>` on a create sees what Desk's new form would hold.
@@ -397,6 +442,8 @@ def get_doctype_form_meta(doctype: str) -> dict:
 		"doctype": doctype,
 		"is_submittable": int(meta.is_submittable or 0),
 		"title_field": meta.get("title_field") or "",
+		# The currency a money field shows when its own currency field is empty on a draft.
+		"default_currency": draft_card.default_currency(),
 		"fields": fields,
 		"tables": tables,
 	}

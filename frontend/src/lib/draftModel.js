@@ -233,6 +233,7 @@ export function makeDraftModelBuilder({ getDoctypeFormMeta, loadDocForEdit, rule
 			docName: verb === "update" ? a.name || "" : proposedCreateName,
 			title: a.title || "",
 			titleField: meta.title_field || "",
+			...(meta.default_currency ? { currency: meta.default_currency } : {}),
 			submittable: !!meta.is_submittable,
 			// Multi-step plans: the card marks non-final steps "continue": 1; the
 			// bench then dispatches a follow-up agent turn after Apply so the agent

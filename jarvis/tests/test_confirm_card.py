@@ -164,6 +164,13 @@ class TestCodeSecretsMasked(FrappeTestCase):
 		self.assertNotIn("abcDEF123456xyz", blob)
 		self.assertIn("requests.post(url)", row["from"])  # the rest stays readable
 
+	def test_diff_row_names_the_field_type(self):
+		"""A Check change must reach the card with its type, or the client cannot say Off / On."""
+		meta = frappe.get_meta("Server Script")
+		self.assertEqual(_diff_row(meta, "disabled", 0, 1, None, False)["fieldtype"], "Check")
+		self.assertEqual(_diff_row(meta, "script", "a", "b", None, True)["fieldtype"], "Code")
+		self.assertNotIn("fieldtype", _diff_row(None, "x", "a", "b", None, False))
+
 	def test_code_field_diff_masks_old_script(self):
 		meta = frappe.get_meta("Server Script")
 		row = _diff_row(meta, "script", self.OLD, self.NEW, None, True)

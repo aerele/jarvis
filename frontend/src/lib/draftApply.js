@@ -35,11 +35,16 @@ export function isFieldWritable(field, verb) {
 // `ruleRequired`: the field's mandatory_depends_on holds right now (lib/mainRules); the cue only,
 // nothing blocks a save on it.
 export function isFieldMissing(field, ruleRequired = false) {
-	return (
-		(!!field.reqd || !!field.serverMissing || ruleRequired) &&
-		!field.read_only &&
-		!String(field.value ?? "").trim()
-	);
+	return isFieldRequired(field, ruleRequired) && !String(field.value ?? "").trim();
+}
+
+// Does the form ask the person for this field? A required field ERPNext fills in on save
+// (`fills_on_save`: series, company, exchange rates) is not asked for, unless a failed create
+// named it (`serverMissing`). Read-only fields are never asked for.
+export function isFieldRequired(field, ruleRequired = false) {
+	if (field.read_only) return false;
+	if (field.serverMissing || ruleRequired) return true;
+	return !!field.reqd && !field.fills_on_save;
 }
 
 // Display form of a read-only main field's value in the muted static span. Empty ->

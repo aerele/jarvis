@@ -143,7 +143,7 @@ _CONSEQUENCE = {
 
 
 # The field types a draft card row names (the SPA draws a Date and a Link as such).
-_DRAFT_ROW_TYPES = ("Date", "Datetime", "Link")
+_DRAFT_ROW_TYPES = ("Date", "Datetime", "Link", "Dynamic Link", "Currency")
 
 
 def build_card(tool: str, args, preview, draft: bool = False) -> dict | None:
@@ -377,6 +377,8 @@ def _create_card(args: dict, would, full: bool = False, draft: bool = False) -> 
 		rows.append(row)
 		if not full and len(rows) >= _MAX_ROWS:
 			break
+	if draft:
+		_add_posting_date_row(meta, values, would, rows)
 	if doctype == _TRIGGER_DOCTYPE:
 		_ensure_effective_enabled_row(meta, would, rows)
 	if full:
@@ -385,6 +387,26 @@ def _create_card(args: dict, would, full: bool = False, draft: bool = False) -> 
 			rows.append({**row, "multiline": True})
 	name = would.get("name") if isinstance(would, dict) else None
 	return {"kind": "create", "doctype": doctype, "name": name, "rows": rows, "tables": tables}
+
+
+_POSTING_DATE_KEYS = ("posting_date", "transaction_date")
+
+
+def _add_posting_date_row(meta, values: dict, would, rows: list) -> None:
+	"""A draft card names its date: when the call left it out and the document's own default
+	(today) filled it, show that date as a key field, as the Review panel does."""
+	if not isinstance(would, dict) or not meta:
+		return
+	for key in _POSTING_DATE_KEYS:
+		df = meta.get_field(key)
+		if df is None:
+			continue
+		if key in values or not would.get(key):
+			return
+		row = value_row(meta, key, _label(meta, key), would.get(key), df, None, False)
+		row.update(fieldname=key, fieldtype=df.fieldtype, options=df.options or "")
+		rows.append(row)
+		return
 
 
 # Code a record carries inside a child table: (table, the cell, what marks the cell
@@ -688,6 +710,15 @@ def _same_rows(meta, key, rows, stored) -> bool:
 
 
 def _diff_row(meta, key, from_val, to_val, doc, full: bool) -> dict:
+	"""``_diff_row_body`` plus the field's ``fieldtype`` (a Check reads Off / On on the card)."""
+	row = _diff_row_body(meta, key, from_val, to_val, doc, full)
+	df = meta.get_field(key) if meta else None
+	if df is not None and not is_secret(meta, key):
+		row["fieldtype"] = df.fieldtype
+	return row
+
+
+def _diff_row_body(meta, key, from_val, to_val, doc, full: bool) -> dict:
 	"""One from -> to row. A secret is "[hidden]" both sides, or on a sensitive
 	card "set" / "changed" / "unchanged". On a sensitive card a child table comes
 	as ``from_table`` / ``to_table`` (every row and column), and a long value is

@@ -874,7 +874,7 @@ export function draftCardCases(rawView, fixtures) {
 	add("money keeps the server's currency text", peView.rows[2].value, "\u20b9 76,000.00");
 	// Break: the "Payment Entry: 8 fields" line comes back, or the line is empty.
 	add("the summary is one plain line, not a field count", [peView.summary, peView.badge], [
-		"Nothing is saved until you press Create.",
+		"Create ToDo for Maruti Hardware",
 		"Draft",
 	]);
 	add("the server's own summary line wins", draftCardView({ ...pe, summary: "Receive 76,000" }, {}).summary, "Receive 76,000");

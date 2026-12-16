@@ -19,7 +19,7 @@
 				<label
 					>{{ f.label
 					}}<span
-						v-if="(f.reqd || f.serverMissing || ruleRequired(f)) && !f.read_only"
+						v-if="isFieldRequired(f, ruleRequired(f))"
 						class="jv-req"
 					>
 						*</span
@@ -102,6 +102,8 @@
 						v-else-if="dateControl && ['date', 'datetime', 'time'].includes(f.control)"
 						:kind="f.control"
 						:ariaLabel="f.label"
+						look="subtle"
+						:format="f.control === 'date' ? 'D MMM YYYY' : undefined"
 						v-model="f.value"
 					/>
 					<input
@@ -189,7 +191,11 @@
 							<th class="jv-grid-lead">
 								<span class="jv-sr">Row</span>
 							</th>
-							<th v-for="c in t.columns" :key="c.fieldname">
+							<th
+								v-for="c in t.columns"
+								:key="c.fieldname"
+								:class="{ 'jv-grid-wide': isWide(c) }"
+							>
 								{{ c.label }}
 							</th>
 							<th class="jv-grid-x"></th>
@@ -246,7 +252,7 @@
 								<td
 									v-for="c in t.columns"
 									:key="c.fieldname"
-									:class="{ 'jv-grid-ro': c.read_only }"
+									:class="{ 'jv-grid-ro': c.read_only, 'jv-grid-wide': isWide(c) }"
 								>
 									<DraftCell
 										:field="c"
@@ -376,7 +382,7 @@ import { Button, FormControl } from "frappe-ui";
 import DraftCell from "./DraftCell.vue";
 import DraftLinkMenu from "./DraftLinkMenu.vue";
 import DraftRowBlock from "./DraftRowBlock.vue";
-import { isFieldMissing, readonlyDisplay, removedSavedRows } from "../../lib/draftApply";
+import { isFieldMissing, isFieldRequired, readonlyDisplay, removedSavedRows } from "../../lib/draftApply";
 import { mainRuleStates, revealKey, revealRuleFields } from "../../lib/mainRules";
 import { blankRow, openChangedRows, toggleLabel, toggleParts } from "../../lib/draftTables";
 import { draftTotals as totalsOf } from "../../lib/draftTotals";
@@ -429,6 +435,7 @@ const onDraftLink = (...a) => emit("link-search", ...a);
 // A Dynamic Link is a link whose DocType is the value of its controlling field (options), as
 // in Desk: it searches that DocType, and picking fills it. Unset, the search says which field to
 // set first (lib/draftLinkFilters). panelField leaves it a "data" control for the other forms.
+const isWide = (c) => c.fieldtype === "Link" || c.fieldtype === "Dynamic Link";
 const isDynamicLink = (f) => f.fieldtype === "Dynamic Link";
 const linkTarget = (f) =>
 	isDynamicLink(f)
@@ -558,16 +565,14 @@ defineExpose({ parkedRegion });
 }
 .jv-draft-fields {
 	display: grid;
-	grid-template-columns: 1fr 1fr;
-	gap: 10px 12px;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 14px 20px;
 }
 .jv-draft-fld label {
 	display: block;
-	font-size: 10.5px;
-	font-weight: 650;
-	letter-spacing: 0.06em;
-	text-transform: uppercase;
-	color: var(--text-3);
+	font-size: 12px;
+	font-weight: 400;
+	color: var(--text-2);
 	margin-bottom: 4px;
 }
 .jv-draft-fld .jv-req {
@@ -662,6 +667,10 @@ defineExpose({ parkedRegion });
 	border-bottom: 1px solid var(--border-2);
 	background: var(--surface-1);
 }
+.jv-grid td.jv-grid-wide,
+.jv-grid th.jv-grid-wide {
+	min-width: 170px;
+}
 .jv-grid td {
 	padding: 5px 6px;
 	border-bottom: 1px solid var(--border);
@@ -688,6 +697,9 @@ defineExpose({ parkedRegion });
 .jv-grid td .jv-action-input {
 	width: 100%;
 	box-sizing: border-box;
+}
+.jv-grid td input[type="number"] {
+	text-align: right;
 }
 .jv-grid-ro {
 	color: var(--text-3);
@@ -1026,6 +1038,39 @@ defineExpose({ parkedRegion });
 	border-color: var(--red, #dc2626) !important;
 }
 .jv-fc {
+	width: 100%;
+	display: block;
+}
+/* frappe-ui "subtle": filled grey, h-7, a focus ring. The chat's forms-plugin reset (index.css)
+   strips the Tailwind look from bare inputs, so it is written out here, once, for every control. */
+.jv-fc :deep(input),
+.jv-fc :deep(textarea),
+.jv-fc :deep(select),
+.jv-fc :deep(button) {
+	width: 100%;
+	min-height: 28px;
+	box-sizing: border-box;
+	font-family: inherit;
+	font-size: 14px;
+	line-height: 20px;
+	color: var(--text);
+	background-color: var(--surface-2, #f1f1f3);
+	border: 1px solid transparent;
+	border-radius: 6px;
+	padding: 3px 8px;
+	outline: none;
+	box-shadow: none;
+}
+.jv-fc :deep(textarea) {
+	min-height: 56px;
+}
+.jv-fc :deep(input:focus),
+.jv-fc :deep(textarea:focus),
+.jv-fc :deep(select:focus) {
+	border-color: var(--cta);
+	box-shadow: 0 0 0 2px var(--cta-bg);
+}
+.jv-fc :deep(div) {
 	width: 100%;
 }
 .jv-fc-num :deep(input) {

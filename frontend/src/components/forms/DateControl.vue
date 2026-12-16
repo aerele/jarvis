@@ -16,6 +16,7 @@
 			v-if="kind === 'date'"
 			:modelValue="value"
 			:disabled="disabled"
+			:format="format || undefined"
 			:placeholder="placeholder || 'Pick a date'"
 			@update:modelValue="(v) => emit('update:modelValue', toDate(v))"
 		/>
@@ -67,6 +68,8 @@ const props = defineProps({
 	// that input's class (.jv-action-input / .jv-ask-field), so the callers'
 	// state rules (.missing, .invalid, .changed) reach it.
 	look: { type: String, default: "card" },
+	// How a date reads in the input (dayjs tokens, e.g. "D MMM YYYY"); the value stays "YYYY-MM-DD".
+	format: { type: String, default: "" },
 });
 const emit = defineEmits(["update:modelValue"]);
 const value = computed(() => (props.modelValue == null ? "" : String(props.modelValue)));
@@ -118,6 +121,20 @@ onUpdated(applyToInput);
 .jv-datectl :deep(input:focus) {
 	border-color: var(--cta);
 	box-shadow: 0 0 0 3px var(--cta-bg);
+}
+/* "subtle": the filled grey of frappe-ui's subtle FormControl, 28px, as the draft form's other inputs. */
+.jv-datectl--subtle :deep(input) {
+	min-height: 28px;
+	font-size: 14px;
+	line-height: 20px;
+	padding: 3px 28px 3px 8px;
+	background: var(--surface-2, #f1f1f3);
+	border-color: transparent;
+	border-radius: 6px;
+}
+.jv-datectl--subtle :deep(input:focus) {
+	border-color: var(--cta);
+	box-shadow: 0 0 0 2px var(--cta-bg);
 }
 .jv-datectl--ask :deep(input) {
 	padding: 8px 28px 8px 10px;

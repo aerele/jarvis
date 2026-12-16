@@ -68,6 +68,11 @@ export function panelField(metaField, value) {
 		options,
 		fieldtype: metaField.fieldtype,
 		reqd: metaField.reqd,
+		// Only a field that has them carries these, so other form models are unchanged.
+		...(metaField.fills_on_save ? { fills_on_save: true } : {}),
+		...(metaField.fieldtype === "Currency" && metaField.options
+			? { currency_field: metaField.options }
+			: {}),
 		// Only a field that has a rule carries it, so a rule-less form model is unchanged.
 		...(metaField.mandatory_depends_on
 			? { mandatory_depends_on: metaField.mandatory_depends_on }

@@ -63,6 +63,7 @@ function mountGrid({ withForm = true, keys = ["k1", "k2", "k3"], status = () => 
 				toggleRowForm,
 				closeRowForm: (ti, r) => (r.__open = false),
 				rowMemo: { parentFor: () => ({}) },
+				isWide: () => false,
 				removeDraftRow,
 				draftLink: {},
 				palette: {},

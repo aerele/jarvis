@@ -27,6 +27,7 @@
 //   unreadable > sensitive > busy > streaming > editing > earlier > ready
 import { typedApprovalHint } from "./typedCardReply.js";
 import { cardWarningOf } from "./actionSummary.js";
+import { currencyOf, money } from "./draftFormat.js";
 
 export const UNREADABLE_TEXT = "Couldn't show this draft. Ask Jarvis to send it again.";
 
@@ -115,7 +116,9 @@ function usefulColumns(columns, rows) {
 	return keep.length || !columns.length ? keep : [0];
 }
 
-function tableView(t, surface) {
+const NUMERIC_TYPES = new Set(["Int", "Float", "Currency", "Percent"]);
+
+function tableView(t, surface, currency = "") {
 	const rows = (Array.isArray(t.rows) ? t.rows : []).map((r) =>
 		Array.isArray(r && r.cells) ? r.cells : []
 	);
@@ -129,10 +132,16 @@ function tableView(t, surface) {
 	const max = surface === "phone" ? MAX_ROWS_PHONE : MAX_ROWS_DESKTOP;
 	const shown = rows.slice(0, max);
 	const count = Math.max(Number.isInteger(t.count) && t.count >= 0 ? t.count : 0, shown.length);
+	// The server names each column's field type with a draft's table: numbers line up on the right
+	// and money is written as money.
+	const types = keep.map((i) => text((Array.isArray(t.fieldtypes) ? t.fieldtypes : [])[i]));
 	return {
 		label: text(t.label),
 		columns: keep.map((i) => columns[i]),
-		rows: shown.map((r) => keep.map((i) => text(r[i]))),
+		numeric: types.map((x) => NUMERIC_TYPES.has(x)),
+		rows: shown.map((r) =>
+			keep.map((i, k) => (types[k] === "Currency" ? money(text(r[i]), currency) : text(r[i])))
+		),
 		count,
 		more: Math.max(0, count - shown.length),
 		// "Show all 10 items": the footer row of a table that has more rows than the card draws.
@@ -158,27 +167,52 @@ export const deskHref = (doctype, name) =>
 	)}`;
 
 // One key field. A row that names its field type (`fieldtype`, `options`, `fieldname`: the server
-// sends them with a draft's rows) is drawn as the field is: a Date as "16 Dec 2026", a Link as a record
-// link. Every other row is the server's text, which already carries the currency and the number format.
-function fieldView(r, values) {
+// sends them with a draft's rows) is drawn as the field is: a Date as "16 Dec 2026", a Currency as
+// "₹ 76,000.00", a Link or Dynamic Link as a record link. Every other row is the server's text.
+function fieldView(r, values, currency, refs) {
 	const label = text(r && r.label);
 	const value = text(r && r.value);
 	const type = text(r && r.fieldtype);
-	const raw = text(isObject(values) ? values[text(r && r.fieldname)] : "") || value;
-	if (type === "Date" || type === "Datetime") return { label, value: plainDate(raw), href: "" };
-	if (type === "Link" && text(r.options) && raw)
-		return { label, value: raw, href: deskHref(r.options, raw) };
-	return { label, value, href: "" };
+	const v = isObject(values) ? values : {};
+	const raw = text(v[text(r && r.fieldname)]) || value;
+	if (type === "Date" || type === "Datetime") return { label, value: plainDate(raw), href: "", type };
+	if (type === "Currency")
+		return { label, value: money(raw, currencyOf(r, v, currency)), href: "", type };
+	const target = type === "Dynamic Link" ? text(v[text(r.options)]) : text(r && r.options);
+	if ((type === "Link" || type === "Dynamic Link") && target && raw)
+		return { label, value: raw, href: deskHref(target, raw), type };
+	// A reference number that is the name of a document the draft pays or settles is that record.
+	if (raw && refs[raw]) return { label, value: raw, href: deskHref(refs[raw], raw), type };
+	return { label, value, href: "", type };
 }
 
+// name -> DocType of the documents a draft's reference rows point at (a Payment Entry's references).
+function referencesOf(values) {
+	const out = {};
+	for (const rows of Object.values(isObject(values) ? values : {})) {
+		if (!Array.isArray(rows)) continue;
+		for (const row of rows)
+			if (isObject(row) && text(row.reference_doctype) && text(row.reference_name))
+				out[text(row.reference_name)] = text(row.reference_doctype);
+	}
+	return out;
+}
+
+const draftOf = (card) => (isObject(card.draft) ? card.draft : {});
+
 function rowsView(card) {
-	const values = isObject(card.draft) ? card.draft.values : null;
-	return (Array.isArray(card.rows) ? card.rows : [])
+	const draft = draftOf(card);
+	const refs = referencesOf(draft.values);
+	const all = (Array.isArray(card.rows) ? card.rows : [])
 		.filter(
 			(r) => text(r && r.value) !== "" && text(r.value) !== "-" && text(r && r.label) !== ""
 		)
-		.map((r) => fieldView(r, values))
-		.slice(0, MAX_CARD_FIELDS);
+		.map((r) => fieldView(r, draft.values, text(draft.currency), refs));
+	const shown = all.slice(0, MAX_CARD_FIELDS);
+	// The date is a key field: if it is past the cut, it takes the last place.
+	const date = all.findIndex((r) => r.type === "Date");
+	if (date >= MAX_CARD_FIELDS) shown[MAX_CARD_FIELDS - 1] = all[date];
+	return shown.map(({ type, ...row }) => row);
 }
 
 // The grand total of a draft with many rows: the server's own (`card.total`, {label, value}) or the
@@ -190,7 +224,9 @@ function totalView(card) {
 	const row = given || (Array.isArray(card.rows) ? card.rows : []).find(
 		(r) => r && TOTAL_LABELS.test(text(r.label)) && text(r.value) !== ""
 	);
-	return row ? `Total ${text(row.value)}` : "";
+	if (!row) return "";
+	const draft = draftOf(card);
+	return `Total ${fieldView(row, draft.values, text(draft.currency), {}).value}`;
 }
 
 const STATUS_LABEL = { changed: "Changed", new: "New" };
@@ -345,14 +381,50 @@ function titleFor(draft) {
 	return draft.verb === "update" ? `${doctype} ${text(draft.name)}`.trim() : `New ${doctype}`;
 }
 
-// The one plain line under the title. The server's own (`card.summary`) wins; without one the line says
-// what the buttons do, which is true of every draft ("Receive 76,000 from ..." needs the server).
+// The one plain line under the title: what pressing Create does. The server's own (`card.summary`)
+// wins. A Payment Entry reads "Receive ₹ 76,000.00 from Maruti Hardware into Cash - ATD"; any other
+// DocType "Create Sales Invoice for Maruti Hardware · ₹ 4,72,780.00". Never a line about the button.
+const PARTY_KEYS = ["party", "customer", "supplier", "employee", "student", "lead", "party_name"];
+const TOTAL_KEYS = ["grand_total", "rounded_total", "total_amount", "total", "paid_amount", "amount"];
+const firstOf = (values, keys) => {
+	for (const k of keys) if (text(values[k]) !== "") return k;
+	return "";
+};
+
+function paymentSummary(v, cur) {
+	const type = text(v.payment_type);
+	const key = firstOf(v, ["paid_amount", "received_amount"]);
+	const amount = key ? money(text(v[key]), cur) : "";
+	const party = text(v.party);
+	const parts = { Receive: ["from", "into", "paid_to"], Pay: ["to", "from", "paid_from"] }[type];
+	if (!parts || !amount) return "";
+	const account = text(v[parts[2]]);
+	return [
+		type,
+		amount,
+		party && `${parts[0]} ${party}`,
+		account && `${parts[1]} ${account}`,
+	]
+		.filter(Boolean)
+		.join(" ");
+}
+
 function summaryFor(card, draft) {
 	const given = text(card.summary);
 	if (given) return given;
-	return draft.verb === "update"
-		? "Nothing changes until you press Save changes."
-		: "Nothing is saved until you press Create.";
+	const v = isObject(draft.values) ? draft.values : {};
+	const cur = text(draft.currency);
+	const doctype = text(draft.doctype);
+	if (doctype === "Payment Entry") {
+		const line = paymentSummary(v, cur);
+		if (line) return line;
+	}
+	const verb = draft.verb === "update" ? "Update" : "Create";
+	const what = draft.verb === "update" ? `${doctype} ${text(draft.name)}`.trim() : doctype;
+	const party = text(v[firstOf(v, PARTY_KEYS)]);
+	const totalKey = firstOf(v, TOTAL_KEYS);
+	const total = totalKey ? money(text(v[totalKey]), cur) : "";
+	return [`${verb} ${what}${party ? ` for ${party}` : ""}`.trim(), total].filter(Boolean).join(" · ");
 }
 
 const EMPTY = {
@@ -429,7 +501,7 @@ function build(card, ctx) {
 	const state = stateOf(ctx);
 	const tables = (Array.isArray(card.tables) ? card.tables : [])
 		.filter(isObject)
-		.map((t) => tableView(t, ctx.surface));
+		.map((t) => tableView(t, ctx.surface, text(draft.currency)));
 	const ready = state === "S1" || state === "S2";
 	return {
 		...EMPTY,

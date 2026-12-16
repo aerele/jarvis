@@ -677,6 +677,8 @@ def table_rows(
 	}
 	if draft:
 		out["unknown_fields"] = unknown
+		# What each shown column holds, so the card can right-align numbers and write money as money.
+		out["fieldtypes"] = [child.get_field(c).fieldtype for c in shown_cols]
 	notes = [HIDDEN_BREAK_NOTE] if hidden_break else []
 	if full and len(shown_cols) > _WIDE_TABLE_COLS:
 		# A full card never drops a column, so a wide table scrolls sideways inside

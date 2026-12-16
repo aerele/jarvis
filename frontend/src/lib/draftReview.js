@@ -1,7 +1,8 @@
 // What the Review panel writes for a server draft: every field of the form, the empty required ones
 // marked, the fields ERPNext fills in on save, and a child table cut to its first rows. Pure: no Vue,
 // no DOM; relative imports only, so the desktop panel and the phone sheet draw the same thing.
-import { isFieldMissing } from "./draftApply.js";
+import { isFieldMissing, isFieldRequired } from "./draftApply.js";
+import { currencyOf, money } from "./draftFormat.js";
 import { mainRuleStates } from "./mainRules.js";
 import { deskHref, plainDate } from "./draftCardView.js";
 
@@ -21,23 +22,27 @@ const TOTAL_LABELS = /^(grand total|total amount|total)$/i;
 //   missing    required and empty: an empty red-bordered box, no placeholder
 //   setOnSave  read-only and empty: ERPNext sets it when the record is saved
 //   href       a Link field with a value is a record link
-export function fieldReview(f, ruleRequired = false) {
+export function fieldReview(f, ruleRequired = false, ctx = {}) {
 	const raw = text(f.value).trim();
 	const readOnly = !!f.read_only;
-	const required = (!!f.reqd || !!f.serverMissing || ruleRequired) && !readOnly;
+	const required = isFieldRequired(f, ruleRequired);
 	const missing = isFieldMissing(f, ruleRequired);
 	let value = raw;
 	if (f.control === "date" || f.control === "datetime") value = plainDate(raw.replace("T", " "));
 	if (f.control === "time") value = raw;
-	const link = (f.control === "link" || f.fieldtype === "Link") && f.options && raw;
+	if (f.fieldtype === "Currency" && raw)
+		value = money(raw, currencyOf(f, ctx.values, ctx.currency));
+	// A Dynamic Link names its DocType in another field of the record.
+	const target = f.fieldtype === "Dynamic Link" ? text((ctx.values || {})[f.options]) : f.options;
+	const link = (f.control === "link" || f.fieldtype === "Link" || f.fieldtype === "Dynamic Link") && target && raw;
 	return {
 		fieldname: f.fieldname,
 		label: f.label,
 		required,
 		missing,
 		value,
-		href: link ? deskHref(f.options, raw) : "",
-		setOnSave: readOnly && raw === "",
+		href: link ? deskHref(target, raw) : "",
+		setOnSave: (readOnly || !required) && raw === "" && (readOnly || !!f.fills_on_save),
 		changed: !!f.changed,
 		old: f.changed ? text(f.orig) : "",
 	};
@@ -45,7 +50,9 @@ export function fieldReview(f, ruleRequired = false) {
 
 export const reviewFields = (model) => {
 	const rules = mainRuleStates(model);
-	return (model.fields || []).map((f) => fieldReview(f, rules[f.fieldname] === true));
+	const values = Object.fromEntries((model.fields || []).map((f) => [f.fieldname, f.value]));
+	const ctx = { values, currency: model.currency || "" };
+	return (model.fields || []).map((f) => fieldReview(f, rules[f.fieldname] === true, ctx));
 };
 
 // How many required values are still empty: main fields, plus a required cell of a row that has
@@ -72,7 +79,10 @@ export const fillLine = (n) => (n > 0 ? `Fill ${n} required ${n === 1 ? "field" 
 // "Total Amount" field), as ERPNext computed it. Never added up here.
 export function reviewTotal(model) {
 	const f = (model.fields || []).find((x) => TOTAL_LABELS.test(text(x.label)) && text(x.value));
-	return f ? `Total ${text(f.value)}` : "";
+	if (!f) return "";
+	const values = Object.fromEntries((model.fields || []).map((x) => [x.fieldname, x.value]));
+	const shown = f.fieldtype === "Currency" ? money(text(f.value), currencyOf(f, values, model.currency)) : text(f.value);
+	return `Total ${shown}`;
 }
 
 // The rows of one table to draw: all of them when `all`, else the first REVIEW_ROWS.

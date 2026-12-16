@@ -293,6 +293,28 @@ def payload(tool: str, args: dict, would) -> dict:
 	)
 
 
+def default_currency(company: str | None = None) -> str:
+	"""The currency a draft's money shows in when no field names one: the company's (the one given,
+	else the user's default company), else the site's. "" when the site sets none."""
+	import frappe
+
+	defaults = frappe.defaults.get_defaults()
+	company = company or defaults.get("Company") or defaults.get("company")
+	currency = ""
+	if company and frappe.db.exists("DocType", "Company"):
+		currency = frappe.get_cached_value("Company", company, "default_currency") or ""
+	return currency or defaults.get("currency") or ""
+
+
+def doc_currency(values: dict) -> str:
+	"""The currency of a draft's amounts: the call's own ``currency``, else its company's."""
+	own = values.get("currency")
+	if isinstance(own, str) and own.strip():
+		return own.strip()
+	company = values.get("company")
+	return default_currency(company if isinstance(company, str) and company.strip() else None)
+
+
 def title_of(verb: str, doctype: str, name: str) -> str:
 	""" "New {doctype}" for a create, "{doctype} {name}" for an update."""
 	return f"New {doctype}" if verb == "create" else f"{doctype} {name}"
@@ -313,6 +335,7 @@ def attach(card: dict, tool: str, args: dict, would) -> bool:
 	except Exception:
 		frappe.log_error(title="draft payload failed", message=frappe.get_traceback())
 		return False
+	draft["currency"] = doc_currency(draft["values"])
 	card["draft"] = draft
 	if draft["verb"] == "create":
 		card["name"] = draft["name"] or None
