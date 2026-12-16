@@ -60,12 +60,20 @@ MAX_BOUND = 80
 # An argument name that holds an address or a target: who gets it, which sheet, which channel.
 # The model never writes one (design 1d): it is fixed, or read from a fetched record.
 ADDRESS_RE = re.compile(
-	r"(^|_)(to|cc|bcc|from|recipients?|emails?|address(es)?|phone|numbers?|urls?|links?|channels?|"
-	r"chat|sheets?|spreadsheets?|folders?|files?|calendars?|threads?|messages?|ids?|parents?|"
-	r"targets?|destinations?|accounts?|boards?|lists?|projects?|repos?|owners?|assignees?)(_|$)"
-	r"|(id|ids|email|url|uri)$",
+	r"(^|_)(to|cc|bcc|from|recipients?|emails?|address(es)?|phone|urls?|channels?|chat|sheets?|"
+	r"spreadsheets?|folders?|calendars?|threads?|parents?|targets?|destinations?|accounts?|boards?|"
+	r"projects?|repos?|owners?|assignees?|users?|rooms?|groups?|paths?|ranges?|ids?)(_|$)",
 	re.IGNORECASE,
 )
+CAMEL_RE = re.compile(r"[a-z](Id|Ids|Email|Url|Uri)$")  # threadId, userEmail; not "paid" or "valid"
+
+
+def is_target(name: str) -> bool:
+	"""True for an argument name that holds an address or a target (``to``, ``thread_id``, ``sheetId``).
+	A plain body word such as ``message``, ``text``, ``subject`` or ``name`` is not one."""
+	return bool(ADDRESS_RE.search(name) or CAMEL_RE.search(name))
+
+
 # What the broker answers BEFORE anything is sent (so the item may be tried again later).
 BEFORE_SEND = frozenset(
 	{
@@ -196,7 +204,7 @@ def vague(step, found: dict) -> None:
 		elif key not in root["fields"]:
 			step.ask("target", _(ASK_TARGET_FIELD).format(n, root["no"], arg))
 	for field in params.get("fields") or []:
-		if ADDRESS_RE.search(field):
+		if is_target(field):
 			step.ask("target", _(ASK_TARGET_FROM_MODEL).format(n, field, app, where))
 		elif found.get("keys") is not None and field not in found["keys"]:
 			step.ask("fields", _(ASK_NOT_GIVEN).format(n, field, found.get("label")))
@@ -256,13 +264,12 @@ def _check_arguments(n: int, params: dict, label: str, action: str, schema: dict
 	that looks like an address or a target is given (a fixed value or a record's field)."""
 	properties = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
 	given = [*(params.get("args") or {}), *(params.get("args_from") or {}), *(params.get("fields") or [])]
-	if properties:
-		for name in given:
-			if name not in properties:
-				frappe.throw(_(UNKNOWN_ARG).format(n, f"{label} {action}", name))
+	for name in given:
+		if name not in properties:  # no properties at all: nothing is known, so nothing is allowed
+			frappe.throw(_(UNKNOWN_ARG).format(n, f"{label} {action}", name))
 	required = [r for r in schema.get("required") or [] if isinstance(r, str)]
 	for name in required:
-		if name not in given and ADDRESS_RE.search(name):
+		if name not in given and is_target(name):
 			frappe.throw(_(MISSING_ARG).format(n, f"{label} {action}", name))
 
 

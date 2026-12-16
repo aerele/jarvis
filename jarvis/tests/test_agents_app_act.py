@@ -14,7 +14,7 @@ import frappe
 
 from jarvis.agents import runner, step_registry
 from jarvis.agents import steps as S
-from jarvis.agents.steps import app_act, plan
+from jarvis.agents.steps import app_act
 from jarvis.connectors import broker
 from jarvis.tests._user_agent_helpers import OWNER, _as
 from jarvis.tests.test_agents_app_read import CONNECTOR, KEY, ReadCase, answer, make_connector
@@ -170,6 +170,22 @@ class TestActSave(ActCase):
 		self.assertIn("1", trigger_webhook.steps_refusal(rows) or "")
 
 
+class TestWhatIsATarget(ActCase):
+	def test_addresses_are_targets_and_body_words_are_not(self):
+		"""The one rule that keeps the model from writing an address: a table of real names. Too strict
+		a rule stops the model writing a body called ``message``; too loose lets it pick a ``user``."""
+		for name in ("to", "cc", "recipient", "thread", "thread_id", "threadId", "sheet_id", "channel", "user", "room", "path", "range", "email", "id"):
+			with self.subTest(name):
+				self.assertTrue(app_act.is_target(name))
+		for name in ("message", "text", "subject", "body", "description", "name", "title", "label", "paid", "valid", "file", "number", "list", "link", "content"):
+			with self.subTest(name):
+				self.assertFalse(app_act.is_target(name))
+
+	def test_an_action_with_no_schema_properties_takes_no_argument(self):
+		with self.assertRaisesRegex(frappe.ValidationError, "does not take the argument"):
+			app_act._check_arguments(2, act_params(), "App", "add_note", {"type": "object"})
+
+
 class TestActRun(ActCase):
 	def run_it(self, name, **kw):
 		return self.run_row(self.run_now(name, **kw))
@@ -264,12 +280,26 @@ class TestActRun(ActCase):
 		self.assertIn("did not make the change", row.error)
 
 	def test_a_test_run_never_calls_the_app(self):
-		"""Try it (a dry run) shows the change and calls nothing: the preview rolls back the database,
-		not an outbound call."""
-		name = self.act_routine(ask_first=1)
+		"""Try it (a dry run) of a routine that applies by itself reaches the write and still calls
+		nothing: ``runner._check_writer`` stops it before any call."""
+		name = self.act_routine(ask_first=0)
 		run = runner.start(name, trigger="dry_run", run_user=OWNER)
 		runner.execute(run)
 		self.assertEqual(self.execute.call_count, 0)
+		self.assertFalse(frappe.db.exists("Jarvis Agent Write", {"provenance_name": run, "outcome": "applied"}))
+
+	def test_a_retry_never_repeats_a_call_that_may_have_gone_out(self):
+		"""A call that ended unknown (a timeout) is not made again by a retry of the run."""
+		name = self.act_routine()
+		self.execute.side_effect = broker._BrokerError("transport_error", "timed out")
+		first = self.run_it(name)
+		made = self.execute.call_count
+		self.execute.side_effect = None
+		frappe.db.set_value("Jarvis Routine Run", first.name, "status", "failed")
+		again = runner.retry(first.name, OWNER)
+		runner.execute(again)
+		self.assertEqual(self.execute.call_count, made)
+		self.assertEqual(sorted(json.loads(self.run_row(again).state_json)["__sending__"]), ["2:0", "2:1"])
 
 	def test_the_card_run_never_calls_the_app_before_the_answer(self):
 		"""Ask me first: the trial before the card and the card itself make no call."""
@@ -277,6 +307,27 @@ class TestActRun(ActCase):
 		row = self.run_it(name)
 		self.assertEqual(row.status, "waiting_approval")
 		self.assertEqual(self.execute.call_count, 0)
+
+	def test_the_owner_s_answer_sends_one_call_per_item_with_approval_provenance(self):
+		"""The approve path is the only one an app that asks per call can use: the call goes out after
+		the owner's own answer, once per item, and is written as an approved change."""
+		from jarvis.agents import routine_ask
+
+		name = self.act_routine(ask_first=1)
+		run = self.run_now(name)
+		self.assertEqual(self.execute.call_count, 0)
+		routine_ask.decide(run, OWNER, True)
+		runner.execute(run)
+		row = self.run_row(run)
+		self.assertEqual(row.status, "completed", row.error)
+		self.assertEqual(len(self.calls()), 2)
+		self.assertEqual(sorted(json.loads(row.state_json)["__committed__"]), ["2:0", "2:1"])
+		rows = frappe.get_all(
+			"Jarvis Agent Write",
+			filters={"provenance_name": run, "tool": "call_connector"},
+			fields=["outcome", "provenance"],
+		)
+		self.assertEqual({(r.outcome, r.provenance) for r in rows}, {("applied", "approval")})
 
 	def test_every_call_is_written_to_the_audit_trail(self):
 		name = self.act_routine()
@@ -312,7 +363,6 @@ class TestActRun(ActCase):
 				self.assertIn(words, app_act.problem(params, {**entry, "args": args}))
 		fixed = act_params(args={"label": "x"})
 		self.assertIn("another value", app_act.problem(fixed, {**entry, "args": {**entry["args"], "args": {"thread": "t", "label": "y"}}}))
-		self.assertIn("write_rows", dir(plan))
 
 
 class TestTheGate(ActCase):
