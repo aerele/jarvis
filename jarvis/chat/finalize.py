@@ -177,6 +177,8 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 			if not published and ts.claim_enrichment_publish(run_id):
 				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist claim before publish
 				published = _publish_enriched(run_id, conversation, owner, assistant_message)
+	if done or errored:
+		_ask_session_drop(conversation)
 	return {"ok": True, "ran": ran, "done": done, "published": published, "state": state}
 
 
@@ -190,6 +192,18 @@ def _ask_settled(conversation: str, errored: bool, message: str | None) -> None:
 			teamwork.settled(conversation, errored, message)
 	except Exception:
 		frappe.log_error(title="finalize.ask_settled")
+
+
+def _ask_session_drop(conversation: str) -> None:
+	"""The turn is terminal: an answering chat's runtime session goes now, not before (``usage`` still
+	reads it while the turn finalizes). One indexed read for any other chat; never raises."""
+	try:
+		from jarvis.agents import teamwork
+
+		if teamwork.is_answering(conversation):
+			teamwork.drop_session(conversation)
+	except Exception:
+		frappe.log_error(title="finalize.ask_session_drop")
 
 
 def _routine_done(conversation: str) -> None:

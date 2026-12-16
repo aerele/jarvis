@@ -544,8 +544,9 @@ def _mark_cancel(conversation: str, turn_id: str) -> None:
 
 def drop_leftovers() -> None:
 	"""Task chats whose task ended but whose runtime session is still there (the turn was still
-	running, the agent was unreachable): drop them, as ``teamwork._drop_leftover_sessions`` does for
-	answering chats. Bounded."""
+	running, the agent was unreachable): drop them, then the answering chats of asks the same way
+	(``teamwork.drop_leftover_sessions``; a stopped ask is closed at once, not at the 5-minute
+	sweep). Bounded."""
 	from jarvis.agents import teamwork
 
 	chat, session, task = (
@@ -569,6 +570,7 @@ def drop_leftovers() -> None:
 	)
 	for row in rows:
 		teamwork.drop_session(row.name)
+	teamwork.drop_leftover_sessions()  # the answering chats of a stopped or finished ask
 
 
 def close_chats_of_runs(runs: list[str]) -> None:
