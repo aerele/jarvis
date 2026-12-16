@@ -7,7 +7,7 @@ const jarvis_whatsapp = {
 	VARIABLE: /\{\{([0-9]+)\}\}/g,
 	// Errors the server raises before anything reaches WhatsApp. Any other error, one
 	// nobody planned for included, may follow a send, so Send is not offered again.
-	REFUSED_BEFORE_SEND: ["ValidationError", "PermissionError"],
+	REFUSED_BEFORE_SEND: ["ValidationError", "PermissionError", "BadNumber"],
 
 	refresh(frm) {
 		if (!frappe.boot.jarvis_whatsapp_connected) return;
