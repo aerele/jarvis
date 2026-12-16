@@ -43,6 +43,12 @@ describe("R3 menus", () => {
 		expect(toolItem("get_list").label).toBe("Looking up records");
 		expect(toolItem("zz_new_tool").label).toBe("Zz new tool");
 	});
+	it("server menu row: its label and help show, the inserted id stays the tool name", () => {
+		const it = toolItem({ name: "add_comment", label: "Add a comment", help: "On any record" });
+		expect(it).toMatchObject({ value: "add_comment", label: "Add a comment", help: "On any record" });
+		// A row with no label (older endpoint shape) keeps today's wording.
+		expect(toolItem({ name: "add_comment" }).label).toBe("Adding a comment");
+	});
 	it("headings appear once per kind, sentence case", () => {
 		const items = [toolItem("a_b"), toolItem("c_d"), { sub: "doctype", value: "X" }];
 		expect([0, 1, 2].map((i) => sectionAt(items, i))).toEqual(["Actions", "", "DocTypes"]);

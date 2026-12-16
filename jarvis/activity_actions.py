@@ -278,6 +278,7 @@ CLASSIFICATION = {
 	"jarvis.chat.api.get_usage": ("SKIPPED", "read"),
 	"jarvis.chat.api.list_conversations": ("SKIPPED", "read"),
 	"jarvis.chat.api.list_tools": ("SKIPPED", "read"),
+	"jarvis.chat.api.list_tool_menu": ("SKIPPED", "read"),
 	"jarvis.chat.api.preview_file": ("SKIPPED", "read"),
 	"jarvis.chat.api.rename_conversation": ("SKIPPED", "ui_state"),
 	"jarvis.chat.api.retry_message": ("SKIPPED", "chat"),

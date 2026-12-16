@@ -482,6 +482,7 @@ _unrelated(
     get_chat_ui_settings
     get_doctype_fields
     get_model_catalog_ui
+    list_tool_menu
     list_tools
     search_workspace
     warm_session
