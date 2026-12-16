@@ -46,7 +46,11 @@
 			/>
 			<Button
 				v-if="reviewAllowed"
-				label="Skill sharing"
+				:label="
+					shell.skillSharingCount
+						? `Skill sharing · ${shell.skillSharingCount}`
+						: 'Skill sharing'
+				"
 				:variant="activeTab === 'skill-requests' ? 'solid' : 'subtle'"
 				@click="setTab('skill-requests')"
 			/>
@@ -61,7 +65,11 @@
 				@click="setTab('wiki')"
 			/>
 			<Button
-				label="Wiki sharing"
+				:label="
+					shell.wikiSharingCount
+						? `Wiki sharing · ${shell.wikiSharingCount}`
+						: 'Wiki sharing'
+				"
 				:variant="activeTab === 'wiki-requests' ? 'solid' : 'subtle'"
 				@click="setTab('wiki-requests')"
 			/>
@@ -147,7 +155,6 @@ const socket = inject("$socket", null);
 const personaliseAllowed = ref(false);
 const analysisAllowed = ref(false);
 const reviewAllowed = ref(false);
-const learningPending = ref(0);
 // Raw caps probe result, seeded into <PersonaliseTab :caps> so its own
 // stt/admin-gate/unanswered-count render immediately instead of flashing their
 // all-false defaults until the tab's own loadCaps() resolves (DESIGN §6b).
@@ -248,14 +255,6 @@ watch(
 	}
 );
 
-// the sidebar's poll / review:pending refresh keeps this tab's count current too
-watch(
-	() => shell.reviewCount,
-	(n) => {
-		if (reviewAllowed.value) learningPending.value = n;
-	}
-);
-
 async function refreshBadge() {
 	// The Review badge is reviewer-gated server-side (`get_review_access` is the
 	// reviewer-set probe) - skip entirely for viewers who can't reach Review.
@@ -264,7 +263,6 @@ async function refreshBadge() {
 	// (learned patterns, wiki and skill promotions) for the sidebar Skills badge
 	// too, so a decision here clears both at once. Best-effort, never throws.
 	await shell.refreshReviewCount();
-	learningPending.value = shell.reviewCount;
 }
 
 // Realtime unanswered-count refresh (DESIGN.md §3/§6b: `personalise:question`

@@ -423,10 +423,6 @@ function reloadAll() {
 	if (candidatesView.value && candidatesView.value.reload) candidatesView.value.reload();
 }
 
-function goReview() {
-	router.push({ hash: "#review" });
-}
-
 // Pointer card affordance only (DESIGN.md §6 ADOPTED: "Settings discoverability
 // - gear on Personalise (admin-only) AND a link card on Analysis tab"). This
 // deliberately just switches the Skills-page hash tab; it does NOT also open

@@ -27,9 +27,13 @@ vi.mock("vue-router", async () => {
 
 const caps = vi.hoisted(() => ({ getSkillsAreaCaps: vi.fn() }));
 vi.mock("@/api/personalise", () => caps);
-vi.mock("@/stores/shell", () => ({
-	useShellStore: () => ({ reviewCount: 0, refreshReviewCount: vi.fn() }),
+const shellStore = vi.hoisted(() => ({
+	reviewCount: 0,
+	skillSharingCount: 0,
+	wikiSharingCount: 0,
+	refreshReviewCount: () => {},
 }));
+vi.mock("@/stores/shell", () => ({ useShellStore: () => shellStore }));
 vi.mock("wiki-graph-core", () => ({ renderer3dEnabled: () => false }));
 vi.mock("@/pages/wiki/KnowledgeGraph.vue", () => ({ default: { template: "<i />" } }));
 
@@ -80,6 +84,8 @@ const body = (w) =>
 beforeEach(() => {
 	vi.clearAllMocks();
 	route.hash = "";
+	shellStore.skillSharingCount = 0;
+	shellStore.wikiSharingCount = 0;
 });
 afterEach(() => {
 	for (const w of mounted.splice(0)) w.unmount();
@@ -181,6 +187,15 @@ describe("SkillsPage, skill sharing requests live in Skills", () => {
 			"All users' skills",
 			"Skill sharing",
 		]);
+	});
+
+	it("shows the pending count on the Skill sharing and Wiki sharing tabs", async () => {
+		shellStore.skillSharingCount = 3;
+		shellStore.wikiSharingCount = 2;
+		const skills = await mountAs({ review: true });
+		expect(skills.findAll(".stub-button").map((b) => b.text())).toContain("Skill sharing · 3");
+		const wiki = await mountAs({ review: true, personalise: true }, "#wiki");
+		expect(wiki.findAll(".stub-button").map((b) => b.text())).toContain("Wiki sharing · 2");
 	});
 
 	it("opens on #skill-requests inside Skills and highlights Skills", async () => {
