@@ -1203,6 +1203,8 @@ def act(
 		return {"done": False, "message": PAY_WAITING}
 	if action == "click" and (refused := _pay_click_refusal(ctx, _short(ref, "ref", 64))):
 		return refused
+	if action == "press" and (refused := _pay_key_refusal(ctx, _short(key, "key", 32))):
+		return refused
 	body: dict = {"action": action}
 	if action in ("click", "type", "upload"):
 		body["ref"] = _short(ref, "ref", 64)
@@ -2211,6 +2213,32 @@ def _pay_click_refusal(ctx, ref: str) -> dict | None:
 	tails = [line.split(mark, 1)[1] for line in text.splitlines() if mark in line]
 	if any(_looks_like_pay(tail) for tail in tails):
 		return {"done": False, "message": PAY_BUTTON_REFUSED}
+	return None
+
+
+PAY_KEY_REFUSED = (
+	"This page has a payment button, so Enter and Space are off here. Click the button you mean, "
+	"or use computer_act action pay for the final payment."
+)
+_SUBMIT_KEYS = {"enter", "return", "numpadenter", "space", " ", "spacebar"}
+
+
+def _pay_key_refusal(ctx, key: str) -> dict | None:
+	"""Enter or Space can press a focused pay button or submit a checkout form, and the box does
+	not say what has focus. So on a page whose outline shows a pay-looking button, those keys are
+	refused (fail closed when the outline cannot be read). Other keys go on."""
+	if str(key or "").strip().lower().split("+")[-1] not in _SUBMIT_KEYS:
+		return None
+	row = _live(ctx.agent, ctx.person)
+	if not row:
+		return None
+	try:
+		text = str(_snapshot(row).get("text") or "")
+	except Exception:
+		frappe.log_error(title="jarvis computer: pay guard could not read the page")
+		return {"done": False, "message": PAY_GUARD_UNREADABLE}
+	if any(_looks_like_pay(line) for line in text.splitlines() if "[" in line and "button" in line.lower()):
+		return {"done": False, "message": PAY_KEY_REFUSED}
 	return None
 
 
