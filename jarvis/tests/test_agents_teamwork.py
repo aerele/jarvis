@@ -31,6 +31,8 @@ class TeamCase(UserAgentCase):
 		super().setUp()
 		self._start(patch("jarvis.chat.user_agent_scheduler.entitlement_code", return_value=None))
 		self._start(patch.object(teamwork, "WAIT_SECONDS", 0))
+		self.deleted = []
+		self._start(patch.object(teamwork, "_delete_runtime_session", side_effect=lambda key: self.deleted.append(key) or True))
 		self.answer = "320 in stock, 250 planned by 18 Dec."
 		self.enqueue = self._start(patch("jarvis.chat.api._enqueue_turn", side_effect=self._turn))
 		self.settle_with = self.answer  # None: the answer does not come in time
@@ -177,16 +179,80 @@ class TestAskAgent(TeamCase):
 				frappe.db.set_value(DOCTYPE, self.mate.name, field, 0)
 		self.enqueue.assert_not_called()
 
-	def test_a_goal_tool_or_an_unknown_native_tool_makes_the_agent_not_askable(self):
-		"""A goal stays on the runtime session after the turn (the chat is only archived), so goal tools
-		block askability, and so does any native name not known as a read."""
+	def test_goal_tools_are_askable_but_a_shell_browser_or_unknown_native_tool_still_blocks(self):
+		"""The goal tools no longer block (the answering session is deleted after the answer), but any
+		other native name still does: the gate stays closed for what is not known as a read."""
 		self.agents()
-		for native in (["get_goal", "create_goal", "update_goal"], ["get_goal"], ["web_fetch", "mystery"]):
+		goal = ["get_goal", "create_goal", "update_goal"]
+		for native in (goal + ["browser"], goal + ["exec"], ["get_goal", "mystery"]):
 			with self.subTest(native=native), patch.object(teamwork, "native_tools", return_value=native):
 				with self.assertRaises(PermissionDeniedError):
 					self.ask()
-		with patch.object(teamwork, "native_tools", return_value=["web_fetch", "read"]):
+		with patch.object(teamwork, "native_tools", return_value=goal + ["web_fetch", "read"]):
 			self.assertEqual(self.ask()["answered_by"], "Manufacturing")
+
+	def test_the_answering_session_is_dropped_after_the_answer_is_recorded(self):
+		"""A goal made in the answering session must not outlive the answer: the delete runs on that
+		chat's own key, and only once the answer row says Answered."""
+		self.agents()
+		seen = []
+		real = teamwork._delete_runtime_session.side_effect
+
+		def check(key):
+			seen.append(frappe.db.get_value(ASK, {"asked_agent": self.mate.name}, "status"))
+			return real(key)
+
+		teamwork._delete_runtime_session.side_effect = check
+		self.ask()
+		ask = frappe.get_doc(ASK, {"asked_agent": self.mate.name})
+		key = frappe.db.get_value(CONV, ask.asked_conversation, "session_key")
+		self.assertEqual(self.deleted, [key])
+		self.assertEqual(seen, ["Answered"])
+		self.assertFalse(frappe.db.exists("Jarvis Chat Session", {"session_key": key}))
+
+	def test_a_drop_that_fails_keeps_the_session_row_for_the_sweep_to_retry(self):
+		self.agents()
+		teamwork._delete_runtime_session.side_effect = lambda key: False
+		self.ask()
+		ask = frappe.get_doc(ASK, {"asked_agent": self.mate.name})
+		key = frappe.db.get_value(CONV, ask.asked_conversation, "session_key")
+		self.assertTrue(frappe.db.exists("Jarvis Chat Session", {"session_key": key}))
+		teamwork._delete_runtime_session.side_effect = lambda key: self.deleted.append(key) or True
+		teamwork.sweep()
+		self.assertIn(key, self.deleted)
+		self.assertFalse(frappe.db.exists("Jarvis Chat Session", {"session_key": key}))
+
+	def test_the_sweep_drops_the_session_of_an_ask_that_timed_out(self):
+		self.agents()
+		self.settle_with = None
+		self.ask()
+		ask = frappe.get_doc(ASK, {"asked_agent": self.mate.name})
+		key = frappe.db.get_value(CONV, ask.asked_conversation, "session_key")
+		frappe.db.set_value(ASK, ask.name, "creation", frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-1), update_modified=False)
+		teamwork.sweep()
+		self.assertEqual(frappe.db.get_value(ASK, ask.name, "status"), "Failed")
+		self.assertIn(key, self.deleted)
+
+	def test_nothing_can_be_sent_into_an_answering_chat(self):
+		"""The answering chat is closed once answered: a typed message, a steer or a retry is refused
+		at the app, so the dropped session is never re-created."""
+		from jarvis.chat import api as chat_api
+
+		self.agents()
+		self.ask()
+		ask = frappe.get_doc(ASK, {"asked_agent": self.mate.name})
+		with _as(OWNER):
+			conv = frappe.get_doc(CONV, ask.asked_conversation)
+			with self.assertRaises(frappe.ValidationError):
+				chat_api._reject_send_into_armed_conversation(conv)
+			self.enqueue.reset_mock()
+			out = None
+			try:
+				out = chat_api.send_message(ask.asked_conversation, "one more thing")
+			except frappe.ValidationError:
+				pass
+			self.assertFalse(out and out.get("ok"))
+			self.enqueue.assert_not_called()
 
 	def test_a_teammate_with_can_be_asked_off_refuses(self):
 		self.agents()

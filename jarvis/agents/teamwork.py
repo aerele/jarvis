@@ -44,6 +44,7 @@ WAIT_SECONDS = 25
 POLL_SECONDS = 0.5
 # Past this an ask with no answer is closed as failed (``sweep``).
 EXPIRE_MINUTES = 15
+DROP_BATCH = 20
 QUESTION_CAP = 2000
 ANSWER_CAP = 4000
 SHOWN_CAP = 600
@@ -84,8 +85,10 @@ resolve_links run_report scan_barcode summarize_dataset validate_script
 )
 # What the runtime may also hold for an asked agent, beyond ``jarvis__`` tools: reads that cannot
 # change anything. Anything else in its real allow list (a browser, exec and the sandbox set,
-# the goal tools, a name this code does not know) makes the agent not askable (fail closed).
-NATIVE_READS = frozenset({"read", "web_fetch", "ToolSearch"})
+# a name this code does not know) makes the agent not askable (fail closed).
+# The goal tools are allowed: a goal lives on the answering chat's runtime session, and that
+# session is deleted once the answer is recorded (``drop_session``), so nothing outlives the answer.
+NATIVE_READS = frozenset({"read", "web_fetch", "ToolSearch", *user_agents.GOAL_TOOLS})
 SANDBOX_TOOLS = ("exec", "process", "read", "write", "edit", "apply_patch", "ls")
 
 
@@ -167,9 +170,8 @@ def native_tools(row) -> list[str]:
 def native_reads_only(row) -> bool:
 	"""The answering turn runs on the runtime, where a native tool acts without passing the app's
 	door, so the read only gate cannot hold it. The agent is askable only when every native tool
-	it really gets is in ``NATIVE_READS``. The goal tools block it: a goal is kept on the runtime's
-	session after the turn, and the app does not drop that session when the answer is recorded
-	(the chat is only archived), so it is not proved that nothing can run on from it."""
+	it really gets is in ``NATIVE_READS``. The goal tools do not block it: the answering chat's runtime
+	session, and any goal on it, is deleted once the answer is recorded (``drop_session``)."""
 	return set(native_tools(row)) <= NATIVE_READS
 
 
@@ -385,8 +387,59 @@ def _settled(conversation: str, errored: bool, message: str | None) -> None:
 	frappe.db.set_value(CONV, conversation, "status", "Archived", update_modified=False)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the waiting tool reads this row next
 	frappe.cache.set(frappe.cache.make_key(DONE_KEY.format(name)), 1, ex=DONE_TTL_SEC)
+	drop_session(conversation)
 	if cint(row.waiter_gone):
 		post(name, "answer" if answer else "failed")
+
+
+def drop_session(conversation: str) -> bool:
+	"""Delete the answering chat's runtime session (``sessions.delete`` through the plugin route, as
+	the session sweep does), so no goal or context outlives the answer; then its Chat Session row.
+	False when it could not be done now (the run is still going, the agent cannot be reached): the
+	row stays and ``sweep`` tries again. Never raises."""
+	try:
+		key = frappe.db.get_value(CONV, conversation, "session_key")
+		if not key or not frappe.db.exists(user_agents.CHAT_SESSION, {"session_key": key}):
+			return True
+		if not _delete_runtime_session(key):
+			return False
+		frappe.db.delete(user_agents.CHAT_SESSION, {"session_key": key})
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the runtime session is gone; the row must not say otherwise
+		return True
+	except Exception:
+		frappe.db.rollback()
+		frappe.log_error(title="Agent ask session drop failed")
+		return False
+
+
+def _delete_runtime_session(key: str) -> bool:
+	from jarvis.chat import agent_session_pool
+	from jarvis.chat.session_lifecycle import _delete_gateway_session
+
+	url = (frappe.get_cached_doc("Jarvis Settings").agent_url or "").replace("http://", "ws://").replace("https://", "wss://")
+	if not url:
+		return False
+	with agent_session_pool.checkout(url) as sess:
+		if sess.is_run_active(key):  # a delete under a live run breaks it (issue #525)
+			return False
+		return _delete_gateway_session(sess, key, {"errors": 0, "timeouts": 0})
+
+
+def _drop_leftover_sessions() -> None:
+	"""Answering chats that are closed but whose runtime session is still there (the run was still
+	going when the answer came in, the agent was unreachable, or the ask timed out)."""
+	chat, session = frappe.qb.DocType(CONV), frappe.qb.DocType(user_agents.CHAT_SESSION)
+	rows = (
+		frappe.qb.from_(chat)
+		.join(session)
+		.on(session.session_key == chat.session_key)
+		.select(chat.name)
+		.where((chat.answering_ask != "") & (chat.status == "Archived"))
+		.limit(DROP_BATCH)
+		.run(as_dict=True)
+	)
+	for row in rows:
+		drop_session(row.name)
 
 
 def _read_answer(conversation: str, message: str | None) -> str:
@@ -400,8 +453,9 @@ def _read_answer(conversation: str, message: str | None) -> str:
 
 
 def sweep() -> None:
-	"""Every 10 minutes: an ask with no answer after ``EXPIRE_MINUTES`` is closed as failed, and
-	the chat of an asker who stopped waiting hears it. A bounded batch; one read when none are old."""
+	"""Every 5 minutes: an ask with no answer after ``EXPIRE_MINUTES`` is closed as failed, the chat
+	of an asker who stopped waiting hears it, and the runtime session of every closed answering chat
+	is dropped (also the ones an earlier try could not). Bounded batches."""
 	cutoff = add_to_date(now_datetime(), minutes=-EXPIRE_MINUTES)
 	# system context: the scheduler closes asks of every person
 	for name in frappe.get_all(ASK, filters={"status": "Asking", "creation": ("<", cutoff)}, pluck="name", limit=100):
@@ -413,11 +467,14 @@ def sweep() -> None:
 			if row.asked_conversation:
 				frappe.db.set_value(CONV, row.asked_conversation, "status", "Archived", update_modified=False)
 			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- per-record isolation in a batch
+			if row.asked_conversation:
+				drop_session(row.asked_conversation)
 			if cint(row.waiter_gone):
 				post(name, "failed")
 		except Exception:
 			frappe.db.rollback()
 			frappe.log_error(title=f"Agent ask sweep failed: {name}")
+	_drop_leftover_sessions()
 
 
 # --- what the person sees ------------------------------------------------------------------------

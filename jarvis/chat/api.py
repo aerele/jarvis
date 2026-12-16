@@ -89,14 +89,14 @@ def _reject_send_into_armed_conversation(conv_doc) -> None:
 	endpoints, so they are unaffected. Disarming (``skip_confirmation`` -> 0, e.g.
 	when the run ends) reopens the conversation."""
 	if conv_doc and conv_doc.get("skip_confirmation"):
-		from frappe import _
-
 		frappe.throw(
 			_(
 				"This is a macro run - you can watch it, but not chat into it. "
 				"Start a new chat to talk to Jarvis."
 			)
 		)
+	if conv_doc and conv_doc.get("answering_ask"):
+		frappe.throw(_("This chat answered another agent's question and is closed."))
 
 
 # Every attachment (image or not) is stored as a canvas item on the user message
