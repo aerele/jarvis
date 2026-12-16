@@ -2378,7 +2378,6 @@
 						:attachments="composerAttachments"
 						:busy="busy"
 						:disabled="
-							warmupLocked ||
 							holdActive ||
 							booting ||
 							agentLocked ||
@@ -6665,6 +6664,8 @@ const headerSub = computed(() => {
 const canSend = computed(
 	() =>
 		!booting.value &&
+		// New chat still warming: typing is fine, Send waits for the session.
+		!warmupLocked.value &&
 		(input.value.trim().length > 0 || pendingFiles.value.length > 0 || !!armedSkill.value) &&
 		!sending.value &&
 		// A compaction (auto mid-turn, or one we started) must never race a turn
@@ -6943,7 +6944,7 @@ const composerPlaceholder = computed(() =>
 		: booting.value
 		? "Loading conversation…"
 		: warmupLocked.value
-		? "Getting ready…"
+		? "Getting ready… you can start typing"
 		: compacting.value
 		? "Compacting this chat, try again in a moment"
 		: triggerMode.value
@@ -11788,6 +11789,8 @@ function flushHeld() {
 async function send(textArg, resendAck) {
 	// Restoration must choose the destination before a send captures its conversation scope.
 	if (booting.value) return;
+	// Covers Enter too: onKey calls send() directly, past canSend.
+	if (warmupLocked.value) return;
 	// A reply is running and the person typed more: hold it until the reply ends.
 	if (busy.value && typeof textArg !== "string" && !textArg?.retryBubble && canSteer.value) {
 		return holdMessage();
@@ -13368,6 +13371,7 @@ const voiceBusyCount = computed(
 // lies about what it will do reads as broken, which is the one thing this feature's copy is
 // careful about everywhere else.
 const voiceSendBlockReason = computed(() => {
+	if (warmupLocked.value) return "Getting ready. Send unlocks in a few seconds.";
 	if (micState.value === "recording")
 		return "Stop the dictation first. Its words are still coming.";
 	if (voiceBusyCount.value > 0)
