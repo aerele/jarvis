@@ -359,7 +359,7 @@ def ordered(rows) -> list:
 	return sorted(rows or [], key=lambda r: (int(r.get("step_no") or 0), int(r.get("idx") or 0)))
 
 
-def check_steps(rows, *, agent: str, owner: str | None = None) -> None:
+def check_steps(rows, *, agent: str, owner: str | None = None, open_agents: bool = False) -> None:
 	"""Refuse a step list a routine cannot run, with plain sentences: a vague write step
 	(``VagueSteps``, every question at once), an unknown or retired step type, bad params, an
 	input that no earlier step makes, a read or think step after a write, a tool that is not on
@@ -370,7 +370,7 @@ def check_steps(rows, *, agent: str, owner: str | None = None) -> None:
 	rows = ordered(rows)
 	from jarvis.agents import agent_settings
 
-	check_shape(rows, agent_settings.keys_of(agent))
+	check_shape(rows, agent_settings.keys_of(agent), open_agents)
 	level, picked = _agent_level_and_tools(agent)
 	for n, row in enumerate(rows, start=1):
 		missing = [t for t in step_tools(row) if t not in picked]
@@ -387,11 +387,13 @@ def check_steps(rows, *, agent: str, owner: str | None = None) -> None:
 		if row.get("step") == "agent.task":
 			from jarvis.agents.steps import agent_task
 
-			agent_task.check_agent(n, params_of(row), agent, owner)
+			if not (open_agents and not (params_of(row) or {}).get("agent")):
+				agent_task.check_agent(n, params_of(row), agent, owner)
 		if row.get("step") == "agent.ask":
 			from jarvis.agents.steps import agent_ask
 
-			agent_ask.check_agent(n, params_of(row), agent, owner)
+			if not (open_agents and not (params_of(row) or {}).get("agent")):
+				agent_ask.check_agent(n, params_of(row), agent, owner)
 		# Only with an owner (the save and the switch-on): a run's own check (``runner``) has none.
 		if owner and (found := spec(row.get("step"))) is not None and found.writes:
 			_check_link_defaults(n, params_of(row) or {}, owner)
@@ -468,7 +470,7 @@ def _link_rows(wanted: list) -> dict:
 	return out
 
 
-def check_shape(rows, settings=()) -> None:
+def check_shape(rows, settings=(), open_agents: bool = False) -> None:
 	"""Every check of ``check_steps`` that does not depend on the agent: what a routine says,
 	not who runs it. The migration patch uses it to find routines that need a clearer step.
 	``settings``: the keys of the settings the agent declares (``{{settings.x}}`` may name only
@@ -481,6 +483,10 @@ def check_shape(rows, settings=()) -> None:
 		if row.get("step") in RETIRED:
 			frappe.throw(_(RETIRED[row.get("step")]).format(n))
 	asks = vague_steps(rows)
+	if open_agents:
+		# Only the missing agent of an agent step may stay open (a routine made from a template,
+		# saved off); every other question still stands.
+		asks = [a for a in asks if a.get("missing") != "agent"]
 	if asks:
 		raise VagueSteps(asks)
 	outs = {CONTEXT}

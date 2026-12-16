@@ -172,8 +172,8 @@ AGENT_CASES = (
 	(("skills_json",), {"skills_json": '["zz-old-skill"]'}, None),
 	(
 		("stack_pins",),
-		{"stack_pins": [frappe._dict(stack="zz-stack-row", stack_id="site.zz-stack", version="1.2.0", enabled=1)]},
-		{"stacks": [{"id": "site.zz-stack", "version": "1.2.0"}]},
+		{"stack_pins": [frappe._dict(stack="aerele.zz-stack", stack_id="aerele.zz-stack", version="1.2.0", enabled=1)]},
+		{"stacks": [{"id": "aerele.zz-stack", "version": "1.2.0"}]},
 	),
 	(("test_questions",), {"test_questions": '[{"q": "zz-test-question"}]'}, None),
 	(

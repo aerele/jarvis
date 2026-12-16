@@ -289,10 +289,10 @@ class JarvisRoutine(NotRenamable, Document):
 				frappe.throw(_("Step {0} needs a step type.").format(row.idx))
 			row.step = row.step.strip()
 		before = self.get_doc_before_save()
-		if self.flags.get("template_slots_open") and not before and not cint(self.enabled):
-			# A routine made from a template whose agent step has no agent yet: kept off, its steps
-			# are checked when it is switched on (``routine_store.save_routine``).
-			return
+		# A routine made from a template whose agent step has no agent yet is kept off; only that
+		# missing agent is let through, every other step check runs on this first save
+		# (``routine_store.save_routine``, server code only). Switching on checks the agent too.
+		open_agents = bool(self.flags.get("template_slots_open") and not before and not cint(self.enabled))
 		switching_on = cint(self.enabled) and not (before and cint(before.enabled))
 		if (
 			before
@@ -303,7 +303,10 @@ class JarvisRoutine(NotRenamable, Document):
 			self._bind_app_acts(force=False)
 			return
 		step_registry.check_steps(
-			[row.as_dict() for row in self.steps or []], agent=self.agent, owner=self.routine_owner
+			[row.as_dict() for row in self.steps or []],
+			agent=self.agent,
+			owner=self.routine_owner,
+			open_agents=open_agents,
 		)
 		self._bind_app_acts(force=True)
 		self.needs_fix = None

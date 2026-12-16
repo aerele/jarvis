@@ -188,6 +188,23 @@ def slot_rows(slots, candidates: dict[str, dict[str, str]], answers: dict) -> di
 	return out
 
 
+def verify_rows(user: str, slots, rows: dict[str, str | None]) -> dict[str, str | None]:
+	"""The last gate before the rows are written: each filled slot is read again and kept only when
+	the agent exists, is ``user``'s own, is live and fits the slot (a teammate slot: may be asked).
+	Anything else empties the slot, whatever the answer or the earlier lookup said."""
+	wanted = {r for r in rows.values() if r}
+	if not wanted:
+		return rows
+	have = {r.name: r for r in teamwork._owned_rows(user) if r.name in wanted and r.owner == user}
+	team = {s["slot"]: s.get("team") for s in slots or []}
+	out = {}
+	for key, row_name in rows.items():
+		row = have.get(row_name)
+		ok = bool(row) and _live(row) and (not team.get(key) or teamwork.askable(row, user))
+		out[key] = row_name if ok else None
+	return out
+
+
 def team_rows(slots, rows: dict[str, str | None]) -> list[str]:
 	"""The row names for the new agent's Teammates list: each filled teammate slot, once."""
 	return list(dict.fromkeys(rows[s["slot"]] for s in slots or [] if s.get("team") and rows.get(s["slot"])))

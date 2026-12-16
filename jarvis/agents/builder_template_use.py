@@ -894,7 +894,9 @@ class Use:
 			self.problems.append(("", agent_names.taken_message(self.agent_name), False))
 			return
 		self.description = agent.get("description") or ""
-		self.slot_rows = carry.slot_rows(self.slots, self.candidates, self.answers)
+		self.slot_rows = carry.verify_rows(
+			self.user, self.slots, carry.slot_rows(self.slots, self.candidates, self.answers)
+		)
 		self.stack_plan, self.stack_left = carry.stack_plan(
 			self.user, agent.get("stacks"), self.row.origin == store.ORIGIN_AERELE
 		)

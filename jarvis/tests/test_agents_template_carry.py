@@ -13,9 +13,10 @@ from unittest.mock import patch
 
 import frappe
 
-from jarvis.agents import agent_settings, routine_store
+from jarvis.agents import agent_settings, routine_store, runner, step_registry
+from jarvis.agents.steps import agent_task
 from jarvis.agents.site_templates import api, carry, sharing, shipped, store, strip
-from jarvis.agents.stacks import pins
+from jarvis.agents.stacks import aerele, pins
 from jarvis.agents.stacks import store as stack_store
 from jarvis.chat.actions_api import confirm_tool
 from jarvis.tests import test_agents_shipped_templates as shipped_base
@@ -78,15 +79,19 @@ class CarryCase(TemplateSaveCase):
 		self.finish_run(name)
 		return name
 
-	def stack(self, owner: str = OWNER, with_user: str | None = OTHER, **values):
+	def stack(self, owner: str = OWNER, with_user: str | None = None, **values):
+		"""A published site stack. By default shared with the site-wide role (``Jarvis User``), the
+		only kind a template carries; ``with_user`` shares it with that one person instead."""
 		with _as(owner):
 			doc = stack_store.save(owner, {**STACK_VALUES, **values})
 			stack_store.publish(owner, doc.name, "minor")
-		if with_user:
-			with _as(owner):
-				stack_store.set_access(
-					owner, doc.name, "Shared", [{"principal_type": "User", "principal": with_user}]
-				)
+		row = (
+			{"principal_type": "User", "principal": with_user}
+			if with_user
+			else {"principal_type": "Role", "principal": "Jarvis User"}
+		)
+		with _as(owner):
+			stack_store.set_access(owner, doc.name, "Shared", [row])
 		return doc
 
 	def pin(self, stack) -> None:
@@ -249,15 +254,36 @@ class TestInstall(CarryCase):
 
 
 class TestStacks(CarryCase):
-	def test_a_stack_the_installer_cannot_see_is_left_out_and_the_install_goes_on(self):
-		# Catches: a private stack reaching another person, or a missing stack failing the install.
-		stack = self.stack(with_user=None)
+	def test_a_stack_the_installer_cannot_use_is_left_out_and_the_install_goes_on(self):
+		# Catches: a stack that is gone by install time reaching the new agent, or failing the install.
+		stack = self.stack()
 		self.pin(stack)
 		row = self.saved_template()
+		frappe.db.set_value("Jarvis Agent Stack", stack.name, "status", "Draft")
 		out = self.make_as_other(row)
 		agent, _routines = self.made()
 		self.assertEqual(pins.pins_by_agent([agent.name]), {})
 		self.assertTrue(any("stack(s) of the template were left out" in n for n in out["data"]["notes"]))
+
+	def test_a_private_stack_pin_never_enters_the_template(self):
+		# Catches: a private site stack's id or name showing to everyone the template is shared with.
+		stack = self.stack(with_user=OTHER)
+		self.pin(stack)
+		row = self.saved_template()
+		snapshot = json.loads(row.snapshot_json)
+		self.assertNotIn("stacks", snapshot["agent"])
+		self.assertIn("1 private stack(s) left out", row.stripped_json)
+		with _as(OTHER):
+			shown = json.dumps(api.get_template(row.name))
+		for private in (stack.stack_id, stack.name, "Collections tone"):
+			self.assertNotIn(private, row.snapshot_json + shown)
+
+	def test_a_site_wide_stack_pin_travels(self):
+		# Catches: the site-wide rule dropping every site stack.
+		stack = self.stack()
+		self.pin(stack)
+		row = self.saved_template()
+		self.assertEqual(json.loads(row.snapshot_json)["agent"]["stacks"], [{"id": stack.stack_id, "version": "1.0.0"}])
 
 	def test_a_version_that_is_gone_takes_the_newest_compatible_one(self):
 		# Catches: a carried version that no longer exists failing, or an incompatible one being pinned.
@@ -357,3 +383,106 @@ class TestStripSlots(CarryCase):
 		for key in keys:
 			self.assertRegex(key, strip.SLOT_KEY_RE.pattern)
 			self.assertNotEqual(key, strip.SLOT_SELF)
+
+
+AERELE_FOLDER = "/home/kavin/jarvis/work/agent-content/jarvis-agent-stacks"
+
+
+class TestAereleStackCarry(CarryCase):
+	def test_an_aerele_pin_travels_and_is_pinned_again_for_another_person(self):
+		# Catches: the main path (Aerele folder stack -> template -> installer) losing the pin, its
+		# skills or its settings.
+		aerele._scan.cache_clear()
+		self.addCleanup(aerele._scan.cache_clear)
+		self._start(patch.dict(frappe.conf, {"jarvis_agent_stacks_path": AERELE_FOLDER}))
+		self.assertIn("aerele.receivables", aerele.available())
+		self.pin(frappe._dict(name="aerele.receivables"))
+		row = self.saved_template()
+		self.assertEqual(
+			json.loads(row.snapshot_json)["agent"]["stacks"], [{"id": "aerele.receivables", "version": "1.0.0"}]
+		)
+		self.make_as_other(row)
+		agent, _routines = self.made()
+		[pin] = pins.pins_by_agent([agent.name])[agent.name]
+		self.assertEqual((pin.stack_id, pin.version), ("aerele.receivables", "1.0.0"))
+		with _as(OTHER):
+			[view] = pins.view(agent.name, OTHER)
+		slugs = [x["slug"] for x in view["skills"]]
+		self.assertTrue(slugs)
+		self.assertTrue(all(x.startswith("stk-aerelereceivables-") for x in slugs), slugs)
+		self.assertIn("remind_above", {x["key"] for x in agent_settings.declared(agent.name)})
+
+
+class TestOpenAgentChecks(CarryCase):
+	def open_routine(self) -> str:
+		row = self.saved_template()
+		self.make_agent(OTHER, agent_name="Other reader", enabled=1)
+		self.make_as_other(row, slot_answer=carry.NO_ONE)
+		_agent, [routine] = self.made()
+		return routine.name
+
+	def test_an_empty_agent_stays_refused_everywhere_but_the_first_save_off(self):
+		# Catches: the template's open agent leaking into a normal save, a run, Try it, a retry or any start.
+		name = self.open_routine()
+		agent = frappe.db.get_value(ROUTINE, name, "agent")
+		rows = [
+			_step(1, "agent.task", {"agent": "", "task": TASK_TEXT}, "t"),
+			dict(NOTIFY_STEP, step_no=2),
+		]
+		with self.assertRaises(frappe.ValidationError), _as(OTHER):
+			routine_store.save_routine({"agent": agent, "title": "Plain", "steps": rows}, owner=OTHER)
+		for trigger in ("manual", "schedule", "document_event", "dry_run"):
+			with self.subTest(trigger=trigger):
+				try:
+					run = runner.start(name, trigger=trigger, run_user=OTHER)
+					runner.execute(run)
+				except (frappe.ValidationError, frappe.PermissionError, step_registry.VagueSteps):
+					continue
+				status = frappe.db.get_value("Jarvis Routine Run", run, "status")
+				self.assertNotEqual(status, "completed")
+				try:
+					again = runner.retry(run, OTHER)
+					runner.execute(again)
+				except (frappe.ValidationError, frappe.PermissionError, step_registry.VagueSteps):
+					continue
+				self.assertNotEqual(frappe.db.get_value("Jarvis Routine Run", again, "status"), "completed")
+		with self.assertRaises(frappe.ValidationError), _as(OTHER):
+			routine_store.set_enabled(name, True, owner=OTHER)
+
+	def test_only_the_missing_agent_is_let_through(self):
+		# Catches: the open-agent flag skipping any other check (the question, or whose agent it is).
+		stranger = self.make_agent(OWNER, agent_name="Someone else's", enabled=1)
+		no_question = [_step(1, "agent.ask", {"agent": "", "question": ""}, "q"), dict(NOTIFY_STEP, step_no=2)]
+		with self.assertRaises(step_registry.VagueSteps):
+			step_registry.check_steps(no_question, agent=self.agent.name, owner=OTHER, open_agents=True)
+		foreign = [
+			_step(1, "agent.task", {"agent": stranger.name, "task": TASK_TEXT}, "t"),
+			dict(NOTIFY_STEP, step_no=2),
+		]
+		with self.assertRaises(frappe.ValidationError):
+			step_registry.check_steps(foreign, agent=self.agent.name, owner=OTHER, open_agents=True)
+
+	def test_a_draft_agent_is_named_only_by_its_own_routine(self):
+		# Catches: the draft allowance letting a routine hand a task to any other draft, or a run on one.
+		draft = self.make_agent(OWNER, agent_name="Draft one", enabled=1, is_draft=1)
+		params = {"agent": draft.name, "task": TASK_TEXT}
+		self.assertIsNone(agent_task.refusal(params, OWNER, "", draft.name))
+		self.assertIn("still a draft", agent_task.refusal(params, OWNER, "", self.agent.name))
+		self.assertIn("still a draft", agent_task.refusal(params, OWNER))  # a run names no asker
+
+
+class TestForgedSlotAnswer(CarryCase):
+	def test_an_answer_naming_another_persons_agent_leaves_the_slot_empty(self):
+		# Catches: a forged slot answer putting someone else's agent on the new agent's team.
+		row = self.saved_template()
+		self.make_agent(OTHER, agent_name="Other reader", enabled=1)
+		slots = json.loads(row.snapshot_json)["agent"]["teammates"]
+		victim = self.helper.name  # OWNER's, enabled, may be asked
+		forged = {slots[0]["slot"]: {"Forged": victim}}
+		with patch.object(carry, "slot_agents", return_value=forged):
+			self.make_as_other(row, slot_answer="Forged")
+		agent, [routine] = self.made()
+		self.assertFalse(agent.teammates_json)
+		self.assertNotIn(victim, json.dumps(self.step_params(routine.name, 2)))
+		self.assertEqual(routine.enabled, 0)
+		self.assertIn("needs one of your agents", routine.needs_fix)

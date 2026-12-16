@@ -81,6 +81,7 @@ SLOT_REF_RE = re.compile(r"^slot:([a-z][a-z0-9_]{0,29})$")
 # The steps whose ``agent`` setting names one of the person's agents (a row name on a site).
 AGENT_STEPS = ("agent.task", "agent.ask")
 MAX_STACKS = 6
+PRIVATE_STACKS_LEFT_OUT = "{count} private stack(s) left out: only stacks everyone can use travel with a template."
 
 # --------------------------------------------------------------------------- #
 # the strip table (design 3c), one tuple per row
@@ -544,7 +545,7 @@ def strip_agent(doc, out: Built) -> tuple[dict, list[dict]]:
 			elif name == "connector_actions":
 				agent["connector_actions"] = _connector_actions(doc)
 			elif name == "stack_pins":
-				stacks = _stacks(doc)
+				stacks = _stacks(doc, out)
 				if stacks:
 					agent["stacks"] = stacks
 			elif name == "teammates_json":
@@ -990,17 +991,50 @@ def _strip_line(rule: Rule, row, out: Built, **words) -> None:
 		out.stripped.append(rule.line.format(**{k: v or "" for k, v in words.items()}))
 
 
-def _stacks(doc) -> list[dict]:
+def _stacks(doc, out: Built) -> list[dict]:
 	"""The agent's switched-on stack pins as ``{id, version}`` (the stack's id and the version it
-	is pinned at; never a row name), in pin order."""
-	out = []
+	is pinned at; never a row name), in pin order. A template can be read by everyone it is shared
+	with, so a pin travels only when every possible reader may use that stack: an Aerele stack, or a
+	site stack published site-wide. A private or narrowly shared site stack is left out with a count
+	only (its id and name would show to people who cannot see the stack)."""
+	found, private = [], 0
 	for pin in doc.get("stack_pins") or []:
 		stack_id, version = pin.get("stack_id"), pin.get("version")
 		if pin.get("enabled") in (0, "0", False) or not model.split_id(stack_id) or not semver.is_version(version):
 			continue
-		if stack_id not in [p["id"] for p in out]:
-			out.append({"id": stack_id, "version": version})
-	return out[:MAX_STACKS]
+		if stack_id in [p["id"] for p in found]:
+			continue
+		if not _readable_by_all(stack_id):
+			private += 1
+			continue
+		found.append({"id": stack_id, "version": version})
+	if private:
+		out.stripped.append(PRIVATE_STACKS_LEFT_OUT.format(count=private))
+	return found[:MAX_STACKS]
+
+
+def _readable_by_all(stack_id: str) -> bool:
+	"""True for an Aerele stack, or a published site stack shared with a site-wide role (the same set
+	a template needs a Jarvis admin to share with, ``sharing.SITE_WIDE_ROLES``)."""
+	from jarvis.agents.site_templates import sharing as template_sharing
+	from jarvis.agents.stacks import aerele
+	from jarvis.agents.stacks import sharing as stack_sharing
+
+	if aerele.is_id(stack_id):
+		return True
+	# system context: the stack row and its access list are read for their sharing only; nothing of
+	# the stack but this yes or no leaves here.
+	row = frappe.db.get_value(
+		stack_sharing.STACK, {"stack_id": stack_id}, ["name", "visibility", "status", "latest_version"], as_dict=True
+	)
+	if not row or row.status != stack_sharing.PUBLISHED or not row.latest_version or row.visibility != stack_sharing.SHARED:
+		return False
+	principals = frappe.get_all(
+		stack_sharing.ACCESS,
+		filters={"parent": row.name, "parenttype": stack_sharing.STACK, "parentfield": "access"},
+		fields=["principal_type", "principal"],
+	)
+	return any(template_sharing.is_site_wide(p.principal_type, p.principal) for p in principals)
 
 
 def _custom_tools(doc) -> list[str] | None:
