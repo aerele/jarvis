@@ -259,52 +259,6 @@ const onFocusIn = (event) => scrollFocusedIntoView(event.target);
 	background: var(--card);
 	color: var(--ink9);
 }
-.jv-dsheet-head {
-	flex: none;
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	padding: 6px 6px 6px 16px;
-	border-bottom: 1px solid var(--border);
-}
-.jv-dsheet-titles {
-	flex: 1;
-	min-width: 0;
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 4px 10px;
-}
-.jv-dsheet-title {
-	margin: 0;
-	font-size: 16px;
-	font-weight: 600;
-	color: var(--ink9);
-	overflow-wrap: anywhere;
-}
-.jv-dsheet-badge {
-	flex: none;
-	padding: 2px 8px;
-	border: 1px solid var(--amber-bd);
-	border-radius: 999px;
-	background: var(--amber-bg);
-	color: var(--amber);
-	font-size: 11px;
-	font-weight: 650;
-	letter-spacing: 0.04em;
-}
-.jv-dsheet-close {
-	flex: none;
-	display: grid;
-	place-items: center;
-	width: 44px;
-	height: 44px;
-	border: 0;
-	border-radius: 12px;
-	background: none;
-	color: var(--ink7);
-	cursor: pointer;
-}
 /* The form's body scrolls inside the sheet; the header and the footer stay. */
 .jv-dsheet-body {
 	flex: 1;

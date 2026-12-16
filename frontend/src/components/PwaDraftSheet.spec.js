@@ -1603,3 +1603,23 @@ describe("Preview of a draft card on the phone", () => {
 		expect(t.ui.error("t1")).toBe("Could not load this draft. Try again.");
 	});
 });
+
+describe("the phone sheet is the shared panel, not a second one", () => {
+	// Break: the phone grows its own draft markup again (two panels to keep in step), or the phone's
+	// Tailwind stops scanning the frappe-ui parts the shared panel draws with (unstyled buttons).
+	it("DraftSheet mounts the shared DraftReviewPanel and DraftEditForm; the PWA Tailwind scans them", async () => {
+		const fs = await import("node:fs");
+		const path = await import("node:path");
+		const sheet = fs.readFileSync(
+			path.resolve(__dirname, "../../../pwa/src/components/DraftSheet.vue"),
+			"utf8"
+		);
+		expect(sheet).toMatch(/@shared\/components\/chat\/DraftReviewPanel\.vue/);
+		expect(sheet).toMatch(/@shared\/components\/chat\/DraftEditForm\.vue/);
+		expect(sheet).toMatch(/<DraftReviewPanel/);
+		expect(sheet).not.toMatch(/text-transform\s*:\s*uppercase/);
+		const tw = fs.readFileSync(path.resolve(__dirname, "../../../pwa/tailwind.config.js"), "utf8");
+		expect(tw).toContain("frappeUIContentGlobs");
+		expect(tw).toContain("components/chat/DraftReviewPanel.vue");
+	});
+});
