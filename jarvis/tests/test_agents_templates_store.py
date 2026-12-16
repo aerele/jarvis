@@ -79,6 +79,9 @@ def _row(**values) -> frappe._dict:
 		files_enabled=1,
 		web_enabled=1,
 		money_cap=0,
+		teammates_mode="Only these",
+		teammates_json="",
+		can_be_asked=1,
 		enabled=1,
 		is_draft=0,
 		agent_id="agent-u-0123456789",
@@ -159,6 +162,11 @@ AGENT_CASES = (
 	(("apps",), {"apps": [frappe._dict(app_key="gmail", added_by="zz-added-by")]}, {"apps": ["gmail"]}),
 	(("apps_enabled",), {"apps_enabled": 1}, None),
 	(("email_enabled",), {"email_enabled": 1}, None),
+	(
+		("teammates_mode", "teammates_json", "can_be_asked"),
+		{"teammates_mode": "Any agent I can use", "teammates_json": '["zz-agent-row"]', "can_be_asked": 0},
+		None,
+	),
 	(("connector_actions",), "connector", None),  # its own test: needs a connector row
 	(("money_cap",), {"money_cap": 50000}, {"money_cap": 50000.0}),
 	(("own_skills",), "skills", None),  # its own test: skills go to the top level

@@ -21,6 +21,7 @@ The runtime sync is ``user_agent_sync``; the schedule is ``user_agent_scheduler`
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
 import secrets
 import time
@@ -96,6 +97,15 @@ BUILDER_TOOLS = AGENT_BUILDER_TOOLS + ROUTINE_TOOLS
 # Amendments 24: every agent reads and changes its own settings from its own web chat. Never
 # picked, never stored in ``tools_json``; a reserved block like the memory pair.
 SETTINGS_TOOLS = ("my_settings",)
+# Teamwork (base design 6a, M-113): ``ask_agent`` lets an agent ask another agent the person may
+# use. Never picked, never stored in ``tools_json``: a reserved block that follows the agent's
+# Teammates setting (``teamwork_on``). Web chat only; ``jarvis.agents.teamwork`` enforces the rest.
+TEAM_TOOLS = ("ask_agent",)
+TEAMMATES_ONLY = "Only these"
+TEAMMATES_ANY = "Any agent I can use"
+TEAMMATES_NONE = "None"
+TEAMMATES_MODES = {"only": TEAMMATES_ONLY, "any": TEAMMATES_ANY, "none": TEAMMATES_NONE}
+MAX_TEAMMATES = 20
 # BASE-11 (M-120, base design 6b "Task goals", wave 15): the runtime's own goal tools, in the self
 # group of an agent on the claude-cli runtime only (``goal_tools``, ``goals_runtime_ok``). They are
 # NOT Jarvis tools: never prefixed, never in ``effective_tools`` (so never in ``tool_refusal`` or a
@@ -513,7 +523,7 @@ def ability_tools(row) -> list[str]:
 def custom_picks(row) -> list[str]:
 	"""A Custom agent's picked tools, without the ones that follow a switch of their own
 	(the memory pair, the agent builders and the routine tools)."""
-	skip = MEMORY_TOOLS + AGENT_BUILDER_TOOLS + ROUTINE_TOOLS + SETTINGS_TOOLS
+	skip = MEMORY_TOOLS + AGENT_BUILDER_TOOLS + ROUTINE_TOOLS + SETTINGS_TOOLS + TEAM_TOOLS
 	return [t for t in picked_tools(row.get("tools_json")) if t not in skip]
 
 
@@ -527,11 +537,57 @@ def effective_tools(row) -> list[str]:
 	to switch it on in that case, ``computer_fits``)."""
 	picked = ability_tools(row)
 	memory = list(MEMORY_TOOLS) if cint(row.get("memory_enabled")) else []
-	reserved = memory + list(SETTINGS_TOOLS)
+	team = list(TEAM_TOOLS) if teamwork_on(row) else []
+	reserved = memory + list(SETTINGS_TOOLS) + team
 	base = picked[: MAX_TOOLS - len(reserved)]
 	if computer_on(row) and len(base) + len(COMPUTER_TOOLS) + len(reserved) <= MAX_TOOLS:
 		base = base + list(COMPUTER_TOOLS)
-	return base + list(SETTINGS_TOOLS) + memory
+	return base + list(SETTINGS_TOOLS) + team + memory
+
+
+def teammates_mode(row) -> str:
+	"""The agent's Teammates setting: ``TEAMMATES_ONLY`` (the default, also for a row read
+	without the field), ``TEAMMATES_ANY`` or ``TEAMMATES_NONE``. Anything else reads as None
+	(fail closed)."""
+	value = row.get("teammates_mode") if row is not None else None
+	if not value:
+		return TEAMMATES_ONLY
+	return value if value in (TEAMMATES_ONLY, TEAMMATES_ANY, TEAMMATES_NONE) else TEAMMATES_NONE
+
+
+def teammate_names(row) -> list[str]:
+	"""The agent row names on the Teammates list (``teammates_json``), clean: strings only,
+	no repeat, at most ``MAX_TEAMMATES``. A bad value reads as an empty list."""
+	raw = row.get("teammates_json") if row is not None else None
+	if isinstance(raw, str):
+		try:
+			raw = json.loads(raw)
+		except ValueError:
+			return []
+	if not isinstance(raw, list):
+		return []
+	names = []
+	for item in raw:
+		if isinstance(item, str) and item and item not in names:
+			names.append(item)
+	return names[:MAX_TEAMMATES]
+
+
+def teamwork_on(row) -> bool:
+	"""Whether the agent gets ``ask_agent``: Teammates is not None, the site switch is on, and
+	there is someone it may ask (any agent the person may use, or a non-empty list). Root
+	Jarvis is not an ask target in this build, so an empty list leaves the tool off, and the
+	``teamwork`` base skill with it."""
+	mode = teammates_mode(row)
+	if mode == TEAMMATES_NONE or not is_enabled():
+		return False
+	return mode == TEAMMATES_ANY or bool(teammate_names(row))
+
+
+def team_fields() -> list[str]:
+	"""The teamwork columns to read, once the site has them (a bench on this code before its
+	migrate reads none, so every agent reads as "Only these" with no list: no ask tool)."""
+	return [f for f in ("teammates_mode", "teammates_json", "can_be_asked") if frappe.db.has_column(DOCTYPE, f)]
 
 
 def addon_fields() -> list[str]:
@@ -1056,6 +1112,12 @@ def refuse_send(conv_doc, *, count: bool = False):
 	return None
 
 
+def _teamwork():
+	from jarvis.agents import teamwork
+
+	return teamwork
+
+
 def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 	"""The ``call_tool`` limiter. None for any key that is not a user agent's (one
 	string check, no query). For a user agent key (web chat or channel): a refusal
@@ -1098,6 +1160,7 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 			"ability_level",
 			"computer",
 			*_web_field(),
+			*team_fields(),
 		],
 		as_dict=True,
 	)
@@ -1109,8 +1172,13 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		return "This agent belongs to someone else, so it cannot act for this user."
 	if not cint(row.enabled):
 		return "This agent is switched off, so it cannot use tools. Its owner can turn it on."
+	if web and (refusal := _teamwork().read_only_refusal(key, normalize_tool(tool))):
+		# Teamwork (T1, T5): the chat an asked agent answers in only reads, and never asks onward.
+		return refusal
 	if normalize_tool(tool) in AGENT_BUILDER_TOOLS:
 		return "An agent cannot build or change agents. Ask in the main Jarvis chat instead."
+	if normalize_tool(tool) in TEAM_TOOLS and not web:
+		return _teamwork().NOT_HERE
 	# The agent's own routines and settings: its web chat and a linked person's own Telegram chat
 	# (private, or their own turn in a group; owner, 2026-12-02). Their scope checks the person.
 	own_chat = (

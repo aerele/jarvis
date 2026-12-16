@@ -39,6 +39,9 @@
   "web_enabled",
   "email_enabled",
   "money_cap",
+  "teammates_mode",
+  "teammates_json",
+  "can_be_asked",
   "template_id",
   "template_version",
   "telegram_section",
@@ -313,6 +316,27 @@
    "default": "0",
    "non_negative": 1,
    "description": "BASE-6: an amount in the company's currency. A change whose amount (grand total, else paid amount, in the company's currency) is above this always waits for the owner's answer, even in a routine that runs by itself. A change whose amount cannot be read that way (another currency with no company total, or a submittable record with a different total) also waits. 0 = off."
+  },
+  {
+   "fieldname": "teammates_mode",
+   "fieldtype": "Select",
+   "label": "Teammates",
+   "options": "Only these\nAny agent I can use\nNone",
+   "default": "Only these",
+   "description": "Which agents this agent may ask (answer only, shown to the person). Only these: the list below. Any agent I can use: any agent the person chatting may use. None: it asks nobody."
+  },
+  {
+   "fieldname": "teammates_json",
+   "fieldtype": "JSON",
+   "label": "Teammates list",
+   "description": "JSON list of the row names of the agents this agent may ask while Teammates is Only these. At most 20. Checked again on every ask."
+  },
+  {
+   "fieldname": "can_be_asked",
+   "fieldtype": "Check",
+   "label": "Can be asked by other agents",
+   "default": "1",
+   "description": "On: other agents the person can use may ask this agent a question; it answers read only. Off: every teammate link to this agent stops."
   },
   {
    "fieldname": "template_id",

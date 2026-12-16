@@ -310,6 +310,8 @@ scheduler_events = {
 			"jarvis.agents.trigger_pending.drain",
 		],
 		"*/5 * * * *": [
+			# Teamwork: an ask no agent answered within 15 minutes is closed as failed.
+			"jarvis.agents.teamwork.sweep",
 			# Telegram change cards past their 10 minutes: closed, message edited (Amendments 26).
 			"jarvis.agents.telegram_cards.expire_cards",
 			# Telegram group ask cards past their 10 minutes: closed, one line in the group (Amendments 29).

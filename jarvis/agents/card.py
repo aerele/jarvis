@@ -255,6 +255,11 @@ def _build(row, user: str, extras: dict) -> dict:
 			# the web, and whether this agent can also search (else it only reads pages).
 			"web_enabled": _web_switch(row),
 			"money_cap": flt(row.get("money_cap")) if is_owner else 0,
+			# Teamwork (base design 6a), the owner's only: the Teammates mode as stored, its list of
+			# agent row names, and whether other agents may ask this one.
+			"teammates_mode": user_agents.teammates_mode(row) if is_owner else None,
+			"teammates": user_agents.teammate_names(row) if is_owner else [],
+			"can_be_asked": bool(cint(row.get("can_be_asked", 1))) if is_owner else None,
 			# W70: the owner's only. False when no outgoing email account can send for them, so
 			# the settings can say so in plain words; None for anyone else.
 			"email_ready": extras["email_ready"] if is_owner else None,
@@ -283,6 +288,7 @@ _ADDON_LINES = (
 	("Use your connected apps", tuple(sorted(user_agents._CONNECTOR_TOOLS))),
 	("Read uploaded files and make Excel and PDF files", user_agents.FILES_TOOLS),
 	("Send emails from your own email account, each one after you say yes", user_agents.EMAIL_TOOLS),
+	("Ask other agents a question; they only read and answer", user_agents.TEAM_TOOLS),
 )
 
 

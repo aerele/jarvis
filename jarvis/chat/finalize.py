@@ -131,6 +131,7 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 		shared_binding=shared_binding,
 	)
 
+	_ask_settled(conversation, errored, turn.get("assistant_message"))
 	if not errored:
 		_routine_done(conversation)
 
@@ -176,6 +177,18 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist claim before publish
 				published = _publish_enriched(run_id, conversation, owner, assistant_message)
 	return {"ok": True, "ran": ran, "done": done, "published": published, "state": state}
+
+
+def _ask_settled(conversation: str, errored: bool, message: str | None) -> None:
+	"""The turn of a chat an agent answers another agent's question in (teamwork) ended: record the
+	answer. One indexed read for any other chat; never raises."""
+	try:
+		from jarvis.agents import teamwork
+
+		if teamwork.is_answering(conversation):
+			teamwork.settled(conversation, errored, message)
+	except Exception:
+		frappe.log_error(title="finalize.ask_settled")
 
 
 def _routine_done(conversation: str) -> None:

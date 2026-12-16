@@ -65,6 +65,10 @@ UPDATE_KEYS = frozenset(
 		"web_enabled",
 		"email_enabled",
 		"money_cap",
+		# Teamwork (base design 6a): who this agent may ask, and whether others may ask it.
+		"teammates_mode",
+		"teammates_json",
+		"can_be_asked",
 		"telegram_enabled",
 		"telegram_bot_token",
 		"telegram_groups",
@@ -602,6 +606,8 @@ def _apply(doc, key: str, value) -> None:
 	elif key == "money_cap":
 		# BASE-6: 0 switches the cap off; a negative or non-number value is refused.
 		doc.money_cap = _money_cap(value)
+	elif key == "teammates_json":
+		doc.teammates_json = json.dumps(_as_list(value, "teammates_json")) if value else None
 	elif key == "computer_sites":
 		doc.computer_sites = "\n".join(str(v) for v in value) if isinstance(value, list | tuple) else value
 	elif key == "connector_actions":
@@ -619,6 +625,7 @@ def _apply(doc, key: str, value) -> None:
 		"computer_ask_first",
 		"computer_in_routines",
 		"web_enabled",
+		"can_be_asked",
 		*user_agents.ADDON_DEFAULTS,
 	):
 		doc.set(key, cint(value))

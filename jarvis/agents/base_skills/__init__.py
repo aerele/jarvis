@@ -9,8 +9,8 @@ fleet writes its own front matter.
 Gating rule (base design section 6, "a skill follows its tools"): an agent gets a skill only
 when every tool in its ``tools`` line is in the agent's effective tool list. So a skill never
 tells an agent to use a tool it lacks: a narrowed or Custom agent simply does not get it, and
-``teamwork`` waits for ``ask_agent`` (BASE-12). The tests scan every body for tool names and
-check each one is declared.
+``teamwork`` comes with ``ask_agent`` (BASE-12), which an agent has while its Teammates setting
+names someone to ask. The tests scan every body for tool names and check each one is declared.
 
 The site switch ``jarvis_agent_base_skills`` in site config turns delivery off without a
 deploy (default on). This module imports no Frappe at load, so the files can be checked

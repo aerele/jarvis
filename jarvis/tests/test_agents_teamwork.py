@@ -1,0 +1,321 @@
+"""Agents asking agents (teamwork, base design 6a): the app enforces every rule, not the skill text.
+
+No model runs: the answering turn is a fake ``_enqueue_turn`` that, when a test wants an answer,
+settles the answering chat the way the turn's finalize does.
+"""
+
+from __future__ import annotations
+
+import json
+from unittest.mock import patch
+
+import frappe
+
+from jarvis.agents import base_skills, door, teamwork
+from jarvis.chat import user_agents
+from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
+from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
+from jarvis.tools import _agent_run_ctx
+
+ASK = "Jarvis Agent Ask"
+CONV = "Jarvis Conversation"
+MSG = "Jarvis Chat Message"
+ONLY, ANY, NONE = (user_agents.TEAMMATES_ONLY, user_agents.TEAMMATES_ANY, user_agents.TEAMMATES_NONE)
+
+
+class TeamCase(UserAgentCase):
+	def setUp(self):
+		# A test here commits (the ask commits before it queues the turn): a new snapshot, so the
+		# next test does not meet a Singles row the last one changed (error 1020).
+		frappe.db.rollback()
+		super().setUp()
+		self._start(patch("jarvis.chat.user_agent_scheduler.entitlement_code", return_value=None))
+		self._start(patch.object(teamwork, "WAIT_SECONDS", 0))
+		self.answer = "320 in stock, 250 planned by 18 Dec."
+		self.enqueue = self._start(patch("jarvis.chat.api._enqueue_turn", side_effect=self._turn))
+		self.settle_with = self.answer  # None: the answer does not come in time
+		frappe.db.delete(ASK)
+		self.addCleanup(self._clean)
+
+	def _clean(self):
+		frappe.set_user("Administrator")
+		_agent_run_ctx.clear_session_key()
+		frappe.db.delete(ASK)
+
+	def _turn(self, conversation, prompt, **kw):
+		"""The asked agent's turn: settle its chat with an answer, or leave it open."""
+		if self.settle_with is not None:
+			frappe.get_doc(
+				{"doctype": MSG, "conversation": conversation, "seq": 1, "role": "assistant", "content": self.settle_with}
+			).insert(ignore_permissions=True)
+			teamwork.settled(conversation, False, None)
+		return {"run_id": "run-1"}
+
+	def agents(self, mode=ONLY, listed=True, **asker):
+		"""An asking agent (owner OWNER) and its teammate (owner OWNER, description set)."""
+		self.mate = self.make_agent(agent_name="Manufacturing", description="Stock and production plans")
+		values = {"teammates_mode": mode, **asker}
+		if listed:
+			values["teammates_json"] = json.dumps([self.mate.name])
+		self.asker = self.make_agent(agent_name="Sales", **values)
+		for row in (self.mate, self.asker):
+			keys = [door.budget_key(row.name, u) for u in (OWNER, OTHER)]
+			frappe.cache.delete(*keys)
+			self.addCleanup(frappe.cache.delete, *keys)
+
+	def chat_of(self, agent, user=OWNER):
+		"""A person's own chat with ``agent`` and its session key."""
+		with _as(user):
+			conversation = user_agents.open_conversation(frappe._dict(agent))
+		return conversation, frappe.db.get_value(CONV, conversation, "session_key")
+
+	def ask(self, agent_ref=None, question="Stock of Widget A by 20 Dec?", *, user=OWNER, key=None):
+		conversation, own_key = self.chat_of(self.asker, user)
+		self.asking_chat = conversation
+		frappe.set_user(user)
+		_agent_run_ctx.set_session_key(key or own_key)
+		return teamwork.ask_agent(agent_ref or self.mate.name, question)
+
+	def lines(self, conversation):
+		return frappe.get_all(
+			MSG, filters={"conversation": conversation, "ref_doctype": ASK}, fields=["content", "ref_name"], order_by="seq"
+		)
+
+
+class TestAskAgent(TeamCase):
+	def test_a_listed_teammate_answers_and_the_answer_comes_back(self):
+		"""The whole path: gates, a one-turn chat for the asked agent as the same person, its answer."""
+		self.agents()
+		out = self.ask()
+		self.assertEqual(out["answer"], self.answer)
+		self.assertEqual(out["answered_by"], "Manufacturing")
+		ask = frappe.get_doc(ASK, {"asked_agent": self.mate.name})
+		self.assertEqual((ask.person, ask.asker_agent, ask.status), (OWNER, self.asker.name, "Answered"))
+		self.assertEqual(frappe.db.get_value(CONV, ask.asked_conversation, "user_agent"), self.mate.agent_id)
+		self.assertEqual(door.runs_today(self.mate.name, OWNER), 1, "the ask counts as a normal turn")
+
+	def test_the_person_sees_who_was_asked_what_and_the_answer(self):
+		"""A hidden ask is the break: the asking chat gets a line naming the agent and the question,
+		then one naming the agent that answered, even when the answer came back inside the tool call."""
+		self.agents()
+		self.ask()
+		lines = [m.content for m in self.lines(self.asking_chat)]
+		self.assertEqual(
+			lines,
+			[
+				"Asking Manufacturing: Stock of Widget A by 20 Dec?",
+				f"Manufacturing answered: {self.answer}",
+			],
+		)
+
+	def test_a_late_answer_lands_once_in_the_asking_chat_with_a_note_for_the_agent(self):
+		self.agents()
+		self.settle_with = None
+		out = self.ask()
+		self.assertIn("has not answered yet", out["note"])
+		ask = frappe.get_doc(ASK, {"asked_agent": self.mate.name})
+		self.assertEqual(ask.waiter_gone, 1)
+		frappe.get_doc(
+			{"doctype": MSG, "conversation": ask.asked_conversation, "seq": 1, "role": "assistant", "content": "Late answer."}
+		).insert(ignore_permissions=True)
+		teamwork.settled(ask.asked_conversation, False, None)
+		teamwork.settled(ask.asked_conversation, False, None)  # a repeated finalize must not post twice
+		answers = [m for m in self.lines(self.asking_chat) if m.ref_name.endswith(":answer")]
+		self.assertEqual([m.content for m in answers], ["Manufacturing answered: Late answer."])
+		notes = frappe.db.get_value(CONV, self.asking_chat, "pending_agent_notes")
+		self.assertIn("Late answer.", notes)
+
+	def test_an_errored_answer_is_a_failed_ask_not_an_answer(self):
+		self.agents()
+		self.settle_with = None
+		self.ask()
+		ask = frappe.get_doc(ASK, {"asked_agent": self.mate.name})
+		teamwork.settled(ask.asked_conversation, True, None)
+		self.assertEqual(frappe.db.get_value(ASK, ask.name, "status"), "Failed")
+		self.assertTrue([m for m in self.lines(self.asking_chat) if m.ref_name.endswith(":failed")])
+
+	def test_with_no_agent_it_lists_who_may_be_asked_with_a_good_at_line(self):
+		self.agents()
+		other = self.make_agent(agent_name="Finance", description="Cash and payments")
+		conversation, key = self.chat_of(self.asker)
+		frappe.set_user(OWNER)
+		_agent_run_ctx.set_session_key(key)
+		listed = teamwork.ask_agent()["agents"]
+		self.assertEqual([(a["name"], a["good_at"]) for a in listed], [("Manufacturing", "Stock and production plans")])
+		self.assertNotIn(other.name, [a["agent"] for a in listed], "Only these: unlisted agents stay out")
+
+	def test_any_agent_i_can_use_reaches_shared_agents_and_not_private_ones(self):
+		"""The same-person rule: another person's private agent is never askable, a shared one is."""
+		self.agents(mode=ANY, listed=False)
+		private = self.make_agent(OTHER, agent_name="Hidden")
+		shared = self.make_agent(
+			OTHER,
+			agent_name="Shared one",
+			visibility="Shared",
+			access=[{"principal_type": "User", "principal": OWNER}],
+		)
+		_c, key = self.chat_of(self.asker)
+		frappe.set_user(OWNER)
+		_agent_run_ctx.set_session_key(key)
+		names = {a["agent"] for a in teamwork.ask_agent()["agents"]}
+		self.assertIn(shared.name, names)
+		self.assertNotIn(private.name, names)
+		with self.assertRaises(PermissionDeniedError):
+			teamwork.ask_agent(private.name, "Hello?")
+
+	def test_a_teammate_with_can_be_asked_off_refuses(self):
+		self.agents()
+		frappe.db.set_value(DOCTYPE, self.mate.name, "can_be_asked", 0)
+		with self.assertRaises(PermissionDeniedError):
+			self.ask()
+		self.assertFalse(frappe.db.exists(ASK, {"asked_agent": self.mate.name}))
+
+	def test_mode_none_refuses_every_ask(self):
+		self.agents(mode=NONE)
+		with self.assertRaises(PermissionDeniedError) as raised:
+			self.ask()
+		self.assertIn("may not ask other agents", str(raised.exception))
+		self.enqueue.assert_not_called()
+
+	def test_an_agent_not_in_the_list_is_refused_with_the_same_sentence_as_a_missing_one(self):
+		self.agents()
+		outsider = self.make_agent(agent_name="Finance")
+		for ref in (outsider.name, "no-such-agent"):
+			with self.assertRaises(PermissionDeniedError) as raised:
+				self.ask(ref)
+			self.assertEqual(str(raised.exception), teamwork.NOT_ALLOWED)
+
+	def test_an_agent_cannot_ask_itself(self):
+		self.agents(mode=ANY, listed=False)
+		with self.assertRaises(PermissionDeniedError):
+			self.ask(self.asker.name)
+
+	def test_a_draft_teammate_is_not_askable(self):
+		self.agents()
+		frappe.db.set_value(DOCTYPE, self.mate.name, "is_draft", 1)
+		with self.assertRaises(PermissionDeniedError):
+			self.ask()
+
+	def test_a_question_is_needed(self):
+		self.agents()
+		with self.assertRaises(InvalidArgumentError):
+			self.ask(question="  ")
+
+	def test_a_used_up_budget_of_the_asked_agent_refuses_and_leaves_no_rows(self):
+		self.agents()
+		with patch.object(door, "_max_runs", return_value=0), self.assertRaises(PermissionDeniedError):
+			self.ask()
+		self.assertFalse(frappe.db.exists(ASK, {"asked_agent": self.mate.name}))
+		self.enqueue.assert_not_called()
+
+	def test_a_site_with_no_room_returns_a_note_and_gives_the_run_back(self):
+		self.agents()
+		self.enqueue.side_effect = lambda *a, **k: {"ok": False, "overloaded": True}
+		out = self.ask()
+		self.assertEqual(out["note"], teamwork.BUSY)
+		self.assertFalse(frappe.db.exists(ASK, {"asked_agent": self.mate.name}))
+		self.assertEqual(door.runs_today(self.mate.name, OWNER), 0)
+
+	def test_a_routine_run_cannot_ask(self):
+		self.agents()
+		with patch.dict(frappe.local.flags, {"in_agent_routine": True, "agent_routine_agent": self.asker.name}):
+			with self.assertRaises(PermissionDeniedError):
+				self.ask()
+
+	def test_the_main_chat_cannot_ask(self):
+		self.agents()
+		frappe.set_user(OWNER)
+		_agent_run_ctx.set_session_key(None)
+		with self.assertRaises(PermissionDeniedError):
+			teamwork.ask_agent(self.mate.name, "Hello?")
+
+
+class TestAnsweringChat(TeamCase):
+	"""The chat an asked agent answers in: read only, and one hop."""
+
+	def answering(self):
+		self.agents()
+		self.settle_with = None
+		self.ask()
+		ask = frappe.get_doc(ASK, {"asked_agent": self.mate.name})
+		return ask, frappe.db.get_value(CONV, ask.asked_conversation, "session_key")
+
+	def refusal(self, key, tool):
+		return user_agents.tool_refusal(key, OWNER, tool)
+
+	def test_it_may_read_but_never_change_anything(self):
+		self.agents(tools_json=None)
+		frappe.db.set_value(DOCTYPE, self.mate.name, "tools_json", json.dumps(["get_list", "create_doc", "send_email"]))
+		self.settle_with = None
+		self.ask()
+		key = frappe.db.get_value(CONV, frappe.get_doc(ASK, {"asked_agent": self.mate.name}).asked_conversation, "session_key")
+		self.assertIsNone(self.refusal(key, "get_list"))
+		for tool in ("create_doc", "send_email", "export_excel", "my_settings", "save_routine", "remember", "computer_shell"):
+			with self.subTest(tool=tool):
+				self.assertEqual(self.refusal(key, tool), teamwork.READ_ONLY)
+
+	def test_the_gate_is_on_the_chat_so_a_new_key_of_it_stays_read_only(self):
+		"""A re-minted session key moves to the same chat; a marker on the key would be lost."""
+		ask, _key = self.answering()
+		with _as(OWNER):
+			fresh = user_agents.mint_session(self.mate.agent_id, OWNER)
+		frappe.db.set_value(CONV, ask.asked_conversation, "session_key", fresh)
+		self.assertEqual(self.refusal(fresh, "create_doc"), teamwork.READ_ONLY)
+
+	def test_it_cannot_ask_onward(self):
+		ask, key = self.answering()
+		self.assertEqual(self.refusal(key, "ask_agent"), teamwork.READ_ONLY)
+		frappe.set_user(OWNER)
+		_agent_run_ctx.set_session_key(key)
+		with self.assertRaises(PermissionDeniedError) as raised:
+			teamwork.ask_agent(self.asker.name, "And you?")
+		self.assertIn(str(raised.exception), (teamwork.ONE_HOP, teamwork.NOT_HERE))
+
+	def test_an_ordinary_chat_of_the_same_agent_is_not_read_only(self):
+		"""The gate must not leak: the asked agent's own thread keeps its tools."""
+		self.agents()
+		frappe.db.set_value(DOCTYPE, self.mate.name, "tools_json", json.dumps(["get_list", "create_doc"]))
+		_c, key = self.chat_of(self.mate)
+		self.assertIsNone(self.refusal(key, "create_doc"))
+
+
+class TestTeamworkTool(TeamCase):
+	def test_ask_agent_is_given_only_while_someone_may_be_asked(self):
+		self.agents()
+		self.assertIn("ask_agent", user_agents.effective_tools(self.asker))
+		with_none = {**self.asker, "teammates_mode": NONE}
+		self.assertNotIn("ask_agent", user_agents.effective_tools(frappe._dict(with_none)))
+		empty = {**self.asker, "teammates_json": None}
+		self.assertNotIn("ask_agent", user_agents.effective_tools(frappe._dict(empty)))
+		anyone = {**empty, "teammates_mode": ANY}
+		self.assertIn("ask_agent", user_agents.effective_tools(frappe._dict(anyone)))
+
+	def test_the_teamwork_skill_ships_with_the_tool_and_not_without_it(self):
+		self.agents()
+		slugs = lambda row: {f["slug"] for f in base_skills.for_tools(user_agents.effective_tools(frappe._dict(row)))}  # noqa: E731
+		self.assertIn("base-teamwork", slugs(self.asker))
+		self.assertNotIn("base-teamwork", slugs({**self.asker, "teammates_mode": NONE}))
+
+	def test_a_teammate_the_owner_cannot_use_is_refused_on_save(self):
+		self.agents()
+		private = self.make_agent(OTHER, agent_name="Not yours")
+		with _as(OWNER):
+			doc = frappe.get_doc(DOCTYPE, self.asker.name)
+			doc.teammates_json = json.dumps([private.name])
+			with self.assertRaises(frappe.ValidationError):
+				doc.save()
+
+	def test_the_teammates_setting_is_saved_clean_and_marks_the_agent_for_sync(self):
+		"""Adding a teammate changes what the agent gets (the tool), so the runtime is pushed again."""
+		self.agents(listed=False)
+		with _as(OWNER):
+			doc = frappe.get_doc(DOCTYPE, self.asker.name)
+			doc.teammates_json = json.dumps([self.mate.name, self.mate.name])
+			doc.save()
+		self.assertEqual(json.loads(frappe.db.get_value(DOCTYPE, self.asker.name, "teammates_json")), [self.mate.name])
+		self.assertEqual(frappe.db.get_value(DOCTYPE, self.asker.name, "sync_status"), "Pending")
+
+	def test_a_telegram_chat_cannot_ask(self):
+		self.agents()
+		key = f"agent:{self.asker.agent_id}:telegram:direct:42"
+		self.assertEqual(user_agents.tool_refusal(key, OWNER, "ask_agent"), teamwork.NOT_HERE)
