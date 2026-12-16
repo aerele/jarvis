@@ -1,19 +1,20 @@
 <template>
 	<!-- New-chat warm-up loader (design: canvas "Chat: new chat warm-up", liquid fill).
-	     The logo starts empty; five skill chips wait beside it, drop in, and each adds a
-	     band in its own colour. The colours are steps on the logo gradient, so the full
-	     stack already looks like the logo before it blends and the star appears.
-	     Progress follows time, not real steps. -->
-	<div class="ncl" :class="{ 'is-done': done }" role="status" aria-live="polite">
+	     The logo starts empty. Skill chips wait beside it, drop in, and each adds a band in
+	     the chip's own colour; the colours are steps on the logo gradient. Four arrive on a
+	     timer; the fifth waits for the real "ready", then the bands blend into the logo and
+	     the star pops. So a slow warm-up rests at four of five, never at a full logo. -->
+	<div class="ncl" :class="{ 'is-complete': complete }" role="status" aria-live="polite">
 		<div v-if="brand.logoUrl" class="ncl-logo-wrap" aria-hidden="true">
 			<img :src="brand.logoUrl" alt="" class="ncl-logo" />
 		</div>
 		<div v-else class="ncl-stage" aria-hidden="true">
 			<span
-				v-for="(s, i) in SKILLS"
-				:key="s.name"
+				v-if="chip >= 0"
+				:key="chip"
 				class="ncl-chip"
-				:style="chipStyle(i)"
+				:class="{ 'is-fast': chipFast }"
+				:style="chipStyle(chip)"
 			>
 				<svg
 					width="14"
@@ -24,13 +25,19 @@
 					stroke-width="2"
 					stroke-linecap="round"
 					stroke-linejoin="round"
-					v-html="s.icon"
+					v-html="SKILLS[chip].icon"
 				/>
-				{{ s.name }}
+				{{ SKILLS[chip].name }}
 			</span>
 			<div class="ncl-mark">
 				<div class="ncl-glass">
-					<i v-for="(s, i) in SKILLS" :key="s.name" class="ncl-band" :style="bandStyle(i)" />
+					<i
+						v-for="(s, i) in SKILLS"
+						:key="s.name"
+						class="ncl-band"
+						:class="{ 'is-on': i < filled }"
+						:style="{ bottom: `${i * 20}%`, background: shade(i) }"
+					/>
 					<i class="ncl-blend" />
 					<i class="ncl-shine" />
 				</div>
@@ -43,22 +50,17 @@
 				</svg>
 			</div>
 		</div>
-		<span class="ncl-word">{{ slow ? "Still getting ready" : "Loading your skills" }}</span>
-		<span class="ncl-sub">
-			{{
-				slow
-					? "You can type now. I will answer as soon as I am ready."
-					: "A few seconds, only for a new chat"
-			}}
-		</span>
+		<span class="ncl-word">{{ word }}</span>
+<span class="ncl-sub" :style="{ visibility: complete ? 'hidden' : 'visible' }">{{ sub }}</span>
 	</div>
 </template>
 
 <script setup>
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { brand } from "@/branding";
 import { BRAND_STAR_PATH } from "@/lib/brand";
 
-defineProps({
+const props = defineProps({
 	slow: { type: Boolean, default: false },
 	done: { type: Boolean, default: false },
 });
@@ -74,35 +76,89 @@ const SKILLS = [
 	},
 	{ name: "Data Entry", icon: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>' },
 ];
-const STEP_S = 2.35; // one chip: arrive, stay readable ~1.2 s, drop in
-const FIRST_S = 0.8;
+const TIMED = 4; // the last skill waits for "ready"
+const FIRST_MS = 800;
+const STEP_MS = 2350; // one chip: arrive, stay readable ~1.2 s, drop in
+const DROP_MS = 2200; // chip lands, its band rises
 const HOLD = [
 	[-150, -24],
 	[150, -24],
 	[-150, 8],
 	[150, 8],
-	[-150, -8],
+	[0, -110], // the last one falls straight in from above
 ];
+
+const chip = ref(-1);
+const chipFast = ref(false);
+const filled = ref(0);
+const complete = ref(false);
+const word = computed(() =>
+	complete.value ? "Ready" : props.slow ? "Still getting ready" : "Loading your skills"
+);
+const sub = computed(() =>
+	props.slow ? "You can type now. I will answer as soon as I am ready." : "A few seconds, only for a new chat"
+);
+let timers = [];
 
 // Chip and band share one colour: step i of the logo gradient.
 const shade = (i) => `color-mix(in srgb, var(--brand-2) ${i * 25}%, var(--brand-1))`;
 
 function chipStyle(i) {
-	return {
-		"--c": shade(i),
-		"--x": `${HOLD[i][0]}px`,
-		"--y": `${HOLD[i][1]}px`,
-		animationDelay: `${FIRST_S + i * STEP_S}s`,
-	};
+	return { "--c": shade(i), "--x": `${HOLD[i][0]}px`, "--y": `${HOLD[i][1]}px` };
 }
 
-function bandStyle(i) {
-	return {
-		bottom: `${i * 20}%`,
-		background: shade(i),
-		animationDelay: `${FIRST_S + i * STEP_S + 2.2}s`,
-	};
+function at(ms, fn) {
+	timers.push(setTimeout(fn, ms));
 }
+
+function clearTimers() {
+	timers.forEach(clearTimeout);
+	timers = [];
+}
+
+function playTimed() {
+	for (let i = 0; i < TIMED; i++) {
+		at(FIRST_MS + i * STEP_MS, () => (chip.value = i));
+		at(FIRST_MS + i * STEP_MS + DROP_MS, () => (filled.value = i + 1));
+	}
+}
+
+// Ready: top up any timed bands still missing, drop the last skill in, then seal.
+function playFinish() {
+	clearTimers();
+	chip.value = -1;
+	let t = 0;
+	for (let i = filled.value; i < TIMED; i++, t += 120) at(t, () => (filled.value = i + 1));
+	at(t, () => {
+		chipFast.value = true;
+		chip.value = TIMED;
+	});
+	at(t + 550, () => (filled.value = TIMED + 1));
+	at(t + 900, () => {
+		chip.value = -1;
+		complete.value = true;
+	});
+}
+
+const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+onMounted(() => {
+	if (reducedMotion()) filled.value = 3;
+	else playTimed();
+	if (props.done) onDone();
+});
+
+function onDone() {
+	if (!reducedMotion()) return playFinish();
+	filled.value = SKILLS.length;
+	complete.value = true;
+}
+
+watch(
+	() => props.done,
+	(d) => d && onDone()
+);
+onBeforeUnmount(clearTimers);
 </script>
 
 <style scoped>
@@ -143,10 +199,11 @@ function bandStyle(i) {
 	padding: 2.5px;
 	background: var(--brand-grad);
 	/* Gradient ring: paint the gradient, then cut the inner box out. */
-	-webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+	-webkit-mask:
+		linear-gradient(#000 0 0) content-box,
+		linear-gradient(#000 0 0);
 	-webkit-mask-composite: xor;
 	mask-composite: exclude;
-	animation: ncl-fade-out 0.4s ease 13s both;
 }
 .ncl-band {
 	position: absolute;
@@ -155,14 +212,18 @@ function bandStyle(i) {
 	height: 20%;
 	transform: scaleY(0);
 	transform-origin: 50% 100%;
-	animation: ncl-rise 0.7s ease-out both;
+	/* The overshoot is the small "splash" as the band lands. */
+	transition: transform 0.45s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+.ncl-band.is-on {
+	transform: scaleY(1);
 }
 .ncl-blend {
 	position: absolute;
 	inset: 0;
 	background: var(--brand-grad);
 	opacity: 0;
-	animation: ncl-fade-in 0.6s ease 12.6s both;
+	transition: opacity 0.5s ease;
 }
 .ncl-shine {
 	position: absolute;
@@ -173,7 +234,11 @@ function bandStyle(i) {
 	border-radius: 10px;
 	background: linear-gradient(180deg, rgb(255 255 255 / 0.6), rgb(255 255 255 / 0));
 	transform: rotate(18deg);
-	animation: ncl-fade-out 0.4s ease 12.8s both;
+}
+.ncl-outline,
+.ncl-shine,
+.ncl-star-o {
+	transition: opacity 0.4s ease;
 }
 .ncl-star-o,
 .ncl-star {
@@ -184,11 +249,20 @@ function bandStyle(i) {
 }
 .ncl-star-o {
 	opacity: 0.8;
-	animation: ncl-fade-out 0.3s ease 13.1s both;
 }
 .ncl-star {
 	opacity: 0;
-	animation: ncl-pop 0.5s ease 13.2s both;
+}
+.is-complete .ncl-blend {
+	opacity: 1;
+}
+.is-complete .ncl-outline,
+.is-complete .ncl-shine,
+.is-complete .ncl-star-o {
+	opacity: 0;
+}
+.is-complete .ncl-star {
+	animation: ncl-pop 0.5s ease both;
 }
 .ncl-chip {
 	position: absolute;
@@ -206,8 +280,10 @@ function bandStyle(i) {
 	color: #fff;
 	background: var(--c);
 	box-shadow: 0 6px 16px color-mix(in srgb, var(--c) 35%, transparent);
-	opacity: 0;
 	animation: ncl-chip 2.4s ease-in-out both;
+}
+.ncl-chip.is-fast {
+	animation: ncl-chip-fast 0.7s ease-in both;
 }
 .ncl-word {
 	font-size: 17px;
@@ -223,32 +299,14 @@ function bandStyle(i) {
 	font-size: 13px;
 	color: var(--text-2);
 }
+.ncl-logo-wrap {
+	margin-bottom: 14px;
+}
 .ncl-logo {
 	width: 96px;
 	height: 96px;
 	object-fit: contain;
 	animation: ncl-breath 2.4s ease-in-out infinite;
-}
-.ncl-logo-wrap {
-	margin-bottom: 14px;
-}
-
-/* Ready early: skip to the full logo. */
-.is-done .ncl-chip {
-	display: none;
-}
-.is-done .ncl-band,
-.is-done .ncl-blend,
-.is-done .ncl-star {
-	animation: none;
-	transform: none;
-	opacity: 1;
-}
-.is-done .ncl-outline,
-.is-done .ncl-shine,
-.is-done .ncl-star-o {
-	animation: none;
-	opacity: 0;
 }
 
 @keyframes ncl-chip {
@@ -270,25 +328,18 @@ function bandStyle(i) {
 		transform: translate(-50%, -50%) translate(0, -44px) scale(0.2);
 	}
 }
-@keyframes ncl-rise {
+@keyframes ncl-chip-fast {
 	0% {
-		transform: scaleY(0);
+		opacity: 0;
+		transform: translate(-50%, -50%) translate(0, -118px) scale(0.9);
 	}
-	55% {
-		transform: scaleY(1.15);
+	30% {
+		opacity: 1;
+		transform: translate(-50%, -50%) translate(0, -104px) scale(0.9);
 	}
 	100% {
-		transform: scaleY(1);
-	}
-}
-@keyframes ncl-fade-in {
-	to {
-		opacity: 1;
-	}
-}
-@keyframes ncl-fade-out {
-	to {
 		opacity: 0;
+		transform: translate(-50%, -50%) translate(0, -44px) scale(0.25);
 	}
 }
 @keyframes ncl-pop {
@@ -319,21 +370,19 @@ function bandStyle(i) {
 	}
 }
 
-/* Reduced motion: one still frame, three bands in, no chips. */
+/* Reduced motion: still frames only (the script skips the chips). */
 @media (prefers-reduced-motion: reduce) {
 	.ncl *,
 	.ncl-word {
 		animation: none !important;
-	}
-	.ncl-chip {
-		display: none;
-	}
-	.ncl-band:nth-of-type(-n + 3) {
-		transform: none;
+		transition: none !important;
 	}
 	.ncl-word {
 		color: var(--text);
 		background: none;
+	}
+	.is-complete .ncl-star {
+		opacity: 1;
 	}
 }
 </style>

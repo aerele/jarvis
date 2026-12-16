@@ -8,30 +8,43 @@ import { call } from "frappe-ui";
 const UNLOCK_MS = 15000;
 const POLL_MS = 1000;
 const GIVE_UP_MS = 45000;
-const FINISH_MS = 700; // the "logo fills up" ending plays before the welcome shows
+const FINISH_MS = 1900; // the last skill drops in and the star pops before the welcome shows
+const PENDING_MAX_MS = 2000;
+// Once this site answers "off", later new chats skip the blank pending frame.
+let siteOff = false;
 
 export function useNewChatWarmup(currentId) {
 	const convId = ref(null);
-	const phase = ref("off"); // off | warming | finishing
+	const phase = ref("off"); // off | pending | warming | finishing
 	const slow = ref(false);
 	let token = 0;
 	let timers = [];
 	let startedAt = 0;
 
 	const mine = computed(() => !!convId.value && convId.value === currentId.value);
-	const showLoader = computed(() => mine.value && phase.value !== "off");
-	const locked = computed(() => mine.value && phase.value === "warming" && !slow.value);
+	// pending: waiting for start's answer. The view shows a blank centre, not the
+	// welcome, so the welcome never flashes before the loader.
+	const pending = computed(() => mine.value && phase.value === "pending");
+	const showLoader = computed(() => mine.value && (phase.value === "warming" || phase.value === "finishing"));
+	const locked = computed(() => mine.value && (phase.value === "pending" || phase.value === "warming") && !slow.value);
 	const finishing = computed(() => phase.value === "finishing");
 
 	async function begin(id) {
 		stop();
 		convId.value = id;
 		const my = token;
+		if (!siteOff) {
+			phase.value = "pending";
+			later(() => phase.value === "pending" && (phase.value = "off"), PENDING_MAX_MS, my);
+		}
 		try {
 			const res = await call("jarvis.chat.new_chat_warmup.start", { conversation: id });
-			if (my === token) apply(res?.state, my);
+			if (my !== token) return;
+			if (res?.state === "off") siteOff = true;
+			apply(res?.state, my);
 		} catch {
 			// No warm-up is just a normal, colder chat.
+			if (my === token) phase.value = "off";
 		}
 	}
 
@@ -56,6 +69,7 @@ export function useNewChatWarmup(currentId) {
 	}
 
 	function finish(my) {
+		if (phase.value === "pending") phase.value = "off";
 		if (phase.value !== "warming") return;
 		phase.value = "finishing";
 		later(() => (phase.value = "off"), FINISH_MS, my);
@@ -73,5 +87,5 @@ export function useNewChatWarmup(currentId) {
 		slow.value = false;
 	}
 
-	return { begin, stop, showLoader, locked, slow, finishing };
+	return { begin, stop, pending, showLoader, locked, slow, finishing };
 }

@@ -29,7 +29,10 @@ DEFAULT_MAX = 3  # warm-but-unused chats per site; each holds a ~290 MB Claude p
 FRESH_S = 600  # measured: warmth is gone after ~10 min idle
 STATE_TTL_S = 1800  # the gateway closes an idle Claude process after 30 min
 WARM_TIMEOUT_S = 45
-HOLD_S = 30
+JOB_TIMEOUT_S = WARM_TIMEOUT_S + 30
+# A lost or killed job never writes "failed"; this TTL ends "warming" on its own,
+# so a first message is never skipped by prepare for longer than this.
+WARMING_TTL_S = JOB_TIMEOUT_S + 15
 ACTIVE_KEY = "jarvis:chat:warmup:active"
 WARM_MESSAGE = "(Automatic session start, not from the user.) Reply with only: ok"
 
@@ -55,13 +58,9 @@ def run(conversation: str, user: str) -> None:
 	Warmup(conversation).warm(user)
 
 
-def hold_while_warming(conversation: str) -> None:
-	"""Prepare hook: a first message sent mid-warm waits here, so prepare never mints
-	a second session beside the warm one. Capped well under the 300 s prepare deadline."""
-	w = Warmup(conversation)
-	deadline = time.monotonic() + HOLD_S
-	while w.state() == WARMING and time.monotonic() < deadline:
-		time.sleep(0.5)
+def is_warming(conversation: str) -> bool:
+	"""Prepare hook: a first message sent mid-warm is left for the pump to offer again."""
+	return bool(conversation) and Warmup(conversation).state() == WARMING
 
 
 class Warmup:
@@ -98,10 +97,12 @@ class Warmup:
 		if not self.cache.set(claim, "1", ex=WARM_TIMEOUT_S + 15, nx=True):
 			return WARMING
 		self._set(WARMING)
+		# Counted at claim time, so a burst of new chats cannot all pass the cap.
+		self.cache.hset(ACTIVE_KEY, self.conversation, time.time())
 		frappe.enqueue(
 			"jarvis.chat.new_chat_warmup.run",
 			queue="long",
-			timeout=WARM_TIMEOUT_S + 30,
+			timeout=JOB_TIMEOUT_S,
 			job_id=f"jarvis-chat-warmup::{self.conversation}",
 			deduplicate=True,
 			conversation=self.conversation,
@@ -116,8 +117,8 @@ class Warmup:
 			frappe.log_error(title="jarvis.chat.new_chat_warmup", message=frappe.get_traceback())
 			ok = False
 		self._set(READY if ok else FAILED)
-		if ok:
-			self.cache.hset(ACTIVE_KEY, self.conversation, time.time())
+		if not ok:
+			self.cache.hdel(ACTIVE_KEY, self.conversation)
 		self.cache.delete_value(f"{self.key}:claim")
 
 	def _send_warm_turn(self, user: str) -> bool:
@@ -128,9 +129,7 @@ class Warmup:
 		with agent_session_pool.checkout(_gateway_url()) as sess:
 			key = conv.session_key or _ensure_session_key(user, sess=sess, profile=True)
 			if not conv.session_key:
-				# Persist before the turn: prepare must find this key, never mint a twin.
-				frappe.db.set_value(CONV, self.conversation, "session_key", key)
-				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- key visible to prepare mid-job
+				self._store_session_key(key)
 				conv.session_key = key
 			patch, ref = turn_handler._session_model_patch(conv)
 			if patch:
@@ -143,6 +142,16 @@ class Warmup:
 			for event in sess.relay_turn_events(key, run_id, soft_deadline_s=WARM_TIMEOUT_S):
 				last = event
 			return last.get("kind") == "relay:final"
+
+	def _store_session_key(self, key: str) -> None:
+		# Commit mid-job: prepare runs in another worker and must see this key before the
+		# warm turn ends, or it mints a twin session.
+		try:
+			frappe.db.set_value(CONV, self.conversation, "session_key", key)
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- key visible to prepare mid-job
+		except Exception:
+			frappe.db.rollback()
+			raise
 
 	def _conv(self):
 		return frappe.db.get_value(
@@ -163,7 +172,8 @@ class Warmup:
 		)
 
 	def _set(self, state: str) -> None:
-		self.cache.set_value(self.key, {"state": state, "at": time.time()}, expires_in_sec=STATE_TTL_S)
+		ttl = WARMING_TTL_S if state == WARMING else STATE_TTL_S
+		self.cache.set_value(self.key, {"state": state, "at": time.time()}, expires_in_sec=ttl)
 
 
 def _enabled() -> bool:
@@ -183,8 +193,8 @@ def _runs_on_claude_plan(conv) -> bool:
 
 
 def _at_cap() -> bool:
-	"""Count warm chats nobody has used yet. A used one is a normal chat now; an old one
-	has lost its process. Both drop out of the count."""
+	"""Count warming and warm chats nobody has used yet. A used one is a normal chat now;
+	an old one has lost its process. Both drop out of the count."""
 	cache = frappe.cache()
 	# hgetall hands back the raw (bytes) field names.
 	warm = {_text(c): float(t) for c, t in (cache.hgetall(ACTIVE_KEY) or {}).items()}

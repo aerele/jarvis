@@ -1,3 +1,5 @@
+import time
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
@@ -30,3 +32,15 @@ class TestNewChatWarmup(FrappeTestCase):
 		self.assertEqual(w.state(), ncw.READY)
 		frappe.cache().set_value(w.key, {"state": ncw.READY, "at": 0}, expires_in_sec=60)
 		self.assertEqual(w.state(), ncw.STALE)
+
+	def test_cap_counts_unused_warm_chats_only(self):
+		# Breaks if a burst of new chats can start more Claude processes than the cap allows.
+		cache = frappe.cache()
+		frappe.conf[ncw.CONF_MAX] = 1
+		self.addCleanup(frappe.conf.pop, ncw.CONF_MAX, None)
+		self.addCleanup(cache.hdel, ncw.ACTIVE_KEY, self.conv)
+		cache.hset(ncw.ACTIVE_KEY, self.conv, time.time())
+		self.assertTrue(ncw._at_cap())
+		# An entry older than the live-process window has lost its process: not counted.
+		cache.hset(ncw.ACTIVE_KEY, self.conv, 0)
+		self.assertFalse(ncw._at_cap())

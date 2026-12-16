@@ -252,8 +252,8 @@
 			<!-- Agent thread with no messages: the agent's own greeting, never the generic welcome
 			     (Agents UX). Static; its suggestions fill the composer. -->
 			<!-- New-chat warm-up: the server is warming this chat's agent session. -->
-			<div v-else-if="showWelcome && warmupLoader" class="jv-welcome-scroll">
-				<NewChatLoader :slow="warmupSlow" :done="warmupFinishing" />
+			<div v-else-if="showWelcome && (warmupLoader || warmupPending)" class="jv-welcome-scroll">
+				<NewChatLoader v-if="warmupLoader" :slow="warmupSlow" :done="warmupFinishing" />
 			</div>
 			<div v-else-if="showWelcome && agentMode" class="jv-welcome-scroll">
 				<div class="jv-welcome-col">
@@ -4252,6 +4252,7 @@ const currentId = ref(null);
 // New-chat warm-up: loader + composer lock while the server warms a fresh chat.
 const warmup = useNewChatWarmup(currentId);
 const {
+	pending: warmupPending,
 	showLoader: warmupLoader,
 	locked: warmupLocked,
 	slow: warmupSlow,
@@ -6941,6 +6942,8 @@ const composerPlaceholder = computed(() =>
 		? "You can no longer use this agent."
 		: booting.value
 		? "Loading conversation…"
+		: warmupLocked.value
+		? "Getting ready…"
 		: compacting.value
 		? "Compacting this chat, try again in a moment"
 		: triggerMode.value
