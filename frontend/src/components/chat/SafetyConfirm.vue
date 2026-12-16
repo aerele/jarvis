@@ -57,8 +57,9 @@ defineEmits(["confirm", "cancel"]);
 
 <style scoped>
 .sc-card {
-	border: 1px solid var(--red-border, #f3b4b4);
-	background: var(--red-tint, #fff8f8);
+	margin-top: 12px;
+	border: 1px solid var(--red-bd, #f3b4b4);
+	background: var(--red-bg, #fff8f8);
 	border-radius: 10px;
 	overflow: hidden;
 }
@@ -67,8 +68,8 @@ defineEmits(["confirm", "cancel"]);
 	align-items: center;
 	gap: 7px;
 	padding: 8px 14px;
-	background: var(--red-tint-strong, #fdeaea);
-	color: var(--red-text, #b42318);
+	background: var(--red-bg, #fdeaea);
+	color: var(--red, #b42318);
 	font-size: 13px;
 	font-weight: 600;
 }

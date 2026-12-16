@@ -322,8 +322,6 @@ defineExpose({ allOpen, canFold: computed(() => foldable.value.length > 0), setA
 .jv-rowform-label {
 	font-size: 10.5px;
 	font-weight: 650;
-	letter-spacing: 0.06em;
-	text-transform: uppercase;
 	color: var(--text-3);
 	/* A long label (or one long word) wraps instead of widening its column past a
 	   phone screen. */

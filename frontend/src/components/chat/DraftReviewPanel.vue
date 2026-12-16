@@ -160,7 +160,7 @@ defineExpose({ panelEl, bodyEl });
 						type="button"
 						class="rp-close"
 						title="Hide (the draft stays in the chat)"
-						aria-label="Close"
+						aria-label="Hide panel"
 						@click="emit('close')"
 					>
 						<svg
