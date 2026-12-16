@@ -1855,6 +1855,48 @@
 								/>
 							</div>
 						</div>
+						<!-- A sensitive change (card.risk): the safety confirm. Same confirm and discard
+						     calls as the plain card; pay_approval, login and Approve & run keep theirs. -->
+						<SafetyConfirm
+							v-else-if="isSafetyCard(pa)"
+							class="jv-safety"
+							:busy="!!pa.busy"
+							:disabled="pa.busy || convStreaming || pendingExpiredOf(pa)"
+							:reason="convStreaming ? 'Waiting for the current reply to finish' : ''"
+							:hint="pi === visiblePendingActions.length - 1 ? typedApprovalHint : ''"
+							@confirm="confirmPending(pa)"
+							@cancel="discardPending(pa)"
+						>
+							<template #meta>
+								<span v-if="!isRecentCard(pa)" class="jv-pending-earlier">Earlier</span>
+								<span v-if="pendingAgeOf(pa)" class="jv-pending-age">{{
+									pendingAgeOf(pa)
+								}}</span>
+								<span v-if="visiblePendingActions.length > 1" class="jv-pending-num">
+									{{ pi + 1 }} of {{ visiblePendingActions.length }}
+								</span>
+							</template>
+							<div v-if="pendingSummaryOf(pa)" class="jv-pending-summary">
+								{{ pendingSummaryOf(pa) }}
+							</div>
+							<div v-if="pendingExpiredOf(pa)" class="jv-pending-expired">
+								This confirmation expired. Tell me the action again to retry it.
+							</div>
+							<PendingCard
+								v-else
+								:card="pendingCardOf(pa)"
+								:details="pendingDetailsOf(pa)"
+								:item-id="pa.token"
+								@dismiss="discardPending(pa)"
+							/>
+							<div v-if="pa.error" style="margin: 8px 0">
+								<ActionError
+									:error="pa.error"
+									:can-report="!!supportOn"
+									@report="openActionErrorSupport"
+								/>
+							</div>
+						</SafetyConfirm>
 						<div v-else class="jv-action jv-pending">
 							<div class="jv-action-head">
 								<svg
@@ -3975,6 +4017,7 @@ import { holidayTouch } from "@/holidayTouch";
 import { stageEligible, withFestiveCard } from "@/lib/holidayStage";
 import WelcomeStarters from "@/components/chat/WelcomeStarters.vue";
 import DraftPreview from "@/components/doc/DraftPreview.vue";
+import SafetyConfirm from "@/components/chat/SafetyConfirm.vue";
 import DraftReviewPanel from "@/components/chat/DraftReviewPanel.vue";
 import ActionError from "@/components/ActionError.vue";
 import Banner from "@/components/Banner.vue";
@@ -8257,6 +8300,17 @@ const LEGACY_GATE_NOTE =
 	"Waiting for the confirmation card. If it does not appear shortly, ask me to try again.";
 
 // The card's headline: the event's own summary, or the described-intent's.
+// A sensitive change gets the safety confirm. Payment, sign-in and Approve & run keep their own cards.
+function isSafetyCard(pa) {
+	const c = pendingCardOf(pa);
+	return (
+		!!c &&
+		c.risk === "sensitive" &&
+		!c.approve_run &&
+		!["pay_approval", "login_request", "login_consent"].includes(c.kind)
+	);
+}
+
 function pendingSummaryOf(pa) {
 	if (!pa) return "";
 	// A card with no structured form still reads in plain words, never as a raw tool id.

@@ -133,6 +133,12 @@ const inDiff = (label) =>
 // A sensitive card opens every record: nothing it changes hides behind a click.
 const sensitive = computed(() => props.card.risk === "sensitive");
 const warning = computed(() => cardWarningOf(props.card));
+// The plain from -> to rows of a diff (no long value, no line diff, no child table).
+const simpleDiff = computed(() =>
+	(props.card.diff || []).filter(
+		(d) => d && !d.from_table && !d.to_table && !(d.lines && d.lines.length) && !d.multiline
+	)
+);
 
 // The remainder line for a proposed child table. A helper rather than chained
 // <template>s: with only extra_columns set, an inline chain renders a dangling
@@ -228,6 +234,24 @@ function tableNote(t) {
 				Update {{ card.doctype }}<template v-if="card.name"> · {{ card.name }}</template
 				><template v-if="card.title"> · {{ card.title }}</template>
 			</div>
+			<!-- A sensitive change: the plain field changes read as one Field | Now | New table, the
+			     new value bold. Long values, line diffs and child tables keep their own blocks. -->
+			<table v-if="sensitive && simpleDiff.length" class="jv-pcard-safetable">
+				<thead>
+					<tr>
+						<th>Field</th>
+						<th>Now</th>
+						<th>New</th>
+					</tr>
+				</thead>
+				<tbody>
+					<tr v-for="(d, i) in simpleDiff" :key="'sd' + i">
+						<td>{{ d.label }}</td>
+						<td class="jv-pcard-now">{{ d.from || "(empty)" }}</td>
+						<td class="jv-pcard-new">{{ d.to || "(empty)" }}</td>
+					</tr>
+				</tbody>
+			</table>
 			<template v-for="(d, i) in card.diff" :key="i">
 				<div v-if="d.from_table || d.to_table" class="jv-pcard-diffblock">
 					<span class="jv-pcard-lbl">{{ d.label }}</span>
@@ -280,7 +304,7 @@ function tableNote(t) {
 						<pre class="jv-pcard-body">{{ d.from }}</pre>
 					</details>
 				</div>
-				<div v-else class="jv-pcard-diffrow">
+				<div v-else-if="!sensitive" class="jv-pcard-diffrow">
 					<span class="jv-pcard-lbl">{{ d.label }}</span>
 					<span class="jv-pcard-from">{{ d.from || "(empty)" }}</span>
 					<span class="jv-pcard-arrow">→</span>
@@ -1586,6 +1610,31 @@ html[data-theme="dark"] .jv-pcard {
 .jv-pcard-longval .jv-pcard-body {
 	margin-top: 0;
 	max-height: 320px;
+}
+/* sensitive update: Field | Now | New, the new value bold */
+.jv-pcard-safetable {
+	width: 100%;
+	border-collapse: collapse;
+	margin-top: 4px;
+}
+.jv-pcard-safetable th {
+	text-align: left;
+	font-weight: 500;
+	color: var(--pc-text-3);
+	padding: 4px 8px 4px 0;
+}
+.jv-pcard-safetable td {
+	padding: 5px 8px 5px 0;
+	border-top: 1px solid var(--pc-border, var(--pc-surface-2));
+	overflow-wrap: anywhere;
+	vertical-align: top;
+}
+.jv-pcard-safetable .jv-pcard-now {
+	color: var(--pc-text-3);
+}
+.jv-pcard-safetable .jv-pcard-new {
+	font-weight: 700;
+	color: var(--pc-text);
 }
 /* sensitive update: a line diff of a multi-line value, the full texts behind it */
 .jv-pcard-diffblock {

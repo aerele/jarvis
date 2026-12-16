@@ -34,7 +34,7 @@ const PENDING_BLOCK = slice(
 );
 const DRAFT_BRANCH = slice(
 	'<div v-if="isToolDraftItem(pa)"',
-	'<div v-else class="jv-action jv-pending">'
+	"<!-- A sensitive change (card.risk)"
 );
 const LEGACY_BRANCH = PENDING_BLOCK.slice(
 	PENDING_BLOCK.indexOf('<div v-else class="jv-action jv-pending">')
