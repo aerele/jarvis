@@ -322,6 +322,17 @@ _unrelated(
 
 
 _unrelated(
+	"jarvis.agents.api_routine_suggest",
+	"The caller's own agent's routine ideas (agent owner only, keyed by agent name); no conversation lookup.",
+	"""
+    get_routine_suggestions
+    dismiss_routine_suggestions
+    start_routine_suggestion
+    """,
+)
+
+
+_unrelated(
 	"jarvis.agents.api_routines",
 	"The caller's own routines and their runs (routine owner or run person only), keyed by routine and run names; no conversation lookup.",
 	"""
@@ -1206,6 +1217,10 @@ ENDPOINTS.update(
 		},
 		"jarvis.chat.api.set_star": {
 			"arguments": {"conversation": "$conversation", "starred": 1},
+			"scope": "chat_scoped",
+		},
+		"jarvis.chat.api.steer_message": {
+			"arguments": {"conversation": "$conversation", "text": "recipient steer"},
 			"scope": "chat_scoped",
 		},
 		"jarvis.chat.api.stop_run": {
