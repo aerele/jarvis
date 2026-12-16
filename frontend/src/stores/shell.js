@@ -157,7 +157,8 @@ function _lsGet(key) {
 	}
 }
 const _storedActivityDetail = _lsGet("jarvis-activity-detail");
-const activityDetail = ref(_storedActivityDetail === null ? true : _storedActivityDetail === "1");
+// Off by default (owner 2026-12-16): replies show the answer, not the tool steps.
+const activityDetail = ref(_storedActivityDetail === "1");
 // `persist:false` is used only by syncSettingsFromServer, to apply a value
 // that already came FROM the server without immediately POSTing it back.
 function setActivityDetail(v, { persist = true } = {}) {

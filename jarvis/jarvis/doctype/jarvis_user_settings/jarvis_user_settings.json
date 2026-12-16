@@ -78,7 +78,7 @@
       "fieldname": "activity_detail",
       "fieldtype": "Check",
       "label": "Show Activity Detail",
-      "default": "1"
+      "default": "0"
     },
     {
       "fieldname": "default_auto_mode",
@@ -389,5 +389,5 @@
   "sort_field": "modified",
   "sort_order": "DESC",
   "track_changes": 0,
-  "modified": "2026-11-21 13:35:12.976361"
+  "modified": "2026-12-16 13:36:49.000000"
 }
