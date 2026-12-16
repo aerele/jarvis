@@ -72,9 +72,9 @@ def step_tools(step_name: str) -> tuple | None:
 	return spec.tools if spec else None
 
 
-def check_playbook_steps(steps: list) -> None:
+def check_playbook_steps(steps: list, settings=()) -> None:
 	"""The routine step check (``step_registry.check_shape``) on a playbook's steps, numbered
-	in their order."""
+	in their order. ``settings``: the keys the agent will declare (``{{settings.x}}``)."""
 	from jarvis.agents import step_registry
 
 	rows = [
@@ -87,7 +87,7 @@ def check_playbook_steps(steps: list) -> None:
 		}
 		for n, s in enumerate(steps, start=1)
 	]
-	step_registry.check_shape(rows)
+	step_registry.check_shape(rows, settings)
 
 
 def module_of(doctype: str) -> str | None:

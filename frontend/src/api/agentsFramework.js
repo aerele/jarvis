@@ -10,6 +10,7 @@ const RT = "jarvis.agents.api_routines.";
 const CH = "jarvis.agents.api_channels.";
 const CT = "jarvis.agents.api_controls.";
 const RS = "jarvis.agents.api_routine_suggest.";
+const ST = "jarvis.agents.api_settings.";
 
 function unwrap(res) {
 	return res && typeof res === "object" && res.data !== undefined ? res.data : res;
@@ -73,6 +74,12 @@ export const getMyMemory = (agent) => post(ME + "get_my_memory", { agent });
 export const setMyMemory = (agent, content, base_version) =>
 	post(ME + "set_my_memory", { agent, content, base_version });
 export const clearMyMemory = (agent) => post(ME + "clear_my_memory", { agent });
+
+// ── the agent's own settings (owner only; routines read them as {{settings.key}}) ──
+// -> [{key, label, type, default, value, choices?, doctype?, min?, max?}]
+export const getAgentSettings = (agent) => post(ST + "get_agent_settings", { agent });
+// values: {key: value}; an empty value puts the default back -> the settings again
+export const setAgentSettings = (agent, values) => post(ST + "set_agent_settings", { agent, values });
 
 // ── routines and runs ─────────────────────────────────────────────────────────
 export const listRoutines = (agent) => post(RT + "list_routines", { agent });

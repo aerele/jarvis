@@ -45,7 +45,7 @@ from frappe import _
 from frappe.utils import cint, get_fullname
 from frappe.utils.messages import clear_last_message
 
-from jarvis.agents import agent_names, api_agents, builder_templates, routine_store
+from jarvis.agents import agent_names, agent_settings, api_agents, builder_templates, routine_store
 from jarvis.agents.site_templates import sharing, store, strip
 from jarvis.chat import user_agents
 from jarvis.exceptions import PermissionDeniedError
@@ -342,6 +342,10 @@ def save(user: str, spec: dict) -> dict:
 				description=use.description,
 				template_stamp=(use.tid, use.version),
 			)
+			# Before the routines: their save checks name the agent's settings.
+			agent_settings.declare(
+				doc.name, use.setting_specs(), {k: v for k, v in use.answers.items() if k in use.setting_keys()}
+			)
 			made = []
 			for routine in use.routines:
 				# The builder's own routine save, against the agent just made: every check again.
@@ -435,12 +439,15 @@ class Routine:
 		self.rows: list[dict] = []
 		self.values: dict = {}
 
-	def check(self, user: str, holder) -> None:
+	def check(self, user: str, holder, settings=()) -> None:
 		"""Every check a hand-built routine gets before its card, against the unsaved agent
-		``holder``; plus the person's rights on each record type a step works on."""
+		``holder``; plus the person's rights on each record type a step works on. ``settings``:
+		the keys the new agent will declare (``{{settings.x}}``)."""
 		from jarvis.agents import builder
 
-		self.rows, self.values = builder.routine_rows(user, self.spec, "", holder=holder)
+		self.rows, self.values = builder.routine_rows(
+			user, self.spec, "", holder=holder, settings=settings
+		)
 		if self.values["trigger_type"] == "schedule":
 			_check_schedule(self.values)
 		builder._when_words(self.values)  # a start it cannot say is refused, never shown as "by hand"
@@ -734,6 +741,13 @@ class Use:
 		if frappe.db.count(api_agents.DOCTYPE, {"owner": self.user}) >= user_agents.MAX_PER_OWNER:
 			self.problems.append(("", _(FULL).format(cap=user_agents.MAX_PER_OWNER, tid=self.tid), False))
 
+	def setting_keys(self) -> set[str]:
+		return {q["key"] for q in self.setting_specs()}
+
+	def setting_specs(self) -> list[dict]:
+		"""The questions of the template that become settings of the new agent."""
+		return store.setting_questions(self.questions)
+
 	# -- the answers ------------------------------------------------------------ #
 	def _take_answers(self, given) -> None:
 		if given is None or given == "":
@@ -822,7 +836,7 @@ class Use:
 		for n, routine in enumerate(filled.get("routines") or [], start=1):
 			item = Routine(n, routine, force)
 			try:
-				item.check(self.user, self.doc)
+				item.check(self.user, self.doc, [q["key"] for q in self.setting_specs()])
 				if item.values["title"] in titles:
 					frappe.throw(_("Two routines of this template have the same title."))
 				titles.add(item.values["title"])

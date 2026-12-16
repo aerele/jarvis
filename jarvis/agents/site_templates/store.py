@@ -637,6 +637,7 @@ def _check_questions(questions: list) -> None:
 		if q["type"] != "link" and q.get("doctype") not in (None, ""):
 			frappe.throw(_("Only a record question has a record type."))
 		_check_answer_shapes(q)
+		_check_setting_flag(q)
 		used_in = q.get("used_in")
 		if used_in is not None and (
 			not isinstance(used_in, list)
@@ -644,6 +645,34 @@ def _check_questions(questions: list) -> None:
 			or not all(strip.shape_ok(("questions", "*", "used_in", "*"), u) for u in used_in)
 		):
 			frappe.throw(_("A question says where it is used as a short list of places."))
+
+
+def _check_setting_flag(q: dict) -> None:
+	"""A question with ``setting: true`` is not baked into the routines: its answer is kept as a
+	setting of the new agent that routines read at run time (``{{settings.key}}``, step library
+	1f). It needs a default (a record question has none), as a setting does."""
+	flag = q.get("setting")
+	if flag is None or flag is False:
+		return
+	if flag is not True:
+		frappe.throw(_("A question's setting flag is yes or no."))
+	if q["type"] != "link" and q.get("default") in (None, ""):
+		frappe.throw(_("A question that becomes a setting needs a default."))
+
+
+def setting_questions(questions: list) -> list[dict]:
+	"""The questions of a template that become settings of the made agent, as the declarations
+	``agent_settings`` stores."""
+	out = []
+	for q in questions or []:
+		if q.get("setting") is not True:
+			continue
+		spec = {"key": q["key"], "label": q.get("text"), "type": q.get("type")}
+		for key in ("default", "choices", "doctype", "min", "max"):
+			if q.get(key) not in (None, ""):
+				spec[key] = q[key]
+		out.append(spec)
+	return out
 
 
 def _check_label(value: str, label: str) -> None:
@@ -852,9 +881,21 @@ def _check_answer_shapes(q: dict) -> None:
 
 
 def _check_placeholders(snapshot: dict) -> None:
-	"""Every ``{{ask.key}}`` has its question, and every question is used."""
+	"""Every ``{{ask.key}}`` has its question, and every question is used. A question that is a
+	setting is used by ``{{settings.key}}`` (never ``{{ask.key}}``: its answer is not baked in)."""
 	body = {k: v for k, v in snapshot.items() if k != "questions"}
-	used = set(strip.ASK_RE.findall(json.dumps(body, ensure_ascii=False)))
+	text = json.dumps(body, ensure_ascii=False)
+	used = set(strip.ASK_RE.findall(text))
+	settings = {q["key"] for q in setting_questions(snapshot.get("questions") or [])}
+	used_settings = {m for m in _SETTING_RE.findall(text) if m in settings}
+	baked = sorted(used & settings)
+	if baked:
+		frappe.throw(
+			_("The question {0} is a setting: use {1} where it is read.").format(
+				escape_html(baked[0]), escape_html("{{settings." + baked[0] + "}}")
+			)
+		)
+	used |= used_settings
 	keys = {q.get("key") for q in snapshot.get("questions") or []}
 	missing = sorted(used - keys)
 	if missing:
@@ -866,6 +907,9 @@ def _check_placeholders(snapshot: dict) -> None:
 	unused = sorted(keys - used)
 	if unused:
 		frappe.throw(_("The question {0} is not used in the template.").format(escape_html(unused[0])))
+
+
+_SETTING_RE = re.compile(r"\{\{\s*settings\.([A-Za-z0-9_]+)\s*\}\}")
 
 
 def _check_routines(routines: list, questions: list) -> None:
@@ -889,7 +933,9 @@ def _check_routines(routines: list, questions: list) -> None:
 		_check_trigger(routine.get("trigger") or {}, escape_html(title))
 		steps = routine.get("steps") or []
 		for answers in _answer_sets(steps, questions, samples):
-			env.check_playbook_steps(placeholders.fill_ask(steps, answers))
+			env.check_playbook_steps(
+				placeholders.fill_ask(steps, answers), [q["key"] for q in setting_questions(questions)]
+			)
 
 
 def _check_trigger(trigger: dict, title: str) -> None:

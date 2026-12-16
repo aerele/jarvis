@@ -235,7 +235,7 @@ TRIGGER_KEYS = (
 	"event_condition",
 )
 STEP_KEYS = ("step", "label", "out", "params")
-QUESTION_KEYS = ("key", "text", "type", "default", "min", "max", "choices", "doctype", "used_in")
+QUESTION_KEYS = ("key", "text", "type", "default", "min", "max", "choices", "doctype", "used_in", "setting")
 
 # A whole ``{{ask.key}}`` (the only placeholder a template may hold for a person's answer).
 ASK_RE = re.compile(r"\{\{\s*ask\.([A-Za-z0-9_]+)\s*\}\}")

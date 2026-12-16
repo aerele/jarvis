@@ -150,6 +150,7 @@ ENDPOINTS = {
 		"list_my_apps",
 	),
 	"api_memory": ("get_my_memory", "set_my_memory", "clear_my_memory"),
+	"api_settings": ("get_agent_settings", "set_agent_settings"),
 	"api_routines": (
 		"list_routines",
 		"get_routine",

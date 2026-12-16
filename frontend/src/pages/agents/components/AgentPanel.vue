@@ -105,6 +105,13 @@
 								@count="(n) => (libraryCount = n)"
 							/>
 						</div>
+						<div v-if="agent.is_owner" v-show="tab === 'settings'" data-view="settings">
+							<AgentSettingsTab
+								:key="'settings-' + agent.name"
+								:agent="agent"
+								@count="(n) => (settingsCount = n)"
+							/>
+						</div>
 						<div v-if="tab === 'changes'" data-view="changes">
 							<AgentChangesList :key="'changes-' + agent.name" :agent="agent.name" />
 						</div>
@@ -176,6 +183,7 @@ import AgentRunsSection from "./AgentRunsSection.vue";
 import AgentRunsView from "./AgentRunsView.vue";
 import AgentTelegramSection from "./AgentTelegramSection.vue";
 import AgentSettingsDialog from "./AgentSettingsDialog.vue";
+import AgentSettingsTab from "./AgentSettingsTab.vue";
 import AgentSetupDialog from "./AgentSetupDialog.vue";
 import AgentAccessDialog from "./AgentAccessDialog.vue";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
@@ -200,9 +208,18 @@ useAgentRefresh(bump, { intervalMs: 30000 });
 
 // Activity (routines, computer, connections) or Library; the Library label carries its count.
 const tab = ref("activity");
+// The owner's Settings tab (typed settings the routines read) shows only when the agent has some.
+const settingsCount = ref(0);
 // the Runs view swaps the whole body (head, draft card and Activity) until Back
 const runsOpen = ref(false);
-watch(() => props.agent.name, () => (runsOpen.value = false));
+watch(
+	() => props.agent.name,
+	() => {
+		runsOpen.value = false;
+		settingsCount.value = 0;
+		if (tab.value === "settings") tab.value = "activity";
+	},
+);
 const libraryCount = ref(0);
 const tabButtons = computed(() => [
 	{ label: "Activity", value: "activity", class: "flex-1" },
@@ -211,6 +228,9 @@ const tabButtons = computed(() => [
 		value: "library",
 		class: "flex-1",
 	},
+	...(props.agent.is_owner && settingsCount.value > 0
+		? [{ label: "Settings", value: "settings", class: "flex-1" }]
+		: []),
 	{ label: "Changes", value: "changes", class: "flex-1" },
 ]);
 

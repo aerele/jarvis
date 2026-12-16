@@ -145,6 +145,8 @@ CLASSIFICATION = {
 	"jarvis.agents.api_routines.list_routines": ("SKIPPED", "read"),
 	"jarvis.agents.api_routines.list_runs": ("SKIPPED", "read"),
 	"jarvis.agents.api_routines.list_steps": ("SKIPPED", "read"),
+	"jarvis.agents.api_settings.get_agent_settings": ("SKIPPED", "read"),
+	"jarvis.agents.api_settings.set_agent_settings": ("LOGGED", "agent", "action", "Jarvis User Agent", 0),
 	"jarvis.agents.api_routines.make_routine_secret": ("LOGGED", "name", "action", "Jarvis Routine", 0),
 	"jarvis.agents.api_routines.retry_run": ("LOGGED", "name", "action", "Jarvis Routine Run", 0),
 	"jarvis.agents.api_routines.run_routine_now": ("LOGGED", "name", "action", "Jarvis Routine", 0),
