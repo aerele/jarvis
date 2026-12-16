@@ -131,6 +131,9 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 		shared_binding=shared_binding,
 	)
 
+	if not errored:
+		_routine_done(conversation)
+
 	ran = 0
 	published = False
 	assistant_message = turn.get("assistant_message")
@@ -173,6 +176,16 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist claim before publish
 				published = _publish_enriched(run_id, conversation, owner, assistant_message)
 	return {"ok": True, "ran": ran, "done": done, "published": published, "state": state}
+
+
+def _routine_done(conversation: str) -> None:
+	"""A settled turn ends the scheduled run it belongs to (best-effort, never blocks finalize)."""
+	try:
+		from jarvis.agents import computer_routine
+
+		computer_routine.turn_finished(conversation)
+	except Exception:
+		frappe.log_error(title="finalize.routine_done")
 
 
 def _run_effect_once(ctx: "_Ctx", name: str, shared_binding) -> int:
