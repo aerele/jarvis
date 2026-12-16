@@ -16,7 +16,8 @@ chat stays (click guard, Enter guard, sign-in consent, the pay card). What chang
   box opened) cannot be extended from this site;
 * a card nobody answered in 30 minutes, one the person turned down, or a box the pool took away
   ends the run's wait: the card is cancelled (a late Pay clicks nothing), the box is closed, and
-  the run says "Stopped at checkout, nothing was paid." The cart stays on the site.
+  the run says "Stopped at checkout, nothing was paid." The cart stays on the site. The box has a
+  hard limit the site cannot move: the pool destroys it 60 minutes after it opened.
 
 State lives on the agent row (``last_run_status``, ``last_run_message``, ``last_run_conversation``)
 and in the card rows; nothing here reads a flag or a tool argument from the model.
@@ -183,22 +184,42 @@ def resumed(agent: str, conversation: str) -> None:
 # the one-minute check
 # --------------------------------------------------------------------------- #
 def tick() -> None:
-	"""Every minute: for each run waiting for an approval, keep its computer open while the card
-	waits and stop the run when it cannot be answered any more. One indexed query when none wait."""
+	"""Every minute: queue one check per run waiting for an approval (the pool calls of a check
+	never run inside the cron). One indexed query when none wait."""
 	# system context: the scheduler looks at every owner's waiting run.
-	rows = frappe.get_all(
-		AGENT,
-		filters={"last_run_status": WAITING},
-		fields=["name", "owner", "last_run_conversation"],
-		limit=100,
-	)
-	for row in rows:
+	for name in frappe.get_all(AGENT, filters={"last_run_status": WAITING}, pluck="name", limit=100):
 		try:
-			_check(row)
-			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- per-record isolation in a batch
-		except Exception:
-			frappe.db.rollback()
-			frappe.log_error(title=f"jarvis computer routine check failed: {row.name}")
+			frappe.enqueue(
+				"jarvis.agents.computer_routine.check_job",
+				queue="short",
+				job_id=f"jarvis-computer-routine-{name}",
+				deduplicate=True,
+				enqueue_after_commit=True,
+				agent=name,
+			)
+		except Exception as exc:
+			frappe.logger("jarvis.computer").warning(
+				"computer routine check not queued (%s)", type(exc).__name__
+			)
+
+
+def check_job(agent: str) -> None:
+	"""Keep the waiting run's computer open while its card waits, or stop the run when the card
+	cannot be answered any more."""
+	row = frappe.db.get_value(
+		AGENT,
+		agent,
+		["name", "owner", "last_run_conversation", "last_run_status", "last_run_message"],
+		as_dict=True,
+	)
+	if not row or row.last_run_status != WAITING:
+		return
+	try:
+		_check(row)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- a scheduled job, one run per job
+	except Exception:
+		frappe.db.rollback()
+		frappe.log_error(title=f"jarvis computer routine check failed: {agent}")
 
 
 def waiting_card(conversation: str, person: str, agent: str):
@@ -221,7 +242,9 @@ def waiting_card(conversation: str, person: str, agent: str):
 	)
 	for r in rows:
 		try:
-			card = (json.loads(r.preview) if isinstance(r.preview, str) else r.preview or {}).get("card") or {}
+			card = (json.loads(r.preview) if isinstance(r.preview, str) else r.preview or {}).get(
+				"card"
+			) or {}
 		except (TypeError, ValueError):
 			continue
 		kind = _card_kind(card)
@@ -243,7 +266,9 @@ def _check(row) -> None:
 	if (now_datetime() - get_datetime(card.creation)).total_seconds() >= wait:
 		_expire(row, card)
 		return
-	keep_open(row.name, row.owner)
+	if not keep_open(row.name, row.owner):
+		# The box is gone (the pool took it, or it was closed): a Pay now could click nothing.
+		_expire(row, card)
 
 
 def _no_card(row) -> None:
@@ -255,7 +280,8 @@ def _no_card(row) -> None:
 		frappe.cache.set_value(key, 1, expires_in_sec=GAP_TTL_S)
 		return
 	frappe.cache.delete_value(key)
-	stop(row.name, row.owner, STOPPED_PAY)
+	login = (row.last_run_message or "").startswith(WAITING_LOGIN.split("{")[0])
+	stop(row.name, row.owner, STOPPED_LOGIN if login else STOPPED_PAY)
 
 
 def _expire(row, card) -> None:
@@ -281,15 +307,15 @@ def stop(agent: str, owner: str, sentence: str) -> None:
 	)
 
 
-def keep_open(agent: str, owner: str) -> None:
+def keep_open(agent: str, owner: str) -> bool:
 	"""One page read on the waiting box when it has been quiet for ``KEEP_AFTER_IDLE_S``: the pool
-	counts it as use, so its 10-minute idle close does not come. A box the pool no longer has is
-	closed here (the next check stops the run)."""
+	counts it as use, so its 10-minute idle close does not come. False when there is no box to
+	keep: none is open for this person, or the pool no longer has it (closed here)."""
 	from jarvis.agents import computer
 
 	row = computer._live(agent, owner)
 	if not row:
-		return
+		return False
 	try:
 		status = computer.pool_status(row)
 		if cint(status.get("idle_s")) >= KEEP_AFTER_IDLE_S:
@@ -297,5 +323,8 @@ def keep_open(agent: str, owner: str) -> None:
 	except computer.ComputerError as exc:
 		if exc.status == 404:
 			computer._close_gone(row)
+			return False
+		# busy or the person in control: the box is there, only not readable now
 	except Exception:
 		frappe.log_error(title="jarvis computer routine: keep open failed")
+	return True
