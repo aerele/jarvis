@@ -12,7 +12,7 @@
 					class="jv-rbtn"
 					data-act="copy"
 					:disabled="!canCopy"
-					:aria-label="copyLabel"
+					:label="copyLabel"
 					@click="emit('copy')"
 				>
 					<template #icon>
@@ -28,7 +28,7 @@
 					class="jv-rbtn"
 					:class="{ 'jv-msgbtn-on': reading }"
 					data-act="read"
-					:aria-label="readLabel"
+					:label="readLabel"
 					@click="emit('read', $event)"
 				>
 					<template #icon>
@@ -43,7 +43,7 @@
 					class="jv-rbtn"
 					:class="{ 'jv-rbtn-on': reaction === 'good' }"
 					data-act="good"
-					aria-label="Good reply"
+					label="Good reply"
 					:aria-pressed="String(reaction === 'good')"
 					@click="emit('react', 'good')"
 				>
@@ -58,7 +58,7 @@
 					class="jv-rbtn"
 					:class="{ 'jv-rbtn-on': reaction === 'bad' }"
 					data-act="bad"
-					aria-label="Bad reply"
+					label="Bad reply"
 					:aria-pressed="String(reaction === 'bad')"
 					@click="emit('react', 'bad')"
 				>
@@ -72,7 +72,7 @@
 					variant="ghost"
 					class="jv-rbtn"
 					data-act="share"
-					aria-label="Share this chat"
+					label="Share this chat"
 					@click="emit('share')"
 				>
 					<template #icon>
@@ -85,7 +85,7 @@
 					variant="ghost"
 					class="jv-rbtn"
 					data-act="retry"
-					aria-label="Retry"
+					label="Retry"
 					:disabled="retryBusy"
 					@click="emit('retry')"
 				>

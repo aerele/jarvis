@@ -58,13 +58,13 @@
 				<FormControl
 					v-model="note"
 					type="textarea"
+					variant="subtle"
 					:rows="3"
 					maxlength="1000"
 					placeholder="Tell Jarvis what to fix"
 					aria-label="Tell Jarvis what to fix"
 				/>
-				<div class="flex justify-end gap-2">
-					<Button label="Skip" variant="ghost" data-act="skip" @click="emit('close')" />
+				<div class="flex items-center gap-2">
 					<Button
 						label="Send"
 						variant="solid"
@@ -72,6 +72,7 @@
 						:disabled="!canSend"
 						@click="send"
 					/>
+					<Button label="Skip" variant="ghost" data-act="skip" @click="emit('close')" />
 				</div>
 			</div>
 		</template>
@@ -117,8 +118,8 @@ onBeforeUnmount(() => timers.forEach(clearTimeout));
 
 <style scoped>
 .jv-badcard {
-	margin-top: 6px;
-	max-width: 420px;
+	width: 100%;
+	max-width: 560px;
 	border: 1px solid var(--outline-gray-2, #e2e2e2);
 	border-radius: 8px;
 	transition: opacity 0.3s ease;

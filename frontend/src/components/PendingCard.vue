@@ -133,6 +133,20 @@ const inDiff = (label) =>
 // A sensitive card opens every record: nothing it changes hides behind a click.
 const sensitive = computed(() => props.card.risk === "sensitive");
 const warning = computed(() => cardWarningOf(props.card));
+// A sensitive update's one title: the verb and the DocType, plus the record when it is not the
+// DocType itself (a Single's name is its DocType) and its title when it adds something.
+const safetyTitle = computed(() => {
+	const c = props.card;
+	const parts = [`Change ${c.doctype}`];
+	if (c.name && c.name !== c.doctype) parts.push(c.name);
+	if (c.title && c.title !== c.doctype && c.title !== c.name) parts.push(c.title);
+	return parts.join(" · ");
+});
+// A Check field reads Off / On, not 0 / 1 (the server marks it with fieldtype "Check").
+function safetyValue(d, v) {
+	if (d.fieldtype === "Check") return String(v) === "1" ? "On" : "Off";
+	return v || "(empty)";
+}
 // The plain from -> to rows of a diff (no long value, no line diff, no child table).
 const simpleDiff = computed(() =>
 	(props.card.diff || []).filter(
@@ -164,7 +178,7 @@ function tableNote(t) {
 </script>
 
 <template>
-	<div class="jv-pcard">
+	<div class="jv-pcard" :class="{ 'jv-pcard-sens': sensitive }">
 		<!-- The risk leads (role="note": read with the card, never announced over it),
 		     then the trial's one warning line. -->
 		<div
@@ -230,7 +244,8 @@ function tableNote(t) {
 
 		<!-- update: from -> to diff -->
 		<template v-else-if="card.kind === 'update'">
-			<div class="jv-pcard-head">
+			<div v-if="sensitive" class="jv-pcard-head">{{ safetyTitle }}</div>
+			<div v-else class="jv-pcard-head">
 				Update {{ card.doctype }}<template v-if="card.name"> · {{ card.name }}</template
 				><template v-if="card.title"> · {{ card.title }}</template>
 			</div>
@@ -247,8 +262,8 @@ function tableNote(t) {
 				<tbody>
 					<tr v-for="(d, i) in simpleDiff" :key="'sd' + i">
 						<td>{{ d.label }}</td>
-						<td class="jv-pcard-now">{{ d.from || "(empty)" }}</td>
-						<td class="jv-pcard-new">{{ d.to || "(empty)" }}</td>
+						<td class="jv-pcard-now">{{ safetyValue(d, d.from) }}</td>
+						<td class="jv-pcard-new">{{ safetyValue(d, d.to) }}</td>
 					</tr>
 				</tbody>
 			</table>
@@ -1588,6 +1603,33 @@ html[data-theme="dark"] .jv-pcard {
 	stroke-width: 1.5;
 	stroke-linecap: round;
 	stroke-linejoin: round;
+}
+/* A sensitive card: the title first, then the risk sentence as plain grey text (the red lives
+   only in SafetyConfirm's top strip), then the rest. */
+.jv-pcard-sens {
+	display: flex;
+	flex-direction: column;
+}
+.jv-pcard-sens > * {
+	order: 2;
+}
+.jv-pcard-sens > .jv-pcard-head {
+	order: 0;
+	margin-bottom: 2px;
+}
+.jv-pcard-sens > .jv-pcard-banner,
+.jv-pcard-sens > .jv-pcard-warnline {
+	order: 1;
+	padding: 0;
+	margin-bottom: 8px;
+	background: none;
+	border-left: 0;
+	border-radius: 0;
+	font-weight: 400;
+	color: var(--pc-text-3);
+}
+.jv-pcard-sens .jv-pcard-banner-icon {
+	display: none;
 }
 /* the trial's one warning line (jobs to start, a rolled-back hook) */
 .jv-pcard-warnline {

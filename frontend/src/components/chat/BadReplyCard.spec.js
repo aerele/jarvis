@@ -22,6 +22,16 @@ describe("badCardAfterTap", () => {
 	});
 });
 
+describe("BadReplyCard layout", () => {
+	// Break: Skip comes before Send, or the note box loses the subtle frappe-ui variant (heavy outline).
+	it("puts Send before Skip and uses a subtle textarea", () => {
+		const w = draw();
+		expect(w.findAll("[data-act='send'], [data-act='skip']").map((b) => b.attributes("data-act"))).toEqual(["send", "skip"]);
+		expect(w.find("textarea").exists()).toBe(true);
+		expect(w.findComponent({ name: "FormControl" }).props("variant")).toBe("subtle");
+	});
+});
+
 describe("BadReplyCard", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
