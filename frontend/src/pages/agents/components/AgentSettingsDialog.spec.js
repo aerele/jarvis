@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
 	saveSiteLogin: vi.fn(),
 	removeChannelGroup: vi.fn(),
 	listMyApps: vi.fn(),
+	listAgents: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
 const shell = vi.hoisted(() => ({ openSettings: vi.fn() }));
@@ -89,6 +90,12 @@ beforeEach(() => {
 	api.getAgent.mockReset();
 	api.listMyApps.mockReset();
 	api.listMyApps.mockResolvedValue(MY_APPS);
+	api.listAgents.mockReset();
+	api.listAgents.mockResolvedValue([
+		{ name: "UA-1", agent_name: "Sales bot", enabled: true },
+		{ name: "UA-2", agent_name: "Manufacturing", enabled: true },
+		{ name: "UA-3", agent_name: "Old draft", enabled: true, draft: true },
+	]);
 	shell.openSettings.mockReset();
 	syncLoop.waitForAgentSync.mockReset();
 	syncLoop.waitForAgentSync.mockResolvedValue("ready");
@@ -1409,5 +1416,48 @@ describe("AgentSettingsDialog money cap", () => {
 		await save(w).trigger("click");
 		await flushPromises();
 		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { agent_name: "New name" });
+	});
+});
+
+describe("AgentSettingsDialog teammates", () => {
+	const mode = (w) => w.find("[data-teammates-mode]");
+	const tick = (w, name) => w.find(`[data-teammate='${name}'] input`);
+
+	it("lists the owner's other live agents, never itself or a draft", async () => {
+		const w = await mountAt("abilities");
+		expect(mode(w).element.value).toBe("Only these");
+		expect(w.findAll("[data-teammate]").map((r) => r.attributes("data-teammate"))).toEqual([
+			"UA-2",
+		]);
+	});
+
+	it("shows nothing of it to a shared person", async () => {
+		const w = await mountAt("abilities", { agent: agent({ is_owner: false, can_edit: false }) });
+		expect(w.find("[data-section='teammates']").exists()).toBe(false);
+	});
+
+	it("sends the picked list, and the switch for being asked", async () => {
+		api.updateAgent.mockResolvedValue(agent());
+		const w = await mountAt("abilities");
+		await tick(w, "UA-2").setValue(true);
+		await w.find("[data-can-be-asked] input, input[data-can-be-asked]").setValue(false);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", {
+			teammates_json: ["UA-2"],
+			can_be_asked: 0,
+		});
+	});
+
+	it("sends the mode alone for Any agent, with no list", async () => {
+		api.updateAgent.mockResolvedValue(agent());
+		const w = await mountAt("abilities", { agent: agent({ teammates: ["UA-2"] }) });
+		await mode(w).setValue("Any agent I can use");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", {
+			teammates_mode: "Any agent I can use",
+		});
+		expect(w.find("[data-teammate]").exists()).toBe(false);
 	});
 });

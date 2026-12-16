@@ -98,6 +98,7 @@ const OTHER_STEP_LABELS = {
 	propose_routine: "Checking the routines",
 	save_routine: "Working on a routine",
 	my_settings: "Working on my settings",
+	ask_agent: "Asking a teammate",
 	update_wiki: "Updating the notes",
 	validate_script: "Checking a script",
 };

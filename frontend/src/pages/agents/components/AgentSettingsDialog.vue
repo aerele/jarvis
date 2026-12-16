@@ -283,6 +283,62 @@
 							:disabled="!editable"
 							@update:modelValue="(v) => (draft.money_cap = Number(v) || 0)"
 						/>
+						<!-- Teammates (the owner's): who this agent may ask, and whether others may ask it -->
+						<div v-if="agent.is_owner" data-section="teammates" class="flex flex-col gap-2">
+							<FormControl
+								type="select"
+								label="Teammates"
+								data-teammates-mode
+								:options="TEAMMATE_MODES"
+								:modelValue="draft.teammates_mode"
+								:disabled="!editable"
+								description="Other agents this one may ask a question. They only read and answer, and you see every ask in the chat."
+								@update:modelValue="(v) => (draft.teammates_mode = v)"
+							/>
+							<template v-if="draft.teammates_mode === 'Only these'">
+								<div
+									v-if="teammateRows.length"
+									class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2"
+								>
+									<div
+										v-for="t in teammateRows"
+										:key="t.name"
+										:data-teammate="t.name"
+										class="flex items-center gap-3 px-4 py-3"
+									>
+										<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9">{{
+											t.agent_name
+										}}</span>
+										<Checkbox
+											:modelValue="draft.teammates_json.includes(t.name)"
+											:disabled="!editable"
+											:aria-label="t.agent_name"
+											@update:modelValue="(v) => tickTeammate(t.name, v)"
+										/>
+									</div>
+								</div>
+								<p v-else data-teammates-empty class="px-1 text-p-sm text-ink-gray-7">
+									You have no other agent to pick yet.
+								</p>
+							</template>
+							<div class="flex items-center gap-3 rounded-xl bg-surface-gray-2 px-4 py-3">
+								<div class="min-w-0 flex-1">
+									<div class="text-base text-ink-gray-9">Can be asked by other agents</div>
+									<div class="text-p-sm text-ink-gray-7">
+										Off stops every teammate link to this agent.
+									</div>
+								</div>
+								<Switch
+									label="Can be asked by other agents"
+									labelClasses="sr-only"
+									class="!py-0"
+									data-can-be-asked
+									:modelValue="!!draft.can_be_asked"
+									:disabled="!editable"
+									@update:modelValue="(v) => (draft.can_be_asked = v ? 1 : 0)"
+								/>
+							</div>
+						</div>
 						<!-- Apps: one tick per app; a legacy custom agent keeps its own picks -->
 						<div v-if="!isCustom" data-section="apps" class="flex flex-col gap-2">
 							<div class="flex items-center justify-between px-1">
@@ -780,6 +836,11 @@ const props = defineProps({
 const emit = defineEmits(["update:modelValue", "updated", "restart", "delete", "change-rules"]);
 
 const DEFAULT_MODEL = { label: "Workspace default", value: "" };
+const TEAMMATE_MODES = [
+	{ label: "Only these", value: "Only these" },
+	{ label: "Any agent I can use", value: "Any agent I can use" },
+	{ label: "None", value: "None" },
+];
 const FIELDS = [
 	"agent_name",
 	"instructions",
@@ -798,6 +859,9 @@ const FIELDS = [
 	"telegram_groups",
 	"apps",
 	"money_cap",
+	"teammates_mode",
+	"teammates_json",
+	"can_be_asked",
 	...EXTRAS.map((x) => x.key),
 ];
 // What the runtime says when it cannot run an agent's Telegram bot (the sentence comes from the server).
@@ -828,6 +892,9 @@ const TAB_OF = {
 	telegram_groups: "telegram",
 	apps: "abilities",
 	money_cap: "abilities",
+	teammates_mode: "abilities",
+	teammates_json: "abilities",
+	can_be_asked: "abilities",
 	...Object.fromEntries(EXTRAS.map((x) => [x.key, "abilities"])),
 };
 const REFUSAL_ORDER = ["computer", "telegram", "abilities", "about"];
@@ -860,6 +927,10 @@ function fromAgent(a) {
 		// the keys of the apps on the agent's list, in its order
 		apps: (a.apps || []).map((x) => x.key),
 		money_cap: Number(a.money_cap) || 0,
+		// Teamwork: the stored words; a server that does not send them shows the defaults
+		teammates_mode: a.teammates_mode || "Only these",
+		teammates_json: a.teammates || [],
+		can_be_asked: a.can_be_asked === false ? 0 : 1,
 		// a stored agent without the key (an older server) shows the defaults
 		...Object.fromEntries(EXTRAS.map((x) => [x.key, Number(a[x.key] ?? x.on)])),
 	};
@@ -938,6 +1009,23 @@ const appRows = computed(() => {
 			rows.push({ key: a.key, label: a.label, preset: a.preset, connected: false });
 	return rows;
 });
+// The agents the owner may pick as teammates: the ones the agents list returns, except this one.
+const otherAgents = ref([]);
+async function loadOtherAgents() {
+	if (!props.agent.is_owner) return (otherAgents.value = []);
+	try {
+		otherAgents.value = (await api.listAgents()) || [];
+	} catch {
+		otherAgents.value = [];
+	}
+}
+const teammateRows = computed(() =>
+	otherAgents.value.filter((a) => a.name !== props.agent.name && !a.draft && a.enabled),
+);
+function tickTeammate(name, on) {
+	const rest = draft.teammates_json.filter((k) => k !== name);
+	draft.teammates_json = on ? [...rest, name] : rest;
+}
 function tickApp(key, on) {
 	const rest = draft.apps.filter((k) => k !== key);
 	draft.apps = on ? [...rest, key] : rest;
@@ -958,6 +1046,7 @@ async function loadModels() {
 if (props.modelValue) {
 	loadModels();
 	loadMyApps();
+	loadOtherAgents();
 }
 
 // A legacy custom agent has the routines switch only: its other abilities are its own picks.
@@ -1084,8 +1173,14 @@ const changed = computed(() => {
 		if (k === "telegram_bot_token")
 			return !!draft.telegram_enabled && !!draft.telegram_bot_token.trim();
 		if (k === "agent_name") return draft.agent_name.trim() !== base.agent_name;
-		// only the owner sees the field; a shared person's draft never carries it
-		if (k === "money_cap" && !props.agent.is_owner) return false;
+		// only the owner sees these fields; a shared person's draft never carries them
+		if (
+			["money_cap", "teammates_mode", "teammates_json", "can_be_asked"].includes(k) &&
+			!props.agent.is_owner
+		)
+			return false;
+		// the list rides along only while "Only these" is chosen, and a list not touched stays
+		if (k === "teammates_json" && draft.teammates_mode !== "Only these") return false;
 		return !same(draft[k], base[k]);
 	});
 });
