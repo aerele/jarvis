@@ -95,7 +95,6 @@ function harness(pendingStore) {
 		// This harness isolates delivery state. Its fixture rows are not mounted in
 		// `messages`, so view identity is the relevant part of the message gate.
 		messageActionIsCurrent: (view) => s.chatViewIsCurrent(view),
-		dismissFeedback: noop,
 		notify: noop,
 		notifyActionError: (_label, error) => errors.push(error),
 		parseCompactCommand: () => null,

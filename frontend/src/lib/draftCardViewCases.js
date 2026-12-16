@@ -16,8 +16,7 @@ const ready = (verb) => [
 	btn(verb === "update" ? "save" : "create", verb === "update" ? "Save changes" : "Create", {
 		primary: true,
 	}),
-	btn("preview", "Preview"),
-	btn("edit", "Edit"),
+	btn("review", "Review"),
 	btn("cancel", "Cancel"),
 ];
 const locked = (verb, o) =>
@@ -169,11 +168,11 @@ export function draftCardCases(rawView, fixtures) {
 		["", ""]
 	);
 
-	// Break: `readOnly` leaves Preview or Edit live in S1/S2, disables Create or Cancel, changes the
+	// Break: `readOnly` leaves Review live in S1/S2, disables Create or Cancel, changes the
 	// state, or leaks into the states that already lock their buttons.
-	const offPreviewEdit = (list) =>
+	const offReview = (list) =>
 		list.map((b) =>
-			b[0] === "preview" || b[0] === "edit" ? [b[0], b[1], b[2], true, b[4]] : b
+			b[0] === "review" ? [b[0], b[1], b[2], true, b[4]] : b
 		);
 	for (const verb of ["create", "update"]) {
 		const fx =
@@ -185,14 +184,14 @@ export function draftCardCases(rawView, fixtures) {
 				add(
 					`readOnly ${state} ${JSON.stringify(ctx)} ${verb} on ${surface}`,
 					[view.state, shape(view)],
-					[state, open ? offPreviewEdit(expected(verb)) : expected(verb)]
+					[state, open ? offReview(expected(verb)) : expected(verb)]
 				);
 			}
 		}
 	}
 
 	// Break: a sensitive card gets content or buttons here, so a host could confirm it with less
-	// detail than its PendingCard (whose buttons read Confirm / Discard). It is a routing signal.
+	// detail than its PendingCard (whose buttons read Confirm change / Cancel). It is a routing signal.
 	for (const surface of ["desktop", "phone"]) {
 		const s = draftCardView(card(fixtures, "sensitive"), { surface });
 		add(
@@ -273,7 +272,7 @@ export function draftCardCases(rawView, fixtures) {
 		["S3", "S13"].map(
 			(s) => draftCardView(ok, s === "S3" ? { editing: true } : { streaming: true }).footer
 		),
-		["Editing", "Jarvis is replying"]
+		["Editing in the panel", "Jarvis is replying. Wait for the reply."]
 	);
 	add(
 		"Earlier tag only in S2",
@@ -417,7 +416,7 @@ export function draftCardCases(rawView, fixtures) {
 			return [x.rows.length, x.more];
 		}),
 		[
-			[8, 4],
+			[5, 7],
 			[5, 7],
 		]
 	);
@@ -430,7 +429,7 @@ export function draftCardCases(rawView, fixtures) {
 		{ label: "C", value: "-" },
 		{ label: "D", value: "x" },
 	];
-	add("empty values are skipped", draftCardView(holes, {}).rows, [{ label: "D", value: "x" }]);
+	add("empty values are skipped", draftCardView(holes, {}).rows, [{ label: "D", value: "x", href: "" }]);
 
 	// Break: an update of a child table shows "3 rows -> 3 rows" or hides a removal.
 	const tableDiff = (rc, extra = {}) => {
@@ -530,8 +529,8 @@ export function draftCardCases(rawView, fixtures) {
 			["and 5 more rows will be removed", "and 2 more rows not shown"],
 		],
 		[undefined, 1, 1, ["", ""]],
-		[undefined, 10, 9, ["and 2 more unchanged rows, and 1 more row will be removed", ""]],
-		[undefined, 9, 1, ["and 1 more unchanged row", ""]],
+		[undefined, 10, 9, ["and 5 more unchanged rows, and 4 more rows will be removed", ""]],
+		[undefined, 9, 1, ["and 4 more unchanged rows", ""]],
 	]) {
 		const rc = tableDiff({ rows: many(rows), removed: many(removed), more }).rowChanges;
 		add(`more ${JSON.stringify([more, rows, removed])}`, [rc.more, rc.notShown], expected);
@@ -661,7 +660,7 @@ export function draftCardCases(rawView, fixtures) {
 			: { status: "kept", cells: [`row ${i + 1}`] }
 	);
 	for (const [surface, shown] of [
-		["desktop", 8],
+		["desktop", 5],
 		["phone", 5],
 	]) {
 		const c = card(fixtures, "update-diff");
@@ -846,6 +845,57 @@ export function draftCardCases(rawView, fixtures) {
 	);
 	add("a tool name never becomes the title", draftCardView(named, {}).title, "ToDo TD-0001");
 	add("create title", draftCardView(ok, {}).title, "New ToDo");
+
+	// ---- the 12-16 draft card: key fields, formats, links, many rows, total --------------------
+	const pe = card(fixtures, "create-simple");
+	pe.draft.values = { posting_date: "2026-12-16", party: "Maruti Hardware" };
+	pe.rows = [
+		{ label: "Posting Date", value: "16-12-2026", fieldname: "posting_date", fieldtype: "Date" },
+		{
+			label: "Party",
+			value: "Maruti Hardware",
+			fieldname: "party",
+			fieldtype: "Link",
+			options: "Customer",
+		},
+		{ label: "Paid Amount", value: "\u20b9 76,000.00", fieldname: "paid_amount", fieldtype: "Currency" },
+		...["A", "B", "C", "D", "E"].map((label) => ({ label, value: label.toLowerCase() })),
+	];
+	const peView = draftCardView(pe, {});
+	// Break: the card draws every field (Review is for those), or draws the server's date text.
+	add("the card shows at most 6 key fields", peView.rows.length, 6);
+	add("a Date is drawn as 16 Dec 2026", peView.rows[0].value, "16 Dec 2026");
+	// Break: a Link field is plain text, so the person cannot open the record.
+	add("a Link field is a record link", [peView.rows[1].value, peView.rows[1].href], [
+		"Maruti Hardware",
+		"/app/customer/Maruti%20Hardware",
+	]);
+	// Break: money is re-formatted by the card, or loses the server's currency text.
+	add("money keeps the server's currency text", peView.rows[2].value, "\u20b9 76,000.00");
+	// Break: the "Payment Entry: 8 fields" line comes back, or the line is empty.
+	add("the summary is one plain line, not a field count", [peView.summary, peView.badge], [
+		"Nothing is saved until you press Create.",
+		"Draft",
+	]);
+	add("the server's own summary line wins", draftCardView({ ...pe, summary: "Receive 76,000" }, {}).summary, "Receive 76,000");
+	// Break: the card says "Show all" for a table it already draws in full, or hides the total.
+	const items = {
+		label: "Items",
+		count: 10,
+		columns: ["Item"],
+		rows: Array.from({ length: 10 }, (_, i) => ({ cells: ["i" + i] })),
+	};
+	const big = { ...pe, tables: [items], rows: [...pe.rows, { label: "Grand Total", value: "\u20b9 4,72,780.00" }] };
+	const bigView = draftCardView(big, {});
+	add("many rows: 5 shown, then Show all N items, then the total", [
+		bigView.tables[0].rows.length,
+		bigView.tables[0].showAll,
+		bigView.total,
+	], [5, "Show all 10 items", "Total \u20b9 4,72,780.00"]);
+	add("few rows: no Show all, no total", [
+		draftCardView({ ...big, tables: [{ ...items, count: 5, rows: items.rows.slice(0, 5) }] }, {}).tables[0].showAll,
+		draftCardView({ ...big, tables: [{ ...items, count: 5, rows: items.rows.slice(0, 5) }] }, {}).total,
+	], ["", ""]);
 	// Break: a State Table state is never exercised, so its look is undefined.
 	add("every card state is covered", [...seen].sort(), [
 		"S1",

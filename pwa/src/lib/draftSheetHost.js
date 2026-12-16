@@ -413,6 +413,14 @@ export function makeDraftSheet(io) {
 		return result;
 	}
 
+	// Cancel draft in the read view of a Preview: the card's own Cancel (the same call as the card's button).
+	async function cancelFromPreview() {
+		const pa = previewItem.value;
+		if (!pa || building.value) return "ignored";
+		preview.value = null;
+		return (await io.discard(pa)) === "ignored" ? "ignored" : "cancelled";
+	}
+
 	// The footer's "Discard draft" asks first (a server cancel is not undone); the question's
 	// "Discard draft" is discardDraft(), its "Keep draft" closes the question.
 	function askDiscardDraft() {
@@ -525,6 +533,7 @@ export function makeDraftSheet(io) {
 		save,
 		discardDraft,
 		createFromPreview,
+		cancelFromPreview,
 		editFromPreview,
 		requestClose,
 		keepEditing,

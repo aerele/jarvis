@@ -196,18 +196,7 @@ describe("client view identity wiring", () => {
 		expect(desktop).toContain('@click="openInDashboards(artifact.m, artifact.cv, artifact)"');
 	});
 
-	it("keeps feedback and tool-detail controls in their accepted message snapshot", () => {
-		expect(desktop).toContain("feedbackFor.value = null;");
-		expect(desktop).toContain("feedbackView.value = null;");
-		expect(desktop).toContain('v-if="feedbackViewIsCurrent(m)"');
-		expect(desktop).toContain("onFeedbackRate($event, feedbackViewFor(m))");
-		expect(desktop).toContain("onFeedbackClose(feedbackViewFor(m))");
-
-		const rate = body(desktop, "function onFeedbackRate(", "function onFeedbackClose(");
-		expect(rate).toContain("feedbackView.value !== view");
-		expect(rate).toContain("!messageActionIsCurrent(view)");
-		expect(rate).toContain("api.submitFeedback(view.token");
-
+	it("keeps tool-detail controls in their accepted message snapshot", () => {
 		const tool = body(desktop, "function toggleTool(", "function toolShown(");
 		expect(tool).toContain("messageActionIsCurrent(captureChatView(name))");
 		expect(tool).toContain("const view = captureChatView(name);");

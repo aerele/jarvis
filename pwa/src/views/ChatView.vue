@@ -2525,8 +2525,7 @@ onUnmounted(() => {
 						:card="cardOfItem(p)"
 						:ctx="draftModel.ctxMap[p.token]"
 						@create="decideDraft('create', p)"
-						@preview="draftSheet.openPreview(p)"
-						@edit="draftSheet.openEdit(p)"
+						@review="draftSheet.openPreview(p)"
 						@cancel="decideDraft('cancel', p)"
 					/>
 					<p v-if="draftUi.error(p.token)" class="jv-msg-error" role="alert">

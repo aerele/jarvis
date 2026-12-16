@@ -48,10 +48,10 @@ test("one loop over the shown order: a draft item is the inline card, everything
 	assert.match(loop.slice(tile, tile + 40), /<DecisionCard\s+v-else/);
 	assert.match(loop.slice(draft, tile), /class="jv-tool-draft jv-draft-tokens"/);
 	assert.match(loop.slice(draft, tile), /:ctx="draftModel\.ctxMap\[p\.token\]"/);
-	// Create, Preview, Edit and Cancel are wired.
+	// Create, Review and Cancel are wired (12-16: one Review door, Edit lives inside the panel).
 	assert.match(loop.slice(draft, tile), /@create="decideDraft\('create', p\)"/);
-	assert.match(loop.slice(draft, tile), /@preview="draftSheet\.openPreview\(p\)"/);
-	assert.match(loop.slice(draft, tile), /@edit="draftSheet\.openEdit\(p\)"/);
+	assert.match(loop.slice(draft, tile), /@review="draftSheet\.openPreview\(p\)"/);
+	assert.doesNotMatch(loop.slice(draft, tile), /@edit=|@preview=/);
 	assert.match(loop.slice(draft, tile), /@cancel="decideDraft\('cancel', p\)"/);
 });
 

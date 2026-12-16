@@ -1,7 +1,10 @@
 // The draft edit form, mounted for real. The warn handler throws, so an identifier the
 // template uses but the component does not define (a rename slip when the body moved out of
 // ChatView) fails here instead of rendering blank in a browser.
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+// frappe-ui does not load under vitest: plain stand-ins (src/test/frappeUiStubs.js).
+vi.mock("frappe-ui", async () => await import("@/test/frappeUiStubs.js"));
 import { mount } from "@vue/test-utils";
 import { computed, defineComponent, h, nextTick, reactive, ref } from "vue";
 import DraftEditForm from "./DraftEditForm.vue";
@@ -117,7 +120,7 @@ describe("the form body renders the model", () => {
 		expect(flds[5].find(".jv-draft-ro").text()).toBe("fixed");
 		expect(flds[5].find("input").exists()).toBe(false);
 		expect(flds[6].classes()).toContain("missing"); // a blank required value
-		expect(wrapper.find(".jv-draft-body select.jv-action-sel").exists()).toBe(true);
+		expect(wrapper.find(".jv-draft-body select.fui-control").exists()).toBe(true);
 		expect(wrapper.find('.jv-draft-body input[type="date"]').element.value).toBe("2026-01-02");
 	});
 
@@ -331,5 +334,28 @@ describe("link search is the host's: the form only forwards it", () => {
 		await menu.find("button").trigger("keydown.esc");
 		expect(wrapper.emitted("link-close")).toHaveLength(1);
 		expect(draftLink.open).toBe(true); // the host owns the state and closes it on the event
+	});
+});
+
+describe("the Review panel's edit view (frappe-ui controls, inline grid)", () => {
+	// Break: Edit still draws plain inputs and selects, so it no longer matches the other forms.
+	it("draws the main fields with frappe-ui controls and right-aligns numbers", () => {
+		mountForm(makeModel({ extra: {} }));
+		const types = wrapper.findAll(".jv-draft-fld .fui-control").map((c) => c.attributes("data-type"));
+		expect(types).toContain("select");
+		expect(types).toContain("text");
+		expect(wrapper.find(".jv-draft-fld select.jv-action-input").exists()).toBe(false);
+	});
+
+	// Break: a pencil per row comes back (the cells are edited in place), or "+ Add row" stops adding.
+	it("has no pencil per row, and + Add row adds an inline row", async () => {
+		const model = makeModel();
+		mountForm(model);
+		expect(wrapper.find(".jv-grid-more").exists()).toBe(false);
+		const before = model.tables[0].rows.length;
+		const add = wrapper.findAll("button").find((b) => b.text() === "+ Add row");
+		await add.trigger("click");
+		expect(model.tables[0].rows).toHaveLength(before + 1);
+		expect(wrapper.findAll(".jv-grid tbody tr")).toHaveLength(before + 1);
 	});
 });

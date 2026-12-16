@@ -1581,6 +1581,12 @@
 										@share="openChatShare(currentId, loadedConvTitle)"
 										@retry="retry(m.name)"
 									/>
+									<BadReplyCard
+										v-if="badCardFor === m.name"
+										:key="'bad-' + m.name"
+										:message-id="m.name"
+										@close="badCardFor = ''"
+									/>
 								</div>
 								<!-- the user's likely next messages, under the latest reply only
 								     (jarvis.chat.suggest_replies); one tap sends it -->
@@ -1605,11 +1611,6 @@
 									name="agent-answer"
 									:question="questionBefore(mi)"
 									:last="m === _lastAssistant"
-								/>
-								<FeedbackBar
-									v-if="feedbackViewIsCurrent(m)"
-									@rate="onFeedbackRate($event, feedbackViewFor(m))"
-									@close="onFeedbackClose(feedbackViewFor(m))"
 								/>
 							</template>
 						</Message>
@@ -1848,8 +1849,7 @@
 								:card="cardOfItem(pa)"
 								:ctx="draftCtxByToken[pa.token]"
 								@create="createToolDraft(pa)"
-								@preview="previewToolDraft(pa)"
-								@edit="openToolDraft(pa)"
+								@review="previewToolDraft(pa)"
 								@cancel="cancelToolDraft(pa)"
 							/>
 							<div v-if="pa.error" style="margin: 8px 0 12px">
@@ -1860,6 +1860,48 @@
 								/>
 							</div>
 						</div>
+						<!-- A sensitive change (card.risk): the safety confirm. Same confirm and discard
+						     calls as the plain card; pay_approval, login and Approve & run keep theirs. -->
+						<SafetyConfirm
+							v-else-if="isSafetyCard(pa)"
+							class="jv-safety"
+							:busy="!!pa.busy"
+							:disabled="pa.busy || convStreaming || pendingExpiredOf(pa)"
+							:reason="convStreaming ? 'Waiting for the current reply to finish' : ''"
+							:hint="pi === visiblePendingActions.length - 1 ? typedApprovalHint : ''"
+							@confirm="confirmPending(pa)"
+							@cancel="discardPending(pa)"
+						>
+							<template #meta>
+								<span v-if="!isRecentCard(pa)" class="jv-pending-earlier">Earlier</span>
+								<span v-if="pendingAgeOf(pa)" class="jv-pending-age">{{
+									pendingAgeOf(pa)
+								}}</span>
+								<span v-if="visiblePendingActions.length > 1" class="jv-pending-num">
+									{{ pi + 1 }} of {{ visiblePendingActions.length }}
+								</span>
+							</template>
+							<div v-if="pendingSummaryOf(pa)" class="jv-pending-summary">
+								{{ pendingSummaryOf(pa) }}
+							</div>
+							<div v-if="pendingExpiredOf(pa)" class="jv-pending-expired">
+								This confirmation expired. Tell me the action again to retry it.
+							</div>
+							<PendingCard
+								v-else
+								:card="pendingCardOf(pa)"
+								:details="pendingDetailsOf(pa)"
+								:item-id="pa.token"
+								@dismiss="discardPending(pa)"
+							/>
+							<div v-if="pa.error" style="margin: 8px 0">
+								<ActionError
+									:error="pa.error"
+									:can-report="!!supportOn"
+									@report="openActionErrorSupport"
+								/>
+							</div>
+						</SafetyConfirm>
 						<div v-else class="jv-action jv-pending">
 							<div class="jv-action-head">
 								<svg
@@ -3565,7 +3607,7 @@
 		<!-- Record draft panel — the agent's proposed create/update, fully editable, applied directly -->
 		<transition name="jv-slide">
 			<div
-				v-if="draftPanel"
+				v-if="draftPanel && !draftPanel.tool"
 				class="jv-artifact-overlay"
 				@mousedown="onOverlayMouseDown"
 				@click.self="onOverlayBackdropClick(dismissDraftPanel)"
@@ -3722,23 +3764,58 @@
 			@edit="onPreviewEdit"
 			@confirm="onPreviewConfirm"
 		/>
-		<!-- Preview of a server draft card: its own model, the card's own numbers; Confirm is the
-		     card's Create. -->
-		<DraftPreview
-			v-if="toolPreview"
-			ref="toolPreviewRef"
-			:model="toolPreview.model"
-			:confirm-label="toolPrimaryLabel(toolPreview.model)"
-			:disabled="
-				previewPrimaryDisabled({
-					streaming: convStreaming,
-					busy: toolPreviewItem && toolPreviewItem.busy,
-				})
-			"
-			@close="toolPreview = null"
-			@edit="onToolPreviewEdit"
-			@confirm="onToolPreviewConfirm"
-		/>
+		<!-- The one Review panel of a server draft card: the read view (the card's own numbers) and,
+		     through Edit, the form, in the same place. Create is the card's Create or the form's Save. -->
+		<DraftReviewPanel
+			v-if="toolReviewModel"
+			ref="toolReviewRef"
+			:model="toolReviewModel"
+			:mode="toolReviewMode"
+			:create-label="toolReviewFoot.label"
+			:create-disabled="toolReviewFoot.disabled"
+			:create-title="toolReviewFoot.title"
+			:cancel-disabled="toolReviewFoot.cancelDisabled"
+			@close="onReviewClose"
+			@create="onReviewCreate"
+			@edit="onReviewEdit"
+			@done="onReviewDone"
+			@cancel="onReviewCancel"
+		>
+			<template #notices>
+				<div v-if="draftPanel && draftPanel.tool">
+					<div
+						v-for="n in toolNotices"
+						:key="n.text"
+						:role="n.type === 'error' ? 'alert' : 'status'"
+						style="margin-bottom: 10px"
+					>
+						<Banner :type="n.type" :message="n.text" />
+					</div>
+				</div>
+			</template>
+			<template #edit>
+				<DraftEditForm
+					v-if="draftPanel && draftPanel.tool"
+					ref="draftFormEl"
+					:model="draftPanel"
+					:draft-link="draftLink"
+					:palette="paletteVars"
+					:link-error="draftLinkError"
+					@link-search="onDraftLink"
+					@link-blur="closeDraftLink"
+					@link-pick="pickDraftLink"
+					@link-close="draftLink.open = false"
+				>
+					<template #error>
+						<ActionError
+							:error="draftPanel.error"
+							:can-report="!!supportOn"
+							@report="openActionErrorSupport"
+						/>
+					</template>
+				</DraftEditForm>
+			</template>
+		</DraftReviewPanel>
 
 		<FileBoxSheetReview
 			v-if="fileboxReviewSession"
@@ -3887,8 +3964,6 @@ import {
 import { useAutoModeConsent } from "@/composables/useAutoModeConsent";
 import { useConversationExport } from "@/composables/useConversationExport";
 import * as api from "@/api";
-import FeedbackBar from "@/components/chat/FeedbackBar.vue";
-import { shouldOfferFeedback, markRated, markIgnored } from "@/lib/feedbackGate";
 import * as voice from "@/api/voice";
 import { brand, workerWarningMessage } from "@/branding";
 import { useAudioRecorder } from "@/composables/useAudioRecorder";
@@ -3947,6 +4022,8 @@ import WelcomeStarters from "@/components/chat/WelcomeStarters.vue";
 import NewChatLoader from "@/components/NewChatLoader.vue";
 import { useNewChatWarmup } from "@/composables/useNewChatWarmup";
 import DraftPreview from "@/components/doc/DraftPreview.vue";
+import SafetyConfirm from "@/components/chat/SafetyConfirm.vue";
+import DraftReviewPanel from "@/components/chat/DraftReviewPanel.vue";
 import ActionError from "@/components/ActionError.vue";
 import Banner from "@/components/Banner.vue";
 import ThreadSkeleton from "@/components/chat/ThreadSkeleton.vue";
@@ -4120,6 +4197,8 @@ import { __ } from "@/lib/i18n";
 import { conversationLoadFailure } from "@/lib/conversationLoadFailure";
 import { openChatShare } from "@/composables/useChatSharing";
 import ReplyActionRow from "@/components/chat/ReplyActionRow.vue";
+import BadReplyCard from "@/components/chat/BadReplyCard.vue";
+import { badCardAfterTap } from "@/lib/badReplyCard";
 import { relativeTime } from "@/lib/relativeTime";
 import { canOpenInDashboards, dashboardOpenRoute } from "@/lib/dashboardOpen";
 import {
@@ -4319,9 +4398,6 @@ watch(
 			compactSubmitting.value = false;
 			compactDialogOpen.value = false;
 			compactHintSeed.value = "";
-			feedbackFor.value = null;
-			feedbackRated.value = false;
-			feedbackView.value = null;
 			toolOpen.value = {};
 			// Draft panels, summaries, previews, and their action identity are just
 			// as view-scoped as a pending confirmation. Clear them synchronously so
@@ -4398,92 +4474,33 @@ const histIdx = ref(null);
 const histDraft = ref("");
 const sending = ref(false);
 
-// ---- post-reply feedback line (lib/feedbackGate decides IF/when it appears) ----
-const feedbackFor = ref(null); // message name currently showing the feedback bar
-// Feedback belongs to the reply that earned it. Keep the full view identity so
-// a late child event from A cannot rate or close feedback that B later shows.
-const feedbackView = ref(null);
-const feedbackRated = ref(false); // did the user rate the current bar?
-const feedbackEvaluated = new Set(); // message names already run through the gate
-function feedbackViewFor(m) {
-	const view = feedbackView.value;
-	return view?.token === m?.name ? view : null;
-}
-function feedbackViewIsCurrent(m) {
-	const view = feedbackViewFor(m);
-	return !!view && feedbackFor.value === view.token && messageActionIsCurrent(view);
-}
-function maybeOfferFeedback(m) {
-	if (!m || m.role !== "assistant" || m.error || m.stopped) return;
-	if (feedbackEvaluated.has(m.name)) return;
-	const view = captureChatView(m.name);
-	if (!messageActionIsCurrent(view)) return;
-	feedbackEvaluated.add(m.name); // gate each reply exactly once
-	const secs = parseFloat(elapsedOf(m)) || 0;
-	if (shouldOfferFeedback(secs * 1000)) {
-		feedbackFor.value = m.name;
-		feedbackView.value = view;
-		feedbackRated.value = false;
-	}
-}
-// Session popup takes priority over the per-message thumbs bar on the SAME
-// reply: if it fires, FeedbackBar is suppressed for this reply (maybeOfferFeedback,
-// the only writer of feedbackFor, is simply never called for this m) and the
-// popup counts against feedbackGate's own per-day cap (markIgnored keeps the
-// bar's cooldown/cap bookkeeping consistent either way).
+// ---- once-per-session feedback popup (server decides when it is due) ----
+const feedbackEvaluated = new Set(); // message names already checked for the popup
 async function maybeCheckSessionFeedback(m) {
 	if (!m || m.role !== "assistant" || m.error || m.stopped) return;
-	// Same one-shot guard maybeOfferFeedback uses, checked up front so a reply
-	// already evaluated (belt-and-braces alongside the CDX-3 run:end fence
-	// upstream, which already blocks a repeat equal-epoch terminal) never
-	// re-polls the server or double-counts.
+	// One-shot guard: a reply already evaluated (belt-and-braces alongside the
+	// CDX-3 run:end fence upstream) never re-polls the server.
 	if (feedbackEvaluated.has(m.name)) return;
 	const view = captureChatView(m.name);
 	const feedbackViewIsCurrent = () =>
 		chatViewIsCurrent(view) && messages.value.some((row) => row.name === view.token);
 	const conv = view.conversation;
-	if (!conv) {
-		maybeOfferFeedback(m);
-		return;
-	}
+	if (!conv) return;
 	let due = false;
 	try {
 		const status = await api.sessionFeedbackStatus(conv);
 		due = !!(status && status.due);
 	} catch (e) {
-		due = false; // offline / error: fall back to the thumbs bar behavior
+		due = false; // offline / error: no popup
 	}
 	// The user may have switched conversations while this read was in flight.
-	// Never surface a popup for a chat no longer on screen (matches "never on
-	// history load" — the reply just gets no prompt), and re-check the guard
-	// in case a second run:end for this same reply raced in during the await.
+	// Never surface a popup for a chat no longer on screen, and re-check the
+	// guard in case a second run:end for this same reply raced in during the await.
 	if (!feedbackViewIsCurrent() || feedbackEvaluated.has(m.name)) return;
 	if (due) {
-		feedbackEvaluated.add(m.name); // gate this reply exactly once, like maybeOfferFeedback
-		markIgnored();
+		feedbackEvaluated.add(m.name); // gate this reply exactly once
 		openSessionFeedback(conv);
-	} else {
-		maybeOfferFeedback(m);
 	}
-}
-function onFeedbackRate({ rating, note }, view) {
-	if (feedbackView.value !== view || !messageActionIsCurrent(view)) return;
-	feedbackRated.value = true;
-	markRated(); // any rating stops further asks this session
-	api.submitFeedback(view.token, rating, note || "").catch(() => {}); // best-effort
-}
-
-function onFeedbackClose(view) {
-	if (feedbackView.value !== view || !messageActionIsCurrent(view)) return;
-	feedbackFor.value = null;
-	feedbackView.value = null;
-}
-function dismissFeedback() {
-	// Starting the next query clears a still-unanswered bar (counts as an ignore).
-	if (!feedbackFor.value) return;
-	if (!feedbackRated.value) markIgnored();
-	feedbackFor.value = null;
-	feedbackView.value = null;
 }
 const waiting = ref(false);
 // Phase-0 admission (chat concurrency): when a send is accepted but QUEUED
@@ -8241,6 +8258,17 @@ const LEGACY_GATE_NOTE =
 	"Waiting for the confirmation card. If it does not appear shortly, ask me to try again.";
 
 // The card's headline: the event's own summary, or the described-intent's.
+// A sensitive change gets the safety confirm. Payment, sign-in and Approve & run keep their own cards.
+function isSafetyCard(pa) {
+	const c = pendingCardOf(pa);
+	return (
+		!!c &&
+		c.risk === "sensitive" &&
+		!c.approve_run &&
+		!["pay_approval", "login_request", "login_consent"].includes(c.kind)
+	);
+}
+
 function pendingSummaryOf(pa) {
 	if (!pa) return "";
 	// A card with no structured form still reads in plain words, never as a raw tool id.
@@ -8741,7 +8769,7 @@ const toolDeps = {
 	agent: () => brand.agentName,
 	thrown: (e, fallback) => thrownActionError(e, fallback),
 	metaFields: (doctype) => (_formMetaCache[doctype] || {}).fields,
-	afterMarks: (mark) => nextTick(() => focusFirstMark(draftPanelEl.value, mark)),
+	afterMarks: (mark) => nextTick(() => focusFirstMark(toolPreviewPanel() || draftPanelEl.value, mark)),
 	create: (pa) => createToolDraft(pa),
 	discard: (pa) => withBusyKind(pa, "cancel", discardPending),
 };
@@ -8769,19 +8797,75 @@ function onToolPreviewConfirm() {
 	toolPreview.value = null;
 	if (pa) createToolDraft(pa);
 }
-function onToolPreviewEdit() {
+// Edit in the Review panel: the form is built first and the read view stays up until it is ready,
+// so the panel is never closed and reopened between the two.
+async function onToolPreviewEdit() {
 	const pa = toolPreviewItem.value;
-	toolPreview.value = null;
-	if (pa) openToolDraft(pa);
+	if (!pa) return;
+	const result = await openToolDraftPanel(pa, toolDeps);
+	if (result !== "failed") toolPreview.value = null;
 }
 
+// ---- the one Review panel (DraftReviewPanel) over a server draft ---------------------------
+// The read view shows the preview's model (the card's own numbers); once the form is built, the same
+// panel shows it (mode "edit"); Done goes back to the read view of the form's model, edits kept.
+const toolReviewRef = ref(null);
+const toolReviewModel = computed(() =>
+	draftPanel.value && draftPanel.value.tool
+		? draftPanel.value
+		: toolPreview.value
+			? toolPreview.value.model
+			: null
+);
+const toolReviewMode = computed(() =>
+	draftPanel.value && draftPanel.value.tool && !draftPanel.value.reviewRead ? "edit" : "read"
+);
+const toolReviewFoot = computed(() => {
+	const form = draftPanel.value && draftPanel.value.tool ? draftPanel.value : null;
+	if (form)
+		return {
+			label: toolFoot.value.primaryLabel,
+			disabled: toolFoot.value.primaryDisabled,
+			title: toolFoot.value.primaryTitle,
+			cancelDisabled: toolFoot.value.discardDisabled,
+		};
+	const busy = !!(toolPreviewItem.value && toolPreviewItem.value.busy);
+	return {
+		label: toolPreview.value ? toolPrimaryLabel(toolPreview.value.model) : "Create",
+		disabled: previewPrimaryDisabled({ streaming: convStreaming.value, busy }),
+		title: "",
+		cancelDisabled: busy,
+	};
+});
+function onReviewClose() {
+	if (draftPanel.value && draftPanel.value.tool) return onDraftCloseClick();
+	toolPreview.value = null;
+}
+function onReviewCreate() {
+	if (draftPanel.value && draftPanel.value.tool) return saveToolDraft();
+	return onToolPreviewConfirm();
+}
+function onReviewEdit() {
+	if (draftPanel.value && draftPanel.value.tool) {
+		draftPanel.value.reviewRead = false;
+		return undefined;
+	}
+	return onToolPreviewEdit();
+}
+function onReviewDone() {
+	if (draftPanel.value && draftPanel.value.tool) draftPanel.value.reviewRead = true;
+}
+async function onReviewCancel() {
+	if (draftPanel.value && draftPanel.value.tool) return discardToolPanel();
+	const pa = toolPreviewItem.value;
+	toolPreview.value = null;
+	if (pa) await cancelToolDraft(pa);
+	return undefined;
+}
 // ---- the keyboard, focus and upkeep of the panels of a server draft card -------------------
 // (lib/toolDraftKeys; the typed edit panel and the typed Preview are not touched.)
-const toolPreviewRef = ref(null);
-const toolPreviewPanel = () =>
-	(toolPreviewRef.value && toolPreviewRef.value.$el && toolPreviewRef.value.$el.querySelector
-		? toolPreviewRef.value.$el.querySelector(".dp-panel")
-		: null) || document.querySelector(".dp-panel");
+// The element of the Review panel (read view and form alike), or null while it is not open.
+const toolPreviewPanel = () => (toolReviewRef.value && toolReviewRef.value.panelEl) || null;
 const toolFormOpen = computed(() => !!draftPanel.value && !!draftPanel.value.tool);
 
 // Escape closes an open Link menu first, then the Preview and a clean form; a form with edits stays (as a click on the
@@ -8792,7 +8876,7 @@ function onToolPanelKey(e) {
 	if (e.key === "Tab") {
 		if (e.defaultPrevented || e.isComposing || store.settingsOpen || modalIsOpen(document))
 			return;
-		const root = toolPreview.value ? toolPreviewPanel() : draftPanelEl.value;
+		const root = toolPreview.value ? toolPreviewPanel() : toolPreviewPanel() || draftPanelEl.value;
 		const to = tabWrapTarget(root, document.activeElement, e.shiftKey);
 		if (to) {
 			e.preventDefault();
@@ -8817,7 +8901,7 @@ function onToolPanelKey(e) {
 	if (action === "close-menu") draftLink.value = { ...draftLink.value, open: false };
 	else if (action === "close-preview") toolPreview.value = null;
 	else if (action === "close-form") closeDraftPanel();
-	else if (draftPanelEl.value) draftPanelEl.value.focus();
+	else if (toolPreviewPanel() || draftPanelEl.value) (toolPreviewPanel() || draftPanelEl.value).focus();
 }
 onMounted(() => window.addEventListener("keydown", onToolPanelKey));
 onBeforeUnmount(() => window.removeEventListener("keydown", onToolPanelKey));
@@ -8834,7 +8918,7 @@ watch(
 	async (token) => {
 		if (!token) return;
 		await nextTick();
-		const el = firstEditable(draftPanelEl.value);
+		const el = firstEditable(toolPreviewPanel() || draftPanelEl.value);
 		if (el && typeof el.focus === "function") el.focus({ preventScroll: true });
 	}
 );
@@ -9122,6 +9206,8 @@ function msgTimeFull(m) {
 }
 // The thumbs choice on a reply: what the row carries (Good / Bad), over by this tab's own taps.
 const reactionTaps = ref({});
+// The reply whose "What went wrong?" card is open (Bad opens it; Good, clearing or Skip close it).
+const badCardFor = ref("");
 function reactionOf(m) {
 	const own = reactionTaps.value[m.name];
 	if (own !== undefined) return own;
@@ -9136,6 +9222,7 @@ function onReact(m, value) {
 	const prev = reactionOf(m);
 	const next = prev === value ? "" : value;
 	reactionTaps.value = { ...reactionTaps.value, [m.name]: next };
+	badCardFor.value = badCardAfterTap(badCardFor.value, m.name, next);
 	api.setReplyReaction(m.name, next || "clear").catch((e) => {
 		reactionTaps.value = { ...reactionTaps.value, [m.name]: prev };
 		notifyActionError("Couldn't save that", e);
@@ -11800,7 +11887,6 @@ async function send(textArg, resendAck) {
 	// refused (a hold, a dictation in flight) still means the user is here and acting.
 	gotoCd.cancel("send");
 	_recoveryRefreshEpoch++;
-	dismissFeedback(); // sending the next turn clears any pending feedback line
 	// Maintenance HARD block: once a hold is known, no send runs — this guards the paths that call
 	// send() directly (AskCard/answer/resend/prefill), not just the disabled composer. On the FIRST
 	// mid-session send holdActive is still false, so the detection branch below is preserved.
@@ -12947,10 +13033,7 @@ function onEvent(p) {
 					},
 				};
 			}
-			// Post-reply feedback line: offer it (throttled) now the reply is
-			// finalized and its duration is stamped. Only here - never on history load.
-			// The once-per-session popup takes priority on this same reply (see
-			// maybeCheckSessionFeedback) - never both prompts on one reply.
+			// Once-per-session feedback popup, only here - never on history load.
 			if (m) maybeCheckSessionFeedback(m);
 			// The compacted after-chip and the compacting lock are both scoped to a
 			// single turn: the NEXT run:end always clears them and refetches the
@@ -14360,7 +14443,6 @@ function browseConnectors() {
 let _mentionSeq = 0;
 function onInput() {
 	gotoCd.cancel("typing"); // the user is writing: the hand-off must not take the page away
-	dismissFeedback(); // starting the next query clears any pending feedback line
 	histIdx.value = null; // typing exits prompt-history navigation
 	const el = composerRef.value?.el;
 	if (!el) return;

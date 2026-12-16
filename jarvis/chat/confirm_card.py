@@ -142,6 +142,10 @@ _CONSEQUENCE = {
 }
 
 
+# The field types a draft card row names (the SPA draws a Date and a Link as such).
+_DRAFT_ROW_TYPES = ("Date", "Datetime", "Link")
+
+
 def build_card(tool: str, args, preview, draft: bool = False) -> dict | None:
 	"""Structured, render-ready confirmation summary, or None to fall back to the
 	SPA's summary + raw-preview rendering. Best-effort: never raises (a card is
@@ -365,7 +369,12 @@ def _create_card(args: dict, would, full: bool = False, draft: bool = False) -> 
 			continue
 		df = meta.get_field(key) if meta else None
 		# A held create with missing fields has no dry-run doc: never echo a secret arg.
-		rows.append(value_row(meta, key, _label(meta, key), val, df, None, full))
+		row = value_row(meta, key, _label(meta, key), val, df, None, full)
+		if draft and df is not None and df.fieldtype in _DRAFT_ROW_TYPES:
+			# A draft card draws a Date as a date and a Link as a record link, so these rows say which
+			# field they are. Additive: no other card's row changes.
+			row.update(fieldname=key, fieldtype=df.fieldtype, options=df.options or "")
+		rows.append(row)
 		if not full and len(rows) >= _MAX_ROWS:
 			break
 	if doctype == _TRIGGER_DOCTYPE:

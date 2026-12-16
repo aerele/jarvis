@@ -1,6 +1,9 @@
 // The phone's chat view with a draft sheet open, run behind a REAL vue-router (memory history): the
 // back button, the sheet's own history entry, and a navigation to another chat.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// frappe-ui does not load under vitest: plain stand-ins (src/test/frappeUiStubs.js).
+vi.mock("frappe-ui", async () => await import("@/test/frappeUiStubs.js"));
 import { mount, flushPromises } from "@vue/test-utils";
 import { ref } from "vue";
 vi.mock("@/branding", () => ({ agentName: "Jarvis", brandLogoUrl: "" }));
@@ -155,9 +158,11 @@ async function openChat(id = "A") {
 const where = () => `${router.currentRoute.value.path}${router.currentRoute.value.hash}`;
 const button = (label) => wrapper.findAll("button").find((b) => b.text() === label);
 const openSheet = async () => {
+	await button("Review").trigger("click");
+	await settle();
 	await button("Edit").trigger("click");
 	await settle();
-	expect(wrapper.find(".jv-dsheet-title").exists()).toBe(true);
+	expect(wrapper.find(".rp-title").exists()).toBe(true);
 };
 const dirty = async () => {
 	const field = wrapper
@@ -218,7 +223,7 @@ describe("the phone's Back with a draft sheet open, through a real router", () =
 		router.back();
 		await settle();
 		expect(where()).toBe("/c/A");
-		expect(wrapper.find(".jv-dsheet-title").exists()).toBe(false);
+		expect(wrapper.find(".rp-title").exists()).toBe(false);
 		router.back();
 		await settle();
 		expect(where()).toBe("/");
@@ -229,9 +234,9 @@ describe("the phone's Back with a draft sheet open, through a real router", () =
 	it("closing the sheet by its own control pops the entry: one Back leaves the chat", async () => {
 		await openChat();
 		await openSheet();
-		await wrapper.find(".jv-dsheet-close").trigger("click");
+		await wrapper.find(".rp-close").trigger("click");
 		await settle();
-		expect(wrapper.find(".jv-dsheet-title").exists()).toBe(false);
+		expect(wrapper.find(".rp-title").exists()).toBe(false);
 		expect(where()).toBe("/c/A");
 		router.back();
 		await settle();
@@ -257,7 +262,7 @@ describe("the phone's Back with a draft sheet open, through a real router", () =
 		expect(where()).toBe("/c/A#editing");
 		await button("Discard changes").trigger("click");
 		await settle();
-		expect(wrapper.find(".jv-dsheet-title").exists()).toBe(false);
+		expect(wrapper.find(".rp-title").exists()).toBe(false);
 		expect(where()).toBe("/c/A");
 		router.back();
 		await settle();
@@ -274,7 +279,7 @@ describe("a navigation to another chat while the sheet is open (a notification t
 		await router.push("/c/B");
 		await settle();
 		expect(router.currentRoute.value.path).toBe("/c/B");
-		expect(wrapper.find(".jv-dsheet-title").exists()).toBe(false);
+		expect(wrapper.find(".rp-title").exists()).toBe(false);
 		// the sheet's marker entry went away with the navigation: ONE Back reaches the chat it left
 		// (with the marker left behind it would land on "/c/A#editing", and need a second Back)
 		router.back();
@@ -303,7 +308,7 @@ describe("a navigation to another chat while the sheet is open (a notification t
 		await button("Discard changes").trigger("click");
 		await settle();
 		expect(router.currentRoute.value.path).toBe("/c/B");
-		expect(wrapper.find(".jv-dsheet-title").exists()).toBe(false);
+		expect(wrapper.find(".rp-title").exists()).toBe(false);
 		// the same history as a clean sheet: one Back lands on the chat it left, with no marker
 		router.back();
 		await settle();
@@ -334,7 +339,7 @@ describe("a navigation to another chat while the sheet is open (a notification t
 		await openSheet();
 		await router.push("/c/A").catch(() => {});
 		await settle();
-		expect(wrapper.find(".jv-dsheet-title").exists()).toBe(false);
+		expect(wrapper.find(".rp-title").exists()).toBe(false);
 		expect(where()).toBe("/c/A");
 		router.back();
 		await settle();
@@ -361,7 +366,7 @@ describe("a page reloaded with the sheet's marker in its URL", () => {
 		});
 		await settle();
 		expect(where()).toBe("/c/A");
-		expect(wrapper.find(".jv-dsheet-title").exists()).toBe(false);
+		expect(wrapper.find(".rp-title").exists()).toBe(false);
 		router.back();
 		await settle();
 		expect(where()).toBe("/");

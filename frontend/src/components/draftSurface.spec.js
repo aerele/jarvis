@@ -14,7 +14,10 @@
 // A browser capture of the desktop panel is still owed (jsdom draws no layout).
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+// frappe-ui does not load under vitest: plain stand-ins (src/test/frappeUiStubs.js).
+vi.mock("frappe-ui", async () => await import("@/test/frappeUiStubs.js"));
 import { mount } from "@vue/test-utils";
 import { h, reactive } from "vue";
 import DraftEditForm from "./chat/DraftEditForm.vue";

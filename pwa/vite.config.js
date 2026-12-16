@@ -157,7 +157,9 @@ export default defineConfig({
 			"@jsshared": path.resolve(__dirname, "../jarvis/public/js/shared"),
 			"../../../../sites/common_site_config.json": commonSiteConfigPath(),
 		},
-		dedupe: ["vue"],
+		// frappe-ui too: the shared draft parts under frontend/src import it bare, and must get the
+		// PWA's copy, not a second one from frontend/node_modules.
+		dedupe: ["vue", "frappe-ui"],
 	},
 	build: {
 		rollupOptions: {

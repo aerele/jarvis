@@ -6,6 +6,9 @@
 // the merge that makes a stale thread row keep a card on the list is the view's loadPending +
 // pendingResync.js, so it needs the view.)
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// frappe-ui does not load under vitest: plain stand-ins (src/test/frappeUiStubs.js).
+vi.mock("frappe-ui", async () => await import("@/test/frappeUiStubs.js"));
 import { mount, flushPromises } from "@vue/test-utils";
 import { ref } from "vue";
 vi.mock("vue-router", () => ({
@@ -202,9 +205,11 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 	it("a list-only tick keeps a card whose thread row is stale; a quiet thread read then drops it", async () => {
 		vi.useFakeTimers();
 		await open();
-		await button("Edit").trigger("click");
+		await button("Review").trigger("click");
+	await flushPromises();
+	await button("Edit").trigger("click");
 		await flushPromises();
-		expect(wrapper.find(".jv-dsheet-title").exists()).toBe(true);
+		expect(wrapper.find(".rp-title").exists()).toBe(true);
 		const threadReads = () => api.getConversation.mock.calls.length;
 		const before = threadReads();
 		// a loud read follows the thread to the bottom (it writes scrollTop); the poll's must not
@@ -250,7 +255,9 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 	it("a tick while offline is silent: no thread read, no banner, the card stays", async () => {
 		vi.useFakeTimers();
 		await open();
-		await button("Edit").trigger("click");
+		await button("Review").trigger("click");
+	await flushPromises();
+	await button("Edit").trigger("click");
 		await flushPromises();
 		const before = api.getConversation.mock.calls.length;
 		api.listPendingConfirmations.mockRejectedValue(new TypeError("Failed to fetch"));
@@ -266,7 +273,9 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 	it("a quiet read that fails is silent and the card is not dead", async () => {
 		vi.useFakeTimers();
 		await open();
-		await button("Edit").trigger("click");
+		await button("Review").trigger("click");
+	await flushPromises();
+	await button("Edit").trigger("click");
 		await flushPromises();
 		api.listPendingConfirmations.mockResolvedValue(listed([]));
 		api.getConversation.mockRejectedValue(new TypeError("Failed to fetch"));
@@ -282,7 +291,9 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 	it("reads the thread once per episode of the card missing from the list, and again after it was listed", async () => {
 		vi.useFakeTimers();
 		await open();
-		await button("Edit").trigger("click");
+		await button("Review").trigger("click");
+	await flushPromises();
+	await button("Edit").trigger("click");
 		await flushPromises();
 		const reads = () => api.getConversation.mock.calls.length;
 		const before = reads();
@@ -305,7 +316,9 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 	it("a quiet read that failed is asked for again on the next tick", async () => {
 		vi.useFakeTimers();
 		await open();
-		await button("Edit").trigger("click");
+		await button("Review").trigger("click");
+	await flushPromises();
+	await button("Edit").trigger("click");
 		await flushPromises();
 		api.listPendingConfirmations.mockResolvedValue(listed([]));
 		const before = api.getConversation.mock.calls.length;
@@ -323,7 +336,9 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 	it("a quiet read overtaken by a loud load does not write its page", async () => {
 		vi.useFakeTimers();
 		await open();
-		await button("Edit").trigger("click");
+		await button("Review").trigger("click");
+	await flushPromises();
+	await button("Edit").trigger("click");
 		await flushPromises();
 		api.listPendingConfirmations.mockResolvedValue(listed([]));
 		let releaseQuiet;
@@ -347,7 +362,9 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 	it("a quiet read that lands after a chat switch writes nothing", async () => {
 		vi.useFakeTimers();
 		await open();
-		await button("Edit").trigger("click");
+		await button("Review").trigger("click");
+	await flushPromises();
+	await button("Edit").trigger("click");
 		await flushPromises();
 		api.listPendingConfirmations.mockImplementation(async (id) =>
 			id === "A" ? listed([]) : { ok: true, data: { pending: [] } }

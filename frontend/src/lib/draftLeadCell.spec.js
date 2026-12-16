@@ -108,18 +108,16 @@ describe("the leading cell on every draft-grid row", () => {
 		const nums = bodyRows().map((tr) => tr.find(".jv-grid-num").text());
 		expect(nums).toEqual(["1", "2"]);
 	});
-	it("holds the toggle, and Remove is not in it", () => {
+	// Break (12-16): the per-row pencil comes back, or Remove moves into the leading cell.
+	it("holds the row number and no pencil, and Remove is not in it", () => {
 		mountGrid();
-		bodyRows().forEach((tr, i) => {
+		bodyRows().forEach((tr) => {
 			const lead = tr.element.children[0];
-			const toggle = lead.querySelector(".jv-grid-more");
-			expect(toggle).not.toBeNull();
-			expect(toggle.id).toBe(rowToggleId(0, `k${i + 1}`));
+			expect(lead.querySelector(".jv-grid-more")).toBeNull();
 			expect(lead.querySelector(".jv-grid-del")).toBeNull();
 			const last = tr.element.children[tr.element.children.length - 1];
 			expect(last.classList.contains("jv-grid-x")).toBe(true);
 			expect(last.querySelector(".jv-grid-del")).not.toBeNull();
-			expect(last.querySelector(".jv-grid-more")).toBeNull();
 		});
 	});
 	it("Remove still removes by position", async () => {
@@ -127,13 +125,14 @@ describe("the leading cell on every draft-grid row", () => {
 		await bodyRows()[1].find(".jv-grid-del").trigger("click");
 		expect(removeDraftRow).toHaveBeenCalledWith(0, 1);
 	});
-	it("keeps the short toggle text and the full-words aria-label", () => {
+	// Break: a row that needs attention loses its short note, or the note loses its full words.
+	it("keeps the short status text and the full-words title, as plain notes", () => {
 		mountGrid({ status: (ri) => (ri === 0 ? { missing: 2, changed: 3 } : {}) });
-		const toggle = bodyRows()[0].find(".jv-grid-more");
-		const badges = toggle.findAll(".jv-grid-badge").map((b) => b.text());
-		expect(badges).toEqual(["2 required", "3 changed"]);
-		expect(toggle.attributes("aria-label")).toBe(toggleLabel(1, { missing: 2, changed: 3 }));
-		expect(toggle.attributes("title")).toBe(toggle.attributes("aria-label"));
+		const lead = bodyRows()[0].find(".jv-grid-lead");
+		const badges = lead.findAll(".jv-grid-badge");
+		expect(badges.map((b) => b.text())).toEqual(["2 required", "3 changed"]);
+		expect(badges[0].element.tagName).toBe("SPAN");
+		expect(badges[0].attributes("title")).toBe(toggleLabel(1, { missing: 2, changed: 3 }));
 	});
 	it("a table with no form fields shows the number and no toggle", () => {
 		mountGrid({ withForm: false });
@@ -156,33 +155,6 @@ describe("the header", () => {
 		// one header cell per body cell, so columns line up
 		const heads = wrapper.find("thead tr").element.children.length;
 		expect(bodyRows()[0].element.children.length).toBe(heads);
-	});
-});
-
-describe("focus return still lands on the toggle by key", () => {
-	it("closing a row's form focuses that row's toggle in the leading cell", async () => {
-		const { t } = mountGrid();
-		t.rows.splice(0, 1); // a row above is gone: the key, not the position, finds it
-		await nextTick();
-		const row = t.rows[0];
-		toggleRowForm(0, row);
-		closeRowForm(0, row);
-		await nextTick();
-		await nextTick();
-		expect(document.activeElement.id).toBe(rowToggleId(0, row.__key));
-		expect(document.activeElement.closest("td").classList.contains("jv-grid-lead")).toBe(true);
-	});
-	it("clicking the toggle opens the row in place, as Desk does", async () => {
-		const { t } = mountGrid();
-		await bodyRows()[2].find(".jv-grid-more").trigger("click");
-		expect(t.rows[2].__open).toBe(true);
-		const rows = bodyRows();
-		expect(rows).toHaveLength(3); // the row became its card; nothing was added below
-		const cell = rows[2].element.children[0];
-		expect(rows[2].classes()).toContain("jv-grid-openrow");
-		expect(cell.getAttribute("colspan")).toBe(String(t.columns.length + 2));
-		expect(rows[2].find("draft-row-block-stub").exists()).toBe(true);
-		expect(rows[1].find(".jv-grid-more").exists()).toBe(true); // the others stay rows
 	});
 });
 

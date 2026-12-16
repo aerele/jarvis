@@ -11,15 +11,15 @@
 // view carries no content and no buttons for it, because the existing PendingCard shows more
 // (line diffs, from/to tables, consequence, warning) and a sensitive change must never be
 // confirmed with less detail. Hosts check `view.state === "S11"` (or `isSensitiveCard(card)`)
-// and mount their PendingCard, whose buttons read Confirm / Discard. `isDraftCard(card)` is
+// and mount their PendingCard, whose buttons read Confirm change / Cancel. `isDraftCard(card)` is
 // true only for a readable, non-sensitive draft.
 //
 // ctx = { earlier, busy: "create"|"cancel"|"busy"|""|null, editing, streaming, surface: "desktop"|"phone",
 //         position, count, stackHint, readOnly }
-// `readOnly: true` draws Preview and Edit disabled in the ready states (S1, S2), so the layout
-// does not move when a host that cannot open them yet starts to. Every other button and state
-// is unchanged by it. No host passes it now that the desktop and the phone both open the two
-// sheets; it stays for a host that cannot yet.
+// `readOnly: true` draws Review disabled in the ready states (S1, S2), so the layout
+// does not move when a host that cannot open it yet starts to. Every other button and state
+// is unchanged by it. No host passes it now that the desktop and the phone both open the Review
+// panel; it stays for a host that cannot yet.
 // `position` (1-based place in the pending stack), `count` (cards in the stack) and `stackHint`
 // (the hint for the whole stack) tell a card that shares the screen with others where it is.
 // Without them, or with a stack of one, the card is alone and says what it always said.
@@ -30,9 +30,12 @@ import { cardWarningOf } from "./actionSummary.js";
 
 export const UNREADABLE_TEXT = "Couldn't show this draft. Ask Jarvis to send it again.";
 
-// A table shows this many rows, then "N more". Fewer on a phone so a card stays short.
-export const MAX_ROWS_DESKTOP = 8;
+// A table on the card shows this many rows, then "Show all N items" (which opens the Review panel).
+// The same on the desktop and the phone: one card, one rule.
+export const MAX_ROWS_DESKTOP = 5;
 export const MAX_ROWS_PHONE = 5;
+// The card shows at most this many key fields; Review shows all of them.
+export const MAX_CARD_FIELDS = 6;
 
 const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 // Objects and arrays never print as "[object Object]"; "null" and "undefined" count as empty.
@@ -67,7 +70,9 @@ function pressed(id, label, opts = {}) {
 	return { id, label, primary: false, disabled: false, loading: false, ...opts };
 }
 
-// The buttons of a ready card, in tab order: the one primary first.
+// The buttons of a ready card, in tab order: the one primary first. One name per action:
+// Create (an update: Save changes), Review (one panel that shows the draft and edits it) and
+// Cancel (throws the draft away).
 function readyButtons(verb, ctx = {}) {
 	const readOnly = ctx.readOnly === true;
 	return [
@@ -78,8 +83,7 @@ function readyButtons(verb, ctx = {}) {
 				primary: true,
 			}
 		),
-		pressed("preview", "Preview", { disabled: readOnly }),
-		pressed("edit", "Edit", { disabled: readOnly }),
+		pressed("review", "Review", { disabled: readOnly }),
 		pressed("cancel", "Cancel"),
 	];
 }
@@ -131,15 +135,62 @@ function tableView(t, surface) {
 		rows: shown.map((r) => keep.map((i) => text(r[i]))),
 		count,
 		more: Math.max(0, count - shown.length),
+		// "Show all 10 items": the footer row of a table that has more rows than the card draws.
+		showAll: count > shown.length ? `Show all ${count} items` : "",
 		moreColumns:
 			Number.isInteger(t.extra_columns) && t.extra_columns > 0 ? t.extra_columns : 0,
 	};
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// "2026-12-16" or "2026-12-16 15:45:00" -> "16 Dec 2026" (a time keeps its hour and minute). Anything else
+// comes back as it is, so a value the card cannot read is shown, never hidden.
+export function plainDate(value) {
+	const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(text(value));
+	if (!m || +m[2] < 1 || +m[2] > 12) return text(value);
+	const day = `${+m[3]} ${MONTHS[+m[2] - 1]} ${m[1]}`;
+	return m[4] === undefined ? day : `${day}, ${m[4]}:${m[5]}`;
+}
+// The record's address in Desk, as the chat's record links build it (lib/docLinkify).
+export const deskHref = (doctype, name) =>
+	`/app/${encodeURIComponent(text(doctype).toLowerCase().replace(/ /g, "-"))}/${encodeURIComponent(
+		name
+	)}`;
+
+// One key field. A row that names its field type (`fieldtype`, `options`, `fieldname`: the server
+// sends them with a draft's rows) is drawn as the field is: a Date as "16 Dec 2026", a Link as a record
+// link. Every other row is the server's text, which already carries the currency and the number format.
+function fieldView(r, values) {
+	const label = text(r && r.label);
+	const value = text(r && r.value);
+	const type = text(r && r.fieldtype);
+	const raw = text(isObject(values) ? values[text(r && r.fieldname)] : "") || value;
+	if (type === "Date" || type === "Datetime") return { label, value: plainDate(raw), href: "" };
+	if (type === "Link" && text(r.options) && raw)
+		return { label, value: raw, href: deskHref(r.options, raw) };
+	return { label, value, href: "" };
+}
+
 function rowsView(card) {
+	const values = isObject(card.draft) ? card.draft.values : null;
 	return (Array.isArray(card.rows) ? card.rows : [])
-		.map((r) => ({ label: text(r && r.label), value: text(r && r.value) }))
-		.filter((r) => r.value !== "" && r.value !== "-" && r.value !== "null" && r.label !== "");
+		.filter(
+			(r) => text(r && r.value) !== "" && text(r.value) !== "-" && text(r && r.label) !== ""
+		)
+		.map((r) => fieldView(r, values))
+		.slice(0, MAX_CARD_FIELDS);
+}
+
+// The grand total of a draft with many rows: the server's own (`card.total`, {label, value}) or the
+// card's "Grand Total" / "Total" field. Never added up here: a total ERPNext sets is not the sum of
+// the rows a card shows.
+const TOTAL_LABELS = /^(grand total|total amount|total)$/i;
+function totalView(card) {
+	const given = isObject(card.total) ? card.total : null;
+	const row = given || (Array.isArray(card.rows) ? card.rows : []).find(
+		(r) => r && TOTAL_LABELS.test(text(r.label)) && text(r.value) !== ""
+	);
+	return row ? `Total ${text(row.value)}` : "";
 }
 
 const STATUS_LABEL = { changed: "Changed", new: "New" };
@@ -294,26 +345,22 @@ function titleFor(draft) {
 	return draft.verb === "update" ? `${doctype} ${text(draft.name)}`.trim() : `New ${doctype}`;
 }
 
-function summaryFor(draft, tables) {
-	const values = draft.values;
-	const fields = Object.keys(values).filter((k) => !Array.isArray(values[k])).length;
-	const parts = [];
-	if (fields) parts.push(plural(fields, "field", "fields"));
-	for (const t of tables)
-		if (t.count)
-			parts.push(plural(t.count, "row", "rows") + (t.label ? ` in ${t.label}` : ""));
-	const doctype = text(draft.doctype) || "record";
-	if (draft.verb === "update") {
-		const target = `${doctype} ${text(draft.name)}`.trim();
-		return parts.length ? `Changes ${parts.join(", ")} on ${target}` : `Changes ${target}`;
-	}
-	return parts.length ? `${doctype}: ${parts.join(", ")}` : doctype;
+// The one plain line under the title. The server's own (`card.summary`) wins; without one the line says
+// what the buttons do, which is true of every draft ("Receive 76,000 from ..." needs the server).
+function summaryFor(card, draft) {
+	const given = text(card.summary);
+	if (given) return given;
+	return draft.verb === "update"
+		? "Nothing changes until you press Save changes."
+		: "Nothing is saved until you press Create.";
 }
 
 const EMPTY = {
 	state: "S12",
 	title: "",
 	summary: "",
+	badge: "",
+	total: "",
 	rows: [],
 	tables: [],
 	diff: [],
@@ -388,7 +435,9 @@ function build(card, ctx) {
 		...EMPTY,
 		state,
 		title: titleFor(draft),
-		summary: summaryFor(draft, tables),
+		summary: summaryFor(card, draft),
+		badge: "Draft",
+		total: tables.some((t) => t.showAll) ? totalView(card) : "",
 		rows: rowsView(card),
 		tables,
 		diff: draft.verb === "update" ? diffView(card, ctx.surface) : [],
@@ -398,7 +447,12 @@ function build(card, ctx) {
 			? readyButtons(draft.verb, ctx)
 			: lockedButtons(readyButtons(draft.verb, ctx), ctx, state),
 		hint: ready ? hintOf(ctx, state) : "",
-		footer: state === "S3" ? "Editing" : state === "S13" ? "Jarvis is replying" : "",
+		footer:
+			state === "S3"
+				? "Editing in the panel"
+				: state === "S13"
+					? "Jarvis is replying. Wait for the reply."
+					: "",
 		tag: state === "S2" ? "Earlier" : "",
 		custom: draft.is_custom === true,
 		number: stackOf(ctx) ? `${ctx.position} of ${ctx.count}` : "",

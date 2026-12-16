@@ -1,5 +1,8 @@
 // The shared form adds a field for its mandatory rule when the person's edit makes it hold.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// frappe-ui does not load under vitest: plain stand-ins (src/test/frappeUiStubs.js).
+vi.mock("frappe-ui", async () => await import("@/test/frappeUiStubs.js"));
 import { mount } from "@vue/test-utils";
 import { nextTick, reactive } from "vue";
 import DraftEditForm from "./chat/DraftEditForm.vue";

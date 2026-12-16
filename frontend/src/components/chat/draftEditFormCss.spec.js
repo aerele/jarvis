@@ -78,7 +78,6 @@ describe("DraftEditForm carries its own styles", () => {
 		for (const c of [
 			"jv-draft-body",
 			"jv-grid-lead",
-			"jv-grid-more-warn",
 			"jv-grid-badge-warn",
 			"jv-grid-ro",
 			"is-empty",

@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("frappe-ui", async () => await import("@/test/frappeUiStubs.js"));
 import { mount } from "@vue/test-utils";
 import fs from "fs";
 import path from "path";
@@ -25,8 +27,7 @@ describe("DraftCard", () => {
 	// Break: a button emits the wrong event, or twice.
 	it.each([
 		["Create", "create"],
-		["Preview", "preview"],
-		["Edit", "edit"],
+		["Review", "review"],
 		["Cancel", "cancel"],
 	])("%s emits %s once", async (label, event) => {
 		const w = draw("create-with-table");
@@ -115,12 +116,13 @@ describe("DraftCard", () => {
 
 	// Break: the Earlier tag, the footer lines or the "+N more" note are computed but not drawn.
 	it("draws the tag, the footers and the row note", () => {
-		expect(draw("create-simple", { earlier: true }).find(".dc-tag").text()).toBe("Earlier");
-		expect(draw("create-simple", { editing: true }).text()).toContain("Editing");
+		const badges = (w) => w.findAll(".fui-badge").map((t) => t.text());
+		expect(badges(draw("create-simple", { earlier: true }))).toEqual(["Draft", "Earlier"]);
+		expect(draw("create-simple", { editing: true }).text()).toContain("Editing in the panel");
 		expect(draw("create-simple", { streaming: true }).text()).toContain("Jarvis is replying");
 		// the place in a stack is drawn next to the Earlier tag, and absent for a card alone
 		const stacked = draw("create-simple", { earlier: true, position: 2, count: 3 });
-		expect(stacked.findAll(".dc-tag").map((t) => t.text())).toEqual(["Earlier", "2 of 3"]);
+		expect(badges(stacked)).toEqual(["Draft", "Earlier", "2 of 3"]);
 		expect(draw("create-simple", { position: 1, count: 1 }).find(".dc-num").exists()).toBe(
 			false
 		);
@@ -129,7 +131,10 @@ describe("DraftCard", () => {
 		c.tables[0].rows = Array.from({ length: 12 }, (_, i) => ({
 			cells: [`r${i}`, "", "", "", ""],
 		}));
-		expect(mount(DraftCard, { props: { card: c } }).text()).toContain("+4 more");
+		// 12 rows: the card draws 5 and offers the rest in Review
+		const many = mount(DraftCard, { props: { card: c } });
+		expect(many.findAll("tbody tr")).toHaveLength(5);
+		expect(many.text()).toContain("Show all 12 items");
 	});
 
 	// Break: the trial warning is computed but not drawn, or drawn when absent.
@@ -183,7 +188,7 @@ describe("DraftCard", () => {
 		expect(idle.find("[aria-live=polite]").exists()).toBe(true);
 		expect(idle.find("[aria-live=polite]").text()).toBe("");
 		const busy = draw("create-simple", { streaming: true });
-		expect(busy.find("[aria-live=polite]").text()).toBe("Jarvis is replying");
+		expect(busy.find("[aria-live=polite]").text()).toBe("Jarvis is replying. Wait for the reply.");
 	});
 
 	// Break: a hidden change or a reorder is computed but not drawn.
@@ -281,5 +286,71 @@ describe("DraftCard", () => {
 	])("surface %s puts the touch class on the root: %s", (surface, touch) => {
 		const w = draw("update-diff", surface ? { surface } : {});
 		expect(w.classes().includes("dc-phone")).toBe(touch);
+	});
+
+	// ---- the 12-16 card ----------------------------------------------------------------------
+	const entry = () => {
+		const c = structuredClone(card("create-simple"));
+		c.draft.values = { posting_date: "2026-12-16", party: "Maruti Hardware" };
+		c.rows = [
+			{ label: "Posting Date", value: "16-12-2026", fieldname: "posting_date", fieldtype: "Date" },
+			{
+				label: "Party",
+				value: "Maruti Hardware",
+				fieldname: "party",
+				fieldtype: "Link",
+				options: "Customer",
+			},
+			{ label: "Paid Amount", value: "\u20b9 76,000.00" },
+			...["A", "B", "C", "D", "E"].map((label) => ({ label, value: label.toLowerCase() })),
+		];
+		return c;
+	};
+
+	// Break: the card draws every field (the Review panel's job), draws the server's date text or a
+	// link as plain text, or its buttons carry other names than Create, Review and Cancel.
+	it("shows 6 formatted key fields, a record link and exactly Create, Review, Cancel", () => {
+		const w = mount(DraftCard, { props: { card: entry(), ctx: {} } });
+		const fields = w.findAll(".dc-field");
+		expect(fields).toHaveLength(6);
+		expect(fields[0].text()).toContain("16 Dec 2026");
+		expect(fields[2].text()).toContain("\u20b9 76,000.00");
+		const link = fields[1].find("a.dc-link");
+		expect(link.text()).toBe("Maruti Hardware");
+		expect(link.attributes("href")).toBe("/app/customer/Maruti%20Hardware");
+		expect(w.findAll(".dc-buttons button").map((b) => b.text())).toEqual([
+			"Create",
+			"Review",
+			"Cancel",
+		]);
+		expect(w.find(".fui-badge").text()).toBe("Draft");
+		expect(w.find(".dc-summary").text()).toBe("Nothing is saved until you press Create.");
+	});
+
+	// Break: a table with 10 rows draws all of them, or loses the way to the rest, or the total.
+	it("with many rows shows 5, then Show all N items (opens Review) and the total", async () => {
+		const c = entry();
+		c.rows.push({ label: "Grand Total", value: "\u20b9 4,72,780.00" });
+		c.tables = [
+			{
+				label: "Items",
+				count: 10,
+				columns: ["Item"],
+				rows: Array.from({ length: 10 }, (_, i) => ({ cells: ["item " + i] })),
+			},
+		];
+		const w = mount(DraftCard, { props: { card: c, ctx: {} } });
+		expect(w.findAll("tbody tr")).toHaveLength(5);
+		expect(w.find(".dc-showall").text()).toContain("Show all 10 items");
+		expect(w.find(".dc-total").text()).toBe("Total \u20b9 4,72,780.00");
+		await w.find(".dc-showall button").trigger("click");
+		expect(w.emitted("review")).toHaveLength(1);
+	});
+
+	// Break: an uppercase label comes back through text-transform (the owner banned them).
+	it("no text-transform in the card's styles", () => {
+		const src = fs.readFileSync(path.resolve(__dirname, "DraftCard.vue"), "utf8");
+		expect(src).not.toMatch(/text-transform\s*:\s*uppercase/);
+		expect(src).not.toMatch(/\buppercase\b/);
 	});
 });

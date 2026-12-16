@@ -71,12 +71,11 @@ describe("ChatView shows what changed outside the grid", () => {
 			fn.indexOf("draftPanel.value = stampDraftModel")
 		);
 	});
-	it("the toggle shows short text from toggleParts, and its title is its aria-label", () => {
-		const t = between(form, 'class="jv-grid-more"', "</button>");
+	it("the status note shows short text from toggleParts and carries the full words as its title", () => {
+		const t = between(form, "No pencil per row", "</td>");
 		expect(t).toMatch(/toggleParts\(/);
 		expect(t).toMatch(/:title="rowToggleLabel\(t, r, ri\)"/);
-		expect(t).toMatch(/:aria-label="rowToggleLabel\(t, r, ri\)"/);
-		expect(t).not.toMatch(/v-else-if/); // missing and changed both show
+		expect(t).not.toMatch(/<button/); // no pencil: the cells are edited in place
 	});
 	it("the row form block gets the saved row, for 'was X' and the rule-hidden rule", () => {
 		expect(between(form, "<DraftRowBlock", "/>")).toMatch(

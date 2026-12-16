@@ -42,14 +42,13 @@ const FRONTEND_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
 );
-const APP_SRC = path.join(FRONTEND_ROOT, "src");
-const FUI_SRC = path.join(FRONTEND_ROOT, "node_modules", "frappe-ui", "src");
+// Defaults are the desktop SPA. The PWA passes its own roots (see pwa/tailwind.config.js).
+const DEFAULT_APP_SRC = path.join(FRONTEND_ROOT, "src");
+const DEFAULT_FUI_ROOT = path.join(FRONTEND_ROOT, "node_modules", "frappe-ui");
 
 const EXTS = [".vue", ".js", ".ts", ".jsx", ".tsx", ".mjs"];
 const GLOB_EXTS = "*.{vue,js,ts,jsx,tsx}";
 
-// Everything-included fallback (the pre-optimization behavior).
-const FULL_GLOB = [`./node_modules/frappe-ui/src/**/${GLOB_EXTS}`];
 
 function walkFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -157,10 +156,15 @@ function moduleExports(file, name, seen = new Set()) {
 }
 
 /** Names imported from "frappe-ui" anywhere in the app source. */
-function usedFrappeUINames() {
+function usedFrappeUINames(appSrc) {
   const names = new Set();
   const re = /import\s*(?:type\s*)?\{([^}]+)\}\s*from\s*['"]frappe-ui['"]/g;
-  for (const file of walkFiles(APP_SRC)) {
+  // appSrc: one path or a list of them, each a directory (walked) or a single file.
+  const roots = Array.isArray(appSrc) ? appSrc : [appSrc];
+  const files = roots.flatMap((r) =>
+    fs.existsSync(r) && fs.statSync(r).isDirectory() ? walkFiles(r) : [r]
+  );
+  for (const file of files) {
     const content = fs.readFileSync(file, "utf8");
     let m;
     while ((m = re.exec(content))) {
@@ -177,7 +181,21 @@ function usedFrappeUINames() {
   return names;
 }
 
-export function frappeUIContentGlobs() {
+/**
+ * @param {object} [opts]
+ * @param {string|string[]} [opts.appSrc] where to look for `from "frappe-ui"` imports
+ * @param {string} [opts.frappeUIRoot] the frappe-ui package folder to resolve against
+ * @param {string} [opts.globBase] the Tailwind config folder the globs are relative to
+ */
+export function frappeUIContentGlobs(opts = {}) {
+  const APP_SRC = opts.appSrc || DEFAULT_APP_SRC;
+  const FUI_ROOT = opts.frappeUIRoot || DEFAULT_FUI_ROOT;
+  const FUI_SRC = path.join(FUI_ROOT, "src");
+  const globBase = opts.globBase || FRONTEND_ROOT;
+  const FULL_GLOB = [
+    `./${path.relative(globBase, FUI_SRC).split(path.sep).join("/")}/**/${GLOB_EXTS}`,
+  ];
+  const fuiRel = path.relative(globBase, FUI_SRC).split(path.sep);
   try {
     const indexFile = resolveModule("./index", FUI_SRC);
     if (!indexFile) throw new Error("frappe-ui/src/index.ts not found");
@@ -205,7 +223,7 @@ export function frappeUIContentGlobs() {
     //    itself is only the name-resolution table — seeding it would pull
     //    every component in the library back into the closure.)
     const seeds = new Set();
-    for (const name of usedFrappeUINames()) seeds.add(resolveName(name));
+    for (const name of usedFrappeUINames(APP_SRC)) seeds.add(resolveName(name));
 
     // utils + directives are always scanned; their imports join the closure.
     for (const dir of ["utils", "directives"]) {
@@ -244,17 +262,8 @@ export function frappeUIContentGlobs() {
       const rel = path.relative(FUI_SRC, file).split(path.sep);
       const glob =
         rel.length > 2
-          ? [
-              ".",
-              "node_modules",
-              "frappe-ui",
-              "src",
-              rel[0],
-              rel[1],
-              "**",
-              GLOB_EXTS,
-            ].join("/")
-          : [".", "node_modules", "frappe-ui", "src", ...rel].join("/");
+          ? [".", ...fuiRel, rel[0], rel[1], "**", GLOB_EXTS].join("/")
+          : [".", ...fuiRel, ...rel].join("/");
       globs.add(glob);
     }
     return [...globs].sort();
