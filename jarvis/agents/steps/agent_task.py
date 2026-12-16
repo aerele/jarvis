@@ -156,27 +156,33 @@ def agent_task(ctx: StepContext, params: dict) -> dict:
 def prompt_of(ctx: StepContext, params: dict, task: str, allow_computer: bool) -> str:
 	"""The words the agent turn starts with: the task, the data (when asked for), the shape of the
 	answer, and what it may not do."""
-	from jarvis.agents import step_registry
 	from jarvis.agents.steps import think
 
 	parts = [task]
-	ref = params.get("input_from")
-	if ref:
-		text = dumps(ctx.items(ref))
-		cut = len(text) > MAX_INPUT_CHARS
-		if step_registry.outside_fed(ctx.state.get(STEPS_KEY) or [], ref, ctx.state.get(START_KEY)):
-			parts.append(_(OUTSIDE))
-		parts.append(
-			_("The data for this task, as JSON{0}:").format(_(" (cut short)") if cut else "")
-			+ "\n"
-			+ text[:MAX_INPUT_CHARS]
-		)
+	if params.get("input_from"):
+		parts.append(data_block(ctx, params["input_from"]))
 	if not allow_computer:
 		parts.append(_("Do not use the computer for this task."))
 	parts.append(_("Any change you make waits for the owner's approval in this chat. Work on this one task, then answer in one reply."))
 	prompt = "\n\n".join(parts)
 	schema = params.get("output_schema")
 	return think.with_shape(prompt, think.closed(schema)) if schema else prompt
+
+
+def data_block(ctx: StepContext, ref: str) -> str:
+	"""The data an agent step is given (``input_from``): a note when it follows text from outside, then
+	the items as JSON, cut at ``MAX_INPUT_CHARS``."""
+	from jarvis.agents import step_registry
+
+	text = dumps(ctx.items(ref))
+	cut = len(text) > MAX_INPUT_CHARS
+	parts = []
+	if step_registry.outside_fed(ctx.state.get(STEPS_KEY) or [], ref, ctx.state.get(START_KEY)):
+		parts.append(_(OUTSIDE))
+	parts.append(
+		_("The data for this task, as JSON{0}:").format(_(" (cut short)") if cut else "") + "\n" + text[:MAX_INPUT_CHARS]
+	)
+	return "\n\n".join(parts)
 
 
 def output_of(reply: str, schema: dict | None, name: str = "") -> dict:

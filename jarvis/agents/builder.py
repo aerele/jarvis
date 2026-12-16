@@ -1516,7 +1516,10 @@ GUIDE_NEW_STEPS = (
 	"turn and gives back values: its answer is text (out.text, or the keys of output_schema), only "
 	"notify.owner and think.json may read it, and a change step never may. Its own changes wait for "
 	"the person's card in its chat. allow_computer only when that agent has the computer on in "
-	"routines. A later change on the same items uses what an "
+	"routines. agent.ask {agent, question, input_from, output_schema} puts ONE question to one of the "
+	"person's own agents and waits for its read-only answer (out.text, or the keys of output_schema); "
+	"the agent must allow being asked, and its answer is read like an agent.task answer: only "
+	"notify.owner and think.json may read it, a change step never. A later change on the same items uses what an "
 	"earlier create, update or upsert made (its out): from_write {link field: 'out.name'}, or "
 	"name_from 'out.name' as the target. There is no submit step: drafts go to the person."
 )

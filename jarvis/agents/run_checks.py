@@ -142,7 +142,7 @@ _TOLERANCE = Decimal("0.005")
 _THINK = "think.json"
 # An agent step writes text like a think step: its numbers are checked against the data too, but
 # its own answer is never data for another text (``_data_numbers``).
-_AGENT = "agent.task"
+_AGENT = ("agent.task", "agent.ask")
 
 
 def unfound_numbers(state: dict, text: str, *, out: str | None = None, step_no=None) -> list[str]:
@@ -183,12 +183,12 @@ def warning_line(numbers: list[str]) -> str:
 def _think_step(state: dict, out, step_no) -> tuple[str, str] | None:
 	"""``(out name, prompt)`` of the think step that made a text, else None."""
 	for row in (state or {}).get("__steps__") or []:
-		if not isinstance(row, dict) or row.get("step") not in (_THINK, _AGENT):
+		if not isinstance(row, dict) or row.get("step") not in (_THINK, *_AGENT):
 			continue
 		name = (row.get("out") or "").strip()
 		if (out and name == out.partition(".")[0]) or (step_no is not None and _same_no(row, step_no)):
 			params = _params(row)
-			return (name or "", str(params.get("prompt") or params.get("task") or ""))
+			return (name or "", str(params.get("prompt") or params.get("task") or params.get("question") or ""))
 	return None
 
 
@@ -231,7 +231,7 @@ def _data_numbers(state: dict, skip_out: str) -> set[Decimal]:
 	agents = {
 		(row.get("out") or "").strip()
 		for row in state.get("__steps__") or []
-		if isinstance(row, dict) and row.get("step") == _AGENT
+		if isinstance(row, dict) and row.get("step") in _AGENT
 	}
 	stack = [
 		v

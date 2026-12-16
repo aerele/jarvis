@@ -175,6 +175,10 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 		from jarvis.agents.steps import agent_task
 
 		return agent_task.words(params, _out(params.get("input_from"), before))
+	if step == "agent.ask":
+		from jarvis.agents.steps import agent_ask
+
+		return agent_ask.words(params, _out(params.get("input_from"), before))
 	if step == "notify.owner":
 		text = params.get("template") or ""
 		if params.get("body_from"):

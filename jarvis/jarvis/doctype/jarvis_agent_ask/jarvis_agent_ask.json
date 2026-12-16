@@ -8,6 +8,7 @@
  "field_order": [
   "person",
   "asker_agent",
+  "asker_routine",
   "asked_agent",
   "asking_conversation",
   "asked_conversation",
@@ -20,6 +21,7 @@
  "fields": [
   {"fieldname": "person", "fieldtype": "Link", "options": "User", "label": "Person", "search_index": 1, "read_only": 1, "in_list_view": 1},
   {"fieldname": "asker_agent", "fieldtype": "Data", "label": "Asking agent", "search_index": 1, "read_only": 1, "in_list_view": 1},
+  {"fieldname": "asker_routine", "fieldtype": "Data", "label": "Asking routine run", "search_index": 1, "read_only": 1, "description": "The routine run that asked (step agent.ask), when no agent did. Then there is no asking agent and no asking chat."},
   {"fieldname": "asked_agent", "fieldtype": "Data", "label": "Asked agent", "search_index": 1, "read_only": 1, "in_list_view": 1},
   {"fieldname": "asking_conversation", "fieldtype": "Data", "label": "Asking chat", "read_only": 1},
   {"fieldname": "asked_conversation", "fieldtype": "Data", "label": "Answering chat", "search_index": 1, "read_only": 1, "description": "The one-turn chat the asked agent answers in. Its tools are read only for as long as it exists (jarvis.agents.teamwork.read_only_refusal)."},

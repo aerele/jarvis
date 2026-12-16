@@ -305,6 +305,19 @@ STEPS: dict[str, StepSpec] = {
 			"object",
 		),
 		StepSpec(
+			"agent.ask",
+			"agent",
+			"Ask an agent a question",
+			_params(
+				("agent", "question"),
+				agent=_STR,
+				question=_STR,
+				input_from=_STR,
+				output_schema=_OBJ,
+			),
+			"object",
+		),
+		StepSpec(
 			"notify.owner",
 			"notify",
 			"Tell the owner",
@@ -371,10 +384,14 @@ def check_steps(rows, *, agent: str, owner: str | None = None) -> None:
 			from jarvis.agents.steps import app_act
 
 			app_act.check_agent(n, params_of(row), agent, owner)
-		if row.get("step") == AGENT_STEP:
+		if row.get("step") == "agent.task":
 			from jarvis.agents.steps import agent_task
 
 			agent_task.check_agent(n, params_of(row), agent, owner)
+		if row.get("step") == "agent.ask":
+			from jarvis.agents.steps import agent_ask
+
+			agent_ask.check_agent(n, params_of(row), agent, owner)
 		# Only with an owner (the save and the switch-on): a run's own check (``runner``) has none.
 		if owner and (found := spec(row.get("step"))) is not None and found.writes:
 			_check_link_defaults(n, params_of(row) or {}, owner)
@@ -509,10 +526,14 @@ def check_shape(rows, settings=()) -> None:
 			from jarvis.agents.steps import files
 
 			files.check_shape(n, params, rows[: n - 1])
-		if step.name == AGENT_STEP:
+		if step.name == "agent.task":
 			from jarvis.agents.steps import agent_task
 
 			agent_task.check_shape(n, params, rows[: n - 1])
+		if step.name == "agent.ask":
+			from jarvis.agents.steps import agent_ask
+
+			agent_ask.check_shape(n, params, rows[: n - 1])
 		if step.writes:
 			_check_chain(n, step.name, params, rows[: n - 1])
 		if params.get("rows") is not None:
@@ -534,7 +555,7 @@ def check_shape(rows, settings=()) -> None:
 				)
 		out = (row.get("out") or "").strip()
 		reads = (params.get("input_from") or "").split(".", 1)[0]
-		tainted = step.name == AGENT_STEP or any(h in agent_outs for h in _ref_heads(params))
+		tainted = step.name in AGENT_STEPS or any(h in agent_outs for h in _ref_heads(params))
 		if out and tainted:
 			agent_outs.add(out)
 			unchecked.add(out)
@@ -564,8 +585,9 @@ class VagueSteps(frappe.ValidationError):
 
 
 WRITE_STEPS = ("erp.create_draft", "erp.update", "erp.send_email", "erp.upsert", "app.act")
-# The step that hands one task to an agent and waits for that agent's turn (``steps.agent_task``).
-AGENT_STEP = "agent.task"
+# The steps that hand a task (``steps.agent_task``) or a question (``steps.agent_ask``) to an agent
+# and wait for its turn. Both are taint sources: their answer is model text.
+AGENT_STEPS = ("agent.task", "agent.ask")
 AGENT_OUTSIDE = (
 	"Step {0} gives an agent text that came from outside (a web call, an app message or a record's "
 	"text). Anyone who can send that text could steer the agent. Give the agent a fixed task, or "
@@ -609,7 +631,7 @@ def agent_outside_refusal(rows, start: str | None) -> str | None:
 	have the computer. Static, so it holds at save and at every start."""
 	rows = ordered(rows)
 	for index, row in enumerate(rows):
-		if row.get("step") != AGENT_STEP:
+		if row.get("step") not in AGENT_STEPS:
 			continue
 		params = params_of(row) or {}
 		ref = params.get("input_from")
@@ -628,15 +650,20 @@ def vague_steps(rows) -> list[dict]:
 	rows = ordered(rows)
 	asks: list[dict] = []
 	for n, row in enumerate(rows, start=1):
-		if row.get("step") not in (*WRITE_STEPS, AGENT_STEP):
+		if row.get("step") not in (*WRITE_STEPS, *AGENT_STEPS):
 			continue
 		params = params_of(row)
 		if not isinstance(params, dict):
 			continue
-		if row["step"] == AGENT_STEP:
+		if row["step"] == "agent.task":
 			from jarvis.agents.steps import agent_task
 
 			asks.extend(agent_task.vague_asks(n, params))
+			continue
+		if row["step"] == "agent.ask":
+			from jarvis.agents.steps import agent_ask
+
+			asks.extend(agent_ask.vague_asks(n, params))
 			continue
 		before = rows[: n - 1]
 		_Vague(n, row["step"], params, before, asks).run()

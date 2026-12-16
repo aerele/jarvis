@@ -79,6 +79,7 @@ _DEFAULT_KEYS = ("company", "currency", "country")
 VALUE_PARAMS = {
 	"think.json": ("prompt",),
 	"agent.task": ("task",),
+	"agent.ask": ("question",),
 	"notify.owner": ("template",),
 	"erp.create_draft": ("defaults",),
 	"erp.update": ("defaults",),

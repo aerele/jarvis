@@ -1,4 +1,4 @@
-"""A routine run that waits for an agent turn (``agent.task`` now, ``agent.ask`` later).
+"""A routine run that waits for an agent turn (``agent.task`` and ``agent.ask``).
 
 The step hands ONE job to one of the owner's agents. The run does not hold a worker while the
 agent works: it saves its place, enters ``waiting_agent`` and frees its slot. The agent's turn is an
@@ -25,6 +25,12 @@ computer is allowed, what the run waits for, the deadline and the answer.
   for the owner (no auto mode, no armed macro, no skill run), unless the agent's own rules say it may.
   Nothing here approves, applies or confirms a change. A change card that is still open when the
   turn ends stays in the chat for the owner, and the run says so.
+* ``kind="ask"`` (``agent.ask``): the turn is a teamwork ask (``teamwork.open_ask``): a ``Jarvis Agent
+  Ask`` row (asker: this run) and a one-turn answering chat, read only by the chat's marker, so every
+  rule of an agent asking an agent holds (one hop, read tools, closed and dropped once answered). The
+  answer is the Ask row's, recorded by ``teamwork.settled`` BEFORE ``turn_ended`` runs (finalize's
+  order); the deadline is ``teamwork.EXPIRE_MINUTES``, the time after which ``teamwork.sweep`` fails
+  the ask anyway. No card, no computer.
 * No agent state of the schedule is touched: ``last_run_*`` of the agent row belong to its scheduled
   runs, never to a task.
 """
@@ -42,6 +48,7 @@ from jarvis.agents import steps as S
 from jarvis.chat import user_agents
 
 DOCTYPE = "Jarvis Routine Agent Task"
+ASK_DOC = "Jarvis Agent Ask"
 RUN = "Jarvis Routine Run"
 RUN_STEP = "Jarvis Routine Run Step"
 PENDING = "Jarvis Pending Action"
@@ -72,6 +79,7 @@ FIELDS = [
 
 NO_ANSWER = "{0} did not answer in {1} minutes, so this step stopped."
 TURN_FAILED = "{0} could not finish the task, so this step stopped."
+ASK_FAILED = "{0} could not answer the question, so this step stopped."
 NOT_STARTED = "{0} could not be reached just now, so this step stopped. Run it again in a few minutes."
 UNKNOWN = (
 	"{0} may already have been given this task, and a task is never given twice. Open the agent's "
@@ -94,7 +102,13 @@ def now_plus(minutes: int):
 	return add_to_date(now_datetime(), minutes=minutes)
 
 
-def turn_minutes(allow_computer) -> int:
+def turn_minutes(allow_computer, kind: str | None = None) -> int:
+	"""How long the agent has: a question, ``teamwork.EXPIRE_MINUTES`` (then the ask is failed
+	anyway); a task, ``TURN_MINUTES`` (``COMPUTER_TURN_MINUTES`` with the computer)."""
+	if kind == "ask":
+		from jarvis.agents import teamwork
+
+		return teamwork.EXPIRE_MINUTES
 	return COMPUTER_TURN_MINUTES if cint(allow_computer) else TURN_MINUTES
 
 
@@ -116,23 +130,24 @@ def agent_name(agent: str | None) -> str:
 # --------------------------------------------------------------------------- #
 # the step starts the turn and parks the run
 # --------------------------------------------------------------------------- #
-def run_or_wait(ctx, *, kind: str, agent, prompt: str, allow_computer: bool) -> dict:
+def run_or_wait(ctx, *, kind: str, agent, prompt: str, allow_computer: bool, question: str = "") -> dict:
 	"""The one entry of a step that waits for an agent turn. Returns the stored answer when the turn
 	already answered (the step ran again after the wake-up), else starts the turn and raises
 	``S.AgentParked`` so the runner parks the run. ``agent`` is the agent's row (``name``,
-	``agent_id``, ``agent_name``, ``owner``)."""
+	``agent_id``, ``agent_name``, ``owner``; the whole row for ``kind="ask"``, whose ``question`` is the
+	text stored on the Ask row, ``prompt`` the words the answering turn starts with)."""
 	key = key_of(ctx.state, ctx.run, ctx.step_no)
 	found = frappe.db.get_value(DOCTYPE, {"unique_key": key}, FIELDS, as_dict=True, for_update=True)
 	if found:
 		return _again(ctx, found, agent)
 	_check_computer_free(agent, allow_computer)
-	receipt = _admit(agent.name, ctx.run_user)
+	receipt = _admit_ask(agent, ctx.run_user) if kind == "ask" else _admit(agent.name, ctx.run_user)
 	task = _mark(ctx, key, kind, agent, allow_computer)
 	if task is None:
 		return _again(
 			ctx, frappe.db.get_value(DOCTYPE, {"unique_key": key}, FIELDS, as_dict=True, for_update=True), agent
 		)
-	_start_turn(ctx, task, agent, prompt, receipt)
+	_start_turn(ctx, task, agent, prompt, receipt, question)
 	raise S.AgentParked(task)
 
 
@@ -147,6 +162,18 @@ def _admit(agent: str, run_user: str):
 		text = str(exc)
 		frappe.clear_messages()
 		raise S.StepError("not_admitted", text or _("The agent cannot run now.")) from exc
+
+
+def _admit_ask(agent, run_user: str):
+	"""The asked agent's own gates for one chat turn of the run person (``teamwork.admit``: usable,
+	plan, pause, share, the day's budget). Its refusal is one plain sentence."""
+	from jarvis.agents import teamwork
+	from jarvis.exceptions import PermissionDeniedError
+
+	try:
+		return teamwork.admit(agent, run_user)
+	except PermissionDeniedError as exc:
+		raise S.StepError("not_admitted", str(exc) or _("The agent cannot answer now.")) from exc
 
 
 def _check_computer_free(agent, allow_computer: bool) -> None:
@@ -192,14 +219,16 @@ def _mark(ctx, key: str, kind: str, agent, allow_computer: bool) -> str | None:
 	return doc.name
 
 
-def _start_turn(ctx, task: str, agent, prompt: str, receipt) -> None:
+def _start_turn(ctx, task: str, agent, prompt: str, receipt, question: str = "") -> None:
 	"""Open the task's chat, store it on the row, then queue the turn. The turn is a background turn
-	of the agent as the run person: ``origin="macro"`` like a scheduled run, never armed."""
+	of the agent as the run person: ``origin="macro"`` like a scheduled run, never armed. For an ask
+	the chat is teamwork's answering chat (read only, one turn) and the turn is its ``answering`` one."""
 	from jarvis.agents import door, runner
 	from jarvis.chat import api as chat_api
 
 	allow = cint(frappe.db.get_value(DOCTYPE, task, "allow_computer"))
 	turn = frappe.db.get_value(DOCTYPE, task, "turn_id")
+	kind = frappe.db.get_value(DOCTYPE, task, "kind")
 	conversation = None
 	previous = (frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent)
 	# The routine flags say "this call is a routine step": the new chat is an agent chat, not a step.
@@ -207,24 +236,33 @@ def _start_turn(ctx, task: str, agent, prompt: str, receipt) -> None:
 	try:
 		if not user_agents.is_ready(agent):
 			raise S.StepError("not_ready", _(NOT_STARTED).format(agent.agent_name or _("The agent")))
-		conversation = user_agents.open_conversation(agent, agent_initiated=True)
+		if kind == "ask":
+			_, conversation = _open_ask(ctx, agent, question)
+		else:
+			conversation = user_agents.open_conversation(agent, agent_initiated=True)
 		# the chat and the clock are on the row before the turn can end
 		frappe.db.set_value(
 			DOCTYPE,
 			task,
-			{"conversation": conversation, "status": "started", "deadline": now_plus(turn_minutes(allow))},
+			{"conversation": conversation, "status": "started", "deadline": now_plus(turn_minutes(allow, kind))},
 			update_modified=False,
 		)
-		# the durable mark of a task chat: the computer gate fails closed on it (``computer_allowed``)
-		frappe.db.set_value(user_agents.CONV, conversation, "routine_task", 1, update_modified=False)
+		if kind != "ask":
+			# the durable mark of a task chat: the computer gate fails closed on it (``computer_allowed``)
+			frappe.db.set_value(user_agents.CONV, conversation, "routine_task", 1, update_modified=False)
 		runner._commit()
-		out = chat_api._enqueue_turn(conversation, prompt, origin="macro", interactive=False, run_id=turn) or {}
+		out = (
+			chat_api._enqueue_turn(
+				conversation, prompt, origin="macro", interactive=False, run_id=turn, answering=kind == "ask"
+			)
+			or {}
+		)
 		if out.get("ok") is False:
 			raise S.StepError("not_started", _(NOT_STARTED).format(agent.agent_name or _("The agent")))
 	except Exception as exc:
 		frappe.db.rollback()
 		door.refund(receipt)
-		_start_failed(task, conversation, turn, exc)
+		_start_failed(task, conversation, turn, exc, kind)
 		if isinstance(exc, S.StepError):
 			raise
 		frappe.log_error(title=f"Routine agent task did not start: {task}")
@@ -233,7 +271,16 @@ def _start_turn(ctx, task: str, agent, prompt: str, receipt) -> None:
 		frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent = previous
 
 
-def _start_failed(task: str, conversation: str | None, turn: str, exc: Exception) -> None:
+def _open_ask(ctx, agent, question: str) -> tuple[str, str]:
+	"""The teamwork ask of this run (asker: the run, for its person) and the chat the agent answers in."""
+	from jarvis.agents import teamwork
+
+	return teamwork.open_ask(
+		ctx.run_user, agent, question, ctx.title or _("A routine"), asker_routine=ctx.run
+	)
+
+
+def _start_failed(task: str, conversation: str | None, turn: str, exc: Exception, kind: str = "task") -> None:
 	"""A turn that never existed leaves nothing behind (the row goes, so a retry may start the task).
 	One that may exist stays marked, so it is never given twice."""
 	from jarvis.agents import runner
@@ -246,9 +293,12 @@ def _start_failed(task: str, conversation: str | None, turn: str, exc: Exception
 	)
 	if conversation and not started:
 		user_agent_scheduler.discard_conversation(conversation)
+	if kind == "ask" and conversation and not started:
+		frappe.db.delete(ASK_DOC, {"asked_conversation": conversation})
 	if not started:
 		frappe.db.delete(DOCTYPE, {"name": task})
 	else:
+		_close_ask(conversation)
 		frappe.db.set_value(DOCTYPE, task, {"status": "failed", "error": S.plain(str(exc))}, update_modified=False)
 	runner._commit()
 
@@ -265,13 +315,25 @@ def _again(ctx, found, agent) -> dict:
 		frappe.db.set_value(
 			DOCTYPE,
 			found.name,
-			{"run": ctx.run, "deadline": now_plus(turn_minutes(found.allow_computer))},
+			{"run": ctx.run, "deadline": _retry_deadline(found)},
 			update_modified=False,
 		)
 		raise S.AgentParked(found.name)
 	if found.status == "starting":
 		raise S.StepError("task_unknown", _(UNKNOWN).format(name))
 	raise S.StepError("task_given", found.error or _(GIVEN).format(name))
+
+
+def _retry_deadline(found):
+	"""The clock of a retry that waits for the same turn. A question never gets more than its
+	``EXPIRE_MINUTES`` from the moment it was asked: ``teamwork.sweep`` fails it then anyway."""
+	later = now_plus(turn_minutes(found.allow_computer, found.kind))
+	if found.kind != "ask" or not found.conversation:
+		return later
+	created = frappe.db.get_value(ASK_DOC, {"asked_conversation": found.conversation}, "creation")
+	if not created:
+		return later
+	return min(later, add_to_date(get_datetime(created), minutes=turn_minutes(0, "ask")))
 
 
 def parked(ctx) -> None:
@@ -290,6 +352,9 @@ def turn_ended(conversation: str, run_id: str | None, errored: bool) -> None:
 	if not row or row.status != "started":
 		return
 	name = agent_name(row.agent)
+	if row.kind == "ask":
+		_ask_ended(row, name, errored)
+		return
 	if errored:
 		fail(row.name, _(TURN_FAILED).format(name))
 		return
@@ -313,6 +378,24 @@ def turn_ended(conversation: str, run_id: str | None, errored: bool) -> None:
 		fail(row.name, exc.message)
 		return
 	deliver(row.name, output, changes=_open_changes(conversation, person))
+
+
+def _ask_ended(row, name: str, errored: bool) -> None:
+	"""The answering turn of a question ended. The answer is the Ask row's: ``teamwork.settled`` ran
+	first (finalize's order) and wrote it, once, under the ask's lock. Still asking means nothing was
+	recorded (an errored turn whose record failed fails the step now; any other waits for its time)."""
+	ask = frappe.db.get_value(ASK_DOC, {"asked_conversation": row.conversation}, ["status", "answer"], as_dict=True)
+	if ask and ask.status == "Answered":
+		from jarvis.agents.steps import agent_task
+
+		try:
+			output = agent_task.output_of(ask.answer or "", _schema_of(row), name)
+		except S.StepError as exc:
+			fail(row.name, exc.message)
+			return
+		deliver(row.name, output)
+	elif (ask and ask.status == "Failed") or errored:
+		fail(row.name, _(ASK_FAILED).format(name))
 
 
 def _reply_of(run_id: str | None) -> str | None:
@@ -467,16 +550,30 @@ def drop_leftovers() -> None:
 
 def close_chats_of_runs(runs: list[str]) -> None:
 	"""Runs are being deleted: their task chats are closed first (``routine_store.delete_runs``)."""
-	for row in frappe.get_all(DOCTYPE, filters={"run": ["in", runs]}, fields=["conversation", "status", "turn_id"]):
+	for row in frappe.get_all(DOCTYPE, filters={"run": ["in", runs]}, fields=["conversation", "status", "turn_id", "kind"]):
 		if row.status in ("starting", "started"):
 			_cancel_waiting(frappe._dict(row, run=None, agent=None, allow_computer=0))
 		else:
 			close_chat(row.conversation, row.get("turn_id"))
 
 
+def _close_ask(conversation: str | None) -> None:
+	"""A question whose step ended (time, stop, a failed start) is closed as failed, once and under its
+	lock, only while it still asks: a late answer is then recorded nowhere (``teamwork.settled``)."""
+	if not conversation:
+		return
+	name = frappe.db.get_value(
+		ASK_DOC, {"asked_conversation": conversation, "status": "Asking"}, "name", for_update=True
+	)
+	if name:
+		frappe.db.set_value(ASK_DOC, name, {"status": "Failed", "error": "stopped"}, update_modified=False)
+
+
 def _cancel_waiting(row) -> None:
 	"""Cancel the cards that wait in the task's chat (a late Pay or Confirm clicks nothing) and close
 	the computer the turn had."""
+	if row.get("kind") == "ask":
+		_close_ask(row.conversation)
 	if row.conversation:
 		try:
 			from jarvis.chat import pending_actions
@@ -602,12 +699,15 @@ def wait_words(run: str) -> dict | None:
 	row = frappe.db.get_value(
 		DOCTYPE,
 		{"run": run, "status": "started"},
-		["agent", "wait_note", "wait_host", "deadline", "conversation"],
+		["agent", "wait_note", "wait_host", "deadline", "conversation", "kind"],
 		as_dict=True,
 	)
 	if not row:
 		return None
 	name = agent_name(row.agent)
+	if row.kind == "ask":
+		# the answering chat is nobody's to open: no link
+		return {"agent": name, "note": _("Waiting for {0} to answer").format(name), "deadline": str(row.deadline or ""), "chat": ""}
 	if row.wait_note:
 		text = _(WAITING_APPROVAL)
 		if row.wait_host:
@@ -681,7 +781,7 @@ def _check(row) -> None:
 
 def expire(task: str) -> None:
 	"""The time ran out, or the box of a waiting card is gone: fail the step in plain words."""
-	row = frappe.db.get_value(DOCTYPE, task, ["status", "wait_note", "agent", "allow_computer"], as_dict=True)
+	row = frappe.db.get_value(DOCTYPE, task, ["status", "wait_note", "agent", "allow_computer", "kind"], as_dict=True)
 	if not row or row.status != "started":
 		return
 	name = agent_name(row.agent)
@@ -692,7 +792,7 @@ def expire(task: str) -> None:
 	elif row.wait_note:
 		sentence = _(STOPPED_CHANGE)
 	else:
-		sentence = _(NO_ANSWER).format(name, turn_minutes(row.allow_computer))
+		sentence = _(NO_ANSWER).format(name, turn_minutes(row.allow_computer, row.kind))
 	fail(task, sentence)
 
 

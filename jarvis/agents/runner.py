@@ -58,7 +58,7 @@ from frappe.utils import cint, now_datetime
 
 from jarvis.agents import access, agent_wait, door, error_words, outside_text, routine_ask, run_reply, step_registry
 from jarvis.agents import steps as S
-from jarvis.agents.steps import agent_task, app, app_act, code, erp, files, flow, placeholders, plan, think, trial
+from jarvis.agents.steps import agent_ask, agent_task, app, app_act, code, erp, files, flow, placeholders, plan, think, trial
 from jarvis.chat import txn, user_agents
 
 ROUTINE = "Jarvis Routine"
@@ -106,6 +106,7 @@ HANDLERS = {
 	"erp.upsert": erp.upsert,
 	"app.act": app_act.act,
 	"agent.task": agent_task.agent_task,
+	"agent.ask": agent_ask.agent_ask,
 	"notify.owner": flow.notify_owner,
 }
 NOT_APPROVER = "Only the routine owner can approve this run."
