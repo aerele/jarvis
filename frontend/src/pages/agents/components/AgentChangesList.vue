@@ -33,7 +33,8 @@
 					<div class="flex min-w-0 items-center gap-1.5 text-p-sm text-ink-gray-5" data-change-meta>
 						<span
 							class="size-[7px] shrink-0 rounded-full"
-							:style="{ background: `rgb(var(${(OUTCOME[r.outcome] || OUTCOME.applied).dot}))` }"
+							:class="(OUTCOME[r.outcome] || OUTCOME.applied).dot"
+							style="background: currentColor"
 							data-dot
 						/>
 						<span class="min-w-0 truncate">
@@ -70,9 +71,9 @@ import { formatDate, toLocalMs } from "@/utils/datetime";
 
 const PAGE = 20;
 const OUTCOME = {
-	applied: { label: "Done", dot: "--text-ink-green-3" },
-	partial: { label: "Partly done", dot: "--text-ink-amber-3" },
-	failed: { label: "Failed", dot: "--text-ink-red-4" },
+	applied: { label: "Done", dot: "text-ink-green-3" },
+	partial: { label: "Partly done", dot: "text-ink-amber-3" },
+	failed: { label: "Failed", dot: "text-ink-red-4" },
 };
 
 const props = defineProps({ agent: { type: String, required: true } });
