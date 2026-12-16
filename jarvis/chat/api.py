@@ -3323,6 +3323,7 @@ STEER_ENABLED = False
 
 
 @frappe.whitelist(methods=["POST"])
+@require_jarvis_user
 def steer_message(conversation: str, text: str = "", attachments: str | None = None) -> dict:
 	if not STEER_ENABLED:
 		return {"ok": False, "reason": "not_running"}
