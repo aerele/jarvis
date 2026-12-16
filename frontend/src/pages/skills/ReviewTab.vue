@@ -39,22 +39,6 @@
 								@click="setQueueType('candidates')"
 							/>
 							<Button
-								:label="
-									skillPromo.total
-										? `Skill sharing · ${skillPromo.total}`
-										: 'Skill sharing'
-								"
-								:variant="queueType === 'skillpromotions' ? 'solid' : 'subtle'"
-								@click="setQueueType('skillpromotions')"
-							/>
-							<Button
-								:label="
-									promo.total ? `Wiki sharing · ${promo.total}` : 'Wiki sharing'
-								"
-								:variant="queueType === 'promotions' ? 'solid' : 'subtle'"
-								@click="setQueueType('promotions')"
-							/>
-							<Button
 								label="Auto-filling"
 								:variant="queueType === 'autofill' ? 'solid' : 'subtle'"
 								@click="setQueueType('autofill')"
@@ -1919,6 +1903,7 @@ function startApplyPoll() {
 // ── init ─────────────────────────────────────────────────────────────────────
 onMounted(async () => {
 	await loadStatus();
+	if (props.only === "promotions") fetchPromotions("reset");
 	if (props.only === "skillpromotions") fetchSkillPromotions("reset");
 	// resume progress if an Apply is already in flight (page reloaded mid-push)
 	try {
