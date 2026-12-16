@@ -555,15 +555,14 @@ const quoted = computed(() =>
 	width: 14px;
 	height: 14px;
 }
-/* The chat's reply: one grey box holding the steps line and the text. Cards sit under it.
+/* The chat's reply: no box, just the steps line and the text on the page. Cards sit under it.
    The in-flight placeholder is a thread row of this same component. */
 .jv-reply-box {
 	min-width: 0;
-	padding: 12px 16px;
-	border-radius: 14px;
-	/* Softer than the surface-2 cards: about halfway to the page surface, the edge carries the box. */
-	background: color-mix(in srgb, var(--surface-2) 45%, var(--surface));
-	border: 1px solid var(--border);
+	padding: 4px 0 0;
+	border-radius: 0;
+	background: transparent;
+	border: 0;
 }
 .jv-reply-plain {
 	min-width: 0;
@@ -940,15 +939,49 @@ const quoted = computed(() =>
 	padding: 9px 13px;
 }
 .jv-md-body.jv-md :deep(.jv-md-table th) {
-	font-weight: 550;
+	font-weight: 500;
 	color: var(--text-3);
-	background: var(--surface);
+	background: color-mix(in srgb, var(--surface-2) 50%, var(--surface));
 	border-bottom: 1px solid var(--border-2);
 }
 .jv-md-body.jv-md :deep(.jv-md-table td) {
 	border-bottom: 1px solid var(--border);
 	color: var(--text);
 	font-variant-numeric: tabular-nums;
+}
+/* Record links in a cell: regular weight, quiet solid underline (not the dashed bold of prose). */
+.jv-md-body.jv-md :deep(.jv-md-table .jv-md-link),
+.jv-md-body.jv-md :deep(.jv-md-table .jv-doclink) {
+	font-weight: 400;
+	border-bottom: 0;
+	text-decoration: underline solid var(--border-2);
+	text-underline-offset: 3px;
+}
+.jv-md-body.jv-md :deep(.jv-md-table .jv-md-link:hover),
+.jv-md-body.jv-md :deep(.jv-md-table .jv-doclink:hover) {
+	background: transparent;
+	text-decoration-color: var(--text-3);
+}
+/* Status cells: a 6px dot before the word. */
+.jv-md-body.jv-md :deep(.jv-md-status) {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--text-3);
+}
+.jv-md-body.jv-md :deep(.jv-md-status)::before {
+	content: "";
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: currentColor;
+	flex: 0 0 auto;
+}
+.jv-md-body.jv-md :deep(.jv-md-status-warn) {
+	color: var(--amber);
+}
+.jv-md-body.jv-md :deep(.jv-md-status-ok) {
+	color: var(--green);
 }
 .jv-md-body.jv-md :deep(.jv-md-table tr:last-child td) {
 	border-bottom: 0;

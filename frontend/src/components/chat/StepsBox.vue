@@ -219,7 +219,7 @@ const earlierLabel = computed(() => {
 </script>
 
 <style scoped>
-/* Flat: the grey reply box around it (Message.vue .jv-reply-box) is the surface. */
+/* Flat: sits straight on the page (Message.vue .jv-reply-box has no box). */
 .jv-steps-box {
 	margin: 0 0 8px;
 }

@@ -126,6 +126,32 @@ function inline(s) {
 	return t;
 }
 
+// Whole-cell status words that get a dot (case-insensitive). Overdue is amber, Paid and
+// Completed are green, every other word here is grey.
+const STATUS_TONE = {
+	overdue: "warn",
+	paid: "ok",
+	completed: "ok",
+	unpaid: "mute",
+	draft: "mute",
+	pending: "mute",
+	open: "mute",
+	cancelled: "mute",
+	submitted: "mute",
+	return: "mute",
+	"partly paid": "mute",
+	closed: "mute",
+	"to bill": "mute",
+	"to deliver": "mute",
+};
+const NUMBER_CELL_RE = /^[-+]?[\d,]+(\.\d+)?%?$/;
+
+// Status dot class for a cell's raw markdown text, or "" when it is not a status word.
+function statusClass(raw) {
+	const tone = STATUS_TONE[raw.trim().toLowerCase()];
+	return tone ? ` class="jv-md-status jv-md-status-${tone}"` : "";
+}
+
 function renderTable(rows) {
 	const cells = (r) =>
 		r
@@ -137,16 +163,23 @@ function renderTable(rows) {
 		/^:-+:$/.test(s) ? "center" : /-+:$/.test(s) ? "right" : "left"
 	);
 	const body = rows.slice(2).map(cells);
+	// A column whose non-empty body cells are all numbers reads right-aligned, header included.
+	// Decided from the rows seen so far, so a streaming partial table re-aligns as rows arrive.
+	const numeric = head.map((_, i) => {
+		const vals = body.map((r) => (r[i] || "").trim()).filter(Boolean);
+		return vals.length > 0 && vals.every((v) => NUMBER_CELL_RE.test(v));
+	});
+	const align = (i) => (numeric[i] ? "right" : aligns[i] || "left");
 	let h = '<div class="jv-md-tablewrap"><table class="jv-md-table"><thead><tr>';
-	head.forEach(
-		(c, i) => (h += `<th style="text-align:${aligns[i] || "left"}">${inline(c)}</th>`)
-	);
+	head.forEach((c, i) => (h += `<th style="text-align:${align(i)}">${inline(c)}</th>`));
 	h += "</tr></thead><tbody>";
 	body.forEach((r) => {
 		h += "<tr>";
-		r.forEach(
-			(c, i) => (h += `<td style="text-align:${aligns[i] || "left"}">${inline(c)}</td>`)
-		);
+		r.forEach((c, i) => {
+			const st = statusClass(c);
+			const inner = inline(c);
+			h += `<td style="text-align:${align(i)}">${st ? `<span${st}>${inner}</span>` : inner}</td>`;
+		});
 		h += "</tr>";
 	});
 	return h + "</tbody></table></div>";
