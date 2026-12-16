@@ -104,6 +104,27 @@ describe("shell store: approvals badge", () => {
 		expect(api.approvalsBadge).toHaveBeenCalledTimes(2);
 	});
 
+	it("points the badge at the first queue that has items", async () => {
+		window.is_skill_reviewer = true;
+		const hashFor = async (a) => {
+			getReviewAccess.mockResolvedValue(a);
+			await store.refreshReviewCount();
+			return store.reviewHash;
+		};
+		expect(await hashFor({ pending_patterns: 1, pending_skill_promotions: 2 })).toBe(
+			"#analysis"
+		);
+		expect(await hashFor({ pending_skill_promotions: 2, pending_promotions: 1 })).toBe(
+			"#skill-requests"
+		);
+		expect(await hashFor({ pending_promotions: 1 })).toBe("#wiki-requests");
+		expect(await hashFor({})).toBe("");
+		await hashFor({ pending_skill_promotions: 3, pending_promotions: 2 });
+		expect(store.skillSharingCount).toBe(3);
+		expect(store.wikiSharingCount).toBe(2);
+		delete window.is_skill_reviewer;
+	});
+
 	it("re-reads once when a refresh lands while one is in flight", async () => {
 		let release;
 		api.approvalsBadge
@@ -130,6 +151,7 @@ describe("shell store: reviewer badge (sidebar Skills)", () => {
 	beforeEach(() => {
 		getReviewAccess.mockReset();
 		store.reviewCount = 0;
+		store.reviewHash = "";
 	});
 
 	it("never calls the reviewer-guarded probe for a non-reviewer", async () => {
