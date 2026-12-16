@@ -396,24 +396,82 @@ def fail(task: str, sentence: str) -> None:
 	settle(row.run)
 
 
-def close_chat(conversation: str | None) -> None:
-	"""A task chat whose run ended: archived, and its runtime session dropped, so nothing more can be
-	said in it (a late turn cannot reopen the computer or park a new card)."""
+def close_chat(conversation: str | None, turn_id: str | None = None) -> None:
+	"""A task chat whose run ended: its live turn is ended (queued turn cancelled, running turn
+	aborted), it is archived, and its RUNTIME session is deleted through ``teamwork.drop_session``
+	(any goal goes with it). When the runtime cannot drop it now (a run is still ending, the agent is
+	unreachable) the row stays and ``drop_leftovers`` retries each minute."""
 	if not conversation:
 		return
 	key = frappe.db.get_value(user_agents.CONV, conversation, "session_key")
+	_end_turn(conversation, key, turn_id)
 	frappe.db.set_value(user_agents.CONV, conversation, "status", "Archived", update_modified=False)
-	if key:
-		frappe.db.delete(user_agents.CHAT_SESSION, {"session_key": key})
+	from jarvis.agents import teamwork
+
+	teamwork.drop_session(conversation)
+
+
+def _end_turn(conversation: str, key: str | None, turn_id: str | None) -> None:
+	"""Cancel the task's turn the way Stop does: a turn still queued is cancelled, a running one gets
+	``chat.abort`` on the gateway. Best-effort: a failure leaves the archive and the session drop."""
+	if not turn_id:
+		return
+	try:
+		from jarvis.chat import admission
+
+		admission.cancel_queued_on_stop(conversation, turn_id)
+	except Exception:
+		frappe.db.rollback()
+		frappe.log_error(title="jarvis agent task: queued turn not cancelled")
+	if not key:
+		return
+	try:
+		from jarvis.chat import agent_session_pool
+
+		url = (frappe.get_cached_doc("Jarvis Settings").agent_url or "").replace("http://", "ws://").replace("https://", "wss://")
+		if url:
+			with agent_session_pool.checkout(url) as sess:
+				sess.chat_abort(key, turn_id)
+	except Exception:
+		frappe.log_error(title="jarvis agent task: turn not aborted")
+
+
+def drop_leftovers() -> None:
+	"""Task chats whose task ended but whose runtime session is still there (the turn was still
+	running, the agent was unreachable): drop them, as ``teamwork._drop_leftover_sessions`` does for
+	answering chats. Bounded."""
+	from jarvis.agents import teamwork
+
+	chat, session, task = (
+		frappe.qb.DocType(user_agents.CONV),
+		frappe.qb.DocType(user_agents.CHAT_SESSION),
+		frappe.qb.DocType(DOCTYPE),
+	)
+	rows = (
+		frappe.qb.from_(chat)
+		.join(session)
+		.on(session.session_key == chat.session_key)
+		.left_join(task)
+		.on(task.conversation == chat.name)
+		.select(chat.name)
+		.where(
+			(chat.routine_task == 1)
+			& ((chat.status == "Archived") | task.status.isin(["answered", "failed", "cancelled"]))
+		)
+		.limit(50)
+		.run(as_dict=True)
+	)
+	for row in rows:
+		teamwork.drop_session(row.name)
 
 
 def close_chats_of_runs(runs: list[str]) -> None:
 	"""Runs are being deleted: their task chats are closed first (``routine_store.delete_runs``)."""
-	for row in frappe.get_all(DOCTYPE, filters={"run": ["in", runs]}, fields=["conversation", "status"]):
+	for row in frappe.get_all(DOCTYPE, filters={"run": ["in", runs]}, fields=["conversation", "status", "turn_id"]):
 		if row.status in ("starting", "started"):
 			_cancel_waiting(frappe._dict(row, run=None, agent=None, allow_computer=0))
 		else:
-			close_chat(row.conversation)
+			close_chat(row.conversation, row.get("turn_id"))
 
 
 def _cancel_waiting(row) -> None:
@@ -426,7 +484,7 @@ def _cancel_waiting(row) -> None:
 			pending_actions.cancel_for_conversation(row.conversation, reason="expired")
 		except Exception:
 			frappe.log_error(title="jarvis agent task: cards not cancelled")
-	close_chat(row.conversation)
+	close_chat(row.conversation, row.get("turn_id"))
 	person = frappe.db.get_value(RUN, row.run, "run_user")
 	if cint(row.allow_computer) and person and row.agent:
 		try:
@@ -578,6 +636,7 @@ def tick() -> None:
 			_queue("check_job", name)
 		for run in frappe.get_all(RUN, filters={"status": "waiting_agent"}, pluck="name", limit=200):
 			_queue("settle_job", run)
+		drop_leftovers()
 	except Exception:
 		frappe.log_error(title="jarvis agent task: check failed")
 

@@ -14,6 +14,7 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_to_date, now_datetime
 
+from jarvis.exceptions import PermissionDeniedError
 from jarvis.agents import agent_wait, api_routines, computer, computer_routine, door, routine_store, runner, step_registry
 from jarvis.agents import steps as S
 from jarvis.agents.steps import agent_task
@@ -537,3 +538,49 @@ class TestCardKindsAndTaint(AgentTaskCase):
 		finalize._agent_task_ended(conv, turn, False)
 		runner.execute(run)
 		self.assertEqual(json.loads(self.run_row(run).state_json)["found"], {"text": "Supplier B wins."})
+
+
+class TestClosingTheChat(AgentTaskCase):
+	def test_a_stopped_run_ends_the_live_turn_and_drops_the_runtime_session(self):
+		# the break: a row-only delete leaving the runtime session, its goal and its live turn alive
+		run = self.park()
+		row = self.task_row(run)
+		with patch("jarvis.agents.teamwork.drop_session", return_value=True) as drop, patch.object(
+			agent_wait, "_end_turn"
+		) as end, _as(OWNER):
+			runner.stop(run, OWNER)
+		drop.assert_called_once_with(row.conversation)
+		self.assertEqual(end.call_args.args[0], row.conversation)
+		self.assertEqual(end.call_args.args[2], row.turn_id, "the abort names the task's own turn")
+
+	def test_a_session_that_could_not_be_dropped_is_retried_by_the_minute_check(self):
+		# the break: a leftover runtime session of an ended task chat nothing ever retries
+		run = self.park()
+		conv = self.task_row(run).conversation
+		key = frappe.db.get_value("Jarvis Conversation", conv, "session_key")
+		if not frappe.db.exists("Jarvis Chat Session", {"session_key": key}):
+			frappe.get_doc({"doctype": "Jarvis Chat Session", "session_key": key, "user": OWNER}).insert(ignore_permissions=True)
+		with patch("jarvis.agents.teamwork._delete_runtime_session", return_value=False), patch.object(
+			agent_wait, "_end_turn"
+		), _as(OWNER):
+			runner.stop(run, OWNER)
+		self.assertTrue(frappe.db.exists("Jarvis Chat Session", {"session_key": key}), "the run was live: it stays")
+		with patch("jarvis.agents.teamwork._delete_runtime_session", return_value=True) as gone:
+			agent_wait.drop_leftovers()
+		gone.assert_called_once_with(key)
+		self.assertFalse(frappe.db.exists("Jarvis Chat Session", {"session_key": key}))
+
+	def test_an_agent_in_a_task_chat_cannot_ask_another_agent(self):
+		# the break: a task agent fanning out through ask_agent past the one-task limit
+		from jarvis.agents import teamwork
+		from jarvis.tools import _agent_run_ctx
+
+		run = self.park()
+		key = frappe.db.get_value("Jarvis Conversation", self.task_row(run).conversation, "session_key")
+		frappe.set_user(OWNER)
+		_agent_run_ctx.set_session_key(key)
+		self.addCleanup(_agent_run_ctx.clear_session_key)
+		with patch("jarvis.chat.user_agents.agent_context", return_value=frappe._dict(agent=self.worker.name, routine=None)):
+			with self.assertRaises(PermissionDeniedError):
+				teamwork.ask_agent(self.worker.name, "Hello?")
+		frappe.set_user("Administrator")
