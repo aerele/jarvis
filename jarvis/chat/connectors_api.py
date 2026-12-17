@@ -1233,6 +1233,7 @@ def test_connector(name: str) -> dict:
 				"code": "connector_not_ready",
 				"message": "Connect this app first, then test it.",
 			},
+			**_signed_out(doc),
 		}
 
 	# Read runs the probe, WRITE persists: only a writer may flip the stored status
@@ -1244,7 +1245,18 @@ def test_connector(name: str) -> dict:
 	envelope, wrote = persist_probe_result(doc, result, now_datetime(), can_write=can_write)
 	if wrote:
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- GET request writes
+	if not envelope["ok"] and oauth.is_oauth(doc):
+		envelope.update(_signed_out(doc))
 	return envelope
+
+
+def _signed_out(doc) -> dict:
+	"""``{"signed_out": True}`` when the current user's sign-in is gone: the vendor
+	revoked it and the broker dropped the token (see ``oauth.recheck_after_rejection``).
+	The dialog then resets as it does on Disconnect."""
+	if mcp_oauth_store.load_token(doc.name, frappe.session.user) is None:
+		return {"signed_out": True}
+	return {}
 
 
 # --------------------------------------------------------------------------- #
