@@ -413,6 +413,24 @@ class TestAereleStackCarry(CarryCase):
 		self.assertIn("remind_above", {x["key"] for x in agent_settings.declared(agent.name)})
 
 
+	def test_an_aerele_pin_installs_at_the_newest_version_whatever_the_template_carries(self):
+		# Catches: a template saved at an old Aerele version pinning that old version (a major
+		# behind) and waiting for an Accept that Aerele stacks no longer have.
+		aerele._scan.cache_clear()
+		self.addCleanup(aerele._scan.cache_clear)
+		self._start(patch.dict(frappe.conf, {"jarvis_agent_stacks_path": AERELE_FOLDER}))
+		self.pin(frappe._dict(name="aerele.receivables"))
+		row = self.saved_template()
+		snapshot = json.loads(row.snapshot_json)
+		snapshot["agent"]["stacks"] = [{"id": "aerele.receivables", "version": "0.1.0"}]
+		row.snapshot_json = json.dumps(snapshot)
+		newest = aerele.available()["aerele.receivables"]["card"]["version"]
+		self.make_as_other(row)
+		agent, _routines = self.made()
+		[pin] = pins.pins_by_agent([agent.name])[agent.name]
+		self.assertEqual(pin.version, newest)
+
+
 class TestOpenAgentChecks(CarryCase):
 	def open_routine(self) -> str:
 		row = self.saved_template()

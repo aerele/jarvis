@@ -60,6 +60,13 @@ describe("AgentStacksSection", () => {
 		expect(w.find("[data-problem]").text()).toBe("Needs a newer Jarvis.");
 	});
 
+	it("never offers an update button for an Aerele stack, which updates by itself", async () => {
+		const w = await mountSection(
+			agent({ stacks: [pin({ aerele: true, update_available: true, latest_version: "2.0.0" })] }),
+		);
+		expect(w.find("[data-update]").exists()).toBe(false);
+	});
+
 	it("shows the changes first and updates only after Update", async () => {
 		api.changeAgentStack.mockResolvedValue([pin({ version: "1.1.0" })]);
 		const w = await mountSection(

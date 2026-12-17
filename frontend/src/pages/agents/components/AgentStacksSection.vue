@@ -54,7 +54,7 @@
 				</div>
 				<template v-if="agent.is_owner">
 					<Button
-						v-if="p.update_available"
+						v-if="p.update_available && !p.aerele"
 						data-update
 						:label="'Update to ' + p.latest_version"
 						:disabled="busy"

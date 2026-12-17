@@ -16,9 +16,9 @@ a plain code. Desk or REST could write a pin row past this module's checks; this
 the gate that holds.
 
 ASSUMED (not owner-decided):
-- Pins are at an exact version, for site stacks and for Aerele stacks (``aerele``, STK-4). An
-  Aerele pin waits for Accept like a site stack: the Aerele rule "minor and patch follow by
-  themselves" (design 2e) is not built.
+- Pins are at an exact version. A site stack waits for its owner's Accept. An Aerele stack
+  (``aerele``, STK-4) never does (owner decision 2026-12-17): ``stacks.auto_update`` moves every
+  Aerele pin to the newest valid version of the folder and pushes the agent again.
 - At most ``MAX_PINS`` stacks per agent (the design caps skills, not stacks).
 - A role taken away, or a disabled stack owner, is seen at the next push only (no hook fires);
   ``resync_pinned_daily`` pushes every pinned agent once a day, so that is within a day.
@@ -348,7 +348,7 @@ def add(user: str, agent: str, stack: str, version: str | None = None) -> None:
 				frappe.bold(clash[0].stack_id)
 			)
 		)
-	row = _version_of(stack_row, version)
+	row = _version_of(stack_row, None if aerele.is_id(stack) else version)
 	pin = frappe.new_doc(PIN)
 	pin.update(
 		{
@@ -379,6 +379,8 @@ def change(user: str, agent: str, stack: str, version: str | None = None, enable
 	if version is None and enabled is None:
 		frappe.throw(_("Say which version to use, or whether the stack is on."))
 	values: dict = {}
+	if version is not None and aerele.is_id(stack):
+		frappe.throw(_("Aerele stacks update by themselves. There is nothing to accept."))
 	if version is not None:
 		row = _version_of(_usable_stack(stack, user), version)
 		values.update({"version": row.version, "stack_version": row.name, "pinned_on": now_datetime()})
@@ -533,7 +535,8 @@ def _view(pin, stacks: dict, versions: dict, latest: dict, user: str, keys: set)
 		newest = latest.get(stack_row.latest_version)
 		if newest and newest.stack == pin.stack:
 			item["latest_version"] = newest.version
-			item["update_available"] = _newer(newest.version, pin.version)
+			# An Aerele stack never waits for Accept: ``auto_update`` moves the pin.
+			item["update_available"] = not item["aerele"] and _newer(newest.version, pin.version)
 			if item["update_available"]:
 				before = _snapshot(version_row) if version_row and version_row.stack == pin.stack else None
 				item["changes"] = model.changes_between(before, _snapshot(newest))

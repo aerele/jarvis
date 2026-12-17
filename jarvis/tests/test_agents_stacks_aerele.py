@@ -16,8 +16,8 @@ from unittest.mock import patch
 import frappe
 
 from jarvis.agents import base_skills, content_bundle
-from jarvis.agents.stacks import aerele, api, env, fork, lint, model, pins, store
-from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
+from jarvis.agents.stacks import aerele, api, auto_update, env, fork, lint, model, pins, store
+from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_stack_pins import PinCase
 from jarvis.tests.test_agents_stacks import BOOK
 
@@ -139,21 +139,72 @@ class TestAereleStacks(AereleCase):
 		self.assertEqual([s["name"] for s in got["stacks"]], ["Finance"])
 		self.assertEqual(got["principles"], [("Finance", "Never post to a closed period.")])
 
-	def test_a_newer_version_shows_update_available_and_waits_for_accept(self):
+	def test_a_newer_version_has_no_accept_and_is_taken_by_the_auto_update(self):
 		write_stack(self.root)
 		agent = self.agent()
 		self.add(agent, frappe._dict(name=ID))
-		write_stack(self.root, version="1.1.0", rule="Never post to a closed period or a locked account.")
+		write_stack(self.root, version="2.0.0", rule="Never post to a closed period or a locked account.")
 		pin = pins.view(agent.name, OWNER)[0]
-		self.assertEqual(
-			(pin["version"], pin["latest_version"], pin["update_available"]), ("1.0.0", "1.1.0", True)
-		)
-		self.assertIn("The rules changed.", pin["changes"])
+		self.assertEqual((pin["version"], pin["update_available"]), ("1.0.0", False))
+		with _as(OWNER), self.assertRaises(frappe.ValidationError):
+			api.change_agent_stack(agent.name, ID, "latest")  # no Accept for an Aerele stack
+		frappe.db.set_value(DOCTYPE, agent.name, "sync_status", "Synced")
+		self.assertEqual(auto_update.run()["moved"], 1)  # a major version too
+		pin = pins.view(agent.name, OWNER)[0]
+		self.assertEqual((pin["version"], pin["update_available"]), ("2.0.0", False))
 		got = pins.delivery([{"name": agent.name, "owner": OWNER}])[agent.name]
-		self.assertEqual(got["stacks"], [{"name": "Finance", "version": "1.0.0"}])  # still the pinned one
-		with _as(OWNER):
-			pin = api.change_agent_stack(agent.name, ID, "latest")["data"][0]
-		self.assertEqual((pin["version"], pin["update_available"]), ("1.1.0", False))
+		self.assertEqual(got["stacks"], [{"name": "Finance", "version": "2.0.0"}])
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "sync_status"), "Pending")
+
+	def test_a_broken_new_version_leaves_agents_on_the_old_one_and_logs_once(self):
+		write_stack(self.root)
+		agent = self.agent()
+		self.add(agent, frappe._dict(name=ID))
+		write_stack(self.root, version="1.1.0", golden=1)  # lint error: too few test cases
+		with patch("jarvis.agents.stacks.auto_update.frappe.logger") as logger:
+			self.assertEqual(auto_update.run()["moved"], 0)
+			auto_update.run()
+		self.assertEqual(pins.view(agent.name, OWNER)[0]["version"], "1.0.0")
+		lines = [c.args[0] for c in logger.return_value.warning.call_args_list]
+		self.assertEqual(len([x for x in lines if "agents stay" in x]), 1)
+
+	def test_a_new_version_that_needs_a_missing_app_is_not_taken(self):
+		folder = write_stack(self.root)
+		agent = self.agent()
+		self.add(agent, frappe._dict(name=ID))
+		card = json.loads((folder / "stack.json").read_text())
+		card.update(version="1.1.0")
+		card["needs"]["apps"] = ["no_such_app"]
+		(folder / "stack.json").write_text(json.dumps(card))
+		self.assertEqual(auto_update.run()["moved"], 0)
+		self.assertEqual(pins.view(agent.name, OWNER)[0]["version"], "1.0.0")
+
+	def test_the_scheduled_check_is_idempotent_and_registered(self):
+		from jarvis import hooks
+
+		write_stack(self.root)
+		agent = self.agent()
+		self.add(agent, frappe._dict(name=ID))
+		write_stack(self.root, version="1.0.1")
+		self.assertEqual(auto_update.run()["moved"], 1)
+		frappe.db.set_value(DOCTYPE, agent.name, "sync_status", "Synced")
+		self.assertEqual(auto_update.run(), {"moved": 0, "stacks": [], "base": False})
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "sync_status"), "Synced")
+		self.assertIn("jarvis.agents.stacks.auto_update.run", hooks.scheduler_events["hourly"])
+		self.assertIn("jarvis.agents.stacks.auto_update.after_migrate", hooks.after_migrate)
+
+	def test_a_site_stack_pin_is_not_moved_by_the_auto_update(self):
+		agent, stack = self.agent(), self.shared_stack()
+		self.add(agent, stack)
+		self.assertEqual(auto_update.run()["moved"], 0)
+
+	def test_a_changed_base_marks_every_enabled_agent_for_a_push(self):
+		agent = self.agent()
+		frappe.db.set_default(auto_update.BASE_KEY, "old")
+		frappe.db.set_value(DOCTYPE, agent.name, "sync_status", "Synced")
+		self.assertTrue(auto_update.run()["base"])
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "sync_status"), "Pending")
+		self.assertFalse(auto_update.run()["base"])
 
 	def test_a_pin_keeps_working_when_the_folder_goes_away(self):
 		write_stack(self.root)

@@ -11,10 +11,10 @@ row (its ``stack`` is the Aerele id, a plain name, not a link), the same frozen 
 stacks use. An agent pins one such row, so what it gets never changes under it, and it keeps
 working when the folder is later removed or the stack is dropped from it.
 
-ASSUMED (not owner-decided): design 2e says an agent follows Aerele minor and patch versions by
-itself. This build pins an exact version and shows "Update available"; the owner of the agent
-taps Accept (the same flow as a shared site stack). It is the safer start: no agent changes
-what it does without its owner knowing. Changing it is one rule in ``pins`` (the Accept step).
+Owner decision (2026-12-17): an Aerele pin always follows the newest valid version in the folder,
+any version (major too), with no Accept step. ``auto_update`` moves the pins on a release (after
+migrate and hourly); ``pins`` never offers an Accept for an Aerele stack. A site stack still
+waits for its owner's Accept.
 
 A stack is listed only when its folder name equals its id, it has no lint ERROR (the same
 checks CI runs, with this site's tools) and the apps it needs are installed.
@@ -58,6 +58,28 @@ def available() -> dict[str, dict]:
 	}
 
 
+def refusals() -> dict[str, tuple[str, str]]:
+	"""``{id: (version, why)}`` of the stacks the folder holds that this site does not offer: a
+	lint error, a wrong folder name or version, or an app this site lacks. Same cache as
+	``available``."""
+	folder = content_bundle.stacks_dir()
+	if folder is None:
+		return {}
+	site = frappe.local.site
+	found = _scan(str(folder), content_bundle.signature(folder), site)
+	out = dict(_REFUSED.get((str(folder), site), {}))
+	installed = set(frappe.get_installed_apps())
+	for stack_id, stack in found.items():
+		missing = sorted(set(model.card_of(stack).get("needs", {}).get("apps") or []) - installed)
+		if missing:
+			out[stack_id] = (str(model.card_of(stack).get("version")), f"it needs the app {missing[0]}")
+	return out
+
+
+# What the last scan of each (folder, site) turned away; written by ``_scan`` on a cache miss.
+_REFUSED: dict[tuple, dict] = {}
+
+
 @functools.lru_cache(maxsize=8)
 def _scan(folder: str, _signature: tuple, _site: str) -> dict[str, dict]:
 	from pathlib import Path
@@ -65,6 +87,8 @@ def _scan(folder: str, _signature: tuple, _site: str) -> dict[str, dict]:
 	from jarvis.agents.stacks import env, lint
 
 	out: dict[str, dict] = {}
+	refused: dict[str, tuple[str, str]] = {}
+	_REFUSED[(folder, _site)] = refused
 	ctx = None
 	for path in sorted(Path(folder).iterdir()):
 		if not path.is_dir() or path.name.startswith("."):
@@ -73,11 +97,13 @@ def _scan(folder: str, _signature: tuple, _site: str) -> dict[str, dict]:
 		card = model.card_of(stack)
 		if card.get("id") != f"{PREFIX}{path.name}" or not semver.is_version(card.get("version")):
 			_warn(path.name, "the folder name and the id differ, or the version is not like 1.2.0")
+			refused[f"{PREFIX}{path.name}"] = (str(card.get("version")), "the folder name or version is bad")
 			continue
 		ctx = ctx or env.site_context(kind=model.AERELE, private_names=False)
 		result = lint.lint(stack, ctx)
 		if result.errors:
 			_warn(path.name, result.errors[0].message)
+			refused[card["id"]] = (card["version"], result.errors[0].message)
 			continue
 		out[card["id"]] = stack
 	return out

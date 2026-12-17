@@ -77,6 +77,8 @@ def _version_for(row, version) -> str | None:
 	latest = frappe.db.get_value(VERSION, row.latest_version, "version") if row.latest_version else None
 	if not latest:
 		return None
+	if aerele.is_id(row.name):
+		return latest  # an Aerele pin always follows the newest; the carried version is only a note
 	if semver.is_version(version):
 		if frappe.db.exists(VERSION, {"stack": row.name, "version": version}):
 			return version

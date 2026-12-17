@@ -285,6 +285,9 @@ after_migrate = [
 	# Shipped site templates (TPL-2 S5): import jarvis/agents/agent_templates/*.json as read-only
 	# aerele.<slug> rows. A fault is logged, never raised. install.after_install runs it too.
 	"jarvis.agents.site_templates.shipped.after_migrate",
+	# Aerele stacks and the base skills follow the release: pins move to the newest valid
+	# version and the agents are pushed again. A fault is logged, never raised.
+	"jarvis.agents.stacks.auto_update.after_migrate",
 ]
 
 # Scheduled Tasks
@@ -498,6 +501,9 @@ scheduler_events = {
 		],
 	},
 	"hourly": [
+		# The Aerele content folder can change without a migrate: move Aerele pins to the newest
+		# valid version and push the agents again; one cheap read when nothing changed.
+		"jarvis.agents.stacks.auto_update.run",
 		"jarvis.chat.collaboration_tool_claims.reconcile",
 		"jarvis.chat.collaboration_lifecycle.sweep",
 		"jarvis.chat.collaboration_lifecycle.reclaim_sessions",
