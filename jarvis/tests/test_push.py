@@ -1,0 +1,121 @@
+"""Web Push for the phone app (jarvis.mobile.push): subscriptions belong to the signed-in
+user, a send reaches only the browsers that want that kind of event, and a subscription
+its push service reports as gone is deleted."""
+
+from __future__ import annotations
+
+import json
+import sys
+import types
+from unittest import mock
+
+import frappe
+from frappe.tests.utils import FrappeTestCase
+
+from jarvis.mobile import push
+from jarvis.tests.test_part3_security import _as, _ensure_user
+
+ALICE = "push-alice@example.com"
+BOB = "push-bob@example.com"
+
+
+def _sub(tag: str) -> dict:
+	return {"endpoint": f"https://push.example.test/{tag}", "keys": {"p256dh": "P" * 87, "auth": "A" * 22}}
+
+
+class _PushError(Exception):
+	def __init__(self, status: int):
+		super().__init__(f"HTTP {status}")
+		self.response = types.SimpleNamespace(status_code=status)
+
+
+class TestPush(FrappeTestCase):
+	def setUp(self):
+		for user in (ALICE, BOB):
+			_ensure_user(user, ["Jarvis User"])
+		frappe.db.delete(push.DOCTYPE, {"user": ("in", [ALICE, BOB])})
+		# Keys are made once per site; a test must not write site_config.json.
+		self._keys = mock.patch.object(push, "_vapid_keys", return_value=("priv", "pub"))
+		self._keys.start()
+		self.sent = []
+		fake = types.ModuleType("pywebpush")
+		fake.WebPushException = _PushError
+		fake.webpush = lambda **kw: self.sent.append(kw)
+		self._lib = mock.patch.dict(sys.modules, {"pywebpush": fake})
+		self._lib.start()
+
+	def tearDown(self):
+		self._keys.stop()
+		self._lib.stop()
+		frappe.db.rollback()
+
+	def test_subscribe_is_owned_by_the_session_user_and_idempotent(self):
+		with _as(ALICE):
+			push.subscribe(json.dumps(_sub("a")), notify_done=1, notify_decision=0)
+			push.subscribe(json.dumps(_sub("a")), notify_done=1, notify_decision=1)
+		rows = frappe.get_all(push.DOCTYPE, filters={"user": ALICE}, fields=["notify_decision"])
+		self.assertEqual(rows, [{"notify_decision": 1}])
+
+	def test_a_browser_moves_to_whoever_signs_in(self):
+		with _as(ALICE):
+			push.subscribe(_sub("shared"))
+		with _as(BOB):
+			push.subscribe(_sub("shared"))
+		self.assertEqual(frappe.get_all(push.DOCTYPE, filters={"user": ALICE}), [])
+		self.assertEqual(len(frappe.get_all(push.DOCTYPE, filters={"user": BOB})), 1)
+
+	def test_unsubscribe_only_removes_your_own_row(self):
+		with _as(ALICE):
+			push.subscribe(_sub("a"))
+		with _as(BOB):
+			push.unsubscribe(_sub("a")["endpoint"])
+		self.assertEqual(len(frappe.get_all(push.DOCTYPE, filters={"user": ALICE})), 1)
+		with _as(ALICE):
+			push.unsubscribe(_sub("a")["endpoint"])
+		self.assertEqual(frappe.get_all(push.DOCTYPE, filters={"user": ALICE}), [])
+
+	def test_guest_cannot_subscribe_or_read_the_key(self):
+		with _as("Guest"):
+			self.assertRaises(frappe.AuthenticationError, push.get_push_config)
+			self.assertRaises(frappe.AuthenticationError, push.subscribe, _sub("g"))
+
+	def test_http_endpoints_are_refused(self):
+		with _as(ALICE):
+			bad = {**_sub("x"), "endpoint": "http://push.example.test/x"}
+			self.assertRaises(frappe.ValidationError, push.subscribe, bad)
+
+	def test_send_respects_each_browsers_preferences(self):
+		with _as(ALICE):
+			push.subscribe(_sub("done-only"), notify_done=1, notify_decision=0)
+			push.subscribe(_sub("both"), notify_done=1, notify_decision=1)
+		push.send_push(ALICE, {"kind": "action:pending", "token": "t1", "summary": "Pay"})
+		self.assertEqual([s["subscription_info"]["endpoint"] for s in self.sent], [_sub("both")["endpoint"]])
+		message = json.loads(self.sent[0]["data"])
+		self.assertEqual(message["body"], "Pay")
+		self.assertEqual(self.sent[0]["vapid_private_key"], "priv")
+
+	def test_gone_subscription_is_deleted_and_others_count_failures(self):
+		with _as(ALICE):
+			push.subscribe(_sub("gone"))
+			push.subscribe(_sub("flaky"))
+		statuses = {_sub("gone")["endpoint"]: 410, _sub("flaky")["endpoint"]: 500}
+
+		def fail(**kw):
+			raise _PushError(statuses[kw["subscription_info"]["endpoint"]])
+
+		sys.modules["pywebpush"].webpush = fail
+		push.send_push(ALICE, {"kind": "run:end"})
+		rows = frappe.get_all(push.DOCTYPE, filters={"user": ALICE}, fields=["endpoint", "failures"])
+		self.assertEqual(rows, [{"endpoint": _sub("flaky")["endpoint"], "failures": 1}])
+
+	def test_queue_push_skips_users_without_a_subscription(self):
+		with mock.patch.object(frappe, "enqueue") as enqueue:
+			push.queue_push(BOB, {"kind": "run:end", "conversation_id": "c1"})
+			enqueue.assert_not_called()
+			with _as(BOB):
+				push.subscribe(_sub("b"))
+			push.queue_push(BOB, {"kind": "assistant", "delta": "x"})
+			enqueue.assert_not_called()
+			push.queue_push(BOB, {"kind": "run:end", "conversation_id": "c1"})
+			enqueue.assert_called_once()
+			self.assertEqual(enqueue.call_args.kwargs["payload"], {"kind": "run:end", "conversation": "c1"})
