@@ -747,6 +747,8 @@ class _Compute:
 			for _key, antecedent, _ctx in self._targets(spec_id, spec, best):
 				if (detector_id, antecedent, self.company) not in self._patterns:
 					need.add((detector_id, antecedent))
+		if not need:
+			return
 		for (detector_id, antecedent), found in _find_patterns(need, self.company).items():
 			self._patterns[(detector_id, antecedent, self.company)] = found
 
