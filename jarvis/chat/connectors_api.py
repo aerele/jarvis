@@ -105,6 +105,7 @@ from jarvis.connectors import (
 	oauth,
 	scope_access,
 )
+from jarvis.exceptions import AdminAmbiguousError
 from jarvis.permissions import has_jarvis_admin_access, require_jarvis_user
 
 CONNECTOR = "Jarvis Connector"
@@ -2081,6 +2082,7 @@ def _finish_fleet_signin(record: dict, state: str, connection: str | None, error
 		return _callback_page(reason="denied")
 	connector = record.get("connector") or ""
 	claimed = False
+	preset = None
 	try:
 		preset = frappe.db.get_value(CONNECTOR, connector, "preset")
 		reply = admin_client.oauth_gateway_claim_connection(
@@ -2115,6 +2117,18 @@ def _finish_fleet_signin(record: dict, state: str, connection: str | None, error
 				"jarvis.connectors.mcp_oauth_store.release_fleet_connection",
 				queue="short",
 				connection=connection,
+			)
+		elif preset and isinstance(exc, AdminAmbiguousError):
+			# The claim timed out after Fleet got it, so Fleet may have claimed it. The
+			# job claims it again before it releases it, so it never releases one that
+			# is not this sign-in's.
+			frappe.enqueue(
+				"jarvis.connectors.mcp_oauth_store.release_fleet_connection_if_ours",
+				queue="short",
+				connection=connection,
+				preset=preset,
+				user=record["user"],
+				state=state,
 			)
 		if isinstance(exc, frappe.ValidationError):
 			message = str(exc)  # our own sentence, such as "no longer signs in through Jarvis Fleet"
