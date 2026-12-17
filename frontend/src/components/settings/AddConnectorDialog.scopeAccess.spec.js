@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-// The permissions card follows what the user's own sign-in granted, and the admin
-// (or a Personal row's owner) picks what the sign-in asks for.
+// The permissions card follows what the user's own sign-in granted. The sign-in
+// asks for every scope; the person allows what they want on the vendor's page.
 const api = vi.hoisted(() => ({
 	addConnector: vi.fn(),
 	deleteConnector: vi.fn(),
@@ -10,7 +10,6 @@ const api = vi.hoisted(() => ({
 	oauthSigninStatus: vi.fn(),
 	probeConnectorAuth: vi.fn(),
 	setConnectorAllowedActions: vi.fn(),
-	setOauthAccessLevel: vi.fn(),
 	setOauthClientCredentials: vi.fn(),
 	testConnector: vi.fn(),
 	updateConnector: vi.fn(),
@@ -48,9 +47,9 @@ vi.mock("frappe-ui", () => ({
 	Badge: { name: "Badge", props: ["label"], template: `<span>{{ label }}</span>` },
 	Switch: {
 		name: "Switch",
-		props: ["modelValue"],
+		props: ["modelValue", "disabled"],
 		emits: ["update:modelValue"],
-		template: `<input type="checkbox" :checked="modelValue" @change="$emit('update:modelValue', $event.target.checked)" />`,
+		template: `<input type="checkbox" data-switch :checked="modelValue" :disabled="disabled" @change="$emit('update:modelValue', $event.target.checked)" />`,
 	},
 	TabButtons: { name: "TabButtons", props: ["buttons", "modelValue"], template: `<span />` },
 	FeatherIcon: { name: "FeatherIcon", props: ["name"], template: `<span :data-icon="name" />` },
@@ -59,10 +58,6 @@ vi.mock("frappe-ui", () => ({
 
 import AddConnectorDialog from "./AddConnectorDialog.vue";
 
-const levels = [
-	{ key: "read_write", label: "Read, draft and send" },
-	{ key: "full", label: "Full" },
-];
 const gmailRow = (extra) => ({
 	name: "conn-gmail",
 	preset: "Gmail",
@@ -71,8 +66,6 @@ const gmailRow = (extra) => ({
 	scope: "Personal",
 	oauth_connected: 1,
 	last_test_status: "Passed",
-	access_levels: levels,
-	access_level: "read_write",
 	...extra,
 });
 const tools = [
@@ -130,29 +123,34 @@ describe("AddConnectorDialog: permissions follow the user's sign-in", () => {
 		expect(sent.map((a) => a.action)).toEqual(["search_threads"]);
 	});
 
-	it("lets the owner pick the access level", async () => {
-		api.setOauthAccessLevel.mockResolvedValue(
-			gmailRow({ access_level: "full", signin_missing_scopes: true })
-		);
+	it("disables the switch of a section the sign-in allowed nothing in", async () => {
+		api.testConnector.mockResolvedValue({
+			ok: true,
+			tools: tools.map((t) => (t.read_only ? { ...t, granted: false } : t)),
+		});
 		const wrapper = await open(gmailRow());
-		// A connected row opens on Permissions; the picker sits with the sign-in, on step 1.
-		await wrapper.find(".jv-stepper__item").trigger("click");
-		await flushPromises();
-		const picker = wrapper.find('[data-access-level] input[aria-label="Access to ask for"]');
-		expect(picker.exists()).toBe(true);
-		expect(wrapper.find("[data-signin-missing]").exists()).toBe(false);
-
-		await picker.setValue("full");
-		await flushPromises();
-		expect(api.setOauthAccessLevel).toHaveBeenCalledWith("conn-gmail", "full");
-		// The wider level is not in this sign-in yet: offer to sign in again.
-		expect(wrapper.find("[data-signin-missing]").exists()).toBe(true);
+		await openPermissions(wrapper);
+		const sw = (key) => wrapper.find(`[data-perm-section="${key}"] input[data-switch]`);
+		expect(sw("read").attributes("disabled")).toBeDefined();
+		expect(sw("read").element.checked).toBe(false);
+		expect(sw("write").attributes("disabled")).toBeUndefined();
 	});
 
-	it("shows no picker on an app without access levels", async () => {
-		const wrapper = await open(
-			gmailRow({ access_levels: undefined, access_level: undefined })
-		);
+	it("offers to sign in again when the sign-in left actions out", async () => {
+		const wrapper = await open(gmailRow({ signin_missing_scopes: true }));
+		// A connected row opens on Permissions; the note sits with the sign-in, on step 1.
+		await wrapper.find(".jv-stepper__item").trigger("click");
+		await flushPromises();
+		const note = wrapper.find("[data-signin-missing]");
+		expect(note.exists()).toBe(true);
+		expect(note.find('button[data-label="Sign in again"]').exists()).toBe(true);
+	});
+
+	it("shows no note when the sign-in allowed everything", async () => {
+		const wrapper = await open(gmailRow({ signin_missing_scopes: false }));
+		await wrapper.find(".jv-stepper__item").trigger("click");
+		await flushPromises();
+		expect(wrapper.find("[data-signin-missing]").exists()).toBe(false);
 		expect(wrapper.find("[data-access-level]").exists()).toBe(false);
 	});
 });
