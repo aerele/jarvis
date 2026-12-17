@@ -2105,7 +2105,13 @@ def _finish_fleet_signin(record: dict, state: str, connection: str | None, error
 			# Fleet holds the user's tokens on a claimed connection no row records, so
 			# nothing would ever release it. Only one this sign-in claimed: the name
 			# comes from the URL, and releasing any other could end someone's sign-in.
-			mcp_oauth_store.release_fleet_connection(connection)
+			# A job, not a call here: this GET request rolls back, and with it the
+			# retry row a failed release would write.
+			frappe.enqueue(
+				"jarvis.connectors.mcp_oauth_store.release_fleet_connection",
+				queue="short",
+				connection=connection,
+			)
 		if isinstance(exc, frappe.ValidationError):
 			message = str(exc)  # our own sentence, such as "no longer signs in through Jarvis Fleet"
 		else:

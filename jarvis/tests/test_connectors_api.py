@@ -3292,22 +3292,30 @@ class TestFleetSignIn(_McpOauthTestCase):
 		_, sent = self._connect(name)
 		with (
 			patch.object(mcp_oauth_store, "save_fleet_connection", side_effect=RuntimeError("deleted")),
-			patch.object(connectors_api.admin_client, "oauth_gateway_disconnect") as release,
+			patch.object(frappe, "enqueue") as enqueue,
 		):
 			page = self._fleet_callback(sent["local_state"], "conn-1")
 		self.assertEqual(page["reason"], "token_failed")
-		release.assert_called_once_with(connection="conn-1")
+		# A job: this request rolls back, and a failed release must keep its retry row.
+		self.assertEqual(
+			(enqueue.call_args.args[0], enqueue.call_args.kwargs["connection"]),
+			("jarvis.connectors.mcp_oauth_store.release_fleet_connection", "conn-1"),
+		)
 
 	def test_a_connection_fleet_would_not_claim_is_never_released(self):
 		# The name comes from the URL: releasing it could end another user's sign-in.
 		frappe.set_user(PLAIN_A)
 		name = self._add_gmail()
 		_, sent = self._connect(name)
-		with patch.object(connectors_api.admin_client, "oauth_gateway_disconnect") as release:
+		with (
+			patch.object(connectors_api.admin_client, "oauth_gateway_disconnect") as release,
+			patch.object(frappe, "enqueue") as enqueue,
+		):
 			self._fleet_callback(
 				sent["local_state"], "conn-9", claim_error=RuntimeError("Unknown connection.")
 			)
 		release.assert_not_called()
+		enqueue.assert_not_called()
 
 	def test_a_fleet_sign_in_that_lands_after_the_switch_to_own_app_is_not_recorded(self):
 		frappe.set_user(PLAIN_A)
@@ -3315,11 +3323,11 @@ class TestFleetSignIn(_McpOauthTestCase):
 		_, sent = self._connect(name)
 		with self._fleet():
 			connectors_api.set_oauth_client_credentials(name, "own-client", "own-secret")
-		with patch.object(connectors_api.admin_client, "oauth_gateway_disconnect") as release:
+		with patch.object(frappe, "enqueue") as enqueue:
 			page = self._fleet_callback(sent["local_state"], "conn-1")
 		self.assertEqual(page["reason"], "token_failed")
 		self.assertIn("no longer signs in through Jarvis Fleet", page["message"])
-		release.assert_called_once_with(connection="conn-1")
+		self.assertEqual(enqueue.call_args.kwargs["connection"], "conn-1")
 		self.assertIsNone(mcp_oauth_store.load_token(name, PLAIN_A))
 
 	def test_an_own_app_sign_in_replaces_the_fleet_one(self):
