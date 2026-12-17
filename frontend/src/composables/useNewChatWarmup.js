@@ -10,6 +10,7 @@ const POLL_MS = 1000;
 const GIVE_UP_MS = 45000;
 const FINISH_MS = 1900; // the last skill drops in and the star pops before the welcome shows
 const PENDING_MAX_MS = 2000;
+const PREVIEW_MS = 12000; // ?warmpreview=1: long enough to watch every chip drop in
 // Once this site answers "off", later new chats skip the blank pending frame.
 let siteOff = false;
 
@@ -46,6 +47,16 @@ export function useNewChatWarmup(currentId) {
 			// No warm-up is just a normal, colder chat.
 			if (my === token) phase.value = "off";
 		}
+	}
+
+	// Design check only: play the loader for a set time with no server call.
+	function preview(id, ms = PREVIEW_MS) {
+		stop();
+		convId.value = id;
+		const my = token;
+		phase.value = "warming";
+		startedAt = Date.now();
+		later(() => finish(my), ms, my);
 	}
 
 	function apply(state, my) {
@@ -87,5 +98,5 @@ export function useNewChatWarmup(currentId) {
 		slow.value = false;
 	}
 
-	return { begin, stop, pending, showLoader, locked, slow, finishing };
+	return { begin, preview, stop, pending, showLoader, locked, slow, finishing };
 }

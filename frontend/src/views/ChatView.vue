@@ -10861,6 +10861,14 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 	loadedUserAgentName.value = d?.conversation?.user_agent_name || "";
 	// Agent thread flag + agent row for the Agents frame (also forgets it as the root "last chat").
 	syncAgentThread(id, d?.conversation);
+	// A fresh agent thread: the server started warming its session when the thread was
+	// opened or started over (user_agents._warm). Show the agent loader while it warms;
+	// start answers "ready" (no loader) when it is already warm. ?warmpreview=1 plays
+	// the loader with fake state and no server call, for the design check.
+	if (!_sameConv && d?.conversation?.agent_thread && !(d?.messages || []).length) {
+		if (route.query.warmpreview === "1") warmup.preview(id);
+		else warmup.begin(id);
+	}
 	// The origin and the conversation it was read for, written as a pair — the
 	// gate compares the second against currentId, so neither is ever trusted
 	// alone. Nothing above blanks them: a refresh of the conversation already on

@@ -69,6 +69,17 @@ describe("ChatView agent mode", () => {
 		expect(body).toContain("`Ask ${brand.agentName}");
 	});
 
+	it("starts the agent warm-up when an EMPTY agent thread opens (else the agent loader never shows)", () => {
+		const at = source.indexOf("syncAgentThread(id, d?.conversation);");
+		const after = source.slice(at, at + 700);
+		expect(after).toMatch(
+			/if \(!_sameConv && d\?\.conversation\?\.agent_thread && !\(d\?\.messages \|\| \[\]\)\.length\)/
+		);
+		expect(after).toContain("warmup.begin(id)");
+		expect(after).toMatch(/route\.query\.warmpreview === "1"\) warmup\.preview\(id\)/);
+		expect(template).toMatch(/<AgentChatLoader\s+v-if="warmupLoader && agentMode"/);
+	});
+
 	it("hides Share chat in agent mode", () => {
 		const at = source.indexOf("const canShareChat = computed");
 		expect(source.slice(at, at + 120)).toMatch(/\(\) =>\s+!agentMode\.value/);
