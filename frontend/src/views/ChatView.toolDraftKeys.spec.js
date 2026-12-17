@@ -382,7 +382,7 @@ describe("the template", () => {
 	it("marks the card with its token, spaces the item error and draws the stack hint line", () => {
 		const draft = cut(
 			'<div v-if="isToolDraftItem(pa)"',
-			'<div v-else class="jv-action jv-pending">'
+			"<ApprovalCard\n\t\t\t\t\t\t\tv-else"
 		);
 		expect(draft.replace(/\s+/g, " ")).toContain(':data-draft-token="pa.token"');
 		expect(src).toContain(

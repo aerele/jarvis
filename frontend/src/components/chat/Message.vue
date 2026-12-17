@@ -208,6 +208,7 @@
 							style="font-size: 14px; line-height: 1.6; color: var(--text)"
 							v-html="html"
 							@click="onBodyClick"
+							@animationend="onRevealEnd"
 						></div>
 					</div>
 					<div class="jv-reply-notice">
@@ -402,6 +403,12 @@ onBeforeUnmount(() => {
 // The reveal plays only when THIS row was seen working and then finished. A reply that arrives
 // already settled (opening an old chat) has no animation.
 const revealing = ref(false);
+// Drop the reveal class (and its mask) once the sweep has played, so selection and hover are clean.
+// Only the body's own animation counts (an animation inside the reply bubbles up here too);
+// scoped styles add a hash to the keyframes name, so match its start.
+function onRevealEnd(e) {
+	if (e.target === e.currentTarget && String(e.animationName || "").startsWith("jv-reveal")) revealing.value = false;
+}
 // The word on screen: each new word waits until the current one has stayed 2s, and only the
 // newest waiting word is kept (lib/wordGate.js).
 const shownWord = ref(props.word);
@@ -740,17 +747,26 @@ const quoted = computed(() =>
 	opacity: 0;
 	filter: blur(3px);
 }
+/* The whole reply sweeps in from the top-left (fix 10); the mask is dropped on animationend. */
 .jv-reveal {
-	animation: jv-reveal 0.6s cubic-bezier(0.2, 0.6, 0.2, 1);
+	-webkit-mask-image: linear-gradient(135deg, #000 0%, #000 42%, transparent 58%, transparent 100%);
+	mask-image: linear-gradient(135deg, #000 0%, #000 42%, transparent 58%, transparent 100%);
+	-webkit-mask-size: 260% 260%;
+	mask-size: 260% 260%;
+	-webkit-mask-repeat: no-repeat;
+	mask-repeat: no-repeat;
+	animation: jv-reveal 1.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) both;
 }
 @keyframes jv-reveal {
 	from {
-		opacity: 0;
-		filter: blur(4px);
+		-webkit-mask-position: 100% 100%;
+		mask-position: 100% 100%;
+		filter: blur(1.5px);
 	}
 	to {
-		opacity: 1;
-		filter: blur(0);
+		-webkit-mask-position: 0 0;
+		mask-position: 0 0;
+		filter: none;
 	}
 }
 @media (prefers-reduced-motion: reduce) {

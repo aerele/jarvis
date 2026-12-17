@@ -68,7 +68,7 @@ describe("PendingChatDetail", () => {
 		onDecided = vi.fn();
 	});
 
-	it("shows loading, then the chat's card with Confirm, Discard and Open chat", async () => {
+	it("shows loading, then the chat's card with Create, Cancel and Open chat", async () => {
 		let resolve;
 		approvals.getPendingAction.mockReturnValue(new Promise((r) => (resolve = r)));
 		const w = mount(PendingChatDetail, { props: { name: "PA-9", onDecided } });
@@ -79,8 +79,8 @@ describe("PendingChatDetail", () => {
 		expect(w.attributes("aria-busy")).toBe("false");
 		expect(w.text()).toContain("Quarter close");
 		expect(w.text()).toContain("Call the bank");
-		expect(button(w, "Confirm")).toBeTruthy();
-		expect(button(w, "Discard")).toBeTruthy();
+		expect(button(w, "Create")).toBeTruthy();
+		expect(button(w, "Cancel")).toBeTruthy();
 		expect(button(w, "Open chat").attributes("aria-label")).toBe("Open chat: Quarter close");
 	});
 
@@ -92,7 +92,7 @@ describe("PendingChatDetail", () => {
 		approvals.getPendingAction.mockResolvedValueOnce(rec());
 		await button(w, "Try again").trigger("click");
 		await flushPromises();
-		expect(button(w, "Confirm")).toBeTruthy();
+		expect(button(w, "Create")).toBeTruthy();
 	});
 
 	it("renders hostile model text as text, never HTML", async () => {
@@ -138,8 +138,8 @@ describe("PendingChatDetail", () => {
 	it("does not render or act on a raw card without the safety attestation", async () => {
 		const w = await mountWith(rec({ pending_card_safe: false }));
 		expect(w.text()).toContain("Create a ToDo");
-		expect(button(w, "Confirm")).toBeUndefined();
-		expect(button(w, "Discard")).toBeUndefined();
+		expect(button(w, "Create")).toBeUndefined();
+		expect(button(w, "Cancel")).toBeUndefined();
 		expect(core.confirmTool).not.toHaveBeenCalled();
 	});
 
@@ -157,7 +157,7 @@ describe("PendingChatDetail", () => {
 			"This action was cancelled during a safety update. Nothing ran.",
 		);
 		expect(button(w, "Done")).toBeTruthy();
-		for (const label of ["Confirm", "Discard", "Open chat", "Try again"]) {
+		for (const label of ["Create", "Cancel", "Open chat", "Try again"]) {
 			expect(button(w, label)).toBeUndefined();
 		}
 		expect(core.confirmTool).not.toHaveBeenCalled();
@@ -174,8 +174,8 @@ describe("PendingChatDetail", () => {
 	});
 
 	for (const [label, send] of [
-		["Confirm", () => core.confirmTool],
-		["Discard", () => core.dismissTool],
+		["Create", () => core.confirmTool],
+		["Cancel", () => core.dismissTool],
 	]) {
 		it(`${label} turns a direct safety update into Done-only before it removes this row`, async () => {
 			const boardRows = new Set(["PA-9", "safe-sibling"]);
@@ -194,7 +194,7 @@ describe("PendingChatDetail", () => {
 			expect(terminal.attributes("aria-label")).toBe("Action cancelled");
 			expect(terminal.text()).toContain("This direct action was cancelled. Nothing ran.");
 			expect(button(w, "Done")).toBeTruthy();
-			for (const control of ["Confirm", "Discard", "Open chat", "Try again", "Retry"]) {
+			for (const control of ["Create", "Cancel", "Open chat", "Try again", "Retry"]) {
 				expect(button(w, control)).toBeUndefined();
 			}
 			expect(toast.error).not.toHaveBeenCalled();
@@ -217,7 +217,7 @@ describe("PendingChatDetail", () => {
 	it("confirms through the chat's confirm_tool, then says the chat continues", async () => {
 		const w = await mountWith(rec());
 		core.confirmTool.mockResolvedValue({ ok: true, pa_status: "Executed" });
-		await button(w, "Confirm").trigger("click");
+		await button(w, "Create").trigger("click");
 		await flushPromises();
 		expect(core.confirmTool).toHaveBeenCalledWith("PA-9", "conv-1");
 		expect(toast.success).toHaveBeenCalledWith("Confirmed. Jarvis continues in the chat.");
@@ -227,7 +227,7 @@ describe("PendingChatDetail", () => {
 	it("discards through the chat's dismiss_tool", async () => {
 		const w = await mountWith(rec());
 		core.dismissTool.mockResolvedValue({ ok: true, reason_code: "discarded" });
-		await button(w, "Discard").trigger("click");
+		await button(w, "Cancel").trigger("click");
 		await flushPromises();
 		expect(core.dismissTool).toHaveBeenCalledWith("PA-9", "conv-1");
 		expect(toast.success).toHaveBeenCalledWith("Discarded. Nothing ran.");
@@ -241,7 +241,7 @@ describe("PendingChatDetail", () => {
 			reason_code: "busy",
 			error: { type: "InvalidConfirmation", message: "x" },
 		});
-		await button(w, "Confirm").trigger("click");
+		await button(w, "Create").trigger("click");
 		await flushPromises();
 		expect(w.find('[role="alert"]').text()).toContain("being handled right now");
 		expect(onDecided).not.toHaveBeenCalled();
@@ -251,7 +251,7 @@ describe("PendingChatDetail", () => {
 			pa_status: "Failed",
 			error: { type: "InvalidConfirmation", message: "x" },
 		});
-		await button(w, "Confirm").trigger("click");
+		await button(w, "Create").trigger("click");
 		await flushPromises();
 		expect(toast.error).toHaveBeenCalledWith(
 			"The record changed after this was proposed. Nothing ran.",
@@ -267,7 +267,7 @@ describe("PendingChatDetail", () => {
 			pa_status: "Failed",
 			error: { message: HOSTILE },
 		});
-		await button(w, "Confirm").trigger("click");
+		await button(w, "Create").trigger("click");
 		await flushPromises();
 		const [html] = toast.error.mock.calls[0];
 		expect(html).not.toContain("<img");
@@ -278,7 +278,7 @@ describe("PendingChatDetail", () => {
 		const w = await mountWith(rec());
 		let resolve;
 		core.confirmTool.mockReturnValue(new Promise((r) => (resolve = r)));
-		await button(w, "Confirm").trigger("click");
+		await button(w, "Create").trigger("click");
 		w.unmount();
 		resolve({ ok: true, pa_status: "Executed" });
 		await flushPromises();
@@ -289,7 +289,7 @@ describe("PendingChatDetail", () => {
 		const w = await mountWith(rec());
 		let resolve;
 		core.confirmTool.mockReturnValue(new Promise((done) => (resolve = done)));
-		await button(w, "Confirm").trigger("click");
+		await button(w, "Create").trigger("click");
 		w.unmount();
 		resolve({
 			ok: false,
@@ -306,9 +306,9 @@ describe("PendingChatDetail", () => {
 		const w = await mountWith(rec());
 		let resolve;
 		core.confirmTool.mockReturnValue(new Promise((r) => (resolve = r)));
-		await button(w, "Confirm").trigger("click");
-		expect(button(w, "Discard").attributes("disabled")).toBeDefined();
-		await button(w, "Discard").trigger("click");
+		await button(w, "Create").trigger("click");
+		expect(button(w, "Cancel").attributes("disabled")).toBeDefined();
+		await button(w, "Cancel").trigger("click");
 		expect(core.dismissTool).not.toHaveBeenCalled();
 		resolve({ ok: true });
 		await flushPromises();
@@ -318,7 +318,7 @@ describe("PendingChatDetail", () => {
 		const w = await mountWith(rec());
 		let resolve;
 		core.confirmTool.mockReturnValue(new Promise((r) => (resolve = r)));
-		await button(w, "Confirm").trigger("click");
+		await button(w, "Create").trigger("click");
 		w.vm.refresh();
 		expect(approvals.getPendingAction).toHaveBeenCalledTimes(1);
 		resolve({ ok: false, reason_code: "busy" });
@@ -327,7 +327,7 @@ describe("PendingChatDetail", () => {
 		w.vm.refresh();
 		await flushPromises();
 		expect(w.find('[role="status"]').text()).toBe("Discarded. Nothing ran.");
-		expect(button(w, "Confirm")).toBeFalsy();
+		expect(button(w, "Create")).toBeFalsy();
 	});
 
 	it("opens the conversation, or the dashboard pane it came from", async () => {
@@ -345,7 +345,7 @@ describe("PendingChatDetail", () => {
 	it("shows a closed card's status instead of the decisions", async () => {
 		const w = await mountWith(rec({ status: "Executing", can_act: 0 }));
 		expect(w.find('[role="status"]').text()).toBe("Running now…");
-		expect(button(w, "Confirm")).toBeFalsy();
+		expect(button(w, "Create")).toBeFalsy();
 		expect(button(w, "Open chat")).toBeTruthy();
 	});
 

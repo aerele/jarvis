@@ -27,6 +27,7 @@ import {
 	diffTablesOf,
 	verbSentence,
 } from "@/lib/actionSummary";
+import { payLabel } from "@/lib/approvalCardView";
 import PlanOutline from "./PlanOutline.vue";
 import SiteLoginDialog from "@/pages/agents/components/SiteLoginDialog.vue";
 
@@ -687,7 +688,7 @@ function tableNote(t) {
 						@click="loginOpen = true"
 					/>
 					<span v-else class="jv-pcard-caption">Sign in from the chat.</span>
-					<Button v-if="canDismiss" label="Not now" @click="emit('dismiss')" />
+					<Button v-if="canDismiss" variant="ghost" label="Not now" @click="emit('dismiss')" />
 				</div>
 			</template>
 			<SiteLoginDialog
@@ -733,7 +734,7 @@ function tableNote(t) {
 						@click="signInNow"
 					/>
 					<span v-else class="jv-pcard-caption">Sign in from the chat.</span>
-					<Button v-if="canDismiss" label="Not now" @click="emit('dismiss')" />
+					<Button v-if="canDismiss" variant="ghost" label="Not now" @click="emit('dismiss')" />
 				</div>
 			</template>
 		</template>
@@ -765,13 +766,13 @@ function tableNote(t) {
 					<Button
 						v-if="itemId"
 						variant="solid"
-						label="Pay"
+						:label="payLabel(card)"
 						:loading="payBusy"
 						data-pay-yes
 						@click="payNow"
 					/>
 					<span v-else class="jv-pcard-caption">Pay from the chat card.</span>
-					<Button v-if="canDismiss" variant="subtle" label="Not now" data-pay-no @click="emit('dismiss')" />
+					<Button v-if="canDismiss" variant="ghost" label="Not now" data-pay-no @click="emit('dismiss')" />
 				</div>
 			</template>
 		</template>
