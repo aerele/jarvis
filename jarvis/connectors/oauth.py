@@ -131,7 +131,9 @@ def resolve_mcp_oauth_token(row, *, total_timeout: float = REFRESH_TOTAL_TIMEOUT
 			# be the judge: some providers report an expiry but keep honouring the
 			# token, and a needless "connect again" prompt is worse than one 401.
 			return access_token
-		return _refresh_mcp_oauth_token(connector, refresh_token, resource, total_timeout)
+		return _refresh_mcp_oauth_token(
+			connector, refresh_token, resource, total_timeout, loaded=token.modified
+		)
 	except Exception:
 		frappe.logger("jarvis.connectors").warning("connector sign-in token resolution failed", exc_info=True)
 		return None
@@ -150,7 +152,12 @@ def _expiring_soon(expires_at) -> bool:
 
 
 def _refresh_mcp_oauth_token(
-	connector: str, refresh_token: str, resource: str, total_timeout: float = REFRESH_TOTAL_TIMEOUT_S
+	connector: str,
+	refresh_token: str,
+	resource: str,
+	total_timeout: float = REFRESH_TOTAL_TIMEOUT_S,
+	*,
+	loaded,
 ) -> str | None:
 	"""Refresh through the pinned transport and persist the rotation. Returns the
 	new access token, or ``None`` on any failure - a sign-in problem, surfaced as
@@ -160,7 +167,8 @@ def _refresh_mcp_oauth_token(
 	pinned to. What goes on the wire is the sign-in service's own declared form of
 	it (``mcp_oauth_store.resource_indicator``) - the two differ only by the
 	pedantry canonicalization removes, and a server may compare the indicator
-	against its own string.
+	against its own string. ``loaded`` is the token row's ``modified`` when
+	``refresh_token`` was read from it.
 
 	Deliberately NOT committed here: this runs inside ``broker._credential``,
 	before the concurrency slot and inside a caller's transaction, and committing
@@ -189,8 +197,9 @@ def _refresh_mcp_oauth_token(
 		if exc.code == "invalid_grant":
 			# The vendor revoked the grant: the sign-in is over. Drop it the way
 			# Disconnect does, so Settings offers Connect and the permissions box
-			# no longer shows the old grant. A temporary failure keeps the token.
-			mcp_oauth_store.delete_token(connector, frappe.session.user)
+			# no longer shows the old grant - unless a refresh racing this one
+			# already saved a new token. A temporary failure keeps the token.
+			mcp_oauth_store.delete_token_if_unchanged(connector, frappe.session.user, loaded)
 		_log_refresh_failure()
 		return None
 	except Exception:
@@ -220,9 +229,9 @@ def recheck_after_rejection(row) -> None:
 			return
 		refresh_token = token.get_password("refresh_token", raise_exception=False)
 		if not refresh_token:
-			mcp_oauth_store.delete_token(connector, frappe.session.user)
+			mcp_oauth_store.delete_token_if_unchanged(connector, frappe.session.user, token.modified)
 			return
-		_refresh_mcp_oauth_token(connector, refresh_token, resource)
+		_refresh_mcp_oauth_token(connector, refresh_token, resource, loaded=token.modified)
 	except Exception:
 		frappe.logger("jarvis.connectors").warning("connector sign-in recheck failed", exc_info=True)
 
