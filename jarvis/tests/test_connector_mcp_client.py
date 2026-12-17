@@ -628,6 +628,17 @@ class TestEraDetection(unittest.TestCase):
 		self.assertEqual(cm.exception.code, 401)
 		self.assertEqual(len(seam.request_calls()), 1)
 
+	def test_401_carries_the_challenge_error_for_the_sign_in_recheck(self):
+		# The broker drops a sign-in with no refresh token only on invalid_token:
+		# that word comes from this header, so a bare 401 must leave it blank.
+		challenge = 'Bearer realm="mcp", error="invalid_token", error_description="Token revoked"'
+		cases = (({"WWW-Authenticate": challenge}, "invalid_token"), ({}, ""))
+		for headers, expected in cases:
+			seam = _Seam([_FakeResp(401, {"Content-Type": "application/json", **headers}, [b"{}"])])
+			with self.assertRaises(mcp_client.McpError) as cm:
+				self._probe(seam)
+			self.assertEqual(cm.exception.auth_error, expected)
+
 	def test_legacy_server_200_empty_result_falls_back(self):
 		# A non-conformant legacy server answering an unknown method with an empty
 		# result instead of an error: still legacy, never a hard failure.
