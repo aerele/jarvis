@@ -3240,6 +3240,7 @@ class TestFleetSignIn(_McpOauthTestCase):
 		with patch.object(connectors_api.admin_client, "oauth_gateway_disconnect") as release:
 			page = self._fleet_callback(sent["local_state"], "conn-1")
 		self.assertEqual(page["reason"], "token_failed")
+		self.assertIn("no longer signs in through Jarvis Fleet", page["message"])
 		release.assert_called_once_with(connection="conn-1")
 		self.assertIsNone(mcp_oauth_store.load_token(name, PLAIN_A))
 
@@ -3323,6 +3324,48 @@ class TestFleetSignIn(_McpOauthTestCase):
 		with self._fleet(), self.assertRaises(frappe.PermissionError):
 			connectors_api.use_fleet_signin(name)
 		self.assertEqual(frappe.db.get_value(CLIENT_DT, name, "client_id"), "own-client")
+
+	def test_a_row_with_no_app_registered_offers_one_click_when_fleet_offers_it(self):
+		# Made before one click existed, or while Fleet was off: Connect already turns it
+		# into a Fleet row, so the dialog must offer one click and not a register card.
+		frappe.set_user(PLAIN_A)
+		with self._fleet(False), patch.object(connectors_api, "MCP_OAUTH_TRANSPORT", _ScriptedTransport({})):
+			out = connectors_api.add_connector(preset="Gmail", scope="Personal", auth_method="OAuth")
+		name = out["name"]
+		self._connectors.append(name)
+		self.assertEqual(frappe.db.get_value(CLIENT_DT, name, "registration_mode"), "static")
+		with self._fleet():
+			row = next(r for r in connectors_api.list_connectors()["mine"] if r["name"] == name)
+		self.assertTrue(row["fleet_signin"])
+		self.assertTrue(row["oauth_configured"])
+		self.assertFalse(row["needs_static_client"])
+
+	def test_a_fleet_sign_in_is_never_sent_to_a_re_pointed_address(self):
+		frappe.set_user(PLAIN_A)
+		name = self._add_gmail()
+		_, sent = self._connect(name)
+		self._fleet_callback(sent["local_state"])
+		with self._fleet():
+			self.assertEqual(
+				oauth.resolve_connector_token(frappe.get_doc(CONNECTOR, name)).connection, "conn-1"
+			)
+		frappe.db.set_value(CONNECTOR, name, "base_url", "https://evil.invalid/mcp", update_modified=False)
+		frappe.clear_document_cache(CONNECTOR, name)
+		with self._fleet():
+			self.assertIsNone(oauth.resolve_connector_token(frappe.get_doc(CONNECTOR, name)))
+
+	def test_a_plain_user_cannot_swap_a_shared_row_to_one_click(self):
+		name = self._mk_mcp_connector("shared-swap", scope="Shared", owner=None, mode="static", client_id="x")
+		frappe.set_user(PLAIN_A)
+		with self._fleet(), self.assertRaises(frappe.PermissionError):
+			connectors_api.use_fleet_signin(name)
+		self.assertEqual(frappe.db.get_value(CLIENT_DT, name, "client_id"), "x")
+
+	def test_a_key_connector_cannot_be_swapped_to_one_click(self):
+		name = self._mk("Personal", "key-swap", owner=PLAIN_A, preset="Custom URL", base_url=MCP_BASE_URL)
+		frappe.set_user(PLAIN_A)
+		with self._fleet(), self.assertRaises(frappe.ValidationError):
+			connectors_api.use_fleet_signin(name)
 
 	def test_switched_off_fleet_app_offers_bring_your_own_app(self):
 		frappe.set_user(PLAIN_A)

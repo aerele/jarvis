@@ -43,6 +43,8 @@ class FleetCredential:
 	):
 		"""Same contract as ``ssrf.open_pinned_request``: returns ``(response, pool, url)``.
 		``url`` is ignored: Fleet sends the request only to the connector's fixed URL."""
+		import frappe
+
 		from jarvis import admin_client
 		from jarvis.connectors.mcp_client import ERR_TRANSPORT, McpError
 
@@ -55,6 +57,9 @@ class FleetCredential:
 				timeout_s=max(connect_timeout, read_timeout),
 			)
 		except Exception as exc:
+			# The user gets one plain message, but an auth or config error must not
+			# look like an outage in the logs.
+			frappe.logger("jarvis.connectors").warning("Fleet proxy call failed", exc_info=True)
 			raise McpError(UNREACHABLE_MESSAGE, kind=ERR_TRANSPORT) from exc
 		proxied = _ProxiedResponse(resp)
 		if resp.headers.get(CONNECTION_GONE_HEADER):
