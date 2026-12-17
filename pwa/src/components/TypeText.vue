@@ -9,7 +9,8 @@ const props = defineProps({
 	text: { type: String, required: true },
 	// Lets the screen's fade-in land first.
 	delay: { type: Number, default: 220 },
-	perChar: { type: Number, default: 34 },
+	// The whole line takes this long, however long the name is.
+	duration: { type: Number, default: 1500 },
 });
 
 const shown = ref(0);
@@ -29,9 +30,10 @@ function start() {
 	}
 	shown.value = 0;
 	typing.value = true;
+	const perChar = props.duration / Math.max(props.text.length, 1);
 	const tick = () => {
 		shown.value += 1;
-		if (shown.value < props.text.length) timer = setTimeout(tick, props.perChar);
+		if (shown.value < props.text.length) timer = setTimeout(tick, perChar);
 		else typing.value = false;
 	};
 	timer = setTimeout(tick, props.delay);
