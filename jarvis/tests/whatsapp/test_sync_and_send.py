@@ -13,6 +13,7 @@ from jarvis.exceptions import (
 	AdminRateLimitedError,
 	AdminUnreachableError,
 )
+from jarvis.tests._role_guard import enforced_role_guards
 from jarvis.whatsapp import numbers, send, sync
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
@@ -536,6 +537,10 @@ class TestDeleteTemplate(FrappeTestCase):
 		from jarvis.whatsapp import api
 
 		frappe.set_user("Guest")
-		with patch.object(api.client, "delete_template") as admin, self.assertRaises(frappe.PermissionError):
+		with (
+			patch.object(api.client, "delete_template") as admin,
+			enforced_role_guards(),
+			self.assertRaises(frappe.PermissionError),
+		):
 			api.delete_template("old_reminder:en")
 		admin.assert_not_called()
