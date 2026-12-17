@@ -185,11 +185,52 @@ def _refresh_mcp_oauth_token(
 			read_timeout=REFRESH_READ_TIMEOUT_S,
 			total_timeout=total_timeout,
 		)
+	except mcp_oauth.OAuthTokenError as exc:
+		if exc.code == "invalid_grant":
+			# The vendor revoked the grant: the sign-in is over. Drop it the way
+			# Disconnect does, so Settings offers Connect and the permissions box
+			# no longer shows the old grant. A temporary failure keeps the token.
+			mcp_oauth_store.delete_token(connector, frappe.session.user)
+		_log_refresh_failure()
+		return None
 	except Exception:
-		# The core's errors carry a stable code and a message that never embeds a
-		# token, code or secret, and a Python traceback carries no local values -
-		# so this is safe to log with exc_info.
-		frappe.logger("jarvis.connectors").warning("connector sign-in refresh failed", exc_info=True)
+		_log_refresh_failure()
 		return None
 	mcp_oauth_store.save_token(connector, frappe.session.user, token_set, resource)
 	return token_set.access_token
+
+
+def recheck_after_rejection(row) -> None:
+	"""The connector answered 401 to the CURRENT user's token before it expired.
+	Refresh now instead of at expiry: a revoked grant then drops the sign-in (see
+	:func:`_refresh_mcp_oauth_token`), and a token the vendor stopped honouring
+	early is replaced. With no refresh token nothing can renew it, so the sign-in
+	is dropped. Never raises: it runs on a call's failure path."""
+	import frappe
+
+	from jarvis.connectors import mcp_oauth_store
+
+	try:
+		connector = row.get("name")
+		if not (connector and is_oauth(row)):
+			return
+		token = mcp_oauth_store.load_token(connector, frappe.session.user)
+		resource = mcp_oauth.canonical_resource(row.get("base_url") or "")
+		if token is None or (token.get("resource") or "") != resource:
+			return
+		refresh_token = token.get_password("refresh_token", raise_exception=False)
+		if not refresh_token:
+			mcp_oauth_store.delete_token(connector, frappe.session.user)
+			return
+		_refresh_mcp_oauth_token(connector, refresh_token, resource)
+	except Exception:
+		frappe.logger("jarvis.connectors").warning("connector sign-in recheck failed", exc_info=True)
+
+
+def _log_refresh_failure() -> None:
+	import frappe
+
+	# The core's errors carry a stable code and a message that never embeds a
+	# token, code or secret, and a Python traceback carries no local values -
+	# so this is safe to log with exc_info.
+	frappe.logger("jarvis.connectors").warning("connector sign-in refresh failed", exc_info=True)

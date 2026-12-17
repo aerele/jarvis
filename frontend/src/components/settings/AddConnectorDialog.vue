@@ -1448,15 +1448,20 @@ async function runOauthTest() {
 		testing.value = false;
 	}
 }
+// No sign-in any more: no permissions to show and nothing to sign in again for.
+function clearSignIn() {
+	rowOauthConnected.value = false;
+	applyAccessMeta(null);
+	testState.status = "idle";
+	testState.tools = [];
+	testState.message = "";
+}
 async function disconnectInline() {
 	if (!rowName.value || disconnectingInline.value) return;
 	disconnectingInline.value = true;
 	try {
 		await disconnectOauth(rowName.value);
-		rowOauthConnected.value = false;
-		testState.status = "idle";
-		testState.tools = [];
-		testState.message = "";
+		clearSignIn();
 	} catch (e) {
 		connectError.value = errMessage(e, "Could not disconnect.");
 	} finally {
@@ -1583,6 +1588,14 @@ const canConnectKey = computed(() => {
 	return !!form.credential.trim();
 });
 function applyTestResult(res) {
+	if (res && res.signed_out) {
+		// The provider revoked this sign-in and the server dropped it: the same
+		// state as Disconnect, with the reason shown on the sign-in card.
+		clearSignIn();
+		connectError.value = (res.error && res.error.message) || "Connect this app again.";
+		step.value = 1;
+		return;
+	}
 	if (res && res.ok) {
 		testState.status = "passed";
 		testState.tools = res.tools || [];
