@@ -2422,12 +2422,16 @@ class TestBatchedItemDefaults(AllDoctypesCase):
 			self._row("Item", "I1", selling_cost_center=None),
 			self._row("Item Group", "G1", selling_cost_center="CC-group"),
 		]
+		# Built before the patch: __init__ looks up the default company, which can reach
+		# frappe.get_all (User Permission) and must not be handed the fake Item Default rows.
+		compute = self._compute()
 		with mock.patch.object(frappe, "get_all", return_value=rows):
-			self.assertEqual(self._compute()._read_item_default("I1", "selling_cost_center"), "CC-group")
+			self.assertEqual(compute._read_item_default("I1", "selling_cost_center"), "CC-group")
 
 	def test_no_row_means_no_default(self):
+		compute = self._compute()
 		with mock.patch.object(frappe, "get_all", return_value=[]):
-			self.assertIsNone(self._compute()._read_item_default("I1", "default_warehouse"))
+			self.assertIsNone(compute._read_item_default("I1", "default_warehouse"))
 
 
 class TestHousekeepingKeepsParkedCards(DraftFillsCase):
