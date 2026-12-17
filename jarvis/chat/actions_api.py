@@ -403,6 +403,32 @@ def _drop_empty_sections(fields: list[dict]) -> list[dict]:
 	return cleaned
 
 
+def _main_layout(meta, levels: set | None) -> list[dict]:
+	"""The parent form's order as Desk lays it out: its Section and Tab Breaks (label
+	and fieldname) with the fieldnames of the fields the user may read between them.
+	Read-only; the Review panel draws the section headings from it. A hidden section or
+	tab drops its fields, a section with no field is dropped, as in a child row form."""
+	out: list[dict] = []
+	skip_until: set[str] = set()
+	for df in meta.fields:
+		if df.fieldtype in ("Section Break", "Tab Break"):
+			if skip_until and df.fieldtype in skip_until:
+				skip_until = set()
+			if df.hidden:
+				if df.fieldtype == "Tab Break":
+					skip_until = {"Tab Break"}
+				elif not skip_until:
+					skip_until = {"Section Break", "Tab Break"}
+				continue
+		if skip_until or df.hidden:
+			continue
+		if df.fieldtype in ("Section Break", "Tab Break"):
+			out.append({"fieldtype": df.fieldtype, "fieldname": df.fieldname or "", "label": df.label or ""})
+		elif df.fieldname and df.fieldtype not in _NON_EDIT_FIELDTYPES and _can_read_field(df, levels):
+			out.append({"fieldtype": df.fieldtype, "fieldname": df.fieldname, "label": df.label or ""})
+	return _drop_empty_sections(out)
+
+
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def get_doctype_form_meta(doctype: str) -> dict:
@@ -446,6 +472,7 @@ def get_doctype_form_meta(doctype: str) -> dict:
 		"default_currency": draft_card.default_currency(),
 		"fields": fields,
 		"tables": tables,
+		"layout": _main_layout(meta, levels),
 	}
 
 

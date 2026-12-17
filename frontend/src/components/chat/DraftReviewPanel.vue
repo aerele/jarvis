@@ -19,7 +19,8 @@ import {
 	fillLine,
 	isNumeric,
 	missingCount,
-	reviewFields,
+	reviewCells,
+	reviewSections,
 	reviewTotal,
 	showAllLabel,
 	visibleRows,
@@ -52,7 +53,7 @@ const title = computed(() => {
 });
 const badge = computed(() => (editing.value ? "Draft, editing" : "Draft, not saved"));
 
-const fields = computed(() => reviewFields(props.model));
+const sections = computed(() => reviewSections(props.model));
 const missing = computed(() => missingCount(props.model));
 const fill = computed(() => fillLine(missing.value));
 const total = computed(() => reviewTotal(props.model));
@@ -68,7 +69,10 @@ const tables = computed(() =>
 			label: t.label,
 			count: view.count,
 			columns: t.columns.map((c) => ({ label: c.label, numeric: isNumeric(c) })),
-			rows: view.rows,
+			rows: view.rows.map((r, ri) => ({
+				...r,
+				cells: reviewCells(props.model, t, (t.rows || [])[ri], r.cells),
+			})),
 			showAll: showAllLabel(view.count),
 			computedLabels: view.computedLabels,
 		};
@@ -76,6 +80,7 @@ const tables = computed(() =>
 );
 // Tables the person opened to all their rows.
 const expanded = ref({});
+const tableOf = (name) => tables.value.find((t) => t.fieldname === name);
 const rowsOf = (t) => visibleRows(t.rows, !!expanded.value[t.fieldname]);
 
 // ---- the desktop's width: drag the left edge (as the side panels of the chat do) -----------------
@@ -183,84 +188,87 @@ defineExpose({ panelEl, bodyEl });
 					<!-- Edit: the host's form, in this same place. -->
 					<slot v-if="editing" name="edit" />
 					<template v-else>
-						<dl v-if="fields.length" class="rp-fields">
-							<div v-for="f in fields" :key="f.fieldname" class="rp-fld">
-								<dt>
-									{{ f.label }}<span v-if="f.required" class="rp-star" aria-hidden="true"> *</span>
-									<span v-if="f.required" class="rp-sr">(required)</span>
-								</dt>
-								<dd>
-									<span
-										v-if="f.missing"
-										class="rp-box rp-box-missing"
-										role="img"
-										aria-label="Required, empty"
-									></span>
-									<template v-else-if="f.changed">
-										<s class="rp-old">{{ f.old || "-" }}</s>
-										<b class="rp-new">{{ f.value || "-" }}</b>
-									</template>
-									<span v-else-if="f.href" class="rp-box"
-										><a :href="f.href" target="_blank" rel="noopener" class="rp-link">{{
+						<section v-for="sec in sections" :key="sec.key" class="rp-sec">
+							<h3 v-if="sec.label" class="rp-sec-title">{{ sec.label }}</h3>
+							<dl v-if="sec.fields.length" class="rp-fields">
+								<div v-for="f in sec.fields" :key="f.fieldname" class="rp-fld">
+									<dt>
+										{{ f.label }}<span v-if="f.required" class="rp-star" aria-hidden="true"> *</span>
+										<span v-if="f.required" class="rp-sr">(required)</span>
+									</dt>
+									<dd>
+										<span
+											v-if="f.missing"
+											class="rp-box rp-box-missing"
+											role="img"
+											aria-label="Required, empty"
+										></span>
+										<template v-else-if="f.changed">
+											<s class="rp-old">{{ f.old || "-" }}</s>
+											<b class="rp-new">{{ f.value || "-" }}</b>
+										</template>
+										<span v-else-if="f.href" class="rp-box"
+											><a :href="f.href" target="_blank" rel="noopener" class="rp-link">{{
+												f.value
+											}}</a></span
+										>
+										<span v-else-if="f.setOnSave" class="rp-set">set on save</span>
+										<span v-else class="rp-box" :class="{ 'rp-empty': !f.value }">{{
 											f.value
-										}}</a></span
-									>
-									<span v-else-if="f.setOnSave" class="rp-set">set on save</span>
-									<span v-else class="rp-box" :class="{ 'rp-empty': !f.value }">{{
-										f.value
-									}}</span>
-								</dd>
-							</div>
-						</dl>
-						<section v-for="t in tables" :key="t.fieldname" class="rp-table">
-							<h4 class="rp-table-title">{{ t.label }} ({{ t.count }})</h4>
-							<div class="rp-scroll">
-								<table>
-									<thead>
-										<tr>
-											<th class="rp-num-col">#</th>
-											<th
-												v-for="c in t.columns"
-												:key="c.label"
-												:class="{ 'rp-right': c.numeric }"
-											>
-												{{ c.label }}
-											</th>
-										</tr>
-									</thead>
-									<tbody>
-										<tr v-for="(r, ri) in rowsOf(t)" :key="ri">
-											<td class="rp-num-col">{{ ri + 1 }}</td>
-											<td
-												v-for="(cell, ci) in r.cells"
-												:key="ci"
-												:class="{
-													'rp-right': t.columns[ci].numeric,
-													'rp-computed': r.computed[ci],
-												}"
-											>
-												{{ cell }}
-											</td>
-										</tr>
-									</tbody>
-								</table>
-							</div>
-							<div v-if="t.showAll" class="rp-more">
-								<Button
-									variant="ghost"
-									size="sm"
-									:label="expanded[t.fieldname] ? 'Show first 5' : t.showAll"
-									@click="expanded[t.fieldname] = !expanded[t.fieldname]"
-								/>
-								<span v-if="total || estimate" class="rp-total">{{ total || estimate }}</span>
-							</div>
-							<p v-else-if="total || estimate" class="rp-more rp-total-only">
-								<span class="rp-total">{{ total || estimate }}</span>
-							</p>
-							<p v-if="t.computedLabels.length" class="rp-calc">
-								{{ t.computedLabels.join(", ") }}: calculated by ERPNext, saved when you
-								create.
-							</p>
+										}}</span>
+									</dd>
+								</div>
+							</dl>
+							<section v-for="t in sec.tables.map(tableOf).filter(Boolean)" :key="t.fieldname" class="rp-table">
+								<h4 class="rp-table-title">{{ t.label }} ({{ t.count }})</h4>
+								<div class="rp-scroll">
+									<table>
+										<thead>
+											<tr>
+												<th class="rp-num-col">#</th>
+												<th
+													v-for="c in t.columns"
+													:key="c.label"
+													:class="{ 'rp-right': c.numeric }"
+												>
+													{{ c.label }}
+												</th>
+											</tr>
+										</thead>
+										<tbody>
+											<tr v-for="(r, ri) in rowsOf(t)" :key="ri">
+												<td class="rp-num-col">{{ ri + 1 }}</td>
+												<td
+													v-for="(cell, ci) in r.cells"
+													:key="ci"
+													:class="{
+														'rp-right': t.columns[ci].numeric,
+														'rp-computed': r.computed[ci],
+													}"
+												>
+													{{ cell }}
+												</td>
+											</tr>
+										</tbody>
+									</table>
+								</div>
+								<div v-if="t.showAll" class="rp-more">
+									<Button
+										variant="ghost"
+										size="sm"
+										:label="expanded[t.fieldname] ? 'Show first 5' : t.showAll"
+										@click="expanded[t.fieldname] = !expanded[t.fieldname]"
+									/>
+									<span v-if="total || estimate" class="rp-total">{{ total || estimate }}</span>
+								</div>
+								<p v-else-if="total || estimate" class="rp-more rp-total-only">
+									<span class="rp-total">{{ total || estimate }}</span>
+								</p>
+								<p v-if="t.computedLabels.length" class="rp-calc">
+									{{ t.computedLabels.join(", ") }}: calculated by ERPNext, saved when you
+									create.
+								</p>
+							</section>
 						</section>
 					</template>
 				</div>
@@ -423,6 +431,18 @@ defineExpose({ panelEl, bodyEl });
 	overflow-y: auto;
 	padding: 14px 16px 18px;
 }
+/* A section of the DocType's form: its heading, then its fields and tables. */
+.rp-sec + .rp-sec {
+	margin-top: 22px;
+	padding-top: 16px;
+	border-top: 1px solid var(--border-2, #dfdfe4);
+}
+.rp-sec-title {
+	margin: 0 0 12px;
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--text, #171717);
+}
 /* The read view: two columns, like an ERPNext form. */
 .rp-fields {
 	display: grid;
@@ -448,6 +468,7 @@ defineExpose({ panelEl, bodyEl });
 	color: var(--red, #dc2626);
 }
 .rp-fld dd {
+	font-size: 14px;
 	margin: 0;
 	overflow-wrap: anywhere;
 }
