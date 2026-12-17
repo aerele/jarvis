@@ -133,6 +133,8 @@ import Sheet from "../components/Sheet.vue";
 import SkillChips from "../components/SkillChips.vue";
 import ThinkingIndicator from "../components/ThinkingIndicator.vue";
 import VersionPill from "../components/VersionPill.vue";
+import { canShare, shareAnswer } from "../lib/shareAnswer.js";
+import { haptic } from "../lib/haptics";
 // Lazy: the voice sheet pulls in the shared audio recorder, and a user who never
 // taps the mic should never pay for it.
 const VoiceSheet = defineAsyncComponent(() => import("../components/VoiceSheet.vue"));
@@ -384,6 +386,21 @@ function clearReplyQuote() {
 function onSelectionAction(key, text) {
 	if (key === "reply") replyWith(text);
 	else if (key === "read") reader.speak("selection", text);
+}
+// Share: the phone's share sheet, or a copy where there is none. The chip says
+// "Copied" for a moment, so a copy is not silent.
+const shareCanSheet = canShare();
+const sharedKey = ref("");
+let sharedTimer = null;
+async function shareReply(key, e) {
+	const text = replyBodyText(e);
+	haptic("tap");
+	const result = await shareAnswer({ title: title.value, text });
+	if (result === "copied") {
+		sharedKey.value = key;
+		clearTimeout(sharedTimer);
+		sharedTimer = setTimeout(() => (sharedKey.value = ""), 1600);
+	} else if (result === "failed") haptic("warn");
 }
 // Listen: the phone's own voice (shared/read_aloud.mjs); no chip where it has none.
 // One reading at a time; it stops on a chat switch and on leaving the chat.
@@ -2223,11 +2240,9 @@ onUnmounted(() => {
 					<div v-if="it.msg.stopped" class="jv-stopped">You stopped this reply.</div>
 					<!-- aerele/jarvis#2191: Listen under each finished reply (Reply is offered
 					     on text selected in it, by the selection bar below) -->
-					<div
-						v-if="reader.supported && it.view.html && !exportSummary(it.msg)"
-						class="jv-msg-acts"
-					>
+					<div v-if="it.view.html && !exportSummary(it.msg)" class="jv-msg-acts">
 						<button
+							v-if="reader.supported"
 							type="button"
 							class="jv-msg-act"
 							:class="{ 'jv-msg-act-on': speakingId === it.key }"
@@ -2257,6 +2272,52 @@ onUnmounted(() => {
 								<path d="M19 5a10 10 0 0 1 0 14" />
 							</svg>
 							{{ speakingId === it.key ? "Stop" : "Listen" }}
+						</button>
+						<button
+							type="button"
+							class="jv-msg-act"
+							:class="{ 'jv-msg-act-on': sharedKey === it.key }"
+							@click="shareReply(it.key, $event)"
+						>
+							<svg
+								v-if="sharedKey === it.key"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								aria-hidden="true"
+							>
+								<path d="M20 6 9 17l-5-5" />
+							</svg>
+							<svg
+								v-else-if="!shareCanSheet"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.8"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								aria-hidden="true"
+							>
+								<rect x="9" y="9" width="12" height="12" rx="2" />
+								<path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" />
+							</svg>
+							<svg
+								v-else
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.8"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								aria-hidden="true"
+							>
+								<path d="M12 3v12M8 7l4-4 4 4" />
+								<path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" />
+							</svg>
+							{{ sharedKey === it.key ? "Copied" : shareCanSheet ? "Share" : "Copy" }}
 						</button>
 					</div>
 					<!-- the user's likely next messages, under the latest reply only
@@ -2872,15 +2933,15 @@ onUnmounted(() => {
 }
 .jv-msg-acts {
 	display: flex;
-	gap: 6px;
-	margin-top: 6px;
+	gap: 8px;
+	margin-top: 8px;
 }
 .jv-msg-act {
 	display: inline-flex;
 	align-items: center;
-	gap: 5px;
-	min-height: 32px;
-	padding: 4px 10px;
+	gap: 6px;
+	min-height: 36px;
+	padding: 4px 12px;
 	border: 1px solid var(--border);
 	border-radius: 999px;
 	background: transparent;
