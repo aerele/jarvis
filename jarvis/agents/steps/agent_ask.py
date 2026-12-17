@@ -41,7 +41,7 @@ NOT_TEAMMATE = (
 )
 CAN_ACT = (
 	"{0}{1} can do more than read (it has the browser, a shell or other tools that act), so it cannot "
-	"answer a routine's question. Pick another agent, or hand it a task with the Ask an agent step."
+	"answer a routine's question. Pick another agent, or hand it a task with the Give an agent a task step."
 )
 ASK_AGENT = "Step {0}: which of your agents should answer this? Give its name."
 ASK_QUESTION = "Step {0}: what do you want to know from the agent? Write the question in a sentence."

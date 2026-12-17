@@ -318,6 +318,16 @@ SCHEDULE_WORDS = (
 )
 
 
+class TestGuideTeachesAgentTask(unittest.TestCase):
+	def test_the_step_guide_gives_agent_task_for_a_job_not_only_ask(self):
+		# Catches: the builder refusing "give a teammate a task" because the guide left agent.task unclear.
+		text = builder.GUIDE_NEW_STEPS
+		self.assertIn("agent.task", text)
+		self.assertIn("HANDS ONE JOB", text)
+		self.assertIn("give Dunning the task", text)
+		self.assertIn("agent.ask", text)
+
+
 class TestScheduleWords(unittest.TestCase):
 	def test_the_table_of_cron_strings(self):
 		for cron, words, custom in SCHEDULE_WORDS:

@@ -486,3 +486,43 @@ class TestForgedSlotAnswer(CarryCase):
 		self.assertNotIn(victim, json.dumps(self.step_params(routine.name, 2)))
 		self.assertEqual(routine.enabled, 0)
 		self.assertIn("needs one of your agents", routine.needs_fix)
+
+
+class TestPagePathInstall(CarryCase):
+	def test_the_creation_page_make_gives_the_same_rows_as_the_builder_make(self):
+		# Catches: the page's "Start from" make skipping routines, stack pins, settings or teammates
+		# (it once called only create_card), or leaking the owner's row names.
+		from jarvis.agents.creation import create
+
+		aerele._scan.cache_clear()
+		self.addCleanup(aerele._scan.cache_clear)
+		self._start(patch.dict(frappe.conf, {"jarvis_agent_stacks_path": AERELE_FOLDER}))
+		self.pin(frappe._dict(name="aerele.receivables"))
+		row = self.saved_template()
+		mine = self.make_agent(OTHER, agent_name="Other reader", enabled=1)
+		self.make_as_other(row, slot_answer="Other reader")
+		built, built_routines = self.made()
+
+		doc = frappe._dict(template=row.template_id, owner_user=OTHER)
+		answers = {"template": {"word": "alpha", "slot_" + self.slot_key(row): "Other reader"}}
+		with _as(OTHER):
+			page, notes = create._make_from_template(doc, {"agent_name": "Page notes"}, answers, [])
+		page_row, page_routines = self.made("Page notes")
+
+		def shape(agent, routines):
+			[routine] = routines
+			return {
+				"teammates": json.loads(agent.teammates_json),
+				"pins": [(p.stack_id, p.version) for p in pins.pins_by_agent([agent.name])[agent.name]],
+				"settings": {s["key"]: s["value"] for s in agent_settings.declared(agent.name)},
+				"routine": (routine.enabled, routine.ask_first, routine.needs_fix),
+				"ask_agent": self.step_params(routine.name, 2)["agent"],
+				"task_agent": self.step_params(routine.name, 3)["agent"] == agent.name,
+			}
+
+		self.assertEqual(shape(page_row, page_routines), shape(built, built_routines))
+		self.assertEqual(shape(page_row, page_routines)["pins"], [("aerele.receivables", "1.0.0")])
+		self.assertEqual(shape(page_row, page_routines)["ask_agent"], mine.name)
+		self.assertEqual((page_routines[0].enabled, page_routines[0].ask_first), (0, 1))
+		self.assertNotIn(self.helper.name, json.dumps([self.step_params(page_routines[0].name, 2), page.teammates_json]))
+		self.assertIsInstance(notes, list)

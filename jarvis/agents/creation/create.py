@@ -35,8 +35,9 @@ def create(name: str) -> dict:
 	if answers.get("add_to"):
 		return _add_to_agent(doc, parts, answers["add_to"], result)
 	tests = _seed_tests(parts, _activity(doc))
+	notes: list[str] = []
 	if doc.template:
-		agent = _make_from_template(doc, identity, answers, tests)
+		agent, notes = _make_from_template(doc, identity, answers, tests)
 	else:
 		agent = api_agents.create_card(
 			identity["agent_name"],
@@ -53,7 +54,7 @@ def create(name: str) -> dict:
 	agent.save()
 	_make_and_link(agent, doc, rows)
 	routine_suggest.enqueue(agent.name, doc.day_text, parts, answers)  # a failure here never blocks Create
-	return {"created": True, "agent": agent.name, "agent_name": agent.agent_name, "gate": result}
+	return {"created": True, "agent": agent.name, "agent_name": agent.agent_name, "gate": result, "notes": notes}
 
 
 def _make_and_link(agent, doc, rows: list[dict]) -> list[dict]:
@@ -148,14 +149,16 @@ def _all_on(rows: list[dict]) -> list[dict]:
 def _give_tools(agent, rows: list[dict]) -> None:
 	"""The apps of the enabled rows and the email extra, set on the level agent (never a ``tools``
 	list: that would make it Custom). Set before any routine is saved: its check reads the agent."""
-	from jarvis.agents import api_agents
+	from jarvis.agents import agent_apps, api_agents
 
 	# enabled: a routine can only be saved on, and a practice run admitted for, an enabled agent
 	# (``access.may_use``); the chat lock keeps the draft closed until practice passes.
 	# Every row counts, switched off or not: a routine can only be saved on an agent that has its
 	# apps, and a row she switched off must still be saved so she can switch it on later.
 	every = _all_on(rows)
-	fields = {"apps": plan.enabled_apps(every), "enabled": 1}
+	# The apps the agent already has (a template's) stay: only the plan's are added.
+	apps = list(dict.fromkeys([*agent_apps.keys(agent.name), *plan.enabled_apps(every)]))
+	fields = {"apps": apps, "enabled": 1}
 	if plan.needs_email(every):
 		fields["email_enabled"] = 1
 	api_agents.apply_fields(agent, fields)
@@ -358,8 +361,10 @@ def _activity(doc) -> dict:
 
 
 def _make_from_template(doc, identity: dict, answers: dict, tests: list):
-	"""The template make without a chat card: the same build and checks as the builder's save."""
-	from jarvis.agents import api_agents, builder_template_use
+	"""The template make without a chat card: the builder's own make (``builder_template_use.make``),
+	so the routines (saved off, ask-first), stack pins, settings and teammate slots are the same.
+	Returns the agent and the notes for the page."""
+	from jarvis.agents import builder_template_use
 
 	spec = {
 		"agent_name": identity["agent_name"],
@@ -367,12 +372,5 @@ def _make_from_template(doc, identity: dict, answers: dict, tests: list):
 	}
 	use = builder_template_use.Use.build(doc.owner_user, spec, need_answers=True)
 	use.refuse_problems()
-	fields = {**use.fields, "tests": tests}
-	return api_agents.create_card(
-		use.agent_name,
-		fields=fields,
-		draft=True,
-		description=use.description,
-		template_stamp=(use.tid, use.version),
-	)
-
+	agent, _made, notes = builder_template_use.make(doc.owner_user, use, {"tests": tests})
+	return agent, notes

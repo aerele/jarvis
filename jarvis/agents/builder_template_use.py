@@ -334,56 +334,8 @@ def save(user: str, spec: dict) -> dict:
 	use.refuse_problems()
 	if use.seal() != tpl["seal"]:
 		frappe.throw(_(CHANGED).format(tid=use.tid))
-	savepoint = "jarvis_template_make"
 	with builder.write_scope():
-		# F4 / F8: two Confirms run one after the other (the person's User row, then the template
-		# row: the order every template write takes), and the deciding reads are locking reads,
-		# so they see what the other Confirm committed.
-		use.lock_and_check()
-		frappe.db.savepoint(savepoint)
-		try:
-			doc = api_agents.create_card(
-				use.agent_name,
-				fields=use.fields,
-				draft=True,
-				description=use.description,
-				template_stamp=(use.tid, use.version),
-			)
-			# Before the routines: their save checks name the agent's settings.
-			agent_settings.declare(
-				doc.name, use.setting_specs(), {k: v for k, v in use.answers.items() if k in use.setting_keys()}
-			)
-			notes = list(use.notes)
-			# Template carry: the stacks pinned again as this person (one that fails is left out, the make
-			# goes on), then the settings those stacks ask for beside the template's own.
-			failed = carry.apply_stacks(user, doc.name, use.stack_plan)
-			if failed:
-				notes.append(_(STACKS_NOTE).format(count=failed))
-			if carry.merge_stack_settings(doc.name):
-				notes.append(_(carry.SETTINGS_LEFT_OUT).format(count=1))
-			made = []
-			for routine in use.routines:
-				if routine.open_slots:
-					# A step has no agent to go to: saved off, with its agent empty and a note, never
-					# an agent that is not the person's.
-					values = {**routine.values, "agent": doc.name, "steps": routine.rows_for(doc.name)}
-					name = routine_store.save_routine({**values, **routine.caps}, owner=user, slots_open=True)
-					frappe.db.set_value(
-						"Jarvis Routine", name, "needs_fix", _(OPEN_ROUTINE).format(n=routine.n), update_modified=False
-					)
-					made.append({"routine": name, "title": values["title"]})
-					continue
-				# The builder's own routine save, against the agent just made: every check again.
-				draft = builder._routine_draft(user, {**routine.spec_for(doc.name), "agent": doc.name})
-				name = routine_store.save_routine({**draft["values"], **routine.caps}, owner=user)
-				made.append({"routine": name, "title": draft["values"]["title"]})
-			store.record_made(use.name)
-		except (frappe.ValidationError, frappe.PermissionError) as e:
-			frappe.db.rollback(save_point=savepoint)
-			# Another person's template: the save's own words may quote it, so one fixed sentence.
-			message = _plain(e) if use.own_text else _(COULD_NOT_MAKE)
-			clear_last_message()
-			raise type(e)(message + _(MADE_NOTHING).format(tid=use.tid)) from e
+		doc, made, notes = make(user, use)
 	return {
 		"doctype": api_agents.DOCTYPE,
 		"name": doc.name,
@@ -404,6 +356,65 @@ def save(user: str, spec: dict) -> dict:
 		"ids_note": _(builder.IDS_NOTE),
 		"note": _(MADE).format(count=len(made), agent=doc.name),
 	}
+
+
+def make(user: str, use: Use, extra_fields: dict | None = None) -> tuple:
+	"""Make the agent and its routines from a built ``Use``: the ONE make behind the builder's
+	Confirm and the creation page (routines saved off with ask-first, stacks pinned, settings
+	declared with the install answers, teammate slots resolved). One failure undoes all of it.
+	Returns ``(agent doc, made routines, notes)``."""
+	from jarvis.agents import builder
+
+	savepoint = "jarvis_template_make"
+	# F4 / F8: two Confirms run one after the other (the person's User row, then the template
+	# row: the order every template write takes), and the deciding reads are locking reads,
+	# so they see what the other Confirm committed.
+	use.lock_and_check()
+	frappe.db.savepoint(savepoint)
+	try:
+		doc = api_agents.create_card(
+			use.agent_name,
+			fields={**use.fields, **(extra_fields or {})},
+			draft=True,
+			description=use.description,
+			template_stamp=(use.tid, use.version),
+		)
+		# Before the routines: their save checks name the agent's settings.
+		agent_settings.declare(
+			doc.name, use.setting_specs(), {k: v for k, v in use.answers.items() if k in use.setting_keys()}
+		)
+		notes = list(use.notes)
+		# Template carry: the stacks pinned again as this person (one that fails is left out, the make
+		# goes on), then the settings those stacks ask for beside the template's own.
+		failed = carry.apply_stacks(user, doc.name, use.stack_plan)
+		if failed:
+			notes.append(_(STACKS_NOTE).format(count=failed))
+		if carry.merge_stack_settings(doc.name):
+			notes.append(_(carry.SETTINGS_LEFT_OUT).format(count=1))
+		made = []
+		for routine in use.routines:
+			if routine.open_slots:
+				# A step has no agent to go to: saved off, with its agent empty and a note, never
+				# an agent that is not the person's.
+				values = {**routine.values, "agent": doc.name, "steps": routine.rows_for(doc.name)}
+				name = routine_store.save_routine({**values, **routine.caps}, owner=user, slots_open=True)
+				frappe.db.set_value(
+					"Jarvis Routine", name, "needs_fix", _(OPEN_ROUTINE).format(n=routine.n), update_modified=False
+				)
+				made.append({"routine": name, "title": values["title"]})
+				continue
+			# The builder's own routine save, against the agent just made: every check again.
+			draft = builder._routine_draft(user, {**routine.spec_for(doc.name), "agent": doc.name})
+			name = routine_store.save_routine({**draft["values"], **routine.caps}, owner=user)
+			made.append({"routine": name, "title": draft["values"]["title"]})
+		store.record_made(use.name)
+	except (frappe.ValidationError, frappe.PermissionError) as e:
+		frappe.db.rollback(save_point=savepoint)
+		# Another person's template: the save's own words may quote it, so one fixed sentence.
+		message = _plain(e) if use.own_text else _(COULD_NOT_MAKE)
+		clear_last_message()
+		raise type(e)(message + _(MADE_NOTHING).format(tid=use.tid)) from e
+	return doc, made, notes
 
 
 def describe(args: dict) -> str:

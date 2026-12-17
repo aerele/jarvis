@@ -293,7 +293,7 @@ STEPS: dict[str, StepSpec] = {
 		StepSpec(
 			"agent.task",
 			"agent",
-			"Ask an agent",
+			"Give an agent a task",
 			_params(
 				("agent", "task"),
 				agent=_STR,
