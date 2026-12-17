@@ -89,6 +89,8 @@ class TestAereleStacks(AereleCase):
 			(card["name"], card["version"], card["mine"], card["aerele"]), (ID, "1.0.0", False, True)
 		)
 		self.assertEqual((card["owner"], card["status"]), (aerele.OWNER, "Published"))
+		self.assertEqual(card["skill_count"], 1)
+		self.assertNotIn("unavailable", card)
 		with _as(OTHER):
 			shown = api.get_stack(ID)["data"]
 		self.assertEqual([s["name"] for s in shown["skills"]], ["payment-terms"])
@@ -119,12 +121,15 @@ class TestAereleStacks(AereleCase):
 		(self.root / "stacks" / "finance").rename(self.root / "stacks" / "other")
 		self.assertEqual(self.listed(), {})
 
-	def test_a_stack_whose_app_is_missing_is_hidden(self):
+	def test_a_stack_whose_app_is_missing_is_listed_as_unavailable_with_the_reason(self):
 		folder = write_stack(self.root)
 		card = json.loads((folder / "stack.json").read_text())
 		card["needs"]["apps"] = ["no_such_app"]
 		(folder / "stack.json").write_text(json.dumps(card))
-		self.assertEqual(self.listed(), {})
+		listed = self.listed()
+		self.assertEqual(list(listed), [ID])
+		self.assertIn("no_such_app", listed[ID]["unavailable"])
+		self.assertEqual(listed[ID]["apps"], ["no_such_app"])
 
 	def test_an_agent_pins_it_and_gets_its_skills_and_rules(self):
 		write_stack(self.root)

@@ -204,6 +204,9 @@ export const listAgentActivity = (agent, start = 0, page_length = 20) =>
 // ── stacks an agent uses (M-126). Each answers the agent's [StackPin] ─────────
 const SK = "jarvis.agents.stacks.api.";
 export const listStacks = () => post(SK + "list_stacks");
+// -> the owner's working copy, or a shared stack's newest published version:
+// {skills: [{name, description, body}], playbooks: [{title, summary, ...}], principles, needs: {apps}, ...}
+export const getStack = (name) => post(SK + "get_stack", { name });
 export const listAgentStacks = (agent) => post(SK + "list_agent_stacks", { agent });
 export const addAgentStack = (agent, stack, version) =>
 	post(SK + "add_agent_stack", version ? { agent, stack, version } : { agent, stack });

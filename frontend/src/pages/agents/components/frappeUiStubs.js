@@ -42,6 +42,12 @@ export const stubs = {
 		emits: ["update:modelValue"],
 		template: `<div class="tabs"><div role="tablist"><span v-for="(t, i) in tabs" :key="i" role="tab" :aria-selected="modelValue === i ? 'true' : 'false'" @click="$emit('update:modelValue', i)"><slot name="tab-item" :tab="t" :selected="modelValue === i">{{ t.label }}</slot></span></div><div class="tab-content"><slot name="tab-panel" :tab="tabs[modelValue]" /></div></div>`,
 	},
+	// Mirrors TabButtons.vue: `buttons` [{label, value}], the model is the value.
+	TabButtons: {
+		props: ["buttons", "modelValue"],
+		emits: ["update:modelValue"],
+		template: `<div class="tab-buttons"><button v-for="b in buttons" :key="b.value" :data-tab="b.value" :aria-pressed="modelValue === b.value ? 'true' : 'false'" @click="$emit('update:modelValue', b.value)">{{ b.label }}</button></div>`,
+	},
 	Checkbox: {
 		props: ["modelValue", "disabled", "label"],
 		emits: ["update:modelValue"],

@@ -65,6 +65,7 @@ def list_stacks() -> dict:
 	if agent_access.person_ok(user):
 		cards += [_shared_card(row) for row in sharing.shared_rows(user)]
 		cards += [_shared_card(row) for row in aerele.listed()]
+		cards += _unavailable_cards(cards)
 	return _ok(cards)
 
 
@@ -292,6 +293,7 @@ def _own_card(row) -> dict:
 		"cost": _json(row.cost_json, {}),
 		"mine": True,
 		"owner": row.owner,
+		**_facts(model.card_of(store.read_snapshot(row.latest_version) or {}) if row.latest_version else {}),
 	}
 
 
@@ -309,7 +311,47 @@ def _shared_card(row) -> dict:
 		"mine": False,
 		"owner": row.owner,
 		"aerele": aerele.is_id(row.name),
+		**_facts(card),
 	}
+
+
+def _facts(card: dict) -> dict:
+	"""What the Browse stacks cards show, read from a published card: the category (its
+	``domain``), how many skills it brings and the apps it needs."""
+	return {
+		"category": card.get("domain") or None,
+		"skill_count": len(card.get("skills") or []),
+		"apps": (card.get("needs") or {}).get("apps") or [],
+	}
+
+
+def _unavailable_cards(cards: list[dict]) -> list[dict]:
+	"""The Aerele stacks this site does not offer because it lacks an app they need, as greyed
+	cards with the reason (``unavailable``). Other refusals (a lint error) stay hidden."""
+	listed = {c["name"] for c in cards}
+	out = []
+	for stack_id, (version, why) in sorted(aerele.refusals().items()):
+		if stack_id in listed or not why.startswith("it needs the app "):
+			continue
+		app = why.removeprefix("it needs the app ")
+		out.append(
+			{
+				"name": stack_id,
+				"stack_id": stack_id,
+				"stack_name": stack_id.split(".", 1)[-1].replace("_", " ").title(),
+				"description": "",
+				"status": sharing.PUBLISHED,
+				"version": version,
+				"mine": False,
+				"owner": aerele.OWNER,
+				"aerele": True,
+				"category": None,
+				"skill_count": 0,
+				"apps": [app],
+				"unavailable": f"This site does not have the app {app}.",
+			}
+		)
+	return out
 
 
 def _snapshot_view(snapshot: dict | None) -> dict:

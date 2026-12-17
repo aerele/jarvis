@@ -2,7 +2,7 @@
 	<!-- Stacks: what this agent gets from outside (M-139). The owner adds, switches off, removes
 	     and updates; nothing updates by itself. Others get no stacks in the DTO, so see nothing. -->
 	<div
-		v-if="pins.length || (agent.is_owner && addable.length)"
+		v-if="pins.length || agent.is_owner"
 		data-section="stacks"
 		class="flex flex-col gap-2"
 	>
@@ -77,16 +77,26 @@
 				</template>
 			</div>
 		</div>
-		<Select
-			v-if="agent.is_owner && addable.length && pins.length < MAX_PINS"
-			data-add-stack
-			:modelValue="''"
-			:options="addable"
-			placeholder="Add stack"
-			:disabled="busy"
-			@update:modelValue="add"
-		/>
+		<div v-if="agent.is_owner">
+			<Button
+				data-browse-stacks
+				variant="subtle"
+				iconLeft="layers"
+				label="Browse stacks"
+				:disabled="busy"
+				@click="browseOpen = true"
+			/>
+		</div>
 		<ErrorMessage :message="error" />
+
+		<StackDirectory
+			v-if="agent.is_owner"
+			v-model="browseOpen"
+			:agent="agent"
+			:pins="pins"
+			:maxPins="MAX_PINS"
+			@pins="(v) => (pins = v)"
+		/>
 
 		<!-- An update shows what changes first; the agent changes only after Update. -->
 		<Dialog
@@ -116,12 +126,13 @@
 
 <script setup>
 // The Stacks list of the Abilities tab. The agent DTO carries the owner's pins (agent.stacks);
-// every stack endpoint answers the fresh list, which replaces it here. The stacks the owner
-// may add come from list_stacks (published ones only), minus the ones already pinned.
-import { computed, onMounted, ref, watch } from "vue";
-import { Badge, Button, Dialog, ErrorMessage, FeatherIcon, Select, Switch } from "frappe-ui";
+// every stack endpoint answers the fresh list, which replaces it here. Adding goes through the
+// Browse stacks dialog (StackDirectory); this list is the Installed view.
+import { ref, watch } from "vue";
+import { Badge, Button, Dialog, ErrorMessage, FeatherIcon, Switch } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { errMessage } from "@/lib/errors";
+import StackDirectory from "@/pages/agents/components/StackDirectory.vue";
 
 const MAX_PINS = 6;
 
@@ -130,7 +141,7 @@ const props = defineProps({
 });
 
 const pins = ref([...(props.agent.stacks || [])]);
-const all = ref([]);
+const browseOpen = ref(false);
 const busy = ref(false);
 const error = ref("");
 const updating = ref(null);
@@ -140,22 +151,6 @@ watch(
 	() => props.agent.stacks,
 	(v) => (pins.value = [...(v || [])]),
 );
-
-const addable = computed(() => {
-	const used = new Set(pins.value.map((p) => p.stack));
-	return all.value
-		.filter((s) => s.version && !used.has(s.name))
-		.map((s) => ({ label: s.stack_name, value: s.name }));
-});
-
-onMounted(async () => {
-	if (!props.agent.is_owner) return;
-	try {
-		all.value = (await api.listStacks()) || [];
-	} catch (e) {
-		all.value = [];
-	}
-});
 
 async function run(call) {
 	busy.value = true;
@@ -171,7 +166,6 @@ async function run(call) {
 	}
 }
 
-const add = (stack) => stack && run(() => api.addAgentStack(props.agent.name, stack));
 const toggle = (p, on) =>
 	run(() => api.changeAgentStack(props.agent.name, p.stack, { enabled: on ? 1 : 0 }));
 const remove = (p) => run(() => api.removeAgentStack(props.agent.name, p.stack));

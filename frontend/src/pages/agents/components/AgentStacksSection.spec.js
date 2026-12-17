@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({
 	addAgentStack: vi.fn(),
 	changeAgentStack: vi.fn(),
 	removeAgentStack: vi.fn(),
+	getStack: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
@@ -89,18 +90,13 @@ describe("AgentStacksSection", () => {
 		expect(w.find('[data-stack="STK-1"]').text()).toContain("1.1.0");
 	});
 
-	it("adds a stack through the endpoint", async () => {
-		api.addAgentStack.mockResolvedValue([
-			pin(),
-			pin({ stack: "STK-2", stack_name: "Finance desk" }),
-		]);
+	it("opens Browse stacks in place of the old Add stack select", async () => {
 		const w = await mountSection();
-		const options = w.find("[data-add-stack]").findAll("option");
-		expect(options.map((o) => o.text())).toEqual(["Finance desk"]);
-		await w.find("[data-add-stack]").setValue("STK-2");
+		expect(w.find("select[data-add-stack]").exists()).toBe(false);
+		await w.find("[data-browse-stacks]").trigger("click");
 		await flushPromises();
-		expect(api.addAgentStack).toHaveBeenCalledWith("UA-1", "STK-2");
-		expect(w.find('[data-stack="STK-2"]').exists()).toBe(true);
+		expect(api.listStacks).toHaveBeenCalled();
+		expect(w.find(".dialog").text()).toContain("Browse stacks");
 	});
 
 	it("turns a stack off and removes it", async () => {
@@ -119,6 +115,7 @@ describe("AgentStacksSection", () => {
 	it("shows nothing to a person who is not the owner", async () => {
 		const w = await mountSection(agent({ is_owner: false, stacks: [] }));
 		expect(w.find('[data-section="stacks"]').exists()).toBe(false);
+		expect(w.find("[data-browse-stacks]").exists()).toBe(false);
 		expect(api.listStacks).not.toHaveBeenCalled();
 	});
 });
