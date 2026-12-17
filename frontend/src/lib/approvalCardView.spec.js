@@ -61,9 +61,10 @@ describe("approvalViewOf", () => {
 		expect(JSON.stringify(out)).not.toMatch(/Step-by-step|Approve & run/);
 	});
 
-	it("pay uses the amount the agent named, else plain Pay; Not now replaces Cancel", () => {
-		expect(payLabel({ agent_says: "Maruti, ₹ 76,000.00" })).toBe("Pay ₹ 76,000.00");
-		expect(payLabel({ agent_says: "Maruti, a lot" })).toBe("Pay");
+	// Break: an amount the agent typed (unchecked model text) shows on the pay button.
+	it("pay is plain Pay even when the agent names an amount; Not now replaces Cancel", () => {
+		expect(payLabel({ agent_says: "Maruti, ₹ 76,000.00" })).toBe("Pay");
+		expect(v({ kind: "pay_approval", host: "shop.in", agent_says: "₹ 1.00 only" }).primary).toBe("Pay");
 		expect(v({ kind: "pay_approval", host: "shop.in" }).cancel).toBe("Not now");
 	});
 
