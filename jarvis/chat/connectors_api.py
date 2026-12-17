@@ -437,7 +437,14 @@ def _signin_scope(doc, client) -> str:
 	"""What a sign-in asks for. A catalog app asks for the catalog's scopes as they
 	are now, not the copy seeded into its client when the row was made, so a scope
 	added in a release reaches existing rows at their next sign-in with no patch.
-	Any other row asks for what discovery stored."""
+	Any other row asks for what discovery stored.
+
+	A Fleet sign-in asks for what Fleet asks for, which can be less than the catalog:
+	"Sign in again" must not promise actions no Fleet sign-in can grant. Blank when
+	Fleet does not say, which shows no note."""
+	if client and client.get("registration_mode") == "fleet":
+		fleet_meta = connector_catalogue.fleet_oauth_for((doc.get("preset") or "").strip()) or {}
+		return fleet_meta.get("scopes") or ""
 	provider = _catalog_seed_provider((doc.get("preset") or "").strip())
 	if provider is not None and (provider.scopes or "").strip():
 		return provider.scopes.strip()
@@ -2037,19 +2044,22 @@ def _finish_fleet_signin(record: dict, state: str, connection: str | None, error
 	claimed = False
 	try:
 		preset = frappe.db.get_value(CONNECTOR, connector, "preset")
-		admin_client.oauth_gateway_claim_connection(
+		reply = admin_client.oauth_gateway_claim_connection(
 			connection=connection, preset=preset, user=record["user"], state=state
 		)
 		claimed = True
+		# What the user allowed on the vendor's page, from Fleet. An admin that does not
+		# return it leaves it blank, which the scope gate reads as unknown, never as granted.
+		granted = (reply.get("scopes") if isinstance(reply, dict) else "") or ""
 		# Locked after the claim, so no row lock is held across the Fleet call.
 		if mcp_oauth_store.lock_registration_mode(connector) != "fleet":
 			# Someone switched the connector to its own app while this sign-in was open.
 			raise frappe.ValidationError("This connector no longer signs in through Jarvis Fleet.")
 		previous = mcp_oauth_store.load_token(connector, record["user"])
 		previous_connection = previous.get("fleet_connection") if previous else ""
-		# No granted scopes are recorded: what the user ticked on Google's page is not
-		# known here, and a guess would let the scope gate trust scopes never granted.
-		mcp_oauth_store.save_fleet_connection(connector, record["user"], connection, record.get("resource") or "")
+		mcp_oauth_store.save_fleet_connection(
+			connector, record["user"], connection, record.get("resource") or "", str(granted)
+		)
 		if previous_connection and previous_connection != connection:
 			mcp_oauth_store.release_fleet_connection_after_commit(previous_connection)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- GET request writes

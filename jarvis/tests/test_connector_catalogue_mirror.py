@@ -400,7 +400,11 @@ class TestConnectorComingSoonMirror(FrappeTestCase):
 FLEET_FIELD = "fleet_oauth_apps"
 FLEET_SYNCED_AT = "fleet_oauth_synced_at"
 FLEET_MARKER = "fleet_oauth_supported"
-GMAIL_META = {"app_key": "google_workspace", "label": "Google Workspace"}
+GMAIL_META = {
+	"app_key": "google_workspace",
+	"label": "Google Workspace",
+	"scopes": "openid email https://www.googleapis.com/auth/gmail.readonly",
+}
 
 
 class TestFleetOAuthMirror(FrappeTestCase):
@@ -426,6 +430,9 @@ class TestFleetOAuthMirror(FrappeTestCase):
 		flags = {row["name"]: row["fleet_oauth"] for row in connector_catalogue.public_catalog()}
 		self.assertTrue(flags["Gmail"])
 		self.assertFalse(flags["Google Drive"])
+		# An admin that does not publish scopes: blank, never the catalog's own.
+		self._apply({FLEET_MARKER: True, FLEET_FIELD: {"Gmail": {"app_key": "google_workspace"}}})
+		self.assertEqual(connector_catalogue.fleet_oauth_for("Gmail")["scopes"], "")
 
 	def test_a_malformed_or_unmarked_payload_keeps_the_stored_copy(self):
 		self._apply({FLEET_MARKER: True, FLEET_FIELD: {"Gmail": GMAIL_META}})
