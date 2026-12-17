@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, inject, ref } from "vue";
 import { useRouter } from "vue-router";
 import AppDrawer from "./components/AppDrawer.vue";
+import BottomTabs from "./components/BottomTabs.vue";
 import InstallBanner from "./components/InstallBanner.vue";
 import UpdateBanner from "./components/UpdateBanner.vue";
 import AnnouncementBanner from "./components/AnnouncementBanner.vue";
@@ -193,6 +194,7 @@ onUnmounted(() => {
 		<router-view v-slot="{ Component }">
 			<component :is="Component" />
 		</router-view>
+		<BottomTabs />
 		<AppDrawer />
 		<!-- Release-notice overlay: a hard block above the app for a signed-in
 		     user, until the control plane stops serving the notice. -->
