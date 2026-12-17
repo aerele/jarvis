@@ -37,7 +37,7 @@ class TestBuildMessage(unittest.TestCase):
 				"title": "Jarvis finished",
 				"body": "Revenue",
 				"url": "/jarvis-mobile/c/c1",
-				"tag": "c1",
+				"tag": "done:c1",
 				"kind": "run:end",
 			},
 		)
@@ -51,11 +51,15 @@ class TestBuildMessage(unittest.TestCase):
 		self.assertEqual(done["title"], "Macro finished")
 		self.assertIsNone(build_message({"kind": "macro:done", "status": "running"}, "Jarvis"))
 
-	def test_approval_uses_the_summary_and_tags_by_card(self):
-		msg = build_message({"kind": "action:pending", "token": "t9", "tool": "create_invoice"}, "Jarvis")
+	def test_approval_uses_the_summary_and_never_shares_the_done_tag(self):
+		msg = build_message(
+			{"kind": "action:pending", "conversation": "c1", "tool": "create_invoice"}, "Jarvis"
+		)
 		self.assertEqual(msg["title"], "Jarvis needs your approval")
 		self.assertEqual(msg["body"], "create_invoice")
-		self.assertEqual(msg["tag"], "t9")
+		done = build_message({"kind": "run:end", "conversation": "c1"}, "Jarvis")
+		self.assertEqual((msg["tag"], done["tag"]), ("approval:c1", "done:c1"))
+		self.assertEqual(build_message({"kind": "action:pending"}, "Jarvis")["tag"], "approval")
 
 	def test_long_bodies_are_clipped_on_one_line(self):
 		msg = build_message({"kind": "action:pending", "summary": "a\n" * 300}, "Jarvis")

@@ -66,6 +66,14 @@ export async function dropPush() {
 	if (sub) await forget(sub);
 }
 
+/** Opening a chat clears its notifications (finished, needs approval) from the tray. */
+export async function clearChatNotifications(conversation) {
+	if (!conversation || !pushSupported()) return;
+	const reg = await workerReady(1000);
+	const shown = reg ? await reg.getNotifications() : [];
+	for (const n of shown) if (n.tag.endsWith(`:${conversation}`)) n.close();
+}
+
 async function forget(sub) {
 	await api.removePushSubscription(sub.endpoint).catch(() => {});
 	await sub.unsubscribe().catch(() => {});

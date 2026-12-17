@@ -31,7 +31,7 @@ export function notificationOptions(msg, quiet = false) {
 		renotify: !quiet,
 		silent: quiet,
 		icon: ICON,
-		badge: ICON,
+		// No badge: Android draws it as a white mask, and a full-colour icon becomes a square.
 		data: { url: msg.url },
 	};
 }
