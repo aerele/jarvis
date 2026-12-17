@@ -20,7 +20,10 @@ BOB = "push-bob@example.com"
 
 
 def _sub(tag: str) -> dict:
-	return {"endpoint": f"https://push.example.test/{tag}", "keys": {"p256dh": "P" * 87, "auth": "A" * 22}}
+	return {
+		"endpoint": f"https://fcm.googleapis.com/fcm/send/{tag}",
+		"keys": {"p256dh": "P" * 87, "auth": "A" * 22},
+	}
 
 
 class _PushError(Exception):
@@ -79,16 +82,29 @@ class TestPush(FrappeTestCase):
 			self.assertRaises(frappe.AuthenticationError, push.get_push_config)
 			self.assertRaises(frappe.AuthenticationError, push.subscribe, _sub("g"))
 
-	def test_http_endpoints_are_refused(self):
+	def test_only_browser_push_services_are_accepted(self):
+		# The server POSTs to the endpoint: anything else would let a user aim it anywhere.
 		with _as(ALICE):
-			bad = {**_sub("x"), "endpoint": "http://push.example.test/x"}
-			self.assertRaises(frappe.ValidationError, push.subscribe, bad)
+			for url in (
+				"http://fcm.googleapis.com/fcm/send/x",
+				"https://intranet.local/hook",
+				"https://fcm.googleapis.com:8443/fcm/send/x",
+				"https://evil.test/.push.apple.com",
+				"https://user:pw@fcm.googleapis.com/fcm/send/x",
+			):
+				self.assertRaises(frappe.ValidationError, push.subscribe, {**_sub("x"), "endpoint": url})
+			for url in (
+				"https://web.push.apple.com/QGuQ",
+				"https://updates.push.services.mozilla.com/wpush/v2/x",
+				"https://wns2-par02p.notify.windows.com/w/?token=x",
+			):
+				push.subscribe({**_sub("x"), "endpoint": url})
 
 	def test_send_respects_each_browsers_preferences(self):
 		with _as(ALICE):
 			push.subscribe(_sub("done-only"), notify_done=1, notify_decision=0)
 			push.subscribe(_sub("both"), notify_done=1, notify_decision=1)
-		push.send_push(ALICE, {"kind": "action:pending", "token": "t1", "summary": "Pay"})
+		push.send_push(ALICE, {"kind": "action:pending", "summary": "Pay"})
 		self.assertEqual([s["subscription_info"]["endpoint"] for s in self.sent], [_sub("both")["endpoint"]])
 		message = json.loads(self.sent[0]["data"])
 		self.assertEqual(message["body"], "Pay")
