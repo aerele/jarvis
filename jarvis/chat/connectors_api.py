@@ -1632,7 +1632,6 @@ def _connect_through_fleet(doc, client) -> dict:
 			"user": frappe.session.user,
 			"registration_mode": "fleet",
 			"resource": client.get("resource") or "",
-			"scope": client.get("scope") or "",
 		},
 	)
 	return {"ok": True, "url": confirm_url, "started_at": _utc_iso(now_datetime())}
@@ -2039,9 +2038,9 @@ def _finish_fleet_signin(record: dict, state: str, connection: str | None, error
 			raise frappe.ValidationError("This connector no longer signs in through Jarvis Fleet.")
 		previous = mcp_oauth_store.load_token(connector, record["user"])
 		previous_connection = previous.get("fleet_connection") if previous else ""
-		mcp_oauth_store.save_fleet_connection(
-			connector, record["user"], connection, record.get("resource") or "", record.get("scope") or ""
-		)
+		# No granted scopes are recorded: what the user ticked on Google's page is not
+		# known here, and a guess would let the scope gate trust scopes never granted.
+		mcp_oauth_store.save_fleet_connection(connector, record["user"], connection, record.get("resource") or "")
 		if previous_connection and previous_connection != connection:
 			mcp_oauth_store.release_fleet_connection_after_commit(previous_connection)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- GET request writes
