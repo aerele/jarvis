@@ -3477,6 +3477,16 @@ class TestFleetSignIn(_McpOauthTestCase):
 			("static", "saved-by-admin"),
 		)
 
+	def test_connect_keeps_the_switch_to_one_click_when_fleet_fails(self):
+		# The switch is committed before the Fleet call, so the lock is not held across it.
+		name = self._shared_gmail_without_an_app()
+		start = MagicMock(side_effect=Exception("Fleet timed out"))
+		with self._fleet(), patch.object(connectors_api.admin_client, "oauth_gateway_start_connect", start):
+			out = connectors_api.connect_oauth(name)
+		self.assertFalse(out["ok"])
+		frappe.db.rollback()
+		self.assertEqual(frappe.db.get_value(CLIENT_DT, name, "registration_mode"), "fleet")
+
 	def test_a_key_connector_cannot_be_swapped_to_one_click(self):
 		name = self._mk("Personal", "key-swap", owner=PLAIN_A, preset="Custom URL", base_url=MCP_BASE_URL)
 		frappe.set_user(PLAIN_A)
