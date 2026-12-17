@@ -77,6 +77,21 @@ describe("ConnectorDirectory coming soon", () => {
 		expect(cards(w).map((c) => c.find(".jv-card__title").text())).toEqual(["Linear"]);
 	});
 
+	it("keeps Connect on a Personal sign-in row that never signed in", () => {
+		const row = { preset: "GitHub", scope: "Personal", auth_method: "OAuth" };
+		const notSignedIn = mount(ConnectorDirectory, {
+			props: { catalog, installedRows: [row] },
+		});
+		expect(card(notSignedIn, "GitHub").text()).not.toContain("Connected");
+		expect(card(notSignedIn, "GitHub").find('button[data-label="Connect"]').exists()).toBe(
+			true
+		);
+		const signedIn = mount(ConnectorDirectory, {
+			props: { catalog, installedRows: [{ ...row, oauth_connected: true }] },
+		});
+		expect(card(signedIn, "GitHub").text()).toContain("Connected");
+	});
+
 	it("never shows Connected on a coming-soon card", () => {
 		const w = mount(ConnectorDirectory, {
 			props: { catalog, installedRows: [{ preset: "Linear", scope: "Personal" }] },

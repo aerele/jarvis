@@ -285,9 +285,19 @@ function onTabChange(tab) {
 	if (tab === "browse") load({ silent: true });
 }
 function openAddDialog(preset) {
+	const scope = isAdmin ? browseScope.value : "Personal";
+	// One row per app and scope (the server refuses a second): open the one already
+	// there, such as a Personal row with saved app details that never signed in.
+	const existing =
+		preset !== "Custom URL" &&
+		(scope === "Personal" ? mine.value : shared.value).find((row) => row.preset === preset);
+	if (existing) {
+		openEdit(existing);
+		return;
+	}
 	editingRow.value = null;
 	addPreset.value = preset;
-	addScope.value = isAdmin ? browseScope.value : "Personal";
+	addScope.value = scope;
 	addOpen.value = true;
 }
 function openAddCustomDialog() {

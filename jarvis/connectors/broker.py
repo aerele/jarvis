@@ -40,7 +40,17 @@ from collections.abc import Callable
 
 import frappe
 
-from jarvis.connectors import approval, mcp_client, mcp_wire, oauth, policy, refresh, ssrf
+from jarvis.connectors import (
+	approval,
+	mcp_client,
+	mcp_oauth_store,
+	mcp_wire,
+	oauth,
+	policy,
+	refresh,
+	scope_access,
+	ssrf,
+)
 from jarvis.connectors.limits import AtCapacityError, CircuitBreaker, ConcurrencyCap
 from jarvis.connectors.result_view import scrubbed_window
 from jarvis.connectors.secret_scrub import is_secret_key
@@ -85,6 +95,11 @@ CC_LIMIT = 4
 CC_TTL_S = int(TOTAL_TIMEOUT_S) + 20  # comfortably longer than one call
 
 NOT_READY_MESSAGE = "This connector needs to be tested in Settings before it can be used."
+# The user's sign-in did not grant a scope this action needs (scope_access).
+SCOPE_NOT_GRANTED_MESSAGE = (
+	"Your sign-in to this app does not allow this action. Sign in again in Settings > "
+	"Connectors and allow it, or ask your admin to choose a wider access level."
+)
 # The app wants a person to approve this exact call (Gmail: every send / reply /
 # forward). Only a card the person confirmed can give that approval
 # (``jarvis.connectors.approval``); nothing ran.
@@ -323,6 +338,17 @@ def _gate(row, action: str) -> None:
 		raise _BrokerError(*denied)
 
 
+def _scope_gate(row, action: str) -> None:
+	"""Refuse an action the current user's own sign-in did not grant a scope for.
+	Unknown coverage (no map, no recorded grant) is never a refusal: the vendor's
+	own ``insufficient_scope`` answer still applies."""
+	if not oauth.is_oauth(row):
+		return
+	granted = mcp_oauth_store.granted_scopes([row.name], frappe.session.user).get(row.name, "")
+	if scope_access.covers(row.get("preset"), action, granted) is False:
+		raise _BrokerError("scope_not_granted", SCOPE_NOT_GRANTED_MESSAGE)
+
+
 def _validate_args(row, action: str, args, schema_obj) -> None:
 	err = policy.argument_error(row, action, args, schema_obj)
 	if err:
@@ -507,6 +533,7 @@ def call(connector_key: str, action: str, args: dict | None = None, *, run_id: s
 		if not row.get("enabled"):
 			raise _BrokerError("connector_disabled", "This connector is turned off.")
 		_gate(row, action)
+		_scope_gate(row, action)
 		# Parsed once here: argument validation and the header mirrors both read it.
 		schema_obj = policy.input_schema(row, action)
 		_validate_args(row, action, args, schema_obj)
@@ -559,6 +586,7 @@ def precheck(connector_key: str, action: str, args: dict | None = None, *, run_i
 		if not has_passed_test(row):
 			raise _BrokerError("connector_not_ready", NOT_READY_MESSAGE)
 		_gate(row, action)
+		_scope_gate(row, action)
 		_validate_args(row, action, args, policy.input_schema(row, action))
 		return None
 	except _BrokerError as exc:

@@ -94,7 +94,16 @@ from frappe import _
 from frappe.utils import cint, get_datetime, get_system_timezone, get_url, now_datetime
 
 from jarvis import connector_catalogue
-from jarvis.connectors import action_rows, broker, catalog, mcp_oauth, mcp_oauth_store, mcp_wire, oauth
+from jarvis.connectors import (
+	action_rows,
+	broker,
+	catalog,
+	mcp_oauth,
+	mcp_oauth_store,
+	mcp_wire,
+	oauth,
+	scope_access,
+)
 from jarvis.permissions import has_jarvis_admin_access, require_jarvis_user
 
 CONNECTOR = "Jarvis Connector"
@@ -402,7 +411,24 @@ def _mcp_oauth_status(doc) -> dict:
 		# An admin registering by hand needs the exact callback to paste at the
 		# provider, so ship it with the row rather than making them find it.
 		status["oauth_redirect_uri"] = oauth_redirect_uri()
+	status.update(_access_status(doc.get("preset"), client.get("scope") or "", token))
 	return status
+
+
+def _access_status(preset: str, requested: str, token) -> dict:
+	"""The admin's access level for ``preset`` and whether this user's sign-in is
+	missing any scope it asks for (then they sign in again to get it). Empty for a
+	preset without levels."""
+	choices = scope_access.levels(preset)
+	if not choices:
+		return {}
+	granted = scope_access.normalize(token.get("granted_scopes") if token else "")
+	missing = bool(granted) and bool(scope_access.normalize(requested) - granted)
+	return {
+		"access_levels": [{"key": level.key, "label": level.label} for level in choices],
+		"access_level": scope_access.level_key(preset, requested),
+		"signin_missing_scopes": missing,
+	}
 
 
 def _oauth_status(doc) -> dict:
@@ -687,6 +713,7 @@ def persist_probe_result(doc, result, now, *, can_write: bool, background: bool 
 		)
 		_replace_allowed_actions(doc.name, merged)
 		wrote = True
+	scopes = _card_scopes(doc)
 	return {
 		"ok": True,
 		"tools": [
@@ -696,10 +723,26 @@ def persist_probe_result(doc, result, now, *, can_write: bool, background: bool 
 				"read_only": bool(m["read_only"]),
 				"destructive": bool(m["destructive"]),
 				"description": m["description"],
+				# False only when the sign-in is known not to cover it: the broker
+				# refuses such a call (scope_not_granted), so the card greys it out.
+				"granted": scope_access.covers(doc.preset, m["action"], scopes) is not False,
 			}
 			for m in merged
 		],
 	}, wrote
+
+
+def _card_scopes(doc) -> str:
+	"""The scopes the permissions card is checked against: what the vendor granted
+	the current user, or, before they sign in, what the row's level asks for. A
+	sign-in that recorded no grant stays blank (unknown), as the broker treats it."""
+	if not oauth.is_oauth(doc):
+		return ""
+	grants = mcp_oauth_store.granted_scopes([doc.name], frappe.session.user)
+	if doc.name in grants:
+		return grants[doc.name]
+	client = mcp_oauth_store.client_for(doc.name)
+	return (client.get("scope") or "") if client else ""
 
 
 # --------------------------------------------------------------------------- #
@@ -1638,14 +1681,7 @@ def set_oauth_client_credentials(name: str, client_id: str, client_secret: str =
 		frappe.throw(_("Enter the ID the provider gave you."))
 
 	doc = frappe.get_doc(CONNECTOR, name)
-	owns_personal = doc.scope == "Personal" and doc.owner == frappe.session.user
-	if not (owns_personal or has_jarvis_admin_access(frappe.session.user)):
-		frappe.throw(
-			_("Only a System Manager or Jarvis Admin may set up sign-in for a shared app."),
-			frappe.PermissionError,
-		)
-	if not doc.has_permission("write"):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+	_check_may_set_up_signin(doc)
 	if not doc.get("mcp_oauth_client") and oauth.is_oauth(doc) and _uses_discovery_engine(doc.preset):
 		# The same self-heal connect_oauth does: an OAuth row that never got a client
 		# is still configurable here rather than a dead end waiting on an admin. A
@@ -1670,6 +1706,39 @@ def set_oauth_client_credentials(name: str, client_id: str, client_secret: str =
 	client.save(ignore_permissions=True)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- GET request writes
 	return _connector_summary(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def set_oauth_access_level(name: str, level: str) -> dict:
+	"""Choose what the connector's sign-in asks the vendor for: one of the preset's
+	``scope_access`` levels. The same two gates as
+	:func:`set_oauth_client_credentials`. Existing sign-ins keep what they were
+	granted; each user gets the new level by signing in again, and until then only
+	the actions their own grant covers are shown or run."""
+	doc = frappe.get_doc(CONNECTOR, name)
+	_check_may_set_up_signin(doc)
+	choice = scope_access.level_by_key(doc.preset, (level or "").strip())
+	if choice is None:
+		frappe.throw(_("Choose one of this app's access levels."))
+	client = mcp_oauth_store.client_for(doc.name) if oauth.is_oauth(doc) else None
+	if client is None:
+		frappe.throw(_("Set up this app's sign-in first."))
+	frappe.db.set_value(mcp_oauth_store.CLIENT_DT, client.name, "scope", choice.scopes)
+	return _connector_summary(doc)
+
+
+def _check_may_set_up_signin(doc) -> None:
+	"""WHO may configure a sign-in (the admin tier, or the owner of a Personal row)
+	AND the row's own write permission. See :func:`set_oauth_client_credentials`."""
+	owns_personal = doc.scope == "Personal" and doc.owner == frappe.session.user
+	if not (owns_personal or has_jarvis_admin_access(frappe.session.user)):
+		frappe.throw(
+			_("Only a System Manager or Jarvis Admin may set up sign-in for a shared app."),
+			frappe.PermissionError,
+		)
+	if not doc.has_permission("write"):
+		frappe.throw(_("Not permitted."), frappe.PermissionError)
 
 
 def _park_generic_signin_failure(record: dict) -> None:
