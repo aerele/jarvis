@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import HolidayMark from "../components/HolidayMark.vue";
 import HolidayStage from "../components/HolidayStage.vue";
+import InstallButton from "../components/InstallButton.vue";
 import { holdActive } from "../maintenanceGate";
 import { agentName } from "@/branding";
 import { useRouter } from "vue-router";
@@ -376,6 +377,7 @@ onUnmounted(() => {
 			</svg>
 		</button>
 		<span class="jv-spacer" />
+		<InstallButton />
 		<!-- Same place as the native app: the bell lives on the new-chat header
 		     only. It is where you land when you come back to the app, which is
 		     exactly when you want to know what happened while you were gone. -->
