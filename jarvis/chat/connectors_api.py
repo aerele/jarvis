@@ -91,6 +91,7 @@ from zoneinfo import ZoneInfo
 
 import frappe
 from frappe import _
+from frappe.model.document import Document
 from frappe.utils import cint, get_datetime, get_system_timezone, get_url, now_datetime
 
 from jarvis import admin_client, connector_catalogue
@@ -409,11 +410,14 @@ def _mcp_oauth_status(doc) -> dict:
 	)
 	is_static = mode == "static"
 	# A static client with no app registered becomes a Fleet one on Connect
-	# (_current_client), so the dialog must offer one click for it now.
+	# (_current_client), so the dialog must offer one click for it now. Only for
+	# someone that Connect lets make the switch: a plain user of a Shared row sees
+	# the row as an admin left it.
 	upgradable = (
 		is_static
 		and not client_id
 		and connector_catalogue.fleet_oauth_for((doc.get("preset") or "").strip()) is not None
+		and _may_set_up_signin(doc)
 	)
 	fleet_live = fleet_live or upgradable
 	token = mcp_oauth_store.load_token(connector, frappe.session.user)
@@ -1604,18 +1608,37 @@ def _current_client(doc):
 	one when Fleet offers the app. A fleet client is never retired here, even when
 	Fleet's offer is missing: that can be a switched-off gateway or one bad sync, and
 	retiring would delete every user's sign-in. Only saving your own app's details
-	retires it (:func:`set_oauth_client_credentials`)."""
+	retires it (:func:`set_oauth_client_credentials`).
+
+	Choosing the row's sign-in app is set-up work, so only someone who may set up
+	sign-in does it (:func:`_may_set_up_signin`); a plain user of a Shared row gets the
+	client as it is. The switch runs under the registration lock that saving own-app
+	details takes too, and re-reads the client under it: details an admin saved a
+	moment ago are never deleted."""
 	client = mcp_oauth_store.client_for(doc.name)
-	preset = (doc.get("preset") or "").strip()
-	mode = (client.get("registration_mode") or "static") if client else ""
-	if mode == "static" and not (client.get("client_id") or "").strip():
-		fleet_meta = connector_catalogue.fleet_oauth_for(preset)
-		if fleet_meta is not None:
-			frappe.db.set_value(CONNECTOR, doc.name, "mcp_oauth_client", None, update_modified=False)
-			frappe.delete_doc(mcp_oauth_store.CLIENT_DT, client.name, ignore_permissions=True, force=True)
-			_seed_fleet_client(doc, fleet_meta)
-			return mcp_oauth_store.client_for(doc.name)
-	return client
+	if not _unconfigured_static(client):
+		return client
+	fleet_meta = connector_catalogue.fleet_oauth_for((doc.get("preset") or "").strip())
+	if fleet_meta is None or not _may_set_up_signin(doc):
+		return client
+	mcp_oauth_store.lock_registration_mode(doc.name)
+	# A locking read sees what another request committed while this one waited.
+	client = frappe.get_doc(mcp_oauth_store.CLIENT_DT, doc.name, for_update=True)
+	if not _unconfigured_static(client):
+		return client
+	frappe.db.set_value(CONNECTOR, doc.name, "mcp_oauth_client", None, update_modified=False)
+	frappe.delete_doc(mcp_oauth_store.CLIENT_DT, client.name, ignore_permissions=True, force=True)
+	_seed_fleet_client(doc, fleet_meta)
+	return mcp_oauth_store.client_for(doc.name)
+
+
+def _unconfigured_static(client) -> bool:
+	"""A bring-your-own-app client nobody has given an app's details yet."""
+	return (
+		client is not None
+		and (client.get("registration_mode") or "static") == "static"
+		and not (client.get("client_id") or "").strip()
+	)
 
 
 def _connect_through_fleet(doc, client) -> dict:
@@ -1914,14 +1937,26 @@ def _check_may_set_up_signin(doc) -> None:
 	"""The two gates on choosing a connector's sign-in app (see
 	:func:`set_oauth_client_credentials`): the admin tier or the owner of a Personal
 	row, AND the row's own write permission."""
-	owns_personal = doc.scope == "Personal" and doc.owner == frappe.session.user
-	if not (owns_personal or has_jarvis_admin_access(frappe.session.user)):
+	if not _may_choose_signin_app(doc):
 		frappe.throw(
 			_("Only a System Manager or Jarvis Admin may set up sign-in for a shared app."),
 			frappe.PermissionError,
 		)
 	if not doc.has_permission("write"):
 		frappe.throw(_("Not permitted."), frappe.PermissionError)
+
+
+def _may_set_up_signin(doc) -> bool:
+	""":func:`_check_may_set_up_signin` as a yes or no. ``doc`` may be a
+	``list_connectors`` row, which has neither ``owner`` nor permissions."""
+	if not isinstance(doc, Document):
+		doc = frappe.get_doc(CONNECTOR, doc["name"])
+	return _may_choose_signin_app(doc) and doc.has_permission("write")
+
+
+def _may_choose_signin_app(doc) -> bool:
+	owns_personal = doc.scope == "Personal" and doc.owner == frappe.session.user
+	return owns_personal or has_jarvis_admin_access(frappe.session.user)
 
 
 def _park_generic_signin_failure(record: dict) -> None:

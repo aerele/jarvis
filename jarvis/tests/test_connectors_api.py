@@ -3112,7 +3112,7 @@ class TestFleetSignIn(_McpOauthTestCase):
 		start = MagicMock(return_value={"confirm_url": "https://fleet.example/confirm?ticket=t"})
 		with self._fleet(), patch.object(connectors_api.admin_client, "oauth_gateway_start_connect", start):
 			out = connectors_api.connect_oauth(name)
-		return out, start.call_args.kwargs
+		return out, start.call_args.kwargs if start.called else None
 
 	def _fleet_callback(self, state, connection="conn-1", claim_error=None, scopes=None):
 		answer = {"connection": connection}
@@ -3391,6 +3391,41 @@ class TestFleetSignIn(_McpOauthTestCase):
 		with self._fleet(), self.assertRaises(frappe.PermissionError):
 			connectors_api.use_fleet_signin(name)
 		self.assertEqual(frappe.db.get_value(CLIENT_DT, name, "client_id"), "x")
+
+	def _shared_gmail_without_an_app(self):
+		# Added by an admin while Fleet was off: a bring-your-own-app row with no details.
+		frappe.set_user("Administrator")
+		with self._fleet(False), patch.object(connectors_api, "MCP_OAUTH_TRANSPORT", _ScriptedTransport({})):
+			name = connectors_api.add_connector(preset="Gmail", scope="Shared", auth_method="OAuth")["name"]
+		self._connectors.append(name)
+		self.assertEqual(frappe.db.get_value(CLIENT_DT, name, "registration_mode"), "static")
+		return name
+
+	def test_a_plain_users_connect_never_switches_a_shared_row_to_one_click(self):
+		name = self._shared_gmail_without_an_app()
+		frappe.set_user(PLAIN_A)
+		with self._fleet():
+			row = next(r for r in connectors_api.list_connectors()["shared"] if r["name"] == name)
+		self.assertFalse(row["fleet_signin"], "the dialog must not offer a switch Connect refuses")
+		out, start = self._connect(name)
+		self.assertEqual(out["error"]["code"], "oauth_not_configured")
+		self.assertIsNone(start, "nothing was sent to Fleet")
+		self.assertEqual(frappe.db.get_value(CLIENT_DT, name, "registration_mode"), "static")
+
+	def test_connect_never_deletes_app_details_saved_while_it_waited(self):
+		# The admin's save committed after Connect's first read: the switch must re-read
+		# under the lock and keep the details, not delete the client it first saw.
+		name = self._shared_gmail_without_an_app()
+		stale = mcp_oauth_store.client_for(name)
+		frappe.db.set_value(CLIENT_DT, name, "client_id", "saved-by-admin", update_modified=False)
+		real = mcp_oauth_store.client_for
+		reads = iter([stale])
+		with patch.object(mcp_oauth_store, "client_for", side_effect=lambda c: next(reads, None) or real(c)):
+			self._connect(name)
+		self.assertEqual(
+			frappe.db.get_value(CLIENT_DT, name, ["registration_mode", "client_id"]),
+			("static", "saved-by-admin"),
+		)
 
 	def test_a_key_connector_cannot_be_swapped_to_one_click(self):
 		name = self._mk("Personal", "key-swap", owner=PLAIN_A, preset="Custom URL", base_url=MCP_BASE_URL)
