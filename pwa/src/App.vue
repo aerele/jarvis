@@ -2,7 +2,6 @@
 import { onMounted, onUnmounted, inject, ref } from "vue";
 import { useRouter } from "vue-router";
 import AppDrawer from "./components/AppDrawer.vue";
-import BottomTabs from "./components/BottomTabs.vue";
 import UpdateBanner from "./components/UpdateBanner.vue";
 import AnnouncementBanner from "./components/AnnouncementBanner.vue";
 import UpdateNoticeGate from "./components/UpdateNoticeGate.vue";
@@ -188,10 +187,13 @@ onUnmounted(() => {
 				!holdActive
 			"
 		/>
-		<router-view v-slot="{ Component }">
-			<component :is="Component" />
+		<!-- Keyed by route name, so the screen fades in when you enter the app or move to
+		     another screen, but not when one chat swaps for another. -->
+		<router-view v-slot="{ Component, route }">
+			<div :key="route.name" class="jv-view">
+				<component :is="Component" />
+			</div>
 		</router-view>
-		<BottomTabs />
 		<AppDrawer />
 		<!-- Release-notice overlay: a hard block above the app for a signed-in
 		     user, until the control plane stops serving the notice. -->
