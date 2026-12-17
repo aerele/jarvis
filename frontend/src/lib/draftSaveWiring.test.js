@@ -50,7 +50,7 @@ test("an open panel on the same draft is kept, not rebuilt from the agent's prop
 	const fn = body("openDraftPanel");
 	const keep = fn.indexOf("if (openPanelFor(draftPanel.value, actionKey)) return false;");
 	assert.ok(keep > 0, "openDraftPanel keeps the open panel, stamp and all");
-	assert.ok(keep < fn.indexOf("buildDraftModel(a)"), "before any rebuild");
+	assert.ok(keep < fn.indexOf("buildDraftModel(withPatternFields(a))"), "before any rebuild");
 });
 
 test("the card's Confirm saves the open panel's values when it edits this draft", () => {

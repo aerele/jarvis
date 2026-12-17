@@ -17,6 +17,7 @@ import {
 	focusFirstMark,
 	prepareToolModel,
 	resolveDraftField,
+	PATTERN_FIELD,
 	settleCalculatedCells,
 } from "./toolDraftPanel";
 import { lineItemSummary } from "./actionSummary";
@@ -64,6 +65,36 @@ describe("resolveDraftField: fieldname first, never fuzzy", () => {
 			expect(m ? m.fieldname : null).toBe(want);
 			expect(never).not.toHaveBeenCalled();
 		});
+});
+
+describe("resolveDraftField: a Behavioural Learning field resolves by fieldname", () => {
+	// Sales Order: the section heading's label IS "Payment Terms", the Link is "Payment Terms Template".
+	const META = [
+		F("payment_terms_section", "Section Break", { label: "Payment Terms" }),
+		F("payment_terms_template", "Link", { label: "Payment Terms Template" }),
+	];
+	const byLabel = (label) => META.find((f) => f.label === label) || null;
+	it("an app-added pattern entry lands on its own field, not the heading with the same label", () => {
+		const entry = {
+			label: "Payment Terms",
+			fieldname: "payment_terms_template",
+			value: "Net 30",
+			[PATTERN_FIELD]: true,
+		};
+		expect(resolveDraftField(entry, META, byLabel, false).fieldname).toBe(
+			"payment_terms_template"
+		);
+	});
+	it("a model-written entry (no marker) still resolves by label", () => {
+		const entry = { label: "Payment Terms", fieldname: "payment_terms_template", value: "x" };
+		expect(resolveDraftField(entry, META, byLabel, false).fieldname).toBe(
+			"payment_terms_section"
+		);
+	});
+	it("a marked entry whose fieldname the form does not hold is left out", () => {
+		const entry = { label: "Payment Terms", fieldname: "nope", [PATTERN_FIELD]: true };
+		expect(resolveDraftField(entry, META, byLabel, false)).toBe(null);
+	});
 });
 
 // A create draft the host would build: two main fields, a three-row table.
