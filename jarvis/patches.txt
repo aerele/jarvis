@@ -92,11 +92,4 @@ jarvis.patches.v2_33_reset_intake_caps_stored_as_zero
 jarvis.patches.v2_34_chat_file_owner_fix
 jarvis.patches.v2_34_retire_chat_questions
 jarvis.patches.v2_36_remove_unserializable_pcal_rq_jobs
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> 3ef0b03 (chore(whatsapp): drop the template mapping patch)
 jarvis.patches.v2_37_retire_payment_calendar_v1
-=======
-jarvis.patches.v2_37_whatsapp_template_mapping
->>>>>>> 2e6cceb (feat(whatsapp): Send on WhatsApp picks the template and fills its values)
