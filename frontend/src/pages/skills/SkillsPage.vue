@@ -21,7 +21,9 @@
 				SKILL_VIEWS.includes(activeTab)
 					? 'skills'
 					: WIKI_VIEWS.includes(activeTab)
-					? 'wiki'
+					? personaliseAllowed
+						? 'wiki'
+						: 'skills'
 					: activeTab
 			"
 			@update:model-value="setTab"
@@ -46,22 +48,31 @@
 			/>
 			<Button
 				v-if="reviewAllowed"
-				label="Skill sharing"
+				:label="
+					shell.skillSharingCount
+						? `Skill sharing · ${shell.skillSharingCount}`
+						: 'Skill sharing'
+				"
 				:variant="activeTab === 'skill-requests' ? 'solid' : 'subtle'"
 				@click="setTab('skill-requests')"
 			/>
 		</div>
 		<div
-			v-if="personaliseAllowed && reviewAllowed && WIKI_VIEWS.includes(activeTab)"
+			v-if="reviewAllowed && WIKI_VIEWS.includes(activeTab)"
 			class="flex shrink-0 gap-2 px-5 pt-3"
 		>
 			<Button
+				v-if="personaliseAllowed"
 				label="Wiki pages"
 				:variant="activeTab === 'wiki' ? 'solid' : 'subtle'"
 				@click="setTab('wiki')"
 			/>
 			<Button
-				label="Wiki sharing"
+				:label="
+					shell.wikiSharingCount
+						? `Wiki sharing · ${shell.wikiSharingCount}`
+						: 'Wiki sharing'
+				"
 				:variant="activeTab === 'wiki-requests' ? 'solid' : 'subtle'"
 				@click="setTab('wiki-requests')"
 			/>
@@ -147,7 +158,6 @@ const socket = inject("$socket", null);
 const personaliseAllowed = ref(false);
 const analysisAllowed = ref(false);
 const reviewAllowed = ref(false);
-const learningPending = ref(0);
 // Raw caps probe result, seeded into <PersonaliseTab :caps> so its own
 // stt/admin-gate/unanswered-count render immediately instead of flashing their
 // all-false defaults until the tab's own loadCaps() resolves (DESIGN §6b).
@@ -209,8 +219,7 @@ function applyHash() {
 		router.replace({ hash: "#personalise", query: { ...route.query } });
 	} else if (h === "personalise" && personaliseAllowed.value) activeTab.value = "personalise";
 	else if (h === "wiki" && personaliseAllowed.value) activeTab.value = "wiki";
-	else if (h === "wiki-requests" && personaliseAllowed.value && reviewAllowed.value)
-		activeTab.value = "wiki-requests";
+	else if (h === "wiki-requests" && reviewAllowed.value) activeTab.value = "wiki-requests";
 	else if (h === "graph" && graph3dOn && personaliseAllowed.value) activeTab.value = "graph";
 	else {
 		activeTab.value = "skills";
@@ -230,7 +239,7 @@ function setTab(v) {
 	if (v === "admin" && !adminAllowed.value) return;
 	if (v === "skill-requests" && !reviewAllowed.value) return;
 	if ((v === "personalise" || v === "wiki") && !personaliseAllowed.value) return;
-	if (v === "wiki-requests" && !(personaliseAllowed.value && reviewAllowed.value)) return;
+	if (v === "wiki-requests" && !reviewAllowed.value) return;
 	if (v === "graph" && !(graph3dOn && personaliseAllowed.value)) return;
 	activeTab.value = v;
 	// The query rides along: a `{hash}` location resolves WITHOUT the current
@@ -248,14 +257,6 @@ watch(
 	}
 );
 
-// the sidebar's poll / review:pending refresh keeps this tab's count current too
-watch(
-	() => shell.reviewCount,
-	(n) => {
-		if (reviewAllowed.value) learningPending.value = n;
-	}
-);
-
 async function refreshBadge() {
 	// The Review badge is reviewer-gated server-side (`get_review_access` is the
 	// reviewer-set probe) - skip entirely for viewers who can't reach Review.
@@ -264,7 +265,6 @@ async function refreshBadge() {
 	// (learned patterns, wiki and skill promotions) for the sidebar Skills badge
 	// too, so a decision here clears both at once. Best-effort, never throws.
 	await shell.refreshReviewCount();
-	learningPending.value = shell.reviewCount;
 }
 
 // Realtime unanswered-count refresh (DESIGN.md §3/§6b: `personalise:question`

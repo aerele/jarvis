@@ -95,7 +95,7 @@
 									<td class="py-1.5">
 										{{
 											__(
-												'Waits in Review > Skill candidates. "Apply to skills" makes {0} follow it for everyone.',
+												'Waits in Behavioural learning > Skill candidates. "Apply to skills" makes {0} follow it for everyone.',
 												[brand.agentName]
 											)
 										}}
@@ -131,7 +131,7 @@
 						<li>
 							{{
 								__(
-									"Admins can see and turn off any auto-fill in Review > Auto-filling."
+									"Admins can see and turn off any auto-fill in Behavioural learning > Auto-filling."
 								)
 							}}
 						</li>
