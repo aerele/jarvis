@@ -1563,26 +1563,33 @@ def post_update_llm_creds(
 	base_url: str,
 	api_key: str,
 	auth_mode: str = "api_key",
+	idempotency_key: str | None = None,
 ) -> dict:
 	"""POST customer's new LLM creds to admin's /tenant/update-llm-creds.
 
 	``auth_mode`` defaults to ``"api_key"`` to keep existing call sites
 	source-compatible. Subscription-mode callers pass ``"subscription"`` and
 	pass the OAuth access token as ``api_key``.
+
+	``idempotency_key``: opaque, one per Apply attempt (the same key is reused only
+	when that attempt is retried after a lost response). Admin resolves a repeat of
+	the same key to the operation it already created instead of re-rendering the
+	config and restarting the container a second time. Omitted when None, exactly
+	as before, and an older admin ignores the extra field.
 	"""
 	# Ship the site's installed apps so admin persists them and the fleet-agent
 	# scopes the tenant's persona skill families (e.g. no hrms app -> no hrms-*).
-	return _post(
-		path=_m("api.tenant.update_llm_creds"),
-		body={
-			"provider": provider,
-			"model": model,
-			"base_url": base_url,
-			"api_key": api_key,
-			"auth_mode": auth_mode,
-			"installed_apps": frappe.get_installed_apps(),
-		},
-	)
+	body = {
+		"provider": provider,
+		"model": model,
+		"base_url": base_url,
+		"api_key": api_key,
+		"auth_mode": auth_mode,
+		"installed_apps": frappe.get_installed_apps(),
+	}
+	if idempotency_key:
+		body["idempotency_key"] = idempotency_key
+	return _post(path=_m("api.tenant.update_llm_creds"), body=body)
 
 
 def post_rotate_llm_secret(secret: str) -> dict:
