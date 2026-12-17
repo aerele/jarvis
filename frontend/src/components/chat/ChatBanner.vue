@@ -52,7 +52,7 @@ defineProps({
 	padding: 10px 12px;
 	border: 1px solid var(--border-2);
 	border-radius: 12px;
-	background: var(--surface);
+	background: var(--surface-1);
 }
 .jv-cb-icon {
 	flex: none;

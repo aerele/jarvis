@@ -24,6 +24,14 @@ describe("chat errors wiring (E1-E3)", () => {
 		expect(pane).toContain("<ReplyError");
 		expect(pane).not.toContain("text-ink-red-4");
 	});
+	// Break: the note above the box drifts wider than the box, or Send again drifts back to the far right.
+	it("the banner column is the composer column, and Send again follows its text", () => {
+		expect(src.match(/class="jv-composer-col"/g)).toHaveLength(2);
+		const stopped = src.slice(src.indexOf("data-stopped-note"), src.indexOf('data-act="send-again"'));
+		expect(stopped).not.toContain("jv-stopped-time");
+		const cancelled = src.slice(src.indexOf("data-cancelled-note"), src.indexOf('data-act="send-again"', src.indexOf("data-cancelled-note")));
+		expect(cancelled).not.toContain("msgTime");
+	});
 	// Break: the offline banner stops following the browser's events.
 	it("tracks online and offline events for the offline banner", () => {
 		expect(src).toContain('window.addEventListener("online", setOnline)');

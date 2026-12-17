@@ -576,10 +576,9 @@
 								>
 									<FeatherIcon name="clock" class="size-3.5" aria-hidden="true" />
 									<span>Your waiting message was cancelled.</span>
-									<span style="flex: 1"></span>
-									<span>{{ msgTime(m) }}</span>
 									<Button
 										v-if="canSendAgain(m)"
+										class="-ml-1"
 										size="sm"
 										variant="ghost"
 										:disabled="busy || retrying"
@@ -1458,9 +1457,9 @@
 						>
 							<FeatherIcon name="x-circle" class="jv-stopped-ico size-3.5" aria-hidden="true" />
 							<span class="jv-stopped-text">{{ boxViewByMsg[m.name].head.subline }}</span>
-							<span v-if="msgTime(m)" class="jv-stopped-time">{{ msgTime(m) }}</span>
 							<Button
 								v-if="canSendAgain(m)"
+								class="-ml-[5px]"
 								size="sm"
 								variant="ghost"
 								:disabled="busy || retrying"
@@ -1882,6 +1881,7 @@
 					border-top: none;
 				"
 			>
+				<div class="jv-composer-col">
 				<!-- ONE note above the reply box, never a stack (chat errors redesign E3). The winner is
 				     picked in lib/chatBanner.js: everything that stops the chat comes before every
 				     heads-up, and a specific cause before a generic one. The red alert icon marks a
@@ -2070,6 +2070,8 @@
 					:message="workersWarnNotice"
 				/>
 
+				</div>
+
 				<!-- Agents frame: "Updating the agent" while the agent catches up after a settings change. -->
 				<slot name="agent-sync-note" />
 				<!-- Agents frame: "Try asking" chips of a draft agent; a click sends the question. -->
@@ -2087,7 +2089,7 @@
 					:busy="busy"
 					can-end
 				/>
-				<div style="max-width: 840px; margin: 0 auto">
+				<div class="jv-composer-col">
 					<!-- DO NOT REMOVE `@submit="send()"`: the Send BUTTON's click is
 					     `emit('submit')` inside Composer, so this binding is the
 					     button's ONLY path to send(). (It is Composer's built-in
@@ -18243,6 +18245,11 @@ onUnmounted(() => {
 .jv-stopped-text {
 	min-width: 0;
 	overflow-wrap: anywhere;
+}
+/* The reply box column; the note above it shares its width and left edge. */
+.jv-composer-col {
+	max-width: 840px;
+	margin: 0 auto;
 }
 /* A cancelled waiting message: the same quiet row, under the thread's reply indent. */
 .jv-quiet-note {
