@@ -167,6 +167,25 @@ describe("AddConnectorDialog: your own app on a Fleet preset", () => {
 		expect(wrapper.text()).not.toContain("no app to register");
 	});
 
+	it("the one-click link works again after the dialog closed during the switch", async () => {
+		let settle;
+		api.useFleetSignin.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)));
+		const wrapper = await open({
+			connector: row({ fleet_signin: false, needs_static_client: 0 }),
+		});
+		await byLabel(wrapper, "Use one-click sign-in instead").trigger("click");
+		await wrapper.setProps({ modelValue: false });
+		await flushPromises();
+		await wrapper.setProps({ modelValue: true });
+		await flushPromises();
+		settle(row({ fleet_signin: false, needs_static_client: 0 }));
+		await flushPromises();
+		api.useFleetSignin.mockResolvedValue(row({ fleet_signin: true, needs_static_client: 0 }));
+		await byLabel(wrapper, "Use one-click sign-in instead").trigger("click");
+		await flushPromises();
+		expect(api.useFleetSignin).toHaveBeenCalledTimes(2);
+	});
+
 	it("a connected own-app row takes a Disconnect before one click", async () => {
 		const wrapper = await open({
 			connector: row({ fleet_signin: false, needs_static_client: 0, oauth_connected: 1 }),
