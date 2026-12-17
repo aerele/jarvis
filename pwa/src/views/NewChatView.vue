@@ -3,6 +3,8 @@ import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, 
 import HolidayMark from "../components/HolidayMark.vue";
 import HolidayStage from "../components/HolidayStage.vue";
 import InstallButton from "../components/InstallButton.vue";
+import TypeText from "../components/TypeText.vue";
+import { haptic } from "../lib/haptics";
 import { holdActive } from "../maintenanceGate";
 import { agentName } from "@/branding";
 import { useRouter } from "vue-router";
@@ -149,6 +151,7 @@ function autoGrow() {
 // user reviews (and can edit) before pressing send, which matters most for the
 // action-flavoured prompts.
 function useStarter(card) {
+	haptic("tap");
 	error.value = ""; // clear any stale send-failure banner before a fresh start
 	input.value = pickStarterPrompt(card);
 	nextTick(() => {
@@ -440,7 +443,7 @@ onUnmounted(() => {
 						words.heading
 					}}</span>
 				</template>
-				<template v-else>{{ words.heading }}</template>
+				<TypeText v-else :text="words.heading" />
 			</h1>
 			<p v-if="words.leadup" class="jv-leadup" data-hs="leadup" data-testid="welcome-leadup">
 				{{ words.leadup }}
@@ -612,7 +615,10 @@ onUnmounted(() => {
 					class="jv-send"
 					aria-label="Send"
 					:disabled="busy || uploading"
-					@click="send()"
+					@click="
+						haptic('tap');
+						send();
+					"
 				>
 					<span v-if="busy" class="jv-spinner is-light" />
 					<svg

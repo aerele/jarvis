@@ -10,6 +10,7 @@ import {
 import { denyOutcome } from "../lib/denyOutcome.js";
 import { keptCardMessage, settledReasonMessage } from "../lib/keptCard.js";
 import Sheet from "./Sheet.vue";
+import { haptic } from "../lib/haptics";
 import PendingCard from "./PendingCard.vue";
 import FailureReference from "./FailureReference.vue";
 import * as api from "../api";
@@ -126,6 +127,14 @@ const previewHtml = computed(() => {
 // the same RPC the desktop SPA's Discard button uses, behind a lightweight
 // native confirm so a mis-tap can't silently veto a write the user meant to
 // approve.
+// Feel the outcome of a decision, not the tap: approved, discarded, or failed.
+watch(state, (now, before) => {
+	if (before !== "busy") return;
+	if (now === "approved") haptic("success");
+	else if (now === "denied") haptic("tap");
+	else if (error.value) haptic("warn");
+});
+
 async function deny() {
 	if (state.value === "busy" || props.streaming) return;
 	const token = props.action?.token;

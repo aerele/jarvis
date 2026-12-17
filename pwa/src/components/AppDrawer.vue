@@ -95,7 +95,10 @@ function go(to) {
 				</div>
 
 				<button class="jv-drawer-new" @click="go('/c/new')">
-					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+					<svg viewBox="0 0 24 24" aria-hidden="true">
+						<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+						<path d="M18.4 2.6a2.1 2.1 0 1 1 3 3L12 15l-4 1 1-4z" />
+					</svg>
 					New chat
 				</button>
 
@@ -243,32 +246,34 @@ function go(to) {
 	background: var(--card2);
 }
 
-/* The drawer's one primary action. */
+/* The drawer's one primary action: a compact tinted pill, so it leads without
+   shouting. Auto width; 44px tall for the thumb. */
 .jv-drawer-new {
-	display: flex;
+	display: inline-flex;
 	align-items: center;
-	justify-content: center;
+	align-self: flex-start;
 	gap: 8px;
 	flex: none;
-	height: 48px;
-	margin: 8px 16px 8px;
+	min-height: 44px;
+	margin: 4px 16px 8px;
+	padding: 0 20px 0 16px;
 	border: 0;
-	border-radius: 12px;
-	background: var(--accent-solid);
-	color: var(--on-accent);
+	border-radius: 999px;
+	background: var(--accent-bg);
+	color: var(--accent);
 	font: inherit;
-	font-size: 16px;
+	font-size: 15px;
 	font-weight: 600;
 	cursor: pointer;
-	transition: opacity 150ms ease-out;
+	transition: background-color 150ms ease-out;
 }
 .jv-drawer-new:active {
-	opacity: 0.85;
+	background: var(--card3);
 }
 .jv-drawer-new svg {
-	width: 20px;
-	height: 20px;
-	stroke-width: 2.2;
+	width: 18px;
+	height: 18px;
+	stroke-width: 2;
 }
 
 .jv-drawer-nav {
