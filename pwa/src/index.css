@@ -152,6 +152,10 @@ body,
 html {
 	/* Without this the UA paints a light scrollbar/form chrome over a dark app. */
 	color-scheme: light dark;
+	/* No rubber-band on the page itself, and no double-tap zoom anywhere: touch-action
+	   on the root limits every element below it, not only the controls. */
+	overscroll-behavior: none;
+	touch-action: manipulation;
 }
 
 body {
@@ -238,9 +242,15 @@ select:focus {
    safe area (rather than each screen's bar) so anything stacked up there — the
    install strip, then the bar — clears the notch without double padding. */
 .jv-app {
+	/* Pinned to the visible viewport (App.vue runs lib/viewportFit.js on it): on iOS the
+	   keyboard shrinks the app instead of panning the page. Falls back to 100dvh. */
+	position: fixed;
+	left: 0;
+	right: 0;
+	top: var(--jv-vv-top, 0px);
+	height: var(--jv-vv-height, 100dvh);
 	display: flex;
 	flex-direction: column;
-	height: 100dvh;
 	overflow: hidden;
 	padding-top: env(safe-area-inset-top);
 }
@@ -296,6 +306,7 @@ select:focus {
 	flex: 1;
 	min-height: 0;
 	overflow-y: auto;
+	overscroll-behavior-y: contain;
 	-webkit-overflow-scrolling: touch;
 }
 
@@ -348,4 +359,15 @@ select:focus {
 .jv-mark svg {
 	width: 58%;
 	height: 58%;
+}
+
+/* iOS zooms into any focused text field under 16px and stays zoomed. On touch
+   screens no field may go under 16px, whatever its component sets. */
+@media (pointer: coarse) {
+	input:not([type="checkbox"], [type="radio"], [type="range"]),
+	textarea,
+	select,
+	[contenteditable="true"] {
+		font-size: max(16px, 1em) !important;
+	}
 }
