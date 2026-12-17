@@ -83,6 +83,8 @@ NOT_RENAMABLE = (
 	"Jarvis Physical Count",
 	"Jarvis User Preference",
 	"Jarvis Preference Suggestion",
+	"Jarvis WhatsApp Message",
+	"Jarvis WhatsApp Template",
 	"Jarvis Pattern Use",
 )
 

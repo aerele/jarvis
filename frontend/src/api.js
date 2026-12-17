@@ -1218,3 +1218,27 @@ export async function checkMessageDelivery(requestId) {
 		)
 	);
 }
+
+// --- WhatsApp (jarvis.whatsapp.api). Admin holds every Meta secret; these only start
+// the connection and show its state. All of them need System Manager. ---
+const WA = "jarvis.whatsapp.api.";
+export const whatsappStatus = () => call(WA + "get_status");
+export const whatsappConnect = () => call(WA + "connect");
+export const whatsappRetrySetup = (phoneNumberId) =>
+	call(WA + "retry_setup", { phone_number_id: phoneNumberId });
+export const whatsappDisconnect = (phoneNumberId) =>
+	call(WA + "disconnect", { phone_number_id: phoneNumberId });
+export const whatsappSetCountryCode = (code) => call(WA + "set_default_country_code", { code });
+export const whatsappRefreshTemplates = () => call(WA + "refresh_templates");
+export const whatsappCreateTemplate = (spec) =>
+	call(WA + "create_template", { spec: JSON.stringify(spec) });
+export const whatsappDeleteTemplate = (templateKey) =>
+	call(WA + "delete_template", { template_key: templateKey });
+export const whatsappSetTemplateMapping = ({ templateKey, useFor, fills }) =>
+	call(WA + "set_template_mapping", {
+		template_key: templateKey,
+		use_for: useFor,
+		fills: JSON.stringify(fills),
+	});
+export const whatsappSendTest = ({ template, language, params, to }) =>
+	call(WA + "send_test", { template, language, params: JSON.stringify(params), to });

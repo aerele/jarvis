@@ -803,6 +803,25 @@ _unrelated(
     """,
 )
 
+_unrelated(
+	"jarvis.whatsapp.api",
+	"WhatsApp settings, templates and document sends; System Manager or Jarvis Admin only, keyed by phone number, template or document, no conversation lookup.",
+	"""
+    connect
+    create_template
+    delete_template
+    disconnect
+    get_status
+    prepare_send
+    refresh_templates
+    retry_setup
+    send_document
+    send_test
+    set_default_country_code
+    set_template_mapping
+    """,
+)
+
 # Explicit, signature-bound invokers for conversation-directed paths.
 ENDPOINTS.update(
 	{
