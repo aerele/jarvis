@@ -16,7 +16,13 @@ MSG = "Jarvis Chat Message"
 CARDED = ("submit_doc", "send_email", "send_whatsapp", "run_import", "run_method")
 CALLS = {
 	"submit_doc": {"doctype": "ToDo", "name": "gh-none"},
-	"send_email": {"recipients": "nobody@example.com", "subject": "hi", "content": "body"},
+	"send_email": {
+		"recipients": "nobody@example.com",
+		"subject": "hi",
+		"content": "body",
+		"doctype": "User",
+		"name": "Administrator",
+	},
 	"send_whatsapp": {"doctype": "Sales Invoice", "name": "SINV-NONE"},
 	"run_import": {"doctype": "ToDo", "file_url": "/private/files/gh-none.csv"},
 	"run_method": {"method": "frappe.ping"},

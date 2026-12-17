@@ -5449,13 +5449,23 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# send would have returned. Otherwise the user drafts, reviews and confirms
 		# an email that dies on the click.
 		if tool == "send_email" and isinstance(args, dict):
-			from jarvis.tools.send_email import call_doctypes, require_outgoing_account
+			from jarvis.tools.send_email import (
+				call_doctypes,
+				require_linked_records,
+				require_outgoing_account,
+			)
 
 			try:
 				require_outgoing_account(call_doctypes(args))
 			except frappe.OutgoingEmailError as e:
 				frappe.clear_messages()
 				return _translate_write_error(e, _msglog_mark(), is_write=True)
+			# jarvis-tracker#6: the send needs the record it is about. Without one (or with
+			# one that does not exist) the confirmed send can only fail, so refuse now.
+			try:
+				require_linked_records(args)
+			except InvalidArgumentError as e:
+				return _preview_error(e)
 		if tool == "send_whatsapp" and isinstance(args, dict):
 			from jarvis.tools.send_whatsapp import prepare_park_args
 
