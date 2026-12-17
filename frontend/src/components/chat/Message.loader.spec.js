@@ -69,6 +69,28 @@ describe("Message loader row", () => {
 		expect(body.classes()).toContain("jv-reveal");
 	});
 
+	// Break: the sweep mask stays on the reply after it played (selection and hover look wrong),
+	// or an animation inside the reply ends the sweep early.
+	it("drops the reveal class when its own sweep ends, not on a child's animation", async () => {
+		vi.useFakeTimers();
+		const w = mount(Message, { props: { ...base, working: true, html: "" }, slots });
+		await w.setProps({ working: false, html: "<p>the whole answer</p><span class='kid'>x</span>" });
+		vi.advanceTimersByTime(300);
+		await nextTick();
+		const body = w.find(".jv-md-body");
+		const kid = body.find(".kid").element;
+		const childEnd = new Event("animationend", { bubbles: true });
+		childEnd.animationName = "jv-reveal-abc123";
+		kid.dispatchEvent(childEnd);
+		await nextTick();
+		expect(w.find(".jv-md-body").classes()).toContain("jv-reveal");
+		const ownEnd = new Event("animationend", { bubbles: true });
+		ownEnd.animationName = "jv-reveal-abc123";
+		body.element.dispatchEvent(ownEnd);
+		await nextTick();
+		expect(w.find(".jv-md-body").classes()).not.toContain("jv-reveal");
+	});
+
 	// Break: a step word is swapped before it was readable, or the old word is removed
 	// before the new one fades in (a slide or a gap instead of a cross-fade).
 	it("keeps each word 2s, drops the words in between, and overlaps old and new", async () => {
