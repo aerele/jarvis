@@ -2348,6 +2348,21 @@ class TestForgetRateAndPerUserOverride(DraftFillsCase):
 		# Only for that user: anyone else's changes are not counted.
 		self.assertFalse(draft_fills._user_changed_often(name, self.terms_a, self._user(3)))
 
+	def test_batched_counts_match_the_per_field_check(self):
+		name = self._weak()
+		for _n in range(draft_fills.USER_CHANGES_TO_SUGGEST):
+			self._use(name, "Changed")
+		self._use(name, "Kept")
+		self._use(name, "Changed", value="some other value")
+		for user in ("Administrator", self._user(3)):
+			uses = [(v, o, n) for _p, v, o, n in draft_fills._user_use_rows([name], user)]
+			for value, computed in ((self.terms_a, False), ("some other value", False), (self.terms_a, True)):
+				self.assertEqual(
+					draft_fills._changed_often(uses, value, computed),
+					draft_fills._user_changed_often(name, value, user, computed),
+					(user, value, computed),
+				)
+
 	def test_a_user_who_mostly_keeps_it_still_gets_it_filled(self):
 		name = self._weak()
 		for _n in range(draft_fills.USER_CHANGES_TO_SUGGEST):
@@ -2355,6 +2370,64 @@ class TestForgetRateAndPerUserOverride(DraftFillsCase):
 		for _n in range(draft_fills.USER_CHANGES_TO_SUGGEST + 1):
 			self._use(name, "Kept")
 		self.assertEqual(self._fills()["payment_terms_template"]["mode"], "auto")
+
+
+class TestBatchedItemDefaults(AllDoctypesCase):
+	"""``_read_item_default`` answers every item of a draft from one Item Default query."""
+
+	def _compute(self, **values):
+		values.setdefault("items", [{"item_code": "I1"}, {"item_code": "I2"}, {"item_code": "I3"}])
+		compute = draft_fills._Compute("Sales Invoice", values, "Administrator", None)
+		compute.company = "C"
+		compute._items = {"I1": "G1", "I2": "G1", "I3": None}
+		compute._item_brands = {"I1": "B1", "I2": None, "I3": "B1"}
+		return compute
+
+	def _row(self, parenttype, parent, **fields):
+		return frappe._dict(
+			{
+				"parenttype": parenttype,
+				"parent": parent,
+				"default_warehouse": None,
+				"selling_cost_center": None,
+			}
+			| fields
+		)
+
+	def test_one_query_for_every_item_and_field(self):
+		rows = [self._row("Item", "I1", selling_cost_center="CC1", default_warehouse="W1")]
+		compute = self._compute()
+		with mock.patch.object(frappe, "get_all", return_value=rows) as get_all:
+			for item in ("I1", "I2", "I3"):
+				for field in ("default_warehouse", "selling_cost_center"):
+					compute._read_item_default(item, field)
+		self.assertEqual(get_all.call_count, 1)
+
+	def test_item_then_item_group_then_brand(self):
+		rows = [
+			self._row("Item", "I1", selling_cost_center="CC-item", default_warehouse="W-item"),
+			self._row("Item Group", "G1", selling_cost_center="CC-group", default_warehouse="W-group"),
+			self._row("Brand", "B1", selling_cost_center="CC-brand", default_warehouse="W-brand"),
+		]
+		compute = self._compute()
+		with mock.patch.object(frappe, "get_all", return_value=rows):
+			self.assertEqual(compute._read_item_default("I1", "default_warehouse"), "W-item")
+			# I2 has no row of its own: its Item Group's comes before its (missing) Brand.
+			self.assertEqual(compute._read_item_default("I2", "default_warehouse"), "W-group")
+			# I3 has no Item Group: the Brand answers.
+			self.assertEqual(compute._read_item_default("I3", "selling_cost_center"), "CC-brand")
+
+	def test_an_empty_field_falls_through_to_the_next_level(self):
+		rows = [
+			self._row("Item", "I1", selling_cost_center=None),
+			self._row("Item Group", "G1", selling_cost_center="CC-group"),
+		]
+		with mock.patch.object(frappe, "get_all", return_value=rows):
+			self.assertEqual(self._compute()._read_item_default("I1", "selling_cost_center"), "CC-group")
+
+	def test_no_row_means_no_default(self):
+		with mock.patch.object(frappe, "get_all", return_value=[]):
+			self.assertIsNone(self._compute()._read_item_default("I1", "default_warehouse"))
 
 
 class TestHousekeepingKeepsParkedCards(DraftFillsCase):
