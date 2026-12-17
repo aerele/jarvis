@@ -10,7 +10,7 @@ import { store } from "../store";
 import { EFFORT, effortOffered, sendThinking } from "../lib/effort";
 import { prefs, setPrefs } from "../lib/prefs";
 import { feed } from "../lib/notifications";
-import { DEFAULT_STARTERS, normalizeStarters, starterTint } from "../lib/starters";
+import { DEFAULT_STARTERS, normalizeStarters } from "../lib/starters";
 import { pickStarterPrompt } from "../lib/fillComposer";
 import { enterSends } from "../lib/composerEnter";
 import Sheet from "../components/Sheet.vue";
@@ -457,20 +457,20 @@ onUnmounted(() => {
 			data-hs="cards"
 			@click.capture="stage.guardCardTap"
 		>
-			<div class="jv-starters-grid">
+			<!-- One scrolling row of suggested messages right above the composer. The chip
+			     shows the message itself: the short titles ("Look up") say too little. -->
+			<div class="jv-starters-row" role="group" aria-label="Suggested messages">
 				<button
 					v-for="(s, i) in starters"
 					:key="`${s.title}-${i}`"
 					type="button"
 					class="jv-starter"
-					:class="`jv-tint-${starterTint(i)}`"
+					:title="s.title"
 					@click="useStarter(s)"
 				>
-					<span class="jv-starter-k">{{ s.title }}</span>
-					<span class="jv-starter-p">{{ s.prompt }}</span>
+					{{ s.prompt }}
 				</button>
 			</div>
-			<p class="jv-starter-hint">Tap to start. You can edit before sending.</p>
 		</div>
 	</HolidayStage>
 
@@ -1232,66 +1232,47 @@ onUnmounted(() => {
 	}
 }
 
-/* Starter prompts on the empty new-chat screen (Move A). */
+/* Starter prompts on the empty new-chat screen: suggested-message chips in one
+   row above the composer, as in the Home Chat mockup. The row scrolls sideways
+   and is one line tall, so it stays on short (landscape) screens too. */
 .jv-starters {
 	width: 100%;
-	margin: 0 0 4px;
+	margin: 0 0 8px;
 }
-/* On a short (e.g. landscape) viewport, drop the grid rather than push the
-   composer off-screen - this view has no document scroll. */
-@media (max-height: 640px) {
-	.jv-starters {
-		display: none;
-	}
-}
-.jv-starters-grid {
-	display: grid;
-	grid-template-columns: 1fr;
+.jv-starters-row {
+	display: flex;
 	gap: 8px;
+	padding: 0 16px;
+	overflow-x: auto;
+	overscroll-behavior-x: contain;
+	scroll-padding: 0 16px;
+	scroll-snap-type: x proximity;
+	scrollbar-width: none;
 }
-@media (min-width: 420px) {
-	.jv-starters-grid {
-		grid-template-columns: 1fr 1fr;
-	}
+.jv-starters-row::-webkit-scrollbar {
+	display: none;
 }
 .jv-starter {
-	display: flex;
-	flex-direction: column;
-	gap: 3px;
-	text-align: left;
-	min-height: 44px;
-	padding: 10px 12px;
-	border: 1px solid var(--border);
-	border-radius: 12px;
-	background: var(--bg);
-	color: inherit;
+	flex: none;
+	/* Whole message where it fits; the next chip still peeks in, so the row reads as scrollable. */
+	max-width: calc(100vw - 64px);
+	height: 44px;
+	padding: 0 16px;
+	border: 1px solid var(--border2);
+	border-radius: 22px;
+	background: var(--card);
+	color: var(--ink9);
+	font: inherit;
+	font-size: 14px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	scroll-snap-align: start;
 	cursor: pointer;
+	transition: background-color 150ms ease-out, border-color 150ms ease-out;
 }
-.jv-starter-k {
-	font-size: 11px;
-	font-weight: 700;
-	text-transform: uppercase;
-	letter-spacing: 0.03em;
-}
-.jv-starter-p {
-	font-size: 13px;
-	line-height: 1.35;
-}
-/* Tint is a decorative background only; the label uses the inherited default
-   ink so its contrast passes AA on every tint, in both light and dark. */
-.jv-tint-a {
-	background: var(--green-bg);
-}
-.jv-tint-b {
-	background: var(--amber-bg);
-}
-.jv-tint-c {
-	background: var(--accent-bg);
-}
-.jv-starter-hint {
-	margin: 8px 2px 0;
-	font-size: 11px;
-	opacity: 0.6;
-	text-align: center;
+.jv-starter:active {
+	background: var(--card3);
+	border-color: var(--accent);
 }
 </style>
