@@ -54,13 +54,24 @@ describe("ConnectorDirectory coming soon", () => {
 		const w = mountIt();
 		const github = card(w, "GitHub");
 		const stripe = card(w, "Stripe");
-		expect(github.find(".badge").exists()).toBe(false);
+		// GitHub signs in with the customer's own OAuth app: setup first.
+		expect(github.find(".badge").text()).toBe("Setup required");
 		expect(stripe.find(".badge").text()).toBe("Setup required");
 		expect(github.attributes("aria-label")).toBeUndefined();
 		expect(github.classes()).not.toContain("is-disabled");
 		expect(connectButtons(w)).toHaveLength(2);
 		await github.find('button[data-label="Connect"]').trigger("click");
 		expect(w.emitted("add")).toEqual([["GitHub"]]);
+	});
+
+	it("drops Setup required once a visible row has its own app registered", () => {
+		const row = { preset: "GitHub", scope: "Shared", auth_method: "OAuth" };
+		const tagOf = (rows) =>
+			card(mount(ConnectorDirectory, { props: { catalog, installedRows: rows } }), "GitHub")
+				.text()
+				.includes("Setup required");
+		expect(tagOf([{ ...row, needs_static_client: true }])).toBe(true);
+		expect(tagOf([{ ...row, needs_static_client: false }])).toBe(false);
 	});
 
 	it("lists coming-soon cards after available ones", () => {
