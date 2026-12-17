@@ -2318,15 +2318,17 @@ def push_bench_heartbeat(heartbeat: dict) -> dict:
 	return _post(path=_m("api.tenant.ingest_bench_heartbeat"), body={"heartbeat": heartbeat})
 
 
-def report_foreign_session(count: int, last_seen_at: str) -> dict:
-	"""Tell admin how many plugin sessions this site never started (a restored copy
-	is probably using this site's agent). Count and time only, never a session key.
-	Raises AdminAuthError / AdminUnreachableError / AdminValidationError /
+def report_foreign_session(count: int, last_seen_at: str, *, instance_mismatch: bool = False) -> dict:
+	"""Tell admin how many plugin sessions this site never started. Count and time only,
+	never a session key. ``instance_mismatch`` (a known chat sent by a plugin pinned to
+	another site id) is the only flag that makes admin email ops. It is sent only when
+	True: an admin older than the flag rejects any extra key, so a weak report stays
+	accepted there. Raises AdminAuthError / AdminUnreachableError / AdminValidationError /
 	AdminRateLimitedError."""
-	return _post(
-		path=_m("api.tenant.ingest_foreign_session"),
-		body={"report": {"count": count, "last_seen_at": last_seen_at}},
-	)
+	report = {"count": count, "last_seen_at": last_seen_at}
+	if instance_mismatch:
+		report["instance_mismatch"] = True
+	return _post(path=_m("api.tenant.ingest_foreign_session"), body={"report": report})
 
 
 # Short timeout for the three feedback pushes below. Admin's ingest is a single
