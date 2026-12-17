@@ -105,6 +105,8 @@ class Warmup:
 			timeout=JOB_TIMEOUT_S,
 			job_id=f"jarvis-chat-warmup::{self.conversation}",
 			deduplicate=True,
+			# An agent thread is warmed in the request that inserts it: the job must see the row.
+			enqueue_after_commit=True,
 			conversation=self.conversation,
 			user=frappe.session.user,
 		)
@@ -127,7 +129,9 @@ class Warmup:
 
 		conv = self._conv()
 		with agent_session_pool.checkout(_gateway_url()) as sess:
-			key = conv.session_key or _ensure_session_key(user, sess=sess, profile=True)
+			key = conv.session_key or _ensure_session_key(
+				user, sess=sess, profile=True, user_agent=conv.user_agent or None
+			)
 			if not conv.session_key:
 				self._store_session_key(key)
 				conv.session_key = key
@@ -166,7 +170,6 @@ class Warmup:
 		return bool(
 			conv
 			and conv.status == "Active"
-			and not conv.user_agent
 			and not conv.file_box
 			and not frappe.db.exists("Jarvis Chat Message", {"conversation": self.conversation})
 		)
