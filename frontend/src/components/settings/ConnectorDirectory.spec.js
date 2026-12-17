@@ -89,6 +89,12 @@ describe("ConnectorDirectory coming soon", () => {
 		expect(github([{ ...row, oauth_connected: true }]).text()).toContain("Connected");
 	});
 
+	it("tags a preset Fleet signs in to as One click", () => {
+		const fleetCatalog = [{ ...catalog[1], name: "Gmail", fleet_oauth: true }];
+		const w = mount(ConnectorDirectory, { props: { catalog: fleetCatalog } });
+		expect(card(w, "Gmail").find(".badge").text()).toBe("One click");
+	});
+
 	it("lists coming-soon cards after available ones", () => {
 		const names = cards(mountIt()).map((c) => c.find(".jv-card__title").text());
 		expect(names).toEqual(["GitHub", "Stripe", "Linear"]);

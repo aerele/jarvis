@@ -271,6 +271,7 @@ _unrelated(
     set_oauth_client_credentials
     test_connector
     update_connector
+    use_fleet_signin
     """,
 )
 
