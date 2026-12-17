@@ -313,6 +313,7 @@
 										label="Connect"
 										iconRight="external-link"
 										class="shrink-0"
+										:disabled="switchingToFleet"
 										@click="beginSignIn"
 									/>
 								</div>
@@ -1661,7 +1662,8 @@ async function useOneClick() {
 		if (gen === sessionGen)
 			connectError.value = errMessage(e, "Could not switch to one-click sign-in.");
 	} finally {
-		if (gen === sessionGen) switchingToFleet.value = false;
+		// Not gated on `gen`: a closed or reopened dialog must not keep the link spinning.
+		switchingToFleet.value = false;
 	}
 }
 function copyRedirectUri() {
