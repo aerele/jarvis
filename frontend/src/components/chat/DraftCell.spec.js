@@ -62,7 +62,8 @@ describe("one editable value of a child row", () => {
 		]).toEqual(["date", "2026-01-02"]);
 		expect(picker(F("dt", "Datetime")).props("kind")).toBe("datetime");
 		expect(picker(F("t", "Time")).props("kind")).toBe("time");
-		expect(cell(F("n", "Currency"), row).find("input").attributes("type")).toBe("number");
+		// money is a text input that reads grouped at rest (DraftMoneyInput)
+		expect(cell(F("n", "Currency"), row).find("input.jv-money").exists()).toBe(true);
 		expect(cell(F("r", "Rating"), row).find("input").attributes("type")).toBe("number");
 	});
 
