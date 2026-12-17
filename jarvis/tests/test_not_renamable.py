@@ -72,6 +72,7 @@ NOT_RENAMABLE = (
 	"Jarvis Agent Model Choice",
 	"Jarvis Client Error",
 	"Jarvis Feedback Outbox",
+	"Jarvis Fleet Release",
 	"Jarvis Import Announcement",
 	"Jarvis Pattern Detector State",
 	"Jarvis Pattern Run",
