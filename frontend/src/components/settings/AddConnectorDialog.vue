@@ -1251,6 +1251,7 @@ watch(
 	(open) => {
 		if (!open) return;
 		sessionGen++; // invalidate any stale in-flight session from before this open
+		testing.value = false; // a stale test no longer owns the spinner
 		if (props.connector) resetForEdit(props.connector);
 		else resetForCreate();
 	}
@@ -1452,15 +1453,20 @@ function cancelSignIn() {
 }
 async function runOauthTest() {
 	if (!rowName.value) return;
+	// A result that lands after Cancel or a reopen belongs to another row: drop it,
+	// or a signed_out reply would sign out the row that is open now.
+	const gen = sessionGen;
 	testing.value = true;
 	try {
-		applyTestResult(await testConnector(rowName.value));
+		const res = await testConnector(rowName.value);
+		if (gen === sessionGen) applyTestResult(res);
 	} catch (e) {
+		if (gen !== sessionGen) return;
 		testState.status = "failed";
 		testState.tools = [];
 		testState.message = errMessage(e);
 	} finally {
-		testing.value = false;
+		if (gen === sessionGen) testing.value = false;
 	}
 }
 // No sign-in any more: no permissions to show and nothing to sign in again for.
