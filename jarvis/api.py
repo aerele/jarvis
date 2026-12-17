@@ -5876,6 +5876,9 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				# _run_covered_write so the two can never drift; the skill run's provenance is
 				# the armed skill docname (queryable as armed_by_skill). The slide/clear below
 				# is skill-only post-dispatch handling and stays in this branch.
+				from jarvis.chat import approve_run_progress
+
+				approve_run_progress.publish(conv, owner_user, tool, args, approve_run_progress.RUNNING)
 				try:
 					result = _run_covered_write(
 						tool,
@@ -5890,6 +5893,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 					# Roll back first: the clear commits, and must not keep what the
 					# failed write left half done.
 					frappe.db.rollback()
+					approve_run_progress.publish(conv, owner_user, tool, args, approve_run_progress.FAILED)
 					try:
 						_skill_autorun_clear(conv)
 					except Exception:
@@ -5901,6 +5905,13 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				# transcript) sees that the approved run also ended - not just that this
 				# one call failed - so it re-cards the next covered write instead of
 				# retrying it uncarded (agent legibility).
+				approve_run_progress.publish(
+					conv,
+					owner_user,
+					tool,
+					args,
+					approve_run_progress.DONE if result.get("ok") else approve_run_progress.FAILED,
+				)
 				if result.get("ok"):
 					_skill_autorun_slide(conv)
 				else:

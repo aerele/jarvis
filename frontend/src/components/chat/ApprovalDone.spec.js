@@ -5,7 +5,13 @@ vi.mock("frappe-ui", async () => await import("@/test/frappeUiStubs.js"));
 import { mount } from "@vue/test-utils";
 import ApprovalDone from "./ApprovalDone.vue";
 import ApprovalCard from "./ApprovalCard.vue";
-import { approvalViewOf, phasesOf, agoLabel } from "../../lib/approvalCardView.js";
+import {
+	approvalViewOf,
+	phasesOf,
+	agoLabel,
+	foldStepEvent,
+	stepViewOf,
+} from "../../lib/approvalCardView.js";
 
 const NOW = 1_700_000_000_000;
 const done = (props) => mount(ApprovalDone, { props: { now: NOW, at: NOW, ...props } });
@@ -92,4 +98,47 @@ describe("approval card after the click", () => {
 		const src = fs.readFileSync(path.resolve(__dirname, "ApprovalDone.vue"), "utf8");
 		expect(src).not.toMatch(/amber|blue|<Badge/i);
 	});
+	// Break: Approve all shows no step line, or "of N" when the card never said N, or the finished
+	// steps lose their ticks (the events from approve_run_progress fold into one view).
+	it("approve all progress: Step k of N, then a tick per finished step", () => {
+		let p = foldStepEvent(null, { k: 1, n: 3, label: "Create Task", state: "running" });
+		expect(stepViewOf(p).sub).toBe("Step 1 of 3: Create Task");
+		p = foldStepEvent(p, { k: 1, n: 3, label: "Create Task", state: "done" });
+		p = foldStepEvent(p, { k: 2, n: 3, label: "Update Task", state: "running" });
+		const v = stepViewOf(p);
+		expect(v.sub).toBe("Step 2 of 3: Update Task");
+		expect(v.ticks).toEqual(["Create Task"]);
+		const w = done({ state: "running", title: "Approved all 3 steps", sub: v.sub, ticks: v.ticks, footer: "Delete and cancel will still ask" });
+		expect(w.find("[data-approval-sub]").text()).toBe("Step 2 of 3: Update Task");
+		expect(w.findAll("[data-approval-ticks] li").map((x) => x.text())).toEqual(["Create Task"]);
+		expect(w.find("button").attributes("disabled")).toBeDefined();
+		const unknown = stepViewOf(foldStepEvent(null, { k: 2, n: 0, label: "Send an email", state: "running" }));
+		expect(unknown.sub).toBe("Step 2: Send an email");
+		expect(stepViewOf(foldStepEvent(foldStepEvent(null, { k: 1, n: 2, label: "Create Task", state: "failed" }), { k: 1, n: 2, label: "Create Task", state: "failed" })).failed.label).toBe("Create Task");
+	});
+
+	// Break: a card answered on the Board vanishes from the chat, or shows the wrong verdict, the
+	// wrong colour or no name.
+	it("answered on the Board: name, verdict and time", () => {
+		const ok = done({ state: "board", title: "Answered on the Approval Board", sub: "By Asha Rao", verdict: "approved", at: NOW - 180_000 });
+		expect(ok.find("h3").text()).toBe("Answered on the Approval Board");
+		expect(ok.find("[data-approval-sub]").text()).toBe("By Asha Rao");
+		expect(ok.find("[data-approval-verdict]").text()).toBe("Approved");
+		expect(ok.find(".ad-ok").exists()).toBe(true);
+		expect(ok.text()).toContain("3 min ago");
+		const no = done({ state: "board", title: "Answered on the Approval Board", sub: "By Asha Rao", verdict: "rejected" });
+		expect(no.find("[data-approval-verdict]").text()).toBe("Rejected");
+		expect(no.find(".ad-bad").exists()).toBe(true);
+		expect(no.find(".ad-ok").exists()).toBe(false);
+		expect(no.text()).toContain("just now");
+	});
+
+	// Break: ChatView stops listening for the run's step events or the Board records.
+	it("ChatView folds step events and draws Board records", () => {
+		const chat = fs.readFileSync(path.resolve(__dirname, "../../views/ChatView.vue"), "utf8");
+		expect(chat).toContain('p.kind === "approve_all:step"');
+		expect(chat).toContain("finishApproveRuns(p.conversation_id)");
+		expect(chat).toContain('v-for="rec in shownBoardAnswered"');
+	});
+
 });

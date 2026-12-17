@@ -1,7 +1,8 @@
 <script setup>
 // An approval card after the click (A6): the same shell as ApprovalCard, shrunk to its header and
 // one footer line, so the chat keeps a record. A finished card carries no badge.
-//   state  done | failed | cancelled | expired | running
+//   state  done | failed | cancelled | expired | running | board
+//   board  answered on the Approval Board: verdict "approved" | "rejected", the sub line is "By <name>"
 // The host owns every call: Try again and Cancel only emit.
 import { Button } from "frappe-ui";
 import { agoLabel } from "../../lib/approvalCardView.js";
@@ -22,6 +23,10 @@ const props = defineProps({
 	busy: { type: Boolean, default: false },
 	// running: the disabled button's words
 	runningLabel: { type: String, default: "Running…" },
+	// "Approve all": the labels of the steps that finished, one tick each under the header
+	ticks: { type: Array, default: () => [] },
+	// board: "approved" | "rejected"
+	verdict: { type: String, default: "approved" },
 });
 defineEmits(["retry", "cancel"]);
 </script>
@@ -32,6 +37,14 @@ defineEmits(["retry", "cancel"]);
 			<h3 class="ad-title">{{ title }}</h3>
 		</header>
 		<p v-if="sub" class="ad-sub" data-approval-sub>{{ sub }}</p>
+		<ul v-if="ticks.length" class="ad-ticks" data-approval-ticks>
+			<li v-for="(label, i) in ticks" :key="i" class="ad-tick">
+				<svg class="ad-ok" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+					<path d="M5 12.5l4.5 4.5L19 7.5" />
+				</svg>
+				<span>{{ label }}</span>
+			</li>
+		</ul>
 		<div class="ad-foot" data-approval-foot>
 			<template v-if="state === 'done'">
 				<svg class="ad-ok" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -40,6 +53,17 @@ defineEmits(["retry", "cancel"]);
 				<a v-if="result.href" :href="result.href" target="_blank" rel="noopener" class="ad-link">{{ result.label }}</a>
 				<span v-else-if="result.label">{{ result.label }}</span>
 				<span v-else>Done</span>
+				<span class="ad-time">{{ agoLabel(at, now) }}</span>
+			</template>
+			<template v-else-if="state === 'board'">
+				<svg v-if="verdict === 'rejected'" class="ad-bad" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+					<circle cx="12" cy="12" r="9" />
+					<path d="M9 9l6 6M15 9l-6 6" />
+				</svg>
+				<svg v-else class="ad-ok" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+					<path d="M5 12.5l4.5 4.5L19 7.5" />
+				</svg>
+				<span :class="verdict === 'rejected' ? 'ad-bad' : ''" data-approval-verdict>{{ verdict === "rejected" ? "Rejected" : "Approved" }}</span>
 				<span class="ad-time">{{ agoLabel(at, now) }}</span>
 			</template>
 			<template v-else-if="state === 'failed'">
@@ -107,6 +131,20 @@ defineEmits(["retry", "cancel"]);
 .ad-bad {
 	color: var(--red, #b42318);
 	flex: none;
+}
+.ad-ticks {
+	list-style: none;
+	margin: 0;
+	padding: 8px 14px 0;
+	display: grid;
+	gap: 4px;
+	font-size: 13px;
+	color: var(--text-2, #4a4a4f);
+}
+.ad-tick {
+	display: flex;
+	align-items: center;
+	gap: 6px;
 }
 .ad-link {
 	color: var(--cta, #171717);

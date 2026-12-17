@@ -1823,6 +1823,12 @@
 						:key="'settled-' + rec.token"
 						v-bind="settledApprovalProps(rec)"
 					/>
+					<!-- Cards the Approval Board answered while the chat was away: one line each. -->
+					<ApprovalDone
+						v-for="rec in shownBoardAnswered"
+						:key="'board-' + rec.token"
+						v-bind="boardAnsweredProps(rec)"
+					/>
 					<template v-for="(pa, pi) in visiblePendingActions" :key="pa.token">
 						<!-- A server draft card (a card with a draft and no risk) is the shared
 					     DraftCard; every other pending item keeps the card below. Create is
@@ -3902,7 +3908,12 @@ import DraftPreview from "@/components/doc/DraftPreview.vue";
 import SafetyConfirm from "@/components/chat/SafetyConfirm.vue";
 import ApprovalCard from "@/components/chat/ApprovalCard.vue";
 import ApprovalDone from "@/components/chat/ApprovalDone.vue";
-import { approvalViewOf } from "@/lib/approvalCardView";
+import {
+	approvalViewOf,
+	approveAllCount,
+	foldStepEvent,
+	stepViewOf,
+} from "@/lib/approvalCardView";
 import DraftReviewPanel from "@/components/chat/DraftReviewPanel.vue";
 import ActionError from "@/components/ActionError.vue";
 import Banner from "@/components/Banner.vue";
@@ -8408,7 +8419,7 @@ async function approveAndRunPending(pa) {
 	approveRunBusyToken.value = token;
 	inflightTokens.add(token);
 	try {
-		const r = await api.approveAndRun(token, view.conversation);
+		const r = await api.approveAndRun(token, view.conversation, approveAllCount(pendingCardOf(pa)));
 		if (!pendingActionIsCurrent(view)) return;
 		const out = confirmReplyOutcome(r, {
 			draft: isToolDraftItem(pa),
@@ -8606,10 +8617,67 @@ function settledFromConfirm(pa, r, out, approveAll) {
 		return;
 	}
 	const name = r && (r.name || (r.doc && r.doc.name) || "");
-	recordSettled(pa, "done", {
+	// Approve all: step 1 is done, the other steps run in the turn that follows; the record stays
+	// "running" (with a tick per finished step) until that turn ends (finishApproveRuns).
+	recordSettled(pa, approveAll ? "running" : "done", {
 		approveAll,
 		result: { label: name || "", href: (r && r.doc_url) || "" },
 	});
+}
+// "Approve all" progress, folded per approved card from the run's events; an event that lands
+// before its record exists is kept here and read when the record is drawn.
+const approveProgress = ref({});
+function onApproveStep(p) {
+	if (!p || !p.token) return;
+	approveProgress.value = {
+		...approveProgress.value,
+		[p.token]: foldStepEvent(approveProgress.value[p.token], p),
+	};
+}
+// The turn after an Approve all ended (run:end / run:error): the records still running are over.
+// A step that did not finish makes the record a failure; otherwise it is done.
+function finishApproveRuns(conversation) {
+	if (!settledApprovals.value.some((r) => r.state === "running" && r.conversation === conversation))
+		return;
+	settledApprovals.value = settledApprovals.value.map((r) => {
+		if (r.state !== "running" || r.conversation !== conversation) return r;
+		const failed = stepViewOf(approveProgress.value[r.token]).failed;
+		return failed
+			? { ...r, state: "failed", reason: `Stopped at: ${failed.label}`, at: Date.now() }
+			: { ...r, state: "done", at: Date.now() };
+	});
+}
+// Cards the Approval Board answered (server record, last hour): { token, verdict, by, at }.
+// `at` is fixed when the card is first seen so the relative time does not drift on each poll.
+const boardAnswered = ref([]);
+const shownBoardAnswered = computed(() =>
+	boardAnswered.value.filter((r) => r.conversation === currentId.value)
+);
+function applyBoardAnswered(conversation, rows) {
+	const seen = new Map(boardAnswered.value.map((r) => [r.token, r]));
+	const mine = (Array.isArray(rows) ? rows : [])
+		.filter((r) => r && r.token)
+		.map((r) => ({
+			token: r.token,
+			verdict: r.verdict === "rejected" ? "rejected" : "approved",
+			by: r.by || "",
+			conversation,
+			at: (seen.get(r.token) || {}).at || Date.now() - (Number(r.age_s) || 0) * 1000,
+		}));
+	boardAnswered.value = [
+		...boardAnswered.value.filter((r) => r.conversation !== conversation),
+		...mine,
+	];
+}
+function boardAnsweredProps(rec) {
+	return {
+		state: "board",
+		title: "Answered on the Approval Board",
+		sub: rec.by ? `By ${rec.by}` : "",
+		verdict: rec.verdict,
+		at: rec.at,
+		now: pendingNowMs.value,
+	};
 }
 function approvalViewFor(pa, card) {
 	return approvalViewOf(card || pendingCardOf(pa), {
@@ -8649,13 +8717,29 @@ function settledApprovalProps(rec) {
 	const view = approvalViewOf(rec.card, { tool: rec.tool, summary: rec.summary });
 	const ph = view.phases;
 	const base = { state: rec.state, at: rec.at, now: pendingNowMs.value };
+	const steps = stepViewOf(approveProgress.value[rec.token]);
+	if (rec.state === "running")
+		return {
+			...base,
+			title: ph.done,
+			sub: steps.sub,
+			ticks: steps.ticks,
+			footer: "Delete and cancel will still ask",
+			runningLabel: "Running…",
+		};
 	if (rec.state === "done")
-		return { ...base, title: ph.done, result: rec.result || { label: "", href: "" } };
+		return {
+			...base,
+			title: ph.done,
+			ticks: steps.ticks,
+			result: rec.result || { label: "", href: "" },
+		};
 	if (rec.state === "failed")
 		return {
 			...base,
 			title: `Couldn't ${ph.failed}`,
 			sub: rec.reason || "",
+			ticks: steps.ticks,
 			canRetry: false,
 			footer: "Ask Jarvis to try again.",
 		};
@@ -8962,6 +9046,7 @@ async function resyncPendingConfirmations(id, source) {
 	const view = captureChatView();
 	if (!id || id !== view.conversation) return;
 	let items = null;
+	let answered = [];
 	try {
 		const r = await api.listPendingConfirmations(view.conversation, source);
 		// ok:false is a transient store blip (the strict owner-index read). Keep
@@ -8970,10 +9055,12 @@ async function resyncPendingConfirmations(id, source) {
 		// hid every card the live push missed).
 		if (r && r.ok === false) return;
 		items = (r && r.data && r.data.pending) || [];
+		answered = (r && r.data && r.data.answered) || [];
 	} catch (e) {
 		return;
 	}
 	if (!chatViewIsCurrent(view)) return; // navigated away, or returned to the same id, while in flight
+	applyBoardAnswered(view.conversation, answered);
 	if (!Array.isArray(items)) return;
 	// A clean list is authoritative only for positively attested cards. Do not
 	// let an old/raw list item bypass the per-card enqueue gate or retain a
@@ -12528,6 +12615,12 @@ function onEvent(p) {
 		patchMacroRunRow(p, false); // live-advance the open run-history dashboard
 		return;
 	}
+	// An Approve all run's step (a covered write started, finished or failed): handled before the
+	// conversation guard, like the macro events, so a record kept off-screen still advances.
+	if (p.kind === "approve_all:step") {
+		onApproveStep(p);
+		return;
+	}
 	if (p.kind === "macro:done") {
 		if (p.conversation === currentId.value && macroRun.value) {
 			macroRun.value = { ...macroRun.value, status: p.status || "completed" };
@@ -12912,6 +13005,7 @@ function onEvent(p) {
 			// at pump_epoch E so ANY later lower-epoch straggler is blocked PERMANENTLY.
 			if (pumpFenceReject(p, true)) break;
 			pumpFenceAccept(p, true);
+			finishApproveRuns(p.conversation_id);
 			if (p.message_id)
 				finishedRun.value = {
 					msgId: p.message_id,
@@ -13164,6 +13258,7 @@ function onEvent(p) {
 			// pump_epoch E (blocks later lower-epoch stragglers).
 			if (pumpFenceReject(p, true)) break;
 			pumpFenceAccept(p, true);
+			finishApproveRuns(p.conversation_id);
 			// C2 self-heal (mirror run:end): a parked confirmation card rides an ERRORED
 			// terminal too (settlement/finalize enrich both), so drain it here as well —
 			// otherwise a card parked in a turn that then errors never auto-recovers

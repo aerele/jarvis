@@ -261,3 +261,33 @@ export function agoLabel(at, now = Date.now()) {
 	const h = Math.floor(m / 60);
 	return h < 24 ? `${h} h ago` : `${Math.floor(h / 24)} d ago`;
 }
+
+// ---- "Approve all" progress (A6) --------------------------------------------------------------
+// The run's events ({k, n, label, state}, jarvis/chat/approve_run_progress.py) fold into one
+// progress object per approved card: { n, steps: [{ label, state }] } with steps[k - 1] the k-th
+// step. The label is the server's fixed phrase, never the agent's own words.
+export function foldStepEvent(progress, ev) {
+	const k = Math.max(0, Number(ev && ev.k) || 0);
+	if (!k) return progress || { n: 0, steps: [] };
+	const steps = [...((progress && progress.steps) || [])];
+	steps[k - 1] = { label: String((ev && ev.label) || ""), state: String((ev && ev.state) || "running") };
+	return { n: Number(ev && ev.n) || (progress && progress.n) || 0, steps };
+}
+
+// What the card shows of that progress: `sub` is the step running now ("Step 2 of 4: Update
+// Sales Invoice"; "Step 2: ..." when the card did not say how many), `ticks` the labels of the
+// finished steps, `failed` the first step that did not finish.
+export function stepViewOf(progress) {
+	const raw = (progress && progress.steps) || [];
+	const steps = raw.filter(Boolean);
+	const n = (progress && progress.n) || 0;
+	const k = raw.length;
+	const running = k ? raw[k - 1] : null;
+	const of = n >= k && n > 0 ? ` of ${n}` : "";
+	return {
+		sub: running && running.state === "running" ? `Step ${k}${of}: ${running.label}` : "",
+		ticks: steps.filter((x) => x.state === "done").map((x) => x.label),
+		failed: steps.find((x) => x.state === "failed") || null,
+		count: k,
+	};
+}

@@ -19,6 +19,7 @@ import * as chatErrorCopy from "./chatErrorCopy.js";
 import * as actionSummary from "./actionSummary.js";
 import * as toolDraft from "./toolDraft.js";
 import * as toolDraftHost from "./toolDraftHost.js";
+import { approveAllCount } from "./approvalCardView.js";
 import { REPLY_ROWS, thrownError } from "./chatCardReplyCases.js";
 
 export const NOW_MS = 1_700_000_000_000;
@@ -189,6 +190,7 @@ function makeWorld({ kind, row, scenario }) {
 		...actionSummary,
 		...toolDraft,
 		...toolDraftHost,
+		approveAllCount,
 		pendingActions,
 		safetySettledTokens,
 		queuedTurn,

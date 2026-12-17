@@ -21,6 +21,7 @@
   "owner_user",
   "exec_user",
   "decided_by",
+  "answered_from",
   "skill_docname",
   "run_id",
   "agent_close_fences",
@@ -158,6 +159,12 @@
    "fieldname": "decided_by",
    "fieldtype": "Data",
    "label": "Decided By"
+  },
+  {
+   "description": "Where the answer was given when it was not the chat: \"board\" for the Approval Board. Stamped by confirm_tool / dismiss_tool after the decision; the chat reads it to keep a one-line record of the card.",
+   "fieldname": "answered_from",
+   "fieldtype": "Data",
+   "label": "Answered From"
   },
   {
    "fieldname": "skill_docname",
@@ -414,7 +421,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-01 12:00:00.000000",
+ "modified": "2026-12-17 12:00:00.000000",
  "module": "Jarvis",
  "name": "Jarvis Pending Action",
  "naming_rule": "Random",
