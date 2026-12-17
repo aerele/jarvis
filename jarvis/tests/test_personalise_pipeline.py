@@ -110,6 +110,34 @@ def _cleanup():
 	frappe.db.commit()
 
 
+# These tests cover the question-minting MECHANISM. Since Behavioural Learning
+# questions are off by default (DEFAULT_DAILY_CAP = 0: admins handle findings in
+# the Review tab instead), give this module the old per-user cap so the
+# mechanism is still exercised; the site's row is restored exactly afterwards.
+_cap_snapshot = None
+
+
+def setUpModule():
+	global _cap_snapshot
+	from jarvis.tests import _singles_snapshot
+
+	_cap_snapshot = _singles_snapshot.snapshot("Jarvis Settings", ("personalise_daily_question_cap",))
+	frappe.db.set_single_value("Jarvis Settings", "personalise_daily_question_cap", 5, update_modified=False)
+	frappe.db.commit()
+	# Learning questions are off while no screen shows them; this suite tests the
+	# minting itself (dedupe, cap, targets), so it turns them on for its run.
+	questions.LEARNING_QUESTIONS_SHOWN = True
+
+
+def tearDownModule():
+	from jarvis.tests import _singles_snapshot
+
+	questions.LEARNING_QUESTIONS_SHOWN = False
+	if _cap_snapshot is not None:
+		_singles_snapshot.restore("Jarvis Settings", _cap_snapshot)
+		frappe.db.commit()
+
+
 class _PipelineFixture(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):

@@ -17,9 +17,28 @@
 			v-if="personaliseAllowed || analysisAllowed || reviewAllowed || adminAllowed"
 			class="shrink-0"
 			:tabs="tabs"
-			:model-value="activeTab"
+			:model-value="SKILL_VIEWS.includes(activeTab) ? 'skills' : activeTab"
 			@update:model-value="setTab"
 		/>
+
+		<!-- Admins: one Skills tab with two views - the skills they can use, and every
+		     user's skills (hold / release / hand over / delete; the former Admin tab,
+		     #admin). Skill sharing requests are decided in Review. -->
+		<div
+			v-if="adminAllowed && SKILL_VIEWS.includes(activeTab)"
+			class="flex shrink-0 gap-2 px-5 pt-3"
+		>
+			<Button
+				label="Your skills"
+				:variant="activeTab === 'skills' ? 'solid' : 'subtle'"
+				@click="setTab('skills')"
+			/>
+			<Button
+				label="All users' skills"
+				:variant="activeTab === 'admin' ? 'solid' : 'subtle'"
+				@click="setTab('admin')"
+			/>
+		</div>
 
 		<SkillsList v-if="activeTab === 'skills'" class="min-h-0 flex-1" />
 		<AnalysisTab
@@ -66,6 +85,7 @@
 // "#learning" already gets for "#review".
 import { ref, computed, onMounted, onBeforeUnmount, watch, inject } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { Button } from "frappe-ui";
 import TabBar from "@/components/list/TabBar.vue";
 import SkillsList from "./SkillsList.vue";
 import AnalysisTab from "./AnalysisTab.vue";
@@ -101,6 +121,8 @@ const capsSeed = ref({});
 // below - no polling.
 const unansweredCount = ref(0);
 const activeTab = ref("skills");
+// The views that live inside the Skills tab (the tab strip highlights Skills for all).
+const SKILL_VIEWS = ["skills", "admin"];
 const adminAllowed = computed(() => analysisAllowed.value);
 // Knowledge Graph tab is behind the per-surface renderer flag (R10, default off);
 // flip via localStorage.wg3d = "on" until the 3D renderer soaks in prod.
@@ -109,20 +131,17 @@ const graph3dOn = renderer3dEnabled();
 const tabs = computed(() => {
 	const t = [{ label: "Skills", value: "skills" }];
 	if (personaliseAllowed.value) {
-		t.push({
-			label: "Personalise",
-			value: "personalise",
-			count: unansweredCount.value || null,
-		});
+		// No unanswered-questions badge: Personalise shows My Preferences plus org
+		// and reviewer questions; learning questions are no longer counted.
+		t.push({ label: "Personalise", value: "personalise" });
 		t.push({ label: "Wiki", value: "wiki" });
 		if (graph3dOn) t.push({ label: "Knowledge Graph", value: "graph" });
 	}
 	if (analysisAllowed.value) t.push({ label: "Analysis", value: "analysis" });
 	if (reviewAllowed.value)
 		t.push({ label: "Review", value: "review", count: learningPending.value || null });
-	// Other people's skills: the same people as Analysis (the Jarvis Admin and
-	// System Manager roles), so it rides the `analysis` flag.
-	if (adminAllowed.value) t.push({ label: "Admin", value: "admin" });
+	// Other people's skills (the former Admin tab) are a view inside Skills now: the
+	// "All users' skills" switch above the list, for the same admin roles.
 	return t;
 });
 
@@ -141,7 +160,11 @@ function applyHash() {
 	if (h === "review" && reviewAllowed.value) activeTab.value = "review";
 	else if (h === "analysis" && analysisAllowed.value) activeTab.value = "analysis";
 	else if (h === "admin" && adminAllowed.value) activeTab.value = "admin";
-	else if (h === "learning" && reviewAllowed.value) {
+	else if (h === "skill-requests" && reviewAllowed.value) {
+		// briefly lived under Skills; skill sharing requests are decided in Review
+		activeTab.value = "review";
+		router.replace({ hash: "#review", query: { ...route.query } });
+	} else if (h === "learning" && reviewAllowed.value) {
 		activeTab.value = "review";
 		router.replace({ hash: "#review", query: { ...route.query } });
 	} else if (h === "business" && personaliseAllowed.value) {

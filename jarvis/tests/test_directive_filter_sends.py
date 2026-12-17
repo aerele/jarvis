@@ -105,6 +105,11 @@ ALLOWED = {
 		"stream_agent_turn",
 	): "agent RPC (no directive parser, see above)",
 	(
+		"learning/chat_mining.py",
+		"_complete",
+		"stream_agent_turn",
+	): "agent RPC (no directive parser, see above); chat text inside <untrusted-data> fences",
+	(
 		"preflight.py",
 		"_drain_probe_stream._drain",
 		"stream_agent_turn",

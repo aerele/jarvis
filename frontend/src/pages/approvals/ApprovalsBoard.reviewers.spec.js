@@ -1652,5 +1652,7 @@ describe("frappe-ui Button accessible name (#756)", () => {
 		expect(unnamed.find("button").attributes("aria-label")).toBeUndefined();
 		named.unmount();
 		unnamed.unmount();
-	});
+		// It compiles the real frappe-ui Button on first import: about 2 s alone, but
+		// over the 5 s default when the whole suite runs in parallel.
+	}, 30000);
 });

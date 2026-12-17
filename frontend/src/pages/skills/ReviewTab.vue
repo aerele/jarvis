@@ -3,10 +3,7 @@
 		<LayoutHeader>
 			<template #left-header>
 				<Breadcrumbs
-					:items="[
-						{ label: 'Skills', route: { name: 'SkillsList' } },
-						{ label: 'Review' },
-					]"
+					:items="[{ label: 'Skills', route: { name: 'SkillsList' } }, { label: crumb }]"
 				/>
 			</template>
 			<template #right-header>
@@ -20,834 +17,75 @@
 			</template>
 		</LayoutHeader>
 
-		<!-- two panes at xl+ (left ~60% decision queue · right ~40% decided log);
-		     stacked below xl so nothing overlaps at laptop widths -->
 		<div class="min-h-0 flex-1 overflow-y-auto">
-			<div class="mx-auto grid w-full max-w-7xl grid-cols-1 gap-6 px-5 py-5 xl:grid-cols-5">
+			<div class="flex w-full flex-col gap-4 px-5 py-4">
 				<!-- ══════════════ LEFT · To review ══════════════ -->
-				<section class="flex min-w-0 flex-col gap-4 xl:col-span-3">
+				<section class="flex min-w-0 flex-col gap-4">
 					<!-- queue-type chips (Skills-area rework): additive, at the top of the
 					     LEFT pane, same Button chip idiom as the domain facets below. The
 					     accepted two-pane structure is otherwise untouched. The Promotions
 					     count is its Pending list total (seeded from the access probe). -->
 					<div class="flex flex-wrap items-center gap-2">
+						<!-- One inbox for every decision. `only` (unused by the Skills page now)
+						     shows a single queue without chips. -->
+						<template v-if="!only">
+							<Button
+								:label="
+									pendingCandidates
+										? `Skill candidates · ${pendingCandidates}`
+										: 'Skill candidates'
+								"
+								:variant="queueType === 'candidates' ? 'solid' : 'subtle'"
+								@click="setQueueType('candidates')"
+							/>
+							<Button
+								:label="
+									skillPromo.total
+										? `Skill sharing · ${skillPromo.total}`
+										: 'Skill sharing'
+								"
+								:variant="queueType === 'skillpromotions' ? 'solid' : 'subtle'"
+								@click="setQueueType('skillpromotions')"
+							/>
+							<Button
+								:label="
+									promo.total ? `Wiki sharing · ${promo.total}` : 'Wiki sharing'
+								"
+								:variant="queueType === 'promotions' ? 'solid' : 'subtle'"
+								@click="setQueueType('promotions')"
+							/>
+						</template>
+						<!-- Skill candidates' History, on the tab row (right side) so no empty
+						     row sits between the tabs and the table. -->
 						<Button
-							:label="
-								pendingCandidates
-									? `Skill candidates · ${pendingCandidates}`
-									: 'Skill candidates'
-							"
-							:variant="queueType === 'candidates' ? 'solid' : 'subtle'"
-							@click="setQueueType('candidates')"
+							v-if="queueType === 'candidates'"
+							class="ml-auto"
+							:label="candidatesHistory ? 'Back to candidates' : 'History'"
+							:icon-left="candidatesHistory ? 'arrow-left' : 'clock'"
+							variant="subtle"
+							@click="candidatesHistory = !candidatesHistory"
 						/>
-						<Button
-							:label="promo.total ? `Promotions · ${promo.total}` : 'Promotions'"
-							:variant="queueType === 'promotions' ? 'solid' : 'subtle'"
-							@click="setQueueType('promotions')"
-						/>
-						<Button
-							:label="
-								skillPromo.total
-									? `Skill promotions · ${skillPromo.total}`
-									: 'Skill promotions'
-							"
-							:variant="queueType === 'skillpromotions' ? 'solid' : 'subtle'"
-							@click="setQueueType('skillpromotions')"
-						/>
-						<!-- the one shared-skills push status for every queue (renders
-						     nothing while idle); always mounted, so progress and failure
-						     survive a queue switch -->
-						<SyncPill ref="syncPill" class="ml-auto" />
+					</div>
+					<!-- the one shared-skills push status for every queue (renders
+					     nothing while idle); always mounted, so progress and failure
+					     survive a queue switch. On its own line under the queue buttons. -->
+					<div class="flex empty:hidden">
+						<SyncPill ref="syncPill" />
 					</div>
 
-					<!-- ────────── Skill candidates (the existing board, unchanged) ────────── -->
+					<!-- ────────── Skill candidates: organisation-level findings only ────────── -->
 					<template v-if="queueType === 'candidates'">
-						<!-- Apply bar. Stays mounted while an apply is in flight (applyActive)
-					     even after the pending count hits 0, so its progress never unmounts
-					     mid-push (the push status pill itself sits in the chip row above). -->
-						<div
-							v-if="pendingApplyCount > 0 || applyActive"
-							class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-outline-gray-2 bg-surface-gray-1 p-4"
-						>
-							<div class="flex items-center gap-2">
-								<FeatherIcon name="upload-cloud" class="size-4 text-ink-gray-6" />
-								<span
-									v-if="pendingApplyCount > 0"
-									class="text-base text-ink-gray-8"
-								>
-									{{ pendingApplyCount }} approved change{{
-										pendingApplyCount === 1 ? "" : "s"
-									}}
-									pending
-								</span>
-								<span v-else class="text-base text-ink-gray-8"
-									>Applying learned skills</span
-								>
-								<!-- stale-but-still-pushed patterns leave the assistant on Apply (§6.5) -->
-								<span v-if="staleRemovalCount > 0" class="text-sm text-ink-gray-6">
-									· {{ staleRemovalCount }} stale pattern{{
-										staleRemovalCount === 1 ? "" : "s"
-									}}
-									will be removed
-								</span>
-							</div>
-							<Button
-								v-if="pendingApplyCount > 0"
-								variant="solid"
-								label="Apply learned skills"
-								iconLeft="upload-cloud"
-								:loading="applyActive"
-								@click="applyLearned"
-							/>
-						</div>
-
-						<!-- pane header: honest math up front - the tab badge counts surfaced
-					     proposals only, but queued rows are fully actionable here too, so
-					     both numbers are said out loud (site-wide, filter-independent) -->
-						<div class="flex flex-wrap items-center justify-between gap-2">
-							<div class="min-w-0">
-								<div class="text-base font-semibold text-ink-gray-9">
-									To review
-								</div>
-								<div class="text-sm text-ink-gray-5">
-									{{ toReviewCount }} to review · {{ queuedCount }} queued
-								</div>
-							</div>
-							<div class="flex flex-wrap items-center gap-2">
-								<FormControl
-									type="text"
-									class="w-48"
-									placeholder="Search patterns"
-									:modelValue="boardSearch"
-									@update:modelValue="(v) => (boardSearch = v)"
-								>
-									<template #prefix>
-										<FeatherIcon
-											name="search"
-											class="size-4 text-ink-gray-5"
-										/>
-									</template>
-								</FormControl>
-								<div class="w-36">
-									<FormControl
-										type="select"
-										:options="STATUS_OPTIONS"
-										:modelValue="boardStatus"
-										@update:modelValue="setBoardStatus"
-									/>
-								</div>
-							</div>
-						</div>
-
-						<div v-if="reviewActivity.total" class="text-sm text-ink-gray-5">
-							{{ reviewActivity.decided }} of {{ reviewActivity.total }} surfaced
-							proposals decided<template v-if="reviewActivity.last_by_name">
-								· last by {{ reviewActivity.last_by_name }}</template
-							>
-						</div>
-
-						<!-- domain facet chips (count-sorted by the server) -->
-						<div class="flex flex-wrap items-center gap-2">
-							<Button
-								label="All domains"
-								:variant="domain === '' ? 'solid' : 'subtle'"
-								@click="setDomain('')"
-							/>
-							<Button
-								v-for="f in facets"
-								:key="f.value"
-								:label="`${domainLabel(f.value)} · ${f.count}`"
-								:variant="domain === f.value ? 'solid' : 'subtle'"
-								@click="setDomain(f.value)"
-							/>
-						</div>
-
-						<!-- batch-approve bar (A-class only) -->
-						<div
-							v-if="boardStatus === 'Proposed' && selectedNames.length"
-							class="flex items-center justify-between gap-3 rounded-lg border border-outline-gray-2 bg-surface-gray-1 px-4 py-2"
-						>
-							<span class="text-sm text-ink-gray-7">
-								{{ selectedNames.length }} aggregate-safe pattern{{
-									selectedNames.length === 1 ? "" : "s"
-								}}
-								selected
-							</span>
-							<div class="flex items-center gap-2">
-								<Button
-									variant="ghost"
-									label="Clear"
-									@click="selected = new Set()"
-								/>
-								<Button
-									variant="solid"
-									theme="green"
-									label="Approve selected"
-									:loading="acting === '__batch__'"
-									@click="doBatchApprove"
-								/>
-							</div>
-						</div>
-
-						<!-- cards -->
-						<div v-if="board.loading && !board.rows.length" class="py-10 text-center">
-							<JvSpinner />
-						</div>
-						<div
-							v-else-if="!board.rows.length"
-							class="flex flex-col items-center gap-1 rounded-lg border border-dashed py-14 text-center"
-						>
-							<FeatherIcon name="inbox" class="size-7 text-ink-gray-5" />
-							<span class="mt-1 text-base font-medium text-ink-gray-8">{{
-								emptyTitle
-							}}</span>
-							<span class="text-p-base text-ink-gray-6">{{ emptyDescription }}</span>
-						</div>
-
-						<div v-else class="flex flex-col gap-3">
-							<!-- one group-level sensitivity note replaces the per-card banner
-						     wallpaper; the full role-specific text shows on expand -->
-							<div
-								v-if="hasActionableB"
-								class="flex items-start gap-2 rounded-lg border border-outline-amber-2 bg-surface-amber-1 px-3 py-2 text-sm text-ink-amber-3"
-							>
-								<FeatherIcon name="alert-triangle" class="size-4 shrink-0" />
-								<span>
-									Rows marked <b>B</b> contain exact text every chat user on this
-									site can read once approved - expand a row for its role
-									details.
-								</span>
-							</div>
-							<template v-for="group in rowGroups" :key="group.key">
-								<!-- queued divider: not-yet-surfaced Proposed rows ride the same
-							     fetch (surfaced=all, partitioned client-side) and keep full
-							     actions - no separate "Review them now" detour anymore -->
-								<div
-									v-if="group.key === 'queued'"
-									class="mt-1 flex items-center gap-2 text-sm text-ink-gray-5"
-								>
-									<span class="h-px flex-1 border-t"></span>
-									<span>Queued - surfaces after the next analysis run</span>
-									<span class="h-px flex-1 border-t"></span>
-								</div>
-
-								<div
-									v-for="row in group.rows"
-									:key="row.name"
-									class="rounded-lg border p-4"
-								>
-									<!-- badges row -->
-									<div class="flex flex-wrap items-center gap-1.5">
-										<Checkbox
-											v-if="
-												boardStatus === 'Proposed' &&
-												row.effective_sensitivity === 'A'
-											"
-											:modelValue="selected.has(row.name)"
-											@update:modelValue="() => toggleSelect(row)"
-										/>
-										<Badge
-											variant="subtle"
-											:theme="strengthTheme(row.strength_band)"
-											:label="row.strength_band || 'Low'"
-										/>
-										<Badge
-											variant="outline"
-											theme="gray"
-											:label="domainLabel(row.domain)"
-										/>
-										<Badge
-											v-if="row.company"
-											variant="outline"
-											theme="gray"
-											:label="row.company"
-										/>
-										<Badge
-											variant="subtle"
-											:theme="sensBadge(row).theme"
-											:label="sensBadge(row).label"
-										/>
-										<Badge
-											v-if="appliedSkill(row)"
-											variant="subtle"
-											theme="green"
-											:label="`Applied to skill: ${appliedSkill(row)}`"
-										/>
-										<Badge
-											v-else-if="isAcknowledged(row)"
-											variant="subtle"
-											theme="gray"
-											label="Acknowledged"
-										/>
-										<Badge
-											v-else-if="boardStatus !== 'Proposed'"
-											variant="subtle"
-											:theme="STATUS_THEME[row.status] || 'gray'"
-											:label="row.status"
-										/>
-										<!-- caveats -->
-										<Tooltip
-											v-if="row.has_overlap_warning"
-											:text="row.overlap_warning"
-										>
-											<Badge
-												variant="subtle"
-												theme="orange"
-												label="Overlaps a custom skill"
-											/>
-										</Tooltip>
-										<Tooltip
-											v-if="row.exceptions_cluster"
-											:text="row.exceptions_cluster"
-										>
-											<Badge
-												variant="subtle"
-												theme="blue"
-												label="Possible sub-rule"
-											/>
-										</Tooltip>
-										<Badge
-											v-if="row.not_applicable"
-											variant="subtle"
-											theme="gray"
-											label="Not applicable"
-										/>
-										<Badge
-											v-if="row.draft_edited"
-											variant="subtle"
-											theme="gray"
-											label="Edited"
-										/>
-										<!-- correction loop (§6.5): chat users flagged this default as wrong -->
-										<Tooltip
-											v-if="row.flags_count"
-											:text="`Chat users flagged this default as wrong ${
-												row.flags_count
-											} time${row.flags_count === 1 ? '' : 's'}.`"
-										>
-											<Badge
-												variant="subtle"
-												theme="red"
-												:label="`${row.flags_count} flag${
-													row.flags_count === 1 ? '' : 's'
-												}`"
-											/>
-										</Tooltip>
-									</div>
-
-									<!-- plain-English pattern sentence -->
-									<p class="mt-2.5 text-base text-ink-gray-9">
-										{{ row.pattern_statement }}
-									</p>
-
-									<!-- linked Personalise question (Skills-area rework): the reviewer
-								     decides with the human context - did the user answer the question
-								     this pattern raised, and what did they say. Enriched server-side
-								     (question_status / question_answer_excerpt), never a per-row fetch. -->
-									<div v-if="row.question_status" class="mt-2">
-										<div
-											class="flex items-center gap-1.5 text-sm text-ink-gray-6"
-										>
-											<FeatherIcon
-												name="message-circle"
-												class="size-3.5 shrink-0"
-											/>
-											<span>Asked the user · {{ row.question_status }}</span>
-										</div>
-										<div
-											v-if="row.question_answer_excerpt"
-											class="mt-1.5 rounded bg-surface-gray-1 px-3 py-2 text-sm italic text-ink-gray-7"
-										>
-											“{{ row.question_answer_excerpt }}”
-										</div>
-									</div>
-
-									<div
-										class="mt-1 flex flex-wrap items-center gap-x-2 text-sm text-ink-gray-5"
-									>
-										<span v-if="row.exception_n">
-											{{ row.exception_n }} known exception{{
-												row.exception_n === 1 ? "" : "s"
-											}}
-										</span>
-										<span v-if="row.approved_by"
-											>· Approved by {{ row.approved_by }}</span
-										>
-										<span v-else-if="row.reviewed_by"
-											>· Reviewed by {{ row.reviewed_by }}</span
-										>
-									</div>
-
-									<!-- Stale banner (§6.5): drift re-validation found the habit no longer
-								     holds. Never a silent edit: the SM re-approves (Approve) or rejects;
-								     a still-pushed row is removed from the assistant on the next Apply. -->
-									<div
-										v-if="row.status === 'Stale'"
-										class="mt-2.5 flex items-start gap-2 rounded-lg border border-outline-amber-2 bg-surface-amber-1 px-3 py-2 text-sm text-ink-amber-3"
-									>
-										<FeatherIcon
-											name="trending-down"
-											class="size-4 shrink-0"
-										/>
-										<span>
-											{{
-												row.stale_reason ||
-												"This pattern no longer holds in recent data."
-											}}
-											<template v-if="row.materialized_skill">
-												Still pushed to the assistant; it will be removed
-												on the next Apply unless re-approved.
-											</template>
-										</span>
-									</div>
-
-									<!-- B-class exact-text disclosure banner (plan §6.6): learned skill
-								     files are bench-global, so role scoping steers activation but is
-								     not a confidentiality boundary. -->
-									<!-- shown on the EXPANDED decidable card only: repeated verbatim on
-								     every collapsed B row it trains the exact banner blindness it
-								     warns about (a group-level note above the list covers the rest) -->
-									<Banner
-										v-if="
-											row.effective_sensitivity === 'B' &&
-											['Proposed', 'Stale', 'Snoozed'].includes(
-												row.status
-											) &&
-											expanded[row.name]
-										"
-										class="mt-2.5"
-										type="warning"
-										:message="disclosureText(bRoles(row))"
-									/>
-
-									<!-- drill-down toggle -->
-									<button
-										class="mt-2 flex items-center gap-1 text-sm text-ink-gray-6 hover:text-ink-gray-8"
-										@click="toggleExpand(row.name)"
-									>
-										<FeatherIcon
-											:name="
-												expanded[row.name]
-													? 'chevron-down'
-													: 'chevron-right'
-											"
-											class="size-3.5"
-										/>
-										Evidence &amp; details
-									</button>
-
-									<div v-if="expanded[row.name]" class="mt-3 border-t pt-3">
-										<div
-											v-if="expanded[row.name] === 'loading'"
-											class="py-4 text-center"
-										>
-											<JvSpinner />
-										</div>
-										<template v-else>
-											<div
-												v-if="expanded[row.name].frozen_evidence_label"
-												class="mb-3 rounded border border-outline-gray-2 bg-surface-gray-1 px-3 py-2 text-sm text-ink-gray-6"
-											>
-												{{ expanded[row.name].frozen_evidence_label }}
-											</div>
-
-											<!-- note-sourced insights have no table statistics; the zero
-										     grid reads as "no basis" when the basis is a voice note -->
-											<div
-												v-if="
-													expanded[row.name].detector_id ===
-													'voice-context'
-												"
-												class="text-sm text-ink-gray-6"
-											>
-												From spoken or written business notes - table
-												statistics don't apply to this kind of insight.
-											</div>
-											<!-- raw stats -->
-											<div
-												v-else
-												class="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm sm:grid-cols-3"
-											>
-												<div>
-													<span class="text-ink-gray-5">Confidence</span>
-													<span class="ml-1.5 text-ink-gray-8">{{
-														pct(expanded[row.name].confidence_pct)
-													}}</span>
-												</div>
-												<div>
-													<span class="text-ink-gray-5">Support</span>
-													<span class="ml-1.5 text-ink-gray-8"
-														>{{
-															expanded[row.name].support_n
-														}}
-														units</span
-													>
-												</div>
-												<div>
-													<span class="text-ink-gray-5">Rows</span>
-													<span class="ml-1.5 text-ink-gray-8">{{
-														expanded[row.name].n_rows
-													}}</span>
-												</div>
-												<div>
-													<span class="text-ink-gray-5">Wilson low</span>
-													<span class="ml-1.5 text-ink-gray-8">{{
-														pct(mul100(expanded[row.name].wilson_low))
-													}}</span>
-												</div>
-												<div>
-													<span class="text-ink-gray-5"
-														>Gap vs base</span
-													>
-													<span class="ml-1.5 text-ink-gray-8">{{
-														pct(mul100(expanded[row.name].gap))
-													}}</span>
-												</div>
-												<div>
-													<span class="text-ink-gray-5">Exceptions</span>
-													<span class="ml-1.5 text-ink-gray-8">{{
-														expanded[row.name].exception_n
-													}}</span>
-												</div>
-												<div v-if="expanded[row.name].last_validated_at">
-													<span class="text-ink-gray-5"
-														>Last validated</span
-													>
-													<Tooltip
-														:text="
-															exactDate(
-																expanded[row.name]
-																	.last_validated_at
-															)
-														"
-													>
-														<span class="ml-1.5 text-ink-gray-8">{{
-															timeAgo(
-																expanded[row.name]
-																	.last_validated_at
-															)
-														}}</span>
-													</Tooltip>
-												</div>
-											</div>
-
-											<!-- role chips -->
-											<div
-												v-if="(expanded[row.name].roles || []).length"
-												class="mt-3 flex flex-wrap items-center gap-1.5"
-											>
-												<span class="text-sm text-ink-gray-5">Roles:</span>
-												<Badge
-													v-for="r in expanded[row.name].roles"
-													:key="r"
-													variant="outline"
-													theme="gray"
-													:label="r"
-												/>
-											</div>
-
-											<!-- compiled bullet preview -->
-											<div
-												v-if="expanded[row.name].compiled_preview"
-												class="mt-3"
-											>
-												<div class="mb-1 text-sm text-ink-gray-5">
-													{{
-														row.effective_sensitivity === "A"
-															? "Compiled rule"
-															: "Suggested instruction"
-													}}
-												</div>
-												<pre
-													class="overflow-x-auto whitespace-pre-wrap rounded border bg-surface-gray-1 px-3 py-2 text-sm text-ink-gray-8"
-													>{{ expanded[row.name].compiled_preview }}</pre
-												>
-											</div>
-
-											<!-- known exceptions (SM may see named parties) + Desk links -->
-											<div
-												v-if="(expanded[row.name].exceptions || []).length"
-												class="mt-3"
-											>
-												<div class="mb-1 text-sm text-ink-gray-5">
-													Known exceptions
-												</div>
-												<div class="flex flex-wrap gap-1.5">
-													<a
-														v-for="(ex, i) in expanded[row.name]
-															.exceptions"
-														:key="i"
-														:href="exDeskUrl(ex)"
-														:target="
-															exDeskUrl(ex) ? '_blank' : undefined
-														"
-														rel="noopener"
-														class="inline-flex items-center gap-1 rounded bg-surface-gray-2 px-2 py-0.5 text-sm text-ink-gray-8"
-														:class="
-															exDeskUrl(ex)
-																? 'hover:bg-surface-gray-3'
-																: 'cursor-default'
-														"
-													>
-														{{ exLabel(ex) }}
-														<FeatherIcon
-															v-if="exDeskUrl(ex)"
-															name="external-link"
-															class="size-3 text-ink-gray-5"
-														/>
-													</a>
-												</div>
-											</div>
-
-											<!-- Desk links: runs + materialized skill -->
-											<div
-												class="mt-3 flex flex-wrap items-center gap-3 text-sm"
-											>
-												<a
-													v-if="expanded[row.name].last_seen_run"
-													:href="
-														deskUrl(
-															'Jarvis Pattern Run',
-															expanded[row.name].last_seen_run
-														)
-													"
-													target="_blank"
-													rel="noopener"
-													class="inline-flex items-center gap-1 text-ink-gray-7 hover:underline"
-												>
-													<FeatherIcon
-														name="activity"
-														class="size-3.5"
-													/>
-													Run {{ expanded[row.name].last_seen_run }}
-												</a>
-												<a
-													v-if="expanded[row.name].materialized_skill"
-													:href="
-														deskUrl(
-															'Jarvis Custom Skill',
-															expanded[row.name].materialized_skill
-														)
-													"
-													target="_blank"
-													rel="noopener"
-													class="inline-flex items-center gap-1 text-ink-gray-7 hover:underline"
-												>
-													<FeatherIcon name="zap" class="size-3.5" />
-													{{ expanded[row.name].materialized_skill }}
-												</a>
-												<span class="text-ink-gray-4">{{ row.name }}</span>
-											</div>
-										</template>
-									</div>
-
-									<!-- actions -->
-									<div
-										class="mt-3 flex flex-wrap items-center gap-2 border-t pt-3"
-									>
-										<template
-											v-if="
-												row.status === 'Proposed' || row.status === 'Stale'
-											"
-										>
-											<!-- A-class: approvable + compiled + pushed -->
-											<template v-if="row.effective_sensitivity === 'A'">
-												<Button
-													variant="solid"
-													theme="green"
-													label="Approve"
-													:loading="acting === row.name"
-													:disabled="!!acting"
-													@click="doApprove(row)"
-												/>
-												<!-- direct skill edit (Skills-area rework): once the learned
-											     skill exists, edit it directly (SkillDetail); before that,
-											     Edit-and-approve tweaks the compiled draft as today. -->
-												<Button
-													v-if="row.materialized_skill"
-													variant="subtle"
-													label="Edit skill…"
-													iconLeft="edit-3"
-													:disabled="!!acting"
-													@click="editSkill(row)"
-												/>
-												<Button
-													v-else
-													variant="subtle"
-													label="Edit &amp; approve"
-													:disabled="!!acting"
-													@click="openEdit(row)"
-												/>
-												<Dropdown
-													v-if="row.status === 'Proposed'"
-													:options="snoozeOptions(row)"
-												>
-													<Button
-														variant="subtle"
-														label="Snooze"
-														iconRight="chevron-down"
-														:disabled="!!acting"
-													/>
-												</Dropdown>
-												<Button
-													variant="subtle"
-													theme="red"
-													label="Reject"
-													:disabled="!!acting"
-													@click="openReject(row)"
-												/>
-												<Button
-													v-if="row.question_status"
-													variant="subtle"
-													label="Ask the user"
-													iconLeft="help-circle"
-													:disabled="!!acting"
-													@click="openAsk(row.name)"
-												/>
-												<Button
-													variant="ghost"
-													label="Go to chat"
-													iconLeft="message-circle"
-													:disabled="!!acting"
-													@click="goToChat('pattern', row.name, row)"
-												/>
-											</template>
-											<!-- B/C: insight-only in Phase 1 (never compiled/pushed), so
-										     Acknowledge (records reviewed) replaces Approve. "Apply to
-										     skill…" (D5) folds the insight into an org custom skill via
-										     an LLM-drafted, SM-confirmed update instead. -->
-											<template v-else>
-												<Button
-													variant="subtle"
-													label="Acknowledge (insight only)"
-													:loading="acting === row.name"
-													:disabled="!!acting"
-													@click="doAcknowledge(row)"
-												/>
-												<Button
-													variant="subtle"
-													label="Apply to skill…"
-													:disabled="!!acting"
-													@click="openInsightApply(row)"
-												/>
-												<Dropdown
-													v-if="row.status === 'Proposed'"
-													:options="snoozeOptions(row)"
-												>
-													<Button
-														variant="subtle"
-														label="Snooze"
-														iconRight="chevron-down"
-														:disabled="!!acting"
-													/>
-												</Dropdown>
-												<Button
-													variant="subtle"
-													theme="red"
-													label="Reject"
-													:disabled="!!acting"
-													@click="openReject(row)"
-												/>
-												<Button
-													v-if="row.question_status"
-													variant="subtle"
-													label="Ask the user"
-													iconLeft="help-circle"
-													:disabled="!!acting"
-													@click="openAsk(row.name)"
-												/>
-												<Button
-													variant="ghost"
-													label="Go to chat"
-													iconLeft="message-circle"
-													:disabled="!!acting"
-													@click="goToChat('pattern', row.name, row)"
-												/>
-												<span class="text-sm text-ink-gray-5">
-													Insight only in Phase 1: recorded as reviewed,
-													not pushed to the assistant.
-												</span>
-											</template>
-										</template>
-										<template v-else-if="row.status === 'Approved'">
-											<Button
-												variant="subtle"
-												label="Un-approve"
-												:loading="acting === row.name"
-												:disabled="!!acting"
-												@click="doUnapprove(row)"
-											/>
-											<span
-												v-if="row.effective_sensitivity !== 'A'"
-												class="text-sm text-ink-gray-5"
-											>
-												Approved but insight-only: not pushed to the
-												assistant.
-											</span>
-										</template>
-										<template v-else-if="row.status === 'Rejected'">
-											<span
-												v-if="isAcknowledged(row)"
-												class="text-sm text-ink-gray-5"
-											>
-												Acknowledged as insight: reviewed, not pushed.
-											</span>
-											<Button
-												variant="subtle"
-												label="Restore"
-												:loading="acting === row.name"
-												:disabled="!!acting"
-												@click="doRestore(row)"
-											/>
-										</template>
-										<span v-else class="text-sm text-ink-gray-5"
-											>No actions available.</span
-										>
-									</div>
-								</div>
-							</template>
-
-							<!-- N of M + load more -->
-							<div
-								v-if="board.rows.length"
-								class="flex flex-col items-center gap-2 pt-1"
-							>
-								<span class="text-sm text-ink-gray-5">
-									{{ board.rows.length }} of {{ board.total }}
-								</span>
-								<Button
-									v-if="board.hasMore"
-									variant="subtle"
-									label="Load more"
-									:loading="board.loading"
-									@click="fetchBoard('more')"
-								/>
-							</div>
-						</div>
-
-						<!-- queued rows exist but none are loaded/visible under the current
-					     filter (e.g. a later page, or a domain chip hides them) -->
-						<div
-							v-if="boardStatus === 'Proposed' && queuedCount > 0 && !queuedVisible"
-							class="text-sm text-ink-gray-5"
-						>
-							{{ queuedCount }} queued proposal{{
-								queuedCount === 1 ? "" : "s"
-							}}
-							site-wide - they surface after the next analysis run.<template
-								v-if="board.hasMore"
-							>
-								Load more to see them here.</template
-							>
-						</div>
+						<SkillCandidates
+							ref="candidatesView"
+							v-model:history="candidatesHistory"
+							@count="pendingCandidates = $event"
+							@applied="syncPill && syncPill.checkNow && syncPill.checkNow()"
+						/>
 					</template>
-
-					<!-- ────────── Promotions (wiki User→Role/Org publish requests) ────────── -->
 					<template v-else-if="queueType === 'promotions'">
 						<div class="min-w-0">
-							<div class="text-base font-semibold text-ink-gray-9">Promotions</div>
-							<div class="text-sm text-ink-gray-5">
-								Requests to publish a personal page to a role or the whole org
+							<div class="text-base font-semibold text-ink-gray-9">
+								Wiki sharing requests
 							</div>
 						</div>
 
@@ -860,10 +98,11 @@
 						>
 							<FeatherIcon name="git-pull-request" class="size-7 text-ink-gray-5" />
 							<span class="mt-1 text-base font-medium text-ink-gray-8">
-								No promotion requests
+								No wiki sharing requests
 							</span>
 							<span class="text-p-base text-ink-gray-6">
-								Users can request promoting their personal pages from the Wiki.
+								When someone asks to share a personal wiki page with a role or the
+								whole company, it appears here for approval.
 							</span>
 						</div>
 
@@ -1012,10 +251,7 @@
 					<template v-else>
 						<div class="min-w-0">
 							<div class="text-base font-semibold text-ink-gray-9">
-								Skill promotions
-							</div>
-							<div class="text-sm text-ink-gray-5">
-								Requests to widen a private skill to a role or the whole org
+								Skill sharing requests
 							</div>
 						</div>
 
@@ -1031,10 +267,11 @@
 						>
 							<FeatherIcon name="git-pull-request" class="size-7 text-ink-gray-5" />
 							<span class="mt-1 text-base font-medium text-ink-gray-8">
-								No skill promotion requests
+								No skill sharing requests
 							</span>
 							<span class="text-p-base text-ink-gray-6">
-								Users request promoting a private skill from the skill's page.
+								When someone asks to share a personal skill with a role or the
+								whole company, it appears here for approval.
 							</span>
 						</div>
 
@@ -1275,310 +512,6 @@
 							</div>
 						</div>
 					</template>
-				</section>
-
-				<!-- ══════════════ RIGHT · Decided log ══════════════ -->
-				<!-- Compact who/when/what audit trail (view="decided"): one row per
-				     human-touched terminal/parked pattern; click a row to expand the
-				     same drill-down detail the queue uses. Disposition/sort/search
-				     filter server-side (decided view only). -->
-				<section class="flex min-w-0 flex-col gap-3 xl:col-span-2">
-					<div class="flex flex-wrap items-center justify-between gap-2">
-						<div class="flex items-baseline gap-1.5">
-							<span class="text-base font-semibold text-ink-gray-9">Decided</span>
-							<span class="text-sm text-ink-gray-5">{{ decided.total }}</span>
-						</div>
-						<div class="flex flex-wrap items-center gap-2">
-							<FormControl
-								type="text"
-								class="w-40"
-								placeholder="Search decided"
-								:modelValue="decided.search"
-								@update:modelValue="(v) => (decided.search = v)"
-							>
-								<template #prefix>
-									<FeatherIcon name="search" class="size-4 text-ink-gray-5" />
-								</template>
-							</FormControl>
-							<div class="w-36">
-								<FormControl
-									type="select"
-									:options="DISPOSITION_OPTIONS"
-									:modelValue="decided.disposition"
-									@update:modelValue="setDisposition"
-								/>
-							</div>
-							<Button
-								variant="subtle"
-								:label="decided.sort === 'oldest' ? 'Oldest' : 'Newest'"
-								:iconLeft="decided.sort === 'oldest' ? 'arrow-up' : 'arrow-down'"
-								:tooltip="'Sort by decided time'"
-								@click="toggleDecidedSort"
-							/>
-						</div>
-					</div>
-
-					<div v-if="decided.loading && !decided.rows.length" class="py-8 text-center">
-						<JvSpinner />
-					</div>
-					<div
-						v-else-if="!decided.rows.length"
-						class="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-10 text-center"
-					>
-						<FeatherIcon
-							:name="decidedFiltered ? 'search' : 'check-circle'"
-							class="size-7 text-ink-gray-5"
-						/>
-						<span class="mt-1 text-base font-medium text-ink-gray-8">
-							{{ decidedFiltered ? "No matching decisions" : "No decisions yet" }}
-						</span>
-						<span class="text-p-base text-ink-gray-6">
-							{{
-								decidedFiltered
-									? "Try a different search or disposition filter."
-									: "Approvals, acknowledgements, rejections and snoozes land here."
-							}}
-						</span>
-					</div>
-
-					<div v-else class="rounded-lg border">
-						<div
-							v-for="row in decided.rows"
-							:key="`decided-${row.name}`"
-							class="border-b px-3 py-2.5 last:border-b-0"
-						>
-							<!-- compact row: excerpt + disposition + who/when; click to expand -->
-							<button
-								class="flex w-full items-start gap-2 text-left"
-								@click="toggleDecidedExpand(row.name)"
-							>
-								<div class="min-w-0 flex-1">
-									<p class="line-clamp-2 text-sm text-ink-gray-8">
-										{{ excerpt(row.pattern_statement, 160) }}
-									</p>
-									<div
-										class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-ink-gray-5"
-									>
-										<Tooltip
-											v-if="dispositionBadge(row).skill"
-											:text="`Applied to skill: ${
-												dispositionBadge(row).skill
-											}`"
-										>
-											<Badge
-												variant="subtle"
-												theme="green"
-												label="Applied"
-											/>
-										</Tooltip>
-										<Badge
-											v-else
-											variant="subtle"
-											:theme="dispositionBadge(row).theme"
-											:label="dispositionBadge(row).label"
-										/>
-										<span v-if="row.reviewed_by">{{ row.reviewed_by }}</span>
-										<template v-if="row.reviewed_at">
-											<span class="text-ink-gray-4">·</span>
-											<Tooltip :text="exactDate(row.reviewed_at)">
-												<span>{{ timeAgo(row.reviewed_at) }}</span>
-											</Tooltip>
-										</template>
-									</div>
-								</div>
-								<FeatherIcon
-									:name="dExpanded[row.name] ? 'chevron-down' : 'chevron-right'"
-									class="mt-0.5 size-3.5 shrink-0 text-ink-gray-5"
-								/>
-							</button>
-
-							<!-- drill-down: same detail payload as the queue, separate cache
-							     (dExpanded) so open state never couples across the panes -->
-							<div v-if="dExpanded[row.name]" class="mt-2.5 border-t pt-2.5">
-								<div
-									v-if="dExpanded[row.name] === 'loading'"
-									class="py-4 text-center"
-								>
-									<JvSpinner />
-								</div>
-								<template v-else>
-									<div
-										v-if="dExpanded[row.name].frozen_evidence_label"
-										class="mb-3 rounded border border-outline-gray-2 bg-surface-gray-1 px-3 py-2 text-sm text-ink-gray-6"
-									>
-										{{ dExpanded[row.name].frozen_evidence_label }}
-									</div>
-
-									<div
-										v-if="dExpanded[row.name].detector_id === 'voice-context'"
-										class="text-sm text-ink-gray-6"
-									>
-										From spoken or written business notes - table statistics
-										don't apply to this kind of insight.
-									</div>
-									<div v-else class="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm">
-										<div>
-											<span class="text-ink-gray-5">Confidence</span>
-											<span class="ml-1.5 text-ink-gray-8">{{
-												pct(dExpanded[row.name].confidence_pct)
-											}}</span>
-										</div>
-										<div>
-											<span class="text-ink-gray-5">Support</span>
-											<span class="ml-1.5 text-ink-gray-8"
-												>{{ dExpanded[row.name].support_n }} units</span
-											>
-										</div>
-										<div>
-											<span class="text-ink-gray-5">Rows</span>
-											<span class="ml-1.5 text-ink-gray-8">{{
-												dExpanded[row.name].n_rows
-											}}</span>
-										</div>
-										<div>
-											<span class="text-ink-gray-5">Wilson low</span>
-											<span class="ml-1.5 text-ink-gray-8">{{
-												pct(mul100(dExpanded[row.name].wilson_low))
-											}}</span>
-										</div>
-										<div>
-											<span class="text-ink-gray-5">Gap vs base</span>
-											<span class="ml-1.5 text-ink-gray-8">{{
-												pct(mul100(dExpanded[row.name].gap))
-											}}</span>
-										</div>
-										<div>
-											<span class="text-ink-gray-5">Exceptions</span>
-											<span class="ml-1.5 text-ink-gray-8">{{
-												dExpanded[row.name].exception_n
-											}}</span>
-										</div>
-										<div v-if="dExpanded[row.name].last_validated_at">
-											<span class="text-ink-gray-5">Last validated</span>
-											<Tooltip
-												:text="
-													exactDate(
-														dExpanded[row.name].last_validated_at
-													)
-												"
-											>
-												<span class="ml-1.5 text-ink-gray-8">{{
-													timeAgo(dExpanded[row.name].last_validated_at)
-												}}</span>
-											</Tooltip>
-										</div>
-									</div>
-
-									<div
-										v-if="(dExpanded[row.name].roles || []).length"
-										class="mt-3 flex flex-wrap items-center gap-1.5"
-									>
-										<span class="text-sm text-ink-gray-5">Roles:</span>
-										<Badge
-											v-for="r in dExpanded[row.name].roles"
-											:key="r"
-											variant="outline"
-											theme="gray"
-											:label="r"
-										/>
-									</div>
-
-									<div v-if="dExpanded[row.name].compiled_preview" class="mt-3">
-										<div class="mb-1 text-sm text-ink-gray-5">
-											{{
-												row.effective_sensitivity === "A"
-													? "Compiled rule"
-													: "Suggested instruction"
-											}}
-										</div>
-										<pre
-											class="overflow-x-auto whitespace-pre-wrap rounded border bg-surface-gray-1 px-3 py-2 text-sm text-ink-gray-8"
-											>{{ dExpanded[row.name].compiled_preview }}</pre
-										>
-									</div>
-
-									<div
-										v-if="(dExpanded[row.name].exceptions || []).length"
-										class="mt-3"
-									>
-										<div class="mb-1 text-sm text-ink-gray-5">
-											Known exceptions
-										</div>
-										<div class="flex flex-wrap gap-1.5">
-											<a
-												v-for="(ex, i) in dExpanded[row.name].exceptions"
-												:key="i"
-												:href="exDeskUrl(ex)"
-												:target="exDeskUrl(ex) ? '_blank' : undefined"
-												rel="noopener"
-												class="inline-flex items-center gap-1 rounded bg-surface-gray-2 px-2 py-0.5 text-sm text-ink-gray-8"
-												:class="
-													exDeskUrl(ex)
-														? 'hover:bg-surface-gray-3'
-														: 'cursor-default'
-												"
-											>
-												{{ exLabel(ex) }}
-												<FeatherIcon
-													v-if="exDeskUrl(ex)"
-													name="external-link"
-													class="size-3 text-ink-gray-5"
-												/>
-											</a>
-										</div>
-									</div>
-
-									<div class="mt-3 flex flex-wrap items-center gap-3 text-sm">
-										<a
-											v-if="dExpanded[row.name].last_seen_run"
-											:href="
-												deskUrl(
-													'Jarvis Pattern Run',
-													dExpanded[row.name].last_seen_run
-												)
-											"
-											target="_blank"
-											rel="noopener"
-											class="inline-flex items-center gap-1 text-ink-gray-7 hover:underline"
-										>
-											<FeatherIcon name="activity" class="size-3.5" />
-											Run {{ dExpanded[row.name].last_seen_run }}
-										</a>
-										<a
-											v-if="dExpanded[row.name].materialized_skill"
-											:href="
-												deskUrl(
-													'Jarvis Custom Skill',
-													dExpanded[row.name].materialized_skill
-												)
-											"
-											target="_blank"
-											rel="noopener"
-											class="inline-flex items-center gap-1 text-ink-gray-7 hover:underline"
-										>
-											<FeatherIcon name="zap" class="size-3.5" />
-											{{ dExpanded[row.name].materialized_skill }}
-										</a>
-										<span class="text-ink-gray-4">{{ row.name }}</span>
-									</div>
-								</template>
-							</div>
-						</div>
-					</div>
-
-					<!-- N of M + load more -->
-					<div v-if="decided.rows.length" class="flex flex-col items-center gap-2 pt-1">
-						<span class="text-sm text-ink-gray-5">
-							{{ decided.rows.length }} of {{ decided.total }}
-						</span>
-						<Button
-							v-if="decided.hasMore"
-							variant="subtle"
-							label="Load more"
-							:loading="decided.loading"
-							@click="fetchDecided('more')"
-						/>
-					</div>
 				</section>
 			</div>
 		</div>
@@ -1842,6 +775,7 @@ import { useRouter } from "vue-router";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import SyncPill from "./SyncPill.vue";
 import InsightApplyDialog from "@/components/learning/InsightApplyDialog.vue";
+import SkillCandidates from "@/components/learning/SkillCandidates.vue";
 import { applyCustomSkills } from "@/api";
 import JvSpinner from "@/components/JvSpinner.vue";
 import Banner from "@/components/Banner.vue";
@@ -1891,6 +825,12 @@ import { session } from "@/data/session";
 import { errHtml } from "@/lib/errors";
 
 const emit = defineEmits(["changed"]);
+// `only`: show just one queue with no chips (Skills > "Sharing requests" mounts this
+// with only="skillpromotions"); `crumb`: the header label for that use.
+const props = defineProps({
+	only: { type: String, default: "" },
+	crumb: { type: String, default: "Review" },
+});
 const router = useRouter();
 
 // ── static config ────────────────────────────────────────────────────────────
@@ -2002,7 +942,9 @@ const insightApplyDialog = reactive({ show: false, row: null });
 // LEFT-pane queue-type chips (additive; the accepted two-pane structure is
 // unchanged). "candidates" = the existing skill-candidate board; "promotions" =
 // the new wiki-promotion queue rendered with the same card rhythm.
-const queueType = ref("candidates");
+const queueType = ref(props.only || "candidates");
+// Skill candidates: showing the decision history (the History button on the tab row).
+const candidatesHistory = ref(false);
 // Promotion queue: its own reqId-guarded envelope + Pending count for the chip.
 // Seeded from the get_review_access probe so the chip reads before the list is
 // fetched (lazily, the first time the Promotions chip is opened).
@@ -2598,10 +1540,11 @@ async function fetchDecided(mode = "reset") {
 	}
 }
 
+const candidatesView = ref(null);
 function reloadAll() {
 	loadStatus();
-	fetchBoard("reset");
-	fetchDecided("reset");
+	candidatesView.value?.reload?.();
+	if (queueType.value === "skillpromotions") fetchSkillPromotions("reset");
 }
 
 // ── filters ──────────────────────────────────────────────────────────────────
@@ -2966,8 +1909,7 @@ function startApplyPoll() {
 // ── init ─────────────────────────────────────────────────────────────────────
 onMounted(async () => {
 	await loadStatus();
-	fetchBoard("reset");
-	fetchDecided("reset");
+	if (props.only === "skillpromotions") fetchSkillPromotions("reset");
 	// resume progress if an Apply is already in flight (page reloaded mid-push)
 	try {
 		const st = await getLearnedApplyStatus();

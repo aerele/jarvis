@@ -2,14 +2,19 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
 /**
- * The Skills page's tab strip and hash. What matters for the Admin tab: it is offered
- * only to the people the caps probe calls `analysis` (Jarvis Admin, System Manager);
- * `#admin` opens it for them; for anyone else `#admin` lands on Skills with the hash
- * cleared; the strip shows when Admin is the only extra tab.
+ * The Skills page's tab strip and hash. Other users' skills (the former Admin tab) are
+ * a view INSIDE Skills: a "Your skills / All users' skills" switch shown only to the
+ * people the caps probe calls `analysis` (Jarvis Admin, System Manager). `#admin` still
+ * opens that view for them; for anyone else it lands on Skills with the hash cleared.
  */
 
 vi.mock("frappe-ui", () => ({
 	Badge: { props: ["label"], template: `<span class="badge">{{ label }}</span>` },
+	Button: {
+		props: ["label", "variant"],
+		emits: ["click"],
+		template: `<button class="stub-button" :data-variant="variant" @click="$emit('click')">{{ label }}</button>`,
+	},
 }));
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
@@ -69,26 +74,37 @@ afterEach(() => {
 	for (const w of mounted.splice(0)) w.unmount();
 });
 
-describe("SkillsPage, the Admin tab", () => {
-	it("is offered to an administrator, after Analysis and Review", async () => {
+describe("SkillsPage, all users' skills (the former Admin tab)", () => {
+	const switchButtons = (w) => w.findAll(".stub-button").map((b) => b.text());
+	const press = (w, text) =>
+		w
+			.findAll(".stub-button")
+			.find((b) => b.text() === text)
+			.trigger("click");
+
+	it("is no longer a tab of its own", async () => {
 		const w = await mountAs({ analysis: true, review: true });
-		expect(labels(w)).toEqual(["Skills", "Analysis", "Review", "Admin"]);
+		expect(labels(w)).toEqual(["Skills", "Analysis", "Review"]);
 	});
 
-	it("is not offered to a reviewer who is not an administrator", async () => {
-		const w = await mountAs({ review: true });
-		expect(labels(w)).toEqual(["Skills", "Review"]);
+	it("is a switch inside Skills, for administrators only", async () => {
+		const admin = await mountAs({ analysis: true });
+		expect(switchButtons(admin)).toEqual(["Your skills", "All users' skills"]);
+		const reviewer = await mountAs({ review: true });
+		expect(switchButtons(reviewer)).toEqual([]);
 	});
 
 	it("is not offered to anyone the probe gives nothing", async () => {
 		const w = await mountAs({});
 		expect(w.find('[role="tablist"]').exists()).toBe(false);
+		expect(switchButtons(w)).toEqual([]);
 	});
 
-	it("opens on #admin for an administrator", async () => {
+	it("opens on #admin for an administrator, with Skills highlighted", async () => {
 		const w = await mountAs({ analysis: true }, "#admin");
 		expect(body(w)).toEqual(["admin"]);
 		expect(router.replace).not.toHaveBeenCalled();
+		expect(w.find('[role="tab"][aria-selected="true"]').text()).toBe("Skills");
 	});
 
 	it("sends a non-administrator on #admin to Skills and clears the hash", async () => {
@@ -115,18 +131,12 @@ describe("SkillsPage, the Admin tab", () => {
 		expect(body(w)).toEqual(["admin"]);
 	});
 
-	it("puts #admin in the address when the tab is clicked, and takes it out for Skills", async () => {
+	it("the switch moves between the two views and keeps the address in step", async () => {
 		const w = await mountAs({ analysis: true });
-		await w
-			.findAll('[role="tab"]')
-			.find((t) => t.text() === "Admin")
-			.trigger("click");
+		await press(w, "All users' skills");
 		expect(body(w)).toEqual(["admin"]);
 		expect(router.push).toHaveBeenCalledWith({ hash: "#admin", query: {} });
-		await w
-			.findAll('[role="tab"]')
-			.find((t) => t.text() === "Skills")
-			.trigger("click");
+		await press(w, "Your skills");
 		expect(router.push).toHaveBeenLastCalledWith({ hash: "", query: {} });
 	});
 
@@ -138,5 +148,18 @@ describe("SkillsPage, the Admin tab", () => {
 		route.hash = "";
 		await flushPromises();
 		expect(body(w)).toEqual(["skills"]);
+	});
+});
+
+describe("SkillsPage, skill sharing requests stay in Review", () => {
+	it("reviewers get no switch inside Skills", async () => {
+		const reviewer = await mountAs({ review: true });
+		expect(reviewer.findAll(".stub-button").map((b) => b.text())).toEqual([]);
+	});
+
+	it("an old #skill-requests link opens Review", async () => {
+		const w = await mountAs({ review: true }, "#skill-requests");
+		expect(body(w)).toEqual(["review"]);
+		expect(router.replace).toHaveBeenCalledWith({ hash: "#review", query: {} });
 	});
 });

@@ -406,13 +406,20 @@ def _effect_auto_title(ctx: _Ctx) -> None:
 
 
 def _effect_wiki_nudge(ctx: _Ctx) -> None:
+	"""Post-turn cards: the wiki nudge, and the in-chat preference suggestion
+	(which rides this effect rather than adding a new name to the
+	turn_state.EFFECT_NAMES ledger). Both are fire-and-forget short-queue jobs
+	that re-check every gate themselves and share one card slot per turn."""
 	from jarvis.chat import wiki as wiki_mod
 
-	if not wiki_mod.wiki_enabled():
-		return
 	# Nudge goes to the turn's actual sender (chat_user), not conv.owner — they
 	# diverge in shared conversations. prepare stashes chat_user; fall back to owner.
 	chat_user = ctx.payload.get("chat_user") or ctx.owner
+	from jarvis.learning import preference_suggest
+
+	preference_suggest.enqueue_offer(ctx.conversation, chat_user, ctx.run_id)
+	if not wiki_mod.wiki_enabled():
+		return
 	frappe.enqueue(
 		"jarvis.chat.wiki.maybe_nudge",
 		queue="short",
