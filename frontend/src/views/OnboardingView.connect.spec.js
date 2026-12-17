@@ -2343,7 +2343,10 @@ describe("jarvis#909 wall-clock readiness wait ceilings", () => {
 		expect(api.isReadyForChat).toHaveBeenCalledTimes(1);
 
 		vi.setSystemTime(new Date("2026-12-17T06:03:00Z"));
-		Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+		Object.defineProperty(document, "visibilityState", {
+			value: "visible",
+			configurable: true,
+		});
 		document.dispatchEvent(new Event("visibilitychange"));
 		await flushPromises();
 
@@ -2363,7 +2366,10 @@ describe("jarvis#909 wall-clock readiness wait ceilings", () => {
 		await flushPromises();
 		expect(api.isReadyForChat).toHaveBeenCalledTimes(1);
 
-		Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+		Object.defineProperty(document, "visibilityState", {
+			value: "visible",
+			configurable: true,
+		});
 		document.dispatchEvent(new Event("visibilitychange"));
 		document.dispatchEvent(new Event("visibilitychange"));
 		await flushPromises();
@@ -2391,7 +2397,10 @@ describe("jarvis#909 wall-clock readiness wait ceilings", () => {
 		expect(api.isReadyForChat).toHaveBeenCalledTimes(1);
 
 		vi.setSystemTime(new Date("2026-12-17T06:02:00Z"));
-		Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+		Object.defineProperty(document, "visibilityState", {
+			value: "visible",
+			configurable: true,
+		});
 		document.dispatchEvent(new Event("visibilitychange"));
 		await p;
 

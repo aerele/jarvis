@@ -6068,7 +6068,12 @@ function noteReadiness(o) {
 
 const CHAT_READY_ATTEMPTS = 40;
 const CHAT_READY_INTERVAL_MS = 3000;
-async function _pollReadinessWait({ attempts, intervalMs, forgetMemo = false, sleepAfterLast = true }) {
+async function _pollReadinessWait({
+	attempts,
+	intervalMs,
+	forgetMemo = false,
+	sleepAfterLast = true,
+}) {
 	// What this run actually observed, so the exhaustion message below can say
 	// exactly that and nothing more (jarvis#708) - see readinessWaitExhaustedMessage.
 	let sawVerdict = false;
