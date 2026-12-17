@@ -90,3 +90,56 @@ export function visibleRows(rows, all) {
 	return all ? rows : rows.slice(0, REVIEW_ROWS);
 }
 export const showAllLabel = (n) => (n > REVIEW_ROWS ? `Show all ${n} items` : "");
+
+// ---- sections: the read view is laid out as the DocType's form is ------------------------------------
+// An empty optional field is hidden (the form lists what the record holds). A required one, one set on
+// save and one that changed stay, since each says something the person must see.
+export const isShown = (f) => f.required || f.missing || f.setOnSave || f.changed || f.value !== "" || !!f.href;
+
+// The sections to draw, in the DocType's order (`model.layout`: Section and Tab Breaks with the
+// fieldnames between them, from the server). Each is { key, label, fields, tables } where `tables` are
+// fieldnames. A field or table the layout does not name (a rule-added one) goes in a last section with no
+// heading, so nothing is hidden. Without a layout it is one section with no heading. A section with
+// nothing to show is dropped.
+export function reviewSections(model) {
+	const fields = reviewFields(model).filter(isShown);
+	const byName = Object.fromEntries(fields.map((f) => [f.fieldname, f]));
+	const tableNames = new Set((model.tables || []).map((t) => t.fieldname));
+	const used = new Set();
+	const sections = [];
+	let cur = null;
+	const open = (label, key) => {
+		cur = { key, label, fields: [], tables: [] };
+		sections.push(cur);
+	};
+	for (const [i, e] of (model.layout || []).entries()) {
+		if (e.fieldtype === "Section Break" || e.fieldtype === "Tab Break") {
+			open(text(e.label), e.fieldname || `s${i}`);
+			continue;
+		}
+		if (!cur) open("", "top");
+		if (byName[e.fieldname] && !used.has(e.fieldname)) {
+			cur.fields.push(byName[e.fieldname]);
+			used.add(e.fieldname);
+		} else if (tableNames.has(e.fieldname) && !used.has(e.fieldname)) {
+			cur.tables.push(e.fieldname);
+			used.add(e.fieldname);
+		}
+	}
+	const rest = fields.filter((f) => !used.has(f.fieldname));
+	const restTables = [...tableNames].filter((n) => !used.has(n));
+	if (!sections.length || rest.length || restTables.length) {
+		sections.push({ key: "rest", label: "", fields: rest, tables: restTables });
+	}
+	return sections.filter((s) => s.fields.length || s.tables.length);
+}
+
+// One row's cells as the read grid writes them: a money column as "₹ 4,72,780.00" (its own currency
+// field, else the record's), every other cell as it was. `row` is the table row, `cells` its cells.
+export function reviewCells(model, table, row, cells) {
+	return (table.columns || []).map((c, i) => {
+		const v = cells[i];
+		if (c.fieldtype !== "Currency" || text(v).trim() === "") return v;
+		return money(v, currencyOf(c, row || {}, model.currency || ""));
+	});
+}

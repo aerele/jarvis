@@ -5,6 +5,8 @@
 // owns the one shared popup, so this only reports focus/typing and the pick.
 import { inject } from "vue";
 import DraftLinkMenu from "./DraftLinkMenu.vue";
+import DraftMoneyInput from "./DraftMoneyInput.vue";
+import { currencyOf, DRAFT_CURRENCY } from "../../lib/draftFormat";
 import { DRAFT_DATE_CONTROL } from "../../lib/draftSurface";
 import { cellOptions } from "../../lib/docFields";
 import { checkToYesNo } from "../../lib/draftApply";
@@ -35,6 +37,8 @@ const emit = defineEmits(["link-search", "link-blur", "link-pick", "link-close"]
 
 // The host's picker for these (the desktop's DateControl); none (the phone) keeps the browser inputs.
 const dateControl = inject(DRAFT_DATE_CONTROL, null);
+// The record's currency, for a money cell that has no currency field of its own.
+const recordCurrency = inject(DRAFT_CURRENCY, "");
 const DATE_KINDS = ["Date", "Datetime", "Time"];
 const NUMBER = ["Int", "Float", "Currency", "Percent", "Rating"];
 const LONG_TEXT = [
@@ -124,6 +128,16 @@ function search(ev) {
 			@close="emit('link-close')"
 		/>
 	</template>
+	<DraftMoneyInput
+		v-else-if="field.fieldtype === 'Currency'"
+		plain
+		v-model="row[field.fieldname]"
+		:currency="currencyOf(field, row, String(recordCurrency?.value ?? recordCurrency ?? ''))"
+		:id="controlId"
+		:aria-label="label"
+		:describedby="describedby"
+		:required="required"
+	/>
 	<input
 		v-else-if="NUMBER.includes(field.fieldtype)"
 		type="number"

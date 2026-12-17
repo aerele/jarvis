@@ -53,7 +53,9 @@ describe("DraftReviewPanel read view", () => {
 	// Break: a field is folded away, a date shows as ISO, or a Link is plain text.
 	it("shows every field, a date as 16 Dec 2026 and a link as a record link", () => {
 		const w = draw();
-		expect(w.findAll(".rp-fld")).toHaveLength(5);
+		// the empty optional "Note" is hidden; the rest show (the empty read-only ones say "set on save")
+		expect(w.findAll(".rp-fld")).toHaveLength(4);
+		expect(w.text()).not.toContain("Note");
 		expect(w.text()).toContain("16 Dec 2026");
 		const link = w.find("a.rp-link");
 		expect(link.text()).toBe("Maruti Hardware");

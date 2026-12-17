@@ -43,6 +43,19 @@ class TestFormMeta(FrappeTestCase):
 			],
 		)
 
+	def test_layout_lists_sections_in_form_order_with_their_fields(self):
+		result = get_doctype_form_meta("Material Request")
+		layout = result["layout"]
+		names = [e["fieldname"] for e in layout if e["fieldtype"] not in ("Section Break", "Tab Break")]
+		self.assertIn("transaction_date", names)
+		# every layout field is one the panel also gets, and a section never ends empty
+		sent = {f["fieldname"] for f in result["fields"]}
+		self.assertTrue(set(names) <= sent)
+		for i, e in enumerate(layout):
+			if e["fieldtype"] == "Section Break":
+				nxt = layout[i + 1] if i + 1 < len(layout) else None
+				self.assertTrue(nxt and nxt["fieldtype"] not in ("Section Break", "Tab Break"))
+
 	def test_material_request_header_and_child_warehouse_context(self):
 		result = get_doctype_form_meta("Material Request")
 		field = next(f for f in result["fields"] if f["fieldname"] == "set_warehouse")

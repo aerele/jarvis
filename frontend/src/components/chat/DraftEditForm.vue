@@ -124,6 +124,12 @@
 						class="jv-action-input"
 						v-model="f.value"
 					/>
+					<DraftMoneyInput
+						v-else-if="f.fieldtype === 'Currency'"
+						v-model="f.value"
+						:currency="fieldCurrency(f)"
+						:aria-label="f.label"
+					/>
 					<FormControl
 						v-else-if="f.control === 'number'"
 						type="number"
@@ -380,6 +386,8 @@
 import { computed, inject, onMounted, onUpdated, provide, ref, toRef, watch } from "vue";
 import { Button, FormControl } from "frappe-ui";
 import DraftCell from "./DraftCell.vue";
+import DraftMoneyInput from "./DraftMoneyInput.vue";
+import { currencyOf, DRAFT_CURRENCY } from "../../lib/draftFormat";
 import DraftLinkMenu from "./DraftLinkMenu.vue";
 import DraftRowBlock from "./DraftRowBlock.vue";
 import { isFieldMissing, isFieldRequired, readonlyDisplay, removedSavedRows } from "../../lib/draftApply";
@@ -417,6 +425,13 @@ watch(
 	}
 );
 const ruleRequired = (f) => ruleStates.value[f.fieldname] === true;
+// The currency a money field is written in: its own currency field on this draft, else the record's.
+const fieldCurrency = (f) =>
+	currencyOf(
+		f,
+		Object.fromEntries(props.model.fields.map((x) => [x.fieldname, x.value])),
+		props.model.currency || ""
+	);
 const mayBeRequired = (f) =>
 	ruleStates.value[f.fieldname] === null &&
 	!f.reqd &&
@@ -426,6 +441,10 @@ const mayBeRequired = (f) =>
 // Slot `top` (the phone's host: its notices, at the top of the scrolling body) draws nothing when
 // empty. The link menu is teleported to <body>, so it cannot see this component's classes: it asks.
 provide(DRAFT_SURFACE, toRef(props, "surface"));
+provide(
+	DRAFT_CURRENCY,
+	computed(() => props.model.currency || "")
+);
 // The host's Date / Datetime / Time picker (the desktop's DateControl); none (the phone) keeps the
 // browser inputs. DraftCell finds it by injection too, so a table cell and a header field agree.
 const dateControl = inject(DRAFT_DATE_CONTROL, null);
@@ -1146,5 +1165,12 @@ defineExpose({ parkedRegion });
 	width: 32px;
 	max-width: 32px;
 	min-width: 0;
+}
+/* A money cell (DraftMoneyInput): a text input that reads like a number input. */
+.jv-grid td input.jv-money {
+	text-align: right;
+}
+.jv-draft-table .jv-grid td:has(input.jv-money) {
+	min-width: 104px;
 }
 </style>

@@ -6,8 +6,6 @@
 // "Confirm" (no tick), which is the only place that word is used.
 import { plainToolLabel } from "./actionSummary.js";
 
-const CODE_MONEY = /[₹$€£]\s?\d[\d,]*(?:\.\d+)?/;
-
 // "Sales Invoice" -> "invoice": the short noun the delete button uses.
 function shortNoun(doctype) {
 	const words = String(doctype || "").trim().split(/\s+/);
@@ -21,10 +19,11 @@ function plural(doctype, n) {
 
 const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
 
-// "Pay ₹ 76,000.00" when the agent's own line carries an amount, else just "Pay".
-export function payLabel(card) {
-	const m = String(card.agent_says || "").match(CODE_MONEY);
-	return m ? `Pay ${m[0]}` : "Pay";
+// Always plain "Pay". The card has no server-checked amount, and the agent's own line
+// (agent_says) is model text: an amount taken from it must never sit on the button the person
+// presses. It stays in the "The agent says" caption only.
+export function payLabel() {
+	return "Pay";
 }
 
 function verbView(card) {

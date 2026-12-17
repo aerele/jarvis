@@ -244,6 +244,8 @@ export function makeDraftModelBuilder({ getDoctypeFormMeta, loadDocForEdit, rule
 			parentDefaults: verb === "create" ? parentDefaults(meta.fields) : {},
 			docstatus: Number(base.docstatus || 0),
 			fields,
+			// The form's section order (Review panel headings); none from an older server.
+			...(Array.isArray(meta.layout) && meta.layout.length ? { layout: meta.layout } : {}),
 			...(ruleBase ? { ruleBase } : {}),
 			...(ruleFields.length ? { ruleFields } : {}),
 			...(ruleBase && tableNames.length ? { ruleTables: tableNames } : {}),
