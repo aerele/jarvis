@@ -23,12 +23,25 @@ export function needsHomeScreen() {
 	return isIosSafari() && !isStandalone();
 }
 
+// The endpoint this browser last saved on the server. When the browser hands out a
+// new one (a re-subscribe, a key change), the old row is removed, or the phone would
+// get every notification twice.
+const LAST_KEY = "jarvis.push.endpoint";
+
+// One sync at a time: app start and a Settings switch can fire together, and two
+// overlapping subscribes would race each other.
+let running = Promise.resolve();
+export function syncPush() {
+	running = running.catch(() => {}).then(runSync);
+	return running;
+}
+
 /**
  * Subscribe, update or unsubscribe to match the switches. Safe to call often (on
  * app start, after a switch): browsers rotate endpoints, and the server call is
  * idempotent. Throws when turning on fails, so the switch can say so.
  */
-export async function syncPush() {
+async function runSync() {
 	if (!pushSupported() || Notification.permission !== "granted") {
 		pushState.active = false;
 		return;
@@ -54,6 +67,11 @@ export async function syncPush() {
 		});
 	}
 	await api.savePushSubscription(sub.toJSON(), prefs);
+	const previous = readLast();
+	if (previous && previous !== sub.endpoint) {
+		await api.removePushSubscription(previous).catch(() => {});
+	}
+	writeLast(sub.endpoint);
 	pushState.active = true;
 }
 
@@ -77,6 +95,24 @@ export async function clearChatNotifications(conversation) {
 async function forget(sub) {
 	await api.removePushSubscription(sub.endpoint).catch(() => {});
 	await sub.unsubscribe().catch(() => {});
+	writeLast("");
+}
+
+function readLast() {
+	try {
+		return localStorage.getItem(LAST_KEY) || "";
+	} catch {
+		return "";
+	}
+}
+
+function writeLast(endpoint) {
+	try {
+		if (endpoint) localStorage.setItem(LAST_KEY, endpoint);
+		else localStorage.removeItem(LAST_KEY);
+	} catch {
+		/* private mode: the server prunes a dead row on its next send anyway */
+	}
 }
 
 // navigator.serviceWorker.ready never settles without a worker (dev server), so give up.
