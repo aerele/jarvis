@@ -4,7 +4,7 @@
 //
 // approvalViewOf(card, { tool, summary }) never throws. A kind it cannot name falls back to
 // "Confirm" (no tick), which is the only place that word is used.
-import { plainToolLabel } from "./actionSummary.js";
+import { docUrl, personError, plainToolLabel } from "./actionSummary.js";
 
 // "Sales Invoice" -> "invoice": the short noun the delete button uses.
 function shortNoun(doctype) {
@@ -290,4 +290,30 @@ export function stepViewOf(progress) {
 		failed: steps.find((x) => x.state === "failed") || null,
 		count: k,
 	};
+}
+
+// ---- the result line of a finished card, and a failure's reason (A6) --------------------------
+// What the done footer says, taken from the card's own structured fields (the server built them;
+// never the agent's text): an email "To <recipient>", a cancelled record's name as a link, a
+// deleted record's name (the record is gone, so no link), a share "With <name>". Anything else
+// falls back to what the server named, else "" (the footer then says "Done").
+export function doneResultOf(card, server = {}) {
+	const c = card || {};
+	const text = (v) => (typeof v === "string" ? v.trim() : "");
+	if (c.kind === "email" && text(c.to)) return { label: `To ${text(c.to)}`, href: "" };
+	if (c.kind === "share" && text(c.grantee)) return { label: `With ${text(c.grantee)}`, href: "" };
+	if (c.kind === "verb" && (c.count || 1) <= 1) {
+		const name = text((c.targets || [])[0]);
+		const verb = String(c.verb || "").toLowerCase();
+		if (name && verb === "cancel") return { label: name, href: docUrl(c.doctype, name) };
+		if (name && verb === "delete") return { label: name, href: "" };
+	}
+	return { label: text(server.name) || "", href: text(server.href) };
+}
+
+// The words a refused or failed answer carries, in the person's form: the envelope's error may be a
+// bare string ("The mail server refused the address."), an object, or hold a person_message.
+export function failureReasonOf(res) {
+	const err = personError(res && res.error);
+	return typeof err.message === "string" ? err.message.trim() : "";
 }

@@ -3911,6 +3911,8 @@ import ApprovalDone from "@/components/chat/ApprovalDone.vue";
 import {
 	approvalViewOf,
 	approveAllCount,
+	doneResultOf,
+	failureReasonOf,
 	foldStepEvent,
 	stepViewOf,
 } from "@/lib/approvalCardView";
@@ -8611,9 +8613,9 @@ function recordSettled(pa, state, extra = {}) {
 function settledFromConfirm(pa, r, out, approveAll) {
 	if (out.fate !== "gone" || out.safety || out.toast) return;
 	if (r && r.ok === false) {
-		recordSettled(pa, "failed", {
-			reason: (r.error && r.error.message) || "",
-		});
+		// The token is spent (the server moved the card to Failed), so there is nothing to retry:
+		// the record says why and the footer says to ask again.
+		recordSettled(pa, "failed", { reason: failureReasonOf(r) });
 		return;
 	}
 	const name = r && (r.name || (r.doc && r.doc.name) || "");
@@ -8621,7 +8623,7 @@ function settledFromConfirm(pa, r, out, approveAll) {
 	// "running" (with a tick per finished step) until that turn ends (finishApproveRuns).
 	recordSettled(pa, approveAll ? "running" : "done", {
 		approveAll,
-		result: { label: name || "", href: (r && r.doc_url) || "" },
+		result: doneResultOf(pendingCardOf(pa), { name, href: (r && r.doc_url) || "" }),
 	});
 }
 // "Approve all" progress, folded per approved card from the run's events; an event that lands

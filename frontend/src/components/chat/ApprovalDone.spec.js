@@ -11,6 +11,8 @@ import {
 	agoLabel,
 	foldStepEvent,
 	stepViewOf,
+	doneResultOf,
+	failureReasonOf,
 } from "../../lib/approvalCardView.js";
 
 const NOW = 1_700_000_000_000;
@@ -139,6 +141,23 @@ describe("approval card after the click", () => {
 		expect(chat).toContain('p.kind === "approve_all:step"');
 		expect(chat).toContain("finishApproveRuns(p.conversation_id)");
 		expect(chat).toContain('v-for="rec in shownBoardAnswered"');
+	});
+
+	// Break: the done footer says only "Done" though the card knows the recipient, record or grantee.
+	it("done result comes from the card's own fields", () => {
+		expect(doneResultOf({ kind: "email", to: "a@b.com" }).label).toBe("To a@b.com");
+		expect(doneResultOf({ kind: "share", grantee: "Asha Rao" }).label).toBe("With Asha Rao");
+		expect(doneResultOf({ kind: "verb", verb: "cancel", doctype: "Sales Invoice", targets: ["SINV-1"] })).toEqual({ label: "SINV-1", href: "/app/sales-invoice/SINV-1" });
+		expect(doneResultOf({ kind: "verb", verb: "delete", doctype: "Sales Invoice", targets: ["SINV-1"] })).toEqual({ label: "SINV-1", href: "" });
+		expect(doneResultOf({ kind: "create" }, { name: "TASK-1", href: "/x" })).toEqual({ label: "TASK-1", href: "/x" });
+		expect(doneResultOf({ kind: "create" }).label).toBe("");
+	});
+
+	// Break: a failed confirm with a bare-string error shows no reason.
+	it("failure reason reads a string error and an object error", () => {
+		expect(failureReasonOf({ ok: false, error: "The mail server refused the address." })).toBe("The mail server refused the address.");
+		expect(failureReasonOf({ ok: false, error: { message: "Nope", person_message: "Not allowed." } })).toBe("Not allowed.");
+		expect(failureReasonOf({ ok: false })).toBe("");
 	});
 
 });

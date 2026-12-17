@@ -25,6 +25,7 @@ import {
 	cardWarningOf,
 	diffLineView,
 	diffTablesOf,
+	docUrl,
 	verbSentence,
 } from "@/lib/actionSummary";
 import { payLabel } from "@/lib/approvalCardView";
@@ -127,6 +128,10 @@ async function saveName() {
 }
 
 const sentence = computed(() => (props.card.kind === "verb" ? verbSentence(props.card) : ""));
+// A verb card on ONE record reads as a row: the DocType, then the record's link.
+const verbRecord = computed(() =>
+	props.card.kind === "verb" && (props.card.count || 1) <= 1 ? (props.card.targets || [])[0] || "" : ""
+);
 const banner = computed(() => cardBannerOf(props.card));
 // An update card's diff line for this label (the routine card shows it there, not twice).
 const inDiff = (label) =>
@@ -322,9 +327,11 @@ function tableNote(t) {
 				</div>
 				<div v-else-if="!sensitive" class="jv-pcard-diffrow">
 					<span class="jv-pcard-lbl">{{ d.label }}</span>
-					<span class="jv-pcard-from">{{ d.from || "(empty)" }}</span>
-					<span class="jv-pcard-arrow">→</span>
-					<span class="jv-pcard-to">{{ d.to || "(empty)" }}</span>
+					<span class="jv-pcard-vals">
+						<span class="jv-pcard-from">{{ d.from || "(empty)" }}</span>
+						<span class="jv-pcard-arrow">→</span>
+						<span class="jv-pcard-to">{{ d.to || "(empty)" }}</span>
+					</span>
 				</div>
 			</template>
 			<div v-if="!card.diff.length" class="jv-pcard-empty">No field changes.</div>
@@ -337,14 +344,33 @@ function tableNote(t) {
 		     extra === 0 (always, via the F16 batch cap) every bulk card would render
 		     its targets twice, once as records and once as the old list. -->
 		<template v-else-if="card.kind === 'verb'">
-			<div class="jv-pcard-verb">{{ sentence }}</div>
+			<div v-if="verbRecord" class="jv-pcard-kv" data-verb-record>
+				<span>{{ card.doctype }}</span>
+				<b
+					><a
+						class="jv-pcard-reclink"
+						:href="docUrl(card.doctype, verbRecord)"
+						target="_blank"
+						rel="noopener"
+						>{{ verbRecord }}</a
+					></b
+				>
+			</div>
+			<div v-else class="jv-pcard-verb">{{ sentence }}</div>
 			<div v-if="card.consequence" class="jv-pcard-consequence">{{ card.consequence }}</div>
 			<div v-if="(card.records || []).length" class="jv-pcard-recs">
 				<template v-for="(r, i) in card.records" :key="'vr' + i">
 					<details v-if="r.rows.length" class="jv-rec" :open="i === 0 || sensitive">
 						<summary>
 							<span class="jv-chev" aria-hidden="true"></span>
-							<span class="jv-rec-id">{{ r.name }}</span>
+							<a
+								class="jv-rec-id jv-pcard-reclink"
+								:href="docUrl(card.doctype, r.name)"
+								target="_blank"
+								rel="noopener"
+								@click.stop
+								>{{ r.name }}</a
+							>
 							<span v-if="r.title" class="jv-rec-title">{{ r.title }}</span>
 						</summary>
 						<dl class="jv-pcard-fields">
@@ -395,9 +421,17 @@ function tableNote(t) {
 							</div>
 						</div>
 					</details>
-					<div v-else class="jv-rec jv-rec-bare">
-						<span class="jv-rec-id">{{ r.name }}</span>
-						<span v-if="r.title" class="jv-rec-title">{{ r.title }}</span>
+					<div v-else class="jv-pcard-kv" data-record-row>
+						<span>{{ card.doctype }}</span>
+						<b
+							><a
+								class="jv-pcard-reclink"
+								:href="docUrl(card.doctype, r.name)"
+								target="_blank"
+								rel="noopener"
+								>{{ r.name }}</a
+							><span v-if="r.title" class="jv-rec-title"> {{ r.title }}</span></b
+						>
 					</div>
 				</template>
 			</div>
@@ -522,7 +556,14 @@ function tableNote(t) {
 					<details v-if="r.rows.length" class="jv-rec" :open="i === 0">
 						<summary>
 							<span class="jv-chev" aria-hidden="true"></span>
-							<span class="jv-rec-id">{{ r.name }}</span>
+							<a
+								class="jv-rec-id jv-pcard-reclink"
+								:href="docUrl(card.doctype, r.name)"
+								target="_blank"
+								rel="noopener"
+								@click.stop
+								>{{ r.name }}</a
+							>
 							<span v-if="r.title" class="jv-rec-title">{{ r.title }}</span>
 						</summary>
 						<dl class="jv-pcard-fields">
@@ -532,9 +573,17 @@ function tableNote(t) {
 							>
 						</dl>
 					</details>
-					<div v-else class="jv-rec jv-rec-bare">
-						<span class="jv-rec-id">{{ r.name }}</span>
-						<span v-if="r.title" class="jv-rec-title">{{ r.title }}</span>
+					<div v-else class="jv-pcard-kv" data-record-row>
+						<span>{{ card.doctype }}</span>
+						<b
+							><a
+								class="jv-pcard-reclink"
+								:href="docUrl(card.doctype, r.name)"
+								target="_blank"
+								rel="noopener"
+								>{{ r.name }}</a
+							><span v-if="r.title" class="jv-rec-title"> {{ r.title }}</span></b
+						>
 					</div>
 				</template>
 			</div>
@@ -565,7 +614,14 @@ function tableNote(t) {
 					<details v-if="r.rows.length" class="jv-rec" :open="i === 0">
 						<summary>
 							<span class="jv-chev" aria-hidden="true"></span>
-							<span class="jv-rec-id">{{ r.name }}</span>
+							<a
+								class="jv-rec-id jv-pcard-reclink"
+								:href="docUrl(card.doctype, r.name)"
+								target="_blank"
+								rel="noopener"
+								@click.stop
+								>{{ r.name }}</a
+							>
 							<span v-if="r.title" class="jv-rec-title">{{ r.title }}</span>
 						</summary>
 						<dl class="jv-pcard-fields">
@@ -575,9 +631,17 @@ function tableNote(t) {
 							>
 						</dl>
 					</details>
-					<div v-else class="jv-rec jv-rec-bare">
-						<span class="jv-rec-id">{{ r.name }}</span>
-						<span v-if="r.title" class="jv-rec-title">{{ r.title }}</span>
+					<div v-else class="jv-pcard-kv" data-record-row>
+						<span>{{ card.doctype }}</span>
+						<b
+							><a
+								class="jv-pcard-reclink"
+								:href="docUrl(card.doctype, r.name)"
+								target="_blank"
+								rel="noopener"
+								>{{ r.name }}</a
+							><span v-if="r.title" class="jv-rec-title"> {{ r.title }}</span></b
+						>
 					</div>
 				</template>
 			</div>
@@ -758,8 +822,8 @@ function tableNote(t) {
 				<p v-if="card.warning" class="jv-pcard-caption" data-pay-warning>
 					{{ card.warning }}
 				</p>
-				<div v-if="card.agent_says" class="jv-pcard-caption" data-pay-says>
-					The agent says: {{ card.agent_says }}
+				<div v-if="card.agent_says" class="jv-pcard-kv" data-pay-says>
+					<span>The agent says</span><b class="jv-pcard-lines">{{ card.agent_says }}</b>
 				</div>
 				<ErrorMessage :message="payError" />
 				<div class="jv-pcard-actions">
@@ -1385,7 +1449,14 @@ function tableNote(t) {
 				>
 					<summary>
 						<span class="jv-chev" aria-hidden="true"></span>
-						<span class="jv-rec-id">{{ r.name }}</span>
+						<a
+								class="jv-rec-id jv-pcard-reclink"
+								:href="docUrl(card.doctype, r.name)"
+								target="_blank"
+								rel="noopener"
+								@click.stop
+								>{{ r.name }}</a
+							>
 						<span v-if="r.title" class="jv-rec-title">{{ r.title }}</span>
 						<span v-if="r.fields?.length" class="jv-rec-fields">{{
 							r.fields.join(" · ")
@@ -1461,9 +1532,11 @@ function tableNote(t) {
 							</div>
 							<div v-else class="jv-pcard-diffrow">
 								<span class="jv-pcard-lbl">{{ d.label }}</span>
-								<span class="jv-pcard-from">{{ d.from || "(empty)" }}</span>
-								<span class="jv-pcard-arrow">→</span>
-								<span class="jv-pcard-to">{{ d.to || "(empty)" }}</span>
+								<span class="jv-pcard-vals">
+									<span class="jv-pcard-from">{{ d.from || "(empty)" }}</span>
+									<span class="jv-pcard-arrow">→</span>
+									<span class="jv-pcard-to">{{ d.to || "(empty)" }}</span>
+								</span>
 							</div>
 						</template>
 						<div v-if="!r.diff.length" class="jv-pcard-empty">No field changes.</div>
@@ -1762,9 +1835,17 @@ html[data-theme="dark"] .jv-pcard {
 	color: var(--pc-text-3);
 }
 .jv-pcard-to {
-	color: var(--pc-green, var(--pc-text));
-	font-weight: 500;
+	color: var(--pc-text);
 	overflow-wrap: anywhere;
+}
+/* the old and new value of one diff row; a plain pass-through where the row is the old three columns */
+.jv-pcard-vals {
+	display: contents;
+}
+.jv-pcard-reclink {
+	color: inherit;
+	text-decoration: none;
+	border-bottom: 1px dashed currentColor;
 }
 .jv-pcard-empty {
 	color: var(--pc-text-3);
