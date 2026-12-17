@@ -3312,6 +3312,48 @@ class TestFleetSignIn(_McpOauthTestCase):
 		release.assert_not_called()
 		enqueue.assert_not_called()
 
+	def test_a_timed_out_claim_queues_a_release_that_claims_first(self):
+		from jarvis.exceptions import AdminAmbiguousError
+
+		frappe.set_user(PLAIN_A)
+		name = self._add_gmail()
+		_, sent = self._connect(name)
+		with patch.object(frappe, "enqueue") as enqueue:
+			page = self._fleet_callback(
+				sent["local_state"], "conn-9", claim_error=AdminAmbiguousError("admin did not answer in time")
+			)
+		self.assertEqual(page["reason"], "token_failed")
+		self.assertIsNone(mcp_oauth_store.load_token(name, PLAIN_A))
+		enqueue.assert_called_once()
+		self.assertEqual(
+			enqueue.call_args.args[0], "jarvis.connectors.mcp_oauth_store.release_fleet_connection_if_ours"
+		)
+		self.assertEqual(
+			enqueue.call_args.kwargs,
+			{
+				"queue": "short",
+				"connection": "conn-9",
+				"preset": "Gmail",
+				"user": PLAIN_A,
+				"state": sent["local_state"],
+			},
+		)
+
+	def test_the_timed_out_claim_job_releases_only_a_connection_fleet_confirms(self):
+		args = {"connection": "conn-9", "preset": "Gmail", "user": PLAIN_A, "state": "s-1"}
+		for claim_error, expect_release in ((None, True), (RuntimeError("Unknown connection."), False)):
+			with (
+				patch.object(
+					connectors_api.admin_client, "oauth_gateway_claim_connection", side_effect=claim_error
+				) as claim,
+				patch.object(mcp_oauth_store, "release_fleet_connection") as release,
+			):
+				mcp_oauth_store.release_fleet_connection_if_ours(**args)
+			claim.assert_called_once_with(**args)
+			self.assertEqual(release.called, expect_release)
+			if expect_release:
+				release.assert_called_once_with("conn-9")
+
 	def test_a_fleet_sign_in_that_lands_after_the_switch_to_own_app_is_not_recorded(self):
 		frappe.set_user(PLAIN_A)
 		name = self._add_gmail()

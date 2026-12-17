@@ -503,6 +503,27 @@ def release_fleet_connection(connection: str) -> None:
 	fleet_release.release(connection)
 
 
+def release_fleet_connection_if_ours(connection: str, preset: str, user: str, state: str) -> None:
+	"""Background job after a claim that timed out: Fleet may have claimed ``connection``
+	for a sign-in no row records. Claim it again first (idempotent, and bound to this
+	sign-in's ``state``), so only a connection Fleet confirms is ours is released.
+	Never raises. A refusal leaves an unclaimed connection to Fleet's hourly purge."""
+	import frappe
+
+	from jarvis import admin_client
+
+	try:
+		admin_client.oauth_gateway_claim_connection(
+			connection=connection, preset=preset, user=user, state=state
+		)
+	except Exception:
+		frappe.logger("jarvis.connectors").warning(
+			"re-claiming a timed-out Fleet sign-in failed", exc_info=True
+		)
+		return
+	release_fleet_connection(connection)
+
+
 def forget_fleet_connection(connection: str) -> None:
 	"""Delete the rows holding a connection Fleet says is gone, without calling Fleet,
 	so the person is asked to sign in again rather than shown "Connected"."""
