@@ -39,5 +39,13 @@ subcontracting drafts (`is_old_subcontracting_flow=1`) can use subcontracted-onl
 Items without Allow Purchase; this picker hides those Items. Use ERPNext Desk
 for those exceptional drafts. Normal document validation remains authoritative.
 
+For Customer and Supplier fields on supported sales, buying, and accounting
+transactions (`Sales Order`, `Sales Invoice`, `Delivery Note`, `POS Invoice`,
+`Dunning`, `Quotation`, `Opportunity`, `Payment Entry`, `Journal Entry`,
+`Purchase Order`, `Purchase Invoice`, `Purchase Receipt`, `Supplier Quotation`,
+and `Request for Quotation`), `link_query_filters` excludes frozen parties
+(`is_frozen = 1`) unless the acting user holds a Company's
+`role_allowed_for_frozen_entries` role.
+
 A bare `{"q":"Item","type":"link","doctype":"Item"}` deliberately remains a
 generic Item lookup. Do not use it for a missing sales or purchase line item.
