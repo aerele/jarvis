@@ -57,8 +57,6 @@ vi.mock("frappe-ui", () => ({
 	toast: { error: vi.fn(), success: vi.fn() },
 }));
 
-import AddConnectorDialog from "./AddConnectorDialog.vue";
-
 const gmailRow = (extra) => ({
 	name: "conn-gmail",
 	preset: "Gmail",
@@ -75,7 +73,11 @@ const tools = [
 	{ action: "send_message", read_only: false, allowed: true, granted: true },
 ];
 
-async function open(connector) {
+// The dialog reads the admin flag once, when its module loads: load it per role.
+async function open(connector, { admin = false } = {}) {
+	window.is_system_manager = admin;
+	vi.resetModules();
+	const { default: AddConnectorDialog } = await import("./AddConnectorDialog.vue");
 	const wrapper = mount(AddConnectorDialog, {
 		props: {
 			modelValue: false,
@@ -127,7 +129,7 @@ describe("AddConnectorDialog: permissions follow the user's sign-in", () => {
 	it("lets an admin set a Shared row's actions whatever their own sign-in granted", async () => {
 		// Each user's call is checked against that user's own sign-in, so on a
 		// Shared row the admin's grant only informs.
-		const wrapper = await open(gmailRow({ scope: "Shared" }));
+		const wrapper = await open(gmailRow({ scope: "Shared" }), { admin: true });
 		await openPermissions(wrapper);
 
 		const action = actionLabel(wrapper, "get_message");
@@ -141,6 +143,69 @@ describe("AddConnectorDialog: permissions follow the user's sign-in", () => {
 		await flushPromises();
 		const sent = api.setConnectorAllowedActions.mock.calls[0][1];
 		expect(sent).toEqual([{ action: "get_message", allowed: false }]);
+	});
+
+	it("shows a plain user the Shared policy read-only, with who blocked each action", async () => {
+		api.testConnector.mockResolvedValue({
+			ok: true,
+			tools: [
+				{ action: "search_threads", read_only: true, allowed: true, granted: true },
+				{ action: "get_message", read_only: true, allowed: true, granted: false },
+				{ action: "list_labels", read_only: true, allowed: false, granted: true },
+				{ action: "send_message", read_only: false, allowed: false, granted: false },
+			],
+		});
+		const wrapper = await open(gmailRow({ scope: "Shared" }));
+		await openPermissions(wrapper);
+
+		const badges = (action) => {
+			const label = actionLabel(wrapper, action);
+			return {
+				admin: label.find("[data-admin-off]").exists(),
+				grant: label.find("[data-not-granted]").exists(),
+				on: label.find('input[type="checkbox"]').element.checked,
+				disabled:
+					label.find('input[type="checkbox"]').attributes("disabled") !== undefined,
+			};
+		};
+		expect(badges("search_threads")).toEqual({
+			admin: false,
+			grant: false,
+			on: true,
+			disabled: true,
+		});
+		expect(badges("get_message")).toEqual({
+			admin: false,
+			grant: true,
+			on: false,
+			disabled: true,
+		});
+		expect(badges("list_labels")).toEqual({
+			admin: true,
+			grant: false,
+			on: false,
+			disabled: true,
+		});
+		expect(badges("send_message")).toEqual({
+			admin: true,
+			grant: true,
+			on: false,
+			disabled: true,
+		});
+		expect(actionLabel(wrapper, "get_message").text()).toContain(
+			"Not allowed by your sign-in"
+		);
+		expect(actionLabel(wrapper, "list_labels").text()).toContain("Turned off by your admin");
+
+		expect(wrapper.find("[data-admin-policy]").exists()).toBe(true);
+		expect(
+			wrapper.find('[data-perm-section="read"] input[data-switch]').attributes("disabled")
+		).toBeDefined();
+		expect(wrapper.find('button[data-label="Save"]').exists()).toBe(false);
+		expect(wrapper.find('button[data-label="Delete"]').exists()).toBe(false);
+		await wrapper.find('button[data-label="Close"]').trigger("click");
+		expect(wrapper.emitted("update:modelValue").at(-1)).toEqual([false]);
+		expect(api.setConnectorAllowedActions).not.toHaveBeenCalled();
 	});
 
 	it("disables the switch of a section the sign-in allowed nothing in", async () => {
