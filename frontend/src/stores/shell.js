@@ -85,6 +85,12 @@ const approvalsCount = ref(0);
 // Pending review work for a skill reviewer (skill + wiki promotions and
 // surfaced learned patterns): the same total as the Skills page Review tab.
 const reviewCount = ref(0);
+// Where the sidebar badge should open: the Skills-page tab whose queue has items
+// (Behavioural learning first, then Skill sharing, then Wiki sharing). "" = none.
+const reviewHash = ref("");
+// Pending requests per sharing queue, for the "Skill sharing · N" / "Wiki sharing · N" tabs.
+const skillSharingCount = ref(0);
+const wikiSharingCount = ref(0);
 const settingsOpen = ref(false); // the shell SettingsDialog binds to this
 const settingsSection = ref("general"); // active pane key in the settings dialog
 // True while the active settings pane is applying a change it cannot safely be
@@ -661,6 +667,15 @@ function refreshReviewCount() {
 					(a.pending_patterns || 0) +
 					(a.pending_promotions || 0) +
 					(a.pending_skill_promotions || 0);
+				skillSharingCount.value = a.pending_skill_promotions || 0;
+				wikiSharingCount.value = a.pending_promotions || 0;
+				reviewHash.value = a.pending_patterns
+					? "#analysis?section=candidates"
+					: a.pending_skill_promotions
+					? "#skill-requests"
+					: a.pending_promotions
+					? "#wiki-requests"
+					: "";
 			} catch (e) {
 				/* badge is best-effort */
 			}
@@ -806,6 +821,9 @@ const store = reactive({
 	activeConversationActivity,
 	approvalsCount,
 	reviewCount,
+	reviewHash,
+	skillSharingCount,
+	wikiSharingCount,
 	settingsOpen,
 	settingsSection,
 	settingsApplying,

@@ -54,7 +54,13 @@ vi.mock("frappe-ui", () => ({
 	toast: { error: vi.fn(), success: vi.fn() },
 	confirmDialog: vi.fn(),
 }));
-vi.mock("vue-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+const route = vi.hoisted(() => ({ state: null }));
+vi.mock("vue-router", async () => {
+	const { reactive } = await import("vue");
+	const state = reactive({ hash: "" });
+	route.state = state;
+	return { useRouter: () => ({ push: vi.fn(), currentRoute: { value: state } }) };
+});
 vi.mock("@/components/LayoutHeader.vue", () => ({
 	default: {
 		template: "<header><slot name='left-header' /><slot name='right-header' /></header>",
@@ -69,7 +75,9 @@ vi.mock("@/components/learning/AppLearningCard.vue", () => ({
 vi.mock("@/components/learning/SkillCandidates.vue", () => ({
 	default: {
 		props: ["history"],
-		template: "<section class='skill-candidates'>Skill candidates list</section>",
+		emits: ["count"],
+		template:
+			"<section class='skill-candidates' @click='$emit(\"count\", 2)'>Skill candidates list</section>",
 	},
 }));
 vi.mock("@/components/learning/AutofillList.vue", () => ({
@@ -105,7 +113,10 @@ function btn(w, text) {
 }
 
 describe("AnalysisTab", () => {
-	beforeEach(() => vi.clearAllMocks());
+	beforeEach(() => {
+		vi.clearAllMocks();
+		route.state.hash = "";
+	});
 
 	it("is clean: settings, Past runs, custom apps; no Personalisation card or old text", async () => {
 		const w = mount(AnalysisTab);
@@ -204,5 +215,30 @@ describe("AnalysisTab", () => {
 		expect(btn(w, "Settings")).toBeFalsy();
 		expect(btn(w, "Run analysis now")).toBeFalsy();
 		expect(api.getLearningStatus).not.toHaveBeenCalled();
+	});
+
+	it("an admin who follows the badge link lands on Skill candidates, not Settings", async () => {
+		route.state.hash = "#analysis?section=candidates";
+		const w = mount(AnalysisTab, { props: { canAdmin: true } });
+		await flushPromises();
+		expect(w.find(".skill-candidates").exists()).toBe(true);
+	});
+
+	it("the badge link also works when the tab is already open", async () => {
+		const w = mount(AnalysisTab, { props: { canAdmin: true } });
+		await flushPromises();
+		expect(w.find(".skill-candidates").exists()).toBe(false);
+		route.state.hash = "#analysis?section=candidates";
+		await flushPromises();
+		expect(w.find(".skill-candidates").exists()).toBe(true);
+	});
+
+	it("tells the page when the pending candidate count changes, so the badge refreshes", async () => {
+		const w = mount(AnalysisTab, { props: { canAdmin: false } });
+		await flushPromises();
+		await w.find(".skill-candidates").trigger("click");
+		expect(w.emitted("changed")).toHaveLength(1);
+		await w.find(".skill-candidates").trigger("click"); // same count again
+		expect(w.emitted("changed")).toHaveLength(1);
 	});
 });

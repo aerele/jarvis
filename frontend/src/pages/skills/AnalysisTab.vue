@@ -219,7 +219,7 @@
 					v-else-if="section === 'candidates'"
 					ref="candidatesView"
 					v-model:history="candidatesHistory"
-					@count="pendingCandidates = $event"
+					@count="onCandidateCount"
 					@applied="syncPill && syncPill.checkNow && syncPill.checkNow()"
 				/>
 
@@ -238,7 +238,7 @@
 // the Run-now control (top-right, confirm popup, dynamic first-run label) and
 // a "Runs & findings" pane that renders the latest-run telemetry + detector
 // coverage from get_learning_status. The decision queue lives in ReviewTab.
-import { ref, reactive, computed, onMounted } from "vue";
+import { ref, reactive, computed, onMounted, watch } from "vue";
 import {
 	Badge,
 	Breadcrumbs,
@@ -279,8 +279,26 @@ const emit = defineEmits(["changed"]);
 const router = useRouter();
 
 // ── state ────────────────────────────────────────────────────────────────────
-const section = ref(props.canAdmin ? "settings" : "candidates");
+// The sidebar badge links to "#analysis?section=candidates": open the pending
+// skill candidates, not Settings, for an admin who clicks it.
+const wantsCandidates = () =>
+	/[?&]section=candidates\b/.test(router.currentRoute.value.hash || "");
+const section = ref(props.canAdmin && !wantsCandidates() ? "settings" : "candidates");
+// Clicking the badge while this tab is already open changes only the hash.
+watch(
+	() => router.currentRoute.value.hash,
+	() => {
+		if (wantsCandidates()) section.value = "candidates";
+	}
+);
 const pendingCandidates = ref(0);
+// A decided candidate changes the pending count; the sidebar badge keeps the old
+// number until the parent re-reads it, so tell it.
+function onCandidateCount(n) {
+	const changed = n !== pendingCandidates.value;
+	pendingCandidates.value = n;
+	if (changed) emit("changed");
+}
 const candidatesHistory = ref(false);
 const candidatesView = ref(null);
 const syncPill = ref(null);
@@ -421,10 +439,6 @@ function reloadAll() {
 		if (section.value === "runs") loadRuns();
 	}
 	if (candidatesView.value && candidatesView.value.reload) candidatesView.value.reload();
-}
-
-function goReview() {
-	router.push({ hash: "#review" });
 }
 
 // Pointer card affordance only (DESIGN.md §6 ADOPTED: "Settings discoverability
