@@ -23,7 +23,7 @@ from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_to_date, now_datetime
 
 from jarvis.chat import connectors_api
-from jarvis.connectors import broker, catalog, mcp_oauth_store, oauth
+from jarvis.connectors import broker, catalog, mcp_oauth, mcp_oauth_store, oauth, outcome
 from jarvis.connectors.mcp_client import McpClient
 from jarvis.connectors.mcp_oauth import canonical_resource, pkce_challenge
 from jarvis.connectors.mcp_oauth.transport import HttpResult
@@ -1847,6 +1847,16 @@ class TestPermissionsFollowTheGrant(_GmailScopeCase):
 			out = connectors_api.test_connector(name)
 		granted = {tool["action"]: tool["granted"] for tool in out["tools"]}
 		self.assertEqual(granted, {"search_threads": True, "send_message": False})
+		# The reply also refreshes the dialog's "Sign in again" note.
+		self.assertTrue(out["signin_missing_scopes"])
+
+	def test_a_full_grant_tests_without_the_note(self):
+		name = self._mk_gmail("gmail-card-full")
+		self._grant(name, catalog.by_name("Gmail").scopes)
+		frappe.set_user(PLAIN_A)
+		with patch.object(broker, "test_connector", return_value=_GMAIL_PROBE):
+			out = connectors_api.test_connector(name)
+		self.assertFalse(out["signin_missing_scopes"])
 
 
 _OLD_GMAIL_SCOPES = f"{_GMAIL_READ} https://www.googleapis.com/auth/gmail.compose"
@@ -1889,6 +1899,11 @@ class TestScopeGate(_GmailScopeCase):
 			broker._scope_gate(row, "send_message")
 		self.assertEqual(caught.exception.code, "scope_not_granted")
 
+	def test_a_refusal_reads_as_denied_and_not_sent(self):
+		self.assertEqual(broker._status_for("scope_not_granted"), "Denied")
+		refused = {"ok": True, "data": {"ok": False, "error": {"code": "scope_not_granted"}}}
+		self.assertEqual(outcome.connector_reason(refused), "not_sent")
+
 	def test_no_recorded_grant_refuses_nothing(self):
 		name = self._mk_gmail("gmail-gate-none")
 		self._mk_mcp_token(name, PLAIN_A)  # granted_scopes left blank
@@ -1926,6 +1941,24 @@ class TestRevokedSignInIsDropped(_McpOauthTestCase):
 		):
 			broker._credential(self._reload_doc(name))
 		self.assertFalse(self._has_token(name))
+
+	def test_a_refresh_that_lost_a_race_keeps_the_winners_token(self):
+		# A rotating vendor: another refresh already used the same refresh token and
+		# saved a new one, so this one is told invalid_grant. That is not a revoke.
+		name = self._signed_in(
+			"lost-race", refresh_token="old", expires_at=add_to_date(now_datetime(), seconds=30)
+		)
+
+		def _winner_then_refused(*args, **kwargs):
+			frappe.db.set_value(TOKEN_DT, f"{name}-{PLAIN_A}", "token_type", "Bearer")  # bumps modified
+			raise mcp_oauth.OAuthTokenError("invalid_grant", "refused")
+
+		with (
+			patch.object(oauth.mcp_oauth, "refresh", side_effect=_winner_then_refused),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._credential(self._reload_doc(name))
+		self.assertTrue(self._has_token(name))
 
 	def test_a_temporary_refresh_failure_keeps_the_token(self):
 		name = self._signed_in(

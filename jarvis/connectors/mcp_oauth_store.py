@@ -346,6 +346,22 @@ def delete_token(connector: str, user: str) -> bool:
 	return True
 
 
+def delete_token_if_unchanged(connector: str, user: str, loaded_modified) -> bool:
+	"""Drop ``(connector, user)``'s tokens only if nobody saved them since they were
+	read at ``loaded_modified``. Two refreshes racing on one rotating refresh token:
+	the loser is told ``invalid_grant`` and must not delete what the winner saved.
+	A locking read, so a save still in flight finishes first and is seen."""
+	import frappe
+	from frappe.utils import get_datetime
+
+	name = token_name(connector, user)
+	current = frappe.db.get_value(TOKEN_DT, name, "modified", for_update=True)
+	if current is None or get_datetime(current) != get_datetime(loaded_modified):
+		return False
+	frappe.delete_doc(TOKEN_DT, name, ignore_permissions=True, force=True, delete_permanently=True)
+	return True
+
+
 def purge_connector(connector: str) -> None:
 	"""Drop every sign-in internal for ``connector``. Called from the connector's
 	own ``on_trash``: both DocTypes link back to it, so Frappe would refuse the

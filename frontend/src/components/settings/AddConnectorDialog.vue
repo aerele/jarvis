@@ -1596,6 +1596,11 @@ function applyTestResult(res) {
 		step.value = 1;
 		return;
 	}
+	if (res && "signin_missing_scopes" in res) {
+		// Fresh from the server after every test, so the note follows the sign-in
+		// that just finished rather than the row as it was when the dialog opened.
+		signinMissingScopes.value = !!res.signin_missing_scopes;
+	}
 	if (res && res.ok) {
 		testState.status = "passed";
 		testState.tools = res.tools || [];
