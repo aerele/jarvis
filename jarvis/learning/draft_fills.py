@@ -560,10 +560,12 @@ class _Compute:
 		best: dict[str, dict] = {}
 		blocked: set[str] = set()
 		specs = sorted(FILL_SPECS.items(), key=lambda item: -item[1]["specificity"])
+		self._prefetch_item_groups()
 		# Two passes so an auto-filled field (e.g. item warehouse) can feed a
 		# dependent rule (e.g. warehouse -> cost_center) in the same compute.
 		for _pass in range(2):
 			progressed = False
+			self._prefetch_patterns(specs, best)  # one query for every field this pass looks up
 			for spec_id, spec in specs:
 				for key, antecedent, ctx in self._targets(spec_id, spec, best):
 					if key in blocked or key in best:
@@ -736,6 +738,36 @@ class _Compute:
 				return True  # ERPNext's own last resort, skipping a header Project's
 				# own cost center (rarer here, and not read elsewhere in this module)
 		return False
+
+	def _prefetch_patterns(self, specs: list, best: dict) -> None:
+		"""Load every finding this pass will ask for in one query, into ``_patterns``."""
+		need = set()
+		for spec_id, spec in specs:
+			detector_id = detector_of(spec_id)
+			for _key, antecedent, _ctx in self._targets(spec_id, spec, best):
+				if (detector_id, antecedent, self.company) not in self._patterns:
+					need.add((detector_id, antecedent))
+		for (detector_id, antecedent), found in _find_patterns(need, self.company).items():
+			self._patterns[(detector_id, antecedent, self.company)] = found
+
+	def _prefetch_item_groups(self) -> None:
+		"""Item groups of every item on the draft in one query (``_item_group`` reads the cache)."""
+		codes = set()
+		for rows in self.values.values():
+			if isinstance(rows, list):
+				for r in rows:
+					code = r.get("item_code") if isinstance(r, dict) else None
+					if isinstance(code, str) and code:
+						codes.add(code)
+		codes -= set(self._items)
+		if not codes:
+			return
+		found = {
+			r.name: r.item_group
+			for r in frappe.get_all("Item", filters={"name": ["in", sorted(codes)]}, fields=["name", "item_group"])
+		}
+		for code in codes:
+			self._items[code] = found.get(code)
 
 	def _pattern(self, detector_id: str, antecedent: str) -> tuple[dict | None, bool]:
 		key = (detector_id, antecedent, self.company)
@@ -1092,37 +1124,69 @@ def _default_company(user: str) -> str | None:
 		return None
 
 
-def _find_pattern(detector_id: str, antecedent: str, company: str | None) -> tuple[dict | None, bool]:
-	"""The live finding of ``detector_id`` naming ``antecedent`` for this company
-	(or a company-less one). Returns ``(match, suppressed)``: ``suppressed`` is
-	True when the deciding finding exists but is off, forgotten, or out of date.
-	Looked up by ``pattern_key`` (unique, indexed): the pattern engine keys each
-	finding on (detector, antecedent, company) (jarvis.learning.executor._pattern_key),
-	so this reads at most two rows whatever the table size."""
+_PATTERN_FIELDS = [
+	"name",
+	"status",
+	"review_note",
+	"company",
+	"evidence",
+	"strength_band",
+	"effective_sensitivity",
+	"autofill_off",
+	"autofill_forgotten_value",
+	"pattern_key",
+]
+
+
+def _pattern_keys(detector_id: str, antecedent: str, company: str | None) -> set[str]:
 	from jarvis.learning.executor import _pattern_key
 
 	keys = {_pattern_key(detector_id, antecedent, None)}
 	if company:
 		keys.add(_pattern_key(detector_id, antecedent, company))
+	return keys
+
+
+def _find_patterns(
+	pairs: set[tuple[str, str]], company: str | None
+) -> dict[tuple[str, str], tuple[dict | None, bool]]:
+	"""``_find_pattern`` for many ``(detector_id, antecedent)`` pairs in ONE query.
+
+	The pattern engine keys each finding on (detector, antecedent, company)
+	(jarvis.learning.executor._pattern_key), so ``pattern_key IN (...)`` reads at
+	most two rows per pair, whatever the table size. Every pair is in the result
+	(``(None, False)`` when nothing matches)."""
+	if not pairs:
+		return {}
+	owner: dict[str, tuple[str, str]] = {}
+	for detector_id, antecedent in pairs:
+		for key in _pattern_keys(detector_id, antecedent, company):
+			owner[key] = (detector_id, antecedent)
 	rows = frappe.get_all(
 		JLP,
 		filters={
-			"pattern_key": ["in", list(keys)],
-			"detector_id": detector_id,
+			"pattern_key": ["in", list(owner)],
+			"detector_id": ["in", sorted({d for d, _a in pairs})],
 			"status": ["in", (*LIVE_STATUSES, "Rejected")],
 		},
-		fields=[
-			"name",
-			"status",
-			"review_note",
-			"company",
-			"evidence",
-			"strength_band",
-			"effective_sensitivity",
-			"autofill_off",
-			"autofill_forgotten_value",
-		],
+		fields=_PATTERN_FIELDS,
 	)
+	grouped: dict[tuple[str, str], list] = {pair: [] for pair in pairs}
+	for r in rows:
+		pair = owner.get(r.pattern_key)
+		if pair:
+			grouped[pair].append(r)
+	return {pair: _pick_pattern(rs, pair[1], company) for pair, rs in grouped.items()}
+
+
+def _find_pattern(detector_id: str, antecedent: str, company: str | None) -> tuple[dict | None, bool]:
+	"""The live finding of ``detector_id`` naming ``antecedent`` for this company
+	(or a company-less one). Returns ``(match, suppressed)``: ``suppressed`` is
+	True when the deciding finding exists but is off, forgotten, or out of date."""
+	return _find_patterns({(detector_id, antecedent)}, company)[(detector_id, antecedent)]
+
+
+def _pick_pattern(rows: list, antecedent: str, company: str | None) -> tuple[dict | None, bool]:
 	# The company-specific finding decides before a company-less one. When the
 	# deciding finding is off, forgotten or out of date, nothing less specific
 	# fills in for it: the caller gets ``suppressed`` and stops.
