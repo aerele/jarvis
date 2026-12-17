@@ -585,6 +585,18 @@ CLASSIFICATION = {
 	"jarvis.support.media.upload": ("LOGGED", None, "action", None, 0),
 	"jarvis.tools._export.jobs.cancel": ("LOGGED", "name", "action", "Jarvis Export Job", 0),
 	"jarvis.tools._export.jobs.get_jobs": ("SKIPPED", "poll"),
+	"jarvis.whatsapp.api.connect": ("LOGGED", None, "action", None, 0),
+	"jarvis.whatsapp.api.create_template": ("LOGGED", None, "action", None, 0),
+	"jarvis.whatsapp.api.delete_template": ("LOGGED", "template_key", "action", "Jarvis WhatsApp Template", 0),
+	"jarvis.whatsapp.api.disconnect": ("LOGGED", None, "action", None, 0),
+	"jarvis.whatsapp.api.get_status": ("SKIPPED", "poll"),
+	"jarvis.whatsapp.api.prepare_send": ("SKIPPED", "desk"),
+	"jarvis.whatsapp.api.refresh_templates": ("SKIPPED", "read"),
+	"jarvis.whatsapp.api.retry_setup": ("LOGGED", None, "action", None, 0),
+	"jarvis.whatsapp.api.send_document": ("SKIPPED", "desk"),
+	"jarvis.whatsapp.api.send_test": ("LOGGED", None, "action", None, 0),
+	"jarvis.whatsapp.api.set_default_country_code": ("LOGGED", None, "action", None, 0),
+	"jarvis.whatsapp.api.set_template_mapping": ("LOGGED", "template_key", "action", "Jarvis WhatsApp Template", 0),
 }
 # fmt: on
 

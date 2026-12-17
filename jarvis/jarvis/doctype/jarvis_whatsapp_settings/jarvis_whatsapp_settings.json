@@ -1,0 +1,71 @@
+{
+  "doctype": "DocType",
+  "name": "Jarvis WhatsApp Settings",
+  "module": "Jarvis",
+  "custom": 0,
+  "engine": "InnoDB",
+  "issingle": 1,
+  "track_changes": 1,
+  "field_order": [
+    "connected",
+    "default_country_code",
+    "cursor",
+    "last_pull_at",
+    "last_error",
+    "connect_pending_since",
+    "status_checked_at"
+  ],
+  "fields": [
+    {
+      "fieldname": "connected",
+      "fieldtype": "Check",
+      "label": "Connected",
+      "read_only": 1,
+      "description": "Set from the account status. While off, this site does not poll for WhatsApp events."
+    },
+    {
+      "fieldname": "default_country_code",
+      "fieldtype": "Data",
+      "label": "Default Country Code",
+      "description": "Digits only, for example 91. Used to complete numbers written without a country code."
+    },
+    {
+      "fieldname": "cursor",
+      "fieldtype": "Int",
+      "label": "Event Cursor",
+      "read_only": 1
+    },
+    {
+      "fieldname": "last_pull_at",
+      "fieldtype": "Datetime",
+      "label": "Last Pull",
+      "read_only": 1
+    },
+    {
+      "fieldname": "last_error",
+      "fieldtype": "Small Text",
+      "label": "Last Error",
+      "read_only": 1
+    },
+    {
+      "fieldname": "connect_pending_since",
+      "fieldtype": "Datetime",
+      "label": "Connect Pending Since",
+      "read_only": 1
+    },
+    {
+      "fieldname": "status_checked_at",
+      "fieldtype": "Datetime",
+      "label": "Status Checked At",
+      "read_only": 1
+    }
+  ],
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1,
+      "write": 1,
+      "create": 1
+    }
+  ]
+}
