@@ -140,6 +140,7 @@ import {
 import { useRoute, useRouter } from "vue-router";
 import { Button, Dialog, Tooltip, toast } from "frappe-ui";
 import ChatView from "@/views/ChatView.vue";
+import { warmParts } from "@/lib/agentWarmup";
 import { getAgent } from "@/api/agentsFramework";
 import { retryUserAgentSync, startUserAgentChat } from "@/api/userAgents";
 import JvSpinner from "@/components/JvSpinner.vue";
@@ -388,6 +389,15 @@ watch(
 		if (current.value) rememberThreadLook(agentThread.conversation);
 	},
 	{ immediate: true }
+);
+
+// The agent's own parts, for the new-chat warm-up loader (AgentChatLoader).
+watch(
+	() => [active.value, current.value],
+	([on, row]) => {
+		if (on) agentThread.parts = warmParts(row);
+	},
+	{ immediate: true, deep: true }
 );
 
 function togglePanel() {

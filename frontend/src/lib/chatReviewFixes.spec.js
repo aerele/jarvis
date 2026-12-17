@@ -71,9 +71,9 @@ describe("R3 menus", () => {
 
 describe("R4 placeholder", () => {
 	const src = css("../views/ChatView.vue");
-	it("Jarvis chat is just Ask <brand>; agent chat keeps Message <name>", () => {
+	it("Jarvis chat is just Ask <brand>; agent chat is Ask <name>…", () => {
 		expect(src).toContain("`Ask ${brand.agentName}`");
-		expect(src).toContain("`Message ${agentThread.agentName}`");
+		expect(src).toContain("`Ask ${agentThread.agentName}…`");
 		expect(src).not.toContain("@ to mention a user");
 	});
 });

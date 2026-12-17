@@ -242,7 +242,13 @@
 			     (Agents UX). Static; its suggestions fill the composer. -->
 			<!-- New-chat warm-up: the server is warming this chat's agent session. -->
 			<div v-else-if="showWelcome && (warmupLoader || warmupPending)" class="jv-welcome-scroll">
-				<NewChatLoader v-if="warmupLoader" :slow="warmupSlow" :done="warmupFinishing" />
+				<AgentChatLoader
+					v-if="warmupLoader && agentMode"
+					:agent="agentThread"
+					:slow="warmupSlow"
+					:done="warmupFinishing"
+				/>
+				<NewChatLoader v-else-if="warmupLoader" :slow="warmupSlow" :done="warmupFinishing" />
 			</div>
 			<div v-else-if="showWelcome && agentMode" class="jv-welcome-scroll">
 				<div class="jv-welcome-col">
@@ -3714,6 +3720,7 @@ import { holidayTouch } from "@/holidayTouch";
 import { stageEligible, withFestiveCard } from "@/lib/holidayStage";
 import WelcomeStarters from "@/components/chat/WelcomeStarters.vue";
 import NewChatLoader from "@/components/NewChatLoader.vue";
+import AgentChatLoader from "@/components/AgentChatLoader.vue";
 import { useNewChatWarmup } from "@/composables/useNewChatWarmup";
 import DraftPreview from "@/components/doc/DraftPreview.vue";
 import SafetyConfirm from "@/components/chat/SafetyConfirm.vue";
@@ -6729,7 +6736,7 @@ const composerPlaceholder = computed(() =>
 		: triggerMode.value
 		? TRIGGER_PLACEHOLDER
 		: agentMode.value && agentThread.agentName
-		? `Message ${agentThread.agentName}` // agent thread: the agent's name, not the brand
+		? `Ask ${agentThread.agentName}…` // agent thread: the agent's name, not the brand
 		: `Ask ${brand.agentName}`
 );
 function onCreateMacro() {

@@ -50,13 +50,13 @@ describe("ChatView agent mode", () => {
 		expect(actions).toBeLessThan(template.indexOf("</header>"));
 	});
 
-	it("words the composer placeholder 'Message <agent>' in an agent thread, after the special states", () => {
+	it("words the composer placeholder 'Ask <agent>…' in an agent thread, after the special states", () => {
 		const at = source.indexOf("const composerPlaceholder = computed(");
 		const body = source.slice(at, source.indexOf("function onCreateMacro"));
-		expect(body).toContain("`Message ${agentThread.agentName}`");
+		expect(body).toContain("`Ask ${agentThread.agentName}…`");
 		expect(body).toMatch(/agentMode\.value && agentThread\.agentName/);
 		// locked, booting, compacting and trigger building keep priority
-		const msg = body.indexOf("`Message ${agentThread.agentName}`");
+		const msg = body.indexOf("`Ask ${agentThread.agentName}…`");
 		for (const early of [
 			"agentLocked.value",
 			"booting.value",

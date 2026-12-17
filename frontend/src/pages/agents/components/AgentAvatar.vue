@@ -53,6 +53,7 @@ const SIZE = {
 	md: "size-9 text-[36px]",
 	lg: "size-12 text-[48px]",
 	xl: "size-[72px] text-[72px]",
+	hero: "size-[120px] text-[120px]", // the warm-up loader (AgentChatLoader)
 };
 </script>
 
