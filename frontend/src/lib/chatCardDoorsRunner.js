@@ -203,6 +203,9 @@ function makeWorld({ kind, row, scenario }) {
 		loadConversation,
 		enqueueSafetyUpdateNotice,
 		SAFETY_UPDATE_COPY,
+		// The settled-card records are display only (A6): not part of the effects compared here.
+		settledFromConfirm: () => {},
+		recordSettled: () => {},
 	};
 	const end = () => ({
 		cards: [card, sibling].map((c) => ({

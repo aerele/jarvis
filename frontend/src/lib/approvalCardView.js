@@ -143,6 +143,7 @@ export function approvalViewOf(card, { tool = "", summary = "" } = {}) {
 		cancel: base.cancel || "Cancel",
 		note: base.note || "",
 		danger: !!base.danger,
+		phases: phasesOf(card),
 		approveRun: false,
 		approveAll: "",
 		runNote: "",
@@ -158,6 +159,105 @@ export function approvalViewOf(card, { tool = "", summary = "" } = {}) {
 				: "Approve all runs the rest of this request without asking. Delete and cancel still ask.";
 		view.danger = false;
 		view.note = "";
+		view.phases = {
+			...view.phases,
+			working: "Approving…",
+			done: total > 0 ? `Approved all ${total} steps` : "Approved all steps",
+		};
 	}
 	return view;
+}
+
+// ---- what the card says after the click (A6) -------------------------------------------------
+// phasesOf(card) -> { working, done, failed, cancelled, nothing }
+//   working    the main button while the call runs ("Sending…")
+//   done       the past-tense title ("Email sent")
+//   failed     the title of a failure ("Couldn't send the email")
+//   cancelled  the title after Cancel ("Email cancelled")
+//   nothing    the grey footer of a cancelled card ("Nothing was sent.")
+// Pure; every string here is fixed text, never taken from the card's own free text.
+const lc = (s) => String(s || "record");
+
+function phasesOfVerb(card) {
+	const dt = lc(card.doctype);
+	const n = card.count || 1;
+	const subject = n > 1 ? `${n} ${plural(dt, n)}` : dt;
+	switch (String(card.verb || "").toLowerCase()) {
+		case "delete":
+			return { working: "Deleting…", done: `${subject} deleted`, failed: `delete ${subject}`, cancelled: `${subject} kept`, nothing: "Nothing was changed." };
+		case "cancel":
+			return { working: "Cancelling…", done: `${subject} cancelled`, failed: `cancel ${subject}`, cancelled: `${subject} kept`, nothing: "Nothing was changed." };
+		case "submit":
+			return { working: "Submitting…", done: `${subject} submitted`, failed: `submit ${subject}` };
+		case "amend":
+			return { working: "Amending…", done: `${subject} amended`, failed: `amend ${subject}` };
+		default:
+			return null;
+	}
+}
+
+export function phasesOf(card) {
+	const k = (card && card.kind) || "";
+	const dt = lc(card && card.doctype);
+	const n = (card && card.count) || 1;
+	const subject = n > 1 ? `${n} ${plural(dt, n)}` : dt;
+	let p = null;
+	switch (k) {
+		case "email":
+			p = { working: "Sending…", done: "Email sent", failed: "send the email", cancelled: "Email cancelled", nothing: "Nothing was sent." };
+			break;
+		case "bulk_email":
+			p = { working: "Sending…", done: "Emails sent", failed: "send the emails", cancelled: "Emails cancelled", nothing: "Nothing was sent." };
+			break;
+		case "share":
+			p = { working: "Sharing…", done: `${subject} shared`, failed: `share ${subject}`, cancelled: "Share cancelled" };
+			break;
+		case "assign":
+			p = { working: "Assigning…", done: `${subject} assigned`, failed: `assign ${subject}`, cancelled: "Assign cancelled" };
+			break;
+		case "create":
+			p = { working: "Creating…", done: `${dt} created`, failed: `create ${dt}`, cancelled: `${dt} cancelled` };
+			break;
+		case "update":
+		case "bulk_update":
+			p = { working: "Updating…", done: `${subject} updated`, failed: `update ${subject}`, cancelled: "Update cancelled" };
+			break;
+		case "batch_create":
+			p = { working: "Creating…", done: "Records created", failed: "create the records", cancelled: "Create cancelled" };
+			break;
+		case "verb":
+			p = phasesOfVerb(card);
+			break;
+		case "pay_approval":
+			p = { working: "Paying…", done: "Payment made", failed: "make the payment", cancelled: "Not paid", nothing: "Nothing was paid." };
+			break;
+		case "login_request":
+		case "login_consent":
+			p = { working: "Signing in…", done: "Signed in", failed: "sign in", cancelled: "Sign-in skipped", nothing: "Nothing was changed." };
+			break;
+		case "schedule":
+		case "method":
+			p = { working: "Running…", done: "Done", failed: "run this", cancelled: "Run cancelled" };
+			break;
+		default:
+			break;
+	}
+	return {
+		working: "Working…",
+		done: "Done",
+		failed: "do this",
+		cancelled: "Cancelled",
+		nothing: "Nothing was changed.",
+		...(p || {}),
+	};
+}
+
+// "just now" / "3 min ago" / "2 h ago" / "1 d ago" for a time in ms.
+export function agoLabel(at, now = Date.now()) {
+	const s = Math.max(0, Math.floor((now - Number(at || now)) / 1000));
+	if (s < 60) return "just now";
+	const m = Math.floor(s / 60);
+	if (m < 60) return `${m} min ago`;
+	const h = Math.floor(m / 60);
+	return h < 24 ? `${h} h ago` : `${Math.floor(h / 24)} d ago`;
 }

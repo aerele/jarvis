@@ -35,9 +35,9 @@ defineEmits(["confirm", "approve-all", "cancel"]);
 			<Button
 				:variant="'solid'"
 				:theme="view.danger ? 'red' : 'gray'"
-				:label="view.primary"
+				:label="busy && busyKind !== 'approveAll' ? view.phases.working : view.primary"
 				:loading="busy && busyKind !== 'approveAll'"
-				:disabled="disabled || (busy && busyKind === 'approveAll')"
+				:disabled="disabled || busy"
 				:title="reason"
 				data-approval-primary
 				@click="$emit('confirm')"
@@ -47,7 +47,7 @@ defineEmits(["confirm", "approve-all", "cancel"]);
 				variant="subtle"
 				:label="view.approveAll"
 				:loading="busy && busyKind === 'approveAll'"
-				:disabled="disabled || (busy && busyKind !== 'approveAll')"
+				:disabled="disabled || busy"
 				:title="reason"
 				data-approval-all
 				@click="$emit('approve-all')"
@@ -59,7 +59,8 @@ defineEmits(["confirm", "approve-all", "cancel"]);
 				data-approval-cancel
 				@click="$emit('cancel')"
 			/>
-			<span v-if="hint" class="ap-hint">{{ hint }}</span>
+			<span v-if="busy" class="ap-hint" data-approval-locked>Buttons lock until it finishes</span>
+			<span v-else-if="hint" class="ap-hint">{{ hint }}</span>
 		</div>
 	</section>
 </template>
