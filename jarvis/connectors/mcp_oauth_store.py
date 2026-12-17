@@ -273,6 +273,22 @@ def load_token(connector: str, user: str):
 	return frappe.get_doc(TOKEN_DT, name)
 
 
+def granted_scopes(connectors: list[str], user: str) -> dict[str, str]:
+	"""``{connector: scopes the vendor granted}`` for ``user``'s sign-ins, by docname
+	(the primary key), so one query serves a whole listing. A connector without a
+	sign-in is absent."""
+	import frappe
+
+	if not connectors:
+		return {}
+	rows = frappe.get_all(
+		TOKEN_DT,
+		filters={"name": ["in", [token_name(c, user) for c in connectors]]},
+		fields=["connector", "granted_scopes"],
+	)
+	return {row.connector: row.granted_scopes or "" for row in rows}
+
+
 def save_token(connector: str, user: str, token_set, resource: str, requested_scope: str = ""):
 	"""Upsert ``(connector, user)``'s tokens from a token response. ``resource``
 	pins the row to the connector address the grant was issued for -
