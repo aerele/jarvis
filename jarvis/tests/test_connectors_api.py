@@ -24,7 +24,7 @@ from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_to_date, now_datetime
 
 from jarvis.chat import connectors_api
-from jarvis.connectors import broker, catalog, mcp_oauth, mcp_oauth_store, oauth, outcome
+from jarvis.connectors import broker, catalog, mcp_oauth, mcp_oauth_store, oauth, outcome, scope_access
 from jarvis.connectors.mcp_client import McpClient
 from jarvis.connectors.mcp_oauth import canonical_resource, pkce_challenge
 from jarvis.connectors.mcp_oauth.transport import HttpResult
@@ -3140,6 +3140,11 @@ class TestFleetSignIn(_McpOauthTestCase):
 			row = next(r for r in connectors_api.list_connectors()["mine"] if r["name"] == name)
 		self.assertEqual(credential.connection, "conn-1")
 		self.assertTrue(row["oauth_connected"] and row["fleet_signin"])
+		# What the user ticked on Google's page is unknown: nothing may be recorded as
+		# granted, or the scope gate would trust scopes the user never gave.
+		self.assertFalse(token.granted_scopes)
+		self.assertFalse(row["signin_missing_scopes"])
+		self.assertIsNone(scope_access.covers("Gmail", "send_message", token.granted_scopes))
 
 	def test_a_connection_fleet_will_not_claim_is_not_recorded(self):
 		frappe.set_user(PLAIN_A)
