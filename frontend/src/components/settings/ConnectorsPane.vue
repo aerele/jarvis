@@ -331,6 +331,12 @@ async function test(row) {
 		const res = await testConnector(row.name);
 		row.last_test_status = res && res.ok ? "Passed" : "Failed";
 		row.last_test_at = new Date().toISOString();
+		// The provider revoked the sign-in and the server dropped it: show the row
+		// as not connected, as after Disconnect.
+		if (res && res.signed_out) row.oauth_connected = false;
+		if (res && "signin_missing_scopes" in res) {
+			row.signin_missing_scopes = !!res.signin_missing_scopes;
+		}
 		if (res && res.ok) {
 			const n = (res.tools || []).length;
 			toast.success(`Connected, ${n} ${n === 1 ? "action" : "actions"} found`);
