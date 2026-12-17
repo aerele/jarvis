@@ -26,7 +26,7 @@ const NAV = [
 	{ label: "New chat", to: "/c/new", icon: "M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z" },
 	{
 		label: "Chats",
-		to: "/",
+		to: "/chats",
 		icon: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
 	},
 	{
@@ -42,9 +42,7 @@ const NAV = [
 ];
 
 const isActive = (l) =>
-	l.to === "/"
-		? route.path === "/"
-		: l.to === "/c/new"
+	l.to === "/c/new"
 		? route.path === "/c/new"
 		: route.path.startsWith(l.to);
 
