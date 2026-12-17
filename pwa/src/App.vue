@@ -3,7 +3,6 @@ import { onMounted, onUnmounted, inject, ref } from "vue";
 import { useRouter } from "vue-router";
 import AppDrawer from "./components/AppDrawer.vue";
 import BottomTabs from "./components/BottomTabs.vue";
-import InstallBanner from "./components/InstallBanner.vue";
 import UpdateBanner from "./components/UpdateBanner.vue";
 import AnnouncementBanner from "./components/AnnouncementBanner.vue";
 import UpdateNoticeGate from "./components/UpdateNoticeGate.vue";
@@ -168,9 +167,7 @@ onUnmounted(() => {
 		>
 			{{ holdText }}
 		</div>
-		<!-- First child, in the flow: the install strip pushes the app down rather
-		     than covering any part of it. -->
-		<InstallBanner />
+		<!-- Installing is offered from the New chat header (InstallButton), not a banner. -->
 		<!-- Customer announcement banner (Slice B): the fleet-wide operator notice.
 		     Yields to InstallBanner (only one top slot at a time) and to a signed-out
 		     visitor, and WINS the slot over the update banner below (which yields via
