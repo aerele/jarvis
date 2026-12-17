@@ -26,14 +26,23 @@ _PLACEHOLDER_RE = re.compile(r"\{\{(\d+)\}\}")
 _CALL_KEYS = frozenset({"doctype", "name", "template", "language", "params", "to", "opt_in_confirmed"})
 
 
+# The codes of a send that stopped before WhatsApp was asked, or that WhatsApp refused:
+# this tool's checks, Frappe's validation and permission, admin's sign-in or rate limit.
+_NOT_SENT_CODES = frozenset({"InvalidArgumentError", "PermissionDeniedError", "WhatsAppUnavailableError"})
+
+
 def may_have_sent(result) -> bool:
 	"""Whether a failed send_whatsapp may still have reached the customer.
 
 	Its audit row is committed on purpose (Queued, then Failed), so a commit during the call
-	is no sign of a partial write. Only its own unknown-outcome error says the message may
-	be out; any other refusal sent nothing."""
+	is no sign of a partial write. Fail-safe: only a code known to mean nothing went out
+	reads as not sent. Anything else (its own unknown outcome, a crash, a lock error, no
+	envelope at all) may be out, so nobody is told to send it again."""
+	from jarvis.tools._write_risk import REFUSAL_CODES
+
 	error = result.get("error") if isinstance(result, dict) else None
-	return isinstance(error, dict) and error.get("code") == "OutcomeUnknownError"
+	code = error.get("code") if isinstance(error, dict) else None
+	return code not in _NOT_SENT_CODES and code not in REFUSAL_CODES
 
 
 def _require_text(**values) -> None:

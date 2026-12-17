@@ -426,10 +426,29 @@ class TestLegacyConfirm(_Fixture):
 		self.assertEqual((env["outcome"], env["error"]["code"]), ("unknown", "OutcomeUnknownError"))
 		self.assertIn("Do not send it again", env["error"]["hint"])
 
-	def test_may_have_sent_reads_only_the_unknown_outcome(self):
-		self.assertTrue(tool.may_have_sent(api._error("OutcomeUnknownError", "may be out")))
-		self.assertFalse(tool.may_have_sent(api._error("InvalidArgumentError", "refused")))
-		self.assertFalse(tool.may_have_sent(None))
+	def test_may_have_sent_is_false_only_for_a_send_that_never_went_out(self):
+		for code in ("OutcomeUnknownError", "InternalError", "RetryLaterError", "SomethingNew"):
+			self.assertTrue(tool.may_have_sent(api._error(code, "may be out")), code)
+		self.assertTrue(tool.may_have_sent(None))
+		for code in ("InvalidArgumentError", "PermissionDeniedError", "WhatsAppUnavailableError"):
+			self.assertFalse(tool.may_have_sent(api._error(code, "refused")), code)
+		self.assertFalse(tool.may_have_sent(api._error("sensitive_refused", "refused")))
+
+	def test_a_crash_is_unknown_never_not_saved(self):
+		from jarvis.chat.actions_api import _dispatch_call, _legacy_chip
+
+		_res, args, _preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+		with (
+			# Past _deliver's own handling: an exception nothing translates.
+			patch("jarvis.whatsapp.send.send_document", side_effect=RuntimeError("crashed mid-send")),
+			patch("frappe.log_error"),
+		):
+			env = _dispatch_call(
+				{"tool": "send_whatsapp", "args": args, "exec_user": TEST_USER}, "t", None, "crashed"
+			)
+		self.assertEqual((env["outcome"], env["error"]["code"]), ("unknown", "InternalError"))
+		self.assertEqual(_legacy_chip("send_whatsapp", env), "unknown")
+		self.assertNotIn("not saved", env["error"]["message"])
 
 
 class TestBadInput(_Fixture):
@@ -601,6 +620,29 @@ class TestUnknownOutcome(_Fixture):
 		self.assertNotIn("re-approve", api._run_ended_note("approved run", "send_whatsapp", unknown))
 		self.assertIn("re-approve", api._run_ended_note("approved run", "send_whatsapp", refused))
 		self.assertIn("re-approve", api._run_ended_note("approved run", "send_email", unknown))
+		for code in ("InternalError", "RetryLaterError"):
+			crashed = api._error(code, "nothing was saved")
+			self.assertNotIn("re-approve", api._run_ended_note("approved run", "send_whatsapp", crashed))
+
+	def test_an_armed_receipt_of_a_crash_or_a_lock_error_says_unknown(self):
+		from jarvis.tests._conv_helpers import CONV
+		from jarvis.tools import _agent_run_ctx
+
+		conv = _make_conv(TEST_USER)
+		key = f"wa-armed-{frappe.generate_hash(length=8)}"
+		frappe.db.set_value(CONV, conv, "session_key", key)
+		for code, outcome in (
+			("InternalError", "unknown"),
+			("RetryLaterError", "unknown"),
+			("InvalidArgumentError", "failed"),
+		):
+			with self.subTest(code=code):
+				_agent_run_ctx.set_armed_by_skill("wa-skill")
+				with patch("jarvis.api.persist_tool_receipt") as persist:
+					api._persist_and_publish_tool_call(
+						session_key=key, tool="send_whatsapp", args={}, result=api._error(code, "x")
+					)
+				self.assertEqual(persist.call_args.kwargs["action_outcome"], outcome)
 
 	def test_the_older_confirm_says_unknown(self):
 		from jarvis.chat.actions_api import _dispatch_call, _legacy_chip

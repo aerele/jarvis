@@ -1651,6 +1651,14 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 			title=crash_title,
 			message=f"token={token} conversation={guard_conv}\n{frappe.get_traceback()}",
 		)
+		if record["tool"] == "send_whatsapp":
+			# A crash says nothing about the message, and its audit row is committed on
+			# purpose: it may be out, so never "not saved" (pending_actions does the same).
+			message = (
+				"the WhatsApp send hit an unexpected error. "
+				"Check the message's status before anything is sent again"
+			)
+			return {**api._error("InternalError", message), "outcome": "unknown"}
 		if partial:
 			message = "the confirmed action may have partly run; check before retrying"
 			return {**api._error("InternalError", message), "outcome": "partial"}
