@@ -139,9 +139,9 @@ describe("PendingCard plan outline (card.plan, additive)", () => {
 		});
 		const rows = w.findAll(".jv-plan-row");
 		expect(rows[0].classes()).toContain("jv-plan-row--verified");
-		expect(rows[0].text()).toContain("verified");
+		expect(rows[0].text()).toContain("Checked");
 		expect(rows[1].classes()).not.toContain("jv-plan-row--verified");
-		expect(rows[1].text()).toContain("planned");
+		expect(rows[1].text()).toContain("Planned");
 	});
 
 	it("respects an explicit server-sent `verified` flag over the n===1 fallback", () => {
@@ -772,5 +772,54 @@ describe("PendingCard schedule kind", () => {
 		});
 		expect(w.find("img").exists()).toBe(false);
 		expect(w.text()).toContain("<img src=x onerror=alert(1)>");
+	});
+});
+
+// Review fixes on the approval card body (update diff, record rows, plan steps).
+describe("PendingCard approval rows", () => {
+	// Break: an update's new value is green or right-aligned, or the old value loses its strike.
+	it("an update diff row holds the old and new value in one value cell, new in the text colour", () => {
+		const card = { kind: "update", doctype: "Task", name: "T-1", diff: [{ label: "Status", from: "Open", to: "Closed" }] };
+		const w = mount(PendingCard, { props: { card, details: "" } });
+		const vals = w.find(".jv-pcard-diffrow .jv-pcard-vals");
+		expect(vals.find(".jv-pcard-from").text()).toBe("Open");
+		expect(vals.find(".jv-pcard-to").text()).toBe("Closed");
+	});
+
+	// Break: a delete on one record reads as a bold sentence again, or loses the record link.
+	it("a verb card on one record is a DocType row with the record as a link", () => {
+		const card = { kind: "verb", verb: "delete", doctype: "Sales Invoice", count: 1, targets: ["ACC-SINV-1"], records: [] };
+		const w = mount(PendingCard, { props: { card, details: "" } });
+		const row = w.find("[data-verb-record]");
+		expect(row.find("span").text()).toBe("Sales Invoice");
+		expect(row.find("a").attributes("href")).toBe("/app/sales-invoice/ACC-SINV-1");
+		expect(w.find(".jv-pcard-verb").exists()).toBe(false);
+	});
+
+	// Break: the record of a share is a monospace line, not a row with a link and its title.
+	it("a share card's bare record is a row: DocType | link + title", () => {
+		const card = {
+			kind: "share", doctype: "Sales Invoice", count: 1, grantee: "Asha", notify: false,
+			flags: [{ label: "Read", on: true }],
+			records: [{ name: "ACC-SINV-1", title: "Maruti Hardware", rows: [] }],
+		};
+		const w = mount(PendingCard, { props: { card, details: "" } });
+		const row = w.find("[data-record-row]");
+		expect(row.find("a").text()).toBe("ACC-SINV-1");
+		expect(row.text()).toContain("Maruti Hardware");
+		expect(w.find(".jv-rec-bare").exists()).toBe(false);
+	});
+
+	// Break: a plan step reads "Run" + PLANNED instead of its own name and a grey sentence-case status.
+	it("a plan step shows its own label and a sentence-case status", () => {
+		const steps = [
+			{ n: 1, verb: "create", doctype: "Sales Order", summary: "" },
+			{ n: 2, action: "send_email", doctype: "" },
+		];
+		const w = mount(PendingCard, { props: { card: { kind: "create", doctype: "Task", rows: [], tables: [], plan: { steps } }, details: "" } });
+		const rows = w.findAll(".jv-plan-row");
+		expect(rows[0].find(".jv-plan-verb").text()).toBe("Create Sales Order");
+		expect(rows[1].find(".jv-plan-verb").text()).toBe("Send email");
+		expect(rows[1].find(".jv-plan-tag").text()).toBe("Planned");
 	});
 });

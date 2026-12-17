@@ -30,9 +30,18 @@ const extra = computed(() => Math.max(0, steps.value.length - visibleSteps.value
 function isVerified(step) {
 	return step && step.verified != null ? !!step.verified : step && step.n === 1;
 }
-function verbLabel(verb) {
-	const v = String(verb || "").trim();
-	return v ? v.charAt(0).toUpperCase() + v.slice(1) : "Run";
+// The step's own name: a label the plan carries, else its verb and doctype ("Create Sales
+// Order"). The verb may arrive under another key and as a tool id ("send_email"); an id is shown
+// as words, never raw. Only a step with nothing at all reads "Run".
+const words = (v) => {
+	const t = String(v || "").replace(/^jarvis__/, "").replace(/_/g, " ").trim();
+	return t ? t.charAt(0).toUpperCase() + t.slice(1) : "";
+};
+function stepLabel(step) {
+	const own = String((step && (step.label || step.title)) || "").trim();
+	if (own) return own;
+	const verb = words(step && (step.verb || step.action || step.tool)) || "Run";
+	return step && step.doctype ? `${verb} ${step.doctype}` : verb;
 }
 </script>
 
@@ -54,11 +63,9 @@ function verbLabel(verb) {
 				}"
 			>
 				<span class="jv-plan-n">{{ s.n }}.</span>
-				<span class="jv-plan-verb">{{ verbLabel(s.verb) }}</span>
-				<span v-if="s.doctype" class="jv-plan-dt">{{ s.doctype }}</span>
+				<span class="jv-plan-verb">{{ stepLabel(s) }}</span>
 				<span v-if="s.summary" class="jv-plan-summary">{{ s.summary }}</span>
-				<span v-if="isVerified(s)" class="jv-plan-tag jv-plan-tag--ok">verified</span>
-				<span v-else class="jv-plan-tag">planned</span>
+				<span class="jv-plan-tag">{{ isVerified(s) ? "Checked" : "Planned" }}</span>
 				<span v-if="isDestructivePlanStep(s)" class="jv-plan-warn"
 					>will still ask when reached</span
 				>
@@ -124,19 +131,13 @@ function verbLabel(verb) {
 }
 .jv-plan-tag {
 	flex: none;
-	font-size: 10.5px;
-	font-weight: 600;
-	letter-spacing: 0.3px;
-	text-transform: uppercase;
+	font-size: 12px;
 	color: var(--text-3);
-}
-.jv-plan-tag--ok {
-	color: var(--green, var(--text-3));
 }
 /* A destructive step (delete/cancel/amend) still gates on its own turn even
    under an approved run - say so right on the row, not just in the fine print. */
 .jv-plan-row--destructive {
-	background: var(--amber-bg, transparent);
+	background: var(--surface-2, transparent);
 	border-radius: 6px;
 	padding-left: 4px;
 	padding-right: 4px;
@@ -145,7 +146,7 @@ function verbLabel(verb) {
 	flex: 1 0 100%;
 	font-size: 11px;
 	font-weight: 550;
-	color: var(--amber, var(--text-3));
+	color: var(--text-2);
 }
 .jv-plan-more {
 	margin-top: 6px;

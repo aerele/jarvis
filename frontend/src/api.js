@@ -417,8 +417,13 @@ export const draftComputed = (action) =>
 // success. A gone token returns InvalidConfirmation; a Redis outage returns a
 // ConfirmationUnavailableError/ConfirmationOutcomeUnknownError that the UI must
 // keep on screen because the business action did not run in that request.
-export const confirmTool = (token, conversation) =>
-	call(AC + "confirm_tool", { token, conversation: conversation || "" });
+// `source` "board" is the Approval Board's: the server notes it so the chat keeps a record.
+export const confirmTool = (token, conversation, source) =>
+	call(AC + "confirm_tool", {
+		token,
+		conversation: conversation || "",
+		...(source ? { source } : {}),
+	});
 // "Approve & run" (skill approve-and-run, P1): a SIBLING of confirm_tool, not an
 // overload - it confirms this card's step 1 AND opens the armed skill's
 // uninterrupted run, so the covered writes after this one execute with receipts
@@ -427,15 +432,24 @@ export const confirmTool = (token, conversation) =>
 // approve_and_run). Only reachable from a card whose preview.card.approve_run is
 // true, and only from its own button - never from the typed "go ahead" path
 // (that stays confirm-only, see ChatView.vue's approvalTokens comment).
-export const approveAndRun = (token, conversation) =>
-	call(AC + "approve_and_run", { token, conversation: conversation || "" });
+// `steps` is how many steps the card's "Approve all N" covers; the run's progress events carry it.
+export const approveAndRun = (token, conversation, steps) =>
+	call(AC + "approve_and_run", {
+		token,
+		conversation: conversation || "",
+		...(steps ? { steps } : {}),
+	});
 // Discard a parked ERP write by its one-time token: consumes the token (so it
 // can't replay or re-surface on reload), leaves a durable "discarded" receipt
 // chip in the transcript, and queues a note so the agent's next turn learns it
 // was vetoed. Returns {ok, data:{status:"discarded"|"already_handled"}}; the SPA
 // drops the card for those success states; storage-error envelopes retain it.
-export const dismissTool = (token, conversation) =>
-	call(AC + "dismiss_tool", { token, conversation: conversation || "" });
+export const dismissTool = (token, conversation, source) =>
+	call(AC + "dismiss_tool", {
+		token,
+		conversation: conversation || "",
+		...(source ? { source } : {}),
+	});
 // Resync (issue #186, R3 fix for #3): re-surface the caller's own currently
 // parked confirmation cards after a reload/reconnect. Returns
 // {ok, data:{pending:[{token, tool, preview, summary, conversation, run_id}]}}.

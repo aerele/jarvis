@@ -53,8 +53,8 @@ describe("DraftReviewPanel read view", () => {
 	// Break: a field is folded away, a date shows as ISO, or a Link is plain text.
 	it("shows every field, a date as 16 Dec 2026 and a link as a record link", () => {
 		const w = draw();
-		// the empty optional "Note" is hidden; the rest show (the empty read-only ones say "set on save")
-		expect(w.findAll(".rp-fld")).toHaveLength(4);
+		// the empty optional "Note" and the empty read-only "Currency" (set on save) are hidden
+		expect(w.findAll(".rp-fld")).toHaveLength(3);
 		expect(w.text()).not.toContain("Note");
 		expect(w.text()).toContain("16 Dec 2026");
 		const link = w.find("a.rp-link");
@@ -85,11 +85,11 @@ describe("DraftReviewPanel read view", () => {
 		expect(w.emitted("create")).toHaveLength(1);
 	});
 
-	// Break: a field ERPNext fills on save reads as a blank the person must fill.
-	it("says set on save for an empty read-only field", () => {
+	// Break: the fields ERPNext fills on save (Series, Company, currencies, rates) crowd the review.
+	it("hides an empty read-only field that is set on save", () => {
 		const w = draw();
-		const fld = w.findAll(".rp-fld").find((f) => f.text().includes("Currency"));
-		expect(fld.find(".rp-set").text()).toBe("set on save");
+		expect(w.findAll(".rp-fld").find((f) => f.text().includes("Currency"))).toBeUndefined();
+		expect(w.text()).not.toContain("set on save");
 	});
 
 	// Break: the footer names drift (Discard, Close, Preview) or the X throws the draft away.

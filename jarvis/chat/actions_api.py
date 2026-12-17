@@ -1507,7 +1507,7 @@ def _confirmation_storage_error(exc, *, token: str | None = None) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def confirm_tool(token: str, conversation: str | None = None) -> dict:
+def confirm_tool(token: str, conversation: str | None = None, source: str | None = None) -> dict:
 	"""Execute a parked mutating tool call after the human clicked Confirm.
 
 	Owner-bound + conversation-bound + single-use via ``pending_confirm``. The
@@ -1539,7 +1539,9 @@ def confirm_tool(token: str, conversation: str | None = None) -> dict:
 	would gut the cookie session and log the user out.
 	"""
 	refuse_in_tool_dispatch()
-	return _confirm_core(token, conversation)
+	result = _confirm_core(token, conversation)
+	_stamp_answered_from(token, source)
+	return result
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1599,7 +1601,7 @@ def _approve_run_refusal(record) -> dict | None:
 	return None
 
 
-def _open_skill_run(run_conv: str, skill_docname: str) -> None:
+def _open_skill_run(run_conv: str, skill_docname: str, token: str | None = None, steps=0) -> None:
 	"""Open the approved run after a successful step 1, before its continuation, so
 	the resuming worker's gate sees ``skill_autorun`` (design §3.4). Raw set_value on
 	the token's OWN conversation is the sanctioned enable path (it bypasses the
@@ -1627,6 +1629,9 @@ def _open_skill_run(run_conv: str, skill_docname: str) -> None:
 		update_modified=False,
 	)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist armed run state
+	from jarvis.chat import approve_run_progress
+
+	approve_run_progress.begin(run_conv, token, steps)
 
 
 def _clear_stale_halt(run_conv: str | None) -> None:
@@ -1769,7 +1774,7 @@ def _thread_queued(result, cont) -> None:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def approve_and_run(token: str, conversation: str | None = None) -> dict:
+def approve_and_run(token: str, conversation: str | None = None, steps: int | None = None) -> dict:
 	"""Open an APPROVED skill run: confirm step 1 AND arm the conversation's
 	``skill_autorun`` flag so the run's covered writes then execute uncarded.
 
@@ -1830,7 +1835,7 @@ def approve_and_run(token: str, conversation: str | None = None) -> dict:
 
 			arm = pending_actions.ArmHook(
 				refuse=_approve_run_refusal,
-				apply=lambda row: _open_skill_run(row.conversation, row.skill_docname),
+				apply=lambda row: _open_skill_run(row.conversation, row.skill_docname, token, steps),
 				claimed=lambda row: _clear_stale_halt(row.conversation),
 			)
 			return _run_pending_action(token, passed_conv, arm=arm)
@@ -1885,7 +1890,7 @@ def approve_and_run(token: str, conversation: str | None = None) -> dict:
 	# the one legitimate server enabler). A failed first step sets NOTHING.
 	run_conv = record.get("conversation")
 	if ok and run_conv:
-		_open_skill_run(run_conv, skill_docname)
+		_open_skill_run(run_conv, skill_docname, token, steps)
 
 	# Receipt + continuation, exactly as _confirm_core: attach to the token's own
 	# conversation, or the client-supplied passed_conv ONLY when the token was minted
@@ -2359,7 +2364,7 @@ def _dismiss_note(tool: str, args: dict) -> str:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def dismiss_tool(token: str, conversation: str | None = None) -> dict:
+def dismiss_tool(token: str, conversation: str | None = None, source: str | None = None) -> dict:
 	"""Discard a parked gated write after the human clicked Discard.
 
 	Owner-bound + single-use exactly like ``confirm_tool`` but it runs NOTHING:
@@ -2376,7 +2381,9 @@ def dismiss_tool(token: str, conversation: str | None = None) -> dict:
 	cookie-session only.
 	"""
 	refuse_in_tool_dispatch()
-	return _dismiss_core(token, conversation)
+	result = _dismiss_core(token, conversation)
+	_stamp_answered_from(token, source)
+	return result
 
 
 def _dismiss_core(token: str, conversation: str | None = None, *, typed: bool = False) -> dict:
@@ -2755,6 +2762,72 @@ _KNOWN_RECHECK_SOURCES = frozenset({"recheck", "auto", "pill", "menu", "typed"})
 _RESCUE_RECHECK_SOURCES = frozenset({"recheck", "pill", "menu", "typed"})
 
 
+_ANSWERED_STATUSES = ("Executing", "Executed", "Failed", "Discarded")
+_ANSWERED_WINDOW_S = 3600
+_ANSWERED_MAX = 10
+
+
+def _stamp_answered_from(token: str, source: str | None) -> None:
+	"""The Approval Board answered this card (it passes ``source="board"``): note it on the
+	row so the chat can keep a one-line record of it. A label only, written AFTER the decision
+	and outside the confirm gate; it grants nothing. Only the caller's own card, and only once
+	someone has decided it. Never raises."""
+	if source != "board" or not isinstance(token, str) or not token.strip():
+		return
+	try:
+		frappe.db.set_value(
+			"Jarvis Pending Action",
+			{
+				"name": token.strip(),
+				"kind": "chat",
+				"owner_user": frappe.session.user,
+				"status": ["in", _ANSWERED_STATUSES],
+			},
+			"answered_from",
+			"board",
+			update_modified=False,
+		)
+	except Exception:
+		frappe.log_error(title="answered_from stamp failed", message=frappe.get_traceback())
+
+
+def _board_answered(conversation: str, owner: str) -> list[dict]:
+	"""The cards of ``conversation`` the Approval Board answered in the last hour, newest first:
+	``{token, verdict, by, age_s}``. ``verdict`` is ``approved`` (it ran, or is running, or
+	failed after the approval) or ``rejected``; ``by`` is the decider's full name ("" when the
+	user has none; an e-mail address is never sent). Only ``owner``'s own cards. A legacy
+	(Redis) token leaves no row, so it has no record here."""
+	pa = frappe.qb.DocType("Jarvis Pending Action")
+	user = frappe.qb.DocType("User")
+	now = frappe.utils.now_datetime()
+	rows = (
+		frappe.qb.from_(pa)
+		.left_join(user)
+		.on(user.name == pa.decided_by)
+		.select(pa.name, pa.status, pa.decided_at, user.full_name)
+		.where(
+			(pa.owner_user == owner)
+			& (pa.conversation == conversation)
+			& (pa.kind == "chat")
+			& (pa.answered_from == "board")
+			& (pa.status.isin(list(_ANSWERED_STATUSES)))
+			& (pa.decided_at >= frappe.utils.add_to_date(now, seconds=-_ANSWERED_WINDOW_S))
+		)
+		.orderby(pa.decided_at, order=frappe.qb.desc)
+		.limit(_ANSWERED_MAX)
+		.run(as_dict=True)
+	)
+	return [
+		{
+			"token": r.name,
+			"verdict": "rejected" if r.status == "Discarded" else "approved",
+			"by": r.full_name or "",
+			"age_s": max(0, int((now - frappe.utils.get_datetime(r.decided_at)).total_seconds())),
+		}
+		for r in rows
+	]
+
+
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def list_pending_confirmations(conversation: str | None = None, source: str | None = None) -> dict:
@@ -2811,4 +2884,5 @@ def list_pending_confirmations(conversation: str | None = None, source: str | No
 			)
 		except Exception:
 			pass
-	return {"ok": True, "data": {"pending": items}}
+	answered = _board_answered(conv, frappe.session.user) if conv else []
+	return {"ok": True, "data": {"pending": items, "answered": answered}}

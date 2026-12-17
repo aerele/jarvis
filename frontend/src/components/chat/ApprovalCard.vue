@@ -125,7 +125,7 @@ defineEmits(["confirm", "approve-all", "cancel"]);
 }
 .ap-body :deep(.jv-pcard-kv) {
 	display: grid;
-	grid-template-columns: minmax(80px, 30%) minmax(0, 1fr);
+	grid-template-columns: 120px minmax(0, 1fr);
 	justify-content: stretch;
 	gap: 12px;
 	padding: 3px 0;
@@ -138,6 +138,43 @@ defineEmits(["confirm", "approve-all", "cancel"]);
 	font-size: 14px;
 	font-weight: 400;
 	text-align: left;
+}
+/* An update's old and new value sit in the value column like every other row: old grey and struck
+   through, then the new one in the text colour (green is for success only). */
+.ap-body :deep(.jv-pcard-diffrow) {
+	grid-template-columns: 120px minmax(0, 1fr);
+	gap: 12px;
+	padding: 3px 0;
+}
+.ap-body :deep(.jv-pcard-vals) {
+	display: block;
+	text-align: left;
+}
+.ap-body :deep(.jv-pcard-lbl) {
+	font-size: 12px;
+	color: var(--text-2, #4a4a4f);
+}
+.ap-body :deep(.jv-pcard-arrow) {
+	margin: 0 4px;
+}
+.ap-body :deep(.jv-pcard-from) {
+	color: var(--text-3, #7e7e8a);
+}
+.ap-body :deep(.jv-pcard-to) {
+	color: var(--text, #171717);
+	font-weight: 400;
+}
+/* No monospace on an approval card: record names, diffs and origins read in the card's own font. */
+.ap-body :deep(.font-mono),
+.ap-body :deep(.jv-rec-id),
+.ap-body :deep(.jv-pcard-ldiff),
+.ap-body :deep(.jv-pcard-details pre),
+.ap-body :deep(pre) {
+	font-family: inherit;
+}
+.ap-body :deep(.jv-rec-id),
+.ap-body :deep(.jv-rec-title) {
+	font-size: 14px;
 }
 .ap-body :deep(pre.jv-pcard-body) {
 	font-family: inherit;

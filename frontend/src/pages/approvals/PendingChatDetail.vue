@@ -170,7 +170,7 @@ async function decide(action) {
 	notice.value = "";
 	try {
 		const send = action === "confirm" ? confirmTool : dismissTool;
-		const res = (await send(props.name, rec.value.conversation)) || {};
+		const res = (await send(props.name, rec.value.conversation, "board")) || {};
 		if (res.ok) {
 			toast.success(escapeHtml(chatOutcomeMessage(res, action)));
 			decided(res);

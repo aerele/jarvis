@@ -178,7 +178,7 @@ describe("ChatView direct safety-update decisions", () => {
 	it("captures the view, conversation and token before every direct decision", () => {
 		for (const [fn, rpc] of [
 			["confirmPending", "api.confirmTool(token, view.conversation)"],
-			["approveAndRunPending", "api.approveAndRun(token, view.conversation)"],
+			["approveAndRunPending", "api.approveAndRun(token, view.conversation,"],
 			["discardPending", "api.dismissTool(token, view.conversation)"],
 		]) {
 			const body = actionBody(fn);

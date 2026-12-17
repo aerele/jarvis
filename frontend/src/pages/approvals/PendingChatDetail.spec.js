@@ -219,7 +219,7 @@ describe("PendingChatDetail", () => {
 		core.confirmTool.mockResolvedValue({ ok: true, pa_status: "Executed" });
 		await button(w, "Create").trigger("click");
 		await flushPromises();
-		expect(core.confirmTool).toHaveBeenCalledWith("PA-9", "conv-1");
+		expect(core.confirmTool).toHaveBeenCalledWith("PA-9", "conv-1", "board");
 		expect(toast.success).toHaveBeenCalledWith("Confirmed. Jarvis continues in the chat.");
 		expect(onDecided).toHaveBeenCalledTimes(1);
 	});
@@ -229,7 +229,7 @@ describe("PendingChatDetail", () => {
 		core.dismissTool.mockResolvedValue({ ok: true, reason_code: "discarded" });
 		await button(w, "Cancel").trigger("click");
 		await flushPromises();
-		expect(core.dismissTool).toHaveBeenCalledWith("PA-9", "conv-1");
+		expect(core.dismissTool).toHaveBeenCalledWith("PA-9", "conv-1", "board");
 		expect(toast.success).toHaveBeenCalledWith("Discarded. Nothing ran.");
 		expect(onDecided).toHaveBeenCalledTimes(1);
 	});

@@ -161,6 +161,9 @@ def clear_skill_autorun(conversation: str) -> None:
 		frappe.cache().delete_value(_key(conversation))
 	except Exception:
 		pass
+	from jarvis.chat import approve_run_progress
+
+	approve_run_progress.end(conversation)
 	clear_run_cancel(conversation)
 
 

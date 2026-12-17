@@ -92,9 +92,10 @@ export function visibleRows(rows, all) {
 export const showAllLabel = (n) => (n > REVIEW_ROWS ? `Show all ${n} items` : "");
 
 // ---- sections: the read view is laid out as the DocType's form is ------------------------------------
-// An empty optional field is hidden (the form lists what the record holds). A required one, one set on
-// save and one that changed stay, since each says something the person must see.
-export const isShown = (f) => f.required || f.missing || f.setOnSave || f.changed || f.value !== "" || !!f.href;
+// An empty optional field is hidden (the form lists what the record holds), and so is one ERPNext fills
+// in on save (Series, Company, currencies, exchange rates) unless the form requires it. A required one
+// and one that changed stay, since each says something the person must see.
+export const isShown = (f) => f.required || f.missing || f.changed || f.value !== "" || !!f.href;
 
 // The sections to draw, in the DocType's order (`model.layout`: Section and Tab Breaks with the
 // fieldnames between them, from the server). Each is { key, label, fields, tables } where `tables` are
