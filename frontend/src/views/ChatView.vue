@@ -1817,6 +1817,12 @@
 						:key="pa.token"
 						@created="onNewAgentMade(pa, $event)"
 					/>
+					<!-- Approval cards already answered in this chat: header + one footer line (A6). -->
+					<ApprovalDone
+						v-for="rec in shownSettledApprovals"
+						:key="'settled-' + rec.token"
+						v-bind="settledApprovalProps(rec)"
+					/>
 					<template v-for="(pa, pi) in visiblePendingActions" :key="pa.token">
 						<!-- A server draft card (a card with a draft and no risk) is the shared
 					     DraftCard; every other pending item keeps the card below. Create is
@@ -1878,6 +1884,12 @@
 								/>
 							</div>
 						</SafetyConfirm>
+						<ApprovalDone
+							v-else-if="openApprovalState(pa)"
+							v-bind="openApprovalProps(pa)"
+							@retry="confirmPending(pa)"
+							@cancel="discardPending(pa)"
+						/>
 						<ApprovalCard
 							v-else
 							:view="approvalViewOf(pendingCardOf(pa), { tool: pa.tool, summary: pendingSummaryOf(pa) })"
@@ -3889,6 +3901,7 @@ import { useNewChatWarmup } from "@/composables/useNewChatWarmup";
 import DraftPreview from "@/components/doc/DraftPreview.vue";
 import SafetyConfirm from "@/components/chat/SafetyConfirm.vue";
 import ApprovalCard from "@/components/chat/ApprovalCard.vue";
+import ApprovalDone from "@/components/chat/ApprovalDone.vue";
 import { approvalViewOf } from "@/lib/approvalCardView";
 import DraftReviewPanel from "@/components/chat/DraftReviewPanel.vue";
 import ActionError from "@/components/ActionError.vue";
@@ -8349,13 +8362,12 @@ async function confirmPending(pa) {
 	try {
 		const r = await api.confirmTool(token, view.conversation);
 		if (!pendingActionIsCurrent(view)) return;
-		await applyCardOutcome(
-			confirmReplyOutcome(r, {
-				draft: isToolDraftItem(pa),
-				expired: pendingExpiry(pa.expires_at, Date.now()).expired,
-			}),
-			{ token, view, cardById }
-		);
+		const out = confirmReplyOutcome(r, {
+			draft: isToolDraftItem(pa),
+			expired: pendingExpiry(pa.expires_at, Date.now()).expired,
+		});
+		settledFromConfirm(pa, r, out, false);
+		await applyCardOutcome(out, { token, view, cardById });
 	} catch (e) {
 		if (!pendingActionIsCurrent(view)) return;
 		const card = cardById();
@@ -8398,13 +8410,12 @@ async function approveAndRunPending(pa) {
 	try {
 		const r = await api.approveAndRun(token, view.conversation);
 		if (!pendingActionIsCurrent(view)) return;
-		await applyCardOutcome(
-			confirmReplyOutcome(r, {
-				draft: isToolDraftItem(pa),
-				expired: pendingExpiry(pa.expires_at, Date.now()).expired,
-			}),
-			{ token, view, cardById }
-		);
+		const out = confirmReplyOutcome(r, {
+			draft: isToolDraftItem(pa),
+			expired: pendingExpiry(pa.expires_at, Date.now()).expired,
+		});
+		settledFromConfirm(pa, r, out, true);
+		await applyCardOutcome(out, { token, view, cardById });
 	} catch (e) {
 		if (!pendingActionIsCurrent(view)) return;
 		const card = cardById();
@@ -8491,7 +8502,9 @@ async function discardPending(pa) {
 		const r = await api.dismissTool(token, view.conversation);
 		if (!pendingActionIsCurrent(view)) return;
 		// Re-fetch (applyCardOutcome) so the durable "discarded" chip shows in the thread.
-		await applyCardOutcome(dismissReplyOutcome(r), { token, view, cardById });
+		const out = dismissReplyOutcome(r);
+		if (out.fate === "gone" && !out.safety && !out.toast) recordSettled(pa, "cancelled");
+		await applyCardOutcome(out, { token, view, cardById });
 	} catch (e) {
 		if (!pendingActionIsCurrent(view)) return;
 		const card = cardById();
@@ -8557,6 +8570,98 @@ async function proposeNext(m, step) {
 // confirmPending / discardPending. Edit and Preview build the form's model (lib/toolDraftHost
 // openToolDraftPanel / openToolPreview: build, snapshot, guard, then show); Save, Discard and
 // the dead-token rule of the form are in the same file.
+// ---- approval cards after the click (A6) ----------------------------------------------------
+// A card the server spent leaves pendingActions at once, so the thread would only keep the receipt
+// chip. This session keeps one record per answered card (done, failed, cancelled) and draws it
+// where the card was: the header and one footer line. Memory only; a reload shows the receipt.
+const settledApprovals = ref([]);
+const shownSettledApprovals = computed(() =>
+	settledApprovals.value.filter((r) => r.conversation === currentId.value)
+);
+function recordSettled(pa, state, extra = {}) {
+	if (!pa || isToolDraftItem(pa) || isSafetyCard(pa) || isNewAgentCard(pa)) return;
+	const card = pendingCardOf(pa);
+	settledApprovals.value = [
+		...settledApprovals.value.filter((r) => r.token !== pa.token),
+		{
+			token: pa.token,
+			conversation: pa.conversation,
+			card,
+			tool: pa.tool,
+			summary: pendingSummaryOf(pa),
+			state,
+			at: Date.now(),
+			...extra,
+		},
+	].slice(-20);
+}
+// The server's answer to Confirm / Approve all, read for the record: a tool that failed after
+// the token was spent comes back as ok:false with its reason; anything else gone is done.
+function settledFromConfirm(pa, r, out, approveAll) {
+	if (out.fate !== "gone" || out.safety || out.toast) return;
+	if (r && r.ok === false) {
+		recordSettled(pa, "failed", {
+			reason: (r.error && r.error.message) || "",
+		});
+		return;
+	}
+	const name = r && (r.name || (r.doc && r.doc.name) || "");
+	recordSettled(pa, "done", {
+		approveAll,
+		result: { label: name || "", href: (r && r.doc_url) || "" },
+	});
+}
+function approvalViewFor(pa, card) {
+	return approvalViewOf(card || pendingCardOf(pa), {
+		tool: pa.tool,
+		summary: pa.summary || "",
+	});
+}
+// The state a still-open card is in when it is no longer an ask: expired, running (Approve all),
+// or failed (the server kept it and said why).
+function openApprovalState(pa) {
+	if (pendingExpiredOf(pa)) return "expired";
+	if (pa.busy && approveRunBusyToken.value === pa.token) return "running";
+	if (pa.error && !pa.busy) return "failed";
+	return "";
+}
+function openApprovalProps(pa) {
+	const state = openApprovalState(pa);
+	const view = approvalViewFor(pa);
+	const ph = view.phases;
+	if (state === "expired")
+		return { state, title: "This request expired", footer: "Ask Jarvis again to redo it." };
+	if (state === "running")
+		return {
+			state,
+			title: ph.done,
+			footer: "Delete and cancel will still ask",
+			runningLabel: "Running…",
+		};
+	return {
+		state,
+		title: `Couldn't ${ph.failed}`,
+		sub: (pa.error && pa.error.message) || "",
+		canRetry: true,
+	};
+}
+function settledApprovalProps(rec) {
+	const view = approvalViewOf(rec.card, { tool: rec.tool, summary: rec.summary });
+	const ph = view.phases;
+	const base = { state: rec.state, at: rec.at, now: pendingNowMs.value };
+	if (rec.state === "done")
+		return { ...base, title: ph.done, result: rec.result || { label: "", href: "" } };
+	if (rec.state === "failed")
+		return {
+			...base,
+			title: `Couldn't ${ph.failed}`,
+			sub: rec.reason || "",
+			canRetry: false,
+			footer: "Ask Jarvis to try again.",
+		};
+	return { ...base, state: "cancelled", title: ph.cancelled, footer: ph.nothing };
+}
+
 async function createToolDraft(pa) {
 	const started = await withBusyKind(pa, "create", confirmPending);
 	// A Create that spends the card without a receipt (State S10: the record changed after the
