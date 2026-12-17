@@ -205,8 +205,10 @@ function opResult(over = {}) {
 	};
 }
 
+const mounted = [];
 async function mountConnect() {
 	const w = mount(OnboardingView);
+	mounted.push(w);
 	await flushPromises();
 	w.vm.state.step = "connect";
 	await flushPromises(); // let the editor stub mount + bind ref="poolRef"
@@ -224,6 +226,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	for (const w of mounted.splice(0)) w.unmount();
 	vi.useRealTimers();
 });
 
@@ -2294,5 +2297,107 @@ describe("private network: network_check_required is a STOP with the rules and a
 		expect(w.vm.state.connectPhase).not.toBe("network");
 		expect(api.reserveHost).not.toHaveBeenCalled();
 		expect(api.networkStatus).not.toHaveBeenCalled();
+	});
+});
+
+describe("jarvis#909 wall-clock readiness wait ceilings", () => {
+	it("waitForChatReadiness escapes on the first check after wall-clock ceiling when throttled", async () => {
+		api.isReadyForChat.mockResolvedValue({
+			ready: false,
+			reason: "llm_provisioning",
+			detail: "applying your AI configuration",
+		});
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-12-17T06:00:00Z"));
+		const w = await mountConnect();
+		api.isReadyForChat.mockClear();
+
+		w.vm.onTerminal(readyChatBlockedStatus);
+		await flushPromises();
+		expect(api.isReadyForChat).toHaveBeenCalledTimes(1);
+
+		// Simulate background timer throttling jumping wall-clock past the 120s ceiling
+		// before the timer fires.
+		vi.setSystemTime(new Date("2026-12-17T06:03:00Z"));
+		await vi.advanceTimersByTimeAsync(3000);
+		await flushPromises();
+
+		// One final check ran on wakeup, then exited immediately to Retry without sleeping again.
+		expect(api.isReadyForChat).toHaveBeenCalledTimes(2);
+		expect(w.vm.state.connectPhase).toBe("retry");
+		expect(w.vm.state.connectSupportOffered).toBe(true);
+		w.unmount();
+	});
+
+	it("waitForChatReadiness navigates to Chat if setup converged while backgrounded past the deadline", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-12-17T06:00:00Z"));
+		const w = await mountConnect();
+		api.isReadyForChat.mockReset();
+		api.isReadyForChat
+			.mockResolvedValueOnce({ ready: false, reason: "llm_provisioning" })
+			.mockResolvedValueOnce({ ready: true });
+
+		w.vm.onTerminal(readyChatBlockedStatus);
+		await flushPromises();
+		expect(api.isReadyForChat).toHaveBeenCalledTimes(1);
+
+		vi.setSystemTime(new Date("2026-12-17T06:03:00Z"));
+		Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+		document.dispatchEvent(new Event("visibilitychange"));
+		await flushPromises();
+
+		expect(api.isReadyForChat).toHaveBeenCalledTimes(2);
+		expect(routerReplace).toHaveBeenCalledWith({ name: "Chat" });
+		w.unmount();
+	});
+
+	it("waitForChatReadiness does not burn attempts when visibilitychange fires before the interval elapses", async () => {
+		api.isReadyForChat.mockResolvedValue({ ready: false, reason: "llm_provisioning" });
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-12-17T06:00:00Z"));
+		const w = await mountConnect();
+		api.isReadyForChat.mockClear();
+
+		w.vm.onTerminal(readyChatBlockedStatus);
+		await flushPromises();
+		expect(api.isReadyForChat).toHaveBeenCalledTimes(1);
+
+		Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+		document.dispatchEvent(new Event("visibilitychange"));
+		document.dispatchEvent(new Event("visibilitychange"));
+		await flushPromises();
+		expect(api.isReadyForChat).toHaveBeenCalledTimes(1);
+
+		await vi.advanceTimersByTimeAsync(3000);
+		await flushPromises();
+		expect(api.isReadyForChat).toHaveBeenCalledTimes(2);
+		w.unmount();
+	});
+
+	it("followLegacyReadiness escapes immediately on refocus past its wall-clock budget", async () => {
+		saveMock.mockResolvedValue({
+			ok: true,
+			result: opResult({ apply_operation: null, resumable: false, mode: "legacy" }),
+		});
+		api.isReadyForChat.mockResolvedValue({ ready: false, reason: "llm_provisioning" });
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-12-17T06:00:00Z"));
+		const w = await mountConnect();
+		api.isReadyForChat.mockClear();
+
+		const p = w.vm.saveConnect();
+		await flushPromises();
+		expect(api.isReadyForChat).toHaveBeenCalledTimes(1);
+
+		vi.setSystemTime(new Date("2026-12-17T06:02:00Z"));
+		Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+		document.dispatchEvent(new Event("visibilitychange"));
+		await p;
+
+		expect(api.isReadyForChat).toHaveBeenCalledTimes(2);
+		expect(w.vm.state.connectPhase).toBe("retry");
+		expect(routerReplace).not.toHaveBeenCalled();
+		w.unmount();
 	});
 });
