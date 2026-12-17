@@ -44,6 +44,8 @@
 	   #8b7cf7→#6a56e8) while the desktop drew a star on #6e8bff→#8b5cf6 — two
 	   different logos for one product, in a file whose own comment claimed they
 	   were "the same violet gradient". */
+	/* Text and icons on an accent fill. Theme-invariant, like the brand. */
+	--on-accent: #ffffff;
 	--brand-1: #6e8bff;
 	--brand-2: #8b5cf6;
 	--brand-grad: linear-gradient(135deg, var(--brand-1), var(--brand-2));
@@ -259,17 +261,25 @@ select:focus {
 .jv-safe-bottom {
 	padding-bottom: env(safe-area-inset-bottom);
 }
+/* Under a tab bar the bar owns the home indicator, not the composer. :where() keeps
+   this as weak as .jv-safe-bottom, so a component's own bottom padding still wins. */
+:where(.jv-app:has(.jv-tabs)) .jv-safe-bottom {
+	padding-bottom: 0;
+}
 
 /* Overlays (the drawer) escape .jv-app's padding, so they own the notch. */
 .jv-safe-top {
 	padding-top: env(safe-area-inset-top);
 }
 
+/* 64px app bar with 44px targets, the same on every screen. */
 .jv-bar {
 	display: flex;
 	align-items: center;
-	gap: 10px;
-	padding: 10px 12px;
+	gap: 8px;
+	min-height: 64px;
+	box-sizing: border-box;
+	padding: 10px 8px;
 	background: var(--menu-bar);
 	border-bottom: 1px solid var(--border);
 	flex: none;
@@ -278,9 +288,9 @@ select:focus {
 .jv-icon-btn {
 	display: grid;
 	place-items: center;
-	width: 38px;
-	height: 38px;
-	border-radius: 10px;
+	width: 44px;
+	height: 44px;
+	border-radius: 50%;
 	color: var(--ink7);
 	background: transparent;
 	border: 0;
@@ -292,7 +302,7 @@ select:focus {
 }
 
 .jv-title {
-	font-size: 16px;
+	font-size: 20px;
 	font-weight: 600;
 	color: var(--ink9);
 	flex: 1;
@@ -369,5 +379,14 @@ select:focus {
 	select,
 	[contenteditable="true"] {
 		font-size: max(16px, 1em) !important;
+	}
+}
+
+/* The keyboard needs the room the tab bar takes, and the composer must sit right
+   on the keyboard: hide the bar while a text field has focus. */
+@media (pointer: coarse) {
+	.jv-app:has(:is(textarea, input:not([type="checkbox"], [type="radio"], [type="file"])):focus)
+		.jv-tabs {
+		display: none;
 	}
 }

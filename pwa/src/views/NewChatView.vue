@@ -872,11 +872,9 @@ onUnmounted(() => {
 	background: transparent;
 	color: var(--ink9);
 	font: inherit;
-	/* 15.5px, not 14.5: this is the one field the user actually composes in,
-	   and the reference apps sit around 16px. Below that it reads as a caption
-	   rather than the primary input. */
-	font-size: 15.5px;
-	line-height: 1.45;
+	/* 16px: the field the user composes in. Below 16px iOS zooms in on focus. */
+	font-size: 16px;
+	line-height: 24px;
 	padding: 2px 0 12px;
 	max-height: 120px;
 }
