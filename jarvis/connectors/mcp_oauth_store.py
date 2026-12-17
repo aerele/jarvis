@@ -512,6 +512,8 @@ def forget_fleet_connection(connection: str) -> None:
 	so the person is asked to sign in again rather than shown "Connected"."""
 	import frappe
 
+	if not connection:
+		return  # an empty name would match every sign-in this site holds itself
 	for name in frappe.get_all(TOKEN_DT, filters={"fleet_connection": connection}, pluck="name"):
 		frappe.delete_doc(TOKEN_DT, name, ignore_permissions=True, force=True, delete_permanently=True)
 
