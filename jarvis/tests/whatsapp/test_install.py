@@ -1,14 +1,14 @@
 """The Contact opt-in field is added for any user the WhatsApp API lets in."""
 
 import frappe
-from frappe.tests import IntegrationTestCase
+from frappe.tests.utils import FrappeTestCase
 
 from jarvis.whatsapp import install
 
 USER = "wa-jarvis-admin@example.com"
 
 
-class TestOptInField(IntegrationTestCase):
+class TestOptInField(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()

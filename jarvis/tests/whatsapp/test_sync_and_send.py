@@ -4,7 +4,7 @@ import json
 from unittest.mock import patch
 
 import frappe
-from frappe.tests import IntegrationTestCase
+from frappe.tests.utils import FrappeTestCase
 from frappe.utils import fmt_money
 
 from jarvis.exceptions import (
@@ -71,7 +71,7 @@ def _status(wamid, status, seq=1, **extra):
 	return {"seq": seq, "kind": "status", "wamid": wamid, "status": status, "timestamp": 1700000000, **extra}
 
 
-class TestSync(IntegrationTestCase):
+class TestSync(FrappeTestCase):
 	def setUp(self):
 		self.addCleanup(self._cleanup)
 		frappe.db.set_single_value(SETTINGS_DT, {"connected": 1, "cursor": 0})
@@ -210,7 +210,7 @@ def _invoice(**over):
 	)
 
 
-class TestSend(IntegrationTestCase):
+class TestSend(FrappeTestCase):
 	# What the mapping gives _invoice(): the dialog shows these, and the server makes them again.
 	PARAMS = ["Acme", INVOICE, fmt_money(10, currency="INR"), "01 Jan 2027"]
 	# A Contact that opted in, whose own mobile is the number the dialog sends to.
@@ -446,7 +446,7 @@ class TestSend(IntegrationTestCase):
 		call.assert_not_called()
 
 
-class TestFootprint(IntegrationTestCase):
+class TestFootprint(FrappeTestCase):
 	"""A site that never connects WhatsApp must not pay for it on invoice forms or the Contact form."""
 
 	def tearDown(self):
@@ -504,7 +504,7 @@ class TestFootprint(IntegrationTestCase):
 		frappe.db.set_single_value(SETTINGS_DT, "cursor", 0)
 
 
-class TestDeleteTemplate(IntegrationTestCase):
+class TestDeleteTemplate(FrappeTestCase):
 	def setUp(self):
 		frappe.set_user("Administrator")
 		_template(name="old_reminder")

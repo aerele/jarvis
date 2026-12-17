@@ -5,7 +5,7 @@ import json
 from unittest.mock import patch
 
 import frappe
-from frappe.tests import IntegrationTestCase
+from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, fmt_money, today
 
 from jarvis.whatsapp import api, facts, mapping, sync
@@ -37,7 +37,7 @@ def _invoice(**over):
 	return frappe._dict({**base, **over})
 
 
-class TestGuess(IntegrationTestCase):
+class TestGuess(FrappeTestCase):
 	def test_a_preset_is_mapped_exactly(self):
 		guess = mapping.guess("payment_receipt_utility", _components("Hello {{1}}, payment of {{2}}"))
 		self.assertEqual(guess, {"use_for": "Receipt", "fills": ["customer", "paid", "invoice", "today"]})
@@ -57,7 +57,7 @@ class TestGuess(IntegrationTestCase):
 		self.assertEqual(guess, {"use_for": "Invoice", "fills": []})
 
 
-class TestPickAndFill(IntegrationTestCase):
+class TestPickAndFill(FrappeTestCase):
 	def test_the_purpose_follows_the_invoice_state(self):
 		self.assertEqual(mapping.purpose_for(_invoice(outstanding_amount=0)), "Receipt")
 		self.assertEqual(mapping.purpose_for(_invoice(due_date=add_days(today(), -1))), "Reminder")
@@ -107,7 +107,7 @@ class TestPickAndFill(IntegrationTestCase):
 		)
 
 
-class TestMappingIsKept(IntegrationTestCase):
+class TestMappingIsKept(FrappeTestCase):
 	def setUp(self):
 		self.addCleanup(self._cleanup)
 		self._cleanup()
@@ -155,7 +155,7 @@ class TestMappingIsKept(IntegrationTestCase):
 				api.set_template_mapping("dunning_template:en", use_for, json.dumps(fills))
 
 
-class TestRecipient(IntegrationTestCase):
+class TestRecipient(FrappeTestCase):
 	"""Who a document is for decides the opt-in check, so it is read from the document itself."""
 
 	def setUp(self):

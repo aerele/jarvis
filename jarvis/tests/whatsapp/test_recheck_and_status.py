@@ -4,7 +4,7 @@ import json
 from unittest.mock import patch
 
 import frappe
-from frappe.tests import IntegrationTestCase
+from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_to_date, now_datetime
 
 from jarvis.exceptions import (
@@ -44,7 +44,7 @@ def _status(name: str) -> str:
 	return frappe.db.get_value(MESSAGE_DT, name, "status")
 
 
-class TestSettleQueued(IntegrationTestCase):
+class TestSettleQueued(FrappeTestCase):
 	def setUp(self):
 		self.addCleanup(self._cleanup)
 		frappe.db.set_single_value(SETTINGS_DT, "connected", 1)
@@ -131,7 +131,7 @@ class TestSettleQueued(IntegrationTestCase):
 		self.assertEqual(_status(name), "Unconfirmed")
 
 
-class TestStatusCron(IntegrationTestCase):
+class TestStatusCron(FrappeTestCase):
 	FIELDS = ("connected", "connect_pending_since", "status_checked_at", "last_error")
 
 	def setUp(self):
@@ -193,7 +193,7 @@ class TestStatusCron(IntegrationTestCase):
 		self.assertTrue(self._settings().connect_pending_since)
 
 
-class TestAdminErrorsInThePane(IntegrationTestCase):
+class TestAdminErrorsInThePane(FrappeTestCase):
 	"""A refusal admin explains (rate limit, unpaid plan) reaches the pane as text, not a bare 500."""
 
 	def test_a_rate_limit_or_an_auth_refusal_is_a_plain_message(self):

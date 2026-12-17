@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 import frappe
-from frappe.tests import IntegrationTestCase
+from frappe.tests.utils import FrappeTestCase
 
 from jarvis.whatsapp import api, send
 
@@ -21,7 +21,7 @@ def _invoice_row(name: str, docstatus: int, is_return: int = 0) -> str:
 	return name
 
 
-class TestSendAccess(IntegrationTestCase):
+class TestSendAccess(FrappeTestCase):
 	def setUp(self):
 		self.addCleanup(self._cleanup)
 		self.draft = _invoice_row("ACC-SINV-WA-DRAFT", 0)
