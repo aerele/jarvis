@@ -496,15 +496,11 @@ def release_fleet_connection_after_commit(connection: str) -> None:
 
 
 def release_fleet_connection(connection: str) -> None:
-	"""Ask Fleet to delete (and, when it can, revoke) a connection. Never raises."""
-	import frappe
+	"""Ask Fleet to delete (and, when it can, revoke) a connection. A failure is
+	retried by the hourly sweep (:mod:`jarvis.connectors.fleet_release`). Never raises."""
+	from jarvis.connectors import fleet_release
 
-	from jarvis import admin_client
-
-	try:
-		admin_client.oauth_gateway_disconnect(connection=connection)
-	except Exception:
-		frappe.logger("jarvis.connectors").warning("releasing a Fleet connection failed", exc_info=True)
+	fleet_release.release(connection)
 
 
 def forget_fleet_connection(connection: str) -> None:
