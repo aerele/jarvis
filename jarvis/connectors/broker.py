@@ -37,6 +37,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import frappe
 
@@ -55,6 +56,9 @@ from jarvis.connectors.limits import AtCapacityError, CircuitBreaker, Concurrenc
 from jarvis.connectors.result_view import scrubbed_window
 from jarvis.connectors.secret_scrub import is_secret_key
 from jarvis.jarvis.doctype.jarvis_connector_log.jarvis_connector_log import log_call
+
+if TYPE_CHECKING:
+	from jarvis.connectors.fleet_proxy import FleetCredential
 
 CONNECTOR_DOCTYPE = "Jarvis Connector"
 SETTINGS_DOCTYPE = "Jarvis Settings"
@@ -415,7 +419,7 @@ def _do_call(
 	row,
 	action: str,
 	args: dict,
-	credential: str,
+	credential: str | FleetCredential,
 	breaker: CircuitBreaker,
 	total_timeout: float = TOTAL_TIMEOUT_S,
 	schema_obj=None,
@@ -470,7 +474,7 @@ def _call_error(exc: mcp_client.McpError) -> _BrokerError:
 	return _BrokerError(_mcp_code(exc), _clean(str(exc)))
 
 
-def _recheck_sign_in(row, credential: str, exc: _SignInRejected, started: float) -> None:
+def _recheck_sign_in(row, credential: str | FleetCredential, exc: _SignInRejected, started: float) -> None:
 	"""A 401 may mean the vendor no longer accepts this user's sign-in. Check it now
 	rather than at token expiry: a revoked grant is dropped, as on Disconnect."""
 	oauth.recheck_after_rejection(
@@ -663,7 +667,12 @@ class _NullBreaker:
 
 
 def _test_probe(
-	base_url: str, credential: str | None, breaker, total_timeout: float = TOTAL_TIMEOUT_S, *, row=None
+	base_url: str,
+	credential: str | FleetCredential | None,
+	breaker,
+	total_timeout: float = TOTAL_TIMEOUT_S,
+	*,
+	row=None,
 ) -> dict:
 	"""Run connect (era detection) + tools/list against ``base_url`` and return
 	``{ok: True, tools, protocol_version, tools_ttl_ms}`` or ``{ok: False, error: {code, message}}``,
