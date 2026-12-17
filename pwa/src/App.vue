@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, onUnmounted, inject } from "vue";
+import { onMounted, onUnmounted, inject, ref } from "vue";
 import { useRouter } from "vue-router";
 import AppDrawer from "./components/AppDrawer.vue";
 import InstallBanner from "./components/InstallBanner.vue";
@@ -19,6 +19,7 @@ import { agentName } from "@/branding";
 import { flushBuffered } from "@shared/lib/errorReporter";
 import { recordEvent } from "./lib/notifications";
 import { isMacroConversation, macroDoneEntry } from "./lib/macroFeed.js";
+import { fitViewport } from "./lib/viewportFit.js";
 import { exportSignals } from "./lib/exportFeed.js";
 
 const socket = inject("$socket");
@@ -125,7 +126,13 @@ function onVisibility() {
 // Built once, outside onMounted, so on/off pair against the same function identity.
 const onLlmSwitch = makeOnLlmSwitch({ raiseHold, clearHold, recheck });
 
+// The shell follows the VISIBLE viewport, so the iOS keyboard shrinks the app
+// instead of panning the whole page up and pushing the header off-screen.
+const shell = ref(null);
+let releaseViewport = null;
+
 onMounted(() => {
+	releaseViewport = fitViewport(shell.value, window);
 	socket?.on("jarvis:event", onEvent);
 	// Registered here (the app shell, mounted once for the whole session) rather
 	// than in ChatView, which mounts/unmounts per conversation route: the hold
@@ -136,6 +143,7 @@ onMounted(() => {
 	document.addEventListener("visibilitychange", onVisibility);
 });
 onUnmounted(() => {
+	releaseViewport?.();
 	socket?.off("jarvis:event", onEvent);
 	socket?.off("jarvis:llm_switch", onLlmSwitch);
 	socket?.off("connect", onResync);
@@ -144,7 +152,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-	<div class="jv-app">
+	<div ref="shell" class="jv-app">
 		<!-- Upgrade maintenance hold (Stream E): a persistent "back shortly" strip
 		     while this tenant's agent is being upgraded. Top-of-app on every route
 		     (before the install strip), like the desktop banner; the composer stays
