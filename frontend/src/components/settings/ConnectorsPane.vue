@@ -290,7 +290,8 @@ function openAddDialog(preset) {
 	// there, such as a Personal row with saved app details that never signed in.
 	const existing =
 		preset !== "Custom URL" &&
-		(scope === "Personal" ? mine.value : shared.value).find((row) => row.preset === preset);
+		((scope === "Personal" ? mine.value : shared.value).find((row) => row.preset === preset) ||
+			installedSharedSignIn(preset));
 	if (existing) {
 		openEdit(existing);
 		return;
@@ -299,6 +300,15 @@ function openAddDialog(preset) {
 	addPreset.value = preset;
 	addScope.value = scope;
 	addOpen.value = true;
+}
+// A plain user with no row of their own signs in on the Shared row an admin
+// installed (its app registered), rather than starting a Personal row that needs
+// their own app. An admin picks Shared or Mine on purpose, so this is not for them.
+function installedSharedSignIn(preset) {
+	if (isAdmin) return null;
+	return shared.value.find(
+		(row) => row.preset === preset && row.auth_method === "OAuth" && !row.needs_static_client
+	);
 }
 function openAddCustomDialog() {
 	openAddDialog("Custom URL");
