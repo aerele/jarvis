@@ -739,17 +739,15 @@
 													size="sm"
 													label="Turned off by your admin"
 												/>
+												<!-- An admin on a Shared row sets everyone's policy: their
+												own grant is not a reason to label an action here. -->
 												<Badge
-													v-if="a.granted === false"
+													v-if="a.granted === false && !setsSharedPolicy"
 													data-not-granted
 													theme="gray"
 													variant="subtle"
 													size="sm"
-													:label="
-														setsSharedPolicy
-															? 'Not in your own sign-in'
-															: 'Not allowed by your sign-in'
-													"
+													label="Not allowed by your sign-in"
 												/>
 											</span>
 											<span
@@ -1754,8 +1752,8 @@ const notGranted = computed(
 	() => new Set(testState.tools.filter((t) => t.granted === false).map((t) => t.action))
 );
 // An admin on a Shared row sets the policy for everyone. Each user's call is
-// checked against their own sign-in, so the admin's own grant only informs (the
-// badge) and locks nothing.
+// checked against their own sign-in, so the admin's own grant neither locks nor
+// labels anything here (step 1's "Sign in again" note still tells them).
 const setsSharedPolicy = computed(() => form.scope === "Shared" && isAdmin);
 // A plain user on a Shared row only sees the admin's policy: the server refuses
 // their save (can_edit_connector).
