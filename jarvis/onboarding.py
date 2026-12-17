@@ -65,6 +65,12 @@ def _require_admin_url() -> None:
 		)
 
 
+_ADMIN_AUTH_CUSTOMER_MESSAGE = (
+	"We could not verify this site's connection to Jarvis. "
+	"Try again in a moment, and contact support if it keeps happening."
+)
+
+
 def _throw_admin_error(e) -> None:
 	"""Map one already-raised admin_client exception to the clean frappe.throw
 	the onboarding page renders. Extracted from _surface so a caller can inspect
@@ -82,7 +88,11 @@ def _throw_admin_error(e) -> None:
 	if isinstance(e, AdminValidationError):
 		frappe.throw(str(e))
 	if isinstance(e, AdminAuthError):
-		frappe.throw(f"admin authentication failed; check the bench's admin credentials. ({e})")
+		# The customer cannot act on "check the bench's admin credentials": that is an
+		# operator matter. They get a sentence they can act on; the operator detail
+		# goes to the Error Log, and ``error.code`` (stamped above) still reaches the page.
+		frappe.log_error(title="onboarding: admin rejected this bench's credentials", message=str(e))
+		frappe.throw(_ADMIN_AUTH_CUSTOMER_MESSAGE)
 	if isinstance(e, AdminUnreachableError):
 		frappe.throw(f"admin is unreachable right now; try again in a moment. ({e})")
 	if isinstance(e, AdminRateLimitedError):
@@ -103,8 +113,8 @@ def _surface(fn, *args, **kwargs):
 	through and surfaced as raw 500s. Now ALL four are caught:
 
 	- AdminValidationError  -> "<message>"
-	- AdminAuthError        -> "admin authentication failed; check your "
-	                            "site's bench-admin credentials"
+	- AdminAuthError        -> a customer-safe sentence (_ADMIN_AUTH_CUSTOMER_MESSAGE);
+	                            the operator detail goes to the Error Log
 	- AdminUnreachableError -> "admin is unreachable; check network / "
 	                            "service status and try again"
 	- AdminRateLimitedError -> "rate-limited by admin; retry in Ns" where
