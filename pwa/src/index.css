@@ -261,10 +261,31 @@ select:focus {
 .jv-safe-bottom {
 	padding-bottom: env(safe-area-inset-bottom);
 }
-/* Under a tab bar the bar owns the home indicator, not the composer. :where() keeps
-   this as weak as .jv-safe-bottom, so a component's own bottom padding still wins. */
-:where(.jv-app:has(.jv-tabs)) .jv-safe-bottom {
-	padding-bottom: 0;
+
+/* Each screen sits in a .jv-view (App.vue) and fades in as you enter it. "backwards",
+   not "both": once the fade ends the animation stops applying, so no transform is left
+   behind to trap the position: fixed sheets inside. */
+.jv-view {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	animation: jv-view-in 240ms cubic-bezier(0.2, 0, 0, 1) backwards;
+}
+@keyframes jv-view-in {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.jv-view {
+		animation: none;
+	}
 }
 
 /* Overlays (the drawer) escape .jv-app's padding, so they own the notch. */
@@ -382,17 +403,3 @@ select:focus {
 	}
 }
 
-/* The keyboard needs the room the tab bar takes, and the composer must sit right
-   on the keyboard: hide the bar while a text field has focus. */
-@media (pointer: coarse) {
-	.jv-app:has(:is(textarea, input:not([type="checkbox"], [type="radio"], [type="file"])):focus)
-		.jv-tabs {
-		display: none;
-	}
-}
-
-/* ChatView's floating read-aloud Stop button clears the tab bar as well as the
-   composer. Here, not in ChatView: a scoped :global() drops the rest of the selector. */
-.jv-app:has(.jv-tabs) .jv-readstop {
-	bottom: calc(160px + env(safe-area-inset-bottom));
-}
