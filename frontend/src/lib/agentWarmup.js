@@ -61,7 +61,7 @@ export function warmKinds(parts) {
 
 export function warmCopy({ name, parts, job, slow, complete }) {
 	const who = name || "your agent";
-	if (complete) return { title: `${who} is ready`, sub: job || "Ask it anything to get started." };
+	if (complete) return { title: `${name || "Your agent"} is ready`, sub: job || "Ask it anything to get started." };
 	if (slow)
 		return {
 			title: `Still waking up ${who}`,
@@ -85,4 +85,18 @@ export const warmIcon = (kind) => ICONS[kind] || ICONS.stack;
 export function warmShade(color, index, count) {
 	const t = count > 1 ? 1 - index / (count - 1) : 0.5;
 	return `color-mix(in srgb, ${color} ${Math.round(100 - t * 30)}%, black)`;
+}
+
+// The ready screen hands its big face to the greeting that replaces it: the loader leaves the
+// face's box here as it goes, and AgentGreeting slides its own face in from it.
+export const handoff = { rect: null, at: 0 };
+const HANDOFF_MAX_MS = 300;
+export function leaveHandoff(rect) {
+	handoff.rect = rect;
+	handoff.at = Date.now();
+}
+export function takeHandoff() {
+	const r = handoff.rect && Date.now() - handoff.at < HANDOFF_MAX_MS ? handoff.rect : null;
+	handoff.rect = null;
+	return r;
 }

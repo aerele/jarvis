@@ -56,5 +56,7 @@ describe("agent warm-up parts", () => {
 			sub: "Logs receipts.",
 		});
 		expect(warmCopy({ name: "Ledger", parts: [], complete: true }).sub).toMatch(/Ask it/);
+		expect(warmCopy({ parts: [], complete: true }).title).toBe("Your agent is ready");
+		expect(warmCopy({ parts: [] }).title).toBe("Waking up your agent");
 	});
 });

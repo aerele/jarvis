@@ -1,6 +1,6 @@
 import { nextTick } from "vue";
 import { mount } from "@vue/test-utils";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AgentChatLoader from "@/components/AgentChatLoader.vue";
 
 const agent = {
@@ -37,6 +37,23 @@ describe("AgentChatLoader reduced motion", () => {
 		expect(w.findAll(".acl-band.is-on")).toHaveLength(0);
 		expect(w.text()).toContain("Waking up Ledger");
 		expect(w.text()).toContain("Loading its stacks and memory");
+		w.unmount();
+	});
+});
+
+describe("AgentChatLoader timing", () => {
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => vi.useRealTimers());
+
+	it("lands every chip on its own timer: the glass is full before ready", async () => {
+		vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+		const w = mount(AgentChatLoader, { props: { agent } });
+		await vi.advanceTimersByTimeAsync(6000);
+		expect(w.findAll(".acl-band.is-on")).toHaveLength(2);
+		expect(w.find(".acl").classes()).not.toContain("is-complete");
+		await w.setProps({ done: true });
+		await vi.advanceTimersByTimeAsync(600);
+		expect(w.find(".acl").classes()).toContain("is-complete");
 		w.unmount();
 	});
 });

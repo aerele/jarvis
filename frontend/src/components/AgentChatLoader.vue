@@ -10,7 +10,6 @@
 				v-for="c in shown"
 				:key="`${group}-${c.index}`"
 				class="acl-chip"
-				:class="{ 'is-fast': chipFast }"
 				:style="chipStyle(c)"
 			>
 				<svg
@@ -26,7 +25,7 @@
 				/>
 				{{ c.label }}
 			</span>
-			<div class="acl-mark" :style="{ '--ac': color, '--r': radius }">
+			<div ref="markEl" class="acl-mark" :style="{ '--ac': color, '--r': radius }">
 				<div class="acl-glass">
 					<i
 						v-for="(p, i) in parts"
@@ -54,7 +53,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import AgentAvatar from "@/pages/agents/components/AgentAvatar.vue";
 import { avatarRadius, avatarStyle } from "@/lib/agentAvatar";
-import { warmCopy, warmIcon, warmPlan, warmShade } from "@/lib/agentWarmup";
+import { leaveHandoff, warmCopy, warmIcon, warmPlan, warmShade } from "@/lib/agentWarmup";
 
 const props = defineProps({
 	// the agentThread state: { agentName, avatar, job, parts }
@@ -74,7 +73,7 @@ const parts = computed(() => props.agent.parts || []);
 const plan = computed(() => warmPlan(parts.value));
 
 const group = ref(-1);
-const chipFast = ref(false);
+const markEl = ref(null);
 const filled = ref(0);
 const awake = ref(false); // the full face shows
 const complete = ref(false); // and the words say ready
@@ -91,9 +90,8 @@ const copy = computed(() =>
 let timers = [];
 
 function chipStyle(c) {
-	const fast = chipFast.value;
-	const x = fast ? c.side * 56 : c.side * 150;
-	const y = fast ? -104 : HOLD_Y[Math.floor(c.index / (plan.value.groups[0]?.length || 1)) % 2];
+	const x = c.side * 150;
+	const y = HOLD_Y[Math.floor(c.index / (plan.value.groups[0]?.length || 1)) % 2];
 	return { "--c": warmShade(color.value, c.index, parts.value.length), "--x": `${x}px`, "--y": `${y}px` };
 }
 
@@ -104,30 +102,24 @@ function clearTimers() {
 }
 const doneCount = (g) => plan.value.groups.slice(0, g).reduce((n, x) => n + x.length, 0);
 
-// Every group but the last drops in on a timer; the last waits for the real "ready".
+// Every group lands on a timer, the last one too, so the glass is full before "ready" and the
+// run keeps moving. "Ready" only plays the finish.
 function playTimed() {
 	const { groups, step } = plan.value;
-	for (let g = 0; g < groups.length - 1; g++) {
+	for (let g = 0; g < groups.length; g++) {
 		at(FIRST_MS + g * step, () => (group.value = g));
 		at(FIRST_MS + g * step + DROP_MS, () => (filled.value = doneCount(g + 1)));
 	}
 }
 
+// Ready: top up any bands still missing, then the glossy face and the words.
 function playFinish() {
 	clearTimers();
 	group.value = -1;
 	const total = parts.value.length;
 	let t = 0;
-	for (let n = filled.value; n < doneCount(Math.max(plan.value.groups.length - 1, 0)); n++, t += 120) at(t, () => (filled.value = n + 1));
-	at(t, () => {
-		chipFast.value = true;
-		group.value = plan.value.groups.length - 1;
-	});
-	at(t + 550, () => (filled.value = total));
-	at(t + 900, () => {
-		group.value = -1;
-		awake.value = complete.value = true;
-	});
+	for (let n = filled.value; n < total; n++, t += 120) at(t, () => (filled.value = n + 1));
+	at(t + 350, () => (awake.value = complete.value = true));
 }
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -152,7 +144,10 @@ watch(
 	() => props.done,
 	(d) => d && !complete.value && onDone()
 );
-onBeforeUnmount(clearTimers);
+onBeforeUnmount(() => {
+	clearTimers();
+	if (complete.value && markEl.value) leaveHandoff(markEl.value.getBoundingClientRect());
+});
 </script>
 
 <style scoped>
@@ -185,6 +180,23 @@ onBeforeUnmount(clearTimers);
 	border-radius: var(--r);
 	overflow: hidden;
 	background: color-mix(in srgb, var(--ac) 8%, var(--surface));
+}
+/* A soft light sweep over the glass, so a short run never looks stuck. */
+.acl-glass::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	background: linear-gradient(105deg, transparent 35%, rgb(255 255 255 / 0.28) 50%, transparent 65%);
+	background-size: 250% 100%;
+	animation: acl-sweep 2.6s ease-in-out infinite;
+}
+@keyframes acl-sweep {
+	from {
+		background-position: 130% 0;
+	}
+	to {
+		background-position: -130% 0;
+	}
 }
 .acl-outline {
 	position: absolute;
@@ -259,9 +271,6 @@ onBeforeUnmount(clearTimers);
 	box-shadow: 0 6px 16px color-mix(in srgb, var(--c) 35%, transparent);
 	animation: acl-chip 2.4s ease-in-out both;
 }
-.acl-chip.is-fast {
-	animation: acl-chip-fast 0.7s ease-in both;
-}
 .acl-word {
 	font-size: 17px;
 	font-weight: 500;
@@ -301,20 +310,6 @@ onBeforeUnmount(clearTimers);
 	100% {
 		opacity: 0;
 		transform: translate(-50%, -50%) translate(0, -44px) scale(0.2);
-	}
-}
-@keyframes acl-chip-fast {
-	0% {
-		opacity: 0;
-		transform: translate(-50%, -50%) translate(var(--x), -118px) scale(0.9);
-	}
-	30% {
-		opacity: 1;
-		transform: translate(-50%, -50%) translate(var(--x), -104px) scale(0.9);
-	}
-	100% {
-		opacity: 0;
-		transform: translate(-50%, -50%) translate(0, -44px) scale(0.25);
 	}
 }
 @keyframes acl-pop {
