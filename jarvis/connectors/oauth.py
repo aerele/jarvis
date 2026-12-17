@@ -37,7 +37,12 @@ from a host the connector's own URL chose.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from jarvis.connectors import mcp_oauth
+
+if TYPE_CHECKING:
+	from jarvis.connectors.fleet_proxy import FleetCredential
 
 # NOTE: no ``import frappe`` at module load — keep this file importable in the
 # same contexts as the rest of ``jarvis.connectors`` (only ``broker`` imports
@@ -82,7 +87,9 @@ def is_oauth(row) -> bool:
 		return False
 
 
-def resolve_connector_token(row, *, total_timeout: float = REFRESH_TOTAL_TIMEOUT_S):
+def resolve_connector_token(
+	row, *, total_timeout: float = REFRESH_TOTAL_TIMEOUT_S
+) -> str | FleetCredential | None:
 	"""Return a live access token for ``row``'s sign-in, for the CURRENT
 	impersonated user, or ``None`` when they have not finished connecting - callers
 	map ``None`` to ``connector_not_ready``. A sign-in Fleet keeps returns a
@@ -96,7 +103,9 @@ def resolve_connector_token(row, *, total_timeout: float = REFRESH_TOTAL_TIMEOUT
 	return resolve_mcp_oauth_token(row, total_timeout=total_timeout)
 
 
-def resolve_mcp_oauth_token(row, *, total_timeout: float = REFRESH_TOTAL_TIMEOUT_S):
+def resolve_mcp_oauth_token(
+	row, *, total_timeout: float = REFRESH_TOTAL_TIMEOUT_S
+) -> str | FleetCredential | None:
 	"""Return a live access token for ``row``'s discovery-engine sign-in, for the
 	CURRENT impersonated user, refreshing it first when it is about to expire and
 	a refresh token exists.
@@ -225,7 +234,9 @@ def _refresh_mcp_oauth_token(
 	return token_set.access_token
 
 
-def recheck_after_rejection(row, sent_token, *, auth_error: str, total_timeout: float) -> None:
+def recheck_after_rejection(
+	row, sent_token: str | FleetCredential, *, auth_error: str, total_timeout: float
+) -> None:
 	"""The connector answered 401 to ``sent_token``, the CURRENT user's access
 	token. Refresh now instead of at expiry: a revoked grant then drops the sign-in
 	(see :func:`_refresh_mcp_oauth_token`), and a token the vendor stopped
