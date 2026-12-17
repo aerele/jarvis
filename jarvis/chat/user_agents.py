@@ -914,7 +914,20 @@ def open_conversation(row, *, agent_initiated: bool = False) -> str:
 	frappe.db.set_value(
 		CONV, conv.name, {"session_key": key, "user_agent": row.agent_id}, update_modified=False
 	)
+	if not agent_initiated:
+		_warm(conv.name)
 	return conv.name
+
+
+def _warm(conversation: str) -> None:
+	# A new or started-over thread: start the agent's session now, so the first
+	# message skips the cold start (about 14 s on agents). Never block the thread.
+	from jarvis.chat.new_chat_warmup import Warmup
+
+	try:
+		Warmup(conversation).start()
+	except Exception:
+		frappe.log_error(title="jarvis.chat.user_agents warm", message=frappe.get_traceback())
 
 
 def thread_query(agent_id: str, user: str):
