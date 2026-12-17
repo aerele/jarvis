@@ -6,6 +6,7 @@ import { call } from "frappe-ui";
 import { fetchToday } from "@jsshared/holiday/store.mjs";
 import { PAYMENT_CALENDAR_PAGE } from "@jsshared/goto_pages.mjs";
 import { firstServerMessage, messageText } from "./lib/errors.js";
+import { cookieUser } from "./lib/sessionCookie.js";
 import { listPageArgs as _page } from "./api/listPageArgs";
 import { HISTORY_PAGE_SIZE } from "./lib/historyPaging.js";
 import { __ } from "./lib/i18n.js";
@@ -675,6 +676,20 @@ export const finishPayment = (payload) => call("jarvis.onboarding.finish_payment
 // `error` object on a throw, the `{ok, data, context}` envelope on a coded 4xx.
 // `rawOnboardingCall` returns `{status, body, networkError}` untouched, and
 // @/onboarding/paymentCodec.decode reads it. usePaymentFlow consumes this map.
+// A 401/403 that carries none of the payment contract's coded answers, while the
+// session cookie now reads Guest: the login lapsed (Frappe clears the cookie with
+// the 403). A coded answer (a stamped error, or the {ok} envelope) is the bench
+// speaking and is left to the codec. A 403 on a LIVE session is a real permission
+// error and stays as it was.
+export function isLapsedSession(status, body) {
+	if (status !== 401 && status !== 403) return false;
+	if (cookieUser()) return false;
+	if (body && body.error && body.error.code) return false;
+	const envelope = body && body.message;
+	if (envelope && typeof envelope === "object" && typeof envelope.ok === "boolean") return false;
+	return true;
+}
+
 async function rawOnboardingCall(method, args, opts = {}) {
 	const headers = {
 		Accept: "application/json",
@@ -704,6 +719,8 @@ async function rawOnboardingCall(method, args, opts = {}) {
 		} catch (e) {
 			body = null; // an HTML error page, an empty 502 - decode() treats it as unreadable
 		}
+		if (isLapsedSession(res.status, body))
+			return { status: res.status, body, sessionExpired: true };
 		return { status: res.status, body };
 	} catch (e) {
 		// fetch itself rejected: offline, DNS, CORS - OR the deadline aborted it. An
