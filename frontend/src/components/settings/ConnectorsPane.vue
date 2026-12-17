@@ -1,7 +1,7 @@
 <template>
 	<SettingsPane
-		title="Connectors"
-		:description="`Give ${brand.agentName} access to apps like GitHub, Linear or Stripe.`"
+		title="Marketplace"
+		:description="`Give ${brand.agentName} access to apps like GitHub, Linear or Stripe, or add stacks to your agents.`"
 	>
 		<template v-if="loaded" #actions>
 			<TabButtons
@@ -31,13 +31,22 @@
 			<JvSpinner />
 		</div>
 
-		<ConnectorDirectory
-			v-else-if="activeTab === 'browse'"
-			:catalog="catalog"
-			:installed-rows="[...shared, ...mine]"
-			@add="openAddDialog"
-			@add-custom="openAddCustomDialog"
-		/>
+		<div v-else-if="activeTab === 'browse'" class="flex flex-col gap-4">
+			<TabButtons
+				data-market-switch
+				:buttons="marketButtons"
+				:model-value="marketTab"
+				@update:model-value="(v) => (marketTab = v)"
+			/>
+			<StackMarketplace v-if="marketTab === 'stacks'" @go-agents="goAgents" />
+			<ConnectorDirectory
+				v-else
+				:catalog="catalog"
+				:installed-rows="[...shared, ...mine]"
+				@add="openAddDialog"
+				@add-custom="openAddCustomDialog"
+			/>
+		</div>
 
 		<div v-else class="flex flex-col gap-7">
 			<FormControl
@@ -184,18 +193,21 @@
 // fully owned by the caller. isAdmin reuses SettingsDialog's own gate
 // (is_system_manager OR is_jarvis_admin) rather than inventing a second one.
 import { computed, onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
 import { Button, FeatherIcon, FormControl, TabButtons, confirmDialog, toast } from "frappe-ui";
 import JvSpinner from "@/components/JvSpinner.vue";
 import SettingsPane from "@/components/settings/SettingsPane.vue";
 import AddConnectorDialog from "@/components/settings/AddConnectorDialog.vue";
 import ConnectorDirectory from "@/components/settings/ConnectorDirectory.vue";
 import ConnectorRow from "@/components/settings/ConnectorRow.vue";
+import StackMarketplace from "@/components/settings/StackMarketplace.vue";
 import { deleteConnector, listConnectors, testConnector, updateConnector } from "@/api";
 import { brand } from "@/branding";
 import { errHtml } from "@/lib/errors";
 import { useShellStore } from "@/stores/shell";
 
 const store = useShellStore();
+const router = useRouter();
 const isAdmin = !!window.is_system_manager || !!window.is_jarvis_admin;
 
 const loading = ref(false);
@@ -263,6 +275,17 @@ const tabButtons = computed(() => [
 	{ label: "Browse", value: "browse" },
 ]);
 
+// Inside Browse: Apps (the connector directory) or Stacks (added per agent).
+const marketTab = ref("apps");
+const marketButtons = [
+	{ label: "Apps", value: "apps" },
+	{ label: "Stacks", value: "stacks" },
+];
+function goAgents() {
+	store.settingsOpen = false;
+	router.push("/agents");
+}
+
 // ── add / edit dialog ───────────────────────────────────────────────────────
 const addOpen = ref(false);
 const addScope = ref("Personal");
@@ -274,9 +297,10 @@ const browseScope = ref("Personal");
 const addPreset = ref("");
 const editingRow = ref(null);
 
-function openBrowse(scope) {
+function openBrowse(scope, tab = "apps") {
 	browseScope.value = scope;
 	activeTab.value = "browse";
+	marketTab.value = tab;
 	load({ silent: true });
 }
 function onTabChange(tab) {
@@ -311,7 +335,8 @@ function onSaved() {
 function applySettingsIntent() {
 	const intent = store.takeSettingsIntent();
 	if (!intent || !intent.browse) return;
-	openBrowse("Personal");
+	// Everything lands on Apps unless the intent asks for Stacks.
+	openBrowse("Personal", intent.tab === "stacks" ? "stacks" : "apps");
 }
 
 // ── row actions ──────────────────────────────────────────────────────────

@@ -108,6 +108,18 @@ describe("StackDirectory", () => {
 		expect(w.emitted("pins")[0][0]).toEqual([pin("aerele.sales")]);
 	});
 
+	it("acts on the agent it was opened for, with no agent picker", async () => {
+		api.addAgentStack.mockResolvedValue([pin("aerele.stock")]);
+		const w = await open();
+		expect(w.find("select.select").exists()).toBe(false);
+		await w.find('[data-stack-card="aerele.stock"]').trigger("click");
+		await flushPromises();
+		expect(w.find("[data-add-stack]").text()).toBe("Add to Ana");
+		await w.find("[data-add-stack]").trigger("click");
+		await flushPromises();
+		expect(api.addAgentStack).toHaveBeenCalledWith("UA-1", "aerele.stock");
+	});
+
 	it("offers Remove, not Add, for an added stack", async () => {
 		api.removeAgentStack.mockResolvedValue([]);
 		const w = await open({ pins: [pin("aerele.sales")] });

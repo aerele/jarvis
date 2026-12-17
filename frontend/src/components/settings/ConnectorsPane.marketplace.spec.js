@@ -1,0 +1,69 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
+
+const api = vi.hoisted(() => ({
+	deleteConnector: vi.fn(),
+	listConnectors: vi.fn(),
+	testConnector: vi.fn(),
+	updateConnector: vi.fn(),
+}));
+vi.mock("@/api", () => api);
+vi.mock("vue-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock("frappe-ui", async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs);
+vi.mock("@/components/JvSpinner.vue", () => ({ default: { template: `<span />` } }));
+vi.mock("@/components/settings/SettingsPane.vue", () => ({
+	default: { props: ["title"], template: `<div :data-title="title"><slot name="actions" /><slot /></div>` },
+}));
+vi.mock("@/components/settings/ConnectorRow.vue", () => ({ default: { template: `<div />` } }));
+vi.mock("@/components/settings/AddConnectorDialog.vue", () => ({ default: { template: `<div />` } }));
+vi.mock("@/components/settings/ConnectorDirectory.vue", () => ({
+	default: { template: `<div data-apps-directory />` },
+}));
+vi.mock("@/components/settings/StackMarketplace.vue", () => ({
+	default: { template: `<div data-stacks-market />` },
+}));
+
+import ConnectorsPane from "./ConnectorsPane.vue";
+import { useShellStore } from "@/stores/shell";
+
+async function mountPane(intent) {
+	useShellStore().settingsIntent = intent;
+	const w = mount(ConnectorsPane);
+	await flushPromises();
+	return w;
+}
+
+beforeEach(() => {
+	api.listConnectors.mockResolvedValue({ shared: [], mine: [], catalog: [] });
+});
+
+describe("ConnectorsPane: Apps and Stacks", () => {
+	it("is titled Marketplace", async () => {
+		const w = await mountPane(null);
+		expect(w.find("[data-title]").attributes("data-title")).toBe("Marketplace");
+	});
+
+	it("switches between Apps and Stacks inside Browse", async () => {
+		const w = await mountPane({ browse: true });
+		const labels = w.findAll("[data-market-switch] button, .tab-buttons button").map((b) => b.text());
+		expect(labels).toContain("Apps");
+		expect(labels).toContain("Stacks");
+		expect(w.find("[data-apps-directory]").exists()).toBe(true);
+		await w.find('button[data-tab="stacks"]').trigger("click");
+		expect(w.find("[data-stacks-market]").exists()).toBe(true);
+		expect(w.find("[data-apps-directory]").exists()).toBe(false);
+		await w.find('button[data-tab="apps"]').trigger("click");
+		expect(w.find("[data-apps-directory]").exists()).toBe(true);
+	});
+
+	it("the composer's Browse connectors intent lands on Apps", async () => {
+		const w = await mountPane({ browse: true });
+		expect(w.find("[data-apps-directory]").exists()).toBe(true);
+		expect(w.find("[data-stacks-market]").exists()).toBe(false);
+	});
+
+	it("the deep link tab: stacks lands on Stacks", async () => {
+		const w = await mountPane({ browse: true, tab: "stacks" });
+		expect(w.find("[data-stacks-market]").exists()).toBe(true);
+	});
+});

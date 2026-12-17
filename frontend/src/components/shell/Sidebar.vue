@@ -300,7 +300,7 @@
 
 		<!-- 5. connectors shortcut + collapse toggle -->
 		<SidebarLink
-			label="Connectors"
+			label="Marketplace"
 			class="mx-2 mt-1"
 			:is-collapsed="collapsed"
 			:is-active="store.settingsOpen && store.settingsSection === 'connectors'"
