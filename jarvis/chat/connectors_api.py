@@ -408,12 +408,21 @@ def _mcp_oauth_status(doc) -> dict:
 		and connector_catalogue.fleet_oauth_for((doc.get("preset") or "").strip())
 	)
 	is_static = mode == "static"
+	# A static client with no app registered becomes a Fleet one on Connect
+	# (_current_client), so the dialog must offer one click for it now.
+	upgradable = (
+		is_static
+		and not client_id
+		and connector_catalogue.fleet_oauth_for((doc.get("preset") or "").strip()) is not None
+	)
+	fleet_live = fleet_live or upgradable
 	token = mcp_oauth_store.load_token(connector, frappe.session.user)
 	status = {
 		"oauth_configured": bool(client_id) or fleet_live,
 		"oauth_connected": mcp_oauth_store.is_signed_in(token),
 		"signin_host": _host(client.get("issuer")),
-		"needs_static_client": (is_static and not client_id) or (mode == "fleet" and not fleet_live),
+		"needs_static_client": (is_static and not client_id and not upgradable)
+		or (mode == "fleet" and not fleet_live),
 		"fleet_signin": fleet_live,
 	}
 	if is_static:
@@ -2052,7 +2061,10 @@ def _finish_fleet_signin(record: dict, state: str, connection: str | None, error
 			# nothing would ever release it. Only one this sign-in claimed: the name
 			# comes from the URL, and releasing any other could end someone's sign-in.
 			mcp_oauth_store.release_fleet_connection(connection)
-		message = _oauth_error_message("token_request_failed", getattr(exc, "detail", "") or "")
+		if isinstance(exc, frappe.ValidationError):
+			message = str(exc)  # our own sentence, such as "no longer signs in through Jarvis Fleet"
+		else:
+			message = _oauth_error_message("token_request_failed", getattr(exc, "detail", "") or "")
 		mcp_oauth_store.park_signin_error(connector, record.get("user") or "", message)
 		return _callback_page(reason="token_failed", message=message)
 	return _callback_page(connector=connector)
