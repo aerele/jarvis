@@ -544,6 +544,11 @@ class _Compute:
 		# spec and per pass (finding lookups, Item Defaults, the Company row).
 		self._patterns: dict[tuple, tuple[dict | None, bool]] = {}
 		self._item_defaults: dict[tuple, str | None] = {}
+		self._item_brands: dict[str, str | None] = {}
+		# (parenttype, parent) -> its Item Default row for this company; None until first
+		# needed, then loaded for every item of the draft at once.
+		self._default_rows: dict[tuple, dict] | None = None
+		self._user_uses: dict[str, list] = {}  # pattern -> this user's settled uses (batched)
 		self._company_row: dict | None = None
 		self._stock_settings_warehouse: str | None | bool = False  # False = not read yet
 		self._changed_by_user: dict[tuple, bool] = {}
@@ -560,10 +565,12 @@ class _Compute:
 		best: dict[str, dict] = {}
 		blocked: set[str] = set()
 		specs = sorted(FILL_SPECS.items(), key=lambda item: -item[1]["specificity"])
+		self._prefetch_item_groups()
 		# Two passes so an auto-filled field (e.g. item warehouse) can feed a
 		# dependent rule (e.g. warehouse -> cost_center) in the same compute.
 		for _pass in range(2):
 			progressed = False
+			self._prefetch_patterns(specs, best)  # one query for every field this pass looks up
 			for spec_id, spec in specs:
 				for key, antecedent, ctx in self._targets(spec_id, spec, best):
 					if key in blocked or key in best:
@@ -737,6 +744,58 @@ class _Compute:
 				# own cost center (rarer here, and not read elsewhere in this module)
 		return False
 
+	def _prefetch_patterns(self, specs: list, best: dict) -> None:
+		"""Load every finding this pass will ask for in one query, into ``_patterns``."""
+		need = set()
+		for spec_id, spec in specs:
+			detector_id = detector_of(spec_id)
+			for _key, antecedent, _ctx in self._targets(spec_id, spec, best):
+				if (detector_id, antecedent, self.company) not in self._patterns:
+					need.add((detector_id, antecedent))
+		if need:
+			for (detector_id, antecedent), found in _find_patterns(need, self.company).items():
+				self._patterns[(detector_id, antecedent, self.company)] = found
+		self._prefetch_user_uses()
+
+	def _prefetch_user_uses(self) -> None:
+		"""This user's settled uses of every finding found so far, in one query
+		(``_user_keeps_changing`` then counts in memory instead of one query per field)."""
+		names = {p["name"] for p, _suppressed in self._patterns.values() if p} - set(self._user_uses)
+		if not names:
+			return
+		try:
+			rows = _user_use_rows(sorted(names), self.user)
+		except Exception:
+			frappe.log_error(title="draft fills: user change count failed", message=frappe.get_traceback())
+			return  # not loaded: _user_keeps_changing asks per field instead
+		for name in names:
+			self._user_uses[name] = []
+		for pattern, filled_value, outcome, n in rows:
+			self._user_uses[pattern].append((filled_value, outcome, n))
+
+	def _prefetch_item_groups(self) -> None:
+		"""Item groups of every item on the draft in one query (``_item_group`` reads the cache)."""
+		codes = set()
+		for rows in self.values.values():
+			if isinstance(rows, list):
+				for r in rows:
+					code = r.get("item_code") if isinstance(r, dict) else None
+					if isinstance(code, str) and code:
+						codes.add(code)
+		codes -= set(self._items)
+		if not codes:
+			return
+		found = {
+			r.name: r
+			for r in frappe.get_all(
+				"Item", filters={"name": ["in", sorted(codes)]}, fields=["name", "item_group", "brand"]
+			)
+		}
+		for code in codes:
+			row = found.get(code)
+			self._items[code] = row.item_group if row else None
+			self._item_brands[code] = row.brand if row else None
+
 	def _pattern(self, detector_id: str, antecedent: str) -> tuple[dict | None, bool]:
 		key = (detector_id, antecedent, self.company)
 		if key not in self._patterns:
@@ -746,7 +805,10 @@ class _Compute:
 	def _user_keeps_changing(self, pattern: str, value, computed: bool) -> bool:
 		key = (pattern, str(value), computed)
 		if key not in self._changed_by_user:
-			self._changed_by_user[key] = _user_changed_often(pattern, value, self.user, computed)
+			if pattern in self._user_uses:
+				self._changed_by_user[key] = _changed_often(self._user_uses[pattern], value, computed)
+			else:
+				self._changed_by_user[key] = _user_changed_often(pattern, value, self.user, computed)
 		return self._changed_by_user[key]
 
 	def _company_value(self, fieldname: str):
@@ -785,10 +847,44 @@ class _Compute:
 			self._item_defaults[key] = self._read_item_default(item, fieldname)
 		return self._item_defaults[key]
 
+	def _load_default_rows(self) -> None:
+		"""This company's Item Default row of every item, item group and brand on the
+		draft, in one query. The first row per parent wins, as ``db.get_value`` took it."""
+		parents = {
+			"Item": set(self._items),
+			"Item Group": {g for g in self._items.values() if g},
+			"Brand": {b for b in self._item_brands.values() if b},
+		}
+		self._default_rows = {}
+		names = sorted(set().union(*parents.values()))
+		if not names or not self.company:
+			return
+		for r in frappe.get_all(
+			"Item Default",
+			filters={"parent": ["in", names], "parenttype": ["in", list(parents)], "company": self.company},
+			fields=["parent", "parenttype", *_BATCHED_DEFAULT_FIELDS],
+		):
+			if r.parent in parents.get(r.parenttype, ()):
+				self._default_rows.setdefault((r.parenttype, r.parent), r)
+
 	def _read_item_default(self, item: str, fieldname: str) -> str | None:
 		"""``fieldname``'s value from Item Default, read Item -> Item Group -> Brand
 		(each scoped to ``self.company``), the order ERPNext itself uses
-		(erpnext.stock.get_item_details.get_item_warehouse_ / get_default_cost_center)."""
+		(erpnext.stock.get_item_details.get_item_warehouse_ / get_default_cost_center).
+		Items of the draft are answered from one batched read of every Item Default
+		the draft can need (``_load_default_rows``)."""
+		if item in self._items and fieldname in _BATCHED_DEFAULT_FIELDS:
+			if self._default_rows is None:
+				self._load_default_rows()
+			for parenttype, parent in (
+				("Item", item),
+				("Item Group", self._items[item]),
+				("Brand", self._item_brands.get(item)),
+			):
+				row = self._default_rows.get((parenttype, parent)) if parent else None
+				if row and row.get(fieldname):
+					return row[fieldname]
+			return None
 		value = frappe.db.get_value(
 			"Item Default", {"parent": item, "parenttype": "Item", "company": self.company}, fieldname
 		)
@@ -1092,37 +1188,72 @@ def _default_company(user: str) -> str | None:
 		return None
 
 
-def _find_pattern(detector_id: str, antecedent: str, company: str | None) -> tuple[dict | None, bool]:
-	"""The live finding of ``detector_id`` naming ``antecedent`` for this company
-	(or a company-less one). Returns ``(match, suppressed)``: ``suppressed`` is
-	True when the deciding finding exists but is off, forgotten, or out of date.
-	Looked up by ``pattern_key`` (unique, indexed): the pattern engine keys each
-	finding on (detector, antecedent, company) (jarvis.learning.executor._pattern_key),
-	so this reads at most two rows whatever the table size."""
+# Item Default fields the batched read answers (anything else is read one by one).
+_BATCHED_DEFAULT_FIELDS = ("default_warehouse", "selling_cost_center")
+
+_PATTERN_FIELDS = [
+	"name",
+	"status",
+	"review_note",
+	"company",
+	"evidence",
+	"strength_band",
+	"effective_sensitivity",
+	"autofill_off",
+	"autofill_forgotten_value",
+	"pattern_key",
+]
+
+
+def _pattern_keys(detector_id: str, antecedent: str, company: str | None) -> set[str]:
 	from jarvis.learning.executor import _pattern_key
 
 	keys = {_pattern_key(detector_id, antecedent, None)}
 	if company:
 		keys.add(_pattern_key(detector_id, antecedent, company))
+	return keys
+
+
+def _find_patterns(
+	pairs: set[tuple[str, str]], company: str | None
+) -> dict[tuple[str, str], tuple[dict | None, bool]]:
+	"""``_find_pattern`` for many ``(detector_id, antecedent)`` pairs in ONE query.
+
+	The pattern engine keys each finding on (detector, antecedent, company)
+	(jarvis.learning.executor._pattern_key), so ``pattern_key IN (...)`` reads at
+	most two rows per pair, whatever the table size. Every pair is in the result
+	(``(None, False)`` when nothing matches)."""
+	if not pairs:
+		return {}
+	owner: dict[str, tuple[str, str]] = {}
+	for detector_id, antecedent in pairs:
+		for key in _pattern_keys(detector_id, antecedent, company):
+			owner[key] = (detector_id, antecedent)
 	rows = frappe.get_all(
 		JLP,
 		filters={
-			"pattern_key": ["in", list(keys)],
-			"detector_id": detector_id,
+			"pattern_key": ["in", list(owner)],
+			"detector_id": ["in", sorted({d for d, _a in pairs})],
 			"status": ["in", (*LIVE_STATUSES, "Rejected")],
 		},
-		fields=[
-			"name",
-			"status",
-			"review_note",
-			"company",
-			"evidence",
-			"strength_band",
-			"effective_sensitivity",
-			"autofill_off",
-			"autofill_forgotten_value",
-		],
+		fields=_PATTERN_FIELDS,
 	)
+	grouped: dict[tuple[str, str], list] = {pair: [] for pair in pairs}
+	for r in rows:
+		pair = owner.get(r.pattern_key)
+		if pair:
+			grouped[pair].append(r)
+	return {pair: _pick_pattern(rs, pair[1], company) for pair, rs in grouped.items()}
+
+
+def _find_pattern(detector_id: str, antecedent: str, company: str | None) -> tuple[dict | None, bool]:
+	"""The live finding of ``detector_id`` naming ``antecedent`` for this company
+	(or a company-less one). Returns ``(match, suppressed)``: ``suppressed`` is
+	True when the deciding finding exists but is off, forgotten, or out of date."""
+	return _find_patterns({(detector_id, antecedent)}, company)[(detector_id, antecedent)]
+
+
+def _pick_pattern(rows: list, antecedent: str, company: str | None) -> tuple[dict | None, bool]:
 	# The company-specific finding decides before a company-less one. When the
 	# deciding finding is off, forgotten or out of date, nothing less specific
 	# fills in for it: the caller gets ``suppressed`` and stops.
@@ -1866,6 +1997,31 @@ def _maybe_forget(pattern: str, value: str, strong: bool) -> bool:
 		return False
 	frappe.db.set_value(JLP, pattern, "autofill_forgotten_value", consequent, update_modified=False)
 	return True
+
+
+def _user_use_rows(patterns: list[str], user: str) -> list[tuple]:
+	"""``(pattern, filled_value, outcome, n)`` of ``user``'s settled Kept / Changed uses of
+	``patterns`` within FORGET_WINDOW_DAYS: ``_use_counts`` for many patterns in one query."""
+	use = frappe.qb.DocType(USE)
+	since = frappe.utils.add_days(frappe.utils.now_datetime(), -FORGET_WINDOW_DAYS)
+	return (
+		frappe.qb.from_(use)
+		.select(use.pattern, use.filled_value, use.outcome, Count("*").as_("n"))
+		.where(use.pattern.isin(patterns))
+		.where(use.outcome.isin(["Kept", "Changed"]))
+		.where(IfNull(use.document, "") != "")
+		.where(use.creation >= since)
+		.where(use.user == user)
+		.groupby(use.pattern, use.filled_value, use.outcome)
+	).run()
+
+
+def _changed_often(uses: list, value, computed: bool = False) -> bool:
+	"""``_user_changed_often`` over ``uses`` (``(filled_value, outcome, n)``) already read."""
+	wanted = None if computed else str(value)
+	kept = sum(n for v, o, n in uses if o == "Kept" and (wanted is None or v == wanted))
+	changed = sum(n for v, o, n in uses if o == "Changed" and (wanted is None or v == wanted))
+	return changed >= USER_CHANGES_TO_SUGGEST and changed > kept
 
 
 def _user_changed_often(pattern: str, value, user: str, computed: bool = False) -> bool:
