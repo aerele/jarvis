@@ -390,3 +390,9 @@ select:focus {
 		display: none;
 	}
 }
+
+/* ChatView's floating read-aloud Stop button clears the tab bar as well as the
+   composer. Here, not in ChatView: a scoped :global() drops the rest of the selector. */
+.jv-app:has(.jv-tabs) .jv-readstop {
+	bottom: calc(160px + env(safe-area-inset-bottom));
+}
