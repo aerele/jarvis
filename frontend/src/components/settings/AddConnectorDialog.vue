@@ -1342,7 +1342,10 @@ function resetForEdit(row) {
 	applyAccessMeta(row);
 	rowFleetSignin.value = !!row.fleet_signin;
 	rowRedirectUri.value = row.oauth_redirect_uri || "";
-	const alreadyConnected = rowOauthConnected.value || row.last_test_status === "Passed";
+	// A sign-in row is per user: its last test may be another user's (an admin's test
+	// of a Shared row), so only this user's own sign-in counts.
+	const alreadyConnected =
+		row.auth_method === "OAuth" ? rowOauthConnected.value : row.last_test_status === "Passed";
 	step.value = alreadyConnected ? 2 : 1;
 	if (alreadyConnected) runOauthTest();
 }

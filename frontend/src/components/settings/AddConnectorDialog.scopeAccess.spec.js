@@ -324,4 +324,12 @@ describe("AddConnectorDialog: permissions follow the user's sign-in", () => {
 		expect(wrapper.find("[data-signin-missing]").exists()).toBe(false);
 		expect(wrapper.find("[data-access-level]").exists()).toBe(false);
 	});
+
+	it("opens a Shared sign-in row at sign-in when only the admin's test passed", async () => {
+		// last_test_status is the row's, so it can be the admin's. This user has not
+		// signed in: no test runs, and no "Connect this app first" error shows.
+		const wrapper = await open(gmailRow({ scope: "Shared", oauth_connected: 0 }));
+		expect(api.testConnector).not.toHaveBeenCalled();
+		expect(wrapper.text()).not.toContain("Connect this app first");
+	});
 });
