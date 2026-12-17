@@ -252,7 +252,8 @@ def fleet_oauth_apps() -> dict[str, dict]:
 
 
 def fleet_oauth_for(name: str) -> dict | None:
-	"""Fleet's ``{app_key, label}`` for ``name`` when it is a static preset Fleet signs in to."""
+	"""Fleet's ``{app_key, label, scopes}`` for ``name`` when it is a static preset Fleet
+	signs in to. ``scopes`` is blank from an admin that does not publish them."""
 	if not name or catalog.auth_of(name) != catalog.AUTH_STATIC:
 		return None
 	return fleet_oauth_apps().get(name)
@@ -295,7 +296,11 @@ def _normalize_fleet_oauth_apps(payload) -> dict[str, dict] | None:
 		app_key = (meta.get("app_key") or "").strip()
 		if not app_key:
 			return None
-		out[name.strip()] = {"app_key": app_key, "label": str(meta.get("label") or app_key).strip()}
+		out[name.strip()] = {
+			"app_key": app_key,
+			"label": str(meta.get("label") or app_key).strip(),
+			"scopes": str(meta.get("scopes") or "").strip(),
+		}
 	return out
 
 

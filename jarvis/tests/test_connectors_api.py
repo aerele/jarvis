@@ -3081,7 +3081,12 @@ class TestFleetSignIn(_McpOauthTestCase):
 	the connection name, and saving your own app's details switches back to it."""
 
 	GMAIL_URL = "https://gmailmcp.googleapis.com/mcp/v1"
-	META = {"app_key": "google_workspace", "label": "Google Workspace"}
+	#: Fleet's Gmail preset: narrower than the catalog, which also asks for gmail.modify.
+	FLEET_GMAIL = (
+		"openid email https://www.googleapis.com/auth/gmail.readonly "
+		"https://www.googleapis.com/auth/gmail.compose"
+	)
+	META = {"app_key": "google_workspace", "label": "Google Workspace", "scopes": FLEET_GMAIL}
 
 	def setUp(self):
 		super().setUp()
@@ -3109,8 +3114,11 @@ class TestFleetSignIn(_McpOauthTestCase):
 			out = connectors_api.connect_oauth(name)
 		return out, start.call_args.kwargs
 
-	def _fleet_callback(self, state, connection="conn-1", claim_error=None):
-		claim = MagicMock(side_effect=claim_error, return_value={"connection": connection})
+	def _fleet_callback(self, state, connection="conn-1", claim_error=None, scopes=None):
+		answer = {"connection": connection}
+		if scopes is not None:
+			answer["scopes"] = scopes
+		claim = MagicMock(side_effect=claim_error, return_value=answer)
 		with (
 			patch.object(connectors_api.admin_client, "oauth_gateway_claim_connection", claim),
 			patch.object(connectors_api, "_callback_page") as page,
@@ -3145,11 +3153,34 @@ class TestFleetSignIn(_McpOauthTestCase):
 			row = next(r for r in connectors_api.list_connectors()["mine"] if r["name"] == name)
 		self.assertEqual(credential.connection, "conn-1")
 		self.assertTrue(row["oauth_connected"] and row["fleet_signin"])
-		# What the user ticked on Google's page is unknown: nothing may be recorded as
-		# granted, or the scope gate would trust scopes the user never gave.
+		# An admin that does not return the grant: it stays unknown, never granted.
 		self.assertFalse(token.granted_scopes)
 		self.assertFalse(row["signin_missing_scopes"])
 		self.assertIsNone(scope_access.covers("Gmail", "send_message", token.granted_scopes))
+
+	def _signed_in_with(self, scopes):
+		frappe.set_user(PLAIN_A)
+		name = self._add_gmail()
+		_, sent = self._connect(name)
+		self._fleet_callback(sent["local_state"], scopes=scopes)
+		with self._fleet():
+			row = next(r for r in connectors_api.list_connectors()["mine"] if r["name"] == name)
+		return mcp_oauth_store.load_token(name, PLAIN_A), row
+
+	def test_the_grant_fleet_returns_is_recorded_and_gates_each_action(self):
+		# The user unticked "send" on Google's page: Fleet's grant leaves out compose.
+		granted = "openid email https://www.googleapis.com/auth/gmail.readonly"
+		token, row = self._signed_in_with(granted)
+		self.assertEqual(token.granted_scopes, granted)
+		self.assertIs(scope_access.covers("Gmail", "send_message", token.granted_scopes), False)
+		self.assertTrue(row["signin_missing_scopes"], "signing in again through Fleet can grant send")
+
+	def test_a_full_fleet_grant_never_asks_to_sign_in_again_for_what_fleet_cannot_grant(self):
+		# The catalog also asks for gmail.modify; Fleet never does. Those actions stay
+		# unavailable, but "Sign in again" would loop: no Fleet sign-in can grant them.
+		token, row = self._signed_in_with(self.FLEET_GMAIL)
+		self.assertIs(scope_access.covers("Gmail", "label_message", token.granted_scopes), False)
+		self.assertFalse(row["signin_missing_scopes"])
 
 	def test_a_connection_fleet_will_not_claim_is_not_recorded(self):
 		frappe.set_user(PLAIN_A)
