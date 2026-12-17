@@ -67,6 +67,10 @@ _SOON_KEY = "connector_catalogue_coming_soon"
 _KEY_MARKER = "connector_key_policy_supported"
 _KEY_OVERRIDES = "connector_key_overrides"
 _KEY_SYNCED_AT = "connector_key_overrides_synced_at"
+_FLEET_MARKER = "fleet_oauth_supported"
+_FLEET_APPS = "fleet_oauth_apps"
+_FLEET_SYNCED_AT = "fleet_oauth_synced_at"
+_FLEET_SYNC_ATTEMPT = "jarvis:fleet_oauth_sync_attempt"
 _SWITCHABLE_AUTHS = frozenset({catalog.AUTH_DCR, catalog.AUTH_STATIC})
 
 
@@ -171,16 +175,128 @@ def accepts_key(name: str) -> bool:
 def public_catalog() -> list[dict]:
 	"""``catalog.to_public`` for the picker: operator-disabled presets dropped except the
 	"Coming soon" ones, which stay with ``coming_soon: true`` (every other row carries
-	``false``), and each ``accepts_key`` set to its effective value (the overlay seam
-	never changes it)."""
+	``false``), each ``accepts_key`` set to its effective value, and ``fleet_oauth``
+	flagging the static presets Fleet offers one-click sign-in for."""
 	overrides = key_overrides()
 	soon = coming_soon_names()
+	fleet_map = fleet_oauth_apps()
 	shown = {row["name"] for row in catalog.to_public(providers=providers())} | soon
 	return [
-		{**row, "accepts_key": _accepts_key(row["name"], overrides), "coming_soon": row["name"] in soon}
+		{
+			**row,
+			"accepts_key": _accepts_key(row["name"], overrides),
+			"coming_soon": row["name"] in soon,
+			"fleet_oauth": bool(row["auth"] == catalog.AUTH_STATIC and fleet_map.get(row["name"])),
+		}
 		for row in catalog.to_public()
 		if row["name"] in shown
 	]
+
+
+def sync_fleet_oauth_if_stale(max_age_seconds: int = 300) -> None:
+	"""Queue a refresh of the Fleet OAuth gateway metadata when never synced or older
+	than ``max_age_seconds``. Best-effort and skipped in tests.
+
+	The refresh is the full connection sync, which rewrites site-wide settings. Any
+	user's listing can ask for it, so it runs as one deduplicated background job,
+	never inside that user's request, and the listing never waits on admin."""
+	if getattr(frappe.flags, "in_test", False):
+		return
+	try:
+		synced_at = frappe.get_cached_value(SETTINGS, SETTINGS, _FLEET_SYNCED_AT)
+		if synced_at:
+			age = (frappe.utils.now_datetime() - frappe.utils.get_datetime(synced_at)).total_seconds()
+			if age < max_age_seconds:
+				return
+		# One attempt per window per site, whether it succeeds or not. Without this,
+		# while the control plane is slow or down (synced_at never advances) every
+		# listing would queue another sync.
+		cache = frappe.cache()
+		if not cache.set(cache.make_key(_FLEET_SYNC_ATTEMPT), 1, ex=max(1, int(max_age_seconds)), nx=True):
+			return
+		frappe.enqueue(
+			"jarvis.connector_catalogue.run_fleet_oauth_sync",
+			queue="short",
+			job_id=f"jarvis_fleet_oauth_sync:{frappe.local.site}",
+			deduplicate=True,
+		)
+	except Exception:
+		frappe.logger("jarvis").warning("connector_catalogue.sync_fleet_oauth_if_stale failed", exc_info=True)
+
+
+def run_fleet_oauth_sync() -> None:
+	"""Background job queued by :func:`sync_fleet_oauth_if_stale`."""
+	from jarvis import onboarding
+
+	onboarding._sync_connection(timeout_s=10)
+
+
+def fleet_oauth_apps() -> dict[str, dict]:
+	"""``{preset_name: {app_key, label}}`` synced from the control plane: the presets
+	Fleet signs in to and keeps the tokens for. ``{}`` on read error."""
+	try:
+		raw = frappe.get_cached_value(SETTINGS, SETTINGS, _FLEET_APPS)
+		data = frappe.parse_json(raw) if raw else {}
+		if not isinstance(data, dict):
+			return {}
+		return {
+			name: meta
+			for name, meta in data.items()
+			if isinstance(name, str) and isinstance(meta, dict) and meta.get("app_key")
+		}
+	except Exception:
+		frappe.log_error(
+			title="connector_catalogue.fleet_oauth_apps read failed", message=frappe.get_traceback()
+		)
+		return {}
+
+
+def fleet_oauth_for(name: str) -> dict | None:
+	"""Fleet's ``{app_key, label}`` for ``name`` when it is a static preset Fleet signs in to."""
+	if not name or catalog.auth_of(name) != catalog.AUTH_STATIC:
+		return None
+	return fleet_oauth_apps().get(name)
+
+
+def persist_fleet_oauth_from_connection(conn: dict) -> None:
+	"""Store Fleet-managed OAuth preset metadata from a full ``get_connection`` payload. Never raises."""
+	try:
+		if not conn.get(_FLEET_MARKER):
+			return
+		if _FLEET_APPS not in conn:
+			return
+		normalized = _normalize_fleet_oauth_apps(conn.get(_FLEET_APPS))
+		if normalized is None:
+			frappe.log_error(
+				title="connector_catalogue apply skipped: malformed fleet_oauth_apps",
+				message=f"phase=validate payload={repr(conn.get(_FLEET_APPS))[:2000]}",
+			)
+			return
+		fresh = {_FLEET_SYNCED_AT: frappe.utils.now()}
+		stored = frappe.as_json(normalized)
+		if frappe.get_cached_value(SETTINGS, SETTINGS, _FLEET_APPS) != stored:
+			fresh[_FLEET_APPS] = stored
+		frappe.db.set_single_value(SETTINGS, fresh, update_modified=False)
+	except Exception:
+		frappe.log_error(
+			title="connector_catalogue.persist_fleet_oauth_from_connection failed",
+			message=frappe.get_traceback(),
+		)
+
+
+def _normalize_fleet_oauth_apps(payload) -> dict[str, dict] | None:
+	"""The synced map, or ``None`` when any entry is malformed (then the stored copy stays)."""
+	if not isinstance(payload, dict):
+		return None
+	out: dict[str, dict] = {}
+	for name, meta in payload.items():
+		if not isinstance(name, str) or not name.strip() or not isinstance(meta, dict):
+			return None
+		app_key = (meta.get("app_key") or "").strip()
+		if not app_key:
+			return None
+		out[name.strip()] = {"app_key": app_key, "label": str(meta.get("label") or app_key).strip()}
+	return out
 
 
 def persist_from_connection(conn: dict) -> None:
