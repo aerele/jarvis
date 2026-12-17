@@ -11,6 +11,8 @@ import json
 import unittest
 from unittest import mock
 
+import requests
+
 from jarvis.connectors import mcp_client
 
 
@@ -957,8 +959,11 @@ class _AdminResponse:
 	"""What admin_client.oauth_gateway_mcp_proxy returns: admin's 200 carrying the
 	vendor's status in a header and its body as a stream."""
 
-	def __init__(self, upstream_status, body, content_type="application/json"):
-		self.headers = {"X-Jarvis-Upstream-Status": str(upstream_status), "Content-Type": content_type}
+	def __init__(self, upstream_status, body, content_type="application/json", status_code=200):
+		self.status_code = status_code
+		self.headers = {"Content-Type": content_type}
+		if upstream_status is not None:
+			self.headers["X-Jarvis-Upstream-Status"] = str(upstream_status)
 		payload = body.encode()
 		self.raw = mock.Mock(stream=mock.Mock(side_effect=lambda *a, **k: iter([payload])))
 		self.closed = False
@@ -980,7 +985,7 @@ class TestFleetCredential(unittest.TestCase):
 				return mcp_client.run_tool(
 					self.URL, FleetCredential("conn-1"), "send", {}, protocol_version=MODERN
 				), proxy
-			except mcp_client.McpError as exc:
+			except Exception as exc:
 				return exc, proxy
 
 	def test_a_call_goes_through_fleet_without_a_token(self):
@@ -999,9 +1004,49 @@ class TestFleetCredential(unittest.TestCase):
 		self.assertEqual((exc.kind, exc.code), (mcp_client.ERR_HTTP, 401))
 		self.assertIn("Sign in again", str(exc))
 
-	def test_fleet_unreachable_is_a_transport_error_with_a_plain_message(self):
-		from jarvis.connectors.fleet_proxy import UNREACHABLE_MESSAGE
+	def test_only_an_admin_outage_counts_as_the_connector_being_down(self):
+		from jarvis.connectors import broker
+		from jarvis.connectors.fleet_proxy import BUSY_MESSAGE, LINK_BROKEN_MESSAGE, UNREACHABLE_MESSAGE
+		from jarvis.exceptions import (
+			AdminAuthError,
+			AdminRateLimitedError,
+			AdminUnreachableError,
+			AdminValidationError,
+		)
 
-		exc, _ = self._run({"side_effect": RuntimeError("admin is unreachable")})
-		self.assertEqual(exc.kind, mcp_client.ERR_TRANSPORT)
-		self.assertEqual(str(exc), UNREACHABLE_MESSAGE)
+		cases = [
+			(AdminUnreachableError("admin is unreachable"), UNREACHABLE_MESSAGE, True),
+			(AdminRateLimitedError("rate_limited"), BUSY_MESSAGE, False),
+			(AdminAuthError("admin returned 403", status_code=403), LINK_BROKEN_MESSAGE, False),
+			(AdminValidationError("bad request"), LINK_BROKEN_MESSAGE, False),
+			(requests.TooManyRedirects("redirect loop"), LINK_BROKEN_MESSAGE, False),
+		]
+		for error, message, counts in cases:
+			with self.subTest(error=type(error).__name__), mock.patch("frappe.log_error"):
+				exc, _ = self._run({"side_effect": error})
+				self.assertEqual(str(exc), message)
+				self.assertEqual(broker._is_transport_failure(exc), counts)
+				self.assertNotEqual(broker._mcp_code(exc), "protocol_error")  # no tool re-list
+
+	def test_a_bug_in_the_call_is_not_reported_as_fleet_being_down(self):
+		exc, _ = self._run({"side_effect": KeyError("connection")})
+		self.assertIsInstance(exc, KeyError)
+
+	def test_an_answer_that_is_not_from_fleets_proxy_is_never_read_as_the_vendors(self):
+		from jarvis.connectors import broker
+		from jarvis.connectors.fleet_proxy import LINK_BROKEN_MESSAGE
+
+		# A redirect to a login page answers 200 with no vendor status; a proxy in
+		# front of admin may answer 302 or 404 with one copied through.
+		for answer in (
+			_AdminResponse(None, "<html>login</html>", "text/html"),
+			_AdminResponse(200, "{}", status_code=302),
+			_AdminResponse("abc", "{}"),
+		):
+			with self.subTest(headers=answer.headers, status=answer.status_code):
+				exc, _ = self._run({"return_value": answer})
+				self.assertEqual(str(exc), LINK_BROKEN_MESSAGE)
+				# Neither a down connector nor tool drift: no breaker count, no re-list.
+				self.assertEqual(broker._mcp_code(exc), "http_error")
+				self.assertFalse(broker._is_transport_failure(exc))
+				self.assertTrue(answer.closed)
