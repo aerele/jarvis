@@ -2120,7 +2120,7 @@ onUnmounted(() => {
 
 <template>
 	<div class="jv-bar">
-		<button class="jv-icon-btn" aria-label="Back" @click="router.push('/')">
+		<button class="jv-icon-btn" aria-label="Back" @click="router.push('/chats')">
 			<svg
 				viewBox="0 0 24 24"
 				width="20"

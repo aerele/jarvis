@@ -10,12 +10,14 @@ import { feed } from "../lib/notifications";
 import { sessionUser } from "../router";
 
 const TABS = [
-	{ key: "chat", label: "Chat", to: "/", routes: ["Chats", "NewChat", "Chat"] },
+	{ key: "chat", label: "Chat", to: "/c/new", routes: ["NewChat", "Chat"] },
+	{ key: "history", label: "History", to: "/chats", routes: ["Chats"] },
 	{ key: "inbox", label: "Inbox", to: "/notifications", routes: ["Notifications"] },
 	{ key: "files", label: "Files", to: "/files", routes: ["FileBox"] },
 ];
 const ICONS = {
 	chat: "M4 5h16v11H9l-5 4z",
+	history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2",
 	inbox: "M4 13l2-8h12l2 8v6H4zM4 13h5l1 2h4l1-2h5",
 	files: "M6 3h8l4 4v14H6zM14 3v4h4",
 };
