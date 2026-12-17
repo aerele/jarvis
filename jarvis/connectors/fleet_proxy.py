@@ -91,13 +91,23 @@ class _ProxiedResponse:
 
 def _forget(connection: str) -> None:
 	"""Drop this site's copy of a connection Fleet says is gone. Never raises: the
-	call still fails with the vendor-style 401 the MCP client reads."""
+	call still fails with the vendor-style 401 the MCP client reads.
+
+	The delete here is part of the caller's transaction, so this request already
+	sees the row gone. A background job repeats it, so a rollback of the caller
+	cannot bring the row back. Nothing here commits the caller's own writes."""
 	import frappe
 
 	from jarvis.connectors import mcp_oauth_store
 
+	if not connection:
+		return
 	try:
 		mcp_oauth_store.forget_fleet_connection(connection)
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- keep the forget when the call fails
+		frappe.enqueue(
+			"jarvis.connectors.mcp_oauth_store.forget_fleet_connection",
+			queue="short",
+			connection=connection,
+		)
 	except Exception:
 		frappe.logger("jarvis.connectors").warning("forgetting a gone Fleet connection failed", exc_info=True)

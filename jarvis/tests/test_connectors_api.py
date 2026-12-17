@@ -3222,6 +3222,38 @@ class TestFleetSignIn(_McpOauthTestCase):
 		self.assertEqual(resp.status, 401)
 		self.assertIsNone(mcp_oauth_store.load_token(name, PLAIN_A))
 
+	def test_a_gone_connection_is_forgotten_without_committing_the_callers_writes(self):
+		from jarvis.connectors.fleet_proxy import CONNECTION_GONE_HEADER, FleetCredential
+
+		frappe.set_user(PLAIN_A)
+		name = self._add_gmail()
+		self._fleet_callback(self._connect(name)[1]["local_state"])
+		gone = MagicMock(headers={"X-Jarvis-Upstream-Status": "401", CONNECTION_GONE_HEADER: "1"})
+		with (
+			patch.object(connectors_api.admin_client, "oauth_gateway_mcp_proxy", return_value=gone),
+			patch.object(frappe.db, "commit") as commit,
+			patch.object(frappe, "enqueue") as enqueue,
+		):
+			FleetCredential("conn-1").open_request("https://ignored", method="POST", body=b"{}")
+		commit.assert_not_called()
+		# A rollback of the caller must not bring the row back: a job repeats the delete.
+		self.assertEqual(
+			(enqueue.call_args.args[0], enqueue.call_args.kwargs["connection"]),
+			("jarvis.connectors.mcp_oauth_store.forget_fleet_connection", "conn-1"),
+		)
+
+	def test_forgetting_an_empty_connection_name_keeps_every_sign_in(self):
+		frappe.set_user(PLAIN_A)
+		name = self._add_gmail()
+		from types import SimpleNamespace
+
+		token_set = SimpleNamespace(
+			access_token="own-at", refresh_token="", expires_in=3600, scope="", token_type="Bearer"
+		)
+		mcp_oauth_store.save_token(name, PLAIN_A, token_set, self.GMAIL_URL)
+		mcp_oauth_store.forget_fleet_connection("")
+		self.assertIsNotNone(mcp_oauth_store.load_token(name, PLAIN_A))
+
 	def test_a_fleet_call_never_waits_longer_than_its_budget_has_left(self):
 		from jarvis.connectors.fleet_proxy import FleetCredential
 
