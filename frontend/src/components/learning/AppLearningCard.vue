@@ -1,32 +1,50 @@
 <template>
-	<section>
-		<div class="text-base font-semibold text-ink-gray-9">Learn from custom apps</div>
-		<div class="mt-0.5 text-sm text-ink-gray-6">
-			Reads the custom apps you choose and writes what it learns to the Org wiki.
+	<section class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
+		<div class="flex flex-wrap items-start justify-between gap-4">
+			<div class="min-w-0">
+				<div class="flex items-center gap-2">
+					<span class="text-base font-semibold text-ink-gray-9"
+						>Learn from custom apps</span
+					>
+					<Badge
+						v-if="!loading"
+						variant="subtle"
+						:theme="installation ? 'green' : 'gray'"
+						:label="installation ? 'Ready' : 'Not installed'"
+					/>
+				</div>
+				<p class="mt-0.5 text-sm text-ink-gray-6">
+					Reads the custom apps you choose and writes what it learns to the Org wiki.
+				</p>
+			</div>
+			<div class="flex shrink-0 flex-wrap items-center gap-2">
+				<Button
+					v-if="installation"
+					variant="solid"
+					icon-left="play"
+					label="Choose apps and run"
+					:loading="running"
+					@click="pickerOpen = true"
+				/>
+				<Button
+					:variant="installation ? 'subtle' : 'solid'"
+					icon-left="book-open"
+					label="Open agent"
+					@click="openAgent"
+				/>
+			</div>
 		</div>
-		<div class="mt-2 flex items-center gap-1.5 text-sm text-ink-amber-3">
+
+		<div
+			class="mt-3 flex items-center gap-2 rounded-md bg-surface-amber-1 px-3 py-2 text-sm text-ink-amber-3"
+		>
 			<FeatherIcon name="alert-triangle" class="size-3.5 shrink-0" />
 			<span>Sends the chosen apps' code to your AI provider.</span>
 		</div>
-		<div class="mt-4 flex flex-wrap items-center gap-3">
-			<Button
-				v-if="installation"
-				variant="solid"
-				icon-left="play"
-				label="Choose apps and run"
-				:loading="running"
-				@click="pickerOpen = true"
-			/>
-			<Button
-				:variant="installation ? 'subtle' : 'solid'"
-				icon-left="book-open"
-				label="Open the Custom App Learning agent"
-				@click="openAgent"
-			/>
-		</div>
-		<div v-if="!loading && !installation" class="mt-2 text-sm text-ink-gray-5">
-			Install the agent from its page to run it from here.
-		</div>
+
+		<p v-if="!loading && !installation" class="mt-2 text-xs text-ink-gray-5">
+			Install the Custom App Learning agent from its page to run it from here.
+		</p>
 
 		<AppSourceConsentDialog
 			v-model="pickerOpen"
@@ -59,7 +77,7 @@
 // now refuses, so no new chat-pipeline run can start. Its `list_custom_apps`
 // endpoint is still the learnable-app roster the consent dialog reads.
 import { onMounted, ref } from "vue";
-import { Button, FeatherIcon, toast } from "frappe-ui";
+import { Button, Badge, FeatherIcon, toast } from "frappe-ui";
 import { useRouter } from "vue-router";
 import * as api from "@/api";
 import { errHtml } from "@/lib/errors";

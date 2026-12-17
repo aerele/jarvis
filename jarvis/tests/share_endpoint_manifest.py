@@ -388,6 +388,7 @@ _unrelated(
     get_learning_status
     get_review_access
     go_to_chat_context
+    list_autofill_patterns
     list_candidate_history
     list_learned_patterns_page
     list_learning_runs
@@ -400,6 +401,7 @@ _unrelated(
     restore_rejected_pattern
     run_pattern_analysis_now
     set_learning_settings
+    set_pattern_autofill
     snooze_learned_pattern
     trigger_followup_question
     unapprove_learned_pattern
@@ -1298,3 +1300,25 @@ _unrelated(
     undo_preference
     """,
 )
+
+
+_unrelated(
+	"jarvis.chat.draft_fills_api",
+	"Save as default on a master the caller can edit, by finding name; no conversation identifier is taken.",
+	"""
+    save_pattern_default
+    """,
+)
+
+# The conversation only tells the fills which values the person typed: it is
+# read only when the caller owns the chat, and never echoed.
+ENDPOINTS["jarvis.chat.draft_fills_api.get_draft_fills"] = {
+	"arguments": {
+		"doctype": "Sales Invoice",
+		"values": "{}",
+		"fields": "[]",
+		"tables": "[]",
+		"conversation": "$conversation",
+	},
+	"scope": "chat_scoped",
+}
