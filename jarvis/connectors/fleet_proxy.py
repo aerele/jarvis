@@ -54,7 +54,9 @@ class FleetCredential:
 				http_method=method,
 				headers={k: v for k, v in (headers or {}).items() if k.lower() != "authorization"},
 				body=(body or b"").decode("utf-8"),
-				timeout_s=max(connect_timeout, read_timeout),
+				# The caller's read_timeout is already cut to what is left of the call's
+				# budget; a larger connect_timeout must not stretch it.
+				timeout_s=read_timeout,
 			)
 		except Exception as exc:
 			# The user gets one plain message, but an auth or config error must not

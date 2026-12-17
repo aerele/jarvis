@@ -3227,6 +3227,17 @@ class TestFleetSignIn(_McpOauthTestCase):
 		self.assertEqual(resp.status, 401)
 		self.assertIsNone(mcp_oauth_store.load_token(name, PLAIN_A))
 
+	def test_a_fleet_call_never_waits_longer_than_its_budget_has_left(self):
+		from jarvis.connectors.fleet_proxy import FleetCredential
+
+		answer = MagicMock(headers={"X-Jarvis-Upstream-Status": "200"})
+		with patch.object(
+			connectors_api.admin_client, "oauth_gateway_mcp_proxy", return_value=answer
+		) as proxy:
+			# Two seconds left of the call's budget; the connect allowance is larger.
+			FleetCredential("conn-1").open_request("https://ignored", connect_timeout=5.0, read_timeout=2.0)
+		self.assertEqual(proxy.call_args.kwargs["timeout_s"], 2.0)
+
 	def test_saving_own_app_details_releases_the_fleet_sign_in(self):
 		frappe.set_user(PLAIN_A)
 		name = self._add_gmail()
