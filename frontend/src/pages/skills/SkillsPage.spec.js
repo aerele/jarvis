@@ -27,9 +27,13 @@ vi.mock("vue-router", async () => {
 
 const caps = vi.hoisted(() => ({ getSkillsAreaCaps: vi.fn() }));
 vi.mock("@/api/personalise", () => caps);
-vi.mock("@/stores/shell", () => ({
-	useShellStore: () => ({ reviewCount: 0, refreshReviewCount: vi.fn() }),
+const shellStore = vi.hoisted(() => ({
+	reviewCount: 0,
+	skillSharingCount: 0,
+	wikiSharingCount: 0,
+	refreshReviewCount: () => {},
 }));
+vi.mock("@/stores/shell", () => ({ useShellStore: () => shellStore }));
 vi.mock("wiki-graph-core", () => ({ renderer3dEnabled: () => false }));
 vi.mock("@/pages/wiki/KnowledgeGraph.vue", () => ({ default: { template: "<i />" } }));
 
@@ -80,6 +84,8 @@ const body = (w) =>
 beforeEach(() => {
 	vi.clearAllMocks();
 	route.hash = "";
+	shellStore.skillSharingCount = 0;
+	shellStore.wikiSharingCount = 0;
 });
 afterEach(() => {
 	for (const w of mounted.splice(0)) w.unmount();
@@ -183,6 +189,15 @@ describe("SkillsPage, skill sharing requests live in Skills", () => {
 		]);
 	});
 
+	it("shows the pending count on the Skill sharing and Wiki sharing tabs", async () => {
+		shellStore.skillSharingCount = 3;
+		shellStore.wikiSharingCount = 2;
+		const skills = await mountAs({ review: true });
+		expect(skills.findAll(".stub-button").map((b) => b.text())).toContain("Skill sharing · 3");
+		const wiki = await mountAs({ review: true, personalise: true }, "#wiki");
+		expect(wiki.findAll(".stub-button").map((b) => b.text())).toContain("Wiki sharing · 2");
+	});
+
 	it("opens on #skill-requests inside Skills and highlights Skills", async () => {
 		const w = await mountAs({ review: true }, "#skill-requests");
 		expect(body(w)).toEqual(["review-skillpromotions"]);
@@ -227,6 +242,14 @@ describe("SkillsPage, wiki sharing requests live in Wiki", () => {
 		expect(body(w)).toEqual(["review-promotions"]);
 		expect(router.replace).not.toHaveBeenCalled();
 		expect(w.find('[role="tab"][aria-selected="true"]').text()).toBe("Wiki");
+	});
+
+	it("lets a reviewer without Personalise open Wiki sharing", async () => {
+		const w = await mountAs({ review: true }, "#wiki-requests");
+		expect(body(w)).toEqual(["review-promotions"]);
+		expect(router.replace).not.toHaveBeenCalled();
+		// no Wiki pages button: that view needs Personalise
+		expect(w.findAll(".stub-button").map((b) => b.text())).toEqual(["Wiki sharing"]);
 	});
 
 	it("sends a non-reviewer on #wiki-requests to Skills and clears the hash", async () => {
