@@ -27,6 +27,7 @@ function harness({ busy = true, text = "also do X" } = {}) {
 		suspendedNotice: ref(""),
 		holdActive: ref(false),
 		chatBlocked: ref(false),
+		online: ref(true),
 		noAiConnected: ref(false),
 		voiceSendBlockReason: ref(""),
 		send: vi.fn(),

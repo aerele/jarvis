@@ -79,7 +79,7 @@ describe("ReplyError buttons", () => {
 			admin: true,
 		});
 		for (const b of w.findAll("button")) {
-			expect(b.text().replace("Trying…", "").trim().split(/\s+/).length).toBeLessThanOrEqual(2);
+			expect(b.text().replace("Retrying…", "").trim().split(/\s+/).length).toBeLessThanOrEqual(2);
 		}
 	});
 	// Break: Try again fires while a retry is already running.

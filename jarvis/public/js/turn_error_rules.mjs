@@ -57,8 +57,8 @@ export default [
   {
     "code": "gate-wrong-site",
     "pattern": "this site is not the one registered for this jarvis account",
-    "headline": "This site is not the one registered for this Jarvis account. Contact support if this is wrong.",
-    "hint": "",
+    "headline": "This site isn't registered",
+    "hint": "Contact support if this is wrong.",
     "retryable": false,
     "status": false,
     "support": true
@@ -66,16 +66,16 @@ export default [
   {
     "code": "gate-unconfirmed",
     "pattern": "jarvis cannot confirm this site right now",
-    "headline": "Jarvis cannot confirm this site right now. Please try again in a minute.",
-    "hint": "",
+    "headline": "Jarvis can't confirm this site",
+    "hint": "Try again in a minute.",
     "retryable": true,
     "status": false
   },
   {
     "code": "gate-update-needed",
     "pattern": "this site needs a jarvis update before it can use this assistant",
-    "headline": "This site needs a Jarvis update before it can use this assistant. Contact support.",
-    "hint": "",
+    "headline": "This site needs an update",
+    "hint": "Contact support.",
     "retryable": false,
     "status": false,
     "support": true
@@ -83,8 +83,8 @@ export default [
   {
     "code": "gate-site-changed",
     "pattern": "this site changed since jarvis last checked it",
-    "headline": "This site changed since Jarvis last checked it, for example after a restore or a move. A System Manager can open Jarvis and press \"Re-verify this site\" to reconnect. Contact support if this is wrong.",
-    "hint": "",
+    "headline": "This site changed",
+    "hint": "A System Manager can press \"Re-verify this site\" in Jarvis. Contact support if this is wrong.",
     "retryable": false,
     "status": false,
     "support": true
@@ -92,16 +92,16 @@ export default [
   {
     "code": "gate-background-run",
     "pattern": "erp tools are not available in scheduled background runs",
-    "headline": "ERP tools are not available in scheduled background runs.",
-    "hint": "",
+    "headline": "ERP tools are off here",
+    "hint": "Scheduled background runs can't use ERP tools.",
     "retryable": false,
     "status": false
   },
   {
     "code": "gate-subagent",
     "pattern": "erp tools are only available in the main conversation",
-    "headline": "ERP tools are only available in the main conversation. Return your findings to the parent agent instead.",
-    "hint": "",
+    "headline": "ERP tools are for the main chat",
+    "hint": "Return your findings to the parent agent instead.",
     "retryable": false,
     "status": false
   },

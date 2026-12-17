@@ -84,52 +84,25 @@
 							{{ m.err.headline }}
 						</div>
 					</div>
-					<div v-else-if="m.error" class="flex">
-						<div class="max-w-[95%] text-sm text-ink-red-4" role="status">
-							<strong>{{ m.err.headline }}</strong>
-							<div v-if="m.err.models" class="mt-1 text-xs">
-								<div v-for="(mod, mdi) in m.err.models" :key="mdi">
-									<strong>{{ mod.model }}</strong> {{ mod.reason }}.
-									{{ mod.next }}
-								</div>
-							</div>
-							<p>
-								{{ m.err.hint }}
-								<a
-									v-if="m.err.statusUrl"
-									class="underline underline-offset-2"
-									:href="m.err.statusUrl"
-									target="_blank"
-									rel="noopener noreferrer"
-									>{{ m.err.statusLabel }}
-									<span aria-hidden="true">&#8599;</span></a
-								>
-							</p>
-							<pre
-								v-if="showsRawReason(m.err) && m.error"
-								class="mt-1 whitespace-pre-wrap break-words font-sans text-xs"
-								>{{ m.error }}</pre
-							>
-							<!-- the same retry API and target rule as ChatView -->
-							<div class="mt-1.5 flex gap-1.5">
-								<Button
-									v-if="m.err.retryable && m.name === retryTarget"
-									variant="subtle"
-									size="sm"
-									:label="retryButtonLabel"
-									:disabled="retryDisabled"
-									@click="retryFailed(m)"
-								/>
-								<Button
-									v-if="supportOn && m.err.support"
-									variant="subtle"
-									size="sm"
-									label="Report error"
-									:disabled="reportingError"
-									@click="reportError(m)"
-								/>
-							</div>
-						</div>
+					<!-- the same failed-reply notice as ChatView (components/chat/ReplyError.vue) -->
+					<div v-else-if="m.error" class="flex" :style="paletteVars">
+						<ReplyError
+							class="max-w-[95%]"
+							:info="m.err"
+							:raw="m.error"
+							:model="m.model || ''"
+							:can-retry="m.err.retryable && m.name === retryTarget"
+							:retry-label="retryText === 'Retry' ? 'Try again' : 'Retry step'"
+							:busy="retryDisabled"
+							:admin="canConnectModel"
+							:fail-streak="failStreakOf(m)"
+							:can-report="supportOn && (m.err.support || failStreakOf(m) >= 3)"
+							:report-busy="reportingError"
+							@retry="retryFailed(m)"
+							@check-models="shell.openSettings('aimodels')"
+							@reconnect="shell.openSettings('aimodels')"
+							@report="reportError(m)"
+						/>
 					</div>
 					<!-- assistant: markdown, same renderer + prose classes as the
 					     Approvals/Agents surfaces (renderMarkdown escapes HTML first) -->
@@ -424,6 +397,8 @@ import { Button, Dropdown, FeatherIcon, TabButtons, toast } from "frappe-ui";
 import JvSpinner from "@/components/JvSpinner.vue";
 import VoiceRecorder from "@/components/VoiceRecorder.vue";
 import AskCard from "@/components/chat/AskCard.vue";
+import ReplyError from "@/components/chat/ReplyError.vue";
+import { failStreak } from "@/lib/failStreak";
 import CompactDialog from "@/components/chat/CompactDialog.vue";
 import ContextRing from "@/components/chat/ContextRing.vue";
 import UsagePill from "@/components/chat/UsagePill.vue";
@@ -466,7 +441,7 @@ import {
 	isDraftPendingItem,
 } from "../../../../jarvis/public/js/shared/draft_pending.mjs";
 import { brand } from "@/branding";
-import { escapeHtml, turnErrorInfo, showsRawReason } from "@/lib/errors";
+import { escapeHtml, turnErrorInfo } from "@/lib/errors";
 import { chatRefusalMessage, keepsChatCard } from "@/lib/chatCardActions";
 import { sortPendingCards } from "@/lib/sortPendingCards";
 import { discardedTokens } from "@/lib/typedCardReply";
@@ -860,6 +835,14 @@ const retryRows = computed(() =>
 );
 const retryTarget = computed(() => retryRows.value[retryTargetIndex(retryRows.value)]?.name);
 const retryText = computed(() => retryLabel(retryRows.value));
+// Failed replies in a row for the question this one answers (lib/failStreak.js).
+function failStreakOf(m) {
+	const rows = retryRows.value;
+	const at = rows.findIndex((r) => r.name === m.name);
+	return at < 0
+		? 0
+		: failStreak(rows, at, (r) => r.role === "assistant" && !!r.error && errorNote(r).code !== "cancelled");
+}
 
 // ChatView's stripBlocks, minimal subset: internal fenced blocks (actions,
 // confirms, cards…) never render as raw fences in the pane. `jarvis-ask` is
@@ -1278,9 +1261,6 @@ const RETRY_FALLBACK = "Couldn't retry that.";
 const retrying = ref(false);
 const retryDisabled = computed(
 	() => retrying.value || sending.value || runActive.value || compacting.value
-);
-const retryButtonLabel = computed(() =>
-	retrying.value || runActive.value ? "Retrying…" : retryText.value
 );
 let ownRunId = ""; // the turn this pane's last send or retry started
 let pendingRetry = ""; // the failed reply a retry replaces, until its run starts or ends

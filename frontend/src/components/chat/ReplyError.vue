@@ -43,7 +43,7 @@
 					@click="emit('retry')"
 				>
 					<template #prefix><FeatherIcon name="rotate-cw" class="size-3.5" /></template>
-					{{ busy ? "Trying…" : retryLabel }}
+					{{ busy ? "Retrying…" : retryLabel }}
 				</Button>
 				<Button
 					v-if="canReport"

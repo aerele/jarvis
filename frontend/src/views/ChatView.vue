@@ -579,7 +579,7 @@
 									<span style="flex: 1"></span>
 									<span>{{ msgTime(m) }}</span>
 									<Button
-										v-if="hasCurrentMessageSnapshot && mi === retryIdx"
+										v-if="canSendAgain(m)"
 										size="sm"
 										variant="ghost"
 										:disabled="busy || retrying"
@@ -1460,7 +1460,7 @@
 							<span class="jv-stopped-text">{{ boxViewByMsg[m.name].head.subline }}</span>
 							<span v-if="msgTime(m)" class="jv-stopped-time">{{ msgTime(m) }}</span>
 							<Button
-								v-if="hasCurrentMessageSnapshot && mi === retryIdx"
+								v-if="canSendAgain(m)"
 								size="sm"
 								variant="ghost"
 								:disabled="busy || retrying"
@@ -1890,7 +1890,7 @@
 					v-if="banner?.key === 'offline'"
 					blocking
 					title="You're offline"
-					message="Messages will send when you're back online."
+					message="Check your connection. What you type stays here."
 				/>
 				<!-- A restored copy of another site: Jarvis is off here. -->
 				<ChatBanner
@@ -3645,7 +3645,7 @@ import { isShowCardRequest } from "@/lib/showCardRequest";
 import { isDraftRow, liveDraftRow } from "@/lib/liveDraft";
 import { tailCard } from "@/lib/tailCard";
 import { autoModeView, AUTO_MODE_COPY } from "@/lib/autoMode";
-import { retryLabel, retryTargetIndex } from "@/lib/retryTarget";
+import { isMacroClosingMessage, retryLabel, retryTargetIndex } from "@/lib/retryTarget";
 import { isReceiptEcho } from "@/lib/receiptEcho";
 import { firstSendPicks } from "@/lib/firstSendPicks";
 import {
@@ -4472,8 +4472,10 @@ const banner = computed(() =>
 		llmApplyStuck: llmApplyStuck.value,
 	})
 );
-// A red-icon banner means the chat can't run: the reply box greys out and nothing can be sent.
-const chatBlocked = computed(() => !!banner.value?.blocks);
+// A red-icon banner means the chat can't run: the reply box greys out and nothing can be sent
+// (offline excepted, see below).
+// Offline is red too, but typing stays allowed: only Send waits (see canSend and send()).
+const chatBlocked = computed(() => !!banner.value?.blocks && banner.value.key !== "offline");
 // Composer-region alerts that make the chat genuinely UNUSABLE or paused - a
 // "please update" nudge on top of one of these is noise, so the soft banner
 // yields to them. llmApplyStuck is one of these: its own ref comment says chat
@@ -6450,6 +6452,8 @@ const canSend = computed(
 		!holdActive.value &&
 		// A red banner above the box: the chat can't run (offline, paused, no AI, container down).
 		!chatBlocked.value &&
+		// Offline: the text stays in the box and Send waits; there is no outbox.
+		online.value &&
 		// No model configured: nothing on the other end can answer, so prevent the
 		// send rather than reporting the failure after the fact.
 		!noAiConnected.value &&
@@ -6475,6 +6479,7 @@ const canSteer = computed(
 		!suspendedNotice.value &&
 		!holdActive.value &&
 		!chatBlocked.value &&
+		online.value &&
 		!noAiConnected.value &&
 		!voiceSendBlockReason.value
 );
@@ -7134,6 +7139,15 @@ function failStreakOf(m) {
 					!r.stopped &&
 					errorInfo(r).code !== "cancelled"
 		  );
+}
+// "Send again" sits on the latest reply only, whatever rows (receipts, cards) trail it.
+function canSendAgain(m) {
+	if (!hasCurrentMessageSnapshot.value) return false;
+	const rows = visibleMessages.value;
+	for (let i = rows.length - 1; i >= 0; i--) {
+		if (rows[i].role === "assistant" && !isMacroClosingMessage(rows[i])) return rows[i].name === m.name;
+	}
+	return false;
 }
 // "Send again" under a stopped or cancelled reply: the question before it goes out again as typed.
 function sendAgain(mi) {
@@ -11859,7 +11873,7 @@ async function send(textArg, resendAck) {
 	// mid-session send holdActive is still false, so the detection branch below is preserved.
 	if (holdActive.value) return;
 	// Same for any banner that says the chat can't run (offline, no AI, container down...).
-	if (chatBlocked.value) return;
+	if (chatBlocked.value || !online.value) return;
 	// Don't race a dictation that hasn't landed: sending now would drop the spoken words (the
 	// transcript would arrive AFTER the message left the composer). Block on the real busy
 	// signal — recording, or a recording still being transcribed — NOT hasUnfinished(), which

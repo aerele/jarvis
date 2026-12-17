@@ -13,16 +13,32 @@ describe("chat errors wiring (E1-E3)", () => {
 		expect(src).toContain("Your waiting message was cancelled.");
 		expect(fn("sendAgain")).toContain("send(text)");
 	});
+	// Break: a stopped reply followed by a receipt or card row loses its Send again line.
+	it("Send again follows the latest reply, not the last row", () => {
+		expect(fn("canSendAgain")).toContain('rows[i].role === "assistant"');
+		expect(src).not.toMatch(/mi === retryIdx"\s*size="sm"\s*variant="ghost"/);
+	});
+	// Break: the dashboard pane drifts back to its own pink card.
+	it("the dashboard chat pane uses the same ReplyError card", () => {
+		const pane = fs.readFileSync("src/pages/dashboards/DashboardChatPane.vue", "utf8");
+		expect(pane).toContain("<ReplyError");
+		expect(pane).not.toContain("text-ink-red-4");
+	});
 	// Break: the offline banner stops following the browser's events.
 	it("tracks online and offline events for the offline banner", () => {
 		expect(src).toContain('window.addEventListener("online", setOnline)');
 		expect(src).toContain('window.addEventListener("offline", setOnline)');
 		expect(src).toContain("offline: !online.value");
+		// Typing stays allowed offline: the box is not greyed, Send and Enter wait.
+		expect(src).toContain('banner.value.key !== "offline"');
+		expect(src).toContain("if (chatBlocked.value || !online.value) return;");
+		expect(src).toContain("online.value &&");
+		expect(src).toContain("Check your connection. What you type stays here.");
 	});
 	// Break: a red banner leaves the reply box usable, or Enter sends past it.
 	it("a blocking banner disables the box, Send, steer and the Enter path", () => {
 		expect(src).toContain("chatBlocked ||");
-		expect(fn("send") + src.slice(src.indexOf("async function send("), src.indexOf("async function send(") + 1500)).toContain("if (chatBlocked.value) return;");
+		expect(fn("send") + src.slice(src.indexOf("async function send("), src.indexOf("async function send(") + 1500)).toContain("if (chatBlocked.value || !online.value) return;");
 		expect(src.match(/!chatBlocked\.value/g).length).toBeGreaterThanOrEqual(2);
 	});
 	// Break: error toasts stop being announced as alerts, or the toast text fades too fast.

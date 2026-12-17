@@ -57,7 +57,7 @@ vi.mock("frappe-ui", () => ({
 			"iconRight",
 		],
 		emits: ["click"],
-		template: `<button :disabled="disabled" @click="$emit('click')">{{ label }}</button>`,
+		template: `<button :disabled="disabled" @click="$emit('click')"><slot name="prefix" /><slot>{{ label }}</slot></button>`,
 	},
 	Dropdown: { name: "Dropdown", props: ["options"], template: "<div><slot /></div>" },
 	FeatherIcon: { name: "FeatherIcon", template: "<i />" },
@@ -229,7 +229,7 @@ describe("DashboardChatPane surfaces a run that failed before its first token", 
 		});
 		const { wrapper } = mountPane();
 		await flushPromises();
-		const note = wrapper.find(".text-ink-red-4");
+		const note = wrapper.find("[data-reply-error]");
 		expect(note.exists()).toBe(true);
 		// The row renders the classified headline and guidance. A named cause
 		// never shows the raw provider text, and there is no Details toggle.
@@ -253,7 +253,7 @@ describe("DashboardChatPane failed-turn card names the exact cause", () => {
 		const { wrapper } = mountPane();
 		await flushPromises();
 		localStorage.removeItem("jarvis-dash-conv-u@x.com");
-		return wrapper.find(".text-ink-red-4");
+		return wrapper.find("[data-reply-error]");
 	}
 
 	it("Report error opens a ticket draft carrying the scrubbed error and run id", async () => {
@@ -261,7 +261,7 @@ describe("DashboardChatPane failed-turn card names the exact cause", () => {
 		window.has_support_access = true;
 		try {
 			const note = await mountWithError("ws open failed");
-			const report = note.findAll("button").find((b) => b.text() === "Report error");
+			const report = note.findAll("button").find((b) => b.text() === "Report issue");
 			expect(report).toBeTruthy();
 			await report.trigger("click");
 			await flushPromises();
@@ -280,7 +280,7 @@ describe("DashboardChatPane failed-turn card names the exact cause", () => {
 
 	it("shows no Report error where support is off", async () => {
 		const note = await mountWithError("ws open failed");
-		expect(note.findAll("button").some((b) => b.text() === "Report error")).toBe(false);
+		expect(note.findAll("button").some((b) => b.text() === "Report issue")).toBe(false);
 	});
 
 	it("shows no Report error on a failure the user or admin can fix", async () => {
@@ -288,29 +288,30 @@ describe("DashboardChatPane failed-turn card names the exact cause", () => {
 		window.has_support_access = true;
 		try {
 			const note = await mountWithError("Please run /login");
-			expect(note.findAll("button").some((b) => b.text() === "Report error")).toBe(false);
+			expect(note.findAll("button").some((b) => b.text() === "Report issue")).toBe(false);
 		} finally {
 			delete window.support_available;
 			delete window.has_support_access;
 		}
 	});
 
-	it("lists each failed model and has no Details toggle", async () => {
+	it("folds each failed model under Show details", async () => {
 		const note = await mountWithError(
 			"All models failed (2): openai_compat/jarvis-pool: 429 All credentials for model gpt-5.6-terra are cooling down (last error: usage_limit_reached: The usage limit has been reached); Retry-After: 169907 seconds (rate_limit) | anthropic/claude-opus-5: Failed to authenticate: OAuth session expired and could not be refreshed (auth)."
 		);
 		expect(note.text()).toContain("Jarvis couldn't answer");
+		expect(note.text()).not.toContain("gpt-5.6-terra");
+		await note.findAll("button").find((b) => b.text() === "Show details").trigger("click");
 		expect(note.text()).toContain("gpt-5.6-terra");
-		expect(note.text()).toContain("Usage limit reached.");
+		expect(note.text()).toContain("Usage limit reached");
 		expect(note.text()).toContain("claude-opus-5");
-		expect(note.findAll("button").some((b) => b.text() === "Details")).toBe(false);
-		expect(note.find("pre").exists()).toBe(false);
 	});
 
-	it("shows the raw text with no toggle when it is the only reason", async () => {
+	it("keeps the raw text under Show details when it is the only reason", async () => {
 		const note = await mountWithError("zzq unclassifiable backend failure 4821");
-		expect(note.find("pre").text()).toContain("zzq unclassifiable backend failure 4821");
-		expect(note.findAll("button").some((b) => b.text() === "Details")).toBe(false);
+		expect(note.text()).not.toContain("zzq unclassifiable backend failure 4821");
+		await note.findAll("button").find((b) => b.text() === "Show details").trigger("click");
+		expect(note.find("[data-re-details]").text()).toContain("zzq unclassifiable backend failure 4821");
 	});
 });
 
@@ -892,7 +893,7 @@ describe("DashboardChatPane safety-update receipts", () => {
 		expect(
 			wrapper.findAll("button").filter((button) => button.text() === "Approve")
 		).toHaveLength(1);
-		expect(wrapper.findAll("button").some((button) => button.text() === "Retry")).toBe(false);
+		expect(wrapper.findAll("button").some((button) => button.text() === "Try again")).toBe(false);
 
 		await notice.find("button").trigger("click");
 		await flushPromises();
@@ -968,7 +969,7 @@ describe("DashboardChatPane safety-update receipts", () => {
 			expect(
 				wrapper.findAll("button").filter((button) => button.text() === "Dismiss")
 			).toHaveLength(1);
-			expect(wrapper.findAll("button").some((button) => button.text() === "Retry")).toBe(
+			expect(wrapper.findAll("button").some((button) => button.text() === "Try again")).toBe(
 				false
 			);
 			expect(toast.error).not.toHaveBeenCalled();
@@ -1114,7 +1115,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 		],
 	});
 	const retryButton = (wrapper) =>
-		wrapper.findAll("button").find((b) => /^Retry/.test(b.text()));
+		wrapper.findAll("button").find((b) => /^(Retry|Try again)/.test(b.text()));
 	const deferred = () => {
 		let resolve, reject;
 		const promise = new Promise((res, rej) => ((resolve = res), (reject = rej)));
@@ -1164,7 +1165,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 
 	it("retries an empty reply through the chat retry API", async () => {
 		const { wrapper } = await mountFailed();
-		expect(wrapper.find(".text-ink-red-4").text()).toContain(
+		expect(wrapper.find("[data-reply-error]").text()).toContain(
 			"Jarvis sent an empty reply"
 		);
 		await retryButton(wrapper).trigger("click");
@@ -1183,7 +1184,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 		// The function checks too, not only the disabled button.
 		const button = wrapper
 			.findAllComponents({ name: "Button" })
-			.find((b) => /^Retry/.test(b.text()));
+			.find((b) => /^(Retry|Try again)/.test(b.text()));
 		button.vm.$emit("click");
 		expect(retryMessage).toHaveBeenCalledTimes(1);
 		pending.resolve({ ok: true, run_id: "r2" });
@@ -1234,7 +1235,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 			settle(pending);
 			await flushPromises();
 			expect(toast.error, label).toHaveBeenCalledWith(toastText);
-			expect(retryButton(wrapper).text(), label).toBe("Retry");
+			expect(retryButton(wrapper).text(), label).toBe("Try again");
 			expect(retryButton(wrapper).attributes("disabled"), label).toBeUndefined();
 		}
 	});
@@ -1261,7 +1262,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 				fire(socket, "run:error", { message_id: "m3", run_id: "r2", code: "empty-reply" });
 				await flushPromises();
 			}
-			expect(retryButton(wrapper).text(), `early=${early}`).toBe("Retry");
+			expect(retryButton(wrapper).text(), `early=${early}`).toBe("Try again");
 		}
 	});
 
@@ -1282,7 +1283,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 			expect(retryButton(wrapper).text(), `${kind} after run:start`).toBe("Retrying…");
 			fire(socket, kind, { message_id: "m3", run_id: "r2" });
 			await flushPromises();
-			expect(retryButton(wrapper).text(), `${kind} of the retry`).toBe("Retry");
+			expect(retryButton(wrapper).text(), `${kind} of the retry`).toBe("Try again");
 		}
 	});
 
@@ -1316,7 +1317,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 		expect(retryButton(wrapper).text()).toBe("Retrying…");
 		fire(socket, "run:end", { message_id: "m5", run_id: "t2" });
 		await flushPromises();
-		expect(retryButton(wrapper).text()).toBe("Retry");
+		expect(retryButton(wrapper).text()).toBe("Try again");
 	});
 
 	it("ends the retry on a terminal that does not name the run", async () => {
@@ -1327,7 +1328,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 			await flushPromises();
 			fire(socket, "run:error", { message_id: "m3", run_id: runId });
 			await flushPromises();
-			expect(retryButton(wrapper).text(), String(runId)).toBe("Retry");
+			expect(retryButton(wrapper).text(), String(runId)).toBe("Try again");
 		}
 	});
 
@@ -1338,7 +1339,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 		fire(socket, "tool:start", { run_id: "r2", tool_call_id: "t1", tool_name: "run_query" });
 		fire(socket, "run:end", { message_id: "m7", run_id: "other" });
 		await flushPromises();
-		expect(retryButton(wrapper).text(), "no longer fenced as another run").toBe("Retry");
+		expect(retryButton(wrapper).text(), "no longer fenced as another run").toBe("Try again");
 	});
 
 	it("takes the terminal of a second retry as its own, not as another run's", async () => {
@@ -1359,7 +1360,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 		fire(socket, "run:error", { message_id: "m4", run_id: "r3" });
 		pending.resolve({ ok: true, run_id: "r3" });
 		await vi.advanceTimersByTimeAsync(10);
-		expect(retryButton(wrapper).text()).toBe("Retry");
+		expect(retryButton(wrapper).text()).toBe("Try again");
 	});
 
 	it("never ends a run that started while a refused or failed retry was in flight", async () => {
@@ -1424,7 +1425,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 		expect(retryButton(wrapper).text()).toBe("Retrying…");
 		fire(socket, "turn:cancelled", { run_id: "r2" });
 		await flushPromises();
-		expect(retryButton(wrapper).text()).toBe("Retry");
+		expect(retryButton(wrapper).text()).toBe("Try again");
 	});
 
 	it("does nothing for a pane unmounted while the retry request was in flight", async () => {
@@ -1472,7 +1473,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 
 	it("offers no Retry for a cause a retry cannot fix", async () => {
 		const { wrapper } = await mountFailed(failed("401 Unauthorized"));
-		expect(wrapper.find(".text-ink-red-4").exists()).toBe(true);
+		expect(wrapper.find("[data-reply-error]").exists()).toBe(true);
 		expect(retryButton(wrapper)).toBeUndefined();
 	});
 
@@ -1498,7 +1499,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 			ref_doctype: "Jarvis Macro Run",
 		};
 		const { wrapper } = await mountFailed(failed(EMPTY_REPLY, [closing]));
-		expect(retryButton(wrapper).text()).toBe("Retry this step");
+		expect(retryButton(wrapper).text()).toBe("Retry step");
 	});
 
 	// The ladder ends the run only on a settled reply, and the transcript's run state is

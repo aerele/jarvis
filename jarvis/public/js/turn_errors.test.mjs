@@ -88,12 +88,25 @@ const GATE_TEXTS = [
   ],
 ];
 
-test("each gate block text is the bubble message, with Retry only where a retry can help", () => {
+// The plugin's sentence is only DETECTED (the rule pattern); the card shows a short title and a hint.
+const GATE_COPY = {
+  "gate-wrong-site": ["This site isn't registered", "Contact support if this is wrong."],
+  "gate-unconfirmed": ["Jarvis can't confirm this site", "Try again in a minute."],
+  "gate-update-needed": ["This site needs an update", "Contact support."],
+  "gate-site-changed": [
+    "This site changed",
+    'A System Manager can press "Re-verify this site" in Jarvis. Contact support if this is wrong.',
+  ],
+  "gate-background-run": ["ERP tools are off here", "Scheduled background runs can't use ERP tools."],
+  "gate-subagent": ["ERP tools are for the main chat", "Return your findings to the parent agent instead."],
+};
+
+test("each gate block text is detected, shown as a short title and hint, with Retry only where a retry can help", () => {
   for (const [code, text, retryable] of GATE_TEXTS) {
     const info = turnErrorInfo(text);
     assert.equal(info.code, code, text);
-    assert.equal(info.headline, text);
-    assert.equal(info.hint, "");
+    assert.equal(info.headline, GATE_COPY[code][0]);
+    assert.equal(info.hint, GATE_COPY[code][1]);
     assert.equal(info.retryable, retryable, text);
   }
 });
@@ -106,7 +119,7 @@ test("the runtime's trailing (blocked by <plugin>) is dropped, whichever plugin 
     ]) {
       const info = turnErrorInfo(`${text}${suffix}`);
       assert.equal(info.code, code, suffix);
-      assert.equal(info.headline, text);
+      assert.equal(info.headline, GATE_COPY[code][0]);
     }
   }
 });

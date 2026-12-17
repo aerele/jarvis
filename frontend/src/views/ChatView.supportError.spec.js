@@ -102,6 +102,7 @@ function harness({
 					canConnectModel: true,
 					failStreakOf: s.failStreakOf,
 					sendAgain: vi.fn(),
+					canSendAgain: () => true,
 					goConnectModel: vi.fn(),
 					retry,
 					goReconnectSubscription: reconnect,
