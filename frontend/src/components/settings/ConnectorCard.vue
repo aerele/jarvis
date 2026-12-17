@@ -69,6 +69,7 @@ const emit = defineEmits(["connect"]);
 const SETUP_REQUIRED = { label: "Setup required", theme: "orange" };
 const tag = computed(() => {
 	if (props.entry.coming_soon) return { label: "Coming soon", theme: "gray" };
+	if (props.entry.fleet_oauth) return { label: "One click", theme: "blue" };
 	if (props.entry.auth === "token") return SETUP_REQUIRED;
 	if (props.entry.auth === "static" && !props.appRegistered) return SETUP_REQUIRED;
 	return null;

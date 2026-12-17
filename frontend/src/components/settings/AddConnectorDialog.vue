@@ -293,7 +293,14 @@
 								<div class="jv-split-row">
 									<div class="min-w-0 flex-1">
 										<h4 class="jv-heading">Sign in to {{ signinAppName }}</h4>
-										<p class="jv-copy mt-1.5">
+										<p v-if="oneClick" class="jv-copy mt-1.5">
+											One click: Jarvis Fleet signs you in and keeps the
+											sign-in, so there is no app to register. You confirm on
+											a Fleet page, then approve access.
+											{{ brand.agentName }} can only use the actions you
+											switch on next.
+										</p>
+										<p v-else class="jv-copy mt-1.5">
 											You will be sent to
 											{{ displaySigninHost || "the provider" }} to approve
 											access. {{ brand.agentName }} can only use the actions
@@ -532,7 +539,12 @@
 
 				<!-- Other ways to connect, below the card -->
 				<div
-					v-if="showUseKeyInsteadLink || showSignInInsteadLink"
+					v-if="
+						showUseKeyInsteadLink ||
+						showSignInInsteadLink ||
+						showOwnAppLink ||
+						showOneClickLink
+					"
 					class="flex items-center justify-end"
 				>
 					<Button
@@ -552,6 +564,25 @@
 						:label="`Sign in with ${signinAppName} instead`"
 						:data-label="`Sign in with ${signinAppName} instead`"
 						@click="switchAuthMethod('OAuth')"
+					/>
+					<Button
+						v-if="showOwnAppLink"
+						variant="ghost"
+						size="sm"
+						icon-left="settings"
+						label="Use your own app instead"
+						data-label="Use your own app instead"
+						@click="chooseOwnApp(true)"
+					/>
+					<Button
+						v-if="showOneClickLink"
+						variant="ghost"
+						size="sm"
+						icon-left="zap"
+						label="Use one-click sign-in instead"
+						data-label="Use one-click sign-in instead"
+						:loading="switchingToFleet"
+						@click="useOneClick"
 					/>
 				</div>
 			</div>
@@ -898,6 +929,7 @@ import {
 	setOauthClientCredentials,
 	testConnector,
 	updateConnector,
+	useFleetSignin,
 } from "@/api";
 import { brand } from "@/branding";
 import { errMessage, errHtml } from "@/lib/errors";
@@ -972,6 +1004,19 @@ function catalogAuthOf(name) {
 	return entry ? entry.auth : null;
 }
 const catalogEntry = computed(() => props.catalog.find((c) => c.name === form.preset) || null);
+// Fleet signs in to this preset and keeps the tokens: one click, no app to register.
+const presetUsesFleetOauth = computed(() => Boolean(catalogEntry.value?.fleet_oauth));
+// Whether Connect signs in through Fleet: the row decides once there is one (an
+// own-app row on a Fleet preset is not one-click), the catalog before that.
+const signsInWithFleet = computed(() =>
+	rowName.value ? rowFleetSignin.value : presetUsesFleetOauth.value
+);
+const oneClick = computed(() => signsInWithFleet.value && !useOwnApp.value);
+// "Use your own app" was chosen and its details are saved: the row signs in with it.
+const ownAppSaved = computed(
+	() => !!rowName.value && !rowFleetSignin.value && !rowNeedsStaticClient.value
+);
+const ownAppCard = computed(() => (canSetStaticClient.value ? "register" : "ask-admin"));
 // dcr/static both default to a sign-in flow; token/open never do.
 function presetDefaultsToOauth(auth) {
 	return auth === "dcr" || auth === "static";
@@ -994,6 +1039,11 @@ const createdThisSession = ref(false);
 const savedClientThisSession = ref(false);
 const rowOauthConnected = ref(false);
 const rowNeedsStaticClient = ref(false);
+// Fleet one-click preset, but the person chose to register their own app instead.
+const useOwnApp = ref(false);
+// The row's own answer: its client signs in through Fleet. A Fleet preset row can
+// sign in with the customer's own app once their details are saved.
+const rowFleetSignin = ref(false);
 const rowRedirectUri = ref("");
 // Step 1's callback address for the register card: the row's own value once one
 // exists (applyOauthRowMeta), else the site-wide value list_connectors shipped
@@ -1069,6 +1119,8 @@ function resetCustomUrlOauthState() {
 	probeDone.value = false;
 	rowNeedsStaticClient.value = false;
 	applyAccessMeta(null);
+	useOwnApp.value = false;
+	rowFleetSignin.value = false;
 	rowRedirectUri.value = "";
 	staticClient.id = "";
 	staticClient.secret = "";
@@ -1100,6 +1152,8 @@ const cardKind = computed(() => {
 		if (auth === "static") {
 			// Same as dcr above: a key row on a static preset keeps its key card.
 			if (form.auth_method === "API Key") return "key";
+			if (useOwnApp.value) return ownAppSaved.value ? "signin" : ownAppCard.value;
+			if (signsInWithFleet.value) return "signin";
 			return rowNeedsStaticClient.value
 				? canSetStaticClient.value
 					? "register"
@@ -1124,6 +1178,8 @@ const cardKind = computed(() => {
 	// render instead of a "Sign in with X" that would create the row, fail server
 	// side for want of app credentials, and only then flip.
 	if (auth === "static") {
+		if (useOwnApp.value) return ownAppSaved.value ? "signin" : ownAppCard.value;
+		if (signsInWithFleet.value) return "signin";
 		return !rowName.value || rowNeedsStaticClient.value
 			? canSetStaticClient.value
 				? "register"
@@ -1146,6 +1202,32 @@ const showUseKeyInsteadLink = computed(
 		catalogEntry.value?.accepts_key !== false &&
 		(!rowName.value || isPlaceholder.value)
 );
+// A Fleet one-click preset can still use the customer's own registered app.
+// Not while a Fleet sign-in is open (its tab and poll would keep running), and not
+// on a connected Fleet row: saving your own app there signs out every user's Fleet
+// sign-in on it, so that takes a Disconnect first.
+const showOwnAppLink = computed(
+	() =>
+		signsInWithFleet.value &&
+		!useOwnApp.value &&
+		!signingIn.value &&
+		!rowOauthConnected.value &&
+		canSetStaticClient.value &&
+		cardKind.value === "signin" &&
+		form.auth_method !== "API Key"
+);
+// Back to one click: before your own app's details are saved, only a switch of
+// card; after, the server swaps the row's client back (same rules as the switch
+// to your own app: not mid sign-in, and a connected row takes a Disconnect first).
+const showOneClickLink = computed(() => {
+	if (!presetUsesFleetOauth.value || signingIn.value || form.auth_method === "API Key") {
+		return false;
+	}
+	if (ownAppSaved.value) {
+		return canSetStaticClient.value && !rowOauthConnected.value && cardKind.value === "signin";
+	}
+	return signsInWithFleet.value && useOwnApp.value && cardKind.value === "register";
+});
 const showSignInInsteadLink = computed(
 	() =>
 		!isEdit.value &&
@@ -1257,6 +1339,7 @@ function resetForEdit(row) {
 	}
 	rowNeedsStaticClient.value = !!row.needs_static_client;
 	applyAccessMeta(row);
+	rowFleetSignin.value = !!row.fleet_signin;
 	rowRedirectUri.value = row.oauth_redirect_uri || "";
 	const alreadyConnected = rowOauthConnected.value || row.last_test_status === "Passed";
 	step.value = alreadyConnected ? 2 : 1;
@@ -1303,6 +1386,8 @@ async function discardPlaceholderRow() {
 	rowOauthConnected.value = false;
 	rowNeedsStaticClient.value = false;
 	applyAccessMeta(null);
+	useOwnApp.value = false;
+	rowFleetSignin.value = false;
 	rowRedirectUri.value = "";
 	testState.status = "idle";
 	testState.tools = [];
@@ -1356,6 +1441,7 @@ function applyOauthRowMeta(row) {
 	rowOauthConnected.value = !!row.oauth_connected;
 	rowNeedsStaticClient.value = !!row.needs_static_client;
 	applyAccessMeta(row);
+	rowFleetSignin.value = !!row.fleet_signin;
 	rowRedirectUri.value = row.oauth_redirect_uri || "";
 	if (row.signin_host) signinHost.value = row.signin_host;
 }
@@ -1549,6 +1635,33 @@ async function saveStaticClient() {
 		connectError.value = errMessage(e, "Could not save these details.");
 	} finally {
 		savingClient.value = false;
+	}
+}
+function chooseOwnApp(own) {
+	useOwnApp.value = own;
+	connectError.value = ""; // one mode's error says nothing about the other
+}
+const switchingToFleet = ref(false);
+async function useOneClick() {
+	if (!ownAppSaved.value) {
+		chooseOwnApp(false);
+		return;
+	}
+	if (switchingToFleet.value) return;
+	const gen = sessionGen;
+	switchingToFleet.value = true;
+	connectError.value = "";
+	try {
+		const row = await useFleetSignin(rowName.value);
+		if (gen !== sessionGen) return; // closed or reopened meanwhile
+		applyOauthRowMeta(row);
+		useOwnApp.value = false;
+		savedClientThisSession.value = false;
+	} catch (e) {
+		if (gen === sessionGen)
+			connectError.value = errMessage(e, "Could not switch to one-click sign-in.");
+	} finally {
+		if (gen === sessionGen) switchingToFleet.value = false;
 	}
 }
 function copyRedirectUri() {

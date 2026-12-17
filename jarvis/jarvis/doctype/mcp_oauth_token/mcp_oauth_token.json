@@ -13,6 +13,7 @@
   "expires_at",
   "token_type",
   "tokens_section",
+  "fleet_connection",
   "access_token",
   "refresh_token",
   "grant_section",
@@ -64,6 +65,14 @@
    "fieldname": "tokens_section",
    "fieldtype": "Section Break",
    "label": "Tokens"
+  },
+  {
+   "fieldname": "fleet_connection",
+   "fieldtype": "Data",
+   "label": "Fleet Connection",
+   "length": 140,
+   "read_only": 1,
+   "description": "Set when Fleet signed this user in and keeps the tokens: the name of the connection on Fleet. The access and refresh tokens below stay empty, and every call goes through Fleet."
   },
   {
    "fieldname": "access_token",

@@ -10,6 +10,7 @@
   "connector",
   "registration_mode",
   "auth_method",
+  "fleet_app_key",
   "column_break_registration",
   "client_id",
   "client_secret",
@@ -44,12 +45,12 @@
    "fieldname": "registration_mode",
    "fieldtype": "Select",
    "label": "Registration Mode",
-   "options": "static\ndcr",
+   "options": "static\ndcr\nfleet",
    "default": "static",
    "reqd": 1,
    "read_only": 1,
    "in_list_view": 1,
-   "description": "How this client obtained its client_id. \"dcr\": the sign-in service supported self-registration and issued one at setup. \"static\": an administrator registered Jarvis at the provider by hand and pasted the credentials in (client_id is empty until they do)."
+   "description": "How this client obtained its client_id. \"dcr\": the sign-in service supported self-registration and issued one at setup. \"fleet\": Fleet signs users in with its own app and keeps the tokens; this site holds only a connection name per user. \"static\": an administrator registered Jarvis at the provider by hand and pasted the credentials in."
   },
   {
    "fieldname": "auth_method",
@@ -58,6 +59,15 @@
    "length": 60,
    "read_only": 1,
    "description": "How this bench proves who it is when it asks the sign-in service for a token: client_secret_post (the credentials travel in the request body, the default we ask for), client_secret_basic (they travel in an Authorization header instead) or none (no secret at all). Set from what the sign-in service registered us as; anything else it might name falls back to client_secret_post."
+  },
+  {
+   "fieldname": "fleet_app_key",
+   "fieldtype": "Data",
+   "label": "Fleet OAuth App Key",
+   "length": 64,
+   "read_only": 1,
+   "depends_on": "eval:doc.registration_mode==\"fleet\"",
+   "description": "The Fleet app that signs users in to this connector when registration_mode is fleet."
   },
   {
    "fieldname": "column_break_registration",
