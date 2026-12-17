@@ -72,6 +72,7 @@
    "label": "Fleet Connection",
    "length": 140,
    "read_only": 1,
+   "search_index": 1,
    "description": "Set when Fleet signed this user in and keeps the tokens: the name of the connection on Fleet. The access and refresh tokens below stay empty, and every call goes through Fleet."
   },
   {
@@ -109,7 +110,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-09-25 16:00:00.000000",
+ "modified": "2026-12-17 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "MCP OAuth Token",
