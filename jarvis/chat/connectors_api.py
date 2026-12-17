@@ -1693,6 +1693,10 @@ def _connect_mcp_oauth(doc) -> dict:
 	mcp_oauth_store.take_signin_error(doc.name, frappe.session.user)
 	client = _current_client(doc)
 	if client and client.get("registration_mode") == "fleet":
+		# A switch to one click ran under the registration lock. Keep it and release the
+		# lock before the Fleet call, which can take seconds: every other sign-in on this
+		# row waits for that lock.
+		frappe.db.commit()  # nosemgrep - keep the switch, release the lock
 		return _connect_through_fleet(doc, client)
 	client_id = (client.get("client_id") or "").strip() if client else ""
 	if not client_id:
