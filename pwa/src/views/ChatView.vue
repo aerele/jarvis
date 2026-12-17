@@ -2827,10 +2827,6 @@ onUnmounted(() => {
 .jv-msg-agent {
 	min-width: 0;
 }
-/* With the tab bar under the composer, the floating Stop button sits above both. */
-:global(.jv-app:has(.jv-tabs)) .jv-readstop {
-	bottom: calc(160px + env(safe-area-inset-bottom));
-}
 .jv-readstop {
 	position: fixed;
 	left: 50%;
