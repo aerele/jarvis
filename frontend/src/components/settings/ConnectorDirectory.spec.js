@@ -74,6 +74,21 @@ describe("ConnectorDirectory coming soon", () => {
 		expect(tagOf([{ ...row, needs_static_client: false }])).toBe(false);
 	});
 
+	it("shows a Shared sign-in app as Connected only after this user signed in", () => {
+		const row = {
+			preset: "GitHub",
+			scope: "Shared",
+			auth_method: "OAuth",
+			needs_static_client: false,
+		};
+		const github = (rows) =>
+			card(mount(ConnectorDirectory, { props: { catalog, installedRows: rows } }), "GitHub");
+		const notSignedIn = github([{ ...row, oauth_connected: false }]);
+		expect(notSignedIn.find('button[data-label="Connect"]').exists()).toBe(true);
+		expect(notSignedIn.text()).not.toContain("Connected");
+		expect(github([{ ...row, oauth_connected: true }]).text()).toContain("Connected");
+	});
+
 	it("lists coming-soon cards after available ones", () => {
 		const names = cards(mountIt()).map((c) => c.find(".jv-card__title").text());
 		expect(names).toEqual(["GitHub", "Stripe", "Linear"]);
