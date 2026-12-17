@@ -1842,6 +1842,9 @@ html[data-theme="dark"] .jv-pcard {
 .jv-pcard-vals {
 	display: contents;
 }
+.jv-pcard-kv .jv-rec-title {
+	margin-left: 8px;
+}
 .jv-pcard-reclink {
 	color: inherit;
 	text-decoration: none;

@@ -159,3 +159,31 @@ class TestAnsweredOnTheBoard(PendingActionTestMixin, FrappeTestCase):
 		with as_user(OWNER):
 			actions_api._stamp_answered_from(token, "board")
 		self.assertEqual(self._answered(conv), [])
+
+	# Break: the answered entry cannot name the action ("Send email, by ...") or leaks the agent's text.
+	def test_the_answered_entry_names_the_action_from_fixed_fields_only(self):
+		card = {"kind": "email", "to": "x@example.com", "headline": "AGENT TEXT", "doctype": "ToDo"}
+		conv = self.make_conv(OWNER)
+		token = self.park(conv, owner=OWNER, card=card)
+		with patch("jarvis.chat.api._dispatch_turn"), as_user(OWNER):
+			actions_api.dismiss_tool(token, conversation=conv, source="board")
+		(rec,) = self._answered(conv)
+		self.assertEqual(rec["tool"], "add_comment")
+		self.assertEqual(rec["card"], {"kind": "email", "doctype": "ToDo"})
+
+	# Break: a card the Board approved (running or done) can be confirmed again, sending twice.
+	def test_a_card_the_board_already_approved_cannot_run_twice(self):
+		token, conv = self._board_card()
+		with patch("jarvis.chat.api._dispatch_turn"), fake_dispatch() as calls, as_user(OWNER):
+			actions_api.confirm_tool(token, conversation=conv, source="board")
+			again = actions_api.confirm_tool(token, conversation=conv)
+		self.assertEqual(len(calls), 1)
+		self.assertFalse(again.get("ok") and again.get("pa_status") == "Executed" and len(calls) > 1)
+
+	def test_a_card_still_running_refuses_a_second_confirm(self):
+		token, conv = self._board_card()
+		self.set_col(token, status="Executing", decided_by=OWNER, answered_from="board")
+		with patch("jarvis.chat.api._dispatch_turn"), fake_dispatch() as calls, as_user(OWNER):
+			again = actions_api.confirm_tool(token, conversation=conv)
+		self.assertEqual(calls, [])
+		self.assertFalse(again.get("ok"))

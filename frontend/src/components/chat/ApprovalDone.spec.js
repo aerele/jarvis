@@ -160,4 +160,19 @@ describe("approval card after the click", () => {
 		expect(failureReasonOf({ ok: false })).toBe("");
 	});
 
+	// Break: an approved-on-the-Board card still shows its live buttons (a second Send), or the line
+	// does not say what was answered.
+	it("a card answered on the Board is never live, and its line names the action", () => {
+		const chat = fs.readFileSync(path.resolve(__dirname, "../../views/ChatView.vue"), "utf8");
+		expect(chat).toContain("!boardAnsweredTokens.value.has(pa.token)");
+		expect(chat).toContain("`${title}, by ${rec.by}`");
+		expect(approvalViewOf({ kind: "email" }, { tool: "send_email" }).title).toBe("Send email");
+	});
+
+	// Break: the plan list starts each step with a stray glyph.
+	it("the plan list draws no number glyph", () => {
+		const src = fs.readFileSync(path.resolve(__dirname, "../PlanOutline.vue"), "utf8");
+		expect(src).not.toContain("jv-plan-n");
+	});
+
 });

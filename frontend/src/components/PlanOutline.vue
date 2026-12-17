@@ -62,7 +62,6 @@ function stepLabel(step) {
 					'jv-plan-row--destructive': isDestructivePlanStep(s),
 				}"
 			>
-				<span class="jv-plan-n">{{ s.n }}.</span>
 				<span class="jv-plan-verb">{{ stepLabel(s) }}</span>
 				<span v-if="s.summary" class="jv-plan-summary">{{ s.summary }}</span>
 				<span class="jv-plan-tag">{{ isVerified(s) ? "Checked" : "Planned" }}</span>
@@ -105,10 +104,6 @@ function stepLabel(step) {
 	gap: 6px;
 	padding: 3px 0;
 	color: var(--text-3);
-}
-.jv-plan-n {
-	flex: none;
-	font-variant-numeric: tabular-nums;
 }
 .jv-plan-verb {
 	font-weight: 550;
