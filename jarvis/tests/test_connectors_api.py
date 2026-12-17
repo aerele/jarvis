@@ -1783,42 +1783,68 @@ _GMAIL_READ = "https://www.googleapis.com/auth/gmail.readonly"
 
 class _GmailScopeCase(_McpOauthTestCase):
 	def _mk_gmail(self, key: str) -> str:
-		# A Gmail row: levels and tool scopes are keyed by preset.
+		# A Gmail row whose sign-in asks for the catalog scopes: tool scopes are
+		# keyed by preset.
 		name = self._mk_mcp_connector(key, mode="static", client_id="cid-1")
 		frappe.db.set_value(CONNECTOR, name, "preset", "Gmail", update_modified=False)
+		frappe.db.set_value(CLIENT_DT, name, "scope", catalog.by_name("Gmail").scopes, update_modified=False)
 		frappe.db.commit()
 		return name
 
+	def _grant(self, name: str, scopes: str) -> None:
+		token = self._mk_mcp_token(name, PLAIN_A)
+		frappe.db.set_value(TOKEN_DT, token.name, "granted_scopes", scopes, update_modified=False)
 
-class TestSetOauthAccessLevel(_GmailScopeCase):
-	def test_owner_picks_a_level_and_the_sign_in_asks_for_it(self):
-		name = self._mk_gmail("gmail-level")
+
+_GMAIL_PROBE = {
+	"ok": True,
+	"tools": [
+		{
+			"name": "search_threads",
+			"description": "Search mail",
+			"inputSchema": {"type": "object"},
+			"annotations": {"readOnlyHint": True, "destructiveHint": False},
+		},
+		{
+			"name": "send_message",
+			"description": "Send mail",
+			"inputSchema": {"type": "object"},
+			"annotations": {"readOnlyHint": False, "destructiveHint": False},
+		},
+	],
+}
+
+
+class TestPermissionsFollowTheGrant(_GmailScopeCase):
+	def _summary(self, name: str) -> dict:
 		frappe.set_user(PLAIN_A)
-		out = connectors_api.set_oauth_access_level(name, "full")
-		self.assertEqual(out["access_level"], "full")
-		full = connectors_api.scope_access.level_by_key("Gmail", "full")
-		self.assertEqual(frappe.db.get_value(CLIENT_DT, name, "scope"), full.scopes)
+		return connectors_api._connector_summary(frappe.get_doc(CONNECTOR, name))
 
-	def test_another_user_cannot_change_the_level(self):
-		name = self._mk_gmail("gmail-level-b")  # owned by PLAIN_A
-		before = frappe.db.get_value(CLIENT_DT, name, "scope")
-		frappe.set_user(PLAIN_B)
-		with self.assertRaises(frappe.PermissionError):
-			connectors_api.set_oauth_access_level(name, "full")
-		self.assertEqual(frappe.db.get_value(CLIENT_DT, name, "scope"), before)
+	def test_a_partial_grant_offers_sign_in_again(self):
+		name = self._mk_gmail("gmail-partial")
+		self._grant(name, _GMAIL_READ)
+		self.assertTrue(self._summary(name)["signin_missing_scopes"])
 
-	def test_an_unknown_level_is_refused(self):
-		name = self._mk_gmail("gmail-level-x")
+	def test_a_full_grant_or_no_sign_in_offers_nothing(self):
+		full = self._mk_gmail("gmail-full")
+		self._grant(full, catalog.by_name("Gmail").scopes)
+		self.assertFalse(self._summary(full)["signin_missing_scopes"])
+		self.assertFalse(self._summary(self._mk_gmail("gmail-none"))["signin_missing_scopes"])
+
+	def test_the_card_greys_out_what_the_grant_does_not_cover(self):
+		name = self._mk_gmail("gmail-card")
+		self._grant(name, _GMAIL_READ)
 		frappe.set_user(PLAIN_A)
-		with self.assertRaises(frappe.ValidationError):
-			connectors_api.set_oauth_access_level(name, "everything")
+		with patch.object(broker, "test_connector", return_value=_GMAIL_PROBE):
+			out = connectors_api.test_connector(name)
+		granted = {tool["action"]: tool["granted"] for tool in out["tools"]}
+		self.assertEqual(granted, {"search_threads": True, "send_message": False})
 
 
 class TestScopeGate(_GmailScopeCase):
 	def test_an_action_the_sign_in_did_not_grant_is_refused(self):
 		name = self._mk_gmail("gmail-gate")
-		token = self._mk_mcp_token(name, PLAIN_A)
-		frappe.db.set_value(TOKEN_DT, token.name, "granted_scopes", _GMAIL_READ, update_modified=False)
+		self._grant(name, _GMAIL_READ)
 		frappe.set_user(PLAIN_A)
 		row = frappe.get_doc(CONNECTOR, name)
 

@@ -234,26 +234,14 @@
 										<FeatherIcon name="external-link" class="size-3" />
 									</a>
 								</div>
-								<div v-if="showAccessLevel" class="mt-3 flex flex-col gap-2">
-									<ConnectorAccessLevel
-										:levels="accessLevels"
-										:modelValue="accessLevel"
-										:disabled="savingLevel || testing"
-										:agentName="brand.agentName"
-										@change="changeAccessLevel"
-									/>
-									<p v-if="levelError" class="text-xs text-ink-red-4">
-										{{ levelError }}
-									</p>
-								</div>
 								<div
 									v-if="signinMissingScopes"
 									data-signin-missing
 									class="mt-3 jv-split-row"
 								>
 									<p class="jv-copy">
-										Your sign-in does not have all the access this app asks
-										for. Sign in again to get it.
+										Your sign-in did not allow some of this app's actions. Sign
+										in again to allow them.
 									</p>
 									<Button
 										variant="subtle"
@@ -303,21 +291,6 @@
 											you switch on next, even if {{ signinAppName }} asks
 											for more.
 										</p>
-										<div v-if="showAccessLevel" class="mt-3">
-											<ConnectorAccessLevel
-												:levels="accessLevels"
-												:modelValue="accessLevel"
-												:disabled="savingLevel"
-												:agentName="brand.agentName"
-												@change="changeAccessLevel"
-											/>
-											<p
-												v-if="levelError"
-												class="mt-1.5 text-xs text-ink-red-4"
-											>
-												{{ levelError }}
-											</p>
-										</div>
 									</div>
 									<Button
 										variant="solid"
@@ -678,6 +651,7 @@
 								<div class="shrink-0" @click.stop>
 									<Switch
 										:modelValue="sec.masterEnabled"
+										:disabled="sec.noneGranted"
 										@update:modelValue="sec.toggleMaster"
 									/>
 								</div>
@@ -877,7 +851,6 @@ import {
 	toast,
 } from "frappe-ui";
 import ConnectorLogo from "@/components/settings/ConnectorLogo.vue";
-import ConnectorAccessLevel from "@/components/settings/ConnectorAccessLevel.vue";
 import { CUSTOM_URL_TOKEN_HINT } from "@/components/settings/connectorHelp.js";
 // oauthSignin.js's signIn() - opens the vendor tab synchronously and returns
 // a promise (with a .cancel()) that resolves once the flow has a verdict.
@@ -890,7 +863,6 @@ import {
 	oauthSigninStatus,
 	probeConnectorAuth,
 	setConnectorAllowedActions,
-	setOauthAccessLevel,
 	setOauthClientCredentials,
 	testConnector,
 	updateConnector,
@@ -1212,7 +1184,6 @@ function resetForCreate() {
 	rowOauthConnected.value = false;
 	signinHost.value = "";
 	signingIn.value = false;
-	savingLevel.value = false; // a save from a closed session must not keep the picker locked
 	signInStartedThisSession.value = false;
 	savedThisClose.value = false;
 	connectError.value = "";
@@ -1237,7 +1208,6 @@ function resetForEdit(row) {
 	rowOauthConnected.value = !!row.oauth_connected;
 	signinHost.value = row.signin_host || "";
 	signingIn.value = false;
-	savingLevel.value = false; // a save from a closed session must not keep the picker locked
 	signInStartedThisSession.value = false;
 	savedThisClose.value = false;
 	connectError.value = "";
@@ -1357,40 +1327,10 @@ function applyOauthRowMeta(row) {
 	if (row.signin_host) signinHost.value = row.signin_host;
 }
 
-// ── access level: what the sign-in asks the provider for ─────────────────
-const accessLevels = ref([]);
-const accessLevel = ref("");
+// Set when this user's sign-in did not allow every action the app asks for.
 const signinMissingScopes = ref(false);
-const savingLevel = ref(false);
-let levelSaveGen = 0;
-const levelError = ref("");
-// The same people who may save the app's details may pick its level.
-const showAccessLevel = computed(
-	() => accessLevels.value.length > 0 && canSetStaticClient.value && !!rowName.value
-);
 function applyAccessMeta(row) {
-	accessLevels.value = (row && row.access_levels) || [];
-	accessLevel.value = (row && row.access_level) || "";
 	signinMissingScopes.value = !!(row && row.signin_missing_scopes);
-	levelError.value = "";
-}
-async function changeAccessLevel(key) {
-	if (savingLevel.value || !rowName.value) return;
-	const gen = sessionGen;
-	// Its own counter for the busy flag: a sign-in started meanwhile bumps
-	// sessionGen, and must not leave the picker locked.
-	const saveGen = ++levelSaveGen;
-	savingLevel.value = true;
-	levelError.value = "";
-	try {
-		const row = await setOauthAccessLevel(rowName.value, key);
-		if (gen !== sessionGen) return; // closed or reopened meanwhile
-		applyOauthRowMeta(row);
-	} catch (e) {
-		if (gen === sessionGen) levelError.value = errMessage(e, "Could not change the access.");
-	} finally {
-		if (saveGen === levelSaveGen) savingLevel.value = false;
-	}
 }
 // Shared shape for every "create the row this connect press needs" call -
 // always enabled:0 (F8): a row nobody has finished setting up yet stays
@@ -1812,6 +1752,7 @@ const permissionSections = computed(() => {
 			enabledCount: readEnabledCount.value,
 			activeTheme: "green",
 			masterEnabled: readMasterEnabled.value,
+			noneGranted: readOnlyTools.value.every((t) => notGranted.value.has(t.action)),
 			expanded: readExpanded.value,
 			showDestructiveBadge: false,
 			toggleExpanded: () => (readExpanded.value = !readExpanded.value),
@@ -1831,6 +1772,7 @@ const permissionSections = computed(() => {
 			enabledCount: writeEnabledCount.value,
 			activeTheme: "blue",
 			masterEnabled: writeMasterEnabled.value,
+			noneGranted: writeTools.value.every((t) => notGranted.value.has(t.action)),
 			expanded: writeExpanded.value,
 			showDestructiveBadge: true,
 			toggleExpanded: () => (writeExpanded.value = !writeExpanded.value),

@@ -236,7 +236,6 @@ CLASSIFICATION = {
 	"jarvis.chat.connectors_api.oauth_signin_status": ("SKIPPED", "poll"),
 	"jarvis.chat.connectors_api.probe_connector_auth": ("SKIPPED", "read"),
 	"jarvis.chat.connectors_api.set_allowed_actions": ("LOGGED", "name", "action", "Jarvis Connector", 0),
-	"jarvis.chat.connectors_api.set_oauth_access_level": ("LOGGED", "name", "action", "Jarvis Connector", 0),
 	"jarvis.chat.connectors_api.set_oauth_client_credentials": ("LOGGED", "name", "action", "Jarvis Connector", 0),
 	"jarvis.chat.connectors_api.test_connector": ("LOGGED", "name", "action", "Jarvis Connector", 0),
 	"jarvis.chat.connectors_api.update_connector": ("LOGGED", "name", "action", "Jarvis Connector", 0),
