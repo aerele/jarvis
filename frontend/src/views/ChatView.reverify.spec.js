@@ -39,11 +39,11 @@ function harness({ instanceChanged = false } = {}) {
 describe("Re-verify this site banner action", () => {
 	it("shows the loading state on the button for the whole request", () => {
 		const banner = source.slice(
-			source.indexOf('v-if="copyAlert"'),
-			source.indexOf('v-else-if="replacedAlert"')
+			source.indexOf('v-else-if="banner?.key === \'copy\'"'),
+			source.indexOf('v-else-if="banner?.key === \'replaced\'"')
 		);
 		expect(banner).toMatch(/<Button[^>]*:loading="reverifying"/s);
-		expect(banner).toContain("Re-verify this site");
+		expect(banner).toContain("Re-verify");
 	});
 
 	it("is in flight until the answer arrives, then clears the banner on a proof", async () => {

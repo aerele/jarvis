@@ -37,7 +37,7 @@ describe("subscription-expired rule", () => {
 		expect(info.code).toBe("subscription-expired");
 		expect(info.headline).toBe("OpenAI sign-in expired");
 		expect(info.action).toBe("reconnect");
-		expect(info.actionLabel).toBe("Reconnect OpenAI");
+		expect(info.actionLabel).toBe("Reconnect");
 		expect(info.upstream).toBe("openai");
 		expect(info.retryable).toBe(false);
 		expect(info.headline).not.toContain("{provider}");
@@ -118,13 +118,13 @@ describe("subscriptionUpstreams option (workspace has no row for that upstream)"
 describe("hints by audience and provider fallback", () => {
 	it("an admin is sent to AI models, a member to their admin", () => {
 		expect(turnErrorInfo(PROD, "", { admin: true }).hint).toBe(
-			"Reconnect it in AI models, then send again."
+			"Reconnect it in AI models."
 		);
 		expect(turnErrorInfo(PROD, "", { admin: false }).hint).toBe(
-			"Ask your workspace admin to reconnect it, then send again."
+			"Ask your admin to reconnect it."
 		);
 		expect(turnErrorInfo(PROD).hint).toBe(
-			"Ask your workspace admin to reconnect it, then send again."
+			"Ask your admin to reconnect it."
 		);
 	});
 
@@ -181,7 +181,7 @@ describe("expired model upgrade of a generic failure", () => {
 		expect(info.upstream).toBe("openai");
 		expect(info.action).toBe("reconnect");
 		expect(info.headline).toBe(turnErrorInfo(PROD).headline);
-		expect(info.hint).toBe("Reconnect it in AI models, then send again.");
+		expect(info.hint).toBe("Reconnect it in AI models.");
 	});
 
 	it("gives a member the ask-your-admin copy and no reconnect hint", () => {

@@ -3,8 +3,11 @@ import { compile } from "@vue/compiler-dom";
 import * as Vue from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
+vi.mock("frappe-ui", async () => await import("@/test/frappeUiStubs.js"));
+import { Button, FeatherIcon } from "@/test/frappeUiStubs.js";
+import ReplyError from "@/components/chat/ReplyError.vue";
 import { supportErrorDraft } from "../../../jarvis/public/js/shared/support_error_draft.mjs";
-import { showsRawReason, turnErrorInfo } from "@/lib/errors";
+import { turnErrorInfo } from "@/lib/errors";
 // Run the actual SFC functions and compiled error-card markup. Chromium covers
 // the full view. Router and Retry are observed boundaries, never real writes.
 const source = fs.readFileSync("src/views/ChatView.vue", "utf8");
@@ -16,7 +19,7 @@ function declaration(name) {
 const start = source.lastIndexOf("<div", source.indexOf('v-if="m.error && errorInfo(m).code'));
 const end = source.indexOf(
 	"</template>",
-	source.indexOf("goReconnectSubscription(errorInfo(m).upstream)", start)
+	source.indexOf('@report="openErrorSupport(m)"', start)
 );
 const { code } = compile(source.slice(start, end), { mode: "function", prefixIdentifiers: true });
 const render = new Function("Vue", code)(Vue);
@@ -51,7 +54,8 @@ function harness({
 		_shownConvId: "conv788fixture",
 		route: { params: { id: "conv788fixture" } },
 		messages: Vue.ref([m]),
-		errorInfo: (row) => turnErrorInfo(row.error),
+		errorInfo: (row) => turnErrorInfo(row.error, undefined, { admin: true }),
+		failStreakOf: () => 1,
 		supportErrorDraft,
 		api: {
 			getErrorReportDetails: vi.fn(async () => ({
@@ -80,6 +84,7 @@ function harness({
 		reconnect = vi.fn();
 	const w = mountCard
 		? mount({
+				components: { ReplyError, FeatherIcon, Button },
 				render,
 				methods: { __: (x) => x },
 				setup: () => ({
@@ -93,22 +98,24 @@ function harness({
 					retryIdx: retryIndex,
 					retrying: false,
 					busy: false,
-					retryText: "Retry",
-					retry,
-					showsRawReason,
+					retryButtonLabel: "Try again",
 					canConnectModel: true,
+					failStreakOf: s.failStreakOf,
+					sendAgain: vi.fn(),
+					goConnectModel: vi.fn(),
+					retry,
 					goReconnectSubscription: reconnect,
 				}),
 		  })
 		: null;
 	return { s, m, ...actions, w, retry, reconnect };
 }
-const reportButton = (h) => h.w.findAll("button").find((b) => b.text() === "Report error");
+const reportButton = (h) => h.w.findAll("button").find((b) => b.text() === "Report issue");
 describe("Report error in the real ChatView card", () => {
 	it("keeps Report on an older failure without a Retry control", async () => {
 		const h = harness({ index: 0, retryIndex: 2 });
 		expect(reportButton(h)).toBeDefined();
-		expect(h.w.findAll("button").some((b) => b.text() === "Retry")).toBe(false);
+		expect(h.w.findAll("button").some((b) => b.text() === "Try again")).toBe(false);
 		await reportButton(h).trigger("click");
 		await flushPromises();
 		expect(h.s.router.push).toHaveBeenCalledOnce();
@@ -124,7 +131,7 @@ describe("Report error in the real ChatView card", () => {
 		h.w.unmount();
 	});
 	it.each([
-		["Request timed out", "Retry"],
+		["Request timed out", "Try again"],
 		["Please run /login", "Reconnect"],
 	])("hides %s actions when the message snapshot becomes stale", async (error, label) => {
 		const h = harness({ error });
@@ -144,8 +151,6 @@ describe("Report error in the real ChatView card", () => {
 		const first = h.openSupport();
 		await Vue.nextTick();
 		expect(reportButton(h).attributes("disabled")).toBeDefined();
-		expect(reportButton(h).element.style.opacity).toBe("0.6");
-		expect(reportButton(h).element.style.cursor).toBe("default");
 		await h.openErrorSupport(h.m);
 		expect(h.s.router.push).not.toHaveBeenCalled();
 		d.resolve("");
@@ -220,8 +225,7 @@ describe("Report error in the real ChatView card", () => {
 	])("offers no Report for %s (%s): the card shows the step", async (error) => {
 		const h = harness({ error });
 		expect(reportButton(h)).toBeUndefined();
-		expect(h.w.findAll("button").some((b) => b.text() === "Details")).toBe(false);
-		// A named cause needs no raw text: the headline says it.
+		// A named cause needs no raw text up front: the headline says it, details fold the rest.
 		expect(h.w.text()).not.toContain(error);
 		await h.openErrorSupport(h.m);
 		expect(h.s.router.push).not.toHaveBeenCalled();
@@ -241,10 +245,14 @@ describe("Report error in the real ChatView card", () => {
 		expect(reportButton(h)).toBeDefined();
 		h.w.unmount();
 	});
-	it("shows the raw text as the reason when no rule names the cause", async () => {
+	it("folds the raw text under Show details even when no rule names the cause", async () => {
 		const h = harness({ error: "frobnicator jammed" });
+		expect(h.w.text()).not.toContain("frobnicator jammed");
+		await h.w
+			.findAll("button")
+			.find((b) => b.text() === "Show details")
+			.trigger("click");
 		expect(h.w.text()).toContain("frobnicator jammed");
-		expect(h.w.findAll("button").some((b) => b.text() === "Details")).toBe(false);
 		h.w.unmount();
 	});
 	it("lists each failed model of a failover error under the headline", async () => {
@@ -254,18 +262,25 @@ describe("Report error in the real ChatView card", () => {
 				"(last error: usage_limit_reached: The usage limit has been reached) | " +
 				"anthropic/claude-opus-5: Failed to authenticate: OAuth session expired and could not be refreshed (auth)",
 		});
+		expect(h.w.text()).toContain("Jarvis couldn't answer");
+		expect(h.w.text()).not.toContain("gpt-5.6-terra");
+		await h.w
+			.findAll("button")
+			.find((b) => b.text() === "Show details")
+			.trigger("click");
 		const text = h.w.text();
-		expect(text).toContain("None of your models could answer");
-		expect(text).toContain("gpt-5.6-terra Usage limit reached.");
-		expect(text).toContain("claude-opus-5 Anthropic sign-in expired.");
-		expect(h.w.findAll("button").some((b) => b.text() === "Retry")).toBe(false);
+		expect(text).toContain("gpt-5.6-terra");
+		expect(text).toContain("Usage limit reached");
+		expect(text).toContain("claude-opus-5");
+		expect(text).toContain("Anthropic sign-in expired");
+		expect(h.w.findAll("button").some((b) => b.text() === "Try again")).toBe(false);
 		h.w.unmount();
 	});
 	it("retains Retry as a separate action", async () => {
 		const h = harness();
 		await h.w
 			.findAll("button")
-			.find((b) => b.text() === "Retry")
+			.find((b) => b.text().includes("Try again"))
 			.trigger("click");
 		expect(h.retry).toHaveBeenCalledWith(h.m.name);
 		expect(h.s.router.push).not.toHaveBeenCalled();
@@ -299,8 +314,6 @@ describe("Report error in the real ChatView card", () => {
 		const first = h.openErrorSupport(h.m);
 		await Vue.nextTick();
 		expect(reportButton(h).attributes("disabled")).toBeDefined();
-		expect(reportButton(h).element.style.opacity).toBe("0.6");
-		expect(reportButton(h).element.style.cursor).toBe("default");
 		await h.openErrorSupport(h.m);
 		await h.openSupport();
 		expect(h.s.router.push).toHaveBeenCalledOnce();

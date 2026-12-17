@@ -3,9 +3,10 @@
   what the user can safely do next. Presentational only, like Message.vue: the
   parent owns the state machine and decides what each action does.
 
-  One notice, four tones, so the colour says how worried to be:
-    - error: "Not sent" (also a rejected send). Nothing ran; Retry is safe.
-    - warn:  "Delivery not confirmed". It may have run; check before resending.
+  One notice, four tones, so the icon says how worried to be (no card, no coloured fill):
+    - error: "Not sent." (also a rejected send), red alert icon. Nothing ran, the text is kept,
+             "Try again" is safe.
+    - warn:  "Delivery not confirmed", grey info icon. It may have run; check before resending.
     - busy:  "Checking delivery…".
     - ok:    "Delivery confirmed".
   Before this component every state was the same small red line, so a confirmed
@@ -47,10 +48,13 @@
 			<span class="jv-delivery-title">{{ view.title }}</span>
 		</div>
 		<p v-if="detail" class="jv-delivery-note" role="status">{{ detail }}</p>
+		<p v-if="view.tone === 'error'" class="jv-delivery-note jv-delivery-kept">
+			Your message is kept.
+		</p>
 		<div class="jv-delivery-actions">
 			<button
 				v-if="view.action"
-				class="jv-delivery-btn jv-delivery-btn--primary"
+				class="jv-delivery-btn"
 				:disabled="busy"
 				@click="emit('retry')"
 			>
@@ -62,7 +66,7 @@
 				:disabled="busy"
 				@click="emit('retry-same')"
 			>
-				Retry same request
+				Resend
 			</button>
 			<button
 				v-if="recoverable || state === 'delivered'"
@@ -102,8 +106,8 @@ const detail = computed(() => {
 const CIRCLE = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z";
 const NOT_SENT = {
 	tone: "error",
-	title: "Not sent",
-	action: "Retry",
+	title: "Not sent.",
+	action: "Try again",
 	icon: [CIRCLE, "M12 8v4.5", "M12 16h.01"],
 };
 const VIEWS = {
@@ -111,11 +115,7 @@ const VIEWS = {
 		tone: "warn",
 		title: "Delivery not confirmed",
 		action: "Check delivery",
-		icon: [
-			"M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z",
-			"M12 9v4",
-			"M12 17h.01",
-		],
+		icon: [CIRCLE, "M12 16v-5", "M12 8h.01"],
 	},
 	checking: { tone: "busy", title: "Checking delivery…", action: "Check delivery" },
 	delivered: {
@@ -124,14 +124,12 @@ const VIEWS = {
 		icon: [CIRCLE, "M8.5 12.5l2.5 2.5 4.5-5"],
 	},
 };
-const LEADS = [NOT_SENT, ...Object.values(VIEWS)].map((v) => v.title + ". ");
+const LEADS = [NOT_SENT, ...Object.values(VIEWS)].map((v) => v.title.replace(/\.$/, "") + ". ");
 </script>
 
 <style scoped>
 .jv-delivery {
 	--jv-delivery-tone: var(--red);
-	--jv-delivery-fill: var(--red-bg);
-	--jv-delivery-edge: var(--red-bd);
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
@@ -139,37 +137,25 @@ const LEADS = [NOT_SENT, ...Object.values(VIEWS)].map((v) => v.title + ". ");
 	width: fit-content;
 	max-width: min(78%, 440px);
 	margin-top: 6px;
-	padding: 10px 12px;
-	border: 1px solid var(--jv-delivery-edge);
-	/* echoes the bubble above it, which is also squared at the bottom right */
-	border-radius: 12px 12px 4px 12px;
-	background: var(--jv-delivery-fill);
+	padding: 4px 0;
 	text-align: left;
 }
-.jv-delivery--warn {
-	--jv-delivery-tone: var(--amber);
-	--jv-delivery-fill: var(--amber-bg);
-	--jv-delivery-edge: var(--amber-bd);
+.jv-delivery--warn,
+.jv-delivery--busy {
+	--jv-delivery-tone: var(--text-3);
 }
 .jv-delivery--ok {
 	--jv-delivery-tone: var(--green);
-	--jv-delivery-fill: var(--green-bg);
-	--jv-delivery-edge: var(--green-bd);
-}
-.jv-delivery--busy {
-	--jv-delivery-tone: var(--text-2);
-	--jv-delivery-fill: var(--surface-2);
-	--jv-delivery-edge: var(--border);
 }
 .jv-delivery-head {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	color: var(--jv-delivery-tone);
 }
 /* A fixed slot, so the title starts on the same line whether the slot holds
    the 16px glyph or the 20px spinner. */
 .jv-delivery-icon {
+	color: var(--jv-delivery-tone);
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -181,6 +167,7 @@ const LEADS = [NOT_SENT, ...Object.values(VIEWS)].map((v) => v.title + ". ");
 	font-size: 13px;
 	font-weight: 600;
 	line-height: 20px;
+	color: var(--text);
 }
 /* note and actions share the title's left edge (icon slot + gap) */
 .jv-delivery-note,
@@ -219,15 +206,6 @@ const LEADS = [NOT_SENT, ...Object.values(VIEWS)].map((v) => v.title + ". ");
 }
 .jv-delivery-btn:hover {
 	background: var(--surface-1);
-}
-.jv-delivery-btn--primary,
-.jv-delivery-btn--primary:hover {
-	border-color: var(--cta);
-	background: var(--cta);
-	color: var(--cta-fg);
-}
-.jv-delivery-btn--primary:hover {
-	opacity: 0.88;
 }
 .jv-delivery-btn--quiet,
 .jv-delivery-btn--quiet:hover {

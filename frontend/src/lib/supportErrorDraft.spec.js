@@ -30,7 +30,7 @@ describe("safe support error draft", () => {
 				run: "89200d04e322",
 			},
 		});
-		expect(d.subject).toBe("Chat error: None of your models could answer");
+		expect(d.subject).toBe("Chat error: Jarvis couldn't answer");
 		expect(d.body).toContain("- gpt-5.6-terra: Usage limit reached");
 		expect(d.body).toContain("- claude-opus-5: Anthropic sign-in expired");
 		expect(d.body).toContain("Run: 89200d04e322");

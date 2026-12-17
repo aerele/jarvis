@@ -191,6 +191,20 @@ function expiredUpstreamFor(code, context, text) {
   return "";
 }
 
+// Failures an admin fixes in AI models: the card offers them a "Check models" button.
+// Kept here, not in the shared rule data, because only this UI has such a button.
+const ADMIN_MODEL_CODES = new Set([
+  "models-exhausted",
+  "model-unavailable",
+  "authentication",
+  "quota",
+]);
+function modelsAction(code, context) {
+  return context?.admin === true && ADMIN_MODEL_CODES.has(code)
+    ? { action: "models", actionLabel: "Check models" }
+    : {};
+}
+
 // An admin is told the step they can take; everyone else, who can do it for them.
 function ruleHint(rule, context) {
   return context?.admin === true && rule.adminHint ? rule.adminHint : rule.hint;
@@ -235,14 +249,14 @@ function singleErrorInfo(text, explicitCode, context) {
       headline: rule.headline.replace("{provider}", label),
       hint:
         context?.admin === true
-          ? "Reconnect it in AI models, then send again."
+          ? "Reconnect it in AI models."
           : rule.hint,
       retryable: rule.retryable,
       support: false,
       statusUrl: "",
       statusLabel: "",
       action: "reconnect",
-      actionLabel: `Reconnect ${label}`,
+      actionLabel: "Reconnect",
       upstream,
     };
   }
@@ -252,19 +266,19 @@ function singleErrorInfo(text, explicitCode, context) {
   const providerCopy = provider
     ? {
         "service-unavailable": {
-          headline: `${provider[1]} could not complete this request`,
-          hint: "Try again shortly, or choose another available model.",
+          headline: `${provider[1]} couldn't answer`,
+          hint: "Try again soon, or choose another AI.",
         },
         timeout: {
-          headline: `${provider[1]} did not respond in time`,
-          hint: "Try again, split a large request into smaller parts, or choose another available model.",
+          headline: `${provider[1]} took too long`,
+          hint: "Try again, or choose another AI.",
         },
         connection: {
-          headline: `Jarvis could not connect to ${provider[1]}`,
+          headline: `Jarvis can't connect to ${provider[1]}`,
           hint:
             context?.admin === true
-              ? "Try again or choose another available model. If this continues, report it to support."
-              : "Try again or choose another available model. If this continues, ask your administrator to check the connection.",
+              ? "Try again or choose another AI. If it keeps happening, report it to support."
+              : "Try again or choose another AI. If it keeps happening, ask your admin.",
         },
       }
     : {};
@@ -277,6 +291,7 @@ function singleErrorInfo(text, explicitCode, context) {
     support: rule.support === true,
     statusUrl: provider?.[2] || "",
     statusLabel: provider ? `Check ${provider[1]} status` : "",
+    ...modelsAction(code, context),
   };
 }
 
@@ -474,10 +489,13 @@ export function turnErrorInfo(raw, explicitCode, context = {}) {
         : null;
     return {
       code: whole.code,
-      headline: oneCause
-        ? models[0].reason
-        : "None of your models could answer",
-      hint: oneCause && rule && !signedOut ? ruleHint(rule, context) : "",
+      headline: oneCause ? models[0].reason : byCode["models-exhausted"].headline,
+      hint: signedOut
+        ? ""
+        : ruleHint(
+            oneCause && rule ? rule : byCode["models-exhausted"],
+            context
+          ),
       retryable: models.some((m) => m.retryable),
       // Report error only when some model failed in a way only support can fix.
       support: models.some((m) => m.support),
@@ -487,10 +505,10 @@ export function turnErrorInfo(raw, explicitCode, context = {}) {
       ...(signedOut
         ? {
             action: "reconnect",
-            actionLabel: `Reconnect ${SUBSCRIPTION_LABELS[signedOut.upstream]}`,
+            actionLabel: "Reconnect",
             upstream: signedOut.upstream,
           }
-        : {}),
+        : modelsAction(oneCause ? models[0].code : "models-exhausted", context)),
     };
   } catch {
     return {

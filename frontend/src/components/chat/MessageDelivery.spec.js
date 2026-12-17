@@ -34,7 +34,7 @@ it("renders interrupted-delivery guidance as text and retains safe recovery cont
 	expect(w.find("script").exists()).toBe(false);
 	await w
 		.findAll("button")
-		.find((b) => b.text() === "Retry same request")
+		.find((b) => b.text() === "Resend")
 		.trigger("click");
 	expect(w.emitted("retry-same")).toHaveLength(1);
 	w.unmount();
@@ -89,7 +89,7 @@ it("keeps every action in place but locked while a check or retry is running", a
 	const buttons = w.get(".jv-delivery").findAll("button");
 	expect(buttons.map((b) => b.text())).toEqual([
 		"Check delivery",
-		"Retry same request",
+		"Resend",
 		"Dismiss",
 	]);
 	for (const b of buttons) {

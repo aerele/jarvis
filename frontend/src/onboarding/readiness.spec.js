@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { BANNER_ORDER, pickBanner } from "@/lib/chatBanner";
 
 // readiness.js reaches the backend through @/api.js, whose real module pulls in
 // frappe-ui. The factory form of vi.mock keeps that module out of the graph
@@ -388,14 +389,15 @@ describe("maintenance hold banner + send gate", () => {
 	const HERE = path.dirname(fileURLToPath(import.meta.url));
 	const chatSrc = fs.readFileSync(path.join(HERE, "..", "views", "ChatView.vue"), "utf8");
 
-	it("renders the hold banner before (above) the release-nudge update banner", () => {
-		const hold = chatSrc.indexOf('v-if="holdActive"');
+	it("renders the hold note in the composer chain, and the release-nudge update banner yields to it", () => {
+		const hold = chatSrc.indexOf("banner?.key === 'hold'");
 		const update = chatSrc.indexOf('v-if="updateBannerVisible"');
 		expect(hold, "ChatView must render the maintenance hold banner").not.toBe(-1);
 		expect(update, "ChatView must still render the update banner").not.toBe(-1);
 		// The hold is the more urgent state; the two must never stack (holdActive is
-		// also in hasUrgentAlert, which suppresses updateBannerVisible).
-		expect(hold).toBeLessThan(update);
+		// also in hasUrgentAlert, which suppresses updateBannerVisible). The hold note now
+		// sits in the composer chain, below the update banner in the file.
+		expect(hold).toBeGreaterThan(update);
 	});
 
 	it("suppresses the update banner while a hold is active (holdActive in hasUrgentAlert)", () => {
@@ -421,7 +423,7 @@ describe("maintenance hold banner + send gate", () => {
 		const end = chatSrc.indexOf(">", c);
 		// (prettier wraps the long expression: compare with the whitespace collapsed)
 		expect(chatSrc.slice(c, end).replace(/\s+/g, " ")).toContain(
-			':disabled=" holdActive || booting || agentLocked ||'
+			':disabled=" holdActive || chatBlocked || booting || agentLocked ||'
 		);
 	});
 
@@ -868,60 +870,34 @@ describe("ChatView subscription-expired wiring", () => {
 		return i;
 	};
 
-	it("orders the composer banners: billing, then the expired sign-in, then the existing chain unchanged", () => {
-		const order = [
-			'v-else-if="suspendedNotice"',
-			'v-else-if="subscriptionExpired"',
-			'v-else-if="workersWarnNotice"',
-			'v-else-if="noAiConnected"',
-			'v-else-if="containerUnavailable"',
-			'v-else-if="notReadyNotice"',
-			'v-else-if="llmApplying"',
-			'v-else-if="llmApplyStuck"',
-		].map(at);
-		expect([...order].sort((a, b) => a - b)).toEqual(order);
-	});
-
-	it("puts the expired banner directly after the billing banner, before the soft worker comment", () => {
-		const start = at('v-else-if="subscriptionExpired"');
-		const comment = at("<!-- Soft worker warning");
-		const worker = at('v-else-if="workersWarnNotice"');
-		expect(comment).toBeGreaterThan(start);
-		expect(comment).toBeLessThan(worker);
-		const billing = at('v-else-if="suspendedNotice"');
-		const between = chatSrc.slice(billing + 'v-else-if="'.length, start);
-		expect(between).not.toContain('v-else-if="');
+	it("orders the composer banners: can't-run first, then billing, the expired sign-in and the rest", () => {
+		const win = (...keys) => pickBanner(Object.fromEntries(keys.map((k) => [k, true]))).key;
+		expect(win("suspended", "billingBlock")).toBe("billingBlock");
+		expect(win("workersWarn", "subscriptionExpired")).toBe("subscriptionExpired");
+		expect(win("subscriptionExpired", "noAi")).toBe("noAi");
+		expect(win("notReady", "container")).toBe("container");
+		expect(win("llmApplyStuck", "llmApplying")).toBe("llmApplying");
+		// every key the chain renders is in the priority list
+		const keys = BANNER_ORDER.map(([k]) => k);
+		for (const k of keys.filter((k) => k !== "billingBlock" && k !== "billingNote"))
+			expect(chatSrc, k).toContain(`banner?.key === '${k}'`);
+		expect(chatSrc).toContain("banner?.key === 'billingBlock'");
 	});
 
 	it("shows the Reconnect action on the banner only when the banner says so", () => {
-		const start = at('v-else-if="subscriptionExpired"');
-		const end = at('v-else-if="workersWarnNotice"');
+		const start = at("banner?.key === 'subscriptionExpired'");
+		const end = at("banner?.key === 'llmApplyStuck'");
 		const block = chatSrc.slice(start, end);
 		expect(block).toContain('v-if="subscriptionExpired.showReconnect"');
 		expect(block).toContain("goReconnectSubscription(subscriptionExpired.upstream)");
 	});
 
 	it("renders a Reconnect button on the failed-message card for admins only", () => {
-		const i = at("errorInfo(m).action === 'reconnect'");
-		const open = chatSrc.lastIndexOf("<button", i);
-		const close = chatSrc.indexOf("</button>", i);
-		expect(open).not.toBe(-1);
-		expect(close).toBeGreaterThan(i);
-		const button = chatSrc.slice(open, close);
-		expect(button).toContain("canConnectModel");
-		expect(button).toContain("errorInfo(m).actionLabel");
-		expect(button).toContain("goReconnectSubscription(errorInfo(m).upstream)");
-	});
-
-	it("shares one CSS class between Retry and Reconnect instead of copying inline styles", () => {
-		const i = at("errorInfo(m).action === 'reconnect'");
-		const button = chatSrc.slice(
-			chatSrc.lastIndexOf("<button", i),
-			chatSrc.indexOf("</button>", i)
-		);
-		expect(button).toContain('class="jv-retry"');
-		expect(button).not.toContain(":style");
-		expect(button).not.toContain("var(--red)");
+		const i = at("<ReplyError");
+		const card = chatSrc.slice(i, chatSrc.indexOf("/>", i));
+		expect(card).toContain(':admin="canConnectModel"');
+		expect(card).toContain('@reconnect="goReconnectSubscription"');
+		expect(card).toContain('@check-models="goConnectModel"');
 	});
 
 	it("tells the error classifier whether the viewer is an admin and which upstreams exist", () => {
@@ -983,8 +959,8 @@ describe("network_check_required (private network)", () => {
 	it("ChatView gives the customer a route to the Connect panel, ahead of the generic banner", () => {
 		const HERE = path.dirname(fileURLToPath(import.meta.url));
 		const src = fs.readFileSync(path.join(HERE, "..", "views", "ChatView.vue"), "utf8");
-		const specific = src.indexOf('v-else-if="networkCheckRequired"');
-		const generic = src.indexOf('v-else-if="notReadyNotice"');
+		const specific = src.indexOf("banner?.key === 'network'");
+		const generic = src.indexOf("banner?.key === 'notReady'");
 		expect(specific, "ChatView must render the network_check_required banner").not.toBe(-1);
 		expect(specific).toBeLessThan(generic);
 		expect(src).toContain('@click="goNetworkCheck"');

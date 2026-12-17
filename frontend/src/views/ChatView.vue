@@ -206,17 +206,6 @@
 			     stacks, never hides chat. -->
 			<AnnouncementBanner v-if="announcementVisible" />
 
-			<!-- Upgrade maintenance hold (Stream E): a friendly "back shortly" while
-			     this tenant's agent is being upgraded (an image roll / reprovision).
-			     Same top-of-chat slot and warning register as the update banner, but
-			     the composer STAYS enabled - the send-gate gives a soft refusal and
-			     self-heals when the roll clears (see send()'s "maintenance" branch).
-			     Takes precedence over the release-nudge soft banner (holdActive is in
-			     hasUrgentAlert), so the two never stack. role/aria-live announce it. -->
-			<div v-if="holdActive" role="status" aria-live="polite" style="margin: 12px 18px 0">
-				<Banner type="warning" :message="holdText" align="center" />
-			</div>
-
 			<!-- Release-nudge banner (Slice 3b): severity-coloured (amber for soft,
 			     red for severe), top-of-chat. Shows over the welcome screen; yields
 			     to the greeting/booting states and to any urgent billing/readiness
@@ -582,181 +571,46 @@
 								<div
 									v-if="m.error && errorInfo(m).code === 'cancelled'"
 									role="status"
-									style="
-										display: flex;
-										align-items: center;
-										gap: 8px;
-										font-size: 12.5px;
-										color: var(--text-3);
-										padding: 2px 0;
-									"
+									class="jv-quiet-note"
+									data-cancelled-note
 								>
-									<svg
-										width="14"
-										height="14"
-										viewBox="0 0 24 24"
-										fill="none"
-										stroke="currentColor"
-										stroke-width="2"
-										stroke-linecap="round"
-										stroke-linejoin="round"
-									>
-										<circle cx="12" cy="12" r="9" />
-										<path d="M15 9l-6 6M9 9l6 6" />
-									</svg>
-									<span>{{ m.error }}</span>
+									<FeatherIcon name="clock" class="size-3.5" aria-hidden="true" />
+									<span>Your waiting message was cancelled.</span>
 									<span style="flex: 1"></span>
 									<span>{{ msgTime(m) }}</span>
-								</div>
-								<div
-									v-else-if="m.error"
-									role="alert"
-									style="
-										border: 1px solid var(--red-bd);
-										border-radius: 14px;
-										background: var(--red-bg);
-										padding: 14px 16px;
-										display: flex;
-										align-items: flex-start;
-										gap: 10px;
-									"
-								>
-									<svg
-										width="17"
-										height="17"
-										style="margin-top: 1px; flex: none"
-										viewBox="0 0 24 24"
-										fill="none"
-										stroke="var(--red)"
-										stroke-width="1.9"
-										stroke-linecap="round"
-										stroke-linejoin="round"
+									<Button
+										v-if="hasCurrentMessageSnapshot && mi === retryIdx"
+										size="sm"
+										variant="ghost"
+										:disabled="busy || retrying"
+										data-act="send-again"
+										@click="sendAgain(mi)"
+										>Send again</Button
 									>
-										<path
-											d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"
-										/>
-										<path d="M12 9v4M12 17h.01" />
-									</svg>
-									<div style="flex: 1">
-										<div
-											style="
-												font-size: 13.5px;
-												font-weight: 600;
-												color: var(--red);
-											"
-										>
-											{{ errorInfo(m).headline }}
-										</div>
-										<div
-											v-if="errorInfo(m).noChange"
-											style="
-												font-size: 12px;
-												color: var(--text-2);
-												margin-top: 3px;
-											"
-										>
-											No changes were made to your data.
-										</div>
-										<!-- #702: the "what you can do" line - mirrors ActionError.vue's
-										     `.jv-ae-hint`. A failover error lists each model and why it
-										     failed; the raw text shows only when it is the sole reason. -->
-										<div
-											v-if="errorInfo(m).models"
-											style="
-												font-size: 12.5px;
-												color: var(--text-2);
-												line-height: 1.5;
-												margin-top: 6px;
-											"
-										>
-											<div
-												v-for="(mod, mdi) in errorInfo(m).models"
-												:key="mdi"
-											>
-												<strong>{{ mod.model }}</strong>
-												{{ mod.reason }}.
-												{{ mod.next }}
-											</div>
-										</div>
-										<div
-											v-if="errorInfo(m).hint || errorInfo(m).statusUrl"
-											style="
-												font-size: 12.5px;
-												color: var(--text-2);
-												line-height: 1.5;
-												margin-top: 6px;
-											"
-										>
-											{{ errorInfo(m).hint }}
-											<a
-												v-if="errorInfo(m).statusUrl"
-												:href="errorInfo(m).statusUrl"
-												target="_blank"
-												rel="noopener noreferrer"
-												class="jv-err-link"
-												>{{ errorInfo(m).statusLabel }}
-												<span aria-hidden="true">&#8599;</span></a
-											>
-										</div>
-										<div
-											v-if="showsRawReason(errorInfo(m)) && m.error"
-											style="
-												font-size: 12px;
-												color: var(--text-2);
-												margin-top: 4px;
-												line-height: 1.5;
-												white-space: pre-wrap;
-												overflow-wrap: anywhere;
-											"
-										>
-											{{ m.error }}
-										</div>
-										<button
-											v-if="
-												hasCurrentMessageSnapshot &&
-												errorInfo(m).retryable &&
-												mi === retryIdx
-											"
-											class="jv-retry"
-											@click="retry(m.name)"
-											:disabled="retrying || busy"
-											:style="{
-												cursor: retrying || busy ? 'default' : 'pointer',
-												opacity: retrying || busy ? 0.6 : 1,
-											}"
-										>
-											{{ retrying || busy ? "Retrying…" : retryText }}
-										</button>
-										<!-- Expired chat sign-in: admins get the fix, members the hint above. Same
-										     look as the Retry button (shared .jv-retry class). -->
-										<button
-											v-if="
-												hasCurrentMessageSnapshot &&
-												errorInfo(m).action === 'reconnect' &&
-												canConnectModel
-											"
-											class="jv-retry"
-											@click="goReconnectSubscription(errorInfo(m).upstream)"
-										>
-											{{ errorInfo(m).actionLabel }}
-										</button>
-										<button
-											v-if="canReportError(m)"
-											type="button"
-											class="jv-retry"
-											:disabled="openSupportInFlight"
-											:style="{
-												cursor: openSupportInFlight
-													? 'default'
-													: 'pointer',
-												opacity: openSupportInFlight ? 0.6 : 1,
-											}"
-											@click="openErrorSupport(m)"
-										>
-											{{ __("Report error") }}
-										</button>
-									</div>
 								</div>
+								<!-- Chat errors redesign E1: no card; the raw reason folds under Show details. -->
+								<ReplyError
+									v-else-if="m.error"
+									:info="errorInfo(m)"
+									:raw="m.error"
+									:model="m.model || ''"
+									:can-retry="
+										hasCurrentMessageSnapshot &&
+										errorInfo(m).retryable &&
+										mi === retryIdx
+									"
+									:retry-label="retryButtonLabel"
+									:busy="retrying || busy"
+									:show-actions="hasCurrentMessageSnapshot"
+									:admin="canConnectModel"
+									:fail-streak="failStreakOf(m)"
+									:can-report="canReportError(m)"
+									:report-busy="openSupportInFlight"
+									@retry="retry(m.name)"
+									@check-models="goConnectModel"
+									@reconnect="goReconnectSubscription"
+									@report="openErrorSupport(m)"
+								/>
 							</template>
 							<template #below-body>
 								<!-- a draft block we cannot show: the error card INSTEAD of any draft card -->
@@ -1602,23 +1456,18 @@
 							data-stopped-note
 							role="status"
 						>
-							<svg
-								class="jv-stopped-ico"
-								width="14"
-								height="14"
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="currentColor"
-								stroke-width="1.7"
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								aria-hidden="true"
-							>
-								<circle cx="12" cy="12" r="10" />
-								<path d="m15 9-6 6M9 9l6 6" />
-							</svg>
+							<FeatherIcon name="x-circle" class="jv-stopped-ico size-3.5" aria-hidden="true" />
 							<span class="jv-stopped-text">{{ boxViewByMsg[m.name].head.subline }}</span>
 							<span v-if="msgTime(m)" class="jv-stopped-time">{{ msgTime(m) }}</span>
+							<Button
+								v-if="hasCurrentMessageSnapshot && mi === retryIdx"
+								size="sm"
+								variant="ghost"
+								:disabled="busy || retrying"
+								data-act="send-again"
+								@click="sendAgain(mi)"
+								>Send again</Button
+							>
 						</div>
 						<!-- a File Box file's open questions, right after the reply whose turn
 						     filed them (also on the Approval Board) -->
@@ -2033,248 +1882,193 @@
 					border-top: none;
 				"
 			>
-				<!-- Billing lifecycle: before expiry, during grace, and after.
-					 Replaces (not stacks with) the suspended banner - its copy is
-					 the admin wording, which is wrong for a member who cannot
-					 renew. -->
-				<!-- The account was reconnected on another site, so this one lost the
-					 workspace. Leads the chain: billing/suspension wording is
-					 meaningless once the account is somewhere else. -->
-				<!-- A restored copy of another site: Jarvis is off here. Heads the chain. -->
-				<Banner
-					v-if="copyAlert"
-					type="warning"
+				<!-- ONE note above the reply box, never a stack (chat errors redesign E3). The winner is
+				     picked in lib/chatBanner.js: everything that stops the chat comes before every
+				     heads-up, and a specific cause before a generic one. The red alert icon marks a
+				     banner that greys out the reply box (see chatBlocked); grey info is a heads-up. -->
+				<ChatBanner
+					v-if="banner?.key === 'offline'"
+					blocking
+					title="You're offline"
+					message="Messages will send when you're back online."
+				/>
+				<!-- A restored copy of another site: Jarvis is off here. -->
+				<ChatBanner
+					v-else-if="banner?.key === 'copy'"
+					blocking
 					:title="copyAlert.title"
 					:message="
 						reverifyError ? `${copyAlert.message} ${reverifyError}` : copyAlert.message
 					"
-					style="margin-bottom: 10px"
 				>
-					<template v-if="canReverifySite" #action>
+					<Button
+						v-if="canReverifySite"
+						size="sm"
+						variant="subtle"
+						:loading="reverifying"
+						:disabled="reverifying"
+						@click="reverifySite"
+					>
+						Re-verify
+					</Button>
+				</ChatBanner>
+				<!-- The account was reconnected on another site, so this one lost the workspace. -->
+				<ChatBanner
+					v-else-if="banner?.key === 'replaced'"
+					blocking
+					:title="replacedAlert.title"
+					:message="replacedAlert.message"
+				>
+					<Button size="sm" variant="subtle" @click="goReconnect">Reconnect</Button>
+				</ChatBanner>
+				<!-- Upgrade maintenance hold (Stream E): a friendly "back shortly" while this tenant's
+				     agent is being upgraded. The send gate refuses every send until it clears. -->
+				<ChatBanner
+					v-else-if="banner?.key === 'hold'"
+					blocking
+					title="Chat is paused"
+					:message="holdText"
+				/>
+				<!-- Lapsed sub: container stopped, so every send would fail. -->
+				<ChatBanner
+					v-else-if="banner?.key === 'suspended'"
+					blocking
+					title="Chat is paused"
+					:message="suspendedBannerView.message"
+				>
+					<Button
+						v-if="suspendedBannerView.showRenew"
+						size="sm"
+						variant="subtle"
+						@click="goRenew"
+					>
+						Renew
+					</Button>
+				</ChatBanner>
+				<!-- Billing lifecycle: the expired phase stops chat, the earlier phases (plan ending,
+				     overdue, retrying) are heads-ups. Replaces the suspended banner's admin wording,
+				     which is wrong for a member who cannot renew. -->
+				<ChatBanner
+					v-else-if="banner?.key === 'billingBlock' || banner?.key === 'billingNote'"
+					:blocking="banner.blocks"
+					:title="billingAlert.title"
+					:message="billingAlert.message"
+				>
+					<Button v-if="billingAlert.showRenew" size="sm" variant="subtle" @click="goRenew">
+						Renew
+					</Button>
+					<Button
+						v-if="billingAlert.dismissible"
+						size="sm"
+						variant="ghost"
+						@click="dismissBillingAlert"
+					>
+						Dismiss
+					</Button>
+				</ChatBanner>
+				<!-- No model configured: the workspace was disconnected, or its credential expired.
+				     The reply box is disabled alongside this - every send would fail at the agent.
+				     This SPECIFIC banner carries the only route back to the AI models pane, so it
+				     outranks the generic "may not work yet" one (readiness.spec.js pins the order). -->
+				<ChatBanner
+					v-else-if="banner?.key === 'noAi'"
+					blocking
+					title="No AI connected"
+					:message="noAiConnectedMessage"
+				>
+					<Button v-if="canConnectModel" size="sm" variant="subtle" @click="goConnectModel">
+						Connect a model
+					</Button>
+				</ChatBanner>
+				<!-- jarvis#885: the serving container is dead/unhealthy, which is not the same as
+				     "still starting up", so it outranks the generic not-ready note. -->
+				<ChatBanner
+					v-else-if="banner?.key === 'container'"
+					blocking
+					title="Chat is temporarily unavailable"
+					:message="notReadyNotice || 'We\'re working to bring your workspace back.'"
+				/>
+				<!-- Private network: an established workspace must re-pass the connection test. It
+				     carries the only route to the Connect panel; admin's own sentence is the message. -->
+				<ChatBanner
+					v-else-if="banner?.key === 'network'"
+					blocking
+					title="Allow your Jarvis server"
+					:message="notReadyNotice"
+				>
+					<Button v-if="canConnectModel" size="sm" variant="subtle" @click="goNetworkCheck">
+						Test connection
+					</Button>
+				</ChatBanner>
+				<!-- A chat-subscription sign-in expired (jarvis.subscription_health). A member only gets
+				     an entry while their chats are failing (the server drops it otherwise). -->
+				<ChatBanner
+					v-else-if="banner?.key === 'subscriptionExpired'"
+					:title="subscriptionExpired.title"
+					:message="subscriptionExpired.message"
+				>
+					<template v-if="subscriptionExpired.showReconnect">
+						<Button
+							v-if="subscriptionExpired.switchModel"
+							size="sm"
+							variant="subtle"
+							@click="selectModel(subscriptionExpired.switchModel)"
+						>
+							Switch model
+						</Button>
 						<Button
 							size="sm"
 							variant="subtle"
-							:loading="reverifying"
-							:disabled="reverifying"
-							@click="reverifySite"
-						>
-							Re-verify this site
-						</Button>
-					</template>
-				</Banner>
-				<Banner
-					v-else-if="replacedAlert"
-					type="warning"
-					:title="replacedAlert.title"
-					:message="replacedAlert.message"
-					style="margin-bottom: 10px"
-				>
-					<template #action>
-						<button class="jv-btn jv-btn--sm" @click="goReconnect">
-							{{ replacedAlert.action }}
-						</button>
-					</template>
-				</Banner>
-				<Banner
-					v-else-if="billingAlert"
-					:type="billingAlert.type"
-					:title="billingAlert.title"
-					:message="billingAlert.message"
-					style="margin-bottom: 10px"
-				>
-					<template #action>
-						<button
-							v-if="billingAlert.showRenew"
-							class="jv-btn jv-btn--sm"
-							@click="goRenew"
-						>
-							Renew
-						</button>
-						<button
-							v-if="billingAlert.dismissible"
-							class="jv-btn jv-btn--sm jv-btn--ghost"
-							@click="dismissBillingAlert"
-						>
-							Dismiss
-						</button>
-					</template>
-				</Banner>
-				<!-- Lapsed sub: container stopped, so every send would fail. -->
-				<Banner
-					v-else-if="suspendedNotice"
-					type="warning"
-					title="Chat is paused"
-					:message="suspendedBannerView.message"
-					style="margin-bottom: 10px"
-				>
-					<template #action>
-						<button
-							v-if="suspendedBannerView.showRenew"
-							class="jv-btn jv-btn--sm"
-							@click="goRenew"
-						>
-							Renew
-						</button>
-					</template>
-				</Banner>
-				<!-- A chat-subscription sign-in expired (jarvis.subscription_health). AFTER the billing
-				     banners (billing wins) and BEFORE the soft worker heads-up and every later banner,
-				     so the specific cause wins over "Replies may be slow" and "Chat may not work yet".
-				     ORDER MATTERS, pinned by readiness.spec.js. A member only gets an entry while their
-				     chats are failing (the server drops it otherwise). -->
-				<Banner
-					v-else-if="subscriptionExpired"
-					type="warning"
-					:title="subscriptionExpired.title"
-					:message="subscriptionExpired.message"
-					style="margin-bottom: 10px"
-				>
-					<template v-if="subscriptionExpired.showReconnect" #action>
-						<button
-							v-if="subscriptionExpired.switchModel"
-							class="jv-btn jv-btn--sm"
-							style="margin-right: 6px"
-							@click="selectModel(subscriptionExpired.switchModel)"
-						>
-							Switch to {{ subscriptionExpired.switchModel }}
-						</button>
-						<button
-							class="jv-btn jv-btn--sm"
 							@click="goReconnectSubscription(subscriptionExpired.upstream)"
 						>
 							Reconnect
-						</button>
+						</Button>
 					</template>
-				</Banner>
-				<!-- Soft worker warning: worker_warning (degraded / under-provisioned
-					 workers). AFTER suspendedNotice (billing takes precedence) - ORDER
-					 MATTERS, pinned by readiness.spec.js. Non-blocking - the composer stays
-					 enabled (see canSend), this is a heads-up only. -->
-				<Banner
-					v-else-if="workersWarnNotice"
-					type="warning"
-					title="Replies may be slow"
-					:message="workersWarnNotice"
-					style="margin-bottom: 10px"
-				/>
-				<!-- No model configured: the workspace was disconnected, or its credential
-					 expired. The composer is disabled alongside this (see canSend) - every
-					 send would fail at the agent, and letting it be tried just turns a clear
-					 explanation into an error the customer has to interpret.
-
-					 ORDER MATTERS, and it is pinned by readiness.spec.js. This banner is the
-					 SPECIFIC one and carries the only route back to the AI models pane, so it
-					 must be tested before the generic notReadyNotice below or a generic,
-					 CTA-less banner shadows it. readiness.js keeps the two verdicts mutually
-					 exclusive as well (llm_credentials belongs to needsLlmConnection alone),
-					 so this cannot swallow an unrelated not-ready state such as
-					 container_provisioning either. -->
-				<Banner
-					v-else-if="noAiConnected"
-					type="warning"
-					title="No AI connected"
-					:message="noAiConnectedMessage"
-					style="margin-bottom: 10px"
-				>
-					<template #action>
-						<button
-							v-if="canConnectModel"
-							class="jv-btn jv-btn--sm"
-							@click="goConnectModel"
-						>
-							Connect a model
-						</button>
-					</template>
-				</Banner>
-				<!-- jarvis#885: admin's health cron confirmed the serving container is
-					 dead/unhealthy (chat_readiness "Unavailable"), a DIFFERENT fact than
-					 "still starting up". This must be checked BEFORE the generic
-					 notReadyNotice banner below (same specific-before-generic ordering as
-					 noAiConnected above) or its "Chat may not work yet" title would win the
-					 v-else-if race and undersell a dead container as a maybe-slow one. No
-					 CTA: like notReadyNotice, there is nothing to renew or reconnect via us
-					 here - the message IS the admin's own diagnosis. -->
-				<Banner
-					v-else-if="containerUnavailable"
-					type="warning"
-					title="Chat is temporarily unavailable"
-					:message="notReadyNotice || 'We\'re working to bring your workspace back.'"
-					style="margin-bottom: 10px"
-				/>
-				<!-- Private network: an established workspace must re-pass the connection test (for
-					 example after an operator-confirmed host move). Specific before the generic
-					 banner below, because it carries the only route to the Connect panel (rules and
-					 Test connection). Admin's own sentence is the message. -->
-				<Banner
-					v-else-if="networkCheckRequired"
-					type="warning"
-					title="Allow your Jarvis server"
-					:message="notReadyNotice"
-					style="margin-bottom: 10px"
-				>
-					<template #action>
-						<button
-							v-if="canConnectModel"
-							class="jv-btn jv-btn--sm"
-							@click="goNetworkCheck"
-						>
-							Open connection test
-						</button>
-					</template>
-				</Banner>
-				<!-- Not chat-ready for a NON-billing reason (e.g. the connected LLM account
-					 itself is out of quota, or a container is still coming up). No CTA: unlike
-					 a lapsed subscription there's nothing to renew via us here - the detail
-					 IS the admin's own diagnosis (jarvis.account.is_ready_for_chat), not a
-					 guess this UI is making up. -->
-				<Banner
-					v-else-if="notReadyNotice"
-					type="warning"
-					title="Chat may not work yet"
-					:message="notReadyNotice"
-					style="margin-bottom: 10px"
-				/>
-				<!-- jarvis C2: an established workspace's first pool/direct leg is mid-apply
-					 (e.g. a model just added in Settings > AI models). A FIRST direct->pool
-					 transition stops and restarts the container (a 10-30s bounce) - it does
-					 NOT keep serving the old config - so this must not promise otherwise.
-					 Informational only: no CTA, composer stays enabled. -->
-				<Banner
-					v-else-if="llmApplying"
-					type="info"
-					title="Updating your AI configuration"
-					message="Chat may be briefly unavailable while this finishes."
-					style="margin-bottom: 10px"
-				/>
-				<!-- jarvis#825: the mid-apply window (llmApplying) aged out without ever
-					 finishing - a genuinely stuck apply. Honest state + a Retry that
-					 re-drives the saved config (resyncLlm), admin-gated like the AI-connect
-					 banner above. A member gets the state named but is pointed at their
-					 admin rather than a button the server would refuse. A successful retry
-					 flips the reason back to llm_applying, so this banner is replaced by the
-					 quiet "Updating" one above. Ordered LAST in the chain, after llmApplying,
-					 so the still-converging window always wins while it is live. -->
-				<Banner
-					v-else-if="llmApplyStuck"
-					type="warning"
+				</ChatBanner>
+				<!-- jarvis#825: the mid-apply window aged out without finishing: a stuck apply. A
+				     Retry re-drives the saved config (resyncLlm), admin-gated; a member is pointed at
+				     their admin. -->
+				<ChatBanner
+					v-else-if="banner?.key === 'llmApplyStuck'"
 					title="Your last AI update didn't finish"
 					:message="
 						canRetryApply
 							? 'It looks like the last change to your AI setup got stuck. Retry to finish it.'
 							: 'It looks like the last change to your AI setup got stuck. Ask your administrator to retry it.'
 					"
-					style="margin-bottom: 10px"
 				>
-					<template v-if="canRetryApply" #action>
-						<button
-							class="jv-btn jv-btn--sm"
-							:disabled="retryingApply"
-							@click="retryApply"
-						>
-							{{ retryingApply ? "Retrying…" : "Retry" }}
-						</button>
-					</template>
-				</Banner>
+					<Button
+						v-if="canRetryApply"
+						size="sm"
+						variant="subtle"
+						:disabled="retryingApply"
+						@click="retryApply"
+					>
+						{{ retryingApply ? "Retrying…" : "Retry" }}
+					</Button>
+				</ChatBanner>
+				<!-- Not chat-ready for a NON-billing reason (the connected account is out of quota, a
+				     container is coming up). No button: the detail IS the admin's own diagnosis. -->
+				<ChatBanner
+					v-else-if="banner?.key === 'notReady'"
+					title="Chat may not work yet"
+					:message="notReadyNotice"
+				/>
+				<!-- jarvis C2: an established workspace's first pool/direct leg is mid-apply. A FIRST
+				     direct->pool transition restarts the container (a 10-30s bounce). No button. -->
+				<ChatBanner
+					v-else-if="banner?.key === 'llmApplying'"
+					busy
+					title="Updating your AI setup"
+					message="Chat may be briefly unavailable while this finishes."
+				/>
+				<!-- Soft worker warning (degraded / under-provisioned workers). Heads-up only: the
+				     reply box stays enabled. -->
+				<ChatBanner
+					v-else-if="banner?.key === 'workersWarn'"
+					title="Replies may be slow"
+					:message="workersWarnNotice"
+				/>
 
 				<!-- Agents frame: "Updating the agent" while the agent catches up after a settings change. -->
 				<slot name="agent-sync-note" />
@@ -2309,6 +2103,7 @@
 						:busy="busy"
 						:disabled="
 							holdActive ||
+							chatBlocked ||
 							booting ||
 							agentLocked ||
 							agentThread.practice ||
@@ -3159,7 +2954,13 @@
 		<!-- ============ NOTIFIER (reusable toasts: "Deleted", etc.) ============ -->
 		<div class="jv-notes" aria-live="polite">
 			<transition-group name="jv-note">
-				<div v-for="n in notes" :key="n.id" class="jv-note" :class="n.type" role="status">
+				<div
+					v-for="n in notes"
+					:key="n.id"
+					class="jv-note"
+					:class="n.type"
+					:role="toastRole(n.type)"
+				>
 					<span class="jv-note-ic" aria-hidden="true">
 						<svg
 							v-if="n.type === 'success'"
@@ -3207,6 +3008,14 @@
 						<div v-if="n.title" class="jv-note-title">{{ n.title }}</div>
 						<div class="jv-note-msg">{{ n.message }}</div>
 					</div>
+					<Button
+						v-if="n.action"
+						size="sm"
+						variant="subtle"
+						data-note-action
+						@click="runNoteAction(n)"
+						>{{ n.action.label }}</Button
+					>
 					<button
 						class="jv-note-x"
 						@click="dismissNote(n.id)"
@@ -3789,7 +3598,7 @@ import {
 	isNavigationFailure,
 	NavigationFailureType,
 } from "vue-router";
-import { Badge, Button, Dropdown } from "frappe-ui";
+import { Badge, Button, Dropdown, FeatherIcon } from "frappe-ui";
 import ContextRing from "@/components/chat/ContextRing.vue";
 import DraftEditForm from "@/components/chat/DraftEditForm.vue";
 import DateControl from "@/components/forms/DateControl.vue";
@@ -3919,6 +3728,11 @@ import {
 import DraftReviewPanel from "@/components/chat/DraftReviewPanel.vue";
 import ActionError from "@/components/ActionError.vue";
 import Banner from "@/components/Banner.vue";
+import ChatBanner from "@/components/chat/ChatBanner.vue";
+import ReplyError from "@/components/chat/ReplyError.vue";
+import { pickBanner, billingBannerKey } from "@/lib/chatBanner";
+import { failStreak } from "@/lib/failStreak";
+import { toastLifetime, toastRole } from "@/lib/toastLifetime";
 import ThreadSkeleton from "@/components/chat/ThreadSkeleton.vue";
 import { takeFirstLoad } from "@/lib/bootSplash";
 import { useSkeletonGate } from "@/lib/skeletonGate";
@@ -4077,7 +3891,7 @@ import {
 	shouldHideNextStep,
 	thrownCardError,
 } from "@/lib/chatCardActions";
-import { errMessage, turnErrorInfo, showsRawReason } from "@/lib/errors";
+import { errMessage, turnErrorInfo } from "@/lib/errors";
 import {
 	actionErrorCopy,
 	causeOf,
@@ -4628,6 +4442,38 @@ function dismissBillingAlert() {
 // The version pill (header) exposes { getEl, pulse }; the soft banner reaches
 // for it to minimise-into-pill on dismiss.
 const versionPillRef = ref(null);
+// Browser connectivity, for the offline banner (E3). Starts from the browser's own flag.
+const online = ref(typeof navigator === "undefined" ? true : navigator.onLine !== false);
+const setOnline = () => (online.value = navigator.onLine !== false);
+onMounted(() => {
+	window.addEventListener("online", setOnline);
+	window.addEventListener("offline", setOnline);
+});
+onBeforeUnmount(() => {
+	window.removeEventListener("online", setOnline);
+	window.removeEventListener("offline", setOnline);
+});
+// The one note above the reply box (lib/chatBanner.js has the priority list).
+const banner = computed(() =>
+	pickBanner({
+		offline: !online.value,
+		copy: !!copyAlert.value,
+		replaced: !!replacedAlert.value,
+		hold: holdActive.value,
+		suspended: !!suspendedNotice.value,
+		[billingBannerKey(billingAlert.value)]: !!billingAlert.value,
+		noAi: noAiConnected.value,
+		container: containerUnavailable.value,
+		network: networkCheckRequired.value,
+		subscriptionExpired: !!subscriptionExpired.value,
+		workersWarn: !!workersWarnNotice.value,
+		notReady: !!notReadyNotice.value,
+		llmApplying: llmApplying.value,
+		llmApplyStuck: llmApplyStuck.value,
+	})
+);
+// A red-icon banner means the chat can't run: the reply box greys out and nothing can be sent.
+const chatBlocked = computed(() => !!banner.value?.blocks);
 // Composer-region alerts that make the chat genuinely UNUSABLE or paused - a
 // "please update" nudge on top of one of these is noise, so the soft banner
 // yields to them. llmApplyStuck is one of these: its own ref comment says chat
@@ -4721,11 +4567,23 @@ function notify(message, opts = {}) {
 	const id = ++_noteSeq;
 	notes.value = [
 		...notes.value,
-		{ id, message, type: opts.type || "info", title: opts.title || "" },
+		{
+			id,
+			message,
+			type: opts.type || "info",
+			title: opts.title || "",
+			action: opts.action || null,
+		},
 	];
-	const ttl = opts.duration == null ? 3200 : opts.duration;
+	// Plain toasts fade after 5 s; an error toast with an action stays until closed.
+	const ttl = toastLifetime({ type: opts.type, action: opts.action, duration: opts.duration });
 	if (ttl > 0) setTimeout(() => dismissNote(id), ttl);
 	return id;
+}
+// A toast's button: runs the action, then the toast has done its job.
+function runNoteAction(n) {
+	dismissNote(n.id);
+	n.action?.run?.();
 }
 function dismissNote(id) {
 	notes.value = notes.value.filter((n) => n.id !== id);
@@ -4838,7 +4696,8 @@ function canReportError(m) {
 		!row.streaming &&
 		errorInfo(row).code !== "cancelled" &&
 		// Only a failure no one on the workspace can fix: the card shows the step for the rest.
-		errorInfo(row).support === true
+		// Three failed tries in a row also earn the button ("This keeps failing").
+		(errorInfo(row).support === true || failStreakOf(row) >= 3)
 	);
 }
 
@@ -6589,6 +6448,8 @@ const canSend = computed(
 		// upgrade, so disable Send too (the composer is also greyed via :disabled below). This
 		// reverses the earlier soft-block (composer-stays-enabled); see readiness.spec.js.
 		!holdActive.value &&
+		// A red banner above the box: the chat can't run (offline, paused, no AI, container down).
+		!chatBlocked.value &&
 		// No model configured: nothing on the other end can answer, so prevent the
 		// send rather than reporting the failure after the fact.
 		!noAiConnected.value &&
@@ -6613,6 +6474,7 @@ const canSteer = computed(
 		!compacting.value &&
 		!suspendedNotice.value &&
 		!holdActive.value &&
+		!chatBlocked.value &&
 		!noAiConnected.value &&
 		!voiceSendBlockReason.value
 );
@@ -7254,6 +7116,37 @@ const retryIdx = computed(() =>
 const retryText = computed(() =>
 	hasCurrentMessageSnapshot.value ? retryLabel(visibleMessages.value) : ""
 );
+// The retry button's words, two at most: "Try again", or "Retry step" under a macro's closing message.
+const retryButtonLabel = computed(() => (retryText.value === "Retry" ? "Try again" : "Retry step"));
+// Failed replies in a row for this question (a retry adds a new reply, it never edits the old one).
+function failStreakOf(m) {
+	const rows = visibleMessages.value;
+	const at = rows.findIndex((r) => r.name === m.name);
+	return at < 0
+		? 0
+		: failStreak(
+				rows,
+				at,
+				(r) =>
+					r.role === "assistant" &&
+					!!r.error &&
+					!r.hidden &&
+					!r.stopped &&
+					errorInfo(r).code !== "cancelled"
+		  );
+}
+// "Send again" under a stopped or cancelled reply: the question before it goes out again as typed.
+function sendAgain(mi) {
+	if (busy.value || retrying.value) return;
+	const rows = visibleMessages.value;
+	for (let i = mi - 1; i >= 0; i--) {
+		if (rows[i].role === "user") {
+			const text = String(rows[i].content || "").trim();
+			if (text) send(text);
+			return;
+		}
+	}
+}
 // The last assistant message (finished, turn idle) decides which card is live —
 // once the user clicks, a new message lands and the card retires automatically.
 // The question a reply answers: the text of the user message just before it (for the Agents frame,
@@ -11965,6 +11858,8 @@ async function send(textArg, resendAck) {
 	// send() directly (AskCard/answer/resend/prefill), not just the disabled composer. On the FIRST
 	// mid-session send holdActive is still false, so the detection branch below is preserved.
 	if (holdActive.value) return;
+	// Same for any banner that says the chat can't run (offline, no AI, container down...).
+	if (chatBlocked.value) return;
 	// Don't race a dictation that hasn't landed: sending now would drop the spoken words (the
 	// transcript would arrive AFTER the message left the composer). Block on the real busy
 	// signal — recording, or a recording still being transcribed — NOT hasUnfinished(), which
@@ -18334,6 +18229,15 @@ onUnmounted(() => {
 .jv-stopped-text {
 	min-width: 0;
 	overflow-wrap: anywhere;
+}
+/* A cancelled waiting message: the same quiet row, under the thread's reply indent. */
+.jv-quiet-note {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 2px 0;
+	font-size: 13px;
+	color: var(--text-3);
 }
 .jv-stopped-time {
 	margin-left: auto;

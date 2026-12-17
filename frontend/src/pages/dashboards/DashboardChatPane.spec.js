@@ -233,7 +233,7 @@ describe("DashboardChatPane surfaces a run that failed before its first token", 
 		expect(note.exists()).toBe(true);
 		// The row renders the classified headline and guidance. A named cause
 		// never shows the raw provider text, and there is no Details toggle.
-		expect(note.text()).toContain("The model’s request limit was reached");
+		expect(note.text()).toContain("Too many requests right now");
 		expect(note.text()).not.toContain("API rate limit reached");
 		expect(note.findAll("button").some((b) => b.text() === "Details")).toBe(false);
 		localStorage.removeItem("jarvis-dash-conv-u@x.com");
@@ -299,7 +299,7 @@ describe("DashboardChatPane failed-turn card names the exact cause", () => {
 		const note = await mountWithError(
 			"All models failed (2): openai_compat/jarvis-pool: 429 All credentials for model gpt-5.6-terra are cooling down (last error: usage_limit_reached: The usage limit has been reached); Retry-After: 169907 seconds (rate_limit) | anthropic/claude-opus-5: Failed to authenticate: OAuth session expired and could not be refreshed (auth)."
 		);
-		expect(note.text()).toContain("None of your models could answer");
+		expect(note.text()).toContain("Jarvis couldn't answer");
 		expect(note.text()).toContain("gpt-5.6-terra");
 		expect(note.text()).toContain("Usage limit reached.");
 		expect(note.text()).toContain("claude-opus-5");
@@ -1165,7 +1165,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 	it("retries an empty reply through the chat retry API", async () => {
 		const { wrapper } = await mountFailed();
 		expect(wrapper.find(".text-ink-red-4").text()).toContain(
-			"The model returned an empty reply"
+			"Jarvis sent an empty reply"
 		);
 		await retryButton(wrapper).trigger("click");
 		await flushPromises();

@@ -137,3 +137,11 @@ export const Autocomplete = defineComponent({
 			});
 	},
 });
+
+export const FeatherIcon = defineComponent({
+	name: "FeatherIcon",
+	props: { name: String },
+	setup(props, { attrs }) {
+		return () => h("i", { ...attrs, "data-icon": props.name });
+	},
+});

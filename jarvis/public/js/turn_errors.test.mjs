@@ -43,7 +43,7 @@ test("a reply cut by a restart asks to send again, with no support report", () =
     assert.equal(info.code, "restarted");
     assert.equal(info.retryable, true);
     assert.equal(info.support, false);
-    assert.equal(info.headline, "Jarvis was restarted while answering");
+    assert.equal(info.headline, "Jarvis restarted while answering");
   }
 });
 
@@ -146,10 +146,10 @@ test("a usage cap and a dead sign-in name both causes, offer Reconnect, and no R
     admin: true,
     failedAtMs: Date.now(),
   });
-  assert.equal(info.headline, "None of your models could answer");
+  assert.equal(info.headline, "Jarvis couldn't answer");
   assert.equal(info.retryable, false);
   assert.equal(info.action, "reconnect");
-  assert.equal(info.actionLabel, "Reconnect Anthropic");
+  assert.equal(info.actionLabel, "Reconnect");
   assert.deepEqual(
     info.models.map((m) => `${m.model}: ${m.reason}. ${m.next}`),
     [
@@ -264,7 +264,7 @@ test("a member is pointed at their workspace admin for an admin fix", () => {
   );
   assert.equal(
     info.hint,
-    "Ask your workspace admin to reconnect the service or update its key."
+    "Ask your admin to reconnect it or update its key."
   );
   const admin = turnErrorInfo(
     "OpenAI API error: 401 Unauthorized. Incorrect API key",
@@ -275,7 +275,7 @@ test("a member is pointed at their workspace admin for an admin fix", () => {
   );
   assert.equal(
     admin.hint,
-    "Reconnect the service or update its key in AI models."
+    "Reconnect it or update its key in AI models."
   );
 });
 
