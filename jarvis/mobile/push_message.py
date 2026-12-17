@@ -15,6 +15,8 @@ PREF_FOR_KIND = {
 	"action:pending": "notify_decision",
 }
 
+TAG_FOR_KIND = {"run:end": "done", "macro:done": "macro", "action:pending": "approval"}
+
 APP_BASE = "/jarvis-mobile"
 MAX_BODY_CHARS = 180
 
@@ -37,7 +39,9 @@ def wants_push(payload: dict) -> bool:
 
 def slim(payload: dict) -> dict:
 	"""Only the fields a notification needs, so the queued job carries no card body."""
-	keys = ("kind", "stopped", "status", "macro_name", "error", "summary", "tool", "token")
+	# Not the card's token: it is the single-use confirmation secret, and has no
+	# business in a queued job's arguments.
+	keys = ("kind", "stopped", "status", "macro_name", "error", "summary", "tool")
 	out = {k: payload[k] for k in keys if payload.get(k) not in (None, "")}
 	conversation = payload.get("conversation_id") or payload.get("conversation")
 	if conversation:
@@ -70,8 +74,9 @@ def build_message(payload: dict, agent: str, conversation_title: str = "") -> di
 		"title": title,
 		"body": _clip(body),
 		"url": f"{APP_BASE}/c/{conversation}" if conversation else f"{APP_BASE}/notifications",
-		# One notification per chat (or per card): a newer one replaces it, never stacks.
-		"tag": conversation or payload.get("token") or kind,
+		# One per chat and kind: a newer reply replaces the last "finished", but never
+		# the "needs your approval" that the same turn raised just before it ended.
+		"tag": f"{TAG_FOR_KIND[kind]}:{conversation}" if conversation else TAG_FOR_KIND[kind],
 		"kind": kind,
 	}
 
