@@ -764,7 +764,9 @@ class _Compute:
 			return
 		found = {
 			r.name: r.item_group
-			for r in frappe.get_all("Item", filters={"name": ["in", sorted(codes)]}, fields=["name", "item_group"])
+			for r in frappe.get_all(
+				"Item", filters={"name": ["in", sorted(codes)]}, fields=["name", "item_group"]
+			)
 		}
 		for code in codes:
 			self._items[code] = found.get(code)
