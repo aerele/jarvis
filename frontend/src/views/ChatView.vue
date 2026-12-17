@@ -7297,12 +7297,20 @@ const safetySettledTokens = ref(new Set());
 // numbers never shuffle: a typed "confirm 1 and 3" binds to the tokens THIS screen
 // numbered (approval_tokens), and a resync merges cards in whatever order the store
 // returned them.
+// Cards the Approval Board answered (server record, last hour): { token, verdict, by, tool, card, at }.
+// A card answered there is never live here, whatever the verdict: its buttons are gone while the
+// answered line is drawn (an approved action may still be running).
+const boardAnswered = ref([]);
+const boardAnsweredTokens = computed(() => new Set(boardAnswered.value.map((r) => r.token)));
 const shownPendingActions = computed(() =>
 	// Ordered by the shared, unit-tested comparator (sortPendingCards): stable
 	// numbers for a typed "confirm N". See lib/sortPendingCards.js.
 	sortPendingCards(
 		pendingActions.value.filter(
-			(pa) => pa.conversation === currentId.value && !safetySettledTokens.value.has(pa.token)
+			(pa) =>
+				pa.conversation === currentId.value &&
+				!safetySettledTokens.value.has(pa.token) &&
+				!boardAnsweredTokens.value.has(pa.token)
 		)
 	)
 );
@@ -8649,9 +8657,7 @@ function finishApproveRuns(conversation) {
 			: { ...r, state: "done", at: Date.now() };
 	});
 }
-// Cards the Approval Board answered (server record, last hour): { token, verdict, by, at }.
 // `at` is fixed when the card is first seen so the relative time does not drift on each poll.
-const boardAnswered = ref([]);
 const shownBoardAnswered = computed(() =>
 	boardAnswered.value.filter((r) => r.conversation === currentId.value)
 );
@@ -8663,6 +8669,8 @@ function applyBoardAnswered(conversation, rows) {
 			token: r.token,
 			verdict: r.verdict === "rejected" ? "rejected" : "approved",
 			by: r.by || "",
+			tool: r.tool || "",
+			card: r.card || null,
 			conversation,
 			at: (seen.get(r.token) || {}).at || Date.now() - (Number(r.age_s) || 0) * 1000,
 		}));
@@ -8671,11 +8679,16 @@ function applyBoardAnswered(conversation, rows) {
 		...mine,
 	];
 }
+// "Send email, by Priya Accounts": the action's fixed title, then who answered.
+function boardSubOf(rec) {
+	const title = approvalViewOf(rec.card, { tool: rec.tool }).title;
+	return rec.by ? `${title}, by ${rec.by}` : title;
+}
 function boardAnsweredProps(rec) {
 	return {
 		state: "board",
 		title: "Answered on the Approval Board",
-		sub: rec.by ? `By ${rec.by}` : "",
+		sub: boardSubOf(rec),
 		verdict: rec.verdict,
 		at: rec.at,
 		now: pendingNowMs.value,

@@ -2791,9 +2791,26 @@ def _stamp_answered_from(token: str, source: str | None) -> None:
 		frappe.log_error(title="answered_from stamp failed", message=frappe.get_traceback())
 
 
+# The card fields its fixed title words are built from (the client's approvalViewOf): never
+# the agent's own text.
+_TITLE_FIELDS = ("kind", "doctype", "verb", "count", "action", "host")
+
+
+def _title_fields(card) -> dict:
+	"""Only the structural fields of a stored card that name its action ("Send email",
+	"Delete Sales Invoice"); {} when the card is missing or unreadable."""
+	try:
+		data = frappe.parse_json(card) if isinstance(card, str) else card
+	except Exception:
+		return {}
+	if not isinstance(data, dict):
+		return {}
+	return {k: data[k] for k in _TITLE_FIELDS if isinstance(data.get(k), str | int) and data.get(k) != ""}
+
+
 def _board_answered(conversation: str, owner: str) -> list[dict]:
 	"""The cards of ``conversation`` the Approval Board answered in the last hour, newest first:
-	``{token, verdict, by, age_s}``. ``verdict`` is ``approved`` (it ran, or is running, or
+	``{token, verdict, by, tool, card, age_s}`` (``tool`` and ``card`` name the action). ``verdict`` is ``approved`` (it ran, or is running, or
 	failed after the approval) or ``rejected``; ``by`` is the decider's full name ("" when the
 	user has none; an e-mail address is never sent). Only ``owner``'s own cards. A legacy
 	(Redis) token leaves no row, so it has no record here."""
@@ -2804,7 +2821,7 @@ def _board_answered(conversation: str, owner: str) -> list[dict]:
 		frappe.qb.from_(pa)
 		.left_join(user)
 		.on(user.name == pa.decided_by)
-		.select(pa.name, pa.status, pa.decided_at, user.full_name)
+		.select(pa.name, pa.status, pa.decided_at, pa.tool, pa.card, user.full_name)
 		.where(
 			(pa.owner_user == owner)
 			& (pa.conversation == conversation)
@@ -2822,6 +2839,8 @@ def _board_answered(conversation: str, owner: str) -> list[dict]:
 			"token": r.name,
 			"verdict": "rejected" if r.status == "Discarded" else "approved",
 			"by": r.full_name or "",
+			"tool": r.tool or "",
+			"card": _title_fields(r.card),
 			"age_s": max(0, int((now - frappe.utils.get_datetime(r.decided_at)).total_seconds())),
 		}
 		for r in rows
