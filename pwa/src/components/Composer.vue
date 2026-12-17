@@ -4,6 +4,7 @@ import { agentName } from "@/branding";
 import AutoModeToggle from "./AutoModeToggle.vue";
 import { autoModeView } from "../lib/autoMode";
 import { enterSends } from "../lib/composerEnter";
+import { haptic } from "../lib/haptics";
 
 // Attachments + dictation + send/stop. Split out of ChatView so the thread
 // screen stays about the thread.
@@ -71,6 +72,11 @@ function onKeydown(e) {
 		e.preventDefault();
 		if (canSend.value) emit("send");
 	}
+}
+
+function tapSend() {
+	haptic("tap");
+	emit("send");
 }
 
 function pick(e) {
@@ -240,7 +246,7 @@ defineExpose({ reset, focusEnd });
 				class="jv-send"
 				aria-label="Send"
 				:disabled="!canSend || props.disabled"
-				@click="emit('send')"
+				@click="tapSend"
 			>
 				<svg
 					viewBox="0 0 24 24"
