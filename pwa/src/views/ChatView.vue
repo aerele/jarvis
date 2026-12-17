@@ -2782,7 +2782,8 @@ onUnmounted(() => {
 	min-width: 0;
 }
 .jv-head-title {
-	font-size: 14.5px;
+	font-size: 16px;
+	line-height: 22px;
 	font-weight: 600;
 	color: var(--ink9);
 	overflow: hidden;
@@ -2790,7 +2791,8 @@ onUnmounted(() => {
 	white-space: nowrap;
 }
 .jv-head-sub {
-	font-size: 11.5px;
+	font-size: 13px;
+	line-height: 18px;
 	color: var(--ink5);
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -2800,8 +2802,8 @@ onUnmounted(() => {
 .jv-thread {
 	display: flex;
 	flex-direction: column;
-	gap: 14px;
-	padding: 16px 14px 12px;
+	gap: 16px;
+	padding: 16px 16px 12px;
 }
 .jv-msg-user {
 	display: flex;
@@ -2812,18 +2814,22 @@ onUnmounted(() => {
    it is plain body copy, and a saturated block beside it fights for attention
    it doesn't need. Same treatment as the native app. */
 .jv-bubble-user {
-	max-width: 82%;
-	padding: 10px 13px;
-	border-radius: 16px 16px 5px 16px;
+	max-width: 85%;
+	padding: 10px 14px;
+	border-radius: 16px 16px 4px 16px;
 	background: var(--accent-bg);
-	color: var(--ink8);
-	font-size: 13.5px;
-	line-height: 1.45;
+	color: var(--ink9);
+	font-size: 16px;
+	line-height: 24px;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
 .jv-msg-agent {
 	min-width: 0;
+}
+/* With the tab bar under the composer, the floating Stop button sits above both. */
+:global(.jv-app:has(.jv-tabs)) .jv-readstop {
+	bottom: calc(160px + env(safe-area-inset-bottom));
 }
 .jv-readstop {
 	position: fixed;
@@ -2959,10 +2965,11 @@ onUnmounted(() => {
 	color: var(--ink4);
 }
 
+/* Replies read at phone body size: 16/24, primary ink. */
 .jv-md {
-	font-size: 14px;
-	line-height: 1.6;
-	color: var(--ink7);
+	font-size: 16px;
+	line-height: 24px;
+	color: var(--ink9);
 	overflow-wrap: anywhere;
 }
 
@@ -3015,7 +3022,7 @@ onUnmounted(() => {
 	color: var(--ink4);
 }
 .jv-md :deep(p) {
-	margin: 0 0 8px;
+	margin: 0 0 12px;
 }
 .jv-md :deep(p:last-child) {
 	margin-bottom: 0;
@@ -3029,16 +3036,16 @@ onUnmounted(() => {
 	line-height: 1.3;
 }
 .jv-md :deep(h1) {
-	font-size: 19px;
+	font-size: 20px;
 }
 .jv-md :deep(h2) {
-	font-size: 16.5px;
+	font-size: 18px;
 }
 .jv-md :deep(h3) {
-	font-size: 15px;
+	font-size: 16px;
 }
 .jv-md :deep(strong) {
-	color: var(--ink8);
+	color: var(--ink9);
 	font-weight: 600;
 }
 .jv-md :deep(a) {
@@ -3064,10 +3071,10 @@ onUnmounted(() => {
 	border: 1px solid var(--border);
 	border-radius: 8px;
 	background: var(--card2);
-	font-size: 12.5px;
+	font-size: 14px;
 }
 .jv-md :deep(code) {
-	font-size: 12.5px;
+	font-size: 14px;
 	background: var(--card2);
 	padding: 1px 5px;
 	border-radius: 5px;
@@ -3078,7 +3085,7 @@ onUnmounted(() => {
 }
 .jv-md :deep(table) {
 	border-collapse: collapse;
-	font-size: 12.5px;
+	font-size: 14px;
 	white-space: nowrap;
 }
 .jv-md :deep(th),
