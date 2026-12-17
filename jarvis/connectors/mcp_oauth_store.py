@@ -346,27 +346,60 @@ def delete_token(connector: str, user: str) -> bool:
 	return True
 
 
+#: What :func:`save_refreshed_token` did with a refreshed token.
+SAVED, CHANGED, GONE = "saved", "changed", "gone"
+_UNCHANGED = "unchanged"
+
+
+def save_refreshed_token(connector: str, user: str, token_set, resource: str, loaded_modified) -> str:
+	"""Save a refresh's tokens only if nobody saved the row since it was read at
+	``loaded_modified``. Returns :data:`SAVED`, :data:`CHANGED` (another request
+	saved or is saving a newer token: keep theirs) or :data:`GONE` (the user
+	disconnected meanwhile: do not bring the sign-in back).
+
+	Checked under the row lock first, because ``doc.save`` on an old copy raises a
+	TimestampMismatchError whose message Frappe would also show to the user."""
+	name = token_name(connector, user)
+	state = _state_under_lock(name, loaded_modified)
+	if state != _UNCHANGED:
+		return state
+	save_token(connector, user, token_set, resource)
+	return SAVED
+
+
 def delete_token_if_unchanged(connector: str, user: str, loaded_modified) -> bool:
 	"""Drop ``(connector, user)``'s tokens only if nobody saved them since they were
 	read at ``loaded_modified``. Two refreshes racing on one rotating refresh token:
-	the loser is told ``invalid_grant`` and must not delete what the winner saved.
-
-	A locking read, because a plain one sees this transaction's old snapshot and
-	would delete the winner's token once it commits. It does not wait: the winner
-	holds the lock until its whole request ends, and a held lock already means
-	someone is saving a newer token."""
+	the loser is told ``invalid_grant`` and must not delete what the winner saved."""
 	import frappe
-	from frappe.utils import get_datetime
 
 	name = token_name(connector, user)
-	try:
-		current = frappe.db.get_value(TOKEN_DT, name, "modified", for_update=True, wait=False)
-	except frappe.QueryTimeoutError:
-		return False
-	if current is None or get_datetime(current) != get_datetime(loaded_modified):
+	if _state_under_lock(name, loaded_modified) != _UNCHANGED:
 		return False
 	frappe.delete_doc(TOKEN_DT, name, ignore_permissions=True, force=True, delete_permanently=True)
 	return True
+
+
+def _state_under_lock(name: str, loaded_modified) -> str:
+	"""Lock the token row and say whether it is still as read at ``loaded_modified``
+	(:data:`_UNCHANGED`), was saved since (:data:`CHANGED`) or is gone (:data:`GONE`).
+
+	A locking read, because a plain one sees this transaction's old snapshot. It
+	does not wait: the other writer holds the lock until its whole request ends,
+	and a held lock already means someone is saving a newer token. Without a wait
+	there is no deadlock to catch either."""
+	import frappe
+	from frappe.utils import get_datetime
+
+	try:
+		current = frappe.db.get_value(TOKEN_DT, name, "modified", for_update=True, wait=False)
+	except frappe.QueryTimeoutError:
+		return CHANGED
+	if current is None:
+		return GONE
+	if get_datetime(current) != get_datetime(loaded_modified):
+		return CHANGED
+	return _UNCHANGED
 
 
 def purge_connector(connector: str) -> None:

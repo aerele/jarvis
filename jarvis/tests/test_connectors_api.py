@@ -1993,6 +1993,57 @@ class TestRevokedSignInIsDropped(_McpOauthTestCase):
 			broker._credential(self._reload_doc(name))
 		self.assertTrue(self._has_token(name))
 
+	def test_a_refresh_saved_first_elsewhere_keeps_theirs_and_this_call_works(self):
+		# A non-rotating vendor (Google): two calls refresh the same token at once.
+		# The second must not fail the call or overwrite the first one's token.
+		name = self._signed_in(
+			"refresh-twice", refresh_token="old", expires_at=add_to_date(now_datetime(), seconds=30)
+		)
+		row = f"{name}-{PLAIN_A}"
+
+		def _other_request_saves_first(*args, **kwargs):
+			frappe.db.set_value(TOKEN_DT, row, "token_type", "Theirs")  # bumps modified
+			return mcp_oauth.TokenSet("mine", None, 3600, None, "Bearer")
+
+		with patch.object(oauth.mcp_oauth, "refresh", side_effect=_other_request_saves_first):
+			self.assertEqual(broker._credential(self._reload_doc(name)), "mine")
+		self.assertEqual(frappe.db.get_value(TOKEN_DT, row, "token_type"), "Theirs")
+		self.assertFalse(frappe.message_log)
+
+	def test_a_refresh_after_disconnect_does_not_sign_back_in(self):
+		name = self._signed_in(
+			"refresh-then-gone", refresh_token="old", expires_at=add_to_date(now_datetime(), seconds=30)
+		)
+
+		def _disconnected_meanwhile(*args, **kwargs):
+			mcp_oauth_store.delete_token(name, PLAIN_A)
+			return mcp_oauth.TokenSet("mine", None, 3600, None, "Bearer")
+
+		with (
+			patch.object(oauth.mcp_oauth, "refresh", side_effect=_disconnected_meanwhile),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._credential(self._reload_doc(name))
+		self.assertFalse(self._has_token(name))
+
+	@timeout(5, "A locked token row must not be waited on")
+	def test_a_refresh_while_another_saves_does_not_wait(self):
+		name = self._signed_in(
+			"refresh-locked", refresh_token="old", expires_at=add_to_date(now_datetime(), seconds=30)
+		)
+		token = mcp_oauth_store.load_token(name, PLAIN_A)
+		with self.primary_connection():
+			frappe.db.get_value(TOKEN_DT, token.name, "modified", for_update=True)
+		try:
+			with self.secondary_connection():
+				state = mcp_oauth_store.save_refreshed_token(
+					name, PLAIN_A, mcp_oauth.TokenSet("mine", None, 3600, None, None), "", token.modified
+				)
+			self.assertEqual(state, mcp_oauth_store.CHANGED)
+		finally:
+			with self.primary_connection():
+				frappe.db.rollback()
+
 	def test_a_temporary_refresh_failure_keeps_the_token(self):
 		name = self._signed_in(
 			"flaky-refresh", refresh_token="old", expires_at=add_to_date(now_datetime(), seconds=30)
