@@ -356,10 +356,10 @@
 									From {{ row.requester_name }}
 								</div>
 								<div class="mt-1 flex items-center gap-2">
-									<!-- source: Chat blue / File Box gray (NULL = File Box) -->
+									<!-- source: Chat and File Box both gray (NULL = File Box) -->
 									<Badge
 										variant="subtle"
-										:theme="sourceOf(row) === 'Chat' ? 'blue' : 'gray'"
+										theme="gray"
 										:label="sourceOf(row)"
 									/>
 									<Badge variant="subtle" theme="gray" :label="docType(row)" />
@@ -1019,7 +1019,7 @@ const {
 // "Answered" = a chat ask the user resolved IN CHAT (chat_asks.resolve_on_
 // user_message) — filterable for audit; the sidebar badge stays Pending-only.
 const STATUS_THEME = {
-	Pending: "orange",
+	Pending: "gray",
 	Approved: "green",
 	Rejected: "red",
 	Answered: "blue",
@@ -1107,7 +1107,7 @@ const KIND_LABEL = {
 	chat: "Chat action",
 	wiki: "Wiki note",
 };
-const KIND_THEME = { held: "gray", sheet: "gray", chat: "blue", wiki: "gray" };
+const KIND_THEME = { held: "gray", sheet: "gray", chat: "gray", wiki: "gray" };
 const actionsOpen = ref(true);
 const isPending = computed(() => (filters.status || "Pending") === "Pending");
 // Pending view only; search narrows the rows (and their type counts), then the type

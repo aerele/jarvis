@@ -214,13 +214,13 @@ describe("the non-draft branch of each chat draws the card and its Confirm", () 
 		const view = read("../views/ChatView.vue");
 		const at = view.indexOf('<div v-if="isToolDraftItem(pa)" class="jv-tool-draft">');
 		expect(at).toBeGreaterThan(0);
-		const branch = view.slice(view.indexOf('<div v-else class="jv-action jv-pending">', at));
+		const branch = view.slice(view.indexOf("<ApprovalCard\n\t\t\t\t\t\t\tv-else", at));
 		const end = branch.indexOf("</template>\n\t\t\t\t\t<!-- The stack's hint");
 		expect(end).toBeGreaterThan(0);
 		const body = branch.slice(0, end);
 		expect(body).toMatch(/<PendingCard\s+v-if="pendingCardOf\(pa\)"/);
-		expect(body).toContain('@click="confirmPending(pa)"');
-		expect(body).toContain("✓ Confirm");
+		expect(body).toContain('@confirm="confirmPending(pa)"');
+		expect(body).not.toContain("✓ Confirm");
 	});
 
 	it("phone: the decision sheet mounts PendingCard and an approve button for these kinds", () => {

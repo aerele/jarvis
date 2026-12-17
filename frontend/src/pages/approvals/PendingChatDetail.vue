@@ -49,15 +49,15 @@
 					<template v-if="canAct">
 						<Button
 							variant="solid"
-							label="Confirm"
+							:theme="view.danger ? 'red' : 'gray'"
+							:label="view.primary"
 							:loading="busy === 'confirm'"
 							:disabled="busy !== null"
 							@click="decide('confirm')"
 						/>
 						<Button
 							variant="ghost"
-							theme="red"
-							label="Discard"
+							:label="view.ghost || 'Cancel'"
 							:loading="busy === 'discard'"
 							:disabled="busy !== null"
 							@click="decide('discard')"
@@ -87,6 +87,7 @@
 // board adds no decide path of its own: Confirm / Discard call confirm_tool /
 // dismiss_tool exactly as the chat does, so the server re-checks everything and
 // the chat continues after a Confirm. The words live in lib/chatCardActions.
+import { approvalViewOf } from "@/lib/approvalCardView";
 import { ref, computed, onMounted, onBeforeUnmount } from "vue";
 import { useRouter } from "vue-router";
 import { Button, toast } from "frappe-ui";
@@ -128,6 +129,9 @@ const card = computed(() => {
 		? c
 		: null;
 });
+const view = computed(() =>
+	approvalViewOf(card.value, { tool: rec.value?.tool, summary: rec.value?.summary })
+);
 const canAct = computed(() => rec.value?.can_act && rec.value?.pending_card_safe === true);
 const closedText = computed(() => chatStatusLine(rec.value));
 // A fenced read can turn a durable Pending row into a terminal safety receipt.

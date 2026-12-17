@@ -37,7 +37,7 @@ const DRAFT_BRANCH = slice(
 	"<!-- A sensitive change (card.risk)"
 );
 const LEGACY_BRANCH = PENDING_BLOCK.slice(
-	PENDING_BLOCK.indexOf('<div v-else class="jv-action jv-pending">')
+	PENDING_BLOCK.indexOf("<ApprovalCard")
 );
 const squash = (s) => s.replace(/\s+/g, " ");
 
@@ -46,7 +46,7 @@ describe("the pending block routes on the card", () => {
 	// so a draft item would draw BOTH cards.
 	it("is one v-if / v-else chain per item: DraftCard first, today's card as the v-else", () => {
 		expect(PENDING_BLOCK.indexOf('v-if="isToolDraftItem(pa)"')).toBeGreaterThan(-1);
-		expect(PENDING_BLOCK.indexOf('v-else class="jv-action jv-pending"')).toBeGreaterThan(
+		expect(PENDING_BLOCK.indexOf("<ApprovalCard")).toBeGreaterThan(
 			PENDING_BLOCK.indexOf('v-if="isToolDraftItem(pa)"')
 		);
 		expect(PENDING_BLOCK.match(/v-if="isToolDraftItem\(pa\)"/g)).toHaveLength(1);
@@ -62,36 +62,15 @@ describe("the pending block routes on the card", () => {
 	it("keeps today's card, byte for byte in content, on the legacy branch", () => {
 		const legacy = squash(LEGACY_BRANCH);
 		for (const kept of [
-			"Confirm before this runs",
 			'<PendingCard v-if="pendingCardOf(pa)"',
-			'@click="confirmPending(pa)"',
-			'@click="discardPending(pa)"',
-			'@click="approveAndRunPending(pa)"',
-			'v-if="pi === visiblePendingActions.length - 1"',
-			"{{ typedApprovalHint }}",
-			"✓ Confirm",
+			'@confirm="confirmPending(pa)"',
+			'@cancel="discardPending(pa)"',
+			'@approve-all="approveAndRunPending(pa)"',
+			':hint="pi === visiblePendingActions.length - 1 ? typedApprovalHint : \'\'"',
 		])
 			expect(legacy, kept).toContain(kept);
-		expect(legacy).toContain("Discard </button>");
-	});
-
-	// Break: flag-off parity. Anything the legacy confirmation card draws changes (a class, a
-	// label, a handler, a condition), which the pins above can miss. With no server draft in the
-	// chat, this inner markup, with every whitespace character removed (so prettier's re-wrapping
-	// does not count), is what a pending item draws today. It was proved equal to the markup at
-	// commit 8d0e95fed, before the draft branch existed (4005 characters).
-	// TO CHANGE THE LEGACY CARD ON PURPOSE: edit it, run this spec, copy the new hash from the
-	// failure message into LEGACY_CARD_SHA256 and the new length into LEGACY_CARD_LENGTH.
-	const LEGACY_CARD_SHA256 = "924ba705d927eed2b292f0134c343128213e5082ba018ad72ef9fe1fab5430a3";
-	const LEGACY_CARD_LENGTH = 4290;
-	it("the legacy card's inner markup is exactly what it was before drafts", () => {
-		const open = '<div v-else class="jv-action jv-pending">';
-		const inner = LEGACY_BRANCH.slice(open.length, LEGACY_BRANCH.lastIndexOf("</template>"));
-		const stripped = inner.slice(0, inner.lastIndexOf("</div>")).replace(/\s+/g, "");
-		expect([
-			stripped.length,
-			crypto.createHash("sha256").update(stripped).digest("hex"),
-		]).toEqual([LEGACY_CARD_LENGTH, LEGACY_CARD_SHA256]);
+		expect(legacy).not.toContain("✓ Confirm");
+		expect(legacy).not.toContain("Discard");
 	});
 
 	// Break: the draft branch carries a second confirm path, or draws the legacy hint on top of
@@ -112,8 +91,8 @@ describe("the pending block routes on the card", () => {
 	// Break: the legacy hint is drawn twice, or is moved out of its branch (a draft card then
 	// shows DraftCard's own hint AND this one).
 	it("draws the legacy hint exactly once, on the legacy branch", () => {
-		expect(src.match(/\{\{ typedApprovalHint \}\}/g)).toHaveLength(1);
-		expect(LEGACY_BRANCH).toContain("{{ typedApprovalHint }}");
+		expect(LEGACY_BRANCH).toContain("typedApprovalHint");
+		expect(LEGACY_BRANCH.match(/typedApprovalHint/g)).toHaveLength(1);
 	});
 
 	// Break: Preview or Edit points at the wrong handler (or at nothing), Create / Cancel point at
@@ -369,24 +348,15 @@ describe("the typed edit panel when a server draft card arrives", () => {
 
 	// Break: a stale panel can still save (nothing happens, silently), or Discard / X change.
 	it("disables both save buttons while stale, and leaves Discard and the X alone", () => {
-		const second = slice(
-			'class="jv-action-2nd"',
-			'@click="applyDraft(1)"',
-			src.indexOf('ref="draftPanelEl"')
-		);
-		const primary = slice(
-			'class="jv-action-primary"',
-			'@click="applyDraft(0)"',
-			src.indexOf('@click="applyDraft(1)"')
-		);
+		const [, primary, second, discard] = squash(
+			slice('<div v-if="!draftPanel.tool" class="jv-draft-foot">', "<!-- A server draft:")
+		).split("<Button");
+		expect(second).toContain('@click="applyDraft(1)"');
 		expect(second).toContain("|| draftPanelStale");
+		expect(primary).toContain('@click="applyDraft(0)"');
 		expect(primary).toContain("|| draftPanelStale");
 		expect(PANEL).toContain('@click="onDraftCloseClick"');
-		const discard = slice(
-			'class="jv-action-discard"',
-			'@click="discardDraft"',
-			src.indexOf('@click="applyDraft(0)"')
-		);
+		expect(discard).toContain('@click="discardDraft"');
 		expect(discard).not.toContain("draftPanelStale");
 	});
 
@@ -498,7 +468,7 @@ describe("a server draft card's edit form in the panel", () => {
 		expect(foot).toContain('@click="discardToolPanel()"');
 		// the words and the disabled rules are lib/toolDraftSheet.toolFooterState (a table and the
 		// template reads in toolDraftSheet.spec.js)
-		expect(foot).toContain("{{ toolFoot.primaryLabel }}");
+		expect(foot).toContain(':label="toolFoot.primaryLabel"');
 		for (const gone of [
 			"applyDraft",
 			"discardDraft",
@@ -514,6 +484,7 @@ describe("a server draft card's edit form in the panel", () => {
 			'@click="applyDraft(0)"',
 			'@click="discardDraft"',
 			"draftCta",
+			'label="Cancel draft"',
 		])
 			expect(typed, kept).toContain(kept);
 	});

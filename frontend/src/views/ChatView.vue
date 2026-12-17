@@ -869,26 +869,11 @@
 										class="jv-action jv-summary"
 									>
 										<div class="jv-action-head">
-											<svg
-												width="15"
-												height="15"
-												viewBox="0 0 24 24"
-												fill="none"
-												stroke="var(--cta)"
-												stroke-width="1.8"
-												stroke-linecap="round"
-												stroke-linejoin="round"
-											>
-												<path
-													d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"
-												/>
-												<path d="M14 2v6h6" />
-											</svg>
 											<span class="jv-action-title">
 												{{
 													activeAction.verb === "update"
 														? "Update"
-														: "Create"
+														: "New"
 												}}
 												{{ activeAction.doctype
 												}}<template
@@ -900,6 +885,7 @@
 													· {{ summaryState.model.docName }}</template
 												>
 											</span>
+											<Badge theme="gray" variant="subtle" label="Draft" />
 										</div>
 
 										<div v-if="summaryState.view" class="jv-summary-body">
@@ -1069,21 +1055,27 @@
 											{{ activeParkedNote }}
 										</div>
 										<div v-else-if="summaryState.error" class="jv-action-foot">
-											<button
-												class="jv-action-2nd"
+											<Button
+												variant="ghost"
+												label="Cancel"
 												:disabled="
 													(cardModel && cardModel.applying) ||
 													cancellingDraft
 												"
 												@click="cancelDraft"
-											>
-												Cancel
-											</button>
+											/>
 										</div>
 										<template v-else>
 											<div class="jv-action-foot">
-												<button
-													class="jv-action-primary"
+												<Button
+													variant="solid"
+													:label="
+														cardModel && cardModel.applying
+															? 'Saving...'
+															: activeAction.verb === 'update'
+															? 'Update'
+															: 'Create'
+													"
 													:disabled="
 														!cardModel ||
 														cardModel.applying ||
@@ -1096,24 +1088,10 @@
 															: ''
 													"
 													@click="confirmSummary"
-												>
-													{{
-														cardModel && cardModel.applying
-															? "Saving..."
-															: activeAction.verb === "update"
-															? "Confirm update"
-															: "Confirm create"
-													}}
-												</button>
-												<button
-													class="jv-action-2nd"
-													:disabled="!summaryState.model"
-													@click="previewSummary"
-												>
-													Preview
-												</button>
-												<button
-													class="jv-action-2nd"
+												/>
+												<Button
+													variant="subtle"
+													label="Review"
 													:disabled="!summaryState.model"
 													@click="
 														openDraftPanel({
@@ -1121,19 +1099,16 @@
 															...activeAction,
 														})
 													"
-												>
-													Edit
-												</button>
-												<button
-													class="jv-action-2nd"
+												/>
+												<Button
+													variant="ghost"
+													label="Cancel"
 													:disabled="
 														(cardModel && cardModel.applying) ||
 														cancellingDraft
 													"
 													@click="cancelDraft"
-												>
-													Cancel
-												</button>
+												/>
 											</div>
 											<div class="jv-summary-hint">
 												Want a change? just tell me, e.g. "make Widget A
@@ -1903,34 +1878,26 @@
 								/>
 							</div>
 						</SafetyConfirm>
-						<div v-else class="jv-action jv-pending">
-							<div class="jv-action-head">
-								<svg
-									width="16"
-									height="16"
-									viewBox="0 0 24 24"
-									fill="none"
-									stroke="var(--amber)"
-									stroke-width="1.8"
-									stroke-linecap="round"
-									stroke-linejoin="round"
-								>
-									<path
-										d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"
-									/>
-									<path d="M12 9v4M12 17h.01" />
-								</svg>
-								<span class="jv-action-title">{{
-									pendingCardOf(pa)?.kind === "pay_approval"
-										? "Payment waiting"
-										: ["login_request", "login_consent"].includes(
-													pendingCardOf(pa)?.kind
-											  )
-											? "Sign in needed"
-											: "Confirm before this runs"
-								}}</span>
+						<ApprovalCard
+							v-else
+							:view="approvalViewOf(pendingCardOf(pa), { tool: pa.tool, summary: pendingSummaryOf(pa) })"
+							:busy="!!pa.busy"
+							:busy-kind="approveRunBusyToken === pa.token ? 'approveAll' : 'confirm'"
+							:disabled="pa.busy || convStreaming || pendingExpiredOf(pa)"
+							:reason="convStreaming ? 'Waiting for the current reply to finish' : ''"
+							:hint="pi === visiblePendingActions.length - 1 ? typedApprovalHint : ''"
+							:body-only="
+								['login_request', 'login_consent', 'pay_approval'].includes(
+									pendingCardOf(pa)?.kind
+								)
+							"
+							@confirm="confirmPending(pa)"
+							@approve-all="approveAndRunPending(pa)"
+							@cancel="discardPending(pa)"
+						>
+							<template #meta>
 								<!-- Parked before the user's latest message: a bare "yes"/"no"
-							     no longer binds it, only its number or its buttons. -->
+								     no longer binds it, only its number or its buttons. -->
 								<span v-if="!isRecentCard(pa)" class="jv-pending-earlier"
 									>Earlier</span
 								>
@@ -1939,159 +1906,61 @@
 									pendingAgeOf(pa)
 								}}</span>
 								<!-- The number is what a typed "confirm 1 and 3" selects by, so it
-							     only appears when there is actually a choice to make. -->
+								     only appears when there is actually a choice to make. -->
 								<span
 									v-if="visiblePendingActions.length > 1"
 									class="jv-pending-num"
 								>
 									{{ pi + 1 }} of {{ visiblePendingActions.length }}
 								</span>
+							</template>
+							<div v-if="pendingSummaryOf(pa) && !pendingCardOf(pa)" class="jv-pending-summary">
+								{{ pendingSummaryOf(pa) }}
 							</div>
-							<div class="jv-pending-body">
-								<div v-if="pendingSummaryOf(pa)" class="jv-pending-summary">
-									{{ pendingSummaryOf(pa) }}
-								</div>
-								<div v-if="pendingExpiredOf(pa)" class="jv-pending-expired">
-									This confirmation expired. Tell me the action again to retry
-									it.
-								</div>
+							<div v-if="pendingExpiredOf(pa)" class="jv-pending-expired">
+								This confirmation expired. Tell me the action again to retry it.
+							</div>
+							<template v-else>
+								<!-- F9: the server-built "what will change" card (raw preview behind Details) -->
+								<PendingCard
+									v-if="pendingCardOf(pa)"
+									:card="pendingCardOf(pa)"
+									:details="pendingDetailsOf(pa)"
+									:item-id="pa.token"
+									@dismiss="discardPending(pa)"
+								/>
 								<template v-else>
-									<!-- F9: the server-built "what will change" card (raw preview behind Details) -->
-									<PendingCard
-										v-if="pendingCardOf(pa)"
-										:card="pendingCardOf(pa)"
-										:details="pendingDetailsOf(pa)"
-										:item-id="pa.token"
-										@dismiss="discardPending(pa)"
-									/>
-									<template v-else>
-										<div v-if="pendingNoteOf(pa)" class="jv-pending-note">
-											{{ pendingNoteOf(pa) }}
-										</div>
-										<ul v-if="pendingBatchOf(pa)" class="jv-pending-batch">
-											<li
-												v-for="(a, i) in pendingBatchOf(pa).actions"
-												:key="'a' + i"
-											>
-												Create <b>{{ a.doctype }}</b> "{{ a.name }}"
-											</li>
-										</ul>
-										<!-- Raw dry-run JSON belongs BEHIND an expander, exactly as
-									     PendingCard puts it behind its own "Details". This branch
-									     is the fallback for when the server built no structured
-									     card, and it used to dump the JSON straight into the card
-									     body - so a confirmation whose preview did not summarise
-									     landed as a wall of JSON above the Confirm button. Same
-									     information, same click to reach it, no dump. -->
-										<details
-											v-else-if="pendingPreviewOf(pa)"
-											class="jv-pending-details"
+									<div v-if="pendingNoteOf(pa)" class="jv-pending-note">
+										{{ pendingNoteOf(pa) }}
+									</div>
+									<ul v-if="pendingBatchOf(pa)" class="jv-pending-batch">
+										<li
+											v-for="(a, i) in pendingBatchOf(pa).actions"
+											:key="'a' + i"
 										>
-											<summary>Details</summary>
-											<pre class="jv-pending-preview">{{
-												pendingPreviewOf(pa)
-											}}</pre>
-										</details>
-									</template>
+											Create <b>{{ a.doctype }}</b> "{{ a.name }}"
+										</li>
+									</ul>
+									<!-- Raw dry-run JSON stays BEHIND an expander, as in PendingCard's own
+									     "Details": a confirmation whose preview did not summarise must not
+									     land as a wall of JSON above the button. -->
+									<details
+										v-else-if="pendingPreviewOf(pa)"
+										class="jv-pending-details"
+									>
+										<summary>Details</summary>
+										<pre class="jv-pending-preview">{{ pendingPreviewOf(pa) }}</pre>
+									</details>
 								</template>
-							</div>
-							<div v-if="pa.error" style="margin: 0 14px 10px">
+							</template>
+							<div v-if="pa.error" style="margin: 8px 0">
 								<ActionError
 									:error="pa.error"
 									:can-report="!!supportOn"
 									@report="openActionErrorSupport"
 								/>
 							</div>
-							<!-- What the amber button covers, as text: a title is invisible on
-						     touch and to anyone who does not hover. -->
-							<p
-								v-if="pendingCardOf(pa)?.approve_run"
-								:id="'jv-runnote-' + pa.token"
-								class="jv-action-runnote"
-							>
-								Approve &amp; run runs the rest of this request without asking.
-								Delete, cancel and amend still ask.
-							</p>
-							<div
-								v-if="
-									!['login_request', 'login_consent', 'pay_approval'].includes(
-										pendingCardOf(pa)?.kind
-									)
-								"
-								class="jv-action-foot"
-							>
-								<template v-if="pendingCardOf(pa)?.approve_run">
-									<!-- Step-by-step stays THIS card's plain confirm - the
-								     low-friction default, first in tab order, so a plain
-								     click/Enter takes the safe per-card path (D-TRIGGER). -->
-									<button
-										class="jv-action-primary"
-										:disabled="
-											pa.busy || convStreaming || pendingExpiredOf(pa)
-										"
-										:title="
-											convStreaming
-												? 'Waiting for the current reply to finish'
-												: ''
-										"
-										@click="confirmPending(pa)"
-									>
-										<span v-if="pa.busy && approveRunBusyToken !== pa.token"
-											>Confirming…</span
-										><span v-else>Step-by-step</span>
-									</button>
-									<!-- Approve & run opens an open-ended run (D-RUN): the
-								     deliberate choice, so it gets its own noticeable-but-not-
-								     alarming amber affordance, never the primary/first slot. -->
-									<button
-										class="jv-action-runall"
-										:disabled="
-											pa.busy || convStreaming || pendingExpiredOf(pa)
-										"
-										:aria-describedby="'jv-runnote-' + pa.token"
-										:title="
-											convStreaming
-												? 'Waiting for the current reply to finish'
-												: ''
-										"
-										@click="approveAndRunPending(pa)"
-									>
-										<span v-if="pa.busy && approveRunBusyToken === pa.token"
-											>Running…</span
-										><span v-else>▶ Approve &amp; run</span>
-									</button>
-								</template>
-								<button
-									v-else
-									class="jv-action-primary"
-									:disabled="pa.busy || convStreaming || pendingExpiredOf(pa)"
-									:title="
-										convStreaming
-											? 'Waiting for the current reply to finish'
-											: ''
-									"
-									@click="confirmPending(pa)"
-								>
-									<span v-if="pa.busy">Confirming…</span
-									><span v-else>✓ Confirm</span>
-								</button>
-								<!-- Two equal ways to approve. Shown once per stack, on the last
-							     card, so a queue of five does not repeat it five times. -->
-								<span
-									v-if="pi === visiblePendingActions.length - 1"
-									class="jv-action-typehint"
-								>
-									{{ typedApprovalHint }}
-								</span>
-								<button
-									class="jv-action-discard"
-									:disabled="pa.busy"
-									@click="discardPending(pa)"
-								>
-									Discard
-								</button>
-							</div>
-						</div>
+						</ApprovalCard>
 					</template>
 					<!-- The stack's hint, when the last card is a draft card that has no line for it
 					     (editing, working, unreadable, turn running). -->
@@ -3705,53 +3574,48 @@
 						</template>
 					</DraftEditForm>
 					<div v-if="!draftPanel.tool" class="jv-draft-foot">
-						<button
-							v-if="draftPanel.submittable && draftPanel.verb === 'create'"
-							class="jv-action-2nd"
-							:disabled="
-								draftPanel.applying || !!draftPanel.parked || draftPanelStale
-							"
-							@click="applyDraft(1)"
-						>
-							Create &amp; Submit
-						</button>
-						<button
-							class="jv-action-primary"
+						<Button
+							variant="solid"
+							:label="draftPanel.applying ? 'Saving…' : draftCta"
 							:disabled="
 								draftPanel.applying || !!draftPanel.parked || draftPanelStale
 							"
 							@click="applyDraft(0)"
-						>
-							{{ draftPanel.applying ? "Saving…" : draftCta }}
-						</button>
-						<!-- A parked draft already became a confirmation card: Discard would record
+						/>
+						<Button
+							v-if="draftPanel.submittable && draftPanel.verb === 'create'"
+							variant="subtle"
+							label="Create &amp; Submit"
+							:disabled="
+								draftPanel.applying || !!draftPanel.parked || draftPanelStale
+							"
+							@click="applyDraft(1)"
+						/>
+						<!-- A parked draft already became a confirmation card: Cancel draft would record
 						     "nothing was saved" while that card stays confirmable. -->
-						<button
-							class="jv-action-discard"
+						<Button
+							variant="ghost"
+							label="Cancel draft"
 							:disabled="draftPanel.applying || !!draftPanel.parked"
 							@click="discardDraft"
-						>
-							Discard
-						</button>
+						/>
 					</div>
-					<!-- A server draft: Create / Save changes is the tool save, Discard is the card's
+					<!-- A server draft: Create / Save changes is the tool save, Cancel draft is the card's
 					     Cancel. No Create & Submit. -->
 					<div v-else class="jv-draft-foot">
-						<button
-							class="jv-action-primary"
+						<Button
+							variant="solid"
+							:label="toolFoot.primaryLabel"
 							:disabled="toolFoot.primaryDisabled"
 							:title="toolFoot.primaryTitle"
 							@click="saveToolDraft()"
-						>
-							{{ toolFoot.primaryLabel }}
-						</button>
-						<button
-							class="jv-action-discard"
+						/>
+						<Button
+							variant="ghost"
+							label="Cancel draft"
 							:disabled="toolFoot.discardDisabled"
 							@click="discardToolPanel()"
-						>
-							Discard
-						</button>
+						/>
 					</div>
 				</aside>
 			</div>
@@ -3907,7 +3771,7 @@ import {
 	isNavigationFailure,
 	NavigationFailureType,
 } from "vue-router";
-import { Button, Dropdown } from "frappe-ui";
+import { Badge, Button, Dropdown } from "frappe-ui";
 import ContextRing from "@/components/chat/ContextRing.vue";
 import DraftEditForm from "@/components/chat/DraftEditForm.vue";
 import DateControl from "@/components/forms/DateControl.vue";
@@ -4024,6 +3888,8 @@ import NewChatLoader from "@/components/NewChatLoader.vue";
 import { useNewChatWarmup } from "@/composables/useNewChatWarmup";
 import DraftPreview from "@/components/doc/DraftPreview.vue";
 import SafetyConfirm from "@/components/chat/SafetyConfirm.vue";
+import ApprovalCard from "@/components/chat/ApprovalCard.vue";
+import { approvalViewOf } from "@/lib/approvalCardView";
 import DraftReviewPanel from "@/components/chat/DraftReviewPanel.vue";
 import ActionError from "@/components/ActionError.vue";
 import Banner from "@/components/Banner.vue";
@@ -7758,7 +7624,7 @@ async function onDraftCloseClick() {
 const draftCta = computed(() => {
 	const p = draftPanel.value;
 	if (!p) return "";
-	return p.verb === "update" ? `Update ${p.docName || p.doctype}` : `Create ${p.doctype}`;
+	return p.verb === "update" ? "Update" : "Create";
 });
 // Summary-first: the read-only model + view for the current create/update action.
 function blankSummaryState() {
@@ -18083,35 +17949,6 @@ onUnmounted(() => {
 	color: var(--surface);
 	border-color: var(--text);
 }
-/* "Approve & run" (P1, skill approve-and-run): the deliberate, open-ended
-   choice beside the low-friction "Step-by-step" primary. Amber-accented, the
-   same "attention" tone the pending card's own border and F15 legacy note
-   already use elsewhere - noticeable, not alarming (that's reserved for
-   Discard's red). Never first in tab order. */
-.jv-action-runall {
-	display: inline-flex;
-	align-items: center;
-	gap: 7px;
-	font-family: inherit;
-	height: 28px;
-	padding: 0 10px;
-	justify-content: center;
-	font-size: 13px;
-	font-weight: 500;
-	line-height: 1;
-	white-space: nowrap;
-	flex: 0 0 auto;
-	border-radius: 8px;
-	cursor: pointer;
-	background: var(--amber-bg);
-	color: var(--amber);
-	border: 1px solid var(--amber-bd);
-}
-.jv-action-runall:hover {
-	background: var(--amber);
-	color: #fff;
-	border-color: var(--amber);
-}
 .jv-action-2nd {
 	display: inline-flex;
 	align-items: center;
@@ -18209,12 +18046,6 @@ onUnmounted(() => {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-.jv-action-runnote {
-	margin: 0 14px 10px;
-	font-size: 12px;
-	line-height: 1.4;
-	color: var(--text-3);
-}
 .jv-action-discard {
 	margin-left: auto;
 	display: inline-flex;
@@ -18243,11 +18074,6 @@ onUnmounted(() => {
 }
 .jv-action-discard:hover svg {
 	stroke: #fff;
-}
-/* action:pending confirm card (write-safety gate, issue #186): an amber accent
-   marks a write parked awaiting the owner's Confirm click. */
-.jv-pending {
-	border-color: var(--amber);
 }
 /* A server draft card sits in the thread exactly like the confirmation card above: the card's
    own 12px margins give way to the wrapper's 12px top margin (the flex gap supplies the rest),
@@ -18359,9 +18185,6 @@ onUnmounted(() => {
 .jv-badcard-block--older {
 	margin-top: 34px;
 }
-.jv-pending .jv-action-head {
-	border-bottom-color: var(--border);
-}
 .jv-pending-body {
 	padding: 11px 14px;
 	display: flex;
@@ -18431,8 +18254,7 @@ onUnmounted(() => {
 	margin: 2px 0;
 }
 .jv-action-primary:disabled,
-.jv-action-discard:disabled,
-.jv-action-runall:disabled {
+.jv-action-discard:disabled {
 	opacity: 0.55;
 	cursor: default;
 }
@@ -18481,9 +18303,26 @@ onUnmounted(() => {
 }
 
 /* --- summary-first confirmation card (Task 1.3) --- */
+/* The typed draft card wears the DraftCard look: grey header band with the title and a gray Badge,
+   white body, buttons left. */
 .jv-summary {
 	margin-top: 12px;
-	border-color: var(--cta-bd);
+	border-color: var(--border-2);
+	border-radius: 12px;
+	overflow: hidden;
+}
+.jv-summary .jv-action-head {
+	background: color-mix(in srgb, var(--surface-2) 50%, var(--surface));
+	border-bottom-color: var(--border-2);
+}
+.jv-summary .jv-action-title {
+	font-size: 15px;
+}
+.jv-summary .jv-action-foot {
+	border-top: 0;
+	background: transparent;
+	border-radius: 0;
+	padding: 8px 14px 12px;
 }
 .jv-summary-body {
 	padding: 11px 14px;
