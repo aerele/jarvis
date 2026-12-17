@@ -1910,12 +1910,44 @@ class TestScopeGate(_GmailScopeCase):
 		frappe.set_user(PLAIN_A)
 		broker._scope_gate(frappe.get_doc(CONNECTOR, name), "send_message")
 
+	def test_the_schema_of_an_ungranted_action_says_to_sign_in_again(self):
+		# Not "not offered": the model must tell the user that signing in again
+		# and allowing it fixes it.
+		from jarvis.tools.list_connector_actions import list_connector_actions
+
+		name = self._mk_gmail("gmail-schema")
+		frappe.db.set_value(CONNECTOR, name, "enabled", 1, update_modified=False)
+		connectors_api._replace_allowed_actions(
+			name,
+			[
+				{
+					"action": "send_message",
+					"allowed": 1,
+					"read_only": 0,
+					"destructive": 0,
+					"description": "Send mail",
+				}
+			],
+		)
+		self._grant(name, _GMAIL_READ)
+		frappe.set_user(PLAIN_A)
+
+		for connector in ("gmail-schema", None):
+			with self.subTest(connector=connector):
+				listed = list_connector_actions(connector, "send_message")["connectors"]
+				(entry,) = [c for c in listed if c["connector"] == "gmail-schema"]
+				self.assertEqual(entry["actions"], [])
+				self.assertEqual(entry["reason"], "scope_not_granted")
+				self.assertEqual(entry["message"], broker.SCOPE_NOT_GRANTED_MESSAGE)
+
 
 _REVOKED = HttpResult(status=400, headers={}, json={"error": "invalid_grant"}, text="")
 
 
-def _rejected(status: int):
-	return broker.mcp_client.McpError("rejected", kind=broker.mcp_client.ERR_HTTP, code=status)
+def _rejected(status: int, auth_error: str = ""):
+	return broker.mcp_client.McpError(
+		"rejected", kind=broker.mcp_client.ERR_HTTP, code=status, auth_error=auth_error
+	)
 
 
 class TestRevokedSignInIsDropped(_McpOauthTestCase):
@@ -1983,14 +2015,91 @@ class TestRevokedSignInIsDropped(_McpOauthTestCase):
 		self.assertTrue(out["signed_out"])
 		self.assertFalse(self._has_token(name))
 
-	def test_a_401_on_a_call_without_a_refresh_token_drops_it(self):
+	def test_a_401_saying_invalid_token_drops_a_token_with_no_refresh(self):
 		name = self._signed_in("revoked-call")
+		with (
+			patch.object(broker.mcp_client, "run_tool", side_effect=_rejected(401, "invalid_token")),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._execute(self._reload_doc(name), "list_issues", {})
+		self.assertFalse(self._has_token(name))
+
+	def test_a_401_on_an_expired_token_with_no_refresh_drops_it(self):
+		name = self._signed_in("expired-call", expires_at=add_to_date(now_datetime(), seconds=-60))
 		with (
 			patch.object(broker.mcp_client, "run_tool", side_effect=_rejected(401)),
 			self.assertRaises(broker._BrokerError),
 		):
 			broker._execute(self._reload_doc(name), "list_issues", {})
 		self.assertFalse(self._has_token(name))
+
+	def test_a_bare_401_keeps_a_live_token_with_no_refresh(self):
+		# A gateway or WAF 401 says nothing about the token: one call fails, the
+		# sign-in stays.
+		name = self._signed_in("gateway-401", expires_at=add_to_date(now_datetime(), hours=1))
+		with (
+			patch.object(broker.mcp_client, "run_tool", side_effect=_rejected(401)),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._execute(self._reload_doc(name), "list_issues", {})
+		self.assertTrue(self._has_token(name))
+
+	def test_a_401_for_a_token_already_replaced_keeps_the_new_one(self):
+		# The user reconnected while a call with the old token was in flight: the
+		# 401 is for the old token and must not drop the new sign-in.
+		name = self._signed_in("reconnected")
+
+		def _reconnect_then_reject(*args, **kwargs):
+			frappe.delete_doc(TOKEN_DT, f"{name}-{PLAIN_A}", ignore_permissions=True, force=True)
+			self._mk_mcp_token(name, PLAIN_A, access_token="new-token")
+			raise _rejected(401, "invalid_token")
+
+		with (
+			patch.object(broker.mcp_client, "run_tool", side_effect=_reconnect_then_reject),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._execute(self._reload_doc(name), "list_issues", {})
+		token = mcp_oauth_store.load_token(name, PLAIN_A)
+		self.assertEqual(token.get_password("access_token", raise_exception=False), "new-token")
+
+	def test_the_recheck_runs_after_the_slot_is_released(self):
+		name = self._signed_in("slot-free", refresh_token="old")
+		seen = []
+
+		def _recheck(row, sent_token, *, auth_error, total_timeout):
+			# A cap of one only fits when the call's own slot is already released.
+			with broker.ConcurrencyCap(broker._store(), name, limit=1).slot():
+				seen.append(total_timeout)
+
+		with (
+			patch.object(broker.mcp_client, "run_tool", side_effect=_rejected(401)),
+			patch.object(broker.oauth, "recheck_after_rejection", side_effect=_recheck),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._execute(self._reload_doc(name), "list_issues", {})
+		self.assertEqual(len(seen), 1)
+		self.assertLessEqual(seen[0], broker.CALL_CEILING_S)
+
+	def test_a_recheck_with_too_little_time_left_does_not_refresh(self):
+		name = self._signed_in("late-401", refresh_token="old")
+		transport = _ScriptedTransport({})
+		with patch.object(oauth, "MCP_OAUTH_TRANSPORT", transport):
+			oauth.recheck_after_rejection(
+				self._reload_doc(name), "live-token", auth_error="invalid_token", total_timeout=1.0
+			)
+		self.assertEqual(transport.calls, [])
+		self.assertTrue(self._has_token(name))
+
+	def test_a_locked_token_row_is_not_waited_on(self):
+		# The winning refresh holds the row lock until its request ends; the loser
+		# treats a busy row as changed instead of blocking the chat turn.
+		name = self._signed_in("locked-row", refresh_token="old")
+		token = mcp_oauth_store.load_token(name, PLAIN_A)
+		with self.primary_connection():
+			frappe.db.get_value(TOKEN_DT, token.name, "modified", for_update=True)
+		with self.secondary_connection():
+			self.assertFalse(mcp_oauth_store.delete_token_if_unchanged(name, PLAIN_A, token.modified))
+		self.assertTrue(self._has_token(name))
 
 	def test_a_401_whose_refresh_works_keeps_the_new_token(self):
 		name = self._signed_in("early-expiry", refresh_token="old")
