@@ -1711,7 +1711,7 @@ _REAL_USER_TEXT = draft_fills._user_text
 
 class AllDoctypesCase(FrappeTestCase):
 	"""Tests for the fill specs beyond payment terms and price list. The finding
-	lookup (``_find_pattern``, covered by the tests above) is replaced by
+	lookup (``_find_patterns``, covered by the tests above) is replaced by
 	``self.found``, so real findings on the site never collide with test ones."""
 
 	@classmethod
@@ -1733,7 +1733,7 @@ class AllDoctypesCase(FrappeTestCase):
 		frappe.db.set_single_value(SETTINGS, "pattern_autofill_enabled", 1, update_modified=False)
 		self.company = self.masters.company
 		self.found: dict[tuple, str] = {}
-		finder = mock.patch.object(draft_fills, "_find_pattern", side_effect=self._find)
+		finder = mock.patch.object(draft_fills, "_find_patterns", side_effect=self._find_many)
 		finder.start()
 		self.addCleanup(finder.stop)
 		said = mock.patch.object(draft_fills, "_user_text", return_value="")
@@ -1750,6 +1750,9 @@ class AllDoctypesCase(FrappeTestCase):
 			frappe.db.delete(dt, {"name": ["like", f"{PFX}%"]})
 		_singles_snapshot.restore(SETTINGS, self._settings_before)
 		frappe.db.commit()
+
+	def _find_many(self, pairs, company):
+		return {(d, a): self._find(d, a, company) for d, a in pairs}
 
 	def _find(self, detector_id, antecedent, company):
 		consequent = self.found.get((detector_id, antecedent))
@@ -1999,7 +2002,9 @@ class TestItemRowFills(AllDoctypesCase):
 		self.found[("stock-itemgroup-warehouse", self.group)] = self.wh
 		rows = self._rows() * 20
 		self._fills("Sales Invoice", items=rows)
-		looked_up = [c.args[:2] for c in draft_fills._find_pattern.call_args_list]
+		calls = draft_fills._find_patterns.call_args_list
+		self.assertLessEqual(len(calls), 2)  # one batched query per pass, not one per field
+		looked_up = [pair for c in calls for pair in c.args[0]]
 		self.assertEqual(len(looked_up), len(set(looked_up)))
 		item_reads = [c.args[1:] for c in draft_fills._Compute._read_item_default.call_args_list]
 		self.assertEqual(len(item_reads), len(set(item_reads)))
