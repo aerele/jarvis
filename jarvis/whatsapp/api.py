@@ -190,8 +190,8 @@ def _templates() -> list[dict]:
 	rows = frappe.get_all(
 		TEMPLATE_DT,
 		fields=[
-			"template_key as key",
-			"template_name as name",
+			"template_key",
+			"template_name",
 			"language",
 			"category",
 			"status",
@@ -203,6 +203,10 @@ def _templates() -> list[dict]:
 		order_by="template_name asc",
 	)
 	for row in rows:
+		# Renamed here, not with "as key" in fields: Frappe v15 does not quote the alias, and
+		# key is a reserved word in MariaDB.
+		row["key"] = row.pop("template_key")
+		row["name"] = row.pop("template_name")
 		row["components"] = json.loads(row["components"] or "[]")
 		row["fills"] = mapping.stored_fills(row["fills"])
 		row["ready"] = mapping.is_ready(row["fills"], row["components"])
