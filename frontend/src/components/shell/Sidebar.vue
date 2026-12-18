@@ -298,7 +298,7 @@
 		</template>
 		<div v-else class="flex-1" />
 
-		<!-- 5. connectors shortcut + collapse toggle -->
+		<!-- 5. Marketplace shortcut + collapse toggle -->
 		<SidebarLink
 			label="Marketplace"
 			class="mx-2 mt-1"
@@ -316,10 +316,11 @@
 					stroke-linecap="round"
 					stroke-linejoin="round"
 				>
-					<path d="M12 22v-5" />
-					<path d="M9 8V2" />
-					<path d="M15 8V2" />
-					<path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
+					<!-- Marketplace: tiles + a shine (4 straight rays, empty centre; never the Jarvis star) -->
+					<rect x="3" y="3" width="7.5" height="7.5" rx="2" />
+					<rect x="3" y="13.5" width="7.5" height="7.5" rx="2" />
+					<rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" />
+					<path d="M17.25 3v2.25M17.25 8.25v2.25M13.5 6.75h2.25M18.75 6.75H21" />
 				</svg>
 			</template>
 		</SidebarLink>
