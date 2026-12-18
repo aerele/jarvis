@@ -60,13 +60,13 @@ def list_templates() -> dict:
 		return _ok([])
 	user = frappe.session.user
 	own = frappe.get_list(TEMPLATE, filters={"owner": user}, fields=_CARD_FIELDS, order_by="creation asc")
-	by_module = modules.shipped_modules()
-	cards = [_card(row, mine=True, shipped_map=by_module) for row in own]
+	by_module, colors = modules.shipped_modules(), modules.shipped_colors()
+	cards = [_card(row, mine=True, shipped_map=by_module, colors=colors) for row in own]
 	if agent_access.person_ok(user):
 		# The query finds candidates; ``row_allows``, the rule ``get_template`` uses, decides
 		# each one, so the list and the open never disagree (F1).
 		cards += [
-			_card(row, mine=False, shipped_map=by_module)
+			_card(row, mine=False, shipped_map=by_module, colors=colors)
 			for row in sharing.shared_rows(user, _CARD_FIELDS)
 			if sharing.row_allows(row, user)
 		]
@@ -180,10 +180,12 @@ def export_template(name: str) -> dict:
 # --------------------------------------------------------------------------- #
 # shapes
 # --------------------------------------------------------------------------- #
-def _card(row, *, mine: bool, shipped_map: dict | None = None) -> dict:
+def _card(row, *, mine: bool, shipped_map: dict | None = None, colors: dict | None = None) -> dict:
 	snapshot = _json(row.snapshot_json, {})
 	if shipped_map is None:
 		shipped_map = modules.shipped_modules()
+	if colors is None:
+		colors = modules.shipped_colors()
 	may_remove = has_jarvis_admin_access(frappe.session.user)
 	return {
 		"name": row.name,
@@ -209,7 +211,8 @@ def _card(row, *, mine: bool, shipped_map: dict | None = None) -> dict:
 		# The agent's own face, for the card.
 		"avatar": {
 			"shape": (snapshot.get("agent") or {}).get("avatar_shape") or "circle",
-			"color": (snapshot.get("agent") or {}).get("avatar_color") or "",
+			# a ready-made file may name its own face colour (outside the snapshot)
+			"color": (snapshot.get("agent") or {}).get("avatar_color") or colors.get(row.template_id, ""),
 		},
 		"counts": {
 			"stacks": len((snapshot.get("agent") or {}).get("stacks") or []),

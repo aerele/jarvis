@@ -243,6 +243,22 @@ class TestSync(ShippedCase):
 		with patch("frappe.log_error"):
 			self.assertEqual(shipped.sync_shipped()["skipped"], 1)
 
+	def test_an_optional_color_is_imported_and_served_but_a_bad_one_is_skipped(self):
+		from jarvis.agents.site_templates import modules
+
+		_doc, data = self.exported()
+		sealed = data["checksum"]
+		self.write({**data, "color": "#6d5bd0"})
+		with patch("frappe.log_error"):
+			counts = shipped.sync_shipped()
+		self.assertEqual((counts["imported"], counts["skipped"]), (1, 0))
+		# the colour is outside the snapshot: the checksum is the same
+		self.assertEqual(self.row(data["template_id"]).checksum, sealed)
+		self.assertEqual(modules.shipped_colors(), {data["template_id"]: "#6d5bd0"})
+		self.write({**data, "color": "purple; background:url(x)"})
+		with patch("frappe.log_error"):
+			self.assertEqual(shipped.sync_shipped()["skipped"], 1)
+
 	def test_a_company_template_takes_the_module_of_its_first_stack(self):
 		from jarvis.agents.site_templates import modules
 
