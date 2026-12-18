@@ -33,6 +33,7 @@ NON_IMPORT_PATHS = {
 	"jarvis.payment_calendar.get_preferences",
 	"jarvis.payment_calendar.precision_excess",
 	"jarvis.payment_calendar.rq_cleanup_failed",
+	"jarvis.payment_calendar.schedule_janitors",
 	"jarvis.payment_calendar.schedule_orphans",
 	"jarvis.payment_calendar.schedule_reconcile",
 	"jarvis.payment_calendar.schedule_retention",

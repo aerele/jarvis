@@ -70,6 +70,7 @@ from jarvis.payment_calendar.v2 import switches
 REASONS = ("first_fill", "format", "timezone", "precision", "threshold", "side_first_invoice", "periodic")
 CONTINUE, BUSY, WAITING = "continue", "busy", "waiting_slot"
 STALE, LOST, REPLAY, FAILED = "stale", "lost", "replay", "failed"
+STOPPED = "stopped"  # maintenance mode: the slice ends after its unit; the scheduler resumes it
 
 RESUME_CAP = 3  # automatic resumes of one build before the chain is left to the operator
 SLOT_LOCK = "large_rebuild"
@@ -493,8 +494,13 @@ class _Slice:
 			outcome = self._loop()
 			if outcome == FLIPPED and self.large:
 				_release_after_flip(self.company)
-			elif outcome in (CONTINUE, REPLAY) and self.next_seq is None:
-				outcome = self._finish_replay() or outcome
+			elif outcome in (CONTINUE, REPLAY):
+				# The one funnel for every replay exit (`_replay_run`, `_final_step`, the unit that sets `replay`):
+				# nothing is advanced or queued in maintenance.
+				if switches.stop_for_maintenance(self.company, _BENCH_KIND):
+					outcome, self.next_seq = STOPPED, None
+				elif self.next_seq is None:
+					outcome = self._finish_replay() or outcome
 		except TIMEOUTS:
 			self._alert_before_raise("timeout")
 			raise
@@ -512,11 +518,14 @@ class _Slice:
 		busy_retry = False
 		if outcome == BUSY and self.next_seq is None:
 			frappe.db.rollback()
-			row = state.get(self.company)
-			if self._matches(row) and not is_parked(row):
-				self.next_seq = _slice_seq(row)
-				self.large = bool(row.building_large)
-				busy_retry = jobs.get_current_job() is not None
+			if switches.stop_for_maintenance(self.company, _BENCH_KIND):
+				outcome = STOPPED  # before the retry read: no busy-retry enqueue in maintenance
+			else:
+				row = state.get(self.company)
+				if self._matches(row) and not is_parked(row):
+					self.next_seq = _slice_seq(row)
+					self.large = bool(row.building_large)
+					busy_retry = jobs.get_current_job() is not None
 		if self.next_seq is not None:
 			if not jobs.enqueue_rebuild_slice(
 				self.company, self.build_version, slice_seq=self.next_seq, busy_retry=busy_retry
@@ -524,6 +533,7 @@ class _Slice:
 				_enqueue_refused(self.company, self.build_version, "slice")
 			elif self.large:
 				bench_slots.renew(self.company, _BENCH_KIND)
+		extra = {"reason": "maintenance"} if outcome == STOPPED else {}
 		metrics.metrics_line(
 			"rebuild",
 			self.company,
@@ -531,6 +541,7 @@ class _Slice:
 			phase=self.phase or "none",
 			units=self.units,
 			ms=int((time.monotonic() - self.started) * 1000),
+			**extra,
 		)
 		return outcome
 
@@ -584,13 +595,17 @@ class _Slice:
 		if waiting:
 			checkpoint.setdefault("parked_at", now_datetime().isoformat())
 			fields = {**fields, "building_large": 0}
+		# WAITING skips the maintenance check: a parked build is resumed only by `pcal_tick`
+		# (`resume_parked`), which is itself gated by `switches.jobs_allowed()`.
 		outcome = WAITING if waiting else None
 		if not outcome:
-			if time.monotonic() >= self.deadline:
+			if switches.stop_for_maintenance(self.company, _BENCH_KIND):
+				outcome = STOPPED  # before the deadline test: CONTINUE or REPLAY would queue a slice
+			elif time.monotonic() >= self.deadline:
 				outcome = CONTINUE
 			elif checkpoint["phase"] == "replay":
 				outcome = REPLAY
-		if outcome:
+		if outcome in (CONTINUE, REPLAY, WAITING):
 			checkpoint["slice_seq"] = self.slice_seq + 1
 		_save_checkpoint(lock, row, checkpoint, building_heartbeat=now_datetime(), **fields)
 		if waiting and had_slot:

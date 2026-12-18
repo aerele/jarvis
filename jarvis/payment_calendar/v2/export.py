@@ -15,6 +15,7 @@ from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from jarvis.payment_calendar import pcal_gate
+from jarvis.payment_calendar.open_index import metrics
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE
 from jarvis.payment_calendar.open_index.jobs import company_hash
 from jarvis.payment_calendar.v2 import (
@@ -31,6 +32,7 @@ from jarvis.payment_calendar.v2 import (
 	payload,
 	restricted,
 	snapshot,
+	switches,
 )
 from jarvis.payment_calendar.v2.args import _METHOD_FIELDS, _canonical_json
 from jarvis.payment_calendar.v2.errors import (
@@ -392,7 +394,12 @@ def _background(user, args, args_json, rows, stamp):
 			raise TemporarilyUnavailable
 		state, attempt = export_job.admit(user, export_id)
 		if state == "running":
-			_enqueue(user, export_id, args, attempt)
+			if switches.maintenance_on():
+				# Park the slot admit granted: dispatch_next or kick restarts it after maintenance.
+				export_job.unhand(export_id, attempt=attempt, for_maintenance=True)
+				metrics.metrics_line("export", args["company"], outcome="parked", reason="maintenance")
+			else:
+				_enqueue(user, export_id, args, attempt)
 	except (RedisError, TemporarilyUnavailable):
 		# Redis may have applied the command before the response was lost.
 		if created in (None, 1):

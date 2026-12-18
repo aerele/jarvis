@@ -34,6 +34,8 @@ from frappe.utils import add_months, get_datetime, now_datetime
 from jarvis.payment_calendar.open_index import bench_slots, change_sources, jobs, state, writer
 from jarvis.payment_calendar.open_index import rebuild_reads as reads
 from jarvis.payment_calendar.open_index.constants import (
+	DOCTYPE_STATE,
+	INDEX_DOCTYPES,
 	INDEX_TABLES,
 	INVOICE_DOCTYPE,
 	OVERLAP,
@@ -44,6 +46,7 @@ from jarvis.payment_calendar.open_index.constants import (
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, writer_lock
 from jarvis.payment_calendar.open_index.purge import delete_build_chunk
 from jarvis.payment_calendar.open_index.voucher_build import BuildResult
+from jarvis.payment_calendar.v2 import switches
 
 # Outcomes of a replay slice. Same values as the names in `rebuild.py`; CONTINUE and BUSY ask for a new slice.
 CONTINUE, BUSY, STALE, LOST, FLIPPED = "continue", "busy", "stale", "lost", "flipped"
@@ -89,7 +92,9 @@ def janitor_company(company: str, *, requeue=jobs.enqueue_janitor_retry) -> int:
 
 	Each batch runs under the writer lock after `begin_write` re-read the pointers: a build that became the
 	building one since the sweep began is never touched. A lost fence stops this company. A busy lock, or the
-	end of `JANITOR_SLICE_S`, queues the janitor job again and stops (RES-m4).
+	end of `JANITOR_SLICE_S`, queues the janitor job again and stops (RES-m4). Maintenance mode stops this company
+	after the batch in hand and queues nothing (`pcal_daily` queues the janitor again). One `MaintenanceCheck`
+	for the whole run throttles the config read to once a second, not once a chunk.
 	"""
 	frappe.db.rollback()
 	row = state.get(company)
@@ -97,6 +102,7 @@ def janitor_company(company: str, *, requeue=jobs.enqueue_janitor_retry) -> int:
 		return 0
 	live = {row.build_version, row.building_version}
 	deadline = time.monotonic() + JANITOR_SLICE_S
+	check = switches.MaintenanceCheck()
 	deleted = 0
 	for table, version in _versions_of(company, exclude=live):
 		while True:
@@ -104,11 +110,14 @@ def janitor_company(company: str, *, requeue=jobs.enqueue_janitor_retry) -> int:
 				count = _guarded_batch(company, table, version)
 			except WriterBusy:
 				frappe.db.rollback()
-				requeue(company)
+				if not check.due_and_on():
+					requeue(company)
 				return deleted
 			if not count:
 				break
 			deleted += count
+			if check.due_and_on():
+				return deleted
 			if time.monotonic() >= deadline:
 				requeue(company)
 				return deleted
@@ -123,10 +132,13 @@ def sweep_orphans(*, requeue=jobs.enqueue_janitor_retry) -> int:
 	Only the (company, build_version) pairs captured at the start are deleted (A6): a build written after the
 	start has another version and stays. Before each batch the state is read again; if it appeared, the
 	company is left alone. At the end of `JANITOR_SLICE_S` the sweep requests a retry and stops (RES-m4).
+	Maintenance mode stops it after the batch in hand and requests nothing (`pcal_daily` runs it again). One
+	`MaintenanceCheck` for the whole run throttles the config read to once a second, not once a chunk.
 	"""
 	frappe.db.rollback()
 	pairs = _captured_pairs()
 	deadline = time.monotonic() + JANITOR_SLICE_S
+	check = switches.MaintenanceCheck()
 	deleted = 0
 	for company, version in sorted(pairs):
 		for table in INDEX_TABLES:
@@ -136,6 +148,8 @@ def sweep_orphans(*, requeue=jobs.enqueue_janitor_retry) -> int:
 				if not count:
 					break
 				deleted += count
+				if check.due_and_on():
+					return deleted
 				if time.monotonic() >= deadline:
 					requeue(company)
 					return deleted
@@ -392,6 +406,12 @@ class _Flip:
 		state.save(self.lock, self.row, self._fields())
 		self.lock.assert_held()  # a lost lock stops here, before the commit
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish the new active build before queueing cleanup and reconcile
+		if switches.maintenance_on():
+			# The flip itself is not blocked; `pcal_daily` and the tick restart both chains later. The reconcile
+			# of the large parties is not queued: it is marked as due, for the tick to queue after maintenance.
+			if self.checkpoint.get("deferred"):
+				state.mark_reconcile_due(self.row.company)
+			return
 		jobs.enqueue_janitor(self.row.company)  # the old build's rows go in the janitor job (BN-37)
 		if self.checkpoint.get("deferred"):
 			jobs.enqueue_reconcile(self.row.company, False)  # the large parties the replay left out (BN-41)
@@ -489,6 +509,32 @@ def _parse(value) -> datetime | None:
 
 
 # -- janitor ----------------------------------------------------------------------------------
+
+
+def companies_with_orphaned_builds() -> list[str]:
+	"""Companies WITH an Index State that have index rows in a build that is neither current nor building.
+
+	Four queries in all, not three per company: the live pointers of every Index State, then one
+	`DISTINCT company, build_version` per index table (the rows lead with those two columns). A company
+	without an Index State is not listed: `sweep_orphans` takes it.
+	"""
+	frappe.db.rollback()
+	index_state = frappe.qb.DocType(DOCTYPE_STATE)
+	live = {
+		company: {build_version, building_version}
+		for company, build_version, building_version in (
+			frappe.qb.from_(index_state)
+			.select(index_state.name, index_state.build_version, index_state.building_version)
+			.run()
+		)
+	}
+	stale = set()
+	for doctype in INDEX_DOCTYPES:
+		table = frappe.qb.DocType(doctype)
+		pairs = frappe.qb.from_(table).select(table.company, table.build_version).distinct().run()
+		stale |= {company for company, version in pairs if company in live and version not in live[company]}
+	frappe.db.rollback()
+	return sorted(stale)
 
 
 def _guarded_batch(company: str, table: str, version: int) -> int | None:

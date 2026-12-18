@@ -355,6 +355,8 @@ current state again before it resumes work.
 | Warm | After each delta | `pcal_warm` | **Refreshing** and `refresh_overdue` after 15 min |
 | Export wake | Status poll | `pcal_export_janitor` | If the export expires, the user exports again |
 | Parity | `pcal_parity_due` checks the company weekday and due time | — | The last verified pair stays in use while eligible |
+| Maintenance-stopped index rebuild or DuckDB build | The same trigger that would normally continue the chain, once maintenance ends | — | `chain_stopped` marker clears on resume; `resumes` (index) or `duck_build_recoveries` (DuckDB) unchanged; `gate_reason=maintenance` in `schedule.health()` while maintenance is on |
+| Maintenance-stopped delta, reconcile, janitor or purge | The same trigger that would normally continue it, once maintenance ends | `pcal_daily` restarts a janitor left with rows in a non-live build | No marker, no resume charge: these only check `maintenance_on()` |
 
 #### Stop v2 background work
 
@@ -394,6 +396,98 @@ bench --site "$SITE" set-config pcal_duckdb_disabled 1
 bench set-config -g pcal_duckdb_disabled 1
 bench --site "$SITE" set-config pcal_duckdb_disabled None
 bench set-config -g pcal_duckdb_disabled None
+```
+
+Maintenance mode (`bench set-maintenance-mode on`, config key `maintenance_mode`) is a second, automatic
+gate. `switches.maintenance_on()` reads the site config afresh on each check, with Frappe's own truthiness.
+A read error counts as maintenance off. `gate_state()` checks reasons in this order: `flag`, `key`,
+`maintenance`, `in_test`. `pause_scheduler` is not a stop reason.
+
+Unlike the stop keys above, maintenance mode stops v2 chains with no extra command: a Frappe Cloud deploy
+sets `maintenance_mode` on its own. Frappe reads the config value with plain truthiness, so `"0"` and
+`"false"` (strings) count as maintenance ON, the same as `1` or `true`; only an absent key, `0`, `None` or
+`""` count as off. Use `bench --site "$SITE" set-maintenance-mode off` (never a hand-edited config value)
+to be sure the site reads as off. Each unit of in-flight work ends after its current step and queues no
+continuation. An index rebuild or replay slice stops after its current unit; a plain delta run stops after
+its current commit and skips its own re-queue, the reconcile enqueue and `resume_if_dead`; a reconcile run
+stops after its current chunk; a DuckDB build slice stops after one batch.
+
+Not every chain writes a stop marker. Only the index rebuild and the DuckDB build (and a parity check of its
+own candidate build) call `switches.stop_for_maintenance`, which writes a marker under the persistent key
+prefix `jarvis:pcal_chain_stopped:` (in `hooks.py` `persistent_cache_keys`, so it survives `bench migrate`
+and the watchdog's cache clear) and grants the next resume a free recovery that charges no resume count:
+the index rebuild's `resumes` counter (capped at `RESUME_CAP`) and the DuckDB build's
+`duck_build_recoveries` counter each skip their charge once the marker is consumed. Delta, reconcile, the
+janitor and purge only call `switches.maintenance_on()` directly: they write no marker and charge no
+(and need no) free recovery, because they are simply re-triggered once maintenance ends, by `pcal_tick`,
+the daily job or the next trigger that would have queued them anyway.
+
+One case needs a record: a delta run or a flip that left parties of cancelled vouchers (more than
+`SOURCE3_PARTY_ROWS` ledger rows) to the reconcile job normally queues that job after its commit. When it
+sees maintenance mode at that point it queues nothing, and it sets `last_reconcile_at` to NULL instead
+(`state.mark_reconcile_due`: one UPDATE and a commit, the same check that skips the queue), so
+`reconcile_due` is true and the next `pcal_tick` or page open queues the reconcile after maintenance ends.
+Outside maintenance `last_reconcile_at` is never touched there: a NULL turns the overview to "preparing". If
+maintenance starts after that check, the reconcile is queued, and `job_reconcile` (or a running reconcile
+that stops in `_pause`) writes the same NULL when it stops for maintenance, so the work is not lost.
+
+Each stopped chain resumes by itself once maintenance ends, through the normal recovery triggers below: no
+manual restart is needed. An index rebuild looks dead after `SLOT_STALE_S` (8 min) with no heartbeat, so
+`pcal_tick` resumes it within about 8 min plus one tick. A DuckDB build looks dead after `BUILD_STALE`
+(20 min), so `pcal_duck_turns` resumes it within about 20 min. `schedule.health()` reports
+`gate_reason=maintenance` in its job gate while maintenance is on. The `scheduler_down` and
+`delta_overdue` alerts can also mean `maintenance_mode` was left on longer than expected, not only a dead
+scheduler or worker: check `schedule.health()`'s `gate_reason` before you chase the worker.
+
+The janitor and purge jobs also stop after one chunk and queue no retry. `pcal_daily` now runs
+`_requeue_janitors`, which restarts the janitor for any company that still has rows in a build that is
+neither live nor building. The daily `sweep_orphans` pass removes any rows a maintenance-stopped purge left
+behind; a stopped purge does not retry its own Redis key cleanup, since those keys are already inert and
+expire by TTL.
+
+Key-list builds stop without raising an error and release their lease; the next page open rebuilds the list
+from the start. A DuckDB parity check stops before it saves a result or queues a new parity job; a later
+scheduled or recovered check runs it again.
+
+A running export yields its slot: it goes back to the head of the wait list, marked `yield=maintenance`
+(exempt from the wait-list expiry, the stale check and the claim cutoff), and restarts after the deploy
+through `pcal_export_janitor` or the next status poll. The user still gets the same export. A new export
+requested during maintenance is parked the same way at admission, before any slot is enqueued (metrics
+`outcome=parked`). It gets the same `yield=maintenance` mark, so it does not expire after
+`EXPORT_WAIT_MAX_S`, and it starts after maintenance like a yielded one. Export state now
+lives under the persistent prefix `jarvis:pcal2:site:export-`, so it also survives a cache clear; as a side
+effect, the export rate limit (10 per 600 s) now holds across a clear instead of resetting with every
+watchdog clear. On a site whose scheduler stays paused, a yielded export restarts on the next status poll or
+export end, bounded by the 48 h status TTL. An export whose job is lost before it is claimed is bounded by
+the same 48 h TTL. In a window longer than 53 min the user key (3180 s TTL) can lapse, and the user can
+start a second export.
+
+**Caveat.** A worker killed at the exact moment an export yields, after it raises `MaintenanceYield` but
+before `run.yield_for_maintenance` finishes the `_YIELD` step, leaves the record in state `running` with no
+further heartbeat. `_FAIL_STALE`'s running-state check has no `yield=maintenance` exemption, so the next
+stale check fails that export as `internal_error` once its heartbeat passes the usual stale cutoff. The
+user sees a failed export and exports again; no data is lost.
+
+**Caveat.** Rolling back this fix while exports sit parked at `yield=maintenance` can fail those exports: the
+older code's `_wait_expired` and `_FAIL_STALE` do not know the `yield` field, so a parked export whose
+`queued_at` has aged past the normal wait-list cutoff can expire or fail under the old rules. Finish or
+drain any `yield=maintenance` exports (or wait out the deploy) before you roll back.
+
+This fix does not change rebuild speed, add a check for `pause_scheduler`, or add a maintenance check to the
+`_SideWindow` recompute or to any non-pcal job.
+
+**Frappe Cloud release note.** The manual stop key (`pcal_v2_jobs_disabled`) was a workaround for this gap.
+Remove it from any site that set it for this reason once this fix is installed. The deploy that installs
+this fix still runs the OLD code during that one deploy: a site in the middle of a rebuild still needs the
+manual key for that one deploy.
+
+The `chain_stopped` marker has a new key prefix. A stop marker that the old code wrote before the deploy is
+not found afterwards, so the one resume of that chain after the deploy is charged to `resumes` (index) or
+`duck_build_recoveries` (DuckDB) once. This is expected and needs no action.
+
+```bash
+bench --site "$SITE" set-config pcal_v2_jobs_disabled 1
+bench --site "$SITE" set-config pcal_v2_jobs_disabled None
 ```
 
 #### Recover a build
@@ -438,6 +532,7 @@ fail. The Error Log records the exception class once per operation per day.
 | `ok` | `jobs_allowed` is true in this process. |
 | `flag` | `TRIGGERS_ENABLED` is off. Check whether the v2 launch is deployed. |
 | `key` | The effective `pcal_v2_jobs_disabled` value stops jobs. Check both config scopes. |
+| `maintenance` | `maintenance_mode` is on (Frappe truthiness: `"0"`/`"false"` also count as on). Expected during a deploy; see [Stop v2 background work](#stop-v2-background-work). |
 | `in_test` | Frappe is in test mode and the job gate is closed. |
 
 The report also shows whether `CI` is set in the process. A worker launched with a nonempty `CI`

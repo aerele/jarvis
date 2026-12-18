@@ -68,7 +68,9 @@ def pcal_daily():
 	if not switches.jobs_allowed():
 		return "stopped"
 	_run(purge.RETENTION_OPERATION, lambda: purge.retention_drop(now_datetime() - constants.RETENTION))
-	return _run("schedule_orphans", rebuild_flip.sweep_orphans, flush=True)
+	swept = _run("schedule_orphans", rebuild_flip.sweep_orphans, flush=True)
+	_run("schedule_janitors", _requeue_janitors, flush=True)
+	return swept
 
 
 def pcal_parity_due():
@@ -108,6 +110,19 @@ def health() -> dict:
 		"gate_reason": reason,
 		"ci_env": ci is not None,
 	}
+
+
+def _requeue_janitors():
+	"""Queue the janitor for each company that still has rows in a build that is not live.
+
+	A janitor or purge job that stopped for maintenance mode queued nothing, so this daily pass restarts it (D1).
+	The janitor job dedupes by job id. Maintenance mode ends the pass."""
+	if not frappe.db.table_exists(DOCTYPE_STATE) or switches.maintenance_on():
+		return
+	for company in rebuild_flip.companies_with_orphaned_builds():
+		if switches.maintenance_on():
+			return
+		index_jobs.enqueue_janitor(company)
 
 
 def _recover(company):
