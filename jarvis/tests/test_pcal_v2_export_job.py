@@ -13,7 +13,7 @@ import json
 import os
 from collections import defaultdict
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from hashlib import md5
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -46,6 +46,7 @@ from jarvis.payment_calendar.v2 import (
 	open_reads,
 	restricted,
 	snapshot,
+	switches,
 	updating,
 )
 from jarvis.payment_calendar.v2.args import Args, validate
@@ -245,7 +246,7 @@ class TestExportRefusals(TestCase):
 		rows.scope = None
 		rows.voucher_doctypes = ()
 		rows.stream = Mock()
-		rows.check_heartbeat = Mock()
+		rows.loop_check = Mock()
 		source = Mock()
 		source.execute.return_value = [[_row("PI-fixture")]]
 		self.run.write.side_effect = lambda *_: list(rows._prescan(source))
@@ -332,7 +333,7 @@ class TestExportSnapshotMasks(TestCase):
 			patch.object(masks, "hidden_map", return_value={}),
 			self.assertRaises(ExportNotPermitted) as failure,
 		):
-			export_job._ExportRows(gate, args, snap, conn, False, check_heartbeat=Mock())
+			export_job._ExportRows(gate, args, snap, conn, False, loop_check=Mock())
 		self.assertEqual(failure.exception.cause, "row_gate")
 		for doctype in (claim, extra):
 			[check] = [item for item in visible.call_args_list if item.args[0] == doctype]
@@ -368,7 +369,7 @@ class TestExportSnapshotMasks(TestCase):
 				patch.object(lists, "_ListRead", return_value=read),
 				patch.object(lists, "list_source", return_value=source),
 			):
-				export_rows = export_job._ExportRows(gate, args, snap, conn, False, check_heartbeat=Mock())
+				export_rows = export_job._ExportRows(gate, args, snap, conn, False, loop_check=Mock())
 				((cells,),) = export_rows.chunks()
 				indexed_masks.assert_called_once_with(gate.company, "Receivable", BUILD, conn=conn)
 				self.assertEqual(master_masks.call_args_list, [] if indexed else [call("Supplier")])
@@ -682,6 +683,185 @@ class TestExportQueue(_QueueCase, TestCase):
 		self.assertEqual(self.waiting(), ids[2:])
 		with self.assertRaises(export.PcalExportRateLimited):
 			export._background("_JPC2_worker0", self.args, json.dumps(self.args), 1, CLOCK)
+
+	def yielded(self, *, age=0, user=None, args=None):
+		"""A record that a running export returned to the head of the wait list in maintenance."""
+		export_id = self.record(user=user, attempt=1, age=age, args=args)
+		self.save(export_id, **{"yield": "maintenance"})
+		self.cache.execute_command("LPUSH", self.wait, export_id)
+		return export_id
+
+	def maintenance(self, on=True):
+		return patch.object(switches, "maintenance_on", return_value=on)
+
+	def pttl(self, key):
+		return self.cache.execute_command("PTTL", key)
+
+	def test_maintenance_exception_is_not_a_temporary_failure(self):
+		self.assertFalse(issubclass(export_job.MaintenanceYield, TemporarilyUnavailable))
+
+	def test_dispatch_and_kick_run_no_lua_in_maintenance(self):
+		head, other = self.record(), self.record(user="_JPC2_other")
+		self.cache.execute_command("RPUSH", self.wait, head, other)
+		orphan = self.record(attempt=3)
+		stale = self.running(age=constants.EXPORT_STALE_S + 1)
+		with self.maintenance(), patch.object(self.cache, "eval", wraps=self.cache.eval) as lua:
+			export_job.dispatch_next()
+			export_job.kick(orphan)
+			export_job.kick(stale)
+		lua.assert_not_called()
+		self.enqueue.assert_not_called()
+		self.rq_check.assert_not_called()
+		self.assertEqual(self.waiting(), [head, other])
+		self.assertEqual(self.read(head, "attempt"), "0")
+		self.assertEqual(self.read(orphan, "attempt"), "3")
+		self.assertEqual(self.read(stale, "state"), "running")
+		self.assertEqual(self.cache.get(self.slots[0]), stale.encode())
+
+	def test_enqueue_refused_in_maintenance_goes_back_to_head(self):
+		first, later = self.record(), self.record(user="_JPC2_later")
+		self.assertEqual(export_job.admit(self.user, first), ("running", 1))
+		self.cache.execute_command("RPUSH", self.wait, later)
+		with self.maintenance():
+			self.assertFalse(export_job._enqueue(first, export_job._record(first), 1))
+		self.enqueue.assert_not_called()
+		self.assertEqual(self.cache.mget(self.slots), [None, None])
+		self.assertEqual(self.waiting(), [first, later])
+		self.assertEqual(self.read(first, "attempt"), "1")
+		self.assertEqual(self.read(first, "state"), "queued")
+
+	def test_yield_step_returns_export_to_head_and_refreshes_ttls(self):
+		other = self.record(user="_JPC2_other")
+		self.cache.execute_command("RPUSH", self.wait, other)
+		export_id = self.running()
+		self.save(export_id, progress=5)
+		self.cache.expire(keys.export_status_key(export_id), 100)
+		self.cache.expire(keys.export_user_key(self.user), 100)
+		run = export_job._ExportRun(export_id, self.user)
+		run.token = "old-run"
+		self.assertEqual(run.yield_for_maintenance(), 1)
+		self.assertEqual(self.read(export_id, "state"), "queued")
+		self.assertEqual(self.read(export_id, "yield"), "maintenance")
+		self.assertEqual(self.read(export_id, "attempt"), "1")
+		for field in ("run", "heartbeat", "progress"):
+			self.assertIsNone(self.read(export_id, field))
+		self.assertEqual(self.waiting(), [export_id, other])
+		self.assertEqual(self.cache.mget(self.slots), [None, None])
+		retention_ms = int(export.retention().total_seconds()) * 1000
+		self.assertGreater(self.pttl(keys.export_status_key(export_id)), retention_ms - 60_000)
+		self.assertGreater(
+			self.pttl(keys.export_user_key(self.user)), constants.EXPORT_USER_TTL_S * 1000 - 60_000
+		)
+
+	def test_yield_step_is_a_cas_on_state_and_run_token(self):
+		failed = self.running()
+		self.save(failed, state="failed", code="internal_error")
+		run = export_job._ExportRun(failed, self.user)
+		run.token = "old-run"
+		self.assertEqual(run.yield_for_maintenance(), 0)
+		self.assertEqual(self.read(failed, "state"), "failed")
+		self.assertIsNone(self.read(failed, "yield"))
+		self.assertEqual(self.waiting(), [])
+		taken = self.running()
+		self.save(taken, run="new-run")
+		run = export_job._ExportRun(taken, self.user)
+		run.token = "old-run"
+		self.assertEqual(run.yield_for_maintenance(), 0)
+		self.assertEqual(self.read(taken, "state"), "running")
+		self.assertEqual(self.read(taken, "run"), "new-run")
+		self.assertIsNone(self.read(taken, "yield"))
+		self.assertEqual(self.cache.get(self.slots[0]), taken.encode())
+		self.assertEqual(self.waiting(), [])
+
+	def test_expiry_paths_skip_a_record_marked_yielded(self):
+		age = constants.EXPORT_WAIT_MAX_S + 3600
+		export_id, plain = self.yielded(age=age), self.record(age=age, attempt=1)
+		self.assertFalse(export_job._wait_expired(export_job._record(export_id)))
+		self.assertTrue(export_job._wait_expired(export_job._record(plain)))
+		# _FAIL_STALE
+		export_job._expire(export_id, export_job._record(export_id))
+		self.assertEqual(self.read(export_id, "state"), "queued")
+		self.assertEqual(self.waiting(), [export_id])
+		self.notice.assert_not_called()
+		export_job._expire(plain, export_job._record(plain))
+		self.assertEqual(self.read(plain, "state"), "failed")
+
+	def test_claim_skips_expiry_for_yielded_record_and_expires_plain_one(self):
+		age = constants.EXPORT_WAIT_MAX_S + 3600
+		export_id, plain = self.yielded(age=age), self.record(age=age, attempt=1)
+		self.assertEqual(export_job._ExportRun(plain, self.user).claim(1), "expired")
+		self.assertEqual(export_job._ExportRun(export_id, self.user).claim(1), "started")
+
+	def test_mark_cleared_only_when_claim_starts_and_queued_at_is_isoformat(self):
+		age = constants.EXPORT_WAIT_MAX_S + 3600
+		export_id = self.yielded(age=age)
+		old_queued_at = self.read(export_id, "queued_at")
+		for slot in self.slots:
+			self.cache.set(slot, "held")
+		self.assertEqual(export_job._ExportRun(export_id, self.user).claim(1), "waiting")
+		self.assertEqual(self.read(export_id, "yield"), "maintenance")
+		self.assertEqual(self.read(export_id, "queued_at"), old_queued_at)
+		self.cache.delete(self.slots[0])
+		export_job.dispatch_next()
+		self.enqueue.assert_called_once_with(self.user, export_id, self.args, 2)
+		self.assertEqual(self.read(export_id, "yield"), "maintenance")
+		self.assertEqual(self.read(export_id, "queued_at"), old_queued_at)
+		self.assertEqual(export_job._ExportRun(export_id, self.user).claim(2), "started")
+		self.assertIsNone(self.read(export_id, "yield"))
+		self.assertEqual(self.read(export_id, "state"), "running")
+		self.assertEqual(self.read(export_id, "queued_at"), CLOCK.isoformat())
+		self.assertEqual(datetime.fromisoformat(self.read(export_id, "queued_at")), CLOCK)
+		self.save(export_id, state="queued")
+		self.assertFalse(export_job._wait_expired(export_job._record(export_id)))
+
+	def test_status_poll_restarts_a_yielded_export_only_after_maintenance(self):
+		args = self.status_args()
+		export_id = self.yielded(args=args, age=constants.EXPORT_WAIT_MAX_S + 3600)
+		with self.maintenance():
+			response = api_v2.get_export_status(export_id)
+		self.assertEqual(response["data"]["state"], "queued")
+		self.enqueue.assert_not_called()
+		response = api_v2.get_export_status(export_id)
+		self.assertEqual(response["data"]["state"], "queued")
+		self.enqueue.assert_called_once_with(self.user, export_id, args, 2)
+
+	def test_janitor_scan_restarts_a_yielded_export_only_after_maintenance(self):
+		export_id = self.yielded(age=constants.EXPORT_WAIT_MAX_S + 3600)
+		with patch.object(self.cache, "scan_iter", return_value=[keys.export_status_key(export_id).encode()]):
+			with self.maintenance():
+				export_job._kick_waiting()
+			self.enqueue.assert_not_called()
+			export_job._kick_waiting()
+		self.enqueue.assert_called_once_with(self.user, export_id, self.args, 2)
+		self.assertEqual(self.read(export_id, "state"), "queued")
+
+	def test_dispatch_in_maintenance_then_long_window_keeps_the_yielded_head(self):
+		behind = self.record(user="_JPC2_behind")
+		self.cache.execute_command("RPUSH", self.wait, behind)
+		export_id = self.yielded(age=constants.EXPORT_WAIT_MAX_S + 3600)
+		self.assertEqual(self.waiting(), [export_id, behind])
+		with self.maintenance():
+			export_job.dispatch_next()
+		self.enqueue.assert_not_called()
+		self.assertEqual(self.waiting(), [export_id, behind])
+		self.assertEqual(self.read(export_id, "attempt"), "1")
+		export_job.dispatch_next()
+		self.enqueue.assert_called_once_with(self.user, export_id, self.args, 2)
+		self.assertEqual(self.read(export_id, "state"), "queued")
+		self.assertEqual(self.waiting(), [behind])
+
+	def test_export_keys_are_under_the_persistent_prefix(self):
+		prefix = "jarvis:pcal2:site:export-"
+		self.assertIn(prefix, frappe.get_hooks("persistent_cache_keys"))
+		base = frappe.cache.make_key(prefix).decode()
+		for key in (
+			keys.export_status_key("pcx-0000000000000001"),
+			keys.export_rl_key(self.user),
+			keys.export_user_key(self.user),
+			keys.export_wait_key(),
+			*keys.export_site_slot_keys(),
+		):
+			self.assertTrue(key.startswith(base), key)
 
 
 class _FileCase(_QueueCase):
@@ -1488,6 +1668,224 @@ class TestExportWorker(_FileCase, TestCase):
 		purge.purge_redis(self.company)
 		self.assertEqual(self.read(export_id, "state"), "complete")
 		self.assertTrue(path.is_file())
+
+	def use_maintenance(self):
+		state = {"on": False}
+		self.enterContext(patch.object(switches, "maintenance_on", side_effect=lambda: state["on"]))
+		return state
+
+	def assert_yielded(self, export_id):
+		self.assertEqual(self.read(export_id, "state"), "queued")
+		self.assertEqual(self.read(export_id, "yield"), "maintenance")
+		self.assertEqual(self.read(export_id, "attempt"), "1")
+		for field in ("run", "heartbeat", "progress"):
+			self.assertIsNone(self.read(export_id, field))
+		self.assertEqual(self.waiting(), [export_id])
+		self.assertEqual(self.cache.mget(self.slots), [None, None])
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+		self.notice.assert_not_called()
+		self.assertEqual(self.alert.call_args_list, [])
+
+	def test_export_started_in_maintenance_yields_before_the_snapshot(self):
+		state = self.use_maintenance()
+		state["on"] = True
+		with patch.object(export_job._ExportRun, "fail") as fail:
+			export_id = self.run_export()
+		fail.assert_not_called()
+		self.assert_yielded(export_id)
+		self.stream.cursor.assert_not_called()
+		self.open.assert_not_called()
+
+	def test_maintenance_yield_writes_one_metrics_line(self):
+		state = self.use_maintenance()
+		state["on"] = True
+		with patch.object(metrics, "metrics_line") as line:
+			self.run_export()
+		line.assert_called_once_with("export", "", outcome="yielded", reason="maintenance")
+
+	def test_running_export_yields_to_maintenance_within_one_chunk(self):
+		state = self.use_maintenance()
+		export_id = self.record()
+		export_job.admit(self.user, export_id)
+		self.cache.expire(keys.export_status_key(export_id), 100)
+		self.cache.expire(keys.export_user_key(self.user), 100)
+		chunks = [self.one_chunk()[0], [_row("PI-second")], []]
+
+		def fetch(_size):
+			rows = chunks.pop(0)
+			state["on"] = True
+			return rows
+
+		self.control.fetchmany.side_effect = fetch
+		with patch.object(export_job._ExportRun, "fail") as fail:
+			self.run_export(export_id)
+		fail.assert_not_called()
+		self.assert_yielded(export_id)
+		self.assertEqual(len(chunks), 2)
+		self.stream.close.assert_called_once()
+		retention_ms = int(export.retention().total_seconds()) * 1000
+		self.assertGreater(
+			self.cache.execute_command("PTTL", keys.export_status_key(export_id)), retention_ms - 60_000
+		)
+		self.assertGreater(
+			self.cache.execute_command("PTTL", keys.export_user_key(self.user)),
+			constants.EXPORT_USER_TTL_S * 1000 - 60_000,
+		)
+
+	def test_maintenance_checked_at_most_once_a_second(self):
+		rows = self.one_chunk()[0]
+		self.control.fetchmany.side_effect = [rows, rows, rows, []]
+		with (
+			patch.object(switches, "maintenance_on", return_value=False) as check,
+			patch.object(switches, "monotonic", return_value=100.0),
+		):
+			export_id = self.run_export()
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		# The start check, one loop check and the dispatch_next after the export ends.
+		self.assertEqual(check.call_count, 3)
+		self.control.fetchmany.side_effect = [rows, rows, rows, []]
+		ticks = iter(range(1000, 2000, 2))
+		with (
+			patch.object(switches, "maintenance_on", return_value=False) as check,
+			patch.object(switches, "monotonic", side_effect=lambda: next(ticks)),
+		):
+			self.run_export()
+		self.assertEqual(check.call_count, 5)  # start, three loop checks, dispatch_next
+
+	def test_yielded_export_completes_after_a_long_window_with_the_same_rows(self):
+		baseline = self.path_for(self.run_export()).read_bytes()
+		self.notice.reset_mock()
+		self.control.fetchmany.side_effect = self.one_chunk()
+		state = self.use_maintenance()
+		state["on"] = True
+		export_id = self.run_export()
+		self.assert_yielded(export_id)
+		self.save(
+			export_id, queued_at=(CLOCK - timedelta(seconds=constants.EXPORT_WAIT_MAX_S + 7200)).isoformat()
+		)
+		state["on"] = False
+		export_job.kick(export_id)
+		self.assertEqual(self.read(export_id, "state"), "queued")
+		self.enqueue.assert_called_once_with(self.user, export_id, self.args, 2)
+		self.control.fetchmany.side_effect = self.one_chunk()
+		export_job.run_export(self.user, export_id, self.args, 2)
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		self.assertIsNone(self.read(export_id, "yield"))
+		self.assertEqual(self.path_for(export_id).read_bytes(), baseline)
+
+	def test_yielded_export_survives_clear_cache_and_completes(self):
+		state = self.use_maintenance()
+		state["on"] = True
+		export_id = self.run_export()
+		self.assert_yielded(export_id)
+		frappe.clear_cache()
+		self.assert_yielded(export_id)
+		self.assertIsNotNone(self.cache.get(keys.export_user_key(self.user)))
+		state["on"] = False
+		export_job.kick(export_id)
+		self.enqueue.assert_called_once_with(self.user, export_id, self.args, 2)
+		self.control.fetchmany.side_effect = self.one_chunk()
+		export_job.run_export(self.user, export_id, self.args, 2)
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		self.assertTrue(self.path_for(export_id).is_file())
+
+	def test_restricted_prescan_yields_to_maintenance(self):
+		state = self.use_maintenance()
+		self.route.return_value = False, ["row_scope"]
+		# A bounded source: if the yield check is ever skipped, the test fails instead of hanging.
+		rows = [[_row("PI-first")], [_row("PI-second")], []]
+
+		def fetch(_size):
+			state["on"] = True
+			return rows.pop(0)
+
+		self.control.fetchmany.side_effect = fetch
+		with (
+			patch.object(export_job._ExportRun, "_write_csv") as write_csv,
+			patch.object(
+				restricted,
+				"visible_rows",
+				side_effect=lambda _company, _side, batch, _scope, **kw: (batch, False),
+			),
+		):
+			export_id = self.run_export()
+		write_csv.assert_not_called()
+		self.assertEqual(self.control.fetchmany.call_count, 1)
+		self.assert_yielded(export_id)
+
+	def test_no_yield_after_the_write(self):
+		state = self.use_maintenance()
+		chunks = [self.one_chunk()[0], []]
+
+		def fetch(_size):
+			rows = chunks.pop(0)
+			# Maintenance starts once the last chunk is read: no loop check follows it.
+			state["on"] = not chunks
+			return rows
+
+		self.control.fetchmany.side_effect = fetch
+		ticks = iter(range(1000, 100000, 2))
+		with patch.object(switches, "monotonic", side_effect=lambda: next(ticks)):
+			export_id = self.run_export()
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		self.assertIsNone(self.read(export_id, "yield"))
+		path = self.path_for(export_id)
+		self.assertTrue(path.is_file())
+		self.assertEqual(frappe.db.count("File", {"file_name": path.name}), 1)
+		self.assertEqual(path.read_bytes().count(b"PI-fixture"), 1)
+
+	def test_yield_after_fail_stale_leaves_the_export_failed(self):
+		state = self.use_maintenance()
+		export_id = self.record()
+		export_job.admit(self.user, export_id)
+
+		rows = [[_row("PI-x")], [_row("PI-y")], []]
+
+		def fetch(_size):
+			self.save(export_id, state="failed", code="internal_error")
+			state["on"] = True
+			return rows.pop(0)
+
+		self.control.fetchmany.side_effect = fetch
+		with patch.object(export_job._Heartbeat, "check"):
+			self.run_export(export_id)
+		self.assertEqual(self.read(export_id, "state"), "failed")
+		self.assertIsNone(self.read(export_id, "yield"))
+		self.assertEqual(self.waiting(), [])
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+		self.notice.assert_not_called()
+
+	def test_yield_after_a_takeover_leaves_the_new_run_unchanged(self):
+		state = self.use_maintenance()
+		export_id = self.record()
+		export_job.admit(self.user, export_id)
+
+		rows = [[_row("PI-x")], [_row("PI-y")], []]
+
+		def fetch(_size):
+			self.save(export_id, run="new-run", heartbeat=int(export_job.time()))
+			state["on"] = True
+			return rows.pop(0)
+
+		self.control.fetchmany.side_effect = fetch
+		with patch.object(export_job._Heartbeat, "check"):
+			self.run_export(export_id)
+		self.assertEqual(self.read(export_id, "state"), "running")
+		self.assertEqual(self.read(export_id, "run"), "new-run")
+		self.assertIsNone(self.read(export_id, "yield"))
+		self.assertEqual(self.cache.get(self.slots[0]), export_id.encode())
+		self.assertEqual(self.waiting(), [])
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+
+	def test_stop_key_alone_keeps_exports_running(self):
+		with patch.object(switches, "_stopped_by_config", return_value=True):
+			self.assertFalse(switches.jobs_allowed())
+			self.assertFalse(switches.maintenance_on())
+			export_id = self.run_export()
+			self.assertEqual(self.read(export_id, "state"), "complete")
+			orphan = self.record()
+			export_job.kick(orphan)
+			self.enqueue.assert_called_once_with(self.user, orphan, self.args, 1)
 
 
 class TestExportJanitorQuery(TestCase):

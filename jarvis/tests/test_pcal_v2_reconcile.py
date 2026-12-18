@@ -39,6 +39,7 @@ from jarvis.payment_calendar.open_index.constants import (
 	UNDATED,
 )
 from jarvis.payment_calendar.open_index.lock import WriterBusy, writer_lock
+from jarvis.payment_calendar.v2 import switches
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
@@ -672,6 +673,52 @@ class TestChunks(ReconcileCase):
 
 		with self.assertRaises(LockLost):
 			self.reconcile_pairs([party], build_version=BUILD + 99)
+
+
+class TestMaintenance(ReconcileCase):
+	"""Maintenance mode is a spent budget for a reconcile too, but it queues no continuation."""
+
+	def three_parties(self):
+		for _ in range(3):
+			self.two_term_invoice()
+		self.seed()
+
+	def run_in_maintenance(self):
+		"""The run itself, not the job entry: the entry is gated and maintenance is the gate."""
+		frappe.db.commit()
+		with patch.object(switches, "maintenance_on", return_value=True):
+			return reconcile.run_reconcile(self.company, full=False)
+
+	def test_maintenance_returns_after_one_chunk_without_a_continuation(self) -> None:
+		self.three_parties()
+		self._patch(reconcile, "CHUNK_START", 1)
+		self._patch(reconcile, "CHUNK_MAX", 1)
+		enqueue = self._patch(reconcile.jobs, "enqueue_reconcile")
+		pause = self._patch(reconcile.time, "sleep")
+		outcome = self.run_in_maintenance()
+		self.assertEqual(outcome.status, "stopped")
+		enqueue.assert_not_called()
+		pause.assert_not_called()
+		self.assertEqual(outcome.stats.parties, 1)  # one chunk, one party
+		self.assertIsNotNone(state.get(self.company).reconcile_mark["cursor"])  # the work is kept
+
+	def test_same_run_with_maintenance_off_queues_its_continuation(self) -> None:
+		self.three_parties()
+		self._patch(reconcile, "CHUNK_START", 1)
+		self._patch(reconcile, "CHUNK_MAX", 1)
+		self._patch(reconcile, "DELTA_SLICE_S", -1)
+		enqueue = self._patch(reconcile.jobs, "enqueue_reconcile")
+		self.assertEqual(self.run_reconcile().status, "continue")
+		enqueue.assert_called_once_with(self.company, False)
+
+	def test_busy_lock_after_work_queues_nothing_in_maintenance(self) -> None:
+		"""`busy()` after a committed chunk is a pause too."""
+		run = reconcile._Run(self.company, False)
+		run.started = True
+		enqueue = self._patch(reconcile.jobs, "enqueue_reconcile")
+		with patch.object(switches, "maintenance_on", return_value=True):
+			self.assertEqual(run.busy().status, "stopped")
+		enqueue.assert_not_called()
 
 
 class TestNoChange(ReconcileCase):

@@ -23,6 +23,7 @@ from frappe.utils import add_days, getdate, now_datetime
 from jarvis.payment_calendar.open_index import (
 	bench_slots,
 	change_sources,
+	delta,
 	jobs,
 	rebuild,
 	rebuild_flip,
@@ -47,6 +48,7 @@ from jarvis.payment_calendar.open_index.constants import (
 )
 from jarvis.payment_calendar.open_index.lock import site_lock
 from jarvis.payment_calendar.open_index.window import choose_window, is_outlier
+from jarvis.payment_calendar.v2 import switches
 from jarvis.tests.payment_calendar_acceptance_support import run_isolated
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
@@ -1235,3 +1237,207 @@ class SiteSlotCase(RebuildBase):
 		lost, _ = run_isolated(claim(second), reopen=True)
 		self.assertEqual((won["outcome"], lost["outcome"]), (rebuild.CONTINUE, rebuild.WAITING))
 		self.assertEqual((_state_row(first).building_large, _state_row(second).building_large), (1, 0))
+
+
+class MaintenanceCase(RebuildBase):
+	"""Maintenance mode ends a slice after the unit in hand and queues nothing; the chain resumes for free."""
+
+	prefix_tag = "mnt"
+
+	@classmethod
+	def build_data(cls) -> None:
+		fx = cls.fx
+		si1 = fx.invoice(amount=100, terms=2)
+		fx.payment_entry(si1, amount=25, term=f"{fx.prefix}-Term-1")
+		fx.invoice(terms=0, posting_date=add_days(fx.today, -30))
+		fx.invoice(terms=0, due_date=add_days(fx.today, 600))  # an outlier
+		fx.invoice(side="Payable", terms=2)
+		fx.advance()
+		fx.journal_entry()
+
+	def setUp(self) -> None:
+		super().setUp()
+		self.addCleanup(switches.consume_chain_stopped, self.company, "index")
+		switches.consume_chain_stopped(self.company, "index")
+
+	def maintenance(self, *answers):
+		"""`switches.maintenance_on` patched: True, or the given sequence of answers."""
+		if answers:
+			return patch.object(switches, "maintenance_on", side_effect=list(answers))
+		return patch.object(switches, "maintenance_on", return_value=True)
+
+	def seq(self) -> int:
+		return rebuild._slice_seq(_state_row(self.company))
+
+	def run_slice(self, version: int, **kwargs) -> str:
+		"""A slice by the function, not the job entry: the entry is gated and maintenance is the gate."""
+		return rebuild.run_rebuild_slice(self.company, version, slice_seq=self.seq(), **kwargs)
+
+	def stopped_slice(self, version: int) -> str:
+		with self.maintenance():
+			return self.run_slice(version)
+
+	def resume(self, version: int, status) -> bool:
+		"""What the next scheduler tick does: the heartbeat is old and the pending job is `status`."""
+		_sql_set(
+			self.company, building_heartbeat=now_datetime() - timedelta(seconds=2 * REBUILD_SLICE_S + 60)
+		)
+		with patch.object(jobs, "chain_job_status", return_value=status):
+			return rebuild.resume_if_dead(self.company)
+
+	def resumes(self) -> int:
+		return (_state_row(self.company).rebuild_checkpoint or {}).get("resumes", 0)
+
+	def test_fixture_has_several_units(self):
+		self.started()
+		count = 0
+		while self.phase() != "replay":
+			self.assertIn(self.slice_once(), (rebuild.CONTINUE, rebuild.REPLAY))
+			count += 1
+			self.assertLess(count, 400)
+		self.assertGreaterEqual(count, 3)
+
+	def test_maintenance_stops_slice_after_one_unit(self):
+		version = self.started().building_version
+		before = _state_row(self.company)
+		self.enqueue.reset_mock()
+		with patch.object(rebuild.metrics, "metrics_line", wraps=rebuild.metrics.metrics_line) as line:
+			outcome = self.stopped_slice(version)
+		self.assertEqual(outcome, rebuild.STOPPED)
+		self.assertEqual(rebuild.STOPPED, "stopped")
+		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "rebuild")
+		self.assertEqual(
+			(fields["outcome"], fields["units"], fields["reason"]), ("stopped", 1, "maintenance")
+		)
+		row = _state_row(self.company)
+		self.assertEqual(rebuild._slice_seq(row), rebuild._slice_seq(before))
+		self.assertNotEqual(row.rebuild_checkpoint, before.rebuild_checkpoint)  # the unit committed
+		self.assertEqual((row.building_version, row.build_version), (version, 0))
+		self.enqueue.assert_not_called()
+		self.assertTrue(switches.chain_stopped(self.company, "index"))
+
+	def test_maintenance_off_does_not_mark_or_stop(self):
+		version = self.started().building_version
+		self.assertEqual(self.run_slice(version), rebuild.REPLAY)
+		self.assertFalse(switches.chain_stopped(self.company, "index"))
+
+	def test_resume_after_maintenance_is_free(self):
+		version = self.started().building_version
+		for status in ("finished", None):
+			with self.subTest(pending_status=status):
+				self.assertEqual(self.stopped_slice(version), rebuild.STOPPED)
+				seq, resumes = self.seq(), self.resumes()
+				frappe.clear_cache()  # `bench migrate` does it; the marker must survive
+				self.assertTrue(switches.chain_stopped(self.company, "index"))
+				self.enqueue.reset_mock()
+				self.assertTrue(self.resume(version, status))
+				self.assertEqual(self.enqueue.call_args.kwargs["build_version"], version)
+				self.assertEqual(self.enqueue.call_args.kwargs["slice_seq"], seq)
+				self.assertEqual((self.seq(), self.resumes()), (seq, resumes))
+				self.assertEqual(_state_row(self.company).building_version, version)
+				self.assertFalse(switches.chain_stopped(self.company, "index"))
+
+	def test_four_maintenance_cycles_no_resume_cap(self):
+		version = self.started().building_version
+		for cycle in range(rebuild.RESUME_CAP + 1):
+			with self.subTest(cycle=cycle):
+				self.assertEqual(self.stopped_slice(version), rebuild.STOPPED)
+				frappe.clear_cache()
+				self.assertTrue(self.resume(version, "finished"))
+		row = _state_row(self.company)
+		self.assertEqual(self.resumes(), 0)
+		self.assertIsNone(row.error_code)
+		self.assertEqual(self.run_full().rebuild_checkpoint["phase"], "replay")  # the build still runs
+
+	def test_deadline_spent_and_maintenance_stops_without_seq_advance(self):
+		"""The maintenance check comes before the deadline test: the deadline would have answered CONTINUE."""
+		version = self.started().building_version
+		seq = self.seq()
+		self.enqueue.reset_mock()
+		with patch.object(rebuild, "REBUILD_SLICE_S", 0):
+			self.assertEqual(self.stopped_slice(version), rebuild.STOPPED)
+		self.assertEqual(self.seq(), seq)
+		self.enqueue.assert_not_called()
+		self.assertTrue(switches.chain_stopped(self.company, "index"))
+
+	def test_unit_that_sets_replay_and_maintenance_stops(self):
+		"""The unit that sets phase `replay` would answer REPLAY and queue the replay slice; it stops instead."""
+		version = self.started().building_version
+		unit_sets_replay = []
+		real = rebuild._Slice._commit_unit
+
+		def commit_unit(slice_, lock, row, checkpoint, fields, **kwargs):
+			unit_sets_replay[:] = [checkpoint["phase"] == "replay"]
+			return real(slice_, lock, row, checkpoint, fields, **kwargs)
+
+		with (
+			patch.object(rebuild._Slice, "_commit_unit", commit_unit),
+			patch.object(rebuild, "REBUILD_SLICE_S", 0),
+			patch.object(switches, "maintenance_on", side_effect=lambda: unit_sets_replay == [True]),
+		):
+			for _ in range(400):
+				seq = self.seq()
+				self.enqueue.reset_mock()
+				outcome = self.run_slice(version)
+				if outcome == rebuild.STOPPED:
+					break
+				self.assertEqual(outcome, rebuild.CONTINUE)
+			else:
+				self.fail("no unit set the replay phase")
+		row = _state_row(self.company)
+		self.assertEqual(row.rebuild_checkpoint["phase"], "replay")  # the unit committed
+		self.assertEqual(rebuild._slice_seq(row), seq)
+		self.enqueue.assert_not_called()
+		self.assertTrue(switches.chain_stopped(self.company, "index"))
+
+	def test_replay_funnel_clears_next_seq(self):
+		"""Maintenance turned on after the `_commit_unit` check: `run` still stops and queues no next slice."""
+		version = self.started().building_version
+		self.enqueue.reset_mock()
+		with patch.object(rebuild, "REBUILD_SLICE_S", 0), self.maintenance(False, True):
+			outcome = self.run_slice(version)
+		self.assertEqual(outcome, rebuild.STOPPED)
+		self.enqueue.assert_not_called()
+		self.assertTrue(switches.chain_stopped(self.company, "index"))
+
+	def test_maintenance_during_busy_retry_stops_without_enqueue(self):
+		"""WriterBusy with maintenance on: the busy-retry path must not queue another slice."""
+		version = self.started().building_version
+		self.enqueue.reset_mock()
+		with lock_mod.writer_lock(self.company), self.maintenance():
+			outcome = self.run_slice(version)
+		self.assertEqual(outcome, rebuild.STOPPED)
+		self.enqueue.assert_not_called()
+		self.assertTrue(switches.chain_stopped(self.company, "index"))
+
+	def test_maintenance_off_during_busy_retry_still_requeues(self):
+		"""Same WriterBusy path, maintenance off: the existing busy-retry requeue must still happen."""
+		version = self.started().building_version
+		self.enqueue.reset_mock()
+		with lock_mod.writer_lock(self.company):
+			outcome = self.run_slice(version)
+		self.assertEqual(outcome, rebuild.BUSY)
+		self.enqueue.assert_called_once()
+
+	def test_maintenance_in_replay_does_not_flip(self):
+		for where in ("delta run", "final step"):
+			with self.subTest(stop_in=where):
+				_wipe(self.company)
+				version = self.started().building_version
+				self.run_full()
+				before = _state_row(self.company)
+				self.enqueue.reset_mock()
+				if where == "delta run":
+					cuts = patch.object(delta, "PAGE_LIMIT", 1)  # work is left when maintenance is seen
+				else:
+					cuts = patch.object(rebuild_flip, "REBUILD_SLICE_S", 0)  # the time check of the catch-up
+				with cuts, self.maintenance():
+					outcome = rebuild.run_rebuild_slice(self.company, version)
+				self.assertEqual(outcome, rebuild.STOPPED)
+				self.assertNotEqual(outcome, rebuild.FLIPPED)
+				row = _state_row(self.company)
+				self.assertEqual((row.building_version, row.build_version), (version, 0))
+				self.assertEqual(rebuild._slice_seq(row), rebuild._slice_seq(before))
+				self.enqueue.assert_not_called()
+				self.assertTrue(switches.chain_stopped(self.company, "index"))
+				switches.consume_chain_stopped(self.company, "index")

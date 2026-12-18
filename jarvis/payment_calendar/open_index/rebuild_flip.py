@@ -44,6 +44,7 @@ from jarvis.payment_calendar.open_index.constants import (
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, writer_lock
 from jarvis.payment_calendar.open_index.purge import delete_build_chunk
 from jarvis.payment_calendar.open_index.voucher_build import BuildResult
+from jarvis.payment_calendar.v2 import switches
 
 # Outcomes of a replay slice. Same values as the names in `rebuild.py`; CONTINUE and BUSY ask for a new slice.
 CONTINUE, BUSY, STALE, LOST, FLIPPED = "continue", "busy", "stale", "lost", "flipped"
@@ -89,7 +90,9 @@ def janitor_company(company: str, *, requeue=jobs.enqueue_janitor_retry) -> int:
 
 	Each batch runs under the writer lock after `begin_write` re-read the pointers: a build that became the
 	building one since the sweep began is never touched. A lost fence stops this company. A busy lock, or the
-	end of `JANITOR_SLICE_S`, queues the janitor job again and stops (RES-m4).
+	end of `JANITOR_SLICE_S`, queues the janitor job again and stops (RES-m4). Maintenance mode stops this company
+	after the batch in hand and queues nothing (`pcal_daily` queues the janitor again). One `MaintenanceCheck`
+	for the whole run throttles the config read to once a second, not once a chunk.
 	"""
 	frappe.db.rollback()
 	row = state.get(company)
@@ -97,6 +100,7 @@ def janitor_company(company: str, *, requeue=jobs.enqueue_janitor_retry) -> int:
 		return 0
 	live = {row.build_version, row.building_version}
 	deadline = time.monotonic() + JANITOR_SLICE_S
+	check = switches.MaintenanceCheck()
 	deleted = 0
 	for table, version in _versions_of(company, exclude=live):
 		while True:
@@ -104,11 +108,14 @@ def janitor_company(company: str, *, requeue=jobs.enqueue_janitor_retry) -> int:
 				count = _guarded_batch(company, table, version)
 			except WriterBusy:
 				frappe.db.rollback()
-				requeue(company)
+				if not check.due_and_on():
+					requeue(company)
 				return deleted
 			if not count:
 				break
 			deleted += count
+			if check.due_and_on():
+				return deleted
 			if time.monotonic() >= deadline:
 				requeue(company)
 				return deleted
@@ -123,10 +130,13 @@ def sweep_orphans(*, requeue=jobs.enqueue_janitor_retry) -> int:
 	Only the (company, build_version) pairs captured at the start are deleted (A6): a build written after the
 	start has another version and stays. Before each batch the state is read again; if it appeared, the
 	company is left alone. At the end of `JANITOR_SLICE_S` the sweep requests a retry and stops (RES-m4).
+	Maintenance mode stops it after the batch in hand and requests nothing (`pcal_daily` runs it again). One
+	`MaintenanceCheck` for the whole run throttles the config read to once a second, not once a chunk.
 	"""
 	frappe.db.rollback()
 	pairs = _captured_pairs()
 	deadline = time.monotonic() + JANITOR_SLICE_S
+	check = switches.MaintenanceCheck()
 	deleted = 0
 	for company, version in sorted(pairs):
 		for table in INDEX_TABLES:
@@ -136,6 +146,8 @@ def sweep_orphans(*, requeue=jobs.enqueue_janitor_retry) -> int:
 				if not count:
 					break
 				deleted += count
+				if check.due_and_on():
+					return deleted
 				if time.monotonic() >= deadline:
 					requeue(company)
 					return deleted
@@ -392,6 +404,8 @@ class _Flip:
 		state.save(self.lock, self.row, self._fields())
 		self.lock.assert_held()  # a lost lock stops here, before the commit
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish the new active build before queueing cleanup and reconcile
+		if switches.maintenance_on():
+			return  # the flip itself is not blocked; `pcal_daily` and the tick restart both chains later
 		jobs.enqueue_janitor(self.row.company)  # the old build's rows go in the janitor job (BN-37)
 		if self.checkpoint.get("deferred"):
 			jobs.enqueue_reconcile(self.row.company, False)  # the large parties the replay left out (BN-41)
@@ -489,6 +503,17 @@ def _parse(value) -> datetime | None:
 
 
 # -- janitor ----------------------------------------------------------------------------------
+
+
+def has_orphaned_build_rows(company: str, live: tuple) -> bool:
+	"""True when `company` has index rows in a build that is not in `live` (what the janitor deletes)."""
+	return any(
+		frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- table comes from INDEX_TABLES, values bound
+			f"SELECT 1 FROM `{table}` WHERE company = %s AND build_version NOT IN %s LIMIT 1",
+			(company, tuple(live) or (0,)),
+		)
+		for table in INDEX_TABLES
+	)
 
 
 def _guarded_batch(company: str, table: str, version: int) -> int | None:
