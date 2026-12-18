@@ -79,6 +79,10 @@ def _ensure_user(email: str, roles: list[str]) -> None:
 	frappe.db.commit()
 
 
+# _fleet_callback's default: the grant a full Fleet Gmail sign-in returns.
+_FULL_GRANT = object()
+
+
 class _ConnectorApiTestCase(FrappeTestCase):
 	def setUp(self):
 		ensure_jarvis_user_role()
@@ -3109,8 +3113,11 @@ class TestFleetSignIn(_McpOauthTestCase):
 			out = connectors_api.connect_oauth(name)
 		return out, start.call_args.kwargs if start.called else None
 
-	def _fleet_callback(self, state, connection="conn-1", claim_error=None, scopes=None):
+	def _fleet_callback(self, state, connection="conn-1", claim_error=None, scopes=_FULL_GRANT):
+		# scopes=None: an admin that returns no grant at all.
 		answer = {"connection": connection}
+		if scopes is _FULL_GRANT:
+			scopes = self.FLEET_GMAIL
 		if scopes is not None:
 			answer["scopes"] = scopes
 		claim = MagicMock(side_effect=claim_error, return_value=answer)
@@ -3148,10 +3155,23 @@ class TestFleetSignIn(_McpOauthTestCase):
 			row = next(r for r in connectors_api.list_connectors()["mine"] if r["name"] == name)
 		self.assertEqual(credential.connection, "conn-1")
 		self.assertTrue(row["oauth_connected"] and row["fleet_signin"])
-		# An admin that does not return the grant: it stays unknown, never granted.
-		self.assertFalse(token.granted_scopes)
-		self.assertFalse(row["signin_missing_scopes"])
-		self.assertIsNone(scope_access.covers("Gmail", "send_message", token.granted_scopes))
+		self.assertEqual(token.granted_scopes, self.FLEET_GMAIL)
+
+	def test_a_claim_with_no_grant_is_refused_and_released(self):
+		# A blank grant reads as "unknown", which the scope gate lets through: a sign-in
+		# saved with one would allow every action, whatever the user refused at Google.
+		frappe.set_user(PLAIN_A)
+		name = self._add_gmail()
+		for missing in (None, "", "  "):
+			_, sent = self._connect(name)  # a state is used once
+			with self.subTest(scopes=missing), patch.object(frappe, "enqueue") as enqueue:
+				page = self._fleet_callback(sent["local_state"], scopes=missing)
+				self.assertEqual(page["reason"], "token_failed")
+				self.assertIsNone(mcp_oauth_store.load_token(name, PLAIN_A))
+				self.assertEqual(
+					(enqueue.call_args.args[0], enqueue.call_args.kwargs["connection"]),
+					("jarvis.connectors.mcp_oauth_store.release_fleet_connection", "conn-1"),
+				)
 
 	def _signed_in_with(self, scopes):
 		frappe.set_user(PLAIN_A)

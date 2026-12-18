@@ -1627,8 +1627,9 @@ def connect_oauth(name: str) -> dict:
 	return _error("oauth_not_configured", "This app isn't set up for sign-in yet. Ask your admin.")
 
 
-def _current_client(doc):
-	"""``doc``'s client. A static client that never got credentials becomes a fleet
+def _current_client(doc) -> tuple:
+	"""``(client, switched)``: ``doc``'s client, and whether this call switched it to
+	Fleet (then it holds the registration lock until a commit). A static client that never got credentials becomes a fleet
 	one when Fleet offers the app. A fleet client is never retired here, even when
 	Fleet's offer is missing: that can be a switched-off gateway or one bad sync, and
 	retiring would delete every user's sign-in. Only saving your own app's details
@@ -1641,19 +1642,19 @@ def _current_client(doc):
 	moment ago are never deleted."""
 	client = mcp_oauth_store.client_for(doc.name)
 	if not _unconfigured_static(client):
-		return client
+		return client, False
 	fleet_meta = connector_catalogue.fleet_oauth_for((doc.get("preset") or "").strip())
 	if fleet_meta is None or not _may_set_up_signin(doc):
-		return client
+		return client, False
 	mcp_oauth_store.lock_registration_mode(doc.name)
 	# A locking read sees what another request committed while this one waited.
 	client = frappe.get_doc(mcp_oauth_store.CLIENT_DT, doc.name, for_update=True)
 	if not _unconfigured_static(client):
-		return client
+		return client, False
 	frappe.db.set_value(CONNECTOR, doc.name, "mcp_oauth_client", None, update_modified=False)
 	frappe.delete_doc(mcp_oauth_store.CLIENT_DT, client.name, ignore_permissions=True, force=True)
 	_seed_fleet_client(doc, fleet_meta)
-	return mcp_oauth_store.client_for(doc.name)
+	return mcp_oauth_store.client_for(doc.name), True
 
 
 def _unconfigured_static(client) -> bool:
@@ -1743,12 +1744,17 @@ def _connect_mcp_oauth(doc) -> dict:
 	# after the caller's permission checks and before any state is minted, so this flow
 	# starts from a clean slate.
 	mcp_oauth_store.take_signin_error(doc.name, frappe.session.user)
-	client = _current_client(doc)
+	client, switched = _current_client(doc)
 	if client and client.get("registration_mode") == "fleet":
-		# A switch to one click ran under the registration lock. Keep it and release the
-		# lock before the Fleet call, which can take seconds: every other sign-in on this
-		# row waits for that lock.
-		frappe.db.commit()  # nosemgrep - keep the switch, release the lock
+		if switched:
+			# The switch to one click ran under the registration lock. Keep it and release
+			# the lock before the Fleet call, which can take seconds: every other sign-in on
+			# this row waits for that lock.
+			try:
+				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- keep the switch, release the lock
+			except Exception:
+				frappe.db.rollback()
+				raise
 		return _connect_through_fleet(doc, client)
 	client_id = (client.get("client_id") or "").strip() if client else ""
 	if not client_id:
@@ -1996,7 +2002,7 @@ def _check_may_set_up_signin(doc) -> None:
 	"""The two gates on choosing a connector's sign-in app (see
 	:func:`set_oauth_client_credentials`): the admin tier or the owner of a Personal
 	row, AND the row's own write permission."""
-	if not _may_choose_signin_app(doc):
+	if not _may_choose_signin_app(doc.scope, doc.owner):
 		frappe.throw(
 			_("Only a System Manager or Jarvis Admin may set up sign-in for a shared app."),
 			frappe.PermissionError,
@@ -2008,13 +2014,17 @@ def _check_may_set_up_signin(doc) -> None:
 def _may_set_up_signin(doc) -> bool:
 	""":func:`_check_may_set_up_signin` as a yes or no. ``doc`` may be a
 	``list_connectors`` row, which has neither ``owner`` nor permissions."""
-	if not isinstance(doc, Document):
-		doc = frappe.get_doc(CONNECTOR, doc["name"])
-	return _may_choose_signin_app(doc) and doc.has_permission("write")
+	if isinstance(doc, Document):
+		scope, owner, name = doc.scope, doc.owner, doc.name
+	else:
+		# A listing row: read the two fields, not the whole document, once per row.
+		scope, owner = frappe.db.get_value(CONNECTOR, doc["name"], ["scope", "owner"])
+		name = doc["name"]
+	return _may_choose_signin_app(scope, owner) and frappe.has_permission(CONNECTOR, "write", name)
 
 
-def _may_choose_signin_app(doc) -> bool:
-	owns_personal = doc.scope == "Personal" and doc.owner == frappe.session.user
+def _may_choose_signin_app(scope: str, owner: str) -> bool:
+	owns_personal = scope == "Personal" and owner == frappe.session.user
 	return owns_personal or has_jarvis_admin_access(frappe.session.user)
 
 
@@ -2143,9 +2153,12 @@ def _finish_fleet_signin(record: dict, state: str, connection: str | None, error
 			connection=connection, preset=preset, user=record["user"], state=state
 		)
 		claimed = True
-		# What the user allowed on the vendor's page, from Fleet. An admin that does not
-		# return it leaves it blank, which the scope gate reads as unknown, never as granted.
+		# What the user allowed on the vendor's page, from Fleet. A blank grant reads as
+		# "unknown" in the scope gate, which allows every action, so a claim without one
+		# is refused: the except below releases the connection Fleet just claimed.
 		granted = (reply.get("scopes") if isinstance(reply, dict) else "") or ""
+		if not str(granted).strip():
+			raise frappe.ValidationError("Jarvis Fleet did not say what this sign-in allows. Sign in again.")
 		# Locked after the claim, so no row lock is held across the Fleet call.
 		if mcp_oauth_store.lock_registration_mode(connector) != "fleet":
 			# Someone switched the connector to its own app while this sign-in was open.
