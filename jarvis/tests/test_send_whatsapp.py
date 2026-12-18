@@ -8,7 +8,7 @@ import json
 from unittest.mock import patch
 
 import frappe
-from frappe.tests import IntegrationTestCase
+from frappe.tests.utils import FrappeTestCase
 
 from jarvis import api
 from jarvis.chat import confirm_card, pending_confirm
@@ -96,7 +96,7 @@ def _invoice(customer: str, *, contact: str = "", is_return: int = 0, name: str 
 	return name
 
 
-class _Fixture(IntegrationTestCase):
+class _Fixture(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()

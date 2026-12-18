@@ -198,7 +198,7 @@ class TestRecipient(FrappeTestCase):
 		)
 
 
-class TestRecipientFromLinkedContacts(IntegrationTestCase):
+class TestRecipientFromLinkedContacts(FrappeTestCase):
 	"""With no contact on the invoice and no primary contact, the customer's linked Contacts
 	are used. Opt-in always follows the number that gets the message."""
 

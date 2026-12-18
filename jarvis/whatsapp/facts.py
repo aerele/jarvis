@@ -190,7 +190,7 @@ def _linked_names(customer: str) -> list[str]:
 		parent_doctype="Contact",
 		filters={"parenttype": "Contact", "link_doctype": "Customer", "link_name": customer},
 		pluck="parent",
-		order_by="creation asc",
+		order_by="`tabDynamic Link`.creation asc",
 	)
 	return list(dict.fromkeys(names))
 
