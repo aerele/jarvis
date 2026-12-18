@@ -1,9 +1,9 @@
 <template>
-	<!-- Same box as the composer below it (max 1280px, centred), so the left edges line up. -->
+	<!-- Same box as the composer below it (.jv-composer-col: max 840px, centred), so the edges line up. -->
 	<div
 		v-if="questions.length"
 		data-try-chips
-		class="mx-auto flex w-full max-w-[1280px] flex-col gap-1.5 pb-2.5"
+		class="mx-auto flex w-full max-w-[840px] flex-col gap-1.5 pb-2.5"
 	>
 		<span class="text-p-xs text-ink-gray-6">Try asking</span>
 		<div class="flex flex-wrap gap-2">
