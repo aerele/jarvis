@@ -148,6 +148,10 @@ _ARG_SENSITIVE = {
 	"Jarvis Connector": "outbound",
 	"MCP OAuth Client": "login",
 	"MCP OAuth Token": "login",
+	# The default country code decides which number a national number reaches; the
+	# template mapping decides what every WhatsApp message says.
+	"Jarvis WhatsApp Settings": "settings",
+	"Jarvis WhatsApp Template": "settings",
 }
 
 # Skills and learned skills: what later chats are told to do, and who is told it.

@@ -6241,6 +6241,7 @@ const TOOL_PHRASES = {
 	share_doc: "Sharing {d}",
 	add_comment: "Adding a comment",
 	send_email: "Sending the email",
+	send_whatsapp: "Sending on WhatsApp",
 	create_doc: "Drafting a {d}",
 	update_doc: "Updating {d}",
 	submit_doc: "Submitting {d}",

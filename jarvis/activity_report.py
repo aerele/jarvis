@@ -102,6 +102,7 @@ _TOOL_VERBS = {
 	"run_import": "import",
 	"apply_workflow_action": "workflow",
 	"send_email": "email",
+	"send_whatsapp": "whatsapp",
 	"add_comment": "comment",
 	"update_comment": "comment",
 	"share_doc": "share",

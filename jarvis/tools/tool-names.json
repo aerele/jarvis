@@ -18,7 +18,7 @@
     "repo copies are compared by it, because no CI job can see both repos."
   ],
   "contract_version": 1,
-  "digest": "sha256:bcdf9100c4e92df8b08fa8f9f1560f17b9ff334934216c887700e25f85347d2a",
+  "digest": "sha256:edd8e0715f9045c4771061e62a342e381e2fff5f4b96ffeb6d8e476771ac009f",
   "tools": [
     "add_comment",
     "add_tag",
@@ -106,6 +106,7 @@
     "scan_barcode",
     "schedule_run",
     "send_email",
+    "send_whatsapp",
     "share_doc",
     "stage_ticket_triage_proposals",
     "submit_doc",
