@@ -77,12 +77,14 @@ clientsClaim();
 self.addEventListener("push", (event) => {
 	const msg = parsePush(event.data ? event.data.text() : "");
 	event.waitUntil(
-		self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) =>
-			self.registration.showNotification(
-				msg.title,
-				notificationOptions(msg, watchingSameChat(wins, msg.url))
+		self.clients
+			.matchAll({ type: "window", includeUncontrolled: true })
+			.then((wins) =>
+				self.registration.showNotification(
+					msg.title,
+					notificationOptions(msg, watchingSameChat(wins, msg.url))
+				)
 			)
-		)
 	);
 });
 

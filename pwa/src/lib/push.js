@@ -124,7 +124,9 @@ function workerReady(ms = 5000) {
 }
 
 export function fromBase64Url(text) {
-	const b64 = (text + "=".repeat((4 - (text.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/");
+	const b64 = (text + "=".repeat((4 - (text.length % 4)) % 4))
+		.replace(/-/g, "+")
+		.replace(/_/g, "/");
 	return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 }
 
