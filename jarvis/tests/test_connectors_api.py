@@ -3471,6 +3471,8 @@ class TestFleetSignIn(_McpOauthTestCase):
 
 		frappe.set_user(PLAIN_A)
 		frappe.cache().delete_value(connector_catalogue._FLEET_SYNC_ATTEMPT)
+		# A zero stamp reads as None; it must count as never synced, not block the sync.
+		self._set_single(connector_catalogue._FLEET_SYNCED_AT, "0001-01-01 00:00:00.000000")
 		with (
 			patch.dict(frappe.flags, {"in_test": False}),
 			patch.object(frappe, "enqueue") as enqueue,
@@ -3480,6 +3482,27 @@ class TestFleetSignIn(_McpOauthTestCase):
 		sync.assert_not_called()
 		self.assertEqual(enqueue.call_args.args, ("jarvis.connector_catalogue.run_fleet_oauth_sync",))
 		frappe.cache().delete_value(connector_catalogue._FLEET_SYNC_ATTEMPT)
+
+	def test_the_fleet_sync_job_stores_the_apps_and_leaves_the_agent_address_alone(self):
+		# Only the daily sync and heal (which waits for a Ready container) may repoint chat.
+		from jarvis import connector_catalogue, onboarding
+
+		conn = {
+			connector_catalogue._FLEET_MARKER: 1,
+			connector_catalogue._FLEET_APPS: {"Gmail": dict(self.META)},
+			"agent_url": "https://moving-container.example.test",
+		}
+		for field in (connector_catalogue._FLEET_APPS, connector_catalogue._FLEET_SYNCED_AT):
+			self._set_single(field, None)  # never synced; tearDown restores the raw rows
+		with (
+			patch.object(connectors_api.admin_client, "get_connection", return_value=conn),
+			patch.object(onboarding, "write_connection") as write,
+		):
+			connector_catalogue.run_fleet_oauth_sync()
+		write.assert_not_called()
+		# fleet_oauth_apps() is patched for every test here, so read what was stored.
+		stored = frappe.parse_json(frappe.db.get_single_value(SETTINGS, connector_catalogue._FLEET_APPS))
+		self.assertEqual(stored["Gmail"]["app_key"], "google_workspace")
 
 	def _own_app_gmail(self):
 		"""A Gmail row switched to the user's own app, with an own-app sign-in."""
