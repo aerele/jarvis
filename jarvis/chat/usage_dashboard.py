@@ -394,7 +394,8 @@ def build_usage_dashboard(
 			params["agent_id"] = agent_filter
 
 	where_sql = " AND ".join(where_parts)
-	turn_rows = frappe.db.sql(
+	# Only fixed WHERE fragments are formatted in; every value stays a bound parameter.
+	turn_rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 		f"""
 		SELECT day, model, profile_agent_id, profile_tier, session_key,
 			   tokens_in, tokens_out, tokens_out_estimated,
@@ -455,7 +456,8 @@ def build_usage_dashboard(
 
 	# Distinct agents available in this scope (without the agent_filter) for the dropdown.
 	agent_list_where = "user != ''" if is_workspace else "user = %(user)s"
-	raw_agents = frappe.db.sql(
+	# Only fixed WHERE fragments are formatted in; every value stays a bound parameter.
+	raw_agents = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 		f"""
 		SELECT DISTINCT COALESCE(NULLIF(profile_agent_id, ''), 'full') AS agent_id
 		FROM `tabJarvis Turn Usage`
@@ -507,7 +509,8 @@ def build_usage_dashboard(
 
 	# Collection start/updated metadata (fallback to overall table min/max if window is empty)
 	if first_creation is None or last_creation is None:
-		bounds = frappe.db.sql(
+		# Only fixed WHERE fragments are formatted in; every value stays a bound parameter.
+		bounds = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 			f"""
 			SELECT MIN(creation) AS started, MAX(creation) AS updated
 			FROM `tabJarvis Turn Usage`
