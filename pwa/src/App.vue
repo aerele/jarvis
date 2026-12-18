@@ -1,8 +1,7 @@
 <script setup>
-import { onMounted, onUnmounted, inject } from "vue";
+import { onMounted, onUnmounted, inject, ref } from "vue";
 import { useRouter } from "vue-router";
 import AppDrawer from "./components/AppDrawer.vue";
-import InstallBanner from "./components/InstallBanner.vue";
 import UpdateBanner from "./components/UpdateBanner.vue";
 import AnnouncementBanner from "./components/AnnouncementBanner.vue";
 import UpdateNoticeGate from "./components/UpdateNoticeGate.vue";
@@ -13,12 +12,12 @@ import { showBanner, showNotice } from "./noticeGate";
 import { showAnnouncement } from "./announcementGate";
 import { holdActive, holdText, raiseHold, clearHold, recheck } from "./maintenanceGate";
 import { makeOnLlmSwitch } from "./llmSwitch";
-import { installBannerVisible } from "./lib/installBanner";
 import { prefs } from "./lib/prefs";
 import { agentName } from "@/branding";
 import { flushBuffered } from "@shared/lib/errorReporter";
 import { recordEvent } from "./lib/notifications";
 import { isMacroConversation, macroDoneEntry } from "./lib/macroFeed.js";
+import { fitViewport } from "./lib/viewportFit.js";
 import { exportSignals } from "./lib/exportFeed.js";
 
 const socket = inject("$socket");
@@ -125,7 +124,13 @@ function onVisibility() {
 // Built once, outside onMounted, so on/off pair against the same function identity.
 const onLlmSwitch = makeOnLlmSwitch({ raiseHold, clearHold, recheck });
 
+// The shell follows the VISIBLE viewport, so the iOS keyboard shrinks the app
+// instead of panning the whole page up and pushing the header off-screen.
+const shell = ref(null);
+let releaseViewport = null;
+
 onMounted(() => {
+	releaseViewport = fitViewport(shell.value, window);
 	socket?.on("jarvis:event", onEvent);
 	// Registered here (the app shell, mounted once for the whole session) rather
 	// than in ChatView, which mounts/unmounts per conversation route: the hold
@@ -136,6 +141,7 @@ onMounted(() => {
 	document.addEventListener("visibilitychange", onVisibility);
 });
 onUnmounted(() => {
+	releaseViewport?.();
 	socket?.off("jarvis:event", onEvent);
 	socket?.off("jarvis:llm_switch", onLlmSwitch);
 	socket?.off("connect", onResync);
@@ -144,7 +150,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-	<div class="jv-app">
+	<div ref="shell" class="jv-app">
 		<!-- Upgrade maintenance hold (Stream E): a persistent "back shortly" strip
 		     while this tenant's agent is being upgraded. Top-of-app on every route
 		     (before the install strip), like the desktop banner; the composer stays
@@ -159,31 +165,24 @@ onUnmounted(() => {
 		>
 			{{ holdText }}
 		</div>
-		<!-- First child, in the flow: the install strip pushes the app down rather
-		     than covering any part of it. -->
-		<InstallBanner />
+		<!-- Installing is offered from the New chat header (InstallButton), not a banner. -->
 		<!-- Customer announcement banner (Slice B): the fleet-wide operator notice.
-		     Yields to InstallBanner (only one top slot at a time) and to a signed-out
-		     visitor, and WINS the slot over the update banner below (which yields via
-		     !showAnnouncement). Dismiss snoozes it per-device. -->
-		<AnnouncementBanner v-if="showAnnouncement && sessionUser() && !installBannerVisible" />
-		<!-- Release-nudge soft banner (Slice 3b): top-of-app, next to the install
-		     strip. Yields to InstallBanner (installBannerVisible - only one top
-		     slot shows at a time), to a signed-out visitor (nothing to nudge on
-		     the login screen), and to the announcement banner above. Dismiss
+		     Hidden from a signed-out visitor, and WINS the top slot over the update
+		     banner below (which yields via !showAnnouncement). Dismiss snoozes it
+		     per-device. -->
+		<AnnouncementBanner v-if="showAnnouncement && sessionUser()" />
+		<!-- Release-nudge soft banner (Slice 3b): top-of-app. Yields to a signed-out
+		     visitor (nothing to nudge on the login screen), to the announcement
+		     banner above, and to a maintenance hold. Dismiss
 		     minimises it into whichever VersionPill is currently mounted (ChatView's
 		     header; see noticeGate.js's pillHandle). -->
-		<UpdateBanner
-			v-if="
-				showBanner &&
-				!installBannerVisible &&
-				sessionUser() &&
-				!showAnnouncement &&
-				!holdActive
-			"
-		/>
-		<router-view v-slot="{ Component }">
-			<component :is="Component" />
+		<UpdateBanner v-if="showBanner && sessionUser() && !showAnnouncement && !holdActive" />
+		<!-- Keyed by route name, so the screen fades in when you enter the app or move to
+		     another screen, but not when one chat swaps for another. -->
+		<router-view v-slot="{ Component, route }">
+			<div :key="route.name" class="jv-view">
+				<component :is="Component" />
+			</div>
 		</router-view>
 		<AppDrawer />
 		<!-- Release-notice overlay: a hard block above the app for a signed-in
@@ -197,7 +196,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-/* Upgrade maintenance hold strip - an amber card matching the InstallBanner /
+/* Upgrade maintenance hold strip - an amber card matching the
    UpdateBanner idiom (rounded + margin), not a full-bleed bar. Amber tokens flip
    with the theme (see index.css). */
 .jv-maint-strip {

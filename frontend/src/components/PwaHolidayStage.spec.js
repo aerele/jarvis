@@ -38,7 +38,6 @@ vi.mock("../../../pwa/src/lib/holidayScenes", async (original) => ({
 import HolidayStage from "../../../pwa/src/components/HolidayStage.vue";
 import { holidayTouch } from "../../../pwa/src/holidayTouch";
 import { _resetSpentForTests } from "../../../pwa/src/lib/useHolidayScene";
-import { installBannerVisible } from "../../../pwa/src/lib/installBanner";
 import { showAnnouncement } from "../../../pwa/src/announcementGate";
 import { showBanner } from "../../../pwa/src/noticeGate";
 import { applyTheme } from "../../../pwa/src/lib/theme";
@@ -182,7 +181,6 @@ beforeEach(() => {
 	hostHeight = 726;
 	RECTS = structuredClone(RECT_TABLE);
 	observer = null;
-	installBannerVisible.value = false;
 	showAnnouncement.value = false;
 	showBanner.value = false;
 	vi.stubGlobal("ResizeObserver", FakeResizeObserver);
@@ -567,7 +565,6 @@ describe("PWA HolidayStage", () => {
 
 	describe("the top banners", () => {
 		const banners = {
-			install: installBannerVisible,
 			announcement: showAnnouncement,
 			update: showBanner,
 		};
@@ -591,7 +588,7 @@ describe("PWA HolidayStage", () => {
 			const { made } = fakeScenes();
 			mountStage();
 			await flushPromises();
-			installBannerVisible.value = true;
+			showAnnouncement.value = true;
 			await flushPromises();
 			expect(made[0].settle).toHaveBeenCalledWith("early");
 		});
