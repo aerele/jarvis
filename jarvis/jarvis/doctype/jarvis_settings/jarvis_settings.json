@@ -209,6 +209,8 @@
   "connector_catalogue_synced_at",
   "connector_key_overrides",
   "connector_key_overrides_synced_at",
+  "fleet_oauth_apps",
+  "fleet_oauth_synced_at",
   "holiday_policy_section",
   "holiday_policy_disabled",
   "holiday_policy_disabled_designs",
@@ -1548,6 +1550,21 @@
    "read_only": 1
   },
   {
+   "fieldname": "fleet_oauth_apps",
+   "fieldtype": "Small Text",
+   "label": "Fleet OAuth Apps",
+   "hidden": 1,
+   "read_only": 1,
+   "description": "JSON object {preset name: {app_key, label}} synced from the control plane via get_connection: the presets Fleet signs in to and keeps the tokens for."
+  },
+  {
+   "fieldname": "fleet_oauth_synced_at",
+   "fieldtype": "Datetime",
+   "label": "Fleet OAuth Synced At",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
    "fieldname": "holiday_policy_section",
    "fieldtype": "Section Break",
    "label": "Holiday policy (from Jarvis Cloud)",
@@ -1622,5 +1639,5 @@
    "write": 1
   }
  ],
- "modified": "2026-12-05 14:10:00.000000"
+ "modified": "2026-12-17 12:00:00.000000"
 }

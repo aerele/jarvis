@@ -1252,6 +1252,42 @@ class RefreshTests(unittest.TestCase):
 
 		self.assertEqual(token_set.refresh_token, "rotated-ref-tok")
 
+	def test_refresh_of_a_revoked_grant_has_its_own_code(self):
+		# The caller drops the stored sign-in only on this code.
+		disc = _discovery_fixture()
+		transport = _ScriptedTransport(
+			{
+				disc.token_endpoint: _json_result(
+					{"error": "invalid_grant", "error_description": "Token has been expired or revoked."},
+					status=400,
+				)
+			}
+		)
+		with self.assertRaises(OAuthTokenError) as ctx:
+			flow.refresh(
+				disc,
+				registration.static_client("cid-1"),
+				refresh_token="old-ref-tok",
+				resource=CANONICAL_BASE,
+				transport=transport,
+			)
+		self.assertEqual(ctx.exception.code, "invalid_grant")
+
+	def test_any_other_refresh_failure_stays_generic(self):
+		# A failure that may be temporary must never read as a revoked grant.
+		for status, body in ((400, {"error": "invalid_client"}), (503, {"error": "invalid_grant"})):
+			disc = _discovery_fixture()
+			transport = _ScriptedTransport({disc.token_endpoint: _json_result(body, status=status)})
+			with self.subTest(status=status), self.assertRaises(OAuthTokenError) as ctx:
+				flow.refresh(
+					disc,
+					registration.static_client("cid-1"),
+					refresh_token="old-ref-tok",
+					resource=CANONICAL_BASE,
+					transport=transport,
+				)
+			self.assertEqual(ctx.exception.code, "token_request_failed")
+
 
 class ValidateIssTests(unittest.TestCase):
 	ISSUER = "https://as.example.com"
