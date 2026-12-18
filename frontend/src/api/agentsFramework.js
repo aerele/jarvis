@@ -241,6 +241,9 @@ export const setTemplateAccess = (name, visibility, access) =>
 	});
 // -> {name}. Owner only; agents made from it stay.
 export const deleteTemplate = (name) => post(TP + "delete_template", { name });
+// -> TemplateView. Owner only; the snapshot and the version stay.
+export const renameTemplate = (name, template_name) =>
+	post(TP + "rename_template", { name, template_name });
 // -> the portable form {format, template_id, template_name, summary, version, framework_version,
 // checksum, snapshot}. A System Manager who can read it.
 export const exportTemplate = (name) => post(TP + "export_template", { name });

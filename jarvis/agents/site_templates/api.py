@@ -133,6 +133,17 @@ def delete_template(name: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+def rename_template(name: str, template_name: str) -> dict:
+	"""Owner only: give the template a new name. ``data``: TemplateView."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	_rate_limit(frappe.session.user)
+	store.rename(frappe.session.user, name, template_name)
+	return get_template(name)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
 def remove_template(name: str) -> dict:
 	"""A Jarvis admin (System Manager or Jarvis Admin) takes a template down: unshared and
 	deleted for good. Works while custom agents are off (a takedown must not wait). The owner
@@ -190,7 +201,13 @@ def _card(row, *, mine: bool) -> dict:
 		# shows Export and Remove only when the endpoint would allow them.
 		"may_export": store.can_export(frappe.session.user),
 		"may_remove": may_remove,
+		# The agent's own face, for the card.
+		"avatar": {
+			"shape": (snapshot.get("agent") or {}).get("avatar_shape") or "circle",
+			"color": (snapshot.get("agent") or {}).get("avatar_color") or "",
+		},
 		"counts": {
+			"stacks": len((snapshot.get("agent") or {}).get("stacks") or []),
 			"skills": len(snapshot.get("skills") or []),
 			"routines": len(snapshot.get("routines") or []),
 			"questions": len(snapshot.get("questions") or []),

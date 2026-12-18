@@ -253,6 +253,13 @@ const routes = [
 		name: "AgentsTemplates",
 		component: () => import("@/pages/agents/AgentsTemplates.vue"),
 	},
+	// One template, read only, with Use. Static prefix: registered before /agents/:slug.
+	{
+		path: "/agents/templates/:id",
+		name: "AgentsTemplateDetail",
+		component: () => import("@/pages/agents/AgentsTemplateDetail.vue"),
+		props: true,
+	},
 	// Billing — the in-SPA replacement for the retired
 	// /app/jarvis-account desk page. Reached from the settings dialog, from the
 	// chat suspension banner's Renew, and from the /desk/jarvis-account redirect

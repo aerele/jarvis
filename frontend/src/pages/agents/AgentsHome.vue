@@ -10,7 +10,7 @@
 					<Button
 						label="Marketplace"
 						iconLeft="shopping-bag"
-						@click="router.push({ name: 'AgentsMarketplace' })"
+						@click="store.openSettings('connectors')"
 					/>
 				</div>
 			</template>
@@ -147,6 +147,7 @@ import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
 import { errMessage } from "@/lib/errors";
 import { JOB_STARTERS } from "@/lib/agentAbility";
 import { AVATAR_COLORS } from "@/lib/agentAvatar";
+import { useShellStore } from "@/stores/shell";
 import AgentsPauseBar from "./components/AgentsPauseBar.vue";
 import AgentStrip from "./components/AgentStrip.vue";
 import AgentPanel from "./components/AgentPanel.vue";
@@ -158,6 +159,7 @@ import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
 const route = useRoute();
 const router = useRouter();
+const store = useShellStore();
 const { agents, limits, limitReason, load, refresh, upsert, remove } = useAgentRoster();
 
 const loading = ref(true);

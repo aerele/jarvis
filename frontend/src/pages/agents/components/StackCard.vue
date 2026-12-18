@@ -29,8 +29,8 @@
 							v-if="stack.aerele"
 							variant="subtle"
 							size="sm"
-							theme="blue"
-							label="By Aerele"
+							theme="gray"
+							label="Ready-made"
 						/>
 						<span v-if="stack.version" class="text-p-sm text-ink-gray-6">
 							{{ stack.version }}

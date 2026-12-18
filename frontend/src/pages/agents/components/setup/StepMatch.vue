@@ -44,7 +44,7 @@
 					aria-hidden="true"
 				/>
 			</button>
-			<template v-for="t in atCap ? [] : templates" :key="t.template">
+			<template v-for="t in atCap ? [] : shown" :key="t.template">
 				<button
 					type="button"
 					role="radio"
@@ -93,6 +93,14 @@
 					/>
 				</div>
 			</template>
+			<Button
+				v-if="!atCap && more"
+				class="self-start"
+				variant="ghost"
+				label="Browse all templates"
+				data-browse-templates
+				@click="emit('browse')"
+			/>
 			<button
 				v-if="!atCap"
 				type="button"
@@ -117,10 +125,11 @@
 </template>
 
 <script setup>
-// Step 4, Start from: agents you already have, templates (the first is the best fit), or blank.
+// Step 4, Start from: agents you already have, the top three templates (the first is the best fit)
+// and a link to all of them, or blank.
 // A chosen template's questions show right below it; Next saves the answers with `save()`.
 import { computed, reactive, ref, watch } from "vue";
-import { Badge, FormControl, LoadingIndicator } from "frappe-ui";
+import { Badge, Button, FormControl, LoadingIndicator } from "frappe-ui";
 
 const props = defineProps({
 	setup: { type: Object, required: true },
@@ -133,7 +142,7 @@ const props = defineProps({
 	// a start was already chosen (this visit or saved): only then does blank show as picked
 	chosen: Boolean,
 });
-const emit = defineEmits(["choose", "choose-agent", "save"]);
+const emit = defineEmits(["choose", "choose-agent", "save", "browse"]);
 
 const agents = computed(() => (props.offers && props.offers.agents) || []);
 // A template shows its title and one line, never its id. "Best fit" shows only when the server
@@ -141,6 +150,13 @@ const agents = computed(() => (props.offers && props.offers.agents) || []);
 const titleOf = (t) => t.title || t.name || "Template";
 const descOf = (t) => t.description || t.summary || "";
 const templates = computed(() => (props.offers && props.offers.templates) || []);
+// The top three, and the picked one when it is further down (a template chosen on the Templates
+// page): the rest are behind "Browse all templates".
+const TOP = 3;
+const shown = computed(() =>
+	templates.value.filter((t, i) => i < TOP || t.template === props.setup.template)
+);
+const more = computed(() => templates.value.length > 0);
 // null = nothing picked yet, "" = blank, a template id, or "agent:<name>"
 const pick = ref(props.setup.template || (props.chosen ? "" : null));
 const coversOf = (a) => (Array.isArray(a.covers) ? a.covers.join(", ") : a.covers || "");

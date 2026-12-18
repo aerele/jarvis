@@ -8,7 +8,8 @@ const api = vi.hoisted(() => ({
 	updateConnector: vi.fn(),
 }));
 vi.mock("@/api", () => api);
-vi.mock("vue-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+const router = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("vue-router", () => ({ useRouter: () => router }));
 vi.mock("frappe-ui", async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs);
 vi.mock("@/components/JvSpinner.vue", () => ({ default: { template: `<span />` } }));
 vi.mock("@/components/settings/SettingsPane.vue", () => ({
@@ -35,6 +36,17 @@ async function mountPane(intent) {
 
 beforeEach(() => {
 	api.listConnectors.mockResolvedValue({ shared: [], mine: [], catalog: [] });
+});
+
+describe("ConnectorsPane: Templates link", () => {
+	it("closes the window and opens the Templates page", async () => {
+		const w = await mountPane(null);
+		const store = useShellStore();
+		store.settingsOpen = true;
+		await w.find("[data-templates-link]").trigger("click");
+		expect(store.settingsOpen).toBe(false);
+		expect(router.push).toHaveBeenCalledWith({ name: "AgentsTemplates" });
+	});
 });
 
 describe("ConnectorsPane: Apps and Stacks", () => {

@@ -15,8 +15,8 @@
 				<Badge
 					v-if="detail.aerele"
 					variant="subtle"
-					theme="blue"
-					label="By Aerele"
+					theme="gray"
+					label="Ready-made"
 				/>
 				<span v-if="detail.version" class="text-p-sm text-ink-gray-6">
 					{{ detail.version }}
@@ -152,7 +152,7 @@
 
 <script setup>
 // The body of the stacks marketplace: search, category chips, a card grid, "Added" on what the
-// agent already has, and a detail view with Add or Remove. Two tabs: By Aerele, and Your company.
+// agent already has, and a detail view with Add or Remove. Two tabs: Ready-made, and Your company.
 // It renders inline (the Stacks tab of the Marketplace pane) and inside StackDirectory's dialog,
 // so there is one copy of the grid and detail code. `agent` is the agent that Add and Remove act
 // on; null means none is picked yet, and Add says so.
@@ -184,7 +184,7 @@ const busy = ref(false);
 const error = ref("");
 
 const tabButtons = [
-	{ label: "By Aerele", value: "aerele" },
+	{ label: "Ready-made", value: "aerele" },
 	{ label: "Your company", value: "company" },
 ];
 

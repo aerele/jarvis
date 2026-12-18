@@ -1320,6 +1320,7 @@ class TestApi(TemplateCase):
 		"may_export",
 		"may_remove",
 		"counts",
+		"avatar",
 	}
 
 	def test_list_and_get_shapes(self):
@@ -1330,7 +1331,7 @@ class TestApi(TemplateCase):
 		self.assertEqual(set(listed), {"ok", "data"})
 		self.assertTrue(listed["ok"])
 		self.assertEqual(set(listed["data"][0]), self.CARD)
-		self.assertEqual(listed["data"][0]["counts"], {"skills": 0, "routines": 1, "questions": 0})
+		self.assertEqual(listed["data"][0]["counts"], {"stacks": 0, "skills": 0, "routines": 1, "questions": 0})
 		self.assertTrue(got["ok"])
 		self.assertEqual(
 			set(got["data"]),
@@ -1378,6 +1379,18 @@ class TestApi(TemplateCase):
 			self.assertEqual(shared["data"]["access"], [{"principal_type": "User", "principal": OTHER}])
 			self.assertEqual(api.delete_template(doc.name), {"ok": True, "data": {"name": doc.name}})
 		self.assertFalse(frappe.db.exists(TEMPLATE, doc.name))
+
+	def test_rename_is_owner_only_and_keeps_the_snapshot(self):
+		doc = self.make()
+		before = frappe.db.get_value(TEMPLATE, doc.name, ["snapshot_json", "checksum", "version"], as_dict=True)
+		self.share(doc.name, [{"principal_type": "User", "principal": OTHER}])
+		with _as(OTHER):
+			self.refused(lambda: api.rename_template(doc.name, "Stolen"))
+		with _as(OWNER):
+			out = api.rename_template(doc.name, "  Better name ")
+		self.assertEqual(out["data"]["template_name"], "Better name")
+		after = frappe.db.get_value(TEMPLATE, doc.name, ["snapshot_json", "checksum", "version"], as_dict=True)
+		self.assertEqual(after, before)
 
 	def test_export_is_the_portable_form_for_a_system_manager(self):
 		doc = self.make()

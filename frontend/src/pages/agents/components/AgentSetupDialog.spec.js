@@ -31,6 +31,7 @@ vi.mock("@/utils/datetime", async (orig) => ({
 	...(await orig()),
 	toLocalMs: (d) => (d ? new Date(String(d).replace(" ", "T")).getTime() : null),
 }));
+vi.mock("vue-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 
 import AgentSetupDialog from "./AgentSetupDialog.vue";
@@ -437,5 +438,22 @@ describe("AgentSetupDialog step minimums and loading", () => {
 		await w.find("[data-retry]").trigger("click");
 		await flushPromises();
 		expect(w.find("[data-step='read-you']").exists()).toBe(true);
+	});
+});
+
+describe("AgentSetupDialog opened with a template", () => {
+	it("opens on Start from with that template picked, even one outside the top offers", async () => {
+		const v = view({ step: 1, template: "" });
+		api.start.mockResolvedValue(v);
+		api.match.mockResolvedValue({ ...v, offers: { agents: [], templates: [{ template: "aerele.other", title: "Other" }] } });
+		api.chooseTemplate.mockResolvedValue({ ...v, template: "site.chase-1a2b" });
+		api.templateQuestions.mockResolvedValue([]);
+		const w = mount(AgentSetupDialog, {
+			props: { modelValue: true, template: { id: "site.chase-1a2b", name: "Chase payments" } },
+		});
+		await flushPromises();
+		expect(api.chooseTemplate).toHaveBeenCalledWith("SU-1", "site.chase-1a2b");
+		expect(w.find("[data-step-name]").text()).toBe("Start from");
+		expect(w.find("[data-choice='template']").text()).toContain("Chase payments");
 	});
 });
