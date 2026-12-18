@@ -249,9 +249,11 @@ def _result(
 			"`:Company`) is resolved by Frappe - never copy the token as a "
 			"value. Set every remaining `mandatory` field before create_doc. "
 			"Ask the user only about mandatory fields you cannot determine. "
-			"For a missing child-row value, use a jarvis-ask field question with "
-			'"doctype" from child_doctypes, "fieldname", "parent" set to this '
-			'document type and "parentfield" set to the table field. For example: '
+			"For a missing header or child-row field, use a jarvis-ask field question with "
+			'"doctype" and "fieldname" (for a child-row field, use "doctype" from '
+			'child_doctypes, "parent" set to this document type and "parentfield" set '
+			"to the table field). For example: "
+			'{"q":"Customer","type":"field","doctype":"Sales Order","fieldname":"customer"} or '
 			'{"q":"Item","type":"field","doctype":"Sales Invoice Item",'
 			'"fieldname":"item_code","parent":"Sales Invoice","parentfield":"items"}. '
 			"This keeps the field's record eligibility filters; a bare link picker is a generic lookup."
