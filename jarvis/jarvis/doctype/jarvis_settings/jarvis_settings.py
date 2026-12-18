@@ -1881,6 +1881,10 @@ class JarvisSettings(Document):
 		# one "restart" are not the same op) but the in-worker Redis
 		# lock makes them run serially, not interleaved.
 		# Budget rationale lives on ADMIN_SYNC_RQ_TIMEOUT_S.
+		#
+		# The Apply attempt's idempotency key (set by save_llm_pool) rides along so a
+		# retried Apply resolves to the operation admin already made instead of
+		# pushing the same creds a second time. Absent for every other caller.
 		frappe.enqueue(
 			"jarvis.jarvis.doctype.jarvis_settings.jarvis_settings._enqueued_sync_via_admin",
 			queue="long",
@@ -1890,9 +1894,10 @@ class JarvisSettings(Document):
 			job_id=f"jarvis_settings_sync:{action}",
 			deduplicate=True,
 			action=action,
+			**_idempotency_kwarg(self.flags.get("apply_idempotency_key")),
 		)
 
-	def _sync_via_admin(self, action: str) -> None:
+	def _sync_via_admin(self, action: str, idempotency_key: str | None = None) -> None:
 		"""Prod path: route LLM creds through admin → fleet → agent container.
 
 		``action`` is the classifier output:
@@ -1947,6 +1952,7 @@ class JarvisSettings(Document):
 							base_url=self.llm_base_url or "",
 							api_key=secret,
 							auth_mode=creds_wire_auth_mode(self.llm_auth_mode),
+							**_idempotency_kwarg(idempotency_key),
 						)
 						or {}
 					)
@@ -3131,8 +3137,17 @@ def sync_pool_now(idempotency_key: str | None = None, force_probe: bool = False)
 	return outcome
 
 
+def _idempotency_kwarg(key: str | None) -> dict:
+	"""``{"idempotency_key": key}`` when there is one, else nothing, so every caller
+	that has no key keeps sending exactly the call it sent before."""
+	return {"idempotency_key": key} if key else {}
+
+
 def _enqueued_sync_via_admin(
-	action: str, retry_left: int = ADMIN_SYNC_LOCK_RETRIES, llm_switch_run_id: str | None = None
+	action: str,
+	retry_left: int = ADMIN_SYNC_LOCK_RETRIES,
+	llm_switch_run_id: str | None = None,
+	idempotency_key: str | None = None,
 ) -> None:
 	"""Background-queue wrapper: re-load Jarvis Settings + run _sync_via_admin.
 
@@ -3196,6 +3211,7 @@ def _enqueued_sync_via_admin(
 						# Carry the switch's run token down the retry chain too
 						# (review fix wave) - see the pool worker's matching comment.
 						llm_switch_run_id=llm_switch_run_id,
+						**_idempotency_kwarg(idempotency_key),
 					)
 					switch_continues = True
 					return
@@ -3209,7 +3225,7 @@ def _enqueued_sync_via_admin(
 				)
 				return
 			settings = frappe.get_single("Jarvis Settings")
-			settings._sync_via_admin(action)
+			settings._sync_via_admin(action, **_idempotency_kwarg(idempotency_key))
 	except BaseException:
 		# Live e2e finding (2026 review, third pass): see the pool worker's
 		# matching comment - distinguishes a genuine crash from a deliberate

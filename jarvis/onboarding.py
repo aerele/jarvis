@@ -1059,6 +1059,9 @@ def save_llm_pool(
 	# a single-model config keeps the existing async creds enqueue.
 	idempotency_key = _ensure_idempotency_key(idempotency_key)
 	s.flags.suppress_pool_enqueue = True
+	# The single-model (creds) path is queued from inside save(); hand it this Apply's
+	# key so a retried Apply does not push the same creds to admin twice.
+	s.flags.apply_idempotency_key = idempotency_key
 	s.save(ignore_permissions=True)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before cache bust
 	# The pool this workspace runs on just changed, so the readiness verdict admin
