@@ -182,3 +182,52 @@ class TestPush(FrappeTestCase):
 				push.subscribe(_sub("race"), notify_decision=0)
 		rows = frappe.get_all(push.DOCTYPE, filters={"user": ALICE}, fields=["notify_decision"])
 		self.assertEqual(rows, [{"notify_decision": 0}])
+
+
+class TestVapidKeys(FrappeTestCase):
+	"""The site's VAPID pair: the forms pywebpush and PushManager.subscribe take, made once."""
+
+	def test_new_key_pair_is_a_matching_p256_pair(self):
+		import base64
+
+		from cryptography.hazmat.primitives import serialization
+		from cryptography.hazmat.primitives.asymmetric import ec
+
+		private, public = push._new_key_pair()
+		raw_private = base64.urlsafe_b64decode(private + "==")
+		raw_public = base64.urlsafe_b64decode(public + "==")
+		self.assertEqual(len(raw_private), 32)
+		self.assertEqual((len(raw_public), raw_public[0]), (65, 0x04))
+		derived = ec.derive_private_key(int.from_bytes(raw_private, "big"), ec.SECP256R1())
+		self.assertEqual(
+			derived.public_key().public_bytes(
+				serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+			),
+			raw_public,
+		)
+
+	def test_keys_are_made_once_and_then_reused(self):
+		conf = {}
+		written = []
+
+		def write(key, value):
+			written.append(key)
+			conf[key] = value
+
+		# Never the real site_config.json.
+		with (
+			mock.patch.object(frappe, "get_site_config", side_effect=lambda: dict(conf)),
+			mock.patch.object(push, "update_site_config", side_effect=write),
+			mock.patch.dict(frappe.local.conf, {}),
+		):
+			first = push._vapid_keys()
+			second = push._vapid_keys()
+		self.assertEqual(first, second)
+		self.assertEqual(sorted(written), sorted([push.PRIVATE_KEY_CONF, push.PUBLIC_KEY_CONF]))
+
+	def test_subject_is_an_https_url_or_a_mailto(self):
+		with mock.patch.dict(frappe.local.conf, {push.SUBJECT_CONF: ""}):
+			with mock.patch.object(frappe.utils, "get_url", return_value="https://erp.example.com"):
+				self.assertEqual(push._subject(), "https://erp.example.com")
+			with mock.patch.object(frappe.utils, "get_url", return_value="http://localhost:8000"):
+				self.assertTrue(push._subject().startswith("mailto:"))
