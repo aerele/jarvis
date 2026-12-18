@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
 import frappe
@@ -26,7 +26,7 @@ from jarvis.payment_calendar import read_log
 from jarvis.payment_calendar.duck import build, changes, constants, files, gate, jobs, parity, read, source
 from jarvis.payment_calendar.duck.lock import duck_lock
 from jarvis.payment_calendar.duck.meter import RowMeter
-from jarvis.payment_calendar.open_index import bench_slots, change_sources, keys, state
+from jarvis.payment_calendar.open_index import bench_slots, change_sources, keys, metrics, state
 from jarvis.payment_calendar.open_index.constants import SIDES, STATE_TABLE
 from jarvis.payment_calendar.open_index.jobs import company_hash
 from jarvis.payment_calendar.open_index.lock import WriterBusy, site_lock
@@ -310,7 +310,7 @@ class TestDuckBuild(JobsInTest, TestCase):
 				frappe.cache.execute_command(
 					"DEL",
 					keys.key(company, "duck_pending", build_id),
-					keys.key(company, "chain_stopped", "duck", build_id),
+					switches._chain_stopped_key(company, "duck", build_id),
 				)
 			_set_state(company, cache_token=token, **self.duck_defaults)
 			frappe.cache.execute_command(
@@ -806,9 +806,86 @@ class TestDuckBuild(JobsInTest, TestCase):
 				)
 			self.assertEqual(build.recover_if_stale(self.company, self._row()), "resumed")
 			self.assertEqual(self._row().duck_build_recoveries, constants.BUILD_RECOVERIES_MAX)
-			marker = keys.key(self.company, "chain_stopped", "duck", row.duck_build_id)
-			self.assertIsNone(frappe.cache.execute_command("GET", marker))
+			self.assertFalse(switches.chain_stopped(self.company, "duck", row.duck_build_id))
 			self.assertEqual(build.recover_if_stale(self.company, self._expire(row)), "failed")
+
+	def _maintenance_slice(self, row):
+		"""One real-budget slice with maintenance on: BATCH_VOUCHERS=1, the real BUILD_SLICE_S."""
+		with (
+			patch.object(build, "BATCH_VOUCHERS", 1),
+			patch.object(switches, "maintenance_on", return_value=True),
+			patch.object(build, "_replace_batch", wraps=build._replace_batch) as batch,
+		):
+			outcome = build.run_build_slice(row.company, row.duck_build_id)
+		return outcome, batch.call_count, self._row(row.company)
+
+	def test_maintenance_stops_build_slice_after_one_batch(self):
+		with _freeze_time(NOW):
+			row = self._start()
+			self.assertFalse(switches.chain_stopped(self.company, "duck", row.duck_build_id))
+			self.enqueue.reset_mock()
+			before = self._meta(row.duck_build_file).get("build_cursor")
+			outcome, batches, row = self._maintenance_slice(row)
+		self.assertEqual((outcome, batches), ("stopped", 1))
+		self.assertEqual(row.duck_build_status, "building")
+		self.assertNotEqual(self._meta(row.duck_build_file)["build_cursor"], before)
+		self.enqueue.assert_not_called()
+		self.assertTrue(switches.chain_stopped(self.company, "duck", row.duck_build_id))
+		self.assertTrue(switches.consume_chain_stopped(self.company, "duck", row.duck_build_id))
+
+	def test_duck_recovery_after_maintenance_is_free(self):
+		with _freeze_time(NOW) as clock:
+			row = self._start()
+			outcome, _, row = self._maintenance_slice(row)
+			self.assertEqual(outcome, "stopped")
+			_set_state(self.company, duck_build_recoveries=1)
+			clock.return_value += constants.BUILD_STALE + timedelta(seconds=1)
+			self.assertEqual(build.recover_if_stale(self.company, self._row()), "resumed")
+			self.assertEqual(self._row().duck_build_recoveries, 1)
+			self.assertFalse(switches.chain_stopped(self.company, "duck", row.duck_build_id))
+			clock.return_value += constants.BUILD_STALE + timedelta(seconds=1)
+			self.assertEqual(build.recover_if_stale(self.company, self._row()), "resumed")
+			self.assertEqual(self._row().duck_build_recoveries, 2)
+
+	def test_maintenance_stop_after_a_recovery_leaves_no_recovery_count(self):
+		with _freeze_time(NOW):
+			row = self._expire(self._start())
+			self.assertEqual(build.recover_if_stale(self.company, row), "resumed")
+			self.assertEqual(self._row().duck_build_recoveries, 1)
+			outcome, batches, row = self._maintenance_slice(row)
+		self.assertEqual((outcome, batches), ("stopped", 1))
+		self.assertEqual(row.duck_build_recoveries, 0)
+
+	def test_maintenance_stop_metrics_line_has_reason(self):
+		with _freeze_time(NOW):
+			row = self._start()
+			line = MagicMock()
+			with patch.object(metrics, "metrics_line", line):
+				self._maintenance_slice(row)
+		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "duck_build_slice")
+		self.assertEqual((fields["outcome"], fields["reason"]), ("stopped", "maintenance"))
+
+	def test_gate_stopped_metrics_line_has_no_maintenance_reason(self):
+		with _freeze_time(NOW):
+			row = self._start()
+			line = MagicMock()
+			with (
+				patch.object(gate, "stopped", return_value=True),
+				patch.object(metrics, "metrics_line", line),
+			):
+				outcome = build.run_build_slice(row.company, row.duck_build_id)
+			self.assertEqual(outcome, "stopped")
+		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "duck_build_slice")
+		self.assertEqual(fields["outcome"], "stopped")
+		self.assertNotIn("reason", fields)
+
+	def test_mark_verifying_in_maintenance_stops_and_sets_the_marker(self):
+		row = self._start()
+		with patch.object(switches, "maintenance_on", return_value=True):
+			outcome = build._mark_verifying(self.company, row, "nonce", {}, 0, Mock())
+		self.assertEqual(outcome, "stopped")
+		self.assertTrue(switches.chain_stopped(self.company, "duck", row.duck_build_id))
+		self.assertEqual(self._row().duck_build_status, "building")
 
 	def test_recoveries_reset_when_cursor_advances(self):
 		with _freeze_time(NOW) as clock:
