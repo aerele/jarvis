@@ -1270,14 +1270,37 @@ def _seed_fleet_client(doc, fleet_meta: dict) -> None:
 	doc.mcp_oauth_client = client.name
 
 
-def _retire_fleet_client(doc) -> None:
-	"""Replace ``doc``'s ``fleet`` client with the preset's bring-your-own-app client:
-	when Fleet no longer offers the app, or when the customer saves their own app's
-	credentials. Every user's Fleet sign-in on the row goes with it (released on
-	Fleet), and the row is re-seeded as a fresh static row would be. A failure leaves
-	the row without a client, which the next connect self-heals."""
+class SignsOutOthersError(frappe.ValidationError):
+	"""A switch of the sign-in app would sign other people out. The SPA asks the
+	caller to confirm, then sends the switch again with ``sign_out_others``."""
+
+
+def _refuse_signing_out_others(doc, *, fleet_only: bool, confirmed: bool) -> None:
+	"""Refuse a switch that drops other people's sign-ins on ``doc`` unless the caller
+	confirmed it. Call it under the registration lock, so the count is current."""
+	if confirmed:
+		return
+	filters = {"connector": doc.name, "user": ("!=", frappe.session.user)}
+	if fleet_only:
+		filters["fleet_connection"] = ("is", "set")
+	count = len(frappe.db.get_values(mcp_oauth_store.TOKEN_DT, filters, "name", for_update=True))
+	if count == 1:
+		frappe.throw(_("1 other person signed in to this app will be signed out."), SignsOutOthersError)
+	if count:
+		frappe.throw(
+			_("{0} other people signed in to this app will be signed out.").format(count), SignsOutOthersError
+		)
+
+
+def _retire_fleet_client(doc, *, sign_out_others: bool) -> None:
+	"""Replace ``doc``'s ``fleet`` client with the preset's bring-your-own-app client,
+	when the customer saves their own app's credentials. Every user's Fleet sign-in
+	on the row goes with it (released on Fleet), and the row is re-seeded as a fresh
+	static row would be. A failure leaves the row without a client, which the next
+	connect self-heals."""
 	if mcp_oauth_store.lock_registration_mode(doc.name) != "fleet":
 		return
+	_refuse_signing_out_others(doc, fleet_only=True, confirmed=sign_out_others)
 	client = mcp_oauth_store.client_for(doc.name)
 	mcp_oauth_store.drop_fleet_tokens(doc.name)
 	frappe.db.set_value(CONNECTOR, doc.name, "mcp_oauth_client", None, update_modified=False)
@@ -1857,7 +1880,9 @@ def probe_connector_auth(base_url: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def set_oauth_client_credentials(name: str, client_id: str, client_secret: str = "") -> dict:
+def set_oauth_client_credentials(
+	name: str, client_id: str, client_secret: str = "", sign_out_others: bool = False
+) -> dict:
 	"""ADMIN ONLY. Supply the credentials an administrator got by registering this
 	workspace at a provider by hand - the static path, taken when the provider
 	does not set itself up automatically.
@@ -1884,7 +1909,7 @@ def set_oauth_client_credentials(name: str, client_id: str, client_secret: str =
 	_check_may_set_up_signin(doc)
 	# Saving credentials means "use our own app": a Fleet client gives way to the
 	# bring-your-own-app client these credentials are for.
-	_retire_fleet_client(doc)
+	_retire_fleet_client(doc, sign_out_others=sign_out_others)
 	if not doc.get("mcp_oauth_client") and oauth.is_oauth(doc) and _uses_discovery_engine(doc.preset):
 		# The same self-heal connect_oauth does: an OAuth row that never got a client
 		# is still configurable here rather than a dead end waiting on an admin. A
@@ -1913,7 +1938,7 @@ def set_oauth_client_credentials(name: str, client_id: str, client_secret: str =
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def use_fleet_signin(name: str) -> dict:
+def use_fleet_signin(name: str, sign_out_others: bool = False) -> dict:
 	"""Switch a connector from the customer's own app back to Fleet one-click sign-in,
 	the reverse of :func:`set_oauth_client_credentials`, with the same two gates.
 
@@ -1929,6 +1954,7 @@ def use_fleet_signin(name: str) -> dict:
 		frappe.throw(_("One-click sign-in is not available for this app right now."))
 	# The same lock a Fleet sign-in and the switch to an own app take.
 	if mcp_oauth_store.lock_registration_mode(doc.name) != "fleet":
+		_refuse_signing_out_others(doc, fleet_only=False, confirmed=sign_out_others)
 		mcp_oauth_store.drop_tokens(doc.name)
 		frappe.db.set_value(CONNECTOR, doc.name, "mcp_oauth_client", None, update_modified=False)
 		doc.mcp_oauth_client = None

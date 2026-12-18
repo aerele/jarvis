@@ -438,7 +438,7 @@
 															!staticClient.id.trim() ||
 															!staticClient.secret.trim()
 														"
-														@click="saveStaticClient"
+														@click="saveStaticClient()"
 													/>
 												</div>
 											</div>
@@ -583,7 +583,7 @@
 						label="Use one-click sign-in instead"
 						data-label="Use one-click sign-in instead"
 						:loading="switchingToFleet"
-						@click="useOneClick"
+						@click="useOneClick()"
 					/>
 				</div>
 			</div>
@@ -907,6 +907,7 @@ import {
 	Badge,
 	Button,
 	Checkbox,
+	confirmDialog,
 	Dialog,
 	FeatherIcon,
 	FormControl,
@@ -1606,7 +1607,7 @@ async function disconnectInline() {
 // created and found needs_static_client on (createRowForSignIn) and an
 // edit-mode row that never got a client - then saves the pasted credentials,
 // one press, one handler.
-async function saveStaticClient() {
+async function saveStaticClient(signOutOthers = false) {
 	if (savingClient.value) return;
 	const id = staticClient.id.trim();
 	const secret = staticClient.secret.trim();
@@ -1628,7 +1629,12 @@ async function saveStaticClient() {
 			createdThisSession.value = true;
 			applyOauthRowMeta(row);
 		}
-		const saved = await setOauthClientCredentials(rowName.value, id, secret);
+		const saved = await setOauthClientCredentials(
+			rowName.value,
+			id,
+			secret,
+			signOutOthers === true
+		);
 		if (gen !== sessionGen) return; // stale - rowName above is no longer this session's
 		applyOauthRowMeta(saved);
 		savedClientThisSession.value = true;
@@ -1636,6 +1642,10 @@ async function saveStaticClient() {
 		staticClient.secret = "";
 	} catch (e) {
 		if (gen !== sessionGen) return; // stale - don't surface an error onto a moved-on session
+		if (e?.exc_type === SIGNS_OUT_OTHERS) {
+			confirmSigningOutOthers(e, "Use your own app?", () => saveStaticClient(true));
+			return;
+		}
 		connectError.value = errMessage(e, "Could not save these details.");
 	} finally {
 		savingClient.value = false;
@@ -1645,8 +1655,21 @@ function chooseOwnApp(own) {
 	useOwnApp.value = own;
 	connectError.value = ""; // one mode's error says nothing about the other
 }
+// The server refuses a switch of the sign-in app that would sign other people out
+// until the caller confirms it here.
+const SIGNS_OUT_OTHERS = "SignsOutOthersError";
+function confirmSigningOutOthers(e, title, retry) {
+	confirmDialog({
+		title,
+		message: `${errMessage(e)} They will need to sign in again.`,
+		onConfirm: ({ hideDialog }) => {
+			hideDialog();
+			retry();
+		},
+	});
+}
 const switchingToFleet = ref(false);
-async function useOneClick() {
+async function useOneClick(signOutOthers = false) {
 	if (!ownAppSaved.value) {
 		chooseOwnApp(false);
 		return;
@@ -1656,14 +1679,18 @@ async function useOneClick() {
 	switchingToFleet.value = true;
 	connectError.value = "";
 	try {
-		const row = await useFleetSignin(rowName.value);
+		const row = await useFleetSignin(rowName.value, signOutOthers === true);
 		if (gen !== sessionGen) return; // closed or reopened meanwhile
 		applyOauthRowMeta(row);
 		useOwnApp.value = false;
 		savedClientThisSession.value = false;
 	} catch (e) {
-		if (gen === sessionGen)
-			connectError.value = errMessage(e, "Could not switch to one-click sign-in.");
+		if (gen !== sessionGen) return;
+		if (e?.exc_type === SIGNS_OUT_OTHERS) {
+			confirmSigningOutOthers(e, "Use one-click sign-in?", () => useOneClick(true));
+			return;
+		}
+		connectError.value = errMessage(e, "Could not switch to one-click sign-in.");
 	} finally {
 		// Not gated on `gen`: a closed or reopened dialog must not keep the link spinning.
 		switchingToFleet.value = false;
