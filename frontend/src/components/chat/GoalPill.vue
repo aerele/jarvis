@@ -1,5 +1,5 @@
 <template>
-	<div v-if="goal" data-goal-pill class="flex items-center px-5 pb-2">
+	<div v-if="goal" data-goal-pill class="mx-auto flex w-full max-w-[840px] items-center pb-2">
 		<Badge
 			data-goal-badge
 			class="cursor-pointer"
