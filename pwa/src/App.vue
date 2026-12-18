@@ -18,6 +18,7 @@ import { flushBuffered } from "@shared/lib/errorReporter";
 import { recordEvent } from "./lib/notifications";
 import { isMacroConversation, macroDoneEntry } from "./lib/macroFeed.js";
 import { fitViewport } from "./lib/viewportFit.js";
+import { pushState, syncPush } from "./lib/push.js";
 import { exportSignals } from "./lib/exportFeed.js";
 
 const socket = inject("$socket");
@@ -27,6 +28,8 @@ const router = useRouter();
 // already on screen is noise, and it is the fastest way to get a site's
 // notification permission revoked for good.
 function notify(title, body, conversationId) {
+	// With Web Push on, the service worker shows it (even with the app closed).
+	if (pushState.active) return;
 	if (!("Notification" in window) || Notification.permission !== "granted") return;
 	if (!document.hidden) return;
 	try {
@@ -124,6 +127,11 @@ function onVisibility() {
 // Built once, outside onMounted, so on/off pair against the same function identity.
 const onLlmSwitch = makeOnLlmSwitch({ raiseHold, clearHold, recheck });
 
+// A tapped push notification (sw.js) asks the open window to show its chat.
+function onWorkerMessage(e) {
+	if (e.data?.type === "jv:open" && typeof e.data.path === "string") router.push(e.data.path);
+}
+
 // The shell follows the VISIBLE viewport, so the iOS keyboard shrinks the app
 // instead of panning the whole page up and pushing the header off-screen.
 const shell = ref(null);
@@ -139,6 +147,9 @@ onMounted(() => {
 	socket?.on("jarvis:llm_switch", onLlmSwitch);
 	socket?.on("connect", onResync);
 	document.addEventListener("visibilitychange", onVisibility);
+	navigator.serviceWorker?.addEventListener("message", onWorkerMessage);
+	// Re-sync the push subscription: endpoints rotate, and the server may have dropped it.
+	if (sessionUser()) syncPush().catch(() => {});
 });
 onUnmounted(() => {
 	releaseViewport?.();
@@ -146,6 +157,7 @@ onUnmounted(() => {
 	socket?.off("jarvis:llm_switch", onLlmSwitch);
 	socket?.off("connect", onResync);
 	document.removeEventListener("visibilitychange", onVisibility);
+	navigator.serviceWorker?.removeEventListener("message", onWorkerMessage);
 });
 </script>
 

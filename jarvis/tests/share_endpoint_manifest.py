@@ -653,6 +653,16 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.mobile.push",
+	"Current-user browser push subscription and the site's public VAPID key; no transcript identifier, so shared chat identifiers grant no authority.",
+	"""
+    get_push_config
+    subscribe
+    unsubscribe
+    """,
+)
+
+_unrelated(
 	"jarvis.connection_heal",
 	"Data-free sync ping: queues this site's own connection pull; identifiers do not grant conversation access.",
 	"""
