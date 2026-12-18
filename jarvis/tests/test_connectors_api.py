@@ -3616,6 +3616,54 @@ class TestFleetSignIn(_McpOauthTestCase):
 			("static", "saved-by-admin"),
 		)
 
+	def test_a_fleet_start_failure_never_shows_the_admin_address(self):
+		import requests
+
+		from jarvis.connectors import fleet_proxy
+		from jarvis.exceptions import (
+			AdminAuthError,
+			AdminRateLimitedError,
+			AdminUnreachableError,
+			AdminValidationError,
+		)
+
+		frappe.set_user(PLAIN_A)
+		name = self._add_gmail()
+		address = "https://admin.internal.example/api/method/x"
+		cases = [
+			(
+				AdminUnreachableError(f"{address} timed out"),
+				"fleet_unreachable",
+				fleet_proxy.UNREACHABLE_MESSAGE,
+			),
+			(AdminRateLimitedError("rate_limited"), "rate_limited", fleet_proxy.BUSY_MESSAGE),
+			(
+				AdminAuthError(f"{address} returned 403"),
+				"oauth_not_configured",
+				fleet_proxy.LINK_BROKEN_MESSAGE,
+			),
+			(
+				requests.exceptions.InvalidURL(address),
+				"oauth_not_configured",
+				fleet_proxy.LINK_BROKEN_MESSAGE,
+			),
+			# Admin's own refusal is written for the user and is shown as it came.
+			(
+				AdminValidationError("One-click sign-in is not set up for this connector."),
+				"oauth_not_configured",
+				"One-click sign-in is not set up for this connector.",
+			),
+		]
+		for exc, code, message in cases:
+			with (
+				self.subTest(type(exc).__name__),
+				self._fleet(),
+				patch.object(connectors_api.admin_client, "oauth_gateway_start_connect", side_effect=exc),
+				patch.object(frappe, "log_error"),
+			):
+				out = connectors_api.connect_oauth(name)
+				self.assertEqual(out["error"], {"code": code, "message": message})
+
 	def test_connect_keeps_the_switch_to_one_click_when_fleet_fails(self):
 		# The switch is committed before the Fleet call, so the lock is not held across it.
 		name = self._shared_gmail_without_an_app()
