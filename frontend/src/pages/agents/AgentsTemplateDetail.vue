@@ -86,7 +86,7 @@
 							</div>
 							<div class="flex justify-between gap-2">
 								<dt>Version</dt>
-								<dd class="text-ink-gray-9">{{ view.version }}</dd>
+								<dd class="text-ink-gray-9">v{{ view.version }}</dd>
 							</div>
 						</dl>
 						<Button variant="ghost" label="Copy link" iconLeft="link" @click="copyLink" />
@@ -117,6 +117,7 @@ import { DEFAULT_AVATAR_COLOR } from "@/lib/agentAvatar";
 import { fresh } from "@/lib/agentPractice";
 import { errMessage } from "@/lib/errors";
 import { templateRoutineWhen } from "@/lib/agentTemplateWhen";
+import { canLines } from "@/lib/templateCan";
 import { makerLine, stackName } from "@/lib/templateCards";
 import AgentAvatar from "./components/AgentAvatar.vue";
 import AgentSetupDialog from "./components/AgentSetupDialog.vue";
@@ -137,25 +138,10 @@ const avatar = computed(() => ({
 	shape: agent.value.avatar_shape || "circle",
 	color: agent.value.avatar_color || DEFAULT_AVATAR_COLOR,
 }));
-const madeBy = computed(() => (view.value?.origin === "Aerele" ? "Ready-made" : view.value?.by || ""));
+const madeBy = computed(() => (view.value?.origin === "Aerele" ? "Jarvis team" : view.value?.by || ""));
 const hasDefault = (q) => q.default !== undefined && q.default !== null && q.default !== "";
-const GROUPS = [
-	["read", "Reads"],
-	["write", "Changes or sends"],
-	["files", "Makes files"],
-	["routines", "Adds routines"],
-];
-// The apps by name, then the tools by kind, as plain lines.
-const can = computed(() => {
-	const v = view.value || {};
-	const groups = v.tool_groups || {};
-	return [
-		...(v.apps || []).map((a) => `Uses ${a.label || a.key}`),
-		...GROUPS.filter(([k]) => (groups[k] || []).length).map(
-			([k, label]) => `${label}: ${groups[k].join(", ")}`
-		),
-	];
-});
+// Plain lines from the tool set; no tool name is shown.
+const can = computed(() => canLines(view.value?.tool_groups, view.value?.apps));
 
 function use() {
 	making.value = { id: view.value.template_id, name: view.value.template_name };
