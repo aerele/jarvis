@@ -8,9 +8,13 @@
 				<div class="flex items-center gap-2">
 					<Button label="Templates" @click="router.push({ name: 'AgentsTemplates' })" />
 					<Button
-						label="Marketplace"
-						iconLeft="shopping-bag"
-						@click="store.openSettings('connectors')"
+						variant="solid"
+						label="New agent"
+						iconLeft="plus"
+						v-if="limits.feature_enabled"
+						data-header-new
+						:disabled="!limits.can_create"
+						@click="openCreate()"
 					/>
 				</div>
 			</template>
@@ -147,7 +151,6 @@ import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
 import { errMessage } from "@/lib/errors";
 import { JOB_STARTERS } from "@/lib/agentAbility";
 import { AVATAR_COLORS } from "@/lib/agentAvatar";
-import { useShellStore } from "@/stores/shell";
 import AgentsPauseBar from "./components/AgentsPauseBar.vue";
 import AgentStrip from "./components/AgentStrip.vue";
 import AgentPanel from "./components/AgentPanel.vue";
@@ -159,7 +162,6 @@ import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
 const route = useRoute();
 const router = useRouter();
-const store = useShellStore();
 const { agents, limits, limitReason, load, refresh, upsert, remove } = useAgentRoster();
 
 const loading = ref(true);

@@ -29,7 +29,7 @@ from frappe.utils import cint
 
 from jarvis._session import impersonate
 from jarvis.agents import content_bundle, own_skills
-from jarvis.agents.site_templates import sharing, store, strip
+from jarvis.agents.site_templates import modules, sharing, store, strip
 
 TEMPLATE = sharing.TEMPLATE
 FOLDER = Path(__file__).resolve().parents[1] / "agent_templates"
@@ -261,8 +261,11 @@ def _read(path: Path) -> dict:
 		data = json.loads(path.read_text(encoding="utf-8"))
 	except (OSError, ValueError) as exc:
 		raise ShippedError("the file cannot be read as JSON") from exc
-	if not isinstance(data, dict) or set(data) != FILE_KEYS:
+	# ``module`` is optional and sits outside the snapshot (the checksum does not cover it)
+	if not isinstance(data, dict) or set(data) - {"module"} != FILE_KEYS:
 		raise ShippedError("the file does not have the keys of an exported template")
+	if "module" in data and not modules.valid(data["module"]):
+		raise ShippedError("the module must be one of the ERPNext module names this app lists")
 	if data["format"] != strip.FORMAT:
 		raise ShippedError("the file has a format this app does not read")
 	tid = data["template_id"]

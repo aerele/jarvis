@@ -86,12 +86,40 @@ describe("AgentsTemplates", () => {
 		expect(w.find("[data-template-card='TPL-2'] [data-more]").exists()).toBe(false);
 	});
 
-	it("filters with the pills and shows the two empty states", async () => {
+	it("shows All, Your templates, then only the modules that have a template", async () => {
+		api.listTemplates.mockResolvedValue([
+			card({ module: "Stock" }),
+			{ ...ready, module: "Accounts" },
+			card({ name: "TPL-3", template_name: "No module" }),
+		]);
+		const w = await mountIt();
+		expect(w.findAll("[data-filter] button").map((b) => b.text())).toEqual([
+			"All",
+			"Your templates",
+			"Accounts",
+			"Stock",
+		]);
+		await w.find("[data-tab='Stock']").trigger("click");
+		expect(w.findAll("[data-template-card]")).toHaveLength(1);
+		await w.find("[data-tab='all']").trigger("click");
+		expect(w.findAll("[data-template-card]")).toHaveLength(3);
+	});
+
+	it("Your templates holds yours and shared, not ready-made, with its empty state", async () => {
 		api.listTemplates.mockResolvedValue([ready]);
 		const w = await mountIt();
-		await w.find("[data-tab='company']").trigger("click");
-		expect(w.find("[data-empty]").text()).toContain("No company templates yet");
-		await w.find("[data-tab='all']").trigger("click");
+		await w.find("[data-tab='mine']").trigger("click");
+		expect(w.find("[data-empty]").text()).toContain("No templates of yours yet");
+		expect(w.find("[data-empty]").text()).toContain("ask it to save itself as a template");
+		api.listTemplates.mockResolvedValue([ready, card({ mine: false, by: "Sowmya R", name: "TPL-4" })]);
+		const w2 = await mountIt();
+		await w2.find("[data-tab='mine']").trigger("click");
+		expect(w2.findAll("[data-template-card]").map((c) => c.attributes("data-template-card"))).toEqual(["TPL-4"]);
+	});
+
+	it("shows the empty and no-match states", async () => {
+		api.listTemplates.mockResolvedValue([ready]);
+		const w = await mountIt();
 		await w.find("input.fc").setValue("zzz");
 		expect(w.find("[data-empty]").text()).toContain('No templates match "zzz"');
 		await w.find("[data-label='Clear search']").trigger("click");
