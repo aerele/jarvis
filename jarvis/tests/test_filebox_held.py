@@ -340,6 +340,7 @@ class TestPolicy(_Base):
 			"amend_doc": {"doctype": "Supplier", "name": "x"},
 			"apply_workflow_action": {"doctype": "Supplier", "name": "x", "action": "Approve"},
 			"send_email": {"recipients": "a@example.com", "subject": "s", "content": "c"},
+			"send_whatsapp": {"doctype": "Sales Invoice", "name": "x"},
 			"run_method": {"method": "frappe.ping"},
 			"run_import": {"doctype": "Supplier", "file_url": "/private/files/x.csv"},
 			"share_doc": {"doctype": "Supplier", "name": "x", "user": OTHER},

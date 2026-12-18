@@ -963,7 +963,10 @@ class TestFailureCleanup(PendingActionTestMixin, FrappeTestCase):
 				row = self.row(name)
 				self.assertEqual((row.status, row.reason_code, out["outcome"]), ("Failed", reason, outcome))
 				if reason == "not_sent":
-					self.assertEqual(row.reason, "The app was not called; nothing was changed.")
+					self.assertEqual(
+						row.reason,
+						"The action was refused before it took effect; nothing was sent or changed.",
+					)
 
 	def test_sentinel_is_disarmed_before_any_later_commit(self):
 		from jarvis.tools._preview_sandbox import preview_sandbox
