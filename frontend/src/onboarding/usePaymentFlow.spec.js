@@ -872,3 +872,27 @@ describe("private network: the connection test holds checkout", () => {
 		expect(navigate).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("jarvis#909 provisioning poll wall-clock ceiling", () => {
+	test("stops after the 90s wall-clock ceiling instead of running 45 throttled cycles", async () => {
+		let clock = 1_000_000;
+		const api = makeApi({
+			syncConnection: vi.fn(async () => ({ synced: false, tenant_status: "pending" })),
+			getOnboardingState: vi.fn(async () =>
+				ENVELOPE({
+					code: CODES.PAYMENT_ALREADY_ACTIVE,
+					attempt_id: "att_1",
+					generation: 1,
+				})
+			),
+		});
+		const sleep = vi.fn(async () => {
+			clock += 60_000; // simulate a 60s background-throttled sleep
+		});
+		const { flow } = makeFlow({ api, sleep, now: () => clock });
+		await flow.hydrate();
+		const out = await flow.waitForProvisioning();
+		expect(out).toEqual({ status: "delayed" });
+		expect(api.syncConnection).toHaveBeenCalledTimes(3);
+	});
+});
