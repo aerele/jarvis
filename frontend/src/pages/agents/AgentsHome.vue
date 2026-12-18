@@ -64,28 +64,29 @@
 				{{ limitReason }}
 			</span>
 			<template v-else>
-				<span class="mt-6 text-p-sm text-ink-gray-7">Or start from a job</span>
-				<div class="grid w-full max-w-3xl grid-cols-1 gap-3 sm:grid-cols-3" data-starters>
-					<Button
-						v-for="(s, i) in STARTERS"
-						:key="s.label"
-						variant="ghost"
-						:data-starter="s.label"
-						class="!h-auto !items-start !justify-start !rounded-xl !bg-surface-gray-2 !p-4 !text-left hover:!bg-surface-gray-3 [&>span]:w-full [&>span]:!whitespace-normal"
-						@click="openCreate(s.text)"
+				<!-- The real templates (top 3). A generic heading, so playbooks can take a second row later. -->
+				<template v-if="starters.length">
+					<span class="mt-6 text-p-sm text-ink-gray-7">Start from a template</span>
+					<div
+						class="grid w-full max-w-4xl grid-cols-1 gap-3 text-left sm:grid-cols-3"
+						data-starters
 					>
-						<!-- Button puts its slot in a one-line span: one block, allowed to wrap -->
-						<span class="flex flex-col items-start gap-1">
-							<FeatherIcon :name="STARTER_ICONS[i]" class="size-4 text-ink-gray-7" />
-							<span class="mt-1 text-base font-medium text-ink-gray-9">{{
-								s.label
-							}}</span>
-							<span class="text-p-sm font-normal text-ink-gray-7">{{
-								STARTER_SUBS[i]
-							}}</span>
-						</span>
-					</Button>
-				</div>
+						<TemplateCard
+							v-for="t in starters"
+							:key="t.name"
+							:template="t"
+							:data-starter="t.template_name"
+							@open="openTemplate"
+							@use="useTemplate"
+						/>
+					</div>
+					<Button
+						variant="ghost"
+						label="Browse all templates"
+						data-browse-templates
+						@click="router.push({ name: 'AgentsTemplates' })"
+					/>
+				</template>
 			</template>
 		</div>
 		<!-- The agent could not open its chat (it is off, or not synced yet): say why and keep the
@@ -129,7 +130,13 @@
 			/>
 		</div>
 
-		<AgentSetupDialog v-model="createOpen" door="home" :job="createJob" @created="onCreated" />
+		<AgentSetupDialog
+			v-model="createOpen"
+			door="home"
+			:job="createJob"
+			:template="createTemplate"
+			@created="onCreated"
+		/>
 	</div>
 </template>
 
@@ -140,7 +147,7 @@
 // the legacy hashes on /agents forward there.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { Breadcrumbs, Button, FeatherIcon, toast } from "frappe-ui";
+import { Breadcrumbs, Button, toast } from "frappe-ui";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import JvSpinner from "@/components/JvSpinner.vue";
 import { startUserAgentChat } from "@/api/userAgents";
@@ -149,13 +156,14 @@ import { lastAgent, openAgentThread, takeRefusedStart } from "@/lib/agentThread"
 import { isAgentUnread } from "@/lib/agentUnread";
 import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
 import { errMessage } from "@/lib/errors";
-import { JOB_STARTERS } from "@/lib/agentAbility";
+import * as templatesApi from "@/api/agentsFramework";
 import { AVATAR_COLORS } from "@/lib/agentAvatar";
 import AgentsPauseBar from "./components/AgentsPauseBar.vue";
 import AgentStrip from "./components/AgentStrip.vue";
 import AgentPanel from "./components/AgentPanel.vue";
 import AgentAvatar from "./components/AgentAvatar.vue";
 import AgentSetupDialog from "./components/AgentSetupDialog.vue";
+import TemplateCard from "./components/TemplateCard.vue";
 import AgentPractice from "./components/AgentPractice.vue";
 import { addedLine, fresh, isPracticeRefusal, needsPractice } from "@/lib/agentPractice";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
@@ -169,18 +177,30 @@ const error = ref("");
 const createOpen = ref(false);
 const createJob = ref("");
 // The empty page: the first three job starters, with an icon and a one-line sub each.
-const STARTERS = JOB_STARTERS.slice(0, 3);
-const STARTER_ICONS = ["users", "clock", "activity"];
-const STARTER_SUBS = [
-	"Drafts a short message for each one who has not replied or paid.",
-	"Every morning: who to chase first.",
-	"Tells you when an item runs low, and how much to reorder.",
-];
 const colorOf = (label) => AVATAR_COLORS.find((c) => c.label === label).value;
 const AWAKE = colorOf("Teal");
 const SLEEP = colorOf("Slate");
+const createTemplate = ref(null);
 function openCreate(job = "") {
 	createJob.value = job;
+	createTemplate.value = null;
+	createOpen.value = true;
+}
+
+// The empty page offers the top 3 real templates; a failed read just hides the row.
+const starters = ref([]);
+async function loadStarters() {
+	try {
+		starters.value = ((await templatesApi.listTemplates()) || []).slice(0, 3);
+	} catch {
+		starters.value = [];
+	}
+}
+const openTemplate = (t) => router.push({ name: "AgentsTemplateDetail", params: { id: t.name } });
+// "Use": New agent opens with the template picked, as on the Templates page.
+function useTemplate(t) {
+	createJob.value = "";
+	createTemplate.value = { id: t.template_id, name: t.template_name };
 	createOpen.value = true;
 }
 const selected = ref("");
@@ -313,6 +333,7 @@ async function resolve() {
 		loading.value = false;
 		return;
 	}
+	if (!agents.value.length && limits.value.feature_enabled) loadStarters();
 	const has = (n) => agents.value.some((a) => a.name === n);
 	const pick = [route.query?.agent, lastAgent()].find(has) || agents.value[0]?.name;
 	// The strip already asked and was refused: show that, do not ask again.
