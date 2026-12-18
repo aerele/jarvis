@@ -85,22 +85,6 @@
 				<ComputerActivityList v-if="activityOpen" :agent="agent.name" />
 			</template>
 
-			<button
-				v-if="info.keeps_work && info.state !== 'off'"
-				type="button"
-				data-library-row
-				class="flex items-center gap-3 text-left"
-				@click="emit('open-library')"
-			>
-				<FeatherIcon name="folder" class="size-4 shrink-0 text-ink-gray-5" />
-				<div class="min-w-0 flex-1">
-					<div class="truncate text-p-base text-ink-gray-9">Saves its work to the Library</div>
-					<div class="truncate text-p-sm text-ink-gray-5" data-library-count>
-						{{ fileCount === 1 ? "1 file" : `${fileCount} files` }}
-					</div>
-				</div>
-				<FeatherIcon name="chevron-right" class="size-4 shrink-0 text-ink-gray-5" />
-			</button>
 
 			<ErrorMessage :message="error" />
 		</div>
@@ -148,7 +132,7 @@ const POLL_MS = 5000;
 const PREVIEW_MS = 3000;
 
 const props = defineProps({ agent: { type: Object, required: true } });
-const emit = defineEmits(["setup", "open-library"]);
+const emit = defineEmits(["setup"]);
 
 const info = ref(null);
 const error = ref("");
@@ -156,8 +140,6 @@ const busy = ref("");
 const closeOpen = ref(false);
 const viewerOpen = ref(false);
 const activityOpen = ref(false);
-// how many files the Library holds for this agent (the Library row)
-const fileCount = ref(0);
 // the last picture of the desktop: kept while the next one loads or fails
 const picture = ref("");
 const masked = ref(false);
@@ -175,19 +157,6 @@ async function load() {
 		error.value = "";
 	} catch (e) {
 		error.value = errMessage(e);
-	}
-	if (info.value?.keeps_work && !countFor.value) loadCount();
-}
-
-// Same source as the Library tab; read once per agent, a failure leaves the count at 0.
-const countFor = ref("");
-async function loadCount() {
-	countFor.value = props.agent.name;
-	try {
-		const data = await api.listSavedFiles(props.agent.name);
-		fileCount.value = (data && (data.count || (data.files || []).length)) || 0;
-	} catch {
-		fileCount.value = 0;
 	}
 }
 
@@ -269,8 +238,6 @@ watch(
 	() => `${props.agent.name}|${props.agent.computer_available}|${props.agent.computer}`,
 	() => {
 		info.value = null;
-		countFor.value = "";
-		fileCount.value = 0;
 		picture.value = "";
 		viewerOpen.value = false;
 		load();

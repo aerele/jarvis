@@ -76,7 +76,6 @@
 							<AgentComputerSection
 								:agent="agent"
 								@setup="openComputerSettings"
-								@open-library="tab = 'library'"
 							/>
 							<section data-section="connections" class="flex flex-col gap-2">
 								<h3 class="px-1 text-sm text-ink-gray-7">Connections</h3>

@@ -348,26 +348,13 @@ describe("polling", () => {
 });
 
 describe("kept work folder (Amendments 30)", () => {
-	it("shows the Library row only when the site keeps work, also while closed, and no Kept files button", async () => {
-		let w = await mountSection();
+	it("shows no Library row and no Kept files button: the panel's Library tab is the one door", async () => {
+		api.getComputer.mockResolvedValue(info({ state: "closed", keeps_work: true }));
+		const w = await mountSection();
 		expect(w.find("[data-library-row]").exists()).toBe(false);
 		expect(w.find("[data-kept-toggle]").exists()).toBe(false);
-		api.getComputer.mockResolvedValue(info({ state: "closed", keeps_work: true }));
-		api.listSavedFiles.mockResolvedValue({ files: [{ name: "k1" }], count: 3 });
-		w = await mountSection();
-		expect(api.listSavedFiles).toHaveBeenCalledWith("UA-1");
-		expect(w.find("[data-library-row]").text()).toContain("Saves its work to the Library");
-		expect(w.find("[data-library-count]").text()).toBe("3 files");
-		expect(w.find("[data-kept-toggle]").exists()).toBe(false);
 		expect(w.find("[data-saved]").exists()).toBe(false);
-	});
-
-	it("clicking the Library row asks the panel to switch to the Library tab", async () => {
-		api.getComputer.mockResolvedValue(info({ keeps_work: true }));
-		api.listSavedFiles.mockResolvedValue({ files: [], count: 0 });
-		const w = await mountSection();
-		await w.find("[data-library-row]").trigger("click");
-		expect(w.emitted("open-library")).toHaveLength(1);
+		expect(api.listSavedFiles).not.toHaveBeenCalled();
 	});
 
 	it("the close confirm says the work folder is kept", async () => {
