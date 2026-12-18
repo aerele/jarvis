@@ -3286,6 +3286,29 @@ class TestFleetSignIn(_McpOauthTestCase):
 		self.assertEqual((client.registration_mode, client.client_id), ("static", "own-client"))
 		self.assertIsNone(mcp_oauth_store.load_token(name, PLAIN_A))
 
+	def test_a_fleet_sign_in_committed_while_the_switch_waited_is_still_dropped(self):
+		# MariaDB 10.x: a plain read in the switch's transaction misses a row committed
+		# after its snapshot, so the row must be deleted from the locking read alone.
+		from jarvis.tests.race_harness import other_connection, snapshot_isolation_off
+
+		frappe.set_user(PLAIN_A)
+		name = self._add_gmail()
+		token = mcp_oauth_store.token_name(name, PLAIN_A)
+		frappe.db.commit()
+		with snapshot_isolation_off():
+			frappe.db.get_value(CONNECTOR, name, "name")  # the switch's snapshot starts here
+			with other_connection() as other:
+				other.sql(
+					f"insert into `tab{mcp_oauth_store.TOKEN_DT}` (name, connector, user, fleet_connection,"
+					" creation, modified, owner, modified_by) values (%s, %s, %s, %s, now(), now(), %s, %s)",
+					(token, name, PLAIN_A, "conn-late", PLAIN_A, PLAIN_A),
+				)
+				other.commit()
+			mcp_oauth_store.drop_fleet_tokens(name)
+		self.released.assert_called_once_with("conn-late")
+		frappe.db.commit()
+		self.assertFalse(frappe.db.exists(mcp_oauth_store.TOKEN_DT, token))
+
 	def test_a_claimed_connection_the_site_could_not_record_is_released(self):
 		frappe.set_user(PLAIN_A)
 		name = self._add_gmail()
