@@ -12,7 +12,6 @@ import { showBanner, showNotice } from "./noticeGate";
 import { showAnnouncement } from "./announcementGate";
 import { holdActive, holdText, raiseHold, clearHold, recheck } from "./maintenanceGate";
 import { makeOnLlmSwitch } from "./llmSwitch";
-import { installBannerVisible } from "./lib/installBanner";
 import { prefs } from "./lib/prefs";
 import { agentName } from "@/branding";
 import { flushBuffered } from "@shared/lib/errorReporter";
@@ -168,25 +167,16 @@ onUnmounted(() => {
 		</div>
 		<!-- Installing is offered from the New chat header (InstallButton), not a banner. -->
 		<!-- Customer announcement banner (Slice B): the fleet-wide operator notice.
-		     Yields to InstallBanner (only one top slot at a time) and to a signed-out
-		     visitor, and WINS the slot over the update banner below (which yields via
-		     !showAnnouncement). Dismiss snoozes it per-device. -->
-		<AnnouncementBanner v-if="showAnnouncement && sessionUser() && !installBannerVisible" />
-		<!-- Release-nudge soft banner (Slice 3b): top-of-app, next to the install
-		     strip. Yields to InstallBanner (installBannerVisible - only one top
-		     slot shows at a time), to a signed-out visitor (nothing to nudge on
-		     the login screen), and to the announcement banner above. Dismiss
+		     Hidden from a signed-out visitor, and WINS the top slot over the update
+		     banner below (which yields via !showAnnouncement). Dismiss snoozes it
+		     per-device. -->
+		<AnnouncementBanner v-if="showAnnouncement && sessionUser()" />
+		<!-- Release-nudge soft banner (Slice 3b): top-of-app. Yields to a signed-out
+		     visitor (nothing to nudge on the login screen), to the announcement
+		     banner above, and to a maintenance hold. Dismiss
 		     minimises it into whichever VersionPill is currently mounted (ChatView's
 		     header; see noticeGate.js's pillHandle). -->
-		<UpdateBanner
-			v-if="
-				showBanner &&
-				!installBannerVisible &&
-				sessionUser() &&
-				!showAnnouncement &&
-				!holdActive
-			"
-		/>
+		<UpdateBanner v-if="showBanner && sessionUser() && !showAnnouncement && !holdActive" />
 		<!-- Keyed by route name, so the screen fades in when you enter the app or move to
 		     another screen, but not when one chat swaps for another. -->
 		<router-view v-slot="{ Component, route }">
@@ -206,7 +196,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-/* Upgrade maintenance hold strip - an amber card matching the InstallBanner /
+/* Upgrade maintenance hold strip - an amber card matching the
    UpdateBanner idiom (rounded + margin), not a full-bleed bar. Amber tokens flip
    with the theme (see index.css). */
 .jv-maint-strip {
