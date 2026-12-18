@@ -1,182 +1,159 @@
 <template>
-	<SettingsPane title="Usage" :description="paneDescription" :error="meteringErrorMessage">
-		<template v-if="usage">
-			<h3 class="text-base font-semibold text-ink-gray-9">Context</h3>
-			<div class="mt-2">
-				<KvRow label="This chat" :value="context.text" />
-			</div>
-
-			<hr class="my-8" />
-		</template>
-
-		<template v-if="hasMeasured">
-			<h3 class="text-base font-semibold text-ink-gray-9">Measured usage</h3>
-			<div class="mt-2">
-				<KvRow
-					:label="usage.month_label || 'This month'"
-					:value="fmtTokens(measured.month_tokens)"
-				/>
-				<KvRow label="All time" :value="fmtTokens(measured.total_tokens)" />
-				<KvRow
-					v-if="measured.last_usage_at"
-					label="Last activity"
-					:value="timeAgo(measured.last_usage_at)"
+	<SettingsPane title="Usage" :description="paneDescription" :error="paneError">
+		<template #actions>
+			<div class="pr-4">
+				<Button
+					variant="outline"
+					size="sm"
+					icon="refresh-cw"
+					aria-label="Refresh usage"
+					:loading="dashboardLoading"
+					@click="refreshAll"
 				/>
 			</div>
-			<template v-if="measured.monthly_token_limit > 0">
-				<div class="mt-3 h-1.5 overflow-hidden rounded-full bg-surface-gray-3">
-					<div class="h-full bg-surface-gray-7" :style="{ width: measuredPct + '%' }" />
-				</div>
-				<p class="mt-2 text-p-sm text-ink-gray-5">
-					{{ fmtTokens(limitUsage.used) }} of
-					{{ fmtTokens(measured.monthly_token_limit) }} {{ limitUsage.label }},
-					{{ measuredPct }}%
-				</p>
-			</template>
-			<p v-else class="mt-2 text-p-sm text-ink-gray-5">
-				No token limit set on your account.
-			</p>
-
-			<template v-if="perModel.length">
-				<h3 class="mt-6 text-base font-semibold text-ink-gray-9">By model, this month</h3>
-				<div class="mt-2">
-					<div v-for="m in perModel" :key="m.model" class="mt-3 first:mt-0">
-						<div class="flex items-baseline justify-between gap-4">
-							<span class="text-sm font-medium text-ink-gray-8">{{
-								modelDisplayLabel(m.model)
-							}}</span>
-							<span class="text-sm text-ink-gray-6">
-								{{ fmtTokens(m.month_tokens) }}
-								<span class="text-ink-gray-5">
-									({{ fmtTokens(m.month_input_tokens) }} in,
-									{{ fmtTokens(m.month_output_tokens) }} out)
-								</span>
-							</span>
-						</div>
-						<template v-if="m.monthly_token_limit > 0">
-							<div class="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-gray-3">
-								<div
-									class="h-full bg-surface-gray-7"
-									:style="{ width: modelPct(m) + '%' }"
-								/>
-							</div>
-							<p class="mt-1 text-p-sm text-ink-gray-5">
-								{{ fmtTokens(m.month_tokens) }} of
-								{{ fmtTokens(m.monthly_token_limit) }}, {{ modelPct(m) }}%
-							</p>
-						</template>
-						<p v-else class="mt-1 text-p-sm text-ink-gray-5">Unlimited</p>
-					</div>
-				</div>
-			</template>
-
-			<hr class="my-8" />
 		</template>
 
-		<!-- The wording changes with the block above: naming the measured totals
-		     only makes sense when they are on screen. -->
-		<p class="flex flex-wrap items-center gap-2 text-p-sm text-ink-gray-6">
-			<template v-if="hasMeasured">
-				Workspace activity. Token figures here are estimated from the stored transcript, so
-				they read lower than the measured totals above, which also count the instructions
-				and history sent with every turn.
-			</template>
-			<template v-else>
-				Estimated tokens, messages and tool activity for your workspace.
-			</template>
-			<Badge label="est." theme="gray" variant="subtle" size="sm" />
-		</p>
-		<div class="mt-4 grid grid-cols-3 gap-4">
-			<div class="rounded-md border p-4">
-				<div class="text-2xl font-medium text-ink-gray-8">{{ s ? s.msgCount : "-" }}</div>
-				<div class="mt-1 text-sm text-ink-gray-6">Messages</div>
-				<div class="mt-1 text-xs text-ink-gray-5">
-					{{ s ? `${s.userMsgCount} you, ${s.assistantMsgCount} Jarvis` : "no chat" }}
+		<!-- Filters: a toolbar in the body (not the pane header) so the title keeps the
+		     full header width and the controls wrap on a phone instead of running off it. -->
+		<div
+			class="mb-6 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center"
+			role="toolbar"
+			aria-label="Usage filters"
+		>
+			<Select
+				v-if="canSeeMetering"
+				class="w-full sm:w-auto sm:min-w-[110px]"
+				size="sm"
+				variant="subtle"
+				:options="scopeOptions"
+				v-model="scope"
+				aria-label="Usage scope"
+			/>
+			<Select
+				v-if="agentOptions.length > 1"
+				class="w-full sm:w-auto sm:min-w-[130px]"
+				size="sm"
+				variant="subtle"
+				:options="agentOptions"
+				v-model="agentId"
+				aria-label="Filter by agent"
+			/>
+			<TabButtons v-model="metric" class="sm:ml-auto" :buttons="USAGE_METRICS" />
+			<Select
+				class="w-full sm:w-auto sm:min-w-[125px]"
+				size="sm"
+				variant="subtle"
+				:options="USAGE_PERIODS"
+				v-model="period"
+				aria-label="Usage period"
+			/>
+		</div>
+
+		<!-- Compact Context & Token Cap Strip (this chat + user/tenant limits) -->
+		<div
+			v-if="showStatusStrip"
+			class="mb-6 flex flex-col gap-3 rounded-lg border border-outline-gray-1 bg-surface-gray-1 px-4 py-3"
+		>
+			<div v-if="usage" class="flex flex-wrap items-center justify-between gap-2 text-xs">
+				<span class="text-ink-gray-6">
+					This chat:
+					<strong class="font-medium text-ink-gray-9">{{ context.text }}</strong>
+				</span>
+				<span v-if="s" class="text-ink-gray-5 tabular-nums">
+					{{ s.msgCount }} messages · {{ usage.chat_tool_calls ?? 0 }} tool calls ·
+					{{ s.convCount }} conversations
+				</span>
+			</div>
+
+			<div
+				v-if="hasMeasured && measured.monthly_token_limit > 0"
+				class="flex flex-col gap-1.5"
+			>
+				<div class="h-1.5 overflow-hidden rounded-full bg-surface-gray-3">
+					<div
+						class="h-full rounded-full bg-surface-gray-7 transition-all"
+						:style="{ width: measuredPct + '%' }"
+					/>
+				</div>
+				<div
+					class="flex items-center justify-between text-xs text-ink-gray-5 tabular-nums"
+				>
+					<span>
+						{{ fmtTokens(limitUsage.used) }} of
+						{{ fmtTokens(measured.monthly_token_limit) }} {{ limitUsage.label }},
+						{{ measuredPct }}%
+					</span>
+					<span v-if="measured.last_usage_at">
+						Last activity {{ timeAgo(measured.last_usage_at) }}
+					</span>
 				</div>
 			</div>
-			<div class="rounded-md border p-4">
-				<div class="text-2xl font-medium text-ink-gray-8">
-					{{ usage ? usage.chat_tool_calls : "-" }}
+
+			<div v-else-if="usage && usage.budget_monthly" class="flex flex-col gap-1.5">
+				<div class="h-1.5 overflow-hidden rounded-full bg-surface-gray-3">
+					<div
+						class="h-full rounded-full bg-surface-gray-7 transition-all"
+						:style="{ width: usagePct + '%' }"
+					/>
 				</div>
-				<div class="mt-1 text-sm text-ink-gray-6">Tool calls</div>
-				<div class="mt-1 text-xs text-ink-gray-5">this chat</div>
-			</div>
-			<div class="rounded-md border p-4">
-				<div class="text-2xl font-medium text-ink-gray-8">
-					{{ s ? s.avgTokensPerMsg : "-" }}
+				<div class="text-xs text-ink-gray-5 tabular-nums">
+					{{ fmtTokens(usage.month_tokens) }} of
+					{{ fmtTokens(usage.budget_monthly) }} this month, {{ usagePct }}%
 				</div>
-				<div class="mt-1 text-sm text-ink-gray-6">Avg tokens per msg</div>
-				<div class="mt-1 text-xs text-ink-gray-5">this chat</div>
-			</div>
-			<div class="rounded-md border p-4">
-				<div class="text-2xl font-medium text-ink-gray-8">{{ s ? s.convCount : "-" }}</div>
-				<div class="mt-1 text-sm text-ink-gray-6">Conversations</div>
-				<div class="mt-1 text-xs text-ink-gray-5">
-					{{ s ? `${s.starredCount} starred` : "no chat" }}
-				</div>
-			</div>
-			<!-- The month / all-time estimates are dropped once measured usage
-			     exists: the block above already carries both labels from the
-			     gateway's own counters, and showing an estimate of the stored
-			     transcript beside a measurement of what was actually sent put two
-			     very different numbers under one heading (#551). "This chat"
-			     (usage.context) has its own unbadged "Context" section above,
-			     independent of hasMeasured, since a fresh per-chat reading can
-			     exist with no account-wide measured totals yet. -->
-			<template v-if="!hasMeasured">
-				<div class="rounded-md border p-4">
-					<div class="text-2xl font-medium text-ink-gray-8">
-						{{ usage ? fmtTokens(usage.month_tokens) : "-" }}
-					</div>
-					<div class="mt-1 text-sm text-ink-gray-6">
-						{{ usage ? usage.month_label : "This month" }}
-					</div>
-					<div class="mt-1 text-xs text-ink-gray-5">tokens</div>
-				</div>
-				<div class="rounded-md border p-4">
-					<div class="text-2xl font-medium text-ink-gray-8">
-						{{ usage ? fmtTokens(usage.total_tokens) : "-" }}
-					</div>
-					<div class="mt-1 text-sm text-ink-gray-6">All time</div>
-					<div class="mt-1 text-xs text-ink-gray-5">tokens</div>
-				</div>
-			</template>
-			<!-- Not comparable with the container's own tool numbers: this is the
-			     bench-side ERP tool registry (jarvis.chat.api.list_tools), which the
-			     agent runtime re-exports as jarvis__<name> alongside its own built-in
-			     tools and its search catalogue. Labelled so the three are not read as
-			     one drifting number (#551). -->
-			<div class="rounded-md border p-4">
-				<div class="text-2xl font-medium text-ink-gray-8">{{ s ? s.toolCount : "-" }}</div>
-				<div class="mt-1 text-sm text-ink-gray-6">ERP tools</div>
-				<div class="mt-1 text-xs text-ink-gray-5">Jarvis can run here</div>
 			</div>
 		</div>
 
-		<hr class="my-8" />
+		<!-- Loading placeholder before first dashboard response -->
+		<div
+			v-if="dashboardLoading && !effectiveDashboard"
+			class="flex flex-col gap-4 py-4"
+			role="status"
+		>
+			<div class="h-32 animate-pulse rounded-xl bg-surface-gray-2" />
+			<div class="h-48 animate-pulse rounded-xl bg-surface-gray-2" />
+		</div>
 
-		<template v-if="usage && usage.budget_monthly">
-			<h3 class="text-base font-semibold text-ink-gray-9">
-				Tenant monthly budget (informational)
-			</h3>
-			<div class="mt-3 h-1.5 overflow-hidden rounded-full bg-surface-gray-3">
-				<div class="h-full bg-surface-gray-7" :style="{ width: usagePct + '%' }" />
-			</div>
-			<p class="mt-2 text-p-sm text-ink-gray-5">
-				{{ fmtTokens(usage.month_tokens) }} of {{ fmtTokens(usage.budget_monthly) }} this
-				month, {{ usagePct }}%
-			</p>
-		</template>
-		<p v-else class="text-p-sm text-ink-gray-5">
-			No monthly budget set. Counts are estimated from message text.
-		</p>
+		<!-- Dashboard load error -->
+		<div
+			v-else-if="dashboardError && !effectiveDashboard"
+			class="flex flex-col items-start gap-3 rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-5"
+		>
+			<p class="text-sm text-ink-gray-7">Could not load usage analytics right now.</p>
+			<Button
+				variant="subtle"
+				size="sm"
+				label="Retry"
+				iconLeft="refresh-cw"
+				:loading="dashboardLoading"
+				@click="loadDashboard"
+			/>
+		</div>
 
-		<!-- Tenant-wide pool status and metered cost, folded in from the retired
-		     standalone "Billing and metering" pane. Admin/System-Manager only -
-		     same gate as the rail's "Account and billing" group, so an ordinary
-		     member's Usage pane is unchanged from before this merge. -->
+		<!-- Savings Band + Usage Report -->
+		<div
+			v-else-if="effectiveDashboard"
+			class="flex flex-col gap-8 transition-opacity duration-150"
+			:class="{ 'opacity-60 pointer-events-none': dashboardLoading }"
+		>
+			<UsageSavingsBand
+				v-if="savings && savings.rows.length"
+				:savings="savings"
+				:collapsed="savingsCollapsed"
+				@update:collapsed="setSavingsCollapsed"
+				@plan="choosePlan"
+			/>
+
+			<UsageReport
+				:result="effectiveDashboard"
+				:metric="metric"
+				:dark="dark"
+				:per-model-limits="perModel"
+			/>
+		</div>
+
+		<!-- Tenant-wide pool status and metered cost (Admin / System Manager only) -->
 		<template v-if="canSeeMetering">
-			<hr class="my-8" />
+			<hr class="my-8 border-outline-gray-1" />
 
 			<h3 class="text-base font-semibold text-ink-gray-9">Workspace pool</h3>
 			<p class="mt-1 text-p-sm text-ink-gray-6">
@@ -184,14 +161,10 @@
 			</p>
 
 			<div class="mt-4 flex flex-col gap-4">
-				<div class="rounded-md border p-4">
-					<h4 class="text-base font-semibold text-ink-gray-9">Status</h4>
+				<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
+					<h4 class="text-sm font-semibold text-ink-gray-9">Status</h4>
 					<div class="mt-2">
 						<KvRow label="Mode" :value="modeLabel" />
-						<!-- last_sync_status is an internal audit string ("ok (restart via
-						     admin)") and this row used to print it verbatim, so a customer read
-						     an already-completed restart as a chore waiting for them in Desk.
-						     @/lib/syncStatus is the one place that translates it. -->
 						<KvRow label="Sync" :value="syncLabel" />
 						<KvRow
 							v-if="meteringSync.last_sync_at"
@@ -201,8 +174,8 @@
 					</div>
 				</div>
 
-				<div class="rounded-md border p-4">
-					<h4 class="text-base font-semibold text-ink-gray-9">Active pool</h4>
+				<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
+					<h4 class="text-sm font-semibold text-ink-gray-9">Active pool</h4>
 					<div class="mt-2">
 						<KvRow label="Preset" :value="meteringConfig.preset || 'Custom'" />
 						<KvRow
@@ -226,8 +199,8 @@
 					</div>
 				</div>
 
-				<div class="rounded-md border p-4">
-					<h4 class="flex items-center gap-2 text-base font-semibold text-ink-gray-9">
+				<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
+					<h4 class="flex items-center gap-2 text-sm font-semibold text-ink-gray-9">
 						Metered cost
 						<span class="text-p-sm font-normal text-ink-gray-5">
 							· {{ meteringUsage.period || "current period" }}
@@ -251,23 +224,23 @@
 					</p>
 					<template v-else>
 						<div class="mt-2 grid grid-cols-3 gap-4">
-							<div class="rounded-md border p-4">
-								<div class="text-2xl font-medium text-ink-gray-8">
+							<div class="rounded-md border border-outline-gray-1 p-3.5">
+								<div class="text-xl font-medium tabular-nums text-ink-gray-9">
 									{{ meteringUsage.tokens_in }}
 								</div>
-								<div class="mt-1 text-sm text-ink-gray-6">Tokens in</div>
+								<div class="mt-1 text-xs text-ink-gray-6">Tokens in</div>
 							</div>
-							<div class="rounded-md border p-4">
-								<div class="text-2xl font-medium text-ink-gray-8">
+							<div class="rounded-md border border-outline-gray-1 p-3.5">
+								<div class="text-xl font-medium tabular-nums text-ink-gray-9">
 									{{ meteringUsage.tokens_out }}
 								</div>
-								<div class="mt-1 text-sm text-ink-gray-6">Tokens out</div>
+								<div class="mt-1 text-xs text-ink-gray-6">Tokens out</div>
 							</div>
-							<div class="rounded-md border p-4">
-								<div class="text-2xl font-medium text-ink-gray-8">
+							<div class="rounded-md border border-outline-gray-1 p-3.5">
+								<div class="text-xl font-medium tabular-nums text-ink-gray-9">
 									{{ formatUsd(meteringUsage.cost_usd) }}
 								</div>
-								<div class="mt-1 text-sm text-ink-gray-6">Cost</div>
+								<div class="mt-1 text-xs text-ink-gray-6">Cost</div>
 							</div>
 						</div>
 						<div class="mt-4 flex flex-col gap-4">
@@ -287,10 +260,6 @@
 						</div>
 					</template>
 				</div>
-
-				<!-- "Request log & failover history" placeholder removed — no "coming
-				     soon" cards in the language (design.md §5 #18); the section returns
-				     when the feature ships. -->
 			</div>
 		</template>
 	</SettingsPane>
@@ -298,12 +267,13 @@
 
 <script setup>
 import { ref, computed, watch } from "vue";
-import { Badge, Button } from "frappe-ui";
+import { Badge, Button, Select, TabButtons } from "frappe-ui";
 import { useShellStore } from "@/stores/shell";
 import { timeAgo } from "@/utils/datetime";
-import { modelDisplayLabel } from "@/utils/usageModel";
 import SettingsPane from "@/components/settings/SettingsPane.vue";
 import KvRow from "@/components/settings/KvRow.vue";
+import UsageSavingsBand from "@/components/settings/UsageSavingsBand.vue";
+import UsageReport from "@/components/settings/UsageReport.vue";
 import JvChart from "@/charts/JvChart.vue";
 import EChart from "@/charts/EChart.vue";
 import { budgetGaugeOption, perModelBarSpec, formatUsd } from "@/charts/usageCharts.js";
@@ -312,44 +282,68 @@ import { fmtTokens, contextReading, limitWindow } from "@/lib/tokens.js";
 import { connectionModeLabel } from "@/llm/pool";
 import { useJarvisTheme } from "@/theme";
 import { useKeptAlive } from "@/composables/useKeptAlive";
+import {
+	USAGE_METRICS,
+	USAGE_PERIODS,
+	computeUsageSavings,
+	normalizeProviderKey,
+} from "@/utils/usageAnalytics";
 import * as api from "@/api";
+
+const PLANS_STORAGE_KEY = "jarvis:usage-plans";
+const COLLAPSED_STORAGE_KEY = "jarvis:usage-savings-collapsed";
+
+function readStoredPlans() {
+	try {
+		const raw = localStorage.getItem(PLANS_STORAGE_KEY);
+		const parsed = raw ? JSON.parse(raw) : {};
+		return parsed && typeof parsed === "object" ? parsed : {};
+	} catch {
+		return {};
+	}
+}
+
+function readStoredCollapsed() {
+	try {
+		const raw = localStorage.getItem(COLLAPSED_STORAGE_KEY);
+		if (raw === "true") return true;
+		if (raw === "false") return false;
+		return null;
+	} catch {
+		return null;
+	}
+}
 
 const shell = useShellStore();
 const s = computed(() => shell.chatContext?.sessionStats || null);
 const { effectiveDark: dark } = useJarvisTheme();
 
-// Tenant-wide pool status/cost is folded into this pane below (was the
-// standalone "Billing and metering" rail item). Gate matches SettingsDialog's
-// "Account and billing" rail group exactly (System Manager OR Jarvis Admin),
-// read off the same boot globals (jarvis/www/jarvis.py's context.boot) rather
-// than inventing a second role check.
 const isSM = !!window.is_system_manager;
 const isAdmin = !!window.is_jarvis_admin;
 const canSeeMetering = isSM || isAdmin;
 
 const paneDescription = computed(() =>
 	canSeeMetering
-		? "Usage on this device, plus workspace pool status and cost."
-		: "Message and token counts for this device."
+		? "Usage, API cost estimates, and workspace pool."
+		: "API cost estimates, token usage, and plan savings."
 );
 
-const usage = ref(null);
+// ---- Filter controls -------------------------------------------------------
+const metric = ref("cost");
+const period = ref("30d");
+const scope = ref("me");
+const agentId = ref("all");
 
-// Real (gateway-recorded) usage, added to get_usage()'s response. null until the
-// backend ships it or the user has no recorded usage yet.
+const scopeOptions = [
+	{ label: "My usage", value: "me" },
+	{ label: "Workspace", value: "workspace" },
+];
+
+// ---- Legacy per-chat context + token limit counters ------------------------
+const usage = ref(null);
 const measured = computed(() => (usage.value && usage.value.measured) || null);
-// The backend always returns the measured block, all-zero until the gateway has
-// recorded a turn. Rendering it while it is still empty put a "0 tokens" heading
-// above a non-zero estimate, which is the same two-numbers-disagree problem as
-// showing both once real counters exist. So the block appears only once there is
-// something measured to show.
 const hasMeasured = computed(() => !!(measured.value && Number(measured.value.total_tokens || 0)));
-// This chat's context reading (usage.context, from get_usage()'s
-// per-conversation block), independent of hasMeasured - see the "Context"
-// section above, which renders whenever usage itself has loaded.
 const context = computed(() => contextReading(usage.value));
-// The cap reads against its window: the all-time total, or this
-// day/week/month's period_tokens. See jarvis.chat.policy._over_total_limit.
 const limitUsage = computed(() => limitWindow(measured.value));
 const measuredPct = computed(() => {
 	const m = measured.value;
@@ -359,16 +353,15 @@ const measuredPct = computed(() => {
 		Math.round((limitUsage.value.used / Number(m.monthly_token_limit)) * 100)
 	);
 });
-
-// Per-model current-month usage + caps (fleet usage spec §7).
 const perModel = computed(() => (measured.value && measured.value.per_model) || []);
-function modelPct(m) {
-	if (!m || !m.monthly_token_limit) return 0;
-	return Math.min(
-		100,
-		Math.round((Number(m.month_tokens || 0) / Number(m.monthly_token_limit)) * 100)
-	);
-}
+const usagePct = computed(() => {
+	const u = usage.value;
+	if (!u || !u.budget_monthly) return 0;
+	return Math.min(100, Math.round((u.month_tokens / u.budget_monthly) * 100));
+});
+const showStatusStrip = computed(
+	() => !!(usage.value || (hasMeasured.value && measured.value?.monthly_token_limit > 0))
+);
 
 async function loadUsage() {
 	try {
@@ -380,47 +373,133 @@ async function loadUsage() {
 	}
 }
 
-const usagePct = computed(() => {
-	const u = usage.value;
-	if (!u || !u.budget_monthly) return 0;
-	return Math.min(100, Math.round((u.month_tokens / u.budget_monthly) * 100));
+// ---- Usage analytics dashboard -------------------------------------------
+const dashboard = ref(null);
+const dashboardLoading = ref(false);
+const dashboardError = ref(false);
+const planChoices = ref(readStoredPlans());
+const storedCollapsedPref = ref(readStoredCollapsed());
+
+async function loadDashboard() {
+	if (typeof api.getUsageDashboard !== "function") return true;
+	dashboardLoading.value = true;
+	dashboardError.value = false;
+	try {
+		const res = await api.getUsageDashboard({
+			period: period.value,
+			agentId: agentId.value === "all" ? "" : agentId.value,
+			scope: canSeeMetering ? scope.value : "me",
+		});
+		if (res) {
+			dashboard.value = res;
+		}
+		return true;
+	} catch {
+		dashboardError.value = true;
+		return false;
+	} finally {
+		dashboardLoading.value = false;
+	}
+}
+
+// Fallback synthesis if backend returned nothing yet (or partial mock) while getUsage has measured rows
+const effectiveDashboard = computed(() => {
+	if (dashboard.value) return dashboard.value;
+	const m = measured.value;
+	if (!m || !Number(m.total_tokens || 0)) return null;
+	const models = (m.per_model || []).map((row) => ({
+		provider: "other",
+		model: row.model,
+		uncachedInput: Number(row.month_input_tokens || 0),
+		cachedInput: null,
+		cacheCreation: null,
+		output: Number(row.month_output_tokens || 0),
+		processedTokens: Number(row.month_tokens || 0),
+		estimatedCostUsd: null,
+		share: m.month_tokens > 0 ? Number(row.month_tokens || 0) / Number(m.month_tokens) : 0,
+	}));
+	return {
+		period: period.value,
+		scope: "me",
+		availableAgents: [],
+		subscriptionProviders: [],
+		collectionStartedAt: new Date().toISOString(),
+		updatedAt: m.last_usage_at || null,
+		totals: {
+			uncachedInput: Number(m.month_input_tokens || 0),
+			cachedInput: null,
+			cacheCreation: null,
+			output: Number(m.month_output_tokens || 0),
+			processedTokens: Number(m.month_tokens || 0),
+			estimatedCostUsd: null,
+			sessions: s.value ? s.value.convCount || 0 : 0,
+			userMessages: s.value ? s.value.userMsgCount || 0 : 0,
+			assistantMessages: s.value ? s.value.assistantMsgCount || 0 : 0,
+			turns: s.value ? s.value.assistantMsgCount || 0 : 0,
+			missingUsageTurns: 0,
+			estimatedOutputTurns: 0,
+			unpricedRecords: models.length,
+		},
+		daily: [],
+		providerDaily: [],
+		models,
+		agents: [],
+	};
 });
 
+const agentOptions = computed(() => {
+	const list = effectiveDashboard.value?.availableAgents || [];
+	return [
+		{ label: "All agents", value: "all" },
+		...list.map((a) => ({ label: a.label, value: a.id })),
+	];
+});
+
+const savings = computed(() => computeUsageSavings(effectiveDashboard.value, planChoices.value));
+
+const savingsCollapsed = computed(() => {
+	if (storedCollapsedPref.value !== null) return storedCollapsedPref.value;
+	// Default expanded when user has subscription savings, collapsed when comparing pure API-key usage
+	const subs = effectiveDashboard.value?.subscriptionProviders || [];
+	return !(subs.length > 0 && (savings.value?.savedUsd || 0) > 0);
+});
+
+function setSavingsCollapsed(val) {
+	storedCollapsedPref.value = !!val;
+	try {
+		localStorage.setItem(COLLAPSED_STORAGE_KEY, String(!!val));
+	} catch {
+		/* ignore */
+	}
+}
+
+function choosePlan(provider, planId) {
+	const key = normalizeProviderKey(provider);
+	planChoices.value = { ...planChoices.value, [key]: planId };
+	try {
+		localStorage.setItem(PLANS_STORAGE_KEY, JSON.stringify(planChoices.value));
+	} catch {
+		/* ignore */
+	}
+}
+
 // ---- Workspace pool status/cost (admin/SM only) ----------------------------
-// Moved verbatim from the retired BillingMeteringPane.vue: same fields, same
-// loading/error mechanics, same charts.
 const meteringConfig = ref({ models: [], proxy_active: 0 });
 const meteringUsage = ref({ applicable: false, per_model: [], used_vs_limit: {} });
 const meteringSync = ref({});
 const meteringUsageError = ref(false);
 const meteringLoading = ref(false);
 
-// SettingsPane renders the one error surface for the pane (design.md §4.1); the
-// metered-cost card keeps only the Retry button, this supplies the message it
-// retries. Same mechanism the retired pane used: a plain string fed to
-// SettingsPane's :error, which renders through frappe-ui's ErrorMessage (a text
-// sink), never v-html (see the errHtml/errMessage split in @/lib/errors).
-const meteringErrorMessage = computed(() =>
+const paneError = computed(() =>
 	meteringUsageError.value ? "Usage is unavailable right now." : ""
 );
 
-// `proxy_active` means "a Bifrost/cliproxy sidecar is deployed", NOT "this is a
-// pool" - a pool of BYO api keys is rendered agent-direct and runs its own
-// failover with no sidecar. Reading the flag alone printed "Direct" right above
-// the Active-pool card listing both of that tenant's models.
-//
-// The wording itself lives in @/llm/pool, shared with Settings > General,
-// which was naming the same three states on its own and disagreeing with this
-// pane about a 2-model api-key pool (jarvis#561).
 const modeLabel = computed(() =>
 	connectionModeLabel(
 		meteringConfig.value.proxy_active,
 		(meteringConfig.value.models || []).filter((m) => m.enabled !== false).length
 	)
 );
-
-// A failure reason belongs on a surface that can act on it (the AI models pane);
-// here the row only needs to say which of the three states the pool is in.
 const syncLabel = computed(() => humaniseSyncStatus(meteringSync.value.last_sync_status).text);
 
 const perModelSpec = computed(() =>
@@ -428,8 +507,6 @@ const perModelSpec = computed(() =>
 		? perModelBarSpec(meteringUsage.value.per_model, "tokens")
 		: null
 );
-// Cost breakdown alongside the tokens chart - same rows, already-supported
-// "cost" metric, no new data plumbing.
 const perModelCostSpec = computed(() =>
 	(meteringUsage.value.per_model || []).length
 		? perModelBarSpec(meteringUsage.value.per_model, "cost")
@@ -444,17 +521,14 @@ async function loadMeteringField(fetchFn, target) {
 	try {
 		target.value = (await fetchFn()) || target.value;
 		return true;
-	} catch (e) {
+	} catch {
 		return false;
 	}
 }
+
 async function loadMetering() {
 	meteringLoading.value = true;
 	meteringUsageError.value = false;
-	// ANY failed fetch must set meteringUsageError so the pane shows the error
-	// banner and Retry instead of a confident-but-wrong resting state: a failed
-	// usage fetch would render the false "single model (direct)" note, and a
-	// failed config/sync fetch would render "Direct" over an empty pool list.
 	const results = await Promise.all([
 		loadMeteringField(api.getLlmConfig, meteringConfig),
 		loadMeteringField(api.getLlmUsage, meteringUsage),
@@ -465,18 +539,26 @@ async function loadMetering() {
 	return !results.includes(false);
 }
 
-// SettingsDialog keeps this pane alive: useKeptAlive loads on mount and
-// refreshes in place when stale or when the AI models config changed.
+async function refreshAll() {
+	await Promise.all([loadUsage(), loadDashboard(), canSeeMetering ? loadMetering() : true]);
+}
+
 const { isActive, markStale } = useKeptAlive(async () => {
-	// Skip the round-trip entirely for a member who can never see this section -
-	// the backend gates every one of these three calls server-side anyway
-	// (require_jarvis_admin), so this is a UX/perf saving, not a security gate.
-	const results = await Promise.all([loadUsage(), canSeeMetering ? loadMetering() : true]);
+	const results = await Promise.all([
+		loadUsage(),
+		loadDashboard(),
+		canSeeMetering ? loadMetering() : true,
+	]);
 	return !results.includes(false);
 });
-// A hidden (kept-alive) pane does not fetch; it is marked stale and refreshes on show.
+
 watch(
 	() => shell.chatContext?.conversationId,
 	() => (isActive() ? loadUsage() : markStale())
 );
+
+watch([period, agentId, scope], () => {
+	if (isActive()) loadDashboard();
+	else markStale();
+});
 </script>

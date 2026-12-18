@@ -159,6 +159,12 @@ export const getChatUiSettings = () => call("jarvis.chat.api.get_chat_ui_setting
 // null/zeros until then (design doc §6, UsagePane's "Measured usage" block).
 export const getUsage = (conversation) =>
 	call("jarvis.chat.api.get_usage", { conversation: conversation || "" });
+export const getUsageDashboard = ({ period = "30d", agentId = "", scope = "me" } = {}) =>
+	call("jarvis.chat.api.get_usage_dashboard", {
+		period,
+		agent_id: agentId || "",
+		scope,
+	});
 // Context-window meter for one chat: {used, capacity, pct, warn_pct,
 // auto_compact_pct, route, compaction_count, last_compacted_at, compacting,
 // fresh}. Bench snapshot, refreshed after every completed turn.
