@@ -97,7 +97,7 @@ def run_delta(company: str, *, requeued: bool = False, target: int | None = None
 		outcome = _with_own_lock(company, requeued, target)
 	finally:
 		metrics.flush_alerts()
-	if target is None:
+	if target is None and not switches.maintenance_on():  # in maintenance nothing is queued
 		_after_run(company, outcome, requeued)
 	return outcome
 
@@ -118,7 +118,7 @@ def _with_own_lock(company: str, requeued: bool, target: int | None) -> DeltaOut
 			return _Run(company, target, held).execute()
 	except WriterBusy:
 		_emit(company, BUSY, started, target)
-		if target is None and not requeued:
+		if target is None and not requeued and not switches.maintenance_on():
 			jobs.enqueue_delta(company, requeued=True)  # once: a second busy lock waits for the schedule
 		return DeltaOutcome(BUSY)
 	except LockLost:
@@ -229,6 +229,10 @@ class _Run:
 		return self.outcome
 
 	def _emit(self, outcome: str, **fields) -> None:
+		if outcome == CONTINUE and switches.maintenance_on():
+			fields.setdefault(
+				"reason", "maintenance"
+			)  # the stop was the maintenance check, not the time budget
 		_emit(
 			self.company,
 			outcome,
@@ -251,7 +255,8 @@ class _Run:
 		return writer.retry_slice(lambda: _Slice(self).go(), reset=forget_the_attempt)
 
 	def over_budget(self) -> bool:
-		return time.monotonic() - self.started >= DELTA_SLICE_S
+		"""The slice budget is spent, or maintenance mode is on (the run then ends after its commit)."""
+		return time.monotonic() - self.started >= DELTA_SLICE_S or switches.maintenance_on()
 
 
 class _Slice:
@@ -489,7 +494,7 @@ class _Slice:
 			self.ple = self.invoice = None
 			return
 		self.ple["carry"] = self.carry
-		if over:
+		if over and not switches.maintenance_on():  # a maintenance stop is no spent budget: no alert
 			self.ple["conts"] += 1
 			if self.target is None and self.ple["conts"] > 1:
 				metrics.queue_alert("delta_over_budget", self.company, "delta_over_budget continuations=2")

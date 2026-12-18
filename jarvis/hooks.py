@@ -1326,6 +1326,8 @@ persistent_cache_keys = [
 	"jarvis:pairing_proof:",  # One-time site-proof nonces: 600 s TTL must survive watchdog clears.
 	"jarvis:key_resync:",  # The 10-minute stale-key self-heal throttle must survive the 5-minute clear.
 	"jarvis:pcal:",  # kept: batch-permission breaker, errlog, site day counters and srcdefs keys live under this prefix
+	"jarvis:pcal_chain_stopped:",  # chain-stop markers (jobs.disabled key and maintenance mode) must survive a clear
+	"jarvis:pcal2:site:export-",  # Export queue state (status, wait list, slots, user key) must survive a clear: a yielded export waits for the deploy.
 	"jarvis:query:",  # Saved result IDs retain their own 24-hour TTL across cache clears.
 	"jarvis:llm_switch",
 	"jarvis:macro_reconcile",
