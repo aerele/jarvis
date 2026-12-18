@@ -2302,7 +2302,9 @@ onUnmounted(() => {
 								aria-hidden="true"
 							>
 								<rect x="9" y="9" width="12" height="12" rx="2" />
-								<path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" />
+								<path
+									d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"
+								/>
 							</svg>
 							<svg
 								v-else
@@ -2317,7 +2319,9 @@ onUnmounted(() => {
 								<path d="M12 3v12M8 7l4-4 4 4" />
 								<path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" />
 							</svg>
-							{{ sharedKey === it.key ? "Copied" : shareCanSheet ? "Share" : "Copy" }}
+							{{
+								sharedKey === it.key ? "Copied" : shareCanSheet ? "Share" : "Copy"
+							}}
 						</button>
 					</div>
 					<!-- the user's likely next messages, under the latest reply only
