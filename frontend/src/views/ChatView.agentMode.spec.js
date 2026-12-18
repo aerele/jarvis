@@ -216,10 +216,10 @@ describe("ChatView agent mode", () => {
 			expect(slot).toMatch(/<HolidayMark v-else :size="24"/);
 		});
 
-		it("shows it on the in-flight row too, calm while the turn is only queued", () => {
-			// the placeholder is a thread row: same avatar slot, streaming only once the turn runs
+		it("shows it on the in-flight row too, queued or running", () => {
+			// the placeholder is a thread row: same avatar slot, a queued turn shows the same loader row, no queue position
 			expect(template).toMatch(/<AgentAvatar\s+v-if="agentMode"\s+size="sm"/);
-			expect(source).toContain("streaming: !queuedTurn.value");
+			expect(source).not.toContain("streaming: !queuedTurn.value");
 		});
 
 		it("starts replies at the column's left edge (no avatar column) for agent threads", () => {

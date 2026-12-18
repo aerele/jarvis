@@ -105,12 +105,12 @@ const trimEllipsis = (s) => String(s || "").replace(/[….]+$/, "").trim();
 /**
  * The one word of the loader row. A state that owns the step (preparing the session,
  * recovering, compacting) or a running tool says its friendly label; narration, the idle
- * "Thinking" and the gaps between steps turn through IDLE_WORDS. `view` is the live view
+ * "Thinking", the gaps between steps and a turn waiting in the queue (the position is
+ * never shown) turn through IDLE_WORDS. `view` is the live view
  * the heading latch built, so "Preparing your session" keeps its first-turn-only rule.
  * @param {{view?: object, toolPhrase?: string, overrideText?: string, tick?: number}} a
  */
 export function loaderWord({ view = null, toolPhrase = "", overrideText = "", tick = 0 } = {}) {
-	if (view && view.mode === "queued") return trimEllipsis(view.label);
 	const rows = (view && view.rows) || [];
 	const cur = rows.find((r) => r.state === "current");
 	const text = cur ? cur.text : "";

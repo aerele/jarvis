@@ -560,6 +560,17 @@
 								/>
 								<HolidayMark v-else :size="24" :radius="6" mood="thinking" />
 							</template>
+							<template #loader-extra>
+								<!-- A queued turn keeps its way out: Cancel sits after the word. -->
+								<Button
+									v-if="m.name === INFLIGHT_ROW && queuedTurn"
+									class="ml-2"
+									size="sm"
+									variant="ghost"
+									@click="cancelQueued"
+									>Cancel</Button
+								>
+							</template>
 							<template #box-head>
 								<!-- Only a queued turn mounts StepsBox here now (C-20): the live steps, the dots
 								     and the Worked row are gone from the chat (the shared read-only chat keeps them). -->
@@ -1588,6 +1599,13 @@
 							>Context compacted. The meter updates after your next message.</span
 						>
 					</div>
+
+					<!-- Room under a just-sent question so it can sit at the top (anchorSentMessage). -->
+					<div
+						v-if="tailPad > 0"
+						aria-hidden="true"
+						:style="{ height: tailPad + 'px', flex: 'none', marginTop: '-16px' }"
+					></div>
 
 					<!-- SUX-3: immediate "change saved" acknowledgment after a confirm
 					     write, so the card doesn't vanish into silence while the
@@ -10109,7 +10127,8 @@ const threadRows = computed(() =>
 					name: INFLIGHT_ROW,
 					role: "assistant",
 					content: "",
-					streaming: !queuedTurn.value,
+					// A queued turn shows the same loader row as a running one (the position is not shown).
+					streaming: true,
 				},
 		  ]
 		: visibleMessages.value
@@ -10252,6 +10271,44 @@ async function ensureCanvas(m) {
 		}
 	}
 	nextTick(scrollBottomIfPinned);
+}
+// A sent message goes to the TOP of the thread (like ChatGPT / Claude.ai) and the reply grows
+// below it. A bottom spacer (tailPad) lets the thread scroll that far while the reply is
+// short; it shrinks as the reply grows and is gone once the reply fills the viewport.
+const tailPad = ref(0);
+let _anchorUser = null;
+const ANCHOR_OFFSET_PX = 16;
+function anchoredPad() {
+	const el = threadEl.value;
+	const inner = threadInnerEl.value;
+	if (!el || !inner || !_anchorUser || !_anchorUser.isConnected) return 0;
+	const top = _anchorUser.getBoundingClientRect().top - inner.getBoundingClientRect().top;
+	const target = Math.max(0, top - ANCHOR_OFFSET_PX);
+	const content = inner.offsetHeight - tailPad.value;
+	return Math.max(0, Math.ceil(target + el.clientHeight - content));
+}
+async function anchorSentMessage() {
+	const el = threadEl.value;
+	const inner = threadInnerEl.value;
+	const rows = inner ? inner.querySelectorAll(".jv-umsg") : [];
+	_anchorUser = rows.length ? rows[rows.length - 1] : null;
+	if (!el || !_anchorUser) return scrollBottom();
+	tailPad.value = anchoredPad();
+	await nextTick();
+	if (!_anchorUser || !_anchorUser.isConnected) return;
+	const top =
+		_anchorUser.getBoundingClientRect().top - inner.getBoundingClientRect().top - ANCHOR_OFFSET_PX;
+	const reduced =
+		window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+	if (!reduced && "scrollTo" in el) el.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+	else el.scrollTop = Math.max(0, top);
+}
+// The reply grew: take back the spacer it no longer needs.
+function shrinkTailPad() {
+	if (!_anchorUser) return;
+	const need = anchoredPad();
+	if (need < tailPad.value) tailPad.value = need;
+	if (need === 0) _anchorUser = null;
 }
 function scrollBottom(smooth = false) {
 	const el = threadEl.value;
@@ -10413,6 +10470,8 @@ async function loadOlder({ auto = false } = {}) {
 }
 // Arrow click: smooth-scroll to the newest message and re-pin.
 function jumpToBottom() {
+	tailPad.value = 0;
+	_anchorUser = null;
 	pinnedToBottom.value = true;
 	showScrollDown.value = false;
 	scrollBottom(true);
@@ -10431,6 +10490,7 @@ watch(threadInnerEl, (el) => {
 	}
 	if (el && typeof ResizeObserver !== "undefined") {
 		threadRO = new ResizeObserver(() => {
+			shrinkTailPad();
 			// An older page just landed above the reader: keep their rows in place.
 			if (applyHeldBottom()) {
 				showScrollDown.value = arrowNeeded();
@@ -11070,6 +11130,8 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 		showScrollDown.value = arrowNeeded();
 	} else {
 		// A genuinely fresh open: land on the newest message.
+		tailPad.value = 0;
+		_anchorUser = null;
 		pinnedToBottom.value = true;
 		showScrollDown.value = false;
 		scrollBottom();
@@ -12180,7 +12242,8 @@ async function send(textArg, resendAck) {
 	// The arrow appears once the text runs past the bottom; only a scroll back to
 	// the bottom (or that arrow) resumes following.
 	if (_sentViewIsCurrent()) {
-		scrollBottom();
+		// Park the new question near the top of the viewport; the reply grows below it.
+		anchorSentMessage();
 		pinnedToBottom.value = false;
 		showScrollDown.value = false;
 	}

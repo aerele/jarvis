@@ -158,3 +158,12 @@ describe("loader word (C-20)", () => {
 		expect(isWorkingRow({ name: "__inflight__", streaming: true })).toBe(true);
 	});
 });
+
+describe("loaderWord while queued", () => {
+	// Break: the user sees "Queued, 1 ahead" in the reply row.
+	it("shows an idle word, never the queue label", () => {
+		const view = { mode: "queued", label: "Queued, 1 ahead" };
+		expect(IDLE_WORDS).toContain(loaderWord({ view, tick: 0 }));
+		expect(loaderWord({ view, tick: 4 })).toBe(idleWordAt(4));
+	});
+});

@@ -54,19 +54,32 @@ describe("Message loader row", () => {
 	});
 
 	// Break: the reply pops in over the loader, or the loader vanishes with no fade.
-	it("fades the loader out for 0.3s, then the whole reply in with the reveal class", async () => {
+	it("fades the loader out for 0.14s, then the whole reply in with the reveal class", async () => {
 		vi.useFakeTimers();
 		const w = mount(Message, { props: { ...base, working: true, html: "" }, slots });
 		await w.setProps({ working: false, html: "<p>the whole answer</p>" });
 		await nextTick();
 		expect(w.find(".jv-live-row").classes()).toContain("jv-live-out");
 		expect(w.find(".jv-md-body").exists()).toBe(false);
-		vi.advanceTimersByTime(300);
+		vi.advanceTimersByTime(140);
 		await nextTick();
 		expect(w.find(".jv-live-row").exists()).toBe(false);
 		const body = w.find(".jv-md-body");
 		expect(body.text()).toContain("the whole answer");
 		expect(body.classes()).toContain("jv-reveal");
+	});
+
+	// Break: the copy and thumbs icons show before the text has finished appearing.
+	it("holds the action icons until the reveal ends", async () => {
+		vi.useFakeTimers();
+		const w = mount(Message, { props: { ...base, working: true, html: "" }, slots });
+		await w.setProps({ working: false, html: "<p>the whole answer</p>" });
+		expect(w.find(".jv-amsg").classes()).toContain("jv-settling");
+		vi.advanceTimersByTime(140);
+		await nextTick();
+		expect(w.find(".jv-amsg").classes()).toContain("jv-settling");
+		await w.find(".jv-md-body").trigger("animationend", { animationName: "jv-reveal-abc" });
+		expect(w.find(".jv-amsg").classes()).not.toContain("jv-settling");
 	});
 
 	// Break: the sweep mask stays on the reply after it played (selection and hover look wrong),

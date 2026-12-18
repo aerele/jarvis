@@ -161,7 +161,11 @@
 		</div>
 	</template>
 	<template v-else>
-		<div class="jv-amsg" style="display: flex; gap: 12px">
+		<div
+			class="jv-amsg"
+			:class="{ 'jv-settling': settling }"
+			style="display: flex; gap: 12px"
+		>
 			<slot v-if="!boxed" name="avatar" />
 			<div style="flex: 1; min-width: 0">
 				<!-- support-agent identity line: name + role + time. Chat's
@@ -196,6 +200,7 @@
 								>
 							</Transition>
 						</span>
+						<slot name="loader-extra" />
 					</div>
 					<!-- A turn waiting for a slot keeps its one queued line; a finished reply has no steps line. -->
 					<div v-else-if="boxHead" class="jv-reply-plain">
@@ -313,7 +318,9 @@ import { createWordGate } from "@/lib/wordGate";
 
 // A step word stays at least this long; the loader row fades out in LOADER_FADE_MS.
 const WORD_MIN_MS = 2000;
-const LOADER_FADE_MS = 300;
+const LOADER_FADE_MS = 140;
+// The reveal sweep (CSS .jv-reveal, 0.6s) plus a margin; the fallback below ends it if animationend never fires.
+const REVEAL_MS = 700;
 
 const props = defineProps({
 	// 'bubble' (right-aligned chat/support-customer message) | 'row'
@@ -407,8 +414,17 @@ const revealing = ref(false);
 // Only the body's own animation counts (an animation inside the reply bubbles up here too);
 // scoped styles add a hash to the keyframes name, so match its start.
 function onRevealEnd(e) {
-	if (e.target === e.currentTarget && String(e.animationName || "").startsWith("jv-reveal")) revealing.value = false;
+	if (e.target === e.currentTarget && String(e.animationName || "").startsWith("jv-reveal")) endReveal();
 }
+let revealTimer = null;
+function endReveal() {
+	if (revealTimer) clearTimeout(revealTimer);
+	revealTimer = null;
+	revealing.value = false;
+}
+// The row's action icons (copy, thumbs) stay hidden from the end of the turn until the text has
+// finished appearing: the loader fading out, then the reveal sweep. Not under reduced motion.
+const settling = computed(() => !reduced.value && (loaderLeaving.value || revealing.value));
 // The word on screen: each new word waits until the current one has stayed 2s, and only the
 // newest waiting word is kept (lib/wordGate.js).
 const shownWord = ref(props.word);
@@ -431,11 +447,14 @@ watch(
 			if (leaveTimer) clearTimeout(leaveTimer);
 			leaveTimer = null;
 			loaderLeaving.value = false;
-			revealing.value = false;
+			endReveal();
 			return;
 		}
 		if (!was) return;
 		revealing.value = true;
+		// A turn that ends with no text (an error) has no sweep to end: do not hold the icons for it.
+		if (revealTimer) clearTimeout(revealTimer);
+		revealTimer = setTimeout(endReveal, LOADER_FADE_MS + REVEAL_MS);
 		gate.reset();
 		if (reduced.value) return;
 		loaderLeaving.value = true;
@@ -447,6 +466,7 @@ watch(
 );
 onBeforeUnmount(() => {
 	if (leaveTimer) clearTimeout(leaveTimer);
+	if (revealTimer) clearTimeout(revealTimer);
 	gate.reset();
 });
 
@@ -708,44 +728,56 @@ const quoted = computed(() =>
 	white-space: nowrap;
 }
 .jv-live-shimmer {
-	background: linear-gradient(90deg, var(--text-3) 0 35%, var(--text) 50%, var(--text-3) 65% 100%);
-	background-size: 250% 100%;
+	background: linear-gradient(90deg, var(--text-3) 0 38%, var(--text) 50%, var(--text-3) 62% 100%);
+	background-size: 220% 100%;
 	background-position: 100% 0;
 	-webkit-background-clip: text;
 	background-clip: text;
 	-webkit-text-fill-color: transparent;
 	color: transparent;
-	animation: jv-live-shimmer 1.8s linear infinite;
+	animation: jv-live-shimmer 1.6s ease-in-out infinite;
 }
 @keyframes jv-live-shimmer {
 	from {
 		background-position: 100% 0;
 	}
 	to {
-		background-position: -150% 0;
+		background-position: -120% 0;
 	}
 }
 /* Cross-fade: the new word fades in while the old one fades out on top of it. */
 .jv-live-word-enter-active,
 .jv-live-word-leave-active {
-	transition: opacity 0.4s ease, filter 0.4s ease;
+	transition: opacity 0.35s ease, transform 0.35s ease;
 }
 .jv-live-word-leave-active {
 	position: absolute;
 	left: 0;
 	top: 0;
 }
-.jv-live-word-leave-to,
 .jv-live-word-enter-from {
 	opacity: 0;
-	filter: blur(3px);
+	transform: translateY(5px);
+}
+.jv-live-word-leave-to {
+	opacity: 0;
+	transform: translateY(-5px);
 }
 .jv-live-row {
-	transition: opacity 0.3s ease, filter 0.3s ease;
+	transition: opacity 0.14s ease;
 }
 .jv-live-row.jv-live-out {
 	opacity: 0;
-	filter: blur(3px);
+}
+/* The action icons wait for the text: hidden while the loader leaves and the sweep plays,
+   then they fade in. */
+.jv-amsg :deep(.jv-metabar) {
+	transition: opacity 0.15s ease;
+}
+.jv-amsg.jv-settling :deep(.jv-metabar) {
+	opacity: 0;
+	transition: none;
+	pointer-events: none !important;
 }
 /* The whole reply sweeps in from the top-left (fix 10); the mask is dropped on animationend. */
 .jv-reveal {
@@ -755,13 +787,13 @@ const quoted = computed(() =>
 	mask-size: 260% 260%;
 	-webkit-mask-repeat: no-repeat;
 	mask-repeat: no-repeat;
-	animation: jv-reveal 1.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) both;
+	animation: jv-reveal 0.6s cubic-bezier(0.25, 0.1, 0.25, 1) both;
 }
 @keyframes jv-reveal {
 	from {
 		-webkit-mask-position: 100% 100%;
 		mask-position: 100% 100%;
-		filter: blur(1.5px);
+		filter: blur(0.8px);
 	}
 	to {
 		-webkit-mask-position: 0 0;
@@ -782,7 +814,7 @@ const quoted = computed(() =>
 	.jv-live-word-leave-to,
 	.jv-live-word-enter-from,
 	.jv-live-row.jv-live-out {
-		filter: none;
+		transform: none;
 	}
 }
 
