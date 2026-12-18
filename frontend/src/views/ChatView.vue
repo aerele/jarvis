@@ -362,8 +362,22 @@
 					     "Open chat") whose first message hasn't landed yet - render a
 					     quiet placeholder instead of an empty scroll area, since
 					     showWelcome no longer treats this case as a fresh chat. -->
+					<!-- An agent thread is titled with the agent's name, so its empty state renders
+					     HERE, not in the welcome branch: the warm-up loader goes here too. While
+					     start is pending, show nothing so the greeting does not flash first. -->
+					<AgentChatLoader
+						v-if="agentMode && warmupLoader && !visibleMessages.length"
+						:agent="agentThread"
+						:slow="warmupSlow"
+						:done="warmupFinishing"
+					/>
 					<AgentGreeting
-						v-if="agentMode && hasCurrentMessageSnapshot && !visibleMessages.length"
+						v-else-if="
+							agentMode &&
+							hasCurrentMessageSnapshot &&
+							!visibleMessages.length &&
+							!warmupPending
+						"
 						:avatar="agentThread.avatar"
 						:name="agentThread.agentName"
 						:job="agentThread.job"
@@ -371,7 +385,7 @@
 						@pick="fillInput"
 					/>
 					<p
-						v-else-if="!visibleMessages.length"
+						v-else-if="!visibleMessages.length && !(agentMode && warmupPending)"
 						style="
 							margin: 0;
 							padding: 8px 0;

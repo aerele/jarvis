@@ -78,6 +78,11 @@ describe("ChatView agent mode", () => {
 		expect(after).toContain("warmup.begin(id)");
 		expect(after).toMatch(/route\.query\.warmpreview === "1"\) warmup\.preview\(id\)/);
 		expect(template).toMatch(/<AgentChatLoader\s+v-if="warmupLoader && agentMode"/);
+		// An agent thread is titled (the agent's name), so showWelcome is false for it and
+		// its empty state renders in the thread column: the loader must sit there too.
+		expect(template).toMatch(
+			/<AgentChatLoader\s+v-if="agentMode && warmupLoader && !visibleMessages\.length"[\s\S]*?<AgentGreeting\s+v-else-if=/
+		);
 	});
 
 	it("hides Share chat in agent mode", () => {
@@ -155,8 +160,8 @@ describe("ChatView agent mode", () => {
 		);
 		// the titled-but-empty thread (an agent thread is titled with the agent's name) too,
 		// and only once the conversation has loaded
-		expect(template).toContain(
-			'v-if="agentMode && hasCurrentMessageSnapshot && !visibleMessages.length"'
+		expect(template).toMatch(
+			/v-else-if="\s*agentMode &&\s*hasCurrentMessageSnapshot &&\s*!visibleMessages\.length &&\s*!warmupPending\s*"/
 		);
 		expect(template.match(/<AgentGreeting/g)).toHaveLength(2);
 		expect(template.match(/@pick="fillInput"/g)).toHaveLength(2);
