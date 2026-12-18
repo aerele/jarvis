@@ -350,7 +350,9 @@ def _log_refusal(code: int, q, spec: dict) -> None:
 	shape = json.dumps(_spec_shape(spec), sort_keys=True, default=str)
 	key = f"jarvis:query_refused:{code}:{hashlib.sha1(shape.encode()).hexdigest()[:16]}"
 	try:
-		if frappe.cache.get_value(key):
+		# expires=True: on Frappe v15 a miss is otherwise kept in the request's local
+		# cache, so a second refusal in the same request would read it and log again.
+		if frappe.cache.get_value(key, expires=True):
 			return
 		frappe.cache.set_value(key, 1, expires_in_sec=_REFUSAL_LOG_TTL_S)
 	except Exception:
