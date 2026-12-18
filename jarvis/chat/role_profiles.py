@@ -153,6 +153,7 @@ _STANDARD_TOOLS_ALLOW = [
 	"jarvis__save_dashboard",
 	"jarvis__schedule_run",
 	"jarvis__send_email",
+	"jarvis__send_whatsapp",
 	"jarvis__share_doc",
 	"jarvis__submit_doc",
 	"jarvis__summarize_dataset",

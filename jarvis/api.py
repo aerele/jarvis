@@ -1,3 +1,4 @@
+import html
 import json
 import re
 import time
@@ -1584,6 +1585,11 @@ def _persist_and_publish_tool_call(
 	# it), so it only drives the outcome label, not an armed_by_* field.
 	if armed_by_macro or armed_by_skill or request_applied:
 		armed_outcome = "auto_applied" if (isinstance(result, dict) and result.get("ok")) else "failed"
+		if tool == "send_whatsapp" and armed_outcome == "failed":
+			from jarvis.tools.send_whatsapp import may_have_sent
+
+			# "Failed" reads "was not sent"; this message may be out.
+			armed_outcome = "unknown" if may_have_sent(result) else armed_outcome
 	else:
 		armed_outcome = None
 	persist_tool_receipt(
@@ -2333,6 +2339,7 @@ _WRITE_TOOLS = frozenset(
 		"run_import",
 		"apply_workflow_action",
 		"send_email",
+		"send_whatsapp",
 		"add_comment",
 		"update_comment",
 		"share_doc",
@@ -2447,6 +2454,7 @@ _GATED_WRITES = frozenset(
 		"run_import",
 		"apply_workflow_action",
 		"send_email",
+		"send_whatsapp",
 		"create_custom_skill",
 		"update_wiki",
 		"share_doc",
@@ -2497,7 +2505,15 @@ FILE_BOX_WIKI_SOURCE = "File Box Wiki"
 # Irreversible/consequential subset - gated even when a user has auto-apply
 # on (Task 4 uses this; define it here so the sets live together).
 _DESTRUCTIVE = frozenset(
-	{"delete_doc", "cancel_doc", "amend_doc", "send_email", "apply_workflow_action", "run_import"}
+	{
+		"delete_doc",
+		"cancel_doc",
+		"amend_doc",
+		"send_email",
+		"send_whatsapp",
+		"apply_workflow_action",
+		"run_import",
+	}
 )
 # The create/update pair: the only gated tools whose catalog badge reads "asks you
 # first". They ask in ordinary chat and run without a card in the uncarded modes
@@ -2515,8 +2531,8 @@ def _gating_badge(tool: str) -> str:
 	armed macro (skip_confirmation), an approved skill run (skill_autorun), and a
 	request-scoped "confirm all" (request_autorun), and a per-chat auto mode
 	(auto_mode, chosen with the chat's first message) can run some tools uncarded -
-	the catalog legend says so. submit_doc, send_email, run_import and run_method are
-	not among those for auto mode and "confirm all": they always ask there
+	the catalog legend says so. submit_doc, send_email, send_whatsapp, run_import and
+	run_method are not among those for auto mode and "confirm all": they always ask there
 	(``_CARDED_IN_AUTO``). (Admin Auto-Apply was removed.) Total over any string.
 	"""
 	if tool not in _WRITE_TOOLS:
@@ -2569,12 +2585,13 @@ _BRAKE = frozenset(
 # approved skill). Bulk covered writes skip too; the F16 over-size cap still bounces
 # an oversized batch.
 _COVERED = _GATED_WRITES - _BRAKE
-# Auto mode and a typed "confirm all" run the covered tools uncarded EXCEPT these four,
+# Auto mode and a typed "confirm all" run the covered tools uncarded EXCEPT these five,
 # which always show their confirm card there, as the _BRAKE tools do: a submit posts and
-# locks a document, an email goes out, an import writes in bulk, and a run_method calls
-# any whitelisted method. An armed macro and an approved skill run are unchanged: they
-# use _COVERED, and run these four uncarded.
-_CARDED_IN_AUTO = frozenset({"submit_doc", "send_email", "run_import", "run_method"})
+# locks a document, an email or a WhatsApp message goes out, an import writes in bulk,
+# and a run_method calls any whitelisted method. An armed macro and an approved skill run
+# are unchanged: they use _COVERED, and run these five uncarded (send_whatsapp never to a
+# number that has not opted in: _run_covered_write drops the override).
+_CARDED_IN_AUTO = frozenset({"submit_doc", "send_email", "send_whatsapp", "run_import", "run_method"})
 _AUTO_COVERED = _COVERED - _CARDED_IN_AUTO
 # Back-compat aliases: the gate branches and the existing suites refer to the
 # per-mode names; both modes now point at the SAME unified sets so they cannot drift
@@ -3129,6 +3146,7 @@ def _describe_call(tool: str, args: dict) -> str:
 		"recipients",
 		"to",
 		"subject",
+		"template",
 		"user",
 		"skill_name",
 		"slug",
@@ -3294,6 +3312,16 @@ _ERROR_HINTS = {
 	"OutgoingEmailError": (
 		"Ask your administrator to configure an enabled default outgoing Email Account before retrying."
 	),
+	# The WhatsApp message may have gone out: sending again could reach the customer twice.
+	"OutcomeUnknownError": (
+		"The message may already have been sent. Do not send it again; check its status "
+		"in Jarvis WhatsApp Message first."
+	),
+	"WhatsAppUnavailableError": (
+		"Nothing was sent. Jarvis could not use WhatsApp just now (its sign-in to the WhatsApp "
+		"service, or a rate limit). Try again later, or ask an administrator to check Jarvis "
+		"Settings > WhatsApp."
+	),
 	# R2-3: a deadlock, a lock wait that timed out, or a lock another write holds.
 	"RetryLaterError": "Nothing was changed. Try again in a moment.",
 	# JF-017. The agent's tool surface is fixed when it is published, so unlike a
@@ -3452,8 +3480,21 @@ def _translate_write_error(
 		envelope["error"]["kind"] = _failure_kind.NOT_FIXABLE
 		return envelope
 
+	from jarvis.whatsapp.send import WhatsAppOutcomeUnknown, WhatsAppRefused, WhatsAppUnavailable
+
 	kind = _failure_kind.kind_of(e)
-	if isinstance(e, JarvisError):
+	if isinstance(e, WhatsAppOutcomeUnknown | WhatsAppRefused):
+		# Escaped for Desk, which shows a throw as HTML; the model reads plain text.
+		message = html.unescape(strip_html(str(e))).strip()
+		if isinstance(e, WhatsAppOutcomeUnknown):
+			# A ValidationError to Desk, but nothing about the call was wrong: the message
+			# may be out. "Fix the value and retry" would send it again, under a new key.
+			code, kind = "OutcomeUnknownError", _failure_kind.NOT_FIXABLE
+		elif isinstance(e, WhatsAppUnavailable):
+			code, kind = "WhatsAppUnavailableError", _failure_kind.NOT_FIXABLE
+		else:
+			code = "InvalidArgumentError"
+	elif isinstance(e, JarvisError):
 		code, message = _error_code(e), strip_html(str(e)).strip()
 	elif isinstance(e, frappe.PermissionError):
 		code = "PermissionDeniedError"
@@ -3478,7 +3519,7 @@ def _translate_write_error(
 		return None
 	detail = _harvest_reason(mark)
 	# Don't repeat the message under "Show details".
-	if detail and detail == strip_html(message).strip():
+	if detail and html.unescape(detail) == html.unescape(strip_html(message).strip()):
 		detail = ""
 	envelope = _error(code, message, detail=detail, hint=_hint_for(code, detail, kind=kind))
 	envelope["error"]["kind"] = kind
@@ -4037,6 +4078,7 @@ def _build_park_card(
 	sensitive: bool,
 	structural: list | None = None,
 	draft: bool = False,
+	resolved: dict | None = None,
 ) -> tuple[dict | None, dict | None]:
 	"""``(card, refusal)`` for a park: the chat gate and the File Box hold share it.
 
@@ -4056,12 +4098,12 @@ def _build_park_card(
 	over the size limit (checked first, so a huge script never reaches the line
 	diff), when no card could be built (the raw fallback has no banner and no full
 	view), or when the card itself is over the limit (a sensitive card is never
-	clipped)."""
+	clipped). ``resolved``: a send_whatsapp park's resolve_send result, for its card."""
 	from jarvis.chat import confirm_card
 	from jarvis.tools import _write_risk
 
 	if not sensitive and structural is None:
-		return confirm_card.build_card(tool, args, preview, draft), None
+		return confirm_card.build_card(tool, args, preview, draft, resolved), None
 	if confirm_card.too_large(None, args):
 		return None, _refuse_unshowable_card(tool, args, too_large=True)
 	if structural is not None:
@@ -4072,7 +4114,7 @@ def _build_park_card(
 	preview["risk"] = "sensitive"
 	if line:
 		preview["risk_line"] = line
-	card = confirm_card.build_card(tool, args, preview)
+	card = confirm_card.build_card(tool, args, preview, resolved=resolved)
 	if not isinstance(card, dict):
 		return None, _refuse_unshowable_card(tool, args, too_large=False)
 	card["risk"] = "sensitive"
@@ -4208,6 +4250,17 @@ def _auto_mode_fields() -> tuple[str, ...]:
 	return ("auto_mode",) if frappe.get_meta("Jarvis Conversation").has_field("auto_mode") else ()
 
 
+def _run_ended_note(what: str, tool: str, result) -> str:
+	"""The sentence a failed armed write adds. Re-approving would send a WhatsApp message
+	that may already be out a second time, so that one is told to check instead."""
+	if tool == "send_whatsapp":
+		from jarvis.tools.send_whatsapp import may_have_sent
+
+		if may_have_sent(result):
+			return f" The {what} has also ended. Check the message's status before anything is sent again."
+	return f" The {what} has also ended - re-approve to continue."
+
+
 def _run_covered_write(
 	tool: str,
 	args: dict,
@@ -4238,6 +4291,12 @@ def _run_covered_write(
 	live-disarm re-check + sliding TTL) and their OWN post-dispatch flag handling (skill:
 	slide/clear on ``result.ok``). This helper is ONLY the dispatch + filter + announce +
 	provenance core - deliberately not the receipt/continuation settlement tail."""
+	if tool == "send_whatsapp" and isinstance(args, dict):
+		# Only Confirm on a card can send to a number that has not opted in. A run with no
+		# card never carries that override, whoever wrote the call (the model, a macro step).
+		# Nor does it carry values to check: no card showed any, and a macro step recorded
+		# from an old card would refuse every send once the document moved on.
+		args = {k: v for k, v in args.items() if k != "params"} | {"opt_in_confirmed": False}
 	result = dispatch_confirmed(
 		tool, args, provenance=provenance_kind, provenance_name=provenance_name or "", uncarded=True
 	)
@@ -5260,7 +5319,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 					_skill_autorun_clear(conv)
 					err_obj = result.get("error")
 					if isinstance(err_obj, dict) and err_obj.get("message"):
-						err_obj["message"] += " The approved run has also ended - re-approve to continue."
+						err_obj["message"] += _run_ended_note("approved run", tool, result)
 				return result
 			# No recent activity / no timestamp: fall through to the normal park, and
 			# end the run unless one of this chat's cards is waiting (a card the run
@@ -5273,7 +5332,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 			except Exception:
 				pass  # the park below is the safe outcome either way
 		# Request-scoped "confirm all" (design Layer B): the user approved this whole
-		# request's fan-out at once, so a write in _AUTO_COVERED (_COVERED less the four
+		# request's fan-out at once, so a write in _AUTO_COVERED (_COVERED less the five
 		# _CARDED_IN_AUTO tools) runs uncarded while the request is live - armed by
 		# _typed_confirmation / the upfront detector, sliding request_autorun_at within
 		# the TTL. The brake is NOT covered, so delete/cancel/amend/create_custom_skill/
@@ -5321,14 +5380,14 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 					_request_autorun_clear(conv)
 					err_obj = result.get("error")
 					if isinstance(err_obj, dict) and err_obj.get("message"):
-						err_obj["message"] += " The approved request has also ended - re-approve to continue."
+						err_obj["message"] += _run_ended_note("approved request", tool, result)
 				return result
 			# TTL-expired / no timestamp: fall through to the normal park.
 		# Per-chat auto mode (#581): the user chose it with the chat's first message and
 		# it never turns off, so unlike request_autorun there is no TTL and a failed
 		# write does not end it. The brake is not covered, so delete/cancel/amend/
-		# create_custom_skill/connector writes still park below, and so do the four
-		# _CARDED_IN_AUTO tools (submit_doc, send_email, run_import, run_method). Placed AFTER the
+		# create_custom_skill/connector writes still park below, and so do the five
+		# _CARDED_IN_AUTO tools (submit_doc, send_email, send_whatsapp, run_import, run_method). Placed AFTER the
 		# request branch (an armed request keeps its own provenance and TTL) and after
 		# the File Box wiki fence. Halt refuses the write and clears the cancel signal
 		# but leaves the mode on (it is a chat property, not a run).
@@ -5408,6 +5467,19 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				require_linked_records(args)
 			except InvalidArgumentError as e:
 				return _preview_error(e)
+		# The send as the park resolved it, for its card: the card does not look it up again.
+		_wa_resolved = None
+		if tool == "send_whatsapp" and isinstance(args, dict):
+			from jarvis.tools.send_whatsapp import prepare_park_args
+
+			mark = _msglog_mark()
+			try:
+				args, _wa_resolved = prepare_park_args(args)
+			except (JarvisError, frappe.PermissionError, frappe.ValidationError) as e:
+				# Harvest the reason (a User Permission's, say) before clearing the rest.
+				envelope = _translate_write_error(e, mark, is_write=True)
+				frappe.clear_messages()
+				return envelope
 		# Validate BEFORE parking. For a create/update (build-from-args) write,
 		# run the real call in the rollback sandbox now: a deterministic failure
 		# (missing mandatory field, bad link, no create permission) means the
@@ -5538,6 +5610,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				sensitive=_risk == "sensitive",
 				structural=_structure_lines,
 				draft=as_draft,
+				resolved=_wa_resolved,
 			)
 			if refusal is not None:
 				frappe.clear_messages()

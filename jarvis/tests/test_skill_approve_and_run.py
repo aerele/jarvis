@@ -1763,6 +1763,7 @@ class TestSkillAutorunPartition(FrappeTestCase):
 					"run_import",
 					"apply_workflow_action",
 					"send_email",
+					"send_whatsapp",
 					"share_doc",
 					"assign_to",
 					"update_wiki",
