@@ -457,3 +457,36 @@ describe("AgentSetupDialog opened with a template", () => {
 		expect(w.find("[data-choice='template']").text()).toContain("Chase payments");
 	});
 });
+
+describe("AgentSetupDialog first screen", () => {
+	const fresh1 = () => view({ step: 1, template: "", parts: [] });
+	const offer = (v) => ({ ...v, offers: { agents: [], templates: [{ template: "t1", title: "Chase payments" }] } });
+	const mountNew = async () => {
+		const v = fresh1();
+		api.start.mockResolvedValue(v);
+		api.readYou.mockResolvedValue(v);
+		api.match.mockResolvedValue(offer(v));
+		api.chooseTemplate.mockResolvedValue({ ...v, template: "t1" });
+		api.templateQuestions.mockResolvedValue([]);
+		const w = mount(AgentSetupDialog, { props: { modelValue: true } });
+		await flushPromises();
+		return w;
+	};
+
+	it("opens a new agent on Start from, and scratch goes on into step 1", async () => {
+		const w = await mountNew();
+		expect(w.find("[data-step='start']").exists()).toBe(true);
+		expect(w.find("[data-label='Next']").exists()).toBe(false);
+		await w.find("[data-start='scratch']").trigger("click");
+		expect(w.find("[data-step='start']").exists()).toBe(false);
+		expect(w.find("[data-step-name]").text()).toBe("About you");
+	});
+
+	it("picking a template goes to its Start from step with it chosen", async () => {
+		const w = await mountNew();
+		await w.find("[data-start='template']").trigger("click");
+		await flushPromises();
+		expect(api.chooseTemplate).toHaveBeenCalledWith("SU-1", "t1");
+		expect(w.find("[data-step-name]").text()).toBe("Start from");
+	});
+});

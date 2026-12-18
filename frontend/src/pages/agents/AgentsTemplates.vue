@@ -9,9 +9,6 @@
 					]"
 				/>
 			</template>
-			<template #right-header>
-				<Button variant="subtle" label="Save an agent as template" @click="saveHint" />
-			</template>
 		</LayoutHeader>
 		<div class="min-h-0 flex-1 overflow-y-auto px-6 py-7 sm:px-14">
 			<div class="mx-auto flex max-w-6xl flex-col gap-5">
@@ -62,9 +59,8 @@
 							No company templates yet
 						</div>
 						<p class="text-p-base text-ink-gray-7">
-							Save one of your agents as a template, then share it with your team.
+							To make one, open an agent's chat and ask it to save itself as a template.
 						</p>
-						<Button variant="subtle" label="Save an agent as template" @click="saveHint" />
 					</template>
 					<template v-else>
 						<FeatherIcon name="layers" class="size-8 text-ink-gray-4" />
@@ -259,12 +255,6 @@ async function drop(slot, call) {
 		templates.value = before;
 		toast.error(errHtml(e));
 	}
-}
-
-// A template is saved from the agent's own chat.
-function saveHint() {
-	toast.info("Open an agent's chat and say: save this agent as a template.");
-	router.push({ name: "AgentsList" });
 }
 
 onMounted(load);
