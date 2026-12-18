@@ -297,3 +297,26 @@ describe("a link search finds its row by __key", () => {
 		expect(filtersFor(m, "t:0:7:credit_to:form")).toBe("GBP");
 	});
 });
+
+describe("frozen party link filters", () => {
+	it("passes non-frozen filter for Sales Order customer and scopes Dynamic Link party_name to Customer", () => {
+		const customerField = {
+			fieldname: "customer",
+			fieldtype: "Link",
+			options: "Customer",
+			link_query_filters: [["Customer", "is_frozen", "=", 0]],
+		};
+		expect(resolveLinkFilters(customerField, {})).toEqual([["Customer", "is_frozen", "=", 0]]);
+
+		const quotationParty = {
+			fieldname: "party_name",
+			fieldtype: "Dynamic Link",
+			options: "quotation_to",
+			link_query_filters: [["Customer", "is_frozen", "=", 0]],
+		};
+		expect(resolveLinkFilters(quotationParty, {}, null, "Customer")).toEqual([
+			["Customer", "is_frozen", "=", 0],
+		]);
+		expect(resolveLinkFilters(quotationParty, {}, null, "Lead")).toEqual([]);
+	});
+});
