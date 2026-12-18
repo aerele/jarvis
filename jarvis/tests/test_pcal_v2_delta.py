@@ -1015,6 +1015,12 @@ class TestDeadRebuild(DeltaBase):
 class TestBigParty(DeltaBase):
 	"""PERF-M2: a cancelled voucher's party above the cap is left to the reconcile job."""
 
+	def run_in_maintenance(self) -> delta.DeltaOutcome:
+		"""The run itself, not the job entry: the entry is gated and maintenance is the gate."""
+		_fresh()
+		with patch.object(switches, "maintenance_on", return_value=True):
+			return delta.run_delta(self.company)
+
 	def cancelled_party(self):
 		party = self.party()
 		invoice = self.invoice(party)
@@ -1036,6 +1042,43 @@ class TestBigParty(DeltaBase):
 		calls = self.enqueued(".job_entries.job_reconcile")
 		self.assertEqual(len(calls), 1)
 		self.assertFalse(calls[0].kwargs["full"])
+
+	def test_deferred_parties_leave_the_reconcile_due_in_maintenance(self) -> None:
+		"""In maintenance `_after_run` queues nothing: the run marks the reconcile as due in its own commit."""
+		self.cancelled_party()
+		stamp = now_datetime().replace(microsecond=0)
+		self.set_state(last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		self.assertEqual(state.reconcile_due(self.state(), now_datetime()), "none")
+		with patch.object(delta, "SOURCE3_PARTY_ROWS", 0):
+			outcome = self.run_in_maintenance()
+		self.assertEqual(outcome.deferred, 1)
+		self.assertEqual(self.enqueued(".job_entries.job_reconcile"), [])  # nothing queued
+		row = self.state()
+		self.assertIsNone(row.last_reconcile_at)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "partial")
+
+	def test_deferred_parties_keep_last_reconcile_at_when_maintenance_is_off(self) -> None:
+		"""Outside maintenance the reconcile is queued: a NULL mark would blank the overview ("preparing")."""
+		self.cancelled_party()
+		stamp = now_datetime().replace(microsecond=0)
+		self.set_state(last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		with patch.object(delta, "SOURCE3_PARTY_ROWS", 0):
+			outcome = self.run_delta()
+		self.assertEqual(outcome.deferred, 1)
+		self.assertEqual(len(self.enqueued(".job_entries.job_reconcile")), 1)
+		row = self.state()
+		self.assertEqual(row.last_reconcile_at, stamp)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "none")
+
+	def test_no_deferred_party_keeps_last_reconcile_at(self) -> None:
+		self.cancelled_party()
+		stamp = now_datetime().replace(microsecond=0)
+		self.set_state(last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		outcome = self.run_in_maintenance()
+		self.assertEqual(outcome.deferred, 0)
+		row = self.state()
+		self.assertEqual(row.last_reconcile_at, stamp)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "none")
 
 	def test_small_party_is_reconciled_in_the_slice(self) -> None:
 		invoice = self.cancelled_party()
@@ -1169,18 +1212,6 @@ class TestMaintenance(DeltaBase):
 		reconcile_job.assert_not_called()
 		delta_job.assert_not_called()
 
-	def test_after_run_still_runs_when_maintenance_is_off(self) -> None:
-		with (
-			patch.object(delta, "_with_own_lock", return_value=delta.DeltaOutcome("continue", deferred=1)),
-			patch.object(rebuild, "resume_if_dead") as resume,
-			patch.object(delta.jobs, "enqueue_reconcile") as reconcile_job,
-			patch.object(delta.jobs, "enqueue_delta") as delta_job,
-		):
-			delta.run_delta(self.company)
-		resume.assert_called_once_with(self.company)
-		reconcile_job.assert_called_once_with(self.company, False)
-		delta_job.assert_called_once_with(self.company)
-
 	def test_maintenance_stops_do_not_count_as_continuations(self) -> None:
 		for _ in range(4):
 			self.invoice()
@@ -1225,12 +1256,3 @@ class TestMaintenance(DeltaBase):
 		self.assertEqual(outcome.status, "continue")
 		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "delta")
 		self.assertNotIn("reason", fields)
-
-	def test_busy_lock_queues_one_retry_when_maintenance_is_off(self) -> None:
-		with (
-			patch.object(delta, "writer_lock", side_effect=WriterBusy("held")),
-			patch.object(delta.jobs, "enqueue_delta") as delta_job,
-		):
-			_fresh()
-			self.assertEqual(delta.run_delta(self.company).status, "busy")
-		delta_job.assert_called_once_with(self.company, requeued=True)

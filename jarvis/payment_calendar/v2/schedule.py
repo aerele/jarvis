@@ -18,7 +18,7 @@ from jarvis.payment_calendar.duck import parity
 from jarvis.payment_calendar.errors import TIMEOUTS
 from jarvis.payment_calendar.open_index import bench_slots, metrics, purge, rebuild, rebuild_flip, state
 from jarvis.payment_calendar.open_index import jobs as index_jobs
-from jarvis.payment_calendar.open_index.constants import DOCTYPE_STATE, STATE_TABLE
+from jarvis.payment_calendar.open_index.constants import DOCTYPE_STATE
 from jarvis.payment_calendar.v2 import constants, export_job, switches, warm
 from jarvis.payment_calendar.v2.triggers import ACTIVE_FOR, duck_recovery_due
 
@@ -68,8 +68,9 @@ def pcal_daily():
 	if not switches.jobs_allowed():
 		return "stopped"
 	_run(purge.RETENTION_OPERATION, lambda: purge.retention_drop(now_datetime() - constants.RETENTION))
-	_run("schedule_orphans", rebuild_flip.sweep_orphans, flush=True)
-	return _run("schedule_janitors", _requeue_janitors, flush=True)
+	swept = _run("schedule_orphans", rebuild_flip.sweep_orphans, flush=True)
+	_run("schedule_janitors", _requeue_janitors, flush=True)
+	return swept
 
 
 def pcal_parity_due():
@@ -116,17 +117,12 @@ def _requeue_janitors():
 
 	A janitor or purge job that stopped for maintenance mode queued nothing, so this daily pass restarts it (D1).
 	The janitor job dedupes by job id. Maintenance mode ends the pass."""
-	if not frappe.db.table_exists(DOCTYPE_STATE):
+	if not frappe.db.table_exists(DOCTYPE_STATE) or switches.maintenance_on():
 		return
-	frappe.db.rollback()
-	rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- STATE_TABLE is constant
-		f"SELECT name, build_version, building_version FROM `{STATE_TABLE}` ORDER BY name"
-	)
-	for company, *live in rows:
+	for company in rebuild_flip.companies_with_orphaned_builds():
 		if switches.maintenance_on():
 			return
-		if rebuild_flip.has_orphaned_build_rows(company, tuple(live)):
-			index_jobs.enqueue_janitor(company)
+		index_jobs.enqueue_janitor(company)
 
 
 def _recover(company):

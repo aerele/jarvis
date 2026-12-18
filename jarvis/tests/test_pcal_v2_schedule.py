@@ -459,36 +459,42 @@ class ScheduleCase(TestCase):
 			],
 		)
 
-	def daily_janitors(self, companies, stale, *, maintenance=False):
-		"""Run `pcal_daily`; `companies` are (name, build_version, building_version); `stale` names have old rows."""
-		self.db.sql.return_value = companies
+	def daily_janitors(self, companies, *, maintenance=(False,)):
+		"""Run `pcal_daily`; `companies` are the ones with rows in a dead build; `maintenance` is the check sequence."""
 		with (
 			patch.object(purge, "retention_drop"),
 			patch.object(rebuild_flip, "sweep_orphans"),
-			patch.object(
-				rebuild_flip, "has_orphaned_build_rows", side_effect=lambda company, live: company in stale
-			) as has_stale,
-			patch.object(switches, "maintenance_on", return_value=maintenance),
+			patch.object(rebuild_flip, "companies_with_orphaned_builds", return_value=companies) as listing,
+			patch.object(switches, "maintenance_on", side_effect=list(maintenance)),
 			patch.object(jobs, "enqueue_janitor") as enqueue,
 		):
 			schedule.pcal_daily()
-		return enqueue, has_stale
+		return enqueue, listing
 
-	def test_daily_requeues_janitor_for_stale_build_rows(self):
-		enqueue, has_stale = self.daily_janitors([(_FIRST, 5, 0), (_SECOND, 7, 8)], stale={_FIRST})
-		enqueue.assert_called_once_with(_FIRST)
-		self.assertEqual(
-			has_stale.call_args_list, [call(_FIRST, (5, 0)), call(_SECOND, (7, 8))]
-		)  # the live pointers go to the check
+	def test_daily_requeues_janitor_for_each_company_with_dead_build_rows(self):
+		enqueue, _ = self.daily_janitors([_FIRST, _SECOND], maintenance=(False,) * 3)
+		self.assertEqual(enqueue.call_args_list, [call(_FIRST), call(_SECOND)])
 
-	def test_daily_queues_no_janitor_when_no_company_has_orphaned_build_rows(self):
-		enqueue, _ = self.daily_janitors([(_FIRST, 5, 0)], stale=set())
+	def test_daily_queues_no_janitor_when_no_company_has_dead_build_rows(self):
+		enqueue, _ = self.daily_janitors([])
 		enqueue.assert_not_called()
 
 	def test_daily_queues_no_janitor_in_maintenance(self):
-		enqueue, has_stale = self.daily_janitors([(_FIRST, 5, 0)], stale={_FIRST}, maintenance=True)
+		enqueue, listing = self.daily_janitors([_FIRST], maintenance=(True,))
 		enqueue.assert_not_called()
-		has_stale.assert_not_called()
+		listing.assert_not_called()
+
+	def test_daily_stops_requeuing_when_maintenance_starts_midway(self):
+		enqueue, _ = self.daily_janitors([_FIRST, _SECOND], maintenance=(False, False, True))
+		self.assertEqual(enqueue.call_args_list, [call(_FIRST)])
+
+	def test_daily_returns_the_orphan_sweep_result(self):
+		with (
+			patch.object(purge, "retention_drop"),
+			patch.object(rebuild_flip, "sweep_orphans", return_value=7),
+			patch.object(schedule, "_requeue_janitors"),
+		):
+			self.assertEqual(schedule.pcal_daily(), 7)
 
 	def test_stop_key_values(self):
 		for value, expected in ((0, True), ("0", True), ("garbage", False)):
