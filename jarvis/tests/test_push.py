@@ -19,11 +19,27 @@ ALICE = "push-alice@example.com"
 BOB = "push-bob@example.com"
 
 
+def _browser_keys() -> dict:
+	# Real keys in the form PushManager gives them: the subscription refuses anything else.
+	import base64
+
+	from cryptography.hazmat.primitives import serialization
+	from cryptography.hazmat.primitives.asymmetric import ec
+
+	point = (
+		ec.generate_private_key(ec.SECP256R1())
+		.public_key()
+		.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+	)
+	b64 = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()  # noqa: E731
+	return {"p256dh": b64(point), "auth": b64(bytes(range(16)))}
+
+
+KEYS = _browser_keys()
+
+
 def _sub(tag: str) -> dict:
-	return {
-		"endpoint": f"https://fcm.googleapis.com/fcm/send/{tag}",
-		"keys": {"p256dh": "P" * 87, "auth": "A" * 22},
-	}
+	return {"endpoint": f"https://fcm.googleapis.com/fcm/send/{tag}", "keys": dict(KEYS)}
 
 
 class _PushError(Exception):
@@ -135,6 +151,20 @@ class TestPush(FrappeTestCase):
 			push.queue_push(BOB, {"kind": "run:end", "conversation_id": "c1"})
 			enqueue.assert_called_once()
 			self.assertEqual(enqueue.call_args.kwargs["payload"], {"kind": "run:end", "conversation": "c1"})
+
+	def test_keys_the_browser_did_not_make_are_refused(self):
+		# A bad key fails inside every send (ValueError, not a push-service error), so it
+		# is refused at the door.
+		with _as(ALICE):
+			for keys in (
+				{"p256dh": "P" * 87, "auth": KEYS["auth"]},
+				{"p256dh": "%%%", "auth": KEYS["auth"]},
+				{"p256dh": KEYS["p256dh"], "auth": "AA"},
+				{"p256dh": KEYS["p256dh"], "auth": ""},
+				{"p256dh": KEYS["p256dh"][:40], "auth": KEYS["auth"]},
+			):
+				self.assertRaises(frappe.ValidationError, push.subscribe, {**_sub("x"), "keys": keys})
+		self.assertEqual(frappe.get_all(push.DOCTYPE, filters={"user": ALICE}), [])
 
 	def test_one_unreachable_browser_does_not_stop_the_others(self):
 		# A timeout is not a WebPushException: it must be counted, not end the loop.

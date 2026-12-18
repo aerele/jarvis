@@ -7,6 +7,8 @@ so the doctype grants nothing to Jarvis User; System Manager may read and delete
 A row is deleted when its push service says the subscription is gone (404 or 410).
 """
 
+import base64
+import binascii
 import hashlib
 from urllib.parse import urlsplit
 
@@ -35,8 +37,8 @@ class JarvisPushSubscription(NotRenamable, Document):
 		self.endpoint = (self.endpoint or "").strip()
 		if not is_push_service(self.endpoint):
 			frappe.throw("A push subscription needs an https endpoint on a browser push service.")
-		if not self.p256dh or not self.auth:
-			frappe.throw("A push subscription needs its keys.")
+		if not valid_keys(self.p256dh, self.auth):
+			frappe.throw("A push subscription needs the keys its browser made.")
 		self.endpoint_hash = endpoint_hash(self.endpoint)
 		self.user_agent = (self.user_agent or "").strip()[:140]
 
@@ -50,3 +52,29 @@ def is_push_service(endpoint: str) -> bool:
 		return False
 	extra = tuple(h.lower() for h in (frappe.conf.get("jarvis_push_hosts") or []))
 	return host in PUSH_HOSTS + extra or host.endswith(PUSH_HOST_SUFFIXES)
+
+
+def valid_keys(p256dh: str, auth: str) -> bool:
+	"""The browser's P-256 public key and 16-byte auth secret, as PushManager gives them.
+
+	Checked here, once, because a bad key fails inside the send (a ValueError or an
+	IndexError from the encryption, not a push-service error) on every notification."""
+	from cryptography.hazmat.primitives.asymmetric import ec
+
+	public, secret = _b64url(p256dh), _b64url(auth)
+	if public is None or secret is None or len(secret) != 16:
+		return False
+	try:
+		ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), public)
+	except ValueError:
+		return False
+	return len(public) == 65
+
+
+def _b64url(text: str) -> bytes | None:
+	if not text or not isinstance(text, str) or len(text) > 200:
+		return None
+	try:
+		return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+	except (binascii.Error, ValueError):
+		return None
