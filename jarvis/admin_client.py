@@ -14,7 +14,12 @@ endpoints are @frappe.whitelist(allow_guest=True).
 """
 
 import ipaddress
+import json
+import os
 import re
+import shutil
+import ssl
+import tempfile
 import time
 
 import frappe
@@ -1128,6 +1133,11 @@ MARKETING_TERMS_URL = "https://jarvis.aerele.in/terms"
 # fallback. Drift in either direction is benign - the link falls back to
 # <admin>/terms, whose compatibility 301 still lands on the right document.
 _AERELE_STOCK_ADMIN_URL = "https://fleet.klerk.in"
+# MP3.5 J-2: Aerele's admin also answers on a second name, outside the ``*.klerk.in``
+# wildcard, that the server-to-server transport calls (see _admin_api_url). Both names are
+# stock: a bench that names either one is not a rebrand.
+_AERELE_JOIN_ADMIN_URL = "https://join.fleet.klerk.in"
+_AERELE_STOCK_ADMIN_URLS = frozenset({_AERELE_STOCK_ADMIN_URL, _AERELE_JOIN_ADMIN_URL})
 
 
 def terms_url() -> str:
@@ -1145,11 +1155,348 @@ def terms_url() -> str:
 		base = _admin_url(settings)
 		# Case-insensitive: scheme and host are case-insensitive per RFC 3986,
 		# and a differently-cased stock URL must not read as a rebrand.
-		if base and base.lower() != _AERELE_STOCK_ADMIN_URL:
+		if base and not _is_stock_admin_url(base):
 			return f"{base}/terms"
 	except Exception:
 		pass
 	return MARKETING_TERMS_URL
+
+
+def _is_stock_admin_url(url: str) -> bool:
+	"""True for either of Aerele's own admin names. Case-insensitive and blind to a trailing
+	slash: scheme and host are case-insensitive per RFC 3986."""
+	return (url or "").strip().rstrip("/").lower() in _AERELE_STOCK_ADMIN_URLS
+
+
+# ---- Admin API base URL and its sticky pre-TLS fallback (MP3.5 J-2) -----------------------
+#
+# The server-to-server transport (_do_post, _authenticated_raw, _oauth_token_request) calls
+# ``_admin_api_url``. Everything a person sees or the pay page attests keeps ``_admin_url``:
+# the pay origin (onboarding_contract._resolved_pay_origin), the human links, the
+# private-network targets and ``Jarvis Settings.jarvis_admin_url``.
+#
+# While the base is the built-in new name, a failure BEFORE a TLS session exists on it falls
+# back once to the old name. It never falls back on a certificate-verify failure, and it stops
+# for good after the first successful admin answer on the new name. That marker is a
+# site_config key, written under Frappe's own ``site_config`` file lock by replacing the file
+# whole (a reader never sees it truncated). It lives OUTSIDE the database transaction of the
+# caller, so a rollback cannot reopen the fallback, and it needs neither a DocType field nor a
+# migrate. A process also remembers its own first success, so a failed write cannot reopen
+# the fallback in that process. A worker whose cached config is stale re-reads the file
+# under the lock and keeps the first marker. J-3 deletes this block.
+_ADMIN_API_OK_KEY = "jarvis_admin_api_new_name_ok_at"
+_FALLBACK_LOG_KEY = "jarvis:admin_api_fallback_logged"  # persistent_cache_keys in hooks.py
+# After a pre-TLS failure on the new name, later calls go straight to the old name for
+# this long, so a silent-drop network does not make every call wait for a timeout first.
+# This also holds after ONE slow read on a verified join session (an idempotent call is
+# allowed to fall back on a read timeout, plan section 18 note 2): every call then uses the
+# old name for these ten minutes.
+_NEW_NAME_DOWN_KEY = "jarvis:admin_api_new_name_down"  # persistent_cache_keys in hooks.py
+_NEW_NAME_DOWN_TTL_S = 600
+# Before the first success the connect (and TLS handshake) on the new name gets this long.
+_NEW_NAME_CONNECT_TIMEOUT_S = 5
+_ONE_DAY_S = 24 * 3600
+# When the marker cannot be written (site_config.json or its lock not writable), do not try
+# again, nor log, on every call.
+_MARKER_RETRY_S = 600
+_marker_retry_after = 0.0  # time.monotonic() before which no write is attempted
+# Sites that had a successful answer on the new name in THIS process: closes the fallback
+# even when the site_config write fails (AC28: never after a first success).
+_new_name_ok_sites: set = set()
+# Admin methods that only read, or that re-running cannot harm. Only these may be sent a
+# second time after an answer that may already have arrived (a read timeout, a reset).
+_IDEMPOTENT_ADMIN_METHODS = frozenset(
+	{
+		"get_connection",
+		"ingest_bench_heartbeat",
+		"get_plans",
+		"get_payment_providers",
+		"get_stt_config",
+		"private_setup_info",
+		"get_billing_payment_state",
+		"get_invoices",
+		"get_invoice_pdf",
+		"get_billing_profile",
+		"get_llm_usage",
+		"get_request_state",
+		"get_connection_check",
+		"support_status",
+	}
+)
+
+
+def _admin_api_url(settings) -> str:
+	"""The base URL for server-to-server calls to admin. Resolution: site config
+	``jarvis_admin_api_url``; else the admin URL as ``_admin_url`` resolves it when that is
+	NOT one of Aerele's stock names (a rebranded or dev bench keeps its own admin); else
+	``https://join.fleet.klerk.in``. Read fresh on every call, like ``_admin_url``."""
+	explicit = (frappe.conf.get("jarvis_admin_api_url") or "").strip().rstrip("/")
+	if explicit:
+		return explicit
+	base = _admin_url(settings)
+	if base and not _is_stock_admin_url(base):
+		return base
+	return _AERELE_JOIN_ADMIN_URL
+
+
+def admin_outbound_urls(settings) -> list[str]:
+	"""Every admin base URL this bench may call, the human one (``_admin_url``) first, without
+	duplicates. The private setup screen lists them all so the customer's firewall allows each
+	one: the API name, and the old name the fallback may still use."""
+	urls = [_admin_url(settings), _admin_api_url(settings)]
+	if urls[1] == _AERELE_JOIN_ADMIN_URL and not (frappe.conf.get("jarvis_admin_api_url") or "").strip():
+		urls.append(_AERELE_STOCK_ADMIN_URL)
+	seen: set[str] = set()
+	out = []
+	for url in urls:
+		key = url.lower()
+		if url and key not in seen:
+			seen.add(key)
+			out.append(url)
+	return out
+
+
+def _marker_in_config() -> bool:
+	return bool(str(frappe.conf.get(_ADMIN_API_OK_KEY) or "").strip())
+
+
+def _new_name_confirmed() -> bool:
+	"""True once this bench has had a successful admin answer on the new name: the
+	site_config marker, or this process's own record of a success on this site (it holds
+	when the marker could not be written). No database access, no per-call cost."""
+	return _marker_in_config() or frappe.local.site in _new_name_ok_sites
+
+
+def _write_new_name_ok_at(when: str) -> None:
+	"""Set the marker in site_config.json. Under Frappe's own ``site_config`` file lock; the
+	file is replaced whole (temp file in the same directory, mode kept, ``os.replace``), so a
+	reader in another process never sees it truncated. An existing marker is kept."""
+	from frappe.installer import get_site_config_path
+	from frappe.utils.synchronization import filelock
+
+	try:
+		from frappe.config import clear_site_config_cache
+	except ImportError:  # Frappe v15 has no site_config cache: every init reads the file afresh.
+		clear_site_config_cache = None
+
+	path = get_site_config_path()
+	with filelock("site_config"):
+		with open(path) as f:
+			config = json.load(f)
+		if not str(config.get(_ADMIN_API_OK_KEY) or "").strip():
+			config[_ADMIN_API_OK_KEY] = when
+			fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".site_config.", suffix=".tmp")
+			try:
+				with os.fdopen(fd, "w") as f:
+					f.write(json.dumps(config, indent=1, sort_keys=True))
+				shutil.copymode(path, tmp)
+				os.replace(tmp, path)
+			except BaseException:
+				if os.path.exists(tmp):
+					os.unlink(tmp)
+				raise
+			if clear_site_config_cache:
+				clear_site_config_cache()
+	frappe.local.conf[_ADMIN_API_OK_KEY] = config[_ADMIN_API_OK_KEY]
+
+
+def _record_new_name_ok() -> None:
+	"""Record the first successful answer on the new name. Never raises. The in-process
+	record is set first, so the fallback stays closed even if the file write fails; the write
+	is retried on later successes, but only every ``_MARKER_RETRY_S`` after a failure."""
+	global _marker_retry_after
+	_new_name_ok_sites.add(frappe.local.site)
+	if _marker_in_config() or time.monotonic() < _marker_retry_after:
+		return
+	try:
+		_write_new_name_ok_at(frappe.utils.now_datetime().isoformat())
+	except Exception:
+		_marker_retry_after = time.monotonic() + _MARKER_RETRY_S
+		frappe.logger("jarvis").warning("admin_client: could not store %s", _ADMIN_API_OK_KEY)
+
+
+def _is_admin_api_answer(resp, kwargs) -> bool:
+	"""A real answer of the admin API: 2xx with a JSON object that is a Frappe method reply
+	(``message``) or an OAuth token reply. A 404 or 5xx from a front proxy is not one. A
+	streamed reply is never read here."""
+	if kwargs.get("stream"):
+		return False
+	try:
+		if not 200 <= resp.status_code < 300:
+			return False
+		body = resp.json()
+	except Exception:
+		return False
+	return isinstance(body, dict) and ("message" in body or "access_token" in body)
+
+
+def _new_name_recently_down() -> bool:
+	try:
+		return bool(frappe.cache().get_value(_NEW_NAME_DOWN_KEY))
+	except Exception:
+		return False
+
+
+def _mark_new_name_down() -> None:
+	try:
+		frappe.cache().set_value(_NEW_NAME_DOWN_KEY, 1, expires_in_sec=_NEW_NAME_DOWN_TTL_S)
+	except Exception:
+		pass
+
+
+def _log_fallback_once(error: BaseException) -> None:
+	"""Log, at most once a day, that the old name is in use. Never raises."""
+	try:
+		cache = frappe.cache()
+		if cache.get_value(_FALLBACK_LOG_KEY):
+			return
+		cache.set_value(_FALLBACK_LOG_KEY, 1, expires_in_sec=_ONE_DAY_S)
+		frappe.log_error(
+			title="admin_client: join name unreachable, using the old admin name",
+			message=f"error={error!r}",
+		)
+	except Exception:
+		pass
+
+
+def _fallback_url(url: str) -> str | None:
+	"""The old-name twin of ``url`` while a fallback is still allowed, else None. Allowed only
+	for a URL on the built-in new name, with no explicit ``jarvis_admin_api_url``, before the
+	first answer on the new name."""
+	if not url.startswith(_AERELE_JOIN_ADMIN_URL + "/"):
+		return None
+	if (frappe.conf.get("jarvis_admin_api_url") or "").strip():
+		return None
+	if _new_name_confirmed():
+		return None
+	return _AERELE_STOCK_ADMIN_URL + url[len(_AERELE_JOIN_ADMIN_URL) :]
+
+
+def _is_idempotent_admin_call(url: str) -> bool:
+	return url.rsplit("/", 1)[-1].rsplit(".", 1)[-1] in _IDEMPOTENT_ADMIN_METHODS
+
+
+def _exception_chain(error: BaseException, limit: int = 20) -> tuple[list, bool]:
+	"""``(nodes, truncated)``: ``error`` and what it wraps (__cause__, __context__, the
+	requests/urllib3 ``reason`` and exception args), at most ``limit`` nodes. ``truncated`` is
+	True when the walk stopped with nodes left unvisited."""
+	seen: list[int] = []
+	out: list = []
+	stack: list = [error]
+	while stack and len(seen) < limit:
+		cur = stack.pop()
+		if cur is None or id(cur) in seen:
+			continue
+		seen.append(id(cur))
+		out.append(cur)
+		stack.append(getattr(cur, "__cause__", None))
+		stack.append(getattr(cur, "__context__", None))
+		stack.append(getattr(cur, "reason", None))
+		stack.extend(a for a in (getattr(cur, "args", None) or ()) if isinstance(a, BaseException))
+	truncated = any(n is not None and id(n) not in seen for n in stack)
+	return out, truncated
+
+
+def _is_ssl_error(node) -> bool:
+	return isinstance(node, ssl.SSLError) or type(node).__name__ == "SSLError"
+
+
+_CERTIFICATE_TEXT = ("certificate_verify_failed", "certificate verify failed")
+# Text of a TLS failure that happens while the session is being set up, before any request
+# byte is sent. A TLS error without one of these (a bad record, a policy refusal) may also
+# come after the request was sent.
+_HANDSHAKE_TEXT = (
+	"eof occurred",
+	"unexpected_eof",
+	"wrong_version_number",
+	"handshake",
+	"tlsv1 alert",
+	"sslv3 alert",
+	"unrecognized_name",
+	"unrecognized name",
+	"unsupported protocol",
+	"protocol_version",
+	"no_protocol_selected",
+)
+
+
+def _is_certificate_failure(node) -> bool:
+	"""A certificate-verify failure: ssl.SSLCertVerificationError, urllib3's CertificateError,
+	an SSL error whose text names the certificate, or ANY node whose text carries the verify
+	failure (a wrapper rebuilt from the message alone)."""
+	if isinstance(node, ssl.SSLCertVerificationError):
+		return True
+	if any(cls.__name__ == "CertificateError" for cls in type(node).__mro__):
+		return True
+	text = str(node).lower()
+	if any(marker in text for marker in _CERTIFICATE_TEXT):
+		return True
+	return _is_ssl_error(node) and "certificate" in text
+
+
+def _is_handshake_error(node) -> bool:
+	if type(node).__name__ == "ProxyError":
+		return True  # the CONNECT was refused: nothing reached the server
+	return _is_ssl_error(node) and any(marker in str(node).lower() for marker in _HANDSHAKE_TEXT)
+
+
+def _failed_before_tls(error: BaseException, *, idempotent: bool) -> bool:
+	"""True when ``error`` happened before a TLS session was established on the new name, so
+	trying the old name is safe. Never True for a certificate-verify failure; a chain too long
+	to read in full counts as one (fails closed).
+
+	  * nothing sent (DNS, refused, connect timeout): falls back for every call.
+	  * a TLS handshake failure (SNI reset / SSLEOFError) or a proxy CONNECT refusal: falls
+	    back for every call.
+	  * anything else (a reset, a read timeout, a TLS error that does not name a handshake
+	    step): the request MAY have crossed (in urllib3 2.x a handshake timeout is a
+	    ReadTimeout, the same as a post-send timeout), so only an idempotent call may run again.
+	"""
+	chain, truncated = _exception_chain(error)
+	if truncated or any(_is_certificate_failure(node) for node in chain):
+		return False
+	if not _request_maybe_delivered(error):
+		return True
+	if any(_is_handshake_error(node) for node in chain):
+		return True
+	return idempotent
+
+
+def _with_short_connect(timeout):
+	"""``timeout`` with the connect phase capped, for the first attempt on the new name."""
+	if isinstance(timeout, tuple):
+		return timeout
+	if timeout is None:
+		return (_NEW_NAME_CONNECT_TIMEOUT_S, None)
+	return (min(_NEW_NAME_CONNECT_TIMEOUT_S, timeout), timeout)
+
+
+def _post_on_old_name(url: str, **kwargs):
+	try:
+		return requests.post(url, **kwargs)
+	except (requests.ConnectionError, requests.Timeout) as e:
+		e.admin_url_tried = url  # for the log: the failure is on the old name
+		raise
+
+
+def _admin_http_post(url: str, *, idempotent: bool, **kwargs):
+	"""``requests.post`` for every server-to-server admin call, with the J-2 fallback."""
+	fallback = _fallback_url(url)
+	if not fallback:
+		return requests.post(url, **kwargs)
+	if _new_name_recently_down():
+		return _post_on_old_name(fallback, **kwargs)
+	try:
+		resp = requests.post(url, **{**kwargs, "timeout": _with_short_connect(kwargs.get("timeout"))})
+	except (requests.ConnectionError, requests.Timeout) as e:
+		if not _failed_before_tls(e, idempotent=idempotent):
+			raise
+		_mark_new_name_down()
+		_log_fallback_once(e)
+		return _post_on_old_name(fallback, **kwargs)
+	if _is_admin_api_answer(resp, kwargs):
+		_record_new_name_ok()
+	return resp
 
 
 # Admin-owned preset and model catalogs. The admin is the only source; this
@@ -1477,12 +1824,14 @@ def _authenticated_raw(path: str, body: dict, *, timeout_s: int):
 	change to _post's auth ladder here too. Error status routing is in _raise_for_admin_raw."""
 	settings = frappe.get_single("Jarvis Settings")
 	site_pin.assert_not_copy(admin=True)  # a copied site must not act as the tenant
-	admin_url = _admin_url(settings)
+	admin_url = _admin_api_url(settings)
 	url = admin_url + path
 
 	def _send(headers):
 		try:
-			return requests.post(url, json=body, headers=headers, timeout=timeout_s, stream=True)
+			return _admin_http_post(
+				url, idempotent=True, json=body, headers=headers, timeout=timeout_s, stream=True
+			)
 		except (requests.ConnectionError, requests.Timeout) as e:
 			# Deliberately NOT the AdminAmbiguousError split _do_post makes (#743): this
 			# path only serves idempotent media reads, so a re-send can never double a
@@ -2552,8 +2901,10 @@ def _oauth_token_request(admin_url: str, grant: dict) -> tuple[dict | None, str 
 	payload = {**grant, "client_id": _OAUTH_CLIENT_ID, "scope": _OAUTH_SCOPE}
 	url = admin_url + _OAUTH_TOKEN_PATH
 	try:
-		resp = requests.post(
+		resp = _admin_http_post(
 			url,
+			# A password grant can be sent twice; a refresh grant may rotate its token.
+			idempotent=grant.get("grant_type") == "password",
 			data=payload,
 			headers={"Content-Type": "application/x-www-form-urlencoded"},
 			timeout=DEFAULT_TIMEOUT_S,
@@ -2755,7 +3106,7 @@ def _post(path: str, body: dict, *, timeout_s: int = DEFAULT_TIMEOUT_S, allow_co
 	settings = frappe.get_single("Jarvis Settings")
 	if not allow_copy:
 		site_pin.assert_not_copy(admin=True)  # a copied site must not act as the tenant
-	admin_url = _admin_url(settings)
+	admin_url = _admin_api_url(settings)
 
 	# Preferred path: OAuth bearer. Retry once on a token rejection (revoked,
 	# or raced past the ~15min cap) by re-minting. If the retry is still
@@ -2809,7 +3160,7 @@ def _post_guest(path: str, body: dict, *, timeout_s: int = DEFAULT_TIMEOUT_S) ->
 	Fetches the admin URL override from Settings internally so callers
 	don't have to."""
 	settings = frappe.get_single("Jarvis Settings")
-	admin_url = _admin_url(settings)
+	admin_url = _admin_api_url(settings)
 	headers = {"Content-Type": "application/json"}
 	return _do_post(admin_url + path, body, headers, timeout_s, admin_url)
 
@@ -3110,19 +3461,9 @@ def _request_maybe_delivered(e: BaseException) -> bool:
 	# "the socket never opened" marker; if we find one, nothing was sent. requests
 	# wraps a refusal as ConnectionError(MaxRetryError(reason=NewConnectionError)),
 	# so ``reason`` is followed alongside __cause__ / __context__ / exception args.
-	seen: list[int] = []
-	stack: list = [e]
-	while stack and len(seen) < 20:
-		cur = stack.pop()
-		if cur is None or id(cur) in seen:
-			continue
-		seen.append(id(cur))
-		if isinstance(cur, (ConnectionRefusedError, NewConnectionError)):
-			return False
-		stack.append(getattr(cur, "__cause__", None))
-		stack.append(getattr(cur, "__context__", None))
-		stack.append(getattr(cur, "reason", None))
-		stack.extend(a for a in (getattr(cur, "args", None) or ()) if isinstance(a, BaseException))
+	chain, _truncated = _exception_chain(e)
+	if any(isinstance(node, (ConnectionRefusedError, NewConnectionError)) for node in chain):
+		return False
 	# No not-delivered marker found (a reset, a broken pipe, an unknown wrap): the
 	# request may already have been received.
 	return True
@@ -3133,7 +3474,9 @@ def _do_post(url: str, body: dict, headers: dict, timeout_s: int, admin_url: str
 	# responses. Older Admin versions safely ignore this additive header.
 	headers = {**headers, "X-Jarvis-Runtime-Profile": "1"}
 	try:
-		resp = requests.post(url, json=body, headers=headers, timeout=timeout_s)
+		resp = _admin_http_post(
+			url, idempotent=_is_idempotent_admin_call(url), json=body, headers=headers, timeout=timeout_s
+		)
 	except (requests.ConnectionError, requests.Timeout) as e:
 		# Log the raw network detail to Error Log for operator triage;
 		# surface only the bench-friendly summary on the exception (the
@@ -3143,7 +3486,7 @@ def _do_post(url: str, body: dict, headers: dict, timeout_s: int, admin_url: str
 		# the customer-facing toast.
 		frappe.log_error(
 			title="admin_client: network error",
-			message=f"url={url!r} error={e!r}",
+			message=f"url={getattr(e, 'admin_url_tried', url)!r} error={e!r}",
 		)
 		# jarvis #743: a transport failure where admin MAY already have received the
 		# request (a read timeout, a mid-flight reset) is distinct from one where
