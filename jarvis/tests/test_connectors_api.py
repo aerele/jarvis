@@ -3304,6 +3304,52 @@ class TestFleetSignIn(_McpOauthTestCase):
 		frappe.db.commit()
 		self.assertFalse(frappe.db.exists(mcp_oauth_store.TOKEN_DT, token))
 
+	def _shared_gmail(self):
+		"""A Shared Gmail row an admin added while Fleet offers one click."""
+		frappe.set_user("Administrator")
+		with self._fleet(), patch.object(connectors_api, "MCP_OAUTH_TRANSPORT", _ScriptedTransport({})):
+			name = connectors_api.add_connector(preset="Gmail", scope="Shared", auth_method="OAuth")["name"]
+		self._connectors.append(name)
+		return name
+
+	def test_saving_own_app_details_asks_before_signing_out_other_people(self):
+		name = self._shared_gmail()
+		for user, connection in ((PLAIN_A, "conn-a"), (PLAIN_B, "conn-b")):
+			frappe.set_user(user)
+			self._fleet_callback(self._connect(name)[1]["local_state"], connection)
+		frappe.set_user("Administrator")
+		with self._fleet(), self.assertRaisesRegex(connectors_api.SignsOutOthersError, "2 other people"):
+			connectors_api.set_oauth_client_credentials(name, "own-client", "own-secret")
+		self.released.assert_not_called()
+		self.assertEqual(mcp_oauth_store.load_token(name, PLAIN_B).fleet_connection, "conn-b")
+		self.assertEqual(frappe.db.get_value(CLIENT_DT, name, "registration_mode"), "fleet")
+		with self._fleet():
+			connectors_api.set_oauth_client_credentials(
+				name, "own-client", "own-secret", sign_out_others=True
+			)
+		self.assertIsNone(mcp_oauth_store.load_token(name, PLAIN_A))
+		self.assertEqual(frappe.db.get_value(CLIENT_DT, name, "registration_mode"), "static")
+
+	def test_switching_to_one_click_asks_before_signing_out_other_people(self):
+		from types import SimpleNamespace
+
+		name = self._shared_gmail()
+		with self._fleet():
+			# Nobody signed in yet: no question.
+			connectors_api.set_oauth_client_credentials(name, "own-client", "own-secret")
+		token_set = SimpleNamespace(
+			access_token="own-at", refresh_token="", expires_in=3600, scope="", token_type="Bearer"
+		)
+		mcp_oauth_store.save_token(name, "Administrator", token_set, self.GMAIL_URL)
+		mcp_oauth_store.save_token(name, PLAIN_A, token_set, self.GMAIL_URL)
+		with self._fleet(), self.assertRaisesRegex(connectors_api.SignsOutOthersError, "1 other person"):
+			connectors_api.use_fleet_signin(name)
+		self.assertIsNotNone(mcp_oauth_store.load_token(name, PLAIN_A))
+		with self._fleet():
+			row = connectors_api.use_fleet_signin(name, sign_out_others=True)
+		self.assertTrue(row["fleet_signin"])
+		self.assertIsNone(mcp_oauth_store.load_token(name, PLAIN_A))
+
 	def test_a_claimed_connection_the_site_could_not_record_is_released(self):
 		frappe.set_user(PLAIN_A)
 		name = self._add_gmail()
