@@ -93,7 +93,7 @@ export function createPrivateNetwork(deps) {
 		pick: "private", // private | public
 		statusLoaded: false,
 		adminReachable: null, // true | false | null (not asked or unknown)
-		targets: null, // { admin_host, admin_ips, port, scheme }
+		targets: null, // { admin_host, admin_ips, port, scheme, extra_hosts }
 		targetsLoading: false,
 		targetsErr: "",
 		adminCheck: "idle", // idle | checking | ok | fail | disabled
