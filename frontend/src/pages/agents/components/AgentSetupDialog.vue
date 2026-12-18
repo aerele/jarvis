@@ -433,7 +433,10 @@ async function enter(step) {
 		readFresh = false;
 		ok = await act(api.readYou);
 	} else if (step === 2 && !(setup.value.parts || []).length) ok = await act(api.proposeParts, setup.value.day_text || "");
-	else if (step === 4) ok = await loadOffers();
+	else if (step === 4) {
+		ok = await loadOffers();
+		if (ok && (await skipStartFrom())) return;
+	}
 	else if (step === 6 && !editing.value) await act(api.runGate);
 	stepFailed.value = !ok;
 }
@@ -471,8 +474,16 @@ function syncStep(s) {
 	if (!setup.value || phase.value !== "steps" || !props.modelValue || editing.value) return;
 	serial(() => api.setStep(setup.value.name, s)).catch(() => {});
 }
-function back() {
+async function back() {
 	// adding to an agent has no step 5: the agent keeps its own name, look and rules
+	// Start from was skipped (nothing fits her work): Back from step 5 goes to step 3
+	if (cur.value === 5 && !editing.value && !addTo.value && !setup.value.template && !atCap.value) {
+		if (!offers.value) await loadOffers();
+		if (offers.value && startFromEmpty()) {
+			cur.value = 3;
+			return;
+		}
+	}
 	cur.value = cur.value === 6 && addTo.value ? 4 : cur.value - 1;
 }
 
@@ -511,6 +522,20 @@ async function onDialog(v) {
 		if (setup.value && phase.value === "steps") await serial(() => api.setStep(setup.value.name, cur.value)).catch(() => {});
 	}
 	emit("update:modelValue", v);
+}
+
+// Nothing fits her work (no agent of hers, no template): "Start from scratch" is chosen for her and
+// the step is skipped; Back from Check/Name goes to step 3. Not at the agent limit (that screen
+// says why she cannot make a new one) and not for a template picked on the Templates page.
+const startFromEmpty = () => {
+	const o = offers.value || {};
+	return !(o.agents || []).length && !(o.templates || []).length;
+};
+async function skipStartFrom() {
+	if (!startFromEmpty() || atCap.value || editing.value || setup.value.template || addTo.value) return false;
+	if (!(await onChoose(""))) return false;
+	cur.value = 5;
+	return true;
 }
 
 async function loadOffers() {
@@ -568,15 +593,16 @@ async function onChoose(template) {
 	questions.value = [];
 	if (addTo.value) {
 		// a template or blank replaces the agent that was chosen
-		if (!(await act(api.chooseAgent, ""))) return;
+		if (!(await act(api.chooseAgent, ""))) return false;
 		addTo.value = null;
 	}
-	if (!(await act(api.chooseTemplate, template))) return;
+	if (!(await act(api.chooseTemplate, template))) return false;
 	try {
 		if (template) questions.value = (await api.templateQuestions(setup.value.name)) || [];
 	} catch (e) {
 		fail(e);
 	}
+	return true;
 }
 async function onMatchSave(answers) {
 	if (!Object.keys(answers).length || (await act(api.answer, answers))) cur.value = addTo.value ? 6 : 5;

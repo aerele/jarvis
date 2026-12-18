@@ -46,7 +46,7 @@ from frappe.utils import cint, get_fullname
 from frappe.utils.messages import clear_last_message
 
 from jarvis.agents import agent_names, agent_settings, api_agents, builder_templates, routine_store
-from jarvis.agents.site_templates import carry, sharing, store, strip
+from jarvis.agents.site_templates import carry, reach, sharing, store, strip
 from jarvis.chat import user_agents
 from jarvis.exceptions import PermissionDeniedError
 
@@ -1204,11 +1204,15 @@ def _listed(user: str, plain: bool = False) -> list[dict]:
 		order_by="creation asc",
 		limit_page_length=MAX_LISTED,
 	)
+	rows = list(own)
 	cards = [api._card(row, mine=True) for row in own]
 	# The person's own templates whose text came from another person (along any chain).
 	marked = store.foreign_templates([r.template_id for r in own], user)
 	if len(cards) < MAX_LISTED and access.person_ok(user):
-		cards += [api._card(row, mine=False) for row in _shared_listed(user, MAX_LISTED - len(cards))]
+		shared = _shared_listed(user, MAX_LISTED - len(cards))
+		rows += shared
+		cards += [api._card(row, mine=False) for row in shared]
+	snapshots = {r.template_id: r.snapshot_json for r in rows}
 	out = []
 	for c in cards:
 		item = {
@@ -1221,6 +1225,8 @@ def _listed(user: str, plain: bool = False) -> list[dict]:
 		if plain:
 			item["title"] = strip.label_text(c["template_name"] or "")
 			item["description"] = strip.label_text(c["summary"] or "")
+			# the record types its routines work on: the Start from step matches them to her work
+			item["doctypes"] = reach.doctypes_of(_snapshot_routines(snapshots.get(c["template_id"])))
 		about = {"name": c["template_name"], "summary": c["summary"]}
 		if c["mine"] and c["template_id"] not in marked:
 			item.update(about)
@@ -1229,6 +1235,15 @@ def _listed(user: str, plain: bool = False) -> list[dict]:
 			item["about"] = _fence(json.dumps({**about, "by": by}, ensure_ascii=False))
 		out.append(item)
 	return out
+
+
+def _snapshot_routines(raw) -> list:
+	try:
+		snapshot = json.loads(raw or "{}")
+	except (ValueError, TypeError):
+		return []
+	routines = snapshot.get("routines") if isinstance(snapshot, dict) else []
+	return routines if isinstance(routines, list) else []
 
 
 def _shared_listed(user: str, room: int) -> list:

@@ -47,6 +47,15 @@ def warnings(routines, user: str) -> list[str]:
 	return lines[:MAX_WARNINGS]
 
 
+def doctypes_of(routines) -> list[str]:
+	"""The record types the routines work on (start event and steps), sorted, no rights check."""
+	found: set[str] = set()
+	for routine in routines if isinstance(routines, list) else []:
+		if isinstance(routine, dict):
+			found.update(doctype for doctype, _ptypes in _needs(routine, {}))
+	return sorted(found)
+
+
 def _needs(routine: dict, write_needs: dict):
 	"""``(record type, rights)`` pairs one routine needs: its start event's type and each step's."""
 	trigger = routine.get("trigger") if isinstance(routine.get("trigger"), dict) else {}

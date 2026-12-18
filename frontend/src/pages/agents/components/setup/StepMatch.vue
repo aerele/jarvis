@@ -112,7 +112,7 @@
 				@click="choose('')"
 			>
 				<div class="min-w-0 flex-1">
-					<div class="text-base font-medium text-ink-gray-9">Start blank</div>
+					<div class="text-base font-medium text-ink-gray-9">Start from scratch</div>
 					<div class="text-p-sm text-ink-gray-7">Only what you set up here.</div>
 				</div>
 				<span class="dot" :class="{ 'dot-on': pick === '' }" aria-hidden="true" />
@@ -125,8 +125,9 @@
 </template>
 
 <script setup>
-// Step 4, Start from: agents you already have, the top three templates (the first is the best fit)
-// and a link to all of them, or blank.
+// Step 4, Start from: only what fits her work: her agents and templates that do this work (at most
+// three of each), a link to all templates, and "Start from scratch". Nothing fits: the dialog skips
+// this step (it never shows an empty list).
 // A chosen template's questions show right below it; Next saves the answers with `save()`.
 import { computed, reactive, ref, watch } from "vue";
 import { Badge, Button, FormControl, LoadingIndicator } from "frappe-ui";
@@ -150,13 +151,13 @@ const agents = computed(() => (props.offers && props.offers.agents) || []);
 const titleOf = (t) => t.title || t.name || "Template";
 const descOf = (t) => t.description || t.summary || "";
 const templates = computed(() => (props.offers && props.offers.templates) || []);
-// The top three, and the picked one when it is further down (a template chosen on the Templates
-// page): the rest are behind "Browse all templates".
+// The server sends only templates that fit her work (at most three) and the picked one (a template
+// chosen on the Templates page, fit or not): the rest are behind "Browse all templates".
 const TOP = 3;
 const shown = computed(() =>
 	templates.value.filter((t, i) => i < TOP || t.template === props.setup.template)
 );
-const more = computed(() => templates.value.length > 0);
+const more = computed(() => !!(props.offers && (props.offers.has_templates || templates.value.length)));
 // null = nothing picked yet, "" = blank, a template id, or "agent:<name>"
 const pick = ref(props.setup.template || (props.chosen ? "" : null));
 const coversOf = (a) => (Array.isArray(a.covers) ? a.covers.join(", ") : a.covers || "");
@@ -171,7 +172,7 @@ watch(
 	{ immediate: true },
 );
 
-// Blank is the only start on offer: pick it, so Next is open and the screen says so.
+// Scratch is the only start on offer: pick it, so Next is open and the screen says so.
 watch(
 	() => props.offers,
 	(o) => {

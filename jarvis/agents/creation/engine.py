@@ -25,6 +25,7 @@ AGENT_MAY = ("never", "ask", "prepare")
 OPEN = ("open", "gate_failed")
 MAX_PARTS = 5  # one agent keeps a short, checkable list (build spec B10 budget)
 MAX_DAY_TEXT = 4000
+MAX_OFFERED = 3  # fitting agents / templates shown on Start from
 FINAL_STEP = 6  # the final check; create follows it
 
 # Everyday words a person may type for a DocType in "your day" (accounts first, M-154). Only for
@@ -269,18 +270,34 @@ def set_flow(name: str, work_part: str, transitions: list[dict]) -> dict:
 # 4 match
 # --------------------------------------------------------------------------- #
 def match(name: str) -> dict:
-	"""Offers before making a new agent: her own agents that already cover these DocTypes, and
-	templates she may use. She picks a template, or none (a blank start = an empty template,
-	M-161 Q5). The model fit check (Q7) is added on top of this list later."""
+	"""Offers before making a new agent, only those that fit her work: her own agents that already
+	cover one of the chosen DocTypes, and templates whose routines work on one of them (at most
+	``MAX_OFFERED`` of each, the template she already picked is kept even if it does not fit).
+	Nothing fits: both lists are empty and the screen skips this step (a blank start)."""
 	from jarvis.agents import builder_template_use
 
 	doc = load(name)
 	user = doc.owner_user
 	doctypes = {_part_doctype(r.work_part) for r in doc.work_parts if cint(r.included)}
+	doctypes.discard("")
+	listed = builder_template_use.listed_for_screen(user)
 	return {
 		**view(name),
-		"offers": {"agents": _owned_agents(user, doctypes), "templates": builder_template_use.listed_for_screen(user)},
+		"offers": {
+			"agents": [a for a in _owned_agents(user, doctypes) if a["fits"]][:MAX_OFFERED],
+			"templates": _fitting_templates(listed, doctypes, doc.template),
+			"has_templates": bool(listed),
+		},
 	}
+
+
+def _fitting_templates(listed: list[dict], doctypes: set, picked: str = "") -> list[dict]:
+	"""Templates with a routine on one of ``doctypes``, in list order, at most ``MAX_OFFERED``;
+	then the ``picked`` one when it is not among them."""
+	fit = [t for t in listed if doctypes & set(t.get("doctypes") or ())][:MAX_OFFERED]
+	if picked and not any(t["template"] == picked for t in fit):
+		fit += [t for t in listed if t["template"] == picked]
+	return fit
 
 
 def choose_agent(name: str, agent: str = "") -> dict:
