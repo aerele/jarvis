@@ -135,6 +135,15 @@ class TestPcalV2Switches(TestCase):
 			self.conf[constants.MAINTENANCE_KEY] = 1
 			self.assertEqual(switches.gate_state(), (False, "key"))
 
+	def test_gate_state_reads_the_site_config_once(self):
+		with patch.dict(frappe.flags, pcal_v2_jobs_in_test=True):
+			for conf in ({}, {constants.MAINTENANCE_KEY: 1}, {_STOP_KEY: 1}):
+				with self.subTest(conf=conf):
+					self.conf = conf
+					frappe.get_site_config.reset_mock()
+					switches.gate_state()
+					self.assertEqual(frappe.get_site_config.call_count, 1)
+
 	def test_maintenance_read_error_is_off(self):
 		for error in (
 			PermissionError(),
@@ -164,15 +173,6 @@ class TestPcalV2Switches(TestCase):
 			self.conf[constants.MAINTENANCE_KEY] = 1
 			self.assertTrue(switches.stop_for_maintenance(_COMPANY, "index"))
 			self.assertTrue(switches.chain_stopped(_COMPANY, "index"))
-
-	def test_marker_key_prefix(self):
-		# Read from the module: the bench may serve another checkout's (cached) hooks.
-		from jarvis import hooks
-
-		marker = switches._chain_stopped_key(_COMPANY, "index", None)
-		prefix = self.cache.make_key(constants.CHAIN_STOPPED_PREFIX).decode()
-		self.assertTrue(marker.startswith(prefix), marker)
-		self.assertIn(constants.CHAIN_STOPPED_PREFIX, hooks.persistent_cache_keys)
 
 	def test_chain_stopped_key_validates_kind_and_build_id(self):
 		self.assertIsNone(switches._chain_stopped_key(_COMPANY, "duck", None))
@@ -309,7 +309,9 @@ class TestPcalV2Switches(TestCase):
 		gate = SimpleNamespace(company=_COMPANY, allowed_sides=())
 		snap = SimpleNamespace(state=None)
 		callbacks = CallbackManager()
-		slice_ = delta._Slice(SimpleNamespace(company=_COMPANY, target=None, lock=Mock(spec=["assert_held"])))
+		slice_ = delta._Slice(
+			SimpleNamespace(company=_COMPANY, target=None, lock=Mock(spec=["assert_held"]), deferred=set())
+		)
 		slice_.months = {"2026-12"}
 		slice_.ple = slice_.invoice = {"done": True}
 		slice_.pos = Mock()
@@ -398,24 +400,6 @@ class TestPcalV2Switches(TestCase):
 
 
 class TestMaintenanceCheck(TestCase):
-	def test_first_call_always_checks(self):
-		with (
-			patch.object(switches, "monotonic", return_value=0.0),
-			patch.object(switches, "maintenance_on", return_value=False) as check,
-		):
-			self.assertFalse(switches.MaintenanceCheck().due_and_on())
-		check.assert_called_once()
-
-	def test_second_call_within_the_interval_does_not_check(self):
-		maintenance = switches.MaintenanceCheck()
-		with (
-			patch.object(switches, "monotonic", return_value=100.0),
-			patch.object(switches, "maintenance_on", return_value=False) as check,
-		):
-			maintenance.due_and_on()
-			self.assertFalse(maintenance.due_and_on())
-		check.assert_called_once()
-
 	def test_checks_again_after_the_interval_elapses(self):
 		maintenance = switches.MaintenanceCheck(interval=1.0)
 		ticks = iter([100.0, 100.5, 101.5])

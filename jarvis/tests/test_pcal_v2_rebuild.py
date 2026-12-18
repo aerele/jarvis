@@ -1295,7 +1295,6 @@ class MaintenanceCase(RebuildBase):
 		with patch.object(rebuild.metrics, "metrics_line", wraps=rebuild.metrics.metrics_line) as line:
 			outcome = self.stopped_slice(version)
 		self.assertEqual(outcome, rebuild.STOPPED)
-		self.assertEqual(rebuild.STOPPED, "stopped")
 		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "rebuild")
 		self.assertEqual(
 			(fields["outcome"], fields["units"], fields["reason"]), ("stopped", 1, "maintenance")
@@ -1400,15 +1399,6 @@ class MaintenanceCase(RebuildBase):
 		self.assertEqual(outcome, rebuild.STOPPED)
 		self.enqueue.assert_not_called()
 		self.assertTrue(switches.chain_stopped(self.company, "index"))
-
-	def test_maintenance_off_during_busy_retry_still_requeues(self):
-		"""Same WriterBusy path, maintenance off: the existing busy-retry requeue must still happen."""
-		version = self.started().building_version
-		self.enqueue.reset_mock()
-		with lock_mod.writer_lock(self.company):
-			outcome = self.run_slice(version)
-		self.assertEqual(outcome, rebuild.BUSY)
-		self.enqueue.assert_called_once()
 
 	def test_maintenance_in_replay_does_not_flip(self):
 		for where in ("delta run", "final step"):

@@ -422,6 +422,15 @@ janitor and purge only call `switches.maintenance_on()` directly: they write no 
 (and need no) free recovery, because they are simply re-triggered once maintenance ends, by `pcal_tick`,
 the daily job or the next trigger that would have queued them anyway.
 
+One case needs a record: a delta run or a flip that left parties of cancelled vouchers (more than
+`SOURCE3_PARTY_ROWS` ledger rows) to the reconcile job normally queues that job after its commit. When it
+sees maintenance mode at that point it queues nothing, and it sets `last_reconcile_at` to NULL instead
+(`state.mark_reconcile_due`: one UPDATE and a commit, the same check that skips the queue), so
+`reconcile_due` is true and the next `pcal_tick` or page open queues the reconcile after maintenance ends.
+Outside maintenance `last_reconcile_at` is never touched there: a NULL turns the overview to "preparing". If
+maintenance starts after that check, the reconcile is queued, and `job_reconcile` (or a running reconcile
+that stops in `_pause`) writes the same NULL when it stops for maintenance, so the work is not lost.
+
 Each stopped chain resumes by itself once maintenance ends, through the normal recovery triggers below: no
 manual restart is needed. An index rebuild looks dead after `SLOT_STALE_S` (8 min) with no heartbeat, so
 `pcal_tick` resumes it within about 8 min plus one tick. A DuckDB build looks dead after `BUILD_STALE`
@@ -444,7 +453,8 @@ A running export yields its slot: it goes back to the head of the wait list, mar
 (exempt from the wait-list expiry, the stale check and the claim cutoff), and restarts after the deploy
 through `pcal_export_janitor` or the next status poll. The user still gets the same export. A new export
 requested during maintenance is parked the same way at admission, before any slot is enqueued (metrics
-`outcome=parked`), and starts after maintenance like a yielded one. Export state now
+`outcome=parked`). It gets the same `yield=maintenance` mark, so it does not expire after
+`EXPORT_WAIT_MAX_S`, and it starts after maintenance like a yielded one. Export state now
 lives under the persistent prefix `jarvis:pcal2:site:export-`, so it also survives a cache clear; as a side
 effect, the export rate limit (10 per 600 s) now holds across a clear instead of resetting with every
 watchdog clear. On a site whose scheduler stays paused, a yielded export restarts on the next status poll or
@@ -470,6 +480,10 @@ This fix does not change rebuild speed, add a check for `pause_scheduler`, or ad
 Remove it from any site that set it for this reason once this fix is installed. The deploy that installs
 this fix still runs the OLD code during that one deploy: a site in the middle of a rebuild still needs the
 manual key for that one deploy.
+
+The `chain_stopped` marker has a new key prefix. A stop marker that the old code wrote before the deploy is
+not found afterwards, so the one resume of that chain after the deploy is charged to `resumes` (index) or
+`duck_build_recoveries` (DuckDB) once. This is expected and needs no action.
 
 ```bash
 bench --site "$SITE" set-config pcal_v2_jobs_disabled 1

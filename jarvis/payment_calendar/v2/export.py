@@ -396,7 +396,7 @@ def _background(user, args, args_json, rows, stamp):
 		if state == "running":
 			if switches.maintenance_on():
 				# Park the slot admit granted: dispatch_next or kick restarts it after maintenance.
-				export_job.unhand(export_id, attempt=attempt)
+				export_job.unhand(export_id, attempt=attempt, for_maintenance=True)
 				metrics.metrics_line("export", args["company"], outcome="parked", reason="maintenance")
 			else:
 				_enqueue(user, export_id, args, attempt)

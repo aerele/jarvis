@@ -35,9 +35,13 @@ class MaintenanceCheck:
 def gate_state() -> tuple[bool, str]:
 	if not constants.TRIGGERS_ENABLED:
 		return False, "flag"
-	if _stopped_by_config():
+	try:
+		config = frappe.get_site_config()  # read once: the key check and the maintenance check share it
+	except (OSError, ValueError, TypeError, IncorrectSitePath):
+		return False, "key"  # fails closed, like `_stopped_by_config`
+	if _stopped_by_config(config):
 		return False, "key"
-	if maintenance_on():
+	if maintenance_on(config):
 		return False, "maintenance"
 	if frappe.flags.in_test and not frappe.flags.pcal_v2_jobs_in_test:
 		return False, "in_test"
@@ -52,14 +56,15 @@ def triggers_allowed() -> bool:
 	return jobs_allowed() and (not frappe.flags.in_test or bool(frappe.flags.pcal_v2_triggers_in_test))
 
 
-def maintenance_on() -> bool:
+def maintenance_on(config=None) -> bool:
 	"""Frappe's own truthiness of `maintenance_mode` - a plain `bool`, not the STOP_KEY rule.
 
 	A read error returns False: a maintenance check that cannot read the config must not stop a chain
-	that is not actually in maintenance (unlike `_stopped_by_config`, which fails closed).
+	that is not actually in maintenance (unlike `_stopped_by_config`, which fails closed). `config` is a site
+	config the caller has read already: `gate_state` passes it so one call reads the file once.
 	"""
 	try:
-		return bool(frappe.get_site_config().get(constants.MAINTENANCE_KEY))
+		return bool((frappe.get_site_config() if config is None else config).get(constants.MAINTENANCE_KEY))
 	except (OSError, ValueError, TypeError, IncorrectSitePath):
 		return False
 
@@ -101,7 +106,7 @@ def triggers_on_in_test(enabled: bool = True):
 		yield
 
 
-def _stopped_by_config() -> bool:
+def _stopped_by_config(config) -> bool:
 	try:
 		site_path = getattr(frappe.local, "site_path", None)
 		if site_path and frappe.__version__.startswith("15."):
@@ -109,7 +114,7 @@ def _stopped_by_config() -> bool:
 			site_config = frappe.get_file_json(Path(site_path) / "site_config.json")
 			if not isinstance(site_config, dict) or _stop_value(site_config):
 				return True
-		return _stop_value(frappe.get_site_config())
+		return _stop_value(config)
 	except (OSError, ValueError, TypeError, IncorrectSitePath):
 		return True
 
