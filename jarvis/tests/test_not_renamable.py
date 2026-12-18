@@ -44,6 +44,7 @@ NOT_RENAMABLE = (
 	"Jarvis Custom Skill",
 	"Jarvis Dashboard",
 	"Jarvis Mobile Device",
+	"Jarvis Push Subscription",
 	"Jarvis Personalise Question",
 	"Jarvis Skill Promotion Request",
 	"Jarvis Wiki Promotion Request",

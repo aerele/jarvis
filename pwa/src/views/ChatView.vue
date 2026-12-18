@@ -135,6 +135,7 @@ import ThinkingIndicator from "../components/ThinkingIndicator.vue";
 import VersionPill from "../components/VersionPill.vue";
 import { canShare, shareAnswer } from "../lib/shareAnswer.js";
 import { haptic } from "../lib/haptics";
+import { clearChatNotifications } from "../lib/push";
 // Lazy: the voice sheet pulls in the shared audio recorder, and a user who never
 // taps the mic should never pay for it.
 const VoiceSheet = defineAsyncComponent(() => import("../components/VoiceSheet.vue"));
@@ -407,6 +408,13 @@ async function shareReply(key, e) {
 const reader = createReader(window);
 const speakingId = ref(null);
 reader.subscribe((id) => (speakingId.value = id));
+watch(
+	convId,
+	(id) => {
+		clearChatNotifications(id).catch(() => {});
+	},
+	{ immediate: true }
+);
 watch(convId, () => {
 	reader.stop();
 	replyQuote.value = "";

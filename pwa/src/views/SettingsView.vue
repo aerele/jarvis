@@ -6,6 +6,7 @@ import * as api from "../api";
 import { EFFORT, effortOffered } from "../lib/effort";
 import { prefs, setPrefs } from "../lib/prefs";
 import { canVibrate, haptic } from "../lib/haptics";
+import { needsHomeScreen, syncPush } from "../lib/push";
 import { applyTheme, theme } from "../lib/theme";
 import { agentName } from "@/branding";
 import { holidayTouch } from "../holidayTouch";
@@ -54,7 +55,20 @@ function pick(m) {
 // permission at the moment the user opts in — asking on load is the behaviour
 // every browser now punishes, and a toggle that silently does nothing is worse
 // than no toggle.
+// One change at a time: two quick taps would each sync, and the first one's failure
+// would undo the second switch.
+const notifyBusy = ref(false);
 async function toggleNotify(key) {
+	if (notifyBusy.value) return;
+	notifyBusy.value = true;
+	try {
+		await applyNotify(key);
+	} finally {
+		notifyBusy.value = false;
+	}
+}
+
+async function applyNotify(key) {
 	notifyError.value = "";
 	const turningOn = !prefs[key];
 	if (turningOn && "Notification" in window && Notification.permission !== "granted") {
@@ -68,7 +82,16 @@ async function toggleNotify(key) {
 		}
 	}
 	setPrefs({ [key]: turningOn });
+	// Push carries these to a closed app. A failed subscribe undoes the switch.
+	try {
+		await syncPush();
+	} catch {
+		setPrefs({ [key]: !turningOn });
+		notifyError.value = "Couldn't set up notifications on this device. Try again.";
+	}
 }
+
+const homeScreenFirst = needsHomeScreen();
 
 const notifySupported = "Notification" in window;
 
@@ -267,7 +290,14 @@ onMounted(async () => {
 		</div>
 		<div v-if="suggestError" class="jv-err" role="alert">{{ suggestError }}</div>
 
-		<template v-if="notifySupported">
+		<template v-if="homeScreenFirst">
+			<div class="jv-label">Notifications</div>
+			<p class="jv-hint">
+				To get notifications on iPhone, add {{ agentName }} to your Home Screen, then open
+				it from there.
+			</p>
+		</template>
+		<template v-else-if="notifySupported">
 			<div class="jv-label">Notifications</div>
 			<div class="jv-card">
 				<div class="jv-row">
@@ -277,6 +307,8 @@ onMounted(async () => {
 						:class="{ 'is-on': prefs.notifyDone }"
 						role="switch"
 						:aria-checked="prefs.notifyDone"
+						aria-label="Notify when a task finishes"
+						:disabled="notifyBusy"
 						@click="toggleNotify('notifyDone')"
 					>
 						<span />
@@ -289,15 +321,18 @@ onMounted(async () => {
 						:class="{ 'is-on': prefs.notifyDecision }"
 						role="switch"
 						:aria-checked="prefs.notifyDecision"
+						aria-label="Notify when a change needs your decision"
+						:disabled="notifyBusy"
 						@click="toggleNotify('notifyDecision')"
 					>
 						<span />
 					</button>
 				</div>
 			</div>
-			<div v-if="notifyError" class="jv-err">{{ notifyError }}</div>
+			<div v-if="notifyError" class="jv-err" role="alert">{{ notifyError }}</div>
 			<p class="jv-hint">
-				{{ agentName }} only buzzes when this tab isn't the one you're looking at.
+				{{ agentName }} notifies you even when the app is closed. A chat you're looking at
+				arrives quietly.
 			</p>
 		</template>
 
