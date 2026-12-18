@@ -1399,7 +1399,13 @@ def _persist_operation_probe_verdicts(status: dict) -> None:
 	current = compat.single_values("Jarvis Settings", fields)
 	if all((current.get(k) or "") == v for k, v in fields.items()):
 		return  # unchanged from what is stored - do not churn the Singles row per poll
-	frappe.db.set_single_value("Jarvis Settings", fields, update_modified=False)
+	# Through the deadlock guard, not a bare set_single_value: this runs from the
+	# customer-facing apply-status poll, where a lost write race used to surface as an
+	# uncaught 500 mid-onboarding. A lost race is reported (False) and the next poll
+	# rewrites the same absolute values, so nothing is lost by skipping this one.
+	from jarvis.jarvis.doctype.jarvis_settings.jarvis_settings import _write_settings_fields
+
+	_write_settings_fields(frappe.get_single("Jarvis Settings"), fields)
 
 
 @frappe.whitelist(methods=["POST"])

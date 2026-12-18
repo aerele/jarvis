@@ -354,3 +354,11 @@ test("a private setup that cannot reach admin or is rate limited gets setup copy
 	);
 	assert.equal(copyFor("SOMETHING_NEW", { privateSetup: true }), UNKNOWN_COPY);
 });
+
+test("CLIENT_SESSION_EXPIRED says sign in again and offers no Check loop", () => {
+	const entry = copyFor(CODES.CLIENT_SESSION_EXPIRED);
+	assert.notEqual(entry, UNKNOWN_COPY);
+	assert.equal(entry.headline, "Your session has expired. Please sign in again.");
+	assert.match(entry.body, /payment is not affected/i);
+	assert.deepEqual(entry.actions, [], "a Check would fail identically until they sign in");
+});
