@@ -36,7 +36,7 @@
 			<Button
 				v-else-if="!entry.coming_soon"
 				class="shrink-0"
-				variant="solid"
+				variant="subtle"
 				size="sm"
 				label="Connect"
 				@click="emit('connect', entry.name)"
@@ -89,7 +89,7 @@ const tag = computed(() => {
 }
 
 .jv-card:not(.is-disabled):hover {
-	border-color: var(--outline-gray-3);
+	border-color: var(--outline-gray-2);
 }
 
 .jv-card.is-disabled {
