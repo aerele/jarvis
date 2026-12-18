@@ -3,7 +3,7 @@
 	<div
 		v-if="visible"
 		data-routine-suggestion
-		class="mx-auto mb-2.5 flex w-full max-w-[1280px] flex-col gap-3 rounded-[14px] border border-[var(--border-2)] bg-[var(--surface)] px-4 py-3"
+		class="mx-auto mb-2.5 flex w-full max-w-[840px] flex-col gap-3 rounded-[14px] border border-[var(--border-2)] bg-[var(--surface)] px-4 py-3"
 	>
 		<span class="text-p-sm font-medium text-[var(--text)]">{{ heading }}</span>
 		<div
