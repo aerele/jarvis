@@ -19,7 +19,12 @@ test("uses the share sheet when the browser has one", async () => {
 test("closing the share sheet is not a failure and copies nothing", async () => {
 	const log = [];
 	const abort = Object.assign(new Error("x"), { name: "AbortError" });
-	const nav = { share: async () => { throw abort; }, clipboard: clip(log) };
+	const nav = {
+		share: async () => {
+			throw abort;
+		},
+		clipboard: clip(log),
+	};
 	assert.equal(await shareAnswer({ text: "a" }, nav), "cancelled");
 	assert.deepEqual(log, []);
 });
@@ -27,9 +32,17 @@ test("closing the share sheet is not a failure and copies nothing", async () => 
 test("copies when there is no share sheet, or it refuses", async () => {
 	const log = [];
 	assert.equal(await shareAnswer({ text: "a" }, { clipboard: clip(log) }), "copied");
-	const refuse = { share: async () => { throw new Error("NotAllowed"); }, clipboard: clip(log) };
+	const refuse = {
+		share: async () => {
+			throw new Error("NotAllowed");
+		},
+		clipboard: clip(log),
+	};
 	assert.equal(await shareAnswer({ text: "b" }, refuse), "copied");
-	assert.deepEqual(log, [["copy", "a"], ["copy", "b"]]);
+	assert.deepEqual(log, [
+		["copy", "a"],
+		["copy", "b"],
+	]);
 	assert.equal(canShare({}), false);
 });
 

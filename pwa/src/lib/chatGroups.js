@@ -29,7 +29,8 @@ export function rowTime(value, now = Date.now()) {
 	if (Number.isNaN(then)) return "";
 	const days = daysAgo(then, now);
 	const date = new Date(then);
-	if (days <= 0) return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+	if (days <= 0)
+		return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 	if (days === 1) return "Yesterday";
 	if (days < 7) return date.toLocaleDateString(undefined, { weekday: "short" });
 	return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });

@@ -68,7 +68,12 @@ onMounted(() => {
 				<circle cx="11" cy="11" r="7" />
 				<path d="m21 21-4.3-4.3" />
 			</svg>
-			<input v-model="search" type="search" placeholder="Search chats" aria-label="Search chats" />
+			<input
+				v-model="search"
+				type="search"
+				placeholder="Search chats"
+				aria-label="Search chats"
+			/>
 		</label>
 
 		<!-- Skeleton shaped like the rows, so the list does not jump when it lands. -->
@@ -99,14 +104,38 @@ onMounted(() => {
 				<ul class="jv-group">
 					<li v-for="c in g.rows" :key="c.name">
 						<button class="jv-row" @click="router.push(`/c/${c.name}`)">
-							<span class="jv-avatar" :class="{ 'is-starred': c.starred }" aria-hidden="true">
-								<svg v-if="c.starred" viewBox="0 0 24 24" width="20" height="20" class="jv-ico is-fill">
-									<path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z" />
+							<span
+								class="jv-avatar"
+								:class="{ 'is-starred': c.starred }"
+								aria-hidden="true"
+							>
+								<svg
+									v-if="c.starred"
+									viewBox="0 0 24 24"
+									width="20"
+									height="20"
+									class="jv-ico is-fill"
+								>
+									<path
+										d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"
+									/>
 								</svg>
-								<svg v-else-if="c.file_box" viewBox="0 0 24 24" width="20" height="20" class="jv-ico">
+								<svg
+									v-else-if="c.file_box"
+									viewBox="0 0 24 24"
+									width="20"
+									height="20"
+									class="jv-ico"
+								>
 									<path d="M6 3h8l4 4v14H6zM14 3v4h4" />
 								</svg>
-								<svg v-else viewBox="0 0 24 24" width="20" height="20" class="jv-ico">
+								<svg
+									v-else
+									viewBox="0 0 24 24"
+									width="20"
+									height="20"
+									class="jv-ico"
+								>
 									<path d="M4 5h16v11H9l-5 4z" />
 								</svg>
 							</span>
