@@ -231,6 +231,24 @@ describe("AddConnectorDialog: permissions follow the user's sign-in", () => {
 		expect(note.find('button[data-label="Sign in again"]').exists()).toBe(true);
 	});
 
+	it("says where to fix an own app that cannot offer the missing actions", async () => {
+		const noteFor = async (row) => {
+			const wrapper = await open(gmailRow({ signin_missing_scopes: true, ...row }));
+			await wrapper.find(".jv-stepper__item").trigger("click");
+			await flushPromises();
+			return wrapper.find("[data-signin-missing] p").text();
+		};
+		// Who can set up the app is told where; anyone else, whom to ask.
+		expect(await noteFor({})).toContain("add them to your app's OAuth consent screen first");
+		expect(await noteFor({ scope: "Shared" })).toContain(
+			"ask your admin to add them to the app"
+		);
+		// Fleet's app always offers its scopes: signing in again is the whole fix.
+		expect(await noteFor({ fleet_signin: true })).toBe(
+			"Your sign-in did not allow some of this app's actions. Sign in again to allow them."
+		);
+	});
+
 	it("goes back to Connect when the provider revoked the sign-in", async () => {
 		api.testConnector.mockResolvedValue({
 			ok: false,
