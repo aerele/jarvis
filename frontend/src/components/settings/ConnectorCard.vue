@@ -33,6 +33,15 @@
 			>
 				<template #prefix><FeatherIcon name="check" class="size-3.5" /></template>
 			</Badge>
+			<!-- Set up in its own Settings section, not through the connector dialog. -->
+			<Button
+				v-else-if="entry.settings_section"
+				class="shrink-0"
+				variant="subtle"
+				size="sm"
+				label="Open settings"
+				@click="emit('open-settings', entry.settings_section)"
+			/>
 			<Button
 				v-else-if="!entry.coming_soon"
 				class="shrink-0"
@@ -61,7 +70,7 @@ const props = defineProps({
 	appRegistered: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(["connect"]);
+const emit = defineEmits(["connect", "open-settings"]);
 
 // One tag under the name: "Coming soon", or "Setup required" (orange) for a
 // preset that needs a pasted API key, or the customer's own OAuth app that is

@@ -33,10 +33,11 @@
 
 		<ConnectorDirectory
 			v-else-if="activeTab === 'browse'"
-			:catalog="catalog"
+			:catalog="directoryCatalog"
 			:installed-rows="[...shared, ...mine]"
 			@add="openAddDialog"
 			@add-custom="openAddCustomDialog"
+			@open-settings="(section) => store.openSettings(section)"
 		/>
 
 		<div v-else class="flex flex-col gap-7">
@@ -211,6 +212,20 @@ const redirectUri = ref("");
 // The connector preset catalog (jarvis/connectors/catalog.py) - drives
 // ConnectorDirectory's grid and AddConnectorDialog's per-preset copy.
 const catalog = ref([]);
+// WhatsApp is set up in its own Settings section (number, templates), not as a
+// connector, so its card only opens that section. Admins only, like the section.
+// Meta's own WhatsApp app stays out of the grid: it would be a second WhatsApp.
+const WHATSAPP_CARD = {
+	name: "WhatsApp",
+	key: "whatsapp",
+	category: "communication",
+	description: "Invoices, payment reminders and message templates",
+	settings_section: "whatsapp",
+};
+const directoryCatalog = computed(() => {
+	const apps = catalog.value.filter((entry) => entry.key !== "whatsapp_business");
+	return isAdmin ? [...apps, WHATSAPP_CARD] : apps;
+});
 // Two independent per-row flags — a Test press only ever sets testingRow, a
 // Switch flip only ever sets togglingRow, so neither control's spinner reads
 // the other action's state.

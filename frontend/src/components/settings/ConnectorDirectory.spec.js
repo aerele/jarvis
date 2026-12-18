@@ -89,6 +89,22 @@ describe("ConnectorDirectory coming soon", () => {
 		expect(github([{ ...row, oauth_connected: true }]).text()).toContain("Connected");
 	});
 
+	it("sends a card set up in Settings there, with no Connect and no tag", async () => {
+		const whatsapp = {
+			name: "WhatsApp",
+			key: "whatsapp",
+			category: "communication",
+			settings_section: "whatsapp",
+		};
+		const w = mount(ConnectorDirectory, { props: { catalog: [whatsapp] } });
+		const c = card(w, "WhatsApp");
+		expect(c.find('button[data-label="Connect"]').exists()).toBe(false);
+		expect(c.find(".badge").exists()).toBe(false);
+		await c.find('button[data-label="Open settings"]').trigger("click");
+		expect(w.emitted("open-settings")).toEqual([["whatsapp"]]);
+		expect(w.emitted("add")).toBeUndefined();
+	});
+
 	it("tags a preset Fleet signs in to as One click", () => {
 		const fleetCatalog = [{ ...catalog[1], name: "Gmail", fleet_oauth: true }];
 		const w = mount(ConnectorDirectory, { props: { catalog: fleetCatalog } });

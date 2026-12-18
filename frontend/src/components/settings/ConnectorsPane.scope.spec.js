@@ -50,8 +50,9 @@ vi.mock("@/components/settings/ConnectorRow.vue", () => ({
 vi.mock("@/components/settings/ConnectorDirectory.vue", () => ({
 	default: {
 		name: "ConnectorDirectory",
-		emits: ["add", "add-custom"],
-		template: `<button class="card" @click="$emit('add', 'GitHub')">GitHub</button>`,
+		props: ["catalog"],
+		emits: ["add", "add-custom", "open-settings"],
+		template: `<div><button class="card" @click="$emit('add', 'GitHub')">GitHub</button><button class="settings-card" @click="$emit('open-settings', 'whatsapp')" /><span class="names">{{ (catalog || []).map((e) => e.name).join(",") }}</span></div>`,
 	},
 }));
 vi.mock("@/components/settings/AddConnectorDialog.vue", () => ({
@@ -190,5 +191,43 @@ describe("ConnectorsPane: scope of a new connector", () => {
 		await row.trigger("click");
 		await flushPromises();
 		expect(wrapper.find(".row-test").attributes("data-connected")).toBe("false");
+	});
+});
+
+describe("ConnectorsPane: WhatsApp card", () => {
+	const metaWhatsApp = {
+		name: "WhatsApp Business",
+		key: "whatsapp_business",
+		coming_soon: true,
+	};
+	beforeEach(() => {
+		window.is_jarvis_admin = false;
+		api.listConnectors.mockResolvedValue({ shared: [], mine: [], catalog: [metaWhatsApp] });
+	});
+	afterEach(() => {
+		delete window.is_system_manager;
+		delete window.is_jarvis_admin;
+	});
+	async function browse() {
+		const wrapper = await mountPane();
+		await byLabel(wrapper, "Add connector")[0].trigger("click");
+		await flushPromises();
+		return wrapper;
+	}
+
+	it("shows an admin one WhatsApp card that opens the WhatsApp settings", async () => {
+		window.is_system_manager = true;
+		const wrapper = await browse();
+		expect(wrapper.find(".names").text()).toBe("WhatsApp");
+		const store = useShellStore();
+		const open = vi.spyOn(store, "openSettings").mockResolvedValue();
+		await wrapper.find(".settings-card").trigger("click");
+		expect(open).toHaveBeenCalledWith("whatsapp");
+	});
+
+	it("shows a plain user no WhatsApp card: they cannot open that section", async () => {
+		window.is_system_manager = false;
+		const wrapper = await browse();
+		expect(wrapper.find(".names").text()).toBe("");
 	});
 });
