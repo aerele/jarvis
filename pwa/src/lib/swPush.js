@@ -13,7 +13,8 @@ export function parsePush(text) {
 	} catch {
 		m = {};
 	}
-	const url = typeof m.url === "string" && m.url.startsWith(`${APP}/`) ? m.url : `${APP}/notifications`;
+	const url =
+		typeof m.url === "string" && m.url.startsWith(`${APP}/`) ? m.url : `${APP}/notifications`;
 	return {
 		title: String(m.title || "Jarvis"),
 		body: String(m.body || ""),
