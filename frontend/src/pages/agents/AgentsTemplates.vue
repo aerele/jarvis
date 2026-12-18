@@ -18,7 +18,7 @@
 				</div>
 
 				<div class="flex flex-wrap items-center justify-between gap-3">
-					<TabButtons v-model="filter" :buttons="FILTERS" data-filter />
+					<TabButtons v-model="filter" :buttons="buttons" data-filter />
 					<div class="w-full sm:w-64">
 						<FormControl
 							v-model="query"
@@ -53,10 +53,10 @@
 						</p>
 						<Button variant="subtle" label="Clear search" @click="query = ''" />
 					</template>
-					<template v-else-if="filter === 'company'">
+					<template v-else-if="filter === 'mine'">
 						<FeatherIcon name="layers" class="size-8 text-ink-gray-4" />
 						<div class="text-lg font-semibold text-ink-gray-9">
-							No company templates yet
+							No templates of yours yet
 						</div>
 						<p class="text-p-base text-ink-gray-7">
 							To make one, open an agent's chat and ask it to save itself as a template.
@@ -149,18 +149,13 @@ import * as api from "@/api/agentsFramework";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import { errHtml, errMessage } from "@/lib/errors";
 import { fresh } from "@/lib/agentPractice";
-import { filterTemplates } from "@/lib/templateCards";
+import { filterButtons, filterTemplates } from "@/lib/templateCards";
 import AgentConfirmDialog from "./components/AgentConfirmDialog.vue";
 import AgentSetupDialog from "./components/AgentSetupDialog.vue";
 import TemplateCard from "./components/TemplateCard.vue";
 import TemplateShareDialog from "./components/TemplateShareDialog.vue";
 
 const router = useRouter();
-const FILTERS = [
-	{ label: "All", value: "all" },
-	{ label: "Ready-made", value: "ready" },
-	{ label: "Your company", value: "company" },
-];
 const filter = ref("all");
 const query = ref("");
 const templates = ref([]);
@@ -178,6 +173,7 @@ const renameError = ref("");
 const renameTarget = ref(null);
 const newName = ref("");
 
+const buttons = computed(() => filterButtons(templates.value));
 const shown = computed(() => filterTemplates(templates.value, filter.value, query.value));
 
 async function load() {

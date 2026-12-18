@@ -22,12 +22,37 @@ export function metaLine(t) {
 	return parts.join(" · ");
 }
 
-// filter: "all" | "ready" | "company" (everything that is not ready-made: yours and shared with you)
+// The ERPNext modules, in the order their pills show.
+export const MODULES = [
+	"Accounts",
+	"Selling",
+	"Buying",
+	"Stock",
+	"Manufacturing",
+	"Projects",
+	"CRM",
+	"Support",
+	"HR",
+	"Assets",
+];
+
+// The pills: All, Your templates (made in this company: yours and shared with you), then one pill
+// per module that has at least one template.
+export function filterButtons(list) {
+	const have = new Set(list.map((t) => t.module).filter(Boolean));
+	return [
+		{ label: "All", value: "all" },
+		{ label: "Your templates", value: "mine" },
+		...MODULES.filter((m) => have.has(m)).map((m) => ({ label: m, value: m })),
+	];
+}
+
+// filter: "all" | "mine" (everything that is not ready-made) | a module name
 export function filterTemplates(list, filter, query) {
 	const q = (query || "").trim().toLowerCase();
 	return list.filter((t) => {
-		if (filter === "ready" && !isReadyMade(t)) return false;
-		if (filter === "company" && isReadyMade(t)) return false;
+		if (filter === "mine" && isReadyMade(t)) return false;
+		if (filter !== "all" && filter !== "mine" && t.module !== filter) return false;
 		return !q || `${t.template_name} ${t.summary || ""}`.toLowerCase().includes(q);
 	});
 }

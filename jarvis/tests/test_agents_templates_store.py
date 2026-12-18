@@ -1321,6 +1321,7 @@ class TestApi(TemplateCase):
 		"may_remove",
 		"counts",
 		"avatar",
+		"module",
 	}
 
 	def test_list_and_get_shapes(self):

@@ -22,8 +22,8 @@ describe("templateCards", () => {
 			t({ template_name: "Chase", origin: "Aerele" }),
 			t({ template_name: "Mine", summary: "weekly chase" }),
 		];
-		expect(filterTemplates(list, "ready", "").map((x) => x.template_name)).toEqual(["Chase"]);
-		expect(filterTemplates(list, "company", "").map((x) => x.template_name)).toEqual(["Mine"]);
+		expect(filterTemplates(list, "mine", "").map((x) => x.template_name)).toEqual(["Mine"]);
+		expect(filterTemplates([{ ...list[0], module: "Stock" }, list[1]], "Stock", "")).toHaveLength(1);
 		expect(filterTemplates(list, "all", "CHASE")).toHaveLength(2);
 	});
 });

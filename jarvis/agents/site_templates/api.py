@@ -16,7 +16,7 @@ from frappe import _
 from frappe.utils import cint, get_fullname
 
 from jarvis.agents import access as agent_access
-from jarvis.agents.site_templates import reach, sharing, shipped, store, strip
+from jarvis.agents.site_templates import modules, reach, sharing, shipped, store, strip
 from jarvis.chat import user_agents
 from jarvis.permissions import has_jarvis_admin_access, refuse_in_tool_dispatch, require_jarvis_user
 
@@ -60,12 +60,13 @@ def list_templates() -> dict:
 		return _ok([])
 	user = frappe.session.user
 	own = frappe.get_list(TEMPLATE, filters={"owner": user}, fields=_CARD_FIELDS, order_by="creation asc")
-	cards = [_card(row, mine=True) for row in own]
+	by_module = modules.shipped_modules()
+	cards = [_card(row, mine=True, shipped_map=by_module) for row in own]
 	if agent_access.person_ok(user):
 		# The query finds candidates; ``row_allows``, the rule ``get_template`` uses, decides
 		# each one, so the list and the open never disagree (F1).
 		cards += [
-			_card(row, mine=False)
+			_card(row, mine=False, shipped_map=by_module)
 			for row in sharing.shared_rows(user, _CARD_FIELDS)
 			if sharing.row_allows(row, user)
 		]
@@ -179,8 +180,10 @@ def export_template(name: str) -> dict:
 # --------------------------------------------------------------------------- #
 # shapes
 # --------------------------------------------------------------------------- #
-def _card(row, *, mine: bool) -> dict:
+def _card(row, *, mine: bool, shipped_map: dict | None = None) -> dict:
 	snapshot = _json(row.snapshot_json, {})
+	if shipped_map is None:
+		shipped_map = modules.shipped_modules()
 	may_remove = has_jarvis_admin_access(frappe.session.user)
 	return {
 		"name": row.name,
@@ -193,6 +196,8 @@ def _card(row, *, mine: bool) -> dict:
 		"made_count": cint(row.made_count),
 		"framework_version": row.framework_version,
 		"mine": mine,
+		# The ERPNext module for the Templates page pills ("" = none: shows under All only).
+		"module": modules.module_of(row.template_id, snapshot, shipped_map),
 		# Wave 33 A: the owner's e-mail only to the owner and to a person who may take a template
 		# down (a Jarvis admin); everyone else reads the display name (``by``) only.
 		"owner": row.owner if mine or may_remove else "",

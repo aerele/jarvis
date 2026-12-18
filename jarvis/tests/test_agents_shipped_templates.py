@@ -227,6 +227,29 @@ class TestSync(ShippedCase):
 		self.assertEqual(self.skipped_titles(log), [shipped.SKIPPED] * 3)
 		self.assertEqual(frappe.db.count(TEMPLATE, {"origin": "Aerele"}), 0)
 
+	def test_an_optional_module_is_imported_and_served_but_a_wrong_one_is_skipped(self):
+		from jarvis.agents.site_templates import modules
+
+		_doc, data = self.exported()
+		sealed = data["checksum"]
+		self.write({**data, "module": "Stock"})
+		with patch("frappe.log_error") as log:
+			counts = shipped.sync_shipped()
+		self.assertEqual((counts["imported"], counts["skipped"]), (1, 0))
+		# the module is outside the snapshot: the checksum is the same
+		self.assertEqual(self.row(data["template_id"]).checksum, sealed)
+		self.assertEqual(modules.shipped_modules(), {data["template_id"]: "Stock"})
+		self.write({**data, "module": "Spaceships"})
+		with patch("frappe.log_error"):
+			self.assertEqual(shipped.sync_shipped()["skipped"], 1)
+
+	def test_a_company_template_takes_the_module_of_its_first_stack(self):
+		from jarvis.agents.site_templates import modules
+
+		self.assertEqual(modules.of_stacks([{"id": "aerele.receivables"}, {"id": "aerele.stock"}]), "Accounts")
+		self.assertEqual(modules.of_stacks([{"id": "site.mine"}]), "")
+		self.assertEqual(modules.of_stacks(None), "")
+
 	def test_a_snapshot_with_a_key_the_form_does_not_allow_is_skipped(self):
 		_doc, data = self.exported()
 		data["snapshot"]["agent"]["telegram_bot_token"] = "x"
