@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const api = vi.hoisted(() => ({ listAgents: vi.fn(), getAgentLimits: vi.fn() }));
+const api = vi.hoisted(() => ({
+	listAgents: vi.fn(),
+	getAgentLimits: vi.fn(),
+	listTemplates: vi.fn(async () => []),
+}));
 const ua = vi.hoisted(() => ({ startUserAgentChat: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("@/api/userAgents", () => ua);
@@ -27,10 +31,19 @@ vi.mock("./components/AgentPanel.vue", () => ({
 
 vi.mock("./components/AgentSetupDialog.vue", () => ({
 	default: {
-		props: ["modelValue", "door", "job"],
+		props: ["modelValue", "door", "job", "template"],
 		emits: ["created"],
 		template:
-			"<div v-if='modelValue' class='create setup' :data-door='door' :data-job='job'><button class='made' @click=\"$emit('created', 'UA-9')\" /></div>",
+			"<div v-if='modelValue' class='create setup' :data-door='door' :data-job='job' :data-template='template && template.id'><button class='made' @click=\"$emit('created', 'UA-9')\" /></div>",
+	},
+}));
+
+vi.mock("./components/TemplateCard.vue", () => ({
+	default: {
+		props: ["template"],
+		emits: ["open", "use"],
+		template:
+			"<div class='tcard'><button class='open' @click=\"$emit('open', template)\" /><button class='use' @click=\"$emit('use', template)\" /></div>",
 	},
 }));
 
@@ -73,6 +86,8 @@ beforeEach(() => {
 	screen.leaveAgentsScreen.mockReset();
 	for (const m of [api.listAgents, api.getAgentLimits, ua.startUserAgentChat]) m.mockReset();
 	api.getAgentLimits.mockResolvedValue(limits());
+	api.listTemplates.mockReset();
+	api.listTemplates.mockResolvedValue([]);
 	router.push.mockReset();
 	router.replace.mockReset();
 	route.hash = "";
@@ -164,19 +179,30 @@ describe("AgentsHome states", () => {
 		expect(w.find("[data-label='New agent']").attributes("disabled")).toBeDefined();
 		expect(w.find("[data-limit]").text()).toContain("5");
 		expect(w.find("[data-starter]").exists()).toBe(false);
-		expect(w.text()).not.toContain("Or start from a job");
+		expect(w.text()).not.toContain("Start from a template");
 	});
 
-	it("empty page: three starter cards; a click opens the dialog with that job", async () => {
+	it("empty page: the top 3 real templates; Use opens New agent with that template picked", async () => {
 		api.listAgents.mockResolvedValue([]);
+		const tpl = (n) => ({ name: `T${n}`, template_id: `tid-${n}`, template_name: `Template ${n}` });
+		api.listTemplates.mockResolvedValue([tpl(1), tpl(2), tpl(3), tpl(4)]);
 		const w = await mountHome();
-		expect(w.text()).toContain("An agent does one job for you, every day.");
-		expect(w.text()).toContain("Or start from a job");
-		expect(w.findAll("[data-starter]")).toHaveLength(3);
-		expect(w.text()).toContain("Tells you when an item runs low, and how much to reorder.");
+		expect(w.text()).toContain("Start from a template");
+		expect(w.findAll(".tcard")).toHaveLength(3);
 		expect(w.find(".create").exists()).toBe(false);
-		await w.find("[data-starter='Watch stock levels']").trigger("click");
-		expect(w.find(".create").attributes("data-job")).toMatch(/stock levels/i);
+		await w.findAll(".tcard .use")[1].trigger("click");
+		expect(w.find(".create").attributes("data-template")).toBe("tid-2");
+		expect(w.find(".create").attributes("data-job") || "").toBe("");
+		await w.find("[data-browse-templates]").trigger("click");
+		expect(router.push).toHaveBeenCalledWith({ name: "AgentsTemplates" });
+	});
+
+	it("empty page: no templates (or a failed read) hides the template row", async () => {
+		api.listAgents.mockResolvedValue([]);
+		api.listTemplates.mockRejectedValue(new Error("x"));
+		const w = await mountHome();
+		expect(w.find(".tcard").exists()).toBe(false);
+		expect(w.text()).not.toContain("Start from a template");
 	});
 
 	it("empty page: the New agent button opens the dialog with no job", async () => {

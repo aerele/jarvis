@@ -1,6 +1,6 @@
 <template>
 	<SettingsPane
-		title="Marketplace"
+		title="Add-ons"
 		:description="`Give ${brand.agentName} access to apps like GitHub, Linear or Stripe, or add stacks to your agents.`"
 	>
 		<template v-if="loaded" #actions>
