@@ -3880,6 +3880,26 @@ def get_usage(conversation: str | None = None) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
+def get_usage_dashboard(
+	period: str = "30d",
+	agent_id: str | None = None,
+	scope: str = "me",
+) -> dict:
+	"""Usage analytics dashboard for the current user (or
+	workspace-wide when ``scope='workspace'`` and caller is Jarvis Admin /
+	System Manager). Owner-scoped by default."""
+	require_jarvis_access()
+	from jarvis.chat.usage_dashboard import build_usage_dashboard
+
+	return build_usage_dashboard(
+		user=frappe.session.user,
+		period=str(period or "30d").strip(),
+		agent_id=str(agent_id or "").strip() or None,
+		scope=str(scope or "me").strip(),
+	)
+
+
+@frappe.whitelist(methods=["POST"])
 def get_conversation_context(conversation: str) -> dict:
 	"""Context-window meter for one conversation (owner only). Bench snapshot
 	only; never calls the runtime."""

@@ -26,19 +26,41 @@ vi.hoisted(() => {
 vi.mock("frappe-ui", () => {
 	const passthrough = (name, tag) => ({
 		name,
-		props: ["label", "theme", "variant", "iconLeft", "loading", "disabled", "size"],
-		template: `<${tag} class="stub-${name.toLowerCase()}" :data-label="label">{{ label }}</${tag}>`,
+		props: ["label", "theme", "variant", "iconLeft", "icon", "loading", "disabled", "size"],
+		template: `<${tag} class="stub-${name.toLowerCase()}" :data-label="label">{{ label }}<slot /></${tag}>`,
 	});
 	return {
 		Badge: passthrough("Badge", "span"),
 		Button: passthrough("Button", "button"),
 		ErrorMessage: passthrough("ErrorMessage", "span"),
+		FeatherIcon: {
+			name: "FeatherIcon",
+			props: ["name"],
+			template: `<span class="stub-icon" :data-icon="name" />`,
+		},
+		TabButtons: {
+			name: "TabButtons",
+			props: ["buttons", "modelValue"],
+			emits: ["update:modelValue"],
+			template: `<div class="stub-tabbuttons"><button v-for="b in buttons" :key="b.value" type="button" :data-value="b.value" :aria-pressed="modelValue === b.value" @click="$emit('update:modelValue', b.value)">{{ b.label }}</button></div>`,
+		},
+		Select: {
+			name: "Select",
+			props: ["options", "modelValue", "size", "variant"],
+			emits: ["update:modelValue"],
+			template: `<select class="stub-select" :value="modelValue" @change="$emit('update:modelValue', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>`,
+		},
 	};
 });
 
-vi.mock("@/theme", () => ({
-	useJarvisTheme: () => ({ effectiveDark: { value: false } }),
-}));
+vi.mock("@/theme", async (importOriginal) => {
+	const actual = await importOriginal();
+	const { ref } = await import("vue");
+	return {
+		...actual,
+		useJarvisTheme: () => ({ effectiveDark: ref(false) }),
+	};
+});
 
 vi.mock("@/stores/shell", () => ({
 	useShellStore: () => ({ chatContext: null }),
@@ -60,6 +82,7 @@ vi.mock("@/charts/EChart.vue", () => ({
 
 const api = vi.hoisted(() => ({
 	getUsage: vi.fn(),
+	getUsageDashboard: vi.fn(),
 	getLlmConfig: vi.fn(),
 	getLlmUsage: vi.fn(),
 	getLlmSyncStatus: vi.fn(),
@@ -106,7 +129,9 @@ async function mountAs({ isSM = false, isAdmin = false } = {}) {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	localStorage.clear();
 	api.getUsage.mockResolvedValue(null);
+	api.getUsageDashboard.mockResolvedValue(null);
 	api.getLlmConfig.mockResolvedValue(meteringConfigResp());
 	api.getLlmUsage.mockResolvedValue(meteringUsageResp());
 	api.getLlmSyncStatus.mockResolvedValue(meteringSyncResp());
@@ -253,5 +278,191 @@ describe("UsagePane, token limit window", () => {
 		});
 		const w = await mountAs();
 		expect(w.text()).toContain("50k of 100k all time, 50%");
+	});
+});
+
+function sampleDashboardResp() {
+	return {
+		period: "30d",
+		scope: "me",
+		canWorkspaceScope: false,
+		availableAgents: [
+			{ id: "full", label: "Main Assistant" },
+			{ id: "role-accounts", label: "Accounts" },
+		],
+		subscriptionProviders: ["anthropic"],
+		startDate: "2026-12-15",
+		endDate: "2026-12-17",
+		timeZone: "UTC",
+		collectionStartedAt: "2026-12-15T08:00:00",
+		updatedAt: "2026-12-17T16:16:45",
+		totals: {
+			uncachedInput: 76070,
+			cachedInput: 80960000,
+			cacheCreation: 4440000,
+			output: 675770,
+			processedTokens: 86151840,
+			estimatedCostUsd: 27.71,
+			sessions: 45,
+			userMessages: 180,
+			assistantMessages: 180,
+			turns: 180,
+			missingUsageTurns: 0,
+			estimatedOutputTurns: 0,
+			unpricedRecords: 0,
+		},
+		daily: [
+			{
+				date: "2026-12-15",
+				uncachedInput: 10000,
+				cachedInput: 1000000,
+				cacheCreation: 40000,
+				output: 50000,
+				processedTokens: 1100000,
+				estimatedCostUsd: 1.5,
+				sessions: 5,
+				userMessages: 20,
+				assistantMessages: 20,
+				turns: 20,
+			},
+			{
+				date: "2026-12-16",
+				uncachedInput: 36070,
+				cachedInput: 49960000,
+				cacheCreation: 2400000,
+				output: 325770,
+				processedTokens: 52721840,
+				estimatedCostUsd: 15.21,
+				sessions: 25,
+				userMessages: 90,
+				assistantMessages: 90,
+				turns: 90,
+			},
+			{
+				date: "2026-12-17",
+				uncachedInput: 30000,
+				cachedInput: 30000000,
+				cacheCreation: 2000000,
+				output: 300000,
+				processedTokens: 32330000,
+				estimatedCostUsd: 11.0,
+				sessions: 15,
+				userMessages: 70,
+				assistantMessages: 70,
+				turns: 70,
+			},
+		],
+		providerDaily: [
+			{
+				date: "2026-12-15",
+				provider: "anthropic",
+				processedTokens: 1100000,
+				cachedInput: 1000000,
+				estimatedCostUsd: 1.5,
+			},
+			{
+				date: "2026-12-16",
+				provider: "anthropic",
+				processedTokens: 52721840,
+				cachedInput: 49960000,
+				estimatedCostUsd: 15.21,
+			},
+			{
+				date: "2026-12-17",
+				provider: "anthropic",
+				processedTokens: 32330000,
+				cachedInput: 30000000,
+				estimatedCostUsd: 11.0,
+			},
+		],
+		models: [
+			{
+				provider: "anthropic",
+				model: "claude-sonnet-4-5",
+				uncachedInput: 76070,
+				cachedInput: 80960000,
+				cacheCreation: 4440000,
+				output: 675770,
+				processedTokens: 86151840,
+				estimatedCostUsd: 27.71,
+				share: 1,
+			},
+		],
+		agents: [
+			{
+				agentId: "role-accounts",
+				agentName: "Accounts",
+				uncachedInput: 76070,
+				cachedInput: 80960000,
+				cacheCreation: 4440000,
+				output: 675770,
+				processedTokens: 86151840,
+				estimatedCostUsd: 27.71,
+				share: 1,
+			},
+		],
+	};
+}
+
+describe("UsagePane, usage analytics dashboard", () => {
+	it("renders savings band, hero cost, totals grid, and breakdown tabs", async () => {
+		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp());
+		const w = await mountAs();
+
+		expect(w.text()).toContain("Saved with your plans · 3 days");
+		expect(w.text()).toContain("US$25.71");
+		expect(w.text()).toContain("13.9×");
+		expect(w.text()).toContain("US$27.71");
+		expect(w.text()).toContain("45 sessions · API estimate · USD");
+		expect(w.text()).toContain("94.7% cache hit rate");
+		expect(w.text()).toContain("Tokens without cache reads");
+		expect(w.text()).toContain("5.19m");
+		expect(w.text()).toContain("Processed tokens with cache reads");
+		expect(w.text()).toContain("86.15m");
+		expect(w.text()).toContain("claude-sonnet-4-5");
+		expect(w.text()).toContain("About these estimates");
+	});
+
+	it("switches metric between Cost and Tokens and switches breakdown tabs", async () => {
+		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp());
+		const w = await mountAs();
+
+		// Switch metric to Tokens
+		const tokensTab = w
+			.findAll(".stub-tabbuttons button")
+			.find((b) => b.attributes("data-value") === "tokens");
+		await tokensTab.trigger("click");
+		expect(w.text()).toContain("45 sessions · known tokens");
+		expect(w.text()).toContain("Daily tokens");
+
+		// Click "View daily data" to switch breakdown to Day
+		const viewDaily = w.findAll(".stub-button").find((b) => b.text() === "View daily data");
+		await viewDaily.trigger("click");
+		expect(w.text()).toContain("2026-12-17");
+		expect(w.text()).toContain("Cost (USD)");
+
+		// Switch breakdown to Agent
+		const agentTab = w
+			.findAll(".stub-tabbuttons button")
+			.find((b) => b.attributes("data-value") === "agent");
+		await agentTab.trigger("click");
+		expect(w.text()).toContain("Accounts");
+	});
+
+	it("refetches dashboard when period changes", async () => {
+		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp());
+		const w = await mountAs();
+		expect(api.getUsageDashboard).toHaveBeenCalledTimes(1);
+
+		const periodSelect = w
+			.findAll("select.stub-select")
+			.find((s) => s.attributes("aria-label") === "Usage period");
+		await periodSelect.setValue("7d");
+		await flushPromises();
+		expect(api.getUsageDashboard).toHaveBeenLastCalledWith({
+			period: "7d",
+			agentId: "",
+			scope: "me",
+		});
 	});
 });

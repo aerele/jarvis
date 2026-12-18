@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { budgetGaugeOption, perModelBarSpec, formatUsd } from "./usageCharts.js";
+import {
+	budgetGaugeOption,
+	perModelBarSpec,
+	formatUsd,
+	usageTrendBarOption,
+} from "./usageCharts.js";
 import { buildOption } from "./chartTheme.js";
 
 test("gauge: null when no positive limit", () => {
@@ -103,4 +108,36 @@ test("formatUsd: negative (credit/refund) puts the sign before the $", () => {
 test("perModelBarSpec: cost metric renders when values are nonzero-but-negative (credits), not hidden", () => {
 	const rows = [{ model: "gpt-5.5", cost_usd: -0.5 }];
 	assert.notEqual(perModelBarSpec(rows, "cost"), null);
+});
+
+test("usageTrendBarOption: returns null when empty or all-zero", () => {
+	assert.equal(usageTrendBarOption({ rows: [], series: ["anthropic"] }), null);
+	assert.equal(
+		usageTrendBarOption({
+			rows: [{ date: "2026-12-16", anthropic: 0 }],
+			series: ["anthropic"],
+			metric: "cost",
+		}),
+		null
+	);
+});
+
+test("usageTrendBarOption: builds stacked bar option with rounded top segment", () => {
+	const opt = usageTrendBarOption({
+		rows: [
+			{ date: "2026-12-16", anthropic: 5, openai: 3 },
+			{ date: "2026-12-17", anthropic: 4, openai: 0 },
+		],
+		series: ["anthropic", "openai"],
+		metric: "cost",
+		bucket: "day",
+		seriesColor: (p) => (p === "anthropic" ? "#D97757" : "#10A37F"),
+	});
+	assert.ok(opt);
+	assert.equal(opt.series.length, 2);
+	// On 2026-12-16, openai (index 1) is the topmost non-zero segment
+	assert.deepEqual(opt.series[0].data[0].itemStyle.borderRadius, [0, 0, 0, 0]);
+	assert.deepEqual(opt.series[1].data[0].itemStyle.borderRadius, [4, 4, 0, 0]);
+	// On 2026-12-17, anthropic (index 0) is the topmost non-zero segment
+	assert.deepEqual(opt.series[0].data[1].itemStyle.borderRadius, [4, 4, 0, 0]);
 });
