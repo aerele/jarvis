@@ -239,10 +239,7 @@
 									data-signin-missing
 									class="mt-3 jv-split-row"
 								>
-									<p class="jv-copy">
-										Your sign-in did not allow some of this app's actions. Sign
-										in again to allow them.
-									</p>
+									<p class="jv-copy">{{ missingScopesCopy }}</p>
 									<Button
 										variant="subtle"
 										size="sm"
@@ -1453,6 +1450,16 @@ function applyOauthRowMeta(row) {
 
 // Set when this user's sign-in did not allow every action the app asks for.
 const signinMissingScopes = ref(false);
+// Fleet's app always offers its scopes. An own app offers only what its OAuth consent
+// screen lists, so signing in again helps only once the app is set up for them.
+const missingScopesCopy = computed(() => {
+	const base =
+		"Your sign-in did not allow some of this app's actions. Sign in again to allow them.";
+	if (signsInWithFleet.value) return base;
+	return canSetStaticClient.value
+		? `${base} If the sign-in page does not offer them, add them to your app's OAuth consent screen first.`
+		: `${base} If the sign-in page does not offer them, ask your admin to add them to the app.`;
+});
 function applyAccessMeta(row) {
 	signinMissingScopes.value = !!(row && row.signin_missing_scopes);
 }
