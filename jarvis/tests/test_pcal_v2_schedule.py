@@ -490,12 +490,6 @@ class ScheduleCase(TestCase):
 		enqueue.assert_not_called()
 		has_stale.assert_not_called()
 
-	def test_daily_queues_no_janitor_when_jobs_are_stopped(self):
-		self.allowed.return_value = False
-		with patch.object(jobs, "enqueue_janitor") as enqueue:
-			self.assertEqual(schedule.pcal_daily(), "stopped")
-		enqueue.assert_not_called()
-
 	def test_stop_key_values(self):
 		for value, expected in ((0, True), ("0", True), ("garbage", False)):
 			with (

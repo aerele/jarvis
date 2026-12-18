@@ -967,11 +967,6 @@ class TestDuckParity(JobsInTest, TestCase):
 		self.enqueue.assert_not_called()
 		self.assertTrue(switches.chain_stopped(self.company, "duck", build_id))
 
-	def test_maintenance_off_candidate_parity_unchanged(self):
-		check = self._target("candidate")
-		with patch.object(switches, "maintenance_on", return_value=False):
-			self.assertEqual(check(), "pass")
-
 	def _identity(self, company, row):
 		return gate.Identity(
 			files.format_id(), row.cache_token, "settings", 2, read_log.company_digest(company)

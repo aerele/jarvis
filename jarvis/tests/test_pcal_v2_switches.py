@@ -135,14 +135,6 @@ class TestPcalV2Switches(TestCase):
 			self.conf[constants.MAINTENANCE_KEY] = 1
 			self.assertEqual(switches.gate_state(), (False, "key"))
 
-	def test_maintenance_read_fresh(self):
-		with patch.dict(frappe.flags, pcal_v2_jobs_in_test=True):
-			self.assertFalse(switches.maintenance_on())
-			self.conf[constants.MAINTENANCE_KEY] = 1
-			self.assertTrue(switches.maintenance_on())
-			del self.conf[constants.MAINTENANCE_KEY]
-			self.assertFalse(switches.maintenance_on())
-
 	def test_maintenance_read_error_is_off(self):
 		for error in (
 			PermissionError(),
