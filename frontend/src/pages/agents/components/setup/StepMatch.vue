@@ -96,7 +96,7 @@
 			<Button
 				v-if="!atCap && more"
 				class="self-start"
-				variant="ghost"
+				variant="subtle"
 				label="Browse all templates"
 				data-browse-templates
 				@click="emit('browse')"
