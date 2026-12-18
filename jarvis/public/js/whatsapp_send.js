@@ -5,9 +5,19 @@
 const jarvis_whatsapp = {
 	// Exactly {{1}}, {{2}} ...: the same rule as mapping.slot_count on the server.
 	VARIABLE: /\{\{([0-9]+)\}\}/g,
-	// Errors the server raises before anything reaches WhatsApp. Any other error, one
-	// nobody planned for included, may follow a send, so Send is not offered again.
-	REFUSED_BEFORE_SEND: ["ValidationError", "PermissionError", "BadNumber"],
+	// Errors that mean nothing was sent: refused before sending, or refused by WhatsApp.
+	// Any other error, one nobody planned for included, may follow a send, so Send is not
+	// offered again.
+	REFUSED_BEFORE_SEND: [
+		"ValidationError",
+		"PermissionError",
+		"BadNumber",
+		"WhatsAppRefused",
+		"WhatsAppUnavailable",
+	],
+	// HTTP statuses where Frappe stopped the request before the method ran: sign-in,
+	// permission, not found, too big, locked by another transaction.
+	STOPPED_BEFORE_SEND: [401, 403, 404, 413, 508],
 
 	refresh(frm) {
 		if (!frappe.boot.jarvis_whatsapp_connected) return;
@@ -59,14 +69,7 @@ const jarvis_whatsapp = {
 			title: __("Send on WhatsApp"),
 			fields: [
 				{ fieldname: "history", fieldtype: "HTML" },
-				{
-					fieldname: "to",
-					fieldtype: "Data",
-					label: __("WhatsApp number"),
-					reqd: 1,
-					default: data.number,
-					description: __("With country code, for example +91 99999 00000"),
-				},
+				jarvis_whatsapp.number_field(data),
 				{
 					fieldname: "template",
 					fieldtype: "Select",
@@ -97,7 +100,9 @@ const jarvis_whatsapp = {
 			// A template without variables has nothing to fill, so the box is hidden.
 			const slots = jarvis_whatsapp.slots_of(t);
 			dialog.set_df_property("values", "hidden", slots ? 0 : 1);
-			dialog.set_df_property("values", "reqd", slots ? 1 : 0);
+			// Only a mapped template has values to require: an unmapped one gets send()'s
+			// "map this template" message, not Frappe's "mandatory fields" one.
+			dialog.set_df_property("values", "reqd", slots && t.ready ? 1 : 0);
 			dialog.set_value("values", (t.prefill || []).join("\n"));
 			dialog.set_df_property(
 				"values",
@@ -123,13 +128,57 @@ const jarvis_whatsapp = {
 		refill();
 	},
 
+	// Several Contacts of the customer have a number: offer them, and let the user type another.
+	number_field(data) {
+		const field = {
+			fieldname: "to",
+			fieldtype: "Data",
+			label: __("WhatsApp number"),
+			reqd: 1,
+			default: data.number,
+			description: __("With country code, for example +91 99999 00000"),
+		};
+		const choices = data.choices || [];
+		if (!choices.length) return field;
+		return {
+			...field,
+			fieldtype: "Autocomplete",
+			options: choices.map((c) => ({
+				value: c.number,
+				label: c.opt_in
+					? __("{0} ({1}, opted in)", [c.number, c.contact])
+					: __("{0} ({1})", [c.number, c.contact]),
+			})),
+			description: __("Several contacts have a number. Pick one, or type another."),
+		};
+	},
+
+	// The numbers whose opt-in the server will accept: the contact's mobile, or an
+	// opted-in choice. The server decides; this only hides the box when it plainly applies.
+	opted_numbers(data) {
+		const numbers = (data.choices || []).filter((c) => c.opt_in).map((c) => c.number);
+		if (data.opt_in && data.mobile) numbers.push(data.mobile);
+		return numbers.map((n) => jarvis_whatsapp.normalised(n, data.default_country_code));
+	},
+
+	// The same rule as numbers.to_whatsapp_number on the server, so "099999 00000" and
+	// "+91 99999 00000" are one number on a site whose default code is 91.
+	normalised(value, country_code) {
+		const text = String(value || "").trim();
+		const digits = text.replace(/[^0-9]/g, "");
+		if (text.startsWith("+")) return digits;
+		if (digits.startsWith("00")) return digits.slice(2);
+		if (country_code && digits) return country_code + digits.replace(/^0+/, "");
+		return digits;
+	},
+
 	check_opt_in(dialog, data) {
-		const digits = (v) => String(v || "").replace(/[^0-9]/g, "");
-		const own = digits(data.mobile);
-		const covered = data.opt_in && own && digits(dialog.get_value("to")) === own;
+		const opted = jarvis_whatsapp.opted_numbers(data);
+		const to = jarvis_whatsapp.normalised(dialog.get_value("to"), data.default_country_code);
+		const covered = Boolean(to) && opted.includes(to);
 		let label = __("No contact on this document has opted in to WhatsApp. Send anyway.");
-		if (data.opt_in) {
-			label = __("This number is not the contact's opted-in mobile. Send anyway.");
+		if (opted.length) {
+			label = __("This number is not an opted-in contact's mobile. Send anyway.");
 		} else if (data.contact) {
 			label = __("This contact has not opted in to WhatsApp. Send anyway.");
 		}
@@ -157,6 +206,10 @@ const jarvis_whatsapp = {
 
 	send(frm, data, dialog, values) {
 		const t = data.templates.find((x) => `${x.name}:${x.language}` === values.template);
+		if (!t) {
+			frappe.msgprint(__("Pick an approved template."));
+			return;
+		}
 		const slots = jarvis_whatsapp.slots_of(t);
 		if (slots && !t.ready) {
 			frappe.msgprint(
@@ -166,33 +219,54 @@ const jarvis_whatsapp = {
 		}
 		const lines = t.prefill || [];
 		dialog.disable_primary_action();
-		frappe.call({
-			method: "jarvis.whatsapp.api.send_document",
-			args: {
-				doctype: frm.doctype,
-				name: frm.doc.name,
-				template: t.name,
-				language: t.language,
-				params: JSON.stringify(lines),
-				to: values.to,
-				opt_in_confirmed: values.opt_in ? 1 : 0,
-			},
-			callback: () => {
-				dialog.hide();
-				frappe.show_alert({ message: __("Sent to WhatsApp"), indicator: "green" });
-				frm.reload_doc();
-			},
-			error: (r) => {
-				// Only a refusal before sending (wrong values, no opt-in) may be fixed and sent
-				// again. Anything else may have gone out, and Send would then message twice.
-				if (r && jarvis_whatsapp.REFUSED_BEFORE_SEND.includes(r.exc_type)) {
-					dialog.enable_primary_action();
-					return;
-				}
-				dialog.hide();
-				frm.reload_doc();
-			},
-		});
+		frappe
+			.call({
+				method: "jarvis.whatsapp.api.send_document",
+				args: {
+					doctype: frm.doctype,
+					name: frm.doc.name,
+					template: t.name,
+					language: t.language,
+					params: JSON.stringify(lines),
+					to: values.to,
+					opt_in_confirmed: values.opt_in ? 1 : 0,
+				},
+				callback: () => {
+					dialog.hide();
+					frappe.show_alert({ message: __("Sent to WhatsApp"), indicator: "green" });
+					frm.reload_doc();
+				},
+			})
+			.fail((xhr) => jarvis_whatsapp.after_failure(frm, dialog, xhr));
+	},
+
+	// Frappe calls `error` with nothing for a 403, 404 or 5xx, so the status decides here.
+	// A refusal (wrong values, no opt-in, WhatsApp said no) or a request Frappe stopped
+	// (sign-in, permission, not found, too big, locked) sent nothing: fix it and send
+	// again. Anything else may have gone out, and Send would then message twice.
+	after_failure(frm, dialog, xhr) {
+		const exc_type = (xhr && xhr.responseJSON && xhr.responseJSON.exc_type) || "";
+		const status = (xhr && xhr.status) || 0;
+		if (
+			jarvis_whatsapp.REFUSED_BEFORE_SEND.includes(exc_type) ||
+			jarvis_whatsapp.STOPPED_BEFORE_SEND.includes(status)
+		) {
+			dialog.enable_primary_action();
+			return;
+		}
+		dialog.hide();
+		frm.reload_doc();
+		// A known error has already said what happened. No answer, or a server error,
+		// says nothing, and the message may have gone out.
+		if (!exc_type || status >= 500) {
+			frappe.msgprint({
+				title: __("WhatsApp send not confirmed"),
+				indicator: "orange",
+				message: __(
+					"Jarvis did not answer, so the message may have been sent. Check its status in Jarvis WhatsApp Message before you send it again."
+				),
+			});
+		}
 	},
 };
 
