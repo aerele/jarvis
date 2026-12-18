@@ -71,13 +71,19 @@ def subscribe(subscription, notify_done=1, notify_decision=1, user_agent: str = 
 		"failures": 0,
 	}
 	name = endpoint_hash(endpoint)
-	if frappe.db.exists(DOCTYPE, name):
-		doc = frappe.get_doc(DOCTYPE, name)
-		doc.update(values)
-		doc.save(ignore_permissions=True)
-	else:
-		doc = frappe.get_doc({"doctype": DOCTYPE, "endpoint_hash": name, **values})
-		doc.insert(ignore_permissions=True)
+	if not frappe.db.exists(DOCTYPE, name):
+		try:
+			frappe.get_doc({"doctype": DOCTYPE, "endpoint_hash": name, **values}).insert(
+				ignore_permissions=True
+			)
+			return {"ok": True}
+		except frappe.DuplicateEntryError:
+			# App start and a Settings switch raced on the same browser: the other call
+			# made the row, so update it like any later call would.
+			pass
+	doc = frappe.get_doc(DOCTYPE, name)
+	doc.update(values)
+	doc.save(ignore_permissions=True)
 	return {"ok": True}
 
 
@@ -89,6 +95,23 @@ def unsubscribe(endpoint: str) -> dict:
 	if frappe.db.get_value(DOCTYPE, name, "user") == user:
 		frappe.delete_doc(DOCTYPE, name, ignore_permissions=True, force=True)
 	return {"ok": True}
+
+
+def forget_user(user: str) -> int:
+	"""Delete every push subscription of ``user``: "sign out everywhere" and a deleted
+	user. Returns how many rows went. A row is not tied to one paired device (the phone
+	app signs in with a session), so only the all-devices sign-out can clear them."""
+	if not user or not isinstance(user, str):
+		raise ValueError("forget_user needs a user")
+	names = frappe.get_all(DOCTYPE, filters={"user": user}, pluck="name")
+	for name in names:
+		frappe.delete_doc(DOCTYPE, name, ignore_permissions=True, force=True)
+	return len(names)
+
+
+def on_user_trash(doc, method=None) -> None:
+	"""User ``on_trash``: the rows link to the User, so they would block the delete."""
+	forget_user(doc.name)
 
 
 def queue_push(user: str, payload: dict) -> None:
@@ -144,14 +167,17 @@ def _send_one(row, message: dict) -> None:
 			ttl=TTL_SECONDS,
 			timeout=10,
 		)
-	except WebPushException as e:
+	except Exception as e:
+		# pywebpush wraps only an HTTP error status. A timeout or a refused connection is
+		# a requests error: count it the same way, or one dead browser would stop the
+		# loop and the user's other browsers would get nothing.
 		status = getattr(getattr(e, "response", None), "status_code", None)
 		failures = (row.failures or 0) + 1
-		if status in (404, 410) or failures >= MAX_FAILURES:
+		if (isinstance(e, WebPushException) and status in (404, 410)) or failures >= MAX_FAILURES:
 			frappe.delete_doc(DOCTYPE, row.name, ignore_permissions=True, force=True)
 		else:
 			frappe.db.set_value(DOCTYPE, row.name, "failures", failures, update_modified=False)
-			frappe.log_error(title="Push send failed", message=f"HTTP {status}: {e}")
+			frappe.log_error(title="Push send failed", message=f"HTTP {status}: {e!r}")
 		return
 	frappe.db.set_value(
 		DOCTYPE, row.name, {"last_sent": now_datetime(), "failures": 0}, update_modified=False
