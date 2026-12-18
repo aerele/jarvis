@@ -1081,6 +1081,26 @@ def set_access(user: str, name: str, visibility: str, access: list):
 	return doc
 
 
+def rename(user: str, name: str, template_name: str):
+	"""The owner gives their template a new name (a shipped one is read only). The snapshot, the
+	checksum and the version stay as they are: only the name changes, after the same tidy and the
+	same portable check a save runs on it."""
+	doc = owned_doc(name, user)
+	if doc.origin != ORIGIN_SITE:
+		not_found()
+	doc.template_name = template_name
+	tidy(doc)
+	found = findings(read_snapshot(name), doc.template_name, doc.summary)
+	if found:
+		frappe.throw(
+			_("Fix the name first ({0} to fix). First: {1}").format(len(found), escape_html(found[0]["message"]))
+		)
+	doc.flags.from_template_store = True
+	with plain_conflicts():
+		doc.save(ignore_permissions=True)
+	return doc
+
+
 def delete(user: str, name: str) -> None:
 	"""Delete the owner's template for good (F7): no ``Deleted Document`` copy, and no
 	``Version`` rows exist (``track_changes`` is off). Agents made from it are not touched."""

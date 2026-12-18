@@ -56,8 +56,11 @@ beforeEach(() => {
 });
 
 describe("StackDirectory", () => {
-	it("shows the Aerele stacks first and the company stacks on the other tab", async () => {
+	it("shows the ready-made stacks first and the company stacks on the other tab, never saying Aerele", async () => {
 		const w = await open();
+		expect(w.text()).not.toContain("Aerele");
+		expect(w.find('[data-tab="aerele"]').text()).toBe("Ready-made");
+		expect(w.find('[data-stack-card="aerele.sales"] .badge').text()).toBe("Ready-made");
 		expect(w.find('[data-stack-card="aerele.sales"]').exists()).toBe(true);
 		expect(w.find('[data-stack-card="STK-9"]').exists()).toBe(false);
 		await w.find('[data-tab="company"]').trigger("click");

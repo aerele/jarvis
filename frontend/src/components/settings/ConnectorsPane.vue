@@ -4,6 +4,8 @@
 		:description="`Give ${brand.agentName} access to apps like GitHub, Linear or Stripe, or add stacks to your agents.`"
 	>
 		<template v-if="loaded" #actions>
+			<!-- Templates are their own page: the window closes and the page opens -->
+			<Button variant="ghost" label="Templates" data-templates-link @click="goTemplates" />
 			<TabButtons
 				:buttons="tabButtons"
 				:model-value="activeTab"
@@ -281,6 +283,10 @@ const marketButtons = [
 	{ label: "Apps", value: "apps" },
 	{ label: "Stacks", value: "stacks" },
 ];
+function goTemplates() {
+	store.settingsOpen = false;
+	router.push({ name: "AgentsTemplates" });
+}
 function goAgents() {
 	store.settingsOpen = false;
 	router.push("/agents");

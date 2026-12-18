@@ -44,6 +44,7 @@ import {
 	refuseAgentStart,
 	rememberAgent,
 } from "@/lib/agentThread";
+import { useShellStore } from "@/stores/shell";
 import AgentsHome from "./AgentsHome.vue";
 
 const agent = (name) => ({
@@ -209,11 +210,14 @@ describe("AgentsHome states", () => {
 		expect(w.text()).toContain("Make your first agent");
 	});
 
-	it("keeps the marketplace reachable from the header", async () => {
+	it("opens the one Marketplace window from the header, not the old page", async () => {
 		api.listAgents.mockResolvedValue([]);
+		const shell = useShellStore();
+		shell.openSettings = vi.fn();
 		const w = await mountHome();
 		await w.find("[data-label='Marketplace']").trigger("click");
-		expect(router.push).toHaveBeenCalledWith({ name: "AgentsMarketplace" });
+		expect(shell.openSettings).toHaveBeenCalledWith("connectors");
+		expect(router.push).not.toHaveBeenCalledWith({ name: "AgentsMarketplace" });
 	});
 
 	it("forwards the old marketplace hashes", async () => {

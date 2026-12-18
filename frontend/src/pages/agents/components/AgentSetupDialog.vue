@@ -108,6 +108,7 @@
 							:chosen="!!(picked || addTo || setup.template)"
 							@choose="onChoose"
 							@choose-agent="onChooseAgent"
+							@browse="browseTemplates"
 							@save="onMatchSave"
 						/>
 						<StepQuestions
@@ -188,6 +189,7 @@ import { signIn } from "@/components/settings/oauthSignin";
 // every call returns the setup view and the dialog shows what it says. Progress is saved per step,
 // so closing and coming back resumes. Create asks the server, which runs the gate again.
 import { computed, nextTick, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import { Button, Dialog, ErrorMessage, LoadingIndicator } from "frappe-ui";
 import * as api from "@/api/agentCreation";
 import { getAgentLimits } from "@/api/agentsFramework";
@@ -219,9 +221,13 @@ const props = defineProps({
 	job: { type: String, default: "" },
 	// change the rules of one of her agents: {name, agent_name}. Only Name and rules, then the check.
 	editAgent: { type: Object, default: null },
+	// a template picked on the Templates page: {id, name}. The dialog opens on Start from with it
+	// chosen and its questions at their defaults.
+	template: { type: Object, default: null },
 });
 const emit = defineEmits(["update:modelValue", "created", "edited"]);
 const editing = computed(() => !!props.editAgent);
+const router = useRouter();
 
 const HOLD_MS = 600; // the grown face stays at least this long
 const TEAL = AVATAR_COLORS.find((c) => c.label === "Teal").value; // the default face colour
@@ -370,9 +376,30 @@ async function open() {
 			if (scanIsStale((setup.value.profile || {}).looked_up_at)) await act(api.readYou);
 		} else await enter(1);
 		await restoreAddTo();
+		if (props.template) {
+			unfinished.value = false; // she chose a template: the older setup carries on under it
+			await startFromTemplate(props.template);
+		}
 	} catch (e) {
 		fail(e);
 	}
+}
+
+// "Use" on the Templates page: the setup opens on Start from with this template picked (its
+// questions then show at their defaults).
+async function startFromTemplate(t) {
+	if (!(await loadOffers())) return;
+	const list = offers.value.templates || [];
+	if (!list.some((x) => x.template === t.id))
+		offers.value = { ...offers.value, templates: [{ template: t.id, title: t.name }, ...list] };
+	await onChoose(t.id);
+	cur.value = 4;
+}
+
+// "Browse all templates": the dialog closes (it saves where she is) and the Templates page opens.
+async function browseTemplates() {
+	await onDialog(false);
+	router.push({ name: "AgentsTemplates" });
 }
 
 // A setup that was adding to one of her agents comes back doing so.
