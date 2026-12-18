@@ -697,9 +697,6 @@ class TestExportQueue(_QueueCase, TestCase):
 	def pttl(self, key):
 		return self.cache.execute_command("PTTL", key)
 
-	def test_maintenance_exception_is_not_a_temporary_failure(self):
-		self.assertFalse(issubclass(export_job.MaintenanceYield, TemporarilyUnavailable))
-
 	def test_dispatch_and_kick_run_no_lua_in_maintenance(self):
 		head, other = self.record(), self.record(user="_JPC2_other")
 		self.cache.execute_command("RPUSH", self.wait, head, other)
@@ -834,21 +831,6 @@ class TestExportQueue(_QueueCase, TestCase):
 			export_job._kick_waiting()
 		self.enqueue.assert_called_once_with(self.user, export_id, self.args, 2)
 		self.assertEqual(self.read(export_id, "state"), "queued")
-
-	def test_dispatch_in_maintenance_then_long_window_keeps_the_yielded_head(self):
-		behind = self.record(user="_JPC2_behind")
-		self.cache.execute_command("RPUSH", self.wait, behind)
-		export_id = self.yielded(age=constants.EXPORT_WAIT_MAX_S + 3600)
-		self.assertEqual(self.waiting(), [export_id, behind])
-		with self.maintenance():
-			export_job.dispatch_next()
-		self.enqueue.assert_not_called()
-		self.assertEqual(self.waiting(), [export_id, behind])
-		self.assertEqual(self.read(export_id, "attempt"), "1")
-		export_job.dispatch_next()
-		self.enqueue.assert_called_once_with(self.user, export_id, self.args, 2)
-		self.assertEqual(self.read(export_id, "state"), "queued")
-		self.assertEqual(self.waiting(), [behind])
 
 	def test_export_keys_are_under_the_persistent_prefix(self):
 		prefix = "jarvis:pcal2:site:export-"

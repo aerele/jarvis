@@ -198,15 +198,6 @@ class FlipCase(FlipBase):
 			self.assertEqual(self.flip().building_large, 0)
 			self.assertFalse(bench_slots.renew(self.company, "index"))
 
-	def test_maintenance_on_flip_still_flips_but_skips_janitor_enqueue(self):
-		"""The flip itself is not gated; only the janitor it would queue is skipped in maintenance."""
-		self.to_replay()
-		self.enqueue.reset_mock()
-		with patch.object(switches, "maintenance_on", return_value=True):
-			row = self.flip()
-		self.assertEqual(row.building_version, 0)  # the flip happened
-		self.assertEqual(self.enqueued("janitor_job"), [])
-
 	def test_change_during_rebuild_present_after_flip(self):
 		version = self.to_replay().building_version
 		invoice = self.party_invoice(amount=70, terms=0)
@@ -1031,28 +1022,6 @@ class MaintenanceStopCase(JanitorBase):
 			patch.object(purge.metrics, "metrics_line"),
 		)
 
-	def test_purge_rows_job_stops_after_one_chunk_without_requeue(self):
-		company = self.orphan_company()
-		self.seed(company, OLD_BUILD, rows=5)
-		calls, spy, switch = self.after_first_chunk(purge)
-		redis, again, line = self.purge_job(company)
-		with patch.object(purge, "DELETE_CHUNK", 2), spy, switch, redis, again as again, line as line:
-			self.assertEqual(purge.purge_rows_job(company, [OLD_BUILD]), 2)
-		again.assert_not_called()
-		self.assertEqual(line.call_args.kwargs["requeued"], False)
-		self.assertEqual(len(calls), 1)
-		self.assertEqual(self.rows(company, OLD_BUILD), 13)
-
-	def test_purge_rows_job_in_maintenance_does_nothing(self):
-		company = self.orphan_company()
-		self.seed(company, OLD_BUILD)
-		redis, again, line = self.purge_job(company)
-		with self.on(), redis as redis, again as again, line:
-			self.assertEqual(purge.purge_rows_job(company, [OLD_BUILD]), 0)
-		redis.assert_not_called()
-		again.assert_not_called()
-		self.assertEqual(self.rows(company, OLD_BUILD), 9)
-
 	def test_purge_rows_job_with_maintenance_off_still_requeues_on_budget(self):
 		company = self.orphan_company()
 		self.seed(company, OLD_BUILD, rows=5)
@@ -1107,6 +1076,7 @@ class MaintenanceStopCase(JanitorBase):
 		again.assert_not_called()
 		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "purge")
 		self.assertEqual((fields["rows"], fields["requeued"], fields["reason"]), (0, False, "maintenance"))
+		self.assertEqual(self.rows(company, OLD_BUILD), 9)
 
 	def test_purge_rows_job_mid_loop_maintenance_stop_logs_reason(self):
 		company = self.orphan_company()

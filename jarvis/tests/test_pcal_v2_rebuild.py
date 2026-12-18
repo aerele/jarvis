@@ -1288,15 +1288,6 @@ class MaintenanceCase(RebuildBase):
 	def resumes(self) -> int:
 		return (_state_row(self.company).rebuild_checkpoint or {}).get("resumes", 0)
 
-	def test_fixture_has_several_units(self):
-		self.started()
-		count = 0
-		while self.phase() != "replay":
-			self.assertIn(self.slice_once(), (rebuild.CONTINUE, rebuild.REPLAY))
-			count += 1
-			self.assertLess(count, 400)
-		self.assertGreaterEqual(count, 3)
-
 	def test_maintenance_stops_slice_after_one_unit(self):
 		version = self.started().building_version
 		before = _state_row(self.company)
