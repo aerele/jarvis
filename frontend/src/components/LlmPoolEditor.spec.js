@@ -1919,3 +1919,67 @@ describe("reordering the accounts of one subscription row (live finding 2026-11-
 		expect(w.vm.orderDirty).toBe(false);
 	});
 });
+
+describe("one idempotency key per Apply attempt", () => {
+	const twoAccounts = () =>
+		setPool([
+			subModel("gpt-5", 0, [account("SUB_a", "a@x.com"), account("SUB_b", "b@x.com")]),
+			keyModel("openai", "gpt-4o", 1),
+		]);
+	const keyOfCall = (n) => api.saveLlmPool.mock.calls[n][3];
+
+	it("sends a key with every Apply", async () => {
+		twoAccounts();
+		const w = await mountEditor();
+
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+
+		expect(keyOfCall(0)).toMatch(/^apply-/);
+	});
+
+	it("reuses the key when the answer was lost and the same Apply is retried", async () => {
+		twoAccounts();
+		api.saveLlmPool.mockRejectedValue(new Error("Failed to fetch"));
+		const w = await mountEditor();
+
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+
+		expect(api.saveLlmPool).toHaveBeenCalledTimes(2);
+		expect(keyOfCall(1)).toBe(keyOfCall(0));
+	});
+
+	it("mints a new key after the server answered with an error", async () => {
+		twoAccounts();
+		api.saveLlmPool.mockRejectedValue(
+			Object.assign(new Error("rejected"), { status: 417, messages: ["Could not apply."] })
+		);
+		const w = await mountEditor();
+
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+
+		expect(api.saveLlmPool).toHaveBeenCalledTimes(2);
+		expect(keyOfCall(1)).not.toBe(keyOfCall(0));
+	});
+
+	it("mints a new key after a successful Apply", async () => {
+		twoAccounts();
+		const w = await mountEditor();
+
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+		twoAccounts();
+		await w.vm.load?.();
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+
+		expect(api.saveLlmPool.mock.calls.length).toBeGreaterThanOrEqual(2);
+		expect(keyOfCall(1)).not.toBe(keyOfCall(0));
+	});
+});
