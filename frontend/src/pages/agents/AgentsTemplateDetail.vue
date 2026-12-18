@@ -51,7 +51,7 @@
 							<div v-for="q in questions" :key="q.key" data-question class="px-4 py-3">
 								<div class="text-base text-ink-gray-9">{{ q.text }}</div>
 								<div v-if="hasDefault(q)" class="text-p-sm text-ink-gray-7">
-									Default {{ q.default }}.
+									Default {{ shownDefault(q.default) }}.
 								</div>
 							</div>
 						</div>
@@ -139,6 +139,11 @@ const avatar = computed(() => ({
 	color: agent.value.avatar_color || DEFAULT_AVATAR_COLOR,
 }));
 const madeBy = computed(() => (view.value?.origin === "Aerele" ? "Jarvis team" : view.value?.by || ""));
+// A number default reads in Indian grouping, like draftFormat.money ("5,00,000").
+const shownDefault = (v) =>
+	v !== "" && v !== null && !Number.isNaN(Number(v)) && typeof v !== "boolean"
+		? Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 })
+		: v;
 const hasDefault = (q) => q.default !== undefined && q.default !== null && q.default !== "";
 // Plain lines from the tool set; no tool name is shown.
 const can = computed(() => canLines(view.value?.tool_groups, view.value?.apps));
