@@ -240,7 +240,9 @@ class TestSend(FrappeTestCase):
 		with (
 			patch.object(send, "check_access"),
 			patch.object(send.facts, "load", return_value=doc or _invoice()),
-			patch.object(send.facts, "contact_for", return_value=recipient or self.OPTED_IN),
+			patch.object(
+				send.facts, "contact_for", return_value=recipient or self.OPTED_IN
+			) as self.contact_for,
 			patch.object(send.frappe, "get_print", return_value=b"%PDF-1.4"),
 			patch(
 				"jarvis.whatsapp.send.client.send_template",
@@ -349,22 +351,20 @@ class TestSend(FrappeTestCase):
 		row = frappe.db.get_value(MESSAGE_DT, {"wamid": "wamid.OK"}, ["opt_in_override", "contact"])
 		self.assertEqual(row, (1, contact.name))
 
-	def test_an_opt_in_covers_only_the_contacts_own_number(self):
-		# The contact opted in on +91 99999 00000. The user types another number.
-		_, call = self._send(to="+91 88888 00000")
+	def test_opt_in_is_asked_of_the_number_messaged(self):
+		# The document's contact opted in, but the user typed a number another Contact holds.
+		# facts.contact_for matches the number (test_mapping); send must ask about this one.
+		other = {"contact": "", "number": "+91 88888 00000", "opt_in": False}
+		_, call = self._send(recipient=other, to="+91 88888 00000")
+		self.assertEqual(self.contact_for.call_args.args[1], "+91 88888 00000")
 		call.assert_not_called()
 		self.assertEqual(frappe.db.count(MESSAGE_DT), 0)
 		# Confirmed by the user: it goes, and the row says consent was overridden.
-		self._send(to="+91 88888 00000", opt_in_confirmed=True)
+		self._send(recipient=other, to="+91 88888 00000", opt_in_confirmed=True)
 		self.assertEqual(
 			frappe.db.get_value(MESSAGE_DT, {"wamid": "wamid.OK"}, ["to_number", "opt_in_override"]),
 			("918888800000", 1),
 		)
-
-	def test_an_opt_in_matches_the_same_number_however_it_is_written(self):
-		recipient = {**self.OPTED_IN, "mobile": "099999 00000"}  # local form, site default +91
-		self._send(recipient=recipient, to="+91 99999-00000")
-		self.assertEqual(frappe.db.get_value(MESSAGE_DT, {"wamid": "wamid.OK"}, "opt_in_override"), 0)
 
 	def test_an_opted_in_contact_sends_without_an_override(self):
 		self._send()
