@@ -62,6 +62,7 @@
 				:connected="isAdded(entry)"
 				:app-registered="isAppRegistered(entry)"
 				@connect="emit('add', entry.name)"
+				@open-settings="emit('open-settings', $event)"
 			/>
 		</div>
 	</div>
@@ -92,7 +93,7 @@ const props = defineProps({
 	// otherwise see "Added" for something they can't sign in to yet.
 	installedRows: { type: Array, default: () => [] },
 });
-const emit = defineEmits(["add", "add-custom"]);
+const emit = defineEmits(["add", "add-custom", "open-settings"]);
 
 const query = ref("");
 const activeCategory = ref("all");
