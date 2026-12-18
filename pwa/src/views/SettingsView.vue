@@ -55,7 +55,20 @@ function pick(m) {
 // permission at the moment the user opts in — asking on load is the behaviour
 // every browser now punishes, and a toggle that silently does nothing is worse
 // than no toggle.
+// One change at a time: two quick taps would each sync, and the first one's failure
+// would undo the second switch.
+const notifyBusy = ref(false);
 async function toggleNotify(key) {
+	if (notifyBusy.value) return;
+	notifyBusy.value = true;
+	try {
+		await applyNotify(key);
+	} finally {
+		notifyBusy.value = false;
+	}
+}
+
+async function applyNotify(key) {
 	notifyError.value = "";
 	const turningOn = !prefs[key];
 	if (turningOn && "Notification" in window && Notification.permission !== "granted") {
@@ -294,6 +307,8 @@ onMounted(async () => {
 						:class="{ 'is-on': prefs.notifyDone }"
 						role="switch"
 						:aria-checked="prefs.notifyDone"
+						aria-label="Notify when a task finishes"
+						:disabled="notifyBusy"
 						@click="toggleNotify('notifyDone')"
 					>
 						<span />
@@ -306,13 +321,15 @@ onMounted(async () => {
 						:class="{ 'is-on': prefs.notifyDecision }"
 						role="switch"
 						:aria-checked="prefs.notifyDecision"
+						aria-label="Notify when a change needs your decision"
+						:disabled="notifyBusy"
 						@click="toggleNotify('notifyDecision')"
 					>
 						<span />
 					</button>
 				</div>
 			</div>
-			<div v-if="notifyError" class="jv-err">{{ notifyError }}</div>
+			<div v-if="notifyError" class="jv-err" role="alert">{{ notifyError }}</div>
 			<p class="jv-hint">
 				{{ agentName }} notifies you even when the app is closed. A chat you're looking at
 				arrives quietly.
