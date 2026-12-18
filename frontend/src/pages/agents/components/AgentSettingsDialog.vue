@@ -838,7 +838,7 @@ const emit = defineEmits(["update:modelValue", "updated", "restart", "delete", "
 const DEFAULT_MODEL = { label: "Workspace default", value: "" };
 const TEAMMATE_MODES = [
 	{ label: "Only these", value: "Only these" },
-	{ label: "Any agent I can use", value: "Any agent I can use" },
+	{ label: "Any of my agents", value: "Any agent I can use" }, // stored value unchanged: only your own agents are asked
 	{ label: "None", value: "None" },
 ];
 const FIELDS = [
