@@ -31,7 +31,13 @@ export function applyBrandChrome() {
 				});
 		}
 		const m = document.querySelector('link[rel="manifest"]');
-		if (m) m.setAttribute("href", "/jarvis-mobile.webmanifest");
+		if (m) {
+			// Browsers fetch the manifest without cookies by default. Behind a gate that
+			// needs a cookie (ngrok's free-plan warning page) that fetch gets HTML back,
+			// the manifest fails to parse, and the app is not installable.
+			m.setAttribute("crossorigin", "use-credentials");
+			m.setAttribute("href", "/jarvis-mobile.webmanifest");
+		}
 	} catch (e) {
 		/* best-effort */
 	}

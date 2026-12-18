@@ -5,6 +5,7 @@ import Sheet from "../components/Sheet.vue";
 import * as api from "../api";
 import { EFFORT, effortOffered } from "../lib/effort";
 import { prefs, setPrefs } from "../lib/prefs";
+import { canVibrate, haptic } from "../lib/haptics";
 import { applyTheme, theme } from "../lib/theme";
 import { agentName } from "@/branding";
 import { holidayTouch } from "../holidayTouch";
@@ -70,6 +71,12 @@ async function toggleNotify(key) {
 }
 
 const notifySupported = "Notification" in window;
+
+const vibrateSupported = canVibrate();
+function toggleHaptics() {
+	setPrefs({ haptics: !prefs.haptics });
+	haptic("tap"); // turning it on answers with the feel it describes
+}
 
 // Personal "Show holiday touches" switch (the worn item and the greeting words). The
 // server row is the truth: the row stays disabled until it has answered, and the store
@@ -292,6 +299,25 @@ onMounted(async () => {
 			<p class="jv-hint">
 				{{ agentName }} only buzzes when this tab isn't the one you're looking at.
 			</p>
+		</template>
+
+		<template v-if="vibrateSupported">
+			<div class="jv-label">Feedback</div>
+			<div class="jv-card">
+				<div class="jv-row is-last">
+					<span>Vibrate on taps</span>
+					<button
+						class="jv-toggle"
+						:class="{ 'is-on': prefs.haptics }"
+						role="switch"
+						aria-label="Vibrate on taps"
+						:aria-checked="prefs.haptics"
+						@click="toggleHaptics"
+					>
+						<span />
+					</button>
+				</div>
+			</div>
 		</template>
 	</div>
 
