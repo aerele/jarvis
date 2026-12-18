@@ -22,7 +22,7 @@
 		>
 			<Select
 				v-if="canSeeMetering"
-				class="w-full sm:w-auto sm:min-w-[110px]"
+				class="w-full sm:w-auto sm:min-w-[110px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
 				size="sm"
 				variant="subtle"
 				:options="scopeOptions"
@@ -31,7 +31,7 @@
 			/>
 			<Select
 				v-if="agentOptions.length > 1"
-				class="w-full sm:w-auto sm:min-w-[130px]"
+				class="w-full sm:w-auto sm:min-w-[130px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
 				size="sm"
 				variant="subtle"
 				:options="agentOptions"
@@ -40,7 +40,7 @@
 			/>
 			<TabButtons v-model="metric" class="sm:ml-auto" :buttons="USAGE_METRICS" />
 			<Select
-				class="w-full sm:w-auto sm:min-w-[125px]"
+				class="w-full sm:w-auto sm:min-w-[125px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
 				size="sm"
 				variant="subtle"
 				:options="USAGE_PERIODS"

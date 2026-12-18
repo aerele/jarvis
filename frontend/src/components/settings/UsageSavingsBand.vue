@@ -77,7 +77,7 @@
 								{{ usageProviderName(single.provider) }}
 							</span>
 							<Select
-								class="w-auto min-w-[190px]"
+								class="w-auto min-w-[190px] max-w-full [&>.grid]:grid-cols-[minmax(0,1fr)]"
 								size="sm"
 								variant="outline"
 								:options="planOptions(single.provider)"
@@ -209,13 +209,13 @@
 				>
 					<div class="flex items-center justify-between gap-2">
 						<span
-							class="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-gray-9"
+							class="inline-flex items-center gap-1.5 truncate text-sm font-semibold text-ink-gray-9"
 						>
 							<ProviderLogo :provider="logoKey(row.provider)" :size="15" />
 							{{ usageProviderName(row.provider) }}
 						</span>
 						<span
-							class="text-sm font-semibold tabular-nums"
+							class="shrink-0 whitespace-nowrap text-sm font-semibold tabular-nums"
 							:class="
 								row.savedUsd !== null && row.savedUsd > 0
 									? 'text-ink-green-3'
@@ -230,6 +230,7 @@
 						</span>
 					</div>
 					<Select
+						class="w-full [&>.grid]:grid-cols-[minmax(0,1fr)]"
 						size="sm"
 						variant="subtle"
 						:options="planOptions(row.provider)"
