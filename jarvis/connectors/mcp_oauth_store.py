@@ -283,6 +283,8 @@ def granted_scopes(connectors: list[str], user: str) -> dict[str, str]:
 
 	if not connectors:
 		return {}
+	# System read: the token DocType grants the Jarvis User role nothing. Safe because
+	# the names are built from ``user``, so only that user's own sign-ins are read.
 	rows = frappe.get_all(
 		TOKEN_DT,
 		filters={"name": ["in", [token_name(c, user) for c in connectors]]},
@@ -536,6 +538,8 @@ def forget_fleet_connection(connection: str) -> None:
 
 	if not connection:
 		return  # an empty name would match every sign-in this site holds itself
+	# System read across users: a Fleet connection belongs to one user's sign-in, and
+	# Fleet said it is gone, so every row holding it must go, whoever is signed in here.
 	for name in frappe.get_all(TOKEN_DT, filters={"fleet_connection": connection}, pluck="name"):
 		frappe.delete_doc(TOKEN_DT, name, ignore_permissions=True, force=True, delete_permanently=True)
 
