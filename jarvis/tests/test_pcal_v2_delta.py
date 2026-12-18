@@ -44,6 +44,7 @@ from jarvis.payment_calendar.open_index.constants import (
 	OVERLAP,
 )
 from jarvis.payment_calendar.open_index.lock import WriterBusy, writer_lock
+from jarvis.payment_calendar.v2 import switches
 from jarvis.tests import payment_calendar_acceptance_support as acceptance
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
@@ -1111,3 +1112,133 @@ def _join(pid: int, read_fd: int) -> dict:
 	if status != 0 or not data:
 		raise RuntimeError(f"the child failed (wait status {status})")
 	return json.loads(data)
+
+
+class TestMaintenance(DeltaBase):
+	"""Maintenance mode is a spent budget: a run ends after its commit and a plain run queues nothing."""
+
+	def run_in_maintenance(self, **kwargs) -> delta.DeltaOutcome:
+		"""The run itself, not the job entry: the entry is gated and maintenance is the gate."""
+		_fresh()
+		with patch.object(switches, "maintenance_on", return_value=True):
+			return delta.run_delta(self.company, **kwargs)
+
+	def test_delta_over_budget_in_maintenance(self) -> None:
+		for _ in range(3):
+			self.invoice()
+		with patch.object(delta, "PAGE_LIMIT", 1):  # work is left; the time budget is not spent
+			outcome = self.run_in_maintenance()
+		self.assertEqual((outcome.status, outcome.slices), ("continue", 1))
+		self.assertIsNotNone(self.state().ple_cursor)  # the slice committed; the work is not lost
+		self.assertEqual(self.enqueue.call_args_list, [])
+
+	def test_replay_run_ends_after_one_commit_in_maintenance(self) -> None:
+		for _ in range(3):
+			self.invoice()
+		self.building_state()
+		with patch.object(delta, "PAGE_LIMIT", 1):
+			outcome = self.run_in_maintenance(target=BUILDING)
+		self.assertEqual((outcome.status, outcome.slices), ("continue", 1))
+
+	def test_off_runs_to_the_end_with_the_same_data(self) -> None:
+		for _ in range(3):
+			self.invoice()
+		with patch.object(delta, "PAGE_LIMIT", 1):
+			_fresh()
+			outcome = delta.run_delta(self.company)
+		self.assertEqual(outcome.status, "done")
+		self.assertGreater(outcome.slices, 1)
+
+	def test_plain_delta_after_run_skipped_in_maintenance(self) -> None:
+		for status, page_limit in (("continue", 1), ("done", delta.PAGE_LIMIT)):
+			with self.subTest(status=status):
+				self.invoice()
+				self.invoice()
+				with (
+					patch.object(delta, "PAGE_LIMIT", page_limit),
+					patch.object(rebuild, "resume_if_dead") as resume,
+					patch.object(delta, "_late_change", return_value=True) as late,
+					patch.object(delta.jobs, "enqueue_reconcile") as reconcile_job,
+					patch.object(delta.jobs, "enqueue_delta") as delta_job,
+				):
+					outcome = self.run_in_maintenance()
+				self.assertEqual(outcome.status, status)
+				for spy in (resume, late, reconcile_job, delta_job):
+					spy.assert_not_called()
+		self.assertEqual(self.enqueue.call_args_list, [])
+
+	def test_plain_delta_after_run_skipped_for_deferred_parties_in_maintenance(self) -> None:
+		with (
+			patch.object(delta, "_with_own_lock", return_value=delta.DeltaOutcome("continue", deferred=1)),
+			patch.object(delta.jobs, "enqueue_reconcile") as reconcile_job,
+			patch.object(delta.jobs, "enqueue_delta") as delta_job,
+		):
+			self.run_in_maintenance()
+		reconcile_job.assert_not_called()
+		delta_job.assert_not_called()
+
+	def test_after_run_still_runs_when_maintenance_is_off(self) -> None:
+		with (
+			patch.object(delta, "_with_own_lock", return_value=delta.DeltaOutcome("continue", deferred=1)),
+			patch.object(rebuild, "resume_if_dead") as resume,
+			patch.object(delta.jobs, "enqueue_reconcile") as reconcile_job,
+			patch.object(delta.jobs, "enqueue_delta") as delta_job,
+		):
+			delta.run_delta(self.company)
+		resume.assert_called_once_with(self.company)
+		reconcile_job.assert_called_once_with(self.company, False)
+		delta_job.assert_called_once_with(self.company)
+
+	def test_maintenance_stops_do_not_count_as_continuations(self) -> None:
+		for _ in range(4):
+			self.invoice()
+		with patch.object(delta, "PAGE_LIMIT", 1):
+			for _ in range(3):
+				self.assertEqual(self.run_in_maintenance().status, "continue")
+		self.assertNotIn("delta_over_budget", [call.args[0] for call in self.queue_alert.call_args_list])
+		self.assertEqual(self.state().ple_cursor["conts"], 0)
+
+	def test_busy_lock_queues_no_retry_in_maintenance(self) -> None:
+		with (
+			patch.object(delta, "writer_lock", side_effect=WriterBusy("held")),
+			patch.object(delta.jobs, "enqueue_delta") as delta_job,
+		):
+			self.assertEqual(self.run_in_maintenance().status, "busy")
+		delta_job.assert_not_called()
+
+	def test_maintenance_stop_metrics_line_has_reason(self) -> None:
+		for _ in range(3):
+			self.invoice()
+		line = MagicMock()
+		with (
+			patch.object(delta, "PAGE_LIMIT", 1),
+			patch.object(metrics, "metrics_line", line),
+		):
+			outcome = self.run_in_maintenance()
+		self.assertEqual(outcome.status, "continue")
+		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "delta")
+		self.assertEqual(fields["reason"], "maintenance")
+
+	def test_deadline_stop_metrics_line_has_no_maintenance_reason(self) -> None:
+		for _ in range(3):
+			self.invoice()
+		line = MagicMock()
+		with (
+			patch.object(delta, "DELTA_SLICE_S", 0),
+			patch.object(delta, "PAGE_LIMIT", 1),
+			patch.object(metrics, "metrics_line", line),
+		):
+			_fresh()
+			outcome = delta.run_delta(self.company)
+		self.assertEqual(outcome.status, "continue")
+		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "delta")
+		self.assertNotIn("reason", fields)
+
+	def test_busy_lock_queues_one_retry_when_maintenance_is_off(self) -> None:
+		with (
+			patch.object(delta, "writer_lock", side_effect=WriterBusy("held")),
+			patch.object(delta.jobs, "enqueue_delta") as delta_job,
+		):
+			_fresh()
+			self.assertEqual(delta.run_delta(self.company).status, "busy")
+		delta_job.assert_called_once_with(self.company, requeued=True)

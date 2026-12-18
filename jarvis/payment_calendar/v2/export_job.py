@@ -41,6 +41,7 @@ from jarvis.payment_calendar.v2 import (
 	restricted,
 	secret,
 	snapshot,
+	switches,
 	updating,
 )
 from jarvis.payment_calendar.v2.args import validate
@@ -60,6 +61,7 @@ _EXPIRED_FILE_BATCH = 500
 _EXPORT_FILE_ID_RE = re.compile(r"pcal2-([0-9a-f]{64})-([0-9a-f]{16})")
 _EXPORT_FILE_GLOB = "*-" + "[0-9a-f]" * 32 + ".csv"
 _REVOKE_QUEUE_TTL_S = 2 * 60 * 60
+_YIELD_MARK = "maintenance"
 
 # Scripts use status (or the status prefix), wait list, then site slots.
 _QUEUE = """
@@ -199,17 +201,23 @@ end
 _CLAIM = (
 	_HOLD_OR_REQUEUE
 	+ """
-local state, user, attempt, heartbeat, queued_at =
-	unpack(redis.call('HMGET', KEYS[1], 'state', 'user', 'attempt', 'heartbeat', 'queued_at'))
+local state, user, attempt, heartbeat, queued_at, yielded =
+	unpack(redis.call('HMGET', KEYS[1], 'state', 'user', 'attempt', 'heartbeat', 'queued_at', 'yield'))
 if not state or state == 'complete' or state == 'failed' then return 'finished' end
 if user ~= ARGV[3] or attempt ~= ARGV[4] then return 'duplicate' end
 local heartbeat_at = tonumber(heartbeat)
 if state == 'running' and (not heartbeat_at or heartbeat_at >= tonumber(ARGV[7])) then
 	return 'duplicate'
 end
-if state == 'queued' and queued_at and queued_at < ARGV[8] then return 'expired' end
+-- A record that yielded to maintenance keeps its place however long the window was.
+if state == 'queued' and queued_at and queued_at < ARGV[8] and yielded ~= 'maintenance' then
+	return 'expired'
+end
 if not hold_or_requeue(ARGV[1], ARGV[2]) then return 'waiting' end
-redis.call('HSET', KEYS[1], 'state', 'running', 'run', ARGV[5], 'heartbeat', ARGV[6], 'progress', 0)
+-- Only a start clears the mark. The wait clock restarts here, as an ISO string like queued_at.
+redis.call('HSET', KEYS[1], 'state', 'running', 'run', ARGV[5], 'heartbeat', ARGV[6], 'progress', 0,
+	'queued_at', ARGV[9])
+redis.call('HDEL', KEYS[1], 'yield')
 return 'started'
 """
 )
@@ -236,12 +244,12 @@ return 1
 )
 
 _FAIL_STALE = """
-local state, attempt, heartbeat, queued_at = unpack(
-	redis.call('HMGET', KEYS[1], 'state', 'attempt', 'heartbeat', 'queued_at')
+local state, attempt, heartbeat, queued_at, yielded = unpack(
+	redis.call('HMGET', KEYS[1], 'state', 'attempt', 'heartbeat', 'queued_at', 'yield')
 )
 if attempt ~= ARGV[2] then return 0 end
 local heartbeat_at = tonumber(heartbeat)
-if (state == 'queued' and queued_at and queued_at < ARGV[3])
+if (state == 'queued' and queued_at and queued_at < ARGV[3] and yielded ~= 'maintenance')
 	or (state == 'running' and heartbeat_at and heartbeat_at < tonumber(ARGV[4])) then
 	redis.call('HSET', KEYS[1], 'state', 'failed', 'code', 'internal_error')
 	redis.call('LREM', KEYS[2], 0, ARGV[1])
@@ -249,6 +257,24 @@ if (state == 'queued' and queued_at and queued_at < ARGV[3])
 end
 return 0
 """
+
+# User key last in KEYS, as _CANCEL_ADMISSION. Never re-holds a slot: the slot only goes back.
+_YIELD = (
+	_QUEUE
+	+ """
+local id = ARGV[1]
+local user_key = KEYS[#KEYS]
+local state, run = unpack(redis.call('HMGET', KEYS[1], 'state', 'run'))
+if state ~= 'running' or run ~= ARGV[2] then return 0 end
+release(id, #KEYS - 1)
+requeue(id)
+redis.call('HSET', KEYS[1], 'state', 'queued', 'yield', 'maintenance')
+redis.call('HDEL', KEYS[1], 'run', 'heartbeat', 'progress')
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+if redis.call('GET', user_key) == id then redis.call('EXPIRE', user_key, ARGV[4]) end
+return 1
+"""
+)
 
 _FINISH = """
 local state, run = unpack(redis.call('HMGET', KEYS[1], 'state', 'run'))
@@ -316,7 +342,8 @@ def unhand(export_id, *, attempt=None):
 
 def dispatch_next(*, enqueue_failed=False):
 	"""Give a slot to the next queued export. Stop after an unsuccessful enqueue."""
-	if enqueue_failed:
+	if enqueue_failed or switches.maintenance_on():
+		# In maintenance no export starts. A yielded export keeps its place at the head.
 		return
 	queue = _queue_keys(_status_prefix())
 	while handed := _eval(_DISPATCH, queue, constants.EXPORT_SLOT_QUEUE_TTL_S):
@@ -337,6 +364,9 @@ def dispatch_next(*, enqueue_failed=False):
 
 def kick(export_id):
 	"""Recover a queued orphan or fail a job whose heartbeat has stopped."""
+	if switches.maintenance_on():
+		# No state change at all in maintenance. The janitor or a poll restarts the export after it.
+		return
 	enqueue_failed = False
 	try:
 		record = _record(export_id)
@@ -391,6 +421,8 @@ def run_export(user, export_id, args, attempt):
 			return
 		run.active = True
 		with run.heartbeat:
+			if switches.maintenance_on():
+				raise MaintenanceYield
 			record = _record(export_id)
 			if not record:
 				raise _StopRun
@@ -423,6 +455,13 @@ def run_export(user, export_id, args, attempt):
 		if run is not None:
 			_best_effort(frappe.db.rollback)
 			_best_effort(_discard_disk, run.part, run.final)
+	except MaintenanceYield:
+		# Not a failure: no `run.fail`, no notice. The snapshot connection is closed already.
+		_best_effort(frappe.db.rollback)
+		_best_effort(_discard_disk, run.part, None)
+		_best_effort(metrics.metrics_line, "export", run.company, outcome="yielded", reason="maintenance")
+		# 0 means another run or a stale-fail owns the record: end quietly, as for `_StopRun`.
+		_best_effort(run.yield_for_maintenance)
 	except Exception as exc:
 		code, cause = _export_failure(exc)
 		if cause is None:
@@ -649,7 +688,8 @@ def _renew_handoff(export_id, attempt):
 
 
 def _enqueue(export_id, record, attempt):
-	if _renew_handoff(export_id, attempt):
+	# In maintenance a handoff goes back through `unhand` (release, head of the list): a second guard.
+	if not switches.maintenance_on() and _renew_handoff(export_id, attempt):
 		try:
 			if jobs.enqueue_export(record["user"], export_id, json.loads(record["args"]), attempt):
 				return True
@@ -668,7 +708,11 @@ def _stale_cutoff():
 
 
 def _wait_expired(record):
-	return record["state"] == "queued" and record["queued_at"] < _wait_cutoff()
+	return (
+		record["state"] == "queued"
+		and record.get("yield") != _YIELD_MARK
+		and record["queued_at"] < _wait_cutoff()
+	)
 
 
 def _run_stale(record):
@@ -794,6 +838,13 @@ class _StopRun(Exception):
 	"""The job no longer holds the current run or a site slot."""
 
 
+class MaintenanceYield(Exception):
+	"""Maintenance is on: the run gives its slot back and the export restarts after it.
+
+	Not a TemporarilyUnavailable: that is a failure, this is not.
+	"""
+
+
 class _Heartbeat:
 	def __init__(self, export_id, run):
 		self.export_id = export_id
@@ -851,6 +902,7 @@ class _ExportRun:
 		self.active = False
 		self.terminal = False
 		self.ledger_fields = {}
+		self.maintenance = switches.MaintenanceCheck()
 
 	def claim(self, attempt):
 		return _eval(
@@ -864,7 +916,28 @@ class _ExportRun:
 			int(time()),
 			_stale_cutoff(),
 			_wait_cutoff(),
+			now_datetime().isoformat(),
 		).decode()
+
+	def loop_check(self, *progress):
+		"""Renew the heartbeat, then yield to maintenance. Only loop calls use it, never the ones after the write."""
+		self.heartbeat.check(*progress)
+		if self.maintenance.due_and_on():
+			raise MaintenanceYield
+
+	def yield_for_maintenance(self):
+		"""Return the running export to the head of the wait list in one Lua step."""
+		from jarvis.payment_calendar.v2 import export
+
+		queue = (*self.heartbeat.queue, keys.export_user_key(self.user))
+		return _eval(
+			_YIELD,
+			queue,
+			self.export_id,
+			self.token,
+			int(export.retention().total_seconds()),
+			constants.EXPORT_USER_TTL_S,
+		)
 
 	def write(self, args, estimated):
 		"""Retry a transient snapshot failure once before starting the file."""
@@ -915,7 +988,7 @@ class _ExportRun:
 				snap,
 				conn,
 				allowed,
-				check_heartbeat=self.heartbeat.check,
+				loop_check=self.loop_check,
 				ledger_fields=self.ledger_fields,
 			)
 			written = self._write_csv(rows, estimated)
@@ -947,7 +1020,7 @@ class _ExportRun:
 			for cells in rows.chunks():
 				self._write(target, csv_writer.encode(cells)[len(BOM_UTF8) :])
 				count += len(cells)
-				self.heartbeat.check(count, estimated)
+				self.loop_check(count, estimated)
 		return count
 
 	def _write(self, target, chunk):
@@ -1019,7 +1092,7 @@ class _ExportRun:
 
 
 class _ExportRows:
-	def __init__(self, gate, args, snap, conn, allowed, *, check_heartbeat, ledger_fields=None):
+	def __init__(self, gate, args, snap, conn, allowed, *, loop_check, ledger_fields=None):
 		from jarvis.payment_calendar.v2 import export
 
 		self.gate = gate
@@ -1027,7 +1100,7 @@ class _ExportRows:
 		self.snap = snap
 		self.stream = _list_connection(conn)
 		self.allowed = allowed
-		self.check_heartbeat = check_heartbeat
+		self.loop_check = loop_check
 		self.mask_metrics = {}
 		self.read = lists._ListRead(args, snap)
 		self.side = self.read.side
@@ -1125,7 +1198,7 @@ class _ExportRows:
 
 	def _prescan(self, source):
 		for batch in source.execute(self.stream, constants.EXPORT_CHUNK):
-			self.check_heartbeat()
+			self.loop_check()
 			yield self._visible(batch)
 
 	def _visible(self, batch):

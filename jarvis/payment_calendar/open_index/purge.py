@@ -14,8 +14,9 @@ company alone: a company created again before the job runs has a new build versi
 A lost job is covered by the orphan sweep of the janitor (`janitor_job`, T12).
 
 `purge_rows_job` has a time budget (`PURGE_SLICE_S`): past it the job queues itself again for the same versions and
-stops (every delete is idempotent). It writes one `purge` metrics line per run. A job that cannot be queued, and a
-Redis purge that fails, each queue an alert (`enqueue_failed`, `purge_failed`).
+stops (every delete is idempotent). In maintenance mode it returns at once, or after the chunk in hand, and queues
+nothing: the orphan sweep of the daily job finishes the purge later (D1). It writes one `purge` metrics line per run.
+A job that cannot be queued, and a Redis purge that fails, each queue an alert (`enqueue_failed`, `purge_failed`).
 
 The Redis purge is its own SCAN loop on the company prefix (`keys.company_prefix`). `frappe.cache.keys`,
 `get_keys` and `delete_keys` are never used: they run `KEYS`, which blocks Redis (G-3a).
@@ -191,14 +192,28 @@ def purge_rows_job(company: str, versions) -> int:
 	Primary-key chunks of `DELETE_CHUNK`, one commit per chunk. The company and the version stay in the WHERE of
 	every statement (equality, never a pattern), so another company, or a newer build of this one, keeps its rows.
 	Past `PURGE_SLICE_S` the job queues itself again for the same versions (what is gone is gone) and stops.
-	Write one `purge` metrics line. Return the rows deleted.
+	In maintenance mode the job returns at once, or stops after the chunk in hand, and queues nothing (the daily
+	orphan sweep finishes it). Write one `purge` metrics line either way, tagged `reason=maintenance` when that
+	is why it stopped, so a maintenance stop never looks like a finished purge.
 	"""
+	if switches.maintenance_on():
+		metrics.metrics_line(
+			"purge",
+			company,
+			rows=0,
+			versions=len({int(version) for version in versions}),
+			redis_deleted=0,
+			requeued=False,
+			reason="maintenance",
+		)
+		metrics.flush_alerts()
+		return 0
 	started = time.monotonic()
 	frappe.db.rollback()
 	ordered = sorted({int(version) for version in versions})
 	redis_deleted = purge_redis(company)
-	deleted, finished = _delete_rows(company, ordered, started)
-	if not finished:
+	deleted, again, stopped = _delete_rows(company, ordered, started)
+	if again:
 		jobs.enqueue_purge_rows(
 			company, ordered
 		)  # a refusal queues an `enqueue_failed` alert; the janitor sweeps
@@ -208,24 +223,32 @@ def purge_rows_job(company: str, versions) -> int:
 		rows=deleted,
 		versions=len(ordered),
 		redis_deleted=redis_deleted,
-		requeued=not finished,
+		requeued=again,
+		**({"reason": "maintenance"} if stopped else {}),
 	)
 	metrics.flush_alerts()
 	return deleted
 
 
-def _delete_rows(company: str, versions: list[int], started: float) -> tuple[int, bool]:
-	"""Delete the rows of the versions in chunks. Return (rows deleted, True when nothing is left to do)."""
+def _delete_rows(company: str, versions: list[int], started: float) -> tuple[int, bool, bool]:
+	"""Delete the rows of the versions in chunks.
+
+	Return (rows deleted, True when the job must queue itself again, True when maintenance stopped it). A spent
+	budget asks for a new job. Maintenance mode ends the loop after the chunk in hand and asks for none. One
+	`MaintenanceCheck` for the whole run throttles the config read to once a second, not once a chunk."""
+	check = switches.MaintenanceCheck()
 	deleted = 0
 	for version in versions:
 		for table in INDEX_TABLES:
 			while count := delete_build_chunk(table, company, version):
 				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- job, one chunk per transaction; never a request
 				deleted += count
+				if check.due_and_on():
+					return deleted, False, True
 				if time.monotonic() - started > PURGE_SLICE_S:
-					return deleted, False
+					return deleted, True, False
 			frappe.db.rollback()  # ends the empty read that found nothing
-	return deleted, True
+	return deleted, False, False
 
 
 def purge_redis(company: str) -> int:
@@ -260,11 +283,14 @@ def janitor_job(company: str, *, retry: bool = False) -> int:
 	The sweep also finishes the purge of a company whose `purge_rows_job` was lost (A6), so any later flip repairs it.
 	A company with a building build first gets `rebuild.resume_if_dead`: a janitor run also restarts a dead rebuild
 	chain (RES-M1). When either cleanup phase requests more time, queue one retry for this company after both phases.
+	In maintenance mode the job stops after the chunk in hand and queues no retry; `pcal_daily` queues it again.
 	"""
 	from jarvis.payment_calendar.open_index import (
 		rebuild,  # `rebuild` imports `jobs`; keep the cycle out of import time
 	)
 
+	if switches.maintenance_on():
+		return 0  # before the retry sleep: a deploy must not wait for it
 	if retry:
 		# Frappe runs its workers with the RQ scheduler disabled.
 		time.sleep(jobs.JANITOR_RETRY_S)
@@ -277,8 +303,10 @@ def janitor_job(company: str, *, retry: bool = False) -> int:
 		nonlocal more
 		more = True
 
-	deleted = rebuild.janitor_company(company, requeue=requeue) + rebuild.sweep_orphans(requeue=requeue)
-	if more:
+	deleted = rebuild.janitor_company(company, requeue=requeue)
+	if not switches.maintenance_on():
+		deleted += rebuild.sweep_orphans(requeue=requeue)
+	if more and not switches.maintenance_on():
 		jobs.enqueue_janitor_retry(company)
 	metrics.flush_alerts()
 	return deleted
