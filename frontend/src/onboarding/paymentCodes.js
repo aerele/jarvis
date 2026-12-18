@@ -22,10 +22,14 @@
  *     HTTP status read out loud. The page keys on the code and speaks English.
  */
 
+import { SESSION_EXPIRED } from "../../../jarvis/public/js/shared/chat_failure_copy.mjs";
+
 // --------------------------------------------------------------------------
 // admin's vocabulary (append-only; a shipped code's meaning never changes)
 // --------------------------------------------------------------------------
 export const CODES = {
+	// client-local: the browser's own login lapsed mid-flow. Never sent by admin.
+	CLIENT_SESSION_EXPIRED: "CLIENT_SESSION_EXPIRED",
 	ACCOUNT_ALREADY_EXISTS: "ACCOUNT_ALREADY_EXISTS",
 	SIGNUP_VERIFICATION_REQUIRED: "SIGNUP_VERIFICATION_REQUIRED",
 	PAYMENT_CONFIRMATION_PENDING: "PAYMENT_CONFIRMATION_PENDING",
@@ -197,6 +201,16 @@ export const UNKNOWN_COPY = Object.freeze({
 });
 
 const TABLE = {
+	// ---- client-local ---------------------------------------------------
+	[CODES.CLIENT_SESSION_EXPIRED]: {
+		// The same sentence every other surface shows for a lapsed login. No Check
+		// action: the check is the call that just failed, and it would fail
+		// identically until the customer signs in again.
+		headline: SESSION_EXPIRED,
+		body: "Your payment is not affected. Reload this page and sign in to carry on.",
+		tone: TONE.ALERT,
+		actions: [],
+	},
 	// ---- admin ----------------------------------------------------------
 	[CODES.ACCOUNT_ALREADY_EXISTS]: {
 		headline: "This email and company already have an account.",
