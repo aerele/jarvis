@@ -436,14 +436,46 @@ class TestMatchAndAddTo(CreationCase):
 		)
 		return setup, part
 
-	def test_match_offers_every_agent_she_owns_with_what_it_covers(self):
+	def test_match_offers_only_agents_and_templates_that_fit_her_work(self):
 		first, _part = self.made()
 		with _as(OWNER):
 			agent = create.create(first.name)["agent"]
 			second, _p = self.made("pe", "Payment Entry")
-			offers = engine.match(second.name)["offers"]
-		self.assertEqual(offers["agents"], [{"name": agent, "agent_name": "Journal Entry helper", "covers": ["Journal Entry"], "also": [], "fits": False}])
-		self.assertIn("templates", offers)
+			unrelated = engine.match(second.name)["offers"]
+			third, _p = self.made("je2", "Journal Entry")
+			fitting = engine.match(third.name)["offers"]
+		# a Payment Entry setup is not offered an agent that only does Journal Entry
+		self.assertEqual(unrelated["agents"], [])
+		self.assertEqual([a["name"] for a in fitting["agents"]], [agent])
+		self.assertEqual(fitting["agents"][0]["covers"], ["Journal Entry"])
+		self.assertIn("templates", fitting)
+
+	def test_fitting_templates_keeps_only_those_on_her_record_types_and_the_picked_one(self):
+		listed = [
+			{"template": "ar", "doctypes": ["Sales Invoice", "Payment Entry"]},
+			{"template": "hr", "doctypes": ["Leave Application"]},
+			{"template": "none", "doctypes": []},
+			{"template": "ar2", "doctypes": ["Payment Entry"]},
+			{"template": "ar3", "doctypes": ["Payment Entry"]},
+			{"template": "ar4", "doctypes": ["Payment Entry"]},
+		]
+		got = engine._fitting_templates(listed, {"Payment Entry"})
+		self.assertEqual([t["template"] for t in got], ["ar", "ar2", "ar3"])  # no hr, no empty, max 3
+		self.assertEqual(engine._fitting_templates(listed, {"Purchase Invoice"}), [])
+		# the template picked on the Templates page stays even when it does not fit
+		picked = engine._fitting_templates(listed, {"Purchase Invoice"}, "hr")
+		self.assertEqual([t["template"] for t in picked], ["hr"])
+
+	def test_doctypes_of_reads_the_start_event_and_step_record_types(self):
+		from jarvis.agents.site_templates import reach
+
+		routines = [
+			{"trigger": {"event_doctype": "Sales Invoice"}, "steps": [{"step": "x", "params": {"doctype": "Payment Entry"}}, {"params": {}}]},
+			{"steps": [{"params": {"doctype": "Payment Entry"}}]},
+			"junk",
+		]
+		self.assertEqual(reach.doctypes_of(routines), ["Payment Entry", "Sales Invoice"])
+		self.assertEqual(reach.doctypes_of(None), [])
 
 	def test_add_to_links_the_parts_to_her_agent_and_makes_no_new_one(self):
 		first, part1 = self.made()
@@ -472,7 +504,7 @@ class TestMatchAndAddTo(CreationCase):
 		doc.save()
 		with _as(OWNER):
 			agent = create.create(first.name)["agent"]
-			second, _p = self.made("pi", "Purchase Invoice")
+			second, _p = self.made("je2", "Journal Entry")
 			offer = engine.match(second.name)["offers"]["agents"][0]
 		self.assertEqual((offer["name"], offer["covers"], offer["also"]), (agent, ["Journal Entry"], ["Payment Entry"]))
 
