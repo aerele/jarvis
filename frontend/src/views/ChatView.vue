@@ -14877,7 +14877,8 @@ onMounted(async () => {
 	// un-transcribed (armed/disarmed dynamically by _voiceHasUnfinished()).
 	window.addEventListener("beforeunload", _beforeUnloadVoice);
 	_thinkTimer = setInterval(() => {
-		thinkTick.value = busy.value ? thinkTick.value + 1 : 0;
+		// A queued turn is not busy (waiting is false) but its loader row still turns words.
+		thinkTick.value = busy.value || queuedTurn.value ? thinkTick.value + 1 : 0;
 		if (busy.value) nowMs.value = Date.now();
 		checkSilentRun();
 	}, 1000);
