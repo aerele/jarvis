@@ -30,7 +30,7 @@ WRITE_TOOLS = frozenset(
 	"""
 add_comment add_tag amend_doc apply_workflow_action assign_to attach_to_doc
 call_connector cancel_doc create_doc delete_doc follow_document remove_tag
-run_import run_method send_email share_doc submit_doc unassign_from
+run_import run_method send_email send_whatsapp share_doc submit_doc unassign_from
 unfollow_document unshare_doc update_comment update_doc
 """.split()
 )

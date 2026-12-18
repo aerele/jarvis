@@ -1633,6 +1633,14 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 			title=crash_title,
 			message=f"token={token} conversation={guard_conv}\n{frappe.get_traceback()}",
 		)
+		if record["tool"] == "send_whatsapp":
+			# A crash says nothing about the message, and its audit row is committed on
+			# purpose: it may be out, so never "not saved" (pending_actions does the same).
+			message = (
+				"the WhatsApp send hit an unexpected error. "
+				"Check the message's status before anything is sent again"
+			)
+			return {**api._error("InternalError", message), "outcome": "unknown"}
 		if partial:
 			message = "the confirmed action may have partly run; check before retrying"
 			return {**api._error("InternalError", message), "outcome": "partial"}
@@ -1642,7 +1650,16 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 		return result
 	# After a deadlock the write path rolled back (CommitWatch skips the probe then);
 	# a lock timeout keeps the savepoint, so a commit before it is still seen.
-	if watch.disarm(probe=True):
+	committed = watch.disarm(probe=True)
+	if record["tool"] == "send_whatsapp":
+		from jarvis.tools.send_whatsapp import may_have_sent
+
+		# Its audit row is committed on purpose, so the commit says nothing. Its own error
+		# says whether the message may be out, and keeps the "do not send again" hint.
+		if may_have_sent(result):
+			return {**result, "outcome": "unknown"}
+		return result
+	if committed:
 		from jarvis.chat.panel_failure import mark_partial
 
 		result = mark_partial(dict(result) if isinstance(result, dict) else {"ok": False})
@@ -1650,11 +1667,11 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 
 
 def _legacy_chip(tool: str, result) -> str:
-	"""The receipt chip of a LEGACY confirm: confirmed, failed, or partial."""
+	"""The receipt chip of a LEGACY confirm: confirmed, failed, partial or unknown."""
 	from jarvis import api
 
-	if isinstance(result, dict) and result.get("outcome") == "partial":
-		return "partial"
+	if isinstance(result, dict) and result.get("outcome") in ("partial", "unknown"):
+		return result["outcome"]
 	# envelope_ok unwraps a connector tool's inner {ok:false} so a blocked/denied
 	# connector call reads "failed", consistent with its receipt status; non-connector
 	# tools keep the outer ok.
@@ -2114,6 +2131,8 @@ def _legacy_outcome(result, tool: str = "") -> str:
 		return chat_api.OUTCOME_OK
 	if isinstance(result, dict) and result.get("outcome") == "partial":
 		return chat_api.OUTCOME_PARTIAL
+	if isinstance(result, dict) and result.get("outcome") == "unknown":
+		return chat_api.OUTCOME_UNKNOWN
 	if _failure_kind.envelope_kind(result) == _failure_kind.RETRY_LATER:
 		return chat_api.OUTCOME_RETRY_LATER
 	return chat_api.OUTCOME_NOT_FIXABLE
