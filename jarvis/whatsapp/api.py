@@ -154,6 +154,8 @@ def prepare_send(doctype: str, name: str) -> dict:
 		t["prefill"] = facts.values(doc, t["fills"]) if t["ready"] else []
 	return {
 		"connected": bool(frappe.db.get_single_value(SETTINGS_DT, "connected")),
+		# The dialog compares numbers as the server does: national ones get this code.
+		"default_country_code": frappe.db.get_single_value(SETTINGS_DT, "default_country_code") or "",
 		**facts.contact_for(doc),
 		"templates": approved,
 		"suggested": suggested,
