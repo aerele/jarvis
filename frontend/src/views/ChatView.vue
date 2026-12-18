@@ -328,6 +328,9 @@
 				v-else
 				ref="threadEl"
 				@scroll.passive="onThreadScroll"
+				@wheel.passive="onThreadWheel"
+				@touchstart.passive="onThreadTouchStart"
+				@touchmove.passive="onThreadTouchMove"
 				role="log"
 				:aria-label="`Conversation with ${brand.agentName}`"
 				style="flex: 1; overflow-y: auto"
@@ -1599,13 +1602,6 @@
 							>Context compacted. The meter updates after your next message.</span
 						>
 					</div>
-
-					<!-- Room under a just-sent question so it can sit at the top (anchorSentMessage). -->
-					<div
-						v-if="tailPad > 0"
-						aria-hidden="true"
-						:style="{ height: tailPad + 'px', flex: 'none', marginTop: '-16px' }"
-					></div>
 
 					<!-- SUX-3: immediate "change saved" acknowledgment after a confirm
 					     write, so the card doesn't vanish into silence while the
@@ -3875,7 +3871,13 @@ import { alignComputedRows, blankComputedColumns, draftValues } from "@/lib/draf
 import { applyAutoOpen, markMissingRows } from "@/lib/draftTables";
 import { stripBlocks } from "@/lib/chatBlocks";
 import { replyBarParts, stampDeltaTime, useClientStamp } from "@/lib/replyBar";
-import { needsJumpArrow, shouldFollowBottom } from "@/lib/chatScroll";
+import {
+	isUpwardTouch,
+	isUpwardWheel,
+	needsJumpArrow,
+	readerScroll,
+	shouldFollowBottom,
+} from "@/lib/chatScroll";
 import { preConnectStatusLabel } from "@/lib/statusPhrase";
 import { createRevealer } from "@/lib/streamReveal";
 import { sortPendingCards } from "@/lib/sortPendingCards";
@@ -10272,75 +10274,26 @@ async function ensureCanvas(m) {
 	}
 	nextTick(scrollBottomIfPinned);
 }
-// A sent message goes to the TOP of the thread (like ChatGPT / Claude.ai) and the reply grows
-// below it. A bottom spacer (tailPad) lets the thread scroll that far while the reply is
-// short; it shrinks as the reply grows and is gone once the reply fills the viewport.
-const tailPad = ref(0);
-let _anchorUser = null;
-const ANCHOR_OFFSET_PX = 16;
-function anchoredPad() {
-	const el = threadEl.value;
-	const inner = threadInnerEl.value;
-	if (!el || !inner || !_anchorUser || !_anchorUser.isConnected) return 0;
-	const top = _anchorUser.getBoundingClientRect().top - inner.getBoundingClientRect().top;
-	const target = Math.max(0, top - ANCHOR_OFFSET_PX);
-	const content = inner.offsetHeight - tailPad.value;
-	return Math.max(0, Math.ceil(target + el.clientHeight - content));
-}
-async function anchorSentMessage() {
-	const el = threadEl.value;
-	const inner = threadInnerEl.value;
-	const rows = inner ? inner.querySelectorAll(".jv-umsg") : [];
-	_anchorUser = rows.length ? rows[rows.length - 1] : null;
-	if (!el || !_anchorUser) return scrollBottom();
-	tailPad.value = anchoredPad();
-	await nextTick();
-	if (!_anchorUser || !_anchorUser.isConnected) return;
-	const top =
-		_anchorUser.getBoundingClientRect().top - inner.getBoundingClientRect().top - ANCHOR_OFFSET_PX;
-	const reduced =
-		window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-	if (!reduced && "scrollTo" in el) el.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
-	else el.scrollTop = Math.max(0, top);
-}
-// The reply grew: take back the spacer it no longer needs.
-function shrinkTailPad() {
-	if (!_anchorUser) return;
-	const need = anchoredPad();
-	if (need < tailPad.value) tailPad.value = need;
-	if (need === 0) _anchorUser = null;
-}
+// The last scroll position seen, so a scroll event can tell the reader moving up
+// (unpin) from text growing or a shrink clamping scrollTop (the app; ignored).
+let _lastScroll = { top: 0, height: 0 };
 function scrollBottom(smooth = false) {
 	const el = threadEl.value;
 	if (!el) return;
 	if (smooth && "scrollTo" in el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
 	else el.scrollTop = el.scrollHeight;
+	// The app's own scroll: record it, so the next scroll event never reads it as the
+	// reader moving up (e.g. landing on a shorter chat after a longer one).
+	if (!smooth) _lastScroll = { top: el.scrollTop, height: el.scrollHeight };
 }
-// Content-driven scroll: follow the newest text ONLY when the reader is parked at
-// the bottom AND the turn is fully settled. "Settled" needs BOTH signals, because
-// neither alone is enough:
-//   * convStreaming - the conversation is mid-turn. It stays true across the WHOLE
-//     turn (set at send / run:start, cleared only at run:end / run:error), so it
-//     covers the gaps BETWEEN deltas. revealer.pending() alone did NOT: the paced
-//     reveal DRAINS between deltas, so pending() briefly empties in every gap, and
-//     each empty gap let the per-delta scrollBottomIfPinned (fired from the
-//     assistant:delta handler) chase the bottom - dragging the line you were
-//     reading up and off the top (the "text keeps moving up" report). It bit when
-//     pinned started true, i.e. opening a chat that is ALREADY mid-stream.
-//   * revealer.pending() - the paced reveal is still writing. It outlives
-//     convStreaming past a late run:end, so the trailing reveal animation does not
-//     drag either.
-// Only pinned AND not streaming AND reveal-drained do we follow, so a settled chat
-// still keeps a pinned reader on late-loading images/charts. The reply otherwise
-// grows downward and the jump-to-latest arrow snaps to newest on demand. User
-// moments (open, send, arrow) scroll unconditionally.
+// Content-driven scroll (streamed text, late images/charts): follow the newest text
+// while the reader is pinned, streaming or not, the way Claude.ai does. A long reply
+// shows its last lines; a short one does not move. The reader escapes by scrolling up
+// (wheel/touch/keys/scrollbar unpin at once, see onThreadWheel and readerScroll), and
+// growing text never re-pins them. User moments (open, send, arrow) scroll unconditionally.
 function scrollBottomIfPinned() {
 	if (
-		shouldFollowBottom({
-			pinned: pinnedToBottom.value,
-			streaming: convStreaming.value,
-			revealPending: revealer.pending().length,
-		})
+		shouldFollowBottom({ pinned: pinnedToBottom.value })
 	) {
 		scrollBottom();
 		// At the newest text by definition here, so clear any arrow a mid-growth
@@ -10362,8 +10315,21 @@ function distanceFromBottom() {
 function arrowNeeded() {
 	return !!threadEl.value && needsJumpArrow(threadEl.value);
 }
-// Runs on every user scroll: decide whether we're "at the bottom" (keep pinning
-// as new content arrives) and whether to reveal the jump-to-latest arrow.
+let _touchY = null;
+// Wheel or touch upward unpins before the scroll event lands, so a streamed chunk in
+// the same frame cannot pull the reader back down.
+function onThreadWheel(e) {
+	if (isUpwardWheel(e)) pinnedToBottom.value = false;
+}
+function onThreadTouchStart(e) {
+	_touchY = e.touches?.[0]?.clientY ?? null;
+}
+function onThreadTouchMove(e) {
+	const y = e.touches?.[0]?.clientY;
+	if (y != null && isUpwardTouch(_touchY, y)) pinnedToBottom.value = false;
+}
+// Runs on every scroll: keep the pin honest (readerScroll) and decide whether to
+// reveal the jump-to-latest arrow.
 function onThreadScroll() {
 	// A deliberate scroll always wins over a position being held across a
 	// re-render: stop re-applying it the moment the reader moves themselves.
@@ -10373,7 +10339,11 @@ function onThreadScroll() {
 	if (_holdFromBottom !== null && el && Math.abs(el.scrollTop - _heldTop) > 2)
 		_holdFromBottom = null;
 	const d = distanceFromBottom();
-	pinnedToBottom.value = d <= 80;
+	if (el) {
+		const pin = readerScroll(_lastScroll, { top: el.scrollTop, height: el.scrollHeight, distance: d });
+		_lastScroll = { top: el.scrollTop, height: el.scrollHeight };
+		if (pin !== null) pinnedToBottom.value = pin;
+	}
 	showScrollDown.value = arrowNeeded();
 	// Reading up toward the oldest loaded message: fetch the page above it. Not before
 	// an open has landed on the newest message, or a prepend has been put in place:
@@ -10470,8 +10440,6 @@ async function loadOlder({ auto = false } = {}) {
 }
 // Arrow click: smooth-scroll to the newest message and re-pin.
 function jumpToBottom() {
-	tailPad.value = 0;
-	_anchorUser = null;
 	pinnedToBottom.value = true;
 	showScrollDown.value = false;
 	scrollBottom(true);
@@ -10490,7 +10458,6 @@ watch(threadInnerEl, (el) => {
 	}
 	if (el && typeof ResizeObserver !== "undefined") {
 		threadRO = new ResizeObserver(() => {
-			shrinkTailPad();
 			// An older page just landed above the reader: keep their rows in place.
 			if (applyHeldBottom()) {
 				showScrollDown.value = arrowNeeded();
@@ -10507,11 +10474,7 @@ watch(threadInnerEl, (el) => {
 				}
 			}
 			if (
-				shouldFollowBottom({
-					pinned: pinnedToBottom.value,
-					streaming: convStreaming.value,
-					revealPending: revealer.pending().length,
-				})
+				shouldFollowBottom({ pinned: pinnedToBottom.value })
 			) {
 				scrollBottom();
 				showScrollDown.value = false;
@@ -11130,8 +11093,6 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 		showScrollDown.value = arrowNeeded();
 	} else {
 		// A genuinely fresh open: land on the newest message.
-		tailPad.value = 0;
-		_anchorUser = null;
 		pinnedToBottom.value = true;
 		showScrollDown.value = false;
 		scrollBottom();
@@ -12233,18 +12194,12 @@ async function send(textArg, resendAck) {
 	}
 	messages.value = [...messages.value, _optBubble];
 	await nextTick();
-	// Two things, in this order, and both matter:
-	//   1. land on the new turn, so you see your question and the answer start
-	//      without reaching for the jump-to-latest arrow;
-	//   2. then STOP following, so the answer grows downward from there instead of
-	//      sliding its own opening up past the top of the viewport as it is
-	//      written. Staying pinned is what made a long reply unreadable.
-	// The arrow appears once the text runs past the bottom; only a scroll back to
-	// the bottom (or that arrow) resumes following.
+	// Land on the bottom: the question sits just above the composer and the reply
+	// follows its newest lines while you stay pinned (chatScroll.js). Scrolling up
+	// stops the following; the arrow or scrolling back down resumes it.
 	if (_sentViewIsCurrent()) {
-		// Park the new question near the top of the viewport; the reply grows below it.
-		anchorSentMessage();
-		pinnedToBottom.value = false;
+		pinnedToBottom.value = true;
+		nextTick(() => scrollBottom());
 		showScrollDown.value = false;
 	}
 	sendRequest.args = JSON.parse(
