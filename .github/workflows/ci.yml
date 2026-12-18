@@ -234,6 +234,19 @@ jobs:
           name: approval-layout-failure
           path: frontend/test-results/approval-layout
           retention-days: 7
+      # Same runner, Chrome and bench stub: the faked-server onboarding-to-chat walk
+      # (setup poster -> wizard Connect step -> first chat message). Runs even when the
+      # Board layout step failed, so one red step does not hide the other.
+      - name: Check onboarding to first chat in Chrome
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        run: npx playwright test --config playwright.onboarding.config.cjs
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: onboarding-to-chat-failure
+          path: frontend/test-results/onboarding-to-chat
+          retention-days: 7
 
   # Builds BOTH deploy artifacts (the /jarvis SPA and the /jarvis-mobile PWA) on Node
   # 18.16.0 the way the Frappe Cloud v15 deploy does, so a Vite/workbox break surfaces here
