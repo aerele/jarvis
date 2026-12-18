@@ -1170,12 +1170,20 @@ export const probeConnectorAuth = (base_url) => call(CN + "probe_connector_auth"
 // Admin only, and only for a connector whose row reports needs_static_client:
 // the id/secret an admin got by registering this workspace at the provider
 // (against the row's oauth_redirect_uri). A blank secret keeps the stored one.
-export const setOauthClientCredentials = (name, client_id, client_secret) =>
+// Both switches refuse with exc_type SignsOutOthersError while other people hold
+// sign-ins the switch would drop; send again with signOutOthers once confirmed.
+export const setOauthClientCredentials = (name, client_id, client_secret, signOutOthers = false) =>
 	call(CN + "set_oauth_client_credentials", {
 		name,
 		client_id,
 		client_secret: client_secret || "",
+		sign_out_others: signOutOthers,
 	});
+
+// The owner of a Personal row, or an admin: switch a row on a Fleet preset from
+// the customer's own app back to one-click sign-in. Returns the updated row.
+export const useFleetSignin = (name, signOutOthers = false) =>
+	call(CN + "use_fleet_signin", { name, sign_out_others: signOutOthers });
 
 // --- Support panel (Plan 3) -------------------------------------------------
 export const supportListTickets = () => call("jarvis.support.api.list_tickets");
