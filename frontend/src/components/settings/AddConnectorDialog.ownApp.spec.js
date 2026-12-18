@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
 	useFleetSignin: vi.fn(),
 }));
 vi.mock("@/api", () => api);
+const confirmDialog = vi.hoisted(() => vi.fn());
 const signIn = vi.hoisted(() => vi.fn());
 vi.mock("@/components/settings/oauthSignin", () => ({ signIn }));
 vi.mock("@/components/settings/ConnectorLogo.vue", () => ({
@@ -68,6 +69,7 @@ vi.mock("frappe-ui", () => ({
 	TabButtons: { name: "TabButtons", props: ["buttons", "modelValue"], template: `<span />` },
 	FeatherIcon: { name: "FeatherIcon", template: `<span />` },
 	toast: { error: vi.fn(), success: vi.fn() },
+	confirmDialog,
 }));
 
 import AddConnectorDialog from "./AddConnectorDialog.vue";
@@ -125,7 +127,12 @@ describe("AddConnectorDialog: your own app on a Fleet preset", () => {
 	it("saved details lead to that app's sign-in, not back to an empty register card", async () => {
 		const wrapper = await open();
 		await saveOwnApp(wrapper);
-		expect(api.setOauthClientCredentials).toHaveBeenCalledWith("row-1", "id-1", "secret-1");
+		expect(api.setOauthClientCredentials).toHaveBeenCalledWith(
+			"row-1",
+			"id-1",
+			"secret-1",
+			false
+		);
 		expect(byLabel(wrapper, "Connect").exists()).toBe(true);
 		expect(wrapper.text()).not.toContain("Register your Gmail app once");
 		// The row signs in with the saved app now, not through Fleet.
@@ -151,9 +158,56 @@ describe("AddConnectorDialog: your own app on a Fleet preset", () => {
 		expect(byLabel(wrapper, "Use your own app instead").exists()).toBe(false);
 		await byLabel(wrapper, "Use one-click sign-in instead").trigger("click");
 		await flushPromises();
-		expect(api.useFleetSignin).toHaveBeenCalledWith("row-1");
+		expect(api.useFleetSignin).toHaveBeenCalledWith("row-1", false);
 		expect(wrapper.text()).toContain("no app to register");
 		expect(byLabel(wrapper, "Use your own app instead").exists()).toBe(true);
+	});
+
+	it("a switch to one click that signs others out waits for the user to confirm", async () => {
+		const others = Object.assign(
+			new Error("2 other people signed in to this app will be signed out."),
+			{
+				exc_type: "SignsOutOthersError",
+			}
+		);
+		api.useFleetSignin
+			.mockRejectedValueOnce(others)
+			.mockResolvedValueOnce(row({ fleet_signin: true, needs_static_client: 0 }));
+		const wrapper = await open({
+			connector: row({ fleet_signin: false, needs_static_client: 0 }),
+		});
+		await byLabel(wrapper, "Use one-click sign-in instead").trigger("click");
+		await flushPromises();
+		expect(confirmDialog).toHaveBeenCalledTimes(1);
+		expect(confirmDialog.mock.calls[0][0].message).toContain("2 other people");
+		expect(wrapper.text()).not.toContain("no app to register");
+		confirmDialog.mock.calls[0][0].onConfirm({ hideDialog: vi.fn() });
+		await flushPromises();
+		expect(api.useFleetSignin).toHaveBeenLastCalledWith("row-1", true);
+		expect(wrapper.text()).toContain("no app to register");
+	});
+
+	it("saving own details that sign others out waits for the user to confirm", async () => {
+		const others = Object.assign(
+			new Error("1 other person signed in to this app will be signed out."),
+			{
+				exc_type: "SignsOutOthersError",
+			}
+		);
+		api.setOauthClientCredentials.mockRejectedValueOnce(others);
+		const wrapper = await open();
+		await saveOwnApp(wrapper);
+		expect(confirmDialog).toHaveBeenCalledTimes(1);
+		expect(wrapper.text()).not.toContain(others.message); // asked, not shown as a failure
+		confirmDialog.mock.calls[0][0].onConfirm({ hideDialog: vi.fn() });
+		await flushPromises();
+		expect(api.setOauthClientCredentials).toHaveBeenLastCalledWith(
+			"row-1",
+			"id-1",
+			"secret-1",
+			true
+		);
+		expect(byLabel(wrapper, "Connect").exists()).toBe(true);
 	});
 
 	it("a failed switch to one click keeps the own app and says why", async () => {

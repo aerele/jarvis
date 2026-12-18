@@ -118,7 +118,12 @@ describe("AddConnectorDialog: a new row kept for its own app details", () => {
 		await wrapper.find('input[aria-label="Client secret"]').setValue("secret-1");
 		await byLabel(wrapper, "Save credentials").trigger("click");
 		await flushPromises();
-		expect(api.setOauthClientCredentials).toHaveBeenCalledWith("row-1", "id-1", "secret-1");
+		expect(api.setOauthClientCredentials).toHaveBeenCalledWith(
+			"row-1",
+			"id-1",
+			"secret-1",
+			false
+		);
 
 		await close(wrapper);
 		expect(api.deleteConnector).not.toHaveBeenCalled();
