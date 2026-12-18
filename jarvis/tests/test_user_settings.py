@@ -208,7 +208,9 @@ class TestLazyCreation(_UsageTestBase):
 		read with a locking read, which sees the latest commit, not "not found"."""
 		doc, locking = self._lose_the_race(earlier_write=True)
 		self.assertEqual((doc.name, doc.user), (USER_A, USER_A))
-		self.assertEqual(len(locking), 1)
+		# Count only the lookup by user: on Frappe v15 get_doc(for_update=True) adds its own
+		# locking get_value for the same row.
+		self.assertEqual(len([c for c in locking if c.args[1:2] == ({"user": USER_A},)]), 1)
 		self.assertEqual(usage.user_settings_name(USER_A), USER_A)
 
 	def test_get_my_settings_lazy_creates(self):
