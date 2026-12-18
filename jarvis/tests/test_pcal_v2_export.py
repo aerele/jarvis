@@ -49,6 +49,7 @@ from jarvis.payment_calendar.v2 import (
 	restricted,
 	snapshot,
 	sql_hints,
+	switches,
 	updating,
 )
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
@@ -713,6 +714,29 @@ class TestExportRequest(V2ApiCase, TestCase):
 				self.assertIsNone(self._cache.execute_command("GET", keys.export_site_slot_keys()[0]))
 				self.assertEqual(self._status(export_id)["data"]["state"], "queued")
 				self._cache.execute_command("LPOP", keys.export_wait_key())
+
+	def test_maintenance_parks_a_newly_admitted_export_without_enqueueing(self):
+		self.bound.return_value = constants.SYNC_ROWS_MAX + 1
+		export_id = EXPORT_IDS[0]
+		with patch.object(switches, "maintenance_on", return_value=True):
+			self.assertTrue(self._export()["ok"])
+		self.enqueue.assert_not_called()
+		metrics.metrics_line.assert_any_call("export", self.company, outcome="parked", reason="maintenance")
+		# Read Redis directly: `export_status` (whitelisted) calls `kick`, which would itself restart it.
+		self.assertEqual(
+			self._cache.execute_command("HGET", keys.export_status_key(export_id), "state"), b"queued"
+		)
+		self.assertEqual(self._cache.execute_command("LINDEX", keys.export_wait_key(), 0), export_id.encode())
+		self.assertIsNone(self._cache.execute_command("GET", keys.export_site_slot_keys()[0]))
+		# Marked like a yielded export: the wait expiry (EXPORT_WAIT_MAX_S) must not take it during the deploy.
+		record = export_job._record(export_id)
+		self.assertEqual(record["yield"], "maintenance")
+		self.assertFalse(export_job._wait_expired({**record, "queued_at": "2000-01-01T00:00:00"}))
+		with patch.object(switches, "maintenance_on", return_value=False):
+			export_job.dispatch_next()
+		self.enqueue.assert_called_once()
+		self.assertEqual(self.enqueue.call_args.kwargs["export_id"], export_id)
+		self.assertEqual(self.enqueue.call_args.kwargs["attempt"], 2)
 
 	def test_enqueue_error_keeps_slot_of_started_run(self):
 		self.bound.return_value = constants.SYNC_ROWS_MAX + 1

@@ -25,6 +25,7 @@ from jarvis.payment_calendar.v2 import (
 	leases,
 	open_reads,
 	snapshot,
+	switches,
 )
 from jarvis.payment_calendar.v2.args import Args, _canonical_json
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
@@ -142,9 +143,10 @@ def lookup(binding, sort):
 		if header is None:
 			jobs.require_read_job_available(_failure_key(binding))
 			lease = keys.key_list_lease_key(binding.args.company, binding.digest, sort)
-			if not frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- key_list_lease_key is site-prefixed
+			leased = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- key_list_lease_key is site-prefixed
 				lease,
-			):
+			)
+			if not switches.maintenance_on() and not leased:
 				jobs.enqueue_key_list(binding.args.company, binding, sort)
 			return None
 		data = json.loads(header[_HEADER_BYTES:])
@@ -344,6 +346,7 @@ def _build_slice(binding, saved, deadline):
 	limit = constants.KEY_LIST_MAX_BYTES // width - work.count + 1
 	complete = True
 	too_large = False
+	maintenance = switches.MaintenanceCheck()
 	with _stream(read, args.sort, args.order, work.anchor, limit) as rows:
 		for row in rows:
 			record = key_records.pack(key_records.row_key(row))
@@ -351,6 +354,10 @@ def _build_slice(binding, saved, deadline):
 				too_large = True
 				break
 			work.add(row, position(read, args.sort, row), record)
+			# Maintenance acts as a spent deadline that stores and queues nothing: the caller
+			# returns, releases the lease and the next page open rebuilds the list.
+			if maintenance.due_and_on():
+				return None
 			if monotonic() >= deadline:
 				complete = False
 				break

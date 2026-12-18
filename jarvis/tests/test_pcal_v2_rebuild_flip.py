@@ -11,8 +11,9 @@ Run: bench --site test_jarvis run-tests --module jarvis.tests.test_pcal_v2_rebui
 
 import dataclasses
 import json
+import time
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import frappe
@@ -37,6 +38,7 @@ from jarvis.payment_calendar.open_index.constants import (
 	INDEX_FORMAT,
 )
 from jarvis.payment_calendar.open_index.lock import writer_lock
+from jarvis.payment_calendar.v2 import schedule, switches
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.test_pcal_v2_rebuild import (
 	ITEM_TABLE,
@@ -499,6 +501,68 @@ class ReplayDeferredCase(FlipBase):
 		self.flip_with_deferred(0)
 		self.assertEqual(self.enqueued("job_reconcile"), [])
 
+	def test_maintenance_on_flip_skips_reconcile_enqueue_too(self):
+		self.to_replay()
+		real = delta.run_delta
+
+		def run(*args, **kwargs):
+			return dataclasses.replace(real(*args, **kwargs), deferred=2)
+
+		self.enqueue.reset_mock()
+		with (
+			patch.object(delta, "run_delta", side_effect=run),
+			patch.object(switches, "maintenance_on", return_value=True),
+		):
+			row = self.flip()
+		self.assertEqual(row.building_version, 0)
+		self.assertEqual(self.enqueued("janitor_job"), [])
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+
+
+class DeferredReconcileDueCase(FlipBase):
+	"""The deferred reconcile is not lost when maintenance mode keeps the flip from queueing it."""
+
+	prefix_tag = "dfdue"
+
+	@classmethod
+	def build_data(cls) -> None:
+		cls.fx.invoice(terms=0)
+
+	def flip_marked_fresh(self, deferred: int, *, maintenance: bool) -> state.IndexState:
+		self.to_replay()
+		stamp = now_datetime().replace(microsecond=0)
+		_sql_set(self.company, last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		self.assertEqual(state.reconcile_due(_state_row(self.company), now_datetime()), "none")
+		real = delta.run_delta
+
+		def run(*args, **kwargs):
+			return dataclasses.replace(real(*args, **kwargs), deferred=deferred)
+
+		self.enqueue.reset_mock()
+		with (
+			patch.object(delta, "run_delta", side_effect=run),
+			patch.object(switches, "maintenance_on", return_value=maintenance),
+		):
+			return self.flip()
+
+	def test_maintenance_flip_with_deferred_parties_leaves_the_reconcile_due(self):
+		row = self.flip_marked_fresh(2, maintenance=True)
+		self.assertEqual(self.enqueued("job_reconcile"), [])  # `job_reconcile` would no-op in maintenance
+		self.assertIsNone(row.last_reconcile_at)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "partial")
+
+	def test_flip_with_deferred_parties_keeps_last_reconcile_at_when_maintenance_is_off(self):
+		"""Outside maintenance the reconcile is queued: a NULL mark would blank the overview ("preparing")."""
+		row = self.flip_marked_fresh(2, maintenance=False)
+		self.assertEqual(len(self.enqueued("job_reconcile")), 1)
+		self.assertIsNotNone(row.last_reconcile_at)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "none")
+
+	def test_flip_without_deferred_parties_keeps_last_reconcile_at(self):
+		row = self.flip_marked_fresh(0, maintenance=True)
+		self.assertIsNotNone(row.last_reconcile_at)  # untouched: the stamp the test set before the flip
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "none")
+
 
 class ReplayHeartbeatCase(FlipBase):
 	"""RES-m5: a replay slice touches the heartbeat, so the site slot and `resume_if_dead` see it alive."""
@@ -750,7 +814,8 @@ class JanitorBase(FlipBase):
 		return sum(_count(table, company, version) for table in (ITEM_TABLE, DAY_TABLE, OUTLIER_TABLE))
 
 	def state_with(self, company: str, **columns) -> None:
-		state.create(company)
+		with patch.object(state, "company_exists", return_value=True):  # a phantom company has no document
+			state.create(company)
 		frappe.db.commit()
 		_sql_set(company, **columns)
 
@@ -835,6 +900,31 @@ class JanitorCase(JanitorBase):
 		self.assertEqual(self.rows(orphan, OLD_BUILD), 13)
 		self.assertEqual([call.kwargs["company"] for call in self.enqueued("janitor_job")], [orphan])
 
+	def test_requeue_janitors_queues_only_companies_with_rows_in_a_dead_build(self):
+		"""The daily pass on real Index State rows and real index rows (no query mock)."""
+		stale, clean, building, no_state = (self.orphan_company() for _ in range(4))
+		self.state_with(stale, build_version=NEW_BUILD)
+		self.seed(stale, NEW_BUILD, rows=1)
+		self.seed(stale, OLD_BUILD, rows=1)  # in no live build
+		self.state_with(clean, build_version=NEW_BUILD)
+		self.seed(clean, NEW_BUILD, rows=1)
+		self.state_with(building, build_version=NEW_BUILD, building_version=OLD_BUILD)
+		self.seed(building, NEW_BUILD, rows=1)
+		self.seed(building, OLD_BUILD, rows=1)  # the building build is live too
+		self.seed(no_state, OLD_BUILD, rows=1)  # no Index State: `sweep_orphans` takes it, not this pass
+		ours = {stale, clean, building, no_state}
+		with patch.object(frappe.db, "sql", wraps=frappe.db.sql) as sql:
+			self.assertEqual(ours & set(rebuild_flip.companies_with_orphaned_builds()), {stale})
+		selects = [str(call.args[0]) for call in sql.call_args_list if str(call.args[0]).startswith("SELECT")]
+		self.assertEqual(len(selects), 4)  # the Index State rows, then one query per index table, no loop
+		self.enqueue.reset_mock()
+		schedule._requeue_janitors()
+		self.assertEqual(ours & {call.kwargs["company"] for call in self.enqueued("janitor_job")}, {stale})
+		self.enqueue.reset_mock()
+		with patch.object(switches, "maintenance_on", return_value=True):
+			schedule._requeue_janitors()
+		self.assertEqual(self.enqueued("janitor_job"), [])
+
 	def test_janitor_deletes_orphans_after_purge(self):
 		orphan = self.orphan_company()
 		self.seed(orphan, OLD_BUILD)
@@ -887,3 +977,181 @@ class JanitorCase(JanitorBase):
 			rebuild_flip.sweep_orphans()
 		self.assertEqual(self.rows(orphan, OLD_BUILD), 6)  # one table was cleared before the state came back
 		self.assertEqual(len(calls), 1)
+
+
+class MaintenanceStopCase(JanitorBase):
+	"""D1: janitor and purge stop in place in maintenance mode and queue nothing."""
+
+	prefix_tag = "mnt"
+
+	def on(self):
+		return patch.object(switches, "maintenance_on", return_value=True)
+
+	def after_first_chunk(self, module):
+		"""Maintenance turns on once the first chunk delete ran. Return (patcher, calls)."""
+		real = module.delete_build_chunk
+		calls = []
+
+		def spy(table, company, version):
+			calls.append(table)
+			return real(table, company, version)
+
+		return (
+			calls,
+			patch.object(module, "delete_build_chunk", spy),
+			patch.object(switches, "maintenance_on", side_effect=lambda: bool(calls)),
+		)
+
+	def test_janitor_company_stops_after_one_chunk_without_requeue(self):
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, OLD_BUILD, rows=5)
+		with patch.object(purge, "DELETE_CHUNK", 2), self.on():
+			self.assertEqual(rebuild_flip.janitor_company(self.company), 2)
+		self.assertEqual(self.rows(self.company, OLD_BUILD), 13)
+		self.assertEqual(self.enqueued("janitor_job"), [])
+
+	def test_janitor_company_busy_lock_in_maintenance_queues_nothing(self):
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, OLD_BUILD)
+		with writer_lock(self.company), self.on():
+			self.assertEqual(rebuild_flip.janitor_company(self.company), 0)
+		self.assertEqual(self.enqueued("janitor_job"), [])
+
+	def test_sweep_orphans_stops_after_one_chunk_without_requeue(self):
+		orphan = self.orphan_company()
+		self.seed(orphan, OLD_BUILD, rows=5)
+		with patch.object(purge, "DELETE_CHUNK", 2), self.on():
+			self.assertEqual(rebuild_flip.sweep_orphans(), 2)
+		self.assertEqual(self.rows(orphan, OLD_BUILD), 13)
+		self.assertEqual(self.enqueued("janitor_job"), [])
+
+	def test_janitor_job_in_maintenance_returns_before_the_retry_sleep(self):
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, OLD_BUILD)
+		with patch.object(purge.time, "sleep") as sleep, self.on():
+			self.assertEqual(purge.janitor_job(self.company, retry=True), 0)
+		sleep.assert_not_called()
+		self.assertEqual(self.rows(self.company, OLD_BUILD), 9)
+		self.assertEqual(self.enqueued("janitor_job"), [])
+
+	def test_janitor_job_stopped_mid_chunk_skips_the_sweep_and_the_retry(self):
+		orphan = self.orphan_company()
+		self.seed(orphan, OLD_BUILD, rows=2)
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, OLD_BUILD, rows=5)
+		calls, spy, switch = self.after_first_chunk(rebuild_flip)
+		with (
+			patch.object(purge, "DELETE_CHUNK", 2),
+			patch.object(rebuild_flip, "JANITOR_SLICE_S", 0),
+			spy,
+			switch,
+		):
+			self.assertEqual(purge.janitor_job(self.company), 2)
+		self.assertEqual(self.rows(orphan, OLD_BUILD), 6)  # the sweep did not run
+		self.assertEqual(self.enqueued("janitor_job"), [])  # no retry, although the budget was spent
+
+	def test_janitor_job_skips_the_retry_when_maintenance_starts_before_the_check(self):
+		"""The budget path still calls `requeue`; if maintenance turns on by then, the retry must not go out."""
+		self.state_with(self.company, build_version=NEW_BUILD)
+
+		def budget_spent(company, requeue):
+			requeue(company)
+			return 0
+
+		with (
+			patch.object(rebuild, "janitor_company", side_effect=budget_spent),
+			patch.object(rebuild, "sweep_orphans", return_value=0),
+			patch.object(switches, "maintenance_on", side_effect=[False, False, True]),
+			patch.object(purge.jobs, "enqueue_janitor_retry") as retry,
+		):
+			self.assertEqual(purge.janitor_job(self.company), 0)
+		retry.assert_not_called()  # `more` was set by the budget path, but maintenance turned on by the retry check
+
+	def purge_job(self, company, **patches):
+		return (
+			patch.object(purge, "purge_redis", return_value=0),
+			patch.object(purge.jobs, "enqueue_purge_rows"),
+			patch.object(purge.metrics, "metrics_line"),
+		)
+
+	def test_maintenance_is_checked_once_per_run_not_once_per_chunk(self):
+		"""One `MaintenanceCheck` per run: 15 chunk deletes, one `maintenance_on` call.
+
+		The clock of `switches` is frozen: the 1 s throttle never lapses, however slow the runner is."""
+		cases = {
+			"janitor_company": (lambda: self.stale_company(), rebuild_flip.janitor_company),
+			"sweep_orphans": (lambda: self.orphan_with_rows(), lambda company: rebuild_flip.sweep_orphans()),
+			"purge._delete_rows": (
+				lambda: self.orphan_with_rows(),
+				lambda company: purge._delete_rows(company, [OLD_BUILD], time.monotonic())[0],
+			),
+		}
+		for name, (make_company, run) in cases.items():
+			with self.subTest(name):
+				company = make_company()
+				with (
+					patch.object(purge, "DELETE_CHUNK", 2),
+					patch.object(switches, "monotonic", return_value=100.0),
+					patch.object(switches, "maintenance_on", return_value=False) as on,
+				):
+					self.assertEqual(run(company), 30)  # 10 rows x 3 tables
+				self.assertEqual(on.call_count, 1)
+				self.assertEqual(self.enqueued("janitor_job"), [])
+
+	def stale_company(self) -> str:
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, OLD_BUILD, rows=10)
+		return self.company
+
+	def orphan_with_rows(self) -> str:
+		company = self.orphan_company()
+		self.seed(company, OLD_BUILD, rows=10)
+		return company
+
+	def test_purge_rows_job_entry_in_maintenance_logs_a_metrics_line(self):
+		company = self.orphan_company()
+		self.seed(company, OLD_BUILD, rows=3)
+		redis, again, _ = self.purge_job(company)
+		line = MagicMock()
+		with self.on(), redis as redis, again as again, patch.object(purge.metrics, "metrics_line", line):
+			self.assertEqual(purge.purge_rows_job(company, [OLD_BUILD]), 0)
+		redis.assert_not_called()
+		again.assert_not_called()
+		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "purge")
+		self.assertEqual((fields["rows"], fields["requeued"], fields["reason"]), (0, False, "maintenance"))
+		self.assertEqual(self.rows(company, OLD_BUILD), 9)
+
+	def test_purge_rows_job_mid_loop_maintenance_stop_logs_reason(self):
+		company = self.orphan_company()
+		self.seed(company, OLD_BUILD, rows=5)
+		calls, spy, switch = self.after_first_chunk(purge)
+		redis, again, _ = self.purge_job(company)
+		line = MagicMock()
+		with (
+			patch.object(purge, "DELETE_CHUNK", 2),
+			spy,
+			switch,
+			redis,
+			again as again,
+			patch.object(purge.metrics, "metrics_line", line),
+		):
+			self.assertEqual(purge.purge_rows_job(company, [OLD_BUILD]), 2)
+		again.assert_not_called()
+		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "purge")
+		self.assertEqual((fields["requeued"], fields["reason"]), (False, "maintenance"))
+
+	def test_purge_rows_job_finished_normally_has_no_maintenance_reason(self):
+		company = self.orphan_company()
+		self.seed(company, OLD_BUILD, rows=2)
+		redis, again, _ = self.purge_job(company)
+		line = MagicMock()
+		with (
+			patch.object(switches, "maintenance_on", return_value=False),
+			redis,
+			again as again,
+			patch.object(purge.metrics, "metrics_line", line),
+		):
+			self.assertEqual(purge.purge_rows_job(company, [OLD_BUILD]), 6)
+		again.assert_not_called()
+		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "purge")
+		self.assertNotIn("reason", fields)
