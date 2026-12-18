@@ -194,7 +194,9 @@ def _walk_query(spec: dict, on_value, path: str = "spec") -> None:
 				if k == "value":
 					continue
 				_forbid_placeholders(v, f"{path}.{clause}[{i}].{k}")
-			val = p.get("value")
+			if "value" not in p:
+				continue  # is null / is not null: no value slot to check or bind
+			val = p["value"]
 			if p.get("op") in ("exists", "not exists") and isinstance(val, dict) and not _is_placeholder(val):
 				_walk_query(val, on_value, f"{path}.{clause}[{i}].value")
 			else:
