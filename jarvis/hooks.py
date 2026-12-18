@@ -504,6 +504,8 @@ scheduler_events = {
 		# Admin model + preset catalogs into Redis and the site snapshot. Hot paths
 		# only read (jarvis.catalog_store), so this bounds how stale a site can be.
 		"jarvis.catalog_store.refresh_all",
+		# Fleet sign-ins this site dropped but could not yet ask Fleet to release.
+		"jarvis.connectors.fleet_release.retry_due",
 		# Session lifecycle: free dormant conversations' agent sessions, reap
 		# abandoned empty chats, and reap orphaned throwaway sessions
 		# (title/prewarm/polish, deleted conversations). Batch-capped; bench

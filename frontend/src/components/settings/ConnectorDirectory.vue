@@ -60,7 +60,9 @@
 				:entry="entry"
 				:category-label="CATEGORY_LABELS[entry.category] || entry.category"
 				:connected="isAdded(entry)"
+				:app-registered="isAppRegistered(entry)"
 				@connect="emit('add', entry.name)"
+				@open-settings="emit('open-settings', $event)"
 			/>
 		</div>
 	</div>
@@ -91,7 +93,7 @@ const props = defineProps({
 	// otherwise see "Added" for something they can't sign in to yet.
 	installedRows: { type: Array, default: () => [] },
 });
-const emit = defineEmits(["add", "add-custom"]);
+const emit = defineEmits(["add", "add-custom", "open-settings"]);
 
 const query = ref("");
 const activeCategory = ref("all");
@@ -139,14 +141,27 @@ const filtered = computed(() => {
 	return matches.sort((a, b) => Boolean(a.coming_soon) - Boolean(b.coming_soon));
 });
 
-// F9: a Personal row is always the viewer's own, so it always counts; a
-// Shared row only counts once it's past needs_static_client - a plain user
-// browsing sees Add (not a false "Added") for an admin's half-set-up row and
-// can still add their own.
+// A sign-in app is "Connected" only once this viewer signed in, Shared rows
+// included: an admin installs a Shared app, and each user still signs in with
+// their own account. Until then the card keeps Connect, which opens that row
+// (ConnectorsPane.openAddDialog). A key app counts once a row is usable: a
+// Personal row always, a Shared row once it is past needs_static_client.
 function isAdded(entry) {
 	return props.installedRows.some(
 		(row) =>
-			row.preset === entry.name && (row.scope === "Personal" || !row.needs_static_client)
+			row.preset === entry.name &&
+			(row.auth_method === "OAuth"
+				? !!row.oauth_connected
+				: row.scope === "Personal" || !row.needs_static_client)
+	);
+}
+
+// A bring-your-own-app preset needs setup until a row this viewer can see has
+// its OAuth app registered (an admin's Shared row, or their own).
+function isAppRegistered(entry) {
+	return props.installedRows.some(
+		(row) =>
+			row.preset === entry.name && row.auth_method === "OAuth" && !row.needs_static_client
 	);
 }
 </script>
