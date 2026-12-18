@@ -458,7 +458,7 @@ describe("AgentSetupDialog opened with a template", () => {
 	});
 });
 
-describe("AgentSetupDialog first screen", () => {
+describe("AgentSetupDialog opens a new agent", () => {
 	const fresh1 = () => view({ step: 1, template: "", parts: [] });
 	const offer = (v) => ({ ...v, offers: { agents: [], templates: [{ template: "t1", title: "Chase payments" }] } });
 	const mountNew = async () => {
@@ -473,20 +473,10 @@ describe("AgentSetupDialog first screen", () => {
 		return w;
 	};
 
-	it("opens a new agent on Start from, and scratch goes on into step 1", async () => {
+	it("opens a new agent on About you, even when templates are on offer (no Start from screen first)", async () => {
 		const w = await mountNew();
-		expect(w.find("[data-step='start']").exists()).toBe(true);
-		expect(w.find("[data-label='Next']").exists()).toBe(false);
-		await w.find("[data-start='scratch']").trigger("click");
 		expect(w.find("[data-step='start']").exists()).toBe(false);
 		expect(w.find("[data-step-name]").text()).toBe("About you");
-	});
-
-	it("picking a template goes to its Start from step with it chosen", async () => {
-		const w = await mountNew();
-		await w.find("[data-start='template']").trigger("click");
-		await flushPromises();
-		expect(api.chooseTemplate).toHaveBeenCalledWith("SU-1", "t1");
-		expect(w.find("[data-step-name]").text()).toBe("Start from");
+		expect(w.find("[data-label='Next']").exists()).toBe(true);
 	});
 });
