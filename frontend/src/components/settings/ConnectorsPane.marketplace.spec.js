@@ -50,9 +50,9 @@ describe("ConnectorsPane: Templates link", () => {
 });
 
 describe("ConnectorsPane: Apps and Stacks", () => {
-	it("is titled Marketplace", async () => {
+	it("is titled Add-ons", async () => {
 		const w = await mountPane(null);
-		expect(w.find("[data-title]").attributes("data-title")).toBe("Marketplace");
+		expect(w.find("[data-title]").attributes("data-title")).toBe("Add-ons");
 	});
 
 	it("switches between Apps and Stacks inside Browse", async () => {

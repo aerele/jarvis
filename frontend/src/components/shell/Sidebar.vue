@@ -298,9 +298,9 @@
 		</template>
 		<div v-else class="flex-1" />
 
-		<!-- 5. Marketplace shortcut + collapse toggle -->
+		<!-- 5. Add-ons (apps + stacks) shortcut + collapse toggle -->
 		<SidebarLink
-			label="Marketplace"
+			label="Add-ons"
 			class="mx-2 mt-1"
 			:is-collapsed="collapsed"
 			:is-active="store.settingsOpen && store.settingsSection === 'connectors'"
