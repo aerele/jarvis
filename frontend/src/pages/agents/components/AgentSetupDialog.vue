@@ -91,7 +91,7 @@
 							ref="stepRef"
 							:setup="setup"
 							:busy="busy"
-							@propose="(t) => act(api.proposeParts, t)"
+							@propose="onPropose"
 							@save="onParts"
 							@typed="(t) => (dayTyped = t)"
 						/>
@@ -188,7 +188,7 @@ import { signIn } from "@/components/settings/oauthSignin";
 // New agent: the setup flow in one Dialog, 6 steps. The server owns the setup row and its `step`;
 // every call returns the setup view and the dialog shows what it says. Progress is saved per step,
 // so closing and coming back resumes. Create asks the server, which runs the gate again.
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { Button, Dialog, ErrorMessage, LoadingIndicator } from "frappe-ui";
 import * as api from "@/api/agentCreation";
@@ -256,6 +256,8 @@ const connecting = ref("");
 const nextBtn = ref(null);
 const stepFailed = ref(false); // the step's own load failed: Retry, never an empty step
 const dayTyped = ref(""); // what is typed on Your day, saved or not
+let dayTimer = null; // the pending save of the typed day
+let daySaved = ""; // the last typed text the server holds for this setup
 const picked = ref(false); // a choice was made on Start from
 // the most agents one person can have: at the limit only "Add to" is open (a new agent is not)
 const limits = ref({ can_create: true, max_per_owner: 0 });
@@ -354,6 +356,8 @@ async function open() {
 	draftLook.value = null;
 	stepFailed.value = false;
 	dayTyped.value = "";
+	daySaved = "";
+	clearTimeout(dayTimer);
 	picked.value = false;
 	getAgentLimits()
 		.then((l) => l && (limits.value = l))
@@ -472,7 +476,7 @@ watch(cur, (s) => {
 // The step she is on is kept on the setup, so coming back opens on it (not one later).
 function syncStep(s) {
 	if (!setup.value || phase.value !== "steps" || !props.modelValue || editing.value) return;
-	serial(() => api.setStep(setup.value.name, s)).catch(() => {});
+	return serial(() => api.setStep(setup.value.name, s)).catch(() => {});
 }
 async function back() {
 	// adding to an agent has no step 5: the agent keeps its own name, look and rules
@@ -506,15 +510,37 @@ watch(
 
 // The typed day is kept when the dialog closes, even if "Update the list" was never pressed.
 async function saveDay() {
+	clearTimeout(dayTimer);
 	const t = cur.value === 2 && stepRef.value && stepRef.value.dayText && stepRef.value.dayText();
 	if (t === undefined || t === null || t === false || !setup.value) return;
 	if (t.trim() === (setup.value.day_text || "").trim()) return;
 	try {
 		take(await serial(() => api.saveDay(setup.value.name, t)));
+		daySaved = t.trim();
 	} catch {
 		// the text stays on the step; closing must not fail
 	}
 }
+// "Saved. You can close and come back." must be true: the typed day is written a moment after the
+// last key (not shown back to the step, so "Update the list" stays as it is). Closing or Next save it too.
+const DAY_SAVE_MS = 800;
+watch(dayTyped, (t) => {
+	clearTimeout(dayTimer);
+	if (!setup.value || editing.value || cur.value !== 2) return;
+	if (t.trim() === (setup.value.day_text || "").trim() || t.trim() === daySaved) return;
+	const name = setup.value.name;
+	dayTimer = setTimeout(async () => {
+		if (!setup.value || setup.value.name !== name || phase.value !== "steps") return;
+		try {
+			await serial(() => api.saveDay(name, t));
+			daySaved = t.trim();
+		} catch {
+			// the text stays on the step; Next and Close try again
+		}
+	}, DAY_SAVE_MS);
+});
+onBeforeUnmount(() => clearTimeout(dayTimer));
+
 async function onDialog(v) {
 	if (!v && editing.value) return emit("update:modelValue", false);
 	if (!v) {
@@ -570,6 +596,18 @@ async function next() {
 	cur.value++;
 }
 
+// The server moves a setup's step on when a step's work is done (the list made, a flow saved), but
+// the person is still on that step: the step she is on is written back, so a resume lands on it.
+function holdStep() {
+	return syncStep(cur.value);
+}
+async function onPropose(text) {
+	if (await act(api.proposeParts, text)) {
+		daySaved = (text || "").trim();
+		holdStep();
+	}
+}
+
 async function onParts(list) {
 	if (!list.some((p) => p.included)) return (error.value = "Tick at least one part of your work.");
 	if (await act(api.setParts, list)) {
@@ -580,13 +618,19 @@ async function onParts(list) {
 
 // A chooser change on step 3 is saved at once.
 async function onFlow(work_part, transitions) {
-	if (await act(api.setFlow, work_part, transitions)) offers.value = null;
+	if (await act(api.setFlow, work_part, transitions)) {
+		offers.value = null;
+		holdStep();
+	}
 }
 
 async function onChooseAgent(a) {
 	picked.value = true;
 	questions.value = [];
-	if (await act(api.chooseAgent, a.name)) addTo.value = { name: a.name, agent_name: a.agent_name };
+	if (await act(api.chooseAgent, a.name)) {
+		addTo.value = { name: a.name, agent_name: a.agent_name };
+		holdStep();
+	}
 }
 async function onChoose(template) {
 	picked.value = true;
@@ -597,6 +641,7 @@ async function onChoose(template) {
 		addTo.value = null;
 	}
 	if (!(await act(api.chooseTemplate, template))) return false;
+	holdStep();
 	try {
 		if (template) questions.value = (await api.templateQuestions(setup.value.name)) || [];
 	} catch (e) {

@@ -198,6 +198,42 @@ describe("AgentSetupDialog start from", () => {
 		expect(api.saveDay).toHaveBeenCalledWith("SU-1", "I pay bills");
 	});
 
+	it("saves the typed day a moment after the last key, so Saved is true without closing", async () => {
+		vi.useFakeTimers();
+		api.saveDay.mockResolvedValue(view({ step: 2, day_text: "I pay bills" }));
+		const w = await mountIt(view({ step: 2, day_text: "" }));
+		await w.find("textarea").setValue("I pay bills");
+		expect(api.saveDay).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(api.saveDay).toHaveBeenCalledTimes(1);
+		expect(api.saveDay).toHaveBeenCalledWith("SU-1", "I pay bills");
+		// the step still offers "Update the list": the parts list is not refreshed by the save
+		expect(w.find("[data-propose]").exists()).toBe(true);
+		vi.useRealTimers();
+	});
+
+	it("writes the step back after Update the list, which the server moves on", async () => {
+		api.proposeParts.mockResolvedValue(view({ step: 3, day_text: "I pay bills" }));
+		const w = await mountIt(view({ step: 2, day_text: "" }));
+		api.setStep.mockClear();
+		await w.find("textarea").setValue("I pay bills");
+		await w.find("[data-propose]").trigger("click");
+		await flushPromises();
+		expect(api.setStep).toHaveBeenLastCalledWith("SU-1", 2);
+	});
+
+	it("writes the step back after a Start from choice, which the server moves on", async () => {
+		api.match.mockResolvedValue({ offers: { agents: [], templates: [{ template: "T1", title: "Money" }] } });
+		api.chooseTemplate.mockResolvedValue(view({ step: 5, template: "T1" }));
+		api.templateQuestions.mockResolvedValue([]);
+		const w = await mountIt(view({ step: 4 }));
+		await flushPromises();
+		api.setStep.mockClear();
+		await w.find("[data-choice='template']").trigger("click");
+		await flushPromises();
+		expect(api.setStep).toHaveBeenLastCalledWith("SU-1", 4);
+	});
+
 	it("at the agent limit only Add to is offered, and a new agent is not", async () => {
 		limits.getAgentLimits.mockResolvedValue({ can_create: false, max_per_owner: 5, owned: 5 });
 		api.match.mockResolvedValue({
