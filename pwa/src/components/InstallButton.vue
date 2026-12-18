@@ -33,9 +33,14 @@ onUnmounted(() => window.removeEventListener("appinstalled", onInstalled));
 async function install() {
 	const e = installPrompt.value;
 	if (!e) return;
-	e.prompt();
-	await e.userChoice;
-	installPrompt.value = null;
+	try {
+		await e.prompt();
+		await e.userChoice;
+	} catch {
+		// Already used, or the browser refused: the menu steps still work.
+	} finally {
+		installPrompt.value = null;
+	}
 }
 </script>
 
@@ -112,7 +117,8 @@ async function install() {
 					<li>
 						<span class="jv-inst-num">2</span>
 						<span
-							>Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.</span
+							>Tap <strong>Install app</strong> or
+							<strong>Add to Home screen</strong>.</span
 						>
 					</li>
 				</ol>

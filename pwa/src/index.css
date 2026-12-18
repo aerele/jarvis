@@ -357,7 +357,7 @@ select:focus {
    SPA's JarvisMark. It used to be a letter "J" on a different violet gradient.
 
    The star is painted as a mask rather than markup so the call sites
-   (InstallBanner, AppDrawer, ChatsView, ChatView, NewChatView, LoginView) keep
+   (AppDrawer, ChatsView, ChatView, NewChatView, LoginView) keep
    working untouched: each puts a literal "J" inside this element, hidden by
    `color: transparent`. Note we can't use `font-size: 0` — every call site sets
    `font-size` INLINE, which beats a stylesheet rule, so the "J" would show

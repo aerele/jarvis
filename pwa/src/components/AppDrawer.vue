@@ -1,10 +1,11 @@
 <script setup>
-import { computed, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { store } from "../store";
 import { feed } from "../lib/notifications";
 import { agentName } from "@/branding";
 import BrandMark from "./BrandMark.vue";
+import { registerSheet } from "../lib/sheetFocus";
 
 // The app's only navigation (there is no tab bar): a New chat button, four
 // destinations, then your starred and recent chats, and a bottom bar with your
@@ -22,7 +23,7 @@ const initials = computed(
 			.map((w) => w[0])
 			.slice(0, 2)
 			.join("")
-			.toUpperCase() || "?",
+			.toUpperCase() || "?"
 );
 
 // New chat is the drawer's one button; these are the places you go.
@@ -66,8 +67,30 @@ watch(
 	() => store.drawerOpen,
 	(open) => {
 		if (open && !store.loaded) store.loadConversations();
-	},
+	}
 );
+
+// The drawer is modal, like a sheet: Escape closes it, focus stays inside it and
+// returns to the menu button after. Leaving the page (the back button included)
+// closes it too.
+const panel = ref(null);
+let release;
+watch(
+	panel,
+	(el) => {
+		release?.();
+		release = el ? registerSheet(el, () => (store.drawerOpen = false)) : null;
+	},
+	{ flush: "post" }
+);
+onBeforeUnmount(() => release?.());
+watch(
+	() => route.fullPath,
+	() => (store.drawerOpen = false)
+);
+
+const navLabel = (l) =>
+	l.to === "/notifications" && unread.value ? `${l.label}, ${unread.value} unread` : undefined;
 
 function go(to) {
 	store.drawerOpen = false;
@@ -79,7 +102,14 @@ function go(to) {
 	<Transition name="jv-drawer">
 		<div v-if="store.drawerOpen" class="jv-drawer-root">
 			<div class="jv-scrim" @click="store.drawerOpen = false" />
-			<aside class="jv-drawer jv-safe-top" :aria-label="`${agentName} menu`">
+			<aside
+				ref="panel"
+				class="jv-drawer jv-safe-top"
+				role="dialog"
+				aria-modal="true"
+				:aria-label="`${agentName} menu`"
+				tabindex="-1"
+			>
 				<div class="jv-drawer-head">
 					<BrandMark :size="32" />
 					<span class="jv-drawer-brand">{{ agentName }}</span>
@@ -109,6 +139,7 @@ function go(to) {
 						class="jv-nav"
 						:class="{ 'is-active': isActive(l) }"
 						:aria-current="isActive(l) ? 'page' : undefined"
+						:aria-label="navLabel(l)"
 						@click="go(l.to)"
 					>
 						<svg viewBox="0 0 24 24" aria-hidden="true"><path :d="l.icon" /></svg>
@@ -116,7 +147,7 @@ function go(to) {
 						<span
 							v-if="l.to === '/notifications' && unread"
 							class="jv-nav-badge"
-							:aria-label="`${unread} unread`"
+							aria-hidden="true"
 							>{{ unread > 99 ? "99+" : unread }}</span
 						>
 					</button>
