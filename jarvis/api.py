@@ -4078,6 +4078,7 @@ def _build_park_card(
 	sensitive: bool,
 	structural: list | None = None,
 	draft: bool = False,
+	resolved: dict | None = None,
 ) -> tuple[dict | None, dict | None]:
 	"""``(card, refusal)`` for a park: the chat gate and the File Box hold share it.
 
@@ -4097,12 +4098,12 @@ def _build_park_card(
 	over the size limit (checked first, so a huge script never reaches the line
 	diff), when no card could be built (the raw fallback has no banner and no full
 	view), or when the card itself is over the limit (a sensitive card is never
-	clipped)."""
+	clipped). ``resolved``: a send_whatsapp park's resolve_send result, for its card."""
 	from jarvis.chat import confirm_card
 	from jarvis.tools import _write_risk
 
 	if not sensitive and structural is None:
-		return confirm_card.build_card(tool, args, preview, draft), None
+		return confirm_card.build_card(tool, args, preview, draft, resolved), None
 	if confirm_card.too_large(None, args):
 		return None, _refuse_unshowable_card(tool, args, too_large=True)
 	if structural is not None:
@@ -4113,7 +4114,7 @@ def _build_park_card(
 	preview["risk"] = "sensitive"
 	if line:
 		preview["risk_line"] = line
-	card = confirm_card.build_card(tool, args, preview)
+	card = confirm_card.build_card(tool, args, preview, resolved=resolved)
 	if not isinstance(card, dict):
 		return None, _refuse_unshowable_card(tool, args, too_large=False)
 	card["risk"] = "sensitive"
@@ -5466,12 +5467,14 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				require_linked_records(args)
 			except InvalidArgumentError as e:
 				return _preview_error(e)
+		# The send as the park resolved it, for its card: the card does not look it up again.
+		_wa_resolved = None
 		if tool == "send_whatsapp" and isinstance(args, dict):
 			from jarvis.tools.send_whatsapp import prepare_park_args
 
 			mark = _msglog_mark()
 			try:
-				args, _wa_preview = prepare_park_args(args)
+				args, _wa_resolved = prepare_park_args(args)
 			except (JarvisError, frappe.PermissionError, frappe.ValidationError) as e:
 				# Harvest the reason (a User Permission's, say) before clearing the rest.
 				envelope = _translate_write_error(e, mark, is_write=True)
@@ -5607,6 +5610,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				sensitive=_risk == "sensitive",
 				structural=_structure_lines,
 				draft=as_draft,
+				resolved=_wa_resolved,
 			)
 			if refusal is not None:
 				frappe.clear_messages()

@@ -127,7 +127,7 @@ class _Recipients:
 		names = list(dict.fromkeys(([own] if own else []) + self.linked))
 		self.own = own
 		self.rows = _contact_rows(names)
-		self.numbers = _contact_numbers(names, self.rows)
+		self.numbers = _contact_numbers(self.rows)
 
 	def row(self, name: str) -> dict:
 		return self.rows.get(name) or {"name": name, "mobile_no": "", "opt_in": False}
@@ -170,12 +170,24 @@ def _one_recipient(rows: list[dict]) -> dict:
 	return {"contact": (opted or rows)[0]["name"], "opt_in": bool(opted)}
 
 
+# The Contacts below are read as the user (get_list): this runs in chat and Desk, and
+# their names and numbers reach the card, the Desk dialog and the "which number" error.
+# A user who may not read Contacts sees none, as for a customer that has none: no number
+# is found and no opt-in is assumed.
+
+
+def _can_read_contacts() -> bool:
+	return bool(frappe.has_permission("Contact", "read"))
+
+
 def _linked_names(customer: str) -> list[str]:
-	"""Contacts linked to the customer, oldest first so the order is stable."""
-	if not customer:
+	"""Contacts linked to the customer that the user may read, oldest first so the order
+	is stable."""
+	if not customer or not _can_read_contacts():
 		return []
-	names = frappe.get_all(
+	names = frappe.get_list(
 		"Dynamic Link",
+		parent_doctype="Contact",
 		filters={"parenttype": "Contact", "link_doctype": "Customer", "link_name": customer},
 		pluck="parent",
 		order_by="creation asc",
@@ -184,11 +196,12 @@ def _linked_names(customer: str) -> list[str]:
 
 
 def _contact_rows(names: list[str]) -> dict[str, dict]:
-	if not names:
+	"""The listed Contacts that the user may read."""
+	if not names or not _can_read_contacts():
 		return {}
 	opt_in = install.has_opt_in_field()
 	fields = ["name", "mobile_no", "phone", *([install.FIELD] if opt_in else [])]
-	rows = frappe.get_all("Contact", filters={"name": ["in", names]}, fields=fields)
+	rows = frappe.get_list("Contact", filters={"name": ["in", names]}, fields=fields)
 	return {
 		r.name: {
 			"name": r.name,
@@ -200,13 +213,15 @@ def _contact_rows(names: list[str]) -> dict[str, dict]:
 	}
 
 
-def _contact_numbers(names: list[str], rows: dict[str, dict]) -> dict[str, list[str]]:
-	"""Every number a Contact holds: its mobile, its phone, and its phone table."""
+def _contact_numbers(rows: dict[str, dict]) -> dict[str, list[str]]:
+	"""Every number a Contact in `rows` holds: its mobile, its phone, and its phone table.
+	`rows` holds only Contacts the user may read (_contact_rows)."""
 	found = {name: [rows[name]["mobile_no"], rows[name]["phone"]] for name in rows}
-	if names:
-		for row in frappe.get_all(
+	if rows:
+		for row in frappe.get_list(
 			"Contact Phone",
-			filters={"parent": ["in", names], "parenttype": "Contact"},
+			parent_doctype="Contact",
+			filters={"parent": ["in", list(rows)], "parenttype": "Contact"},
 			fields=["parent", "phone"],
 		):
 			found.setdefault(row.parent, []).append(row.phone)

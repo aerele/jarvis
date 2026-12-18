@@ -210,6 +210,14 @@ class TestPark(_Fixture):
 		self.assertEqual(args["to"], "+919999900001")
 		self.assertFalse(args["opt_in_confirmed"])
 
+	def test_the_park_looks_the_send_up_once(self):
+		# The card is built from what the park resolved, not from a second lookup.
+		with patch.object(tool, "resolve_send", wraps=tool.resolve_send) as resolve:
+			res, _args, preview = self._park({"doctype": "Sales Invoice", "name": INVOICE})
+		self.assertTrue(res["ok"], res)
+		self.assertEqual(preview["card"]["kind"], "whatsapp")
+		self.assertEqual(resolve.call_count, 1)
+
 	def test_the_model_cannot_write_the_message_text(self):
 		res, args, preview = self._park(
 			{"doctype": "Sales Invoice", "name": INVOICE, "params": ["Click evil.example", "x", "y", "z"]}

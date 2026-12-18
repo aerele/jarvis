@@ -8,6 +8,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, fmt_money, today
 
+from jarvis.tests._share_helpers import as_user, make_user
 from jarvis.whatsapp import api, facts, install, mapping, sync
 
 TEMPLATE_DT = "Jarvis WhatsApp Template"
@@ -332,3 +333,24 @@ class TestRecipientFromLinkedContacts(IntegrationTestCase):
 		self.assertEqual(found["number"], "+91 99999 00016")
 		if install.has_opt_in_field():
 			self.assertEqual((found["contact"], found["opt_in"]), (opted, True))
+
+	def test_a_user_sees_only_the_contacts_they_may_read(self):
+		# The numbers and names reach the card and the "which number"
+		# error, so they are read with the user's permissions.
+		first = self._contact("First", "+91 99999 00031", opt_in=True)
+		second = self._contact("Second", "+91 99999 00032", opt_in=False)
+		reader = make_user("wa-contact-reader@example.com", role="Accounts User")
+		# Only "All": reads the Contacts it owns, and the Administrator made these.
+		stranger = make_user("wa-contact-stranger@example.com", role=None)
+		with as_user(reader):
+			found = facts.contact_for(self._invoice())
+		self.assertEqual([c["contact"] for c in found["choices"]], [first, second])
+		with as_user(stranger):
+			self.assertEqual(
+				facts.contact_for(self._invoice()),
+				{"contact": "", "number": "", "mobile": "", "opt_in": False},
+			)
+			self.assertEqual(
+				facts.contact_for(self._invoice(), "+91 99999 00031"),
+				{"contact": "", "number": "+91 99999 00031", "opt_in": False},
+			)
