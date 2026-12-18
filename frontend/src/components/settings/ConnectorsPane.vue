@@ -341,6 +341,8 @@ function onSaved() {
 function applySettingsIntent() {
 	const intent = store.takeSettingsIntent();
 	if (!intent || !intent.browse) return;
+	// A named app (the chat's Connect card): straight to that app's own add dialog.
+	if (intent.open) return openAddDialog(String(intent.open));
 	// Everything lands on Apps unless the intent asks for Stacks.
 	openBrowse("Personal", intent.tab === "stacks" ? "stacks" : "apps");
 }

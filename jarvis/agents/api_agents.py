@@ -369,7 +369,16 @@ def connect_card(app: str) -> dict:
 	provider = next((p for p in catalog.PROVIDERS if p.enabled and _catalogue_key(p.name) == key), None)
 	if not provider:
 		return _ok({})
-	return _ok({"app": key, "label": provider.name, "connector": "", "connected": False, "browse": True})
+	return _ok(
+		{
+			"app": key,
+			"label": provider.name,
+			"preset": provider.name,
+			"connector": "",
+			"connected": False,
+			"browse": True,
+		}
+	)
 
 
 def _catalogue_key(name: str) -> str:

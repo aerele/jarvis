@@ -245,7 +245,15 @@ class TestInterviewReuseAppsFeatures(base.BuilderCase):
 			gmail = api_agents.connect_card("gmail")["data"]
 			unknown = api_agents.connect_card("zzprobe123")["data"]
 		self.assertEqual(
-			gmail, {"app": "gmail", "label": "Gmail", "connector": "", "connected": False, "browse": True}
+			gmail,
+			{
+				"app": "gmail",
+				"label": "Gmail",
+				"preset": "Gmail",
+				"connector": "",
+				"connected": False,
+				"browse": True,
+			},
 		)
 		self.assertEqual(unknown, {})
 
