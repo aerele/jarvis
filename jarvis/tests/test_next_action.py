@@ -11,7 +11,6 @@ from frappe.tests.utils import FrappeTestCase
 
 from jarvis.chat import actions_api
 from jarvis.chat.actions_api import _suggest_next, apply_action, propose_next_action
-from jarvis.exceptions import InvalidArgumentError
 from jarvis.tests.test_actions_api import _make_conversation
 
 GWT = "jarvis.tools.get_workflow_transitions.get_workflow_transitions"
@@ -186,31 +185,48 @@ class TestProposeNextAction(FrappeTestCase):
 			self.assertEqual(out["error"]["code"], code)
 			self.assertEqual(out["error"]["person_message"], words)
 
+	def _assert_unavailable(self, out):
+		"""A stale or foreign step is a refusal the person caused by clicking an old
+		button: an ``{ok: false}`` answer the SPA shows, never an exception (HTTP 500 and
+		an Error Log row on every click)."""
+		self.assertIs(out["ok"], False)
+		self.assertEqual(out["error"]["code"], "InvalidArgumentError")
+		self.assertEqual(out["error"]["message"], "That next step is not available.")
+		self.assertEqual(out["error"]["person_message"], "That next step is not available.")
+
 	def test_stale_step_is_refused(self):
 		self._receipt(self.conv)
-		with self.assertRaises(InvalidArgumentError):
-			self._propose(self.conv, "Sales Order", "SO-1", "submit", sug=None)
+		out, run = self._propose(self.conv, "Sales Order", "SO-1", "submit", sug=None)
+		self._assert_unavailable(out)
+		run.assert_not_called()
 
 	def test_a_different_action_than_suggested_is_refused(self):
 		self._receipt(self.conv, "Leave Application", "LA-1")
-		with self.assertRaises(InvalidArgumentError):
-			self._propose(
-				self.conv,
-				"Leave Application",
-				"LA-1",
-				"workflow",
-				"Reject",
-				sug={"kind": "workflow", "action": "Approve"},
-			)
+		out, run = self._propose(
+			self.conv,
+			"Leave Application",
+			"LA-1",
+			"workflow",
+			"Reject",
+			sug={"kind": "workflow", "action": "Approve"},
+		)
+		self._assert_unavailable(out)
+		run.assert_not_called()
 
 	def test_record_not_created_in_this_conversation_is_refused(self):
-		with self.assertRaises(InvalidArgumentError):
-			self._propose(self.conv, "Sales Order", "SO-9", "submit", sug={"kind": "submit", "action": None})
+		out, run = self._propose(
+			self.conv, "Sales Order", "SO-9", "submit", sug={"kind": "submit", "action": None}
+		)
+		self._assert_unavailable(out)
+		run.assert_not_called()
 
 	def test_unconfirmed_create_receipt_does_not_count(self):
 		self._receipt(self.conv, outcome="discarded")
-		with self.assertRaises(InvalidArgumentError):
-			self._propose(self.conv, "Sales Order", "SO-1", "submit", sug={"kind": "submit", "action": None})
+		out, run = self._propose(
+			self.conv, "Sales Order", "SO-1", "submit", sug={"kind": "submit", "action": None}
+		)
+		self._assert_unavailable(out)
+		run.assert_not_called()
 
 	def test_another_users_conversation_is_refused(self):
 		self._receipt(self.conv)
@@ -223,15 +239,13 @@ class TestProposeNextAction(FrappeTestCase):
 	def test_unreadable_and_missing_records_read_the_same(self):
 		self._receipt(self.conv)
 		sug = {"kind": "submit", "action": None}
-		with self.assertRaises(InvalidArgumentError) as unreadable:
-			self._propose(self.conv, "Sales Order", "SO-1", "submit", sug=sug, perm=False)
-		with self.assertRaises(InvalidArgumentError) as missing:
-			self._propose(self.conv, "Sales Order", "SO-404", "submit", sug=sug)
-		self.assertEqual(str(unreadable.exception), str(missing.exception))
+		unreadable, _ = self._propose(self.conv, "Sales Order", "SO-1", "submit", sug=sug, perm=False)
+		missing, _ = self._propose(self.conv, "Sales Order", "SO-404", "submit", sug=sug)
+		self._assert_unavailable(unreadable)
+		self.assertEqual(unreadable, missing)
 
 	def test_unknown_doctype_is_refused_cleanly(self):
-		with self.assertRaises(InvalidArgumentError):
-			propose_next_action(self.conv, "No Such DocType", "X-1", "submit")
+		self._assert_unavailable(propose_next_action(self.conv, "No Such DocType", "X-1", "submit"))
 
 	def test_auto_mode_still_parks_and_never_runs(self):
 		"""The force-card flag is set while the tool runs, so every uncarded branch

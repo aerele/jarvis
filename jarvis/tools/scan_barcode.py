@@ -34,10 +34,14 @@ def scan_barcode(search_value: str) -> dict:
 	result = _scan(search_value=search_value)
 	# The underlying helper returns a typed dataclass (BarcodeScanResult)
 	# or a dict depending on the ERPNext release; normalise to a JSON-
-	# friendly dict either way.
-	if hasattr(result, "__dict__"):
+	# friendly dict either way. The dict test comes first: a match is a ``frappe._dict``
+	# (``get_value(..., as_dict=True)``), whose ``__getattr__`` answers ``__dict__``
+	# with None, so ``vars()`` of it is None, not its fields.
+	if isinstance(result, dict):
+		result = dict(result)
+	elif hasattr(result, "__dict__"):
 		result = {k: v for k, v in vars(result).items() if not k.startswith("_")}
-	elif not isinstance(result, dict):
+	else:
 		result = {"raw": result}
 
 	item_code = result.get("item_code")

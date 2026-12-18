@@ -1483,7 +1483,9 @@ def preview_file(file_url: str) -> dict:
 		return {"kind": "binary"}
 	from jarvis import compat
 	from jarvis.chat.xlsx_charts import extract_charts, preview_cell
+	from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 	from jarvis.tools._docx_text import DocxReadError
+	from jarvis.tools._file_source import MISSING
 	from jarvis.tools.read_file import _resolve_file, read_file
 
 	try:
@@ -1495,6 +1497,18 @@ def preview_file(file_url: str) -> dict:
 		if error == RESOURCE_ERROR:
 			error = "This DOCX is too complex to preview. Split or simplify it, or download the original."
 		return {"kind": "binary", "error": error, "format": "docx"}
+	except (PermissionDeniedError, InvalidArgumentError) as exc:
+		# A click on a file that was deleted, or that this person cannot read (the
+		# message is the same on purpose, so a private file's existence is never
+		# confirmed), is an ordinary outcome for the panel, not a 500 and an Error
+		# Log. All three callers show ``error`` for a binary answer and need no
+		# ``format``: the chat artifact panel and the file preview dialog in the SPA,
+		# and the PWA preview sheet (its fallback block). The tool keeps raising: that
+		# is what the model sees from ``read_file``. This clause must stay after
+		# ``DocxReadError``, which is an ``InvalidArgumentError`` too.
+		if str(exc) != MISSING:
+			raise
+		return {"kind": "binary", "error": "This file is no longer available."}
 	if data.get("format") == "docx":
 		from jarvis.tools._docx_preview import document_view
 
