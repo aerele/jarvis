@@ -197,17 +197,14 @@ def sync_fleet_oauth_if_stale(max_age_seconds: int = 300) -> None:
 	"""Queue a refresh of the Fleet OAuth gateway metadata when never synced or older
 	than ``max_age_seconds``. Best-effort and skipped in tests.
 
-	The refresh is the full connection sync, which rewrites site-wide settings. Any
-	user's listing can ask for it, so it runs as one deduplicated background job,
-	never inside that user's request, and the listing never waits on admin."""
+	Any user's listing can ask for it, so it runs as one deduplicated background
+	job, never inside that user's request, and the listing never waits on admin."""
 	if getattr(frappe.flags, "in_test", False):
 		return
 	try:
-		synced_at = frappe.get_cached_value(SETTINGS, SETTINGS, _FLEET_SYNCED_AT)
-		if synced_at:
-			age = (frappe.utils.now_datetime() - frappe.utils.get_datetime(synced_at)).total_seconds()
-			if age < max_age_seconds:
-				return
+		synced_at = _synced_at()
+		if synced_at and (frappe.utils.now_datetime() - synced_at).total_seconds() < max_age_seconds:
+			return
 		# One attempt per window per site, whether it succeeds or not. Without this,
 		# while the control plane is slow or down (synced_at never advances) every
 		# listing would queue another sync.
@@ -224,11 +221,32 @@ def sync_fleet_oauth_if_stale(max_age_seconds: int = 300) -> None:
 		frappe.logger("jarvis").warning("connector_catalogue.sync_fleet_oauth_if_stale failed", exc_info=True)
 
 
-def run_fleet_oauth_sync() -> None:
-	"""Background job queued by :func:`sync_fleet_oauth_if_stale`."""
-	from jarvis import onboarding
+def _synced_at():
+	"""When the Fleet apps were last synced, or ``None``. A blank, zero or bad stamp
+	reads as never synced, or the sync would never run again."""
+	raw = frappe.get_cached_value(SETTINGS, SETTINGS, _FLEET_SYNCED_AT)
+	if not raw:
+		return None  # get_datetime(None) would answer "now"
+	try:
+		return frappe.utils.get_datetime(raw)  # None for a zero date
+	except (TypeError, ValueError, OverflowError):
+		return None
 
-	onboarding._sync_connection(timeout_s=10)
+
+def run_fleet_oauth_sync() -> None:
+	"""Background job queued by :func:`sync_fleet_oauth_if_stale`. Stores only the
+	Fleet OAuth apps. The full connection sync would also rewrite the agent address,
+	and only the daily sync and connection heal may do that: heal first checks that
+	the new container is Ready."""
+	from jarvis import admin_client
+
+	try:
+		conn = admin_client.get_connection(timeout_s=10) or {}
+	except Exception:
+		# Admin is down or slow: the next listing after the window tries again.
+		frappe.logger("jarvis").warning("connector_catalogue.run_fleet_oauth_sync failed", exc_info=True)
+		return
+	persist_fleet_oauth_from_connection(conn)
 
 
 def fleet_oauth_apps() -> dict[str, dict]:
