@@ -101,19 +101,6 @@
 					@create="openCreate()"
 				/>
 			</div>
-			<div
-				v-if="practiceFor !== current.name"
-				class="flex shrink-0 items-center gap-3 border-b px-5 py-3 text-p-base text-ink-gray-7"
-			>
-				<template v-if="preparing">
-					<JvSpinner />
-					<span>Getting the agent ready</span>
-				</template>
-				<template v-else>
-					<span class="min-w-0 flex-1">{{ startError }}</span>
-					<Button v-if="current.enabled" label="Retry" @click="getReady(current.name)" />
-				</template>
-			</div>
 			<AgentPractice
 				v-if="practiceFor === current.name"
 				:agent="current"
@@ -121,13 +108,25 @@
 				class="min-h-0 flex-1"
 				@chat-open="onPracticeOpen"
 			/>
-			<AgentPanel
-				v-else
-				:agent="current"
-				:thread="false"
-				@updated="onUpdated"
-				@deleted="onDeleted"
-			/>
+			<!-- The chat's layout while it is not open yet: the agent's warm-up loader in the centre
+			     (the same one the empty thread plays), the panel at its normal width on the right. -->
+			<div v-else class="flex min-h-0 flex-1">
+				<div class="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 px-5">
+					<AgentChatLoader v-if="preparing" :agent="loaderAgent" data-agent-preparing />
+					<template v-else>
+						<span class="max-w-md text-center text-p-base text-ink-gray-7">{{ startError }}</span>
+						<Button v-if="current.enabled" label="Retry" @click="getReady(current.name)" />
+					</template>
+				</div>
+				<aside data-agent-panel class="flex h-full w-[380px] shrink-0 flex-col border-l">
+					<AgentPanel
+						:agent="current"
+						:thread="false"
+						@updated="onUpdated"
+						@deleted="onDeleted"
+					/>
+				</aside>
+			</div>
 		</div>
 
 		<AgentSetupDialog
@@ -150,6 +149,8 @@ import { useRoute, useRouter } from "vue-router";
 import { Breadcrumbs, Button, toast } from "frappe-ui";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import JvSpinner from "@/components/JvSpinner.vue";
+import AgentChatLoader from "@/components/AgentChatLoader.vue";
+import { warmParts } from "@/lib/agentWarmup";
 import { startUserAgentChat } from "@/api/userAgents";
 import { isNotReady, waitForAgentChat } from "@/lib/agentStartLoop";
 import { lastAgent, openAgentThread, takeRefusedStart } from "@/lib/agentThread";
@@ -208,6 +209,13 @@ const startError = ref("");
 const preparing = ref(false);
 
 const current = computed(() => agents.value.find((a) => a.name === selected.value) || null);
+// What the warm-up loader reads: the agent's face, name and own parts (as the thread frame sets it).
+const loaderAgent = computed(() => ({
+	agentName: current.value?.agent_name || "",
+	avatar: current.value?.avatar || {},
+	job: "",
+	parts: warmParts(current.value),
+}));
 // Agents with a reply the person has not looked at yet: a dot on their pill.
 const unreadRows = computed(() =>
 	agents.value.filter((a) => isAgentUnread(a.name)).map((a) => a.name)

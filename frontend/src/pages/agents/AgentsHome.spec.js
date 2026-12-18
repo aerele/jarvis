@@ -303,10 +303,11 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 			api.listAgents.mockResolvedValue([{ ...agent("a"), enabled: 1, sync: { status: "Pending" } }]);
 			await w.find(".enable").trigger("click");
 			await flushPromises();
-			expect(w.text()).toContain("Getting the agent ready");
+			expect(w.text()).toContain("Waking up");
+			expect(w.find("[data-agent-panel]").exists()).toBe(true); // the panel keeps its side column
 			expect(w.text()).not.toContain("This agent is switched off.");
 			await vi.advanceTimersByTimeAsync(3000);
-			expect(w.text()).toContain("Getting the agent ready");
+			expect(w.text()).toContain("Waking up");
 			expect(ua.startUserAgentChat).not.toHaveBeenCalled(); // the card is read, not the chat
 			api.listAgents.mockResolvedValue([{ ...agent("a"), enabled: 1, sync: { status: "Synced" } }]);
 			ua.startUserAgentChat.mockResolvedValue(thread("C7", "a"));
@@ -328,7 +329,7 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 			route.query = { agent: "a" };
 			ua.startUserAgentChat.mockResolvedValue(thread("C9", "a"));
 			const w = await mountHome();
-			expect(w.text()).toContain("Getting the agent ready");
+			expect(w.text()).toContain("Waking up");
 			// still syncing: only the card is read, the chat is never asked for (no 417, no Error Log)
 			await vi.advanceTimersByTimeAsync(9000);
 			expect(ua.startUserAgentChat).not.toHaveBeenCalled();
@@ -355,7 +356,7 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 			await vi.advanceTimersByTimeAsync(9000);
 			expect(ua.startUserAgentChat).toHaveBeenCalledTimes(1);
 			expect(w.text()).toContain("This agent is switched off.");
-			expect(w.text()).not.toContain("Getting the agent ready");
+			expect(w.text()).not.toContain("Waking up");
 		} finally {
 			vi.useRealTimers();
 		}
@@ -370,7 +371,7 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 			refuseAgentStart("b", "This agent is not ready yet.", true);
 			ua.startUserAgentChat.mockResolvedValue(thread("C4", "b"));
 			const w = await mountHome();
-			expect(w.text()).toContain("Getting the agent ready");
+			expect(w.text()).toContain("Waking up");
 			expect(router.replace).not.toHaveBeenCalled();
 			api.listAgents.mockResolvedValue(b("Synced"));
 			await vi.advanceTimersByTimeAsync(3000);
@@ -388,7 +389,7 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 			const w = await mountHome();
 			await w.find(".enable").trigger("click");
 			await vi.advanceTimersByTimeAsync(2 * 60 * 1000 + 4000);
-			expect(w.text()).not.toContain("Getting the agent ready");
+			expect(w.text()).not.toContain("Waking up");
 			expect(w.text()).toContain("Still syncing.");
 			expect(w.find("[data-label='Retry']").exists()).toBe(true);
 			ua.startUserAgentChat.mockResolvedValue(thread("C8", "a"));
