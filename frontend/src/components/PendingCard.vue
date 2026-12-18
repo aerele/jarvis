@@ -138,6 +138,19 @@ const inDiff = (label) =>
 	props.card.action === "update" && (props.card.diff || []).some((d) => d && d.label === label);
 // A sensitive card opens every record: nothing it changes hides behind a click.
 const sensitive = computed(() => props.card.risk === "sensitive");
+// The routine card's steps: "<label>: <technical words>" shows the label as the title and
+// keeps the technical part behind one "Show details" button. A step without a label is the title.
+const stepDetailsOpen = ref(false);
+function splitStep(raw) {
+	const text = String(raw || "").replace(/^\s*\d+[.)]\s+/, "");
+	const at = text.indexOf(": ");
+	if (at > 0 && at <= 60 && !text.slice(0, at).includes("(") && text.slice(at + 2).trim()) {
+		return { title: text.slice(0, at), detail: text.slice(at + 2).replace(/([a-z0-9])_(?=[a-z0-9])/gi, "$1 ") };
+	}
+	return { title: text, detail: "" };
+}
+const routineSteps = computed(() => (props.card.steps || []).map(splitStep));
+const hasStepDetails = computed(() => routineSteps.value.some((s) => s.detail));
 const warning = computed(() => cardWarningOf(props.card));
 // A sensitive update's one title: the verb and the DocType, plus the record when it is not the
 // DocType itself (a Single's name is its DocType) and its title when it adds something.
@@ -1204,9 +1217,31 @@ function tableNote(t) {
 			<div v-if="card.trigger.holidays" class="jv-pcard-kv">
 				<span>Holidays</span><b>{{ card.trigger.holidays }}</b>
 			</div>
-			<div class="jv-pcard-kv"><span>Steps</span></div>
-			<ol class="jv-pcard-list">
-				<li v-for="(s, i) in card.steps" :key="'st' + i">{{ s }}</li>
+			<div class="jv-pcard-kv">
+				<span>Steps · {{ routineSteps.length }}</span>
+				<Button
+					v-if="hasStepDetails"
+					variant="ghost"
+					size="sm"
+					data-step-details-toggle
+					:label="stepDetailsOpen ? 'Hide details' : 'Show details'"
+					@click="stepDetailsOpen = !stepDetailsOpen"
+				/>
+			</div>
+			<ol class="jv-pcard-steps">
+				<li v-for="(st, i) in routineSteps" :key="'st' + i" data-routine-step>
+					<span class="jv-pcard-stepnum">{{ i + 1 }}</span>
+					<div class="jv-pcard-stepbody">
+						<div class="text-p-sm text-ink-gray-8" data-step-title>{{ st.title }}</div>
+						<div
+							v-if="stepDetailsOpen && st.detail"
+							class="text-p-xs text-ink-gray-5"
+							data-step-detail
+						>
+							{{ st.detail }}
+						</div>
+					</div>
+				</li>
 			</ol>
 			<PendingCardConnect v-if="card.connect?.length" :connect="card.connect" />
 			<ul v-if="card.will.length" class="jv-pcard-list">
@@ -1884,6 +1919,35 @@ html[data-theme="dark"] .jv-pcard {
 }
 .jv-pcard-list li {
 	padding: 1px 0;
+	overflow-wrap: anywhere;
+}
+.jv-pcard-steps {
+	list-style: none;
+	margin: 4px 0 6px;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.jv-pcard-steps li {
+	display: flex;
+	gap: 8px;
+	align-items: flex-start;
+}
+.jv-pcard-stepnum {
+	flex: none;
+	width: 18px;
+	height: 18px;
+	border-radius: 50%;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 11px;
+	color: var(--pc-text-3);
+	border: 1px solid var(--pc-border, currentColor);
+}
+.jv-pcard-stepbody {
+	min-width: 0;
 	overflow-wrap: anywhere;
 }
 .jv-pcard-more {

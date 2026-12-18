@@ -15,6 +15,7 @@ vi.mock("frappe-ui", () => ({
 		props: ["label", "theme", "variant", "size"],
 		template: '<span class="badge" :data-theme="theme">{{ label }}<slot /></span>',
 	},
+	Button: { props: ["label"], template: "<button>{{ label }}</button>" },
 }));
 
 import { cardOfItem, isToolDraftItem } from "@/lib/toolDraft";
