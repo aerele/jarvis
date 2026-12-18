@@ -50,7 +50,9 @@ def get_push_config() -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-def subscribe(subscription, notify_done=1, notify_decision=1, user_agent: str = "") -> dict:
+def subscribe(
+	subscription: dict | str, notify_done: int = 1, notify_decision: int = 1, user_agent: str = ""
+) -> dict:
 	"""Save (or update) this browser's subscription for the session user.
 
 	Called again whenever a preference changes, and on app start: browsers rotate
