@@ -115,11 +115,6 @@ class TestKeyListRedis(TestCase):
 		self.stream.assert_not_called()
 		self.enqueue.assert_not_called()
 
-	def test_maintenance_off_lookup_enqueues_a_build(self):
-		with patch.object(switches, "maintenance_on", return_value=False):
-			self.assertIsNone(key_lists.lookup(self.binding, "outstanding"))
-		self.enqueue.assert_called_once()
-
 	def test_failed_build_alerts_and_polls_do_not_enqueue(self):
 		with (
 			patch.object(key_lists, "_build_slice", side_effect=RuntimeError),

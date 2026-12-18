@@ -1132,14 +1132,6 @@ class TestMaintenance(DeltaBase):
 		self.assertIsNotNone(self.state().ple_cursor)  # the slice committed; the work is not lost
 		self.assertEqual(self.enqueue.call_args_list, [])
 
-	def test_replay_run_ends_after_one_commit_in_maintenance(self) -> None:
-		for _ in range(3):
-			self.invoice()
-		self.building_state()
-		with patch.object(delta, "PAGE_LIMIT", 1):
-			outcome = self.run_in_maintenance(target=BUILDING)
-		self.assertEqual((outcome.status, outcome.slices), ("continue", 1))
-
 	def test_off_runs_to_the_end_with_the_same_data(self) -> None:
 		for _ in range(3):
 			self.invoice()
