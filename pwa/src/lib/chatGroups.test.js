@@ -9,7 +9,9 @@ const at = (daysBack, hour = 9) => {
 	d.setDate(d.getDate() - daysBack);
 	d.setHours(hour, 5, 0, 0);
 	const pad = (n) => String(n).padStart(2, "0");
-	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
+		d.getHours()
+	)}:${pad(d.getMinutes())}:00`;
 };
 
 test("groupConversations: starred first, then by calendar day, empty sections dropped", () => {
@@ -43,12 +45,18 @@ test("groupConversations: keeps the server's order inside a section", () => {
 		{ name: "new", last_active_at: at(0, 11) },
 		{ name: "old", last_active_at: at(0, 8) },
 	];
-	assert.deepEqual(groupConversations(rows, NOW)[0].rows.map((r) => r.name), ["new", "old"]);
+	assert.deepEqual(
+		groupConversations(rows, NOW)[0].rows.map((r) => r.name),
+		["new", "old"]
+	);
 });
 
 test("groupConversations: a missing or bad timestamp lands in Earlier, not lost", () => {
 	const groups = groupConversations([{ name: "x" }, { name: "y", last_active_at: "nope" }], NOW);
-	assert.deepEqual(groups.map((g) => [g.key, g.rows.length]), [["earlier", 2]]);
+	assert.deepEqual(
+		groups.map((g) => [g.key, g.rows.length]),
+		[["earlier", 2]]
+	);
 });
 
 test("groupConversations: no rows gives no sections", () => {
@@ -59,7 +67,9 @@ test("groupConversations: no rows gives no sections", () => {
 test("rowTime: clock today, Yesterday, weekday this week, date after", () => {
 	assert.match(rowTime(at(0), NOW), /\b9.05/);
 	assert.equal(rowTime(at(1), NOW), "Yesterday");
-	const weekday = new Date(NOW - 3 * 86400000).toLocaleDateString(undefined, { weekday: "short" });
+	const weekday = new Date(NOW - 3 * 86400000).toLocaleDateString(undefined, {
+		weekday: "short",
+	});
 	assert.equal(rowTime(at(3), NOW), weekday);
 	assert.match(rowTime(at(30), NOW), /\d/);
 	assert.notEqual(rowTime(at(30), NOW), "Yesterday");
