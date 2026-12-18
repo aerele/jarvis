@@ -85,15 +85,7 @@
 							<Button data-retry label="Retry" :loading="busy" @click="retryStep" />
 						</div>
 						<div v-else class="cv-in" :key="cur">
-						<StepStart
-							v-if="entry"
-							:offers="offers"
-							:busy="busy"
-							@pick="pickStart"
-							@scratch="entry = false"
-							@browse="browseTemplates"
-						/>
-						<StepReadYou v-else-if="cur === 1" :setup="setup" :busy="busy" @read="act(api.readYou)" />
+						<StepReadYou v-if="cur === 1" :setup="setup" :busy="busy" @read="act(api.readYou)" />
 						<StepDay
 							v-else-if="cur === 2"
 							ref="stepRef"
@@ -166,7 +158,7 @@
 					}}
 				</span>
 				<span class="flex-1" />
-				<template v-if="phase !== 'building' && !entry">
+				<template v-if="phase !== 'building'">
 					<Button v-if="cur > (editing ? 5 : 1)" label="Back" :disabled="creating" @click="back" />
 					<Button
 						v-if="cur < 6"
@@ -205,7 +197,6 @@ import { AVATAR_COLORS } from "@/lib/agentAvatar";
 import { errMessage } from "@/lib/errors";
 import { formatDate, timeAgo } from "@/utils/datetime";
 import AgentAvatar from "./AgentAvatar.vue";
-import StepStart from "./setup/StepStart.vue";
 import StepReadYou from "./setup/StepReadYou.vue";
 import StepDay from "./setup/StepDay.vue";
 import StepFlows from "./setup/StepFlows.vue";
@@ -265,7 +256,6 @@ const connecting = ref("");
 const nextBtn = ref(null);
 const stepFailed = ref(false); // the step's own load failed: Retry, never an empty step
 const dayTyped = ref(""); // what is typed on Your day, saved or not
-const entry = ref(false); // the first screen: Start from, before step 1
 const picked = ref(false); // a choice was made on Start from
 // the most agents one person can have: at the limit only "Add to" is open (a new agent is not)
 const limits = ref({ can_create: true, max_per_owner: 0 });
@@ -365,7 +355,6 @@ async function open() {
 	stepFailed.value = false;
 	dayTyped.value = "";
 	picked.value = false;
-	entry.value = false;
 	getAgentLimits()
 		.then((l) => l && (limits.value = l))
 		.catch(() => {});
@@ -385,10 +374,7 @@ async function open() {
 			resumeStep.value = step;
 			// the read of her work is older than an hour: read it again, whatever step she is on
 			if (scanIsStale((setup.value.profile || {}).looked_up_at)) await act(api.readYou);
-		} else {
-			if (!props.template && !unfinished.value) await showEntry();
-			await enter(1);
-		}
+		} else await enter(1); // a new agent opens on About you (Kavin 12-18: no Start from screen first)
 		await restoreAddTo();
 		if (props.template) {
 			unfinished.value = false; // she chose a template: the older setup carries on under it
@@ -397,19 +383,6 @@ async function open() {
 	} catch (e) {
 		fail(e);
 	}
-}
-
-// A new setup opens on Start from: the top templates and Start from scratch. With no template
-// on offer (or the offers not loading) it opens on step 1 as before.
-async function showEntry() {
-	entry.value = true;
-	if (!(await loadOffers()) || !((offers.value && offers.value.templates) || []).length) entry.value = false;
-	error.value = "";
-}
-async function pickStart(t) {
-	entry.value = false;
-	await onChoose(t.template);
-	cur.value = 4;
 }
 
 // "Use" on the Templates page: the setup opens on Start from with this template picked (its
