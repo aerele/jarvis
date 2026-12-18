@@ -62,7 +62,7 @@ def build_message(payload: dict, agent: str, conversation_title: str = "") -> di
 			body = payload.get("error") or "Open the run to see what happened."
 		elif payload.get("status") == "completed":
 			title = f"Macro finished{name}"
-			body = payload.get("error") or "Open the chat to see what it found or did."
+			body = "Open the chat to see what it found or did."
 		else:
 			return None
 	elif kind == "action:pending":
