@@ -16,7 +16,12 @@ vi.mock("@/components/settings/SettingsPane.vue", () => ({
 	default: { props: ["title"], template: `<div :data-title="title"><slot name="actions" /><slot /></div>` },
 }));
 vi.mock("@/components/settings/ConnectorRow.vue", () => ({ default: { template: `<div />` } }));
-vi.mock("@/components/settings/AddConnectorDialog.vue", () => ({ default: { template: `<div />` } }));
+vi.mock("@/components/settings/AddConnectorDialog.vue", () => ({
+	default: {
+		props: ["modelValue", "preset"],
+		template: `<div data-add-dialog :data-open="modelValue" :data-preset="preset" />`,
+	},
+}));
 vi.mock("@/components/settings/ConnectorDirectory.vue", () => ({
 	default: { template: `<div data-apps-directory />` },
 }));
@@ -77,5 +82,13 @@ describe("ConnectorsPane: Apps and Stacks", () => {
 	it("the deep link tab: stacks lands on Stacks", async () => {
 		const w = await mountPane({ browse: true, tab: "stacks" });
 		expect(w.find("[data-stacks-market]").exists()).toBe(true);
+	});
+
+	it("the Connect card's named app opens that app's add dialog, not the Browse list", async () => {
+		const w = await mountPane({ browse: true, open: "Gmail" });
+		const dlg = w.find("[data-add-dialog]");
+		expect(dlg.attributes("data-open")).toBe("true");
+		expect(dlg.attributes("data-preset")).toBe("Gmail");
+		expect(w.find("[data-apps-directory]").exists()).toBe(false);
 	});
 });

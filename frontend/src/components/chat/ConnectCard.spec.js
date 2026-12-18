@@ -61,17 +61,19 @@ describe("ConnectCard", () => {
 		expect(w.html()).toBe("<!--v-if-->");
 	});
 
-	it("an app she has not added yet opens the Connectors page, never a sign-in", async () => {
+	it("an app she has not added yet opens that app's own add dialog, not Browse", async () => {
 		const w = await mountCard({
 			app: "gmail",
 			label: "Gmail",
+			preset: "Gmail",
 			connector: "",
 			connected: false,
 			browse: true,
 		});
 		expect(w.text()).toContain("Connect Gmail");
 		await w.find("button").trigger("click");
-		expect(openSettings).toHaveBeenCalledWith("connectors", { browse: true });
+		expect(openSettings).toHaveBeenCalledWith("connectors", { browse: true, open: "Gmail" });
 		expect(signIn).not.toHaveBeenCalled();
+		expect(w.find('[aria-label="Gmail logo"]').exists()).toBe(true);
 	});
 });
