@@ -1684,7 +1684,7 @@ def _connect_through_fleet(doc, client) -> dict:
 		)
 	except Exception as exc:
 		frappe.logger("jarvis.connectors").warning("Fleet sign-in start failed", exc_info=True)
-		return _error("oauth_not_configured", str(exc) or "Could not start sign-in through Jarvis Fleet.")
+		return _fleet_start_error(exc)
 	confirm_url = started.get("confirm_url") if isinstance(started, dict) else None
 	if not confirm_url:
 		return _error("oauth_not_configured", "Could not start sign-in through Jarvis Fleet.")
@@ -1698,6 +1698,34 @@ def _connect_through_fleet(doc, client) -> dict:
 		},
 	)
 	return {"ok": True, "url": confirm_url, "started_at": _utc_iso(now_datetime())}
+
+
+def _fleet_start_error(exc: Exception) -> dict:
+	"""The answer for a Fleet sign-in that could not start. Only admin's own refusal
+	is shown as it came. Any other error's text can name the admin URL, so it gets a
+	fixed sentence instead."""
+	from jarvis.connectors.fleet_proxy import BUSY_MESSAGE, LINK_BROKEN_MESSAGE, UNREACHABLE_MESSAGE
+	from jarvis.exceptions import (
+		AdminRateLimitedError,
+		AdminRejectedError,
+		AdminSiteIsCopyError,
+		AdminUnreachableError,
+		AdminValidationError,
+	)
+
+	if isinstance(exc, AdminRateLimitedError):
+		return _error("rate_limited", BUSY_MESSAGE)
+	if isinstance(exc, AdminValidationError):
+		return _error("oauth_not_configured", str(exc) or "Could not start sign-in through Jarvis Fleet.")
+	if isinstance(exc, AdminRejectedError) and getattr(exc, "detail", ""):
+		return _error("oauth_not_configured", exc.detail)
+	if isinstance(exc, AdminSiteIsCopyError):
+		return _error("fleet_unreachable", str(exc))  # written for the user
+	if isinstance(exc, AdminUnreachableError):
+		return _error("fleet_unreachable", UNREACHABLE_MESSAGE)
+	# Admin refused this site's credentials, or could not be addressed at all.
+	frappe.log_error(title="Fleet sign-in start refused")
+	return _error("oauth_not_configured", LINK_BROKEN_MESSAGE)
 
 
 def _connect_mcp_oauth(doc) -> dict:
