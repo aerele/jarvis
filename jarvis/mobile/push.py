@@ -150,27 +150,33 @@ def send_push(user: str, payload: dict) -> None:
 		filters={"user": user, pref: 1},
 		fields=["name", "endpoint", "p256dh", "auth", "failures"],
 	)
+	if not rows:
+		return
+	# Once per send, outside the per-browser error handling: a broken key or config is
+	# the site's fault, and must fail the job loudly rather than count against (and
+	# eventually delete) every subscription.
+	private_key, subject = _vapid_keys()[0], _subject()
 	for row in rows:
-		_send_one(row, message)
+		_send_one(row, message, private_key, subject)
 
 
-def _send_one(row, message: dict) -> None:
+def _send_one(row, message: dict, private_key: str, subject: str) -> None:
 	from pywebpush import WebPushException, webpush
 
 	try:
 		webpush(
 			subscription_info={"endpoint": row.endpoint, "keys": {"p256dh": row.p256dh, "auth": row.auth}},
 			data=json.dumps(message),
-			vapid_private_key=_vapid_keys()[0],
+			vapid_private_key=private_key,
 			# A fresh dict each call: pywebpush writes aud/exp into it.
-			vapid_claims={"sub": _subject()},
+			vapid_claims={"sub": subject},
 			ttl=TTL_SECONDS,
 			timeout=10,
 		)
-	except Exception as e:
+	except (WebPushException, OSError) as e:
 		# pywebpush wraps only an HTTP error status. A timeout or a refused connection is
-		# a requests error: count it the same way, or one dead browser would stop the
-		# loop and the user's other browsers would get nothing.
+		# a requests error (an OSError): count it the same way, or one dead browser would
+		# stop the loop and the user's other browsers would get nothing.
 		status = getattr(getattr(e, "response", None), "status_code", None)
 		failures = (row.failures or 0) + 1
 		if (isinstance(e, WebPushException) and status in (404, 410)) or failures >= MAX_FAILURES:
