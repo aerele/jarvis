@@ -135,3 +135,50 @@ class TestPush(FrappeTestCase):
 			push.queue_push(BOB, {"kind": "run:end", "conversation_id": "c1"})
 			enqueue.assert_called_once()
 			self.assertEqual(enqueue.call_args.kwargs["payload"], {"kind": "run:end", "conversation": "c1"})
+
+	def test_one_unreachable_browser_does_not_stop_the_others(self):
+		# A timeout is not a WebPushException: it must be counted, not end the loop.
+		with _as(ALICE):
+			push.subscribe(_sub("dead"))
+			push.subscribe(_sub("alive"))
+
+		def send(**kw):
+			if kw["subscription_info"]["endpoint"] == _sub("dead")["endpoint"]:
+				raise TimeoutError("read timed out")
+			self.sent.append(kw)
+
+		sys.modules["pywebpush"].webpush = send
+		push.send_push(ALICE, {"kind": "run:end"})
+		self.assertEqual([s["subscription_info"]["endpoint"] for s in self.sent], [_sub("alive")["endpoint"]])
+		dead = push.endpoint_hash(_sub("dead")["endpoint"])
+		self.assertEqual(frappe.db.get_value(push.DOCTYPE, dead, "failures"), 1)
+
+	def test_sign_out_everywhere_and_user_delete_forget_subscriptions(self):
+		with _as(ALICE):
+			push.subscribe(_sub("a1"))
+			push.subscribe(_sub("a2"))
+		with _as(BOB):
+			push.subscribe(_sub("b1"))
+		self.assertEqual(push.forget_user(ALICE), 2)
+		self.assertEqual(frappe.get_all(push.DOCTYPE, filters={"user": ALICE}), [])
+		push.on_user_trash(frappe._dict(name=BOB))
+		self.assertEqual(frappe.get_all(push.DOCTYPE, filters={"user": BOB}), [])
+		self.assertRaises(ValueError, push.forget_user, "")
+
+	def test_revoke_all_devices_also_stops_push(self):
+		from jarvis.mobile import auth
+
+		with _as(ALICE):
+			push.subscribe(_sub("lost-phone"))
+			with mock.patch.object(auth.device_auth, "revoke_all", return_value=0):
+				auth.revoke_all_mobile_devices()
+		self.assertEqual(frappe.get_all(push.DOCTYPE, filters={"user": ALICE}), [])
+
+	def test_a_racing_subscribe_updates_the_row_the_other_call_made(self):
+		with _as(ALICE):
+			push.subscribe(_sub("race"), notify_decision=1)
+			# The second call saw no row, then lost the insert to the first.
+			with mock.patch.object(frappe.db, "exists", return_value=False):
+				push.subscribe(_sub("race"), notify_decision=0)
+		rows = frappe.get_all(push.DOCTYPE, filters={"user": ALICE}, fields=["notify_decision"])
+		self.assertEqual(rows, [{"notify_decision": 0}])

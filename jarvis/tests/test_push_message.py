@@ -49,6 +49,9 @@ class TestBuildMessage(unittest.TestCase):
 		self.assertEqual(failed["url"], "/jarvis-mobile/notifications")
 		done = build_message({"kind": "macro:done", "status": "completed"}, "Jarvis")
 		self.assertEqual(done["title"], "Macro finished")
+		# A finished run's leftover error text is not news.
+		noisy = build_message({"kind": "macro:done", "status": "completed", "error": "retry 1"}, "Jarvis")
+		self.assertEqual(noisy["body"], "Open the chat to see what it found or did.")
 		self.assertIsNone(build_message({"kind": "macro:done", "status": "running"}, "Jarvis"))
 
 	def test_approval_uses_the_summary_and_never_shares_the_done_tag(self):

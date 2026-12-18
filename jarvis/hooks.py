@@ -733,6 +733,7 @@ doc_events["User"] = {
 		"jarvis.chat.sharing.on_user_trash",
 		"jarvis.chat.approval_reviewers.on_user_update",
 		"jarvis.payment_calendar.lifecycle.on_user_trash",
+		"jarvis.mobile.push.on_user_trash",
 	],
 }
 
