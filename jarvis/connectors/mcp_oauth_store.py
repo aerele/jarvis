@@ -374,13 +374,9 @@ def save_fleet_connection(connector: str, user: str, connection: str, resource: 
 
 def delete_token(connector: str, user: str) -> bool:
 	"""Drop ``(connector, user)``'s tokens. True when there was one to drop."""
-	import frappe
-
-	name = token_name(connector, user)
-	if not frappe.db.exists(TOKEN_DT, name):
-		return False
-	_delete_token_row(name)
-	return True
+	rows = _locked_token_rows({"name": token_name(connector, user)})
+	_delete_token_rows(rows)
+	return bool(rows)
 
 
 #: What :func:`save_refreshed_token` did with a refreshed token.
@@ -451,33 +447,42 @@ def lock_registration_mode(connector: str) -> str | None:
 
 def drop_tokens(connector: str) -> None:
 	"""Delete every user's sign-in on ``connector``. Fleet sign-ins are released."""
-	import frappe
-
-	for (name,) in frappe.db.get_values(TOKEN_DT, {"connector": connector}, "name", for_update=True):
-		_delete_token_row(name)
+	_delete_token_rows(_locked_token_rows({"connector": connector}))
 
 
 def drop_fleet_tokens(connector: str) -> None:
-	"""Delete every user's Fleet sign-in on ``connector``, releasing each on Fleet.
-	A locking read, so a sign-in committed while this transaction waited is seen."""
+	"""Delete every user's Fleet sign-in on ``connector``, releasing each on Fleet."""
+	_delete_token_rows(_locked_token_rows({"connector": connector, "fleet_connection": ("is", "set")}))
+
+
+def _locked_token_rows(filters: dict) -> list[tuple[str, str | None]]:
+	"""``(name, fleet_connection)`` of the matching token rows, locked to the end of the
+	transaction. A locking read sees a row committed while this transaction waited,
+	which a plain read in the same transaction would not (REPEATABLE READ snapshot)."""
 	import frappe
 
-	rows = frappe.db.get_values(
-		TOKEN_DT, {"connector": connector, "fleet_connection": ("is", "set")}, "name", for_update=True
-	)
-	for (name,) in rows:
-		_delete_token_row(name)
+	return [
+		(name, connection)
+		for name, connection in frappe.db.get_values(
+			TOKEN_DT, filters, ["name", "fleet_connection"], for_update=True
+		)
+	]
 
 
-def _delete_token_row(name: str) -> None:
-	"""Delete one token row. A Fleet sign-in is released on Fleet once the delete
-	commits, so Fleet revokes the tokens it keeps rather than holding them for nobody."""
+def _delete_token_rows(rows: list[tuple[str, str | None]]) -> None:
+	"""Delete the token rows a locking read returned. A Fleet sign-in is released on
+	Fleet once the delete commits, so Fleet revokes the tokens it keeps rather than
+	holding them for nobody."""
 	import frappe
+	from frappe.utils.password import delete_all_passwords_for
 
-	connection = frappe.db.get_value(TOKEN_DT, name, "fleet_connection")
-	frappe.delete_doc(TOKEN_DT, name, ignore_permissions=True, force=True, delete_permanently=True)
-	if connection:
-		release_fleet_connection_after_commit(connection)
+	for name, connection in rows:
+		# A direct delete, not delete_doc: delete_doc first checks the row exists with a
+		# plain read, which misses a row committed after this transaction's snapshot.
+		frappe.db.delete(TOKEN_DT, {"name": name})
+		delete_all_passwords_for(TOKEN_DT, name)
+		if connection:
+			release_fleet_connection_after_commit(connection)
 
 
 def release_fleet_connection_after_commit(connection: str) -> None:
@@ -542,8 +547,7 @@ def purge_connector(connector: str) -> None:
 	authorizes."""
 	import frappe
 
-	for name in frappe.get_all(TOKEN_DT, filters={"connector": connector}, pluck="name"):
-		_delete_token_row(name)
+	_delete_token_rows(_locked_token_rows({"connector": connector}))
 	if frappe.db.exists(CLIENT_DT, connector):
 		frappe.delete_doc(CLIENT_DT, connector, ignore_permissions=True, force=True, delete_permanently=True)
 
