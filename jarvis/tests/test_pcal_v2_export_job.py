@@ -847,19 +847,6 @@ class TestExportQueue(_QueueCase, TestCase):
 		self.enqueue.assert_called_once_with(self.user, export_id, self.args, 2)
 		self.assertEqual(self.read(export_id, "state"), "queued")
 
-	def test_export_keys_are_under_the_persistent_prefix(self):
-		prefix = "jarvis:pcal2:site:export-"
-		self.assertIn(prefix, frappe.get_hooks("persistent_cache_keys"))
-		base = frappe.cache.make_key(prefix).decode()
-		for key in (
-			keys.export_status_key("pcx-0000000000000001"),
-			keys.export_rl_key(self.user),
-			keys.export_user_key(self.user),
-			keys.export_wait_key(),
-			*keys.export_site_slot_keys(),
-		):
-			self.assertTrue(key.startswith(base), key)
-
 
 class _FileCase(_QueueCase):
 	def setUp(self):

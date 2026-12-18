@@ -97,8 +97,12 @@ def run_delta(company: str, *, requeued: bool = False, target: int | None = None
 		outcome = _with_own_lock(company, requeued, target)
 	finally:
 		metrics.flush_alerts()
-	if target is None and not switches.maintenance_on():  # in maintenance nothing is queued
-		_after_run(company, outcome, requeued)
+	if target is None:
+		if switches.maintenance_on():  # in maintenance nothing is queued
+			if outcome.deferred:
+				state.mark_reconcile_due(company)  # the reconcile of the large parties is not lost
+		else:
+			_after_run(company, outcome, requeued)
 	return outcome
 
 

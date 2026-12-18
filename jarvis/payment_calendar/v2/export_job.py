@@ -122,6 +122,8 @@ local state, attempt = unpack(redis.call('HMGET', KEYS[1], 'state', 'attempt'))
 if state ~= 'queued' or (ARGV[2] ~= '' and attempt ~= ARGV[2]) then return end
 release(ARGV[1])
 requeue(ARGV[1])
+-- Parked for maintenance: marked as a yielded export, so the wait expiry leaves it alone.
+if ARGV[3] == '1' then redis.call('HSET', KEYS[1], 'yield', 'maintenance') end
 """
 )
 
@@ -335,9 +337,18 @@ def cancel_admission(user, export_id):
 		_warn("cancel_admission", exc)
 
 
-def unhand(export_id, *, attempt=None):
-	"""Return a slot after an unsuccessful enqueue, while the attempt is queued."""
-	_eval(_UNHAND, _queue_keys(keys.export_status_key(export_id)), export_id, attempt or "")
+def unhand(export_id, *, attempt=None, for_maintenance=False):
+	"""Return a slot after an unsuccessful enqueue, while the attempt is queued.
+
+	`for_maintenance`: the export is parked because maintenance mode is on. It gets the same `yield` mark as a
+	yielded export, so it does not expire after `EXPORT_WAIT_MAX_S`: it restarts after the deploy."""
+	_eval(
+		_UNHAND,
+		_queue_keys(keys.export_status_key(export_id)),
+		export_id,
+		attempt or "",
+		"1" if for_maintenance else "0",
+	)
 
 
 def dispatch_next(*, enqueue_failed=False):
@@ -689,13 +700,14 @@ def _renew_handoff(export_id, attempt):
 
 def _enqueue(export_id, record, attempt):
 	# In maintenance a handoff goes back through `unhand` (release, head of the list): a second guard.
-	if not switches.maintenance_on() and _renew_handoff(export_id, attempt):
+	maintenance = switches.maintenance_on()
+	if not maintenance and _renew_handoff(export_id, attempt):
 		try:
 			if jobs.enqueue_export(record["user"], export_id, json.loads(record["args"]), attempt):
 				return True
 		except Exception as exc:
 			_warn("enqueue", exc)
-	unhand(export_id, attempt=attempt)
+	unhand(export_id, attempt=attempt, for_maintenance=maintenance)
 	return False
 
 

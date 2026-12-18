@@ -34,6 +34,8 @@ from frappe.utils import add_months, get_datetime, now_datetime
 from jarvis.payment_calendar.open_index import bench_slots, change_sources, jobs, state, writer
 from jarvis.payment_calendar.open_index import rebuild_reads as reads
 from jarvis.payment_calendar.open_index.constants import (
+	DOCTYPE_STATE,
+	INDEX_DOCTYPES,
 	INDEX_TABLES,
 	INVOICE_DOCTYPE,
 	OVERLAP,
@@ -405,7 +407,11 @@ class _Flip:
 		self.lock.assert_held()  # a lost lock stops here, before the commit
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish the new active build before queueing cleanup and reconcile
 		if switches.maintenance_on():
-			return  # the flip itself is not blocked; `pcal_daily` and the tick restart both chains later
+			# The flip itself is not blocked; `pcal_daily` and the tick restart both chains later. The reconcile
+			# of the large parties is not queued: it is marked as due, for the tick to queue after maintenance.
+			if self.checkpoint.get("deferred"):
+				state.mark_reconcile_due(self.row.company)
+			return
 		jobs.enqueue_janitor(self.row.company)  # the old build's rows go in the janitor job (BN-37)
 		if self.checkpoint.get("deferred"):
 			jobs.enqueue_reconcile(self.row.company, False)  # the large parties the replay left out (BN-41)
@@ -505,15 +511,30 @@ def _parse(value) -> datetime | None:
 # -- janitor ----------------------------------------------------------------------------------
 
 
-def has_orphaned_build_rows(company: str, live: tuple) -> bool:
-	"""True when `company` has index rows in a build that is not in `live` (what the janitor deletes)."""
-	return any(
-		frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- table comes from INDEX_TABLES, values bound
-			f"SELECT 1 FROM `{table}` WHERE company = %s AND build_version NOT IN %s LIMIT 1",
-			(company, tuple(live) or (0,)),
+def companies_with_orphaned_builds() -> list[str]:
+	"""Companies WITH an Index State that have index rows in a build that is neither current nor building.
+
+	Four queries in all, not three per company: the live pointers of every Index State, then one
+	`DISTINCT company, build_version` per index table (the rows lead with those two columns). A company
+	without an Index State is not listed: `sweep_orphans` takes it.
+	"""
+	frappe.db.rollback()
+	index_state = frappe.qb.DocType(DOCTYPE_STATE)
+	live = {
+		company: {build_version, building_version}
+		for company, build_version, building_version in (
+			frappe.qb.from_(index_state)
+			.select(index_state.name, index_state.build_version, index_state.building_version)
+			.run()
 		)
-		for table in INDEX_TABLES
-	)
+	}
+	stale = set()
+	for doctype in INDEX_DOCTYPES:
+		table = frappe.qb.DocType(doctype)
+		pairs = frappe.qb.from_(table).select(table.company, table.build_version).distinct().run()
+		stale |= {company for company, version in pairs if company in live and version not in live[company]}
+	frappe.db.rollback()
+	return sorted(stale)
 
 
 def _guarded_batch(company: str, table: str, version: int) -> int | None:

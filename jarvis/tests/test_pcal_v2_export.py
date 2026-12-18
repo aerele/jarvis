@@ -728,6 +728,10 @@ class TestExportRequest(V2ApiCase, TestCase):
 		)
 		self.assertEqual(self._cache.execute_command("LINDEX", keys.export_wait_key(), 0), export_id.encode())
 		self.assertIsNone(self._cache.execute_command("GET", keys.export_site_slot_keys()[0]))
+		# Marked like a yielded export: the wait expiry (EXPORT_WAIT_MAX_S) must not take it during the deploy.
+		record = export_job._record(export_id)
+		self.assertEqual(record["yield"], "maintenance")
+		self.assertFalse(export_job._wait_expired({**record, "queued_at": "2000-01-01T00:00:00"}))
 		with patch.object(switches, "maintenance_on", return_value=False):
 			export_job.dispatch_next()
 		self.enqueue.assert_called_once()
