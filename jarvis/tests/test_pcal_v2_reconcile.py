@@ -16,9 +16,10 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
-from frappe.utils import add_days
+from frappe.utils import add_days, now_datetime
 
 from jarvis.payment_calendar.open_index import (
+	job_entries,
 	jobs,
 	ledger_reads,
 	metrics,
@@ -39,6 +40,7 @@ from jarvis.payment_calendar.open_index.constants import (
 	UNDATED,
 )
 from jarvis.payment_calendar.open_index.lock import WriterBusy, writer_lock
+from jarvis.payment_calendar.v2 import switches
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
@@ -671,6 +673,95 @@ class TestChunks(ReconcileCase):
 
 		with self.assertRaises(LockLost):
 			self.reconcile_pairs([party], build_version=BUILD + 99)
+
+
+class TestMaintenance(ReconcileCase):
+	"""Maintenance mode is a spent budget for a reconcile too, but it queues no continuation."""
+
+	def three_parties(self):
+		for _ in range(3):
+			self.two_term_invoice()
+		self.seed()
+
+	def run_in_maintenance(self):
+		"""The run itself, not the job entry: the entry is gated and maintenance is the gate."""
+		frappe.db.commit()
+		with patch.object(switches, "maintenance_on", return_value=True):
+			return reconcile.run_reconcile(self.company, full=False)
+
+	def test_maintenance_returns_after_one_chunk_without_a_continuation(self) -> None:
+		self.three_parties()
+		self._patch(reconcile, "CHUNK_START", 1)
+		self._patch(reconcile, "CHUNK_MAX", 1)
+		enqueue = self._patch(reconcile.jobs, "enqueue_reconcile")
+		pause = self._patch(reconcile.time, "sleep")
+		outcome = self.run_in_maintenance()
+		self.assertEqual(outcome.status, "stopped")
+		enqueue.assert_not_called()
+		pause.assert_not_called()
+		self.assertEqual(outcome.stats.parties, 1)  # one chunk, one party
+		self.assertIsNotNone(state.get(self.company).reconcile_mark["cursor"])  # the work is kept
+
+	def test_busy_lock_after_work_queues_nothing_in_maintenance(self) -> None:
+		"""`busy()` after a committed chunk is a pause too."""
+		run = reconcile._Run(self.company, False)
+		run.started = True
+		enqueue = self._patch(reconcile.jobs, "enqueue_reconcile")
+		with patch.object(switches, "maintenance_on", return_value=True):
+			self.assertEqual(run.busy().status, "stopped")
+		enqueue.assert_not_called()
+
+	def fresh_stamp(self):
+		"""A reconcile that is NOT due: the case of a reconcile queued for deferred parties (large cancelled party)."""
+		stamp = now_datetime().replace(microsecond=0)
+		self.set_state(last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		self.assertEqual(state.reconcile_due(state.get(self.company), now_datetime()), "none")
+
+	def test_stop_in_maintenance_leaves_the_reconcile_due(self) -> None:
+		"""The cursor stays, but nothing queues the rest: the stop marks the reconcile as due for the tick."""
+		self.three_parties()
+		self.fresh_stamp()
+		self._patch(reconcile, "CHUNK_START", 1)
+		self._patch(reconcile, "CHUNK_MAX", 1)
+		self._patch(reconcile.time, "sleep")
+		self.assertEqual(self.run_in_maintenance().status, "stopped")
+		row = state.get(self.company)
+		self.assertIsNone(row.last_reconcile_at)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "partial")
+
+	def test_busy_stop_in_maintenance_leaves_the_reconcile_due(self) -> None:
+		self.seed()
+		self.fresh_stamp()
+		run = reconcile._Run(self.company, False)
+		run.started = True
+		with patch.object(switches, "maintenance_on", return_value=True):
+			self.assertEqual(run.busy().status, "stopped")
+		self.assertIsNone(state.get(self.company).last_reconcile_at)
+
+	def test_job_entry_in_maintenance_leaves_the_reconcile_due(self) -> None:
+		"""A reconcile queued just before maintenance started (the race): the entry stops it and keeps the work due."""
+		self.seed()
+		self.fresh_stamp()
+		with (
+			patch.object(switches, "maintenance_on", return_value=True),
+			patch.object(reconcile, "run_reconcile") as run,
+		):
+			self.assertEqual(job_entries.job_reconcile(self.company, full=False), "stopped")
+		run.assert_not_called()
+		row = state.get(self.company)
+		self.assertIsNone(row.last_reconcile_at)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "partial")
+
+	def test_job_entry_stopped_outside_maintenance_keeps_last_reconcile_at(self) -> None:
+		"""Only maintenance gets the mark: another stop (the key, the flag) is left as it was."""
+		self.seed()
+		self.fresh_stamp()
+		with (
+			patch.object(switches, "maintenance_on", return_value=False),
+			patch.object(switches, "jobs_allowed", return_value=False),
+		):
+			self.assertEqual(job_entries.job_reconcile(self.company, full=False), "stopped")
+		self.assertIsNotNone(state.get(self.company).last_reconcile_at)
 
 
 class TestNoChange(ReconcileCase):

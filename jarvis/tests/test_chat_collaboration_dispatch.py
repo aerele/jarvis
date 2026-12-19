@@ -1,5 +1,6 @@
 """A server turn identity alone cannot grant a plugin execution capability."""
 
+import unittest
 from unittest.mock import patch
 
 import frappe
@@ -22,22 +23,6 @@ class TestCollaborationDispatch(CollaborationCase):
 		from jarvis.chat.collaboration_callbacks import record_gateway_tool
 
 		self.assertTrue(record_gateway_tool(self.turn.name, "observed-tool", "jarvis__" + tool))
-
-	def test_tool_boundary_keeps_correlation_only_for_shared_parser(self):
-		payload = {
-			"stream": "tool",
-			"data": {
-				"phase": "start",
-				"name": "jarvis__get_schema",
-				"toolCallId": "observed-tool",
-				"args": {"private": "do not retain"},
-			},
-		}
-		self.assertEqual(events.parse_event(payload), {"kind": "tool_boundary"})
-		self.assertEqual(
-			events.parse_event(payload, collaboration=True),
-			{"kind": "tool_boundary", "tool_name": "jarvis__get_schema", "tool_call_id": "observed-tool"},
-		)
 
 	def test_identity_only_scope_cannot_call_tools(self):
 		from jarvis.api import _run_tool
@@ -96,3 +81,21 @@ class TestCollaborationDispatch(CollaborationCase):
 				)
 				self.assertFalse(result["ok"])
 				execute.assert_not_called()
+
+
+class TestCollaborationEventParser(unittest.TestCase):
+	def test_tool_boundary_keeps_correlation_only_for_shared_parser(self):
+		payload = {
+			"stream": "tool",
+			"data": {
+				"phase": "start",
+				"name": "jarvis__get_schema",
+				"toolCallId": "observed-tool",
+				"args": {"private": "do not retain"},
+			},
+		}
+		self.assertEqual(events.parse_event(payload), {"kind": "tool_boundary"})
+		self.assertEqual(
+			events.parse_event(payload, collaboration=True),
+			{"kind": "tool_boundary", "tool_name": "jarvis__get_schema", "tool_call_id": "observed-tool"},
+		)

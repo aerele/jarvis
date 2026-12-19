@@ -9,7 +9,7 @@ from jarvis.exceptions import AdminUnreachableError
 from jarvis.tests._settings_snapshot import JarvisSettingsSnapshot
 
 _SETTINGS = "Jarvis Settings"
-_NOTICE_SUBJECT = "Another site is using this site's Jarvis connection"
+_NOTICE_SUBJECT = "This site's Jarvis identity changed"
 
 
 def _count() -> int:
@@ -22,7 +22,7 @@ def _clear_cache(keys: list[str]) -> None:
 	cache = frappe.cache()
 	for key in keys:
 		cache.delete_value("jarvis:foreign_session:" + hashlib.sha256(key.encode()).hexdigest()[:12])
-	cache.delete_value("jarvis:foreign_session:notice")
+	cache.delete_value(foreign_session._NOTICE_KEY)
 
 
 KEYS = ["agent:main:dashboard:x", "agent:main:dashboard:y", "agent:main:dashboard:legacy", "jarvis:shared:z"]
@@ -74,6 +74,8 @@ class TestForeignSession(JarvisSettingsSnapshot, FrappeTestCase):
 		self.assertIsInstance(body["report"]["last_seen_at"], str)
 		self.assertTrue(body["report"]["last_seen_at"])
 		self.assertNotIn(KEYS[0], repr(post.call_args))
+		# Weak signal: no flag, so admin does not email (and an older admin still accepts it).
+		self.assertNotIn("instance_mismatch", body["report"])
 
 	def test_report_swallows_admin_errors(self):
 		with (
@@ -84,15 +86,18 @@ class TestForeignSession(JarvisSettingsSnapshot, FrappeTestCase):
 			foreign_session.report()
 		enq.assert_not_called()
 
-	def test_report_notifies_system_managers_once_per_day(self):
+	def test_only_an_instance_mismatch_flags_admin_and_notifies_once_per_day(self):
 		with (
-			patch("jarvis.admin_client._post", return_value={}),
+			patch("jarvis.admin_client._post", return_value={}) as post,
 			patch("frappe.enqueue"),
 			patch("jarvis.learning.lifecycle.notify_system_managers") as notify,
 		):
 			foreign_session.report()
-			foreign_session.report()
+			notify.assert_not_called()  # an unknown key alone never alarms the customer
+			foreign_session.report(instance_mismatch=True)
+			foreign_session.report(instance_mismatch=True)
 		notify.assert_called_once_with(_NOTICE_SUBJECT, foreign_session.NOTICE_MESSAGE)
+		self.assertIs(post.call_args.kwargs["body"]["report"]["instance_mismatch"], True)
 
 
 class TestForeignSessionHardening(JarvisSettingsSnapshot, FrappeTestCase):
@@ -231,11 +236,40 @@ class TestForeignSessionHardening(JarvisSettingsSnapshot, FrappeTestCase):
 		with patch("frappe.enqueue"):
 			self.assertTrue(foreign_session.record(KEYS[1]))
 
-	def test_report_job_is_deduplicated(self):
+	def test_report_job_is_deduplicated_per_signal(self):
+		"""A pending weak report must not swallow a mismatch: each signal has its own job id."""
+		mismatch_key = "jarvis:foreign_session:mismatch:" + foreign_session._digest(KEYS[1])
+		frappe.cache().delete_value(mismatch_key)
+		self.addCleanup(frappe.cache().delete_value, mismatch_key)
+		self.addCleanup(foreign_session.clear_instance_changed)
 		with patch("frappe.enqueue") as enq:
 			foreign_session.record(KEYS[1])
-		self.assertEqual(enq.call_args.kwargs["job_id"], "jarvis-foreign-session-report")
-		self.assertTrue(enq.call_args.kwargs["deduplicate"])
+			foreign_session.record_instance_mismatch(KEYS[1])
+		weak, strong = (c.kwargs for c in enq.call_args_list)
+		self.assertEqual(weak["job_id"], "jarvis-foreign-session-report")
+		self.assertFalse(weak["instance_mismatch"])
+		self.assertEqual(strong["job_id"], "jarvis-foreign-session-report-mismatch")
+		self.assertTrue(strong["instance_mismatch"])
+		self.assertTrue(weak["deduplicate"] and strong["deduplicate"])
+		self.assertIsNone(weak["claim_key"])
+		self.assertEqual(strong["claim_key"], mismatch_key)
+
+	def test_rejected_mismatch_report_releases_the_throttle(self):
+		"""Admin down or older than the flag: the next vouch on that chat must report again."""
+		mismatch_key = "jarvis:foreign_session:mismatch:" + foreign_session._digest(KEYS[2])
+		frappe.cache().delete_value(mismatch_key)
+		self.addCleanup(frappe.cache().delete_value, mismatch_key)
+		self.addCleanup(foreign_session.clear_instance_changed)
+		with patch("frappe.enqueue"):
+			self.assertTrue(foreign_session.record_instance_mismatch(KEYS[2]))
+			self.assertFalse(foreign_session.record_instance_mismatch(KEYS[2]))  # throttled
+		with (
+			patch("jarvis.admin_client._post", side_effect=AdminUnreachableError("down")),
+			patch("jarvis.learning.lifecycle.notify_system_managers"),
+		):
+			foreign_session.report(instance_mismatch=True, claim_key=mismatch_key)
+		with patch("frappe.enqueue"):
+			self.assertTrue(foreign_session.record_instance_mismatch(KEYS[2]))
 
 	def test_notice_is_claimed_before_notifying(self):
 		with patch("jarvis.learning.lifecycle.notify_system_managers") as notify:

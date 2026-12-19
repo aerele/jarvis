@@ -54,7 +54,12 @@
 									{{ __("Sort by") }}
 									<select
 										:value="list?.sort ?? selection.sort ?? 'outstanding'"
-										:disabled="!list?.rows"
+										:disabled="
+											!list?.rows &&
+											error?.code !== 'party_sort_masked' &&
+											!recoveringMaskedSort
+										"
+										:aria-disabled="recoveringMaskedSort || undefined"
 										@change="chooseSort($event.target)"
 									>
 										<option
@@ -244,6 +249,7 @@ import { listDateField, sortOptions } from "./listDisplay.js";
 import {
 	dialogDescription,
 	dialogTitle,
+	exportReasonText,
 	listErrorText,
 	listNotice,
 	listRange,
@@ -252,7 +258,7 @@ import {
 } from "./listCopy.js";
 import { useListExport } from "./listExport.js";
 import { useListDialog } from "./useListDialog.js";
-import "@/pages/payment-calendar/tokens.css";
+import "@/pages/payment-calendar-v2/tokens.css";
 import "./ListDialog.css";
 
 const props = defineProps({
@@ -277,6 +283,7 @@ const {
 	error,
 	pending,
 	refreshFailed,
+	recoveringMaskedSort,
 	selection,
 	side,
 	tabsResult,
@@ -319,7 +326,7 @@ const sorts = computed(() =>
 );
 const warnings = computed(() => maskMessages(access.value, effective.value.view));
 const canExport = computed(() => props.context.can_export?.[side.value] === true);
-const exportReason = computed(() => listErrorText("export_not_permitted"));
+const exportReason = computed(() => exportReasonText(side.value));
 const skeleton = computed(
 	() => !error.value && (!list.value || list.value.state === "calculating")
 );

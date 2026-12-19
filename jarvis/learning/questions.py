@@ -2,7 +2,9 @@
 (Skills-area rework, Wave B1 pipeline reroute — DESIGN.md sections 3, 5b, 6b).
 
 Three writers into ``Jarvis Personalise Question`` plus the immediate
-note-ingest seam:
+note-ingest seam. The two learning writers below are off while
+``LEARNING_QUESTIONS_SHOWN`` is False: Behavioural Learning findings go to
+Skills > Review > Skill candidates instead.
 
   * ``maybe_materialize_for_pattern(pattern_name)`` — fired best-effort from
     ``jarvis.learning.lifecycle.upsert_candidate`` the moment a
@@ -22,7 +24,7 @@ note-ingest seam:
 
 Cap / dedupe (learning + chat-pattern origins only):
   * per-user-per-day cap = ``Jarvis Settings.personalise_daily_question_cap``
-    (default 5); an overflow row is simply left for a later run (no loss — the
+    (default 0); an overflow row is simply left for a later run (no loss — the
     daily scan retries). Org-rule and reviewer questions are NOT capped.
   * dedupe key = (``source_pattern``/``source_config``, ``user``): never a
     second question for the pair, and because a soft-Deleted row is never
@@ -50,7 +52,14 @@ SETTINGS = "Jarvis Settings"
 LEARNING_ORIGINS = ("Behavioural Learning", "From your chat patterns")
 ORG_ORIGIN = "From your organisation"
 
-DEFAULT_DAILY_CAP = 5
+# Learning and chat-pattern questions are not shown anywhere now: Personalise lists
+# only organisation and reviewer questions, and findings are used where people
+# work instead (jarvis.learning.draft_fills auto-fill; the Review tab for admins).
+# So they are not created at all, whatever personalise_daily_question_cap says. The
+# cap an admin set is left as it is, and applies again if this is turned back on
+# together with a screen that shows these questions.
+LEARNING_QUESTIONS_SHOWN = False
+DEFAULT_DAILY_CAP = 0
 MAX_QUESTION_LEN = 500
 MAX_CONTEXT_LEN = 4000
 # Bound the daily backstop's per-run work; genuinely-unmaterialized patterns
@@ -84,7 +93,7 @@ def _enabled() -> bool:
 
 
 def _daily_cap() -> int:
-	"""``personalise_daily_question_cap``; an absent row reads as the default 5,
+	"""``personalise_daily_question_cap``; an absent row reads as ``DEFAULT_DAILY_CAP`` (0),
 	an explicit value (including 0 = disable learning questions) is honored."""
 	try:
 		rows = frappe.db.sql(
@@ -132,7 +141,7 @@ def materialize_questions_daily() -> dict:
 	immediate hook). Never raises."""
 	stats = {"created": 0, "patterns": 0}
 	try:
-		if not _enabled():
+		if not _enabled() or not LEARNING_QUESTIONS_SHOWN:
 			return stats
 		# Coarse filter (DESIGN.md 3): only patterns with NO linked question yet.
 		minted = {
@@ -194,6 +203,8 @@ def _materialize_for_pattern(pattern) -> list[str]:
 	"""Create one question per identifiable target user, cap + dedupe enforced.
 	Does NOT commit (the caller decides). Returns the users a question was
 	created for."""
+	if not LEARNING_QUESTIONS_SHOWN:
+		return []  # no screen shows them: never fill a hidden inbox
 	users, origin = _pattern_targets(pattern)
 	if not users:
 		return []
@@ -237,9 +248,12 @@ def _pattern_targets(pattern) -> tuple[list[str], str]:
 		if detector_id == "voice-context" or chat_provenance
 		else "Behavioural Learning"
 	)
-	users = [u for u in (evidence.get("users") or []) if u and u not in _EXCLUDE_USERS]
-	if users:
-		return sorted(set(users)), origin
+	named = [u for u in (evidence.get("users") or []) if u and u not in _EXCLUDE_USERS]
+	if named:
+		# Evidence is history: a user deleted or disabled since is not asked (the
+		# insert would fail its User link check and log on every daily scan). A
+		# personal fact is never rerouted to the admins when its people are gone.
+		return sorted(u for u in set(named) if _is_enabled_user(u)), origin
 	return _admin_bank_users(), origin
 
 
@@ -403,9 +417,11 @@ def _rule_in_scope_users(rule) -> list[str]:
 
 
 def _is_enabled_user(user: str) -> bool:
+	"""A missing user is not enabled. A database error is raised, not read as "no",
+	so it can never silently stop the questions."""
 	try:
 		return bool(cint(frappe.db.get_value("User", user, "enabled")))
-	except Exception:
+	except frappe.DoesNotExistError:
 		return False
 
 
@@ -476,7 +492,7 @@ def _publish_question_event(user: str) -> None:
 	try:
 		from jarvis.chat.events import publish_to_user
 
-		count = frappe.db.count(QUESTION, {"user": user, "status": "Unanswered"})
+		count = frappe.db.count(QUESTION, {"user": user, "status": "Unanswered", "retired": 0})
 		publish_to_user(user, {"kind": "personalise:question", "count": count})
 	except Exception:
 		pass

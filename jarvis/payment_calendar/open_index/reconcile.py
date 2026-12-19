@@ -71,6 +71,7 @@ from jarvis.payment_calendar.open_index.open_amounts import (  # the index's own
 	round_amount,
 )
 from jarvis.payment_calendar.open_index.voucher_build import BuildResult
+from jarvis.payment_calendar.v2 import switches
 
 # Parties per chunk: the size follows the time of the last chunk, between these bounds.
 CHUNK_START = 200
@@ -107,7 +108,8 @@ class ReconcileStats:
 
 @dataclass
 class ReconcileOutcome:
-	"""`status`: done, continue (cursor saved, a continuation is queued), skipped, busy, no_index, aborted."""
+	"""`status`: done, continue (cursor saved, a continuation is queued), stopped (cursor saved, maintenance mode:
+	nothing is queued), skipped, busy, no_index, aborted."""
 
 	status: str
 	stats: ReconcileStats = field(default_factory=ReconcileStats)
@@ -255,7 +257,9 @@ class _Run:
 		if kind == _DONE:
 			return _DONE
 		self._resize(time.monotonic() - began)
-		if self.phase != "done" and time.monotonic() - self.began > DELTA_SLICE_S:
+		if self.phase != "done" and (
+			switches.maintenance_on() or time.monotonic() - self.began > DELTA_SLICE_S
+		):
 			return "pause"
 		return _MORE
 
@@ -401,7 +405,13 @@ class _Run:
 		)
 
 	def _pause(self) -> ReconcileOutcome:
-		"""Over the slice budget, or the lock is busy after some work: the cursor is saved; queue the continuation."""
+		"""Over the slice budget, or the lock is busy after some work: the cursor is saved; queue the continuation.
+
+		In maintenance mode nothing is queued: the cursor stays, the reconcile is marked as due, and the tick resumes it.
+		"""
+		if switches.maintenance_on():
+			state.mark_reconcile_due(self.company)  # the cursor stays, and the tick resumes it
+			return self.ended(ReconcileOutcome("stopped", self.stats))
 		jobs.enqueue_reconcile(self.company, self.full)
 		return self.ended(ReconcileOutcome("continue", self.stats))
 

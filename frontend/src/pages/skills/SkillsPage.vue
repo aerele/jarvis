@@ -17,23 +17,90 @@
 			v-if="personaliseAllowed || analysisAllowed || reviewAllowed || adminAllowed"
 			class="shrink-0"
 			:tabs="tabs"
-			:model-value="activeTab"
+			:model-value="
+				SKILL_VIEWS.includes(activeTab)
+					? 'skills'
+					: WIKI_VIEWS.includes(activeTab)
+					? personaliseAllowed
+						? 'wiki'
+						: 'skills'
+					: activeTab
+			"
 			@update:model-value="setTab"
 		/>
 
+		<!-- Skills views: Your skills (everyone), All users' skills (admins),
+		     and Skill sharing (reviewers/admins). -->
+		<div
+			v-if="(adminAllowed || reviewAllowed) && SKILL_VIEWS.includes(activeTab)"
+			class="flex shrink-0 gap-2 px-5 pt-3"
+		>
+			<Button
+				label="Your skills"
+				:variant="activeTab === 'skills' ? 'solid' : 'subtle'"
+				@click="setTab('skills')"
+			/>
+			<Button
+				v-if="adminAllowed"
+				label="All users' skills"
+				:variant="activeTab === 'admin' ? 'solid' : 'subtle'"
+				@click="setTab('admin')"
+			/>
+			<Button
+				v-if="reviewAllowed"
+				:label="
+					shell.skillSharingCount
+						? `Skill sharing · ${shell.skillSharingCount}`
+						: 'Skill sharing'
+				"
+				:variant="activeTab === 'skill-requests' ? 'solid' : 'subtle'"
+				@click="setTab('skill-requests')"
+			/>
+		</div>
+		<div
+			v-if="reviewAllowed && WIKI_VIEWS.includes(activeTab)"
+			class="flex shrink-0 gap-2 px-5 pt-3"
+		>
+			<Button
+				v-if="personaliseAllowed"
+				label="Wiki pages"
+				:variant="activeTab === 'wiki' ? 'solid' : 'subtle'"
+				@click="setTab('wiki')"
+			/>
+			<Button
+				:label="
+					shell.wikiSharingCount
+						? `Wiki sharing · ${shell.wikiSharingCount}`
+						: 'Wiki sharing'
+				"
+				:variant="activeTab === 'wiki-requests' ? 'solid' : 'subtle'"
+				@click="setTab('wiki-requests')"
+			/>
+		</div>
+
 		<SkillsList v-if="activeTab === 'skills'" class="min-h-0 flex-1" />
-		<AnalysisTab
-			v-else-if="activeTab === 'analysis'"
+		<ReviewTab
+			v-else-if="activeTab === 'skill-requests'"
+			only="skillpromotions"
+			crumb="Skill sharing"
 			class="min-h-0 flex-1"
 			@changed="refreshBadge"
 		/>
-		<ReviewTab
-			v-else-if="activeTab === 'review'"
+		<AnalysisTab
+			v-else-if="activeTab === 'analysis'"
+			:can-admin="analysisAllowed"
 			class="min-h-0 flex-1"
 			@changed="refreshBadge"
 		/>
 		<AdminTab v-else-if="activeTab === 'admin'" class="min-h-0 flex-1" />
 		<WikiTab v-else-if="activeTab === 'wiki'" class="min-h-0 flex-1" />
+		<ReviewTab
+			v-else-if="activeTab === 'wiki-requests'"
+			only="promotions"
+			crumb="Wiki sharing"
+			class="min-h-0 flex-1"
+			@changed="refreshBadge"
+		/>
 		<KnowledgeGraph v-else-if="activeTab === 'graph'" class="min-h-0 flex-1" />
 		<PersonaliseTab v-else class="min-h-0 flex-1" :caps="capsSeed" />
 	</div>
@@ -66,6 +133,7 @@
 // "#learning" already gets for "#review".
 import { ref, computed, onMounted, onBeforeUnmount, watch, inject } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { Button } from "frappe-ui";
 import TabBar from "@/components/list/TabBar.vue";
 import SkillsList from "./SkillsList.vue";
 import AnalysisTab from "./AnalysisTab.vue";
@@ -90,7 +158,6 @@ const socket = inject("$socket", null);
 const personaliseAllowed = ref(false);
 const analysisAllowed = ref(false);
 const reviewAllowed = ref(false);
-const learningPending = ref(0);
 // Raw caps probe result, seeded into <PersonaliseTab :caps> so its own
 // stt/admin-gate/unanswered-count render immediately instead of flashing their
 // all-false defaults until the tab's own loadCaps() resolves (DESIGN §6b).
@@ -101,6 +168,9 @@ const capsSeed = ref({});
 // below - no polling.
 const unansweredCount = ref(0);
 const activeTab = ref("skills");
+// The views that live inside the Skills tab (the tab strip highlights Skills for all).
+const SKILL_VIEWS = ["skills", "admin", "skill-requests"];
+const WIKI_VIEWS = ["wiki", "wiki-requests"];
 const adminAllowed = computed(() => analysisAllowed.value);
 // Knowledge Graph tab is behind the per-surface renderer flag (R10, default off);
 // flip via localStorage.wg3d = "on" until the 3D renderer soaks in prod.
@@ -109,20 +179,16 @@ const graph3dOn = renderer3dEnabled();
 const tabs = computed(() => {
 	const t = [{ label: "Skills", value: "skills" }];
 	if (personaliseAllowed.value) {
-		t.push({
-			label: "Personalise",
-			value: "personalise",
-			count: unansweredCount.value || null,
-		});
+		// No unanswered-questions badge: Personalise shows My Preferences plus org
+		// and reviewer questions; learning questions are no longer counted.
+		t.push({ label: "Personalise", value: "personalise" });
 		t.push({ label: "Wiki", value: "wiki" });
 		if (graph3dOn) t.push({ label: "Knowledge Graph", value: "graph" });
 	}
-	if (analysisAllowed.value) t.push({ label: "Analysis", value: "analysis" });
-	if (reviewAllowed.value)
-		t.push({ label: "Review", value: "review", count: learningPending.value || null });
-	// Other people's skills: the same people as Analysis (the Jarvis Admin and
-	// System Manager roles), so it rides the `analysis` flag.
-	if (adminAllowed.value) t.push({ label: "Admin", value: "admin" });
+	if (analysisAllowed.value || reviewAllowed.value)
+		t.push({ label: "Behavioural learning", value: "analysis" });
+	// Other people's skills (the former Admin tab) are a view inside Skills now: the
+	// "All users' skills" switch above the list, for the same admin roles.
 	return t;
 });
 
@@ -138,17 +204,22 @@ function applyHash() {
 	// tolerate suffixed forms like "#wiki?page=x" - land on the right tab
 	// instead of silently falling through to Skills
 	const h = (route.hash || "").replace(/^#/, "").split("?")[0];
-	if (h === "review" && reviewAllowed.value) activeTab.value = "review";
-	else if (h === "analysis" && analysisAllowed.value) activeTab.value = "analysis";
+	if (h === "analysis" && (analysisAllowed.value || reviewAllowed.value))
+		activeTab.value = "analysis";
 	else if (h === "admin" && adminAllowed.value) activeTab.value = "admin";
-	else if (h === "learning" && reviewAllowed.value) {
-		activeTab.value = "review";
-		router.replace({ hash: "#review", query: { ...route.query } });
+	else if (h === "skill-requests" && reviewAllowed.value) activeTab.value = "skill-requests";
+	else if (
+		(h === "review" || h === "learning") &&
+		(analysisAllowed.value || reviewAllowed.value)
+	) {
+		activeTab.value = "analysis";
+		router.replace({ hash: "#analysis", query: { ...route.query } });
 	} else if (h === "business" && personaliseAllowed.value) {
 		activeTab.value = "personalise";
 		router.replace({ hash: "#personalise", query: { ...route.query } });
 	} else if (h === "personalise" && personaliseAllowed.value) activeTab.value = "personalise";
 	else if (h === "wiki" && personaliseAllowed.value) activeTab.value = "wiki";
+	else if (h === "wiki-requests" && reviewAllowed.value) activeTab.value = "wiki-requests";
 	else if (h === "graph" && graph3dOn && personaliseAllowed.value) activeTab.value = "graph";
 	else {
 		activeTab.value = "skills";
@@ -164,10 +235,11 @@ function applyHash() {
 let probeSettled = false;
 function setTab(v) {
 	if (v === activeTab.value) return;
-	if (v === "analysis" && !analysisAllowed.value) return;
+	if (v === "analysis" && !(analysisAllowed.value || reviewAllowed.value)) return;
 	if (v === "admin" && !adminAllowed.value) return;
-	if (v === "review" && !reviewAllowed.value) return;
+	if (v === "skill-requests" && !reviewAllowed.value) return;
 	if ((v === "personalise" || v === "wiki") && !personaliseAllowed.value) return;
+	if (v === "wiki-requests" && !reviewAllowed.value) return;
 	if (v === "graph" && !(graph3dOn && personaliseAllowed.value)) return;
 	activeTab.value = v;
 	// The query rides along: a `{hash}` location resolves WITHOUT the current
@@ -185,14 +257,6 @@ watch(
 	}
 );
 
-// the sidebar's poll / review:pending refresh keeps this tab's count current too
-watch(
-	() => shell.reviewCount,
-	(n) => {
-		if (reviewAllowed.value) learningPending.value = n;
-	}
-);
-
 async function refreshBadge() {
 	// The Review badge is reviewer-gated server-side (`get_review_access` is the
 	// reviewer-set probe) - skip entirely for viewers who can't reach Review.
@@ -201,7 +265,6 @@ async function refreshBadge() {
 	// (learned patterns, wiki and skill promotions) for the sidebar Skills badge
 	// too, so a decision here clears both at once. Best-effort, never throws.
 	await shell.refreshReviewCount();
-	learningPending.value = shell.reviewCount;
 }
 
 // Realtime unanswered-count refresh (DESIGN.md §3/§6b: `personalise:question`

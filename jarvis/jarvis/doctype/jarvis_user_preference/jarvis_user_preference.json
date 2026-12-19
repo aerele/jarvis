@@ -1,0 +1,119 @@
+{
+  "doctype": "DocType",
+  "name": "Jarvis User Preference",
+  "module": "Jarvis",
+  "issingle": 0,
+  "custom": 0,
+  "engine": "InnoDB",
+  "autoname": "hash",
+  "description": "A personal preference about how Jarvis presents answers to one user (format, length, period, tone...). Only types on the closed list in jarvis/learning/preference_types.py are accepted - never ERP, company or transaction values. Read on every chat turn by jarvis.chat.preferences.user_preferences_clause.",
+  "fields": [
+    {
+      "fieldname": "user",
+      "fieldtype": "Link",
+      "label": "User",
+      "options": "User",
+      "reqd": 1,
+      "in_list_view": 1,
+      "in_standard_filter": 1,
+      "search_index": 1,
+      "description": "Whose preference this is. The controller stamps owner from it so owner-visibility holds whoever inserts the row."
+    },
+    {
+      "fieldname": "pref_type",
+      "fieldtype": "Select",
+      "label": "Preference Type",
+      "options": "report_format\nanswer_length\ndefault_period\ndata_view\namount_style\nsort_order\nreply_language\ntone\nlayout\nemoji\nanswer_order\nexplanation_level\nlist_size\nrecord_links\nnext_step_suggestions",
+      "reqd": 1,
+      "in_list_view": 1,
+      "in_standard_filter": 1
+    },
+    {
+      "fieldname": "value",
+      "fieldtype": "Data",
+      "label": "Value",
+      "reqd": 1,
+      "in_list_view": 1,
+      "description": "Must be one of the allowed values for the preference type (jarvis/learning/preference_types.py)."
+    },
+    {
+      "fieldname": "statement",
+      "fieldtype": "Data",
+      "label": "Statement",
+      "read_only": 1,
+      "description": "Readable label, set by the controller (e.g. 'Report format: PDF'). Display only - the model-facing text always comes from the registry."
+    },
+    {
+      "fieldname": "status",
+      "fieldtype": "Select",
+      "label": "Status",
+      "options": "Active\nRemoved",
+      "default": "Active",
+      "reqd": 1,
+      "in_list_view": 1,
+      "in_standard_filter": 1,
+      "search_index": 1,
+      "description": "At most one Active row per user and type. Removed rows are kept as history and stop the same suggestion coming back."
+    },
+    {
+      "fieldname": "removed_reason",
+      "fieldtype": "Select",
+      "label": "Removed Reason",
+      "options": "\nuser\nundo\nreplaced",
+      "depends_on": "eval:doc.status=='Removed'"
+    },
+    {
+      "fieldname": "removed_at",
+      "fieldtype": "Datetime",
+      "label": "Removed At",
+      "depends_on": "eval:doc.status=='Removed'"
+    },
+    {
+      "fieldname": "source",
+      "fieldtype": "Select",
+      "label": "Source",
+      "options": "Chat suggestion\nManual",
+      "default": "Chat suggestion"
+    },
+    {
+      "fieldname": "suggestion",
+      "fieldtype": "Link",
+      "label": "Suggestion",
+      "options": "Jarvis Preference Suggestion",
+      "description": "The in-chat suggestion this preference was accepted from, if any."
+    }
+  ],
+  "permissions": [
+    {
+      "role": "Jarvis User",
+      "read": 1,
+      "if_owner": 1
+    },
+    {
+      "role": "Jarvis Admin",
+      "read": 1,
+      "if_owner": 1
+    },
+    {
+      "role": "System Manager",
+      "read": 1,
+      "write": 1,
+      "create": 1,
+      "delete": 1
+    }
+  ],
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "track_changes": 1,
+  "field_order": [
+    "user",
+    "pref_type",
+    "value",
+    "statement",
+    "status",
+    "removed_reason",
+    "removed_at",
+    "source",
+    "suggestion"
+  ]
+}

@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -13,12 +13,7 @@ const rule = (css, selector) =>
 	)?.[2] ?? "";
 
 const page = read("./paymentCalendarV2.css");
-const tokens = read("../payment-calendar/tokens.css");
-const list = read("../../components/payment-calendar-v2/ListDialog.css");
-const v1 = readdirSync(here("../payment-calendar/"))
-	.filter((name) => name.endsWith(".css"))
-	.map((name) => read("../payment-calendar/" + name))
-	.join("\n");
+const tokens = read("./tokens.css");
 const BACK_TO_CHAT = ["pcal-back-row", "pcal-back", "pcal-text-button"];
 const SHARED = new Set([
 	"pcal-v2",
@@ -29,20 +24,23 @@ const SHARED = new Set([
 ]);
 
 describe("Payment Calendar v2 styles", () => {
+	it("displays the month scroll cue just below the grid minimum width", () => {
+		const gridWidth = Number(
+			rule(page, ".pcal-v2 .pcal2-cal-grid").match(/min-width:\s*(\d+)px/)[1]
+		);
+		const [, hintWidth] = page.match(
+			/@container cal \(max-width: ([\d.]+)px\)\s*\{\s*\.pcal-v2 \.pcal2-month-scroll-hint\s*\{\s*display: block;/
+		);
+		expect(rule(page, ".pcal-v2 .pcal2-month-scroll-hint")).toContain("display: none;");
+		expect(Number(hintWidth)).toBeCloseTo(gridWidth - 0.02);
+	});
+
 	it("gives each v2-only page class the pcal2- prefix", () => {
 		const loose = [...classes(page)].filter(
 			(name) =>
 				!name.startsWith("pcal2-") && !SHARED.has(name) && name !== "pcal-list-overlay"
 		);
 		expect(loose).toEqual([]);
-	});
-
-	it("shares only the named root, overlay and Back to chat classes with v1", () => {
-		const old = classes(v1);
-		const clash = [...classes(page), ...classes(list)].filter(
-			(name) => old.has(name) && !SHARED.has(name)
-		);
-		expect(clash).toEqual([]);
 	});
 
 	it("scopes the Back to chat styles to the v2 page", () => {

@@ -35,7 +35,12 @@ from jarvis.connectors.mcp_oauth.flow import (
 from jarvis.connectors.mcp_oauth.pkce import METHOD as PKCE_METHOD
 from jarvis.connectors.mcp_oauth.pkce import challenge as pkce_challenge
 from jarvis.connectors.mcp_oauth.pkce import new_verifier as pkce_new_verifier
-from jarvis.connectors.mcp_oauth.registration import ClientCreds, register_dynamic, static_client
+from jarvis.connectors.mcp_oauth.registration import (
+	ClientCreds,
+	fleet_client,
+	register_dynamic,
+	static_client,
+)
 from jarvis.connectors.mcp_oauth.transport import HttpResult, http_form, open_pinned
 
 __all__ = [
@@ -54,6 +59,7 @@ __all__ = [
 	"canonical_resource",
 	"discover",
 	"exchange_code",
+	"fleet_client",
 	"http_form",
 	"open_pinned",
 	"pkce_challenge",

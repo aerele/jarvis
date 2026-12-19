@@ -175,7 +175,13 @@ def revoke_all_mobile_devices() -> dict:
 	safe to expose on the phone the user still holds, and it costs them one
 	re-login with a password the thief does not have."""
 	user = _require_system_user()
-	return {"revoked": device_auth.revoke_all(user)}
+	revoked = device_auth.revoke_all(user)
+	# Push subscriptions are not tied to one device, so signing out everywhere is
+	# also what stops a lost phone's lock screen from showing new replies.
+	from jarvis.mobile.push import forget_user
+
+	forget_user(user)
+	return {"revoked": revoked}
 
 
 def _lan_ip() -> str | None:

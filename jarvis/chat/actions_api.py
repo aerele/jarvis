@@ -894,8 +894,30 @@ def apply_action(action: dict | str | None = None) -> dict:
 				frappe.log_error(title="apply_action continuation failed", message=frappe.get_traceback())
 		return res
 
+	# Behavioural Learning fills (jarvis.learning.draft_fills): ``pattern_fields`` are
+	# the fields the in-chat draft showed with a pattern value (an auto fill the user
+	# kept, or a suggestion they chose with "Use it"; missing = none). Run BEFORE
+	# _park_sensitive too so sensitive creates honour [Don't fill] and [Use it].
+	pattern_fields = a.get("pattern_fields")
+	_pattern_filled = []
+	if verb == "create" and isinstance(values, dict) and isinstance(pattern_fields, list) and pattern_fields:
+		from jarvis.learning import draft_fills
+
+		values, _pattern_filled = draft_fills.apply_draft_pattern_fields(
+			doctype, values, pattern_fields, conversation, frappe.session.user
+		)
+		args = {"doctype": doctype, "values": values}
+
 	if _risk == "sensitive":
-		return _park_sensitive(tool, args, conversation, verb, name, (a.get("message") or "").strip())
+		return _park_sensitive(
+			tool,
+			args,
+			conversation,
+			verb,
+			name,
+			(a.get("message") or "").strip(),
+			pattern_filled=_pattern_filled,
+		)
 
 	# Only the live draft can be applied (``jarvis.chat.live_draft``, the rule both apps draw
 	# the card by): a cancelled, saved, failed or replaced draft left open in another tab
@@ -932,6 +954,11 @@ def apply_action(action: dict | str | None = None) -> dict:
 			)
 			return refused
 
+	if _pattern_filled:
+		from jarvis.learning import draft_fills
+
+		draft_fills.record_uses(doctype, values, _pattern_filled, conversation)
+
 	# Surface a failed apply through the SAME {ok:false, error} envelope the
 	# model/confirm paths use (rich detail + hint), instead of leaking Frappe's
 	# raw 403/417 to the SPA. ``mark`` lets _translate_write_error harvest only
@@ -945,13 +972,15 @@ def apply_action(action: dict | str | None = None) -> dict:
 		# DDL raise ImplicitCommitError before the ALTER (refused as structure).
 		with _write_risk.guard_scope([]), _write_risk.no_commit_fence():
 			if verb == "create":
+				from jarvis.learning import draft_fills
 				from jarvis.tools.create_doc import create_doc
 
 				if not values:
 					# Every field left empty in the panel: a missing value it marks below,
 					# never the tool's generic "values must be a non-empty dict".
 					raise frappe.MandatoryError(_("Value missing"))
-				res = create_doc(doctype, values)
+				with draft_fills.confirmed_fills_context(_pattern_filled, conversation, values):
+					res = create_doc(doctype, values)
 				name = res.get("name")
 				if do_submit:
 					# Submit of the JUST-created draft the human authored (the same
@@ -1135,19 +1164,23 @@ def propose_next_action(
 	The record must be one this conversation confirmed a create for, the caller
 	must be able to read it, and the suggestion is recomputed, so a stale button
 	is refused. Every refusal about the record reads the same, so this is no
-	existence oracle."""
+	existence oracle.
+
+	That refusal is an ``{ok: false}`` answer, not an exception: an old button in
+	the chat is clicked in the ordinary course of things, and raising made each
+	click an HTTP 500 and an Error Log row. The SPA reads the answer as a final
+	refusal and hides the button."""
 	refuse_in_tool_dispatch()
 	_require_own_conversation(conversation)
-	unavailable = InvalidArgumentError(_("That next step is not available."))
 	if not (doctype and name and frappe.db.exists("DocType", doctype)):
-		raise unavailable
+		return _next_step_unavailable()
 	if not _created_in_conversation(conversation, doctype, name):
-		raise unavailable
+		return _next_step_unavailable()
 	if not frappe.has_permission(doctype, "read", doc=name):
-		raise unavailable
+		return _next_step_unavailable()
 	suggested = _suggest_next(doctype, name)
 	if not suggested or suggested["kind"] != kind or (kind == "workflow" and suggested["action"] != action):
-		raise unavailable
+		return _next_step_unavailable()
 	from jarvis import api
 
 	tool, args = ("submit_doc", {"doctype": doctype, "name": name})
@@ -1160,6 +1193,14 @@ def propose_next_action(
 	finally:
 		frappe.flags["jarvis_force_card"] = prev
 	return _person_next_refusal(res)
+
+
+def _next_step_unavailable() -> dict:
+	message = _("That next step is not available.")
+	return {
+		"ok": False,
+		"error": {"code": "InvalidArgumentError", "message": message, "person_message": message},
+	}
 
 
 def _person_next_refusal(res: dict) -> dict:
@@ -1191,7 +1232,13 @@ def _panel_can_fix(verb: str, doctype: str, name: str, err_obj: dict, marked: bo
 
 
 def _park_sensitive(
-	tool: str, args: dict, conversation: str, verb: str, name: str, message: str = ""
+	tool: str,
+	args: dict,
+	conversation: str,
+	verb: str,
+	name: str,
+	message: str = "",
+	pattern_filled: list | None = None,
 ) -> dict:
 	"""Turn a draft-panel write of sensitive configuration into the gated card
 	(R2-8): the same park the assistant's own call gets, run as the person, so it
@@ -1203,11 +1250,15 @@ def _park_sensitive(
 	# ``message``: the draft's message; stamped on the card (preview.from_draft) so
 	# both clients show that draft as waiting, also after a reload.
 	prev = frappe.flags.get("jarvis_park_from_draft")
+	prev_filled = frappe.flags.get("jarvis_draft_pattern_filled")
 	frappe.flags["jarvis_park_from_draft"] = message or None
+	if pattern_filled is not None:
+		frappe.flags["jarvis_draft_pattern_filled"] = pattern_filled
 	try:
 		res = api._run_tool(tool, args, conversation=conversation)
 	finally:
 		frappe.flags["jarvis_park_from_draft"] = prev
+		frappe.flags["jarvis_draft_pattern_filled"] = prev_filled
 	if not (res.get("ok") and (res.get("data") or {}).get("status") == "pending_confirmation"):
 		err = res.get("error") if isinstance(res.get("error"), dict) else {}
 		if err.get("code") == "ConfirmationPendingError":
@@ -1567,11 +1618,18 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 	watch = CommitWatch().arm(savepoint=True)
 	try:
 		with impersonate(exec_user):
-			# Same envelope + audit as an inline write - dispatch_confirmed bypasses
-			# the gate so the stored call actually executes instead of parking again.
-			# allow_risky: the human confirmed this card, so the write-risk guard
-			# admits the sensitive records its arguments name (and nothing else).
-			result = api.dispatch_confirmed(record["tool"], record["args"], allow_risky=True)
+			from jarvis.learning import draft_fills
+
+			preview = record.get("preview") if isinstance(record.get("preview"), dict) else {}
+			fills = draft_fills.card_fills(preview.get("card"))
+			with draft_fills.confirmed_fills_context(
+				fills, record.get("conversation"), (record.get("args") or {}).get("values")
+			):
+				# Same envelope + audit as an inline write - dispatch_confirmed bypasses
+				# the gate so the stored call actually executes instead of parking again.
+				# allow_risky: the human confirmed this card, so the write-risk guard
+				# admits the sensitive records its arguments name (and nothing else).
+				result = api.dispatch_confirmed(record["tool"], record["args"], allow_risky=True)
 			# run_method returns its target verbatim; strip permlevel>0 fields the agent
 			# can't read before they reach the receipt / continuation (still as exec_user).
 			api._apply_run_method_read_filter(record["tool"], result)
@@ -1587,6 +1645,14 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 			title=crash_title,
 			message=f"token={token} conversation={guard_conv}\n{frappe.get_traceback()}",
 		)
+		if record["tool"] == "send_whatsapp":
+			# A crash says nothing about the message, and its audit row is committed on
+			# purpose: it may be out, so never "not saved" (pending_actions does the same).
+			message = (
+				"the WhatsApp send hit an unexpected error. "
+				"Check the message's status before anything is sent again"
+			)
+			return {**api._error("InternalError", message), "outcome": "unknown"}
 		if partial:
 			message = "the confirmed action may have partly run; check before retrying"
 			return {**api._error("InternalError", message), "outcome": "partial"}
@@ -1596,7 +1662,16 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 		return result
 	# After a deadlock the write path rolled back (CommitWatch skips the probe then);
 	# a lock timeout keeps the savepoint, so a commit before it is still seen.
-	if watch.disarm(probe=True):
+	committed = watch.disarm(probe=True)
+	if record["tool"] == "send_whatsapp":
+		from jarvis.tools.send_whatsapp import may_have_sent
+
+		# Its audit row is committed on purpose, so the commit says nothing. Its own error
+		# says whether the message may be out, and keeps the "do not send again" hint.
+		if may_have_sent(result):
+			return {**result, "outcome": "unknown"}
+		return result
+	if committed:
 		from jarvis.chat.panel_failure import mark_partial
 
 		result = mark_partial(dict(result) if isinstance(result, dict) else {"ok": False})
@@ -1604,11 +1679,11 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 
 
 def _legacy_chip(tool: str, result) -> str:
-	"""The receipt chip of a LEGACY confirm: confirmed, failed, or partial."""
+	"""The receipt chip of a LEGACY confirm: confirmed, failed, partial or unknown."""
 	from jarvis import api
 
-	if isinstance(result, dict) and result.get("outcome") == "partial":
-		return "partial"
+	if isinstance(result, dict) and result.get("outcome") in ("partial", "unknown"):
+		return result["outcome"]
 	# envelope_ok unwraps a connector tool's inner {ok:false} so a blocked/denied
 	# connector call reads "failed", consistent with its receipt status; non-connector
 	# tools keep the outer ok.
@@ -2068,6 +2143,8 @@ def _legacy_outcome(result, tool: str = "") -> str:
 		return chat_api.OUTCOME_OK
 	if isinstance(result, dict) and result.get("outcome") == "partial":
 		return chat_api.OUTCOME_PARTIAL
+	if isinstance(result, dict) and result.get("outcome") == "unknown":
+		return chat_api.OUTCOME_UNKNOWN
 	if _failure_kind.envelope_kind(result) == _failure_kind.RETRY_LATER:
 		return chat_api.OUTCOME_RETRY_LATER
 	return chat_api.OUTCOME_NOT_FIXABLE

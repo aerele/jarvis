@@ -54,6 +54,29 @@ TOKEN = "tok_pa_1"
 _TEST_CUSTOMERS = ("pa-owner@example.com", "pa-owner2@example.com")
 
 
+def _any_company() -> str:
+	"""Supply a Company when a fresh shard site has none."""
+	company_name = frappe.db.get_value("Company", {}, "name")
+	if company_name:
+		return company_name
+
+	company_name = "_Jarvis Test Company PA"
+	company = frappe.get_doc(
+		{
+			"doctype": "Company",
+			"company_name": company_name,
+			"abbr": "JTCPA",
+			"default_currency": "INR",
+			"country": "India",
+		}
+	)
+	company.name = company_name
+	company.flags.ignore_links = True
+	company.flags.ignore_mandatory = True
+	company.db_insert()
+	return company_name
+
+
 def _mk_user(email: str) -> str:
 	if not frappe.db.exists("User", email):
 		u = frappe.get_doc(
@@ -176,7 +199,7 @@ class TestPP4ShadowVisibility(FrappeTestCase):
 		cls.owner = _mk_user("pa-owner@example.com")
 		cls.reviewer = _mk_user("pa-reviewer@example.com")
 		_mk_listing()
-		cls.company = frappe.db.get_value("Company", {}, "name")
+		cls.company = _any_company()
 		frappe.db.commit()
 
 	def setUp(self):
@@ -375,7 +398,7 @@ class TestPP4PromotionAndPP6Budget(FrappeTestCase):
 		self.assertEqual(frappe.db.get_value(INSTALLATION, inst2.name, "activation_state"), "live")
 
 	def test_promotion_opens_owner_surface(self):
-		company = frappe.db.get_value("Company", {}, "name")
+		company = _any_company()
 		run = _mk_run(self.owner, self.inst)
 		agent_runs.record_delegate_run(
 			run, self.inst, [_finding()], coverage={TOKEN: "evaluated"}, scope={"company": company}

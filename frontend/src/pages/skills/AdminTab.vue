@@ -11,7 +11,7 @@
 				<Breadcrumbs
 					:items="[
 						{ label: 'Skills', route: { name: 'SkillsList' } },
-						{ label: 'Admin' },
+						{ label: 'All users\' skills' },
 					]"
 				/>
 			</template>
@@ -21,11 +21,6 @@
 		     list box keeps its height however short the window is. -->
 		<div class="jv-scroll-overlay min-h-0 flex-1 overflow-y-auto px-5 py-4">
 			<div class="flex flex-col gap-4">
-				<p class="text-p-sm text-ink-gray-5">
-					Everyone's skills on this site. You can read, hold or delete them. Only a
-					skill's owner can edit it.
-				</p>
-
 				<!-- A change to a skill shared with everyone reaches the assistant only
 				     after Apply, so the tab says so until it has been pressed. -->
 				<div
@@ -484,7 +479,7 @@
 // Opening a row shows the skill read-only (SkillAdminDialog). Nothing here edits a
 // skill.
 //
-// The "Admin" tab of the Skills page (#admin), shown by SkillsPage only when the
+// The "All users' skills" view of the Skills tab (#admin; formerly its own "Admin" tab), shown by SkillsPage only when the
 // caps probe says `analysis` (the Jarvis Admin and System Manager roles). The
 // server checks the role itself on every call (jarvis.chat.skills_admin_api), so a
 // stale client gate can only hide the tab.

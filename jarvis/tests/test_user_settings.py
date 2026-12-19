@@ -87,6 +87,22 @@ def _make_session(session_key: str, user: str) -> None:
 	frappe.db.commit()
 
 
+@contextmanager
+def _snapshot_isolation_off():
+	"""MariaDB 11.6+ turns this lost race into a 1020 write conflict, which the unit
+	replays; a server without snapshot isolation (10.x, or the variable off) answers
+	1062 instead, as production did. Pin the 1062 shape on this connection only."""
+	if not frappe.db.sql("SHOW VARIABLES LIKE 'innodb_snapshot_isolation'"):
+		yield
+		return
+	previous = frappe.db.sql("SELECT @@session.innodb_snapshot_isolation")[0][0]
+	frappe.db.sql("SET SESSION innodb_snapshot_isolation=0")
+	try:
+		yield
+	finally:
+		frappe.db.sql(f"SET SESSION innodb_snapshot_isolation={int(previous)}")
+
+
 def _cleanup_fixture_rows() -> None:
 	for email in _ALL_USERS:
 		for name in frappe.get_all(USETT, filters={"user": email}, pluck="name"):
@@ -139,6 +155,61 @@ class TestLazyCreation(_UsageTestBase):
 		b = usage.get_or_create_user_settings(USER_A)
 		self.assertEqual(a.name, b.name)
 		self.assertEqual(len(frappe.get_all(USETT, filters={"user": USER_A})), 1)
+
+	def _commit_row_from_another_connection(self):
+		from frappe.database import get_db
+
+		conf = frappe.conf
+		other = get_db(
+			socket=conf.db_socket,
+			host=conf.db_host,
+			port=conf.db_port,
+			user=conf.db_user or conf.db_name,
+			password=conf.db_password,
+			cur_db_name=conf.db_name,
+		)
+		try:
+			now = frappe.utils.now()
+			other.sql(
+				f"INSERT INTO `tab{USETT}` (name, user, owner, modified_by, creation, modified)"
+				" VALUES (%s, %s, %s, 'Administrator', %s, %s)",
+				(USER_A, USER_A, USER_A, now, now),
+			)
+			other.commit()
+		finally:
+			other.close()
+
+	def _lose_the_race(self, *, earlier_write: bool):
+		"""Another request commits the row between this transaction's first read and its
+		INSERT. The INSERT fails on the unique ``user`` key (1062, the server sees the
+		committed row), but a plain read stays on the old snapshot and cannot see it.
+		Returns the doc and the locking reads the call made."""
+		with _snapshot_isolation_off():
+			self.assertFalse(frappe.db.exists(USETT, {"user": USER_A}))  # opens the snapshot
+			if earlier_write:
+				# The caller already wrote in this transaction: a replay would lose it.
+				frappe.db.sql(f"UPDATE `tab{USETT}` SET modified=modified WHERE 1=0")
+			self._commit_row_from_another_connection()
+			with patch.object(frappe.db, "get_value", wraps=frappe.db.get_value) as get_value:
+				doc = usage.get_or_create_user_settings(USER_A)
+		locking = [c for c in get_value.call_args_list if c.kwargs.get("for_update")]
+		return doc, locking
+
+	def test_loses_create_race_and_replays_without_a_lock(self):
+		"""Nothing else in the transaction: the duplicate is replayed on a fresh snapshot,
+		which finds the winner's row, and no row lock is taken."""
+		doc, locking = self._lose_the_race(earlier_write=False)
+		self.assertEqual((doc.name, doc.user), (USER_A, USER_A))
+		self.assertEqual(locking, [])
+		self.assertEqual(usage.user_settings_name(USER_A), USER_A)
+
+	def test_loses_create_race_mid_transaction_and_reads_with_a_lock(self):
+		"""The caller already wrote, so a replay would lose its work: the winner's row is
+		read with a locking read, which sees the latest commit, not "not found"."""
+		doc, locking = self._lose_the_race(earlier_write=True)
+		self.assertEqual((doc.name, doc.user), (USER_A, USER_A))
+		self.assertEqual(len(locking), 1)
+		self.assertEqual(usage.user_settings_name(USER_A), USER_A)
 
 	def test_get_my_settings_lazy_creates(self):
 		frappe.set_user(USER_A)

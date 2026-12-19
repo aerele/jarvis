@@ -1335,6 +1335,52 @@ def get_release_notes(track: str, since_version: str, *, timeout_s: int = 8) -> 
 	)
 
 
+def oauth_gateway_start_connect(
+	*, preset: str, user: str, tenant_callback_url: str, local_state: str, timeout_s: int = 15
+) -> dict:
+	"""Start a Fleet one-click sign-in for ``user``. Returns ``{confirm_url}``, the
+	Fleet page the browser opens. Fleet keeps the tokens (``jarvis_admin_v2.oauth_gateway``)."""
+	return _post(
+		path=_m("oauth_gateway.start_connect"),
+		body={
+			"preset": preset,
+			"user": user,
+			"tenant_callback_url": tenant_callback_url,
+			"local_state": local_state,
+		},
+		timeout_s=timeout_s,
+	)
+
+
+def oauth_gateway_claim_connection(
+	*, connection: str, preset: str, user: str, state: str, timeout_s: int = 10
+) -> dict:
+	"""Claim a Fleet connection for ``user`` and ``preset``. Fleet refuses unless the
+	connection came from the sign-in this site started with ``state``, for exactly that
+	preset and user, within the hour."""
+	return _post(
+		path=_m("oauth_gateway.claim_connection"),
+		body={"connection": connection, "preset": preset, "user": user, "state": state},
+		timeout_s=timeout_s,
+	)
+
+
+def oauth_gateway_disconnect(*, connection: str, timeout_s: int = 10) -> dict:
+	"""Ask Fleet to revoke and delete a Fleet connection. Idempotent."""
+	return _post(path=_m("oauth_gateway.disconnect"), body={"connection": connection}, timeout_s=timeout_s)
+
+
+def oauth_gateway_mcp_proxy(*, connection: str, http_method: str, headers: dict, body: str, timeout_s: float):
+	"""Send one MCP HTTP request through a Fleet connection. Returns the streamed
+	``requests.Response``; the vendor's status is in its ``X-Jarvis-Upstream-Status``
+	header (see ``jarvis.connectors.fleet_proxy``)."""
+	return _authenticated_raw(
+		_m("oauth_gateway.mcp_proxy"),
+		{"connection": connection, "http_method": http_method, "headers": headers, "body": body},
+		timeout_s=timeout_s,
+	)
+
+
 # --------------------------------------------------------------------------- #
 # Support panel proxies (Plan 3 B2). The customer bench forwards requesting_user +
 # scope to the control-plane support endpoints, which re-derive the customer from the
@@ -1484,9 +1530,10 @@ def _authenticated_raw(path: str, body: dict, *, timeout_s: int):
 		try:
 			return requests.post(url, json=body, headers=headers, timeout=timeout_s, stream=True)
 		except (requests.ConnectionError, requests.Timeout) as e:
-			# Deliberately NOT the AdminAmbiguousError split _do_post makes (#743): this
-			# path only serves idempotent media reads, so a re-send can never double a
-			# side effect and the caller never needs to tell delivered from not.
+			# Deliberately NOT the AdminAmbiguousError split _do_post makes (#743): nothing
+			# here re-sends after a connection error. The only re-send is after a 401,
+			# which admin returns before it runs the request (media reads, and the Fleet
+			# MCP proxy, whose tool calls must never run twice).
 			raise AdminUnreachableError("admin is unreachable; check network / service status") from e
 
 	bearer = {"Content-Type": "application/json"}
@@ -1563,26 +1610,33 @@ def post_update_llm_creds(
 	base_url: str,
 	api_key: str,
 	auth_mode: str = "api_key",
+	idempotency_key: str | None = None,
 ) -> dict:
 	"""POST customer's new LLM creds to admin's /tenant/update-llm-creds.
 
 	``auth_mode`` defaults to ``"api_key"`` to keep existing call sites
 	source-compatible. Subscription-mode callers pass ``"subscription"`` and
 	pass the OAuth access token as ``api_key``.
+
+	``idempotency_key``: opaque, one per Apply attempt (the same key is reused only
+	when that attempt is retried after a lost response). Admin resolves a repeat of
+	the same key to the operation it already created instead of re-rendering the
+	config and restarting the container a second time. Omitted when None, exactly
+	as before, and an older admin ignores the extra field.
 	"""
 	# Ship the site's installed apps so admin persists them and the fleet-agent
 	# scopes the tenant's persona skill families (e.g. no hrms app -> no hrms-*).
-	return _post(
-		path=_m("api.tenant.update_llm_creds"),
-		body={
-			"provider": provider,
-			"model": model,
-			"base_url": base_url,
-			"api_key": api_key,
-			"auth_mode": auth_mode,
-			"installed_apps": frappe.get_installed_apps(),
-		},
-	)
+	body = {
+		"provider": provider,
+		"model": model,
+		"base_url": base_url,
+		"api_key": api_key,
+		"auth_mode": auth_mode,
+		"installed_apps": frappe.get_installed_apps(),
+	}
+	if idempotency_key:
+		body["idempotency_key"] = idempotency_key
+	return _post(path=_m("api.tenant.update_llm_creds"), body=body)
 
 
 def post_rotate_llm_secret(secret: str) -> dict:
@@ -2318,15 +2372,17 @@ def push_bench_heartbeat(heartbeat: dict) -> dict:
 	return _post(path=_m("api.tenant.ingest_bench_heartbeat"), body={"heartbeat": heartbeat})
 
 
-def report_foreign_session(count: int, last_seen_at: str) -> dict:
-	"""Tell admin how many plugin sessions this site never started (a restored copy
-	is probably using this site's agent). Count and time only, never a session key.
-	Raises AdminAuthError / AdminUnreachableError / AdminValidationError /
+def report_foreign_session(count: int, last_seen_at: str, *, instance_mismatch: bool = False) -> dict:
+	"""Tell admin how many plugin sessions this site never started. Count and time only,
+	never a session key. ``instance_mismatch`` (a known chat sent by a plugin pinned to
+	another site id) is the only flag that makes admin email ops. It is sent only when
+	True: an admin older than the flag rejects any extra key, so a weak report stays
+	accepted there. Raises AdminAuthError / AdminUnreachableError / AdminValidationError /
 	AdminRateLimitedError."""
-	return _post(
-		path=_m("api.tenant.ingest_foreign_session"),
-		body={"report": {"count": count, "last_seen_at": last_seen_at}},
-	)
+	report = {"count": count, "last_seen_at": last_seen_at}
+	if instance_mismatch:
+		report["instance_mismatch"] = True
+	return _post(path=_m("api.tenant.ingest_foreign_session"), body={"report": report})
 
 
 # Short timeout for the three feedback pushes below. Admin's ingest is a single

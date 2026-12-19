@@ -199,7 +199,8 @@ class TestPersonaliseRoleSeeding(PersonaliseDoctypeTestCase):
 		an Int/Check field on a Single coerces to 0 via cint() on read
 		(same v16 gotcha voice_facts._SETTINGS_DEFAULTS already works around),
 		so after_migrate must materialize a real row for the JSON defaults
-		(5 / 1) to ever be visible."""
+		(0 / 1) to ever be visible. The cap's default is 0, which an absent row
+		also reads as, so the row itself is checked."""
 		saved = {}
 		for field in SETTINGS_FIELDS:
 			rows = frappe.db.sql(
@@ -210,7 +211,13 @@ class TestPersonaliseRoleSeeding(PersonaliseDoctypeTestCase):
 			frappe.db.sql("delete from tabSingles where doctype=%s and field=%s", (SETTINGS, field))
 		try:
 			learning_roles.after_migrate()
-			self.assertEqual(frappe.db.get_single_value(SETTINGS, "personalise_daily_question_cap"), 5)
+			self.assertEqual(
+				frappe.db.sql(
+					"select value from tabSingles where doctype=%s and field=%s",
+					(SETTINGS, "personalise_daily_question_cap"),
+				),
+				(("0",),),
+			)
 			self.assertEqual(frappe.db.get_single_value(SETTINGS, "personalise_enabled"), 1)
 			# Idempotent: running again must not clobber an admin-set value.
 			frappe.db.set_single_value(SETTINGS, "personalise_daily_question_cap", 9, update_modified=False)

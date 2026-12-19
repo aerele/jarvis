@@ -13,10 +13,17 @@ from jarvis.tests._conv_helpers import CONV, _make_conv
 from jarvis.tests.test_chat_api import TEST_USER, _ensure_test_user
 
 MSG = "Jarvis Chat Message"
-CARDED = ("submit_doc", "send_email", "run_import", "run_method")
+CARDED = ("submit_doc", "send_email", "send_whatsapp", "run_import", "run_method")
 CALLS = {
 	"submit_doc": {"doctype": "ToDo", "name": "gh-none"},
-	"send_email": {"recipients": "nobody@example.com", "subject": "hi", "content": "body"},
+	"send_email": {
+		"recipients": "nobody@example.com",
+		"subject": "hi",
+		"content": "body",
+		"doctype": "User",
+		"name": "Administrator",
+	},
+	"send_whatsapp": {"doctype": "Sales Invoice", "name": "SINV-NONE"},
 	"run_import": {"doctype": "ToDo", "file_url": "/private/files/gh-none.csv"},
 	"run_method": {"method": "frappe.ping"},
 }
@@ -77,6 +84,34 @@ class TestAutoModesCardTheFourTools(FrappeTestCase):
 					res, _ = self.run_tool(tool, CALLS[tool], self.conv(mode))
 					self.assertEqual((res.get("data") or {}).get("status"), "pending_confirmation", res)
 
+	def test_send_whatsapp_shows_its_card_when_resolved(self):
+		fake_args = {
+			"doctype": "Sales Invoice",
+			"name": "SINV-NONE",
+			"template": "invoice_pdf_utility",
+			"language": "en",
+			"params": ["Acme", "SINV-NONE"],
+			"to": "919999900001",
+			"opt_in_confirmed": False,
+		}
+		fake_resolved = {
+			**fake_args,
+			"opt_in": True,
+			"contact": "CUST-C-1",
+			"has_pdf": True,
+			"rendered_body": "Hi Acme, invoice SINV-NONE",
+		}
+		for mode in ("auto_mode", "confirm_all"):
+			with (
+				self.subTest(mode=mode),
+				patch(
+					"jarvis.tools.send_whatsapp.prepare_park_args", return_value=(fake_args, fake_resolved)
+				),
+				patch("jarvis.tools.send_whatsapp.resolve_send", return_value=fake_resolved),
+			):
+				res, _ = self.run_tool("send_whatsapp", CALLS["send_whatsapp"], self.conv(mode))
+				self.assertEqual((res.get("data") or {}).get("status"), "pending_confirmation", res)
+
 	def test_other_tools_still_run_uncarded_in_both_modes(self):
 		args = {"doctype": "ToDo", "values": {"description": "gh-cards"}}
 		for mode in ("auto_mode", "confirm_all"):
@@ -86,7 +121,7 @@ class TestAutoModesCardTheFourTools(FrappeTestCase):
 
 	def test_an_armed_macro_still_runs_them_uncarded(self):
 		# run_import is left out: its call reads a real file before the gate decides.
-		for tool in ("submit_doc", "send_email", "run_method"):
+		for tool in ("submit_doc", "send_email", "send_whatsapp", "run_method"):
 			with self.subTest(tool=tool):
 				_, covered = self.run_tool(tool, CALLS[tool], self.conv("skip_confirmation"))
 				self.assertTrue(covered.called)

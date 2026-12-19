@@ -15,6 +15,8 @@ BOOK_FORMAT = "pcal-book-1"
 API_ENABLED = True
 TRIGGERS_ENABLED = True
 STOP_KEY = "pcal_v2_jobs_disabled"
+MAINTENANCE_KEY = "maintenance_mode"
+CHAIN_STOPPED_PREFIX = "jarvis:pcal_chain_stopped:"
 SCHEMA_METHODS = frozenset({"get_context", "get_overview", "get_calendar", "get_list"})
 
 PAGE_SIZE = 25
@@ -58,7 +60,7 @@ SYNC_STATEMENT_S = 5
 FIRST_FILL_KEY_TTL_S = 300
 OVER_BUDGET_TTL_S = 1_800
 LEASE_TTL_S = 150
-RESTRICTED_FORMAT = 1
+RESTRICTED_FORMAT = 3
 RESTRICTED_TTL_S = 300
 RESTRICTED_JOBS_PER_SITE = 4
 RESTRICTED_SLOT_TTL_S = 2 * JOB_TIMEOUT_S

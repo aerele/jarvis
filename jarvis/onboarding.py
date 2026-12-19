@@ -65,6 +65,12 @@ def _require_admin_url() -> None:
 		)
 
 
+_ADMIN_AUTH_CUSTOMER_MESSAGE = (
+	"We could not verify this site's connection to Jarvis. "
+	"Try again in a moment, and contact support if it keeps happening."
+)
+
+
 def _throw_admin_error(e) -> None:
 	"""Map one already-raised admin_client exception to the clean frappe.throw
 	the onboarding page renders. Extracted from _surface so a caller can inspect
@@ -82,7 +88,11 @@ def _throw_admin_error(e) -> None:
 	if isinstance(e, AdminValidationError):
 		frappe.throw(str(e))
 	if isinstance(e, AdminAuthError):
-		frappe.throw(f"admin authentication failed; check the bench's admin credentials. ({e})")
+		# The customer cannot act on "check the bench's admin credentials": that is an
+		# operator matter. They get a sentence they can act on; the operator detail
+		# goes to the Error Log, and ``error.code`` (stamped above) still reaches the page.
+		frappe.log_error(title="onboarding: admin rejected this bench's credentials", message=str(e))
+		frappe.throw(_ADMIN_AUTH_CUSTOMER_MESSAGE)
 	if isinstance(e, AdminUnreachableError):
 		frappe.throw(f"admin is unreachable right now; try again in a moment. ({e})")
 	if isinstance(e, AdminRateLimitedError):
@@ -103,8 +113,8 @@ def _surface(fn, *args, **kwargs):
 	through and surfaced as raw 500s. Now ALL four are caught:
 
 	- AdminValidationError  -> "<message>"
-	- AdminAuthError        -> "admin authentication failed; check your "
-	                            "site's bench-admin credentials"
+	- AdminAuthError        -> a customer-safe sentence (_ADMIN_AUTH_CUSTOMER_MESSAGE);
+	                            the operator detail goes to the Error Log
 	- AdminUnreachableError -> "admin is unreachable; check network / "
 	                            "service status and try again"
 	- AdminRateLimitedError -> "rate-limited by admin; retry in Ns" where
@@ -562,6 +572,8 @@ def _sync_connection(timeout_s: int | None = None, prove: bool = False) -> dict:
 	connector_catalogue.persist_key_overrides_from_connection(data)
 	# Same cadence, same rules: the presets the operator marked "Coming soon".
 	connector_catalogue.persist_coming_soon_from_connection(data)
+	# Same cadence, same rules: Fleet-managed OAuth gateway metadata for static presets.
+	connector_catalogue.persist_fleet_oauth_from_connection(data)
 	# Same cadence: mirror the operator's holiday-touch policy. This is the daily path, the
 	# only one that stamps holiday_policy_synced_at (jarvis.holiday_touch.policy). Never raises.
 	holiday_policy.persist(data, daily=True)
@@ -1049,6 +1061,9 @@ def save_llm_pool(
 	# a single-model config keeps the existing async creds enqueue.
 	idempotency_key = _ensure_idempotency_key(idempotency_key)
 	s.flags.suppress_pool_enqueue = True
+	# The single-model (creds) path is queued from inside save(); hand it this Apply's
+	# key so a retried Apply does not push the same creds to admin twice.
+	s.flags.apply_idempotency_key = idempotency_key
 	s.save(ignore_permissions=True)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before cache bust
 	# The pool this workspace runs on just changed, so the readiness verdict admin
@@ -2466,6 +2481,10 @@ _WIPE_DOCTYPES = (
 	"Jarvis Pattern Detector State",
 	"Jarvis Personalise Question Rule",
 	"Jarvis Personalise Question",
+	"Jarvis Pattern Use",
+	"Jarvis Preference Evidence",
+	"Jarvis Preference Suggestion",
+	"Jarvis User Preference",
 	"Jarvis App Learning Run",
 	# wiki + dashboards
 	"Jarvis Wiki Page",

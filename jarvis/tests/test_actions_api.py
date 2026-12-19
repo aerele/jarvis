@@ -8,9 +8,12 @@ permission-checked tools and leave a receipt in the conversation.
 
 from __future__ import annotations
 
+from unittest import mock
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
+from jarvis.chat import actions_api
 from jarvis.chat.actions_api import get_doctype_form_meta, load_doc
 from jarvis.chat.api import _NON_EDIT_FIELDTYPES
 from jarvis.tests._transport_helpers import provision_legacy_site
@@ -2215,3 +2218,41 @@ class TestChildRowFormReview(_ChildRowFormHelpers, FrappeTestCase):
 		self.assertEqual(data, ["y1", "c1"])
 		breaks = [f["fieldname"] for f in items["form_fields"] if f["fieldtype"] in self.BREAKS]
 		self.assertEqual(breaks, ["sec_y", "tab_visible", "sec_c"])
+
+
+class TestSensitiveDraftPatternFilled(FrappeTestCase):
+	"""A client that never sends pattern_fields (the phone app's read-only
+	ActionCard, or any older client) must not have a sensitive create's park
+	re-derive Behavioural Learning fills behind the person's back: a missing
+	pattern_fields means "nothing was shown/kept" (an empty list), not
+	"unknown" (None, which tells _run_tool to compute fills fresh)."""
+
+	def _conv(self) -> str:
+		conv = _make_conversation()
+		self.addCleanup(
+			lambda: frappe.delete_doc("Jarvis Conversation", conv, force=True, ignore_permissions=True)
+		)
+		return conv
+
+	def test_a_sensitive_create_with_no_pattern_fields_passes_an_empty_list_not_none(self):
+		from jarvis.tools import _write_risk
+
+		seen = {}
+
+		def fake_park_sensitive(tool, args, conversation, verb, name, message="", pattern_filled=None):
+			seen["pattern_filled"] = pattern_filled
+			return {"ok": True, "data": {"status": "pending_confirmation", "parked": True}}
+
+		with mock.patch.object(_write_risk, "check", return_value="sensitive"):
+			with mock.patch.object(actions_api, "_park_sensitive", fake_park_sensitive):
+				apply_action(
+					frappe.as_json(
+						{
+							"verb": "create",
+							"doctype": "ToDo",
+							"values": {"description": "sensitive draft, no pattern_fields"},
+							"conversation": self._conv(),
+						}
+					)
+				)
+		self.assertEqual(seen["pattern_filled"], [])

@@ -9,8 +9,12 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from unittest import TestCase
 
+from jarvis.tests._duckdb import close_default_connection
+
 WAIT_S = 10
 LOCK_MESSAGE = "Could not set lock on file"
+
+tearDownModule = close_default_connection
 
 
 class TestDuckLockProofs(TestCase):
