@@ -19,6 +19,8 @@ CREDENTIAL_DOCTYPES = frozenset(
 		"OAuth Authorization Code",
 		"OAuth Client",
 		"Token Cache",
+		# The provider's user id for a social sign-in: a child table of User, dropped whole.
+		"User Social Login",
 	}
 )
 # Tier 2, ``compute`` only (``wide=True``): logs and payload stores where tokens, keys
@@ -41,7 +43,6 @@ PAYLOAD_DOCTYPES = frozenset(
 		"Connected App",
 		"Social Login Key",
 		"Social Login Keys",
-		"User Social Login",
 		"LDAP Settings",
 		"LDAP Group Mapping",
 	}
@@ -61,6 +62,12 @@ CREDENTIAL_FIELDS = {
 	"Website Settings": frozenset({"indexing_authorization_code"}),
 	# Query parameters sent to the exchange-rate service: the API key is one of them.
 	"Currency Exchange Settings Details": frozenset({"value"}),
+	# Request and response headers carry Authorization values; the body and the error stay
+	# readable, because a user asks why a payment or a webhook call failed.
+	"Integration Request": frozenset({"request_headers", "response_headers"}),
+	"Webhook Request Log": frozenset({"headers"}),
+	# A deleted record is kept whole as JSON, and it can be a credential record.
+	"Deleted Document": frozenset({"data"}),
 	# India Compliance: GST portal sign-in (password and api_secret are Password fields).
 	"GST Credential": frozenset({"username", "session_key", "auth_token", "app_key", "session_ip"}),
 }
