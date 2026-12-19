@@ -232,6 +232,19 @@ jobs:
           name: approval-layout-failure
           path: frontend/test-results/approval-layout
           retention-days: 7
+      # Same runner, Chrome and bench stub: the faked-server onboarding-to-chat walk
+      # (setup poster -> wizard Connect step -> first chat message). Runs even when the
+      # Board layout step failed, so one red step does not hide the other.
+      - name: Check onboarding to first chat in Chrome
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        run: npx playwright test --config playwright.onboarding.config.cjs
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: onboarding-to-chat-failure
+          path: frontend/test-results/onboarding-to-chat
+          retention-days: 7
 
   # The frontend-tests job above runs the SPA's *tests* but never *builds* it — so a Vite/build break
   # would slip through green and only surface at Frappe Cloud deploy time as a 404 on /jarvis. This gate
