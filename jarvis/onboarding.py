@@ -2455,6 +2455,7 @@ _WIPE_DOCTYPES = (
 	"Jarvis Chat Message",
 	"Jarvis Chat Turn",
 	"Jarvis Turn Effect",
+	"Jarvis Tool Write",
 	"Jarvis Chat Session",
 	"Jarvis Pending Action Waiter",
 	"Jarvis Pending Action",

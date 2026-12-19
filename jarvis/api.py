@@ -15,6 +15,7 @@ from jarvis._plugin_auth import (
 	PluginAuthError,
 	validate_plugin_request,
 	validate_private_input_recovery_request,
+	validate_tool_status_request,
 )
 from jarvis._session import impersonate
 from jarvis.chat import txn
@@ -684,6 +685,54 @@ def vouch_session(pinned_instance_id: str | None = None) -> dict:
 	return {"known": known, "instance_id": own_id}
 
 
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def tool_call_status(tool_call_id: str | None = None) -> dict:
+	"""How a write tool call the plugin stopped waiting for ended
+	(``jarvis.chat.tool_write_ledger``). Signed and resolved like ``call_tool``'s plugin
+	path; the session key selects the conversation, so a call reads only its own chat's
+	ledger. Never runs a tool. Its own rate bucket: a timed-out write is polled every 3 s."""
+	try:
+		session_key = validate_tool_status_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.chat import tool_write_ledger
+	from jarvis.tools import _private_output
+
+	if refusal := _status_session_refusal(session_key):
+		return refusal
+	conversation = frappe.db.get_value("Jarvis Conversation", {"session_key": session_key}, "name")
+	call_id = _private_output.safe_tool_call_id(tool_call_id)
+	return {"ok": True, "data": tool_write_ledger.status(conversation, call_id)}
+
+
+def _status_session_refusal(session_key: str) -> dict | None:
+	"""The session checks ``call_tool`` makes before it dispatches: a chat session row
+	for a live user, bound to the current device pairing. A shared chat answers
+	``unknown``: its calls are never tracked."""
+	from jarvis.chat.collaboration import legacy_session_user
+	from jarvis.chat.device import session_device_is_stale
+
+	try:
+		user = legacy_session_user(session_key)
+	except frappe.PermissionError:
+		return {"ok": True, "data": {"state": "unknown"}}
+	if not user:
+		frappe.local.response.http_status_code = 400
+		return _error("InvalidArgumentError", "unknown session")
+	if not frappe.db.get_value("User", user, "enabled"):
+		frappe.local.response.http_status_code = 403
+		return _error("PermissionError", "session user is disabled or unknown")
+	row_device = (
+		frappe.db.get_value("Jarvis Chat Session", {"session_key": session_key}, "chat_device_id") or ""
+	).strip()
+	current_device = (frappe.db.get_single_value("Jarvis Settings", "chat_device_id") or "").strip()
+	if session_device_is_stale(row_device, current_device):
+		frappe.local.response.http_status_code = 401
+		return _error("AuthenticationError", "session is bound to a previous device pairing")
+	return None
+
+
 def _dispatch_current_user(tool: str, args: dict | str | None) -> dict:
 	return _run_tool(tool, args)
 
@@ -813,7 +862,7 @@ def _dispatch_from_session(
 	"""
 	# impersonate is session-safe: a bare frappe.set_user in this HTTP path
 	# would gut the caller's cookie session sid + data and log them out.
-	from jarvis.chat import agent_run_steps, connector_focus, macro_report_wait
+	from jarvis.chat import agent_run_steps, connector_focus, macro_report_wait, tool_write_ledger
 	from jarvis.chat.collaboration import require_legacy_session
 	from jarvis.tools import _agent_run_ctx, _delegate_capability, _private_output
 
@@ -826,6 +875,7 @@ def _dispatch_from_session(
 	# header), keys the out-of-band receipt idempotency. Absent today => no dedupe,
 	# but the seq race is still fixed under the conversation lock.
 	tool_call_id = None
+	write_entry = None
 	_agent_run_ctx.set_session_key(session_key)
 	redaction_token = None
 	try:
@@ -1098,6 +1148,26 @@ def _dispatch_from_session(
 			# The digest of what the run is allowed to see, taken before it: access that
 			# changes during a long run must not be stamped on rows of the old access.
 			snapshot_digest = _pre_run_digest(tool, parsed_args)
+			# Write ledger: a write whose caller stops waiting still ends done or failed,
+			# and no new write starts while an orphaned one runs (tool_write_ledger).
+			if tool_write_ledger.tracks(
+				is_write=tool in _WRITE_TOOLS,
+				conversation=conv,
+				tool_call_id=tool_call_id,
+				preview=isinstance(parsed_args, dict) and _as_bool(parsed_args.get("preview")),
+				private=result_mode is not None or _private_output.metadata_redacted(),
+			):
+				write_entry = tool_write_ledger.begin(conv, tool_call_id, tool)
+				if isinstance(write_entry, dict):
+					refusal, write_entry = write_entry, None
+					_persist_and_publish_tool_call(
+						session_key=session_key,
+						tool=tool,
+						args=parsed_args,
+						result=refusal,
+						tool_call_id=tool_call_id,
+					)
+					return refusal
 			started_ms = time.monotonic()
 			try:
 				with (
@@ -1112,6 +1182,8 @@ def _dispatch_from_session(
 
 					copy_source.remember(conv, result)
 			except Exception as exc:
+				if write_entry is not None:
+					tool_write_ledger.abort(write_entry, exc)
 				# A tool that raised past _run_tool's envelope translation is a real
 				# fault; try to leave an honest step saying the attempt happened and
 				# failed. Strictly best-effort: on a true 500 Frappe's request handler
@@ -1191,6 +1263,11 @@ def _dispatch_from_session(
 						**snapshot,
 					)
 				receipt = result
+			if write_entry is not None:
+				# HERE, before the receipt: persist_tool_receipt commits first thing, and the
+				# ledger's running -> done must ride the same transaction as the tool's write.
+				# Nothing above commits. A tracked call is never private, so receipt is result.
+				result = receipt = tool_write_ledger.finish(write_entry, result)
 			_persist_and_publish_tool_call(
 				session_key=session_key,
 				tool=tool,
@@ -1200,6 +1277,8 @@ def _dispatch_from_session(
 			)
 			return result
 	finally:
+		if isinstance(write_entry, tool_write_ledger.Entry):
+			write_entry.disarm()  # belt: never watch a commit after this call's run
 		if redaction_token is not None:
 			_private_output.end_delegate_redaction(redaction_token)
 		_agent_run_ctx.clear_session_key()
