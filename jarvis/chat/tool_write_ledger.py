@@ -41,6 +41,8 @@ LIMIT_KEY = "jarvis_agent_write_limit_s"
 LIMIT_DEFAULT_S = 100
 RESULT_MAX_BYTES = 256 * 1024
 RETENTION_DAYS = 7
+PURGE_BATCH = 500
+PURGE_MAX_BATCHES = 200
 MAX_CALL_ID = 512  # the length of the tool_call_id field
 
 # Tools that commit inside their own run (``frappe.db.commit`` under jarvis/tools and in
@@ -70,6 +72,11 @@ _ROW_FIELDS = ("name", "tool", "status", "rolled_back", "committed_mid_run", "st
 class WriteFenceLost(Exception):
 	"""A commit inside a write found its ledger row already failed: a poll has told the
 	plugin this write was rolled back, so the commit must not save it."""
+
+
+class SameCall(dict):
+	"""A refusal or a replay for a call id that already has a ledger row. The first
+	call owns the chat receipt for that id, so the caller must not write another."""
 
 
 class Entry:
@@ -133,7 +140,9 @@ def begin(conversation: str, tool_call_id: str, tool: str) -> Entry | dict | Non
 	"""Before the tool runs: a refusal envelope, an open ``Entry``, or None (run the
 	tool untracked, because the ledger itself failed; a write never fails for that)."""
 	try:
-		refusal = _preflight(conversation, tool_call_id)
+		refusal = _preflight(conversation, tool_call_id, tool)
+	except _CallIdReused:
+		return None
 	except Exception:
 		frappe.log_error(title="jarvis.tool_write_ledger: gate failed", message=frappe.get_traceback())
 		refusal = None
@@ -197,8 +206,21 @@ def status(conversation: str | None, tool_call_id: str | None) -> dict:
 
 
 def purge() -> None:
-	"""Daily scheduler job (hooks.py): delete ledger rows older than RETENTION_DAYS."""
-	frappe.db.delete(DOCTYPE, {"creation": ("<", add_days(now_datetime(), -RETENTION_DAYS))})
+	"""Daily scheduler job (hooks.py): delete ledger rows older than RETENTION_DAYS, in
+	small batches so one long delete never holds locks the gate and the polls wait on."""
+	cutoff = add_days(now_datetime(), -RETENTION_DAYS)
+	for _ in range(PURGE_MAX_BATCHES):
+		# get_all: scheduler (system) context, no user permissions apply.
+		names = frappe.get_all(DOCTYPE, filters={"creation": ("<", cutoff)}, pluck="name", limit=PURGE_BATCH)
+		if not names:
+			return
+		try:
+			frappe.db.delete(DOCTYPE, {"name": ("in", names)})
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- release each batch's locks
+		except Exception:
+			frappe.db.rollback()
+			frappe.log_error(title="jarvis.tool_write_ledger: purge failed", message=frappe.get_traceback())
+			return
 
 
 def row_name(conversation: str, tool_call_id: str) -> str:
@@ -236,13 +258,22 @@ def _outcome_unknown_error(tool: str) -> dict:
 	)
 
 
-def _preflight(conversation: str, tool_call_id: str) -> dict | None:
+class _CallIdReused(Exception):
+	"""The call id already has a row for ANOTHER tool: not a retry, so run untracked."""
+
+
+def _preflight(conversation: str, tool_call_id: str, tool: str) -> dict | None:
 	same = _settle(row_name(conversation, tool_call_id))
 	if same:
+		if same["tool"] != tool:
+			# An id is new for every model tool call. A different tool under the same id
+			# is not a retry: replaying the stored result would claim work never done.
+			frappe.logger("jarvis").warning("tool_write_ledger: call id reused by another tool; untracked")
+			raise _CallIdReused
 		# The same call again (a transport retry): never run it a second time.
 		if same["status"] == "running":
-			return in_progress_error(same["tool"])
-		return _load(same["result_json"]) or _outcome_unknown_error(same["tool"])
+			return SameCall(in_progress_error(same["tool"]))
+		return SameCall(_load(same["result_json"]) or _outcome_unknown_error(same["tool"]))
 	for name in _old_running(conversation):
 		row = _settle(name)
 		if row and row["status"] == "running":
@@ -269,7 +300,7 @@ def _open(conversation: str, tool_call_id: str, tool: str) -> Entry | dict | Non
 	except frappe.DuplicateEntryError:
 		# The same call id arrived twice at once and the other request inserted first.
 		frappe.db.rollback(save_point="jarvis_tool_write_open")
-		return in_progress_error(tool)
+		return SameCall(in_progress_error(tool))
 	except Exception:
 		frappe.db.rollback(save_point="jarvis_tool_write_open")
 		frappe.log_error(title="jarvis.tool_write_ledger: open failed", message=frappe.get_traceback())

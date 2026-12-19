@@ -24,16 +24,14 @@
    "in_list_view": 1,
    "label": "Conversation",
    "options": "Jarvis Conversation",
-   "reqd": 1,
-   "search_index": 1
+   "reqd": 1
   },
   {
    "fieldname": "tool_call_id",
    "fieldtype": "Data",
    "label": "Tool Call ID",
    "length": 512,
-   "reqd": 1,
-   "search_index": 1
+   "reqd": 1
   },
   {
    "fieldname": "tool",
@@ -49,8 +47,7 @@
    "in_list_view": 1,
    "label": "Status",
    "options": "running\ndone\nfailed",
-   "reqd": 1,
-   "search_index": 1
+   "reqd": 1
   },
   {
    "default": "0",

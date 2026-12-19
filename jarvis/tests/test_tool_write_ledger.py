@@ -141,9 +141,17 @@ class TestOrphanGate(LedgerBase):
 
 	def test_the_same_call_id_never_runs_twice(self):
 		first, _ = self._call("call-1")
-		again, _ = self._call("call-1")
+		again, receipt = self._call("call-1")
 		self.assertEqual(again, first)
 		self.assertEqual(len(self._todos()), 1)
+		# No second receipt: one under the same id would dedupe the first call's away.
+		self.assertIsNone(receipt)
+
+	def test_a_call_id_reused_by_another_tool_runs_instead_of_replaying(self):
+		self._call("call-1")
+		self._call("call-1", tool="update_doc")
+		self.assertTrue(self.ran)
+		self.assertEqual(len(self._todos()), 2)
 
 
 class TestWriterLosesTheFence(LedgerBase):

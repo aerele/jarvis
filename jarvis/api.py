@@ -1160,14 +1160,18 @@ def _dispatch_from_session(
 				write_entry = tool_write_ledger.begin(conv, tool_call_id, tool)
 				if isinstance(write_entry, dict):
 					refusal, write_entry = write_entry, None
-					_persist_and_publish_tool_call(
-						session_key=session_key,
-						tool=tool,
-						args=parsed_args,
-						result=refusal,
-						tool_call_id=tool_call_id,
-					)
-					return refusal
+					# A repeat of the SAME call id gets no receipt: the first call owns the
+					# receipt for that id, and one written here would make the real result
+					# a deduped no-op, leaving "still running" in the chat for a saved write.
+					if not isinstance(refusal, tool_write_ledger.SameCall):
+						_persist_and_publish_tool_call(
+							session_key=session_key,
+							tool=tool,
+							args=parsed_args,
+							result=refusal,
+							tool_call_id=tool_call_id,
+						)
+					return dict(refusal)
 			started_ms = time.monotonic()
 			try:
 				with (
