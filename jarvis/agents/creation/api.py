@@ -200,7 +200,7 @@ def create(name: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 @_settled
-def set_plan(name: str, plan: dict | str | None = None) -> dict:
+def set_plan(name: str, plan: list | dict | str | None = None) -> dict:
 	_begin()
 	return engine.set_plan(name, _list(plan))
 

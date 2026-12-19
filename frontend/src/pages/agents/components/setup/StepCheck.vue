@@ -58,7 +58,7 @@
 				<div class="flex flex-wrap gap-1.5">
 					<Badge v-for="k in knows" :key="k" theme="gray" variant="subtle" :label="k" />
 				</div>
-				<p class="text-p-sm text-ink-gray-7">Picked from the work you described. Add more later in Marketplace.</p>
+				<p class="text-p-sm text-ink-gray-7">Picked from the work you described. Add more later in Add-ons.</p>
 			</div>
 
 			<div v-if="info.length" class="flex flex-col gap-2">
