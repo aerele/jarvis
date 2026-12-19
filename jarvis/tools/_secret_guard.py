@@ -66,8 +66,6 @@ CREDENTIAL_FIELDS = {
 	# readable, because a user asks why a payment or a webhook call failed.
 	"Integration Request": frozenset({"request_headers", "response_headers"}),
 	"Webhook Request Log": frozenset({"headers"}),
-	# A deleted record is kept whole as JSON, and it can be a credential record.
-	"Deleted Document": frozenset({"data"}),
 	# India Compliance: GST portal sign-in (password and api_secret are Password fields).
 	"GST Credential": frozenset({"username", "session_key", "auth_token", "app_key", "session_ip"}),
 }
@@ -105,18 +103,25 @@ def is_secret_doctype(doctype: str, wide: bool = False) -> bool:
 
 
 def secret_fields(doctype: str, wide: bool = False) -> frozenset:
-	"""The fields of ``doctype`` that hold credentials or one-time keys. ``wide`` adds
-	the payload fields, for ``compute``."""
+	"""The fields of ``doctype`` that hold credentials or one-time keys: the listed ones
+	and every Password field. ``wide`` (``compute``) adds the payload fields and every
+	text field merely NAMED like a secret. The read tools do not use the name rule: a
+	site's own field called ``secret_note`` is governed by its permission level and
+	mask, and users who may see it must still get it."""
 	meta = frappe.get_meta(doctype)
 	# meta.name is the stored spelling ("user" reads the same table as "User").
-	names = set(CREDENTIAL_FIELDS.get(meta.name, ()))
+	stored = getattr(meta, "name", None) or doctype
+	names = set(CREDENTIAL_FIELDS.get(stored, ()))
 	if wide:
-		names |= PAYLOAD_FIELDS.get(meta.name, frozenset())
-	for df in meta.fields:
-		if df.fieldtype == "Password" or (
-			df.fieldtype in TEXT_FIELDTYPES and df.fieldname and SECRET_NAME.search(df.fieldname)
+		names |= PAYLOAD_FIELDS.get(stored, frozenset())
+	for df in getattr(meta, "fields", None) or ():
+		fieldtype, fieldname = getattr(df, "fieldtype", None), getattr(df, "fieldname", None)
+		if not fieldname:
+			continue
+		if fieldtype == "Password" or (
+			wide and fieldtype in TEXT_FIELDTYPES and SECRET_NAME.search(fieldname)
 		):
-			names.add(df.fieldname)
+			names.add(fieldname)
 	return frozenset(names)
 
 
@@ -125,9 +130,12 @@ def secret_fields_reachable(doctype: str) -> frozenset:
 	``link_field.field`` reference reads the target's field)."""
 	names = set(secret_fields(doctype))
 	meta = frappe.get_meta(doctype)
-	for df in [*meta.get_link_fields(), *meta.get_table_fields()]:
-		if df.options and frappe.db.exists("DocType", df.options):
-			names |= secret_fields(df.options)
+	links = getattr(meta, "get_link_fields", list)()
+	tables = getattr(meta, "get_table_fields", list)()
+	for df in [*links, *tables]:
+		target = getattr(df, "options", None)
+		if isinstance(target, str) and target and frappe.db.exists("DocType", target):
+			names |= secret_fields(target)
 	return frozenset(names)
 
 
@@ -157,7 +165,7 @@ def strip_secret_fields(doctype: str, record: dict, hidden=is_secret_doctype, wi
 	A child table whose doctype ``hidden`` says is refused is dropped whole."""
 	for name in secret_fields(doctype, wide):
 		record.pop(name, None)
-	for df in frappe.get_meta(doctype).get_table_fields():
+	for df in getattr(frappe.get_meta(doctype), "get_table_fields", list)():
 		if hidden(df.options):
 			record.pop(df.fieldname, None)
 			continue
