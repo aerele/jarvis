@@ -830,7 +830,15 @@ is `unsupported`.
   slice could run past the job time limit.
 - **Selector budget.** The walk reads the index of the whole site, whoever the company is. The units of one build may
   examine at most `SELECT_BUDGET_FACTOR` (50) index entries for each company row plus `SELECT_BUDGET_MIN` (1,000,000),
-  and may take at most `SELECT_BUDGET_MS` (20 min) in all. The company rows are the real count of the company
+  and may take at most `select.budget_ms` in all. `budget_ms` is `max(SELECT_BUDGET_MS (20 min), SLOW_SHARE x phase2_ms)`,
+  where `phase2_ms` is the full phase 2 time in the company's latest Build Summary row of this selector version that has
+  one and a full pass (`mode_effective` `off` or `shadow`; any verdict, a `failed` row may have none). It is read once at the start of the build, with one `company_version`
+  index read, and kept in the checkpoint, so it does not change in the build. It follows the `slow` rule of the gate
+  (a selector up to `SLOW_SHARE` (10 %) of phase 2 is accepted): a fixed 20 min would end every build of a company with
+  a very long phase 2 in `Budget`, and it would never get a `clean` row. A company with no such row gets 20 min: the first build of a site after the deploy has no row yet, so
+  it runs on the floor and, if it ends in `Budget`, the next build is scaled (the `Budget` row still holds `phase2_ms`). A
+  read that fails also gives 20 min (one `budget_read_failed` log line, class only) and never stops the start of a build.
+  The budget of a build is the Build Summary counter `select_budget_ms`. The company rows are the real count of the company
   (`select.company_entries`: one index-only count in the first walk unit, up to `ENTRIES_COUNT_MAX` of 50,000,000, under
   `max_statement_time` of `SELECT_ENTRIES_STATEMENT_S` (20 s) because it runs under the writer lock; a count that is stopped
   is not a select error, and the capped count of the path choice sizes the budget), not
@@ -930,7 +938,7 @@ also gets a row (verdict `no_select`).
 | `company`, `build_version`, `selector_version`, `flipped_at` | The build and the version of the selector rules (`SELECTOR_VERSION`). |
 | `mode_frozen`, `mode_effective` | The mode at the start, and the mode at the end after any downgrade. |
 | `verdict` | One of the values in the table below. |
-| `counters` | Numbers and plain words only, as JSON: `path`, `company_rows`, `company_entries` (the real row count of a walking company, the measure of the selector budget), `fallback` (`walk_after_dead_company` when a dead company path forced the walk), `mode_frozen`, `mode_effective`, `mode_unknown`, `select_error` (the class that ended the selector: `DeadResume`, `Budget`, `NullRowsOver`, `NoProgress`, `CompanyReadTimeout` or another class), `mark_error`, `select_ms`, `select_pages`, `select_rows`, `rows_examined`, `select_unit_max_ms`, `doubled`, `aggregated`, `null_rows`, `candidates`, `candidate_ple_rows`, `built`, `produced`, `missing`, `late`, `deferred`, `misses`, `miss_overflow`, `outlier_diff`, `compare_error`, `c2_units`, `c2_unit_max_ms`, `c2_error`, `c2_dead_resumes`, `hist_ms`, `outliers_ms`, `phase2_ms`, `replay_ms`, `wall_ms`, `busy_ms`, `slices`, `units`, `stopped` and `resumes`. |
+| `counters` | Numbers and plain words only, as JSON: `path`, `company_rows`, `company_entries` (the real row count of a walking company, the measure of the selector budget), `fallback` (`walk_after_dead_company` when a dead company path forced the walk), `mode_frozen`, `mode_effective`, `mode_unknown`, `select_error` (the class that ended the selector: `DeadResume`, `Budget`, `NullRowsOver`, `NoProgress`, `CompanyReadTimeout` or another class), `mark_error`, `select_ms`, `select_budget_ms` (the time budget of the build's select: 20 min, or the scaled one), `select_pages`, `select_rows`, `rows_examined`, `select_unit_max_ms`, `doubled`, `aggregated`, `null_rows`, `candidates`, `candidate_ple_rows`, `built`, `produced`, `missing`, `late`, `deferred`, `misses`, `miss_overflow`, `outlier_diff`, `compare_error`, `c2_units`, `c2_unit_max_ms`, `c2_error`, `c2_dead_resumes`, `hist_ms`, `outliers_ms`, `phase2_ms`, `replay_ms`, `wall_ms`, `busy_ms`, `slices`, `units`, `stopped` and `resumes`. |
 | `sample` | The first 50 `miss` keys (`SAMPLE_MAX`), as voucher type and number. This is the only column that holds voucher names. |
 
 The verdict is the first match in this order.
