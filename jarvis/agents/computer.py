@@ -226,6 +226,7 @@ def box_error(code, options=None) -> str:
 	return {
 		"bad_point": BAD_POINT,
 		"text_not_seen": TEXT_NOT_SEEN,
+		"text_wait_off": TEXT_WAIT_OFF,
 		"bad_batch": BAD_BATCH,
 		"bad_action": OLD_BOX,
 		"ref_not_found": REF_GONE,
@@ -255,6 +256,7 @@ _DIRECTIONS = ("up", "down", "left", "right")
 BAD_POINT = "That spot is outside the screen. Take a screenshot and pick a spot inside it."
 OPTION_NOT_FOUND = "That choice is not in the list."
 TEXT_NOT_SEEN = "That text did not show up in time."
+TEXT_WAIT_OFF = "Right after a sign-in I cannot wait for a text. Wait a few seconds, then look at the page."
 BAD_BATCH = "The moves were not valid. Send 1 to 8 moves, each one of the moves that can go in a list."
 OLD_BOX = "This computer is older and cannot do that yet. Close it and open it again."
 TIME_UP = "This took too long, so I stopped. Look at the page and go on."
@@ -1352,8 +1354,8 @@ def act(
 	)
 	if failed:
 		return failed
-	if data.get("ok") is False and data.get("error") == "text_not_seen":
-		return {"done": False, "message": TEXT_NOT_SEEN}
+	if data.get("ok") is False and data.get("error") in ("text_not_seen", "text_wait_off"):
+		return {"done": False, "message": box_error(data["error"])}
 	data = _hide_typed_login(ctx, data)
 	out = {"ok": bool(data.get("ok", True)), "url": data.get("url") or "", "title": data.get("title") or ""}
 	if action == "upload" and isinstance(data.get("file"), str):
