@@ -3,7 +3,7 @@
 from datetime import date, timedelta
 from decimal import Decimal
 
-INDEX_FORMAT = "pcal-index-1"
+INDEX_FORMAT = "pcal-index-2"
 OVERLAP = timedelta(hours=4)
 SIDES = ("Receivable", "Payable")
 INVOICE_DOCTYPE = {"Receivable": "Sales Invoice", "Payable": "Purchase Invoice"}
@@ -62,3 +62,4 @@ ITEM_TABLE = f"tab{DOCTYPE_OPEN_ITEM}"
 DAY_TABLE = f"tab{DOCTYPE_OPEN_DAY}"
 OUTLIER_TABLE = f"tab{DOCTYPE_OUTLIER}"
 INDEX_TABLES = (ITEM_TABLE, DAY_TABLE, OUTLIER_TABLE)
+INDEX_DOCTYPES = (DOCTYPE_OPEN_ITEM, DOCTYPE_OPEN_DAY, DOCTYPE_OUTLIER)  # the same tables, for `frappe.qb`

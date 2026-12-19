@@ -3,6 +3,7 @@
 import json
 import re
 from dataclasses import asdict, dataclass
+from dataclasses import fields as dataclass_fields
 from datetime import date
 from hashlib import sha256
 
@@ -53,11 +54,26 @@ class Args:
 	txt: str = ""
 	export_id: str | None = None
 
+	def __json__(self):
+		return self.job_payload()
+
+	def job_payload(self):
+		return asdict(self)
+
+	@classmethod
+	def from_job_dict(cls, values):
+		if type(values) is not dict or values.keys() != _JOB_FIELDS:
+			raise TypeError("Invalid Payment Calendar job args")
+		return cls(**values)
+
 	def digest(self, *, paging: bool = True) -> str:
 		values = asdict(self)
 		if not paging:
 			del values["cursor"], values["page_size"]
 		return sha256(_canonical_json(values)).hexdigest()
+
+
+_JOB_FIELDS = frozenset(field.name for field in dataclass_fields(Args))
 
 
 def validate(method, **raw) -> Args:

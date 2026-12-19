@@ -21,7 +21,6 @@ NOT_RENAMABLE = (
 	"Jarvis Export Job",
 	"Jarvis Chat Send Request",
 	"Jarvis User Settings",
-	"Jarvis Payment Calendar Settings",
 	"Jarvis Payment Calendar Open Item",
 	"Jarvis Payment Calendar Open Day",
 	"Jarvis Payment Calendar Outlier Term",
@@ -45,6 +44,7 @@ NOT_RENAMABLE = (
 	"Jarvis Custom Skill",
 	"Jarvis Dashboard",
 	"Jarvis Mobile Device",
+	"Jarvis Push Subscription",
 	"Jarvis Personalise Question",
 	"Jarvis Skill Promotion Request",
 	"Jarvis Wiki Promotion Request",
@@ -73,6 +73,7 @@ NOT_RENAMABLE = (
 	"Jarvis Agent Model Choice",
 	"Jarvis Client Error",
 	"Jarvis Feedback Outbox",
+	"Jarvis Fleet Release",
 	"Jarvis Import Announcement",
 	"Jarvis Pattern Detector State",
 	"Jarvis Pattern Run",
@@ -84,6 +85,9 @@ NOT_RENAMABLE = (
 	"Jarvis Physical Count",
 	"Jarvis User Preference",
 	"Jarvis Preference Suggestion",
+	"Jarvis WhatsApp Message",
+	"Jarvis WhatsApp Template",
+	"Jarvis Pattern Use",
 )
 
 NOT_RENAMABLE_CHILD = (

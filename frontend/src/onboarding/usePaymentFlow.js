@@ -676,8 +676,10 @@ export function createPaymentFlow(deps) {
 		if (state.value.value === STATES.PAID) {
 			apply({ type: EVENTS.PROVISIONING_STARTED });
 		}
+		const deadlineAt = now() + PROVISIONING_ATTEMPTS * PROVISIONING_INTERVAL_MS;
 		for (let i = 0; i < PROVISIONING_ATTEMPTS; i++) {
 			if (my !== token) return { status: "superseded" };
+			const pastDeadline = i > 0 && now() >= deadlineAt;
 			let r;
 			try {
 				r = await deadlined(() => api.syncConnection(), fetchDeadlineMs, "sync");
@@ -689,6 +691,7 @@ export function createPaymentFlow(deps) {
 			if (r && (r.synced || r.tenant_status === "running")) {
 				return { status: "ready" };
 			}
+			if (pastDeadline || now() >= deadlineAt) break;
 			await sleep(PROVISIONING_INTERVAL_MS);
 		}
 		if (my !== token) return { status: "superseded" };

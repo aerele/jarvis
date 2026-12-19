@@ -5,7 +5,7 @@
 				<Breadcrumbs
 					:items="[
 						{ label: 'Skills', route: { name: 'SkillsList' } },
-						{ label: 'Analysis' },
+						{ label: 'Behavioural learning' },
 					]"
 				/>
 			</template>
@@ -23,6 +23,7 @@
 					@click="reloadAll"
 				/>
 				<Button
+					v-if="canAdmin"
 					variant="subtle"
 					:label="status.latestRun ? 'Run analysis now' : 'Run first analysis now'"
 					iconLeft="play"
@@ -34,149 +35,195 @@
 
 		<div class="min-h-0 flex-1 overflow-y-auto">
 			<div class="flex w-full flex-col gap-6 px-5 py-4">
-				<!-- ══════════════ Settings ══════════════ -->
-				<section class="flex flex-col gap-4">
-					<div class="flex items-center justify-between gap-3">
-						<div class="text-base font-semibold text-ink-gray-9">
-							Behavioural learning
+				<!-- Sub-view chips: Settings (admin-only), Skill candidates, Auto-filling -->
+				<div class="flex flex-wrap items-center gap-2">
+					<Button
+						v-if="canAdmin"
+						label="Settings"
+						:variant="section === 'settings' ? 'solid' : 'subtle'"
+						@click="section = 'settings'"
+					/>
+					<Button
+						:label="
+							pendingCandidates
+								? `Skill candidates · ${pendingCandidates}`
+								: 'Skill candidates'
+						"
+						:variant="section === 'candidates' ? 'solid' : 'subtle'"
+						@click="section = 'candidates'"
+					/>
+					<Button
+						label="Auto-filling"
+						:variant="section === 'autofill' ? 'solid' : 'subtle'"
+						@click="section = 'autofill'"
+					/>
+					<Button
+						v-if="section === 'candidates'"
+						class="ml-auto"
+						:label="candidatesHistory ? 'Back to candidates' : 'History'"
+						:icon-left="candidatesHistory ? 'arrow-left' : 'clock'"
+						variant="subtle"
+						@click="candidatesHistory = !candidatesHistory"
+					/>
+					<Button
+						v-else-if="canAdmin"
+						class="ml-auto"
+						:label="section === 'runs' ? 'Back to settings' : 'Past runs'"
+						:icon-left="section === 'runs' ? 'arrow-left' : 'clock'"
+						variant="subtle"
+						:loading="runs.loading"
+						@click="toggleRuns"
+					/>
+				</div>
+				<div class="flex empty:hidden">
+					<SyncPill ref="syncPill" />
+				</div>
+
+				<template v-if="section === 'settings' && canAdmin">
+					<!-- ══════════════ Settings ══════════════ -->
+					<section class="flex flex-col gap-4">
+						<div class="flex items-center justify-between gap-3">
+							<div class="text-base font-semibold text-ink-gray-9">
+								Behavioural learning
+							</div>
+							<Switch v-model="settings.pattern_learning_enabled" size="md" />
 						</div>
-						<Switch v-model="settings.pattern_learning_enabled" size="md" />
-					</div>
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-						<FormControl
-							type="time"
-							label="Run from"
-							:modelValue="settings.pattern_window_start"
-							@update:modelValue="(v) => (settings.pattern_window_start = v)"
-						/>
-						<FormControl
-							type="time"
-							label="Run until"
-							:modelValue="settings.pattern_window_end"
-							@update:modelValue="(v) => (settings.pattern_window_end = v)"
-						/>
-						<FormControl
-							type="number"
-							label="Max findings per run"
-							:modelValue="settings.pattern_max_proposals_per_run"
-							@update:modelValue="
-								(v) => (settings.pattern_max_proposals_per_run = v)
-							"
-						/>
-					</div>
-					<div class="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
-						<div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-							<Badge
-								variant="subtle"
-								:theme="status.enabled ? 'green' : 'gray'"
-								:label="status.enabled ? 'On' : 'Off'"
+						<div class="flex items-center justify-between gap-3">
+							<div class="text-sm font-medium text-ink-gray-9">
+								Auto-fill invoices and orders from past data
+							</div>
+							<Switch v-model="settings.pattern_autofill_enabled" size="md" />
+						</div>
+						<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+							<FormControl
+								type="time"
+								label="Run from"
+								:modelValue="settings.pattern_window_start"
+								@update:modelValue="(v) => (settings.pattern_window_start = v)"
 							/>
-							<template v-if="status.lastRunAt">
-								<span class="text-ink-gray-5">Last run</span>
-								<Tooltip :text="exactDate(status.lastRunAt)">
-									<span class="text-ink-gray-8">{{
-										timeAgo(status.lastRunAt)
-									}}</span>
-								</Tooltip>
-							</template>
-							<template v-if="status.nextRunAt">
-								<span class="text-ink-gray-4">·</span>
-								<span class="text-ink-gray-5">Next</span>
-								<Tooltip :text="exactDate(status.nextRunAt)">
-									<span class="text-ink-gray-8">{{
-										timeAgo(status.nextRunAt)
-									}}</span>
-								</Tooltip>
-							</template>
+							<FormControl
+								type="time"
+								label="Run until"
+								:modelValue="settings.pattern_window_end"
+								@update:modelValue="(v) => (settings.pattern_window_end = v)"
+							/>
+							<FormControl
+								type="number"
+								label="Max findings per run"
+								:modelValue="settings.pattern_max_proposals_per_run"
+								@update:modelValue="
+									(v) => (settings.pattern_max_proposals_per_run = v)
+								"
+							/>
 						</div>
-						<Button
-							variant="solid"
-							label="Save"
-							:loading="savingSettings"
-							@click="saveSettings"
-						/>
-					</div>
-				</section>
-
-				<!-- ══════════════ Past runs (on demand) ══════════════ -->
-				<section class="flex flex-col gap-3 border-t pt-6">
-					<div class="flex items-center justify-between">
-						<div class="text-base font-semibold text-ink-gray-9">Past runs</div>
-						<Button
-							variant="subtle"
-							:label="runsOpen ? 'Hide' : 'Show'"
-							:iconLeft="runsOpen ? 'chevron-up' : 'chevron-down'"
-							:loading="runs.loading"
-							@click="toggleRuns"
-						/>
-					</div>
-					<template v-if="runsOpen">
 						<div
-							v-if="!runs.loading && !runs.rows.length"
-							class="flex flex-col items-center gap-1 py-10 text-center"
+							class="flex flex-wrap items-center justify-between gap-3 border-t pt-3"
 						>
-							<FeatherIcon name="activity" class="size-7.5 text-ink-gray-5" />
-							<span class="text-lg font-medium text-ink-gray-8">No runs yet</span>
-							<span class="text-p-base text-ink-gray-6"
-								>Use "Run analysis now" to find habits in your past
-								documents.</span
-							>
+							<div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+								<Badge
+									variant="subtle"
+									:theme="status.enabled ? 'green' : 'gray'"
+									:label="status.enabled ? 'On' : 'Off'"
+								/>
+								<template v-if="status.lastRunAt">
+									<span class="text-ink-gray-5">Last run</span>
+									<Tooltip :text="exactDate(status.lastRunAt)">
+										<span class="text-ink-gray-8">{{
+											timeAgo(status.lastRunAt)
+										}}</span>
+									</Tooltip>
+								</template>
+								<template v-if="status.nextRunAt">
+									<span class="text-ink-gray-4">·</span>
+									<span class="text-ink-gray-5">Next</span>
+									<Tooltip :text="exactDate(status.nextRunAt)">
+										<span class="text-ink-gray-8">{{
+											timeAgo(status.nextRunAt)
+										}}</span>
+									</Tooltip>
+								</template>
+							</div>
+							<Button
+								variant="solid"
+								label="Save"
+								:loading="savingSettings"
+								@click="saveSettings"
+							/>
 						</div>
-						<ListView
-							v-else
-							class="!w-full"
-							:columns="RUN_COLUMNS"
-							:rows="runs.rows"
-							row-key="name"
-							:options="{
-								selectable: false,
-								resizeColumn: false,
-								showTooltip: true,
-							}"
+					</section>
+
+					<!-- ══════════════ Learn from custom apps ══════════════ -->
+					<AppLearningCard ref="appLearningCard" />
+				</template>
+
+				<!-- ══════════════ Past runs (from the right-end button) ══════════════ -->
+				<section v-else-if="section === 'runs' && canAdmin" class="flex flex-col gap-3">
+					<div class="text-base font-semibold text-ink-gray-9">Past runs</div>
+					<div
+						v-if="!runs.loading && !runs.rows.length"
+						class="flex flex-col items-center gap-1 rounded-lg border border-dashed py-10 text-center"
+					>
+						<FeatherIcon name="activity" class="size-7.5 text-ink-gray-5" />
+						<span class="text-lg font-medium text-ink-gray-8">No runs yet</span>
+						<span class="text-p-base text-ink-gray-6"
+							>Use "Run analysis now" to find habits in your past documents.</span
 						>
-							<template #default>
-								<ListHeader>
-									<ListHeaderItem
-										v-for="c in RUN_COLUMNS"
-										:key="c.key"
-										:item="c"
-									/>
-								</ListHeader>
-								<ListRows />
-							</template>
-							<template #cell="{ column, row }">
-								<div class="text-base">
-									<Badge
-										v-if="column.key === 'status'"
-										variant="subtle"
-										:theme="runStatusTheme(row.status)"
-										:label="row.status || 'Unknown'"
-									/>
-									<span
-										v-else-if="column.key === 'started_at'"
-										class="text-ink-gray-7"
-										:title="row.started_at ? exactDate(row.started_at) : ''"
-										>{{ row.started_at ? timeAgo(row.started_at) : "" }}</span
-									>
-									<a
-										v-else-if="column.key === 'details'"
-										:href="deskUrl('Jarvis Pattern Run', row.name)"
-										target="_blank"
-										rel="noopener"
-										class="text-ink-gray-6 hover:underline"
-										>Details</a
-									>
-									<span v-else class="text-ink-gray-7">{{
-										row[column.key]
-									}}</span>
-								</div>
-							</template>
-						</ListView>
-					</template>
+					</div>
+					<ListView
+						v-else
+						class="!w-full"
+						:columns="RUN_COLUMNS"
+						:rows="runs.rows"
+						row-key="name"
+						:options="{
+							selectable: false,
+							resizeColumn: false,
+							showTooltip: true,
+						}"
+					>
+						<template #default>
+							<ListHeader>
+								<ListHeaderItem v-for="c in RUN_COLUMNS" :key="c.key" :item="c" />
+							</ListHeader>
+							<ListRows />
+						</template>
+						<template #cell="{ column, row }">
+							<div class="text-base">
+								<Badge
+									v-if="column.key === 'status'"
+									variant="subtle"
+									:theme="runStatusTheme(row.status)"
+									:label="row.status || 'Unknown'"
+								/>
+								<span
+									v-else-if="column.key === 'started_at'"
+									class="text-ink-gray-7"
+									:title="row.started_at ? exactDate(row.started_at) : ''"
+									>{{ row.started_at ? timeAgo(row.started_at) : "" }}</span
+								>
+								<a
+									v-else-if="column.key === 'details'"
+									:href="deskUrl('Jarvis Pattern Run', row.name)"
+									target="_blank"
+									rel="noopener"
+									class="text-ink-gray-6 hover:underline"
+									>Details</a
+								>
+								<span v-else class="text-ink-gray-7">{{ row[column.key] }}</span>
+							</div>
+						</template>
+					</ListView>
 				</section>
 
-				<!-- ══════════════ Learn from custom apps ══════════════ -->
-				<AppLearningCard ref="appLearningCard" class="border-t pt-6" />
+				<SkillCandidates
+					v-else-if="section === 'candidates'"
+					ref="candidatesView"
+					v-model:history="candidatesHistory"
+					@count="onCandidateCount"
+					@applied="syncPill && syncPill.checkNow && syncPill.checkNow()"
+				/>
+
+				<AutofillList v-else-if="section === 'autofill'" />
 			</div>
 		</div>
 
@@ -191,7 +238,7 @@
 // the Run-now control (top-right, confirm popup, dynamic first-run label) and
 // a "Runs & findings" pane that renders the latest-run telemetry + detector
 // coverage from get_learning_status. The decision queue lives in ReviewTab.
-import { ref, reactive, computed, onMounted } from "vue";
+import { ref, reactive, computed, onMounted, watch } from "vue";
 import {
 	Badge,
 	Breadcrumbs,
@@ -211,6 +258,9 @@ import { useRouter } from "vue-router";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import AppLearningCard from "@/components/learning/AppLearningCard.vue";
 import LearningGuide from "@/components/learning/LearningGuide.vue";
+import SkillCandidates from "@/components/learning/SkillCandidates.vue";
+import AutofillList from "@/components/learning/AutofillList.vue";
+import SyncPill from "./SyncPill.vue";
 import { timeAgo, exactDate } from "@/utils/datetime";
 import {
 	runPatternAnalysisNow,
@@ -222,10 +272,36 @@ import {
 import { brand } from "@/branding";
 import { errHtml } from "@/lib/errors";
 
+const props = defineProps({
+	canAdmin: { type: Boolean, default: true },
+});
 const emit = defineEmits(["changed"]);
 const router = useRouter();
 
 // ── state ────────────────────────────────────────────────────────────────────
+// The sidebar badge links to "#analysis?section=candidates": open the pending
+// skill candidates, not Settings, for an admin who clicks it.
+const wantsCandidates = () =>
+	/[?&]section=candidates\b/.test(router.currentRoute.value.hash || "");
+const section = ref(props.canAdmin && !wantsCandidates() ? "settings" : "candidates");
+// Clicking the badge while this tab is already open changes only the hash.
+watch(
+	() => router.currentRoute.value.hash,
+	() => {
+		if (wantsCandidates()) section.value = "candidates";
+	}
+);
+const pendingCandidates = ref(0);
+// A decided candidate changes the pending count; the sidebar badge keeps the old
+// number until the parent re-reads it, so tell it.
+function onCandidateCount(n) {
+	const changed = n !== pendingCandidates.value;
+	pendingCandidates.value = n;
+	if (changed) emit("changed");
+}
+const candidatesHistory = ref(false);
+const candidatesView = ref(null);
+const syncPill = ref(null);
 const savingSettings = ref(false);
 const runningNow = ref(false);
 // "How it works" guide + the on-demand "Past runs" list.
@@ -253,12 +329,17 @@ async function loadRuns() {
 	}
 }
 function toggleRuns() {
-	runsOpen.value = !runsOpen.value;
-	if (runsOpen.value) loadRuns();
+	if (section.value === "runs") {
+		section.value = "settings";
+		return;
+	}
+	section.value = "runs";
+	loadRuns();
 }
 
 const settings = reactive({
 	pattern_learning_enabled: false,
+	pattern_autofill_enabled: false,
 	pattern_window_start: "",
 	pattern_window_end: "",
 	pattern_max_proposals_per_run: 10,
@@ -336,6 +417,8 @@ async function loadSettings() {
 		const res = await getLearningSettings();
 		const s = res.settings || {};
 		settings.pattern_learning_enabled = !!s.pattern_learning_enabled;
+		// Ships OFF: only an explicit 1 reads as on.
+		settings.pattern_autofill_enabled = !!s.pattern_autofill_enabled;
 		settings.pattern_window_start = toHHMM(s.pattern_window_start);
 		settings.pattern_window_end = toHHMM(s.pattern_window_end);
 		settings.pattern_max_proposals_per_run = intOr(s.pattern_max_proposals_per_run, 10);
@@ -348,15 +431,14 @@ async function loadSettings() {
 const appLearningCard = ref(null);
 
 function reloadAll() {
-	loadStatus();
-	loadSettings();
-	// the header Refresh also refreshes the app-learning overview + run list
-	if (appLearningCard.value) appLearningCard.value.reload();
-	if (runsOpen.value) loadRuns();
-}
-
-function goReview() {
-	router.push({ hash: "#review" });
+	if (props.canAdmin) {
+		loadStatus();
+		loadSettings();
+		// the header Refresh also refreshes the app-learning overview + run list
+		if (appLearningCard.value) appLearningCard.value.reload();
+		if (section.value === "runs") loadRuns();
+	}
+	if (candidatesView.value && candidatesView.value.reload) candidatesView.value.reload();
 }
 
 // Pointer card affordance only (DESIGN.md §6 ADOPTED: "Settings discoverability
@@ -377,6 +459,7 @@ async function saveSettings() {
 	try {
 		const res = await setLearningSettings({
 			pattern_learning_enabled: settings.pattern_learning_enabled ? 1 : 0,
+			pattern_autofill_enabled: settings.pattern_autofill_enabled ? 1 : 0,
 			pattern_window_start: settings.pattern_window_start,
 			pattern_window_end: settings.pattern_window_end,
 			pattern_max_proposals_per_run: Number(settings.pattern_max_proposals_per_run) || 0,
@@ -401,7 +484,7 @@ function runNow() {
 	confirmDialog({
 		title: "Run analysis now?",
 		message:
-			"Runs now instead of waiting for the nightly window. This can add load to your database. New findings become Personalise questions, and skill-shaped ones land pending in Review.",
+			"Runs now instead of waiting for the nightly window. This can add load to your database. New findings become Personalise questions, and skill-shaped ones land pending in Skill candidates.",
 		onConfirm: async ({ hideDialog }) => {
 			runningNow.value = true;
 			try {
@@ -425,6 +508,7 @@ function runNow() {
 
 // ── init ─────────────────────────────────────────────────────────────────────
 onMounted(async () => {
+	if (!props.canAdmin) return;
 	await loadStatus();
 	loadSettings();
 });

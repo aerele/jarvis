@@ -23,6 +23,17 @@ test("the open panel is stamped editable with its own draft and card", () => {
 	assert.equal(payload.editable, 1);
 });
 
+test("only the kept pattern fields are sent, none by default", () => {
+	const m = stampDraftModel(base(), { messageKey: "msg-1", card: null, editable: true });
+	assert.deepEqual(applyActionPayload(m, { values: {}, conversation: "c1" }).pattern_fields, []);
+	const payload = applyActionPayload(m, {
+		values: {},
+		conversation: "c1",
+		patternFields: ["payment_terms_template"],
+	});
+	assert.deepEqual(payload.pattern_fields, ["payment_terms_template"]);
+});
+
 test("the stamp wins over whatever draft is current at save time", () => {
 	const m = stampDraftModel(base(), { messageKey: "msg-1", card: null, editable: true });
 	const payload = applyActionPayload(m, {

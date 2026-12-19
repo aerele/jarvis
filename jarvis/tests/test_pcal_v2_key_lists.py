@@ -32,6 +32,7 @@ from jarvis.payment_calendar.v2 import (
 	restricted,
 	snapshot,
 	sql_hints,
+	switches,
 )
 from jarvis.payment_calendar.v2.args import validate
 from jarvis.payment_calendar.v2.updating import UpdatingSet
@@ -40,6 +41,13 @@ from jarvis.tests.pcal_v2_api_case import V2ApiCase
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.pcal_v2_list_fixtures import ListFixtures
 from jarvis.tests.pcal_v2_open_fixtures import BUILD, CLOCK, TODAY, freeze_site_time
+
+
+def _run_enqueued(enqueued):
+	kwargs = enqueued.kwargs.copy()
+	for option in ("queue", "timeout", "enqueue_after_commit", "job_id", "deduplicate"):
+		kwargs.pop(option, None)
+	key_lists.build(**kwargs)
 
 
 class TestKeyListRedis(TestCase):
@@ -100,6 +108,12 @@ class TestKeyListRedis(TestCase):
 		self.run_enqueued()
 		self.assertEqual(key_lists.lookup(self.binding, "outstanding").totals.count, 3)
 		self.enqueue.assert_called_once()
+
+	def test_maintenance_on_lookup_does_not_enqueue_a_build(self):
+		with patch.object(switches, "maintenance_on", return_value=True):
+			self.assertIsNone(key_lists.lookup(self.binding, "outstanding"))
+		self.stream.assert_not_called()
+		self.enqueue.assert_not_called()
 
 	def test_failed_build_alerts_and_polls_do_not_enqueue(self):
 		with (
@@ -194,17 +208,65 @@ class TestKeyListRedis(TestCase):
 		self.assertNotIn("job_id", self.enqueue.call_args.kwargs)
 		self.assertEqual(self.cache.get(self.lease), token.encode())
 
+	def test_maintenance_stops_build_without_failure_or_queue(self):
+		with (
+			patch.object(switches, "maintenance_on", return_value=True),
+			patch.object(jobs, "read_job_failed") as failed,
+			patch.object(metrics, "queue_alert") as alert,
+		):
+			self.build()
+		self.stream.assert_called_once()
+		failed.assert_not_called()
+		alert.assert_not_called()
+		self.enqueue.assert_not_called()
+		failure = jobs.read_job_failure_key(self.company, "key_list", self.binding.digest)
+		self.assertIsNone(self.cache.get(failure))
+		self.assertIsNone(self.cache.get(failure + ":count"))
+		self.assertIsNone(self.cache.get(self.binding.key))
+		self.assertIsNone(self.cache.get(self.lease))
+		jobs.require_read_job_available(failure)
+		self.assertIsNone(key_lists.lookup(self.binding, "outstanding"))
+		self.enqueue.assert_called_once()
+		self.run_enqueued()
+		self.assertEqual(key_lists.lookup(self.binding, "outstanding").totals.count, 3)
+
+	def test_maintenance_stops_continuation_and_releases_lease(self):
+		self.start_continuation()
+		with patch.object(switches, "maintenance_on", return_value=True):
+			self.run_enqueued()
+		self.enqueue.assert_called_once()
+		self.assertIsNone(self.cache.get(self.lease))
+		self.assertIsNone(self.cache.get(self.binding.key))
+
+	def test_maintenance_checked_at_most_once_a_second(self):
+		with (
+			patch.object(switches, "monotonic", return_value=100.0),
+			patch.object(switches, "maintenance_on", return_value=False) as check,
+		):
+			self.build()
+		self.assertEqual(check.call_count, 1)
+		self.assertEqual(key_lists.lookup(self.binding, "outstanding").totals.count, 3)
+
+	def test_maintenance_checked_again_after_a_second(self):
+		# Three rows, each more than the 1 s interval past the previous check: every row is due.
+		ticks = iter([100.0, 101.5, 103.0])
+		with (
+			patch.object(switches, "monotonic", side_effect=lambda: next(ticks)),
+			patch.object(switches, "maintenance_on", return_value=False) as check,
+		):
+			self.build()
+		self.assertEqual(check.call_count, 3)
+
+	def test_stop_key_alone_does_not_stop_key_list_build(self):
+		with patch.object(switches, "_stopped_by_config", return_value=True):
+			self.build()
+		self.assertEqual(key_lists.lookup(self.binding, "outstanding").totals.count, 3)
+
 	def build(self):
 		key_lists.build(self.company, self.binding, "outstanding")
 
 	def run_enqueued(self):
-		key_lists.build(
-			**{
-				key: value
-				for key, value in self.enqueue.call_args.kwargs.items()
-				if key in ("company", "binding", "sort", "lease_token")
-			}
-		)
+		_run_enqueued(self.enqueue.call_args)
 
 	def start_continuation(self):
 		with patch.object(
@@ -375,13 +437,7 @@ class TestKeyListLedger(V2ApiCase, TestCase):
 
 	def run_enqueued(self):
 		call_ = next(item for item in self.enqueue.call_args_list if item.args[0] == jobs.KEY_LIST_METHOD)
-		key_lists.build(
-			**{
-				key: value
-				for key, value in call_.kwargs.items()
-				if key in ("company", "binding", "sort", "lease_token")
-			}
-		)
+		_run_enqueued(call_)
 
 	def request(self, **kwargs):
 		return api_v2.get_list(

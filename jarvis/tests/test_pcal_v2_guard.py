@@ -183,6 +183,18 @@ def _all_uses() -> list[Use]:
 
 
 class MajorsGuardCase(TestCase):
+	def test_ledger_guard_runbook_covers_decisions_and_rebuild(self):
+		doc = Path(__file__).resolve().parents[2] / "docs/architecture/payment-calendar.md"
+		runbook = doc.read_text()
+		for value in ("none", "ok", "cached", "error", "ref_owner_only", "ref_masked"):
+			self.assertIn(f"| `{value}` |", runbook)
+		for field in ("ledger_types", "ledger_withheld", "ledger_guard"):
+			self.assertIn(f"`{field}`", runbook)
+		self.assertIn("execute jarvis.payment_calendar.open_index.rebuild.start_rebuild", runbook)
+		self.assertIn("once per company after deploy", runbook)
+		self.assertIn("burst of rebuild slices", runbook)
+		self.assertIn("always drops Receivable ledger rows", runbook)
+
 	def test_no_bare_skips(self):
 		files = _test_files()
 		self.assertIn("test_pcal_v2_guard.py", [p.name for p in files])

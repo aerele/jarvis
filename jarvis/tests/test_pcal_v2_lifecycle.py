@@ -169,6 +169,35 @@ class LifecycleBase(TestCase):
 			purge.purge_rows_job(job.kwargs["company"], job.kwargs["versions"])
 
 
+class TestLifecycleHooks(TestCase):
+	def test_the_doc_events_keep_the_handlers_that_were_already_there(self):
+		on_update = frappe.get_hooks("doc_events").get("Company", {}).get("on_update", [])
+		on_update = [on_update] if isinstance(on_update, str) else on_update
+		self.assertIn("jarvis.holiday_touch.cache.rotate_after_commit", on_update)
+
+	def test_deletion_record_scope_follows_both_row_lists(self):
+		with patch.object(frappe, "get_meta") as get_meta:
+			meta = get_meta.return_value
+			meta.has_field.return_value = True
+			doc = frappe._dict(
+				doctype=TDR,
+				company="Company A",
+				doctypes_to_delete=[{"company_field": "company"}],
+				doctypes=[{"docfield_name": "company"}],
+			)
+			self.assertFalse(lifecycle._is_site_wide(doc))
+			for field in ("", None, "represents_company"):
+				with self.subTest(field=field):
+					doc.doctypes_to_delete = [{"company_field": field}]
+					self.assertTrue(lifecycle._is_site_wide(doc))
+					doc.doctypes_to_delete = [{"company_field": "company"}]
+					doc.doctypes = [{"docfield_name": field}]
+					self.assertTrue(lifecycle._is_site_wide(doc))
+					doc.doctypes = [{"docfield_name": "company"}]
+			meta.has_field.return_value = False
+			self.assertTrue(lifecycle._is_site_wide(doc))
+
+
 class InertCase(LifecycleBase):
 	def test_inert_without_index_state(self):
 		company = self.company()

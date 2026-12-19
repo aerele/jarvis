@@ -88,7 +88,7 @@ PERSISTENT_EVENTS = frozenset(
 )
 PERSISTENT_EVENT_WINDOW_S = 24 * 3600
 # Fixed words that the failure record of a job refused by the batch carries.
-# Kept on `frappe.local` too: the snapshot collector turns the error into a plain `source_changed` of its own.
+# Also kept on `frappe.local` for the retained job refusal path.
 REFUSAL = "pcal_permission_refusal"
 DETAIL_MISMATCH = "permission_mismatch"
 DETAIL_MODE_CHANGED = "permission_mode_changed"
@@ -113,6 +113,9 @@ DIFFERENTIAL_BOX_S = 4 * 3600
 _STOP: ContextVar[tuple[float, Callable[[], BaseException]] | None] = ContextVar(
 	"pcal_permission_stop", default=None
 )
+
+# The current calendar does not open a read view or set this marker.
+_VIEW_OPEN = ContextVar("payment_calendar_view_open", default=False)
 
 
 def batch_visible(doctype: str, names: set[str], ptype: str) -> set[str]:
@@ -200,7 +203,7 @@ def _switch_value() -> bool:
 
 
 def begin_mode_freeze() -> None:
-	"""Start the one-mode-per-job record on `frappe.local`. A job calls it once at its start."""
+	"""Start the one-mode-per-job record. Current calendar jobs leave it unset."""
 	setattr(frappe.local, FREEZE, {})
 	setattr(frappe.local, STATS, [])
 	setattr(frappe.local, SAMPLE_SPENT, 0.0)
@@ -219,8 +222,8 @@ def check_permission_stop() -> None:
 def permission_stop(stop: float, error_factory) -> Iterator[None]:
 	"""Stop the permission work at the `monotonic()` reading `stop` with the error `error_factory()` makes.
 
-	Nested (the reader inside a job): the earlier stop is the active one, with its own error; leaving the
-	inner block restores the outer one.
+	With nested stops, the earlier deadline and its error take effect. Exiting the inner block
+	restores the outer stop. Current calendar jobs leave the stop unset.
 	"""
 	current = _STOP.get()
 	active = current if current is not None and current[0] <= stop else (stop, error_factory)
@@ -231,19 +234,44 @@ def permission_stop(stop: float, error_factory) -> Iterator[None]:
 		_STOP.reset(token)
 
 
-def queue_event(operation: str, message: str) -> None:
-	"""Record a name-free event. Outside a snapshot view it is written at once; inside one it is only queued.
+def view_is_open() -> bool:
+	"""Return True while the current context has an open read view."""
+	return _VIEW_OPEN.get()
 
-	An insert inside the snapshot view would break it, so there `jobs.run_snapshot` writes the queue after the
-	view. An event that was written at once is marked and skipped by that flush. A write error never reaches
-	the caller (a timeout excepted).
+
+def poison_view() -> None:
+	"""Roll back only when the retained read-view marker is set."""
+	if not view_is_open():
+		return
+	try:
+		frappe.db.rollback()
+	except CalendarSourceUnavailable:
+		pass
+
+
+def _poison_view() -> None:
+	# Keep the patch point for permission tests.
+	poison_view()
+
+
+def today() -> str:
+	"""Return the site date used by the day counters."""
+	return frappe.utils.nowdate()
+
+
+def _today() -> str:
+	# Keep the patch point for day-counter tests.
+	return today()
+
+
+def queue_event(operation: str, message: str) -> None:
+	"""Record a name-free event and write it immediately during normal calendar use.
+
+	The differential only records events. The inactive read-view branch also only records events.
+	A write timeout propagates. Other write failures go to the log file.
 	"""
 	event = {"operation": operation, "message": message}
 	_local(EVENTS, list).append(event)
-	# The test of an open view is `snapshot.view_is_open`, as in `routing._poison_view`; `differential` writes
-	# nothing at all.
-	from jarvis.payment_calendar.snapshot import view_is_open
-
 	if not view_is_open() and not getattr(frappe.local, QUIET, False):
 		try:
 			write_event(event)
@@ -390,9 +418,7 @@ def stats_line(since: int = 0) -> str | None:
 def _count_day(klass: str) -> int | None:
 	"""Count one site-level event of the day; a Redis error loses the count, never the reply."""
 	try:
-		from jarvis.payment_calendar import routing
-
-		return read_log.site_count(klass, routing._today())
+		return read_log.site_count(klass, _today())
 	except TIMEOUTS:
 		raise
 	except Exception:
@@ -428,11 +454,9 @@ def _check_frozen(doctype: str, gate: str | None, plan: BatchPlan | None, *, qui
 	state = (gate is None, plan)
 	if frozen.setdefault(doctype, state) == state:
 		return
-	from jarvis.payment_calendar import routing
-
 	if not quiet:
 		queue_event(EVENT_BREAKER, f"{DETAIL_MODE_CHANGED}: doctype={doctype} {_trace()}")
-	routing._poison_view()
+	_poison_view()
 	raise _source_changed(DETAIL_MODE_CHANGED)
 
 
@@ -563,9 +587,7 @@ def _is_stop_error(error: Exception) -> bool:
 def _transient(doctype: str, record, trace: str) -> NoReturn:
 	"""A mismatch that the re-check does not repeat: count it; the limit per doctype and site day trips."""
 	try:
-		from jarvis.payment_calendar import routing
-
-		count = read_log.site_count("permission_mismatch_transient:" + doctype, routing._today())
+		count = read_log.site_count("permission_mismatch_transient:" + doctype, _today())
 	except TIMEOUTS:
 		raise
 	except Exception:
@@ -588,11 +610,9 @@ def _confirm(doctype: str, reason: str, record, trace: str, stop_error: Exceptio
 
 
 def _refuse(record, refusal: str, stop_error: Exception | None) -> NoReturn:
-	from jarvis.payment_calendar import routing
-
 	if record is not None:
 		record["permission_refusal"] = refusal
-	routing._poison_view()
+	_poison_view()
 	if stop_error is not None:
 		raise stop_error
 	raise _source_changed(DETAIL_MISMATCH)
@@ -618,8 +638,7 @@ def _trip(doctype: str, reason: str) -> None:
 
 
 def _trip_writes(doctype: str, reason: str) -> None:
-	# The config write is pending from the first step: a timeout in any step below still leaves it to the job's
-	# `finally` (`write_pending_config`). It is cleared only once the write was tried.
+	# Keep the pending flag until the config write has been tried.
 	setattr(frappe.local, CONFIG_PENDING, True)
 	try:
 		_set_breaker_key(doctype, reason)
@@ -628,8 +647,7 @@ def _trip_writes(doctype: str, reason: str) -> None:
 	except Exception:
 		queue_event(EVENT_BREAKER, "breaker_write_failed:breaker_key")
 	if _in_job() and _stop_is_near():
-		# The write may not finish before the stop: the latch key stops every doctype meanwhile, and the job
-		# writes the config in its `finally`, after the view, with no stop pressure.
+		# The latch stops batch checks when the deadline leaves too little time to update the config.
 		queue_event(EVENT_BREAKER, "breaker_write_deferred:site_config")
 		_remember_failed_latch()
 		return
@@ -651,10 +669,9 @@ def _write_config() -> bool:
 
 
 def write_pending_config() -> None:
-	"""Do the site-config write that a trip near the job stop deferred. `jobs.run_snapshot` calls it last.
+	"""Finish a deferred site-config write and clear the latch on success.
 
-	Done: the latch key is deleted (the config now stops the batch for good). Failed: the latch key stays and
-	the event `breaker_write_failed:site_config` is queued (written at once: the view has ended).
+	Current calendar jobs leave the stop and freeze unset, so they have no deferred write to finish.
 	"""
 	if not getattr(frappe.local, CONFIG_PENDING, False):
 		return
@@ -783,11 +800,9 @@ def status(user: str | None = None) -> dict:
 
 def _today_counters() -> dict[str, int]:
 	"""Today's site counters (`permission_batch:<reason>`, `permission_mismatch`...), read without counting."""
-	from jarvis.payment_calendar import routing
-
-	head = frappe.cache.make_key(f"jarvis:pcal:site:day:{routing._today()}:").decode()
+	head = frappe.cache.make_key(f"jarvis:pcal:site:day:{_today()}:").decode()
 	counters = {}
-	for key in sorted(_scan(frappe.cache.make_key(f"jarvis:pcal:site:day:{routing._today()}:*"))):
+	for key in sorted(_scan(frappe.cache.make_key(f"jarvis:pcal:site:day:{_today()}:*"))):
 		klass = key.decode()[len(head) :]
 		if klass.startswith(("permission_", "breaker_")):
 			counters[klass] = int(_text(frappe.cache.execute_command("GET", key)) or 0)

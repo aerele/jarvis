@@ -127,6 +127,40 @@ describe("AskCard field-backed Link search", () => {
 		expect(w.emitted("submit")).toEqual([["Here are my answers:\n1. Item → SELL-ITEM"]]);
 		w.unmount();
 	});
+	it("passes Sales Order customer eligibility filters (e.g. excluding frozen customers) to searchLink", async () => {
+		const customerFilters = [["Customer", "is_frozen", "=", 0]];
+		getDoctypeFields.mockResolvedValueOnce({
+			ok: true,
+			fields: [
+				{
+					fieldname: "customer",
+					label: "Customer",
+					fieldtype: "Link",
+					options: "Customer",
+					link_query_filters: customerFilters,
+				},
+			],
+		});
+		const w = card({
+			q: "Customer",
+			type: "field",
+			doctype: "Sales Order",
+			fieldname: "customer",
+		});
+		await flushPromises();
+		expect(getDoctypeFields).toHaveBeenCalledWith("Sales Order", undefined, undefined);
+		await w.get(".jv-ask-link input").setValue("Acme");
+		await flushPromises();
+		expect(searchLink).toHaveBeenLastCalledWith(
+			"Customer",
+			"Acme",
+			8,
+			"Sales Order",
+			"customer",
+			customerFilters
+		);
+		w.unmount();
+	});
 	it("keeps a generic Item lookup generic", async () => {
 		const w = card({ q: "Item", type: "link", doctype: "Item" });
 		await w.get(".jv-ask-link input").trigger("focus");

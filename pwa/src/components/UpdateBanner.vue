@@ -1,7 +1,7 @@
 <script setup>
 // UpdateBanner: the occasional soft nudge that a newer app version exists
 // (Slice 3b), mirroring the desktop SPA's chat/UpdateBanner.vue in the PWA's
-// own idiom. Mounted at the app shell (App.vue), right next to InstallBanner -
+// own idiom. Mounted at the app shell (App.vue) -
 // NOT inside ChatView - because in the PWA the version pill is chat-only but
 // this nudge is app-wide (see noticeGate.js's pillHandle for how the two find
 // each other across that split).
@@ -11,7 +11,7 @@
 // user isn't on the Chat route, or before ChatView has mounted one - in which
 // case this degrades to a plain hide), then snoozes per-device. Honors
 // prefers-reduced-motion (instant hide + snooze, no FLIP/pulse). Visibility
-// (yield to InstallBanner, and to a signed-out visitor) is decided by the
+// (yield to the announcement banner, and to a signed-out visitor) is decided by the
 // caller's v-if in App.vue.
 import { ref } from "vue";
 import { agentName } from "@/branding";
