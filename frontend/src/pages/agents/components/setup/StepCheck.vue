@@ -17,7 +17,7 @@
 					blockers.length
 						? addTo && !plan.length
 							? "Nothing new to add yet."
-							: `${blockers.length === 1 ? "One thing" : blockers.length + " things"} to do before ${addTo ? "the work can be added" : "your agent can be made"}.`
+							: `${blockers.length} ${blockers.length === 1 ? "thing" : "things"} to fix first`
 						: addTo
 							? `Everything is ready. Check it, then add it to ${addTo.agent_name}.`
 							: "Everything is ready. Check it, then create your agent."
@@ -51,6 +51,14 @@
 					<FeatherIcon name="check" class="size-4 shrink-0 text-ink-green-3" />
 					<span class="min-w-0 flex-1 text-base text-ink-gray-9">{{ text(r) }}</span>
 				</div>
+			</div>
+
+			<div v-if="knows.length" class="flex flex-col gap-2" data-knows>
+				<div class="text-base font-medium text-ink-gray-9">What it knows</div>
+				<div class="flex flex-wrap gap-1.5">
+					<Badge v-for="k in knows" :key="k" theme="gray" variant="subtle" :label="k" />
+				</div>
+				<p class="text-p-sm text-ink-gray-7">Picked from the work you described. Add more later in Marketplace.</p>
 			</div>
 
 			<div v-if="info.length" class="flex flex-col gap-2">
@@ -124,7 +132,7 @@
 // any blocker is left. Every field the backend adds late (info, plan, step, app_connect) is optional.
 import { computed } from "vue";
 import { STEP_NAMES, connectKey } from "./steps";
-import { Button, FeatherIcon, LoadingIndicator, Select, Switch } from "frappe-ui";
+import { Badge, Button, FeatherIcon, LoadingIndicator, Select, Switch } from "frappe-ui";
 
 const props = defineProps({
 	setup: { type: Object, required: true },
@@ -135,9 +143,12 @@ const props = defineProps({
 	addTo: { type: Object, default: null },
 	// changing the rules of an agent: {agent_name, changes: [words]}
 	edit: { type: Object, default: null },
+	// titles of the stacks (what the agent knows) picked from her work; none: the section is hidden
+	stacks: { type: Array, default: () => [] },
 });
 const emit = defineEmits(["connect", "goto", "plan"]);
 
+const knows = computed(() => (props.stacks || []).filter(Boolean));
 const gate = computed(() => (props.setup.gate && "passed" in props.setup.gate ? props.setup.gate : null));
 const hard = computed(() => (gate.value && gate.value.hard) || []);
 const blockers = computed(() => hard.value.filter((r) => r.ok !== true));
