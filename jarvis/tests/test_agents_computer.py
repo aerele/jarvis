@@ -127,6 +127,7 @@ class FakePool:
 		self.act_extra: dict = {}  # added to the answer of a click, type or press
 		self.upload_answer = None  # a forced answer to an upload (status, body)
 		self.uploads: list[dict] = []  # every upload body the pool got
+		self.batch_answer = None  # a forced answer to a batch (steps)
 
 	# The pool's strict bodies (design section 11): an unknown field is a 400.
 	FIELDS = {
@@ -144,6 +145,14 @@ class FakePool:
 			"password",
 			"submit",
 			"path",
+			"x",
+			"y",
+			"option",
+			"direction",
+			"amount",
+			"seconds",
+			"index",
+			"steps",
 		},
 		"shell": {"cmd", "timeout_s"},
 		"file": {"op", "path", "b64"},
@@ -237,8 +246,18 @@ class FakePool:
 			return 423, {"error": "person_in_control"}
 		if kind == "browser":
 			action = body["action"]
-			if self.browser_error and action in ("click", "type", "press", "login", "upload"):
+			if self.browser_error and action in ("click", "type", "press", "login", "upload", "scroll"):
 				return self.browser_error[0], {"error": self.browser_error[1]}
+			if action == "batch":
+				return 200, self.batch_answer or {
+					"ok": True,
+					"ran": [{"action": st["action"], "target": "", "ok": True} for st in body["steps"]],
+					"stopped": None,
+					"left": 0,
+					"url": "https://example.com/",
+					"title": "Example",
+					"text": "[e1] Sign in",
+				}
 			if action == "upload":
 				self.uploads.append(dict(body))
 				if self.upload_answer is not None:
@@ -3450,3 +3469,142 @@ class TestComputerStepArgsEvent(ComputerCase):
 	def test_browse_carries_only_the_host(self):
 		payload = self._payload("computer_browse", {"url": "https://insider.frappe.cloud/app/timesheet?x=1"})
 		self.assertEqual(payload["args"], {"host": "insider.frappe.cloud"})
+
+
+class TestMoreMoves(_SignInBase):
+	"""The moves the box added (click at x, y, scroll, select, tabs, ...) and ``steps``."""
+
+	CHECKOUT = {
+		"url": "https://example.com/checkout",
+		"title": "Checkout",
+		"text": '[e2] button "Add to cart"\n[e9] button "Place order"\n[f2e14] button "Pay now"',
+	}
+
+	def act(self, **args):
+		return self.call("computer_act", self.key, **args)
+
+	def box_calls(self, action=None):
+		return [
+			c
+			for c in self.pool.calls
+			if c[1].endswith("/browser") and (action is None or (c[2] or {}).get("action") == action)
+		]
+
+	def rows(self):
+		return frappe.get_all(ACTION, filters={"action": "act"}, fields=["target", "ok"], order_by="creation asc")
+
+	def test_a_batch_writes_a_row_for_each_move_that_ran_and_none_for_the_rest(self):
+		# Catches one row for the whole batch, or rows for the steps the box never ran.
+		self.pool.batch_answer = {
+			"ok": False,
+			"ran": [{"action": "click", "ok": True}, {"action": "select", "ok": False, "error": "option_not_found"}],
+			"stopped": "error",
+			"left": 1,
+			"url": "https://example.com/",
+			"title": "Example",
+			"text": "[e1] Sign in",
+		}
+		steps = [
+			{"action": "click", "ref": "e1"},
+			{"action": "select", "ref": "e3", "option": "Blue"},
+			{"action": "scroll", "direction": "down", "count": 2},
+		]
+		out = self.ok(self.act(action="steps", steps=steps))
+		self.assertEqual([(r["target"], r["ok"]) for r in self.rows()], [("click e1", 1), ("select e3", 0)])
+		self.assertEqual(out["stopped"], computer.OPTION_NOT_FOUND)
+		self.assertEqual((out["left"], out["page"]), (1, "[e1] Sign in"))
+
+	def test_typed_text_of_a_step_is_in_no_audit_row(self):
+		# Catches a row built from the box's own target, which can hold what was typed.
+		self.pool.batch_answer = {
+			"ok": True,
+			"ran": [{"action": "type", "target": f"type e1 {CANARY}", "ok": True}],
+			"stopped": None,
+			"left": 0,
+			"url": "https://example.com/",
+			"title": "Example",
+			"text": "[e1] Sign in",
+		}
+		out = self.ok(self.act(action="steps", steps=[{"action": "type", "ref": "e1", "text": CANARY}]))
+		self.assertNotIn(CANARY, self.everything_stored())
+		self.assertNotIn(CANARY, str(out))
+
+	def test_a_batch_with_a_sign_in_or_pay_step_is_refused_before_the_pool(self):
+		# Catches a login, upload or pay riding inside steps past its own gate.
+		before = len(self.pool.calls)
+		for step in ({"action": "login"}, {"action": "upload"}, {"action": "pay"}, {"action": "steps"}):
+			self.refused(self.act(action="steps", steps=[{"action": "click", "ref": "e1"}, step]))
+		self.refused(self.act(action="steps", steps=[]))
+		self.refused(self.act(action="steps", steps=[{"action": "click", "ref": "e1"}] * 9))
+		self.refused(self.act(action="steps", steps=[{"action": "click", "ref": "e1", "text": "x"}]))
+		self.refused(self.act(action="click", ref="e1", steps=[{"action": "click", "ref": "e1"}]))
+		self.assertEqual(len(self.pool.calls), before)
+
+	def test_the_batch_page_is_cleaned_after_a_sign_in_like_look(self):
+		# Catches a batch outline that skips the after-login hiding that ``look`` does.
+		self.save_login()
+		self.ok(self.sign_in())
+		page = {"url": "https://example.com/", "title": "x", "text": f'[e2] textbox value="{CANARY}"'}
+		self.pool.page = dict(page)
+		self.pool.batch_answer = {"ok": True, "ran": [], "stopped": None, "left": 0, **page}
+		looked = self.ok(self.call("computer_look", self.key))
+		batch = self.ok(self.act(action="steps", steps=[{"action": "wait", "seconds": 1}]))
+		self.assertNotIn(CANARY, str(batch))
+		self.assertEqual(batch["page"], looked["text"])
+
+	def test_a_box_that_is_too_old_reads_as_a_plain_sentence(self):
+		# Catches the raw code reaching the model when the image does not know the move.
+		self.pool.browser_error = (400, "bad_action")
+		self.assertEqual(self.ok(self.act(action="scroll", direction="down"))["message"], computer.OLD_BOX)
+
+	def test_a_click_spot_is_checked_before_the_pool(self):
+		# Catches a negative, fractional or text spot going to the box.
+		before = len(self.pool.calls)
+		for x, y in ((-1, 5), (5, -1), (1.5, 2), ("5", 2), (True, 2), (5, None), (None, 5)):
+			self.refused(self.act(action="click", x=x, y=y))
+		self.assertEqual(len(self.pool.calls), before)
+
+	def test_scroll_goes_to_the_box_as_amount_and_the_row_says_how_far(self):
+		# Catches the site's ``count`` reaching the strict box under its own name.
+		self.ok(self.act(action="scroll", direction="down", count=2))
+		self.assertEqual(self.box_calls("scroll")[0][2], {"action": "scroll", "direction": "down", "amount": 2})
+		self.assertEqual(self.rows()[-1]["target"], "scroll down 2")
+
+	def test_a_person_taking_control_during_the_steps_keeps_the_row_with_the_person(self):
+		# Catches the call handing control back to the agent after the box stopped for the person.
+		self.pool.batch_answer = {
+			"ok": True,
+			"ran": [],
+			"stopped": "person_in_control",
+			"left": 2,
+			"url": "https://example.com/",
+			"title": "Example",
+			"text": "[e1] Sign in",
+		}
+		out = self.ok(self.act(action="steps", steps=[{"action": "click", "ref": "e1"}]))
+		self.assertEqual(out["stopped"], computer.PERSON_IN_CONTROL)
+		self.assertEqual(frappe.db.get_value(SESSION, self.live_rows(self.agent_row)[0], "control"), "person")
+		self.assertEqual(self.rows(), [])
+
+	def test_pay_guards_cover_every_new_move(self):
+		# Catches a pay or submit slipping through a batch, a chord, a spot click or a frame ref.
+		self.pool.page = dict(self.CHECKOUT)
+		for args, sentence in (
+			({"action": "click", "x": 10, "y": 20}, computer.PAY_POINT_REFUSED),
+			({"action": "press", "key": "Ctrl+Enter"}, computer.PAY_KEY_REFUSED),
+			({"action": "click", "ref": "f2e14"}, computer.PAY_BUTTON_REFUSED),
+		):
+			self.assertEqual(self.ok(self.act(**args))["message"], sentence, args)
+		self.assertEqual(self.box_calls("click") + self.box_calls("press"), [])
+		# One refused step refuses the whole batch: nothing runs, not even the safe first step.
+		for bad, sentence in (
+			({"action": "press", "key": "Enter"}, computer.PAY_KEY_REFUSED),
+			({"action": "click", "ref": "f2e14"}, computer.PAY_BUTTON_REFUSED),
+		):
+			steps = [{"action": "click", "ref": "e2"}, bad]
+			self.assertEqual(self.ok(self.act(action="steps", steps=steps))["message"], sentence)
+		self.assertEqual(self.box_calls("batch"), [])
+		# A spot click inside steps is never allowed, whatever the page.
+		self.pool.page = None
+		self.refused(self.act(action="steps", steps=[{"action": "click", "x": 1, "y": 2}]))
+		self.assertEqual(self.box_calls("batch"), [])
