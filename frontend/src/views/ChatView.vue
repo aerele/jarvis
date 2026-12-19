@@ -7131,10 +7131,10 @@ function render(text, streaming = false) {
 	const key = (streaming ? "S:" : "F:") + text;
 	const hit = _renderCache.get(key);
 	if (hit !== undefined) return hit;
-	// copyCode: each settled code block gets a copy button, handled by Message.vue
-	// (#2170). Not while streaming: the block may still be growing.
+	// copyCode: every code block gets its header and copy button, handled by Message.vue
+	// (#2170). A block still streaming is marked open: caret shown, Copy waits until it closes.
 	const out = linkifyDocs(
-		renderMarkdown(stripBlocks(text, streaming), { copyCode: !streaming, recordNames: true })
+		renderMarkdown(stripBlocks(text, streaming), { copyCode: true, recordNames: true })
 	);
 	if (_renderCache.size >= 800) _renderCache.clear();
 	_renderCache.set(key, out);
