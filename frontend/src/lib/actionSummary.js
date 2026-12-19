@@ -4,6 +4,7 @@
 // an optional model-written headline. It imposes no opinion on which fields matter
 // or what to total - that is the model's job, since it knows the doctype.
 // Relative, not "@/": actionSummary.test.js runs under plain `node --test`.
+import { connectorFailedTitle, connectorRowLabel, connectorActionPhrase, connectorName } from "./connectorActionLabels.js";
 import { COMPUTER_STEP_LABELS } from "./computerSteps.js";
 import { MEMORY_STEP_LABELS } from "./toolLabels.js";
 
@@ -154,6 +155,9 @@ const CARD_KINDS = new Set([
 	// The agent is at a final pay or place-order button: {kind, headline, what, amount, host,
 	// origin, agent, conversation}. Answered only by its own Pay button (confirm_pay).
 	"pay_approval",
+	// A write to a connected app (GitHub files, pull requests, merges, issues, other apps):
+	// jarvis/chat/connector_write_card.py. Title and button name come from the card.
+	"connector_write",
 ]);
 
 // The structured card for a parked action ({kind, ...}), or null when the server
@@ -758,6 +762,15 @@ export function receiptView(tool, args, result, outcome) {
 	}
 	const own = COMPUTER_RECEIPT[tool];
 	if (own && own[icon]) title = own[icon];
+	if (tool === "call_connector") {
+		const t = args || {};
+		if (icon === "confirmed" || icon === "auto_applied") title = connectorRowLabel(t);
+		else if (icon === "failed") title = connectorFailedTitle(t);
+		else if (icon === "discarded") {
+			const phrase = connectorActionPhrase(t.connector, t.action, t.args, "present");
+			title = phrase ? `Did not ${phrase.charAt(0).toLowerCase()}${phrase.slice(1)}` : "Did not run";
+		}
+	}
 	// Only a chip whose change did not (fully) go through points at its confirmation.
 	const reference = ["failed", "partial", "unknown"].includes(icon)
 		? failureReferenceOf(result)
