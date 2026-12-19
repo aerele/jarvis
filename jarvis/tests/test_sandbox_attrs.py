@@ -384,6 +384,31 @@ class TestCheckSandboxCode(unittest.TestCase):
 		self.assertIsNone(check_sandbox_code("Server Script", {"report_script": _BAD}))
 		self.assertIsNone(check_sandbox_code("Report", {"script": _BAD}))
 
+	def test_server_script_is_refused_for_what_validate_script_rejects(self):
+		# An import has no `.format`, so only the full validator catches it at park.
+		text = _raised("Server Script", {"script": "import os\nx = 1\n", "script_type": "API"})
+		self.assertIn("`import` is not allowed", text)
+		self.assertTrue(text.endswith("\n" + _FIX_LINE), text)
+
+	def test_warnings_ride_along_only_when_errors_refuse(self):
+		warn = "rows = frappe.get_list('ToDo', fields=['sum(idx) as t'])\n"
+		self.assertIsNone(check_sandbox_code("Server Script", {"script": warn}))
+		text = _raised("Server Script", {"script": "import os\n" + warn})
+		self.assertIn("Warnings (fix these too):", text)
+		self.assertIn("SQL function", text)
+
+	def test_only_a_script_report_gets_the_full_validator(self):
+		code = "import os\nx = 1\n"
+		self.assertIn(
+			"`import` is not allowed",
+			_raised("Report", {"report_type": "Script Report", "report_script": code}),
+		)
+		for values in ({"report_type": "Query Report", "report_script": code}, {"report_script": code}):
+			with self.subTest(values=values):
+				self.assertIsNone(check_sandbox_code("Report", values))
+		before = frappe._dict(report_type="Script Report", report_script="x = 1\n")
+		self.assertIn("`import` is not allowed", _raised("Report", {"report_script": code}, before))
+
 	def test_cap_notes_the_rest(self):
 		text = _raised(
 			"Server Script", {"script": "".join(f'a{i} = "{{}}".format({i})\n' for i in range(12))}

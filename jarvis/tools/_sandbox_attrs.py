@@ -222,8 +222,30 @@ def _code_fields_to_check(doctype: str, values: dict, before) -> tuple[str, ...]
 	return fields if activated else changed
 
 
+def _script_findings(doctype: str, code: str, values: dict, before) -> tuple[list[str], list[str]]:
+	"""``(errors, warnings)`` for one code field of an agent write.
+
+	A Server Script, or a Report that is a Script Report after the write, gets the
+	whole ``validate_script`` check (the same function the tool runs, so the rule the
+	persona states, "validate before the card", is held by the code). Any other Report
+	keeps the blocked-attribute check alone. The validator never executes the code; if
+	it cannot run for any reason, the blocked-attribute check stands (fail open)."""
+	if doctype == "Report":
+		report_type = values.get("report_type", before.get("report_type") if before is not None else None)
+		if report_type != "Script Report":
+			return unsafe_attribute_errors(code), []
+	script_type = values.get("script_type", before.get("script_type") if before is not None else None)
+	try:
+		from jarvis.tools.validate_script import validate_script
+
+		found = validate_script(code, script_type if isinstance(script_type, str) else None)
+		return list(found["errors"]), list(found["warnings"])
+	except Exception:
+		return unsafe_attribute_errors(code), []
+
+
 def check_sandbox_code(doctype: str, values: dict, before=None) -> None:
-	"""Refuse an agent write of sandbox code that reads a blocked attribute.
+	"""Refuse an agent write of sandbox code that ``validate_script`` reports errors for.
 
 	``values`` is what the write sets; ``before`` is the loaded document for an update
 	(None for a create). The code checked is the value that applies after the write.
@@ -234,7 +256,7 @@ def check_sandbox_code(doctype: str, values: dict, before=None) -> None:
 		code = values[field] if field in values else before.get(field)
 		if not isinstance(code, str) or not code.strip():
 			continue
-		errors = unsafe_attribute_errors(code)
+		errors, warnings = _script_findings(doctype, code, values, before)
 		if not errors:
 			continue
 		who = f"{doctype} {before.get('name')}" if before is not None and before.get("name") else doctype
@@ -243,4 +265,6 @@ def check_sandbox_code(doctype: str, values: dict, before=None) -> None:
 			tail = f"Send a corrected {field} in the same update, or call validate_script first."
 		else:
 			head, tail = f"{who} {field}:\n", _FIX_LINE
-		raise SandboxCodeError(head + error_text(errors) + "\n" + tail)
+		# Warnings never block; they ride along only when errors already refuse the write.
+		warned = f"\nWarnings (fix these too):\n{error_text(warnings)}" if warnings else ""
+		raise SandboxCodeError(head + error_text(errors) + warned + "\n" + tail)
