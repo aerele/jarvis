@@ -49,7 +49,6 @@ const DEFAULT_FUI_ROOT = path.join(FRONTEND_ROOT, "node_modules", "frappe-ui");
 const EXTS = [".vue", ".js", ".ts", ".jsx", ".tsx", ".mjs"];
 const GLOB_EXTS = "*.{vue,js,ts,jsx,tsx}";
 
-
 function walkFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, entry.name);
@@ -193,7 +192,10 @@ export function frappeUIContentGlobs(opts = {}) {
   const FUI_SRC = path.join(FUI_ROOT, "src");
   const globBase = opts.globBase || FRONTEND_ROOT;
   const FULL_GLOB = [
-    `./${path.relative(globBase, FUI_SRC).split(path.sep).join("/")}/**/${GLOB_EXTS}`,
+    `./${path
+      .relative(globBase, FUI_SRC)
+      .split(path.sep)
+      .join("/")}/**/${GLOB_EXTS}`,
   ];
   const fuiRel = path.relative(globBase, FUI_SRC).split(path.sep);
   try {
