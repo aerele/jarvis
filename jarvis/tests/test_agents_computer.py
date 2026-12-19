@@ -128,6 +128,7 @@ class FakePool:
 		self.upload_answer = None  # a forced answer to an upload (status, body)
 		self.uploads: list[dict] = []  # every upload body the pool got
 		self.batch_answer = None  # a forced answer to a batch (steps)
+		self.wait_answer = None  # a forced answer to a wait
 
 	# The pool's strict bodies (design section 11): an unknown field is a 400.
 	FIELDS = {
@@ -246,8 +247,10 @@ class FakePool:
 			return 423, {"error": "person_in_control"}
 		if kind == "browser":
 			action = body["action"]
-			if self.browser_error and action in ("click", "type", "press", "login", "upload", "scroll"):
+			if self.browser_error and action in ("click", "type", "press", "login", "upload", "scroll", "close_tab"):
 				return self.browser_error[0], {"error": self.browser_error[1]}
+			if action == "wait" and self.wait_answer:
+				return 200, self.wait_answer
 			if action == "batch":
 				return 200, self.batch_answer or {
 					"ok": True,
@@ -3530,6 +3533,18 @@ class TestMoreMoves(_SignInBase):
 		out = self.ok(self.act(action="steps", steps=steps))
 		self.assertEqual((out["stopped"], out["ran"][0]["error"]), (asked, asked))
 
+	def test_a_text_wait_refused_after_a_sign_in_reads_as_a_plain_sentence(self):
+		# Catches the box's code (text_wait_off) reaching the model as a success or as raw text.
+		self.pool.wait_answer = {"ok": False, "error": "text_wait_off", "url": "https://example.com/", "title": "x"}
+		out = self.ok(self.act(action="wait", text="Welcome", seconds=3))
+		self.assertEqual((out.get("done"), out.get("message")), (False, computer.TEXT_WAIT_OFF))
+
+	def test_closing_the_only_tab_says_so_and_the_computer_stays(self):
+		# Catches the box's 409 last_tab read as "the computer is not available" (the agent would give up).
+		self.pool.browser_error = (409, "last_tab")
+		out = self.ok(self.act(action="close_tab", index=1))
+		self.assertEqual((out.get("done"), out.get("message")), (False, computer.LAST_TAB))
+
 	def test_typed_text_of_a_step_is_in_no_audit_row(self):
 		# Catches a row built from the box's own target, which can hold what was typed.
 		self.pool.batch_answer = {
@@ -3614,6 +3629,10 @@ class TestMoreMoves(_SignInBase):
 		):
 			self.assertEqual(self.ok(self.act(**args))["message"], sentence, args)
 		self.assertEqual(self.box_calls("click") + self.box_calls("press"), [])
+		# Moving and selecting with Ctrl or Shift is no payment: it goes on, also on this page.
+		for key in ("Shift+Tab", "Ctrl+A", "Ctrl+Shift+End"):
+			self.ok(self.act(action="press", key=key))
+		self.assertEqual(len(self.box_calls("press")), 3)
 		# One refused step refuses the whole batch: nothing runs, not even the safe first step.
 		for bad, sentence in (
 			({"action": "press", "key": "Enter"}, computer.PAY_KEY_REFUSED),
