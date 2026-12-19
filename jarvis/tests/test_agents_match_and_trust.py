@@ -944,7 +944,9 @@ class TestOutsidePlanAsksFirst(MatchCase):
 		self.assertEqual(outside_text.source_words(state, "x"), "the web call")
 		routine = self.demo()
 		frappe.db.set_value(ROUTINE, routine, "trigger_config", json.dumps({"app": "gmail"}))
-		self.assertEqual(outside_text.source_words({S.START_KEY: "app_event"}, routine), "gmail")
+		# The app's name is the label of the connector the person sees; a fresh site ships one for gmail.
+		with patch("jarvis.agents.agent_apps.labels", return_value={"gmail": "Gmail"}):
+			self.assertEqual(outside_text.source_words({S.START_KEY: "app_event"}, routine), "Gmail")
 
 	def test_a_plan_that_follows_only_the_owners_own_records_is_unchanged(self):
 		with _as(OWNER):

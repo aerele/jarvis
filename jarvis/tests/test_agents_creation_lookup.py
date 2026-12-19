@@ -46,11 +46,18 @@ class TestCreationLookup(FrappeTestCase):
 		company = frappe.db.get_value("Company", {}, "name")
 		if not company:
 			self.skipTest("no Company on this site")
+		gender = frappe.db.get_value("Gender", {}, "name")
+		if not gender:  # a fresh site has none and an Employee needs one
+			gender = (
+				frappe.get_doc({"doctype": "Gender", "gender": "Cv Test"})
+				.insert(ignore_permissions=True)
+				.name
+			)
 		doc = frappe.get_doc(
 			{
 				"doctype": "Employee",
 				"first_name": name,
-				"gender": frappe.db.get_value("Gender", {}, "name"),
+				"gender": gender,
 				"date_of_birth": "1990-01-01",
 				"date_of_joining": "2020-01-01",
 				"company": company,

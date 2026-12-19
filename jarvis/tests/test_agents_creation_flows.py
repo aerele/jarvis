@@ -82,6 +82,9 @@ class TestReadFlow(FrappeTestCase):
 				],
 			}
 		).insert()
+		# Gone for the next test even if something commits before the rollback: a live workflow
+		# on ToDo changes what every later ToDo test sees.
+		self.addCleanup(frappe.delete_doc, "Workflow", wf.name, force=True, ignore_permissions=True)
 		frappe.cache.hdel("workflow", "ToDo")
 		flow = flows.read_flow("ToDo")
 		self.assertEqual(flow["source"], "workflow")

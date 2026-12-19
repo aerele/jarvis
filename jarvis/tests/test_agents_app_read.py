@@ -238,7 +238,7 @@ class TestTheGate(ReadCase):
 	def test_an_allowed_read_runs_as_the_run_person_and_keeps_only_the_fields(self):
 		seen = {}
 
-		def execute(row, action, args, schema_obj=None):
+		def execute(row, action, args, schema_obj=None, timeout=None):
 			seen.update(user=frappe.session.user, ctx=user_agents.agent_context(), action=action, args=args)
 			return answer(MAIL)
 
@@ -369,7 +369,7 @@ class TestCaps(ReadCase):
 
 	def test_args_from_takes_one_plain_id_from_one_item(self):
 		seen = []
-		self.execute.side_effect = lambda row, action, args, schema_obj=None: (
+		self.execute.side_effect = lambda row, action, args, schema_obj=None, timeout=None: (
 			seen.append(args),
 			answer(MAIL),
 		)[1]
@@ -453,7 +453,7 @@ class TestCaps(ReadCase):
 
 	def test_a_number_id_is_sent_as_text(self):
 		seen = []
-		self.execute.side_effect = lambda row, action, args, schema_obj=None: (
+		self.execute.side_effect = lambda row, action, args, schema_obj=None, timeout=None: (
 			seen.append(args),
 			answer(MAIL),
 		)[1]

@@ -113,6 +113,8 @@ class TestEmailAsksInEveryChatMode(AbilityCase):
 
 	def test_the_send_parks_in_every_mode(self):
 		agent = self.level_agent(CHANGE, email_enabled=1)
+		# An email has to be about a record that exists.
+		todo = frappe.get_doc({"doctype": "ToDo", "description": "email-extra"}).insert().name
 		for mode, flags in self.modes().items():
 			with self.subTest(mode=mode):
 				with _as(OWNER):
@@ -130,7 +132,7 @@ class TestEmailAsksInEveryChatMode(AbilityCase):
 					patch("jarvis.api._run_covered_write") as covered,
 					patcher,
 				):
-					result = api._run_tool("send_email", dict(MAIL), conversation=conv)
+					result = api._run_tool("send_email", {**MAIL, "name": todo}, conversation=conv)
 				covered.assert_not_called()
 				self.assertFalse(disp.called, "the email was sent before the person said yes")
 				self.assertEqual(result["data"]["status"], "pending_confirmation", result)
