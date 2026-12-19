@@ -300,7 +300,7 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 			const w = await mountHome();
 			expect(w.text()).toContain("This agent is switched off.");
 			ua.startUserAgentChat.mockClear();
-			api.listAgents.mockResolvedValue([{ ...agent("a"), enabled: 1, sync: { status: "Pending" } }]);
+			api.listAgents.mockResolvedValue([{ ...agent("a"), enabled: 1, sync: { status: "Pending", synced_at: "x" } }]);
 			await w.find(".enable").trigger("click");
 			await flushPromises();
 			expect(w.text()).toContain("Waking up");
@@ -321,10 +321,20 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 	const notReady = (msg = "This agent is not ready yet.") =>
 		Object.assign(new Error(msg), { exc_type: "UserAgentNotReadyError" });
 
+	it("a NEW agent (never synced) opens its chat at once, the server holds the message", async () => {
+		// Breaks if a created agent waits for the 3 s card poll before its chat opens.
+		api.listAgents.mockResolvedValue([{ ...agent("a"), enabled: 1, sync: { status: "Pending", synced_at: null } }]);
+		route.query = { agent: "a" };
+		ua.startUserAgentChat.mockResolvedValue(thread("C5", "a"));
+		await mountHome();
+		expect(ua.startUserAgentChat).toHaveBeenCalledTimes(1);
+		expect(router.replace).toHaveBeenCalledWith("/c/C5");
+	});
+
 	it("a still-syncing agent: getting ready starts by itself and opens the thread when ready", async () => {
 		vi.useFakeTimers();
 		try {
-			const card = (status) => [{ ...agent("a"), enabled: 1, sync: { status } }];
+			const card = (status) => [{ ...agent("a"), enabled: 1, sync: { status, synced_at: "x" } }];
 			api.listAgents.mockResolvedValue(card("Pending"));
 			route.query = { agent: "a" };
 			ua.startUserAgentChat.mockResolvedValue(thread("C9", "a"));
@@ -365,7 +375,7 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 	it("a not-ready refusal the strip got starts the loop without a second call first", async () => {
 		vi.useFakeTimers();
 		try {
-			const b = (status) => [agent("a"), { ...agent("b"), enabled: 1, sync: { status } }];
+			const b = (status) => [agent("a"), { ...agent("b"), enabled: 1, sync: { status, synced_at: "x" } }];
 			api.listAgents.mockResolvedValue(b("Pending"));
 			route.query = { agent: "b" };
 			refuseAgentStart("b", "This agent is not ready yet.", true);

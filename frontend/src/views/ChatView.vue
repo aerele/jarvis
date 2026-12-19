@@ -247,6 +247,7 @@
 					:agent="agentThread"
 					:slow="warmupSlow"
 					:done="warmupFinishing"
+					:stages="warmupStages"
 				/>
 				<NewChatLoader v-else-if="warmupLoader" :slow="warmupSlow" :done="warmupFinishing" />
 			</div>
@@ -373,6 +374,7 @@
 						:agent="agentThread"
 						:slow="warmupSlow"
 						:done="warmupFinishing"
+						:stages="warmupStages"
 					/>
 					<AgentGreeting
 						v-else-if="
@@ -4085,7 +4087,11 @@ const {
 	locked: warmupLocked,
 	slow: warmupSlow,
 	finishing: warmupFinishing,
+	stages: warmupStages,
 } = warmup;
+// An agent chat is never locked by the warm-up: a message typed early is queued server-side
+// and runs once the agent is synced and warm. Plain new chats keep the short lock.
+const warmupBlocksSend = computed(() => warmupLocked.value && !agentMode.value);
 // Receipt next-step controls are scoped to the conversation view. Declare their
 // state with the other view identity state so the synchronous switch fence can
 // clear it before any old async continuation settles.
@@ -6479,7 +6485,7 @@ const canSend = computed(
 	() =>
 		!booting.value &&
 		// New chat still warming: typing is fine, Send waits for the session.
-		!warmupLocked.value &&
+		!warmupBlocksSend.value &&
 		(input.value.trim().length > 0 || pendingFiles.value.length > 0 || !!armedSkill.value) &&
 		!sending.value &&
 		// A compaction (auto mid-turn, or one we started) must never race a turn
@@ -6763,6 +6769,8 @@ const composerPlaceholder = computed(() =>
 		? "You can no longer use this agent."
 		: booting.value
 		? "Loading conversation…"
+		: agentMode.value && (warmupLoader.value || warmupPending.value)
+		? "Getting ready… send now, it goes first"
 		: warmupLocked.value
 		? "Getting ready… you can start typing"
 		: compacting.value
@@ -11912,7 +11920,7 @@ async function send(textArg, resendAck) {
 	// Restoration must choose the destination before a send captures its conversation scope.
 	if (booting.value) return;
 	// Covers Enter too: onKey calls send() directly, past canSend.
-	if (warmupLocked.value) return;
+	if (warmupBlocksSend.value) return;
 	// A reply is running and the person typed more: hold it until the reply ends.
 	if (busy.value && typeof textArg !== "string" && !textArg?.retryBubble && canSteer.value) {
 		return holdMessage();
@@ -13494,7 +13502,7 @@ const voiceBusyCount = computed(
 // lies about what it will do reads as broken, which is the one thing this feature's copy is
 // careful about everywhere else.
 const voiceSendBlockReason = computed(() => {
-	if (warmupLocked.value) return "Getting ready. Send unlocks in a few seconds.";
+	if (warmupBlocksSend.value) return "Getting ready. Send unlocks in a few seconds.";
 	if (micState.value === "recording")
 		return "Stop the dictation first. Its words are still coming.";
 	if (voiceBusyCount.value > 0)
@@ -14727,6 +14735,8 @@ onMounted(async () => {
 	socket?.on("jarvis:llm_switch", onLlmSwitch);
 	socket?.on("connect", onResync);
 	socket?.on("report_generated", onReportGenerated);
+	// A new agent finished syncing: the chat's loader asks for its warm-up now, not at its next tick.
+	socket?.on("jarvis_user_agent_synced", warmup.nudge);
 	document.addEventListener("visibilitychange", onVisibility);
 	// Auto-heal (layered design, phase 1): window `focus` closes the gap visibility
 	// misses (OS focus returning to an already-visible tab, e.g. multi-monitor). Routes
@@ -14980,6 +14990,7 @@ onBeforeUnmount(() => {
 	socket?.off("jarvis:llm_switch", onLlmSwitch);
 	socket?.off("connect", onResync);
 	socket?.off("report_generated", onReportGenerated);
+	socket?.off("jarvis_user_agent_synced", warmup.nudge);
 	clearInterval(_reportPoll);
 	unwatchSubscriptionNotice();
 	document.removeEventListener("visibilitychange", onVisibility);

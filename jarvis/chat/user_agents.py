@@ -844,11 +844,67 @@ def is_ready(row) -> bool:
 	return bool(cint(row.get("enabled")) and row.get("sync_status") == "Synced")
 
 
-def refuse_unusable(row) -> None:
+def first_sync_pending(row) -> bool:
+	"""The agent is on, has never reached the runtime, and its first push is on the way (a
+	new agent). Not an agent that is catching up after an edit: that one has ``synced_at``."""
+	return bool(
+		cint(row.get("enabled")) and row.get("sync_status") == "Pending" and not row.get("synced_at")
+	)
+
+
+def first_sync_pending_id(agent_id: str) -> bool:
+	"""``first_sync_pending`` for an agent id, one read."""
+	row = frappe.db.get_value(
+		DOCTYPE, {"agent_id": agent_id}, ["enabled", "sync_status", "synced_at"], as_dict=True
+	)
+	return bool(row and first_sync_pending(row))
+
+
+def may_wait_for_sync(row, user: str) -> bool:
+	"""A new agent's OWNER may open its chat and send before the first push lands: the turn
+	waits for it (``sync_gate``). Everyone else, and an edited agent, is still refused."""
+	return first_sync_pending(row) and row.get("owner") == user
+
+
+def sync_gate(agent_id: str) -> str:
+	"""What a queued turn of this agent's chat does: ``"hold"`` (a first push is still on its
+	way: leave the turn queued), ``"fail"`` (it will not be there on its own: the push failed;
+	the turn ends with the error card), ``""`` (go).
+	A Pending row holds only while a push is in flight or none was refused: a retryable refusal
+	leaves the row Pending for the 5 minute sweep, which a waiting person should not sit out."""
+	row = frappe.db.get_value(
+		DOCTYPE,
+		{"agent_id": agent_id},
+		["enabled", "sync_status", "synced_at", "sync_error"],
+		as_dict=True,
+	)
+	if not row or not cint(row.enabled):
+		return ""  # gone or off: the send rules decide, as before
+	if row.sync_status == "Synced":
+		return ""
+	if row.sync_status == "Failed":
+		return "fail"
+	if row.synced_at:
+		# An edit still syncing: the old send rules apply (refuse_unusable at send).
+		return ""
+	from frappe.utils.background_jobs import is_job_enqueued
+
+	from jarvis.chat import user_agent_sync as sync
+
+	in_flight = sync.push_started() or is_job_enqueued(sync.JOB_ID)
+	if not row.sync_error or row.sync_error in (sync.PUSH_AGAIN, "changed_during_sync") or in_flight:
+		return "hold"
+	return "fail"
+
+
+def refuse_unusable(row, *, user: str | None = None) -> None:
 	"""Throw when ``row`` cannot chat or run now: switched off, or its current
-	content is not on the runtime (Pending or Failed)."""
+	content is not on the runtime (Pending or Failed). ``user``: the person asking; the owner
+	of a new agent is let through while its first push is on the way (``may_wait_for_sync``)."""
 	if not cint(row.enabled):
 		frappe.throw(_("This agent is switched off. Turn it on to use it."), UserAgentOffError)
+	if user and may_wait_for_sync(row, user):
+		return
 	if not is_ready(row):
 		# Only a Pending agent will become ready by itself; a Failed one needs Retry sync.
 		pending = row.get("sync_status") == "Pending"
@@ -1121,7 +1177,7 @@ def refuse_send(conv_doc, *, count: bool = False):
 	name = frappe.db.get_value(DOCTYPE, {"agent_id": agent_id}, "name")
 	if not name:
 		frappe.throw(_("This agent was deleted. Start a new chat."), UserAgentDeletedError)
-	refuse_unusable(get_usable(name, conv_doc.owner))
+	refuse_unusable(get_usable(name, conv_doc.owner), user=conv_doc.owner)
 	if count:
 		return door.admit(name, conv_doc.owner, kind="chat")
 	door.check(name, conv_doc.owner, kind="chat")

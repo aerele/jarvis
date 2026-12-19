@@ -238,6 +238,8 @@ class TestStartChat(UserAgentCase):
 
 	def test_an_unsynced_or_disabled_agent_cannot_chat(self):
 		pending = self.make_agent(synced=False)
+		# Catching up after an edit (it reached the runtime once); a NEW agent's owner may chat.
+		frappe.db.set_value(DOCTYPE, pending.name, "synced_at", frappe.utils.now())
 		off = self.make_agent(agent_name="Off", enabled=0)
 		with _as(OWNER):
 			for name in (pending.name, off.name):
@@ -267,6 +269,7 @@ class TestStartChat(UserAgentCase):
 
 	def test_a_syncing_agent_is_refused_with_the_stable_not_ready_code(self):
 		pending = self.make_agent(synced=False)
+		frappe.db.set_value(DOCTYPE, pending.name, "synced_at", frappe.utils.now())  # edited, not new
 		off = self.make_agent(agent_name="Off2", enabled=0)
 		with _as(OWNER):
 			with self.assertRaises(user_agents.UserAgentNotReadyError):

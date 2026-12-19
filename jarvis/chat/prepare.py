@@ -106,6 +106,10 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 	from jarvis.chat.new_chat_warmup import is_warming
 
 	conversation_id = frappe.db.get_value(TURN, run_id, "conversation")
+	# A message typed in a new agent's chat before its first push landed waits here, then goes.
+	agent_gate = _agent_sync_gate(conversation_id)
+	if agent_gate == "hold":
+		return {"ok": True, "skipped": "agent_syncing"}
 	if is_warming(conversation_id):
 		# A first message sent mid warm-up: leave the turn unclaimed. The pump offers a
 		# still-queued turn again every slice, and the next offer runs in a fresh
@@ -191,6 +195,18 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 		return {"ok": True, "skipped": "attach_lost"}
 
 	turn_start_ms = int(time.time() * 1000)
+	if agent_gate == "fail":
+		# The first push did not land: end the turn with the error card (the placeholder carries
+		# the text), do not wait for ever.
+		_prepare_error(
+			run_id,
+			version,
+			assistant_msg,
+			conversation,
+			owner,
+			"This agent could not be set up yet. Open its panel and use Retry sync, then send again.",
+		)
+		return {"ok": True, "skipped": "agent_unavailable"}
 
 	# (#19/#20/#21) prompt assembly REUSED from the legacy path (byte-identical),
 	# under impersonate(chat_user) so File-read permission checks are the sender's.
@@ -411,6 +427,17 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 # --------------------------------------------------------------------------- #
 # helpers
 # --------------------------------------------------------------------------- #
+
+
+def _agent_sync_gate(conversation_id: str | None) -> str:
+	"""``"hold"``, ``"fail"`` or ``""`` for a turn of an agent chat (``user_agents.sync_gate``).
+	A normal chat reads one cell and goes."""
+	agent_id = frappe.db.get_value(CONV, conversation_id, "user_agent") if conversation_id else None
+	if not agent_id:
+		return ""
+	from jarvis.chat import user_agents
+
+	return user_agents.sync_gate(agent_id)
 
 
 def _create_placeholder_locked(conversation: str) -> str:

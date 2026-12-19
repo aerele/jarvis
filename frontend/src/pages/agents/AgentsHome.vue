@@ -260,9 +260,10 @@ async function open(name, { quiet = false } = {}) {
 		preparing.value = false;
 		return false;
 	}
-	// Still syncing (the card says so): wait on the card, do not ask the server to chat and be refused.
+	// An edited agent still syncing (the card says so): wait on the card, do not ask the server to chat
+	// and be refused. A NEW agent (never synced) opens its chat at once: the server holds the message.
 	const card = agents.value.find((a) => a.name === name);
-	if (!quiet && card?.enabled && card.sync?.status === "Pending") {
+	if (!quiet && card?.enabled && card.sync?.status === "Pending" && card.sync?.synced_at) {
 		getReady(name);
 		return false;
 	}
@@ -294,7 +295,7 @@ async function readyThenOpen(name) {
 	const row = agents.value.find((a) => a.name === name);
 	if (!row) return true; // deleted meanwhile: nothing to wait for
 	if (needsPractice(row)) return open(name, { quiet: true });
-	const waiting = row.enabled && row.sync?.status === "Pending";
+	const waiting = row.enabled && row.sync?.status === "Pending" && row.sync?.synced_at;
 	if (waiting) return false;
 	const opened = await open(name, { quiet: true });
 	if (!opened) refused = true; // asked once with a settled card: the refusal stands, stop asking

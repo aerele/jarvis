@@ -46,6 +46,26 @@
 		</div>
 		<span class="acl-word">{{ copy.title }}</span>
 		<span class="acl-sub">{{ copy.sub }}</span>
+		<!-- A new agent: its real stages, ticked as each one finishes. -->
+		<ul v-if="stages.length" class="acl-stages" data-agent-stages>
+			<li v-for="st in stages" :key="st.label" class="acl-stage-line" :class="`is-${st.state}`">
+				<svg
+					v-if="st.state === 'done'"
+					width="12"
+					height="12"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="3"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<path d="M20 6L9 17l-5-5" />
+				</svg>
+				<i v-else class="acl-dot" />
+				{{ st.label }}
+			</li>
+		</ul>
 	</div>
 </template>
 
@@ -60,6 +80,8 @@ const props = defineProps({
 	agent: { type: Object, required: true },
 	slow: { type: Boolean, default: false },
 	done: { type: Boolean, default: false },
+	// [{label, state: done|active|todo}] of a new agent's first start (lib/agentWarmup warmStages)
+	stages: { type: Array, default: () => [] },
 });
 
 const FIRST_MS = 800;
@@ -285,6 +307,37 @@ onBeforeUnmount(() => {
 	animation: none;
 	color: var(--text);
 	background: none;
+}
+.acl-stages {
+	list-style: none;
+	margin: 6px 0 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.acl-stage-line {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	font-size: 13px;
+	color: var(--text-3);
+}
+.acl-stage-line.is-done {
+	color: var(--text-2);
+}
+.acl-stage-line.is-active {
+	color: var(--text);
+}
+.acl-dot {
+	width: 6px;
+	height: 6px;
+	margin: 0 3px;
+	border-radius: 999px;
+	background: currentColor;
+}
+.acl-stage-line.is-active .acl-dot {
+	animation: acl-breath 1.2s ease-in-out infinite;
 }
 .acl-sub {
 	font-size: 13px;
