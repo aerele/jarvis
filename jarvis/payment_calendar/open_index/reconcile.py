@@ -683,6 +683,9 @@ class _Repair:
 		return stats
 
 	def _batch(self, batch: list) -> ReconcileStats:
+		if not self.current:  # before the no-change exit (C2-COR-4)
+			if failed := rebuild.note_replayed(self.row, self.company, self.build_version, batch):
+				rebuild.record_mark_error(self.lock, self.row, failed)
 		result = voucher_build.build(self.company, self.build_version, batch, self.window)
 		changed, old_items = compare_to_index(self.company, self.build_version, result)
 		stats = ReconcileStats(reread=len(result.voucher_keys), changed=len(changed))

@@ -37,6 +37,7 @@ NON_IMPORT_PATHS = {
 	"jarvis.payment_calendar.schedule_orphans",
 	"jarvis.payment_calendar.schedule_reconcile",
 	"jarvis.payment_calendar.schedule_retention",
+	"jarvis.payment_calendar.schedule_summaries",
 	"jarvis.payment_calendar.schedule_tick",
 	"jarvis.payment_calendar.schedule_visit",
 	"jarvis.payment_calendar.v2.export_job.CalendarExportFile",

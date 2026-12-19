@@ -141,6 +141,11 @@ def read_ral(company: str, run_from: datetime) -> ChangePage:
 	return _read_small("ral", company, run_from)
 
 
+def party_sort_key(party) -> tuple:
+	"""The order of (party_type, party) pairs, one for the replay and the flip: a NULL part sorts as ''."""
+	return tuple(str(part or "") for part in party)
+
+
 def cancelled_parties(company: str, rows, already=frozenset()) -> set[tuple[str, str]]:
 	"""Source 3: (party_type, party) of the cancelled vouchers named by source-1 `rows`, minus `already`.
 
