@@ -290,11 +290,11 @@ test("T5b: the standalone artifact card and the generic activity line are gone â
 	const liveBoxFn = fnBody(chatSrc, "function liveBoxViewFor(m) {");
 	assert.match(liveBoxFn, /artifactKind: artifactKind\.value,/);
 	// One box per turn (design canvas rule 2): a per-message MAP, not a
-	// per-render call, mounted in Message's #above-body.
+	// per-render call. Since C-20 only a queued turn mounts it, in Message's #above-body.
 	assert.match(chatSrc, /const boxViewByMsg = computed\(\(\) =>\s*\n\tObject\.fromEntries\(/);
 	assert.match(
 		chatSrc,
-		/<StepsBox\s*\n\s*v-if="boxViewByMsg\[m\.name\]"\s*\n\s*:view="boxViewByMsg\[m\.name\]"/
+		/<StepsBox\s*\n\s*v-if="boxViewByMsg\[m\.name\]\?\.mode === 'queued'"\s*\n\s*:view="boxViewByMsg\[m\.name\]"/
 	);
 });
 
@@ -311,7 +311,7 @@ test("the goto morph line latches on a complete streaming goto and survives run:
 	// override (overrideFor).
 	assert.doesNotMatch(chatSrc, /v-if="gotoMorph && !queuedTurn"/);
 	assert.doesNotMatch(chatSrc, /class="jv-goto-morph"/);
-	const overrideFn = fnBody(chatSrc, "function overrideFor(m) {");
+	const overrideFn = fnBody(chatSrc, "function overrideFor(m, allowPrep = true) {");
 	assert.match(
 		overrideFn,
 		/if \(gotoMorph\.value\) return \{ text: gotoPageInfo\(gotoMorph\.value\.page\)\.morph \};/
@@ -336,9 +336,12 @@ test("the goto morph line latches on a complete streaming goto and survives run:
 	assert.match(runStart, /dropGotoMorph\(\);/);
 	const runErrorStart = chatSrc.indexOf('case "run:error":');
 	assert.notEqual(runErrorStart, -1);
-	// Window widened for the review-C3 snapCandidateInto comment run:error
-	// now carries ahead of its flushReveal call.
-	const runError = chatSrc.slice(runErrorStart, runErrorStart + 2200);
+	// The whole case, up to the next one: a fixed window broke every time the formatter or a
+	// comment in the case moved the call.
+	const runError = chatSrc.slice(
+		runErrorStart,
+		chatSrc.indexOf('\n\t\tcase "', runErrorStart + 1)
+	);
 	assert.match(runError, /dropGotoMorph\(\);/);
 	const stopRun = fnBody(chatSrc, "function stopRun() {");
 	assert.match(stopRun, /dropGotoMorph\(\);/);

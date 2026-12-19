@@ -9,7 +9,9 @@ const props = defineProps({ result: { type: Object, required: true } });
 
 const isPr = computed(() => props.result.kind === "pr");
 const second = computed(() =>
-	[props.result.repo, props.result.number ? `#${props.result.number}` : ""].filter(Boolean).join(" ")
+	[props.result.repo, props.result.number ? `#${props.result.number}` : ""]
+		.filter(Boolean)
+		.join(" ")
 );
 
 function open() {
@@ -20,8 +22,37 @@ function open() {
 <template>
 	<div class="jv-ghc" :data-kind="result.kind">
 		<span class="jv-ghc-ico" aria-hidden="true">
-			<svg v-if="isPr" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-3" /><path d="m14 3-2 3 2 3" /></svg>
-			<svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="1.5" /></svg>
+			<svg
+				v-if="isPr"
+				width="18"
+				height="18"
+				viewBox="0 0 24 24"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="1.7"
+				stroke-linecap="round"
+				stroke-linejoin="round"
+			>
+				<circle cx="6" cy="6" r="2.5" />
+				<circle cx="6" cy="18" r="2.5" />
+				<circle cx="18" cy="18" r="2.5" />
+				<path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-3" />
+				<path d="m14 3-2 3 2 3" />
+			</svg>
+			<svg
+				v-else
+				width="18"
+				height="18"
+				viewBox="0 0 24 24"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="1.7"
+				stroke-linecap="round"
+				stroke-linejoin="round"
+			>
+				<circle cx="12" cy="12" r="9" />
+				<circle cx="12" cy="12" r="1.5" />
+			</svg>
 		</span>
 		<div class="jv-ghc-main">
 			<div class="jv-ghc-title" :title="result.title">{{ result.title }}</div>

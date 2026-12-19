@@ -23,7 +23,7 @@ describe("code block collapse", () => {
 
 		const running = mountRow(html, { working: true });
 		// the loader row owns the turn; the body only exists once it ends
-		expect(running.find('[data-collapsed]').exists()).toBe(false);
+		expect(running.find("[data-collapsed]").exists()).toBe(false);
 		await running.setProps({ working: false });
 		await nextTick();
 		expect(running.get(".jv-md-codeblock").attributes("data-collapsed")).toBe("head");

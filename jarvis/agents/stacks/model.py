@@ -17,12 +17,12 @@ import re
 from pathlib import Path
 
 from jarvis.agents import contract
-from jarvis.agents.stacks import semver
 
 # G2 (inventory gap, ASSUMED by the orchestrator): stacks compare ``needs.jarvis`` against a
 # framework version. Its home is ``jarvis/agents/contract.py`` (track D owns that file), so
 # it lives here until the orchestrator moves it; keep the two equal when it does.
-from jarvis.agents.contract import FRAMEWORK_VERSION  # noqa: F401 (one definition, in contract.py)
+from jarvis.agents.contract import FRAMEWORK_VERSION  # one definition, in contract.py
+from jarvis.agents.stacks import semver
 
 AERELE = "aerele"
 SITE = "site"

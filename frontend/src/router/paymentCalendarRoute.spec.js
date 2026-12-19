@@ -5,6 +5,7 @@ vi.mock("vue-router", async (importOriginal) => {
 	return { ...router, createWebHistory: router.createMemoryHistory };
 });
 vi.mock("@/views/ChatView.vue", () => ({ default: { name: "ChatView" } }));
+vi.mock("@/pages/agents/AgentThreadFrame.vue", () => ({ default: { name: "AgentThreadFrame" } }));
 vi.mock("@/onboarding/readiness.js", () => ({ isWorkspaceReady: async () => true }));
 vi.mock("@/pages/dashboards/DashboardsPage.vue", () => ({ default: { name: "DashboardsPage" } }));
 vi.mock("@/pages/payment-calendar-v2/PaymentCalendarV2Page.vue", () => ({

@@ -32,7 +32,7 @@ NOT_YOURS = "{0}you have no agent with that name. Pick one of your own agents."
 OFF = "{0}{1} is switched off. Switch it on first."
 DRAFT = "{0}{1} is still a draft. Take it live first, then ask it."
 NOT_ASKABLE = (
-	"{0}{1} does not take questions. Switch on \"Can be asked by other agents\" in its settings, or "
+	'{0}{1} does not take questions. Switch on "Can be asked by other agents" in its settings, or '
 	"pick another agent."
 )
 NOT_TEAMMATE = (
@@ -106,8 +106,14 @@ def _teammate_refusal(row, asker: str | None, owner: str, prefix: str) -> str | 
 	if not asker:
 		return None
 	mine = frappe.db.get_value("Jarvis User Agent", asker, "*", as_dict=True)
-	if not mine or row.name == mine.name or row.name not in {e["agent"] for e in teamwork.directory(mine, owner)}:
-		return _(NOT_TEAMMATE).format(prefix, row.agent_name or _("The agent"), (mine or {}).get("agent_name") or _("this agent"))
+	if (
+		not mine
+		or row.name == mine.name
+		or row.name not in {e["agent"] for e in teamwork.directory(mine, owner)}
+	):
+		return _(NOT_TEAMMATE).format(
+			prefix, row.agent_name or _("The agent"), (mine or {}).get("agent_name") or _("this agent")
+		)
 	return None
 
 
@@ -122,11 +128,17 @@ def check_agent(n: int, params: dict, agent: str, owner: str | None = None) -> N
 
 def words(params: dict, source: str) -> str:
 	"""The step in plain words for the save card and the routine screen."""
-	name = (frappe.db.get_value("Jarvis User Agent", params.get("agent"), "agent_name") if params.get("agent") else None) or _("an agent")
+	name = (
+		frappe.db.get_value("Jarvis User Agent", params.get("agent"), "agent_name")
+		if params.get("agent")
+		else None
+	) or _("an agent")
 	question = " ".join(str(params.get("question") or "").split())
 	short = question if len(question) <= 120 else question[:117] + "..."
 	data = _(" It is given {0}.").format(source) if params.get("input_from") else ""
-	return _("Ask {0} a question: {1}{2} It only reads, and its answer is values only.").format(name, short, data)
+	return _("Ask {0} a question: {1}{2} It only reads, and its answer is values only.").format(
+		name, short, data
+	)
 
 
 # --------------------------------------------------------------------------- #
@@ -145,7 +157,12 @@ def agent_ask(ctx: StepContext, params: dict) -> dict:
 		ctx.summary_line = plain(_("{0} would be asked: {1}. The test asked nobody.").format(name, question))
 		return {"text": plain(_("Test only. {0} would be asked: {1}").format(name, question))}
 	return agent_wait.run_or_wait(
-		ctx, kind="ask", agent=row, prompt=prompt_of(ctx, params, question), allow_computer=False, question=question
+		ctx,
+		kind="ask",
+		agent=row,
+		prompt=prompt_of(ctx, params, question),
+		allow_computer=False,
+		question=question,
 	)
 
 

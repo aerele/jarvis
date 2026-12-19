@@ -8,7 +8,9 @@ import { docUrl, personError, plainToolLabel } from "./actionSummary.js";
 
 // "Sales Invoice" -> "invoice": the short noun the delete button uses.
 function shortNoun(doctype) {
-	const words = String(doctype || "").trim().split(/\s+/);
+	const words = String(doctype || "")
+		.trim()
+		.split(/\s+/);
 	return (words[words.length - 1] || "record").toLowerCase();
 }
 
@@ -81,12 +83,16 @@ function kindView(card) {
 			return { title: `Send ${n} email${n === 1 ? "" : "s"}`, primary: "Send emails" };
 		case "share":
 			return {
-				title: `Share ${n > 1 ? `${n} ${plural(card.doctype, n)}` : card.doctype || "record"}`,
+				title: `Share ${
+					n > 1 ? `${n} ${plural(card.doctype, n)}` : card.doctype || "record"
+				}`,
 				primary: "Share",
 			};
 		case "assign":
 			return {
-				title: `Assign ${n > 1 ? `${n} ${plural(card.doctype, n)}` : card.doctype || "record"}`,
+				title: `Assign ${
+					n > 1 ? `${n} ${plural(card.doctype, n)}` : card.doctype || "record"
+				}`,
 				primary: "Assign",
 			};
 		case "skill":
@@ -168,7 +174,9 @@ export function approvalViewOf(card, { tool = "", summary = "" } = {}) {
 		view.approveAll = total > 0 ? `Approve all ${total}` : "Approve all";
 		view.runNote =
 			total > 0
-				? `Approve all runs the other ${total} step${total === 1 ? "" : "s"} without asking. Delete and cancel still ask.`
+				? `Approve all runs the other ${total} step${
+						total === 1 ? "" : "s"
+				  } without asking. Delete and cancel still ask.`
 				: "Approve all runs the rest of this request without asking. Delete and cancel still ask.";
 		view.danger = false;
 		view.note = "";
@@ -197,13 +205,33 @@ function phasesOfVerb(card) {
 	const subject = n > 1 ? `${n} ${plural(dt, n)}` : dt;
 	switch (String(card.verb || "").toLowerCase()) {
 		case "delete":
-			return { working: "Deleting…", done: `${subject} deleted`, failed: `delete ${subject}`, cancelled: `${subject} kept`, nothing: "Nothing was changed." };
+			return {
+				working: "Deleting…",
+				done: `${subject} deleted`,
+				failed: `delete ${subject}`,
+				cancelled: `${subject} kept`,
+				nothing: "Nothing was changed.",
+			};
 		case "cancel":
-			return { working: "Cancelling…", done: `${subject} cancelled`, failed: `cancel ${subject}`, cancelled: `${subject} kept`, nothing: "Nothing was changed." };
+			return {
+				working: "Cancelling…",
+				done: `${subject} cancelled`,
+				failed: `cancel ${subject}`,
+				cancelled: `${subject} kept`,
+				nothing: "Nothing was changed.",
+			};
 		case "submit":
-			return { working: "Submitting…", done: `${subject} submitted`, failed: `submit ${subject}` };
+			return {
+				working: "Submitting…",
+				done: `${subject} submitted`,
+				failed: `submit ${subject}`,
+			};
 		case "amend":
-			return { working: "Amending…", done: `${subject} amended`, failed: `amend ${subject}` };
+			return {
+				working: "Amending…",
+				done: `${subject} amended`,
+				failed: `amend ${subject}`,
+			};
 		default:
 			return null;
 	}
@@ -217,43 +245,103 @@ export function phasesOf(card) {
 	let p = null;
 	switch (k) {
 		case "email":
-			p = { working: "Sending…", done: "Email sent", failed: "send the email", cancelled: "Email cancelled", nothing: "Nothing was sent." };
+			p = {
+				working: "Sending…",
+				done: "Email sent",
+				failed: "send the email",
+				cancelled: "Email cancelled",
+				nothing: "Nothing was sent.",
+			};
 			break;
 		case "bulk_email":
-			p = { working: "Sending…", done: "Emails sent", failed: "send the emails", cancelled: "Emails cancelled", nothing: "Nothing was sent." };
+			p = {
+				working: "Sending…",
+				done: "Emails sent",
+				failed: "send the emails",
+				cancelled: "Emails cancelled",
+				nothing: "Nothing was sent.",
+			};
 			break;
 		case "share":
-			p = { working: "Sharing…", done: `${subject} shared`, failed: `share ${subject}`, cancelled: "Share cancelled" };
+			p = {
+				working: "Sharing…",
+				done: `${subject} shared`,
+				failed: `share ${subject}`,
+				cancelled: "Share cancelled",
+			};
 			break;
 		case "assign":
-			p = { working: "Assigning…", done: `${subject} assigned`, failed: `assign ${subject}`, cancelled: "Assign cancelled" };
+			p = {
+				working: "Assigning…",
+				done: `${subject} assigned`,
+				failed: `assign ${subject}`,
+				cancelled: "Assign cancelled",
+			};
 			break;
 		case "create":
-			p = { working: "Creating…", done: `${dt} created`, failed: `create ${dt}`, cancelled: `${dt} cancelled` };
+			p = {
+				working: "Creating…",
+				done: `${dt} created`,
+				failed: `create ${dt}`,
+				cancelled: `${dt} cancelled`,
+			};
 			break;
 		case "update":
 		case "bulk_update":
-			p = { working: "Updating…", done: `${subject} updated`, failed: `update ${subject}`, cancelled: "Update cancelled" };
+			p = {
+				working: "Updating…",
+				done: `${subject} updated`,
+				failed: `update ${subject}`,
+				cancelled: "Update cancelled",
+			};
 			break;
 		case "batch_create":
-			p = { working: "Creating…", done: "Records created", failed: "create the records", cancelled: "Create cancelled" };
+			p = {
+				working: "Creating…",
+				done: "Records created",
+				failed: "create the records",
+				cancelled: "Create cancelled",
+			};
 			break;
 		case "verb":
 			p = phasesOfVerb(card);
 			break;
 		case "pay_approval":
-			p = { working: "Paying…", done: "Payment made", failed: "make the payment", cancelled: "Not paid", nothing: "Nothing was paid." };
+			p = {
+				working: "Paying…",
+				done: "Payment made",
+				failed: "make the payment",
+				cancelled: "Not paid",
+				nothing: "Nothing was paid.",
+			};
 			break;
 		case "login_request":
 		case "login_consent":
-			p = { working: "Signing in…", done: "Signed in", failed: "sign in", cancelled: "Sign-in skipped", nothing: "Nothing was changed." };
+			p = {
+				working: "Signing in…",
+				done: "Signed in",
+				failed: "sign in",
+				cancelled: "Sign-in skipped",
+				nothing: "Nothing was changed.",
+			};
 			break;
 		case "connector_write":
-			p = { working: "Working…", done: "Done", failed: "make this change", cancelled: "Cancelled", nothing: "Nothing was changed." };
+			p = {
+				working: "Working…",
+				done: "Done",
+				failed: "make this change",
+				cancelled: "Cancelled",
+				nothing: "Nothing was changed.",
+			};
 			break;
 		case "schedule":
 		case "method":
-			p = { working: "Running…", done: "Done", failed: "run this", cancelled: "Run cancelled" };
+			p = {
+				working: "Running…",
+				done: "Done",
+				failed: "run this",
+				cancelled: "Run cancelled",
+			};
 			break;
 		default:
 			break;
@@ -286,7 +374,10 @@ export function foldStepEvent(progress, ev) {
 	const k = Math.max(0, Number(ev && ev.k) || 0);
 	if (!k) return progress || { n: 0, steps: [] };
 	const steps = [...((progress && progress.steps) || [])];
-	steps[k - 1] = { label: String((ev && ev.label) || ""), state: String((ev && ev.state) || "running") };
+	steps[k - 1] = {
+		label: String((ev && ev.label) || ""),
+		state: String((ev && ev.state) || "running"),
+	};
 	return { n: Number(ev && ev.n) || (progress && progress.n) || 0, steps };
 }
 
@@ -317,7 +408,8 @@ export function doneResultOf(card, server = {}) {
 	const c = card || {};
 	const text = (v) => (typeof v === "string" ? v.trim() : "");
 	if (c.kind === "email" && text(c.to)) return { label: `To ${text(c.to)}`, href: "" };
-	if (c.kind === "share" && text(c.grantee)) return { label: `With ${text(c.grantee)}`, href: "" };
+	if (c.kind === "share" && text(c.grantee))
+		return { label: `With ${text(c.grantee)}`, href: "" };
 	if (c.kind === "verb" && (c.count || 1) <= 1) {
 		const name = text((c.targets || [])[0]);
 		const verb = String(c.verb || "").toLowerCase();

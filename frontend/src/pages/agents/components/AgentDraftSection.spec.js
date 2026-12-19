@@ -32,7 +32,11 @@ describe("AgentDraftSection", () => {
 		expect(w.find("[data-draft-badge]").text()).toBe("Draft");
 		expect(w.text()).toContain("Only you can see it");
 		expect(w.text()).toContain("Get it ready");
-		expect(w.findAll("[data-step]").map((r) => r.attributes("data-step"))).toEqual(["practice", "try", "live"]);
+		expect(w.findAll("[data-step]").map((r) => r.attributes("data-step"))).toEqual([
+			"practice",
+			"try",
+			"live",
+		]);
 		expect(state(w, "practice")).toBe("done");
 		// routines_count is 3 (one is off): the line counts the ON routines marked right
 		expect(w.find("[data-step=practice]").text()).toContain("2 routines right");
@@ -53,7 +57,9 @@ describe("AgentDraftSection", () => {
 	});
 
 	it("has no Go live button while the practice has not passed, even with 3 right", () => {
-		const w = mountIt(agent({ practice_passed: false, tests: verdicts("right", "right", "right") }));
+		const w = mountIt(
+			agent({ practice_passed: false, tests: verdicts("right", "right", "right") })
+		);
 		expect(state(w, "practice")).toBe("now");
 		expect(w.find("[data-step=practice]").text()).toContain("Not run yet");
 		expect(state(w, "try")).toBe("done");
@@ -61,16 +67,29 @@ describe("AgentDraftSection", () => {
 	});
 
 	it("a chat-only agent shows no Practice row; Try is step 1", () => {
-		const w = mountIt(agent({ needs_practice: false, routines_count: 0, tests: verdicts("", "", "") }));
+		const w = mountIt(
+			agent({ needs_practice: false, routines_count: 0, tests: verdicts("", "", "") })
+		);
 		expect(w.find("[data-step=practice]").exists()).toBe(false);
-		expect(w.findAll("[data-step]").map((r) => r.attributes("data-step"))).toEqual(["try", "live"]);
+		expect(w.findAll("[data-step]").map((r) => r.attributes("data-step"))).toEqual([
+			"try",
+			"live",
+		]);
 		expect(w.find("[data-step=try]").text()).toContain("0 of 3 right");
 		expect(w.find("[data-step=live]").text()).toContain("After the step above");
 	});
 
 	it("renders nothing for a live agent or a non-owner", () => {
-		expect(mountIt(agent({ draft: false })).find("[data-section=draft]").exists()).toBe(false);
-		expect(mountIt(agent({ is_owner: false })).find("[data-section=draft]").exists()).toBe(false);
+		expect(
+			mountIt(agent({ draft: false }))
+				.find("[data-section=draft]")
+				.exists()
+		).toBe(false);
+		expect(
+			mountIt(agent({ is_owner: false }))
+				.find("[data-section=draft]")
+				.exists()
+		).toBe(false);
 	});
 
 	it("Go live asks first, then calls goLive", async () => {

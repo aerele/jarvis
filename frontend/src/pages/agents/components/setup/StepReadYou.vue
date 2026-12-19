@@ -42,9 +42,12 @@
 							f.sub
 						}}</span>
 						<template v-if="f.key === 'roles'">
-							<span v-if="showRoles" class="mt-1 block text-p-xs text-ink-gray-7" data-roles-all>{{
-								roles.join(", ")
-							}}</span>
+							<span
+								v-if="showRoles"
+								class="mt-1 block text-p-xs text-ink-gray-7"
+								data-roles-all
+								>{{ roles.join(", ") }}</span
+							>
 							<Button
 								variant="ghost"
 								size="sm"
@@ -122,12 +125,12 @@ const manager = computed(() => {
 const personName = computed(() =>
 	employee.value
 		? employee.value.employee_name || employee.value.name
-		: profile.value.full_name || "",
+		: profile.value.full_name || ""
 );
 const employeeSub = computed(() =>
 	[employee.value?.designation, employee.value?.department, employee.value?.branch]
 		.filter(Boolean)
-		.join(" · "),
+		.join(" · ")
 );
 const initials = computed(() =>
 	String(personName.value)
@@ -135,7 +138,7 @@ const initials = computed(() =>
 		.filter(Boolean)
 		.slice(0, 2)
 		.map((w) => w[0].toUpperCase())
-		.join(""),
+		.join("")
 );
 const roles = computed(() => org.value.roles || []);
 // Her roles in a line: the main ERPNext areas they reach, the full list one click away.
@@ -150,13 +153,13 @@ const rolesLine = computed(() => {
 const approverRows = computed(() =>
 	Object.entries(org.value.approvers || {})
 		.map(([doctype, v]) => ({ doctype, who: approverWords(v) }))
-		.filter((r) => r.who),
+		.filter((r) => r.who)
 );
 const days = computed(() => (profile.value.activity && profile.value.activity.days) || 90);
 const activity = computed(() => {
 	const dts = (profile.value.activity && profile.value.activity.doctypes) || {};
 	const custom = Object.fromEntries(
-		(props.setup.parts || []).map((p) => [p.doctype, p.is_custom]),
+		(props.setup.parts || []).map((p) => [p.doctype, p.is_custom])
 	);
 	return Object.entries(dts)
 		.map(([doctype, a]) => ({
@@ -187,6 +190,6 @@ const facts = computed(() =>
 		})),
 		{ key: "roles", label: "Works in", value: roles.value.length ? rolesLine.value : "" },
 		{ key: "time", label: "Active in ERPNext", ...(timeInErp.value || {}) },
-	].filter((f) => f.value),
+	].filter((f) => f.value)
 );
 </script>

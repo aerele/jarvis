@@ -23,8 +23,8 @@ describe("ChatView hands the live turn to one row", () => {
 	it("C-20: the reply row takes working + word, paints no streamed text, mounts no step list", () => {
 		expect(src).toContain(':working="isWorkingRow(m)"');
 		expect(src).toContain(':word="loaderWordFor(m)"');
-		expect(src).toMatch(/\|\| isWorkingRow\(m\)\s*\? ''/);
-		expect(src).not.toContain("v-for=\"item in activityDetailsFor(m)\"");
-		expect(src).not.toContain('<template #details>');
+		expect(src).toMatch(/\|\|\s*isWorkingRow\(m\)\s*\? ''/);
+		expect(src).not.toContain('v-for="item in activityDetailsFor(m)"');
+		expect(src).not.toContain("<template #details>");
 	});
 });

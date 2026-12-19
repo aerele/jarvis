@@ -72,7 +72,9 @@ export function stepDuration(step) {
 
 // ---- The Runs view of the agent panel (rows from api_run_view.list_run_view) ----------------------
 const sameDay = (a, b) =>
-	a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+	a.getFullYear() === b.getFullYear() &&
+	a.getMonth() === b.getMonth() &&
+	a.getDate() === b.getDate();
 
 // "9:00 am"
 export const clockWords = (d) => {
@@ -90,7 +92,8 @@ export function dayLabel(d, now = new Date()) {
 	if (t == null) return "";
 	const day = new Date(t);
 	if (sameDay(day, now)) return "Today";
-	if (sameDay(day, new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))) return "Yesterday";
+	if (sameDay(day, new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)))
+		return "Yesterday";
 	return day.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
@@ -118,7 +121,8 @@ export function startedAgo(d, now = new Date()) {
 export function runSub(run, now = new Date()) {
 	const join = (...parts) => parts.filter(Boolean).join(" · ");
 	if (run.status === "failed") return join("Failed", run.outcome);
-	if (run.status === "running") return join("Running", `started ${startedAgo(run.started_at, now)}`);
+	if (run.status === "running")
+		return join("Running", `started ${startedAgo(run.started_at, now)}`);
 	if (run.status === "waiting") return join(clockWords(run.started_at), "Waiting for you");
 	if (run.status === "stopped") return join(clockWords(run.started_at), "Stopped");
 	if (run.kind === "practice") return join("Done", run.outcome, lengthWords(run.duration_s));
@@ -141,13 +145,22 @@ export function groupRuns(runs, now = new Date()) {
 export function lastRunLine(runs) {
 	const r = runs && runs[0];
 	if (!r) return "";
-	const word = { done: "done", failed: "failed", running: "running", waiting: "waiting for you", stopped: "stopped" }[r.status];
+	const word = {
+		done: "done",
+		failed: "failed",
+		running: "running",
+		waiting: "waiting for you",
+		stopped: "stopped",
+	}[r.status];
 	return `Last run ${clockWords(r.started_at)}${word ? `, ${word}` : ""}`;
 }
 
 // "Today 9:00 am · 48 s" under a run's name
 export function runWhen(run, now = new Date()) {
 	if (run.status === "running") return `Started ${startedAgo(run.started_at, now)}`;
-	const parts = [`${dayLabel(run.started_at, now)} ${clockWords(run.started_at)}`.trim(), lengthWords(run.duration_s)];
+	const parts = [
+		`${dayLabel(run.started_at, now)} ${clockWords(run.started_at)}`.trim(),
+		lengthWords(run.duration_s),
+	];
 	return parts.filter(Boolean).join(" · ");
 }

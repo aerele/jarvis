@@ -29,7 +29,10 @@ beforeEach(() => {
 	vi.useFakeTimers();
 	Object.values(api).forEach((f) => f.mockReset());
 	api.getRoutineSuggestions.mockResolvedValue(ready());
-	api.startRoutineSuggestion.mockResolvedValue({ state: "started", message: "Set up my digest" });
+	api.startRoutineSuggestion.mockResolvedValue({
+		state: "started",
+		message: "Set up my digest",
+	});
 	api.dismissRoutineSuggestions.mockResolvedValue({ state: "dismissed" });
 });
 afterEach(() => vi.useRealTimers());
@@ -42,7 +45,10 @@ describe("AgentRoutineSuggestion", () => {
 		expect(t).toContain("A routine I can run for you");
 		expect(t).toContain("Morning inbox digest");
 		expect(t).toContain("Every weekday at 9");
-		expect(w.findAll("li").map((l) => l.text())).toEqual(["Read new mail", "Pick the urgent ones"]);
+		expect(w.findAll("li").map((l) => l.text())).toEqual([
+			"Read new mail",
+			"Pick the urgent ones",
+		]);
 		expect(t).toContain("A short list in your chat");
 		expect(t).toContain("Needs: Gmail");
 	});

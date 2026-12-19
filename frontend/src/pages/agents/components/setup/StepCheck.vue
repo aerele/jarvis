@@ -1,14 +1,30 @@
 <template>
 	<div class="flex flex-col gap-4" data-step="check">
-		<p v-if="!gate && !edit" class="flex items-center gap-2 text-p-base text-ink-gray-7" data-checking>
+		<p
+			v-if="!gate && !edit"
+			class="flex items-center gap-2 text-p-base text-ink-gray-7"
+			data-checking
+		>
 			<LoadingIndicator class="size-4" /> Checking everything.
 		</p>
 		<div v-else-if="edit" class="flex flex-col gap-3" data-edit-changes>
 			<p class="text-p-base text-ink-gray-7">
-				{{ edit.changes.length ? `Save to change ${edit.agent_name}.` : "Nothing changed." }}
+				{{
+					edit.changes.length ? `Save to change ${edit.agent_name}.` : "Nothing changed."
+				}}
 			</p>
-			<div v-if="edit.changes.length" class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
-				<div v-for="c in edit.changes" :key="c" class="px-4 py-3 text-base text-ink-gray-9" data-change>{{ c }}</div>
+			<div
+				v-if="edit.changes.length"
+				class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2"
+			>
+				<div
+					v-for="c in edit.changes"
+					:key="c"
+					class="px-4 py-3 text-base text-ink-gray-9"
+					data-change
+				>
+					{{ c }}
+				</div>
 			</div>
 		</div>
 		<template v-else>
@@ -17,10 +33,12 @@
 					blockers.length
 						? addTo && !plan.length
 							? "Nothing new to add yet."
-							: `${blockers.length} ${blockers.length === 1 ? "thing" : "things"} to fix first`
+							: `${blockers.length} ${
+									blockers.length === 1 ? "thing" : "things"
+							  } to fix first`
 						: addTo
-							? `Everything is ready. Check it, then add it to ${addTo.agent_name}.`
-							: "Everything is ready. Check it, then create your agent."
+						? `Everything is ready. Check it, then add it to ${addTo.agent_name}.`
+						: "Everything is ready. Check it, then create your agent."
 				}}
 			</p>
 			<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2" data-checks>
@@ -31,7 +49,9 @@
 					data-blocker
 				>
 					<FeatherIcon name="alert-circle" class="size-4 shrink-0 text-ink-red-3" />
-					<span class="min-w-0 flex-1 basis-48 text-base text-ink-gray-9">{{ text(r) }}</span>
+					<span class="min-w-0 flex-1 basis-48 text-base text-ink-gray-9">{{
+						text(r)
+					}}</span>
 					<Button
 						v-if="r.app_connect"
 						variant="solid"
@@ -47,7 +67,11 @@
 						@click="emit('goto', r.step)"
 					/>
 				</div>
-				<div v-for="(r, i) in passed" :key="r.id || i" class="flex items-center gap-3 px-4 py-3">
+				<div
+					v-for="(r, i) in passed"
+					:key="r.id || i"
+					class="flex items-center gap-3 px-4 py-3"
+				>
 					<FeatherIcon name="check" class="size-4 shrink-0 text-ink-green-3" />
 					<span class="min-w-0 flex-1 text-base text-ink-gray-9">{{ text(r) }}</span>
 				</div>
@@ -58,7 +82,9 @@
 				<div class="flex flex-wrap gap-1.5">
 					<Badge v-for="k in knows" :key="k" theme="gray" variant="subtle" :label="k" />
 				</div>
-				<p class="text-p-sm text-ink-gray-7">Picked from the work you described. Add more later in Add-ons.</p>
+				<p class="text-p-sm text-ink-gray-7">
+					Picked from the work you described. Add more later in Add-ons.
+				</p>
 			</div>
 
 			<div v-if="info.length" class="flex flex-col gap-2">
@@ -67,7 +93,9 @@
 					<div v-for="(r, i) in info" :key="i" class="flex items-start gap-3 px-4 py-3">
 						<FeatherIcon name="info" class="mt-0.5 size-4 shrink-0 text-ink-gray-6" />
 						<div class="min-w-0">
-							<div v-if="r.title" class="text-base text-ink-gray-9">{{ r.title }}</div>
+							<div v-if="r.title" class="text-base text-ink-gray-9">
+								{{ r.title }}
+							</div>
 							<div class="text-base text-ink-gray-8">{{ text(r) }}</div>
 						</div>
 					</div>
@@ -82,11 +110,20 @@
 					<span class="text-p-sm text-ink-gray-7">Turn off what you do not want</span>
 				</div>
 				<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2" data-plan>
-					<div v-for="r in plan" :key="r.key" class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3" :data-routine="r.key">
+					<div
+						v-for="r in plan"
+						:key="r.key"
+						class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3"
+						:data-routine="r.key"
+					>
 						<FeatherIcon name="clock" class="size-4 shrink-0 text-ink-gray-6" />
 						<div class="min-w-0 flex-1 basis-40">
 							<div class="text-base text-ink-gray-9">{{ r.title }}</div>
-							<div v-if="routineSub(r)" class="text-p-sm text-ink-gray-7" data-routine-sub>
+							<div
+								v-if="routineSub(r)"
+								class="text-p-sm text-ink-gray-7"
+								data-routine-sub
+							>
 								{{ routineSub(r) }}
 							</div>
 						</div>
@@ -110,9 +147,16 @@
 			</div>
 
 			<div v-if="already.length" class="flex flex-col gap-2" data-already>
-				<div class="text-base font-medium text-ink-gray-9">Already on {{ already[0].existing }}</div>
+				<div class="text-base font-medium text-ink-gray-9">
+					Already on {{ already[0].existing }}
+				</div>
 				<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
-					<div v-for="r in already" :key="r.key" class="flex items-center gap-3 px-4 py-3" :data-existing="r.key">
+					<div
+						v-for="r in already"
+						:key="r.key"
+						class="flex items-center gap-3 px-4 py-3"
+						:data-existing="r.key"
+					>
 						<FeatherIcon name="check" class="size-4 shrink-0 text-ink-gray-6" />
 						<span class="min-w-0 flex-1 text-base text-ink-gray-8">{{ r.title }}</span>
 					</div>
@@ -120,7 +164,8 @@
 			</div>
 
 			<p class="text-p-sm text-ink-gray-7" data-next>
-				Next: it practises on your real records usually in under a minute. Then you try it and put it live.
+				Next: it practises on your real records usually in under a minute. Then you try it
+				and put it live.
 			</p>
 		</template>
 	</div>
@@ -149,7 +194,9 @@ const props = defineProps({
 const emit = defineEmits(["connect", "goto", "plan"]);
 
 const knows = computed(() => (props.stacks || []).filter(Boolean));
-const gate = computed(() => (props.setup.gate && "passed" in props.setup.gate ? props.setup.gate : null));
+const gate = computed(() =>
+	props.setup.gate && "passed" in props.setup.gate ? props.setup.gate : null
+);
 const hard = computed(() => (gate.value && gate.value.hard) || []);
 const blockers = computed(() => hard.value.filter((r) => r.ok !== true));
 // Rows the server marks trivial (quiet) stay out of the list.

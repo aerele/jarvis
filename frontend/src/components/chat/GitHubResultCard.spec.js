@@ -3,7 +3,15 @@ import { mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import GitHubResultCard from "./GitHubResultCard.vue";
 
-const pr = { kind: "pr", title: "Skip zero-balance invoices", repo: "aerele/jarvis", number: "2871", url: "https://github.com/aerele/jarvis/pull/2871", head: "fix/zero", base: "develop" };
+const pr = {
+	kind: "pr",
+	title: "Skip zero-balance invoices",
+	repo: "aerele/jarvis",
+	number: "2871",
+	url: "https://github.com/aerele/jarvis/pull/2871",
+	head: "fix/zero",
+	base: "develop",
+};
 afterEach(() => vi.restoreAllMocks());
 
 describe("GitHubResultCard", () => {

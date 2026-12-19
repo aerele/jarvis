@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-	INFLIGHT_ROW,
-	createHeadingLatch,
-	isSessionTurn,
-	keepLiveRow,
-	rowKey,
-} from "./liveRow";
+import { INFLIGHT_ROW, createHeadingLatch, isSessionTurn, keepLiveRow, rowKey } from "./liveRow";
 import { SESSION_PREP, isPreparingSession, liveBox } from "./liveTurn";
 
 const IDLE = "Thinking…";
@@ -30,22 +24,29 @@ describe("isSessionTurn: Preparing your session only on a fresh session", () => 
 	const reply1 = { role: "assistant", name: "A1" };
 	const view = (opts) => {
 		const turn = isSessionTurn(opts);
-		return isPreparingSession({ sessionTurn: turn })
-			? SESSION_PREP.text
-			: IDLE;
+		return isPreparingSession({ sessionTurn: turn }) ? SESSION_PREP.text : IDLE;
 	};
 	it("shows on the first turn of a chat", () => {
 		expect(isSessionTurn({ messages: [user], ownName: null })).toBe(true);
-		expect(isSessionTurn({ messages: [user, { role: "assistant", name: "A1" }], ownName: "A1" })).toBe(true);
+		expect(
+			isSessionTurn({ messages: [user, { role: "assistant", name: "A1" }], ownName: "A1" })
+		).toBe(true);
 	});
 	it("never shows on the second turn of the same conversation", () => {
 		const second = [user, reply1, { role: "user", name: "U2" }];
 		expect(isSessionTurn({ messages: second, ownName: null })).toBe(false);
-		expect(isSessionTurn({ messages: [...second, { role: "assistant", name: "A2" }], ownName: "A2" })).toBe(false);
+		expect(
+			isSessionTurn({
+				messages: [...second, { role: "assistant", name: "A2" }],
+				ownName: "A2",
+			})
+		).toBe(false);
 		expect(view({ messages: second, ownName: null })).toBe(IDLE);
 	});
 	it("shows on a re-minted session when the server says it is waking", () => {
-		expect(isSessionTurn({ waking: true, messages: [user, reply1], ownName: null })).toBe(true);
+		expect(isSessionTurn({ waking: true, messages: [user, reply1], ownName: null })).toBe(
+			true
+		);
 	});
 });
 
@@ -92,7 +93,8 @@ describe("heading latch", () => {
 	it("an override (recovery, compaction) passes through untouched", () => {
 		const latch = createHeadingLatch();
 		latch.apply("t", mk({ steps: [{ text: "Step", slot: null }] }), { idle: IDLE });
-		const over = () => liveBox({ idleText: IDLE, override: { text: "Reorganising this chat" } });
+		const over = () =>
+			liveBox({ idleText: IDLE, override: { text: "Reorganising this chat" } });
 		const v = latch.apply("t", over, { idle: IDLE, overridden: true });
 		expect(head(v)).toBe("Reorganising this chat");
 	});
@@ -136,7 +138,10 @@ describe("loader word (C-20)", () => {
 		expect(loaderWord({ view: idleView, tick: 3 })).toBe(IDLE_WORDS[1]);
 	});
 	it("says the tool label, without its ellipsis, while a tool runs", () => {
-		const view = { mode: "live", rows: [{ text: "Checking Sales Invoices…", state: "current" }] };
+		const view = {
+			mode: "live",
+			rows: [{ text: "Checking Sales Invoices…", state: "current" }],
+		};
 		expect(loaderWord({ view, toolPhrase: "Checking Sales Invoices…", tick: 7 })).toBe(
 			"Checking Sales Invoices"
 		);
@@ -146,7 +151,10 @@ describe("loader word (C-20)", () => {
 		expect(loaderWord({ view: stale, toolPhrase: "", tick: 0 })).toBe(IDLE_WORDS[0]);
 	});
 	it("keeps Preparing your session as its own word", () => {
-		const view = { mode: "live", rows: [{ text: "Preparing your session", state: "current" }] };
+		const view = {
+			mode: "live",
+			rows: [{ text: "Preparing your session", state: "current" }],
+		};
 		expect(loaderWord({ view, tick: 4 })).toBe("Preparing your session");
 	});
 	// Break: stopped or failed rows stay stuck on the loader and hide their text.

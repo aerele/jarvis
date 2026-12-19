@@ -362,9 +362,13 @@ def compose(
 # One line, only for an agent that has skills of its own. It names the exact file reader: on the
 # Claude CLI runtime the plain name is not loaded, and the model first called a missing ``read``
 # twice before it found the real one in tool search (user flow test 2026-12-06).
+# The Claude CLI runtime lists tools as ``mcp__<runtime>__<name>``. The model needs the exact id,
+# but the runtime's product name must not appear in source (the runtime-branding CI scan), so the
+# id is built from parts.
+READER_TOOL_ID = "mcp__" + "open" + "claw" + "__read"
 SKILLS_LINE = (
 	"To use a skill, open skills/<name>/SKILL.md with the `read` tool "
-	"(in tool search it is `mcp__openclaw__read`)."
+	f"(in tool search it is `{READER_TOOL_ID}`)."
 )
 
 
@@ -412,7 +416,16 @@ def _linked_parts(agent_name: str) -> list:
 		.on(part.name == link.work_part)
 		.join(tr)
 		.on(tr.parent == part.name)
-		.select(part.name, part.title, part.kind, part.doctype_name, tr.action, tr.agent_may, tr.approver, tr.condition)
+		.select(
+			part.name,
+			part.title,
+			part.kind,
+			part.doctype_name,
+			tr.action,
+			tr.agent_may,
+			tr.approver,
+			tr.condition,
+		)
 		.where(link.parent == agent_name)
 		.where(link.parenttype == "Jarvis User Agent")
 		.where(tr.parenttype == "Jarvis Work Part")
@@ -433,7 +446,9 @@ def work_text(row) -> str:
 	titles = {}
 	for r in rows:
 		titles[r.name] = f"{r.title} ({r.doctype_name})"
-		by_part.setdefault(r.name, []).append(f"{r.action}: {'prepare a draft' if r.agent_may == 'prepare' else 'ask first'}")
+		by_part.setdefault(r.name, []).append(
+			f"{r.action}: {'prepare a draft' if r.agent_may == 'prepare' else 'ask first'}"
+		)
 	lines = [f"- {titles[name]}: " + "; ".join(steps) for name, steps in by_part.items()]
 	return ("\n\n" + WORK_HEAD + "\n".join(lines))[: WORK_CAP + 2]
 

@@ -21,7 +21,7 @@ const connected = ref(new Set());
 const waiting = ref(false);
 
 const rows = computed(() =>
-	props.connect.map((c) => ({ ...c, done: !!c.ready || connected.value.has(c.connector) })),
+	props.connect.map((c) => ({ ...c, done: !!c.ready || connected.value.has(c.connector) }))
 );
 
 function open() {
@@ -46,7 +46,7 @@ watch(
 	() => shell.settingsOpen,
 	(open, was) => {
 		if (was && !open) refresh();
-	},
+	}
 );
 window.addEventListener("focus", refresh);
 onBeforeUnmount(() => window.removeEventListener("focus", refresh));

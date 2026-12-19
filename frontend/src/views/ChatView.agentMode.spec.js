@@ -88,7 +88,10 @@ describe("ChatView agent mode", () => {
 	it("hides Share chat in agent mode", () => {
 		const at = source.indexOf("const canShareChat = computed");
 		expect(source.slice(at, at + 120)).toMatch(/\(\) =>\s+!agentMode\.value/);
-		const menu = source.slice(at, source.indexOf("\n});", source.indexOf("const moreMenuOptions = computed")));
+		const menu = source.slice(
+			at,
+			source.indexOf("\n});", source.indexOf("const moreMenuOptions = computed"))
+		);
 		expect(menu).toMatch(/label: __\("Share…"\),[\s\S]*?condition: \(\) => canShare/);
 	});
 

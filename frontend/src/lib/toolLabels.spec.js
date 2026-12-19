@@ -129,9 +129,9 @@ describe("the working line", () => {
 		expect(workingLine("jarvis__create_doc", { args: { doctype: "Sales Order" } })).toBe(
 			"Drafting a Sales Order\u2026"
 		);
-		expect(workingLine("jarvis__create_doc", { args: { values: { doctype: "Quotation" } } })).toBe(
-			"Drafting a Quotation\u2026"
-		);
+		expect(
+			workingLine("jarvis__create_doc", { args: { values: { doctype: "Quotation" } } })
+		).toBe("Drafting a Quotation\u2026");
 	});
 
 	it("the arguments win over the title", () => {
@@ -144,7 +144,9 @@ describe("the working line", () => {
 
 	it("falls back to the title of the call, with or without the prefix", () => {
 		const title = "jarvis__get_list Sales Invoice";
-		expect(workingLine("jarvis__get_list", { title })).toBe("Fetching Sales Invoice records\u2026");
+		expect(workingLine("jarvis__get_list", { title })).toBe(
+			"Fetching Sales Invoice records\u2026"
+		);
 		expect(workingLine("get_list", { title: "get_list Sales Invoice" })).toBe(
 			"Fetching Sales Invoice records\u2026"
 		);
@@ -152,8 +154,12 @@ describe("the working line", () => {
 
 	it("never leaves a hole: no record type reads the plain label", () => {
 		expect(workingLine("jarvis__get_list")).toBe("Looking up records\u2026");
-		expect(workingLine("jarvis__create_doc", { title: "create_doc" })).toBe("Drafting a record\u2026");
-		expect(workingLine("jarvis__get_list", { args: { doctype: "" } })).toBe("Looking up records\u2026");
+		expect(workingLine("jarvis__create_doc", { title: "create_doc" })).toBe(
+			"Drafting a record\u2026"
+		);
+		expect(workingLine("jarvis__get_list", { args: { doctype: "" } })).toBe(
+			"Looking up records\u2026"
+		);
 	});
 
 	it("a value that is data, not a record type, is not shown", () => {
@@ -187,9 +193,9 @@ describe("the working line", () => {
 	});
 
 	it("a report tool names the report", () => {
-		expect(workingLine("jarvis__run_report", { args: { report_name: "Sales Register" } })).toBe(
-			"Running the Sales Register report\u2026"
-		);
+		expect(
+			workingLine("jarvis__run_report", { args: { report_name: "Sales Register" } })
+		).toBe("Running the Sales Register report\u2026");
 		expect(workingLine("jarvis__run_report", { args: { doctype: "Sales Invoice" } })).toBe(
 			"Running the report\u2026"
 		);

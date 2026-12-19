@@ -59,7 +59,13 @@ function press(button) {
 				<h3 class="dc-title">{{ view.title }}</h3>
 				<Badge v-if="view.badge" theme="gray" variant="subtle" :label="view.badge" />
 				<!-- A DocType made on this site. -->
-				<Badge v-if="view.custom" data-custom theme="gray" variant="outline" label="Custom" />
+				<Badge
+					v-if="view.custom"
+					data-custom
+					theme="gray"
+					variant="outline"
+					label="Custom"
+				/>
 				<Badge v-if="view.tag" theme="gray" variant="outline" :label="view.tag" />
 				<!-- A card in a stack: the number a typed "confirm N" selects it by. -->
 				<Badge
@@ -90,107 +96,50 @@ function press(button) {
 					</div>
 				</dl>
 
-			<ul v-if="view.diff.length" class="dc-diff" aria-label="Changes">
-				<li v-for="(d, i) in view.diff" :key="'d' + i">
-					<span class="dc-diff-label">{{ d.label }}</span>
-					<span v-if="d.rowChanges" class="dc-changes-summary">{{
-						d.rowChanges.summary
-					}}</span>
-					<div v-else-if="d.multiline && (d.old || d.new)" class="dc-lines">
-						<p v-if="d.old" class="dc-block dc-block-old">
-							<span class="dc-block-label">Was</span>{{ d.old }}
-						</p>
-						<p v-if="d.new" class="dc-block">
-							<span class="dc-block-label">Now</span>{{ d.new }}
-						</p>
-					</div>
-					<template v-else>
-						<span class="dc-old">{{ d.old }}</span>
-						<span class="dc-arrow" aria-hidden="true">&rarr;</span>
-						<span class="dc-new">{{ d.new }}</span>
-					</template>
-					<p v-if="d.verifyNote" class="dc-line dc-warning" role="note">
-						{{ d.verifyNote }}
-					</p>
-					<p v-if="d.rowChanges && d.rowChanges.reordered" class="dc-more dc-line">
-						The rows are saved in the order shown.
-					</p>
-					<div v-if="d.rowChanges" class="dc-table dc-diff-table dc-changes">
-						<div
-							class="dc-scroll"
-							:class="{ 'dc-tall': d.rowChanges.rows.length > 12 }"
-							:role="d.rowChanges.rows.length > 12 ? 'region' : undefined"
-							:tabindex="d.rowChanges.rows.length > 12 ? 0 : undefined"
-							:aria-label="
-								d.rowChanges.rows.length > 12
-									? 'Rows this update changes'
-									: undefined
-							"
-						>
-							<table>
-								<thead>
-									<tr>
-										<th scope="col" class="dc-status-col">Status</th>
-										<th
-											v-for="(c, ci) in d.rowChanges.columns"
-											:key="'rc' + ci"
-											scope="col"
-										>
-											{{ c }}
-										</th>
-									</tr>
-								</thead>
-								<tbody>
-									<template
-										v-for="(r, ri) in d.rowChanges.rows"
-										:key="'rr' + ri"
-									>
-										<tr
-											:class="[
-												'dc-row-' + r.status,
-												{ 'dc-has-note': r.note },
-											]"
-										>
-											<td class="dc-status-col">
-												<span v-if="r.statusLabel" class="dc-status">{{
-													r.statusLabel
-												}}</span>
-												<span v-else class="dc-unchanged">{{
-													d.rowChanges.keptLabel
-												}}</span>
-											</td>
-											<td v-for="(c, ci) in r.cells" :key="'rd' + ci">
-												<template v-if="c.was">
-													<s class="dc-was"
-														><span class="dc-sr">was </span
-														>{{ c.was }}</s
-													>
-													<span class="dc-now"
-														><span class="dc-sr">now </span
-														>{{ c.text }}</span
-													>
-												</template>
-												<template v-else>{{ c.text }}</template>
-											</td>
-										</tr>
-										<tr v-if="r.note" class="dc-note-row">
-											<td :colspan="d.rowChanges.columns.length + 1">
-												{{ r.note }}
-											</td>
-										</tr>
-									</template>
-								</tbody>
-							</table>
+				<ul v-if="view.diff.length" class="dc-diff" aria-label="Changes">
+					<li v-for="(d, i) in view.diff" :key="'d' + i">
+						<span class="dc-diff-label">{{ d.label }}</span>
+						<span v-if="d.rowChanges" class="dc-changes-summary">{{
+							d.rowChanges.summary
+						}}</span>
+						<div v-else-if="d.multiline && (d.old || d.new)" class="dc-lines">
+							<p v-if="d.old" class="dc-block dc-block-old">
+								<span class="dc-block-label">Was</span>{{ d.old }}
+							</p>
+							<p v-if="d.new" class="dc-block">
+								<span class="dc-block-label">Now</span>{{ d.new }}
+							</p>
 						</div>
-						<div v-if="d.rowChanges.removed.length" class="dc-removed">
-							<h4 class="dc-removed-title">Will be removed</h4>
-							<div class="dc-scroll">
+						<template v-else>
+							<span class="dc-old">{{ d.old }}</span>
+							<span class="dc-arrow" aria-hidden="true">&rarr;</span>
+							<span class="dc-new">{{ d.new }}</span>
+						</template>
+						<p v-if="d.verifyNote" class="dc-line dc-warning" role="note">
+							{{ d.verifyNote }}
+						</p>
+						<p v-if="d.rowChanges && d.rowChanges.reordered" class="dc-more dc-line">
+							The rows are saved in the order shown.
+						</p>
+						<div v-if="d.rowChanges" class="dc-table dc-diff-table dc-changes">
+							<div
+								class="dc-scroll"
+								:class="{ 'dc-tall': d.rowChanges.rows.length > 12 }"
+								:role="d.rowChanges.rows.length > 12 ? 'region' : undefined"
+								:tabindex="d.rowChanges.rows.length > 12 ? 0 : undefined"
+								:aria-label="
+									d.rowChanges.rows.length > 12
+										? 'Rows this update changes'
+										: undefined
+								"
+							>
 								<table>
 									<thead>
 										<tr>
+											<th scope="col" class="dc-status-col">Status</th>
 											<th
 												v-for="(c, ci) in d.rowChanges.columns"
-												:key="'xc' + ci"
+												:key="'rc' + ci"
 												scope="col"
 											>
 												{{ c }}
@@ -198,103 +147,162 @@ function press(button) {
 										</tr>
 									</thead>
 									<tbody>
-										<tr
-											v-for="(r, ri) in d.rowChanges.removed"
-											:key="'xr' + ri"
+										<template
+											v-for="(r, ri) in d.rowChanges.rows"
+											:key="'rr' + ri"
 										>
-											<td v-for="(c, ci) in r.cells" :key="'xd' + ci">
+											<tr
+												:class="[
+													'dc-row-' + r.status,
+													{ 'dc-has-note': r.note },
+												]"
+											>
+												<td class="dc-status-col">
+													<span v-if="r.statusLabel" class="dc-status">{{
+														r.statusLabel
+													}}</span>
+													<span v-else class="dc-unchanged">{{
+														d.rowChanges.keptLabel
+													}}</span>
+												</td>
+												<td v-for="(c, ci) in r.cells" :key="'rd' + ci">
+													<template v-if="c.was">
+														<s class="dc-was"
+															><span class="dc-sr">was </span
+															>{{ c.was }}</s
+														>
+														<span class="dc-now"
+															><span class="dc-sr">now </span
+															>{{ c.text }}</span
+														>
+													</template>
+													<template v-else>{{ c.text }}</template>
+												</td>
+											</tr>
+											<tr v-if="r.note" class="dc-note-row">
+												<td :colspan="d.rowChanges.columns.length + 1">
+													{{ r.note }}
+												</td>
+											</tr>
+										</template>
+									</tbody>
+								</table>
+							</div>
+							<div v-if="d.rowChanges.removed.length" class="dc-removed">
+								<h4 class="dc-removed-title">Will be removed</h4>
+								<div class="dc-scroll">
+									<table>
+										<thead>
+											<tr>
+												<th
+													v-for="(c, ci) in d.rowChanges.columns"
+													:key="'xc' + ci"
+													scope="col"
+												>
+													{{ c }}
+												</th>
+											</tr>
+										</thead>
+										<tbody>
+											<tr
+												v-for="(r, ri) in d.rowChanges.removed"
+												:key="'xr' + ri"
+											>
+												<td v-for="(c, ci) in r.cells" :key="'xd' + ci">
+													{{ c }}
+												</td>
+											</tr>
+										</tbody>
+									</table>
+								</div>
+							</div>
+							<p v-if="d.rowChanges.more" class="dc-more">{{ d.rowChanges.more }}</p>
+							<p v-if="d.rowChanges.notShown" class="dc-more">
+								{{ d.rowChanges.notShown }}
+							</p>
+						</div>
+						<div v-if="d.table" class="dc-table dc-diff-table">
+							<div class="dc-scroll">
+								<table>
+									<caption v-if="d.table.label">
+										{{
+											d.table.label
+										}}
+									</caption>
+									<thead v-if="d.table.columns.length">
+										<tr>
+											<th
+												v-for="(c, ci) in d.table.columns"
+												:key="'dc' + ci"
+												scope="col"
+											>
 												{{ c }}
-											</td>
+											</th>
+										</tr>
+									</thead>
+									<tbody>
+										<tr v-for="(r, ri) in d.table.rows" :key="'dr' + ri">
+											<td v-for="(c, ci) in r" :key="'dd' + ci">{{ c }}</td>
 										</tr>
 									</tbody>
 								</table>
 							</div>
+							<p v-if="notes(d.table)" class="dc-more">{{ notes(d.table) }}</p>
 						</div>
-						<p v-if="d.rowChanges.more" class="dc-more">{{ d.rowChanges.more }}</p>
-						<p v-if="d.rowChanges.notShown" class="dc-more">
-							{{ d.rowChanges.notShown }}
-						</p>
-					</div>
-					<div v-if="d.table" class="dc-table dc-diff-table">
-						<div class="dc-scroll">
-							<table>
-								<caption v-if="d.table.label">
-									{{
-										d.table.label
-									}}
-								</caption>
-								<thead v-if="d.table.columns.length">
-									<tr>
-										<th
-											v-for="(c, ci) in d.table.columns"
-											:key="'dc' + ci"
-											scope="col"
-										>
-											{{ c }}
-										</th>
-									</tr>
-								</thead>
-								<tbody>
-									<tr v-for="(r, ri) in d.table.rows" :key="'dr' + ri">
-										<td v-for="(c, ci) in r" :key="'dd' + ci">{{ c }}</td>
-									</tr>
-								</tbody>
-							</table>
-						</div>
-						<p v-if="notes(d.table)" class="dc-more">{{ notes(d.table) }}</p>
-					</div>
-				</li>
-			</ul>
+					</li>
+				</ul>
 
-			<div v-for="(t, ti) in view.tables" :key="'t' + ti" class="dc-table">
-				<div class="dc-scroll">
-					<table>
-						<caption v-if="t.label">
-							{{
-								t.label
-							}}
-						</caption>
-						<thead v-if="t.columns.length">
-							<tr>
-								<th
-									v-for="(c, ci) in t.columns"
-									:key="'c' + ci"
-									scope="col"
-									:class="{ 'dc-right': t.numeric[ci] }"
-								>
-									{{ c }}
-								</th>
-							</tr>
-						</thead>
-						<tbody>
-							<tr v-for="(r, ri) in t.rows" :key="'tr' + ri">
-								<td
-									v-for="(c, ci) in r"
-									:key="'td' + ci"
-									:class="{ 'dc-right': t.numeric[ci] }"
-								>
-									{{ c }}
-								</td>
-							</tr>
-						</tbody>
-					</table>
-				</div>
-				<p v-if="notes(t) && !t.showAll" class="dc-more">{{ notes(t) }}</p>
-				<!-- More rows than the card draws: "Show all 10 items" opens Review; the total is the
+				<div v-for="(t, ti) in view.tables" :key="'t' + ti" class="dc-table">
+					<div class="dc-scroll">
+						<table>
+							<caption v-if="t.label">
+								{{
+									t.label
+								}}
+							</caption>
+							<thead v-if="t.columns.length">
+								<tr>
+									<th
+										v-for="(c, ci) in t.columns"
+										:key="'c' + ci"
+										scope="col"
+										:class="{ 'dc-right': t.numeric[ci] }"
+									>
+										{{ c }}
+									</th>
+								</tr>
+							</thead>
+							<tbody>
+								<tr v-for="(r, ri) in t.rows" :key="'tr' + ri">
+									<td
+										v-for="(c, ci) in r"
+										:key="'td' + ci"
+										:class="{ 'dc-right': t.numeric[ci] }"
+									>
+										{{ c }}
+									</td>
+								</tr>
+							</tbody>
+						</table>
+					</div>
+					<p v-if="notes(t) && !t.showAll" class="dc-more">{{ notes(t) }}</p>
+					<!-- More rows than the card draws: "Show all 10 items" opens Review; the total is the
 				     server's number, never added up here. -->
-				<div v-if="t.showAll" class="dc-showall">
-					<Button
-						variant="ghost"
-						size="sm"
-						:label="t.showAll"
-						@click="emit('review')"
-					/>
-					<span v-if="view.total" class="dc-total">{{ view.total }}</span>
+					<div v-if="t.showAll" class="dc-showall">
+						<Button
+							variant="ghost"
+							size="sm"
+							:label="t.showAll"
+							@click="emit('review')"
+						/>
+						<span v-if="view.total" class="dc-total">{{ view.total }}</span>
+					</div>
 				</div>
-			</div>
 
-			<p v-if="view.ignoredNote" class="dc-note">{{ view.ignoredNote }}</p>
-			<p v-if="view.warning" class="dc-note dc-warning" role="note">{{ view.warning }}</p>
+				<p v-if="view.ignoredNote" class="dc-note">{{ view.ignoredNote }}</p>
+				<p v-if="view.warning" class="dc-note dc-warning" role="note">
+					{{ view.warning }}
+				</p>
 			</div>
 		</template>
 
@@ -316,7 +324,9 @@ function press(button) {
 		     region is always in the DOM; only its text changes, so it is announced. -->
 		<p v-if="!view.useLegacyCard" class="dc-foot">
 			<span aria-live="polite">{{ view.footer }}</span>
-			<template v-if="!view.footer && !view.buttons.length">{{ view.hint || "\u00a0" }}</template>
+			<template v-if="!view.footer && !view.buttons.length">{{
+				view.hint || "\u00a0"
+			}}</template>
 		</p>
 	</section>
 </template>

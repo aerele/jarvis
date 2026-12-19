@@ -44,14 +44,20 @@ describe("agent warm-up parts", () => {
 	});
 
 	it("names only the kinds it has in the sentence", () => {
-		expect(warmKinds(warmParts(agent))).toBe("stacks, connectors, routines, computer and memory");
-		expect(warmKinds(warmParts({ apps: [{ label: "Gmail" }], computer: true }))).toBe("connectors and computer");
+		expect(warmKinds(warmParts(agent))).toBe(
+			"stacks, connectors, routines, computer and memory"
+		);
+		expect(warmKinds(warmParts({ apps: [{ label: "Gmail" }], computer: true }))).toBe(
+			"connectors and computer"
+		);
 		const copy = warmCopy({ name: "Ledger", parts: warmParts({ computer: true }) });
 		expect(copy).toEqual({ title: "Waking up Ledger", sub: "Loading its computer" });
 	});
 
 	it("says ready with the job line, or a generic line without one", () => {
-		expect(warmCopy({ name: "Ledger", parts: [], job: "Logs receipts.", complete: true })).toEqual({
+		expect(
+			warmCopy({ name: "Ledger", parts: [], job: "Logs receipts.", complete: true })
+		).toEqual({
 			title: "Ledger is ready",
 			sub: "Logs receipts.",
 		});
@@ -72,14 +78,22 @@ describe("warmStages", () => {
 			"Loading it:todo",
 			"Getting ready:todo",
 		]);
-		expect(names(warmStages({ pushed: true, syncing: true, done: false }))[1]).toBe("Sent to your Jarvis:done");
-		expect(names(warmStages({ pushed: true, syncing: true, done: false }))[2]).toBe("Loading it:active");
+		expect(names(warmStages({ pushed: true, syncing: true, done: false }))[1]).toBe(
+			"Sent to your Jarvis:done"
+		);
+		expect(names(warmStages({ pushed: true, syncing: true, done: false }))[2]).toBe(
+			"Loading it:active"
+		);
 		expect(names(warmStages({ pushed: true, syncing: false, done: false }))).toEqual([
 			"Saved:done",
 			"Sent to your Jarvis:done",
 			"Loading it:done",
 			"Getting ready:active",
 		]);
-		expect(warmStages({ pushed: true, syncing: false, done: true }).every((x) => x.state === "done")).toBe(true);
+		expect(
+			warmStages({ pushed: true, syncing: false, done: true }).every(
+				(x) => x.state === "done"
+			)
+		).toBe(true);
 	});
 });

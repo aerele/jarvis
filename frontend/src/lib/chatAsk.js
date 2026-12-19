@@ -108,7 +108,8 @@ export function parseAsk(content) {
 				// number is a typed answer; a choice is a pick (chat_asks.parse_ask agrees).
 				const optionList = Array.isArray(q.options) ? q.options : q.choices;
 				if (["number", "int", "float", "currency"].includes(type)) type = "text";
-				if (type === "choice") type = Array.isArray(optionList) && optionList.length ? "single" : "text";
+				if (type === "choice")
+					type = Array.isArray(optionList) && optionList.length ? "single" : "text";
 				if (!["single", "multi", "yesno", ...ASK_FIELD_TYPES].includes(type))
 					type = "single";
 				// A Select field's choice list can be long; only the button types stay at 8.

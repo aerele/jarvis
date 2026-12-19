@@ -51,7 +51,11 @@ def run() -> dict:
 	for stack_id in _pinned_aerele():
 		stack = available.get(stack_id)
 		if stack is None:
-			_note(stack_id, f"refused:{refused[stack_id][0]}" if stack_id in refused else "absent", refused.get(stack_id))
+			_note(
+				stack_id,
+				f"refused:{refused[stack_id][0]}" if stack_id in refused else "absent",
+				refused.get(stack_id),
+			)
 			continue
 		count = _move(stack_id, stack)
 		if count:

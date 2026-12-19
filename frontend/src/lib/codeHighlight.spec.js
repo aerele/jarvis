@@ -19,7 +19,7 @@ describe("highlightLines", () => {
 	});
 
 	it("colours keyword, string, comment and the name after def", () => {
-		const [line] = highlightLines('def total(x):  # sum', "python");
+		const [line] = highlightLines("def total(x):  # sum", "python");
 		expect(line).toContain('<span class="jv-tk-kw">def</span>');
 		expect(line).toContain('<span class="jv-tk-fn">total</span>');
 		expect(line).toContain('<span class="jv-tk-com"># sum</span>');

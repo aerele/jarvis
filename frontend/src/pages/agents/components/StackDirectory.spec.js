@@ -33,7 +33,13 @@ const CARDS = [
 		unavailable: "This site does not have the app hrms.",
 		apps: ["hrms"],
 	}),
-	card({ name: "STK-9", stack_name: "Our month end", aerele: false, category: null, skill_count: 1 }),
+	card({
+		name: "STK-9",
+		stack_name: "Our month end",
+		aerele: false,
+		category: null,
+		skill_count: 1,
+	}),
 ];
 const agent = { name: "UA-1", agent_name: "Ana", is_owner: true };
 const pin = (stack) => ({ stack, stack_name: stack, version: "1.0.0" });
@@ -100,7 +106,9 @@ describe("StackDirectory", () => {
 		await flushPromises();
 		expect(api.getStack).toHaveBeenCalledWith("aerele.sales");
 		const d = w.find("[data-stack-detail]");
-		expect(d.find("[data-detail-skills]").text()).toContain("open-quotations: List open quotes.");
+		expect(d.find("[data-detail-skills]").text()).toContain(
+			"open-quotations: List open quotes."
+		);
 		expect(d.find("[data-detail-skills]").text()).not.toContain("More text");
 		expect(d.find("[data-detail-routines]").text()).toContain("Quote follow-up");
 		expect(d.find("[data-detail-rules]").text()).toContain("Never promise a price.");

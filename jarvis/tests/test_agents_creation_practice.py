@@ -9,8 +9,8 @@ import frappe
 
 from jarvis.agents import api_agents, api_routines, door, runner, triggers
 from jarvis.agents.creation import api, create, practice
-from jarvis.agents.creation import plan as plan_mod
 from jarvis.agents.creation import engine as engine_mod
+from jarvis.agents.creation import plan as plan_mod
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_creation_engine import CreationCase, _make_part, _make_setup
 
@@ -37,7 +37,9 @@ class PracticeCase(CreationCase):
 			return create.create(setup.name)["agent"]
 
 	def routines(self, agent: str) -> list[str]:
-		return [r["routine"] for r in json.loads(frappe.db.get_value(DOCTYPE, agent, "practice_json"))["routines"]]
+		return [
+			r["routine"] for r in json.loads(frappe.db.get_value(DOCTYPE, agent, "practice_json"))["routines"]
+		]
 
 	def chat_refusal(self, agent: str):
 		try:
@@ -76,7 +78,10 @@ class TestChatLock(PracticeCase):
 		agent = self.made_agent()
 		with _as(OWNER):
 			practice.start(agent)
-			with patch.object(practice, "_run_status", return_value="failed"), self.assertRaises(frappe.ValidationError):
+			with (
+				patch.object(practice, "_run_status", return_value="failed"),
+				self.assertRaises(frappe.ValidationError),
+			):
 				practice.mark(agent, self.routines(agent)[0], "right")
 
 
@@ -151,7 +156,9 @@ class TestCardOnlyCountsRoutinesThatAreOn(PracticeCase):
 			report = practice.turn_off(agent, second)
 		made = report["made_with"]
 		self.assertEqual([r["routine"] for r in made["routines"]], [first])
-		self.assertEqual(made["left_out"], [next(r["title"] for r in report["routines"] if r["routine"] == second)])
+		self.assertEqual(
+			made["left_out"], [next(r["title"] for r in report["routines"] if r["routine"] == second)]
+		)
 		self.assertEqual(report["routines_on"], 1)
 		label = plan_mod.WHEN[plan_mod.DEFAULT_WHEN][0]
 		self.assertEqual({r["when_words"] for r in report["routines"]}, {label})
@@ -308,13 +315,22 @@ class TestReportShowsWhatItWouldSend(PracticeCase):
 		dto = {
 			"steps": [{"step_no": n, "status": "ok"} for n in (1, 2, 3)],
 			# longer than a label's cap: the person must see the whole mail before marking it right
-			"test": {"changes": [{"to": "a@b.com", "subject": "Overdue", "body": "Please pay <b>SINV-1</b>." + " Thank you." * 60}]},
+			"test": {
+				"changes": [
+					{
+						"to": "a@b.com",
+						"subject": "Overdue",
+						"body": "Please pay <b>SINV-1</b>." + " Thank you." * 60,
+					}
+				]
+			},
 		}
 		with _as(OWNER), patch("jarvis.agents.api_routines.run_dto", return_value=dto):
 			practice.start(agent)
 			item = practice.report(agent)["routines"][0]
 		self.assertEqual(
-			item["would_send"], {"to": "a@b.com", "subject": "Overdue", "body": "Please pay SINV-1." + " Thank you." * 60}
+			item["would_send"],
+			{"to": "a@b.com", "subject": "Overdue", "body": "Please pay SINV-1." + " Thank you." * 60},
 		)
 		self.assertEqual(item["steps"][-1]["state"], "stopped")
 		self.assertEqual(item["steps"][-1]["note"], "stopped before send")
@@ -322,7 +338,10 @@ class TestReportShowsWhatItWouldSend(PracticeCase):
 
 	def test_a_routine_with_no_planned_write_has_no_mail_to_show(self):
 		agent, _routine = self.reminder_agent()
-		with _as(OWNER), patch("jarvis.agents.api_routines.run_dto", return_value={"steps": [], "test": {"changes": []}}):
+		with (
+			_as(OWNER),
+			patch("jarvis.agents.api_routines.run_dto", return_value={"steps": [], "test": {"changes": []}}),
+		):
 			practice.start(agent)
 			self.assertIsNone(practice.report(agent)["routines"][0]["would_send"])
 
@@ -333,8 +352,9 @@ class TestFailedPracticeSaysWhy(PracticeCase):
 		reason = "The model did not answer for any of the 1 items. Try the run again later."
 		with _as(OWNER):
 			practice.start(agent)
-			with patch.object(practice, "_run_status", return_value="failed"), patch.object(
-				practice, "_run_error", return_value=reason
+			with (
+				patch.object(practice, "_run_status", return_value="failed"),
+				patch.object(practice, "_run_error", return_value=reason),
 			):
 				row = practice.report(agent)["routines"][0]
 			ok = practice.report(agent)["routines"][0]
@@ -375,7 +395,9 @@ class TestOffRowsAndLiveAddTo(PracticeCase):
 		for target in ("jarvis.connectors.broker.is_safe_read", "jarvis.connectors.broker.has_passed_test"):
 			self._start(patch(target, return_value=True))
 		self._start(patch("jarvis.connectors.policy.argument_error", return_value=None))
-		if not frappe.db.exists("Jarvis Connector", {"key": "gmail"}):  # an agent can only hold an app that exists
+		if not frappe.db.exists(
+			"Jarvis Connector", {"key": "gmail"}
+		):  # an agent can only hold an app that exists
 			frappe.get_doc(
 				{
 					"doctype": "Jarvis Connector",
@@ -384,7 +406,9 @@ class TestOffRowsAndLiveAddTo(PracticeCase):
 					"scope": "Shared",
 					"enabled": 1,
 					"base_url": "https://example.invalid/mcp",
-					"allowed_actions": [{"action": "search_threads", "allowed": 1, "read_only": 1, "destructive": 0}],
+					"allowed_actions": [
+						{"action": "search_threads", "allowed": 1, "read_only": 1, "destructive": 0}
+					],
 				}
 			).insert(ignore_permissions=True)
 
@@ -409,7 +433,10 @@ class TestOffRowsAndLiveAddTo(PracticeCase):
 		linked = {r.work_part: r.routine for r in frappe.get_doc(DOCTYPE, agent).work_parts}
 		self.assertEqual(len(linked), 2)
 		self.assertTrue(all(linked.values()))
-		items = {i["routine"]: i for i in json.loads(frappe.db.get_value(DOCTYPE, agent, "practice_json"))["routines"]}
+		items = {
+			i["routine"]: i
+			for i in json.loads(frappe.db.get_value(DOCTYPE, agent, "practice_json"))["routines"]
+		}
 		self.assertEqual(sorted(i["enabled"] for i in items.values()), [False, True])
 		for routine in linked.values():
 			self.assertEqual(frappe.db.get_value("Jarvis Routine", routine, "enabled"), 0)
@@ -457,9 +484,7 @@ class TestOffRowsAndLiveAddTo(PracticeCase):
 			self.assertEqual(frappe.db.get_value("Jarvis Routine", new, "enabled"), 0)
 			practice.mark(agent, new, "right")
 		self.assertEqual(frappe.db.get_value("Jarvis Routine", new, "enabled"), 1)
-		self.assertIsNone(
-			next(r for r in self._listed(agent) if r["name"] == new)["practice"]
-		)
+		self.assertIsNone(next(r for r in self._listed(agent) if r["name"] == new)["practice"])
 
 	def _listed(self, agent):
 		with _as(OWNER):
@@ -480,11 +505,17 @@ class TestDraftToggle(PracticeCase):
 			self.assertFalse(practice.report(agent)["chat_open"])
 			self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "needs_practice"), 1)
 			# the routine would be due, but the scheduler only starts routines that are switched on
-			frappe.db.set_value("Jarvis Routine", routine, {"trigger_type": "schedule", "cron": "* * * * *", "next_run_at": "2000-01-01 00:00:00"})
+			frappe.db.set_value(
+				"Jarvis Routine",
+				routine,
+				{"trigger_type": "schedule", "cron": "* * * * *", "next_run_at": "2000-01-01 00:00:00"},
+			)
 			runner.start.reset_mock()
 			triggers.run_due_routines()
 			runner.start.assert_not_called()
-			self.assertEqual(api_routines.set_routine_enabled(routine, 0)["data"]["practice"], {"included": False})
+			self.assertEqual(
+				api_routines.set_routine_enabled(routine, 0)["data"]["practice"], {"included": False}
+			)
 			self.assertTrue(practice.report(agent)["chat_open"])
 
 	def test_another_person_cannot_switch_it(self):
@@ -506,7 +537,9 @@ class TestRealDryRun(CreationCase):
 		real = frappe.db.rollback
 		self._start(
 			patch.object(
-				frappe.db, "rollback", side_effect=lambda *a, **kw: real(*a, **kw) if a or kw.get("save_point") else None
+				frappe.db,
+				"rollback",
+				side_effect=lambda *a, **kw: real(*a, **kw) if a or kw.get("save_point") else None,
 			)
 		)
 
@@ -542,7 +575,12 @@ class TestRealDryRun(CreationCase):
 		must still show to, subject and body."""
 		agent = self.reminder_agent()
 		invoice = frappe.get_doc(
-			{"doctype": "Sales Invoice", "name": "SINV-PRACTICE-1", "customer": "Practice Customer", "docstatus": 1}
+			{
+				"doctype": "Sales Invoice",
+				"name": "SINV-PRACTICE-1",
+				"customer": "Practice Customer",
+				"docstatus": 1,
+			}
 		)
 		frappe.db.delete("Sales Invoice", {"name": invoice.name})  # a run may commit it past the rollback
 		self.addCleanup(frappe.db.delete, "Sales Invoice", {"name": invoice.name})
@@ -550,7 +588,12 @@ class TestRealDryRun(CreationCase):
 		frappe.db.set_value(
 			"Sales Invoice",
 			invoice.name,
-			{"status": "Overdue", "contact_email": "pay@example.com", "outstanding_amount": 50, "due_date": "2020-01-01"},
+			{
+				"status": "Overdue",
+				"contact_email": "pay@example.com",
+				"outstanding_amount": 50,
+				"due_date": "2020-01-01",
+			},
 			update_modified=False,
 		)
 
@@ -594,7 +637,9 @@ class TestDeleteCreationMadeAgent(PracticeCase):
 		agent = self.made_agent()
 		routines = self.routines(agent)
 		self.assertTrue(routines)
-		self.assertTrue(frappe.db.exists("Jarvis User Agent Work Part", {"parent": agent, "routine": routines[0]}))
+		self.assertTrue(
+			frappe.db.exists("Jarvis User Agent Work Part", {"parent": agent, "routine": routines[0]})
+		)
 		with _as(OWNER):
 			practice.start(agent)
 			api_agents.delete_agent(agent)
@@ -608,11 +653,16 @@ class TestModelOutsideThePool(PracticeCase):
 	def test_practice_names_the_model_and_makes_no_run_when_the_pool_does_not_offer_it(self):
 		agent = self.made_agent()
 		frappe.db.set_value(DOCTYPE, agent, "model_ref", "anthropic/claude-sonnet-5")
-		with patch("jarvis.triggers.llm_task_client.pool_model_refs", return_value=[{"provider": "openai", "model": "gpt"}]):
+		with patch(
+			"jarvis.triggers.llm_task_client.pool_model_refs",
+			return_value=[{"provider": "openai", "model": "gpt"}],
+		):
 			with _as(OWNER):
 				out = practice.start(agent)
 		self.assertEqual(out["status"], "error")
-		self.assertIn("uses anthropic/claude-sonnet-5, which routines cannot use on this site", out["error"]["message"])
+		self.assertIn(
+			"uses anthropic/claude-sonnet-5, which routines cannot use on this site", out["error"]["message"]
+		)
 		self.assertIn("Pick another model in the agent's settings", out["error"]["message"])
 		self.assertEqual(out["error"]["agent_settings"], agent)
 		runner.start.assert_not_called()

@@ -10,8 +10,10 @@ const CODE = /^[A-Z]{3}$/;
 // "76000" + "INR" -> "₹ 76,000.00" (Indian grouping for INR). No currency: grouped number only.
 // Anything that is not a plain number comes back as it was.
 export function money(value, currency) {
-	const raw = value === null || value === undefined ? "" : String(value).trim().replace(/,/g, "");
-	if (raw === "" || !Number.isFinite(Number(raw))) return value === null || value === undefined ? "" : String(value);
+	const raw =
+		value === null || value === undefined ? "" : String(value).trim().replace(/,/g, "");
+	if (raw === "" || !Number.isFinite(Number(raw)))
+		return value === null || value === undefined ? "" : String(value);
 	const fixed = Number(raw).toFixed(2);
 	if (!currency) {
 		return Number(fixed).toLocaleString("en-IN", {
@@ -26,7 +28,8 @@ export function money(value, currency) {
 // The currency of one money field: the code its own currency field holds on this record, else a
 // code written in `options`, else the record's `fallback` (the company's / the site's).
 export function currencyOf(field, values, fallback) {
-	const opt = field && (field.currency_field || (field.fieldtype === "Currency" ? field.options : ""));
+	const opt =
+		field && (field.currency_field || (field.fieldtype === "Currency" ? field.options : ""));
 	const held = opt && values ? String(values[opt] ?? "").trim() : "";
 	if (CODE.test(held)) return held;
 	if (CODE.test(String(opt || ""))) return opt;

@@ -17,7 +17,11 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("AgentChatLoader reduced motion", () => {
 	it("skips the fill and the chips, shows the awake face, and says ready only when done", async () => {
-		vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+		vi.stubGlobal("matchMedia", () => ({
+			matches: true,
+			addEventListener() {},
+			removeEventListener() {},
+		}));
 		const w = mount(AgentChatLoader, { props: { agent } });
 		await nextTick();
 		expect(w.find(".acl").classes()).toContain("is-awake");
@@ -31,7 +35,11 @@ describe("AgentChatLoader reduced motion", () => {
 	});
 
 	it("starts empty with the waking-up words when motion is allowed", () => {
-		vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+		vi.stubGlobal("matchMedia", () => ({
+			matches: false,
+			addEventListener() {},
+			removeEventListener() {},
+		}));
 		const w = mount(AgentChatLoader, { props: { agent } });
 		expect(w.find(".acl").classes()).not.toContain("is-complete");
 		expect(w.findAll(".acl-band.is-on")).toHaveLength(0);
@@ -46,7 +54,11 @@ describe("AgentChatLoader timing", () => {
 	afterEach(() => vi.useRealTimers());
 
 	it("lands every chip on its own timer: the glass is full before ready", async () => {
-		vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+		vi.stubGlobal("matchMedia", () => ({
+			matches: false,
+			addEventListener() {},
+			removeEventListener() {},
+		}));
 		const w = mount(AgentChatLoader, { props: { agent } });
 		await vi.advanceTimersByTimeAsync(6000);
 		expect(w.findAll(".acl-band.is-on")).toHaveLength(2);

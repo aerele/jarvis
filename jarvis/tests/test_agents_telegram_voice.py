@@ -17,7 +17,7 @@ from jarvis.agents import telegram_groups as tg
 from jarvis.chat import voice
 from jarvis.tests._user_agent_helpers import OWNER
 from jarvis.tests.test_agents_telegram_approve import SENDER
-from jarvis.tests.test_agents_telegram_files import _jpg, FilesCase
+from jarvis.tests.test_agents_telegram_files import FilesCase, _jpg
 from jarvis.tests.test_agents_telegram_groups import CHAT, GUEST
 
 
@@ -31,8 +31,13 @@ def _ogg(seconds: int = 5, extra: int = 2000) -> bytes:
 def _wav(seconds: int = 3) -> bytes:
 	rate = 16000 * 2
 	return (
-		b"RIFF" + struct.pack("<I", 36 + rate * seconds) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 16000, rate, 2, 16)
-		+ b"data" + struct.pack("<I", rate * seconds) + b"\x00" * (rate * seconds)
+		b"RIFF"
+		+ struct.pack("<I", 36 + rate * seconds)
+		+ b"WAVEfmt "
+		+ struct.pack("<IHHIIHH", 16, 1, 1, 16000, rate, 2, 16)
+		+ b"data"
+		+ struct.pack("<I", rate * seconds)
+		+ b"\x00" * (rate * seconds)
 	)
 
 
@@ -93,7 +98,16 @@ class TestVoicePrivate(VoiceCase):
 		self.voice_in()
 		row = self.audit()[0]
 		self.assertEqual(
-			(row.user, row.direction, row.status, row.kind, row.chat_kind, row.duration_s, row.file, row.file_name),
+			(
+				row.user,
+				row.direction,
+				row.status,
+				row.kind,
+				row.chat_kind,
+				row.duration_s,
+				row.file,
+				row.file_name,
+			),
 			(OWNER, "in", "allowed", "voice", "private", 5, "", ""),
 		)
 		self.assertEqual(row.size, len(_ogg()))
@@ -127,7 +141,9 @@ class TestVoicePrivate(VoiceCase):
 		self.assertEqual(self.heard, ['I heard: "<b>pay</b> & go"'])  # raw here; say() escapes for Telegram
 		from jarvis.agents import telegram_layouts
 
-		self.assertEqual(telegram_layouts.text(self.heard[0]).html, 'I heard: "&lt;b&gt;pay&lt;/b&gt; &amp; go"')
+		self.assertEqual(
+			telegram_layouts.text(self.heard[0]).html, 'I heard: "&lt;b&gt;pay&lt;/b&gt; &amp; go"'
+		)
 
 	def test_empty_or_too_short_transcript(self):
 		for text in ("", "   ", "<<NO_SPEECH>>".replace("<<NO_SPEECH>>", ""), ".", "a"):
@@ -153,9 +169,7 @@ class TestVoicePrivate(VoiceCase):
 		self.assertEqual(self.heard, [])
 
 	def test_too_long_by_the_container(self):
-		self.assertEqual(
-			self.voice_in(_ogg(121)), {"ok": False, "text": cf.VOICE_TOO_LONG.format(2)}
-		)
+		self.assertEqual(self.voice_in(_ogg(121)), {"ok": False, "text": cf.VOICE_TOO_LONG.format(2)})
 		self.assertTrue(self.voice_in(_ogg(120))["ok"])
 		self.assertEqual(self.audit()[0].reason, "too_long")
 
@@ -220,8 +234,13 @@ class TestVoicePrivate(VoiceCase):
 class TestVoiceGroups(VoiceCase):
 	def body(self, sender, text="<media:audio>", **over):
 		return {
-			"channel": "telegram", "account": self.account, "chat_id": CHAT,
-			"sender_id": sender, "message_id": 11, "text": text, **over,
+			"channel": "telegram",
+			"account": self.account,
+			"chat_id": CHAT,
+			"sender_id": sender,
+			"message_id": 11,
+			"text": text,
+			**over,
 		}
 
 	def run_group(self, sender=SENDER, **over):

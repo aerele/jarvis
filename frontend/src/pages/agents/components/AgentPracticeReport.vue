@@ -1,6 +1,9 @@
 <template>
 	<div class="flex flex-col gap-4" data-practice-report>
-		<div v-if="report.status === 'done' || report.status === 'error'" class="flex flex-col gap-1">
+		<div
+			v-if="report.status === 'done' || report.status === 'error'"
+			class="flex flex-col gap-1"
+		>
 			<h2 class="text-lg font-semibold text-ink-gray-9">Practice run</h2>
 			<p class="text-p-sm text-ink-gray-7">
 				On your real records. Nothing was saved or sent.
@@ -77,7 +80,13 @@
 						:data-state="s.state"
 					>
 						<FeatherIcon
-							:name="s.state === 'wrong' ? 'x' : s.state === 'stopped' ? 'minus-circle' : 'check'"
+							:name="
+								s.state === 'wrong'
+									? 'x'
+									: s.state === 'stopped'
+									? 'minus-circle'
+									: 'check'
+							"
 							class="mt-0.5 size-4 shrink-0"
 							:class="s.state === 'wrong' ? 'text-ink-red-4' : 'text-ink-gray-6'"
 						/>
@@ -91,45 +100,66 @@
 				</div>
 				<div v-if="r.compare?.length" data-compare>
 					<div class="mb-1.5 text-p-sm text-ink-gray-7">
-						Its record next to yours<template v-if="r.yours_ref">, {{ r.yours_ref }}</template>
+						Its record next to yours<template v-if="r.yours_ref"
+							>, {{ r.yours_ref }}</template
+						>
 					</div>
-					<table class="w-full overflow-hidden rounded-lg bg-surface-white text-p-sm">
-						<thead>
-							<tr class="text-left text-ink-gray-7">
-								<th class="px-2.5 py-1.5 font-normal"></th>
-								<th class="px-2.5 py-1.5 font-normal">Agent</th>
-								<th class="px-2.5 py-1.5 font-normal">Yours</th>
-							</tr>
-						</thead>
-						<tbody>
-							<tr
-								v-for="c in r.compare"
-								:key="c.label"
-								:data-differs="!!c.differs"
-								:class="c.differs ? 'bg-surface-amber-1' : ''"
-							>
-								<td class="px-2.5 py-1.5 text-ink-gray-7">{{ c.label }}</td>
-								<td class="px-2.5 py-1.5 text-ink-gray-9">{{ c.value }}</td>
-								<td class="px-2.5 py-1.5 text-ink-gray-9">
-									<span class="flex items-center gap-2">
-										{{ c.yours }}
-										<span v-if="c.differs" class="text-ink-amber-3" data-differs-word>differs</span>
-									</span>
-								</td>
-							</tr>
-						</tbody>
-					</table>
+					<div class="overflow-x-auto rounded-lg">
+						<table class="w-full bg-surface-white text-p-sm">
+							<thead>
+								<tr class="text-left text-ink-gray-7">
+									<th class="px-2.5 py-1.5 font-normal"></th>
+									<th class="px-2.5 py-1.5 font-normal">Agent</th>
+									<th class="px-2.5 py-1.5 font-normal">Yours</th>
+								</tr>
+							</thead>
+							<tbody>
+								<tr
+									v-for="c in r.compare"
+									:key="c.label"
+									:data-differs="!!c.differs"
+									:class="c.differs ? 'bg-surface-amber-1' : ''"
+								>
+									<td class="px-2.5 py-1.5 text-ink-gray-7">{{ c.label }}</td>
+									<td class="px-2.5 py-1.5 text-ink-gray-9">{{ c.value }}</td>
+									<td class="px-2.5 py-1.5 text-ink-gray-9">
+										<span class="flex items-center gap-2">
+											{{ c.yours }}
+											<span
+												v-if="c.differs"
+												class="text-ink-amber-3"
+												data-differs-word
+												>differs</span
+											>
+										</span>
+									</td>
+								</tr>
+							</tbody>
+						</table>
+					</div>
 				</div>
 			</div>
 
-			<p v-if="r.note && !r.would_send" data-outcome-note class="text-p-base text-ink-gray-8">
+			<p
+				v-if="r.note && !r.would_send"
+				data-outcome-note
+				class="text-p-base text-ink-gray-8"
+			>
 				{{ r.note }}
 			</p>
-			<p v-else-if="r.note && !r.compare?.length" data-outcome-note class="text-p-sm text-ink-gray-7">
+			<p
+				v-else-if="r.note && !r.compare?.length"
+				data-outcome-note
+				class="text-p-sm text-ink-gray-7"
+			>
 				{{ r.note }}
 			</p>
 
-			<div v-if="r.would_send" data-would-send class="rounded-lg bg-surface-white p-3 text-p-base">
+			<div
+				v-if="r.would_send"
+				data-would-send
+				class="rounded-lg bg-surface-white p-3 text-p-base"
+			>
 				<div class="text-p-sm text-ink-gray-7">
 					{{ wouldSendHead(r.would_send) }}
 				</div>
@@ -162,7 +192,9 @@
 			</div>
 
 			<div v-else class="flex flex-wrap items-center gap-2 border-t pt-3">
-				<span class="flex-1 text-p-base text-ink-gray-9">Is this how you would do it?</span>
+				<span class="flex-1 text-p-base text-ink-gray-9"
+					>Is this how you would do it?</span
+				>
 				<Button
 					data-mark-wrong
 					label="Wrong"

@@ -31,7 +31,12 @@
 					size="sm"
 					variant="solid"
 					data-act="action"
-					@click="emit(info.action === 'models' ? 'check-models' : 'reconnect', info.upstream)"
+					@click="
+						emit(
+							info.action === 'models' ? 'check-models' : 'reconnect',
+							info.upstream
+						)
+					"
 					>{{ info.actionLabel }}</Button
 				>
 				<Button

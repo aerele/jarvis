@@ -42,17 +42,29 @@
 			<FeatherIcon name="play-circle" class="size-4 shrink-0 text-ink-gray-6" />
 			<div class="min-w-0 flex-1">
 				<div class="text-base text-ink-gray-9">
-					{{ waiting.length === 1 ? "1 new routine needs" : `${waiting.length} new routines need` }}
+					{{
+						waiting.length === 1
+							? "1 new routine needs"
+							: `${waiting.length} new routines need`
+					}}
 					a practice run
 				</div>
 				<div class="text-p-sm text-ink-gray-7">
 					Run practice to switch {{ waiting.length === 1 ? "it" : "them" }} on.
 				</div>
 			</div>
-			<Button data-run-practice variant="solid" label="Run practice" @click="practiceOpen = true" />
+			<Button
+				data-run-practice
+				variant="solid"
+				label="Run practice"
+				@click="practiceOpen = true"
+			/>
 		</div>
 
-		<div v-if="loaded && !error && routines.length" class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
+		<div
+			v-if="loaded && !error && routines.length"
+			class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1"
+		>
 			<div v-for="r in shown" :key="r.name" class="flex items-center gap-3 px-4 py-3">
 				<FeatherIcon
 					v-if="failed(r)"
@@ -120,7 +132,12 @@
 			>
 				<span class="min-w-0 flex-1">
 					<span class="block text-base text-ink-gray-9">View runs</span>
-					<span v-if="lastRun" data-last-run class="block truncate text-p-sm text-ink-gray-7">{{ lastRun }}</span>
+					<span
+						v-if="lastRun"
+						data-last-run
+						class="block truncate text-p-sm text-ink-gray-7"
+						>{{ lastRun }}</span
+					>
 				</span>
 				<FeatherIcon name="chevron-right" class="size-3.5 shrink-0 text-ink-gray-4" />
 			</button>
@@ -133,7 +150,10 @@
 			@update:modelValue="(v) => !v && (deleting = null)"
 			@confirm="confirmDelete"
 		/>
-		<Dialog v-model="practiceOpen" :options="{ title: 'Practise the new routines', size: '3xl' }">
+		<Dialog
+			v-model="practiceOpen"
+			:options="{ title: 'Practise the new routines', size: '3xl' }"
+		>
 			<template #body-content>
 				<div class="h-[70vh] overflow-hidden rounded-lg border">
 					<AgentPractice

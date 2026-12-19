@@ -193,12 +193,18 @@ def turn_finished(conversation: str) -> None:
 	again, and the turn that follows ends it). Called by the turn's finalize; one indexed read
 	for a chat that is no run's."""
 	row = frappe.db.get_value(
-		AGENT, {"last_run_conversation": conversation, "last_run_status": STARTED}, ["name", "owner"], as_dict=True
+		AGENT,
+		{"last_run_conversation": conversation, "last_run_status": STARTED},
+		["name", "owner"],
+		as_dict=True,
 	)
 	if not row or waiting_card(conversation, row.owner, row.name):
 		return
 	frappe.db.set_value(
-		AGENT, row.name, {"last_run_status": DONE, "last_run_message": "", "last_run_error": ""}, update_modified=False
+		AGENT,
+		row.name,
+		{"last_run_status": DONE, "last_run_message": "", "last_run_error": ""},
+		update_modified=False,
 	)
 
 

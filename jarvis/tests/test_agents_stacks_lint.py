@@ -200,7 +200,9 @@ class TestL2Skills(unittest.TestCase):
 
 	def test_slug_shape(self):
 		self.assertEqual(model.skill_slug("site.finance", "payment-terms"), "stk-finance-payment-terms")
-		self.assertEqual(model.skill_slug("aerele.finance", "payment-terms"), "stk-aerelefinance-payment-terms")
+		self.assertEqual(
+			model.skill_slug("aerele.finance", "payment-terms"), "stk-aerelefinance-payment-terms"
+		)
 		self.assertTrue(model.slug_ok("stk-finance-payment-terms"))
 		self.assertFalse(model.slug_ok("stk-" + "a" * 61))
 

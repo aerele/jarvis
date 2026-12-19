@@ -87,11 +87,7 @@ it("keeps every action in place but locked while a check or retry is running", a
 		props: { text: "Invoice", failed: true, deliveryState: "checking" },
 	});
 	const buttons = w.get(".jv-delivery").findAll("button");
-	expect(buttons.map((b) => b.text())).toEqual([
-		"Check delivery",
-		"Resend",
-		"Dismiss",
-	]);
+	expect(buttons.map((b) => b.text())).toEqual(["Check delivery", "Resend", "Dismiss"]);
 	for (const b of buttons) {
 		expect(b.attributes("disabled")).toBeDefined();
 		await b.trigger("click");

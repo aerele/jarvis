@@ -301,7 +301,10 @@ describe("DashboardChatPane failed-turn card names the exact cause", () => {
 		);
 		expect(note.text()).toContain("Jarvis couldn't answer");
 		expect(note.text()).not.toContain("gpt-5.6-terra");
-		await note.findAll("button").find((b) => b.text() === "Show details").trigger("click");
+		await note
+			.findAll("button")
+			.find((b) => b.text() === "Show details")
+			.trigger("click");
 		expect(note.text()).toContain("gpt-5.6-terra");
 		expect(note.text()).toContain("Usage limit reached");
 		expect(note.text()).toContain("claude-opus-5");
@@ -310,8 +313,13 @@ describe("DashboardChatPane failed-turn card names the exact cause", () => {
 	it("keeps the raw text under Show details when it is the only reason", async () => {
 		const note = await mountWithError("zzq unclassifiable backend failure 4821");
 		expect(note.text()).not.toContain("zzq unclassifiable backend failure 4821");
-		await note.findAll("button").find((b) => b.text() === "Show details").trigger("click");
-		expect(note.find("[data-re-details]").text()).toContain("zzq unclassifiable backend failure 4821");
+		await note
+			.findAll("button")
+			.find((b) => b.text() === "Show details")
+			.trigger("click");
+		expect(note.find("[data-re-details]").text()).toContain(
+			"zzq unclassifiable backend failure 4821"
+		);
 	});
 });
 
@@ -893,7 +901,9 @@ describe("DashboardChatPane safety-update receipts", () => {
 		expect(
 			wrapper.findAll("button").filter((button) => button.text() === "Approve")
 		).toHaveLength(1);
-		expect(wrapper.findAll("button").some((button) => button.text() === "Try again")).toBe(false);
+		expect(wrapper.findAll("button").some((button) => button.text() === "Try again")).toBe(
+			false
+		);
 
 		await notice.find("button").trigger("click");
 		await flushPromises();
@@ -1165,9 +1175,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 
 	it("retries an empty reply through the chat retry API", async () => {
 		const { wrapper } = await mountFailed();
-		expect(wrapper.find("[data-reply-error]").text()).toContain(
-			"Jarvis sent an empty reply"
-		);
+		expect(wrapper.find("[data-reply-error]").text()).toContain("Jarvis sent an empty reply");
 		await retryButton(wrapper).trigger("click");
 		await flushPromises();
 		expect(retryMessage).toHaveBeenCalledWith("m2");

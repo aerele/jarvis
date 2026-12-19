@@ -8,7 +8,11 @@
 			<div class="min-w-0 flex-1">
 				<template v-if="handoff">
 					<div data-handoff-line class="text-base text-ink-gray-9">
-						{{ handoff.atCap ? `You have ${handoff.max} agents, the most allowed. Delete one first, or add this work to one of them.` : "Set up your agent in a few short steps." }}
+						{{
+							handoff.atCap
+								? `You have ${handoff.max} agents, the most allowed. Delete one first, or add this work to one of them.`
+								: "Set up your agent in a few short steps."
+						}}
 					</div>
 				</template>
 				<template v-else>
@@ -29,10 +33,18 @@
 			class="flex flex-wrap items-center gap-2.5 text-p-base text-ink-gray-8"
 		>
 			<span v-if="added" data-added-line>{{ addedLine }}</span>
-			<span v-else>{{ madeName }} is made as a draft. Next, it practises on your records.</span>
+			<span v-else
+				>{{ madeName }} is made as a draft. Next, it practises on your records.</span
+			>
 			<Button data-open-agent variant="solid" label="Open it" @click="openAgent" />
 		</div>
-		<AgentSetupDialog v-if="loaded" v-model="open" door="chat" :job="handoff ? handoff.job : ''" @created="onCreated" />
+		<AgentSetupDialog
+			v-if="loaded"
+			v-model="open"
+			door="chat"
+			:job="handoff ? handoff.job : ''"
+			@created="onCreated"
+		/>
 	</div>
 </template>
 
@@ -60,7 +72,10 @@ const props = defineProps({
 const emit = defineEmits(["created"]);
 
 // the grey resting face: no agent yet
-const REST = { shape: "circle", color: AVATAR_COLORS.find((c) => c.label === "Slate")?.value || "" };
+const REST = {
+	shape: "circle",
+	color: AVATAR_COLORS.find((c) => c.label === "Slate")?.value || "",
+};
 const router = useRouter();
 const open = ref(false);
 const loaded = ref(false);
@@ -70,8 +85,12 @@ const row = ref(props.madeRow);
 const added = ref(null);
 const addedLine = computed(() => {
 	const n = (added.value && added.value.routines) || 0;
-	const head = n ? `${madeName.value} has ${n} new ${n === 1 ? "routine" : "routines"}.` : `${madeName.value} has your new work.`;
-	return n ? `${head} Run practice to switch ${n === 1 ? "it" : "them"} on.` : `${head} Run practice to try it.`;
+	const head = n
+		? `${madeName.value} has ${n} new ${n === 1 ? "routine" : "routines"}.`
+		: `${madeName.value} has your new work.`;
+	return n
+		? `${head} Run practice to switch ${n === 1 ? "it" : "them"} on.`
+		: `${head} Run practice to try it.`;
 });
 
 // the dialog is built the first time it is opened

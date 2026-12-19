@@ -106,7 +106,9 @@ class JarvisUserAgent(NotRenamable, Document):
 			return
 		# system context: the owner and kind rules below decide
 		rows = frappe.get_all(
-			"Jarvis Work Part", filters={"name": ("in", list(names))}, fields=["name", "person", "kind", "title"]
+			"Jarvis Work Part",
+			filters={"name": ("in", list(names))},
+			fields=["name", "person", "kind", "title"],
 		)
 		if len(rows) != len(names):
 			frappe.throw(_("A work part on this agent does not exist."))

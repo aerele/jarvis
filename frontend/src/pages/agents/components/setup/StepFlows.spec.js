@@ -46,7 +46,18 @@ const mountIt = (...parts) => mount(StepFlows, { props: { setup: { parts } } });
 describe("StepFlows", () => {
 	it("lists her step with a chooser, the others with their role, and never shows Notify me", () => {
 		const w = mountIt(
-			part([step({}), step({ key: "Pending|Approve|Approved", action: "Approve", state: "Pending", next_state: "Approved", mine: false, role: "Sales Manager", words: "not the maker" })])
+			part([
+				step({}),
+				step({
+					key: "Pending|Approve|Approved",
+					action: "Approve",
+					state: "Pending",
+					next_state: "Approved",
+					mine: false,
+					role: "Sales Manager",
+					words: "not the maker",
+				}),
+			])
 		);
 		expect(w.find("[data-mine]").exists()).toBe(true);
 		expect(w.find("[data-chip=role]").text()).toBe("Sales Manager");
@@ -56,10 +67,26 @@ describe("StepFlows", () => {
 	});
 
 	it("says who approves, or asks for a person when the approver is missing", () => {
-		expect(mountIt(part([step({})])).find("[data-approver-line]").text()).toContain("You approve what it prepares");
-		expect(mountIt(part([step({ approver: "boss@x.com", approver_label: "The Boss" })])).find("[data-approver-line]").text()).toContain("The Boss approves");
-		expect(mountIt(part([step({ approver: "" })])).find("[data-approver-missing]").text()).toContain("Pick who approves Sales invoice drafts");
-		expect(mountIt(part([step({ agent_may: "ask" })])).find("[data-approver]").exists()).toBe(false);
+		expect(
+			mountIt(part([step({})]))
+				.find("[data-approver-line]")
+				.text()
+		).toContain("You approve what it prepares");
+		expect(
+			mountIt(part([step({ approver: "boss@x.com", approver_label: "The Boss" })]))
+				.find("[data-approver-line]")
+				.text()
+		).toContain("The Boss approves");
+		expect(
+			mountIt(part([step({ approver: "" })]))
+				.find("[data-approver-missing]")
+				.text()
+		).toContain("Pick who approves Sales invoice drafts");
+		expect(
+			mountIt(part([step({ agent_may: "ask" })]))
+				.find("[data-approver]")
+				.exists()
+		).toBe(false);
 	});
 
 	it("picking a person saves them on the steps the agent prepares", async () => {
@@ -72,7 +99,14 @@ describe("StepFlows", () => {
 		await w.find(".ac").trigger("click");
 		expect(w.emitted("change").at(-1)).toEqual([
 			"WP-1",
-			[{ key: "Draft|Send|Pending", agent_may: "prepare", approver: "boss@x.com", condition: "" }],
+			[
+				{
+					key: "Draft|Send|Pending",
+					agent_may: "prepare",
+					approver: "boss@x.com",
+					condition: "",
+				},
+			],
 		]);
 	});
 
@@ -82,7 +116,14 @@ describe("StepFlows", () => {
 	});
 
 	it("with several documents the first is open and one with no step for her says so", () => {
-		const w = mountIt(part([step({})]), part([step({ mine: false })], { work_part: "WP-2", doctype: "Payment Entry", title: "Payment entries" }));
+		const w = mountIt(
+			part([step({})]),
+			part([step({ mine: false })], {
+				work_part: "WP-2",
+				doctype: "Payment Entry",
+				title: "Payment entries",
+			})
+		);
 		expect(w.find("[data-flow='Sales Invoice'] ol").exists()).toBe(true);
 		expect(w.find("[data-flow='Payment Entry'] ol").exists()).toBe(false);
 		expect(w.findAll("[data-summary]")[1].text()).toBe("No steps for you");

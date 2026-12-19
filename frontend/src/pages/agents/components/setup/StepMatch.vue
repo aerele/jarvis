@@ -157,7 +157,9 @@ const TOP = 3;
 const shown = computed(() =>
 	templates.value.filter((t, i) => i < TOP || t.template === props.setup.template)
 );
-const more = computed(() => !!(props.offers && (props.offers.has_templates || templates.value.length)));
+const more = computed(
+	() => !!(props.offers && (props.offers.has_templates || templates.value.length))
+);
 // null = nothing picked yet, "" = blank, a template id, or "agent:<name>"
 const pick = ref(props.setup.template || (props.chosen ? "" : null));
 const coversOf = (a) => (Array.isArray(a.covers) ? a.covers.join(", ") : a.covers || "");
@@ -169,7 +171,7 @@ watch(
 		qs.forEach((q) => {
 			if (tmpl[q.key] === undefined && q.default !== undefined) tmpl[q.key] = q.default;
 		}),
-	{ immediate: true },
+	{ immediate: true }
 );
 
 // Scratch is the only start on offer: pick it, so Next is open and the screen says so.
@@ -185,17 +187,17 @@ watch(
 		)
 			choose("");
 	},
-	{ immediate: true },
+	{ immediate: true }
 );
 
 const kindOf = (q) =>
 	q.type === "choice"
 		? "select"
 		: q.type === "yesno"
-			? "checkbox"
-			: q.type === "number"
-				? "number"
-				: "text";
+		? "checkbox"
+		: q.type === "number"
+		? "number"
+		: "text";
 
 function chooseAgent(a) {
 	pick.value = "agent:" + a.name;

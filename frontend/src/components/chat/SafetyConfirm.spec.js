@@ -66,7 +66,11 @@ describe("PendingCard on a sensitive update", () => {
 		expect(heads).toEqual(["Field", "Now", "New"]);
 		const row = w.findAll(".jv-pcard-safetable tbody tr");
 		expect(row).toHaveLength(1);
-		expect(row[0].findAll("td").map((t) => t.text())).toEqual(["Bank account", "1111", "2222"]);
+		expect(row[0].findAll("td").map((t) => t.text())).toEqual([
+			"Bank account",
+			"1111",
+			"2222",
+		]);
 		expect(row[0].find(".jv-pcard-new").text()).toBe("2222");
 		expect(w.find(".jv-pcard-diffblock").exists()).toBe(true);
 	});
@@ -85,7 +89,9 @@ describe("PendingCard on a sensitive update", () => {
 		expect(heads).toHaveLength(1);
 		expect(heads[0].text()).toBe("Change Jarvis Settings");
 		expect(w.findAll(".jv-pcard-safetable tbody td").map((t) => t.text())).toEqual([
-			"Allow Auto Approve", "Off", "On",
+			"Allow Auto Approve",
+			"Off",
+			"On",
 		]);
 		expect(w.find(".jv-pcard-banner").text()).toBe("This changes who gets paid.");
 	});
@@ -106,7 +112,10 @@ describe("ChatView wires the safety confirm to the same calls", () => {
 		const tag = src.slice(at, src.indexOf("</SafetyConfirm>", at));
 		expect(tag).toMatch(/@confirm="confirmPending\(pa\)"/);
 		expect(tag).toMatch(/@cancel="discardPending\(pa\)"/);
-		const fn = src.slice(src.indexOf("function isSafetyCard"), src.indexOf("function pendingSummaryOf"));
+		const fn = src.slice(
+			src.indexOf("function isSafetyCard"),
+			src.indexOf("function pendingSummaryOf")
+		);
 		for (const k of ["pay_approval", "login_request", "login_consent", "approve_run"]) {
 			expect(fn).toContain(k);
 		}

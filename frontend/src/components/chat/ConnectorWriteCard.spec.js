@@ -48,7 +48,18 @@ describe("connector_write card", () => {
 
 	// Break: file rows lose their status tag or counts, or the first file does not open with numbered lines.
 	it("a push lists files with status tags and counts, first file open with old and new numbers", () => {
-		const w = mountCard(push([file(), file({ path: "app/notes.md", status: "added", additions: 1, deletions: null, diff: "--- /dev/null\n+++ b/app/notes.md\n@@ -0,0 +1 @@\n+# Notes" })]));
+		const w = mountCard(
+			push([
+				file(),
+				file({
+					path: "app/notes.md",
+					status: "added",
+					additions: 1,
+					deletions: null,
+					diff: "--- /dev/null\n+++ b/app/notes.md\n@@ -0,0 +1 @@\n+# Notes",
+				}),
+			])
+		);
 		expect(w.find("[data-cwc-commit]").text()).toBe("Fix overdue total");
 		expect(w.find("[data-cwc-branch]").text()).toBe("fix/overdue");
 		const rows = w.findAll("[data-cwc-file]");
@@ -84,7 +95,18 @@ describe("connector_write card", () => {
 		["not_fetched", {}, "Not shown, too many changes"],
 		["card_limit", {}, "Not shown, too many changes"],
 	])("no diff, reason %s", (reason, extra, text) => {
-		const w = mountCard(push([file({ diff: null, diff_available: false, diff_reason: reason, additions: null, deletions: null, ...extra })]));
+		const w = mountCard(
+			push([
+				file({
+					diff: null,
+					diff_available: false,
+					diff_reason: reason,
+					additions: null,
+					deletions: null,
+					...extra,
+				}),
+			])
+		);
 		expect(w.find("[data-cwc-nodiff]").text()).toBe(text);
 	});
 
@@ -110,8 +132,20 @@ describe("connector_write card", () => {
 		const w = mountCard({
 			kind: "connector_write",
 			action: "create_pull_request",
-			target: { owner: "aerele", repo: "jarvis", branch: "fix/overdue", base: "develop", number: null },
-			pull_request: { title: "Fix overdue total", body, head: "fix/overdue", base: "develop", draft: true },
+			target: {
+				owner: "aerele",
+				repo: "jarvis",
+				branch: "fix/overdue",
+				base: "develop",
+				number: null,
+			},
+			pull_request: {
+				title: "Fix overdue total",
+				body,
+				head: "fix/overdue",
+				base: "develop",
+				draft: true,
+			},
 		});
 		expect(w.find("[data-cwc-head]").text()).toBe("fix/overdue");
 		expect(w.find("[data-cwc-base]").text()).toBe("develop");
@@ -134,15 +168,36 @@ describe("connector_write card", () => {
 		expect(plain.find("[data-cwc-target]").text()).toContain("#12");
 		expect(plain.find("[data-cwc-method]").text()).toBe("squash");
 		expect(plain.find("[data-cwc-group]").exists()).toBe(false);
-		const w = mountCard({ ...base, checks: [{ name: "lint", state: "success" }, { name: "tests", state: "failure" }, { name: "docs", state: "pending" }] });
+		const w = mountCard({
+			...base,
+			checks: [
+				{ name: "lint", state: "success" },
+				{ name: "tests", state: "failure" },
+				{ name: "docs", state: "pending" },
+			],
+		});
 		await w.find('[data-cwc-group="checks"] button').trigger("click");
-		const tags = w.findAll('[data-cwc-items="checks"] .fui-badge').map((t) => [t.text(), t.attributes("data-theme")]);
-		expect(tags).toEqual([["Passed", "green"], ["Failed", "red"], ["Pending", "gray"]]);
+		const tags = w
+			.findAll('[data-cwc-items="checks"] .fui-badge')
+			.map((t) => [t.text(), t.attributes("data-theme")]);
+		expect(tags).toEqual([
+			["Passed", "green"],
+			["Failed", "red"],
+			["Pending", "gray"],
+		]);
 	});
 
 	// Break: a non-GitHub app card shows nothing because it has no files or PR.
 	it("rows render as label and value, with the 'and N more' line", () => {
-		const w = mountCard({ kind: "connector_write", target: null, rows: [{ label: "To", value: "a@b.in" }, { label: "Subject", value: "Hi" }], rows_more: 3 });
+		const w = mountCard({
+			kind: "connector_write",
+			target: null,
+			rows: [
+				{ label: "To", value: "a@b.in" },
+				{ label: "Subject", value: "Hi" },
+			],
+			rows_more: 3,
+		});
 		expect(w.findAll("dt").map((x) => x.text())).toEqual(["To", "Subject"]);
 		expect(w.findAll("dd").map((x) => x.text())).toEqual(["a@b.in", "Hi"]);
 		expect(w.find("[data-cwc-rows-more]").text()).toBe("and 3 more");
@@ -150,7 +205,18 @@ describe("connector_write card", () => {
 
 	// Break: an unreadable base shows as a new file, or hides why there is no diff.
 	it("status unknown with fetch_failed reads 'Status unknown, no diff'", async () => {
-		const w = mountCard(push([file({ status: "unknown", diff: null, diff_available: false, diff_reason: "fetch_failed", additions: null, deletions: null })]));
+		const w = mountCard(
+			push([
+				file({
+					status: "unknown",
+					diff: null,
+					diff_available: false,
+					diff_reason: "fetch_failed",
+					additions: null,
+					deletions: null,
+				}),
+			])
+		);
 		expect(w.find("[data-cwc-status]").text()).toBe("Unknown");
 		expect(w.find("[data-cwc-nodiff]").text()).toBe("Status unknown, no diff");
 		expect(w.text()).not.toContain("Added");
@@ -161,7 +227,13 @@ describe("connector_write card", () => {
 		const w = mountCard({
 			kind: "connector_write",
 			action: "create_pull_request",
-			target: { owner: "aerele", repo: "jarvis", branch: "a", base: "develop", number: null },
+			target: {
+				owner: "aerele",
+				repo: "jarvis",
+				branch: "a",
+				base: "develop",
+				number: null,
+			},
 			pull_request: { title: "T", body: "", head: "a", base: "develop", draft: false },
 			rows: [{ label: "maintainer_can_modify", value: "true" }],
 			rows_more: 1,
@@ -180,25 +252,57 @@ describe("connector_write card", () => {
 			target: { owner: "aerele", repo: "jarvis", branch: null, base: null, number: 7 },
 			merge: {
 				method: "squash",
-				checks: { available: true, total: 7, passed: 5, failed: 1, pending: 1, items: [{ name: "lint", status: "completed", conclusion: "failure" }] },
-				reviews: { available: true, approved: 1, changes_requested: 1, items: [{ user: "sowmya", state: "approved" }] },
+				checks: {
+					available: true,
+					total: 7,
+					passed: 5,
+					failed: 1,
+					pending: 1,
+					items: [{ name: "lint", status: "completed", conclusion: "failure" }],
+				},
+				reviews: {
+					available: true,
+					approved: 1,
+					changes_requested: 1,
+					items: [{ user: "sowmya", state: "approved" }],
+				},
 			},
 		};
 		const w = mountCard(card);
-		expect(w.find('[data-cwc-group="checks"]').text()).toContain("Checks: 5 passed, 1 failed, 1 pending");
-		expect(w.find('[data-cwc-group="reviews"]').text()).toContain("Reviews: 1 approved, 1 changes requested");
+		expect(w.find('[data-cwc-group="checks"]').text()).toContain(
+			"Checks: 5 passed, 1 failed, 1 pending"
+		);
+		expect(w.find('[data-cwc-group="reviews"]').text()).toContain(
+			"Reviews: 1 approved, 1 changes requested"
+		);
 		expect(w.find('[data-cwc-group="checks"] .cwc-sumtext').classes()).toContain("is-red");
 		expect(w.find("[data-cwc-items]").exists()).toBe(false);
 		await w.find('[data-cwc-group="checks"] button').trigger("click");
-		expect(w.find('[data-cwc-items="checks"] .fui-badge').attributes("data-theme")).toBe("red");
+		expect(w.find('[data-cwc-items="checks"] .fui-badge').attributes("data-theme")).toBe(
+			"red"
+		);
 		expect(approvalViewOf(card).primary).toBe("Merge anyway");
-		const off = mountCard({ ...card, merge: { method: "squash", checks: { available: false }, reviews: { available: false } } });
+		const off = mountCard({
+			...card,
+			merge: {
+				method: "squash",
+				checks: { available: false },
+				reviews: { available: false },
+			},
+		});
 		expect(off.text()).toContain("Checks not available");
-		expect(approvalViewOf({ ...card, merge: { checks: { available: true, failed: 0 } } }).primary).toBe("Merge");
+		expect(
+			approvalViewOf({ ...card, merge: { checks: { available: true, failed: 0 } } }).primary
+		).toBe("Merge");
 	});
 
 	it("issue_write shows its exact method", () => {
-		const w = mountCard({ kind: "connector_write", action: "issue_write", target: null, issue: { method: "update", title: "Bug", body: "", state: "open" } });
+		const w = mountCard({
+			kind: "connector_write",
+			action: "issue_write",
+			target: null,
+			issue: { method: "update", title: "Bug", body: "", state: "open" },
+		});
 		expect(w.find("[data-cwc-issue-method]").text()).toBe("Update issue");
 	});
 });

@@ -26,7 +26,7 @@ describe("RoutineStepsDialog", () => {
 					words: "Tell you: Done.",
 					calc: null,
 				},
-			]),
+			])
 		);
 		expect(w.text()).toContain("Weekly chase");
 		expect(w.find("[data-step='1']").text()).toBe("1. Find ToDo records: name.");
@@ -49,7 +49,7 @@ describe("RoutineStepsDialog", () => {
 						example: "Level 50, stock 12: order 40.",
 					},
 				},
-			]),
+			])
 		);
 		const card = w.find("[data-calc]").text();
 		expect(card).toContain("Reorder qty");
@@ -73,7 +73,7 @@ describe("RoutineStepsDialog", () => {
 						example: "",
 					},
 				},
-			]),
+			])
 		);
 		expect(w.find("[data-calc-settings]").exists()).toBe(false);
 		expect(w.find("[data-calc-example]").exists()).toBe(false);
@@ -81,7 +81,7 @@ describe("RoutineStepsDialog", () => {
 
 	it("falls back to the label when a step has no words, and says so when there are no steps", () => {
 		const w = open(
-			routine([{ step_no: 1, step: "x", label: "Read invoices", words: "", calc: null }]),
+			routine([{ step_no: 1, step: "x", label: "Read invoices", words: "", calc: null }])
 		);
 		expect(w.find("[data-step='1']").text()).toBe("1. Read invoices");
 		expect(open(routine([])).find("[data-steps-empty]").exists()).toBe(true);

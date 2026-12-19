@@ -3446,9 +3446,11 @@ def _steer_message(conversation: str, text: str = "", attachments: str | None = 
 
 	from jarvis.chat import agent_session_pool
 
-	gateway_url = (frappe.get_cached_doc("Jarvis Settings").agent_url or "").replace(
-		"http://", "ws://"
-	).replace("https://", "wss://")
+	gateway_url = (
+		(frappe.get_cached_doc("Jarvis Settings").agent_url or "")
+		.replace("http://", "ws://")
+		.replace("https://", "wss://")
+	)
 	try:
 		with agent_session_pool.checkout(gateway_url) as sess:
 			# The ack names a ghost run (the gateway folds the text into the running one):

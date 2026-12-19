@@ -264,7 +264,9 @@ class TestGuidedTest(DraftCase):
 		with _as(OWNER):
 			api_agents.update_agent(self.draft.name, tests=TESTS)
 			same = api_agents.mark_chat_answer(self.draft.name, TESTS[0]["question"], "right")["data"]
-			self.assertEqual([t["verdict"] for t in same["tests"]], ["right", "", ""], "a known question is marked")
+			self.assertEqual(
+				[t["verdict"] for t in same["tests"]], ["right", "", ""], "a known question is marked"
+			)
 			new = api_agents.mark_chat_answer(self.draft.name, "Who pays  the rent?", "wrong")["data"]
 			self.assertEqual(new["tests"][3]["question"], "Who pays the rent?")
 			self.assertEqual(new["tests"][3]["verdict"], "wrong")

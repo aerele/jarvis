@@ -213,7 +213,9 @@ def list_agent_activity(agent: str, start: int | str = 0, page_length: int | str
 	scope = _activity_scope(agent, user)
 	start = max(cint(start), 0)
 	size = min(max(cint(page_length) or DEFAULT_PAGE, 1), MAX_PAGE)
-	rows = _comments_on_their_records(_activity_rows(agent, user if scope == "mine" else None, start, size + 1))
+	rows = _comments_on_their_records(
+		_activity_rows(agent, user if scope == "mine" else None, start, size + 1)
+	)
 	admin = has_jarvis_admin_access(user)
 	titles = _record_titles(rows[:size])
 	return _ok(
@@ -290,7 +292,9 @@ def _comments_on_their_records(rows: list) -> list:
 	on = {
 		c.name: c
 		for c in frappe.get_all(  # system context: see the docstring
-			"Comment", filters={"name": ["in", list(names)]}, fields=["name", "reference_doctype", "reference_name"]
+			"Comment",
+			filters={"name": ["in", list(names)]},
+			fields=["name", "reference_doctype", "reference_name"],
 		)
 		if c.reference_doctype and c.reference_name
 	}
@@ -314,7 +318,9 @@ def _record_titles(rows: list) -> dict:
 			field = frappe.get_meta(doctype).title_field
 			if not field or field == "name":
 				continue
-			for rec in frappe.get_list(doctype, filters={"name": ["in", list(names)]}, fields=["name", field]):
+			for rec in frappe.get_list(
+				doctype, filters={"name": ["in", list(names)]}, fields=["name", field]
+			):
 				titles[(doctype, rec.name)] = rec.get(field) or ""
 		except Exception:
 			# A deleted DocType or one the viewer may not list: the name is shown instead.

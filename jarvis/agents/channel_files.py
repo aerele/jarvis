@@ -534,7 +534,10 @@ def _say_heard(row, place: Place, transcript: str) -> None:
 def _voice_log(reason: str, row, detail: str = "") -> None:
 	"""One log line with a reason code; never the audio, the transcript or the provider's words."""
 	frappe.logger("jarvis.channel_voice").warning(
-		"voice_in reason=%s agent=%s%s", reason, (row or {}).get("name") or "-", f" error={detail}" if detail else ""
+		"voice_in reason=%s agent=%s%s",
+		reason,
+		(row or {}).get("name") or "-",
+		f" error={detail}" if detail else "",
 	)
 
 

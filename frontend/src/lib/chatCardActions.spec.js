@@ -184,7 +184,8 @@ describe("ChatView direct safety-update decisions", () => {
 			const body = actionBody(fn);
 			expect(body, fn).toContain("const view = captureChatView(token);");
 			expect(body, fn).toContain("pa.conversation !== view.conversation");
-			expect(body, fn).toContain(rpc);
+			// the formatter wraps a long call over several lines
+			expect(body.replace(/\s+/g, ""), fn).toContain(rpc.replace(/\s+/g, ""));
 			expect(body, fn).toContain("if (!pendingActionIsCurrent(view)) return;");
 		}
 		// after the reload the outcome's host checks the view again, before it refreshes the list

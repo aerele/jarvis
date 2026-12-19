@@ -41,7 +41,9 @@ describe("AgentStrip", () => {
 	});
 
 	it("the open face is 28px, the others 22px", () => {
-		const w = mount(AgentStrip, { props: { agents: [agent("a"), agent("b")], selected: "a" } });
+		const w = mount(AgentStrip, {
+			props: { agents: [agent("a"), agent("b")], selected: "a" },
+		});
 		expect(w.find("[data-agent='a'] .agent-avatar").classes()).toContain("size-7");
 		expect(w.find("[data-agent='b'] .agent-avatar").classes()).toContain("size-[22px]");
 	});

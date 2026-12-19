@@ -61,7 +61,11 @@ describe("toolFooterState is the footer of the form, on the desktop and the phon
 		);
 		// the Review panel's footer reads the form's state from toolFoot, and the read view's from the card
 		const foot = squash(
-			cut("const toolReviewFoot = computed(", "function onReviewClose", view.indexOf("const toolReviewFoot"))
+			cut(
+				"const toolReviewFoot = computed(",
+				"function onReviewClose",
+				view.indexOf("const toolReviewFoot")
+			)
 		);
 		for (const text of [
 			"label:toolFoot.value.primaryLabel",

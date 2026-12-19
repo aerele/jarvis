@@ -292,9 +292,7 @@ def _run_effect_once(ctx: "_Ctx", name: str, shared_binding) -> int:
 			pass
 		frappe.log_error(
 			title=f"finalize.{name}",
-			message=f"run={run_id} cause={type(exc).__name__}"
-			if shared_binding
-			else frappe.get_traceback(),
+			message=f"run={run_id} cause={type(exc).__name__}" if shared_binding else frappe.get_traceback(),
 		)
 		return 0
 

@@ -21,17 +21,25 @@ const repo = computed(() => {
 });
 const files = computed(() => (Array.isArray(props.card.files) ? props.card.files : []));
 const filesTotal = computed(() => props.card.files_total ?? files.value.length);
-const moreFiles = computed(() => Math.max(0, filesTotal.value - (props.card.files_shown ?? files.value.length)));
+const moreFiles = computed(() =>
+	Math.max(0, filesTotal.value - (props.card.files_shown ?? files.value.length))
+);
 const pr = computed(() => props.card.pull_request || null);
 const merge = computed(() => props.card.merge || null);
 const issue = computed(() => props.card.issue || null);
 const rows = computed(() => (Array.isArray(props.card.rows) ? props.card.rows : []));
 const isPush = computed(() => files.value.length > 0 || props.card.files !== undefined);
 
-const prHead = computed(() => (pr.value && (pr.value.head || (target.value && target.value.branch))) || "");
-const prBase = computed(() => (pr.value && (pr.value.base || (target.value && target.value.base))) || "");
+const prHead = computed(
+	() => (pr.value && (pr.value.head || (target.value && target.value.branch))) || ""
+);
+const prBase = computed(
+	() => (pr.value && (pr.value.base || (target.value && target.value.base))) || ""
+);
 // The branch chip of the target line is for pushes and branch actions; a PR shows head and base instead.
-const branchChip = computed(() => (pr.value || merge.value ? "" : (target.value && target.value.branch) || ""));
+const branchChip = computed(() =>
+	pr.value || merge.value ? "" : (target.value && target.value.branch) || ""
+);
 
 const hasTotals = computed(() => props.card.additions != null || props.card.deletions != null);
 
@@ -55,7 +63,8 @@ const splitPath = (p) => {
 const hasCount = (n) => typeof n === "number";
 
 function noDiffText(f) {
-	if (String(f.status).toLowerCase() === "unknown" && f.diff_reason === "fetch_failed") return __("Status unknown, no diff");
+	if (String(f.status).toLowerCase() === "unknown" && f.diff_reason === "fetch_failed")
+		return __("Status unknown, no diff");
 	switch (f.diff_reason) {
 		case "too_large": {
 			const kb = typeof f.size === "number" ? Math.max(1, Math.round(f.size / 1024)) : null;
@@ -88,51 +97,102 @@ function toggle(i) {
 	open.value = s;
 }
 const hasDiff = (f) => typeof f.diff === "string" && f.diff !== "";
-const diffHtml = (f) => codeBlockHtml({ code: f.diff, lang: "diff", path: f.path || "", open: false });
+const diffHtml = (f) =>
+	codeBlockHtml({ code: f.diff, lang: "diff", path: f.path || "", open: false });
 
 // ---- long text (PR and issue bodies) ---------------------------------------------------------
 const expanded = ref({});
-const longText = (t) => String(t || "").split("\n").length > BODY_LINES || String(t || "").length > 280;
+const longText = (t) =>
+	String(t || "").split("\n").length > BODY_LINES || String(t || "").length > 280;
 
 // ---- merge checks and reviews ----------------------------------------------------------------
 // merge.checks {available, total, passed, failed, pending, items[{name,status,conclusion}]} and
 // merge.reviews {available, approved, changes_requested, items[{user,state}]}; a bare array of
 // {name, state} is read too. Each is {available: false} when the read failed.
-const BAD = ["failure", "failed", "error", "changes_requested", "timed_out", "cancelled", "action_required"];
+const BAD = [
+	"failure",
+	"failed",
+	"error",
+	"changes_requested",
+	"timed_out",
+	"cancelled",
+	"action_required",
+];
 function stateOf(x) {
 	const raw = String((x && (x.conclusion || x.state || x.status)) || "").toLowerCase();
 	const word = raw.replace(/_/g, " ");
 	const label = word ? word.charAt(0).toUpperCase() + word.slice(1) : "Unknown";
-	if (["success", "passed", "approved"].includes(raw)) return { label: raw === "approved" ? "Approved" : "Passed", theme: "green" };
+	if (["success", "passed", "approved"].includes(raw))
+		return { label: raw === "approved" ? "Approved" : "Passed", theme: "green" };
 	if (BAD.includes(raw)) return { label: raw === "failure" ? "Failed" : label, theme: "red" };
 	return { label, theme: "gray" };
 }
 const nameOf = (x) => String((x && (x.name || x.user || x.author || x.context)) || "");
-const mergeChecks = computed(() => (merge.value && merge.value.checks) || props.card.checks || null);
-const mergeReviews = computed(() => (merge.value && merge.value.reviews) || props.card.reviews || null);
+const mergeChecks = computed(
+	() => (merge.value && merge.value.checks) || props.card.checks || null
+);
+const mergeReviews = computed(
+	() => (merge.value && merge.value.reviews) || props.card.reviews || null
+);
 function groupOf(g) {
 	if (!g) return null;
 	if (Array.isArray(g)) return g.length ? { available: true, items: g, counts: null } : null;
 	if (typeof g !== "object") return null;
-	return { available: g.available !== false, items: Array.isArray(g.items) ? g.items : [], counts: g };
+	return {
+		available: g.available !== false,
+		items: Array.isArray(g.items) ? g.items : [],
+		counts: g,
+	};
 }
 function line(counts, parts) {
-	const out = parts.filter(([n]) => Number(counts && counts[n]) > 0).map(([n, word]) => `${counts[n]} ${word}`);
+	const out = parts
+		.filter(([n]) => Number(counts && counts[n]) > 0)
+		.map(([n, word]) => `${counts[n]} ${word}`);
 	return out.join(", ");
 }
 const checksView = computed(() => {
 	const g = groupOf(mergeChecks.value);
 	if (!g) return null;
 	if (!g.available) return { text: __("Checks not available"), items: [], failed: 0 };
-	const sum = g.counts ? line(g.counts, [["passed", "passed"], ["failed", "failed"], ["pending", "pending"]]) : "";
-	return { text: sum ? __("Checks: {0}", [sum]) : __("No checks"), items: g.items, failed: Number(g.counts && g.counts.failed) || 0, tone: Number(g.counts && g.counts.failed) > 0 ? "red" : Number(g.counts && g.counts.passed) > 0 && !(Number(g.counts.pending) > 0) ? "green" : "gray" };
+	const sum = g.counts
+		? line(g.counts, [
+				["passed", "passed"],
+				["failed", "failed"],
+				["pending", "pending"],
+		  ])
+		: "";
+	return {
+		text: sum ? __("Checks: {0}", [sum]) : __("No checks"),
+		items: g.items,
+		failed: Number(g.counts && g.counts.failed) || 0,
+		tone:
+			Number(g.counts && g.counts.failed) > 0
+				? "red"
+				: Number(g.counts && g.counts.passed) > 0 && !(Number(g.counts.pending) > 0)
+				? "green"
+				: "gray",
+	};
 });
 const reviewsView = computed(() => {
 	const g = groupOf(mergeReviews.value);
 	if (!g) return null;
 	if (!g.available) return { text: __("Reviews not available"), items: [] };
-	const sum = g.counts ? line(g.counts, [["approved", "approved"], ["changes_requested", "changes requested"]]) : "";
-	return { text: sum ? __("Reviews: {0}", [sum]) : __("No reviews yet"), items: g.items, tone: Number(g.counts && g.counts.changes_requested) > 0 ? "red" : Number(g.counts && g.counts.approved) > 0 ? "green" : "gray" };
+	const sum = g.counts
+		? line(g.counts, [
+				["approved", "approved"],
+				["changes_requested", "changes requested"],
+		  ])
+		: "";
+	return {
+		text: sum ? __("Reviews: {0}", [sum]) : __("No reviews yet"),
+		items: g.items,
+		tone:
+			Number(g.counts && g.counts.changes_requested) > 0
+				? "red"
+				: Number(g.counts && g.counts.approved) > 0
+				? "green"
+				: "gray",
+	};
 });
 const showItems = ref({});
 const issueMethod = computed(() => {
@@ -148,7 +208,13 @@ const issueMethod = computed(() => {
 			<span v-if="repo" class="cwc-repo">{{ repo }}</span>
 			<template v-if="merge && target && target.number">
 				<span class="cwc-num">#{{ target.number }}</span>
-				<Badge v-if="merge.method" theme="gray" variant="subtle" :label="merge.method" data-cwc-method />
+				<Badge
+					v-if="merge.method"
+					theme="gray"
+					variant="subtle"
+					:label="merge.method"
+					data-cwc-method
+				/>
 			</template>
 			<code v-if="branchChip" class="cwc-chip" data-cwc-branch>{{ branchChip }}</code>
 			<template v-if="pr && prHead && prBase">
@@ -157,12 +223,20 @@ const issueMethod = computed(() => {
 				<span class="cwc-sr">{{ __("into") }}</span>
 				<code class="cwc-chip" data-cwc-base>{{ prBase }}</code>
 			</template>
-			<Badge v-if="pr && pr.draft" theme="gray" variant="subtle" :label="__('Draft')" data-cwc-draft />
+			<Badge
+				v-if="pr && pr.draft"
+				theme="gray"
+				variant="subtle"
+				:label="__('Draft')"
+				data-cwc-draft
+			/>
 		</div>
 
 		<!-- files -->
 		<template v-if="isPush">
-			<p v-if="card.commit_message" class="cwc-msg" data-cwc-commit>{{ card.commit_message }}</p>
+			<p v-if="card.commit_message" class="cwc-msg" data-cwc-commit>
+				{{ card.commit_message }}
+			</p>
 			<div v-if="files.length" class="cwc-files" data-cwc-files>
 				<div class="cwc-filehead" data-cwc-totals>
 					<span class="cwc-filehead-l">
@@ -180,23 +254,73 @@ const issueMethod = computed(() => {
 						:aria-expanded="open.has(i) ? 'true' : 'false'"
 						@click="toggle(i)"
 					>
-						<svg class="cwc-chev" :class="{ 'is-open': open.has(i) }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-						<svg class="cwc-fico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6" /></svg>
+						<svg
+							class="cwc-chev"
+							:class="{ 'is-open': open.has(i) }"
+							width="14"
+							height="14"
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="1.7"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							aria-hidden="true"
+						>
+							<path d="m9 6 6 6-6 6" />
+						</svg>
+						<svg
+							class="cwc-fico"
+							width="14"
+							height="14"
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="1.7"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							aria-hidden="true"
+						>
+							<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+							<path d="M14 3v6h6" />
+						</svg>
 						<span class="cwc-path" :title="f.path"
 							><span class="cwc-dir">{{ splitPath(f.path).dir }}</span
 							><span class="cwc-name">{{ splitPath(f.path).name }}</span></span
 						>
-						<Badge class="cwc-status" :theme="statusOf(f).theme" variant="subtle" :label="__(statusOf(f).label)" data-cwc-status />
-						<span v-if="hasCount(f.additions) || hasCount(f.deletions)" class="cwc-stat">
-							<span v-if="hasCount(f.additions)" class="cwc-add">+{{ f.additions }}</span>
-							<span v-if="hasCount(f.deletions)" class="cwc-del">{{ MINUS }}{{ f.deletions }}</span>
+						<Badge
+							class="cwc-status"
+							:theme="statusOf(f).theme"
+							variant="subtle"
+							:label="__(statusOf(f).label)"
+							data-cwc-status
+						/>
+						<span
+							v-if="hasCount(f.additions) || hasCount(f.deletions)"
+							class="cwc-stat"
+						>
+							<span v-if="hasCount(f.additions)" class="cwc-add"
+								>+{{ f.additions }}</span
+							>
+							<span v-if="hasCount(f.deletions)" class="cwc-del"
+								>{{ MINUS }}{{ f.deletions }}</span
+							>
 						</span>
 					</button>
 					<div v-if="open.has(i)" class="cwc-panel" data-cwc-panel>
-						<div v-if="hasDiff(f)" class="cwc-diff" data-cwc-diff v-html="diffHtml(f)"></div>
+						<div
+							v-if="hasDiff(f)"
+							class="cwc-diff"
+							data-cwc-diff
+							v-html="diffHtml(f)"
+						></div>
 						<p v-else class="cwc-nodiff" data-cwc-nodiff>{{ noDiffText(f) }}</p>
-						<p v-if="hasDiff(f) && f.diff_truncated" class="cwc-nodiff" data-cwc-cut>{{ __("Diff cut at 400 lines") }}</p>
-						<p v-if="f.diff_redacted" class="cwc-nodiff" data-cwc-redacted>{{ __("Secrets hidden") }}</p>
+						<p v-if="hasDiff(f) && f.diff_truncated" class="cwc-nodiff" data-cwc-cut>
+							{{ __("Diff cut at 400 lines") }}
+						</p>
+						<p v-if="f.diff_redacted" class="cwc-nodiff" data-cwc-redacted>
+							{{ __("Secrets hidden") }}
+						</p>
 					</div>
 				</div>
 				<div v-if="moreFiles > 0" class="cwc-more" data-cwc-more>
@@ -209,7 +333,13 @@ const issueMethod = computed(() => {
 		<div v-if="pr" class="cwc-block" data-cwc-pr>
 			<p class="cwc-title">{{ pr.title }}</p>
 			<template v-if="pr.body">
-				<p class="cwc-text" :class="{ 'is-clamped': longText(pr.body) && !expanded.pr }" data-cwc-body>{{ pr.body }}</p>
+				<p
+					class="cwc-text"
+					:class="{ 'is-clamped': longText(pr.body) && !expanded.pr }"
+					data-cwc-body
+				>
+					{{ pr.body }}
+				</p>
 				<Button
 					v-if="longText(pr.body)"
 					variant="ghost"
@@ -224,9 +354,19 @@ const issueMethod = computed(() => {
 		<!-- merge -->
 		<div v-if="merge" class="cwc-block" data-cwc-merge>
 			<p v-if="merge.commit_title" class="cwc-title">{{ merge.commit_title }}</p>
-			<div v-for="g in [['checks', checksView], ['reviews', reviewsView]].filter((x) => x[1])" :key="g[0]" class="cwc-group" :data-cwc-group="g[0]">
+			<div
+				v-for="g in [
+					['checks', checksView],
+					['reviews', reviewsView],
+				].filter((x) => x[1])"
+				:key="g[0]"
+				class="cwc-group"
+				:data-cwc-group="g[0]"
+			>
 				<div class="cwc-sum">
-					<span class="cwc-sumtext" :class="g[1].tone && 'is-' + g[1].tone">{{ g[1].text }}</span>
+					<span class="cwc-sumtext" :class="g[1].tone && 'is-' + g[1].tone">{{
+						g[1].text
+					}}</span>
 					<Button
 						v-if="g[1].items.length"
 						variant="ghost"
@@ -235,10 +375,18 @@ const issueMethod = computed(() => {
 						@click="showItems = { ...showItems, [g[0]]: !showItems[g[0]] }"
 					/>
 				</div>
-				<ul v-if="showItems[g[0]] && g[1].items.length" class="cwc-list" :data-cwc-items="g[0]">
+				<ul
+					v-if="showItems[g[0]] && g[1].items.length"
+					class="cwc-list"
+					:data-cwc-items="g[0]"
+				>
 					<li v-for="(c, i) in g[1].items" :key="i" class="cwc-li">
 						<span class="cwc-liname">{{ nameOf(c) }}</span>
-						<Badge :theme="stateOf(c).theme" variant="subtle" :label="stateOf(c).label" />
+						<Badge
+							:theme="stateOf(c).theme"
+							variant="subtle"
+							:label="stateOf(c).label"
+						/>
 					</li>
 				</ul>
 			</div>
@@ -246,10 +394,22 @@ const issueMethod = computed(() => {
 
 		<!-- issue -->
 		<div v-if="issue" class="cwc-block" data-cwc-issue>
-			<Badge v-if="issueMethod" theme="gray" variant="subtle" :label="issueMethod" data-cwc-issue-method />
+			<Badge
+				v-if="issueMethod"
+				theme="gray"
+				variant="subtle"
+				:label="issueMethod"
+				data-cwc-issue-method
+			/>
 			<p class="cwc-title">{{ issue.title }}</p>
 			<template v-if="issue.body">
-				<p class="cwc-text" :class="{ 'is-clamped': longText(issue.body) && !expanded.issue }" data-cwc-body>{{ issue.body }}</p>
+				<p
+					class="cwc-text"
+					:class="{ 'is-clamped': longText(issue.body) && !expanded.issue }"
+					data-cwc-body
+				>
+					{{ issue.body }}
+				</p>
 				<Button
 					v-if="longText(issue.body)"
 					variant="ghost"

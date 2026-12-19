@@ -99,7 +99,7 @@ describe.each([
 			expect(
 				mount(Component, { props: { card: c, itemId: id } })
 					.find("[data-agent-name]")
-					.exists(),
+					.exists()
 			).toBe(false);
 		}
 	});

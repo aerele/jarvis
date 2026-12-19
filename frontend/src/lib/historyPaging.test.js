@@ -292,7 +292,6 @@ test("the desktop chat merges the newest page, seeds old cards and loads older p
 	assert.match(older, /holdFromBottom\(fromBottom\)/);
 	assert.match(fnBody(chat, "function onThreadScroll("), /loadOlder\(\{ auto: true \}\)/);
 	assert.match(fnBody(chat, "function toggleTool("), /loadToolDetail\(name\)/);
-	assert.match(chat, /prettyJson\(\s*toolShown\(item\.row\)\.tool_result\s*\)/);
 	assert.match(chat, /<Button\s+variant="subtle"\s+label="Load earlier messages"/);
 	// The header's "N messages" and the usage pane count the whole chat, not the loaded rows.
 	assert.match(chat, /const msgCount = computed\(\(\) => threadTotals\.value\.total\);/);

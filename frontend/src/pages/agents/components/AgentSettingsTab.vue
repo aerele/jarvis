@@ -9,7 +9,12 @@
 				Numbers and words its routines read each time they run. Change one here and every
 				routine of this agent uses it from the next run.
 			</p>
-			<div v-for="s in settings" :key="s.key" class="flex flex-col gap-1" :data-setting="s.key">
+			<div
+				v-for="s in settings"
+				:key="s.key"
+				class="flex flex-col gap-1"
+				:data-setting="s.key"
+			>
 				<Switch
 					v-if="s.type === 'yesno'"
 					:label="s.label"
@@ -30,7 +35,13 @@
 				</span>
 			</div>
 			<div class="flex justify-end gap-2">
-				<Button variant="solid" label="Save" :loading="busy" :disabled="!dirty" @click="save" />
+				<Button
+					variant="solid"
+					label="Save"
+					:loading="busy"
+					:disabled="!dirty"
+					@click="save"
+				/>
 			</div>
 		</template>
 	</div>
@@ -55,10 +66,19 @@ const busy = ref(false);
 const error = ref("");
 
 const current = (s) => (s.value !== null && s.value !== undefined ? s.value : s.default);
-const controlType = (s) => (s.type === "number" ? "number" : s.type === "choice" ? "select" : "text");
+const controlType = (s) =>
+	s.type === "number" ? "number" : s.type === "choice" ? "select" : "text";
 const choiceOptions = (s) => (s.choices || []).map((c) => ({ label: c, value: c }));
-const shown = (v) => (typeof v === "boolean" ? (v ? "yes" : "no") : v === null || v === undefined ? "none" : String(v));
-const isChanged = (s) => s.default !== null && s.default !== undefined && draft.value[s.key] !== s.default;
+const shown = (v) =>
+	typeof v === "boolean"
+		? v
+			? "yes"
+			: "no"
+		: v === null || v === undefined
+		? "none"
+		: String(v);
+const isChanged = (s) =>
+	s.default !== null && s.default !== undefined && draft.value[s.key] !== s.default;
 
 const dirty = computed(() => settings.value.some((s) => draft.value[s.key] !== current(s)));
 

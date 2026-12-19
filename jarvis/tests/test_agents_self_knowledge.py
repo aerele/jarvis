@@ -35,7 +35,7 @@ from jarvis.agents.steps import flow
 from jarvis.chat import agent_errors, agent_notes, agent_persona, user_agent_sync, user_agents
 from jarvis.chat.confirm_card import build_card
 from jarvis.exceptions import PermissionDeniedError
-from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
+from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, RUNTIME_WORD, UserAgentCase, _as
 from jarvis.tests.test_agents_abilities import NEW_COMMENT, AbilityCase
 from jarvis.tests.test_agents_card import TELEGRAM_KEY, WEB_KEY, data
 from jarvis.tests.test_agents_computer import ADMIN, ComputerCase, _parked
@@ -1683,7 +1683,7 @@ class TestWhereThingsAreAndResearch(AbilityCase):
 		line = agent_persona.frame(stand_in(description=" T1 test agent "))
 		self.assertTrue(line.endswith("You are for: T1 test agent"))
 
-	def test_the_new_text_has_no_forbidden_word_dash_or_the_word_openclaw(self):
+	def test_the_new_text_has_no_forbidden_word_dash_or_the_runtime_name(self):
 		variants = [
 			self.text(mode=mode, tools=tools, computer=computer, search=site)
 			for mode in ("any", "list")
@@ -1695,7 +1695,7 @@ class TestWhereThingsAreAndResearch(AbilityCase):
 			clean = scannable(text)
 			self.assertIsNone(FORBIDDEN.search(clean), FORBIDDEN.search(clean))
 			self.assertNotRegex(text, "[\u2013\u2014]")
-			self.assertNotIn("openclaw", text.lower())
+			self.assertNotIn(RUNTIME_WORD, text.lower())
 
 	def test_every_variant_keeps_the_ceiling(self):
 		for mode in ("any", "list"):

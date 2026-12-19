@@ -17,10 +17,7 @@ function declaration(name) {
 	return source.slice(start, source.indexOf("\n}", start) + 2);
 }
 const start = source.lastIndexOf("<div", source.indexOf('v-if="m.error && errorInfo(m).code'));
-const end = source.indexOf(
-	"</template>",
-	source.indexOf('@report="openErrorSupport(m)"', start)
-);
+const end = source.indexOf("</template>", source.indexOf('@report="openErrorSupport(m)"', start));
 const { code } = compile(source.slice(start, end), { mode: "function", prefixIdentifiers: true });
 const render = new Function("Vue", code)(Vue);
 function deferred() {

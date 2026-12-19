@@ -6,10 +6,7 @@
 	>
 		<!-- 1. brand + user menu: as tall as the chat header (52px with its line), so the line
 		     under the logo runs on with the header's line -->
-		<div
-			data-brand
-			class="flex h-[52px] shrink-0 items-center border-b px-2"
-		>
+		<div data-brand class="flex h-[52px] shrink-0 items-center border-b px-2">
 			<UserMenu class="w-full" :is-collapsed="collapsed" />
 		</div>
 

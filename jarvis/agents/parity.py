@@ -111,7 +111,14 @@ TABLE = (
 		"link their Telegram (Link Telegram in your panel)",
 	),
 	("telegram_bot", "Telegram switch and bot token", PERSON, "", "never", ""),
-	("computer_control", "Take control of the computer, enter a card number or a code", PERSON, "", "never", ""),
+	(
+		"computer_control",
+		"Take control of the computer, enter a card number or a code",
+		PERSON,
+		"",
+		"never",
+		"",
+	),
 	("site_logins", "Saved logins for websites", PERSON, "", "never", ""),
 	(
 		"share_delete",

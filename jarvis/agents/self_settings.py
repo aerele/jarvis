@@ -83,7 +83,8 @@ CONNECT_ON_TELEGRAM = (
 	"Connecting an app needs the person's own sign-in in the browser. Open Jarvis to connect it."
 )
 CONNECT_NOTE = (
-	"Connecting an app needs the person's own sign-in, so only they can do it, with a Connect button. " + CONNECT_HOW
+	"Connecting an app needs the person's own sign-in, so only they can do it, with a Connect button. "
+	+ CONNECT_HOW
 )
 
 

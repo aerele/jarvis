@@ -101,9 +101,7 @@ def rows_from(value: list, kept: list | None = None) -> list[dict]:
 	name. An object that names ``copied_from`` and leaves out the text copies the text
 	from that Jarvis skill. Reading a Jarvis skill goes through ``frappe.get_list``, so
 	only skills the session user may read can be copied. ``kept``: the agent's rows now."""
-	have = {
-		r.get("skill_name"): (r.as_dict() if hasattr(r, "as_dict") else dict(r)) for r in kept or []
-	}
+	have = {r.get("skill_name"): (r.as_dict() if hasattr(r, "as_dict") else dict(r)) for r in kept or []}
 	rows = [clean_row(_row_for(item, have)) for item in value]
 	rows = _drop_exact_repeats(rows)
 	check_set(rows)

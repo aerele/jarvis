@@ -332,7 +332,7 @@ _SYSTEM_CHARS = 200
 def record_usage(ctx: StepContext, args: dict, details: dict | None, raw: bytes | None) -> None:
 	"""Count one model call of a think step toward the run person's token caps
 	(``usage.record_routine_usage``), as a chat turn counts, so the per-user cap holds for
-	routines. The llm-task route returns no token counts today (openclaw 2026.11: only the
+	routines. The llm-task route returns no token counts today (runtime 2026.11: only the
 	answer, provider and model), so the call is estimated from its characters, as chat does
 	for a claude-cli reply (4 characters per token). A ``usage`` block in the answer, when a
 	newer runtime sends one, is used instead. Never fails the step: an accounting error is

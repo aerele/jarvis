@@ -22,7 +22,12 @@
 				<Dropdown v-if="menu.length" placement="right" :options="menu">
 					<Button variant="ghost" icon="more-horizontal" label="More" data-more />
 				</Dropdown>
-				<Button label="Use" data-use class="!rounded-full" @click="emit('use', template)" />
+				<Button
+					label="Use"
+					data-use
+					class="!rounded-full"
+					@click="emit('use', template)"
+				/>
 			</div>
 		</div>
 		<p class="line-clamp-2 min-h-[2.5rem] text-p-base text-ink-gray-8" data-job>

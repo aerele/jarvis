@@ -1514,8 +1514,8 @@ GUIDE_NEW_STEPS = (
 	"that holds a list, fields} for item rows. Two steps use the person's own agents (its row name). "
 	"agent.task {agent, task, input_from, output_schema, allow_computer} HANDS ONE JOB to one of them: "
 	"it runs one turn by its own rules, its changes wait as cards for the person in its chat, and its "
-	"answer comes back as values (out.text, or the keys of output_schema). Use it for \"every Friday give "
-	"Dunning the task to list the 5 biggest unpaid invoices and send me its answer\" (agent.task, then "
+	'answer comes back as values (out.text, or the keys of output_schema). Use it for "every Friday give '
+	'Dunning the task to list the 5 biggest unpaid invoices and send me its answer" (agent.task, then '
 	"notify.owner). allow_computer only when that agent has the computer on in routines. agent.ask "
 	"{agent, question, input_from, output_schema} puts ONE question and waits for a read-only answer; "
 	"the agent must allow being asked. Either answer: only "

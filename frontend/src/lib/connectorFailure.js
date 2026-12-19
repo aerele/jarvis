@@ -29,7 +29,9 @@ function appWords(message) {
 		.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ")
 		.replace(/\s+/g, " ")
 		.trim();
-	return plain.length > APP_WORDS_MAX ? `${plain.slice(0, APP_WORDS_MAX - 1).trimEnd()}\u2026` : plain;
+	return plain.length > APP_WORDS_MAX
+		? `${plain.slice(0, APP_WORDS_MAX - 1).trimEnd()}\u2026`
+		: plain;
 }
 
 /** The copy for one error {code, message} about the app named `name`. */
@@ -75,7 +77,8 @@ export function connectorErrorLine(err, name) {
  * (the caller then uses toolFailureCopy). `known` is the loaded connector option, if any.
  */
 export function connectorFailureCopy(row, toolArgs, known) {
-	if (!row || String(row.tool_name || "").replace(/^jarvis__/, "") !== "call_connector") return null;
+	if (!row || String(row.tool_name || "").replace(/^jarvis__/, "") !== "call_connector")
+		return null;
 	const err = errorOf(row.tool_result);
 	if (!err) return null;
 	const name = connectorName(toolArgs && toolArgs.connector, known);

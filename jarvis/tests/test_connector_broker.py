@@ -408,7 +408,11 @@ class TestPresetHeadersOnEveryCall(unittest.TestCase):
 
 	def test_probe_sends_it_too(self):
 		headers = broker._header_kwargs(self._github())
-		with mock.patch.object(broker.mcp_client, "probe", return_value={"tools": [], "protocol_version": None, "tools_ttl_ms": None}) as probe:
+		with mock.patch.object(
+			broker.mcp_client,
+			"probe",
+			return_value={"tools": [], "protocol_version": None, "tools_ttl_ms": None},
+		) as probe:
 			broker._test_probe("https://api.githubcopilot.com/mcp/", "t", broker._NullBreaker(), **headers)
 		self.assertIn("git", probe.call_args.kwargs["request_headers"]["X-MCP-Toolsets"])
 

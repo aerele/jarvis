@@ -199,7 +199,9 @@ MADE = (
 # the routine off, with the note below, and its agent left empty.
 SELF_MARK = "@self"
 OPEN_MARK = "@open"
-OPEN_ROUTINE = "Routine {n} is off: a step needs one of your agents. Pick one in the routine, then switch it on."
+OPEN_ROUTINE = (
+	"Routine {n} is off: a step needs one of your agents. Pick one in the routine, then switch it on."
+)
 STACKS_NOTE = carry.STACKS_LEFT_OUT
 # Every refusal on this path names one of these calls.
 NEXT_CALLS = ("propose_agent", "save_agent", "propose_routine", "try_routine")
@@ -399,7 +401,11 @@ def make(user: str, use: Use, extra_fields: dict | None = None) -> tuple:
 				values = {**routine.values, "agent": doc.name, "steps": routine.rows_for(doc.name)}
 				name = routine_store.save_routine({**values, **routine.caps}, owner=user, slots_open=True)
 				frappe.db.set_value(
-					"Jarvis Routine", name, "needs_fix", _(OPEN_ROUTINE).format(n=routine.n), update_modified=False
+					"Jarvis Routine",
+					name,
+					"needs_fix",
+					_(OPEN_ROUTINE).format(n=routine.n),
+					update_modified=False,
 				)
 				made.append({"routine": name, "title": values["title"]})
 				continue
@@ -521,9 +527,7 @@ class Routine:
 		the keys the new agent will declare (``{{settings.x}}``)."""
 		from jarvis.agents import builder
 
-		self.rows, self.values = builder.routine_rows(
-			user, self.spec, "", holder=holder, settings=settings
-		)
+		self.rows, self.values = builder.routine_rows(user, self.spec, "", holder=holder, settings=settings)
 		if self.values["trigger_type"] == "schedule":
 			_check_schedule(self.values)
 		builder._when_words(self.values)  # a start it cannot say is refused, never shown as "by hand"
@@ -1004,9 +1008,7 @@ class Use:
 				self.problems.append(
 					(
 						"",
-						_(NO_CONNECTOR).format(
-							app=app, action=action, how=builder.CONNECT_HOW, tid=self.tid
-						),
+						_(NO_CONNECTOR).format(app=app, action=action, how=builder.CONNECT_HOW, tid=self.tid),
 						False,
 					)
 				)

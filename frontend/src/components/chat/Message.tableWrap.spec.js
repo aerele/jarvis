@@ -36,7 +36,9 @@ describe("markdown table cells never break inside a word or number", () => {
 
 	it("resets overflow-wrap and word-break on cells and sets nowrap on the marked ones", () => {
 		const src = readFileSync("src/components/chat/Message.vue", "utf8");
-		expect(src).toMatch(/:deep\(\.jv-md-table th\),\s*\.jv-md-body\.jv-md :deep\(\.jv-md-table td\) {[^}]*overflow-wrap: normal;[^}]*word-break: normal;[^}]*tabular-nums/);
+		expect(src).toMatch(
+			/:deep\(\.jv-md-table th\),\s*\.jv-md-body\.jv-md :deep\(\.jv-md-table td\) {[^}]*overflow-wrap: normal;[^}]*word-break: normal;[^}]*tabular-nums/
+		);
 		expect(src).toMatch(/:deep\(\.jv-md-table \.jv-md-nw\) {\s*white-space: nowrap;/);
 	});
 });

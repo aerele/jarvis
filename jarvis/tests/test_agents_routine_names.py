@@ -14,7 +14,7 @@ from frappe.tests.utils import FrappeTestCase
 from jarvis.agents import routine_names, self_routines
 from jarvis.chat import agent_persona
 from jarvis.exceptions import InvalidArgumentError, RoutineNotReportError
-from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
+from jarvis.tests._user_agent_helpers import OTHER, OWNER, RUNTIME_WORD, _as
 from jarvis.tests.test_agents_self_knowledge import SiteOffers, framework_of, stand_in
 from jarvis.tests.test_agents_self_routines import CHANGE, SelfRoutineCase
 from jarvis.tools import _agent_run_ctx
@@ -157,7 +157,7 @@ class TestPersonaRule(FrappeTestCase):
 			without = framework_of(stand_in(routines_enabled=0))
 		self.assertEqual(with_routines.count(agent_persona.ROUTINE_FIRST), 1)
 		self.assertNotIn(agent_persona.ROUTINE_FIRST, without)
-		self.assertNotIn("openclaw", agent_persona.ROUTINE_FIRST.lower())
+		self.assertNotIn(RUNTIME_WORD, agent_persona.ROUTINE_FIRST.lower())
 
 	def test_a_when_ask_is_a_routine_to_build_and_the_card_comes_in_the_same_turn(self):
 		# Live demo 3 (2026-12-07): the exact words are pinned; the persona budget is held by

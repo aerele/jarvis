@@ -67,7 +67,8 @@ async function saveName() {
 		nameShown.value = data.name || nameDraft.value;
 		nameDraft.value = nameShown.value;
 	} catch (e) {
-		nameError.value = (e && e.messages && e.messages[0]) || (e && e.message) || "The name was not saved.";
+		nameError.value =
+			(e && e.messages && e.messages[0]) || (e && e.message) || "The name was not saved.";
 	} finally {
 		nameBusy.value = false;
 	}
@@ -610,8 +611,8 @@ function tableNote(t) {
 					card.action === "update"
 						? card.current_name
 						: nameEditable
-							? nameShown
-							: card.name
+						? nameShown
+						: card.name
 				}}
 			</div>
 			<!-- w71: a new agent's name, as a suggestion the person can change before Confirm. -->

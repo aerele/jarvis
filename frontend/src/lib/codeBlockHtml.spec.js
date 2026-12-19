@@ -20,7 +20,7 @@ describe("fence info string", () => {
 		expect(block.dataset.numbered).toBe("1");
 	});
 
-	it("reads title=\"path\"; inline triple-backtick code is still not a fence", () => {
+	it('reads title="path"; inline triple-backtick code is still not a fence', () => {
 		const a = render('```js title="src/a-b.js"\nlet x\n```');
 		expect(a.querySelector(".jv-code-file").textContent).toBe("a-b.js");
 		const inline = render("```js code```");
@@ -73,7 +73,9 @@ describe("diff and terminal blocks", () => {
 	});
 
 	it("a console block gets a Terminal header and wraps each $ prompt", () => {
-		const block = render("```console\n$ bench migrate\nDone\n```").querySelector(".jv-md-codeblock");
+		const block = render("```console\n$ bench migrate\nDone\n```").querySelector(
+			".jv-md-codeblock"
+		);
 		expect(block.querySelector(".jv-code-term").textContent).toContain("Terminal");
 		expect(block.querySelector(".jv-code-lang")).toBeNull();
 		expect(block.querySelectorAll(".jv-tp")).toHaveLength(1);
@@ -85,8 +87,13 @@ describe("collapse and streaming markers", () => {
 	const long = (n) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join("\n");
 	it("marks a block for collapse only above 24 lines; terminal keeps the tail", () => {
 		expect(render("```\n" + long(24) + "\n```").querySelector("[data-collapse]")).toBeNull();
-		expect(render("```\n" + long(25) + "\n```").querySelector(".jv-md-codeblock").dataset.collapse).toBe("head");
-		expect(render("```console\n" + long(30) + "\n```").querySelector(".jv-md-codeblock").dataset.collapse).toBe("tail");
+		expect(
+			render("```\n" + long(25) + "\n```").querySelector(".jv-md-codeblock").dataset.collapse
+		).toBe("head");
+		expect(
+			render("```console\n" + long(30) + "\n```").querySelector(".jv-md-codeblock").dataset
+				.collapse
+		).toBe("tail");
 	});
 
 	it("an unclosed fence is an open block with a caret and a disabled Copy", () => {
@@ -101,7 +108,9 @@ describe("collapse and streaming markers", () => {
 
 	it("only offers Wrap when a line is long", () => {
 		expect(render("```\nshort\n```").querySelector(".jv-code-wrap")).toBeNull();
-		expect(render("```\n" + "x".repeat(90) + "\n```").querySelector(".jv-code-wrap")).not.toBeNull();
+		expect(
+			render("```\n" + "x".repeat(90) + "\n```").querySelector(".jv-code-wrap")
+		).not.toBeNull();
 	});
 });
 
@@ -141,7 +150,9 @@ describe("file and GitHub chips", () => {
 	});
 
 	it("any other link is left alone", () => {
-		const box = dom(html("[docs](https://github.com/aerele/jarvis) and [x](https://example.com/pull/1)"));
+		const box = dom(
+			html("[docs](https://github.com/aerele/jarvis) and [x](https://example.com/pull/1)")
+		);
 		expect(box.querySelector(".jv-ghchip, .jv-fchip")).toBeNull();
 		expect(box.querySelectorAll("a.jv-md-link")).toHaveLength(2);
 	});

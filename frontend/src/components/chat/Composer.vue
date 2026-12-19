@@ -204,11 +204,43 @@
 							gap: 5px;
 						"
 					>
-						<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" /><path d="M14 2v6h6" /></svg>
+						<svg
+							viewBox="0 0 24 24"
+							width="14"
+							height="14"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="1.8"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							aria-hidden="true"
+							style="flex: none"
+						>
+							<path
+								d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"
+							/>
+							<path d="M14 2v6h6" />
+						</svg>
 						{{ a.file_name }}
 					</button>
 					<span v-else style="display: inline-flex; align-items: center; gap: 5px"
-						><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" /><path d="M14 2v6h6" /></svg>
+						><svg
+							viewBox="0 0 24 24"
+							width="14"
+							height="14"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="1.8"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							aria-hidden="true"
+							style="flex: none"
+						>
+							<path
+								d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"
+							/>
+							<path d="M14 2v6h6" />
+						</svg>
 						{{ a.file_name }}</span
 					>
 					<button
@@ -344,7 +376,9 @@
 						display: 'flex',
 						alignItems: 'center',
 						justifyContent: 'center',
-						background: sendReady ? 'var(--agent-accent, var(--cta))' : 'var(--surface-3)',
+						background: sendReady
+							? 'var(--agent-accent, var(--cta))'
+							: 'var(--surface-3)',
 						border: 'none',
 						borderRadius: '8px',
 						cursor: sendReady ? 'pointer' : 'default',
@@ -355,7 +389,9 @@
 						height="16"
 						viewBox="0 0 24 24"
 						fill="none"
-						:stroke="sendReady ? 'var(--agent-on-accent, var(--cta-fg))' : 'var(--text-3)'"
+						:stroke="
+							sendReady ? 'var(--agent-on-accent, var(--cta-fg))' : 'var(--text-3)'
+						"
 						stroke-width="2.1"
 						stroke-linecap="round"
 						stroke-linejoin="round"
@@ -472,7 +508,9 @@ const sendable = computed(() => {
 });
 
 // The Send button's armed state: while a reply runs it follows the canSteer gate, not the send gate.
-const sendReady = computed(() => (props.busy ? props.canSteer && !props.disabled : sendable.value));
+const sendReady = computed(() =>
+	props.busy ? props.canSteer && !props.disabled : sendable.value
+);
 
 // ---- auto-grow ----
 function autoGrow() {

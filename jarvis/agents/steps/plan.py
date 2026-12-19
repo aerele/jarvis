@@ -299,7 +299,9 @@ def write_rows(state: dict, from_no: int = 0) -> list[dict]:
 
 def source_of(row: dict) -> str:
 	params = _params(row)
-	return params.get("input_from" if row.get("step") in ("erp.send_email", "app.act") else "values_from") or ""
+	return (
+		params.get("input_from" if row.get("step") in ("erp.send_email", "app.act") else "values_from") or ""
+	)
 
 
 # Building the plan

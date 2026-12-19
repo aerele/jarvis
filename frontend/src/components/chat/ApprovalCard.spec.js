@@ -35,7 +35,12 @@ describe("ApprovalCard", () => {
 	});
 
 	it("approve_run shows Approve, Approve all N, Cancel and the line; approve-all emits", async () => {
-		const w = mountCard({ kind: "create", doctype: "Task", approve_run: true, plan: { steps: [{}, {}, {}, {}] } });
+		const w = mountCard({
+			kind: "create",
+			doctype: "Task",
+			approve_run: true,
+			plan: { steps: [{}, {}, {}, {}] },
+		});
 		expect(w.findAll(".ap-foot button").map((b) => b.text())).toEqual([
 			"Approve",
 			"Approve all 3",
@@ -61,7 +66,10 @@ describe("ApprovalCard", () => {
 	});
 
 	it("Board badges: Chat and Pending are gray, Approved green, Rejected red", () => {
-		const board = fs.readFileSync(path.resolve(__dirname, "../../pages/approvals/ApprovalsBoard.vue"), "utf8");
+		const board = fs.readFileSync(
+			path.resolve(__dirname, "../../pages/approvals/ApprovalsBoard.vue"),
+			"utf8"
+		);
 		expect(board).toMatch(/Pending: "gray"/);
 		expect(board).toMatch(/Approved: "green"/);
 		expect(board).toMatch(/Rejected: "red"/);

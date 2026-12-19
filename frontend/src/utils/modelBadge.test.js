@@ -142,7 +142,10 @@ test("the badge sits in the reply's existing meta row", () => {
 test("the transcript endpoint is asked for the attribution fields", () => {
 	// The chip cannot render off fields get_conversation does not return.
 	const apiSrc = read("..", "..", "..", "jarvis", "chat", "api.py");
-	const fields = apiSrc.slice(apiSrc.indexOf("def get_conversation"));
-	assert.match(fields.slice(0, 2000), /"model",/);
-	assert.match(fields.slice(0, 2000), /"provider",/);
+	// get_conversation hands the shaping to _conversation_history; the field list is its first
+	// statement, so read from there to the end of the function, not a fixed number of characters.
+	const from = apiSrc.indexOf("def _conversation_history");
+	const fields = apiSrc.slice(from, apiSrc.indexOf("\n\n\ndef ", from + 1));
+	assert.match(fields, /"model",/);
+	assert.match(fields, /"provider",/);
 });

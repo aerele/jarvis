@@ -4,7 +4,6 @@ records a run made, and a failed run's reason with its fix."""
 from __future__ import annotations
 
 import json
-
 from unittest.mock import patch
 
 import frappe
@@ -81,7 +80,9 @@ class TestRunView(EngineCase):
 		out = self.detail(run)
 		self.assertEqual([(r["doctype"], r["name"]) for r in out["worked_on"]], [("ToDo", todo)])
 		self.assertEqual(out["worked_on"][0]["url"], f"/app/todo/{todo}")
-		self.assertEqual(out["would_send"], {"to": "a@x.com", "subject": "Overdue", "body": "Hello. Please pay."})
+		self.assertEqual(
+			out["would_send"], {"to": "a@x.com", "subject": "Overdue", "body": "Hello. Please pay."}
+		)
 		# a live run never shows a would-send, and a record she cannot read is left out
 		live = self.start()
 		self.finish(live, state_json=json.dumps({S.GATE_KEY: {"1": {"items": [item]}}}))
@@ -93,20 +94,33 @@ class TestRunView(EngineCase):
 		run = self.start()
 		with _as(OWNER):
 			todo = frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} sub"}).insert().name
-			kept = {"doctype": "ToDo", "name": todo, "creation": str(frappe.db.get_value("ToDo", todo, "creation"))}
+			kept = {
+				"doctype": "ToDo",
+				"name": todo,
+				"creation": str(frappe.db.get_value("ToDo", todo, "creation")),
+			}
 		self.finish(run, state_json=json.dumps({S.DRAFTS_KEY: [kept]}))
 		self.assertTrue(self.detail(run)["records"][0]["modified"])
 		self.assertFalse(self.detail(run)["records"][0]["can_submit"])  # no submit right on a ToDo
 		with patch("frappe.has_permission", return_value=True):
 			self.assertTrue(self.detail(run)["records"][0]["can_submit"])
-		frappe.db.set_value(RUN, run, "state_json", json.dumps({S.DRAFTS_KEY: [{"doctype": "ToDo", "name": todo}]}))
+		frappe.db.set_value(
+			RUN, run, "state_json", json.dumps({S.DRAFTS_KEY: [{"doctype": "ToDo", "name": todo}]})
+		)
 		with patch("frappe.has_permission", return_value=True):
-			self.assertFalse(self.detail(run)["records"][0]["can_submit"])  # kept without its creation stamp: Open only
+			self.assertFalse(
+				self.detail(run)["records"][0]["can_submit"]
+			)  # kept without its creation stamp: Open only
 
 	def test_a_failed_sign_in_gives_the_reason_a_connect_fix_and_stops_the_steps(self):
 		routine = self.routine(self.list_step(), self.write_step())
 		run = self.start(routine)
-		frappe.db.set_value("Jarvis Routine Step", {"parent": routine, "step_no": 1}, "params_json", json.dumps({"app": "gmail"}))
+		frappe.db.set_value(
+			"Jarvis Routine Step",
+			{"parent": routine, "step_no": 1},
+			"params_json",
+			json.dumps({"app": "gmail"}),
+		)
 		self.step_row(run, 1, "erp.list", "error", "sign_in_ended")
 		self.finish(run, "failed", error="It stopped.")
 		out = self.detail(run)

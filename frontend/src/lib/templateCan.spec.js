@@ -4,7 +4,14 @@ import { canLines } from "./templateCan";
 describe("canLines", () => {
 	it("never lets a raw tool name through, and drops the plumbing tools", () => {
 		const out = canLines({
-			read: ["compute", "get_doc", "get_list", "get_report_filters", "get_schema", "get_stock_balance"],
+			read: [
+				"compute",
+				"get_doc",
+				"get_list",
+				"get_report_filters",
+				"get_schema",
+				"get_stock_balance",
+			],
 			write: ["submit_doc", "send_email"],
 			files: ["export_pdf"],
 		});

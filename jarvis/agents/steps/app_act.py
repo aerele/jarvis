@@ -116,7 +116,9 @@ NOT_A_CHANGE_TOOL = "{0}: the action {1} is not known to Jarvis yet. Open the ap
 NOT_ALLOWED = "{0}: the action {1} is not switched on for your company. Switch it on in Settings first."
 DESTROYS = "{0}: {1} deletes things. A routine does not delete in an app."
 UNKNOWN_ARG = "Step {0}: {1} does not take the argument {2}."
-MISSING_ARG = "Step {0}: {1} needs {2}, which the step does not give. Give it as a fixed value, or from a record."
+MISSING_ARG = (
+	"Step {0}: {1} needs {2}, which the step does not give. Give it as a fixed value, or from a record."
+)
 NO_RECORD = "The item has no record it came from, so its {0} is not known."
 NOT_PLAIN = "{0} is not plain text or a number."
 TOO_LONG = "{0} is too long: at most {1} characters."
@@ -172,7 +174,10 @@ def _check_from(n: int, params: dict) -> None:
 			frappe.throw(_(BAD_FROM).format(n))
 		for arg, key in args_from.items():
 			if not (
-				isinstance(arg, str) and KEY_RE.fullmatch(arg) and isinstance(key, str) and KEY_RE.fullmatch(key)
+				isinstance(arg, str)
+				and KEY_RE.fullmatch(arg)
+				and isinstance(key, str)
+				and KEY_RE.fullmatch(key)
 			):
 				frappe.throw(_(BAD_FROM).format(n))
 	seen: set = set()
@@ -342,7 +347,9 @@ def build(item) -> dict | None:
 			return None
 		if not plan._showable(value):
 			item.errors.append(
-				_("{0} has < or > or a line starting with ```, which the card cannot show exactly.").format(field)
+				_("{0} has < or > or a line starting with ```, which the card cannot show exactly.").format(
+					field
+				)
 			)
 			return None
 		args[field] = value
@@ -387,7 +394,9 @@ def act(ctx: StepContext, params: dict) -> list:
 	if not entries:
 		return []
 	_check_account(ctx, params)
-	row = next(r for r in plan.write_rows(ctx.state, ctx.step_no) if int(r.get("step_no") or 0) == ctx.step_no)
+	row = next(
+		r for r in plan.write_rows(ctx.state, ctx.step_no) if int(r.get("step_no") or 0) == ctx.step_no
+	)
 	made = []
 	for entry in entries:
 		if _one(ctx, entry["i"], entry, row, params):
@@ -395,7 +404,9 @@ def act(ctx: StepContext, params: dict) -> list:
 	if made:
 		label = _label(params["app"])
 		ctx.summary_line = (
-			_(DONE).format(params["action"], label) if len(made) == 1 else _(DONE_MANY).format(len(made), label)
+			_(DONE).format(params["action"], label)
+			if len(made) == 1
+			else _(DONE_MANY).format(len(made), label)
 		)
 	return made
 
@@ -414,12 +425,19 @@ def _one(ctx: StepContext, index: int, entry: dict, row: dict, params: dict) -> 
 		return False
 	if outside_text.blocked(ctx.state, ctx.routine, ctx.run):
 		ctx.exceptions.append(
-			{"step_no": ctx.step_no, "item": index, "code": "already", "errors": [plain(outside_text.ALREADY)]}
+			{
+				"step_no": ctx.step_no,
+				"item": index,
+				"code": "already",
+				"errors": [plain(outside_text.ALREADY)],
+			}
 		)
 		plan.note(ctx.state, plain(outside_text.ALREADY))
 		return False
 	if reason := problem(params, entry):
-		ctx.refuse(index, {"tool": "call_connector", "args": _audit_args(entry)}, _differs(ctx.step_no, reason))
+		ctx.refuse(
+			index, {"tool": "call_connector", "args": _audit_args(entry)}, _differs(ctx.step_no, reason)
+		)
 		return False
 	writer = runner._check_writer(ctx)
 	ctx.run_as = writer
@@ -457,7 +475,11 @@ def _call(ctx: StepContext, writer: str, entry: dict, params: dict) -> dict:
 	# The owner's own answer to the card is that app's per-call approval (Gmail sends): only
 	# when the owner approved this run; a run that applies by itself never has it.
 	approved = approval.person_confirmed() if ctx.provenance() == "approval" else _nothing()
-	with trigger_apps.as_routine_of(ctx.agent, writer), broker.granted_act(params["app"], params["action"]), approved:
+	with (
+		trigger_apps.as_routine_of(ctx.agent, writer),
+		broker.granted_act(params["app"], params["action"]),
+		approved,
+	):
 		try:
 			return broker.call(params["app"], params["action"], args, run_id=ctx.run)
 		except Exception:
@@ -478,8 +500,15 @@ def _failure(code: str, label: str, action: str) -> str:
 
 	if code == "confirmation_required":
 		return _("{0} asks you to approve this in the app itself, so Jarvis did not make it.").format(label)
-	if code in ("action_not_in_routine", "action_needs_change_level", "action_needs_web", "action_not_on_agent"):
-		return _("This agent may not make {1} in {0} yet. Add the action to the agent first.").format(label, action)
+	if code in (
+		"action_not_in_routine",
+		"action_needs_change_level",
+		"action_needs_web",
+		"action_not_on_agent",
+	):
+		return _("This agent may not make {1} in {0} yet. Add the action to the agent first.").format(
+			label, action
+		)
 	return plain(_(NOT_ACTED).format(label, action) + " " + plain_errors.words(code, label))
 
 

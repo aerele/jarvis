@@ -20,7 +20,9 @@ def _own(agent: str) -> dict:
 	"""The agent's suggestion fields, for its owner only."""
 	if not access.may_edit(agent, frappe.session.user):
 		frappe.throw(_("This agent was not found, or it belongs to someone else."), frappe.PermissionError)
-	return frappe.db.get_value(DOCTYPE, agent, ["suggested_routines", "routine_suggestion_state"], as_dict=True)
+	return frappe.db.get_value(
+		DOCTYPE, agent, ["suggested_routines", "routine_suggestion_state"], as_dict=True
+	)
 
 
 def _routines(row) -> list[dict]:

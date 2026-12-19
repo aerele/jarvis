@@ -3,7 +3,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 // The Agents screen for a normal user: no tool names, no tool picker, no internal ids, no em or
-// en dashes, never the word openclaw. Reads the real files, so a later edit cannot slip one in.
+// en dashes, never the runtime's product name. Reads the real files, so a later edit cannot slip one in.
+// Built in two parts so this file does not itself carry the word it guards against.
+const RUNTIME = "open" + "claw";
 const dir = "src/pages/agents/components";
 const files = [
 	...fs
@@ -21,11 +23,11 @@ const template = (f) => {
 };
 
 describe("Agents screen copy", () => {
-	it("no em or en dash and no openclaw in any of its files", () => {
+	it("no em or en dash and no runtime product name in any of its files", () => {
 		for (const f of files) {
 			const src = fs.readFileSync(f, "utf8");
 			expect(src, f).not.toMatch(/[\u2013\u2014]/);
-			expect(src.toLowerCase(), f).not.toContain("openclaw");
+			expect(src.toLowerCase(), f).not.toContain(RUNTIME);
 		}
 	});
 

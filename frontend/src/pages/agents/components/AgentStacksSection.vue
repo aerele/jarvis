@@ -1,11 +1,7 @@
 <template>
 	<!-- Stacks: what this agent gets from outside (M-139). The owner adds, switches off, removes
 	     and updates; nothing updates by itself. Others get no stacks in the DTO, so see nothing. -->
-	<div
-		v-if="pins.length || agent.is_owner"
-		data-section="stacks"
-		class="flex flex-col gap-2"
-	>
+	<div v-if="pins.length || agent.is_owner" data-section="stacks" class="flex flex-col gap-2">
 		<div class="px-1">
 			<span class="text-sm text-ink-gray-7">Stacks</span>
 		</div>
@@ -149,7 +145,7 @@ const updateOpen = ref(false);
 
 watch(
 	() => props.agent.stacks,
-	(v) => (pins.value = [...(v || [])]),
+	(v) => (pins.value = [...(v || [])])
 );
 
 async function run(call) {
@@ -176,7 +172,7 @@ function askUpdate(p) {
 }
 async function update() {
 	const ok = await run(() =>
-		api.changeAgentStack(props.agent.name, updating.value.stack, { version: "latest" }),
+		api.changeAgentStack(props.agent.name, updating.value.stack, { version: "latest" })
 	);
 	if (ok) updateOpen.value = false;
 }

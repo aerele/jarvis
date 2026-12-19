@@ -187,7 +187,16 @@ class Warmup:
 		return frappe.db.get_value(
 			CONV,
 			self.conversation,
-			["name", "owner", "status", "session_key", "model_override", "thinking_override", "user_agent", "file_box"],
+			[
+				"name",
+				"owner",
+				"status",
+				"session_key",
+				"model_override",
+				"thinking_override",
+				"user_agent",
+				"file_box",
+			],
 			as_dict=True,
 		)
 

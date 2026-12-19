@@ -23,7 +23,7 @@ describe("desktop export card message", () => {
 		expect(view).toMatch(
 			// An errored reply hides its body too, except a restart-cut one, which keeps its partial
 			// text (keepsPartial). A card message's body is empty either way.
-			/:html="\s*\(m\.error && !keepsPartial\(m\)\) \|\| exportSummary\(m\)\s*\|\|\s*isWorkingRow\(m\)\s*\?\s*''\s*:\s*render\(m\.content, m\.streaming\)\s*"/
+			/:html="\s*\(m\.error && !keepsPartial\(m\)\)\s*\|\|\s*exportSummary\(m\)\s*\|\|\s*isWorkingRow\(m\)\s*\?\s*''\s*:\s*render\(m\.content, m\.streaming\)\s*"/
 		);
 	});
 

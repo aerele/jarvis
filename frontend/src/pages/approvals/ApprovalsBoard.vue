@@ -357,11 +357,7 @@
 								</div>
 								<div class="mt-1 flex items-center gap-2">
 									<!-- source: Chat and File Box both gray (NULL = File Box) -->
-									<Badge
-										variant="subtle"
-										theme="gray"
-										:label="sourceOf(row)"
-									/>
+									<Badge variant="subtle" theme="gray" :label="sourceOf(row)" />
 									<Badge variant="subtle" theme="gray" :label="docType(row)" />
 									<Tooltip v-if="row.shared" text="Shared with you for review">
 										<Badge variant="subtle" theme="blue" label="Shared" />

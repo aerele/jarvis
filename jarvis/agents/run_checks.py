@@ -188,7 +188,10 @@ def _think_step(state: dict, out, step_no) -> tuple[str, str] | None:
 		name = (row.get("out") or "").strip()
 		if (out and name == out.partition(".")[0]) or (step_no is not None and _same_no(row, step_no)):
 			params = _params(row)
-			return (name or "", str(params.get("prompt") or params.get("task") or params.get("question") or ""))
+			return (
+				name or "",
+				str(params.get("prompt") or params.get("task") or params.get("question") or ""),
+			)
 	return None
 
 

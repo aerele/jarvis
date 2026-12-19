@@ -96,7 +96,11 @@
 						</svg>
 						<!-- Before any tool or narration (frame C-13): three dots beside "Thinking…". -->
 						<span
-							v-else-if="row.state === 'current' && view.rows.length === 1 && row.text === IDLE_TEXT"
+							v-else-if="
+								row.state === 'current' &&
+								view.rows.length === 1 &&
+								row.text === IDLE_TEXT
+							"
 							class="jv-steps-dots"
 							data-steps-thinking
 							aria-hidden="true"

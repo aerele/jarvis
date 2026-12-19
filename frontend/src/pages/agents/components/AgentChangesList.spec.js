@@ -46,7 +46,12 @@ describe("AgentChangesList", () => {
 			return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} 10:00:00`;
 		};
 		api.listAgentActivity.mockResolvedValue({
-			rows: [row(1, { at: d(0) }), row(2, { at: d(0) }), row(3, { at: d(1) }), row(4, { at: "2026-01-09 10:00:00" })],
+			rows: [
+				row(1, { at: d(0) }),
+				row(2, { at: d(0) }),
+				row(3, { at: d(1) }),
+				row(4, { at: "2026-01-09 10:00:00" }),
+			],
 			has_more: false,
 			scope: "all",
 		});
@@ -87,7 +92,10 @@ describe("AgentChangesList", () => {
 	it("line 1 is verb, DocType and the linked record title, falling back to the name", async () => {
 		api.listAgentActivity.mockResolvedValue({
 			rows: [
-				row(1, { change: "Updated", record: { doctype: "ToDo", name: "v9bq", title: "Follow up Ravi" } }),
+				row(1, {
+					change: "Updated",
+					record: { doctype: "ToDo", name: "v9bq", title: "Follow up Ravi" },
+				}),
 				row(2, { change: "Created", record: null }),
 			],
 			has_more: false,

@@ -24,14 +24,20 @@ function model({ rows = 2, party = "Maruti Hardware" } = {}) {
 		panelField(meta("party", "Link", { label: "Party", options: "Customer", reqd: 1 }), party),
 		panelField(meta("note", "Data", { label: "Note" }), ""),
 		panelField(meta("currency", "Link", { label: "Currency", read_only: 1 }), ""),
-		panelField(meta("grand_total", "Currency", { label: "Grand Total", read_only: 1 }), "4,72,780.00"),
+		panelField(
+			meta("grand_total", "Currency", { label: "Grand Total", read_only: 1 }),
+			"4,72,780.00"
+		),
 	];
 	const table = buildDraftTable({
 		fieldname: "items",
 		spec: {
 			child_doctype: "Item Row",
 			label: "Items",
-			columns: [meta("item", "Data", { label: "Item" }), meta("qty", "Float", { label: "Qty" })],
+			columns: [
+				meta("item", "Data", { label: "Item" }),
+				meta("qty", "Float", { label: "Qty" }),
+			],
 			form_fields: [],
 			rule_fields: [],
 		},
@@ -40,7 +46,14 @@ function model({ rows = 2, party = "Maruti Hardware" } = {}) {
 		saved: [],
 		verb: "create",
 	});
-	return { verb: "create", doctype: "Payment Entry", docName: "", fields, tables: [table], applying: false };
+	return {
+		verb: "create",
+		doctype: "Payment Entry",
+		docName: "",
+		fields,
+		tables: [table],
+		applying: false,
+	};
 }
 const draw = (props = {}, m = model()) =>
 	mount(DraftReviewPanel, {
@@ -72,7 +85,9 @@ describe("DraftReviewPanel read view", () => {
 		expect(box.exists()).toBe(true);
 		expect(box.text()).toBe("");
 		expect(w.find(".rp-fill").text()).toBe("Fill 1 required field");
-		expect(w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")).toBeDefined();
+		expect(
+			w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")
+		).toBeDefined();
 	});
 
 	// Break: Create stays off after every required value is filled.
@@ -141,6 +156,8 @@ describe("DraftReviewPanel edit mode", () => {
 		}
 		const form = fs.readFileSync(path.resolve(__dirname, "DraftEditForm.vue"), "utf8");
 		// the old rules stay (the style baseline), and the last rule of each selector turns them off
-		expect(form.slice(form.lastIndexOf("No uppercase labels"))).toContain("text-transform: none");
+		expect(form.slice(form.lastIndexOf("No uppercase labels"))).toContain(
+			"text-transform: none"
+		);
 	});
 });

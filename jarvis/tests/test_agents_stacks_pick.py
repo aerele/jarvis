@@ -85,7 +85,10 @@ class TestPickAtCreate(PickCase):
 		add_stack(self.root, "stock", ["Item", "Stock Entry"])
 		setup, _part = self.ready_setup(doctype="Sales Invoice", key="sales_invoice", title="Sales invoices")
 		with _as(OWNER):
-			self.assertEqual(engine.planned_stacks(frappe.get_doc(engine.SETUP, setup.name)), [{"name": "aerele.receivables", "title": "Receivables"}])
+			self.assertEqual(
+				engine.planned_stacks(frappe.get_doc(engine.SETUP, setup.name)),
+				[{"name": "aerele.receivables", "title": "Receivables"}],
+			)
 			out = create.create(setup.name)
 		self.assertTrue(out["created"], out)
 		self.assertEqual(self.pinned(out["agent"]), ["aerele.receivables"])

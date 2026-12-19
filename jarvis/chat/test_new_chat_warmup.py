@@ -9,7 +9,9 @@ from jarvis.chat import new_chat_warmup as ncw
 class TestNewChatWarmup(FrappeTestCase):
 	def setUp(self):
 		frappe.set_user("Administrator")
-		self.conv = frappe.get_doc({"doctype": ncw.CONV, "title": "New chat", "status": "Active"}).insert().name
+		self.conv = (
+			frappe.get_doc({"doctype": ncw.CONV, "title": "New chat", "status": "Active"}).insert().name
+		)
 		self.addCleanup(frappe.set_user, "Administrator")
 		self.addCleanup(frappe.cache().delete_value, f"jarvis:chat:warmup:{self.conv}")
 

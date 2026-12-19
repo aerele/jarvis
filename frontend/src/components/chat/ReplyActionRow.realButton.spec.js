@@ -5,8 +5,10 @@ import { mount } from "@vue/test-utils";
 // path (not stubs): the bug lived inside the real Button, which sets aria-label from its own
 // `label` prop after spreading $attrs, so a plain aria-label attribute was wiped.
 vi.mock("frappe-ui", async () => ({
-	Button: (await import("../../../node_modules/frappe-ui/src/components/Button/Button.vue")).default,
-	Tooltip: (await import("../../../node_modules/frappe-ui/src/components/Tooltip/Tooltip.vue")).default,
+	Button: (await import("../../../node_modules/frappe-ui/src/components/Button/Button.vue"))
+		.default,
+	Tooltip: (await import("../../../node_modules/frappe-ui/src/components/Tooltip/Tooltip.vue"))
+		.default,
 }));
 import ReplyActionRow from "./ReplyActionRow.vue";
 
@@ -18,9 +20,21 @@ describe("ReplyActionRow with the real frappe-ui Button and Tooltip", () => {
 			global: { stubs: { RouterLink: true } },
 		});
 		const btns = w.findAll("button.jv-rbtn");
-		expect(btns.map((b) => b.attributes("data-act"))).toEqual(["copy", "read", "good", "bad", "share", "retry"]);
+		expect(btns.map((b) => b.attributes("data-act"))).toEqual([
+			"copy",
+			"read",
+			"good",
+			"bad",
+			"share",
+			"retry",
+		]);
 		expect(btns.map((b) => b.attributes("aria-label"))).toEqual([
-			"Copy", "Read aloud", "Good reply", "Bad reply", "Share this chat", "Retry",
+			"Copy",
+			"Read aloud",
+			"Good reply",
+			"Bad reply",
+			"Share this chat",
+			"Retry",
 		]);
 	});
 });

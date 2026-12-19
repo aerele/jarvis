@@ -60,7 +60,11 @@ def job_lines(parts: list) -> list[str]:
 	"""What the agent may do, per work part, in plain words (never-steps left out)."""
 	lines = []
 	for p in parts:
-		helps = [f"{t.action} (ask first)" if t.agent_may == "ask" else t.action for t in p.transitions if t.agent_may != "never"]
+		helps = [
+			f"{t.action} (ask first)" if t.agent_may == "ask" else t.action
+			for t in p.transitions
+			if t.agent_may != "never"
+		]
 		lines.append(f"{p.title} ({p.doctype_name}): " + (", ".join(helps) or "read and explain only"))
 	return lines
 

@@ -77,7 +77,12 @@
 		<!-- A draft agent being tried: "Try asking" chips above the composer, and Right / Wrong under
 		     each answer. Both hide themselves unless the owner's draft is on screen. -->
 		<template v-if="active && current" #agent-try="{ send, messages, busy }">
-			<AgentRoutineSuggestion :agent="current" :messages="messages" :busy="busy" @send="send" />
+			<AgentRoutineSuggestion
+				:agent="current"
+				:messages="messages"
+				:busy="busy"
+				@send="send"
+			/>
 			<AgentTryChips :agent="current" :messages="messages" :busy="busy" @send="send" />
 		</template>
 		<template v-if="active && current" #agent-answer="{ question, last }">
@@ -163,7 +168,7 @@ import { useJarvisTheme } from "@/theme";
 import { waitForAgentSync } from "@/lib/agentSync";
 import { isAgentUnread, setOpenAgent } from "@/lib/agentUnread";
 import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
-import { errMessage } from "@/lib/errors";
+import { errHtml, errMessage } from "@/lib/errors";
 import { isNotReady } from "@/lib/agentStartLoop";
 import { addedLine, fresh, needsPractice } from "@/lib/agentPractice";
 import { useShellStore } from "@/stores/shell";
@@ -173,11 +178,13 @@ import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 const AgentsPauseBar = defineAsyncComponent(() => import("./components/AgentsPauseBar.vue"));
 const AgentStrip = defineAsyncComponent(() => import("./components/AgentStrip.vue"));
 const AgentPanel = defineAsyncComponent(() => import("./components/AgentPanel.vue"));
-const AgentRoutineSuggestion = defineAsyncComponent(
-	() => import("./components/AgentRoutineSuggestion.vue")
+const AgentRoutineSuggestion = defineAsyncComponent(() =>
+	import("./components/AgentRoutineSuggestion.vue")
 );
 const AgentTryChips = defineAsyncComponent(() => import("./components/AgentTryChips.vue"));
-const AgentAnswerVerdict = defineAsyncComponent(() => import("./components/AgentAnswerVerdict.vue"));
+const AgentAnswerVerdict = defineAsyncComponent(() =>
+	import("./components/AgentAnswerVerdict.vue")
+);
 const AgentPractice = defineAsyncComponent(() => import("./components/AgentPractice.vue"));
 const AgentSetupDialog = defineAsyncComponent(() => import("./components/AgentSetupDialog.vue"));
 
@@ -354,7 +361,7 @@ async function retrySync() {
 	try {
 		roster.upsert(await retryUserAgentSync(current.value.name));
 	} catch (e) {
-		toast.error(errMessage(e));
+		toast.error(errHtml(e));
 		return;
 	}
 	if (current.value?.sync?.status === "Pending") watchSync(current.value.name);
@@ -369,7 +376,7 @@ async function ensureRoster() {
 	try {
 		await roster.load();
 	} catch (e) {
-		toast.error(errMessage(e));
+		toast.error(errHtml(e));
 	}
 }
 watch(
@@ -443,7 +450,8 @@ async function pick(row) {
 // The setup made the agent (its row name): the roster is read again, then the Agents page
 // selects it and shows its practice, as it does for a setup started there.
 async function onCreated(name, made = {}) {
-	if (made.added && made.routines) toast.success(addedLine(made.agent_name || "Your agent", made.routines));
+	if (made.added && made.routines)
+		toast.success(addedLine(made.agent_name || "Your agent", made.routines));
 	fresh.name = name;
 	try {
 		await roster.refresh();
@@ -467,7 +475,10 @@ async function onCreated(name, made = {}) {
 // The report saying "chat open" unlocks it at once; the agent is read again to keep the row true.
 const practiceOpened = ref({});
 const practiceLocked = computed(
-	() => !!current.value && needsPractice(current.value) && !practiceOpened.value[current.value.name]
+	() =>
+		!!current.value &&
+		needsPractice(current.value) &&
+		!practiceOpened.value[current.value.name]
 );
 watch(
 	() => active.value && practiceLocked.value,

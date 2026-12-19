@@ -518,7 +518,7 @@ test("the morph latch follows the decision, with the page's own morph text", () 
 		latch,
 		/gotoDecision\(g, gotoInputs\(streamingMessage\.value, currentRunId\.value\)\)\.autoOpen/
 	);
-	const override = fnBody(chatViewSrc, "function overrideFor(m)");
+	const override = fnBody(chatViewSrc, "function overrideFor(m, allowPrep = true)");
 	assert.match(
 		override,
 		/if \(gotoMorph\.value\) return \{ text: gotoPageInfo\(gotoMorph\.value\.page\)\.morph \};/

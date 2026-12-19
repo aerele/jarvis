@@ -122,7 +122,10 @@ async function saveName() {
 	nameBusy.value = true;
 	nameError.value = "";
 	try {
-		const res = await agentsApi.renameAgentCard({ token: props.itemId, name: nameDraft.value });
+		const res = await agentsApi.renameAgentCard({
+			token: props.itemId,
+			name: nameDraft.value,
+		});
 		nameShown.value = res.name;
 		nameDraft.value = res.name;
 	} catch (e) {
@@ -135,7 +138,9 @@ async function saveName() {
 const sentence = computed(() => (props.card.kind === "verb" ? verbSentence(props.card) : ""));
 // A verb card on ONE record reads as a row: the DocType, then the record's link.
 const verbRecord = computed(() =>
-	props.card.kind === "verb" && (props.card.count || 1) <= 1 ? (props.card.targets || [])[0] || "" : ""
+	props.card.kind === "verb" && (props.card.count || 1) <= 1
+		? (props.card.targets || [])[0] || ""
+		: ""
 );
 const banner = computed(() => cardBannerOf(props.card));
 // An update card's diff line for this label (the routine card shows it there, not twice).
@@ -150,7 +155,10 @@ function splitStep(raw) {
 	const text = String(raw || "").replace(/^\s*\d+[.)]\s+/, "");
 	const at = text.indexOf(": ");
 	if (at > 0 && at <= 60 && !text.slice(0, at).includes("(") && text.slice(at + 2).trim()) {
-		return { title: text.slice(0, at), detail: text.slice(at + 2).replace(/([a-z0-9])_(?=[a-z0-9])/gi, "$1 ") };
+		return {
+			title: text.slice(0, at),
+			detail: text.slice(at + 2).replace(/([a-z0-9])_(?=[a-z0-9])/gi, "$1 "),
+		};
 	}
 	return { title: text, detail: "" };
 }
@@ -806,7 +814,12 @@ function tableNote(t) {
 						@click="loginOpen = true"
 					/>
 					<span v-else class="jv-pcard-caption">Sign in from the chat.</span>
-					<Button v-if="canDismiss" variant="ghost" label="Not now" @click="emit('dismiss')" />
+					<Button
+						v-if="canDismiss"
+						variant="ghost"
+						label="Not now"
+						@click="emit('dismiss')"
+					/>
 				</div>
 			</template>
 			<SiteLoginDialog
@@ -852,7 +865,12 @@ function tableNote(t) {
 						@click="signInNow"
 					/>
 					<span v-else class="jv-pcard-caption">Sign in from the chat.</span>
-					<Button v-if="canDismiss" variant="ghost" label="Not now" @click="emit('dismiss')" />
+					<Button
+						v-if="canDismiss"
+						variant="ghost"
+						label="Not now"
+						@click="emit('dismiss')"
+					/>
 				</div>
 			</template>
 		</template>
@@ -863,15 +881,13 @@ function tableNote(t) {
 			<p v-if="payDone" class="jv-pcard-caption">Paying.</p>
 			<template v-else>
 				<div class="jv-pcard-kv" data-pay-host>
-					<span>Site</span
-					><b class="jv-pcard-lines break-all">{{ card.host }}</b>
+					<span>Site</span><b class="jv-pcard-lines break-all">{{ card.host }}</b>
 				</div>
 				<div v-if="card.page_title_untrusted" class="jv-pcard-caption" data-pay-title>
 					Page title: {{ card.page_title_untrusted }}
 				</div>
 				<div class="jv-pcard-kv" data-pay-button>
-					<span>Button</span
-					><b class="jv-pcard-lines">{{ card.button }}</b>
+					<span>Button</span><b class="jv-pcard-lines">{{ card.button }}</b>
 				</div>
 				<p v-if="card.warning" class="jv-pcard-caption" data-pay-warning>
 					{{ card.warning }}
@@ -890,7 +906,13 @@ function tableNote(t) {
 						@click="payNow"
 					/>
 					<span v-else class="jv-pcard-caption">Pay from the chat card.</span>
-					<Button v-if="canDismiss" variant="ghost" label="Not now" data-pay-no @click="emit('dismiss')" />
+					<Button
+						v-if="canDismiss"
+						variant="ghost"
+						label="Not now"
+						data-pay-no
+						@click="emit('dismiss')"
+					/>
 				</div>
 			</template>
 		</template>
@@ -932,8 +954,8 @@ function tableNote(t) {
 					card.action === "update"
 						? card.current_name
 						: nameEditable
-							? nameShown
-							: card.name
+						? nameShown
+						: card.name
 				}}
 			</div>
 			<!-- w71: a new agent's name, as a suggestion the person can change before Confirm. -->
@@ -1526,13 +1548,13 @@ function tableNote(t) {
 					<summary>
 						<span class="jv-chev" aria-hidden="true"></span>
 						<a
-								class="jv-rec-id jv-pcard-reclink"
-								:href="docUrl(card.doctype, r.name)"
-								target="_blank"
-								rel="noopener"
-								@click.stop
-								>{{ r.name }}</a
-							>
+							class="jv-rec-id jv-pcard-reclink"
+							:href="docUrl(card.doctype, r.name)"
+							target="_blank"
+							rel="noopener"
+							@click.stop
+							>{{ r.name }}</a
+						>
 						<span v-if="r.title" class="jv-rec-title">{{ r.title }}</span>
 						<span v-if="r.fields?.length" class="jv-rec-fields">{{
 							r.fields.join(" · ")

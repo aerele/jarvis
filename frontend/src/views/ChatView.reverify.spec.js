@@ -39,8 +39,8 @@ function harness({ instanceChanged = false } = {}) {
 describe("Re-verify this site banner action", () => {
 	it("shows the loading state on the button for the whole request", () => {
 		const banner = source.slice(
-			source.indexOf('v-else-if="banner?.key === \'copy\'"'),
-			source.indexOf('v-else-if="banner?.key === \'replaced\'"')
+			source.indexOf("v-else-if=\"banner?.key === 'copy'\""),
+			source.indexOf("v-else-if=\"banner?.key === 'replaced'\"")
 		);
 		expect(banner).toMatch(/<Button[^>]*:loading="reverifying"/s);
 		expect(banner).toContain("Re-verify");

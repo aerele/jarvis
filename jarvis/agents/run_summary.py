@@ -123,7 +123,9 @@ def _drafts_of(rows: list) -> dict:
 	"""``{run: [{doctype, name}]}`` the run made (kept in its state), also the ones since submitted."""
 	from jarvis.agents.steps import DRAFTS_KEY
 
-	names = [r.name for r in rows if r.status in ("completed", "failed", "stopped", "waiting_approval", "running")]
+	names = [
+		r.name for r in rows if r.status in ("completed", "failed", "stopped", "waiting_approval", "running")
+	]
 	if not names:
 		return {}
 	run = frappe.qb.DocType(RUN)
@@ -141,7 +143,11 @@ def _drafts_of(rows: list) -> dict:
 		except (TypeError, ValueError, RecursionError):
 			continue
 		kept = [
-			{"doctype": d["doctype"], "name": d["name"], **({"creation": d["creation"]} if d.get("creation") else {})}
+			{
+				"doctype": d["doctype"],
+				"name": d["name"],
+				**({"creation": d["creation"]} if d.get("creation") else {}),
+			}
 			for d in (state.get(DRAFTS_KEY) if isinstance(state, dict) else None) or []
 			if isinstance(d, dict) and isinstance(d.get("doctype"), str) and isinstance(d.get("name"), str)
 		]
@@ -283,7 +289,9 @@ def _as_defined(run, steps: list) -> list:
 	out = []
 	for s in steps:
 		d = defined.get(cint(s.step_no))
-		out.append(frappe._dict({**s, "step": d.step, "label": d.label}) if s.step == runner.PREPARE and d else s)
+		out.append(
+			frappe._dict({**s, "step": d.step, "label": d.label}) if s.step == runner.PREPARE and d else s
+		)
 	return out
 
 
@@ -359,7 +367,9 @@ def _records(drafts: list) -> list[dict]:
 				"total": total,
 				"currency": fact.get("currency") or "",
 				"title": (row.get(row.get("_title_field")) if row.get("_title_field") else "") or "",
-				"amount": fmt_money(total, currency=fact.get("currency") or None) if total is not None else "",
+				"amount": fmt_money(total, currency=fact.get("currency") or None)
+				if total is not None
+				else "",
 				"status": {0: _("Draft"), 1: _("Submitted"), 2: _("Cancelled")}.get(cint(row.docstatus), ""),
 				"url": f"/app/{frappe.scrub(d['doctype']).replace('_', '-')}/{d['name']}",
 			}
@@ -399,7 +409,13 @@ def _worked_on(items: list, made: set) -> list[dict]:
 			frappe.clear_last_message()
 			readable = False
 		if readable:
-			out.append({"doctype": doctype, "name": name, "url": f"/app/{frappe.scrub(doctype).replace('_', '-')}/{name}"})
+			out.append(
+				{
+					"doctype": doctype,
+					"name": name,
+					"url": f"/app/{frappe.scrub(doctype).replace('_', '-')}/{name}",
+				}
+			)
 	return out
 
 

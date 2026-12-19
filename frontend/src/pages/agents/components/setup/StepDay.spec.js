@@ -5,13 +5,27 @@ vi.mock("frappe-ui", async () => (await import("../frappeUiStubs.js")).stubs);
 vi.mock("@/components/VoiceRecorder.vue", () => ({ default: { template: "<span />" } }));
 import StepDay from "./StepDay.vue";
 
-const part = (extra) => ({ work_part: "WP-1", included: true, title: "Purchase Invoice", doctype: "Purchase Invoice", evidence: { made: 0 }, transitions: [], ...extra });
+const part = (extra) => ({
+	work_part: "WP-1",
+	included: true,
+	title: "Purchase Invoice",
+	doctype: "Purchase Invoice",
+	evidence: { made: 0 },
+	transitions: [],
+	...extra,
+});
 
 describe("StepDay", () => {
 	it("tells a part from her words apart from one from her activity, and has no Update the list button", () => {
 		const parts = [
 			part({ source: "words" }),
-			part({ work_part: "WP-2", title: "Sales Invoice", doctype: "Sales Invoice", source: "activity", evidence: { made: 12 } }),
+			part({
+				work_part: "WP-2",
+				title: "Sales Invoice",
+				doctype: "Sales Invoice",
+				source: "activity",
+				evidence: { made: 12 },
+			}),
 		];
 		const w = mount(StepDay, { props: { setup: { parts, day_text: "" } } });
 		expect(w.find("[data-part='Purchase Invoice'] [data-from-words]").exists()).toBe(true);
@@ -21,7 +35,9 @@ describe("StepDay", () => {
 	});
 
 	it("shows Updating while the list is being made", () => {
-		const w = mount(StepDay, { props: { setup: { parts: [], day_text: "" }, updating: true } });
+		const w = mount(StepDay, {
+			props: { setup: { parts: [], day_text: "" }, updating: true },
+		});
 		expect(w.find("[data-updating]").text()).toContain("Updating");
 	});
 });

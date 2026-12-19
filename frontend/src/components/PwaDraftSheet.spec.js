@@ -895,7 +895,9 @@ describe("DraftSheet: what the person sees", () => {
 		d.items.value = [];
 		await flushPromises();
 		expect(w2.find(".jv-draft-body [role=alert]").text()).toBe(DRAFT_STALE_TEXT);
-		expect(w2.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")).toBeDefined();
+		expect(
+			w2.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")
+		).toBeDefined();
 		expect(byText(w2, "Cancel draft").attributes("disabled")).toBeDefined();
 		w2.unmount();
 	});
@@ -1485,7 +1487,9 @@ describe("Preview of a draft card on the phone", () => {
 		expect(t.host.previewNote.value).toBe("");
 		expect(t.host.createFromPreview()).toBeUndefined();
 		expect(t.host.previewOff.value).toBe(true);
-		expect(w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")).toBeDefined();
+		expect(
+			w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")
+		).toBeDefined();
 		expect(t.calls.confirm).toEqual([]);
 		expect(t.host.preview.value).not.toBeNull();
 		w.unmount();
@@ -1557,13 +1561,19 @@ describe("Preview of a draft card on the phone", () => {
 	it("Create is off while a turn runs or the card is busy", async () => {
 		const t = await opensPreview({ streaming: true });
 		const w = await mountSheet(t);
-		expect(w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")).toBeDefined();
+		expect(
+			w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")
+		).toBeDefined();
 		t.flags.streaming = false;
 		await nextTick();
-		expect(w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")).toBeUndefined();
+		expect(
+			w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")
+		).toBeUndefined();
 		t.ui.setKind("t1", "cancel");
 		await nextTick();
-		expect(w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")).toBeDefined();
+		expect(
+			w.find(".rp-foot .fui-button[data-variant='solid']").attributes("disabled")
+		).toBeDefined();
 		w.unmount();
 	});
 
@@ -1618,7 +1628,10 @@ describe("the phone sheet is the shared panel, not a second one", () => {
 		expect(sheet).toMatch(/@shared\/components\/chat\/DraftEditForm\.vue/);
 		expect(sheet).toMatch(/<DraftReviewPanel/);
 		expect(sheet).not.toMatch(/text-transform\s*:\s*uppercase/);
-		const tw = fs.readFileSync(path.resolve(__dirname, "../../../pwa/tailwind.config.js"), "utf8");
+		const tw = fs.readFileSync(
+			path.resolve(__dirname, "../../../pwa/tailwind.config.js"),
+			"utf8"
+		);
 		expect(tw).toContain("frappeUIContentGlobs");
 		expect(tw).toContain("components/chat/DraftReviewPanel.vue");
 	});

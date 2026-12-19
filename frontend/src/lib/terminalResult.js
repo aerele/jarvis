@@ -14,20 +14,26 @@ function parse(v) {
 	}
 }
 
-const lines = (s) => (typeof s === "string" && s ? s.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n") : []);
+const lines = (s) =>
+	typeof s === "string" && s ? s.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n") : [];
 
 /**
  * {command, exit, rows: [{text, err}]} for a computer_shell row, or null for another tool.
  * exit is null when the row carries no exit_code (no pill then).
  */
 export function terminalFromRow(row) {
-	if (!row || String(row.tool_name || "").replace(/^jarvis__/, "") !== "computer_shell") return null;
+	if (!row || String(row.tool_name || "").replace(/^jarvis__/, "") !== "computer_shell")
+		return null;
 	const args = parse(row.tool_args);
 	const result = parse(row.tool_result);
-	const data = result && typeof result.data === "object" && result.data ? result.data : result || {};
+	const data =
+		result && typeof result.data === "object" && result.data ? result.data : result || {};
 	const command = args && typeof args.command === "string" ? args.command : "";
 	const code = Number(data.exit_code);
-	const exit = data.exit_code === undefined || data.exit_code === null || Number.isNaN(code) ? null : code;
+	const exit =
+		data.exit_code === undefined || data.exit_code === null || Number.isNaN(code)
+			? null
+			: code;
 	const rows = [
 		...lines(data.stdout).map((text) => ({ text, err: false })),
 		...lines(data.stderr).map((text) => ({ text, err: true })),

@@ -17,11 +17,14 @@
 					class="mt-6 flex flex-col items-start gap-3 rounded-xl border p-5"
 				>
 					<h2 class="text-lg font-semibold text-ink-gray-9">
-						{{ agent.draft ? "Practise before you chat" : "Practise the new routines" }}
+						{{
+							agent.draft ? "Practise before you chat" : "Practise the new routines"
+						}}
 					</h2>
 					<p class="text-p-base text-ink-gray-8">
-						Your agent runs its {{ routineWords }} on your real records, as you. It stops
-						before it saves or sends anything. Then you mark each one right or wrong.
+						Your agent runs its {{ routineWords }} on your real records, as you. It
+						stops before it saves or sends anything. Then you mark each one right or
+						wrong.
 					</p>
 					<div class="flex items-center gap-3">
 						<Button
@@ -48,8 +51,13 @@
 				</section>
 
 				<template v-if="status === 'none' || status === 'running'">
-					<section v-if="madeRoutines.length || madeApps.length || leftOut.length" data-made-with>
-						<h3 class="mb-1.5 text-p-sm font-medium text-ink-gray-7">It was made with</h3>
+					<section
+						v-if="madeRoutines.length || madeApps.length || leftOut.length"
+						data-made-with
+					>
+						<h3 class="mb-1.5 text-p-sm font-medium text-ink-gray-7">
+							It was made with
+						</h3>
 						<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
 							<div
 								v-for="r in madeRoutines"
@@ -86,7 +94,11 @@
 								</div>
 							</div>
 						</div>
-						<p v-if="leftOut.length" class="mt-1.5 text-p-sm text-ink-gray-6" data-left-out>
+						<p
+							v-if="leftOut.length"
+							class="mt-1.5 text-p-sm text-ink-gray-6"
+							data-left-out
+						>
 							Not in this practice: {{ leftOut.join(", ") }}
 						</p>
 					</section>
@@ -97,7 +109,9 @@
 						<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
 							<div v-for="(l, i) in readsAs" :key="i" class="px-4 py-2.5">
 								<div class="text-p-base text-ink-gray-9">{{ l.title }}</div>
-								<div v-if="l.sub" class="text-p-sm text-ink-gray-7">{{ l.sub }}</div>
+								<div v-if="l.sub" class="text-p-sm text-ink-gray-7">
+									{{ l.sub }}
+								</div>
 							</div>
 						</div>
 					</section>
@@ -112,7 +126,9 @@
 								<FeatherIcon name="x" class="mt-0.5 size-4 text-ink-red-4" />
 								<div>
 									<div class="text-p-base text-ink-gray-9">{{ l.title }}</div>
-									<div v-if="l.sub" class="text-p-sm text-ink-gray-7">{{ l.sub }}</div>
+									<div v-if="l.sub" class="text-p-sm text-ink-gray-7">
+										{{ l.sub }}
+									</div>
 								</div>
 							</div>
 						</div>
@@ -137,7 +153,12 @@
 					:thread="false"
 					@updated="emit('edited')"
 				/>
-				<AgentSetupDialog v-if="editOpen && !outside" v-model="editOpen" :edit-agent="{ name: agent.name, agent_name: agent.agent_name || agent.name }" @edited="edited" />
+				<AgentSetupDialog
+					v-if="editOpen && !outside"
+					v-model="editOpen"
+					:edit-agent="{ name: agent.name, agent_name: agent.agent_name || agent.name }"
+					@edited="edited"
+				/>
 			</div>
 		</div>
 
@@ -151,7 +172,6 @@
 				{{ composerText(report) }}
 			</div>
 		</div>
-
 	</div>
 </template>
 
@@ -164,7 +184,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { Button, ErrorMessage, FeatherIcon, toast } from "frappe-ui";
 import * as api from "@/api/agentPractice";
 import { bannerText, chatOnly, composerText, lines } from "@/lib/agentPractice";
-import { errMessage } from "@/lib/errors";
+import { errHtml } from "@/lib/errors";
 import { signIn } from "@/components/settings/oauthSignin";
 import AgentPracticeReport from "./AgentPracticeReport.vue";
 import AgentSetupDialog from "./AgentSetupDialog.vue";
@@ -208,7 +228,8 @@ const banner = computed(() => bannerText(report.value));
 const madeRoutines = computed(() => report.value.made_with?.routines || []);
 const routineWords = computed(() => {
 	// only the routines that are ON are practised: count those, never the agent's whole list
-	const n = report.value.routines_on ?? (madeRoutines.value.length || props.agent.routines_count || 0);
+	const n =
+		report.value.routines_on ?? (madeRoutines.value.length || props.agent.routines_count || 0);
 	return n === 1 ? "routine" : n ? `${n} routines` : "routines";
 });
 const leftOut = computed(() => report.value.made_with?.left_out || []);
@@ -267,7 +288,7 @@ async function act(key, fn) {
 		const res = await fn();
 		if (!take(res)) await poll();
 	} catch (e) {
-		toast.error(errMessage(e));
+		toast.error(errHtml(e));
 	} finally {
 		busy.value = "";
 	}
@@ -287,12 +308,14 @@ const turnOff = (routine) => act("off", () => api.practiceTurnOff(props.agent.na
 async function connect(app) {
 	busy.value = "connect";
 	try {
-		const target = app.connector || (async () => (await api.connectApp(props.agent.name, app.app)).connector);
+		const target =
+			app.connector ||
+			(async () => (await api.connectApp(props.agent.name, app.app)).connector);
 		const res = await signIn(target, { label: app.label });
 		if (res?.status === "connected") await poll();
 		else if (res?.status === "error") toast.error(res.message);
 	} catch (e) {
-		toast.error(errMessage(e));
+		toast.error(errHtml(e));
 	} finally {
 		busy.value = "";
 	}

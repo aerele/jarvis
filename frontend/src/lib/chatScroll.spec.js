@@ -20,19 +20,29 @@ describe("shouldFollowBottom", () => {
 
 describe("readerScroll", () => {
 	it("unpins on a small upward move near the bottom", () => {
-		expect(readerScroll({ top: 1000, height: 2000 }, { top: 980, height: 2000, distance: 20 })).toBe(false);
+		expect(
+			readerScroll({ top: 1000, height: 2000 }, { top: 980, height: 2000, distance: 20 })
+		).toBe(false);
 	});
 	it("does not unpin when a shrink clamps scrollTop (the app moved, not the reader)", () => {
-		expect(readerScroll({ top: 1000, height: 2000 }, { top: 900, height: 1900, distance: 0 })).toBe(true);
+		expect(
+			readerScroll({ top: 1000, height: 2000 }, { top: 900, height: 1900, distance: 0 })
+		).toBe(true);
 	});
 	it("re-pins when the reader scrolls back down near the bottom", () => {
-		expect(readerScroll({ top: 500, height: 2000 }, { top: 960, height: 2000, distance: 40 })).toBe(true);
+		expect(
+			readerScroll({ top: 500, height: 2000 }, { top: 960, height: 2000, distance: 40 })
+		).toBe(true);
 	});
 	it("leaves the pin alone when scrolling down far from the bottom", () => {
-		expect(readerScroll({ top: 100, height: 3000 }, { top: 400, height: 3000, distance: 1800 })).toBe(null);
+		expect(
+			readerScroll({ top: 100, height: 3000 }, { top: 400, height: 3000, distance: 1800 })
+		).toBe(null);
 	});
 	it("stays pinned when text grows below a pinned reader (scrollTop unchanged)", () => {
-		expect(readerScroll({ top: 1000, height: 2000 }, { top: 1000, height: 2400, distance: 0 })).toBe(true);
+		expect(
+			readerScroll({ top: 1000, height: 2000 }, { top: 1000, height: 2400, distance: 0 })
+		).toBe(true);
 	});
 });
 

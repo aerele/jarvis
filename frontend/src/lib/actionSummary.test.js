@@ -686,7 +686,8 @@ test("cardWarningOf: the agent's money cap line leads, with any other warning af
 test("cardWarningOf: the app taint line shows after the money cap and before the rest", () => {
 	const taint = "This came after reading Gmail. Check that you asked for it.";
 	assert.equal(cardWarningOf({ warning: { app_taint: taint } }), taint);
-	const cap = "Above the money cap of 1,000 for this agent: 5,000. Confirm to go ahead, or cancel to stop.";
+	const cap =
+		"Above the money cap of 1,000 for this agent: 5,000. Confirm to go ahead, or cancel to stop.";
 	assert.equal(
 		cardWarningOf({ warning: { money_cap: cap, app_taint: taint, jobs: 1 } }),
 		`${cap} ${taint} This will also start 1 background job.`

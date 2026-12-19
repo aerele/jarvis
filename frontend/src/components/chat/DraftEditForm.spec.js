@@ -341,7 +341,9 @@ describe("the Review panel's edit view (frappe-ui controls, inline grid)", () =>
 	// Break: Edit still draws plain inputs and selects, so it no longer matches the other forms.
 	it("draws the main fields with frappe-ui controls and right-aligns numbers", () => {
 		mountForm(makeModel({ extra: {} }));
-		const types = wrapper.findAll(".jv-draft-fld .fui-control").map((c) => c.attributes("data-type"));
+		const types = wrapper
+			.findAll(".jv-draft-fld .fui-control")
+			.map((c) => c.attributes("data-type"));
 		expect(types).toContain("select");
 		expect(types).toContain("text");
 		expect(wrapper.find(".jv-draft-fld select.jv-action-input").exists()).toBe(false);

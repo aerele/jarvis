@@ -12,12 +12,7 @@
 				/>
 			</div>
 			<div class="flex flex-wrap items-center gap-2">
-				<Badge
-					v-if="detail.aerele"
-					variant="subtle"
-					theme="gray"
-					label="Ready-made"
-				/>
+				<Badge v-if="detail.aerele" variant="subtle" theme="gray" label="Ready-made" />
 				<span v-if="detail.version" class="text-p-sm text-ink-gray-6">
 					{{ detail.version }}
 				</span>
@@ -42,12 +37,18 @@
 						</li>
 					</ul>
 				</section>
-				<section v-if="full.routines.length" data-detail-routines class="flex flex-col gap-1">
+				<section
+					v-if="full.routines.length"
+					data-detail-routines
+					class="flex flex-col gap-1"
+				>
 					<h4 class="text-sm font-medium text-ink-gray-9">Routines it brings</h4>
 					<ul class="m-0 flex list-none flex-col gap-1.5 p-0">
 						<li v-for="(r, i) in full.routines" :key="i" class="text-p-sm">
 							<span class="text-ink-gray-9">{{ r.title }}</span
-							><span v-if="r.summary" class="text-ink-gray-6">: {{ r.summary }}</span>
+							><span v-if="r.summary" class="text-ink-gray-6"
+								>: {{ r.summary }}</span
+							>
 						</li>
 					</ul>
 				</section>
@@ -109,11 +110,7 @@
 						</button>
 					</template>
 				</FormControl>
-				<TabButtons
-					:buttons="tabButtons"
-					:modelValue="tab"
-					@update:modelValue="onTab"
-				/>
+				<TabButtons :buttons="tabButtons" :modelValue="tab" @update:modelValue="onTab" />
 			</div>
 
 			<div v-if="categories.length" class="flex flex-wrap gap-2">
@@ -205,11 +202,11 @@ watch(
 			loadError.value = true;
 		}
 	},
-	{ immediate: true },
+	{ immediate: true }
 );
 
 const inTab = computed(() =>
-	all.value.filter((s) => (tab.value === "aerele" ? s.aerele : !s.aerele)),
+	all.value.filter((s) => (tab.value === "aerele" ? s.aerele : !s.aerele))
 );
 
 const categories = computed(() => {
@@ -236,7 +233,7 @@ const filtered = computed(() => {
 const emptyText = computed(() =>
 	!inTab.value.length && tab.value === "company"
 		? "No stacks from your company yet."
-		: "No stacks match.",
+		: "No stacks match."
 );
 
 const label = (key) => key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, " ");

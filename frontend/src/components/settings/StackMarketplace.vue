@@ -9,10 +9,7 @@
 			class="py-8 text-center text-p-sm text-ink-gray-6"
 		>
 			Make an agent first.
-			<a
-				href="/agents"
-				class="text-ink-gray-9 underline"
-				@click.prevent="$emit('go-agents')"
+			<a href="/agents" class="text-ink-gray-9 underline" @click.prevent="$emit('go-agents')"
 				>Go to agents</a
 			>
 		</p>
@@ -27,12 +24,7 @@
 					@update:modelValue="(v) => (pickedName = v)"
 				/>
 			</div>
-			<StackBrowser
-				:agent="picked"
-				:pins="pins"
-				:maxPins="MAX_PINS"
-				@pins="onPins"
-			/>
+			<StackBrowser :agent="picked" :pins="pins" :maxPins="MAX_PINS" @pins="onPins" />
 		</template>
 	</div>
 </template>
@@ -68,7 +60,7 @@ onMounted(async () => {
 });
 
 const options = computed(() =>
-	agents.value.map((a) => ({ label: a.agent_name || a.name, value: a.name })),
+	agents.value.map((a) => ({ label: a.agent_name || a.name, value: a.name }))
 );
 const picked = computed(() => agents.value.find((a) => a.name === pickedName.value) || null);
 const pins = computed(() => (picked.value && picked.value.stacks) || []);

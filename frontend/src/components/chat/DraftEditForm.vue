@@ -18,11 +18,7 @@
 			>
 				<label
 					>{{ f.label
-					}}<span
-						v-if="isFieldRequired(f, ruleRequired(f))"
-						class="jv-req"
-					>
-						*</span
+					}}<span v-if="isFieldRequired(f, ruleRequired(f))" class="jv-req"> *</span
 					><span v-if="mayBeRequired(f)" class="jv-maybe">May be required</span></label
 				>
 				<div class="jv-draft-ctl">
@@ -249,7 +245,9 @@
 											v-for="part in toggleParts(rowStatusFor(t, r, ri))"
 											:key="part.kind"
 											class="jv-grid-badge"
-											:class="{ 'jv-grid-badge-warn': part.kind === 'missing' }"
+											:class="{
+												'jv-grid-badge-warn': part.kind === 'missing',
+											}"
 											:title="rowToggleLabel(t, r, ri)"
 											>{{ part.text }}</span
 										>
@@ -258,7 +256,10 @@
 								<td
 									v-for="c in t.columns"
 									:key="c.fieldname"
-									:class="{ 'jv-grid-ro': c.read_only, 'jv-grid-wide': isWide(c) }"
+									:class="{
+										'jv-grid-ro': c.read_only,
+										'jv-grid-wide': isWide(c),
+									}"
 								>
 									<DraftCell
 										:field="c"
@@ -390,7 +391,12 @@ import DraftMoneyInput from "./DraftMoneyInput.vue";
 import { currencyOf, DRAFT_CURRENCY } from "../../lib/draftFormat";
 import DraftLinkMenu from "./DraftLinkMenu.vue";
 import DraftRowBlock from "./DraftRowBlock.vue";
-import { isFieldMissing, isFieldRequired, readonlyDisplay, removedSavedRows } from "../../lib/draftApply";
+import {
+	isFieldMissing,
+	isFieldRequired,
+	readonlyDisplay,
+	removedSavedRows,
+} from "../../lib/draftApply";
 import { mainRuleStates, revealKey, revealRuleFields } from "../../lib/mainRules";
 import { blankRow, openChangedRows, toggleLabel, toggleParts } from "../../lib/draftTables";
 import { draftTotals as totalsOf } from "../../lib/draftTotals";
@@ -1150,10 +1156,14 @@ defineExpose({ parkedRegion });
 	min-width: 104px;
 }
 .jv-draft-table .jv-grid td:has(textarea),
-.jv-draft-table .jv-grid td:has(input:not([type="number"], [type="date"], [type="time"], [type="datetime-local"])) {
+.jv-draft-table
+	.jv-grid
+	td:has(input:not([type="number"], [type="date"], [type="time"], [type="datetime-local"])) {
 	min-width: 136px;
 }
-.jv-draft-table .jv-grid td:has(input[type="date"], input[type="time"], input[type="datetime-local"], select) {
+.jv-draft-table
+	.jv-grid
+	td:has(input[type="date"], input[type="time"], input[type="datetime-local"], select) {
 	min-width: 76px;
 }
 .jv-draft-table .jv-grid td.jv-grid-ro,

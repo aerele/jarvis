@@ -36,9 +36,7 @@ const DRAFT_BRANCH = slice(
 	'<div v-if="isToolDraftItem(pa)"',
 	"<!-- A sensitive change (card.risk)"
 );
-const LEGACY_BRANCH = PENDING_BLOCK.slice(
-	PENDING_BLOCK.indexOf("<ApprovalCard")
-);
+const LEGACY_BRANCH = PENDING_BLOCK.slice(PENDING_BLOCK.indexOf("<ApprovalCard"));
 const squash = (s) => s.replace(/\s+/g, " ");
 
 describe("the pending block routes on the card", () => {
@@ -66,9 +64,12 @@ describe("the pending block routes on the card", () => {
 			'@confirm="confirmPending(pa)"',
 			'@cancel="discardPending(pa)"',
 			'@approve-all="approveAndRunPending(pa)"',
-			':hint="pi === visiblePendingActions.length - 1 ? typedApprovalHint : \'\'"',
 		])
 			expect(legacy, kept).toContain(kept);
+		// the formatter wraps this long value onto its own lines
+		expect(legacy).toMatch(
+			/:hint=" ?pi === visiblePendingActions\.length - 1 \? typedApprovalHint : ''\s?"/
+		);
 		expect(legacy).not.toContain("✓ Confirm");
 		expect(legacy).not.toContain("Discard");
 	});
@@ -546,7 +547,13 @@ describe("a server draft card's edit form in the panel", () => {
 	// other than the card's Create, or says other words.
 	it("has one Review panel; its Create is the card's Create and its Edit opens the form", () => {
 		expect(src).toContain(':model="cardModel"');
-		const mount = squash(slice("<DraftReviewPanel", "<template #notices>", src.indexOf('v-if="toolReviewModel"') - 40));
+		const mount = squash(
+			slice(
+				"<DraftReviewPanel",
+				"<template #notices>",
+				src.indexOf('v-if="toolReviewModel"') - 40
+			)
+		);
 		for (const want of [
 			':model="toolReviewModel"',
 			':mode="toolReviewMode"',

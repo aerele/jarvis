@@ -59,6 +59,10 @@ export function filterTemplates(list, filter, query) {
 
 // A stack id ("aerele.stock-control") as a readable name ("Stock control").
 export function stackName(id) {
-	const slug = String(id || "").split(".").pop().replace(/[-_]+/g, " ").trim();
+	const slug = String(id || "")
+		.split(".")
+		.pop()
+		.replace(/[-_]+/g, " ")
+		.trim();
 	return slug ? `${slug.charAt(0).toUpperCase()}${slug.slice(1)}` : "Stack";
 }

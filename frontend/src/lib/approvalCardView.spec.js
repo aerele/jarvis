@@ -12,8 +12,16 @@ describe("approvalViewOf", () => {
 		[{ kind: "schedule" }, "Run once", "Run"],
 		[{ kind: "create", doctype: "Customer" }, "Create Customer", "Create"],
 		[{ kind: "update", doctype: "Customer" }, "Update Customer", "Update"],
-		[{ kind: "login_request", host: "erp.example.com" }, "Sign in to erp.example.com", "Sign in"],
-		[{ kind: "verb", verb: "submit", doctype: "Sales Invoice" }, "Submit Sales Invoice", "Submit"],
+		[
+			{ kind: "login_request", host: "erp.example.com" },
+			"Sign in to erp.example.com",
+			"Sign in",
+		],
+		[
+			{ kind: "verb", verb: "submit", doctype: "Sales Invoice" },
+			"Submit Sales Invoice",
+			"Submit",
+		],
 	])("%j", (card, title, primary) => {
 		const out = v(card);
 		expect(out.title).toBe(title);
@@ -64,7 +72,9 @@ describe("approvalViewOf", () => {
 	// Break: an amount the agent typed (unchecked model text) shows on the pay button.
 	it("pay is plain Pay even when the agent names an amount; Not now replaces Cancel", () => {
 		expect(payLabel({ agent_says: "Maruti, ₹ 76,000.00" })).toBe("Pay");
-		expect(v({ kind: "pay_approval", host: "shop.in", agent_says: "₹ 1.00 only" }).primary).toBe("Pay");
+		expect(
+			v({ kind: "pay_approval", host: "shop.in", agent_says: "₹ 1.00 only" }).primary
+		).toBe("Pay");
 		expect(v({ kind: "pay_approval", host: "shop.in" }).cancel).toBe("Not now");
 	});
 

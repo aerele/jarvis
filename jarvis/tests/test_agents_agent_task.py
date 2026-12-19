@@ -14,10 +14,19 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_to_date, now_datetime
 
-from jarvis.exceptions import PermissionDeniedError
-from jarvis.agents import agent_wait, api_routines, computer, computer_routine, door, routine_store, runner, step_registry
+from jarvis.agents import (
+	agent_wait,
+	api_routines,
+	computer,
+	computer_routine,
+	door,
+	routine_store,
+	runner,
+	step_registry,
+)
 from jarvis.agents import steps as S
 from jarvis.agents.steps import agent_task
+from jarvis.exceptions import PermissionDeniedError
 from jarvis.tests import test_agents_engine_b2 as b2
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
 from jarvis.tests.test_agents_runner import RUN, RUN_STEP
@@ -33,7 +42,9 @@ class AgentTaskCase(b2.EngineCase):
 		self.worker = self.make_agent(agent_name="Buyer helper")
 		self.forget_budget(self.worker.name)
 		self.start_turn = self._start(patch("jarvis.chat.api._enqueue_turn", return_value={"run_id": "x"}))
-		self.reply = self._start(patch("jarvis.agents.agent_wait._reply_of", return_value="Supplier A is cheapest."))
+		self.reply = self._start(
+			patch("jarvis.agents.agent_wait._reply_of", return_value="Supplier A is cheapest.")
+		)
 		self.addCleanup(self._wipe_tasks)
 
 	def _wipe_tasks(self):
@@ -89,11 +100,19 @@ class TestStartsAndResumes(AgentTaskCase):
 		# the break: a task chat that opens as a normal chat in the owner's sidebar
 		run = self.park()
 		conv = frappe.db.get_value("Jarvis Conversation", self.task_row(run).conversation, "*", as_dict=True)
-		self.assertEqual((conv.owner, conv.agent_initiated, conv.user_agent), (OWNER, 1, self.worker.agent_id))
+		self.assertEqual(
+			(conv.owner, conv.agent_initiated, conv.user_agent), (OWNER, 1, self.worker.agent_id)
+		)
 		self.assertEqual(self.start_turn.call_args.kwargs["origin"], "macro")
 		self.assertFalse(self.start_turn.call_args.kwargs["interactive"])
 		frappe.get_doc(
-			{"doctype": "Jarvis Chat Message", "conversation": conv.name, "seq": 1, "role": "user", "content": "task"}
+			{
+				"doctype": "Jarvis Chat Message",
+				"conversation": conv.name,
+				"seq": 1,
+				"role": "user",
+				"content": "task",
+			}
 		).insert(ignore_permissions=True)
 		from jarvis.chat import api as chat_api
 
@@ -167,7 +186,10 @@ class TestRefusals(AgentTaskCase):
 
 		def admit(agent, user, **kw):
 			if agent == self.worker.name:
-				frappe.throw("You have used your runs of this agent for today. Try again tomorrow.", door.RunBudgetUsedError)
+				frappe.throw(
+					"You have used your runs of this agent for today. Try again tomorrow.",
+					door.RunBudgetUsedError,
+				)
 			return real(agent, user, **kw)
 
 		with patch.object(door, "admit", side_effect=admit):
@@ -196,7 +218,9 @@ class TestTime(AgentTaskCase):
 	def test_no_answer_in_time_fails_the_step_plainly_and_cancels_what_waits(self):
 		# the break: a run that waits forever for an agent that never answers, or leaves a card live
 		run = self.park()
-		frappe.db.set_value(TASK, self.task_row(run).name, "deadline", add_to_date(now_datetime(), minutes=-1))
+		frappe.db.set_value(
+			TASK, self.task_row(run).name, "deadline", add_to_date(now_datetime(), minutes=-1)
+		)
 		with patch("jarvis.chat.pending_actions.cancel_for_conversation") as cancelled:
 			self.check(run)
 		row = self.run_row(run)
@@ -239,7 +263,9 @@ class TestApprovalCards(AgentTaskCase):
 		# never starts the clock of the rest of the turn
 		run = self.park(self.step(allow_computer=True), self.notify())
 		conv = self.task_row(run).conversation
-		before = frappe.db.get_value("Jarvis User Agent", self.worker.name, ["last_run_status", "last_run_conversation"])
+		before = frappe.db.get_value(
+			"Jarvis User Agent", self.worker.name, ["last_run_status", "last_run_conversation"]
+		)
 		with patch("jarvis.agents.computer_routine.frappe.enqueue"):
 			computer_routine.card_parked("computer_act", self.card(run), conv)
 		words = agent_wait.wait_words(run)
@@ -249,12 +275,16 @@ class TestApprovalCards(AgentTaskCase):
 		gap = (row.deadline - now_datetime()).total_seconds()
 		self.assertTrue(29 * 60 < gap <= 30 * 60, "the card's own 30 minutes, not more")
 		self.assertEqual(
-			frappe.db.get_value("Jarvis User Agent", self.worker.name, ["last_run_status", "last_run_conversation"]),
+			frappe.db.get_value(
+				"Jarvis User Agent", self.worker.name, ["last_run_status", "last_run_conversation"]
+			),
 			before,
 			"the agent's own scheduled-run status is never touched by a task",
 		)
 		# the turn that parked the card ends: no answer yet
-		with patch.object(computer_routine, "waiting_card", return_value=frappe._dict(kind="pay", host="shop.example")):
+		with patch.object(
+			computer_routine, "waiting_card", return_value=frappe._dict(kind="pay", host="shop.example")
+		):
 			self.end_turn(run)
 		self.assertEqual(self.task_row(run).status, "started")
 		self.assertEqual(self.run_row(run).status, "waiting_agent")
@@ -271,8 +301,13 @@ class TestApprovalCards(AgentTaskCase):
 	def test_a_pay_card_nobody_answers_stops_at_checkout(self):
 		run = self.park(self.step(allow_computer=True), self.notify())
 		agent_wait.note(self.task_row(run).conversation, "pay", "shop.example")
-		frappe.db.set_value(TASK, self.task_row(run).name, "deadline", add_to_date(now_datetime(), minutes=-1))
-		with patch("jarvis.chat.pending_actions.cancel_for_conversation"), patch.object(computer, "close_for_person_agent") as closed:
+		frappe.db.set_value(
+			TASK, self.task_row(run).name, "deadline", add_to_date(now_datetime(), minutes=-1)
+		)
+		with (
+			patch("jarvis.chat.pending_actions.cancel_for_conversation"),
+			patch.object(computer, "close_for_person_agent") as closed,
+		):
 			self.check(run)
 		self.assertEqual(self.run_row(run).error, "Stopped at checkout, nothing was paid.")
 		self.assertTrue(closed.called)
@@ -288,7 +323,9 @@ class TestApprovalCards(AgentTaskCase):
 		# the break: computer_in_routines on makes EVERY agent-initiated chat a computer chat, a task
 		# that was not given the computer included
 		run = self.park()
-		conv = frappe.db.get_value("Jarvis Conversation", self.task_row(run).conversation, computer.CONV_FIELDS, as_dict=True)
+		conv = frappe.db.get_value(
+			"Jarvis Conversation", self.task_row(run).conversation, computer.CONV_FIELDS, as_dict=True
+		)
 		row = frappe.db.get_value("Jarvis User Agent", self.worker.name, "*", as_dict=True)
 		with self.assertRaises(computer.PermissionDeniedError) as caught:
 			computer._check_conversation(conv, OWNER, row)
@@ -308,13 +345,17 @@ class TestNeverTwiceAndTrial(AgentTaskCase):
 		self.assertFalse(self.start_turn.called)
 		self.assertEqual([c.args[0] for c in admitted.call_args_list], [self.agent.name])
 		self.assertIsNone(self.task_row(run))
-		self.assertEqual([s.step for s in self.steps_of(run)], ["agent.task"], "the test stops at the agent step")
+		self.assertEqual(
+			[s.step for s in self.steps_of(run)], ["agent.task"], "the test stops at the agent step"
+		)
 		self.assertIn(WORDS, runner.test_line(json.loads(row.state_json)))
 
 	def test_a_retry_never_runs_the_same_task_again(self):
 		# the break: Retry after a timeout hands the same task to the agent a second time
 		run = self.park()
-		frappe.db.set_value(TASK, self.task_row(run).name, "deadline", add_to_date(now_datetime(), minutes=-1))
+		frappe.db.set_value(
+			TASK, self.task_row(run).name, "deadline", add_to_date(now_datetime(), minutes=-1)
+		)
 		with patch("jarvis.chat.pending_actions.cancel_for_conversation"):
 			self.check(run)
 		self.assertEqual(self.run_row(run).status, "failed")
@@ -344,13 +385,26 @@ class TestNeverTwiceAndTrial(AgentTaskCase):
 		# the break: the step running twice (a lost wake-up, a double job) starts two turns
 		run = self.park()
 		ctx = S.StepContext(
-			run=run, routine="r", title="t", agent=self.agent.name, run_user=OWNER, step_no=1, label="l",
-			state={}, max_items=50, max_model_calls=5, model_calls=0,
+			run=run,
+			routine="r",
+			title="t",
+			agent=self.agent.name,
+			run_user=OWNER,
+			step_no=1,
+			label="l",
+			state={},
+			max_items=50,
+			max_model_calls=5,
+			model_calls=0,
 		)
 		key = self.task_row(run).unique_key
 		with patch.object(agent_wait, "key_of", return_value=key), self.assertRaises(S.AgentParked):
 			agent_wait.run_or_wait(
-				ctx, kind="task", agent=agent_task.agent_row(self.worker.name), prompt="x", allow_computer=False
+				ctx,
+				kind="task",
+				agent=agent_task.agent_row(self.worker.name),
+				prompt="x",
+				allow_computer=False,
 			)
 		self.assertEqual(self.start_turn.call_count, 1)
 
@@ -365,13 +419,19 @@ class TestOutputIsValuesOnly(AgentTaskCase):
 	def test_no_change_step_may_read_an_agents_answer(self):
 		# the break: an agent's free text becoming the record, address or fields of a change
 		rows = lambda *steps: [  # noqa: E731
-			{"step_no": i + 1, "step": s[0], "params_json": json.dumps(s[1]), "out": s[2] if len(s) > 2 else ""}
+			{
+				"step_no": i + 1,
+				"step": s[0],
+				"params_json": json.dumps(s[1]),
+				"out": s[2] if len(s) > 2 else "",
+			}
 			for i, s in enumerate(steps)
 		]
 		fields = {"doctype": "ToDo", "fields": ["description"]}
 		with self.assertRaises(frappe.ValidationError) as caught:
 			step_registry.check_steps(
-				rows(self.step(), ("erp.create_draft", {**fields, "values_from": "found"})), agent=self.agent.name
+				rows(self.step(), ("erp.create_draft", {**fields, "values_from": "found"})),
+				agent=self.agent.name,
 			)
 		self.assertIn("what an agent answered", str(caught.exception))
 		# through a think step with the names check: still the agent's text
@@ -394,15 +454,42 @@ class TestOutputIsValuesOnly(AgentTaskCase):
 		# a record name from it is never a target
 		with self.assertRaises(step_registry.VagueSteps):
 			step_registry.check_steps(
-				rows(self.step(), ("erp.update", {"doctype": "ToDo", "name_from": "found.text", "values_from": "found", "fields": ["description"]})),
+				rows(
+					self.step(),
+					(
+						"erp.update",
+						{
+							"doctype": "ToDo",
+							"name_from": "found.text",
+							"values_from": "found",
+							"fields": ["description"],
+						},
+					),
+				),
 				agent=self.agent.name,
 			)
 
 	def test_the_agent_step_comes_before_every_change(self):
 		rows = [
-			{"step_no": 1, "step": "erp.list", "params_json": json.dumps({"doctype": "ToDo", "fields": ["name", "description"]}), "out": "todos"},
-			{"step_no": 2, "step": "erp.create_draft", "params_json": json.dumps({"doctype": "ToDo", "values_from": "todos", "fields": ["description"]})},
-			{"step_no": 3, "step": "agent.task", "params_json": json.dumps({"agent": self.worker.name, "task": WORDS}), "out": "found"},
+			{
+				"step_no": 1,
+				"step": "erp.list",
+				"params_json": json.dumps({"doctype": "ToDo", "fields": ["name", "description"]}),
+				"out": "todos",
+			},
+			{
+				"step_no": 2,
+				"step": "erp.create_draft",
+				"params_json": json.dumps(
+					{"doctype": "ToDo", "values_from": "todos", "fields": ["description"]}
+				),
+			},
+			{
+				"step_no": 3,
+				"step": "agent.task",
+				"params_json": json.dumps({"agent": self.worker.name, "task": WORDS}),
+				"out": "found",
+			},
 		]
 		with self.assertRaises(frappe.ValidationError) as caught:
 			step_registry.check_steps(rows, agent=self.agent.name)
@@ -423,7 +510,16 @@ class TestWords(AgentTaskCase):
 		from jarvis.agents import step_words
 
 		text = step_words.plain_steps(
-			[{"step_no": 1, "step": "agent.task", "params_json": json.dumps({"agent": self.worker.name, "task": WORDS, "allow_computer": True}), "out": "found"}]
+			[
+				{
+					"step_no": 1,
+					"step": "agent.task",
+					"params_json": json.dumps(
+						{"agent": self.worker.name, "task": WORDS, "allow_computer": True}
+					),
+					"out": "found",
+				}
+			]
 		)[0]
 		self.assertIn("Ask Buyer helper to do one task", text)
 		self.assertIn("It may use its computer.", text)
@@ -448,8 +544,13 @@ class TestCardKindsAndTaint(AgentTaskCase):
 		with patch.object(computer_routine, "waiting_card", return_value=card):
 			self.end_turn(run)
 		self.assertEqual(self.task_row(run).wait_note, "login")
-		frappe.db.set_value(TASK, self.task_row(run).name, "deadline", add_to_date(now_datetime(), minutes=-1))
-		with patch("jarvis.chat.pending_actions.cancel_for_conversation"), patch.object(computer, "close_for_person_agent"):
+		frappe.db.set_value(
+			TASK, self.task_row(run).name, "deadline", add_to_date(now_datetime(), minutes=-1)
+		)
+		with (
+			patch("jarvis.chat.pending_actions.cancel_for_conversation"),
+			patch.object(computer, "close_for_person_agent"),
+		):
 			self.check(run)
 		self.assertEqual(self.run_row(run).error, "Stopped at the sign-in, nothing was typed.")
 
@@ -479,19 +580,45 @@ class TestCardKindsAndTaint(AgentTaskCase):
 		# the break: an agent's text reaching a write through erp.get name_from, to_from or from_write
 		def rows(*steps):
 			return [
-				{"step_no": i + 1, "step": x[0], "params_json": json.dumps(x[1]), "out": x[2] if len(x) > 2 else ""}
+				{
+					"step_no": i + 1,
+					"step": x[0],
+					"params_json": json.dumps(x[1]),
+					"out": x[2] if len(x) > 2 else "",
+				}
 				for i, x in enumerate(steps)
 			]
 
 		get = ("erp.get", {"doctype": "ToDo", "name_from": "found.text", "fields": ["description"]}, "rec")
-		update = ("erp.update", {"doctype": "ToDo", "name_from": "name", "values_from": "rec", "fields": ["description"]})
+		update = (
+			"erp.update",
+			{"doctype": "ToDo", "name_from": "name", "values_from": "rec", "fields": ["description"]},
+		)
 		with self.assertRaises(frappe.ValidationError) as caught:
 			step_registry.check_steps(rows(self.step(), get, update), agent=self.agent.name)
 		self.assertIn("takes records, targets or values from what an agent answered", str(caught.exception))
-		mail = ("erp.send_email", {"input_from": "rec", "to_from": "found.text", "subject_from": "description", "body_from": "description", "doctype": "ToDo", "name_from": "name"})
+		mail = (
+			"erp.send_email",
+			{
+				"input_from": "rec",
+				"to_from": "found.text",
+				"subject_from": "description",
+				"body_from": "description",
+				"doctype": "ToDo",
+				"name_from": "name",
+			},
+		)
 		with self.assertRaises(frappe.ValidationError):
 			step_registry.check_steps(rows(self.step(), get, mail), agent=self.agent.name)
-		chained = ("erp.create_draft", {"doctype": "ToDo", "values_from": "todos", "fields": ["description"], "from_write": {"owner": "found.text"}})
+		chained = (
+			"erp.create_draft",
+			{
+				"doctype": "ToDo",
+				"values_from": "todos",
+				"fields": ["description"],
+				"from_write": {"owner": "found.text"},
+			},
+		)
 		lst = ("erp.list", {"doctype": "ToDo", "fields": ["name", "description"]}, "todos")
 		with self.assertRaises(frappe.ValidationError):
 			step_registry.check_steps(rows(lst, self.step(), chained), agent=self.agent.name)
@@ -499,14 +626,29 @@ class TestCardKindsAndTaint(AgentTaskCase):
 	def test_an_agent_never_gets_text_from_outside_at_save_or_start(self):
 		# the break: a web call, an app message or a record's text steering an agent with the computer
 		steps = [
-			{"step_no": 1, "step": "agent.task", "params_json": json.dumps({"agent": self.worker.name, "task": WORDS, "input_from": "context.data"}), "out": "found"},
+			{
+				"step_no": 1,
+				"step": "agent.task",
+				"params_json": json.dumps(
+					{"agent": self.worker.name, "task": WORDS, "input_from": "context.data"}
+				),
+				"out": "found",
+			},
 		]
 		for start in ("webhook", "app_event"):
 			self.assertIn("came from outside", step_registry.agent_outside_refusal(steps, start))
 		with self.assertRaises(frappe.PermissionError):
 			runner._check_agent_outside("webhook", steps)
 		with self.assertRaises(frappe.ValidationError) as caught:
-			self.routine(("agent.task", {"agent": self.worker.name, "task": WORDS, "input_from": "context.data"}, "found"), self.notify(), trigger_type="app_event")
+			self.routine(
+				(
+					"agent.task",
+					{"agent": self.worker.name, "task": WORDS, "input_from": "context.data"},
+					"found",
+				),
+				self.notify(),
+				trigger_type="app_event",
+			)
 		self.assertTrue(caught.exception)
 
 	def test_the_task_is_marked_and_committed_before_the_turn_starts(self):
@@ -514,7 +656,9 @@ class TestCardKindsAndTaint(AgentTaskCase):
 		seen = {}
 
 		def spy(*a, **kw):
-			seen["row"] = frappe.db.get_value(TASK, {"agent": self.worker.name}, ["status", "conversation"], as_dict=True)
+			seen["row"] = frappe.db.get_value(
+				TASK, {"agent": self.worker.name}, ["status", "conversation"], as_dict=True
+			)
 			seen["commits"] = self.commit.call_count
 			return {"run_id": "x"}
 
@@ -529,10 +673,36 @@ class TestCardKindsAndTaint(AgentTaskCase):
 		self.reply.side_effect = REAL_REPLY
 		run = self.park()
 		conv = self.task_row(run).conversation
-		seed = frappe.get_doc({"doctype": "Jarvis Chat Message", "conversation": conv, "seq": 1, "role": "user", "content": "go"}).insert(ignore_permissions=True)
-		answer = frappe.get_doc({"doctype": "Jarvis Chat Message", "conversation": conv, "seq": 2, "role": "assistant", "content": "Supplier B wins."}).insert(ignore_permissions=True)
+		seed = frappe.get_doc(
+			{
+				"doctype": "Jarvis Chat Message",
+				"conversation": conv,
+				"seq": 1,
+				"role": "user",
+				"content": "go",
+			}
+		).insert(ignore_permissions=True)
+		answer = frappe.get_doc(
+			{
+				"doctype": "Jarvis Chat Message",
+				"conversation": conv,
+				"seq": 2,
+				"role": "assistant",
+				"content": "Supplier B wins.",
+			}
+		).insert(ignore_permissions=True)
 		turn = f"t-{frappe.generate_hash(length=10)}"
-		frappe.get_doc({"doctype": "Jarvis Chat Turn", "run_id": turn, "conversation": conv, "relay_target_id": turn, "seed_message": seed.name, "assistant_message": answer.name, "state": "finalizing"}).insert(ignore_permissions=True)
+		frappe.get_doc(
+			{
+				"doctype": "Jarvis Chat Turn",
+				"run_id": turn,
+				"conversation": conv,
+				"relay_target_id": turn,
+				"seed_message": seed.name,
+				"assistant_message": answer.name,
+				"state": "finalizing",
+			}
+		).insert(ignore_permissions=True)
 		from jarvis.chat import finalize
 
 		finalize._agent_task_ended(conv, turn, False)
@@ -545,9 +715,11 @@ class TestClosingTheChat(AgentTaskCase):
 		# the break: a row-only delete leaving the runtime session, its goal and its live turn alive
 		run = self.park()
 		row = self.task_row(run)
-		with patch("jarvis.agents.teamwork.drop_session", return_value=True) as drop, patch.object(
-			agent_wait, "_end_turn"
-		) as end, _as(OWNER):
+		with (
+			patch("jarvis.agents.teamwork.drop_session", return_value=True) as drop,
+			patch.object(agent_wait, "_end_turn") as end,
+			_as(OWNER),
+		):
 			runner.stop(run, OWNER)
 		drop.assert_called_once_with(row.conversation)
 		self.assertEqual(end.call_args.args[0], row.conversation)
@@ -559,12 +731,18 @@ class TestClosingTheChat(AgentTaskCase):
 		conv = self.task_row(run).conversation
 		key = frappe.db.get_value("Jarvis Conversation", conv, "session_key")
 		if not frappe.db.exists("Jarvis Chat Session", {"session_key": key}):
-			frappe.get_doc({"doctype": "Jarvis Chat Session", "session_key": key, "user": OWNER}).insert(ignore_permissions=True)
-		with patch("jarvis.agents.teamwork._delete_runtime_session", return_value=False), patch.object(
-			agent_wait, "_end_turn"
-		), _as(OWNER):
+			frappe.get_doc({"doctype": "Jarvis Chat Session", "session_key": key, "user": OWNER}).insert(
+				ignore_permissions=True
+			)
+		with (
+			patch("jarvis.agents.teamwork._delete_runtime_session", return_value=False),
+			patch.object(agent_wait, "_end_turn"),
+			_as(OWNER),
+		):
 			runner.stop(run, OWNER)
-		self.assertTrue(frappe.db.exists("Jarvis Chat Session", {"session_key": key}), "the run was live: it stays")
+		self.assertTrue(
+			frappe.db.exists("Jarvis Chat Session", {"session_key": key}), "the run was live: it stays"
+		)
 		with patch("jarvis.agents.teamwork._delete_runtime_session", return_value=True) as gone:
 			agent_wait.drop_leftovers()
 		gone.assert_called_once_with(key)
@@ -580,7 +758,10 @@ class TestClosingTheChat(AgentTaskCase):
 		frappe.set_user(OWNER)
 		_agent_run_ctx.set_session_key(key)
 		self.addCleanup(_agent_run_ctx.clear_session_key)
-		with patch("jarvis.chat.user_agents.agent_context", return_value=frappe._dict(agent=self.worker.name, routine=None)):
+		with patch(
+			"jarvis.chat.user_agents.agent_context",
+			return_value=frappe._dict(agent=self.worker.name, routine=None),
+		):
 			with self.assertRaises(PermissionDeniedError):
 				teamwork.ask_agent(self.worker.name, "Hello?")
 		frappe.set_user("Administrator")

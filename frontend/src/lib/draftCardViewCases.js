@@ -171,9 +171,7 @@ export function draftCardCases(rawView, fixtures) {
 	// Break: `readOnly` leaves Review live in S1/S2, disables Create or Cancel, changes the
 	// state, or leaks into the states that already lock their buttons.
 	const offReview = (list) =>
-		list.map((b) =>
-			b[0] === "review" ? [b[0], b[1], b[2], true, b[4]] : b
-		);
+		list.map((b) => (b[0] === "review" ? [b[0], b[1], b[2], true, b[4]] : b));
 	for (const verb of ["create", "update"]) {
 		const fx =
 			verb === "update" ? card(fixtures, "update-diff") : card(fixtures, "create-simple");
@@ -429,7 +427,9 @@ export function draftCardCases(rawView, fixtures) {
 		{ label: "C", value: "-" },
 		{ label: "D", value: "x" },
 	];
-	add("empty values are skipped", draftCardView(holes, {}).rows, [{ label: "D", value: "x", href: "" }]);
+	add("empty values are skipped", draftCardView(holes, {}).rows, [
+		{ label: "D", value: "x", href: "" },
+	]);
 
 	// Break: an update of a child table shows "3 rows -> 3 rows" or hides a removal.
 	const tableDiff = (rc, extra = {}) => {
@@ -850,7 +850,12 @@ export function draftCardCases(rawView, fixtures) {
 	const pe = card(fixtures, "create-simple");
 	pe.draft.values = { posting_date: "2026-12-16", party: "Maruti Hardware" };
 	pe.rows = [
-		{ label: "Posting Date", value: "16-12-2026", fieldname: "posting_date", fieldtype: "Date" },
+		{
+			label: "Posting Date",
+			value: "16-12-2026",
+			fieldname: "posting_date",
+			fieldtype: "Date",
+		},
 		{
 			label: "Party",
 			value: "Maruti Hardware",
@@ -858,7 +863,12 @@ export function draftCardCases(rawView, fixtures) {
 			fieldtype: "Link",
 			options: "Customer",
 		},
-		{ label: "Paid Amount", value: "\u20b9 76,000.00", fieldname: "paid_amount", fieldtype: "Currency" },
+		{
+			label: "Paid Amount",
+			value: "\u20b9 76,000.00",
+			fieldname: "paid_amount",
+			fieldtype: "Currency",
+		},
 		...["A", "B", "C", "D", "E"].map((label) => ({ label, value: label.toLowerCase() })),
 	];
 	const peView = draftCardView(pe, {});
@@ -866,18 +876,24 @@ export function draftCardCases(rawView, fixtures) {
 	add("the card shows at most 6 key fields", peView.rows.length, 6);
 	add("a Date is drawn as 16 Dec 2026", peView.rows[0].value, "16 Dec 2026");
 	// Break: a Link field is plain text, so the person cannot open the record.
-	add("a Link field is a record link", [peView.rows[1].value, peView.rows[1].href], [
-		"Maruti Hardware",
-		"/app/customer/Maruti%20Hardware",
-	]);
+	add(
+		"a Link field is a record link",
+		[peView.rows[1].value, peView.rows[1].href],
+		["Maruti Hardware", "/app/customer/Maruti%20Hardware"]
+	);
 	// Break: money is re-formatted by the card, or loses the server's currency text.
 	add("money keeps the server's currency text", peView.rows[2].value, "\u20b9 76,000.00");
 	// Break: the "Payment Entry: 8 fields" line comes back, or the line is empty.
-	add("the summary is one plain line, not a field count", [peView.summary, peView.badge], [
-		"Create ToDo for Maruti Hardware",
-		"Draft",
-	]);
-	add("the server's own summary line wins", draftCardView({ ...pe, summary: "Receive 76,000" }, {}).summary, "Receive 76,000");
+	add(
+		"the summary is one plain line, not a field count",
+		[peView.summary, peView.badge],
+		["Create ToDo for Maruti Hardware", "Draft"]
+	);
+	add(
+		"the server's own summary line wins",
+		draftCardView({ ...pe, summary: "Receive 76,000" }, {}).summary,
+		"Receive 76,000"
+	);
 	// Break: the card says "Show all" for a table it already draws in full, or hides the total.
 	const items = {
 		label: "Items",
@@ -885,17 +901,31 @@ export function draftCardCases(rawView, fixtures) {
 		columns: ["Item"],
 		rows: Array.from({ length: 10 }, (_, i) => ({ cells: ["i" + i] })),
 	};
-	const big = { ...pe, tables: [items], rows: [...pe.rows, { label: "Grand Total", value: "\u20b9 4,72,780.00" }] };
+	const big = {
+		...pe,
+		tables: [items],
+		rows: [...pe.rows, { label: "Grand Total", value: "\u20b9 4,72,780.00" }],
+	};
 	const bigView = draftCardView(big, {});
-	add("many rows: 5 shown, then Show all N items, then the total", [
-		bigView.tables[0].rows.length,
-		bigView.tables[0].showAll,
-		bigView.total,
-	], [5, "Show all 10 items", "Total \u20b9 4,72,780.00"]);
-	add("few rows: no Show all, no total", [
-		draftCardView({ ...big, tables: [{ ...items, count: 5, rows: items.rows.slice(0, 5) }] }, {}).tables[0].showAll,
-		draftCardView({ ...big, tables: [{ ...items, count: 5, rows: items.rows.slice(0, 5) }] }, {}).total,
-	], ["", ""]);
+	add(
+		"many rows: 5 shown, then Show all N items, then the total",
+		[bigView.tables[0].rows.length, bigView.tables[0].showAll, bigView.total],
+		[5, "Show all 10 items", "Total \u20b9 4,72,780.00"]
+	);
+	add(
+		"few rows: no Show all, no total",
+		[
+			draftCardView(
+				{ ...big, tables: [{ ...items, count: 5, rows: items.rows.slice(0, 5) }] },
+				{}
+			).tables[0].showAll,
+			draftCardView(
+				{ ...big, tables: [{ ...items, count: 5, rows: items.rows.slice(0, 5) }] },
+				{}
+			).total,
+		],
+		["", ""]
+	);
 	// Break: a State Table state is never exercised, so its look is undefined.
 	add("every card state is covered", [...seen].sort(), [
 		"S1",

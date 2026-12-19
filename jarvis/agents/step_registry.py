@@ -739,8 +739,10 @@ class _Vague:
 		from jarvis.agents.steps import app_act
 
 		source = self.params.get("input_from")
-		if isinstance(self.params.get("app"), str) and self.params["app"].strip() and (
-			not isinstance(source, str) or not source.strip()
+		if (
+			isinstance(self.params.get("app"), str)
+			and self.params["app"].strip()
+			and (not isinstance(source, str) or not source.strip())
 		):
 			self.ask("items", _(ASK_ITEMS).format(self.n, _("change an app for")))
 			return

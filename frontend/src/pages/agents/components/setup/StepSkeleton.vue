@@ -4,7 +4,10 @@
 			<LoadingIndicator class="size-4" />
 			<span>{{ text }}</span>
 		</div>
-		<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2" aria-hidden="true">
+		<div
+			class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2"
+			aria-hidden="true"
+		>
 			<div v-for="n in 3" :key="n" class="flex items-center gap-3 px-4 py-3">
 				<span class="size-8 shrink-0 animate-pulse rounded-full bg-surface-gray-3" />
 				<span class="flex flex-1 flex-col gap-1.5">

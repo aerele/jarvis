@@ -9,7 +9,8 @@ vi.mock("frappe-ui", () => ({
 		inheritAttrs: false,
 		// Like the real Button: aria-label comes from the label prop (see ReplyActionRow.realButton.spec.js).
 		props: ["variant", "disabled", "label"],
-		template: '<button v-bind="$attrs" :aria-label="label" :disabled="disabled"><slot name="icon" /></button>',
+		template:
+			'<button v-bind="$attrs" :aria-label="label" :disabled="disabled"><slot name="icon" /></button>',
 	},
 	Tooltip: { props: ["text"], template: "<span><slot /></span>" },
 }));
@@ -24,7 +25,12 @@ describe("ReplyActionRow", () => {
 		const w = mount(ReplyActionRow, { props: base });
 		expect(acts(w)).toEqual(["copy", "read", "good", "bad", "share", "retry"]);
 		expect(w.findAll("[data-act]").map((b) => b.attributes("aria-label"))).toEqual([
-			"Copy", "Read aloud", "Good reply", "Bad reply", "Share this chat", "Retry",
+			"Copy",
+			"Read aloud",
+			"Good reply",
+			"Bad reply",
+			"Share this chat",
+			"Retry",
 		]);
 		w.findAll("[data-act]").forEach((b) => expect(b.text()).toBe(""));
 		const last = w.element.lastElementChild;
@@ -35,12 +41,16 @@ describe("ReplyActionRow", () => {
 
 	// Break: an older reply offers Retry (it would re-send an old turn).
 	it("shows Retry only when canRetry is set", () => {
-		expect(acts(mount(ReplyActionRow, { props: { ...base, canRetry: false } }))).not.toContain("retry");
+		expect(acts(mount(ReplyActionRow, { props: { ...base, canRetry: false } }))).not.toContain(
+			"retry"
+		);
 	});
 
 	// Break: Share shows where the chat cannot be shared (agent chat, file box).
 	it("hides Share and Read aloud when they are unavailable", () => {
-		const a = acts(mount(ReplyActionRow, { props: { ...base, canShare: false, canRead: false } }));
+		const a = acts(
+			mount(ReplyActionRow, { props: { ...base, canShare: false, canRead: false } })
+		);
 		expect(a).toEqual(["copy", "good", "bad", "retry"]);
 	});
 
@@ -77,12 +87,16 @@ describe("thread rows: last reply vs older replies", () => {
 	const chat = css("../../views/ChatView.vue");
 	// Break: the last reply's row is hover-only or overlays the next element again.
 	it("the last reply's row is in flow and always on; older ones keep the hover overlay", () => {
-		expect(chat).toMatch(/\.jv-metabar--last \{\s*position: static;[^}]*pointer-events: auto;/);
+		expect(chat).toMatch(
+			/\.jv-metabar--last \{\s*position: static;[^}]*pointer-events: auto;/
+		);
 		// 12px between the last line of the reply and its always-on row (owner, 12-16).
 		expect(chat).toMatch(/\.jv-metabar--last \{\s*position: static;\s*margin-top: 12px;/);
 		expect(chat).toMatch(/\.jv-metabar--last \.jv-msgbar \{\s*opacity: 1 !important;/);
 		expect(chat).toMatch(/\.jv-metabar \{\s*position: absolute;[^}]*pointer-events: none;/);
-		expect(chat).toMatch(/\.jv-amsg:hover \.jv-metabar,\s*\.jv-amsg:focus-within \.jv-metabar \{\s*pointer-events: auto;/);
+		expect(chat).toMatch(
+			/\.jv-amsg:hover \.jv-metabar,\s*\.jv-amsg:focus-within \.jv-metabar \{\s*pointer-events: auto;/
+		);
 		expect(chat).toMatch(/:class="\{ 'jv-metabar--last': m === _lastAssistant \}"/);
 	});
 	// Break: Retry shows on older replies.
@@ -91,7 +105,7 @@ describe("thread rows: last reply vs older replies", () => {
 	});
 	// Break: the thumbs choice is lost on reload (not read from the row, or not stored).
 	it("a reply's choice is read from its row and stored through the endpoint", () => {
-		expect(chat).toContain("String(m.reaction || \"\").toLowerCase()");
-		expect(chat).toContain("api.setReplyReaction(m.name, next || \"clear\")");
+		expect(chat).toContain('String(m.reaction || "").toLowerCase()');
+		expect(chat).toContain('api.setReplyReaction(m.name, next || "clear")');
 	});
 });

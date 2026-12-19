@@ -55,7 +55,7 @@ NOT_YOURS = "{0}you have no agent with that name. Pick one of your own agents."
 OFF = "{0}{1} is switched off. Switch it on first."
 DRAFT = "{0}{1} is still a draft. Take it live first, then use it here."
 COMPUTER_OFF = (
-	"{0}{1} may not use the computer in routines. Switch on \"Use the computer in routines\" in its "
+	'{0}{1} may not use the computer in routines. Switch on "Use the computer in routines" in its '
 	"settings, or turn the computer off for this step."
 )
 TOO_LONG = "Step {0} has a task that is too long. Keep it under {1} characters."
@@ -131,7 +131,9 @@ def words(params: dict, source: str) -> str:
 	short = task if len(task) <= 120 else task[:117] + "..."
 	data = _(" It is given {0}.").format(source) if params.get("input_from") else ""
 	computer = _(" It may use its computer.") if params.get("allow_computer") else ""
-	return _("Ask {0} to do one task: {1}{2}{3} Its answer is values only.").format(name, short, data, computer)
+	return _("Ask {0} to do one task: {1}{2}{3} Its answer is values only.").format(
+		name, short, data, computer
+	)
 
 
 # --------------------------------------------------------------------------- #
@@ -148,7 +150,9 @@ def agent_task(ctx: StepContext, params: dict) -> dict:
 	allow = bool(params.get("allow_computer"))
 	if ctx.test:
 		# "Try it": no turn, no admission, no chat. The test stops here and shows the task.
-		ctx.summary_line = plain(_("{0} would be given this task: {1}. The test started no agent turn.").format(name, task))
+		ctx.summary_line = plain(
+			_("{0} would be given this task: {1}. The test started no agent turn.").format(name, task)
+		)
 		return {"text": plain(_("Test only. {0} would be given this task: {1}").format(name, task))}
 	return agent_wait.run_or_wait(
 		ctx, kind="task", agent=agent, prompt=prompt_of(ctx, params, task, allow), allow_computer=allow
@@ -165,7 +169,11 @@ def prompt_of(ctx: StepContext, params: dict, task: str, allow_computer: bool) -
 		parts.append(data_block(ctx, params["input_from"]))
 	if not allow_computer:
 		parts.append(_("Do not use the computer for this task."))
-	parts.append(_("Any change you make waits for the owner's approval in this chat. Work on this one task, then answer in one reply."))
+	parts.append(
+		_(
+			"Any change you make waits for the owner's approval in this chat. Work on this one task, then answer in one reply."
+		)
+	)
 	prompt = "\n\n".join(parts)
 	schema = params.get("output_schema")
 	return think.with_shape(prompt, think.closed(schema)) if schema else prompt
@@ -182,7 +190,9 @@ def data_block(ctx: StepContext, ref: str) -> str:
 	if step_registry.outside_fed(ctx.state.get(STEPS_KEY) or [], ref, ctx.state.get(START_KEY)):
 		parts.append(_(OUTSIDE))
 	parts.append(
-		_("The data for this task, as JSON{0}:").format(_(" (cut short)") if cut else "") + "\n" + text[:MAX_INPUT_CHARS]
+		_("The data for this task, as JSON{0}:").format(_(" (cut short)") if cut else "")
+		+ "\n"
+		+ text[:MAX_INPUT_CHARS]
 	)
 	return "\n\n".join(parts)
 

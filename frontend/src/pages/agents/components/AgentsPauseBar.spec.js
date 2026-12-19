@@ -52,7 +52,7 @@ describe("AgentsPauseBar", () => {
 
 	it("pausing asks for a reason, sends it and toasts the stopped runs", async () => {
 		api.setAgentsPause.mockResolvedValue(
-			state({ paused: true, paused_by_name: "Me", changed: true, runs_stopped: 3 }),
+			state({ paused: true, paused_by_name: "Me", changed: true, runs_stopped: 3 })
 		);
 		const w = await mountIt(state());
 		await w.find("[data-pause-toggle]").trigger("click");

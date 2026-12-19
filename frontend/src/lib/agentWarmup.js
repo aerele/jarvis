@@ -24,7 +24,8 @@ export function warmParts(agent) {
 			parts.push({ kind: "stack", label: `${s.stack_name || s.name} stack` });
 	}
 	for (const c of a.apps || []) {
-		if (c && (c.label || c.key)) parts.push({ kind: "connector", label: `${c.label || c.key} connector` });
+		if (c && (c.label || c.key))
+			parts.push({ kind: "connector", label: `${c.label || c.key} connector` });
 	}
 	if (a.computer) parts.push({ kind: "computer", label: "Private computer" });
 	if (a.memory_enabled) parts.push({ kind: "memory", label: "Memory" });
@@ -61,7 +62,11 @@ export function warmKinds(parts) {
 
 export function warmCopy({ name, parts, job, slow, complete }) {
 	const who = name || "your agent";
-	if (complete) return { title: `${name || "Your agent"} is ready`, sub: job || "Ask it anything to get started." };
+	if (complete)
+		return {
+			title: `${name || "Your agent"} is ready`,
+			sub: job || "Ask it anything to get started.",
+		};
 	if (slow)
 		return {
 			title: `Still waking up ${who}`,
@@ -88,10 +93,12 @@ export function warmStages({ pushed, syncing, done }) {
 
 const ICONS = {
 	stack: '<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>',
-	connector: '<path d="M9 2v6M15 2v6"/><path d="M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/>',
+	connector:
+		'<path d="M9 2v6M15 2v6"/><path d="M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/>',
 	computer: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
 	memory: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>',
-	routine: '<path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>',
+	routine:
+		'<path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>',
 };
 export const warmIcon = (kind) => ICONS[kind] || ICONS.stack;
 

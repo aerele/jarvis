@@ -259,7 +259,9 @@ describe("grid columns share the panel", () => {
 	// Break: an input's own default width stretches the first column over the panel and pushes the
 	// other columns off to the right.
 	it("counts a cell's control as zero wide and gives links 136px", () => {
-		expect(formCss).toMatch(/\.jv-grid td :deep\(input\)[^{]*\{[^}]*width:\s*0;[^}]*min-width:\s*100%/);
+		expect(formCss).toMatch(
+			/\.jv-grid td :deep\(input\)[^{]*\{[^}]*width:\s*0;[^}]*min-width:\s*100%/
+		);
 		expect(formCss).toMatch(/th\.jv-grid-wide\s*\{[^}]*min-width:\s*136px/);
 	});
 });
@@ -271,6 +273,8 @@ describe("grid column floors by content", () => {
 		expect(formCss).toMatch(/td:has\(input\[type="number"\]\)\s*\{[^}]*min-width:\s*104px/);
 		expect(formCss).toMatch(/td:has\(textarea\)[^{]*\{[^}]*min-width:\s*136px/);
 		expect(formCss).toMatch(/td\.jv-grid-ro,[^{]*\{[^}]*min-width:\s*0/);
-		expect(formCss).toMatch(/td\.jv-grid-lead,\s*\.jv-draft-table \.jv-grid th\.jv-grid-lead\s*\{[^}]*width:\s*32px[^}]*min-width:\s*0/);
+		expect(formCss).toMatch(
+			/td\.jv-grid-lead,\s*\.jv-draft-table \.jv-grid th\.jv-grid-lead\s*\{[^}]*width:\s*32px[^}]*min-width:\s*0/
+		);
 	});
 });

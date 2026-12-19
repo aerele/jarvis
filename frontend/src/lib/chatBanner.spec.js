@@ -6,13 +6,18 @@ import { TOAST_FADE_MS, toastLifetime, toastRole } from "./toastLifetime";
 describe("pickBanner", () => {
 	// Break: a heads-up outranks a can't-run banner, or two show at once.
 	it("the most serious wins: can't run before every heads-up", () => {
-		expect(pickBanner({ workersWarn: true, noAi: true })).toEqual({ key: "noAi", blocks: true });
+		expect(pickBanner({ workersWarn: true, noAi: true })).toEqual({
+			key: "noAi",
+			blocks: true,
+		});
 		expect(pickBanner({ subscriptionExpired: true, container: true }).key).toBe("container");
 		expect(pickBanner({ notReady: true, workersWarn: true }).blocks).toBe(false);
 	});
 	// Break: offline is outranked by a stale server banner.
 	it("offline leads", () => {
-		expect(pickBanner(Object.fromEntries(BANNER_ORDER.map(([k]) => [k, true]))).key).toBe("offline");
+		expect(pickBanner(Object.fromEntries(BANNER_ORDER.map(([k]) => [k, true]))).key).toBe(
+			"offline"
+		);
 	});
 	it("returns null when nothing wants the slot", () => {
 		expect(pickBanner({})).toBeNull();

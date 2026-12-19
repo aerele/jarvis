@@ -33,8 +33,12 @@ export function fieldReview(f, ruleRequired = false, ctx = {}) {
 	if (f.fieldtype === "Currency" && raw)
 		value = money(raw, currencyOf(f, ctx.values, ctx.currency));
 	// A Dynamic Link names its DocType in another field of the record.
-	const target = f.fieldtype === "Dynamic Link" ? text((ctx.values || {})[f.options]) : f.options;
-	const link = (f.control === "link" || f.fieldtype === "Link" || f.fieldtype === "Dynamic Link") && target && raw;
+	const target =
+		f.fieldtype === "Dynamic Link" ? text((ctx.values || {})[f.options]) : f.options;
+	const link =
+		(f.control === "link" || f.fieldtype === "Link" || f.fieldtype === "Dynamic Link") &&
+		target &&
+		raw;
 	return {
 		fieldname: f.fieldname,
 		label: f.label,
@@ -81,7 +85,10 @@ export function reviewTotal(model) {
 	const f = (model.fields || []).find((x) => TOTAL_LABELS.test(text(x.label)) && text(x.value));
 	if (!f) return "";
 	const values = Object.fromEntries((model.fields || []).map((x) => [x.fieldname, x.value]));
-	const shown = f.fieldtype === "Currency" ? money(text(f.value), currencyOf(f, values, model.currency)) : text(f.value);
+	const shown =
+		f.fieldtype === "Currency"
+			? money(text(f.value), currencyOf(f, values, model.currency))
+			: text(f.value);
 	return `Total ${shown}`;
 }
 

@@ -10,10 +10,16 @@ const api = vi.hoisted(() => ({
 vi.mock("@/api", () => api);
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock("vue-router", () => ({ useRouter: () => router }));
-vi.mock("frappe-ui", async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs);
+vi.mock(
+	"frappe-ui",
+	async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs
+);
 vi.mock("@/components/JvSpinner.vue", () => ({ default: { template: `<span />` } }));
 vi.mock("@/components/settings/SettingsPane.vue", () => ({
-	default: { props: ["title"], template: `<div :data-title="title"><slot name="actions" /><slot /></div>` },
+	default: {
+		props: ["title"],
+		template: `<div :data-title="title"><slot name="actions" /><slot /></div>`,
+	},
 }));
 vi.mock("@/components/settings/ConnectorRow.vue", () => ({ default: { template: `<div />` } }));
 vi.mock("@/components/settings/AddConnectorDialog.vue", () => ({
@@ -62,7 +68,9 @@ describe("ConnectorsPane: Apps and Stacks", () => {
 
 	it("switches between Apps and Stacks inside Browse", async () => {
 		const w = await mountPane({ browse: true });
-		const labels = w.findAll("[data-market-switch] button, .tab-buttons button").map((b) => b.text());
+		const labels = w
+			.findAll("[data-market-switch] button, .tab-buttons button")
+			.map((b) => b.text());
 		expect(labels).toContain("Apps");
 		expect(labels).toContain("Stacks");
 		expect(w.find("[data-apps-directory]").exists()).toBe(true);

@@ -26,7 +26,9 @@ describe("BadReplyCard layout", () => {
 	// Break: Skip comes before Send, or the note box loses the subtle frappe-ui variant (heavy outline).
 	it("puts Send before Skip and uses a subtle textarea", () => {
 		const w = draw();
-		expect(w.findAll("[data-act='send'], [data-act='skip']").map((b) => b.attributes("data-act"))).toEqual(["send", "skip"]);
+		expect(
+			w.findAll("[data-act='send'], [data-act='skip']").map((b) => b.attributes("data-act"))
+		).toEqual(["send", "skip"]);
 		expect(w.find("textarea").exists()).toBe(true);
 		expect(w.findComponent({ name: "FormControl" }).props("variant")).toBe("subtle");
 	});
@@ -43,11 +45,21 @@ describe("BadReplyCard", () => {
 	it("shows the five chips and keeps only one selected", async () => {
 		const w = draw();
 		expect(chips(w).map((c) => c.text())).toEqual([
-			"Wrong answer", "Wrong numbers", "Didn't do what I asked", "Too slow", "Other",
+			"Wrong answer",
+			"Wrong numbers",
+			"Didn't do what I asked",
+			"Too slow",
+			"Other",
 		]);
 		await chips(w)[0].trigger("click");
 		await chips(w)[3].trigger("click");
-		expect(chips(w).map((c) => c.attributes("aria-pressed"))).toEqual(["false", "false", "false", "true", "false"]);
+		expect(chips(w).map((c) => c.attributes("aria-pressed"))).toEqual([
+			"false",
+			"false",
+			"false",
+			"true",
+			"false",
+		]);
 	});
 
 	// Break: Send posts the wrong rating or drops the chip or note, or the thanks never leaves.
@@ -57,8 +69,14 @@ describe("BadReplyCard", () => {
 		await w.find("textarea").setValue("Totals off by 10%");
 		await send(w).trigger("click");
 		expect(api.submitFeedback).toHaveBeenCalledTimes(1);
-		expect(api.submitFeedback).toHaveBeenCalledWith("MSG-1", "down", "Wrong numbers: Totals off by 10%");
-		expect(w.find("[data-thanks]").text()).toContain("Thanks. Jarvis will use this to do better.");
+		expect(api.submitFeedback).toHaveBeenCalledWith(
+			"MSG-1",
+			"down",
+			"Wrong numbers: Totals off by 10%"
+		);
+		expect(w.find("[data-thanks]").text()).toContain(
+			"Thanks. Jarvis will use this to do better."
+		);
 		vi.advanceTimersByTime(2999);
 		expect(w.emitted("close")).toBeUndefined();
 		vi.advanceTimersByTime(1);
@@ -70,7 +88,11 @@ describe("BadReplyCard", () => {
 		const a = draw();
 		await chips(a)[2].trigger("click");
 		await send(a).trigger("click");
-		expect(api.submitFeedback).toHaveBeenLastCalledWith("MSG-1", "down", "Didn't do what I asked");
+		expect(api.submitFeedback).toHaveBeenLastCalledWith(
+			"MSG-1",
+			"down",
+			"Didn't do what I asked"
+		);
 		const b = draw();
 		await b.find("textarea").setValue("Slow");
 		await send(b).trigger("click");
@@ -101,6 +123,8 @@ describe("BadReplyCard textarea look", () => {
 		const fs = await import("node:fs");
 		const path = await import("node:path");
 		const src = fs.readFileSync(path.resolve(__dirname, "BadReplyCard.vue"), "utf8");
-		expect(src).toMatch(/\.jv-badcard :deep\(textarea:focus\)[^{]*\{[^}]*outline:\s*none[^}]*box-shadow:\s*0 0 0 3px/);
+		expect(src).toMatch(
+			/\.jv-badcard :deep\(textarea:focus\)[^{]*\{[^}]*outline:\s*none[^}]*box-shadow:\s*0 0 0 3px/
+		);
 	});
 });

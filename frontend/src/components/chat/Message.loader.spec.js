@@ -87,7 +87,10 @@ describe("Message loader row", () => {
 	it("drops the reveal class when its own sweep ends, not on a child's animation", async () => {
 		vi.useFakeTimers();
 		const w = mount(Message, { props: { ...base, working: true, html: "" }, slots });
-		await w.setProps({ working: false, html: "<p>the whole answer</p><span class='kid'>x</span>" });
+		await w.setProps({
+			working: false,
+			html: "<p>the whole answer</p><span class='kid'>x</span>",
+		});
 		vi.advanceTimersByTime(300);
 		await nextTick();
 		const body = w.find(".jv-md-body");

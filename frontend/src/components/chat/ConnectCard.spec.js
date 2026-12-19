@@ -3,7 +3,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 
 vi.mock(
 	"frappe-ui",
-	async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs,
+	async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs
 );
 vi.mock("@/api/agentsFramework", () => ({ connectCard: vi.fn() }));
 vi.mock("@/components/settings/oauthSignin", () => ({ signIn: vi.fn() }));

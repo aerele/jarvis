@@ -17,7 +17,13 @@ from jarvis.tests.test_agents_routine_engine import EngineCase
 
 SETTING = "Jarvis Agent Setting"
 THRESHOLD = {"key": "word", "type": "text", "label": "Find notes with", "default": "alpha"}
-TONE = {"key": "tone", "type": "choice", "label": "Tone", "choices": ["Friendly", "Firm"], "default": "Friendly"}
+TONE = {
+	"key": "tone",
+	"type": "choice",
+	"label": "Tone",
+	"choices": ["Friendly", "Firm"],
+	"default": "Friendly",
+}
 LIMIT = {"key": "limit", "type": "number", "label": "At most", "default": 5, "min": 1, "max": 50}
 
 
@@ -28,7 +34,12 @@ class SettingsCase(EngineCase):
 
 	def shape(self, *steps, settings=("word",)):
 		rows = [
-			{"step_no": i + 1, "step": s[0], "params_json": json.dumps(s[1]), "out": s[2] if len(s) > 2 else ""}
+			{
+				"step_no": i + 1,
+				"step": s[0],
+				"params_json": json.dumps(s[1]),
+				"out": s[2] if len(s) > 2 else "",
+			}
 			for i, s in enumerate(steps)
 		]
 		step_registry.check_shape(rows, settings)
@@ -57,7 +68,9 @@ class TestSettingsAtRun(SettingsCase):
 	def test_a_whole_value_setting_keeps_its_number(self):
 		"""A number setting alone as a value reaches a step as a number, not as text (a limit)."""
 		agent_settings.declare(self.agent.name, [LIMIT])
-		rows = [{"step_no": 1, "step": "erp.list", "params_json": json.dumps({"limit": "{{settings.limit}}"})}]
+		rows = [
+			{"step_no": 1, "step": "erp.list", "params_json": json.dumps({"limit": "{{settings.limit}}"})}
+		]
 		out = placeholders.fill_run(rows, OWNER, self.agent.name)
 		self.assertEqual(json.loads(out[0]["params_json"])["limit"], 5)
 
@@ -101,7 +114,12 @@ class TestSettingsAtSave(SettingsCase):
 				self.shape(step)
 		write = (
 			"erp.update",
-			{"doctype": "ToDo", "values_from": "todos", "name": "{{settings.word}}", "fields": ["description"]},
+			{
+				"doctype": "ToDo",
+				"values_from": "todos",
+				"name": "{{settings.word}}",
+				"fields": ["description"],
+			},
 		)
 		with self.assertRaisesRegex(frappe.ValidationError, "value filled at run time"):
 			self.shape(self.todo_list(), write)
@@ -164,7 +182,9 @@ class TestSettingsStore(SettingsCase):
 
 	def test_a_stack_setting_declares_as_it_is(self):
 		"""A stack's install question (type boolean, label, default) is a setting as written."""
-		[spec] = agent_settings.check_specs([{"key": "cc", "type": "boolean", "label": "Copy me", "default": True}])
+		[spec] = agent_settings.check_specs(
+			[{"key": "cc", "type": "boolean", "label": "Copy me", "default": True}]
+		)
 		self.assertEqual((spec["type"], spec["default"]), ("yesno", True))
 
 	def test_a_bad_declaration_is_refused(self):
@@ -210,9 +230,7 @@ class TestTemplateInstallFillsSettings(TemplateUseCase):
 		self.assertTrue(out["valid"], out)
 		_card, _sealed, token = self.parked("save_agent", self.make_args(answers))
 		self.assertTrue(self.confirm(token)["ok"])
-		agent = frappe.db.get_value(
-			"Jarvis User Agent", {"owner": OWNER, "agent_name": "My notes"}, "name"
-		)
+		agent = frappe.db.get_value("Jarvis User Agent", {"owner": OWNER, "agent_name": "My notes"}, "name")
 		self.assertEqual(agent_settings.values_of(agent), {"warn": 9})
 		[routine] = frappe.get_all("Jarvis Routine", filters={"agent": agent}, pluck="name")
 		stored = frappe.db.get_value("Jarvis Routine Step", {"parent": routine, "step_no": 2}, "params_json")

@@ -72,7 +72,12 @@ beforeEach(() => {
 describe("RoutineRunDrawer, a run waiting for an agent", () => {
 	it("says who it waits for, links the agent's chat and can be stopped", () => {
 		// the break: a run in waiting_agent that looks stuck, with no way to stop it
-		const wait = { agent: "Buyer", note: "Waiting for Buyer", deadline: "", chat: "/jarvis/c/abc" };
+		const wait = {
+			agent: "Buyer",
+			note: "Waiting for Buyer",
+			deadline: "",
+			chat: "/jarvis/c/abc",
+		};
 		const w = mount(RoutineRunDrawer, {
 			props: { modelValue: true, run: run("waiting_agent", { agent_wait: wait }) },
 		});
@@ -87,7 +92,9 @@ describe("RoutineRunDrawer, a run waiting for an agent", () => {
 		const w = mount(RoutineRunDrawer, {
 			props: { modelValue: true, run: run("waiting_agent", { agent_wait: wait }) },
 		});
-		expect(w.find("[data-agent-wait]").text()).toContain("Waiting for your approval: shop.example");
+		expect(w.find("[data-agent-wait]").text()).toContain(
+			"Waiting for your approval: shop.example"
+		);
 		expect(w.find("[data-agent-wait] a").exists()).toBe(false);
 	});
 });
@@ -803,7 +810,11 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 			const three = open(withDrafts([draft("SINV-1"), draft("SINV-2"), flow]));
 			await three.find("[data-draft-submit-all]").trigger("click");
 			expect(confirmCalls.at(-1).title).toBe("Submit 2 drafts?");
-			api.submitRunDrafts.mockResolvedValue({ results: [], submitted: 0, run: withDrafts([]) });
+			api.submitRunDrafts.mockResolvedValue({
+				results: [],
+				submitted: 0,
+				run: withDrafts([]),
+			});
 			await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
 			expect(api.submitRunDrafts.mock.calls[0][1].map((i) => i.name)).toEqual([
 				"SINV-1",

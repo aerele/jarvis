@@ -262,7 +262,9 @@ WORDED_PARAMS = {
 	"check.exists": frozenset({"input_from", "doctype", "match_from", "when_found"}),
 	"code.method": frozenset({"method", "input_from", "inputs", "keep", "join_from"}),
 	"app.read": frozenset({"app", "action", "fields", "input_from", "args_from", "items"}),
-	"app.act": frozenset({"app", "action", "input_from", "values_from", "args", "args_from", "fields", "bound"}),
+	"app.act": frozenset(
+		{"app", "action", "input_from", "values_from", "args", "args_from", "fields", "bound"}
+	),
 	"file.read": frozenset({"input_from", "from_record"}),
 	"erp.create_draft": frozenset({"doctype", "values_from", "fields", "name_from", "from_write"}),
 	"erp.upsert": frozenset(

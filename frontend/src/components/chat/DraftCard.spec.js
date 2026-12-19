@@ -18,9 +18,11 @@ describe("DraftCard", () => {
 	it("shows the Custom badge only for a custom DocType", () => {
 		const base = card("create-simple");
 		const on = { ...base, draft: { ...base.draft, is_custom: true } };
-		expect(mount(DraftCard, { props: { card: on, ctx: {} } }).find("[data-custom]").text()).toBe(
-			"Custom"
-		);
+		expect(
+			mount(DraftCard, { props: { card: on, ctx: {} } })
+				.find("[data-custom]")
+				.text()
+		).toBe("Custom");
 		expect(draw("create-simple").find("[data-custom]").exists()).toBe(false);
 	});
 
@@ -188,7 +190,9 @@ describe("DraftCard", () => {
 		expect(idle.find("[aria-live=polite]").exists()).toBe(true);
 		expect(idle.find("[aria-live=polite]").text()).toBe("");
 		const busy = draw("create-simple", { streaming: true });
-		expect(busy.find("[aria-live=polite]").text()).toBe("Jarvis is replying. Wait for the reply.");
+		expect(busy.find("[aria-live=polite]").text()).toBe(
+			"Jarvis is replying. Wait for the reply."
+		);
 	});
 
 	// Break: a hidden change or a reorder is computed but not drawn.
@@ -293,7 +297,12 @@ describe("DraftCard", () => {
 		const c = structuredClone(card("create-simple"));
 		c.draft.values = { posting_date: "2026-12-16", party: "Maruti Hardware" };
 		c.rows = [
-			{ label: "Posting Date", value: "16-12-2026", fieldname: "posting_date", fieldtype: "Date" },
+			{
+				label: "Posting Date",
+				value: "16-12-2026",
+				fieldname: "posting_date",
+				fieldtype: "Date",
+			},
 			{
 				label: "Party",
 				value: "Maruti Hardware",

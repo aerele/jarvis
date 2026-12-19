@@ -4,7 +4,10 @@ import { mount } from "@vue/test-utils";
 vi.mock("frappe-ui", async () => (await import("../frappeUiStubs.js")).stubs);
 import StepCheck from "./StepCheck.vue";
 
-const setup = (plan) => ({ gate: { passed: true, hard: [], fix: [], info: [] }, routine_plan: plan });
+const setup = (plan) => ({
+	gate: { passed: true, hard: [], fix: [], info: [] },
+	routine_plan: plan,
+});
 const row = (extra = {}) => ({
 	key: "pi",
 	title: "Prepare Purchase Invoice drafts",
@@ -24,9 +27,13 @@ describe("StepCheck routines", () => {
 
 	it("a row without a time Select keeps its schedule words and condition", () => {
 		const w = mount(StepCheck, {
-			props: { setup: setup([row({ when_options: [], condition: "when a bill is saved" })]) },
+			props: {
+				setup: setup([row({ when_options: [], condition: "when a bill is saved" })]),
+			},
 		});
-		expect(w.find("[data-routine-sub]").text()).toBe("Weekdays at 9:30 · when a bill is saved");
+		expect(w.find("[data-routine-sub]").text()).toBe(
+			"Weekdays at 9:30 · when a bill is saved"
+		);
 	});
 });
 
@@ -36,7 +43,15 @@ describe("StepCheck adding to an agent", () => {
 		const w = mount(StepCheck, {
 			props: {
 				addTo: mine,
-				setup: setup([row({ key: "old", title: "Old routine", existing: "Bill helper", enabled: false }), row({ key: "new", title: "New routine" })]),
+				setup: setup([
+					row({
+						key: "old",
+						title: "Old routine",
+						existing: "Bill helper",
+						enabled: false,
+					}),
+					row({ key: "new", title: "New routine" }),
+				]),
 			},
 		});
 		expect(w.find("[data-plan]").text()).toContain("New routine");
@@ -47,11 +62,28 @@ describe("StepCheck adding to an agent", () => {
 	});
 
 	it("shows the nothing-new blocker words and no routine to switch", () => {
-		const gate = { passed: false, hard: [{ id: "NEW", ok: false, message: "Nothing new to add. Bill helper already does this work.", step: 3 }], fix: [], info: [] };
+		const gate = {
+			passed: false,
+			hard: [
+				{
+					id: "NEW",
+					ok: false,
+					message: "Nothing new to add. Bill helper already does this work.",
+					step: 3,
+				},
+			],
+			fix: [],
+			info: [],
+		};
 		const w = mount(StepCheck, {
-			props: { addTo: mine, setup: { gate, routine_plan: [row({ existing: "Bill helper", enabled: false })] } },
+			props: {
+				addTo: mine,
+				setup: { gate, routine_plan: [row({ existing: "Bill helper", enabled: false })] },
+			},
 		});
-		expect(w.find("[data-blocker]").text()).toContain("Nothing new to add. Bill helper already does this work.");
+		expect(w.find("[data-blocker]").text()).toContain(
+			"Nothing new to add. Bill helper already does this work."
+		);
 		expect(w.find("[data-plan]").exists()).toBe(false);
 	});
 });

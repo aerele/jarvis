@@ -172,7 +172,11 @@ AGENT_CASES = (
 	(("skills_json",), {"skills_json": '["zz-old-skill"]'}, None),
 	(
 		("stack_pins",),
-		{"stack_pins": [frappe._dict(stack="aerele.zz-stack", stack_id="aerele.zz-stack", version="1.2.0", enabled=1)]},
+		{
+			"stack_pins": [
+				frappe._dict(stack="aerele.zz-stack", stack_id="aerele.zz-stack", version="1.2.0", enabled=1)
+			]
+		},
 		{"stacks": [{"id": "aerele.zz-stack", "version": "1.2.0"}]},
 	),
 	(("test_questions",), {"test_questions": '[{"q": "zz-test-question"}]'}, None),
@@ -1332,7 +1336,9 @@ class TestApi(TemplateCase):
 		self.assertEqual(set(listed), {"ok", "data"})
 		self.assertTrue(listed["ok"])
 		self.assertEqual(set(listed["data"][0]), self.CARD)
-		self.assertEqual(listed["data"][0]["counts"], {"stacks": 0, "skills": 0, "routines": 1, "questions": 0})
+		self.assertEqual(
+			listed["data"][0]["counts"], {"stacks": 0, "skills": 0, "routines": 1, "questions": 0}
+		)
 		self.assertTrue(got["ok"])
 		self.assertEqual(
 			set(got["data"]),
@@ -1383,14 +1389,18 @@ class TestApi(TemplateCase):
 
 	def test_rename_is_owner_only_and_keeps_the_snapshot(self):
 		doc = self.make()
-		before = frappe.db.get_value(TEMPLATE, doc.name, ["snapshot_json", "checksum", "version"], as_dict=True)
+		before = frappe.db.get_value(
+			TEMPLATE, doc.name, ["snapshot_json", "checksum", "version"], as_dict=True
+		)
 		self.share(doc.name, [{"principal_type": "User", "principal": OTHER}])
 		with _as(OTHER):
 			self.refused(lambda: api.rename_template(doc.name, "Stolen"))
 		with _as(OWNER):
 			out = api.rename_template(doc.name, "  Better name ")
 		self.assertEqual(out["data"]["template_name"], "Better name")
-		after = frappe.db.get_value(TEMPLATE, doc.name, ["snapshot_json", "checksum", "version"], as_dict=True)
+		after = frappe.db.get_value(
+			TEMPLATE, doc.name, ["snapshot_json", "checksum", "version"], as_dict=True
+		)
 		self.assertEqual(after, before)
 
 	def test_export_is_the_portable_form_for_a_system_manager(self):

@@ -10,6 +10,7 @@ from frappe.tests.utils import FrappeTestCase
 
 from jarvis import api
 from jarvis.chat import actions_api, approve_run_progress
+from jarvis.tests._conv_helpers import _make_conv
 from jarvis.tests._pending_action_helpers import (
 	OTHER,
 	OWNER,
@@ -17,16 +18,17 @@ from jarvis.tests._pending_action_helpers import (
 	as_user,
 	fake_dispatch,
 )
-from jarvis.tests.test_skill_run_lifetime import PING, _Base, _ago
-from jarvis.tests.test_skill_approve_and_run import _stamp_autorun
-from jarvis.tests._conv_helpers import _make_conv
 from jarvis.tests.test_chat_api import TEST_USER
+from jarvis.tests.test_skill_approve_and_run import _stamp_autorun
+from jarvis.tests.test_skill_run_lifetime import PING, _ago, _Base
 
 EVENTS = "jarvis.chat.events.publish_to_user"
 
 
 def _kinds(mock):
-	return [c.args[1] for c in mock.call_args_list if c.args[1].get("kind") == approve_run_progress.EVENT_KIND]
+	return [
+		c.args[1] for c in mock.call_args_list if c.args[1].get("kind") == approve_run_progress.EVENT_KIND
+	]
 
 
 class TestApproveAllProgress(_Base):

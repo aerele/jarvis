@@ -55,7 +55,7 @@ describe("AgentStacksSection", () => {
 		const w = await mountSection(
 			agent({
 				stacks: [pin({ state: "unavailable", problem_message: "Needs a newer Jarvis." })],
-			}),
+			})
 		);
 		expect(w.text()).toContain("Unavailable");
 		expect(w.find("[data-problem]").text()).toBe("Needs a newer Jarvis.");
@@ -63,7 +63,9 @@ describe("AgentStacksSection", () => {
 
 	it("never offers an update button for an Aerele stack, which updates by itself", async () => {
 		const w = await mountSection(
-			agent({ stacks: [pin({ aerele: true, update_available: true, latest_version: "2.0.0" })] }),
+			agent({
+				stacks: [pin({ aerele: true, update_available: true, latest_version: "2.0.0" })],
+			})
 		);
 		expect(w.find("[data-update]").exists()).toBe(false);
 	});
@@ -79,7 +81,7 @@ describe("AgentStacksSection", () => {
 						changes: ["Adds a quote skill"],
 					}),
 				],
-			}),
+			})
 		);
 		await w.find("[data-update]").trigger("click");
 		expect(w.find("[data-changes]").text()).toContain("Adds a quote skill");

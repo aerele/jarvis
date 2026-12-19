@@ -20,8 +20,7 @@ vi.mock("./AgentRunsView.vue", () => ({
 }));
 vi.mock("./AgentRunsSection.vue", () => ({
 	default: {
-		template:
-			"<div data-section='runs'><slot :has-runs='runsSection.hasRuns' /></div>",
+		template: "<div data-section='runs'><slot :has-runs='runsSection.hasRuns' /></div>",
 		setup: () => ({ runsSection }),
 	},
 }));

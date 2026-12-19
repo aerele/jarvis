@@ -86,7 +86,11 @@ export const FormControl = defineComponent({
 					},
 					props.options.map((o) => {
 						const value = typeof o === "string" ? o : o.value;
-						return h("option", { value }, typeof o === "string" ? o : o.label || value);
+						return h(
+							"option",
+							{ value },
+							typeof o === "string" ? o : o.label || value
+						);
 					})
 				);
 			}
@@ -129,7 +133,10 @@ export const Autocomplete = defineComponent({
 			h("input", {
 				class: "fui-autocomplete",
 				"aria-label": attrs["aria-label"],
-				value: typeof props.modelValue === "string" ? props.modelValue : props.modelValue?.value,
+				value:
+					typeof props.modelValue === "string"
+						? props.modelValue
+						: props.modelValue?.value,
 				onInput: (e) => {
 					emit("update:modelValue", e.target.value);
 					emit("update:query", e.target.value);

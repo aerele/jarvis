@@ -1,185 +1,277 @@
 <template>
 	<Dialog
 		:modelValue="modelValue"
-		:options="{ title: editAgent ? `Change rules of ${editAgent.agent_name}` : addTo ? `Add to ${addTo.agent_name}` : 'New agent', size: '4xl' }"
+		:options="{
+			title: editAgent
+				? `Change rules of ${editAgent.agent_name}`
+				: addTo
+				? `Add to ${addTo.agent_name}`
+				: 'New agent',
+			size: '4xl',
+		}"
 		@update:modelValue="onDialog"
 	>
 		<template #body>
-			<div class="flex min-h-[min(552px,calc(100vh-64px))] max-h-[min(720px,calc(100vh-64px))] flex-col" data-shell>
-			<div class="flex shrink-0 flex-col gap-3 px-6 pb-4 pt-5" data-head>
-				<div class="flex items-center gap-3">
-					<AgentAvatar :avatar="look" size="md" :thinking="busy || creating" />
-					<div class="min-w-0 flex-1">
-						<h2 class="truncate text-lg font-semibold text-ink-gray-9">{{ title }}</h2>
-						<div class="text-p-sm text-ink-gray-7" data-step-name>{{ stepName }}</div>
-					</div>
-					<Button variant="ghost" icon="x" aria-label="Close" @click="onDialog(false)" />
-				</div>
-				<div class="flex gap-1" role="progressbar" :aria-valuenow="shownStep" aria-valuemin="1" :aria-valuemax="shownNames.length" data-bars>
-					<span
-						v-for="(n, i) in shownNames"
-						:key="n"
-						:title="n"
-						class="h-[3px] flex-1 rounded-full"
-						:class="i + 1 <= shownStep ? 'bg-surface-gray-7' : 'bg-surface-gray-3'"
-						:data-bar="i + 1 <= shownStep ? 'on' : 'off'"
-					/>
-				</div>
-			</div>
-			<div class="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-1" data-body>
-			<Transition name="cv-fade" mode="out-in">
-				<div
-					v-if="phase === 'building'"
-					key="build"
-					class="flex min-h-[420px] flex-col items-center justify-center gap-4"
-					data-building
-				>
-					<AgentAvatar :avatar="look" size="xl" thinking class="cv-grow" />
-					<div class="text-lg font-semibold text-ink-gray-9">{{ title }}</div>
-					<div class="flex items-center gap-2 text-p-base text-ink-gray-7">
-						<LoadingIndicator class="size-4" /> {{ addTo ? `Adding to ${addTo.agent_name}` : "Making your agent" }}
-					</div>
-				</div>
-				<div
-					v-else
-					key="steps"
-					class="flex min-h-[320px] flex-col gap-4 transition-opacity duration-150"
-					:class="creating ? 'pointer-events-none opacity-50' : ''"
-				>
-					<StepSkeleton v-if="!setup && !error" :text="editAgent ? 'Getting ready...' : undefined" />
-					<div
-						v-else-if="!setup"
-						class="flex flex-col items-start gap-3 rounded-xl bg-surface-gray-2 p-4"
-						data-load-failed
-					>
-						<span class="text-p-base text-ink-gray-9">The setup did not load.</span>
-						<Button data-retry label="Retry" :loading="starting" @click="retryOpen" />
-					</div>
-					<template v-else-if="setup">
-						<div
-							v-if="unfinished"
-							class="flex flex-wrap items-center gap-2 rounded-xl bg-surface-gray-2 px-4 py-3"
-							data-unfinished
-						>
-							<span class="min-w-40 flex-1 text-p-base text-ink-gray-9">
-								You have an unfinished setup from {{ unfinishedAt }}.
-							</span>
-							<Button data-continue label="Continue" variant="solid" @click="unfinished = false" />
-							<Button
-								data-start-over
-								label="Start over"
-								:loading="starting"
-								:disabled="busy"
-								@click="startOver"
-							/>
-						</div>
-						<p v-if="resumeLine && cur === resumeStep" class="text-p-sm text-ink-gray-7" data-resume>
-							{{ resumeLine }}
-						</p>
-						<div
-							v-if="stepFailed"
-							class="flex flex-col items-start gap-3 rounded-xl bg-surface-gray-2 p-4"
-							data-load-failed
-						>
-							<span class="text-p-base text-ink-gray-9">This step did not load.</span>
-							<Button data-retry label="Retry" :loading="busy" @click="retryStep" />
-						</div>
-						<div v-else class="cv-in" :key="cur">
-						<StepReadYou v-if="cur === 1" :setup="setup" :busy="busy" @read="act(api.readYou)" />
-						<StepDay
-							v-else-if="cur === 2"
-							ref="stepRef"
-							:setup="setup"
-							:busy="busy"
-							:updating="updating"
-							@save="onParts"
-							@typed="(t) => (dayTyped = t)"
-						/>
-						<StepFlows v-else-if="cur === 3" :setup="setup" :busy="busy" @change="onFlow" />
-						<StepMatch
-							v-else-if="cur === 4"
-							ref="stepRef"
-							:setup="setup"
-							:offers="offers"
-							:questions="questions"
-							:busy="busy"
-							:at-cap="atCap"
-							:limit="limits.max_per_owner"
-							:chosen="!!(picked || addTo || setup.template)"
-							@choose="onChoose"
-							@choose-agent="onChooseAgent"
-							@browse="browseTemplates"
-							@save="onMatchSave"
-						/>
-						<StepQuestions
-							v-else-if="cur === 5"
-							ref="stepRef"
-							:setup="setup"
-							:busy="busy"
-							@save="onAnswer"
-							@look="(v) => (draftLook = v)"
-							@invalid="(m) => (error = m)"
-						/>
-						<StepCheck
-							v-else
-							:setup="setup"
-							:busy="busy"
-							:connecting="connecting"
-							:add-to="addTo"
-							:edit="editing ? setup.edit : null"
-							:stacks="stackTitles"
-							@connect="onConnect"
-							@goto="(s) => (cur = s)"
-							@plan="onPlan"
-						/>
-						</div>
-					</template>
-					<p v-if="hintShown" class="mt-auto text-p-sm text-ink-gray-7" data-hint>{{ nextHint }}</p>
-					<ErrorMessage :message="error" />
-				</div>
-			</Transition>
-			</div>
 			<div
-				class="flex shrink-0 items-center gap-2 border-t border-outline-gray-1 px-6 py-4"
-				data-foot
+				class="flex min-h-[min(552px,calc(100vh-64px))] max-h-[min(720px,calc(100vh-64px))] flex-col"
+				data-shell
 			>
-				<span class="flex items-center gap-1.5 text-p-sm text-ink-gray-7" data-saved>
-					<FeatherIcon v-if="showSaved" name="check" class="size-3.5 shrink-0 text-ink-green-3" />
-					<template v-if="phase === 'building'">
-						{{
-							addTo
-								? "You can close this. The new work will still be added."
-								: "You can close this. Your agent will still be made."
-						}}
+				<div class="flex shrink-0 flex-col gap-3 px-6 pb-4 pt-5" data-head>
+					<div class="flex items-center gap-3">
+						<AgentAvatar :avatar="look" size="md" :thinking="busy || creating" />
+						<div class="min-w-0 flex-1">
+							<h2 class="truncate text-lg font-semibold text-ink-gray-9">
+								{{ title }}
+							</h2>
+							<div class="text-p-sm text-ink-gray-7" data-step-name>
+								{{ stepName }}
+							</div>
+						</div>
+						<Button
+							variant="ghost"
+							icon="x"
+							aria-label="Close"
+							@click="onDialog(false)"
+						/>
+					</div>
+					<div
+						class="flex gap-1"
+						role="progressbar"
+						:aria-valuenow="shownStep"
+						aria-valuemin="1"
+						:aria-valuemax="shownNames.length"
+						data-bars
+					>
+						<span
+							v-for="(n, i) in shownNames"
+							:key="n"
+							:title="n"
+							class="h-[3px] flex-1 rounded-full"
+							:class="i + 1 <= shownStep ? 'bg-surface-gray-7' : 'bg-surface-gray-3'"
+							:data-bar="i + 1 <= shownStep ? 'on' : 'off'"
+						/>
+					</div>
+				</div>
+				<div class="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-1" data-body>
+					<Transition name="cv-fade" mode="out-in">
+						<div
+							v-if="phase === 'building'"
+							key="build"
+							class="flex min-h-[420px] flex-col items-center justify-center gap-4"
+							data-building
+						>
+							<AgentAvatar :avatar="look" size="xl" thinking class="cv-grow" />
+							<div class="text-lg font-semibold text-ink-gray-9">{{ title }}</div>
+							<div class="flex items-center gap-2 text-p-base text-ink-gray-7">
+								<LoadingIndicator class="size-4" />
+								{{ addTo ? `Adding to ${addTo.agent_name}` : "Making your agent" }}
+							</div>
+						</div>
+						<div
+							v-else
+							key="steps"
+							class="flex min-h-[320px] flex-col gap-4 transition-opacity duration-150"
+							:class="creating ? 'pointer-events-none opacity-50' : ''"
+						>
+							<StepSkeleton
+								v-if="!setup && !error"
+								:text="editAgent ? 'Getting ready...' : undefined"
+							/>
+							<div
+								v-else-if="!setup"
+								class="flex flex-col items-start gap-3 rounded-xl bg-surface-gray-2 p-4"
+								data-load-failed
+							>
+								<span class="text-p-base text-ink-gray-9"
+									>The setup did not load.</span
+								>
+								<Button
+									data-retry
+									label="Retry"
+									:loading="starting"
+									@click="retryOpen"
+								/>
+							</div>
+							<template v-else-if="setup">
+								<div
+									v-if="unfinished"
+									class="flex flex-wrap items-center gap-2 rounded-xl bg-surface-gray-2 px-4 py-3"
+									data-unfinished
+								>
+									<span class="min-w-40 flex-1 text-p-base text-ink-gray-9">
+										You have an unfinished setup from {{ unfinishedAt }}.
+									</span>
+									<Button
+										data-continue
+										label="Continue"
+										variant="solid"
+										@click="unfinished = false"
+									/>
+									<Button
+										data-start-over
+										label="Start over"
+										:loading="starting"
+										:disabled="busy"
+										@click="startOver"
+									/>
+								</div>
+								<p
+									v-if="resumeLine && cur === resumeStep"
+									class="text-p-sm text-ink-gray-7"
+									data-resume
+								>
+									{{ resumeLine }}
+								</p>
+								<div
+									v-if="stepFailed"
+									class="flex flex-col items-start gap-3 rounded-xl bg-surface-gray-2 p-4"
+									data-load-failed
+								>
+									<span class="text-p-base text-ink-gray-9"
+										>This step did not load.</span
+									>
+									<Button
+										data-retry
+										label="Retry"
+										:loading="busy"
+										@click="retryStep"
+									/>
+								</div>
+								<div v-else class="cv-in" :key="cur">
+									<StepReadYou
+										v-if="cur === 1"
+										:setup="setup"
+										:busy="busy"
+										@read="act(api.readYou)"
+									/>
+									<StepDay
+										v-else-if="cur === 2"
+										ref="stepRef"
+										:setup="setup"
+										:busy="busy"
+										:updating="updating"
+										@save="onParts"
+										@typed="(t) => (dayTyped = t)"
+									/>
+									<StepFlows
+										v-else-if="cur === 3"
+										:setup="setup"
+										:busy="busy"
+										@change="onFlow"
+									/>
+									<StepMatch
+										v-else-if="cur === 4"
+										ref="stepRef"
+										:setup="setup"
+										:offers="offers"
+										:questions="questions"
+										:busy="busy"
+										:at-cap="atCap"
+										:limit="limits.max_per_owner"
+										:chosen="!!(picked || addTo || setup.template)"
+										@choose="onChoose"
+										@choose-agent="onChooseAgent"
+										@browse="browseTemplates"
+										@save="onMatchSave"
+									/>
+									<StepQuestions
+										v-else-if="cur === 5"
+										ref="stepRef"
+										:setup="setup"
+										:busy="busy"
+										@save="onAnswer"
+										@look="(v) => (draftLook = v)"
+										@invalid="(m) => (error = m)"
+									/>
+									<StepCheck
+										v-else
+										:setup="setup"
+										:busy="busy"
+										:connecting="connecting"
+										:add-to="addTo"
+										:edit="editing ? setup.edit : null"
+										:stacks="stackTitles"
+										@connect="onConnect"
+										@goto="(s) => (cur = s)"
+										@plan="onPlan"
+									/>
+								</div>
+							</template>
+							<p
+								v-if="hintShown"
+								class="mt-auto text-p-sm text-ink-gray-7"
+								data-hint
+							>
+								{{ nextHint }}
+							</p>
+							<ErrorMessage :message="error" />
+						</div>
+					</Transition>
+				</div>
+				<div
+					class="flex shrink-0 items-center gap-2 border-t border-outline-gray-1 px-6 py-4"
+					data-foot
+				>
+					<span class="flex items-center gap-1.5 text-p-sm text-ink-gray-7" data-saved>
+						<FeatherIcon
+							v-if="showSaved"
+							name="check"
+							class="size-3.5 shrink-0 text-ink-green-3"
+						/>
+						<template v-if="phase === 'building'">
+							{{
+								addTo
+									? "You can close this. The new work will still be added."
+									: "You can close this. Your agent will still be made."
+							}}
+						</template>
+						<template v-else-if="failed">Your agent was not made.</template>
+						<template v-else-if="showSaved">
+							<span class="hidden sm:inline"
+								>Saved. You can close and come back.</span
+							>
+							<span class="sm:hidden">Saved</span>
+						</template>
+					</span>
+					<span class="flex-1" />
+					<template v-if="phase !== 'building'">
+						<Button
+							v-if="cur > (editing ? 5 : 1)"
+							label="Back"
+							:disabled="creating"
+							@click="back"
+						/>
+						<Button
+							v-if="cur < 6"
+							ref="nextBtn"
+							variant="solid"
+							label="Next"
+							:loading="busy"
+							:disabled="!setup || !!nextHint || busy || updating || stepFailed"
+							@click="next"
+						/>
+						<Button
+							v-else
+							variant="solid"
+							:label="
+								editing
+									? creating
+										? 'Saving'
+										: 'Save'
+									: failed
+									? 'Try again'
+									: creating
+									? 'Creating'
+									: addTo
+									? `Add to ${addTo.agent_name}`
+									: 'Create agent'
+							"
+							:loading="creating"
+							:disabled="!canCreate"
+							@click="create"
+						/>
 					</template>
-					<template v-else-if="failed">Your agent was not made.</template>
-					<template v-else-if="showSaved">
-						<span class="hidden sm:inline">Saved. You can close and come back.</span>
-						<span class="sm:hidden">Saved</span>
-					</template>
-				</span>
-				<span class="flex-1" />
-				<template v-if="phase !== 'building'">
-					<Button v-if="cur > (editing ? 5 : 1)" label="Back" :disabled="creating" @click="back" />
-					<Button
-						v-if="cur < 6"
-						ref="nextBtn"
-						variant="solid"
-						label="Next"
-						:loading="busy"
-						:disabled="!setup || !!nextHint || busy || updating || stepFailed"
-						@click="next"
-					/>
-					<Button
-						v-else
-						variant="solid"
-						:label="editing ? (creating ? 'Saving' : 'Save') : failed ? 'Try again' : creating ? 'Creating' : addTo ? `Add to ${addTo.agent_name}` : 'Create agent'"
-						:loading="creating"
-						:disabled="!canCreate"
-						@click="create"
-					/>
-				</template>
-			</div>
+				</div>
 			</div>
 		</template>
 	</Dialog>
@@ -299,7 +391,13 @@ const blockers = computed(() => {
 	const g = setup.value && setup.value.gate;
 	return g && "passed" in g ? (g.hard || []).filter((r) => r.ok !== true) : null;
 });
-const canCreate = computed(() => !!setup.value && (editing.value || blockers.value !== null) && (editing.value || !blockers.value.length) && !busy.value);
+const canCreate = computed(
+	() =>
+		!!setup.value &&
+		(editing.value || blockers.value !== null) &&
+		(editing.value || !blockers.value.length) &&
+		!busy.value
+);
 // When the resumed setup was saved, as it was on open (a re-read of the profile saves it again).
 const resumedAt = ref("");
 const resumeLine = computed(() => {
@@ -314,28 +412,38 @@ const unfinishedAt = computed(() =>
 // An open setup with any saved answer that was started more than a minute ago. The start time
 // (not the last save) decides: opening the wizard saves the row again (a re-read of her work), which
 // would make an old setup look new.
-const isUnfinished = (s) => hasSavedAnswer(s) && savedAgoMs(s.created || s.modified) > UNFINISHED_AFTER_MS;
+const isUnfinished = (s) =>
+	hasSavedAnswer(s) && savedAgoMs(s.created || s.modified) > UNFINISHED_AFTER_MS;
 
 // Why Next is closed, in one plain line ("" when it is open). Each step has its minimum.
 // What the agent will know: the stacks of the template she picked plus the ones the server picks from her work
 const stackTitles = computed(() => {
-	const t = (offers.value && offers.value.templates || []).find((x) => x.template === (setup.value && setup.value.template));
+	const t = ((offers.value && offers.value.templates) || []).find(
+		(x) => x.template === (setup.value && setup.value.template)
+	);
 	const list = [...((t && t.stacks) || []), ...((setup.value && setup.value.stacks) || [])];
-	const titles = list.map((x) => (typeof x === "string" ? x : x.title || x.name)).filter(Boolean);
+	const titles = list
+		.map((x) => (typeof x === "string" ? x : x.title || x.name))
+		.filter(Boolean);
 	return [...new Set(titles)];
 });
 const showSaved = computed(() => phase.value === "steps" && !failed.value && !editing.value);
 // the hint lives in the body; Your workflows already says it in red next to the missing approver
 const hintShown = computed(
-	() => phase.value === "steps" && !!nextHint.value && !(cur.value === 3 && nextHint.value === missingApproverHint(setup.value.parts))
+	() =>
+		phase.value === "steps" &&
+		!!nextHint.value &&
+		!(cur.value === 3 && nextHint.value === missingApproverHint(setup.value.parts))
 );
 const nextHint = computed(() => {
 	if (!setup.value || editing.value || phase.value !== "steps") return "";
 	const parts = setup.value.parts || [];
 	if (cur.value === 2 && !dayTyped.value.trim()) return "Write a line about your day to go on.";
-	if (cur.value === 3 && !parts.some((p) => p.included)) return "Tick at least one part of your work to go on.";
+	if (cur.value === 3 && !parts.some((p) => p.included))
+		return "Tick at least one part of your work to go on.";
 	if (cur.value === 3) return missingApproverHint(parts);
-	if (cur.value === 4 && !(picked.value || addTo.value || setup.value.template)) return "Pick where to start to go on.";
+	if (cur.value === 4 && !(picked.value || addTo.value || setup.value.template))
+		return "Pick where to start to go on.";
 	return "";
 });
 
@@ -414,7 +522,10 @@ async function startFromTemplate(t) {
 	if (!(await loadOffers())) return;
 	const list = offers.value.templates || [];
 	if (!list.some((x) => x.template === t.id))
-		offers.value = { ...offers.value, templates: [{ template: t.id, title: t.name }, ...list] };
+		offers.value = {
+			...offers.value,
+			templates: [{ template: t.id, title: t.name }, ...list],
+		};
 	await onChoose(t.id);
 	cur.value = 4;
 }
@@ -455,12 +566,12 @@ async function enter(step) {
 	if (step === 1 && (readFresh || scanIsStale(p.looked_up_at))) {
 		readFresh = false;
 		ok = await act(api.readYou);
-	} else if (step === 2 && !(setup.value.parts || []).length) ok = await act(api.proposeParts, setup.value.day_text || "");
+	} else if (step === 2 && !(setup.value.parts || []).length)
+		ok = await act(api.proposeParts, setup.value.day_text || "");
 	else if (step === 4) {
 		ok = await loadOffers();
 		if (ok && (await skipStartFrom())) return;
-	}
-	else if (step === 6 && !editing.value) await act(api.runGate);
+	} else if (step === 6 && !editing.value) await act(api.runGate);
 	stepFailed.value = !ok;
 }
 const retryStep = () => enter(cur.value);
@@ -500,7 +611,13 @@ function syncStep(s) {
 async function back() {
 	// adding to an agent has no step 5: the agent keeps its own name, look and rules
 	// Start from was skipped (nothing fits her work): Back from step 5 goes to step 3
-	if (cur.value === 5 && !editing.value && !addTo.value && !setup.value.template && !atCap.value) {
+	if (
+		cur.value === 5 &&
+		!editing.value &&
+		!addTo.value &&
+		!setup.value.template &&
+		!atCap.value
+	) {
 		if (!offers.value) await loadOffers();
 		if (offers.value && startFromEmpty()) {
 			cur.value = 3;
@@ -547,7 +664,8 @@ const DAY_SAVE_MS = 800;
 const DAY_LIST_MS = 1000;
 const DAY_LIST_MIN_WORDS = 3;
 const wordCount = (t) => t.trim().split(/\s+/).filter(Boolean).length;
-const dayChanged = (t) => !(t.trim() === (setup.value.day_text || "").trim() || t.trim() === daySaved);
+const dayChanged = (t) =>
+	!(t.trim() === (setup.value.day_text || "").trim() || t.trim() === daySaved);
 watch(dayTyped, (t) => {
 	clearTimeout(dayTimer);
 	dayPending = null;
@@ -555,16 +673,19 @@ watch(dayTyped, (t) => {
 	const name = setup.value.name;
 	const listing = wordCount(t) >= DAY_LIST_MIN_WORDS;
 	dayPending = listing ? t : null;
-	dayTimer = setTimeout(async () => {
-		if (!setup.value || setup.value.name !== name || phase.value !== "steps") return;
-		if (listing) return autoPropose(t);
-		try {
-			await serial(() => api.saveDay(name, t));
-			daySaved = t.trim();
-		} catch {
-			// the text stays on the step; Next and Close try again
-		}
-	}, listing ? DAY_LIST_MS : DAY_SAVE_MS);
+	dayTimer = setTimeout(
+		async () => {
+			if (!setup.value || setup.value.name !== name || phase.value !== "steps") return;
+			if (listing) return autoPropose(t);
+			try {
+				await serial(() => api.saveDay(name, t));
+				daySaved = t.trim();
+			} catch {
+				// the text stays on the step; Next and Close try again
+			}
+		},
+		listing ? DAY_LIST_MS : DAY_SAVE_MS
+	);
 });
 onBeforeUnmount(() => clearTimeout(dayTimer));
 
@@ -572,7 +693,8 @@ async function onDialog(v) {
 	if (!v && editing.value) return emit("update:modelValue", false);
 	if (!v) {
 		await saveDay();
-		if (setup.value && phase.value === "steps") await serial(() => api.setStep(setup.value.name, cur.value)).catch(() => {});
+		if (setup.value && phase.value === "steps")
+			await serial(() => api.setStep(setup.value.name, cur.value)).catch(() => {});
 	}
 	emit("update:modelValue", v);
 }
@@ -585,7 +707,8 @@ const startFromEmpty = () => {
 	return !(o.agents || []).length && !(o.templates || []).length;
 };
 async function skipStartFrom() {
-	if (!startFromEmpty() || atCap.value || editing.value || setup.value.template || addTo.value) return false;
+	if (!startFromEmpty() || atCap.value || editing.value || setup.value.template || addTo.value)
+		return false;
 	if (!(await onChoose(""))) return false;
 	cur.value = 5;
 	return true;
@@ -597,7 +720,8 @@ async function loadOffers() {
 			const res = await api.match(setup.value.name);
 			offers.value = res.offers || { agents: [], templates: [] };
 		}
-		if (setup.value.template) questions.value = (await api.templateQuestions(setup.value.name)) || [];
+		if (setup.value.template)
+			questions.value = (await api.templateQuestions(setup.value.name)) || [];
 		return true;
 	} catch (e) {
 		fail(e);
@@ -658,7 +782,8 @@ async function settleDay() {
 }
 
 async function onParts(list) {
-	if (!list.some((p) => p.included)) return (error.value = "Tick at least one part of your work.");
+	if (!list.some((p) => p.included))
+		return (error.value = "Tick at least one part of your work.");
 	if (await act(api.setParts, list)) {
 		offers.value = null;
 		cur.value = 3;
@@ -699,7 +824,8 @@ async function onChoose(template) {
 	return true;
 }
 async function onMatchSave(answers) {
-	if (!Object.keys(answers).length || (await act(api.answer, answers))) cur.value = addTo.value ? 6 : 5;
+	if (!Object.keys(answers).length || (await act(api.answer, answers)))
+		cur.value = addTo.value ? 6 : 5;
 }
 async function onAnswer(answers) {
 	if (await act(api.answer, answers)) cur.value = 6;

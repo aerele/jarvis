@@ -6,8 +6,18 @@
 			class="flex items-center gap-2 rounded-lg border px-2.5 py-1.5"
 		>
 			<span class="text-p-sm text-ink-gray-8">Is this answer right?</span>
-			<Button data-mark-wrong label="Wrong" :loading="busy === 'wrong'" @click="mark('wrong')" />
-			<Button data-mark-right label="Right" :loading="busy === 'right'" @click="mark('right')" />
+			<Button
+				data-mark-wrong
+				label="Wrong"
+				:loading="busy === 'wrong'"
+				@click="mark('wrong')"
+			/>
+			<Button
+				data-mark-right
+				label="Right"
+				:loading="busy === 'right'"
+				@click="mark('right')"
+			/>
 		</div>
 		<button
 			v-else
@@ -53,9 +63,12 @@ const trying = computed(() => isTrying(props.agent));
 const mode = computed(() => {
 	// Once live, the answers that were marked while trying keep their pill (read only, no new boxes).
 	if (!trying.value) {
-		return props.agent?.is_owner && props.question.trim() ? found.value?.test?.verdict || "" : "";
+		return props.agent?.is_owner && props.question.trim()
+			? found.value?.test?.verdict || ""
+			: "";
 	}
-	if (!isTrying(props.agent) || practicePending(props.agent) || !props.question.trim()) return "";
+	if (!isTrying(props.agent) || practicePending(props.agent) || !props.question.trim())
+		return "";
 	const t = found.value?.test;
 	if (t) return t.verdict || "ask";
 	return props.last && testsOf(props.agent).length < MAX_TESTS ? "ask" : "";

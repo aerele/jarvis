@@ -15,7 +15,10 @@
 			<div v-if="loading" class="text-sm text-ink-gray-7">Loading…</div>
 			<div v-else-if="error" class="flex flex-col items-start gap-3">
 				<ErrorMessage :message="error" />
-				<Button label="Back to templates" @click="router.push({ name: 'AgentsTemplates' })" />
+				<Button
+					label="Back to templates"
+					@click="router.push({ name: 'AgentsTemplates' })"
+				/>
 			</div>
 			<div v-else-if="view" class="mx-auto flex max-w-5xl flex-col gap-8 lg:flex-row">
 				<div class="flex min-w-0 flex-1 flex-col gap-6" data-main>
@@ -30,14 +33,22 @@
 							</div>
 						</div>
 					</div>
-					<p v-if="view.summary" class="text-p-base text-ink-gray-8">{{ view.summary }}</p>
+					<p v-if="view.summary" class="text-p-base text-ink-gray-8">
+						{{ view.summary }}
+					</p>
 
-					<section v-if="routines.length" data-part="routines" class="flex flex-col gap-2">
+					<section
+						v-if="routines.length"
+						data-part="routines"
+						class="flex flex-col gap-2"
+					>
 						<h2 class="text-base font-semibold text-ink-gray-9">Routines it brings</h2>
 						<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
 							<div v-for="r in routines" :key="r.key" data-routine class="px-4 py-3">
 								<div class="text-base text-ink-gray-9">{{ r.title }}</div>
-								<div class="text-p-sm text-ink-gray-7">{{ templateRoutineWhen(r) }}</div>
+								<div class="text-p-sm text-ink-gray-7">
+									{{ templateRoutineWhen(r) }}
+								</div>
 							</div>
 						</div>
 						<p class="text-p-sm text-ink-gray-7">
@@ -45,10 +56,19 @@
 						</p>
 					</section>
 
-					<section v-if="questions.length" data-part="questions" class="flex flex-col gap-2">
+					<section
+						v-if="questions.length"
+						data-part="questions"
+						class="flex flex-col gap-2"
+					>
 						<h2 class="text-base font-semibold text-ink-gray-9">What it asks you</h2>
 						<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
-							<div v-for="q in questions" :key="q.key" data-question class="px-4 py-3">
+							<div
+								v-for="q in questions"
+								:key="q.key"
+								data-question
+								class="px-4 py-3"
+							>
 								<div class="text-base text-ink-gray-9">{{ q.text }}</div>
 								<div v-if="hasDefault(q)" class="text-p-sm text-ink-gray-7">
 									Default {{ shownDefault(q.default) }}.
@@ -60,7 +80,9 @@
 					<section v-if="stacks.length" data-part="stacks" class="flex flex-col gap-2">
 						<h2 class="text-base font-semibold text-ink-gray-9">Stacks it adds</h2>
 						<ul class="list-disc pl-5 text-p-base text-ink-gray-8">
-							<li v-for="s in stacks" :key="s.id" data-stack>{{ stackName(s.id) }}</li>
+							<li v-for="s in stacks" :key="s.id" data-stack>
+								{{ stackName(s.id) }}
+							</li>
 						</ul>
 					</section>
 
@@ -76,8 +98,8 @@
 					<div class="flex flex-col gap-4 rounded-xl border border-outline-gray-1 p-4">
 						<Button variant="solid" label="Use template" data-use @click="use" />
 						<p class="text-p-sm text-ink-gray-7">
-							Opens New agent with this template picked. You answer its questions, try
-							it, then switch it on.
+							Opens New agent with this template picked. You answer its questions,
+							try it, then switch it on.
 						</p>
 						<dl class="flex flex-col gap-1 text-p-sm text-ink-gray-7">
 							<div class="flex justify-between gap-2">
@@ -89,7 +111,12 @@
 								<dd class="text-ink-gray-9">v{{ view.version }}</dd>
 							</div>
 						</dl>
-						<Button variant="ghost" label="Copy link" iconLeft="link" @click="copyLink" />
+						<Button
+							variant="ghost"
+							label="Copy link"
+							iconLeft="link"
+							@click="copyLink"
+						/>
 					</div>
 				</aside>
 			</div>
@@ -138,7 +165,9 @@ const avatar = computed(() => ({
 	shape: agent.value.avatar_shape || "circle",
 	color: agent.value.avatar_color || DEFAULT_AVATAR_COLOR,
 }));
-const madeBy = computed(() => (view.value?.origin === "Aerele" ? "Jarvis team" : view.value?.by || ""));
+const madeBy = computed(() =>
+	view.value?.origin === "Aerele" ? "Jarvis team" : view.value?.by || ""
+);
 // A number default reads in Indian grouping, like draftFormat.money ("5,00,000").
 const shownDefault = (v) =>
 	v !== "" && v !== null && !Number.isNaN(Number(v)) && typeof v !== "boolean"

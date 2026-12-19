@@ -7,7 +7,7 @@ vi.mock("@/api/agentsFramework", () => api);
 vi.mock("@/stores/shell", () => ({ useShellStore: () => shell }));
 vi.mock(
 	"frappe-ui",
-	async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs,
+	async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs
 );
 
 import PendingCardConnect from "./PendingCardConnect.vue";

@@ -79,7 +79,9 @@ describe("ReplyError buttons", () => {
 			admin: true,
 		});
 		for (const b of w.findAll("button")) {
-			expect(b.text().replace("Retrying…", "").trim().split(/\s+/).length).toBeLessThanOrEqual(2);
+			expect(
+				b.text().replace("Retrying…", "").trim().split(/\s+/).length
+			).toBeLessThanOrEqual(2);
 		}
 	});
 	// Break: Try again fires while a retry is already running.
@@ -102,7 +104,9 @@ describe("ReplyError keeps failing", () => {
 	it("after 3 failed tries the title changes and Report issue appears", async () => {
 		const w = draw({ canRetry: true, canReport: true, failStreak: 3 });
 		expect(w.get("[data-re-title]").text()).toBe("This keeps failing");
-		expect(w.get("[data-re-hint]").text()).toBe("It failed 3 times. Tell us and we'll look into it.");
+		expect(w.get("[data-re-hint]").text()).toBe(
+			"It failed 3 times. Tell us and we'll look into it."
+		);
 		await btn(w, "report").trigger("click");
 		expect(w.emitted("report")).toHaveLength(1);
 	});

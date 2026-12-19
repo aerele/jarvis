@@ -48,7 +48,11 @@ def candidate_doctypes(user: str, template_doctypes: list[str]) -> list[str]:
 	from_roles = [dt for role, dts in ROLE_DOCTYPES.items() if role in roles for dt in dts]
 	seen: list[str] = []
 	for dt in [*template_doctypes, *from_roles, *ACCOUNTS_DEFAULTS]:
-		if dt not in seen and frappe.db.exists("DocType", dt) and frappe.has_permission(dt, "read", user=user):
+		if (
+			dt not in seen
+			and frappe.db.exists("DocType", dt)
+			and frappe.has_permission(dt, "read", user=user)
+		):
 			seen.append(dt)
 	return seen
 
@@ -286,7 +290,9 @@ def _department_approvers(department: str) -> list[str]:
 def build_profile(user: str, doctypes: list[str]) -> str:
 	"""Run both lookups as ``user`` and keep one Jarvis Work Profile row per person."""
 	if frappe.session.user != user:
-		frappe.throw(_("A work profile can only be built by the person it describes."), frappe.PermissionError)
+		frappe.throw(
+			_("A work profile can only be built by the person it describes."), frappe.PermissionError
+		)
 	acts = activity(user, doctypes)
 	people = org(user, doctypes)
 	values = {

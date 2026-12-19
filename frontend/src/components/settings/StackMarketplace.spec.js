@@ -9,7 +9,10 @@ const api = vi.hoisted(() => ({
 	removeAgentStack: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
-vi.mock("frappe-ui", async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs);
+vi.mock(
+	"frappe-ui",
+	async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs
+);
 vi.mock("@/components/JvSpinner.vue", () => ({ default: { template: `<span />` } }));
 
 import StackMarketplace from "./StackMarketplace.vue";
@@ -44,7 +47,12 @@ beforeEach(() => {
 	Object.values(api).forEach((f) => f.mockReset());
 	api.listAgents.mockResolvedValue(AGENTS);
 	api.listStacks.mockResolvedValue([stack("aerele.sales"), stack("aerele.stock")]);
-	api.getStack.mockResolvedValue({ skills: [], playbooks: [], principles: "", needs: { apps: [] } });
+	api.getStack.mockResolvedValue({
+		skills: [],
+		playbooks: [],
+		principles: "",
+		needs: { apps: [] },
+	});
 });
 
 describe("StackMarketplace", () => {

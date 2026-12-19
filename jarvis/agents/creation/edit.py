@@ -62,7 +62,9 @@ def start(agent: str) -> str:
 	own_agent(agent)
 	user = frappe.session.user
 	for row in frappe.get_all(  # system context: her own open setups, owner filtered
-		engine.SETUP, filters={"owner_user": user, "status": ("in", engine.OPEN)}, fields=["name", "answers_json"]
+		engine.SETUP,
+		filters={"owner_user": user, "status": ("in", engine.OPEN)},
+		fields=["name", "answers_json"],
 	):
 		if engine._json(row.answers_json).get("edit_agent") == agent:
 			frappe.db.set_value(engine.SETUP, row.name, "status", "abandoned")
@@ -97,7 +99,8 @@ def _face_changed(identity: dict, row) -> bool:
 	"""True only when the setup holds a shape or colour that differs from the stored one. A blank
 	value means "not chosen", so an agent stored without a colour keeps it that way."""
 	return any(
-		identity.get(key) and identity[key] != (row.get(key) or "") for key in ("avatar_shape", "avatar_color")
+		identity.get(key) and identity[key] != (row.get(key) or "")
+		for key in ("avatar_shape", "avatar_color")
 	)
 
 
@@ -107,7 +110,9 @@ def preview(doc) -> dict | None:
 	agent = answers.get("edit_agent")
 	if not agent or frappe.db.get_value(AGENT, agent, "owner") != doc.owner_user:
 		return None
-	row = frappe.db.get_value(AGENT, agent, ["agent_name", "avatar_shape", "avatar_color", "instructions"], as_dict=True)
+	row = frappe.db.get_value(
+		AGENT, agent, ["agent_name", "avatar_shape", "avatar_color", "instructions"], as_dict=True
+	)
 	if not row:
 		return None
 	identity = engine._json(doc.identity_json)
@@ -161,5 +166,7 @@ def apply(name: str) -> dict:
 		agent.avatar_color = color
 		agent.instructions = instructions
 		agent.save()
-	frappe.db.set_value(engine.SETUP, name, "status", "abandoned")  # closed; it made no agent and no practice reads it
+	frappe.db.set_value(
+		engine.SETUP, name, "status", "abandoned"
+	)  # closed; it made no agent and no practice reads it
 	return {"saved": True, "agent": agent_name, "agent_name": new_name}

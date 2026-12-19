@@ -24,12 +24,15 @@ vi.mock("frappe-ui", async () => {
 	};
 });
 vi.mock("@/components/LayoutHeader.vue", () => ({
-	default: { template: "<header><slot name='left-header' /><slot name='right-header' /></header>" },
+	default: {
+		template: "<header><slot name='left-header' /><slot name='right-header' /></header>",
+	},
 }));
 vi.mock("./components/AgentSetupDialog.vue", () => ({
 	default: {
 		props: ["modelValue", "template"],
-		template: "<div class='setup' :data-id='template && template.id' :data-name='template && template.name' />",
+		template:
+			"<div class='setup' :data-id='template && template.id' :data-name='template && template.name' />",
 	},
 }));
 vi.mock("./components/TemplateShareDialog.vue", () => ({ default: { template: "<i />" } }));
@@ -48,7 +51,14 @@ const card = (extra) => ({
 	counts: { routines: 4, stacks: 1, questions: 1, skills: 0 },
 	...extra,
 });
-const ready = card({ name: "TPL-2", template_id: "aerele.stock", template_name: "Stock watch", origin: "Aerele", mine: false, by: "Aerele Admin" });
+const ready = card({
+	name: "TPL-2",
+	template_id: "aerele.stock",
+	template_name: "Stock watch",
+	origin: "Aerele",
+	mine: false,
+	by: "Aerele Admin",
+});
 const mountIt = async () => {
 	const w = mount(AgentsTemplates);
 	await flushPromises();
@@ -74,7 +84,10 @@ describe("AgentsTemplates", () => {
 	it("a click on the card opens its detail page", async () => {
 		const w = await mountIt();
 		await w.find("[data-template-card='TPL-1']").trigger("click");
-		expect(router.push).toHaveBeenCalledWith({ name: "AgentsTemplateDetail", params: { id: "TPL-1" } });
+		expect(router.push).toHaveBeenCalledWith({
+			name: "AgentsTemplateDetail",
+			params: { id: "TPL-1" },
+		});
 	});
 
 	it("says Ready-made, never Aerele, and gives only your own cards a menu", async () => {
@@ -111,10 +124,15 @@ describe("AgentsTemplates", () => {
 		await w.find("[data-tab='mine']").trigger("click");
 		expect(w.find("[data-empty]").text()).toContain("No templates of yours yet");
 		expect(w.find("[data-empty]").text()).toContain("ask it to save itself as a template");
-		api.listTemplates.mockResolvedValue([ready, card({ mine: false, by: "Sowmya R", name: "TPL-4" })]);
+		api.listTemplates.mockResolvedValue([
+			ready,
+			card({ mine: false, by: "Sowmya R", name: "TPL-4" }),
+		]);
 		const w2 = await mountIt();
 		await w2.find("[data-tab='mine']").trigger("click");
-		expect(w2.findAll("[data-template-card]").map((c) => c.attributes("data-template-card"))).toEqual(["TPL-4"]);
+		expect(
+			w2.findAll("[data-template-card]").map((c) => c.attributes("data-template-card"))
+		).toEqual(["TPL-4"]);
 	});
 
 	it("shows the empty and no-match states", async () => {
