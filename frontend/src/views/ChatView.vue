@@ -478,7 +478,7 @@
 							</svg>
 							<div class="jv-toolfail-main">
 								<div class="jv-toolfail-title">
-									{{ toolCallLabel(m) }} didn't run
+									{{ toolFailTitle(m) }}
 								</div>
 								<div class="jv-toolfail-msg">
 									{{ orphanToolFailures[m.name].message }}
@@ -596,6 +596,11 @@
 								     version, restored). -->
 								<ReportScope :tools="reportToolsByTurn[m.name] || []" />
 								<ExportCard v-if="exportSummary(m)" :summary="exportSummary(m)" />
+								<GitHubResultCard
+									v-for="(gh, gi) in githubCardsByTurn[m.name] || []"
+									:key="gi"
+									:result="gh"
+								/>
 							</template>
 							<!-- The cancelled note or the error card. A reply a restart cut off shows it
 							     after what it wrote (noticeAfterBody); every other reply shows it above. -->
@@ -3643,6 +3648,11 @@ import DateControl from "@/components/forms/DateControl.vue";
 import { DRAFT_DATE_CONTROL } from "@/lib/draftSurface";
 import ExportCard from "@/components/chat/ExportCard.vue";
 import GotoCard from "@/components/chat/GotoCard.vue";
+import GitHubResultCard from "@/components/chat/GitHubResultCard.vue";
+import { githubCardsByAssistant } from "@/lib/githubResult";
+import { connectorRowLabel,
+	connectorFailedTitle, parsePendingConnectorSummary } from "@/lib/connectorActionLabels";
+import { connectorFailureCopy } from "@/lib/connectorFailure";
 import ConnectCard from "@/components/chat/ConnectCard.vue";
 import { parseConnect } from "@/lib/chatConnect";
 import { createGotoCountdown, GOTO_COUNTDOWN_MS, PAUSE } from "@/lib/gotoCountdown";
@@ -6071,7 +6081,9 @@ const orphanToolFailures = computed(() => {
 		if (m.role === "user") cur = null;
 		else if (m.role === "assistant") cur = m.name;
 		else if (m.role === "tool" && !cur && !m.action_outcome && m.tool_status === "error") {
-			out[m.name] = toolFailureCopy(m.tool_result);
+			out[m.name] =
+				connectorFailureCopy(m, _connectorRowArgs(m), connectorOptionFor(_connectorRowArgs(m)?.connector)) ||
+				toolFailureCopy(m.tool_result);
 		}
 	}
 	return out;
@@ -6118,6 +6130,7 @@ const visibleMessages = computed(() =>
 // the loaded messages plus the running reply's live tool rows.
 const transcript = computed(() => withLiveToolRows(messages.value, liveToolRows.value));
 const reportToolsByTurn = computed(() => reportToolsByAssistant(transcript.value));
+const githubCardsByTurn = computed(() => githubCardsByAssistant(transcript.value));
 
 const activityByAssistant = computed(() => {
 	const map = {};
@@ -6339,6 +6352,16 @@ function connectorOptionFor(key) {
 	if (!key) return null;
 	return connectorFocusOptions.value.find((r) => r.key === key) || null;
 }
+// "GitHub could not open a pull request in aerele/jarvis" for a connected app, else "<tool> didn't run".
+function toolFailTitle(t) {
+	const args = toolLabel(t && t.tool_name) === "call_connector" ? _connectorRowArgs(t) : null;
+	if (args && (args.connector || args.action)) {
+		const known = connectorOptionFor(args.connector);
+		return connectorFailedTitle(args, { known: { label: args.label || (known && known.label) || args.connector } });
+	}
+	return `${toolCallLabel(t)} didn't run`;
+}
+
 function toolCallLabel(t) {
 	const bare = toolLabel(t && t.tool_name);
 	if (bare === "list_connector_actions") return "Checked connected apps";
@@ -6349,7 +6372,7 @@ function toolCallLabel(t) {
 		if (!key && !action) return stepLabel(bare);
 		const known = connectorOptionFor(key);
 		const label = (args && args.label) || (known && known.label) || key || "connector";
-		return action ? `${label} - ${action}` : label;
+		return connectorRowLabel(args, { known: { label } });
 	}
 	if (bare === "compute") {
 		// The one-sentence description the model gave for its code; the code itself
@@ -8130,6 +8153,11 @@ function isSafetyCard(pa) {
 
 function pendingSummaryOf(pa) {
 	if (!pa) return "";
+	const call = parsePendingConnectorSummary(pa.summary || (pa.preview && pa.preview.summary));
+	if (call) {
+		const key = call.connector;
+		return connectorRowLabel({ ...call, args: pa.args }, { tense: "present", known: connectorOptionFor(key) });
+	}
 	// A card with no structured form still reads in plain words, never as a raw tool id.
 	return plainSummary(pa.summary || (pa.preview && pa.preview.summary) || "", pa.tool) || "";
 }

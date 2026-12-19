@@ -79,7 +79,7 @@ export function stripBlocks(text, streaming = false) {
 // squeezing them shifts every line number after them.
 function squeezeBlankLines(text) {
 	return text
-		.split(/(^```[^\n]*\n[\s\S]*?(?:^```[ \t]*$|(?![\s\S])))/m)
+		.split(/(^[ \t]*```[^\n]*\n[\s\S]*?(?:^[ \t]*```[ \t]*$|(?![\s\S])))/m)
 		.map((part, i) => (i % 2 ? part : part.replace(/\n{3,}/g, "\n\n")))
 		.join("");
 }
