@@ -43,6 +43,16 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 			with self.subTest(kwargs=kwargs), self.assertRaises(PermissionDeniedError):
 				get_list("User", **kwargs)
 
+	def test_a_deleted_credential_record_is_not_readable_through_its_copy(self):
+		from jarvis.tools._secret_guard import scrub_deleted_copy
+
+		kept = scrub_deleted_copy("Deleted Document", {"deleted_doctype": "ToDo", "data": "{}"})
+		self.assertIn("data", kept)
+		for was in ("OAuth Bearer Token", "Connected App", None):
+			with self.subTest(was=was):
+				row = {"deleted_doctype": was, "data": "{}"} if was else {"data": "{}"}
+				self.assertNotIn("data", scrub_deleted_copy("Deleted Document", row))
+
 	def test_logs_and_history_stay_readable_outside_compute(self):
 		# Users ask why a mail failed, what an error was and what changed on a record:
 		# only compute hides these stores. The read tools must keep answering.

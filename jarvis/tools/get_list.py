@@ -12,6 +12,7 @@ from jarvis.exceptions import (
 from jarvis.tools._secret_guard import (
 	refuse_secret_doctype,
 	refuse_secret_fields,
+	scrub_deleted_copy,
 	secret_fields_reachable,
 	strip_secret_fields,
 )
@@ -229,6 +230,9 @@ def strip_selected_secrets(doctype: str, fields, rows: list) -> list:
 	"""``rows`` without secret fields when the select was a ``*``, which names none. A
 	``*`` can be qualified with another table, so the secret names of every doctype this
 	one reaches are dropped, not only its own."""
+	for row in rows:
+		if isinstance(row, dict):
+			scrub_deleted_copy(doctype, row)
 	if any(isinstance(f, str) and f.strip().endswith("*") for f in fields or []):
 		reachable = secret_fields_reachable(doctype)
 		for row in rows:

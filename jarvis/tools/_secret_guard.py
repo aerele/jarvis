@@ -160,11 +160,23 @@ def refuse_secret_fields(doctype: str, names, *, reachable: bool = False) -> Non
 		)
 
 
+def scrub_deleted_copy(doctype: str, row: dict) -> dict:
+	"""A Deleted Document row keeps the whole deleted record as JSON in ``data``. When
+	that record was a credential record, or the row does not say what it was, the copy
+	is dropped: a credential store must not be readable through its archived copy."""
+	if doctype == "Deleted Document" and "data" in row:
+		was = row.get("deleted_doctype")
+		if not isinstance(was, str) or not was or is_secret_doctype(was, wide=True):
+			row.pop("data", None)
+	return row
+
+
 def strip_secret_fields(doctype: str, record: dict, hidden=is_secret_doctype, wide: bool = False) -> dict:
 	"""``record`` (a document or a row) without its secret fields, child rows included.
 	A child table whose doctype ``hidden`` says is refused is dropped whole."""
 	for name in secret_fields(doctype, wide):
 		record.pop(name, None)
+	scrub_deleted_copy(doctype, record)
 	for df in getattr(frappe.get_meta(doctype), "get_table_fields", list)():
 		if hidden(df.options):
 			record.pop(df.fieldname, None)
