@@ -317,11 +317,12 @@ const unfinishedAt = computed(() =>
 const isUnfinished = (s) => hasSavedAnswer(s) && savedAgoMs(s.created || s.modified) > UNFINISHED_AFTER_MS;
 
 // Why Next is closed, in one plain line ("" when it is open). Each step has its minimum.
-// What the agent will know: the stacks of the template she picked (the work she described may add more later)
+// What the agent will know: the stacks of the template she picked plus the ones the server picks from her work
 const stackTitles = computed(() => {
 	const t = (offers.value && offers.value.templates || []).find((x) => x.template === (setup.value && setup.value.template));
-	const list = (setup.value && setup.value.stacks) || (t && t.stacks) || [];
-	return list.map((x) => (typeof x === "string" ? x : x.title || x.name)).filter(Boolean);
+	const list = [...((t && t.stacks) || []), ...((setup.value && setup.value.stacks) || [])];
+	const titles = list.map((x) => (typeof x === "string" ? x : x.title || x.name)).filter(Boolean);
+	return [...new Set(titles)];
 });
 const showSaved = computed(() => phase.value === "steps" && !failed.value && !editing.value);
 // the hint lives in the body; Your workflows already says it in red next to the missing approver

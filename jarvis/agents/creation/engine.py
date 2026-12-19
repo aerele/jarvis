@@ -139,6 +139,7 @@ def view(name: str) -> dict:
 		"profile": _profile_view(user),
 		"agent": doc.agent or "",
 		"edit": edit.preview(doc),
+		"stacks": planned_stacks(doc),
 	}
 
 
@@ -474,6 +475,19 @@ def template_questions(name: str) -> list[dict]:
 # --------------------------------------------------------------------------- #
 # helpers
 # --------------------------------------------------------------------------- #
+def planned_stacks(doc) -> list[dict]:
+	"""``[{name, title}]``: the Aerele stacks Create will pin from the included work parts (the
+	same pick as ``create.pick_stacks``), shown on the Final check. Template stacks are not here."""
+	from jarvis.agents.stacks import pick
+
+	names = [r.work_part for r in doc.work_parts if cint(r.included)]
+	if not names:
+		return []
+	# system context: Jarvis Work Part is System Manager-only; the setup's own rows are the gate
+	doctypes = frappe.get_all(PART, filters={"name": ["in", names]}, pluck="doctype_name")
+	return [{"name": c["id"], "title": c["title"]} for c in pick.planned(doctypes)]
+
+
 def included_parts(doc) -> list:
 	"""The included work part documents of a setup (read only)."""
 	names = [r.work_part for r in doc.work_parts if cint(r.included)]
