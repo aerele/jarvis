@@ -404,13 +404,13 @@ class TestStripSlots(CarryCase):
 
 
 def aerele_folder(case) -> None:
-	"""Offer one Aerele stack, ``aerele.receivables`` with a ``remind_above`` setting, from a
+	"""Offer one Aerele stack, ``aerele.carrybook`` with a ``remind_above`` setting, from a
 	folder made for the test (CI has no checkout of the stacks repo)."""
 	root = Path(tempfile.mkdtemp())
 	case.addCleanup(shutil.rmtree, root, ignore_errors=True)
 	write_stack(
 		root,
-		name="receivables",
+		name="carrybook",
 		settings=[
 			{
 				"key": "remind_above",
@@ -430,34 +430,34 @@ class TestAereleStackCarry(CarryCase):
 		# Catches: the main path (Aerele folder stack -> template -> installer) losing the pin, its
 		# skills or its settings.
 		aerele_folder(self)
-		self.assertIn("aerele.receivables", aerele.available())
-		self.pin(frappe._dict(name="aerele.receivables"))
+		self.assertIn("aerele.carrybook", aerele.available())
+		self.pin(frappe._dict(name="aerele.carrybook"))
 		row = self.saved_template()
 		self.assertEqual(
 			json.loads(row.snapshot_json)["agent"]["stacks"],
-			[{"id": "aerele.receivables", "version": "1.0.0"}],
+			[{"id": "aerele.carrybook", "version": "1.0.0"}],
 		)
 		self.make_as_other(row)
 		agent, _routines = self.made()
 		[pin] = pins.pins_by_agent([agent.name])[agent.name]
-		self.assertEqual((pin.stack_id, pin.version), ("aerele.receivables", "1.0.0"))
+		self.assertEqual((pin.stack_id, pin.version), ("aerele.carrybook", "1.0.0"))
 		with _as(OTHER):
 			[view] = pins.view(agent.name, OTHER)
 		slugs = [x["slug"] for x in view["skills"]]
 		self.assertTrue(slugs)
-		self.assertTrue(all(x.startswith("stk-aerelereceivables-") for x in slugs), slugs)
+		self.assertTrue(all(x.startswith("stk-aerelecarrybook-") for x in slugs), slugs)
 		self.assertIn("remind_above", {x["key"] for x in agent_settings.declared(agent.name)})
 
 	def test_an_aerele_pin_installs_at_the_newest_version_whatever_the_template_carries(self):
 		# Catches: a template saved at an old Aerele version pinning that old version (a major
 		# behind) and waiting for an Accept that Aerele stacks no longer have.
 		aerele_folder(self)
-		self.pin(frappe._dict(name="aerele.receivables"))
+		self.pin(frappe._dict(name="aerele.carrybook"))
 		row = self.saved_template()
 		snapshot = json.loads(row.snapshot_json)
-		snapshot["agent"]["stacks"] = [{"id": "aerele.receivables", "version": "0.1.0"}]
+		snapshot["agent"]["stacks"] = [{"id": "aerele.carrybook", "version": "0.1.0"}]
 		row.snapshot_json = json.dumps(snapshot)
-		newest = aerele.available()["aerele.receivables"]["card"]["version"]
+		newest = aerele.available()["aerele.carrybook"]["card"]["version"]
 		self.make_as_other(row)
 		agent, _routines = self.made()
 		[pin] = pins.pins_by_agent([agent.name])[agent.name]
@@ -549,7 +549,7 @@ class TestPagePathInstall(CarryCase):
 		from jarvis.agents.creation import create
 
 		aerele_folder(self)
-		self.pin(frappe._dict(name="aerele.receivables"))
+		self.pin(frappe._dict(name="aerele.carrybook"))
 		row = self.saved_template()
 		mine = self.make_agent(OTHER, agent_name="Other reader", enabled=1)
 		self.make_as_other(row, slot_answer="Other reader")
@@ -573,7 +573,7 @@ class TestPagePathInstall(CarryCase):
 			}
 
 		self.assertEqual(shape(page_row, page_routines), shape(built, built_routines))
-		self.assertEqual(shape(page_row, page_routines)["pins"], [("aerele.receivables", "1.0.0")])
+		self.assertEqual(shape(page_row, page_routines)["pins"], [("aerele.carrybook", "1.0.0")])
 		self.assertEqual(shape(page_row, page_routines)["ask_agent"], mine.name)
 		self.assertEqual((page_routines[0].enabled, page_routines[0].ask_first), (0, 1))
 		self.assertNotIn(

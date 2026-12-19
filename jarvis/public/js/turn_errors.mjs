@@ -247,10 +247,7 @@ function singleErrorInfo(text, explicitCode, context) {
     return {
       code,
       headline: rule.headline.replace("{provider}", label),
-      hint:
-        context?.admin === true
-          ? "Reconnect it in AI models."
-          : rule.hint,
+      hint: context?.admin === true ? "Reconnect it in AI models." : rule.hint,
       retryable: rule.retryable,
       support: false,
       statusUrl: "",
@@ -489,7 +486,9 @@ export function turnErrorInfo(raw, explicitCode, context = {}) {
         : null;
     return {
       code: whole.code,
-      headline: oneCause ? models[0].reason : byCode["models-exhausted"].headline,
+      headline: oneCause
+        ? models[0].reason
+        : byCode["models-exhausted"].headline,
       hint: signedOut
         ? ""
         : ruleHint(
@@ -508,7 +507,10 @@ export function turnErrorInfo(raw, explicitCode, context = {}) {
             actionLabel: "Reconnect",
             upstream: signedOut.upstream,
           }
-        : modelsAction(oneCause ? models[0].code : "models-exhausted", context)),
+        : modelsAction(
+            oneCause ? models[0].code : "models-exhausted",
+            context
+          )),
     };
   } catch {
     return {

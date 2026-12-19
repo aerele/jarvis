@@ -91,6 +91,8 @@ class TestRunView(EngineCase):
 			self.assertEqual(run_summary._worked_on([item], set()), [])
 
 	def test_a_record_is_offered_for_submit_all_only_when_the_person_may_submit_it(self):
+		# No approval workflow on the ToDo that stands in for a submittable record.
+		self._start(patch("jarvis.agents.draft_submit.get_workflow_name", return_value=None))
 		run = self.start()
 		with _as(OWNER):
 			todo = frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} sub"}).insert().name

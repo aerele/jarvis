@@ -37,6 +37,9 @@ class TestDraftSubmit(EngineCase):
 
 		self._start(patch.object(Document, "submit", fake_submit))
 		self.may = self._start(patch.object(draft_submit, "_may_submit", return_value=True))
+		# A ToDo stands in for a submittable record, so no approval workflow may be on it; the tests
+		# that want one patch it themselves (a workflow another test left would otherwise refuse all).
+		self._start(patch.object(draft_submit, "get_workflow_name", return_value=None))
 
 	def todo(self, label="d") -> str:
 		with _as(OWNER):

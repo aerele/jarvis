@@ -96,15 +96,27 @@ const GATE_TEXTS = [
 
 // The plugin's sentence is only DETECTED (the rule pattern); the card shows a short title and a hint.
 const GATE_COPY = {
-  "gate-wrong-site": ["This site isn't registered", "Contact support if this is wrong."],
-  "gate-unconfirmed": ["Jarvis can't confirm this site", "Try again in a minute."],
+  "gate-wrong-site": [
+    "This site isn't registered",
+    "Contact support if this is wrong.",
+  ],
+  "gate-unconfirmed": [
+    "Jarvis can't confirm this site",
+    "Try again in a minute.",
+  ],
   "gate-update-needed": ["This site needs an update", "Contact support."],
   "gate-site-changed": [
     "This site changed",
     'A System Manager can press "Re-verify this site" in Jarvis. Contact support if this is wrong.',
   ],
-  "gate-background-run": ["ERP tools are off here", "Scheduled background runs can't use ERP tools."],
-  "gate-subagent": ["ERP tools are for the main chat", "Return your findings to the parent agent instead."],
+  "gate-background-run": [
+    "ERP tools are off here",
+    "Scheduled background runs can't use ERP tools.",
+  ],
+  "gate-subagent": [
+    "ERP tools are for the main chat",
+    "Return your findings to the parent agent instead.",
+  ],
 };
 
 test("each gate block text is detected, shown as a short title and hint, with Retry only where a retry can help", () => {
@@ -281,10 +293,7 @@ test("a member is pointed at their workspace admin for an admin fix", () => {
   const info = turnErrorInfo(
     "OpenAI API error: 401 Unauthorized. Incorrect API key"
   );
-  assert.equal(
-    info.hint,
-    "Ask your admin to reconnect it or update its key."
-  );
+  assert.equal(info.hint, "Ask your admin to reconnect it or update its key.");
   const admin = turnErrorInfo(
     "OpenAI API error: 401 Unauthorized. Incorrect API key",
     undefined,
@@ -292,10 +301,7 @@ test("a member is pointed at their workspace admin for an admin fix", () => {
       admin: true,
     }
   );
-  assert.equal(
-    admin.hint,
-    "Reconnect it or update its key in AI models."
-  );
+  assert.equal(admin.hint, "Reconnect it or update its key in AI models.");
 });
 
 test("Report error shows exactly where the copy sends people to support", async () => {

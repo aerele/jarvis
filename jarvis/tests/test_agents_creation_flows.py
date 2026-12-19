@@ -84,7 +84,7 @@ class TestReadFlow(FrappeTestCase):
 		).insert()
 		# Gone for the next test even if something commits before the rollback: a live workflow
 		# on ToDo changes what every later ToDo test sees.
-		self.addCleanup(frappe.delete_doc, "Workflow", wf.name, force=True, ignore_permissions=True)
+		self.addCleanup(self._remove_workflow, wf.name)
 		frappe.cache.hdel("workflow", "ToDo")
 		flow = flows.read_flow("ToDo")
 		self.assertEqual(flow["source"], "workflow")
@@ -93,6 +93,16 @@ class TestReadFlow(FrappeTestCase):
 		t = flow["transitions"][0]
 		self.assertEqual(t["key"], "B2 Open|B2 Finish|B2 Done")
 		self.assertEqual((t["allowed"], t["condition"]), ("All", "doc.priority == 'High'"))
+
+	@staticmethod
+	def _remove_workflow(name: str) -> None:
+		"""The saved workflow may already be committed (the insert does not stay in this test's
+		transaction), so it is deleted for real and the delete committed, then the cache dropped."""
+		frappe.db.rollback()
+		if frappe.db.exists("Workflow", name):
+			frappe.delete_doc("Workflow", name, force=True, ignore_permissions=True)
+			frappe.db.commit()
+		frappe.cache.hdel("workflow", "ToDo")
 
 	def tearDown(self):
 		frappe.db.rollback()

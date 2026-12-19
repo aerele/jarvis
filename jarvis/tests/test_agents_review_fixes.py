@@ -443,7 +443,8 @@ class TestAgentReview(_card.AgentCardCase):
 		lifecycle.on_user_trash(frappe.get_doc("User", user))
 		# A fresh site makes a Contact for the user; Frappe's own user trash removes it, and this
 		# test is about the Jarvis rows.
-		frappe.db.delete("Contact", {"user": user})
+		for contact in frappe.get_all("Contact", {"user": user}, pluck="name"):
+			frappe.delete_doc("Contact", contact, force=True, ignore_permissions=True)  # with its child rows
 		check_if_doc_is_linked(frappe.get_doc("User", user))
 		self.assertFalse(frappe.db.exists(MEMORY, {"user": user}))
 		self.assertFalse(frappe.db.exists(ROUTINE, routine))
