@@ -88,9 +88,9 @@ def read_you(name: str, template_doctypes: list | str | None = None) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 @_settled
-def propose_parts(name: str, day_text: str = "") -> dict:
+def propose_parts(name: str, day_text: str = "", ticks: list | str | None = None) -> dict:
 	_begin()
-	return engine.propose_parts(name, day_text)
+	return engine.propose_parts(name, day_text, _list(ticks))
 
 
 @frappe.whitelist(methods=["POST"])

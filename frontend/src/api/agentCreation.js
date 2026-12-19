@@ -9,7 +9,9 @@ export const start = (door) => post("start", { door });
 // the person gives up an unfinished setup; the next start makes a fresh one
 export const abandon = (name) => post("abandon", { name });
 export const readYou = (name) => post("read_you", { name });
-export const proposeParts = (name, day_text) => post("propose_parts", { name, day_text });
+// ticks: [{work_part, included}], her ticks since the last list (kept, never removed)
+export const proposeParts = (name, day_text, ticks) =>
+	post("propose_parts", { name, day_text, ticks: ticks || [] });
 // parts: [{work_part, included}]
 export const setParts = (name, parts) => post("set_parts", { name, parts });
 // transitions: [{key, agent_may, approver, condition}]

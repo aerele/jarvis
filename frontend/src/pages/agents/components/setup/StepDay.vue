@@ -12,14 +12,9 @@
 			<div class="flex items-center gap-2">
 				<VoiceRecorder compact @transcript="onVoice" />
 				<span class="flex-1" />
-				<Button
-					v-if="changed"
-					variant="ghost"
-					label="Update the list"
-					:loading="busy"
-					data-propose
-					@click="emit('propose', text)"
-				/>
+				<span v-if="updating" class="inline-flex items-center gap-1.5 text-p-sm text-ink-gray-7" data-updating>
+					<LoadingIndicator class="size-3.5" /> Updating...
+				</span>
 			</div>
 		</div>
 
@@ -28,7 +23,7 @@
 				<span class="text-base font-medium text-ink-gray-9">Parts of your work</span>
 				<span class="text-p-sm text-ink-gray-7">Tick what your agent helps with</span>
 			</div>
-			<p v-if="busy && !parts.length" class="text-p-base text-ink-gray-7">Looking for your work.</p>
+			<p v-if="(busy || updating) && !parts.length" class="text-p-base text-ink-gray-7">Looking for your work.</p>
 			<p v-else-if="!parts.length" class="text-p-base text-ink-gray-7">
 				Jarvis found no work yet. Tell it about your day above.
 			</p>
@@ -51,11 +46,12 @@
 					/>
 					<div class="min-w-0 flex-1">
 						<div class="text-base text-ink-gray-9">{{ p.title }}</div>
-						<div class="text-p-sm text-ink-gray-7">{{ sub(p) }}</div>
+						<div v-if="!made(p)" class="text-p-sm text-ink-gray-7">No records in 90 days</div>
 					</div>
+					<Badge v-if="p.source === 'words'" theme="blue" label="From your words" data-from-words />
+					<Badge v-if="made(p) > 0" theme="gray" :label="`${made(p)} in 90 days`" data-from-activity />
 					<Badge v-if="p.is_custom" theme="gray" label="Custom" />
 					<Badge v-if="chatOnly(p)" theme="orange" label="Chat only for now" />
-					<Badge v-else-if="made(p) === 0" theme="gray" label="No records" />
 				</div>
 			</div>
 		</div>
@@ -64,18 +60,21 @@
 
 <script setup>
 // Step 2, Your day: a few words about a normal day (typed or spoken), then the DocTypes Jarvis
-// found, ticked or not. The dialog's Next saves the ticks through `save()`.
+// found, ticked or not. The dialog updates the list on its own once she stops typing. The dialog's Next saves the ticks through `save()`.
 import { computed, reactive, ref, watch } from "vue";
-import { Badge, Button, FormControl } from "frappe-ui";
+import { Badge, FormControl, LoadingIndicator } from "frappe-ui";
 import VoiceRecorder from "@/components/VoiceRecorder.vue";
 
-const props = defineProps({ setup: { type: Object, required: true }, busy: Boolean });
-const emit = defineEmits(["propose", "save", "typed"]);
+const props = defineProps({
+	setup: { type: Object, required: true },
+	busy: Boolean,
+	updating: Boolean,
+});
+const emit = defineEmits(["save", "typed"]);
 
 const text = ref(props.setup.day_text || "");
 watch(text, (v) => emit("typed", v), { immediate: true });
 const parts = computed(() => props.setup.parts || []);
-const changed = computed(() => text.value.trim() !== (props.setup.day_text || "").trim());
 const included = reactive({});
 watch(
 	parts,
@@ -89,8 +88,6 @@ const chatOnly = (p) => {
 	const ts = p.transitions || [];
 	return ts.length > 0 && ts.every((t) => t.readiness !== "ready");
 };
-const sub = (p) =>
-	made(p) ? `${made(p)} in 90 days` : "No records in 90 days";
 
 function onVoice(t) {
 	text.value = [text.value.trim(), t].filter(Boolean).join(" ");
@@ -104,5 +101,10 @@ function save() {
 }
 // the typed day, so the dialog can keep it when it closes
 const dayText = () => text.value;
-defineExpose({ save, dayText });
+// her ticks not yet on the server, so a list update keeps them
+const ticks = () =>
+	parts.value
+		.filter((p) => !!included[p.work_part] !== !!p.included)
+		.map((p) => ({ work_part: p.work_part, included: !!included[p.work_part] }));
+defineExpose({ save, dayText, ticks });
 </script>

@@ -41,6 +41,18 @@
 						<span v-if="f.sub" class="block text-p-xs text-ink-gray-6">{{
 							f.sub
 						}}</span>
+						<template v-if="f.key === 'roles'">
+							<span v-if="showRoles" class="mt-1 block text-p-xs text-ink-gray-7" data-roles-all>{{
+								roles.join(", ")
+							}}</span>
+							<Button
+								variant="ghost"
+								size="sm"
+								:label="showRoles ? 'Hide roles' : `See all ${roles.length} roles`"
+								data-roles-toggle
+								@click="showRoles = !showRoles"
+							/>
+						</template>
 					</span>
 				</div>
 			</div>
@@ -84,7 +96,7 @@
 <script setup>
 // Step 1, About you: what Jarvis read (role, manager, approvers, roles, time in the ERP, the last 90 days). Reads
 // defensively: org.roles and the approvers may be missing, and there may be no employee record.
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { Badge, Button, FeatherIcon, Tooltip } from "frappe-ui";
 import StepSkeleton from "./StepSkeleton.vue";
 import { timeAgo } from "@/utils/datetime";
@@ -126,6 +138,15 @@ const initials = computed(() =>
 		.join(""),
 );
 const roles = computed(() => org.value.roles || []);
+// Her roles in a line: the main ERPNext areas they reach, the full list one click away.
+const SHOWN_AREAS = 4;
+const showRoles = ref(false);
+const rolesLine = computed(() => {
+	const areas = org.value.areas || [];
+	if (!areas.length) return `${roles.value.length} roles`;
+	const more = areas.length - SHOWN_AREAS;
+	return areas.slice(0, SHOWN_AREAS).join(", ") + (more > 0 ? ` + ${more} more` : "");
+});
 const approverRows = computed(() =>
 	Object.entries(org.value.approvers || {})
 		.map(([doctype, v]) => ({ doctype, who: approverWords(v) }))
@@ -164,7 +185,7 @@ const facts = computed(() =>
 			label: `Approves your ${a.doctype}`,
 			value: a.who,
 		})),
-		{ key: "roles", label: "Roles", value: roles.value.join(", ") },
+		{ key: "roles", label: "Works in", value: roles.value.length ? rolesLine.value : "" },
 		{ key: "time", label: "Active in ERPNext", ...(timeInErp.value || {}) },
 	].filter((f) => f.value),
 );

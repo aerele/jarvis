@@ -373,6 +373,59 @@ class TestProposeParts(CreationCase):
 		# Submit and Cancel start as "ask me first", not "never" (owner decision 2026-12-15).
 		self.assertEqual({t["action"]: t["agent_may"] for t in part["transitions"]}, {"Submit": "ask", "Cancel": "ask"})
 
+	def listed(self, setup) -> list:
+		return [r.work_part for r in frappe.get_doc(SETUP, setup.name).work_parts]
+
+	def test_a_part_added_from_her_words_goes_again_when_she_changes_them_and_leaves_no_record_behind(self):
+		"""Break caught: the list updates by itself, but an untouched auto part stayed forever (or
+		its draft Work Part record piled up for every word she tried)."""
+		setup = _make_setup(OWNER, [])
+		with _as(OWNER):
+			out = engine.propose_parts(setup.name, "journal entries")
+			je = out["parts"][0]
+			self.assertEqual((je["doctype"], je["source"]), ("Journal Entry", "words"))
+			again = engine.propose_parts(setup.name, "journal entries daily")
+			self.assertEqual(frappe.db.count(PART, {"person": OWNER}), 1)  # reused, not doubled
+			self.assertEqual([p["work_part"] for p in again["parts"]], [je["work_part"]])
+			gone = engine.propose_parts(setup.name, "I walk the dog every day")
+		self.assertEqual(gone["parts"], [])
+		self.assertFalse(frappe.db.exists(PART, je["work_part"]))  # no orphan draft
+
+	def test_a_part_she_ticked_edited_or_set_flows_on_stays_when_her_words_change(self):
+		"""Break caught: removing a part she already worked on."""
+		setup = _make_setup(OWNER, [])
+		with _as(OWNER):
+			first = engine.propose_parts(setup.name, "journal entries")["parts"][0]["work_part"]
+			ticked = engine.propose_parts(
+				setup.name, "journal entries", [{"work_part": first, "included": 1}]
+			)
+			self.assertEqual(len(ticked["parts"]), 1)
+			out = engine.propose_parts(setup.name, "I walk the dog every day")
+		self.assertEqual([p["work_part"] for p in out["parts"]], [first])
+		self.assertTrue(frappe.db.exists(PART, first))
+
+	def test_flows_or_set_parts_make_a_part_touched(self):
+		with_flow, with_set = _make_setup(OWNER, []), _make_setup(OWNER, [])
+		with _as(OWNER):
+			part = engine.propose_parts(with_flow.name, "journal entries")["parts"][0]
+			engine.set_flow(with_flow.name, part["work_part"], [])
+			kept = engine.propose_parts(with_flow.name, "I walk the dog every day")
+			engine.propose_parts(with_set.name, "journal entries")
+			engine.set_parts(with_set.name, [{"work_part": part["work_part"], "included": 1}])
+			kept_too = engine.propose_parts(with_set.name, "I walk the dog every day")
+		self.assertEqual(len(kept["parts"]), 1)
+		self.assertEqual(len(kept_too["parts"]), 1)
+
+	def test_a_removed_part_another_setup_still_uses_is_not_deleted(self):
+		mine, other = _make_setup(OWNER, []), _make_setup(OWNER, [])
+		with _as(OWNER):
+			part = engine.propose_parts(mine.name, "journal entries")["parts"][0]["work_part"]
+			engine.propose_parts(other.name, "journal entries")
+			engine.propose_parts(mine.name, "I walk the dog every day")
+		self.assertTrue(frappe.db.exists(PART, part))
+		self.assertEqual(self.listed(mine), [])
+		self.assertEqual(self.listed(other), [part])
+
 	def test_a_doctype_she_may_not_create_is_not_proposed_from_her_words(self):
 		setup = _make_setup(OTHER, [])
 		with _as(OTHER):
@@ -466,16 +519,29 @@ class TestMatchAndAddTo(CreationCase):
 		picked = engine._fitting_templates(listed, {"Purchase Invoice"}, "hr")
 		self.assertEqual([t["template"] for t in picked], ["hr"])
 
-	def test_doctypes_of_reads_the_start_event_and_step_record_types(self):
+	def test_doctypes_of_is_the_record_type_each_routine_starts_from(self):
+		"""Break caught: Money Tracker (receivables) was offered for a supplier-invoice day x"""
 		from jarvis.agents.site_templates import reach
 
 		routines = [
 			{"trigger": {"event_doctype": "Sales Invoice"}, "steps": [{"step": "x", "params": {"doctype": "Payment Entry"}}, {"params": {}}]},
-			{"steps": [{"params": {"doctype": "Payment Entry"}}]},
+			{"steps": [{"params": {}}, {"params": {"doctype": "Payment Entry"}}, {"params": {"doctype": "Sales Invoice"}}]},
 			"junk",
 		]
 		self.assertEqual(reach.doctypes_of(routines), ["Payment Entry", "Sales Invoice"])
 		self.assertEqual(reach.doctypes_of(None), [])
+		money = [{"trigger": {"type": "time"}, "steps": [{"params": {"doctype": "Sales Invoice"}}, {"params": {"doctype": "Payment Entry"}}]}]
+		listed = [{"template": "money", "doctypes": reach.doctypes_of(money)}]
+		self.assertEqual(engine._fitting_templates(listed, {"Purchase Invoice", "Purchase Order"}), [])
+		self.assertEqual([t["template"] for t in engine._fitting_templates(listed, {"Sales Invoice"})], ["money"])
+
+	def test_own_areas_are_the_modules_her_roles_reach_most_first(self):
+		frappe.get_doc("User", OWNER).add_roles("Accounts User")
+		with _as(OWNER):
+			areas = engine.own_areas(engine.own_roles(OWNER))
+		self.assertIn("Accounts", areas)
+		self.assertNotIn("Core", areas)
+		self.assertEqual(engine.own_areas([]), [])
 
 	def test_add_to_links_the_parts_to_her_agent_and_makes_no_new_one(self):
 		first, part1 = self.made()

@@ -91,7 +91,7 @@
 							ref="stepRef"
 							:setup="setup"
 							:busy="busy"
-							@propose="onPropose"
+							:updating="updating"
 							@save="onParts"
 							@typed="(t) => (dayTyped = t)"
 						/>
@@ -166,7 +166,7 @@
 						variant="solid"
 						label="Next"
 						:loading="busy"
-						:disabled="!setup || !!nextHint || busy || stepFailed"
+						:disabled="!setup || !!nextHint || busy || updating || stepFailed"
 						@click="next"
 					/>
 					<Button
@@ -245,6 +245,7 @@ const offers = ref(null);
 const questions = ref([]);
 const stepRef = ref(null);
 const busy = ref(false);
+const updating = ref(false); // the Your day list is being updated from her words
 const unfinished = ref(false); // an older open setup was resumed: Continue or Start over
 const starting = ref(false);
 const creating = ref(false);
@@ -257,6 +258,8 @@ const nextBtn = ref(null);
 const stepFailed = ref(false); // the step's own load failed: Retry, never an empty step
 const dayTyped = ref(""); // what is typed on Your day, saved or not
 let dayTimer = null; // the pending save of the typed day
+let dayPending = null; // typed text whose list update is waiting for her to stop typing
+let dayUpdate = null; // the list update in flight
 let daySaved = ""; // the last typed text the server holds for this setup
 const picked = ref(false); // a choice was made on Start from
 // the most agents one person can have: at the limit only "Add to" is open (a new agent is not)
@@ -522,22 +525,30 @@ async function saveDay() {
 	}
 }
 // "Saved. You can close and come back." must be true: the typed day is written a moment after the
-// last key (not shown back to the step, so "Update the list" stays as it is). Closing or Next save it too.
+// last key (not shown back to the step). Closing or Next save it too. Once she has written a few
+// words and stops typing, the list of work parts follows her words (that call saves the text too).
 const DAY_SAVE_MS = 800;
+const DAY_LIST_MS = 1000;
+const DAY_LIST_MIN_WORDS = 3;
+const wordCount = (t) => t.trim().split(/\s+/).filter(Boolean).length;
+const dayChanged = (t) => !(t.trim() === (setup.value.day_text || "").trim() || t.trim() === daySaved);
 watch(dayTyped, (t) => {
 	clearTimeout(dayTimer);
-	if (!setup.value || editing.value || cur.value !== 2) return;
-	if (t.trim() === (setup.value.day_text || "").trim() || t.trim() === daySaved) return;
+	dayPending = null;
+	if (!setup.value || editing.value || cur.value !== 2 || !dayChanged(t)) return;
 	const name = setup.value.name;
+	const listing = wordCount(t) >= DAY_LIST_MIN_WORDS;
+	dayPending = listing ? t : null;
 	dayTimer = setTimeout(async () => {
 		if (!setup.value || setup.value.name !== name || phase.value !== "steps") return;
+		if (listing) return autoPropose(t);
 		try {
 			await serial(() => api.saveDay(name, t));
 			daySaved = t.trim();
 		} catch {
 			// the text stays on the step; Next and Close try again
 		}
-	}, DAY_SAVE_MS);
+	}, listing ? DAY_LIST_MS : DAY_SAVE_MS);
 });
 onBeforeUnmount(() => clearTimeout(dayTimer));
 
@@ -590,6 +601,7 @@ async function next() {
 		return;
 	}
 	if (stepRef.value && stepRef.value.save) {
+		await settleDay();
 		await saveDay();
 		return stepRef.value.save();
 	}
@@ -601,11 +613,32 @@ async function next() {
 function holdStep() {
 	return syncStep(cur.value);
 }
-async function onPropose(text) {
-	if (await act(api.proposeParts, text)) {
-		daySaved = (text || "").trim();
-		holdStep();
-	}
+// The Your day list follows her words: one update at a time, her unsaved ticks go along.
+function autoPropose(text) {
+	clearTimeout(dayTimer);
+	dayPending = null;
+	if (!setup.value) return Promise.resolve(false);
+	const name = setup.value.name;
+	const ticks = (stepRef.value && stepRef.value.ticks && stepRef.value.ticks()) || [];
+	updating.value = true;
+	error.value = "";
+	dayUpdate = serial(() => api.proposeParts(name, text, ticks))
+		.then((res) => {
+			if (!setup.value || setup.value.name !== name) return false;
+			take(res);
+			daySaved = (text || "").trim();
+			holdStep();
+			return true;
+		})
+		.catch((e) => (fail(e), false))
+		.finally(() => (updating.value = false));
+	return dayUpdate;
+}
+
+// Next waits for the list: a typed day not listed yet is listed now, a running update is awaited.
+async function settleDay() {
+	if (dayPending !== null) await autoPropose(dayPending);
+	else if (dayUpdate) await dayUpdate;
 }
 
 async function onParts(list) {

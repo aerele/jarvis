@@ -12,6 +12,8 @@ import json
 
 import frappe
 from frappe import _
+from frappe.query_builder import Order
+from frappe.query_builder.functions import Count
 from frappe.utils import cint, get_fullname
 
 from jarvis.agents import contract
@@ -118,7 +120,8 @@ def view(name: str) -> dict:
 	if not row or row.owner_user != user:
 		frappe.throw(_("This setup was not found."), frappe.PermissionError)
 	doc = frappe.get_doc(SETUP, name)  # read with child rows; nothing saved
-	parts = [_part_view(r.work_part, cint(r.included), user) for r in doc.work_parts]
+	marks = _marks(_json(doc.answers_json))
+	parts = [{**_part_view(r.work_part, cint(r.included), user), "source": (marks.get(r.work_part) or {}).get("source", "")} for r in doc.work_parts]
 	return {
 		"name": doc.name,
 		"door": doc.door,
@@ -156,29 +159,108 @@ def read_you(name: str, template_doctypes: list[str] | None = None) -> dict:
 # --------------------------------------------------------------------------- #
 # 2 your day
 # --------------------------------------------------------------------------- #
-def propose_parts(name: str, day_text: str = "") -> dict:
+def propose_parts(name: str, day_text: str = "", ticks: list[dict] | None = None) -> dict:
 	"""Work parts from her activity (what she really does) + her words. She ticks them next.
 
 	Deterministic first: a DocType becomes a proposed part when the lookup found records she
-	made, or her words name it. Existing parts of hers for the same DocType are reused."""
+	made, or her words name it. The page calls this again after she stops typing, so the list
+	follows her words: a part this function added earlier, that she never ticked, edited or set
+	flows on, goes again when the words and her activity no longer propose it. ``ticks`` are the
+	ticks she made on the page since the last list (``[{work_part, included}]``): they save and
+	count as touched. The work part record is one per person and DocType, reused; one nobody
+	uses any more is deleted so changing her words does not pile up drafts."""
 	doc = load(name)
 	user = doc.owner_user
 	text = (day_text or "").strip()[:MAX_DAY_TEXT]
 	doc.day_text = text
+	stored = _json(doc.answers_json)
+	marks = _marks(stored)
+	_apply_ticks(doc, marks, ticks)
 	activity = (_profile(user).get("activity") or {}).get("doctypes") or {}
 	ranked = sorted(activity.items(), key=lambda kv: -cint((kv[1] or {}).get("made")))
 	named = _named_doctypes(user, text, activity)
-	wanted = named + [dt for dt, a in ranked if cint((a or {}).get("made")) > 0 and dt not in named]
+	wanted = (named + [dt for dt, a in ranked if cint((a or {}).get("made")) > 0 and dt not in named])[:MAX_PARTS]
 	have = {r.work_part for r in doc.work_parts}
-	for dt in wanted[:MAX_PARTS]:
-		part = _ensure_part(user, dt, activity.get(dt) or {})
+	ensured = _ensure_parts(user, wanted, activity, have)
+	for dt in wanted:
+		part = ensured[dt]
+		source = "words" if dt in named else "activity"
 		if part not in have:
 			doc.append("work_parts", {"work_part": part, "included": 1})
 			have.add(part)
+			marks[part] = {"source": source, "auto": 1}
+		else:
+			marks.setdefault(part, {"auto": 0})["source"] = source
+	keep = {ensured[dt] for dt in wanted}
+	gone = [r for r in doc.work_parts if (marks.get(r.work_part) or {}).get("auto") and r.work_part not in keep]
+	for row in gone:
+		doc.remove(row)
+		marks.pop(row.work_part, None)
+	doc.answers_json = json.dumps({**stored, "day_parts": marks})
 	_advance(doc, 3 if doc.work_parts else 2)
 	plan.refresh(doc)
 	doc.save()
+	for row in gone:
+		_drop_if_unused(row.work_part)
 	return view(name)
+
+
+def _marks(stored: dict) -> dict:
+	"""``{work_part: {source, auto}}``: where each listed part came from (``words`` or
+	``activity``) and whether it is still auto-added and untouched (``auto`` 1)."""
+	marks = stored.get("day_parts")
+	return {k: dict(v) for k, v in marks.items() if isinstance(v, dict)} if isinstance(marks, dict) else {}
+
+
+def _apply_ticks(doc, marks: dict, ticks) -> None:
+	"""Her ticks on the page: saved, and the parts no longer auto-added and untouched."""
+	by_part = {r.work_part: r for r in doc.work_parts}
+	for item in ticks if isinstance(ticks, list) else []:
+		row = by_part.get((item or {}).get("work_part"))
+		if row:
+			row.included = 1 if item.get("included") else 0
+			marks.setdefault(row.work_part, {})["auto"] = 0
+
+
+def _touch(doc, work_parts) -> None:
+	"""She ticked, edited or set flows on these: they stay, whatever her words say later."""
+	stored = _json(doc.answers_json)
+	marks = _marks(stored)
+	for work_part in work_parts:
+		if work_part in marks:
+			marks[work_part]["auto"] = 0
+	doc.answers_json = json.dumps({**stored, "day_parts": marks})
+
+
+def _ensure_parts(user: str, doctypes: list[str], activity: dict, have: set) -> dict:
+	"""``{doctype: work part name}``. A part already in the setup is left as it is (no re-save on
+	every list update); any other is her existing one or a new draft (``_ensure_part``)."""
+	keys = {frappe.scrub(dt)[:60]: dt for dt in doctypes}
+	rows = (
+		frappe.get_list(  # System Manager-only DocType; the person filter is the gate
+			PART,
+			filters={"person": user, "part_key": ["in", list(keys)]},
+			fields=["name", "part_key"],
+			ignore_permissions=True,
+		)
+		if keys
+		else []
+	)
+	existing = {keys[r.part_key]: r.name for r in rows if r.part_key in keys}
+	return {
+		dt: existing[dt] if existing.get(dt) in have else _ensure_part(user, dt, activity.get(dt) or {})
+		for dt in doctypes
+	}
+
+
+def _drop_if_unused(work_part: str) -> None:
+	"""Delete a draft work part that no setup and no agent uses (one she never confirmed)."""
+	if frappe.db.get_value(PART, work_part, "status") not in ("draft", "not_backed"):
+		return
+	for child in ("Jarvis Agent Setup Part", "Jarvis User Agent Work Part"):
+		if frappe.db.exists(child, {"work_part": work_part}):
+			return
+	frappe.delete_doc(PART, work_part, ignore_permissions=True)
 
 
 def _plural(word: str) -> str:
@@ -225,6 +307,7 @@ def set_parts(name: str, parts: list[dict]) -> dict:
 		edits = {k: item[k] for k in ("title", "cadence") if isinstance(item.get(k), str) and item[k].strip()}
 		if edits:
 			_edit_part(row.work_part, edits)
+	_touch(doc, [r.work_part for r in doc.work_parts])
 	if sum(cint(r.included) for r in doc.work_parts) > MAX_PARTS:
 		frappe.throw(_("Pick at most {0} work parts for one agent.").format(MAX_PARTS))
 	plan.refresh(doc)
@@ -259,6 +342,7 @@ def set_flow(name: str, work_part: str, transitions: list[dict]) -> dict:
 	_ensure_nodes(part)
 	part.status = "confirmed" if part.status in ("draft", "confirmed") else part.status
 	part.save()
+	_touch(doc, [work_part])
 	if _all_flows_set(doc):
 		_advance(doc, 4)
 	plan.refresh(doc)
@@ -433,8 +517,9 @@ def _profile_view(user: str) -> dict:
 	p = _profile(user)
 	org = p.get("org") or {}
 	activity = p.get("activity") or {}
+	roles = own_roles(user)
 	return {
-		"org": {"roles": own_roles(user)},
+		"org": {"roles": roles, "areas": own_areas(roles)},
 		"activity": {
 			"days": activity.get("days") or lookup.WINDOW_DAYS,
 			"doctypes": {
@@ -455,6 +540,30 @@ def own_roles(user: str) -> list[str]:
 	from frappe.permissions import AUTOMATIC_ROLES
 
 	return sorted(r for r in frappe.get_roles(user) if r not in AUTOMATIC_ROLES)
+
+
+def own_areas(roles: list[str]) -> list[str]:
+	"""The ERPNext areas (modules) her roles reach, most record types first: for each module of an
+	app other than Frappe's own, the record types her roles may read. Names come from Module Def."""
+	if not roles:
+		return []
+	perm, dt, mod = frappe.qb.DocType("DocPerm"), frappe.qb.DocType("DocType"), frappe.qb.DocType("Module Def")
+	count = Count(dt.name).distinct()
+	rows = (
+		frappe.qb.from_(perm)
+		.join(dt)
+		.on(dt.name == perm.parent)
+		.join(mod)
+		.on(mod.name == dt.module)
+		.select(dt.module, count.as_("n"))
+		.where((perm.role.isin(roles)) & (perm.read == 1) & (perm.permlevel == 0))
+		.where((dt.istable == 0) & (mod.app_name != "frappe"))
+		.groupby(dt.module)
+		.orderby(count, order=Order.desc)
+		.orderby(dt.module)
+		.run()
+	)
+	return [r[0] for r in rows]
 
 
 def _ensure_part(user: str, doctype: str, activity: dict) -> str:

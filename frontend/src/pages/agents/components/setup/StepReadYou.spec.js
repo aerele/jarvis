@@ -30,4 +30,18 @@ describe("StepReadYou", () => {
 		expect(row).toContain("on 63 of the last 90 days");
 		expect(w.find("[data-time-how]").exists()).toBe(true);
 	});
+
+	it("sums her roles up as a few ERPNext areas and opens the full list on request", async () => {
+		const roles = Array.from({ length: 48 }, (_, i) => `Role ${i}`);
+		const areas = ["Accounts", "Stock", "Selling", "Buying", "HR", "Projects"];
+		const w = mount(StepReadYou, { props: { setup: { profile: profile({ org: { roles, areas, employee: null } }) } } });
+		expect(w.find("[data-row='roles']").text()).toContain("Accounts, Stock, Selling, Buying + 2 more");
+		expect(w.find("[data-row='roles']").text()).not.toContain("Role 7");
+		expect(w.find("[data-roles-all]").exists()).toBe(false);
+		const toggle = w.find("[data-roles-toggle]");
+		expect(toggle.attributes("data-label") || toggle.text()).toContain("See all 48 roles");
+		await toggle.trigger("click");
+		expect(w.find("[data-roles-all]").text()).toContain("Role 7");
+		expect(w.find("[data-row='time']").exists()).toBe(true);
+	});
 });

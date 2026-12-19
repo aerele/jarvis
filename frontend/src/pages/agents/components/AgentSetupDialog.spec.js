@@ -198,28 +198,66 @@ describe("AgentSetupDialog start from", () => {
 		expect(api.saveDay).toHaveBeenCalledWith("SU-1", "I pay bills");
 	});
 
-	it("saves the typed day a moment after the last key, so Saved is true without closing", async () => {
+	it("saves a short typed day a moment after the last key, without listing parts", async () => {
 		vi.useFakeTimers();
-		api.saveDay.mockResolvedValue(view({ step: 2, day_text: "I pay bills" }));
+		api.saveDay.mockResolvedValue(view({ step: 2, day_text: "Pay bills" }));
 		const w = await mountIt(view({ step: 2, day_text: "" }));
-		await w.find("textarea").setValue("I pay bills");
+		await w.find("textarea").setValue("Pay bills");
 		expect(api.saveDay).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(1000);
-		expect(api.saveDay).toHaveBeenCalledTimes(1);
-		expect(api.saveDay).toHaveBeenCalledWith("SU-1", "I pay bills");
-		// the step still offers "Update the list": the parts list is not refreshed by the save
-		expect(w.find("[data-propose]").exists()).toBe(true);
+		expect(api.saveDay).toHaveBeenCalledWith("SU-1", "Pay bills");
+		expect(api.proposeParts).not.toHaveBeenCalled();
+		expect(w.find("[data-propose]").exists()).toBe(false);
 		vi.useRealTimers();
 	});
 
-	it("writes the step back after Update the list, which the server moves on", async () => {
-		api.proposeParts.mockResolvedValue(view({ step: 3, day_text: "I pay bills" }));
+	it("updates the list by itself once she stops typing, saving the text once and keeping her ticks", async () => {
+		vi.useFakeTimers();
+		let done;
+		api.proposeParts.mockImplementation(() => new Promise((r) => (done = r)));
+		const w = await mountIt(view({ step: 2, day_text: "", parts: [part] }));
+		api.proposeParts.mockClear();
+		const tick = w.find("input[type='checkbox']");
+		tick.element.value = ""; // the stub reads the field's value: empty = unticked
+		await tick.trigger("input");
+		await w.find("textarea").setValue("I pay supplier bills");
+		await vi.advanceTimersByTimeAsync(900);
+		expect(api.proposeParts).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(200);
+		expect(api.proposeParts).toHaveBeenCalledWith("SU-1", "I pay supplier bills", [{ work_part: "WP-1", included: false }]);
+		expect(api.saveDay).not.toHaveBeenCalled();
+		expect(w.find("[data-updating]").exists()).toBe(true);
+		done(view({ step: 3, day_text: "I pay supplier bills" }));
+		await vi.advanceTimersByTimeAsync(10);
+		expect(w.find("[data-updating]").exists()).toBe(false);
+		expect(api.proposeParts).toHaveBeenCalledTimes(1);
+		vi.useRealTimers();
+	});
+
+	it("Next waits for the list update that is still running", async () => {
+		vi.useFakeTimers();
+		let done;
+		api.proposeParts.mockImplementation(() => new Promise((r) => (done = r)));
+		const w = await mountIt(view({ step: 2, day_text: "", parts: [part] }));
+		api.proposeParts.mockClear();
+		await w.find("textarea").setValue("I pay supplier bills");
+		await vi.advanceTimersByTimeAsync(1100);
+		expect(w.find("[data-label='Next']").attributes("disabled")).toBeDefined();
+		done(view({ step: 3, day_text: "I pay supplier bills", parts: [part] }));
+		await vi.advanceTimersByTimeAsync(10);
+		expect(w.find("[data-label='Next']").attributes("disabled")).toBeUndefined();
+		vi.useRealTimers();
+	});
+
+	it("writes the step back after the list update, which the server moves on", async () => {
+		vi.useFakeTimers();
+		api.proposeParts.mockResolvedValue(view({ step: 3, day_text: "I pay supplier bills" }));
 		const w = await mountIt(view({ step: 2, day_text: "" }));
 		api.setStep.mockClear();
-		await w.find("textarea").setValue("I pay bills");
-		await w.find("[data-propose]").trigger("click");
-		await flushPromises();
+		await w.find("textarea").setValue("I pay supplier bills");
+		await vi.advanceTimersByTimeAsync(1100);
 		expect(api.setStep).toHaveBeenLastCalledWith("SU-1", 2);
+		vi.useRealTimers();
 	});
 
 	it("writes the step back after a Start from choice, which the server moves on", async () => {

@@ -48,11 +48,14 @@ def warnings(routines, user: str) -> list[str]:
 
 
 def doctypes_of(routines) -> list[str]:
-	"""The record types the routines work on (start event and steps), sorted, no rights check."""
+	"""The main record type of each routine, sorted, no rights check. Main = the one the routine
+	starts from: its start event's type, else the type of its first step that names one. Record
+	types a later step only reads or touches do not count (Start from matches on these)."""
 	found: set[str] = set()
 	for routine in routines if isinstance(routines, list) else []:
-		if isinstance(routine, dict):
-			found.update(doctype for doctype, _ptypes in _needs(routine, {}))
+		pairs = _needs(routine, {}) if isinstance(routine, dict) else []
+		if pairs:
+			found.add(pairs[0][0])
 	return sorted(found)
 
 
