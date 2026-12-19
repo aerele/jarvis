@@ -100,6 +100,18 @@ export function connectorRowLabel(toolArgs, { tense = "past", known = null } = {
 }
 
 /**
+ * Title for a connector call that failed: "GitHub could not open a pull request in
+ * aerele/jarvis". Built from the present phrase, so it never reads "Opened ... didn't run".
+ */
+export function connectorFailedTitle(toolArgs, { known = null } = {}) {
+	const t = toolArgs && typeof toolArgs === "object" ? toolArgs : {};
+	const name = connectorName(t.connector, known) || "The app";
+	const phrase = connectorActionPhrase(t.connector, t.action, t.args, "present");
+	if (!phrase) return `${name} did not answer`;
+	return `${name} could not ${phrase.charAt(0).toLowerCase()}${phrase.slice(1)}`;
+}
+
+/**
  * The connector key and action out of a parked call's backend summary
  * ("call_connector connector=github action=create_issue"), or null for any other text.
  */

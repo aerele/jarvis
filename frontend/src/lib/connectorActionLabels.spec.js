@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	connectorFailedTitle,
 	connectorRowLabel,
 	humanizeAction,
 	parsePendingConnectorSummary,
@@ -36,5 +37,16 @@ describe("connector row labels", () => {
 			action: "create_issue",
 		});
 		expect(parsePendingConnectorSummary("create_doc doctype=Task")).toBeNull();
+	});
+});
+
+describe("connectorFailedTitle", () => {
+	it("reads as a plain failure, not a past-tense success", () => {
+		const t = connectorFailedTitle(
+			{ connector: "github", action: "create_pull_request", args: { owner: "aerele", repo: "jarvis" } },
+			{ known: { label: "GitHub" } }
+		);
+		expect(t).toMatch(/^GitHub could not open a pull request/);
+		expect(t).not.toMatch(/Opened|didn't run/);
 	});
 });

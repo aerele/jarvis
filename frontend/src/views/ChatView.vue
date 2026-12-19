@@ -478,7 +478,7 @@
 							</svg>
 							<div class="jv-toolfail-main">
 								<div class="jv-toolfail-title">
-									{{ toolCallLabel(m) }} didn't run
+									{{ toolFailTitle(m) }}
 								</div>
 								<div class="jv-toolfail-msg">
 									{{ orphanToolFailures[m.name].message }}
@@ -3650,7 +3650,8 @@ import ExportCard from "@/components/chat/ExportCard.vue";
 import GotoCard from "@/components/chat/GotoCard.vue";
 import GitHubResultCard from "@/components/chat/GitHubResultCard.vue";
 import { githubCardsByAssistant } from "@/lib/githubResult";
-import { connectorRowLabel, parsePendingConnectorSummary } from "@/lib/connectorActionLabels";
+import { connectorRowLabel,
+	connectorFailedTitle, parsePendingConnectorSummary } from "@/lib/connectorActionLabels";
 import { connectorFailureCopy } from "@/lib/connectorFailure";
 import ConnectCard from "@/components/chat/ConnectCard.vue";
 import { parseConnect } from "@/lib/chatConnect";
@@ -6351,6 +6352,16 @@ function connectorOptionFor(key) {
 	if (!key) return null;
 	return connectorFocusOptions.value.find((r) => r.key === key) || null;
 }
+// "GitHub could not open a pull request in aerele/jarvis" for a connected app, else "<tool> didn't run".
+function toolFailTitle(t) {
+	const args = toolLabel(t && t.tool_name) === "call_connector" ? _connectorRowArgs(t) : null;
+	if (args && (args.connector || args.action)) {
+		const known = connectorOptionFor(args.connector);
+		return connectorFailedTitle(args, { known: { label: args.label || (known && known.label) || args.connector } });
+	}
+	return `${toolCallLabel(t)} didn't run`;
+}
+
 function toolCallLabel(t) {
 	const bare = toolLabel(t && t.tool_name);
 	if (bare === "list_connector_actions") return "Checked connected apps";
