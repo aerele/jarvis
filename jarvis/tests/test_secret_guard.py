@@ -33,6 +33,16 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 		with self.assertRaisesRegex(PermissionDeniedError, "credentials"):
 			download_pdf("Token Cache", "x")
 
+	def test_get_list_shapes_that_name_another_table_or_change_case_are_refused(self):
+		for kwargs in (
+			{"filters": [["User", "api_key", "like", "a%"]]},  # four-part condition
+			{"filters": {"API_KEY": ["like", "a%"]}},  # column names ignore case
+			{"order_by": "`tabUser`.`api_key` asc"},  # table-qualified sort
+			{"filters": [["OAuth Bearer Token", "access_token", "like", "a%"]]},
+		):
+			with self.subTest(kwargs=kwargs), self.assertRaises(PermissionDeniedError):
+				get_list("User", **kwargs)
+
 	def test_logs_and_history_stay_readable_outside_compute(self):
 		# Users ask why a mail failed, what an error was and what changed on a record:
 		# only compute hides these stores. The read tools must keep answering.

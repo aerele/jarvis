@@ -135,7 +135,9 @@ def refuse_secret_fields(doctype: str, names, *, reachable: bool = False) -> Non
 	"""Refuse when any of ``names`` is a secret field of ``doctype`` (with ``reachable``,
 	of a doctype it links or nests too). ``names`` are bare field names."""
 	secret_of = secret_fields_reachable if reachable else secret_fields
-	hit = sorted(set(names) & secret_of(doctype))
+	# Column names are not case-sensitive in MariaDB: ``API_KEY`` reads ``api_key``.
+	asked = {name.casefold() for name in names if isinstance(name, str)}
+	hit = sorted(name for name in secret_of(doctype) if name.casefold() in asked)
 	if hit:
 		raise PermissionDeniedError(
 			f"{doctype} field(s) {', '.join(hit)} hold credentials or one-time keys; the assistant does "

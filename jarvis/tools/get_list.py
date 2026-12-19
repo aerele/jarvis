@@ -12,6 +12,7 @@ from jarvis.exceptions import (
 from jarvis.tools._secret_guard import (
 	refuse_secret_doctype,
 	refuse_secret_fields,
+	secret_fields_reachable,
 	strip_secret_fields,
 )
 
@@ -186,24 +187,54 @@ def assert_child_query_fields_readable(doctype, parent_doctype, fields, filters,
 
 def assert_no_secret_read(doctype: str, fields, filters, order_by) -> None:
 	"""Refuse a read of a credentials doctype, and a select / filter / sort on a secret
-	field (``api_key like 'a%'`` leaks the key one character at a time). A dotted
-	``link_field.field`` reference is checked against the linked doctypes' secret fields
-	too. Runs before the permission check, so no role changes the answer."""
+	field (``api_key like 'a%'`` leaks the key one character at a time). Every name is
+	checked against the doctype AND every doctype it links or nests, always: a dotted
+	``link_field.field``, a ``[doctype, field, op, value]`` condition and a
+	```tabOther`.field`` reference all read another table, and guessing which shape was
+	used is how a guard gets bypassed. Runs before the permission check, so no role
+	changes the answer."""
 	refuse_secret_doctype(doctype)
 	if isinstance(fields, str):
 		fields = [fields]
 	named = _filter_fieldnames(filters) | set(_idents(order_by or ""))
 	for entry in fields or []:
 		named.update(_entry_fieldnames(entry))
-	dotted = "." in f"{fields}{filters}{order_by}"
-	refuse_secret_fields(doctype, named, reachable=dotted)
+	refuse_secret_fields(doctype, named, reachable=True)
+	for other in _other_doctypes(doctype, fields, filters, order_by):
+		refuse_secret_doctype(other)
+		refuse_secret_fields(other, named)
+
+
+_TABLE_REF = re.compile(r"`?tab([^`.\"']+?)`?\s*\.")
+
+
+def _other_doctypes(doctype: str, fields, filters, order_by) -> set:
+	"""Doctypes a read names besides its own: the first element of a four-part filter
+	condition, and every ```tabName``` table reference in the select, filters or sort."""
+	found = set(_TABLE_REF.findall(f"{fields} {filters} {order_by}"))
+	if isinstance(filters, str):
+		try:
+			filters = frappe.parse_json(filters)
+		except Exception:
+			filters = None
+	if isinstance(filters, list | tuple):
+		for cond in filters:
+			if isinstance(cond, list | tuple) and len(cond) >= 4 and isinstance(cond[0], str):
+				found.add(cond[0])
+	found.discard(doctype)
+	return {name for name in found if frappe.db.exists("DocType", name)}
 
 
 def strip_selected_secrets(doctype: str, fields, rows: list) -> list:
-	"""``rows`` without secret fields when the select was a ``*``, which names none."""
+	"""``rows`` without secret fields when the select was a ``*``, which names none. A
+	``*`` can be qualified with another table, so the secret names of every doctype this
+	one reaches are dropped, not only its own."""
 	if any(isinstance(f, str) and f.strip().endswith("*") for f in fields or []):
+		reachable = secret_fields_reachable(doctype)
 		for row in rows:
 			strip_secret_fields(doctype, row)
+			for name in reachable:
+				row.pop(name, None)
 	return rows
 
 
