@@ -290,10 +290,13 @@ def _refuse_foreign_star(doctype: str, entries: list) -> None:
 	own = {doctype.casefold(), f"tab{doctype}".casefold()}
 	for entry in entries:
 		for part in _star_parts(entry):
+			# Fail closed: a star in any form other than a plain or own-table ``*``
+			# (``distinct *``, ``t.* as x``, an expression) is refused, never guessed at.
 			match = _STAR_PART.fullmatch(part)
-			if match and match.group(1) and match.group(1).strip("`").casefold() not in own:
+			if not match or (match.group(1) and match.group(1).strip("`").casefold() not in own):
 				raise PermissionDeniedError(
-					"A select of * can only come from the doctype being read, not from another table."
+					"A select of * must be a plain * on the doctype being read: no other "
+					"table, keyword or expression around it."
 				)
 
 

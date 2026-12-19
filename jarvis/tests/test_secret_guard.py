@@ -68,6 +68,11 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 			with self.subTest(kwargs=kwargs), self.assertRaises(PermissionDeniedError):
 				get_list("deleted document", **kwargs)
 
+	def test_a_star_in_any_unusual_form_is_refused(self):
+		for entry in ("distinct *", "`tabUser`.* as u", "(*)"):
+			with self.subTest(entry=entry), self.assertRaises(PermissionDeniedError):
+				get_list("User", fields=[entry])
+
 	def test_logs_and_history_stay_readable_outside_compute(self):
 		# Users ask why a mail failed, what an error was and what changed on a record:
 		# only compute hides these stores. The read tools must keep answering.
