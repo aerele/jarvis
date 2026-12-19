@@ -453,7 +453,11 @@ class NotRenamable:
 		)
 
 
+<<<<<<< HEAD
 # The five Payment Calendar index DocTypes hold shared, derived rows.
+=======
+# The Payment Calendar cache and index DocTypes hold shared, derived rows (three cache tables, seven index tables).
+>>>>>>> 2569406 (feat(payment-calendar-v2): open selector shadow build and set-based outliers)
 # They carry no DocPerm row, and these two functions keep a Custom DocPerm from opening them.
 # hooks.py registers both on each of them. Only Administrator passes.
 

@@ -23,6 +23,7 @@ from jarvis.payment_calendar.open_index import (
 	jobs,
 	ledger_reads,
 	metrics,
+	open_selector,
 	reconcile,
 	state,
 	voucher_build,
@@ -32,6 +33,7 @@ from jarvis.payment_calendar.open_index import lock as lock_mod
 from jarvis.payment_calendar.open_index.constants import (
 	DEADLOCK_RETRIES,
 	DOCTYPE_BOOK_MONTH,
+	DOCTYPE_CANDIDATE,
 	DOCTYPE_OPEN_DAY,
 	DOCTYPE_OPEN_ITEM,
 	DOCTYPE_OUTLIER,
@@ -55,6 +57,7 @@ DAY = f"tab{DOCTYPE_OPEN_DAY}"
 OUTLIER = f"tab{DOCTYPE_OUTLIER}"
 STATE = f"tab{DOCTYPE_STATE}"
 BOOK = f"tab{DOCTYPE_BOOK_MONTH}"
+CANDIDATE = f"tab{DOCTYPE_CANDIDATE}"
 PLE = "Payment Ledger Entry"
 T0 = datetime(2026, 12, 5, 12, 0, 0)
 
@@ -95,7 +98,7 @@ class ReconcileCase(JobsInTest, TestCase):
 	def _cleanup(self) -> None:
 		frappe.db.rollback()
 		companies = [self.company, *self.extra_companies]
-		for table in (ITEM, DAY, OUTLIER, BOOK):
+		for table in (ITEM, DAY, OUTLIER, BOOK, CANDIDATE):
 			frappe.db.sql(f"DELETE FROM `{table}` WHERE company IN %s", (companies,))  # nosemgrep
 		frappe.db.sql(f"DELETE FROM `{STATE}` WHERE name IN %s", (companies,))  # nosemgrep
 		for name in self.patch_logs:
@@ -666,6 +669,44 @@ class TestChunks(ReconcileCase):
 		self.assertEqual(self.snapshot(BUILD), current_before)
 		self.assertEqual(self.snapshot(BUILDING), self.expected(BUILDING))
 		self.assertEqual(frappe.db.count(DOCTYPE_BOOK_MONTH, {"company": self.company}), 0)
+
+	def test_reconcile_batch_marks_late(self) -> None:
+		"""Source 3 into the building build of a shadow rebuild: a missed voucher it rebuilds becomes `late` (C2-COR-4)."""
+		party, invoice = self.two_term_invoice()
+		checkpoint = {"phase": "invoices", "select": {"mode": "shadow", "done": True}}
+		for build in (
+			BUILDING,
+			BUILD,
+		):  # the current build has no miss rows to settle: only the building one marks
+			with self.subTest(build=build):
+				self.set_state(building_version=BUILDING, rebuild_checkpoint=json.dumps(checkpoint))
+				frappe.db.sql(f"DELETE FROM `{CANDIDATE}` WHERE company = %s", (self.company,))  # nosemgrep
+				open_selector.record_missing(self.company, BUILDING, [("Sales Invoice", invoice.name)])
+				frappe.db.commit()
+				self.reconcile_pairs([party], build_version=build)
+				counts = open_selector.miss_counts(self.company, BUILDING)
+				self.assertEqual(counts["late"], int(build == BUILDING), counts)
+				self.assertEqual(counts["miss"], int(build != BUILDING), counts)
+
+	def test_marking_error_never_fails_the_reconcile(self) -> None:
+		party, invoice = self.two_term_invoice()
+		checkpoint = {"phase": "invoices", "select": {"mode": "shadow", "done": True}}
+		self.set_state(building_version=BUILDING, rebuild_checkpoint=json.dumps(checkpoint))
+		open_selector.record_missing(self.company, BUILDING, [("Sales Invoice", invoice.name)])
+		frappe.db.commit()
+		with (
+			patch.object(open_selector, "mark_replayed", side_effect=ValueError(invoice.name)),
+			patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert,
+		):
+			stats = self.reconcile_pairs([party], build_version=BUILDING)
+		self.assertEqual(stats.changed, 1)
+		self.assertEqual(open_selector.miss_counts(self.company, BUILDING)["miss"], 1)
+		failed = [call.args for call in alert.call_args_list if call.args[0] == "open_selector_failed"]
+		self.assertEqual(len(failed), 1)  # M2: alerted, and kept for the verdict of the build
+		self.assertIn("mark failed class=ValueError phase=mark", failed[0][2])
+		self.assertNotIn(invoice.name, failed[0][2])
+		frappe.db.rollback()
+		self.assertEqual(state.get(self.company).rebuild_checkpoint["select"]["mark_error"], "ValueError")
 
 	def test_wrong_build_refused(self) -> None:
 		party, _ = self.two_term_invoice()

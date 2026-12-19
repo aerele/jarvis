@@ -144,6 +144,43 @@ class TestPcalV2Switches(TestCase):
 					switches.gate_state()
 					self.assertEqual(frappe.get_site_config.call_count, 1)
 
+	def test_open_selector_mode_values(self):
+		key = constants.OPEN_SELECTOR_KEY
+		for value in ("off", "shadow", "on"):
+			with self.subTest(value=value):
+				self.conf = {key: value}
+				self.assertEqual(switches.open_selector_mode(), value)  # raw: no cap, no gate (C3-SWP-2)
+		self.conf = {}
+		self.assertEqual(constants.OPEN_SELECTOR_DEFAULT, "shadow")
+		self.assertEqual(switches.open_selector_mode(), "shadow")
+		for value in ("x", "", "ON", 1, 0, True, None, ["on"]):
+			with self.subTest(value=value):
+				self.conf = {key: value}
+				self.assertIsNone(switches.open_selector_mode())
+		self.conf = {}
+		for error in (
+			PermissionError(),
+			JSONDecodeError("invalid", "{", 1),
+			TypeError(),
+			IncorrectSitePath(),
+		):
+			with self.subTest(error=type(error).__name__):
+				frappe.get_site_config.side_effect = error
+				self.assertIsNone(switches.open_selector_mode())
+
+	def test_open_selector_mode_read_fresh(self):
+		key = constants.OPEN_SELECTOR_KEY
+		self.conf = {key: "off"}
+		self.assertEqual(switches.open_selector_mode(), "off")
+		self.conf = {key: "on"}
+		self.assertEqual(switches.open_selector_mode(), "on")
+		self.conf = {}
+		self.assertEqual(switches.open_selector_mode(), "shadow")
+		frappe.get_site_config.reset_mock()
+		switches.open_selector_mode()
+		switches.open_selector_mode()
+		self.assertEqual(frappe.get_site_config.call_count, 2)  # one config read per call, none remembered
+
 	def test_maintenance_read_error_is_off(self):
 		for error in (
 			PermissionError(),
@@ -215,7 +252,7 @@ class TestPcalV2Switches(TestCase):
 						self.cache.execute_command.assert_not_called()
 
 	def test_stop_key_during_flip_replay_finishes_or_resumes(self):
-		row = SimpleNamespace(building_version=_VERSION)
+		row = SimpleNamespace(building_version=_VERSION, rebuild_checkpoint=None)
 		replay = rebuild_flip._Replay(_COMPANY, _VERSION)
 		lock = Mock()
 

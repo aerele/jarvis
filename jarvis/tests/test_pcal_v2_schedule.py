@@ -15,12 +15,28 @@ import frappe
 
 from jarvis.payment_calendar.duck import jobs as duck_jobs
 from jarvis.payment_calendar.duck import parity
-from jarvis.payment_calendar.open_index import bench_slots, jobs, metrics, purge, rebuild, rebuild_flip, state
-from jarvis.payment_calendar.open_index.constants import DELTA_SLICE_S, DOCTYPE_STATE, REBUILD_SLICE_S
+from jarvis.payment_calendar.open_index import (
+	bench_slots,
+	jobs,
+	metrics,
+	open_selector,
+	purge,
+	rebuild,
+	rebuild_flip,
+	state,
+)
+from jarvis.payment_calendar.open_index.constants import (
+	DELTA_SLICE_S,
+	DOCTYPE_BUILD_SUMMARY,
+	DOCTYPE_STATE,
+	REBUILD_SLICE_S,
+)
 from jarvis.payment_calendar.open_index.lock import WriterBusy
 from jarvis.payment_calendar.v2 import constants, export_job, schedule, switches, triggers, warm
 
 _NOW = datetime(2026, 12, 6, 12)
+_GATE_IDLE = {"state": "idle", "expected": 0, "clean": 0, "miss": 0, "failed": 0, "unsupported": 0}
+_GATE_IDLE |= {"slow": 0, "no_data": 0, "no_evidence": 0}
 _FIRST = "_JPC2_SchedulePrivateFirst"
 _SECOND = "_JPC2_SchedulePrivateSecond"
 
@@ -89,6 +105,9 @@ class ScheduleCase(TestCase):
 				"index_health",
 				return_value=({"ready": 0, "building": 0, "parked": 0, "failed": 0}, None),
 			)
+		)
+		self.gate = self.start_patch(
+			patch.object(open_selector, "gate_report", return_value=dict(_GATE_IDLE))
 		)
 		self.bench_park_count = schedule._bench_park_count
 		self.start_patch(patch.object(schedule, "_bench_park_count", return_value=None))
@@ -341,7 +360,7 @@ class ScheduleCase(TestCase):
 			patch.object(rebuild, "resume_if_dead") as resume,
 		):
 			self.tick(_FIRST, _SECOND)
-		remove.assert_called_once_with(_FIRST, recheck=None)
+		remove.assert_called_once_with(_FIRST, recheck=None, blank_sample=True)  # the company is gone
 		self.db.commit.assert_called_once_with()
 		resume.assert_not_called()
 		self.delta.assert_called_once_with(_SECOND)
@@ -435,17 +454,20 @@ class ScheduleCase(TestCase):
 	def test_daily_uses_retention_cutoff_and_sweeps_orphans(self):
 		with (
 			patch.object(purge, "retention_drop") as retention,
+			patch.object(purge, "drop_old_summaries") as summaries,
 			patch.object(rebuild_flip, "sweep_orphans") as sweep,
 			patch.object(schedule, "_requeue_janitors") as janitors,
 		):
 			schedule.pcal_daily()
 		retention.assert_called_once_with(_NOW - timedelta(days=45))
+		summaries.assert_called_once_with()
 		sweep.assert_called_once_with()
 		janitors.assert_called_once_with()
 
 	def test_daily_has_distinct_error_log_operations(self):
 		with (
 			patch.object(purge, "retention_drop", side_effect=RuntimeError(_FIRST)),
+			patch.object(purge, "drop_old_summaries", side_effect=RuntimeError(_SECOND)),
 			patch.object(rebuild_flip, "sweep_orphans", side_effect=RuntimeError(_SECOND)),
 			patch.object(schedule, "_requeue_janitors", side_effect=RuntimeError(_FIRST)),
 		):
@@ -454,6 +476,7 @@ class ScheduleCase(TestCase):
 			[entry.kwargs["title"] for entry in self.log.call_args_list],
 			[
 				"jarvis.payment_calendar.schedule_retention",
+				"jarvis.payment_calendar.schedule_summaries",
 				"jarvis.payment_calendar.schedule_orphans",
 				"jarvis.payment_calendar.schedule_janitors",
 			],
@@ -463,6 +486,7 @@ class ScheduleCase(TestCase):
 		"""Run `pcal_daily`; `companies` are the ones with rows in a dead build; `maintenance` is the check sequence."""
 		with (
 			patch.object(purge, "retention_drop"),
+			patch.object(purge, "drop_old_summaries"),
 			patch.object(rebuild_flip, "sweep_orphans"),
 			patch.object(rebuild_flip, "companies_with_orphaned_builds", return_value=companies) as listing,
 			patch.object(switches, "maintenance_on", side_effect=list(maintenance)),
@@ -491,6 +515,7 @@ class ScheduleCase(TestCase):
 	def test_daily_returns_the_orphan_sweep_result(self):
 		with (
 			patch.object(purge, "retention_drop"),
+			patch.object(purge, "drop_old_summaries"),
 			patch.object(rebuild_flip, "sweep_orphans", return_value=7),
 			patch.object(schedule, "_requeue_janitors"),
 		):
@@ -574,12 +599,56 @@ class ScheduleCase(TestCase):
 					self.index_health.side_effect = AssertionError("Index State table is missing")
 				with patch.object(schedule, "get_queue", return_value=queue):
 					report = schedule.health()
-				self.db.table_exists.assert_called_once_with(DOCTYPE_STATE)
+				self.assertEqual(self.db.table_exists.call_args_list[0], call(DOCTYPE_STATE))
 				self.assertEqual(report["index_state"], {"ready": 0, "building": 0, "parked": 0, "failed": 0})
 				self.assertIsNone(report["oldest_delta_age_s"])
 				self.assertEqual(report["queues"]["long"], {"length": 0, "oldest_age_s": None})
 				queue.get_job_ids.assert_not_called()
 				self.assertEqual(self.index_health.call_count, int(table_exists))
+
+	def test_health_open_selector_counts(self):
+		"""`health()["open_selector"]` is the gate report: company counts only; a missing table reads as zeros."""
+		report = {"state": "pending", "expected": 3, "clean": 1, "miss": 0, "failed": 0, "unsupported": 0}
+		report |= {"slow": 0, "no_data": 2, "no_evidence": 1}  # the companies whose latest evidence has a gap
+		for missing in (None, DOCTYPE_STATE, DOCTYPE_BUILD_SUMMARY):
+			with self.subTest(missing=missing):
+				self.gate.reset_mock()
+				self.gate.return_value = dict(report)
+				self.db.table_exists.side_effect = lambda doctype, missing=missing: doctype != missing
+				self.db.sql.side_effect = [[(0, 0, 0)], []]
+				with patch.object(schedule, "get_queue", return_value=Mock(count=0)):
+					found = schedule.health()["open_selector"]
+				if missing is None:
+					self.assertEqual(found, report)
+					self.gate.assert_called_once_with()
+				else:
+					self.assertEqual(found, _GATE_IDLE)
+					self.gate.assert_not_called()
+
+	def test_health_survives_an_unreadable_gate_report(self):
+		"""m3: a gate report that cannot be read leaves the health check up: zeros, and a log line of the class only."""
+		self.db.table_exists.return_value = True
+		self.db.sql.side_effect = [[(0, 0, 0)], []]
+		self.gate.side_effect = ValueError(f"Table 'tab{_FIRST}' doesn't exist")
+		with (
+			patch.object(schedule, "get_queue", return_value=Mock(count=0)),
+			patch.object(
+				schedule.guard, "may_have_rolled_back", return_value=False
+			),  # `frappe.db` is a mock here
+			patch.object(frappe, "logger") as logger,
+		):
+			report = schedule.health()
+		self.assertEqual(report["open_selector"], _GATE_IDLE)
+		logged = " ".join(str(entry) for entry in logger.mock_calls)
+		self.assertIn("ValueError", logged)
+		self.assertNotIn(_FIRST, logged)
+
+	def test_health_gate_report_deadline_propagates(self):
+		self.db.table_exists.return_value = True
+		self.db.sql.side_effect = [[(0, 0, 0)], []]
+		self.gate.side_effect = TimeoutError
+		with patch.object(schedule, "get_queue", return_value=Mock(count=0)), self.assertRaises(TimeoutError):
+			schedule.health()
 
 	def test_health_reports_gate_reason(self):
 		for flag, stop, in_test, ci, allowed, reason in (
