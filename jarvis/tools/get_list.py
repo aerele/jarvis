@@ -214,7 +214,6 @@ _ARITHMETIC_STAR = re.compile(r"(?<=[\w`)])\s*\*\s*(?=[\w`(])")
 # ``a.b.c``: a second qualifier this scanner would read differently from MariaDB.
 _DOUBLE_QUALIFIED = re.compile(r"\.\s*(?:`[^`]*`|\w+)\s*\.")
 _WORD = re.compile(r"[A-Za-z_]\w*")
-_TABLE_NAME = re.compile(r"tab([A-Za-z0-9][\w ]*)")
 _COUNT_STAR = re.compile(r"[A-Za-z_]\w*\s*\(\s*\*\s*\)(?:\s+as\s+\S+)?", re.I)
 _QUALIFIED = re.compile(r"(`[^`]+`|[A-Za-z_]\w*)\s*\.\s*(`[^`]*`|[A-Za-z_]\w*)")
 _UNRESOLVED = object()
@@ -348,11 +347,14 @@ def _text_refs(text) -> list:
 		raise InvalidArgumentError("A field reference can have one table qualifier at most.")
 	if any(trick in text for trick in _QUOTE_TRICKS) or '"' in text:
 		# This scanner and MariaDB could read the quoting differently, so nothing is
-		# parsed: every word is a possible field, of the read doctype and of every
-		# table the text names. The field-permission guard then judges the entry.
-		words = _WORD.findall(text)
-		tables = [f"tab{name.strip()}" for name in _TABLE_NAME.findall(text)]
-		return [(None, word) for word in words] + [(table, word) for table in tables for word in words]
+		# parsed. With a table qualifier in such text the target cannot be known: refuse.
+		# Without one, every word is a possible field of the read doctype.
+		if "`" in text or "." in text:
+			raise InvalidArgumentError(
+				"A field reference cannot mix a table qualifier with comment markers, "
+				"backslashes or double quotes."
+			)
+		return [(None, word) for word in _WORD.findall(text)]
 	qualified = [(q.strip("`"), f.strip("`")) for q, f in _QUALIFIED.findall(text)]
 	return qualified + [(None, name) for name in _idents(_QUALIFIED.sub(" ", text))]
 
