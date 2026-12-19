@@ -421,7 +421,7 @@ def _refuse(status: int, code: str, method: str, path: str, *, json_route: bool 
 	if json_route:
 		if status in (409, 503) and code in computer._CODE_SENTENCES:
 			raise computer.ComputerError(computer._CODE_SENTENCES[code], status=status, code=code)
-		if status == 400:
+		if status == 400 or (status == 409 and code == "last_tab"):
 			sentence = computer.box_error(code, options)
 			raise computer.ComputerError(sentence, status=400, code=code)
 		if status not in computer._SENTENCES:
