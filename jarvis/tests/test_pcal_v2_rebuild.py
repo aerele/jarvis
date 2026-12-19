@@ -11,8 +11,12 @@ starts a worker: `frappe.enqueue` is replaced by a recorder.
 """
 
 import json
+import logging
+import re
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
@@ -20,11 +24,15 @@ from uuid import uuid4
 import frappe
 from frappe.utils import add_days, getdate, now_datetime
 
+from jarvis import api_errors
 from jarvis.payment_calendar.open_index import (
 	bench_slots,
+	build_summary,
 	change_sources,
 	delta,
 	jobs,
+	metrics,
+	open_selector,
 	rebuild,
 	rebuild_flip,
 	rebuild_reads,
@@ -37,6 +45,8 @@ from jarvis.payment_calendar.open_index import lock as lock_mod
 from jarvis.payment_calendar.open_index.constants import (
 	DEADLOCK_RETRIES,
 	DOCTYPE_BOOK_MONTH,
+	DOCTYPE_BUILD_SUMMARY,
+	DOCTYPE_CANDIDATE,
 	DOCTYPE_OPEN_DAY,
 	DOCTYPE_OPEN_ITEM,
 	DOCTYPE_OUTLIER,
@@ -45,6 +55,8 @@ from jarvis.payment_calendar.open_index.constants import (
 	INVOICE_DOCTYPE,
 	LARGE_REBUILD_ROWS,
 	REBUILD_SLICE_S,
+	SELECT_FIRST_UNIT_MS,
+	SELECTOR_VERSION,
 )
 from jarvis.payment_calendar.open_index.lock import site_lock
 from jarvis.payment_calendar.open_index.window import choose_window, is_outlier
@@ -60,6 +72,8 @@ DAY_TABLE = f"tab{DOCTYPE_OPEN_DAY}"
 OUTLIER_TABLE = f"tab{DOCTYPE_OUTLIER}"
 STATE_TABLE = f"tab{DOCTYPE_STATE}"
 MONTH_TABLE = f"tab{DOCTYPE_BOOK_MONTH}"
+CANDIDATE_TABLE = f"tab{DOCTYPE_CANDIDATE}"
+SUMMARY_TABLE = f"tab{DOCTYPE_BUILD_SUMMARY}"
 NOW = datetime(2026, 12, 5, 12, 0, 0)
 SI, PI = "Sales Invoice", "Purchase Invoice"
 
@@ -68,7 +82,7 @@ def _wipe(*companies: str) -> None:
 	"""Remove every index row of the companies (committed)."""
 	frappe.db.rollback()
 	for company in companies:
-		for table in (ITEM_TABLE, DAY_TABLE, OUTLIER_TABLE, MONTH_TABLE):
+		for table in (ITEM_TABLE, DAY_TABLE, OUTLIER_TABLE, MONTH_TABLE, CANDIDATE_TABLE, SUMMARY_TABLE):
 			frappe.db.sql(f"DELETE FROM `{table}` WHERE company = %s", (company,))
 		frappe.db.sql(f"DELETE FROM `{STATE_TABLE}` WHERE name = %s", (company,))
 	frappe.db.commit()
@@ -114,6 +128,20 @@ def _signature(company: str, build_version: int) -> list:
 			(company, build_version),
 		)
 	)
+
+
+def _summary(company: str, build_version: int) -> dict | None:
+	"""The Build Summary row of a flipped build, its JSON columns parsed; None when the flip wrote none."""
+	frappe.db.rollback()
+	row = frappe.db.get_value(
+		DOCTYPE_BUILD_SUMMARY,
+		{"company": company, "build_version": build_version},
+		["verdict", "counters", "sample", "selector_version", "mode_frozen", "mode_effective", "flipped_at"],
+		as_dict=True,
+	)
+	if row is None:
+		return None
+	return {**row, "counters": json.loads(row.counters), "sample": json.loads(row.sample or "[]")}
 
 
 def _outliers(company: str, build_version: int) -> set:
@@ -237,6 +265,17 @@ class RebuildBase(JobsInTest, TestCase):
 			self.assertIn(outcome, (rebuild.CONTINUE, rebuild.REPLAY), outcome)
 		self.fail(f"phase {phase!r} not reached")
 
+	def run_past_select(self, company=None) -> state.IndexState:
+		"""Run to the first unit of the full pass: phase `invoices`, the selector step (if any) done."""
+		company = company or self.company
+		row = self.run_until("invoices", company)
+		for _ in range(400):
+			if (row.rebuild_checkpoint.get("select") or {"done": True})["done"]:
+				return row
+			self.assertEqual(self.slice_once(company), rebuild.CONTINUE)
+			row = _state_row(company)
+		self.fail("the selector did not finish")
+
 	def run_full(self, company=None) -> state.IndexState:
 		"""Whole slices (the real budget) until the rebuild waits for the replay."""
 		company = company or self.company
@@ -248,6 +287,16 @@ class RebuildBase(JobsInTest, TestCase):
 				return _state_row(company)
 			self.assertEqual(outcome, rebuild.CONTINUE)
 		self.fail("the rebuild did not reach the replay")
+
+	def run_to_flip(self, company=None, limit: int = 40) -> state.IndexState:
+		"""Whole slices (the real budget) from where the build stands until the flip; return the state after it."""
+		company = company or self.company
+		for _ in range(limit):
+			outcome = rebuild.run_rebuild_slice(company, _state_row(company).building_version)
+			if outcome == rebuild.FLIPPED:
+				return _state_row(company)
+			self.assertIn(outcome, (rebuild.CONTINUE, rebuild.REPLAY), outcome)
+		self.fail("the rebuild did not flip")
 
 	def other_company(self) -> str:
 		company = f"{PREFIX}slot{uuid4().hex[:10]}"
@@ -473,7 +522,7 @@ class RebuildStartCase(RebuildBase):
 
 	def test_failed_chunk_keeps_building_and_alerts(self):
 		self.started()
-		self.run_until("invoices")
+		self.run_past_select()
 		before = _state_row(self.company)
 		self.enqueue.reset_mock()
 		with (
@@ -495,7 +544,7 @@ class RebuildStartCase(RebuildBase):
 	def test_conflict_once_still_commits_the_unit(self):
 		"""COR-M1: a deadlock in the unit runs it again from the committed checkpoint; the chain goes on."""
 		self.started()
-		self.run_until("invoices")
+		self.run_past_select()
 		before = _state_row(self.company)
 		real, calls = writer.apply, []
 
@@ -516,7 +565,7 @@ class RebuildStartCase(RebuildBase):
 	def test_conflict_every_time_fails_and_records_it(self):
 		"""OPS-M1: after the retries the failure is in the state, with class and phase."""
 		self.started()
-		self.run_until("invoices")
+		self.run_past_select()
 		before = _state_row(self.company)
 		self.enqueue.reset_mock()
 
@@ -546,7 +595,7 @@ class RebuildStartCase(RebuildBase):
 
 	def test_failure_traceback_goes_to_the_file_log_only(self):
 		self.started()
-		self.run_until("invoices")
+		self.run_past_select()
 		with (
 			patch.object(writer, "apply", side_effect=RuntimeError("boom")),
 			patch.object(frappe, "logger") as logger,
@@ -990,6 +1039,497 @@ class TwoThousandOutliersCase(RebuildBase):
 		self.assertEqual(row.building_lmax_receivable, 10)  # the window follows the 2,100 ordinary terms
 
 
+class _Clock:
+	"""A clock the c2 unit reads: the test moves it, a spy on the set query adds the unit's duration."""
+
+	now = 0.0
+
+	def __call__(self) -> float:
+		return self.now
+
+	def step(self, seconds: float) -> float:
+		"""Move the clock and return the new time."""
+		self.now += seconds
+		return self.now
+
+
+def _bulk_names(prefix: str, side: str, key: str) -> str:
+	return f"{prefix}-{side[0]}-{key}"
+
+
+class OutlierParityCase(RebuildBase):
+	"""Task 6: the set-based phase 1b (c2) writes the rows the Python path writes (Design 10).
+
+	The invoices are bulk rows (no ERPNext document) so that every header and schedule edge is exact. Each spec
+	lists the term indexes that fall outside the window (10, 20) when the invoice writes ledger rows.
+	"""
+
+	prefix_tag = "c2par"
+	WINDOW = (10, 20)
+	SPECS = {
+		"lag_09": {"schedule": [9], "expect": [1]},  # lmin - 1
+		"lag_10": {"schedule": [10], "expect": []},  # lmin
+		"lag_20": {"schedule": [20], "expect": []},  # lmax
+		"lag_21": {"schedule": [21], "expect": [1]},  # lmax + 1
+		"lag_neg": {"schedule": [-5], "expect": [1]},
+		"far_late": {"schedule": [900], "expect": [1]},  # outside the window every real histogram picks
+		"far_early": {"schedule": [-300], "expect": [1]},
+		"two_term": {"schedule": [15, 25], "expect": [2]},
+		"two_term_both": {"schedule": [5, 30], "expect": [1, 2]},
+		"return": {"grand": -100, "is_return": 1, "due": 90, "schedule": [], "expect": [0]},  # term 0, lag 0
+		"no_schedule_far": {"schedule": [], "due": 30, "expect": [0]},
+		"no_schedule_in": {"schedule": [], "due": 15, "expect": []},
+		"no_schedule_null_due": {"schedule": [], "due": None, "expect": [0]},  # due = posting, lag 0
+		"null_schedule_due": {"schedule": [None], "due": 99, "expect": []},  # a row with no date: no term
+		"null_schedule_due_two": {"schedule": [None, 40], "expect": [2]},
+		"k44_zero": {"grand": 0, "schedule": [99], "expect": []},
+		"rounded_total": {"grand": 0, "rounded": 100, "adjustment": "0.5", "schedule": [99], "expect": [1]},
+		"rounded_zero_total": {
+			"grand": 100,
+			"rounded": 0,
+			"adjustment": "0.4",
+			"schedule": [99],
+			"expect": [1],
+		},
+		"adjustment_no_rounded": {
+			"grand": 0,
+			"rounded": 0,
+			"adjustment": "0.4",
+			"schedule": [99],
+			"expect": [],
+		},
+		"internal_same": {"internal": "same", "schedule": [99], "expect": []},
+		"internal_other": {"internal": "other", "schedule": [99], "expect": [1]},
+		"internal_null": {"internal": "null", "schedule": [99], "expect": [1]},
+		"cancelled": {"docstatus": 2, "schedule": [99], "expect": []},
+		"draft": {"docstatus": 0, "schedule": [99], "expect": []},
+		"other_company": {"company": "other", "schedule": [99], "expect": []},
+	}
+
+	@classmethod
+	def build_data(cls) -> None:
+		fx = cls.fx
+		stamp = frappe.utils.now_datetime()
+		cls.posting = add_days(fx.today, -200)
+		cls.other_company_name = f"{fx.prefix}-Elsewhere"
+		cls.names = {"Receivable": [], "Payable": []}
+		invoice_rows = {SI: [], PI: []}
+		schedule_rows = []
+		serial = 0
+		for side, doctype in INVOICE_DOCTYPE.items():
+			for key, spec in cls.SPECS.items():
+				name = _bulk_names(fx.prefix, side, key)
+				cls.names[side].append(name)
+				internal = {"same": cls.company, "other": fx.prefix + "-Peer", "null": None}.get(
+					spec.get("internal")
+				)
+				company = cls.other_company_name if spec.get("company") == "other" else cls.company
+				due = spec.get("due", 15)
+				party = (fx.customer, fx.receivable) if side == "Receivable" else (fx.supplier, fx.payable)
+				flag = 1 if "internal" in spec else 0
+				invoice_rows[doctype].append(
+					(name, stamp, stamp, "Administrator", "Administrator", spec.get("docstatus", 1), company,
+					 cls.posting, None if due is None else add_days(cls.posting, due), party[0], party[1],
+					 spec.get("grand", 100), spec.get("rounded", 0), spec.get("adjustment", "0"),
+					 spec.get("is_return", 0), flag, internal)
+				)  # fmt: skip
+				for idx, offset in enumerate(spec["schedule"], 1):
+					serial += 1
+					schedule_rows.append(
+						(f"{fx.prefix}-PS-{serial}", stamp, stamp, "Administrator", "Administrator", 1, name,
+						 "payment_schedule", doctype, idx, None if offset is None else add_days(cls.posting, offset))
+					)  # fmt: skip
+		for doctype, party_field, account_field, flag_field in (
+			(SI, "customer", "debit_to", "is_internal_customer"),
+			(PI, "supplier", "credit_to", "is_internal_supplier"),
+		):
+			fields = [
+				"name", "creation", "modified", "modified_by", "owner", "docstatus", "company", "posting_date",
+				"due_date", party_field, account_field, "grand_total", "rounded_total", "rounding_adjustment",
+				"is_return", flag_field, "represents_company",
+			]  # fmt: skip
+			frappe.db.bulk_insert(doctype, fields, invoice_rows[doctype], chunk_size=1000)
+		frappe.db.bulk_insert(
+			"Payment Schedule",
+			[
+				"name",
+				"creation",
+				"modified",
+				"modified_by",
+				"owner",
+				"docstatus",
+				"parent",
+				"parentfield",
+				"parenttype",
+				"idx",
+				"due_date",
+			],
+			schedule_rows,
+			chunk_size=1000,
+		)
+
+	@classmethod
+	def tearDownClass(cls) -> None:
+		frappe.db.rollback()
+		for side, names in cls.names.items():
+			frappe.db.delete("Payment Schedule", {"parent": ("in", names)})
+			frappe.db.delete(INVOICE_DOCTYPE[side], {"name": ("in", names)})
+		frappe.db.commit()
+		super().tearDownClass()
+
+	# --- helpers --------------------------------------------------------------------------------------
+
+	def python_rows(self, side: str, window, version: int = 7) -> tuple:
+		doctype = INVOICE_DOCTYPE[side]
+		keys = [(doctype, name) for name in self.names[side]]
+		return voucher_build.build(self.company, version, keys, {side: window}).outliers
+
+	def set_rows(self, side: str, window, version: int = 7) -> list:
+		doctype = INVOICE_DOCTYPE[side]
+		upper = rebuild_reads.invoice_upper_bound(self.company, doctype, "", 10_000)
+		return rebuild_reads.outlier_rows_range(self.company, version, side, window, "", upper)
+
+	@staticmethod
+	def columns(rows) -> set:
+		return {
+			(r["name"], r["side"], r["invoice"], r["term_idx"], r["due_date"], r["posting_date"])
+			for r in rows
+		}
+
+	def expected(self, side: str) -> set:
+		return {
+			(side, _bulk_names(self.fx.prefix, side, key), idx)
+			for key, spec in self.SPECS.items()
+			for idx in spec["expect"]
+		}
+
+	def chosen_python_rows(self, row, side: str) -> set:
+		window = (
+			getattr(row, f"building_lmin_{side.lower()}"),
+			getattr(row, f"building_lmax_{side.lower()}"),
+		)
+		rows = {
+			(r["side"], r["invoice"], r["term_idx"])
+			for r in self.python_rows(side, window, row.building_version)
+		}
+		self.assertTrue(
+			rows, "the window of the fixture leaves no outlier: the comparison would prove nothing"
+		)
+		return rows
+
+	def checkpoint(self) -> dict:
+		return _state_row(self.company).rebuild_checkpoint
+
+	def small_pages(self, start=2, top=2):
+		for patcher in (
+			patch.object(rebuild, "OUTLIER_PAGE_START", start),
+			patch.object(rebuild, "OUTLIER_PAGE_INVOICES", top),
+		):
+			patcher.start()
+			self.addCleanup(patcher.stop)
+
+	# --- tests ----------------------------------------------------------------------------------------
+
+	def test_set_outliers_equal_python_path(self):
+		for side in INVOICE_DOCTYPE:
+			for window in (self.WINDOW, (9, 21), (-5, 99), (0, 0)):
+				with self.subTest(side=side, window=window):
+					self.assertEqual(
+						self.columns(self.set_rows(side, window)),
+						self.columns(self.python_rows(side, window)),
+					)
+			with self.subTest(side=side, what="the cases of the fixture"):
+				rows = self.set_rows(side, self.WINDOW)
+				self.assertEqual(
+					{(r["side"], r["invoice"], r["term_idx"]) for r in rows}, self.expected(side)
+				)
+				self.assertEqual(len(rows), len(self.columns(rows)))  # one row per term
+
+	def test_set_outliers_range_resume(self):
+		"""A range is the invoices after the cursor: ranges in a row cover the side once; a retried unit is clean."""
+		self.small_pages()
+		for side, doctype in INVOICE_DOCTYPE.items():
+			after, seen = "", []
+			while (upper := rebuild_reads.invoice_upper_bound(self.company, doctype, after, 5)) is not None:
+				seen += rebuild_reads.outlier_rows_range(self.company, 7, side, self.WINDOW, after, upper)
+				after = upper
+			self.assertEqual(self.columns(seen), self.columns(self.python_rows(side, self.WINDOW)))
+			self.assertEqual(len(seen), len(self.columns(seen)))  # no term twice
+		self.started()
+		self.run_until("outliers")
+		deadlock = [
+			frappe.QueryDeadlockError()
+		]  # the first write of a unit loses a deadlock: the unit runs again
+		real = writer.apply
+		written = []
+
+		def apply(lock, company, build_version, result):
+			written.append(result.outlier_keys)
+			if deadlock:
+				raise deadlock.pop()
+			return real(lock, company, build_version, result)
+
+		with patch.object(writer, "apply", apply):
+			for _ in range(60):
+				self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+				if not deadlock:
+					break
+			else:
+				self.fail("no unit wrote an outlier row")
+		self.assertEqual(
+			written[0], written[1]
+		)  # the retry read the same range again, from the committed cursor
+		self.assertNotIn("error", self.checkpoint()["c2"])  # a deadlock is no c2 error: the unit is retried
+		row = self.run_until("invoices")
+		version = row.building_version
+		self.assertEqual(
+			_outliers(self.company, version),
+			self.chosen_python_rows(row, "Receivable") | self.chosen_python_rows(row, "Payable"),
+		)
+
+	def test_window_columns_set_in_last_unit(self):
+		self.small_pages()
+		self.started()
+		self.run_until("outliers")
+		units = 0
+		while self.phase() == "outliers":
+			self.assertLess(units, 60, "phase 1b does not end")
+			row = _state_row(self.company)
+			self.assertEqual(row.building_window_set, 0)  # A3: the window shows with its last outlier row
+			self.assertEqual((row.building_lmin_receivable, row.building_lmax_receivable), (0, 0))
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+			units += 1
+		self.assertGreater(units, 4)  # many small units, one window flip
+		row = _state_row(self.company)
+		self.assertEqual(row.rebuild_checkpoint["phase"], "invoices")
+		self.assertEqual(row.building_window_set, 1)
+		self.assertGreater(row.rebuild_checkpoint["c2"]["units"], 2)  # the set path ran
+		self.assertEqual(
+			_outliers(self.company, row.building_version),
+			self.chosen_python_rows(row, "Receivable") | self.chosen_python_rows(row, "Payable"),
+		)
+
+	def test_c2_off_by_key_mid_phase_uses_old_path(self):
+		self.small_pages()
+		self.started()
+		self.run_until("outliers")
+		modes = iter(["shadow", "shadow", "off"])
+		with (
+			patch.object(switches, "open_selector_mode", side_effect=lambda: next(modes, "shadow")),
+			patch.object(
+				rebuild_reads, "outlier_terms_range", wraps=rebuild_reads.outlier_terms_range
+			) as sets,
+			patch.object(rebuild_reads, "outlier_rows", wraps=rebuild_reads.outlier_rows) as old,
+		):
+			row = self.run_until("invoices")
+		self.assertEqual(sets.call_count, 2)  # two set units, then the key went `off`
+		self.assertGreater(old.call_count, 0)  # the old path read the rest from the same cursor
+		self.assertEqual(
+			row.rebuild_checkpoint["select"]["effective"], "off"
+		)  # sticky: `shadow` again did not bring c2 back
+		self.assertEqual(
+			_outliers(self.company, row.building_version),
+			self.chosen_python_rows(row, "Receivable") | self.chosen_python_rows(row, "Payable"),
+		)
+
+	def test_c2_not_run_when_the_key_is_off_from_the_start(self):
+		self.small_pages()
+		with (
+			patch.object(switches, "open_selector_mode", return_value="off"),
+			patch.object(rebuild_reads, "outlier_terms_range") as sets,
+			patch.object(rebuild_reads, "invoice_upper_bound") as bound,
+		):
+			self.started()
+			row = self.run_until("invoices")
+		sets.assert_not_called()
+		bound.assert_not_called()
+		self.assertNotIn("c2", row.rebuild_checkpoint)  # the mode was frozen `off` at the start: no c2 state
+		self.assertEqual(
+			_outliers(self.company, row.building_version),
+			self.chosen_python_rows(row, "Receivable") | self.chosen_python_rows(row, "Payable"),
+		)
+
+	def test_c2_error_falls_back_for_the_range(self):
+		self.small_pages()
+		self.started()
+		self.run_until("outliers")
+		real = rebuild_reads.outlier_terms_range
+		calls = []
+
+		def broken(*args, **kwargs):
+			calls.append(args)
+			if len(calls) == 2:
+				frappe.db.sql(f"DELETE FROM `{OUTLIER_TABLE}` WHERE company = %s", (self.company,))  # undone
+				raise ValueError(f"{self.names['Receivable'][0]} cannot be read")
+			return real(*args, **kwargs)
+
+		with (
+			patch.object(rebuild_reads, "outlier_terms_range", broken),
+			patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert,
+			patch.object(frappe, "logger") as logger,
+		):
+			row = self.run_until("invoices")
+		self.assertEqual(len(calls), 2)  # c2 is off for the range and the rest of the phase
+		c2 = row.rebuild_checkpoint["c2"]
+		self.assertEqual(c2["error"], "ValueError")
+		self.assertEqual(c2["units"], 1)
+		kinds = [call.args[0] for call in alert.call_args_list]
+		self.assertEqual(kinds.count("open_selector_failed"), 1)
+		logged = " ".join(str(call) for call in logger.mock_calls)
+		self.assertIn("ValueError", logged)
+		self.assertNotIn(self.names["Receivable"][0], logged)  # the class only, never the message
+		self.assertEqual(
+			_outliers(self.company, row.building_version),
+			self.chosen_python_rows(row, "Receivable") | self.chosen_python_rows(row, "Payable"),
+		)
+
+	def test_c2_first_unit_is_small_then_time_sized(self):
+		"""n starts at the start page, grows at most 2x per unit to the clamp, and follows a slow unit (C2-SWP-1)."""
+		self.small_pages(start=4, top=12)
+		clock = _Clock()
+		real = rebuild_reads.outlier_terms_range
+		durations = [0.001, 0.001, 30.0]  # seconds of the first three set units
+
+		def spy(*args, **kwargs):
+			clock.now += durations.pop(0) if durations else 0.001
+			return real(*args, **kwargs)
+
+		self.started()
+		self.run_until("outliers")
+		with (
+			patch.object(rebuild, "_clock", clock),
+			patch.object(rebuild, "C2_UNIT_TARGET_MS", 15_000),  # the numbers below are for a 15 s target
+			patch.object(rebuild_reads, "outlier_terms_range", spy),
+			patch.object(
+				rebuild_reads, "invoice_upper_bound", wraps=rebuild_reads.invoice_upper_bound
+			) as bound,
+		):
+			row = self.run_until("invoices")
+		sizes = [call.args[3] for call in bound.call_args_list]
+		self.assertEqual(
+			sizes[:5], [4, 8, 12, 6, 6]
+		)  # x2, x2 to the clamp; 30 s for 12 invoices -> 6; a side ends
+		self.assertEqual(row.rebuild_checkpoint["c2"]["unit_max_ms"], 30_000)
+		self.assertTrue(set(sizes) <= set(range(4, 13)))
+
+	def test_c2_skip_start_ends_slice(self):
+		"""A later unit whose predicted time does not fit the slice timeout does not start; the first always runs."""
+		self.small_pages()
+		clock = _Clock()
+		real = rebuild_reads.outlier_terms_range
+
+		def slow(*args, **kwargs):
+			clock.now += 190.0  # a 2-invoice unit of 190 s: the next one is predicted at 190 s as well
+			return real(*args, **kwargs)
+
+		row = self.started()
+		self.run_until("outliers")
+		with (
+			patch.object(rebuild, "_clock", clock),
+			patch.object(rebuild_reads, "outlier_terms_range", wraps=slow) as sets,
+			patch.object(rebuild, "REBUILD_SLICE_S", 1000),  # the budget is not the reason the slice ends
+		):
+			outcome = rebuild.run_rebuild_slice(self.company, row.building_version)
+		self.assertEqual(outcome, rebuild.CONTINUE)
+		self.assertEqual(sets.call_count, 1)  # the first unit ran; the second would not fit in 300 s: skipped
+		checkpoint = self.checkpoint()
+		self.assertEqual(checkpoint["c2"]["units"], 1)
+		self.assertEqual(  # one unit of 2 invoices moved the cursor; the skipped unit moved nothing
+			checkpoint["cursor"]["after"], rebuild_reads.invoice_upper_bound(self.company, SI, "", 2)
+		)
+		with patch.object(rebuild, "_clock", clock):
+			self.slice_once()  # the next slice runs its first unit, whatever the prediction says
+		self.assertEqual(self.checkpoint()["c2"]["units"], 2)
+
+	def test_c2_dead_resume_uses_old_path(self):
+		"""A dead chain in a c2 unit costs one attributed resume, then the old path runs from the same cursor (C2-RES-2)."""
+		self.small_pages()
+		self.started()
+		self.run_until("outliers")
+		for _ in range(2):
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		before = self.checkpoint()
+		self.assertEqual(before["phase"], "outliers")
+		_sql_set(
+			self.company, building_heartbeat=now_datetime() - timedelta(seconds=2 * REBUILD_SLICE_S + 60)
+		)
+		self.assertTrue(rebuild.resume_if_dead(self.company))
+		resumed = self.checkpoint()
+		self.assertEqual(resumed["c2"]["dead_resumes"], 1)
+		self.assertEqual(resumed.get("resumes", 0), before.get("resumes", 0))  # not toward RESUME_CAP
+		with (
+			patch.object(rebuild_reads, "outlier_terms_range") as sets,
+			patch.object(rebuild_reads, "invoice_page", wraps=rebuild_reads.invoice_page) as pages,
+			patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert,
+		):
+			row = self.run_until("invoices")
+		sets.assert_not_called()
+		self.assertEqual(pages.call_args_list[0].args[2], before["cursor"]["after"])  # the same `after`
+		self.assertEqual(row.rebuild_checkpoint["c2"]["error"], "DeadResume")
+		self.assertEqual([c.args[0] for c in alert.call_args_list].count("open_selector_failed"), 0)
+		self.assertIsNone(row.error_code)
+		self.assertNotEqual(row.last_rebuild_outcome, rebuild.FAILED)
+		self.assertEqual(
+			_outliers(self.company, row.building_version),
+			self.chosen_python_rows(row, "Receivable") | self.chosen_python_rows(row, "Payable"),
+		)
+		self.run_to_flip()
+		summary = _summary(self.company, row.building_version)
+		self.assertEqual(summary["verdict"], "no_evidence")  # a dead c2 unit is no failure of c2
+		self.assertEqual(summary["counters"]["c2_error"], "DeadResume")
+
+	def test_c2_second_death_counts_toward_resume_cap(self):
+		"""The old-path unit after a c2 death dies too: that death is a normal resume, so RESUME_CAP can trip."""
+		self.small_pages()
+		self.started()
+		self.run_until("outliers")
+		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		for death in (1, 2):
+			_sql_set(
+				self.company, building_heartbeat=now_datetime() - timedelta(seconds=2 * REBUILD_SLICE_S + 60)
+			)
+			self.assertTrue(rebuild.resume_if_dead(self.company))  # no unit committed in between
+			checkpoint = self.checkpoint()
+			self.assertEqual(checkpoint["c2"]["dead_resumes"], 1)
+			self.assertEqual(checkpoint.get("resumes", 0), death - 1)
+
+
+class OutlierParityBulkCase(RebuildBase):
+	"""§4.4 at CI size through c2: 2,000 outlier terms among 2,100 ordinary ones, in 2,000-invoice units."""
+
+	prefix_tag = "c2twok"
+
+	@classmethod
+	def build_data(cls) -> None:
+		fx = cls.fx
+		posting = fx.today
+		stamp = frappe.utils.now_datetime()
+		fields = [
+			"name", "creation", "modified", "modified_by", "owner", "docstatus", "company",
+			"posting_date", "due_date", "customer", "debit_to", "grand_total", "is_return",
+		]  # fmt: skip
+		rows = []
+		for index in range(4100):
+			late = index < 2000
+			due = add_days(posting, 900 if late else 10)
+			rows.append(
+				(f"{cls.fx.prefix}-BULK-{index:05d}", stamp, stamp, "Administrator", "Administrator", 1,
+				 cls.company, posting, due, fx.customer, fx.receivable, 100, 0)
+			)  # fmt: skip
+		frappe.db.bulk_insert(SI, fields, rows, chunk_size=1000)
+
+	def test_two_thousand_outliers(self):
+		self.started()
+		with patch.object(
+			rebuild_reads, "invoice_upper_bound", wraps=rebuild_reads.invoice_upper_bound
+		) as bound:
+			row = self.run_until("invoices")
+		self.assertEqual(bound.call_args_list[0].args[3], 2000)  # the first unit is the start page
+		self.assertEqual(len(_outliers(self.company, row.building_version)), 2000)
+		self.assertEqual(row.building_lmax_receivable, 10)
+		self.assertGreater(row.rebuild_checkpoint["c2"]["units"], 1)
+
+
 class SiteSlotCase(RebuildBase):
 	prefix_tag = "slot"
 
@@ -1422,3 +1962,1471 @@ class MaintenanceCase(RebuildBase):
 				self.enqueue.assert_not_called()
 				self.assertTrue(switches.chain_stopped(self.company, "index"))
 				switches.consume_chain_stopped(self.company, "index")
+
+
+class _Crash(BaseException):
+	"""A worker that dies: nothing catches it."""
+
+
+class SelectorStepCase(RebuildBase):
+	"""Task 4: the selector step at the head of phase 2, the mode frozen at the start (Design 1, 6, 7).
+
+	The fixture ledger is small, so the company path reads it in one unit; `walk()` makes the walk path read it in
+	many small units.
+	"""
+
+	prefix_tag = "selstep"
+
+	@classmethod
+	def build_data(cls) -> None:
+		fx = cls.fx
+		si1 = fx.invoice(amount=100, terms=2)
+		fx.payment_entry(si1, amount=25, term=f"{fx.prefix}-Term-1")
+		si2 = fx.invoice(terms=0, posting_date=add_days(fx.today, -30))
+		fx.credit_note(si2, amount=20)
+		fx.invoice(terms=0, due_date=add_days(fx.today, 600))
+		fx.invoice(side="Payable", terms=2)
+		fx.advance()
+		fx.journal_entry()
+		fx.payment_entry(side="Receivable", amount=40)
+
+	def setUp(self) -> None:
+		super().setUp()
+		self.addCleanup(switches.consume_chain_stopped, self.company, "index")
+		switches.consume_chain_stopped(self.company, "index")
+
+	# --- helpers --------------------------------------------------------------------------------------
+
+	@staticmethod
+	def mode(value):
+		return patch.object(switches, "open_selector_mode", return_value=value)
+
+	def walk(self, limit=4, scan=40, page_max=50) -> None:
+		"""The walk path, in tiny pages: the company path is off, and the page and scan sizes are small."""
+		for target, name, value in (
+			(open_selector, "SELECT_COMPANY_READ_MAX", 3),
+			(open_selector, "SELECT_PAGE_ROWS", limit),
+			(open_selector, "SELECT_SCAN_ROWS", scan),
+			(rebuild, "SELECT_PAGE_MIN", 1),
+			(rebuild, "SELECT_PAGE_MAX", page_max),
+			(rebuild, "SELECT_SCAN_MIN", 1),
+			(rebuild, "SELECT_SCAN_MAX", 1000),
+		):
+			patcher = patch.object(target, name, value)
+			patcher.start()
+			self.addCleanup(patcher.stop)
+
+	def checkpoint(self) -> dict:
+		return _state_row(self.company).rebuild_checkpoint
+
+	def select(self) -> dict:
+		return self.checkpoint()["select"]
+
+	def edit(self, mutate) -> None:
+		checkpoint = json.loads(json.dumps(self.checkpoint()))
+		mutate(checkpoint)
+		_sql_set(self.company, rebuild_checkpoint=json.dumps(checkpoint))
+
+	def candidates(self, version: int) -> set:
+		frappe.db.rollback()
+		return set(
+			frappe.db.sql(
+				f"SELECT voucher_type, voucher_no, reason FROM `{CANDIDATE_TABLE}` "
+				"WHERE company = %s AND build_version = %s",
+				(self.company, version),
+			)
+		)
+
+	def off_signature(self) -> list:
+		"""The rows of a build with the selector off; the company is wiped again."""
+		with self.mode("off"):
+			version = self.started().building_version
+			self.run_full()
+		signature = _signature(self.company, version)
+		_wipe(self.company)
+		return signature
+
+	def select_one_unit(self) -> None:
+		"""Run exactly one select unit of a started build (the walk path leaves the selector unfinished)."""
+		self.run_until("invoices")
+		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+
+	def kill_chain(self) -> None:
+		_sql_set(
+			self.company, building_heartbeat=now_datetime() - timedelta(seconds=2 * REBUILD_SLICE_S + 60)
+		)
+
+	def seq(self) -> int:
+		return rebuild._slice_seq(_state_row(self.company))
+
+	def maintenance_slice(self, version: int) -> str:
+		with patch.object(switches, "maintenance_on", return_value=True):
+			return rebuild.run_rebuild_slice(self.company, version, slice_seq=self.seq())
+
+	def timed_select(self, clock, seconds, rows=None, examined=None):
+		"""`select_unit` as it is, but each call takes the next duration on the unit clock and reports given sizes."""
+		real = open_selector.select_unit
+		plan = iter(
+			zip(seconds, rows or [None] * len(seconds), examined or [None] * len(seconds), strict=True)
+		)
+
+		def spy(company, cursor):
+			unit = real(company, cursor)
+			step, unit_rows, unit_examined = next(plan, (0.001, None, None))
+			clock.now += step
+			return replace(
+				unit,
+				rows=unit.rows if unit_rows is None else unit_rows,
+				examined=unit.examined if unit_examined is None else unit_examined,
+			)
+
+		return patch.object(open_selector, "select_unit", spy)
+
+	# --- the mode, frozen at the start ----------------------------------------------------------------
+
+	def test_mode_frozen_at_start(self):
+		with self.mode("shadow"):
+			version = self.started().building_version
+		with self.mode(None):  # the key cannot be read mid-build: the frozen mode stays
+			row = self.run_full()
+		select = row.rebuild_checkpoint["select"]
+		self.assertEqual(select["mode"], "shadow")
+		self.assertTrue(select["done"])
+		self.assertNotIn("error", select)
+		self.assertNotIn("effective", select)
+		self.assertTrue(self.candidates(version))
+
+	def test_unknown_mode_at_start_is_off(self):
+		with self.mode(None), patch.object(frappe, "logger") as logger:
+			version = self.started().building_version
+		lines = [str(call) for call in logger.return_value.error.call_args_list]
+		self.assertEqual(len([line for line in lines if "pcal2_open_selector mode_unknown" in line]), 1)
+		self.assertNotIn("select", self.checkpoint())
+		row = self.run_full()
+		self.assertNotIn("select", row.rebuild_checkpoint)
+		self.assertEqual(_count(CANDIDATE_TABLE, self.company, version), 0)
+
+	def test_on_is_shadow_in_r1(self):
+		with self.mode("on"), patch.object(frappe, "logger") as logger:
+			version = self.started().building_version
+		lines = [str(call) for call in logger.return_value.error.call_args_list]
+		self.assertEqual(len([line for line in lines if "pcal2_open_selector on_is_shadow" in line]), 1)
+		self.assertEqual(self.select()["mode"], "shadow")
+		with self.mode("on"):  # an upgrade never applies to a running build; `on` is no downgrade either
+			row = self.run_full()
+		select = row.rebuild_checkpoint["select"]
+		self.assertEqual((select["mode"], select.get("effective", "shadow")), ("shadow", "shadow"))
+		self.assertTrue(self.candidates(version))
+
+	def test_downgrade_to_off_mid_select_stops_selector(self):
+		"""The build ends as a plain full rebuild; the verdict `incomplete` is written by the flip (Task 5)."""
+		self.walk(page_max=4)  # pages stay small, whatever other companies hold on the site
+		expected = self.off_signature()
+		version = self.started().building_version
+		self.select_one_unit()
+		for _ in range(60):  # units of the walk until the first candidates are stored
+			if _count(CANDIDATE_TABLE, self.company, version):
+				break
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		select = self.select()
+		units = select["units"]
+		self.assertFalse(select["done"])
+		stored = _count(CANDIDATE_TABLE, self.company, version)
+		self.assertGreater(stored, 0)
+		with self.mode("off"):
+			row = self.run_full()
+		select = row.rebuild_checkpoint["select"]
+		self.assertEqual((select["effective"], select["done"], select["units"]), ("off", True, units))
+		self.assertNotIn("error", select)
+		self.assertEqual(_count(CANDIDATE_TABLE, self.company, version), stored)  # no unit read after the key
+		self.assertEqual(_signature(self.company, version), expected)
+		with self.mode("off"):
+			self.run_to_flip()
+		summary = _summary(self.company, version)
+		self.assertEqual(summary["verdict"], "incomplete")
+		self.assertEqual((summary["mode_frozen"], summary["mode_effective"]), ("shadow", "off"))
+		self.assertEqual(summary["counters"]["produced"], 0)  # the compare stopped with the selector
+
+	def test_mode_off_has_no_select_key_and_runs_as_today(self):
+		with self.mode("off"), patch.object(rebuild_reads, "outlier_terms_range") as sets:
+			version = self.started().building_version
+			row = self.run_full()
+		self.assertNotIn("select", row.rebuild_checkpoint)
+		self.assertNotIn("c2", row.rebuild_checkpoint)  # c2 is part of the selector switch
+		sets.assert_not_called()
+		self.assertEqual(_count(CANDIDATE_TABLE, self.company, version), 0)
+
+	def test_missing_candidate_table_runs_as_off(self):
+		real = frappe.db.table_exists
+
+		def table_exists(doctype, *args, **kwargs):
+			return False if doctype == DOCTYPE_CANDIDATE else real(doctype, *args, **kwargs)
+
+		with self.mode("shadow"), patch("frappe.db.table_exists", table_exists):
+			version = self.started().building_version
+		self.assertNotIn("select", self.checkpoint())
+		row = self.run_full()
+		self.assertNotIn("select", row.rebuild_checkpoint)
+		self.assertNotIn("c2", row.rebuild_checkpoint)
+		self.assertEqual(_count(CANDIDATE_TABLE, self.company, version), 0)
+
+	def test_build_without_select_key_runs_as_today(self):
+		"""A build that started before the upgrade has no `select` key: no selector, no c2."""
+		expected = self.off_signature()
+		with self.mode("shadow"):
+			version = self.started().building_version
+		self.edit(lambda checkpoint: checkpoint.pop("select"))
+		with (
+			patch.object(rebuild_reads, "outlier_terms_range") as sets,
+			patch.object(open_selector, "select_unit") as unit,
+		):
+			row = self.run_full()
+		sets.assert_not_called()
+		unit.assert_not_called()
+		self.assertNotIn("select", row.rebuild_checkpoint)
+		self.assertEqual(_count(CANDIDATE_TABLE, self.company, version), 0)
+		self.assertEqual(_signature(self.company, version), expected)
+
+	# --- the step -------------------------------------------------------------------------------------
+
+	def test_select_runs_before_first_invoice_page(self):
+		self.walk()
+		self.started()
+		self.run_until("invoices")
+		events = []
+		real_select, real_page = open_selector.select_unit, rebuild_reads.invoice_page
+
+		def select(*args, **kwargs):
+			events.append("select")
+			return real_select(*args, **kwargs)
+
+		def page(*args, **kwargs):
+			events.append("page")
+			return real_page(*args, **kwargs)
+
+		with (
+			patch.object(open_selector, "select_unit", select),
+			patch.object(rebuild_reads, "invoice_page", page),
+		):
+			self.run_full()
+		self.assertGreater(events.count("select"), 2)
+		self.assertGreater(events.count("page"), 0)
+		self.assertNotIn("select", events[events.index("page") :])
+
+	def test_select_resume_same_set(self):
+		self.walk()
+		version = self.started().building_version
+		self.run_full()
+		expected = self.candidates(version)
+		self.assertTrue(expected)
+		_wipe(self.company)
+		version = self.started().building_version
+		self.run_until("invoices")
+		self.assertEqual(self.maintenance_slice(version), rebuild.STOPPED)
+		select = self.select()
+		self.assertFalse(select["done"])
+		self.assertEqual(select["units"], 1)
+		self.run_full()
+		self.assertTrue(self.select()["done"])
+		self.assertGreater(self.select()["units"], 2)
+		self.assertEqual(self.candidates(version), expected)
+
+	def test_maintenance_stops_select_unit(self):
+		self.walk()
+		version = self.started().building_version
+		self.run_until("invoices")
+		self.enqueue.reset_mock()
+		self.assertEqual(self.maintenance_slice(version), rebuild.STOPPED)
+		self.assertEqual(self.select()["units"], 1)  # the unit in hand committed; no second one started
+		self.enqueue.assert_not_called()
+		self.assertTrue(switches.chain_stopped(self.company, "index"))
+
+	def test_crash_mid_unit_rolls_back_rows_and_cursor(self):
+		version = self.started().building_version
+		self.run_until("invoices")
+		before = self.select()
+		real = open_selector.store
+
+		def store_then_die(*args, **kwargs):
+			real(*args, **kwargs)  # the rows are written, the commit never comes
+			raise _Crash
+
+		with patch.object(open_selector, "store", store_then_die), self.assertRaises(_Crash):
+			self.slice_once()
+		self.assertEqual(_count(CANDIDATE_TABLE, self.company, version), 0)
+		self.assertEqual(self.select(), before)
+
+	def test_deadlock_in_select_retried(self):
+		version = self.started().building_version
+		self.run_until("invoices")
+		real, calls = open_selector.select_unit, []
+
+		def flaky(*args, **kwargs):
+			calls.append(1)
+			if len(calls) == 1:
+				raise frappe.QueryDeadlockError()
+			return real(*args, **kwargs)
+
+		with patch.object(open_selector, "select_unit", flaky):
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		self.assertEqual(len(calls), 2)
+		select = self.select()
+		self.assertEqual((select["done"], select["units"]), (True, 1))
+		self.assertNotIn("error", select)  # a deadlock is no selector error: the unit ran again
+		self.assertTrue(self.candidates(version))
+
+	# --- dead units -----------------------------------------------------------------------------------
+
+	def test_dead_select_unit_costs_one_resume_then_full_pass(self):
+		self.walk()
+		version = self.started().building_version
+		self.run_until("invoices")
+		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		resumes = self.checkpoint().get("resumes", 0)
+		self.kill_chain()
+		self.assertTrue(rebuild.resume_if_dead(self.company))
+		self.assertEqual(self.select()["dead_resumes"], 1)
+		self.assertEqual(self.checkpoint().get("resumes", 0), resumes)
+		with patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert:
+			row = self.run_full()
+		select = row.rebuild_checkpoint["select"]
+		self.assertEqual((select["done"], select["error"]), (True, "DeadResume"))
+		failed = [call for call in alert.call_args_list if call.args[0] == "open_selector_failed"]
+		self.assertEqual(len(failed), 1)  # Design 6: a select DeadResume queues the alert (a c2 one does not)
+		self.assertRegex(failed[0].args[2], metrics._MESSAGE)
+		self.assertIsNone(row.error_code)
+		self.run_to_flip()
+		current = _state_row(self.company)
+		self.assertEqual(current.build_version, version)
+		self.assertNotEqual(current.error_code, "ResumeCap")
+		self.assertEqual(_summary(self.company, version)["verdict"], "no_evidence")  # never `failed`
+
+	def test_attributed_dead_resume_not_in_resumes(self):
+		self.walk()
+		for unit in ("select", "c2", "hist"):
+			with self.subTest(dead_unit=unit):
+				_wipe(self.company)
+				self.started()
+				if unit == "select":
+					self.select_one_unit()
+				elif unit == "c2":
+					self.run_until("outliers")
+				before = self.checkpoint().get("resumes", 0)
+				self.kill_chain()
+				self.assertTrue(rebuild.resume_if_dead(self.company))
+				checkpoint = self.checkpoint()
+				if unit == "select":
+					self.assertEqual(checkpoint["select"]["dead_resumes"], 1)
+				elif unit == "c2":
+					self.assertEqual(checkpoint["c2"]["dead_resumes"], 1)
+				self.assertEqual(checkpoint.get("resumes", 0), before + int(unit == "hist"))
+
+	def test_second_dead_select_unit_counts_toward_resume_cap(self):
+		"""The full-pass unit after a select death dies too: that death is a normal resume (RESUME_CAP can trip)."""
+		self.walk()
+		self.started()
+		self.select_one_unit()
+		for death in (1, 2):
+			self.kill_chain()
+			self.assertTrue(rebuild.resume_if_dead(self.company))  # no unit committed in between
+			checkpoint = self.checkpoint()
+			self.assertEqual(checkpoint["select"]["dead_resumes"], 1)
+			self.assertEqual(checkpoint.get("resumes", 0), death - 1)
+
+	def test_dead_resume_in_other_phase_not_counted_to_select(self):
+		self.walk()
+		with self.subTest(dead_unit="hist"):
+			self.started()
+			self.kill_chain()
+			self.assertTrue(rebuild.resume_if_dead(self.company))
+			self.assertEqual(self.select()["dead_resumes"], 0)
+			self.assertEqual(self.checkpoint()["resumes"], 1)
+		with self.subTest(dead_unit="full pass"):
+			_wipe(self.company)
+			self.started()
+			self.run_until("invoices")
+			for _ in range(60):
+				if self.select()["done"]:
+					break
+				self.slice_once()
+			self.assertTrue(self.select()["done"])
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)  # a full-pass unit
+			self.assertEqual(self.phase(), "invoices")
+			self.kill_chain()
+			self.assertTrue(rebuild.resume_if_dead(self.company))
+			self.assertEqual(self.select()["dead_resumes"], 0)
+			self.assertEqual(self.checkpoint()["resumes"], 1)
+
+	def test_maintenance_stop_does_not_count_dead_resume(self):
+		self.walk()
+		version = self.started().building_version
+		self.run_until("invoices")
+		self.assertEqual(self.maintenance_slice(version), rebuild.STOPPED)
+		before = self.checkpoint().get("resumes", 0)
+		self.kill_chain()
+		with patch.object(jobs, "chain_job_status", return_value="finished"):
+			self.assertTrue(rebuild.resume_if_dead(self.company))
+		self.assertEqual(self.select()["dead_resumes"], 0)  # a stop for maintenance is no dead unit
+		self.assertEqual(self.checkpoint().get("resumes", 0), before)
+
+	# --- failures -------------------------------------------------------------------------------------
+
+	def test_persist_failure_in_select_sets_select_error(self):
+		self.started()
+		self.run_until("invoices")
+
+		def conflict(*args, **kwargs):
+			raise writer.WriteConflict("lost")
+
+		with patch.object(open_selector, "select_unit", conflict):
+			self.assertEqual(self.slice_once(), rebuild.FAILED)
+		select = self.select()
+		self.assertEqual((select["done"], select["error"]), (True, "WriteConflict"))
+		with patch.object(open_selector, "select_unit") as unit:  # a retried build skips the selector
+			self.run_full()
+		unit.assert_not_called()
+
+	def test_error_code_label_select(self):
+		self.started()
+		self.run_until("invoices")
+
+		def conflict(*args, **kwargs):
+			raise writer.WriteConflict("lost")
+
+		with patch.object(open_selector, "select_unit", conflict):
+			self.assertEqual(self.slice_once(), rebuild.FAILED)
+		row = _state_row(self.company)
+		self.assertEqual((row.last_rebuild_outcome, row.error_code), (rebuild.FAILED, "WriteConflict@select"))
+
+	def test_selector_error_isolated(self):
+		expected = self.off_signature()
+		with self.mode("shadow"):
+			version = self.started().building_version
+
+		def broken(*args, **kwargs):
+			raise ValueError("broken")
+
+		with (
+			patch.object(open_selector, "select_unit", broken),
+			patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert,
+		):
+			row = self.run_full()
+		select = row.rebuild_checkpoint["select"]
+		self.assertEqual((select["done"], select["error"]), (True, "ValueError"))
+		self.assertEqual([call.args[0] for call in alert.call_args_list].count("open_selector_failed"), 1)
+		self.assertIsNone(row.error_code)
+		self.assertEqual(_count(CANDIDATE_TABLE, self.company, version), 0)
+		self.assertEqual(_signature(self.company, version), expected)  # the full pass is the plain rebuild
+
+	def test_selector_error_rolls_back_the_unit(self):
+		"""The rows of the unit that failed are gone: the selector ends with the earlier units only."""
+		self.walk()
+		version = self.started().building_version
+		self.select_one_unit()
+		self.assertEqual(self.select()["units"], 1)
+		real = open_selector.store
+
+		def store_row_then_fail(company, build_version, candidates):
+			real(company, build_version, {**candidates, (SI, "ROLLED-BACK"): "open"})
+			raise ValueError("late")
+
+		with patch.object(open_selector, "store", store_row_then_fail):
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		self.assertEqual(self.select()["error"], "ValueError")
+		self.assertNotIn((SI, "ROLLED-BACK", "open"), self.candidates(version))
+		self.assertEqual(self.select()["units"], 1)
+
+	def test_select_error_log_class_only(self):
+		name = f"{self.fx.prefix}-SECRET-VOUCHER"
+		for error in (ValueError, writer.WriteConflict):
+			with self.subTest(error=error.__name__):
+				_wipe(self.company)
+				self.started()
+				self.run_until("invoices")
+
+				def broken(*args, _error=error, **kwargs):
+					raise _error(f"cannot read {name}")
+
+				with (
+					patch.object(open_selector, "select_unit", broken),
+					patch.object(frappe, "logger") as logger,
+				):
+					self.slice_once()
+				logged = " ".join(str(call) for call in logger.mock_calls)
+				self.assertIn(error.__name__, logged)
+				self.assertNotIn(name, logged)  # the class only, never the message
+
+	def test_no_progress_ends_selector(self):
+		"""A unit that leaves its cursor where it was ends the selector: the build goes on with the full pass."""
+		self.walk()
+		expected = self.off_signature()
+		with self.mode("shadow"):
+			version = self.started().building_version
+		self.select_one_unit()
+		real = open_selector.select_unit
+
+		def stuck(company, cursor):
+			unit = real(company, cursor)
+			return replace(unit, cursor={**cursor, "done": False})
+
+		with (
+			patch.object(open_selector, "select_unit", stuck),
+			patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert,
+		):
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		select = self.select()
+		self.assertEqual((select["done"], select["error"]), (True, "NoProgress"))
+		self.assertEqual([call.args[0] for call in alert.call_args_list].count("open_selector_failed"), 1)
+		self.run_to_flip()
+		self.assertEqual(_signature(self.company, version), expected)
+		self.assertEqual(_summary(self.company, version)["verdict"], "failed")
+
+	def test_off_checkpoint_dead_unit_counts_as_a_resume(self):
+		"""A build with no selector (mode off, or an old checkpoint) charges a dead unit to `resumes`, as before."""
+		for phase in ("outliers", "invoices"):
+			with self.subTest(phase=phase), self.mode("off"):
+				_wipe(self.company)
+				self.started()
+				self.run_until(phase)
+				before = self.checkpoint().get("resumes", 0)
+				self.kill_chain()
+				self.assertTrue(rebuild.resume_if_dead(self.company))
+				checkpoint = self.checkpoint()
+				self.assertEqual(checkpoint.get("resumes", 0), before + 1)
+				self.assertNotIn("select", checkpoint)
+				self.assertNotIn("c2", checkpoint)
+
+	def test_frozen_off_build_never_reads_the_key(self):
+		with self.mode("off"):
+			self.started()
+		with patch.object(switches, "open_selector_mode", side_effect=AssertionError("read")):
+			self.run_full()
+
+	def test_failure_before_the_unit_is_no_select_failure(self):
+		"""A later unit of the slice that fails before it knows its phase must not end the selector."""
+		self.walk()
+		version = self.started().building_version
+		self.run_until("invoices")
+		real, calls = state.begin_write, []
+
+		def flaky(*args, **kwargs):
+			calls.append(1)
+			if len(calls) == 2:  # the second unit of the slice, before its phase is read
+				raise ValueError("early")
+			return real(*args, **kwargs)
+
+		with patch.object(state, "begin_write", flaky):
+			self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.FAILED)
+		select = self.select()
+		self.assertEqual(select["units"], 1)  # the first unit ran and committed
+		self.assertFalse(select["done"])
+		self.assertNotIn("error", select)
+
+	def test_c2_error_log_class_only_and_label(self):
+		name = f"{self.fx.prefix}-SECRET-VOUCHER"
+		self.started()
+		self.run_until("outliers")
+
+		def broken(*args, **kwargs):
+			raise writer.WriteConflict(f"cannot write {name}")
+
+		with (
+			patch.object(rebuild_reads, "outlier_rows_range", broken),
+			patch.object(frappe, "logger") as logger,
+		):
+			self.assertEqual(self.slice_once(), rebuild.FAILED)
+		logged = " ".join(str(call) for call in logger.mock_calls)
+		self.assertIn("WriteConflict", logged)
+		self.assertNotIn(name, logged)
+		self.assertEqual(_state_row(self.company).error_code, "WriteConflict@c2")
+
+	def test_timeout_propagates(self):
+		self.started()
+		self.run_until("invoices")
+
+		def late(*args, **kwargs):
+			raise TimeoutError
+
+		with patch.object(open_selector, "select_unit", late), self.assertRaises(TimeoutError):
+			self.slice_once()
+		select = self.select()
+		self.assertFalse(select["done"])
+		self.assertNotIn("error", select)
+
+	# --- sizing ---------------------------------------------------------------------------------------
+
+	def test_unit_limit_resize_by_time(self):
+		self.walk(limit=4)
+		clock = _Clock()
+		with (
+			patch.object(rebuild, "SELECT_PAGE_MAX", 6),
+			patch.object(rebuild, "SELECT_UNIT_TARGET_MS", 15_000),  # the numbers below are for a 15 s target
+			patch.object(rebuild, "_clock", clock),
+		):
+			self.started()
+			self.run_until("invoices")
+			limits = []
+			# 30 s for a full page of 4 -> 2; 5 s for a full page of 2 -> at most doubles to 4; 1 ms -> clamp 6
+			with self.timed_select(clock, [30.0, 5.0, 0.001], rows=[4, 2, 4], examined=[4, 2, 4]):
+				for _ in range(3):
+					self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+					limits.append(self.select()["cursor"]["limit"])
+		self.assertEqual(limits, [2, 4, 6])
+
+	def test_scan_sized_by_examined_rate(self):
+		self.walk(limit=4, scan=40)
+		clock = _Clock()
+		with (
+			patch.object(rebuild, "SELECT_PAGE_MAX", 20),
+			patch.object(rebuild, "SELECT_UNIT_TARGET_MS", 15_000),  # the numbers below are for a 15 s target
+			patch.object(rebuild, "_clock", clock),
+		):
+			self.started()
+			self.run_until("invoices")
+			seen = []
+			# dense (examined == rows), then sparse (examined = 10 x rows): scan follows ms per examined row
+			with self.timed_select(clock, [7.5, 3.0, 0.8], rows=[4, 8, 16], examined=[4, 80, 16]):
+				for _ in range(3):
+					self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+					select = self.select()
+					seen.append((select["cursor"]["limit"], select["cursor"]["scan"], select["next_ms"]))
+		self.assertEqual([entry[:2] for entry in seen], [(8, 8), (16, 16), (20, 32)])
+		self.assertAlmostEqual(seen[0][2], 15_000, delta=2)  # 8 rows x 1875 ms = 8 examined x 1875 ms
+		self.assertAlmostEqual(seen[1][2], 6_000, delta=2)  # max(16 x 375, 16 x 37.5): the page rate
+		self.assertAlmostEqual(
+			seen[2][2], 1_600, delta=2
+		)  # dense again: max(20 x 50, 32 x 50), the scan rate
+
+	def test_scan_never_below_limit(self):
+		self.walk(limit=8, scan=2)
+		clock = _Clock()
+		with patch.object(rebuild, "SELECT_PAGE_MAX", 20), patch.object(rebuild, "_clock", clock):
+			self.started()
+			self.run_until("invoices")
+			with self.timed_select(clock, [0.001], rows=[8], examined=[8]):
+				self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		cursor = self.select()["cursor"]
+		self.assertEqual(
+			(cursor["limit"], cursor["scan"]), (16, 16)
+		)  # scan 2 x 2 = 4 would be below the page
+
+	def test_first_unit_of_slice_never_skipped(self):
+		self.walk()
+		self.started()
+		self.run_until("invoices")
+		self.edit(lambda checkpoint: checkpoint["select"].update(next_ms=200_000))
+		self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		self.assertEqual(self.select()["units"], 1)
+
+	def test_skip_start_ends_slice(self):
+		self.walk()
+		clock = _Clock()
+		version = self.started().building_version
+		self.run_until("invoices")
+		with (
+			patch.object(rebuild, "time", SimpleNamespace(monotonic=clock)),
+			patch.object(rebuild, "_clock", clock),
+			patch.object(rebuild, "REBUILD_SLICE_S", 1000),  # the budget is not the reason the slice ends
+			self.timed_select(clock, [260.0]),
+			patch.object(open_selector, "store", wraps=open_selector.store) as store,
+		):
+			outcome = rebuild.run_rebuild_slice(self.company, version)
+			self.assertEqual(outcome, rebuild.CONTINUE)
+			self.assertEqual(
+				self.select()["units"], 1
+			)  # unit 1 took 260 s; unit 2 (predicted 65 s) did not start
+			self.assertEqual(store.call_count, 1)
+			stored = _count(CANDIDATE_TABLE, self.company, version)
+			after = self.select()["cursor"]
+			clock.now = 0.0
+			with patch.object(rebuild, "REBUILD_SLICE_S", 0):  # one unit: the first of the slice always runs
+				rebuild.run_rebuild_slice(self.company, version)
+		self.assertEqual(self.select()["units"], 2)
+		self.assertNotEqual(self.select()["cursor"], after)
+		self.assertGreaterEqual(_count(CANDIDATE_TABLE, self.company, version), stored)
+
+	# --- phase 2 ------------------------------------------------------------------------------------
+
+	def test_phase2_reset_on_unknown_cursor_shape(self):
+		"""A cursor of the open-only shape (a later release) in a build this code runs: back to the full pass."""
+		expected = self.off_signature()
+		with self.mode("off"):
+			version = self.started().building_version
+			self.run_until("invoices")
+			self.edit(
+				lambda checkpoint: checkpoint.update(
+					cursor={"open": {"type": "", "no": ""}}, carry=[[SI, "X"]], done=5, total=99
+				)
+			)
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+			checkpoint = self.checkpoint()
+			self.assertNotIn("open", checkpoint["cursor"])
+			self.assertEqual(checkpoint["total"], rebuild_reads.invoice_count(self.company))
+			self.assertIn("side", checkpoint["cursor"])
+			self.assertNotIn([SI, "X"], checkpoint["carry"])
+			self.run_full()
+		self.assertEqual(_signature(self.company, version), expected)
+
+	def test_phase_ms_accumulates(self):
+		clock, reads = _Clock(), []
+
+		def stepping():
+			reads.append(1)
+			return clock.step(0.25)  # each read moves the clock a quarter second
+
+		with self.mode("shadow"), patch.object(rebuild, "_clock", stepping):
+			self.started()
+			hist_units = 0
+			while self.phase() == "hist":
+				self.slice_once()
+				hist_units += 1
+			phase_ms = self.checkpoint()["phase_ms"]
+			self.assertEqual(phase_ms, {"hist": 250 * hist_units})  # two reads a unit: one step
+			before, outlier_units = len(reads), 0
+			while self.phase() == "outliers":
+				self.slice_once()
+				outlier_units += 1
+			phase_ms = self.checkpoint()["phase_ms"]
+			# a unit reads the clock at its start and its end, and a c2 unit twice in between (the one clock of the sizing)
+			self.assertEqual(
+				(phase_ms["hist"], phase_ms["outliers"]),
+				(250 * hist_units, 250 * (len(reads) - before - outlier_units)),
+			)
+			self.run_full()
+		phase_ms = self.checkpoint()["phase_ms"]
+		self.assertEqual(set(phase_ms), {"hist", "outliers", "select", "invoices", "others"})
+		self.assertTrue(all(isinstance(value, int) and value > 0 for value in phase_ms.values()))
+
+	# --- review cycle 1: prior of the first unit, company-path fallback, budget, mode_unknown ---------
+
+	def test_first_select_unit_has_a_prior(self):
+		"""M4: `select.next_ms` starts at the 45 s prior, so a first select unit started late in a slice is skipped."""
+		self.started()
+		self.assertEqual(self.select()["next_ms"], SELECT_FIRST_UNIT_MS)
+		clock = _Clock()
+		real = rebuild_reads.invoice_count
+
+		def count(*args, **kwargs):  # the last unit of phase 1b: it is slow
+			clock.now += 230.0
+			return real(*args, **kwargs)
+
+		self.run_until("outliers")
+		with (
+			patch.object(rebuild, "time", SimpleNamespace(monotonic=clock)),
+			patch.object(rebuild_reads, "invoice_count", count),
+			patch.object(rebuild, "REBUILD_SLICE_S", 1000),  # the budget is not the reason the slice ends
+			patch.object(open_selector, "select_unit", wraps=open_selector.select_unit) as unit,
+		):
+			outcome = rebuild.run_rebuild_slice(self.company, _state_row(self.company).building_version)
+		self.assertEqual(outcome, rebuild.CONTINUE)
+		self.assertEqual(self.phase(), "invoices")
+		unit.assert_not_called()  # 230 s + 1.5 x 45 s do not fit in the job timeout: the slice ends first
+		self.assertEqual(self.select().get("units", 0), 0)
+
+	def test_dead_company_unit_makes_the_next_build_take_the_walk(self):
+		"""M5: a select unit that died on the company path is followed by a build that walks (C3-SWP-d)."""
+		version = self.started().building_version
+		self.run_until("invoices")
+		self.kill_chain()
+		self.assertTrue(rebuild.resume_if_dead(self.company))
+		self.run_to_flip()
+		dead = _summary(self.company, version)
+		self.assertEqual(dead["verdict"], "no_evidence")
+		self.assertEqual(
+			(dead["counters"]["select_error"], dead["counters"]["path"]), ("DeadResume", "company")
+		)
+		walked = self.started(reason="periodic").building_version
+		row = self.run_past_select()
+		select = row.rebuild_checkpoint["select"]
+		self.assertEqual(select["fallback"], "walk_after_dead_company")
+		self.assertEqual(select["cursor"]["path"], "walk")
+		self.run_to_flip()
+		summary = _summary(self.company, walked)
+		self.assertEqual(summary["verdict"], "clean")
+		self.assertEqual(
+			(summary["counters"]["fallback"], summary["counters"]["path"]), (select["fallback"], "walk")
+		)
+		for _ in range(
+			2
+		):  # m-3: the walk build has no select error, but the last three rows still hold the dead unit
+			again_walk = self.started(reason="periodic").building_version
+			self.run_to_flip()
+			held = _summary(self.company, again_walk)
+			self.assertEqual(
+				(held["counters"]["fallback"], held["counters"]["path"]), ("walk_after_dead_company", "walk")
+			)
+		chosen = self.started(reason="periodic").building_version  # three walk builds later: the company path
+		self.run_to_flip()
+		again = _summary(self.company, chosen)
+		self.assertEqual((again["counters"]["fallback"], again["counters"]["path"]), ("", "company"))
+		self.assertEqual(self.candidates(chosen), self.candidates(walked))  # the same set on both paths
+
+	def test_company_read_timeout_makes_the_next_build_take_the_walk(self):
+		"""N1: a timed-out company read rolls its unit back (no cursor); the summary still says `company`, so the next build walks."""
+		version = self.started().building_version
+		with patch.object(open_selector, "company_read", side_effect=open_selector.CompanyReadTimeout):
+			self.run_to_flip()
+		failed = _summary(self.company, version)
+		self.assertEqual(failed["verdict"], "failed")
+		self.assertEqual(
+			(failed["counters"]["select_error"], failed["counters"]["path"]),
+			("CompanyReadTimeout", "company"),
+		)
+		walked = self.started(reason="periodic").building_version
+		self.run_to_flip()
+		summary = _summary(self.company, walked)
+		self.assertEqual(summary["verdict"], "clean")
+		self.assertEqual(
+			(summary["counters"]["fallback"], summary["counters"]["path"]),
+			("walk_after_dead_company", "walk"),
+		)
+
+	def test_budget_ends_selector_with_no_evidence(self):
+		"""M7: examined entries over the budget (or select time over it) end the selector; the verdict is not `clean`."""
+		self.walk()
+		clock = _Clock()
+		for name, patches in (
+			("examined", {"SELECT_BUDGET_FACTOR": 0, "SELECT_BUDGET_MIN": 0}),
+			("ms", {"SELECT_BUDGET_MS": 1_000}),
+		):
+			with self.subTest(budget=name):
+				_wipe(self.company)
+				clock.now = 0.0
+				patched = [patch.object(rebuild, key, value) for key, value in patches.items()]
+				for patcher in patched:
+					patcher.start()
+				try:
+					version = self.started().building_version
+					self.run_until("invoices")
+					with (
+						patch.object(rebuild, "_clock", clock),
+						self.timed_select(clock, [5.0], rows=[4], examined=[4]),
+						patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert,
+					):
+						self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+					select = self.select()
+					self.assertEqual((select["done"], select["error"]), (True, "Budget"))
+					self.assertEqual(select["units"], 1)
+					failed = [call for call in alert.call_args_list if call.args[0] == "open_selector_failed"]
+					self.assertEqual(len(failed), 1)
+					self.assertIn("class=Budget phase=select", failed[0].args[2])
+					self.assertRegex(failed[0].args[2], metrics._MESSAGE)
+					self.run_to_flip()
+					summary = _summary(self.company, version)
+					self.assertEqual(summary["verdict"], "no_evidence")
+					self.assertEqual(summary["counters"]["select_error"], "Budget")
+				finally:
+					for patcher in patched:
+						patcher.stop()
+
+	def test_budget_follows_the_real_company_row_count(self):
+		"""N2: the entry budget is sized from the company's real row count, not from the company-path cap."""
+		self.walk()
+		for entries, over in ((5_000_000, False), (10, True)):
+			with self.subTest(company_entries=entries):
+				_wipe(self.company)
+				clock = _Clock()
+				self.started()
+				self.run_until("invoices")
+				with (
+					patch.object(open_selector, "company_entries", return_value=entries),
+					patch.object(rebuild, "_clock", clock),
+					self.timed_select(clock, [0.5], rows=[4], examined=[20_000_000]),
+				):
+					self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+				select = self.select()
+				self.assertEqual(select["company_entries"], entries)
+				self.assertEqual(select.get("error"), "Budget" if over else None)
+
+	def test_a_stopped_entry_count_does_not_fail_the_select(self):
+		"""m-2: the count of the walk budget is capped; when it stops, the capped path count sizes the budget."""
+		self.walk()
+		self.started()
+		self.run_until("invoices")
+		with patch.object(open_selector, "company_entries", return_value=None):
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		select = self.select()
+		self.assertFalse(select.get("error"))
+		self.assertEqual(select["company_entries"], select["cursor"]["company_rows"])
+
+	def test_budget_never_ends_a_finished_selector(self):
+		"""The company path is one unit: it is done when the budget is looked at, so no `Budget` and a clean verdict."""
+		with (
+			patch.object(rebuild, "SELECT_BUDGET_FACTOR", 0),
+			patch.object(rebuild, "SELECT_BUDGET_MIN", 0),
+			patch.object(rebuild, "SELECT_BUDGET_MS", 0),
+		):
+			version = self.started().building_version
+			self.run_to_flip()
+		summary = _summary(self.company, version)
+		self.assertEqual(summary["verdict"], "clean")
+		self.assertEqual(summary["counters"]["select_error"], "")
+
+	def test_unknown_mode_is_alerted_and_counted(self):
+		"""m6: a mistyped key value ends in one `open_selector_failed` alert and `mode_unknown` in the summary."""
+		with self.mode(None), patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert:
+			version = self.started().building_version
+		failed = [call for call in alert.call_args_list if call.args[0] == "open_selector_failed"]
+		self.assertEqual(len(failed), 1)
+		self.assertIn("mode_unknown", failed[0].args[2])
+		self.assertRegex(failed[0].args[2], metrics._MESSAGE)
+		self.assertEqual(self.checkpoint()["mode_unknown"], 1)
+		self.run_to_flip()
+		summary = _summary(self.company, version)
+		self.assertEqual(summary["verdict"], "no_select")
+		self.assertEqual(summary["counters"]["mode_unknown"], 1)
+
+	def test_select_error_is_a_summary_counter(self):
+		"""M3: the class that ended the selector is in the Build Summary counters."""
+		version = self.started().building_version
+
+		def broken(*args, **kwargs):
+			raise ValueError("broken")
+
+		with patch.object(open_selector, "select_unit", broken):
+			self.run_to_flip()
+		summary = _summary(self.company, version)
+		self.assertEqual(summary["verdict"], "failed")
+		self.assertEqual(summary["counters"]["select_error"], "ValueError")
+
+	def test_database_error_alert_has_errno(self):
+		"""m5: an alert for a database error names the error number next to the class, never the text."""
+		name = f"{self.fx.prefix}-SECRET-VOUCHER"
+		self.started()
+		self.run_until("invoices")
+
+		def broken(*args, **kwargs):
+			raise frappe.db.ProgrammingError(1146, f"Table 'x' doesn't exist {name}")
+
+		with (
+			patch.object(open_selector, "select_unit", broken),
+			patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert,
+		):
+			self.slice_once()
+		failed = [call for call in alert.call_args_list if call.args[0] == "open_selector_failed"]
+		self.assertEqual(len(failed), 1)
+		self.assertIn("class=ProgrammingError errno=1146 phase=select", failed[0].args[2])
+		self.assertNotIn(name, failed[0].args[2])
+
+
+class _Lines(logging.Handler):
+	"""The lines of a logger, kept in a list."""
+
+	def __init__(self):
+		super().__init__(logging.DEBUG)
+		self.lines = []
+
+	def emit(self, record):
+		self.lines.append(record.getMessage())
+
+
+# The counters of a Build Summary row (Design 11).
+SUMMARY_COUNTERS = (
+	"wall_ms", "busy_ms", "slices", "units", "stopped", "resumes", "mode_frozen", "mode_effective", "fallback",
+	"path", "company_rows", "hist_ms", "outliers_ms", "c2_units", "c2_unit_max_ms", "c2_error",
+	"c2_dead_resumes", "select_ms", "select_pages", "select_rows", "rows_examined", "select_unit_max_ms",
+	"doubled", "aggregated", "null_rows", "candidates", "candidate_ple_rows", "built", "produced", "missing",
+	"late", "deferred", "misses", "miss_overflow", "outlier_diff", "compare_error", "phase2_ms", "replay_ms",
+	"select_error", "mark_error", "mode_unknown", "company_entries",
+)  # fmt: skip
+
+
+class ShadowCase(RebuildBase):
+	"""Task 5: the shadow compare of the full pass, late and deferred changes of the replay, the flip's verdict."""
+
+	prefix_tag = "shadow"
+
+	@classmethod
+	def build_data(cls) -> None:
+		fx = cls.fx
+		si = fx.invoice(amount=100, terms=2)
+		fx.payment_entry(si, amount=25, term=f"{fx.prefix}-Term-1")
+		fx.invoice(terms=0, due_date=add_days(fx.today, 600))  # an outlier term
+		fx.invoice(side="Payable", terms=2)
+		fx.journal_entry()
+
+	def setUp(self) -> None:
+		super().setUp()
+		self.since = str(now_datetime())
+		self.enterContext(patch.object(switches, "open_selector_mode", return_value="shadow"))
+		self.addCleanup(switches.consume_chain_stopped, self.company, "index")
+
+	# --- helpers --------------------------------------------------------------------------------------
+
+	def party_invoice(self, **fields):
+		"""An invoice of its own party, committed; return (invoice, party)."""
+		party = self.fx._make_party("Customer", f"S{uuid4().hex[:8]}")
+		invoice = self.fx.invoice(customer=party, terms=0, **fields)
+		frappe.db.commit()
+		return invoice, party
+
+	def age(self, *invoices) -> None:
+		"""Put the ledger rows of the vouchers 10 hours back: outside the overlap the replay re-reads."""
+		then = now_datetime() - timedelta(hours=10)
+		frappe.db.sql(
+			"UPDATE `tabPayment Ledger Entry` SET creation = %s, modified = %s WHERE company = %s "
+			"AND voucher_no IN %s",
+			(then, then, self.company, tuple(invoice.name for invoice in invoices)),
+		)
+		frappe.db.commit()
+
+	def touch(self, invoice) -> None:
+		"""A ledger change after the build started: the replay reads it."""
+		now = now_datetime()
+		frappe.db.sql(
+			"UPDATE `tabPayment Ledger Entry` SET creation = %s, modified = %s WHERE company = %s "
+			"AND voucher_no = %s",
+			(now, now, self.company, invoice.name),
+		)
+		frappe.db.commit()
+
+	@staticmethod
+	def hide(*invoices):
+		"""The selector 'misses' these invoices: `store` leaves them out of the candidate table."""
+		real = open_selector.store
+		hidden = {(SI, invoice.name) for invoice in invoices}
+
+		def store(company, build_version, candidates):
+			return real(
+				company, build_version, {key: why for key, why in candidates.items() if key not in hidden}
+			)
+
+		return patch.object(open_selector, "store", store)
+
+	def reasons(self, version: int) -> dict:
+		frappe.db.rollback()
+		rows = frappe.db.sql(
+			f"SELECT voucher_no, reason FROM `{CANDIDATE_TABLE}` WHERE company = %s AND build_version = %s "
+			"AND reason IN ('miss', 'late', 'deferred')",
+			(self.company, version),
+		)
+		return dict(rows)
+
+	def alerts(self, spy, kind: str) -> list:
+		return [call for call in spy.call_args_list if call.args[0] == kind]
+
+	def error_logs(self, kind: str) -> list:
+		frappe.db.rollback()
+		return frappe.get_all(
+			"Error Log",
+			filters={"method": metrics.error_title(kind), "creation": (">=", self.since)},
+			fields=["name", "error"],
+		)
+
+	def off_signature(self) -> list:
+		with patch.object(switches, "open_selector_mode", return_value="off"):
+			version = self.started().building_version
+			self.run_to_flip()
+		signature = _signature(self.company, version)
+		_wipe(self.company)
+		return signature
+
+	def flip_with(self, *hidden) -> int:
+		"""A shadow first fill that flips; the hidden invoices are 'missed' by the selector. Return its version."""
+		with self.hide(*hidden):
+			version = self.started().building_version
+			self.run_to_flip()
+		return version
+
+	# --- the compare ----------------------------------------------------------------------------------
+
+	def test_shadow_no_miss_on_clean_data(self):
+		with patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert:
+			version = self.started().building_version
+			self.run_to_flip()
+		summary = _summary(self.company, version)
+		self.assertIsNotNone(summary, "the flip wrote no Build Summary row")
+		counters = summary["counters"]
+		self.assertEqual(summary["verdict"], "clean")
+		for name in ("misses", "late", "deferred", "outlier_diff"):
+			self.assertEqual(counters[name], 0, name)
+		self.assertGreater(counters["produced"], 0)
+		self.assertEqual(self.alerts(alert, "open_selector_miss"), [])
+		self.assertEqual(self.error_logs("open_selector_miss"), [])
+
+	def test_shadow_true_miss_decided_at_flip(self):
+		missed, _ = self.party_invoice()
+		self.age(missed)
+		with patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert:
+			version = self.flip_with(missed)
+		summary = _summary(self.company, version)
+		self.assertEqual(summary["verdict"], "miss")
+		self.assertEqual((summary["counters"]["misses"], summary["counters"]["late"]), (1, 0))
+		self.assertEqual(summary["sample"], [[SI, missed.name]])
+		self.assertEqual(self.reasons(version), {missed.name: "miss"})
+		sent = self.alerts(alert, "open_selector_miss")
+		self.assertEqual(len(sent), 1)
+		message = sent[0].args[2]
+		self.assertTrue(metrics._MESSAGE.fullmatch(message), message)
+		self.assertLessEqual(len(message), 120)
+		self.assertNotIn(missed.name, message)
+		self.assertNotIn(self.company, message)
+		rows = self.error_logs("open_selector_miss")
+		self.assertEqual(len(rows), 1)
+		self.assertNotIn(missed.name, rows[0].error)
+
+	def test_no_voucher_name_in_file_log(self):
+		missed, _ = self.party_invoice()
+		self.age(missed)
+		handler, logger = _Lines(), frappe.logger("payment_calendar")
+		old_level = logger.level
+		logger.addHandler(handler)
+		logger.setLevel(logging.DEBUG)
+		self.addCleanup(logger.removeHandler, handler)
+		self.addCleanup(logger.setLevel, old_level)
+		self.flip_with(missed)
+		self.assertTrue(handler.lines)
+		self.assertEqual([line for line in handler.lines if missed.name in line], [])
+
+	def test_late_only_when_replay_built_it(self):
+		built, _ = self.party_invoice()
+		left, _ = self.party_invoice()
+		self.age(built, left)
+		with self.hide(built, left):
+			version = self.started().building_version
+			self.run_past_select()
+			self.touch(built)  # changed after `select.done`: the replay reads and builds it
+			self.run_to_flip()
+		self.assertEqual(self.reasons(version), {built.name: "late", left.name: "miss"})
+		counters = _summary(self.company, version)["counters"]
+		self.assertEqual((counters["late"], counters["misses"]), (1, 1))
+
+	def test_deferred_party_miss_classified_deferred(self):
+		missed, party = self.party_invoice()
+		doomed = self.fx.invoice(customer=party, terms=0)
+		frappe.db.commit()
+		self.age(missed)
+		with self.hide(missed), patch.object(delta, "SOURCE3_PARTY_ROWS", 0):
+			version = self.started().building_version
+			self.run_past_select()
+			self.fx.cancel_with_payment_unlink(doomed)
+			frappe.db.commit()
+			self.enqueue.reset_mock()
+			self.run_to_flip()
+		self.assertEqual(self.reasons(version), {missed.name: "deferred"})
+		summary = _summary(self.company, version)
+		self.assertEqual(summary["counters"]["deferred"], 1)
+		self.assertEqual(summary["counters"]["misses"], 0)
+		self.assertNotEqual(summary["verdict"], "miss")
+		self.assertEqual(
+			len([c for c in self.enqueue.call_args_list if c.args[0].endswith("job_reconcile")]), 1
+		)
+
+	def test_summary_without_table_writes_nothing_and_logs_nothing(self):
+		real = frappe.db.table_exists
+
+		def table_exists(doctype, *args, **kwargs):
+			return False if doctype == DOCTYPE_BUILD_SUMMARY else real(doctype, *args, **kwargs)
+
+		handler, logger = _Lines(), frappe.logger("payment_calendar")
+		logger.addHandler(handler)
+		self.addCleanup(logger.removeHandler, handler)
+		with patch("frappe.db.table_exists", table_exists):
+			version = self.started().building_version
+			row = self.run_to_flip()
+		self.assertEqual(row.build_version, version)
+		self.assertEqual([line for line in handler.lines if "pcal2_summary" in line], [])
+		self.assertIsNone(_summary(self.company, version))
+
+	def test_deferred_marking_stops_at_its_time_cap(self):
+		"""Settling `miss` rows runs inside the flip: past the cap the rest stay `miss` (the safe side)."""
+		missed, party = self.party_invoice()
+		open_selector.record_missing(self.company, 7, [(SI, missed.name)])
+		with patch.object(open_selector, "DEFERRED_MARK_MAX_S", 0):
+			self.assertEqual(open_selector.mark_deferred(self.company, 7, [("Customer", party)]), 0)
+		self.assertEqual(open_selector.miss_counts(self.company, 7)["miss"], 1)
+		self.assertEqual(open_selector.mark_deferred(self.company, 7, [("Customer", party)]), 1)
+		self.assertEqual(open_selector.miss_counts(self.company, 7)["deferred"], 1)
+
+	def test_miss_overflow_is_a_miss(self):
+		missed, _ = self.party_invoice()
+		self.age(missed)
+		with patch.object(open_selector, "MISS_KEYS_MAX", 0):
+			version = self.flip_with(missed)
+		summary = _summary(self.company, version)
+		self.assertEqual((summary["counters"]["misses"], summary["counters"]["miss_overflow"]), (0, 1))
+		self.assertEqual(summary["verdict"], "miss")
+
+	def test_recorded_again_is_no_overflow(self):
+		"""`record_missing` returns (stored, overflow): a key that the table holds already is neither."""
+		result = voucher_build.BuildResult(
+			voucher_keys=((SI, "X-1"),),
+			items=({"voucher_type": SI, "voucher_no": "X-1"},),
+			outlier_keys=(),
+			outliers=(),
+			breaches=(),
+			window_unknown=(),
+		)
+		select = {}
+		for _ in range(2):
+			rebuild._shadow_missing(self.company, 7, select, result)
+		self.assertEqual((select["missing"], select.get("miss_overflow", 0)), (2, 0))
+		self.assertEqual(open_selector.miss_counts(self.company, 7)["miss"], 1)
+
+	def test_miss_rows_running_count_goes_to_record_missing(self):
+		"""m11: the chunk counts the build's miss rows from the checkpoint, not from the table (`select.miss_rows`)."""
+
+		def result_of(*names):
+			return voucher_build.BuildResult(
+				voucher_keys=tuple((SI, name) for name in names),
+				items=tuple({"voucher_type": SI, "voucher_no": name} for name in names),
+				outlier_keys=(),
+				outliers=(),
+				breaches=(),
+				window_unknown=(),
+			)
+
+		select = {}
+		with patch.object(open_selector, "record_missing", wraps=open_selector.record_missing) as spy:
+			rebuild._shadow_missing(self.company, 7, select, result_of("X-1", "X-2"), held=0)
+			rebuild._shadow_missing(self.company, 7, select, result_of("X-3"), held=select["miss_rows"])
+		self.assertEqual([call.args[3] for call in spy.call_args_list], [0, 2])
+		self.assertEqual(select["miss_rows"], 3)
+		self.assertEqual(open_selector.miss_counts(self.company, 7)["miss"], 3)
+
+	def test_mark_replayed_ignores_other_builds(self):
+		open_selector.record_missing(self.company, 7, [(SI, "X-1")])
+		open_selector.record_missing(self.company, 8, [(SI, "X-1")])
+		self.assertEqual(open_selector.mark_replayed(self.company, 7, [(SI, "X-1")]), 1)
+		self.assertEqual(open_selector.miss_counts(self.company, 7)["late"], 1)
+		self.assertEqual(open_selector.miss_counts(self.company, 8), {"miss": 1, "late": 0, "deferred": 0})
+
+	def test_compare_skipped_after_select_error(self):
+		def broken(*args, **kwargs):
+			raise ValueError("broken")
+
+		with patch.object(open_selector, "select_unit", broken):
+			version = self.started().building_version
+			self.run_to_flip()
+		summary = _summary(self.company, version)
+		self.assertEqual(summary["verdict"], "failed")
+		self.assertEqual(summary["counters"]["produced"], 0)
+		self.assertEqual(self.reasons(version), {})
+
+	def test_compare_error_isolated(self):
+		expected = self.off_signature()
+		name = f"{self.fx.prefix}-SECRET-VOUCHER"
+
+		def broken(*args, **kwargs):
+			raise ValueError(f"cannot read {name}")
+
+		handler, logger = _Lines(), frappe.logger("payment_calendar")
+		logger.addHandler(handler)
+		self.addCleanup(logger.removeHandler, handler)
+		with (
+			patch.object(open_selector, "is_candidate", broken),
+			patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert,
+		):
+			version = self.started().building_version
+			self.run_to_flip()
+		self.assertEqual(_signature(self.company, version), expected)  # the full pass is the plain rebuild
+		summary = _summary(self.company, version)
+		self.assertEqual(summary["verdict"], "failed")
+		self.assertEqual(summary["counters"]["compare_error"], "ValueError")
+		self.assertEqual(len(self.alerts(alert, "open_selector_failed")), 1)
+		self.assertEqual([line for line in handler.lines if name in line], [])
+
+	def test_compare_stops_when_the_key_goes_off(self):
+		"""`select.effective` is lowered by `_unit_mode`: the compare reads it for every chunk (Design 1)."""
+		version = self.started().building_version
+		self.run_past_select()
+		with patch.object(open_selector, "is_candidate", wraps=open_selector.is_candidate) as probe:
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)  # one chunk of the full pass, compared
+			self.assertGreater(probe.call_count, 0)
+			probe.reset_mock()
+			with patch.object(switches, "open_selector_mode", return_value="off"):
+				self.run_to_flip()
+			probe.assert_not_called()
+		summary = _summary(self.company, version)
+		self.assertEqual(summary["verdict"], "incomplete")
+		self.assertEqual(summary["mode_effective"], "off")
+
+	# --- the outlier canary ---------------------------------------------------------------------------
+
+	def tamper_outlier(self, version: int) -> str:
+		"""Move the due date of one Outlier Term row of phase 1b; return its invoice."""
+		frappe.db.rollback()
+		rows = frappe.db.sql(
+			f"SELECT name, invoice FROM `{OUTLIER_TABLE}` WHERE company = %s AND build_version = %s LIMIT 1",
+			(self.company, version),
+		)
+		self.assertTrue(rows, "the fixture has no outlier term")
+		frappe.db.sql(
+			f"UPDATE `{OUTLIER_TABLE}` SET due_date = DATE_ADD(due_date, INTERVAL 1 DAY) WHERE name = %s",
+			(rows[0][0],),
+		)
+		frappe.db.commit()
+		return rows[0][1]
+
+	def test_outlier_diff_detected(self):
+		version = self.started().building_version
+		self.run_until("invoices")
+		self.tamper_outlier(version)
+		self.run_to_flip()
+		summary = _summary(self.company, version)
+		self.assertGreaterEqual(summary["counters"]["outlier_diff"], 1)
+		self.assertEqual(summary["verdict"], "miss")
+		self.assertEqual(len(self.error_logs("open_selector_miss")), 1)
+
+	def test_outlier_diff_skips_invoice_changed_during_build(self):
+		version = self.started().building_version
+		self.run_until("invoices")
+		invoice = self.tamper_outlier(version)
+		frappe.db.sql(
+			"UPDATE `tabSales Invoice` SET modified = %s WHERE name = %s", (now_datetime(), invoice)
+		)
+		frappe.db.commit()
+		self.run_to_flip()
+		summary = _summary(self.company, version)
+		self.assertEqual(summary["counters"]["outlier_diff"], 0)
+		self.assertEqual(summary["verdict"], "clean")
+
+	def test_one_alert_per_build(self):
+		first, _ = self.party_invoice()
+		second, _ = self.party_invoice()
+		self.age(first, second)
+		with patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert:
+			with self.hide(first, second):
+				version = self.started().building_version
+				self.run_until("invoices")
+				self.tamper_outlier(version)
+				self.run_to_flip()
+		self.assertEqual(len(self.alerts(alert, "open_selector_miss")), 1)
+		self.assertEqual(len(self.error_logs("open_selector_miss")), 1)
+
+	# --- the summary ----------------------------------------------------------------------------------
+
+	def test_summary_row_written_at_flip(self):
+		version = self.started().building_version
+		self.run_to_flip()
+		summary = _summary(self.company, version)
+		self.assertEqual(summary["selector_version"], SELECTOR_VERSION)
+		self.assertEqual((summary["mode_frozen"], summary["mode_effective"]), ("shadow", "shadow"))
+		self.assertIsNotNone(summary["flipped_at"])
+		self.assertEqual(set(SUMMARY_COUNTERS) - set(summary["counters"]), set())
+		counters = summary["counters"]
+		self.assertEqual(counters["path"], "company")
+		self.assertGreater(counters["wall_ms"], 0)
+		self.assertGreater(counters["phase2_ms"], 0)
+		self.assertGreater(counters["select_ms"], 0)
+		self.assertGreater(counters["built"], 0)
+		self.assertGreater(counters["replay_ms"], 0)
+		self.assertEqual(counters["mode_frozen"], "shadow")
+		self.assertTrue(set(counters) >= {"slices", "units", "candidates", "candidate_ple_rows", "replay_ms"})
+		self.assertFalse({"verdict", "counters", "summary"} & set(state.STATE_COLUMNS))
+		self.assertIsNone(_state_row(self.company).rebuild_checkpoint)
+
+	def test_mode_off_summary_is_no_select(self):
+		with patch.object(switches, "open_selector_mode", return_value="off"):
+			version = self.started().building_version
+			self.run_to_flip()
+		summary = _summary(self.company, version)
+		self.assertEqual(summary["verdict"], "no_select")
+		self.assertEqual((summary["mode_frozen"], summary["mode_effective"]), ("off", "off"))
+		self.assertEqual(summary["counters"]["produced"], 0)
+
+	def test_summary_failure_does_not_stop_flip(self):
+		def broken(*args, **kwargs):
+			raise ValueError("no summary")
+
+		with (
+			patch.object(build_summary, "record", broken),
+			patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert,
+		):
+			version = self.started().building_version
+			row = self.run_to_flip()
+		self.assertEqual(row.build_version, version)
+		self.assertIsNone(_summary(self.company, version))
+		# M2, N3: no row, no evidence, and an alert of its own kind says so (a select alert cannot hide it)
+		failed = self.alerts(alert, "open_selector_summary_failed")
+		self.assertEqual(len(failed), 1)
+		self.assertEqual(self.alerts(alert, "open_selector_failed"), [])
+		self.assertIn("summary failed class=ValueError phase=summary", failed[0].args[2])
+		self.assertRegex(failed[0].args[2], metrics._MESSAGE)
+
+	def test_summary_failure_alert_has_errno(self):
+		def broken(*args, **kwargs):
+			raise frappe.db.ProgrammingError(1146, f"Table 'tab{self.company}' doesn't exist")
+
+		with (
+			patch.object(build_summary, "record", broken),
+			patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert,
+		):
+			self.started()
+			self.run_to_flip()
+		failed = self.alerts(alert, "open_selector_summary_failed")
+		self.assertIn("class=ProgrammingError errno=1146 phase=summary", failed[0].args[2])
+		self.assertNotIn(self.company, failed[0].args[2])
+
+	def test_summary_timeout_propagates(self):
+		def late(*args, **kwargs):
+			raise TimeoutError
+
+		with patch.object(build_summary, "record", late):
+			version = self.started().building_version
+			self.run_full()
+			with self.assertRaises(TimeoutError):
+				for _ in range(5):
+					rebuild.run_rebuild_slice(self.company, version)
+		self.assertEqual(_state_row(self.company).build_version, 0)  # the flip did not commit
+
+	def test_verdict_order(self):
+		def select(**fields):
+			return {"select": {"mode": "shadow", "done": True, **fields}}
+
+		cases = (
+			("no_select", {}, 0),
+			("clean", select(), 0),
+			("incomplete", select(effective="off"), 0),
+			("incomplete", select(deferred_overflow=True), 0),
+			("incomplete", {"select": {"mode": "shadow", "done": False}}, 0),  # the selector never finished
+			("incomplete", {"select": {"mode": "shadow", "done": False, "error": "ValueError"}}, 4),
+			(
+				"incomplete",
+				select(effective="off", error="ValueError"),
+				5,
+			),  # incomplete before miss and failed
+			("miss", select(), 1),
+			("miss", select(miss_overflow=3), 0),
+			("miss", select(outlier_diff=2), 0),
+			("miss", select(error="DeadResume", outlier_diff=2), 0),  # a miss outranks the missing evidence
+			("no_evidence", select(error="DeadResume"), 0),
+			("no_evidence", select(error="Budget"), 0),
+			("failed", select(mark_error="ValueError"), 0),
+			("failed", select(mark_error="ValueError"), 3),  # miss rows that were not marked prove no miss
+			("miss", select(mark_error="ValueError", outlier_diff=1), 0),  # an outlier difference is no mark
+			("miss", select(mark_error="ValueError", miss_overflow=2), 0),
+			("no_evidence", {**select(), "c2": {"error": "DeadResume"}}, 0),
+			("unsupported", select(error="NullRowsOver"), 0),
+			("failed", select(error="ValueError"), 0),
+			("failed", select(compare_error="ValueError"), 0),
+			("failed", {**select(), "c2": {"error": "ValueError"}}, 0),
+			("no_evidence", {**select(error="DeadResume"), "c2": {"error": "DeadResume"}}, 0),
+			(
+				"no_evidence",
+				{**select(error="DeadResume"), "c2": {"error": "ValueError"}},
+				0,
+			),  # Design 11 order
+			(
+				"failed",
+				{**select(compare_error="ValueError"), "c2": {"error": "DeadResume"}},
+				0,
+			),  # a failure first
+		)
+		for expected, checkpoint, misses in cases:
+			with self.subTest(expected=expected, checkpoint=checkpoint, misses=misses):
+				self.assertEqual(build_summary.verdict(checkpoint, misses), expected)
+
+	def test_forwarded_alert_is_title_only(self):
+		missed, _ = self.party_invoice()
+		self.age(missed)
+		self.flip_with(missed)
+		title = metrics.error_title("open_selector_miss")
+		rows = [row for row in api_errors.collect_error_log(self.since)["rows"] if row["route"] == title]
+		self.assertEqual(len(rows), 1)
+		row = rows[0]
+		self.assertEqual(row["message"], title)
+		for field in ("message", "route"):
+			self.assertNotRegex(row[field], r"\d", field)
+			self.assertNotIn(self.company, row[field])
+			self.assertNotIn(missed.name, row[field])

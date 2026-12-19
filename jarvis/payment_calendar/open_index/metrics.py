@@ -63,6 +63,11 @@ ALERT_KINDS = (
 	"slot_wait",
 	"duck_parity_retry_expired",
 	"duck_publish_retry_expired",
+	"open_selector_failed",  # Fix B: the set-based phase 1b (c2) or the open selector failed; the build goes on
+	"open_selector_miss",  # Fix B: the shadow build missed a voucher or an outlier row (queued at the flip, once per build)
+	# Fix B: the flip could not write the Build Summary row (no evidence). Its own kind: one alert is kept per kind and
+	# company in a run, so a select, c2, compare or mark alert of the same build cannot hide this one.
+	"open_selector_summary_failed",
 )
 TITLE_PREFIX = "jarvis.payment_calendar."
 # One Error Log row per (kind, company digest) in one day.
@@ -103,6 +108,20 @@ def metrics_line(op: str, company: str, **fields) -> None:
 		raise
 	except Exception:
 		pass
+
+
+def error_detail(exc: BaseException) -> str:
+	"""`class=<Name>`, and for a database error ` errno=<number>`: the part of an alert that names a failure.
+
+	The text of an error is never in it: a database error text holds the query, and a query holds a company name.
+	The number tells a lock wait (1205) from a deadlock (1213), a missing table (1146) or a full disk (1114) when
+	the file log is not read: the production log level (ERROR) never writes the `pcal2_*` warning lines.
+	"""
+	number = exc.args[0] if exc.args and type(exc.args[0]) is int else None
+	text = f"class={type(exc).__name__}"
+	return (
+		f"{text} errno={number}" if number is not None and isinstance(exc, guard.database_errors()) else text
+	)
 
 
 def queue_alert(kind: str, company: str, message: str, build_version: int | None = None) -> None:

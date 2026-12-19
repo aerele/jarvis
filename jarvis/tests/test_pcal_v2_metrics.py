@@ -184,6 +184,9 @@ class MetricsCase(TestCase):
 				"slot_wait",
 				"duck_parity_retry_expired",
 				"duck_publish_retry_expired",
+				"open_selector_failed",
+				"open_selector_miss",
+				"open_selector_summary_failed",
 			),
 		)
 
@@ -385,3 +388,31 @@ class MetricsCase(TestCase):
 			metrics.flush_alerts()
 		self.assertEqual(len(calls), 2)
 		self.assertEqual(len(_rows(metrics.error_title("queue_backlog"), digest)), 1)
+
+	# --- error_detail (review cycle 1, m5) -----------------------------------------------------------
+
+	def test_error_detail_is_class_only_for_a_plain_error(self):
+		self.assertEqual(metrics.error_detail(ValueError("secret company name")), "class=ValueError")
+		self.assertEqual(
+			metrics.error_detail(ValueError(1146)), "class=ValueError"
+		)  # no errno: not a database error
+		self.assertEqual(metrics.error_detail(KeyError()), "class=KeyError")
+
+	def test_error_detail_adds_errno_of_a_database_error(self):
+		text = metrics.error_detail(frappe.db.ProgrammingError(1146, "Table 'tabX Co' doesn't exist"))
+		self.assertEqual(text, "class=ProgrammingError errno=1146")
+		self.assertNotIn("Co", text)  # the message text never leaves
+		for args in ((), ("no number",), (True, "bool is no errno")):
+			with self.subTest(args=args):
+				self.assertEqual(
+					metrics.error_detail(frappe.db.OperationalError(*args)), "class=OperationalError"
+				)
+
+	def test_error_detail_is_a_valid_alert_message(self):
+		company = self._company()
+		detail = metrics.error_detail(frappe.db.OperationalError(1205, "lock wait"))
+		metrics.queue_alert("open_selector_failed", company, f"select failed {detail} phase=select")
+		metrics.flush_alerts()
+		rows = _rows(metrics.error_title("open_selector_failed"), read_log.company_digest(company))
+		self.assertEqual(len(rows), 1)
+		self.assertIn("errno=1205", rows[0].error)
