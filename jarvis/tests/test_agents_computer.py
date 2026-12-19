@@ -3625,6 +3625,7 @@ class TestMoreMoves(_SignInBase):
 			({"action": "press", "key": "Ctrl+Enter"}, computer.PAY_KEY_REFUSED),
 			({"action": "press", "key": "Alt+s"}, computer.PAY_KEY_REFUSED),  # a page shortcut
 			({"action": "press", "key": "AltRight+s"}, computer.PAY_KEY_REFUSED),  # any spelling
+			({"action": "press", "key": "Ctrl+M"}, computer.PAY_KEY_REFUSED),  # Enter to some pages
 			({"action": "click", "ref": "f2e14"}, computer.PAY_BUTTON_REFUSED),
 		):
 			self.assertEqual(self.ok(self.act(**args))["message"], sentence, args)

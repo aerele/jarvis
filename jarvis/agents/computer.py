@@ -2527,6 +2527,10 @@ PAY_KEY_REFUSED = (
 	"or use computer_act action pay for the final payment."
 )
 _SAFE_MODIFIERS = {"ctrl", "shift"}
+_SAFE_CHORD_KEYS = {
+	"tab", "a", "home", "end", "arrowleft", "arrowright", "arrowup", "arrowdown",
+	"pageup", "pagedown", "backspace", "delete",
+}
 _SUBMIT_KEYS = {"enter", "return", "numpadenter", "space", "", "spacebar", "kpenter"}
 
 
@@ -2536,11 +2540,14 @@ def _pay_key_refusal(ctx, key: str) -> dict | None:
 	refused (fail closed when the outline cannot be read). Other keys go on."""
 	# Every part of a chord counts ("Enter+Shift", "Ctrl+Enter", "Numpad Enter"); a newline is Enter too.
 	parts = [p.strip().replace(" ", "") for p in str(key or "").lower().split("+")]
-	# A combination goes on only when every modifier is Ctrl or Shift, spelled exactly so (Ctrl+A,
-	# Shift+Tab). Any other modifier or spelling counts (fail closed): Alt with a key is a page
-	# shortcut that can press any button.
+	# A combination goes on only from a short exact list: Ctrl or Shift with a key that moves,
+	# selects or deletes (Ctrl+A, Shift+Tab). Anything else counts (fail closed): Alt with a key is
+	# a page shortcut that can press any button, and Ctrl+M or Ctrl+J is Enter to some pages.
+	chord_ok = len(parts) < 2 or (
+		all(p in _SAFE_MODIFIERS for p in parts[:-1]) and parts[-1] in _SAFE_CHORD_KEYS
+	)
 	if (
-		all(p in _SAFE_MODIFIERS for p in parts[:-1])
+		chord_ok
 		and not any(p in _SUBMIT_KEYS for p in parts)
 		and not any(c in str(key or "") for c in "\r\n")
 	):
