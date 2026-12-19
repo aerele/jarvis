@@ -30,6 +30,7 @@ import {
 } from "@/lib/actionSummary";
 import { payLabel } from "@/lib/approvalCardView";
 import PlanOutline from "./PlanOutline.vue";
+import ConnectorWriteCard from "./chat/ConnectorWriteCard.vue";
 import SiteLoginDialog from "@/pages/agents/components/SiteLoginDialog.vue";
 
 // BLD-4: loaded only for a card that needs an app (it reads the shell store).
@@ -218,8 +219,11 @@ function tableNote(t) {
 		</div>
 		<div v-if="warning" class="jv-pcard-warnline" role="note">{{ warning }}</div>
 
+		<!-- a write to a connected app: files and diffs, pull request, merge, issue, rows -->
+		<ConnectorWriteCard v-if="card.kind === 'connector_write'" :card="card" />
+
 		<!-- create: the fields the write will set -->
-		<template v-if="card.kind === 'create'">
+		<template v-else-if="card.kind === 'create'">
 			<div class="jv-pcard-head">
 				Create {{ card.doctype }}<template v-if="card.name"> · {{ card.name }}</template>
 			</div>

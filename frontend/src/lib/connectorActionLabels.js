@@ -2,7 +2,16 @@
 // {connector: "github", action: "create_pull_request", args: {...}}; the person reads
 // "Opened a pull request in aerele/jarvis", never the action name.
 
-const BRAND = { github: "GitHub", gitlab: "GitLab", gmail: "Gmail", slack: "Slack" };
+const BRAND = {
+	github: "GitHub",
+	gitlab: "GitLab",
+	gmail: "Gmail",
+	google_drive: "Google Drive",
+	slack: "Slack",
+	notion: "Notion",
+	linear: "Linear",
+	jira: "Jira",
+};
 
 const text = (v) => (typeof v === "string" || typeof v === "number" ? String(v).trim() : "");
 
@@ -17,7 +26,12 @@ export function connectorName(key, known) {
 	const label = known && text(known.label);
 	if (label) return label;
 	const k = text(key);
-	return BRAND[k.toLowerCase()] || (k ? k.charAt(0).toUpperCase() + k.slice(1) : "");
+	const brand = BRAND[k.toLowerCase()];
+	if (brand) return brand;
+	return k
+		.replace(/[_-]+/g, " ")
+		.trim()
+		.replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 const repoOf = (a) => (text(a.owner) && text(a.repo) ? `${text(a.owner)}/${text(a.repo)}` : "");
