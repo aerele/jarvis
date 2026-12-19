@@ -2533,7 +2533,12 @@ def _pay_key_refusal(ctx, key: str) -> dict | None:
 	refused (fail closed when the outline cannot be read). Other keys go on."""
 	# Every part of a chord counts ("Enter+Shift", "Ctrl+Enter", "Numpad Enter"); a newline is Enter too.
 	parts = [p.strip().replace(" ", "") for p in str(key or "").lower().split("+")]
-	if not any(p in _SUBMIT_KEYS for p in parts) and not any(c in str(key or "") for c in "\r\n"):
+	# Alt with a key is a page shortcut (an accesskey): it can press any button, a pay button too.
+	if (
+		not any(p in _SUBMIT_KEYS for p in parts)
+		and not (len(parts) > 1 and "alt" in parts)
+		and not any(c in str(key or "") for c in "\r\n")
+	):
 		return None
 	return _pay_page_refusal(ctx, PAY_KEY_REFUSED)
 
