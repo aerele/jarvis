@@ -27,11 +27,11 @@
 				<div
 					v-for="(r, i) in blockers"
 					:key="r.id || i"
-					class="flex items-center gap-3 px-4 py-3"
+					class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3"
 					data-blocker
 				>
 					<FeatherIcon name="alert-circle" class="size-4 shrink-0 text-ink-red-3" />
-					<span class="min-w-0 flex-1 text-base text-ink-gray-9">{{ text(r) }}</span>
+					<span class="min-w-0 flex-1 basis-48 text-base text-ink-gray-9">{{ text(r) }}</span>
 					<Button
 						v-if="r.app_connect"
 						variant="solid"
@@ -75,16 +75,16 @@
 			</div>
 
 			<div v-if="plan.length" class="flex flex-col gap-2">
-				<div class="flex items-center justify-between">
+				<div class="flex flex-wrap items-center justify-between gap-x-3">
 					<span class="text-base font-medium text-ink-gray-9">
 						{{ addTo ? "New routines to add" : "Routines it will run" }}
 					</span>
 					<span class="text-p-sm text-ink-gray-7">Turn off what you do not want</span>
 				</div>
 				<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2" data-plan>
-					<div v-for="r in plan" :key="r.key" class="flex items-center gap-3 px-4 py-3" :data-routine="r.key">
+					<div v-for="r in plan" :key="r.key" class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3" :data-routine="r.key">
 						<FeatherIcon name="clock" class="size-4 shrink-0 text-ink-gray-6" />
-						<div class="min-w-0 flex-1">
+						<div class="min-w-0 flex-1 basis-40">
 							<div class="text-base text-ink-gray-9">{{ r.title }}</div>
 							<div v-if="routineSub(r)" class="text-p-sm text-ink-gray-7" data-routine-sub>
 								{{ routineSub(r) }}

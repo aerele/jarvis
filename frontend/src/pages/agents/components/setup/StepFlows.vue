@@ -58,13 +58,13 @@
 							<li
 								v-for="(r, i) in rows(p)"
 								:key="r.key"
-								class="relative flex flex-wrap items-start gap-x-3 gap-y-2 py-2.5"
+								class="relative grid grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-x-3 gap-y-2 py-2.5 sm:grid-cols-[1.25rem_minmax(0,1fr)_13rem]"
 								:data-transition="r.t ? r.t.key : null"
 								:data-end="r.end ? '' : null"
 							>
 								<span
 									v-if="i < rows(p).length - 1"
-									class="absolute bottom-[-10px] left-[9px] top-[34px] w-px bg-outline-gray-2"
+									class="absolute bottom-[-10px] left-[9px] top-[34px] w-px bg-surface-gray-3"
 									aria-hidden="true"
 								/>
 								<span class="mt-[3px] flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
@@ -74,7 +74,7 @@
 									<span v-else-if="r.t.mine" class="size-3 rounded-full bg-surface-gray-7" data-dot="you" />
 									<span v-else class="size-3 rounded-full border-2 border-outline-gray-4 bg-surface-white" data-dot="other" />
 								</span>
-								<div class="min-w-0 flex-1 basis-40">
+								<div class="min-w-0">
 									<div class="flex flex-wrap items-center gap-2">
 										<span class="text-base text-ink-gray-9">{{ r.label }}</span>
 										<span
@@ -94,8 +94,9 @@
 									</div>
 									<div v-if="r.t && r.t.words" class="text-p-sm text-ink-gray-6" data-words>{{ r.t.words }}</div>
 								</div>
-								<div v-if="r.t && r.t.mine" class="w-full sm:ml-auto sm:w-52" :data-mine="r.t.key">
+								<div v-if="r.t && r.t.mine" class="col-start-2 sm:col-start-3 sm:row-start-1" :data-mine="r.t.key">
 									<Select
+										class="w-full"
 										size="sm"
 										:options="MAY_OPTIONS"
 										:modelValue="mayValue(r.t)"
@@ -106,7 +107,7 @@
 								</div>
 								<label
 									v-else-if="r.t && NOTIFY_ME"
-									class="ml-auto flex items-center gap-2 text-p-base text-ink-gray-8"
+									class="col-start-2 flex items-center gap-2 text-p-base text-ink-gray-8 sm:col-start-3 sm:row-start-1 sm:ml-auto"
 									data-notify
 								>
 									Notify me
@@ -140,7 +141,7 @@
 							</p>
 							<p v-else class="text-ink-gray-7" data-approver-line>
 								{{ approverText(p) }}
-								<span class="px-1">&middot;</span>
+								<span class="whitespace-nowrap"><span class="px-1">&middot;</span>
 								<button
 									type="button"
 									class="text-ink-gray-9 underline underline-offset-2"
@@ -148,7 +149,7 @@
 									@click="startPick(p)"
 								>
 									Change
-								</button>
+								</button></span>
 							</p>
 						</div>
 					</div>
