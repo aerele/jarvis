@@ -130,4 +130,8 @@ SELECT_BUDGET_FACTOR = 50  # examined index entries allowed per company row...
 SELECT_BUDGET_MIN = (
 	1_000_000  # ...plus this many: the walk reads the whole site's against index, whoever's company
 )
-SELECT_BUDGET_MS = 1_200_000  # the select units of one build may spend this long (20 min) in all
+SELECT_BUDGET_MS = 1_200_000  # the select units of one build may spend at least this long (20 min) in all...
+# ...and `SLOW_SHARE` of the company's last phase 2 when that is more (OD-R2b: the same share the `slow` gate accepts)
+SELECT_BUDGET_LOOKBACK_ROWS = (
+	20  # Build Summary rows (newest first) read to find the last one with a phase 2 time
+)
