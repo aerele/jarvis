@@ -88,6 +88,13 @@ describe("AgentSetupDialog final check", () => {
 		expect(w.find("[data-step-name]").text()).toBe("Name and rules");
 	});
 
+	it("shows the stacks the server picked from her work under What it knows", async () => {
+		const w = await mountIt(view({ stacks: [{ name: "aerele.receivables", title: "Receivables" }] }));
+		expect(w.find("[data-knows]").text()).toContain("Receivables");
+		const none = await mountIt(view({ stacks: [] }));
+		expect(none.find("[data-knows]").exists()).toBe(false);
+	});
+
 	it("calls setPlan with enabled false when a routine is switched off", async () => {
 		const w = await mountIt(view());
 		expect(createBtn(w).attributes("disabled")).toBeUndefined();
