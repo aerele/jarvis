@@ -706,6 +706,7 @@ def _approver_source(user: str, part, approver: str) -> str:
 
 def _part_view(work_part: str, included: int, user: str = "") -> dict:
 	part = frappe.get_doc(PART, work_part)  # child rows needed; nothing saved
+	who = _step_owners(part, user)
 	return {
 		"chat_only": plan.chat_only(part),
 		"work_part": part.name,
@@ -731,10 +732,23 @@ def _part_view(work_part: str, included: int, user: str = "") -> dict:
 				"approver_label": approver_label(t.approver or ""),
 				"approver_source": _approver_source(user, part, t.approver or ""),
 				"readiness": t.readiness,
+				**who.get(t.transition_key, _NOT_MINE),
 			}
 			for t in part.transitions
 		],
 	}
+
+
+_NOT_MINE = {"mine": False, "role": "", "back": False, "hidden": True, "revise": False, "words": ""}
+
+
+def _step_owners(part, user: str) -> dict:
+	"""Who does each step of the part, read from the site's flow as it is now (see flows.classify_steps)."""
+	if not user:
+		return {}
+	flow = flows.read_flow(part.doctype_name)
+	can_submit = bool(frappe.has_permission(part.doctype_name, "submit", user=user)) if flow["submittable"] else False
+	return flows.classify_steps(flow, frappe.get_roles(user), can_submit)
 
 
 def _agents_covering(user: str, doctypes: set) -> list[dict]:

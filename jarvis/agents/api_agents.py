@@ -705,7 +705,7 @@ def _access_row(item) -> dict:
 	return {"principal_type": item.get("type"), "principal": item.get("principal")}
 
 
-def _user_targets(txt: str, limit: int, exact: str = "") -> list[dict]:
+def _user_targets(txt: str, limit: int, exact: str = "", roles: list | None = None) -> list[dict]:
 	"""System context: ``tabUser`` is not readable by every Jarvis user, and only name and
 	email of enabled people with Jarvis access come out."""
 	user, has_role = frappe.qb.DocType("User"), frappe.qb.DocType("Has Role")
@@ -726,6 +726,13 @@ def _user_targets(txt: str, limit: int, exact: str = "") -> list[dict]:
 		query = query.where(user.name.like(f"%{txt}%") | user.full_name.like(f"%{txt}%"))
 	if exact:
 		query = query.where(user.name == exact)
+	if roles:
+		holders = (
+			frappe.qb.from_(has_role)
+			.select(has_role.parent)
+			.where((has_role.parenttype == "User") & has_role.role.isin(list(roles)))
+		)
+		query = query.where(user.name.isin(holders))
 	return [
 		{"type": "User", "principal": r["name"], "label": r["full_name"] or r["name"]}
 		for r in query.run(as_dict=True)

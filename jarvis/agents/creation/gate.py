@@ -148,7 +148,7 @@ def _g7_approver(parts: list) -> dict:
 		f"{p.title}: {t.action}"
 		for p in parts
 		for t in p.transitions
-		if t.agent_may in ("prepare", "ask") and not (t.approver or "").strip()
+		if t.agent_may == "prepare" and not (t.approver or "").strip()
 	]
 	if missing:
 		return _item("G7", False, _("Say who approves: {0}.").format("; ".join(missing[:5])))
