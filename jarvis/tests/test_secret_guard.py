@@ -61,6 +61,8 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 			{"fields": ["data as x"], "filters": {"deleted_doctype": "OAuth Bearer Token"}},  # alias
 			{"fields": ["*"], "filters": {"deleted_doctype": ["in", ["ToDo", "Connected App"]]}},
 			{"fields": ["data"], "filters": {"deleted_doctype": ["like", "%"]}},
+			{"fields": ["data"], "filters": {"deleted_doctype": "OAuth Bearer Token "}},  # trailing space
+			{"fields": ["data"], "filters": {"deleted_doctype": "oauth bearer token"}},  # case
 		):
 			with self.subTest(kwargs=kwargs), self.assertRaises(PermissionDeniedError):
 				get_list("deleted document", **kwargs)

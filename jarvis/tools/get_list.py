@@ -218,7 +218,10 @@ def _assert_deleted_copy_is_scoped(doctype: str, fields, filters, named: set) ->
 	if not star and "data" not in {name.casefold() for name in named}:
 		return
 	pinned = _pinned_deleted_doctypes(filters)
-	if not pinned or any(is_secret_doctype(name, wide=True) for name in pinned):
+	# The database compares names without regard to case or trailing spaces, so a value
+	# counts only when it is, letter for letter, the stored name of a real DocType.
+	exact = [name for name in pinned if frappe.db.get_value("DocType", name, "name") == name]
+	if not pinned or len(exact) != len(pinned) or any(is_secret_doctype(n, wide=True) for n in exact):
 		raise PermissionDeniedError(
 			"Reading the saved copy of deleted records needs a filter on deleted_doctype "
 			"(equal to, or in, the doctypes you want), and never a credentials doctype."
