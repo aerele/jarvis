@@ -113,6 +113,16 @@ class TestPrivacy(CreationCase):
 			self.assertEqual(engine.load(setup.name).name, setup.name)
 			self.assertEqual(engine.own_part(part.name).name, part.name)
 
+	def test_approver_roles_come_from_the_callers_own_part_never_the_client(self):
+		"""The approver search takes a work part, not roles: a colleague's part is refused."""
+		_setup, part = self.ready_setup(OWNER)
+		with _as(OTHER):
+			with self.assertRaises(frappe.PermissionError):
+				engine.approver_roles(part.name)
+		with _as(OWNER):
+			self.assertEqual(engine.approver_roles(""), [])
+			self.assertIsInstance(engine.approver_roles(part.name), list)
+
 	def test_list_conditions_hide_other_peoples_rows_from_a_system_manager(self):
 		"""System Manager must not list another person's setup, work part or work profile."""
 		setup, part = self.ready_setup(OWNER)

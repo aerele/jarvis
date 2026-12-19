@@ -35,7 +35,9 @@ export const create = (name) => post("create", { name });
 // the step the dialog is on now (resume opens there)
 export const setStep = (name, step) => post("set_step", { name, step });
 // "Approved by" picker: people she may name -> [{name, full_name}]
-export const searchApprovers = (txt) => call(CR + "search_approvers", { txt: txt || "" });
+// work_part: her own part; the server narrows the list to people who hold a role for its steps
+export const searchApprovers = (txt, work_part) =>
+	call(CR + "search_approvers", { txt: txt || "", work_part: work_part || "" });
 // change the rules of one of her own agents: opens a setup on Name and rules; save writes it to the agent
 export const startEdit = (agent) => post("start_edit", { agent });
 export const saveEdit = (name) => post("save_edit", { name });

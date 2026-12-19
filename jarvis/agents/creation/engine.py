@@ -490,6 +490,29 @@ def own_part(name: str):
 	return doc
 
 
+def approver_roles(work_part: str) -> list[str]:
+	"""The roles that may do the steps the agent prepares for one of the caller's own work parts,
+	read from the site's flow here (never from the client). A part that is not the caller's is
+	refused; [] (no narrowing) when there is none or the flow cannot be read."""
+	if not work_part:
+		return []
+	user = _user()
+	row = frappe.db.get_value(PART, work_part, ["person", "doctype_name"], as_dict=True)
+	if not row or row.person != user:
+		frappe.throw(_("This work part was not found."), frappe.PermissionError)
+	# system context: Jarvis Work Part is System Manager-only; the person check above is the gate
+	keys = frappe.get_all(
+		"Jarvis Work Part Transition",
+		filters={"parent": work_part, "parenttype": PART, "agent_may": "prepare"},
+		pluck="transition_key",
+	)
+	try:
+		flow = flows.read_flow(row.doctype_name)
+	except Exception:
+		return []
+	return sorted({t["allowed"] for t in flow["transitions"] if t["key"] in keys and t["allowed"]})
+
+
 def _user() -> str:
 	user = frappe.session.user
 	if user in ("Guest", "Administrator"):
