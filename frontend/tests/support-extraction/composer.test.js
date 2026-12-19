@@ -58,16 +58,23 @@ test("the canSend prop overrides the derived value", () => {
 
 test("busy swaps Send for Stop and flips the hint", () => {
 	const w = mountWithPalette(Composer, { modelValue: "hi", busy: true });
+	// A reply is running and the host cannot steer it: Stop alone, no Send.
 	expect(w.find(".jv-sendbtn").exists()).toBe(false);
-	const stop = w.find('button[title="Stop generating"]');
+	const stop = w.find('button[aria-label="Stop generating"]');
 	expect(stop.exists()).toBe(true);
-	expect(w.text()).toContain("Stop");
 	expect(w.text()).not.toContain("Enter ↵");
+});
+
+test("canSteer keeps Send armed beside Stop while a reply runs", () => {
+	const w = mountWithPalette(Composer, { modelValue: "hi", busy: true, canSteer: true });
+	expect(w.find(".jv-sendbtn").exists()).toBe(true);
+	expect(w.find(".jv-sendbtn").attributes("disabled")).toBeUndefined();
+	expect(w.find('button[aria-label="Stop generating"]').exists()).toBe(true);
 });
 
 test("Stop emits stop", async () => {
 	const w = mountWithPalette(Composer, { modelValue: "hi", busy: true });
-	await w.find('button[title="Stop generating"]').trigger("click");
+	await w.find('button[aria-label="Stop generating"]').trigger("click");
 	expect(findComposer(w).emitted("stop")).toHaveLength(1);
 });
 
@@ -87,7 +94,7 @@ test("attachments render an image thumbnail, a file chip, and remove buttons", a
 	});
 	const img = w.find("img");
 	expect(img.attributes("src")).toBe("/files/shot.png");
-	expect(w.text()).toContain("📎 report.pdf");
+	expect(w.text()).toContain("report.pdf");
 	// only the removable one gets an ×
 	const removes = w.findAll("button").filter((b) => b.text() === "×");
 	expect(removes).toHaveLength(1);

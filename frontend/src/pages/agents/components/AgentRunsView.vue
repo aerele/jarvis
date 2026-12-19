@@ -1,7 +1,13 @@
 <template>
 	<div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-runs-view>
 		<div class="flex h-[52px] shrink-0 items-center gap-1.5 border-b px-3">
-			<Button data-runs-back variant="ghost" icon="chevron-left" label="Back" @click="back" />
+			<Button
+				data-runs-back
+				variant="ghost"
+				icon="chevron-left"
+				label="Back"
+				@click="back"
+			/>
 			<div class="min-w-0 flex-1">
 				<div data-runs-title class="truncate text-lg font-semibold text-ink-gray-9">
 					{{ detail ? detail.title : "Runs" }}
@@ -42,7 +48,12 @@
 			</div>
 
 			<div v-else class="flex flex-col gap-3">
-				<section v-for="g in groups" :key="g.label" data-run-group class="flex flex-col gap-1.5">
+				<section
+					v-for="g in groups"
+					:key="g.label"
+					data-run-group
+					class="flex flex-col gap-1.5"
+				>
 					<h3 class="px-0.5 text-p-sm text-ink-gray-7">{{ g.label }}</h3>
 					<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
 						<button
@@ -67,13 +78,15 @@
 									r.status === 'done'
 										? 'text-ink-green-3'
 										: r.status === 'failed'
-											? 'text-ink-red-4'
-											: 'text-ink-gray-6'
+										? 'text-ink-red-4'
+										: 'text-ink-gray-6'
 								"
 							/>
 							<span class="min-w-0 flex-1">
 								<span class="flex items-center gap-1.5">
-									<span class="min-w-0 truncate text-base text-ink-gray-9">{{ r.title }}</span>
+									<span class="min-w-0 truncate text-base text-ink-gray-9">{{
+										r.title
+									}}</span>
 									<Badge
 										v-if="r.kind === 'practice'"
 										data-practice-badge
@@ -85,19 +98,31 @@
 								<span
 									data-run-sub
 									class="mt-0.5 block truncate text-p-sm"
-									:class="r.status === 'failed' ? 'text-ink-red-4' : 'text-ink-gray-7'"
+									:class="
+										r.status === 'failed'
+											? 'text-ink-red-4'
+											: 'text-ink-gray-7'
+									"
 								>
 									{{ runSub(r) }}
 								</span>
 							</span>
-							<FeatherIcon name="chevron-right" class="size-3.5 shrink-0 text-ink-gray-4" />
+							<FeatherIcon
+								name="chevron-right"
+								class="size-3.5 shrink-0 text-ink-gray-4"
+							/>
 						</button>
 					</div>
 				</section>
 			</div>
 		</div>
 
-		<RoutineRunDrawer v-model="drawerOpen" :run="drawerRun" @retried="refresh" @changed="refresh" />
+		<RoutineRunDrawer
+			v-model="drawerOpen"
+			:run="drawerRun"
+			@retried="refresh"
+			@changed="refresh"
+		/>
 	</div>
 </template>
 
@@ -131,10 +156,17 @@ let timer = null;
 let alive = true;
 
 const groups = computed(() => groupRuns(runs.value));
-const ICON = { done: "check-circle", failed: "alert-circle", waiting: "clock", stopped: "minus-circle" };
+const ICON = {
+	done: "check-circle",
+	failed: "alert-circle",
+	waiting: "clock",
+	stopped: "minus-circle",
+};
 const icon = (r) => ICON[r.status] || "clock";
 const going = computed(() =>
-	detail.value ? detail.value.status === "running" : runs.value.some((r) => r.status === "running")
+	detail.value
+		? detail.value.status === "running"
+		: runs.value.some((r) => r.status === "running")
 );
 
 async function loadList() {
@@ -203,9 +235,14 @@ function confirmSubmitAll(list) {
 async function submitAll(list) {
 	busy.value = "submit";
 	try {
-		const items = list.map((d) => ({ doctype: d.doctype, name: d.name, modified: d.modified }));
+		const items = list.map((d) => ({
+			doctype: d.doctype,
+			name: d.name,
+			modified: d.modified,
+		}));
 		const res = await api.submitRunDrafts(detail.value.name, items);
-		if (res.submitted) toast.success(res.submitted === 1 ? "Submitted." : `Submitted ${res.submitted}.`);
+		if (res.submitted)
+			toast.success(res.submitted === 1 ? "Submitted." : `Submitted ${res.submitted}.`);
 		const failed = (res.results || []).filter((r) => !r.ok);
 		if (failed.length) toast.error(failed.map((r) => r.message).join(" "));
 		await loadDetail(detail.value.name);
@@ -232,7 +269,8 @@ async function retry() {
 async function connect(app) {
 	busy.value = "connect";
 	try {
-		const target = app.connector || (async () => (await connectApp(props.agent.name, app.app)).connector);
+		const target =
+			app.connector || (async () => (await connectApp(props.agent.name, app.app)).connector);
 		const res = await signIn(target, { label: app.label });
 		if (res?.status === "connected") await refresh();
 	} catch (e) {
@@ -268,8 +306,11 @@ onBeforeUnmount(() => {
 	alive = false;
 	stopPolling();
 });
-watch(() => props.agent.name, () => {
-	detail.value = null;
-	loadList();
-});
+watch(
+	() => props.agent.name,
+	() => {
+		detail.value = null;
+		loadList();
+	}
+);
 </script>

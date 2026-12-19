@@ -47,7 +47,11 @@ export function githubResultFromRow(row) {
 	const hit = URL_RE.exec(resultText(env.result));
 	const wanted = kind === "pr" ? "pull" : "issues";
 	const found = hit && hit[3] === wanted ? hit : null;
-	const repo = found ? `${found[1]}/${found[2]}` : str(args.owner) && str(args.repo) ? `${str(args.owner)}/${str(args.repo)}` : "";
+	const repo = found
+		? `${found[1]}/${found[2]}`
+		: str(args.owner) && str(args.repo)
+		? `${str(args.owner)}/${str(args.repo)}`
+		: "";
 	return {
 		kind,
 		title: str(args.title) || (kind === "pr" ? "Pull request" : "Issue"),

@@ -60,7 +60,9 @@ class ActCase(ReadCase):
 		super().setUp()
 		frappe.db.set_value(CONNECTOR, self.connector, "tools_cache", json.dumps(TOOLS))
 		for row in ACTIONS:
-			if not frappe.db.exists("Jarvis Connector Action", {"parent": self.connector, "action": row["action"]}):
+			if not frappe.db.exists(
+				"Jarvis Connector Action", {"parent": self.connector, "action": row["action"]}
+			):
 				doc = frappe.get_doc(CONNECTOR, self.connector)
 				doc.append("allowed_actions", row)
 				doc.save(ignore_permissions=True)
@@ -94,7 +96,12 @@ class ActCase(ReadCase):
 
 	def asks(self, *steps):
 		rows = [
-			{"step_no": i + 1, "step": s[0], "params_json": json.dumps(s[1]), "out": s[2] if len(s) > 2 else ""}
+			{
+				"step_no": i + 1,
+				"step": s[0],
+				"params_json": json.dumps(s[1]),
+				"out": s[2] if len(s) > 2 else "",
+			}
 			for i, s in enumerate(steps)
 		]
 		with self.assertRaises(step_registry.VagueSteps) as caught:
@@ -106,7 +113,9 @@ class TestActSave(ActCase):
 	def test_a_good_step_saves_and_remembers_the_connection(self):
 		"""The routine keeps which connection it was saved with (``bound``), written by the server."""
 		name = self.act_routine()
-		params = json.loads(frappe.db.get_value("Jarvis Routine Step", {"parent": name, "step_no": 2}, "params_json"))
+		params = json.loads(
+			frappe.db.get_value("Jarvis Routine Step", {"parent": name, "step_no": 2}, "params_json")
+		)
 		self.assertEqual(params["bound"], app_act.stamp(OWNER, KEY))
 
 	def test_an_action_the_app_does_not_list_is_refused(self):
@@ -119,7 +128,9 @@ class TestActSave(ActCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "does not take the argument"):
 			self.act_routine(act_params(args={"to": "x@example.com"}))
 		with self.assertRaisesRegex(frappe.ValidationError, "does not take the argument"):
-			app_act._check_arguments(2, act_params(fields=["description", "bogus"]), "App", "add_note", SCHEMA)
+			app_act._check_arguments(
+				2, act_params(fields=["description", "bogus"]), "App", "add_note", SCHEMA
+			)
 
 	def test_a_required_address_that_nobody_gives_is_refused(self):
 		with self.assertRaisesRegex(frappe.ValidationError, "needs thread"):
@@ -143,7 +154,10 @@ class TestActSave(ActCase):
 		self.assertIn("app", by({"input_from": "todos", "action": "add_note"}))
 		self.assertIn("action", by({"input_from": "todos", "app": KEY}))
 		# an address-like name among the model's values
-		self.assertIn("target", by({k: v for k, v in act_params(fields=["description", "thread"]).items() if k != "args_from"}))
+		self.assertIn(
+			"target",
+			by({k: v for k, v in act_params(fields=["description", "thread"]).items() if k != "args_from"}),
+		)
 		# an address read from a field the fetch step does not read
 		self.assertIn("target", by(act_params(args_from={"thread": "owner"})))
 		# an address from the answer of a think step: no fetched record behind it
@@ -156,13 +170,17 @@ class TestActSave(ActCase):
 			},
 			"made",
 		)
-		rows = self.asks(list_step, think, ("app.act", act_params(input_from="made", args_from={"thread": "thread"})))
+		rows = self.asks(
+			list_step, think, ("app.act", act_params(input_from="made", args_from={"thread": "thread"}))
+		)
 		self.assertIn("target", {a["missing"] for a in rows})
 
 	def test_the_answer_of_an_app_is_no_fetched_record(self):
 		"""An address from an app.read item (text from outside) is the same refusal."""
 		read = ("app.read", {"app": KEY, "action": "get_message", "fields": ["id"]}, "mail")
-		asked = self.asks(read, ("app.act", act_params(input_from="mail", args_from={"thread": "id"}, fields=[])))
+		asked = self.asks(
+			read, ("app.act", act_params(input_from="mail", args_from={"thread": "id"}, fields=[]))
+		)
 		self.assertIn("target", {a["missing"] for a in asked})
 
 	def test_a_web_call_routine_may_not_change_an_app(self):
@@ -178,10 +196,41 @@ class TestWhatIsATarget(ActCase):
 	def test_addresses_are_targets_and_body_words_are_not(self):
 		"""The one rule that keeps the model from writing an address: a table of real names. Too strict
 		a rule stops the model writing a body called ``message``; too loose lets it pick a ``user``."""
-		for name in ("to", "cc", "recipient", "thread", "thread_id", "threadId", "sheet_id", "channel", "user", "room", "path", "range", "email", "id"):
+		for name in (
+			"to",
+			"cc",
+			"recipient",
+			"thread",
+			"thread_id",
+			"threadId",
+			"sheet_id",
+			"channel",
+			"user",
+			"room",
+			"path",
+			"range",
+			"email",
+			"id",
+		):
 			with self.subTest(name):
 				self.assertTrue(app_act.is_target(name))
-		for name in ("message", "text", "subject", "body", "description", "name", "title", "label", "paid", "valid", "file", "number", "list", "link", "content"):
+		for name in (
+			"message",
+			"text",
+			"subject",
+			"body",
+			"description",
+			"name",
+			"title",
+			"label",
+			"paid",
+			"valid",
+			"file",
+			"number",
+			"list",
+			"link",
+			"content",
+		):
 			with self.subTest(name):
 				self.assertFalse(app_act.is_target(name))
 
@@ -201,7 +250,9 @@ class TestActRun(ActCase):
 		self.assertEqual(row.status, "completed", row.error)
 		sent = [c.args[2] for c in self.calls()]
 		self.assertEqual(sorted(a["thread"] for a in sent), sorted(self.sources))
-		self.assertEqual({a["description"] for a in sent}, {f"{self.marker} source 1", f"{self.marker} source 2"})
+		self.assertEqual(
+			{a["description"] for a in sent}, {f"{self.marker} source 1", f"{self.marker} source 2"}
+		)
 		committed = json.loads(row.state_json)["__committed__"]
 		self.assertEqual(sorted(committed), ["2:0", "2:1"])
 		self.assertEqual(json.loads(row.state_json).get("__sending__"), [])
@@ -209,7 +260,9 @@ class TestActRun(ActCase):
 	def test_a_model_made_address_is_refused_and_never_sent(self):
 		"""M-102: a think answer that carries another ``name`` than the fetched record is refused."""
 		with _as(OWNER):
-			elsewhere = frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} elsewhere"}).insert().name
+			elsewhere = (
+				frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} elsewhere"}).insert().name
+			)
 		think = (
 			"think.json",
 			{
@@ -234,7 +287,9 @@ class TestActRun(ActCase):
 		self.assertEqual(row.status, "completed", row.error)
 		self.assertIn("instead of", row.error)
 		self.assertEqual(self.calls(), [])
-		self.assertTrue(frappe.db.exists("Jarvis Agent Write", {"outcome": "refused", "provenance_name": row.name}))
+		self.assertTrue(
+			frappe.db.exists("Jarvis Agent Write", {"outcome": "refused", "provenance_name": row.name})
+		)
 
 	def test_the_call_is_marked_before_it_is_made(self):
 		"""Never twice: the item's key is on disk as "sending" BEFORE the app is asked. A crash after
@@ -290,7 +345,9 @@ class TestActRun(ActCase):
 		run = runner.start(name, trigger="dry_run", run_user=OWNER)
 		runner.execute(run)
 		self.assertEqual(self.execute.call_count, 0)
-		self.assertFalse(frappe.db.exists("Jarvis Agent Write", {"provenance_name": run, "outcome": "applied"}))
+		self.assertFalse(
+			frappe.db.exists("Jarvis Agent Write", {"provenance_name": run, "outcome": "applied"})
+		)
 
 	def test_a_retry_never_repeats_a_call_that_may_have_gone_out(self):
 		"""A call that ended unknown (a timeout) is not made again by a retry of the run."""
@@ -363,19 +420,34 @@ class TestActRun(ActCase):
 	def test_a_call_the_saved_step_does_not_allow_is_refused(self):
 		"""``match_saved``: a prepared call with another argument, app or action never goes out."""
 		params = act_params()
-		entry = {"tool": "call_connector", "args": {"connector": KEY, "action": "add_note", "args": {"thread": "t"}}}
+		entry = {
+			"tool": "call_connector",
+			"args": {"connector": KEY, "action": "add_note", "args": {"thread": "t"}},
+		}
 		self.assertIsNone(app_act.problem(params, entry))
 		for args, words in (
 			({"connector": "other", "action": "add_note", "args": {"thread": "t"}}, "another app"),
 			({"connector": KEY, "action": "drop_note", "args": {"thread": "t"}}, "another app or action"),
 			({"connector": KEY, "action": "add_note", "args": {"thread": "t", "to": "x@y.z"}}, "sets to"),
-			({"connector": KEY, "action": "add_note", "args": {"thread": "t", "description": {"from_write": "a"}}}, "not filled"),
+			(
+				{
+					"connector": KEY,
+					"action": "add_note",
+					"args": {"thread": "t", "description": {"from_write": "a"}},
+				},
+				"not filled",
+			),
 			({"connector": KEY, "action": "add_note", "args": {"description": "x"}}, "no thread"),
 		):
 			with self.subTest(args=args):
 				self.assertIn(words, app_act.problem(params, {**entry, "args": args}))
 		fixed = act_params(args={"label": "x"})
-		self.assertIn("another value", app_act.problem(fixed, {**entry, "args": {**entry["args"], "args": {"thread": "t", "label": "y"}}}))
+		self.assertIn(
+			"another value",
+			app_act.problem(
+				fixed, {**entry, "args": {**entry["args"], "args": {"thread": "t", "label": "y"}}}
+			),
+		)
 
 
 class TestTheGate(ActCase):

@@ -106,7 +106,7 @@ describe("PendingChatDetail", () => {
 					rows: [{ label: HOSTILE, value: HOSTILE }],
 					tables: [],
 				},
-			}),
+			})
 		);
 		expect(w.element.querySelectorAll("img, script").length).toBe(0);
 		expect(w.text()).toContain(HOSTILE);
@@ -122,7 +122,7 @@ describe("PendingChatDetail", () => {
 					risk_line: "This sends data outside the site.",
 					warning: { jobs: 3, rolled_back: false },
 				},
-			}),
+			})
 		);
 		expect(w.findAll('[role="note"]').map((n) => n.text())).toEqual([
 			"This sends data outside the site.",
@@ -150,11 +150,11 @@ describe("PendingChatDetail", () => {
 				can_act: 0,
 				reason_code: "safety_update",
 				reason: "This action was cancelled during a safety update. Nothing ran.",
-			}),
+			})
 		);
 		expect(w.find('[role="status"]').attributes("aria-label")).toBe("Action cancelled");
 		expect(w.text()).toContain(
-			"This action was cancelled during a safety update. Nothing ran.",
+			"This action was cancelled during a safety update. Nothing ran."
 		);
 		expect(button(w, "Done")).toBeTruthy();
 		for (const label of ["Create", "Cancel", "Open chat", "Try again"]) {
@@ -254,7 +254,7 @@ describe("PendingChatDetail", () => {
 		await button(w, "Create").trigger("click");
 		await flushPromises();
 		expect(toast.error).toHaveBeenCalledWith(
-			"The record changed after this was proposed. Nothing ran.",
+			"The record changed after this was proposed. Nothing ran."
 		);
 		expect(onDecided).toHaveBeenCalledTimes(1);
 	});
@@ -298,7 +298,7 @@ describe("PendingChatDetail", () => {
 		});
 		await flushPromises();
 		expect(onDecided).toHaveBeenCalledWith(
-			expect.objectContaining({ reason_code: "safety_update" }),
+			expect.objectContaining({ reason_code: "safety_update" })
 		);
 	});
 
@@ -356,7 +356,7 @@ describe("PendingChatDetail", () => {
 				can_act: 0,
 				reason_code: "failed",
 				reason: "The action could not be applied.",
-			}),
+			})
 		);
 		expect(w.find('[role="status"]').text()).toBe("The action could not be applied.");
 		expect(w.text()).toContain("Reference:");
@@ -438,7 +438,7 @@ describe("PendingChatDetail agent save card", () => {
 		const w = await mountWith(
 			rec({
 				card: { ...card, action: "update", current_name: "Helper", web_changed: false },
-			}),
+			})
 		);
 		expect(w.text()).not.toContain("Apps");
 		expect(w.text()).not.toContain("Web search");

@@ -21,7 +21,14 @@ const wrongReport = {
 	status: "done",
 	chat_open: false,
 	routines: [
-		{ routine: "R1", title: "Draft bills", when_words: "Weekdays", enabled: 1, verdict: "wrong", steps: [{ label: "Took the old rate", state: "wrong" }] },
+		{
+			routine: "R1",
+			title: "Draft bills",
+			when_words: "Weekdays",
+			enabled: 1,
+			verdict: "wrong",
+			steps: [{ label: "Took the old rate", state: "wrong" }],
+		},
 	],
 };
 const mountIt = () => mount(AgentPractice, { props: { agent } });
@@ -58,7 +65,10 @@ describe("practice page", () => {
 
 	it("Wrong shows Turn off, and it turns that routine off", async () => {
 		api.practice.mockResolvedValue(wrongReport);
-		api.practiceTurnOff.mockResolvedValue({ ...wrongReport, routines: [{ ...wrongReport.routines[0], enabled: 0 }] });
+		api.practiceTurnOff.mockResolvedValue({
+			...wrongReport,
+			routines: [{ ...wrongReport.routines[0], enabled: 0 }],
+		});
 		const w = mountIt();
 		await flushPromises();
 		await w.find("[data-turn-off]").trigger("click");
@@ -95,7 +105,20 @@ describe("practice errors", () => {
 		api.practice.mockResolvedValue({
 			status: "done",
 			routines: [
-				{ routine: "R2", title: "Send reminders", when_words: "Weekdays", enabled: 1, verdict: "", steps: [{ label: "Email each reminder", state: "stopped", note: "stopped before send" }] },
+				{
+					routine: "R2",
+					title: "Send reminders",
+					when_words: "Weekdays",
+					enabled: 1,
+					verdict: "",
+					steps: [
+						{
+							label: "Email each reminder",
+							state: "stopped",
+							note: "stopped before send",
+						},
+					],
+				},
 			],
 		});
 		const w = mountIt();
@@ -111,8 +134,18 @@ describe("practice card counts only the routines that are on", () => {
 			routines_on: 2,
 			made_with: {
 				routines: [
-					{ routine: "A", title: "Routine A", when_words: "Weekdays at 9:30", enabled: true },
-					{ routine: "B", title: "Routine B", when_words: "Weekdays at 9:30", enabled: true },
+					{
+						routine: "A",
+						title: "Routine A",
+						when_words: "Weekdays at 9:30",
+						enabled: true,
+					},
+					{
+						routine: "B",
+						title: "Routine B",
+						when_words: "Weekdays at 9:30",
+						enabled: true,
+					},
 				],
 				left_out: ["Routine C"],
 				apps: [],

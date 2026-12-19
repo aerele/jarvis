@@ -721,7 +721,7 @@ describe("bootstrap send gate", () => {
 		const start = chatSrc.indexOf("async function send(textArg, resendAck) {");
 		expect(start, "ChatView must still define send()").not.toBe(-1);
 		const firstStatement = chatSrc
-			.slice(start, chatSrc.indexOf("gotoCd.cancel(\"send\");", start))
+			.slice(start, chatSrc.indexOf('gotoCd.cancel("send");', start))
 			.split("\n")
 			.filter((line) => line.trim() && !line.trim().startsWith("//"));
 		expect(firstStatement[1].trim()).toBe("if (booting.value) return;");

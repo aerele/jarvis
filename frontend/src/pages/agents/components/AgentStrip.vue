@@ -88,7 +88,9 @@ const outline = (c, w) =>
 		.join(" ");
 function pickedStyle(a) {
 	const c = a.avatar && HEX.test(a.avatar.color || "") ? a.avatar.color : "#4b5563";
-	return { filter: `${outline("var(--surface, #fff)", 2)} ${outline(`var(--agent-line, ${c})`, 2)}` };
+	return {
+		filter: `${outline("var(--surface, #fff)", 2)} ${outline(`var(--agent-line, ${c})`, 2)}`,
+	};
 }
 
 // An owner's draft agent: a small orange dot at the bottom right (the reply dot is at the top).

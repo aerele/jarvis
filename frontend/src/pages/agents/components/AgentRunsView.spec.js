@@ -47,12 +47,20 @@ describe("AgentRunsView list", () => {
 	it("groups the runs by day, newest first, with the sub line in words", async () => {
 		api.listRunView.mockResolvedValue([
 			row("a"),
-			row("b", { status: "failed", started_at: at(13, "09:00:00"), outcome: "Gmail sign-in has ended" }),
+			row("b", {
+				status: "failed",
+				started_at: at(13, "09:00:00"),
+				outcome: "Gmail sign-in has ended",
+			}),
 			row("c", { started_at: at(12, "09:00:00") }),
 		]);
 		const w = mountView();
 		await flushPromises();
-		expect(w.findAll("[data-run-group] h3").map((h) => h.text())).toEqual(["Today", "Yesterday", "12 Dec"]);
+		expect(w.findAll("[data-run-group] h3").map((h) => h.text())).toEqual([
+			"Today",
+			"Yesterday",
+			"12 Dec",
+		]);
 		const subs = w.findAll("[data-run-sub]").map((s) => s.text());
 		expect(subs[0]).toBe("9:00 am · 3 drafts made · 48 s");
 		expect(subs[1]).toBe("Failed · Gmail sign-in has ended");
@@ -74,13 +82,20 @@ describe("AgentRunsView list", () => {
 		const w = mountView();
 		await flushPromises();
 		expect(w.find("[data-runs-empty]").text()).toContain("No runs yet");
-		expect(w.find("[data-runs-empty]").text()).toContain("Each time a routine runs, or you run a practice, it shows here.");
+		expect(w.find("[data-runs-empty]").text()).toContain(
+			"Each time a routine runs, or you run a practice, it shows here."
+		);
 	});
 });
 
 describe("AgentRunsView run", () => {
 	const failed = {
-		...row("f", { status: "failed", outcome: "Gmail sign-in has ended", started_at: at(13, "09:00:00"), duration_s: 3 }),
+		...row("f", {
+			status: "failed",
+			outcome: "Gmail sign-in has ended",
+			started_at: at(13, "09:00:00"),
+			duration_s: 3,
+		}),
 		reason: "It could not read your mail. Your Gmail sign-in has ended.",
 		made_nothing: true,
 		fix: { kind: "connect", app_connect: { app: "gmail", label: "Gmail", connector: "c1" } },
@@ -124,7 +139,16 @@ describe("AgentRunsView run", () => {
 			...row("a"),
 			headline: "3 draft Purchase Invoices made",
 			steps: [{ state: "ok", label: "Read 3 supplier emails" }],
-			records: [{ doctype: "Purchase Invoice", name: "PI-0052", title: "Sharma Traders", amount: "₹48,260", status: "Draft", url: "/app/purchase-invoice/PI-0052" }],
+			records: [
+				{
+					doctype: "Purchase Invoice",
+					name: "PI-0052",
+					title: "Sharma Traders",
+					amount: "₹48,260",
+					status: "Draft",
+					url: "/app/purchase-invoice/PI-0052",
+				},
+			],
 		});
 		const w = mountView();
 		await flushPromises();
@@ -143,14 +167,18 @@ describe("AgentRunsView run", () => {
 			...row("a", { kind: "practice" }),
 			steps: [],
 			records: [],
-			worked_on: [{ doctype: "Sales Invoice", name: "SINV-1", url: "/app/sales-invoice/SINV-1" }],
+			worked_on: [
+				{ doctype: "Sales Invoice", name: "SINV-1", url: "/app/sales-invoice/SINV-1" },
+			],
 			would_send: { to: "a@x.com", subject: "Overdue", body: "Hello\nPlease pay." },
 		});
 		const w = mountView();
 		await flushPromises();
 		await w.find("[data-run='a']").trigger("click");
 		await flushPromises();
-		expect(w.find("[data-worked-record]").attributes("href")).toBe("/app/sales-invoice/SINV-1");
+		expect(w.find("[data-worked-record]").attributes("href")).toBe(
+			"/app/sales-invoice/SINV-1"
+		);
 		expect(w.find("[data-email]").exists()).toBe(false);
 		await w.find("[data-toggle-email]").trigger("click");
 		expect(w.find("[data-email]").text()).toContain("Please pay.");
@@ -181,8 +209,21 @@ describe("AgentRunsView run", () => {
 });
 
 describe("AgentRunsView submit all", () => {
-	const rec = (name, extra = {}) => ({ doctype: "Purchase Invoice", name, url: `/app/purchase-invoice/${name}`, modified: "2026-12-14 09:00:00", can_submit: true, ...extra });
-	const done = (extra = {}) => ({ ...row("a"), steps: [], records: [rec("PI-1"), rec("PI-2"), rec("PI-3", { can_submit: false })], drafts_total: "Total: 900.00 INR.", ...extra });
+	const rec = (name, extra = {}) => ({
+		doctype: "Purchase Invoice",
+		name,
+		url: `/app/purchase-invoice/${name}`,
+		modified: "2026-12-14 09:00:00",
+		can_submit: true,
+		...extra,
+	});
+	const done = (extra = {}) => ({
+		...row("a"),
+		steps: [],
+		records: [rec("PI-1"), rec("PI-2"), rec("PI-3", { can_submit: false })],
+		drafts_total: "Total: 900.00 INR.",
+		...extra,
+	});
 	const openIt = async (detail) => {
 		api.listRunView.mockResolvedValue([row("a")]);
 		api.getRunView.mockResolvedValue(detail);

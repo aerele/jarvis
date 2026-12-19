@@ -131,7 +131,10 @@ class TestAdminSwitch(FrappeTestCase):
 		# whole start of a box, and every other first open waits behind it.
 		on = {"computer": {"enabled": True}}
 		with (
-			patch("jarvis.admin_client.get_connection", side_effect=lambda **kw: computer_fleet.note_connection(on)),
+			patch(
+				"jarvis.admin_client.get_connection",
+				side_effect=lambda **kw: computer_fleet.note_connection(on),
+			),
 			patch.object(computer_fleet, "_salt") as salt,
 		):
 			computer_fleet.refresh()
@@ -345,7 +348,9 @@ class TestPlacementRefusals(FleetCase):
 		# Breaks if admin's limit reaches the person as anything but the plan's sentence.
 		self.admin.refusal = {"error": "tenant_limit", "retry_after_s": None}
 		out = self.ok(self.call("computer_open", self.key))
-		self.assertEqual(out["message"], "You have reached your computer limit. Close an open computer first.")
+		self.assertEqual(
+			out["message"], "You have reached your computer limit. Close an open computer first."
+		)
 		self.assertEqual(self.pool.calls, [])
 
 	def test_a_plain_http_host_is_refused_unless_developer_mode(self):

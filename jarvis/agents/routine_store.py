@@ -142,7 +142,9 @@ def _unlink_creation(routine: str) -> None:
 
 	# system context: the routine is the caller's own (checked by _owned); child rows and the
 	# practice list are the maker's bookkeeping about it.
-	frappe.db.set_value("Jarvis User Agent Work Part", {"routine": routine}, "routine", None, update_modified=False)
+	frappe.db.set_value(
+		"Jarvis User Agent Work Part", {"routine": routine}, "routine", None, update_modified=False
+	)
 	agent = frappe.db.get_value("Jarvis Routine", routine, "agent")
 	raw = frappe.db.get_value("Jarvis User Agent", agent, "practice_json") if agent else None
 	if not raw:

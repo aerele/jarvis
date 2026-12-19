@@ -114,8 +114,14 @@
 				<div class="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 px-5">
 					<AgentChatLoader v-if="preparing" :agent="loaderAgent" data-agent-preparing />
 					<template v-else>
-						<span class="max-w-md text-center text-p-base text-ink-gray-7">{{ startError }}</span>
-						<Button v-if="current.enabled" label="Retry" @click="getReady(current.name)" />
+						<span class="max-w-md text-center text-p-base text-ink-gray-7">{{
+							startError
+						}}</span>
+						<Button
+							v-if="current.enabled"
+							label="Retry"
+							@click="getReady(current.name)"
+						/>
 					</template>
 				</div>
 				<aside data-agent-panel class="flex h-full w-[380px] shrink-0 flex-col border-l">
@@ -368,7 +374,8 @@ async function onDeleted(name) {
 
 // The setup made the agent: reload the roster, then open its chat (with "Getting the agent ready").
 async function onCreated(name, made = {}) {
-	if (made.added && made.routines) toast.success(addedLine(made.agent_name || "Your agent", made.routines));
+	if (made.added && made.routines)
+		toast.success(addedLine(made.agent_name || "Your agent", made.routines));
 	selected.value = name; // so the page is not blank if the dialog closes before the thread opens
 	fresh.name = name;
 	await refresh();

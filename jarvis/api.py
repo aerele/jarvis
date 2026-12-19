@@ -2577,7 +2577,9 @@ def _computer_step_args(tool: str, args) -> dict:
 	return safe
 
 
-def publish_computer_step_args(tool: str, args, conversation: str | None, tool_call_id: str | None = None) -> None:
+def publish_computer_step_args(
+	tool: str, args, conversation: str | None, tool_call_id: str | None = None
+) -> None:
 	"""Tell the chat which computer step is starting (the live ``tool:start`` event
 	carries no args). Best effort: it can never fail the tool."""
 	try:

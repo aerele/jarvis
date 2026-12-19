@@ -6,7 +6,10 @@
 		<template v-else>
 			<p class="text-p-base text-ink-gray-8" data-rule>
 				Your agent works only on steps marked
-				<span class="rounded-full bg-surface-gray-7 px-2 py-0.5 text-p-sm font-medium text-ink-white">You</span>.
+				<span
+					class="rounded-full bg-surface-gray-7 px-2 py-0.5 text-p-sm font-medium text-ink-white"
+					>You</span
+				>.
 			</p>
 			<div class="flex flex-col" :class="many ? 'border-t border-outline-gray-1' : ''">
 				<section
@@ -51,8 +54,13 @@
 					</div>
 
 					<div v-if="!many || isOpen(p)" :class="many ? 'pl-8 pt-3' : 'pt-3'">
-						<p v-if="!steps(p).length" class="text-p-base text-ink-gray-7" data-no-steps>
-							Jarvis found no steps for {{ name(p) }} yet. Your agent can help with it in chat.
+						<p
+							v-if="!steps(p).length"
+							class="text-p-base text-ink-gray-7"
+							data-no-steps
+						>
+							Jarvis found no steps for {{ name(p) }} yet. Your agent can help with
+							it in chat.
 						</p>
 						<ol v-else class="flex flex-col">
 							<li
@@ -67,16 +75,35 @@
 									class="absolute bottom-[-10px] left-[9px] top-[34px] w-px bg-surface-gray-3"
 									aria-hidden="true"
 								/>
-								<span class="mt-[3px] flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
-									<span v-if="r.end" class="flex size-5 items-center justify-center rounded-full bg-surface-green-2">
-										<FeatherIcon name="check" class="size-3 text-ink-green-3" />
+								<span
+									class="mt-[3px] flex size-5 shrink-0 items-center justify-center"
+									aria-hidden="true"
+								>
+									<span
+										v-if="r.end"
+										class="flex size-5 items-center justify-center rounded-full bg-surface-green-2"
+									>
+										<FeatherIcon
+											name="check"
+											class="size-3 text-ink-green-3"
+										/>
 									</span>
-									<span v-else-if="r.t.mine" class="size-3 rounded-full bg-surface-gray-7" data-dot="you" />
-									<span v-else class="size-3 rounded-full border-2 border-outline-gray-4 bg-surface-white" data-dot="other" />
+									<span
+										v-else-if="r.t.mine"
+										class="size-3 rounded-full bg-surface-gray-7"
+										data-dot="you"
+									/>
+									<span
+										v-else
+										class="size-3 rounded-full border-2 border-outline-gray-4 bg-surface-white"
+										data-dot="other"
+									/>
 								</span>
 								<div class="min-w-0">
 									<div class="flex flex-wrap items-center gap-2">
-										<span class="text-base text-ink-gray-9">{{ r.label }}</span>
+										<span class="text-base text-ink-gray-9">{{
+											r.label
+										}}</span>
 										<span
 											v-if="r.t && r.t.mine"
 											class="rounded-full bg-surface-gray-7 px-2 py-0.5 text-p-sm font-medium text-ink-white"
@@ -92,9 +119,19 @@
 											{{ r.t.role }}
 										</span>
 									</div>
-									<div v-if="r.t && r.t.words" class="text-p-sm text-ink-gray-6" data-words>{{ r.t.words }}</div>
+									<div
+										v-if="r.t && r.t.words"
+										class="text-p-sm text-ink-gray-6"
+										data-words
+									>
+										{{ r.t.words }}
+									</div>
 								</div>
-								<div v-if="r.t && r.t.mine" class="col-start-2 sm:col-start-3 sm:row-start-1" :data-mine="r.t.key">
+								<div
+									v-if="r.t && r.t.mine"
+									class="col-start-2 sm:col-start-3 sm:row-start-1"
+									:data-mine="r.t.key"
+								>
 									<Select
 										class="w-full"
 										size="sm"
@@ -133,29 +170,42 @@
 									@update:modelValue="(o) => pick(p, o)"
 								/>
 							</div>
-							<p v-else-if="needsApprover(p)" class="text-ink-red-3" data-approver-missing>
+							<p
+								v-else-if="needsApprover(p)"
+								class="text-ink-red-3"
+								data-approver-missing
+							>
 								Pick who approves {{ sentenceCase(p.doctype || p.title) }} drafts
-								<button type="button" class="ml-1 underline underline-offset-2" data-pick @click="startPick(p)">
+								<button
+									type="button"
+									class="ml-1 underline underline-offset-2"
+									data-pick
+									@click="startPick(p)"
+								>
 									Pick a person
 								</button>
 							</p>
 							<p v-else class="text-ink-gray-7" data-approver-line>
 								{{ approverText(p) }}
-								<span class="whitespace-nowrap"><span class="px-1">&middot;</span>
-								<button
-									type="button"
-									class="text-ink-gray-9 underline underline-offset-2"
-									data-change
-									@click="startPick(p)"
+								<span class="whitespace-nowrap"
+									><span class="px-1">&middot;</span>
+									<button
+										type="button"
+										class="text-ink-gray-9 underline underline-offset-2"
+										data-change
+										@click="startPick(p)"
+									>
+										Change
+									</button></span
 								>
-									Change
-								</button></span>
 							</p>
 						</div>
 					</div>
 				</section>
 			</div>
-			<p class="text-p-sm text-ink-gray-7" data-footnote>Your agent never cancels or deletes.</p>
+			<p class="text-p-sm text-ink-gray-7" data-footnote>
+				Your agent never cancels or deletes.
+			</p>
 		</template>
 	</div>
 </template>
@@ -200,8 +250,12 @@ const toggle = (p) => (open.value = { ...open.value, [p.work_part]: !isOpen(p) }
 const summary = (p) => {
 	const mine = mySteps(p);
 	if (!mine.length) return "No steps for you";
-	const modes = [...new Set(mine.map(mayLabel))].sort((a) => (a === "Prepare for my OK" ? -1 : 1));
-	return `${mine.length} ${mine.length === 1 ? "step is" : "steps are"} yours \u00b7 ${modes.join(", ")}`;
+	const modes = [...new Set(mine.map(mayLabel))].sort((a) =>
+		a === "Prepare for my OK" ? -1 : 1
+	);
+	return `${mine.length} ${
+		mine.length === 1 ? "step is" : "steps are"
+	} yours \u00b7 ${modes.join(", ")}`;
 };
 
 // Forward steps in order, the end state they reach, then the back steps that are hers.
@@ -213,7 +267,9 @@ function rows(p) {
 		const end = forward[forward.length - 1].next_state;
 		out.push({ key: "end:" + end, end: true, label: end });
 	}
-	all.filter((t) => t.revise).forEach((t) => out.push({ key: t.key, t, label: "Revise when rejected" }));
+	all.filter((t) => t.revise).forEach((t) =>
+		out.push({ key: t.key, t, label: "Revise when rejected" })
+	);
 	return out;
 }
 
@@ -244,10 +300,15 @@ const approverValue = (p) => {
 };
 const approverText = (p) => {
 	const t = approverOf(p);
-	return t.approver === me.value ? "You approve what it prepares" : `${t.approver_label || t.approver} approves`;
+	return t.approver === me.value
+		? "You approve what it prepares"
+		: `${t.approver_label || t.approver} approves`;
 };
 function approverOptions(p) {
-	const found = people.options.value.map((u) => ({ value: u.name, label: u.full_name || u.name }));
+	const found = people.options.value.map((u) => ({
+		value: u.name,
+		label: u.full_name || u.name,
+	}));
 	const now = approverValue(p);
 	return now && !found.some((o) => o.value === now.value) ? [now, ...found] : found;
 }

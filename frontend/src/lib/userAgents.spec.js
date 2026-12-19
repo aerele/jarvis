@@ -110,7 +110,12 @@ describe("scheduleSummary and lastRun", () => {
 		const run = (status, message) =>
 			agent({ last_run: { at: "2026-12-16 09:00:00", status, error: "", message } });
 		expect(
-			lastRun(run("Waiting for your approval", "Waiting for you to approve the payment on shop.test."))
+			lastRun(
+				run(
+					"Waiting for your approval",
+					"Waiting for you to approve the payment on shop.test."
+				)
+			)
 		).toMatchObject({
 			status: "Waiting for your approval",
 			message: "Waiting for you to approve the payment on shop.test.",

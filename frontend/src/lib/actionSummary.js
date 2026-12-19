@@ -4,7 +4,12 @@
 // an optional model-written headline. It imposes no opinion on which fields matter
 // or what to total - that is the model's job, since it knows the doctype.
 // Relative, not "@/": actionSummary.test.js runs under plain `node --test`.
-import { connectorFailedTitle, connectorRowLabel, connectorActionPhrase, connectorName } from "./connectorActionLabels.js";
+import {
+	connectorFailedTitle,
+	connectorRowLabel,
+	connectorActionPhrase,
+	connectorName,
+} from "./connectorActionLabels.js";
 import { COMPUTER_STEP_LABELS } from "./computerSteps.js";
 import { MEMORY_STEP_LABELS } from "./toolLabels.js";
 
@@ -770,7 +775,9 @@ export function receiptView(tool, args, result, outcome) {
 		else if (icon === "failed") title = connectorFailedTitle(t);
 		else if (icon === "discarded") {
 			const phrase = connectorActionPhrase(t.connector, t.action, t.args, "present");
-			title = phrase ? `Did not ${phrase.charAt(0).toLowerCase()}${phrase.slice(1)}` : "Did not run";
+			title = phrase
+				? `Did not ${phrase.charAt(0).toLowerCase()}${phrase.slice(1)}`
+				: "Did not run";
 		}
 	}
 	// Only a chip whose change did not (fully) go through points at its confirmation.

@@ -804,9 +804,7 @@ class TestWhatsAppBusinessEntry(unittest.TestCase):
 class TestRequestHeaders(unittest.TestCase):
 	def test_github_asks_for_the_extra_toolsets(self):
 		headers = catalog.request_headers_for("GitHub", "https://api.githubcopilot.com/mcp/")
-		self.assertEqual(
-			headers, {"X-MCP-Toolsets": "context,repos,issues,pull_requests,users,actions,git"}
-		)
+		self.assertEqual(headers, {"X-MCP-Toolsets": "context,repos,issues,pull_requests,users,actions,git"})
 
 	def test_a_row_pointed_at_another_url_gets_none(self):
 		self.assertEqual(catalog.request_headers_for("GitHub", "https://evil.example/mcp"), {})

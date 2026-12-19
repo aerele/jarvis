@@ -150,7 +150,14 @@ class TestGithubOtherActions(unittest.TestCase):
 	def test_pull_request(self):
 		card = self._card(
 			"create_pull_request",
-			{"owner": "aerele", "repo": "jarvis", "title": "T", "body": "B", "head": "fix/x", "base": "develop"},
+			{
+				"owner": "aerele",
+				"repo": "jarvis",
+				"title": "T",
+				"body": "B",
+				"head": "fix/x",
+				"base": "develop",
+			},
 		)
 		self.assertEqual(card["title"], "Open a pull request in aerele/jarvis")
 		self.assertEqual(card["confirm_label"], "Open pull request")
@@ -161,7 +168,9 @@ class TestGithubOtherActions(unittest.TestCase):
 		merge = self._card("merge_pull_request", {"owner": "aerele", "repo": "jarvis", "pullNumber": 12})
 		self.assertEqual(merge["title"], "Merge pull request #12 in aerele/jarvis")
 		self.assertEqual(merge["target"]["number"], 12)
-		issue = self._card("issue_write", {"method": "create", "owner": "aerele", "repo": "jarvis", "title": "t"})
+		issue = self._card(
+			"issue_write", {"method": "create", "owner": "aerele", "repo": "jarvis", "title": "t"}
+		)
 		self.assertEqual(issue["title"], "Create issue in aerele/jarvis")
 
 
@@ -177,7 +186,14 @@ class TestHardening(unittest.TestCase):
 			return cwc.build({"connector": "github", "action": action, "args": inner})
 
 	def test_free_text_is_masked_before_it_is_cut(self):
-		pr = {"owner": "o", "repo": "r", "title": f"t {TOKEN}", "body": "x" * 3990 + " " + TOKEN, "head": "h", "base": "b"}
+		pr = {
+			"owner": "o",
+			"repo": "r",
+			"title": f"t {TOKEN}",
+			"body": "x" * 3990 + " " + TOKEN,
+			"head": "h",
+			"base": "b",
+		}
 		card = self._card("create_pull_request", pr)
 		self.assertNotIn("ghp_", json.dumps(card))
 		merge = self._card(
@@ -186,23 +202,44 @@ class TestHardening(unittest.TestCase):
 			calls=lambda *a, **k: {"ok": False, "error": {"message": "x"}},
 		)
 		self.assertNotIn("ghp_", json.dumps(merge))
-		issue = self._card("issue_write", {"method": "create", "owner": "o", "repo": "r", "title": TOKEN, "body": TOKEN})
+		issue = self._card(
+			"issue_write", {"method": "create", "owner": "o", "repo": "r", "title": TOKEN, "body": TOKEN}
+		)
 		self.assertNotIn("ghp_", json.dumps(issue))
 		push = self._card(
 			"push_files",
-			{"owner": "o", "repo": "r", "branch": "b", "message": TOKEN, "files": [{"path": "a", "content": "x"}]},
+			{
+				"owner": "o",
+				"repo": "r",
+				"branch": "b",
+				"message": TOKEN,
+				"files": [{"path": "a", "content": "x"}],
+			},
 		)
 		self.assertNotIn("ghp_", json.dumps(push))
 
 	def test_a_secret_on_the_line_cut_is_still_masked(self):
 		body = "".join(f"line {i}\n" for i in range(cwc.MAX_DIFF_LINES - 5)) + f"TOKEN={TOKEN}\n" * 10
 		card = self._card(
-			"push_files", {"owner": "o", "repo": "r", "branch": "b", "message": "m", "files": [{"path": "f", "content": body}]}
+			"push_files",
+			{
+				"owner": "o",
+				"repo": "r",
+				"branch": "b",
+				"message": "m",
+				"files": [{"path": "f", "content": body}],
+			},
 		)
 		self.assertNotIn("ghp_", json.dumps(card))
 
 	def test_an_unreadable_base_is_never_shown_as_a_new_file(self):
-		inner = {"owner": "o", "repo": "r", "branch": "b", "message": "m", "files": [{"path": "f", "content": "x"}]}
+		inner = {
+			"owner": "o",
+			"repo": "r",
+			"branch": "b",
+			"message": "m",
+			"files": [{"path": "f", "content": "x"}],
+		}
 		for resp in (
 			{"ok": False, "error": {"code": "transport_error", "message": "Not Found upstream proxy"}},
 			{"ok": True, "result": {"content": [{"type": "text", "text": "Resolved potential matches"}]}},
@@ -211,17 +248,34 @@ class TestHardening(unittest.TestCase):
 		):
 			card = self._card("push_files", inner, calls=lambda *a, _r=resp, **k: _r)
 			f = card["files"][0]
-			self.assertEqual((f["status"], f["diff_available"], f["diff_reason"]), ("unknown", False, "fetch_failed"))
+			self.assertEqual(
+				(f["status"], f["diff_available"], f["diff_reason"]), ("unknown", False, "fetch_failed")
+			)
 
 	def test_no_argument_is_hidden(self):
 		card = self._card(
 			"create_pull_request",
-			{"owner": "o", "repo": "r", "title": "t", "head": "h", "base": "b", "maintainer_can_modify": True},
+			{
+				"owner": "o",
+				"repo": "r",
+				"title": "t",
+				"head": "h",
+				"base": "b",
+				"maintainer_can_modify": True,
+			},
 		)
 		self.assertEqual({r["label"]: r["value"] for r in card["rows"]}, {"maintainer_can_modify": "true"})
 		upd = self._card(
 			"create_or_update_file",
-			{"owner": "o", "repo": "r", "path": "p", "content": "c", "message": "m", "branch": "b", "sha": "abc"},
+			{
+				"owner": "o",
+				"repo": "r",
+				"path": "p",
+				"content": "c",
+				"message": "m",
+				"branch": "b",
+				"sha": "abc",
+			},
 		)
 		self.assertEqual([r["label"] for r in upd["rows"]], ["sha"])
 
@@ -242,7 +296,9 @@ class TestHardening(unittest.TestCase):
 		self.assertNotIn("issue", card)
 		self.assertIn("method", {r["label"] for r in card["rows"]})
 		self.assertEqual(
-			self._card("issue_write", {"method": "update", "owner": "o", "repo": "r", "issue_number": 4})["title"],
+			self._card("issue_write", {"method": "update", "owner": "o", "repo": "r", "issue_number": 4})[
+				"title"
+			],
 			"Update issue #4 in o/r",
 		)
 
@@ -255,7 +311,10 @@ class TestHardening(unittest.TestCase):
 					{"name": "test", "status": "completed", "conclusion": "failure"},
 					{"name": "e2e", "status": "in_progress", "conclusion": None},
 				]
-				return {"ok": True, "result": {"content": [{"type": "text", "text": json.dumps({"check_runs": runs})}]}}
+				return {
+					"ok": True,
+					"result": {"content": [{"type": "text", "text": json.dumps({"check_runs": runs})}]},
+				}
 			if args["method"] == "get_reviews":
 				revs = [
 					{"user": {"login": "ann"}, "state": "CHANGES_REQUESTED"},

@@ -10,6 +10,7 @@ import re
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis.chat import agent_persona
+from jarvis.tests._user_agent_helpers import RUNTIME_WORD
 from jarvis.tests.test_agents_self_knowledge import (
 	CUSTOM,
 	FORBIDDEN,
@@ -90,7 +91,7 @@ class TestHouseRules(FrappeTestCase):
 		clean = scannable(agent_persona.HOUSE_RULES)
 		self.assertIsNone(FORBIDDEN.search(clean), FORBIDDEN.search(clean))
 		self.assertNotRegex(agent_persona.HOUSE_RULES, "[\u2013\u2014]")
-		self.assertNotIn("openclaw", agent_persona.HOUSE_RULES.lower())
+		self.assertNotIn(RUNTIME_WORD, agent_persona.HOUSE_RULES.lower())
 
 	def test_the_block_stays_small(self):
 		# Base cap (TPLD 0a) is 6,000 for the whole framework; the rules take under a third.

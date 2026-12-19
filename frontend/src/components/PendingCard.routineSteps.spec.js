@@ -32,7 +32,11 @@ describe("routine card steps", () => {
 	it("shows labels as titles and hides the technical part until Show details", async () => {
 		const w = mount(PendingCard, { props: { card: card(steps) } });
 		const titles = w.findAll("[data-step-title]").map((t) => t.text());
-		expect(titles).toEqual(["Read the supplier receipt", "Find the supplier", "You approve the bill"]);
+		expect(titles).toEqual([
+			"Read the supplier receipt",
+			"Find the supplier",
+			"You approve the bill",
+		]);
 		expect(w.text()).toContain("Steps · 3");
 		expect(w.find("[data-step-detail]").exists()).toBe(false);
 
@@ -45,8 +49,12 @@ describe("routine card steps", () => {
 	});
 
 	it("keeps an unlabelled step whole and offers no toggle when nothing is hidden", () => {
-		const w = mount(PendingCard, { props: { card: card(["Find open quotations (Quotation): all of them"]) } });
-		expect(w.get("[data-step-title]").text()).toBe("Find open quotations (Quotation): all of them");
+		const w = mount(PendingCard, {
+			props: { card: card(["Find open quotations (Quotation): all of them"]) },
+		});
+		expect(w.get("[data-step-title]").text()).toBe(
+			"Find open quotations (Quotation): all of them"
+		);
 		expect(w.find("[data-step-details-toggle]").exists()).toBe(false);
 	});
 });

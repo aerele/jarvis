@@ -140,7 +140,9 @@ function tableView(t, surface, currency = "") {
 		columns: keep.map((i) => columns[i]),
 		numeric: types.map((x) => NUMERIC_TYPES.has(x)),
 		rows: shown.map((r) =>
-			keep.map((i, k) => (types[k] === "Currency" ? money(text(r[i]), currency) : text(r[i])))
+			keep.map((i, k) =>
+				types[k] === "Currency" ? money(text(r[i]), currency) : text(r[i])
+			)
 		),
 		count,
 		more: Math.max(0, count - shown.length),
@@ -151,7 +153,20 @@ function tableView(t, surface, currency = "") {
 	};
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS = [
+	"Jan",
+	"Feb",
+	"Mar",
+	"Apr",
+	"May",
+	"Jun",
+	"Jul",
+	"Aug",
+	"Sep",
+	"Oct",
+	"Nov",
+	"Dec",
+];
 // "2026-12-16" or "2026-12-16 15:45:00" -> "16 Dec 2026" (a time keeps its hour and minute). Anything else
 // comes back as it is, so a value the card cannot read is shown, never hidden.
 export function plainDate(value) {
@@ -162,9 +177,9 @@ export function plainDate(value) {
 }
 // The record's address in Desk, as the chat's record links build it (lib/docLinkify).
 export const deskHref = (doctype, name) =>
-	`/app/${encodeURIComponent(text(doctype).toLowerCase().replace(/ /g, "-"))}/${encodeURIComponent(
-		name
-	)}`;
+	`/app/${encodeURIComponent(
+		text(doctype).toLowerCase().replace(/ /g, "-")
+	)}/${encodeURIComponent(name)}`;
 
 // The currency a card writes its money in: the record's own (`draft.currency`), else one the record
 // itself holds, so the card keeps its symbol when it carries no default currency. A field that
@@ -179,7 +194,9 @@ function cardCurrency(draft) {
 }
 // The currency one summary amount is written in: the amount field's own, else the card's.
 function amountCurrency(card, draft, key) {
-	const row = (Array.isArray(card.rows) ? card.rows : []).find((r) => r && text(r.fieldname) === key);
+	const row = (Array.isArray(card.rows) ? card.rows : []).find(
+		(r) => r && text(r.fieldname) === key
+	);
 	return currencyOf(row, isObject(draft.values) ? draft.values : {}, cardCurrency(draft));
 }
 
@@ -192,7 +209,8 @@ function fieldView(r, values, currency, refs) {
 	const type = text(r && r.fieldtype);
 	const v = isObject(values) ? values : {};
 	const raw = text(v[text(r && r.fieldname)]) || value;
-	if (type === "Date" || type === "Datetime") return { label, value: plainDate(raw), href: "", type };
+	if (type === "Date" || type === "Datetime")
+		return { label, value: plainDate(raw), href: "", type };
 	if (type === "Currency")
 		return { label, value: money(raw, currencyOf(r, v, currency)), href: "", type };
 	const target = type === "Dynamic Link" ? text(v[text(r.options)]) : text(r && r.options);
@@ -238,9 +256,11 @@ function rowsView(card) {
 const TOTAL_LABELS = /^(grand total|total amount|total)$/i;
 function totalView(card) {
 	const given = isObject(card.total) ? card.total : null;
-	const row = given || (Array.isArray(card.rows) ? card.rows : []).find(
-		(r) => r && TOTAL_LABELS.test(text(r.label)) && text(r.value) !== ""
-	);
+	const row =
+		given ||
+		(Array.isArray(card.rows) ? card.rows : []).find(
+			(r) => r && TOTAL_LABELS.test(text(r.label)) && text(r.value) !== ""
+		);
 	if (!row) return "";
 	const draft = draftOf(card);
 	return `Total ${fieldView(row, draft.values, cardCurrency(draft), {}).value}`;
@@ -402,7 +422,14 @@ function titleFor(draft) {
 // wins. A Payment Entry reads "Receive ₹ 76,000.00 from Maruti Hardware into Cash - ATD"; any other
 // DocType "Create Sales Invoice for Maruti Hardware · ₹ 4,72,780.00". Never a line about the button.
 const PARTY_KEYS = ["party", "customer", "supplier", "employee", "student", "lead", "party_name"];
-const TOTAL_KEYS = ["grand_total", "rounded_total", "total_amount", "total", "paid_amount", "amount"];
+const TOTAL_KEYS = [
+	"grand_total",
+	"rounded_total",
+	"total_amount",
+	"total",
+	"paid_amount",
+	"amount",
+];
 const firstOf = (values, keys) => {
 	for (const k of keys) if (text(values[k]) !== "") return k;
 	return "";
@@ -416,12 +443,7 @@ function paymentSummary(card, draft, v) {
 	const parts = { Receive: ["from", "into", "paid_to"], Pay: ["to", "from", "paid_from"] }[type];
 	if (!parts || !amount) return "";
 	const account = text(v[parts[2]]);
-	return [
-		type,
-		amount,
-		party && `${parts[0]} ${party}`,
-		account && `${parts[1]} ${account}`,
-	]
+	return [type, amount, party && `${parts[0]} ${party}`, account && `${parts[1]} ${account}`]
 		.filter(Boolean)
 		.join(" ");
 }
@@ -440,7 +462,9 @@ function summaryFor(card, draft) {
 	const party = text(v[firstOf(v, PARTY_KEYS)]);
 	const totalKey = firstOf(v, TOTAL_KEYS);
 	const total = totalKey ? money(text(v[totalKey]), amountCurrency(card, draft, totalKey)) : "";
-	return [`${verb} ${what}${party ? ` for ${party}` : ""}`.trim(), total].filter(Boolean).join(" · ");
+	return [`${verb} ${what}${party ? ` for ${party}` : ""}`.trim(), total]
+		.filter(Boolean)
+		.join(" · ");
 }
 
 const EMPTY = {
@@ -539,8 +563,8 @@ function build(card, ctx) {
 			state === "S3"
 				? "Editing in the panel"
 				: state === "S13"
-					? "Jarvis is replying. Wait for the reply."
-					: "",
+				? "Jarvis is replying. Wait for the reply."
+				: "",
 		tag: state === "S2" ? "Earlier" : "",
 		custom: draft.is_custom === true,
 		number: stackOf(ctx) ? `${ctx.position} of ${ctx.count}` : "",

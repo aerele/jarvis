@@ -36,21 +36,23 @@ export function parseFence(line) {
 const svg = (inner, size = 14) =>
 	`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
 const ICON = {
-	copy: svg('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'),
+	copy: svg(
+		'<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'
+	),
 	wrap: svg(
 		'<path d="M3 6h18M3 12h15a3 3 0 0 1 0 6h-4"/><path d="m16 16-2 2 2 2"/><path d="M3 18h7"/>'
 	),
-	file: svg('<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/>'),
+	file: svg(
+		'<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/>'
+	),
 	term: svg('<path d="m5 8 4 4-4 4"/><path d="M12 17h7"/>'),
 	chev: svg('<path d="m6 9 6 6 6-6"/>'),
 };
 
 function copyButton(open) {
-	return (
-		`<button type="button" class="jv-code-copy" title="Copy" aria-label="Copy code"${
-			open ? ' aria-disabled="true"' : ""
-		}>${ICON.copy}<span class="jv-code-copy-label">Copy</span></button>`
-	);
+	return `<button type="button" class="jv-code-copy" title="Copy" aria-label="Copy code"${
+		open ? ' aria-disabled="true"' : ""
+	}>${ICON.copy}<span class="jv-code-copy-label">Copy</span></button>`;
 }
 
 function pathLabel(path) {
@@ -138,7 +140,9 @@ function diffRows(lines, hlLang, open) {
 			const code = highlightLines(text, hlLang)[0] || "";
 			return (
 				`<span class="jv-l${tone}"><i class="jv-dn" data-n="${a}"></i><i class="jv-dn" data-n="${b}"></i>` +
-				`<span class="jv-ds">${sign === " " ? " " : sign}</span>${code}${caret}${end}</span>`
+				`<span class="jv-ds">${
+					sign === " " ? " " : sign
+				}</span>${code}${caret}${end}</span>`
 			);
 		})
 		.join("");
@@ -149,9 +153,15 @@ export function codeBlockHtml({ code, lang, path, open }) {
 	const lines = String(code).split("\n");
 	const kind = DIFF_LANGS.has(lang) ? "diff" : TERM_LANGS.has(lang) ? "term" : "code";
 	const shownPath = path || (kind === "diff" ? diffPath(lines) : "");
-	const hlLang = kind === "term" ? "" : kind === "diff" ? langFromPath(shownPath) : lang || langFromPath(shownPath);
+	const hlLang =
+		kind === "term"
+			? ""
+			: kind === "diff"
+			? langFromPath(shownPath)
+			: lang || langFromPath(shownPath);
 	const numbered = kind === "code" && lines.length > 1;
-	const collapse = kind !== "diff" && lines.length > COLLAPSE_OVER ? (kind === "term" ? "tail" : "head") : "";
+	const collapse =
+		kind !== "diff" && lines.length > COLLAPSE_OVER ? (kind === "term" ? "tail" : "head") : "";
 	const tag = kind === "term" ? "" : lang || langFromPath(shownPath);
 	const tagHtml = tag ? `<span class="jv-code-lang">${esc(tag)}</span>` : "";
 	const wrapBtn =
@@ -177,8 +187,8 @@ export function codeBlockHtml({ code, lang, path, open }) {
 		kind === "diff"
 			? diffRows(lines, hlLang, open)
 			: kind === "term"
-				? terminalRows(lines, open)
-				: codeRows(lines, hlLang, open, numbered);
+			? terminalRows(lines, open)
+			: codeRows(lines, hlLang, open, numbered);
 	const body =
 		`<div class="jv-code-body"><pre class="jv-md-pre"><code>${rows}</code></pre>` +
 		`<span class="jv-code-fadex" aria-hidden="true"></span><span class="jv-code-fadey" aria-hidden="true"></span></div>`;
@@ -191,7 +201,7 @@ export function codeBlockHtml({ code, lang, path, open }) {
 		(numbered ? ' data-numbered="1"' : "") +
 		(open ? ' data-open="1"' : "") +
 		(collapse ? ` data-collapse="${collapse}" data-show="${COLLAPSE_SHOW}"` : "");
-	return `<div class="jv-md-codeblock jv-code"${attrs}>${head}${collapse === "tail" ? more : ""}${body}${
-		collapse === "head" ? more : ""
-	}</div>`;
+	return `<div class="jv-md-codeblock jv-code"${attrs}>${head}${
+		collapse === "tail" ? more : ""
+	}${body}${collapse === "head" ? more : ""}</div>`;
 }

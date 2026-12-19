@@ -259,7 +259,9 @@ def _fields_of(spec: dict) -> dict:
 		"kind": spec["type"],
 		"choices_json": json.dumps(spec["choices"]) if spec.get("choices") else "",
 		"link_doctype": spec.get("doctype") or "",
-		"rules_json": json.dumps({k: spec[k] for k in ("min", "max") if k in spec}) if spec["type"] == "number" else "",
+		"rules_json": json.dumps({k: spec[k] for k in ("min", "max") if k in spec})
+		if spec["type"] == "number"
+		else "",
 		"default_json": json.dumps(spec["default"]) if "default" in spec else "",
 	}
 

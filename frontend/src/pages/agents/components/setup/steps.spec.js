@@ -43,12 +43,24 @@ describe("resumed setup helpers", () => {
 
 import { missingApproverHint } from "./steps";
 describe("missingApproverHint", () => {
-	const part = (t, included = true) => ({ included, doctype: "Sales Invoice", transitions: [{ mine: true, ...t }] });
+	const part = (t, included = true) => ({
+		included,
+		doctype: "Sales Invoice",
+		transitions: [{ mine: true, ...t }],
+	});
 	it("blocks Next only for a step she owns that the agent prepares without an approver", () => {
-		expect(missingApproverHint([part({ agent_may: "prepare", approver: "" })])).toBe("Pick who approves Sales invoice drafts to go on.");
-		expect(missingApproverHint([part({ agent_may: "prepare", approver: "me@x.com" })])).toBe("");
+		expect(missingApproverHint([part({ agent_may: "prepare", approver: "" })])).toBe(
+			"Pick who approves Sales invoice drafts to go on."
+		);
+		expect(missingApproverHint([part({ agent_may: "prepare", approver: "me@x.com" })])).toBe(
+			""
+		);
 		expect(missingApproverHint([part({ agent_may: "ask", approver: "" })])).toBe("");
-		expect(missingApproverHint([part({ agent_may: "prepare", approver: "", mine: false })])).toBe("");
-		expect(missingApproverHint([part({ agent_may: "prepare", approver: "" }, false)])).toBe("");
+		expect(
+			missingApproverHint([part({ agent_may: "prepare", approver: "", mine: false })])
+		).toBe("");
+		expect(missingApproverHint([part({ agent_may: "prepare", approver: "" }, false)])).toBe(
+			""
+		);
 	});
 });

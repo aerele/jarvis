@@ -19,7 +19,7 @@ test("user bubble renders identically (light)", () => {
 test("failed user bubble shows retry", () => {
 	const w = mountWithPalette(Message, { variant: "bubble", text: "x", failed: true });
 	expect(w.text()).toContain("Not sent");
-	expect(w.text()).toContain("Retry");
+	expect(w.text()).toContain("Try again");
 });
 
 test("failed user bubble emits retry on click", async () => {

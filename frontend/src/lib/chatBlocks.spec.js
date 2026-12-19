@@ -129,7 +129,8 @@ describe("the view renders through this module", () => {
 
 describe("blank lines inside code", () => {
 	it("keeps a code block's blank lines, so its line numbers match the file", () => {
-		const text = "Here:\n\n\n\n```python\nimport frappe\n\n\ndef f():\n    pass\n```\n\n\n\nDone.";
+		const text =
+			"Here:\n\n\n\n```python\nimport frappe\n\n\ndef f():\n    pass\n```\n\n\n\nDone.";
 		const out = stripBlocks(text, false);
 		expect(out).toContain("import frappe\n\n\ndef f():");
 		expect(out).toContain("Here:\n\n```python");
@@ -137,7 +138,10 @@ describe("blank lines inside code", () => {
 	});
 
 	it("keeps them in an indented block inside a list item", () => {
-		const out = stripBlocks("1. Step:\n\n   ```python\n   import x\n\n\n   def f():\n   ```\n", false);
+		const out = stripBlocks(
+			"1. Step:\n\n   ```python\n   import x\n\n\n   def f():\n   ```\n",
+			false
+		);
 		expect(out).toContain("import x\n\n\n   def f():");
 	});
 

@@ -43,7 +43,17 @@ const part = {
 	doctype: "Purchase Invoice",
 	evidence: { made: 4 },
 	transitions: [
-		{ key: "t1", state: "Draft", action: "Send", next_state: "Waiting", who: "You", agent_may: "prepare", approver: "", condition: "", readiness: "ready" },
+		{
+			key: "t1",
+			state: "Draft",
+			action: "Send",
+			next_state: "Waiting",
+			who: "You",
+			agent_may: "prepare",
+			approver: "",
+			condition: "",
+			readiness: "ready",
+		},
 	],
 };
 const view = (extra = {}) => ({
@@ -55,7 +65,13 @@ const view = (extra = {}) => ({
 	answers: {},
 	gate: { passed: true, hard: [], info: [] },
 	routine_plan: [
-		{ key: "r1", title: "Draft Purchase Invoices", when: "09:00", when_options: [{ value: "09:00", label: "9:00 am" }], enabled: true },
+		{
+			key: "r1",
+			title: "Draft Purchase Invoices",
+			when: "09:00",
+			when_options: [{ value: "09:00", label: "9:00 am" }],
+			enabled: true,
+		},
 	],
 	...extra,
 });
@@ -70,7 +86,9 @@ const mountIt = async (v) => {
 const ago = (ms) => {
 	const d = new Date(Date.now() - ms);
 	const p = (n) => String(n).padStart(2, "0");
-	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(
+		d.getMinutes()
+	)}:${p(d.getSeconds())}`;
 };
 const createBtn = (w) => w.find("[data-label='Create agent']");
 
@@ -81,7 +99,13 @@ beforeEach(() => {
 
 describe("AgentSetupDialog final check", () => {
 	it("keeps Create off while a blocker is left, and its button jumps to the step", async () => {
-		const v = view({ gate: { passed: false, hard: [{ id: "n", ok: false, message: "Name it", step: 5 }], info: [] } });
+		const v = view({
+			gate: {
+				passed: false,
+				hard: [{ id: "n", ok: false, message: "Name it", step: 5 }],
+				info: [],
+			},
+		});
 		const w = await mountIt(v);
 		expect(createBtn(w).attributes("disabled")).toBeDefined();
 		await w.find("[data-label='Go to Name and rules']").trigger("click");
@@ -89,7 +113,9 @@ describe("AgentSetupDialog final check", () => {
 	});
 
 	it("shows the stacks the server picked from her work under What it knows", async () => {
-		const w = await mountIt(view({ stacks: [{ name: "aerele.receivables", title: "Receivables" }] }));
+		const w = await mountIt(
+			view({ stacks: [{ name: "aerele.receivables", title: "Receivables" }] })
+		);
 		expect(w.find("[data-knows]").text()).toContain("Receivables");
 		const none = await mountIt(view({ stacks: [] }));
 		expect(none.find("[data-knows]").exists()).toBe(false);
@@ -100,7 +126,9 @@ describe("AgentSetupDialog final check", () => {
 		expect(createBtn(w).attributes("disabled")).toBeUndefined();
 		api.setPlan.mockResolvedValue(view());
 		await w.find("[data-routine='r1'] input.toggle").setValue(false);
-		expect(api.setPlan).toHaveBeenCalledWith("SU-1", [{ key: "r1", when: "09:00", enabled: false }]);
+		expect(api.setPlan).toHaveBeenCalledWith("SU-1", [
+			{ key: "r1", when: "09:00", enabled: false },
+		]);
 	});
 
 	it("emits created with the agent after the hold", async () => {
@@ -109,7 +137,10 @@ describe("AgentSetupDialog final check", () => {
 		api.create.mockResolvedValue({ created: true, agent: "UA-1" });
 		await createBtn(w).trigger("click");
 		await vi.advanceTimersByTimeAsync(700);
-		expect(w.emitted("created")[0]).toEqual(["UA-1", { added: false, routines: 0, agent_name: "" }]);
+		expect(w.emitted("created")[0]).toEqual([
+			"UA-1",
+			{ added: false, routines: 0, agent_name: "" },
+		]);
 		vi.useRealTimers();
 	});
 
@@ -152,7 +183,11 @@ describe("AgentSetupDialog start from", () => {
 			offers: {
 				agents: [],
 				templates: [
-					{ template: "site.quote-follow-up-93da", title: "Quote follow up", description: "Chases open quotes." },
+					{
+						template: "site.quote-follow-up-93da",
+						title: "Quote follow up",
+						description: "Chases open quotes.",
+					},
 					{ template: "site.other-1", title: "Other", description: "x", best_fit: true },
 				],
 			},
@@ -167,9 +202,13 @@ describe("AgentSetupDialog start from", () => {
 	});
 
 	it("shows the chosen template's questions below that template", async () => {
-		api.match.mockResolvedValue({ offers: { agents: [], templates: [{ template: "T1", name: "Accounts helper" }] } });
+		api.match.mockResolvedValue({
+			offers: { agents: [], templates: [{ template: "T1", name: "Accounts helper" }] },
+		});
 		api.chooseTemplate.mockResolvedValue(view({ step: 4, template: "T1" }));
-		api.templateQuestions.mockResolvedValue([{ key: "co", text: "Which company?", type: "text" }]);
+		api.templateQuestions.mockResolvedValue([
+			{ key: "co", text: "Which company?", type: "text" },
+		]);
 		const w = await mountIt(view({ step: 4, template: "" }));
 		await flushPromises();
 		await w.find("[data-choice='template']").trigger("click");
@@ -181,7 +220,12 @@ describe("AgentSetupDialog start from", () => {
 
 	it("choosing an agent calls chooseAgent and relabels the title and Create", async () => {
 		api.match.mockResolvedValue({
-			offers: { agents: [{ name: "UA-7", agent_name: "Bill helper", covers: ["Purchase Invoice"] }], templates: [] },
+			offers: {
+				agents: [
+					{ name: "UA-7", agent_name: "Bill helper", covers: ["Purchase Invoice"] },
+				],
+				templates: [],
+			},
 		});
 		api.chooseAgent.mockResolvedValue(view({ step: 4 }));
 		const w = await mountIt(view({ step: 4 }));
@@ -231,7 +275,9 @@ describe("AgentSetupDialog start from", () => {
 		await vi.advanceTimersByTimeAsync(900);
 		expect(api.proposeParts).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(200);
-		expect(api.proposeParts).toHaveBeenCalledWith("SU-1", "I pay supplier bills", [{ work_part: "WP-1", included: false }]);
+		expect(api.proposeParts).toHaveBeenCalledWith("SU-1", "I pay supplier bills", [
+			{ work_part: "WP-1", included: false },
+		]);
 		expect(api.saveDay).not.toHaveBeenCalled();
 		expect(w.find("[data-updating]").exists()).toBe(true);
 		done(view({ step: 3, day_text: "I pay supplier bills" }));
@@ -268,7 +314,9 @@ describe("AgentSetupDialog start from", () => {
 	});
 
 	it("writes the step back after a Start from choice, which the server moves on", async () => {
-		api.match.mockResolvedValue({ offers: { agents: [], templates: [{ template: "T1", title: "Money" }] } });
+		api.match.mockResolvedValue({
+			offers: { agents: [], templates: [{ template: "T1", title: "Money" }] },
+		});
 		api.chooseTemplate.mockResolvedValue(view({ step: 5, template: "T1" }));
 		api.templateQuestions.mockResolvedValue([]);
 		const w = await mountIt(view({ step: 4 }));
@@ -282,7 +330,10 @@ describe("AgentSetupDialog start from", () => {
 	it("at the agent limit only Add to is offered, and a new agent is not", async () => {
 		limits.getAgentLimits.mockResolvedValue({ can_create: false, max_per_owner: 5, owned: 5 });
 		api.match.mockResolvedValue({
-			offers: { agents: [{ name: "UA-7", agent_name: "Bill helper", covers: [] }], templates: [{ template: "T1", name: "Accounts helper" }] },
+			offers: {
+				agents: [{ name: "UA-7", agent_name: "Bill helper", covers: [] }],
+				templates: [{ template: "T1", name: "Accounts helper" }],
+			},
 		});
 		const w = await mountIt(view({ step: 4 }));
 		await flushPromises();
@@ -295,7 +346,10 @@ describe("AgentSetupDialog start from", () => {
 
 	it("adding to an agent goes from step 4 to the final check, with no step 5", async () => {
 		api.match.mockResolvedValue({
-			offers: { agents: [{ name: "UA-7", agent_name: "Bill helper", covers: [] }], templates: [] },
+			offers: {
+				agents: [{ name: "UA-7", agent_name: "Bill helper", covers: [] }],
+				templates: [],
+			},
 		});
 		api.chooseAgent.mockResolvedValue(view({ step: 4, answers: { add_to: "UA-7" } }));
 		api.answer.mockResolvedValue(view());
@@ -334,10 +388,18 @@ describe("AgentSetupDialog unfinished setup", () => {
 
 	it("Start over closes the old setup and opens a fresh one", async () => {
 		const recent = ago(0);
-		const fresh = view({ name: "SU-2", step: 1, parts: [], day_text: "", profile: { looked_up_at: recent } });
+		const fresh = view({
+			name: "SU-2",
+			step: 1,
+			parts: [],
+			day_text: "",
+			profile: { looked_up_at: recent },
+		});
 		api.abandon.mockResolvedValue({ name: "SU-1", status: "abandoned" });
 		api.readYou.mockResolvedValue(fresh);
-		const w = await mountIt(view({ step: 3, modified: "2026-12-14 09:30:00", profile: { looked_up_at: recent } }));
+		const w = await mountIt(
+			view({ step: 3, modified: "2026-12-14 09:30:00", profile: { looked_up_at: recent } })
+		);
 		api.start.mockResolvedValue(fresh);
 		await w.find("[data-start-over]").trigger("click");
 		await flushPromises();
@@ -349,9 +411,17 @@ describe("AgentSetupDialog unfinished setup", () => {
 	});
 
 	it("asks about a step-1 setup that holds her day text, and reads an old profile again", async () => {
-		api.readYou.mockResolvedValue(view({ step: 1, day_text: "I pay bills", modified: "2026-12-14 09:30:00" }));
+		api.readYou.mockResolvedValue(
+			view({ step: 1, day_text: "I pay bills", modified: "2026-12-14 09:30:00" })
+		);
 		const w = await mountIt(
-			view({ step: 1, parts: [], day_text: "I pay bills", modified: ago(3 * 3600e3), profile: { looked_up_at: ago(3 * 3600e3) } })
+			view({
+				step: 1,
+				parts: [],
+				day_text: "I pay bills",
+				modified: ago(3 * 3600e3),
+				profile: { looked_up_at: ago(3 * 3600e3) },
+			})
 		);
 		expect(w.find("[data-unfinished]").exists()).toBe(true);
 		expect(api.readYou).toHaveBeenCalled(); // its profile read is older than an hour
@@ -360,14 +430,22 @@ describe("AgentSetupDialog unfinished setup", () => {
 	it("does not ask about a setup saved a moment ago", async () => {
 		const now = ago(0);
 		api.readYou.mockResolvedValue(view({ step: 1, parts: [], day_text: "I pay bills" }));
-		const w = await mountIt(view({ step: 1, parts: [], day_text: "I pay bills", modified: now }));
+		const w = await mountIt(
+			view({ step: 1, parts: [], day_text: "I pay bills", modified: now })
+		);
 		expect(w.find("[data-unfinished]").exists()).toBe(false);
 	});
 
 	it("asks when the setup was started earlier, even if the row was saved a moment ago", async () => {
 		api.readYou.mockResolvedValue(view({ step: 1, parts: [], day_text: "I pay bills" }));
 		const w = await mountIt(
-			view({ step: 1, parts: [], day_text: "I pay bills", modified: ago(0), created: ago(3 * 3600e3) })
+			view({
+				step: 1,
+				parts: [],
+				day_text: "I pay bills",
+				modified: ago(0),
+				created: ago(3 * 3600e3),
+			})
 		);
 		expect(w.find("[data-unfinished]").exists()).toBe(true);
 	});
@@ -382,10 +460,21 @@ describe("AgentSetupDialog unfinished setup", () => {
 describe("AgentSetupDialog edit mode", () => {
 	const edit = { agent: "UA-1", agent_name: "Bills", changes: ["Name: Bills to Invoices"] };
 	const open = async () => {
-		api.startEdit.mockResolvedValue(view({ step: 5, edit, identity: { agent_name: "Invoices" }, answers: { never: ["Pay"], never_confirmed: true } }));
-		api.answer.mockResolvedValue(view({ step: 6, edit, identity: { agent_name: "Invoices" } }));
+		api.startEdit.mockResolvedValue(
+			view({
+				step: 5,
+				edit,
+				identity: { agent_name: "Invoices" },
+				answers: { never: ["Pay"], never_confirmed: true },
+			})
+		);
+		api.answer.mockResolvedValue(
+			view({ step: 6, edit, identity: { agent_name: "Invoices" } })
+		);
 		api.saveEdit.mockResolvedValue({ saved: true, agent: "UA-1", agent_name: "Invoices" });
-		const w = mount(AgentSetupDialog, { props: { modelValue: true, editAgent: { name: "UA-1", agent_name: "Bills" } } });
+		const w = mount(AgentSetupDialog, {
+			props: { modelValue: true, editAgent: { name: "UA-1", agent_name: "Bills" } },
+		});
 		await flushPromises();
 		return w;
 	};
@@ -445,7 +534,9 @@ describe("AgentSetupDialog step minimums and loading", () => {
 		api.start.mockReturnValue(new Promise((r) => (release = r)));
 		const w = mount(AgentSetupDialog, { props: { modelValue: true } });
 		await flushPromises();
-		expect(w.find("[data-loading]").text()).toContain("Reading your work from the last 90 days...");
+		expect(w.find("[data-loading]").text()).toContain(
+			"Reading your work from the last 90 days..."
+		);
 		expect(stuck(w)).toBe(true);
 		release(view({ step: 1, parts: [] }));
 		api.readYou.mockResolvedValue(view({ step: 1, parts: [] }));
@@ -478,7 +569,9 @@ describe("AgentSetupDialog step minimums and loading", () => {
 	});
 
 	it("Start from needs a choice when there is more than one start", async () => {
-		api.match.mockResolvedValue({ offers: { agents: [], templates: [{ template: "t1", title: "T" }] } });
+		api.match.mockResolvedValue({
+			offers: { agents: [], templates: [{ template: "t1", title: "T" }] },
+		});
 		const w = await mountIt(view({ step: 4, template: "" }));
 		expect(stuck(w)).toBe(true);
 		expect(w.find("[data-hint]").text()).toBe("Pick where to start to go on.");
@@ -526,11 +619,17 @@ describe("AgentSetupDialog opened with a template", () => {
 	it("opens on Start from with that template picked, even one outside the top offers", async () => {
 		const v = view({ step: 1, template: "" });
 		api.start.mockResolvedValue(v);
-		api.match.mockResolvedValue({ ...v, offers: { agents: [], templates: [{ template: "aerele.other", title: "Other" }] } });
+		api.match.mockResolvedValue({
+			...v,
+			offers: { agents: [], templates: [{ template: "aerele.other", title: "Other" }] },
+		});
 		api.chooseTemplate.mockResolvedValue({ ...v, template: "site.chase-1a2b" });
 		api.templateQuestions.mockResolvedValue([]);
 		const w = mount(AgentSetupDialog, {
-			props: { modelValue: true, template: { id: "site.chase-1a2b", name: "Chase payments" } },
+			props: {
+				modelValue: true,
+				template: { id: "site.chase-1a2b", name: "Chase payments" },
+			},
 		});
 		await flushPromises();
 		expect(api.chooseTemplate).toHaveBeenCalledWith("SU-1", "site.chase-1a2b");
@@ -543,11 +642,17 @@ describe("AgentSetupDialog opened with a template that fits nothing", () => {
 	it("stays on Start from with it picked, never skipped", async () => {
 		const v = view({ step: 1, template: "" });
 		api.start.mockResolvedValue(v);
-		api.match.mockResolvedValue({ ...v, offers: { agents: [], templates: [], has_templates: true } });
+		api.match.mockResolvedValue({
+			...v,
+			offers: { agents: [], templates: [], has_templates: true },
+		});
 		api.chooseTemplate.mockResolvedValue({ ...v, template: "site.chase-1a2b" });
 		api.templateQuestions.mockResolvedValue([]);
 		const w = mount(AgentSetupDialog, {
-			props: { modelValue: true, template: { id: "site.chase-1a2b", name: "Chase payments" } },
+			props: {
+				modelValue: true,
+				template: { id: "site.chase-1a2b", name: "Chase payments" },
+			},
 		});
 		await flushPromises();
 		expect(api.chooseTemplate).toHaveBeenCalledTimes(1);
@@ -558,7 +663,10 @@ describe("AgentSetupDialog opened with a template that fits nothing", () => {
 
 describe("AgentSetupDialog opens a new agent", () => {
 	const fresh1 = () => view({ step: 1, template: "", parts: [] });
-	const offer = (v) => ({ ...v, offers: { agents: [], templates: [{ template: "t1", title: "Chase payments" }] } });
+	const offer = (v) => ({
+		...v,
+		offers: { agents: [], templates: [{ template: "t1", title: "Chase payments" }] },
+	});
 	const mountNew = async () => {
 		const v = fresh1();
 		api.start.mockResolvedValue(v);
@@ -601,7 +709,11 @@ describe("AgentSetupDialog Start from fit", () => {
 	});
 
 	it("shows the step with the fitting offers and Start from scratch when something fits", async () => {
-		const w = await at3({ agents: [], templates: [{ template: "t1", title: "Chase payments" }], has_templates: true });
+		const w = await at3({
+			agents: [],
+			templates: [{ template: "t1", title: "Chase payments" }],
+			has_templates: true,
+		});
 		await w.find("[data-label='Next']").trigger("click");
 		await flushPromises();
 		expect(stepName(w)).toBe("Start from");

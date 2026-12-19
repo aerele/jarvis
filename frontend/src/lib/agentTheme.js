@@ -126,7 +126,9 @@ export function agentThemeVars(color, dark = false) {
 	if (!t) return null;
 	const light = `color-mix(in srgb, ${t.solid} 65%, white)`;
 	const look = LOOK[String(color).toLowerCase()];
-	const [tint, tintLine] = [look.tint || TINT, look.tintLine || TINT_LINE].map((p) => p[dark ? 1 : 0]);
+	const [tint, tintLine] = [look.tint || TINT, look.tintLine || TINT_LINE].map(
+		(p) => p[dark ? 1 : 0]
+	);
 	const face = String(color).toLowerCase();
 	return {
 		"--agent-bubble": `color-mix(in srgb, ${face} ${tint}%, var(--surface, #fff))`,

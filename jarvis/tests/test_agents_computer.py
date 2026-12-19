@@ -247,7 +247,15 @@ class FakePool:
 			return 423, {"error": "person_in_control"}
 		if kind == "browser":
 			action = body["action"]
-			if self.browser_error and action in ("click", "type", "press", "login", "upload", "scroll", "close_tab"):
+			if self.browser_error and action in (
+				"click",
+				"type",
+				"press",
+				"login",
+				"upload",
+				"scroll",
+				"close_tab",
+			):
 				return self.browser_error[0], {"error": self.browser_error[1]}
 			if action == "wait" and self.wait_answer:
 				return 200, self.wait_answer
@@ -2968,7 +2976,7 @@ class TestPayApproval(_SignInBase):
 	CHECKOUT = {
 		"url": "https://example.com/checkout?x=1",
 		"title": "Checkout",
-		"text": "[e2] button \"Add to cart\"\n[e9] button \"Place order\"\n[e4] link \"Help\"",
+		"text": '[e2] button "Add to cart"\n[e9] button "Place order"\n[e4] link "Help"',
 	}
 
 	def setUp(self):
@@ -2976,7 +2984,13 @@ class TestPayApproval(_SignInBase):
 		self.pool.page = dict(self.CHECKOUT)
 
 	def pay(self, key=None, **extra):
-		args = {"action": "pay", "ref": "e9", "amount": "Rs 2,499.00", "what": "2 items from example.com", **extra}
+		args = {
+			"action": "pay",
+			"ref": "e9",
+			"amount": "Rs 2,499.00",
+			"what": "2 items from example.com",
+			**extra,
+		}
 		return self.call("computer_act", key or self.key, persist=False, **args)
 
 	def clicks(self):
@@ -3055,7 +3069,9 @@ class TestPayApproval(_SignInBase):
 		for key in ("Enter", "Space", "Shift+Enter", "Enter+Shift", "Numpad Enter"):
 			refused = self.ok(self.call("computer_act", self.key, action="press", key=key))
 			self.assertEqual(refused["message"], computer.PAY_KEY_REFUSED)
-		self.assertNotIn("press", [c[2].get("action") for c in self.pool.calls if c[1].endswith("/browser") and c[2]])
+		self.assertNotIn(
+			"press", [c[2].get("action") for c in self.pool.calls if c[1].endswith("/browser") and c[2]]
+		)
 
 	def test_enter_is_refused_when_the_pay_control_is_a_link(self):
 		self.pool.page = {**self.CHECKOUT, "text": '[e5] textbox "Search"\n[e7] link "Place your order"'}
@@ -3104,8 +3120,13 @@ class TestPayApproval(_SignInBase):
 	def test_other_actions_are_blocked_while_the_card_waits_but_look_is_not(self):
 		self.park_pay()
 		for args in ({"action": "click", "ref": "e2"}, {"action": "type", "ref": "e2", "text": "x"}):
-			self.assertEqual(self.ok(self.call("computer_act", self.key, **args))["message"], computer.PAY_WAITING)
-		self.assertEqual(self.ok(self.call("computer_browse", self.key, url="https://example.com/"))["message"], computer.PAY_WAITING)
+			self.assertEqual(
+				self.ok(self.call("computer_act", self.key, **args))["message"], computer.PAY_WAITING
+			)
+		self.assertEqual(
+			self.ok(self.call("computer_browse", self.key, url="https://example.com/"))["message"],
+			computer.PAY_WAITING,
+		)
 		self.ok(self.call("computer_look", self.key))
 		self.assertEqual(self.clicks(), [])
 
@@ -3135,13 +3156,19 @@ class TestPayApproval(_SignInBase):
 
 	def test_a_changed_page_button_host_or_box_refuses_and_says_why(self):
 		_token, sealed, _p = self.park_pay()
-		for change in ({"ref": "e1"}, {"amount": "Rs 1.00"}, {"host": "evil.test"}, {"seal": "0" * 64}, {"target": "|pay"}):
+		for change in (
+			{"ref": "e1"},
+			{"amount": "Rs 1.00"},
+			{"host": "evil.test"},
+			{"seal": "0" * 64},
+			{"target": "|pay"},
+		):
 			with self.subTest(change=change):
 				self.assertFalse(self.run_sealed(sealed, **change).get("clicked"))
 		self.assertEqual(self.clicks(), [])
 		self.pool.page = {**self.CHECKOUT, "url": "https://example.com/other"}
 		self.assertEqual(self.run_sealed(sealed)["message"], computer.PAY_PAGE_CHANGED)
-		self.pool.page = {**self.CHECKOUT, "text": "[e9] button \"Cancel order\""}
+		self.pool.page = {**self.CHECKOUT, "text": '[e9] button "Cancel order"'}
 		self.assertEqual(self.run_sealed(sealed)["message"], computer.PAY_PAGE_CHANGED)
 		self.pool.page = dict(self.CHECKOUT)
 		self.pool.page_url = "https://evil.test/"
@@ -3157,7 +3184,9 @@ class TestPayApproval(_SignInBase):
 		from types import SimpleNamespace
 
 		_token, sealed, _p = self.park_pay()
-		late = SimpleNamespace(time=lambda: sealed["parked_at"] + computer.PAY_CARD_TTL_S + 5, monotonic=time.monotonic)
+		late = SimpleNamespace(
+			time=lambda: sealed["parked_at"] + computer.PAY_CARD_TTL_S + 5, monotonic=time.monotonic
+		)
 		with patch.object(computer, "time", late):
 			self.assertEqual(self.run_sealed(sealed)["message"], computer.PAY_CARD_OLD)
 		self.assertEqual(self.clicks(), [])
@@ -3494,13 +3523,18 @@ class TestMoreMoves(_SignInBase):
 		]
 
 	def rows(self):
-		return frappe.get_all(ACTION, filters={"action": "act"}, fields=["target", "ok"], order_by="creation asc")
+		return frappe.get_all(
+			ACTION, filters={"action": "act"}, fields=["target", "ok"], order_by="creation asc"
+		)
 
 	def test_a_batch_writes_a_row_for_each_move_that_ran_and_none_for_the_rest(self):
 		# Catches one row for the whole batch, or rows for the steps the box never ran.
 		self.pool.batch_answer = {
 			"ok": False,
-			"ran": [{"action": "click", "ok": True}, {"action": "select", "ok": False, "error": "option_not_found"}],
+			"ran": [
+				{"action": "click", "ok": True},
+				{"action": "select", "ok": False, "error": "option_not_found"},
+			],
 			"stopped": "error",
 			"left": 1,
 			"url": "https://example.com/",
@@ -3535,7 +3569,12 @@ class TestMoreMoves(_SignInBase):
 
 	def test_a_text_wait_refused_after_a_sign_in_reads_as_a_plain_sentence(self):
 		# Catches the box's code (text_wait_off) reaching the model as a success or as raw text.
-		self.pool.wait_answer = {"ok": False, "error": "text_wait_off", "url": "https://example.com/", "title": "x"}
+		self.pool.wait_answer = {
+			"ok": False,
+			"error": "text_wait_off",
+			"url": "https://example.com/",
+			"title": "x",
+		}
 		out = self.ok(self.act(action="wait", text="Welcome", seconds=3))
 		self.assertEqual((out.get("done"), out.get("message")), (False, computer.TEXT_WAIT_OFF))
 
@@ -3598,7 +3637,9 @@ class TestMoreMoves(_SignInBase):
 	def test_scroll_goes_to_the_box_as_amount_and_the_row_says_how_far(self):
 		# Catches the site's ``count`` reaching the strict box under its own name.
 		self.ok(self.act(action="scroll", direction="down", count=2))
-		self.assertEqual(self.box_calls("scroll")[0][2], {"action": "scroll", "direction": "down", "amount": 2})
+		self.assertEqual(
+			self.box_calls("scroll")[0][2], {"action": "scroll", "direction": "down", "amount": 2}
+		)
 		self.assertEqual(self.rows()[-1]["target"], "scroll down 2")
 
 	def test_a_person_taking_control_during_the_steps_keeps_the_row_with_the_person(self):

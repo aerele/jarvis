@@ -115,7 +115,9 @@ def empty_words(row: dict) -> str:
 	if row.get("recipe") == "reminder":
 		return _("No overdue {0} today, so nothing would be sent.").format(_("Sales Invoice"))
 	if row.get("recipe") == "purchase_bill":
-		return _("No new supplier bill in Gmail, so no draft {0} would be made.").format(_("Purchase Invoice"))
+		return _("No new supplier bill in Gmail, so no draft {0} would be made.").format(
+			_("Purchase Invoice")
+		)
 	return _("It found nothing to work on today, so nothing would be saved or sent.")
 
 
@@ -147,7 +149,11 @@ def app_connect(app: str) -> dict:
 
 	label = agent_apps.labels([app]).get(app) or app
 	row = _resolve_connectors(app).get(app)
-	return {"app": app, "label": label if label != app else app.title(), "connector": (row or {}).get("name") or ""}
+	return {
+		"app": app,
+		"label": label if label != app else app.title(),
+		"connector": (row or {}).get("name") or "",
+	}
 
 
 def missing_apps(rows: list[dict]) -> list[str]:
@@ -203,7 +209,9 @@ def needs_email(rows: list[dict]) -> bool:
 def _digest_filters(row: dict) -> dict:
 	meta = frappe.get_meta(row["doctype"])
 	state = row.get("state") or ""
-	if meta.has_field("workflow_state") and frappe.db.exists("Workflow", {"document_type": row["doctype"], "is_active": 1}):
+	if meta.has_field("workflow_state") and frappe.db.exists(
+		"Workflow", {"document_type": row["doctype"], "is_active": 1}
+	):
 		return {"workflow_state": state}
 	if not meta.is_submittable:
 		return {}
@@ -212,7 +220,11 @@ def _digest_filters(row: dict) -> dict:
 
 def _digest(row: dict) -> list[dict]:
 	meta = frappe.get_meta(row["doctype"])
-	extra = [f for f in ("supplier", "customer", "party", "posting_date", "transaction_date", "grand_total") if meta.has_field(f)]
+	extra = [
+		f
+		for f in ("supplier", "customer", "party", "posting_date", "transaction_date", "grand_total")
+		if meta.has_field(f)
+	]
 	return [
 		{
 			"step": "erp.list",
@@ -342,7 +354,12 @@ def _reminder(row: dict) -> list[dict]:
 				"input_from": "invoices",
 				"for_each": True,
 				"output_schema": schema,
-				"validators": ["required_fields", "names_and_numbers_from_input", "no_price_promises", "max_length:1500"],
+				"validators": [
+					"required_fields",
+					"names_and_numbers_from_input",
+					"no_price_promises",
+					"max_length:1500",
+				],
 			},
 		},
 		{
@@ -368,4 +385,3 @@ RECIPE_TITLES = {
 }
 RECIPE_OF = {"Purchase Invoice": "purchase_bill", "Sales Invoice": "reminder"}
 RECIPE_STEPS = {"purchase_bill": _purchase_bill, "reminder": _reminder, "digest": _digest}
-

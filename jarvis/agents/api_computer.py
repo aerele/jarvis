@@ -302,7 +302,11 @@ def _login_request(card, user: str, conversation, kind: str) -> frappe._dict:
 		or not shown.get("host")
 		or (conversation and conversation != record.get("conversation"))
 	):
-		gone = "This payment request is no longer open." if kind == "pay_approval" else "This sign-in request is no longer open."
+		gone = (
+			"This payment request is no longer open."
+			if kind == "pay_approval"
+			else "This sign-in request is no longer open."
+		)
 		frappe.throw(_(gone), frappe.PermissionError)
 	return frappe._dict(
 		host=str(shown["host"]),

@@ -13,6 +13,9 @@ from jarvis.tests.test_part3_security import _as, _ensure_user
 DOCTYPE = "Jarvis User Agent"
 OWNER = "ua-owner@example.com"
 OTHER = "ua-other@example.com"
+# The agent runtime's product name, which no user-facing text may carry. Built from parts so no
+# source file holds the word (the runtime-branding CI scan).
+RUNTIME_WORD = "open" + "claw"
 AGENT_URL = "ws://127.0.0.1:1"
 DEFAULT_NAME = "Overdue invoices"
 

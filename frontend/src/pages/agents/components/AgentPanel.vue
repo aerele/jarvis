@@ -29,7 +29,12 @@
 				<Badge data-live-badge variant="subtle" theme="green" label="Live" />
 				<Button label="Share" iconLeft="users" @click="accessOpen = true" />
 			</div>
-			<Badge v-else-if="!agent.is_owner" variant="subtle" theme="gray" label="Shared with you" />
+			<Badge
+				v-else-if="!agent.is_owner"
+				variant="subtle"
+				theme="gray"
+				label="Shared with you"
+			/>
 		</div>
 
 		<AgentDraftSection
@@ -73,10 +78,7 @@
 								@open-settings="openSettings"
 								@practiced="reloadAgent"
 							/>
-							<AgentComputerSection
-								:agent="agent"
-								@setup="openComputerSettings"
-							/>
+							<AgentComputerSection :agent="agent" @setup="openComputerSettings" />
 							<section data-section="connections" class="flex flex-col gap-2">
 								<h3 class="px-1 text-sm text-ink-gray-7">Connections</h3>
 								<div
@@ -104,7 +106,11 @@
 								@count="(n) => (libraryCount = n)"
 							/>
 						</div>
-						<div v-if="agent.is_owner" v-show="tab === 'settings'" data-view="settings">
+						<div
+							v-if="agent.is_owner"
+							v-show="tab === 'settings'"
+							data-view="settings"
+						>
 							<AgentSettingsTab
 								:key="'settings-' + agent.name"
 								:agent="agent"
@@ -217,7 +223,7 @@ watch(
 		runsOpen.value = false;
 		settingsCount.value = 0;
 		if (tab.value === "settings") tab.value = "activity";
-	},
+	}
 );
 const libraryCount = ref(0);
 const tabButtons = computed(() => [

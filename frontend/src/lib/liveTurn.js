@@ -404,10 +404,16 @@ export function liveBox({
 		(activeTools.length > 0 && !activeTools.some((t) => t && t.status === "running"));
 	// With no narration yet, a running tool's own step is the heading, so "Thinking" never
 	// sits above "Using the page". The sub-line then carries only the elapsed time.
-	const toolIsHeading = !override && !artifactKind && !narration.length && showDetail && !!toolPhrase;
+	const toolIsHeading =
+		!override && !artifactKind && !narration.length && showDetail && !!toolPhrase;
 	const sub = override
 		? [override.sub, elapsed].filter(Boolean).join(" · ")
-		: stepSubline({ toolPhrase: toolIsHeading ? "" : toolPhrase, analyzing, elapsed, showDetail });
+		: stepSubline({
+				toolPhrase: toolIsHeading ? "" : toolPhrase,
+				analyzing,
+				elapsed,
+				showDetail,
+		  });
 
 	let rows;
 	let header = null;
@@ -471,7 +477,10 @@ export function applyToolArgs(tools, p) {
 	let idx = p.tool_call_id ? tools.findIndex((t) => t.id === p.tool_call_id) : -1;
 	if (idx < 0) {
 		for (let i = tools.length - 1; i >= 0; i--) {
-			if (tools[i].status === "running" && toolBaseName(tools[i].name) === toolBaseName(p.tool_name)) {
+			if (
+				tools[i].status === "running" &&
+				toolBaseName(tools[i].name) === toolBaseName(p.tool_name)
+			) {
 				idx = i;
 				break;
 			}

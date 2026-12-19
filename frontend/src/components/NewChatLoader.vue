@@ -43,7 +43,13 @@
 				</div>
 				<i class="ncl-outline" />
 				<svg class="ncl-star-o" width="66" height="66" viewBox="0 0 24 24">
-					<path :d="BRAND_STAR_PATH" fill="none" stroke="#fff" stroke-width="0.9" stroke-linejoin="round" />
+					<path
+						:d="BRAND_STAR_PATH"
+						fill="none"
+						stroke="#fff"
+						stroke-width="0.9"
+						stroke-linejoin="round"
+					/>
 				</svg>
 				<svg class="ncl-star" width="66" height="66" viewBox="0 0 24 24">
 					<path :d="BRAND_STAR_PATH" fill="#fff" />
@@ -51,7 +57,9 @@
 			</div>
 		</div>
 		<span class="ncl-word">{{ word }}</span>
-<span class="ncl-sub" :style="{ visibility: complete ? 'hidden' : 'visible' }">{{ sub }}</span>
+		<span class="ncl-sub" :style="{ visibility: complete ? 'hidden' : 'visible' }">{{
+			sub
+		}}</span>
 	</div>
 </template>
 
@@ -67,9 +75,15 @@ const props = defineProps({
 
 // Lucide-style 24px icons, one per ERP skill area.
 const SKILLS = [
-	{ name: "Stock", icon: '<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>' },
+	{
+		name: "Stock",
+		icon: '<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>',
+	},
 	{ name: "Manufacturing", icon: '<path d="M2 20h20"/><path d="M4 20V10l5 3V10l5 3V6h6v14"/>' },
-	{ name: "Accounts", icon: '<path d="M4 4h12a4 4 0 0 1 4 4v12H8a4 4 0 0 1-4-4z"/><path d="M8 9h8M8 13h6"/>' },
+	{
+		name: "Accounts",
+		icon: '<path d="M4 4h12a4 4 0 0 1 4 4v12H8a4 4 0 0 1-4-4z"/><path d="M8 9h8M8 13h6"/>',
+	},
 	{
 		name: "HRMS",
 		icon: '<circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M16 5a3 3 0 0 1 0 6"/><path d="M18 20a6 6 0 0 0-2-4.5"/>',
@@ -96,7 +110,9 @@ const word = computed(() =>
 	complete.value ? "Ready" : props.slow ? "Still getting ready" : "Loading your skills"
 );
 const sub = computed(() =>
-	props.slow ? "You can type now. I will answer as soon as I am ready." : "A few seconds, only for a new chat"
+	props.slow
+		? "You can type now. I will answer as soon as I am ready."
+		: "A few seconds, only for a new chat"
 );
 let timers = [];
 
@@ -199,9 +215,7 @@ onBeforeUnmount(clearTimers);
 	padding: 2.5px;
 	background: var(--brand-grad);
 	/* Gradient ring: paint the gradient, then cut the inner box out. */
-	-webkit-mask:
-		linear-gradient(#000 0 0) content-box,
-		linear-gradient(#000 0 0);
+	-webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
 	-webkit-mask-composite: xor;
 	mask-composite: exclude;
 }

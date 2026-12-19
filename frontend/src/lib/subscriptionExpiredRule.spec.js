@@ -117,15 +117,11 @@ describe("subscriptionUpstreams option (workspace has no row for that upstream)"
 
 describe("hints by audience and provider fallback", () => {
 	it("an admin is sent to AI models, a member to their admin", () => {
-		expect(turnErrorInfo(PROD, "", { admin: true }).hint).toBe(
-			"Reconnect it in AI models."
-		);
+		expect(turnErrorInfo(PROD, "", { admin: true }).hint).toBe("Reconnect it in AI models.");
 		expect(turnErrorInfo(PROD, "", { admin: false }).hint).toBe(
 			"Ask your admin to reconnect it."
 		);
-		expect(turnErrorInfo(PROD).hint).toBe(
-			"Ask your admin to reconnect it."
-		);
+		expect(turnErrorInfo(PROD).hint).toBe("Ask your admin to reconnect it.");
 	});
 
 	it("falls back to the message's provider when the text names no upstream", () => {

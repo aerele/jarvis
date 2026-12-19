@@ -8,6 +8,7 @@ import { createPendingSends, planRejectedSend, injectPendingBubbles } from "./vo
 import { deliveryFailureCopy, deliveryTimeoutError } from "../lib/sendDelivery.js";
 import { stampDeltaTime } from "../lib/replyBar.js";
 import { firstSendPicks } from "../lib/firstSendPicks.js";
+import { refusalLocksThread } from "../lib/agentThread.js";
 import { heldNewestSeq, mergeNewestPage, refreshNames } from "../lib/historyPaging.js";
 const source = readFileSync(
 	process.env.DESKTOP_CHAT_SOURCE || new URL("../views/ChatView.vue", import.meta.url),
@@ -55,6 +56,9 @@ function harness(pendingStore) {
 			) + "\nreturn rememberOwnRun;"
 		)(ownRuns, 50),
 		injectPendingBubbles,
+		// the real rule for a refusal that ends an agent thread; the panel side is not under test
+		refusalLocksThread,
+		markAgentUnavailable: noop,
 		heldNewestSeq,
 		mergeNewestPage,
 		refreshNames,
@@ -73,8 +77,9 @@ function harness(pendingStore) {
 			if (s.rngError) throw new Error("rng unavailable");
 			return String(++nextId).padStart(32, "0");
 		},
-		observeDelivery: (promise, deadline) => {
-			s.deadline = deadline;
+		// (promise, onTimeout, deadlineMs): the test fires the timeout by hand
+		observeDelivery: (promise, onTimeout) => {
+			s.deadline = onTimeout;
 			return promise;
 		},
 		confirm: async () => true,
@@ -148,6 +153,7 @@ function harness(pendingStore) {
 	});
 	for (const [key, value] of Object.entries({
 		booting: false,
+		online: true,
 		holdActive: false,
 		micState: "idle",
 		voiceBusyCount: 0,
@@ -1021,6 +1027,8 @@ function eventsHarness() {
 		snapCandidateInto: () => {},
 		flushReveal: () => {},
 		dropGotoMorph: () => {},
+		// run:start gives the real row the placeholder's key (the thread-key map is not under test)
+		rowKeys: {},
 		// run:end's goto branch: no goto in these events, so only the handled lookup and the
 		// card-state read are reached (the countdown itself is tested in gotoCountdownWiring.test.js)
 		gotoCd: { isHandled: () => false, cancel: () => {} },

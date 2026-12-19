@@ -30,7 +30,9 @@ class JarvisWorkPart(NotRenamable, Document):
 	def on_update(self):
 		"""D-9: an agent's AGENTS.md lists its linked work parts, so a change re-pushes those agents."""
 		# system context: the link rows of this part; the push itself is the agents' own sync
-		agents = frappe.get_all(LINK_TABLE, filters={"work_part": self.name, "parenttype": AGENT}, pluck="parent")
+		agents = frappe.get_all(
+			LINK_TABLE, filters={"work_part": self.name, "parenttype": AGENT}, pluck="parent"
+		)
 		if not agents:
 			return
 		for agent in set(agents):

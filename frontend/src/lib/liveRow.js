@@ -100,7 +100,10 @@ export function idleWordAt(tick) {
 	return IDLE_WORDS[at % IDLE_WORDS.length];
 }
 
-const trimEllipsis = (s) => String(s || "").replace(/[….]+$/, "").trim();
+const trimEllipsis = (s) =>
+	String(s || "")
+		.replace(/[….]+$/, "")
+		.trim();
 
 /**
  * The one word of the loader row. A state that owns the step (preparing the session,

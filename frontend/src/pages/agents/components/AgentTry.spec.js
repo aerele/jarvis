@@ -23,8 +23,13 @@ const agent = (t, extra = {}) => ({
 
 describe("Try asking chips", () => {
 	it("a click sends the question; asked and marked questions have no chip", async () => {
-		const messages = [{ role: "user", content: "Q1?" }, { role: "assistant", content: "x" }];
-		const w = mount(AgentTryChips, { props: { agent: agent(tests("right", "", "")), messages } });
+		const messages = [
+			{ role: "user", content: "Q1?" },
+			{ role: "assistant", content: "x" },
+		];
+		const w = mount(AgentTryChips, {
+			props: { agent: agent(tests("right", "", "")), messages },
+		});
 		const chips = w.findAll("[data-try-chip]");
 		expect(chips.map((c) => c.text())).toEqual(["Q2?"]);
 		await chips[0].trigger("click");
@@ -38,9 +43,17 @@ describe("Try asking chips", () => {
 
 	it("shows no chips while practice is pending, or for a live agent", () => {
 		const pending = agent(tests("", "", ""), { needs_practice: true, practice_passed: false });
-		expect(mount(AgentTryChips, { props: { agent: pending } }).find("[data-try-chips]").exists()).toBe(false);
+		expect(
+			mount(AgentTryChips, { props: { agent: pending } })
+				.find("[data-try-chips]")
+				.exists()
+		).toBe(false);
 		const live = agent(tests("", "", ""), { draft: false });
-		expect(mount(AgentTryChips, { props: { agent: live } }).find("[data-try-chips]").exists()).toBe(false);
+		expect(
+			mount(AgentTryChips, { props: { agent: live } })
+				.find("[data-try-chips]")
+				.exists()
+		).toBe(false);
 	});
 });
 
@@ -67,12 +80,16 @@ describe("Right / Wrong under an answer", () => {
 
 	it("after go live the marked answers keep a read-only pill", async () => {
 		const live = agent(tests("right", "wrong", ""), { draft: false });
-		const w = mount(AgentAnswerVerdict, { props: { agent: live, question: "Q0?", last: true } });
+		const w = mount(AgentAnswerVerdict, {
+			props: { agent: live, question: "Q0?", last: true },
+		});
 		expect(w.find("[data-verdict-pill]").attributes("data-verdict")).toBe("right");
 		await w.find("[data-verdict-pill]").trigger("click");
 		expect(api.markTest).not.toHaveBeenCalled();
 		// an unmarked answer of a live agent gets nothing
-		const plain = mount(AgentAnswerVerdict, { props: { agent: live, question: "Q2?", last: true } });
+		const plain = mount(AgentAnswerVerdict, {
+			props: { agent: live, question: "Q2?", last: true },
+		});
 		expect(plain.find("[data-answer-verdict]").exists()).toBe(false);
 	});
 
@@ -89,9 +106,13 @@ describe("Right / Wrong under an answer", () => {
 
 	it("a free-typed question gets the box on the latest answer only, and is stored by its text", async () => {
 		const a = agent(tests("", "", ""));
-		const old = mount(AgentAnswerVerdict, { props: { agent: a, question: "Mine?", last: false } });
+		const old = mount(AgentAnswerVerdict, {
+			props: { agent: a, question: "Mine?", last: false },
+		});
 		expect(old.find("[data-answer-verdict]").exists()).toBe(false);
-		const w = mount(AgentAnswerVerdict, { props: { agent: a, question: "Mine?", last: true } });
+		const w = mount(AgentAnswerVerdict, {
+			props: { agent: a, question: "Mine?", last: true },
+		});
 		api.markChatAnswer.mockResolvedValue(a);
 		await w.find("[data-mark-wrong]").trigger("click");
 		expect(api.markChatAnswer).toHaveBeenCalledWith("UA-1", "Mine?", "wrong");
@@ -99,12 +120,18 @@ describe("Right / Wrong under an answer", () => {
 
 	it("a free-typed question at the cap of five gets no box", () => {
 		const full = agent(tests("", "", "", "", ""));
-		const w = mount(AgentAnswerVerdict, { props: { agent: full, question: "Sixth?", last: true } });
+		const w = mount(AgentAnswerVerdict, {
+			props: { agent: full, question: "Sixth?", last: true },
+		});
 		expect(w.find("[data-answer-verdict]").exists()).toBe(false);
 	});
 
 	it("shows nothing for a live agent or while practice is pending", () => {
 		const live = agent(tests("", "", ""), { draft: false });
-		expect(mount(AgentAnswerVerdict, { props: { agent: live, question: "Q0?", last: true } }).find("[data-answer-verdict]").exists()).toBe(false);
+		expect(
+			mount(AgentAnswerVerdict, { props: { agent: live, question: "Q0?", last: true } })
+				.find("[data-answer-verdict]")
+				.exists()
+		).toBe(false);
 	});
 });

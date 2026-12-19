@@ -49,10 +49,7 @@
 				<template #prefix><FeatherIcon name="check" class="size-3.5" /></template>
 			</Badge>
 		</div>
-		<p
-			v-if="stack.description"
-			class="m-0 line-clamp-2 text-p-sm text-ink-gray-6"
-		>
+		<p v-if="stack.description" class="m-0 line-clamp-2 text-p-sm text-ink-gray-6">
 			{{ stack.description }}
 		</p>
 		<p class="m-0 text-p-sm text-ink-gray-6">

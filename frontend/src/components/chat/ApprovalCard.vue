@@ -59,7 +59,9 @@ defineEmits(["confirm", "approve-all", "cancel"]);
 				data-approval-cancel
 				@click="$emit('cancel')"
 			/>
-			<span v-if="busy" class="ap-hint" data-approval-locked>Buttons lock until it finishes</span>
+			<span v-if="busy" class="ap-hint" data-approval-locked
+				>Buttons lock until it finishes</span
+			>
 			<span v-else-if="hint" class="ap-hint">{{ hint }}</span>
 		</div>
 	</section>

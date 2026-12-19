@@ -57,7 +57,10 @@ class TestJob(UserAgentCase):
 	def test_llm_error_stores_nothing_and_does_not_raise(self):
 		"""A gateway failure must never reach the person or leave a half answer on the agent."""
 		agent = self.made()
-		for err in (routine_suggest.llm_task_client.LLMTaskError("boom"), routine_suggest.llm_task_client.LLMTaskNotAvailableError("old")):
+		for err in (
+			routine_suggest.llm_task_client.LLMTaskError("boom"),
+			routine_suggest.llm_task_client.LLMTaskNotAvailableError("old"),
+		):
 			with patch(CLIENT, side_effect=err), patch.object(frappe, "log_error") as log:
 				routine_suggest.run(agent, "I check receipts", [], [])
 			log.assert_called_once()
@@ -66,7 +69,12 @@ class TestJob(UserAgentCase):
 	def test_bad_shape_stores_nothing(self):
 		"""A reply that is not the routines object (a string, a route with one step) must store nothing."""
 		agent = self.made()
-		for bad in ("text", {"routines": "x"}, {"routines": [_routine(1, steps=["only one"])]}, {"routines": [{"name": ""}]}):
+		for bad in (
+			"text",
+			{"routines": "x"},
+			{"routines": [_routine(1, steps=["only one"])]},
+			{"routines": [{"name": ""}]},
+		):
 			with patch(CLIENT, return_value=bad):
 				routine_suggest.run(agent, "day", [], [])
 			self.assertEqual(self.stored(agent), "")
@@ -111,7 +119,10 @@ class TestApi(UserAgentCase):
 		with _as(OWNER):
 			self.agent = api_agents.create_card("Suggest helper").name
 		frappe.db.set_value(
-			DOCTYPE, self.agent, "suggested_routines", json.dumps(routine_suggest.clamp({"routines": [_routine(1), _routine(2)]}))
+			DOCTYPE,
+			self.agent,
+			"suggested_routines",
+			json.dumps(routine_suggest.clamp({"routines": [_routine(1), _routine(2)]})),
 		)
 
 	def test_owner_reads_the_suggestions(self):

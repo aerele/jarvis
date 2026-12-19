@@ -72,7 +72,11 @@ describe("Review panel sections", () => {
 	// Break: headings missing or out of the DocType's order, or a table far from its section.
 	it("draws section headings in the DocType order, each with its own fields", () => {
 		const w = draw(model());
-		expect(w.findAll(".rp-sec-title").map((h) => h.text())).toEqual(["Address", "Items", "More"]);
+		expect(w.findAll(".rp-sec-title").map((h) => h.text())).toEqual([
+			"Address",
+			"Items",
+			"More",
+		]);
 		const secs = w.findAll(".rp-sec");
 		expect(secs[0].text()).toContain("Customer");
 		expect(secs[1].text()).toContain("Tax Id");
@@ -139,7 +143,9 @@ describe("money in the Review item table", () => {
 
 describe("money in Edit", () => {
 	const mountInput = (props) =>
-		mount(DraftMoneyInput, { props: { modelValue: 472780.5, currency: "INR", plain: true, ...props } });
+		mount(DraftMoneyInput, {
+			props: { modelValue: 472780.5, currency: "INR", plain: true, ...props },
+		});
 
 	// Break: the input shows 472780.5 at rest, or the formatted text while typing.
 	it("shows the grouped value at rest and the plain number while editing", async () => {

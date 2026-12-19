@@ -114,8 +114,9 @@ describe("the shared resolver covers every outcome", () => {
 describe("the card advertises both ways to approve", () => {
 	it("shows the hint once per stack, on the last card", () => {
 		// A queue of five must not repeat the same line five times.
-		expect(src).toContain(
-			':hint="pi === visiblePendingActions.length - 1 ? typedApprovalHint : \'\'"'
+		// the formatter may wrap the value onto its own lines
+		expect(src).toMatch(
+			/:hint="\s*pi === visiblePendingActions\.length - 1 \? typedApprovalHint : ''\s*"/
 		);
 	});
 

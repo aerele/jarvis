@@ -37,6 +37,6 @@ const emit = defineEmits(["update:modelValue", "pins"]);
 const detail = ref(null);
 watch(
 	() => props.modelValue,
-	(open) => open && (detail.value = null),
+	(open) => open && (detail.value = null)
 );
 </script>

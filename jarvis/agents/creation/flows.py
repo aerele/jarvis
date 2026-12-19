@@ -115,8 +115,10 @@ def _workflow_flow(workflow: str, submittable: bool) -> dict:
 		"workflow": workflow,
 		"submittable": submittable,
 		"states": [{"state": s.state, "doc_status": int(s.doc_status or 0)} for s in states],
-		"transitions": [_transition(r.state, r.action, r.next_state, r.allowed, r.condition, r.allow_self_approval)
-			for r in rows],
+		"transitions": [
+			_transition(r.state, r.action, r.next_state, r.allowed, r.condition, r.allow_self_approval)
+			for r in rows
+		],
 	}
 
 
@@ -128,7 +130,11 @@ def next_documents(doctype: str) -> list[str]:
 def vanished_keys(work_part_doc, flow: dict) -> list[str]:
 	"""Keys the part still holds that the flow no longer has."""
 	current = {t["key"] for t in flow["transitions"]}
-	return [row.transition_key for row in work_part_doc.get("transitions") or [] if row.transition_key not in current]
+	return [
+		row.transition_key
+		for row in work_part_doc.get("transitions") or []
+		if row.transition_key not in current
+	]
 
 
 def overlay_transitions(work_part_doc, flow: dict) -> None:
@@ -176,7 +182,12 @@ def refresh_part(name: str) -> dict:
 _AMOUNT = r"(?:base_)?(?:grand_total|rounded_total|net_total|total|amount|paid_amount|outstanding_amount)"
 _AMOUNT_RULE = re.compile(rf"^\(?\s*doc\.{_AMOUNT}\s*(>=|<=|>|<)\s*(\d+(?:\.\d+)?)\s*\)?$")
 _MAKER_RULE = re.compile(r"^\(?\s*doc\.owner\s*!=\s*frappe\.session\.user\s*\)?$")
-_AMOUNT_WORDS = {">": "Only over Rs {0}", ">=": "Only Rs {0} or more", "<": "Only under Rs {0}", "<=": "Only Rs {0} or less"}
+_AMOUNT_WORDS = {
+	">": "Only over Rs {0}",
+	">=": "Only Rs {0} or more",
+	"<": "Only under Rs {0}",
+	"<=": "Only Rs {0} or less",
+}
 NOT_THE_MAKER = "not the maker"
 UNKNOWN_RULE = "Only when a set rule matches"
 

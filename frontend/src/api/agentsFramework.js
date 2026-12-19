@@ -79,7 +79,8 @@ export const clearMyMemory = (agent) => post(ME + "clear_my_memory", { agent });
 // -> [{key, label, type, default, value, choices?, doctype?, min?, max?}]
 export const getAgentSettings = (agent) => post(ST + "get_agent_settings", { agent });
 // values: {key: value}; an empty value puts the default back -> the settings again
-export const setAgentSettings = (agent, values) => post(ST + "set_agent_settings", { agent, values });
+export const setAgentSettings = (agent, values) =>
+	post(ST + "set_agent_settings", { agent, values });
 
 // ── routines and runs ─────────────────────────────────────────────────────────
 export const listRoutines = (agent) => post(RT + "list_routines", { agent });
@@ -188,7 +189,8 @@ export const confirmSiteLogin = ({ card, conversation = "", remember = false }) 
 export const confirmPay = ({ card, conversation = "" }) =>
 	post(CP + "confirm_pay", { card, ...(conversation ? { conversation } : {}) });
 // w71: the person's own name for a NEW agent on their waiting builder card. -> {card, name}
-export const renameAgentCard = ({ token, name }) => post(AG + "rename_agent_card", { token, name });
+export const renameAgentCard = ({ token, name }) =>
+	post(AG + "rename_agent_card", { token, name });
 export const deleteSiteLogin = (name) => post(CP + "delete_site_login", { name });
 
 // ── owner controls ────────────────────────────────────────────────────────────
@@ -251,7 +253,8 @@ export const exportTemplate = (name) => post(TP + "export_template", { name });
 export const removeTemplate = (name) => post(TP + "remove_template", { name });
 // The Runs view of the agent panel. One row per run (caller's own): {name, routine, title, kind
 // "practice" | "live", status done|failed|running|waiting|stopped, started_at, duration_s, outcome}
-export const listRunView = (agent, limit = 50) => post("jarvis.agents.api_run_view.list_run_view", { agent, limit });
+export const listRunView = (agent, limit = 50) =>
+	post("jarvis.agents.api_run_view.list_run_view", { agent, limit });
 // One run: the row plus headline, steps [{state ok|warn|wrong|running, label}], records [{doctype,
 // name, title, amount, status, url}], and for a failed run reason, made_nothing, fix {kind, app_connect}
 export const getRunView = (name) => post("jarvis.agents.api_run_view.get_run_view", { name });

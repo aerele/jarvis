@@ -135,7 +135,9 @@ class TestOverlay(FrappeTestCase):
 		flows.overlay_transitions(part, self.FLOW)
 		rows = {r.transition_key: r for r in part.transitions}
 		kept = rows["Draft|Submit|Submitted"]
-		self.assertEqual((kept.who, kept.agent_may, kept.approver), ("clerk@example.com", "prepare", "boss@example.com"))
+		self.assertEqual(
+			(kept.who, kept.agent_may, kept.approver), ("clerk@example.com", "prepare", "boss@example.com")
+		)
 		new = rows["Submitted|Cancel|Cancelled"]
 		self.assertEqual((new.agent_may, new.readiness, new.who or ""), ("ask", "missing", ""))
 		self.assertEqual(part.status, "confirmed")
@@ -195,10 +197,14 @@ class TestStepWords(FrappeTestCase):
 		self.assertEqual((approve["role"], approve["words"]), ("Sales Manager", "not the maker"))
 		self.assertTrue(out["Pending|Reject|Draft"]["revise"])
 		self.assertTrue(out["Approved|Cancel|Draft"]["hidden"])
-		self.assertFalse(flows.classify_steps(self._flow(), {"Accounts User"})["Draft|Send for approval|Pending"]["mine"])
+		self.assertFalse(
+			flows.classify_steps(self._flow(), {"Accounts User"})["Draft|Send for approval|Pending"]["mine"]
+		)
 
 	def test_docstatus_flow_is_mine_by_submit_permission(self):
 		flow = flows._docstatus_flow(True)
 		self.assertTrue(flows.classify_steps(flow, [], can_submit=True)["Draft|Submit|Submitted"]["mine"])
 		self.assertFalse(flows.classify_steps(flow, [], can_submit=False)["Draft|Submit|Submitted"]["mine"])
-		self.assertTrue(flows.classify_steps(flow, [], can_submit=True)["Submitted|Cancel|Cancelled"]["hidden"])
+		self.assertTrue(
+			flows.classify_steps(flow, [], can_submit=True)["Submitted|Cancel|Cancelled"]["hidden"]
+		)

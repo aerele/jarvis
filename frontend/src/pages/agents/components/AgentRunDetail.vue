@@ -1,17 +1,26 @@
 <template>
 	<div class="flex flex-col gap-3" data-run-detail :data-status="run.status">
 		<div class="flex items-center gap-2" data-run-status>
-			<LoadingIndicator v-if="run.status === 'running'" class="size-4 shrink-0 text-ink-gray-7" />
+			<LoadingIndicator
+				v-if="run.status === 'running'"
+				class="size-4 shrink-0 text-ink-gray-7"
+			/>
 			<FeatherIcon
 				v-else
-				:name="run.status === 'failed' ? 'alert-circle' : run.status === 'done' ? 'check-circle' : 'clock'"
+				:name="
+					run.status === 'failed'
+						? 'alert-circle'
+						: run.status === 'done'
+						? 'check-circle'
+						: 'clock'
+				"
 				class="size-4 shrink-0"
 				:class="
 					run.status === 'failed'
 						? 'text-ink-red-4'
 						: run.status === 'done'
-							? 'text-ink-green-3'
-							: 'text-ink-gray-6'
+						? 'text-ink-green-3'
+						: 'text-ink-gray-6'
 				"
 			/>
 			<span class="text-base font-semibold text-ink-gray-9">{{ statusWord }}</span>
@@ -42,7 +51,9 @@
 			class="flex flex-col gap-2.5 rounded-xl bg-surface-gray-2 p-4"
 		>
 			<p data-reason class="text-base text-ink-gray-9">{{ run.reason }}</p>
-			<p v-if="run.made_nothing" class="text-p-base text-ink-gray-7">Nothing was made or sent.</p>
+			<p v-if="run.made_nothing" class="text-p-base text-ink-gray-7">
+				Nothing was made or sent.
+			</p>
 			<div class="flex gap-2">
 				<Button
 					v-if="run.fix && run.fix.app_connect"
@@ -74,20 +85,37 @@
 				class="flex items-start gap-2 text-p-base"
 				:data-state="s.state"
 			>
-				<LoadingIndicator v-if="s.state === 'running'" class="mt-0.5 size-4 shrink-0 text-ink-gray-7" />
+				<LoadingIndicator
+					v-if="s.state === 'running'"
+					class="mt-0.5 size-4 shrink-0 text-ink-gray-7"
+				/>
 				<FeatherIcon
 					v-else
-					:name="s.state === 'wrong' ? 'x' : s.state === 'warn' ? 'minus-circle' : 'check'"
+					:name="
+						s.state === 'wrong' ? 'x' : s.state === 'warn' ? 'minus-circle' : 'check'
+					"
 					class="mt-0.5 size-4 shrink-0"
 					:class="s.state === 'wrong' ? 'text-ink-red-4' : 'text-ink-gray-6'"
 				/>
-				<span :class="s.state === 'wrong' ? 'text-ink-red-4' : s.state === 'running' ? 'text-ink-gray-7' : 'text-ink-gray-9'">
+				<span
+					:class="
+						s.state === 'wrong'
+							? 'text-ink-red-4'
+							: s.state === 'running'
+							? 'text-ink-gray-7'
+							: 'text-ink-gray-9'
+					"
+				>
 					{{ s.label }}
 				</span>
 			</div>
 		</div>
 
-		<div v-if="run.worked_on && run.worked_on.length" data-worked-on class="flex flex-col gap-1.5">
+		<div
+			v-if="run.worked_on && run.worked_on.length"
+			data-worked-on
+			class="flex flex-col gap-1.5"
+		>
 			<span class="text-p-sm font-medium text-ink-gray-7">It worked on</span>
 			<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
 				<a
@@ -100,13 +128,19 @@
 					class="flex items-center gap-3 px-3 py-2.5"
 				>
 					<FeatherIcon name="file-text" class="size-4 shrink-0 text-ink-gray-6" />
-					<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9">{{ r.doctype }} · {{ r.name }}</span>
+					<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9"
+						>{{ r.doctype }} · {{ r.name }}</span
+					>
 					<FeatherIcon name="chevron-right" class="size-3.5 shrink-0 text-ink-gray-4" />
 				</a>
 			</div>
 		</div>
 
-		<div v-if="run.would_send" data-would-send class="flex flex-col gap-2 rounded-xl bg-surface-gray-2 p-4">
+		<div
+			v-if="run.would_send"
+			data-would-send
+			class="flex flex-col gap-2 rounded-xl bg-surface-gray-2 p-4"
+		>
 			<div class="flex items-center gap-2">
 				<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9">
 					Would send to {{ run.would_send.to }}
@@ -120,13 +154,19 @@
 				/>
 			</div>
 			<div v-if="showEmail" data-email class="flex flex-col gap-1.5">
-				<span class="text-p-base font-medium text-ink-gray-9">{{ run.would_send.subject }}</span>
-				<p class="whitespace-pre-wrap text-p-base text-ink-gray-8">{{ run.would_send.body }}</p>
+				<span class="text-p-base font-medium text-ink-gray-9">{{
+					run.would_send.subject
+				}}</span>
+				<p class="whitespace-pre-wrap text-p-base text-ink-gray-8">
+					{{ run.would_send.body }}
+				</p>
 			</div>
 		</div>
 
 		<div v-if="submittable.length" class="flex items-center gap-2" data-submit-row>
-			<span class="min-w-0 flex-1 text-p-sm text-ink-gray-7">{{ submittable.length }} to submit</span>
+			<span class="min-w-0 flex-1 text-p-sm text-ink-gray-7"
+				>{{ submittable.length }} to submit</span
+			>
 			<Button
 				data-submit-all
 				size="sm"
@@ -183,6 +223,13 @@ const submittable = computed(() =>
 );
 
 const statusWord = computed(
-	() => ({ done: "Done", failed: "Failed", running: "Running", waiting: "Waiting for you", stopped: "Stopped" })[props.run.status] || ""
+	() =>
+		({
+			done: "Done",
+			failed: "Failed",
+			running: "Running",
+			waiting: "Waiting for you",
+			stopped: "Stopped",
+		}[props.run.status] || "")
 );
 </script>

@@ -92,9 +92,7 @@ STOPPED_LOGIN = "Stopped at the sign-in, nothing was typed."
 STOPPED_CHANGE = "Nobody answered the card in time, so nothing was changed."
 WAITING_APPROVAL = "Waiting for your approval"
 CHANGES_WAIT = "{0} left {1} for your approval in its chat ({2}). Nothing was changed yet."
-COMPUTER_BUSY = (
-	"{0} is already using its computer for another run that waits for you. Answer that first, then run this again."
-)
+COMPUTER_BUSY = "{0} is already using its computer for another run that waits for you. Answer that first, then run this again."
 NOT_FOUND = "{0} has no task for this step."
 
 
@@ -145,7 +143,9 @@ def run_or_wait(ctx, *, kind: str, agent, prompt: str, allow_computer: bool, que
 	task = _mark(ctx, key, kind, agent, allow_computer)
 	if task is None:
 		return _again(
-			ctx, frappe.db.get_value(DOCTYPE, {"unique_key": key}, FIELDS, as_dict=True, for_update=True), agent
+			ctx,
+			frappe.db.get_value(DOCTYPE, {"unique_key": key}, FIELDS, as_dict=True, for_update=True),
+			agent,
 		)
 	_start_turn(ctx, task, agent, prompt, receipt, question)
 	raise S.AgentParked(task)
@@ -237,14 +237,18 @@ def _start_turn(ctx, task: str, agent, prompt: str, receipt, question: str = "")
 		if not user_agents.is_ready(agent):
 			raise S.StepError("not_ready", _(NOT_STARTED).format(agent.agent_name or _("The agent")))
 		if kind == "ask":
-			_, conversation = _open_ask(ctx, agent, question)
+			conversation = _open_ask(ctx, agent, question)[1]
 		else:
 			conversation = user_agents.open_conversation(agent, agent_initiated=True)
 		# the chat and the clock are on the row before the turn can end
 		frappe.db.set_value(
 			DOCTYPE,
 			task,
-			{"conversation": conversation, "status": "started", "deadline": now_plus(turn_minutes(allow, kind))},
+			{
+				"conversation": conversation,
+				"status": "started",
+				"deadline": now_plus(turn_minutes(allow, kind)),
+			},
 			update_modified=False,
 		)
 		if kind != "ask":
@@ -299,7 +303,9 @@ def _start_failed(task: str, conversation: str | None, turn: str, exc: Exception
 		frappe.db.delete(DOCTYPE, {"name": task})
 	else:
 		_close_ask(conversation)
-		frappe.db.set_value(DOCTYPE, task, {"status": "failed", "error": S.plain(str(exc))}, update_modified=False)
+		frappe.db.set_value(
+			DOCTYPE, task, {"status": "failed", "error": S.plain(str(exc))}, update_modified=False
+		)
 	runner._commit()
 
 
@@ -384,7 +390,9 @@ def _ask_ended(row, name: str, errored: bool) -> None:
 	"""The answering turn of a question ended. The answer is the Ask row's: ``teamwork.settled`` ran
 	first (finalize's order) and wrote it, once, under the ask's lock. Still asking means nothing was
 	recorded (an errored turn whose record failed fails the step now; any other waits for its time)."""
-	ask = frappe.db.get_value(ASK_DOC, {"asked_conversation": row.conversation}, ["status", "answer"], as_dict=True)
+	ask = frappe.db.get_value(
+		ASK_DOC, {"asked_conversation": row.conversation}, ["status", "answer"], as_dict=True
+	)
 	if ask and ask.status == "Answered":
 		from jarvis.agents.steps import agent_task
 
@@ -473,7 +481,10 @@ def fail(task: str, sentence: str) -> None:
 		return
 	sentence = S.plain(sentence)
 	frappe.db.set_value(
-		DOCTYPE, task, {"status": "failed", "error": sentence, "wait_note": "", "wait_host": ""}, update_modified=False
+		DOCTYPE,
+		task,
+		{"status": "failed", "error": sentence, "wait_note": "", "wait_host": ""},
+		update_modified=False,
 	)
 	_cancel_waiting(row)
 	settle(row.run)
@@ -517,7 +528,11 @@ def _end_turn(conversation: str, key: str | None, turn_id: str | None) -> None:
 		from jarvis.chat import agent_session_pool
 		from jarvis.chat import api as chat_api
 
-		url = (frappe.get_cached_doc("Jarvis Settings").agent_url or "").replace("http://", "ws://").replace("https://", "wss://")
+		url = (
+			(frappe.get_cached_doc("Jarvis Settings").agent_url or "")
+			.replace("http://", "ws://")
+			.replace("https://", "wss://")
+		)
 		if url:
 			with agent_session_pool.checkout(url) as sess:
 				sess.chat_abort(key, chat_api._gateway_run_id(conversation, turn_id))
@@ -575,7 +590,9 @@ def drop_leftovers() -> None:
 
 def close_chats_of_runs(runs: list[str]) -> None:
 	"""Runs are being deleted: their task chats are closed first (``routine_store.delete_runs``)."""
-	for row in frappe.get_all(DOCTYPE, filters={"run": ["in", runs]}, fields=["conversation", "status", "turn_id", "kind"]):
+	for row in frappe.get_all(
+		DOCTYPE, filters={"run": ["in", runs]}, fields=["conversation", "status", "turn_id", "kind"]
+	):
 		if row.status in ("starting", "started"):
 			_cancel_waiting(frappe._dict(row, run=None, agent=None, allow_computer=0))
 		else:
@@ -683,7 +700,9 @@ def note(conversation: str, what: str, host: str, since=None) -> bool:
 			{
 				"wait_note": what if what in ("pay", "login") else "change",
 				"wait_host": (host or "")[:140],
-				"deadline": add_to_date(get_datetime(since) if since else now_datetime(), minutes=CARD_MINUTES),
+				"deadline": add_to_date(
+					get_datetime(since) if since else now_datetime(), minutes=CARD_MINUTES
+				),
 			},
 			update_modified=False,
 		)
@@ -708,7 +727,9 @@ def computer_allowed(conversation: str) -> bool:
 	"""False for the chat of a task that may not use the computer, or whose task is over. Fails closed:
 	a chat marked as a task's (``routine_task``) whose row is gone is refused. True for every other chat
 	(the agent's own rules decide there). Read from stored rows, never from an argument."""
-	row = frappe.db.get_value(DOCTYPE, {"conversation": conversation}, ["allow_computer", "status"], as_dict=True)
+	row = frappe.db.get_value(
+		DOCTYPE, {"conversation": conversation}, ["allow_computer", "status"], as_dict=True
+	)
 	if row:
 		return bool(cint(row.allow_computer)) and row.status == "started"
 	return not cint(frappe.db.get_value(user_agents.CONV, conversation, "routine_task"))
@@ -732,7 +753,12 @@ def wait_words(run: str) -> dict | None:
 	name = agent_name(row.agent)
 	if row.kind == "ask":
 		# the answering chat is nobody's to open: no link
-		return {"agent": name, "note": _("Waiting for {0} to answer").format(name), "deadline": str(row.deadline or ""), "chat": ""}
+		return {
+			"agent": name,
+			"note": _("Waiting for {0} to answer").format(name),
+			"deadline": str(row.deadline or ""),
+			"chat": "",
+		}
 	if row.wait_note:
 		text = _(WAITING_APPROVAL)
 		if row.wait_host:
@@ -780,7 +806,9 @@ def _queue(job: str, name: str) -> None:
 def check_job(name: str) -> None:
 	"""One task: end it when its time ran out, keep the computer of a waiting card open."""
 	row = frappe.db.get_value(
-		DOCTYPE, name, ["name", "deadline", "wait_note", "agent", "run", "allow_computer", "status", "kind", "conversation"],
+		DOCTYPE,
+		name,
+		["name", "deadline", "wait_note", "agent", "run", "allow_computer", "status", "kind", "conversation"],
 		as_dict=True,
 	)
 	if not row or row.status != "started":
@@ -810,12 +838,17 @@ def _check(row) -> None:
 
 
 def _ask_failed(conversation: str | None) -> bool:
-	return bool(conversation) and frappe.db.get_value(ASK_DOC, {"asked_conversation": conversation}, "status") == "Failed"
+	return (
+		bool(conversation)
+		and frappe.db.get_value(ASK_DOC, {"asked_conversation": conversation}, "status") == "Failed"
+	)
 
 
 def expire(task: str) -> None:
 	"""The time ran out, or the box of a waiting card is gone: fail the step in plain words."""
-	row = frappe.db.get_value(DOCTYPE, task, ["status", "wait_note", "agent", "allow_computer", "kind"], as_dict=True)
+	row = frappe.db.get_value(
+		DOCTYPE, task, ["status", "wait_note", "agent", "allow_computer", "kind"], as_dict=True
+	)
 	if not row or row.status != "started":
 		return
 	name = agent_name(row.agent)

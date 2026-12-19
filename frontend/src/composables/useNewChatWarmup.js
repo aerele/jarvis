@@ -37,12 +37,22 @@ export function useNewChatWarmup(currentId) {
 	// pending: waiting for start's answer. The view shows a blank centre, not the
 	// welcome, so the welcome never flashes before the loader.
 	const pending = computed(() => mine.value && phase.value === "pending");
-	const showLoader = computed(() => mine.value && (phase.value === "warming" || phase.value === "finishing"));
-	const locked = computed(() => mine.value && (phase.value === "pending" || phase.value === "warming") && !slow.value);
+	const showLoader = computed(
+		() => mine.value && (phase.value === "warming" || phase.value === "finishing")
+	);
+	const locked = computed(
+		() => mine.value && (phase.value === "pending" || phase.value === "warming") && !slow.value
+	);
 	const finishing = computed(() => phase.value === "finishing");
 	// The loader's stage lines: only when this chat began while its agent was syncing.
 	const stages = computed(() =>
-		syncInfo.value ? warmStages({ pushed: syncInfo.value.pushed, syncing: syncing.value, done: finishing.value }) : []
+		syncInfo.value
+			? warmStages({
+					pushed: syncInfo.value.pushed,
+					syncing: syncing.value,
+					done: finishing.value,
+			  })
+			: []
 	);
 
 	async function begin(id) {
@@ -107,14 +117,19 @@ export function useNewChatWarmup(currentId) {
 	}
 
 	async function poll(my) {
-		const over = syncing.value ? Date.now() - syncSince > SYNC_GIVE_UP_MS : Date.now() - startedAt > GIVE_UP_MS;
+		const over = syncing.value
+			? Date.now() - syncSince > SYNC_GIVE_UP_MS
+			: Date.now() - startedAt > GIVE_UP_MS;
 		if (over) return finish(my);
 		try {
 			// While syncing, `start` (idempotent) is asked: it claims the warm-up itself when
 			// the server's own start at the push was missed.
-			const res = await call("jarvis.chat.new_chat_warmup." + (syncing.value ? "start" : "status"), {
-				conversation: convId.value,
-			});
+			const res = await call(
+				"jarvis.chat.new_chat_warmup." + (syncing.value ? "start" : "status"),
+				{
+					conversation: convId.value,
+				}
+			);
 			if (my === token) apply(res?.state, my, res);
 		} catch {
 			finish(my);

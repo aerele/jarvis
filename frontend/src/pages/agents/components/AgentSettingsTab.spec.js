@@ -8,8 +8,21 @@ vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 import AgentSettingsTab from "./AgentSettingsTab.vue";
 
 const rows = (threshold = null) => [
-	{ key: "call_threshold", label: "Call above", type: "number", default: 50000, value: threshold },
-	{ key: "tone", label: "Tone", type: "choice", default: "Friendly", value: null, choices: ["Friendly", "Firm"] },
+	{
+		key: "call_threshold",
+		label: "Call above",
+		type: "number",
+		default: 50000,
+		value: threshold,
+	},
+	{
+		key: "tone",
+		label: "Tone",
+		type: "choice",
+		default: "Friendly",
+		value: null,
+		choices: ["Friendly", "Firm"],
+	},
 ];
 
 beforeEach(() => {

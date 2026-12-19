@@ -631,9 +631,7 @@ def _check_slots(snapshot: dict) -> None:
 	agent = snapshot.get("agent") or {}
 	slots = {s["slot"]: s for s in agent.get("teammates") or []}
 	if len(snapshot.get("questions") or []) + len(slots) > MAX_QUESTIONS:
-		frappe.throw(
-			_("Questions and teammate slots together can be at most {0}.").format(MAX_QUESTIONS)
-		)
+		frappe.throw(_("Questions and teammate slots together can be at most {0}.").format(MAX_QUESTIONS))
 	used = set()
 	for routine in snapshot.get("routines") or []:
 		for step in routine.get("steps") or []:
@@ -1093,7 +1091,9 @@ def rename(user: str, name: str, template_name: str):
 	found = findings(read_snapshot(name), doc.template_name, doc.summary)
 	if found:
 		frappe.throw(
-			_("Fix the name first ({0} to fix). First: {1}").format(len(found), escape_html(found[0]["message"]))
+			_("Fix the name first ({0} to fix). First: {1}").format(
+				len(found), escape_html(found[0]["message"])
+			)
 		)
 	doc.flags.from_template_store = True
 	with plain_conflicts():

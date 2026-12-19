@@ -14,7 +14,7 @@ from frappe.tests.utils import FrappeTestCase
 from jarvis.agents import contract, own_skills
 from jarvis.chat import agent_persona, user_agent_sync
 from jarvis.patches import v2_37_agent_own_skills as patch_mod
-from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
+from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, RUNTIME_WORD, UserAgentCase, _as
 
 SKILL = "Jarvis Custom Skill"
 CHILD = "Jarvis User Agent Skill"
@@ -87,7 +87,8 @@ class TestOwnSkillRules(UserAgentCase):
 		# tool search gave it the real name. The line names both and the file's relative path.
 		line = agent_persona.SKILLS_LINE
 		self.assertIn("`read`", line)
-		self.assertIn("`mcp__openclaw__read`", line)
+		self.assertIn(f"`{agent_persona.READER_TOOL_ID}`", line)
+		self.assertEqual(agent_persona.READER_TOOL_ID, f"mcp__{RUNTIME_WORD}__read")
 		self.assertIn("tool search", line)
 		self.assertIn("skills/<name>/SKILL.md", line)
 		self.assertLessEqual(len(line), 160)

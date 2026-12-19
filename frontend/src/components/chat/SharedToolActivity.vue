@@ -2,7 +2,10 @@
 	<StepsBox
 		:view="{
 			mode: 'folded',
-			head: { label: message.tool_name ? stepLabel(message.tool_name) : __('Tool activity'), expandable: true },
+			head: {
+				label: message.tool_name ? stepLabel(message.tool_name) : __('Tool activity'),
+				expandable: true,
+			},
 		}"
 		:open="open"
 		@toggle="toggle"
@@ -41,7 +44,11 @@ let generation = 0;
 // A finished computer_shell row reads as a terminal block; every other tool keeps Input / Result.
 const terminalRow = computed(() => {
 	if (!detail.value) return null;
-	const row = { ...props.message, tool_args: detail.value.tool_args, tool_result: detail.value.tool_result };
+	const row = {
+		...props.message,
+		tool_args: detail.value.tool_args,
+		tool_result: detail.value.tool_result,
+	};
 	return terminalFromRow(row) ? row : null;
 });
 const display = (v) => (typeof v === "string" ? v : JSON.stringify(v, null, 2));

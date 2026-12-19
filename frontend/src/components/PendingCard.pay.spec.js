@@ -5,7 +5,7 @@ const api = vi.hoisted(() => ({ confirmPay: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock(
 	"frappe-ui",
-	async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs,
+	async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs
 );
 
 import { pendingCardOf } from "@/lib/actionSummary";
@@ -36,7 +36,7 @@ describe("the Approve payment card", () => {
 		expect(w.find("[data-pay-host]").text()).toContain("www.amazon.in");
 		expect(w.find("[data-pay-button]").text()).toContain("Place your order");
 		expect(w.find("[data-pay-says]").text()).toBe(
-			"The agent says2 items from amazon.in, ₹2,499.00",
+			"The agent says2 items from amazon.in, ₹2,499.00"
 		);
 		expect(w.find("[data-pay-title]").text()).toBe("Page title: <b>Checkout</b>");
 		expect(w.find("[data-pay-warning]").exists()).toBe(false);
@@ -54,7 +54,7 @@ describe("the Approve payment card", () => {
 			},
 		});
 		expect(w.find("[data-pay-warning]").text()).toBe(
-			"This button does not look like a payment button.",
+			"This button does not look like a payment button."
 		);
 	});
 

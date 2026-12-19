@@ -221,7 +221,9 @@ def box_error(code, options=None) -> str:
 	``option_not_found``, cut to 300 characters."""
 	code = str(code or "")
 	if code == "option_not_found":
-		listed = ", ".join(str(o) for o in options) if isinstance(options, (list, tuple)) else str(options or "")
+		listed = (
+			", ".join(str(o) for o in options) if isinstance(options, (list, tuple)) else str(options or "")
+		)
 		return f"{OPTION_NOT_FOUND} Choices: {listed}"[:300] if listed else OPTION_NOT_FOUND
 	return {
 		"bad_point": BAD_POINT,
@@ -235,6 +237,8 @@ def box_error(code, options=None) -> str:
 		"bad_tab": BAD_TAB,
 		"not_a_select": NOT_A_SELECT,
 	}.get(code, INVALID)
+
+
 _ACTS = ("click", "type", "press", "upload")
 # The moves the box added (the box answers ``bad_action`` when its image is older).
 _MOVES = ("click", "type", "press", "hover", "scroll", "select", "wait", "switch_tab", "close_tab")
@@ -468,7 +472,7 @@ def live_key(agent: str, person: str) -> str:
 CONV_FIELDS = ["name", "owner", "agent_initiated", "file_box", "skip_confirmation", "user_agent"]
 ROUTINE_OFF = (
 	"The computer is switched off for scheduled runs. The agent's owner can switch on "
-	"\"Use the computer in routines\" in its settings."
+	'"Use the computer in routines" in its settings.'
 )
 
 
@@ -1432,7 +1436,9 @@ def _checked_steps(steps) -> tuple[list[dict], list[str]]:
 	for step in steps:
 		kind = step.get("action") if isinstance(step, dict) else None
 		if kind == "click" and ("x" in step or "y" in step):
-			raise InvalidArgumentError("A click at x and y cannot be one of the steps. Click a ref, or click on its own.")
+			raise InvalidArgumentError(
+				"A click at x and y cannot be one of the steps. Click a ref, or click on its own."
+			)
 		if kind in ("login", "upload", "pay", "steps", "batch"):
 			raise InvalidArgumentError(f"{kind} cannot be one of the steps. Use {kind} on its own.")
 		if kind not in _STEP_KEYS:
@@ -1663,13 +1669,13 @@ PAY_BUTTON_REFUSED = (
 	"This looks like a final payment button. Use computer_act action pay so the person approves it."
 )
 PAY_WAITING = "A payment is waiting for the person's approval."
-PAY_PAGE_CHANGED = (
-	"The page changed since the person was asked. I did not click. Look at the page and use the pay action again."
-)
+PAY_PAGE_CHANGED = "The page changed since the person was asked. I did not click. Look at the page and use the pay action again."
 PAY_NOT_ON_PAGE = "That button is not on the page. Use computer_look, then the pay action again."
 PAY_NOT_SECURE = "This page does not use https, so I will not pay on it."
 PAY_NOT_PAYMENT = "This button does not look like a payment button."
-PAY_DONE = "The person approved and I clicked the pay button. Look at the page to see whether it went through."
+PAY_DONE = (
+	"The person approved and I clicked the pay button. Look at the page to see whether it went through."
+)
 # An attempt's audit row: ``detail`` = "attempt <login> open" while it runs, "attempt <login>"
 # after a success, "attempt <login> <code>" after a failure; ``modified`` = when it ended.
 ATTEMPT = "attempt"
@@ -2341,7 +2347,9 @@ def _sealed(
 	return person, row, conv
 
 
-def login_saved(host, agent, conversation, seal, sealed: dict, username_ref=None, password_ref=None, submit=None) -> dict:
+def login_saved(
+	host, agent, conversation, seal, sealed: dict, username_ref=None, password_ref=None, submit=None
+) -> dict:
 	"""The confirmed sign-in request: the person saved a login in the popup ("Save and sign
 	in"). That answer is the person's yes for this one sign-in, so the login they just saved
 	(named by ``save_site_login`` in this request's flag, never by the model) is typed on the
@@ -2459,7 +2467,9 @@ def _looks_like_pay(name: str) -> bool:
 
 def _snapshot(row) -> dict:
 	"""The page outline as the pool reports it now (no audit row, no touch)."""
-	data = pool_call(row, "POST", f"/v1/computer/{row.lease}/browser", {"action": "snapshot"}, timeout=ACTION_TIMEOUT_S)
+	data = pool_call(
+		row, "POST", f"/v1/computer/{row.lease}/browser", {"action": "snapshot"}, timeout=ACTION_TIMEOUT_S
+	)
 	return data if isinstance(data, dict) else {}
 
 
@@ -2472,7 +2482,7 @@ def _ref_lines(text, ref: str) -> list[str]:
 	for line in str(text or "").splitlines():
 		head = mark.match(line)
 		if head:
-			found.append(line[head.end():])
+			found.append(line[head.end() :])
 	return found
 
 
@@ -2528,8 +2538,18 @@ PAY_KEY_REFUSED = (
 )
 _SAFE_MODIFIERS = {"ctrl", "shift"}
 _SAFE_CHORD_KEYS = {
-	"tab", "a", "home", "end", "arrowleft", "arrowright", "arrowup", "arrowdown",
-	"pageup", "pagedown", "backspace", "delete",
+	"tab",
+	"a",
+	"home",
+	"end",
+	"arrowleft",
+	"arrowright",
+	"arrowup",
+	"arrowdown",
+	"pageup",
+	"pagedown",
+	"backspace",
+	"delete",
 }
 _SUBMIT_KEYS = {"enter", "return", "numpadenter", "space", "", "spacebar", "kpenter"}
 
@@ -2605,7 +2625,9 @@ def _pay_waiting_in_chat(ctx) -> bool:
 		):
 			continue
 		try:
-			card = (json.loads(r.preview) if isinstance(r.preview, str) else r.preview or {}).get("card") or {}
+			card = (json.loads(r.preview) if isinstance(r.preview, str) else r.preview or {}).get(
+				"card"
+			) or {}
 		except (TypeError, ValueError):
 			continue
 		if card.get("kind") in PAY_CARD_KINDS and card.get("agent") == ctx.agent:
@@ -2730,7 +2752,9 @@ def pay_card(args: dict) -> dict:
 	return card
 
 
-def pay_confirmed(ref, amount, what, host, agent, conversation, seal, sealed: dict, page_url=None, target=None) -> dict:
+def pay_confirmed(
+	ref, amount, what, host, agent, conversation, seal, sealed: dict, page_url=None, target=None
+) -> dict:
 	"""The person pressed Pay on their own card (``confirm_pay``): click the sealed ref ONCE,
 	through the same box call a normal click uses. The seal is checked against the person who
 	answered; the card at most ``PAY_CARD_TTL_S`` old, the same box (same lease), the page
@@ -2766,11 +2790,7 @@ def pay_confirmed(ref, amount, what, host, agent, conversation, seal, sealed: di
 	except (ComputerError, InvalidArgumentError) as exc:
 		return {"done": False, "message": str(exc)}
 	found = _ref_identity(outline.get("text"), ref)
-	if (
-		_path_key(outline.get("url"), host) != page_url
-		or not found
-		or f"{found[0]}|{found[1]}" != target
-	):
+	if _path_key(outline.get("url"), host) != page_url or not found or f"{found[0]}|{found[1]}" != target:
 		return {"done": False, "message": PAY_PAGE_CHANGED}
 	data, failed = _act("act", "browser", {"action": "click", "ref": ref}, f"pay {ref}", ctx=ctx)
 	if failed:

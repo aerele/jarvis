@@ -4,7 +4,9 @@
 			<table class="w-full text-left text-base">
 				<thead>
 					<tr class="border-b text-xs text-ink-gray-5">
-						<th v-for="c in COLUMNS" :key="c" class="py-1.5 pr-3 font-normal">{{ c }}</th>
+						<th v-for="c in COLUMNS" :key="c" class="py-1.5 pr-3 font-normal">
+							{{ c }}
+						</th>
 					</tr>
 				</thead>
 				<tbody class="divide-y">

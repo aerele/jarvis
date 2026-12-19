@@ -17,7 +17,12 @@
 		>
 			<div class="px-1 text-sm font-medium text-ink-gray-7">{{ g.label }}</div>
 			<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
-				<div v-for="r in g.rows" :key="r.name" class="flex flex-col gap-0.5 px-4 py-2" data-change-row>
+				<div
+					v-for="r in g.rows"
+					:key="r.name"
+					class="flex flex-col gap-0.5 px-4 py-2"
+					data-change-row
+				>
 					<div class="truncate text-p-base text-ink-gray-9" data-change-text>
 						{{ changeText(r) }}
 						<a
@@ -30,7 +35,10 @@
 							>{{ r.record.title || r.record.name }}</a
 						>
 					</div>
-					<div class="flex min-w-0 items-center gap-1.5 text-p-sm text-ink-gray-5" data-change-meta>
+					<div
+						class="flex min-w-0 items-center gap-1.5 text-p-sm text-ink-gray-5"
+						data-change-meta
+					>
 						<span
 							class="size-[7px] shrink-0 rounded-full"
 							:class="(OUTCOME[r.outcome] || OUTCOME.applied).dot"
@@ -39,11 +47,14 @@
 						/>
 						<span class="min-w-0 truncate">
 							<span
-								:class="r.outcome === 'failed' ? 'text-ink-red-4' : 'text-ink-gray-7'"
+								:class="
+									r.outcome === 'failed' ? 'text-ink-red-4' : 'text-ink-gray-7'
+								"
 								data-result
 								>{{ (OUTCOME[r.outcome] || {}).label || r.outcome }}</span
 							>
-							· {{ timeOf(r) }} · {{ who(r) }}<template v-if="r.routine_title"> · {{ r.routine_title }}</template>
+							· {{ timeOf(r) }} · {{ who(r)
+							}}<template v-if="r.routine_title"> · {{ r.routine_title }}</template>
 						</span>
 					</div>
 				</div>
@@ -132,7 +143,7 @@ async function load(reset) {
 onMounted(() => load(true));
 watch(
 	() => props.agent,
-	() => load(true),
+	() => load(true)
 );
 </script>
 

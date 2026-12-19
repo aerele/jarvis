@@ -68,13 +68,30 @@ class _Unshowable(Exception):
 # ``"num"`` (an int, or digits in a string); a value of another type makes the card generic.
 _SHOWN = {
 	"push_files": {"owner": str, "repo": str, "branch": str, "message": str, "files": list},
-	"create_or_update_file": {"owner": str, "repo": str, "path": str, "content": str, "message": str, "branch": str},
+	"create_or_update_file": {
+		"owner": str,
+		"repo": str,
+		"path": str,
+		"content": str,
+		"message": str,
+		"branch": str,
+	},
 	"delete_file": {"owner": str, "repo": str, "path": str, "message": str, "branch": str},
 	"create_pull_request": {
-		"owner": str, "repo": str, "title": str, "body": str, "head": str, "base": str, "draft": bool,
+		"owner": str,
+		"repo": str,
+		"title": str,
+		"body": str,
+		"head": str,
+		"base": str,
+		"draft": bool,
 	},
 	"merge_pull_request": {
-		"owner": str, "repo": str, "merge_method": str, "commit_title": str, "commit_message": str,
+		"owner": str,
+		"repo": str,
+		"merge_method": str,
+		"commit_title": str,
+		"commit_message": str,
 	},
 	"issue_write": {"owner": str, "repo": str, "method": str, "title": str, "body": str, "state": str},
 	"create_branch": {"owner": str, "repo": str, "branch": str, "from_branch": str},
@@ -361,7 +378,9 @@ def _checks(runs, status) -> dict:
 					"conclusion": _free(run.get("conclusion"), 30) or None,
 				}
 			)
-	failed = sum(1 for r in shown if r["conclusion"] in ("failure", "timed_out", "cancelled", "action_required"))
+	failed = sum(
+		1 for r in shown if r["conclusion"] in ("failure", "timed_out", "cancelled", "action_required")
+	)
 	pending = sum(1 for r in shown if r["status"] != "completed")
 	out = {
 		"available": True,
@@ -424,7 +443,6 @@ def _file_write(connector, action, inner, owner, repo, branch, full) -> dict:
 	delete_file."""
 	items = _file_items(action, inner)
 	count = len(items)
-	where = f" in {full}" if full else ""
 	on = f" on branch {branch}" if branch else ""
 	if action == "delete_file":
 		name = items[0]["path"] if items else "a file"
@@ -483,7 +501,9 @@ def _files_with_diffs(connector, action, items, owner, repo, branch) -> list[dic
 			base = ("unavailable", TOO_LARGE, None)
 		else:
 			base = _read_base(connector, owner, repo, branch, item["path"], deadline)
-		entry = _file_entry(item["path"], new, new_size, base, action == "delete_file", lines_left, chars_left)
+		entry = _file_entry(
+			item["path"], new, new_size, base, action == "delete_file", lines_left, chars_left
+		)
 		lines_left -= len(entry["diff"].splitlines()) if entry["diff"] else 0
 		chars_left -= len(entry["diff"] or "")
 		files.append(entry)
@@ -570,7 +590,9 @@ def _file_entry(path, new, new_size, base, deleting, lines_left, chars_left) -> 
 	if lines_left <= 0 or chars_left <= 0:
 		entry["diff_reason"] = CARD_LIMIT
 		return entry
-	entry.update(_diff(path, old, new_text, state == "missing", deleting, min(MAX_DIFF_LINES, lines_left), chars_left))
+	entry.update(
+		_diff(path, old, new_text, state == "missing", deleting, min(MAX_DIFF_LINES, lines_left), chars_left)
+	)
 	return entry
 
 

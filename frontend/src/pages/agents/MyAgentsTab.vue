@@ -245,7 +245,8 @@ async function onCreated(name, made = {}) {
 	if (made.added) {
 		// Work added to an agent she has: say what is left, and never ask for its chat here (the
 		// agent may need its practice first, and the server would refuse). Its page holds the practice.
-		if (made.routines) toast.success(addedLine(made.agent_name || "Your agent", made.routines));
+		if (made.routines)
+			toast.success(addedLine(made.agent_name || "Your agent", made.routines));
 		return router.push({ name: "AgentsList", query: { agent: name } });
 	}
 	try {

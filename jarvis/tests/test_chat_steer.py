@@ -82,7 +82,9 @@ class TestSteerMessage(_SteerCase):
 		self.assertTrue(args[2].startswith("steer-"))
 		self.sess.relay_turn_events.assert_not_called()
 		self.assertEqual(frappe.db.count(TURN, {"conversation": self.conv}), 0)
-		row = frappe.db.get_value(MSG, out["message"]["name"], ["role", "content", "steered", "seq"], as_dict=1)
+		row = frappe.db.get_value(
+			MSG, out["message"]["name"], ["role", "content", "steered", "seq"], as_dict=1
+		)
 		self.assertEqual((row.role, row.content, row.steered), ("user", "also say DONE", 1))
 		self.assertEqual(self.count(role="assistant"), 1, "no second placeholder")
 
@@ -140,7 +142,6 @@ class TestSteerMessage(_SteerCase):
 			frappe.set_user(TEST_USER)
 		self.sess.chat_send.assert_not_called()
 		self.assertEqual(self.count(role="user"), 1)
-
 
 	def test_armed_macro_conversation_is_refused(self):
 		# Break caught: a steer injecting a message into an armed (skip_confirmation) macro run log.

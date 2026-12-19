@@ -78,7 +78,9 @@
 					role="menuitem"
 					class="jv-plus-item"
 					:disabled="attachDisabled"
-					:title="attachDisabled ? 'Files cannot be added while a reply is running' : null"
+					:title="
+						attachDisabled ? 'Files cannot be added while a reply is running' : null
+					"
 					@mouseenter="hoverMain"
 					@click="choose('attach')"
 				>

@@ -44,42 +44,73 @@ const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 // action -> [past, present]; each gets the call's args and returns the phrase.
 const GITHUB = {
-	create_pull_request: [(a) => `Opened a pull request${inRepo(a)}`, (a) => `Open a pull request${inRepo(a)}`],
+	create_pull_request: [
+		(a) => `Opened a pull request${inRepo(a)}`,
+		(a) => `Open a pull request${inRepo(a)}`,
+	],
 	create_issue: [(a) => `Opened an issue${inRepo(a)}`, (a) => `Open an issue${inRepo(a)}`],
 	issue_write: [(a) => `Opened an issue${inRepo(a)}`, (a) => `Open an issue${inRepo(a)}`],
 	add_issue_comment: [
-		(a) => (num(a, "issue_number") ? `Commented on #${num(a, "issue_number")}${inRepo(a)}` : `Commented on an issue${inRepo(a)}`),
-		(a) => (num(a, "issue_number") ? `Comment on #${num(a, "issue_number")}${inRepo(a)}` : `Comment on an issue${inRepo(a)}`),
+		(a) =>
+			num(a, "issue_number")
+				? `Commented on #${num(a, "issue_number")}${inRepo(a)}`
+				: `Commented on an issue${inRepo(a)}`,
+		(a) =>
+			num(a, "issue_number")
+				? `Comment on #${num(a, "issue_number")}${inRepo(a)}`
+				: `Comment on an issue${inRepo(a)}`,
 	],
 	create_or_update_file: [
 		(a) => (text(a.path) ? `Changed ${text(a.path)}` : `Changed a file${inRepo(a)}`),
 		(a) => (text(a.path) ? `Change ${text(a.path)}${inRepo(a)}` : `Change a file${inRepo(a)}`),
 	],
-	push_files: [
-		(a) => pushPhrase("Pushed", a),
-		(a) => pushPhrase("Push", a),
-	],
+	push_files: [(a) => pushPhrase("Pushed", a), (a) => pushPhrase("Push", a)],
 	create_branch: [
-		(a) => (text(a.branch) ? `Created branch ${text(a.branch)}` : `Created a branch${inRepo(a)}`),
-		(a) => (text(a.branch) ? `Create branch ${text(a.branch)}${inRepo(a)}` : `Create a branch${inRepo(a)}`),
+		(a) =>
+			text(a.branch) ? `Created branch ${text(a.branch)}` : `Created a branch${inRepo(a)}`,
+		(a) =>
+			text(a.branch)
+				? `Create branch ${text(a.branch)}${inRepo(a)}`
+				: `Create a branch${inRepo(a)}`,
 	],
 	merge_pull_request: [
-		(a) => (num(a, "pullNumber", "pull_number") ? `Merged #${num(a, "pullNumber", "pull_number")}${inRepo(a)}` : `Merged a pull request${inRepo(a)}`),
-		(a) => (num(a, "pullNumber", "pull_number") ? `Merge #${num(a, "pullNumber", "pull_number")}${inRepo(a)}` : `Merge a pull request${inRepo(a)}`),
+		(a) =>
+			num(a, "pullNumber", "pull_number")
+				? `Merged #${num(a, "pullNumber", "pull_number")}${inRepo(a)}`
+				: `Merged a pull request${inRepo(a)}`,
+		(a) =>
+			num(a, "pullNumber", "pull_number")
+				? `Merge #${num(a, "pullNumber", "pull_number")}${inRepo(a)}`
+				: `Merge a pull request${inRepo(a)}`,
 	],
 	get_file_contents: [
 		(a) => (text(a.path) ? `Read ${text(a.path)}` : `Read a file${inRepo(a)}`),
 		(a) => (text(a.path) ? `Read ${text(a.path)}` : `Read a file${inRepo(a)}`),
 	],
 	search_code: [() => "Searched code", () => "Search code"],
-	list_pull_requests: [(a) => `Listed pull requests${inRepo(a)}`, (a) => `List pull requests${inRepo(a)}`],
+	list_pull_requests: [
+		(a) => `Listed pull requests${inRepo(a)}`,
+		(a) => `List pull requests${inRepo(a)}`,
+	],
 	pull_request_read: [
-		(a) => (num(a, "pullNumber", "pull_number") ? `Read pull request #${num(a, "pullNumber", "pull_number")}` : `Read a pull request${inRepo(a)}`),
-		(a) => (num(a, "pullNumber", "pull_number") ? `Read pull request #${num(a, "pullNumber", "pull_number")}` : `Read a pull request${inRepo(a)}`),
+		(a) =>
+			num(a, "pullNumber", "pull_number")
+				? `Read pull request #${num(a, "pullNumber", "pull_number")}`
+				: `Read a pull request${inRepo(a)}`,
+		(a) =>
+			num(a, "pullNumber", "pull_number")
+				? `Read pull request #${num(a, "pullNumber", "pull_number")}`
+				: `Read a pull request${inRepo(a)}`,
 	],
 	issue_read: [
-		(a) => (num(a, "issue_number") ? `Read issue #${num(a, "issue_number")}` : `Read an issue${inRepo(a)}`),
-		(a) => (num(a, "issue_number") ? `Read issue #${num(a, "issue_number")}` : `Read an issue${inRepo(a)}`),
+		(a) =>
+			num(a, "issue_number")
+				? `Read issue #${num(a, "issue_number")}`
+				: `Read an issue${inRepo(a)}`,
+		(a) =>
+			num(a, "issue_number")
+				? `Read issue #${num(a, "issue_number")}`
+				: `Read an issue${inRepo(a)}`,
 	],
 	list_issues: [(a) => `Listed issues${inRepo(a)}`, (a) => `List issues${inRepo(a)}`],
 	search_issues: [() => "Searched issues", () => "Search issues"],

@@ -43,7 +43,9 @@
 
 				<p v-if="agentWait" data-agent-wait class="mt-3 text-sm text-ink-gray-6">
 					{{ agentWait.note }}.
-					<a v-if="agentWait.chat" :href="agentWait.chat" class="underline">Open its chat</a>
+					<a v-if="agentWait.chat" :href="agentWait.chat" class="underline"
+						>Open its chat</a
+					>
 				</p>
 
 				<div v-if="gate" data-gate class="mt-4 rounded-lg border p-3">
@@ -287,7 +289,8 @@ const waiting = computed(() => {
 const agentWait = computed(() => (props.run && props.run.agent_wait) || null);
 const canStop = computed(
 	() =>
-		props.run && ["queued", "running", "waiting_approval", "waiting_agent"].includes(props.run.status)
+		props.run &&
+		["queued", "running", "waiting_approval", "waiting_agent"].includes(props.run.status)
 );
 
 const hasActions = computed(

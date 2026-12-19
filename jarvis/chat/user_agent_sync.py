@@ -413,7 +413,11 @@ def build_payload(
 			"computer",
 			"computer_sites_mode",
 			# the persona's routine line reads it; absent on a bench that has not migrated yet
-			*(["computer_in_routines"] if frappe.db.has_column("Jarvis User Agent", "computer_in_routines") else []),
+			*(
+				["computer_in_routines"]
+				if frappe.db.has_column("Jarvis User Agent", "computer_in_routines")
+				else []
+			),
 			*_web_field(),
 			# Teamwork: the Teammates setting decides whether the agent gets ask_agent
 			*user_agents.team_fields(),
@@ -1171,9 +1175,7 @@ def _record_success(
 	# circle (F-A4).
 	rows = (
 		frappe.qb.from_(table)
-		.select(
-			table.name, table.agent_id, table.modified, table.sync_status, table.synced_at, table.owner
-		)
+		.select(table.name, table.agent_id, table.modified, table.sync_status, table.synced_at, table.owner)
 		.orderby(table.name)
 		.for_update()
 		.run(as_dict=True)

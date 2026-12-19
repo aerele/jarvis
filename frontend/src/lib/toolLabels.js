@@ -122,8 +122,9 @@ function browseHost(args) {
 	if (typeof args.host === "string" && args.host.trim()) return args.host.trim();
 	if (typeof args.url !== "string" || !args.url.trim()) return "";
 	try {
-		return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(args.url) ? args.url : `https://${args.url}`)
-			.hostname;
+		return new URL(
+			/^[a-z][a-z0-9+.-]*:\/\//i.test(args.url) ? args.url : `https://${args.url}`
+		).hostname;
 	} catch (e) {
 		return "";
 	}
@@ -246,8 +247,8 @@ function titleDetail(tool, title) {
 	const rest = text.startsWith(raw)
 		? text.slice(raw.length)
 		: text.startsWith(base)
-			? text.slice(base.length)
-			: "";
+		? text.slice(base.length)
+		: "";
 	return slotText(rest);
 }
 

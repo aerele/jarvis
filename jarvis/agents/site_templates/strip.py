@@ -70,7 +70,9 @@ class Rule:
 
 
 EMAIL_LEFT_OUT = "Email is left out. Switch it on in the agent's settings."
-TEAMMATES_AS_SLOTS = "Teammates travel as roles ({count}), never as agents. Whoever uses the template picks who fills each."
+TEAMMATES_AS_SLOTS = (
+	"Teammates travel as roles ({count}), never as agents. Whoever uses the template picks who fills each."
+)
 STEPS_AGENT_LEFT_OUT = "A step names an agent that cannot be carried. It is left empty."
 SLOT_SELF = "self"
 SLOT_PREFIX = "slot:"
@@ -81,7 +83,9 @@ SLOT_REF_RE = re.compile(r"^slot:([a-z][a-z0-9_]{0,29})$")
 # The steps whose ``agent`` setting names one of the person's agents (a row name on a site).
 AGENT_STEPS = ("agent.task", "agent.ask")
 MAX_STACKS = 6
-PRIVATE_STACKS_LEFT_OUT = "{count} private stack(s) left out: only stacks everyone can use travel with a template."
+PRIVATE_STACKS_LEFT_OUT = (
+	"{count} private stack(s) left out: only stacks everyone can use travel with a template."
+)
 
 # --------------------------------------------------------------------------- #
 # the strip table (design 3c), one tuple per row
@@ -153,8 +157,12 @@ AGENT_RULES = (
 		("computer", "computer_sites"),
 	),
 	Rule(("sync_status", "sync_error", "sync_error_message", "synced_at"), STRIP),
-	Rule(("work_parts", "needs_practice", "practice_json"), STRIP),  # the maker's own work parts and practice; a made agent practises again
-	Rule(("suggested_routines", "routine_suggestion_state"), STRIP),  # the maker's own routine ideas; a made agent gets its own
+	Rule(
+		("work_parts", "needs_practice", "practice_json"), STRIP
+	),  # the maker's own work parts and practice; a made agent practises again
+	Rule(
+		("suggested_routines", "routine_suggestion_state"), STRIP
+	),  # the maker's own routine ideas; a made agent gets its own
 	Rule(
 		(
 			"schedule_enabled",
@@ -1000,7 +1008,11 @@ def _stacks(doc, out: Built) -> list[dict]:
 	found, private = [], 0
 	for pin in doc.get("stack_pins") or []:
 		stack_id, version = pin.get("stack_id"), pin.get("version")
-		if pin.get("enabled") in (0, "0", False) or not model.split_id(stack_id) or not semver.is_version(version):
+		if (
+			pin.get("enabled") in (0, "0", False)
+			or not model.split_id(stack_id)
+			or not semver.is_version(version)
+		):
 			continue
 		if stack_id in [p["id"] for p in found]:
 			continue
@@ -1025,9 +1037,17 @@ def _readable_by_all(stack_id: str) -> bool:
 	# system context: the stack row and its access list are read for their sharing only; nothing of
 	# the stack but this yes or no leaves here.
 	row = frappe.db.get_value(
-		stack_sharing.STACK, {"stack_id": stack_id}, ["name", "visibility", "status", "latest_version"], as_dict=True
+		stack_sharing.STACK,
+		{"stack_id": stack_id},
+		["name", "visibility", "status", "latest_version"],
+		as_dict=True,
 	)
-	if not row or row.status != stack_sharing.PUBLISHED or not row.latest_version or row.visibility != stack_sharing.SHARED:
+	if (
+		not row
+		or row.status != stack_sharing.PUBLISHED
+		or not row.latest_version
+		or row.visibility != stack_sharing.SHARED
+	):
 		return False
 	principals = frappe.get_all(
 		stack_sharing.ACCESS,

@@ -237,7 +237,7 @@ test("turnErrorInfo is total: null, undefined, a number and an object never thro
 test("an unrecognized explicit code falls back to the generic headline", () => {
 	const info = turnErrorInfo("does not matter", "some-future-code-v2");
 	assert.equal(info.code, "some-future-code-v2");
-	assert.equal(info.headline, "Jarvis hit an unexpected error");
+	assert.equal(info.headline, "Something went wrong");
 	assert.match(info.hint, /support/);
 });
 
@@ -258,7 +258,7 @@ for (const { error, code } of cases) {
 
 test("permission failure has an actionable remedy, no immediate retry or provider link", () => {
 	const info = turnErrorInfo(cases[0].error, "gateway", { provider: "openai" });
-	assert.match(info.hint, /administrator/);
+	assert.match(info.hint, /admin/);
 	assert.equal(info.retryable, false);
 	assert.equal(info.statusUrl, "");
 });
@@ -317,7 +317,7 @@ test("unknown errors do not invent a transient cause or trust an external URL", 
 
 test("prototype property names are not valid error codes", () => {
 	for (const code of ["__proto__", "constructor", "toString"]) {
-		assert.equal(turnErrorInfo("failure", code).headline, "Jarvis hit an unexpected error");
+		assert.equal(turnErrorInfo("failure", code).headline, "Something went wrong");
 	}
 });
 
@@ -365,12 +365,12 @@ test("every catalog provider has an explicit status-link expectation", () => {
 
 test("provider status links preserve timeout and connection guidance", () => {
 	const timeout = turnErrorInfo("deadline exceeded", "", { provider: "anthropic" });
-	assert.equal(timeout.headline, "Claude did not respond in time");
-	assert.match(timeout.hint, /smaller parts/);
+	assert.equal(timeout.headline, "Claude took too long");
+	assert.match(timeout.hint, /Try again/);
 	assert.equal(timeout.statusUrl, "https://status.claude.com/");
 	const connection = turnErrorInfo("ECONNRESET", "", { provider: "openai" });
-	assert.equal(connection.headline, "Jarvis could not connect to OpenAI / ChatGPT");
-	assert.match(connection.hint, /administrator/);
+	assert.equal(connection.headline, "Jarvis can't connect to OpenAI / ChatGPT");
+	assert.match(connection.hint, /admin/);
 	assert.doesNotMatch(`${timeout.hint} ${connection.hint}`, /is down|outage|our side|hiccup/i);
 });
 
@@ -504,12 +504,12 @@ test("an empty reply on a model with an expired sign-in reads as that sign-in", 
 
 test("a known provider rewrites the availability copy but keeps the rule's retry", () => {
 	const info = turnErrorInfo("OpenAI 503 Service Unavailable");
-	assert.equal(info.headline, "OpenAI / ChatGPT could not complete this request");
+	assert.equal(info.headline, "OpenAI / ChatGPT couldn't answer");
 	assert.doesNotMatch(info.hint, /below/);
 	assert.equal(info.retryable, true);
 	assert.equal(
 		turnErrorInfo("503 Service Unavailable").headline,
-		"The service could not complete this request"
+		"The AI service couldn't answer"
 	);
 });
 

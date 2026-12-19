@@ -15,10 +15,10 @@ from unittest.mock import patch
 import frappe
 
 from jarvis.agents import agent_settings, routine_store, runner, step_registry
-from jarvis.agents.steps import agent_task
 from jarvis.agents.site_templates import api, carry, sharing, shipped, store, strip
 from jarvis.agents.stacks import aerele, pins
 from jarvis.agents.stacks import store as stack_store
+from jarvis.agents.steps import agent_task
 from jarvis.chat.actions_api import confirm_tool
 from jarvis.tests import test_agents_shipped_templates as shipped_base
 from jarvis.tests import test_agents_templates_store as base
@@ -68,7 +68,9 @@ class CarryCase(TemplateSaveCase):
 				{"doctype": "Note", "fields": ["name"], "filters": {"title": ["like", "{{settings.word}}%"]}},
 				"n",
 			),
-			_step(2, "agent.ask", {"agent": self.helper.name, "question": ASK_TEXT, "input_from": "n"}, "pick"),
+			_step(
+				2, "agent.ask", {"agent": self.helper.name, "question": ASK_TEXT, "input_from": "n"}, "pick"
+			),
 			_step(
 				3,
 				"agent.task",
@@ -77,7 +79,9 @@ class CarryCase(TemplateSaveCase):
 			),
 			dict(NOTIFY_STEP, step_no=4),
 		]
-		name = routine_store.save_routine({"agent": self.agent.name, "title": "Notes review", "steps": rows}, owner=OWNER)
+		name = routine_store.save_routine(
+			{"agent": self.agent.name, "title": "Notes review", "steps": rows}, owner=OWNER
+		)
 		self.finish_run(name)
 		return name
 
@@ -103,7 +107,9 @@ class CarryCase(TemplateSaveCase):
 	def saved_template(self):
 		row = self.save_now(questions=[])
 		with _as(OWNER):
-			store.set_access(OWNER, row.name, sharing.SHARED, [{"principal_type": "User", "principal": OTHER}])
+			store.set_access(
+				OWNER, row.name, sharing.SHARED, [{"principal_type": "User", "principal": OTHER}]
+			)
 		return row
 
 	def slot_key(self, row) -> str:
@@ -124,12 +130,16 @@ class CarryCase(TemplateSaveCase):
 	def made(self, name: str = "Made notes"):
 		agent = frappe.db.get_value(DOCTYPE, {"owner": OTHER, "agent_name": name}, "*", as_dict=True)
 		routines = frappe.get_all(  # test read
-			ROUTINE, filters={"agent": agent.name}, fields=["name", "enabled", "needs_fix", "ask_first", "apps_by_itself"]
+			ROUTINE,
+			filters={"agent": agent.name},
+			fields=["name", "enabled", "needs_fix", "ask_first", "apps_by_itself"],
 		)
 		return agent, routines
 
 	def step_params(self, routine: str, step_no: int) -> dict:
-		raw = frappe.db.get_value("Jarvis Routine Step", {"parent": routine, "step_no": step_no}, "params_json")
+		raw = frappe.db.get_value(
+			"Jarvis Routine Step", {"parent": routine, "step_no": step_no}, "params_json"
+		)
 		return json.loads(raw)
 
 
@@ -142,9 +152,7 @@ class TestSaveCarries(CarryCase):
 		snapshot = json.loads(row.snapshot_json)
 		agent = snapshot["agent"]
 		self.assertEqual(agent["stacks"], [{"id": stack.stack_id, "version": "1.0.0"}])
-		self.assertEqual(
-			agent["teammates"], [{"slot": "notes_helper", "role": "Notes helper", "team": True}]
-		)
+		self.assertEqual(agent["teammates"], [{"slot": "notes_helper", "role": "Notes helper", "team": True}])
 		self.assertEqual(agent["can_be_asked"], 1)
 		steps = {s["step"]: s["params"] for s in snapshot["routines"][0]["steps"]}
 		self.assertEqual(steps["agent.ask"]["agent"], "slot:notes_helper")
@@ -154,7 +162,13 @@ class TestSaveCarries(CarryCase):
 		text = json.dumps(snapshot)
 		self.assertNotIn("value", setting, "the owner's own answer never travels")
 		self.assertNotIn("secretword", text)
-		for private in (self.agent.name, self.helper.name, self.agent.agent_id, self.helper.agent_id, stack.name):
+		for private in (
+			self.agent.name,
+			self.helper.name,
+			self.agent.agent_id,
+			self.helper.agent_id,
+			stack.name,
+		):
 			if private != stack.stack_id:
 				self.assertNotIn(private, text)
 
@@ -181,9 +195,7 @@ class TestSaveCarries(CarryCase):
 class TestInstall(CarryCase):
 	def test_round_trip_installs_a_working_agent_for_another_person(self):
 		# Catches: any carried part (stack, teammate, setting, agent steps) missing after the make.
-		stack = self.stack(
-			settings=[{"key": "tone", "label": "Tone", "type": "text", "default": "polite"}]
-		)
+		stack = self.stack(settings=[{"key": "tone", "label": "Tone", "type": "text", "default": "polite"}])
 		self.pin(stack)
 		row = self.saved_template()
 		mine = self.make_agent(OTHER, agent_name="Other reader", enabled=1)
@@ -285,13 +297,17 @@ class TestStacks(CarryCase):
 		stack = self.stack()
 		self.pin(stack)
 		row = self.saved_template()
-		self.assertEqual(json.loads(row.snapshot_json)["agent"]["stacks"], [{"id": stack.stack_id, "version": "1.0.0"}])
+		self.assertEqual(
+			json.loads(row.snapshot_json)["agent"]["stacks"], [{"id": stack.stack_id, "version": "1.0.0"}]
+		)
 
 	def test_a_version_that_is_gone_takes_the_newest_compatible_one(self):
 		# Catches: a carried version that no longer exists failing, or an incompatible one being pinned.
 		stack = self.stack()
 		with _as(OWNER):
-			stack_store.save(OWNER, {"description": "Polite wording for reminders. Use when one is drafted."}, stack.name)
+			stack_store.save(
+				OWNER, {"description": "Polite wording for reminders. Use when one is drafted."}, stack.name
+			)
 			stack_store.publish(OWNER, stack.name, "minor")  # 1.1.0
 		for carried, expected in (("1.0.5", "1.1.0"), ("0.9.0", None), ("1.0.0", "1.0.0")):
 			plan, left = carry.stack_plan(OTHER, [{"id": stack.stack_id, "version": carried}], False)
@@ -418,7 +434,8 @@ class TestAereleStackCarry(CarryCase):
 		self.pin(frappe._dict(name="aerele.receivables"))
 		row = self.saved_template()
 		self.assertEqual(
-			json.loads(row.snapshot_json)["agent"]["stacks"], [{"id": "aerele.receivables", "version": "1.0.0"}]
+			json.loads(row.snapshot_json)["agent"]["stacks"],
+			[{"id": "aerele.receivables", "version": "1.0.0"}],
 		)
 		self.make_as_other(row)
 		agent, _routines = self.made()
@@ -430,7 +447,6 @@ class TestAereleStackCarry(CarryCase):
 		self.assertTrue(slugs)
 		self.assertTrue(all(x.startswith("stk-aerelereceivables-") for x in slugs), slugs)
 		self.assertIn("remind_above", {x["key"] for x in agent_settings.declared(agent.name)})
-
 
 	def test_an_aerele_pin_installs_at_the_newest_version_whatever_the_template_carries(self):
 		# Catches: a template saved at an old Aerele version pinning that old version (a major
@@ -487,7 +503,10 @@ class TestOpenAgentChecks(CarryCase):
 	def test_only_the_missing_agent_is_let_through(self):
 		# Catches: the open-agent flag skipping any other check (the question, or whose agent it is).
 		stranger = self.make_agent(OWNER, agent_name="Someone else's", enabled=1)
-		no_question = [_step(1, "agent.ask", {"agent": "", "question": ""}, "q"), dict(NOTIFY_STEP, step_no=2)]
+		no_question = [
+			_step(1, "agent.ask", {"agent": "", "question": ""}, "q"),
+			dict(NOTIFY_STEP, step_no=2),
+		]
 		with self.assertRaises(step_registry.VagueSteps):
 			step_registry.check_steps(no_question, agent=self.agent.name, owner=OTHER, open_agents=True)
 		foreign = [
@@ -557,5 +576,7 @@ class TestPagePathInstall(CarryCase):
 		self.assertEqual(shape(page_row, page_routines)["pins"], [("aerele.receivables", "1.0.0")])
 		self.assertEqual(shape(page_row, page_routines)["ask_agent"], mine.name)
 		self.assertEqual((page_routines[0].enabled, page_routines[0].ask_first), (0, 1))
-		self.assertNotIn(self.helper.name, json.dumps([self.step_params(page_routines[0].name, 2), page.teammates_json]))
+		self.assertNotIn(
+			self.helper.name, json.dumps([self.step_params(page_routines[0].name, 2), page.teammates_json])
+		)
 		self.assertIsInstance(notes, list)

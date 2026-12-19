@@ -120,7 +120,12 @@
 					     theme, ERPNext Desk (chat revamp, option C). Plain frappe-ui, so the portal needs no
 					     palette rebind. -->
 					<Dropdown :options="moreMenuOptions" placement="right">
-						<Button data-more-menu variant="ghost" icon="more-horizontal" label="More" />
+						<Button
+							data-more-menu
+							variant="ghost"
+							icon="more-horizontal"
+							label="More"
+						/>
 					</Dropdown>
 				</div>
 			</header>
@@ -241,7 +246,10 @@
 			<!-- Agent thread with no messages: the agent's own greeting, never the generic welcome
 			     (Agents UX). Static; its suggestions fill the composer. -->
 			<!-- New-chat warm-up: the server is warming this chat's agent session. -->
-			<div v-else-if="showWelcome && (warmupLoader || warmupPending)" class="jv-welcome-scroll">
+			<div
+				v-else-if="showWelcome && (warmupLoader || warmupPending)"
+				class="jv-welcome-scroll"
+			>
 				<AgentChatLoader
 					v-if="warmupLoader && agentMode"
 					:agent="agentThread"
@@ -249,7 +257,11 @@
 					:done="warmupFinishing"
 					:stages="warmupStages"
 				/>
-				<NewChatLoader v-else-if="warmupLoader" :slow="warmupSlow" :done="warmupFinishing" />
+				<NewChatLoader
+					v-else-if="warmupLoader"
+					:slow="warmupSlow"
+					:done="warmupFinishing"
+				/>
 			</div>
 			<div v-else-if="showWelcome && agentMode" class="jv-welcome-scroll">
 				<div class="jv-welcome-col">
@@ -541,7 +553,9 @@
 							:working="isWorkingRow(m)"
 							:word="loaderWordFor(m)"
 							:html="
-								(m.error && !keepsPartial(m)) || exportSummary(m) || isWorkingRow(m)
+								(m.error && !keepsPartial(m)) ||
+								exportSummary(m) ||
+								isWorkingRow(m)
 									? ''
 									: render(m.content, m.streaming)
 							"
@@ -615,7 +629,11 @@
 									class="jv-quiet-note"
 									data-cancelled-note
 								>
-									<FeatherIcon name="clock" class="size-3.5" aria-hidden="true" />
+									<FeatherIcon
+										name="clock"
+										class="size-3.5"
+										aria-hidden="true"
+									/>
 									<span>Your waiting message was cancelled.</span>
 									<Button
 										v-if="canSendAgain(m)"
@@ -1416,7 +1434,10 @@
 										>{{ sk }}</span
 									>
 								</div>
-								<div class="jv-metabar" :class="{ 'jv-metabar--last': m === _lastAssistant }">
+								<div
+									class="jv-metabar"
+									:class="{ 'jv-metabar--last': m === _lastAssistant }"
+								>
 									<div
 										v-if="!m.error && !m.streaming && modelBadgeOf(m)"
 										class="jv-meta"
@@ -1449,7 +1470,13 @@
 										:final="replyBarParts(m).showCopy"
 										:can-copy="canCopyReply(m)"
 										:copy-label="replyCopyLabel(m.name)"
-										:copy-state="copiedId === m.name ? 'copied' : copyFailedId === m.name ? 'failed' : ''"
+										:copy-state="
+											copiedId === m.name
+												? 'copied'
+												: copyFailedId === m.name
+												? 'failed'
+												: ''
+										"
 										:can-read="reader.supported && canCopyReply(m)"
 										:reading="speakingId === m.name"
 										:reaction="reactionOf(m)"
@@ -1510,8 +1537,14 @@
 							data-stopped-note
 							role="status"
 						>
-							<FeatherIcon name="x-circle" class="jv-stopped-ico size-3.5" aria-hidden="true" />
-							<span class="jv-stopped-text">{{ boxViewByMsg[m.name].head.subline }}</span>
+							<FeatherIcon
+								name="x-circle"
+								class="jv-stopped-ico size-3.5"
+								aria-hidden="true"
+							/>
+							<span class="jv-stopped-text">{{
+								boxViewByMsg[m.name].head.subline
+							}}</span>
 							<Button
 								v-if="canSendAgain(m)"
 								class="-ml-[5px]"
@@ -1676,7 +1709,12 @@
 							"
 						>
 							<span class="jv-held-note">Sends when this reply ends</span>
-							<Button class="jv-held-cancel" variant="subtle" size="sm" @click="cancelHeld">
+							<Button
+								class="jv-held-cancel"
+								variant="subtle"
+								size="sm"
+								@click="cancelHeld"
+							>
 								Cancel
 							</Button>
 						</div>
@@ -1704,7 +1742,11 @@
 					</div>
 					<!-- Opened with ?agent_setup=1: the card sits in Jarvis's reply, below the person's
 					     message, and the setup dialog opens over the chat at once. -->
-					<AgentSetupCard v-if="agentSetupAuto && !showWelcome" :key="'auto' + agentSetupAuto" auto-open />
+					<AgentSetupCard
+						v-if="agentSetupAuto && !showWelcome"
+						:key="'auto' + agentSetupAuto"
+						auto-open
+					/>
 					<!-- One line for each agent made from a setup card above. -->
 					<AgentSetupCard v-for="row in setupDone" :key="row" :made-row="row" />
 					<!-- Jarvis was asked for a new agent: its propose_agent answer becomes this button. -->
@@ -1768,17 +1810,26 @@
 							class="jv-safety"
 							:busy="!!pa.busy"
 							:disabled="pa.busy || convStreaming || pendingExpiredOf(pa)"
-							:reason="convStreaming ? 'Waiting for the current reply to finish' : ''"
-							:hint="pi === visiblePendingActions.length - 1 ? typedApprovalHint : ''"
+							:reason="
+								convStreaming ? 'Waiting for the current reply to finish' : ''
+							"
+							:hint="
+								pi === visiblePendingActions.length - 1 ? typedApprovalHint : ''
+							"
 							@confirm="confirmPending(pa)"
 							@cancel="discardPending(pa)"
 						>
 							<template #meta>
-								<span v-if="!isRecentCard(pa)" class="jv-pending-earlier">Earlier</span>
+								<span v-if="!isRecentCard(pa)" class="jv-pending-earlier"
+									>Earlier</span
+								>
 								<span v-if="pendingAgeOf(pa)" class="jv-pending-age">{{
 									pendingAgeOf(pa)
 								}}</span>
-								<span v-if="visiblePendingActions.length > 1" class="jv-pending-num">
+								<span
+									v-if="visiblePendingActions.length > 1"
+									class="jv-pending-num"
+								>
 									{{ pi + 1 }} of {{ visiblePendingActions.length }}
 								</span>
 							</template>
@@ -1808,12 +1859,23 @@
 						/>
 						<ApprovalCard
 							v-else
-							:view="approvalViewOf(pendingCardOf(pa), { tool: pa.tool, summary: pendingSummaryOf(pa) })"
+							:view="
+								approvalViewOf(pendingCardOf(pa), {
+									tool: pa.tool,
+									summary: pendingSummaryOf(pa),
+								})
+							"
 							:busy="!!pa.busy"
-							:busy-kind="approveRunBusyToken === pa.token ? 'approveAll' : 'confirm'"
+							:busy-kind="
+								approveRunBusyToken === pa.token ? 'approveAll' : 'confirm'
+							"
 							:disabled="pa.busy || convStreaming || pendingExpiredOf(pa)"
-							:reason="convStreaming ? 'Waiting for the current reply to finish' : ''"
-							:hint="pi === visiblePendingActions.length - 1 ? typedApprovalHint : ''"
+							:reason="
+								convStreaming ? 'Waiting for the current reply to finish' : ''
+							"
+							:hint="
+								pi === visiblePendingActions.length - 1 ? typedApprovalHint : ''
+							"
 							:body-only="
 								['login_request', 'login_consent', 'pay_approval'].includes(
 									pendingCardOf(pa)?.kind
@@ -1842,7 +1904,10 @@
 									{{ pi + 1 }} of {{ visiblePendingActions.length }}
 								</span>
 							</template>
-							<div v-if="pendingSummaryOf(pa) && !pendingCardOf(pa)" class="jv-pending-summary">
+							<div
+								v-if="pendingSummaryOf(pa) && !pendingCardOf(pa)"
+								class="jv-pending-summary"
+							>
 								{{ pendingSummaryOf(pa) }}
 							</div>
 							<div v-if="pendingExpiredOf(pa)" class="jv-pending-expired">
@@ -1878,7 +1943,9 @@
 										class="jv-pending-details"
 									>
 										<summary>Details</summary>
-										<pre class="jv-pending-preview">{{ pendingPreviewOf(pa) }}</pre>
+										<pre class="jv-pending-preview">{{
+											pendingPreviewOf(pa)
+										}}</pre>
 									</details>
 								</template>
 							</template>
@@ -1945,194 +2012,210 @@
 				"
 			>
 				<div class="jv-composer-col">
-				<!-- ONE note above the reply box, never a stack (chat errors redesign E3). The winner is
+					<!-- ONE note above the reply box, never a stack (chat errors redesign E3). The winner is
 				     picked in lib/chatBanner.js: everything that stops the chat comes before every
 				     heads-up, and a specific cause before a generic one. The red alert icon marks a
 				     banner that greys out the reply box (see chatBlocked); grey info is a heads-up. -->
-				<ChatBanner
-					v-if="banner?.key === 'offline'"
-					blocking
-					title="You're offline"
-					message="Check your connection. What you type stays here."
-				/>
-				<!-- A restored copy of another site: Jarvis is off here. -->
-				<ChatBanner
-					v-else-if="banner?.key === 'copy'"
-					blocking
-					:title="copyAlert.title"
-					:message="
-						reverifyError ? `${copyAlert.message} ${reverifyError}` : copyAlert.message
-					"
-				>
-					<Button
-						v-if="canReverifySite"
-						size="sm"
-						variant="subtle"
-						:loading="reverifying"
-						:disabled="reverifying"
-						@click="reverifySite"
+					<ChatBanner
+						v-if="banner?.key === 'offline'"
+						blocking
+						title="You're offline"
+						message="Check your connection. What you type stays here."
+					/>
+					<!-- A restored copy of another site: Jarvis is off here. -->
+					<ChatBanner
+						v-else-if="banner?.key === 'copy'"
+						blocking
+						:title="copyAlert.title"
+						:message="
+							reverifyError
+								? `${copyAlert.message} ${reverifyError}`
+								: copyAlert.message
+						"
 					>
-						Re-verify
-					</Button>
-				</ChatBanner>
-				<!-- The account was reconnected on another site, so this one lost the workspace. -->
-				<ChatBanner
-					v-else-if="banner?.key === 'replaced'"
-					blocking
-					:title="replacedAlert.title"
-					:message="replacedAlert.message"
-				>
-					<Button size="sm" variant="subtle" @click="goReconnect">Reconnect</Button>
-				</ChatBanner>
-				<!-- Upgrade maintenance hold (Stream E): a friendly "back shortly" while this tenant's
+						<Button
+							v-if="canReverifySite"
+							size="sm"
+							variant="subtle"
+							:loading="reverifying"
+							:disabled="reverifying"
+							@click="reverifySite"
+						>
+							Re-verify
+						</Button>
+					</ChatBanner>
+					<!-- The account was reconnected on another site, so this one lost the workspace. -->
+					<ChatBanner
+						v-else-if="banner?.key === 'replaced'"
+						blocking
+						:title="replacedAlert.title"
+						:message="replacedAlert.message"
+					>
+						<Button size="sm" variant="subtle" @click="goReconnect">Reconnect</Button>
+					</ChatBanner>
+					<!-- Upgrade maintenance hold (Stream E): a friendly "back shortly" while this tenant's
 				     agent is being upgraded. The send gate refuses every send until it clears. -->
-				<ChatBanner
-					v-else-if="banner?.key === 'hold'"
-					blocking
-					title="Chat is paused"
-					:message="holdText"
-				/>
-				<!-- Lapsed sub: container stopped, so every send would fail. -->
-				<ChatBanner
-					v-else-if="banner?.key === 'suspended'"
-					blocking
-					title="Chat is paused"
-					:message="suspendedBannerView.message"
-				>
-					<Button
-						v-if="suspendedBannerView.showRenew"
-						size="sm"
-						variant="subtle"
-						@click="goRenew"
+					<ChatBanner
+						v-else-if="banner?.key === 'hold'"
+						blocking
+						title="Chat is paused"
+						:message="holdText"
+					/>
+					<!-- Lapsed sub: container stopped, so every send would fail. -->
+					<ChatBanner
+						v-else-if="banner?.key === 'suspended'"
+						blocking
+						title="Chat is paused"
+						:message="suspendedBannerView.message"
 					>
-						Renew
-					</Button>
-				</ChatBanner>
-				<!-- Billing lifecycle: the expired phase stops chat, the earlier phases (plan ending,
+						<Button
+							v-if="suspendedBannerView.showRenew"
+							size="sm"
+							variant="subtle"
+							@click="goRenew"
+						>
+							Renew
+						</Button>
+					</ChatBanner>
+					<!-- Billing lifecycle: the expired phase stops chat, the earlier phases (plan ending,
 				     overdue, retrying) are heads-ups. Replaces the suspended banner's admin wording,
 				     which is wrong for a member who cannot renew. -->
-				<ChatBanner
-					v-else-if="banner?.key === 'billingBlock' || banner?.key === 'billingNote'"
-					:blocking="banner.blocks"
-					:title="billingAlert.title"
-					:message="billingAlert.message"
-				>
-					<Button v-if="billingAlert.showRenew" size="sm" variant="subtle" @click="goRenew">
-						Renew
-					</Button>
-					<Button
-						v-if="billingAlert.dismissible"
-						size="sm"
-						variant="ghost"
-						@click="dismissBillingAlert"
+					<ChatBanner
+						v-else-if="banner?.key === 'billingBlock' || banner?.key === 'billingNote'"
+						:blocking="banner.blocks"
+						:title="billingAlert.title"
+						:message="billingAlert.message"
 					>
-						Dismiss
-					</Button>
-				</ChatBanner>
-				<!-- No model configured: the workspace was disconnected, or its credential expired.
+						<Button
+							v-if="billingAlert.showRenew"
+							size="sm"
+							variant="subtle"
+							@click="goRenew"
+						>
+							Renew
+						</Button>
+						<Button
+							v-if="billingAlert.dismissible"
+							size="sm"
+							variant="ghost"
+							@click="dismissBillingAlert"
+						>
+							Dismiss
+						</Button>
+					</ChatBanner>
+					<!-- No model configured: the workspace was disconnected, or its credential expired.
 				     The reply box is disabled alongside this - every send would fail at the agent.
 				     This SPECIFIC banner carries the only route back to the AI models pane, so it
 				     outranks the generic "may not work yet" one (readiness.spec.js pins the order). -->
-				<ChatBanner
-					v-else-if="banner?.key === 'noAi'"
-					blocking
-					title="No AI connected"
-					:message="noAiConnectedMessage"
-				>
-					<Button v-if="canConnectModel" size="sm" variant="subtle" @click="goConnectModel">
-						Connect a model
-					</Button>
-				</ChatBanner>
-				<!-- jarvis#885: the serving container is dead/unhealthy, which is not the same as
+					<ChatBanner
+						v-else-if="banner?.key === 'noAi'"
+						blocking
+						title="No AI connected"
+						:message="noAiConnectedMessage"
+					>
+						<Button
+							v-if="canConnectModel"
+							size="sm"
+							variant="subtle"
+							@click="goConnectModel"
+						>
+							Connect a model
+						</Button>
+					</ChatBanner>
+					<!-- jarvis#885: the serving container is dead/unhealthy, which is not the same as
 				     "still starting up", so it outranks the generic not-ready note. -->
-				<ChatBanner
-					v-else-if="banner?.key === 'container'"
-					blocking
-					title="Chat is temporarily unavailable"
-					:message="notReadyNotice || 'We\'re working to bring your workspace back.'"
-				/>
-				<!-- Private network: an established workspace must re-pass the connection test. It
+					<ChatBanner
+						v-else-if="banner?.key === 'container'"
+						blocking
+						title="Chat is temporarily unavailable"
+						:message="notReadyNotice || 'We\'re working to bring your workspace back.'"
+					/>
+					<!-- Private network: an established workspace must re-pass the connection test. It
 				     carries the only route to the Connect panel; admin's own sentence is the message. -->
-				<ChatBanner
-					v-else-if="banner?.key === 'network'"
-					blocking
-					title="Allow your Jarvis server"
-					:message="notReadyNotice"
-				>
-					<Button v-if="canConnectModel" size="sm" variant="subtle" @click="goNetworkCheck">
-						Test connection
-					</Button>
-				</ChatBanner>
-				<!-- A chat-subscription sign-in expired (jarvis.subscription_health). A member only gets
+					<ChatBanner
+						v-else-if="banner?.key === 'network'"
+						blocking
+						title="Allow your Jarvis server"
+						:message="notReadyNotice"
+					>
+						<Button
+							v-if="canConnectModel"
+							size="sm"
+							variant="subtle"
+							@click="goNetworkCheck"
+						>
+							Test connection
+						</Button>
+					</ChatBanner>
+					<!-- A chat-subscription sign-in expired (jarvis.subscription_health). A member only gets
 				     an entry while their chats are failing (the server drops it otherwise). -->
-				<ChatBanner
-					v-else-if="banner?.key === 'subscriptionExpired'"
-					:title="subscriptionExpired.title"
-					:message="subscriptionExpired.message"
-				>
-					<template v-if="subscriptionExpired.showReconnect">
-						<Button
-							v-if="subscriptionExpired.switchModel"
-							size="sm"
-							variant="subtle"
-							@click="selectModel(subscriptionExpired.switchModel)"
-						>
-							Switch model
-						</Button>
-						<Button
-							size="sm"
-							variant="subtle"
-							@click="goReconnectSubscription(subscriptionExpired.upstream)"
-						>
-							Reconnect
-						</Button>
-					</template>
-				</ChatBanner>
-				<!-- jarvis#825: the mid-apply window aged out without finishing: a stuck apply. A
+					<ChatBanner
+						v-else-if="banner?.key === 'subscriptionExpired'"
+						:title="subscriptionExpired.title"
+						:message="subscriptionExpired.message"
+					>
+						<template v-if="subscriptionExpired.showReconnect">
+							<Button
+								v-if="subscriptionExpired.switchModel"
+								size="sm"
+								variant="subtle"
+								@click="selectModel(subscriptionExpired.switchModel)"
+							>
+								Switch model
+							</Button>
+							<Button
+								size="sm"
+								variant="subtle"
+								@click="goReconnectSubscription(subscriptionExpired.upstream)"
+							>
+								Reconnect
+							</Button>
+						</template>
+					</ChatBanner>
+					<!-- jarvis#825: the mid-apply window aged out without finishing: a stuck apply. A
 				     Retry re-drives the saved config (resyncLlm), admin-gated; a member is pointed at
 				     their admin. -->
-				<ChatBanner
-					v-else-if="banner?.key === 'llmApplyStuck'"
-					title="Your last AI update didn't finish"
-					:message="
-						canRetryApply
-							? 'It looks like the last change to your AI setup got stuck. Retry to finish it.'
-							: 'It looks like the last change to your AI setup got stuck. Ask your administrator to retry it.'
-					"
-				>
-					<Button
-						v-if="canRetryApply"
-						size="sm"
-						variant="subtle"
-						:disabled="retryingApply"
-						@click="retryApply"
+					<ChatBanner
+						v-else-if="banner?.key === 'llmApplyStuck'"
+						title="Your last AI update didn't finish"
+						:message="
+							canRetryApply
+								? 'It looks like the last change to your AI setup got stuck. Retry to finish it.'
+								: 'It looks like the last change to your AI setup got stuck. Ask your administrator to retry it.'
+						"
 					>
-						{{ retryingApply ? "Retrying…" : "Retry" }}
-					</Button>
-				</ChatBanner>
-				<!-- Not chat-ready for a NON-billing reason (the connected account is out of quota, a
+						<Button
+							v-if="canRetryApply"
+							size="sm"
+							variant="subtle"
+							:disabled="retryingApply"
+							@click="retryApply"
+						>
+							{{ retryingApply ? "Retrying…" : "Retry" }}
+						</Button>
+					</ChatBanner>
+					<!-- Not chat-ready for a NON-billing reason (the connected account is out of quota, a
 				     container is coming up). No button: the detail IS the admin's own diagnosis. -->
-				<ChatBanner
-					v-else-if="banner?.key === 'notReady'"
-					title="Chat may not work yet"
-					:message="notReadyNotice"
-				/>
-				<!-- jarvis C2: an established workspace's first pool/direct leg is mid-apply. A FIRST
+					<ChatBanner
+						v-else-if="banner?.key === 'notReady'"
+						title="Chat may not work yet"
+						:message="notReadyNotice"
+					/>
+					<!-- jarvis C2: an established workspace's first pool/direct leg is mid-apply. A FIRST
 				     direct->pool transition restarts the container (a 10-30s bounce). No button. -->
-				<ChatBanner
-					v-else-if="banner?.key === 'llmApplying'"
-					busy
-					title="Updating your AI setup"
-					message="Chat may be briefly unavailable while this finishes."
-				/>
-				<!-- Soft worker warning (degraded / under-provisioned workers). Heads-up only: the
+					<ChatBanner
+						v-else-if="banner?.key === 'llmApplying'"
+						busy
+						title="Updating your AI setup"
+						message="Chat may be briefly unavailable while this finishes."
+					/>
+					<!-- Soft worker warning (degraded / under-provisioned workers). Heads-up only: the
 				     reply box stays enabled. -->
-				<ChatBanner
-					v-else-if="banner?.key === 'workersWarn'"
-					title="Replies may be slow"
-					:message="workersWarnNotice"
-				/>
-
+					<ChatBanner
+						v-else-if="banner?.key === 'workersWarn'"
+						title="Replies may be slow"
+						:message="workersWarnNotice"
+					/>
 				</div>
 
 				<!-- Agents frame: "Updating the agent" while the agent catches up after a settings change. -->
@@ -2463,7 +2546,9 @@
 										@mouseenter="mention.index = i"
 									>
 										<span class="jv-mn-label">{{ it.label || it.value }}</span>
-										<span v-if="it.help" class="jv-mn-help">{{ it.help }}</span>
+										<span v-if="it.help" class="jv-mn-help">{{
+											it.help
+										}}</span>
 									</button>
 								</template>
 							</div>
@@ -3672,8 +3757,11 @@ import ExportCard from "@/components/chat/ExportCard.vue";
 import GotoCard from "@/components/chat/GotoCard.vue";
 import GitHubResultCard from "@/components/chat/GitHubResultCard.vue";
 import { githubCardsByAssistant } from "@/lib/githubResult";
-import { connectorRowLabel,
-	connectorFailedTitle, parsePendingConnectorSummary } from "@/lib/connectorActionLabels";
+import {
+	connectorRowLabel,
+	connectorFailedTitle,
+	parsePendingConnectorSummary,
+} from "@/lib/connectorActionLabels";
 import { connectorFailureCopy } from "@/lib/connectorFailure";
 import ConnectCard from "@/components/chat/ConnectCard.vue";
 import { parseConnect } from "@/lib/chatConnect";
@@ -6110,8 +6198,11 @@ const orphanToolFailures = computed(() => {
 		else if (m.role === "assistant") cur = m.name;
 		else if (m.role === "tool" && !cur && !m.action_outcome && m.tool_status === "error") {
 			out[m.name] =
-				connectorFailureCopy(m, _connectorRowArgs(m), connectorOptionFor(_connectorRowArgs(m)?.connector)) ||
-				toolFailureCopy(m.tool_result);
+				connectorFailureCopy(
+					m,
+					_connectorRowArgs(m),
+					connectorOptionFor(_connectorRowArgs(m)?.connector)
+				) || toolFailureCopy(m.tool_result);
 		}
 	}
 	return out;
@@ -6385,7 +6476,9 @@ function toolFailTitle(t) {
 	const args = toolLabel(t && t.tool_name) === "call_connector" ? _connectorRowArgs(t) : null;
 	if (args && (args.connector || args.action)) {
 		const known = connectorOptionFor(args.connector);
-		return connectorFailedTitle(args, { known: { label: args.label || (known && known.label) || args.connector } });
+		return connectorFailedTitle(args, {
+			known: { label: args.label || (known && known.label) || args.connector },
+		});
 	}
 	return `${toolCallLabel(t)} didn't run`;
 }
@@ -6858,7 +6951,9 @@ const moreMenuOptions = computed(() => {
 				{
 					label: "Support",
 					icon: "life-buoy",
-					description: supportUnconfigured ? "Not set up on this workspace yet" : undefined,
+					description: supportUnconfigured
+						? "Not set up on this workspace yet"
+						: undefined,
 					onClick: openSupport,
 				},
 		  ];
@@ -6893,14 +6988,22 @@ const moreMenuOptions = computed(() => {
 			group: "More",
 			hideLabel: true,
 			items: [
-				{ label: "Connect phone", icon: "smartphone", onClick: () => (showConnect.value = true) },
+				{
+					label: "Connect phone",
+					icon: "smartphone",
+					onClick: () => (showConnect.value = true),
+				},
 				...(supportEntryVisible ? support : []),
 				{
 					label: "Change theme",
 					icon: effectiveDark.value ? "sun" : "moon",
 					onClick: toggleTheme,
 				},
-				{ label: "Open ERPNext Desk in a new tab", icon: "external-link", onClick: openErpDesk },
+				{
+					label: "Open ERPNext Desk in a new tab",
+					icon: "external-link",
+					onClick: openErpDesk,
+				},
 			],
 		},
 	];
@@ -7224,7 +7327,9 @@ const retryText = computed(() =>
 	hasCurrentMessageSnapshot.value ? retryLabel(visibleMessages.value) : ""
 );
 // The retry button's words, two at most: "Try again", or "Retry step" under a macro's closing message.
-const retryButtonLabel = computed(() => (retryText.value === "Retry" ? "Try again" : "Retry step"));
+const retryButtonLabel = computed(() =>
+	retryText.value === "Retry" ? "Try again" : "Retry step"
+);
 // Failed replies in a row for this question (a retry adds a new reply, it never edits the old one).
 function failStreakOf(m) {
 	const rows = visibleMessages.value;
@@ -7247,7 +7352,8 @@ function canSendAgain(m) {
 	if (!hasCurrentMessageSnapshot.value) return false;
 	const rows = visibleMessages.value;
 	for (let i = rows.length - 1; i >= 0; i--) {
-		if (rows[i].role === "assistant" && !isMacroClosingMessage(rows[i])) return rows[i].name === m.name;
+		if (rows[i].role === "assistant" && !isMacroClosingMessage(rows[i]))
+			return rows[i].name === m.name;
 	}
 	return false;
 }
@@ -8287,7 +8393,10 @@ function pendingSummaryOf(pa) {
 	const call = parsePendingConnectorSummary(pa.summary || (pa.preview && pa.preview.summary));
 	if (call) {
 		const key = call.connector;
-		return connectorRowLabel({ ...call, args: pa.args }, { tense: "present", known: connectorOptionFor(key) });
+		return connectorRowLabel(
+			{ ...call, args: pa.args },
+			{ tense: "present", known: connectorOptionFor(key) }
+		);
 	}
 	// A card with no structured form still reads in plain words, never as a raw tool id.
 	return plainSummary(pa.summary || (pa.preview && pa.preview.summary) || "", pa.tool) || "";
@@ -8546,7 +8655,11 @@ async function approveAndRunPending(pa) {
 	approveRunBusyToken.value = token;
 	inflightTokens.add(token);
 	try {
-		const r = await api.approveAndRun(token, view.conversation, approveAllCount(pendingCardOf(pa)));
+		const r = await api.approveAndRun(
+			token,
+			view.conversation,
+			approveAllCount(pendingCardOf(pa))
+		);
 		if (!pendingActionIsCurrent(view)) return;
 		const out = confirmReplyOutcome(r, {
 			draft: isToolDraftItem(pa),
@@ -8764,7 +8877,11 @@ function onApproveStep(p) {
 // The turn after an Approve all ended (run:end / run:error): the records still running are over.
 // A step that did not finish makes the record a failure; otherwise it is done.
 function finishApproveRuns(conversation) {
-	if (!settledApprovals.value.some((r) => r.state === "running" && r.conversation === conversation))
+	if (
+		!settledApprovals.value.some(
+			(r) => r.state === "running" && r.conversation === conversation
+		)
+	)
 		return;
 	settledApprovals.value = settledApprovals.value.map((r) => {
 		if (r.state !== "running" || r.conversation !== conversation) return r;
@@ -8957,7 +9074,8 @@ const toolDeps = {
 	agent: () => brand.agentName,
 	thrown: (e, fallback) => thrownActionError(e, fallback),
 	metaFields: (doctype) => (_formMetaCache[doctype] || {}).fields,
-	afterMarks: (mark) => nextTick(() => focusFirstMark(toolPreviewPanel() || draftPanelEl.value, mark)),
+	afterMarks: (mark) =>
+		nextTick(() => focusFirstMark(toolPreviewPanel() || draftPanelEl.value, mark)),
 	create: (pa) => createToolDraft(pa),
 	discard: (pa) => withBusyKind(pa, "cancel", discardPending),
 };
@@ -9002,8 +9120,8 @@ const toolReviewModel = computed(() =>
 	draftPanel.value && draftPanel.value.tool
 		? draftPanel.value
 		: toolPreview.value
-			? toolPreview.value.model
-			: null
+		? toolPreview.value.model
+		: null
 );
 const toolReviewMode = computed(() =>
 	draftPanel.value && draftPanel.value.tool && !draftPanel.value.reviewRead ? "edit" : "read"
@@ -9064,7 +9182,9 @@ function onToolPanelKey(e) {
 	if (e.key === "Tab") {
 		if (e.defaultPrevented || e.isComposing || store.settingsOpen || modalIsOpen(document))
 			return;
-		const root = toolPreview.value ? toolPreviewPanel() : toolPreviewPanel() || draftPanelEl.value;
+		const root = toolPreview.value
+			? toolPreviewPanel()
+			: toolPreviewPanel() || draftPanelEl.value;
 		const to = tabWrapTarget(root, document.activeElement, e.shiftKey);
 		if (to) {
 			e.preventDefault();
@@ -9089,7 +9209,8 @@ function onToolPanelKey(e) {
 	if (action === "close-menu") draftLink.value = { ...draftLink.value, open: false };
 	else if (action === "close-preview") toolPreview.value = null;
 	else if (action === "close-form") closeDraftPanel();
-	else if (toolPreviewPanel() || draftPanelEl.value) (toolPreviewPanel() || draftPanelEl.value).focus();
+	else if (toolPreviewPanel() || draftPanelEl.value)
+		(toolPreviewPanel() || draftPanelEl.value).focus();
 }
 onMounted(() => window.addEventListener("keydown", onToolPanelKey));
 onBeforeUnmount(() => window.removeEventListener("keydown", onToolPanelKey));
@@ -10356,7 +10477,9 @@ const JARVIS_ACCENT = { light: "#7c3aed", dark: "#a78bfa" };
 const jarvisBubbleVars = computed(() => {
 	if (agentMode.value) return {};
 	const dark = effectiveDark.value;
-	const [accent, tint, line] = dark ? [JARVIS_ACCENT.dark, 20, 38] : [JARVIS_ACCENT.light, 11, 26];
+	const [accent, tint, line] = dark
+		? [JARVIS_ACCENT.dark, 20, 38]
+		: [JARVIS_ACCENT.light, 11, 26];
 	return {
 		"--agent-bubble": `color-mix(in srgb, ${accent} ${tint}%, var(--surface))`,
 		"--agent-bubble-line": `color-mix(in srgb, ${accent} ${line}%, var(--surface))`,
@@ -10459,9 +10582,7 @@ function scrollBottom(smooth = false) {
 // (wheel/touch/keys/scrollbar unpin at once, see onThreadWheel and readerScroll), and
 // growing text never re-pins them. User moments (open, send, arrow) scroll unconditionally.
 function scrollBottomIfPinned() {
-	if (
-		shouldFollowBottom({ pinned: pinnedToBottom.value })
-	) {
+	if (shouldFollowBottom({ pinned: pinnedToBottom.value })) {
 		scrollBottom();
 		// At the newest text by definition here, so clear any arrow a mid-growth
 		// scroll event flipped on, or it lingers pointing nowhere.
@@ -10507,7 +10628,11 @@ function onThreadScroll() {
 		_holdFromBottom = null;
 	const d = distanceFromBottom();
 	if (el) {
-		const pin = readerScroll(_lastScroll, { top: el.scrollTop, height: el.scrollHeight, distance: d });
+		const pin = readerScroll(_lastScroll, {
+			top: el.scrollTop,
+			height: el.scrollHeight,
+			distance: d,
+		});
 		_lastScroll = { top: el.scrollTop, height: el.scrollHeight };
 		if (pin !== null) pinnedToBottom.value = pin;
 	}
@@ -10640,9 +10765,7 @@ watch(threadInnerEl, (el) => {
 					return;
 				}
 			}
-			if (
-				shouldFollowBottom({ pinned: pinnedToBottom.value })
-			) {
+			if (shouldFollowBottom({ pinned: pinnedToBottom.value })) {
 				scrollBottom();
 				showScrollDown.value = false;
 				return;
@@ -12078,16 +12201,17 @@ function flushHeld() {
 async function send(textArg, resendAck) {
 	// Restoration must choose the destination before a send captures its conversation scope.
 	if (booting.value) return;
+	// Any send attempt is a stay signal: cancel a running hand-off countdown synchronously,
+	// before any await. This runs before every refusal below on purpose - a send that is then
+	// refused (a warm-up, a held message, a dictation in flight) still means the user is here
+	// and acting.
+	gotoCd.cancel("send");
 	// Covers Enter too: onKey calls send() directly, past canSend.
 	if (warmupBlocksSend.value) return;
 	// A reply is running and the person typed more: hold it until the reply ends.
 	if (busy.value && typeof textArg !== "string" && !textArg?.retryBubble && canSteer.value) {
 		return holdMessage();
 	}
-	// Any send attempt is a stay signal: cancel a running hand-off countdown synchronously,
-	// before any await. This runs before most refusals below on purpose - a send that is then
-	// refused (a hold, a dictation in flight) still means the user is here and acting.
-	gotoCd.cancel("send");
 	_recoveryRefreshEpoch++;
 	// Maintenance HARD block: once a hold is known, no send runs — this guards the paths that call
 	// send() directly (AskCard/answer/resend/prefill), not just the disabled composer. On the FIRST

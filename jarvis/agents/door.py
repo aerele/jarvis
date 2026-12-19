@@ -191,7 +191,9 @@ def _gate(agent_name: str, user: str, kind: str):
 		from jarvis.agents.creation import practice
 
 		if not practice.is_passed(row.get("practice_json")):
-			frappe.throw(_("Run the practice first. The chat opens when every routine is right."), PracticeNeededError)
+			frappe.throw(
+				_("Run the practice first. The chat opens when every routine is right."), PracticeNeededError
+			)
 	return row
 
 

@@ -346,9 +346,7 @@ class TestFeaturesOnTheCard(base.CardCase):
 		self.connector("afbgmail", actions=("send",))
 		out = self.tool("propose_agent", agent_name="Mailer", apps=["afbgmail"])
 		self.assertTrue(out["valid"], out)
-		self.assertEqual(
-			out["connect"], [{"key": "afbgmail", "label": "AF afbgmail"}]
-		)
+		self.assertEqual(out["connect"], [{"key": "afbgmail", "label": "AF afbgmail"}])
 		self.assertIn("Apps: AF afbgmail", out["preview"])
 		ready = [{"connector": "x", "key": "afbgmail", "label": "AF afbgmail"}]
 		with patch("jarvis.agents.agent_apps.connected_apps", return_value=ready):

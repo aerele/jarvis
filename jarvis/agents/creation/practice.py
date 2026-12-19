@@ -22,7 +22,11 @@ TEXT_CAP = 300
 MAIL_CAP = 5000
 COMPARE_CAP = 10
 NEVER_ALWAYS = "Submit, pay, post or file anything without your approval"
-WRITE_STEPS = {"erp.send_email": "stopped before send", "erp.create_draft": "stopped before saving", "app.act": "stopped before the app change"}
+WRITE_STEPS = {
+	"erp.send_email": "stopped before send",
+	"erp.create_draft": "stopped before saving",
+	"app.act": "stopped before the app change",
+}
 FAILED_STATUSES = ("failed", "stopped")
 STEP_STATE = {"ok": "ok", "error": "wrong"}
 
@@ -32,7 +36,13 @@ def _own_draft(agent: str) -> dict:
 	"""The session person's own agent row that is a draft or still needs practice (a live agent
 	she added routines to). Same words for missing and not yours."""
 	user = frappe.session.user
-	row = frappe.db.get_value(AGENT, agent, ["name", "owner", "is_draft", "needs_practice", "practice_json"], as_dict=True) if agent else None
+	row = (
+		frappe.db.get_value(
+			AGENT, agent, ["name", "owner", "is_draft", "needs_practice", "practice_json"], as_dict=True
+		)
+		if agent
+		else None
+	)
 	if not row or row.owner != user:
 		frappe.throw(_("This agent was not found, or it belongs to someone else."), frappe.PermissionError)
 	if not (cint(row.is_draft) or cint(row.needs_practice)):
@@ -73,7 +83,9 @@ def is_passed(practice_json: str) -> bool:
 
 def _setup_for(agent: str, user: str):
 	"""The setup row that made this agent (its plan, parts and answers), or None."""
-	name = frappe.db.get_value(engine.SETUP, {"agent": agent, "owner_user": user}, "name", order_by="modified desc")
+	name = frappe.db.get_value(
+		engine.SETUP, {"agent": agent, "owner_user": user}, "name", order_by="modified desc"
+	)
 	if not name:
 		return None
 	doc = frappe.get_doc(engine.SETUP, name)  # read with child rows; changed only by turn_off
@@ -124,13 +136,19 @@ def start(agent: str) -> dict:
 	data = _data(row)
 	data["error"] = None
 	on_routines = {r["routine"] for r in _on(data)}
-	rows = [{**p, "enabled": p.get("routine") in on_routines} for p in _plan_rows(_setups_for(agent, user)) if p.get("routine")]
+	rows = [
+		{**p, "enabled": p.get("routine") in on_routines}
+		for p in _plan_rows(_setups_for(agent, user))
+		if p.get("routine")
+	]
 	missing = plan.missing_apps(rows)
 	if missing:
 		link = plan.app_connect(missing[0])
 		users = [r["title"] for r in rows if r.get("enabled") and missing[0] in (r.get("apps") or [])]
 		data["error"] = {
-			"message": _("Connect {0} first: {1}.").format(link["label"], ", ".join(users) + (" needs it" if len(users) == 1 else " need it")),
+			"message": _("Connect {0} first: {1}.").format(
+				link["label"], ", ".join(users) + (" needs it" if len(users) == 1 else " need it")
+			),
 			"app_connect": link,
 		}
 		frappe.db.set_value(AGENT, agent, "practice_json", json.dumps(data, default=str))
@@ -275,7 +293,9 @@ def report(agent: str) -> dict:
 	return {
 		"status": status,
 		"error": error or None,
-		"purpose": purpose_card(setup) if setup else {"will": [], "never": [], "asks_before": [], "approvers": []},
+		"purpose": purpose_card(setup)
+		if setup
+		else {"will": [], "never": [], "asks_before": [], "approvers": []},
 		"made_with": _made_with(agent, routines),
 		"reads_as": _reads_as(user, setup),
 		"will_not": _will_not(setup),
@@ -310,14 +330,16 @@ def _made_with(agent: str, routines: list[dict]) -> dict:
 	ready = {a["key"] for a in agent_apps.connected_apps()} if keys else set()
 	labels = agent_apps.labels(keys)
 	return {
-		"routines": [{k: r[k] for k in ("routine", "title", "when_words", "enabled")} for r in routines if r["enabled"]],
+		"routines": [
+			{k: r[k] for k in ("routine", "title", "when_words", "enabled")} for r in routines if r["enabled"]
+		],
 		"left_out": [r["title"] for r in routines if not r["enabled"] and r["title"]],
 		"apps": [{"key": k, "label": labels[k], "connected": k in ready} for k in keys],
 	}
 
 
 def _reads_as(user: str, setup) -> list[str]:
-	org = (engine._profile(user).get("org") or {})
+	org = engine._profile(user).get("org") or {}
 	me = org.get("employee") or {}
 	who = ", ".join(x for x in (me.get("employee_name"), me.get("designation")) if x) or user
 	roles = ", ".join(engine.own_roles(user)[:6])
@@ -342,7 +364,13 @@ def _routine_report(item: dict, prow: dict, user: str) -> dict:
 	from jarvis.agents import api_routines, schedule_text
 
 	routine = item.get("routine") or ""
-	meta = frappe.db.get_value("Jarvis Routine", routine, ["title", "trigger_type", "cron", "timezone"], as_dict=True) if routine else None
+	meta = (
+		frappe.db.get_value(
+			"Jarvis Routine", routine, ["title", "trigger_type", "cron", "timezone"], as_dict=True
+		)
+		if routine
+		else None
+	)
 	meta = meta or frappe._dict()
 	when = when_words(prow, meta)
 	status = _run_status(item.get("run"))
@@ -401,7 +429,9 @@ def _first_change(run: str | None) -> dict:
 	return items[0] if items else {}
 
 
-def _outcome_note(prow: dict, steps: list[dict], status: str, test: dict, changes: list, compare: list) -> str:
+def _outcome_note(
+	prow: dict, steps: list[dict], status: str, test: dict, changes: list, compare: list
+) -> str:
 	"""Plain words for what the report cannot show: why a finished practice has no mail or record to
 	look at (nothing was found), or why there is no record of hers to compare with."""
 	if status != "completed" or not any(s.get("note") for s in steps):
@@ -409,7 +439,9 @@ def _outcome_note(prow: dict, steps: list[dict], status: str, test: dict, change
 	if not changes:
 		return plan.empty_words(prow)
 	if not compare and prow.get("doctype") and prow.get("recipe") != "reminder":
-		return _("You have no {0} of your own yet, so there is nothing to compare it with.").format(_(prow["doctype"]))
+		return _("You have no {0} of your own yet, so there is nothing to compare it with.").format(
+			_(prow["doctype"])
+		)
 	return ""
 
 
@@ -417,7 +449,12 @@ def _steps(routine: str, run: dict | None) -> list[dict]:
 	if not routine:
 		return []
 	# system context: the step list of the person's own routine (Jarvis User has no role read on routines)
-	defined = frappe.get_all("Jarvis Routine Step", filters={"parent": routine, "parenttype": "Jarvis Routine"}, fields=["step_no", "label", "step"], order_by="step_no asc")
+	defined = frappe.get_all(
+		"Jarvis Routine Step",
+		filters={"parent": routine, "parenttype": "Jarvis Routine"},
+		fields=["step_no", "label", "step"],
+		order_by="step_no asc",
+	)
 	done = {cint(s["step_no"]): s["status"] for s in (run or {}).get("steps") or []}
 	out = []
 	for s in defined:
@@ -435,10 +472,20 @@ def _compare(doctype: str, draft: dict, user: str) -> tuple[list[dict], str]:
 	if not doctype or not draft or not frappe.db.exists("DocType", doctype):
 		return [], ""
 	meta = frappe.get_meta(doctype)
-	keys = [k for k in draft if meta.has_field(k) and meta.get_field(k).fieldtype not in ("Table", "Table MultiSelect")][:COMPARE_CAP]
+	keys = [
+		k
+		for k in draft
+		if meta.has_field(k) and meta.get_field(k).fieldtype not in ("Table", "Table MultiSelect")
+	][:COMPARE_CAP]
 	if not keys:
 		return [], ""
-	mine = frappe.get_list(doctype, filters={"owner": user}, fields=["name", *keys], order_by="creation desc", limit_page_length=1)
+	mine = frappe.get_list(
+		doctype,
+		filters={"owner": user},
+		fields=["name", *keys],
+		order_by="creation desc",
+		limit_page_length=1,
+	)
 	if not mine:
 		return [], ""
 	record = mine[0]

@@ -16,25 +16,42 @@ describe("connector row labels", () => {
 			args: { owner: "aerele", repo: "jarvis", title: "x" },
 		};
 		expect(connectorRowLabel(row)).toBe("GitHub: Opened a pull request in aerele/jarvis");
-		expect(connectorRowLabel(row, { tense: "present" })).toBe("GitHub: Open a pull request in aerele/jarvis");
+		expect(connectorRowLabel(row, { tense: "present" })).toBe(
+			"GitHub: Open a pull request in aerele/jarvis"
+		);
 		expect(
-			connectorRowLabel({ connector: "github", action: "push_files", args: { branch: "fix/a", files: [{}, {}] } })
+			connectorRowLabel({
+				connector: "github",
+				action: "push_files",
+				args: { branch: "fix/a", files: [{}, {}] },
+			})
 		).toBe("GitHub: Pushed 2 files to fix/a");
 		expect(
-			connectorRowLabel({ connector: "github", action: "merge_pull_request", args: { pullNumber: 7 } })
+			connectorRowLabel({
+				connector: "github",
+				action: "merge_pull_request",
+				args: { pullNumber: 7 },
+			})
 		).toBe("GitHub: Merged #7");
 	});
 
 	it("humanizes an action it does not know and uses the loaded label", () => {
 		expect(humanizeAction("list_tags")).toBe("List tags");
-		expect(connectorRowLabel({ connector: "github", action: "list_tags" })).toBe("GitHub: List tags");
+		expect(connectorRowLabel({ connector: "github", action: "list_tags" })).toBe(
+			"GitHub: List tags"
+		);
 		expect(
-			connectorRowLabel({ connector: "x1", action: "send_mail" }, { known: { label: "Acme Mail" } })
+			connectorRowLabel(
+				{ connector: "x1", action: "send_mail" },
+				{ known: { label: "Acme Mail" } }
+			)
 		).toBe("Acme Mail: Send mail");
 	});
 
 	it("reads the connector and action out of a parked call's backend summary", () => {
-		expect(parsePendingConnectorSummary("call_connector connector=github action=create_issue")).toEqual({
+		expect(
+			parsePendingConnectorSummary("call_connector connector=github action=create_issue")
+		).toEqual({
 			connector: "github",
 			action: "create_issue",
 		});
@@ -45,7 +62,11 @@ describe("connector row labels", () => {
 describe("connectorFailedTitle", () => {
 	it("reads as a plain failure, not a past-tense success", () => {
 		const t = connectorFailedTitle(
-			{ connector: "github", action: "create_pull_request", args: { owner: "aerele", repo: "jarvis" } },
+			{
+				connector: "github",
+				action: "create_pull_request",
+				args: { owner: "aerele", repo: "jarvis" },
+			},
 			{ known: { label: "GitHub" } }
 		);
 		expect(t).toMatch(/^GitHub could not open a pull request/);
@@ -67,12 +88,17 @@ describe("connectorName", () => {
 describe("call_connector receipts", () => {
 	// Break: a connected-app receipt chip reads "Ran a record".
 	it("use the connector's own words for every outcome", () => {
-		const args = { connector: "github", action: "create_pull_request", args: { owner: "aerele", repo: "jarvis" } };
+		const args = {
+			connector: "github",
+			action: "create_pull_request",
+			args: { owner: "aerele", repo: "jarvis" },
+		};
 		const title = (o) => receiptView("call_connector", args, {}, o).title;
 		expect(title("confirmed")).toBe("GitHub: Opened a pull request in aerele/jarvis");
 		expect(title("auto_applied")).toBe("GitHub: Opened a pull request in aerele/jarvis");
 		expect(title("failed")).toBe("GitHub could not open a pull request in aerele/jarvis");
 		expect(title("discarded")).toBe("Did not open a pull request in aerele/jarvis");
-		for (const o of ["confirmed", "failed", "discarded"]) expect(title(o)).not.toMatch(/Ran a/);
+		for (const o of ["confirmed", "failed", "discarded"])
+			expect(title(o)).not.toMatch(/Ran a/);
 	});
 });

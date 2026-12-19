@@ -226,7 +226,7 @@ describe("the non-draft branch of each chat draws the card and its Confirm", () 
 
 	it("phone: the decision sheet mounts PendingCard and an approve button for these kinds", () => {
 		const sheet = read("../../../pwa/src/components/DecisionSheet.vue");
-		expect(sheet).toMatch(/<PendingCard v-if="card"/);
+		expect(sheet).toMatch(/<PendingCard\s+v-if="card"/);
 		expect(sheet).toMatch(
 			/v-if="card\?\.kind !== 'login_request'"\s+class="jv-btn is-primary jv-dapprove"/
 		);

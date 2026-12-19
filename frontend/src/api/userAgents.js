@@ -87,5 +87,5 @@ export const endChatGoal = (conversation) => call(UA + "end_chat_goal", { conver
 export const offerNotNow = (agent, feature, routine) =>
 	call(
 		"jarvis.agents.suggestions.not_now",
-		routine ? { name: agent, feature, routine } : { name: agent, feature },
+		routine ? { name: agent, feature, routine } : { name: agent, feature }
 	);

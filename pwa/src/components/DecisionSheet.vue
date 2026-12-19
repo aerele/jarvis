@@ -317,7 +317,13 @@ async function approve(mode = "step") {
 						<span class="jv-dtool">{{ props.action.tool }}</span>
 					</div>
 					<div class="jv-dsummary">{{ summary }}</div>
-					<PendingCard v-if="card" :card="card" :details="rawDetails" :item-id="action?.token || ''" class="jv-dcard" />
+					<PendingCard
+						v-if="card"
+						:card="card"
+						:details="rawDetails"
+						:item-id="action?.token || ''"
+						class="jv-dcard"
+					/>
 					<div v-else-if="previewHtml" class="jv-dpreview" v-html="previewHtml" />
 					<div v-if="expired" class="jv-dexpired">
 						This confirmation expired. Tell {{ agentName }} the action again to retry

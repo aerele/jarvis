@@ -70,7 +70,9 @@ class TestOwnerMayChatWhileFirstPushRuns(UserAgentCase):
 		with _as(OWNER), patch.object(new_chat_warmup.Warmup, "_set") as warm_set:
 			res = user_agents_api.start_user_agent_chat(row.name)
 		self.assertTrue(res["created"])
-		self.assertEqual(frappe.db.get_value("Jarvis Conversation", res["conversation"], "user_agent"), row.agent_id)
+		self.assertEqual(
+			frappe.db.get_value("Jarvis Conversation", res["conversation"], "user_agent"), row.agent_id
+		)
 		warm_set.assert_not_called()
 		with _as(OWNER):
 			self.assertEqual(new_chat_warmup.status(res["conversation"])["state"], new_chat_warmup.SYNCING)

@@ -186,7 +186,9 @@ def slot_rows(slots, candidates: dict[str, dict[str, str]], answers: dict) -> di
 	out = {}
 	for slot in slots or []:
 		picked = answers.get(SLOT_KEY + slot["slot"])
-		out[slot["slot"]] = (candidates.get(slot["slot"]) or {}).get(picked) if isinstance(picked, str) else None
+		out[slot["slot"]] = (
+			(candidates.get(slot["slot"]) or {}).get(picked) if isinstance(picked, str) else None
+		)
 	return out
 
 

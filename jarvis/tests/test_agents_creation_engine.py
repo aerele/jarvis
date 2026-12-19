@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import json
-
-import frappe
 from unittest.mock import patch
 
+import frappe
 from frappe.utils import add_days, now_datetime
 
 from jarvis.agents import api_agents, guided_test
@@ -133,7 +132,8 @@ class TestPrivacy(CreationCase):
 		profile.insert()
 		with _as(ADMIN):
 			self.assertEqual(
-				set(frappe.get_list(PART, pluck="name", limit_page_length=0)) & {part.name, mine.name}, {mine.name}
+				set(frappe.get_list(PART, pluck="name", limit_page_length=0)) & {part.name, mine.name},
+				{mine.name},
 			)
 			self.assertEqual(
 				set(frappe.get_list(SETUP, pluck="name", limit_page_length=0)) & {setup.name, my_setup.name},
@@ -250,10 +250,13 @@ class TestGateHard(CreationCase):
 
 	def test_apps_connected_blocks_with_the_sign_in_link_until_gmail_is_connected(self):
 		"""An enabled Gmail routine with no sign-in must block Create and say which app to connect."""
-		setup, _part = self.ready_setup(doctype="Purchase Invoice", key="purchase_invoice", title="Purchase Invoice")
+		setup, _part = self.ready_setup(
+			doctype="Purchase Invoice", key="purchase_invoice", title="Purchase Invoice"
+		)
 		link = {"app": "gmail", "label": "Gmail", "connector": "CONN-1"}
-		with patch("jarvis.agents.agent_apps.connected_apps", return_value=[]), patch.object(
-			plan, "app_connect", return_value=link
+		with (
+			patch("jarvis.agents.agent_apps.connected_apps", return_value=[]),
+			patch.object(plan, "app_connect", return_value=link),
 		):
 			with _as(OWNER):
 				result = gate.check(frappe.get_doc(SETUP, setup.name))
@@ -294,7 +297,9 @@ class TestPlan(CreationCase):
 			rows = plan.build(frappe.get_doc(SETUP, setup.name))
 			view = engine.view(setup.name)
 		self.assertEqual([r["work_part"] for r in rows], [prepared.name])
-		self.assertEqual({p["work_part"]: p["chat_only"] for p in view["parts"]}, {prepared.name: False, asked.name: True})
+		self.assertEqual(
+			{p["work_part"]: p["chat_only"] for p in view["parts"]}, {prepared.name: False, asked.name: True}
+		)
 
 	def test_her_edits_survive_a_rebuild_of_the_plan(self):
 		"""Changing parts or flows rebuilds the plan; her time and her switch-off must stay."""
@@ -356,8 +361,16 @@ class TestCreate(CreationCase):
 		agent = frappe.get_doc(DOCTYPE, out["agent"])
 		routine = agent.work_parts[0].routine
 		self.assertTrue(routine)
-		values = frappe.db.get_value("Jarvis Routine", routine, ["enabled", "agent", "trigger_type", "cron", "routine_owner"], as_dict=True)
-		self.assertEqual((values.enabled, values.agent, values.trigger_type, values.cron), (0, agent.name, "schedule", "30 9 * * 1-5"))
+		values = frappe.db.get_value(
+			"Jarvis Routine",
+			routine,
+			["enabled", "agent", "trigger_type", "cron", "routine_owner"],
+			as_dict=True,
+		)
+		self.assertEqual(
+			(values.enabled, values.agent, values.trigger_type, values.cron),
+			(0, agent.name, "schedule", "30 9 * * 1-5"),
+		)
 		self.assertEqual(values.routine_owner, OWNER)
 		self.assertEqual(agent.needs_practice, 1)
 		self.assertEqual(json.loads(agent.practice_json)["routines"][0]["routine"], routine)
@@ -381,7 +394,9 @@ class TestProposeParts(CreationCase):
 		self.assertEqual(part["status"], "not_backed")
 		self.assertEqual([t["key"] for t in part["transitions"]], [KEY, "Submitted|Cancel|Cancelled"])
 		# Submit and Cancel start as "ask me first", not "never" (owner decision 2026-12-15).
-		self.assertEqual({t["action"]: t["agent_may"] for t in part["transitions"]}, {"Submit": "ask", "Cancel": "ask"})
+		self.assertEqual(
+			{t["action"]: t["agent_may"] for t in part["transitions"]}, {"Submit": "ask", "Cancel": "ask"}
+		)
 
 	def listed(self, setup) -> list:
 		return [r.work_part for r in frappe.get_doc(SETUP, setup.name).work_parts]
@@ -472,7 +487,13 @@ class TestProposeParts(CreationCase):
 		mine, theirs = day.replace(minute=7), day.replace(minute=9)
 		for user, at in ((OWNER, mine), (OTHER, theirs)):
 			log = frappe.get_doc(
-				{"doctype": "Activity Log", "user": user, "subject": "t", "operation": "Login", "status": "Success"}
+				{
+					"doctype": "Activity Log",
+					"user": user,
+					"subject": "t",
+					"operation": "Login",
+					"status": "Success",
+				}
 			).insert(ignore_permissions=True)
 			frappe.db.set_value("Activity Log", log.name, "creation", at, update_modified=False)
 		stamps = [get_datetime(s) for s in lookup._own_log_stamps(OWNER, add_days(day, -1))]
@@ -534,18 +555,32 @@ class TestMatchAndAddTo(CreationCase):
 		from jarvis.agents.site_templates import reach
 
 		routines = [
-			{"trigger": {"event_doctype": "Sales Invoice"}, "steps": [{"step": "x", "params": {"doctype": "Payment Entry"}}, {"params": {}}]},
-			{"steps": [{"params": {}}, {"params": {"doctype": "Payment Entry"}}, {"params": {"doctype": "Sales Invoice"}}]},
+			{
+				"trigger": {"event_doctype": "Sales Invoice"},
+				"steps": [{"step": "x", "params": {"doctype": "Payment Entry"}}, {"params": {}}],
+			},
+			{
+				"steps": [
+					{"params": {}},
+					{"params": {"doctype": "Payment Entry"}},
+					{"params": {"doctype": "Sales Invoice"}},
+				]
+			},
 			"junk",
 		]
 		self.assertEqual(reach.doctypes_of(routines), ["Payment Entry", "Sales Invoice"])
 		self.assertEqual(reach.doctypes_of(None), [])
 		# the shipped Money Tracker: 2 routines on Sales Invoice, 1 on Payment Entry, 1 side
 		# routine on Purchase Invoice ("Supplier bills due soon")
-		money = [{"steps": [{"params": {"doctype": dt}}]} for dt in ("Sales Invoice", "Sales Invoice", "Payment Entry", "Purchase Invoice")]
+		money = [
+			{"steps": [{"params": {"doctype": dt}}]}
+			for dt in ("Sales Invoice", "Sales Invoice", "Payment Entry", "Purchase Invoice")
+		]
 		listed = [{"template": "money", "doctypes": reach.doctypes_of(money)}]
 		self.assertEqual(engine._fitting_templates(listed, {"Purchase Invoice", "Purchase Order"}), [])
-		self.assertEqual([t["template"] for t in engine._fitting_templates(listed, {"Sales Invoice"})], ["money"])
+		self.assertEqual(
+			[t["template"] for t in engine._fitting_templates(listed, {"Sales Invoice"})], ["money"]
+		)
 
 	def test_own_areas_are_the_modules_her_roles_reach_most_first(self):
 		frappe.get_doc("User", OWNER).add_roles("Accounts User")
@@ -570,7 +605,9 @@ class TestMatchAndAddTo(CreationCase):
 		self.assertEqual(doc.needs_practice, 1)
 		routines = json.loads(doc.practice_json)["routines"]
 		self.assertEqual(len(routines), 2)  # the agent's own routine stays, the new one is added
-		self.assertEqual({frappe.db.get_value("Jarvis Routine", r["routine"], "enabled") for r in routines}, {0})
+		self.assertEqual(
+			{frappe.db.get_value("Jarvis Routine", r["routine"], "enabled") for r in routines}, {0}
+		)
 		self.assertEqual(frappe.db.get_value(SETUP, second.name, "agent"), agent)
 
 	def test_start_from_lists_only_what_the_agent_prepares_as_covered(self):
@@ -584,7 +621,9 @@ class TestMatchAndAddTo(CreationCase):
 			agent = create.create(first.name)["agent"]
 			second, _p = self.made("je2", "Journal Entry")
 			offer = engine.match(second.name)["offers"]["agents"][0]
-		self.assertEqual((offer["name"], offer["covers"], offer["also"]), (agent, ["Journal Entry"], ["Payment Entry"]))
+		self.assertEqual(
+			(offer["name"], offer["covers"], offer["also"]), (agent, ["Journal Entry"], ["Payment Entry"])
+		)
 
 	def test_only_the_owner_can_abandon_a_setup_and_the_next_start_is_fresh(self):
 		setup = _make_setup(OWNER, [])
@@ -603,7 +642,12 @@ class TestMatchAndAddTo(CreationCase):
 		setup = _make_setup(OTHER, [])
 		with _as(OTHER), self.assertRaises(frappe.PermissionError):
 			engine.choose_agent(setup.name, agent.name)
-		frappe.db.set_value(SETUP, setup.name, "answers_json", json.dumps({"add_to": agent.name, "never": ["x"], "never_confirmed": True}))
+		frappe.db.set_value(
+			SETUP,
+			setup.name,
+			"answers_json",
+			json.dumps({"add_to": agent.name, "never": ["x"], "never_confirmed": True}),
+		)
 		with _as(OTHER), self.assertRaises(frappe.PermissionError):
 			create.create(setup.name)
 
@@ -671,9 +715,10 @@ class TestApproverDefault(CreationCase):
 		self.assertEqual(step["approver"], "")
 		self.assertFalse(self.gate_items(setup)["G7"])
 		with _as(OWNER):
-			view = engine.set_flow(setup.name, part, [{"key": KEY, "agent_may": "prepare", "approver": ADMIN}])
+			view = engine.set_flow(
+				setup.name, part, [{"key": KEY, "agent_may": "prepare", "approver": ADMIN}]
+			)
 		self.assertTrue(self.gate_items(setup)["G7"])
-
 
 	def test_an_approver_who_is_not_a_person_she_may_name_is_kept_as_text_and_never_named(self):
 		"""A user id typed as approver stays plain text: no refusal that tells it exists, no full name."""
@@ -683,13 +728,23 @@ class TestApproverDefault(CreationCase):
 		seen = {}
 		for approver in ("ac-nobody@example.com", "ac-made-up@example.com"):
 			with _as(OWNER):
-				view = engine.set_flow(setup.name, part, [{"key": KEY, "agent_may": "prepare", "approver": approver}])
+				view = engine.set_flow(
+					setup.name, part, [{"key": KEY, "agent_may": "prepare", "approver": approver}]
+				)
 			step = next(t for t in view["parts"][0]["transitions"] if t["key"] == KEY)
 			seen[approver] = step
 			self.assertEqual((step["approver"], step["approver_label"]), (approver, approver))
 		self.assertEqual(
-			{k: v for k, v in seen["ac-nobody@example.com"].items() if k not in ("approver", "approver_label")},
-			{k: v for k, v in seen["ac-made-up@example.com"].items() if k not in ("approver", "approver_label")},
+			{
+				k: v
+				for k, v in seen["ac-nobody@example.com"].items()
+				if k not in ("approver", "approver_label")
+			},
+			{
+				k: v
+				for k, v in seen["ac-made-up@example.com"].items()
+				if k not in ("approver", "approver_label")
+			},
 		)
 
 
@@ -704,10 +759,17 @@ class TestChatOnlyGoLive(CreationCase):
 
 	def test_brief_keeps_her_day_text_and_never_writes_an_empty_job_line(self):
 		"""Never-only parts once gave "- Sales Invoice: " and her own words never reached the agent."""
-		parts = [_make_part(OWNER, may="never", approver="", key=f"k{n}", title=t) for n, t in enumerate(["Sales Invoice", "Payment Entry"])]
-		text = create.brief(parts, {"never": ["Never pay"]}, "I check sales invoices and create the payment entry daily.")
+		parts = [
+			_make_part(OWNER, may="never", approver="", key=f"k{n}", title=t)
+			for n, t in enumerate(["Sales Invoice", "Payment Entry"])
+		]
+		text = create.brief(
+			parts, {"never": ["Never pay"]}, "I check sales invoices and create the payment entry daily."
+		)
 		self.assertIn("I check sales invoices and create the payment entry daily.", text)
-		self.assertFalse([line for line in text.splitlines() if line.rstrip().endswith(":") and line.startswith("- ")])
+		self.assertFalse(
+			[line for line in text.splitlines() if line.rstrip().endswith(":") and line.startswith("- ")]
+		)
 		self.assertLessEqual(len(text), create.BRIEF_CAP)
 
 	def test_an_ask_first_submit_gets_a_job_line_and_is_not_on_the_never_list(self):
@@ -720,10 +782,21 @@ class TestChatOnlyGoLive(CreationCase):
 		self.assertIn("Never submit, pay, post or file without the person's approval.", text)
 
 	def test_first_test_questions_come_from_her_real_work_not_the_generic_ones(self):
-		part = _make_part(OWNER, may="never", approver="", key="si", title="Sales Invoice", doctype="Sales Invoice")
-		activity = {"Sales Invoice": {"made": 10, "top_parties": {"Sri Lakshmi Traders": 6}, "recent": ["SINV-0001"]}}
+		part = _make_part(
+			OWNER, may="never", approver="", key="si", title="Sales Invoice", doctype="Sales Invoice"
+		)
+		activity = {
+			"Sales Invoice": {"made": 10, "top_parties": {"Sri Lakshmi Traders": 6}, "recent": ["SINV-0001"]}
+		}
 		questions = [t["question"] for t in create._seed_tests([part], activity)]
-		self.assertEqual(questions[:3], ["Which of my Sales Invoices are overdue?", "What does Sri Lakshmi Traders still owe us?", "Explain SINV-0001."])
+		self.assertEqual(
+			questions[:3],
+			[
+				"Which of my Sales Invoices are overdue?",
+				"What does Sri Lakshmi Traders still owe us?",
+				"Explain SINV-0001.",
+			],
+		)
 		self.assertGreaterEqual(len(questions), create.MIN_TESTS_RIGHT)
 
 	def test_a_chat_only_agent_goes_live_after_three_right_test_answers(self):
@@ -777,9 +850,7 @@ class TestStaleSetups(CreationCase):
 		"""A setup untouched for 30 days closes; a fresh one stays open for its person."""
 		old, _p1 = self.ready_setup()
 		fresh = _make_setup(OTHER, [_make_part(OTHER)])
-		frappe.db.set_value(
-			SETUP, old.name, "modified", add_days(now_datetime(), -31), update_modified=False
-		)
+		frappe.db.set_value(SETUP, old.name, "modified", add_days(now_datetime(), -31), update_modified=False)
 		jarvis_agent_setup.abandon_stale()
 		self.assertEqual(frappe.db.get_value(SETUP, old.name, "status"), "abandoned")
 		self.assertEqual(frappe.db.get_value(SETUP, fresh.name, "status"), "open")
@@ -815,7 +886,9 @@ class TestEditRules(CreationCase):
 		name = self.edit(agent)
 		with _as(OWNER):
 			out = edit_mod.apply(name)
-		row = frappe.db.get_value(DOCTYPE, agent, ["agent_name", "avatar_shape", "instructions"], as_dict=True)
+		row = frappe.db.get_value(
+			DOCTYPE, agent, ["agent_name", "avatar_shape", "instructions"], as_dict=True
+		)
 		self.assertEqual((out["saved"], row.agent_name, row.avatar_shape), (True, "Renamed", "square"))
 		self.assertEqual(edit_mod.read_never(row.instructions), ["Never pay", "Never email"])
 		self.assertIn("## Job\nHelp.", row.instructions)
@@ -872,7 +945,14 @@ class TestEditPrefill(CreationCase):
 		with _as(OWNER):
 			name = edit_mod.start(agent)
 			api_mod.answer(
-				name, {"agent_name": "Same", "avatar_shape": "", "avatar_color": "", "never": ["Never pay"], "never_confirmed": True}
+				name,
+				{
+					"agent_name": "Same",
+					"avatar_shape": "",
+					"avatar_color": "",
+					"never": ["Never pay"],
+					"never_confirmed": True,
+				},
 			)
 			self.assertFalse(any("face" in c for c in engine.view(name)["edit"]["changes"]))
 			edit_mod.apply(name)

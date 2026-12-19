@@ -160,7 +160,10 @@
 							<div
 								class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2"
 							>
-								<div class="flex items-center gap-3 px-4 py-3" data-change-rules-row>
+								<div
+									class="flex items-center gap-3 px-4 py-3"
+									data-change-rules-row
+								>
 									<FeatherIcon
 										name="shield"
 										class="size-4 shrink-0 text-ink-gray-7"
@@ -171,7 +174,11 @@
 											What it will never do.
 										</div>
 									</div>
-									<Button data-change-rules label="Change rules" @click="emit('change-rules')" />
+									<Button
+										data-change-rules
+										label="Change rules"
+										@click="emit('change-rules')"
+									/>
 								</div>
 								<div v-if="thread" class="flex items-center gap-3 px-4 py-3">
 									<FeatherIcon
@@ -284,7 +291,11 @@
 							@update:modelValue="(v) => (draft.money_cap = Number(v) || 0)"
 						/>
 						<!-- Teammates (the owner's): who this agent may ask, and whether others may ask it -->
-						<div v-if="agent.is_owner" data-section="teammates" class="flex flex-col gap-2">
+						<div
+							v-if="agent.is_owner"
+							data-section="teammates"
+							class="flex flex-col gap-2"
+						>
 							<FormControl
 								type="select"
 								label="Teammates"
@@ -306,9 +317,10 @@
 										:data-teammate="t.name"
 										class="flex items-center gap-3 px-4 py-3"
 									>
-										<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9">{{
-											t.agent_name
-										}}</span>
+										<span
+											class="min-w-0 flex-1 truncate text-base text-ink-gray-9"
+											>{{ t.agent_name }}</span
+										>
 										<Checkbox
 											:modelValue="draft.teammates_json.includes(t.name)"
 											:disabled="!editable"
@@ -317,13 +329,21 @@
 										/>
 									</div>
 								</div>
-								<p v-else data-teammates-empty class="px-1 text-p-sm text-ink-gray-7">
+								<p
+									v-else
+									data-teammates-empty
+									class="px-1 text-p-sm text-ink-gray-7"
+								>
 									You have no other agent to pick yet.
 								</p>
 							</template>
-							<div class="flex items-center gap-3 rounded-xl bg-surface-gray-2 px-4 py-3">
+							<div
+								class="flex items-center gap-3 rounded-xl bg-surface-gray-2 px-4 py-3"
+							>
 								<div class="min-w-0 flex-1">
-									<div class="text-base text-ink-gray-9">Can be asked by other agents</div>
+									<div class="text-base text-ink-gray-9">
+										Can be asked by other agents
+									</div>
 									<div class="text-p-sm text-ink-gray-7">
 										Off stops every teammate link to this agent.
 									</div>
@@ -968,14 +988,14 @@ function openFresh() {
 watch(
 	// one string, not an array: an array is a new value on every run and would reset the draft
 	() => `${props.agent.name}|${props.modelValue}`,
-	() => props.modelValue && openFresh(),
+	() => props.modelValue && openFresh()
 );
 // A fresher agent from the server (after a save elsewhere) replaces only the clean fields.
 watch(
 	() => fromAgent(props.agent),
 	(fresh, old) => {
 		for (const k of FIELDS) if (same(draft[k], old[k])) draft[k] = fresh[k];
-	},
+	}
 );
 
 // The apps list is an array: compared by value and in any order, never by identity.
@@ -1021,8 +1041,8 @@ async function loadOtherAgents() {
 }
 const teammateRows = computed(() =>
 	otherAgents.value.filter(
-		(a) => a.name !== props.agent.name && a.is_owner && !a.draft && a.enabled,
-	),
+		(a) => a.name !== props.agent.name && a.is_owner && !a.draft && a.enabled
+	)
 );
 function tickTeammate(name, on) {
 	const rest = draft.teammates_json.filter((k) => k !== name);
@@ -1056,8 +1076,8 @@ if (props.modelValue) {
 const CUSTOM_EXTRAS = ["routines_enabled", "web_enabled"];
 const extras = computed(() =>
 	EXTRAS.filter((x) => !x.needs || props.agent[x.needs]).filter(
-		(x) => props.agent.ability !== "custom" || CUSTOM_EXTRAS.includes(x.key),
-	),
+		(x) => props.agent.ability !== "custom" || CUSTOM_EXTRAS.includes(x.key)
+	)
 );
 
 const tokenSet = computed(() => !!(props.agent.telegram && props.agent.telegram.token_set));
@@ -1070,13 +1090,13 @@ const botNameLine = computed(() => {
 // Telegram groups (Amendments 29): offered only while the site switch is on; the owner sees the
 // registered groups by title and can remove one at once (as /group off there).
 const groupsOffered = computed(
-	() => !!(props.agent.telegram && props.agent.telegram.groups_offered),
+	() => !!(props.agent.telegram && props.agent.telegram.groups_offered)
 );
 const removed = ref([]);
 const groupRows = computed(() =>
 	((props.agent.telegram && props.agent.telegram.groups) || []).filter(
-		(g) => !removed.value.includes(g.name),
-	),
+		(g) => !removed.value.includes(g.name)
+	)
 );
 const removing = ref("");
 // The form the runtime lets through in a group: the command WITH the bot's mention (live,
@@ -1131,14 +1151,14 @@ const tabButtons = computed(() =>
 		"data-tab": t.key,
 		class: "flex-1",
 		...(t.problem ? { iconRight: ProblemDot } : {}),
-	})),
+	}))
 );
 const selectTab = (key) => (activeKey.value = key || "about");
 // Logins and Memory save per person with their own buttons; the rest ride the one Save.
 const SAVED_TABS = ["about", "abilities", "computer", "telegram"];
 const showFooter = computed(() => editable.value && SAVED_TABS.includes(activeKey.value));
 const modelLabel = computed(
-	() => modelOptions.value.find((o) => o.value === draft.model_ref)?.label || "",
+	() => modelOptions.value.find((o) => o.value === draft.model_ref)?.label || ""
 );
 // "Made from <template>": the name and the version it was made at. The server sends the name
 // only while the owner can still read the template; a gone or unshared one says so in plain words.

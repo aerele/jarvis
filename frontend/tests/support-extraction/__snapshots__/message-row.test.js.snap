@@ -7,11 +7,13 @@ exports[`assistant markdown row renders identically (light) 1`] = `
       <!-- support-agent identity line: name + role + time. Chat's
 				     assistant passes no \`sender\`, so this never renders there. -->
       <!--v-if-->
+      <!-- boxed (chat): the reply sits in one grey box (steps line + text);
+				     cards, notices and the metabar stay outside it, under it. -->
       <!-- v-html body: markdown (chat, bodyClass="jv-md") or bare
-				     Helpdesk HTML (support, bodyClass="jv-html"). Both style
-				     blocks live in this component's scoped <style> and use
-				     :deep() because v-html children carry no scope id. The base
-				     font/line/color match chat's assistant body exactly. -->
+					     Helpdesk HTML (support, bodyClass="jv-html"). Both style
+					     blocks live in this component's scoped <style> and use
+					     :deep() because v-html children carry no scope id. The base
+					     font/line/color match chat's assistant body exactly. -->
       <div data-v-25f0d04f="" class="jv-md-body jv-md" style="font-size: 14px; line-height: 1.6; color: var(--text);">
         <h4 class="jv-md-h">Summary</h4>
         <p class="jv-md-p">Here is what I found:</p>
@@ -24,14 +26,14 @@ exports[`assistant markdown row renders identically (light) 1`] = `
           <table class="jv-md-table">
             <thead>
               <tr>
-                <th style="text-align:left">Field</th>
-                <th style="text-align:left">Value</th>
+                <th class="jv-md-nw" style="text-align:left">Field</th>
+                <th class="jv-md-nw" style="text-align:left">Value</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td style="text-align:left">Status</td>
-                <td style="text-align:left">Open</td>
+                <td class="jv-md-nw" style="text-align:left">Status</td>
+                <td class="jv-md-nw" style="text-align:left"><span class="jv-md-status jv-md-status-mute">Open</span></td>
               </tr>
             </tbody>
           </table>

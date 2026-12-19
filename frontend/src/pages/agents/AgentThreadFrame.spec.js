@@ -593,7 +593,11 @@ describe("AgentThreadFrame, routines and runs refresh", () => {
 
 describe("AgentThreadFrame, the agent catches up after a settings change", () => {
 	const pending = (extra = {}) =>
-		agent("a", { is_owner: true, sync: { status: "Pending", synced_at: "2026-12-19T08:00:00" }, ...extra });
+		agent("a", {
+			is_owner: true,
+			sync: { status: "Pending", synced_at: "2026-12-19T08:00:00" },
+			...extra,
+		});
 	const synced = () => agent("a", { is_owner: true, sync: { status: "Synced" } });
 
 	it("shows Updating the agent and holds the composer until get_agent says Synced", async () => {
@@ -622,7 +626,10 @@ describe("AgentThreadFrame, the agent catches up after a settings change", () =>
 		fw.listAgents.mockResolvedValue([fresh, agent("b")]);
 		fw.getAgent.mockResolvedValueOnce(fresh).mockResolvedValue(synced());
 		thread("C1", "a");
-		const w = mount(AgentThreadFrame, { attachTo: document.body, global: { provide: { $socket: socket } } });
+		const w = mount(AgentThreadFrame, {
+			attachTo: document.body,
+			global: { provide: { $socket: socket } },
+		});
 		mounted.push(w);
 		await vi.dynamicImportSettled();
 		await flushPromises();

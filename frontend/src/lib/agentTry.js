@@ -6,7 +6,11 @@ export const MIN_RIGHT = 3;
 export const MAX_TESTS = 5;
 
 // One line of plain text, so a typed question matches the stored one (the server collapses spaces).
-export const normQuestion = (s) => String(s || "").split(/\s+/).filter(Boolean).join(" ");
+export const normQuestion = (s) =>
+	String(s || "")
+		.split(/\s+/)
+		.filter(Boolean)
+		.join(" ");
 
 export const testsOf = (agent) => (Array.isArray(agent?.tests) ? agent.tests : []);
 

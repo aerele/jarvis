@@ -14,7 +14,9 @@
 			<div class="mx-auto flex max-w-6xl flex-col gap-5">
 				<div class="flex flex-col gap-1">
 					<h1 class="text-2xl font-semibold text-ink-gray-9">Templates</h1>
-					<p class="text-p-base text-ink-gray-7">Start a new agent from a ready-made job.</p>
+					<p class="text-p-base text-ink-gray-7">
+						Start a new agent from a ready-made job.
+					</p>
 				</div>
 
 				<div class="flex flex-wrap items-center justify-between gap-3">
@@ -59,7 +61,8 @@
 							No templates of yours yet
 						</div>
 						<p class="text-p-base text-ink-gray-7">
-							To make one, open an agent's chat and ask it to save itself as a template.
+							To make one, open an agent's chat and ask it to save itself as a
+							template.
 						</p>
 					</template>
 					<template v-else>

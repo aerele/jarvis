@@ -95,7 +95,21 @@
 					:title="'Preview ' + cv.title"
 					@click.prevent="emit('open-attachment', cv)"
 				>
-					<svg class="jv-file-clip" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" /><path d="M14 2v6h6" /></svg>{{ cv.title }}
+					<svg
+						class="jv-file-clip"
+						aria-hidden="true"
+						viewBox="0 0 24 24"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="1.8"
+						stroke-linecap="round"
+						stroke-linejoin="round"
+					>
+						<path
+							d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"
+						/>
+						<path d="M14 2v6h6" /></svg
+					>{{ cv.title }}
 				</a>
 			</template>
 			<div class="jv-msgbar">
@@ -163,11 +177,7 @@
 		</div>
 	</template>
 	<template v-else>
-		<div
-			class="jv-amsg"
-			:class="{ 'jv-settling': settling }"
-			style="display: flex; gap: 12px"
-		>
+		<div class="jv-amsg" :class="{ 'jv-settling': settling }" style="display: flex; gap: 12px">
 			<slot v-if="!boxed" name="avatar" />
 			<div style="flex: 1; min-width: 0">
 				<!-- support-agent identity line: name + role + time. Chat's
@@ -267,7 +277,21 @@
 							target="_blank"
 							rel="noopener"
 						>
-							<svg class="jv-file-clip" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" /><path d="M14 2v6h6" /></svg>{{ cv.title }}
+							<svg
+								class="jv-file-clip"
+								aria-hidden="true"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.8"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+							>
+								<path
+									d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"
+								/>
+								<path d="M14 2v6h6" /></svg
+							>{{ cv.title }}
 						</a>
 					</template>
 					<div v-if="copyable" class="jv-msgbar">
@@ -407,7 +431,8 @@ onMounted(() => {
 	if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
 	reducedMql = window.matchMedia("(prefers-reduced-motion: reduce)");
 	onReducedChange();
-	if (reducedMql && reducedMql.addEventListener) reducedMql.addEventListener("change", onReducedChange);
+	if (reducedMql && reducedMql.addEventListener)
+		reducedMql.addEventListener("change", onReducedChange);
 });
 onBeforeUnmount(() => {
 	if (reducedMql && reducedMql.removeEventListener)
@@ -420,7 +445,8 @@ const revealing = ref(false);
 // Only the body's own animation counts (an animation inside the reply bubbles up here too);
 // scoped styles add a hash to the keyframes name, so match its start.
 function onRevealEnd(e) {
-	if (e.target === e.currentTarget && String(e.animationName || "").startsWith("jv-reveal")) endReveal();
+	if (e.target === e.currentTarget && String(e.animationName || "").startsWith("jv-reveal"))
+		endReveal();
 }
 let revealTimer = null;
 function endReveal() {
@@ -505,7 +531,11 @@ function setFlag(el, name, on) {
 // The fade at the right edge shows while more code lies off to the right.
 function updateOverflow(block) {
 	const pre = block.querySelector("pre");
-	const more = !!pre && !codeState[block.dataset.blockIndex]?.wrap && pre.scrollWidth > pre.clientWidth + 1 && pre.scrollLeft + pre.clientWidth < pre.scrollWidth - 1;
+	const more =
+		!!pre &&
+		!codeState[block.dataset.blockIndex]?.wrap &&
+		pre.scrollWidth > pre.clientWidth + 1 &&
+		pre.scrollLeft + pre.clientWidth < pre.scrollWidth - 1;
 	setFlag(block, "data-overflow", more);
 }
 
@@ -818,7 +848,12 @@ const quoted = computed(() =>
 	white-space: nowrap;
 }
 .jv-live-shimmer {
-	background: linear-gradient(90deg, var(--text-3) 0 38%, var(--text) 50%, var(--text-3) 62% 100%);
+	background: linear-gradient(
+		90deg,
+		var(--text-3) 0 38%,
+		var(--text) 50%,
+		var(--text-3) 62% 100%
+	);
 	background-size: 220% 100%;
 	background-position: 100% 0;
 	-webkit-background-clip: text;
@@ -871,7 +906,13 @@ const quoted = computed(() =>
 }
 /* The whole reply sweeps in from the top-left (fix 10); the mask is dropped on animationend. */
 .jv-reveal {
-	-webkit-mask-image: linear-gradient(135deg, #000 0%, #000 42%, transparent 58%, transparent 100%);
+	-webkit-mask-image: linear-gradient(
+		135deg,
+		#000 0%,
+		#000 42%,
+		transparent 58%,
+		transparent 100%
+	);
 	mask-image: linear-gradient(135deg, #000 0%, #000 42%, transparent 58%, transparent 100%);
 	-webkit-mask-size: 260% 260%;
 	mask-size: 260% 260%;

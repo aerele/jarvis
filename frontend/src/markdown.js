@@ -64,7 +64,8 @@ function fileChip(dir, name, line, href) {
 	}
 	return `<code class="jv-md-code jv-fchip" title="${title}">${body}</code>`;
 }
-const GH_ITEM_RE = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)(?:[/?#]\S*)?$/;
+const GH_ITEM_RE =
+	/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)(?:[/?#]\S*)?$/;
 const GH_BLOB_RE =
 	/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/blob\/([^/\s]+)\/([^\s#?]+?)(?:[?][^#\s]*)?(?:#L(\d+)(?:-L\d+)?)?$/;
 // A markdown link whose target is a GitHub pull / issue / file URL: a chip, keeping the href.
@@ -281,7 +282,9 @@ function renderTable(rows) {
 		r.forEach((c, i) => {
 			const st = statusClass(c);
 			const inner = inline(c);
-			h += `<td${nw(c)} style="text-align:${align(i)}">${st ? `<span${st}>${inner}</span>` : inner}</td>`;
+			h += `<td${nw(c)} style="text-align:${align(i)}">${
+				st ? `<span${st}>${inner}</span>` : inner
+			}</td>`;
 		});
 		h += "</tr>";
 	});

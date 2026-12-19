@@ -153,8 +153,12 @@ class TestAgentActivity(_Runner):
 		self.write(ref_name="TD-0001")
 		with agent_audit.agent_scope(self.agent.name):
 			agent_audit.record_write(
-				actor=OWNER, tool="update_doc", args={"doctype": "Note", "name": todo.name},
-				result=None, outcome="applied", provenance="chat",
+				actor=OWNER,
+				tool="update_doc",
+				args={"doctype": "Note", "name": todo.name},
+				result=None,
+				outcome="applied",
+				provenance="chat",
 			)
 		rows = self.activity()["rows"]
 		note = [r for r in rows if r["record"]["doctype"] == "Note"]
@@ -169,8 +173,12 @@ class TestAgentActivity(_Runner):
 		comment = note.add_comment("Comment", "sent the quote")
 		with agent_audit.agent_scope(self.agent.name):
 			agent_audit.record_write(
-				actor=OWNER, tool="create_doc", args={"doctype": "Comment", "name": comment.name},
-				result=None, outcome="applied", provenance="chat",
+				actor=OWNER,
+				tool="create_doc",
+				args={"doctype": "Comment", "name": comment.name},
+				result=None,
+				outcome="applied",
+				provenance="chat",
 			)
 		rows = [r for r in self.activity()["rows"] if r["tool"] == "create_doc"]
 		self.assertEqual(rows[0]["record"], {"doctype": "Note", "name": note.name, "title": "Call Ravi"})

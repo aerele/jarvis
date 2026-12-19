@@ -16,7 +16,12 @@
 				<div v-for="(r, i) in never" :key="r" class="flex items-center gap-3 px-4 py-3">
 					<FeatherIcon name="x" class="size-4 shrink-0 text-ink-red-3" />
 					<span class="min-w-0 flex-1 text-base text-ink-gray-9">{{ r }}</span>
-					<Button variant="ghost" icon="trash-2" :aria-label="`Remove ${r}`" @click="never.splice(i, 1)" />
+					<Button
+						variant="ghost"
+						icon="trash-2"
+						:aria-label="`Remove ${r}`"
+						@click="never.splice(i, 1)"
+					/>
 				</div>
 				<div class="flex items-center gap-3 px-4 py-3" data-always-never>
 					<FeatherIcon name="x" class="size-4 shrink-0 text-ink-red-3" />

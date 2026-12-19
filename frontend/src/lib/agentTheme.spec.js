@@ -107,8 +107,12 @@ describe("agent chat tokens, contrast", () => {
 
 	it("gives the bubble, bubble line and composer line tokens, with the Slate special case", () => {
 		const teal = agentThemeVars("#0d9488", false);
-		expect(teal["--agent-bubble"]).toBe("color-mix(in srgb, #0d9488 11%, var(--surface, #fff))");
-		expect(teal["--agent-bubble-line"]).toBe("color-mix(in srgb, #0d9488 26%, var(--surface, #fff))");
+		expect(teal["--agent-bubble"]).toBe(
+			"color-mix(in srgb, #0d9488 11%, var(--surface, #fff))"
+		);
+		expect(teal["--agent-bubble-line"]).toBe(
+			"color-mix(in srgb, #0d9488 26%, var(--surface, #fff))"
+		);
 		expect(teal["--agent-line"]).toBe("#0d9488");
 		const violetDark = agentThemeVars("#7c3aed", true);
 		expect(violetDark["--agent-bubble"]).toContain("#7c3aed 20%");

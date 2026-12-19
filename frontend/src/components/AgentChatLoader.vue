@@ -4,7 +4,12 @@
 	     band by band as the agent's own parts (stacks, connectors, computer, memory, routines)
 	     drop in, then the full glossy face. Eyes are sleepy slits while loading, open when full,
 	     then blink and look around (the AgentAvatar "thinking" cycle) on the ready screen. -->
-	<div class="acl" :class="{ 'is-awake': awake, 'is-complete': complete }" role="status" aria-live="polite">
+	<div
+		class="acl"
+		:class="{ 'is-awake': awake, 'is-complete': complete }"
+		role="status"
+		aria-live="polite"
+	>
 		<div class="acl-stage" aria-hidden="true">
 			<span
 				v-for="c in shown"
@@ -48,7 +53,12 @@
 		<span class="acl-sub">{{ copy.sub }}</span>
 		<!-- A new agent: its real stages, ticked as each one finishes. -->
 		<ul v-if="stages.length" class="acl-stages" data-agent-stages>
-			<li v-for="st in stages" :key="st.label" class="acl-stage-line" :class="`is-${st.state}`">
+			<li
+				v-for="st in stages"
+				:key="st.label"
+				class="acl-stage-line"
+				:class="`is-${st.state}`"
+			>
 				<svg
 					v-if="st.state === 'done'"
 					width="12"
@@ -114,7 +124,11 @@ let timers = [];
 function chipStyle(c) {
 	const x = c.side * 150;
 	const y = HOLD_Y[Math.floor(c.index / (plan.value.groups[0]?.length || 1)) % 2];
-	return { "--c": warmShade(color.value, c.index, parts.value.length), "--x": `${x}px`, "--y": `${y}px` };
+	return {
+		"--c": warmShade(color.value, c.index, parts.value.length),
+		"--x": `${x}px`,
+		"--y": `${y}px`,
+	};
 }
 
 const at = (ms, fn) => timers.push(setTimeout(fn, ms));
@@ -208,7 +222,12 @@ onBeforeUnmount(() => {
 	content: "";
 	position: absolute;
 	inset: 0;
-	background: linear-gradient(105deg, transparent 35%, rgb(255 255 255 / 0.28) 50%, transparent 65%);
+	background: linear-gradient(
+		105deg,
+		transparent 35%,
+		rgb(255 255 255 / 0.28) 50%,
+		transparent 65%
+	);
 	background-size: 250% 100%;
 	animation: acl-sweep 2.6s ease-in-out infinite;
 }

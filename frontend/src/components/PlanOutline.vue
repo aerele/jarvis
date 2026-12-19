@@ -34,7 +34,10 @@ function isVerified(step) {
 // Order"). The verb may arrive under another key and as a tool id ("send_email"); an id is shown
 // as words, never raw. Only a step with nothing at all reads "Run".
 const words = (v) => {
-	const t = String(v || "").replace(/^jarvis__/, "").replace(/_/g, " ").trim();
+	const t = String(v || "")
+		.replace(/^jarvis__/, "")
+		.replace(/_/g, " ")
+		.trim();
 	return t ? t.charAt(0).toUpperCase() + t.slice(1) : "";
 };
 function stepLabel(step) {

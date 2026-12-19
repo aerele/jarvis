@@ -39,13 +39,25 @@ describe("R1 inline code names", () => {
 describe("R3 menus", () => {
 	it("tool row: plain label, help line, same id, no TOOL tag", () => {
 		const it = toolItem({ name: "add_comment", description: "On any record. More text." });
-		expect(it).toMatchObject({ value: "add_comment", label: "Adding a comment", help: "On any record" });
+		expect(it).toMatchObject({
+			value: "add_comment",
+			label: "Adding a comment",
+			help: "On any record",
+		});
 		expect(toolItem("get_list").label).toBe("Looking up records");
 		expect(toolItem("zz_new_tool").label).toBe("Zz new tool");
 	});
 	it("server menu row: its label and help show, the inserted id stays the tool name", () => {
-		const it = toolItem({ name: "add_comment", label: "Add a comment", help: "On any record" });
-		expect(it).toMatchObject({ value: "add_comment", label: "Add a comment", help: "On any record" });
+		const it = toolItem({
+			name: "add_comment",
+			label: "Add a comment",
+			help: "On any record",
+		});
+		expect(it).toMatchObject({
+			value: "add_comment",
+			label: "Add a comment",
+			help: "On any record",
+		});
 		// A row with no label (older endpoint shape) keeps today's wording.
 		expect(toolItem({ name: "add_comment" }).label).toBe("Adding a comment");
 	});
@@ -54,7 +66,10 @@ describe("R3 menus", () => {
 		expect([0, 1, 2].map((i) => sectionAt(items, i))).toEqual(["Actions", "", "DocTypes"]);
 	});
 	it("skill label is humanised and id kept", () => {
-		expect(skillItem({ skill_name: "month_end" })).toMatchObject({ value: "month_end", label: "Month end" });
+		expect(skillItem({ skill_name: "month_end" })).toMatchObject({
+			value: "month_end",
+			label: "Month end",
+		});
 	});
 	it("user row: name first, email second, value is the email", () => {
 		expect(userItem({ value: "a@b.com", description: "Asha Rao" })).toMatchObject({
@@ -91,7 +106,9 @@ describe("R2 spacing", () => {
 			/\.jv-metabar \{\s*position: absolute;\s*left: 0;\s*top: 100%;\s*margin-top: 0;[^}]*pointer-events: none;/
 		);
 		expect(chatCss).toMatch(/\.jv-amsg:focus-within \.jv-metabar \{\s*pointer-events: auto;/);
-		expect(css("../components/chat/Message.vue")).toMatch(/\.jv-amsg \{\s*position: relative;/);
+		expect(css("../components/chat/Message.vue")).toMatch(
+			/\.jv-amsg \{\s*position: relative;/
+		);
 	});
 	it("a user message's hover row overlays instead of taking height", () => {
 		expect(css("../components/chat/Message.vue")).toMatch(
@@ -113,14 +130,18 @@ describe("R1 names with a company abbreviation", () => {
 		const r = { "Cash - ATD": "Account" };
 		const re2 = /(?<![\w&-])(Cash - ATD)(?![\w-])/g;
 		const h = linkifyDocs(
-			renderMarkdown("`Cash - ATD` and `Demo Bank Account - ATD` and `a - b`", { recordNames: true }),
+			renderMarkdown("`Cash - ATD` and `Demo Bank Account - ATD` and `a - b`", {
+				recordNames: true,
+			}),
 			r,
 			re2
 		);
 		expect(h).toContain("/app/account/Cash%20-%20ATD");
 		expect(h).toContain("and Demo Bank Account - ATD and");
 		expect(h).toContain('<code class="jv-md-code">a - b</code>');
-		expect(renderMarkdown("`Stores (Main) - ATD`", { recordNames: true })).not.toContain("<code");
+		expect(renderMarkdown("`Stores (Main) - ATD`", { recordNames: true })).not.toContain(
+			"<code"
+		);
 		expect(renderMarkdown("`f(x) - Y`", { recordNames: true })).toContain("<code");
 	});
 });

@@ -590,7 +590,9 @@ def teamwork_on(row) -> bool:
 def team_fields() -> list[str]:
 	"""The teamwork columns to read, once the site has them (a bench on this code before its
 	migrate reads none, so every agent reads as "Only these" with no list: no ask tool)."""
-	return [f for f in ("teammates_mode", "teammates_json", "can_be_asked") if frappe.db.has_column(DOCTYPE, f)]
+	return [
+		f for f in ("teammates_mode", "teammates_json", "can_be_asked") if frappe.db.has_column(DOCTYPE, f)
+	]
 
 
 def addon_fields() -> list[str]:
@@ -847,9 +849,7 @@ def is_ready(row) -> bool:
 def first_sync_pending(row) -> bool:
 	"""The agent is on, has never reached the runtime, and its first push is on the way (a
 	new agent). Not an agent that is catching up after an edit: that one has ``synced_at``."""
-	return bool(
-		cint(row.get("enabled")) and row.get("sync_status") == "Pending" and not row.get("synced_at")
-	)
+	return bool(cint(row.get("enabled")) and row.get("sync_status") == "Pending" and not row.get("synced_at"))
 
 
 def first_sync_pending_id(agent_id: str) -> bool:

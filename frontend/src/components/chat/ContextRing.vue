@@ -46,7 +46,9 @@
 						stroke-linejoin="round"
 					/>
 				</svg>
-				<span v-if="!compacting && !compacted" data-ctx-pct class="jv-ctx-pct">{{ pct }}%</span>
+				<span v-if="!compacting && !compacted" data-ctx-pct class="jv-ctx-pct"
+					>{{ pct }}%</span
+				>
 			</button>
 		</template>
 		<template #body="{ close }">
@@ -114,7 +116,6 @@ const props = defineProps({
 	compacted: { type: Boolean, default: false },
 });
 defineEmits(["compact"]);
-
 
 const used = computed(() => Number(props.context?.used || 0));
 const capacity = computed(() => Number(props.context?.capacity || 0));

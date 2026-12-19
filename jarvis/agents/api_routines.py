@@ -204,7 +204,11 @@ def set_routine_enabled(name: str, enabled: int | str | bool) -> dict:
 	from jarvis.agents.creation import practice
 
 	user = frappe.session.user
-	agent, owner, now_on = frappe.db.get_value(ROUTINE, name, ["agent", "routine_owner", "enabled"]) or (None, None, 0)
+	agent, owner, now_on = frappe.db.get_value(ROUTINE, name, ["agent", "routine_owner", "enabled"]) or (
+		None,
+		None,
+		0,
+	)
 	hold = practice.hold_of(practice.held_state(agent), name, now_on) if agent and owner == user else None
 	if hold is not None:
 		# A draft agent, or a live one with new routines to practise: the switch says "include it
@@ -865,7 +869,11 @@ def _routine_dtos(rows: list, user: str) -> list[dict]:
 	out = [_routine_dto(r, steps.get(r.name, []), last.get(r.name), user) for r in rows]
 	for dto in out:
 		# "practice": {included} while the routine waits for the practice run, else None
-		dto["practice"] = practice.hold_of(states.get(dto["agent"]), dto["name"], dto["enabled"]) if dto["is_owner"] else None
+		dto["practice"] = (
+			practice.hold_of(states.get(dto["agent"]), dto["name"], dto["enabled"])
+			if dto["is_owner"]
+			else None
+		)
 	return out
 
 

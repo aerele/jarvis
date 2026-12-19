@@ -85,7 +85,6 @@
 				<ComputerActivityList v-if="activityOpen" :agent="agent.name" />
 			</template>
 
-
 			<ErrorMessage :message="error" />
 		</div>
 		<ErrorMessage v-if="!info" :message="error" />

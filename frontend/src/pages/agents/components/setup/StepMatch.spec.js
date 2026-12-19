@@ -28,7 +28,9 @@ describe("StepMatch templates", () => {
 	const many = [1, 2, 3, 4, 5].map((n) => ({ template: `t${n}`, title: `Job ${n}` }));
 
 	it("lists the top three and links to all of them", async () => {
-		const w = mount(StepMatch, { props: { setup: {}, offers: { agents: [], templates: many } } });
+		const w = mount(StepMatch, {
+			props: { setup: {}, offers: { agents: [], templates: many } },
+		});
 		expect(w.findAll("[data-choice='template']")).toHaveLength(3);
 		await w.find("[data-browse-templates]").trigger("click");
 		expect(w.emitted("browse")).toHaveLength(1);

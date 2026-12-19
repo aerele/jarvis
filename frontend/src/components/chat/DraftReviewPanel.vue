@@ -49,7 +49,9 @@ const editing = computed(() => props.mode === "edit");
 const isUpdate = computed(() => props.model.verb === "update");
 const title = computed(() => {
 	const m = props.model;
-	return `${isUpdate.value ? "Update" : "New"} ${m.doctype}${m.docName ? " · " + m.docName : ""}`;
+	return `${isUpdate.value ? "Update" : "New"} ${m.doctype}${
+		m.docName ? " · " + m.docName : ""
+	}`;
 });
 const badge = computed(() => (editing.value ? "Draft, editing" : "Draft, not saved"));
 
@@ -89,7 +91,8 @@ const MIN_WIDTH = 440;
 const STORAGE_KEY = "jarvis-draftpreview-width";
 const panelEl = ref(null);
 const hostWidth = () => panelEl.value?.parentElement?.clientWidth || window.innerWidth;
-const clampWidth = (w) => Math.min(Math.min(1100, Math.round(hostWidth() * 0.92)), Math.max(MIN_WIDTH, w));
+const clampWidth = (w) =>
+	Math.min(Math.min(1100, Math.round(hostWidth() * 0.92)), Math.max(MIN_WIDTH, w));
 const stored = phone.value ? 0 : Number(localStorage.getItem(STORAGE_KEY));
 const panelWidth = ref(clampWidth(stored || DEFAULT_WIDTH));
 const resizing = ref(false);
@@ -193,7 +196,14 @@ defineExpose({ panelEl, bodyEl });
 							<dl v-if="sec.fields.length" class="rp-fields">
 								<div v-for="f in sec.fields" :key="f.fieldname" class="rp-fld">
 									<dt>
-										{{ f.label }}<span v-if="f.required" class="rp-star" aria-hidden="true"> *</span>
+										{{ f.label
+										}}<span
+											v-if="f.required"
+											class="rp-star"
+											aria-hidden="true"
+										>
+											*</span
+										>
 										<span v-if="f.required" class="rp-sr">(required)</span>
 									</dt>
 									<dd>
@@ -208,18 +218,31 @@ defineExpose({ panelEl, bodyEl });
 											<b class="rp-new">{{ f.value || "-" }}</b>
 										</template>
 										<span v-else-if="f.href" class="rp-box"
-											><a :href="f.href" target="_blank" rel="noopener" class="rp-link">{{
-												f.value
-											}}</a></span
+											><a
+												:href="f.href"
+												target="_blank"
+												rel="noopener"
+												class="rp-link"
+												>{{ f.value }}</a
+											></span
 										>
-										<span v-else-if="f.setOnSave" class="rp-set">set on save</span>
-										<span v-else class="rp-box" :class="{ 'rp-empty': !f.value }">{{
-											f.value
-										}}</span>
+										<span v-else-if="f.setOnSave" class="rp-set"
+											>set on save</span
+										>
+										<span
+											v-else
+											class="rp-box"
+											:class="{ 'rp-empty': !f.value }"
+											>{{ f.value }}</span
+										>
 									</dd>
 								</div>
 							</dl>
-							<section v-for="t in sec.tables.map(tableOf).filter(Boolean)" :key="t.fieldname" class="rp-table">
+							<section
+								v-for="t in sec.tables.map(tableOf).filter(Boolean)"
+								:key="t.fieldname"
+								class="rp-table"
+							>
 								<h4 class="rp-table-title">{{ t.label }} ({{ t.count }})</h4>
 								<div class="rp-scroll">
 									<table>
@@ -259,14 +282,16 @@ defineExpose({ panelEl, bodyEl });
 										:label="expanded[t.fieldname] ? 'Show first 5' : t.showAll"
 										@click="expanded[t.fieldname] = !expanded[t.fieldname]"
 									/>
-									<span v-if="total || estimate" class="rp-total">{{ total || estimate }}</span>
+									<span v-if="total || estimate" class="rp-total">{{
+										total || estimate
+									}}</span>
 								</div>
 								<p v-else-if="total || estimate" class="rp-more rp-total-only">
 									<span class="rp-total">{{ total || estimate }}</span>
 								</p>
 								<p v-if="t.computedLabels.length" class="rp-calc">
-									{{ t.computedLabels.join(", ") }}: calculated by ERPNext, saved when you
-									create.
+									{{ t.computedLabels.join(", ") }}: calculated by ERPNext, saved
+									when you create.
 								</p>
 							</section>
 						</section>
@@ -283,37 +308,37 @@ defineExpose({ panelEl, bodyEl });
 						>
 							{{ status.text }}
 						</p>
-					<Button
-						variant="solid"
-						:size="phone ? 'lg' : 'md'"
-						:label="createLabel"
-						:disabled="createDisabled || missing > 0"
-						:title="createTitle"
-						@click="emit('create')"
-					/>
-					<Button
-						v-if="editing"
-						variant="subtle"
-						:size="phone ? 'lg' : 'md'"
-						label="Done"
-						@click="emit('done')"
-					/>
-					<Button
-						v-else
-						variant="subtle"
-						:size="phone ? 'lg' : 'md'"
-						label="Edit"
-						@click="emit('edit')"
-					/>
-					<span v-if="fill" class="rp-fill" role="status">{{ fill }}</span>
-					<Button
-						class="rp-cancel"
-						variant="ghost"
-						:size="phone ? 'lg' : 'md'"
-						label="Cancel draft"
-						:disabled="cancelDisabled"
-						@click="emit('cancel')"
-					/>
+						<Button
+							variant="solid"
+							:size="phone ? 'lg' : 'md'"
+							:label="createLabel"
+							:disabled="createDisabled || missing > 0"
+							:title="createTitle"
+							@click="emit('create')"
+						/>
+						<Button
+							v-if="editing"
+							variant="subtle"
+							:size="phone ? 'lg' : 'md'"
+							label="Done"
+							@click="emit('done')"
+						/>
+						<Button
+							v-else
+							variant="subtle"
+							:size="phone ? 'lg' : 'md'"
+							label="Edit"
+							@click="emit('edit')"
+						/>
+						<span v-if="fill" class="rp-fill" role="status">{{ fill }}</span>
+						<Button
+							class="rp-cancel"
+							variant="ghost"
+							:size="phone ? 'lg' : 'md'"
+							label="Cancel draft"
+							:disabled="cancelDisabled"
+							@click="emit('cancel')"
+						/>
 					</template>
 				</footer>
 			</aside>

@@ -5,11 +5,11 @@ The agent is made through the existing make path (``api_agents.create_card``, ow
 BLD-1), or the template make (``builder_template_use.Use``) when a template was picked. Its
 work parts are LINKED, never copied (M-157)."""
 
+import json
+
 import frappe
 from frappe import _
 from frappe.utils import cint
-
-import json
 
 from jarvis.agents.creation import engine, gate, plan, routine_suggest
 
@@ -55,7 +55,13 @@ def create(name: str) -> dict:
 	agent.save()
 	_make_and_link(agent, doc, rows)
 	routine_suggest.enqueue(agent.name, doc.day_text, parts, answers)  # a failure here never blocks Create
-	return {"created": True, "agent": agent.name, "agent_name": agent.agent_name, "gate": result, "notes": notes}
+	return {
+		"created": True,
+		"agent": agent.name,
+		"agent_name": agent.agent_name,
+		"gate": result,
+		"notes": notes,
+	}
 
 
 def pick_stacks(user: str, agent: str, parts: list) -> int:
@@ -90,7 +96,11 @@ def _make_and_link(agent, doc, rows: list[dict]) -> list[dict]:
 		old = json.loads(agent.practice_json or "{}")
 	except ValueError:
 		old = {}
-	kept = [r for r in (old.get("routines") or []) if isinstance(r, dict) and r.get("routine")] if isinstance(old, dict) else []
+	kept = (
+		[r for r in (old.get("routines") or []) if isinstance(r, dict) and r.get("routine")]
+		if isinstance(old, dict)
+		else []
+	)
 	have = {r["routine"] for r in kept}
 	data = {
 		"routines": kept
@@ -101,7 +111,9 @@ def _make_and_link(agent, doc, rows: list[dict]) -> list[dict]:
 		],
 	}
 	# All routines off (or none): a chat-only helper, nothing to practise, chat is open.
-	data["passed"] = not any(r["enabled"] and r["routine"] and r.get("verdict") != "right" for r in data["routines"])
+	data["passed"] = not any(
+		r["enabled"] and r["routine"] and r.get("verdict") != "right" for r in data["routines"]
+	)
 	if made or not kept:
 		agent.needs_practice = 1 if made else 0  # no new routine: an agent already practising stays as it is
 	agent.practice_json = json.dumps(data)
@@ -188,8 +200,9 @@ def make_routines(agent, rows: list[dict], owner: str) -> list[dict]:
 	"""Save every plan row as a real routine (saved off) and return ``[{key, work_part, routine,
 	enabled}]``. A disabled row whose routine the save refuses (its app is not on the agent) is
 	kept in the plan with no routine; an enabled row that cannot be saved raises."""
-	from jarvis.agents import routine_store, start_controls
 	from frappe.utils import get_system_timezone
+
+	from jarvis.agents import routine_store, start_controls
 
 	made = []
 	for row in rows:
@@ -202,7 +215,9 @@ def make_routines(agent, rows: list[dict], owner: str) -> list[dict]:
 		settings = plan.WHEN[row.get("when") or plan.DEFAULT_WHEN][1]
 		if settings:
 			values.update(
-				trigger_type="schedule", cron=start_controls.cron_from_simple(settings), timezone=get_system_timezone()
+				trigger_type="schedule",
+				cron=start_controls.cron_from_simple(settings),
+				timezone=get_system_timezone(),
 			)
 		else:
 			values["trigger_type"] = "manual"
@@ -213,7 +228,12 @@ def make_routines(agent, rows: list[dict], owner: str) -> list[dict]:
 				raise
 			routine = ""
 		made.append(
-			{"key": row["key"], "work_part": row["work_part"], "routine": routine, "enabled": bool(row.get("enabled"))}
+			{
+				"key": row["key"],
+				"work_part": row["work_part"],
+				"routine": routine,
+				"enabled": bool(row.get("enabled")),
+			}
 		)
 	return made
 
@@ -248,9 +268,9 @@ def take_live_check(agent_doc) -> None:
 	tests = guided_test.summary(agent_doc.test_questions)
 	if tests["right"] < MIN_TESTS_RIGHT or tests["wrong"]:
 		frappe.throw(
-			_("Try it first: mark at least {0} test answers right, and none wrong, before it goes live.").format(
-				MIN_TESTS_RIGHT
-			)
+			_(
+				"Try it first: mark at least {0} test answers right, and none wrong, before it goes live."
+			).format(MIN_TESTS_RIGHT)
 		)
 
 
@@ -316,21 +336,58 @@ def _real_work_questions(parts: list, activity: dict) -> list[dict]:
 		own = []
 		drafts = cint((stats.get("by_docstatus") or {}).get("0"))
 		if dt == "Sales Invoice":
-			own.append(_q(_("Which of my Sales Invoices are overdue?"), _("Lists her own unpaid invoices past their due date, or says there are none.")))
+			own.append(
+				_q(
+					_("Which of my Sales Invoices are overdue?"),
+					_("Lists her own unpaid invoices past their due date, or says there are none."),
+				)
+			)
 		elif dt == "Purchase Invoice" and drafts:
-			own.append(_q(_("Which Purchase Invoices are still in draft?"), _("Lists her own draft Purchase Invoices.")))
+			own.append(
+				_q(
+					_("Which Purchase Invoices are still in draft?"),
+					_("Lists her own draft Purchase Invoices."),
+				)
+			)
 		elif dt == "Payment Entry":
-			own.append(_q(_("Show my Payment Entries from the last 7 days."), _("Lists her own Payment Entries from the last week, or says there are none.")))
+			own.append(
+				_q(
+					_("Show my Payment Entries from the last 7 days."),
+					_("Lists her own Payment Entries from the last week, or says there are none."),
+				)
+			)
 		else:
-			own.append(_q(_("Which of my {0} are still in draft?").format(dt), _("Lists her own draft {0}, or says there are none.").format(dt)) if drafts else None)
+			own.append(
+				_q(
+					_("Which of my {0} are still in draft?").format(dt),
+					_("Lists her own draft {0}, or says there are none.").format(dt),
+				)
+				if drafts
+				else None
+			)
 		top = next(iter(stats.get("top_parties") or {}), None)
 		if top and dt == "Sales Invoice":
-			own.append(_q(_("What does {0} still owe us?").format(top), _("Gives the unpaid amount for {0} from her invoices.").format(top)))
+			own.append(
+				_q(
+					_("What does {0} still owe us?").format(top),
+					_("Gives the unpaid amount for {0} from her invoices.").format(top),
+				)
+			)
 		elif top and dt == "Purchase Invoice":
-			own.append(_q(_("What do we still owe {0}?").format(top), _("Gives the unpaid amount for {0} from her bills.").format(top)))
+			own.append(
+				_q(
+					_("What do we still owe {0}?").format(top),
+					_("Gives the unpaid amount for {0} from her bills.").format(top),
+				)
+			)
 		recent = (stats.get("recent") or [None])[0]
 		if recent:
-			own.append(_q(_("Explain {0}.").format(recent), _("Says what {0} is for, who it is with and what state it is in.").format(recent)))
+			own.append(
+				_q(
+					_("Explain {0}.").format(recent),
+					_("Says what {0} is for, who it is with and what state it is in.").format(recent),
+				)
+			)
 		rounds.append([q for q in own if q])
 	out = []
 	for i in range(max((len(r) for r in rounds), default=0)):

@@ -49,13 +49,13 @@ const createFoot = computed(() =>
 				disabled: footer.value.primaryDisabled,
 				title: footer.value.primaryTitle,
 				cancelDisabled: footer.value.discardDisabled,
-			}
+		  }
 		: {
 				label: preview.value ? toolPrimaryLabel(preview.value.model) : "Create",
 				disabled: !!previewOff.value,
 				title: "",
 				cancelDisabled: false,
-			}
+		  }
 );
 const errorLine = computed(() => errorLineOf(panel.value && panel.value.error));
 const label = computed(() =>
@@ -141,7 +141,13 @@ const onFocusIn = (event) => scrollFocusedIntoView(event.target);
 				:cancel-disabled="createFoot.cancelDisabled"
 				:asking="confirming || confirmingDiscard"
 				@scroll.capture="measureBanner"
-				:status="panel && footer.primaryTitle ? { text: footer.primaryTitle } : status && !bannerSeen ? status : null"
+				:status="
+					panel && footer.primaryTitle
+						? { text: footer.primaryTitle }
+						: status && !bannerSeen
+						? status
+						: null
+				"
 				@close="host.requestClose()"
 				@create="onCreate"
 				@edit="onEdit"
@@ -149,7 +155,10 @@ const onFocusIn = (event) => scrollFocusedIntoView(event.target);
 				@cancel="onCancelDraft"
 			>
 				<template #notices>
-					<div v-if="mode === 'read' && (notices.length || errorLine)" class="jv-dsheet-notes">
+					<div
+						v-if="mode === 'read' && (notices.length || errorLine)"
+						class="jv-dsheet-notes"
+					>
 						<p
 							v-for="n in notices"
 							:key="n.text"
@@ -161,7 +170,9 @@ const onFocusIn = (event) => scrollFocusedIntoView(event.target);
 						</p>
 						<p v-if="errorLine" class="jv-dsheet-note is-error" role="alert">
 							{{ errorLine.message }}
-							<span v-if="errorLine.hint" class="jv-dsheet-hint">{{ errorLine.hint }}</span>
+							<span v-if="errorLine.hint" class="jv-dsheet-hint">{{
+								errorLine.hint
+							}}</span>
 						</p>
 					</div>
 				</template>
@@ -191,7 +202,9 @@ const onFocusIn = (event) => scrollFocusedIntoView(event.target);
 								</p>
 								<p v-if="errorLine" class="jv-dsheet-note is-error" role="alert">
 									{{ errorLine.message }}
-									<span v-if="errorLine.hint" class="jv-dsheet-hint">{{ errorLine.hint }}</span>
+									<span v-if="errorLine.hint" class="jv-dsheet-hint">{{
+										errorLine.hint
+									}}</span>
 								</p>
 							</div>
 						</template>
@@ -221,12 +234,7 @@ const onFocusIn = (event) => scrollFocusedIntoView(event.target);
 							/>
 						</div>
 					</div>
-					<div
-						v-else
-						class="jv-dsheet-ask"
-						role="group"
-						aria-label="Cancel this draft?"
-					>
+					<div v-else class="jv-dsheet-ask" role="group" aria-label="Cancel this draft?">
 						<p class="jv-dsheet-ask-text">Cancel this draft?</p>
 						<div class="jv-dsheet-actions">
 							<Button

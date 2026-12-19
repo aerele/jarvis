@@ -426,10 +426,12 @@ describe("live box, plain turns", () => {
 			elapsed: "8s",
 			idleText: "Thinking",
 		});
-		expect(box.rows).toEqual([{ text: "Clicking on the page\u2026", state: "current", sub: "8s" }]);
-		expect(liveBox({ toolPhrase: "Clicking on the page\u2026", showDetail: false }).rows[0].text).toBe(
-			"Thinking"
-		);
+		expect(box.rows).toEqual([
+			{ text: "Clicking on the page\u2026", state: "current", sub: "8s" },
+		]);
+		expect(
+			liveBox({ toolPhrase: "Clicking on the page\u2026", showDetail: false }).rows[0].text
+		).toBe("Thinking");
 	});
 
 	it("done steps are muted and the newest is current, with one sub-line", () => {
@@ -684,13 +686,23 @@ describe("applyToolArgs", () => {
 		{ id: "b", name: "jarvis__computer_act", status: "running" },
 	];
 	it("binds by tool_call_id, else the newest running tool of that name", () => {
-		const byId = applyToolArgs(tools, { tool_call_id: "a", tool_name: "computer_act", args: { action: "click" } });
+		const byId = applyToolArgs(tools, {
+			tool_call_id: "a",
+			tool_name: "computer_act",
+			args: { action: "click" },
+		});
 		expect(byId[0].args).toEqual({ action: "click" });
-		const byName = applyToolArgs(tools, { tool_call_id: null, tool_name: "computer_act", args: { key: "Enter" } });
+		const byName = applyToolArgs(tools, {
+			tool_call_id: null,
+			tool_name: "computer_act",
+			args: { key: "Enter" },
+		});
 		expect(byName[1].args).toEqual({ key: "Enter" });
 		expect(byName[0].args).toBeUndefined();
 	});
 	it("leaves the list alone when nothing matches", () => {
-		expect(applyToolArgs(tools, { tool_name: "computer_browse", args: { host: "x.io" } })).toBe(tools);
+		expect(
+			applyToolArgs(tools, { tool_name: "computer_browse", args: { host: "x.io" } })
+		).toBe(tools);
 	});
 });

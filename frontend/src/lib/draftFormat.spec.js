@@ -17,16 +17,40 @@ const payment = (extra = {}) => ({
 			party_type: "Customer",
 			paid_amount: 76000,
 			paid_to: "Cash - ATD",
-			references: [{ reference_doctype: "Sales Invoice", reference_name: "ACC-SINV-2026-00014" }],
+			references: [
+				{ reference_doctype: "Sales Invoice", reference_name: "ACC-SINV-2026-00014" },
+			],
 		},
 		...extra,
 	},
 	rows: [
 		{ label: "Payment Type", value: "Receive" },
-		{ label: "Posting Date", value: "2026-12-16", fieldname: "posting_date", fieldtype: "Date" },
-		{ label: "Party", value: "Maruti Hardware", fieldname: "party", fieldtype: "Dynamic Link", options: "party_type" },
-		{ label: "Paid Amount", value: "76000", fieldname: "paid_amount", fieldtype: "Currency", options: "paid_from_account_currency" },
-		{ label: "Reference", value: "ACC-SINV-2026-00014", fieldname: "reference_no", fieldtype: "Data" },
+		{
+			label: "Posting Date",
+			value: "2026-12-16",
+			fieldname: "posting_date",
+			fieldtype: "Date",
+		},
+		{
+			label: "Party",
+			value: "Maruti Hardware",
+			fieldname: "party",
+			fieldtype: "Dynamic Link",
+			options: "party_type",
+		},
+		{
+			label: "Paid Amount",
+			value: "76000",
+			fieldname: "paid_amount",
+			fieldtype: "Currency",
+			options: "paid_from_account_currency",
+		},
+		{
+			label: "Reference",
+			value: "ACC-SINV-2026-00014",
+			fieldname: "reference_no",
+			fieldtype: "Data",
+		},
 	],
 	tables: [
 		{
@@ -71,13 +95,31 @@ describe("a required field ERPNext fills on save", () => {
 
 describe("Review values", () => {
 	it("shows money in the record currency and a date in words", () => {
-		const m = fieldReview({ fieldname: "a", fieldtype: "Currency", value: "76000", control: "number" }, false, { currency: "INR" });
+		const m = fieldReview(
+			{ fieldname: "a", fieldtype: "Currency", value: "76000", control: "number" },
+			false,
+			{ currency: "INR" }
+		);
 		expect(m.value).toBe("₹ 76,000.00");
-		const d = fieldReview({ fieldname: "d", fieldtype: "Date", control: "date", value: "2026-12-16" });
+		const d = fieldReview({
+			fieldname: "d",
+			fieldtype: "Date",
+			control: "date",
+			value: "2026-12-16",
+		});
 		expect(d.value).toBe("16 Dec 2026");
 	});
 	it("makes a Dynamic Link value a record link to the DocType its controlling field holds", () => {
-		const r = fieldReview({ fieldname: "party", fieldtype: "Dynamic Link", options: "party_type", value: "Maruti Hardware" }, false, { values: { party_type: "Customer" } });
+		const r = fieldReview(
+			{
+				fieldname: "party",
+				fieldtype: "Dynamic Link",
+				options: "party_type",
+				value: "Maruti Hardware",
+			},
+			false,
+			{ values: { party_type: "Customer" } }
+		);
 		expect(r.href).toBe("/app/customer/Maruti%20Hardware");
 	});
 });
@@ -89,7 +131,15 @@ describe("the draft card", () => {
 	});
 	it("names other DocTypes by party and total", () => {
 		const v = draftCardView(
-			{ draft: { verb: "create", doctype: "Sales Invoice", values: { customer: "Maruti Hardware", grand_total: 472780 }, currency: "INR" }, rows: [] },
+			{
+				draft: {
+					verb: "create",
+					doctype: "Sales Invoice",
+					values: { customer: "Maruti Hardware", grand_total: 472780 },
+					currency: "INR",
+				},
+				rows: [],
+			},
 			{}
 		);
 		expect(v.summary).toBe("Create Sales Invoice for Maruti Hardware · ₹ 4,72,780.00");

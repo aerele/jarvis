@@ -274,7 +274,9 @@ export function highlightLines(code, lang) {
 			if (idx > 0) lines.push("");
 			if (!part) return;
 			const safe = escapeHtml(part);
-			lines[lines.length - 1] += tok.type ? `<span class="jv-tk-${tok.type}">${safe}</span>` : safe;
+			lines[lines.length - 1] += tok.type
+				? `<span class="jv-tk-${tok.type}">${safe}</span>`
+				: safe;
 		});
 	}
 	return lines;

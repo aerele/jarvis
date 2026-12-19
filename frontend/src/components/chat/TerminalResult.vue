@@ -4,7 +4,12 @@
 // stderr in red. Draws one row; the host loads the whole row first when it came compact.
 import { computed, ref } from "vue";
 import { Badge, Button } from "frappe-ui";
-import { exitPill, terminalCopyText, terminalFromRow, visibleRows } from "../../lib/terminalResult.js";
+import {
+	exitPill,
+	terminalCopyText,
+	terminalFromRow,
+	visibleRows,
+} from "../../lib/terminalResult.js";
 import { __ } from "../../lib/i18n.js";
 
 const props = defineProps({ row: { type: Object, required: true } });
@@ -31,7 +36,20 @@ async function copy() {
 	<div v-if="term" class="jv-tr" data-kind="term">
 		<div class="jv-tr-head">
 			<div class="jv-tr-left">
-				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4" /><path d="M12 17h7" /></svg>
+				<svg
+					width="14"
+					height="14"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.7"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					aria-hidden="true"
+				>
+					<path d="m5 8 4 4-4 4" />
+					<path d="M12 17h7" />
+				</svg>
 				<span>{{ __("Terminal") }}</span>
 				<Badge
 					v-if="pill"
@@ -47,10 +65,14 @@ async function copy() {
 		</div>
 		<div v-if="cut > 0 || expanded" class="jv-tr-more jv-tr-more-top">
 			<Button variant="subtle" size="sm" @click="expanded = !expanded">{{
-				expanded ? __("Show last {0} lines", [15]) : __("Show all {0} lines", [term.rows.length])
+				expanded
+					? __("Show last {0} lines", [15])
+					: __("Show all {0} lines", [term.rows.length])
 			}}</Button>
 		</div>
-		<pre class="jv-tr-body"><code><span v-if="term.command" class="jv-tr-line"><span class="jv-tr-prompt">$ </span>{{ term.command }}</span><span v-for="(r, i) in shown" :key="i" class="jv-tr-line" :class="{ 'jv-tr-err': r.err }">{{ r.text }}</span></code></pre>
+		<pre
+			class="jv-tr-body"
+		><code><span v-if="term.command" class="jv-tr-line"><span class="jv-tr-prompt">$ </span>{{ term.command }}</span><span v-for="(r, i) in shown" :key="i" class="jv-tr-line" :class="{ 'jv-tr-err': r.err }">{{ r.text }}</span></code></pre>
 	</div>
 </template>
 

@@ -4,14 +4,14 @@ const _deskSlug = (dt) => String(dt).toLowerCase().replace(/ /g, "-");
 export const _escAttr = (s) =>
 	String(s).replace(
 		/[&<>"']/g,
-		(c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+		(c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
 	);
 function docLinkHtml(name, dt, shownHtml) {
 	// `dt` comes from tool args/results (LLM- or user-written data), so it is
 	// encoded for the URL and escaped for the attribute.
 	const url = `/app/${encodeURIComponent(_deskSlug(dt))}/${encodeURIComponent(name)}`;
 	return `<a href="${url}" target="_blank" rel="noopener" class="jv-doclink" title="Open ${_escAttr(
-		dt,
+		dt
 	)} in ERPNext">${shownHtml}</a>`;
 }
 // Turn known document IDs in the rendered markdown HTML into Desk links, without
@@ -54,6 +54,6 @@ export function linkifyDocs(html, refs, re) {
 				// escaped text.
 				return docLinkHtml(name, dt, name);
 			});
-		},
+		}
 	);
 }

@@ -841,7 +841,11 @@ function failStreakOf(m) {
 	const at = rows.findIndex((r) => r.name === m.name);
 	return at < 0
 		? 0
-		: failStreak(rows, at, (r) => r.role === "assistant" && !!r.error && errorNote(r).code !== "cancelled");
+		: failStreak(
+				rows,
+				at,
+				(r) => r.role === "assistant" && !!r.error && errorNote(r).code !== "cancelled"
+		  );
 }
 
 // ChatView's stripBlocks, minimal subset: internal fenced blocks (actions,

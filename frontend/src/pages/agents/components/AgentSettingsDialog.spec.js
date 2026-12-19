@@ -117,7 +117,7 @@ describe("AgentSettingsDialog: made from a template", () => {
 	it("says so in plain words when the template is gone or no longer shared", async () => {
 		const w = await mountDialog({ agent: agent({ made_from: { name: "", version: 2 } }) });
 		expect(w.find("[data-made-from]").text()).toBe(
-			"A template you can no longer open (version 2)",
+			"A template you can no longer open (version 2)"
 		);
 	});
 
@@ -130,7 +130,11 @@ describe("AgentSettingsDialog: made from a template", () => {
 
 	it("is on the About tab only, and the same for a person it is shared with", async () => {
 		const w = await mountDialog({
-			agent: agent({ is_owner: false, can_edit: false, made_from: { name: "T", version: 0 } }),
+			agent: agent({
+				is_owner: false,
+				can_edit: false,
+				made_from: { name: "T", version: 0 },
+			}),
 		});
 		expect(w.find("[data-made-from]").text()).toBe("T");
 		await goTo(w, "abilities");
@@ -920,12 +924,18 @@ describe("AgentSettingsDialog email", () => {
 		let w = await mountAt("abilities", {
 			agent: agent({ email_enabled: true, email_ready: false }),
 		});
-		expect(w.find("[data-extra='email_enabled'] [data-extra-note]").text()).toContain(NOT_SET_UP);
+		expect(w.find("[data-extra='email_enabled'] [data-extra-note]").text()).toContain(
+			NOT_SET_UP
+		);
 		// off: nothing to warn about
-		w = await mountAt("abilities", { agent: agent({ email_enabled: false, email_ready: false }) });
+		w = await mountAt("abilities", {
+			agent: agent({ email_enabled: false, email_ready: false }),
+		});
 		expect(w.find("[data-extra-note]").exists()).toBe(false);
 		// ready, or an older server without the key: no line
-		w = await mountAt("abilities", { agent: agent({ email_enabled: true, email_ready: true }) });
+		w = await mountAt("abilities", {
+			agent: agent({ email_enabled: true, email_ready: true }),
+		});
 		expect(w.find("[data-extra-note]").exists()).toBe(false);
 		w = await mountAt("abilities", { agent: agent({ email_enabled: true }) });
 		expect(w.find("[data-extra-note]").exists()).toBe(false);
@@ -1370,7 +1380,11 @@ describe("AgentSettingsDialog skills", () => {
 	});
 
 	it("hides the section when the agent has no skills", async () => {
-		expect((await mountAt("abilities", { agent: agent({ skills: [] }) })).find("[data-section='skills']").exists()).toBe(false);
+		expect(
+			(await mountAt("abilities", { agent: agent({ skills: [] }) }))
+				.find("[data-section='skills']")
+				.exists()
+		).toBe(false);
 		expect((await mountAt("abilities")).find("[data-section='skills']").exists()).toBe(false);
 	});
 
@@ -1433,7 +1447,9 @@ describe("AgentSettingsDialog teammates", () => {
 	});
 
 	it("shows nothing of it to a shared person", async () => {
-		const w = await mountAt("abilities", { agent: agent({ is_owner: false, can_edit: false }) });
+		const w = await mountAt("abilities", {
+			agent: agent({ is_owner: false, can_edit: false }),
+		});
 		expect(w.find("[data-section='teammates']").exists()).toBe(false);
 	});
 

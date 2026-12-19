@@ -21,8 +21,7 @@ describe("useNewChatWarmup for a new agent's first chat", () => {
 		// Breaks if the loader vanishes (an unknown state reads as finished) while the agent is
 		// still syncing, or if the lost server-side warm-up start is never made up for.
 		const w = useNewChatWarmup(ref("C1"));
-		call
-			.mockResolvedValueOnce({ state: "syncing", pushed: false })
+		call.mockResolvedValueOnce({ state: "syncing", pushed: false })
 			.mockResolvedValueOnce({ state: "syncing", pushed: true })
 			.mockResolvedValue({ state: "warming" });
 		w.begin("C1");

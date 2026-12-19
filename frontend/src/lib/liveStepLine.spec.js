@@ -225,7 +225,9 @@ describe("live steps box wiring", () => {
 	});
 
 	it("flow F6: a mid-turn reload splits the stored text like a live delta, so narration types into the box", () => {
-		const at = src.indexOf("if (_streaming.run_id && !(alreadyLive && _streaming.name === liveId)) {");
+		const at = src.indexOf(
+			"if (_streaming.run_id && !(alreadyLive && _streaming.name === liveId)) {"
+		);
 		const seed = src.slice(at, at + 2600);
 		expect(seed).toContain('splitNarration(_streaming.content || "", { ended })');
 		expect(seed).toContain("const ended = RUN_ENDED_STATES.has(_streaming.turn_state);");
@@ -235,7 +237,9 @@ describe("live steps box wiring", () => {
 	});
 
 	it("flow F1: a mid-turn reload starts the run clock from the reply row's creation", () => {
-		const at = src.indexOf("if (_streaming.run_id && !(alreadyLive && _streaming.name === liveId)) {");
+		const at = src.indexOf(
+			"if (_streaming.run_id && !(alreadyLive && _streaming.name === liveId)) {"
+		);
 		expect(at).toBeGreaterThan(-1);
 		const seed = src.slice(at, at + 1400);
 		expect(seed).toContain('Date.parse(String(_streaming.creation || "").replace(" ", "T"))');

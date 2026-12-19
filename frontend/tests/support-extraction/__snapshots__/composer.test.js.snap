@@ -3,7 +3,7 @@
 exports[`composer renders identically (light) 1`] = `
 "<div class="jv-root" style="--surface: #ffffff; --surface-1: #f7f7f8; --surface-2: #f1f1f3; --surface-3: #ececef; --border: #e8e8ec; --border-2: #dfdfe4; --text: #171717; --text-2: #4a4a4f; --text-3: #6d6d76; --cta: #1c1c22; --cta-fg: #ffffff; --cta-bg: #f1f1f4; --cta-bd: #e2e2e8; --link: #1579d0; --green: #16a34a; --green-bg: #edf8f0; --green-bd: #cdeed8; --red: #dc2626; --red-bg: #fdf0ef; --red-bd: #f5d4d1; --amber: #d97706; --amber-bg: #fdf6ec; --amber-bd: #f3e2c2;">
   <!-- Host content directly above the box, in flow (chat's wiki nudge card). -->
-  <div data-v-680708eb="" class="jv-composer" style="position: relative; border: 1px solid var(--border); border-radius: 13px; background: var(--surface-2); box-shadow: 0 2px 12px rgba(0, 0, 0, 0.07); padding: 5px 6px 6px 6px; transition: border-color 0.12s, box-shadow 0.12s;">
+  <div data-v-680708eb="" class="jv-composer" style="position: relative; border: 1px solid var(--agent-line, var(--border)); border-radius: 13px; background: var(--surface-2); box-shadow: 0 2px 12px rgba(0, 0, 0, 0.07); padding: 5px 6px 6px 6px; transition: border-color 0.12s, box-shadow 0.12s;">
     <!--v-if-->
     <!-- Host content inside the box, above attachments and text (chat's Reply
 		     quote, aerele/jarvis#2191). -->
@@ -36,23 +36,21 @@ exports[`composer renders identically (light) 1`] = `
       <div data-v-680708eb="" style="margin-left: auto; display: flex; align-items: center; gap: 6px; min-width: 0;">
         <!-- Host buttons on the RIGHT (chat: dictation mic + model picker),
 				     between the left cluster and the Enter hint + send button. -->
-        <!-- Only the "Stop" label survives here: it labels a real action the
-				     user can take mid-reply. The idle "Enter" hint was noise next to a
-				     send button that already says what it does. -->
-        <!--v-if--><button data-v-680708eb="" class="jv-sendbtn ready" style="flex-shrink: 0; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; background: var(--cta); border-radius: 8px; cursor: pointer;"><svg data-v-680708eb="" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--cta-fg)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <!-- While a reply runs, text in the box shows Send next to Stop (the host holds the text until the reply ends). Empty box: Stop alone. --><button data-v-680708eb="" class="jv-sendbtn ready" style="flex-shrink: 0; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; background: var(--agent-accent, var(--cta)); border-radius: 8px; cursor: pointer;"><svg data-v-680708eb="" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--agent-on-accent, var(--cta-fg))" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <path data-v-680708eb="" d="M12 19V5M5 12l7-7 7 7"></path>
-          </svg></button>
+          </svg></button><!-- Stop: a calm black (light) / white (dark) square button, the size and place of Send (C-17 option A). -->
+        <!--v-if-->
       </div>
     </div>
   </div>
-  <div data-v-680708eb="" style="text-align: center; font-size: 10.5px; color: var(--text-3); margin-top: 8px;">Jarvis can make mistakes.</div>
+  <div data-v-680708eb="" style="text-align: center; font-size: 12px; color: var(--text-3); margin-top: 8px;">Jarvis can make mistakes.</div>
 </div>"
 `;
 
 exports[`dark render 1`] = `
 "<div class="jv-root jv-dark" style="--surface: #16161a; --surface-1: #1d1d22; --surface-2: #26262d; --surface-3: #30303a; --border: #2c2c34; --border-2: #3a3a45; --text: #ededf2; --text-2: #b6b6c0; --text-3: #7e7e8a; --cta: #ececf0; --cta-fg: #1c1c22; --cta-bg: #26262d; --cta-bd: #3a3a45; --link: #6e8bff; --green: #34d399; --green-bg: #15271f; --green-bd: #214b38; --red: #f87171; --red-bg: #2a1818; --red-bd: #4a2a2a; --amber: #fbbf24; --amber-bg: #2a2315; --amber-bd: #4a3d1f;">
   <!-- Host content directly above the box, in flow (chat's wiki nudge card). -->
-  <div data-v-680708eb="" class="jv-composer" style="position: relative; border: 1px solid var(--border); border-radius: 13px; background: var(--surface-2); box-shadow: 0 2px 12px rgba(0, 0, 0, 0.07); padding: 5px 6px 6px 6px; transition: border-color 0.12s, box-shadow 0.12s;">
+  <div data-v-680708eb="" class="jv-composer" style="position: relative; border: 1px solid var(--agent-line, var(--border)); border-radius: 13px; background: var(--surface-2); box-shadow: 0 2px 12px rgba(0, 0, 0, 0.07); padding: 5px 6px 6px 6px; transition: border-color 0.12s, box-shadow 0.12s;">
     <!--v-if-->
     <!-- Host content inside the box, above attachments and text (chat's Reply
 		     quote, aerele/jarvis#2191). -->
@@ -85,12 +83,10 @@ exports[`dark render 1`] = `
       <div data-v-680708eb="" style="margin-left: auto; display: flex; align-items: center; gap: 6px; min-width: 0;">
         <!-- Host buttons on the RIGHT (chat: dictation mic + model picker),
 				     between the left cluster and the Enter hint + send button. -->
-        <!-- Only the "Stop" label survives here: it labels a real action the
-				     user can take mid-reply. The idle "Enter" hint was noise next to a
-				     send button that already says what it does. -->
-        <!--v-if--><button data-v-680708eb="" class="jv-sendbtn ready" style="flex-shrink: 0; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; background: var(--cta); border-radius: 8px; cursor: pointer;"><svg data-v-680708eb="" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--cta-fg)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <!-- While a reply runs, text in the box shows Send next to Stop (the host holds the text until the reply ends). Empty box: Stop alone. --><button data-v-680708eb="" class="jv-sendbtn ready" style="flex-shrink: 0; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; background: var(--agent-accent, var(--cta)); border-radius: 8px; cursor: pointer;"><svg data-v-680708eb="" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--agent-on-accent, var(--cta-fg))" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <path data-v-680708eb="" d="M12 19V5M5 12l7-7 7 7"></path>
-          </svg></button>
+          </svg></button><!-- Stop: a calm black (light) / white (dark) square button, the size and place of Send (C-17 option A). -->
+        <!--v-if-->
       </div>
     </div>
   </div>

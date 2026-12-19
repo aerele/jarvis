@@ -90,7 +90,7 @@ describe("ChatView uses the rule", () => {
 		const from = src.indexOf(":retry-label");
 		const button = src.slice(from, src.indexOf("\n", from));
 		expect(button).toContain("retryButtonLabel");
-		expect(src).toMatch(/const retryButtonLabel = computed\(\(\) =>[^\n]*retryText\.value/);
+		expect(src).toMatch(/const retryButtonLabel = computed\(\(\) =>\s*[^\n]*retryText\.value/);
 		expect(src).toMatch(
 			/const retryText = computed\(\(\) =>\s*hasCurrentMessageSnapshot\.value \? retryLabel\(visibleMessages\.value\) : "",?\s*\)/
 		);

@@ -78,7 +78,9 @@ describe("AgentRoutinesSection", () => {
 		]);
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", draft: false } } });
 		await flushPromises();
-		expect(w.find("[data-practice-need]").text()).toContain("1 new routine needs a practice run");
+		expect(w.find("[data-practice-need]").text()).toContain(
+			"1 new routine needs a practice run"
+		);
 		expect(w.findAll("[data-needs-practice]")).toHaveLength(1);
 		expect(w.findAll("[data-needs-practice]")[0].text()).toBe("Needs practice");
 		expect(w.text()).not.toContain("Off");
@@ -560,7 +562,7 @@ describe("AgentRoutinesSection: how it starts and a steady order", () => {
 		let m = await menu(w, 0);
 		expect(w.find("[data-option='Always ask first']").exists()).toBe(true);
 		api.setRoutineAppsByItselfOff.mockResolvedValue(
-			routine("r1", { enabled: true, apps_by_itself: 0 }),
+			routine("r1", { enabled: true, apps_by_itself: 0 })
 		);
 		await w.find("[data-option='Always ask first']").trigger("click");
 		await flushPromises();
@@ -687,7 +689,9 @@ describe("AgentRoutinesSection: how it starts and a steady order", () => {
 describe("Go live clears the practice marks", () => {
 	it("reads the routines again when the agent stops being a draft", async () => {
 		api.listRoutines.mockResolvedValueOnce([routine("r1", { practice: { included: true } })]);
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", draft: 1, can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", draft: 1, can_edit: true } },
+		});
 		await flushPromises();
 		expect(w.find("[data-needs-practice]").exists()).toBe(false); // a draft: the card above says it
 		api.listRoutines.mockResolvedValue([routine("r1", { practice: null, enabled: true })]);

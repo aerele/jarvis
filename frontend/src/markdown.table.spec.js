@@ -7,7 +7,15 @@ const doc = (html) => new DOMParser().parseFromString(html, "text/html");
 
 describe("markdown tables", () => {
 	it("right-aligns a number column, header included (a left-aligned amount column hides digit places)", () => {
-		const d = doc(table(["| Item | Amount |", "|---|---|", "| A | 1,200.50 |", "| B | -30% |", "| C | |"]));
+		const d = doc(
+			table([
+				"| Item | Amount |",
+				"|---|---|",
+				"| A | 1,200.50 |",
+				"| B | -30% |",
+				"| C | |",
+			])
+		);
 		const ths = [...d.querySelectorAll("th")];
 		expect(ths[0].style.textAlign).toBe("left");
 		expect(ths[1].style.textAlign).toBe("right");
@@ -61,7 +69,9 @@ describe("reply without a box", () => {
 	it("record links have one style in prose and tables (C-19 B) and status tones use the theme tokens", () => {
 		// Catches a table-only link override coming back.
 		expect(css).not.toMatch(/jv-md-table \.jv-doclink/);
-		expect(css).toMatch(/border-bottom:\s*1px dashed color-mix\(in srgb, var\(--cta\) 40%, transparent\)/);
+		expect(css).toMatch(
+			/border-bottom:\s*1px dashed color-mix\(in srgb, var\(--cta\) 40%, transparent\)/
+		);
 		expect(css).toMatch(/jv-md-status-warn\)\s*\{\s*color:\s*var\(--amber\)/);
 		expect(css).toMatch(/jv-md-status-ok\)\s*\{\s*color:\s*var\(--green\)/);
 	});

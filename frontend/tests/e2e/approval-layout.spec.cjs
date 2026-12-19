@@ -148,7 +148,7 @@ async function openBoard(page, baseURL, sheet = false, options = {}) {
   await expect(
     page.getByRole("button", {
       name: options.chat
-        ? "Confirm"
+        ? "Create"
         : sheet
         ? "Apply & continue"
         : "Create & continue",
@@ -321,11 +321,11 @@ test("chat-originated Board cards also expand in the detail pane", async ({
   await pointerReachable(page, details.last().locator("summary"));
   await pointerReachable(
     page,
-    page.getByRole("button", { name: "Confirm", exact: true })
+    page.getByRole("button", { name: "Create", exact: true })
   );
   await pointerReachable(
     page,
-    page.getByRole("button", { name: "Discard", exact: true })
+    page.getByRole("button", { name: "Cancel", exact: true })
   );
   expect(calls).toEqual([]);
   expect(errors).toEqual([]);

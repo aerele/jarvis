@@ -67,7 +67,9 @@ class TestEnrichedBeforeInvisibleEffects(_PumpTestCase):
 		runners["usage"] = lambda ctx: order.append("usage")
 		with (
 			patch.dict(finalize._RUNNERS, runners),
-			patch.object(finalize, "_publish_enriched", side_effect=lambda *a, **k: order.append("enriched") or True),
+			patch.object(
+				finalize, "_publish_enriched", side_effect=lambda *a, **k: order.append("enriched") or True
+			),
 		):
 			finalize.run_finalize(rid, self._target)
 		self.assertEqual(order, ["enriched", "usage"])

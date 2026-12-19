@@ -6,19 +6,18 @@
 		class="mx-auto mb-2.5 flex w-full max-w-[840px] flex-col gap-3 rounded-[14px] border border-[var(--border-2)] bg-[var(--surface)] px-4 py-3"
 	>
 		<span class="text-p-sm font-medium text-[var(--text)]">{{ heading }}</span>
-		<div
-			v-for="(r, i) in routines"
-			:key="i"
-			data-routine
-			class="flex flex-col gap-1.5"
-		>
+		<div v-for="(r, i) in routines" :key="i" data-routine class="flex flex-col gap-1.5">
 			<span class="text-p-base font-medium text-[var(--text)]">{{ r.title }}</span>
 			<span v-if="r.when" class="text-p-sm text-[var(--text-2)]">{{ r.when }}</span>
 			<ol class="list-decimal pl-5 text-p-sm text-[var(--text-2)]">
 				<li v-for="(step, j) in r.steps" :key="j">{{ step }}</li>
 			</ol>
 			<span v-if="r.outcome" class="text-p-sm text-[var(--text)]">{{ r.outcome }}</span>
-			<span v-if="r.needs && r.needs.length" data-needs class="text-p-xs text-[var(--text-2)]">
+			<span
+				v-if="r.needs && r.needs.length"
+				data-needs
+				class="text-p-xs text-[var(--text-2)]"
+			>
 				Needs: {{ r.needs.join(", ") }}
 			</span>
 			<div>
@@ -49,7 +48,7 @@ import {
 	getRoutineSuggestions,
 	startRoutineSuggestion,
 } from "@/api/agentsFramework";
-import { errMessage } from "@/lib/errors";
+import { errHtml } from "@/lib/errors";
 
 const props = defineProps({
 	agent: { type: Object, required: true },
@@ -109,7 +108,7 @@ async function setUp(index) {
 		hidden.value = true;
 		if (data?.message) emit("send", data.message);
 	} catch (e) {
-		toast.error(errMessage(e));
+		toast.error(errHtml(e));
 	} finally {
 		starting.value = null;
 	}
@@ -121,7 +120,7 @@ async function notNow() {
 		await dismissRoutineSuggestions(props.agent.name);
 	} catch (e) {
 		hidden.value = false;
-		toast.error(errMessage(e));
+		toast.error(errHtml(e));
 	}
 }
 

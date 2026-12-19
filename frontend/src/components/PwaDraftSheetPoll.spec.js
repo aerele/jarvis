@@ -206,8 +206,8 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 		vi.useFakeTimers();
 		await open();
 		await button("Review").trigger("click");
-	await flushPromises();
-	await button("Edit").trigger("click");
+		await flushPromises();
+		await button("Edit").trigger("click");
 		await flushPromises();
 		expect(wrapper.find(".rp-title").exists()).toBe(true);
 		const threadReads = () => api.getConversation.mock.calls.length;
@@ -256,8 +256,8 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 		vi.useFakeTimers();
 		await open();
 		await button("Review").trigger("click");
-	await flushPromises();
-	await button("Edit").trigger("click");
+		await flushPromises();
+		await button("Edit").trigger("click");
 		await flushPromises();
 		const before = api.getConversation.mock.calls.length;
 		api.listPendingConfirmations.mockRejectedValue(new TypeError("Failed to fetch"));
@@ -274,8 +274,8 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 		vi.useFakeTimers();
 		await open();
 		await button("Review").trigger("click");
-	await flushPromises();
-	await button("Edit").trigger("click");
+		await flushPromises();
+		await button("Edit").trigger("click");
 		await flushPromises();
 		api.listPendingConfirmations.mockResolvedValue(listed([]));
 		api.getConversation.mockRejectedValue(new TypeError("Failed to fetch"));
@@ -292,8 +292,8 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 		vi.useFakeTimers();
 		await open();
 		await button("Review").trigger("click");
-	await flushPromises();
-	await button("Edit").trigger("click");
+		await flushPromises();
+		await button("Edit").trigger("click");
 		await flushPromises();
 		const reads = () => api.getConversation.mock.calls.length;
 		const before = reads();
@@ -317,8 +317,8 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 		vi.useFakeTimers();
 		await open();
 		await button("Review").trigger("click");
-	await flushPromises();
-	await button("Edit").trigger("click");
+		await flushPromises();
+		await button("Edit").trigger("click");
 		await flushPromises();
 		api.listPendingConfirmations.mockResolvedValue(listed([]));
 		const before = api.getConversation.mock.calls.length;
@@ -337,8 +337,8 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 		vi.useFakeTimers();
 		await open();
 		await button("Review").trigger("click");
-	await flushPromises();
-	await button("Edit").trigger("click");
+		await flushPromises();
+		await button("Edit").trigger("click");
 		await flushPromises();
 		api.listPendingConfirmations.mockResolvedValue(listed([]));
 		let releaseQuiet;
@@ -363,8 +363,8 @@ describe("the edit sheet's poll on the phone, with the real merge", () => {
 		vi.useFakeTimers();
 		await open();
 		await button("Review").trigger("click");
-	await flushPromises();
-	await button("Edit").trigger("click");
+		await flushPromises();
+		await button("Edit").trigger("click");
 		await flushPromises();
 		api.listPendingConfirmations.mockImplementation(async (id) =>
 			id === "A" ? listed([]) : { ok: true, data: { pending: [] } }

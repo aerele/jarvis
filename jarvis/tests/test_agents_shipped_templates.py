@@ -233,7 +233,7 @@ class TestSync(ShippedCase):
 		_doc, data = self.exported()
 		sealed = data["checksum"]
 		self.write({**data, "module": "Stock"})
-		with patch("frappe.log_error") as log:
+		with patch("frappe.log_error"):
 			counts = shipped.sync_shipped()
 		self.assertEqual((counts["imported"], counts["skipped"]), (1, 0))
 		# the module is outside the snapshot: the checksum is the same
@@ -262,7 +262,9 @@ class TestSync(ShippedCase):
 	def test_a_company_template_takes_the_module_of_its_first_stack(self):
 		from jarvis.agents.site_templates import modules
 
-		self.assertEqual(modules.of_stacks([{"id": "aerele.receivables"}, {"id": "aerele.stock"}]), "Accounts")
+		self.assertEqual(
+			modules.of_stacks([{"id": "aerele.receivables"}, {"id": "aerele.stock"}]), "Accounts"
+		)
 		self.assertEqual(modules.of_stacks([{"id": "site.mine"}]), "")
 		self.assertEqual(modules.of_stacks(None), "")
 

@@ -342,7 +342,8 @@ describe("PendingCard risk banner, warning and full values", () => {
 
 	it("shows the app taint line on the warning line, after the money cap, for every kind", () => {
 		const taint = "This came after reading Gmail. Check that you asked for it.";
-		const cap = "Above the money cap of 1,000 for this agent: 5,000. Confirm to go ahead, or cancel to stop.";
+		const cap =
+			"Above the money cap of 1,000 for this agent: 5,000. Confirm to go ahead, or cancel to stop.";
 		for (const [kind, base] of Object.entries(kinds)) {
 			const w = mount(PendingCard, {
 				props: { card: { ...base, warning: { money_cap: cap, app_taint: taint } } },
@@ -792,7 +793,12 @@ describe("PendingCard schedule kind", () => {
 describe("PendingCard approval rows", () => {
 	// Break: an update's new value is green or right-aligned, or the old value loses its strike.
 	it("an update diff row holds the old and new value in one value cell, new in the text colour", () => {
-		const card = { kind: "update", doctype: "Task", name: "T-1", diff: [{ label: "Status", from: "Open", to: "Closed" }] };
+		const card = {
+			kind: "update",
+			doctype: "Task",
+			name: "T-1",
+			diff: [{ label: "Status", from: "Open", to: "Closed" }],
+		};
 		const w = mount(PendingCard, { props: { card, details: "" } });
 		const vals = w.find(".jv-pcard-diffrow .jv-pcard-vals");
 		expect(vals.find(".jv-pcard-from").text()).toBe("Open");
@@ -801,7 +807,14 @@ describe("PendingCard approval rows", () => {
 
 	// Break: a delete on one record reads as a bold sentence again, or loses the record link.
 	it("a verb card on one record is a DocType row with the record as a link", () => {
-		const card = { kind: "verb", verb: "delete", doctype: "Sales Invoice", count: 1, targets: ["ACC-SINV-1"], records: [] };
+		const card = {
+			kind: "verb",
+			verb: "delete",
+			doctype: "Sales Invoice",
+			count: 1,
+			targets: ["ACC-SINV-1"],
+			records: [],
+		};
 		const w = mount(PendingCard, { props: { card, details: "" } });
 		const row = w.find("[data-verb-record]");
 		expect(row.find("span").text()).toBe("Sales Invoice");
@@ -812,7 +825,11 @@ describe("PendingCard approval rows", () => {
 	// Break: the record of a share is a monospace line, not a row with a link and its title.
 	it("a share card's bare record is a row: DocType | link + title", () => {
 		const card = {
-			kind: "share", doctype: "Sales Invoice", count: 1, grantee: "Asha", notify: false,
+			kind: "share",
+			doctype: "Sales Invoice",
+			count: 1,
+			grantee: "Asha",
+			notify: false,
 			flags: [{ label: "Read", on: true }],
 			records: [{ name: "ACC-SINV-1", title: "Maruti Hardware", rows: [] }],
 		};
@@ -829,7 +846,12 @@ describe("PendingCard approval rows", () => {
 			{ n: 1, verb: "create", doctype: "Sales Order", summary: "" },
 			{ n: 2, action: "send_email", doctype: "" },
 		];
-		const w = mount(PendingCard, { props: { card: { kind: "create", doctype: "Task", rows: [], tables: [], plan: { steps } }, details: "" } });
+		const w = mount(PendingCard, {
+			props: {
+				card: { kind: "create", doctype: "Task", rows: [], tables: [], plan: { steps } },
+				details: "",
+			},
+		});
 		const rows = w.findAll(".jv-plan-row");
 		expect(rows[0].find(".jv-plan-verb").text()).toBe("Create Sales Order");
 		expect(rows[1].find(".jv-plan-verb").text()).toBe("Send email");
