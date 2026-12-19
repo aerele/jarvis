@@ -3514,6 +3514,22 @@ class TestMoreMoves(_SignInBase):
 		self.assertEqual(out["stopped"], computer.OPTION_NOT_FOUND)
 		self.assertEqual((out["left"], out["page"]), (1, "[e1] Sign in"))
 
+	def test_a_page_question_in_a_batch_reaches_the_model_as_the_box_said_it(self):
+		# Catches the question turned into "could not do that": the model then never asks the person.
+		asked = "The page asked to confirm this step and I answered no."
+		self.pool.batch_answer = {
+			"ok": False,
+			"ran": [{"action": "click", "ok": False, "error": asked}],
+			"stopped": "question",
+			"left": 1,
+			"url": "https://example.com/",
+			"title": "Example",
+			"text": "[e1] Delete",
+		}
+		steps = [{"action": "click", "ref": "e1"}, {"action": "wait", "seconds": 1}]
+		out = self.ok(self.act(action="steps", steps=steps))
+		self.assertEqual((out["stopped"], out["ran"][0]["error"]), (asked, asked))
+
 	def test_typed_text_of_a_step_is_in_no_audit_row(self):
 		# Catches a row built from the box's own target, which can hold what was typed.
 		self.pool.batch_answer = {

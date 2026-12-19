@@ -230,6 +230,9 @@ def box_error(code, options=None) -> str:
 		"bad_action": OLD_BOX,
 		"ref_not_found": REF_GONE,
 		"reveal_refused": REVEAL_REFUSED,
+		"last_tab": LAST_TAB,
+		"bad_tab": BAD_TAB,
+		"not_a_select": NOT_A_SELECT,
 	}.get(code, INVALID)
 _ACTS = ("click", "type", "press", "upload")
 # The moves the box added (the box answers ``bad_action`` when its image is older).
@@ -254,6 +257,10 @@ OPTION_NOT_FOUND = "That choice is not in the list."
 TEXT_NOT_SEEN = "That text did not show up in time."
 BAD_BATCH = "The moves were not valid. Send 1 to 8 moves, each one of the moves that can go in a list."
 OLD_BOX = "This computer is older and cannot do that yet. Close it and open it again."
+TIME_UP = "This took too long, so I stopped. Look at the page and go on."
+LAST_TAB = "This is the only tab, so I did not close it."
+BAD_TAB = "There is no tab with that number. Look at the page for the Tabs line."
+NOT_A_SELECT = "That is not a list of options. Click it instead."
 PAGE_CHANGED = "The page changed, so I stopped. Look at the page and go on."
 NEW_TAB = "A new tab opened, so I stopped."
 ASKED = "The page asked a question, so I stopped. Answer it first."
@@ -1468,7 +1475,9 @@ def _ran_of(data: dict, targets: list[str]) -> list[dict]:
 		item = item if isinstance(item, dict) else {}
 		row = {"action": targets[i].split(" ", 1)[0], "target": targets[i], "ok": bool(item.get("ok"))}
 		if not row["ok"]:
-			row["error"] = box_error(item.get("error"), item.get("options"))
+			# A question of the page arrives as the box's own sentence, anything else as a code.
+			asked = i == len(ran) - 1 and data.get("stopped") == "question" and item.get("error")
+			row["error"] = str(asked)[:300] if asked else box_error(item.get("error"), item.get("options"))
 		out.append(row)
 	return out
 
@@ -1486,10 +1495,13 @@ def _stopped_sentence(data: dict, ran: list[dict]) -> str:
 	if why == "error":
 		return next((r["error"] for r in reversed(ran) if r.get("error")), INVALID)
 	if why == "question":
-		return str(data.get("question") or data.get("message") or ASKED)[:300]
-	return {"page_changed": PAGE_CHANGED, "new_tab": NEW_TAB, "person_in_control": PERSON_IN_CONTROL}.get(
-		why, ""
-	)
+		return next((r["error"] for r in reversed(ran) if r.get("error")), ASKED)
+	return {
+		"page_changed": PAGE_CHANGED,
+		"new_tab": NEW_TAB,
+		"person_in_control": PERSON_IN_CONTROL,
+		"time_up": TIME_UP,
+	}.get(why, "")
 
 
 def _steps_answer(ctx, data: dict, targets: list[str]) -> dict:
