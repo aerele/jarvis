@@ -126,3 +126,18 @@ describe("the view renders through this module", () => {
 		expect(src).not.toContain("```jarvis-action[ \\t]*\\n[\\s\\S]*?```");
 	});
 });
+
+describe("blank lines inside code", () => {
+	it("keeps a code block's blank lines, so its line numbers match the file", () => {
+		const text = "Here:\n\n\n\n```python\nimport frappe\n\n\ndef f():\n    pass\n```\n\n\n\nDone.";
+		const out = stripBlocks(text, false);
+		expect(out).toContain("import frappe\n\n\ndef f():");
+		expect(out).toContain("Here:\n\n```python");
+		expect(out).toContain("```\n\nDone.");
+	});
+
+	it("keeps them while the block is still streaming", () => {
+		const out = stripBlocks("```python\nimport frappe\n\n\ndef", true);
+		expect(out).toContain("import frappe\n\n\ndef");
+	});
+});
