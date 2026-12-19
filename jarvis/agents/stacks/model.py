@@ -76,7 +76,7 @@ def split_id(stack_id) -> tuple[str, str] | None:
 
 
 def stack_key(stack_id) -> str:
-	"""The stack's ONE-segment key on the wire (contract 1.72 ``STACK_KEY_RE``: lower-case
+	"""The stack's ONE-segment key on the wire (contract 1.71 ``STACK_KEY_RE``: lower-case
 	letters and digits only): the name after ``aerele.`` or ``site.`` without its hyphens, so
 	``site.collections-tone`` is ``collectionstone``. Fleet counts the 8-per-stack cap by this
 	key, so it must not hold a hyphen. An Aerele stack and a site copy with the same name, or

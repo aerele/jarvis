@@ -956,7 +956,7 @@ def merge_skill_files(keys: dict, prefix: str, files: list[dict]) -> dict:
 	``own_skills.push_keys`` returns) with ``files`` of one more source appended, each slug
 	already carrying ``prefix`` (``base-`` or ``stk-<stack>-``). With no files, ``keys`` comes
 	back unchanged, so the push is byte for byte what it was. Raises ValueError when a file
-	breaks the wire rules (contract 1.72): a wrong prefix or slug, a repeat, an empty or
+	breaks the wire rules (contract 1.71): a wrong prefix or slug, a repeat, an empty or
 	over-long text, or over the caps (32 names, 8 per stack, 400,000 characters)."""
 	if not files:
 		return keys

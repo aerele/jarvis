@@ -42,7 +42,7 @@ class TestOwnSkillRules(UserAgentCase):
 				own_skills.clean_row(bad)
 
 	def test_the_caps_match_admin_and_fleet(self):
-		# contract 1.72 (SKW-3): 32 names per agent, 20 own, 8 per stack, 400,000 characters
+		# contract 1.71 (SKW-3): 32 names per agent, 20 own, 8 per stack, 400,000 characters
 		self.assertEqual(
 			(contract.MAX_SKILLS, contract.MAX_OWN_SKILLS, contract.MAX_STACK_SKILLS),
 			(32, 20, 8),
@@ -231,7 +231,7 @@ def _src(slug, **over):
 
 
 class TestSkillSources(FrappeTestCase):
-	"""Contract 1.72: other skill sources (base-, stk-<stack>-) merged into the push keys."""
+	"""Contract 1.71: other skill sources (base-, stk-<stack>-) merged into the push keys."""
 
 	@patch("jarvis.agents.base_skills.delivery_on", return_value=False)
 	def test_the_push_is_byte_identical_without_other_sources(self, _base_off):
