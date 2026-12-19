@@ -213,7 +213,59 @@ _CODE_SENTENCES = {
 	"restoring": RESTORING,  # the kept work folder is still arriving (the pool waited 10 s)
 }
 _NO_ROW_CODES = ("browser_restarted", "browser_closed", "restoring")
+
+
+def box_error(code, options=None) -> str:
+	"""The plain sentence of a code the box gives for a move it refused (a 400 answer, or the
+	``error`` of a step of ``steps``). ``options`` is the box's list of choices for
+	``option_not_found``, cut to 300 characters."""
+	code = str(code or "")
+	if code == "option_not_found":
+		listed = ", ".join(str(o) for o in options) if isinstance(options, (list, tuple)) else str(options or "")
+		return f"{OPTION_NOT_FOUND} Choices: {listed}"[:300] if listed else OPTION_NOT_FOUND
+	return {
+		"bad_point": BAD_POINT,
+		"text_not_seen": TEXT_NOT_SEEN,
+		"text_wait_off": TEXT_WAIT_OFF,
+		"bad_batch": BAD_BATCH,
+		"bad_action": OLD_BOX,
+		"ref_not_found": REF_GONE,
+		"reveal_refused": REVEAL_REFUSED,
+		"last_tab": LAST_TAB,
+		"bad_tab": BAD_TAB,
+		"not_a_select": NOT_A_SELECT,
+	}.get(code, INVALID)
 _ACTS = ("click", "type", "press", "upload")
+# The moves the box added (the box answers ``bad_action`` when its image is older).
+_MOVES = ("click", "type", "press", "hover", "scroll", "select", "wait", "switch_tab", "close_tab")
+# What one step of ``steps`` may be, and the keys each may carry (``login``, ``upload`` and
+# ``pay`` are never a step: they have their own gates, and the box refuses them too).
+_STEP_KEYS = {
+	"click": {"ref"},  # a click at x, y is a single call only (the pay guard cannot see what is there)
+	"type": {"ref", "text"},
+	"press": {"key"},
+	"hover": {"ref"},
+	"scroll": {"ref", "direction", "count"},
+	"select": {"ref", "option"},
+	"wait": {"seconds", "text"},
+}
+MAX_STEPS = 8
+MAX_PIXEL = 20000
+MAX_OPTION = 200
+_DIRECTIONS = ("up", "down", "left", "right")
+BAD_POINT = "That spot is outside the screen. Take a screenshot and pick a spot inside it."
+OPTION_NOT_FOUND = "That choice is not in the list."
+TEXT_NOT_SEEN = "That text did not show up in time."
+TEXT_WAIT_OFF = "Right after a sign-in I cannot wait for a text. Wait a few seconds, then look at the page."
+BAD_BATCH = "The moves were not valid. Send 1 to 8 moves, each one of the moves that can go in a list."
+OLD_BOX = "This computer is older and cannot do that yet. Close it and open it again."
+TIME_UP = "This took too long, so I stopped. Look at the page and go on."
+LAST_TAB = "This is the only tab, so I did not close it."
+BAD_TAB = "There is no tab with that number. Look at the page for the Tabs line."
+NOT_A_SELECT = "That is not a list of options. Click it instead."
+PAGE_CHANGED = "The page changed, so I stopped. Look at the page and go on."
+NEW_TAB = "A new tab opened, so I stopped."
+ASKED = "The page asked a question, so I stopped. Answer it first."
 _FILE_OPS = ("list", "read", "write")  # and "saved": the kept folder, no computer
 _LEASE_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}\Z")
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}\Z")
@@ -975,10 +1027,20 @@ def not_done_failure(tool: str, result):
 
 
 def _act(
-	kind: str, route: str, body: dict, target: str, *, timeout: int = ACTION_TIMEOUT_S, ctx=None, refine=None
+	kind: str,
+	route: str,
+	body: dict,
+	target: str,
+	*,
+	timeout: int = ACTION_TIMEOUT_S,
+	ctx=None,
+	refine=None,
+	audit=None,
 ):
 	"""Run one action on the open computer: ``(answer, None)`` or ``(None, failure)``.
-	``refine(row, exc)`` may turn the pool's refusal into another one before it is handled."""
+	``refine(row, exc)`` may turn the pool's refusal into another one before it is handled.
+	``audit(row, answer, started)`` writes the rows of a call that is more than one move
+	(``steps``) instead of the one row of ``target``."""
 	ctx = ctx or _context()
 	row = _live(ctx.agent, ctx.person)
 	if not row:
@@ -992,8 +1054,16 @@ def _act(
 		if refine:
 			exc = refine(row, exc)
 		return None, _failed(ctx, row, kind, target, started, exc)
-	_touch(row.name, **({"control": "agent"} if row.control == "person" else {}))
-	_audit(ctx, row.name, kind, target, started, ok=True, detail=quick_look_detail(ctx, kind, target))
+	if isinstance(data, dict) and data.get("stopped") == "person_in_control":
+		# The person took control during the steps: the row follows, it is not handed back.
+		_note_control(row, "person")
+		_touch(row.name)
+	else:
+		_touch(row.name, **({"control": "agent"} if row.control == "person" else {}))
+	if audit:
+		audit(row, data, started)
+	else:
+		_audit(ctx, row.name, kind, target, started, ok=True, detail=quick_look_detail(ctx, kind, target))
 	return data, None
 
 
@@ -1147,6 +1217,13 @@ def look() -> dict:
 	data, failed = _act("look", "browser", {"action": "snapshot"}, "", ctx=ctx)
 	if failed:
 		return failed
+	return _page_view(ctx, data)
+
+
+def _page_view(ctx, data: dict) -> dict:
+	"""What ``look`` answers for a page: its address, title and cleaned outline, or the problem
+	of the page (a site that is not allowed, a page that did not open). The outline is cut,
+	and hidden right after a sign-in. ``steps`` answers with the same."""
 	if problem := _page_problem(data, ctx.sites):
 		return problem
 	data = _hide_typed_login(ctx, data)
@@ -1184,9 +1261,23 @@ def act(
 	what=None,
 	page_url=None,
 	target=None,
+	x=None,
+	y=None,
+	option=None,
+	direction=None,
+	count=None,
+	seconds=None,
+	index=None,
+	steps=None,
 ) -> dict:
-	"""Click an element, type into it, press a key, attach one file from ``/work/uploads`` to a
-	file field (``upload``: ``ref`` and ``path``), or sign in (``login``, RC23). A sign-in
+	"""Click an element (``ref``, or the screen spot ``x``, ``y``), type into it, press a key (also
+	a combination such as ``Ctrl+A``), hover (``ref``), scroll (``direction`` up, down, left or
+	right, ``count`` 1 to 10, ``ref`` optional), choose a list entry (``select``: ``ref`` and
+	``option``), wait (``seconds`` 1 to 5, up to 10 with ``text``: the text to wait for), switch
+	to or close a tab (``switch_tab``, ``close_tab``: ``index``, from 1), attach one file from
+	``/work/uploads`` to a file field (``upload``: ``ref`` and ``path``), run up to 8 of these
+	moves in one call (``steps``: a list of dicts, each with ``action`` and the keys of that
+	move; it answers with the new page), or sign in (``login``, RC23). A sign-in
 	takes the refs of the user name and password fields only: the login itself comes from
 	the person's saved logins, never from the model. ``host``, ``agent``, ``conversation``
 	and ``seal`` (with ``kind`` and ``login_name``) are the sealed sign-in card the gate parked
@@ -1226,36 +1317,208 @@ def act(
 			page_url=page_url,
 			target=target,
 		)
-	if action not in _ACTS:
-		raise InvalidArgumentError("action must be click, type, press, upload, login or pay.")
+	if action not in _ACTS + _MOVES + ("steps",):
+		raise InvalidArgumentError(
+			"action must be click, type, press, hover, scroll, select, wait, switch_tab, close_tab, "
+			"upload, steps, login or pay."
+		)
+	if steps is not None and action != "steps":
+		raise InvalidArgumentError("steps goes with the action steps.")
+	if action == "steps":
+		return _run_steps(steps)
 	ctx = _context()
 	if _pay_waiting_in_chat(ctx):
 		return {"done": False, "message": PAY_WAITING}
-	if action == "click" and (refused := _pay_click_refusal(ctx, _short(ref, "ref", 64))):
-		return refused
-	if action == "press" and (refused := _pay_key_refusal(ctx, _short(key, "key", 32))):
-		return refused
-	body: dict = {"action": action}
-	if action in ("click", "type", "upload"):
-		body["ref"] = _short(ref, "ref", 64)
 	if action == "upload":
-		body["path"] = _upload_path(path)
-	if action == "type":
-		body["text"] = _text(text, "text", MAX_TYPED)
-	if action == "press":
-		body["key"] = _short(key, "key", 32)
-	# Typed text never reaches the log: it may be anything the person said.
-	target = f"{action} {body.get('ref') or body.get('key') or ''}".strip()
+		body: dict = {"action": action, "ref": _short(ref, "ref", 64), "path": _upload_path(path)}
+		target = f"upload {body['ref']}"
+	else:
+		given = {
+			"ref": ref,
+			"text": text,
+			"key": key,
+			"x": x,
+			"y": y,
+			"option": option,
+			"direction": direction,
+			"count": count,
+			"seconds": seconds,
+			"index": index,
+		}
+		# Typed text never reaches the log: it may be anything the person said.
+		body, target = _move(action, given)
+		if refused := _pay_move_refusal(ctx, body):
+			return refused
 	data, failed = _act(
 		"act", "browser", body, target, ctx=ctx, refine=_upload_refusal if action == "upload" else None
 	)
 	if failed:
 		return failed
+	if data.get("ok") is False and data.get("error") in ("text_not_seen", "text_wait_off"):
+		return {"done": False, "message": box_error(data["error"])}
 	data = _hide_typed_login(ctx, data)
 	out = {"ok": bool(data.get("ok", True)), "url": data.get("url") or "", "title": data.get("title") or ""}
 	if action == "upload" and isinstance(data.get("file"), str):
 		out["file"] = data["file"][:MAX_FILE_NAME]
 	return _page_problem(data, ctx.sites) or _with_reopened(out, data)
+
+
+def _whole(value, label: str, low: int, high: int) -> int:
+	if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+		raise InvalidArgumentError(f"{label} must be a whole number from {low} to {high}.")
+	return value
+
+
+def _move(action: str, p: dict) -> tuple[dict, str]:
+	"""``(the box's body, the audit target)`` of one move, every value checked here before any
+	pool call. ``p`` holds the move's values by their tool names; scroll's ``count`` goes to
+	the box as ``amount``. The target never holds typed text."""
+	if action == "click" and (p.get("x") is not None or p.get("y") is not None):
+		if p.get("ref") not in (None, ""):
+			raise InvalidArgumentError("click takes a ref or x and y, not both.")
+		px, py = _whole(p.get("x"), "x", 0, MAX_PIXEL), _whole(p.get("y"), "y", 0, MAX_PIXEL)
+		return {"action": action, "x": px, "y": py}, f"click {px},{py}"
+	if action in ("click", "type", "hover", "select"):
+		ref = _short(p.get("ref"), "ref", 64)
+		body = {"action": action, "ref": ref}
+		if action == "type":
+			body["text"] = _text(p.get("text"), "text", MAX_TYPED)
+		if action == "select":
+			body["option"] = _short(p.get("option"), "option", MAX_OPTION)
+		return body, f"{action} {ref}"
+	if action == "press":
+		pressed = _short(p.get("key"), "key", 32)
+		return {"action": action, "key": pressed}, f"press {pressed}"
+	if action == "scroll":
+		way = p.get("direction")
+		if way not in _DIRECTIONS:
+			raise InvalidArgumentError("direction must be up, down, left or right.")
+		body = {"action": action, "direction": way}
+		label = f"scroll {way}"
+		if p.get("ref") not in (None, ""):
+			body["ref"] = _short(p.get("ref"), "ref", 64)
+		if p.get("count") is not None:
+			body["amount"] = _whole(p.get("count"), "count", 1, 10)
+			label = f"{label} {body['amount']}"
+		return body, label
+	if action == "wait":
+		body = {"action": action}
+		waited = p.get("text")
+		if waited not in (None, ""):
+			body["text"] = _short(waited, "text", MAX_OPTION)
+		if p.get("seconds") is not None or "text" not in body:
+			body["seconds"] = _whole(p.get("seconds"), "seconds", 1, 10 if "text" in body else 5)
+		return body, f"wait {body['seconds']}" if "seconds" in body else "wait"
+	tab = _whole(p.get("index"), "index", 1, 50)
+	return {"action": action, "index": tab}, f"{action} {tab}"
+
+
+def _pay_move_refusal(ctx, body: dict) -> dict | None:
+	"""The pay guards of the moves of ``body``: a click on a ref (``_pay_click_refusal``, frame refs
+	such as ``f2e14`` included), a click at x, y (``_pay_point_refusal``) and a key that can submit
+	(``_pay_key_refusal``)."""
+	if body["action"] == "click":
+		return _pay_click_refusal(ctx, body["ref"]) if "ref" in body else _pay_point_refusal(ctx)
+	if body["action"] == "press":
+		return _pay_key_refusal(ctx, body["key"])
+	return None
+
+
+def _checked_steps(steps) -> tuple[list[dict], list[str]]:
+	"""``(the box's step bodies, their audit targets)`` of the model's ``steps``."""
+	if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
+		raise InvalidArgumentError(f"steps must be a list of 1 to {MAX_STEPS} moves.")
+	bodies, targets = [], []
+	for step in steps:
+		kind = step.get("action") if isinstance(step, dict) else None
+		if kind == "click" and ("x" in step or "y" in step):
+			raise InvalidArgumentError("A click at x and y cannot be one of the steps. Click a ref, or click on its own.")
+		if kind in ("login", "upload", "pay", "steps", "batch"):
+			raise InvalidArgumentError(f"{kind} cannot be one of the steps. Use {kind} on its own.")
+		if kind not in _STEP_KEYS:
+			raise InvalidArgumentError(f"Each step needs an action: {', '.join(_STEP_KEYS)}.")
+		if extra := set(step) - {"action"} - _STEP_KEYS[kind]:
+			raise InvalidArgumentError(f"A {kind} step has no {sorted(extra)[0]}.")
+		body, target = _move(kind, step)
+		bodies.append(body)
+		targets.append(target)
+	return bodies, targets
+
+
+def _run_steps(steps) -> dict:
+	"""Several moves in one call. Every step is checked, and the pay guards read, before the
+	box gets anything. One audit row for each move that ran, none for the rest."""
+	bodies, targets = _checked_steps(steps)
+	ctx = _context()
+	if _pay_waiting_in_chat(ctx):
+		return {"done": False, "message": PAY_WAITING}
+	for body in bodies:
+		if refused := _pay_move_refusal(ctx, body):
+			return refused
+	data, failed = _act(
+		"act",
+		"browser",
+		{"action": "batch", "steps": bodies},
+		"steps",
+		ctx=ctx,
+		audit=lambda row, answer, started: _audit_ran(ctx, row, answer, started, targets),
+	)
+	if failed:
+		return failed
+	return _steps_answer(ctx, data, targets)
+
+
+def _ran_of(data: dict, targets: list[str]) -> list[dict]:
+	"""The steps the box ran, each as ``{"action", "target", "ok"}`` and the sentence of its
+	error. The target is ours (the box's may hold typed text)."""
+	ran = data.get("ran") if isinstance(data.get("ran"), list) else []
+	out = []
+	for i, item in enumerate(ran[: len(targets)]):
+		item = item if isinstance(item, dict) else {}
+		row = {"action": targets[i].split(" ", 1)[0], "target": targets[i], "ok": bool(item.get("ok"))}
+		if not row["ok"]:
+			# A question of the page arrives as the box's own sentence, anything else as a code.
+			asked = i == len(ran) - 1 and data.get("stopped") == "question" and item.get("error")
+			row["error"] = str(asked)[:300] if asked else box_error(item.get("error"), item.get("options"))
+		out.append(row)
+	return out
+
+
+def _audit_ran(ctx, row, data: dict, started: float, targets: list[str]) -> None:
+	"""One audit row per move that ran, with its own ok flag. The time of the call is shared."""
+	ran = _ran_of(data, targets) if isinstance(data, dict) else []
+	each = (time.monotonic() - started) / max(len(ran), 1)
+	for item in ran:
+		_audit(ctx, row.name, "act", item["target"], time.monotonic() - each, ok=item["ok"])
+
+
+def _stopped_sentence(data: dict, ran: list[dict]) -> str:
+	why = data.get("stopped")
+	if why == "error":
+		return next((r["error"] for r in reversed(ran) if r.get("error")), INVALID)
+	if why == "question":
+		return next((r["error"] for r in reversed(ran) if r.get("error")), ASKED)
+	return {
+		"page_changed": PAGE_CHANGED,
+		"new_tab": NEW_TAB,
+		"person_in_control": PERSON_IN_CONTROL,
+		"time_up": TIME_UP,
+	}.get(why, "")
+
+
+def _steps_answer(ctx, data: dict, targets: list[str]) -> dict:
+	"""The answer of ``steps``: what ran, why it stopped, and the page as ``look`` shows it."""
+	view = _page_view(ctx, {**data, "ok": True})  # a failed step is in ``ran``, not a failed page
+	if view.get("done") is False:
+		return view
+	ran = _ran_of(data, targets)
+	out = {"ok": bool(data.get("ok", True)), "ran": ran}
+	if stopped := _stopped_sentence(data, ran):
+		out["stopped"] = stopped
+	left = data.get("left")
+	out["left"] = left if isinstance(left, int) and not isinstance(left, bool) else 0
+	out.update(url=view["url"], title=view["title"], page=view["text"], note=view["note"])
+	return out
 
 
 def _upload_refusal(row, exc: ComputerError) -> ComputerError:
@@ -2270,10 +2533,32 @@ def _pay_key_refusal(ctx, key: str) -> dict | None:
 	"""Enter or Space can press a focused pay button or submit a checkout form, and the box does
 	not say what has focus. So on a page whose outline shows a pay-looking button, those keys are
 	refused (fail closed when the outline cannot be read). Other keys go on."""
-	# Every part of a chord counts ("Enter+Shift", "Numpad Enter"); a newline is Enter too.
+	# Every part of a chord counts ("Enter+Shift", "Ctrl+Enter", "Numpad Enter"); a newline is Enter too.
 	parts = [p.strip().replace(" ", "") for p in str(key or "").lower().split("+")]
-	if not any(p in _SUBMIT_KEYS for p in parts) and not any(c in str(key or "") for c in "\r\n"):
+	# Every combination counts too (fail closed): Alt with a key is a page shortcut that can press
+	# any button, and a modifier can be spelled in ways this list would miss.
+	if (
+		len(parts) < 2
+		and not any(p in _SUBMIT_KEYS for p in parts)
+		and not any(c in str(key or "") for c in "\r\n")
+	):
 		return None
+	return _pay_page_refusal(ctx, PAY_KEY_REFUSED)
+
+
+PAY_POINT_REFUSED = (
+	"This page has a payment button, so a click at a spot is off here. Click the button you mean "
+	"by its ref, or use computer_act action pay for the final payment."
+)
+
+
+def _pay_point_refusal(ctx) -> dict | None:
+	"""A click at ``x``, ``y`` can land on a pay button the ref guard never sees, so on a page whose
+	outline shows a pay-looking control it is refused (fail closed when the outline cannot be read)."""
+	return _pay_page_refusal(ctx, PAY_POINT_REFUSED)
+
+
+def _pay_page_refusal(ctx, message: str) -> dict | None:
 	row = _live(ctx.agent, ctx.person)
 	if not row:
 		return None
@@ -2284,7 +2569,7 @@ def _pay_key_refusal(ctx, key: str) -> dict | None:
 		return {"done": False, "message": PAY_GUARD_UNREADABLE}
 	# Any element line (button, link, menu item, input), not only buttons.
 	if any(_looks_like_pay(line) for line in text.splitlines() if re.search(r"\[[^\]\s]{1,16}\]", line)):
-		return {"done": False, "message": PAY_KEY_REFUSED}
+		return {"done": False, "message": message}
 	return None
 
 

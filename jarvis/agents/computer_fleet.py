@@ -396,7 +396,8 @@ def _send(host: str, method: str, path: str, bearer: str, body=None, *, timeout:
 	if status == 200 and isinstance(data, dict):
 		return data
 	code = str(data.get("error") or "")[:64] if isinstance(data, dict) else ""
-	_refuse(status, code, method, path, json_route=blob is None)
+	options = data.get("options") if isinstance(data, dict) else None
+	_refuse(status, code, method, path, json_route=blob is None, options=options)
 
 
 def _answer_lost(exc: Exception) -> bool:
@@ -407,7 +408,7 @@ def _answer_lost(exc: Exception) -> bool:
 	return isinstance(exc, requests.exceptions.ReadTimeout)
 
 
-def _refuse(status: int, code: str, method: str, path: str, *, json_route: bool = False):
+def _refuse(status: int, code: str, method: str, path: str, *, json_route: bool = False, options=None):
 	"""Raise the ``ComputerError`` for a host's refusal (the sentences of ``computer``)."""
 	from jarvis.agents import computer
 
@@ -421,7 +422,7 @@ def _refuse(status: int, code: str, method: str, path: str, *, json_route: bool 
 		if status in (409, 503) and code in computer._CODE_SENTENCES:
 			raise computer.ComputerError(computer._CODE_SENTENCES[code], status=status, code=code)
 		if status == 400:
-			sentence = computer.REF_GONE if code == "ref_not_found" else computer.INVALID
+			sentence = computer.box_error(code, options)
 			raise computer.ComputerError(sentence, status=400, code=code)
 		if status not in computer._SENTENCES:
 			frappe.logger("jarvis.computer").warning(

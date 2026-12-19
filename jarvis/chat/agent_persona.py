@@ -258,7 +258,7 @@ COMPUTER = (
 	"You have a private computer. To use it, "
 	'write one line first: "Opening my computer." Keep it open; close it when done. '
 	"Use it to run code, work on data and browse sites with no connected "
-	"app. {keep}{search} {attach} "
+	"app. One call can hold up to 8 moves (steps) and answers with the new page; scroll, hover, select, wait, key combos and tabs exist. {keep}{search} {attach} "
 	"{erp_data} {login}{limit}"
 )
 # Owner 2026-12-16: only while the agent's "use the computer in routines" switch is on.
@@ -275,7 +275,7 @@ KEEP = "Your work folder stays between uses; check the saved list before saying 
 WEB_SEARCH = "To find things on the web, search, open the best pages and check them before you answer."
 WEB_WITH_COMPUTER = (
 	"Use your computer only when a site needs clicking or a login, or the reader says a page needs a "
-	"real browser; on a robot check, ask the person to take control."
+	"real browser; on a robot check, take a screenshot and click it at x,y once yourself; if it stays, ask the person to take control."
 )
 WEB_REPORT = "Report names with the site of each; never invent."
 # After a search (owner's live test 2026-12-01: one search, no page read, a duplicate, a directory as
