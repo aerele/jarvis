@@ -376,12 +376,19 @@ def match(name: str) -> dict:
 
 
 def _fitting_templates(listed: list[dict], doctypes: set, picked: str = "") -> list[dict]:
-	"""Templates with a routine on one of ``doctypes``, in list order, at most ``MAX_OFFERED``;
-	then the ``picked`` one when it is not among them."""
-	fit = [t for t in listed if doctypes & set(t.get("doctypes") or ())][:MAX_OFFERED]
+	"""Templates where at least half the routines start from one of ``doctypes`` (the same job,
+	not one side routine), in list order, at most ``MAX_OFFERED``; then the ``picked`` one when
+	it is not among them."""
+	fit = [t for t in listed if _same_job(t.get("doctypes") or (), doctypes)][:MAX_OFFERED]
 	if picked and not any(t["template"] == picked for t in fit):
 		fit += [t for t in listed if t["template"] == picked]
 	return fit
+
+
+def _same_job(mains, doctypes: set) -> bool:
+	"""At least half of a template's routines start from one of her ticked record types."""
+	mains = list(mains)
+	return bool(mains) and 2 * sum(1 for d in mains if d in doctypes) >= len(mains)
 
 
 def choose_agent(name: str, agent: str = "") -> dict:

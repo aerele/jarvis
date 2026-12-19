@@ -530,7 +530,9 @@ class TestMatchAndAddTo(CreationCase):
 		]
 		self.assertEqual(reach.doctypes_of(routines), ["Payment Entry", "Sales Invoice"])
 		self.assertEqual(reach.doctypes_of(None), [])
-		money = [{"trigger": {"type": "time"}, "steps": [{"params": {"doctype": "Sales Invoice"}}, {"params": {"doctype": "Payment Entry"}}]}]
+		# the shipped Money Tracker: 2 routines on Sales Invoice, 1 on Payment Entry, 1 side
+		# routine on Purchase Invoice ("Supplier bills due soon")
+		money = [{"steps": [{"params": {"doctype": dt}}]} for dt in ("Sales Invoice", "Sales Invoice", "Payment Entry", "Purchase Invoice")]
 		listed = [{"template": "money", "doctypes": reach.doctypes_of(money)}]
 		self.assertEqual(engine._fitting_templates(listed, {"Purchase Invoice", "Purchase Order"}), [])
 		self.assertEqual([t["template"] for t in engine._fitting_templates(listed, {"Sales Invoice"})], ["money"])
