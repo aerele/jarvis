@@ -73,6 +73,23 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 			with self.subTest(entry=entry), self.assertRaises(PermissionDeniedError):
 				get_list("User", fields=[entry])
 
+	def test_arithmetic_and_count_stars_are_not_column_stars(self):
+		from jarvis.tools.get_list import _star_parts
+
+		for entry in ("count(*) as n", "COUNT( * )", "sum(qty * rate) as total", "sum(qty*rate)"):
+			with self.subTest(entry=entry):
+				self.assertEqual(_star_parts(entry), [])
+		self.assertEqual(_star_parts("name, *"), ["*"])
+
+	def test_a_bare_secret_name_is_refused_once_its_table_is_named(self):
+		with self.assertRaises(PermissionDeniedError):
+			get_list("ToDo", fields=["name", "api_key"], filters=[["User", "enabled", "=", 1]])
+
+	def test_double_qualified_and_double_quoted_references_are_refused(self):
+		for entry in ("a.b.api_key", '"tabUser".api_key'):
+			with self.subTest(entry=entry), self.assertRaises(InvalidArgumentError):
+				get_list("ToDo", fields=[entry])
+
 	def test_logs_and_history_stay_readable_outside_compute(self):
 		# Users ask why a mail failed, what an error was and what changed on a record:
 		# only compute hides these stores. The read tools must keep answering.
@@ -192,6 +209,8 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 				query({**_TODO_USER, **clause})
 		with self.assertRaisesRegex(PermissionDeniedError, "api_key"):
 			query({"from": "User", "select": ["api_key"]})
+		with self.assertRaisesRegex(PermissionDeniedError, "deleted_doctype"):
+			query({"from": "Deleted Document", "select": ["data"]})
 
 	def test_linked_names_of_a_secret_doctype_are_not_listed(self):
 		linked = get_linked_docs("User", "Administrator")["linked"]

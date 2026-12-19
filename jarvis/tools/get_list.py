@@ -209,6 +209,10 @@ def assert_child_query_fields_readable(doctype, parent_doctype, fields, filters,
 
 
 _STAR_PART = re.compile(r"(?:(`[^`]+`|[A-Za-z_]\w*)\s*\.\s*)?\*")
+# ``qty * rate``: a star with an operand on each side multiplies, it selects no column.
+_ARITHMETIC_STAR = re.compile(r"(?<=[\w`)])\s*\*\s*(?=[\w`(])")
+# ``a.b.c``: a second qualifier this scanner would read differently from MariaDB.
+_DOUBLE_QUALIFIED = re.compile(r"\.\s*(?:`[^`]*`|\w+)\s*\.")
 _COUNT_STAR = re.compile(r"[A-Za-z_]\w*\s*\(\s*\*\s*\)(?:\s+as\s+\S+)?", re.I)
 _QUALIFIED = re.compile(r"(`[^`]+`|[A-Za-z_]\w*)\s*\.\s*(`[^`]*`|[A-Za-z_]\w*)")
 _UNRESOLVED = object()
@@ -255,9 +259,10 @@ def assert_no_secret_read(doctype: str, fields, filters, order_by, parent_doctyp
 			refuse_secret_fields(table, [name])
 			if name == "*" and secret_fields(table):
 				raise PermissionDeniedError(f"{table} has credential fields; select them by name, not *.")
-	refuse_secret_fields(doctype, own)
+	# A bare name reads the doctype's own column, but once the request names another
+	# table the database may resolve it there, so it is checked against each of them.
 	for target in named:
-		refuse_secret_fields(target, unresolved)
+		refuse_secret_fields(target, own | unresolved)
 	_assert_deleted_copy_is_scoped(doctype, entries, own, conditions)
 
 
@@ -277,7 +282,9 @@ def _star_parts(entry) -> list[str]:
 	if not isinstance(entry, str):
 		return []
 	parts = (part.strip() for part in entry.split(","))
-	return [part for part in parts if "*" in part and not _COUNT_STAR.fullmatch(part)]
+	return [
+		part for part in parts if "*" in _ARITHMETIC_STAR.sub(" ", part) and not _COUNT_STAR.fullmatch(part)
+	]
 
 
 def _selects_star(fields) -> bool:
@@ -331,8 +338,11 @@ def _text_refs(text) -> list:
 	``_idents`` for the unqualified ones. Fails closed on a comment marker or backslash,
 	where this scanner and MariaDB could read the quotes differently."""
 	text = str(text)
-	if any(trick in text for trick in _QUOTE_TRICKS):
-		raise InvalidArgumentError("A field list cannot contain comment markers or backslashes.")
+	if any(trick in text for trick in _QUOTE_TRICKS) or '"' in text or _DOUBLE_QUALIFIED.search(text):
+		raise InvalidArgumentError(
+			"A field reference cannot contain comment markers, backslashes, double quotes or "
+			"more than one table qualifier."
+		)
 	qualified = [(q.strip("`"), f.strip("`")) for q, f in _QUALIFIED.findall(text)]
 	return qualified + [(None, name) for name in _idents(_QUALIFIED.sub(" ", text))]
 

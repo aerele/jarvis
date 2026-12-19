@@ -1114,6 +1114,17 @@ def _validate_column(dt: str, field: str, base_doctype: str | None = None) -> No
 	# covers select, where, having, join on, group_by, order_by and aggregate arguments:
 	# all resolve their column here.
 	refuse_secret_fields(dt, [field])
+	if (
+		isinstance(dt, str)
+		and dt.casefold() == "deleted document"
+		and isinstance(field, str)
+		and field.casefold() == "data"
+	):
+		# The whole deleted record, credential records included. get_list reads it under
+		# a deleted_doctype filter it can verify; a query spec has no such scope.
+		raise PermissionDeniedError(
+			"Deleted Document.data is not readable in a query. Use get_list with a filter on deleted_doctype."
+		)
 	# Field-level ACL — permlevel-aware AND child-table-aware. A child (istable)
 	# DocType queried as the FROM/base doctype (dt == base_doctype) has no
 	# standalone permissions, so resolving it with parenttype=None blackholes
