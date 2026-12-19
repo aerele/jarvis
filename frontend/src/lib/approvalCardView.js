@@ -52,6 +52,13 @@ function verbView(card) {
 	return { title: `${cap(verb)} ${subject}`, primary: cap(verb) };
 }
 
+// A merge whose checks include a failure says so on the button.
+function connectorPrimary(card) {
+	const failed = Number(card.merge && card.merge.checks && card.merge.checks.failed) || 0;
+	if (card.action === "merge_pull_request" && failed > 0) return "Merge anyway";
+	return String(card.confirm_label || "").trim() || "Confirm";
+}
+
 function kindView(card) {
 	const n = card.count || 1;
 	switch (card.kind) {
@@ -116,6 +123,12 @@ function kindView(card) {
 				title: card.host ? `Pay on ${card.host}` : "Pay",
 				primary: payLabel(card),
 				cancel: "Not now",
+			};
+		case "connector_write":
+			return {
+				title: String(card.title || "").trim() || "Change in a connected app",
+				primary: connectorPrimary(card),
+				danger: card.action === "delete_file",
 			};
 		case "change":
 			return { title: card.headline || "Make this change", primary: "Confirm" };
@@ -234,6 +247,9 @@ export function phasesOf(card) {
 		case "login_request":
 		case "login_consent":
 			p = { working: "Signing in…", done: "Signed in", failed: "sign in", cancelled: "Sign-in skipped", nothing: "Nothing was changed." };
+			break;
+		case "connector_write":
+			p = { working: "Working…", done: "Done", failed: "make this change", cancelled: "Cancelled", nothing: "Nothing was changed." };
 			break;
 		case "schedule":
 		case "method":
