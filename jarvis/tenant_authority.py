@@ -132,6 +132,8 @@ def guard(settings, data: dict) -> str:
 
 	outcome = decide(stored_gen, stored_handle, incoming_gen, incoming_handle)
 	if outcome == ACCEPT:
+		# Plain db_set: a compare-and-set on a monotonic generation, run under
+		# write_connection's row lock, so _write_settings_fields' replay does not apply.
 		settings.db_set(GEN_FIELD, int(incoming_gen))
 		settings.db_set(HANDLE_FIELD, incoming_handle or "")
 	return outcome
