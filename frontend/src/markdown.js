@@ -200,15 +200,18 @@ function renderTable(rows) {
 		return vals.length > 0 && vals.every((v) => NUMBER_CELL_RE.test(v));
 	});
 	const align = (i) => (numeric[i] ? "right" : aligns[i] || "left");
+	// A cell holding one unbroken token (a number, date, document id, one-word header) never
+	// wraps: a hyphen or comma is a legal break point, which cut "14-10-/2026" and "2,36,0/00".
+	const nw = (c) => (/\s/.test(c.trim()) ? "" : ' class="jv-md-nw"');
 	let h = '<div class="jv-md-tablewrap"><table class="jv-md-table"><thead><tr>';
-	head.forEach((c, i) => (h += `<th style="text-align:${align(i)}">${inline(c)}</th>`));
+	head.forEach((c, i) => (h += `<th${nw(c)} style="text-align:${align(i)}">${inline(c)}</th>`));
 	h += "</tr></thead><tbody>";
 	body.forEach((r) => {
 		h += "<tr>";
 		r.forEach((c, i) => {
 			const st = statusClass(c);
 			const inner = inline(c);
-			h += `<td style="text-align:${align(i)}">${st ? `<span${st}>${inner}</span>` : inner}</td>`;
+			h += `<td${nw(c)} style="text-align:${align(i)}">${st ? `<span${st}>${inner}</span>` : inner}</td>`;
 		});
 		h += "</tr>";
 	});

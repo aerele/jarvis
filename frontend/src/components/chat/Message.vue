@@ -1184,6 +1184,20 @@ const quoted = computed(() =>
 .jv-md-body.jv-md :deep(.jv-md-table td) {
 	padding: 9px 13px;
 }
+/* The body above sets overflow-wrap:anywhere (right for prose), and the cells inherit it. That
+   lets the auto table layout shrink a column below its longest word, so numbers and header
+   words broke mid-word ("2,36,0/00", "Amoun/t"). Cells wrap only at spaces; a too-wide table
+   scrolls sideways in .jv-md-tablewrap. */
+.jv-md-body.jv-md :deep(.jv-md-table th),
+.jv-md-body.jv-md :deep(.jv-md-table td) {
+	overflow-wrap: normal;
+	word-break: normal;
+	hyphens: manual;
+	font-variant-numeric: tabular-nums;
+}
+.jv-md-body.jv-md :deep(.jv-md-table .jv-md-nw) {
+	white-space: nowrap;
+}
 .jv-md-body.jv-md :deep(.jv-md-table th) {
 	font-weight: 500;
 	color: var(--text-3);
