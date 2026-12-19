@@ -10,7 +10,7 @@ from jarvis.exceptions import (
 	ResultTooLargeError,
 )
 from jarvis.tools._secret_guard import (
-	is_secret_doctype,
+	holds_secrets,
 	refuse_secret_doctype,
 	refuse_secret_fields,
 	secret_fields,
@@ -139,7 +139,9 @@ def _filter_conditions(filters):
 	for cond in conditions:
 		if isinstance(cond, dict):
 			found += _dict_conditions(cond)
-		elif isinstance(cond, list | tuple) and cond:
+		elif isinstance(cond, list | tuple) and not cond:
+			continue  # an empty condition filters nothing
+		elif isinstance(cond, list | tuple):
 			if len(cond) >= 4:
 				found.append((cond[0], cond[1], tuple(cond[2:])))
 			elif len(cond) == 3:
@@ -214,6 +216,7 @@ _ARITHMETIC_STAR = re.compile(r"(?<=[\w`)])\s*\*\s*(?=[\w`(])")
 # ``a.b.c``: a second qualifier this scanner would read differently from MariaDB.
 _DOUBLE_QUALIFIED = re.compile(r"\.\s*(?:`[^`]*`|\w+)\s*\.")
 _WORD = re.compile(r"[A-Za-z_]\w*")
+_FUNCTION_STAR = re.compile(r"[A-Za-z_]\w*\s*\(\s*\*\s*\)")
 _COUNT_STAR = re.compile(r"[A-Za-z_]\w*\s*\(\s*\*\s*\)(?:\s+as\s+\S+)?", re.I)
 _QUALIFIED = re.compile(r"(`[^`]+`|[A-Za-z_]\w*)\s*\.\s*(`[^`]*`|[A-Za-z_]\w*)")
 _UNRESOLVED = object()
@@ -286,7 +289,8 @@ def _star_parts(entry) -> list[str]:
 	fields (Frappe splits it), so ``"*, name"`` is a star; ``count(*)`` selects no column."""
 	if not isinstance(entry, str):
 		return []
-	parts = (part.strip() for part in entry.split(","))
+	# ``ifnull(count(*), 0)``: a function over ``*`` counts rows wherever it is nested.
+	parts = (part.strip() for part in _FUNCTION_STAR.sub(" ", entry).split(","))
 	return [
 		part for part in parts if "*" in _ARITHMETIC_STAR.sub(" ", part) and not _COUNT_STAR.fullmatch(part)
 	]
@@ -397,10 +401,10 @@ def _assert_deleted_copy_is_scoped(doctype: str, entries: list, own: set, condit
 	# The database compares names without regard to case or trailing spaces, so a value
 	# counts only when it is, letter for letter, the stored name of a real DocType.
 	exact = [name for name in pinned if frappe.db.get_value("DocType", name, "name") == name]
-	if not pinned or len(exact) != len(pinned) or any(is_secret_doctype(n, wide=True) for n in exact):
+	if not pinned or len(exact) != len(pinned) or any(holds_secrets(n) for n in exact):
 		raise PermissionDeniedError(
 			"Reading the saved copy of deleted records needs a filter on deleted_doctype "
-			"(equal to, or in, the doctypes you want), and never a credentials doctype."
+			"(equal to, or in, the doctypes you want), and never a doctype that holds credentials."
 		)
 
 

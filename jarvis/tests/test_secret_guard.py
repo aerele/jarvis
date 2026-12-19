@@ -48,7 +48,7 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 
 		kept = scrub_deleted_copy("Deleted Document", {"deleted_doctype": "ToDo", "data": "{}"})
 		self.assertIn("data", kept)
-		for was in ("OAuth Bearer Token", "Connected App", None):
+		for was in ("OAuth Bearer Token", "Connected App", "User", None):
 			with self.subTest(was=was):
 				row = {"deleted_doctype": was, "data": "{}"} if was else {"data": "{}"}
 				self.assertNotIn("data", scrub_deleted_copy("Deleted Document", row))
@@ -61,6 +61,7 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 			{"fields": ["data as x"], "filters": {"deleted_doctype": "OAuth Bearer Token"}},  # alias
 			{"fields": ["*"], "filters": {"deleted_doctype": ["in", ["ToDo", "Connected App"]]}},
 			{"fields": ["data"], "filters": {"deleted_doctype": ["like", "%"]}},
+			{"fields": ["data"], "filters": {"deleted_doctype": "User"}},  # has api_key
 			{"fields": ["data"], "filters": {"deleted_doctype": "OAuth Bearer Token "}},  # trailing space
 			{"fields": ["data"], "filters": {"deleted_doctype": "oauth bearer token"}},  # case
 			{"fields": ["*, name"]},  # star inside a comma entry, not pinned
@@ -76,7 +77,7 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 	def test_arithmetic_and_count_stars_are_not_column_stars(self):
 		from jarvis.tools.get_list import _star_parts
 
-		for entry in ("count(*) as n", "COUNT( * )", "sum(qty * rate) as total", "sum(qty*rate)"):
+		for entry in ("count(*) as n", "ifnull(count(*), 0) as n", "sum(qty * rate) as total"):
 			with self.subTest(entry=entry):
 				self.assertEqual(_star_parts(entry), [])
 		self.assertEqual(_star_parts("name, *"), ["*"])

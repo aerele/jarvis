@@ -158,13 +158,25 @@ def refuse_secret_fields(doctype: str, names) -> None:
 		)
 
 
+def holds_secrets(doctype: str) -> bool:
+	"""Whether a whole record of ``doctype`` (as a deleted copy keeps it) can carry a
+	secret: a credential or payload store, or any doctype with a secret field such as
+	``User.api_key``. A doctype that can no longer be read counts as one."""
+	if is_secret_doctype(doctype, wide=True):
+		return True
+	try:
+		return bool(secret_fields(doctype))
+	except Exception:
+		return True
+
+
 def scrub_deleted_copy(doctype: str, row: dict) -> dict:
 	"""A Deleted Document row keeps the whole deleted record as JSON in ``data``. When
 	that record was a credential record, or the row does not say what it was, the copy
 	is dropped: a credential store must not be readable through its archived copy."""
 	if isinstance(doctype, str) and doctype.casefold() == "deleted document" and "data" in row:
 		was = row.get("deleted_doctype")
-		if not isinstance(was, str) or not was or is_secret_doctype(was, wide=True):
+		if not isinstance(was, str) or not was or holds_secrets(was):
 			row.pop("data", None)
 	return row
 
