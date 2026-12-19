@@ -71,6 +71,21 @@ export function warmCopy({ name, parts, job, slow, complete }) {
 	return { title: `Waking up ${who}`, sub: kinds ? `Loading its ${kinds}` : "Getting it ready" };
 }
 
+// The stage lines under a new agent's loader. Each ticks when its real stage is over: the agent
+// is saved (always, the chat only opens after that), the push job has picked it up (`pushed`),
+// the runtime has it (`syncing` is over), and the warm-up is done (`done`). The first line not
+// done is the active one.
+export function warmStages({ pushed, syncing, done }) {
+	const flags = [true, !!pushed || !syncing, !syncing, !!done];
+	const labels = ["Saved", "Sent to your Jarvis", "Loading it", "Getting ready"];
+	let active = true;
+	return labels.map((label, i) => {
+		const state = flags[i] ? "done" : active ? "active" : "todo";
+		if (!flags[i]) active = false;
+		return { label, state };
+	});
+}
+
 const ICONS = {
 	stack: '<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>',
 	connector: '<path d="M9 2v6M15 2v6"/><path d="M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/>',

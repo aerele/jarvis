@@ -393,11 +393,29 @@ describe("AgentThreadFrame, the composer and the header", () => {
 });
 
 describe("AgentThreadFrame, the create dialog", () => {
-	it("New agent opens the setup dialog (door page) and sends the made agent to the Agents page", async () => {
+	it("New agent opens the setup dialog (door page) and opens the made agent's chat at once", async () => {
+		// Breaks if a new agent still waits on the Agents page loader before its chat opens.
 		thread("C1", "a");
+		ua.startUserAgentChat.mockResolvedValue({
+			conversation: "C-NEW",
+			agent_id: "x",
+			agent_name: "New",
+			agent: "UA-9",
+		});
 		const w = await mountFrame();
 		await w.find("[data-label='New agent']").trigger("click");
 		expect(w.find(".create").attributes("data-door")).toBe("page");
+		await w.find(".made").trigger("click");
+		await flushPromises();
+		expect(ua.startUserAgentChat).toHaveBeenCalledWith("UA-9");
+		expect(router.replace).toHaveBeenCalledWith("/c/C-NEW");
+	});
+
+	it("a refused start of the made agent falls back to the Agents page, which shows why", async () => {
+		thread("C1", "a");
+		ua.startUserAgentChat.mockRejectedValue(new Error("This agent is off."));
+		const w = await mountFrame();
+		await w.find("[data-label='New agent']").trigger("click");
 		await w.find(".made").trigger("click");
 		await flushPromises();
 		expect(router.push).toHaveBeenCalledWith({ name: "AgentsList", query: { agent: "UA-9" } });
@@ -526,8 +544,8 @@ describe("AgentThreadFrame, routines and runs refresh", () => {
 	const socketMock = () => {
 		const handlers = [];
 		return {
-			on: (_, fn) => handlers.push(fn),
-			off: (_, fn) => handlers.splice(handlers.indexOf(fn), 1),
+			on: (name, fn) => name === "jarvis:event" && handlers.push(fn),
+			off: (name, fn) => name === "jarvis:event" && handlers.splice(handlers.indexOf(fn), 1),
 			emit: (ev) => handlers.forEach((h) => h(ev)),
 			handlers,
 		};
@@ -575,7 +593,7 @@ describe("AgentThreadFrame, routines and runs refresh", () => {
 
 describe("AgentThreadFrame, the agent catches up after a settings change", () => {
 	const pending = (extra = {}) =>
-		agent("a", { is_owner: true, sync: { status: "Pending" }, ...extra });
+		agent("a", { is_owner: true, sync: { status: "Pending", synced_at: "2026-12-19T08:00:00" }, ...extra });
 	const synced = () => agent("a", { is_owner: true, sync: { status: "Synced" } });
 
 	it("shows Updating the agent and holds the composer until get_agent says Synced", async () => {
@@ -592,6 +610,27 @@ describe("AgentThreadFrame, the agent catches up after a settings change", () =>
 		expect(agentThread.sync).toBe("");
 		expect(w.find("[data-sync-note]").exists()).toBe(false);
 		expect(fw.getAgent).toHaveBeenCalledWith("a");
+	});
+
+	it("a NEW agent: the composer stays open, and the synced event reads the agent at once", async () => {
+		// Breaks if a created agent's chat is locked like an edit ("Updating the agent"), or waits
+		// for the slow poll after the server said it synced.
+		vi.useFakeTimers();
+		const handlers = {};
+		const socket = { on: (n, fn) => (handlers[n] = fn), off: () => {} };
+		const fresh = agent("a", { is_owner: true, sync: { status: "Pending", synced_at: null } });
+		fw.listAgents.mockResolvedValue([fresh, agent("b")]);
+		fw.getAgent.mockResolvedValueOnce(fresh).mockResolvedValue(synced());
+		thread("C1", "a");
+		const w = mount(AgentThreadFrame, { attachTo: document.body, global: { provide: { $socket: socket } } });
+		mounted.push(w);
+		await vi.dynamicImportSettled();
+		await flushPromises();
+		expect(agentThread.sync).toBe("");
+		expect(w.find("[data-sync-note]").exists()).toBe(false);
+		const asked = fw.getAgent.mock.calls.length;
+		await handlers["jarvis_user_agent_synced"]({ agents: ["a"] });
+		expect(fw.getAgent.mock.calls.length).toBe(asked + 1);
 	});
 
 	it("gives up after 2 minutes, opens the composer and offers Retry sync", async () => {

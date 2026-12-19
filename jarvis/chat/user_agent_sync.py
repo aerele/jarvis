@@ -39,6 +39,10 @@ JOB_ID_AGAIN = "jarvis_user_agents_sync_again"
 # so a refusal that keeps coming (admin's 30 pushes an hour among them) costs at most one push
 # an hour. It starts over once nothing waits.
 SWEEP_KEY = "jarvis:user_agents_sweep:backoff"
+# Set while a push job runs: the chat loader's "Sent to your Jarvis" line (``push_started``).
+PUSHING_KEY = "jarvis:user_agents_sync:pushing"
+# Realtime event to an owner when agents of theirs go from Pending to Synced.
+SYNCED_EVENT = "jarvis_user_agent_synced"
 SWEEP_STEPS_MIN = (10, 20, 40, 60)
 # L1: whether the last push admin took carried the goal tools (1 or 0; absent: not known), for
 # ``goals_verdict`` and the sweep. Under the sweep's persistent prefix.
@@ -340,14 +344,23 @@ def on_connector_changed(doc, method=None) -> None:
 
 
 def request_sync() -> None:
-	"""Ask for one push after the current transaction commits (inline in tests)."""
-	run_inline = bool(frappe.flags.in_test or frappe.flags.run_admin_sync_inline)
+	"""Ask for one push after the current transaction commits (inline in tests).
+
+	The dedupe check runs at COMMIT time, not at the call: with ``enqueue_after_commit`` the
+	check ran when each call was made, so two calls in one transaction (a create saves the
+	agent and asks again from a child save) both passed it and both queued the job."""
+	if frappe.flags.in_test or frappe.flags.run_admin_sync_inline:
+		_enqueue_sync(now=True)
+		return
+	frappe.db.after_commit.add(_enqueue_sync)
+
+
+def _enqueue_sync(now: bool = False) -> None:
 	frappe.enqueue(
 		"jarvis.chat.user_agent_sync.run_sync",
 		queue="long",
 		timeout=TIMEOUT_S,
-		enqueue_after_commit=not run_inline,
-		now=run_inline,
+		now=now,
 		job_id=JOB_ID,
 		deduplicate=True,
 	)
@@ -528,12 +541,17 @@ def run_sync(again: bool = False) -> None:
 		if not acquired:
 			_record_failure("apply_in_progress")
 			return
+		landed: list = []
+		frappe.cache.set_value(PUSHING_KEY, time.time(), expires_in_sec=TIMEOUT_S)
 		try:
 			sent = _send_until_settled()
 			# The guarded updates (``_set``) touch rows a save may have changed after this
 			# transaction's snapshot; with snapshot isolation that is a 1020, so the record
 			# starts on a fresh snapshot and is replayed once from a new one if it loses.
-			_replayed(lambda: _record_success(*sent), "user agents sync: record the push")
+			landed = _replayed(lambda: _record_success(*sent), "user agents sync: record the push")
+			# Before the commit, so a chat waiting on the agent sees "warming" the moment the
+			# row reads Synced, and the event goes out only with the commit.
+			_announce_synced(landed)
 		except Exception as exc:
 			frappe.db.rollback()
 			code = classify(exc)
@@ -543,6 +561,7 @@ def run_sync(again: bool = False) -> None:
 		# The outcome is committed before the check, so the check sees every mark committed since.
 		# A row left changed (a save during the push, F9) gets the follow-up push too.
 		_commit()
+		frappe.cache.delete_value(PUSHING_KEY)
 		marked = bool(
 			frappe.db.exists(
 				DOCTYPE,
@@ -770,7 +789,7 @@ def _push_again() -> None:
 def _replayed(fn, label: str) -> None:
 	from jarvis.chat import txn
 
-	txn.replay_on_conflict(fn, label=label, fresh=True)
+	return txn.replay_on_conflict(fn, label=label, fresh=True)
 
 
 def _commit() -> None:
@@ -1121,7 +1140,7 @@ def _has_skill_sources(entry: dict) -> bool:
 
 def _record_success(
 	payload: list, result: dict, current: list, notes: dict | None = None, stamps: dict | None = None
-) -> None:
+) -> list:
 	"""Each row against what was SENT, not what it holds now: a row saved after the
 	last send is not on the runtime yet, so it stays Pending with a retryable code.
 
@@ -1133,7 +1152,9 @@ def _record_success(
 	One grouped update per outcome. ``notes`` (agent id to code): an agent sent without a
 	key its host refuses is Failed with that code's sentence (it runs without the key);
 	one with a ``SYNCED_NOTES`` code (a model no longer offered, base skills its host cannot
-	take or has no room for) is Synced with the sentence: it runs as sent."""
+	take or has no room for) is Synced with the sentence: it runs as sent.
+
+	Returns ``[(row name, owner)]`` of the rows that went from Pending to Synced."""
 	notes = notes or {}
 	sent = {entry["id"]: entry for entry in payload}
 	now_held = {entry["id"]: entry for entry in current}
@@ -1141,18 +1162,21 @@ def _record_success(
 	confirmed = set(confirmed) if isinstance(confirmed, list) else set(sent)
 	changed, removed, missing, synced = [], [], [], []
 	noted: dict[str, list] = {}
+	was_pending: dict[str, str] = {}
 	table = frappe.qb.DocType(DOCTYPE)
 	# System context: the outcome lands on every owner's rows. Locked in primary key order, as
 	# the grouped updates (``_set``) take them, so two writers never wait on each other in a
 	# circle (F-A4).
 	rows = (
 		frappe.qb.from_(table)
-		.select(table.name, table.agent_id, table.modified)
+		.select(table.name, table.agent_id, table.modified, table.sync_status, table.owner)
 		.orderby(table.name)
 		.for_update()
 		.run(as_dict=True)
 	)
 	for row in rows:
+		if row.sync_status == "Pending":
+			was_pending[row.name] = row.owner
 		moved = stamps is not None and stamps.get(row.name) != str(row.modified)
 		if moved or sent.get(row.agent_id) != now_held.get(row.agent_id):
 			changed.append(row.name)
@@ -1169,9 +1193,48 @@ def _record_success(
 	_set(removed, "Synced", "", keep_marked=True)
 	_set(missing, "Failed", "runtime_missing", keep_marked=True)
 	_set(synced, "Synced", "", keep_marked=True, synced_at=now_datetime())
+	landed = list(synced)
 	for code, names in noted.items():
 		status = "Synced" if code in SYNCED_NOTES else "Failed"
 		_set(names, status, code, keep_marked=True, synced_at=now_datetime())
+		if status == "Synced":
+			landed += names
+	# Only the rows that were waiting: every push rewrites every row as Synced.
+	return [(name, was_pending[name]) for name in landed if name in was_pending]
+
+
+def _announce_synced(landed: list) -> None:
+	"""Rows that just became Synced: start the warm-up of their owner's blank thread (it was
+	opened while the agent synced), and tell each owner's open pages. Never raises: the push
+	is already recorded, and the pages fall back to polling."""
+	by_owner: dict[str, list] = {}
+	for name, owner in landed:
+		by_owner.setdefault(owner, []).append(name)
+	for owner, names in by_owner.items():
+		try:
+			_warm_waiting_threads(names, owner)
+			frappe.publish_realtime(SYNCED_EVENT, {"agents": names}, user=owner, after_commit=True)
+		except Exception:
+			frappe.log_error(title="Jarvis: user agents sync announce", message=frappe.get_traceback())
+
+
+def _warm_waiting_threads(names: list, owner: str) -> None:
+	"""One warm-up per blank thread of the owner's agents that just synced. ``Warmup.start``
+	checks the site switch, the Claude plan, the cap and that the thread is blank, and claims
+	once. Not after commit: the job is queued now, the thread rows are long committed."""
+	from jarvis.chat.new_chat_warmup import Warmup
+
+	# System context: the sync job runs as Administrator; the thread is the owner's.
+	agent_ids = frappe.get_all(DOCTYPE, filters={"name": ["in", names]}, pluck="agent_id")
+	for agent_id in agent_ids:
+		conversation = user_agents.thread_of(agent_id, owner)
+		if conversation:
+			Warmup(conversation).start(user=owner, after_commit=False)
+
+
+def push_started() -> bool:
+	"""A push job is running now (the chat loader's "Sent to your Jarvis" line)."""
+	return bool(frappe.cache.get_value(PUSHING_KEY, expires=True))
 
 
 def _record_failure(code: str) -> None:

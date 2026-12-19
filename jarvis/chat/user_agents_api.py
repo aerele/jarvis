@@ -324,7 +324,8 @@ def _gated_agent(name: str):
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	row = user_agents.get_usable(name, frappe.session.user)
-	user_agents.refuse_unusable(row)
+	# A new agent's owner may open its chat before the first push lands (the turn waits for it).
+	user_agents.refuse_unusable(row, user=frappe.session.user)
 	# The same gates as a turn (plan, budget), without counting: each message counts.
 	door.check(row.name, frappe.session.user, kind="chat")
 	return row

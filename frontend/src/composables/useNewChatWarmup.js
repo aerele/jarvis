@@ -2,12 +2,18 @@
 // chat's agent session, the view shows <NewChatLoader> and locks the composer. The
 // lock lifts when the chat is ready, or after UNLOCK_MS so nobody is stuck; a message
 // sent after that waits server-side for the warm-up to end.
+// A NEW agent's first chat opens before the agent is on the runtime: the server answers
+// "syncing" (and "pushed" once the push job runs). The loader then shows stage lines, and the
+// composable asks `start` (idempotent: it claims the warm-up itself if the server's own start
+// was missed) until the answer changes to "warming". The agent composer is never locked.
 import { computed, ref } from "vue";
 import { call } from "frappe-ui";
+import { warmStages } from "@/lib/agentWarmup";
 
 const UNLOCK_MS = 15000;
 const POLL_MS = 1000;
 const GIVE_UP_MS = 45000;
+const SYNC_GIVE_UP_MS = 180000; // the agent frame reports a sync that never lands
 const FINISH_MS = 1900; // the last skill drops in and the star pops before the welcome shows
 const PENDING_MAX_MS = 2000;
 const PREVIEW_MS = 12000; // ?warmpreview=1: long enough to watch every chip drop in
@@ -18,9 +24,13 @@ export function useNewChatWarmup(currentId) {
 	const convId = ref(null);
 	const phase = ref("off"); // off | pending | warming | finishing
 	const slow = ref(false);
+	// {pushed} once the server has said "syncing" for this chat; null for an ordinary warm-up.
+	const syncInfo = ref(null);
+	const syncing = ref(false); // the agent's first push has not landed yet
 	let token = 0;
 	let timers = [];
 	let startedAt = 0;
+	let syncSince = 0;
 
 	const mine = computed(() => !!convId.value && convId.value === currentId.value);
 	// pending: waiting for start's answer. The view shows a blank centre, not the
@@ -29,6 +39,10 @@ export function useNewChatWarmup(currentId) {
 	const showLoader = computed(() => mine.value && (phase.value === "warming" || phase.value === "finishing"));
 	const locked = computed(() => mine.value && (phase.value === "pending" || phase.value === "warming") && !slow.value);
 	const finishing = computed(() => phase.value === "finishing");
+	// The loader's stage lines: only when this chat began while its agent was syncing.
+	const stages = computed(() =>
+		syncInfo.value ? warmStages({ pushed: syncInfo.value.pushed, syncing: syncing.value, done: finishing.value }) : []
+	);
 
 	async function begin(id) {
 		stop();
@@ -59,8 +73,22 @@ export function useNewChatWarmup(currentId) {
 		later(() => finish(my), ms, my);
 	}
 
-	function apply(state, my) {
+	function apply(state, my, res = {}) {
+		if (state === "syncing") {
+			// Waiting on the agent's first push: the loader shows, the warm-up clock does not run.
+			if (!syncing.value) syncSince = Date.now();
+			syncInfo.value = { pushed: !!res.pushed };
+			syncing.value = true;
+			phase.value = "warming";
+			later(() => poll(my), POLL_MS, my);
+			return;
+		}
 		if (state !== "warming") return finish(my);
+		if (syncing.value) {
+			// The push landed: the warm-up has its own time to give up from now.
+			syncing.value = false;
+			startedAt = Date.now();
+		}
 		if (phase.value !== "warming") {
 			phase.value = "warming";
 			startedAt = Date.now();
@@ -70,16 +98,27 @@ export function useNewChatWarmup(currentId) {
 	}
 
 	async function poll(my) {
-		if (Date.now() - startedAt > GIVE_UP_MS) return finish(my);
+		const over = syncing.value ? Date.now() - syncSince > SYNC_GIVE_UP_MS : Date.now() - startedAt > GIVE_UP_MS;
+		if (over) return finish(my);
 		try {
-			const res = await call("jarvis.chat.new_chat_warmup.status", { conversation: convId.value });
-			if (my === token) apply(res?.state, my);
+			// While syncing, `start` (idempotent) is asked: it claims the warm-up itself when
+			// the server's own start at the push was missed.
+			const res = await call("jarvis.chat.new_chat_warmup." + (syncing.value ? "start" : "status"), {
+				conversation: convId.value,
+			});
+			if (my === token) apply(res?.state, my, res);
 		} catch {
 			finish(my);
 		}
 	}
 
+	// The agent's sync finished (realtime event): ask now instead of at the next tick.
+	function nudge() {
+		if (syncing.value && convId.value) poll(token);
+	}
+
 	function finish(my) {
+		syncing.value = false;
 		if (phase.value === "pending") phase.value = "off";
 		if (phase.value !== "warming") return;
 		phase.value = "finishing";
@@ -96,7 +135,9 @@ export function useNewChatWarmup(currentId) {
 		timers = [];
 		phase.value = "off";
 		slow.value = false;
+		syncing.value = false;
+		syncInfo.value = null;
 	}
 
-	return { begin, preview, stop, pending, showLoader, locked, slow, finishing };
+	return { begin, preview, stop, nudge, pending, showLoader, locked, slow, finishing, stages };
 }

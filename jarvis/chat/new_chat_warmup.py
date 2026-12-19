@@ -37,6 +37,9 @@ ACTIVE_KEY = "jarvis:chat:warmup:active"
 WARM_MESSAGE = "(Automatic session start, not from the user.) Reply with only: ok"
 
 OFF, WARMING, READY, STALE, FAILED = "off", "warming", "ready", "stale", "failed"
+# An agent's first chat opened while the agent is still being sent to the runtime: nothing to
+# warm yet. The sync job starts the warm-up the moment the agent is Synced (user_agent_sync).
+SYNCING = "syncing"
 
 
 @frappe.whitelist(methods=["POST"])
@@ -44,13 +47,25 @@ def start(conversation: str) -> dict:
 	"""Begin warming the caller's empty chat. Returns ``{"state": off|warming|ready}``.
 	``off`` means: no loader, chat as usual."""
 	require_jarvis_access()
-	return {"state": Warmup.owned(conversation).start()}
+	warm = Warmup.owned(conversation)
+	return _answer(warm, warm.start())
 
 
 @frappe.whitelist(methods=["POST"])
 def status(conversation: str) -> dict:
 	require_jarvis_access()
-	return {"state": Warmup.owned(conversation).state()}
+	warm = Warmup.owned(conversation)
+	return _answer(warm, warm.state())
+
+
+def _answer(warm: "Warmup", state: str) -> dict:
+	"""``pushed`` (while syncing): the push job has started, for the loader's stage lines."""
+	out = {"state": state}
+	if state == SYNCING:
+		from jarvis.chat.user_agent_sync import push_started
+
+		out["pushed"] = push_started()
+	return out
 
 
 def run(conversation: str, user: str) -> None:
@@ -82,9 +97,20 @@ class Warmup:
 		st = rec.get("state") or OFF
 		if st == READY and time.time() - rec.get("at", 0) > FRESH_S:
 			return STALE
+		if st == OFF and self._syncing():
+			return SYNCING
 		return st
 
-	def start(self) -> str:
+	def _syncing(self) -> bool:
+		"""The thread's agent has never reached the runtime and is being sent now."""
+		from jarvis.chat import user_agents
+
+		agent_id = (self._conv() or {}).get("user_agent")
+		return bool(agent_id and user_agents.first_sync_pending_id(agent_id))
+
+	def start(self, user: str | None = None, after_commit: bool = True) -> str:
+		if self._syncing():
+			return SYNCING
 		if not _enabled():
 			return OFF
 		current = self.state()
@@ -106,9 +132,9 @@ class Warmup:
 			job_id=f"jarvis-chat-warmup::{self.conversation}",
 			deduplicate=True,
 			# An agent thread is warmed in the request that inserts it: the job must see the row.
-			enqueue_after_commit=True,
+			enqueue_after_commit=after_commit,
 			conversation=self.conversation,
-			user=frappe.session.user,
+			user=user or frappe.session.user,
 		)
 		return WARMING
 

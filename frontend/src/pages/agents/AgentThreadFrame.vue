@@ -299,18 +299,36 @@ onBeforeUnmount(() => {
 // it opens again and offers Retry sync.
 let syncRun = 0;
 let syncing = "";
+// A NEW agent (never synced) opens its chat at once: no "Updating the agent" line and no locked
+// composer, the loader tells the stages and a message waits server-side. The realtime event
+// settles it; the slow poll below is only the fallback.
+const NEW_AGENT_POLL_MS = 8000;
 async function watchSync(row) {
 	const run = ++syncRun;
 	syncing = row;
-	agentThread.sync = "syncing";
+	const isNew = !current.value?.sync?.synced_at;
+	agentThread.sync = isNew ? "" : "syncing";
 	const res = await waitForAgentSync(() => getAgent(row), {
 		onAgent: roster.upsert,
 		shouldStop: () => run !== syncRun || !active.value || agentThread.agentRow !== row,
+		everyMs: isNew ? NEW_AGENT_POLL_MS : undefined,
 	});
 	if (run !== syncRun) return;
 	syncing = "";
 	agentThread.sync = res === "timeout" || res === "failed" ? "stuck" : "";
 }
+// The server says an agent just synced: read it now (the poll waits for its next tick).
+async function onAgentSynced(ev) {
+	const row = syncing;
+	if (!row || !(ev?.agents || []).includes(row)) return;
+	try {
+		roster.upsert(await getAgent(row));
+	} catch {
+		// the poll asks again
+	}
+}
+onMounted(() => socket?.on("jarvis_user_agent_synced", onAgentSynced));
+onBeforeUnmount(() => socket?.off("jarvis_user_agent_synced", onAgentSynced));
 watch(
 	() => [active.value, current.value?.name, current.value?.sync?.status],
 	([on, name, status]) => {
@@ -431,6 +449,16 @@ async function onCreated(name, made = {}) {
 		await roster.refresh();
 	} catch {
 		// the Agents page reads the list again
+	}
+	// Chat first: a new agent's thread opens at once (the server holds the first message until the
+	// agent is on the runtime). A draft that must practise first, or a refusal, goes via /agents.
+	if (!needsPractice(roster.agents.value.find((a) => a.name === name))) {
+		try {
+			openAgentThread(router, await startUserAgentChat(name), { replace: true });
+			return;
+		} catch {
+			// /agents shows the refusal
+		}
 	}
 	router.push({ name: "AgentsList", query: { agent: name } });
 }
