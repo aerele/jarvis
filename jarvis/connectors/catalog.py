@@ -182,7 +182,14 @@ class Provider:
 	sign-in tokens (Google's MCP servers reject anything else, and a pasted Google
 	token expires within the hour), so the SPA hides "Use a key instead" and
 	`add_connector` refuses a key row for it. `validate` allows False only on a
-	sign-in class (`static` / `dcr`); a key or open preset always accepts a key."""
+	sign-in class (`static` / `dcr`); a key or open preset always accepts a key.
+
+	`request_headers` is a tuple of ``(name, value)`` pairs sent on EVERY request to
+	the preset's own endpoint (connect, tools/list, tools/call), never to a custom URL.
+	GitHub's remote server reads ``X-MCP-Toolsets`` from each request, so a header added
+	here reaches rows that already exist with no reconnect. `validate` rejects the
+	protocol and auth headers a catalog entry must not set. Server-side only: never
+	shipped by `to_public`."""
 
 	name: str
 	key: str
@@ -203,6 +210,18 @@ class Provider:
 	guide_url: str | None = None
 	authorize_params: tuple[tuple[str, str], ...] | None = None
 	accepts_key: bool = True
+	request_headers: tuple[tuple[str, str], ...] = ()
+
+
+# Headers the MCP client owns: a catalog entry can add to a request, never override these.
+_RESERVED_REQUEST_HEADERS = frozenset(
+	{"authorization", "host", "content-type", "content-length", "accept", "cookie", "transfer-encoding"}
+)
+
+#: GitHub's remote MCP server serves only its default toolsets (context, repos, issues,
+#: pull_requests, users) unless asked. `actions` adds CI runs and job logs, `git` the
+#: repository tree.
+GITHUB_TOOLSETS = "context,repos,issues,pull_requests,users,actions,git"
 
 
 def _freeze_authorize_params(value) -> tuple[tuple[str, str], ...] | None:
@@ -280,6 +299,17 @@ def validate(providers: tuple[Provider, ...]) -> None:
 		if not provider.accepts_key and provider.auth not in (AUTH_DCR, AUTH_STATIC):
 			raise ValueError(f"only a sign-in preset may refuse a key: {provider.name!r}")
 
+		for pair in provider.request_headers:
+			if (
+				not isinstance(pair, tuple)
+				or len(pair) != 2
+				or not all(isinstance(part, str) and part.strip() for part in pair)
+				or any(ch in part for part in pair for ch in "\r\n")
+			):
+				raise ValueError(f"malformed request_headers entry for {provider.name!r}: {pair!r}")
+			if pair[0].lower() in _RESERVED_REQUEST_HEADERS or pair[0].lower().startswith("mcp-"):
+				raise ValueError(f"request_headers may not set {pair[0]!r} for {provider.name!r}")
+
 		if provider.authorize_params:
 			if provider.auth not in _AUTHORIZE_PARAMS_AUTHS:
 				raise ValueError(
@@ -325,6 +355,7 @@ PROVIDERS: tuple[Provider, ...] = (
 		# instead" fallback, restored verbatim from the pre-sign-in catalog.
 		token_hint="Needs a fine-grained token scoped to the repos you want connected, with Contents (read) and Pull requests (read and write) permissions.",
 		token_help_url="https://github.com/settings/personal-access-tokens/new",
+		request_headers=(("X-MCP-Toolsets", GITHUB_TOOLSETS),),
 	),
 	Provider(
 		name="Atlassian",
@@ -1040,6 +1071,19 @@ def by_name(name: str, *, providers: tuple[Provider, ...] = PROVIDERS) -> Provid
 		if provider.name == name:
 			return provider
 	return None
+
+
+def request_headers_for(preset: str | None, base_url: str | None) -> dict[str, str]:
+	"""The extra headers to send on every request of a connector row: those of its
+	preset, and only while the row still points at the preset's own endpoint (a
+	row whose URL was changed to another server must not receive them). `{}` for a
+	custom row, an unknown preset or a preset with none."""
+	provider = by_name(preset or "")
+	if provider is None or not provider.request_headers:
+		return {}
+	if (base_url or "").rstrip("/") != provider.base_url.rstrip("/"):
+		return {}
+	return dict(provider.request_headers)
 
 
 def preset_names(*, providers: tuple[Provider, ...] = PROVIDERS) -> tuple[str, ...]:

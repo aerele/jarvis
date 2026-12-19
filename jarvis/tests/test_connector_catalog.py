@@ -799,3 +799,22 @@ class TestWhatsAppBusinessEntry(unittest.TestCase):
 		self.assertNotIn("WhatsApp Business", [row["name"] for row in catalog.to_public()])
 		# A disabled entry still resolves its pinned endpoint for any saved row.
 		self.assertIn("WhatsApp Business", catalog.base_urls())
+
+
+class TestRequestHeaders(unittest.TestCase):
+	def test_github_asks_for_the_extra_toolsets(self):
+		headers = catalog.request_headers_for("GitHub", "https://api.githubcopilot.com/mcp/")
+		self.assertEqual(
+			headers, {"X-MCP-Toolsets": "context,repos,issues,pull_requests,users,actions,git"}
+		)
+
+	def test_a_row_pointed_at_another_url_gets_none(self):
+		self.assertEqual(catalog.request_headers_for("GitHub", "https://evil.example/mcp"), {})
+		self.assertEqual(catalog.request_headers_for("Stripe", "https://mcp.stripe.com/"), {})
+		self.assertEqual(catalog.request_headers_for(None, None), {})
+
+	def test_a_protocol_or_auth_header_is_refused(self):
+		github = catalog.by_name("GitHub")
+		for name in ("Authorization", "Mcp-Session-Id", "MCP-Protocol-Version"):
+			with self.assertRaises(ValueError):
+				catalog.validate((replace(github, request_headers=((name, "x"),)),))
