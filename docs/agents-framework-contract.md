@@ -2666,7 +2666,7 @@ Supersedes the gate part of Amendments 2, 7 and 19 ("writes always wait", "an ap
 | D16 | MIGRATION (`v2_36_routines_deterministic`, idempotent, no commit): a routine with a `gate.approval` row loses that row and gets `ask_first` = 1; every other step stays. A routine whose steps fail the new checks (the agent's tools are not checked) is switched off with `needs_fix` = the first question, shown in the routine listing ("Needs a clearer step: ...") and the API's RoutineDTO (`needs_fix`, `ask_first`); a save with clear steps clears it. A run still queued, running or waiting with an old approval step ends `stopped` ("Jarvis was updated and this run's approval step no longer exists..."), its pending request Dismissed | OWNER (M-104 "nothing starts writing unasked"), ASSUMED (the rest) |
 | D17 | PLUGIN: `save_routine` takes `ask_first` (boolean) and the actions `ask_first` and `by_itself`; `propose_routine` documents `ask` and `changes` | ASSUMED |
 
-## Amendments: skill sources and caps (contract 1.70, 2026-12-06, wave 1 track D)
+## Amendments: skill sources and caps (contract 1.72, 2026-12-06, wave 1 track D)
 
 Replaces the "at most 20 distinct names" rule for sync `skills` above. Same rules in app
 (`jarvis/agents/contract.py`), admin (`_validate_user_agents_payload`) and fleet (`models.py`).

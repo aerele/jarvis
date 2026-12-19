@@ -37,6 +37,9 @@ ALLOWED_TOOLS = frozenset({"list_connector_actions", "call_connector"})
 # first model step of a new session; refusing it would cache an empty memory for
 # the whole session. It is a read of the caller's own notes, never ERP data.
 PLUGIN_INTERNAL_TOOLS = frozenset({"recall"})
+# Reading back this chat's own earlier messages is allowed under a focus too: it is the
+# caller's own transcript, never ERP data, and a focused chat can lose its context like any.
+HISTORY_TOOLS = frozenset({"get_conversation_history"})
 REFUSED_CODE = "ConnectorFocusError"
 
 
@@ -101,7 +104,7 @@ def refusal(conversation: str | None, tool: str, args) -> dict | None:
 
 
 def _permitted(tool: str, args, key: str) -> bool:
-	if tool in PLUGIN_INTERNAL_TOOLS:
+	if tool in PLUGIN_INTERNAL_TOOLS or tool in HISTORY_TOOLS:
 		return True
 	if tool not in ALLOWED_TOOLS:
 		return False

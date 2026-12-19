@@ -2453,7 +2453,8 @@ import {
 	accountExpiryStates,
 	rowExpiry,
 } from "@/llm/pool";
-import { errMessage as _err } from "@/lib/errors";
+import { errMessage as _err, isNetworkFailure } from "@/lib/errors";
+import { createApplyKeys, applyFingerprint, isGatewayLoss } from "@/lib/applyIdempotency.js";
 import { humaniseSyncStatus } from "@/lib/syncStatus";
 import { classifyOperation } from "@/lib/llmOperation.js";
 import { useConfirm } from "@/composables/useConfirm";
@@ -5394,6 +5395,7 @@ async function save(idempotencyKey = "") {
 // keepPendingAdd marks an apply the customer started from a DIFFERENT row. Such an
 // apply must not touch the row an add-panel is still open on (see pendingAddRow):
 // it is held out of the payload here and carried across the reseed below.
+const applyKeys = createApplyKeys();
 async function runApply({ revertRows = null, keepPendingAdd = false } = {}) {
 	if (busy.value.active) return { persisted: false, outcome: null };
 	err.value = "";
@@ -5406,9 +5408,16 @@ async function runApply({ revertRows = null, keepPendingAdd = false } = {}) {
 		return { persisted: false, outcome: null };
 	}
 	setBusy("Applying to your agent…");
+	// One key per Apply attempt (see lib/applyIdempotency.js): a retry after a lost
+	// answer resolves to the operation admin already made instead of pushing twice.
+	const applyKey = applyKeys.keyFor(applyFingerprint(payload.models, payload.preset));
 	try {
-		await api.saveLlmPool(payload.models, payload.preset, "failover");
+		await api.saveLlmPool(payload.models, payload.preset, "failover", applyKey);
+		applyKeys.settle();
 	} catch (e) {
+		// Only a reply we never saw leaves the attempt open. Any answer from the
+		// server, even an error, ends it, so the next Apply is a new attempt.
+		if (!isNetworkFailure(e) && !isGatewayLoss(e)) applyKeys.settle();
 		if (revertRows) rows.value = revertRows;
 		setApplyResult({ kind: "failed", text: "Could not save your models.", detail: _err(e) });
 		setBusy("");

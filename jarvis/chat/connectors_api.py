@@ -91,10 +91,21 @@ from zoneinfo import ZoneInfo
 
 import frappe
 from frappe import _
+from frappe.model.document import Document
 from frappe.utils import cint, get_datetime, get_system_timezone, get_url, now_datetime
 
-from jarvis import connector_catalogue
-from jarvis.connectors import action_rows, broker, catalog, mcp_oauth, mcp_oauth_store, mcp_wire, oauth
+from jarvis import admin_client, connector_catalogue
+from jarvis.connectors import (
+	action_rows,
+	broker,
+	catalog,
+	mcp_oauth,
+	mcp_oauth_store,
+	mcp_wire,
+	oauth,
+	scope_access,
+)
+from jarvis.exceptions import AdminAmbiguousError
 from jarvis.permissions import has_jarvis_admin_access, require_jarvis_user
 
 CONNECTOR = "Jarvis Connector"
@@ -390,19 +401,67 @@ def _mcp_oauth_status(doc) -> dict:
 			"needs_static_client": False,
 		}
 	client_id = (client.get("client_id") or "").strip()
-	is_static = (client.get("registration_mode") or "static") == "static"
+	mode = (client.get("registration_mode") or "static").strip()
+	# A fleet client counts only while Fleet still offers its app. Once the operator
+	# switches it off, the row reads like an unconfigured static one, so the SPA
+	# offers bring-your-own-app (connect / set credentials re-seed it).
+	fleet_live = mode == "fleet" and bool(
+		(client.get("fleet_app_key") or "").strip()
+		and connector_catalogue.fleet_oauth_for((doc.get("preset") or "").strip())
+	)
+	is_static = mode == "static"
+	# A static client with no app registered becomes a Fleet one on Connect
+	# (_current_client), so the dialog must offer one click for it now. Only for
+	# someone that Connect lets make the switch: a plain user of a Shared row sees
+	# the row as an admin left it.
+	upgradable = (
+		is_static
+		and not client_id
+		and connector_catalogue.fleet_oauth_for((doc.get("preset") or "").strip()) is not None
+		and _may_set_up_signin(doc)
+	)
+	fleet_live = fleet_live or upgradable
 	token = mcp_oauth_store.load_token(connector, frappe.session.user)
 	status = {
-		"oauth_configured": bool(client_id),
-		"oauth_connected": bool(token and token.get_password("access_token", raise_exception=False)),
+		"oauth_configured": bool(client_id) or fleet_live,
+		"oauth_connected": mcp_oauth_store.is_signed_in(token),
 		"signin_host": _host(client.get("issuer")),
-		"needs_static_client": is_static and not client_id,
+		"needs_static_client": (is_static and not client_id and not upgradable)
+		or (mode == "fleet" and not fleet_live),
+		"fleet_signin": fleet_live,
 	}
 	if is_static:
 		# An admin registering by hand needs the exact callback to paste at the
 		# provider, so ship it with the row rather than making them find it.
 		status["oauth_redirect_uri"] = oauth_redirect_uri()
+	status.update(_access_status(doc.get("preset"), _signin_scope(doc, client), token))
 	return status
+
+
+def _signin_scope(doc, client) -> str:
+	"""What a sign-in asks for. A catalog app asks for the catalog's scopes as they
+	are now, not the copy seeded into its client when the row was made, so a scope
+	added in a release reaches existing rows at their next sign-in with no patch.
+	Any other row asks for what discovery stored.
+
+	A Fleet sign-in asks for what Fleet asks for, which can be less than the catalog:
+	"Sign in again" must not promise actions no Fleet sign-in can grant. Blank when
+	Fleet does not say, which shows no note."""
+	if client and client.get("registration_mode") == "fleet":
+		fleet_meta = connector_catalogue.fleet_oauth_for((doc.get("preset") or "").strip()) or {}
+		return fleet_meta.get("scopes") or ""
+	provider = _catalog_seed_provider((doc.get("preset") or "").strip())
+	if provider is not None and (provider.scopes or "").strip():
+		return provider.scopes.strip()
+	return client.get("scope") or ""
+
+
+def _access_status(preset: str, requested: str, token) -> dict:
+	"""Whether this user's sign-in left out actions the app's scopes would allow
+	(they did not allow everything on the vendor's page). Signing in again can
+	unlock them."""
+	granted = token.get("granted_scopes") if token else ""
+	return {"signin_missing_scopes": scope_access.leaves_out_actions(preset, requested, granted or "")}
 
 
 def _oauth_status(doc) -> dict:
@@ -417,9 +476,10 @@ def _oauth_status(doc) -> dict:
 	whose client has not been seeded yet has nothing to sign in with and reads as
 	not configured.
 
-	A row on a ``static`` preset that has not been seeded yet is NOT a dead end: it
-	reads as ``needs_static_client`` so the SPA shows the credentials block (with the
-	callback URL to register at the provider) rather than a dead "Setup needed", and
+	A row on a ``static`` preset that has not been seeded yet is NOT a dead end: if
+	Fleet offers one-click sign-in for it, it reads as ready; otherwise it reads as
+	``needs_static_client`` so the SPA shows the credentials block (with the callback
+	URL to register at the provider) rather than a dead "Setup needed", and
 	:func:`connect_oauth` / :func:`set_oauth_client_credentials` seed the client the
 	moment the user acts."""
 	if doc.get("mcp_oauth_client"):
@@ -427,6 +487,14 @@ def _oauth_status(doc) -> dict:
 	preset = (doc.get("preset") or "").strip()
 	if catalog.auth_of(preset) == catalog.AUTH_STATIC:
 		provider = catalog.by_name(preset)
+		if connector_catalogue.fleet_oauth_for(preset):
+			return {
+				"oauth_configured": True,
+				"oauth_connected": False,
+				"signin_host": _host(provider.issuer if provider else None),
+				"needs_static_client": False,
+				"fleet_signin": True,
+			}
 		return {
 			"oauth_configured": False,
 			"oauth_connected": False,
@@ -687,6 +755,7 @@ def persist_probe_result(doc, result, now, *, can_write: bool, background: bool 
 		)
 		_replace_allowed_actions(doc.name, merged)
 		wrote = True
+	scopes = _card_scopes(doc)
 	return {
 		"ok": True,
 		"tools": [
@@ -696,10 +765,22 @@ def persist_probe_result(doc, result, now, *, can_write: bool, background: bool 
 				"read_only": bool(m["read_only"]),
 				"destructive": bool(m["destructive"]),
 				"description": m["description"],
+				# False only when the sign-in is known not to cover it: the broker
+				# refuses such a call (scope_not_granted), so the card greys it out.
+				"granted": scope_access.covers(doc.get("preset"), m["action"], scopes) is not False,
 			}
 			for m in merged
 		],
 	}, wrote
+
+
+def _card_scopes(doc) -> str:
+	"""What the vendor granted the current user, the scopes the permissions card
+	is checked against. Blank (unknown, nothing greyed out) before a sign-in or
+	when the sign-in recorded no grant, as the broker treats it."""
+	if not oauth.is_oauth(doc):
+		return ""
+	return mcp_oauth_store.granted_scopes([doc.name], frappe.session.user).get(doc.name, "")
 
 
 # --------------------------------------------------------------------------- #
@@ -724,6 +805,7 @@ def list_connectors() -> dict:
 	those stay, flagged ``coming_soon: true``, and cannot be added) the SPA builds its
 	preset picker, logos, hints, help links and per-preset flow from, so the flow a preset takes is
 	decided once, here, rather than duplicated in the client."""
+	connector_catalogue.sync_fleet_oauth_if_stale(max_age_seconds=120)
 	rows = frappe.get_list(
 		CONNECTOR,
 		fields=[
@@ -874,9 +956,12 @@ def add_connector(
 		"enabled": 1 if cint(enabled) else 0,
 	}
 	engine_oauth = auth_method == oauth.OAUTH_AUTH_METHOD and _uses_discovery_engine(preset)
-	# A bring-your-own-app static preset (GitHub) seeds its client straight from the
-	# catalog and makes NO outbound request, so it must not spend the outbound slot.
-	seeds_from_catalog = engine_oauth and _catalog_seed_provider(preset) is not None
+	# A bring-your-own-app static preset (GitHub) or a preset Fleet signs in to seeds
+	# its client straight from the catalog and makes NO outbound request, so it must
+	# not spend the outbound slot.
+	seeds_from_catalog = engine_oauth and (
+		_catalog_seed_provider(preset) is not None or connector_catalogue.fleet_oauth_for(preset) is not None
+	)
 	if engine_oauth:
 		# Discovery below is real egress, to a host the CALLER chose on the Custom
 		# URL path and to a vendor on the preset path, so it is rate limited exactly
@@ -944,9 +1029,13 @@ def _setup_mcp_oauth_client(doc) -> None:
 	leaving a half-created, unusable connector behind. ANY failure counts, not just
 	the engine's own ``OAuthError``: a client insert that fails (a DB fault, a value
 	too long for its column) is as much a dead end as a failed discovery."""
-	provider = _catalog_seed_provider((doc.get("preset") or "").strip())
+	preset = (doc.get("preset") or "").strip()
+	fleet_meta = connector_catalogue.fleet_oauth_for(preset)
+	provider = _catalog_seed_provider(preset)
 	try:
-		if provider is not None:
+		if fleet_meta is not None:
+			_seed_fleet_client(doc, fleet_meta)
+		elif provider is not None:
 			_seed_static_client_from_catalog(doc, provider)
 		else:
 			_discover_and_save_client(doc)
@@ -1014,7 +1103,7 @@ def _discard_connector(doc) -> None:
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist discard before raise
 
 
-def _ensure_mcp_oauth_client(doc) -> None:
+def _ensure_mcp_oauth_client(doc, *, allow_fleet: bool = True) -> None:
 	"""Make an existing OAuth row that carries no ``mcp_oauth_client`` usable again,
 	IN PLACE - never deleting the row. Raises when it cannot set one up (the engine's
 	``OAuthError``, or a failed client save); the caller keeps the row and surfaces a
@@ -1052,7 +1141,12 @@ def _ensure_mcp_oauth_client(doc) -> None:
 		frappe.db.set_value(CONNECTOR, doc.name, "mcp_oauth_client", existing.name, update_modified=False)
 		doc.mcp_oauth_client = existing.name
 		return
-	provider = _catalog_seed_provider((doc.get("preset") or "").strip())
+	preset = (doc.get("preset") or "").strip()
+	fleet_meta = connector_catalogue.fleet_oauth_for(preset) if allow_fleet else None
+	if fleet_meta is not None:
+		_seed_fleet_client(doc, fleet_meta)
+		return
+	provider = _catalog_seed_provider(preset)
 	if provider is not None:
 		_seed_static_client_from_catalog(doc, provider)
 		return
@@ -1151,6 +1245,73 @@ def _seed_static_client_from_catalog(doc, provider) -> None:
 	doc.mcp_oauth_client = client.name
 
 
+def _seed_fleet_client(doc, fleet_meta: dict) -> None:
+	"""Seed ``doc``'s ``MCP OAuth Client`` in ``fleet`` mode. It holds no credentials:
+	Fleet signs the user in, keeps the tokens and fixes the scopes. The catalog's
+	issuer and scopes are stored only so the row reads like any other sign-in."""
+	provider = catalog.by_name((doc.get("preset") or "").strip())
+	scope = (provider.scopes or "").strip() if provider else ""
+	discovery = mcp_oauth.Discovery(
+		resource=mcp_oauth.canonical_resource(doc.base_url),
+		resource_declared=doc.base_url,
+		authorization_servers=[provider.issuer] if provider and provider.issuer else [],
+		scopes_supported=[],
+		issuer=(provider.issuer if provider else "") or "",
+		authorization_endpoint=(provider.authorization_endpoint if provider else "") or "",
+		token_endpoint=(provider.token_endpoint if provider else "") or "",
+		registration_endpoint=None,
+		raw_as_metadata={},
+		challenge_scope=scope or None,
+	)
+	client = mcp_oauth_store.save_client(
+		doc.name, discovery, mcp_oauth.fleet_client(fleet_meta["app_key"]), scope
+	)
+	frappe.db.set_value(CONNECTOR, doc.name, "mcp_oauth_client", client.name, update_modified=False)
+	doc.mcp_oauth_client = client.name
+
+
+class SignsOutOthersError(frappe.ValidationError):
+	"""A switch of the sign-in app would sign other people out. The SPA asks the
+	caller to confirm, then sends the switch again with ``sign_out_others``."""
+
+
+def _refuse_signing_out_others(doc, *, fleet_only: bool, confirmed: bool) -> None:
+	"""Refuse a switch that drops other people's sign-ins on ``doc`` unless the caller
+	confirmed it. Call it under the registration lock, so the count is current."""
+	if confirmed:
+		return
+	filters = {"connector": doc.name, "user": ("!=", frappe.session.user)}
+	if fleet_only:
+		filters["fleet_connection"] = ("is", "set")
+	count = len(frappe.db.get_values(mcp_oauth_store.TOKEN_DT, filters, "name", for_update=True))
+	if count == 1:
+		frappe.throw(_("1 other person signed in to this app will be signed out."), SignsOutOthersError)
+	if count:
+		frappe.throw(
+			_("{0} other people signed in to this app will be signed out.").format(count), SignsOutOthersError
+		)
+
+
+def _retire_fleet_client(doc, *, sign_out_others: bool) -> None:
+	"""Replace ``doc``'s ``fleet`` client with the preset's bring-your-own-app client,
+	when the customer saves their own app's credentials. Every user's Fleet sign-in
+	on the row goes with it (released on Fleet), and the row is re-seeded as a fresh
+	static row would be. A failure leaves the row without a client, which the next
+	connect self-heals."""
+	if mcp_oauth_store.lock_registration_mode(doc.name) != "fleet":
+		return
+	_refuse_signing_out_others(doc, fleet_only=True, confirmed=sign_out_others)
+	client = mcp_oauth_store.client_for(doc.name)
+	mcp_oauth_store.drop_fleet_tokens(doc.name)
+	frappe.db.set_value(CONNECTOR, doc.name, "mcp_oauth_client", None, update_modified=False)
+	doc.mcp_oauth_client = None
+	frappe.delete_doc(mcp_oauth_store.CLIENT_DT, client.name, ignore_permissions=True, force=True)
+	try:
+		_ensure_mcp_oauth_client(doc, allow_fleet=False)
+	except Exception:
+		frappe.logger("jarvis.connectors").warning("re-seeding a retired fleet client failed", exc_info=True)
+
+
 # --------------------------------------------------------------------------- #
 # 3. test
 # --------------------------------------------------------------------------- #
@@ -1202,6 +1363,7 @@ def test_connector(name: str) -> dict:
 				"code": "connector_not_ready",
 				"message": "Connect this app first, then test it.",
 			},
+			**_signed_out(doc),
 		}
 
 	# Read runs the probe, WRITE persists: only a writer may flip the stored status
@@ -1213,7 +1375,31 @@ def test_connector(name: str) -> dict:
 	envelope, wrote = persist_probe_result(doc, result, now_datetime(), can_write=can_write)
 	if wrote:
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- GET request writes
+	if oauth.is_oauth(doc):
+		envelope.update(_signin_state(doc, envelope["ok"]))
 	return envelope
+
+
+def _signin_state(doc, ok: bool) -> dict:
+	"""The sign-in facts a Test result refreshes in the dialog: whether the grant
+	leaves out actions (the "Sign in again" note), or, after a failure, whether the
+	sign-in is gone."""
+	state = {} if ok else _signed_out(doc)
+	if not state:
+		client = mcp_oauth_store.client_for(doc.name)
+		token = mcp_oauth_store.load_token(doc.name, frappe.session.user)
+		if client:
+			state = _access_status(doc.get("preset"), _signin_scope(doc, client), token)
+	return state
+
+
+def _signed_out(doc) -> dict:
+	"""``{"signed_out": True}`` when the current user's sign-in is gone: the vendor
+	revoked it and the broker dropped the token (see ``oauth.recheck_after_rejection``).
+	The dialog then resets as it does on Disconnect."""
+	if mcp_oauth_store.load_token(doc.name, frappe.session.user) is None:
+		return {"signed_out": True}
+	return {}
 
 
 # --------------------------------------------------------------------------- #
@@ -1441,6 +1627,108 @@ def connect_oauth(name: str) -> dict:
 	return _error("oauth_not_configured", "This app isn't set up for sign-in yet. Ask your admin.")
 
 
+def _current_client(doc) -> tuple:
+	"""``(client, switched)``: ``doc``'s client, and whether this call switched it to
+	Fleet (then it holds the registration lock until a commit). A static client that never got credentials becomes a fleet
+	one when Fleet offers the app. A fleet client is never retired here, even when
+	Fleet's offer is missing: that can be a switched-off gateway or one bad sync, and
+	retiring would delete every user's sign-in. Only saving your own app's details
+	retires it (:func:`set_oauth_client_credentials`).
+
+	Choosing the row's sign-in app is set-up work, so only someone who may set up
+	sign-in does it (:func:`_may_set_up_signin`); a plain user of a Shared row gets the
+	client as it is. The switch runs under the registration lock that saving own-app
+	details takes too, and re-reads the client under it: details an admin saved a
+	moment ago are never deleted."""
+	client = mcp_oauth_store.client_for(doc.name)
+	if not _unconfigured_static(client):
+		return client, False
+	fleet_meta = connector_catalogue.fleet_oauth_for((doc.get("preset") or "").strip())
+	if fleet_meta is None or not _may_set_up_signin(doc):
+		return client, False
+	mcp_oauth_store.lock_registration_mode(doc.name)
+	# A locking read sees what another request committed while this one waited.
+	client = frappe.get_doc(mcp_oauth_store.CLIENT_DT, doc.name, for_update=True)
+	if not _unconfigured_static(client):
+		return client, False
+	frappe.db.set_value(CONNECTOR, doc.name, "mcp_oauth_client", None, update_modified=False)
+	frappe.delete_doc(mcp_oauth_store.CLIENT_DT, client.name, ignore_permissions=True, force=True)
+	_seed_fleet_client(doc, fleet_meta)
+	return mcp_oauth_store.client_for(doc.name), True
+
+
+def _unconfigured_static(client) -> bool:
+	"""A bring-your-own-app client nobody has given an app's details yet."""
+	return (
+		client is not None
+		and (client.get("registration_mode") or "static") == "static"
+		and not (client.get("client_id") or "").strip()
+	)
+
+
+def _connect_through_fleet(doc, client) -> dict:
+	"""Start a Fleet sign-in. Fleet shows its confirm page, signs the user in with
+	its own app and keeps the tokens. Only ``state`` comes back to this site, with
+	the connection name, at :func:`mcp_oauth_callback`."""
+	if connector_catalogue.fleet_oauth_for((doc.get("preset") or "").strip()) is None:
+		return _error(
+			"oauth_not_configured",
+			"One-click sign-in is not available right now. Use your own app, or ask your admin.",
+		)
+	state = secrets.token_urlsafe(32)
+	try:
+		started = admin_client.oauth_gateway_start_connect(
+			preset=(doc.get("preset") or "").strip(),
+			user=frappe.session.user,
+			tenant_callback_url=oauth_redirect_uri(),
+			local_state=state,
+		)
+	except Exception as exc:
+		frappe.logger("jarvis.connectors").warning("Fleet sign-in start failed", exc_info=True)
+		return _fleet_start_error(exc)
+	confirm_url = started.get("confirm_url") if isinstance(started, dict) else None
+	if not confirm_url:
+		return _error("oauth_not_configured", "Could not start sign-in through Jarvis Fleet.")
+	mcp_oauth_store.put_state(
+		state,
+		{
+			"connector": doc.name,
+			"user": frappe.session.user,
+			"registration_mode": "fleet",
+			"resource": client.get("resource") or "",
+		},
+	)
+	return {"ok": True, "url": confirm_url, "started_at": _utc_iso(now_datetime())}
+
+
+def _fleet_start_error(exc: Exception) -> dict:
+	"""The answer for a Fleet sign-in that could not start. Only admin's own refusal
+	is shown as it came. Any other error's text can name the admin URL, so it gets a
+	fixed sentence instead."""
+	from jarvis.connectors.fleet_proxy import BUSY_MESSAGE, LINK_BROKEN_MESSAGE, UNREACHABLE_MESSAGE
+	from jarvis.exceptions import (
+		AdminRateLimitedError,
+		AdminRejectedError,
+		AdminSiteIsCopyError,
+		AdminUnreachableError,
+		AdminValidationError,
+	)
+
+	if isinstance(exc, AdminRateLimitedError):
+		return _error("rate_limited", BUSY_MESSAGE)
+	if isinstance(exc, AdminValidationError):
+		return _error("oauth_not_configured", str(exc) or "Could not start sign-in through Jarvis Fleet.")
+	if isinstance(exc, AdminRejectedError) and getattr(exc, "detail", ""):
+		return _error("oauth_not_configured", exc.detail)
+	if isinstance(exc, AdminSiteIsCopyError):
+		return _error("fleet_unreachable", str(exc))  # written for the user
+	if isinstance(exc, AdminUnreachableError):
+		return _error("fleet_unreachable", UNREACHABLE_MESSAGE)
+	# Admin refused this site's credentials, or could not be addressed at all.
+	frappe.log_error(title="Fleet sign-in start refused")
+	return _error("oauth_not_configured", LINK_BROKEN_MESSAGE)
+
+
 def _connect_mcp_oauth(doc) -> dict:
 	"""Start a discovery-engine sign-in: mint the one-time state, bind everything
 	the callback will need to it SERVER-SIDE, and hand back the authorize URL.
@@ -1456,7 +1744,18 @@ def _connect_mcp_oauth(doc) -> dict:
 	# after the caller's permission checks and before any state is minted, so this flow
 	# starts from a clean slate.
 	mcp_oauth_store.take_signin_error(doc.name, frappe.session.user)
-	client = mcp_oauth_store.client_for(doc.name)
+	client, switched = _current_client(doc)
+	if client and client.get("registration_mode") == "fleet":
+		if switched:
+			# The switch to one click ran under the registration lock. Keep it and release
+			# the lock before the Fleet call, which can take seconds: every other sign-in on
+			# this row waits for that lock.
+			try:
+				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- keep the switch, release the lock
+			except Exception:
+				frappe.db.rollback()
+				raise
+		return _connect_through_fleet(doc, client)
 	client_id = (client.get("client_id") or "").strip() if client else ""
 	if not client_id:
 		return _error("oauth_not_configured", "This app isn't set up for sign-in yet. Ask your admin.")
@@ -1470,6 +1769,7 @@ def _connect_mcp_oauth(doc) -> dict:
 	# ``mcp_oauth_store.resource_indicator``).
 	resource = client.get("resource") or ""
 	indicator = mcp_oauth_store.resource_indicator(client)
+	scope = _signin_scope(doc, client)
 	mcp_oauth_store.put_state(
 		state,
 		{
@@ -1481,14 +1781,14 @@ def _connect_mcp_oauth(doc) -> dict:
 			"redirect_uri": redirect_uri,
 			"resource": resource,
 			"resource_indicator": indicator,
-			"scope": client.get("scope") or "",
+			"scope": scope,
 		},
 	)
 	url = mcp_oauth.build_authorize_url(
 		mcp_oauth_store.discovery_from_client(client),
 		client_id,
 		redirect_uri,
-		scope=client.get("scope") or "",
+		scope=scope,
 		resource=indicator,
 		state=state,
 		code_challenge=mcp_oauth.pkce_challenge(code_verifier),
@@ -1555,7 +1855,7 @@ def oauth_signin_status(name: str) -> dict:
 	user = frappe.session.user
 	error = mcp_oauth_store.take_signin_error(doc.name, user)
 	token = mcp_oauth_store.load_token(doc.name, user)
-	has_token = bool(token and token.get_password("access_token", raise_exception=False))
+	has_token = mcp_oauth_store.is_signed_in(token)
 	connected_at = _utc_iso(token.get("modified")) if has_token else None
 	return {"ok": True, "connected": has_token, "connected_at": connected_at, "error": error}
 
@@ -1614,7 +1914,9 @@ def probe_connector_auth(base_url: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def set_oauth_client_credentials(name: str, client_id: str, client_secret: str = "") -> dict:
+def set_oauth_client_credentials(
+	name: str, client_id: str, client_secret: str = "", sign_out_others: bool = False
+) -> dict:
 	"""ADMIN ONLY. Supply the credentials an administrator got by registering this
 	workspace at a provider by hand - the static path, taken when the provider
 	does not set itself up automatically.
@@ -1638,14 +1940,10 @@ def set_oauth_client_credentials(name: str, client_id: str, client_secret: str =
 		frappe.throw(_("Enter the ID the provider gave you."))
 
 	doc = frappe.get_doc(CONNECTOR, name)
-	owns_personal = doc.scope == "Personal" and doc.owner == frappe.session.user
-	if not (owns_personal or has_jarvis_admin_access(frappe.session.user)):
-		frappe.throw(
-			_("Only a System Manager or Jarvis Admin may set up sign-in for a shared app."),
-			frappe.PermissionError,
-		)
-	if not doc.has_permission("write"):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+	_check_may_set_up_signin(doc)
+	# Saving credentials means "use our own app": a Fleet client gives way to the
+	# bring-your-own-app client these credentials are for.
+	_retire_fleet_client(doc, sign_out_others=sign_out_others)
 	if not doc.get("mcp_oauth_client") and oauth.is_oauth(doc) and _uses_discovery_engine(doc.preset):
 		# The same self-heal connect_oauth does: an OAuth row that never got a client
 		# is still configurable here rather than a dead end waiting on an admin. A
@@ -1655,7 +1953,7 @@ def set_oauth_client_credentials(name: str, client_id: str, client_secret: str =
 		if _over_test_rate_limit(frappe.session.user):
 			frappe.throw(_("Too many attempts. Please wait a moment and try again."))
 		try:
-			_ensure_mcp_oauth_client(doc)
+			_ensure_mcp_oauth_client(doc, allow_fleet=False)
 		except Exception as exc:
 			frappe.throw(_setup_failure_message(exc))
 	client = mcp_oauth_store.client_for(doc.name) if doc.get("mcp_oauth_client") else None
@@ -1670,6 +1968,64 @@ def set_oauth_client_credentials(name: str, client_id: str, client_secret: str =
 	client.save(ignore_permissions=True)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- GET request writes
 	return _connector_summary(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def use_fleet_signin(name: str, sign_out_others: bool = False) -> dict:
+	"""Switch a connector from the customer's own app back to Fleet one-click sign-in,
+	the reverse of :func:`set_oauth_client_credentials`, with the same two gates.
+
+	The own app's details are deleted, and with them every user's sign-in made
+	with that app on this row: those tokens belong to an app the row no longer uses.
+	Nothing changes when Fleet does not offer the app. Idempotent on a Fleet row."""
+	doc = frappe.get_doc(CONNECTOR, name)
+	_check_may_set_up_signin(doc)
+	if not oauth.is_oauth(doc):
+		frappe.throw(_("This connector does not use this kind of sign-in."))
+	fleet_meta = connector_catalogue.fleet_oauth_for((doc.get("preset") or "").strip())
+	if fleet_meta is None:
+		frappe.throw(_("One-click sign-in is not available for this app right now."))
+	# The same lock a Fleet sign-in and the switch to an own app take.
+	if mcp_oauth_store.lock_registration_mode(doc.name) != "fleet":
+		_refuse_signing_out_others(doc, fleet_only=False, confirmed=sign_out_others)
+		mcp_oauth_store.drop_tokens(doc.name)
+		frappe.db.set_value(CONNECTOR, doc.name, "mcp_oauth_client", None, update_modified=False)
+		doc.mcp_oauth_client = None
+		if frappe.db.exists(mcp_oauth_store.CLIENT_DT, doc.name):
+			frappe.delete_doc(mcp_oauth_store.CLIENT_DT, doc.name, ignore_permissions=True, force=True)
+		_seed_fleet_client(doc, fleet_meta)
+	return _connector_summary(doc)
+
+
+def _check_may_set_up_signin(doc) -> None:
+	"""The two gates on choosing a connector's sign-in app (see
+	:func:`set_oauth_client_credentials`): the admin tier or the owner of a Personal
+	row, AND the row's own write permission."""
+	if not _may_choose_signin_app(doc.scope, doc.owner):
+		frappe.throw(
+			_("Only a System Manager or Jarvis Admin may set up sign-in for a shared app."),
+			frappe.PermissionError,
+		)
+	if not doc.has_permission("write"):
+		frappe.throw(_("Not permitted."), frappe.PermissionError)
+
+
+def _may_set_up_signin(doc) -> bool:
+	""":func:`_check_may_set_up_signin` as a yes or no. ``doc`` may be a
+	``list_connectors`` row, which has neither ``owner`` nor permissions."""
+	if isinstance(doc, Document):
+		scope, owner, name = doc.scope, doc.owner, doc.name
+	else:
+		# A listing row: read the two fields, not the whole document, once per row.
+		scope, owner = frappe.db.get_value(CONNECTOR, doc["name"], ["scope", "owner"])
+		name = doc["name"]
+	return _may_choose_signin_app(scope, owner) and frappe.has_permission(CONNECTOR, "write", name)
+
+
+def _may_choose_signin_app(scope: str, owner: str) -> bool:
+	owns_personal = scope == "Personal" and owner == frappe.session.user
+	return owns_personal or has_jarvis_admin_access(frappe.session.user)
 
 
 def _park_generic_signin_failure(record: dict) -> None:
@@ -1692,6 +2048,7 @@ def mcp_oauth_callback(
 	iss: str | None = None,
 	error: str | None = None,
 	error_description: str | None = None,
+	connection: str | None = None,
 ) -> None:
 	"""The one redirect URI the discovery engine registers. A browser lands here
 	from the provider; this trades the authorization code for tokens and sends
@@ -1739,6 +2096,10 @@ def mcp_oauth_callback(
 			# session inject a message into the STARTING user's poll, so this path never
 			# parks; the starting user's own tab keeps polling until it times out.
 			return _callback_page(reason="denied")
+		if record.get("registration_mode") == "fleet":
+			# Fleet checked the issuer and exchanged the code itself; only the
+			# connection name comes back.
+			return _finish_fleet_signin(record, state, connection, error)
 		try:
 			mcp_oauth.validate_iss(iss, record.get("issuer") or "", bool(record.get("iss_param_supported")))
 		except mcp_oauth.OAuthError:
@@ -1772,6 +2133,77 @@ def mcp_oauth_callback(
 	except Exception:
 		frappe.logger("jarvis.connectors").warning("connector sign-in callback failed", exc_info=True)
 		return _callback_page(reason="denied")
+
+
+def _finish_fleet_signin(record: dict, state: str, connection: str | None, error: str | None):
+	"""Claim and record the Fleet connection a Fleet sign-in produced. Fleet claims it
+	only for this connector's preset, the user who started the flow (already checked
+	to be the session user) and this flow's ``state``. ``connection`` comes from the
+	URL, so the state is what proves it came from this sign-in. A previous Fleet
+	sign-in is then released."""
+	if error or not connection:
+		_park_generic_signin_failure(record)
+		return _callback_page(reason="denied")
+	connector = record.get("connector") or ""
+	claimed = False
+	preset = None
+	try:
+		preset = frappe.db.get_value(CONNECTOR, connector, "preset")
+		reply = admin_client.oauth_gateway_claim_connection(
+			connection=connection, preset=preset, user=record["user"], state=state
+		)
+		claimed = True
+		# What the user allowed on the vendor's page, from Fleet. A blank grant reads as
+		# "unknown" in the scope gate, which allows every action, so a claim without one
+		# is refused: the except below releases the connection Fleet just claimed.
+		granted = (reply.get("scopes") if isinstance(reply, dict) else "") or ""
+		if not str(granted).strip():
+			raise frappe.ValidationError("Jarvis Fleet did not say what this sign-in allows. Sign in again.")
+		# Locked after the claim, so no row lock is held across the Fleet call.
+		if mcp_oauth_store.lock_registration_mode(connector) != "fleet":
+			# Someone switched the connector to its own app while this sign-in was open.
+			raise frappe.ValidationError("This connector no longer signs in through Jarvis Fleet.")
+		previous = mcp_oauth_store.load_token(connector, record["user"])
+		previous_connection = previous.get("fleet_connection") if previous else ""
+		mcp_oauth_store.save_fleet_connection(
+			connector, record["user"], connection, record.get("resource") or "", str(granted)
+		)
+		if previous_connection and previous_connection != connection:
+			mcp_oauth_store.release_fleet_connection_after_commit(previous_connection)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- GET request writes
+	except Exception as exc:
+		frappe.logger("jarvis.connectors").warning("recording a Fleet sign-in failed", exc_info=True)
+		frappe.db.rollback()
+		if claimed:
+			# Fleet holds the user's tokens on a claimed connection no row records, so
+			# nothing would ever release it. Only one this sign-in claimed: the name
+			# comes from the URL, and releasing any other could end someone's sign-in.
+			# A job, not a call here: this GET request rolls back, and with it the
+			# retry row a failed release would write.
+			frappe.enqueue(
+				"jarvis.connectors.mcp_oauth_store.release_fleet_connection",
+				queue="short",
+				connection=connection,
+			)
+		elif preset and isinstance(exc, AdminAmbiguousError):
+			# The claim timed out after Fleet got it, so Fleet may have claimed it. The
+			# job claims it again before it releases it, so it never releases one that
+			# is not this sign-in's.
+			frappe.enqueue(
+				"jarvis.connectors.mcp_oauth_store.release_fleet_connection_if_ours",
+				queue="short",
+				connection=connection,
+				preset=preset,
+				user=record["user"],
+				state=state,
+			)
+		if isinstance(exc, frappe.ValidationError):
+			message = str(exc)  # our own sentence, such as "no longer signs in through Jarvis Fleet"
+		else:
+			message = _oauth_error_message("token_request_failed", getattr(exc, "detail", "") or "")
+		mcp_oauth_store.park_signin_error(connector, record.get("user") or "", message)
+		return _callback_page(reason="token_failed", message=message)
+	return _callback_page(connector=connector)
 
 
 def _exchange_and_store(record: dict, code: str) -> None:

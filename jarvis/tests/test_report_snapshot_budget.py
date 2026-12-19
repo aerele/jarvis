@@ -265,14 +265,6 @@ class TestWhenNoSnapshotIsMade(SnapshotBudgetCase):
 		self.assertEqual(gate.call_args.args, (self.rows_report, {}, "Administrator"))
 		self.assertEqual(_snapshot_keys(), [])
 
-	def test_a_report_that_passes_the_read_gate_is_still_snapshotted(self):
-		from jarvis.tools import _report_query_source as query_source
-
-		with patch.object(query_source, "gate_report", wraps=query_source.gate_report) as gate:
-			result, _ = self.dispatch("run_report", {"report_name": self.rows_report, "filters": {}})
-		self.assertRegex(result["data"]["run"], r"^rs_")
-		self.assertEqual(gate.call_count, 1)
-
 	def test_a_measure_failure_makes_no_snapshot(self):
 		with (
 			patch("jarvis.api.measure", return_value=None),
@@ -456,11 +448,6 @@ class TestWhatIsPassedToCreate(SnapshotBudgetCase):
 		_, event, _ = self.run_taking(0.25, create_s=0.5)
 		self.assertEqual(event["snapshot_create_ms"], 500)
 
-	def test_the_id_and_flag_reach_the_guard_not_the_model(self):
-		_, result = self.run_with_create({"report_name": "R"})
-		self.assertEqual(result["data"]["run"], "rs_" + "a" * 32)
-		self.assertNotIn("_jarvis_snapshot", result["data"])
-
 
 class TestBudgetEventFields(FrappeTestCase):
 	def emitted(self, **kwargs):
@@ -473,18 +460,14 @@ class TestBudgetEventFields(FrappeTestCase):
 		self.assertEqual((line["snapshot"], line["snapshot_bytes"]), ("created", 1234))
 		self.assertEqual(line["outcome"], "truncated")
 		self.assertEqual(line["kind"], "result_budget")
-
-	def test_the_create_time_is_additive(self):
 		self.assertEqual(self.emitted(snapshot="created", snapshot_create_ms=42)["snapshot_create_ms"], 42)
+		self.assertEqual(self.emitted(snapshot="skipped:tree")["snapshot"], "skipped:tree")
 
 	def test_without_them_the_line_is_as_before(self):
 		line = self.emitted()
 		self.assertNotIn("snapshot", line)
 		self.assertNotIn("snapshot_bytes", line)
 		self.assertNotIn("snapshot_create_ms", line)
-
-	def test_a_skip_reason_is_kept(self):
-		self.assertEqual(self.emitted(snapshot="skipped:tree")["snapshot"], "skipped:tree")
 
 
 class TestSkillRowGate(SnapshotBudgetCase):

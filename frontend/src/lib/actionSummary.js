@@ -126,6 +126,7 @@ const CARD_KINDS = new Set([
 	"bulk_update",
 	"verb",
 	"email",
+	"whatsapp",
 	"method",
 	"batch_create",
 	"bulk_email",
@@ -440,6 +441,7 @@ const RECEIPT_VERB = {
 	amend_doc: { past: "Amended", present: "amend" },
 	apply_workflow_action: { past: "Applied", present: "apply" },
 	send_email: { past: "Emailed", present: "email" },
+	send_whatsapp: { past: "Sent on WhatsApp", present: "send on WhatsApp" },
 	// The import is only QUEUED at confirm (form_start_import kicks off a background
 	// job) - "Ran"/"Created" would falsely claim it already finished (Slice A ends at
 	// the queue; the completion tell is Slice B).
@@ -704,13 +706,13 @@ export function receiptView(tool, args, result, outcome) {
 		icon = "failed";
 		tone = "danger";
 		error = (result && result.error && result.error.message) || "";
+		const verbPast = verb.past
+			? `${verb.past.charAt(0).toLowerCase()}${verb.past.slice(1)}`
+			: "";
 		title =
 			count > 1
-				? `Failed, none of the ${count} ${pluralize(
-						doctype,
-						count
-				  )} were ${verb.past.toLowerCase()}`
-				: `Failed, ${subject} was not ${verb.past.toLowerCase()}`;
+				? `Failed, none of the ${count} ${pluralize(doctype, count)} were ${verbPast}`
+				: `Failed, ${subject} was not ${verbPast}`;
 	} else if (outcome === "cancelled") {
 		// The run was stopped before the card was answered - never rendered as a
 		// success, and distinct from "discarded" (a discard is the user's own no).

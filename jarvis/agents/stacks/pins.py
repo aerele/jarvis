@@ -183,7 +183,7 @@ def delivery(rows: list) -> dict[str, dict]:
 	out and named. ``delivery``:
 
 	- ``sources``: ``[(prefix, [{slug, description, body}])]`` per usable stack, in pin order,
-	  each at most ``contract.MAX_STACK_SKILLS`` files that pass the wire rules (contract 1.70);
+	  each at most ``contract.MAX_STACK_SKILLS`` files that pass the wire rules (contract 1.72);
 	- ``unavailable``: stack names (or ids) whose pin fails ``problem_of``;
 	- ``left_out``: skill slugs that could not go (over 8, a bad file, a short-name clash);
 	- ``stacks``: ``[{name, version}]`` delivered, for the persona's stack line;
@@ -257,7 +257,7 @@ def _file(stack_id: str, skill: dict) -> dict:
 
 
 def file_ok(f: dict) -> bool:
-	"""The wire rules (contract 1.70) one stack skill file must pass, checked here so a bad
+	"""The wire rules (contract 1.72) one stack skill file must pass, checked here so a bad
 	file is left out instead of refusing the whole push."""
 	slug, description, body = f.get("slug"), f.get("description"), f.get("body")
 	return (

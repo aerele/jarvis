@@ -732,7 +732,7 @@ class TestTheNotice(FrappeTestCase):
 			macros_api.arm_notice(),
 			"This macro will create, change and submit records, add and change comments, tags and "
 			"attachments, update wiki pages, share and assign documents (and remove shares and "
-			"assignments), run workflow actions, send email, run imports and call server methods "
+			"assignments), run workflow actions, send email and WhatsApp messages, run imports and call server methods "
 			"without asking you first, including when it runs on a schedule with nobody watching. "
 			"Deleting, cancelling and amending records, creating or changing skills, calling "
 			"connectors, scheduling work to run later, creating or changing agents and their "

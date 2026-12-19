@@ -36,6 +36,8 @@ boot_session = "jarvis.boot.set_jarvis_boot"
 extend_bootinfo = [
 	"jarvis.holiday_touch.boot.extend_bootinfo",
 	"jarvis.boot.extend_support_bootinfo",
+	# One cached flag, so invoice forms show "Send on WhatsApp" only when a number is connected.
+	"jarvis.whatsapp.boot.extend_bootinfo",
 ]
 
 # ---------------------------------------------------------------------------
@@ -153,6 +155,13 @@ def get_oauth_client_secret(provider: str) -> str:
 # ------------------
 # Brand styling for the Desk shell (loaded on every desk page).
 app_include_css = ["/assets/jarvis/css/jarvis-brand.css"]
+
+# Desk "Send on WhatsApp" button on invoices and payment requests. The script reads the boot
+# flag first, so a site without WhatsApp makes no extra request when a form opens.
+doctype_js = {
+	"Sales Invoice": "public/js/whatsapp_send.js",
+	"Payment Request": "public/js/whatsapp_send.js",
+}
 app_include_js = [
 	"jarvis_immersive.bundle.js",
 	"jarvis_widget.bundle.js",
@@ -234,7 +243,12 @@ website_redirects = [
 # needs that DocType sync does not produce has to be seeded here: the roles no
 # DocType names ("Knowledge Wiki Manager", the two support roles) plus the
 # Personalisation Settings defaults. See jarvis/install.py.
-after_install = ["jarvis.legacy_compatibility.seed", "jarvis.install.after_install"]
+after_install = [
+	"jarvis.legacy_compatibility.seed",
+	"jarvis.install.after_install",
+	# Stamp the schema fingerprint: install synced every DocType (jarvis/schema_state.py).
+	"jarvis.schema_state.after_install",
+]
 
 before_migrate = "jarvis.legacy_compatibility.seed"
 
@@ -253,6 +267,10 @@ before_tests = "jarvis.tests.catalog_seed.seed_catalog_snapshot"
 # the BUNDLED jarvis/agents/registry.json on every migrate (never a runtime
 # fetch — bundles are reviewed deploy artifacts, adversarial S2).
 after_migrate = [
+	# FIRST: DocType sync and patches are done by now, so stamp the schema fingerprint that
+	# ends "migrate pending" (jarvis/schema_state.py). Committed by itself, so a later hook
+	# that fails cannot undo it.
+	"jarvis.schema_state.after_migrate",
 	"jarvis.chat.runtime_profile.after_migrate",
 	"jarvis.chat.agent_catalog.after_migrate",
 	# Behavioural pattern learning: seed Jarvis Pattern Detector State rows
@@ -279,6 +297,7 @@ after_migrate = [
 	# File "Home/Jarvis Exports", where finished background exports are kept. A fresh install
 	# never reaches this hook; the first publish creates the folder then.
 	"jarvis.tools._export.jobs.after_migrate",
+	"jarvis.payment_calendar.lifecycle.enqueue_retained_export_revocations",
 	# Holiday touch: rotate the cache generation so a release's matcher fixes apply at once
 	# (migrate clears the cache but not the persistent jarvis:holiday: prefix). Never raises.
 	"jarvis.holiday_touch.cache.on_after_migrate",
@@ -296,6 +315,9 @@ after_migrate = [
 scheduler_events = {
 	"cron": {
 		"* * * * *": [
+			# WhatsApp: pull delivery statuses and template changes from admin. Does nothing
+			# until a number is connected.
+			"jarvis.whatsapp.sync.pull_if_connected",
 			# Shared delivery recovery also runs with rollout/admission off.
 			# Never re-send an ambiguous model request or revive an owner session.
 			"jarvis.chat.collaboration_recovery.sweep",
@@ -319,9 +341,10 @@ scheduler_events = {
 			"jarvis.agents.telegram_cards.expire_cards",
 			# Telegram group ask cards past their 10 minutes: closed, one line in the group (Amendments 29).
 			"jarvis.agents.telegram_groups.expire_asks",
-			# Payment Calendar cache: janitor, then enqueue the refreshes that are due. It only
-			# enqueues; with the cache off and no cache rows it returns after one Singles read.
-			"jarvis.payment_calendar.cache.tick",
+			# WhatsApp: keep `connected` true to admin when the pane is closed, and settle
+			# sends that never got an answer. Both do nothing on a site without WhatsApp.
+			"jarvis.whatsapp.sync.refresh_status_if_due",
+			"jarvis.whatsapp.recheck.settle_queued",
 			# Document Intake: start Queued files whose job was lost or found no slot.
 			"jarvis.intake.worker.pump",
 			# Agent routines: start the schedule routines that are due (bounded per tick).
@@ -463,6 +486,9 @@ scheduler_events = {
 			# SLC-T4: poll the app-event routines that are due (every 5 min each, at most
 			# 10 per site; one indexed query when none are due).
 			"jarvis.agents.trigger_apps.poll_app_events",
+			# Payment Calendar v2: refresh active companies and recover stalled builds.
+			"jarvis.payment_calendar.v2.schedule.pcal_tick",
+			"jarvis.payment_calendar.v2.schedule.pcal_duck_turns",
 		],
 		"*/2 * * * *": [
 			"jarvis.chat.turn_recovery.recover_pending_turns",
@@ -488,10 +514,20 @@ scheduler_events = {
 		# operable: when re-enabled, this tick is the scheduler entry that starts due
 		# Queued runs and drives stale-run recovery. ``schedule_app_learning`` is
 		# likewise conditional (refuses while retired, schedules when re-enabled).
-		"*/10 * * * *": ["jarvis.learning.app_analysis.tick", "jarvis.agents.runner.reap_stuck_runs"],
-		# Payment Calendar shadow (S2): starts or resumes the night's reader-vs-today comparison, 02:00-05:59
-		# site time. ONE entry: Frappe keeps one Scheduled Job Type per method, so a second one would replace it.
-		"*/15 2-5 * * *": ["jarvis.payment_calendar.shadow.dispatch"],
+		"*/10 * * * *": [
+			"jarvis.learning.app_analysis.tick",
+			"jarvis.agents.runner.reap_stuck_runs",
+			# Payment Calendar v2: delete expired exports and refresh viewed months.
+			"jarvis.payment_calendar.v2.schedule.pcal_export_janitor",
+			"jarvis.payment_calendar.v2.schedule.pcal_warm",
+		],
+		# Payment Calendar v2: clean up unused DuckDB files hourly.
+		"7 * * * *": ["jarvis.payment_calendar.v2.schedule.pcal_duck_janitor"],
+		# Payment Calendar v2: apply index retention, sweep orphan rows, and check due DuckDB parity.
+		"17 1 * * *": [
+			"jarvis.payment_calendar.v2.schedule.pcal_daily",
+			"jarvis.payment_calendar.v2.schedule.pcal_parity_due",
+		],
 		"*/15 * * * *": [
 			# Behavioural pattern learning tick. Hooks cron is app-static
 			# (per-site rows are reset on migrate), so the window is
@@ -510,6 +546,8 @@ scheduler_events = {
 		# Admin model + preset catalogs into Redis and the site snapshot. Hot paths
 		# only read (jarvis.catalog_store), so this bounds how stale a site can be.
 		"jarvis.catalog_store.refresh_all",
+		# Fleet sign-ins this site dropped but could not yet ask Fleet to release.
+		"jarvis.connectors.fleet_release.retry_due",
 		# Session lifecycle: free dormant conversations' agent sessions, reap
 		# abandoned empty chats, and reap orphaned throwaway sessions
 		# (title/prewarm/polish, deleted conversations). Batch-capped; bench
@@ -612,6 +650,8 @@ scheduler_events = {
 		"jarvis.learning.chat_mining.process_daily",
 		# Settle in-chat preference cards left unanswered for a day.
 		"jarvis.learning.preference_suggest.daily_housekeeping",
+		# Close Behavioural Learning fills whose card was never confirmed.
+		"jarvis.learning.draft_fills.daily_housekeeping",
 		# Daily push of the User/Role/Org wiki-utilization graph to admin (the
 		# DB-only scope/role tiers; admin overlays telemetry activity). Not on
 		# every wiki save — too chatty for an analytics view.
@@ -730,6 +770,7 @@ after_request = ["jarvis.api_errors.capture_failed_request"]
 # back and commits its own row; both never raise.
 before_request = ["jarvis.activity_actions.capture_request"]
 after_request.append("jarvis.activity_actions.record_request")
+after_request.append("jarvis.payment_calendar.v2.http.after_request")
 
 # The generic Password reader refuses the computer's two secrets (a box's lease secret and the
 # site's person salt) for every caller; everything else goes to Frappe's own method unchanged.
@@ -781,6 +822,7 @@ doc_events["User"] = {
 		"jarvis.chat.approval_reviewers.on_user_update",
 		"jarvis.payment_calendar.lifecycle.on_user_trash",
 		"jarvis.agents.lifecycle.on_user_trash",
+		"jarvis.mobile.push.on_user_trash",
 	],
 }
 
@@ -856,6 +898,16 @@ for _holiday_dt, _holiday_events in (
 			_holiday_handlers = doc_events[_holiday_dt][_holiday_event] = [_holiday_handlers]
 		_holiday_handlers.append(_HOLIDAY_ROTATE)
 
+# Behavioural Learning draft fills: when Jarvis creates a document from a confirmed
+# card or draft, compare it with the values it auto-filled (kept or changed; a
+# change may silently forget the pattern). Every doctype ("*"): naming series fills
+# any doctype. The handler returns at once unless Jarvis made the document.
+# setdefault + append, like above.
+_fill_handlers = doc_events.setdefault("*", {}).setdefault("after_insert", [])
+if isinstance(_fill_handlers, str):
+	_fill_handlers = doc_events["*"]["after_insert"] = [_fill_handlers]
+_fill_handlers.append("jarvis.learning.draft_fills.on_document_created")
+
 # A pending action never blocks deleting the conversation it points at; the
 # on_trash hook above cleans it up instead.
 # A skill promotion request never blocks deleting the skill it names, for its owner
@@ -878,6 +930,9 @@ ignore_links_on_delete = [
 	# expiry instead of blocking the delete. `actor_name` keeps them attributable.
 	"Jarvis Activity Event",
 	"Jarvis Activity Daily",
+	# A pattern-fill use row links the document it was saved as and the user. It is history
+	# reaped after 90 days, so it must never block deleting either.
+	"Jarvis Pattern Use",
 ]
 
 # ---------------------------------------------------------------------------
@@ -1449,11 +1504,17 @@ has_permission["Jarvis Routine Pending"] = (
 # per-person per-minute cap) and the hourly counters behind ``logging_health.app_warn``. Without
 # them the watchdog's 5-minute full clear resets the dedupe window mid-flood and wipes the 24 h
 # health counters, so the warning could never fire. All keys carry their own TTL (<= 26 h).
+#
+# jarvis:history_hint: and jarvis:history_compacted: (2026-12-07, chat history recall): what the
+# one-line history hint already told a chat's session. Without them every watchdog clear would
+# make the next turn repeat the line. 30-day TTL.
 persistent_cache_keys = [
 	"jarvis:connection_heal:",  # The one-heal-a-minute latch, the no-progress backoff and the health notes.
 	"jarvis:pairing_proof:",  # One-time site-proof nonces: 600 s TTL must survive watchdog clears.
 	"jarvis:key_resync:",  # The 10-minute stale-key self-heal throttle must survive the 5-minute clear.
-	"jarvis:pcal:",  # Financial snapshots retain bounded TTLs across watchdog cache clears.
+	"jarvis:pcal:",  # kept: batch-permission breaker, errlog, site day counters and srcdefs keys live under this prefix
+	"jarvis:pcal_chain_stopped:",  # chain-stop markers (jobs.disabled key and maintenance mode) must survive a clear
+	"jarvis:pcal2:site:export-",  # Export queue state (status, wait list, slots, user key) must survive a clear: a yielded export waits for the deploy.
 	"jarvis:query:",  # Saved result IDs retain their own 24-hour TTL across cache clears.
 	"jarvis:llm_switch",
 	"jarvis:macro_reconcile",
@@ -1472,6 +1533,8 @@ persistent_cache_keys = [
 	"jarvis:foreign_session:",  # Once-a-day throttles must survive the 5-minute watchdog cache clear.
 	"jarvis:admin_oauth_grant_refused",  # The password-grant refusal must hold for its hour.
 	"jarvis:activity_rollup",  # The rollup's run claim (600 s TTL) must survive any full cache clear.
+	"jarvis:history_hint:",  # Per-chat "already hinted this session" mark (30-day TTL).
+	"jarvis:history_compacted:",  # Per-chat last hinted compaction id (30-day TTL).
 	"jarvis:activity_flood:",  # App-action dedupe (5 min) and per-person cap (1 min) must survive the clear.
 	"jarvis:activity_seen:",  # The 24 h app-action health counters (activity_actions) must survive it too.
 	"jarvis:report_snapshot",  # Report snapshot rows, meta, index, reload lock and rate survive the 5-minute full cache clear.
@@ -1496,20 +1559,28 @@ has_permission["Jarvis Export Job"] = (
 # ---------------------------------------------------------------------------
 # Payment Calendar cache
 # ---------------------------------------------------------------------------
-# The three cache tables hold derived rows shared by every user. They carry no DocPerm row of their own
+# The three v1 cache tables held derived rows shared by every user, with no DocPerm row of their own
 # (Frappe adds a System Manager one), so these hooks close every path but Administrator.
+# v2_37_retire_payment_calendar_v1 drops them. The hooks stay until a later release: a migrate that
+# stops before that patch leaves the tables and their DocType rows in place, and must not open them.
 _PCAL_CACHE_DOCTYPES = (
 	"Jarvis Payment Calendar Cache Head",
 	"Jarvis Payment Calendar Cache Generation",
 	"Jarvis Payment Calendar Cache Row",
 )
-for _cache_doctype in _PCAL_CACHE_DOCTYPES:
+# The five open-item index tables (Payment Calendar v2) are derived, shared rows too: same closure.
+_PCAL_INDEX_DOCTYPES = (
+	"Jarvis Payment Calendar Open Item",
+	"Jarvis Payment Calendar Open Day",
+	"Jarvis Payment Calendar Outlier Term",
+	"Jarvis Payment Calendar Index State",
+	"Jarvis Payment Calendar Book Month",
+)
+for _cache_doctype in _PCAL_CACHE_DOCTYPES + _PCAL_INDEX_DOCTYPES:
 	has_permission[_cache_doctype] = "jarvis.permissions.deny_cache_table_permission"
 	permission_query_conditions[_cache_doctype] = "jarvis.permissions.deny_cache_table_query_conditions"
 
-# A Company delete or rename, and a Transaction Deletion Record, purge the company's cache rows. The handlers
-# run with transaction control off, bump the purge epoch in the caller's transaction and queue the purge job
-# after the commit. With the cache off they do nothing. `_merge_doc_event` keeps the handlers already there.
+# Company and Transaction Deletion Record hooks purge the open-item index.
 _PCAL_LIFECYCLE = "jarvis.payment_calendar.lifecycle"
 _merge_doc_event(doc_events.setdefault("Company", {}), "on_trash", f"{_PCAL_LIFECYCLE}.on_company_trash")
 _merge_doc_event(doc_events.setdefault("Company", {}), "after_rename", f"{_PCAL_LIFECYCLE}.on_company_rename")
@@ -1519,18 +1590,6 @@ for _tdr_event in ("on_submit", "on_change"):
 		_tdr_event,
 		f"{_PCAL_LIFECYCLE}.on_deletion_record",
 	)
-
-# Other modules (card keys of a later release) add paths here. Each is called as `fn(digest)` by the purge, the Company and
-# Transaction Deletion Record handlers, the janitor and `before_uninstall`. Contract: Redis only, no database.
-pcal_cache_purge = []
-
-# Other modules (card counters of a later release) add sections to `cache_status`. Each path is called with no argument and
-# returns a dict that is merged under `sections`.
-pcal_cache_status_sections = []
-
-# Uninstall: delete this site's `jarvis:pcal:cache:*` keys (never the bench-wide slot keys) and tell the purge
-# hooks. The tables go with the app's DocTypes.
-before_uninstall = ["jarvis.payment_calendar.lifecycle.before_uninstall"]
 
 # Site stacks (STK-1): the owner's own stacks, plus published stacks shared with the person.
 _STACK_DT = "jarvis.jarvis.doctype.jarvis_agent_stack.jarvis_agent_stack"
@@ -1578,3 +1637,4 @@ has_permission.update(
 		)
 	}
 )
+after_uninstall = ["jarvis.payment_calendar.duck.files.remove_all_after_uninstall"]

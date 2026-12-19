@@ -45,6 +45,7 @@ from jarvis.chat import (
 	device,
 	directive_filter,
 	empty_reply_recovery,
+	history_recall,
 	seq_watermark,
 	txn,
 	vision,
@@ -66,7 +67,7 @@ from jarvis.chat.untrusted_fence import (
 	_fence_untrusted,
 )
 from jarvis.exceptions import AgentUnreachableError
-from jarvis.jarvis.pool_serialize import compute_pool_mode, has_native_claude_subscription, pool_primary_model
+from jarvis.jarvis.pool_serialize import compute_pool_mode, has_native_claude_subscription
 from jarvis.native_runtime import is_native_pool
 
 CONV = "Jarvis Conversation"
@@ -539,7 +540,6 @@ def _harvest_post_yield_media(
 		time.sleep(_YIELD_MEDIA_POLL_INTERVAL_S)
 
 
-
 def _publish_to_user(user, payload):
 	"""Indirection so existing tests that patch
 	``jarvis.chat.worker.publish_to_user`` still take effect.
@@ -685,10 +685,11 @@ _PROVIDER_LABEL_TO_AGENT_ID = {
 # (fleet configuration uses model="jarvis-pool"). Bifrost
 # expands it into the pool's failover chain via its catch-all routing rule.
 #
-# The customer plane has to know this name because CLEARING a pin has to be an explicit
-# instruction, not an omission -- see _resolve_model_and_provider. The coupling is soft:
-# llm_proxy's catch-all rule matches `true`, so even if the fleet renamed the virtual
-# model, an unrecognised id would still fall through to the pool chain rather than break.
+# No turn names it any more: an unpinned pool resets the session to the container's default
+# (see _session_model_for), because a bare id is resolved against the wrong provider on
+# the 2026.11 agent runtime. What is left is the name the gateway reports for such a turn, which the
+# usage record keeps as its "pool auto-routed" bucket (chat/usage.py), and the name of the
+# legacy pins the pin sweep clears.
 POOL_VIRTUAL_MODEL = "jarvis-pool"
 
 
@@ -985,32 +986,26 @@ def _session_model_for(conv) -> tuple[str | None, str | None]:
 	already renders the pool primary as ``agents.defaults.model.primary``, so the
 	container's own default IS the model we were copying.
 
-	A Bifrost pool still gets "jarvis-pool" by name: its catch-all rule expands the
-	placeholder into the failover chain server-side, so that is a real routing id rather
-	than a reset.
+	A pool that keeps the Bifrost + cliproxy sidecars resets too. It used to get "jarvis-pool"
+	by name, which Bifrost's catch-all rule expands into the failover chain, and that worked
+	while the placeholder was the only model the container could resolve it against. On
+	the 2026.11 agent runtime a bare id is attached to the first provider that could host it, and a
+	pool that also holds API-key models renders those as their own providers ("anthropic-0",
+	...): the placeholder became "anthropic-0/jarvis-pool" and the first message of every new
+	chat failed with "Unknown model", while a model picked by hand (a real id) worked. The
+	container's own default is already the qualified pool route, with the other legs as its
+	fallbacks, so a reset leaves exactly what the placeholder was meant to name.
 	"""
 	model, provider = _resolve_model_and_provider(conv)
 	if model:
 		return model, provider
 	settings = frappe.get_single("Jarvis Settings")
-	# A native tenant has no Bifrost, so it has no "jarvis-pool" to name: it takes the
-	# agent-direct reset below and chats report the real model.
-	if (
-		getattr(settings, "proxy_active", 0)
-		and not is_native_pool(settings)
-		and not has_native_claude_subscription(settings)
-	):
-		return POOL_VIRTUAL_MODEL, None  # Bifrost expands it into the chain
-	# A pool with a native Claude-plan leg is NOT a Bifrost chain: fleet renders
-	# Claude as the claude-cli runtime and the ChatGPT leg as the proxy route, and
-	# the agent owns the failover between them (agents.defaults.model.fallbacks).
-	# Pinning "jarvis-pool" here would force every turn onto the proxy leg and,
-	# whenever Claude is the rendered primary, be stored as a USER override that
-	# zeroes the fallback chain -- Claude never answers and nothing fails over.
-	# Reset instead, exactly like the agent-direct pool below.
-	if compute_pool_mode(settings):
-		# agent-direct pool (no sidecar), no pin: RESET rather than name a model, so the
-		# session keeps no override and the container's model.fallbacks chain stays live.
+	if getattr(settings, "proxy_active", 0) or compute_pool_mode(settings):
+		# Any pool, no pin: RESET rather than name a model, so the session keeps no override
+		# and the container's model.fallbacks chain stays live. That holds for the sidecar
+		# shape (naming the placeholder breaks on 2026.11, see above), for a pool with a
+		# native Claude-plan leg (pinning it would force every turn onto the proxy leg and
+		# store a USER override that zeroes the chain), and for an agent-direct pool.
 		return None, None
 	# Direct mode already resolves to settings.llm_model, so "" here means the site has
 	# no model configured at all -- nothing useful to patch. Unchanged behaviour.
@@ -1429,25 +1424,14 @@ PAYMENT_CALENDAR_PAGE = "payment-calendar"
 # (jarvis-persona: skills/jarvis-chat-blocks/SKILL.md, skills/jarvis-dashboards/SKILL.md),
 # in AGENTS.md and in the eval fixture. Change the text here and there together.
 PAYMENT_CALENDAR_HINT = f'payment calendar page: available (jarvis-goto page "{PAYMENT_CALENDAR_PAGE}")'
-_PC_HANDOFF_FIELD = "payment_calendar_chat_handoff"
+PAYMENT_CALENDAR_HANDOFF_ON = True
 _PC_HANDOFF_LOG_KIND = "payment_calendar_handoff:clause"
 _PC_HANDOFF_LOG_TITLE = f"{_PC_HANDOFF_LOG_KIND} — Payment Calendar chat hand-off clause failed"
 
 
 def payment_calendar_handoff_enabled(settings=None) -> bool:
-	"""The live ``payment_calendar_chat_handoff`` switch. A site that has not migrated yet has
-	no such field: that is OFF, quietly (no error, no log). ``settings`` is the Jarvis Settings
-	document the caller already loaded for this turn; ``frappe.get_single`` reads the Singles
-	table on every call (it is not a cached doc), so the value is fresh per turn. Without it
-	the value is read with ``cache=False``, because ``get_single_value`` keeps a per-request
-	value cache that a long-lived worker job could serve stale."""
-	if not frappe.get_meta("Jarvis Settings").has_field(_PC_HANDOFF_FIELD):
-		return False
-	if settings is not None:
-		return bool(frappe.utils.cint(settings.get(_PC_HANDOFF_FIELD)))
-	return bool(
-		frappe.utils.cint(frappe.db.get_single_value("Jarvis Settings", _PC_HANDOFF_FIELD, cache=False))
-	)
+	"""Return the code switch. Keep ``settings`` for caller compatibility."""
+	return PAYMENT_CALENDAR_HANDOFF_ON
 
 
 def _payment_calendar_clause(
@@ -1457,10 +1441,8 @@ def _payment_calendar_clause(
 	per-day cash request can be handed to it with a ``jarvis-goto`` block. ``""`` unless
 	every gate below passes; ``"; <hint>"`` (like the sibling clauses) when it does.
 
-	Gates, in order (plan 4.2): (1) the live ``payment_calendar_chat_handoff`` switch, read
-	from the Jarvis Settings document this turn already loaded (``settings``) - off (or a
-	site that has not migrated the field yet) returns before anything else, visibility is
-	never evaluated and nothing is logged; (2) the client capability ``handoff_pages``
+	Gates, in order: (1) the code switch ``PAYMENT_CALENDAR_HANDOFF_ON`` - off returns
+	before the visibility check and telemetry; (2) the client capability ``handoff_pages``
 	(allow-listed in send_message) - an old bundle, the PWA, the Desk widget and the native
 	app send none; (3) scope: an ordinary human turn of an ordinary conversation (no shared
 	binding, no builder origin page, no page context, a human or legacy-blank seed); (4) the
@@ -1669,6 +1651,9 @@ class _PreparedPrompt:
 	drained_notes: list = field(default_factory=list)
 	drained_ids: list = field(default_factory=list)
 	shared_parts: tuple[str, str, str] | None = None
+	# The raw (head, rest) around the spot for a history hint line (after the [Context:]
+	# bracket). history_recall.place_hint cleans and checks it only when a hint is placed.
+	hint_split: tuple[str, str] | None = None
 
 
 def assemble_prompt(
@@ -1971,6 +1956,12 @@ def _assemble_prompt(
 				"rather than implying the answer came from the wiki.)"
 			)
 	shared_parts = None
+	# A request-local marker right after the [Context:] bracket (and its ground block): the
+	# spot where a history hint line can go. Never in shared chats (they carry their own
+	# history). It is removed below, so the sent message is the same with or without it.
+	hint_marker = (
+		"" if binding is not None else "\x00history-hint-" + frappe.generate_hash(length=32) + "\x00"
+	)
 	if binding is not None:
 		from jarvis.chat.collaboration_context import history_block
 
@@ -2002,7 +1993,7 @@ def _assemble_prompt(
 		f"[Context: today is {today}{locale_clause}{versions_clause}{person_clause}{assistant_name_clause}{persona_clause}; chat user: {_chat_user_identity(chat_user, user_message)}"
 		f"; conv: {conversation_id}{armed_run}{autorun_run}{auto_run}{armed_skill_run_clause}{drafting_clause}{live_draft_clause}{skill_clause}{learned_clause}"
 		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{prefs_clause}{notes_clause}]"
-		f"{ground_block}"
+		f"{ground_block}{hint_marker}"
 		f"\n\n{user_message or ''}"
 	)
 
@@ -2027,7 +2018,7 @@ def _assemble_prompt(
 	# vision-off PDF text fallback are inlined into user_message and leave
 	# vision_parts empty, so growth is the only signal that the send is big.
 	# Feeds _ack_timeout_s() below.
-	_prompt_chars_before_attachments = len(user_message)
+	_prompt_chars_before_attachments = len(user_message) - len(hint_marker)
 	from jarvis.chat.filebox_source import prepare_attachments as source_attachments
 
 	attachments = source_attachments(conv, attachments)
@@ -2042,7 +2033,13 @@ def _assemble_prompt(
 		prefix, prior, suffix = (directive_filter.clean_added(part) for part in (prefix, prior, suffix))
 		shared_parts = (prefix, prior, suffix)
 		user_message = prefix + _fence_untrusted(prior, "shared transcript") + suffix
+	hint_split = None
+	if hint_marker:
+		head, marker, rest = user_message.partition(hint_marker)
+		user_message = head + rest if marker else user_message
 	user_message = directive_filter.guard_turn_message(typed, user_message)
+	if hint_marker and marker and hint_marker not in rest:
+		hint_split = (head, rest)
 	inlined_prompt_chars = max(0, len(user_message) - _prompt_chars_before_attachments)
 	return _PreparedPrompt(
 		settings=settings,
@@ -2053,6 +2050,7 @@ def _assemble_prompt(
 		drained_notes=drained_notes,
 		drained_ids=drained_ids,
 		shared_parts=shared_parts,
+		hint_split=hint_split,
 	)
 
 
@@ -2402,8 +2400,12 @@ def handle_chat_send(payload: dict) -> None:
 				# with zero output leaves the prior reply as the newest
 				# transcript message). Best-effort: on failure the
 				# watermark stays 0 and recovery behaves as before.
+				_session_read = None
 				try:
-					_wm_msgs = sess.get_session_messages(conv.session_key, limit=5)
+					_wm_msgs = sess.get_session_messages(
+						conv.session_key, limit=history_recall.SESSION_READ_LIMIT
+					)
+					_session_read = _wm_msgs if isinstance(_wm_msgs, list) else None
 					watermark = max(
 						(
 							((m or {}).get(get_profile().message_metadata_key) or {}).get("seq", 0)
@@ -2419,6 +2421,18 @@ def handle_chat_send(payload: dict) -> None:
 						title="chat: seq watermark capture failed",
 						message=frappe.get_traceback(),
 					)
+				# History hint (fail-open), as the pump's prepare does; marks stored on a
+				# delivered send only.
+				user_message, _history_marks = history_recall.apply_hint(
+					user_message,
+					_ap.hint_split,
+					conversation_id,
+					conv.session_key,
+					_session_read,
+					message_id,
+					path="legacy",
+					run_id=run_id,
+				)
 				managed_attachments = _to_managed_attachments(vision_parts) if vision_parts else None
 				ack_timeout = _ack_timeout_s(len(managed_attachments or []), inlined_prompt_chars)
 				ack_timed_out = False
@@ -2462,6 +2476,9 @@ def handle_chat_send(payload: dict) -> None:
 				# dropping one.
 				if drained_notes and not ack_timed_out:
 					agent_notes.clear(conversation_id, drained_ids)
+				if _history_marks and not ack_timed_out and ack.get("status") != "ok":
+					# Not on a cached replay either: that send carried an earlier prompt.
+					history_recall.store_marks(conversation_id, _history_marks)
 				if ack_timed_out:
 					# Same park-and-recover path as a dropped stream, handled
 					# below AFTER this pool checkout releases the per-gateway
@@ -3043,12 +3060,18 @@ def _prepend_connector_focus(user_message: str, context) -> str:
 def _prepend_connected_apps(user_message: str, context, chat_user: str, conv=None) -> str:
 	"""Prepend the caller's usable connectors (``jarvis.chat.connected_apps``); in a
 	user agent's chat only the apps on its list (Amendments 34). Omitted when they
-	have none, and under connector focus. Best-effort: a failed lookup must never
-	break the turn."""
+	have none, under connector focus, and while migrate is pending
+	(``jarvis.schema_state``). Best-effort: a failed lookup must never break the turn."""
 	from jarvis.chat import connected_apps, connector_focus
 	from jarvis.chat.user_agents import bound_agent
 
 	if connector_focus.focus_of(context):
+		return user_message
+	from jarvis.schema_state import migrate_pending
+
+	if migrate_pending():
+		# The connector DocTypes may not exist until migrate runs: skip the optional line
+		# rather than log a failure on every turn.
 		return user_message
 	try:
 		line = connected_apps.prompt_line(chat_user, bound_agent(conv))
@@ -3177,7 +3200,7 @@ def _prepend_doc_context(user_message: str, context, conversation_id: str = "") 
 			"html; revisions: name + html - the tool returns the name); never publish "
 			"a hosted canvas embed or [embed] marker; no external resources."
 			" Exception: when the jarvis-dashboards skill routes the request to a Desk report or the Payment Calendar because the figure needs an exact source, answer with the reason and the link only, and do not call jarvis__save_dashboard."
-			" A one-off figure question asked here (for example an account balance as of a date) also follows the jarvis-dashboards skill: answer with the exact figure and the Desk report link from that skill, and do not call jarvis__save_dashboard."
+			" A one-off figure question asked here (for example an account balance as of a date) also follows the jarvis-dashboards skill: answer with the exact figure. When the figure comes from jarvis__get_balance_on, give its `currency`. If `currency` is null, say the currency is unknown. Otherwise, say whether the figure is in the account currency (`in_account_currency` true) or the company currency (false). If `currency_note` is set, explain it in one plain sentence; never quote it. Give the Desk report link only if that skill gives one. Do not call jarvis__save_dashboard."
 			" Live data sources MUST be "
 			"declared inside the HTML exactly as "
 			'<script type="application/json" id="jarvis-sources">{"sources":[{'

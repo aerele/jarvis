@@ -145,6 +145,7 @@ _TOOL_NAMES: tuple[str, ...] = (
 	# mutating; descriptors in tool-defs.ts carry ALWAYS-CONFIRM
 	# language for the side-effectful ones.
 	"send_email",
+	"send_whatsapp",
 	"add_comment",
 	"update_comment",
 	# Read side of the comment pair: a record's timeline comments under the
@@ -250,6 +251,10 @@ _TOOL_NAMES: tuple[str, ...] = (
 	# A user agent's web search, through the host's search service (step 2 of the web). Only in
 	# a user agent's session while the site and the agent have the web on. See jarvis.agents.web.
 	"web_search",
+	# Read back this chat's own earlier messages from the bench transcript, for when the
+	# agent's session lost them (new container, re-pair, rotation, compaction). Scope is the
+	# caller's session key + owner, like recall; refused in shared chats (api.py).
+	"get_conversation_history",
 )
 
 

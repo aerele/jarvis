@@ -28,14 +28,14 @@ WRITE_TOOLS = frozenset(
 	"""
 add_comment add_tag amend_doc apply_workflow_action assign_to attach_to_doc
 call_connector cancel_doc create_doc delete_doc follow_document remove_tag
-run_import run_method send_email share_doc submit_doc unassign_from
+run_import run_method send_email send_whatsapp share_doc submit_doc unassign_from
 unfollow_document unshare_doc update_comment update_doc
 """.split()
 )
 REFUSED_TOOLS = frozenset(
 	"""
 create_custom_skill create_dashboard create_dashboard_chart finish_app_learning_run get_payroll_deposit_inputs
-list_app_modules read_app_source get_cycle_count_inputs get_purchase_match_inputs get_receivables_review_inputs get_ticket_triage_inputs
+get_conversation_history list_app_modules read_app_source get_cycle_count_inputs get_purchase_match_inputs get_receivables_review_inputs get_ticket_triage_inputs
 prepare_reorder_review recall record_agent_run record_app_wiki remember run_stock_variance_evaluation save_agent_dashboard stage_ticket_triage_proposals
 save_dashboard schedule_run update_wiki
 propose_agent save_agent propose_routine save_routine try_routine my_settings ask_agent

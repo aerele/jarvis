@@ -98,6 +98,16 @@ class TestRuntimeFacts(unittest.TestCase):
 		self.assertFalse(native_runtime.is_native_pool(object()))
 		self.assertIsNone(native_runtime.agent_runtime_version(frappe._dict()))
 
+	def test_2026_11_10_is_newer_than_2026_11_7_by_number_not_by_string(self):
+		v10 = native_runtime.agent_runtime_version(frappe._dict(agent_runtime_version="2026.11.10"))
+		v7 = native_runtime.agent_runtime_version(frappe._dict(agent_runtime_version="2026.11.7"))
+		self.assertEqual(v10, (2026, 11, 10))
+		self.assertGreater(v10, v7)
+		self.assertLess("2026.11.10", "2026.11.7")  # the string order this must never use
+		self.assertTrue(native_runtime.gateway_is_v11(frappe._dict(agent_runtime_version="2026.11.10")))
+		# admin's heartbeat value is stored as sent
+		self.assertTrue(native_runtime._VERSION.match("2026.11.10"))
+
 	def test_version_parsing_and_the_2026_11_boundary(self):
 		for raw, expected in (("2026.11.5", True), ("2026.11.0", True), ("2027.1.0", True)):
 			self.assertEqual(
@@ -181,8 +191,10 @@ class TestNoPlaceholderOnANativeTenant(unittest.TestCase):
 		):
 			return turn_handler._session_model_for(frappe._dict())
 
-	def test_a_sidecar_pool_names_the_placeholder(self):
-		self.assertEqual(self._pin(), (turn_handler.POOL_VIRTUAL_MODEL, None))
+	def test_a_sidecar_pool_resets_too(self):
+		# The bare placeholder is attached to the first provider on 2026.11 ("Unknown model");
+		# the container's own default is already the qualified pool route.
+		self.assertEqual(self._pin(), (None, None))
 
 	def test_a_native_tenant_resets_the_session_instead(self):
 		# Even with a stale stored proxy_active=1 (the heartbeat has not refreshed it yet).
@@ -335,32 +347,14 @@ class TestPinRetryWithTheOtherForm(unittest.TestCase):
 	def test_other_providers_are_not_retried_in_the_other_form(self):
 		from jarvis.exceptions import AgentUnreachableError
 
-		session, calls = self._session(["INVALID_REQUEST"])
-		with self.assertRaises(AgentUnreachableError):
-			session.set_session_model("k", "openai/gpt-5.5")
-		self.assertEqual(len(calls), 1)
-
-	def test_a_temporary_error_waits_and_repeats_the_same_form(self):
-		# UNAVAILABLE (gateway still starting) is waited out by sessions.patch itself
-		# (_request_when_available), so the same ref is sent again. The other form is for a
-		# definitive refusal only, and is never tried here.
-		session, calls = self._session(["UNAVAILABLE"])
-		with patch("jarvis.chat.agent_client.time.sleep") as sleep:
-			session.set_session_model("k", "moonshot/kimi-k2.6")
-		self.assertEqual(calls, ["moonshot/kimi-k2.6", "moonshot/kimi-k2.6"])
-		sleep.assert_called_once()
-
-	def test_a_temporary_error_that_never_clears_is_raised_not_retried_in_the_other_form(self):
-		from jarvis.exceptions import AgentUnreachableError
-
-		session, calls = self._session(["UNAVAILABLE"] * 40)
-		with (
-			patch("jarvis.chat.agent_client.time.sleep"),
-			patch("jarvis.chat.agent_client.time.monotonic", side_effect=iter([0.0, 0.0] + [1000.0] * 50)),
-			self.assertRaises(AgentUnreachableError),
-		):
-			session.set_session_model("k", "moonshot/kimi-k2.6")
-		self.assertEqual(set(calls), {"moonshot/kimi-k2.6"})
+		# A temporary UNAVAILABLE is the startup wait's to retry (same form), never a reason
+		# to try the other form; a zero budget makes that wait give up at once here.
+		for ref, code in (("moonshot/kimi-k2.6", "UNAVAILABLE"), ("openai/gpt-5.5", "INVALID_REQUEST")):
+			session, calls = self._session([code])
+			with patch("jarvis.chat.agent_client.UNAVAILABLE_RETRY_BUDGET_SECONDS", 0):
+				with self.assertRaises(AgentUnreachableError):
+					session.set_session_model("k", ref)
+			self.assertEqual(calls, [ref])
 
 
 class TestClaudeMemberOnANativePool(unittest.TestCase):

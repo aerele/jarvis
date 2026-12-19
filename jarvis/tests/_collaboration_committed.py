@@ -32,25 +32,68 @@ def repeatable_read():
 		frappe.db.commit()
 
 
+PEOPLE = (OWNER, RECIPIENT, OUTSIDER)
+
+
 class CommittedCollaborationCase(FrappeTestCase):
 	binding = CollaborationCase.binding
 	running_turn = CollaborationCase.running_turn
 
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		# Before any write: this suite commits and deletes users.
+		require_collaboration_test_site(frappe.local.site)
+		# Registered before the users exist, so a crash mid-build still cleans up.
+		cls.addClassCleanup(cls.drop_people)
+		cls.drop_people()  # leftovers of a crashed run (fixed names)
+		for user in PEOPLE:
+			make_user(user)
+		# Committed on purpose: tests roll back and product code commits, so the
+		# users must be durable for the whole class. drop_people removes them.
+		frappe.db.commit()
+
+	@classmethod
+	def drop_people(cls):
+		frappe.db.rollback()
+		with as_user("Administrator"):
+			for user in PEOPLE:
+				if frappe.db.exists("User", user):
+					frappe.delete_doc("User", user, ignore_permissions=True, force=True)
+		frappe.db.commit()
+		frappe.clear_cache()
+
+	@staticmethod
+	def reset_people():
+		"""Class-level users outlive each test: undo any enable, type or role change."""
+		people = list(PEOPLE)
+		intact = frappe.get_all(
+			"User", {"name": ["in", people], "enabled": 1, "user_type": "System User"}, pluck="name"
+		)
+		for user in set(people) - set(intact):
+			frappe.db.set_value("User", user, {"enabled": 1, "user_type": "System User"})
+			frappe.clear_cache(user=user)
+		extra = {"parenttype": "User", "parent": ["in", people], "role": ["!=", "Jarvis User"]}
+		leaked = frappe.get_all("Has Role", extra, pluck="parent")
+		if leaked:
+			frappe.db.delete("Has Role", extra)
+		kept = frappe.get_all(
+			"Has Role",
+			{"parenttype": "User", "parent": ["in", people], "role": "Jarvis User"},
+			pluck="parent",
+		)
+		for user in set(people) - set(kept):
+			make_user(user)  # a no-op for an existing user, so add the role directly
+			frappe.get_doc("User", user).add_roles("Jarvis User")
+		for user in set(leaked) | (set(people) - set(kept)):
+			frappe.clear_cache(user=user)
+
 	def setUp(self):
 		super().setUp()
-		require_collaboration_test_site(frappe.local.site)
 		self.previous_user = frappe.session.user
 		frappe.set_user("Administrator")
 		self.setting = frappe.db.get_single_value("Jarvis Settings", "chat_sharing_enabled")
-		self.people_before = {}
-		for user in (OWNER, RECIPIENT, OUTSIDER):
-			row = frappe.db.get_value("User", user, ["enabled", "user_type"], as_dict=True)
-			self.people_before[user] = (
-				row,
-				frappe.db.get_values("Has Role", {"parent": user, "parenttype": "User"}, "role", pluck=True),
-			)
-			make_user(user)
-			frappe.db.set_value("User", user, {"enabled": 1, "user_type": "System User"})
+		self.reset_people()
 		self.conversation, self.message = make_chat()
 		frappe.db.set_single_value("Jarvis Settings", "chat_sharing_enabled", 1)
 		from jarvis.chat.sharing import set_shares
@@ -95,14 +138,6 @@ class CommittedCollaborationCase(FrappeTestCase):
 		frappe.db.delete(c.BINDING, {"conversation": self.conversation})
 		frappe.db.delete("Jarvis Chat Message", {"conversation": self.conversation})
 		frappe.delete_doc(c.CONVERSATION, self.conversation, ignore_permissions=True, force=True)
-		for user, (before, roles) in self.people_before.items():
-			if before:
-				doc = frappe.get_doc("User", user)
-				doc.enabled, doc.user_type = before.enabled, before.user_type
-				doc.set("roles", [{"role": role} for role in roles])
-				doc.save(ignore_permissions=True)
-			else:
-				frappe.delete_doc("User", user, ignore_permissions=True, force=True)
 		if self.setting is None:
 			frappe.db.delete("Singles", {"doctype": "Jarvis Settings", "field": "chat_sharing_enabled"})
 		else:

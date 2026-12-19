@@ -1,5 +1,5 @@
 """The J-Stack core base skills (BASE-9): short how-to files every user agent gets beside its
-own skills, pushed as ``base-<name>`` (contract 1.70, capability ``user_agent_skill_prefixes``).
+own skills, pushed as ``base-<name>`` (contract 1.72, capability ``user_agent_skill_prefixes``).
 
 Each skill is ``<name>/SKILL.md`` in this folder: a front matter block with ``name``,
 ``description`` (one line: WHEN to use it) and ``tools`` (the Jarvis tools its text names,

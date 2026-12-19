@@ -867,6 +867,13 @@ def _conversation_history(doc, limit=0, before=0, refresh=None, after=0):
 		"creation",
 		"modified",
 	]
+	# Guard for code served before ``migrate``: until it runs, a column named above can
+	# be missing (``suggested_replies`` was, from minutes to days on some sites), and
+	# selecting it fails with 1054 "Unknown column", so no conversation opens at all.
+	# This query is guarded because it is the one that makes the app unusable. It is not
+	# the fix for an unmigrated site: detecting and reporting that state is a separate
+	# change, so do not copy this pattern query by query. A missing column reads as absent.
+	fields = _existing_columns(MSG, fields)
 	# hidden = internal system rows (e.g. the post-apply continuation prompt):
 	# they feed the agent transcript but never render in the chat UI, so this
 	# filter covers both first load and every resync-after-gap reload.
@@ -989,6 +996,14 @@ _COMPACT_DATA_KEYS = (
 	"coverage",
 	"run",
 )
+
+
+def _existing_columns(doctype: str, fields: list[str]) -> list[str]:
+	"""``fields`` without the ones the doctype's table does not have yet, for code served
+	before ``migrate`` ran. ``get_table_columns`` is cached, and a schema change clears
+	that cache, so the column is read again as soon as migrate adds it."""
+	columns = set(frappe.db.get_table_columns(doctype))
+	return [field for field in fields if field in columns]
 
 
 def _history_page(conversation: str, fields: list, limit, before, refresh, after=0) -> dict:
@@ -1550,7 +1565,9 @@ def preview_file(file_url: str) -> dict:
 		return {"kind": "binary"}
 	from jarvis import compat
 	from jarvis.chat.xlsx_charts import extract_charts, preview_cell
+	from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 	from jarvis.tools._docx_text import DocxReadError
+	from jarvis.tools._file_source import MISSING
 	from jarvis.tools.read_file import _resolve_file, read_file
 
 	try:
@@ -1562,6 +1579,18 @@ def preview_file(file_url: str) -> dict:
 		if error == RESOURCE_ERROR:
 			error = "This DOCX is too complex to preview. Split or simplify it, or download the original."
 		return {"kind": "binary", "error": error, "format": "docx"}
+	except (PermissionDeniedError, InvalidArgumentError) as exc:
+		# A click on a file that was deleted, or that this person cannot read (the
+		# message is the same on purpose, so a private file's existence is never
+		# confirmed), is an ordinary outcome for the panel, not a 500 and an Error
+		# Log. All three callers show ``error`` for a binary answer and need no
+		# ``format``: the chat artifact panel and the file preview dialog in the SPA,
+		# and the PWA preview sheet (its fallback block). The tool keeps raising: that
+		# is what the model sees from ``read_file``. This clause must stay after
+		# ``DocxReadError``, which is an ``InvalidArgumentError`` too.
+		if str(exc) != MISSING:
+			raise
+		return {"kind": "binary", "error": "This file is no longer available."}
 	if data.get("format") == "docx":
 		from jarvis.tools._docx_preview import document_view
 

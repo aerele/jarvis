@@ -134,6 +134,9 @@ import SkillChips from "../components/SkillChips.vue";
 import ThinkingIndicator from "../components/ThinkingIndicator.vue";
 import VersionPill from "../components/VersionPill.vue";
 import { stepLabel } from "@shared/lib/toolLabels.js";
+import { canShare, shareAnswer } from "../lib/shareAnswer.js";
+import { haptic } from "../lib/haptics";
+import { clearChatNotifications } from "../lib/push";
 // Lazy: the voice sheet pulls in the shared audio recorder, and a user who never
 // taps the mic should never pay for it.
 const VoiceSheet = defineAsyncComponent(() => import("../components/VoiceSheet.vue"));
@@ -386,11 +389,33 @@ function onSelectionAction(key, text) {
 	if (key === "reply") replyWith(text);
 	else if (key === "read") reader.speak("selection", text);
 }
+// Share: the phone's share sheet, or a copy where there is none. The chip says
+// "Copied" for a moment, so a copy is not silent.
+const shareCanSheet = canShare();
+const sharedKey = ref("");
+let sharedTimer = null;
+async function shareReply(key, e) {
+	const text = replyBodyText(e);
+	haptic("tap");
+	const result = await shareAnswer({ title: title.value, text });
+	if (result === "copied") {
+		sharedKey.value = key;
+		clearTimeout(sharedTimer);
+		sharedTimer = setTimeout(() => (sharedKey.value = ""), 1600);
+	} else if (result === "failed") haptic("warn");
+}
 // Listen: the phone's own voice (shared/read_aloud.mjs); no chip where it has none.
 // One reading at a time; it stops on a chat switch and on leaving the chat.
 const reader = createReader(window);
 const speakingId = ref(null);
 reader.subscribe((id) => (speakingId.value = id));
+watch(
+	convId,
+	(id) => {
+		clearChatNotifications(id).catch(() => {});
+	},
+	{ immediate: true }
+);
 watch(convId, () => {
 	reader.stop();
 	replyQuote.value = "";
@@ -2119,7 +2144,7 @@ onUnmounted(() => {
 
 <template>
 	<div class="jv-bar">
-		<button class="jv-icon-btn" aria-label="Back" @click="router.push('/')">
+		<button class="jv-icon-btn" aria-label="Back" @click="router.push('/chats')">
 			<svg
 				viewBox="0 0 24 24"
 				width="20"
@@ -2222,11 +2247,9 @@ onUnmounted(() => {
 					<div v-if="it.msg.stopped" class="jv-stopped">You stopped this reply.</div>
 					<!-- aerele/jarvis#2191: Listen under each finished reply (Reply is offered
 					     on text selected in it, by the selection bar below) -->
-					<div
-						v-if="reader.supported && it.view.html && !exportSummary(it.msg)"
-						class="jv-msg-acts"
-					>
+					<div v-if="it.view.html && !exportSummary(it.msg)" class="jv-msg-acts">
 						<button
+							v-if="reader.supported"
 							type="button"
 							class="jv-msg-act"
 							:class="{ 'jv-msg-act-on': speakingId === it.key }"
@@ -2256,6 +2279,56 @@ onUnmounted(() => {
 								<path d="M19 5a10 10 0 0 1 0 14" />
 							</svg>
 							{{ speakingId === it.key ? "Stop" : "Listen" }}
+						</button>
+						<button
+							type="button"
+							class="jv-msg-act"
+							:class="{ 'jv-msg-act-on': sharedKey === it.key }"
+							@click="shareReply(it.key, $event)"
+						>
+							<svg
+								v-if="sharedKey === it.key"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								aria-hidden="true"
+							>
+								<path d="M20 6 9 17l-5-5" />
+							</svg>
+							<svg
+								v-else-if="!shareCanSheet"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.8"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								aria-hidden="true"
+							>
+								<rect x="9" y="9" width="12" height="12" rx="2" />
+								<path
+									d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"
+								/>
+							</svg>
+							<svg
+								v-else
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.8"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								aria-hidden="true"
+							>
+								<path d="M12 3v12M8 7l4-4 4 4" />
+								<path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" />
+							</svg>
+							{{
+								sharedKey === it.key ? "Copied" : shareCanSheet ? "Share" : "Copy"
+							}}
 						</button>
 					</div>
 					<!-- the user's likely next messages, under the latest reply only
@@ -2776,7 +2849,8 @@ onUnmounted(() => {
 	min-width: 0;
 }
 .jv-head-title {
-	font-size: 14.5px;
+	font-size: 16px;
+	line-height: 22px;
 	font-weight: 600;
 	color: var(--ink9);
 	overflow: hidden;
@@ -2784,7 +2858,8 @@ onUnmounted(() => {
 	white-space: nowrap;
 }
 .jv-head-sub {
-	font-size: 11.5px;
+	font-size: 13px;
+	line-height: 18px;
 	color: var(--ink5);
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -2794,8 +2869,8 @@ onUnmounted(() => {
 .jv-thread {
 	display: flex;
 	flex-direction: column;
-	gap: 14px;
-	padding: 16px 14px 12px;
+	gap: 16px;
+	padding: 16px 16px 12px;
 }
 .jv-msg-user {
 	display: flex;
@@ -2806,13 +2881,13 @@ onUnmounted(() => {
    it is plain body copy, and a saturated block beside it fights for attention
    it doesn't need. Same treatment as the native app. */
 .jv-bubble-user {
-	max-width: 82%;
-	padding: 10px 13px;
-	border-radius: 16px 16px 5px 16px;
+	max-width: 85%;
+	padding: 10px 14px;
+	border-radius: 16px 16px 4px 16px;
 	background: var(--accent-bg);
-	color: var(--ink8);
-	font-size: 13.5px;
-	line-height: 1.45;
+	color: var(--ink9);
+	font-size: 16px;
+	line-height: 24px;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
@@ -2864,15 +2939,15 @@ onUnmounted(() => {
 }
 .jv-msg-acts {
 	display: flex;
-	gap: 6px;
-	margin-top: 6px;
+	gap: 8px;
+	margin-top: 8px;
 }
 .jv-msg-act {
 	display: inline-flex;
 	align-items: center;
-	gap: 5px;
-	min-height: 32px;
-	padding: 4px 10px;
+	gap: 6px;
+	min-height: 36px;
+	padding: 4px 12px;
 	border: 1px solid var(--border);
 	border-radius: 999px;
 	background: transparent;
@@ -2953,10 +3028,11 @@ onUnmounted(() => {
 	color: var(--ink4);
 }
 
+/* Replies read at phone body size: 16/24, primary ink. */
 .jv-md {
-	font-size: 14px;
-	line-height: 1.6;
-	color: var(--ink7);
+	font-size: 16px;
+	line-height: 24px;
+	color: var(--ink9);
 	overflow-wrap: anywhere;
 }
 
@@ -3009,7 +3085,7 @@ onUnmounted(() => {
 	color: var(--ink4);
 }
 .jv-md :deep(p) {
-	margin: 0 0 8px;
+	margin: 0 0 12px;
 }
 .jv-md :deep(p:last-child) {
 	margin-bottom: 0;
@@ -3023,16 +3099,16 @@ onUnmounted(() => {
 	line-height: 1.3;
 }
 .jv-md :deep(h1) {
-	font-size: 19px;
+	font-size: 20px;
 }
 .jv-md :deep(h2) {
-	font-size: 16.5px;
+	font-size: 18px;
 }
 .jv-md :deep(h3) {
-	font-size: 15px;
+	font-size: 16px;
 }
 .jv-md :deep(strong) {
-	color: var(--ink8);
+	color: var(--ink9);
 	font-weight: 600;
 }
 .jv-md :deep(a) {
@@ -3058,10 +3134,10 @@ onUnmounted(() => {
 	border: 1px solid var(--border);
 	border-radius: 8px;
 	background: var(--card2);
-	font-size: 12.5px;
+	font-size: 14px;
 }
 .jv-md :deep(code) {
-	font-size: 12.5px;
+	font-size: 14px;
 	background: var(--card2);
 	padding: 1px 5px;
 	border-radius: 5px;
@@ -3072,7 +3148,7 @@ onUnmounted(() => {
 }
 .jv-md :deep(table) {
 	border-collapse: collapse;
-	font-size: 12.5px;
+	font-size: 14px;
 	white-space: nowrap;
 }
 .jv-md :deep(th),

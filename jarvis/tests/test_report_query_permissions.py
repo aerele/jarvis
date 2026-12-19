@@ -148,30 +148,6 @@ class TestStoredReportPermissions(unittest.TestCase):
 				):
 					query_report(run.name)
 			frappe.set_user("Administrator")
-			territory = frappe.db.get_value("Territory", {}, "name")
-			if not territory:
-				territory = save(
-					{"doctype": "Territory", "territory_name": "Report gate " + tag, "is_group": 1}
-				).name
-			restriction = save(
-				{
-					"doctype": "User Permission",
-					"user": email,
-					"allow": "Territory",
-					"for_value": territory,
-					"apply_to_all_doctypes": 1,
-				}
-			)
-			frappe.db.commit()
-			frappe.set_user(email)
-			# A fresh inspection must not bless old rows whose required link is absent.
-			with self.assertRaises(PermissionDeniedError):
-				query_report(run.name)
-			# A run pinned to a permitted Territory by a Territory filter is inside the
-			# restriction, though the saved columns have no Territory; one pinned elsewhere is not.
-			frappe.set_user("Administrator")
-			frappe.delete_doc("User Permission", restriction.name, force=True, ignore_permissions=True)
-			# A fresh CI site has no "All Territories" root, so make our own group.
 			gate_root = save(
 				{"doctype": "Territory", "territory_name": "Gate root " + tag, "is_group": 1}
 			).name
@@ -180,6 +156,7 @@ class TestStoredReportPermissions(unittest.TestCase):
 					"doctype": "Territory",
 					"territory_name": "Gate in " + tag,
 					"parent_territory": gate_root,
+					"is_group": 0,
 				}
 			).name
 			other = save(
@@ -187,6 +164,7 @@ class TestStoredReportPermissions(unittest.TestCase):
 					"doctype": "Territory",
 					"territory_name": "Gate out " + tag,
 					"parent_territory": gate_root,
+					"is_group": 0,
 				}
 			).name
 			save(
@@ -198,6 +176,14 @@ class TestStoredReportPermissions(unittest.TestCase):
 					"apply_to_all_doctypes": 1,
 				}
 			)
+			frappe.db.commit()
+			frappe.set_user(email)
+			# A fresh inspection must not bless old rows whose required link is absent.
+			with self.assertRaises(PermissionDeniedError):
+				query_report(run.name)
+			# A run pinned to a permitted Territory by a Territory filter is inside the
+			# restriction, though the saved columns have no Territory; one pinned elsewhere is not.
+			frappe.set_user("Administrator")
 			frappe.db.set_value(
 				"Report",
 				report.name,

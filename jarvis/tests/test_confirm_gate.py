@@ -202,6 +202,8 @@ class TestGateParks(FrappeTestCase):
 					"recipients": "nobody@example.com",
 					"subject": "hi",
 					"content": "body",
+					"doctype": "User",
+					"name": "Administrator",
 				},
 			)
 			# The gate parks BEFORE any dispatch: send_email never fired.
@@ -347,7 +349,13 @@ class TestSendEmailNeedsAnOutgoingAccount(FrappeTestCase):
 	"""#834: with no outgoing Email Account the send can only fail, so the gate says so
 	before the card instead of after the user confirms it."""
 
-	_SINGLE = {"recipients": "nobody@example.com", "subject": "hi", "content": "body", "doctype": "ToDo"}
+	_SINGLE = {
+		"recipients": "nobody@example.com",
+		"subject": "hi",
+		"content": "body",
+		"doctype": "User",
+		"name": "Administrator",
+	}
 
 	def _park(self, args, find_outgoing):
 		patcher, captured = _spy_mint()
@@ -393,7 +401,7 @@ class TestSendEmailNeedsAnOutgoingAccount(FrappeTestCase):
 		self.assertFalse(disp.called)
 		# Asked exactly as Frappe's send asks: the sender's address and the doctype.
 		kw = find.call_args.kwargs
-		self.assertEqual(kw["match_by_doctype"], "ToDo")
+		self.assertEqual(kw["match_by_doctype"], "User")
 		self.assertIn(frappe.session.user, kw["match_by_email"])
 
 	def test_a_merge_is_checked_on_its_expanded_messages(self):
@@ -406,6 +414,56 @@ class TestSendEmailNeedsAnOutgoingAccount(FrappeTestCase):
 		)
 		# A call with no doctype is still checked (Frappe falls back to the default account).
 		self.assertEqual(call_doctypes({}), [None])
+
+
+class TestSendEmailNeedsItsRecord(FrappeTestCase):
+	"""jarvis-tracker#6: the confirmed send requires the record the email is about, so a
+	call without one (or with one that does not exist) is refused before the card instead
+	of parking a card that can only fail on Confirm."""
+
+	_BODY = {"recipients": "nobody@example.com", "subject": "hi", "content": "body"}
+
+	def _park(self, args):
+		patcher, captured = _spy_mint()
+		with (
+			patch(_FIND_OUTGOING, return_value=object()),
+			patch("jarvis.chat.events.publish_to_user") as pub,
+			patch("jarvis.api.dispatch") as disp,
+			patcher,
+		):
+			r = api._run_tool("send_email", args)
+		return r, captured, pub, disp
+
+	def _assert_refused(self, args, text):
+		r, captured, pub, disp = self._park(args)
+		self.assertFalse(r["ok"], r)
+		self.assertEqual(r["error"]["code"], "InvalidArgumentError")
+		self.assertIn(text, r["error"]["message"])
+		self.assertIsNone(captured.get("token"))
+		self.assertFalse(pub.called, "no card for an email that cannot be sent")
+		self.assertFalse(disp.called)
+
+	def test_an_unlinked_send_is_refused_before_the_card(self):
+		for missing in ({}, {"doctype": "User"}, {"name": "Administrator"}):
+			with self.subTest(missing=missing):
+				self._assert_refused({**self._BODY, **missing}, "must be about a record")
+
+	def test_an_unknown_record_or_doctype_is_refused(self):
+		self._assert_refused({**self._BODY, "doctype": "User", "name": "zz-no-such-user"}, "unknown User")
+		self._assert_refused({**self._BODY, "doctype": "zz No Such DocType", "name": "x"}, "unknown DocType")
+
+	def test_a_batch_with_one_unlinked_message_is_refused(self):
+		linked = {**self._BODY, "doctype": "User", "name": "Administrator"}
+		self._assert_refused({"messages": [linked, dict(self._BODY)]}, "must be about a record")
+
+	def test_a_linked_send_and_batch_still_park(self):
+		linked = {**self._BODY, "doctype": "User", "name": "Administrator"}
+		for args in (linked, {"messages": [linked, dict(linked)]}):
+			with self.subTest(batch="messages" in args):
+				r, captured, _, disp = self._park(args)
+				self.assertEqual(r["data"]["status"], "pending_confirmation", r)
+				self.assertIsNotNone(captured.get("token"))
+				self.assertFalse(disp.called)
 
 
 class TestGatePreValidatesBeforePark(FrappeTestCase):

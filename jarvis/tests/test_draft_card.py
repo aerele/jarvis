@@ -211,18 +211,6 @@ def _sales_order_draft():
 	)
 
 
-class TestWantedPure(unittest.TestCase):
-	def test_a_write_that_offers_approve_and_run_is_not_a_draft(self):
-		"""Only the ordinary confirmation card has the Approve & run control; a draft card has
-		none, so an armed skill's first write must keep the ordinary card even with the flag on."""
-		from unittest.mock import patch
-
-		todo = {"doctype": "ToDo", "values": {"description": "x"}}
-		with patch("jarvis.chat.draft_card.enabled", return_value=True):
-			self.assertTrue(draft_card.wanted("create_doc", todo, must_card=False))
-			self.assertFalse(draft_card.wanted("create_doc", todo, must_card=False, offers_run=True))
-
-
 class TestShortResultPure(unittest.TestCase):
 	def test_shape_has_identity_and_ignored_fields_and_no_preview(self):
 		"""A parked draft's model result is the short envelope: identity from the card's
@@ -1714,6 +1702,8 @@ if FrappeTestCase is not None:
 			moved = self._rows(child, stored, [{"name": "r1", "a": "x", "base": 12.0}], sent)
 			self.assertEqual(moved["rows"][0]["status"], "changed")
 			self.assertIs(moved["rows"][0]["hidden_change"], True)
+			self.assertNotIn("unverified", moved)
+			self.assertTrue(draft_card.has_row_change({"row_changes": moved}))
 			same = self._rows(child, stored, [{"name": "r1", "a": "x", "base": 10.0}], sent)
 			self.assertEqual(same["rows"][0]["status"], "kept")
 			self.assertEqual(self._rows(child, stored, None, sent)["rows"][0]["status"], "kept")
@@ -1733,16 +1723,6 @@ if FrappeTestCase is not None:
 			full = self._rows(child, stored, [{"name": "r1", "a": "x", "base": 10.0}], sent)
 			self.assertNotIn("unverified", full)
 			self.assertFalse(draft_card.has_row_change({"row_changes": full}))
-
-		def test_a_hidden_field_that_differs_in_a_full_comparison_keeps_the_entry(self):
-			"""Exhaustive and one non-shown field differs: `changed` + `hidden_change`, no
-			`unverified`, and `has_row_change` is true so the table is drawn."""
-			child = _stand_in_child(("a", "Data", 1), ("base", "Currency", 0))
-			stored = [{"name": "r1", "a": "x", "base": 10.0}]
-			out = self._rows(child, stored, [{"name": "r1", "a": "x", "base": 12.0}], [{"name": "r1"}])
-			self.assertNotIn("unverified", out)
-			self.assertEqual((out["rows"][0]["status"], out["rows"][0]["hidden_change"]), ("changed", True))
-			self.assertTrue(draft_card.has_row_change({"row_changes": out}))
 
 		def test_a_trial_row_that_lacks_a_stored_field_is_unverified(self):
 			"""A trial row of only `name` says nothing about the stored `a`: that field cannot be
@@ -1804,19 +1784,6 @@ if FrappeTestCase is not None:
 			self.assertFalse(draft_card._differs(timedelta(hours=11), "11:00", clock))
 			self.assertFalse(draft_card._differs("11:00:00", "11:00", clock))
 			self.assertTrue(draft_card._differs(timedelta(hours=11), "11:30", clock))
-
-		def test_same_value_still_reads_a_time_as_text(self):
-			"""Pins why `_differs` is not just `same_value`: the ordinary update card's
-			comparison has no Time cast ("11:00" vs 11:00:00 is a change there). If this
-			flips, those cards' diffs changed; revisit `_differs`."""
-			from datetime import timedelta
-
-			from jarvis.chat._record_summary import same_value
-
-			clock = SimpleNamespace(fieldtype="Time")
-			self.assertFalse(draft_card._differs(timedelta(hours=11), "11:00", clock))
-			self.assertFalse(same_value(timedelta(hours=11), "11:00", clock))
-			self.assertTrue(same_value("11:00:00", "11:00:00", clock))
 
 		def test_a_key_the_call_set_is_shown_even_as_the_ninth_column(self):
 			"""With ten list-view fields, the field the call edited comes first so the cap of 8

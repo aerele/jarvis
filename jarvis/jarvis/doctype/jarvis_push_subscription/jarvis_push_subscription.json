@@ -1,0 +1,129 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "field:endpoint_hash",
+ "creation": "2026-12-17 16:00:00.000000",
+ "description": "One row per browser that agreed to push notifications from the Jarvis phone app.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "user",
+  "endpoint_hash",
+  "endpoint",
+  "p256dh",
+  "auth",
+  "column_break_prefs",
+  "notify_done",
+  "notify_decision",
+  "user_agent",
+  "last_sent",
+  "failures"
+ ],
+ "fields": [
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "label": "User",
+   "options": "User",
+   "reqd": 1,
+   "read_only": 1,
+   "search_index": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "Who this browser's notifications go to: the person signed in when it subscribed."
+  },
+  {
+   "fieldname": "endpoint_hash",
+   "fieldtype": "Data",
+   "label": "Endpoint Hash",
+   "length": 64,
+   "read_only": 1,
+   "unique": 1,
+   "description": "SHA-256 of the endpoint. The endpoint itself is too long for a unique column, so this names the row."
+  },
+  {
+   "fieldname": "endpoint",
+   "fieldtype": "Small Text",
+   "label": "Endpoint",
+   "reqd": 1,
+   "read_only": 1,
+   "description": "The push service URL the browser handed out (https only)."
+  },
+  {
+   "fieldname": "p256dh",
+   "fieldtype": "Data",
+   "label": "Public Key",
+   "length": 140,
+   "reqd": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "auth",
+   "fieldtype": "Data",
+   "label": "Auth Secret",
+   "length": 64,
+   "reqd": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_prefs",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "notify_done",
+   "fieldtype": "Check",
+   "label": "Task Finished",
+   "default": "1",
+   "description": "Push when a reply or a macro run finishes."
+  },
+  {
+   "fieldname": "notify_decision",
+   "fieldtype": "Check",
+   "label": "Needs a Decision",
+   "default": "1",
+   "description": "Push when a change waits for approval."
+  },
+  {
+   "fieldname": "user_agent",
+   "fieldtype": "Data",
+   "label": "Browser",
+   "length": 140,
+   "read_only": 1,
+   "in_list_view": 1,
+   "description": "Client-reported, display-only."
+  },
+  {
+   "fieldname": "last_sent",
+   "fieldtype": "Datetime",
+   "label": "Last Sent",
+   "read_only": 1
+  },
+  {
+   "fieldname": "failures",
+   "fieldtype": "Int",
+   "label": "Failures in a Row",
+   "read_only": 1,
+   "default": "0"
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-17 16:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Push Subscription",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "delete": 1,
+   "role": "System Manager"
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

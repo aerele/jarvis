@@ -127,9 +127,6 @@ class TestS4(unittest.TestCase):
 		self.assertLess(time.monotonic() - started, 2)
 		self.assertEqual(result["s4"], 0.5)
 
-	def test_no_ok_reload_gives_none(self):
-		self.assertIsNone(_compute([_line("read", "live", sql_executed=True)])["s4"])
-
 
 class TestSignals(unittest.TestCase):
 	def test_p95_is_nearest_rank_over_ran_reloads(self):
@@ -138,9 +135,6 @@ class TestSignals(unittest.TestCase):
 		lines.append(_line("reload_end", "disabled", snapshot_hash="dis", reload_ms=1))
 		# nearest rank over the 20 ok reloads: rank 19 of 100..2000 ms
 		self.assertEqual(_compute(lines)["s5_p95_ms"], 1900)
-
-	def test_p95_is_none_without_reloads(self):
-		self.assertIsNone(_compute([_line("read", "live", sql_executed=False)])["s5_p95_ms"])
 
 	def test_busy_counts_once_per_snapshot_and_generation(self):
 		lines = [
@@ -193,9 +187,6 @@ class TestSignals(unittest.TestCase):
 		self.assertEqual(result["read_outcomes"], {"evicted": 1, "live": 3})
 		self.assertEqual(result["reads"], 4)
 
-	def test_evicted_share_is_none_without_reads(self):
-		self.assertIsNone(_compute(_reloads(1))["evicted_share"])
-
 	def test_refused_prepared_is_counted_by_its_full_outcome(self):
 		lines = _reloads(1, "refused:prepared") + _reloads(2, "refused:permission")
 		result = _compute(lines)
@@ -225,11 +216,9 @@ class TestAbort(unittest.TestCase):
 		self.assertTrue(result["insufficient_sample"])
 		self.assertEqual(result["abort"], [])
 
-	def test_twenty_reloads_is_enough(self):
-		self.assertFalse(_compute(self._healthy())["insufficient_sample"])
-
 	def test_disabled_and_not_agent_path_do_not_reach_the_minimum(self):
 		lines = self._healthy()[2:] + _reloads(5, "disabled") + _reloads(5, "not_agent_path")
+		lines += _reloads(5, "refused:slow")
 		result = _compute(lines)  # 19 counted reloads
 		self.assertEqual(result["reloads"], 19)
 		self.assertTrue(result["insufficient_sample"])
@@ -350,6 +339,9 @@ class TestFailureSignals(unittest.TestCase):
 		result = _compute([_line("read", "live", sql_executed=False)])
 		self.assertIsNone(result["failed_share"])
 		self.assertIsNone(result["ok_share"])
+		self.assertIsNone(result["s4"])
+		self.assertIsNone(result["s5_p95_ms"])
+		self.assertIsNone(_compute(_reloads(1))["evicted_share"])  # reloads but no reads
 
 
 class TestUnmatchedStarts(unittest.TestCase):
@@ -437,10 +429,6 @@ class TestPreLockRefusals(unittest.TestCase):
 		self.assertEqual(result["s5_p95_ms"], 100)
 		self.assertNotIn("refused:slow", result["reload_outcomes"])
 		self.assertEqual(result["reload_excluded"], {"refused:slow": 5})
-
-	def test_refused_slow_does_not_reach_the_minimum(self):
-		lines = _reloads(19, "ok") + _reloads(5, "refused:slow")
-		self.assertTrue(_compute(lines)["insufficient_sample"])
 
 
 class TestEvicted(unittest.TestCase):

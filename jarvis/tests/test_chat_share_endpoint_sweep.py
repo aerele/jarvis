@@ -5,6 +5,7 @@ included. Every probe has a savepoint and a final snapshot even on exceptions.
 Outbound boundaries are closed BEFORE imports as well as during invocation.
 """
 
+import functools
 import hashlib
 import importlib
 import inspect
@@ -21,7 +22,8 @@ from jarvis.tests.share_endpoint_manifest import ENDPOINTS
 from jarvis.tests.test_chat_sharing import SharingCase
 
 
-class SweepBoundary(RuntimeError):
+# Let the boundary pass through product code's `except Exception` blocks.
+class SweepBoundary(BaseException):
 	"""The invocation attempted a transaction boundary or external side effect."""
 
 
@@ -57,6 +59,7 @@ def no_delivery():
 		yield observed
 
 
+@functools.cache
 def all_endpoints():
 	"""Import every package/module, with no test collection or patch execution."""
 	with no_delivery():
@@ -463,7 +466,7 @@ class TestShareEndpointSweep(SharingCase):
 			):
 				try:
 					result = fn(**args)
-				except Exception as exc:
+				except (Exception, SweepBoundary) as exc:
 					error = exc
 			# Always inspect mutations AFTER the call and BEFORE restoring its
 			# savepoint, even when validation/commit barriers raised.

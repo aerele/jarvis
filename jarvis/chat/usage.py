@@ -32,11 +32,13 @@ from frappe.query_builder.functions import Coalesce
 
 from jarvis.chat import txn
 from jarvis.chat.gateway_ids import provider_from_gateway
+from jarvis.chat.runtime_notices import is_runtime_notice
 
 # The pool-mode "Auto" sentinel model id. turn_handler._session_model_for
-# patches an unpinned BIFROST-fronted pool conversation's agent SESSION to
-# this value (jarvis#299), so the gateway's sessions.list row reports it as
-# `model` for that turn - see record_turn_usage below for what that means for
+# resets an unpinned BIFROST-fronted pool conversation's agent SESSION to the
+# container's default, the pool route, so the gateway's sessions.list row
+# reports this value as `model` for a turn Bifrost served - see
+# record_turn_usage below for what that means for
 # attribution. Imported (not hardcoded) so this module and turn_handler can't
 # drift on what the sentinel is; re-exported here as a module-level constant
 # so callers that only care about "is this the pool auto-routed bucket" don't
@@ -158,9 +160,16 @@ def get_or_create_user_settings(user: str):
 	caller already wrote earlier in this transaction, e.g. a finalize effect),
 	``replay_on_conflict`` re-raises to that caller, which is correct: replaying
 	just this insert here would publish it while the caller's own now-aborted
-	write stays lost."""
+	write stays lost.
+
+	The same race on a server without snapshot isolation is a ``DuplicateEntryError``
+	(1062) on the unique ``user`` key; see the ``except`` below for how it is read."""
+	# Decided once, before the first attempt, exactly as ``replay_on_conflict`` does.
+	replay_safe = txn.replay_is_safe()
+	attempts = []
 
 	def unit():
+		attempts.append(1)
 		existing = frappe.db.exists(USER_SETTINGS, {"user": user})
 		if existing:
 			return frappe.get_doc(USER_SETTINGS, existing)
@@ -182,12 +191,33 @@ def get_or_create_user_settings(user: str):
 		except frappe.DuplicateEntryError:
 			# A racing turn/request created the row between our exists() and insert,
 			# and the unique constraint on ``user`` (the field:user autoname) caught
-			# it as an ordinary duplicate on OUR OWN still-valid snapshot (contrast
-			# the 1020 case above, which needs the rollback+rerun to see the
-			# winner). Read the winner's row directly, same snapshot.
-			return frappe.get_doc(USER_SETTINGS, {"user": user})
+			# it as an ordinary duplicate (the 1020 case above is the same race on a
+			# server with snapshot isolation). The unique check sees the committed
+			# row, but a plain read stays on this transaction's snapshot, taken
+			# before the winner committed, and finds nothing ("not found").
+			#
+			# Common path: nothing else is in this transaction, so hand the duplicate
+			# to ``replay_on_conflict`` (``also`` below). It rolls back and reruns the
+			# unit on a fresh snapshot, whose exists() finds the winner. No lock taken.
+			if replay_safe and len(attempts) == 1:
+				raise
+			# The caller already wrote in this transaction (feedback, greeting, usage,
+			# payment calendar preferences can be mid-transaction), so a rollback would
+			# lose its work. Read the winner's row with a locking read instead, which
+			# sees the latest commit. Cost: an exclusive lock on the caller's own
+			# settings row (primary key and ``user`` index) until the caller commits;
+			# plain reads do not wait on it. Accepted risk: the failed duplicate INSERT
+			# leaves a shared lock on that index record, so two simultaneous losers on
+			# this path can both ask to upgrade it and one gets a deadlock (1213),
+			# which ``replay_on_conflict`` re-raises here (replay is not safe). That is
+			# no worse than the "not found" it replaces. ``get_doc`` has no shared
+			# locking mode, and a plain read after it would hit the old snapshot.
+			name = frappe.db.get_value(USER_SETTINGS, {"user": user}, "name", for_update=True)
+			return frappe.get_doc(USER_SETTINGS, name or user, for_update=True)
 
-	return txn.replay_on_conflict(unit, label="usage.get_or_create_user_settings")
+	return txn.replay_on_conflict(
+		unit, label="usage.get_or_create_user_settings", also=(frappe.DuplicateEntryError,)
+	)
 
 
 def fetch_fresh_session_row(sess, session_key: str, attempts: int = 3, delay_s: float = 1.5) -> dict | None:
@@ -559,13 +589,27 @@ def sum_run_cache(messages: list, min_seq: int, max_seq: int | None = None) -> d
 	return totals if reported else None
 
 
+def _message_text(message: dict) -> str:
+	"""The joined text blocks of one transcript message ("" when it has none)."""
+	c = message.get("content")
+	if isinstance(c, str):
+		return c
+	if isinstance(c, list):
+		return "\n".join(
+			b["text"]
+			for b in c
+			if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+		)
+	return ""
+
+
 def _is_delivery_mirror(message: dict) -> bool:
-	"""The runtime's own transcript copy of a delivered reply (provider ``openclaw``, model
-	``delivery-mirror``): not a model answer."""
+	"""The runtime's own transcript copy of a delivered reply (model ``delivery-mirror``, and a
+	truthy ``<prefix>DeliveryMirror`` flag): not a model answer."""
 	return bool(
-		message.get("openclawDeliveryMirror")
+		any(k.endswith("DeliveryMirror") and v for k, v in message.items())
 		or (message.get("model") or "") == "delivery-mirror"
-		or (message.get("provider") or "") == "openclaw"
+		or is_runtime_notice(_message_text(message))
 	)
 
 
@@ -589,6 +633,9 @@ def run_answering_identity(messages: list, min_seq: int, max_seq: int | None = N
 		model, provider = m.get("model"), m.get("provider")
 		if isinstance(model, str) and model.strip() and isinstance(provider, str) and provider.strip():
 			found = {"answeredModel": model.strip(), "answeredModelProvider": provider.strip()}
+			text = _message_text(m).strip()
+			if text:
+				found["answerText"] = text  # the real reply, for a final frame that carried a notice
 	return found
 
 
@@ -919,14 +966,16 @@ def _record_turn_usage(session_key, row, run_id=None, reply_chars=None):
 		# Per-model attribution (fleet spec §7): the gateway sessions row
 		# carries whatever model the SESSION resolved to for this turn
 		# (turn_handler._session_model_for). For a pinned model that's the
-		# real model. For an unpinned BIFROST pool the session is patched to
-		# POOL_VIRTUAL_MODEL, so the turn lands in the sentinel bucket -
+		# real model. For an unpinned BIFROST pool the session is reset to the
+		# container's default, the pool route, whose model the gateway reports as
+		# POOL_VIRTUAL_MODEL, so the turn lands in the sentinel bucket (a turn a
+		# native API-key fallback answered reports that real model instead) -
 		# Bifrost picks the actual per-request model server-side and that
 		# choice never comes back to the bench. That's an intentionally
 		# honest bucket ("pool auto-routed"), not a bug: those tenants get
 		# true per-model data from Bifrost logs on the admin side. An
-		# unpinned agent-DIRECT pool no longer names a model at all (it
-		# RESETS the session, which is what keeps the container's failover
+		# unpinned agent-DIRECT pool resets the session the same way (that is
+		# what keeps the container's failover
 		# chain live), so its row reports whatever the gateway attributes to
 		# an unoverridden session - the resolved agent default, or the
 		# fallback that actually ran. That is strictly more accurate than the

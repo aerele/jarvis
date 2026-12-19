@@ -1,5 +1,7 @@
 """Trusted gateway event correlation fences delayed callbacks within a chain."""
 
+import unittest
+
 import frappe
 
 from jarvis.chat import collaboration as c
@@ -146,6 +148,11 @@ class TestCollaborationCallbacks(CollaborationCase):
 		permit = self.authorize(tool="preview_landed_cost_voucher")
 		self.assertEqual(permit.binding.actor, RECIPIENT)
 		self.assertEqual(permit.run_id, self.turn.name)
+
+
+class TestCollaborationTargetPolicy(unittest.TestCase):
+	# No fixture rows: validate_targets only inspects argument names and values.
+	conversation = "private-shared-conversation"
 
 	def test_generic_tools_cannot_read_private_memory_or_chat_rows(self):
 		from jarvis.chat.collaboration_tools import validate_targets

@@ -1,0 +1,64 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "Prompt",
+ "creation": "2026-12-05 00:00:00.000000",
+ "custom": 0,
+ "description": "Generation of one (company, month) book. Derived data written only by jarvis.payment_calendar.open_index with SQL; no user but Administrator may read it.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "month",
+  "generation",
+  "invoice_wm",
+  "cache_token"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "fieldtype": "Data",
+   "label": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "month",
+   "fieldtype": "Date",
+   "label": "Month",
+   "reqd": 1
+  },
+  {
+   "fieldname": "generation",
+   "fieldtype": "Long Int",
+   "label": "Generation"
+  },
+  {
+   "fieldname": "invoice_wm",
+   "fieldtype": "Datetime",
+   "label": "Invoice WM"
+  },
+  {
+   "fieldname": "cache_token",
+   "fieldtype": "Data",
+   "label": "Cache Token",
+   "length": 32
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "issingle": 0,
+ "istable": 0,
+ "links": [],
+ "modified": "2026-12-05 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Payment Calendar Book Month",
+ "naming_rule": "Set by user",
+ "owner": "Administrator",
+ "permissions": [],
+ "read_only": 1,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

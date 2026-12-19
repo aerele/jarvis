@@ -1,0 +1,94 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "Prompt",
+ "creation": "2026-12-05 00:00:00.000000",
+ "custom": 0,
+ "description": "Open amount of one (side, date basis, day, kind) in one index build. Derived data written only by jarvis.payment_calendar.open_index with SQL; no user but Administrator may read it.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "build_version",
+  "side",
+  "date_basis",
+  "day",
+  "kind",
+  "open_company",
+  "item_count",
+  "voucher_count"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "fieldtype": "Data",
+   "label": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "build_version",
+   "fieldtype": "Long Int",
+   "label": "Build Version",
+   "reqd": 1
+  },
+  {
+   "fieldname": "side",
+   "fieldtype": "Data",
+   "label": "Side",
+   "length": 12,
+   "reqd": 1
+  },
+  {
+   "fieldname": "date_basis",
+   "fieldtype": "Data",
+   "label": "Date Basis",
+   "length": 8,
+   "reqd": 1
+  },
+  {
+   "fieldname": "day",
+   "fieldtype": "Date",
+   "label": "Day",
+   "reqd": 1
+  },
+  {
+   "fieldname": "kind",
+   "fieldtype": "Data",
+   "label": "Kind",
+   "length": 12,
+   "reqd": 1
+  },
+  {
+   "fieldname": "open_company",
+   "fieldtype": "Currency",
+   "label": "Open Company"
+  },
+  {
+   "fieldname": "item_count",
+   "fieldtype": "Int",
+   "label": "Item Count"
+  },
+  {
+   "fieldname": "voucher_count",
+   "fieldtype": "Int",
+   "label": "Voucher Count"
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "issingle": 0,
+ "istable": 0,
+ "links": [],
+ "modified": "2026-12-05 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Payment Calendar Open Day",
+ "naming_rule": "Set by user",
+ "owner": "Administrator",
+ "permissions": [],
+ "read_only": 1,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

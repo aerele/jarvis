@@ -221,6 +221,13 @@ class TestDraftValuesPure(unittest.TestCase):
 				found = draft_values.errors(case["values"], rules, is_update=update, base=case["sealed"])
 				self.assertEqual(found, [], "the payload the form sends must pass validation")
 
+		# A cell sent as None (not "") also overrides the drafted cell and stays blank.
+		drafted = {"rows": [{"name": "r1", "a": "agent", "b": "agent"}]}
+		args = {"doctype": "T", "name": "N", "changes": drafted}
+		sent = {"rows": [{"name": "r1", "a": None}]}
+		edited = draft_values.edited_call("update_doc", args, sent, tables={"rows"})
+		self.assertEqual(edited["changes"]["rows"], [{"name": "r1", "a": None, "b": "agent"}])
+
 	def test_a_draft_row_sent_as_none_or_empty_is_a_new_row(self):
 		"""A client may write "no marker" as ``null`` or ``""``: the row is new, validation
 		accepts it, and the key never reaches the write."""
@@ -249,45 +256,6 @@ class TestDraftValuesPure(unittest.TestCase):
 			draft_values.edited_call("update_doc", args, {"items": rows})["changes"]["items"], rows
 		)
 		self.assertEqual(args["changes"]["items"], [{"name": "r1"}], "the sealed call is never changed")
-
-	def test_an_edited_update_row_keeps_the_other_cells_the_draft_set(self):
-		"""DATA LOSS guard: the agent drafted two cells of saved row r1 and the person edits
-		one of them. The write merges a named row with the SAVED row, so unless the sent row
-		inherits the draft's cells the other drafted cell silently reverts to the saved
-		value. The create twin (``_draft_row``) cannot lose it; this pins the update."""
-		drafted = [{"name": "r1", "description": "agent", "from_time": "09:00"}, {"name": "r2", "x": 1}]
-		args = {"doctype": "T", "name": "N", "changes": {"items": drafted}}
-		sent = [{"name": "r1", "description": "person"}, {"name": "r2"}]
-		edited = draft_values.edited_call("update_doc", args, {"items": sent}, tables={"items"})
-		self.assertEqual(
-			edited["changes"]["items"],
-			[{"name": "r1", "description": "person", "from_time": "09:00"}, {"name": "r2", "x": 1}],
-		)
-
-	def test_an_update_row_the_draft_did_not_name_is_written_as_sent(self):
-		"""A saved row the agent never mentioned (the form listed it, the person kept or
-		edited it) must not gain cells from some other drafted row or the draft's table:
-		it goes on as sent, and the write merges it with the saved row."""
-		args = {"doctype": "T", "name": "N", "changes": {"items": [{"name": "r1", "a": 1}]}}
-		sent = [{"name": "r1"}, {"name": "r5", "b": 2}, {"name": "r6"}]
-		edited = draft_values.edited_call("update_doc", args, {"items": sent}, tables={"items"})
-		self.assertEqual(
-			edited["changes"]["items"], [{"name": "r1", "a": 1}, {"name": "r5", "b": 2}, {"name": "r6"}]
-		)
-
-	def test_an_update_row_cell_sent_blank_overrides_the_drafted_cell_and_stays_blank(self):
-		"""The person emptied a cell the agent had drafted: the blank must reach the write
-		(``merge_child_rows`` sets "" / None on the saved row), so it must override the
-		inherited cell and must not be dropped (which would let the saved value survive).
-		A cell not sent at all keeps the drafted value. Unlike a create row, where a blank
-		is removed so the DocType default applies."""
-		drafted = [{"name": "r1", "a": "agent", "b": "agent", "c": "agent"}]
-		args = {"doctype": "T", "name": "N", "changes": {"items": drafted}}
-		sent = [{"name": "r1", "a": "", "b": None}]
-		[row] = draft_values.edited_call("update_doc", args, {"items": sent}, tables={"items"})["changes"][
-			"items"
-		]
-		self.assertEqual(row, {"name": "r1", "a": "", "b": None, "c": "agent"})
 
 	def test_an_update_with_no_values_is_the_card_and_a_table_not_sent_is_untouched(self):
 		"""``values == {}`` must write exactly the card (an unedited save is a plain

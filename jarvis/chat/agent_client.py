@@ -1464,31 +1464,6 @@ class AgentSession:
 		)
 		return res.get("payload") or {}
 
-	def artifact_download_url(
-		self, session_key: str, artifact_id: str, *, timeout_s: float = 15
-	) -> str | None:
-		"""``artifacts.download`` for a managed outgoing media artifact: the gateway answers with a
-		short-lived path carrying a ``mediaTicket`` (and its expiry). The ticket is the authority
-		for the HTTP GET, which sends no other credential. The path is accepted only when it is a
-		plain outgoing-media path for the SAME session key and attachment that were asked for
-		(no traversal, scheme or host); otherwise None."""
-		from urllib.parse import unquote
-
-		res = self._request(
-			"artifacts.download",
-			{"sessionKey": session_key, "artifactId": artifact_id},
-			timeout_s=timeout_s,
-		)
-		payload = res.get("payload") or res
-		path = payload.get("url") if isinstance(payload, dict) else None
-		if not isinstance(path, str) or ".." in path or "\\" in path or "//" in path.split("?", 1)[0]:
-			return None
-		m = _TICKET_PATH_RE.match(path)
-		attachment = artifact_id.rsplit("_", 1)[-1]
-		if not m or unquote(m.group(1)) != session_key or m.group(2) != attachment:
-			return None
-		return path
-
 	def get_session_messages(
 		self,
 		session_key: str,
@@ -1670,7 +1645,9 @@ class AgentSession:
 			if other is None or not is_definitive_refusal(err) or is_session_changed(err):
 				raise
 			try:
-				self._request_when_available("sessions.patch", {"key": session_key, "model": other}, timeout_s=timeout_s)
+				self._request_when_available(
+					"sessions.patch", {"key": session_key, "model": other}, timeout_s=timeout_s
+				)
 			except AgentUnreachableError:
 				raise err from None
 

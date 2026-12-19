@@ -8,8 +8,8 @@ bundle, ``resolveEffectiveModelFallbacks``::
 
 so ANY pin that is not flagged automatic zeroes the failover candidate chain for
 that conversation, permanently. The bench pinned sessions on unpinned "Auto"
-turns too (``turn_handler._session_model_for`` names the pool primary so agent
-does not reject the ``jarvis-pool`` placeholder), and every such patch landed as
+turns too (``turn_handler._session_model_for`` once named the pool primary, and
+later the ``jarvis-pool`` placeholder; it now resets instead), and every such patch landed as
 ``modelOverrideSource: "user"`` - ``sessions.patch`` hardcodes that source and
 its param schema is ``additionalProperties: false``, so there is no way to ask
 for "auto". Fixing the turn path does NOT heal the sessions already poisoned:

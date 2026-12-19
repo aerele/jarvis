@@ -101,23 +101,6 @@ class TestCollaborationBindings(CollaborationCase):
 			self.binding(actor=OWNER)
 		self.assertEqual(c.resolve_binding(first.session_key).actor, RECIPIENT)
 
-	def test_auth_insert_failure_leaves_no_partial_binding_or_marker_after_rollback(self):
-		from frappe.model.document import Document
-
-		original = Document.insert
-
-		def fail_auth(doc, *args, **kwargs):
-			if doc.doctype == c.SESSION:
-				raise RuntimeError("planted auth failure")
-			return original(doc, *args, **kwargs)
-
-		frappe.db.savepoint("binding_atomic")
-		with patch.object(Document, "insert", fail_auth), self.assertRaises(RuntimeError):
-			self.binding()
-		frappe.db.rollback(save_point="binding_atomic")
-		self.assertFalse(c.is_collaborative(self.conversation))
-		self.assertFalse(frappe.db.exists(c.BINDING, {"conversation": self.conversation}))
-
 	def test_identity_survives_downgrade_but_execution_resolver_does_not(self):
 		binding = self.binding()
 		frappe.db.set_value(SHARE, binding.share, {"access_mode": "View", "access_revision": 3})

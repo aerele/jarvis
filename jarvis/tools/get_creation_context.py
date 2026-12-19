@@ -68,15 +68,23 @@ _PARTY_DOCTYPES = {
 }
 
 _MAX_LIMIT = 20
+_DEFAULT_LIMIT = 5
 _MAX_VALUE_FIELDS = 40  # cap header fields echoed per similar record
 
 
 def get_creation_context(
 	doctype: str,
 	context: dict | str | None = None,
-	limit: int = 5,
+	limit: int | None = None,
 ) -> dict:
 	"""Field map + the most similar existing records, to decide a create from.
+
+	``limit`` (similar records) defaults to 5. While Behavioural Learning auto-fill
+	is on for a doctype it fills (``jarvis.learning.draft_fills``), it defaults to
+	1: the newest similar record, in full, is enough to learn the shape, auto-fill
+	fills the values it has learned, and replaces a value the agent only copied
+	from that record when a live finding differs. The result's ``note`` then says
+	so, and that ``limit`` asks for more.
 
 	``context`` is what the agent already knows about the record - keyed by
 	fieldname where possible (``{"customer": "Acme"}``, ``{"item_group":
@@ -97,6 +105,11 @@ def get_creation_context(
 		raise InvalidArgumentError(f"{doctype} is a Single (settings) doctype; not created via this flow")
 	if not frappe.has_permission(doctype, ptype="create"):
 		raise PermissionDeniedError(f"no create permission on {doctype}")
+	narrowed = False
+	if limit is None:
+		narrowed = _autofill_narrows(doctype)
+		limit = 1 if narrowed else _DEFAULT_LIMIT
+	limit = frappe.utils.cint(limit)
 	if limit <= 0 or limit > _MAX_LIMIT:
 		raise InvalidArgumentError(f"limit must be between 1 and {_MAX_LIMIT}")
 
@@ -168,7 +181,7 @@ def get_creation_context(
 	if not matched and frappe.has_permission(doctype, ptype="read"):
 		facets = _facets(doctype, meta)
 
-	return _result(
+	out = _result(
 		doctype,
 		fields,
 		mandatory,
@@ -179,6 +192,24 @@ def get_creation_context(
 		mapped_note=mapped_note,
 		field_lists=field_lists,
 	)
+	if narrowed:
+		out["note"] += (
+			" Only the newest similar record is shown: Jarvis auto-fills the values it has"
+			" learned for this document type. If you need more examples (e.g. to infer"
+			f" taxes or UOM), call again with `limit` (up to {_MAX_LIMIT})."
+		)
+	return out
+
+
+def _autofill_narrows(doctype: str) -> bool:
+	"""Does Behavioural Learning auto-fill (on for this site) fill ``doctype``?
+	Then one similar record is the default. Never raises: False on a fault."""
+	try:
+		from jarvis.learning import draft_fills
+
+		return draft_fills.enabled() and draft_fills.supports(doctype)
+	except Exception:
+		return False
 
 
 def _result(
@@ -218,9 +249,11 @@ def _result(
 			"`:Company`) is resolved by Frappe - never copy the token as a "
 			"value. Set every remaining `mandatory` field before create_doc. "
 			"Ask the user only about mandatory fields you cannot determine. "
-			"For a missing child-row value, use a jarvis-ask field question with "
-			'"doctype" from child_doctypes, "fieldname", "parent" set to this '
-			'document type and "parentfield" set to the table field. For example: '
+			"For a missing header or child-row field, use a jarvis-ask field question with "
+			'"doctype" and "fieldname" (for a child-row field, use "doctype" from '
+			'child_doctypes, "parent" set to this document type and "parentfield" set '
+			"to the table field). For example: "
+			'{"q":"Customer","type":"field","doctype":"Sales Order","fieldname":"customer"} or '
 			'{"q":"Item","type":"field","doctype":"Sales Invoice Item",'
 			'"fieldname":"item_code","parent":"Sales Invoice","parentfield":"items"}. '
 			"This keeps the field's record eligibility filters; a bare link picker is a generic lookup."

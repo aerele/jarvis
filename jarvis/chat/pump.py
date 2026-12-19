@@ -1771,6 +1771,8 @@ class _PendingAck:
 	deadline: float
 	rs: _RunState
 	drained_note_ids: list
+	# What the history hint told this send (prepare's dispatch payload), stored on the ack.
+	history_marks: dict | None = None
 	# R2: set when this ack belongs to a re-send of an un-acked claim (the reconcile
 	# row); a failed re-send then retries or parks, never errors the turn.
 	adopted: _Adoption | None = None
@@ -2660,6 +2662,7 @@ def _dispatch_one(ctx: PumpContext, run_id: str) -> bool:
 		deadline=_monotonic() + _ack_window_s(dispatch),
 		rs=rs,
 		drained_note_ids=dispatch.get("drained_note_ids"),
+		history_marks=dispatch.get("history_marks"),
 	)
 	return True
 
@@ -2929,6 +2932,10 @@ def _on_ack_success(ctx: PumpContext, pa: _PendingAck, ack: dict) -> None:
 				)
 		else:
 			_clear_agent_notes_on_ack(rs.conversation, pa.drained_note_ids)
+			if pa.history_marks:
+				from jarvis.chat import history_recall
+
+				history_recall.store_marks(rs.conversation, pa.history_marks)
 		return
 	# 0 rows: distinguish a real epoch loss from a benign version drift (e.g. a
 	# concurrent cancel bumped version out-of-band).
@@ -5596,7 +5603,8 @@ def _load_dispatch(turn: dict) -> dict:
 	prompt + created session into ``dispatch_payload`` JSON for the pump to
 	``chat.send``. Keys the pump reads: ``session_key`` (required), ``message``
 	(the assembled, filtered prompt; "" when absent, never the seed text), ``thinking``,
-	``attachments``, ``ack_timeout_s`` (#773; absent on older payloads). Robust to a
+	``attachments``, ``ack_timeout_s`` (#773; absent on older payloads), ``history_marks``
+	(stored once the send is accepted; ``{}`` when absent or malformed). Robust to a
 	missing/partial payload."""
 	payload: dict = {}
 	raw = turn.get("dispatch_payload") if turn else None
@@ -5618,6 +5626,7 @@ def _load_dispatch(turn: dict) -> dict:
 		"drained_note_ids": payload.get("drained_note_ids") or [],
 		"redispatch": int(payload.get("redispatch") or 0),
 		"ack_timeout_s": payload.get("ack_timeout_s"),
+		"history_marks": marks if isinstance(marks := payload.get("history_marks"), dict) else {},
 	}
 
 
@@ -5853,7 +5862,8 @@ def _hold_seen_since(held: bool):
 
 
 _AGE_OUT_REASON = "Waited too long in the queue and was cancelled. Please try again."
-_HOLD_AGE_OUT_REASON = "Jarvis was being updated, so this message was not sent. Please send it again."
+# No product name: a site may rename its assistant.
+_HOLD_AGE_OUT_REASON = "Your assistant was being updated, so this message was not sent. Please send it again."
 _STALLED_ERROR = "The response was interrupted and could not be recovered."
 
 

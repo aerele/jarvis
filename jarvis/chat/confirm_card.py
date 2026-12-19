@@ -146,16 +146,17 @@ _CONSEQUENCE = {
 _DRAFT_ROW_TYPES = ("Date", "Datetime", "Link", "Dynamic Link", "Currency")
 
 
-def build_card(tool: str, args, preview, draft: bool = False) -> dict | None:
+def build_card(tool: str, args, preview, draft: bool = False, resolved: dict | None = None) -> dict | None:
 	"""Structured, render-ready confirmation summary, or None to fall back to the
 	SPA's summary + raw-preview rendering. Best-effort: never raises (a card is
 	UX, not correctness), so a failure just yields None. ``draft``: a create card
 	also shows the columns the DocType lists on its child tables, with the trial's
-	computed values (``draft_card``)."""
+	computed values (``draft_card``). ``resolved``: a send_whatsapp park's own
+	``resolve_send`` result, so the card does not look the send up a second time."""
 	if not isinstance(args, dict):
 		return None
 	try:
-		card = _card_of(tool, args, preview, draft)
+		card = _card_of(tool, args, preview, draft, resolved)
 		if isinstance(card, dict):
 			if _is_sensitive(preview):
 				# Names, titles and targets too, not only the values: a record name
@@ -217,7 +218,9 @@ def _add_warning(card: dict, preview) -> None:
 		card["warning"] = {"jobs": jobs, "rolled_back": rolled_back}
 
 
-def _card_of(tool: str, args: dict, preview, draft: bool = False) -> dict | None:
+def _card_of(
+	tool: str, args: dict, preview, draft: bool = False, resolved: dict | None = None
+) -> dict | None:
 	would = preview.get("would") if isinstance(preview, dict) else None
 	if tool in ("create_doc", "run_method"):
 		plain = _core_shape_card(tool, args)
@@ -263,6 +266,8 @@ def _card_of(tool: str, args: dict, preview, draft: bool = False) -> dict | None
 			# None.)
 			return _bulk_email_card(bulk_items) if bulk_key == "messages" else None
 		return _email_card(args)
+	if tool == "send_whatsapp":
+		return _whatsapp_card(args, resolved)
 	if tool == "create_custom_skill":
 		return _skill_card(args)
 	if tool == "update_wiki":
@@ -1537,6 +1542,62 @@ def _bulk_email_card(messages: list) -> dict | None:
 			fmt(_recips(m.get("recipients") or "")) for m in messages if isinstance(m, dict)
 		]
 	return card
+
+
+def _whatsapp_card(call: dict, resolved: dict | None = None) -> dict:
+	"""Confirmation card for a WhatsApp template send.
+
+	Resolves the template body with its values substituted so the user sees the real
+	message and PDF attachment before confirming, plus opt-in status. If that fails here,
+	the card falls back to the call's own arguments, logs why, and shows the opt-in warning:
+	it never claims an opt-in it could not check. Confirm resolves the send again anyway.
+
+	``resolved`` is the park's own resolve_send result for this call (prepare_park_args).
+	Without it the card resolves the send itself. The override shown is always the call's:
+	the park sets it.
+	"""
+	from jarvis.tools.send_whatsapp import _as_bool, resolve_send
+
+	try:
+		resolved = resolved or resolve_send(
+			call.get("doctype") or "",
+			call.get("name") or "",
+			template=call.get("template"),
+			language=call.get("language"),
+			to=call.get("to"),
+			opt_in_confirmed=call.get("opt_in_confirmed", False),
+		)
+	except Exception:
+		frappe.log_error(title="jarvis whatsapp card: could not resolve the send")
+		frappe.clear_messages()  # the card is best-effort: its failure is not the user's message
+		params = call.get("params") if isinstance(call.get("params"), list) else []
+		fallback_body = ", ".join(str(p) for p in params)
+		return {
+			"kind": "whatsapp",
+			"doctype": fmt(call.get("doctype") or ""),
+			"name": fmt(call.get("name") or ""),
+			"to": fmt(call.get("to") or ""),
+			"contact": "",
+			"opt_in": False,
+			"opt_in_confirmed": _as_bool(call.get("opt_in_confirmed")),
+			"template": fmt(call.get("template") or ""),
+			"language": fmt(call.get("language") or ""),
+			"attachment": "",
+			"body": fmt(fallback_body, limit=_MAX_BODY),
+		}
+	return {
+		"kind": "whatsapp",
+		"doctype": fmt(resolved["doctype"]),
+		"name": fmt(resolved["name"]),
+		"to": fmt(f"+{resolved['to']}"),
+		"contact": fmt(resolved["contact"]),
+		"opt_in": bool(resolved["opt_in"]),
+		"opt_in_confirmed": _as_bool(call.get("opt_in_confirmed")),
+		"template": fmt(resolved["template"]),
+		"language": fmt(resolved["language"]),
+		"attachment": fmt(f"{resolved['name']}.pdf") if resolved["has_pdf"] else "",
+		"body": fmt(resolved["rendered_body"], limit=_MAX_BODY),
+	}
 
 
 def _skill_card(args: dict) -> dict:

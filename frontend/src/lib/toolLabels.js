@@ -81,6 +81,8 @@ const OTHER_STEP_LABELS = {
 	run_import: "Importing records",
 	run_method: "Running the operation",
 	send_email: "Sending the email",
+	send_whatsapp: "Sending on WhatsApp",
+	get_conversation_history: "Looking back through this chat",
 	schedule_run: "Scheduling a run",
 	export_excel: "Preparing your spreadsheet",
 	export_document: "Preparing your document",

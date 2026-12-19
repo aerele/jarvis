@@ -56,10 +56,10 @@ DASHBOARD_RE = re.compile(r"agent:(agent-u-[0-9a-f]{10}):dashboard:\S+")
 SESSION_PREFIX = "agent:" + ID_PREFIX
 
 MAX_PER_OWNER = 5
-# The runtime takes at most 20 agents per workspace (fleet contract 1.57).
+# The runtime takes at most 20 agents per workspace (fleet contract 1.71, its own 1.57 before the renumber).
 MAX_PER_SITE = 20
 MAX_TOOLS = 64
-# Browser option (fleet contract 1.58): at most 3 enabled agents with a browser per
+# Browser option (fleet contract 1.71, its own 1.58 before the renumber): at most 3 enabled agents with a browser per
 # site, and 1 to 30 listed sites each.
 MAX_BROWSER_PER_SITE = 3
 MAX_BROWSER_SITES = 30

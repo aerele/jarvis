@@ -460,6 +460,10 @@
     "code": "rate-limit"
   },
   {
+    "error": "Your assistant was restarted while answering, so this answer did not finish. Please send your message again.",
+    "code": "restarted"
+  },
+  {
     "error": "Jarvis was restarted while answering, so this answer did not finish. Please send your message again.",
     "code": "restarted"
   }

@@ -51,7 +51,7 @@ NO_AGENT_UPDATE_MESSAGE = "LLM triggers need the latest agent update on this sit
 # ``detail`` (managers only) and the summary holds ``_LLM_FAILED_SUMMARY``.
 _SAFE_SUMMARIES = frozenset({NO_AGENT_UPDATE_MESSAGE, lookups.TIMEOUT_MESSAGE})
 # The fixed summary of an evaluation that waited out a whole maintenance hold window.
-HOLD_SKIPPED_MESSAGE = "Skipped: Jarvis was being updated for too long. The event was not evaluated."
+HOLD_SKIPPED_MESSAGE = "Skipped: the assistant was being updated for too long. The event was not evaluated."
 
 # Evaluations that fired while an image update held this workspace wait here (a Redis
 # list of JSON job kwargs) and ``release_held`` re-queues them once the hold lifts. A job

@@ -706,6 +706,69 @@ class TestPanel8ForceDone(_PipelineCase):
 		self.assertEqual(fin_rec.count, 0, "no finalize re-enqueue for a done turn")
 
 
+class TestFinalizeDoneWriteConflict(_PipelineCase):
+	"""Production: ``QueryDeadlockError`` raised out of ``run_finalize`` from the final
+	``finalize_done`` CAS, which sat outside every try although the function promises
+	never to raise. A lost race is replayed on a fresh snapshot; one that keeps losing
+	leaves the turn ``finalizing`` for the watchdog and answers ``done: False``."""
+
+	def _settled_turn(self, rid):
+		conv = self._mk_conv()
+		seed = self._mk_msg(conv)
+		amsg = self._mk_msg(conv, role="assistant", content="ans", streaming=0)
+		self._mk_turn(conv, rid, seed, "finalizing", version=5, assistant_message=amsg)
+		ts.insert_required_effects(rid, ("telemetry_flush",))
+		frappe.db.commit()
+
+	def _finalize_done_losing(self, times):
+		real = ts.finalize_done
+		calls = {"n": 0}
+
+		def finalize_done(run_id, version):
+			calls["n"] += 1
+			if times is None or calls["n"] <= times:
+				raise frappe.QueryDeadlockError("1213 Deadlock found when trying to get lock")
+			return real(run_id, version)
+
+		return patch.object(ts, "finalize_done", side_effect=finalize_done), calls
+
+	def test_a_lost_race_is_replayed_and_the_turn_reaches_done(self):
+		rid = "pmp_fd_once"
+		self._settled_turn(rid)
+		losing, calls = self._finalize_done_losing(1)
+		# Run it as the RQ job does: the job owns its transaction, so the unit starts on
+		# a fresh snapshot (fresh=True commits) and a lost race is replayed.
+		real_fresh = txn.fresh_snapshot
+		committed = []
+
+		def fresh_snapshot(**kwargs):
+			committed.append(real_fresh(**kwargs))
+			return committed[-1]
+
+		with (
+			losing,
+			patch.object(txn, "owns_transaction", return_value=True),
+			patch.object(txn, "fresh_snapshot", side_effect=fresh_snapshot),
+			patch("frappe.log_error") as log_err,
+		):
+			out = finalize.run_finalize(rid, self._target)
+		self.assertIn(True, committed, "the unit started on a fresh snapshot")
+		self.assertEqual(calls["n"], 2)
+		self.assertTrue(out["done"])
+		self.assertEqual(self._state(rid), "done")
+		log_err.assert_not_called()
+
+	def test_a_race_that_keeps_losing_answers_instead_of_raising(self):
+		rid = "pmp_fd_always"
+		self._settled_turn(rid)
+		losing, _calls = self._finalize_done_losing(None)
+		with losing, patch("frappe.log_error") as log_err:
+			out = finalize.run_finalize(rid, self._target)
+		self.assertEqual((out["ok"], out["done"], out["retry"]), (True, False, "write_conflict"))
+		self.assertEqual(self._state(rid), "finalizing", "left for the watchdog to requeue")
+		self.assertEqual(log_err.call_count, 1)
+
+
 # --------------------------------------------------------------------------- #
 # 5. PANEL 10 — draining coexistence
 # --------------------------------------------------------------------------- #
@@ -1782,6 +1845,69 @@ class TestTerminalBeforeAckPoll(_PipelineCase):
 		self.assertTrue(pump._resolve_ack_first(ctx, rs))
 		self.assertEqual(self._state(rid), "dispatching")
 		self.assertIn(rid, ctx.pending_acks)
+
+	def test_a_won_ack_stores_the_history_hint_marks(self):
+		from jarvis.chat import history_recall
+
+		rid = "pmp_ack_hint"
+		ctx, rs = self._dispatching(rid)
+		marks = {"hint": "tok", "compacted": "cmp-1"}
+		pa = pump._PendingAck(fut=None, deadline=0, rs=rs, drained_note_ids=None, history_marks=marks)
+		with patch.object(history_recall, "store_marks") as store:
+			pump._on_ack_success(ctx, pa, {"payload": {"runId": rid}})
+		store.assert_called_once_with(rs.conversation, marks)
+
+	def test_marks_in_the_dispatch_payload_reach_the_store_on_an_accepted_send(self):
+		# End to end from the prepare handoff: dispatch_payload JSON -> _load_dispatch ->
+		# _PendingAck -> _on_ack_success. A key _load_dispatch drops never reaches the store.
+		from jarvis.chat import history_recall
+
+		conv = self._mk_conv()
+		rid = "pmp_ack_hint_e2e"
+		seed = self._mk_msg(conv)
+		amsg = self._mk_msg(conv, role="assistant", content="", streaming=1)
+		marks = {"hint": "tok", "compacted": "cmp-1"}
+		self._mk_turn(
+			conv,
+			rid,
+			seed,
+			"ready",
+			version=2,
+			reserved=1,
+			assistant_message=amsg,
+			ready_at=frappe.utils.now(),
+			dispatch_payload=json.dumps(
+				{"session_key": f"sess-{rid}", "message": "hi", "history_marks": marks}
+			),
+		)
+		double = self._double()
+		ctx = self._make_ctx(self._deps(double=double))
+		with patch.object(history_recall, "store_marks") as store:
+			pump._dispatch_ready(ctx)
+			self._pump_until(ctx, lambda: store.called or self._state(rid) not in ("ready", "dispatching"))
+		store.assert_called_once_with(conv, marks)
+
+	def test_load_dispatch_keeps_only_dict_marks(self):
+		row = {"dispatch_payload": json.dumps({"session_key": "s", "history_marks": {"hint": "t"}})}
+		self.assertEqual(pump._load_dispatch(row)["history_marks"], {"hint": "t"})
+		for bad in (None, "x", ["hint"]):
+			row = {"dispatch_payload": json.dumps({"session_key": "s", "history_marks": bad})}
+			self.assertEqual(pump._load_dispatch(row)["history_marks"], {})
+		self.assertEqual(pump._load_dispatch({})["history_marks"], {})
+
+	def test_a_lost_ack_cas_stores_no_marks(self):
+		from jarvis.chat import history_recall
+
+		rid = "pmp_ack_hint_lost"
+		ctx, rs = self._dispatching(rid)
+		pa = pump._PendingAck(fut=None, deadline=0, rs=rs, drained_note_ids=None, history_marks={"hint": "t"})
+		with (
+			patch.object(pump.ts, "mark_streaming", return_value=False),
+			patch.object(pump, "_epoch_lost", return_value=False),
+			patch.object(history_recall, "store_marks") as store,
+		):
+			pump._on_ack_success(ctx, pa, {"payload": {"runId": rid}})
+		store.assert_not_called()
 
 
 class TestRedispatchKeyAcrossAHandOff(_PipelineCase):

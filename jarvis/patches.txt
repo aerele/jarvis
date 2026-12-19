@@ -99,4 +99,6 @@ jarvis.patches.v2_37_agent_own_skills
 jarvis.patches.v2_39_goal_pool_record
 jarvis.patches.v2_38_agent_goal_tools
 jarvis.patches.v2_34_retire_chat_questions
+jarvis.patches.v2_36_remove_unserializable_pcal_rq_jobs
+jarvis.patches.v2_37_retire_payment_calendar_v1
 jarvis.patches.v2_40_agent_colors_option_c

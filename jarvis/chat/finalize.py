@@ -170,8 +170,29 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 	# turn is already terminal; no finalize_done, no un-settling.
 	done = False
 	if state == "finalizing" and ts.all_required_effects_done(run_id):
-		v = int(frappe.db.get_value(TURN, run_id, "version") or 0)
-		if ts.finalize_done(run_id, v):
+		# The version read and the CAS are one unit: another finalizer or the watchdog
+		# can move the turn row after our snapshot opened, and the CAS then fails with a
+		# write conflict (production: QueryDeadlockError out of this job). Nothing is
+		# uncommitted here, so a replay from a fresh snapshot is safe. If it still
+		# loses, the turn stays 'finalizing' and the watchdog requeues finalize, as for
+		# any lost CAS: answer instead of raising, as the docstring promises.
+		def flip_done() -> bool:
+			v = int(frappe.db.get_value(TURN, run_id, "version") or 0)
+			return ts.finalize_done(run_id, v)
+
+		try:
+			won = txn.replay_on_conflict(flip_done, label=f"finalize.done {run_id}", fresh=True)
+		except Exception as e:
+			txn.report_lost_race(e, title="finalize.done lost a write race")
+			return {
+				"ok": True,
+				"ran": ran,
+				"done": False,
+				"published": published,
+				"state": state,
+				"retry": "write_conflict",
+			}
+		if won:
 			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before publish
 			done = True
 			if not published and ts.claim_enrichment_publish(run_id):
@@ -568,6 +589,7 @@ def _effect_usage(ctx: _Ctx) -> None:
 	# Reply length for the claude-cli output estimate: read once, BEFORE the fresh snapshot (a
 	# read after it would open a new snapshot right before the guard CAS on the same Turn row),
 	# outside the replayed unit, and only for a row that can use it. None on any lookup failure.
+	_repair_notice_reply(ctx, identity)
 	row = _usage.with_run_identity(row, identity)
 	reply_chars = _usage.reply_char_count(ctx.run_id) if _usage.is_claude_cli_row(row) else None
 	# The poll held the job's transaction open for up to ~4.5 s; drop that snapshot so
@@ -602,6 +624,29 @@ def _effect_usage(ctx: _Ctx) -> None:
 	from jarvis import subscription_health
 
 	subscription_health.note_session_row(row)
+
+
+def _repair_notice_reply(ctx: _Ctx, identity: dict | None) -> None:
+	"""A reply stored as a runtime notice ("Model switched from ... to ...") is replaced by the real
+	answer from the run's transcript entry, or emptied when that answer is not there (yet): the
+	notice is never the assistant's reply. Reads and writes one message; never raises."""
+	try:
+		am = ctx.turn.get("assistant_message")
+		if not am:
+			return
+		from jarvis.chat.runtime_notices import is_runtime_notice
+
+		current = frappe.db.get_value(MSG, am, "content")
+		if not is_runtime_notice(current):
+			return
+		answer = ((identity or {}).get("answerText") or "").strip()
+		from jarvis.chat import egress_rules
+
+		frappe.db.set_value(
+			MSG, am, "content", egress_rules.redact(answer) if answer else "", update_modified=False
+		)
+	except Exception:
+		frappe.logger("jarvis.chat").warning("notice reply repair failed", exc_info=True)
 
 
 def _stamp_reply_model(ctx: _Ctx, row: dict | None) -> None:

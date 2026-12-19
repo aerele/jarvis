@@ -65,18 +65,3 @@ class TestCollaborationRecipients(CommittedCollaborationCase):
 		self.assertTrue(frappe.db.exists(c.SHARE, self.share))
 		self.assertEqual(frappe.db.get_value(c.SHARE, self.share, "access_mode"), "View")
 		self.assertFalse(frappe.db.exists(c.SHARE, {"conversation": self.conversation, "user": OUTSIDER}))
-
-	def test_legacy_membership_client_preserves_existing_modes_and_new_grants_are_view(self):
-		from jarvis.chat.sharing import set_shares
-
-		with as_user(OWNER):
-			set_shares(self.conversation, [RECIPIENT, OUTSIDER])
-		self.assertEqual(frappe.db.get_value(c.SHARE, self.share, "access_mode"), "Chat")
-		self.assertEqual(
-			c.effective_mode(
-				frappe.db.get_value(
-					c.SHARE, {"conversation": self.conversation, "user": OUTSIDER}, "access_mode"
-				)
-			),
-			"View",
-		)

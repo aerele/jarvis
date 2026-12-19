@@ -337,6 +337,38 @@ function tableNote(t) {
 			</details>
 		</template>
 
+		<!-- whatsapp: approved template, the message filled from the document, PDF notice,
+		     and the opt-in check. Same fields as the desktop card. -->
+		<template v-else-if="card.kind === 'whatsapp'">
+			<div class="jv-pc-kv">
+				<span>To</span>
+				<b
+					>{{ card.to }}<template v-if="card.contact"> ({{ card.contact }})</template></b
+				>
+			</div>
+			<div v-if="card.doctype || card.name" class="jv-pc-kv">
+				<span>About</span><b>{{ [card.doctype, card.name].filter(Boolean).join(" ") }}</b>
+			</div>
+			<div v-if="card.template" class="jv-pc-kv">
+				<span>Template</span>
+				<b
+					>{{ card.template
+					}}<template v-if="card.language"> ({{ card.language }})</template></b
+				>
+			</div>
+			<div v-if="card.attachment" class="jv-pc-kv">
+				<span>Attachment</span><b>{{ card.attachment }}</b>
+			</div>
+			<div v-if="card.opt_in === false" class="jv-pc-warn">
+				No contact with this number has opted in to WhatsApp. Confirm sends it anyway and
+				records the override.
+			</div>
+			<details v-if="card.body" class="jv-pc-expand" open>
+				<summary>Message</summary>
+				<pre class="jv-pc-body">{{ card.body }}</pre>
+			</details>
+		</template>
+
 		<!-- bulk email: a mail-merge. Every message has its OWN recipient, subject and
 		     body, so each gets its own expander - a count cannot stand in for 20
 		     distinct irreversible emails. -->

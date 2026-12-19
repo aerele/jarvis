@@ -4,6 +4,17 @@ A restored copy of a site can keep using the real site's Jarvis agent. The agent
 tool calls then reach the real site, which has no row for the session. Each such
 session key is recorded once per 24 h, counted, and reported to admin as a count
 and a time, never the key. Event-driven only; recording never raises.
+
+Two signals, and only the strong one alerts anyone:
+- unknown key (``record``): weak. A deleted chat or a re-pair also causes it, so it is
+  counted and reported, with no admin email and no System Manager notice.
+- instance mismatch (``record_instance_mismatch``): strong. A chat this site knows was
+  sent by a plugin pinned to another instance id: the site was restored, moved to a new
+  server, or copied. Reported with ``instance_mismatch``, so admin emails ops, and System
+  Managers are told once a day.
+
+A copy that starts its own chats shows up here only as unknown keys (the agent calls back
+the real site), so it is counted but no longer emailed.
 """
 
 import hashlib
@@ -20,13 +31,16 @@ from jarvis.exceptions import (
 
 _ONE_DAY = 24 * 3600
 _KEY_PREFIX = "jarvis:foreign_session:"
-_NOTICE_KEY = "jarvis:foreign_session:notice"
+# Own key for the identity-change notice: a latch left by the old weak-signal notice
+# (before the mismatch-only change) must not hide a real one during rollout.
+_NOTICE_KEY = "jarvis:foreign_session:notice:identity"
 _INSTANCE_CHANGED = "instance_changed"
 
-NOTICE_SUBJECT = "Another site is using this site's Jarvis connection"
+NOTICE_SUBJECT = "This site's Jarvis identity changed"
 NOTICE_MESSAGE = (
-	"Jarvis received requests for chats this site never started. This usually means a copy or "
-	"backup restore of this site is still running Jarvis. Turn off Jarvis on that copy, or contact support."
+	"Jarvis saw this site's identity change. This happens after a backup restore or a move to a "
+	"new server. If you did that, press Re-verify in Jarvis. If not, a copy of this site may be "
+	"running Jarvis: turn Jarvis off there, or contact support."
 )
 
 
@@ -97,7 +111,9 @@ def record_instance_mismatch(session_key: str) -> bool:
 	Also marks the site "instance changed" (every time, not once a day) so chat readiness
 	says so until a Re-verify passes."""
 	mark_instance_changed()
-	return _record(_KEY_PREFIX + "mismatch:" + _digest(session_key), session_key, skip_known=False)
+	return _record(
+		_KEY_PREFIX + "mismatch:" + _digest(session_key), session_key, skip_known=False, mismatch=True
+	)
 
 
 def instance_changed() -> bool:
@@ -153,7 +169,7 @@ def _digest(session_key: str) -> str:
 	return hashlib.sha256(str(session_key).encode()).hexdigest()[:12]
 
 
-def _record(key: str, session_key: str, *, skip_known: bool) -> bool:
+def _record(key: str, session_key: str, *, skip_known: bool, mismatch: bool = False) -> bool:
 	try:
 		if (skip_known and is_known_key(session_key)) or not _claim(key):
 			return False
@@ -167,7 +183,11 @@ def _record(key: str, session_key: str, *, skip_known: bool) -> bool:
 		frappe.enqueue(
 			"jarvis.chat.foreign_session.report",
 			queue="short",
-			job_id="jarvis-foreign-session-report",
+			# Own job id per signal, so a pending weak report never swallows a mismatch.
+			job_id="jarvis-foreign-session-report" + ("-mismatch" if mismatch else ""),
+			instance_mismatch=mismatch,
+			# A mismatch report that admin never takes must not stay throttled for 24 h.
+			claim_key=key if mismatch else None,
 			deduplicate=True,
 			enqueue_after_commit=True,
 		)
@@ -181,17 +201,26 @@ def _record(key: str, session_key: str, *, skip_known: bool) -> bool:
 		return False
 
 
-def report() -> None:
-	"""Send the count and last time to admin, and notify System Managers once a day."""
+def report(instance_mismatch: bool = False, claim_key: str | None = None) -> None:
+	"""Send the count and last time to admin. Only an instance mismatch asks admin to email
+	ops and notifies System Managers (once a day): an unknown key alone is too weak to alarm.
+	When admin does not take a mismatch report, ``claim_key`` (that session's 24 h throttle)
+	is released, so the next vouch on it reports again instead of losing the alert."""
 	from jarvis import admin_client
 
 	count = int(frappe.db.get_single_value("Jarvis Settings", "foreign_sessions_seen") or 0)
 	last_seen_at = str(frappe.db.get_single_value("Jarvis Settings", "foreign_session_last_at") or "")
 	try:
-		admin_client.report_foreign_session(count, last_seen_at)
+		admin_client.report_foreign_session(count, last_seen_at, instance_mismatch=instance_mismatch)
 	except (AdminUnreachableError, AdminAuthError, AdminRateLimitedError, AdminValidationError):
 		frappe.logger("jarvis.foreign_session").warning("admin did not accept the foreign session report")
-	_notify_system_managers_once_a_day()
+		if claim_key:
+			try:
+				frappe.cache().delete_value(claim_key)
+			except Exception:
+				pass
+	if instance_mismatch:
+		_notify_system_managers_once_a_day()
 
 
 def _notify_system_managers_once_a_day() -> None:

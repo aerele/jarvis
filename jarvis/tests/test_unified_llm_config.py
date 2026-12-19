@@ -3268,16 +3268,38 @@ class TestFT5ChatWorkerPoolAwareness(_RT3SettingsTestCase):
 		)
 		self.assertIsNone(provider)
 
-	def test_session_model_for_subscription_pool_with_no_pin_names_the_pool(self):
-		"""The Bifrost path is untouched: it still gets the virtual-model placeholder,
-		which its catch-all routing rule expands into the failover chain."""
-		from jarvis.chat.worker import POOL_VIRTUAL_MODEL, _session_model_for
+	def test_session_model_for_subscription_pool_with_no_pin_resets_to_the_agent_default(self):
+		"""A pool that keeps the Bifrost + cliproxy sidecars RESETS the session too.
+
+		It used to name the bare placeholder "jarvis-pool". On the 2026.11 agent runtime a bare id is
+		attached to the first provider that could host it, and a pool that also holds API-key
+		models renders those as their own providers ("anthropic-0", ...), so the placeholder
+		became "anthropic-0/jarvis-pool" and the first message of every new chat failed with
+		"Unknown model" while a model picked by hand worked. Resetting leaves the container's
+		own default, which the fleet renders as the qualified pool route with the other legs
+		as its fallbacks, so nothing names a model the container could misread.
+		"""
+		from jarvis.chat.turn_handler import _session_model_patch
+		from jarvis.chat.worker import _session_model_for
 
 		self._pool_with_subscription()
+		settings = frappe.get_single("Jarvis Settings")
+		self.assertEqual(int(settings.proxy_active or 0), 1)  # the sidecar shape, not agent-direct
 		conv = self._make_conv(model_override="")
 		model, provider = _session_model_for(conv)
-		self.assertEqual(model, POOL_VIRTUAL_MODEL)
+		self.assertIsNone(model)
 		self.assertIsNone(provider)
+		self.assertEqual(_session_model_patch(conv), (True, None))  # sessions.patch {"model": null}
+
+	def test_a_sidecar_pool_still_pins_the_model_a_customer_picked(self):
+		"""Only the Auto case changed: a model picked by hand is still sent, so failover is
+		still dropped for it on purpose. Break: resetting every turn of a sidecar pool."""
+		from jarvis.chat.worker import _session_model_for
+
+		self._pool_with_subscription()
+		conv = self._make_conv(model_override="gpt-5.5")
+		model, _provider = _session_model_for(conv)
+		self.assertEqual(model, "gpt-5.5")
 
 	def _pool_claude_and_chatgpt(self, claude_first):
 		"""A Claude-plan leg (native claude-cli) beside a ChatGPT leg (Bifrost)."""
@@ -3337,10 +3359,10 @@ class TestFT5ChatWorkerPoolAwareness(_RT3SettingsTestCase):
 		pinned to "jarvis-pool".
 
 		Fleet renders the Claude leg as the claude-cli runtime and the ChatGPT leg as
-		the proxy route, and the agent owns the failover between them. The proxy-only
-		rule above would pin "jarvis-pool" (proxy_active is set for the ChatGPT
-		sibling): with ChatGPT primary that happens to equal the rendered default, but
-		with Claude primary the agent stores it as a USER override, every turn goes to
+		the proxy route, and the agent owns the failover between them. A rule that
+		pinned "jarvis-pool" whenever proxy_active is set (it is, for the ChatGPT
+		sibling) did exactly that: with ChatGPT primary it happened to equal the rendered
+		default, but with Claude primary the agent stored it as a USER override, every turn went to
 		ChatGPT, and the fallback chain collapses to []. Seen live on 2026-09-19:
 		"configured fallbacks disabled by user model override".
 		"""

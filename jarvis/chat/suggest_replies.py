@@ -160,6 +160,19 @@ def skip_reason(conversation: str, message: str, owner: str | None) -> str | Non
 	stores, since the user may have moved on while the model answered."""
 	if not enabled():
 		return "disabled"
+	# New code ahead of the schema: the model call would be paid for a write that fails
+	# with 1054 "Unknown column". ``migrate_pending`` (jarvis.schema_state) covers the
+	# whole site and reports it once; the column check below stays as a fallback for the
+	# one column this job writes, in case the site was never stamped.
+	from jarvis.schema_state import migrate_pending
+
+	if migrate_pending():
+		return "migrate_pending"
+	if not frappe.db.has_column(MSG, "suggested_replies"):
+		frappe.logger("jarvis.suggest_replies").warning(
+			"suggested replies skipped: the suggested_replies column is missing, run bench migrate"
+		)
+		return "migrate_pending"
 	if not user_enabled(owner):
 		return "user_off"
 	from jarvis.chat.collaboration import is_collaborative
