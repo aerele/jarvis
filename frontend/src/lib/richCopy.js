@@ -157,7 +157,16 @@ export function prepareRich(html, doc = globalThis.document) {
 	// A code block's copy button (markdown ``copyCode``) is chat chrome, not part of
 	// the reply: drop it and unwrap its block so only the <pre> is pasted.
 	for (const b of box.querySelectorAll(".jv-code-copy")) b.remove();
-	for (const w of box.querySelectorAll(".jv-md-codeblock")) w.replaceWith(...w.childNodes);
+	// Likewise the block's header, fades, collapse button and diff number columns; the
+	// line and highlight spans (and the body wrapper) are unwrapped to the plain text.
+	for (const b of box.querySelectorAll(
+		".jv-code-head, .jv-code-morebar, .jv-code-fadex, .jv-code-fadey, .jv-code-caret, .jv-dn"
+	))
+		b.remove();
+	for (const w of box.querySelectorAll(
+		'.jv-md-codeblock, .jv-code-body, .jv-l, .jv-tp, .jv-ds, [class^="jv-tk-"]'
+	))
+		w.replaceWith(...w.childNodes);
 	const text = plainText(box);
 	// A diagram copies as its source, line breaks kept.
 	for (const m of box.querySelectorAll(".jv-mermaid")) {

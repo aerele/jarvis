@@ -1,3 +1,5 @@
+import { codeBlockHtml, parseFence } from "./lib/codeBlockHtml.js";
+
 // Compact GFM renderer - enough for agent replies: paragraphs, bold/italic,
 // strikethrough, inline code, links, nested bullet/number lists, blockquotes,
 // thematic breaks (---/***/___), and pipe tables (rendered into the imported
@@ -25,6 +27,10 @@ const CODE_PATH_RE = /\w\.\w|[a-z]_[a-z]|^[/~$@#]|\/\/|^-/;
 const CODE_SPACED_OP_RE = /\s[-+*/%!|&^~?:,]+\s|\s[-+*/%!|&^~?:]+\S|\S[+*/%!|&^~?]+\s/;
 // Set by renderMarkdown for the duration of one render; off for wiki, notes, etc.
 let nameMode = false;
+// Also per render: on when the view handles code-block clicks (opts.copyCode, chat).
+// Only then do file names in backticks and GitHub links become chips, since the chip
+// styles live with that view.
+let richMode = false;
 // ERPNext names that carry the company abbreviation: "Cash - ATD", "Demo Bank Account - ATD",
 // "Stores (Main) - ATD". The " - " is part of the name. The suffix must be UPPERCASE or digits
 // and the name at least 3 characters, so lower-case arithmetic such as `a - b` stays code.
@@ -39,6 +45,61 @@ function isNameText(text) {
 		return false;
 	}
 	return true;
+}
+
+// `overdue.py:12`, `src/lib/x.js`: a file name with a known extension and an optional
+// :line. A whitelist of extensions keeps `response.cfg_value` style code as plain code.
+const FILE_EXTS =
+	"py|js|jsx|ts|tsx|mjs|cjs|vue|json|md|mdx|yml|yaml|toml|css|scss|html|htm|sh|bash|sql|txt|cfg|ini|conf|csv|xml|rb|go|rs|java|kt|cpp|hpp|php|ipynb|tf|proto|graphql|lock";
+const FILE_CHIP_RE = new RegExp(
+	`^((?:\\.{1,2}/)?(?:[\\w.@~+-]+/)*)([\\w@+-][\\w.@+-]*\\.(?:${FILE_EXTS}))(?::(\\d+))?$`,
+	"i"
+);
+function fileChip(dir, name, line, href) {
+	const title = esc(dir + name + (line ? `:${line}` : ""));
+	const lineHtml = line ? `<span class="jv-fchip-line">:${esc(line)}</span>` : "";
+	const body = `${esc(name)}${lineHtml}`;
+	if (href) {
+		return `<a href="${href}" target="_blank" rel="noopener" class="jv-md-link jv-fchip" title="${title}">${body}</a>`;
+	}
+	return `<code class="jv-md-code jv-fchip" title="${title}">${body}</code>`;
+}
+const GH_ITEM_RE = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)(?:[/?#]\S*)?$/;
+const GH_BLOB_RE =
+	/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/blob\/([^/\s]+)\/([^\s#?]+?)(?:[?][^#\s]*)?(?:#L(\d+)(?:-L\d+)?)?$/;
+// A markdown link whose target is a GitHub pull / issue / file URL: a chip, keeping the href.
+function githubChipLink(target) {
+	const item = GH_ITEM_RE.exec(target);
+	if (item) {
+		const [, owner, repo, , num] = item;
+		return `<a href="${target}" target="_blank" rel="noopener" class="jv-md-link jv-ghchip" title="${owner}/${repo} #${num}">${owner}/${repo} #${num}</a>`;
+	}
+	const blob = GH_BLOB_RE.exec(target);
+	if (blob) {
+		const path = blob[4];
+		const name = path.slice(path.lastIndexOf("/") + 1);
+		const dir = path.slice(0, path.length - name.length);
+		return fileChip(dir, name, blob[5] || "", target);
+	}
+	return "";
+}
+// A bare GitHub URL in running text becomes [url](url), so the link pass chips it.
+function linkBareGithub(t) {
+	return t.replace(/https:\/\/github\.com\/[^\s<>()\[\]"'\u0000]+/g, (m, off, str) => {
+		const prev = off ? str[off - 1] : "";
+		if (prev && !/[\s(]/.test(prev)) return m;
+		if (prev === "(" && str[off - 2] === "]") return m;
+		const before = str.slice(0, off);
+		if (before.lastIndexOf("[") > before.lastIndexOf("]")) return m;
+		let url = m;
+		let trail = "";
+		while (/[.,;:!?]/.test(url[url.length - 1])) {
+			trail = url[url.length - 1] + trail;
+			url = url.slice(0, -1);
+		}
+		if (!GH_ITEM_RE.test(url) && !GH_BLOB_RE.test(url)) return m;
+		return `[${url}](${url})${trail}`;
+	});
 }
 
 function appPathHref(path) {
@@ -88,6 +149,7 @@ function inline(s) {
 			appLinks.push(path);
 			return pre + `\u0000A${appLinks.length - 1}\u0000` + trail;
 		});
+	if (richMode) t = linkBareGithub(t);
 	t = esc(t);
 	// esc() escaped ALL html (XSS-safe for LLM output). Re-permit ONLY a bare,
 	// attribute-less <br> (also <br/> and <br />): it's the standard way to line-break
@@ -103,6 +165,10 @@ function inline(s) {
 		(_match, label, target, appIndex) => {
 			const href =
 				appIndex === undefined ? target : esc(appPathHref(appLinks[Number(appIndex)]));
+			if (richMode && appIndex === undefined) {
+				const chip = githubChipLink(target);
+				if (chip) return chip;
+			}
 			return `<a href="${href}" target="_blank" rel="noopener" class="jv-md-link">${label}</a>`;
 		}
 	);
@@ -149,6 +215,10 @@ function inline(s) {
 			// otherwise it stays plain text.
 			if (!inAnchor && isNameText(trimmed)) {
 				return `<span class="jv-md-name">${esc(trimmed)}</span>`;
+			}
+			if (richMode) {
+				const file = FILE_CHIP_RE.exec(trimmed);
+				if (file) return fileChip(file[1], file[2], file[3] || "", "");
 			}
 			return `<code class="jv-md-code">${esc(raw)}</code>`;
 		}
@@ -311,26 +381,20 @@ const DETAILS_CLOSE = /^<\/details\s*>$/i;
 const SUMMARY_LINE = /^<summary\s*>(.*?)<\/summary\s*>(.*)$/i;
 const DETAILS_SUMMARY_LINE = /^<details\s*>\s*(<summary\s*>.*)$/i;
 
-// A copy button for a code block (``opts.copyCode``). The block is
-// markdown-rendered HTML, not a Vue node, so the click is handled by whoever
-// shows it (chat: Message.vue), which copies the <code> text beside the button.
-const CODE_COPY_BUTTON =
-	'<button type="button" class="jv-code-copy" title="Copy" aria-label="Copy code">' +
-	'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
-	'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/>' +
-	'<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
-
 // ``opts.copyCode``: give every fenced code block (not a mermaid diagram) a copy
 // button. Off by default, so a view that does not handle its click shows none.
 // ``opts.recordNames`` (chat only): inline code that is a bare record or party
 // name loses its code chip (see isNameText); the chat view links the known ones.
 export function renderMarkdown(src, opts = {}) {
 	const prev = nameMode;
+	const prevRich = richMode;
 	nameMode = !!opts.recordNames;
+	richMode = !!opts.copyCode;
 	try {
 		return renderMarkdownBody(src, opts);
 	} finally {
 		nameMode = prev;
+		richMode = prevRich;
 	}
 }
 function renderMarkdownBody(src, opts) {
@@ -387,25 +451,23 @@ function renderMarkdownBody(src, opts) {
 			i++;
 			continue;
 		}
-		// fenced code block: ``` or ```lang - mermaid renders as a diagram,
-		// everything else as a styled code block.
-		const fence = line.match(/^\s*```\s*([\w-]*)\s*$/);
+		// fenced code block: ``` or ```lang or ```lang path - mermaid renders as a
+		// diagram, everything else as a styled code block.
+		const fence = parseFence(line);
 		if (fence) {
 			flushPara();
-			const lang = (fence[1] || "").toLowerCase();
+			const { lang, path } = fence;
 			const body = [];
 			i++;
 			while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) body.push(lines[i++]);
+			// No closing fence: the reply is still streaming, or was cut off.
+			const open = i >= lines.length;
 			i++; // consume closing fence
 			const code = body.join("\n");
 			if (lang === "mermaid") {
 				out.push(`<div class="jv-mermaid">${esc(code)}</div>`);
 			} else if (opts.copyCode) {
-				out.push(
-					`<div class="jv-md-codeblock">${CODE_COPY_BUTTON}<pre class="jv-md-pre"><code>${esc(
-						code
-					)}</code></pre></div>`
-				);
+				out.push(codeBlockHtml({ code, lang, path, open }));
 			} else {
 				out.push(`<pre class="jv-md-pre"><code>${esc(code)}</code></pre>`);
 			}
@@ -485,7 +547,7 @@ function renderMarkdownBody(src, opts) {
 				if (lines[i].trim() && ancestors.some((a) => indent >= a.contentIndent)) {
 					while (ancestors.length && indent < ancestors.at(-1).contentIndent)
 						ancestors.pop();
-					if (/^\s*```\s*([\w-]*)\s*$/.test(lines[i])) {
+					if (parseFence(lines[i])) {
 						const start = i++;
 						while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) i++;
 						if (i < lines.length) i++;
