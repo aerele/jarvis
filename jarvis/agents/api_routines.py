@@ -649,9 +649,31 @@ def _settings_of(raw) -> dict:
 		value = json.loads(raw) if isinstance(raw, str) else raw
 	except (ValueError, RecursionError):  # finding 3: nested too deep is not JSON we take
 		frappe.throw(_("The start settings must be JSON."))
+	if isinstance(raw, str) and _nested_deeper_than(value, MAX_SETTINGS_DEPTH):
+		# Not left to the parser's recursion limit, which differs between Python builds. A value
+		# that arrives already parsed is judged by the field that holds it (a condition, say).
+		frappe.throw(_("The start settings must be JSON."))
 	if not isinstance(value, dict):
 		frappe.throw(_("The start settings must be a JSON object."))
 	return value
+
+
+# Real start settings are a few levels deep (a condition is {field: {operator: [values]}}).
+MAX_SETTINGS_DEPTH = 10
+
+
+def _nested_deeper_than(value, limit: int) -> bool:
+	"""Whether ``value`` nests dicts or lists more than ``limit`` levels deep. Walks with a
+	stack, so a very deep value cannot overflow the call stack."""
+	stack = [(value, 1)]
+	while stack:
+		item, depth = stack.pop()
+		if isinstance(item, dict | list):
+			if depth > limit:
+				return True
+			children = item.values() if isinstance(item, dict) else item
+			stack.extend((child, depth + 1) for child in children)
+	return False
 
 
 def _start_values(kind: str, settings: dict, user: str) -> dict:

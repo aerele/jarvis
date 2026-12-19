@@ -7,6 +7,7 @@ Each test names the break it catches. Nothing is committed."""
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -24,6 +25,7 @@ from jarvis.tests import test_agents_templates_store as base
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_builder_templates import NOTIFY_STEP, TemplateSaveCase
 from jarvis.tests.test_agents_stacks import VALUES as STACK_VALUES
+from jarvis.tests.test_agents_stacks_aerele import write_stack
 
 TEMPLATE = sharing.TEMPLATE
 ROUTINE = "Jarvis Routine"
@@ -385,16 +387,33 @@ class TestStripSlots(CarryCase):
 			self.assertNotEqual(key, strip.SLOT_SELF)
 
 
-AERELE_FOLDER = "/home/kavin/jarvis/work/agent-content/jarvis-agent-stacks"
+def aerele_folder(case) -> None:
+	"""Offer one Aerele stack, ``aerele.receivables`` with a ``remind_above`` setting, from a
+	folder made for the test (CI has no checkout of the stacks repo)."""
+	root = Path(tempfile.mkdtemp())
+	case.addCleanup(shutil.rmtree, root, ignore_errors=True)
+	write_stack(
+		root,
+		name="receivables",
+		settings=[
+			{
+				"key": "remind_above",
+				"type": "number",
+				"label": "Send reminders only for invoices above",
+				"default": 1000,
+			}
+		],
+	)
+	aerele._scan.cache_clear()
+	case.addCleanup(aerele._scan.cache_clear)
+	case._start(patch("jarvis.agents.content_bundle.stacks_dir", return_value=root / "stacks"))
 
 
 class TestAereleStackCarry(CarryCase):
 	def test_an_aerele_pin_travels_and_is_pinned_again_for_another_person(self):
 		# Catches: the main path (Aerele folder stack -> template -> installer) losing the pin, its
 		# skills or its settings.
-		aerele._scan.cache_clear()
-		self.addCleanup(aerele._scan.cache_clear)
-		self._start(patch.dict(frappe.conf, {"jarvis_agent_stacks_path": AERELE_FOLDER}))
+		aerele_folder(self)
 		self.assertIn("aerele.receivables", aerele.available())
 		self.pin(frappe._dict(name="aerele.receivables"))
 		row = self.saved_template()
@@ -416,9 +435,7 @@ class TestAereleStackCarry(CarryCase):
 	def test_an_aerele_pin_installs_at_the_newest_version_whatever_the_template_carries(self):
 		# Catches: a template saved at an old Aerele version pinning that old version (a major
 		# behind) and waiting for an Accept that Aerele stacks no longer have.
-		aerele._scan.cache_clear()
-		self.addCleanup(aerele._scan.cache_clear)
-		self._start(patch.dict(frappe.conf, {"jarvis_agent_stacks_path": AERELE_FOLDER}))
+		aerele_folder(self)
 		self.pin(frappe._dict(name="aerele.receivables"))
 		row = self.saved_template()
 		snapshot = json.loads(row.snapshot_json)
@@ -512,9 +529,7 @@ class TestPagePathInstall(CarryCase):
 		# (it once called only create_card), or leaking the owner's row names.
 		from jarvis.agents.creation import create
 
-		aerele._scan.cache_clear()
-		self.addCleanup(aerele._scan.cache_clear)
-		self._start(patch.dict(frappe.conf, {"jarvis_agent_stacks_path": AERELE_FOLDER}))
+		aerele_folder(self)
 		self.pin(frappe._dict(name="aerele.receivables"))
 		row = self.saved_template()
 		mine = self.make_agent(OTHER, agent_name="Other reader", enabled=1)

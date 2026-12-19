@@ -831,7 +831,19 @@ class TestSessionRepairLegacy(FrappeTestCase):
 
 	@staticmethod
 	def _names(fake_sess):
-		return [c[0] for c in fake_sess.method_calls if c[0] in _GATEWAY_STEPS]
+		"""The gateway steps up to and including the send. Whatever follows is the turn's usage
+		read (``usage._read_session_row`` asks ``describe_session`` for the token counters), not
+		the repair probe these tests are about."""
+		names = []
+		for call in fake_sess.method_calls:
+			if call[0] in _GATEWAY_STEPS:
+				names.append(call[0])
+				if call[0] == "chat_send":
+					break
+		return names
+
+	def _assert_no_probe(self, fake_sess):
+		self.assertNotIn("describe_session", self._names(fake_sess))
 
 	@staticmethod
 	def _sent(fake_sess) -> str:
@@ -909,7 +921,7 @@ class TestSessionRepairLegacy(FrappeTestCase):
 		frappe.db.commit()
 		try:
 			fake, pub = self._run(describe={"sessionId": "s", "archived": True})
-			fake.describe_session.assert_not_called()
+			self._assert_no_probe(fake)
 			fake.restore_session.assert_not_called()
 			fake.create_session.assert_called_once()
 			self.assertEqual(len(self._waking(pub)), 1, "the #712 block's waking is the only one")
@@ -923,7 +935,7 @@ class TestSessionRepairLegacy(FrappeTestCase):
 		frappe.db.set_value("Jarvis Conversation", self.conv, "session_key", "")
 		frappe.db.commit()
 		fake, pub = self._run(describe={"sessionId": "s", "archived": True})
-		fake.describe_session.assert_not_called()
+		self._assert_no_probe(fake)
 		fake.create_session.assert_called_once()
 		self.assertEqual(len(self._waking(pub)), 1)
 
@@ -962,7 +974,7 @@ class TestSessionRepairLegacy(FrappeTestCase):
 		)
 		frappe.db.commit()
 		fake, _pub = self._run(describe={"sessionId": "s", "archived": True})
-		fake.describe_session.assert_not_called()
+		self._assert_no_probe(fake)
 		fake.restore_session.assert_not_called()
 		self.assertIn("outcome=skipped", self._repair_lines()[-1])
 
@@ -994,12 +1006,13 @@ class TestSessionRepairLegacy(FrappeTestCase):
 					describe={"sessionId": "s", "archived": True, "restartRecoveryStatus": "tombstoned"},
 					run_id=f"r-off-{token!r}",
 				)
-				fake.describe_session.assert_not_called()
+				self._assert_no_probe(fake)
 				fake.chat_send.assert_called_once()
 
 	def test_flag_absent_probes(self):
 		fake, _pub = self._run(describe={"sessionId": "s", "archived": False})
-		fake.describe_session.assert_called_once_with(self.KEY)
+		self.assertEqual(self._names(fake).count("describe_session"), 1)
+		fake.describe_session.assert_any_call(self.KEY)
 
 
 _GATEWAY_STEPS = {

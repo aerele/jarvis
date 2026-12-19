@@ -16,7 +16,13 @@ from frappe.tests.utils import FrappeTestCase
 from jarvis import agent_audit, api
 from jarvis.chat import pending_confirm
 from jarvis.tests._conv_helpers import CONV, _make_conv
+from jarvis.tests._gateway_fixtures import install_synthetic_runtime_profile
 from jarvis.tests.test_chat_api import TEST_USER, _ensure_test_user
+
+def setUpModule():
+	# assemble_prompt resolves the runtime profile first; a fresh site has none.
+	install_synthetic_runtime_profile()
+
 
 MSG = "Jarvis Chat Message"
 PENDING = "Jarvis Pending Action"
@@ -179,13 +185,22 @@ class TestAutoModeReceiptLabel(FrappeTestCase):
 	def setUp(self):
 		self._orig = frappe.session.user
 		frappe.set_user(TEST_USER)
+		self._clear_markers()
 
 	def tearDown(self):
 		frappe.set_user(self._orig)
+		self._clear_markers()
+		_cleanup()
+
+	@staticmethod
+	def _clear_markers():
+		"""The receipt markers live on ``frappe.local`` for the whole test process: one an earlier
+		test armed and never consumed must not label this test's receipt."""
 		from jarvis.tools import _agent_run_ctx
 
 		_agent_run_ctx.take_request_autorun_applied()
-		_cleanup()
+		_agent_run_ctx.take_armed_by_macro()
+		_agent_run_ctx.take_armed_by_skill()
 
 	def test_auto_mode_write_labels_auto_applied_without_an_armer(self):
 		from jarvis.tools import _agent_run_ctx

@@ -410,7 +410,9 @@ class TestWebCheck(WebCase):
 
 	def test_the_workspace_own_hosts_and_addresses_without_a_public_name_are_refused(self):
 		conv = self.thread()
-		with conf(SEARCH), patch.object(web, "own_hosts", return_value={"erp.acme.com", "admin.example.net"}):
+		# The site's own name is among the own hosts, as it is for real (the last case below).
+		own = {"erp.acme.com", "admin.example.net", frappe.local.site}
+		with conf(SEARCH), patch.object(web, "own_hosts", return_value=own):
 			for target, reason in (
 				("https://erp.acme.com/app/customer", "own_site"),
 				("https://admin.example.net/api", "own_site"),

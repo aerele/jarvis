@@ -25,10 +25,16 @@ ID = "aerele.finance"
 
 
 def write_stack(
-	root: Path, version: str = "1.0.0", rule: str = "Never post to a closed period.", golden: int = 3
+	root: Path,
+	version: str = "1.0.0",
+	rule: str = "Never post to a closed period.",
+	golden: int = 3,
+	name: str = "finance",
+	settings: list | None = None,
 ):
-	"""One valid Aerele stack folder under ``root/stacks/finance`` (a repo checkout in small)."""
-	folder = root / "stacks" / "finance"
+	"""One valid Aerele stack folder under ``root/stacks/<name>`` (a repo checkout in small);
+	its id is ``aerele.<name>``."""
+	folder = root / "stacks" / name
 	(folder / "skills" / "payment-terms").mkdir(parents=True, exist_ok=True)
 	(folder / "playbooks").mkdir(exist_ok=True)
 	(folder / "evals").mkdir(exist_ok=True)
@@ -42,8 +48,8 @@ def write_stack(
 	(folder / "playbooks" / "open_todos.json").write_text(json.dumps(BOOK), encoding="utf-8")
 	(folder / "evals" / "golden.jsonl").write_text("{}\n" * golden, encoding="utf-8")
 	card = {
-		"id": ID,
-		"name": "Finance",
+		"id": f"aerele.{name}",
+		"name": name.title(),
 		"description": "Receivables work. Use for overdue invoices.",
 		"version": version,
 		"author": "Aerele",
@@ -53,7 +59,7 @@ def write_stack(
 		"skills": ["payment-terms"],
 		"principles": "principles.md",
 		"playbooks": ["playbooks/open_todos.json"],
-		"settings": [],
+		"settings": settings or [],
 	}
 	card["cost"] = model.cost_of(model.from_folder(folder) | {"card": card})
 	(folder / "stack.json").write_text(json.dumps(card), encoding="utf-8")

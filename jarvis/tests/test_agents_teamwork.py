@@ -428,7 +428,9 @@ class TestAnsweringChat(TeamCase):
 		third = "ua-third@example.com"
 		from jarvis.tests.test_part3_security import _ensure_user
 
-		_ensure_user(third, ["Jarvis User"])
+		# Made as an administrator: ``ask`` left the owner as the session user, who may not edit users.
+		with _as("Administrator"):
+			_ensure_user(third, ["Jarvis User"])
 		self.assertTrue(teamwork.has_ask_permission(ask, "read", OWNER))
 		self.assertFalse(teamwork.has_ask_permission(ask, "read", OTHER))
 		self.assertFalse(teamwork.has_ask_permission(ask, "write", OWNER))

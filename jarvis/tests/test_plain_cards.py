@@ -313,7 +313,8 @@ class TestPlainRefusals(AbilityCase):
 		agent = self.level_agent(CHANGE)
 		key = WEB_KEY.format(agent.agent_id)
 		self.assertEqual(user_agents.tool_refusal(key, OWNER, "add_comment"), user_agents.NOT_SET_UP)
-		self.assertEqual(user_agents.tool_refusal(key, OWNER, "send_email"), user_agents.NOT_SET_UP)
+		# Email has its own add-on, so with it off the sentence says email (still no tool name).
+		self.assertEqual(user_agents.tool_refusal(key, OWNER, "send_email"), user_agents.EMAIL_OFF)
 		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "create_doc"))
 
 	def test_a_stored_read_only_agent_is_the_one_level_and_may_change_records(self):
