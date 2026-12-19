@@ -305,9 +305,7 @@ class TestAUsageLimitReason(FrappeTestCase):
 		for text, note in cases.items():
 			with self.subTest(text=text):
 				reason = macros._plain_reason(text)
-				self.assertTrue(
-					reason.startswith("The AI usage limit was reached."), reason
-				)
+				self.assertTrue(reason.startswith("The AI usage limit was reached."), reason)
 				self.assertTrue(reason.endswith(note), reason)
 
 	def test_a_limit_without_a_reset_time_gets_the_headline_only(self):
@@ -335,9 +333,7 @@ class TestAUsageLimitReason(FrappeTestCase):
 			for pad in range(0, 32):
 				with self.subTest(secret=secret[:12], pad=pad):
 					reason = macros._plain_reason(f"{head}{',' * pad} {secret}")
-					self.assertTrue(
-						reason.startswith("The AI usage limit was reached.")
-					)
+					self.assertTrue(reason.startswith("The AI usage limit was reached."))
 					self.assertIn("Resets 7:20am (UTC)", reason, "the reset time is still said")
 					for part in ("Zq7", "Hunter", "Tk9", "sk-", "ant-api"):
 						self.assertNotIn(part, reason)

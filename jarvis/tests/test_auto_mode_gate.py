@@ -19,6 +19,7 @@ from jarvis.tests._conv_helpers import CONV, _make_conv
 from jarvis.tests._gateway_fixtures import install_synthetic_runtime_profile
 from jarvis.tests.test_chat_api import TEST_USER, _ensure_test_user
 
+
 def setUpModule():
 	# assemble_prompt resolves the runtime profile first; a fresh site has none.
 	install_synthetic_runtime_profile()
