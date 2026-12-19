@@ -27,7 +27,8 @@ _SAFETY = 200  # pad for note-digit / separator variance below the hard cap
 _NOTE = (
 	"Result truncated to fit the context window: showing the first {shown} of "
 	"{total} rows. PARTIAL - do not treat as complete; any file, summary, or count "
-	"built from these rows is partial too. For the full answer: narrow the filter, "
+	"built from these rows is partial too. A count, total or ranking comes from one "
+	"compute call, never from these rows. For the full answer: narrow the filter, "
 	"aggregate with query, or put every row in a file with export_query (pass the "
 	"same spec, or doctype + filters; built server-side, complete). A saved report: "
 	"export_query with the same report_name and filters (Excel/CSV), or report_pdf. "

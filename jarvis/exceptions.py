@@ -231,8 +231,8 @@ class ResultTooLargeError(InvalidArgumentError):
 		message = (
 			f"{tool} returned {row_count} rows, which exceeds the "
 			f"{limit}-row default. To resolve: (a) narrow the filter "
-			f"to match fewer rows, (b) aggregate with GROUP BY / "
-			f"COUNT / SUM if you need a summary, or (c) pass "
+			f"to match fewer rows, (b) for a count, total or ranking, "
+			f"make one compute call, or (c) pass "
 			f"confirm_large=True if you genuinely need every row "
 			f"(rare; usually means export, not chat answer). The "
 			f"{limit}-row limit exists because large row sets in the "

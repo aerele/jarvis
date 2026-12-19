@@ -28,9 +28,16 @@ class TestEnforceResultBudget(unittest.TestCase):
 		self.assertEqual(out["shown"], len(out["rows"]))
 		self.assertLess(out["shown"], 3000)
 		self.assertIn("PARTIAL", out["note"])
+		# The note must route a count / total / ranking to compute, not to these rows.
+		self.assertIn("compute call", out["note"])
 		self.assertLessEqual(_size(out), MAX_RESULT_CHARS)
 		self.assertEqual(ev["kind"], "truncated")
 		self.assertEqual(ev["original_chars"], _size(data))
+
+	def test_an_untruncated_result_carries_no_compute_note(self):
+		out, ev = enforce_result_budget(_rows(5, 10), tool="get_list")
+		self.assertIsNone(ev)
+		self.assertNotIn("compute", json.dumps(out))
 
 	def test_query_rows_truncated_sql_preserved(self):
 		data = {"sql": "SELECT ...", "columns": ["a"], "rows": _rows(3000, 50)}
