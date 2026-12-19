@@ -222,14 +222,21 @@ def _code_fields_to_check(doctype: str, values: dict, before) -> tuple[str, ...]
 	return fields if activated else changed
 
 
-def _script_findings(doctype: str, code: str, values: dict, before) -> tuple[list[str], list[str]]:
+def _script_findings(
+	doctype: str, code: str, values: dict, before, *, written: bool
+) -> tuple[list[str], list[str]]:
 	"""``(errors, warnings)`` for one code field of an agent write.
 
 	A Server Script, or a Report that is a Script Report after the write, gets the
 	whole ``validate_script`` check (the same function the tool runs, so the rule the
 	persona states, "validate before the card", is held by the code). Any other Report
-	keeps the blocked-attribute check alone. The validator never executes the code; if
-	it cannot run for any reason, the blocked-attribute check stands (fail open)."""
+	keeps the blocked-attribute check alone, and so does stored code this write only
+	makes active: nobody changed it, and refusing to re-enable a script for a rule that
+	was not checked when it was saved would lock the user out of their own script. The
+	validator never executes the code; if it cannot run, the blocked-attribute check
+	stands and the failure is logged."""
+	if not written:
+		return unsafe_attribute_errors(code), []
 	if doctype == "Report":
 		report_type = values.get("report_type", before.get("report_type") if before is not None else None)
 		if report_type != "Script Report":
@@ -241,6 +248,10 @@ def _script_findings(doctype: str, code: str, values: dict, before) -> tuple[lis
 		found = validate_script(code, script_type if isinstance(script_type, str) else None)
 		return list(found["errors"]), list(found["warnings"])
 	except Exception:
+		frappe.log_error(
+			title="jarvis.sandbox_attrs: validate_script could not run",
+			message=frappe.get_traceback(),
+		)
 		return unsafe_attribute_errors(code), []
 
 
@@ -256,7 +267,7 @@ def check_sandbox_code(doctype: str, values: dict, before=None) -> None:
 		code = values[field] if field in values else before.get(field)
 		if not isinstance(code, str) or not code.strip():
 			continue
-		errors, warnings = _script_findings(doctype, code, values, before)
+		errors, warnings = _script_findings(doctype, code, values, before, written=field in values)
 		if not errors:
 			continue
 		who = f"{doctype} {before.get('name')}" if before is not None and before.get("name") else doctype
