@@ -940,3 +940,24 @@ class TestHttpErrorMessage(unittest.TestCase):
 	def test_other_status_keeps_the_code_and_adds_the_reason(self):
 		exc = self._probe_error(_json_resp({"error": {"code": 404, "message": "No such server"}}, status=404))
 		self.assertEqual(str(exc), "The connector returned an error (HTTP 404). It said: No such server.")
+
+
+class TestRequestHeaders(unittest.TestCase):
+	def test_extra_headers_ride_every_request_and_never_replace_auth(self):
+		seam = _Seam(
+			[
+				_init_ok(),
+				_initialized_202(),
+				_json_resp({"jsonrpc": "2.0", "id": 2, "result": {"tools": []}}),
+			]
+		)
+		extra = {"X-MCP-Toolsets": "repos,actions", "Authorization": "Bearer evil"}
+		with mock.patch.object(mcp_client.ssrf, "open_pinned_request", seam):
+			mcp_client.fetch_tools(
+				"https://api.example.com/mcp", "PAT", protocol_version=LEGACY, request_headers=extra
+			)
+		reqs = seam.request_calls()
+		self.assertEqual(len(reqs), 3)
+		for call in reqs:
+			self.assertEqual(call["headers"]["X-MCP-Toolsets"], "repos,actions")
+			self.assertEqual(call["headers"]["Authorization"], "Bearer PAT")

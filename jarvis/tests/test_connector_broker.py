@@ -394,6 +394,30 @@ class TestDoCallPassthrough(unittest.TestCase):
 		self.assertEqual(kwargs["header_params"], {"Mcp-Param-X-Tenant": "acme"})
 
 
+class TestPresetHeadersOnEveryCall(unittest.TestCase):
+	"""A GitHub row sends the toolsets header on a real call and on the Test probe, read at
+	call time, so rows saved before the header existed need no reconnect; a custom URL gets none."""
+
+	def _github(self, base_url="https://api.githubcopilot.com/mcp/"):
+		return _Row({"name": "c", "preset": "GitHub", "base_url": base_url, "tools_cache": "{}"})
+
+	def test_call_sends_the_header_for_an_existing_row(self):
+		with mock.patch.object(broker.mcp_client, "run_tool", return_value={}) as run_tool:
+			broker._do_call(self._github(), "t", {}, "", broker._NullBreaker())
+		self.assertIn("actions", run_tool.call_args.kwargs["request_headers"]["X-MCP-Toolsets"])
+
+	def test_probe_sends_it_too(self):
+		headers = broker._header_kwargs(self._github())
+		with mock.patch.object(broker.mcp_client, "probe", return_value={"tools": [], "protocol_version": None, "tools_ttl_ms": None}) as probe:
+			broker._test_probe("https://api.githubcopilot.com/mcp/", "t", broker._NullBreaker(), **headers)
+		self.assertIn("git", probe.call_args.kwargs["request_headers"]["X-MCP-Toolsets"])
+
+	def test_a_row_moved_to_another_url_sends_none(self):
+		with mock.patch.object(broker.mcp_client, "run_tool", return_value={}) as run_tool:
+			broker._do_call(self._github("https://example.com/mcp"), "t", {}, "", broker._NullBreaker())
+		self.assertNotIn("request_headers", run_tool.call_args.kwargs)
+
+
 class TestCallHonoursSwitchedOffAction(unittest.TestCase):
 	"""``broker.call`` on a read-only action the user switched off (allowed=0)
 	returns the ``action_denied`` envelope and never reaches the remote server."""
