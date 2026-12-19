@@ -86,8 +86,10 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 			get_list("ToDo", fields=["name", "api_key"], filters=[["User", "enabled", "=", 1]])
 
 	def test_double_qualified_and_double_quoted_references_are_refused(self):
-		for entry in ("a.b.api_key", '"tabUser".api_key'):
-			with self.subTest(entry=entry), self.assertRaises(InvalidArgumentError):
+		with self.assertRaises(InvalidArgumentError):
+			get_list("ToDo", fields=["a.b.api_key"])
+		for entry in ('"tabUser".api_key', "1 -- x\n + `tabUser`.api_key"):
+			with self.subTest(entry=entry), self.assertRaisesRegex(PermissionDeniedError, "api_key"):
 				get_list("ToDo", fields=[entry])
 
 	def test_logs_and_history_stay_readable_outside_compute(self):

@@ -213,6 +213,8 @@ _STAR_PART = re.compile(r"(?:(`[^`]+`|[A-Za-z_]\w*)\s*\.\s*)?\*")
 _ARITHMETIC_STAR = re.compile(r"(?<=[\w`)])\s*\*\s*(?=[\w`(])")
 # ``a.b.c``: a second qualifier this scanner would read differently from MariaDB.
 _DOUBLE_QUALIFIED = re.compile(r"\.\s*(?:`[^`]*`|\w+)\s*\.")
+_WORD = re.compile(r"[A-Za-z_]\w*")
+_TABLE_NAME = re.compile(r"tab([A-Za-z0-9][\w ]*)")
 _COUNT_STAR = re.compile(r"[A-Za-z_]\w*\s*\(\s*\*\s*\)(?:\s+as\s+\S+)?", re.I)
 _QUALIFIED = re.compile(r"(`[^`]+`|[A-Za-z_]\w*)\s*\.\s*(`[^`]*`|[A-Za-z_]\w*)")
 _UNRESOLVED = object()
@@ -228,7 +230,11 @@ def assert_no_secret_read(doctype: str, fields, filters, order_by, parent_doctyp
 	permission check, so no role changes the answer. ``get_list`` has no ``or_filters``
 	or ``group_by``; this covers every argument it does take."""
 	refuse_secret_doctype(doctype)
-	if isinstance(parent_doctype, str) and parent_doctype:
+	# A parent_doctype that does not exist is ignored here, as it always was for a
+	# doctype that is not a child table; the child-table path rejects it later.
+	if not isinstance(parent_doctype, str) or _doctype_named(parent_doctype) is _UNRESOLVED:
+		parent_doctype = None
+	if parent_doctype:
 		refuse_secret_doctype(parent_doctype)
 	entries = _select_entries(fields)
 	conditions = _filter_conditions(filters)
@@ -338,11 +344,15 @@ def _text_refs(text) -> list:
 	``_idents`` for the unqualified ones. Fails closed on a comment marker or backslash,
 	where this scanner and MariaDB could read the quotes differently."""
 	text = str(text)
-	if any(trick in text for trick in _QUOTE_TRICKS) or '"' in text or _DOUBLE_QUALIFIED.search(text):
-		raise InvalidArgumentError(
-			"A field reference cannot contain comment markers, backslashes, double quotes or "
-			"more than one table qualifier."
-		)
+	if _DOUBLE_QUALIFIED.search(text):
+		raise InvalidArgumentError("A field reference can have one table qualifier at most.")
+	if any(trick in text for trick in _QUOTE_TRICKS) or '"' in text:
+		# This scanner and MariaDB could read the quoting differently, so nothing is
+		# parsed: every word is a possible field, of the read doctype and of every
+		# table the text names. The field-permission guard then judges the entry.
+		words = _WORD.findall(text)
+		tables = [f"tab{name.strip()}" for name in _TABLE_NAME.findall(text)]
+		return [(None, word) for word in words] + [(table, word) for table in tables for word in words]
 	qualified = [(q.strip("`"), f.strip("`")) for q, f in _QUALIFIED.findall(text)]
 	return qualified + [(None, name) for name in _idents(_QUALIFIED.sub(" ", text))]
 
