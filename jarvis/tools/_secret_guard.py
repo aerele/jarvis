@@ -164,7 +164,7 @@ def scrub_deleted_copy(doctype: str, row: dict) -> dict:
 	"""A Deleted Document row keeps the whole deleted record as JSON in ``data``. When
 	that record was a credential record, or the row does not say what it was, the copy
 	is dropped: a credential store must not be readable through its archived copy."""
-	if doctype == "Deleted Document" and "data" in row:
+	if isinstance(doctype, str) and doctype.casefold() == "deleted document" and "data" in row:
 		was = row.get("deleted_doctype")
 		if not isinstance(was, str) or not was or is_secret_doctype(was, wide=True):
 			row.pop("data", None)

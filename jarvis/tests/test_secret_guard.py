@@ -53,6 +53,18 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 				row = {"deleted_doctype": was, "data": "{}"} if was else {"data": "{}"}
 				self.assertNotIn("data", scrub_deleted_copy("Deleted Document", row))
 
+	def test_get_list_reads_a_deleted_copy_only_when_pinned_to_safe_doctypes(self):
+		ok = get_list("Deleted Document", fields=["data"], filters={"deleted_doctype": "ToDo"})
+		self.assertIsInstance(ok, list | dict)
+		for kwargs in (
+			{"fields": ["data"]},  # not pinned
+			{"fields": ["data as x"], "filters": {"deleted_doctype": "OAuth Bearer Token"}},  # alias
+			{"fields": ["*"], "filters": {"deleted_doctype": ["in", ["ToDo", "Connected App"]]}},
+			{"fields": ["data"], "filters": {"deleted_doctype": ["like", "%"]}},
+		):
+			with self.subTest(kwargs=kwargs), self.assertRaises(PermissionDeniedError):
+				get_list("deleted document", **kwargs)
+
 	def test_logs_and_history_stay_readable_outside_compute(self):
 		# Users ask why a mail failed, what an error was and what changed on a record:
 		# only compute hides these stores. The read tools must keep answering.

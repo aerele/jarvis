@@ -10,9 +10,9 @@ from jarvis.exceptions import (
 	ResultTooLargeError,
 )
 from jarvis.tools._secret_guard import (
+	is_secret_doctype,
 	refuse_secret_doctype,
 	refuse_secret_fields,
-	scrub_deleted_copy,
 	secret_fields_reachable,
 	strip_secret_fields,
 )
@@ -204,6 +204,59 @@ def assert_no_secret_read(doctype: str, fields, filters, order_by) -> None:
 	for other in _other_doctypes(doctype, fields, filters, order_by):
 		refuse_secret_doctype(other)
 		refuse_secret_fields(other, named)
+	_assert_deleted_copy_is_scoped(doctype, fields, filters, named)
+
+
+def _assert_deleted_copy_is_scoped(doctype: str, fields, filters, named: set) -> None:
+	"""A Deleted Document row keeps the whole deleted record as JSON in ``data``. Reading
+	it (or ``*``) is allowed only with a filter that pins ``deleted_doctype`` to doctypes
+	that are not credential stores. Decided from the request, before the query, so an
+	alias on the column cannot hide it."""
+	if doctype.casefold() != "deleted document":
+		return
+	star = any(isinstance(f, str) and f.strip().endswith("*") for f in fields or [])
+	if not star and "data" not in {name.casefold() for name in named}:
+		return
+	pinned = _pinned_deleted_doctypes(filters)
+	if not pinned or any(is_secret_doctype(name, wide=True) for name in pinned):
+		raise PermissionDeniedError(
+			"Reading the saved copy of deleted records needs a filter on deleted_doctype "
+			"(equal to, or in, the doctypes you want), and never a credentials doctype."
+		)
+
+
+def _pinned_deleted_doctypes(filters) -> list:
+	"""The doctypes an ``=`` or ``in`` filter on ``deleted_doctype`` allows, else []."""
+	if isinstance(filters, str):
+		try:
+			filters = frappe.parse_json(filters)
+		except Exception:
+			return []
+	conditions = []
+	if isinstance(filters, dict):
+		conditions = [[key, value] for key, value in filters.items()]
+	elif isinstance(filters, list | tuple) and filters:
+		conditions = filters if isinstance(filters[0], list | tuple) else [filters]
+	for cond in conditions:
+		if not isinstance(cond, list | tuple) or len(cond) < 2:
+			continue
+		parts = list(cond[1:] if len(cond) >= 4 else cond)
+		if not isinstance(parts[0], str) or parts[0].replace("`", "").rsplit(".", 1)[-1] != "deleted_doctype":
+			continue
+		value = parts[1:]
+		if len(value) == 1 and isinstance(value[0], list | tuple) and len(value[0]) == 2:
+			value = list(value[0])  # {field: [op, operand]}
+		if len(value) == 1 and isinstance(value[0], str):
+			return [value[0]]
+		if len(value) == 2 and value[0] in ("=", "=="):
+			return [value[1]] if isinstance(value[1], str) else []
+		if len(value) == 2 and str(value[0]).lower() == "in" and isinstance(value[1], list | tuple):
+			return (
+				[v for v in value[1] if isinstance(v, str)]
+				if all(isinstance(v, str) for v in value[1])
+				else []
+			)
+	return []
 
 
 _TABLE_REF = re.compile(r"`?tab([^`.\"']+?)`?\s*\.")
@@ -230,9 +283,6 @@ def strip_selected_secrets(doctype: str, fields, rows: list) -> list:
 	"""``rows`` without secret fields when the select was a ``*``, which names none. A
 	``*`` can be qualified with another table, so the secret names of every doctype this
 	one reaches are dropped, not only its own."""
-	for row in rows:
-		if isinstance(row, dict):
-			scrub_deleted_copy(doctype, row)
 	if any(isinstance(f, str) and f.strip().endswith("*") for f in fields or []):
 		reachable = secret_fields_reachable(doctype)
 		for row in rows:
