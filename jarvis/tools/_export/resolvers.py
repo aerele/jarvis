@@ -162,7 +162,7 @@ def authorize_filter(doctype, fields, filters, order_by, parent_doctype):
 		raise PermissionDeniedError(f"no export permission on {export_dt}")
 
 	cols = list(fields) if fields else _default_fields(doctype)
-	assert_no_secret_read(doctype, cols, filters, order_by)
+	assert_no_secret_read(doctype, cols, filters, order_by, parent_doctype)
 	# Same core gap as get_list: a child's filter / sort / aggregate field is not
 	# permlevel-checked against parent_doctype by the query engine.
 	assert_child_query_fields_readable(doctype, parent_doctype, cols, filters, order_by)

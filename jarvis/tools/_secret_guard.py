@@ -98,7 +98,7 @@ def is_secret_doctype(doctype: str, wide: bool = False) -> bool:
 	``wide`` adds the payload stores, for ``compute``."""
 	if not isinstance(doctype, str):
 		return False
-	folded = doctype.casefold()
+	folded = doctype.strip().casefold()
 	return folded in (_SECRET_DOCTYPES_FOLDED if wide else _CREDENTIAL_FOLDED)
 
 
@@ -109,6 +109,19 @@ def secret_fields(doctype: str, wide: bool = False) -> frozenset:
 	site's own field called ``secret_note`` is governed by its permission level and
 	mask, and users who may see it must still get it."""
 	meta = frappe.get_meta(doctype)
+	# One scan per doctype per request. A cached answer counts only while it was built
+	# from this very meta object, so clearing the meta cache clears it too.
+	cache = getattr(frappe.local, "jarvis_secret_fields", None)
+	if cache is None:
+		cache = frappe.local.jarvis_secret_fields = {}
+	hit = cache.get((doctype, wide))
+	if hit and hit[0] is meta:
+		return hit[1]
+	found = cache[(doctype, wide)] = (meta, _scan_secret_fields(meta, doctype, wide))
+	return found[1]
+
+
+def _scan_secret_fields(meta, doctype: str, wide: bool) -> frozenset:
 	# meta.name is the stored spelling ("user" reads the same table as "User").
 	stored = getattr(meta, "name", None) or doctype
 	names = set(CREDENTIAL_FIELDS.get(stored, ()))
@@ -125,20 +138,6 @@ def secret_fields(doctype: str, wide: bool = False) -> frozenset:
 	return frozenset(names)
 
 
-def secret_fields_reachable(doctype: str) -> frozenset:
-	"""Secret fields of ``doctype`` and of every doctype it links or nests (a dotted
-	``link_field.field`` reference reads the target's field)."""
-	names = set(secret_fields(doctype))
-	meta = frappe.get_meta(doctype)
-	links = getattr(meta, "get_link_fields", list)()
-	tables = getattr(meta, "get_table_fields", list)()
-	for df in [*links, *tables]:
-		target = getattr(df, "options", None)
-		if isinstance(target, str) and target and frappe.db.exists("DocType", target):
-			names |= secret_fields(target)
-	return frozenset(names)
-
-
 def refuse_secret_doctype(doctype: str) -> None:
 	if is_secret_doctype(doctype):
 		raise PermissionDeniedError(
@@ -146,13 +145,12 @@ def refuse_secret_doctype(doctype: str) -> None:
 		)
 
 
-def refuse_secret_fields(doctype: str, names, *, reachable: bool = False) -> None:
-	"""Refuse when any of ``names`` is a secret field of ``doctype`` (with ``reachable``,
-	of a doctype it links or nests too). ``names`` are bare field names."""
-	secret_of = secret_fields_reachable if reachable else secret_fields
+def refuse_secret_fields(doctype: str, names) -> None:
+	"""Refuse when any of ``names`` is a secret field of ``doctype``. ``names`` are bare
+	field names."""
 	# Column names are not case-sensitive in MariaDB: ``API_KEY`` reads ``api_key``.
 	asked = {name.casefold() for name in names if isinstance(name, str)}
-	hit = sorted(name for name in secret_of(doctype) if name.casefold() in asked)
+	hit = sorted(name for name in secret_fields(doctype) if name.casefold() in asked)
 	if hit:
 		raise PermissionDeniedError(
 			f"{doctype} field(s) {', '.join(hit)} hold credentials or one-time keys; the assistant does "

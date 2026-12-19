@@ -8,11 +8,11 @@ role may read a credential through the agent.
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis.exceptions import PermissionDeniedError
+from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 from jarvis.tools.download_pdf import download_pdf
 from jarvis.tools.get_doc import get_doc
 from jarvis.tools.get_linked_docs import get_linked_docs
-from jarvis.tools.get_list import get_list
+from jarvis.tools.get_list import assert_no_secret_read, get_list, strip_selected_secrets
 from jarvis.tools.query import query
 
 _TODO_USER = {
@@ -63,6 +63,7 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 			{"fields": ["data"], "filters": {"deleted_doctype": ["like", "%"]}},
 			{"fields": ["data"], "filters": {"deleted_doctype": "OAuth Bearer Token "}},  # trailing space
 			{"fields": ["data"], "filters": {"deleted_doctype": "oauth bearer token"}},  # case
+			{"fields": ["*, name"]},  # star inside a comma entry, not pinned
 		):
 			with self.subTest(kwargs=kwargs), self.assertRaises(PermissionDeniedError):
 				get_list("deleted document", **kwargs)
@@ -118,6 +119,62 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 		self.assertEqual(rows[0]["name"], "Administrator")
 		self.assertNotIn("api_key", rows[0])
 		self.assertNotIn("api_secret", rows[0])
+
+	def test_a_star_hidden_in_a_comma_entry_still_drops_secret_columns(self):
+		# Frappe splits "*, name" into two fields, so the star must be seen inside the entry.
+		for fields in (["*, name"], ["name, *"], "*, name"):
+			with self.subTest(fields=fields):
+				rows = get_list("User", fields=fields, filters={"name": "Administrator"})
+				self.assertEqual(rows[0]["name"], "Administrator")
+				self.assertNotIn("api_key", rows[0])
+				self.assertNotIn("reset_password_key", rows[0])
+
+	def test_a_star_of_another_table_is_refused(self):
+		for fields in (["`tabUser`.*"], ["name, `tabUser`.*"], ["allocated_to.*"]):
+			with self.subTest(fields=fields), self.assertRaises(PermissionDeniedError):
+				assert_no_secret_read("ToDo", fields, None, None)
+		assert_no_secret_read("ToDo", ["`tabToDo`.*", "count(*)"], None, None)
+
+	def test_a_star_keeps_a_column_named_like_a_secret_of_a_linked_doctype(self):
+		# Webhook nests Webhook Header, whose "value" is a credential. A Webhook column
+		# that is also called "value" is its own and stays.
+		rows = strip_selected_secrets("Webhook", ["*"], [{"name": "w", "value": "keep"}])
+		self.assertEqual(rows, [{"name": "w", "value": "keep"}])
+		rows = strip_selected_secrets("Webhook Header", ["*"], [{"key": "k", "value": "secret"}])
+		self.assertEqual(rows, [{"key": "k"}])
+
+	def test_references_are_checked_against_the_doctype_they_read(self):
+		# A bare name secret only on a linked doctype is not secret here.
+		assert_no_secret_read("Webhook", ["name", "value"], {"value": "x"}, "value asc")
+		assert_no_secret_read("ToDo", ["allocated_to.full_name"], None, None)
+		for fields, filters in (
+			(["allocated_to.api_key"], None),  # dotted link reference
+			(["webhook_headers.value"], None),  # dotted child table reference
+			(["`tabUser`.`api_key`"], None),
+			(["name"], [["User", "api_key", "like", "a%"]]),  # four-part filter
+			(["name"], {"allocated_to.api_secret": "x"}),
+		):
+			with self.subTest(fields=fields, filters=filters), self.assertRaises(PermissionDeniedError):
+				assert_no_secret_read(
+					"ToDo" if "webhook" not in str(fields) else "Webhook", fields, filters, None
+				)
+
+	def test_an_unresolvable_reference_fails_closed_only_for_named_doctypes(self):
+		assert_no_secret_read("ToDo", ["nolink.api_key"], None, None)
+		with self.assertRaises(PermissionDeniedError):
+			assert_no_secret_read("ToDo", ["nolink.api_key"], [["User", "name", "=", "x"]], None)
+
+	def test_a_credential_parent_doctype_is_refused(self):
+		with self.assertRaisesRegex(PermissionDeniedError, "credentials"):
+			assert_no_secret_read("ToDo", None, None, None, parent_doctype="OAuth Bearer Token")
+
+	def test_filters_that_cannot_be_read_are_refused(self):
+		for filters in ("{not json", 5, [["status", "=", "Open"], "or"]):
+			with self.subTest(filters=filters), self.assertRaises(InvalidArgumentError):
+				assert_no_secret_read("ToDo", None, filters, None)
+		# An "or" in the filters must never widen a pin on the deleted copy.
+		with self.assertRaises(InvalidArgumentError):
+			get_list("Deleted Document", fields=["data"], filters=[["deleted_doctype", "=", "ToDo"], "or"])
 
 	def test_query_refuses_a_secret_column_directly_and_through_a_join_alias(self):
 		for clause in (

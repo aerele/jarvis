@@ -13,7 +13,7 @@ from jarvis.tools._secret_guard import (
 	is_secret_doctype,
 	refuse_secret_doctype,
 	refuse_secret_fields,
-	secret_fields_reachable,
+	secret_fields,
 	strip_secret_fields,
 )
 
@@ -118,29 +118,51 @@ def _without_alias(text: str) -> str:
 	return text
 
 
-def _filter_fieldnames(filters) -> set:
-	"""The field each filter condition tests, from Frappe's filter shapes:
-	``{field: value}``, ``[[field, op, value]]``, ``[[doctype, field, op, value]]``,
-	a single ``[field, op, value]``, or the same as a JSON string. Only the field
-	position is read, so a filter VALUE that happens to spell a field name is not
-	mistaken for a reference."""
+def _filter_conditions(filters):
+	"""Frappe's filter shapes as ``[(doctype or None, field, (op, value))]``:
+	``{field: value}``, ``[[field, op, value]]``, ``[[doctype, field, op, value]]``, a
+	single ``[field, op, value]``, or the same as a JSON string. ``None`` when the
+	filters cannot be read (a caller that guards access must then refuse)."""
 	if isinstance(filters, str):
 		try:
 			filters = frappe.parse_json(filters)
 		except Exception:
-			return set()
-	refs = []
+			return None
+	if not filters:
+		return []
 	if isinstance(filters, dict):
-		refs = list(filters)
-	elif isinstance(filters, list | tuple) and filters:
-		conditions = filters if isinstance(filters[0], list | tuple | dict) else [filters]
-		for cond in conditions:
-			if isinstance(cond, dict):
-				refs += list(cond)
-			elif isinstance(cond, list | tuple) and cond:
-				refs.append(cond[1] if len(cond) >= 4 else cond[0])
+		return _dict_conditions(filters)
+	if not isinstance(filters, list | tuple):
+		return None
+	conditions = filters if isinstance(filters[0], list | tuple | dict) else [filters]
+	found = []
+	for cond in conditions:
+		if isinstance(cond, dict):
+			found += _dict_conditions(cond)
+		elif isinstance(cond, list | tuple) and cond:
+			if len(cond) >= 4:
+				found.append((cond[0], cond[1], tuple(cond[2:])))
+			elif len(cond) == 3:
+				found.append((None, cond[0], tuple(cond[1:])))
+			else:
+				found.append((None, cond[0], ("=", *cond[1:])))
+		else:
+			return None
+	return found
+
+
+def _dict_conditions(filters: dict) -> list:
+	return [
+		(None, key, tuple(value) if isinstance(value, list | tuple) else ("=", value))
+		for key, value in filters.items()
+	]
+
+
+def _filter_fieldnames(filters) -> set:
+	"""The field each filter condition tests. Only the field position is read, so a
+	filter VALUE that happens to spell a field name is not mistaken for a reference."""
 	names = set()
-	for ref in refs:
+	for _, ref, _ in _filter_conditions(filters) or []:
 		if isinstance(ref, str) and ref.strip():
 			names.add(ref.replace("`", "").rsplit(".", 1)[-1].strip())
 	return names
@@ -186,38 +208,167 @@ def assert_child_query_fields_readable(doctype, parent_doctype, fields, filters,
 		)
 
 
-def assert_no_secret_read(doctype: str, fields, filters, order_by) -> None:
+_STAR_PART = re.compile(r"(?:(`[^`]+`|[A-Za-z_]\w*)\s*\.\s*)?\*")
+_COUNT_STAR = re.compile(r"[A-Za-z_]\w*\s*\(\s*\*\s*\)(?:\s+as\s+\S+)?", re.I)
+_QUALIFIED = re.compile(r"(`[^`]+`|[A-Za-z_]\w*)\s*\.\s*(`[^`]*`|[A-Za-z_]\w*)")
+_UNRESOLVED = object()
+
+
+def assert_no_secret_read(doctype: str, fields, filters, order_by, parent_doctype=None) -> None:
 	"""Refuse a read of a credentials doctype, and a select / filter / sort on a secret
-	field (``api_key like 'a%'`` leaks the key one character at a time). Every name is
-	checked against the doctype AND every doctype it links or nests, always: a dotted
-	``link_field.field``, a ``[doctype, field, op, value]`` condition and a
-	```tabOther`.field`` reference all read another table, and guessing which shape was
-	used is how a guard gets bypassed. Runs before the permission check, so no role
-	changes the answer."""
+	field (``api_key like 'a%'`` leaks the key one character at a time). Each reference
+	is checked against the doctype it reads: the read doctype for a bare name, the link
+	target for ``link_field.field``, the named table for ```tabOther`.field`` and a
+	four-part filter. A reference that cannot be resolved is refused when its field is
+	secret on the read doctype or on a doctype the request names. Runs before the
+	permission check, so no role changes the answer. ``get_list`` has no ``or_filters``
+	or ``group_by``; this covers every argument it does take."""
 	refuse_secret_doctype(doctype)
+	if isinstance(parent_doctype, str) and parent_doctype:
+		refuse_secret_doctype(parent_doctype)
+	entries = _select_entries(fields)
+	conditions = _filter_conditions(filters)
+	if conditions is None:
+		raise InvalidArgumentError("filters must be a dict, a list of conditions or their JSON.")
+	if order_by is not None and not isinstance(order_by, str):
+		raise InvalidArgumentError("order_by must be a string.")
+	_refuse_foreign_star(doctype, entries)
+
+	refs = _select_refs(doctype, entries)
+	for explicit, ref, _ in conditions:
+		for qualifier, name in _text_refs(ref):
+			refs.append((_table_of(doctype, qualifier, explicit), name))
+	for qualifier, name in _text_refs(order_by or ""):
+		refs.append((_table_of(doctype, qualifier), name))
+
+	own, unresolved, named = set(), set(), {doctype}
+	if isinstance(parent_doctype, str) and parent_doctype:
+		named.add(parent_doctype)
+	for table, name in refs:
+		if table is None:
+			own.add(name)
+		elif table is _UNRESOLVED:
+			unresolved.add(name)
+		else:
+			named.add(table)
+			refuse_secret_doctype(table)
+			refuse_secret_fields(table, [name])
+			if name == "*" and secret_fields(table):
+				raise PermissionDeniedError(f"{table} has credential fields; select them by name, not *.")
+	refuse_secret_fields(doctype, own)
+	for target in named:
+		refuse_secret_fields(target, unresolved)
+	_assert_deleted_copy_is_scoped(doctype, entries, own, conditions)
+
+
+def _select_entries(fields) -> list:
+	if fields is None:
+		return []
 	if isinstance(fields, str):
-		fields = [fields]
-	named = _filter_fieldnames(filters) | set(_idents(order_by or ""))
-	for entry in fields or []:
-		named.update(_entry_fieldnames(entry))
-	refuse_secret_fields(doctype, named, reachable=True)
-	for other in _other_doctypes(doctype, fields, filters, order_by):
-		refuse_secret_doctype(other)
-		refuse_secret_fields(other, named)
-	_assert_deleted_copy_is_scoped(doctype, fields, filters, named)
+		return [fields]
+	if isinstance(fields, list | tuple | set):
+		return list(fields)
+	raise InvalidArgumentError("fields must be a list of field names.")
 
 
-def _assert_deleted_copy_is_scoped(doctype: str, fields, filters, named: set) -> None:
+def _star_parts(entry) -> list[str]:
+	"""The ``*`` pieces of a select entry. An entry may hold several comma-separated
+	fields (Frappe splits it), so ``"*, name"`` is a star; ``count(*)`` selects no column."""
+	if not isinstance(entry, str):
+		return []
+	parts = (part.strip() for part in entry.split(","))
+	return [part for part in parts if "*" in part and not _COUNT_STAR.fullmatch(part)]
+
+
+def _selects_star(fields) -> bool:
+	return any(_star_parts(entry) for entry in _select_entries(fields))
+
+
+def _refuse_foreign_star(doctype: str, entries: list) -> None:
+	"""``*`` selects the read doctype's own columns; a qualified one (```tabOther`.*``,
+	``link.*``) would select another table's, secret columns included."""
+	own = {doctype.casefold(), f"tab{doctype}".casefold()}
+	for entry in entries:
+		for part in _star_parts(entry):
+			match = _STAR_PART.fullmatch(part)
+			if match and match.group(1) and match.group(1).strip("`").casefold() not in own:
+				raise PermissionDeniedError(
+					"A select of * can only come from the doctype being read, not from another table."
+				)
+
+
+def _select_refs(doctype: str, entries: list) -> list:
+	"""``(table, field)`` for every field the select reads. A child query
+	(``{"items": ["item_code"]}``) reads the doctype its key points at."""
+	refs = []
+	for entry in entries:
+		if isinstance(entry, str):
+			values = [(None, entry)]
+		elif isinstance(entry, dict):
+			values = []
+			for key, value in entry.items():
+				if isinstance(value, list | tuple):
+					values += [(key, v) for v in value if isinstance(v, str)]
+				else:
+					values.append((None, value))
+		else:
+			raise InvalidArgumentError("Each field must be a name or an aggregate dict.")
+		for child_key, value in values:
+			if child_key:
+				table = _table_of(doctype, child_key)
+				refs += [(table, name) for _, name in _text_refs(value)]
+				refs += [(table, "*") for _ in _star_parts(value)]
+			else:
+				refs += [(_table_of(doctype, q), name) for q, name in _text_refs(value)]
+	return refs
+
+
+def _text_refs(text) -> list:
+	"""``(qualifier or None, field)`` for each identifier of a SQL-ish fragment, reusing
+	``_idents`` for the unqualified ones. Fails closed on a comment marker or backslash,
+	where this scanner and MariaDB could read the quotes differently."""
+	text = str(text)
+	if any(trick in text for trick in _QUOTE_TRICKS):
+		raise InvalidArgumentError("A field list cannot contain comment markers or backslashes.")
+	qualified = [(q.strip("`"), f.strip("`")) for q, f in _QUALIFIED.findall(text)]
+	return qualified + [(None, name) for name in _idents(_QUALIFIED.sub(" ", text))]
+
+
+def _table_of(doctype: str, qualifier, explicit=None):
+	"""The table a reference reads: None for the read doctype, a DocType name, or
+	``_UNRESOLVED``. A qualifier is the doctype's own table, a link or table field
+	(``link_field.field``) or a ``tab<DocType>`` name; ``explicit`` is the first element
+	of a four-part filter."""
+	if qualifier:
+		name = qualifier.strip()
+		if name.casefold() in (doctype.casefold(), f"tab{doctype}".casefold()):
+			return None
+		df = frappe.get_meta(doctype).get_field(name)
+		if df and df.fieldtype in ("Link", *_CHILD_TABLE_FIELDTYPES) and df.options:
+			return df.options
+		return _doctype_named(name[3:]) if name[:3].casefold() == "tab" else _UNRESOLVED
+	if isinstance(explicit, str) and explicit.strip():
+		if explicit.strip().casefold() == doctype.casefold():
+			return None
+		return _doctype_named(explicit)
+	return None
+
+
+def _doctype_named(name: str):
+	name = name.strip()
+	return name if name and frappe.db.exists("DocType", name) else _UNRESOLVED
+
+
+def _assert_deleted_copy_is_scoped(doctype: str, entries: list, own: set, conditions: list) -> None:
 	"""A Deleted Document row keeps the whole deleted record as JSON in ``data``. Reading
 	it (or ``*``) is allowed only with a filter that pins ``deleted_doctype`` to doctypes
 	that are not credential stores. Decided from the request, before the query, so an
 	alias on the column cannot hide it."""
-	if doctype.casefold() != "deleted document":
+	if doctype.strip().casefold() != "deleted document":
 		return
-	star = any(isinstance(f, str) and f.strip().endswith("*") for f in fields or [])
-	if not star and "data" not in {name.casefold() for name in named}:
+	if not any(_star_parts(entry) for entry in entries) and "data" not in {n.casefold() for n in own}:
 		return
-	pinned = _pinned_deleted_doctypes(filters)
+	pinned = _pinned_deleted_doctypes(conditions)
 	# The database compares names without regard to case or trailing spaces, so a value
 	# counts only when it is, letter for letter, the stored name of a real DocType.
 	exact = [name for name in pinned if frappe.db.get_value("DocType", name, "name") == name]
@@ -228,70 +379,29 @@ def _assert_deleted_copy_is_scoped(doctype: str, fields, filters, named: set) ->
 		)
 
 
-def _pinned_deleted_doctypes(filters) -> list:
-	"""The doctypes an ``=`` or ``in`` filter on ``deleted_doctype`` allows, else []."""
-	if isinstance(filters, str):
-		try:
-			filters = frappe.parse_json(filters)
-		except Exception:
-			return []
-	conditions = []
-	if isinstance(filters, dict):
-		conditions = [[key, value] for key, value in filters.items()]
-	elif isinstance(filters, list | tuple) and filters:
-		conditions = filters if isinstance(filters[0], list | tuple) else [filters]
-	for cond in conditions:
-		if not isinstance(cond, list | tuple) or len(cond) < 2:
+def _pinned_deleted_doctypes(conditions: list) -> list:
+	"""The doctypes an ``=`` or ``in`` condition on ``deleted_doctype`` allows, else []."""
+	for explicit, ref, rest in conditions:
+		if not isinstance(ref, str) or ref.replace("`", "").rsplit(".", 1)[-1].strip() != "deleted_doctype":
 			continue
-		parts = list(cond[1:] if len(cond) >= 4 else cond)
-		if not isinstance(parts[0], str) or parts[0].replace("`", "").rsplit(".", 1)[-1] != "deleted_doctype":
+		if isinstance(explicit, str) and explicit.strip().casefold() != "deleted document":
 			continue
-		value = parts[1:]
-		if len(value) == 1 and isinstance(value[0], list | tuple) and len(value[0]) == 2:
-			value = list(value[0])  # {field: [op, operand]}
-		if len(value) == 1 and isinstance(value[0], str):
-			return [value[0]]
-		if len(value) == 2 and value[0] in ("=", "=="):
-			return [value[1]] if isinstance(value[1], str) else []
-		if len(value) == 2 and str(value[0]).lower() == "in" and isinstance(value[1], list | tuple):
-			return (
-				[v for v in value[1] if isinstance(v, str)]
-				if all(isinstance(v, str) for v in value[1])
-				else []
-			)
+		if len(rest) != 2 or not isinstance(rest[0], str):
+			continue
+		op, value = rest[0].lower(), rest[1]
+		if op in ("=", "==") and isinstance(value, str):
+			return [value]
+		if op == "in" and isinstance(value, list | tuple) and all(isinstance(v, str) for v in value):
+			return list(value)
 	return []
 
 
-_TABLE_REF = re.compile(r"`?tab([^`.\"']+?)`?\s*\.")
-
-
-def _other_doctypes(doctype: str, fields, filters, order_by) -> set:
-	"""Doctypes a read names besides its own: the first element of a four-part filter
-	condition, and every ```tabName``` table reference in the select, filters or sort."""
-	found = set(_TABLE_REF.findall(f"{fields} {filters} {order_by}"))
-	if isinstance(filters, str):
-		try:
-			filters = frappe.parse_json(filters)
-		except Exception:
-			filters = None
-	if isinstance(filters, list | tuple):
-		for cond in filters:
-			if isinstance(cond, list | tuple) and len(cond) >= 4 and isinstance(cond[0], str):
-				found.add(cond[0])
-	found.discard(doctype)
-	return {name for name in found if frappe.db.exists("DocType", name)}
-
-
 def strip_selected_secrets(doctype: str, fields, rows: list) -> list:
-	"""``rows`` without secret fields when the select was a ``*``, which names none. A
-	``*`` can be qualified with another table, so the secret names of every doctype this
-	one reaches are dropped, not only its own."""
-	if any(isinstance(f, str) and f.strip().endswith("*") for f in fields or []):
-		reachable = secret_fields_reachable(doctype)
+	"""``rows`` without the read doctype's own secret fields when the select held a
+	``*``, which names none. Other tables' stars are refused before the query."""
+	if _selects_star(fields):
 		for row in rows:
 			strip_secret_fields(doctype, row)
-			for name in reachable:
-				row.pop(name, None)
 	return rows
 
 
@@ -504,7 +614,7 @@ def _list_rows(
 		# ambiguous once a child-table filter joins a second table (MariaDB 1052).
 		query_order_by = ", ".join(f"`tab{doctype}`.`{field}` {direction}" for field, direction in keys)
 
-	assert_no_secret_read(doctype, fields, filters, order_by)
+	assert_no_secret_read(doctype, fields, filters, order_by, parent_doctype)
 
 	if frappe.get_meta(doctype).istable:
 		if not parent_doctype:
