@@ -57,7 +57,9 @@
 					:class="bodyClass"
 					style="white-space: normal"
 					v-html="html"
+					ref="bodyEl"
 					@click="onBodyClick"
+					@scroll.capture="onBodyScroll"
 				/>
 				<template v-else-if="quoted.quote">
 					<div class="jv-uquote">{{ quoted.quote }}</div>
@@ -212,7 +214,9 @@
 							:class="[bodyClass, { 'jv-reveal': revealing && !reduced }]"
 							style="font-size: 14px; line-height: 1.6; color: var(--text)"
 							v-html="html"
+							ref="bodyEl"
 							@click="onBodyClick"
+							@scroll.capture="onBodyScroll"
 							@animationend="onRevealEnd"
 						></div>
 					</div>
@@ -234,7 +238,9 @@
 						:class="bodyClass"
 						style="font-size: 14px; line-height: 1.6; color: var(--text)"
 						v-html="html"
+						ref="bodyEl"
 						@click="onBodyClick"
+						@scroll.capture="onBodyScroll"
 					></div>
 					<slot :name="noticeAfter" />
 				</template>
@@ -480,23 +486,107 @@ const hasBelowBody = computed(() => !!slots["below-body"]);
 const noticeBefore = computed(() => (props.noticeAfterBody ? "notice-unused" : "notice"));
 const noticeAfter = computed(() => (props.noticeAfterBody ? "notice" : "notice-unused"));
 
-// A code block's copy button (markdown.js ``copyCode``, #2170). The body is v-html,
-// so the click is caught here and copies that block's <code> text, exactly as shown.
+// Code blocks in the body (markdown.js ``copyCode``). The body is v-html, so a click is
+// caught here, on the whole body. Wrap and expanded are kept per block (its position in
+// the body) and put back after every html change: a streamed token replaces the whole
+// body, and the DOM nodes with it.
+const bodyEl = ref(null);
+const codeState = {};
+
+function codeBlocks() {
+	return bodyEl.value ? Array.from(bodyEl.value.querySelectorAll(".jv-md-codeblock")) : [];
+}
+
+function setFlag(el, name, on) {
+	if (on) el.setAttribute(name, "1");
+	else el.removeAttribute(name);
+}
+
+// The fade at the right edge shows while more code lies off to the right.
+function updateOverflow(block) {
+	const pre = block.querySelector("pre");
+	const more = !!pre && !codeState[block.dataset.blockIndex]?.wrap && pre.scrollWidth > pre.clientWidth + 1 && pre.scrollLeft + pre.clientWidth < pre.scrollWidth - 1;
+	setFlag(block, "data-overflow", more);
+}
+
+function applyBlock(block, index) {
+	const st = codeState[index] || {};
+	block.dataset.blockIndex = String(index);
+	setFlag(block, "data-wrap", !!st.wrap);
+	block.querySelector(".jv-code-wrap")?.setAttribute("aria-pressed", st.wrap ? "true" : "false");
+	// Collapse only a settled block: not while the reply is still being written.
+	const bar = block.querySelector(".jv-code-morebar");
+	const settled = !!block.dataset.collapse && !props.working && !block.dataset.open;
+	if (bar) bar.hidden = !settled;
+	if (settled) {
+		const expanded = !!st.expanded;
+		if (expanded) block.removeAttribute("data-collapsed");
+		else block.setAttribute("data-collapsed", block.dataset.collapse);
+		const btn = bar.querySelector(".jv-code-more");
+		btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+		btn.querySelector(".jv-code-more-label").textContent = expanded
+			? "Show less"
+			: `Show all ${block.dataset.lines} lines`;
+	} else {
+		block.removeAttribute("data-collapsed");
+	}
+	updateOverflow(block);
+}
+
+function applyCodeState() {
+	codeBlocks().forEach(applyBlock);
+}
+
+watch(() => [props.html, props.working, showLoader.value], applyCodeState, { flush: "post" });
+onMounted(applyCodeState);
+
+function onBodyScroll(event) {
+	const block = event.target?.closest?.(".jv-md-codeblock");
+	if (block && event.target.matches?.("pre")) updateOverflow(block);
+}
+
+// What Copy puts on the clipboard: the code as written. A terminal's "$ " prompt is left out.
+function codeCopyText(block) {
+	const code = block.querySelector("pre code");
+	if (!code) return "";
+	const clone = code.cloneNode(true);
+	clone.querySelectorAll(".jv-tp").forEach((el) => el.remove());
+	return clone.textContent || "";
+}
+
 function onBodyClick(event) {
-	const btn = event.target?.closest?.(".jv-code-copy");
+	const target = event.target;
+	const toggle = target?.closest?.(".jv-code-wrap, .jv-code-more");
+	if (toggle) {
+		const block = toggle.closest(".jv-md-codeblock");
+		const index = codeBlocks().indexOf(block);
+		if (index < 0) return;
+		event.preventDefault();
+		const st = (codeState[index] = codeState[index] || {});
+		if (toggle.classList.contains("jv-code-wrap")) st.wrap = !st.wrap;
+		else st.expanded = !st.expanded;
+		applyBlock(block, index);
+		return;
+	}
+	const btn = target?.closest?.(".jv-code-copy");
 	if (!btn) return;
 	event.preventDefault();
-	const code = btn.parentElement?.querySelector("pre code");
-	if (!code) return;
-	copyPlain(code.textContent || "").then((ok) => {
+	// An unfinished block (still streaming) cannot be copied yet.
+	if (btn.getAttribute("aria-disabled") === "true") return;
+	const block = btn.closest(".jv-md-codeblock");
+	if (!block || !block.querySelector("pre code")) return;
+	const label = btn.querySelector(".jv-code-copy-label");
+	copyPlain(codeCopyText(block)).then((ok) => {
 		// The title change is not read out, so the parent announces it in its own
 		// live region (the chat's, shared with the reply Copy).
 		emit("code-copy", ok);
 		btn.classList.toggle("is-copied", ok);
 		btn.title = ok ? "Copied" : "Copy failed";
+		if (label) label.textContent = ok ? "Copied" : "Failed";
 		setTimeout(() => {
 			btn.classList.remove("is-copied");
 			btn.title = "Copy";
+			if (label) label.textContent = "Copy";
 		}, 1500);
 	});
 }
@@ -1021,65 +1111,384 @@ const quoted = computed(() =>
 	background: var(--surface-1);
 	border-color: var(--border-2);
 }
-.jv-md-body.jv-md :deep(.jv-md-pre) {
-	margin: 6px 0 12px;
-	padding: 12px 14px;
-	background: var(--surface);
-	border: 1px solid var(--border-2);
-	border-radius: 10px;
-	overflow-x: auto;
+/* ===== code blocks (markdown.js ``copyCode``): header + numbered, highlighted body =====
+   Sizes from the 12-19 canvas: code 13 px on a 21 px line (13 x 1.618), header 40,
+   padding 16, gutter 40, collapse above 24 lines to 15 (15 x 1.618 = 24). */
+.jv-md-body.jv-md {
+	--jv-code-kw: #6d28d9;
+	--jv-code-str: #9a5b0b;
+	--jv-code-com: var(--text-3);
+	--jv-code-add: #15803d;
+	--jv-code-del: #b91c1c;
 }
-.jv-md-body.jv-md :deep(.jv-md-pre code) {
-	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-	font-size: 12px;
-	color: var(--text);
-	white-space: pre;
+html[data-theme="dark"] .jv-md-body.jv-md {
+	--jv-code-kw: #c4b5fd;
+	--jv-code-str: #e3b341;
+	--jv-code-com: #9090a0;
+	--jv-code-add: #4ade80;
+	--jv-code-del: #fca5a5;
 }
-/* code block copy button (#2170): top-right of the block, outside the <pre> so it
-   stays put while a long line scrolls sideways. Shown on hover, always on touch. */
+.jv-md-body.jv-md :deep([hidden]) {
+	display: none !important;
+}
 .jv-md-body.jv-md :deep(.jv-md-codeblock) {
 	position: relative;
+	margin: 6px 0 12px;
+	border: 1px solid var(--border-2);
+	border-radius: 10px;
+	background: var(--surface-1);
+	overflow: hidden;
 }
-.jv-md-body.jv-md :deep(.jv-code-copy) {
-	position: absolute;
-	top: 12px;
-	right: 6px;
-	z-index: 1;
+.jv-md-body.jv-md :deep(.jv-code-head) {
 	display: flex;
 	align-items: center;
-	justify-content: center;
-	width: 26px;
-	height: 26px;
-	padding: 0;
-	border: 1px solid var(--border);
-	border-radius: 6px;
-	background: var(--surface-1);
+	justify-content: space-between;
+	gap: 8px;
+	height: 40px;
+	padding: 0 8px 0 16px;
+	border-bottom: 1px solid var(--border);
+	box-sizing: border-box;
+	font-size: 13px;
+	line-height: 1.2;
+}
+.jv-md-body.jv-md :deep(.jv-code-left) {
+	display: flex;
+	align-items: center;
+	flex: 1;
+	min-width: 0;
+}
+.jv-md-body.jv-md :deep(.jv-code-right) {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	flex: none;
+}
+.jv-md-body.jv-md :deep(.jv-code-path) {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.jv-md-body.jv-md :deep(.jv-code-path svg),
+.jv-md-body.jv-md :deep(.jv-code-term svg) {
+	flex: none;
 	color: var(--text-3);
+}
+.jv-md-body.jv-md :deep(.jv-code-name) {
+	display: flex;
+	min-width: 0;
+}
+.jv-md-body.jv-md :deep(.jv-code-dir) {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--text-3);
+}
+.jv-md-body.jv-md :deep(.jv-code-file) {
+	flex: none;
+	white-space: nowrap;
+	color: var(--text);
+	font-weight: 500;
+}
+.jv-md-body.jv-md :deep(.jv-code-term) {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--text-2);
+}
+.jv-md-body.jv-md :deep(.jv-code-lang) {
+	margin-right: 6px;
+	padding: 2px 6px;
+	border-radius: 4px;
+	background: var(--surface-3);
+	color: var(--text-2);
+	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+	font-size: 12px;
+	line-height: 1.3;
+}
+.jv-md-body.jv-md :deep(.jv-code-copy),
+.jv-md-body.jv-md :deep(.jv-code-wrap) {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 28px;
+	padding: 0 8px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--text-3);
+	font-family: inherit;
+	font-size: 12.5px;
 	cursor: pointer;
-	opacity: 0;
-	transition: opacity 0.12s, color 0.12s, background 0.12s;
+	transition: color 0.12s, background 0.12s;
 }
-.jv-md-body.jv-md :deep(.jv-md-codeblock:hover .jv-code-copy),
-.jv-md-body.jv-md :deep(.jv-code-copy:focus-visible),
-.jv-md-body.jv-md :deep(.jv-code-copy.is-copied) {
-	opacity: 1;
-}
-.jv-md-body.jv-md :deep(.jv-code-copy:hover) {
+.jv-md-body.jv-md :deep(.jv-code-copy:hover),
+.jv-md-body.jv-md :deep(.jv-code-wrap:hover),
+.jv-md-body.jv-md :deep(.jv-code-wrap[aria-pressed="true"]) {
 	color: var(--text);
 	background: var(--surface-2);
-	border-color: var(--border-2);
+}
+.jv-md-body.jv-md :deep(.jv-code-copy:focus-visible),
+.jv-md-body.jv-md :deep(.jv-code-wrap:focus-visible),
+.jv-md-body.jv-md :deep(.jv-code-more:focus-visible) {
+	outline: 2px solid var(--cta);
+	outline-offset: 1px;
 }
 .jv-md-body.jv-md :deep(.jv-code-copy.is-copied) {
 	color: var(--green);
 }
-/* keep the first line's end clear of the button */
-.jv-md-body.jv-md :deep(.jv-md-codeblock .jv-md-pre) {
-	padding-right: 40px;
+.jv-md-body.jv-md :deep(.jv-code-copy[aria-disabled="true"]) {
+	opacity: 0.45;
+	cursor: default;
 }
-@media (hover: none) {
-	.jv-md-body.jv-md :deep(.jv-code-copy) {
-		opacity: 1;
-	}
+.jv-md-body.jv-md :deep(.jv-code-copy[aria-disabled="true"]:hover) {
+	color: var(--text-3);
+	background: transparent;
+}
+.jv-md-body.jv-md :deep(.jv-code-body) {
+	position: relative;
+}
+.jv-md-body.jv-md :deep(.jv-md-codeblock .jv-md-pre) {
+	margin: 0;
+	padding: 8px 0;
+	background: transparent;
+	border: 0;
+	border-radius: 0;
+	overflow-x: auto;
+	overflow-y: hidden;
+}
+.jv-md-body.jv-md :deep(.jv-md-codeblock .jv-md-pre code) {
+	display: block;
+	width: max-content;
+	min-width: 100%;
+	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+	font-size: 13px;
+	line-height: 21px;
+	color: var(--text);
+	white-space: pre;
+}
+.jv-md-body.jv-md :deep(.jv-l) {
+	display: block;
+	min-height: 21px;
+	padding: 0 16px;
+}
+/* line numbers: only on a block of 2+ lines; they stay put while the code scrolls */
+.jv-md-body.jv-md :deep(.jv-code[data-numbered] .jv-l) {
+	padding-left: 0;
+}
+.jv-md-body.jv-md :deep(.jv-code[data-numbered] .jv-l::before) {
+	content: attr(data-n);
+	position: sticky;
+	left: 0;
+	display: inline-block;
+	box-sizing: border-box;
+	width: 40px;
+	padding-right: 16px;
+	background: var(--surface-1);
+	color: var(--text-3);
+	text-align: right;
+	user-select: none;
+}
+.jv-md-body.jv-md :deep(.jv-code[data-wrap] .jv-md-pre code) {
+	width: auto;
+	white-space: pre-wrap;
+	word-break: break-all;
+}
+.jv-md-body.jv-md :deep(.jv-code[data-wrap] .jv-md-pre) {
+	overflow-x: hidden;
+}
+.jv-md-body.jv-md :deep(.jv-code[data-wrap][data-numbered] .jv-l) {
+	padding-left: 40px;
+	text-indent: -40px;
+}
+.jv-md-body.jv-md :deep(.jv-code[data-wrap][data-numbered] .jv-l::before) {
+	position: static;
+	text-indent: 0;
+}
+/* syntax colours: keyword, string, comment, function name. No blue. */
+.jv-md-body.jv-md :deep(.jv-tk-kw) {
+	color: var(--jv-code-kw);
+}
+.jv-md-body.jv-md :deep(.jv-tk-str) {
+	color: var(--jv-code-str);
+}
+.jv-md-body.jv-md :deep(.jv-tk-com) {
+	color: var(--jv-code-com);
+	font-style: italic;
+}
+.jv-md-body.jv-md :deep(.jv-tk-fn) {
+	color: var(--text);
+	font-weight: 600;
+}
+/* diff body: old and new line numbers, a sign column, tinted rows */
+.jv-md-body.jv-md :deep(.jv-code[data-kind="diff"] .jv-l) {
+	padding: 0;
+}
+.jv-md-body.jv-md :deep(.jv-dn) {
+	display: inline-block;
+	box-sizing: border-box;
+	width: 40px;
+	padding-right: 8px;
+	color: var(--text-3);
+	font-style: normal;
+	text-align: right;
+	user-select: none;
+}
+.jv-md-body.jv-md :deep(.jv-dn::before) {
+	content: attr(data-n);
+}
+.jv-md-body.jv-md :deep(.jv-ds) {
+	display: inline-block;
+	width: 16px;
+	color: var(--text-3);
+	font-weight: 600;
+}
+.jv-md-body.jv-md :deep(.jv-df-add) {
+	background: var(--green-bg);
+}
+.jv-md-body.jv-md :deep(.jv-df-add .jv-ds) {
+	color: var(--jv-code-add);
+}
+.jv-md-body.jv-md :deep(.jv-df-del) {
+	background: var(--red-bg);
+}
+.jv-md-body.jv-md :deep(.jv-df-del .jv-ds) {
+	color: var(--jv-code-del);
+}
+.jv-md-body.jv-md :deep(.jv-code[data-kind="diff"] .jv-df-hunk) {
+	margin-bottom: 4px;
+	padding: 4px 16px;
+	background: var(--surface-2);
+	color: var(--text-3);
+}
+.jv-md-body.jv-md :deep(.jv-df-meta) {
+	display: none;
+}
+.jv-md-body.jv-md :deep(.jv-code[data-kind="diff"] .jv-df-note) {
+	padding-left: 96px;
+	color: var(--text-3);
+}
+/* terminal body */
+.jv-md-body.jv-md :deep(.jv-tp) {
+	color: var(--text-3);
+	user-select: none;
+}
+/* the unfinished block of a reply still being written */
+.jv-md-body.jv-md :deep(.jv-code-caret) {
+	display: inline-block;
+	width: 8px;
+	height: 16px;
+	margin-left: 1px;
+	vertical-align: text-bottom;
+	background: var(--text);
+}
+/* fades: right edge while code scrolls sideways, bottom (top for a terminal) while collapsed */
+.jv-md-body.jv-md :deep(.jv-code-fadex),
+.jv-md-body.jv-md :deep(.jv-code-fadey) {
+	display: none;
+	position: absolute;
+	pointer-events: none;
+}
+.jv-md-body.jv-md :deep(.jv-code-fadex) {
+	top: 0;
+	right: 0;
+	bottom: 0;
+	width: 48px;
+	background: linear-gradient(90deg, transparent, var(--surface-1));
+}
+.jv-md-body.jv-md :deep(.jv-code[data-overflow] .jv-code-fadex) {
+	display: block;
+}
+.jv-md-body.jv-md :deep(.jv-code-fadey) {
+	left: 0;
+	right: 0;
+	height: 64px;
+}
+.jv-md-body.jv-md :deep(.jv-code[data-collapsed="head"] .jv-code-fadey) {
+	display: block;
+	bottom: 0;
+	background: linear-gradient(180deg, transparent, var(--surface-1) 80%);
+}
+.jv-md-body.jv-md :deep(.jv-code[data-collapsed="tail"] .jv-code-fadey) {
+	display: block;
+	top: 0;
+	background: linear-gradient(0deg, transparent, var(--surface-1) 80%);
+}
+.jv-md-body.jv-md :deep(.jv-code[data-collapsed="head"] .jv-l:nth-child(n + 16)),
+.jv-md-body.jv-md :deep(.jv-code[data-collapsed="tail"] .jv-l:nth-last-child(n + 16)) {
+	display: none;
+}
+.jv-md-body.jv-md :deep(.jv-code-morebar) {
+	display: flex;
+	justify-content: center;
+	padding: 0 0 8px;
+	background: var(--surface-1);
+}
+.jv-md-body.jv-md :deep(.jv-code[data-collapse="tail"] .jv-code-morebar) {
+	padding: 8px 0 0;
+}
+.jv-md-body.jv-md :deep(.jv-code-more) {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 28px;
+	padding: 0 12px;
+	border: 1px solid var(--border-2);
+	border-radius: 99px;
+	background: var(--surface);
+	color: var(--text-2);
+	font-family: inherit;
+	font-size: 12.5px;
+	cursor: pointer;
+}
+.jv-md-body.jv-md :deep(.jv-code-more:hover) {
+	color: var(--text);
+	background: var(--surface-2);
+}
+.jv-md-body.jv-md :deep(.jv-code-more[aria-expanded="true"] svg) {
+	transform: rotate(180deg);
+}
+/* file and GitHub chips: `overdue.py:12`, a blob link, a pull request link */
+.jv-md-body.jv-md.jv-md :deep(.jv-fchip),
+.jv-md-body.jv-md.jv-md :deep(.jv-ghchip) {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 1px 6px;
+	border: 1px solid var(--border);
+	border-radius: 5px;
+	background: var(--surface-2);
+	color: var(--text);
+	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+	font-size: 12.5px;
+	font-weight: 400;
+	text-decoration: none;
+	white-space: nowrap;
+	vertical-align: 1px;
+}
+.jv-md-body.jv-md.jv-md :deep(.jv-ghchip) {
+	font-family: inherit;
+}
+.jv-md-body.jv-md.jv-md :deep(.jv-fchip::before),
+.jv-md-body.jv-md.jv-md :deep(.jv-ghchip::before) {
+	content: "";
+	flex: none;
+	width: 12px;
+	height: 12px;
+	background: var(--text-3);
+	-webkit-mask: var(--jv-chip-icon) center / contain no-repeat;
+	mask: var(--jv-chip-icon) center / contain no-repeat;
+}
+.jv-md-body.jv-md.jv-md :deep(.jv-fchip) {
+	--jv-chip-icon: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'><path d='M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z'/><path d='M14 3v6h6'/></svg>");
+}
+.jv-md-body.jv-md.jv-md :deep(.jv-ghchip) {
+	--jv-chip-icon: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'><circle cx='6' cy='6' r='2.5'/><circle cx='6' cy='18' r='2.5'/><circle cx='18' cy='18' r='2.5'/><path d='M6 8.5v7'/><path d='M18 15.5V9a3 3 0 0 0-3-3h-4'/></svg>");
+}
+.jv-md-body.jv-md.jv-md :deep(.jv-fchip-line) {
+	color: var(--text-3);
 }
 /* markdown content → the imported design's table look */
 .jv-md-body.jv-md :deep(.jv-md-p) {
