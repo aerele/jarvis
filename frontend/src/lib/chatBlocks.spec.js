@@ -136,6 +136,11 @@ describe("blank lines inside code", () => {
 		expect(out).toContain("```\n\nDone.");
 	});
 
+	it("keeps them in an indented block inside a list item", () => {
+		const out = stripBlocks("1. Step:\n\n   ```python\n   import x\n\n\n   def f():\n   ```\n", false);
+		expect(out).toContain("import x\n\n\n   def f():");
+	});
+
 	it("keeps them while the block is still streaming", () => {
 		const out = stripBlocks("```python\nimport frappe\n\n\ndef", true);
 		expect(out).toContain("import frappe\n\n\ndef");
