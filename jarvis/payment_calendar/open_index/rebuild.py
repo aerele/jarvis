@@ -29,6 +29,7 @@ import copy
 import json
 import time
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 import frappe
 from frappe.utils import add_months, get_datetime, getdate, now_datetime
@@ -54,6 +55,7 @@ from jarvis.payment_calendar.open_index.constants import (
 	BACKLOG_AFTER,
 	C2_DEAD_RESUMES_MAX,
 	C2_UNIT_TARGET_MS,
+	DOCTYPE_BUILD_SUMMARY,
 	DOCTYPE_CANDIDATE,
 	DOCTYPE_OUTLIER,
 	INDEX_FORMAT,
@@ -64,6 +66,7 @@ from jarvis.payment_calendar.open_index.constants import (
 	REBUILD_SLICE_S,
 	RESUME_RETRY_AFTER,
 	SELECT_BUDGET_FACTOR,
+	SELECT_BUDGET_LOOKBACK_ROWS,
 	SELECT_BUDGET_MIN,
 	SELECT_BUDGET_MS,
 	SELECT_DEAD_RESUMES_MAX,
@@ -73,7 +76,9 @@ from jarvis.payment_calendar.open_index.constants import (
 	SELECT_SCAN_MAX,
 	SELECT_SCAN_MIN,
 	SELECT_UNIT_TARGET_MS,
+	SELECTOR_VERSION,
 	SIDES,
+	SLOW_SHARE,
 	STATE_TABLE,
 	VOUCHERS_PER_TXN,
 )
@@ -112,6 +117,7 @@ _C2_SAVEPOINT = "pcal_c2"
 _SELECT_SAVEPOINT = "pcal_select"
 _COMPARE_SAVEPOINT = "pcal_compare"
 _MARK_SAVEPOINT = "pcal_mark"
+_BUDGET_SAVEPOINT = "pcal_budget"
 # Phases whose error text may hold a voucher name (the query is in it): `_failed` logs the class only.
 _QUIET_PHASES = ("select", "c2", "compare")
 _C2_TIMEOUT_MARGIN_S = 30
@@ -607,8 +613,66 @@ def _selector_fields(company: str) -> dict:
 			"cursor": {},
 			"dead_resumes": 0,
 			"next_ms": SELECT_FIRST_UNIT_MS,
+			"budget_ms": _select_budget_ms(company),
 		}
 	}
+
+
+_FULL_PASS_MODES = ("off", "shadow")  # the effective modes whose phase 2 builds every invoice
+
+
+def _select_budget_ms(company: str) -> int:
+	"""The time budget of the select units of a new build: `max(SELECT_BUDGET_MS, SLOW_SHARE x last full phase 2 ms)`.
+
+	It agrees with the `slow` rule of the gate (`open_selector._is_slow`): a selector that takes up to `SLOW_SHARE` of
+	phase 2 is accepted there, so the fixed floor alone would end every build of a very large company in `Budget`, and
+	it could never get a `clean` row. The phase 2 time is that of the company's latest Build Summary row of this
+	selector version, whatever its verdict, that has one (a `failed` build may have none) and whose phase 2 was a full
+	pass: `mode_effective` is `off` or `shadow`. A build in mode `on` builds only the outliers and the selector's
+	candidates, so its phase 2 is small and would shrink the budget to the floor. One read of the
+	`company_version` index at the start of the build: the value stays in the checkpoint (`select.budget_ms`) and in
+	the Build Summary counter `select_budget_ms`. No such row, or a read that fails (one `budget_read_failed` log line
+	with the class): the floor alone.
+	"""
+	with isolation.isolated(_BUDGET_SAVEPOINT) as step:
+		budget = _scaled_budget_ms(company)
+	if step.error:  # the read must never stop the start of a build: the floor, and the class only in the log
+		frappe.logger("payment_calendar").error(
+			"pcal2_open_selector budget_read_failed class=%s", type(step.error).__name__
+		)
+		return SELECT_BUDGET_MS
+	return budget
+
+
+def _scaled_budget_ms(company: str) -> int:
+	"""`_select_budget_ms` without its guard: one read of the newest Build Summary rows, the first with a phase 2."""
+	if not frappe.db.table_exists(DOCTYPE_BUILD_SUMMARY):
+		return SELECT_BUDGET_MS
+	table = frappe.qb.DocType(DOCTYPE_BUILD_SUMMARY)
+	rows = (
+		frappe.qb.from_(table)
+		.select(table.counters)
+		.where(table.company == company)
+		.where(table.selector_version == SELECTOR_VERSION)
+		.where(table.mode_effective.isin(_FULL_PASS_MODES))
+		.orderby(table.flipped_at, order=frappe.qb.desc)
+		.orderby(table.creation, order=frappe.qb.desc)
+		.limit(SELECT_BUDGET_LOOKBACK_ROWS)
+		.run()
+	)
+	for (counters,) in rows:
+		phase2_ms = _phase2_ms(counters)
+		if phase2_ms > 0:
+			return int(max(SELECT_BUDGET_MS, SLOW_SHARE * phase2_ms))
+	return SELECT_BUDGET_MS
+
+
+def _phase2_ms(counters) -> Decimal:
+	"""`phase2_ms` of the counters text of a Build Summary row; 0 when the text or the number is not usable."""
+	try:
+		return Decimal(str(json.loads(counters or "{}").get("phase2_ms") or 0))
+	except (ValueError, AttributeError, ArithmeticError):
+		return Decimal(0)
 
 
 def _first_checkpoint(current: state.IndexState) -> dict:
@@ -1416,8 +1480,9 @@ def _over_budget(select: dict) -> bool:
 	"""True when the select units of the build have used up the budget of the selector (M7).
 
 	The walk reads the against index of the whole site, so the work does not follow the company: more examined index
-	entries than `SELECT_BUDGET_FACTOR` per company row plus `SELECT_BUDGET_MIN`, or more than `SELECT_BUDGET_MS` in the
-	units, ends the selector (`Budget`): the build goes on with the full pass. The rows are the company's real count
+	entries than `SELECT_BUDGET_FACTOR` per company row plus `SELECT_BUDGET_MIN`, or more than `select.budget_ms` in the units, ends the selector (`Budget`): the build goes on with the full pass.
+	`budget_ms` is `SELECT_BUDGET_MS` or, when more, `SLOW_SHARE` of the company's last phase 2 (`_select_budget_ms`,
+	read once at the start of the build; a checkpoint without it uses `SELECT_BUDGET_MS`). The rows are the company's real count
 	(`select.company_entries`, one index count in the first walk unit, up to `ENTRIES_COUNT_MAX`), so a company of
 	millions of rows gets a budget in proportion. A small company on a very large site stops early, on purpose: the walk
 	would read the whole site for it. Without that count (a build that began before it existed) the capped count of the
@@ -1426,10 +1491,9 @@ def _over_budget(select: dict) -> bool:
 	rows = select.get("company_entries")
 	if rows is None:
 		rows = (select.get("cursor") or {}).get("company_rows", 0)
-	return (
-		select.get("examined", 0) > SELECT_BUDGET_FACTOR * rows + SELECT_BUDGET_MIN
-		or select.get("ms", 0) > SELECT_BUDGET_MS
-	)
+	return select.get("examined", 0) > SELECT_BUDGET_FACTOR * rows + SELECT_BUDGET_MIN or select.get(
+		"ms", 0
+	) > select.get("budget_ms", SELECT_BUDGET_MS)
 
 
 def _detail(error: Exception | str) -> str:

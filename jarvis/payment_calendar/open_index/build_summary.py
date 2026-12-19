@@ -12,7 +12,8 @@ are in the `sample` column alone, a desk-denied column of the site). They are:
   took the walk), `path`, `company_rows`, `company_entries` (the walk's real row count, the budget measure), `phase2_ms`, `replay_ms`, `hist_ms`, `outliers_ms`;
 - the set-based phase 1b: `c2_units`, `c2_unit_max_ms`, `c2_error`, `c2_dead_resumes`;
 - the selector: `select_ms`, `select_pages`, `select_rows`, `rows_examined`, `select_unit_max_ms`, `doubled`,
-  `aggregated`, `null_rows`, `candidates`, `candidate_ple_rows`, and `select_error` (the class that ended it:
+  `aggregated`, `null_rows`, `candidates`, `candidate_ple_rows`, `select_budget_ms` (the time budget of the build's
+  select units: the floor, or the scaled one of OD-R2b; 0 with no selector), and `select_error` (the class that ended it:
   `DeadResume`, `Budget`, `NullRowsOver`, `NoProgress` or the class of an error);
 - the compare and the marks: `built`, `produced`, `missing`, `late`, `deferred`, `misses`, `miss_overflow`,
   `outlier_diff`, `compare_error`, `mark_error` (the replay could not move `miss` rows to `late`: the verdict is `failed`).
@@ -39,6 +40,7 @@ from jarvis.payment_calendar.open_index import metrics, open_selector, state
 from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_BUILD_SUMMARY,
 	DOCTYPE_CANDIDATE,
+	SELECT_BUDGET_MS,
 	SELECTOR_VERSION,
 )
 
@@ -162,6 +164,7 @@ def _counters(row: state.IndexState, checkpoint: dict, counts: dict, now: dateti
 		"c2_error": c2.get("error", ""),
 		"c2_dead_resumes": c2.get("dead_resumes", 0),
 		"select_ms": phase_ms.get("select", 0),
+		"select_budget_ms": select.get("budget_ms", SELECT_BUDGET_MS if select else 0),
 		"select_error": select.get("error", ""),
 		"select_pages": select.get("units", 0),
 		"select_rows": select.get("rows", 0),

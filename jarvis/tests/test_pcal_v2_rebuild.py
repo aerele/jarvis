@@ -55,8 +55,11 @@ from jarvis.payment_calendar.open_index.constants import (
 	INVOICE_DOCTYPE,
 	LARGE_REBUILD_ROWS,
 	REBUILD_SLICE_S,
+	SELECT_BUDGET_LOOKBACK_ROWS,
+	SELECT_BUDGET_MS,
 	SELECT_FIRST_UNIT_MS,
 	SELECTOR_VERSION,
+	SLOW_SHARE,
 )
 from jarvis.payment_calendar.open_index.lock import site_lock
 from jarvis.payment_calendar.open_index.window import choose_window, is_outlier
@@ -2838,6 +2841,133 @@ class SelectorStepCase(RebuildBase):
 				self.assertEqual(select["company_entries"], entries)
 				self.assertEqual(select.get("error"), "Budget" if over else None)
 
+	def prior_summary(
+		self, build_version: int, phase2_ms: int, flipped_at: datetime, verdict="clean", mode="shadow"
+	) -> None:
+		"""A Build Summary row of this company, as an earlier build left it (committed)."""
+		numbers = {"mode_frozen": mode, "mode_effective": mode, "phase2_ms": phase2_ms}
+		build_summary._insert(self.company, build_version, verdict, numbers, [], flipped_at)
+		frappe.db.commit()
+
+	def test_budget_ms_floor_without_row(self):
+		"""OD-R2b: a company with no Build Summary row gets the fixed `SELECT_BUDGET_MS` alone."""
+		_wipe(self.company)
+		self.started()
+		self.assertEqual(self.select()["budget_ms"], SELECT_BUDGET_MS)
+
+	def test_budget_ms_follows_last_phase2(self):
+		"""OD-R2b: budget = max(floor, SLOW_SHARE x last phase 2), so a select the `slow` rule accepts is not stopped."""
+		self.walk()
+		_wipe(self.company)
+		self.prior_summary(1, 900 * 60_000, NOW)  # 900 min of phase 2: a 10 % selector may take 90 min
+		clock = _Clock()
+		self.started()
+		self.run_until("invoices")
+		self.assertEqual(self.select()["budget_ms"], int(SLOW_SHARE * 900 * 60_000))
+		with (
+			patch.object(rebuild, "_clock", clock),
+			self.timed_select(clock, [30 * 60.0], rows=[4], examined=[4]),
+		):
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		select = self.select()
+		self.assertGreater(select["ms"], SELECT_BUDGET_MS)  # the 30 min are over the old fixed budget
+		self.assertNotEqual(select.get("error"), "Budget")
+		self.assertFalse(select["done"] and select.get("error"))
+
+	def test_budget_ms_ends_a_select_over_the_scaled_budget(self):
+		"""OD-R2b: the scaled budget still ends a select that is over it (no prior row of a small phase 2 lifts it)."""
+		self.walk()
+		_wipe(self.company)
+		self.prior_summary(1, 100 * 60_000, NOW)  # 100 min x 10 % = 10 min: the 20 min floor wins
+		clock = _Clock()
+		self.started()
+		self.run_until("invoices")
+		self.assertEqual(self.select()["budget_ms"], SELECT_BUDGET_MS)
+		with (
+			patch.object(rebuild, "_clock", clock),
+			self.timed_select(clock, [21 * 60.0], rows=[4], examined=[4]),
+		):
+			self.assertEqual(self.slice_once(), rebuild.CONTINUE)
+		self.assertEqual(self.select().get("error"), "Budget")
+
+	def test_budget_ms_ignores_open_only_rows(self):
+		"""OD-R2b: only a full pass sets it; a newer `on` row (an open-only phase 2, small) is skipped."""
+		_wipe(self.company)
+		self.prior_summary(1, 900 * 60_000, NOW - timedelta(days=2), mode="shadow")
+		self.prior_summary(2, 5 * 60_000, NOW - timedelta(days=1), mode="on")
+		self.started()
+		self.assertEqual(self.select()["budget_ms"], 5_400_000)
+
+	def test_budget_ms_is_in_the_build_summary(self):
+		"""m-1: the budget of the build is a Build Summary counter, so an operator can tell the floor from a scaled one."""
+		self.walk()
+		_wipe(self.company)
+		self.prior_summary(1, 900 * 60_000, NOW)
+		version = self.started().building_version
+		self.run_to_flip()
+		self.assertEqual(_summary(self.company, version)["counters"]["select_budget_ms"], 5_400_000)
+
+	def test_budget_ms_read_failure_is_the_floor(self):
+		"""m-2: a failed budget read (a bad counters text) is logged by class only and the build starts on the floor."""
+		_wipe(self.company)
+		self.prior_summary(1, 900 * 60_000, NOW)
+		with (
+			patch.object(rebuild, "_phase2_ms", side_effect=OverflowError("secret-company-name")),
+			patch.object(frappe, "logger") as logger,
+		):
+			version = self.started().building_version
+		self.assertEqual(self.select()["budget_ms"], SELECT_BUDGET_MS)
+		lines = [call.args[0] % call.args[1:] for call in logger.return_value.error.call_args_list]
+		self.assertEqual(
+			[line for line in lines if "budget_read_failed" in line],
+			["pcal2_open_selector budget_read_failed class=OverflowError"],
+		)
+		self.assertFalse([line for line in lines if "secret-company-name" in line])
+		self.run_to_flip()
+		self.assertIsNotNone(_summary(self.company, version))
+
+	def test_budget_ms_reads_only_this_company_and_version(self):
+		"""m-4: a row of another company or of another selector version does not set the budget."""
+		other = f"{self.company}-other"
+		self.addCleanup(_wipe, other)
+		_wipe(self.company)
+		self.prior_summary(1, 900 * 60_000, NOW)
+		build_summary._insert(
+			other, 1, "clean", {"mode_frozen": "shadow", "mode_effective": "shadow", "phase2_ms": 9_000 * 60_000},
+			[], NOW,
+		)  # fmt: skip
+		frappe.db.commit()
+		self.started()
+		self.assertEqual(self.select()["budget_ms"], 5_400_000)  # not 54 min x 10 of the other company
+		frappe.db.sql(
+			f"UPDATE `{SUMMARY_TABLE}` SET selector_version = %s WHERE company = %s",
+			(SELECTOR_VERSION + 1, self.company),
+		)
+		frappe.db.commit()
+		self.assertEqual(rebuild._select_budget_ms(self.company), SELECT_BUDGET_MS)
+
+	def test_budget_ms_looks_back_a_bounded_number_of_rows(self):
+		"""m-4: only the newest `SELECT_BUDGET_LOOKBACK_ROWS` rows are read: a full-pass row behind them is not found."""
+		_wipe(self.company)
+		self.prior_summary(1, 900 * 60_000, NOW - timedelta(days=100))
+		for number in range(SELECT_BUDGET_LOOKBACK_ROWS - 1):  # rows with no phase 2, newer
+			self.prior_summary(2 + number, 0, NOW - timedelta(days=50 - number), verdict="failed")
+		self.assertEqual(rebuild._select_budget_ms(self.company), 5_400_000)  # the 20th row is still read
+		self.prior_summary(99, 0, NOW - timedelta(days=1), verdict="failed")
+		self.assertEqual(rebuild._select_budget_ms(self.company), SELECT_BUDGET_MS)  # now 21 rows deep
+
+	def test_budget_ms_is_read_once_and_frozen(self):
+		"""OD-R2b: the newest row WITH a phase 2 sets it at the start; a later row does not move it in the build."""
+		_wipe(self.company)
+		self.prior_summary(1, 900 * 60_000, NOW - timedelta(days=2))
+		self.prior_summary(2, 0, NOW - timedelta(days=1), verdict="failed")  # no real phase 2: skipped
+		self.started()
+		self.assertEqual(self.select()["budget_ms"], 5_400_000)
+		self.prior_summary(3, 2_000 * 60_000, NOW)  # a newer row appears mid-build
+		self.run_until("invoices")
+		self.slice_once()
+		self.assertEqual(self.select()["budget_ms"], 5_400_000)
+
 	def test_a_stopped_entry_count_does_not_fail_the_select(self):
 		"""m-2: the count of the walk budget is capped; when it stops, the capped path count sizes the budget."""
 		self.walk()
@@ -2927,7 +3057,7 @@ SUMMARY_COUNTERS = (
 	"c2_dead_resumes", "select_ms", "select_pages", "select_rows", "rows_examined", "select_unit_max_ms",
 	"doubled", "aggregated", "null_rows", "candidates", "candidate_ple_rows", "built", "produced", "missing",
 	"late", "deferred", "misses", "miss_overflow", "outlier_diff", "compare_error", "phase2_ms", "replay_ms",
-	"select_error", "mark_error", "mode_unknown", "company_entries",
+	"select_error", "mark_error", "mode_unknown", "company_entries", "select_budget_ms",
 )  # fmt: skip
 
 
