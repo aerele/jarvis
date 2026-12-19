@@ -83,6 +83,7 @@ from jarvis.exceptions import (
 from jarvis.tools import _expr
 from jarvis.tools._doctype_name import canonical_doctype
 from jarvis.tools._export import masking
+from jarvis.tools._secret_guard import refuse_secret_doctype, refuse_secret_fields
 
 # Row guard: refuse a result over this size unless the caller passes
 # ``confirm_large=True``. Mirrors the run_query guard so the agent's
@@ -550,6 +551,8 @@ def _compile(spec: dict, *, export_limit: int | None = None) -> tuple:
 
 	# Step 2: collect all referenced DocTypes for the permission gates.
 	doctypes = _collect_doctypes(spec)
+	for dt in doctypes:
+		refuse_secret_doctype(dt)
 
 	# Step 3: DocType-level read permission gate (mirrors run_query). The plain
 	# has_permission check comes first and is the only thing on the happy path -
@@ -1107,6 +1110,10 @@ def _validate_column(dt: str, field: str, base_doctype: str | None = None) -> No
 	# standard-field references without recursing through the patched Engine.
 	if field in _OPTIONAL_FIELDS or field in _DEFAULT_FIELDS or field in _CHILD_FIELDS:
 		return
+	# Credentials never leave through a column, whatever role the caller holds. This
+	# covers select, where, having, join on, group_by, order_by and aggregate arguments:
+	# all resolve their column here.
+	refuse_secret_fields(dt, [field])
 	# Field-level ACL — permlevel-aware AND child-table-aware. A child (istable)
 	# DocType queried as the FROM/base doctype (dt == base_doctype) has no
 	# standalone permissions, so resolving it with parenttype=None blackholes

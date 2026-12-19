@@ -1,0 +1,105 @@
+"""The agent's read tools hold the rule the prompt states: never surface credentials.
+
+compute's own refusals are covered in test_compute.py; the shared definitions are the
+same module, so these tests cover the other tools. Run as Administrator on purpose: no
+role may read a credential through the agent.
+"""
+
+import frappe
+from frappe.tests.utils import FrappeTestCase
+
+from jarvis.exceptions import PermissionDeniedError
+from jarvis.tools.download_pdf import download_pdf
+from jarvis.tools.get_doc import get_doc
+from jarvis.tools.get_linked_docs import get_linked_docs
+from jarvis.tools.get_list import get_list
+from jarvis.tools.query import query
+
+_TODO_USER = {
+	"from": "ToDo",
+	"alias": "t",
+	"joins": [{"doctype": "User", "alias": "u", "on": {"u.name": "t.allocated_to"}}],
+}
+
+
+class TestReadToolsRefuseSecrets(FrappeTestCase):
+	def test_a_whole_secret_doctype_is_refused_by_every_entry_point(self):
+		with self.assertRaisesRegex(PermissionDeniedError, "credentials"):
+			get_list("OAuth Bearer Token")
+		with self.assertRaisesRegex(PermissionDeniedError, "credentials"):
+			get_doc("OAuth Bearer Token", "any-token")
+		with self.assertRaisesRegex(PermissionDeniedError, "credentials"):
+			get_doc("Error Log", names=["x"])
+		with self.assertRaisesRegex(PermissionDeniedError, "credentials"):
+			query({"from": "Error Log", "select": ["name"]})
+		with self.assertRaisesRegex(PermissionDeniedError, "credentials"):
+			download_pdf("Email Queue", "x")
+
+	def test_a_secret_doctype_hidden_behind_a_join_is_refused(self):
+		spec = {
+			"from": "User",
+			"alias": "u",
+			"joins": [{"doctype": "OAuth Bearer Token", "alias": "b", "on": {"b.user": "u.name"}}],
+			"select": ["u.name"],
+		}
+		with self.assertRaisesRegex(PermissionDeniedError, "credentials"):
+			query(spec)
+
+	def test_get_doc_drops_credentials_and_keeps_ordinary_fields(self):
+		doc = get_doc("User", "Administrator")
+		self.assertNotIn("api_key", doc)
+		self.assertNotIn("api_secret", doc)
+		self.assertNotIn("reset_password_key", doc)
+		self.assertEqual(doc["name"], "Administrator")
+		self.assertIn("email", doc)
+
+	def test_get_doc_refuses_to_page_or_pick_a_secret_field(self):
+		with self.assertRaisesRegex(PermissionDeniedError, "api_key"):
+			get_doc("User", "Administrator", fields=["api_key"])
+
+	def test_get_list_refuses_selecting_filtering_or_sorting_a_secret_field(self):
+		for kwargs in (
+			{"fields": ["name", "api_key"]},
+			{"fields": [{"MAX": "api_secret"}]},
+			{"filters": [["api_key", "like", "a%"]]},
+			{"filters": {"reset_password_key": ["like", "a%"]}},
+			{"order_by": "api_key desc"},
+		):
+			with self.subTest(kwargs=kwargs), self.assertRaisesRegex(PermissionDeniedError, "credentials"):
+				get_list("User", **kwargs)
+
+	def test_get_list_star_select_drops_secret_columns(self):
+		rows = get_list("User", fields=["*"], filters={"name": "Administrator"})
+		self.assertEqual(rows[0]["name"], "Administrator")
+		self.assertNotIn("api_key", rows[0])
+		self.assertNotIn("api_secret", rows[0])
+
+	def test_query_refuses_a_secret_column_directly_and_through_a_join_alias(self):
+		for clause in (
+			{"select": ["u.api_key"]},
+			{"select": ["t.name"], "where": [{"field": "u.api_key", "op": "like", "value": "a%"}]},
+			{"select": ["t.name"], "order_by": [{"field": "u.api_secret"}]},
+			{"select": [{"agg": "max", "field": "u.api_key", "as": "k"}]},
+		):
+			with self.subTest(clause=clause), self.assertRaisesRegex(PermissionDeniedError, "api_"):
+				query({**_TODO_USER, **clause})
+		with self.assertRaisesRegex(PermissionDeniedError, "api_key"):
+			query({"from": "User", "select": ["api_key"]})
+
+	def test_linked_names_of_a_secret_doctype_are_not_listed(self):
+		linked = get_linked_docs("User", "Administrator")["linked"]
+		self.assertNotIn("OAuth Bearer Token", linked)
+
+	def test_ordinary_reads_are_unchanged(self):
+		self.assertEqual(get_list("User", filters={"name": "Administrator"})[0]["name"], "Administrator")
+		self.assertEqual(
+			query(
+				{
+					"from": "User",
+					"select": ["name", "email"],
+					"where": [{"field": "name", "op": "=", "value": "Administrator"}],
+				}
+			)["rows"][0]["name"],
+			"Administrator",
+		)
+		self.assertTrue(frappe.db.exists("User", "Administrator"))

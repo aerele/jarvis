@@ -10,6 +10,7 @@ from jarvis.tools.get_list import (
 	_child_table_parents,
 	assert_child_query_fields_readable,
 	assert_child_table_field_readable,
+	assert_no_secret_read,
 )
 
 # Server-side hard ceiling. ABOVE this we FAIL CLOSED (raise) rather than return
@@ -161,6 +162,7 @@ def authorize_filter(doctype, fields, filters, order_by, parent_doctype):
 		raise PermissionDeniedError(f"no export permission on {export_dt}")
 
 	cols = list(fields) if fields else _default_fields(doctype)
+	assert_no_secret_read(doctype, cols, filters, order_by)
 	# Same core gap as get_list: a child's filter / sort / aggregate field is not
 	# permlevel-checked against parent_doctype by the query engine.
 	assert_child_query_fields_readable(doctype, parent_doctype, cols, filters, order_by)

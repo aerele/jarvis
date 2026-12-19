@@ -1,0 +1,148 @@
+"""What the agent must never read: credentials, one-time keys, raw payloads and mails.
+
+One definition for every read path. ``compute`` adds its own rule on top (it refuses
+the jarvis app's doctypes too); ``get_doc``, ``get_list``, ``query`` and the exports use
+only what is here, because they read Jarvis's own records on purpose.
+"""
+
+import re
+
+import frappe
+
+from jarvis.exceptions import PermissionDeniedError
+
+# Core doctypes that hold sign-in tokens and keys, or whole mails, request payloads,
+# deleted records and tracebacks (where tokens, keys and password-reset links end up).
+SECRET_DOCTYPES = frozenset(
+	{
+		"Error Log",
+		"Email Queue",
+		"Email Queue Recipient",
+		"Unhandled Email",
+		"Deleted Document",
+		"Webhook Request Log",
+		"Recorder",
+		"System Console",
+		"OAuth Bearer Token",
+		"OAuth Authorization Code",
+		"OAuth Client",
+		"OAuth Client Role",
+		"OAuth Scope",
+		"OAuth Settings",
+		"OAuth Provider Settings",
+		"Token Cache",
+		"Connected App",
+		"Social Login Key",
+		"Social Login Keys",
+		"User Social Login",
+		"LDAP Settings",
+		"LDAP Group Mapping",
+	}
+)
+
+# Fields that hold credentials or one-time keys, on doctypes the agent otherwise reads: a
+# System Manager reads User, but its password-reset key is a login. Never selected,
+# filtered, sorted or grouped on, and stripped from records and report rows. Besides
+# these, every Password field and every text field named like a secret (SECRET_NAME).
+SECRET_FIELDS = {
+	"User": frozenset({"reset_password_key", "api_key", "api_secret"}),
+	"Document Share Key": frozenset({"key"}),
+	"User Invitation": frozenset({"key"}),
+	"Web Form Request": frozenset({"key"}),
+	"Webhook Header": frozenset({"value"}),
+	"Website Settings": frozenset({"indexing_authorization_code"}),
+	# Query parameters sent to the exchange-rate service: the API key is one of them.
+	"Currency Exchange Settings Details": frozenset({"value"}),
+	# Payloads and headers of calls to outside services carry tokens and keys.
+	"Integration Request": frozenset(
+		{"data", "output", "error", "url", "request_headers", "response_headers"}
+	),
+	# Serialized documents and exported pages (a Version can record an api_key change).
+	"Version": frozenset({"data"}),
+	"Access Log": frozenset({"page", "filters"}),
+	# One-time codes sent by SMS for two-factor sign-in.
+	"SMS Log": frozenset({"message"}),
+	# India Compliance: GST portal sign-in (password and api_secret are Password fields).
+	"GST Credential": frozenset({"username", "session_key", "auth_token", "app_key", "session_ip"}),
+}
+_SECRET_NAME = re.compile(
+	r"secret|password|passwd|passcode|private_key|(?:^|_)(?:token|api_key|access_key|otp|nonce|session_id)$",
+	re.IGNORECASE,
+)
+# Field types that can hold a secret (a Check or a Date named "password_..." cannot).
+_TEXT_FIELDTYPES = frozenset(
+	{"Data", "Small Text", "Text", "Long Text", "Code", "Password", "Read Only", "JSON", "Text Editor"}
+)
+SECRET_NAME = re.compile(
+	r"secret|password|passwd|passcode|private_key|(?:^|_)(?:token|api_key|access_key|otp|nonce|session_id)$",
+	re.IGNORECASE,
+)
+# Field types that can hold a secret (a Check or a Date named "password_..." cannot).
+TEXT_FIELDTYPES = frozenset(
+	{"Data", "Small Text", "Text", "Long Text", "Code", "Password", "Read Only", "JSON", "Text Editor"}
+)
+
+_SECRET_DOCTYPES_FOLDED = frozenset(name.casefold() for name in SECRET_DOCTYPES)
+
+
+def is_secret_doctype(doctype: str) -> bool:
+	"""True when ``doctype`` is refused as a whole (compared without regard to case)."""
+	return isinstance(doctype, str) and doctype.casefold() in _SECRET_DOCTYPES_FOLDED
+
+
+def secret_fields(doctype: str) -> frozenset:
+	"""The fields of ``doctype`` that hold credentials or one-time keys."""
+	meta = frappe.get_meta(doctype)
+	# meta.name is the stored spelling ("user" reads the same table as "User").
+	names = set(SECRET_FIELDS.get(meta.name, ()))
+	for df in meta.fields:
+		if df.fieldtype == "Password" or (
+			df.fieldtype in TEXT_FIELDTYPES and df.fieldname and SECRET_NAME.search(df.fieldname)
+		):
+			names.add(df.fieldname)
+	return frozenset(names)
+
+
+def secret_fields_reachable(doctype: str) -> frozenset:
+	"""Secret fields of ``doctype`` and of every doctype it links or nests (a dotted
+	``link_field.field`` reference reads the target's field)."""
+	names = set(secret_fields(doctype))
+	meta = frappe.get_meta(doctype)
+	for df in [*meta.get_link_fields(), *meta.get_table_fields()]:
+		if df.options and frappe.db.exists("DocType", df.options):
+			names |= secret_fields(df.options)
+	return frozenset(names)
+
+
+def refuse_secret_doctype(doctype: str) -> None:
+	if is_secret_doctype(doctype):
+		raise PermissionDeniedError(
+			f"{doctype} holds credentials or raw request and mail payloads; the assistant does not read it."
+		)
+
+
+def refuse_secret_fields(doctype: str, names, *, reachable: bool = False) -> None:
+	"""Refuse when any of ``names`` is a secret field of ``doctype`` (with ``reachable``,
+	of a doctype it links or nests too). ``names`` are bare field names."""
+	secret_of = secret_fields_reachable if reachable else secret_fields
+	hit = sorted(set(names) & secret_of(doctype))
+	if hit:
+		raise PermissionDeniedError(
+			f"{doctype} field(s) {', '.join(hit)} hold credentials or one-time keys; the assistant does "
+			"not read, filter or sort on them."
+		)
+
+
+def strip_secret_fields(doctype: str, record: dict, hidden=is_secret_doctype) -> dict:
+	"""``record`` (a document or a row) without its secret fields, child rows included.
+	A child table whose doctype ``hidden`` says is refused is dropped whole."""
+	for name in secret_fields(doctype):
+		record.pop(name, None)
+	for df in frappe.get_meta(doctype).get_table_fields():
+		if hidden(df.options):
+			record.pop(df.fieldname, None)
+			continue
+		for child in record.get(df.fieldname) or ():
+			if isinstance(child, dict):
+				strip_secret_fields(df.options, child, hidden)
+	return record

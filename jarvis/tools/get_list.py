@@ -9,6 +9,11 @@ from jarvis.exceptions import (
 	PermissionDeniedError,
 	ResultTooLargeError,
 )
+from jarvis.tools._secret_guard import (
+	refuse_secret_doctype,
+	refuse_secret_fields,
+	strip_secret_fields,
+)
 
 MAX_LIMIT = 1000
 LIST_PAGE_V1 = "list-page-v1"
@@ -177,6 +182,29 @@ def assert_child_query_fields_readable(doctype, parent_doctype, fields, filters,
 			f"no read permission on {doctype} field(s) {', '.join(hit)} through {parent_doctype}, "
 			"so they cannot be filtered, sorted or aggregated on"
 		)
+
+
+def assert_no_secret_read(doctype: str, fields, filters, order_by) -> None:
+	"""Refuse a read of a credentials doctype, and a select / filter / sort on a secret
+	field (``api_key like 'a%'`` leaks the key one character at a time). A dotted
+	``link_field.field`` reference is checked against the linked doctypes' secret fields
+	too. Runs before the permission check, so no role changes the answer."""
+	refuse_secret_doctype(doctype)
+	if isinstance(fields, str):
+		fields = [fields]
+	named = _filter_fieldnames(filters) | set(_idents(order_by or ""))
+	for entry in fields or []:
+		named.update(_entry_fieldnames(entry))
+	dotted = "." in f"{fields}{filters}{order_by}"
+	refuse_secret_fields(doctype, named, reachable=dotted)
+
+
+def strip_selected_secrets(doctype: str, fields, rows: list) -> list:
+	"""``rows`` without secret fields when the select was a ``*``, which names none."""
+	if any(isinstance(f, str) and f.strip().endswith("*") for f in fields or []):
+		for row in rows:
+			strip_secret_fields(doctype, row)
+	return rows
 
 
 def _child_table_parents(doctype: str) -> list[str]:
@@ -388,6 +416,8 @@ def _list_rows(
 		# ambiguous once a child-table filter joins a second table (MariaDB 1052).
 		query_order_by = ", ".join(f"`tab{doctype}`.`{field}` {direction}" for field, direction in keys)
 
+	assert_no_secret_read(doctype, fields, filters, order_by)
+
 	if frappe.get_meta(doctype).istable:
 		if not parent_doctype:
 			parents = _child_table_parents(doctype)
@@ -429,6 +459,7 @@ def _list_rows(
 		parent_doctype=parent_doctype,
 		**page_args,
 	)
+	strip_selected_secrets(doctype, fields, rows)
 	has_more = read_extra and len(rows) > limit
 	if read_extra:
 		rows = rows[:limit]

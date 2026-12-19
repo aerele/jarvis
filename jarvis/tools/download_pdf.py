@@ -33,6 +33,7 @@ import frappe
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 from jarvis.tools import require_doctype_and_name
+from jarvis.tools._secret_guard import refuse_secret_doctype
 
 
 def download_pdf(
@@ -51,6 +52,7 @@ def download_pdf(
 	it instead of re-rendering).
 	"""
 	require_doctype_and_name(doctype, name)
+	refuse_secret_doctype(doctype)
 
 	if not frappe.db.exists(doctype, name):
 		raise InvalidArgumentError(f"unknown {doctype}: {name}")
