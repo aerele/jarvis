@@ -73,7 +73,7 @@ class TestOwnerMayChatWhileFirstPushRuns(UserAgentCase):
 		self.assertEqual(frappe.db.get_value("Jarvis Conversation", res["conversation"], "user_agent"), row.agent_id)
 		warm_set.assert_not_called()
 		with _as(OWNER):
-			self.assertEqual(new_chat_warmup.Warmup(res["conversation"]).state(), new_chat_warmup.SYNCING)
+			self.assertEqual(new_chat_warmup.status(res["conversation"])["state"], new_chat_warmup.SYNCING)
 
 
 class TestTurnWaitsForTheFirstPush(UserAgentCase):
@@ -113,12 +113,18 @@ class TestTurnWaitsForTheFirstPush(UserAgentCase):
 		turn = {"conversation": conv.name, "seed_message": "no-such-message", "version": 1}
 		with (
 			patch.object(prepare, "_agent_sync_gate", return_value="fail"),
-			patch.object(prepare.txn, "replay_on_conflict", return_value={"turn": turn, "claimed": True}),
+			patch.object(
+				prepare.txn,
+				"replay_on_conflict",
+				side_effect=[{"turn": turn, "claimed": True}, (True, "ASSISTANT-1")],
+			),
 			patch.object(prepare, "_prepare_error") as err,
 		):
 			out = prepare.run_prepare("no-such-run")
 		self.assertEqual(out["skipped"], "agent_unavailable")
 		err.assert_called_once()
+		# The error lands on the assistant row, so the person sees the card, not a silent turn.
+		self.assertEqual(err.call_args.args[2], "ASSISTANT-1")
 
 
 class TestSettleStartsTheWarmUp(UserAgentCase):
@@ -153,6 +159,15 @@ class TestSettleStartsTheWarmUp(UserAgentCase):
 		# Breaks if every push (which rewrites every row as Synced) spams every owner with an
 		# event and a warm-up for agents that did not change.
 		self.make_agent(OWNER, synced=True)
+		publish, warm = self._push()
+		publish.assert_not_called()
+		warm.assert_not_called()
+
+	def test_an_edit_catching_up_takes_no_event_and_no_warm_slot(self):
+		# Breaks if every edit of an agent (Pending again, but synced before) spends a warm-up
+		# cap slot (3 per site) on a thread that is already warm.
+		row = self.make_agent(OWNER, synced=False)
+		frappe.db.set_value(DOCTYPE, row.name, "synced_at", frappe.utils.now())
 		publish, warm = self._push()
 		publish.assert_not_called()
 		warm.assert_not_called()

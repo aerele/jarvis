@@ -158,17 +158,6 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 	conv = frappe.get_doc(CONV, conversation)
 	owner = conv.owner
 	chat_user = frappe.db.get_value(MSG, turn["seed_message"], "owner") or owner
-	if agent_gate == "fail":
-		# The first push did not land: end the turn with the error card, do not wait for ever.
-		_prepare_error(
-			run_id,
-			version,
-			None,
-			conversation,
-			owner,
-			"This agent could not be set up yet. Open its panel and use Retry sync, then send again.",
-		)
-		return {"ok": True, "skipped": "agent_unavailable"}
 
 	# (#16) user-message intake: answer any Pending chat-sourced approval. Best-effort.
 	try:
@@ -206,6 +195,18 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 		return {"ok": True, "skipped": "attach_lost"}
 
 	turn_start_ms = int(time.time() * 1000)
+	if agent_gate == "fail":
+		# The first push did not land: end the turn with the error card (the placeholder carries
+		# the text), do not wait for ever.
+		_prepare_error(
+			run_id,
+			version,
+			assistant_msg,
+			conversation,
+			owner,
+			"This agent could not be set up yet. Open its panel and use Retry sync, then send again.",
+		)
+		return {"ok": True, "skipped": "agent_unavailable"}
 
 	# (#19/#20/#21) prompt assembly REUSED from the legacy path (byte-identical),
 	# under impersonate(chat_user) so File-read permission checks are the sender's.

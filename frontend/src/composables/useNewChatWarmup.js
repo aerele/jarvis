@@ -12,6 +12,7 @@ import { warmStages } from "@/lib/agentWarmup";
 
 const UNLOCK_MS = 15000;
 const POLL_MS = 1000;
+const SYNC_POLL_MS = 4000; // while the agent syncs: the realtime event is the fast path
 const GIVE_UP_MS = 45000;
 const SYNC_GIVE_UP_MS = 180000; // the agent frame reports a sync that never lands
 const FINISH_MS = 1900; // the last skill drops in and the star pops before the welcome shows
@@ -80,7 +81,7 @@ export function useNewChatWarmup(currentId) {
 			syncInfo.value = { pushed: !!res.pushed };
 			syncing.value = true;
 			phase.value = "warming";
-			later(() => poll(my), POLL_MS, my);
+			tick(my, SYNC_POLL_MS);
 			return;
 		}
 		if (state !== "warming") return finish(my);
@@ -94,7 +95,15 @@ export function useNewChatWarmup(currentId) {
 			startedAt = Date.now();
 			later(() => (slow.value = true), UNLOCK_MS, my);
 		}
-		later(() => poll(my), POLL_MS, my);
+		tick(my, POLL_MS);
+	}
+
+	// One pending poll at a time, so a nudge never starts a second chain beside the timer.
+	let pollTimer = null;
+	function tick(my, ms) {
+		clearTimeout(pollTimer);
+		pollTimer = setTimeout(() => my === token && poll(my), ms);
+		timers.push(pollTimer);
 	}
 
 	async function poll(my) {
@@ -114,7 +123,9 @@ export function useNewChatWarmup(currentId) {
 
 	// The agent's sync finished (realtime event): ask now instead of at the next tick.
 	function nudge() {
-		if (syncing.value && convId.value) poll(token);
+		if (!syncing.value || !convId.value) return;
+		clearTimeout(pollTimer);
+		poll(token);
 	}
 
 	function finish(my) {

@@ -544,24 +544,26 @@ def run_sync(again: bool = False) -> None:
 		landed: list = []
 		frappe.cache.set_value(PUSHING_KEY, time.time(), expires_in_sec=TIMEOUT_S)
 		try:
-			sent = _send_until_settled()
-			# The guarded updates (``_set``) touch rows a save may have changed after this
-			# transaction's snapshot; with snapshot isolation that is a 1020, so the record
-			# starts on a fresh snapshot and is replayed once from a new one if it loses.
-			landed = _replayed(lambda: _record_success(*sent), "user agents sync: record the push")
-			# Before the commit, so a chat waiting on the agent sees "warming" the moment the
-			# row reads Synced, and the event goes out only with the commit.
-			_announce_synced(landed)
-		except Exception as exc:
-			frappe.db.rollback()
-			code = classify(exc)
-			if code == "unexpected":
-				frappe.log_error(title="Jarvis: user agents sync failed", message=frappe.get_traceback())
-			_replayed(lambda: _record_failure(code), "user agents sync: record the failure")
-		# The outcome is committed before the check, so the check sees every mark committed since.
-		# A row left changed (a save during the push, F9) gets the follow-up push too.
-		_commit()
-		frappe.cache.delete_value(PUSHING_KEY)
+			try:
+				sent = _send_until_settled()
+				# The guarded updates (``_set``) touch rows a save may have changed after this
+				# transaction's snapshot; with snapshot isolation that is a 1020, so the record
+				# starts on a fresh snapshot and is replayed once from a new one if it loses.
+				landed = _replayed(lambda: _record_success(*sent), "user agents sync: record the push")
+				# Before the commit, so a chat waiting on the agent sees "warming" the moment the
+				# row reads Synced, and the event goes out only with the commit.
+				_announce_synced(landed)
+			except Exception as exc:
+				frappe.db.rollback()
+				code = classify(exc)
+				if code == "unexpected":
+					frappe.log_error(title="Jarvis: user agents sync failed", message=frappe.get_traceback())
+				_replayed(lambda: _record_failure(code), "user agents sync: record the failure")
+			# The outcome is committed before the check, so the check sees every mark committed since.
+			# A row left changed (a save during the push, F9) gets the follow-up push too.
+			_commit()
+		finally:
+			frappe.cache.delete_value(PUSHING_KEY)
 		marked = bool(
 			frappe.db.exists(
 				DOCTYPE,
@@ -1154,7 +1156,7 @@ def _record_success(
 	one with a ``SYNCED_NOTES`` code (a model no longer offered, base skills its host cannot
 	take or has no room for) is Synced with the sentence: it runs as sent.
 
-	Returns ``[(row name, owner)]`` of the rows that went from Pending to Synced."""
+	Returns ``[(row name, owner)]`` of the new agents (never synced) that just became Synced."""
 	notes = notes or {}
 	sent = {entry["id"]: entry for entry in payload}
 	now_held = {entry["id"]: entry for entry in current}
@@ -1162,20 +1164,23 @@ def _record_success(
 	confirmed = set(confirmed) if isinstance(confirmed, list) else set(sent)
 	changed, removed, missing, synced = [], [], [], []
 	noted: dict[str, list] = {}
-	was_pending: dict[str, str] = {}
+	was_pending: dict[str, str] = {}  # new agents waiting for their first push
 	table = frappe.qb.DocType(DOCTYPE)
 	# System context: the outcome lands on every owner's rows. Locked in primary key order, as
 	# the grouped updates (``_set``) take them, so two writers never wait on each other in a
 	# circle (F-A4).
 	rows = (
 		frappe.qb.from_(table)
-		.select(table.name, table.agent_id, table.modified, table.sync_status, table.owner)
+		.select(
+			table.name, table.agent_id, table.modified, table.sync_status, table.synced_at, table.owner
+		)
 		.orderby(table.name)
 		.for_update()
 		.run(as_dict=True)
 	)
 	for row in rows:
-		if row.sync_status == "Pending":
+		# A NEW agent only (never synced): an edit catching up takes no event and no warm slot.
+		if row.sync_status == "Pending" and not row.synced_at:
 			was_pending[row.name] = row.owner
 		moved = stamps is not None and stamps.get(row.name) != str(row.modified)
 		if moved or sent.get(row.agent_id) != now_held.get(row.agent_id):

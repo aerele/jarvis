@@ -55,7 +55,9 @@ def start(conversation: str) -> dict:
 def status(conversation: str) -> dict:
 	require_jarvis_access()
 	warm = Warmup.owned(conversation)
-	return _answer(warm, warm.state())
+	state = warm.state()
+	# Read here, not in ``state()``: the prepare hook asks that on every offer and tool receipt.
+	return _answer(warm, SYNCING if state == OFF and warm._syncing() else state)
 
 
 def _answer(warm: "Warmup", state: str) -> dict:
@@ -97,8 +99,6 @@ class Warmup:
 		st = rec.get("state") or OFF
 		if st == READY and time.time() - rec.get("at", 0) > FRESH_S:
 			return STALE
-		if st == OFF and self._syncing():
-			return SYNCING
 		return st
 
 	def _syncing(self) -> bool:

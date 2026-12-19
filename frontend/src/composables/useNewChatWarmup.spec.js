@@ -29,10 +29,10 @@ describe("useNewChatWarmup for a new agent's first chat", () => {
 		await flush(10);
 		expect(w.showLoader.value).toBe(true);
 		expect(w.stages.value.map((s) => s.state)).toEqual(["done", "active", "todo", "todo"]);
-		await flush(1000);
+		await flush(4000);
 		expect(call.mock.calls[1][0]).toBe("jarvis.chat.new_chat_warmup.start");
 		expect(w.stages.value.map((s) => s.state)).toEqual(["done", "done", "active", "todo"]);
-		await flush(1000);
+		await flush(4000);
 		expect(call.mock.calls[2][0]).toBe("jarvis.chat.new_chat_warmup.start");
 		await flush(1000);
 		expect(call.mock.calls[3][0]).toBe("jarvis.chat.new_chat_warmup.status");
@@ -58,5 +58,8 @@ describe("useNewChatWarmup for a new agent's first chat", () => {
 		w.nudge();
 		await flush(0);
 		expect(call.mock.calls.length).toBe(before + 1);
+		// the pending tick was replaced, not doubled: one more answer, one more tick
+		await flush(4000);
+		expect(call.mock.calls.length).toBe(before + 2);
 	});
 });
