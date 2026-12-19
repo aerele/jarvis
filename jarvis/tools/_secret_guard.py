@@ -11,9 +11,20 @@ import frappe
 
 from jarvis.exceptions import PermissionDeniedError
 
-# Core doctypes that hold sign-in tokens and keys, or whole mails, request payloads,
-# deleted records and tracebacks (where tokens, keys and password-reset links end up).
-SECRET_DOCTYPES = frozenset(
+# Tier 1, every read tool: doctypes that are credential stores and nothing else. Their
+# plain fields (and for a bearer token, the document name) are live sign-in tokens.
+CREDENTIAL_DOCTYPES = frozenset(
+	{
+		"OAuth Bearer Token",
+		"OAuth Authorization Code",
+		"OAuth Client",
+		"Token Cache",
+	}
+)
+# Tier 2, ``compute`` only (``wide=True``): logs and payload stores where tokens, keys
+# and password-reset links can end up. ``get_doc`` and ``get_list`` still read these on
+# purpose: a user asks why a mail failed, what an error was, or what changed on a record.
+PAYLOAD_DOCTYPES = frozenset(
 	{
 		"Error Log",
 		"Email Queue",
@@ -23,14 +34,10 @@ SECRET_DOCTYPES = frozenset(
 		"Webhook Request Log",
 		"Recorder",
 		"System Console",
-		"OAuth Bearer Token",
-		"OAuth Authorization Code",
-		"OAuth Client",
 		"OAuth Client Role",
 		"OAuth Scope",
 		"OAuth Settings",
 		"OAuth Provider Settings",
-		"Token Cache",
 		"Connected App",
 		"Social Login Key",
 		"Social Login Keys",
@@ -39,12 +46,13 @@ SECRET_DOCTYPES = frozenset(
 		"LDAP Group Mapping",
 	}
 )
+SECRET_DOCTYPES = CREDENTIAL_DOCTYPES | PAYLOAD_DOCTYPES
 
-# Fields that hold credentials or one-time keys, on doctypes the agent otherwise reads: a
-# System Manager reads User, but its password-reset key is a login. Never selected,
-# filtered, sorted or grouped on, and stripped from records and report rows. Besides
-# these, every Password field and every text field named like a secret (SECRET_NAME).
-SECRET_FIELDS = {
+# Tier 1 fields: credentials or one-time keys on doctypes the agent otherwise reads (a
+# System Manager reads User, but its password-reset key is a login). Never selected,
+# filtered, sorted or grouped on, and stripped from records. Besides these, every
+# Password field and every text field named like a secret (SECRET_NAME).
+CREDENTIAL_FIELDS = {
 	"User": frozenset({"reset_password_key", "api_key", "api_secret"}),
 	"Document Share Key": frozenset({"key"}),
 	"User Invitation": frozenset({"key"}),
@@ -53,7 +61,11 @@ SECRET_FIELDS = {
 	"Website Settings": frozenset({"indexing_authorization_code"}),
 	# Query parameters sent to the exchange-rate service: the API key is one of them.
 	"Currency Exchange Settings Details": frozenset({"value"}),
-	# Payloads and headers of calls to outside services carry tokens and keys.
+	# India Compliance: GST portal sign-in (password and api_secret are Password fields).
+	"GST Credential": frozenset({"username", "session_key", "auth_token", "app_key", "session_ip"}),
+}
+# Tier 2 fields, ``compute`` only: payloads that may carry a token or a one-time code.
+PAYLOAD_FIELDS = {
 	"Integration Request": frozenset(
 		{"data", "output", "error", "url", "request_headers", "response_headers"}
 	),
@@ -62,17 +74,7 @@ SECRET_FIELDS = {
 	"Access Log": frozenset({"page", "filters"}),
 	# One-time codes sent by SMS for two-factor sign-in.
 	"SMS Log": frozenset({"message"}),
-	# India Compliance: GST portal sign-in (password and api_secret are Password fields).
-	"GST Credential": frozenset({"username", "session_key", "auth_token", "app_key", "session_ip"}),
 }
-_SECRET_NAME = re.compile(
-	r"secret|password|passwd|passcode|private_key|(?:^|_)(?:token|api_key|access_key|otp|nonce|session_id)$",
-	re.IGNORECASE,
-)
-# Field types that can hold a secret (a Check or a Date named "password_..." cannot).
-_TEXT_FIELDTYPES = frozenset(
-	{"Data", "Small Text", "Text", "Long Text", "Code", "Password", "Read Only", "JSON", "Text Editor"}
-)
 SECRET_NAME = re.compile(
 	r"secret|password|passwd|passcode|private_key|(?:^|_)(?:token|api_key|access_key|otp|nonce|session_id)$",
 	re.IGNORECASE,
@@ -82,19 +84,27 @@ TEXT_FIELDTYPES = frozenset(
 	{"Data", "Small Text", "Text", "Long Text", "Code", "Password", "Read Only", "JSON", "Text Editor"}
 )
 
+_CREDENTIAL_FOLDED = frozenset(name.casefold() for name in CREDENTIAL_DOCTYPES)
 _SECRET_DOCTYPES_FOLDED = frozenset(name.casefold() for name in SECRET_DOCTYPES)
 
 
-def is_secret_doctype(doctype: str) -> bool:
-	"""True when ``doctype`` is refused as a whole (compared without regard to case)."""
-	return isinstance(doctype, str) and doctype.casefold() in _SECRET_DOCTYPES_FOLDED
+def is_secret_doctype(doctype: str, wide: bool = False) -> bool:
+	"""True when ``doctype`` is refused as a whole (compared without regard to case).
+	``wide`` adds the payload stores, for ``compute``."""
+	if not isinstance(doctype, str):
+		return False
+	folded = doctype.casefold()
+	return folded in (_SECRET_DOCTYPES_FOLDED if wide else _CREDENTIAL_FOLDED)
 
 
-def secret_fields(doctype: str) -> frozenset:
-	"""The fields of ``doctype`` that hold credentials or one-time keys."""
+def secret_fields(doctype: str, wide: bool = False) -> frozenset:
+	"""The fields of ``doctype`` that hold credentials or one-time keys. ``wide`` adds
+	the payload fields, for ``compute``."""
 	meta = frappe.get_meta(doctype)
 	# meta.name is the stored spelling ("user" reads the same table as "User").
-	names = set(SECRET_FIELDS.get(meta.name, ()))
+	names = set(CREDENTIAL_FIELDS.get(meta.name, ()))
+	if wide:
+		names |= PAYLOAD_FIELDS.get(meta.name, frozenset())
 	for df in meta.fields:
 		if df.fieldtype == "Password" or (
 			df.fieldtype in TEXT_FIELDTYPES and df.fieldname and SECRET_NAME.search(df.fieldname)
@@ -133,10 +143,10 @@ def refuse_secret_fields(doctype: str, names, *, reachable: bool = False) -> Non
 		)
 
 
-def strip_secret_fields(doctype: str, record: dict, hidden=is_secret_doctype) -> dict:
+def strip_secret_fields(doctype: str, record: dict, hidden=is_secret_doctype, wide: bool = False) -> dict:
 	"""``record`` (a document or a row) without its secret fields, child rows included.
 	A child table whose doctype ``hidden`` says is refused is dropped whole."""
-	for name in secret_fields(doctype):
+	for name in secret_fields(doctype, wide):
 		record.pop(name, None)
 	for df in frappe.get_meta(doctype).get_table_fields():
 		if hidden(df.options):
@@ -144,5 +154,5 @@ def strip_secret_fields(doctype: str, record: dict, hidden=is_secret_doctype) ->
 			continue
 		for child in record.get(df.fieldname) or ():
 			if isinstance(child, dict):
-				strip_secret_fields(df.options, child, hidden)
+				strip_secret_fields(df.options, child, hidden, wide)
 	return record

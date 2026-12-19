@@ -110,7 +110,13 @@ from jarvis.tools._secret_guard import (
 	is_secret_doctype,
 	strip_secret_fields,
 )
-from jarvis.tools._secret_guard import secret_fields as _secret_fields
+from jarvis.tools._secret_guard import secret_fields as _shared_secret_fields
+
+
+def _secret_fields(doctype: str) -> frozenset:
+	"""compute reads the wide tier: credentials and the payload fields."""
+	return _shared_secret_fields(doctype, wide=True)
+
 
 try:  # Frappe 15 and 16: the policy safe_exec compiles with (allows the name ``_dict``)
 	from frappe.utils.safe_exec import FrappeTransformer as _BasePolicy
@@ -1316,7 +1322,7 @@ def _is_private_doctype(doctype: str) -> bool:
 	canonical name. A Password field alone does not make a doctype private: its value is
 	stored outside the row and never comes back from a read. The dedicated tools read
 	Jarvis's own records with their own scope checks (recall, find_skills, get_skill ...)."""
-	if is_secret_doctype(doctype) or doctype.casefold().startswith("jarvis "):
+	if is_secret_doctype(doctype, wide=True) or doctype.casefold().startswith("jarvis "):
 		return True
 	try:
 		meta = frappe.get_meta(doctype)
@@ -1360,7 +1366,7 @@ def _refuse_secret_fields(doctype: str, names) -> None:
 def _strip_secret_fields(doctype: str, record: dict) -> dict:
 	"""``record`` (a document or a row) without its secret fields, child rows included;
 	a private child table (User Social Login) is dropped whole."""
-	return strip_secret_fields(doctype, record, hidden=_is_private_doctype)
+	return strip_secret_fields(doctype, record, hidden=_is_private_doctype, wide=True)
 
 
 def _secret_column(column: dict) -> bool:

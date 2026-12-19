@@ -29,11 +29,22 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 		with self.assertRaisesRegex(PermissionDeniedError, "credentials"):
 			get_doc("OAuth Bearer Token", "any-token")
 		with self.assertRaisesRegex(PermissionDeniedError, "credentials"):
-			get_doc("Error Log", names=["x"])
+			query({"from": "OAuth Client", "select": ["name"]})
 		with self.assertRaisesRegex(PermissionDeniedError, "credentials"):
-			query({"from": "Error Log", "select": ["name"]})
-		with self.assertRaisesRegex(PermissionDeniedError, "credentials"):
-			download_pdf("Email Queue", "x")
+			download_pdf("Token Cache", "x")
+
+	def test_logs_and_history_stay_readable_outside_compute(self):
+		# Users ask why a mail failed, what an error was and what changed on a record:
+		# only compute hides these stores. The read tools must keep answering.
+		from jarvis.tools import _secret_guard
+
+		for doctype in ("Error Log", "Email Queue", "Version"):
+			with self.subTest(doctype=doctype):
+				self.assertFalse(_secret_guard.is_secret_doctype(doctype))
+		self.assertNotIn("data", _secret_guard.secret_fields("Version"))
+		self.assertIn("data", _secret_guard.secret_fields("Version", wide=True))
+		self.assertTrue(_secret_guard.is_secret_doctype("Error Log", wide=True))
+		self.assertIsInstance(get_list("Version", fields=["name", "data"], limit=1), (list, dict))
 
 	def test_a_secret_doctype_hidden_behind_a_join_is_refused(self):
 		spec = {
