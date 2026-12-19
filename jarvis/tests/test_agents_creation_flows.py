@@ -149,3 +149,56 @@ class TestOverlay(FrappeTestCase):
 		keys = [r.transition_key for r in part.transitions]
 		self.assertIn("Draft|Approve|Approved", keys)
 		self.assertEqual(part.status, "changed")
+
+
+class TestStepWords(FrappeTestCase):
+	def test_condition_words_table(self):
+		cases = {
+			"": "",
+			"doc.grand_total > 100000": "Only over Rs 1,00,000",
+			"doc.grand_total >= 5000000": "Only Rs 50,00,000 or more",
+			"doc.base_net_total < 2500.5": "Only under Rs 2,500.50",
+			"doc.owner != frappe.session.user": "not the maker",
+			"doc.grand_total > 100000 and doc.owner != frappe.session.user": "Only over Rs 1,00,000 \u00b7 not the maker",
+			"frappe.db.get_value('X', doc.name, 'y') == 1": "Only when a set rule matches",
+			"doc.grand_total > 100000 and doc.foo == 1": "Only when a set rule matches",
+		}
+		for condition, words in cases.items():
+			self.assertEqual(flows.condition_words(condition), words, condition)
+
+	def _flow(self):
+		def t(state, action, next_state, allowed, self_approval=1, condition=""):
+			return flows._transition(state, action, next_state, allowed, condition, self_approval)
+
+		return {
+			"source": "workflow",
+			"submittable": True,
+			"states": [
+				{"state": "Draft", "doc_status": 0},
+				{"state": "Pending", "doc_status": 0},
+				{"state": "Approved", "doc_status": 1},
+			],
+			"transitions": [
+				t("Draft", "Send for approval", "Pending", "Sales User"),
+				t("Pending", "Approve", "Approved", "Sales Manager", self_approval=0),
+				t("Pending", "Reject", "Draft", "Sales User"),
+				t("Approved", "Cancel", "Draft", "Sales User"),
+			],
+		}
+
+	def test_you_is_a_role_I_hold_and_not_my_own_approval_when_self_approval_is_off(self):
+		out = flows.classify_steps(self._flow(), {"Sales User", "Sales Manager"})
+		self.assertTrue(out["Draft|Send for approval|Pending"]["mine"])
+		# the agent makes the document as me, so I cannot approve it when self approval is off
+		approve = out["Pending|Approve|Approved"]
+		self.assertFalse(approve["mine"])
+		self.assertEqual((approve["role"], approve["words"]), ("Sales Manager", "not the maker"))
+		self.assertTrue(out["Pending|Reject|Draft"]["revise"])
+		self.assertTrue(out["Approved|Cancel|Draft"]["hidden"])
+		self.assertFalse(flows.classify_steps(self._flow(), {"Accounts User"})["Draft|Send for approval|Pending"]["mine"])
+
+	def test_docstatus_flow_is_mine_by_submit_permission(self):
+		flow = flows._docstatus_flow(True)
+		self.assertTrue(flows.classify_steps(flow, [], can_submit=True)["Draft|Submit|Submitted"]["mine"])
+		self.assertFalse(flows.classify_steps(flow, [], can_submit=False)["Draft|Submit|Submitted"]["mine"])
+		self.assertTrue(flows.classify_steps(flow, [], can_submit=True)["Submitted|Cancel|Cancelled"]["hidden"])

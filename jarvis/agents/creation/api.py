@@ -128,14 +128,16 @@ def set_step(name: str, step: int = 1) -> dict:
 
 @frappe.whitelist(methods=["GET", "POST"])
 @require_jarvis_user
-def search_approvers(txt: str = "") -> list:
+def search_approvers(txt: str = "", work_part: str = "") -> list:
 	"""``[{name, full_name}]``: up to 20 enabled people with Jarvis access, for the "Approved by"
-	picker. The same people an agent owner may share an agent with."""
+	picker. The same people an agent owner may share an agent with. ``work_part`` (the caller's own)
+	narrows it to people holding a role that may do the steps the agent prepares; the roles are
+	read on the server, never taken from the client."""
 	from jarvis.agents import api_agents
 
 	_begin()
 	api_agents._rate_limit(frappe.session.user)
-	rows = api_agents._user_targets((txt or "").strip()[:100], 20)
+	rows = api_agents._user_targets((txt or "").strip()[:100], 20, roles=engine.approver_roles(work_part))
 	return [{"name": r["principal"], "full_name": r["label"]} for r in rows]
 
 

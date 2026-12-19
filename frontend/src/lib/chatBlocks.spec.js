@@ -111,7 +111,7 @@ describe("the view renders through this module", () => {
 	it("passes the streaming flag, so a settled reply is not held forever", () => {
 		expect(src).toContain('import { stripBlocks } from "@/lib/chatBlocks";');
 		expect(src).toContain(
-			"renderMarkdown(stripBlocks(text, streaming), { copyCode: !streaming, recordNames: true })"
+			"renderMarkdown(stripBlocks(text, streaming), { copyCode: true, recordNames: true })"
 		);
 		expect(src).toContain("render(m.content, m.streaming)");
 	});
@@ -124,5 +124,25 @@ describe("the view renders through this module", () => {
 
 	it("no longer carries its own copy of the strip patterns", () => {
 		expect(src).not.toContain("```jarvis-action[ \\t]*\\n[\\s\\S]*?```");
+	});
+});
+
+describe("blank lines inside code", () => {
+	it("keeps a code block's blank lines, so its line numbers match the file", () => {
+		const text = "Here:\n\n\n\n```python\nimport frappe\n\n\ndef f():\n    pass\n```\n\n\n\nDone.";
+		const out = stripBlocks(text, false);
+		expect(out).toContain("import frappe\n\n\ndef f():");
+		expect(out).toContain("Here:\n\n```python");
+		expect(out).toContain("```\n\nDone.");
+	});
+
+	it("keeps them in an indented block inside a list item", () => {
+		const out = stripBlocks("1. Step:\n\n   ```python\n   import x\n\n\n   def f():\n   ```\n", false);
+		expect(out).toContain("import x\n\n\n   def f():");
+	});
+
+	it("keeps them while the block is still streaming", () => {
+		const out = stripBlocks("```python\nimport frappe\n\n\ndef", true);
+		expect(out).toContain("import frappe\n\n\ndef");
 	});
 });

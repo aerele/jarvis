@@ -191,6 +191,7 @@ class McpClient:
 		client_name: str = "jarvis-connector",
 		client_version: str = "1.0",
 		clock: Callable[[], float] = time.monotonic,
+		request_headers: dict[str, str] | None = None,
 	):
 		self.base_url = base_url
 		#: A sign-in Fleet keeps arrives as a FleetCredential, not a token: requests
@@ -207,6 +208,10 @@ class McpClient:
 		self._client_name = client_name
 		self._client_version = client_version
 		self._clock = clock
+		# Sent on EVERY request (connect, list, call, teardown), under the protocol and
+		# auth headers, which win on a clash. A header set per request, not per session,
+		# reaches a connection stored before the header existed with no reconnect.
+		self._request_headers = dict(request_headers or {})
 
 		self._deadline = None  # set on the first request
 		self._session_id = None
@@ -437,6 +442,7 @@ class McpClient:
 
 	def _headers(self, *, is_initialize: bool, method: str | None = None, params: dict | None = None) -> dict:
 		headers = {
+			**self._request_headers,
 			"Accept": "application/json, text/event-stream",
 			"Content-Type": "application/json",
 		}

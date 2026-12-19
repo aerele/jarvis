@@ -278,6 +278,11 @@ def _card_of(
 		return _import_card(args, preview)
 	if tool == "schedule_run":
 		return _schedule_card(args)
+	if tool == "call_connector":
+		# Built from the call exactly as it is sealed and run; GitHub file writes carry a diff.
+		from jarvis.chat import connector_write_card
+
+		return connector_write_card.build(args)
 	if tool == "computer_open":
 		# RC16: built from the sealed call (the gate's precheck): the sites and files sent.
 		from jarvis.agents import computer

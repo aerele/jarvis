@@ -46,6 +46,7 @@ def create(name: str) -> dict:
 			fields={"instructions": brief(parts, answers, doc.day_text), "tests": tests},
 			draft=True,
 		)
+	pick_stacks(doc.owner_user, agent.name, parts)  # before the reload: pinning saves the agent
 	agent = frappe.get_doc(api_agents.DOCTYPE, agent.name)  # add the links; saved below
 	for part in parts:
 		agent.append("work_parts", {"work_part": part.name})
@@ -55,6 +56,25 @@ def create(name: str) -> dict:
 	_make_and_link(agent, doc, rows)
 	routine_suggest.enqueue(agent.name, doc.day_text, parts, answers)  # a failure here never blocks Create
 	return {"created": True, "agent": agent.name, "agent_name": agent.agent_name, "gate": result, "notes": notes}
+
+
+def pick_stacks(user: str, agent: str, parts: list) -> int:
+	"""Pin the Aerele stacks that cover the record types of ``parts`` on the new agent, next to the
+	ones its template pinned. Returns how many were pinned. A record type no stack covers pins
+	nothing, and no failure here stops Create."""
+	from jarvis.agents.site_templates import carry
+	from jarvis.agents.stacks import pick, pins
+
+	if not pins.table_ready():
+		return 0
+	have = [p.stack_id for p in pins.pins_by_agent([agent]).get(agent, [])]
+	chosen = pick.planned([p.doctype_name for p in parts], have)
+	if not chosen:
+		return 0
+	plan_, _left = carry.stack_plan(user, [{"id": c["id"]} for c in chosen], True)
+	failed = carry.apply_stacks(user, agent, plan_)
+	carry.merge_stack_settings(agent)
+	return len(plan_) - failed
 
 
 def _make_and_link(agent, doc, rows: list[dict]) -> list[dict]:

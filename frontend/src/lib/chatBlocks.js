@@ -71,5 +71,15 @@ export function stripBlocks(text, streaming = false) {
 	let out = text || "";
 	for (const re of COMPLETE) out = out.replace(re, "");
 	if (streaming) out = out.replace(OPEN, "").replace(OPEN_PARTIAL, "");
-	return out.replace(/\n{3,}/g, "\n\n").trim();
+	return squeezeBlankLines(out).trim();
+}
+
+// Squeeze 3+ newlines to one blank line in prose only. Inside a ``` fence the
+// blank lines are the code's own (two blank lines before a Python def), and
+// squeezing them shifts every line number after them.
+function squeezeBlankLines(text) {
+	return text
+		.split(/(^[ \t]*```[^\n]*\n[\s\S]*?(?:^[ \t]*```[ \t]*$|(?![\s\S])))/m)
+		.map((part, i) => (i % 2 ? part : part.replace(/\n{3,}/g, "\n\n")))
+		.join("");
 }

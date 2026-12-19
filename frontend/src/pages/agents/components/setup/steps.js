@@ -61,3 +61,26 @@ export const hasSavedAnswer = (s) =>
 		(s.parts || []).length > 0 ||
 		!!((s.identity || {}).agent_name || "").trim() ||
 		Object.keys(s.answers || {}).length > 0);
+
+// -- Your workflows (creation V3) ---------------------------------------------------------------
+// The steps of one work part that the page lists: no cancel or delete step (the agent never does
+// those). `mine` comes from the server (a role she holds, docstatus rights).
+export const visibleSteps = (part) => ((part && part.transitions) || []).filter((t) => !t.hidden);
+export const mySteps = (part) => visibleSteps(part).filter((t) => t.mine && (!t.back || t.revise));
+export const MAY_OPTIONS = [
+	{ label: "Tell me", value: "ask" },
+	{ label: "Prepare for my OK", value: "prepare" },
+];
+// "never" is not offered for her own steps: it shows as the first option
+export const mayValue = (t) => (t.agent_may === "prepare" ? "prepare" : "ask");
+export const mayLabel = (t) => MAY_OPTIONS.find((o) => o.value === mayValue(t)).label;
+// Steps whose draft she must approve: the ones the agent prepares.
+export const preparedSteps = (part) => mySteps(part).filter((t) => t.agent_may === "prepare");
+export const needsApprover = (part) => preparedSteps(part).some((t) => !(t.approver || "").trim());
+// A DocType in a sentence: "Sales Invoice" -> "Sales invoice"
+export const sentenceCase = (s) => (s ? s.charAt(0) + s.slice(1).toLowerCase() : "");
+// The first included part that still lacks an approver, as the words Next shows ("" when none).
+export function missingApproverHint(parts) {
+	const p = (parts || []).find((x) => x.included && needsApprover(x));
+	return p ? `Pick who approves ${sentenceCase(p.doctype || p.title)} drafts to go on.` : "";
+}

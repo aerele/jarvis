@@ -1,4 +1,13 @@
-"""Click an element (``ref``), type ``text`` into one, press a ``key``, attach a file, or sign in.
+"""Click an element (``ref``, or the screen spot ``x``, ``y``), type ``text`` into one, press a ``key``
+(``Ctrl+A`` works), hover, scroll, choose a list entry, wait, switch or close a tab, attach a
+file, run several moves in one call, or sign in.
+
+``hover`` takes ``ref``; ``scroll`` takes ``direction`` (up, down, left, right), ``count`` (1 to 10)
+and optionally ``ref``; ``select`` takes ``ref`` and ``option``; ``wait`` takes ``seconds`` (1 to 5) and
+optionally ``text`` to wait for; ``switch_tab`` and ``close_tab`` take ``index`` (from 1).
+``action: "steps"`` runs the list ``steps`` (1 to 8 of those moves, each a dict with ``action`` and
+its own keys; never ``login``, ``upload`` or ``pay``) and answers with what ran, why it stopped
+and the new page.
 
 ``action: "upload"`` attaches one file from ``/work/uploads`` (``path``) to the file field
 ``ref``; the page's own file picker does not open in the computer.
@@ -47,6 +56,14 @@ def computer_act(
 	what: str | None = None,
 	page_url: str | None = None,
 	target: str | None = None,
+	x: int | None = None,
+	y: int | None = None,
+	option: str | None = None,
+	direction: str | None = None,
+	count: int | None = None,
+	seconds: int | None = None,
+	index: int | None = None,
+	steps: list[dict] | None = None,
 ) -> dict:
 	return computer.act(
 		action,
@@ -71,4 +88,12 @@ def computer_act(
 		what=what,
 		page_url=page_url,
 		target=target,
+		x=x,
+		y=y,
+		option=option,
+		direction=direction,
+		count=count,
+		seconds=seconds,
+		index=index,
+		steps=steps,
 	)

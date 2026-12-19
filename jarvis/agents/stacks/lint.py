@@ -61,6 +61,7 @@ CARD_KEYS = frozenset(
 		"settings",
 		"cost",
 		"forked_from",
+		"doctypes",
 	}
 )
 REQUIRED = ("id", "name", "description", "version", "tools", "skills")
@@ -317,6 +318,9 @@ def _l1_lists(card, ctx, add):
 		add("skills", "skills must be a list of skill names.")
 	elif isinstance(skills, list) and len(set(skills)) != len(skills):
 		add("skills", "A skill is listed twice.")
+	doctypes = card.get("doctypes")
+	if "doctypes" in card and not (_strs(doctypes) and len(set(doctypes)) == len(doctypes)):
+		add("doctypes", "doctypes must be a list of record type names, each once.")
 	if "playbooks" in card and not _strs(card.get("playbooks")):
 		add("playbooks", "playbooks must be a list of file paths.")
 	checks = card.get("checks")
@@ -513,6 +517,17 @@ def _l4(stack, card, ctx, out):
 		add("tools", f"The tool {tool} is listed but no skill, rule or routine uses it.", WARNING)
 	_l4_settings(card, texts, add)
 	_l4_modules(stack, card, ctx, add)
+	_l4_doctypes(card, ctx, add)
+
+
+def _l4_doctypes(card, ctx, add):
+	"""The record types the card maps (they pick the stack at agent creation) must exist here."""
+	listed = card.get("doctypes")
+	if ctx.module_of is None or not _strs(listed):
+		return
+	for doctype in sorted(set(listed)):
+		if ctx.module_of(doctype) is None:
+			add("doctypes", f"There is no record type {doctype} on this site.", WARNING)
 
 
 def _l4_settings(card, texts, add):

@@ -1,11 +1,12 @@
 <template>
 	<Dialog
 		:modelValue="modelValue"
-		:options="{ title: editAgent ? `Change rules of ${editAgent.agent_name}` : addTo ? `Add to ${addTo.agent_name}` : 'New agent', size: '3xl' }"
+		:options="{ title: editAgent ? `Change rules of ${editAgent.agent_name}` : addTo ? `Add to ${addTo.agent_name}` : 'New agent', size: '4xl' }"
 		@update:modelValue="onDialog"
 	>
-		<template #body-header>
-			<div class="flex flex-col gap-3 pb-5" data-head>
+		<template #body>
+			<div class="flex min-h-[min(552px,calc(100vh-64px))] max-h-[min(720px,calc(100vh-64px))] flex-col" data-shell>
+			<div class="flex shrink-0 flex-col gap-3 px-6 pb-4 pt-5" data-head>
 				<div class="flex items-center gap-3">
 					<AgentAvatar :avatar="look" size="md" :thinking="busy || creating" />
 					<div class="min-w-0 flex-1">
@@ -25,8 +26,7 @@
 					/>
 				</div>
 			</div>
-		</template>
-		<template #body-content>
+			<div class="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-1" data-body>
 			<Transition name="cv-fade" mode="out-in">
 				<div
 					v-if="phase === 'building'"
@@ -127,35 +127,36 @@
 							:connecting="connecting"
 							:add-to="addTo"
 							:edit="editing ? setup.edit : null"
+							:stacks="stackTitles"
 							@connect="onConnect"
 							@goto="(s) => (cur = s)"
 							@plan="onPlan"
 						/>
 						</div>
 					</template>
+					<p v-if="hintShown" class="mt-auto text-p-sm text-ink-gray-7" data-hint>{{ nextHint }}</p>
 					<ErrorMessage :message="error" />
 				</div>
 			</Transition>
-		</template>
-		<template #actions>
+			</div>
 			<div
-				class="-mx-6 -mb-1 flex items-center gap-2 border-t border-outline-gray-1 px-6 pt-4"
+				class="flex shrink-0 items-center gap-2 border-t border-outline-gray-1 px-6 py-4"
 				data-foot
 			>
-				<span class="text-p-sm text-ink-gray-7" data-hint>
-					{{
-						phase === "steps" && nextHint
-							? nextHint
-							: phase === "building"
-							? addTo
+				<span class="flex items-center gap-1.5 text-p-sm text-ink-gray-7" data-saved>
+					<FeatherIcon v-if="showSaved" name="check" class="size-3.5 shrink-0 text-ink-green-3" />
+					<template v-if="phase === 'building'">
+						{{
+							addTo
 								? "You can close this. The new work will still be added."
 								: "You can close this. Your agent will still be made."
-							: failed
-								? "Your agent was not made."
-								: editing || addTo
-									? ""
-									: "Saved. You can close and come back."
-					}}
+						}}
+					</template>
+					<template v-else-if="failed">Your agent was not made.</template>
+					<template v-else-if="showSaved">
+						<span class="hidden sm:inline">Saved. You can close and come back.</span>
+						<span class="sm:hidden">Saved</span>
+					</template>
 				</span>
 				<span class="flex-1" />
 				<template v-if="phase !== 'building'">
@@ -179,6 +180,7 @@
 					/>
 				</template>
 			</div>
+			</div>
 		</template>
 	</Dialog>
 </template>
@@ -190,7 +192,7 @@ import { signIn } from "@/components/settings/oauthSignin";
 // so closing and coming back resumes. Create asks the server, which runs the gate again.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { Button, Dialog, ErrorMessage, LoadingIndicator } from "frappe-ui";
+import { Button, Dialog, ErrorMessage, FeatherIcon, LoadingIndicator } from "frappe-ui";
 import * as api from "@/api/agentCreation";
 import { getAgentLimits } from "@/api/agentsFramework";
 import { AVATAR_COLORS } from "@/lib/agentAvatar";
@@ -209,6 +211,7 @@ import {
 	UNFINISHED_AFTER_MS,
 	connectKey,
 	hasSavedAnswer,
+	missingApproverHint,
 	savedAgoMs,
 	scanIsStale,
 } from "./setup/steps";
@@ -314,11 +317,24 @@ const unfinishedAt = computed(() =>
 const isUnfinished = (s) => hasSavedAnswer(s) && savedAgoMs(s.created || s.modified) > UNFINISHED_AFTER_MS;
 
 // Why Next is closed, in one plain line ("" when it is open). Each step has its minimum.
+// What the agent will know: the stacks of the template she picked plus the ones the server picks from her work
+const stackTitles = computed(() => {
+	const t = (offers.value && offers.value.templates || []).find((x) => x.template === (setup.value && setup.value.template));
+	const list = [...((t && t.stacks) || []), ...((setup.value && setup.value.stacks) || [])];
+	const titles = list.map((x) => (typeof x === "string" ? x : x.title || x.name)).filter(Boolean);
+	return [...new Set(titles)];
+});
+const showSaved = computed(() => phase.value === "steps" && !failed.value && !editing.value);
+// the hint lives in the body; Your workflows already says it in red next to the missing approver
+const hintShown = computed(
+	() => phase.value === "steps" && !!nextHint.value && !(cur.value === 3 && nextHint.value === missingApproverHint(setup.value.parts))
+);
 const nextHint = computed(() => {
 	if (!setup.value || editing.value || phase.value !== "steps") return "";
 	const parts = setup.value.parts || [];
 	if (cur.value === 2 && !dayTyped.value.trim()) return "Write a line about your day to go on.";
 	if (cur.value === 3 && !parts.some((p) => p.included)) return "Tick at least one part of your work to go on.";
+	if (cur.value === 3) return missingApproverHint(parts);
 	if (cur.value === 4 && !(picked.value || addTo.value || setup.value.template)) return "Pick where to start to go on.";
 	return "";
 });

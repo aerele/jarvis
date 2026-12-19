@@ -44,6 +44,7 @@ import frappe
 
 from jarvis.connectors import (
 	approval,
+	catalog,
 	mcp_client,
 	mcp_oauth_store,
 	mcp_wire,
@@ -523,7 +524,7 @@ def _guard_key(row) -> str:
 	return row.name
 
 
-def _execute(row, action: str, args: dict, schema_obj=None) -> dict:
+def _execute(row, action: str, args: dict, schema_obj=None, timeout: float | None = None) -> dict:
 	store = _store()
 	breaker = CircuitBreaker(
 		store, _guard_key(row), threshold=CB_THRESHOLD, window_s=CB_WINDOW_S, open_s=CB_OPEN_S
@@ -539,6 +540,8 @@ def _execute(row, action: str, args: dict, schema_obj=None) -> dict:
 	# Whatever the credential cost (an OAuth refresh is a real outbound hop) comes
 	# out of the CALL's budget, not on top of it - see REFRESH_BUDGET_S.
 	total_timeout = max(MIN_CALL_TIMEOUT_S, TOTAL_TIMEOUT_S - (time.monotonic() - started))
+	if timeout is not None:
+		total_timeout = max(0.5, min(total_timeout, timeout))
 	try:
 		with cap.slot():
 			return _do_call(row, action, args, credential, breaker, total_timeout, schema_obj)
@@ -583,6 +586,7 @@ def _do_call(
 			connect_timeout=CONNECT_TIMEOUT_S,
 			total_timeout=total_timeout,
 			egress_allowed=_egress_allowed,
+			**_header_kwargs(row),
 		)
 	except ssrf.SsrfError as exc:
 		if exc.kind == ssrf.ERR_CONNECT_FAILED:
@@ -620,6 +624,14 @@ def _recheck_sign_in(row, credential: str | FleetCredential, exc: _SignInRejecte
 		auth_error=exc.auth_error,
 		total_timeout=CALL_CEILING_S - (time.monotonic() - started),
 	)
+
+
+def _header_kwargs(row) -> dict:
+	"""``{"request_headers": {...}}`` for a row whose preset sends extra headers on every
+	request (GitHub's toolsets), else ``{}``. Read at call time from the catalog, so a header
+	added to a preset reaches rows saved before it existed with no reconnect."""
+	headers = catalog.request_headers_for(row.get("preset"), row.get("base_url"))
+	return {"request_headers": headers} if headers else {}
 
 
 def _is_transport_failure(exc: mcp_client.McpError) -> bool:
@@ -699,9 +711,16 @@ def approval_requested(connector_key, action, args) -> bool:
 # --------------------------------------------------------------------------- #
 # public entry point
 # --------------------------------------------------------------------------- #
-def call(connector_key: str, action: str, args: dict | None = None, *, run_id: str | None = None) -> dict:
+def call(
+	connector_key: str,
+	action: str,
+	args: dict | None = None,
+	*,
+	run_id: str | None = None,
+	timeout: float | None = None,
+) -> dict:
 	"""Run ``action`` on ``connector_key`` with ``args`` as the current
-	(impersonated) user. Returns ``{ok: True, result: <tools/call result>}`` or
+	(impersonated) user. ``timeout`` (seconds) only ever shortens the call's budget. Returns ``{ok: True, result: <tools/call result>}`` or
 	``{ok: False, error: {code, message}}``. NEVER raises into the chat turn."""
 	started = time.monotonic()
 	row = None
@@ -714,7 +733,7 @@ def call(connector_key: str, action: str, args: dict | None = None, *, run_id: s
 		# Parsed once here: argument validation and the header mirrors both read it.
 		schema_obj = policy.input_schema(row, action)
 		_validate_args(row, action, args, schema_obj)
-		result = _execute(row, action, args or {}, schema_obj)
+		result = _execute(row, action, args or {}, schema_obj, timeout)
 
 		if isinstance(result, dict) and result.get("isError"):
 			# In-band tool-execution error (spec: isError:true) - a clean tool
@@ -808,6 +827,7 @@ def _test_probe(
 	credential: str | FleetCredential | None,
 	breaker,
 	total_timeout: float = TOTAL_TIMEOUT_S,
+	request_headers: dict | None = None,
 	*,
 	row=None,
 ) -> dict:
@@ -828,6 +848,7 @@ def _test_probe(
 			connect_timeout=CONNECT_TIMEOUT_S,
 			total_timeout=total_timeout,
 			egress_allowed=_egress_allowed,
+			**({"request_headers": request_headers} if request_headers else {}),
 		)
 	except ssrf.SsrfError as exc:
 		if exc.kind == ssrf.ERR_CONNECT_FAILED:
@@ -902,7 +923,9 @@ def test_connector(row) -> dict:
 	total_timeout = max(MIN_CALL_TIMEOUT_S, TOTAL_TIMEOUT_S - (time.monotonic() - started))
 	try:
 		with cap.slot():
-			return _test_probe(row.get("base_url"), credential, breaker, total_timeout, row=row)
+			return _test_probe(
+				row.get("base_url"), credential, breaker, total_timeout, row=row, **_header_kwargs(row)
+			)
 	except _SignInRejected as exc:
 		_recheck_sign_in(row, credential, exc, started)
 		return exc.as_dict()
@@ -969,6 +992,12 @@ def _redact_value(value):
 		text, total = scrubbed_window(value, _ARG_STRING_MAX)
 		return text + "..." if total > _ARG_STRING_MAX else text
 	return value
+
+
+def redact_for_display(value):
+	"""``value`` as the Connector Log stores it (secret-named keys hidden, credential-shaped
+	text masked, long strings clipped), for a card that shows a call's arguments."""
+	return _redact_value(value)
 
 
 def _masks_in_log(key) -> bool:

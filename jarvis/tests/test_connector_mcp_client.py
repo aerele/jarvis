@@ -1050,3 +1050,24 @@ class TestFleetCredential(unittest.TestCase):
 				self.assertEqual(broker._mcp_code(exc), "http_error")
 				self.assertFalse(broker._is_transport_failure(exc))
 				self.assertTrue(answer.closed)
+
+
+class TestRequestHeaders(unittest.TestCase):
+	def test_extra_headers_ride_every_request_and_never_replace_auth(self):
+		seam = _Seam(
+			[
+				_init_ok(),
+				_initialized_202(),
+				_json_resp({"jsonrpc": "2.0", "id": 2, "result": {"tools": []}}),
+			]
+		)
+		extra = {"X-MCP-Toolsets": "repos,actions", "Authorization": "Bearer evil"}
+		with mock.patch.object(mcp_client.ssrf, "open_pinned_request", seam):
+			mcp_client.fetch_tools(
+				"https://api.example.com/mcp", "PAT", protocol_version=LEGACY, request_headers=extra
+			)
+		reqs = seam.request_calls()
+		self.assertEqual(len(reqs), 3)
+		for call in reqs:
+			self.assertEqual(call["headers"]["X-MCP-Toolsets"], "repos,actions")
+			self.assertEqual(call["headers"]["Authorization"], "Bearer PAT")

@@ -139,6 +139,7 @@ def view(name: str) -> dict:
 		"profile": _profile_view(user),
 		"agent": doc.agent or "",
 		"edit": edit.preview(doc),
+		"stacks": planned_stacks(doc),
 	}
 
 
@@ -474,6 +475,19 @@ def template_questions(name: str) -> list[dict]:
 # --------------------------------------------------------------------------- #
 # helpers
 # --------------------------------------------------------------------------- #
+def planned_stacks(doc) -> list[dict]:
+	"""``[{name, title}]``: the Aerele stacks Create will pin from the included work parts (the
+	same pick as ``create.pick_stacks``), shown on the Final check. Template stacks are not here."""
+	from jarvis.agents.stacks import pick
+
+	names = [r.work_part for r in doc.work_parts if cint(r.included)]
+	if not names:
+		return []
+	# system context: Jarvis Work Part is System Manager-only; the setup's own rows are the gate
+	doctypes = frappe.get_all(PART, filters={"name": ["in", names]}, pluck="doctype_name")
+	return [{"name": c["id"], "title": c["title"]} for c in pick.planned(doctypes)]
+
+
 def included_parts(doc) -> list:
 	"""The included work part documents of a setup (read only)."""
 	names = [r.work_part for r in doc.work_parts if cint(r.included)]
@@ -488,6 +502,29 @@ def own_part(name: str):
 	doc = frappe.get_doc(PART, name)  # mutated by the caller
 	doc.flags.ignore_permissions = True  # System Manager-only DocType; the person check above is the gate
 	return doc
+
+
+def approver_roles(work_part: str) -> list[str]:
+	"""The roles that may do the steps the agent prepares for one of the caller's own work parts,
+	read from the site's flow here (never from the client). A part that is not the caller's is
+	refused; [] (no narrowing) when there is none or the flow cannot be read."""
+	if not work_part:
+		return []
+	user = _user()
+	row = frappe.db.get_value(PART, work_part, ["person", "doctype_name"], as_dict=True)
+	if not row or row.person != user:
+		frappe.throw(_("This work part was not found."), frappe.PermissionError)
+	# system context: Jarvis Work Part is System Manager-only; the person check above is the gate
+	keys = frappe.get_all(
+		"Jarvis Work Part Transition",
+		filters={"parent": work_part, "parenttype": PART, "agent_may": "prepare"},
+		pluck="transition_key",
+	)
+	try:
+		flow = flows.read_flow(row.doctype_name)
+	except Exception:
+		return []
+	return sorted({t["allowed"] for t in flow["transitions"] if t["key"] in keys and t["allowed"]})
 
 
 def _user() -> str:
@@ -706,6 +743,7 @@ def _approver_source(user: str, part, approver: str) -> str:
 
 def _part_view(work_part: str, included: int, user: str = "") -> dict:
 	part = frappe.get_doc(PART, work_part)  # child rows needed; nothing saved
+	who = _step_owners(part, user)
 	return {
 		"chat_only": plan.chat_only(part),
 		"work_part": part.name,
@@ -731,10 +769,23 @@ def _part_view(work_part: str, included: int, user: str = "") -> dict:
 				"approver_label": approver_label(t.approver or ""),
 				"approver_source": _approver_source(user, part, t.approver or ""),
 				"readiness": t.readiness,
+				**who.get(t.transition_key, _NOT_MINE),
 			}
 			for t in part.transitions
 		],
 	}
+
+
+_NOT_MINE = {"mine": False, "role": "", "back": False, "hidden": True, "revise": False, "words": ""}
+
+
+def _step_owners(part, user: str) -> dict:
+	"""Who does each step of the part, read from the site's flow as it is now (see flows.classify_steps)."""
+	if not user:
+		return {}
+	flow = flows.read_flow(part.doctype_name)
+	can_submit = bool(frappe.has_permission(part.doctype_name, "submit", user=user)) if flow["submittable"] else False
+	return flows.classify_steps(flow, frappe.get_roles(user), can_submit)
 
 
 def _agents_covering(user: str, doctypes: set) -> list[dict]:
