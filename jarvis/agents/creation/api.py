@@ -70,7 +70,7 @@ def abandon(name: str) -> dict:
 	return engine.abandon(name)
 
 
-@frappe.whitelist(methods=["GET", "POST"])  # read only; the SPA calls with POST
+@frappe.whitelist(methods=["POST"])  # read only
 @require_jarvis_user
 def get(name: str) -> dict:
 	_begin()
@@ -126,7 +126,7 @@ def set_step(name: str, step: int = 1) -> dict:
 	return engine.set_step(name, step)
 
 
-@frappe.whitelist(methods=["GET", "POST"])
+@frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def search_approvers(txt: str = "", work_part: str = "") -> list:
 	"""``[{name, full_name}]``: up to 20 enabled people with Jarvis access, for the "Approved by"
@@ -164,7 +164,7 @@ def choose_template(name: str, template: str = "") -> dict:
 	return engine.choose_template(name, template)
 
 
-@frappe.whitelist(methods=["GET", "POST"])  # read only; the SPA calls with POST
+@frappe.whitelist(methods=["POST"])  # read only
 @require_jarvis_user
 def template_questions(name: str) -> list:
 	_begin()
@@ -223,7 +223,7 @@ def practice_start(agent: str) -> dict:
 	return practice_mod.start(agent)
 
 
-@frappe.whitelist(methods=["GET", "POST"])  # read only; the SPA calls with POST
+@frappe.whitelist(methods=["POST"])  # read only
 @require_jarvis_user
 def practice(agent: str) -> dict:
 	_begin()

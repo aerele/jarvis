@@ -65,6 +65,8 @@ CODE_KIND = {
 	"not_connected": DENIED,
 	"connector_not_ready": DENIED,
 	"sign_in_ended": DENIED,
+	"account_changed": DENIED,  # the app account is not the one the step was set up with (app_act)
+	"agent_refused": DENIED,  # the other agent would not take it (agent_ask, agent_task)
 	"scope": DENIED,
 	"google_project": DENIED,
 	# a record or a place that is not there
@@ -119,6 +121,8 @@ CODE_KIND = {
 	"chain_stopped": FAILED,
 	"skipped": FAILED,
 	"internal": FAILED,
+	"internal_error": FAILED,  # app_act: a connector call that raised
+	"bad_answer": FAILED,  # agent_task: the answer was not usable
 	# a kind is its own code (the step row of an unexpected exception carries it)
 	**{kind: kind for kind in KINDS},
 }

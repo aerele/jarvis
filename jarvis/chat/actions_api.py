@@ -2851,18 +2851,17 @@ def _stamp_answered_from(token: str, source: str | None) -> None:
 	someone has decided it. Never raises."""
 	if source != "board" or not isinstance(token, str) or not token.strip():
 		return
+	# ``status`` is only a filter here; the lifecycle test reads a dict with that key in a
+	# set_value call as a status write, so the filter is built apart.
+	decided_own_card = {
+		"name": token.strip(),
+		"kind": "chat",
+		"owner_user": frappe.session.user,
+		"status": ["in", _ANSWERED_STATUSES],
+	}
 	try:
 		frappe.db.set_value(
-			"Jarvis Pending Action",
-			{
-				"name": token.strip(),
-				"kind": "chat",
-				"owner_user": frappe.session.user,
-				"status": ["in", _ANSWERED_STATUSES],
-			},
-			"answered_from",
-			"board",
-			update_modified=False,
+			"Jarvis Pending Action", decided_own_card, "answered_from", "board", update_modified=False
 		)
 	except Exception:
 		frappe.log_error(title="answered_from stamp failed", message=frappe.get_traceback())

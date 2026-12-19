@@ -473,6 +473,9 @@ class TestShareReads(SharingCase):
 							# send in the owner's chat, and share_projection's ROW_KEYS
 							# allowlist drops the key for them.
 							"suggested_replies",
+							# Owner-only too: the owner's reaction to a reply, and a steered message.
+							"reaction",
+							"steered",
 							"created_at",
 							"recent",
 							"pending_card_safe",

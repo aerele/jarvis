@@ -74,6 +74,16 @@ ALLOWED = {
 		"run_compact",
 		"compact_session",
 	): "the hint comes from sanitize_hint (compact_conversation)",
+	(
+		"chat/api.py",
+		"_steer_message",
+		"chat_send",
+	): "the text went through guard_turn_message just before (switched off for now, STEER_ENABLED)",
+	(
+		"chat/new_chat_warmup.py",
+		"Warmup._send_warm_turn",
+		"chat_send",
+	): "fixed jarvis text WARM_MESSAGE, no user words",
 	("chat/prewarm.py", "warm_prefix", "fire_agent"): "fixed jarvis text '/think off warmup'",
 	(
 		"chat/agent_client.py",

@@ -3410,6 +3410,10 @@ def _steer_message(conversation: str, text: str = "", attachments: str | None = 
 	content = (text or "").strip()
 	if not content:
 		return {"ok": False, "reason": "empty"}
+	# The gateway reads typed directives, so a steer goes through the same guard as a turn.
+	from jarvis.chat import directive_filter
+
+	content = directive_filter.guard_turn_message(content, content)
 	if not conv_doc.session_key or not _steerable_reply(conversation):
 		return {"ok": False, "reason": "not_running"}
 

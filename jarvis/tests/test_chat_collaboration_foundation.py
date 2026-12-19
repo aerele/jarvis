@@ -70,6 +70,9 @@ class TestCollaborationFoundation(SharingCase):
 					"steps",
 					# the user's likely next messages (jarvis.chat.suggest_replies)
 					"suggested_replies",
+					# the owner's reaction to a reply, and a message added while a reply ran
+					"reaction",
+					"steered",
 					"reply_duration_ms",
 					"model",
 					"provider",

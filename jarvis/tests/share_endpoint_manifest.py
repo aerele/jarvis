@@ -206,6 +206,7 @@ _unrelated(
     get_template
     set_template_access
     delete_template
+    rename_template
     remove_template
     restore_shipped_template
     export_template
