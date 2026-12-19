@@ -222,6 +222,20 @@ def _code_fields_to_check(doctype: str, values: dict, before) -> tuple[str, ...]
 	return fields if activated else changed
 
 
+def _beyond_parser_limits(code: str) -> bool:
+	"""True when Python cannot parse ``code`` because of its own depth or memory limits.
+	That says nothing about the script, so the check fails open, as it always has."""
+	try:
+		ast.parse(code)
+	except (RecursionError, MemoryError):
+		return True
+	except SyntaxError as exc:
+		return "too many nested" in str(exc)
+	except ValueError:
+		return False
+	return False
+
+
 def _script_findings(
 	doctype: str, code: str, values: dict, before, *, written: bool
 ) -> tuple[list[str], list[str]]:
@@ -235,7 +249,7 @@ def _script_findings(
 	was not checked when it was saved would lock the user out of their own script. The
 	validator never executes the code; if it cannot run, the blocked-attribute check
 	stands and the failure is logged."""
-	if not written:
+	if not written or _beyond_parser_limits(code):
 		return unsafe_attribute_errors(code), []
 	if doctype == "Report":
 		report_type = values.get("report_type", before.get("report_type") if before is not None else None)
