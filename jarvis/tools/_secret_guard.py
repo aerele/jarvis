@@ -158,16 +158,24 @@ def refuse_secret_fields(doctype: str, names) -> None:
 		)
 
 
-def holds_secrets(doctype: str) -> bool:
-	"""Whether a whole record of ``doctype`` (as a deleted copy keeps it) can carry a
-	secret: a credential or payload store, or any doctype with a secret field such as
-	``User.api_key``. A doctype that can no longer be read counts as one."""
+def holds_secrets(doctype: str, _seen: set | None = None) -> bool:
+	"""Whether a whole record of ``doctype`` (as a deleted copy keeps it, child rows
+	included) can carry a secret: a credential or payload store, or a doctype with a
+	secret field such as ``User.api_key``, itself or in a child table. A doctype that
+	can no longer be read counts as one."""
+	seen = _seen if _seen is not None else set()
+	if doctype in seen:
+		return False
+	seen.add(doctype)
 	if is_secret_doctype(doctype, wide=True):
 		return True
 	try:
-		return bool(secret_fields(doctype))
+		if secret_fields(doctype):
+			return True
+		children = [df.options for df in frappe.get_meta(doctype).get_table_fields() if df.options]
 	except Exception:
 		return True
+	return any(holds_secrets(child, seen) for child in children)
 
 
 def scrub_deleted_copy(doctype: str, row: dict) -> dict:
