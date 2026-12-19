@@ -306,7 +306,7 @@ every 60 s. Frappe v16 ticks every 240 s, so the actual times can differ from th
 | `jarvis.payment_calendar.v2.schedule.pcal_export_janitor` | `*/10 * * * *` | every 10 min | every 8-12 min | `v2.export_job.janitor` |
 | `jarvis.payment_calendar.v2.schedule.pcal_warm` | `*/10 * * * *` | every 10 min | every 8-12 min | `v2.warm.dispatch` |
 | `jarvis.payment_calendar.v2.schedule.pcal_duck_janitor` | `7 * * * *` | hourly at :07 | hourly at :08 | `duck.parity.janitor` |
-| `jarvis.payment_calendar.v2.schedule.pcal_daily` | `17 1 * * *` | daily at 01:17 | daily at 01:20 | Index retention and orphan cleanup |
+| `jarvis.payment_calendar.v2.schedule.pcal_daily` | `17 1 * * *` | daily at 01:17 | daily at 01:20 | Index retention, Build Summary retention and orphan cleanup |
 | `jarvis.payment_calendar.v2.schedule.pcal_parity_due` | `17 1 * * *` | daily at 01:17 | daily at 01:20 | `duck.parity.weekly` with a per-company weekday |
 
 Use the existing `default` and `long` workers. Confirm that the bench consumes both queues. The two
@@ -517,8 +517,9 @@ bench --site "$SITE" set-config pcal_v2_jobs_disabled None
 `schedule.health()` is read-only. It reports Index State counts (ready, building, parked, failed),
 the oldest `last_delta_at` age among active companies, Payment Calendar Error Log counts over the
 last hour, and the length and oldest age of the RQ `long` and `default` queues. It also reports
-`last_execution` for the seven job types and counts for `slot_wait` and `queue_backlog`. Use counts,
-ages and company digests in incident notes. Keep company and party names out of logs and alerts.
+`last_execution` for the seven job types and counts for `slot_wait` and `queue_backlog`. It also reports
+the gate counts of the open selector under `open_selector` (see [Open selector and Build Summary](#open-selector-and-build-summary)).
+Use counts, ages and company digests in incident notes. Keep company and party names out of logs and alerts.
 
 A paused or dead scheduler gives no alert. Check `bench doctor` or the Frappe scheduler status and review `last_execution` in `schedule.health()`.
 
@@ -736,6 +737,9 @@ find the related metrics. A repeat alert for the same kind and company usually a
 | `delta_over_budget` | Check the delta queue and confirm that the continuation advances `ple_wm`. Check the backlog if it stays high. |
 | `seen_set_dropped` | Check the delta watermark and replay backlog. Queue a full reconcile if the index still differs from the ledger. |
 | `purge_failed` | Restore cache Redis, then run the Payment Calendar index janitor to sweep orphaned state. |
+| `open_selector_failed` | The message gives a class and a phase. The build goes on with the full pass, so the index figures are correct. See [Read an `open_selector_failed` alert](#read-an-open_selector_failed-alert). |
+| `open_selector_summary_failed` | The flip wrote no Build Summary row for the build, so the gate has no evidence of it. The message gives a class and an `errno`. It has its own kind so that a `open_selector_failed` alert of the same build cannot hide it. See [Read an `open_selector_failed` alert](#read-an-open_selector_failed-alert). |
+| `open_selector_miss` | The shadow build made a voucher that the selector did not find, or an outlier row differs. The index figures are correct in R1. Do not enable mode `on` for the company. See [Read an `open_selector_miss` alert](#read-an-open_selector_miss-alert). |
 
 For `compute_failed` with `key_list_failed`, `restricted_failed` or `updating_failed`, check the exception
 class in the alert and the matching `default` worker log. The company Redis prefix contains a
@@ -744,6 +748,370 @@ exists, a read cannot queue that job again. `READ_JOB_BACKOFF_S` sets the delay 
 or 900 seconds as failures repeat. The `:count` key tracks failures and expires after 24 hours
 (`COMPUTE_FAIL_COUNT_TTL_S`). A successful job clears both keys. Correct the cause and retry the read
 after the delay.
+
+### Open selector and Build Summary
+
+A full rebuild builds every voucher of the company. The open selector is a read-only step of the rebuild. It reads the
+Payment Ledger Entry and lists the vouchers that can have index rows (the candidates). The release R1 uses the
+selector as a check only. The build still builds every voucher. The selector gives evidence that a later release can
+build only the candidates.
+
+**R1 state.** Mode `shadow` is the only mode that has an effect. Mode `on` behaves as `shadow`. Mode `off` gives the
+build path of the release before R1: no selector, no set-based phase 1b, no Build Summary evidence. The R2 gate is per
+company (see [Gate report and the R2 gate](#gate-report-and-the-r2-gate)). It has no effect in R1.
+
+Before `migrate`, the two new tables do not exist. The build then runs as in mode `off` and writes no summary row.
+
+**Time to detect.** The selector runs only in a new build. A company that was built before the deploy gets its first
+shadow build at its next periodic rebuild (`REBUILD_EVERY` 28 days plus up to 7 days of jitter), or at the next build that
+a trigger starts (format, timezone, threshold). Until then the gate shows `no_data` for it. To get the evidence at once,
+start a build by hand (runbook step 2). A fault of the selector shows at the flip of that build, so a build of a large
+company can take hours to give its first row.
+
+#### What the selector finds
+
+A voucher is a candidate when one of these rules applies. The first rule that applies gives the `reason`.
+
+| Reason | Rule |
+| --- | --- |
+| `open` | The voucher is a target (an against voucher). Its group of target, account, party type and party has a company sum or an account-currency sum that is not 0. The sums use exact decimals. |
+| `orphan_tgt` | The target has no ledger row of its own in any `delinked` state. The target is a candidate unless it is an order. The builder never builds an order. |
+| `orphan_wri` | An active writer of an `orphan_tgt` target. It is a candidate for any sum. |
+| `null_wri` | A ledger row of the voucher has an empty against type or an empty against number. The row is in no target group, so its writer is a candidate for any sum. |
+| `return` | The credit-note partner of a candidate, in both directions, until no new voucher is added. |
+
+Three more reasons mark evidence. They are never candidates. `miss` is a voucher that the shadow build made and the selector
+did not find. `late` is a `miss` voucher that the replay or the reconcile of the same build rebuilt. `deferred` is a
+`miss` voucher of a party that the replay left to the reconcile after the flip.
+
+The table `Jarvis Payment Calendar Open Candidate` holds one row for each voucher: `company`, `build_version`,
+`voucher_type`, `voucher_no` and `reason`. The name is a hash of these values. The table belongs to the build. The
+janitor, the purge and the orphan sweep delete its rows with the other index tables of the build. Only
+Administrator can open it in the desk.
+
+#### Two read paths
+
+The first select unit chooses the path. The build keeps the path. `path` and `company_rows` in the summary give the choice.
+
+- **Company path.** A company with at most `SELECT_COMPANY_READ_MAX` (100,000) ledger rows is read in one unit. The unit
+  reads the `company` index and uses SQL sums. It compares the groups in `BINARY` form, because the builder keys are exact.
+  The number is a safe start value. The Task 8 test rig sets the final number. Each of the three big reads (the open groups,
+  the targets and the null writers) runs under `max_statement_time` of `SELECT_COMPANY_STATEMENT_S` (60 s). A read that
+  runs longer stops with the class `CompanyReadTimeout`. This is a selector error: the build goes on with the full pass and
+  queues an `open_selector_failed` alert. The read of the targets is not part of the read of the open groups, because the
+  first read keeps only the open groups (`HAVING`) and the second needs every target.
+  **Fallback.** If one of the last three Build Summary rows of the company (the same `SELECTOR_VERSION`) has `path` =
+  `company` and `select_error` = `DeadResume` or `CompanyReadTimeout`, the next build takes the walk. The summary then has
+  `fallback` = `walk_after_dead_company`. The walk build writes no select error, so one row back would send the third
+  build to the company path again; the window of three rows keeps the walk. After three builds without that error the
+  normal choice returns.
+- **Walk path.** A larger company is read in pages on the ERPNext index of `(against_voucher_no, against_voucher_type)`.
+  First the walk reads the entries with an empty against number. This is one read of the distinct writers (the site count
+  is at most `NULL_WALK_MAX_ROWS`). Then it reads the other entries, one page at a time. A
+  page holds every row of each against number that it names. A page that one number fills is read again with twice the
+  limit. After that, an SQL aggregate reads that number (`doubled` and `aggregated` count these cases).
+  The first page has `SELECT_PAGE_ROWS` (20,000) rows. The first scan bound is `SELECT_SCAN_ROWS` (200,000) index entries.
+  Each unit changes both sizes to fit `SELECT_UNIT_TARGET_MS` (4 s), and a size grows at most 2 times for each unit.
+  A unit holds the writer lock, so a short unit lets the deltas run between the units.
+  The page stays between 2,000 and 50,000 rows. The scan bound stays between 20,000 and 1,000,000 entries.
+
+The walk path needs the number of entries with an empty against number on the whole site to be at most
+`NULL_WALK_MAX_ROWS` (100,000). If the count is higher, the unit raises `NullRowsOver`. The selector ends and the verdict
+is `unsupported`.
+
+#### Where the selector runs
+
+- **Phase 2a (`invoices`).** The select units run first, while `select` in the checkpoint is not done. Each unit is one
+  writer-lock tenure and one transaction, like a build unit. It stores its candidates and its cursor. The full pass
+  starts when the selector is done. The first unit has no time to look back on, so `select.next_ms` starts at the prior
+  `SELECT_FIRST_UNIT_MS` (45 s). A unit that the prior says will not fit the rest of the slice does not start: the slice
+  ends with nothing written and the next slice starts the unit. Without the prior, a first unit that started late in a
+  slice could run past the job time limit.
+- **Selector budget.** The walk reads the index of the whole site, whoever the company is. The units of one build may
+  examine at most `SELECT_BUDGET_FACTOR` (50) index entries for each company row plus `SELECT_BUDGET_MIN` (1,000,000),
+  and may take at most `SELECT_BUDGET_MS` (20 min) in all. The company rows are the real count of the company
+  (`select.company_entries`: one index-only count in the first walk unit, up to `ENTRIES_COUNT_MAX` of 50,000,000, under
+  `max_statement_time` of `SELECT_ENTRIES_STATEMENT_S` (20 s) because it runs under the writer lock; a count that is stopped
+  is not a select error, and the capped count of the path choice sizes the budget), not
+  the count of the path choice, which stops at `SELECT_COMPANY_READ_MAX`. So a company of millions of rows gets a budget
+  in proportion, and the largest customers can still get evidence. A small company on a very large site stops early, on
+  purpose: the walk would read the whole site for it.
+  When a unit goes past one of these, the selector ends with `select_error` = `Budget`, the build goes on with the full
+  pass, the alert is `open_selector_failed` and the verdict is `no_evidence`. These three numbers come from reasoning, not
+  from a measurement: the Task 8 rig is not run yet. `select_ms` and `rows_examined` in the summaries tune them.
+- **Phase 1b (`outliers`), the set-based path (c2).** A build that has a selector reads the outlier terms of a range of
+  invoices with one query for each kind of term. The range starts at `OUTLIER_PAGE_START` (2,000) invoices and grows to
+  at most `OUTLIER_PAGE_INVOICES` (20,000). Each unit changes the range to fit `C2_UNIT_TARGET_MS` (4 s), for the same reason as
+  the select unit: a unit holds the writer lock. It writes the same rows as the old per-invoice path.
+- **Shadow compare.** Before each chunk of the full pass is written, the build counts the vouchers that it made and that are
+  not candidates. It stores them as `miss` rows, up to `MISS_KEYS_MAX` (200,000) for the build. The keys over the limit
+  add to `miss_overflow`. The build also compares the outlier rows with the rows of phase 1b. It leaves out the invoices
+  that were modified since the invoice watermark of the build start. Each difference adds to `outlier_diff`.
+- **Replay and reconcile.** When the replay (a delta into the build in progress) or the reconcile of the same build rebuilds a
+  `miss` voucher, the row becomes `late` (`rebuild.note_replayed`). This runs for shadow builds only. An error here does not
+  stop the work. It queues an `open_selector_failed` alert (`phase=mark`) and sets `mark_error` in the summary. The verdict
+  is then `failed`, because `miss` rows that were not moved prove nothing. The replay rebuilds the whole closure of a
+  changed voucher: a `miss` voucher that is only the partner of a changed voucher (the credit note of a return, or the invoice
+  that a payment settles) also becomes `late`. This is a deliberate relabel. The gate bounds it: a company is `clean` only
+  if `late` and `deferred` are at most `LATE_SHARE_MAX` (5 %) of `produced`.
+- **Flip.** The flip settles the `deferred` rows, decides the verdict and writes the Build Summary row in the flip transaction
+  (see [Build Summary](#build-summary)). The flip marks `miss` rows of the deferred parties as `deferred` for at most
+  the smaller of `DEFERRED_MARK_MAX_S` (30 s) and the time that the job limit leaves (`LONG_TIMEOUT_S` less 30 s less the
+  time already spent in the slice). The rows that it does not reach stay `miss`. The verdict is then `miss`.
+  A build keeps at most `DEFERRED_PARTIES_MAX` (1,000) deferred parties. If there are more, the verdict is `incomplete`.
+  The janitor job after the flip deletes the candidate rows of the flipped build (the summary row keeps the sample), so the
+  table holds rows of a build in progress only.
+
+#### The switch
+
+The site key is `pcal_v2_open_selector`. A site value takes precedence over a bench value. The code reads the key
+afresh. A restart is not necessary.
+
+| Value | Effect |
+| --- | --- |
+| `off` | New builds run as before R1. A build in progress stops its selector at the next unit (see below). |
+| `shadow` | New builds run the selector, c2 and the shadow compare. This is the value when the key is absent. |
+| `on` | R1: the same as `shadow`. The build start writes `pcal2_open_selector on_is_shadow` in the log. |
+| Any other value, or a site config that the code cannot read | A new build runs as `off`. It queues one `open_selector_failed` alert (`mode_unknown phase=start`) and sets `mode_unknown` = 1 in the summary of the build (the verdict is `no_select`). It also writes `pcal2_open_selector mode_unknown` in the log. A build in progress keeps its mode. |
+
+The build freezes its mode at the start (`select.mode` in the checkpoint). A build that starts in mode `off` has no `select`
+block and keeps that for its life. The key can only lower the mode of a build in progress. Each unit reads the key. A lower
+value applies at once and stays for the rest of the build (`select.effective`). A higher value never applies to a build in progress.
+After a downgrade to `off`, the selector ends, c2 ends and the compare ends. The build finishes as a plain full rebuild.
+Its verdict is `incomplete`.
+
+#### Failure, resume and maintenance
+
+- **A selector error.** An error that is not a job deadline, a deadlock, a lost lock or a write conflict rolls the unit back to
+  its savepoint. The selector ends for the build with `select_error` set to the class name. The build goes on with the
+  full pass. The alert is `open_selector_failed`. A read of the company path that runs past `SELECT_COMPANY_STATEMENT_S` is
+  one of these errors (`CompanyReadTimeout`).
+- **`NoProgress`.** A select unit that does not move the cursor ends the selector with this class. Without it, the walk
+  would never end.
+- **`Budget`.** The units of the build went past the selector budget (see Phase 2a). The selector ends with this class and the
+  verdict is `no_evidence`.
+- **`DeadResume`.** A select unit that died (for example a killed worker) is charged once to the selector (`dead_resumes`,
+  limit `SELECT_DEAD_RESUMES_MAX`). The charge does not count toward `RESUME_CAP`. The next select unit sees the charge, ends the
+  selector with `DeadResume` and the build goes on with the full pass. The same rule holds for a dead c2 unit
+  (`C2_DEAD_RESUMES_MAX`). The old path then reads the rest of phase 1b. A dead c2 unit gives no alert. Both cases give the
+  verdict `no_evidence`. A dead unit of the company path also makes the next build take the walk (see Two read paths). The failed unit
+  was rolled back and left no cursor, so the summary writes `path` = `company` for a select that ended with `DeadResume` or
+  `CompanyReadTimeout` before its first commit. The next build reads that word.
+- **A c2 error.** c2 ends for the build and the old per-invoice path reads the same range. The alert is `open_selector_failed`
+  with `phase=outliers`.
+- **A compare error.** The compare ends for the build (`compare_error`). The verdict is `failed`.
+- **A mark error.** The replay or the reconcile could not move `miss` rows to `late` (`mark_error`). The alert has `phase=mark`
+  and the verdict is `failed`.
+- **A summary error.** The step that writes the summary row failed. It rolls back to its savepoint and the flip goes on, but
+  the build has no row and the gate has no evidence of it. The alert is `open_selector_summary_failed`, a kind of its own: the
+  alerts are kept once for each kind, company and build, so an `open_selector_failed` alert of the same build could hide it.
+- **Maintenance.** A select unit ends after its current step, like other rebuild units. The checkpoint keeps the cursor.
+  The next slice continues from the cursor with no resume charge (see [Stop v2 background work](#stop-v2-background-work)).
+  The summary counts these stops in `stopped`.
+
+Every alert message has the class of the error (`class=<Name>`). A database error adds its number (`errno=<n>`): for example
+1205 is a lock wait, 1213 a deadlock, 1146 a missing table and 1114 a full disk. The text of an error never goes in an alert,
+because a database error text holds the query and a query holds a company name.
+
+The log lines (file log `payment_calendar`) also hold the class name only: `pcal2_select failed`, `pcal2_c2 failed`,
+`pcal2_compare failed`, `pcal2_summary failed` and `pcal2_mark_replayed failed`. Most of them are warnings. The production log
+level (ERROR) does not write warnings, so these lines show only when the log level of the bench is lowered. The alerts do not
+depend on the log level. Use the alert and the Build Summary counters first.
+
+#### Build Summary
+
+The DocType `Jarvis Payment Calendar Build Summary` holds one row for each flipped build. The flip writes it. It is the gate
+evidence and the measurement of the build. Only Administrator can open it in the desk. A build that has no selector
+also gets a row (verdict `no_select`).
+
+| Column | Content |
+| --- | --- |
+| `company`, `build_version`, `selector_version`, `flipped_at` | The build and the version of the selector rules (`SELECTOR_VERSION`). |
+| `mode_frozen`, `mode_effective` | The mode at the start, and the mode at the end after any downgrade. |
+| `verdict` | One of the values in the table below. |
+| `counters` | Numbers and plain words only, as JSON: `path`, `company_rows`, `company_entries` (the real row count of a walking company, the measure of the selector budget), `fallback` (`walk_after_dead_company` when a dead company path forced the walk), `mode_frozen`, `mode_effective`, `mode_unknown`, `select_error` (the class that ended the selector: `DeadResume`, `Budget`, `NullRowsOver`, `NoProgress`, `CompanyReadTimeout` or another class), `mark_error`, `select_ms`, `select_pages`, `select_rows`, `rows_examined`, `select_unit_max_ms`, `doubled`, `aggregated`, `null_rows`, `candidates`, `candidate_ple_rows`, `built`, `produced`, `missing`, `late`, `deferred`, `misses`, `miss_overflow`, `outlier_diff`, `compare_error`, `c2_units`, `c2_unit_max_ms`, `c2_error`, `c2_dead_resumes`, `hist_ms`, `outliers_ms`, `phase2_ms`, `replay_ms`, `wall_ms`, `busy_ms`, `slices`, `units`, `stopped` and `resumes`. |
+| `sample` | The first 50 `miss` keys (`SAMPLE_MAX`), as voucher type and number. This is the only column that holds voucher names. |
+
+The verdict is the first match in this order.
+
+| Verdict | Meaning |
+| --- | --- |
+| `no_select` | The build has no selector block (mode `off`, an unreadable key, or a site before `migrate`). |
+| `incomplete` | The key went to `off` during the build, the selector never finished, or more than 1,000 parties were deferred. |
+| `miss` | `miss_overflow` or `outlier_diff` is not 0. |
+| `failed` | `mark_error` is set: the `miss` count proves nothing. |
+| `miss` | At least one `miss` row remains. |
+| `no_evidence` | A select unit died (`DeadResume`) or the selector went past its budget (`Budget`). The evidence has a gap. This is not a failure. |
+| `unsupported` | `NullRowsOver`: too many entries with an empty against number. |
+| `failed` | Any other selector error, a compare error or a c2 error. |
+| `no_evidence` | A c2 unit died. |
+| `clean` | None of the above. |
+
+A `miss` verdict queues the alert `open_selector_miss` once for the build. The build also writes one `pcal2_metrics op=rebuild_summary`
+line with `verdict`, `wall_ms`, `busy_ms`, `path`, `produced` and `misses`.
+
+Retention: `pcal_daily` deletes the rows with `flipped_at` older than `SUMMARY_KEEP_DAYS` (400 days). A Company deletion or a
+Transaction Deletion Record keeps the rows and sets their `sample` column to empty. The 45-day retention drop of an inactive
+company that still exists keeps the `sample` column. A Transaction Deletion Record for the whole site also empties the
+`sample` column of every row, in chunks of `DELETE_CHUNK`, in the job `purge_sitewide_job`. The record queues that job when
+another company has Index State or any row still has a `sample`.
+
+The purge empties the `sample` column of one company after it locks and deletes the Index State row of the company. A
+flip writes the Index State row first and then the summary row, so the purge takes the same order. The table has the index
+`company_version` (`company`, `selector_version`). It serves the gate reads and the read of the names. The empty-out first
+reads the names of the rows that have a `sample` (a read that takes no lock) and then updates them by name, in chunks of
+`DELETE_CHUNK`. So the write locks only the rows of the company, and no gap lock spans the rows of another company until
+the transaction commits. If a company has no Index State row, the empty-out is the last write of the purge. A Company merge
+empties the samples of the old company only: the surviving company keeps its rows and samples.
+
+To read the latest rows of a company, run this in `bench --site "$SITE" console`. The query leaves out `sample`.
+
+```python
+frappe.get_all(
+    "Jarvis Payment Calendar Build Summary",
+    filters={"company": "COMPANY"},
+    fields=["build_version", "flipped_at", "mode_effective", "verdict", "counters"],
+    order_by="flipped_at desc",
+    limit=3,
+)
+```
+
+#### Gate report and the R2 gate
+
+`open_selector.gate_report(companies=None)` counts companies by gate state. It reads the Build Summary rows of the current
+`SELECTOR_VERSION` once, oldest first (the same read gives the `no_evidence` count). The states use the verdicts `clean`, `miss`, `failed` and `unsupported`. It returns the counts, `expected`
+(the number of companies) and `state`. It has no names. With no argument, it uses the companies that were opened in the last
+`ACTIVE_FOR` (7 days). `schedule.health()` shows the same report under `open_selector`, with the `no_evidence` count. If the
+report cannot be read, `health()` still answers: it logs the class of the error and shows `idle` with zeros. Pass a list to read
+specific companies.
+
+| Company state | Meaning |
+| --- | --- |
+| `miss` | Any evidence row has the verdict `miss`. The state stays until `SELECTOR_VERSION` changes. |
+| `failed` | The latest evidence row is `failed`. |
+| `unsupported` | The latest row, or the latest shadow row, is `unsupported`. |
+| `slow` | In the latest shadow `clean` row, `select_ms` is more than 10 % of `phase2_ms` (`SLOW_SHARE`) and more than 60 s (`SLOW_MIN_MS`). |
+| `clean` | The latest shadow row is `clean` and the share of `late` and `deferred` in `produced` is at most 5 % (`LATE_SHARE_MAX`), or an earlier shadow `clean` row exists. |
+| `no_data` | No evidence row. |
+
+The report has one more count, `no_evidence`: the companies whose latest row of the current `SELECTOR_VERSION` has the verdict
+`no_evidence` (a gap in the evidence, for example a dead unit or a stop by the selector budget). `no_data` shows these
+companies too, so `no_evidence` tells you which of them have a gap and not simply no build. The count is not part of `state`.
+The site `state` is the first match in this order: `miss`, `failed`, `unsupported`, `slow`, `pending` (at least one company has
+`no_data`), `pass`. The state is `idle` when no company was opened in the last 7 days. The verdicts `no_select`, `incomplete`
+and `no_evidence` are not evidence. They change no state.
+
+**The R2 gate is per company.** A company can run mode `on` only when `gate_report(companies=['<company>'])` returns `state: pass`.
+A `pass` for the site or for another company does not enable it. A row of a mode `on` build can only add `miss`, `failed` or
+`unsupported`. It cannot make a company `clean`. Mode `on` is not active in R1, so the gate does not change R1 behavior.
+
+#### Runbook
+
+Set `SITE` to the target site. Replace `COMPANY` with the company name.
+
+1. Read the gate. The command makes no change.
+
+   ```bash
+   bench --site "$SITE" execute jarvis.payment_calendar.open_index.open_selector.gate_report
+   bench --site "$SITE" execute jarvis.payment_calendar.open_index.open_selector.gate_report --kwargs "{'companies': ['COMPANY']}"
+   ```
+
+2. Check the mode, then start a manual shadow build. The mode must be `shadow` (or `on`). If the key is `off`, the build has no selector.
+
+   ```bash
+   bench --site "$SITE" execute jarvis.payment_calendar.v2.switches.open_selector_mode
+   bench --site "$SITE" execute jarvis.payment_calendar.open_index.rebuild.start_rebuild --kwargs "{'company': 'COMPANY', 'reason': 'periodic'}"
+   ```
+
+   The command returns the new build version. `None` means that a build already runs, the writer lock is busy, or the company has
+   no Index State. For `None`, find the cause before you run the command again:
+
+   - A build already runs: `health()["index_state"]` shows `building` for it. Wait for the flip. Do not start a second build.
+   - The writer lock is busy: a delta or another unit holds it. Run the command again after a minute.
+   - The company has no Index State: no user has opened the calendar of this company. Open it once (or run
+     `jarvis.payment_calendar.open_index.rebuild.start_rebuild` with the reason `first_fill`), then run the command again.
+
+   Read the verdict in the Build Summary after the flip. A first build of a large company can take hours.
+
+3. Stop the selector by key. A new build then runs as before R1. A build in progress stops its selector at the next unit and gets
+   the verdict `incomplete`. To restore the default, set `shadow`, or remove the key with `None` (an absent key is `shadow`).
+
+   ```bash
+   bench --site "$SITE" set-config pcal_v2_open_selector off
+   bench --site "$SITE" set-config pcal_v2_open_selector shadow
+   bench --site "$SITE" set-config pcal_v2_open_selector None
+   ```
+
+   To stop the selector on every site of the bench, set the key in the common site config. A site value takes precedence, so
+   a site that has its own value keeps it. Check the sites first.
+
+   ```bash
+   bench set-config -g pcal_v2_open_selector off
+   bench set-config -g pcal_v2_open_selector shadow
+   ```
+
+4. After a `migrate` whose ERPNext patches changed the Payment Ledger Entry, start a new build with the `start_rebuild`
+   command above. The evidence of the earlier builds does not cover the changed ledger.
+
+5. After a code revert and `migrate`, drop the two tables. The reverted code does not know them, so its purge and janitor leave
+   their rows, and its Company purge does not blank the `sample` column. Set the key to `off` before the revert. Run the
+   statements in `bench --site "$SITE" mariadb`.
+
+   ```sql
+   DROP TABLE IF EXISTS `tabJarvis Payment Calendar Open Candidate`;
+   DROP TABLE IF EXISTS `tabJarvis Payment Calendar Build Summary`;
+   ```
+
+#### Read an `open_selector_failed` alert
+
+The Error Log row has the title `jarvis.payment_calendar.open_selector_failed` and one message:
+`select failed class=<X> phase=select`, `c2 failed class=<X> phase=outliers`, `compare failed class=<X> phase=compare`,
+`mark failed class=<X> phase=mark` or `mode_unknown phase=start`. A failed summary has its own alert kind,
+`open_selector_summary_failed`, with the message `summary failed class=<X> phase=summary`. A database
+error adds `errno=<n>` after the class.
+The alert is once for each company and build each day. The build goes on, so figures stay correct in R1.
+
+| Class | Action |
+| --- | --- |
+| `DeadResume` (select) | A worker died during a select unit. Check the worker log and memory. Start a new shadow build after you correct the cause. |
+| `NullRowsOver` | The site has more than 100,000 entries with an empty against number. The verdict is `unsupported`. Do not enable mode `on` for the company. Run the count below (it reads the index only and writes nothing) and report it to the maintainers. |
+| `Budget` | The units of the build went past the selector budget. The verdict is `no_evidence`. Read `select_ms` and `rows_examined` in the Build Summary row. The cause is a large site that has a small company, or a slow database. Report both numbers to the maintainers. |
+| `CompanyReadTimeout` | A read of the company path ran past `SELECT_COMPANY_STATEMENT_S` (60 s). The verdict is `failed`. The next build of the company takes the walk. Report `company_rows` to the maintainers. |
+| `mark` (the message has `phase=mark`) | The replay could not move `miss` rows to `late`. The verdict is `failed`. Read the `errno` of the message. Start a new shadow build. |
+| `summary` (the alert `open_selector_summary_failed`, the message has `phase=summary`) | The flip wrote no Build Summary row for this build. The gate has no evidence of it. Read the `errno` of the message and start a new shadow build. |
+| `mode_unknown` (the message has `phase=start`) | The key `pcal_v2_open_selector` holds a value that is not `off`, `shadow` or `on`. The build ran as `off`. Correct the key (runbook step 3). |
+| `NoProgress` | The cursor did not move. Report the company digest, the build version and the `counters` of the Build Summary row to the maintainers. |
+| Any other class | Read the class and the `errno` of the message and correct the cause, for example a lock wait (1205), a deadlock (1213) or a lost connection. If you need more detail, lower the log level of the bench and read the `payment_calendar` file log (`pcal2_select failed`, `pcal2_c2 failed` or `pcal2_compare failed`): the production level (ERROR) does not write these lines. Start a new shadow build. |
+
+The count for `NullRowsOver` is the same read that the selector makes. It counts up to 100,001 entries of the ledger index
+and no table row. Run it in `bench --site "$SITE" mariadb`.
+
+```sql
+SELECT COUNT(*) FROM (
+  SELECT 1 FROM `tabPayment Ledger Entry`
+  FORCE INDEX (against_voucher_no_against_voucher_type_index)
+  WHERE against_voucher_no IS NULL OR against_voucher_no = ''
+  LIMIT 100001
+) AS bounded;
+```
+
+A result of 100,001 means that the count is over the limit.
+
+A c2 alert has no effect on the data: the old path read the range. A compare alert gives no `miss` evidence for the build.
+
+#### Read an `open_selector_miss` alert
+
+The message is `shadow_miss misses=<n> late=<n> deferred=<n> outlier_diff=<n> overflow=<n>` and the initials of the voucher types
+of the sample (for example `SI=2`). It has no voucher name. The shadow build made vouchers that the selector did not list, or
+the outlier rows of phase 1b differ from the build. Mode `on` would have left these out.
+
+1. Read the Build Summary row of the build (query above). `misses` are the `miss` rows that remain. `late` and `deferred`
+   are explained misses and do not trigger the alert alone.
+2. Do not enable mode `on` for the company. The company state stays `miss` until a new `SELECTOR_VERSION`.
+3. Report the company digest, the build version, the counts and the voucher types to the maintainers. Keep voucher names out of
+   tickets, logs and chat. The names are in the `sample` column, which only Administrator can read.
+4. For `outlier_diff` alone, one false difference is possible: an invoice edited before the build start and committed after phase 1b
+   read it. Start a new shadow build to check.
 
 ### Check read limits and caches
 
@@ -776,6 +1144,7 @@ bench --site "$SITE" execute jarvis.payment_calendar.v2.export_job.janitor
 bench --site "$SITE" execute jarvis.payment_calendar.open_index.jobs.enqueue_delta --kwargs "{'company': 'COMPANY'}"
 bench --site "$SITE" execute jarvis.payment_calendar.open_index.jobs.enqueue_reconcile --kwargs "{'company': 'COMPANY', 'full': True}"
 bench --site "$SITE" execute jarvis.payment_calendar.open_index.rebuild.start_rebuild --kwargs "{'company': 'COMPANY', 'reason': 'periodic'}"
+bench --site "$SITE" execute jarvis.payment_calendar.open_index.open_selector.gate_report
 bench --site "$SITE" execute jarvis.payment_calendar.open_index.jobs.enqueue_rebuild_slice --kwargs "{'company': 'COMPANY', 'build_version': BUILD}"
 ```
 
