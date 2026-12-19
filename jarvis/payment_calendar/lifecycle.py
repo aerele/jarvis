@@ -159,7 +159,7 @@ def on_company_rename(doc, method=None, old=None, new=None, merge=False, **kwarg
 	"""
 	_purge_company_index(old)
 	if merge:
-		_purge_company_index(new)
+		_purge_company_index(new, blank_sample=False)  # the survivor keeps its evidence and its samples
 
 
 def on_deletion_record(doc, method=None, *args, **kwargs):
@@ -169,7 +169,7 @@ def on_deletion_record(doc, method=None, *args, **kwargs):
 	(a draft save, `Failed` and `Cancelled` change nothing).
 
 	A site-wide record purges its own company in the caller's transaction and queues one
-	deduplicated job after commit when other companies have index state.
+	deduplicated job after commit when other companies have index state or any Build Summary row still holds a sample.
 	"""
 	if method == "on_change" and doc.get("status") not in PURGE_STATUSES:
 		return
@@ -181,11 +181,11 @@ def run_sitewide_purge(*args, **kwargs):
 	return None
 
 
-def _purge_company_index(company: str | None) -> None:
-	"""Purge one company's open-item index in the caller's transaction."""
+def _purge_company_index(company: str | None, *, blank_sample: bool = True) -> None:
+	"""Purge one company's open-item index in the caller's transaction (and blank the samples of its Build Summary rows)."""
 	if not company:
 		return
-	_guarded(lambda: purge.purge_in_transaction(company))
+	_guarded(lambda: purge.purge_in_transaction(company, blank_sample=blank_sample))
 
 
 def _purge_index_for_deletion_record(doc) -> None:
@@ -194,8 +194,8 @@ def _purge_index_for_deletion_record(doc) -> None:
 	# Decided before the empty-company return: a record with no company is site-wide.
 	site_wide = _is_site_wide(doc)
 	if company:
-		purge.purge_in_transaction(company)
-	if site_wide and purge.has_other_states(company):
+		purge.purge_in_transaction(company, blank_sample=True)
+	if site_wide and (purge.has_other_states(company) or purge.has_summary_samples()):
 		_enqueue_index_sitewide_purge_after_commit()
 
 
