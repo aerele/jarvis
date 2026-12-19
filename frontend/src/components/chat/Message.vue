@@ -1489,6 +1489,8 @@ html[data-theme="dark"] .jv-md-body.jv-md {
 }
 .jv-md-body.jv-md.jv-md :deep(.jv-fchip-line) {
 	color: var(--text-3);
+	/* sit flush after the name: the chip's 4px gap is for the icon */
+	margin-left: -4px;
 }
 /* markdown content → the imported design's table look */
 .jv-md-body.jv-md :deep(.jv-md-p) {
