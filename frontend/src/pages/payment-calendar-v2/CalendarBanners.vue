@@ -118,8 +118,7 @@ const jobs = computed(() => {
 });
 
 function jobText({ text, queued, progress }) {
-	if (queued) return __("{0} waiting", [text]);
-	if (progress == null) return text;
+	if (queued || progress == null) return text;
 	return __("{0} {1}%", [text, props.format.count(progress)]);
 }
 </script>
