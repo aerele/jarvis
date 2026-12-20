@@ -170,7 +170,8 @@ def holds_secrets(doctype: str, _seen: set | None = None) -> bool:
 	if is_secret_doctype(doctype, wide=True):
 		return True
 	try:
-		if secret_fields(doctype):
+		# The copy is raw JSON, outside field masking, so the name rule applies too.
+		if secret_fields(doctype, wide=True):
 			return True
 		children = [df.options for df in frappe.get_meta(doctype).get_table_fields() if df.options]
 	except Exception:
