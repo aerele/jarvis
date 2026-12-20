@@ -38,6 +38,12 @@ const show = (v) => {
 };
 const rawArgs = computed(() => show(props.row.tool_args));
 const rawResult = computed(() => show(props.row.tool_result));
+// No plain fields: the raw result is the detail itself, not behind a lone toggle.
+const rawOnly = computed(() => !fields.value.length && (rawResult.value || rawArgs.value));
+const trimmed = computed(() => {
+	const t = rawResult.value || rawArgs.value;
+	return t.length > 2000 ? `${t.slice(0, 2000).trimEnd()}\n\u2026` : t;
+});
 
 async function copyFile() {
 	try {
@@ -79,7 +85,10 @@ async function copyFile() {
 					<dd>{{ v }}</dd>
 				</template>
 			</dl>
-			<div v-if="rawArgs || rawResult" class="jv-sd-raw">
+			<div v-if="rawOnly" class="jv-sd-card jv-sd-rawbox" data-detail="raw">
+				<pre class="jv-sd-pre">{{ trimmed }}</pre>
+			</div>
+			<div v-else-if="fields.length && (rawArgs || rawResult)" class="jv-sd-raw">
 				<Button
 					variant="ghost"
 					size="sm"

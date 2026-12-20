@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	USED_A_TOOL,
 	detailKind,
+	doneStepLabel,
 	plainStepLabel,
 	readFields,
 	replyStepsLine,
@@ -33,7 +34,9 @@ describe("plainStepLabel", () => {
 	it("never shows a tool id, and the table's generic word becomes 'Used a tool'", () => {
 		for (const id of ["mcp__runtime__read", "jarvis__get_list", "some_tool_name", "", null])
 			expect(plainStepLabel(id)).toBe(USED_A_TOOL);
-		expect(plainStepLabel(stepLabel("mcp__runtime__read"))).toBe(USED_A_TOOL);
+		// The runtime prefix is stripped, so the reader tool reads as its plain words, not its id.
+		expect(stepLabel("mcp__runtime__read")).toBe("Reading a file");
+		expect(plainStepLabel(stepLabel("mcp__runtime__read"))).toBe("Reading a file");
 		expect(plainStepLabel("Looking up records")).toBe("Looking up records");
 		expect(plainStepLabel("GitHub could not push to version-16-hotfix")).toContain("GitHub");
 	});
@@ -61,5 +64,40 @@ describe("step details", () => {
 			Rows: "3",
 			Fields: "name, customer",
 		});
+	});
+});
+
+describe("doneStepLabel", () => {
+	const row = (tool_name, tool_args = {}, tool_result = {}) => ({
+		tool_name,
+		tool_args,
+		tool_result,
+	});
+	it("reads finished steps in the past tense, with the object when the row holds it", () => {
+		expect(
+			doneStepLabel(row("jarvis__computer_file", { op: "write", path: "a/overdue.py" }), "x")
+		).toBe("Wrote overdue.py");
+		expect(
+			doneStepLabel(row("jarvis__read_file", { path: "a/b.py" }), "Reading the file")
+		).toBe("Read b.py");
+		expect(
+			doneStepLabel(row("jarvis__computer_shell"), "Running a command on the computer")
+		).toBe("Ran a command on the computer");
+		expect(
+			doneStepLabel(
+				row("jarvis__get_list", { doctype: "Sales Invoice" }, { data: [1, 2] }),
+				""
+			)
+		).toBe("Looked up 2 Sales Invoice records");
+		expect(doneStepLabel(row("jarvis__get_list"), "Looking up records")).toBe(
+			"Looked up records"
+		);
+		expect(doneStepLabel(row("jarvis__get_comments"), "Reading the comments")).toBe(
+			"Read the comments"
+		);
+	});
+	it("never shows a tool id", () => {
+		expect(doneStepLabel(row("jarvis__weird_tool"), "Working")).toBe(USED_A_TOOL);
+		expect(doneStepLabel(row("jarvis__weird_tool"), "jarvis__weird_tool")).toBe(USED_A_TOOL);
 	});
 });

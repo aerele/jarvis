@@ -1,7 +1,7 @@
 // The quiet "Worked 42 s · 6 steps" line over a finished reply and the rows it opens into (K9).
 // Pure helpers: the line text, a plain label that can never be a tool id, and the plain
 // fields of a read. ChatView owns the data; ReplySteps.vue and StepDetail.vue draw it.
-import { GENERIC_STEP } from "./toolLabels.js";
+import { GENERIC_STEP, bareToolName } from "./toolLabels.js";
 
 export const USED_A_TOOL = "Used a tool";
 
@@ -166,4 +166,139 @@ export function fileFromRow(row) {
 		dir: cut >= 0 ? path.slice(0, cut + 1) : "",
 		name: path.slice(cut + 1),
 	};
+}
+
+// ---- Finished rows read in the past tense ("Read the file"), live rows keep toolLabels.js. ----
+
+const DONE_LABELS = {
+	read: "Read a file",
+	read_file: "Read the file",
+	query_file: "Read the file",
+	read_wiki: "Read the notes",
+	read_app_source: "Read reference material",
+	get_list: "Looked up records",
+	get_doc: "Opened a record",
+	get_schema: "Checked the structure",
+	get_linked_docs: "Found linked records",
+	get_comments: "Read the comments",
+	get_file_pages: "Read the document",
+	get_skill: "Read a guide",
+	query: "Queried the database",
+	query_report: "Ran the report",
+	run_report: "Ran the report",
+	summarize_dataset: "Summarized the data",
+	resolve_links: "Found the records",
+	create_doc: "Drafted a record",
+	update_doc: "Updated a record",
+	submit_doc: "Submitted a record",
+	cancel_doc: "Cancelled a record",
+	delete_doc: "Deleted a record",
+	computer_shell: "Ran a command on the computer",
+	computer_open: "Opened the computer",
+	computer_browse: "Opened a web page",
+	computer_look: "Looked at the page",
+	computer_screenshot: "Took a picture of the screen",
+	computer_save: "Saved a file from the computer",
+	computer_close: "Closed the computer",
+};
+
+// Present-tense first words of the other plain labels and what they read as once done.
+const PAST_VERB = {
+	Looking: "Looked",
+	Reading: "Read",
+	Checking: "Checked",
+	Opening: "Opened",
+	Running: "Ran",
+	Finding: "Found",
+	Saving: "Saved",
+	Updating: "Updated",
+	Preparing: "Prepared",
+	Previewing: "Previewed",
+	Adding: "Added",
+	Removing: "Removed",
+	Changing: "Changed",
+	Sending: "Sent",
+	Building: "Built",
+	Drafting: "Drafted",
+	Submitting: "Submitted",
+	Cancelling: "Cancelled",
+	Deleting: "Deleted",
+	Amending: "Amended",
+	Applying: "Applied",
+	Importing: "Imported",
+	Summarizing: "Summarized",
+	Asking: "Asked",
+	Using: "Used",
+	Sharing: "Shared",
+	Attaching: "Attached",
+	Scheduling: "Scheduled",
+	Assigning: "Assigned",
+	Following: "Followed",
+	Unfollowing: "Unfollowed",
+	Stopping: "Stopped",
+	Taking: "Took",
+	Fetching: "Fetched",
+	Tagging: "Tagged",
+	Untagging: "Untagged",
+	Clicking: "Clicked",
+	Typing: "Typed",
+	Signing: "Signed",
+	Choosing: "Chose",
+	Pressing: "Pressed",
+	Working: "Worked",
+	Querying: "Queried",
+	Browsing: "Browsed",
+	Generating: "Generated",
+};
+
+const plainText = (v) => {
+	const t = typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
+	return t && t.length <= 60 && !t.includes("__") ? t : "";
+};
+const baseName = (path) =>
+	String(path || "")
+		.split("/")
+		.filter(Boolean)
+		.pop() || "";
+
+/**
+ * The words of a FINISHED step. `label` is the live-style label of the row (already plain); a
+ * known tool gets its past-tense words, using only what the row already holds (a file name, a
+ * record type and count). Anything else turns the label's first verb to the past, else
+ * "Used a tool". Never a tool id.
+ */
+export function doneStepLabel(row, label) {
+	const id = bareToolName(row && row.tool_name);
+	const args = parse(row && row.tool_args);
+	const a = args && typeof args === "object" ? args : {};
+	if (id === "computer_file") {
+		const name = plainText(baseName(a.path || (fileFromRow(row) || {}).path));
+		const op = String(a.op || "");
+		if (op === "write") return name ? `Wrote ${name}` : "Wrote a file on the computer";
+		if (op === "read" || op === "")
+			return name ? `Read ${name}` : "Read a file on the computer";
+		return name ? `Worked on ${name}` : "Worked with a file on the computer";
+	}
+	if (
+		(id === "read_file" || id === "read" || id === "query_file") &&
+		plainText(baseName(a.path))
+	)
+		return `Read ${plainText(baseName(a.path))}`;
+	if (id === "get_list") {
+		const type = plainText(a.doctype);
+		const n = rowCount(parse(row.tool_result));
+		if (type && n !== null) return `Looked up ${n} ${type} record${n === 1 ? "" : "s"}`;
+		if (type) return `Looked up ${type} records`;
+	}
+	if (id === "computer_act" || id === "computer_browse") {
+		const words = plainStepLabel(label);
+		const first = words.split(" ")[0];
+		if (PAST_VERB[first]) return `${PAST_VERB[first]}${words.slice(first.length)}`;
+		return words;
+	}
+	if (Object.prototype.hasOwnProperty.call(DONE_LABELS, id)) return DONE_LABELS[id];
+	const words = plainStepLabel(label);
+	if (words === USED_A_TOOL) return words;
+	const first = words.split(" ")[0];
+	return PAST_VERB[first] ? `${PAST_VERB[first]}${words.slice(first.length)}` : words;
 }

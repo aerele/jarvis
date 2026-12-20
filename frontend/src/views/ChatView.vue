@@ -3780,7 +3780,7 @@ import {
 	parsePendingConnectorSummary,
 } from "@/lib/connectorActionLabels";
 import { connectorFailureCopy } from "@/lib/connectorFailure";
-import { plainStepLabel, replyStepsLine, toolIcon } from "@/lib/replySteps";
+import { doneStepLabel, plainStepLabel, replyStepsLine, toolIcon } from "@/lib/replySteps";
 import { terminalFromRow } from "@/lib/terminalResult";
 import ConnectCard from "@/components/chat/ConnectCard.vue";
 import { parseConnect } from "@/lib/chatConnect";
@@ -10516,7 +10516,12 @@ function replyItemsFor(m) {
 			row,
 			icon: toolIcon(row),
 			state,
-			label: plainStepLabel(state === "err" ? toolFailTitle(row) : toolCallLabel(row)),
+			label:
+				state === "err"
+					? plainStepLabel(toolFailTitle(row))
+					: state === "ok"
+					? doneStepLabel(row, toolCallLabel(row))
+					: plainStepLabel(toolCallLabel(row)),
 			meta: exit == null ? "" : `Exit ${exit}`,
 			openable: hasCurrentMessageSnapshot.value,
 			open: !!toolOpen.value[row.name],
