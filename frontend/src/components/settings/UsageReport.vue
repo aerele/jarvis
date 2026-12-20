@@ -8,13 +8,11 @@
 			<div
 				v-for="stat in stats"
 				:key="stat.label"
-				class="flex min-w-0 items-baseline justify-between gap-3 px-3 py-2 sm:block sm:px-4 sm:py-3"
+				class="flex min-w-0 items-baseline justify-between gap-2 px-3 py-1.5 sm:block sm:py-2"
 			>
 				<dt class="text-xs text-ink-gray-6">{{ stat.label }}</dt>
-				<dd class="min-w-0 break-words text-right sm:mt-1 sm:text-left">
-					<div
-						class="text-lg font-semibold leading-tight tabular-nums text-ink-gray-9 sm:text-xl"
-					>
+				<dd class="min-w-0 break-words text-right sm:mt-0.5 sm:text-left">
+					<div class="text-sm font-semibold leading-tight tabular-nums text-ink-gray-9">
 						{{ stat.value }}
 					</div>
 					<div v-if="stat.note" class="mt-0.5 text-xs text-ink-gray-6">
