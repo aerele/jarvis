@@ -29,6 +29,7 @@ from jarvis.payment_calendar.open_index import (
 	jobs,
 	keys,
 	metrics,
+	open_selector,
 	purge,
 	rebuild,
 	rebuild_flip,
@@ -42,6 +43,7 @@ from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_OPEN_ITEM,
 	DOCTYPE_OUTLIER,
 	DOCTYPE_STATE,
+	SELECTOR_VERSION,
 	SUMMARY_KEEP_DAYS,
 )
 from jarvis.payment_calendar.open_index.lock import writer_lock
@@ -150,15 +152,22 @@ class LifecycleBase(TestCase):
 		frappe.db.commit()
 
 	def seed_summary(
-		self, company: str, build_version: int, *, age_days: int = 0, sample: str = "[]"
+		self,
+		company: str,
+		build_version: int,
+		*,
+		age_days: int = 0,
+		sample: str = "[]",
+		verdict: str = "clean",
+		mode: str | None = None,
 	) -> None:
 		"""One Build Summary row; `flipped_at` is backdated by `age_days` (no freezegun in CI)."""
 		self.companies.add(company)
 		stamp = now_datetime()
 		frappe.db.bulk_insert(
 			DOCTYPE_BUILD_SUMMARY,
-			["name", "company", "build_version", "selector_version", "flipped_at", "verdict", "sample", "creation", "modified", "modified_by", "owner"],
-			[(f"{company}-{build_version}-s", company, build_version, 1, add_days(stamp, -age_days), "clean", sample, stamp, stamp, "Administrator", "Administrator")],
+			["name", "company", "build_version", "selector_version", "flipped_at", "mode_effective", "verdict", "sample", "creation", "modified", "modified_by", "owner"],
+			[(f"{company}-{build_version}-s", company, build_version, SELECTOR_VERSION, add_days(stamp, -age_days), mode, verdict, sample, stamp, stamp, "Administrator", "Administrator")],
 		)  # fmt: skip
 		frappe.db.commit()
 
@@ -1063,7 +1072,7 @@ class SummaryBlankOutCase(LifecycleBase):
 
 
 class NewTablesCase(LifecycleBase):
-	"""The open candidate rows go with their company; the Build Summary rows are gate evidence and stay."""
+	"""The open candidate rows go with their company; the Build Summary rows (the hold of the company) stay."""
 
 	def test_purge_deletes_candidates_keeps_summaries(self):
 		company = self.company()
@@ -1083,6 +1092,23 @@ class NewTablesCase(LifecycleBase):
 		)[0]
 		self.assertFalse(sample)  # blanked: it is the one column that holds voucher names
 		self.assertEqual(verdict, "clean")
+
+	def test_a_company_created_again_under_its_name_inherits_the_hold(self):
+		"""The Build Summary rows are keyed by the company name and outlive the company: a company created again
+		under the same name starts held, and its next build is the one check build. A rename frees the new name."""
+		company, renamed = self.company(), self.company()
+		self.full(company)
+		self.seed_summary(company, NEW, verdict="miss", mode="on")
+		self.assertEqual(open_selector.hold_reason(company), "canary_miss")
+		lifecycle.on_company_trash(frappe._dict(name=company))
+		self.commit()
+		self.run_row_jobs()
+		self.assertEqual(
+			open_selector.hold_reason(company), "canary_miss"
+		)  # a company created again inherits it
+		lifecycle.on_company_rename(frappe._dict(name=renamed), old=company, new=renamed)
+		self.commit()
+		self.assertIsNone(open_selector.hold_reason(renamed))  # the new name has no rows
 
 	def test_purge_blanks_only_its_own_companys_sample(self):
 		company, other = self.company(), self.company()

@@ -155,7 +155,8 @@ def on_company_rename(doc, method=None, old=None, new=None, merge=False, **kwarg
 	"""
 	_purge_company_index(old)
 	if merge:
-		_purge_company_index(new, blank_sample=False)  # the survivor keeps its evidence and its samples
+		# the survivor keeps its Build Summary rows, so its hold and its samples
+		_purge_company_index(new, blank_sample=False)
 
 
 def on_deletion_record(doc, method=None, *args, **kwargs):

@@ -14,8 +14,8 @@ build_version in the captured versions) and never by company alone: a company cr
 a new build version, and that build stays (A6).
 A lost job is covered by the orphan sweep of the janitor (`janitor_job`, T12).
 
-The Build Summary rows are gate evidence and outlive the company: the purge keeps them and blanks their `sample`
-column (the one column that holds voucher names). `drop_old_summaries` deletes the rows older than
+The Build Summary rows (the hold of the company and the measurement of its builds) outlive the company: the purge
+keeps them and blanks their `sample` column (the one column that holds voucher names). `drop_old_summaries` deletes the rows older than
 `SUMMARY_KEEP_DAYS`.
 
 `purge_rows_job` has a time budget (`PURGE_SLICE_S`): past it the job queues itself again for the same versions and

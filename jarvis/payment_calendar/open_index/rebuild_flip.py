@@ -461,21 +461,48 @@ class _Flip:
 		state.save(self.lock, self.row, self._fields())
 		self.lock.assert_held()  # a lost lock stops here, before the commit
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish the new active build before queueing cleanup and reconcile
+		# A build with deferred parties owes the partial run for them, and no full run at once: a repair of a deferred
+		# party says nothing about the selector, so the daily full run is the re-proof of such a build.
+		deferred, reproof = bool(self.checkpoint.get("deferred")), self._open_pass_built()
 		if switches.maintenance_on():
-			# The flip itself is not blocked; `pcal_daily` and the tick restart both chains later. The reconcile
-			# of the large parties is not queued: it is marked as due, for the tick to queue after maintenance.
-			if self.checkpoint.get("deferred"):
+			# The flip itself is not blocked; `pcal_daily` and the tick restart both chains later. A reconcile job does
+			# nothing in maintenance: what it owes is marked as due, for the tick to queue after maintenance.
+			if deferred:
 				state.mark_reconcile_due(self.row.company)
+			elif reproof:
+				state.mark_full_reconcile_due(self.row.company)
 			return
 		jobs.enqueue_janitor(self.row.company)  # the old build's rows go in the janitor job (BN-37)
-		if self.checkpoint.get("deferred"):
+		if deferred:
 			jobs.enqueue_reconcile(self.row.company, False)  # the large parties the replay left out (BN-41)
+		elif reproof:
+			jobs.enqueue_reconcile(self.row.company, True)  # the full run that re-proves the build, at once
+
+	def _open_pass_built(self) -> bool:
+		"""True when the flipped build ran in mode `on` and its open pass built the calendar (no fallback of any kind).
+
+		The index of such a build holds only what the selector chose: a full reconcile reads the ledger again and tells
+		whether a voucher was left out. The reconcile side decides what a repair means: a hold of the company."""
+		return build_summary.open_pass_ran(self.checkpoint.get("select"))
+
+	def _marks_after_flip(self) -> dict:
+		"""The `reconcile_mark` after the flip: without the cursor of a full run when the open pass built this build.
+
+		A full run that started before the flip read the old build. Its cursor would serve the run that the flip queues:
+		that run would go on from the old position and end as a run that started before the flip, so the build would
+		never be re-proved. With no cursor the next full run starts fresh. The other marks of the last finished run stay.
+		A running job finds the cursor gone at its next step and ends."""
+		mark = self.row.reconcile_mark or {}
+		cursor = mark.get("cursor")
+		if not isinstance(cursor, dict) or not cursor.get("full") or not self._open_pass_built():
+			return {}
+		return {"reconcile_mark": {key: value for key, value in mark.items() if key != "cursor"}}
 
 	def _summarize(self) -> None:
 		"""Write the Build Summary row of the build, in a savepoint: a failure never stops the flip.
 
-		It is alerted by class and errno (`open_selector_summary_failed`): the build has no row, so the gate has
-		no evidence of it and nothing else says so.
+		It is alerted by class and errno (`open_selector_summary_failed`): the build has no row, so the hold
+		read cannot see it and nothing else says so.
 		"""
 		with isolation.isolated(_SUMMARY_SAVEPOINT) as step:
 			build_summary.record(self.row, self.checkpoint, mark_s=self._mark_seconds())
@@ -514,6 +541,7 @@ class _Flip:
 			"window_set": row.building_window_set,
 			**self._windows(),
 			**marks,
+			**self._marks_after_flip(),
 			"ple_cursor": None,
 			"invoice_cursor": None,
 			"seen_set": self._seen(marks["ple_wm"]),

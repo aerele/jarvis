@@ -1,4 +1,4 @@
-"""The open-voucher selector of the full rebuild (Fix B, Task 3): read only, one company at a time.
+"""The open-voucher selector of the full rebuild: read only, one company at a time.
 
 A voucher can have index rows only when it is a candidate by one of these rules (the superset table of the plan):
 
@@ -46,6 +46,7 @@ from frappe.query_builder.functions import Count, IfNull
 from frappe.utils import now_datetime
 from pypika.functions import Cast
 
+from jarvis.payment_calendar import read_log
 from jarvis.payment_calendar.open_index import ledger_reads, state
 from jarvis.payment_calendar.open_index.constants import (
 	DEFERRED_MARK_MAX_S,
@@ -53,18 +54,16 @@ from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_CANDIDATE,
 	DOCTYPE_STATE,
 	INVOICE_DOCTYPE,
-	LATE_SHARE_MAX,
 	MISS_KEYS_MAX,
 	NULL_WALK_MAX_ROWS,
 	PS_PARENT_CHUNK,
+	RECONCILE_MODE,
 	SELECT_COMPANY_READ_MAX,
 	SELECT_COMPANY_STATEMENT_S,
 	SELECT_ENTRIES_STATEMENT_S,
 	SELECT_PAGE_ROWS,
 	SELECT_SCAN_ROWS,
 	SELECTOR_VERSION,
-	SLOW_MIN_MS,
-	SLOW_SHARE,
 )
 from jarvis.payment_calendar.open_index.ledger_reads import REPORT_LINES
 
@@ -85,7 +84,6 @@ _LEDGER = "Payment Ledger Entry"
 _COMPANY_INDEX = "company"
 _AGAINST_INDEX = "against_voucher_no_against_voucher_type_index"
 _ZERO = Decimal(0)
-_EVIDENCE = ("clean", "miss", "failed", "unsupported")
 WALK_AFTER_BUILDS = 3  # Build Summary rows `walk_after_dead_company` looks back over
 _TIMEOUT_ERRNOS = (1969,)  # MariaDB: query execution was interrupted (max_statement_time exceeded)
 ENTRIES_COUNT_MAX = (
@@ -93,6 +91,11 @@ ENTRIES_COUNT_MAX = (
 )
 FALLBACK_DEAD_COMPANY = "walk_after_dead_company"
 COMPANY_FALLBACK_ERRORS = ("DeadResume", "CompanyReadTimeout")
+SHADOW_MODE = "shadow"
+_VERDICT_MISS = "miss"
+_VERDICT_CLEAN = "clean"
+# the word of the hold by the mode of the newest miss row; any other mode is a `shadow` build's own miss
+_HOLD_WORDS = {RECONCILE_MODE: "reconcile_miss", "on": "canary_miss"}
 
 
 class NullRowsOver(Exception):
@@ -214,7 +217,7 @@ def company_entries(company: str) -> int | None:
 
 
 def walk_after_dead_company(company: str) -> bool:
-	"""True when one of the company's last `WALK_AFTER_BUILDS` Build Summary rows of this selector version shows a failed company-path unit.
+	"""True when one of the company's last `WALK_AFTER_BUILDS` builds of this selector version shows a failed company-path unit.
 
 	A row has `counters.select_error` = `DeadResume` (the worker died in the unit) or `CompanyReadTimeout` (a read ran
 	past its statement time), and `counters.path` = `company`: the next builds take the walk (C3-SWP-d, Review Focus 11),
@@ -229,6 +232,7 @@ def walk_after_dead_company(company: str) -> bool:
 		.select(table.counters)
 		.where(table.company == company)
 		.where(table.selector_version == SELECTOR_VERSION)
+		.where(table.mode_effective != RECONCILE_MODE)  # the re-proof row of a reconcile is no build
 		.orderby(table.flipped_at, order=Order.desc)
 		.orderby(table.creation, order=Order.desc)
 		.orderby(table.name, order=Order.desc)
@@ -832,57 +836,142 @@ def _keyset_page(company: str, build_version: int, reasons, after: tuple[str, st
 	return page
 
 
-# -- gate -----------------------------------------------------------------------------------
+# -- hold and health ------------------------------------------------------------------------
 
 
-def gate_report(companies=None) -> dict:
-	"""Company counts of the gate evidence (Build Summary rows of the current selector version), no names.
+def newest_row(company: str) -> frappe._dict | None:
+	"""The newest Build Summary row of `company` of the current selector version, or None (no table, no row).
 
-	`companies=None`: the companies opened in the last `ACTIVE_FOR`; a list: only those (R2 asks one company).
-	Per company: `miss` (any `miss` row, sticky within the version), else `failed` (the latest evidence row), else
-	`unsupported` (the latest row, or the latest shadow row), else `slow` (the latest shadow `clean` row spent over
-	`SLOW_SHARE` of phase 2 in the selector and over `SLOW_MIN_MS`), else `clean` (the latest shadow row is `clean`
-	with a late share of at most `LATE_SHARE_MAX`, or an earlier shadow `clean` row exists), else `no_data`.
-	An `on` row (R2) can only ADD `miss`, `failed` or `unsupported`: `slow` and `clean` read shadow rows alone.
-	`no_evidence` counts the companies whose latest row is `no_evidence` (it is not part of `state`).
-	Site `state`: `miss` > `failed` > `unsupported` > `slow` > `pending` (some `no_data`) > `pass`; `idle` when none.
+	One read of the `company_version` index, newest `flipped_at` first. The row is a build, or the re-proof row of a full
+	reconcile (`RECONCILE_MODE`); `counters` is its parsed counters (a dict). A read error propagates: the caller decides what it means.
 	"""
-	wanted = list(dict.fromkeys(_active_companies() if companies is None else companies))
-	rows = _summary_rows(wanted)  # one read for the evidence and for the `no_evidence` count
-	evidence = _evidence(rows)
-	states = [_company_state(evidence.get(company, [])) for company in wanted]
-	report = {
-		name: states.count(name) for name in ("clean", "miss", "failed", "unsupported", "slow", "no_data")
+	if not frappe.db.table_exists(DOCTYPE_BUILD_SUMMARY):
+		return None
+	table = frappe.qb.DocType(DOCTYPE_BUILD_SUMMARY)
+	rows = (
+		frappe.qb.from_(table)
+		.select(table.build_version, table.mode_effective, table.verdict, table.flipped_at, table.counters)
+		.where(table.company == company)
+		.where(table.selector_version == SELECTOR_VERSION)
+		.orderby(table.flipped_at, order=frappe.qb.desc)
+		.orderby(table.creation, order=frappe.qb.desc)
+		.orderby(table.name, order=frappe.qb.desc)
+		.limit(1)
+		.run()
+	)
+	if not rows:
+		return None
+	build_version, mode, verdict, flipped_at, counters = rows[0]
+	return frappe._dict(
+		build_version=build_version,
+		mode=mode,
+		verdict=verdict,
+		flipped_at=flipped_at,
+		counters=_counters(counters),
+	)
+
+
+def hold_reason(company: str) -> str | None:
+	"""Why the next build of `company` must run `shadow`, or None.
+
+	A sign of a miss holds the company, and only a clean check build ends the hold. Of the Build Summary rows of the
+	current selector version, the newest one that is either a `miss` or a `shadow` build with the verdict `clean` decides:
+	a miss holds, a clean shadow build releases. A row of any other kind (a build that ended `no_evidence`, `failed`,
+	`incomplete`, `unsupported` or `no_select`, a build that ran `off` or fell back to the full pass, the clean re-proof
+	row of a reconcile) changes nothing: the company keeps its hold and its next build runs `shadow` again.
+	The word names the source of the miss: `reconcile_miss` (the re-proof reconcile repaired a voucher), `canary_miss`
+	(the outlier canary of an `on` build differed) or `shadow_miss` (the check build itself found a miss).
+	The key `shadow` (a build the operator chose) or `off` is the operator's exit. A `SELECTOR_VERSION` bump ends every
+	hold: the rows of the old version are not read. A read error propagates, so the caller (the build start) isolates it.
+	"""
+	row = _decisive_row(company)
+	if row is None or row.verdict != _VERDICT_MISS:
+		return None
+	return _HOLD_WORDS.get(row.mode, "shadow_miss")
+
+
+def _decisive_row(company: str) -> frappe._dict | None:
+	"""The newest Build Summary row of the current version that is a miss or a clean shadow build, or None (one read)."""
+	if not frappe.db.table_exists(DOCTYPE_BUILD_SUMMARY):
+		return None
+	table = frappe.qb.DocType(DOCTYPE_BUILD_SUMMARY)
+	released = (table.mode_effective == SHADOW_MODE) & (table.verdict == _VERDICT_CLEAN)
+	rows = (
+		frappe.qb.from_(table)
+		.select(table.mode_effective, table.verdict)
+		.where(table.company == company)
+		.where(table.selector_version == SELECTOR_VERSION)
+		.where((table.verdict == _VERDICT_MISS) | released)
+		.orderby(table.flipped_at, order=frappe.qb.desc)
+		.orderby(table.creation, order=frappe.qb.desc)
+		.orderby(table.name, order=frappe.qb.desc)
+		.limit(1)
+		.run()
+	)
+	return frappe._dict(mode=rows[0][0], verdict=rows[0][1]) if rows else None
+
+
+def selector_counts(companies=None) -> dict:
+	"""Company counts for the health check, from the Build Summary rows of this selector version; no names.
+
+	`companies=None`: the companies opened in the last `ACTIVE_FOR`. `on`: the newest build ran the open pass;
+	`fell_back`: it asked for `on` and ran the full pass (an `open_fallback`); `failed`: its verdict is `failed`;
+	`held`: the company is held (`hold_reason`). The re-proof row of a reconcile is not a build for the first three.
+	"""
+	facts = _company_facts(companies)
+	builds = [fact["build"] for fact in facts.values() if fact["build"]]
+	return {
+		"on": sum(1 for mode, _, fallback in builds if mode == "on" and not fallback),
+		"fell_back": sum(1 for _, _, fallback in builds if fallback),
+		"failed": sum(1 for _, verdict, _ in builds if verdict == "failed"),
+		"held": sum(1 for fact in facts.values() if fact["held"]),
 	}
-	report["no_evidence"] = _no_evidence_in(rows)
-	report["expected"] = len(wanted)
-	report["state"] = "idle" if not wanted else _site_state(report)
-	return report
 
 
-def no_evidence_count(companies=None) -> int:
-	"""Companies whose latest Build Summary row of this selector version has the verdict `no_evidence`.
+def selector_companies(companies=None) -> list[dict]:
+	"""The companies that are held, fell back to the full pass, or whose newest build failed, with their digest.
 
-	Such a company has a gap in its evidence (a dead unit, a budget stop, a select that did not finish) and no failure,
-	so `gate_report` states it as `no_data` and nothing else shows it. `companies=None`: the companies opened in the
-	last `ACTIVE_FOR`. `gate_report` has the same number in its report, from the same read.
+	For the operator, from `bench execute`: the alerts name a company by its digest only (`read_log.company_digest`),
+	so this list maps a digest to the company and says why it shows. Not whitelisted: no web caller can read it.
+	Each entry: `company`, `digest`, `mode` (of the newest build), `verdict` (of the newest build), `open_fallback`
+	(`error`, `config`, `version` or empty), `held_by` (`hold_reason`, or empty). `companies=None`: the companies
+	opened in the last `ACTIVE_FOR`. Sorted by company.
 	"""
-	wanted = list(dict.fromkeys(_active_companies() if companies is None else companies))
-	return _no_evidence_in(_summary_rows(wanted))
+	out = []
+	for company, fact in sorted(_company_facts(companies).items()):
+		mode, verdict, fallback = fact["build"] or ("", "", "")
+		if not (fact["held"] or fallback or verdict == "failed"):
+			continue
+		out.append(
+			{
+				"company": company,
+				"digest": read_log.company_digest_or(company, read_log.SITE_DIGEST),
+				"mode": mode,
+				"verdict": verdict,
+				"open_fallback": fallback,
+				"held_by": fact["held"],
+			}
+		)
+	return out
 
 
-def _no_evidence_in(rows: list) -> int:
-	latest = {
-		company: verdict for company, _, verdict, _ in rows
-	}  # oldest first: the last row of a company wins
-	return sum(1 for verdict in latest.values() if verdict == "no_evidence")
+def _company_facts(companies) -> dict:
+	"""{company: {"build": (mode, verdict, open_fallback) of its newest build or None, "held": hold word or ""}}.
 
-
-def _site_state(report: dict) -> str:
-	for name in ("miss", "failed", "unsupported", "slow"):
-		if report[name]:
-			return name
-	return "pending" if report["no_data"] else "pass"
+	One read of the rows, oldest first. The hold is read as `hold_reason` reads it: the newest row that is a miss or a
+	clean `shadow` build decides.
+	"""
+	rows = _summary_rows(list(dict.fromkeys(_active_companies() if companies is None else companies)))
+	facts: dict = {}
+	for company, mode, verdict, counters in rows:  # oldest first: the last row of a kind wins
+		fact = facts.setdefault(company, {"build": None, "held": ""})
+		if mode != RECONCILE_MODE:
+			fact["build"] = (mode, verdict, _counters(counters).get("open_fallback", ""))
+		if verdict == _VERDICT_MISS:
+			fact["held"] = _HOLD_WORDS.get(mode, "shadow_miss")
+		elif mode == SHADOW_MODE and verdict == _VERDICT_CLEAN:
+			fact["held"] = ""
+	return facts
 
 
 def _active_companies() -> list[str]:
@@ -916,52 +1005,12 @@ def _summary_rows(companies: list[str]) -> list[tuple]:
 	)
 
 
-def _evidence(rows: list) -> dict[str, list]:
-	"""{company: evidence rows, oldest first} out of `_summary_rows`: the verdicts of `_EVIDENCE` only."""
-	grouped: dict[str, list] = {}
-	for company, mode, verdict, counters in rows:
-		if verdict in _EVIDENCE:
-			row = frappe._dict(mode=mode, verdict=verdict, counters=_counters(counters))
-			grouped.setdefault(company, []).append(row)
-	return grouped
-
-
 def _counters(text) -> dict:
 	try:
 		counters = json.loads(text or "{}")
 	except ValueError:
 		return {}
 	return counters if isinstance(counters, dict) else {}
-
-
-def _company_state(evidence: list) -> str:
-	if any(row.verdict == "miss" for row in evidence):
-		return "miss"
-	shadow = [row for row in evidence if row.mode == "shadow"]
-	if evidence and evidence[-1].verdict == "failed":
-		return "failed"
-	if evidence and (
-		evidence[-1].verdict == "unsupported" or (shadow and shadow[-1].verdict == "unsupported")
-	):
-		return "unsupported"
-	clean = [row for row in shadow if row.verdict == "clean"]
-	if clean and _is_slow(clean[-1].counters):
-		return "slow"
-	earlier = [row for row in clean if row is not shadow[-1]] if shadow else []
-	if shadow and ((shadow[-1].verdict == "clean" and _late_ok(shadow[-1].counters)) or earlier):
-		return "clean"
-	return "no_data"
-
-
-def _is_slow(counters: dict) -> bool:
-	select_ms, phase2_ms = (Decimal(str(counters.get(name) or 0)) for name in ("select_ms", "phase2_ms"))
-	return select_ms > SLOW_SHARE * phase2_ms and select_ms > SLOW_MIN_MS
-
-
-def _late_ok(counters: dict) -> bool:
-	produced, late = (Decimal(str(counters.get(name) or 0)) for name in ("produced", "late"))
-	late += Decimal(str(counters.get("deferred") or 0))
-	return produced == 0 or late / produced <= LATE_SHARE_MAX
 
 
 # -- helpers --------------------------------------------------------------------------------

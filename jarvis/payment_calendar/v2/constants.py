@@ -18,7 +18,8 @@ STOP_KEY = "pcal_v2_jobs_disabled"
 MAINTENANCE_KEY = "maintenance_mode"
 OPEN_SELECTOR_KEY = "pcal_v2_open_selector"
 OPEN_SELECTOR_MODES = ("off", "shadow", "on")
-OPEN_SELECTOR_DEFAULT = "shadow"
+# an absent key is open-only; `off` and `shadow` are the kill switch and the debug mode
+OPEN_SELECTOR_DEFAULT = "on"
 CHAIN_STOPPED_PREFIX = "jarvis:pcal_chain_stopped:"
 SCHEMA_METHODS = frozenset({"get_context", "get_overview", "get_calendar", "get_list"})
 

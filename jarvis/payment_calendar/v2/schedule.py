@@ -96,28 +96,28 @@ def recover(company):
 	return _run("recover", lambda: _recover(company), flush=True)
 
 
-# The gate report of a site that has no table to read (before `migrate`): company counts, all zero.
-_NO_GATE = {"state": "idle", "expected": 0, "clean": 0, "miss": 0, "failed": 0, "unsupported": 0}
-_NO_GATE |= {"slow": 0, "no_data": 0, "no_evidence": 0}
+# The selector report of a site that has no table to read (before `migrate`): company counts, all zero.
+_NO_SELECTOR = {"on": 0, "fell_back": 0, "failed": 0, "held": 0}
 
 
-def _gate_report() -> dict:
-	"""The gate counts of `open_selector.gate_report`, with the `no_evidence` company count.
+def _selector_report() -> dict:
+	"""The key `mode` and the company counts of `open_selector.selector_counts`: on, fell_back, failed, held.
 
 	A report that cannot be read must not take the health check down with it: any error that the caller's transaction
-	survives is logged by class and the report reads as `idle` with zeros.
+	survives is logged by class and the counts read as zeros.
 	"""
+	mode = {"mode": switches.open_selector_mode() or "unreadable"}  # the site key: off, shadow, on
 	if not frappe.db.table_exists(DOCTYPE_BUILD_SUMMARY):
-		return dict(_NO_GATE)
+		return mode | _NO_SELECTOR
 	try:
-		return {"no_evidence": 0, **open_selector.gate_report()}
+		return mode | open_selector.selector_counts()
 	except Exception as exc:
 		if guard.propagates(exc):
 			raise
 		frappe.logger("payment_calendar").warning(
-			"pcal2_health gate_report failed class=%s", type(exc).__name__
+			"pcal2_health selector_report failed class=%s", type(exc).__name__
 		)
-		return dict(_NO_GATE)
+		return mode | _NO_SELECTOR
 
 
 def health() -> dict:
@@ -125,10 +125,10 @@ def health() -> dict:
 	now = now_datetime()
 	if frappe.db.table_exists(DOCTYPE_STATE):
 		counts, oldest_delta = rebuild.index_health(now - ACTIVE_FOR)
-		gate = _gate_report()
+		selector = _selector_report()
 	else:
 		counts, oldest_delta = dict.fromkeys(("ready", "building", "parked", "failed"), 0), None
-		gate = dict(_NO_GATE)
+		selector = {"mode": switches.open_selector_mode() or "unreadable"} | _NO_SELECTOR
 	errors, slot_wait, backlog = _error_health(now)
 	allowed, reason = switches.gate_state()
 	ci = os.environ.get("CI")
@@ -140,7 +140,7 @@ def health() -> dict:
 		"oldest_delta_age_s": _age_s(oldest_delta, now),
 		"error_log_last_hour": errors,
 		"alerts_last_hour": {"slot_wait": slot_wait, "queue_backlog": backlog},
-		"open_selector": gate,
+		"open_selector": selector,
 		"queues": {name: _queue_health(name) for name in ("long", "default")},
 		"last_execution": _last_execution(),
 		"jobs_allowed": allowed,

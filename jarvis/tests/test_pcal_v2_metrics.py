@@ -125,6 +125,18 @@ class MetricsCase(TestCase):
 		self.assertIn("side=unknown", line)
 		self.assertIn("sources=ple,unknown", line)
 
+	def test_metrics_line_error_level_writes_one_error_line_without_the_name(self):
+		company = self._company()
+		logger = MagicMock()
+		with patch.object(frappe, "logger", return_value=logger):
+			metrics.metrics_line("reproof", company, level="error", verdict="miss", missed=2)
+		logger.info.assert_not_called()
+		self.assertEqual(logger.error.call_count, 1)
+		line = logger.error.call_args.args[0]
+		self.assertIn("verdict=miss", line)
+		self.assertIn("missed=2", line)
+		self.assertNotIn(company, line)
+
 	def test_metrics_line_never_raises(self):
 		with patch.object(frappe, "logger", side_effect=RuntimeError("log down")):
 			metrics.metrics_line("delta", self._company(), rows=1)
@@ -187,6 +199,9 @@ class MetricsCase(TestCase):
 				"open_selector_failed",
 				"open_selector_miss",
 				"open_selector_summary_failed",
+				"open_selector_canary_miss",
+				"open_selector_reconcile_miss",
+				"open_selector_hold_read_failed",
 			),
 		)
 
