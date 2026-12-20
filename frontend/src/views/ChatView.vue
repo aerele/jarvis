@@ -599,6 +599,23 @@
 									:open="false"
 									@cancel="cancelQueued"
 								/>
+								<!-- A finished reply: one quiet line, opens into its steps (K9). -->
+								<ReplySteps
+									v-else-if="replyStepsByMsg[m.name]"
+									:line="replyStepsByMsg[m.name].line"
+									:open="isActivityOpen(m.name)"
+									:items="isActivityOpen(m.name) ? replyItemsFor(m) : []"
+									@toggle="toggleActivity(m.name)"
+									@toggle-item="toggleTool($event.key)"
+								>
+									<template #detail="{ item }">
+										<StepDetail
+											:row="toolShown(item.row)"
+											:loading="toolLoading(item.row)"
+											:failure="replyFailureFor(item.row)"
+										/>
+									</template>
+								</ReplySteps>
 							</template>
 							<template #above-body>
 								<!-- "Reports consulted" provenance card: a LEAD decision (T5c)
@@ -3763,6 +3780,8 @@ import {
 	parsePendingConnectorSummary,
 } from "@/lib/connectorActionLabels";
 import { connectorFailureCopy } from "@/lib/connectorFailure";
+import { plainStepLabel, replyStepsLine, toolIcon } from "@/lib/replySteps";
+import { terminalFromRow } from "@/lib/terminalResult";
 import ConnectCard from "@/components/chat/ConnectCard.vue";
 import { parseConnect } from "@/lib/chatConnect";
 import { createGotoCountdown, GOTO_COUNTDOWN_MS, PAUSE } from "@/lib/gotoCountdown";
@@ -3915,6 +3934,8 @@ import {
 const SEND_DEADLINE_MS = 30000;
 const CHECK_DEADLINE_MS = 15000;
 import StepsBox from "@/components/chat/StepsBox.vue";
+import ReplySteps from "@/components/chat/ReplySteps.vue";
+import StepDetail from "@/components/chat/StepDetail.vue";
 import {
 	INFLIGHT_ROW,
 	createHeadingLatch,
@@ -10454,7 +10475,64 @@ const boxViewByMsg = computed(() =>
 // so a reply with no text and no head gets no (empty) box.
 function boxHasHead(m) {
 	const v = boxViewByMsg.value[m.name];
-	return !!v && v.mode === "queued";
+	return (!!v && v.mode === "queued") || !!replyStepsByMsg.value[m.name];
+}
+// K9: a finished reply's steps line. Count and list both come from the saved tool rows the reply
+// shows (activityByAssistant), so the line never promises a step the list cannot open. No rows,
+// no line. The heading's time is the folded head's own (finished run, else the reply's clock).
+function replySecondsFor(m) {
+	const fin = finishedRun.value.msgId === m.name ? finishedRun.value : null;
+	return (fin && fin.seconds) || elapsedOf(m);
+}
+const replyStepsByMsg = computed(() => {
+	const out = {};
+	for (const m of threadRows.value) {
+		if (m.role !== "assistant" || m.name === INFLIGHT_ROW || isWorkingRow(m)) continue;
+		const view = boxViewByMsg.value[m.name];
+		if (!view || view.mode !== "folded") continue;
+		const rows = activityByAssistant.value[m.name] || [];
+		if (!rows.length) continue;
+		const line = replyStepsLine({
+			seconds: replySecondsFor(m),
+			steps: rows.length,
+			failed: rows.filter((r) => r.tool_status === "error").length,
+			tone: view.head?.tone || "done",
+			showDetail: showActivityDetail.value,
+		});
+		if (line) out[m.name] = { line };
+	}
+	return out;
+});
+const STEP_STATE = { completed: "ok", running: "run" };
+function replyItemsFor(m) {
+	return activityDetailsFor(m).map((item) => {
+		if (item.kind === "step") return { key: item.key, kind: "note", text: item.text };
+		const row = item.row;
+		const state = STEP_STATE[row.tool_status] || "err";
+		const exit = terminalFromRow(row)?.exit;
+		return {
+			key: row.name,
+			kind: "tool",
+			row,
+			icon: toolIcon(row),
+			state,
+			label: plainStepLabel(state === "err" ? toolFailTitle(row) : toolCallLabel(row)),
+			meta: exit == null ? "" : `Exit ${exit}`,
+			openable: hasCurrentMessageSnapshot.value,
+			open: !!toolOpen.value[row.name],
+		};
+	});
+}
+// What a failed step says once opened: the app's own words and what to do, read from the whole row.
+function replyFailureFor(row) {
+	if (!row || row.tool_status !== "error") return null;
+	const shown = toolShown(row);
+	if (toolLoading(row)) return null;
+	const args = _connectorRowArgs(shown);
+	return (
+		connectorFailureCopy(shown, args, connectorOptionFor(args?.connector)) ||
+		toolFailureCopy(shown.tool_result)
+	);
 }
 // The one word of a working row (C-20): a step's friendly label, else the turning idle words.
 // Reads the heading latch's view, so "Preparing your session" stays first-turn only.
