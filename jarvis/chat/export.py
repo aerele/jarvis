@@ -17,7 +17,7 @@ from frappe import _
 from frappe.utils import get_url, md_to_html, now_datetime
 
 from jarvis._redis_lock import redis_lock
-from jarvis.chat import live_draft
+from jarvis.chat import egress_rules, live_draft
 from jarvis.chat.api import _get_owned_conversation, _live_turn_steps
 from jarvis.chat.error_taxonomy import headline_for
 from jarvis.chat.scrub import scrub_for_share
@@ -389,7 +389,7 @@ def _markdown(conversation, rows: list) -> str:
 			else:
 				parts.append("_" + _("Automated step") + "_")
 		elif role == "tool":
-			label = (row.get("tool_name") or "tool").removeprefix("jarvis__")
+			label = egress_rules.bare_tool_name(row.get("tool_name") or "tool").removeprefix("jarvis__")
 			tools.append(label)
 			outcome = row.get("action_outcome")
 			if row.get("tool_status") == "pending":

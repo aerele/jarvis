@@ -55,7 +55,7 @@
 						class="flex items-center justify-between rounded-md border px-2.5 py-1.5"
 					>
 						<span class="truncate text-base text-ink-gray-8">{{ s.source_name }}</span>
-						<Badge :label="s.tool" theme="gray" variant="subtle" />
+						<Badge :label="printableTool(s.tool)" theme="gray" variant="subtle" />
 					</div>
 				</div>
 
@@ -96,6 +96,7 @@ import { reactive, ref, computed, watch } from "vue";
 import { Badge, Button, Dialog, ErrorMessage, FormControl } from "frappe-ui";
 import { saveDashboard } from "@/api/dashboards";
 import { themeLabel } from "@/lib/dashboardThemes";
+import { printableTool } from "@/lib/toolLabels";
 import { errMessage as errMsg } from "@/lib/errors";
 
 const props = defineProps({

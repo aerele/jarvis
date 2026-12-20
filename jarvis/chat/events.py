@@ -101,11 +101,11 @@ def parse_event(
 		# tripwire per frame; the once-per-turn tripwire fires at the final-text and
 		# recovery extractors. `text` is cumulative, so a brand token split across
 		# deltas is contiguous here and matches.
-		return {
-			"kind": "assistant",
-			"text": _redact(data.get("text", "")),
-			"delta": _redact(data.get("delta", "")),
-		}
+		raw_text = data.get("text", "")
+		text = egress_rules.redact_streaming(raw_text) if redact else raw_text
+		# Same rule as the relay mux: a changed cumulative frame sends no fragment.
+		delta = "" if text != raw_text else _redact(data.get("delta", ""))
+		return {"kind": "assistant", "text": text, "delta": delta}
 
 	if stream == "compaction":
 		# The runtime brackets an automatic (threshold or overflow) compaction

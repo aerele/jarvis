@@ -7,6 +7,15 @@ import { COMPUTER_STEP_LABELS } from "./computerSteps.js";
 
 export const GENERIC_STEP = "Working";
 
+// What comes before a tool's own name: the agent runtime's "mcp__<runtime>__" and the
+// "jarvis__" of our tools. Both are dropped before any lookup, and a name that is not in
+// the table reads "Working", so a runtime tool id can never reach the screen.
+export const TOOL_PREFIX = /^(?:mcp__[^_]+__)?(?:jarvis__)?/;
+export const bareToolName = (tool) => String(tool || "").replace(TOOL_PREFIX, "");
+// A tool name that is safe to print: the plain words for any runtime id, else the name as given.
+export const printableTool = (tool) =>
+	/^mcp__/.test(String(tool || "")) ? stepLabel(tool) : String(tool || "");
+
 // The memory pair (wording of the agent's own memory in the persona).
 export const MEMORY_STEP_LABELS = {
 	recall: "Checking what I remember",
@@ -42,6 +51,7 @@ const OTHER_STEP_LABELS = {
 	get_engagement_config: "Checking the settings",
 	get_file_pages: "Reading the document",
 	get_skill: "Reading a guide",
+	read: "Reading a file",
 	read_file: "Reading the file",
 	read_wiki: "Reading the notes",
 	read_app_source: "Reading reference material",
@@ -113,7 +123,7 @@ export const STEP_LABELS = {
 
 // The plain words of a tool, with or without the "jarvis__" prefix; "Working" when there are none.
 export function stepLabel(tool) {
-	const id = String(tool || "").replace(/^jarvis__/, "");
+	const id = String(tool || "").replace(TOOL_PREFIX, "");
 	return Object.prototype.hasOwnProperty.call(STEP_LABELS, id) ? STEP_LABELS[id] : GENERIC_STEP;
 }
 
@@ -148,7 +158,7 @@ const ACT_PHRASES = {
 // The specific step of a computer tool, read from its arguments. Never shows a ref or typed text.
 // "" for a tool that has no specific phrase.
 export function computerStepPhrase(tool, args) {
-	const id = String(tool || "").replace(/^jarvis__/, "");
+	const id = String(tool || "").replace(TOOL_PREFIX, "");
 	const a = args && typeof args === "object" ? args : {};
 	if (id === "computer_browse") {
 		const host = browseHost(a);
@@ -221,7 +231,7 @@ function slotText(value) {
 // (a doctype, also inside a "doc" or "values" object); else what follows the tool name in the
 // agent's own title of the call ("get_list Sales Invoice").
 export function recordTypeOf(tool, args, title) {
-	const id = String(tool || "").replace(/^jarvis__/, "");
+	const id = String(tool || "").replace(TOOL_PREFIX, "");
 	const a = args && typeof args === "object" ? args : null;
 	if (a) {
 		const keys = REPORT_TOOLS.has(id) ? REPORT_KEYS : TYPE_KEYS;
@@ -242,7 +252,7 @@ export function recordTypeOf(tool, args, title) {
 function titleDetail(tool, title) {
 	if (!title) return "";
 	const raw = String(tool || "");
-	const base = raw.replace(/^jarvis__/, "");
+	const base = raw.replace(TOOL_PREFIX, "");
 	const text = String(title);
 	const rest = text.startsWith(raw)
 		? text.slice(raw.length)
@@ -255,7 +265,7 @@ function titleDetail(tool, title) {
 // The words of a tool with its record type, no ending; "" when the tool has no record
 // template or no record type is known. A finished row reads its real arguments here.
 export function recordLine(tool, args, title) {
-	const id = String(tool || "").replace(/^jarvis__/, "");
+	const id = String(tool || "").replace(TOOL_PREFIX, "");
 	const template = RECORD_PHRASES[id];
 	const type = template ? recordTypeOf(tool, args, title) : "";
 	return type ? template.replace("{d}", () => type) : "";
@@ -264,7 +274,7 @@ export function recordLine(tool, args, title) {
 // The whole live line for a running tool, with its trailing ellipsis. `args` is optional: the
 // live start event carries only the agent's title, a finished row carries its real arguments.
 export function workingLine(tool, { args, title } = {}) {
-	const id = String(tool || "").replace(/^jarvis__/, "");
+	const id = String(tool || "").replace(TOOL_PREFIX, "");
 	if (!id) return "";
 	const words = recordLine(tool, args, title) || LIVE_ONLY_LABELS[id] || stepLabelFor(id, args);
 	return `${words}\u2026`;

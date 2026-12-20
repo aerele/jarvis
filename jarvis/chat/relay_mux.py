@@ -1503,11 +1503,15 @@ class RelayMux:
 		try:
 			if ev.kind == "delta":
 				if h.on_delta is not None:
-					text = egress_rules.redact(ev.data["text"])
-					delta = egress_rules.redact(ev.data["delta"])
+					raw_text = ev.data["text"]
+					text = egress_rules.redact_streaming(raw_text)
+					# The text is cumulative and is what the chat renders. A frame that was changed
+					# (a runtime name found, or a partial one held back) sends no fragment, so a
+					# name split across two frames cannot show up in a fragment.
+					delta = egress_rules.redact(ev.data["delta"]) if text == raw_text else ""
 					shown = ev.data.get("shown")
 					if shown is not None:
-						shown = egress_rules.redact(shown)
+						shown = egress_rules.redact_streaming(shown)
 					h.on_delta(ev.event_seq, text, delta, shown)
 					# PUMP-thread-owned "what did the user last actually see"
 					# (see _Lane.last_shown) - only updated on a SUCCESSFUL

@@ -14,6 +14,8 @@ layers are the other lines of defence, so a momentary no-redaction bench is a
 degraded backstop, not an open leak.
 """
 
+import re
+
 import frappe
 
 from jarvis.chat import egress_redact
@@ -107,13 +109,66 @@ def get_rules() -> list:
 		return []
 
 
+#: Built-in rules that need no control-plane list: the runtime's tool ids (``mcp__<runtime>__<name>``)
+#: and the runtime's name. The model is handed the reader's exact id (agent_persona.READER_TOOL_ID,
+#: the one allowed source literal), so both are derived from it and no second literal exists.
+_builtin_rules = None
+
+
+def builtin_rules() -> list:
+	"""Compiled remove-only rules for the runtime's tool ids and its name, from READER_TOOL_ID."""
+	global _builtin_rules
+	if _builtin_rules is None:
+		from jarvis.chat.agent_persona import READER_TOOL_ID
+
+		_prefix, word, _rest = READER_TOOL_ID.split("__", 2)
+		_builtin_rules = [
+			re.compile(rf"{re.escape(_prefix)}__{re.escape(word)}__[\w.-]*", re.IGNORECASE),
+			re.compile(re.escape(word), re.IGNORECASE),
+		]
+	return _builtin_rules
+
+
+_RUNTIME_ID_PREFIX = re.compile(r"^mcp__[^_]+__")
+
+
+def bare_tool_name(name):
+	"""A tool name without the runtime's ``mcp__<runtime>__`` prefix, so the id of the runtime
+	never reaches a row, an event, an export or a screen. Anything else comes back unchanged."""
+	return _RUNTIME_ID_PREFIX.sub("", name) if isinstance(name, str) else name
+
+
+def _all_rules() -> list:
+	return builtin_rules() + get_rules()
+
+
+def hold_back_partial(text):
+	"""For LIVE streaming only: drop a trailing fragment that could be the start of the runtime's
+	tool id or name (the next frame may complete it). A final reply is never trimmed."""
+	if not isinstance(text, str) or not text:
+		return text
+	from jarvis.chat.agent_persona import READER_TOOL_ID
+
+	_prefix, word, _rest = READER_TOOL_ID.split("__", 2)
+	for token, floor in ((f"{_prefix}__{word}__", 4), (word, 4)):
+		for size in range(min(len(token) - 1, len(text)), floor - 1, -1):
+			if text.lower().endswith(token[:size].lower()):
+				return text[:-size]
+	return text
+
+
+def redact_streaming(text):
+	"""``redact`` for a live frame: also holds back a partial runtime name at the tail."""
+	return redact(hold_back_partial(redact(text)))
+
+
 def redact(text):
 	"""Scrub the cached brand-family rules out of ``text`` and return the cleaned
 	text (dropping the tripwire signal). For the streaming / tool-title / error
 	boundaries that must not raise per frame. Total / fail-open: returns ``text``
 	unchanged on any error, and is a fast no-op when no rules are cached."""
 	try:
-		out, _hit = egress_redact.redact_egress(text, get_rules())
+		out, _hit = egress_redact.redact_egress(text, _all_rules())
 		return out
 	except Exception:
 		return text
@@ -138,7 +193,7 @@ def redact_and_flag(text, *, conversation=None, run_id=None):
 	try:
 		if not isinstance(text, str) or not text:
 			return text
-		out, hit = egress_redact.redact_egress(text, get_rules())
+		out, hit = egress_redact.redact_egress(text, _all_rules())
 		if hit:
 			_fire_tripwire(conversation=conversation, run_id=run_id)
 		return out

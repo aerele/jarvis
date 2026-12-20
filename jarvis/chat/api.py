@@ -3924,7 +3924,9 @@ def _est_tokens(text: str | None) -> int:
 def _tool_label(name: str | None) -> str:
 	"""Strip the ``jarvis__`` prefix the agent plugin registers tools under,
 	so the panes show the same bare name the thread does (ChatView.toolLabel)."""
-	return (name or "tool").replace("jarvis__", "", 1)
+	from jarvis.chat.egress_rules import bare_tool_name
+
+	return bare_tool_name(name or "tool").replace("jarvis__", "", 1)
 
 
 def _reply_ms(row) -> int:

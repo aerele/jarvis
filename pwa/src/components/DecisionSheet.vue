@@ -15,6 +15,7 @@ import PendingCard from "./PendingCard.vue";
 import FailureReference from "./FailureReference.vue";
 import * as api from "../api";
 import { agentName } from "@/branding";
+import { printableTool } from "@shared/lib/toolLabels.js";
 
 // Approve / deny a parked write.
 //
@@ -314,7 +315,7 @@ async function approve(mode = "step") {
 				<div class="jv-dbody">
 					<div class="jv-dtags">
 						<span class="jv-dtag">NEEDS APPROVAL</span>
-						<span class="jv-dtool">{{ props.action.tool }}</span>
+						<span class="jv-dtool">{{ printableTool(props.action.tool) }}</span>
 					</div>
 					<div class="jv-dsummary">{{ summary }}</div>
 					<PendingCard

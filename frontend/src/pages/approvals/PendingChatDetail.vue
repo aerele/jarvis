@@ -36,7 +36,7 @@
 				<div class="mt-3">
 					<PendingCard v-if="card" :card="card" details="" />
 					<div v-else class="text-base text-ink-gray-8">
-						{{ rec.summary || rec.tool }}
+						{{ rec.summary || printableTool(rec.tool) }}
 					</div>
 				</div>
 
@@ -88,6 +88,7 @@
 // dismiss_tool exactly as the chat does, so the server re-checks everything and
 // the chat continues after a Confirm. The words live in lib/chatCardActions.
 import { approvalViewOf } from "@/lib/approvalCardView";
+import { printableTool } from "@/lib/toolLabels";
 import { ref, computed, onMounted, onBeforeUnmount } from "vue";
 import { useRouter } from "vue-router";
 import { Button, toast } from "frappe-ui";

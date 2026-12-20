@@ -13,6 +13,7 @@
 -->
 <script setup>
 import { computed } from "vue";
+import { stepLabel as toolWords } from "@/lib/toolLabels";
 import { isDestructivePlanStep, PLAN_STEP_CAP } from "@/lib/actionSummary";
 
 const props = defineProps({
@@ -34,6 +35,8 @@ function isVerified(step) {
 // Order"). The verb may arrive under another key and as a tool id ("send_email"); an id is shown
 // as words, never raw. Only a step with nothing at all reads "Run".
 const words = (v) => {
+	// A runtime tool id never reaches the screen: it reads as the tool's plain words.
+	if (/^mcp__/.test(String(v || ""))) return toolWords(v);
 	const t = String(v || "")
 		.replace(/^jarvis__/, "")
 		.replace(/_/g, " ")

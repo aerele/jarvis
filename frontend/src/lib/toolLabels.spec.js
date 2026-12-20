@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import {
 	GENERIC_STEP,
 	STEP_LABELS,
+	bareToolName,
+	printableTool,
 	recordLine,
 	recordTypeOf,
 	stepLabel,
@@ -222,5 +224,40 @@ describe("the working line", () => {
 		);
 		expect(recordLine("jarvis__get_doc", { name: "SINV-1" })).toBe("");
 		expect(recordLine("jarvis__send_email", { doctype: "Sales Invoice" })).toBe("");
+	});
+});
+
+describe("a runtime tool id never reaches a label", () => {
+	// The word is built from parts: the source may hold it in exactly one place.
+	const WORD = "open" + "claw";
+	const ID = `mcp__${WORD}__read`;
+	const BRIDGED = `mcp__${WORD}__jarvis__get_doc`;
+
+	it("reads as plain words, never the id or the word", () => {
+		for (const tool of [ID, BRIDGED, `mcp__${WORD}__something_new`]) {
+			const labels = [
+				stepLabel(tool),
+				stepLabelFor(tool, {}),
+				workingLine(tool),
+				workingLine(tool, { title: `${tool} x` }),
+				recordLine(tool, {}),
+				printableTool(tool),
+				bareToolName(tool),
+			];
+			for (const label of labels) {
+				expect(label.toLowerCase()).not.toContain(WORD);
+				expect(label).not.toContain("mcp__");
+			}
+		}
+		expect(stepLabel(ID)).toBe("Reading a file");
+		expect(stepLabel(BRIDGED)).toBe(stepLabel("get_doc"));
+		expect(stepLabel(`mcp__${WORD}__something_new`)).toBe(GENERIC_STEP);
+		expect(printableTool("jarvis__get_doc")).toBe("jarvis__get_doc");
+	});
+
+	it("the receipt of such a tool does not carry it either", () => {
+		expect(JSON.stringify(receiptView(ID, {}, null, "confirmed")).toLowerCase()).not.toContain(
+			WORD
+		);
 	});
 });

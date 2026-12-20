@@ -80,7 +80,7 @@ from frappe.query_builder import CustomFunction
 from frappe.query_builder.functions import Coalesce
 
 from jarvis import compat
-from jarvis.chat import empty_reply_recovery, txn
+from jarvis.chat import egress_rules, empty_reply_recovery, txn
 from jarvis.chat import turn_state as ts
 from jarvis.chat.agent_client import (
 	IO_GATE_WAIT_S,
@@ -1348,6 +1348,7 @@ def _default_apply_tool(ctx: "PumpContext", rs: "_RunState", event: dict) -> Non
 		from jarvis.chat.collaboration_turn import binding_for_run
 
 		shared_binding = binding_for_run(rs.run_id)
+	tool_name = egress_rules.bare_tool_name(tool_name)  # the runtime's id is never stored or sent
 	display_id = tool_call_id
 	if shared_binding and tool_call_id:
 		from jarvis.chat.collaboration_tool_claims import receipt_id

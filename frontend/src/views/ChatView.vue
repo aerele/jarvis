@@ -4151,7 +4151,7 @@ import {
 	refusalLocksThread,
 	syncAgentThread,
 } from "@/lib/agentThread";
-import { recordLine, stepLabel, stepLabelFor, workingLine } from "@/lib/toolLabels";
+import { bareToolName, recordLine, stepLabel, stepLabelFor, workingLine } from "@/lib/toolLabels";
 import {
 	summarize,
 	batchFromPreview,
@@ -6441,7 +6441,7 @@ function toolLoading(row) {
 	return needsToolDetail(row, toolDetails.value);
 }
 function toolLabel(n) {
-	return (n || "tool").replace(/^jarvis__/, "");
+	return bareToolName(n || "tool");
 }
 // Connector tool calls (list_connector_actions, call_connector) otherwise show
 // their bare Python name, unlike every other tool's already-readable label.

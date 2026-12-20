@@ -7,6 +7,7 @@ import AnnouncementBanner from "./components/AnnouncementBanner.vue";
 import UpdateNoticeGate from "./components/UpdateNoticeGate.vue";
 import WhatsNewSheet from "./components/WhatsNewSheet.vue";
 import { store } from "./store";
+import { printableTool } from "@shared/lib/toolLabels.js";
 import { sessionUser } from "./router";
 import { showBanner, showNotice } from "./noticeGate";
 import { showAnnouncement } from "./announcementGate";
@@ -102,7 +103,7 @@ function onEvent(p) {
 	) {
 		notify(
 			`${agentName} needs your approval`,
-			p.summary || p.tool || "A change is waiting for you",
+			p.summary || printableTool(p.tool) || "A change is waiting for you",
 			conv
 		);
 	}

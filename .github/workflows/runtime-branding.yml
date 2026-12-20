@@ -23,4 +23,4 @@ jobs:
       - name: Enforce Admin-owned policy on this commit
         run: |
           python -m jarvis.ci.inputs policy --output "$RUNNER_TEMP/branding-policy.json"
-          python -m jarvis.ci.runtime_branding --policy "$RUNNER_TEMP/branding-policy.json" --expected-policy-sha256 49dfbffc6b4232419332866e44737d2226a941c5ae5c2d0761b55c622edc2e5b
+          python -m jarvis.ci.runtime_branding --policy "$RUNNER_TEMP/branding-policy.json" --expected-policy-sha256 70c40afff09d84d2e0df53e5f7488ef8fb50d0a380e5fa84372489944e1d0eee

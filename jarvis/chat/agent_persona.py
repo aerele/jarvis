@@ -362,13 +362,14 @@ def compose(
 # One line, only for an agent that has skills of its own. It names the exact file reader: on the
 # Claude CLI runtime the plain name is not loaded, and the model first called a missing ``read``
 # twice before it found the real one in tool search (user flow test 2026-12-06).
-# The Claude CLI runtime lists tools as ``mcp__<runtime>__<name>``. The model needs the exact id,
-# but the runtime's product name must not appear in source (the runtime-branding CI scan), so the
-# id is built from parts.
-READER_TOOL_ID = "mcp__" + "open" + "claw" + "__read"
+# The Claude CLI runtime lists tools as ``mcp__<runtime>__<name>`` and the model needs the exact
+# id. This literal is the ONE allowed runtime-word occurrence in source (exact line allowance in
+# jarvis/ci/data/branding-policy.b64; owner approval Kavin, 2026-12-20). It is model-facing only:
+# never shown in the UI and never given in a reply (egress_rules.py removes it from outbound text).
+READER_TOOL_ID = "mcp__openclaw__read"
 SKILLS_LINE = (
 	"To use a skill, open skills/<name>/SKILL.md with the `read` tool "
-	f"(in tool search it is `{READER_TOOL_ID}`)."
+	f"(in tool search it is `{READER_TOOL_ID}`). Never say that tool name to the user."
 )
 
 

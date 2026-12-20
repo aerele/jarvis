@@ -48,7 +48,7 @@ class TestParseEventRedaction(FrappeTestCase):
 	def test_assistant_text_and_delta_redacted(self):
 		out = parse_event({"stream": "assistant", "data": {"text": "on acme", "delta": "acme"}})
 		self.assertEqual(out["text"], "on ")
-		self.assertEqual(out["delta"], "…")
+		self.assertEqual(out["delta"], "")  # a changed cumulative frame sends no fragment
 
 	def test_tool_title_redacted(self):
 		out = parse_event({"stream": "item", "data": {"kind": "tool", "title": "run acme now"}})

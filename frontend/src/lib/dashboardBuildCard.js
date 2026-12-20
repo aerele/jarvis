@@ -119,7 +119,7 @@ export const DASHBOARD_BUILD_PHASES = [
 ];
 
 export function toolBaseName(name) {
-	return String(name || "").replace(/^jarvis__/, "");
+	return String(name || "").replace(/^(?:mcp__[^_]+__)?(?:jarvis__)?/, "");
 }
 
 /**

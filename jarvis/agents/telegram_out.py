@@ -14,6 +14,7 @@ from frappe.utils import get_url
 
 from jarvis.agents import channels
 from jarvis.agents.telegram_layouts import Line, joined, split
+from jarvis.chat import egress_rules
 
 MAX_PIECES = 5
 
@@ -67,6 +68,7 @@ def chat_of(agent: str, user: str) -> tuple[str, str] | None:
 
 def _send_one(agent: str, chat_id: str, piece: list[Line], keyboard: list | None) -> int | None:
 	markup, plain = joined(piece)
+	markup, plain = egress_rules.redact(markup), egress_rules.redact(plain)
 	body: dict = {
 		"chat_id": chat_id,
 		"text": markup,
