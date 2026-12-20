@@ -353,7 +353,7 @@ const legacyMonthlyNote = computed(() => {
 	const lm = props.result?.legacyMonthly;
 	if (!lm || !Number(lm.totalTokens || 0)) return "";
 	return `Monthly counter (${lm.month}): ${usageCompact(
-		lm.totalTokens,
+		lm.totalTokens
 	)} tokens recorded before per-day turn tracking.`;
 });
 
@@ -363,23 +363,25 @@ const isPartialCost = computed(
 	() =>
 		totals.value.estimatedCostUsd !== null &&
 		totals.value.estimatedCostUsd !== undefined &&
-		(totals.value.costStatus === "partial" || Number(totals.value.unpricedRecords || 0) > 0),
+		(totals.value.costStatus === "partial" || Number(totals.value.unpricedRecords || 0) > 0)
 );
 
 const usesCurrentRateEstimate = computed(() => {
 	const p = pricingMeta.value;
 	return Boolean(
 		(p.hasCurrentRateEstimates || p.hasFallbackRates) &&
-		!p.hasHistoricalRates &&
-		totals.value.estimatedCostUsd !== null &&
-		totals.value.estimatedCostUsd !== undefined,
+			!p.hasHistoricalRates &&
+			totals.value.estimatedCostUsd !== null &&
+			totals.value.estimatedCostUsd !== undefined
 	);
 });
 
 const partialCostDescription = computed(() => {
 	const count = Number(pricingMeta.value?.unpricedModelCount || 0);
 	if (count > 0) {
-		return `Partial estimate: pricing unavailable for ${count} ${count === 1 ? "model" : "models"}.`;
+		return `Partial estimate: pricing unavailable for ${count} ${
+			count === 1 ? "model" : "models"
+		}.`;
 	}
 	return "Some usage could only be priced approximately or has no available rate.";
 });
@@ -421,8 +423,10 @@ const stats = computed(() => {
 		const count = Number(pricingMeta.value?.unpricedModelCount || 0);
 		costNotes.push(
 			count > 0
-				? `Partial estimate · pricing unavailable for ${count} ${count === 1 ? "model" : "models"}`
-				: "Partial estimate",
+				? `Partial estimate · pricing unavailable for ${count} ${
+						count === 1 ? "model" : "models"
+				  }`
+				: "Partial estimate"
 		);
 	}
 	if (pricingMeta.value.hasOpenRouterReferenceRates) {
@@ -476,7 +480,9 @@ const details = computed(() => {
 			value: usageCompact(effectiveOutput),
 			note:
 				hasReasoning && addReasoning > 0
-					? `${usageCompact(t.output)} completion + ${usageCompact(addReasoning)} separate reasoning`
+					? `${usageCompact(t.output)} completion + ${usageCompact(
+							addReasoning
+					  )} separate reasoning`
 					: "",
 			title:
 				hasReasoning && addReasoning > 0
@@ -504,16 +510,16 @@ const details = computed(() => {
 			inc === false
 				? "Billed separately"
 				: inc === null
-					? addReasoning > 0
-						? `Mixed inclusion (${usageCompact(addReasoning)} separate)`
-						: "Mixed inclusion"
-					: "Included in Output";
+				? addReasoning > 0
+					? `Mixed inclusion (${usageCompact(addReasoning)} separate)`
+					: "Mixed inclusion"
+				: "Included in Output";
 		const rTitle =
 			inc === false
 				? "Reasoning tokens reported separately from completion output."
 				: inc === null
-					? "Includes both embedded and separately billed reasoning tokens."
-					: "Reasoning tokens already included inside completion output.";
+				? "Includes both embedded and separately billed reasoning tokens."
+				: "Reasoning tokens already included inside completion output.";
 		items.push({
 			label: "Reasoning",
 			value: usageCompact(t.reasoningTokens),
@@ -563,15 +569,15 @@ const details = computed(() => {
 
 const providers = computed(() =>
 	usageProviders(props.result?.models || []).sort((a, b) =>
-		isCost.value ? (b.cost ?? -1) - (a.cost ?? -1) : b.tokens - a.tokens,
-	),
+		isCost.value ? (b.cost ?? -1) - (a.cost ?? -1) : b.tokens - a.tokens
+	)
 );
 
 const seriesColor = computed(() =>
 	usageSeriesColors([
 		...(props.result?.models || []).map((m) => m.provider),
 		...(props.result?.providerDaily || []).map((c) => c.provider),
-	]),
+	])
 );
 
 const bucket = computed(() => usageBucket((props.result?.daily || []).length));
@@ -585,7 +591,7 @@ const trendOption = computed(() => {
 	const dailySeries = usageSeries(
 		props.result?.providerDaily || [],
 		props.result?.daily || [],
-		props.metric,
+		props.metric
 	);
 	const rows = usageBucketRows(dailySeries.rows, dailySeries.series, bucket.value);
 	return usageTrendBarOption({
@@ -666,7 +672,7 @@ const emptyBreakdownLabel = computed(
 			agent: "agent usage",
 			day: "daily usage",
 			skill: "skill calls",
-		})[breakdownTab.value],
+		}[breakdownTab.value])
 );
 
 const tableRows = computed(() => {

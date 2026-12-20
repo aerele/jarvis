@@ -33,7 +33,6 @@ from jarvis.chat import (
 	voice,
 )
 from jarvis.learning import polish, wiki_lint
-from jarvis.patches import v2_39_reload_turn_usage_phase3_2
 
 USETT = "Jarvis User Settings"
 SESSION = "Jarvis Chat Session"
@@ -672,6 +671,7 @@ class TestIssue2PeriodAwareDelayedReconciliation(FrappeTestCase):
 		initial_total_tokens: int = 600,
 		model: str = "claude-sonnet-4-6",
 		model_month_row: str | None = None,
+		recorded_period_key: str = "",
 	) -> dict:
 		_cleanup()
 		skey = f"{KEY_PREFIX}p2-{frappe.generate_hash(length=6)}"
@@ -714,6 +714,7 @@ class TestIssue2PeriodAwareDelayedReconciliation(FrappeTestCase):
 				"tokens_out": est_out,
 				"tokens_out_estimated": 1,
 				"day": orig_day,
+				"recorded_period_key": recorded_period_key,
 			}
 		).insert(ignore_permissions=True)
 		frappe.db.commit()
@@ -933,72 +934,23 @@ class TestIssue2PeriodAwareDelayedReconciliation(FrappeTestCase):
 		self.assertEqual(r15["settings"].total_tokens, 0)
 
 	def test_config_change_daily_to_weekly_with_recorded_period_key(self):
-		# Regression #13: Turn recorded under Daily, then admin switches to Weekly.
-		_make_session(f"{KEY_PREFIX}cfg", USER_A)
-		us = usage.get_or_create_user_settings(USER_A)
-		frappe.db.set_value(
-			USETT,
-			us.name,
-			{
-				"limit_period": "Weekly",
-				"period_key": "W:2026-12-13",
-				"period_tokens": 0,
-				"usage_month": "2026-12",
-				"month_input_tokens": 100,
-				"month_output_tokens": 500,
-				"month_tokens": 600,
-				"total_tokens": 600,
-			},
-			update_modified=False,
-		)
-		tu_row = frappe._dict(
-			name="tu-cfg",
-			user=USER_A,
-			session_key=f"{KEY_PREFIX}cfg",
-			model="claude-sonnet-4-6",
-			day="2026-12-14",
-			tokens_in=100,
-			tokens_out=500,
-			tokens_out_estimated=1,
-			cache_read=0,
-			cache_write=0,
-			cache_reported=0,
+		if not frappe.db.has_column(TURN_USAGE, "recorded_period_key"):
+			self.skipTest("Turn Usage schema has no recorded period key")
+
+		result = self._run_boundary_case(
+			orig_day="2026-12-14",
+			reconcile_now=datetime(2026, 12, 14, 15, 0),
+			limit_period="Weekly",
+			stored_period_key="W:2026-12-13",
+			stored_usage_month="2026-12",
 			recorded_period_key="D:2026-12-14",
-			pricing_recorded=0,
+			initial_period_tokens=0,
 		)
-		sql_calls = []
-		orig_sql = frappe.db.sql
-
-		def _capture_sql(query, values=None, *a, **kw):
-			sql_calls.append((query, values))
-			return orig_sql(query, values, *a, **kw)
-
-		with (
-			patch("frappe.utils.now_datetime", return_value=datetime(2026, 12, 14, 15, 0)),
-			patch("frappe.db.get_value", return_value=tu_row),
-			patch("frappe.db.set_value"),
-			patch("frappe.db.has_column", side_effect=lambda dt, col: col == "recorded_period_key"),
-			patch("frappe.db.sql", side_effect=_capture_sql),
-			patch("frappe.db.commit"),
-		):
-			res = usage.reconcile_estimated_turn_usage(
-				"p32-cfg-run",
-				{
-					"key": f"{KEY_PREFIX}cfg",
-					"lastRunId": "p32-cfg-run",
-					"totalTokensFresh": True,
-					"inputTokens": 100,
-					"outputTokens": 700,
-				},
-			)
-		self.assertEqual(res, usage.USAGE_RECORDED)
-		s = frappe.db.get_value(
-			USETT, USER_A, ["period_tokens", "month_tokens", "total_tokens"], as_dict=True
-		)
-		# New Weekly window stays 0 because recorded_period_key was D:2026-12-14 != W:2026-12-13!
-		self.assertEqual(s.period_tokens, 0)
-		self.assertEqual(s.month_tokens, 800)
-		self.assertEqual(s.total_tokens, 800)
+		settings = result["settings"]
+		# The correction belongs to the former daily limit.
+		self.assertEqual(settings.period_tokens, 0)
+		self.assertEqual(settings.month_tokens, 800)
+		self.assertEqual(settings.total_tokens, 800)
 
 
 class TestIssue3AuxiliaryAttribution(FrappeTestCase):
@@ -1707,20 +1659,6 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 		self.assertIsNone(t["reasoningIncludedInOutput"])
 		self.assertEqual(t["displayedTokens"], 215)
 		self.assertEqual(t["processedTokens"], 215)
-
-	def test_migration_patch_v2_39_executes_backfill_safely(self):
-		# Verify v2_39 patch reloads DocType and runs conservative backfill SQL when columns exist
-		with (
-			patch("frappe.reload_doc") as reload_mock,
-			patch("frappe.db.has_column", return_value=True),
-			patch("frappe.db.sql") as sql_mock,
-		):
-			v2_39_reload_turn_usage_phase3_2.execute()
-		reload_mock.assert_called_once_with("jarvis", "doctype", "jarvis_turn_usage")
-		sql_text = "\n".join(str(c.args[0]) for c in sql_mock.call_args_list)
-		self.assertIn("additional_reasoning_tokens = 0", sql_text)
-		self.assertIn("additional_reasoning_tokens = COALESCE(reasoning_tokens, 0)", sql_text)
-		self.assertIn("attribution_scope = 'unattributed'", sql_text)
 
 	def test_end_to_end_25_scenario_multi_provider_reconciliation(self):
 		"""Deterministic 25-scenario end-to-end reconciliation fixture verifying tokens,

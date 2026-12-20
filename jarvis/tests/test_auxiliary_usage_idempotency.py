@@ -1,9 +1,11 @@
 """Regression tests for auxiliary execution identity and its atomic insert."""
 
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import frappe
+from frappe.query_builder.builder import MariaDB
 
 from jarvis.chat import usage
 
@@ -37,10 +39,12 @@ class TestAuxiliaryUsageIdempotency(TestCase):
 		self.assertEqual(first["run_id"], "test-execution")
 
 	def test_auxiliary_write_uses_one_atomic_statement(self):
-		database = Mock()
-		fields = {"name": "aux-execution", "profile_tier": "auxiliary", "run_id": "execution"}
+		database = Mock(db_type="mariadb")
+		fields = {"name": "aux-execution", "profile_tier": "auxiliary", "run_id": "execution's-id"}
 		with (
+			patch.object(frappe, "local", SimpleNamespace(db=database, flags={})),
 			patch.object(frappe, "db", database, create=True),
+			patch.object(frappe, "qb", MariaDB, create=True),
 			patch.object(frappe, "session", frappe._dict(user="Administrator"), create=True),
 			patch.object(frappe.utils, "now_datetime", return_value="2026-12-20 12:00:00"),
 		):
@@ -48,8 +52,10 @@ class TestAuxiliaryUsageIdempotency(TestCase):
 
 		database.sql.assert_called_once()
 		statement, params = database.sql.call_args.args
-		self.assertIn("ON DUPLICATE KEY UPDATE name = name", statement)
-		self.assertEqual(params["name"], fields["name"])
+		self.assertIn("ON DUPLICATE KEY UPDATE `name`=`name`", statement)
+		self.assertIn(fields["name"], params.values())
+		self.assertIn(fields["run_id"], params.values())
+		self.assertNotIn(fields["run_id"], statement)
 		database.exists.assert_not_called()
 
 	def test_interactive_insert_uses_normal_document_insert(self):

@@ -1205,15 +1205,13 @@ class TestHistoricalPricingPermissionsAndFiltering(FrappeTestCase):
 		self.assertTrue(dash["pricing"]["hasProviderReportedCost"])
 
 	def test_sum_run_transcript_usage_extracts_reasoning_cache_and_provider_cost(self):
-		from jarvis.chat.runtime_profile import get_profile
+		from jarvis.tests._gateway_fixtures import synthetic_runtime_profile, transcript_message
 
-		meta_key = get_profile().message_metadata_key
 		messages = [
 			{
-				"role": "assistant",
+				**transcript_message("assistant", "", seq=5),
 				"model": "claude-sonnet-4-6",
 				"provider": "openrouter",
-				meta_key: {"seq": 5},
 				"usage": {
 					"input": 1000,
 					"output": 400,
@@ -1225,7 +1223,8 @@ class TestHistoricalPricingPermissionsAndFiltering(FrappeTestCase):
 				},
 			}
 		]
-		res = usage.sum_run_transcript_usage(messages, min_seq=1, max_seq=10)
+		with synthetic_runtime_profile():
+			res = usage.sum_run_transcript_usage(messages, min_seq=1, max_seq=10)
 		self.assertIsNotNone(res)
 		self.assertEqual(res["cacheRead"], 500)
 		self.assertEqual(res["cacheWrite"], 100)

@@ -71,8 +71,12 @@
 					<UsageLimitBar
 						class="mt-1.5"
 						:used-pct="w.usedRaw"
-						:aria-label="`${usageProviderName(p.provider)} ${accountScopeLabel(p) || `account ${idx + 1}`} ${windowLabel(w)}`"
-						:aria-valuetext="`${formatCapacityPct(w.usedRaw)} used, ${formatCapacityPct(w.remainingPct)} remaining`"
+						:aria-label="`${usageProviderName(p.provider)} ${
+							accountScopeLabel(p) || `account ${idx + 1}`
+						} ${windowLabel(w)}`"
+						:aria-valuetext="`${formatCapacityPct(
+							w.usedRaw
+						)} used, ${formatCapacityPct(w.remainingPct)} remaining`"
 					/>
 					<div
 						class="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-ink-gray-6 tabular-nums"
@@ -121,7 +125,7 @@ const sharedUpdatedAt = computed(() => {
 });
 
 const sharedUpdatedLabel = computed(() =>
-	sharedUpdatedAt.value ? timeAgo(sharedUpdatedAt.value) : "",
+	sharedUpdatedAt.value ? timeAgo(sharedUpdatedAt.value) : ""
 );
 
 function limitRowKey(p, idx) {

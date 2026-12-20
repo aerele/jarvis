@@ -18,7 +18,7 @@ vi.mock("frappe-ui", () => {
 	const passthrough = (name, tag) => ({
 		name,
 		props: ["label", "theme", "variant", "iconLeft", "icon", "loading", "disabled", "size"],
-		template: `<${tag} class="stub-${name.toLowerCase()}" :data-label="label">{{ label }}<slot /></${tag}>`,
+		template: `<${tag} class="stub-${name.toLowerCase()}" :data-label="label" :aria-label="label">{{ label }}<slot /></${tag}>`,
 	});
 	return {
 		Badge: passthrough("Badge", "span"),
@@ -425,7 +425,7 @@ describe("UsagePane, usage analytics dashboard", () => {
 		await flushPromises();
 
 		expect(api.getUsageDashboard).toHaveBeenLastCalledWith(
-			expect.objectContaining({ scope: "workspace" }),
+			expect.objectContaining({ scope: "workspace" })
 		);
 		const limits = w.get('section[aria-labelledby="usage-plans-title"]');
 		expect(limits.text()).toContain("OpenAI");
@@ -443,7 +443,7 @@ describe("UsagePane, usage analytics dashboard", () => {
 		expect(
 			w
 				.findAll("select.stub-select")
-				.some((s) => s.attributes("aria-label") === "Your Claude plan"),
+				.some((s) => s.attributes("aria-label") === "Your Claude plan")
 		).toBe(false);
 		expect(w.text()).not.toContain("Your plans");
 	});
@@ -468,7 +468,7 @@ describe("UsagePane, usage analytics dashboard", () => {
 		expect(
 			w
 				.findAll("select.stub-select")
-				.some((s) => s.attributes("aria-label") === "Your Claude plan"),
+				.some((s) => s.attributes("aria-label") === "Your Claude plan")
 		).toBe(false);
 	});
 
@@ -980,7 +980,7 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 		secondLimits.resolve({ providers: [] });
 		await flushPromises();
 		expect(w.find('[data-testid="configured-limit"]').text()).toContain(
-			"1k of 100k this month, 1%",
+			"1k of 100k this month, 1%"
 		);
 		expect(w.findAll('[data-testid="plan-limit"]')).toHaveLength(0);
 	});
@@ -2394,10 +2394,10 @@ describe("UsagePane Phase 3: token accounting, pricing coverage & details", () =
 
 		const notices = w.find('[data-testid="usage-accuracy-notices"]').text();
 		expect(notices).toContain(
-			"Long-context threshold is approximate on grouped legacy records.",
+			"Long-context threshold is approximate on grouped legacy records."
 		);
 		expect(notices).toContain(
-			"Standard rates used where service-tier pricing was unavailable.",
+			"Standard rates used where service-tier pricing was unavailable."
 		);
 	});
 });
@@ -2637,11 +2637,11 @@ describe("Usage history and current capacity", () => {
 		for (const history of [w.get('[aria-label="Usage history filters"]'), summary]) {
 			expect(
 				currentLimits.element.compareDocumentPosition(history.element) &
-					Node.DOCUMENT_POSITION_FOLLOWING,
+					Node.DOCUMENT_POSITION_FOLLOWING
 			).toBeTruthy();
 		}
 		expect(
-			w.get('[data-testid="plan-limit"] [role="progressbar"]').attributes("aria-valuetext"),
+			w.get('[data-testid="plan-limit"] [role="progressbar"]').attributes("aria-valuetext")
 		).toContain("58% remaining");
 	});
 
@@ -2703,7 +2703,7 @@ describe("Usage capacity accessibility", () => {
 		for (const [i, row] of rows.entries()) {
 			expect(row.get("time").attributes("datetime")).toBe(times[i]);
 			expect(row.get('[role="progressbar"]').attributes("aria-label")).toContain(
-				["Finance", "Engineering"][i],
+				["Finance", "Engineering"][i]
 			);
 		}
 	});

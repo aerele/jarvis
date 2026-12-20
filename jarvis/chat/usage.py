@@ -1758,7 +1758,8 @@ def reconcile_estimated_turn_usage(
 			raise
 		frappe.db.release_savepoint(point)
 		if should_commit:
-			frappe.db.commit()
+			# The job or snapshot sweep owns this unit and entered with no pending writes.
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish this independently replayable unit
 		return result
 
 	if should_commit:
@@ -1956,11 +1957,13 @@ def _insert_turn_usage_row(fields: dict) -> None:
 	now = frappe.utils.now_datetime()
 	owner = frappe.session.user or "Administrator"
 	record = {**fields, "owner": owner, "modified_by": owner, "creation": now, "modified": now}
-	columns = ", ".join(f"`{key}`" for key in record)
-	values = ", ".join(f"%({key})s" for key in record)
-	frappe.db.sql(
-		f"INSERT INTO `tabJarvis Turn Usage` ({columns}) VALUES ({values}) ON DUPLICATE KEY UPDATE name = name",
-		record,
+	turn_usage = frappe.qb.DocType(TURN_USAGE)
+	(
+		frappe.qb.into(turn_usage)
+		.columns(*record)
+		.insert(*record.values())
+		.on_duplicate_key_update(turn_usage.name, turn_usage.name)
+		.run()
 	)
 
 

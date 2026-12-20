@@ -134,7 +134,7 @@ export const submitPulseFeedback = (
 	features_offered,
 	features_selected,
 	use_case_text,
-	note,
+	note
 ) =>
 	call("jarvis.chat.feedback.submit_pulse_feedback", {
 		stars,
@@ -473,7 +473,7 @@ export async function sendMessage(
 	voice,
 	autoMode,
 	thinkingOverride,
-	requestId,
+	requestId
 ) {
 	// Empty conversation is allowed: the backend creates (or focuses) an empty
 	// conversation itself and returns its id as `conversation_id` - saves the
@@ -617,7 +617,7 @@ export const saveLlmPool = (
 	preset = null,
 	routingMode = "failover",
 	idempotencyKey = "",
-	forceProbe = false,
+	forceProbe = false
 ) =>
 	call("jarvis.onboarding.save_llm_pool", {
 		models: JSON.stringify(models),
@@ -752,7 +752,7 @@ export const onboardingPaymentApi = {
 		rawOnboardingCall("jarvis.onboarding.get_onboarding_state", {}, opts),
 	startSignup: (
 		{ email, company, plan, provider, billing, partner_code, terms_accepted, contact_consent },
-		opts,
+		opts
 	) =>
 		// Plan 01: the normalized billing snapshot rides the FIRST signup call so it
 		// persists server-side while the customer is still a guest (update_billing is
@@ -778,7 +778,7 @@ export const onboardingPaymentApi = {
 				terms_accepted,
 				contact_consent,
 			},
-			opts,
+			opts
 		),
 	initiateSignupPayment: ({ plan, provider }, opts) =>
 		// Deliberately NO idempotency_key: the bench owns that receipt
@@ -923,7 +923,7 @@ export const startUpgrade = (targetPlan) =>
 export const renewPlan = (targetPlan) =>
 	rawOnboardingCall(
 		"jarvis.onboarding.renew",
-		targetPlan === undefined || targetPlan === null ? {} : { target_plan: targetPlan },
+		targetPlan === undefined || targetPlan === null ? {} : { target_plan: targetPlan }
 	);
 // Renew's stuck-checkout recovery pair (unlike renewPlan above, these ARE in
 // the account namespace). billingPaymentState is the passive read - re-echoes
@@ -1212,7 +1212,7 @@ export const supportAwaitingCount = () => call("jarvis.support.api.awaiting_coun
 // Same-origin GET so <img>/<a> resolve against the bench; session cookie authenticates.
 export const supportDownloadUrl = (ticket, fileUrl) =>
 	`/api/method/jarvis.support.media.download?ticket=${encodeURIComponent(
-		ticket,
+		ticket
 	)}&file_url=${encodeURIComponent(fileUrl)}`;
 
 // Pull the human reason out of a Frappe error response the way frappe-ui's
@@ -1251,8 +1251,8 @@ export async function checkMessageDelivery(requestId) {
 	return settledSendResult(
 		await boundedDelivery(
 			call("jarvis.chat.send_requests.check_delivery", { request_id: requestId }),
-			15000,
-		),
+			15000
+		)
 	);
 }
 

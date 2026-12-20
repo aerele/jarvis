@@ -110,7 +110,7 @@ function formatChartTick(dateStr, bucket) {
 		"en-US",
 		bucket === "month"
 			? { month: "short", timeZone: "UTC" }
-			: { month: "short", day: "numeric", timeZone: "UTC" },
+			: { month: "short", day: "numeric", timeZone: "UTC" }
 	).format(day);
 }
 
@@ -151,7 +151,7 @@ export function usageTrendBarOption({
 	}
 	const isCost = metric === "cost";
 	const hasData = rows.some((row) =>
-		series.some((key) => Number.isFinite(row?.[key]) && (isCost || row[key] !== 0)),
+		series.some((key) => Number.isFinite(row?.[key]) && (isCost || row[key] !== 0))
 	);
 	if (!hasData) return null;
 
@@ -246,7 +246,9 @@ export function usageTrendBarOption({
 				else if (known > 1 || partial)
 					lines.push(`<div><strong>Total ${amount}</strong></div>`);
 				if (partial) lines.push("<div>Partial pricing</div>");
-				return `<div style="font-weight:600;margin-bottom:4px">${header}</div>${lines.join("")}`;
+				return `<div style="font-weight:600;margin-bottom:4px">${header}</div>${lines.join(
+					""
+				)}`;
 			},
 		},
 		xAxis: {

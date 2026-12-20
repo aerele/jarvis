@@ -132,7 +132,9 @@
 					<UsageLimitBar
 						:used-pct="keyLimitUsedPct(row.spendingLimit)"
 						:aria-valuetext="keyLimitDetailText(row.spendingLimit)"
-						:aria-label="`${row.displayName || usageProviderName(row.provider)} ${row.accountLabel || `account ${rowIndex + 1}`} key spending limit`"
+						:aria-label="`${row.displayName || usageProviderName(row.provider)} ${
+							row.accountLabel || `account ${rowIndex + 1}`
+						} key spending limit`"
 					/>
 				</div>
 			</li>
@@ -165,8 +167,8 @@ const visibleRows = computed(() =>
 				(Array.isArray(r.balances) && r.balances.length > 0) ||
 				r.spendingLimit ||
 				r.status === "not_authorized" ||
-				r.status === "rate_limited"),
-	),
+				r.status === "rate_limited")
+	)
 );
 
 const providerCounts = computed(() => {
@@ -241,14 +243,17 @@ function limitRemainingClass(sl) {
 
 function hasKeyLimitCap(sl) {
 	return Boolean(
-		sl && sl.limit !== null && sl.limit !== undefined && Number.isFinite(Number(sl.limit)),
+		sl && sl.limit !== null && sl.limit !== undefined && Number.isFinite(Number(sl.limit))
 	);
 }
 
 function keyLimitDetailText(sl) {
 	const cur = sl.currency || "USD";
 	if (sl.used !== null && sl.used !== undefined && Number.isFinite(Number(sl.used))) {
-		return `Key limit: ${usageCurrencyAmount(sl.used, cur)} of ${usageCurrencyAmount(sl.limit, cur)} used`;
+		return `Key limit: ${usageCurrencyAmount(sl.used, cur)} of ${usageCurrencyAmount(
+			sl.limit,
+			cur
+		)} used`;
 	}
 	return `Key limit: ${usageCurrencyAmount(sl.limit, cur)}`;
 }
@@ -287,7 +292,7 @@ function creditBreakdown(bal) {
 
 function hasKeyLimitBar(sl) {
 	return Boolean(
-		sl && !sl.unlimited && Number(sl.limit) > 0 && sl.used !== null && sl.used !== undefined,
+		sl && !sl.unlimited && Number(sl.limit) > 0 && sl.used !== null && sl.used !== undefined
 	);
 }
 

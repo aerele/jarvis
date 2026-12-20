@@ -5,7 +5,7 @@
 				variant="outline"
 				size="sm"
 				icon="refresh-cw"
-				aria-label="Refresh usage"
+				label="Refresh usage"
 				class="mr-8 focus-visible:ring-2 focus-visible:ring-outline-gray-4 sm:mr-2"
 				:class="{ 'cursor-wait [&_svg]:motion-safe:animate-spin': dashboardLoading }"
 				:aria-disabled="dashboardLoading"
@@ -305,21 +305,21 @@ function remainingLimitText(usedVal, limitVal) {
 const usage = ref(null);
 const measured = computed(() => (usage.value && usage.value.measured) || null);
 const hasConfiguredLimit = computed(
-	() => !!(measured.value && Number(measured.value.monthly_token_limit) > 0),
+	() => !!(measured.value && Number(measured.value.monthly_token_limit) > 0)
 );
 const context = computed(() => contextReading(usage.value));
 const limitUsage = computed(() => limitWindow(measured.value));
 const limitTitle = computed(() => {
 	const period = LIMIT_PERIOD_OPTIONS.find(
-		({ value }) => value === measured.value?.limit_period,
+		({ value }) => value === measured.value?.limit_period
 	);
 	return `${period?.label || "All time"} token limit`;
 });
 const rawMeasuredPct = computed(() =>
-	rawPct(limitUsage.value.used, measured.value?.monthly_token_limit),
+	rawPct(limitUsage.value.used, measured.value?.monthly_token_limit)
 );
 const measuredPct = computed(() =>
-	clampPct(limitUsage.value.used, measured.value?.monthly_token_limit),
+	clampPct(limitUsage.value.used, measured.value?.monthly_token_limit)
 );
 const rawUsagePct = computed(() => rawPct(usage.value?.month_tokens, usage.value?.budget_monthly));
 const usagePct = computed(() => clampPct(usage.value?.month_tokens, usage.value?.budget_monthly));
@@ -331,10 +331,10 @@ const cappedModels = computed(() =>
 			...m,
 			rawPct: rawPct(m.month_tokens, m.monthly_token_limit),
 			pct: clampPct(m.month_tokens, m.monthly_token_limit),
-		})),
+		}))
 );
 const showStatusStrip = computed(
-	() => !!(usage.value || hasConfiguredLimit.value || cappedModels.value.length),
+	() => !!(usage.value || hasConfiguredLimit.value || cappedModels.value.length)
 );
 
 async function loadUsage() {
@@ -515,7 +515,7 @@ function stripExpiredPlanWindows(providers, nowMs = Date.now()) {
 						if (Number.isFinite(ts) && ts <= nowMs) return false;
 					}
 					return true;
-				})
+			  })
 			: undefined;
 		if (Object.keys(validWindows).length > 0 || (validNorm && validNorm.length > 0)) {
 			const next = { ...p, windows: validWindows };
@@ -572,7 +572,7 @@ async function loadPlanLimits({ clearExisting = false } = {}) {
 		}
 		subscriptionReceivedAt.value = Date.now();
 		planLimits.value = stripExpiredPlanWindows(
-			Array.isArray(res?.providers) ? res.providers : [],
+			Array.isArray(res?.providers) ? res.providers : []
 		);
 		planLimitsConfigVersion = reqConfigVersion;
 		return true;
@@ -644,7 +644,7 @@ async function loadProviderBalances({ clearExisting = false, isAuto = false } = 
 					(r.retryable === true ||
 						r.status === "temporarily_unavailable" ||
 						r.status === "rate_limited" ||
-						r.status === "partial"),
+						r.status === "partial")
 			);
 			if (retryableRows.length > 0) {
 				const retrySecs = retryableRows
@@ -730,7 +730,7 @@ const { resetAutoTracking } = useProviderRefresh({
 
 watch(
 	() => shell.chatContext?.conversationId,
-	() => (isActive() ? loadUsage() : markStale()),
+	() => (isActive() ? loadUsage() : markStale())
 );
 
 watch([period, agentId, scope], () => {
@@ -756,7 +756,7 @@ watch(
 		} else {
 			markStale();
 		}
-	},
+	}
 );
 
 onDeactivated(() => {

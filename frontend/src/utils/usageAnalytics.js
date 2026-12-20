@@ -143,7 +143,7 @@ export function usageSeriesColors(providers) {
 	}
 	const extras = seen.filter((p) => !(p in PROVIDER_COLORS)).sort();
 	const map = new Map(
-		extras.map((p, i) => [p, EXTRA_SERIES_COLORS[i] || PROVIDER_COLORS.other]),
+		extras.map((p, i) => [p, EXTRA_SERIES_COLORS[i] || PROVIDER_COLORS.other])
 	);
 	return (provider) => {
 		const norm = normalizeProviderKey(provider);
@@ -297,11 +297,11 @@ export function usageProviders(models) {
 export function isValidDashboardPayload(payload) {
 	return Boolean(
 		payload &&
-		typeof payload === "object" &&
-		!Array.isArray(payload) &&
-		payload.totals &&
-		typeof payload.totals === "object" &&
-		!Array.isArray(payload.totals),
+			typeof payload === "object" &&
+			!Array.isArray(payload) &&
+			payload.totals &&
+			typeof payload.totals === "object" &&
+			!Array.isArray(payload.totals)
 	);
 }
 
@@ -456,7 +456,7 @@ const DEFAULT_PLAN_IDS = {
 export function isUsageSavingsProvider(provider) {
 	return Object.prototype.hasOwnProperty.call(
 		USAGE_SUBSCRIPTION_PLANS,
-		normalizeProviderKey(provider),
+		normalizeProviderKey(provider)
 	);
 }
 
@@ -719,9 +719,9 @@ export function usageCurrencyAmount(value, currency = "USD") {
 export function isValidBalancePayload(payload) {
 	return Boolean(
 		payload &&
-		typeof payload === "object" &&
-		!Array.isArray(payload) &&
-		Array.isArray(payload.providers),
+			typeof payload === "object" &&
+			!Array.isArray(payload) &&
+			Array.isArray(payload.providers)
 	);
 }
 

@@ -65,7 +65,7 @@ test("perModelBarSpec: tokens metric reads tokens_in/tokens_out and produces non
 test("perModelBarSpec: cost metric reads cost_usd", () => {
 	const cost = perModelBarSpec(
 		[{ model: "m", tokens_in: 10, tokens_out: 5, cost_usd: 0.2 }],
-		"cost",
+		"cost"
 	);
 	assert.equal(cost.series[0].name, "Cost ($)");
 	assert.deepEqual(cost.series[0].data, [0.2]);
@@ -117,7 +117,7 @@ test("usageTrendBarOption: renders genuine zero cost and skips entirely unavaila
 			rows: [{ date: "2026-12-16", anthropic: null }],
 			series: ["anthropic"],
 		}),
-		null,
+		null
 	);
 	const opt = usageTrendBarOption({
 		rows: [{ date: "2026-12-16", anthropic: 0 }],

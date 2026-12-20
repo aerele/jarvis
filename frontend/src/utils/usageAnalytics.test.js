@@ -37,7 +37,7 @@ test("analyticsCacheHitRate handles null and zero safely", () => {
 	assert.equal(analyticsCacheHitRate({ cachedInput: null, uncachedInput: 100 }), null);
 	assert.equal(
 		analyticsCacheHitRate({ cachedInput: 0, uncachedInput: 0, cacheCreation: 0 }),
-		null,
+		null
 	);
 	const rate = analyticsCacheHitRate({
 		cachedInput: 80960000,
@@ -92,7 +92,7 @@ test("usageBucket and usageBucketRows aggregate weekly and monthly", () => {
 			},
 		],
 		[{ date: "2026-12-15" }, { date: "2026-12-16" }],
-		"cost",
+		"cost"
 	);
 	const monthly = usageBucketRows(rows, series, "month");
 	assert.equal(monthly.length, 1);
@@ -122,7 +122,7 @@ test("computeUsageSavings sets API price next to the plan fee for the same days"
 	// Only providers that sell a subscription are compared.
 	assert.deepEqual(
 		rows.map((r) => r.provider),
-		["anthropic"],
+		["anthropic"]
 	);
 	assert.equal(rows[0].planId, "claude-pro");
 	assert.equal(rows[0].apiUsd, 27.71);
@@ -137,7 +137,7 @@ test("computeUsageSavings sets API price next to the plan fee for the same days"
 test("the longest period is 90 days", () => {
 	assert.deepEqual(
 		USAGE_PERIODS.map((p) => p.value),
-		["7d", "30d", "90d"],
+		["7d", "30d", "90d"]
 	);
 });
 
@@ -332,7 +332,7 @@ test("weekly cost retains known zeroes and only marks missing pricing for record
 			{ ...daily[1], provider: "claude" },
 		],
 		daily,
-		"cost",
+		"cost"
 	);
 	assert.equal(usageCostStatus(named.rows[1].costCoverage.get("anthropic")), "unavailable");
 	assert.equal(usageCostStatus(named.rows[2].costCoverage.get("anthropic")), "none");
@@ -356,6 +356,6 @@ test("normalized subscription windows reject missing and boolean utilization whi
 	});
 	assert.deepEqual(
 		windows.map((w) => w.usedRaw),
-		[0],
+		[0]
 	);
 });

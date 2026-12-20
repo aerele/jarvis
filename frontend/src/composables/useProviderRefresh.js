@@ -53,8 +53,8 @@ export function useProviderRefresh({
 		return typeof onSubscriptionRefresh === "function"
 			? onSubscriptionRefresh
 			: typeof onResetRefresh === "function"
-				? onResetRefresh
-				: null;
+			? onResetRefresh
+			: null;
 	}
 
 	function effectiveSubscriptionMaxAgeMs() {
@@ -139,7 +139,7 @@ export function useProviderRefresh({
 				} else if (rowFreshDeadline <= nowMs) {
 					rowFreshDeadline = Math.max(
 						nowMs + 1000,
-						lastAutoSubAt + MIN_RETRIGGER_GAP_MS,
+						lastAutoSubAt + MIN_RETRIGGER_GAP_MS
 					);
 				}
 				consider(rowFreshDeadline);
@@ -164,8 +164,8 @@ export function useProviderRefresh({
 					wFreshUntil !== null
 						? wFreshUntil
 						: wUpdated !== null
-							? wUpdated + rowMaxAge
-							: null;
+						? wUpdated + rowMaxAge
+						: null;
 				if (wDeadline !== null) {
 					const stamp = wUpdated ?? provUpdatedTs ?? 0;
 					if (lastAutoSubAt > 0 && stamp > 0 && stamp <= lastAutoSubStamp) {
@@ -192,7 +192,7 @@ export function useProviderRefresh({
 		}
 		if (stamps.length === 0) {
 			const hasScheduleable = balances.some(
-				(r) => r && typeof r === "object" && shouldScheduleRow(r),
+				(r) => r && typeof r === "object" && shouldScheduleRow(r)
 			);
 			if (hasScheduleable) {
 				const fallback = parseMs(getBalanceUpdatedAt?.());
@@ -448,8 +448,8 @@ export function useProviderRefresh({
 				Promise.resolve(
 					typeof onVisibleRefresh === "function" && !balanceDue
 						? onVisibleRefresh()
-						: subFn(),
-				),
+						: subFn()
+				)
 			);
 		}
 		if (balanceDue) {
@@ -488,7 +488,7 @@ export function useProviderRefresh({
 		() => {
 			scheduleNext();
 		},
-		{ deep: true },
+		{ deep: true }
 	);
 
 	onActivated(() => {

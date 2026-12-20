@@ -71,7 +71,7 @@ for (const theme of ["light", "dark"]) {
           support_available: false,
           has_support_access: false,
         }),
-      theme,
+      theme
     );
     const updatedAt = new Date().toISOString();
     const responses = {
@@ -138,12 +138,12 @@ for (const theme of ["light", "dark"]) {
     await expect(summary).toBeVisible({ timeout: 20000 });
     await expect(summary).toContainText("US$0.28");
     await expect(page.getByText("Workspace pool", { exact: true })).toHaveCount(
-      0,
+      0
     );
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect(page.getByTestId("plan-limit")).toContainText("11% remaining");
     await expect(page.getByTestId("api-credit-row")).toContainText(
-      "123,456.78",
+      "123,456.78"
     );
     const trigger = page.getByRole("button", {
       name: "Breakdown",
@@ -164,11 +164,11 @@ for (const theme of ["light", "dark"]) {
     await page.keyboard.press("Enter");
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
     const scroll = summary.locator(
-      'xpath=ancestor::*[contains(@class,"jv-scroll-overlay")][1]',
+      'xpath=ancestor::*[contains(@class,"jv-scroll-overlay")][1]'
     );
     await expect(scroll.locator(".jv-echart svg").first()).toBeVisible();
     await expect(
-      scroll.getByRole("region", { name: "Usage by model" }),
+      scroll.getByRole("region", { name: "Usage by model" })
     ).toContainText("custom-" + "longmodel".repeat(12));
     for (const width of [320, 360, 390, 414, 768, 1024, 1440]) {
       await page.setViewportSize({ width, height: 840 });
@@ -192,7 +192,7 @@ for (const theme of ["light", "dark"]) {
               closeBox.y + closeBox.height <= refreshBox.y
             );
           },
-          { message: `Refresh and close controls overlap at ${width}px` },
+          { message: `Refresh and close controls overlap at ${width}px` }
         )
         .toBe(true);
       if (width === 320 || width === 1440) {
@@ -205,7 +205,7 @@ for (const theme of ["light", "dark"]) {
         });
       }
       await expect(scroll).not.toContainText(
-        /NaN|Infinity|Invalid Date|undefined/,
+        /NaN|Infinity|Invalid Date|undefined/
       );
     }
     await scroll.getByText("Details", { exact: true }).click();

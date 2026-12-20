@@ -8,16 +8,16 @@ Canonical Token Definitions
 ===========================
 1. ``uncached_input_tokens``:
    Prompt tokens billed at the standard input rate (excluding cache reads and
-   cache creation writes). In OpenClaw ``sessions.list`` rows, ``inputTokens``
+   cache creation writes). In gateway ``sessions.list`` rows, ``inputTokens``
    is already uncached input.
 2. ``cached_input_tokens`` (``cache_read_tokens``):
    Input tokens served from a prompt cache hit (Anthropic ``cache_read_input_tokens``,
    OpenAI ``cached_tokens``, Gemini ``cachedContentTokenCount``, DeepSeek
-   ``prompt_cache_hit_tokens``, OpenClaw ``cacheRead``). Stored as ``None`` when
+   ``prompt_cache_hit_tokens``, gateway ``cacheRead``). Stored as ``None`` when
    cache reporting is unavailable, never coerced to ``0``.
 3. ``cache_write_tokens``:
    Tokens written to a prompt cache (Anthropic ``cache_creation_input_tokens``,
-   OpenClaw ``cacheWrite``). ``None`` when cache reporting is unavailable.
+   gateway ``cacheWrite``). ``None`` when cache reporting is unavailable.
 4. ``output_tokens``:
    Generated completion tokens (including reasoning/thinking tokens when the
    provider embeds reasoning inside completion tokens, as Anthropic, OpenAI,
@@ -222,7 +222,7 @@ def _extract_reasoning_details(
 			raw_t = usage_obj.get(key)
 			cnt = valid_token_count(raw_t)
 			if cnt is not None:
-				# When raw Gemini `candidatesTokenCount` is present without OpenClaw normalization,
+				# When raw Gemini `candidatesTokenCount` is present without gateway normalization,
 				# thoughtsTokenCount is excluded from candidatesTokenCount.
 				has_raw_gemini = "candidatesTokenCount" in usage_obj or "candidates_token_count" in usage_obj
 				inc = not has_raw_gemini
@@ -295,7 +295,7 @@ def _is_raw_cached_included(payload: dict, provider: str, explicit: bool | None)
 		return explicit
 	if isinstance(payload.get("cacheReadIncludedInInput"), bool):
 		return payload["cacheReadIncludedInInput"]
-	# OpenClaw gateway rows (`inputTokens` / `cacheRead` / `cacheWrite`) already separate uncached input.
+	# Gateway rows (`inputTokens` / `cacheRead` / `cacheWrite`) already separate uncached input.
 	if "inputTokens" in payload or "cacheRead" in payload or "cacheWrite" in payload:
 		return False
 	# Anthropic `input_tokens` excludes cache_read_input_tokens and cache_creation_input_tokens.
