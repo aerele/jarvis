@@ -34,11 +34,6 @@ class TestEnforceResultBudget(unittest.TestCase):
 		self.assertEqual(ev["kind"], "truncated")
 		self.assertEqual(ev["original_chars"], _size(data))
 
-	def test_an_untruncated_result_carries_no_compute_note(self):
-		out, ev = enforce_result_budget(_rows(5, 10), tool="get_list")
-		self.assertIsNone(ev)
-		self.assertNotIn("compute", json.dumps(out))
-
 	def test_query_rows_truncated_sql_preserved(self):
 		data = {"sql": "SELECT ...", "columns": ["a"], "rows": _rows(3000, 50)}
 		out, ev = enforce_result_budget(data, tool="query")

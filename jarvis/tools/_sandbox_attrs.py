@@ -281,7 +281,10 @@ def check_sandbox_code(doctype: str, values: dict, before=None) -> None:
 		code = values[field] if field in values else before.get(field)
 		if not isinstance(code, str) or not code.strip():
 			continue
-		errors, warnings = _script_findings(doctype, code, values, before, written=field in values)
+		# Sending the stored code back unchanged writes nothing new: it is judged as
+		# stored code, so a legacy script can still be re-enabled.
+		written = field in values and (before is None or values[field] != before.get(field))
+		errors, warnings = _script_findings(doctype, code, values, before, written=written)
 		if not errors:
 			continue
 		who = f"{doctype} {before.get('name')}" if before is not None and before.get("name") else doctype

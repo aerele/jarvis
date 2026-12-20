@@ -399,12 +399,15 @@ class TestCheckSandboxCode(unittest.TestCase):
 
 	def test_enabling_stored_code_keeps_the_old_check_alone(self):
 		# Nobody changed the script: re-enabling it must not meet a rule that was not
-		# checked when it was saved. Writing the same code again does meet it.
+		# checked when it was saved, also when the same code is sent back with it.
+		# Changed code does meet it.
 		stored = "import os\nx = 1\n"
 		before = frappe._dict(script=stored, disabled=1, script_type="API")
 		self.assertIsNone(check_sandbox_code("Server Script", {"disabled": 0}, before))
+		self.assertIsNone(check_sandbox_code("Server Script", {"disabled": 0, "script": stored}, before))
 		self.assertIn(
-			"`import` is not allowed", _raised("Server Script", {"disabled": 0, "script": stored}, before)
+			"`import` is not allowed",
+			_raised("Server Script", {"disabled": 0, "script": stored + "y = 2\n"}, before),
 		)
 
 	def test_only_a_script_report_gets_the_full_validator(self):
