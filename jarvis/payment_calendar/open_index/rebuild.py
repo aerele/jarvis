@@ -11,6 +11,8 @@ it fresh. The steps, kept in `rebuild_checkpoint.phase`:
 - `invoices` phase 2a: every invoice, by primary-key pages, per side. While `checkpoint["select"]` is not done,
              its units run first: the open selector reads the ledger and stores the candidate vouchers (Design 6).
              The mode of the selector (and of the set-based phase 1b) is frozen in `select.mode` at the start.
+             In mode `on` the same phase is the MERGED phase 2: its units build only the candidates, by
+             keyset on the candidate table (`cursor = {"open": {"type", "no"}}`), and phase `others` is skipped.
 - `others`   phase 2b: every other voucher, found by its own ledger rows (keyset).
 - `replay`   the next step is `rebuild_flip` (replay, flip, janitor): a slice that STARTS in this phase runs it.
 
@@ -61,6 +63,13 @@ from jarvis.payment_calendar.open_index.constants import (
 	INDEX_FORMAT,
 	INVOICE_DOCTYPE,
 	LARGE_REBUILD_ROWS,
+	OPEN_DEAD_RESUMES_MAX,
+	OPEN_FALLBACK_CONFIG,
+	OPEN_FALLBACK_ERROR,
+	OPEN_FALLBACK_VERSION,
+	OPEN_PAGE_MIN,
+	OPEN_PAGE_START,
+	OPEN_UNIT_TARGET_MS,
 	OUTLIER_PAGE_INVOICES,
 	OUTLIER_PAGE_START,
 	REBUILD_SLICE_S,
@@ -69,6 +78,7 @@ from jarvis.payment_calendar.open_index.constants import (
 	SELECT_BUDGET_LOOKBACK_ROWS,
 	SELECT_BUDGET_MIN,
 	SELECT_BUDGET_MS,
+	SELECT_BUDGET_SHARE,
 	SELECT_DEAD_RESUMES_MAX,
 	SELECT_FIRST_UNIT_MS,
 	SELECT_PAGE_MAX,
@@ -78,7 +88,6 @@ from jarvis.payment_calendar.open_index.constants import (
 	SELECT_UNIT_TARGET_MS,
 	SELECTOR_VERSION,
 	SIDES,
-	SLOW_SHARE,
 	STATE_TABLE,
 	VOUCHERS_PER_TXN,
 )
@@ -118,10 +127,16 @@ _SELECT_SAVEPOINT = "pcal_select"
 _COMPARE_SAVEPOINT = "pcal_compare"
 _MARK_SAVEPOINT = "pcal_mark"
 _BUDGET_SAVEPOINT = "pcal_budget"
+_HOLD_SAVEPOINT = "pcal_hold"
+_OPEN_SAVEPOINT = "pcal_open"
 # Phases whose error text may hold a voucher name (the query is in it): `_failed` logs the class only.
 _QUIET_PHASES = ("select", "c2", "compare")
 _C2_TIMEOUT_MARGIN_S = 30
 _MODE_RANK = {"off": 0, "shadow": 1, "on": 2}
+_FULL_PASS_ON_FALLBACKS = (
+	OPEN_FALLBACK_ERROR,
+	OPEN_FALLBACK_VERSION,
+)  # `open_fallback` of an `on` row whose phase 2 was a full pass
 
 
 # -- public API -------------------------------------------------------------------------------
@@ -192,15 +207,21 @@ def progress(row: state.IndexState) -> dict:
 	"""{phase, done, total} of the running rebuild, so a reader never parses the checkpoint (BN-17).
 
 	`done` counts vouchers built (a voucher a closure adds twice counts twice); `total` is the number of
-	invoices, known from phase 2 on (None before)."""
+	invoices, known from phase 2 on (None before). In a build whose open pass ran (mode `on`, no `open_fallback`) `total`
+	is the number of candidates and `done` is held at `total`, in phase 2 and after it (a closure partner that is built
+	again would show over 100%)."""
 	if not row.building_version:
 		return {"phase": None, "done": 0, "total": 0}
 	checkpoint = row.rebuild_checkpoint or {}
-	return {
-		"phase": checkpoint.get("phase"),
-		"done": checkpoint.get("done", 0),
-		"total": checkpoint.get("total"),
-	}
+	done, total = checkpoint.get("done", 0), checkpoint.get("total")
+	select = checkpoint.get("select") or {}
+	if (
+		total is not None
+		and build_summary.open_pass_ran(select)
+		and checkpoint.get("phase") in ("invoices", "replay")
+	):
+		done = min(done, total)
+	return {"phase": checkpoint.get("phase"), "done": done, "total": total}
 
 
 def pending_job_id(row: state.IndexState) -> str | None:
@@ -400,15 +421,17 @@ def _resume_capped(row: state.IndexState) -> bool:
 
 
 def _charge_dead_unit(checkpoint: dict) -> bool:
-	"""Charge a dead unit of phase 1b to c2 (C2-RES-2) or a dead select unit to the selector (C2-RES-1).
+	"""Charge a dead unit of phase 1b to c2, a dead select unit to the selector or a dead unit of the open pass to it
+	(`select.open_dead_resumes`).
 
-	It changes `checkpoint` in place (`dead_resumes` of the step); the caller saves it. False for a unit of any other kind. A charged unit does not count toward `RESUME_CAP`: the next unit of that
-	step sees `dead_resumes` and hands the rest to the old path or the full pass. Each step is charged ONCE: that
-	next unit keeps its verdict in memory until it commits, so a second death before then is a normal resume, and
-	`RESUME_CAP` can trip.
+	It changes `checkpoint` in place (the counter of the step); the caller saves it. False for a unit of any other kind.
+	A charged unit does not count toward `RESUME_CAP`: when the counter has reached the limit of its step (one for the
+	select and the c2 step, `OPEN_DEAD_RESUMES_MAX` for the open pass), the next unit of that step hands the rest to the
+	old path or the full pass. Past the limit a dead unit is a normal resume, and `RESUME_CAP` can trip.
 	"""
 	if _frozen_mode(checkpoint) == "off":
 		return False
+	counter, limit = "dead_resumes", SELECT_DEAD_RESUMES_MAX
 	if checkpoint.get("phase") == "outliers":
 		c2 = checkpoint.get("c2", {})
 		if c2.get("error") or c2.get("dead_resumes", 0) >= C2_DEAD_RESUMES_MAX:
@@ -416,12 +439,28 @@ def _charge_dead_unit(checkpoint: dict) -> bool:
 		block = checkpoint.setdefault("c2", c2)
 	elif checkpoint.get("phase") == "invoices":
 		block = checkpoint.get("select", {})
-		if block.get("done") or block.get("dead_resumes", 0) >= SELECT_DEAD_RESUMES_MAX:
+		if block.get("done"):
+			if not _open_pass_live(checkpoint):
+				return False
+			counter, limit = "open_dead_resumes", OPEN_DEAD_RESUMES_MAX
+		if block.get(counter, 0) >= limit:
 			return False
 	else:
 		return False
-	block["dead_resumes"] = block.get("dead_resumes", 0) + 1
+	block[counter] = block.get(counter, 0) + 1
 	return True
+
+
+def _open_pass_live(checkpoint: dict) -> bool:
+	"""True while the open pass is the next unit or is under way: mode `on`, the selector done with no error, no full pass."""
+	select = checkpoint.get("select") or {}
+	return (
+		select.get("mode") == "on"
+		and bool(select.get("done"))
+		and not select.get("error")
+		and build_summary.effective_mode(select) == "on"
+		and _cursor_shape(checkpoint.get("cursor") or {}) in ("start", "open")
+	)
 
 
 def _frozen_mode(checkpoint: dict) -> str:
@@ -453,8 +492,7 @@ def note_replayed(row: state.IndexState, company: str, build_version: int, keys)
 
 	`keys` is the whole closure batch that the replay rebuilt, partner vouchers included (the credit note a return folds
 	onto, the invoice a payment settles): a `miss` that is only the partner of a changed voucher becomes `late` too. That
-	is a deliberate relabel, not a defect: the gate bounds it, a `clean` evidence row needs `late` + `deferred` of at most
-	`LATE_SHARE_MAX` of the vouchers the build produced (`open_selector._late_ok`).
+	is a deliberate relabel, not a defect.
 	"""
 	if not shadow_running(row):
 		return None
@@ -569,6 +607,7 @@ def _start(lock, company: str, reason: str) -> int | None:
 	)
 	lock.assert_held()
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish the new build version before enqueueing its first slice
+	metrics.flush_alerts()  # a start from `bench execute` has no job to write the alerts of the start (the selector key)
 	if not jobs.enqueue_rebuild_slice(company, version):
 		_enqueue_refused(
 			company, version, "start"
@@ -588,8 +627,10 @@ def _selector_fields(company: str) -> dict:
 	"""The checkpoint keys of the selector for a new build: `select` (it freezes the mode, Design 1), or none.
 
 	An unknown or unreadable key is `off`, and the build says so: `mode_unknown` in the checkpoint (the Build Summary
-	counter) and one `open_selector_failed` alert. `on` runs as `shadow` in this release (no open-only pass yet). Mode
-	`off`, or a candidate table that a pre-migrate site does not have, writes no key: the build runs as before.
+	counter) and one `open_selector_failed` alert. An absent key is `on`: the build freezes `on` for every
+	company, unless the company has a HOLD (`_hold_mode`): then it freezes `shadow` and keeps the reason as
+	`select.held_by`. Mode `off`, or a candidate table that a pre-migrate site does not have, writes no key: the build
+	runs as before.
 
 	`next_ms` is the prior of the first unit (nothing has been timed yet), so that a unit started late in a slice is
 	skipped like any other. After a build whose select unit died on the company path, the first unit takes the walk
@@ -601,34 +642,57 @@ def _selector_fields(company: str) -> dict:
 		log.error("pcal2_open_selector mode_unknown")
 		metrics.queue_alert("open_selector_failed", company, "mode_unknown phase=start")
 		return {"mode_unknown": 1}
-	if mode == "on":
-		log.error("pcal2_open_selector on_is_shadow")
-		mode = "shadow"
 	if mode == "off" or not frappe.db.table_exists(DOCTYPE_CANDIDATE):
 		return {}
+	held = {}
+	if mode == "on":
+		mode, reason = _hold_mode(company)
+		if reason:
+			held["held_by"] = reason
 	return {
 		"select": {
 			"mode": mode,
+			"version": SELECTOR_VERSION,  # frozen: a bump of the constant during the build is a full pass
 			"done": False,
 			"cursor": {},
 			"dead_resumes": 0,
 			"next_ms": SELECT_FIRST_UNIT_MS,
 			"budget_ms": _select_budget_ms(company),
-		}
+			**held,
+		},
 	}
 
 
-_FULL_PASS_MODES = ("off", "shadow")  # the effective modes whose phase 2 builds every invoice
+def _hold_mode(company: str) -> tuple[str, str]:
+	"""(the mode a build that asked for `on` freezes, the reason of the hold or an empty word).
+
+	A sign of a miss (`open_selector.hold_reason`: the re-proof reconcile repaired a voucher, or the outlier canary
+	found a difference, and no clean `shadow` build has followed) holds the company: this build is the one check build,
+	`shadow`. Nothing else is a hold: a select error, a budget stop or a candidate loss runs the full pass for that
+	build alone. The read has a savepoint of its own and a failure never stops the start: the build runs `on` (the owner
+	chose open-only by default and the re-proof reconcile still follows it), with one ERROR line and one `open_selector_hold_read_failed` alert, both with
+	the class only, never an error text (it may hold a query).
+	"""
+	with isolation.isolated(_HOLD_SAVEPOINT) as step:
+		reason = open_selector.hold_reason(company)
+	if step.error is not None:
+		name = type(step.error).__name__
+		frappe.logger("payment_calendar").error("pcal2_open_selector hold_read_failed class=%s", name)
+		metrics.queue_alert(
+			"open_selector_hold_read_failed", company, f"hold_read_failed class={name} phase=start"
+		)
+		return "on", ""
+	return ("shadow", reason) if reason else ("on", "")
 
 
 def _select_budget_ms(company: str) -> int:
-	"""The time budget of the select units of a new build: `max(SELECT_BUDGET_MS, SLOW_SHARE x last full phase 2 ms)`.
+	"""The time budget of the select units of a new build: `max(SELECT_BUDGET_MS, SELECT_BUDGET_SHARE x last full phase 2 ms)`.
 
-	It agrees with the `slow` rule of the gate (`open_selector._is_slow`): a selector that takes up to `SLOW_SHARE` of
-	phase 2 is accepted there, so the fixed floor alone would end every build of a very large company in `Budget`, and
-	it could never get a `clean` row. The phase 2 time is that of the company's latest Build Summary row of this
+	A selector that takes up to `SELECT_BUDGET_SHARE` of the full phase 2 is a good trade, so the fixed floor alone would end every
+	build of a very large company in `Budget`: it would run the full pass each time. The phase 2 time is that of the company's latest Build Summary row of this
 	selector version, whatever its verdict, that has one (a `failed` build may have none) and whose phase 2 was a full
-	pass: `mode_effective` is `off` or `shadow`. A build in mode `on` builds only the outliers and the selector's
+	pass: `mode_effective` is `off` or `shadow`, or `on` with an `open_fallback` of `error` or `version` (its phase 2
+	was the full pass too). A build in mode `on` that ran the open pass builds only the outliers and the selector's
 	candidates, so its phase 2 is small and would shrink the budget to the floor. One read of the
 	`company_version` index at the start of the build: the value stays in the checkpoint (`select.budget_ms`) and in
 	the Build Summary counter `select_budget_ms`. No such row, or a read that fails (one `budget_read_failed` log line
@@ -651,19 +715,20 @@ def _scaled_budget_ms(company: str) -> int:
 	table = frappe.qb.DocType(DOCTYPE_BUILD_SUMMARY)
 	rows = (
 		frappe.qb.from_(table)
-		.select(table.counters)
+		.select(table.mode_effective, table.counters)
 		.where(table.company == company)
 		.where(table.selector_version == SELECTOR_VERSION)
-		.where(table.mode_effective.isin(_FULL_PASS_MODES))
 		.orderby(table.flipped_at, order=frappe.qb.desc)
 		.orderby(table.creation, order=frappe.qb.desc)
 		.limit(SELECT_BUDGET_LOOKBACK_ROWS)
 		.run()
 	)
-	for (counters,) in rows:
+	for mode, counters in rows:
+		if mode == "on" and _counter_text(counters, "open_fallback") not in _FULL_PASS_ON_FALLBACKS:
+			continue  # the open pass ran: its phase 2 is no measure of a full one
 		phase2_ms = _phase2_ms(counters)
 		if phase2_ms > 0:
-			return int(max(SELECT_BUDGET_MS, SLOW_SHARE * phase2_ms))
+			return int(max(SELECT_BUDGET_MS, SELECT_BUDGET_SHARE * phase2_ms))
 	return SELECT_BUDGET_MS
 
 
@@ -673,6 +738,14 @@ def _phase2_ms(counters) -> Decimal:
 		return Decimal(str(json.loads(counters or "{}").get("phase2_ms") or 0))
 	except (ValueError, AttributeError, ArithmeticError):
 		return Decimal(0)
+
+
+def _counter_text(counters, name: str) -> str:
+	"""The word `name` of the counters text of a Build Summary row; an empty word when the text is not usable."""
+	try:
+		return str(json.loads(counters or "{}").get(name) or "")
+	except (ValueError, AttributeError):
+		return ""
 
 
 def _first_checkpoint(current: state.IndexState) -> dict:
@@ -1096,7 +1169,7 @@ class _Slice:
 			)
 
 	def _skip_start(self, next_ms: float) -> bool:
-		"""A later unit of a slice does not start when its predicted time may not fit the job timeout (C2-PRF-1).
+		"""A later unit of a slice does not start when its predicted time may not fit the job timeout.
 
 		The first unit of a slice always runs: the rule can never skip every unit.
 		"""
@@ -1117,31 +1190,164 @@ class _Slice:
 
 	def _invoices(self, lock, row, checkpoint: dict) -> None:
 		cursor = checkpoint["cursor"]
-		if cursor and "side" not in cursor:
-			# A cursor this code does not know (the open-only shape of a later release): back to the full pass (C1-DEP-4).
-			cursor.clear()
-			checkpoint.update(carry=[], done=0, total=reads.invoice_count(self.company))
+		if _cursor_shape(cursor) == "unknown":
+			self._restart_full_pass(checkpoint)  # a shape this code does not know (a later release, C1-DEP-4)
 		if self._select_step(checkpoint):
+			return
+		if self._open_step(lock, row, checkpoint):
 			return
 		if not cursor:
 			cursor.update(side=SIDES[0], after="")
 		side = cursor["side"]
 		doctype = INVOICE_DOCTYPE[side]
-		if checkpoint["carry"]:
-			keys = checkpoint["carry"]
-		else:
-			names = reads.invoice_page(self.company, doctype, cursor["after"])
-			if not names:
-				later = SIDES[SIDES.index(side) + 1 :]
-				cursor.clear()
-				if later:
-					cursor.update(side=later[0], after="")
-				else:
-					checkpoint["phase"] = "others"
-				return
-			cursor["after"] = names[-1]
-			keys = [(doctype, name) for name in names]
+		keys = _next_keys(
+			checkpoint,
+			lambda: [(doctype, name) for name in reads.invoice_page(self.company, doctype, cursor["after"])],
+			lambda page: cursor.update(after=page[-1][1]),
+		)
+		if not keys:
+			later = SIDES[SIDES.index(side) + 1 :]
+			cursor.clear()
+			if later:
+				cursor.update(side=later[0], after="")
+			else:
+				checkpoint["phase"] = "others"
+			return
 		self._build_chunk(lock, row, checkpoint, keys)
+
+	def _restart_full_pass(self, checkpoint: dict) -> None:
+		"""Phase 2 starts again as the full pass: empty cursor, no carry, the progress and `built` counted from 0.
+
+		`built` is the vouchers of the pass that ran last, so a restart leaves it to the full pass; `open_units`,
+		`open_built` and `open_ms` keep what the open pass did before it."""
+		checkpoint["cursor"].clear()
+		checkpoint.update(carry=[], done=0, total=reads.invoice_count(self.company))
+		if "select" in checkpoint:
+			checkpoint["select"].pop("built", None)
+
+	# -- phase 2, mode `on`: the open pass (Design 13) ------------------------------------------------
+
+	def _open_step(self, lock, row, checkpoint: dict) -> bool:
+		"""Run one open-pass unit when the entry rule allows it; True when this unit was one.
+
+		False: the full pass runs. A cursor of the open shape that the rule no longer allows is reset first, so the
+		same unit builds the first page of the full pass. The fallback is sticky: `select.effective` is lowered for
+		good by `_unit_mode`, and a select error never goes away. A unit of the open pass that finds the candidates
+		lost, or cannot read them, ends the selector as any other select error does and runs the full pass at once.
+		"""
+		cursor, select = checkpoint["cursor"], checkpoint.get("select") or {}
+		if not self._open_pass_or_fallback(checkpoint):
+			if _cursor_shape(cursor) == "open":
+				self._restart_full_pass(checkpoint)
+			return False
+		if _cursor_shape(cursor) == "full":
+			return False  # a full pass is under way (never by this code's own flow): it ends as one
+		if select.get("open_dead_resumes", 0) >= OPEN_DEAD_RESUMES_MAX:
+			self._select_failed(select, "DeadResume")  # the open unit died twice: the rest is the full pass
+		elif self._open_unit(lock, row, checkpoint):
+			return True
+		select.setdefault("open_fallback", OPEN_FALLBACK_ERROR)
+		self._restart_full_pass(checkpoint)
+		return False
+
+	def _open_pass_or_fallback(self, checkpoint: dict) -> bool:
+		"""The ONE entry rule of the open pass, and the record of why it did not run.
+
+		True when the selector is done, ended with no error, froze the current `SELECTOR_VERSION`, and the mode is `on`.
+		Every class of select error (`DeadResume`, `Budget`, `NoProgress`, `NullRowsOver`, `CompanyReadTimeout`, any other
+		class, a `_persist_failure`) sets `select.error` before any open cursor exists, and a key that lowered the mode
+		during the select units ends the selector with no error, so each of them is a full pass by this one test. The
+		key is read at the head of the unit (`_unit_mode`), before the first candidate is read. A build that did not
+		freeze `on` has no open pass and reads nothing here.
+
+		It has side effects, on the first `False` of a build that froze `on`: `select.open_fallback` is set for the
+		Build Summary (`error`: a select error; `version`: the constant moved during the build, A4; `config`: the key
+		lowered the mode) and it never goes away; `version` and `config` write one ERROR line (the full pass is a loss of
+		speed that an operator asked for or did not expect), `error` has its own line in `_select_failed`.
+		"""
+		select = checkpoint.get("select")
+		if not select or select.get("mode") != "on" or not select.get("done"):
+			return False
+		mode = _unit_mode(checkpoint)
+		if select.get("error"):
+			reason = OPEN_FALLBACK_ERROR
+		elif select.get("version", SELECTOR_VERSION) != SELECTOR_VERSION:
+			reason = OPEN_FALLBACK_VERSION
+		elif mode != "on":
+			reason = OPEN_FALLBACK_CONFIG
+		else:
+			return True
+		if "open_fallback" not in select:
+			select["open_fallback"] = reason
+			if reason != OPEN_FALLBACK_ERROR:
+				frappe.logger("payment_calendar").error(
+					"pcal2_open_selector open_fallback reason=%s build_version=%s", reason, self.build_version
+				)
+		return False
+
+	def _open_unit(self, lock, row, checkpoint: dict) -> bool:
+		"""One unit of the open pass: the next candidates after the cursor, or the carry of the last chunk.
+
+		The page is `select.open_n` candidates: `OPEN_PAGE_START` at first, then the size that fits `OPEN_UNIT_TARGET_MS`
+		at the time one voucher of the last unit took (as the c2 and select units are sized, `_fit`): a unit holds the writer
+		lock, so a heavy company gets small units and the deltas run between them (a writer waits `LOCK_TIMEOUT_S`). The size
+		only decides how many keys one unit reads: the cursor and the carry are the same. The first unit sets the progress
+		to the candidates (`total`). The pass ends in `replay` when the table is
+		exhausted AND the carry is empty: a chunk that the closure left over is built first. The phase label stays
+		`invoices` (revert-safe; its time is part of `phase2_ms`). False when the unit could not read its candidates
+		(`_open_keys`): `select.error` is set and nothing was built or moved.
+		"""
+		select, began = checkpoint["select"], _clock()
+		with isolation.isolated(_OPEN_SAVEPOINT) as step:
+			keys, lost = self._open_keys(checkpoint)
+		if step.error or lost:
+			self._select_failed(select, step.error or "CandidateLoss")
+			return False
+		built = 0
+		if keys:
+			built = self._build_chunk(lock, row, checkpoint, keys, open_pass=True)
+		else:
+			checkpoint.update(phase="replay", cursor={})
+		spent = round((_clock() - began) * 1000)
+		if built:
+			select["open_n"] = _fit(
+				select.get("open_n", OPEN_PAGE_START),
+				spent / built,
+				OPEN_PAGE_MIN,
+				VOUCHERS_PER_TXN,
+				OPEN_UNIT_TARGET_MS,
+			)
+		_bump(select, open_units=1, open_built=built, open_ms=spent)
+		select["open_unit_max_ms"] = max(select.get("open_unit_max_ms", 0), spent)
+		return True
+
+	def _open_keys(self, checkpoint: dict) -> tuple[list, bool]:
+		"""(the keys of the next open chunk, True when candidates were lost).
+
+		The first unit counts the candidate table and compares it with what the select units stored
+		(`select.candidates`); the unit that finds the table exhausted counts it again and compares it with that first
+		count. A row that vanished (a purge, a restore, a stray delete) would otherwise be a voucher that is missing
+		from the calendar with no sign of it. The cursor and the progress are set only when the count is right."""
+		select, cursor = checkpoint["select"], checkpoint["cursor"]
+		if not cursor:
+			total = open_selector.count(self.company, self.build_version)
+			if total != select.get("candidates", 0):
+				return [], True
+			cursor["open"] = {"type": "", "no": ""}
+			checkpoint.update(done=0, total=total)
+		after = cursor["open"]
+		keys = _next_keys(
+			checkpoint,
+			lambda: open_selector.candidate_page(
+				self.company,
+				self.build_version,
+				(after["type"], after["no"]),
+				min(select.get("open_n", OPEN_PAGE_START), VOUCHERS_PER_TXN),
+			),
+			lambda page: after.update(type=page[-1][0], no=page[-1][1]),
+		)
+		lost = not keys and open_selector.count(self.company, self.build_version) != checkpoint["total"]
+		return keys, lost
 
 	# -- phase 2 head: the open selector (Design 6) ---------------------------------------------------
 
@@ -1220,32 +1426,38 @@ class _Slice:
 		cursor = checkpoint["cursor"]
 		if not cursor:
 			cursor.update(no="", type="")
-		if checkpoint["carry"]:
-			keys = checkpoint["carry"]
-		else:
-			keys = reads.other_vouchers(self.company, cursor["no"], cursor["type"])
-			if not keys:
-				checkpoint.update(phase="replay", cursor={})
-				return
-			cursor["type"], cursor["no"] = keys[-1]
+		keys = _next_keys(
+			checkpoint,
+			lambda: reads.other_vouchers(self.company, cursor["no"], cursor["type"]),
+			lambda page: cursor.update(type=page[-1][0], no=page[-1][1]),
+		)
+		if not keys:
+			checkpoint.update(phase="replay", cursor={})
+			return
 		self._build_chunk(lock, row, checkpoint, keys)
 
-	def _shadow(self, row, checkpoint: dict, result: BuildResult) -> None:
-		"""The shadow compare of one chunk, before its write (Design 8): what the selector missed, and the outlier rows.
+	def _compare_chunk(self, row, checkpoint: dict, result: BuildResult, mode: str | None) -> None:
+		"""The compare of one chunk, before its write (Design 8, 13): what the selector missed, and the outlier rows.
 
-		It runs only while the selector is done and sound and the mode, read again for this chunk, is `shadow`
-		(`select.effective` is lowered only by `_unit_mode`, so a key set to `off` stops the compare here). It has a
-		savepoint of its own: an error that is not a timeout or a lost lock ends the compare for the build.
+		It runs only while the selector is done and sound. `mode` is `on` for a chunk of the open pass (an `on` chunk
+		whatever the key says now: the next unit sees the key and starts the full pass); None reads the mode of the unit
+		(`_unit_mode`; `select.effective` is lowered only there, so a key set to `off` stops the compare here). In mode
+		`shadow` it is the miss compare AND the outlier compare. In mode `on` it is the outlier compare alone, the canary:
+		the selector decided what this build reads, so there is no miss to find and no `miss` row is written. It
+		has a savepoint of its own: an error that is not a timeout or a lost lock ends the compare for the build, not the
+		build.
 		"""
 		select = checkpoint.get("select")
 		if not select or not select.get("done") or select.get("error") or select.get("compare_error"):
 			return
-		if _unit_mode(checkpoint) != "shadow":
+		mode = mode or _unit_mode(checkpoint)
+		if mode not in ("shadow", "on"):
 			return
 		unit_phase, self.phase = self.phase, "compare"  # the label of an error and of its log
 		found: dict = {}
 		with isolation.isolated(_COMPARE_SAVEPOINT) as step:
-			_shadow_missing(self.company, self.build_version, found, result, select.get("miss_rows", 0))
+			if mode == "shadow":
+				_shadow_missing(self.company, self.build_version, found, result, select.get("miss_rows", 0))
 			_shadow_outliers(self.company, self.build_version, _compare_since(row), found, result)
 		if step.error:
 			select["compare_error"] = type(step.error).__name__
@@ -1263,15 +1475,22 @@ class _Slice:
 				select[name] = select.get(name, 0) + value
 		self.phase = unit_phase
 
-	def _build_chunk(self, lock, row, checkpoint: dict, keys) -> None:
+	def _build_chunk(self, lock, row, checkpoint: dict, keys, *, open_pass: bool = False) -> int:
+		"""Build one chunk and write it. Return the vouchers built (the closure batch).
+
+		`select.built` counts the vouchers of phase 2 in every mode that has a selector, whatever the compare did.
+		"""
 		keys = [tuple(key) for key in keys]
 		closure = voucher_build.closure(self.company, self.build_version, keys)
 		result = voucher_build.build(self.company, self.build_version, closure.batch, _window(row))
-		self._shadow(row, checkpoint, result)
+		self._compare_chunk(row, checkpoint, result, "on" if open_pass else None)
 		stats = writer.apply(lock, self.company, self.build_version, result)  # BN-29: the first write
 		checkpoint["carry"] = [list(key) for key in closure.overflow]
 		checkpoint["rows"] += stats.rows_delta
 		checkpoint["done"] += len(closure.batch)
+		if "select" in checkpoint:
+			_bump(checkpoint["select"], built=len(result.voucher_keys))
+		return len(closure.batch)
 
 
 # -- site slot reads --------------------------------------------------------------------------
@@ -1364,6 +1583,30 @@ def _progress(cursor: dict) -> tuple:
 	return cursor.get("path"), cursor.get("no"), json.dumps(cursor.get("nulls"), sort_keys=True)
 
 
+def _cursor_shape(cursor: dict) -> str:
+	"""The shape of the phase 2 cursor: `start` (empty), `full` (`side`, `after`), `open` (`open`: `type`, `no`) or `unknown`.
+
+	`unknown` is a shape of a later release: the full pass starts again (Design 7)."""
+	if not cursor:
+		return "start"
+	if "open" in cursor:
+		return "open"
+	return "full" if "side" in cursor else "unknown"
+
+
+def _next_keys(checkpoint: dict, read, advance) -> list:
+	"""The keys of the next chunk of a keyset phase: the carry of the last chunk, else the next page after the cursor.
+
+	Empty when the table is exhausted AND nothing is carried. `read()` returns the next page; `advance(page)` moves the
+	cursor past a fresh page and is never called for the carry (BN-18)."""
+	if checkpoint["carry"]:
+		return checkpoint["carry"]
+	page = read()
+	if page:
+		advance(page)
+	return page
+
+
 def _bump(found: dict, **counts) -> None:
 	for name, value in counts.items():
 		found[name] = found.get(name, 0) + value
@@ -1386,7 +1629,6 @@ def _shadow_missing(
 	)
 	_bump(
 		found,
-		built=len(result.voucher_keys),
 		produced=len(produced),
 		missing=len(missing),
 		miss_overflow=overflow,
@@ -1429,6 +1671,7 @@ def _shadow_outliers(
 		names = sorted({name for _, name in ordered[start : start + VOUCHERS_PER_TXN]})
 		for row in (
 			frappe.qb.from_(table)
+			.force_index("company_build_invoice")  # the key of this read; the optimizer may pick another
 			.select(table.side, table.invoice, table.term_idx, table.due_date, table.posting_date)
 			.where(table.company == company)
 			.where(table.build_version == build_version)
@@ -1481,7 +1724,7 @@ def _over_budget(select: dict) -> bool:
 
 	The walk reads the against index of the whole site, so the work does not follow the company: more examined index
 	entries than `SELECT_BUDGET_FACTOR` per company row plus `SELECT_BUDGET_MIN`, or more than `select.budget_ms` in the units, ends the selector (`Budget`): the build goes on with the full pass.
-	`budget_ms` is `SELECT_BUDGET_MS` or, when more, `SLOW_SHARE` of the company's last phase 2 (`_select_budget_ms`,
+	`budget_ms` is `SELECT_BUDGET_MS` or, when more, `SELECT_BUDGET_SHARE` of the company's last phase 2 (`_select_budget_ms`,
 	read once at the start of the build; a checkpoint without it uses `SELECT_BUDGET_MS`). The rows are the company's real count
 	(`select.company_entries`, one index count in the first walk unit, up to `ENTRIES_COUNT_MAX`), so a company of
 	millions of rows gets a budget in proportion. A small company on a very large site stops early, on purpose: the walk

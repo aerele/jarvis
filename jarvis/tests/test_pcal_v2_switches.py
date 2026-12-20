@@ -151,8 +151,8 @@ class TestPcalV2Switches(TestCase):
 				self.conf = {key: value}
 				self.assertEqual(switches.open_selector_mode(), value)  # raw: no cap, no gate (C3-SWP-2)
 		self.conf = {}
-		self.assertEqual(constants.OPEN_SELECTOR_DEFAULT, "shadow")
-		self.assertEqual(switches.open_selector_mode(), "shadow")
+		self.assertEqual(constants.OPEN_SELECTOR_DEFAULT, "on")  # open-only by default
+		self.assertEqual(switches.open_selector_mode(), "on")
 		for value in ("x", "", "ON", 1, 0, True, None, ["on"]):
 			with self.subTest(value=value):
 				self.conf = {key: value}
@@ -175,7 +175,7 @@ class TestPcalV2Switches(TestCase):
 		self.conf = {key: "on"}
 		self.assertEqual(switches.open_selector_mode(), "on")
 		self.conf = {}
-		self.assertEqual(switches.open_selector_mode(), "shadow")
+		self.assertEqual(switches.open_selector_mode(), "on")
 		frappe.get_site_config.reset_mock()
 		switches.open_selector_mode()
 		switches.open_selector_mode()

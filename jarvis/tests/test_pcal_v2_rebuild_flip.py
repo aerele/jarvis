@@ -18,16 +18,18 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import frappe
-from frappe.utils import add_days, now_datetime
+from frappe.utils import add_days, get_datetime, now_datetime
 
 from jarvis.payment_calendar.open_index import (
 	bench_slots,
 	build_summary,
 	change_sources,
 	delta,
+	open_selector,
 	purge,
 	rebuild,
 	rebuild_flip,
+	reconcile,
 	state,
 	voucher_build,
 	writer,
@@ -51,6 +53,7 @@ from jarvis.tests.test_pcal_v2_rebuild import (
 	PREFIX,
 	SI,
 	STATE_TABLE,
+	OpenOnlyBase,
 	RebuildBase,
 	_count,
 	_expected_outliers,
@@ -60,6 +63,8 @@ from jarvis.tests.test_pcal_v2_rebuild import (
 	_signature,
 	_sql_set,
 	_state_row,
+	_summary,
+	_wipe,
 )
 
 DAY_TABLE = f"tab{DOCTYPE_OPEN_DAY}"
@@ -667,6 +672,247 @@ class DeferredReconcileDueCase(FlipBase):
 		row = self.flip_marked_fresh(0, maintenance=True)
 		self.assertIsNotNone(row.last_reconcile_at)  # untouched: the stamp the test set before the flip
 		self.assertEqual(state.reconcile_due(row, now_datetime()), "none")
+
+
+class OnFlipReconcileCase(FlipBase, OpenOnlyBase):
+	"""After the flip of an `on` build whose open pass ran, one full reconcile re-proves it, and no older run serves."""
+
+	prefix_tag = "onrec"
+
+	@classmethod
+	def build_data(cls) -> None:
+		cls.fx.invoice(terms=2)
+		cls.fx.payment_entry(cls.fx.invoice(terms=0), amount=100)
+
+	def flip_build(self, *, maintenance: bool = False) -> state.IndexState:
+		"""Run the started build to the replay, clear the queue record, flip."""
+		self.run_full()
+		self.enqueue.reset_mock()
+		with patch.object(switches, "maintenance_on", return_value=maintenance):
+			return self.flip()
+
+	def stopped_full_reconcile(self) -> dict:
+		"""A full reconcile of the current build that stopped part way: its cursor, as the state holds it."""
+		with (
+			patch.object(reconcile, "CHUNK_START", 1),
+			patch.object(reconcile, "CHUNK_MAX", 1),
+			patch.object(reconcile, "DELTA_SLICE_S", -1),
+			patch.object(reconcile.jobs, "enqueue_reconcile"),
+		):
+			outcome = reconcile.run_reconcile(self.company, full=True)
+		self.assertEqual(outcome.status, "continue")
+		cursor = _state_row(self.company).reconcile_mark["cursor"]
+		self.assertTrue(cursor["full"])
+		return cursor
+
+	def second_build_with_stopped_reconcile(self) -> tuple[dict, state.IndexState]:
+		"""A first build flipped, a full reconcile of it stopped, a second build flipped: (the old cursor, the state)."""
+		self.started_on()
+		self.run_full()
+		self.flip()
+		cursor = self.stopped_full_reconcile()
+		self.started(reason="periodic")
+		return cursor, self.flip_build()
+
+	def test_on_flip_queues_one_full_reconcile(self):
+		self.started_on()
+		self.flip_build()
+		calls = self.enqueued("job_reconcile")
+		self.assertEqual(len(calls), 1)
+		self.assertIs(calls[0].kwargs["full"], True)
+		self.assertEqual(len(self.enqueued("janitor_job")), 1)
+
+	def test_on_flip_with_deferred_parties_queues_the_partial_alone(self):
+		"""The daily full reconcile is the re-proof then: a deferred party's repair would be no miss of the selector."""
+		self.started_on()
+		self.run_full()
+		real = delta.run_delta
+
+		def run(*args, **kwargs):
+			return dataclasses.replace(real(*args, **kwargs), deferred=2)
+
+		self.enqueue.reset_mock()
+		with patch.object(delta, "run_delta", side_effect=run):
+			self.flip()
+		self.assertEqual([call.kwargs["full"] for call in self.enqueued("job_reconcile")], [False])
+
+	def test_shadow_and_off_flips_queue_no_full_reconcile(self):
+		for key in ("shadow", "off"):
+			with self.subTest(key=key):
+				_wipe(self.company)
+				self.key = key
+				self.started()
+				self.flip_build()
+				self.assertEqual(self.enqueued("job_reconcile"), [])
+
+	def test_on_build_that_ended_as_a_shadow_build_queues_none(self):
+		"""The key lowered the mode during the build: the full pass ran, the open pass did not."""
+		self.started_on()
+		self.key = "shadow"
+		self.flip_build()
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+
+	def test_on_build_that_fell_back_after_an_error_queues_none(self):
+		self.started_on()
+		with patch.object(open_selector, "select_unit", side_effect=ValueError("x")):
+			self.flip_build()
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+
+	def test_on_build_that_fell_back_during_the_open_pass_queues_none(self):
+		"""The open pass ran for a while and then lost its candidates: the full pass built the calendar."""
+		version = self.started_on()
+		with patch.object(rebuild, "VOUCHERS_PER_TXN", 2):
+			self.run_open_units(1)
+			self.drop_candidate(version, last=True)
+			self.flip_build()
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+
+	def test_summary_keeps_the_ledger_watermark_the_build_started_at(self):
+		"""The re-proof reads `ple_start` of the flipped build: the flip must write it before it clears `rebuild_start`."""
+		version = self.started_on()
+		start = _state_row(self.company).rebuild_start["ple"]
+		self.flip_build()
+		self.assertEqual(
+			get_datetime(_summary(self.company, version)["counters"]["ple_start"]), get_datetime(start)
+		)
+
+	def test_version_bump_during_open_pass_queues_no_reconcile(self):
+		"""The constant moved while the open pass ran: the full pass built the calendar, so nothing is re-proved."""
+		self.started_on()
+		with patch.object(rebuild, "VOUCHERS_PER_TXN", 2):
+			self.run_open_units(1)
+			self.bump_version()
+			self.flip_build()
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+
+	def test_key_lowered_during_open_pass_queues_no_reconcile(self):
+		version = self.started_on()
+		with patch.object(rebuild, "VOUCHERS_PER_TXN", 2):
+			self.run_open_units(1)
+			self.key = "shadow"
+			self.flip_build()
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+		self.assertEqual(_summary(self.company, version)["counters"]["open_fallback"], "config")
+
+	def test_key_off_during_the_replay_does_not_stop_the_build(self):
+		"""The key is read by the units of phase 2 only: a build that is in its replay flips as `on` and is re-proved."""
+		version = self.started_on()
+		self.run_full()
+		self.key = "off"
+		self.enqueue.reset_mock()
+		row = self.flip()
+		self.assertEqual(row.build_version, version)
+		self.assertEqual(_summary(self.company, version)["mode_effective"], "on")
+		self.assertEqual([call.kwargs["full"] for call in self.enqueued("job_reconcile")], [True])
+
+	def test_on_flip_in_maintenance_marks_the_full_reconcile_due(self):
+		"""A reconcile job does nothing in maintenance: the full run is marked due, for the tick to queue after it.
+
+		Only the full mark moves: a NULL `last_reconcile_at` would blank the overview ("preparing")."""
+		self.started_on()
+		self.run_full()
+		stamp = now_datetime().replace(microsecond=0)
+		_sql_set(self.company, last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		self.enqueue.reset_mock()
+		with patch.object(switches, "maintenance_on", return_value=True):
+			row = self.flip()
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+		self.assertIsNone(row.last_full_reconcile_at)
+		self.assertIsNotNone(row.last_reconcile_at)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "full")
+
+	def test_on_flip_in_maintenance_with_deferred_parties_leaves_the_partial_due_only(self):
+		self.started_on()
+		self.run_full()
+		stamp = now_datetime().replace(microsecond=0)
+		_sql_set(self.company, last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		real = delta.run_delta
+
+		def run(*args, **kwargs):
+			return dataclasses.replace(real(*args, **kwargs), deferred=2)
+
+		with (
+			patch.object(delta, "run_delta", side_effect=run),
+			patch.object(switches, "maintenance_on", return_value=True),
+		):
+			row = self.flip()
+		self.assertIsNone(row.last_reconcile_at)
+		self.assertIsNotNone(row.last_full_reconcile_at)
+
+	def test_shadow_flip_in_maintenance_marks_nothing_due(self):
+		self.key = "shadow"
+		self.started()
+		self.run_full()
+		stamp = now_datetime().replace(microsecond=0)
+		_sql_set(self.company, last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		with patch.object(switches, "maintenance_on", return_value=True):
+			row = self.flip()
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "none")
+
+	def test_on_flip_drops_the_full_cursor_of_an_older_run(self):
+		"""A full run that started before the flip read the old build: it must not serve as the re-proof."""
+		_, row = self.second_build_with_stopped_reconcile()
+		self.assertNotIn("cursor", row.reconcile_mark)
+		self.assertEqual(len(self.enqueued("job_reconcile")), 1)
+
+	def test_the_full_run_after_the_flip_starts_after_it(self):
+		"""The cursor that spanned the flip is gone: the queued full run starts fresh, so it is the re-proof."""
+		cursor, row = self.second_build_with_stopped_reconcile()
+		flipped = row.last_rebuild_at
+		with patch.object(reconcile.jobs, "enqueue_reconcile"):
+			outcome = reconcile.run_reconcile(self.company, full=True)
+		self.assertEqual(outcome.status, "done")
+		started = get_datetime(_state_row(self.company).reconcile_mark["ple"])
+		self.assertGreater(started, get_datetime(cursor["started"]))
+		self.assertGreaterEqual(started, flipped)
+
+	def test_shadow_flip_keeps_the_full_cursor(self):
+		"""Only a build that the open pass built drops it: another flip leaves a run that is under way alone."""
+		self.key = "shadow"
+		self.started()
+		self.run_full()
+		self.flip()
+		cursor = self.stopped_full_reconcile()
+		self.started(reason="periodic")
+		row = self.flip_build()
+		self.assertEqual(row.reconcile_mark["cursor"]["started"], cursor["started"])
+
+	def test_on_flip_keeps_a_partial_cursor(self):
+		"""Only the full cursor spans the flip wrongly: a partial run that is under way is left alone."""
+		self.started_on()
+		self.run_full()
+		self.flip()
+		with (
+			patch.object(reconcile, "CHUNK_START", 1),
+			patch.object(reconcile, "CHUNK_MAX", 1),
+			patch.object(reconcile, "DELTA_SLICE_S", -1),
+			patch.object(reconcile.jobs, "enqueue_reconcile"),
+		):
+			outcome = reconcile.run_reconcile(self.company, full=False)
+		self.assertEqual(outcome.status, "continue")
+		cursor = _state_row(self.company).reconcile_mark["cursor"]
+		self.assertFalse(cursor["full"])
+		self.started(reason="periodic")
+		row = self.flip_build()
+		self.assertEqual(row.reconcile_mark["cursor"]["started"], cursor["started"])
+
+	def test_on_flip_keeps_the_other_marks_of_the_last_run(self):
+		"""Only the cursor goes: the marks of the last finished run (`ple`, `patch_log`, `tz`) stay."""
+		self.started_on()
+		self.run_full()
+		self.flip()
+		with patch.object(reconcile.jobs, "enqueue_reconcile"):
+			reconcile.run_reconcile(self.company, full=True)
+		before = _state_row(self.company).reconcile_mark
+		self.assertIn("ple", before)
+		self.stopped_full_reconcile()
+		self.started(reason="periodic")
+		row = self.flip_build()
+		self.assertNotIn("cursor", row.reconcile_mark)
+		self.assertEqual(
+			{key: row.reconcile_mark.get(key) for key in ("unreconcile", "patch_log", "tz")},
+			{key: before.get(key) for key in ("unreconcile", "patch_log", "tz")},
+		)
 
 
 class ReplayHeartbeatCase(FlipBase):
