@@ -1,4 +1,4 @@
-"""Fix B Task 7: the superset suite of the open selector and the build compare helper.
+"""The superset suite of the open selector and the build compare helper.
 
 Every voucher that the full rebuild gives an Open Item row must be a candidate of the open selector, on both selector
 paths (company path, and the walk path through `SELECT_COMPANY_READ_MAX = 0`). The fixtures are the C5 scenarios of the
@@ -43,8 +43,8 @@ from jarvis.tests.test_pcal_v2_index_oracle import (
 D = Decimal
 PREFIX_TAG = "par"
 
-# The parity scenarios (plan Task 7). `je_null_type_cancels` and `si_null_against_cancels` cancel a sum on purpose:
-# rev 2's rule (a NULL row counts on its writer's own group) summed both to 0 and missed the writer.
+# The parity scenarios: `je_null_type_cancels` and `si_null_against_cancels` cancel a sum on purpose:
+# the earlier rule (a NULL row counts on its writer's own group) summed both to 0 and missed the writer.
 PARITY_NAMES = (
 	"err_two_writers_net_zero",
 	"payroll_orphan_je",
@@ -122,18 +122,6 @@ class ParityScenarios(Scenarios):
 
 	# -- raw ledger rows --------------------------------------------------------------------------
 
-	def null_party(self) -> str:
-		"""A customer of its own for the NULL-key fixtures.
-
-		The party reconcile of a cancelled voucher (the replay of every fixture company) sorts the voucher keys it
-		finds, and a ledger row with a NULL against type gives a key `(None, no)`: `sorted` raises `TypeError`. That
-		is a defect of the reconcile that this suite does not fix; it keeps these rows out of the parties the
-		cancelled fixtures reconcile.
-		"""
-		if not hasattr(self, "_null_party"):
-			self._null_party = self.fx._make_party("Customer", "NullKeys")
-		return self._null_party
-
 	def _receivable(self, suffix: str, amount, against=None, *, party=None, **extra) -> dict:
 		"""One Receivable ledger line of a customer; `against` = (type, no), default: the voucher itself."""
 		line = {
@@ -148,23 +136,6 @@ class ParityScenarios(Scenarios):
 		if against is not None:
 			line["against_voucher_type"], line["against_voucher_no"] = against
 		return line
-
-	def backdate(self, *vouchers) -> None:
-		"""Move the ledger rows of the vouchers 2 days into the past, out of the replay window of the build.
-
-		A row with a NULL against type but a non-empty no gives the key `(None, no)`. The replay of a build (the
-		delta `closure`, `voucher_build._clean`) sorts its keys, and `sorted` raises `TypeError` on it. That is a
-		defect of the delta that this suite does not fix: the rows must not reach it. The replay reads the rows
-		changed since the start of the build less `OVERLAP` (4 hours), so a row 2 days old is out.
-		"""
-		old = add_to_date(now_datetime(), days=-2)
-		for voucher in vouchers:
-			frappe.db.set_value(
-				"Payment Ledger Entry",
-				{"company": self.fx.company, "voucher_type": voucher.doctype, "voucher_no": voucher.name},
-				{"creation": old, "modified": old},
-				update_modified=False,
-			)
 
 	def _voucher(self, voucher_type: str, voucher_no: str, *lines: dict):
 		self.fx.voucher_lines(voucher_type, voucher_no, list(lines))
@@ -246,42 +217,44 @@ class ParityScenarios(Scenarios):
 		writer = self._voucher(
 			JE,
 			self._name("NULLJE"),
-			self._receivable("Null1", "70", (None, None), party=self.null_party()),
+			self._receivable("Null1", "70", (None, None)),
 		)
 		self.required["null_against_row"] = {(writer.doctype, writer.name)}
 		return [writer]
 
 	def _null_type_row(self):
 		"""A row with a NULL against type and the no of journal X, which has a row of its own."""
-		owner = self._voucher(
-			JE, self._name("NTX"), self._receivable("NullTypeX", "50", party=self.null_party())
-		)
+		owner = self._voucher(JE, self._name("NTX"), self._receivable("NullTypeX", "50"))
 		writer = self._voucher(
 			JE,
 			self._name("NTW"),
-			self._receivable("NullTypeW", "-30", (None, owner.name), party=self.null_party()),
+			self._receivable("NullTypeW", "-30", (None, owner.name)),
 		)
-		self.backdate(owner, writer)
 		self.required["null_type_row"] = {(owner.doctype, owner.name), (writer.doctype, writer.name)}
 		return [owner, writer]
 
+	def _empty_type_row(self):
+		"""A row with an EMPTY (not NULL) against type and a no that no voucher has (F4, not a parity fixture)."""
+		writer = self._voucher(
+			JE, self._name("EMPTYTYPE"), self._receivable("EmptyType", "20", ("", "NOWHERE"))
+		)
+		self.required["empty_type_row"] = {(writer.doctype, writer.name)}
+		return [writer]
+
 	def _je_null_type_cancels(self):
 		"""W1 writes -100 with a NULL against type and no W2; W2 has +100 of its own: the sum is 0 by the old rule."""
-		w2 = self._voucher(
-			JE, self._name("CNW2"), self._receivable("CancelW2", "100", party=self.null_party())
-		)
+		w2 = self._voucher(JE, self._name("CNW2"), self._receivable("CancelW2", "100"))
 		w1 = self._voucher(
 			JE,
 			self._name("CNW1"),
-			self._receivable("CancelW1", "-100", (None, w2.name), party=self.null_party()),
+			self._receivable("CancelW1", "-100", (None, w2.name)),
 		)
-		self.backdate(w2, w1)
 		self.required["je_null_type_cancels"] = {(w2.doctype, w2.name), (w1.doctype, w1.name)}
 		return [w2, w1]
 
 	def _si_null_against_cancels(self):
 		"""An invoice with +100 of its own and a -100 row with a NULL against type and no."""
-		invoice = self.fx.invoice(amount=D("100"), terms=0, customer=self.null_party())
+		invoice = self.fx.invoice(amount=D("100"), terms=0, customer=self.fx.customer)
 		self.fx.insert(
 			"Payment Ledger Entry",
 			"NullSiRow",
@@ -451,6 +424,29 @@ class ParityChecks:
 			"the shadow build wrote no Build Summary row",
 		)
 
+	def test_open_only_equals_full_every_scenario(self):
+		"""A mode-`off` build and a mode-`on` build of one company write the same rows, per selector path.
+
+		The company holds every scenario, so `diff` empty is the check of each of them.
+		"""
+		for path in ("company", "walk"):
+			with self.subTest(path=path):
+				build = self.on_build(path)
+				summary = frappe.db.get_value(
+					DOCTYPE_BUILD_SUMMARY,
+					{"company": self.company, "build_version": build},
+					["verdict", "mode_effective", "counters"],
+					as_dict=True,
+				)
+				self.assertIsNotNone(summary, "the flip wrote no Build Summary row")
+				counters = json.loads(summary.counters)
+				self.assertEqual((summary.verdict, summary.mode_effective), ("clean", "on"))
+				self.assertEqual((counters["path"], counters["open_fallback"]), (path, ""))
+				self.assertGreaterEqual(counters["open_units"], 1)  # the open pass ran, not the full pass
+				self.assertEqual(
+					build_compare.diff(self.snap_off, build_compare.snapshot(self.company, build)), {}
+				)
+
 	def test_diff_reports_a_missing_row(self):
 		"""`diff` names a dropped row, an added row and a changed hash; equal snapshots give an empty diff."""
 		snap = self.snap_off
@@ -562,6 +558,10 @@ class ParityCase(OracleBase, ParityChecks, TestCase):
 		super().close_company()
 
 	@classmethod
+	def on_build(cls, path: str) -> int:
+		return _on_build_of(cls.company, path)
+
+	@classmethod
 	def selected(cls, walk: bool) -> set:
 		"""The selector's candidates of the company on one path (read once per class)."""
 		if walk not in cls._selected:
@@ -582,6 +582,22 @@ class ParityCase(OracleBase, ParityChecks, TestCase):
 			build = run_build(cls.company, "first_fill")
 		_fresh()
 		return build
+
+
+def _on_build_of(company: str, path: str) -> int:
+	"""A first fill of `company` in mode `on` on `path` (the walk through a company cap of 0). The selector rows
+	are wiped first, so the company has no hold (the hold, tested in `test_pcal_v2_rebuild`). The index rows are wiped
+	too; read the build before the next call."""
+	_wipe(company)
+	_wipe_selector_rows(company)
+	cap = -1 if path == "walk" else selector.SELECT_COMPANY_READ_MAX  # -1: even a company of no row walks
+	with (
+		selector_mode("on"),
+		patch.object(selector, "SELECT_COMPANY_READ_MAX", cap),
+	):
+		build = run_build(company, "first_fill")
+	_fresh()
+	return build
 
 
 class EmptyCompanyCase(OracleBase, TestCase):
@@ -633,13 +649,133 @@ class EmptyCompanyCase(OracleBase, TestCase):
 		self.assertEqual(select_all(self.company, walk=False), set())
 		self.assertEqual(select_all(self.company, walk=True), set())
 
+	def test_on_build_of_an_empty_company_ends_the_open_pass_at_once(self):
+		for path in ("company", "walk"):
+			with self.subTest(path=path):
+				build = _on_build_of(self.company, path)
+				summary = frappe.db.get_value(
+					DOCTYPE_BUILD_SUMMARY,
+					{"company": self.company, "build_version": build},
+					["verdict", "mode_effective", "counters"],
+					as_dict=True,
+				)
+				counters = json.loads(summary.counters)
+				self.assertEqual((summary.verdict, summary.mode_effective), ("clean", "on"))
+				self.assertEqual(
+					(counters["candidates"], counters["open_built"], counters["open_fallback"]), (0, 0, "")
+				)
+				self.assertEqual(
+					build_compare.item_vouchers(build_compare.snapshot(self.company, build)), set()
+				)
+
+
+class _OffOnChecks:
+	"""For a company of its own: one build in mode `off`, then one in mode `on` on each path, rows compared (m7)."""
+
+	@classmethod
+	def build_off_company(cls, tag: str, make_vouchers) -> None:
+		"""Open the company, make its vouchers, and take the mode-`off` build as `snap_off`."""
+		cls.open_company(tag)
+		make_vouchers(cls.fx)
+		frappe.db.commit()
+		with selector_mode("off"):
+			cls.build_off = run_build(cls.company, "first_fill")
+		_fresh()
+		cls.snap_off = build_compare.snapshot(cls.company, cls.build_off)
+
+	@classmethod
+	def close_company(cls) -> None:
+		frappe.db.rollback()
+		_wipe_selector_rows(cls.company)
+		super().close_company()
+
+	def on_counters(self, path: str):
+		build = _on_build_of(self.company, path)
+		summary = frappe.db.get_value(
+			DOCTYPE_BUILD_SUMMARY,
+			{"company": self.company, "build_version": build},
+			["verdict", "mode_effective", "counters"],
+			as_dict=True,
+		)
+		self.assertEqual((summary.verdict, summary.mode_effective), ("clean", "on"))
+		counters = json.loads(summary.counters)
+		self.assertEqual((counters["path"], counters["open_fallback"]), (path, ""))
+		return build, counters
+
+
+def _closed_invoice(fx, side: str, *, far_due_date: bool):
+	"""A fully paid invoice. With `far_due_date` its due date is 700 days after posting: an outlier term (K-48)."""
+	invoice = fx.invoice(side=side, terms=0)
+	fx.payment_entry(invoice, amount=invoice.grand_total, side=side)
+	if far_due_date:
+		due = add_days(invoice.posting_date, 700)
+		frappe.db.set_value(invoice.doctype, invoice.name, "due_date", due)
+		frappe.db.set_value("Payment Schedule", {"parent": invoice.name}, "due_date", due)
+		frappe.db.set_value(
+			"Payment Ledger Entry", {"voucher_no": invoice.name, "company": fx.company}, "due_date", due
+		)
+	return invoice
+
+
+class AllClosedWithOutliersCase(_OffOnChecks, OracleBase, TestCase):
+	"""m7: every invoice is closed and has an outlier term: the open pass has no candidate, the outlier rows are the
+	phase 1b rows alone, and they equal those of the full pass."""
+
+	@classmethod
+	def setUpClass(cls) -> None:
+		super().setUpClass()
+		cls.build_off_company("closed", cls.make_vouchers)
+
+	@staticmethod
+	def make_vouchers(fx) -> None:
+		for side in ("Receivable", "Payable"):
+			for _ in range(4):  # the usual lag of 10 days sets the window: a lag of 700 is an outlier
+				_closed_invoice(fx, side, far_due_date=False)
+			for _ in range(2):
+				_closed_invoice(fx, side, far_due_date=True)
+
+	def test_outlier_rows_of_off_and_on_are_equal_on_both_paths(self):
+		self.assertTrue(self.snap_off["outlier"], "the control: the closed invoices have outlier rows")
+		for path in ("company", "walk"):
+			with self.subTest(path=path):
+				build, counters = self.on_counters(path)
+				self.assertEqual(counters["open_built"], 0)  # nothing is open: phase 2 built no voucher
+				self.assertEqual(
+					build_compare.diff(self.snap_off, build_compare.snapshot(self.company, build)), {}
+				)
+
+
+class AllCandidatesCase(_OffOnChecks, OracleBase, TestCase):
+	"""m7: every voucher is open, so every voucher is a candidate: the open pass builds as many vouchers as the full
+	pass and writes the same rows."""
+
+	@classmethod
+	def setUpClass(cls) -> None:
+		super().setUpClass()
+		cls.build_off_company("allopen", cls.make_vouchers)
+
+	@staticmethod
+	def make_vouchers(fx) -> None:
+		for side in ("Receivable", "Payable"):
+			for _ in range(3):
+				fx.invoice(side=side)
+
+	def test_every_voucher_is_a_candidate_and_the_rows_equal(self):
+		vouchers = build_compare.item_vouchers(self.snap_off)
+		self.assertEqual(len(vouchers), 6)
+		for path in ("company", "walk"):
+			with self.subTest(path=path):
+				build, counters = self.on_counters(path)
+				self.assertEqual(counters["candidates"], len(vouchers))
+				self.assertGreaterEqual(counters["open_built"], len(vouchers))
+				self.assertEqual(stored_candidates(self.company, build), vouchers)
+				self.assertEqual(
+					build_compare.diff(self.snap_off, build_compare.snapshot(self.company, build)), {}
+				)
+
 
 class F1Case(OracleBase, TestCase):
-	"""F1 (C1-APP-7) on a company of its own that holds the ERR fixture only.
-
-	The full reconcile of the parity company would stop on the NULL-type fixtures (`sorted` on a `(None, no)` key,
-	see `ParityScenarios.null_party`), and an expected failure must not pass for that reason.
-	"""
+	"""F1 (C1-APP-7) on a company of its own that holds the ERR fixture only."""
 
 	@classmethod
 	def setUpClass(cls) -> None:
@@ -689,3 +825,56 @@ class F1Case(OracleBase, TestCase):
 		status, _ = _full_reconcile(self.company)
 		self.assertEqual(status, "done")
 		self.assertEqual(self.written() & writers, writers, "the reconcile did not rebuild the ERR writers")
+
+
+class NullTypeRowCase(OracleBase, TestCase):
+	"""F4: a ledger row with an empty against type and a set against no (NULL and '' both) on a company of its own.
+
+	One rule: a row without a type AND a no has no target and counts on its writer. The reconcile, the replay of a
+	build, the full pass and the open-only pass must all take it, and none may build a `(None, no)` key.
+	"""
+
+	@classmethod
+	def setUpClass(cls) -> None:
+		super().setUpClass()
+		cls.open_company("f4")
+		cls.scenarios = ParityScenarios(cls.fx)
+		with cls.fx.immutable_ledger(False):
+			cls.scenarios.build(["null_type_row", "je_null_type_cancels", "empty_type_row"])
+		frappe.db.commit()
+		with selector_mode("off"):
+			cls.build_off = run_build(cls.company, "first_fill")
+		_fresh()
+		cls.snap_off = build_compare.snapshot(cls.company, cls.build_off)
+
+	@classmethod
+	def close_company(cls) -> None:
+		frappe.db.rollback()
+		_wipe_selector_rows(cls.company)
+		super().close_company()
+
+	def test_the_fixture_has_the_rows(self):
+		"""The company holds rows with a NULL and an empty against type and a set no, and the build made rows."""
+		self.assertEqual(self.scenarios.errors, {})
+		kinds = frappe.db.sql(
+			"SELECT DISTINCT against_voucher_type IS NULL FROM `tabPayment Ledger Entry` WHERE company = %s "
+			"AND IFNULL(against_voucher_type, '') = '' AND IFNULL(against_voucher_no, '') != ''",
+			self.company,
+		)
+		self.assertEqual(sorted(row[0] for row in kinds), [0, 1])  # an empty one and a NULL one
+		self.assertTrue(build_compare.item_vouchers(self.snap_off))
+
+	def test_full_reconcile_completes_and_repairs_nothing(self):
+		"""(a) The full reconcile ends and finds no false repair: the build before it is right."""
+		status, stats = _full_reconcile(self.company)
+		self.assertEqual(status, "done")
+		self.assertEqual(stats.changed, 0)
+
+	def test_open_only_build_equals_full_build_on_both_paths(self):
+		"""(b) The open-only build writes the rows of the full build."""
+		for path in ("company", "walk"):
+			with self.subTest(path=path):
+				build = _on_build_of(self.company, path)
+				self.assertEqual(
+					build_compare.diff(self.snap_off, build_compare.snapshot(self.company, build)), {}
+				)

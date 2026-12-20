@@ -633,8 +633,8 @@ def _new_cursor(run_from: datetime) -> dict:
 
 def _row_keys(row) -> set:
 	keys = {(row["voucher_type"], row["voucher_no"])}
-	if row["against_voucher_no"]:
-		keys.add((row["against_voucher_type"], row["against_voucher_no"]))
+	if target := ledger_reads.against_target(row["against_voucher_type"], row["against_voucher_no"]):
+		keys.add(target)
 	return keys
 
 

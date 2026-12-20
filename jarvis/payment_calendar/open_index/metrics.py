@@ -68,6 +68,13 @@ ALERT_KINDS = (
 	# Fix B: the flip could not write the Build Summary row (no evidence). Its own kind: one alert is kept per kind and
 	# company in a run, so a select, c2, compare or mark alert of the same build cannot hide this one.
 	"open_selector_summary_failed",
+	# Their own kinds, because one alert is kept per kind and company in a run and a day: a canary miss of an `on`
+	# build must not hide (or be hidden by) a shadow miss, and a reconcile miss is a different event again.
+	"open_selector_canary_miss",  # the outlier canary of an `on` build found a difference (queued at the flip)
+	"open_selector_reconcile_miss",  # a full reconcile repaired a voucher of a company whose newest build ran `on`
+	# The hold of a company could not be read at the start of a build: the build ran `on`. Its own kind, so that the
+	# `mode_unknown` alert of the same build (`open_selector_failed`) cannot hide it.
+	"open_selector_hold_read_failed",
 )
 TITLE_PREFIX = "jarvis.payment_calendar."
 # One Error Log row per (kind, company digest) in one day.
@@ -90,8 +97,10 @@ def error_title(op: str) -> str:
 	return f"{TITLE_PREFIX}{op}"
 
 
-def metrics_line(op: str, company: str, **fields) -> None:
+def metrics_line(op: str, company: str, *, level: str = "info", **fields) -> None:
 	"""One INFO line of a finished run: op, company digest, then the fields the caller measured.
+
+	`level="error"` writes the line at ERROR, which production keeps (the INFO lines are not written there).
 
 	The fields are whatever the caller passes (for example rows, ms, build_version, sources: a name or a
 	sequence of names); none is required and a name or value that is not plain words is written as `unknown`.
@@ -103,7 +112,7 @@ def metrics_line(op: str, company: str, **fields) -> None:
 		for name, value in fields.items():
 			if _FIELD_NAME.fullmatch(name) and name not in _RESERVED:
 				parts.append(f"{name}={_value(value, company)}")
-		frappe.logger("payment_calendar").info("pcal2_metrics " + " ".join(parts))
+		getattr(frappe.logger("payment_calendar"), level)("pcal2_metrics " + " ".join(parts))
 	except TIMEOUTS:
 		raise
 	except Exception:

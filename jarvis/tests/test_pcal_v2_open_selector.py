@@ -1,4 +1,4 @@
-"""Fix B Task 3: the open-voucher selector core (`open_index/open_selector.py`).
+"""The open-voucher selector core (`open_index/open_selector.py`).
 
 The selector decides which vouchers can still have index rows. Its rules are the superset table of the plan: a
 voucher is a candidate when its target group is open, when it writes to an owner-less target (any sum), when a ledger
@@ -19,10 +19,11 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import now_datetime
+from frappe.utils import get_datetime, now_datetime
 
+from jarvis.payment_calendar import read_log
+from jarvis.payment_calendar.open_index import build_summary, ledger_reads, metrics
 from jarvis.payment_calendar.open_index import constants as c
-from jarvis.payment_calendar.open_index import ledger_reads, metrics
 from jarvis.payment_calendar.open_index import open_selector as selector
 from jarvis.tests.payment_calendar_fixtures import CalendarFixtures, require_calendar_test_site
 
@@ -1072,19 +1073,103 @@ class CandidateTableCase(SelectorCase):
 		)
 
 
-class GateCase(SelectorCase):
-	"""`gate_report` reads Build Summary rows only (counts of companies, never a name)."""
+class HoldReasonCase(SelectorCase):
+	"""The hold: a miss holds the company until a clean `shadow` build, read from the Build Summary rows of the version."""
 
-	def report(self, companies=None):
-		return selector.gate_report([self.company] if companies is None else companies)
+	def test_no_row_is_not_held(self):
+		self.assertIsNone(selector.hold_reason(self.company))
 
-	def state(self):
-		return self.report()["state"]
+	def test_a_reconcile_miss_holds(self):
+		self.summary("clean", mode="on")
+		self.summary("miss", mode=c.RECONCILE_MODE, reason="reconcile", vouchers=1)
+		self.assertEqual(selector.hold_reason(self.company), "reconcile_miss")
 
-	def test_gate_reads_the_summary_rows_once(self):
-		"""N6: the evidence and the `no_evidence` count come from one read (health() is polled)."""
-		self.summary("clean")
-		self.summary("no_evidence", select_error="Budget")
+	def test_a_canary_miss_holds(self):
+		self.summary("miss", mode="on", outlier_diff=1)
+		self.assertEqual(selector.hold_reason(self.company), "canary_miss")
+
+	def test_a_shadow_miss_stays_held(self):
+		self.summary("miss", mode=c.RECONCILE_MODE)
+		self.summary("miss", mode="shadow", misses=2)
+		self.assertEqual(selector.hold_reason(self.company), "shadow_miss")
+
+	def test_a_miss_then_a_clean_shadow_build_is_not_held(self):
+		self.summary("miss", mode=c.RECONCILE_MODE)
+		self.summary("clean", mode="shadow")
+		self.assertIsNone(selector.hold_reason(self.company))
+
+	def test_a_clean_re_proof_row_is_not_held(self):
+		self.summary("clean", mode="on")
+		self.summary("clean", mode=c.RECONCILE_MODE)
+		self.assertIsNone(selector.hold_reason(self.company))
+
+	def test_a_clean_shadow_build_ends_the_hold_and_later_rows_do_not_bring_it_back(self):
+		self.summary("miss", mode="on", outlier_diff=1)
+		self.summary("clean", mode="shadow")
+		self.summary("failed", mode="on")
+		self.assertIsNone(selector.hold_reason(self.company))
+
+	def test_only_a_clean_shadow_build_ends_the_hold(self):
+		"""A later row of any other kind keeps the hold: the check build must be clean (the owner rule)."""
+		for verdict in ("no_evidence", "failed", "incomplete", "unsupported", "no_select"):
+			with self.subTest(verdict=verdict):
+				company = CalendarFixtures().company
+				self.summary("miss", mode=c.RECONCILE_MODE, company=company)
+				self.summary(verdict, mode="shadow", company=company)
+				self.assertEqual(selector.hold_reason(company), "reconcile_miss")
+
+	def test_an_off_build_keeps_the_hold(self):
+		self.summary("miss", mode="on", outlier_diff=1)
+		self.summary("incomplete", mode="off")
+		self.assertEqual(selector.hold_reason(self.company), "canary_miss")
+
+	def test_a_full_pass_build_that_asked_for_on_keeps_the_hold(self):
+		self.summary("miss", mode="on", outlier_diff=1)
+		self.summary("clean", mode="on", open_fallback="error")
+		self.assertEqual(selector.hold_reason(self.company), "canary_miss")
+
+	def test_a_clean_re_proof_row_does_not_end_the_hold(self):
+		self.summary("miss", mode="on", outlier_diff=1)
+		self.summary("clean", mode=c.RECONCILE_MODE)
+		self.assertEqual(selector.hold_reason(self.company), "canary_miss")
+
+	def test_a_new_miss_after_a_clean_check_holds_again(self):
+		self.summary("miss", mode=c.RECONCILE_MODE)
+		self.summary("clean", mode="shadow")
+		self.summary("miss", mode=c.RECONCILE_MODE)
+		self.assertEqual(selector.hold_reason(self.company), "reconcile_miss")
+
+	def test_a_selector_version_bump_clears_the_hold(self):
+		self.summary("miss", mode="on", outlier_diff=1)
+		self.assertEqual(selector.hold_reason(self.company), "canary_miss")
+		with patch.object(selector, "SELECTOR_VERSION", c.SELECTOR_VERSION + 1):
+			self.assertIsNone(selector.hold_reason(self.company))
+
+	def test_a_miss_of_an_older_version_does_not_hold(self):
+		self.summary("miss", mode="on", version=c.SELECTOR_VERSION - 1)
+		self.assertIsNone(selector.hold_reason(self.company))
+
+	def test_the_hold_is_per_company(self):
+		other = CalendarFixtures().company
+		self.summary("miss", mode=c.RECONCILE_MODE, company=other)
+		self.assertIsNone(selector.hold_reason(self.company))
+		self.assertEqual(selector.hold_reason(other), "reconcile_miss")
+
+	def test_a_site_without_the_summary_table_is_not_held(self):
+		with patch.object(frappe.db, "table_exists", return_value=False):
+			self.assertIsNone(selector.hold_reason(self.company))
+
+	def test_a_database_error_raises(self):
+		"""The caller (the build start) isolates the read and decides: the function does not swallow the error."""
+		with (
+			patch.object(frappe.db, "table_exists", return_value=True),
+			patch.object(frappe.db, "sql", side_effect=ValueError("x")),
+			self.assertRaises(ValueError),
+		):
+			selector.hold_reason(self.company)
+
+	def test_the_read_is_one_indexed_query(self):
+		self.summary("miss", mode="on")
 		real, seen = frappe.db.sql, []
 
 		def spy(query, *args, **kwargs):
@@ -1092,152 +1177,281 @@ class GateCase(SelectorCase):
 			return real(query, *args, **kwargs)
 
 		with patch.object(frappe.db, "sql", spy):
-			report = self.report()
-		reads = [
-			text for text in seen if f"`tab{c.DOCTYPE_BUILD_SUMMARY}`" in text and "SELECT" in text.upper()
-		]
+			selector.hold_reason(self.company)
+		reads = [t for t in seen if f"`tab{c.DOCTYPE_BUILD_SUMMARY}`" in t and "SELECT" in t.upper()]
 		self.assertEqual(len(reads), 1)
-		self.assertEqual(
-			(report["no_evidence"], report["state"]), (1, "pass")
-		)  # a gap does not change the state
+		self.assertIn("LIMIT 1", reads[0].upper())
 
-	def test_gate_idle_pending_pass(self):
-		self.assertEqual(self.report([])["state"], "idle")
-		self.assertEqual(self.report([])["expected"], 0)
-		pending = self.report()
-		self.assertEqual((pending["state"], pending["expected"], pending["no_data"]), ("pending", 1, 1))
-		self.summary("clean")
-		report = self.report()
-		self.assertEqual((report["state"], report["clean"], report["no_data"]), ("pass", 1, 0))
 
-	def test_gate_failed_then_clean_passes(self):
-		self.summary("failed")
-		self.assertEqual(self.state(), "failed")
-		self.summary("clean")
-		self.assertEqual(self.state(), "pass")
+class SelectorCountsCase(SelectorCase):
+	"""`selector_counts` (the health report): company counts of the newest rows, no names."""
 
-	def test_gate_miss_sticky_within_version(self):
-		self.summary("miss")
-		self.summary("clean")
-		self.summary("clean")
-		self.assertEqual(self.state(), "miss")
-		with patch.object(selector, "SELECTOR_VERSION", c.SELECTOR_VERSION + 1):
-			report = self.report()
-		self.assertEqual((report["state"], report["no_data"], report["miss"]), ("pending", 1, 0))
+	def counts(self, companies=None):
+		return selector.selector_counts([self.company] if companies is None else companies)
 
-	def test_gate_ignores_other_selector_versions(self):
-		self.summary("miss", version=c.SELECTOR_VERSION - 1)
-		self.summary("clean")
-		self.assertEqual(self.state(), "pass")
+	def test_counts_on_fell_back_and_held(self):
+		fell, held, released, on = (CalendarFixtures().company for _ in range(4))
+		self.summary("clean", mode="on", company=on, open_units=3)
+		self.summary("no_evidence", mode="on", company=fell, open_fallback="error")
+		self.summary("miss", mode=c.RECONCILE_MODE, company=held)
+		self.summary("miss", mode="on", company=released, outlier_diff=1)
+		self.summary("clean", mode="shadow", company=released, held_by="canary_miss")  # the hold ended
+		self.summary("miss", mode="on", outlier_diff=1)  # self.company: held by a canary miss
+		report = selector.selector_counts([self.company, on, fell, held, released])
+		# `on`: the two companies whose newest build ran the open pass (the canary-miss one is held for its NEXT build)
+		self.assertEqual(report, {"on": 2, "fell_back": 1, "failed": 0, "held": 2})
 
-	def test_gate_ignores_no_evidence_and_incomplete(self):
-		for verdict in ("no_evidence", "incomplete", "no_select"):
-			self.summary(verdict)
-		report = self.report()
-		self.assertEqual((report["state"], report["no_data"]), ("pending", 1))
+	def test_a_company_stays_held_until_a_clean_shadow_build(self):
+		"""The held count follows `hold_reason`: a later no_evidence or failed row does not release the company."""
+		kept, freed = CalendarFixtures().company, CalendarFixtures().company
+		self.summary("miss", mode=c.RECONCILE_MODE, company=kept)
+		self.summary("no_evidence", mode="shadow", company=kept)
+		self.summary("miss", mode=c.RECONCILE_MODE, company=freed)
+		self.summary("clean", mode="shadow", company=freed)
+		self.assertEqual(selector.selector_counts([kept, freed])["held"], 1)
 
-	def test_gate_unsupported(self):
-		self.summary("unsupported")
-		self.assertEqual(self.state(), "unsupported")
-		self.summary("clean")  # the latest shadow row is clean: it recovers
-		self.assertEqual(self.state(), "pass")
+	def test_failed_count_is_the_newest_build_verdict(self):
+		failed, recovered = CalendarFixtures().company, CalendarFixtures().company
+		self.summary("failed", mode="on", company=failed, open_units=1)
+		self.summary("failed", mode="on", company=recovered)
+		self.summary("clean", mode="on", company=recovered, open_units=1)
+		self.assertEqual(selector.selector_counts([failed, recovered])["failed"], 1)
 
-	def test_gate_late_share_needs_second_clean(self):
-		self.summary("clean", produced=100, late=6)
-		self.assertEqual(self.report()["state"], "pending")
-		self.summary("clean", produced=100, late=6)
-		self.assertEqual(self.report()["state"], "pass")
+	def test_a_re_proof_row_is_not_a_build_for_the_on_count(self):
+		self.summary("clean", mode="on", open_units=3)
+		self.summary("clean", mode=c.RECONCILE_MODE)
+		self.assertEqual(self.counts(), {"on": 1, "fell_back": 0, "failed": 0, "held": 0})
 
-	def test_gate_late_share_edges(self):
-		self.summary("clean", produced=100, late=3, deferred=2)  # 5 % is the limit
-		self.assertEqual(self.state(), "pass")
-		self.summary("clean", produced=0, late=0, deferred=0)  # no division by zero
-		self.assertEqual(self.state(), "pass")
+	def test_a_held_build_is_not_counted_as_on(self):
+		self.summary("miss", mode=c.RECONCILE_MODE)
+		self.summary("miss", mode="shadow", held_by="reconcile")
+		self.assertEqual(self.counts(), {"on": 0, "fell_back": 0, "failed": 0, "held": 1})
 
-	def test_gate_slow_company(self):
-		self.summary("clean", select_ms=70_000, phase2_ms=300_000)
-		self.assertEqual(self.report()["state"], "slow")
-		self.summary("clean", select_ms=30_000, phase2_ms=300_000)
-		self.assertEqual(self.report()["state"], "pass")
-		self.summary("clean", select_ms=50_000, phase2_ms=100_000)  # over 10 %, under 60 s
-		self.assertEqual(self.report()["state"], "pass")
+	def test_other_versions_and_unlisted_companies_do_not_count(self):
+		self.summary("clean", mode="on", version=c.SELECTOR_VERSION - 1)
+		self.summary("clean", mode="on", company=CalendarFixtures().company)
+		self.assertEqual(self.counts(), {"on": 0, "fell_back": 0, "failed": 0, "held": 0})
+		self.assertEqual(selector.selector_counts([]), {"on": 0, "fell_back": 0, "failed": 0, "held": 0})
 
-	def test_gate_counts_only(self):
-		other = CalendarFixtures()
-		self.summary("clean")
-		self.summary("miss", company=other.company)
-		report = selector.gate_report([self.company, other.company])
-		self.assertEqual(
-			set(report),
-			{"state", "expected", "clean", "miss", "failed", "unsupported", "slow", "no_data", "no_evidence"},
-		)
-		self.assertEqual(report["state"], "miss")
-		self.assertEqual((report["expected"], report["clean"], report["miss"]), (2, 1, 1))
-		self.assertTrue(all(isinstance(value, int) for key, value in report.items() if key != "state"))
-		self.assertNotIn(self.company, json.dumps(report))
-
-	def test_gate_default_lists_active_companies(self):
-		"""`companies=None` asks the companies opened in the last `ACTIVE_FOR`."""
+	def test_default_asks_the_active_companies(self):
+		self.summary("clean", mode="on")
 		with patch.object(selector, "_active_companies", return_value=[self.company]):
-			self.summary("clean")
-			self.assertEqual(selector.gate_report()["state"], "pass")
+			self.assertEqual(selector.selector_counts()["on"], 1)
 
-	def test_gate_stays_pass_after_on_builds(self):
-		self.summary("clean", select_ms=1, phase2_ms=100)
-		self.assertEqual(self.state(), "pass")
-		for _ in range(3):
-			self.summary("clean", mode="on", select_ms=70_000, phase2_ms=100_000)
-		self.assertEqual(self.state(), "pass")
-
-	def test_gate_on_row_does_not_change_pass(self):
-		self.summary("clean")
-		self.summary("clean", mode="on", produced=100, late=50)
-		self.summary("clean", mode="on", produced=0)
-		self.assertEqual(self.state(), "pass")
-
-	def test_gate_on_row_alone_is_no_evidence_for_pass(self):
-		self.summary("clean", mode="on")
-		self.assertEqual(self.state(), "pending")
-
-	def test_gate_on_row_null_rows_over_is_unsupported(self):
-		self.summary("clean")
-		self.assertEqual(self.state(), "pass")
-		self.summary("unsupported", mode="on")
-		self.assertEqual(self.state(), "unsupported")
-		self.summary("clean", mode="on")
-		self.assertEqual(self.state(), "pass")
-
-	def test_gate_on_canary_diff_is_miss(self):
-		self.summary("clean")
-		self.summary("miss", mode="on", outlier_diff=1)
-		self.assertEqual(self.state(), "miss")
-
-	def test_gate_on_failed_row(self):
-		self.summary("clean")
-		self.summary("failed", mode="on")
-		self.assertEqual(self.state(), "failed")
-		self.summary("clean", mode="on")
-		self.assertEqual(self.state(), "pass")
-
-	def test_gate_site_state_order(self):
-		"""`miss` > `failed` > `unsupported` > `slow` > `pending` > `pass`."""
-		companies = [CalendarFixtures().company for _ in range(3)]
-		self.summary("clean", company=companies[0])
-		self.assertEqual(selector.gate_report(companies[:1])["state"], "pass")
-		self.assertEqual(selector.gate_report(companies[:2])["state"], "pending")
-		self.summary("clean", select_ms=90_000, phase2_ms=100_000, company=companies[1])
-		self.assertEqual(selector.gate_report(companies[:2])["state"], "slow")
-		self.summary("unsupported", company=companies[2])
-		self.assertEqual(selector.gate_report(companies)["state"], "unsupported")
-		self.summary("failed", company=self.company)
-		self.assertEqual(selector.gate_report([*companies, self.company])["state"], "failed")
-		self.summary("miss", company=companies[0])
-		self.assertEqual(selector.gate_report([*companies, self.company])["state"], "miss")
-
-	def test_gate_without_summary_table(self):
+	def test_without_the_summary_table_the_counts_are_zero(self):
 		with patch.object(frappe.db, "table_exists", return_value=False):
-			report = self.report()
-		self.assertEqual((report["state"], report["expected"], report["no_data"]), ("pending", 1, 1))
+			self.assertEqual(self.counts(), {"on": 0, "fell_back": 0, "failed": 0, "held": 0})
+
+
+class OpenPassRanCase(TestCase):
+	"""`build_summary.open_pass_ran`: one definition for a checkpoint `select` block and for Build Summary counters."""
+
+	def test_a_select_block_and_the_counters_of_the_same_build_agree(self):
+		ran = {"mode": "on", "effective": "on", "open_units": 2}
+		counters = {"mode_effective": "on", "open_units": 2, "open_fallback": "", "select_error": ""}
+		self.assertTrue(build_summary.open_pass_ran(ran))
+		self.assertTrue(build_summary.open_pass_ran(counters))
+		cases = {
+			"no open unit": ({"open_units": 0}, {"open_units": 0}),
+			"fallback": ({"open_fallback": "error"}, {"open_fallback": "error"}),
+			"select error": ({"error": "Budget"}, {"select_error": "Budget"}),
+			"key lowered the mode": ({"effective": "off"}, {"mode_effective": "off"}),
+			"a shadow build": ({"mode": "shadow", "effective": "shadow"}, {"mode_effective": "shadow"}),
+			"a re-proof row": ({"mode": "on", "effective": "reconcile"}, {"mode_effective": "reconcile"}),
+		}
+		for name, (block, numbers) in cases.items():
+			with self.subTest(name):
+				self.assertFalse(build_summary.open_pass_ran({**ran, **block}))
+				self.assertFalse(build_summary.open_pass_ran({**counters, **numbers}))
+
+	def test_nothing_is_no_open_pass(self):
+		for empty in (None, {}):
+			self.assertFalse(build_summary.open_pass_ran(empty))
+
+	def test_a_frozen_mode_without_an_effective_one_counts(self):
+		self.assertTrue(build_summary.open_pass_ran({"mode": "on", "open_units": 1}))
+
+
+class ReproofTargetCase(SelectorCase):
+	"""Which full reconcile re-proves the newest build: the first that started after its flip."""
+
+	def flip_time(self):
+		"""The flip time of the newest row `summary` wrote (it stamps `base` plus a counter of minutes)."""
+		return self.base + timedelta(minutes=self.clock_value())
+
+	def clock_value(self):
+		return next(self.clock) - 1
+
+	def test_a_run_after_the_flip_is_the_reproof_and_owes_nothing(self):
+		self.summary("clean", mode="on", mode_effective="on", open_units=2)
+		started = self.flip_time() + timedelta(minutes=1)
+		self.assertEqual(build_summary.reproof_target(self.company, started).verdict, "clean")
+		self.assertFalse(build_summary.reproof_owed(self.company, started))
+
+	def test_a_run_before_the_flip_is_no_reproof_and_owes_one(self):
+		self.summary("clean", mode="on", mode_effective="on", open_units=2)
+		started = self.flip_time() - timedelta(minutes=1)
+		self.assertIsNone(build_summary.reproof_target(self.company, started))
+		self.assertTrue(build_summary.reproof_owed(self.company, started))
+
+	def test_a_build_that_is_no_open_pass_is_no_target_and_owes_nothing(self):
+		for name, mode, counters in (
+			("shadow", "shadow", {"mode_effective": "shadow"}),
+			("no open unit", "on", {"mode_effective": "on", "open_units": 0}),
+			("fell back", "on", {"mode_effective": "on", "open_units": 1, "open_fallback": "error"}),
+		):
+			with self.subTest(name):
+				company = CalendarFixtures().company
+				self.summary("clean", mode=mode, company=company, **counters)
+				for started in (self.base - timedelta(days=1), self.base + timedelta(days=1)):
+					self.assertIsNone(build_summary.reproof_target(company, started))
+					self.assertFalse(build_summary.reproof_owed(company, started))
+
+	def test_the_late_watermark_is_read_from_the_target_row(self):
+		self.summary("clean", mode="on", mode_effective="on", open_units=2, ple_start="2026-12-01T10:00:00")
+		flipped = self.flip_time()
+		after = build_summary.late_after(self.company, flipped + timedelta(minutes=1))
+		self.assertEqual(after, get_datetime("2026-12-01T10:00:00"))
+		self.assertIsNone(build_summary.late_after(self.company, flipped - timedelta(minutes=1)))
+
+
+class SelectorCompaniesCase(SelectorCase):
+	"""`selector_companies`: the operator's map from the digest of an alert to a company (bench only)."""
+
+	def test_lists_held_fell_back_and_failed_companies_with_their_digest(self):
+		held, fell, failed, plain = (CalendarFixtures().company for _ in range(4))
+		self.summary("miss", mode=c.RECONCILE_MODE, company=held)
+		self.summary("no_evidence", mode="on", company=fell, open_fallback="error")
+		self.summary("failed", mode="shadow", company=failed)
+		self.summary("clean", mode="on", company=plain, open_units=2)
+		found = {
+			entry["company"]: entry for entry in selector.selector_companies([held, fell, failed, plain])
+		}
+		self.assertEqual(set(found), {held, fell, failed})
+		self.assertEqual(found[held]["held_by"], "reconcile_miss")
+		self.assertEqual(found[fell]["open_fallback"], "error")
+		self.assertEqual(found[failed]["verdict"], "failed")
+		for company, entry in found.items():
+			self.assertEqual(entry["digest"], read_log.company_digest(company))
+		self.assertEqual(selector.selector_companies([plain]), [])
+
+	def test_an_entry_has_the_newest_build_mode_and_the_hold_word(self):
+		self.summary("miss", mode="on", outlier_diff=1, open_units=1)
+		(entry,) = selector.selector_companies([self.company])
+		self.assertEqual(
+			(entry["mode"], entry["verdict"], entry["held_by"], entry["open_fallback"]),
+			("on", "miss", "canary_miss", ""),
+		)
+
+	def test_is_not_whitelisted(self):
+		self.assertFalse(getattr(selector.selector_companies, "whitelisted", False))
+
+	def test_without_the_summary_table_the_list_is_empty(self):
+		with patch.object(frappe.db, "table_exists", return_value=False):
+			self.assertEqual(selector.selector_companies([self.company]), [])
+
+
+class HeldByCounterCase(SelectorCase):
+	"""`held_by` (`select.held_by`): why a build that asked for `on` ran `shadow`."""
+
+	def counters(self, checkpoint):
+		row = frappe._dict(
+			company=self.company, building_version=700 + next(self.serial), building_started=None
+		)
+		build_summary.record(row, checkpoint)
+		text = frappe.db.get_value(
+			c.DOCTYPE_BUILD_SUMMARY,
+			build_summary.summary_name(self.company, row.building_version),
+			"counters",
+		)
+		return json.loads(text)
+
+	def test_held_by_counter(self):
+		for reason in ("reconcile_miss", "canary_miss", "shadow_miss"):
+			with self.subTest(reason=reason):
+				select = {"mode": "shadow", "effective": "shadow", "done": True, "held_by": reason}
+				found = self.counters({"select": select})
+				self.assertEqual(found["held_by"], reason)
+
+	def test_the_row_keeps_the_ledger_watermark_of_the_start_of_the_build(self):
+		"""The re-proof reads it: a repaired voucher with a ledger change after it is no selector miss."""
+		started = now_datetime() - timedelta(hours=3)
+		row = frappe._dict(
+			company=self.company,
+			building_version=800 + next(self.serial),
+			building_started=None,
+			rebuild_start={"ple": started.isoformat(), "invoice": started.isoformat()},
+		)
+		build_summary.record(row, {"select": {"mode": "on", "effective": "on", "done": True}})
+		text = frappe.db.get_value(
+			c.DOCTYPE_BUILD_SUMMARY,
+			build_summary.summary_name(self.company, row.building_version),
+			"counters",
+		)
+		self.assertEqual(json.loads(text)[build_summary.PLE_START], started.isoformat())
+		row.building_version += 1
+		row.rebuild_start = None
+		build_summary.record(row, {"select": {"mode": "on", "effective": "on", "done": True}})
+		text = frappe.db.get_value(
+			c.DOCTYPE_BUILD_SUMMARY,
+			build_summary.summary_name(self.company, row.building_version),
+			"counters",
+		)
+		self.assertEqual(json.loads(text)[build_summary.PLE_START], "")
+
+	def test_held_by_is_empty_for_a_build_that_was_not_held(self):
+		select = {"mode": "on", "effective": "on", "done": True}
+		self.assertEqual(self.counters({"select": select})["held_by"], "")
+
+
+class AlertKindCase(SelectorCase):
+	"""A1: the alert of a `miss` build has the kind of its mode, so the two cannot hide each other (one per kind a day)."""
+
+	def flip(self, mode: str):
+		row = frappe._dict(
+			company=self.company, building_version=900 + next(self.serial), building_started=None
+		)
+		checkpoint = {"select": {"mode": mode, "effective": mode, "done": True, "outlier_diff": 1}}
+		with patch.object(metrics, "queue_alert") as alert:
+			verdict = build_summary.record(row, checkpoint)
+		self.assertEqual(verdict, "miss")
+		return [call.args for call in alert.call_args_list]
+
+	def test_canary_miss_of_an_on_build_has_its_own_kind(self):
+		(sent,) = self.flip("on")
+		self.assertEqual(sent[0], "open_selector_canary_miss")
+		self.assertTrue(sent[2].startswith("canary_miss "), sent[2])
+		self.assertRegex(sent[2], metrics._MESSAGE)
+
+	def test_shadow_miss_keeps_the_miss_kind(self):
+		(sent,) = self.flip("shadow")
+		self.assertEqual(sent[0], "open_selector_miss")
+		self.assertTrue(sent[2].startswith("shadow_miss "), sent[2])
+
+	def test_the_row_carries_the_selector_version_the_build_froze(self):
+		"""A4: a build that began under older rules must not count as evidence of the rules that replaced them."""
+		row = frappe._dict(company=self.company, building_version=990, building_started=None)
+		select = {"mode": "shadow", "effective": "shadow", "done": True, "version": c.SELECTOR_VERSION - 1}
+		build_summary.record(row, {"select": select})
+		stamped = frappe.db.get_value(
+			c.DOCTYPE_BUILD_SUMMARY, build_summary.summary_name(self.company, 990), "selector_version"
+		)
+		self.assertEqual(stamped, c.SELECTOR_VERSION - 1)
+		self.assertIsNone(
+			selector.newest_row(self.company)
+		)  # the old row is no evidence of the current rules
+		row.building_version = 991
+		build_summary.record(row, {"select": {**select, "version": c.SELECTOR_VERSION}})
+		self.assertEqual(
+			frappe.db.get_value(
+				c.DOCTYPE_BUILD_SUMMARY, build_summary.summary_name(self.company, 991), "selector_version"
+			),
+			c.SELECTOR_VERSION,
+		)
+
+	def test_both_kinds_are_registered(self):
+		for kind in ("open_selector_canary_miss", "open_selector_reconcile_miss"):
+			self.assertIn(kind, metrics.ALERT_KINDS)
 
 
 class FallbackCase(SelectorCase):
@@ -1284,6 +1498,14 @@ class FallbackCase(SelectorCase):
 		self.assertTrue(selector.walk_after_dead_company(self.company))  # build 4 walks (3 rows back)
 		self.summary("clean", path="walk")
 		self.assertFalse(selector.walk_after_dead_company(self.company))  # the window has passed
+
+	def test_re_proof_rows_do_not_use_up_the_walk_window(self):
+		"""A re-proof row of a reconcile is no build: two of them must not push the dead company unit out of the window."""
+		self.summary("failed", select_error="CompanyReadTimeout", path="company")
+		self.summary("clean", mode=c.RECONCILE_MODE, reason="reconcile")
+		self.summary("clean", mode=c.RECONCILE_MODE, reason="reconcile")
+		self.summary("clean", mode=c.RECONCILE_MODE, reason="reconcile")
+		self.assertTrue(selector.walk_after_dead_company(self.company))
 
 	def test_only_rows_of_this_company_count(self):
 		self.summary("no_evidence", select_error="DeadResume", path="company")
@@ -1361,42 +1583,6 @@ class NullWalkCase(SelectorCase):
 		self.assertEqual(len(reads), 1)
 		self.assertEqual(units[0].rows, 5)
 		self.assertTrue(units[0].cursor["nulls"]["done"])
-
-
-class GapCountCase(SelectorCase):
-	"""m7: companies whose latest evidence is `no_evidence` are counted (a gap, not a failure)."""
-
-	def test_no_evidence_count_is_the_latest_row(self):
-		other = CalendarFixtures().company
-		self.assertEqual(selector.no_evidence_count([self.company, other]), 0)
-		self.summary("no_evidence")
-		self.assertEqual(selector.no_evidence_count([self.company, other]), 1)
-		self.summary("no_evidence", company=other)
-		self.assertEqual(selector.no_evidence_count([self.company, other]), 2)
-		self.summary("clean")  # a later build of the first company: its gap is closed
-		self.assertEqual(selector.no_evidence_count([self.company, other]), 1)
-
-	def test_the_count_ignores_other_versions_and_unlisted_companies(self):
-		self.summary("no_evidence", version=c.SELECTOR_VERSION - 1)
-		self.summary("no_evidence", company=CalendarFixtures().company)
-		self.assertEqual(selector.no_evidence_count([self.company]), 0)
-		self.assertEqual(selector.no_evidence_count([]), 0)
-
-	def test_gate_report_carries_the_count_and_keeps_its_state(self):
-		self.summary("no_evidence")
-		report = selector.gate_report([self.company])
-		self.assertEqual((report["no_evidence"], report["state"], report["no_data"]), (1, "pending", 1))
-		self.summary("clean")
-		self.assertEqual(selector.gate_report([self.company])["no_evidence"], 0)
-
-	def test_default_asks_the_active_companies(self):
-		self.summary("no_evidence")
-		with patch.object(selector, "_active_companies", return_value=[self.company]):
-			self.assertEqual(selector.no_evidence_count(), 1)
-
-	def test_without_the_summary_table(self):
-		with patch.object(frappe.db, "table_exists", return_value=False):
-			self.assertEqual(selector.no_evidence_count([self.company]), 0)
 
 
 class IsolatedShapesCase(SelectorCase):

@@ -72,6 +72,18 @@ _PLE_COLUMNS = (
 REPORT_LINES = "NOT (IFNULL(account_type, '') = 'Receivable' AND IFNULL(party_type, 'Employee') = 'Employee')"
 
 
+def against_target(against_type, against_no) -> tuple[str, str] | None:
+	"""The voucher a ledger row settles, or None: a row needs BOTH an against type and an against no.
+
+	NULL, '' and a blank (MariaDB PAD SPACE) are empty, as the selector counts them. A row with no target counts
+	on the voucher that wrote it. Every reader of a row's target takes it from here, so the keys they build can be
+	sorted and compared (a `(None, no)` key makes `sorted` raise `TypeError`).
+	"""
+	if (against_type or "").rstrip(" ") and (against_no or "").rstrip(" "):
+		return against_type, against_no
+	return None
+
+
 def ple_for_invoices(company: str, side: str, names: list[str]) -> dict[str, list]:
 	"""Active ledger rows against the invoices `names` of `side`, by `against_voucher_no` (own, payment, return rows)."""
 	doctype = _invoice_doctype_of_side(side)

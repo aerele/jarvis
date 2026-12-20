@@ -381,6 +381,8 @@ def _other_results(company, keys, precision) -> dict:
 		for row in written.get(key, ()):
 			if _target(row) == key or row.against_voucher_type in _ORDER_TYPES:
 				own.append(row)
+			elif _target(row) is None:
+				own.append(_stand_alone(row, key))
 			elif _target(row) in netted:
 				continue  # settled on the target's own row, below
 			elif _target(row) in absent:
@@ -415,8 +417,9 @@ def _other_results(company, keys, precision) -> dict:
 	return results
 
 
-def _target(row) -> tuple[str, str]:
-	return row.against_voucher_type, row.against_voucher_no
+def _target(row) -> tuple[str, str] | None:
+	"""The voucher the row settles; None when it has no against type or no against no (it counts on its writer)."""
+	return ledger_reads.against_target(row.against_voucher_type, row.against_voucher_no)
 
 
 def _targets_without_rows(company, written) -> set:
@@ -430,7 +433,7 @@ def _targets_without_rows(company, written) -> set:
 		_target(row)
 		for rows in written.values()
 		for row in rows
-		if _target(row) != (row.voucher_type, row.voucher_no)
+		if _target(row) not in (None, (row.voucher_type, row.voucher_no))
 		and row.against_voucher_type not in _INVOICE_TYPES | _ORDER_TYPES
 	}
 	if not candidates:
@@ -636,7 +639,7 @@ def _sha1(*parts) -> str:
 
 def _clean(keys) -> list:
 	"""Distinct, sorted (voucher_type, voucher_no) keys, without orders."""
-	return sorted({(vtype, name) for vtype, name in keys if name and vtype not in _ORDER_TYPES})
+	return sorted({(vtype, name) for vtype, name in keys if vtype and name and vtype not in _ORDER_TYPES})
 
 
 def _names(keys, voucher_type) -> list:

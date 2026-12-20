@@ -87,9 +87,13 @@ def present(names) -> tuple:
 	return tuple(name for name in names if frappe.db.table_exists(name.removeprefix("tab")))
 
 
-# Fix B: the open-voucher selector (Design 5, 6, 8-11). The number that gates the evidence moves with every rule.
+# Fix B: the open-voucher selector (Design 5, 6, 8-11). The number that scopes the evidence rows moves with every rule.
+# Bump it for ANY change of a selector rule, of the set-based phase 1b (c2 and the old path it falls back to) or of the
+# outlier build (`rebuild_reads.outlier_terms_range`, `_outlier_row`, `window.py`): a bump clears every hold (the rows of
+# the old version are not read), and the canary of mode `on` compares open invoices alone, so the closed ones are proved
+# only by the tests of the code that wrote them.
 SELECTOR_VERSION = 1
-SELECT_COMPANY_READ_MAX = 100_000  # rows of one company that the company path reads in one unit; the Task 8 rig sets the final number
+SELECT_COMPANY_READ_MAX = 100_000  # rows of one company that the company path reads in one unit
 SELECT_COMPANY_STATEMENT_S = (
 	60  # `max_statement_time` of each company-path read: a read that runs longer is a select error
 )
@@ -106,6 +110,9 @@ SELECT_SCAN_MAX = 1_000_000
 SELECT_UNIT_TARGET_MS = 4_000  # a unit holds the writer lock: short units let the deltas run between them
 SELECT_DEAD_RESUMES_MAX = 1
 C2_DEAD_RESUMES_MAX = 1
+OPEN_DEAD_RESUMES_MAX = (
+	2  # a unit of the open pass is short and its work is kept: it may die twice before the full pass
+)
 OUTLIER_PAGE_START = 2_000
 OUTLIER_PAGE_INVOICES = 20_000
 MISS_KEYS_MAX = 200_000
@@ -113,25 +120,38 @@ DEFERRED_MARK_MAX_S = (
 	30  # the flip may spend this long on settling `miss` rows of deferred parties; the rest stay `miss`
 )
 DEFERRED_PARTIES_MAX = 1_000
-LATE_SHARE_MAX = Decimal("0.05")
-SLOW_SHARE = Decimal("0.10")
-SLOW_MIN_MS = 60_000
+SELECT_BUDGET_SHARE = Decimal(
+	"0.10"
+)  # of the last full phase 2, a select that takes up to this is a good trade
+# The Build Summary row that the first full reconcile after an `on` flip writes (the re-proof) has this
+# `mode_effective`: `miss` holds the company, and it is never a build, so no rule that reads builds takes it for one.
+RECONCILE_MODE = "reconcile"
 SUMMARY_KEEP_DAYS = 400
 
 
-# Fix B, review cycle 1 (builder X): the budget of the selector and the first-unit prior. The numbers are set by
-# reasoning, not by the Task 8 rig (not run yet); the Build Summary counters `select_ms` and `rows_examined` are
-# what tunes them.
-SELECT_FIRST_UNIT_MS = 45_000  # predicted time of the first select unit, until one has been timed (C3-PRF-d)
+# The budget of the selector and the first-unit prior. The numbers are set by reasoning and by the rig runs; the Build
+# Summary counters `select_ms` and `rows_examined` are what tunes them.
+SELECT_FIRST_UNIT_MS = 45_000  # predicted time of the first select unit, until one has been timed
 C2_UNIT_TARGET_MS = (
 	4_000  # target time of a set-based phase 1b (c2) unit; the same reason as `SELECT_UNIT_TARGET_MS`
 )
+OPEN_UNIT_TARGET_MS = (
+	3_000  # target time of an open-pass unit: its page of candidates is sized by the last unit's time
+)
+OPEN_PAGE_START = 50  # candidates of the first open-pass unit, before one has been timed
+OPEN_PAGE_MIN = 10  # the smallest page of an open-pass unit
+# Why the open pass did not run (`select.open_fallback`, the Build Summary `open_fallback`); an empty word: it ran.
+OPEN_FALLBACK_ERROR = (
+	"error"  # a select error ended the selector (a dead unit, the budget, a lost candidate, ...)
+)
+OPEN_FALLBACK_VERSION = "version"  # `SELECTOR_VERSION` moved during the build
+OPEN_FALLBACK_CONFIG = "config"  # the key lowered the mode during the build
 SELECT_BUDGET_FACTOR = 50  # examined index entries allowed per company row...
 SELECT_BUDGET_MIN = (
 	1_000_000  # ...plus this many: the walk reads the whole site's against index, whoever's company
 )
 SELECT_BUDGET_MS = 1_200_000  # the select units of one build may spend at least this long (20 min) in all...
-# ...and `SLOW_SHARE` of the company's last phase 2 when that is more (OD-R2b: the same share the `slow` gate accepts)
+# ...and `SELECT_BUDGET_SHARE` of the company's last phase 2 when that is more
 SELECT_BUDGET_LOOKBACK_ROWS = (
 	20  # Build Summary rows (newest first) read to find the last one with a phase 2 time
 )
