@@ -72,6 +72,11 @@ class CatalogStore:
 			frappe.log_error(title=f"catalog_store: admin returned an empty {self.kind} catalog")
 			return self.read()
 		self._cache(catalog)
+		if _migrate_pending():
+			# The snapshot DocType may not exist until migrate runs; Redis serves the
+			# catalog meanwhile. Saving failed on every refresh, twice an hour, for days.
+			frappe.logger().warning("catalog_store: %s snapshot not saved, migrate pending", self.kind)
+			return catalog
 		try:
 			changed = self._save_snapshot(catalog)
 		except Exception:
@@ -144,6 +149,12 @@ class CatalogStore:
 	@property
 	def _field(self) -> str:
 		return f"{self.kind}_catalog"
+
+
+def _migrate_pending() -> bool:
+	from jarvis.schema_state import migrate_pending
+
+	return migrate_pending()
 
 
 MODELS = CatalogStore(

@@ -2426,6 +2426,25 @@ def handle_chat_send(payload: dict) -> None:
 
 						_row = _usage.fetch_fresh_session_row(sess, conv.session_key)
 						if _row:
+							if (
+								_row.get("totalTokensFresh")
+								and isinstance(_row.get("lastRunId"), str)
+								and _row.get("lastRunId").strip()
+							):
+								try:
+									_usage.reconcile_estimated_turn_usage(_row["lastRunId"].strip(), _row)
+								except Exception as _rec_err:
+									from jarvis.chat import txn as _txn
+
+									if _txn.is_write_conflict(_rec_err):
+										if _txn.replay_is_safe():
+											frappe.db.rollback()
+										else:
+											raise
+									frappe.logger("jarvis.usage").warning(
+										"turn_handler: estimated usage reconciliation failed",
+										exc_info=True,
+									)
 							_outcome = _usage.record_turn_usage(conv.session_key, _row)
 							# A completed turn proves its sign-in works, but only when its
 							# row was fresh (a retry row may name a previous turn's model).
@@ -2433,6 +2452,9 @@ def handle_chat_send(payload: dict) -> None:
 							from jarvis import subscription_health as _sub_health
 
 							_sub_health.note_recorded_turn(_outcome, _row)
+					except frappe.QueryDeadlockError:
+						# A caller-owned transaction was aborted, including its earlier writes.
+						raise
 					except Exception:
 						frappe.log_error(
 							title="chat: usage record hook failed",
@@ -2926,11 +2948,18 @@ def _prepend_connector_focus(user_message: str, context) -> str:
 
 def _prepend_connected_apps(user_message: str, context, chat_user: str) -> str:
 	"""Prepend the caller's usable connectors (``jarvis.chat.connected_apps``).
-	Omitted when they have none, and under connector focus. Best-effort: a
+	Omitted when they have none, under connector focus, and while migrate is
+	pending (``jarvis.schema_state``). Best-effort: a
 	failed lookup must never break the turn."""
 	from jarvis.chat import connected_apps, connector_focus
 
 	if connector_focus.focus_of(context):
+		return user_message
+	from jarvis.schema_state import migrate_pending
+
+	if migrate_pending():
+		# The connector DocTypes may not exist until migrate runs: skip the optional line
+		# rather than log a failure on every turn.
 		return user_message
 	try:
 		line = connected_apps.prompt_line(chat_user)

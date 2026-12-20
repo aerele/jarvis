@@ -229,6 +229,8 @@ _unrelated(
     get_chat_ui_settings
     get_doctype_fields
     get_model_catalog_ui
+    get_provider_balances
+    get_subscription_usage
     get_usage_dashboard
     list_tools
     search_workspace
@@ -264,6 +266,7 @@ _unrelated(
     set_oauth_client_credentials
     test_connector
     update_connector
+    use_fleet_signin
     """,
 )
 
@@ -642,6 +645,16 @@ _unrelated(
     list_mobile_devices
     revoke_all_mobile_devices
     revoke_mobile_device
+    """,
+)
+
+_unrelated(
+	"jarvis.mobile.push",
+	"Current-user browser push subscription and the site's public VAPID key; no transcript identifier, so shared chat identifiers grant no authority.",
+	"""
+    get_push_config
+    subscribe
+    unsubscribe
     """,
 )
 

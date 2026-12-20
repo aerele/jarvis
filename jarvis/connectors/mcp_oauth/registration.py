@@ -35,11 +35,13 @@ class ClientCreds:
 	client_id: str
 	client_secret: str | None
 	registration_access_token: str | None
-	mode: str  # "static" | "dcr"
+	mode: str  # "static" | "dcr" | "fleet"
 	#: One of :data:`AUTH_POST` / :data:`AUTH_BASIC` / :data:`AUTH_NONE`.
 	#: Keyword-defaulted to the method we ask for, so every existing
 	#: construction keeps the behaviour it had (secret in the form body).
 	auth_method: str = AUTH_POST
+	#: The Fleet app that signs users in, for mode "fleet".
+	fleet_app_key: str = ""
 
 
 def normalize_auth_method(value, *, default: str = AUTH_POST) -> str:
@@ -77,6 +79,18 @@ def static_client(
 		registration_access_token=None,
 		mode="static",
 		auth_method=auth_method,
+	)
+
+
+def fleet_client(app_key: str) -> ClientCreds:
+	"""A client for a connector Fleet signs users in to. It holds no credentials:
+	Fleet keeps the client secret and the tokens."""
+	return ClientCreds(
+		client_id="",
+		client_secret=None,
+		registration_access_token=None,
+		mode="fleet",
+		fleet_app_key=app_key,
 	)
 
 

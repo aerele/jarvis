@@ -1,28 +1,137 @@
 <template>
-	<SettingsPane title="Usage" :description="paneDescription" :error="paneError">
+	<SettingsPane title="Usage" description="Current limits and usage history.">
 		<template #actions>
-			<div class="pr-4">
-				<Button
-					variant="outline"
-					size="sm"
-					icon="refresh-cw"
-					aria-label="Refresh usage"
-					:loading="dashboardLoading"
-					@click="refreshAll"
-				/>
-			</div>
+			<Button
+				variant="outline"
+				size="sm"
+				icon="refresh-cw"
+				aria-label="Refresh usage"
+				class="mr-8 focus-visible:ring-2 focus-visible:ring-outline-gray-4 sm:mr-2"
+				:class="{ 'cursor-wait [&_svg]:motion-safe:animate-spin': dashboardLoading }"
+				:aria-disabled="dashboardLoading"
+				@click="!dashboardLoading && refreshAll()"
+			/>
 		</template>
 
-		<!-- Filters: a toolbar in the body (not the pane header) so the title keeps the
-		     full header width and the controls wrap on a phone instead of running off it. -->
+		<section
+			v-if="
+				showStatusStrip ||
+				planLimits.length ||
+				(canSeeWorkspaceUsage && providerBalances.length)
+			"
+			class="mb-6 flex flex-col gap-3 border-b border-outline-gray-1 pb-4"
+			aria-label="Current limits"
+		>
+			<h3 class="text-base font-semibold text-ink-gray-9">Current limits</h3>
+
+			<!-- Compact Context & Token Cap Strip (this chat + user/tenant limits) -->
+			<div
+				v-if="showStatusStrip"
+				class="flex flex-col gap-3 rounded-lg border border-outline-gray-1 bg-surface-gray-1 px-4 py-3"
+			>
+				<div
+					v-if="usage"
+					class="flex flex-wrap items-center justify-between gap-2 text-xs"
+				>
+					<span class="text-ink-gray-6">
+						This chat:
+						<strong class="font-medium text-ink-gray-9">{{ context.text }}</strong>
+					</span>
+					<span v-if="s" class="text-ink-gray-6 tabular-nums">
+						{{ s.msgCount }} messages · {{ usage.chat_tool_calls ?? 0 }} tool calls ·
+						{{ s.convCount }} conversations
+					</span>
+				</div>
+
+				<div
+					v-if="hasConfiguredLimit"
+					class="flex flex-col gap-1.5"
+					data-testid="configured-limit"
+				>
+					<div
+						class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs tabular-nums"
+					>
+						<span class="text-ink-gray-7">{{ limitTitle }}</span>
+						<span class="font-medium text-ink-gray-8">
+							{{ remainingLimitText(limitUsage.used, measured.monthly_token_limit) }}
+						</span>
+					</div>
+					<UsageLimitBar :used-pct="rawMeasuredPct" :aria-label="limitTitle" />
+					<div
+						class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs text-ink-gray-6 tabular-nums"
+					>
+						<span>
+							{{ fmtTokens(limitUsage.used) }} of
+							{{ fmtTokens(measured.monthly_token_limit) }} {{ limitUsage.label }},
+							{{ measuredPct }}%
+						</span>
+						<span v-if="measured.last_usage_at">
+							Last usage {{ timeAgo(measured.last_usage_at) }}
+						</span>
+					</div>
+				</div>
+
+				<div v-else-if="usage && usage.budget_monthly" class="flex flex-col gap-1.5">
+					<UsageLimitBar :used-pct="rawUsagePct" aria-label="Monthly token budget" />
+					<div
+						class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs text-ink-gray-6 tabular-nums"
+					>
+						<span>
+							{{ fmtTokens(usage.month_tokens) }} of
+							{{ fmtTokens(usage.budget_monthly) }} this month, {{ usagePct }}%
+						</span>
+						<span>{{
+							remainingLimitText(usage.month_tokens, usage.budget_monthly)
+						}}</span>
+					</div>
+				</div>
+
+				<!-- Per-model monthly limits: only the models that have one -->
+				<div
+					v-for="m in cappedModels"
+					:key="m.model"
+					class="flex flex-col gap-1.5"
+					data-testid="model-limit"
+				>
+					<div
+						class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs"
+					>
+						<span class="min-w-0 break-words text-ink-gray-7">{{
+							modelDisplayLabel(m.model)
+						}}</span>
+						<span class="shrink-0 font-medium tabular-nums text-ink-gray-8">
+							{{ remainingLimitText(m.month_tokens, m.monthly_token_limit) }}
+						</span>
+					</div>
+					<UsageLimitBar
+						:used-pct="m.rawPct"
+						:aria-label="`${modelDisplayLabel(m.model)} monthly token limit`"
+					/>
+					<div class="text-xs text-ink-gray-6 tabular-nums">
+						{{ fmtTokens(m.month_tokens) }} of
+						{{ fmtTokens(m.monthly_token_limit) }} this month, {{ m.pct }}%
+					</div>
+				</div>
+			</div>
+
+			<UsagePlans v-if="planLimits.length" :limits="planLimits" />
+
+			<!-- Authorized workspace API credit balances & key spending limits -->
+			<UsageProviderBalances
+				v-if="canSeeWorkspaceUsage && providerBalances.length"
+				:providers="providerBalances"
+				:updated-at="providerBalancesUpdatedAt"
+			/>
+		</section>
+
 		<div
-			class="mb-6 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center"
-			role="toolbar"
-			aria-label="Usage filters"
+			class="mb-4 grid grid-cols-[repeat(auto-fit,minmax(min(100%,7.5rem),1fr))] gap-2 sm:flex sm:flex-wrap sm:items-center"
+			role="group"
+			aria-label="Usage history filters"
 		>
 			<Select
-				v-if="canSeeMetering"
-				class="w-full sm:w-auto sm:min-w-[110px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
+				v-if="canSeeWorkspaceUsage"
+				class="w-full min-w-0 sm:w-auto sm:min-w-[110px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
 				size="sm"
 				variant="subtle"
 				:options="scopeOptions"
@@ -30,17 +139,16 @@
 				aria-label="Usage scope"
 			/>
 			<Select
-				v-if="agentOptions.length > 1"
-				class="w-full sm:w-auto sm:min-w-[130px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
+				v-if="agentOptions.length > 1 || agentId !== 'all'"
+				class="w-full min-w-0 sm:w-auto sm:min-w-[130px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
 				size="sm"
 				variant="subtle"
 				:options="agentOptions"
 				v-model="agentId"
 				aria-label="Filter by agent"
 			/>
-			<TabButtons v-model="metric" class="sm:ml-auto" :buttons="USAGE_METRICS" />
 			<Select
-				class="w-full sm:w-auto sm:min-w-[125px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
+				class="w-full min-w-0 sm:w-auto sm:min-w-[125px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
 				size="sm"
 				variant="subtle"
 				:options="USAGE_PERIODS"
@@ -49,74 +157,29 @@
 			/>
 		</div>
 
-		<!-- Compact Context & Token Cap Strip (this chat + user/tenant limits) -->
+		<p class="sr-only" role="status">
+			{{
+				dashboardLoading
+					? dashboard
+						? "Refreshing usage history"
+						: "Loading usage history"
+					: ""
+			}}
+		</p>
 		<div
-			v-if="showStatusStrip"
-			class="mb-6 flex flex-col gap-3 rounded-lg border border-outline-gray-1 bg-surface-gray-1 px-4 py-3"
+			v-if="dashboardLoading && !dashboard"
+			class="flex flex-col gap-4 motion-safe:animate-pulse"
+			aria-hidden="true"
 		>
-			<div v-if="usage" class="flex flex-wrap items-center justify-between gap-2 text-xs">
-				<span class="text-ink-gray-6">
-					This chat:
-					<strong class="font-medium text-ink-gray-9">{{ context.text }}</strong>
-				</span>
-				<span v-if="s" class="text-ink-gray-5 tabular-nums">
-					{{ s.msgCount }} messages · {{ usage.chat_tool_calls ?? 0 }} tool calls ·
-					{{ s.convCount }} conversations
-				</span>
-			</div>
-
-			<div
-				v-if="hasMeasured && measured.monthly_token_limit > 0"
-				class="flex flex-col gap-1.5"
-			>
-				<div class="h-1.5 overflow-hidden rounded-full bg-surface-gray-3">
-					<div
-						class="h-full rounded-full bg-surface-gray-7 transition-all"
-						:style="{ width: measuredPct + '%' }"
-					/>
-				</div>
-				<div
-					class="flex items-center justify-between text-xs text-ink-gray-5 tabular-nums"
-				>
-					<span>
-						{{ fmtTokens(limitUsage.used) }} of
-						{{ fmtTokens(measured.monthly_token_limit) }} {{ limitUsage.label }},
-						{{ measuredPct }}%
-					</span>
-					<span v-if="measured.last_usage_at">
-						Last activity {{ timeAgo(measured.last_usage_at) }}
-					</span>
-				</div>
-			</div>
-
-			<div v-else-if="usage && usage.budget_monthly" class="flex flex-col gap-1.5">
-				<div class="h-1.5 overflow-hidden rounded-full bg-surface-gray-3">
-					<div
-						class="h-full rounded-full bg-surface-gray-7 transition-all"
-						:style="{ width: usagePct + '%' }"
-					/>
-				</div>
-				<div class="text-xs text-ink-gray-5 tabular-nums">
-					{{ fmtTokens(usage.month_tokens) }} of
-					{{ fmtTokens(usage.budget_monthly) }} this month, {{ usagePct }}%
-				</div>
-			</div>
-		</div>
-
-		<!-- Loading placeholder before first dashboard response -->
-		<div
-			v-if="dashboardLoading && !effectiveDashboard"
-			class="flex flex-col gap-4 py-4"
-			role="status"
-		>
-			<div class="h-32 animate-pulse rounded-xl bg-surface-gray-2" />
-			<div class="h-48 animate-pulse rounded-xl bg-surface-gray-2" />
+			<div class="h-24 rounded-lg bg-surface-gray-2" />
+			<div class="h-[260px] rounded-lg bg-surface-gray-2" />
 		</div>
 
 		<!-- Dashboard load error -->
 		<div
-			v-else-if="dashboardError && !effectiveDashboard"
+			v-else-if="dashboardError && !dashboard"
 			class="flex flex-col items-start gap-3 rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-5"
+			data-testid="dashboard-error"
 		>
 			<p class="text-sm text-ink-gray-7">Could not load usage analytics right now.</p>
 			<Button
@@ -129,190 +192,64 @@
 			/>
 		</div>
 
-		<!-- Savings Band + Usage Report -->
+		<!-- Usage Report -->
 		<div
-			v-else-if="effectiveDashboard"
-			class="flex flex-col gap-8 transition-opacity duration-150"
-			:class="{ 'opacity-60 pointer-events-none': dashboardLoading }"
+			v-else-if="dashboard"
+			class="flex min-w-0 flex-col gap-4"
+			:aria-busy="dashboardLoading"
 		>
-			<UsageSavingsBand
-				v-if="savings && savings.rows.length"
-				:savings="savings"
-				:collapsed="savingsCollapsed"
-				@update:collapsed="setSavingsCollapsed"
-				@plan="choosePlan"
-			/>
-
-			<UsageReport
-				:result="effectiveDashboard"
-				:metric="metric"
-				:dark="dark"
-				:per-model-limits="perModel"
-			/>
-		</div>
-
-		<!-- Tenant-wide pool status and metered cost (Admin / System Manager only) -->
-		<template v-if="canSeeMetering">
-			<hr class="my-8 border-outline-gray-1" />
-
-			<h3 class="text-base font-semibold text-ink-gray-9">Workspace pool</h3>
-			<p class="mt-1 text-p-sm text-ink-gray-6">
-				Status and metered cost for the model pool this workspace shares.
-			</p>
-
-			<div class="mt-4 flex flex-col gap-4">
-				<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
-					<h4 class="text-sm font-semibold text-ink-gray-9">Status</h4>
-					<div class="mt-2">
-						<KvRow label="Mode" :value="modeLabel" />
-						<KvRow label="Sync" :value="syncLabel" />
-						<KvRow
-							v-if="meteringSync.last_sync_at"
-							label="Last sync"
-							:value="meteringSync.last_sync_at"
-						/>
-					</div>
-				</div>
-
-				<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
-					<h4 class="text-sm font-semibold text-ink-gray-9">Active pool</h4>
-					<div class="mt-2">
-						<KvRow label="Preset" :value="meteringConfig.preset || 'Custom'" />
-						<KvRow
-							label="Routing"
-							:value="meteringConfig.routing_mode || 'failover'"
-						/>
-					</div>
-					<div class="mt-2 flex flex-col gap-2">
-						<div
-							v-for="(m, i) in meteringConfig.models || []"
-							:key="i"
-							class="flex items-center justify-between gap-4 text-sm text-ink-gray-8"
-						>
-							<span>{{ m.provider }} · {{ m.model }}</span>
-							<Badge
-								:label="i === 0 ? 'runs every turn' : 'backup'"
-								:theme="i === 0 ? 'blue' : 'gray'"
-								variant="subtle"
-							/>
-						</div>
-					</div>
-				</div>
-
-				<div class="rounded-lg border border-outline-gray-1 bg-surface-white p-4">
-					<h4 class="flex items-center gap-2 text-sm font-semibold text-ink-gray-9">
-						Metered cost
-						<span class="text-p-sm font-normal text-ink-gray-5">
-							· {{ meteringUsage.period || "current period" }}
-						</span>
-					</h4>
-					<Button
-						v-if="meteringUsageError"
-						class="mt-2"
-						variant="subtle"
-						label="Retry"
-						iconLeft="refresh-cw"
-						:loading="meteringLoading"
-						@click="loadMetering"
-					/>
-					<p
-						v-else-if="!meteringUsage.applicable"
-						class="mt-2 text-p-sm text-ink-gray-5"
-					>
-						Metering comes from the managed proxy. This tenant's models are called
-						straight from its container, so there is no proxy to meter.
-					</p>
-					<template v-else>
-						<div class="mt-2 grid grid-cols-3 gap-4">
-							<div class="rounded-md border border-outline-gray-1 p-3.5">
-								<div class="text-xl font-medium tabular-nums text-ink-gray-9">
-									{{ meteringUsage.tokens_in }}
-								</div>
-								<div class="mt-1 text-xs text-ink-gray-6">Tokens in</div>
-							</div>
-							<div class="rounded-md border border-outline-gray-1 p-3.5">
-								<div class="text-xl font-medium tabular-nums text-ink-gray-9">
-									{{ meteringUsage.tokens_out }}
-								</div>
-								<div class="mt-1 text-xs text-ink-gray-6">Tokens out</div>
-							</div>
-							<div class="rounded-md border border-outline-gray-1 p-3.5">
-								<div class="text-xl font-medium tabular-nums text-ink-gray-9">
-									{{ formatUsd(meteringUsage.cost_usd) }}
-								</div>
-								<div class="mt-1 text-xs text-ink-gray-6">Cost</div>
-							</div>
-						</div>
-						<div class="mt-4 flex flex-col gap-4">
-							<div v-if="perModelSpec">
-								<h4 class="mb-1 text-sm font-medium text-ink-gray-7">
-									Tokens by model
-								</h4>
-								<JvChart :spec="perModelSpec" :dark="dark" />
-							</div>
-							<div v-if="perModelCostSpec">
-								<h4 class="mb-1 text-sm font-medium text-ink-gray-7">
-									Cost by model
-								</h4>
-								<JvChart :spec="perModelCostSpec" :dark="dark" />
-							</div>
-							<EChart v-if="gaugeOption" :option="gaugeOption" />
-						</div>
-					</template>
-				</div>
+			<div
+				v-if="dashboardRefreshError"
+				class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-gray-1 bg-surface-gray-1 px-4 py-2.5 text-xs text-ink-gray-6"
+				role="status"
+				data-testid="dashboard-stale-notice"
+			>
+				<span>Could not refresh usage analytics. Showing previously loaded data.</span>
+				<Button
+					variant="subtle"
+					size="sm"
+					label="Retry"
+					iconLeft="refresh-cw"
+					:loading="dashboardLoading"
+					@click="loadDashboard"
+				/>
 			</div>
-		</template>
+
+			<UsageReport :result="dashboard" :metric="metric" :dark="dark">
+				<template #trend-controls>
+					<TabButtons
+						v-model="metric"
+						:buttons="USAGE_METRICS"
+						aria-label="Chart and breakdown metric"
+					/>
+				</template>
+			</UsageReport>
+		</div>
 	</SettingsPane>
 </template>
 
 <script setup>
-import { ref, computed, watch } from "vue";
-import { Badge, Button, Select, TabButtons } from "frappe-ui";
+import { ref, computed, watch, onDeactivated, onUnmounted } from "vue";
+import { Button, Select, TabButtons } from "frappe-ui";
 import { useShellStore } from "@/stores/shell";
 import { timeAgo } from "@/utils/datetime";
 import SettingsPane from "@/components/settings/SettingsPane.vue";
-import KvRow from "@/components/settings/KvRow.vue";
-import UsageSavingsBand from "@/components/settings/UsageSavingsBand.vue";
+import UsageLimitBar from "@/components/settings/UsageLimitBar.vue";
+import UsagePlans from "@/components/settings/UsagePlans.vue";
+import UsageProviderBalances from "@/components/settings/UsageProviderBalances.vue";
 import UsageReport from "@/components/settings/UsageReport.vue";
-import JvChart from "@/charts/JvChart.vue";
-import EChart from "@/charts/EChart.vue";
-import { budgetGaugeOption, perModelBarSpec, formatUsd } from "@/charts/usageCharts.js";
-import { humaniseSyncStatus } from "@/lib/syncStatus";
-import { fmtTokens, contextReading, limitWindow } from "@/lib/tokens.js";
-import { connectionModeLabel } from "@/llm/pool";
+import { fmtTokens, contextReading, limitWindow, LIMIT_PERIOD_OPTIONS } from "@/lib/tokens.js";
+import { modelDisplayLabel } from "@/utils/usageModel";
 import { useJarvisTheme } from "@/theme";
 import { useKeptAlive } from "@/composables/useKeptAlive";
+import { useProviderRefresh } from "@/composables/useProviderRefresh";
 import {
 	USAGE_METRICS,
 	USAGE_PERIODS,
-	computeUsageSavings,
-	normalizeProviderKey,
+	isValidBalancePayload,
+	isValidDashboardPayload,
 } from "@/utils/usageAnalytics";
 import * as api from "@/api";
-
-const PLANS_STORAGE_KEY = "jarvis:usage-plans";
-const COLLAPSED_STORAGE_KEY = "jarvis:usage-savings-collapsed";
-
-function readStoredPlans() {
-	try {
-		const raw = localStorage.getItem(PLANS_STORAGE_KEY);
-		const parsed = raw ? JSON.parse(raw) : {};
-		return parsed && typeof parsed === "object" ? parsed : {};
-	} catch {
-		return {};
-	}
-}
-
-function readStoredCollapsed() {
-	try {
-		const raw = localStorage.getItem(COLLAPSED_STORAGE_KEY);
-		if (raw === "true") return true;
-		if (raw === "false") return false;
-		return null;
-	} catch {
-		return null;
-	}
-}
 
 const shell = useShellStore();
 const s = computed(() => shell.chatContext?.sessionStats || null);
@@ -320,13 +257,7 @@ const { effectiveDark: dark } = useJarvisTheme();
 
 const isSM = !!window.is_system_manager;
 const isAdmin = !!window.is_jarvis_admin;
-const canSeeMetering = isSM || isAdmin;
-
-const paneDescription = computed(() =>
-	canSeeMetering
-		? "Usage, API cost estimates, and workspace pool."
-		: "API cost estimates, token usage, and plan savings."
-);
+const canSeeWorkspaceUsage = isSM || isAdmin;
 
 // ---- Filter controls -------------------------------------------------------
 const metric = ref("cost");
@@ -339,226 +270,517 @@ const scopeOptions = [
 	{ label: "Workspace", value: "workspace" },
 ];
 
+// ---- Request sequencing & lifecycle ----------------------------------------
+let unmounted = false;
+let usageReqId = 0;
+let dashboardReqId = 0;
+let planLimitsReqId = 0;
+let providerBalancesReqId = 0;
+let usagePending = 0;
+let dashboardPending = 0;
+let planLimitsPending = 0;
+let providerBalancesPending = 0;
+
+function rawPct(num, den) {
+	const d = Number(den);
+	if (!Number.isFinite(d) || d <= 0) return 0;
+	const n = Math.max(0, Number(num) || 0);
+	return (n / d) * 100;
+}
+
+function clampPct(num, den) {
+	return Math.min(100, Math.round(rawPct(num, den)));
+}
+
+function remainingLimitText(usedVal, limitVal) {
+	const limit = Number(limitVal);
+	const used = Math.max(0, Number(usedVal) || 0);
+	if (!Number.isFinite(limit) || limit <= 0) return "";
+	if (used > limit) return `${fmtTokens(used - limit)} over limit`;
+	if (used === limit) return "Limit reached";
+	return `${fmtTokens(limit - used)} remaining`;
+}
+
 // ---- Legacy per-chat context + token limit counters ------------------------
 const usage = ref(null);
 const measured = computed(() => (usage.value && usage.value.measured) || null);
-const hasMeasured = computed(() => !!(measured.value && Number(measured.value.total_tokens || 0)));
+const hasConfiguredLimit = computed(
+	() => !!(measured.value && Number(measured.value.monthly_token_limit) > 0),
+);
 const context = computed(() => contextReading(usage.value));
 const limitUsage = computed(() => limitWindow(measured.value));
-const measuredPct = computed(() => {
-	const m = measured.value;
-	if (!m || !m.monthly_token_limit) return 0;
-	return Math.min(
-		100,
-		Math.round((limitUsage.value.used / Number(m.monthly_token_limit)) * 100)
+const limitTitle = computed(() => {
+	const period = LIMIT_PERIOD_OPTIONS.find(
+		({ value }) => value === measured.value?.limit_period,
 	);
+	return `${period?.label || "All time"} token limit`;
 });
-const perModel = computed(() => (measured.value && measured.value.per_model) || []);
-const usagePct = computed(() => {
-	const u = usage.value;
-	if (!u || !u.budget_monthly) return 0;
-	return Math.min(100, Math.round((u.month_tokens / u.budget_monthly) * 100));
-});
+const rawMeasuredPct = computed(() =>
+	rawPct(limitUsage.value.used, measured.value?.monthly_token_limit),
+);
+const measuredPct = computed(() =>
+	clampPct(limitUsage.value.used, measured.value?.monthly_token_limit),
+);
+const rawUsagePct = computed(() => rawPct(usage.value?.month_tokens, usage.value?.budget_monthly));
+const usagePct = computed(() => clampPct(usage.value?.month_tokens, usage.value?.budget_monthly));
+// Models with their own monthly cap, and how much of it this month used.
+const cappedModels = computed(() =>
+	((measured.value && measured.value.per_model) || [])
+		.filter((m) => Number(m.monthly_token_limit) > 0)
+		.map((m) => ({
+			...m,
+			rawPct: rawPct(m.month_tokens, m.monthly_token_limit),
+			pct: clampPct(m.month_tokens, m.monthly_token_limit),
+		})),
+);
 const showStatusStrip = computed(
-	() => !!(usage.value || (hasMeasured.value && measured.value?.monthly_token_limit > 0))
+	() => !!(usage.value || hasConfiguredLimit.value || cappedModels.value.length),
 );
 
 async function loadUsage() {
+	const reqId = ++usageReqId;
+	usagePending++;
 	try {
-		usage.value = await api.getUsage(shell.chatContext?.conversationId);
+		const res = await api.getUsage(shell.chatContext?.conversationId);
+		if (unmounted || reqId !== usageReqId) return false;
+		usage.value = res;
 		return true;
 	} catch {
+		if (unmounted || reqId !== usageReqId) return false;
 		usage.value = null;
 		return false;
+	} finally {
+		usagePending = Math.max(0, usagePending - 1);
 	}
 }
 
 // ---- Usage analytics dashboard -------------------------------------------
 const dashboard = ref(null);
+const dashboardLoadedKey = ref("");
+const dashboardLoadedScope = ref("");
+const scopeAgents = ref([]);
 const dashboardLoading = ref(false);
 const dashboardError = ref(false);
-const planChoices = ref(readStoredPlans());
-const storedCollapsedPref = ref(readStoredCollapsed());
+const dashboardRefreshError = ref(false);
 
 async function loadDashboard() {
 	if (typeof api.getUsageDashboard !== "function") return true;
+	const requestedPeriod = period.value;
+	const requestedAgent = agentId.value;
+	const requestedScope = canSeeWorkspaceUsage ? scope.value : "me";
+	const filterKey = `${requestedPeriod}|${requestedAgent}|${requestedScope}`;
+	const isSameFilter = dashboard.value !== null && dashboardLoadedKey.value === filterKey;
+
+	// Never expose a previous scope/filter's data while loading or after failure of a new filter.
+	if (!isSameFilter) {
+		dashboard.value = null;
+		dashboardLoadedKey.value = "";
+		if (dashboardLoadedScope.value !== requestedScope) {
+			scopeAgents.value = [];
+		}
+	}
+
+	const reqId = ++dashboardReqId;
+	dashboardPending++;
 	dashboardLoading.value = true;
 	dashboardError.value = false;
+	dashboardRefreshError.value = false;
+
 	try {
 		const res = await api.getUsageDashboard({
-			period: period.value,
-			agentId: agentId.value === "all" ? "" : agentId.value,
-			scope: canSeeMetering ? scope.value : "me",
+			period: requestedPeriod,
+			agentId: requestedAgent === "all" ? "" : requestedAgent,
+			scope: requestedScope,
 		});
-		if (res) {
-			dashboard.value = res;
+		if (unmounted || reqId !== dashboardReqId) return false;
+
+		if (!isValidDashboardPayload(res)) {
+			if (isSameFilter && dashboard.value) {
+				dashboardRefreshError.value = true;
+			} else {
+				dashboard.value = null;
+				dashboardLoadedKey.value = "";
+				dashboardError.value = true;
+			}
+			return false;
+		}
+
+		const availableList = Array.isArray(res.availableAgents) ? res.availableAgents : [];
+		const availableIds = new Set(availableList.map((a) => a.id));
+		const agentInvalid =
+			requestedAgent !== "all" &&
+			(res.agentUnavailable || (res.agentId === null && !availableIds.has(requestedAgent)));
+
+		dashboard.value = res;
+		dashboardLoadedKey.value = filterKey;
+		dashboardLoadedScope.value = requestedScope;
+		scopeAgents.value = availableList;
+		dashboardError.value = false;
+		dashboardRefreshError.value = false;
+
+		if (agentInvalid && agentId.value === requestedAgent) {
+			// Clear the unavailable agent selection; the filter watcher reloads cleanly for "all".
+			agentId.value = "all";
 		}
 		return true;
 	} catch {
-		dashboardError.value = true;
+		if (unmounted || reqId !== dashboardReqId) return false;
+		if (isSameFilter && dashboard.value) {
+			dashboardRefreshError.value = true;
+		} else {
+			dashboard.value = null;
+			dashboardLoadedKey.value = "";
+			dashboardError.value = true;
+		}
 		return false;
 	} finally {
-		dashboardLoading.value = false;
+		dashboardPending = Math.max(0, dashboardPending - 1);
+		if (!unmounted && reqId === dashboardReqId) {
+			dashboardLoading.value = false;
+		}
 	}
 }
 
-// Fallback synthesis if backend returned nothing yet (or partial mock) while getUsage has measured rows
-const effectiveDashboard = computed(() => {
-	if (dashboard.value) return dashboard.value;
-	const m = measured.value;
-	if (!m || !Number(m.total_tokens || 0)) return null;
-	const models = (m.per_model || []).map((row) => ({
-		provider: "other",
-		model: row.model,
-		uncachedInput: Number(row.month_input_tokens || 0),
-		cachedInput: null,
-		cacheCreation: null,
-		output: Number(row.month_output_tokens || 0),
-		processedTokens: Number(row.month_tokens || 0),
-		estimatedCostUsd: null,
-		share: m.month_tokens > 0 ? Number(row.month_tokens || 0) / Number(m.month_tokens) : 0,
-	}));
-	return {
-		period: period.value,
-		scope: "me",
-		availableAgents: [],
-		subscriptionProviders: [],
-		collectionStartedAt: new Date().toISOString(),
-		updatedAt: m.last_usage_at || null,
-		totals: {
-			uncachedInput: Number(m.month_input_tokens || 0),
-			cachedInput: null,
-			cacheCreation: null,
-			output: Number(m.month_output_tokens || 0),
-			processedTokens: Number(m.month_tokens || 0),
-			estimatedCostUsd: null,
-			sessions: s.value ? s.value.convCount || 0 : 0,
-			userMessages: s.value ? s.value.userMsgCount || 0 : 0,
-			assistantMessages: s.value ? s.value.assistantMsgCount || 0 : 0,
-			turns: s.value ? s.value.assistantMsgCount || 0 : 0,
-			missingUsageTurns: 0,
-			estimatedOutputTurns: 0,
-			unpricedRecords: models.length,
-		},
-		daily: [],
-		providerDaily: [],
-		models,
-		agents: [],
-	};
-});
-
 const agentOptions = computed(() => {
-	const list = effectiveDashboard.value?.availableAgents || [];
+	const list = dashboard.value?.availableAgents || scopeAgents.value || [];
 	return [
 		{ label: "All agents", value: "all" },
 		...list.map((a) => ({ label: a.label, value: a.id })),
 	];
 });
 
-const savings = computed(() => computeUsageSavings(effectiveDashboard.value, planChoices.value));
+// ---- Plan limits & API credit balances -------------------------------------
+// Read independently of historical analytics so provider failures never hide usage.
+const MAX_BALANCE_RETRIES = 6;
+const BASE_BALANCE_RETRY_MS = 15000;
+const MAX_BALANCE_RETRY_MS = 300000;
 
-const savingsCollapsed = computed(() => {
-	if (storedCollapsedPref.value !== null) return storedCollapsedPref.value;
-	// Default expanded when user has subscription savings, collapsed when comparing pure API-key usage
-	const subs = effectiveDashboard.value?.subscriptionProviders || [];
-	return !(subs.length > 0 && (savings.value?.savedUsd || 0) > 0);
-});
+const planLimits = ref([]);
+const subscriptionReceivedAt = ref(0);
+const subscriptionMaxAgeMs = ref(300000);
+const providerBalances = ref([]);
+const providerBalancesUpdatedAt = ref(null);
+const providerBalancesMaxAgeMs = ref(180000);
+const balanceRetryAttempts = ref(0);
+const balanceRetryDeadlineMs = ref(null);
+const balanceHasKnownCapableProvider = ref(null);
+let planLimitsConfigVersion = shell.llmConfigVersion;
+let providerBalancesConfigVersion = shell.llmConfigVersion;
 
-function setSavingsCollapsed(val) {
-	storedCollapsedPref.value = !!val;
-	try {
-		localStorage.setItem(COLLAPSED_STORAGE_KEY, String(!!val));
-	} catch {
-		/* ignore */
+function isUnauthorizedError(err) {
+	const status = Number(err?.status ?? err?.httpStatus ?? err?.response?.status);
+	return status === 401 || status === 403;
+}
+
+function scheduleBalanceRetry(retryAfterSecs = null) {
+	if (balanceHasKnownCapableProvider.value === false) {
+		balanceRetryDeadlineMs.value = null;
+		return;
+	}
+	if (balanceRetryAttempts.value >= MAX_BALANCE_RETRIES) {
+		balanceRetryDeadlineMs.value = null;
+		return;
+	}
+	const attempt = balanceRetryAttempts.value;
+	const expDelay = Math.min(MAX_BALANCE_RETRY_MS, BASE_BALANCE_RETRY_MS * 2 ** attempt);
+	const parsedRetry = Number(retryAfterSecs);
+	const delayMs =
+		Number.isFinite(parsedRetry) && parsedRetry > 0
+			? Math.min(3600000, Math.max(5000, parsedRetry * 1000))
+			: expDelay;
+	balanceRetryAttempts.value = attempt + 1;
+	balanceRetryDeadlineMs.value = Date.now() + delayMs;
+}
+
+function stripExpiredPlanWindows(providers, nowMs = Date.now()) {
+	const out = [];
+	for (const p of providers || []) {
+		if (!p || typeof p !== "object") continue;
+		const validWindows = {};
+		if (p.windows && typeof p.windows === "object") {
+			for (const [k, w] of Object.entries(p.windows)) {
+				if (!w || typeof w !== "object") continue;
+				if (w.resets_at) {
+					const ts = Date.parse(w.resets_at);
+					if (Number.isFinite(ts) && ts <= nowMs) continue;
+				}
+				validWindows[k] = w;
+			}
+		}
+		const validNorm = Array.isArray(p.normalizedWindows)
+			? p.normalizedWindows.filter((w) => {
+					if (!w || typeof w !== "object") return false;
+					if (w.resetsAt) {
+						const ts = Date.parse(w.resetsAt);
+						if (Number.isFinite(ts) && ts <= nowMs) return false;
+					}
+					return true;
+				})
+			: undefined;
+		if (Object.keys(validWindows).length > 0 || (validNorm && validNorm.length > 0)) {
+			const next = { ...p, windows: validWindows };
+			if (validNorm !== undefined) next.normalizedWindows = validNorm;
+			out.push(next);
+		}
+	}
+	return out;
+}
+
+function resetAccountScopedCapacity() {
+	++planLimitsReqId;
+	++providerBalancesReqId;
+	planLimits.value = [];
+	subscriptionReceivedAt.value = 0;
+	subscriptionMaxAgeMs.value = 300000;
+	providerBalances.value = [];
+	providerBalancesUpdatedAt.value = null;
+	providerBalancesMaxAgeMs.value = 180000;
+	balanceRetryAttempts.value = 0;
+	balanceRetryDeadlineMs.value = null;
+	balanceHasKnownCapableProvider.value = null;
+	planLimitsConfigVersion = shell.llmConfigVersion;
+	providerBalancesConfigVersion = shell.llmConfigVersion;
+	if (dashboard.value && Array.isArray(dashboard.value.subscriptionProviders)) {
+		dashboard.value = { ...dashboard.value, subscriptionProviders: [] };
 	}
 }
 
-function choosePlan(provider, planId) {
-	const key = normalizeProviderKey(provider);
-	planChoices.value = { ...planChoices.value, [key]: planId };
-	try {
-		localStorage.setItem(PLANS_STORAGE_KEY, JSON.stringify(planChoices.value));
-	} catch {
-		/* ignore */
+async function loadPlanLimits({ clearExisting = false } = {}) {
+	const reqConfigVersion = shell.llmConfigVersion;
+	if (clearExisting || reqConfigVersion !== planLimitsConfigVersion) {
+		planLimits.value = [];
+		subscriptionReceivedAt.value = 0;
+		planLimitsConfigVersion = reqConfigVersion;
+	} else if (planLimits.value.length) {
+		// Ordinary same-account refresh: keep verified still-valid windows visible, strip expired ones.
+		planLimits.value = stripExpiredPlanWindows(planLimits.value);
 	}
-}
-
-// ---- Workspace pool status/cost (admin/SM only) ----------------------------
-const meteringConfig = ref({ models: [], proxy_active: 0 });
-const meteringUsage = ref({ applicable: false, per_model: [], used_vs_limit: {} });
-const meteringSync = ref({});
-const meteringUsageError = ref(false);
-const meteringLoading = ref(false);
-
-const paneError = computed(() =>
-	meteringUsageError.value ? "Usage is unavailable right now." : ""
-);
-
-const modeLabel = computed(() =>
-	connectionModeLabel(
-		meteringConfig.value.proxy_active,
-		(meteringConfig.value.models || []).filter((m) => m.enabled !== false).length
-	)
-);
-const syncLabel = computed(() => humaniseSyncStatus(meteringSync.value.last_sync_status).text);
-
-const perModelSpec = computed(() =>
-	(meteringUsage.value.per_model || []).length
-		? perModelBarSpec(meteringUsage.value.per_model, "tokens")
-		: null
-);
-const perModelCostSpec = computed(() =>
-	(meteringUsage.value.per_model || []).length
-		? perModelBarSpec(meteringUsage.value.per_model, "cost")
-		: null
-);
-const gaugeOption = computed(() => {
-	const uv = meteringUsage.value.used_vs_limit || {};
-	return budgetGaugeOption(uv.used_usd, uv.limit_usd, dark.value);
-});
-
-async function loadMeteringField(fetchFn, target) {
+	const reqId = ++planLimitsReqId;
+	planLimitsPending++;
 	try {
-		target.value = (await fetchFn()) || target.value;
+		const res = await api.getSubscriptionUsage();
+		if (
+			unmounted ||
+			reqId !== planLimitsReqId ||
+			reqConfigVersion !== shell.llmConfigVersion
+		) {
+			return false;
+		}
+		const ttlSec = Number(res?.cacheTtlSeconds);
+		if (Number.isFinite(ttlSec) && ttlSec > 0) {
+			subscriptionMaxAgeMs.value = ttlSec * 1000;
+		}
+		subscriptionReceivedAt.value = Date.now();
+		planLimits.value = stripExpiredPlanWindows(
+			Array.isArray(res?.providers) ? res.providers : [],
+		);
+		planLimitsConfigVersion = reqConfigVersion;
 		return true;
 	} catch {
-		return false;
+		if (
+			unmounted ||
+			reqId !== planLimitsReqId ||
+			reqConfigVersion !== shell.llmConfigVersion
+		) {
+			return false;
+		}
+		planLimits.value = [];
+		subscriptionReceivedAt.value = 0;
+		return true;
+	} finally {
+		planLimitsPending = Math.max(0, planLimitsPending - 1);
 	}
 }
 
-async function loadMetering() {
-	meteringLoading.value = true;
-	meteringUsageError.value = false;
-	const results = await Promise.all([
-		loadMeteringField(api.getLlmConfig, meteringConfig),
-		loadMeteringField(api.getLlmUsage, meteringUsage),
-		loadMeteringField(api.getLlmSyncStatus, meteringSync),
-	]);
-	if (results.includes(false)) meteringUsageError.value = true;
-	meteringLoading.value = false;
-	return !results.includes(false);
+async function loadProviderBalances({ clearExisting = false, isAuto = false } = {}) {
+	if (!canSeeWorkspaceUsage || typeof api.getProviderBalances !== "function") {
+		providerBalances.value = [];
+		providerBalancesUpdatedAt.value = null;
+		balanceRetryAttempts.value = 0;
+		balanceRetryDeadlineMs.value = null;
+		balanceHasKnownCapableProvider.value = false;
+		return true;
+	}
+	const reqConfigVersion = shell.llmConfigVersion;
+	if (clearExisting || reqConfigVersion !== providerBalancesConfigVersion) {
+		providerBalances.value = [];
+		providerBalancesUpdatedAt.value = null;
+		balanceRetryAttempts.value = 0;
+		balanceRetryDeadlineMs.value = null;
+		balanceHasKnownCapableProvider.value = null;
+		providerBalancesConfigVersion = reqConfigVersion;
+	}
+	if (!isAuto) {
+		balanceRetryAttempts.value = 0;
+		balanceRetryDeadlineMs.value = null;
+	}
+	const reqId = ++providerBalancesReqId;
+	providerBalancesPending++;
+	try {
+		const res = await api.getProviderBalances();
+		if (
+			unmounted ||
+			reqId !== providerBalancesReqId ||
+			reqConfigVersion !== shell.llmConfigVersion
+		) {
+			return false;
+		}
+		if (isValidBalancePayload(res) && res.authorized !== false) {
+			providerBalances.value = res.providers;
+			providerBalancesUpdatedAt.value = res.updatedAt || null;
+			const ttlSec = Number(res.cacheTtlSeconds);
+			providerBalancesMaxAgeMs.value =
+				Number.isFinite(ttlSec) && ttlSec > 0 ? ttlSec * 1000 : 180000;
+			if (typeof res.hasBalanceProviders === "boolean") {
+				balanceHasKnownCapableProvider.value = res.hasBalanceProviders;
+			} else if (res.providers.length > 0) {
+				balanceHasKnownCapableProvider.value = true;
+			}
+
+			const retryableRows = res.providers.filter(
+				(r) =>
+					r &&
+					typeof r === "object" &&
+					(r.retryable === true ||
+						r.status === "temporarily_unavailable" ||
+						r.status === "rate_limited" ||
+						r.status === "partial"),
+			);
+			if (retryableRows.length > 0) {
+				const retrySecs = retryableRows
+					.map((r) => Number(r.retryAfterSeconds))
+					.filter((n) => Number.isFinite(n) && n > 0);
+				scheduleBalanceRetry(retrySecs.length ? Math.min(...retrySecs) : null);
+			} else {
+				balanceRetryAttempts.value = 0;
+				balanceRetryDeadlineMs.value = null;
+			}
+		} else {
+			// Permission revoked or invalid payload -> remove previously authorized data immediately.
+			providerBalances.value = [];
+			providerBalancesUpdatedAt.value = null;
+			balanceRetryAttempts.value = 0;
+			balanceRetryDeadlineMs.value = null;
+			if (res && res.authorized === false) {
+				balanceHasKnownCapableProvider.value = false;
+			} else {
+				scheduleBalanceRetry();
+			}
+		}
+		providerBalancesConfigVersion = reqConfigVersion;
+		return true;
+	} catch (err) {
+		if (
+			unmounted ||
+			reqId !== providerBalancesReqId ||
+			reqConfigVersion !== shell.llmConfigVersion
+		) {
+			return false;
+		}
+		if (isUnauthorizedError(err)) {
+			providerBalances.value = [];
+			providerBalancesUpdatedAt.value = null;
+			balanceRetryAttempts.value = 0;
+			balanceRetryDeadlineMs.value = null;
+			balanceHasKnownCapableProvider.value = false;
+		} else {
+			// Preserve unrelated valid rows already loaded for this exact config version
+			// while scheduling a bounded exponential backoff retry.
+			scheduleBalanceRetry();
+		}
+		providerBalancesConfigVersion = reqConfigVersion;
+		return true;
+	} finally {
+		providerBalancesPending = Math.max(0, providerBalancesPending - 1);
+	}
 }
 
 async function refreshAll() {
-	await Promise.all([loadUsage(), loadDashboard(), canSeeMetering ? loadMetering() : true]);
-}
-
-const { isActive, markStale } = useKeptAlive(async () => {
 	const results = await Promise.all([
 		loadUsage(),
 		loadDashboard(),
-		canSeeMetering ? loadMetering() : true,
+		loadPlanLimits(),
+		canSeeWorkspaceUsage ? loadProviderBalances() : true,
 	]);
 	return !results.includes(false);
+}
+
+const { isActive, markStale } = useKeptAlive(refreshAll);
+
+const { resetAutoTracking } = useProviderRefresh({
+	getProviders: () => planLimits.value,
+	getSubscriptionMaxAgeMs: () => subscriptionMaxAgeMs.value,
+	getSubscriptionReceivedAt: () => subscriptionReceivedAt.value,
+	getBalances: () => providerBalances.value,
+	getBalanceUpdatedAt: () => providerBalancesUpdatedAt.value,
+	getBalanceMaxAgeMs: () => providerBalancesMaxAgeMs.value,
+	getBalanceRetryDeadlineMs: () => balanceRetryDeadlineMs.value,
+	isActive,
+	isSubscriptionBusy: () => planLimitsPending > 0,
+	isBalanceBusy: () => providerBalancesPending > 0,
+	onSubscriptionRefresh: () => loadPlanLimits(),
+	onBalanceRefresh: () => (canSeeWorkspaceUsage ? loadProviderBalances({ isAuto: true }) : true),
+	onVisibleRefresh: () => loadPlanLimits(),
+	onExpire: (nowMs) => {
+		if (planLimits.value.length) {
+			planLimits.value = stripExpiredPlanWindows(planLimits.value, nowMs);
+		}
+	},
 });
 
 watch(
 	() => shell.chatContext?.conversationId,
-	() => (isActive() ? loadUsage() : markStale())
+	() => (isActive() ? loadUsage() : markStale()),
 );
 
 watch([period, agentId, scope], () => {
 	if (isActive()) loadDashboard();
 	else markStale();
+});
+
+watch(
+	() => shell.llmConfigVersion,
+	() => {
+		// Immediately clear previous account data and invalidate in-flight requests from the
+		// previous connection/credential configuration (even while deactivated).
+		resetAccountScopedCapacity();
+		resetAutoTracking();
+		++dashboardReqId;
+		dashboardLoadedKey.value = "";
+		if (isActive()) {
+			loadDashboard();
+			loadPlanLimits({ clearExisting: true });
+			if (canSeeWorkspaceUsage) {
+				loadProviderBalances({ clearExisting: true });
+			}
+		} else {
+			markStale();
+		}
+	},
+);
+
+onDeactivated(() => {
+	const anyPending =
+		usagePending > 0 ||
+		dashboardPending > 0 ||
+		planLimitsPending > 0 ||
+		providerBalancesPending > 0 ||
+		dashboardLoading.value;
+	++usageReqId;
+	++dashboardReqId;
+	++planLimitsReqId;
+	++providerBalancesReqId;
+	dashboardLoading.value = false;
+	if (anyPending) {
+		markStale();
+	}
+});
+
+onUnmounted(() => {
+	unmounted = true;
+	++usageReqId;
+	++dashboardReqId;
+	++planLimitsReqId;
+	++providerBalancesReqId;
 });
 </script>

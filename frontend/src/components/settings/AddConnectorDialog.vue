@@ -234,6 +234,29 @@
 										<FeatherIcon name="external-link" class="size-3" />
 									</a>
 								</div>
+								<div
+									v-if="signinMissingScopes"
+									data-signin-missing
+									class="mt-3 jv-split-row"
+								>
+									<p class="jv-copy">{{ missingScopesCopy }}</p>
+									<Button
+										variant="subtle"
+										size="sm"
+										label="Sign in again"
+										class="shrink-0"
+										@click="beginSignIn"
+									/>
+								</div>
+								<!-- The sign-in stays: a failed "Sign in again" or Disconnect
+								shows its reason here, not in the signed-out block below. -->
+								<p
+									v-if="connectError"
+									data-connected-error
+									class="mt-3 text-xs leading-relaxed text-ink-red-4"
+								>
+									{{ connectError }}
+								</p>
 							</template>
 
 							<template v-else-if="connectError">
@@ -267,7 +290,14 @@
 								<div class="jv-split-row">
 									<div class="min-w-0 flex-1">
 										<h4 class="jv-heading">Sign in to {{ signinAppName }}</h4>
-										<p class="jv-copy mt-1.5">
+										<p v-if="oneClick" class="jv-copy mt-1.5">
+											One click: Jarvis Fleet signs you in and keeps the
+											sign-in, so there is no app to register. You confirm on
+											a Fleet page, then approve access.
+											{{ brand.agentName }} can only use the actions you
+											switch on next.
+										</p>
+										<p v-else class="jv-copy mt-1.5">
 											You will be sent to
 											{{ displaySigninHost || "the provider" }} to approve
 											access. {{ brand.agentName }} can only use the actions
@@ -280,6 +310,7 @@
 										label="Connect"
 										iconRight="external-link"
 										class="shrink-0"
+										:disabled="switchingToFleet"
 										@click="beginSignIn"
 									/>
 								</div>
@@ -404,7 +435,7 @@
 															!staticClient.id.trim() ||
 															!staticClient.secret.trim()
 														"
-														@click="saveStaticClient"
+														@click="saveStaticClient()"
 													/>
 												</div>
 											</div>
@@ -506,7 +537,12 @@
 
 				<!-- Other ways to connect, below the card -->
 				<div
-					v-if="showUseKeyInsteadLink || showSignInInsteadLink"
+					v-if="
+						showUseKeyInsteadLink ||
+						showSignInInsteadLink ||
+						showOwnAppLink ||
+						showOneClickLink
+					"
 					class="flex items-center justify-end"
 				>
 					<Button
@@ -526,6 +562,25 @@
 						:label="`Sign in with ${signinAppName} instead`"
 						:data-label="`Sign in with ${signinAppName} instead`"
 						@click="switchAuthMethod('OAuth')"
+					/>
+					<Button
+						v-if="showOwnAppLink"
+						variant="ghost"
+						size="sm"
+						icon-left="settings"
+						label="Use your own app instead"
+						data-label="Use your own app instead"
+						@click="chooseOwnApp(true)"
+					/>
+					<Button
+						v-if="showOneClickLink"
+						variant="ghost"
+						size="sm"
+						icon-left="zap"
+						label="Use one-click sign-in instead"
+						data-label="Use one-click sign-in instead"
+						:loading="switchingToFleet"
+						@click="useOneClick()"
 					/>
 				</div>
 			</div>
@@ -577,6 +632,10 @@
 				</div>
 
 				<template v-else>
+					<p v-if="!canEditActions" data-admin-policy class="jv-copy">
+						Your admin chooses the actions {{ brand.agentName }} may use for everyone.
+						Your own sign-in can allow fewer.
+					</p>
 					<FormControl
 						v-if="testState.tools.length > 5"
 						type="text"
@@ -634,6 +693,7 @@
 								<div class="shrink-0" @click.stop>
 									<Switch
 										:modelValue="sec.masterEnabled"
+										:disabled="!canEditActions || sec.noneGranted"
 										@update:modelValue="sec.toggleMaster"
 									/>
 								</div>
@@ -653,12 +713,14 @@
 											variant="ghost"
 											size="sm"
 											label="All"
+											:disabled="!canEditActions || sec.noneGranted"
 											@click="sec.setAll(true)"
 										/>
 										<Button
 											variant="ghost"
 											size="sm"
 											label="None"
+											:disabled="!canEditActions || sec.noneGranted"
 											@click="sec.setAll(false)"
 										/>
 									</div>
@@ -676,7 +738,8 @@
 									>
 										<Checkbox
 											class="mt-0.5 shrink-0"
-											:modelValue="!!selected[a.action]"
+											:modelValue="isOn(a)"
+											:disabled="!canEditActions || locked.has(a.action)"
 											@update:modelValue="
 												(on) => setActionAllowed(a.action, on)
 											"
@@ -696,6 +759,24 @@
 													variant="subtle"
 													size="sm"
 													label="Destructive"
+												/>
+												<Badge
+													v-if="!canEditActions && !selected[a.action]"
+													data-admin-off
+													theme="orange"
+													variant="subtle"
+													size="sm"
+													label="Turned off by your admin"
+												/>
+												<!-- An admin on a Shared row sets everyone's policy: their
+												own grant is not a reason to label an action here. -->
+												<Badge
+													v-if="a.granted === false && !setsSharedPolicy"
+													data-not-granted
+													theme="gray"
+													variant="subtle"
+													size="sm"
+													label="Not allowed by your sign-in"
 												/>
 											</span>
 											<span
@@ -740,7 +821,7 @@
 			</div>
 			<div v-else class="flex items-center justify-end gap-2">
 				<Button
-					v-if="isEdit"
+					v-if="isEdit && canEditActions"
 					variant="ghost"
 					theme="red"
 					label="Delete"
@@ -756,7 +837,13 @@
 					@click="openPermissionsTab"
 				/>
 				<Button
-					v-if="step === 2"
+					v-if="step === 2 && !canEditActions"
+					variant="solid"
+					label="Close"
+					@click="show = false"
+				/>
+				<Button
+					v-if="step === 2 && canEditActions"
 					variant="solid"
 					label="Save"
 					:loading="saving"
@@ -817,6 +904,7 @@ import {
 	Badge,
 	Button,
 	Checkbox,
+	confirmDialog,
 	Dialog,
 	FeatherIcon,
 	FormControl,
@@ -840,6 +928,7 @@ import {
 	setOauthClientCredentials,
 	testConnector,
 	updateConnector,
+	useFleetSignin,
 } from "@/api";
 import { brand } from "@/branding";
 import { errMessage, errHtml } from "@/lib/errors";
@@ -914,6 +1003,19 @@ function catalogAuthOf(name) {
 	return entry ? entry.auth : null;
 }
 const catalogEntry = computed(() => props.catalog.find((c) => c.name === form.preset) || null);
+// Fleet signs in to this preset and keeps the tokens: one click, no app to register.
+const presetUsesFleetOauth = computed(() => Boolean(catalogEntry.value?.fleet_oauth));
+// Whether Connect signs in through Fleet: the row decides once there is one (an
+// own-app row on a Fleet preset is not one-click), the catalog before that.
+const signsInWithFleet = computed(() =>
+	rowName.value ? rowFleetSignin.value : presetUsesFleetOauth.value
+);
+const oneClick = computed(() => signsInWithFleet.value && !useOwnApp.value);
+// "Use your own app" was chosen and its details are saved: the row signs in with it.
+const ownAppSaved = computed(
+	() => !!rowName.value && !rowFleetSignin.value && !rowNeedsStaticClient.value
+);
+const ownAppCard = computed(() => (canSetStaticClient.value ? "register" : "ask-admin"));
 // dcr/static both default to a sign-in flow; token/open never do.
 function presetDefaultsToOauth(auth) {
 	return auth === "dcr" || auth === "static";
@@ -936,6 +1038,11 @@ const createdThisSession = ref(false);
 const savedClientThisSession = ref(false);
 const rowOauthConnected = ref(false);
 const rowNeedsStaticClient = ref(false);
+// Fleet one-click preset, but the person chose to register their own app instead.
+const useOwnApp = ref(false);
+// The row's own answer: its client signs in through Fleet. A Fleet preset row can
+// sign in with the customer's own app once their details are saved.
+const rowFleetSignin = ref(false);
 const rowRedirectUri = ref("");
 // Step 1's callback address for the register card: the row's own value once one
 // exists (applyOauthRowMeta), else the site-wide value list_connectors shipped
@@ -1010,6 +1117,9 @@ function resetCustomUrlOauthState() {
 	probeError.value = "";
 	probeDone.value = false;
 	rowNeedsStaticClient.value = false;
+	applyAccessMeta(null);
+	useOwnApp.value = false;
+	rowFleetSignin.value = false;
 	rowRedirectUri.value = "";
 	staticClient.id = "";
 	staticClient.secret = "";
@@ -1041,6 +1151,8 @@ const cardKind = computed(() => {
 		if (auth === "static") {
 			// Same as dcr above: a key row on a static preset keeps its key card.
 			if (form.auth_method === "API Key") return "key";
+			if (useOwnApp.value) return ownAppSaved.value ? "signin" : ownAppCard.value;
+			if (signsInWithFleet.value) return "signin";
 			return rowNeedsStaticClient.value
 				? canSetStaticClient.value
 					? "register"
@@ -1065,6 +1177,8 @@ const cardKind = computed(() => {
 	// render instead of a "Sign in with X" that would create the row, fail server
 	// side for want of app credentials, and only then flip.
 	if (auth === "static") {
+		if (useOwnApp.value) return ownAppSaved.value ? "signin" : ownAppCard.value;
+		if (signsInWithFleet.value) return "signin";
 		return !rowName.value || rowNeedsStaticClient.value
 			? canSetStaticClient.value
 				? "register"
@@ -1087,6 +1201,32 @@ const showUseKeyInsteadLink = computed(
 		catalogEntry.value?.accepts_key !== false &&
 		(!rowName.value || isPlaceholder.value)
 );
+// A Fleet one-click preset can still use the customer's own registered app.
+// Not while a Fleet sign-in is open (its tab and poll would keep running), and not
+// on a connected Fleet row: saving your own app there signs out every user's Fleet
+// sign-in on it, so that takes a Disconnect first.
+const showOwnAppLink = computed(
+	() =>
+		signsInWithFleet.value &&
+		!useOwnApp.value &&
+		!signingIn.value &&
+		!rowOauthConnected.value &&
+		canSetStaticClient.value &&
+		cardKind.value === "signin" &&
+		form.auth_method !== "API Key"
+);
+// Back to one click: before your own app's details are saved, only a switch of
+// card; after, the server swaps the row's client back (same rules as the switch
+// to your own app: not mid sign-in, and a connected row takes a Disconnect first).
+const showOneClickLink = computed(() => {
+	if (!presetUsesFleetOauth.value || signingIn.value || form.auth_method === "API Key") {
+		return false;
+	}
+	if (ownAppSaved.value) {
+		return canSetStaticClient.value && !rowOauthConnected.value && cardKind.value === "signin";
+	}
+	return signsInWithFleet.value && useOwnApp.value && cardKind.value === "register";
+});
 const showSignInInsteadLink = computed(
 	() =>
 		!isEdit.value &&
@@ -1197,8 +1337,13 @@ function resetForEdit(row) {
 		probeDone.value = true;
 	}
 	rowNeedsStaticClient.value = !!row.needs_static_client;
+	applyAccessMeta(row);
+	rowFleetSignin.value = !!row.fleet_signin;
 	rowRedirectUri.value = row.oauth_redirect_uri || "";
-	const alreadyConnected = rowOauthConnected.value || row.last_test_status === "Passed";
+	// A sign-in row is per user: its last test may be another user's (an admin's test
+	// of a Shared row), so only this user's own sign-in counts.
+	const alreadyConnected =
+		row.auth_method === "OAuth" ? rowOauthConnected.value : row.last_test_status === "Passed";
 	step.value = alreadyConnected ? 2 : 1;
 	if (alreadyConnected) runOauthTest();
 }
@@ -1208,6 +1353,7 @@ watch(
 	(open) => {
 		if (!open) return;
 		sessionGen++; // invalidate any stale in-flight session from before this open
+		testing.value = false; // a stale test no longer owns the spinner
 		if (props.connector) resetForEdit(props.connector);
 		else resetForCreate();
 	}
@@ -1241,6 +1387,9 @@ async function discardPlaceholderRow() {
 	createdThisSession.value = false;
 	rowOauthConnected.value = false;
 	rowNeedsStaticClient.value = false;
+	applyAccessMeta(null);
+	useOwnApp.value = false;
+	rowFleetSignin.value = false;
 	rowRedirectUri.value = "";
 	testState.status = "idle";
 	testState.tools = [];
@@ -1293,8 +1442,26 @@ function applyOauthRowMeta(row) {
 	if (!row) return;
 	rowOauthConnected.value = !!row.oauth_connected;
 	rowNeedsStaticClient.value = !!row.needs_static_client;
+	applyAccessMeta(row);
+	rowFleetSignin.value = !!row.fleet_signin;
 	rowRedirectUri.value = row.oauth_redirect_uri || "";
 	if (row.signin_host) signinHost.value = row.signin_host;
+}
+
+// Set when this user's sign-in did not allow every action the app asks for.
+const signinMissingScopes = ref(false);
+// Fleet's app always offers its scopes. An own app offers only what its OAuth consent
+// screen lists, so signing in again helps only once the app is set up for them.
+const missingScopesCopy = computed(() => {
+	const base =
+		"Your sign-in did not allow some of this app's actions. Sign in again to allow them.";
+	if (signsInWithFleet.value) return base;
+	return canSetStaticClient.value
+		? `${base} If the sign-in page does not offer them, add them to your app's OAuth consent screen first.`
+		: `${base} If the sign-in page does not offer them, ask your admin to add them to the app.`;
+});
+function applyAccessMeta(row) {
+	signinMissingScopes.value = !!(row && row.signin_missing_scopes);
 }
 // Shared shape for every "create the row this connect press needs" call -
 // always enabled:0 (F8): a row nobody has finished setting up yet stays
@@ -1401,26 +1568,37 @@ function cancelSignIn() {
 }
 async function runOauthTest() {
 	if (!rowName.value) return;
+	// A result that lands after Cancel or a reopen belongs to another row: drop it,
+	// or a signed_out reply would sign out the row that is open now.
+	const gen = sessionGen;
 	testing.value = true;
 	try {
-		applyTestResult(await testConnector(rowName.value));
+		const res = await testConnector(rowName.value);
+		if (gen === sessionGen) applyTestResult(res);
 	} catch (e) {
+		if (gen !== sessionGen) return;
 		testState.status = "failed";
 		testState.tools = [];
 		testState.message = errMessage(e);
 	} finally {
-		testing.value = false;
+		if (gen === sessionGen) testing.value = false;
 	}
+}
+// No sign-in any more: no permissions to show and nothing to sign in again for.
+function clearSignIn() {
+	rowOauthConnected.value = false;
+	applyAccessMeta(null);
+	testState.status = "idle";
+	testState.tools = [];
+	testState.message = "";
 }
 async function disconnectInline() {
 	if (!rowName.value || disconnectingInline.value) return;
 	disconnectingInline.value = true;
+	connectError.value = "";
 	try {
 		await disconnectOauth(rowName.value);
-		rowOauthConnected.value = false;
-		testState.status = "idle";
-		testState.tools = [];
-		testState.message = "";
+		clearSignIn();
 	} catch (e) {
 		connectError.value = errMessage(e, "Could not disconnect.");
 	} finally {
@@ -1436,7 +1614,7 @@ async function disconnectInline() {
 // created and found needs_static_client on (createRowForSignIn) and an
 // edit-mode row that never got a client - then saves the pasted credentials,
 // one press, one handler.
-async function saveStaticClient() {
+async function saveStaticClient(signOutOthers = false) {
 	if (savingClient.value) return;
 	const id = staticClient.id.trim();
 	const secret = staticClient.secret.trim();
@@ -1458,7 +1636,12 @@ async function saveStaticClient() {
 			createdThisSession.value = true;
 			applyOauthRowMeta(row);
 		}
-		const saved = await setOauthClientCredentials(rowName.value, id, secret);
+		const saved = await setOauthClientCredentials(
+			rowName.value,
+			id,
+			secret,
+			signOutOthers === true
+		);
 		if (gen !== sessionGen) return; // stale - rowName above is no longer this session's
 		applyOauthRowMeta(saved);
 		savedClientThisSession.value = true;
@@ -1466,9 +1649,58 @@ async function saveStaticClient() {
 		staticClient.secret = "";
 	} catch (e) {
 		if (gen !== sessionGen) return; // stale - don't surface an error onto a moved-on session
+		if (e?.exc_type === SIGNS_OUT_OTHERS) {
+			confirmSigningOutOthers(e, "Use your own app?", () => saveStaticClient(true));
+			return;
+		}
 		connectError.value = errMessage(e, "Could not save these details.");
 	} finally {
 		savingClient.value = false;
+	}
+}
+function chooseOwnApp(own) {
+	useOwnApp.value = own;
+	connectError.value = ""; // one mode's error says nothing about the other
+}
+// The server refuses a switch of the sign-in app that would sign other people out
+// until the caller confirms it here.
+const SIGNS_OUT_OTHERS = "SignsOutOthersError";
+function confirmSigningOutOthers(e, title, retry) {
+	confirmDialog({
+		title,
+		message: `${errMessage(e)} They will need to sign in again.`,
+		onConfirm: ({ hideDialog }) => {
+			hideDialog();
+			retry();
+		},
+	});
+}
+const switchingToFleet = ref(false);
+async function useOneClick(signOutOthers = false) {
+	if (!ownAppSaved.value) {
+		chooseOwnApp(false);
+		return;
+	}
+	if (switchingToFleet.value) return;
+	const gen = sessionGen;
+	switchingToFleet.value = true;
+	connectError.value = "";
+	try {
+		const row = await useFleetSignin(rowName.value, signOutOthers === true);
+		if (gen !== sessionGen) return; // closed or reopened meanwhile
+		applyOauthRowMeta(row);
+		useOwnApp.value = false;
+		savedClientThisSession.value = false;
+	} catch (e) {
+		if (gen !== sessionGen) return;
+		if (e?.exc_type === SIGNS_OUT_OTHERS) {
+			confirmSigningOutOthers(e, "Use one-click sign-in?", () => useOneClick(true));
+			return;
+		}
+		connectError.value = errMessage(e, "Could not switch to one-click sign-in.");
+	} finally {
+		// Not gated on `gen`: a closed or reopened dialog must not keep the link spinning.
+		switchingToFleet.value = false;
 	}
 }
 function copyRedirectUri() {
@@ -1547,6 +1779,19 @@ const canConnectKey = computed(() => {
 	return !!form.credential.trim();
 });
 function applyTestResult(res) {
+	if (res && res.signed_out) {
+		// The provider revoked this sign-in and the server dropped it: the same
+		// state as Disconnect, with the reason shown on the sign-in card.
+		clearSignIn();
+		connectError.value = (res.error && res.error.message) || "Connect this app again.";
+		step.value = 1;
+		return;
+	}
+	if (res && "signin_missing_scopes" in res) {
+		// Fresh from the server after every test, so the note follows the sign-in
+		// that just finished rather than the row as it was when the dialog opened.
+		signinMissingScopes.value = !!res.signin_missing_scopes;
+	}
 	if (res && res.ok) {
 		testState.status = "passed";
 		testState.tools = res.tools || [];
@@ -1635,29 +1880,52 @@ watch(
 		touchedActions.value = new Set();
 		const rTools = tools.filter((t) => t.read_only);
 		const wTools = tools.filter((t) => !t.read_only);
-		readMasterEnabled.value = rTools.length ? rTools.some((t) => !!next[t.action]) : true;
-		writeMasterEnabled.value = wTools.some((t) => !!next[t.action]);
+		const on = (t) => !locked.value.has(t.action) && !!next[t.action];
+		readMasterEnabled.value = rTools.length ? rTools.some(on) : true;
+		writeMasterEnabled.value = wTools.some(on);
 		readExpanded.value = true;
 		writeExpanded.value = true;
 	}
 );
 function setActionAllowed(action, value) {
+	// Not granted by this user's sign-in: left untouched, so Save keeps its stored
+	// setting for when the scope is granted again.
+	if (!canEditActions.value || locked.value.has(action)) return;
 	selected.value[action] = value;
 	touchedActions.value.add(action);
 	if (readOnlyTools.value.some((t) => t.action === action)) {
-		readMasterEnabled.value = readOnlyTools.value.some((t) => !!selected.value[t.action]);
+		readMasterEnabled.value = readOnlyTools.value.some(isOn);
 	} else {
-		writeMasterEnabled.value = writeTools.value.some((t) => !!selected.value[t.action]);
+		writeMasterEnabled.value = writeTools.value.some(isOn);
 	}
+}
+// Actions the user's own sign-in does not cover (the server refuses them).
+const notGranted = computed(
+	() => new Set(testState.tools.filter((t) => t.granted === false).map((t) => t.action))
+);
+// An admin on a Shared row sets the policy for everyone. Each user's call is
+// checked against their own sign-in, so the admin's own grant neither locks nor
+// labels anything here (step 1's "Sign in again" note still tells them).
+const setsSharedPolicy = computed(() => form.scope === "Shared" && isAdmin);
+// A plain user on a Shared row only sees the admin's policy: the server refuses
+// their save (can_edit_connector).
+const canEditActions = computed(() => form.scope !== "Shared" || isAdmin);
+// Actions this user cannot turn on: those their own sign-in does not cover.
+const locked = computed(() => (setsSharedPolicy.value ? new Set() : notGranted.value));
+// Switching between Shared and Personal changes what is locked: keep the section
+// switches in step with the checkboxes they summarize.
+watch(locked, () => {
+	const rTools = readOnlyTools.value;
+	readMasterEnabled.value = rTools.length ? rTools.some(isOn) : true;
+	writeMasterEnabled.value = writeTools.value.some(isOn);
+});
+function isOn(t) {
+	return !locked.value.has(t.action) && !!selected.value[t.action];
 }
 const readOnlyTools = computed(() => testState.tools.filter((t) => t.read_only));
 const writeTools = computed(() => testState.tools.filter((t) => !t.read_only));
-const readEnabledCount = computed(
-	() => readOnlyTools.value.filter((t) => !!selected.value[t.action]).length
-);
-const writeEnabledCount = computed(
-	() => writeTools.value.filter((t) => !!selected.value[t.action]).length
-);
+const readEnabledCount = computed(() => readOnlyTools.value.filter(isOn).length);
+const writeEnabledCount = computed(() => writeTools.value.filter(isOn).length);
 function matchesQuery(t) {
 	const q = actionQuery.value.trim().toLowerCase();
 	if (!q) return true;
@@ -1709,6 +1977,7 @@ const permissionSections = computed(() => {
 			enabledCount: readEnabledCount.value,
 			activeTheme: "green",
 			masterEnabled: readMasterEnabled.value,
+			noneGranted: readOnlyTools.value.every((t) => locked.value.has(t.action)),
 			expanded: readExpanded.value,
 			showDestructiveBadge: false,
 			toggleExpanded: () => (readExpanded.value = !readExpanded.value),
@@ -1728,6 +1997,7 @@ const permissionSections = computed(() => {
 			enabledCount: writeEnabledCount.value,
 			activeTheme: "blue",
 			masterEnabled: writeMasterEnabled.value,
+			noneGranted: writeTools.value.every((t) => locked.value.has(t.action)),
 			expanded: writeExpanded.value,
 			showDestructiveBadge: true,
 			toggleExpanded: () => (writeExpanded.value = !writeExpanded.value),
@@ -1743,7 +2013,9 @@ async function save() {
 	saving.value = true;
 	try {
 		const actions = testState.tools
-			.filter((t) => touchedActions.value.has(t.action))
+			// A locked action keeps its stored setting, even if it was touched
+			// before the row was switched from Shared to Personal.
+			.filter((t) => touchedActions.value.has(t.action) && !locked.value.has(t.action))
 			.map((t) => ({ action: t.action, allowed: !!selected.value[t.action] }));
 		await setConnectorAllowedActions(rowName.value, actions);
 		// F8: the row was created enabled:0 (or already was, in edit mode's case
@@ -1864,7 +2136,11 @@ async function onClosed() {
 	// saved (Cancel/close after a sign-in, or the late-arriving token just
 	// above) - the pane's own lists don't know about it yet, so ask for a
 	// reload. Skipped after a real Save, which already asked via "saved".
-	if (!wasSavedThisClose && wasCreatedThisSession && keep) {
+	// The same for a row kept for its saved own-app details, not signed in yet:
+	// unannounced, the pane would offer a blank form, and saving that would hit
+	// "You already have a Personal connector".
+	const survived = !!name && (!wasPlaceholder || keep);
+	if (!wasSavedThisClose && wasCreatedThisSession && survived) {
 		emit("kept");
 	}
 	testState.status = "idle";

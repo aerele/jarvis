@@ -4,6 +4,7 @@ import {
 	usageAxisCost,
 	usageCompact,
 	usageCost,
+	usageCostStatus,
 	usageNumber,
 	usageProviderName,
 	USAGE_TOTAL_SERIES,
@@ -109,7 +110,7 @@ function formatChartTick(dateStr, bucket) {
 		"en-US",
 		bucket === "month"
 			? { month: "short", timeZone: "UTC" }
-			: { month: "short", day: "numeric", timeZone: "UTC" }
+			: { month: "short", day: "numeric", timeZone: "UTC" },
 	).format(day);
 }
 
@@ -132,6 +133,11 @@ function formatChartTooltipDate(dateStr, bucket) {
 	return bucket === "week" ? `Week of ${formatted}` : formatted;
 }
 
+function escapeTooltip(value) {
+	const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+	return String(value).replace(/[&<>"']/g, (char) => entities[char]);
+}
+
 export function usageTrendBarOption({
 	rows = [],
 	series = [],
@@ -143,15 +149,19 @@ export function usageTrendBarOption({
 	if (!Array.isArray(rows) || !rows.length || !Array.isArray(series) || !series.length) {
 		return null;
 	}
-	const hasData = rows.some((r) => series.some((k) => Number(r && r[k]) > 0));
+	const isCost = metric === "cost";
+	const hasData = rows.some((row) =>
+		series.some((key) => Number.isFinite(row?.[key]) && (isCost || row[key] !== 0)),
+	);
 	if (!hasData) return null;
 
-	const textMuted = dark ? DARK_VARS["--text-3"] : LIGHT_VARS["--text-3"];
-	const textPrimary = dark ? DARK_VARS["--text"] : LIGHT_VARS["--text"];
-	const gridColor = dark ? DARK_VARS["--border"] : LIGHT_VARS["--border"];
-	const surface = dark ? DARK_VARS["--surface-1"] : LIGHT_VARS["--surface"];
+	const palette = dark ? DARK_VARS : LIGHT_VARS;
+	const textMuted = palette["--text-2"];
+	const textPrimary = palette["--text"];
+	const gridColor = palette["--border"];
+	const surface = palette["--surface"];
 	const named = series[0] !== USAGE_TOTAL_SERIES;
-	const isCost = metric === "cost";
+	const formatValue = (value) => (isCost ? usageCost(value) : `${usageNumber(value)} tokens`);
 
 	// Determine topmost active series per column so only the top bar segment gets rounded corners.
 	const topIndexByCol = rows.map((row) => {
@@ -172,7 +182,7 @@ export function usageTrendBarOption({
 			barCategoryGap: "28%",
 			data: rows.map((row, colIdx) => {
 				const raw = row ? row[key] : null;
-				const val = typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
+				const val = Number.isFinite(raw) ? raw : null;
 				const isTop = topIndexByCol[colIdx] === sIdx;
 				return {
 					value: val,
@@ -185,6 +195,9 @@ export function usageTrendBarOption({
 		};
 	});
 
+	const tooltipCss =
+		"white-space:normal;overflow-wrap:anywhere;box-sizing:border-box;max-width:";
+	const tooltipWidth = `${tooltipCss}min(240px,calc(100vw - 48px));`;
 	return {
 		backgroundColor: "transparent",
 		animation: false,
@@ -192,6 +205,7 @@ export function usageTrendBarOption({
 		tooltip: {
 			trigger: "axis",
 			confine: true,
+			extraCssText: tooltipWidth,
 			backgroundColor: surface,
 			borderColor: gridColor,
 			borderWidth: 1,
@@ -204,39 +218,35 @@ export function usageTrendBarOption({
 			},
 			formatter: (params) => {
 				if (!Array.isArray(params) || !params.length) return "";
-				const dateStr = rows[params[0].dataIndex]?.date || params[0].axisValue;
-				const header = `<div style="font-weight:600;margin-bottom:4px;">${formatChartTooltipDate(
-					dateStr,
-					bucket
-				)}</div>`;
-				let total = 0;
+				const row = rows[params[0].dataIndex];
+				const date = row?.date || params[0].axisValue;
+				const header = escapeTooltip(formatChartTooltipDate(date, bucket));
+				const status = usageCostStatus(row?.costCoverage?.get(USAGE_TOTAL_SERIES));
 				const lines = [];
-				for (const p of params) {
-					const val = Number(p.value) || 0;
-					if (val <= 0) continue;
-					total += val;
-					const formatted = isCost ? usageCost(val) : `${usageNumber(val)} tokens`;
-					lines.push(
-						`<div style="display:flex;align-items:center;justify-content:space-between;gap:16px;">` +
-							`<span style="display:inline-flex;align-items:center;gap:6px;">` +
-							`<span style="width:8px;height:8px;border-radius:9999px;background:${p.color};display:inline-block;"></span>` +
-							`${p.seriesName}</span>` +
-							`<span style="font-variant-numeric:tabular-nums;font-weight:500;">${formatted}</span>` +
-							`</div>`
-					);
+				let total = 0;
+				let known = 0;
+				for (const key of series) {
+					const value = row?.[key];
+					const coverage = usageCostStatus(row?.costCoverage?.get(key));
+					const hasValue = Number.isFinite(value);
+					if (hasValue) {
+						total += value;
+						known++;
+					}
+					if (!named || (!hasValue && (!isCost || coverage !== "unavailable"))) continue;
+					if (!isCost && value === 0) continue;
+					const name = escapeTooltip(usageProviderName(key));
+					const amount = escapeTooltip(formatValue(value));
+					const note = isCost && coverage === "partial" ? " (partial)" : "";
+					lines.push(`<div>${name} <strong>${amount}</strong>${note}</div>`);
 				}
-				if (!lines.length) {
-					const zero = isCost ? usageCost(0) : "0 tokens";
-					return `${header}<div style="color:${textMuted};">${zero}</div>`;
-				}
-				const totalLine =
-					named && lines.length > 1
-						? `<div style="display:flex;justify-content:space-between;gap:16px;margin-top:4px;padding-top:4px;border-top:1px solid ${gridColor};font-weight:600;">` +
-						  `<span>Total</span><span>${
-								isCost ? usageCost(total) : `${usageNumber(total)} tokens`
-						  }</span></div>`
-						: "";
-				return header + lines.join("") + totalLine;
+				const amount = escapeTooltip(formatValue(known || !isCost ? total : null));
+				const partial = isCost && status === "partial";
+				if (!lines.length) lines.push(`<div>${amount}</div>`);
+				else if (known > 1 || partial)
+					lines.push(`<div><strong>Total ${amount}</strong></div>`);
+				if (partial) lines.push("<div>Partial pricing</div>");
+				return `<div style="font-weight:600;margin-bottom:4px">${header}</div>${lines.join("")}`;
 			},
 		},
 		xAxis: {
@@ -267,5 +277,30 @@ export function usageTrendBarOption({
 			},
 		},
 		series: echartSeries,
+		media: [
+			{
+				query: { maxWidth: 480 },
+				option: {
+					xAxis: {
+						axisLabel: { interval: Math.max(0, Math.ceil(rows.length / 4) - 1) },
+					},
+					yAxis: { splitNumber: 3 },
+					tooltip: { extraCssText: tooltipWidth },
+				},
+			},
+			{
+				query: { maxWidth: 280 },
+				option: {
+					tooltip: { extraCssText: `${tooltipCss}min(164px,calc(100vw - 48px));` },
+				},
+			},
+			{
+				option: {
+					xAxis: { axisLabel: { interval: "auto" } },
+					yAxis: { splitNumber: 4 },
+					tooltip: { extraCssText: tooltipWidth },
+				},
+			},
+		],
 	};
 }

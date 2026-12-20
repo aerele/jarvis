@@ -567,13 +567,24 @@ def _extract_batch(owner: str, transcripts: list[dict]) -> list | None:
 	"""ONE strict-JSON mining call for a single-owner batch. None on call/parse
 	failure (NOT evidence of 'nothing found' - the batch is retried next run)."""
 	try:
-		raw = _complete(
-			[
-				{"role": "system", "content": _MINING_SYSTEM},
-				{"role": "user", "content": _batch_prompt(owner, transcripts)},
-			],
-			transcripts[0]["conv"].name,
-		)
+		from jarvis.chat import usage as _usage
+
+		eff_owner = (owner or "").strip()
+		if eff_owner in ("Administrator", "Guest"):
+			eff_owner = ""
+		conv_name = transcripts[0]["conv"].name
+		with _usage.auxiliary_context(
+			user=eff_owner,
+			conversation=conv_name,
+			attribution_scope="user" if eff_owner else "workspace",
+		):
+			raw = _complete(
+				[
+					{"role": "system", "content": _MINING_SYSTEM},
+					{"role": "user", "content": _batch_prompt(owner, transcripts)},
+				],
+				conv_name,
+			)
 	except Exception:
 		frappe.log_error(
 			title="jarvis chat mining: extraction call failed",
@@ -630,11 +641,12 @@ def _complete(messages: list[dict], conversation: str) -> str:
 		skey = sess.create_session(label=label)
 		fired_at = time.time()
 		run_ended = False
+		oneshot_id = oneshot_run_id("habits", skey, model=model, provider=provider)
 		try:
 			for ev in sess.stream_agent_turn(
 				skey,
 				prompt,
-				oneshot_run_id("habits", skey, model=model, provider=provider),
+				oneshot_id,
 				model=model,
 				provider=provider,
 			):
@@ -644,6 +656,18 @@ def _complete(messages: list[dict], conversation: str) -> str:
 					error = str(ev["error"])
 			run_ended = True
 		finally:
+			if run_ended:
+				from jarvis.chat import usage as _usage
+
+				_usage.record_gateway_throwaway_usage(
+					sess,
+					skey,
+					feature="chat_mining",
+					model=model or "",
+					provider=provider or "",
+					run_id=oneshot_id,
+					conversation=conversation,
+				)
 			# Same reclaim as auto-titles: wait for the run to stop, then drop the
 			# throwaway session on this connection.
 			reclaim_throwaway_session(

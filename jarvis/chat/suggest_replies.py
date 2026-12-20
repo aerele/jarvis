@@ -160,10 +160,14 @@ def skip_reason(conversation: str, message: str, owner: str | None) -> str | Non
 	stores, since the user may have moved on while the model answered."""
 	if not enabled():
 		return "disabled"
-	# Guard for code served before ``migrate`` adds the column: the model call would be
-	# wasted on a write that fails with 1054 "Unknown column". It only spares this job;
-	# detecting and reporting an unmigrated site is a separate change. The warning keeps
-	# the skip visible in the site log meanwhile.
+	# New code ahead of the schema: the model call would be paid for a write that fails
+	# with 1054 "Unknown column". ``migrate_pending`` (jarvis.schema_state) covers the
+	# whole site and reports it once; the column check below stays as a fallback for the
+	# one column this job writes, in case the site was never stamped.
+	from jarvis.schema_state import migrate_pending
+
+	if migrate_pending():
+		return "migrate_pending"
 	if not frappe.db.has_column(MSG, "suggested_replies"):
 		frappe.logger("jarvis.suggest_replies").warning(
 			"suggested replies skipped: the suggested_replies column is missing, run bench migrate"
@@ -227,7 +231,20 @@ def job(conversation: str, message: str, owner: str) -> None:
 		text = transcript(conversation)
 		if not text:
 			return
-		suggested = parse_replies(_generate_via_gateway(gateway_url, text, model=model, provider=provider))
+		from jarvis.chat import usage as _usage
+
+		msg_actor = frappe.db.get_value(MSG, message, "actor") if frappe.db.has_column(MSG, "actor") else ""
+		eff_user = (msg_actor or owner or "").strip()
+		if eff_user in ("Administrator", "Guest"):
+			eff_user = ""
+		with _usage.auxiliary_context(
+			user=eff_user,
+			conversation=conversation,
+			attribution_scope="user" if eff_user else "workspace",
+		):
+			suggested = parse_replies(
+				_generate_via_gateway(gateway_url, text, model=model, provider=provider)
+			)
 		if not suggested:
 			return
 		# The model took seconds: the chat may have moved on. Read the present, then store.
@@ -265,11 +282,12 @@ def _generate_via_gateway(gateway_url, source: str, *, model, provider) -> str:
 			skey = sess.create_session(label=label)
 			fired_at = time.time()
 			run_ended = False
+			oneshot_id = oneshot_run_id("replies", skey, model=model, provider=provider)
 			try:
 				for ev in sess.stream_agent_turn(
 					skey,
 					prompt,
-					oneshot_run_id("replies", skey, model=model, provider=provider),
+					oneshot_id,
 					model=model,
 					provider=provider,
 				):
@@ -279,6 +297,17 @@ def _generate_via_gateway(gateway_url, source: str, *, model, provider) -> str:
 						lifecycle_error = str(ev["error"])
 				run_ended = True
 			finally:
+				if run_ended:
+					from jarvis.chat import usage as _usage
+
+					_usage.record_gateway_throwaway_usage(
+						sess,
+						skey,
+						feature="suggest_replies",
+						model=model or "",
+						provider=provider or "",
+						run_id=oneshot_id,
+					)
 				reclaim_throwaway_session(
 					sess,
 					skey,

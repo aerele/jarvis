@@ -638,6 +638,11 @@ def complete_paste_signin(nonce: str, redirected_url: str) -> dict:
 	settings.db_set("llm_oauth_account_email", email, update_modified=False)
 	settings.db_set("llm_oauth_connected_at", frappe.utils.now_datetime(), update_modified=False)
 
+	from jarvis.chat.provider_balances import invalidate_provider_balance_cache
+	from jarvis.chat.subscription_usage import invalidate_plan_usage_cache
+
+	invalidate_plan_usage_cache()
+	invalidate_provider_balance_cache()
 	frappe.cache.hdel(_CACHE_KEY, nonce)
 	subscription_health.record_signin_complete(p["agent_provider"], all_sources=True)
 	return _ok(
@@ -1225,6 +1230,11 @@ def disconnect() -> dict:
 	settings.db_set("llm_last_apply_fingerprint", "", update_modified=False)
 	settings.db_set("llm_oauth_account_email", "", update_modified=False)
 	settings.db_set("llm_oauth_connected_at", None, update_modified=False)
+	from jarvis.chat.provider_balances import invalidate_provider_balance_cache
+	from jarvis.chat.subscription_usage import invalidate_plan_usage_cache
+
+	invalidate_plan_usage_cache()
+	invalidate_provider_balance_cache()
 	# DON'T wipe _CACHE_KEY here. The previous shape called
 	# frappe.cache.delete_key(_CACHE_KEY), which nukes every pending
 	# OAuth sign-in across the whole site - so a second System Manager

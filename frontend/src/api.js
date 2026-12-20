@@ -134,7 +134,7 @@ export const submitPulseFeedback = (
 	features_offered,
 	features_selected,
 	use_case_text,
-	note
+	note,
 ) =>
 	call("jarvis.chat.feedback.submit_pulse_feedback", {
 		stars,
@@ -165,6 +165,12 @@ export const getUsageDashboard = ({ period = "30d", agentId = "", scope = "me" }
 		agent_id: agentId || "",
 		scope,
 	});
+// Plan limits of the workspace's Claude / ChatGPT subscriptions:
+// {providers: [{provider, plan, windows, normalizedWindows, accountScope, updatedAt}]}.
+// An empty list when they cannot be read; the Usage page then hides them.
+export const getSubscriptionUsage = () => call("jarvis.chat.api.get_subscription_usage");
+// Authorized live API credit balances and key spending limits for supported providers.
+export const getProviderBalances = () => call("jarvis.chat.api.get_provider_balances");
 // Context-window meter for one chat: {used, capacity, pct, warn_pct,
 // auto_compact_pct, route, compaction_count, last_compacted_at, compacting,
 // fresh}. Bench snapshot, refreshed after every completed turn.
@@ -467,7 +473,7 @@ export async function sendMessage(
 	voice,
 	autoMode,
 	thinkingOverride,
-	requestId
+	requestId,
 ) {
 	// Empty conversation is allowed: the backend creates (or focuses) an empty
 	// conversation itself and returns its id as `conversation_id` - saves the
@@ -611,7 +617,7 @@ export const saveLlmPool = (
 	preset = null,
 	routingMode = "failover",
 	idempotencyKey = "",
-	forceProbe = false
+	forceProbe = false,
 ) =>
 	call("jarvis.onboarding.save_llm_pool", {
 		models: JSON.stringify(models),
@@ -746,7 +752,7 @@ export const onboardingPaymentApi = {
 		rawOnboardingCall("jarvis.onboarding.get_onboarding_state", {}, opts),
 	startSignup: (
 		{ email, company, plan, provider, billing, partner_code, terms_accepted, contact_consent },
-		opts
+		opts,
 	) =>
 		// Plan 01: the normalized billing snapshot rides the FIRST signup call so it
 		// persists server-side while the customer is still a guest (update_billing is
@@ -772,7 +778,7 @@ export const onboardingPaymentApi = {
 				terms_accepted,
 				contact_consent,
 			},
-			opts
+			opts,
 		),
 	initiateSignupPayment: ({ plan, provider }, opts) =>
 		// Deliberately NO idempotency_key: the bench owns that receipt
@@ -917,7 +923,7 @@ export const startUpgrade = (targetPlan) =>
 export const renewPlan = (targetPlan) =>
 	rawOnboardingCall(
 		"jarvis.onboarding.renew",
-		targetPlan === undefined || targetPlan === null ? {} : { target_plan: targetPlan }
+		targetPlan === undefined || targetPlan === null ? {} : { target_plan: targetPlan },
 	);
 // Renew's stuck-checkout recovery pair (unlike renewPlan above, these ARE in
 // the account namespace). billingPaymentState is the passive read - re-echoes
@@ -1176,12 +1182,20 @@ export const probeConnectorAuth = (base_url) => call(CN + "probe_connector_auth"
 // Admin only, and only for a connector whose row reports needs_static_client:
 // the id/secret an admin got by registering this workspace at the provider
 // (against the row's oauth_redirect_uri). A blank secret keeps the stored one.
-export const setOauthClientCredentials = (name, client_id, client_secret) =>
+// Both switches refuse with exc_type SignsOutOthersError while other people hold
+// sign-ins the switch would drop; send again with signOutOthers once confirmed.
+export const setOauthClientCredentials = (name, client_id, client_secret, signOutOthers = false) =>
 	call(CN + "set_oauth_client_credentials", {
 		name,
 		client_id,
 		client_secret: client_secret || "",
+		sign_out_others: signOutOthers,
 	});
+
+// The owner of a Personal row, or an admin: switch a row on a Fleet preset from
+// the customer's own app back to one-click sign-in. Returns the updated row.
+export const useFleetSignin = (name, signOutOthers = false) =>
+	call(CN + "use_fleet_signin", { name, sign_out_others: signOutOthers });
 
 // --- Support panel (Plan 3) -------------------------------------------------
 export const supportListTickets = () => call("jarvis.support.api.list_tickets");
@@ -1198,7 +1212,7 @@ export const supportAwaitingCount = () => call("jarvis.support.api.awaiting_coun
 // Same-origin GET so <img>/<a> resolve against the bench; session cookie authenticates.
 export const supportDownloadUrl = (ticket, fileUrl) =>
 	`/api/method/jarvis.support.media.download?ticket=${encodeURIComponent(
-		ticket
+		ticket,
 	)}&file_url=${encodeURIComponent(fileUrl)}`;
 
 // Pull the human reason out of a Frappe error response the way frappe-ui's
@@ -1237,8 +1251,8 @@ export async function checkMessageDelivery(requestId) {
 	return settledSendResult(
 		await boundedDelivery(
 			call("jarvis.chat.send_requests.check_delivery", { request_id: requestId }),
-			15000
-		)
+			15000,
+		),
 	);
 }
 

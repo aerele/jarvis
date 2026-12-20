@@ -65,7 +65,7 @@ test("perModelBarSpec: tokens metric reads tokens_in/tokens_out and produces non
 test("perModelBarSpec: cost metric reads cost_usd", () => {
 	const cost = perModelBarSpec(
 		[{ model: "m", tokens_in: 10, tokens_out: 5, cost_usd: 0.2 }],
-		"cost"
+		"cost",
 	);
 	assert.equal(cost.series[0].name, "Cost ($)");
 	assert.deepEqual(cost.series[0].data, [0.2]);
@@ -110,16 +110,20 @@ test("perModelBarSpec: cost metric renders when values are nonzero-but-negative 
 	assert.notEqual(perModelBarSpec(rows, "cost"), null);
 });
 
-test("usageTrendBarOption: returns null when empty or all-zero", () => {
+test("usageTrendBarOption: renders genuine zero cost and skips entirely unavailable cost", () => {
 	assert.equal(usageTrendBarOption({ rows: [], series: ["anthropic"] }), null);
 	assert.equal(
 		usageTrendBarOption({
-			rows: [{ date: "2026-12-16", anthropic: 0 }],
+			rows: [{ date: "2026-12-16", anthropic: null }],
 			series: ["anthropic"],
-			metric: "cost",
 		}),
-		null
+		null,
 	);
+	const opt = usageTrendBarOption({
+		rows: [{ date: "2026-12-16", anthropic: 0 }],
+		series: ["anthropic"],
+	});
+	assert.match(opt.tooltip.formatter([{ dataIndex: 0 }]), /US\$0\.00/);
 });
 
 test("usageTrendBarOption: builds stacked bar option with rounded top segment", () => {
@@ -140,4 +144,49 @@ test("usageTrendBarOption: builds stacked bar option with rounded top segment", 
 	assert.deepEqual(opt.series[1].data[0].itemStyle.borderRadius, [4, 4, 0, 0]);
 	// On 2026-12-17, anthropic (index 0) is the topmost non-zero segment
 	assert.deepEqual(opt.series[0].data[1].itemStyle.borderRadius, [4, 4, 0, 0]);
+});
+
+test("usageTrendBarOption: supports multi-provider mixed priced/unpriced series", () => {
+	const costOpt = usageTrendBarOption({
+		rows: [{ date: "2026-12-16", openrouter: null, ollama: 0 }],
+		series: ["openrouter", "ollama"],
+	});
+	assert.equal(costOpt.series[0].data[0].value, null);
+	assert.equal(costOpt.series[1].data[0].value, 0);
+	const tokOpt = usageTrendBarOption({
+		rows: [{ date: "2026-12-16", openrouter: 5000, ollama: 2000, custom_gw: 1000 }],
+		series: ["openrouter", "ollama", "custom_gw"],
+		metric: "tokens",
+		bucket: "day",
+	});
+	assert.ok(tokOpt);
+	assert.equal(tokOpt.series.length, 3);
+});
+
+test("usageTrendBarOption: confines and escapes tooltip text while preserving partial and unavailable cost", () => {
+	const provider = '<img src=x onerror="alert(1)">';
+	const opt = usageTrendBarOption({
+		rows: [
+			{
+				date: "<script>",
+				[provider]: 0.0000001,
+				costCoverage: new Map([
+					[provider, 3],
+					["__total__", 3],
+				]),
+			},
+			{ date: "2026-12-17", [provider]: null, costCoverage: new Map([[provider, 2]]) },
+		],
+		series: [provider],
+		dark: true,
+	});
+	const tooltip = opt.tooltip.formatter([{ dataIndex: 0 }]);
+	assert.match(tooltip, /&lt;img/);
+	assert.match(tooltip, /&lt;script&gt;/);
+	assert.match(tooltip, /&lt;US\$0\.000001/);
+	assert.match(tooltip, /Partial pricing/);
+	assert.match(opt.tooltip.formatter([{ dataIndex: 1 }]), /Unavailable/);
+	assert.doesNotMatch(tooltip, /<img|<script/);
+	assert.equal(opt.tooltip.confine, true);
+	assert.match(opt.tooltip.extraCssText, /overflow-wrap:anywhere/);
 });

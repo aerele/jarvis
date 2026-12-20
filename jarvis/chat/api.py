@@ -3891,12 +3891,39 @@ def get_usage_dashboard(
 	require_jarvis_access()
 	from jarvis.chat.usage_dashboard import build_usage_dashboard
 
+	period_str = period.strip() if isinstance(period, str) else "30d"
+	agent_str = (agent_id.strip() or None) if isinstance(agent_id, str) else None
+	scope_str = scope.strip() if isinstance(scope, str) else "me"
+
 	return build_usage_dashboard(
 		user=frappe.session.user,
-		period=str(period or "30d").strip(),
-		agent_id=str(agent_id or "").strip() or None,
-		scope=str(scope or "me").strip(),
+		period=period_str or "30d",
+		agent_id=agent_str,
+		scope=scope_str or "me",
 	)
+
+
+@frappe.whitelist(methods=["POST"])
+def get_subscription_usage() -> dict:
+	"""Plan limits (5-hour, weekly, and supported extended windows) of the
+	workspace's Claude / ChatGPT subscriptions. ``{"providers": []}`` whenever
+	they cannot be read; the page then hides the section."""
+	require_jarvis_access()
+	from jarvis.chat.subscription_usage import get_plan_usage
+
+	return get_plan_usage()
+
+
+@frappe.whitelist(methods=["POST"])
+def get_provider_balances() -> dict:
+	"""Authorized live API credit balances and key spending limits for supported
+	providers configured in Jarvis Settings. Ordinary members receive an empty
+	list with ``authorized: False``; never exposes raw credentials or platform
+	keys."""
+	require_jarvis_access()
+	from jarvis.chat.provider_balances import get_provider_balances as _get_balances
+
+	return _get_balances(user=frappe.session.user)
 
 
 @frappe.whitelist(methods=["POST"])

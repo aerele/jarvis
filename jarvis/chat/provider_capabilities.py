@@ -1,0 +1,254 @@
+"""Canonical LLM provider normalization and independent capability registry.
+
+Every provider that Jarvis can configure or record usage for has independent
+capabilities across recorded usage, API-equivalent pricing, API credit balance,
+API key spending limits, subscription utilization, and local execution.
+
+Support for one capability never implies support for another. Providers without
+a verified, accessible programmatic balance or subscription interface must report
+those capabilities as ``False`` rather than fabricating placeholder figures.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+
+from jarvis.chat.gateway_ids import provider_from_gateway
+
+# Canonical provider keys aligned with usage_dashboard.py and frontend ProviderLogo.
+_PROVIDER_ALIASES: dict[str, str] = {
+	"anthropic": "anthropic",
+	"claude": "anthropic",
+	"anthropic_cli": "anthropic",
+	"openai": "openai",
+	"codex": "openai",
+	"chatgpt": "openai",
+	"google": "google",
+	"gemini": "google",
+	"google gemini": "google",
+	"antigravity": "google",
+	"google_ai": "google",
+	"xai": "xai",
+	"xai grok": "xai",
+	"grok": "xai",
+	"deepseek": "deepseek",
+	"moonshot": "moonshot",
+	"moonshot (kimi)": "moonshot",
+	"kimi (moonshot)": "moonshot",
+	"kimi": "moonshot",
+	"mistral": "mistral",
+	"groq": "groq",
+	"openrouter": "openrouter",
+	"ollama": "ollama",
+	"ollama (local)": "ollama",
+	"vllm": "vllm",
+	"vllm (local)": "vllm",
+	"together": "together",
+	"together ai": "together",
+	"zai": "zai",
+	"zai_coding": "zai",
+	"glm / z.ai": "zai",
+	"glm / z.ai (coding plan)": "zai",
+	"openai_compat": "openai_compat",
+	"openai-compatible": "openai_compat",
+	"azure": "azure_openai",
+	"azure_openai": "azure_openai",
+	"bedrock": "aws_bedrock",
+	"aws_bedrock": "aws_bedrock",
+	"vertex": "google_vertex",
+	"vertex_ai": "google_vertex",
+	"google_vertex": "google_vertex",
+	"fireworks": "fireworks",
+	"fireworks_ai": "fireworks",
+	"cohere": "cohere",
+	"perplexity": "perplexity",
+	"pool": "pool",
+	"other": "other",
+}
+
+
+@dataclass(frozen=True)
+class ProviderCapability:
+	provider: str
+	display_name: str
+	supports_recorded_usage: bool = True
+	supports_pricing: bool = True
+	supports_api_balance: bool = False
+	supports_key_limit: bool = False
+	supports_account_limit: bool = False
+	supports_subscription_usage: bool = False
+	supports_rate_limits: bool = False
+	supports_spending: bool = False
+	supports_credit_expiry: bool = False
+	supported_credential_types: tuple[str, ...] = ("api_key",)
+	supported_units: tuple[str, ...] = ()
+	supported_currencies: tuple[str, ...] = ()
+	is_local: bool = False
+	is_gateway: bool = False
+
+	def to_dict(self) -> dict:
+		return asdict(self)
+
+
+_CAPABILITIES: dict[str, ProviderCapability] = {
+	"anthropic": ProviderCapability(
+		provider="anthropic",
+		display_name="Claude",
+		supports_subscription_usage=True,
+		supports_rate_limits=True,
+		supported_credential_types=("api_key", "subscription"),
+		supported_units=("percent",),
+	),
+	"openai": ProviderCapability(
+		provider="openai",
+		display_name="OpenAI",
+		supports_subscription_usage=True,
+		supports_rate_limits=True,
+		supported_credential_types=("api_key", "subscription"),
+		supported_units=("percent",),
+	),
+	"google": ProviderCapability(
+		provider="google",
+		display_name="Gemini",
+		supported_credential_types=("api_key",),
+	),
+	"openrouter": ProviderCapability(
+		provider="openrouter",
+		display_name="OpenRouter",
+		supports_api_balance=True,
+		supports_key_limit=True,
+		supports_spending=True,
+		supported_credential_types=("api_key",),
+		supported_units=("currency",),
+		supported_currencies=("USD",),
+		is_gateway=True,
+	),
+	"deepseek": ProviderCapability(
+		provider="deepseek",
+		display_name="DeepSeek",
+		supports_api_balance=True,
+		supported_credential_types=("api_key",),
+		supported_units=("currency",),
+		supported_currencies=("USD", "CNY"),
+	),
+	"moonshot": ProviderCapability(
+		provider="moonshot",
+		display_name="Kimi",
+		supports_api_balance=True,
+		supported_credential_types=("api_key", "subscription"),
+		supported_units=("currency",),
+		supported_currencies=("USD", "CNY"),
+	),
+	"xai": ProviderCapability(
+		provider="xai",
+		display_name="Grok",
+		supported_credential_types=("api_key", "subscription"),
+	),
+	"mistral": ProviderCapability(
+		provider="mistral",
+		display_name="Mistral",
+		supported_credential_types=("api_key",),
+	),
+	"groq": ProviderCapability(
+		provider="groq",
+		display_name="Groq",
+		supported_credential_types=("api_key",),
+	),
+	"together": ProviderCapability(
+		provider="together",
+		display_name="Together AI",
+		supported_credential_types=("api_key",),
+	),
+	"zai": ProviderCapability(
+		provider="zai",
+		display_name="Z.ai",
+		supported_credential_types=("api_key",),
+	),
+	"fireworks": ProviderCapability(
+		provider="fireworks",
+		display_name="Fireworks AI",
+		supported_credential_types=("api_key",),
+	),
+	"cohere": ProviderCapability(
+		provider="cohere",
+		display_name="Cohere",
+		supported_credential_types=("api_key",),
+	),
+	"perplexity": ProviderCapability(
+		provider="perplexity",
+		display_name="Perplexity",
+		supported_credential_types=("api_key",),
+	),
+	"azure_openai": ProviderCapability(
+		provider="azure_openai",
+		display_name="Azure OpenAI",
+		supported_credential_types=("api_key",),
+	),
+	"aws_bedrock": ProviderCapability(
+		provider="aws_bedrock",
+		display_name="AWS Bedrock",
+		supported_credential_types=("api_key",),
+	),
+	"google_vertex": ProviderCapability(
+		provider="google_vertex",
+		display_name="Google Vertex AI",
+		supported_credential_types=("api_key",),
+	),
+	"ollama": ProviderCapability(
+		provider="ollama",
+		display_name="Ollama",
+		supports_pricing=False,
+		supported_credential_types=("local", "api_key"),
+		is_local=True,
+	),
+	"vllm": ProviderCapability(
+		provider="vllm",
+		display_name="vLLM",
+		supports_pricing=False,
+		supported_credential_types=("local", "api_key"),
+		is_local=True,
+	),
+	"openai_compat": ProviderCapability(
+		provider="openai_compat",
+		display_name="OpenAI-Compatible",
+		supported_credential_types=("api_key",),
+	),
+	"pool": ProviderCapability(
+		provider="pool",
+		display_name="Pool (auto)",
+		supports_pricing=False,
+		supported_credential_types=(),
+	),
+	"other": ProviderCapability(
+		provider="other",
+		display_name="Other",
+		supports_pricing=False,
+		supported_credential_types=("api_key",),
+	),
+}
+
+
+def canonical_provider(raw: str | None) -> str:
+	"""Normalize a provider id, label, or wire alias into a canonical usage key."""
+	unwired = provider_from_gateway((raw or "").strip())
+	key = (unwired or "").strip().lower()
+	return _PROVIDER_ALIASES.get(key, key or "other")
+
+
+def get_provider_capability(provider: str | None) -> ProviderCapability:
+	"""Return capability metadata for any provider (known or future/unknown)."""
+	key = canonical_provider(provider)
+	if key in _CAPABILITIES:
+		return _CAPABILITIES[key]
+	label = (provider or "").strip() or key.replace("_", " ").title()
+	return ProviderCapability(
+		provider=key,
+		display_name=label,
+		supports_recorded_usage=True,
+		supports_pricing=True,
+	)
+
+
+def all_provider_capabilities() -> dict[str, dict]:
+	"""Return serializable capability map keyed by canonical provider id."""
+	return {k: v.to_dict() for k, v in _CAPABILITIES.items()}
