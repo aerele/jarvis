@@ -190,8 +190,7 @@ export function listNotice(data, error) {
 	if (!data) return __("Loading…");
 	const { state, job, rows, open_state: openState } = data;
 	if (state === "calculating") {
-		if (job?.queued) return __("Calculating… waiting");
-		return job?.progress == null
+		return job?.queued || job?.progress == null
 			? __("Calculating…")
 			: __("Calculating… {0}%", [job.progress]);
 	}
