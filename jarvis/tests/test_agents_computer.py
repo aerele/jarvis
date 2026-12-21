@@ -295,7 +295,13 @@ class FakePool:
 					return 409, {"error": "host_mismatch"}
 				if ("username_ref" in body) != ("username" in body):
 					return 400, {"error": "invalid_request"}
-				return 200, {"ok": True, "submitted": True, "url": self.page_url, "title": "Signed in"}
+				return 200, {
+					"ok": True,
+					"submitted": True,
+					"still_on_login": False,
+					"url": self.page_url,
+					"title": "Signed in",
+				}
 			if self.page is not None and action in ("navigate", "snapshot"):
 				return 200, self.page
 			if body.get("ref") == "missing":
@@ -2196,9 +2202,41 @@ class TestPoolRoundTwo(ComputerCase):
 
 	def test_a_page_that_still_asks_for_a_password_is_a_failure(self):
 		self.pool.login_answer = (200, {"ok": True, "submitted": True, "still_on_login": True})
+		self.pool.page = {
+			"url": "https://example.com/",
+			"title": "x",
+			"text": '[e2] textbox(password) "Password"',
+		}
 		self.assertEqual(self.ok(self.sign_in())["message"], computer.LOGIN_STILL_ASKS)
 		self.assertEqual(self.ok(self.sign_in())["message"], computer.LOGIN_PAUSED)
 		self.assertEqual(len(self.pool.logins), 1)
+
+	def test_an_unknown_page_state_is_signed_in_not_a_failure(self):
+		for unknown in ({}, {"still_on_login": None}, {"still_on_login": "unknown"}):
+			with self.subTest(answer=unknown):
+				self.calm()
+				self.pool.login_answer = (200, {"ok": True, "submitted": True, **unknown})
+				out = self.ok(self.sign_in())
+				self.assertEqual((out["ok"], out["signed_in_as"]), (True, "alice"))
+				self.assertEqual(out["note"], computer.LOGIN_UNCONFIRMED)
+				self.assertFalse(
+					frappe.get_all(
+						ACTION, filters={"action": "login", "ok": 0, "detail": ["like", "attempt % %"]}
+					)
+				)
+
+	def test_a_still_on_login_answer_is_dropped_when_the_page_has_moved_on(self):
+		self.pool.login_answer = (200, {"ok": True, "submitted": True, "still_on_login": True})
+		self.pool.page = {"url": "https://example.com/home", "title": "Home", "text": "[e1] link Dashboard"}
+		out = self.ok(self.sign_in())
+		self.assertEqual((out["ok"], out["signed_in_as"]), (True, "alice"))
+		self.assertNotEqual(self.ok(self.sign_in()).get("message"), computer.LOGIN_PAUSED)
+
+	def test_still_on_login_false_is_a_plain_success_with_no_note(self):
+		self.pool.login_answer = (200, {"ok": True, "submitted": True, "still_on_login": False})
+		out = self.ok(self.sign_in())
+		self.assertEqual((out["ok"], out["signed_in_as"]), (True, "alice"))
+		self.assertNotIn("note", out)
 
 	def calm_pause_only(self):
 		_calm()
@@ -2647,7 +2685,12 @@ class TestSignIn(_SignInBase):
 			self.calm()
 			self.pool.login_answer = (
 				200,
-				{"ok": True, "url": f"https://example.com/?p={CANARY}", "title": CANARY},
+				{
+					"ok": True,
+					"still_on_login": False,
+					"url": f"https://example.com/?p={CANARY}",
+					"title": CANARY,
+				},
 			)
 			result = self.sign_in(persist=True)
 			self.assertEqual(self.ok(result), {"ok": True, "signed_in_as": "alice", "host": "example.com"})
