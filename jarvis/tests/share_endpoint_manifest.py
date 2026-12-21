@@ -185,6 +185,7 @@ _unrelated(
     go_live
     mark_test
     mark_chat_answer
+    correct_chat_answer
     rename_agent_card
     """,
 )

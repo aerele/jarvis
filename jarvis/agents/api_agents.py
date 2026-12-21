@@ -258,6 +258,24 @@ def mark_chat_answer(name: str, question: str, verdict: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+def correct_chat_answer(name: str, question: str, correction: str) -> dict:
+	"""Owner only, while trying a draft: the answer to ``question`` was wrong, and
+	``correction`` says what the agent should do instead. The line is added as a rule to
+	this agent's own instructions (never to the template it was made from), and the wrong
+	mark is cleared so the next answer is judged again. ``data``: AgentDTO."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	doc = _owned_doc(name)
+	if not cint(doc.is_draft):
+		frappe.throw(_("This agent is live. Change its rules in the agent settings."))
+	doc.instructions = guided_test.with_correction(doc.instructions, question, correction)
+	doc.test_questions = guided_test.unmark_question(doc.test_questions, question)
+	doc.save()
+	return _ok(_dto(name))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
 def delete_agent(name: str) -> dict:
 	"""Owner only. ``data``: ``{"name": name}``."""
 	refuse_in_tool_dispatch()

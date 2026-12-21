@@ -57,7 +57,14 @@
    input/textarea/select. Chat-surface controls get those properties reverted
    at LOW specificity via :where() so every existing jv-* rule (scoped styles
    carry [data-v-*] and win ties) and all 139 inline styles keep winning. */
-.jv-root :where(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
+/* A frappe-ui control on the chat surface opts out with class="jv-fui" on a parent: it keeps
+   its own look (the reverts below would leave it a bare UA input). */
+.jv-root
+	:where(
+		input:not([type="checkbox"]):not([type="radio"]):not(.jv-fui *),
+		textarea:not(.jv-fui *),
+		select:not(.jv-fui *)
+	) {
 	font-size: revert;
 	line-height: revert;
 	padding: revert;
@@ -77,7 +84,12 @@
    the plugin rings via box-shadow + border-color, not outline, so a component's
    `outline: none` does not suppress it. .pcal-root / .pcal-overlay (Payment Calendar and
    its teleported modals) opt out the same way and draw only the template's own ring. */
-.jv-root :where(input:not([type="checkbox"]):not([type="radio"]), textarea, select):focus,
+.jv-root
+	:where(
+		input:not([type="checkbox"]):not([type="radio"]):not(.jv-fui *),
+		textarea:not(.jv-fui *),
+		select:not(.jv-fui *)
+	):focus,
 .jv-ob-root :where(input:not([type="checkbox"]):not([type="radio"]), textarea, select):focus,
 .pcal-root :where(input:not([type="checkbox"]):not([type="radio"]), textarea, select):focus,
 .pcal-overlay :where(input:not([type="checkbox"]):not([type="radio"]), textarea, select):focus {
