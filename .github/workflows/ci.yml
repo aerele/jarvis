@@ -476,12 +476,17 @@ jobs:
       - name: Stash this shard's coverage under a non-hidden name
         working-directory: /opt/frappe-bench
         run: |
-          # frappe's CodeCoverage writes the default data file, which lands at
-          # sites/.coverage. Renaming off the leading dot is deliberate: upload-artifact@v4
-          # EXCLUDES hidden files by default, so uploading `.coverage.N` silently produces
-          # an empty artifact and the combine job below then fails on "No data to report"
-          # long after the real cause scrolled past.
-          mv sites/.coverage "sites/coverage-data-${{ matrix.shard }}"
+          # Frappe v16 enables data_suffix, so a shard can write one or more
+          # .coverage.* files. Older runners save .coverage directly.
+          cd sites
+          for part in .coverage.*; do
+            if [ -f "$part" ]; then
+              ../env/bin/python -m coverage combine --append
+              break
+            fi
+          done
+          # upload-artifact excludes hidden files by default.
+          mv .coverage "coverage-data-${{ matrix.shard }}"
 
       - name: Upload this shard's coverage
         uses: actions/upload-artifact@v4
