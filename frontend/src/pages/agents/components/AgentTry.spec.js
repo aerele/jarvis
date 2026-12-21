@@ -118,12 +118,20 @@ describe("Right / Wrong under an answer", () => {
 		expect(api.markChatAnswer).toHaveBeenCalledWith("UA-1", "Mine?", "wrong");
 	});
 
-	it("a free-typed question at the cap of five gets no box", () => {
+	it("a free-typed question gets the box even when the agent already has five tests", () => {
 		const full = agent(tests("", "", "", "", ""));
 		const w = mount(AgentAnswerVerdict, {
 			props: { agent: full, question: "Sixth?", last: true },
 		});
-		expect(w.find("[data-answer-verdict]").exists()).toBe(false);
+		expect(w.find("[data-verdict-box]").exists()).toBe(true);
+	});
+
+	it("a long typed question finds its stored mark by its first 300 characters", () => {
+		const long = `Tell me   about ${"x".repeat(400)}`;
+		const stored = `Tell me about ${"x".repeat(400)}`.slice(0, 300);
+		const a = agent([{ question: stored, expect: "Marked in the chat", verdict: "wrong" }]);
+		const w = mount(AgentAnswerVerdict, { props: { agent: a, question: long, last: true } });
+		expect(w.find("[data-verdict-pill]").attributes("data-verdict")).toBe("wrong");
 	});
 
 	it("shows nothing for a live agent or while practice is pending", () => {

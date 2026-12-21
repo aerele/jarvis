@@ -2,15 +2,18 @@
 // read it: Practice (only for an agent with routines), Try 3 questions, Go live. Pure helpers.
 
 export const MIN_RIGHT = 3;
-// The server keeps at most this many test questions.
-export const MAX_TESTS = 5;
+// The server keeps a question by its first 300 characters (guided_test.MAX_TEXT).
+export const MAX_TEXT = 300;
 
-// One line of plain text, so a typed question matches the stored one (the server collapses spaces).
+// One line of plain text, so a typed question matches the stored one (the server collapses spaces
+// and cuts a long prompt the same way).
 export const normQuestion = (s) =>
 	String(s || "")
 		.split(/\s+/)
 		.filter(Boolean)
-		.join(" ");
+		.join(" ")
+		.slice(0, MAX_TEXT)
+		.trimEnd();
 
 export const testsOf = (agent) => (Array.isArray(agent?.tests) ? agent.tests : []);
 

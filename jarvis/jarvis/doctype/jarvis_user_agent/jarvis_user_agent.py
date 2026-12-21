@@ -634,13 +634,14 @@ class JarvisUserAgent(NotRenamable, Document):
 			frappe.throw(_("This agent is still a draft. Take it live first, then set its schedule."))
 
 	def _validate_tests(self):
-		"""BLD-5: the guided test questions, at most ``MAX_TESTS``, stored in their clean form."""
+		"""BLD-5: the guided test questions, at most ``MAX_TESTS`` of the builder's (the ones
+		marked in the chat have their own room), stored in their clean form."""
 		from jarvis.agents import guided_test
 
 		if not self.get("test_questions"):
 			return
 		tests = guided_test.stored(self.test_questions)
-		if len(tests) > guided_test.MAX_TESTS:
+		if guided_test.over_cap(tests):
 			frappe.throw(_("Give at most {0} test questions.").format(guided_test.MAX_TESTS))
 		self.test_questions = json.dumps(tests) if tests else None
 

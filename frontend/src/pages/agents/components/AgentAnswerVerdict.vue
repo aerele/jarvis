@@ -41,13 +41,13 @@
 <script setup>
 // Under an answer of a draft agent being tried (and, read only, of the same agent once live): "Is this answer right?  Wrong / Right". Once marked
 // it is a pill, "Marked right" (green) or "Marked wrong" (red); a click on the pill clears the mark.
-// A question typed in the chat gets the box too (on the latest answer only) and is stored as a new
-// test question with its verdict, within the cap of five.
+// A question typed in the chat gets the box too (on the latest answer only), however many test
+// questions the agent already has, and is stored with its verdict.
 import { computed, ref } from "vue";
 import { Badge, Button, toast } from "frappe-ui";
 import { markChatAnswer, markTest } from "@/api/agentsFramework";
 import { errHtml } from "@/lib/errors";
-import { MAX_TESTS, isTrying, practicePending, testFor, testsOf } from "@/lib/agentTry";
+import { isTrying, practicePending, testFor } from "@/lib/agentTry";
 
 const props = defineProps({
 	agent: { type: Object, required: true },
@@ -71,7 +71,7 @@ const mode = computed(() => {
 		return "";
 	const t = found.value?.test;
 	if (t) return t.verdict || "ask";
-	return props.last && testsOf(props.agent).length < MAX_TESTS ? "ask" : "";
+	return props.last ? "ask" : "";
 });
 
 const busy = ref("");

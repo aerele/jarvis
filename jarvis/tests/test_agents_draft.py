@@ -260,23 +260,54 @@ class TestGuidedTest(DraftCase):
 			read = builder.propose_agent(agent=self.draft.name)
 		self.assertEqual(read["tests"][1], {**TESTS[1], "verdict": "wrong"})
 
-	def test_a_question_typed_in_the_chat_is_added_marked_within_the_cap(self):
+	def test_a_question_typed_in_the_chat_is_marked_whatever_the_number_of_tests(self):
+		five = [*TESTS, {"question": "Fourth?", "expect": "a"}, {"question": "Fifth?", "expect": "b"}]
+		long_one = "Tell me   about " + "x" * 400
 		with _as(OWNER):
-			api_agents.update_agent(self.draft.name, tests=TESTS)
+			api_agents.update_agent(self.draft.name, tests=five)
 			same = api_agents.mark_chat_answer(self.draft.name, TESTS[0]["question"], "right")["data"]
 			self.assertEqual(
-				[t["verdict"] for t in same["tests"]], ["right", "", ""], "a known question is marked"
+				[t["verdict"] for t in same["tests"]], ["right", "", "", "", ""], "a known question is marked"
 			)
+			# the builder's five tests do not take the room of a typed question
 			new = api_agents.mark_chat_answer(self.draft.name, "Who pays  the rent?", "wrong")["data"]
-			self.assertEqual(new["tests"][3]["question"], "Who pays the rent?")
-			self.assertEqual(new["tests"][3]["verdict"], "wrong")
-			api_agents.mark_chat_answer(self.draft.name, "Fifth one?", "right")
-			with self.assertRaisesRegex(frappe.ValidationError, "at most 5"):
-				api_agents.mark_chat_answer(self.draft.name, "Sixth one?", "right")
+			self.assertEqual(
+				new["tests"][5],
+				{"question": "Who pays the rent?", "expect": guided_test.CHAT_EXPECT, "verdict": "wrong"},
+			)
+			# a long prompt is kept by its first 300 characters, and the same prompt finds its row again
+			api_agents.mark_chat_answer(self.draft.name, long_one, "wrong")
+			again = api_agents.mark_chat_answer(self.draft.name, long_one, "right")["data"]
+			self.assertEqual(len(again["tests"]), 7)
+			self.assertEqual(len(again["tests"][6]["question"]), guided_test.MAX_TEXT)
+			self.assertEqual(again["tests"][6]["verdict"], "right")
+			# the builder saves its tests again: the typed ones stay, with their marks
+			kept = api_agents.update_agent(self.draft.name, tests=guided_test.call_form(json.dumps(five)))
+			self.assertEqual(
+				[t["verdict"] for t in kept["data"]["tests"]], ["right", "", "", "", "", "wrong", "right"]
+			)
 			with self.assertRaisesRegex(frappe.ValidationError, "right or wrong"):
 				api_agents.mark_chat_answer(self.draft.name, TESTS[0]["question"], "")
 		with _as(OTHER), self.assertRaises(frappe.PermissionError):
 			api_agents.mark_chat_answer(self.draft.name, "Mine now?", "right")
+
+	def test_the_oldest_typed_question_makes_room_and_a_wrong_one_stays(self):
+		typed = [
+			{
+				"question": f"T{n}?",
+				"expect": guided_test.CHAT_EXPECT,
+				"verdict": "wrong" if n == 0 else "right",
+			}
+			for n in range(guided_test.MAX_CHAT)
+		]
+		out = json.loads(guided_test.mark_question(json.dumps([*TESTS, *typed]), "One more?", "right"))
+		questions = [t["question"] for t in out]
+		self.assertEqual(len(out), len(TESTS) + guided_test.MAX_CHAT)
+		self.assertIn("T0?", questions, "a wrong mark still blocks Go live: it is not dropped first")
+		self.assertNotIn("T1?", questions)
+		self.assertEqual(
+			questions[:3], [t["question"] for t in TESTS], "the builder's tests are never dropped"
+		)
 
 	def test_other_people_never_get_the_tests(self):
 		with _as(OWNER):

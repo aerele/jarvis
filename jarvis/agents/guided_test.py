@@ -8,6 +8,11 @@ and marks the answer right or wrong; the builder reads the marks (``propose_agen
 (M-060, M-061).
 
 Stored form: ``[{question, expect, verdict}]``; ``verdict`` is "", "right" or "wrong".
+
+Two kinds of row share the list. The builder's own tests (at most ``MAX_TESTS``), and the
+questions the owner typed in the chat and marked (``expect`` is ``CHAT_EXPECT``, at most
+``MAX_CHAT``). A typed question always takes a mark: it never competes with the builder's
+tests for a slot, and a full list drops its oldest typed row.
 """
 
 from __future__ import annotations
@@ -19,6 +24,9 @@ import frappe
 from frappe import _
 
 MAX_TESTS = 5
+# typed questions the owner marked in the chat; the oldest goes when a new one comes in
+MAX_CHAT = 20
+CHAT_EXPECT = "Marked in the chat"
 MAX_TEXT = 300
 VERDICTS = ("", "right", "wrong")
 
@@ -26,11 +34,13 @@ VERDICTS = ("", "right", "wrong")
 def clean(value, kept=None) -> list[dict]:
 	"""The test questions a save gives (``[{question, expect}]``, or a JSON string of it),
 	checked and tidied. A question that stays as it was keeps its mark; a new or changed one
-	starts unmarked. ``kept``: the stored list. Raises a plain sentence on a bad list."""
-	items = _as_list(value)
+	starts unmarked. ``kept``: the stored list; the questions marked in the chat stay, after
+	the given ones. Raises a plain sentence on a bad list."""
+	items = [t for t in _as_list(value) if not (isinstance(t, dict) and t.get("expect") == CHAT_EXPECT)]
 	if len(items) > MAX_TESTS:
 		frappe.throw(_("Give at most {0} test questions.").format(MAX_TESTS))
-	marks = {(t["question"], t["expect"]): t["verdict"] for t in stored(kept)}
+	before = stored(kept)
+	marks = {(t["question"], t["expect"]): t["verdict"] for t in before}
 	out, seen = [], set()
 	for n, item in enumerate(items, start=1):
 		if not isinstance(item, dict):
@@ -43,7 +53,17 @@ def clean(value, kept=None) -> list[dict]:
 			continue
 		seen.add(question)
 		out.append({"question": question, "expect": expect, "verdict": marks.get((question, expect), "")})
-	return out
+	return out + [t for t in before if is_chat(t) and t["question"] not in seen]
+
+
+def is_chat(test: dict) -> bool:
+	"""True for a question the owner typed in the chat and marked (not one of the builder's)."""
+	return test.get("expect") == CHAT_EXPECT
+
+
+def over_cap(value) -> bool:
+	"""True when the stored list holds more of the builder's tests than ``MAX_TESTS``."""
+	return sum(1 for t in stored(value) if not is_chat(t)) > MAX_TESTS
 
 
 def stored(value) -> list[dict]:
@@ -67,8 +87,9 @@ def stored(value) -> list[dict]:
 
 
 def call_form(value) -> list[dict]:
-	"""The tests as a save call carries them (no marks): ``[{question, expect}]``."""
-	return [{"question": t["question"], "expect": t["expect"]} for t in stored(value)]
+	"""The builder's tests as a save call carries them (no marks): ``[{question, expect}]``.
+	The questions marked in the chat are not part of a save call; ``clean`` keeps them."""
+	return [{"question": t["question"], "expect": t["expect"]} for t in stored(value) if not is_chat(t)]
 
 
 def mark(value, index, verdict: str) -> str:
@@ -88,11 +109,12 @@ def mark(value, index, verdict: str) -> str:
 
 def mark_question(value, question: str, verdict: str) -> str:
 	"""The stored list (JSON) with the answer to ``question`` marked ``verdict``. A question
-	the list does not have yet is added (a question typed in the chat while trying), within
-	``MAX_TESTS``; its expected answer is the plain line "Marked in the chat"."""
+	the list does not have yet is added (a question typed in the chat while trying), whatever
+	the number of the builder's tests; its expected answer is ``CHAT_EXPECT``. A long question
+	is kept by its first ``MAX_TEXT`` characters."""
 	if verdict not in ("right", "wrong"):
 		frappe.throw(_("Mark the answer right or wrong."))
-	question = _line(question, _("The question"))
+	question = question_key(question)
 	if not question:
 		frappe.throw(_("The question is empty."))
 	tests = stored(value)
@@ -100,10 +122,20 @@ def mark_question(value, question: str, verdict: str) -> str:
 		if t["question"] == question:
 			t["verdict"] = verdict
 			return json.dumps(tests)
-	if len(tests) >= MAX_TESTS:
-		frappe.throw(_("Give at most {0} test questions.").format(MAX_TESTS))
-	tests.append({"question": question, "expect": "Marked in the chat", "verdict": verdict})
+	typed = [t for t in tests if is_chat(t)]
+	if len(typed) >= MAX_CHAT:
+		# room for the new one: the oldest typed row marked right goes, else the oldest typed row
+		tests.remove(next((t for t in typed if t["verdict"] == "right"), typed[0]))
+	tests.append({"question": question, "expect": CHAT_EXPECT, "verdict": verdict})
 	return json.dumps(tests)
+
+
+def question_key(value) -> str:
+	"""A question typed in the chat, as it is stored and matched: one clean line, cut to
+	``MAX_TEXT`` characters (a long prompt is still markable). The client cuts the same way."""
+	if value is not None and not isinstance(value, str):
+		frappe.throw(_("{0} must be text.").format(_("The question")))
+	return _clean_line(value or "")[:MAX_TEXT].rstrip()
 
 
 def summary(value) -> dict:
@@ -134,12 +166,17 @@ def _line(value, what: str) -> str:
 		return ""
 	if not isinstance(value, str):
 		frappe.throw(_("{0} must be text.").format(what))
+	text = _clean_line(value)
+	if len(text) > MAX_TEXT:
+		frappe.throw(_("{0} is too long: at most {1} characters.").format(what, MAX_TEXT))
+	return text
+
+
+def _clean_line(value: str) -> str:
+	"""``value`` on one line: control and format characters removed, spaces collapsed."""
 	kept = "".join(
 		" " if unicodedata.category(ch) == "Cc" else ch
 		for ch in value
 		if not unicodedata.category(ch).startswith(("Cf", "Cs", "Co", "Cn"))
 	)
-	text = " ".join(kept.split())
-	if len(text) > MAX_TEXT:
-		frappe.throw(_("{0} is too long: at most {1} characters.").format(what, MAX_TEXT))
-	return text
+	return " ".join(kept.split())
