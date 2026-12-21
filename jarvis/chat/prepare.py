@@ -120,6 +120,18 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 		from jarvis.chat.collaboration_workers import prepare_shared
 
 		return prepare_shared(run_id, relay_target_id)
+	# Every write of this prepare belongs to the turn's owner (the conversation owner), not to
+	# the user whose pump hop enqueued this job: Frappe stamps a job with the enqueuing user, and
+	# a hop chain keeps the identity of the send that started it. Without this the placeholder,
+	# the Jarvis Chat Session row and a chat-ask decision of user B's turn carry user A.
+	from jarvis.chat.turn_handler import _as_turn_owner
+
+	with _as_turn_owner(frappe.db.get_value(CONV, conversation_id, "owner")):
+		return _prepare_turn(run_id, relay_target_id, agent_gate)
+
+
+def _prepare_turn(run_id: str, relay_target_id: str | None, agent_gate: str) -> dict:
+	"""The claim and everything after it, run as the turn owner (see ``run_prepare``)."""
 	try:
 		result = txn.replay_on_conflict(
 			lambda: _claim_preparing_unit(run_id), label=f"prepare.claim_preparing {run_id}", fresh=True
