@@ -13,7 +13,7 @@ from collections import Counter
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, get_datetime, now_datetime
+from frappe.utils import add_days, add_to_date, get_datetime, now_datetime
 
 PROFILE = "Jarvis Work Profile"
 ACCOUNTS_DEFAULTS = (
@@ -288,6 +288,35 @@ def _department_approvers(department: str) -> list[str]:
 		parent_doctype="Department",
 	)
 	return [r.approver for r in rows if r.approver]
+
+
+STALE_MINUTES = 10
+
+
+def refresh_if_stale(user: str) -> bool:
+	"""Look again when her stored profile is older than ``STALE_MINUTES`` or her roles changed after
+	it was built (the profile of a person set up an hour ago still says "no records, no rights").
+	No profile yet means nothing to refresh: step 1 builds it. Returns whether it looked again."""
+	row = frappe.db.get_value(PROFILE, {"user": user}, ["looked_up_at", "activity_json"], as_dict=True)
+	if not row or frappe.session.user != user:
+		return False
+	built = get_datetime(row.looked_up_at) if row.looked_up_at else None
+	if (
+		built
+		and built > add_to_date(now_datetime(), minutes=-STALE_MINUTES)
+		and not _roles_changed_since(user, built)
+	):
+		return False
+	known = list(json.loads(row.activity_json or "{}").get("doctypes") or {})
+	build_profile(user, list(dict.fromkeys([*known, *candidate_doctypes(user, [])])))
+	return True
+
+
+def _roles_changed_since(user: str, since) -> bool:
+	"""Her User was saved after ``since`` (its ``Has Role`` rows carry that save time)."""
+	return bool(
+		frappe.db.exists("Has Role", {"parent": user, "parenttype": "User", "modified": [">", since]})
+	)
 
 
 def build_profile(user: str, doctypes: list[str]) -> str:
