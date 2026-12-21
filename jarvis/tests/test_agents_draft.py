@@ -344,6 +344,11 @@ class TestGuidedTest(DraftCase):
 			guided_test.with_correction(text, "B?", "Two."),
 			'Do the job.\n\n## Corrections\n- Asked "A?": One.\n- Asked "B?": Two.\n\n## Voice\nShort.',
 		)
+		self.assertEqual(
+			guided_test.with_correction(text, "A?", "One, changed."),
+			'Do the job.\n\n## Corrections\n- Asked "A?": One, changed.\n\n## Voice\nShort.',
+			"a second correction of the same question replaces the first",
+		)
 		self.pass_try(self.draft.name)
 		with _as(OWNER):
 			api_agents.go_live(self.draft.name)

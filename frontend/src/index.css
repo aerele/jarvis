@@ -118,7 +118,11 @@
    ring is re-drawn here in the app's own accent, and only for :focus-visible, so a
    mouse click leaves the field clean while Tab still shows where you are. */
 .jv-root
-	:where(input:not([type="checkbox"]):not([type="radio"]), textarea, select):focus-visible,
+	:where(
+		input:not([type="checkbox"]):not([type="radio"]):not(.jv-fui *),
+		textarea:not(.jv-fui *),
+		select:not(.jv-fui *)
+	):focus-visible,
 .jv-ob-root
 	:where(input:not([type="checkbox"]):not([type="radio"]), textarea, select):focus-visible {
 	outline: 2px solid var(--focus-ring);
@@ -137,10 +141,11 @@
    still a visible indicator for keyboard users, one clean border for everyone
    else. `:root:root`
    outranks the utility classes (0,2,0) without !important; `:not(.jv-root *)`
-   keeps the chat and onboarding rules above in charge of their inputs. */
+   keeps the chat and onboarding rules above in charge of their inputs. A frappe-ui
+   control that opted out on the chat surface (.jv-fui) gets this same one line. */
 :root:root
 	:where(input:not([type="checkbox"]):not([type="radio"]), textarea, select):not(
-		.jv-root *,
+		.jv-root *:not(.jv-fui *),
 		.jv-ob-root *,
 		.pcal-root *,
 		.pcal-overlay *

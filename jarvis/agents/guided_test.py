@@ -151,17 +151,24 @@ def unmark_question(value, question: str) -> str:
 def with_correction(instructions: str, question: str, correction: str) -> str:
 	"""``instructions`` with the owner's correction of a wrong answer added as one rule, word
 	for word, at the end of the ``CORRECTIONS`` section (made at the end when there is none).
-	The question is quoted in front, so the rule says when it applies."""
+	The question is quoted in front, so the rule says when it applies. A second correction
+	of the same question takes the place of the first: two rules for one question could
+	disagree."""
 	fix = _line(correction, _("What it should do instead"))
 	if not fix:
 		frappe.throw(_("Say what it should do instead."))
 	asked = question_key(question)[:MAX_ASKED].rstrip().replace('"', "'")
-	rule = f'- Asked "{asked}": {fix}' if asked else f"- {fix}"
+	start = f'- Asked "{asked}": ' if asked else "- "
+	rule = start + fix
 	lines = (instructions or "").rstrip().splitlines()
 	head = next((i for i, line in enumerate(lines) if line.strip().lower() == CORRECTIONS.lower()), None)
 	if head is None:
 		return "\n".join([*lines, "", CORRECTIONS, rule])
 	end = next((i for i in range(head + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+	if asked:
+		for i in range(head + 1, end):
+			if lines[i].startswith(start):
+				return "\n".join([*lines[:i], rule, *lines[i + 1 :]])
 	while end > head + 1 and not lines[end - 1].strip():
 		end -= 1
 	return "\n".join([*lines[:end], rule, *lines[end:]])
