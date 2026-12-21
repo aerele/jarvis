@@ -1597,6 +1597,11 @@ LOGIN_STILL_ASKS = (
 	"The page still asks for a password, so the sign-in probably did not work. Do not try "
 	"again now: tell the person in one plain sentence."
 )
+LOGIN_PAGE_MOVED = (
+	"The sign-in page was not ready or had changed, so I did not type the password. Call "
+	"computer_look to see the page now. Then ask the person to sign in again."
+)
+LOGIN_ALREADY_IN = "The page shows no sign-in form, so I typed nothing. Call computer_look to check."
 LOGIN_UNCONFIRMED = (
 	"Signed in, but the page was still loading. Call computer_look to check the page before "
 	"you tell the person."
@@ -1933,21 +1938,36 @@ def _type_login(
 		return {"done": False, "message": LOGIN_NONE.format(host=host)}
 	attempt = _start_attempt(ctx, row.name, host, saved.name)
 	code, answer = "", None
-	try:
-		answer = pool_call(
+
+	def send(use: dict):
+		return pool_call(
 			row,
 			"POST",
 			f"/v1/computer/{row.lease}/browser",
 			{
 				"action": "login",
 				"host": host,
-				**refs,
+				**use,
 				# the user name goes with its ref, or neither (a password only step)
-				**({"username": saved.username} if "username_ref" in refs else {}),
+				**({"username": saved.username} if "username_ref" in use else {}),
 				"password": password,
 				"submit": bool(cint(submit)) if submit is not None else True,
 			},
 		)
+
+	try:
+		try:
+			answer = send(refs)
+		except ComputerError as exc:
+			if exc.code not in STALE_REF_CODES:
+				raise
+			# The box typed nothing: the refs the model took are stale (the page finished
+			# loading or drew itself again while the person decided). Read the page as it is
+			# now and use its fields, once.
+			fresh = _fresh_login_refs(row, refs)
+			if fresh is None:
+				raise ComputerError(LOGIN_PAGE_MOVED, 409, "page_moved") from exc
+			answer = {"ok": True, "submitted": True, "already": True} if fresh == "signed_in" else send(fresh)
 		if not isinstance(answer, dict) or answer.get("ok") is False:
 			code = "not_ok"
 		elif answer.get("still_on_login") is True and not _left_login_page(row):
@@ -1960,7 +1980,9 @@ def _type_login(
 		answer = exc
 	finally:
 		password = None
-	if isinstance(answer, ComputerError) and (answer.status == 423 or answer.code in _CODE_SENTENCES):
+	if isinstance(answer, ComputerError) and (
+		answer.status == 423 or answer.code in _CODE_SENTENCES or answer.code == "page_moved"
+	):
 		# Nothing was typed (the person holds control, or the window was closed or is
 		# starting): no attempt, no pause.
 		frappe.db.delete(ACTION, {"name": attempt})
@@ -1982,6 +2004,9 @@ def _type_login(
 	_touch(row.name, **({"control": "agent"} if row.control == "person" else {}))
 	out = {"ok": True, "signed_in_as": saved.username, "host": host}
 	notes = []
+	if answer.get("already"):
+		notes.append(LOGIN_ALREADY_IN)
+		answer = {**answer, "still_on_login": False}
 	if answer.get("still_on_login") is not True and answer.get("submitted") is not False:
 		if answer.get("still_on_login") is not False:
 			notes.append(LOGIN_UNCONFIRMED)
@@ -1997,6 +2022,51 @@ def _type_login(
 
 
 _PASSWORD_FIELD = re.compile(r"\(password\)", re.IGNORECASE)
+# The pool's refusals that mean "the refs do not match the page": nothing was typed.
+STALE_REF_CODES = ("not_a_password_field", "not_a_username_field", "fields_not_in_one_form")
+LOGIN_SETTLE_TRIES = 4
+LOGIN_SETTLE_S = 1.0
+_LOGIN_URL = re.compile(r"/(?:log-?in|sign-?in|sign_in|accounts?|auth|sso)\b", re.IGNORECASE)
+_SIGN_IN_WORDS = re.compile(r"sign[ -]?in|log[ -]?in|password|email|username", re.IGNORECASE)
+_TEXTBOX = re.compile(r"^\s*(?:-\s*)?\[(?P<ref>[^\]\s]+)\]\s*(?P<role>textbox(?:\([^)]*\))?)", re.IGNORECASE)
+
+
+def _fresh_login_refs(row, old: dict):
+	"""After a refusal for stale refs: read the page again (waiting a few seconds for it to
+	settle) and return the refs of its sign-in form, ``"signed_in"`` when it truly shows no
+	form and is not a sign-in address, or None when it is still not usable (or the refs would
+	be the same ones that were just refused). The password field is the one ``textbox(password)``
+	in the outline; the user name is the nearest plain textbox above it."""
+	for attempt in range(LOGIN_SETTLE_TRIES):
+		if attempt:
+			time.sleep(LOGIN_SETTLE_S)
+		try:
+			page = _snapshot(row)
+		except ComputerError:
+			return None
+		text = str(page.get("text") or "")
+		boxes = [m for line in text.splitlines() if (m := _TEXTBOX.match(line))]
+		passwords = [m["ref"] for m in boxes if "(password)" in m["role"].lower()]
+		if len(passwords) == 1:
+			above = []
+			for m in boxes:
+				if m["ref"] == passwords[0]:
+					break
+				if "(password)" not in m["role"].lower():
+					above.append(m["ref"])
+			fresh = {"password_ref": passwords[0]}
+			if "username_ref" in old and above:
+				fresh["username_ref"] = above[-1]
+			return None if fresh == old else fresh
+		if len(passwords) > 1:
+			return None
+		if (
+			text.strip()
+			and not _SIGN_IN_WORDS.search(text)
+			and not _LOGIN_URL.search(urlsplit(str(page.get("url") or "")).path or "")
+		):
+			return "signed_in"
+	return None
 
 
 def _left_login_page(row) -> bool:

@@ -113,6 +113,7 @@ class FakePool:
 		self.page_title = "Example"
 		self.idle_s = 0  # what the status call says about the box's quiet time
 		self.login_answer = None  # a forced answer to a sign-in
+		self.login_answers = []  # forced answers for the next sign-ins, one each, then login_answer
 		self.logins: list[dict] = []  # every sign-in body the pool got
 		self.preview_png = b"\x89PNG\r\n\x1a\n" + b"x" * 64
 		self.previews = 0
@@ -289,6 +290,8 @@ class FakePool:
 				}
 			if action == "login":
 				self.logins.append(dict(body))
+				if self.login_answers:
+					return self.login_answers.pop(0)
 				if self.login_answer is not None:
 					return self.login_answer
 				if urlsplit(self.page_url).hostname != body["host"]:
@@ -2347,6 +2350,9 @@ class _SignInBase(ComputerCase):
 		self.key = self.thread(self.agent_row)
 		self.ok(self.call("computer_open", self.key))
 		self.conv = frappe.db.get_value("Jarvis Conversation", {"session_key": self.key}, "name")
+		settle = patch.object(computer, "LOGIN_SETTLE_S", 0)
+		settle.start()
+		self.addCleanup(settle.stop)
 
 	def save_login(self, person=OWNER, username="alice", host="example.com", ask=False):
 		return _ready_login(self.agent_row.name, person, host, username, ask=ask)
@@ -2546,12 +2552,12 @@ class TestSignIn(_SignInBase):
 
 	def test_a_refused_field_pauses_and_every_attempt_counts(self):
 		self.save_login()
-		self.pool.login_answer = (400, {"error": "not_a_password_field"})
+		self.pool.login_answer = (400, {"error": "cross_origin_form"})
 		self.assertEqual(self.ok(self.sign_in())["message"], computer.LOGIN_REFUSED)
 		self.assertEqual(self.ok(self.sign_in())["message"], computer.LOGIN_PAUSED)
 		self.assertEqual(len(self.pool.logins), 1)
 		details = frappe.get_all(ACTION, filters={"action": "login", "ok": 0}, pluck="detail")
-		self.assertTrue(any(d.endswith(" not_a_password_field") for d in details), details)
+		self.assertTrue(any(d.endswith(" cross_origin_form") for d in details), details)
 		self.assertNotIn(CANARY, str(details))
 
 	def test_three_attempts_an_hour_even_when_the_box_says_ok(self):
@@ -2666,8 +2672,8 @@ class TestSignIn(_SignInBase):
 		cases = (
 			((409, {"error": "host_mismatch"}), computer.HOST_CHANGED),
 			((400, {"error": "cross_origin_form"}), computer.LOGIN_REFUSED),
-			((400, {"error": "fields_not_in_one_form"}), computer.LOGIN_REFUSED),
-			((400, {"error": "not_a_username_field"}), computer.LOGIN_REFUSED),
+			((400, {"error": "not_a_post_form"}), computer.LOGIN_REFUSED),
+			((400, {"error": "not_a_sign_in_form"}), computer.LOGIN_REFUSED),
 			(
 				(200, {"ok": False, "error": f"typed {CANARY}", "url": f"https://example.com/?p={CANARY}"}),
 				computer.LOGIN_FAILED,
@@ -2700,6 +2706,77 @@ class TestSignIn(_SignInBase):
 		self.assertNotIn(CANARY, str(logger.mock_calls) + str(log_error.mock_calls))
 		self.assertNotIn(CANARY, self.everything_stored())
 		self.assertEqual(len(self.pool.logins), len(cases) + 1)
+
+	STALE = (400, {"error": "not_a_password_field"})
+	FORM = (
+		'[e4] textbox "Email"\n[e5] textbox "Search"\n[e6] textbox(password) "Password"\n[e7] button "Log in"'
+	)
+
+	def test_stale_refs_are_read_again_from_the_page_and_typed_once_more(self):
+		self.save_login()
+		self.pool.login_answers = [self.STALE]
+		self.pool.page = {"url": "https://example.com/login", "title": "x", "text": self.FORM}
+		out = self.ok(self.sign_in())
+		self.assertEqual((out["ok"], out["signed_in_as"]), (True, "alice"))
+		first, second = self.pool.logins
+		self.assertEqual((first["username_ref"], first["password_ref"]), ("e1", "e2"))
+		# the password is the one password box; the user name the plain box just above it
+		self.assertEqual((second["username_ref"], second["password_ref"]), ("e5", "e6"))
+		self.assertFalse(frappe.get_all(ACTION, filters={"action": "login", "ok": 0}))
+
+	def test_stale_refs_on_a_page_with_no_form_is_already_signed_in(self):
+		self.save_login()
+		self.pool.login_answers = [self.STALE]
+		self.pool.page = {"url": "https://example.com/app", "title": "Home", "text": '[e1] link "Dashboard"'}
+		out = self.ok(self.sign_in())
+		self.assertTrue(out["ok"])
+		self.assertEqual(out["note"], computer.LOGIN_ALREADY_IN)
+		self.assertEqual(len(self.pool.logins), 1)
+
+	def test_stale_refs_on_a_page_that_is_not_ready_type_nothing_and_do_not_pause(self):
+		self.save_login()
+		for text in ("", '[e1] link "Sign in"'):
+			with self.subTest(text=text):
+				self.calm()
+				self.pool.logins.clear()
+				self.pool.login_answers = [self.STALE]
+				self.pool.page = {"url": "https://example.com/login", "title": "x", "text": text}
+				out = self.ok(self.sign_in())
+				self.assertEqual((out["done"], out["message"]), (False, computer.LOGIN_PAGE_MOVED))
+				self.assertEqual(len(self.pool.logins), 1)
+				self.assertNotEqual(self.ok(self.sign_in()).get("message"), computer.LOGIN_PAUSED)
+
+	def test_the_same_refs_again_are_not_sent_a_second_time(self):
+		self.save_login()
+		self.pool.login_answers = [self.STALE]
+		self.pool.page = {
+			"url": "https://example.com/login",
+			"title": "x",
+			"text": '[e1] textbox "Email"\n[e2] textbox(password) "Password"',
+		}
+		out = self.ok(self.sign_in())
+		self.assertEqual(out["message"], computer.LOGIN_PAGE_MOVED)
+		self.assertEqual(len(self.pool.logins), 1)
+
+	def test_a_page_still_drawing_is_waited_for(self):
+		self.save_login()
+		self.pool.login_answers = [self.STALE]
+		pages = [
+			{"url": "https://example.com/login", "title": "x", "text": ""},
+			{"url": "https://example.com/login", "title": "x", "text": self.FORM},
+		]
+		orig = self.pool.page
+		with patch.object(computer, "_snapshot", side_effect=pages):
+			out = self.ok(self.sign_in())
+		self.pool.page = orig
+		self.assertTrue(out["ok"])
+		self.assertEqual(self.pool.logins[-1]["password_ref"], "e6")
+
+	def test_the_password_never_reaches_the_model_on_a_retry(self):
+		self.save_login()
+		self.pool.login_answers = [self.STALE]
+		self.pool.page = {"url": "https://example.com/login", "title": "x", "text": self.FORM}
+		self.assertNotIn(CANARY, str(self.ok(self.sign_in())))
 
 	def test_look_right_after_a_sign_in_shows_no_typed_value(self):
 		self.save_login()
