@@ -79,7 +79,7 @@ const more = async (w) => {
 	return w;
 };
 const activeTab = (w) => w.find("[role='tab'][aria-selected='true']").attributes("data-tab");
-const save = (w) => w.find(".dialog-actions [data-label='Save']");
+const save = (w) => w.find("[data-settings-footer] [data-label='Save']");
 
 beforeEach(() => {
 	api.updateAgent.mockReset();
@@ -155,7 +155,7 @@ describe("AgentSettingsDialog tabs", () => {
 		]);
 		expect(activeTab(w)).toBe("about");
 		const actions = w
-			.findAll(".dialog-actions [data-label]")
+			.findAll("[data-settings-footer] [data-label]")
 			.map((b) => b.attributes("data-label"));
 		// the footer is only the draft's buttons; Start over and Delete live on About
 		expect(actions).toEqual(["Save"]);
@@ -181,6 +181,20 @@ describe("AgentSettingsDialog tabs", () => {
 		await flushPromises();
 		expect(activeTab(w)).toBe("abilities");
 		expect(w.find("[data-tab-panel='abilities']").exists()).toBe(true);
+	});
+
+	it("keeps the tabs and the Save bar in one fixed shell and starts each tab at its top", async () => {
+		const w = await mountDialog();
+		const shell = w.find("[data-shell]");
+		expect(shell.find("[data-settings-tabs]").exists()).toBe(true);
+		expect(shell.find("[data-settings-footer]").exists()).toBe(true);
+		// the panels are the only scroll box, and the bar is outside it
+		const body = shell.find("[data-body]");
+		expect(body.find("[data-tab-panel='about']").exists()).toBe(true);
+		expect(body.find("[data-settings-footer]").exists()).toBe(false);
+		body.element.scrollTop = 120;
+		await goTo(w, "memory");
+		expect(body.element.scrollTop).toBe(0);
 	});
 
 	it("shows the Save footer only on About, Abilities, Computer and Telegram", async () => {
@@ -264,7 +278,7 @@ describe("AgentSettingsDialog tabs", () => {
 			agent: agent({ is_owner: false, can_edit: false }),
 		});
 		const actions = w
-			.findAll(".dialog-actions [data-label]")
+			.findAll("[data-settings-footer] [data-label]")
 			.map((b) => b.attributes("data-label"));
 		expect(actions).toEqual([]);
 	});
@@ -670,7 +684,7 @@ describe("AgentSettingsDialog Logins tab", () => {
 		expect(panel.findAll("[data-login-row]")).toHaveLength(1);
 		expect(panel.find("[data-add-login]").exists()).toBe(true);
 		expect(api.listSiteLogins).toHaveBeenCalledWith("UA-1");
-		expect(w.find(".dialog-actions [data-label='Save']").exists()).toBe(false);
+		expect(w.find("[data-settings-footer] [data-label='Save']").exists()).toBe(false);
 	});
 
 	it("says No saved logins yet. when there are none", async () => {
@@ -705,11 +719,6 @@ describe("AgentSettingsDialog Logins tab", () => {
 		expect(api.updateAgent).not.toHaveBeenCalled();
 		// the Logins tab has no settings Save at all
 		expect(save(w).exists()).toBe(false);
-	});
-
-	it("keeps the dialog's fixed height and its one panel wrapper", async () => {
-		const w = await mountAt("logins", { agent: withLogins() });
-		expect(w.find(".min-h-\\[24rem\\] [data-tab-panel='logins']").exists()).toBe(true);
 	});
 });
 

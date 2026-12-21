@@ -1,46 +1,63 @@
 <template>
 	<Dialog
 		:modelValue="modelValue"
-		:options="{ title: 'Agent settings', size: '2xl' }"
+		:options="{ title: 'Agent settings', size: '4xl' }"
 		@update:modelValue="(v) => emit('update:modelValue', v)"
 	>
-		<template #body-title>
-			<div class="flex items-center gap-3" data-settings-header>
-				<AgentAvatar :avatar="agent.avatar || {}" size="md" />
-				<div class="min-w-0">
-					<h3
-						class="truncate text-xl font-semibold leading-6 text-ink-gray-9"
-						data-settings-title
-					>
-						{{ agent.agent_name || "Agent" }}
-					</h3>
-					<Badge
-						v-if="agent.draft && agent.is_owner"
-						data-draft-badge
-						variant="subtle"
-						theme="gray"
-						label="Draft"
-					/>
-					<p class="text-p-sm text-ink-gray-7" data-settings-sub>
-						{{
-							agent.is_owner
-								? "Settings"
-								: "Shared with you. Only the owner can change it."
-						}}
-					</p>
+		<template #body>
+			<!-- One fixed size on every tab, the New agent dialog's: 896 px wide (4xl) by 552 px
+			     (896 / 1.618 = 554, on the 8 px grid). Only the panel scrolls; the head, the tabs
+			     and the Save bar stay where they are. -->
+			<div class="flex h-[min(552px,calc(100vh-64px))] flex-col" data-shell>
+				<div class="flex shrink-0 flex-col gap-4 px-6 pb-3 pt-5" data-head>
+					<div class="flex items-center gap-3" data-settings-header>
+						<AgentAvatar :avatar="agent.avatar || {}" size="md" />
+						<div class="min-w-0 flex-1">
+							<h3
+								class="truncate text-xl font-semibold leading-6 text-ink-gray-9"
+								data-settings-title
+							>
+								{{ agent.agent_name || "Agent" }}
+							</h3>
+							<Badge
+								v-if="agent.draft && agent.is_owner"
+								data-draft-badge
+								variant="subtle"
+								theme="gray"
+								label="Draft"
+							/>
+							<p class="text-p-sm text-ink-gray-7" data-settings-sub>
+								{{
+									agent.is_owner
+										? "Settings"
+										: "Shared with you. Only the owner can change it."
+								}}
+							</p>
+						</div>
+						<Button
+							variant="ghost"
+							icon="x"
+							aria-label="Close"
+							data-settings-close
+							@click="emit('update:modelValue', false)"
+						/>
+					</div>
+					<!-- on a phone the six tabs are wider than the dialog: the strip scrolls sideways -->
+					<div class="overflow-x-auto" data-tabs-strip>
+						<TabButtons
+							data-settings-tabs
+							class="w-full min-w-max [&>div]:flex [&>div]:w-full"
+							:buttons="tabButtons"
+							:modelValue="activeKey"
+							@update:modelValue="selectTab"
+						/>
+					</div>
 				</div>
-			</div>
-		</template>
-		<template #body-content>
-			<div class="min-h-[24rem]">
-				<TabButtons
-					data-settings-tabs
-					class="w-full [&>div]:flex [&>div]:w-full"
-					:buttons="tabButtons"
-					:modelValue="activeKey"
-					@update:modelValue="selectTab"
-				/>
-				<div class="flex max-h-[60vh] flex-col gap-4 overflow-y-auto px-1 pb-1 pt-4">
+				<div
+					ref="bodyEl"
+					class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-6 pt-1"
+					data-body
+				>
 					<!-- About: who it is and what it is for -->
 					<div
 						v-if="activeKey === 'about'"
@@ -781,29 +798,31 @@
 						<AgentMemorySection :key="agent.name" :agent="agent" />
 					</div>
 				</div>
-			</div>
-		</template>
-		<template v-if="showFooter" #actions>
-			<div class="flex items-center justify-between gap-2" data-settings-footer>
-				<span v-if="changed.length" class="text-p-sm text-ink-gray-7" data-unsaved
-					>Unsaved changes</span
+				<div
+					v-if="showFooter"
+					class="flex shrink-0 items-center justify-between gap-2 border-t border-outline-gray-1 px-6 py-4"
+					data-settings-footer
 				>
-				<span v-else />
-				<div class="flex items-center gap-2">
-					<Button
-						v-if="changed.length"
-						variant="ghost"
-						label="Discard"
-						data-discard
-						@click="discard"
-					/>
-					<Button
-						variant="solid"
-						label="Save"
-						:loading="saving"
-						:disabled="!changed.length"
-						@click="save"
-					/>
+					<span v-if="changed.length" class="text-p-sm text-ink-gray-7" data-unsaved
+						>Unsaved changes</span
+					>
+					<span v-else />
+					<div class="flex items-center gap-2">
+						<Button
+							v-if="changed.length"
+							variant="ghost"
+							label="Discard"
+							data-discard
+							@click="discard"
+						/>
+						<Button
+							variant="solid"
+							label="Save"
+							:loading="saving"
+							:disabled="!changed.length"
+							@click="save"
+						/>
+					</div>
 				</div>
 			</div>
 		</template>
@@ -1154,6 +1173,11 @@ const tabButtons = computed(() =>
 	}))
 );
 const selectTab = (key) => (activeKey.value = key || "about");
+// every tab shares one scroll box, so a new tab starts at its top
+const bodyEl = ref(null);
+watch(activeKey, () => {
+	if (bodyEl.value) bodyEl.value.scrollTop = 0;
+});
 // Logins and Memory save per person with their own buttons; the rest ride the one Save.
 const SAVED_TABS = ["about", "abilities", "computer", "telegram"];
 const showFooter = computed(() => editable.value && SAVED_TABS.includes(activeKey.value));
