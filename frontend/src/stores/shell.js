@@ -163,8 +163,8 @@ function _lsGet(key) {
 	}
 }
 const _storedActivityDetail = _lsGet("jarvis-activity-detail");
-// Off by default (owner 2026-12-16): replies show the answer, not the tool steps.
-const activityDetail = ref(_storedActivityDetail === "1");
+// On unless the person turned it off (owner 2026-12-21): the steps line of a reply always shows.
+const activityDetail = ref(_storedActivityDetail !== "0");
 // `persist:false` is used only by syncSettingsFromServer, to apply a value
 // that already came FROM the server without immediately POSTing it back.
 function setActivityDetail(v, { persist = true } = {}) {

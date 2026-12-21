@@ -26,6 +26,7 @@
  * Pure and dependency-free so the streaming behaviour is unit-testable without
  * mounting the view.
  */
+import { parseAsk } from "./chatAsk.js";
 
 /** Fenced blocks that other surfaces own. Order is irrelevant; all are cut. */
 export const BLOCK_TAGS = [
@@ -43,7 +44,9 @@ export const BLOCK_TAGS = [
 // Completed blocks. `mermaid` is special: only the xychart-beta variant is a
 // jarvis chart, every other mermaid block is a diagram the body should keep.
 const COMPLETE = [
-	...BLOCK_TAGS.map((tag) => new RegExp("```" + tag + "[ \\t]*\\n[\\s\\S]*?```", "g")),
+	...BLOCK_TAGS.filter((tag) => tag !== "jarvis-ask").map(
+		(tag) => new RegExp("```" + tag + "[ \\t]*\\n[\\s\\S]*?```", "g")
+	),
 	/```mermaid[ \t]*\n[ \t]*xychart-beta[\s\S]*?```/g,
 ];
 
@@ -62,13 +65,21 @@ const OPEN = new RegExp(
 // newline and streams normally, which is what a reader wants to watch.
 const OPEN_PARTIAL = /\n?```[a-zA-Z-]*$/;
 
+// A finished question block the card cannot read must not vanish (the user would see no
+// question at all) and must not print its JSON: it becomes this one plain line.
+export const ASK_FALLBACK_NOTE =
+	"I could not show the question form here. Please answer in the chat.";
+const ASK_BLOCK = /```jarvis-ask[ \t]*\n[\s\S]*?```/g;
+
 /**
  * @param {string} text raw assistant content
  * @param {boolean} streaming true while the reply is still being written
  * @returns {string} markdown body with structured blocks removed
  */
 export function stripBlocks(text, streaming = false) {
-	let out = text || "";
+	let out = (text || "").replace(ASK_BLOCK, (block) =>
+		parseAsk(block) ? "" : ASK_FALLBACK_NOTE
+	);
 	for (const re of COMPLETE) out = out.replace(re, "");
 	if (streaming) out = out.replace(OPEN, "").replace(OPEN_PARTIAL, "");
 	return squeezeBlankLines(out).trim();

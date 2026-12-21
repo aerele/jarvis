@@ -6312,7 +6312,6 @@ const toolOpen = ref({});
 // dispatch on reply-ready no longer lives here — it moved to the app-scoped
 // notifier (notify/globalNotifier.js, attached by AppShell) so it also fires
 // for background conversations and non-chat routes.
-const showActivityDetail = computed(() => store.activityDetail);
 const notifyEnabled = computed(() => store.notifyEnabled);
 
 // Danger zone: wipe every conversation + message (macros/skills untouched). The
@@ -10332,7 +10331,6 @@ function liveBoxViewFor(m) {
 			statusPhase: statusPhase.value,
 			artifactKind: artifactKind.value,
 			elapsed: liveElapsedLabel.value,
-			showDetail: showActivityDetail.value,
 			toolPhrase: currentTool.value ? toolPhrase(currentTool.value) : "",
 			override: overrideFor(m, allowPrep),
 			idleText: thinkingWord.value,
@@ -10395,7 +10393,6 @@ function boxViewFor(m) {
 			finishing: enrichmentPending.value.has(m.name),
 			stopped: !!m.stopped,
 			failed: !!m.error && errorInfo(m).code !== "cancelled",
-			showDetail: showActivityDetail.value,
 			// Hide the bar only when we KNOW nothing ran: no tool row of any kind
 			// (activityByAssistant drops chips and no-I/O built-ins) and no saved steps.
 			settled: !anyToolRowFor(m),
@@ -10414,7 +10411,6 @@ function boxViewFor(m) {
 	const head = foldedHead({
 		seconds: runStartMs.value ? (nowMs.value - runStartMs.value) / 1000 : null,
 		toolNames: toolNamesFor(m, visibleActiveTools.value),
-		showDetail: showActivityDetail.value,
 		settled: !anyToolRowFor(m),
 	});
 	return head ? { mode: "folded", head } : null;
@@ -10497,7 +10493,6 @@ const replyStepsByMsg = computed(() => {
 			steps: rows.length,
 			failed: rows.filter((r) => r.tool_status === "error").length,
 			tone: view.head?.tone || "done",
-			showDetail: showActivityDetail.value,
 		});
 		if (line) out[m.name] = { line };
 	}

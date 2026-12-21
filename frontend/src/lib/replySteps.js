@@ -1,7 +1,7 @@
 // The quiet "Worked 42 s · 6 steps" line over a finished reply and the rows it opens into (K9).
 // Pure helpers: the line text, a plain label that can never be a tool id, and the plain
 // fields of a read. ChatView owns the data; ReplySteps.vue and StepDetail.vue draw it.
-import { GENERIC_STEP, bareToolName } from "./toolLabels.js";
+import { GENERIC_STEP, bareToolName, recordNameText, recordTypeOf } from "./toolLabels.js";
 
 export const USED_A_TOOL = "Used a tool";
 
@@ -96,51 +96,36 @@ export function toolIcon(row) {
 	return "tool";
 }
 
-const cap = (s, n = 80) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}\u2026` : s);
+const isScalar = (v) => v == null || ["string", "number", "boolean"].includes(typeof v);
 
-function filterText(filters) {
-	if (!filters) return "";
-	if (typeof filters === "string") return cap(filters);
-	const pairs = Array.isArray(filters)
-		? filters.map((f) =>
-				Array.isArray(f)
-					? f.slice(-3).join(" ")
-					: f && typeof f === "object"
-					? ""
-					: String(f)
-		  )
-		: Object.entries(filters).map(([k, v]) =>
-				Array.isArray(v) ? `${k} ${v.join(" ")}` : `${k} = ${v}`
-		  );
-	return cap(pairs.filter(Boolean).join(", "));
-}
-
-function rowCount(result) {
-	const data = result && typeof result === "object" && "data" in result ? result.data : result;
-	if (Array.isArray(data)) return data.length;
-	if (data && typeof data === "object") {
-		for (const key of ["rows", "data", "result", "items"])
-			if (Array.isArray(data[key])) return data[key].length;
-	}
-	return null;
-}
-
-/** Plain [label, value] fields of a read: DocType, Filters, Rows, Fields. Empty ones are left out. */
-export function readFields(row) {
-	const args = parse(row && row.tool_args);
-	const result = parse(row && row.tool_result);
-	const a = args && typeof args === "object" ? args : {};
+/**
+ * The request of a step as plain "key: value" lines when every argument is a scalar or a short
+ * list of scalars; null when anything nests (the host then shows pretty JSON instead).
+ */
+export function requestLines(rawArgs) {
+	const args = parse(rawArgs);
+	if (!args || typeof args !== "object" || Array.isArray(args)) return null;
 	const out = [];
-	const doctype = a.doctype || a.reference_doctype || a.report_name || a.report;
-	if (typeof doctype === "string" && doctype)
-		out.push([a.report_name || a.report ? "Report" : "DocType", doctype]);
-	if (typeof a.name === "string" && a.name) out.push(["Record", a.name]);
-	const filters = filterText(a.filters);
-	if (filters) out.push(["Filters", filters]);
-	const n = rowCount(result);
-	if (n !== null) out.push(["Rows", String(n)]);
-	if (Array.isArray(a.fields) && a.fields.length) out.push(["Fields", cap(a.fields.join(", "))]);
-	return out;
+	for (const [key, value] of Object.entries(args)) {
+		if (value == null || value === "") continue;
+		if (Array.isArray(value)) {
+			if (!value.every(isScalar)) return null;
+			if (value.length) out.push([key, value.join(", ")]);
+		} else if (isScalar(value)) out.push([key, String(value)]);
+		else return null;
+	}
+	return out.length ? out : null;
+}
+
+/** Pretty JSON of a stored value (a JSON string or an object); the text as it is when not JSON. */
+export function prettyJson(v) {
+	if (v == null || v === "") return "";
+	if (typeof v !== "string") return JSON.stringify(v, null, 2);
+	try {
+		return JSON.stringify(JSON.parse(v), null, 2);
+	} catch {
+		return v;
+	}
 }
 
 /** {path, dir, name, op, text} of a computer_file row, or null. */
@@ -284,11 +269,14 @@ export function doneStepLabel(row, label) {
 		plainText(baseName(a.path))
 	)
 		return `Read ${plainText(baseName(a.path))}`;
-	if (id === "get_list") {
-		const type = plainText(a.doctype);
-		const n = rowCount(parse(row.tool_result));
-		if (type && n !== null) return `Looked up ${n} ${type} record${n === 1 ? "" : "s"}`;
-		if (type) return `Looked up ${type} records`;
+	if (id === "get_list" || id === "query") {
+		const type = recordTypeOf(id, a);
+		if (type) return `Looked up ${type}`;
+	}
+	if (id === "get_doc") {
+		const type = recordTypeOf(id, a);
+		const name = recordNameText(a.name);
+		if (type) return `Opened ${name ? `${type} ${name}` : type}`;
 	}
 	if (id === "computer_act" || id === "computer_browse") {
 		const words = plainStepLabel(label);

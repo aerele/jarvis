@@ -9,8 +9,23 @@ describe("isCustomerFacingTool (live event names — prefixed)", () => {
 		expect(isCustomerFacingTool("jarvis__read_wiki")).toBe(true);
 	});
 
+	it("is true for Jarvis's own tools saved bare (the Claude CLI runtime)", () => {
+		for (const name of ["get_list", "query", "recall", "get_doc"])
+			expect(isCustomerFacingTool(name)).toBe(true);
+	});
+
 	it("is false for built-ins and for missing names", () => {
-		for (const name of ["read", "exec", "bash", "canvas", "", null, undefined]) {
+		for (const name of [
+			"read",
+			"exec",
+			"bash",
+			"canvas",
+			"ToolSearch",
+			"mcp__x__get_list",
+			"",
+			null,
+			undefined,
+		]) {
 			expect(isCustomerFacingTool(name)).toBe(false);
 		}
 	});

@@ -63,11 +63,30 @@ export function optionText(o) {
 	return "";
 }
 
-// A bare array, `{questions: [...]}`, or one question object on its own.
+// A form field `{name, label, type, options}` as a question. A `choice`/`select` with options
+// is a dropdown (a form field is a value to fill in, not a button pick); a number or text
+// field is a typed answer, a number included, as in the template contract (parseAsk below;
+// chat_asks._form_field_question agrees).
+function formFieldQuestion(f) {
+	if (!f || typeof f !== "object" || Array.isArray(f)) return null;
+	const text = askText(f) || humanizeFieldname(f.name);
+	const list = Array.isArray(f.options) ? f.options : f.choices;
+	const picks = ["choice", "select"].includes(f.type) && Array.isArray(list) && list.length;
+	return {
+		q: text,
+		type: picks ? "select" : "text",
+		options: picks ? list : [],
+		optional: f.optional,
+		required: f.required,
+	};
+}
+
+// A bare array, `{questions: [...]}`, `{type: "form", fields: [...]}`, or one question object.
 function askItems(a) {
 	if (Array.isArray(a)) return a;
 	if (!a || typeof a !== "object") return null;
 	if ("questions" in a) return a.questions;
+	if (Array.isArray(a.fields)) return a.fields.map(formFieldQuestion).filter(Boolean);
 	return askText(a) || a.type || a.kind ? [a] : null;
 }
 

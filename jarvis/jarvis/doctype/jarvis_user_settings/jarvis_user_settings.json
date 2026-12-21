@@ -78,7 +78,7 @@
       "fieldname": "activity_detail",
       "fieldtype": "Check",
       "label": "Show Activity Detail",
-      "default": "0"
+      "default": "1"
     },
     {
       "fieldname": "default_auto_mode",

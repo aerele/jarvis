@@ -405,6 +405,34 @@ class TestParseAsk(unittest.TestCase):
 			],
 		)
 
+	def test_a_form_object_becomes_one_question_per_field(self):
+		# The exact payload of the owner's chat gokevf62ne (2026-12-21); chatAsk.test.js agrees.
+		body = {
+			"question": "Which items need reorder levels?",
+			"type": "form",
+			"fields": [
+				{"name": "items", "label": "Item codes or names", "type": "text"},
+				{"name": "reorder_level", "label": "Reorder level (qty)", "type": "number"},
+				{
+					"name": "request_type",
+					"label": "Request type",
+					"type": "choice",
+					"options": ["Purchase", "Transfer"],
+				},
+				{"name": "warehouse"},
+			],
+		}
+		qs = parse_ask(_fence_raw(json.dumps(body)))
+		self.assertEqual(
+			[(q["q"], q["type"], q["options"]) for q in qs],
+			[
+				("Item codes or names", "text", []),
+				("Reorder level (qty)", "text", []),
+				("Request type", "select", ["Purchase", "Transfer"]),
+				("Warehouse", "text", []),
+			],
+		)
+
 	def test_kind_title_prompt_and_nested_field_make_a_field_question(self):
 		qs = parse_ask(_fence_raw(self._real()["broken_ask_blocks"]["jr7apok0g6"]))
 		self.assertEqual(

@@ -592,3 +592,31 @@ test("the ask a template answer carries parses whole (name first, then each ques
 	);
 	assert.equal(spec.questions[3].doctype, "Customer");
 });
+
+test("a {type:'form', fields:[...]} ask becomes one question per field (owner chat gokevf62ne)", () => {
+	const body = JSON.stringify({
+		question: "Which items need reorder levels?",
+		type: "form",
+		fields: [
+			{ name: "items", label: "Item codes or names", type: "text" },
+			{ name: "reorder_level", label: "Reorder level (qty)", type: "number" },
+			{
+				name: "request_type",
+				label: "Request type",
+				type: "choice",
+				options: ["Purchase", "Transfer"],
+			},
+			{ name: "warehouse" },
+		],
+	});
+	const { questions } = parseAsk(fence(body));
+	assert.deepEqual(
+		questions.map((q) => [q.q, q.type, q.options]),
+		[
+			["Item codes or names", "text", []],
+			["Reorder level (qty)", "text", []],
+			["Request type", "select", ["Purchase", "Transfer"]],
+			["Warehouse", "text", []],
+		]
+	);
+});

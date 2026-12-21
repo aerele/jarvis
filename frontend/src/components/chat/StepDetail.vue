@@ -1,11 +1,11 @@
 <script setup>
 // What one opened step shows (K9c), under its row. A command is the terminal block, a read is its
-// plain fields (the JSON behind "Show raw result"), a file is its text, a failure is what the app
+// request and result, a file is its text, a failure is what the app
 // said and what to do. The host loads the whole row first when history sent it compact.
 import { computed, ref } from "vue";
 import { Button } from "frappe-ui";
 import TerminalResult from "./TerminalResult.vue";
-import { detailKind, fileFromRow, readFields } from "../../lib/replySteps.js";
+import { detailKind, fileFromRow, prettyJson, requestLines } from "../../lib/replySteps.js";
 import { highlightLines, langFromPath } from "../../lib/codeHighlight.js";
 import { __ } from "../../lib/i18n.js";
 
@@ -17,33 +17,25 @@ const props = defineProps({
 });
 
 const kind = computed(() => detailKind(props.row));
-const fields = computed(() => (kind.value === "read" ? readFields(props.row) : []));
 const file = computed(() => (kind.value === "file" ? fileFromRow(props.row) : null));
 const fileLines = computed(() =>
 	file.value && file.value.text
 		? highlightLines(file.value.text, langFromPath(file.value.path))
 		: []
 );
-const raw = ref(false);
 const copied = ref(false);
+const showAll = ref(false);
 
-const show = (v) => {
-	if (v == null || v === "") return "";
-	if (typeof v !== "string") return JSON.stringify(v, null, 2);
-	try {
-		return JSON.stringify(JSON.parse(v), null, 2);
-	} catch {
-		return v;
-	}
-};
-const rawArgs = computed(() => show(props.row.tool_args));
-const rawResult = computed(() => show(props.row.tool_result));
-// No plain fields: the raw result is the detail itself, not behind a lone toggle.
-const rawOnly = computed(() => !fields.value.length && (rawResult.value || rawArgs.value));
-const trimmed = computed(() => {
-	const t = rawResult.value || rawArgs.value;
-	return t.length > 2000 ? `${t.slice(0, 2000).trimEnd()}\n\u2026` : t;
-});
+// Two parts only: what was asked (the tool's arguments) and what came back (the raw output).
+const requestRows = computed(() => requestLines(props.row.tool_args));
+const requestJson = computed(() => (requestRows.value ? "" : prettyJson(props.row.tool_args)));
+const hasRequest = computed(() => !!(requestRows.value || requestJson.value));
+const result = computed(() => prettyJson(props.row.tool_result));
+const RESULT_MAX = 2000;
+const cut = computed(() => result.value.length > RESULT_MAX && !showAll.value);
+const shownResult = computed(() =>
+	cut.value ? `${result.value.slice(0, RESULT_MAX).trimEnd()}\n\u2026` : result.value
+);
 
 async function copyFile() {
 	try {
@@ -79,53 +71,32 @@ async function copyFile() {
 			><code><span v-for="(l, i) in fileLines" :key="i" class="jv-sd-line" v-html="l || ' '" /></code></pre>
 		</div>
 		<template v-else>
-			<dl v-if="fields.length" class="jv-sd-card jv-sd-fields" data-detail="fields">
-				<template v-for="[k, v] in fields" :key="k">
-					<dt>{{ k }}</dt>
-					<dd>{{ v }}</dd>
-				</template>
-			</dl>
-			<div v-if="rawOnly" class="jv-sd-card jv-sd-rawbox" data-detail="raw">
-				<pre class="jv-sd-pre">{{ trimmed }}</pre>
-			</div>
-			<div v-else-if="fields.length && (rawArgs || rawResult)" class="jv-sd-raw">
-				<Button
-					variant="ghost"
-					size="sm"
-					:aria-expanded="raw"
-					data-act="raw"
-					@click="raw = !raw"
-				>
-					<template #prefix>
-						<svg
-							class="jv-sd-chev"
-							:class="{ open: raw }"
-							width="14"
-							height="14"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="currentColor"
-							stroke-width="1.7"
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							aria-hidden="true"
-						>
-							<path d="m9 6 6 6-6 6" />
-						</svg>
+			<section v-if="hasRequest" class="jv-sd-part" data-detail="request">
+				<div class="jv-sd-k">{{ __("Request") }}</div>
+				<dl v-if="requestRows" class="jv-sd-card jv-sd-fields">
+					<template v-for="[k, v] in requestRows" :key="k">
+						<dt>{{ k }}</dt>
+						<dd>{{ v }}</dd>
 					</template>
-					{{ raw ? __("Hide raw result") : __("Show raw result") }}
-				</Button>
-				<div v-if="raw" class="jv-sd-card jv-sd-rawbox">
-					<template v-if="rawArgs">
-						<div class="jv-sd-k">{{ __("Input") }}</div>
-						<pre class="jv-sd-pre">{{ rawArgs }}</pre>
-					</template>
-					<template v-if="rawResult">
-						<div class="jv-sd-k">{{ __("Result") }}</div>
-						<pre class="jv-sd-pre">{{ rawResult }}</pre>
-					</template>
+				</dl>
+				<div v-else class="jv-sd-card">
+					<pre class="jv-sd-pre">{{ requestJson }}</pre>
 				</div>
-			</div>
+			</section>
+			<section v-if="result" class="jv-sd-part" data-detail="result">
+				<div class="jv-sd-k">{{ __("Result") }}</div>
+				<div class="jv-sd-card">
+					<pre class="jv-sd-pre">{{ shownResult }}</pre>
+					<Button
+						v-if="result.length > RESULT_MAX"
+						variant="ghost"
+						size="sm"
+						data-act="show-all"
+						@click="showAll = !showAll"
+						>{{ showAll ? __("Show less") : __("Show all") }}</Button
+					>
+				</div>
+			</section>
 		</template>
 	</div>
 </template>
@@ -146,7 +117,7 @@ async function copyFile() {
 	--jv-code-str: #e3b341;
 	--jv-code-com: #9090a0;
 }
-.jv-sd-raw :deep(button),
+.jv-sd-card :deep(button),
 .jv-sd-filehead :deep(button) {
 	font-size: 12.5px;
 	color: var(--text-3);
@@ -186,20 +157,11 @@ async function copyFile() {
 	color: var(--text);
 	overflow-wrap: anywhere;
 }
-.jv-sd-raw {
-	margin-top: 6px;
-}
-.jv-sd-chev {
-	transition: transform 120ms ease;
-}
-.jv-sd-chev.open {
-	transform: rotate(90deg);
-}
-.jv-sd-rawbox {
-	margin-top: 4px;
-	background: var(--surface-1);
+.jv-sd-part + .jv-sd-part {
+	margin-top: 8px;
 }
 .jv-sd-k {
+	margin-bottom: 4px;
 	font-size: 12.5px;
 	color: var(--text-3);
 }

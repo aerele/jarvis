@@ -96,15 +96,33 @@ def _nested_field(value):
 	return value if value.get("doctype") or value.get("fieldname") else None
 
 
+def _form_field_question(f):
+	"""Port of chatAsk.js ``formFieldQuestion``: a form field ``{name, label, type, options}``
+	as a question. A ``choice``/``select`` with options is a dropdown; anything else (a
+	number included) is a typed answer."""
+	if not isinstance(f, dict):
+		return None
+	text = _ask_text(f) or humanize_fieldname(f.get("name"))
+	options = f.get("options") if isinstance(f.get("options"), list) else f.get("choices")
+	picks = f.get("type") in ("choice", "select") and isinstance(options, list) and bool(options)
+	return {
+		"q": text,
+		"type": "select" if picks else "text",
+		"options": options if picks else [],
+	}
+
+
 def _ask_items(parsed):
-	"""Port of chatAsk.js ``askItems``: a bare list, ``{questions: [...]}``, or
-	one question object on its own (a list of one)."""
+	"""Port of chatAsk.js ``askItems``: a bare list, ``{questions: [...]}``,
+	``{type: "form", fields: [...]}``, or one question object on its own (a list of one)."""
 	if isinstance(parsed, list):
 		return parsed
 	if not isinstance(parsed, dict):
 		return None
 	if "questions" in parsed:
 		return parsed["questions"]
+	if isinstance(parsed.get("fields"), list):
+		return [q for q in map(_form_field_question, parsed["fields"]) if q]
 	return [parsed] if _ask_text(parsed) or parsed.get("type") or parsed.get("kind") else None
 
 

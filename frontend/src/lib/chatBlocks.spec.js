@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import fs from "fs";
 import path from "path";
 
-import { stripBlocks, BLOCK_TAGS } from "./chatBlocks";
+import { stripBlocks, BLOCK_TAGS, ASK_FALLBACK_NOTE } from "./chatBlocks";
 
 /**
  * The regression this module exists for: while a reply streams, the closing
@@ -19,7 +19,9 @@ describe("stripBlocks, settled reply", () => {
 
 	it("removes every block type the agent can emit", () => {
 		for (const tag of BLOCK_TAGS) {
-			const text = "before\n\n```" + tag + '\n{"a":1}\n```\n\nafter';
+			// A readable question is cut; an unreadable one gets a note (tested below).
+			const body = tag === "jarvis-ask" ? '[{"q":"Ready?","type":"yesno"}]' : '{"a":1}';
+			const text = "before\n\n```" + tag + "\n" + body + "\n```\n\nafter";
 			expect(stripBlocks(text)).toBe("before\n\nafter");
 		}
 	});
@@ -148,5 +150,17 @@ describe("blank lines inside code", () => {
 	it("keeps them while the block is still streaming", () => {
 		const out = stripBlocks("```python\nimport frappe\n\n\ndef", true);
 		expect(out).toContain("import frappe\n\n\ndef");
+	});
+});
+
+describe("an ask block the card cannot read", () => {
+	it("becomes one plain note, never raw JSON and never nothing", () => {
+		const out = stripBlocks("Lead-in.\n\n```jarvis-ask\n{not json\n```\n");
+		expect(out).toContain(ASK_FALLBACK_NOTE);
+		expect(out).not.toContain("not json");
+	});
+	it("a readable one is still cut, leaving only the prose", () => {
+		const ok = '```jarvis-ask\n[{"q":"Ready?","type":"yesno"}]\n```';
+		expect(stripBlocks(`Lead-in.\n\n${ok}`)).toBe("Lead-in.");
 	});
 });

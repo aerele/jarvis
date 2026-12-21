@@ -2,7 +2,7 @@
 // list of a finished turn, the chat card headline and the shared-chat tool row all read it.
 // A tool with no entry reads "Working", so a tool name (or a name with underscores) can
 // never reach the screen. The live line (workingLine, below) adds the record type
-// ("Fetching Sales Invoice records") to the same words.
+// ("Looking up Sales Invoice") to the same words.
 import { COMPUTER_STEP_LABELS } from "./computerSteps.js";
 
 export const GENERIC_STEP = "Working";
@@ -180,11 +180,12 @@ export function stepLabelFor(tool, args) {
 }
 
 // The live "working" line (BASE-3 moment 1): ONE line of words made by code, never model text.
-// A tool that works on a record type says which ("Fetching Sales Invoice records"); {d} is that
+// A tool that works on a record type says which ("Looking up Sales Invoice"); {d} is that
 // record type (or the report name). With none known the line is the plain word of STEP_LABELS
 // ("Looking up records"), never a sentence with a hole in it.
 const RECORD_PHRASES = {
-	get_list: "Fetching {d} records",
+	get_list: "Looking up {d}",
+	query: "Looking up {d}",
 	get_doc: "Opening {d}",
 	get_schema: "Checking the {d} structure",
 	run_report: "Running the {d} report",
@@ -227,6 +228,14 @@ function slotText(value) {
 	return text;
 }
 
+// A record's own name ("ITEM-0042", "SINV-2026-0007"): letters, digits, spaces and . _ / - only.
+const RECORD_NAME = /^[\p{L}\p{N} ._/-]+$/u;
+export function recordNameText(value) {
+	if (typeof value !== "string") return "";
+	const text = value.replace(/\s+/g, " ").trim();
+	return text && text.length <= SLOT_MAX && RECORD_NAME.test(text) ? text : "";
+}
+
 // The record type (or report name) a tool works on. The arguments win when they carry one
 // (a doctype, also inside a "doc" or "values" object); else what follows the tool name in the
 // agent's own title of the call ("get_list Sales Invoice").
@@ -234,6 +243,11 @@ export function recordTypeOf(tool, args, title) {
 	const id = String(tool || "").replace(TOOL_PREFIX, "");
 	const a = args && typeof args === "object" ? args : null;
 	if (a) {
+		// A database query names its table in spec.from.
+		if (id === "query" && a.spec && typeof a.spec === "object") {
+			const hit = slotText(a.spec.from);
+			if (hit) return hit;
+		}
 		const keys = REPORT_TOOLS.has(id) ? REPORT_KEYS : TYPE_KEYS;
 		for (const key of keys) {
 			const hit = slotText(a[key]);
@@ -268,7 +282,11 @@ export function recordLine(tool, args, title) {
 	const id = String(tool || "").replace(TOOL_PREFIX, "");
 	const template = RECORD_PHRASES[id];
 	const type = template ? recordTypeOf(tool, args, title) : "";
-	return type ? template.replace("{d}", () => type) : "";
+	if (!type) return "";
+	// An opened record reads "Opening Item ITEM-0042" when its name is known.
+	const name =
+		id === "get_doc" && args && typeof args === "object" ? recordNameText(args.name) : "";
+	return template.replace("{d}", () => (name ? `${type} ${name}` : type));
 }
 
 // The whole live line for a running tool, with its trailing ellipsis. `args` is optional: the

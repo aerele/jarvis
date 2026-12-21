@@ -125,8 +125,17 @@ describe("stepLabelFor reads the arguments of a computer row", () => {
 
 describe("the working line", () => {
 	it("names the record type from the arguments", () => {
+		expect(workingLine("get_list", { args: { doctype: "Item Reorder" } })).toBe(
+			"Looking up Item Reorder\u2026"
+		);
+		expect(workingLine("query", { args: { spec: { from: "Bin" } } })).toBe(
+			"Looking up Bin\u2026"
+		);
+		expect(workingLine("get_doc", { args: { doctype: "Item", name: "ITEM-0042" } })).toBe(
+			"Opening Item ITEM-0042\u2026"
+		);
 		expect(workingLine("jarvis__get_list", { args: { doctype: "Sales Order" } })).toBe(
-			"Fetching Sales Order records\u2026"
+			"Looking up Sales Order\u2026"
 		);
 		expect(workingLine("jarvis__create_doc", { args: { doctype: "Sales Order" } })).toBe(
 			"Drafting a Sales Order\u2026"
@@ -141,16 +150,14 @@ describe("the working line", () => {
 			args: { doctype: "Customer" },
 			title: "get_list Sales Invoice",
 		});
-		expect(line).toBe("Fetching Customer records\u2026");
+		expect(line).toBe("Looking up Customer\u2026");
 	});
 
 	it("falls back to the title of the call, with or without the prefix", () => {
 		const title = "jarvis__get_list Sales Invoice";
-		expect(workingLine("jarvis__get_list", { title })).toBe(
-			"Fetching Sales Invoice records\u2026"
-		);
+		expect(workingLine("jarvis__get_list", { title })).toBe("Looking up Sales Invoice\u2026");
 		expect(workingLine("get_list", { title: "get_list Sales Invoice" })).toBe(
-			"Fetching Sales Invoice records\u2026"
+			"Looking up Sales Invoice\u2026"
 		);
 	});
 
@@ -190,7 +197,7 @@ describe("the working line", () => {
 			);
 		}
 		expect(workingLine("jarvis__get_list", { args: { doctype: "Sales Order 2" } })).toBe(
-			"Fetching Sales Order 2 records\u2026"
+			"Looking up Sales Order 2\u2026"
 		);
 	});
 
@@ -220,7 +227,7 @@ describe("the working line", () => {
 
 	it("a finished row reads its record type only when its arguments carry one", () => {
 		expect(recordLine("jarvis__get_doc", { doctype: "Sales Invoice", name: "SINV-1" })).toBe(
-			"Opening Sales Invoice"
+			"Opening Sales Invoice SINV-1"
 		);
 		expect(recordLine("jarvis__get_doc", { name: "SINV-1" })).toBe("");
 		expect(recordLine("jarvis__send_email", { doctype: "Sales Invoice" })).toBe("");

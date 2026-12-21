@@ -4,7 +4,8 @@ import {
 	detailKind,
 	doneStepLabel,
 	plainStepLabel,
-	readFields,
+	prettyJson,
+	requestLines,
 	replyStepsLine,
 } from "./replySteps.js";
 import { stepLabel } from "./toolLabels.js";
@@ -48,22 +49,17 @@ describe("step details", () => {
 		expect(detailKind({ tool_name: "jarvis__get_list" })).toBe("read");
 		expect(detailKind({ tool_name: "mcp__runtime__read" })).toBe("other");
 	});
-	it("reads plain fields from a get_list row", () => {
-		const row = {
-			tool_name: "jarvis__get_list",
-			tool_args: JSON.stringify({
-				doctype: "Sales Invoice",
-				filters: { status: "Unpaid" },
-				fields: ["name", "customer"],
-			}),
-			tool_result: JSON.stringify({ ok: true, data: [{}, {}, {}] }),
-		};
-		expect(Object.fromEntries(readFields(row))).toEqual({
-			DocType: "Sales Invoice",
-			Filters: "status = Unpaid",
-			Rows: "3",
-			Fields: "name, customer",
-		});
+	it("writes a flat request as key: value lines and a nested one as null (pretty JSON instead)", () => {
+		const flat = JSON.stringify({ doctype: "Item", fields: ["name", "item_name"], limit: 20 });
+		expect(requestLines(flat)).toEqual([
+			["doctype", "Item"],
+			["fields", "name, item_name"],
+			["limit", "20"],
+		]);
+		expect(requestLines(JSON.stringify({ spec: { from: "Bin" } }))).toBeNull();
+		expect(requestLines("{}")).toBeNull();
+		expect(prettyJson('{"a":1}')).toBe('{\n  "a": 1\n}');
+		expect(prettyJson("plain text")).toBe("plain text");
 	});
 });
 
@@ -88,7 +84,11 @@ describe("doneStepLabel", () => {
 				row("jarvis__get_list", { doctype: "Sales Invoice" }, { data: [1, 2] }),
 				""
 			)
-		).toBe("Looked up 2 Sales Invoice records");
+		).toBe("Looked up Sales Invoice");
+		expect(doneStepLabel(row("get_doc", { doctype: "Item", name: "ITEM-0042" }), "")).toBe(
+			"Opened Item ITEM-0042"
+		);
+		expect(doneStepLabel(row("query", { spec: { from: "Bin" } }), "")).toBe("Looked up Bin");
 		expect(doneStepLabel(row("jarvis__get_list"), "Looking up records")).toBe(
 			"Looked up records"
 		);
