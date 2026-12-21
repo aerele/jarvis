@@ -2023,7 +2023,12 @@ def _type_login(
 
 _PASSWORD_FIELD = re.compile(r"\(password\)", re.IGNORECASE)
 # The pool's refusals that mean "the refs do not match the page": nothing was typed.
-STALE_REF_CODES = ("not_a_password_field", "not_a_username_field", "fields_not_in_one_form")
+STALE_REF_CODES = (
+	"not_a_password_field",
+	"not_a_username_field",
+	"fields_not_in_one_form",
+	"login_ref_missing",
+)
 LOGIN_SETTLE_TRIES = 4
 LOGIN_SETTLE_S = 1.0
 _LOGIN_URL = re.compile(r"/(?:log-?in|sign-?in|sign_in|accounts?|auth|sso)\b", re.IGNORECASE)
