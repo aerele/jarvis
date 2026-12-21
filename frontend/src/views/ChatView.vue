@@ -505,6 +505,14 @@
 						</div>
 						<!-- receipt chip: a confirmed / discarded / failed gated write, shown
 						     inline in place of the confirmation card that used to vanish -->
+						<!-- a confirmed record write that had its own card: the card's done state in
+						     the card's place (time order), not a second receipt line -->
+						<ApprovalDone
+							v-else-if="
+								m.role === 'tool' && hasCurrentMessageSnapshot && doneCardFor(m)
+							"
+							v-bind="doneCardFor(m, pendingNowMs)"
+						/>
 						<ReceiptChip
 							v-else-if="m.role === 'tool' && hasCurrentMessageSnapshot"
 							:message="m"
@@ -3840,6 +3848,7 @@ import { tailCard } from "@/lib/tailCard";
 import { autoModeView, AUTO_MODE_COPY } from "@/lib/autoMode";
 import { isMacroClosingMessage, retryLabel, retryTargetIndex } from "@/lib/retryTarget";
 import { isReceiptEcho } from "@/lib/receiptEcho";
+import { doneCardFor, settledCovered } from "@/lib/doneCard";
 import { firstSendPicks } from "@/lib/firstSendPicks";
 import {
 	CLEAR_HISTORY_CONFIRM,
@@ -8863,7 +8872,9 @@ async function proposeNext(m, step) {
 // where the card was: the header and one footer line. Memory only; a reload shows the receipt.
 const settledApprovals = ref([]);
 const shownSettledApprovals = computed(() =>
-	settledApprovals.value.filter((r) => r.conversation === currentId.value)
+	settledApprovals.value.filter(
+		(r) => r.conversation === currentId.value && !settledCovered(r, visibleMessages.value)
+	)
 );
 function recordSettled(pa, state, extra = {}) {
 	if (!pa || isToolDraftItem(pa) || isSafetyCard(pa) || isNewAgentCard(pa)) return;
