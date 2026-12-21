@@ -360,14 +360,6 @@ def party_index_hint(company: str) -> str:
 	return _hint(_PARTY_INDEX, company)
 
 
-def index_hint(index: str, company: str = "") -> str:
-	"""The `FORCE INDEX` text of a Payment Ledger Entry index (`company` only names the `index_missing` alert).
-
-	For raw SQL that `frappe.qb` cannot say (a `BINARY` group). An empty `company` is the site.
-	"""
-	return _hint(index, company)
-
-
 def index_present(index: str, company: str = "") -> bool:
 	"""True when the ledger has `index`, so a `frappe.qb` read may `.force_index(index)` (same cache and alert)."""
 	return _has_index(index, company, "Payment Ledger Entry")

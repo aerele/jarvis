@@ -17,6 +17,7 @@ from itertools import count
 from random import Random
 from unittest import TestCase
 from unittest.mock import patch
+from uuid import uuid4
 
 import frappe
 from frappe.utils import get_datetime, now_datetime
@@ -380,6 +381,87 @@ def ledger_reads_cases():
 	from jarvis.tests.test_pcal_v2_ledger_reads import REPORT_LINE_CASES
 
 	return REPORT_LINE_CASES
+
+
+class OddCompanyNameCase(SelectorCase):
+	"""A company name is user text: `%`, a quote and a backslash in it must reach the database as a bound value.
+
+	A statement that holds the name as a literal fails under the driver (`sql % values`), and a build then falls back
+	to the full pass on every run. The fixture of each name gets the same rows as the plain company; the candidates,
+	named without the fixture prefix, must be the same on both paths.
+	"""
+
+	NAMES = ("Acme 100% Ltd", "O'Brien \\ Sons", "50%s %(company)s {0} Co")
+
+	def candidates(self, path):
+		found = self.run_path(path, limit=7)[0]
+		prefix = self.fx.prefix
+		return {(kind, no.removeprefix(prefix)): reason for (kind, no), reason in found.items()}
+
+	def use_company(self, name):
+		"""Switch the fixture to a new company named after `name` (rolled back with the test)."""
+		self.fx = CalendarFixtures(prefix=f"{name} {uuid4().hex[:8]}")
+		self.company = self.fx.company
+		self.assertIn(name, self.company)
+
+	def test_candidates_equal_those_of_a_plain_name_on_both_paths(self):
+		self.build_shapes()
+		plain = {path: self.candidates(path) for path in ("company", "walk")}
+		self.assertGreater(len(plain["company"]), 15)
+		self.assertEqual(plain["company"].keys(), plain["walk"].keys())
+		for name in self.NAMES:
+			self.use_company(name)
+			self.build_shapes()
+			for path in ("company", "walk"):
+				with self.subTest(name=name, path=path):
+					self.assertEqual(self.candidates(path), plain[path])
+			with self.subTest(name=name, rule="oracle"):
+				self.assertEqual(set(self.both_paths(limit=7)), oracle(self.company))
+
+	def test_the_counts_and_the_path_choice_read_the_company(self):
+		for name in self.NAMES:
+			self.use_company(name)
+			for _ in range(3):
+				self.own(SI, self.nm(f"R{next(self.serial)}"), 1)
+			with self.subTest(name=name):
+				self.assertEqual(selector.choose_path(self.company), ("company", 3))
+				self.assertEqual(selector.company_entries(self.company), 3)
+				self.assertFalse(selector.walk_after_dead_company(self.company))
+
+	def test_an_against_no_with_odd_characters_is_bound_too(self):
+		"""The walk reads one `no` by an aggregate (and lists its spellings): the no is user text as well."""
+		odd = self.nm("INV-100% O'B \\ {0}")
+		for number in range(5):
+			self.ple(PE, self.nm(f"P{number}"), SI, odd, -20)
+		self.own(SI, odd, 100)
+		self.own(SI, odd.upper(), -100)
+		seen = self.record()
+		for limit in (1, 2):
+			with self.subTest(limit=limit):
+				found, units = self.run_path("walk", limit=limit)
+				self.assertTrue(any(unit.aggregated for unit in units))
+				self.assertEqual(
+					found, {(SI, odd.upper()): "open"}
+				)  # the own row of `odd` is paid, its case variant is not
+		self.assertEqual({row[3] for row in selector.target_aggregate(self.company, odd)}, {odd})
+		for sql, _, _ in seen:
+			self.assertNotIn(odd, sql)
+
+	def test_no_statement_holds_the_name_as_text(self):
+		"""Every ledger statement of both paths binds the company: its text holds the name nowhere."""
+		for name in self.NAMES:
+			self.use_company(name)
+			self.build_shapes()
+			seen = self.record()
+			selector.choose_path(self.company)
+			selector.company_entries(self.company)
+			self.run_path("company", limit=7)
+			self.run_path("walk", limit=7)
+			self.assertTrue(seen)
+			for sql, _, _ in seen:
+				with self.subTest(name=name, sql=sql[:70]):
+					self.assertNotIn(name, sql)
+					self.assertNotIn(self.company, sql)
 
 
 class PathChoiceCase(SelectorCase):
@@ -1531,6 +1613,11 @@ class FallbackCase(SelectorCase):
 			self.assertFalse(selector.walk_after_dead_company(self.company))
 
 
+def _timed_text(sql):
+	"""A statement text under the statement time of the company path."""
+	return selector._statement_timed(sql, {}, selector.SELECT_COMPANY_STATEMENT_S)
+
+
 class CompanyReadBoundsCase(SelectorCase):
 	"""M6: the company path reads at most `SELECT_COMPANY_READ_MAX` rows, each read under `max_statement_time`."""
 
@@ -1549,18 +1636,18 @@ class CompanyReadBoundsCase(SelectorCase):
 		"""A real MariaDB stop (errno 1969) becomes `CompanyReadTimeout`; other errors pass unchanged."""
 		with patch.object(selector, "SELECT_COMPANY_STATEMENT_S", 0.05):
 			with self.assertRaises(selector.CompanyReadTimeout):
-				selector._timed("SELECT SLEEP(3)")
+				_timed_text("SELECT SLEEP(3)")
 		with patch.object(selector, "SELECT_COMPANY_STATEMENT_S", 60):
-			self.assertEqual(selector._timed("SELECT 1"), ((1,),))
+			self.assertEqual(_timed_text("SELECT 1"), ((1,),))
 			with self.assertRaises(Exception) as caught:
-				selector._timed("SELECT * FROM `tabNoSuchTable`")
+				_timed_text("SELECT * FROM `tabNoSuchTable`")
 		self.assertNotIsInstance(caught.exception, selector.CompanyReadTimeout)
 
 	def test_the_timeout_leaves_the_transaction_usable(self):
 		self.own(SI, self.nm("T1"), 100)
 		with patch.object(selector, "SELECT_COMPANY_STATEMENT_S", 0.05):
 			with self.assertRaises(selector.CompanyReadTimeout):
-				selector._timed("SELECT SLEEP(3)")
+				_timed_text("SELECT SLEEP(3)")
 		self.assertEqual(
 			set(selector.select_unit(self.company, {"path": "company"}).candidates), {(SI, self.nm("T1"))}
 		)

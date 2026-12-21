@@ -164,8 +164,12 @@ def blank_all_summary_samples() -> int:
 		.limit(DELETE_CHUNK)
 		.run(pluck=True)
 	):
-		frappe.qb.update(summary).set(summary.sample, None).where(summary.name.isin(names)).run()
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- job, one chunk per transaction; never a request
+		try:
+			frappe.qb.update(summary).set(summary.sample, None).where(summary.name.isin(names)).run()
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- job, one chunk per transaction; never a request
+		except BaseException:
+			frappe.db.rollback()  # the open chunk goes; the chunks that committed stay
+			raise
 		changed += len(names)
 	return changed
 
@@ -186,8 +190,12 @@ def drop_old_summaries() -> int:
 	while names := (
 		frappe.qb.from_(summary).select(summary.name).where(age < cutoff).limit(DELETE_CHUNK).run(pluck=True)
 	):
-		frappe.qb.from_(summary).delete().where(summary.name.isin(names)).run()
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduled job, one chunk per transaction; never a request
+		try:
+			frappe.qb.from_(summary).delete().where(summary.name.isin(names)).run()
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduled job, one chunk per transaction; never a request
+		except BaseException:
+			frappe.db.rollback()  # the open chunk goes; the chunks that committed stay
+			raise
 		deleted += len(names)
 	return deleted
 
@@ -286,7 +294,11 @@ def purge_sitewide_job() -> int:
 		except BaseException:
 			frappe.db.rollback()
 			raise
-	blank_all_summary_samples()
+	try:
+		blank_all_summary_samples()
+	except BaseException:
+		frappe.db.rollback()
+		raise
 	metrics.flush_alerts()
 	return purged
 
