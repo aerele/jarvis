@@ -902,7 +902,7 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 # --------------------------------------------------------------------------- #
 CONNECTOR = "Jarvis Connector"
 SKILL = "Jarvis Custom Skill"
-POOL = "jarvis.triggers.llm_task_client.pool_model_refs"
+POOL = "jarvis.chat.api.chat_picker_models"
 NOT_FOUND = "This agent was not found, or it is not shared with you."
 
 

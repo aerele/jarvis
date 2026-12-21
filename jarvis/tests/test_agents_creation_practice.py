@@ -654,7 +654,7 @@ class TestModelOutsideThePool(PracticeCase):
 		agent = self.made_agent()
 		frappe.db.set_value(DOCTYPE, agent, "model_ref", "anthropic/claude-sonnet-5")
 		with patch(
-			"jarvis.triggers.llm_task_client.pool_model_refs",
+			"jarvis.chat.api.chat_picker_models",
 			return_value=[{"provider": "openai", "model": "gpt"}],
 		):
 			with _as(OWNER):
