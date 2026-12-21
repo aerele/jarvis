@@ -71,7 +71,6 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -1402,7 +1401,9 @@ def _default_apply_tool(ctx: "PumpContext", rs: "_RunState", event: dict) -> Non
 			if owns_row:
 				from jarvis.chat.collaboration_turn import turn_context
 
-				with turn_context(shared_binding, rs.run_id) if shared_binding else nullcontext():
+				# The receipt belongs to the turn's owner, not to the user whose send started this
+				# hop chain (a hop keeps that user's identity, see run_pump_hop).
+				with turn_context(shared_binding, rs.run_id) if shared_binding else _as_turn_owner(rs.owner):
 					if phase == "start":
 						row_id = _insert_tool_start_row(conversation, display_id, tool_name)
 					else:
@@ -1477,6 +1478,13 @@ def _default_apply_tool(ctx: "PumpContext", rs: "_RunState", event: dict) -> Non
 				pump_epoch=ctx.epoch,
 				relay_target_id=ctx.relay_target_id,
 			)
+
+
+def _as_turn_owner(user: str | None):
+	"""``turn_handler._as_turn_owner`` (imported late: turn_handler imports this module)."""
+	from jarvis.chat.turn_handler import _as_turn_owner
+
+	return _as_turn_owner(user)
 
 
 def _insert_tool_start_row(conversation: str, tool_call_id: str, tool_name: str | None) -> str:

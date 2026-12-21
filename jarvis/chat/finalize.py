@@ -131,6 +131,20 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 		shared_binding=shared_binding,
 	)
 
+	# Every write of this finalize (effect rows, Turn Usage, the file box seal, the approval
+	# board, finalize_done) belongs to the turn's owner, not to the user whose pump hop enqueued
+	# this job: Frappe stamps a job with the enqueuing user and the hop chain keeps the identity
+	# of the send that started it.
+	from jarvis.chat.turn_handler import _as_turn_owner
+
+	with _as_turn_owner(owner):
+		return _finalize_settled(ctx, state, shared_binding)
+
+
+def _finalize_settled(ctx: "_Ctx", state: str, shared_binding) -> dict:
+	"""The effect loop and the ``finalizing -> done`` flip, run as the turn owner."""
+	run_id, conversation, owner, errored = ctx.run_id, ctx.conversation, ctx.owner, ctx.errored
+	turn = ctx.turn
 	_ask_settled(conversation, errored, turn.get("assistant_message"))
 	if not errored:
 		_routine_done(conversation)

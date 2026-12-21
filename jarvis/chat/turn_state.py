@@ -1273,18 +1273,42 @@ def insert_required_effects(run_id: str, effect_names) -> int:
 	so an unknown name raises with NOTHING written (no partially-populated ledger for
 	the finalize_done guard to wait on). Returns the count freshly inserted. No commit
 	(runs inside the settlement txn)."""
+	names = validate_effect_names(effect_names)
 	inserted = 0
-	for name in validate_effect_names(effect_names):
-		try:
-			doc = frappe.get_doc(
-				{"doctype": EFFECT, "turn": run_id, "effect_name": name, "status": "pending", "attempts": 0}
-			)
-			doc.flags.ignore_permissions = True
-			doc.insert()
-			inserted += 1
-		except frappe.DuplicateEntryError:
-			pass
+	# The ledger rows belong to the turn's owner, not to the user whose pump hop settles it.
+	with _as_turn_owner(_turn_owner(run_id)):
+		for name in names:
+			try:
+				doc = frappe.get_doc(
+					{
+						"doctype": EFFECT,
+						"turn": run_id,
+						"effect_name": name,
+						"status": "pending",
+						"attempts": 0,
+					}
+				)
+				doc.flags.ignore_permissions = True
+				doc.insert()
+				inserted += 1
+			except frappe.DuplicateEntryError:
+				pass
 	return inserted
+
+
+def _turn_owner(run_id: str) -> str | None:
+	"""Who a turn's rows belong to: the shared-chat actor, else the conversation owner."""
+	turn = frappe.db.get_value(TURN, run_id, ["actor", "conversation"], as_dict=True)
+	if not turn:
+		return None
+	return turn.actor or frappe.db.get_value("Jarvis Conversation", turn.conversation, "owner")
+
+
+def _as_turn_owner(user: str | None):
+	"""``turn_handler._as_turn_owner`` (imported late: turn_handler imports this module)."""
+	from jarvis.chat.turn_handler import _as_turn_owner
+
+	return _as_turn_owner(user)
 
 
 def claim_effect(run_id: str, effect_name: str) -> tuple[str, str | None]:
