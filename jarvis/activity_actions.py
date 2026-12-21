@@ -93,6 +93,7 @@ CLASSIFICATION = {
 	"jarvis.account.stop_autopay_to_pay": ("LOGGED", None, "action", None, 0),
 	"jarvis.account.update_billing_details": ("LOGGED", None, "action", None, 0),
 	"jarvis.activity_report.get_user_activity": ("SKIPPED", "self"),
+	"jarvis.agents.api_agents.add_agent_app": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
 	"jarvis.agents.api_agents.connect_card": ("SKIPPED", "read"),
 	"jarvis.agents.api_agents.create_agent": ("LOGGED", None, "action", None, 0),
 	"jarvis.agents.api_agents.delete_agent": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
