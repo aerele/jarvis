@@ -122,6 +122,7 @@
 							:style="paletteVars"
 							:busy="sending || runActive"
 							@submit="sendText"
+							@type-instead="box?.focus()"
 						/>
 					</div>
 				</template>

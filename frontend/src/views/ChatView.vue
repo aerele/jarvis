@@ -1115,6 +1115,7 @@
 									:spec="activeAsk"
 									:busy="sending"
 									@submit="answerAsk($event, m.name)"
+									@type-instead="composerRef?.focusInput?.()"
 								/>
 								<!-- record cards: scrollable card strip instead of a wide table -->
 								<div v-if="cardsOf(m)" class="jv-cards">

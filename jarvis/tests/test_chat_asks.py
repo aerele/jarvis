@@ -412,7 +412,9 @@ class TestParseAsk(unittest.TestCase):
 			"type": "form",
 			"fields": [
 				{"name": "items", "label": "Item codes or names", "type": "text"},
-				{"name": "reorder_level", "label": "Reorder level (qty)", "type": "number"},
+				{"name": "reorder_level", "label": "Reorder level (qty)", "type": "number", "unit": "Nos"},
+				{"name": "warehouse_link", "label": "Stock location", "type": "link", "doctype": "Warehouse"},
+				{"name": "due", "label": "Due", "type": "date"},
 				{
 					"name": "request_type",
 					"label": "Request type",
@@ -427,11 +429,18 @@ class TestParseAsk(unittest.TestCase):
 			[(q["q"], q["type"], q["options"]) for q in qs],
 			[
 				("Item codes or names", "text", []),
-				("Reorder level (qty)", "text", []),
+				("Reorder level (qty)", "number", []),
+				("Stock location", "link", []),
+				("Due", "date", []),
 				("Request type", "select", ["Purchase", "Transfer"]),
 				("Warehouse", "text", []),
 			],
 		)
+		# A form number keeps its unit and a form link keeps its doctype, so the card draws a
+		# number box with "Nos" and a record search, not two text boxes.
+		self.assertEqual(qs[1]["unit"], "Nos")
+		self.assertEqual(qs[2]["doctype"], "Warehouse")
+		self.assertNotIn("unit", qs[0])
 
 	def test_kind_title_prompt_and_nested_field_make_a_field_question(self):
 		qs = parse_ask(_fence_raw(self._real()["broken_ask_blocks"]["jr7apok0g6"]))
@@ -491,10 +500,10 @@ class TestParseAsk(unittest.TestCase):
 		self.assertEqual(
 			[(q["q"], q["type"], q["options"]) for q in qs],
 			[
-				("How many days?", "text", []),
-				("Amount?", "text", []),
-				("Whole?", "text", []),
-				("Part?", "text", []),
+				("How many days?", "number", []),
+				("Amount?", "number", []),
+				("Whole?", "number", []),
+				("Part?", "number", []),
 				("Which?", "single", ["A", "B"]),
 				("Free?", "text", []),
 			],

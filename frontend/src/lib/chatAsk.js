@@ -12,7 +12,22 @@ export const ASK_RE = /```jarvis-ask[ \t]*\n([\s\S]*?)```/;
 
 // Types that take a typed/picked VALUE rather than option buttons. An ask made
 // only of these renders as a compact mini-form (no numbered badges).
-export const ASK_FIELD_TYPES = ["date", "datetime", "field", "link", "select", "text"];
+export const ASK_FIELD_TYPES = ["date", "datetime", "field", "link", "number", "select", "text"];
+
+// A number question's `type` may also be one of these (a template question, a form field).
+const NUMBER_TYPES = ["number", "int", "float", "currency"];
+// A form field's date types, passed through as the same pickers a question uses.
+const FORM_DATE_TYPES = ["date", "datetime"];
+
+// The unit shown beside a number ("Nos", "kg"), under whichever key the model used. Display
+// only: the answer sent back is the bare number. chat_asks._ask_unit agrees.
+function askUnit(q) {
+	for (const key of ["unit", "suffix", "uom"]) {
+		const v = q[key] == null || typeof q[key] === "object" ? "" : String(q[key]).trim();
+		if (v) return v.slice(0, 20);
+	}
+	return "";
+}
 
 // A field question names a DocType and a field; both are interpolated into an
 // API call, so only plain identifiers get through (DocType names may hold
@@ -64,21 +79,26 @@ export function optionText(o) {
 }
 
 // A form field `{name, label, type, options}` as a question. A `choice`/`select` with options
-// is a dropdown (a form field is a value to fill in, not a button pick); a number or text
-// field is a typed answer, a number included, as in the template contract (parseAsk below;
-// chat_asks._form_field_question agrees).
+// is a dropdown (a form field is a value to fill in, not a button pick); a number keeps its
+// type (and unit), a link its doctype, a date its picker; anything else is a typed answer
+// (chat_asks._form_field_question agrees).
 function formFieldQuestion(f) {
 	if (!f || typeof f !== "object" || Array.isArray(f)) return null;
 	const text = askText(f) || humanizeFieldname(f.name);
 	const list = Array.isArray(f.options) ? f.options : f.choices;
 	const picks = ["choice", "select"].includes(f.type) && Array.isArray(list) && list.length;
-	return {
-		q: text,
-		type: picks ? "select" : "text",
-		options: picks ? list : [],
-		optional: f.optional,
-		required: f.required,
-	};
+	const base = { q: text, options: [], optional: f.optional, required: f.required };
+	if (picks) return { ...base, type: "select", options: list };
+	if (NUMBER_TYPES.includes(f.type)) {
+		const unit = askUnit(f);
+		return { ...base, type: "number", ...(unit ? { unit } : {}) };
+	}
+	if (f.type === "link") {
+		const doctype = String(f.doctype || f.link || "").trim();
+		return doctype ? { ...base, type: "link", doctype } : { ...base, type: "text" };
+	}
+	if (FORM_DATE_TYPES.includes(f.type)) return { ...base, type: f.type };
+	return { ...base, type: "text" };
 }
 
 // A bare array, `{questions: [...]}`, `{type: "form", fields: [...]}`, or one question object.
@@ -88,6 +108,11 @@ function askItems(a) {
 	if ("questions" in a) return a.questions;
 	if (Array.isArray(a.fields)) return a.fields.map(formFieldQuestion).filter(Boolean);
 	return askText(a) || a.type || a.kind ? [a] : null;
+}
+
+// The title of a form object or `{questions}` envelope; "" for one bare question.
+function askTitle(a) {
+	return "questions" in a || Array.isArray(a.fields) ? askText(a) : "";
 }
 
 /**
@@ -124,9 +149,9 @@ export function parseAsk(content) {
 				if (nested) type = "field";
 				if (type === "boolean") type = "yesno";
 				// A template question is written {text, type: number|choice, choices}: a
-				// number is a typed answer; a choice is a pick (chat_asks.parse_ask agrees).
+				// number keeps its own type; a choice is a pick (chat_asks.parse_ask agrees).
 				const optionList = Array.isArray(q.options) ? q.options : q.choices;
-				if (["number", "int", "float", "currency"].includes(type)) type = "text";
+				if (NUMBER_TYPES.includes(type)) type = "number";
 				if (type === "choice")
 					type = Array.isArray(optionList) && optionList.length ? "single" : "text";
 				if (!["single", "multi", "yesno", ...ASK_FIELD_TYPES].includes(type))
@@ -172,12 +197,14 @@ export function parseAsk(content) {
 						...optional,
 					};
 				}
+				const unit = type === "number" ? askUnit(q) : "";
 				return {
 					q: text,
 					type,
 					// yesno may carry exactly 2 custom labels (e.g. ["Approve","Reject"]).
 					options,
 					doctype: type === "link" ? String(q.doctype || q.link || "").trim() : "",
+					...(unit ? { unit } : {}),
 					...optional,
 				};
 			})
@@ -187,7 +214,10 @@ export function parseAsk(content) {
 				if (q.type === "yesno" || ASK_FIELD_TYPES.includes(q.type)) return true;
 				return q.options.length > 0;
 			});
-		return questions.length ? { questions } : null;
+		// A form / envelope may carry its own title ("Which items need reorder levels?"):
+		// the card's header. Client only; the board labels a question by its own text.
+		const title = a && typeof a === "object" && !Array.isArray(a) ? askTitle(a) : "";
+		return questions.length ? { questions, ...(title ? { title } : {}) } : null;
 	} catch (e) {
 		return null;
 	}
@@ -224,6 +254,9 @@ export function isAskReady(spec, sel, other) {
 		return (v != null && v !== "") || !!free;
 	});
 }
+
+/** What Skip sends: the agent carries on without these answers (chat-blocks skill). */
+export const ASK_SKIP_TEXT = "Skipped the questions.";
 
 /** Render the answered ask as the user message that resumes the turn. */
 export function askAnswerText(spec, sel, other) {
