@@ -6522,7 +6522,7 @@ function toolFailTitle(t) {
 	if (args && (args.connector || args.action)) {
 		const known = connectorOptionFor(args.connector);
 		return connectorFailedTitle(args, {
-			known: { label: args.label || (known && known.label) || args.connector },
+			known: { label: args.label || (known && known.label) || "" },
 		});
 	}
 	return `${toolCallLabel(t)} didn't run`;
@@ -6537,7 +6537,7 @@ function toolCallLabel(t) {
 		const action = args && args.action;
 		if (!key && !action) return stepLabel(bare);
 		const known = connectorOptionFor(key);
-		const label = (args && args.label) || (known && known.label) || key || "connector";
+		const label = (args && args.label) || (known && known.label) || "";
 		return connectorRowLabel(args, { known: { label } });
 	}
 	if (bare === "compute") {
