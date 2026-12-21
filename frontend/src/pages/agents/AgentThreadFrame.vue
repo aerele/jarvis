@@ -173,6 +173,7 @@ import { isNotReady } from "@/lib/agentStartLoop";
 import { addedLine, fresh, needsPractice } from "@/lib/agentPractice";
 import { useShellStore } from "@/stores/shell";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
+import { AGENT_APPS_EVENT } from "@/lib/agentApps";
 
 // The Agents chrome stays out of the main chunk: it loads the first time an agent thread opens.
 const AgentsPauseBar = defineAsyncComponent(() => import("./components/AgentsPauseBar.vue"));
@@ -295,8 +296,18 @@ function onSocketEvent(ev) {
 	clearTimeout(activityTimer);
 	activityTimer = setTimeout(() => activityKey.value++, 400);
 }
-onMounted(() => socket?.on("jarvis:event", onSocketEvent));
+function onAgentApps(ev) {
+	const agent = ev && ev.detail && ev.detail.agent;
+	if (!agent) return;
+	roster.upsert(agent);
+	activityKey.value++;
+}
+onMounted(() => {
+	socket?.on("jarvis:event", onSocketEvent);
+	window.addEventListener(AGENT_APPS_EVENT, onAgentApps);
+});
 onBeforeUnmount(() => {
+	window.removeEventListener(AGENT_APPS_EVENT, onAgentApps);
 	socket?.off("jarvis:event", onSocketEvent);
 	clearTimeout(activityTimer);
 });

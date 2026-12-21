@@ -67,6 +67,9 @@ export const listModels = () => post(AG + "list_models");
 export const listMyApps = () => post(AG + "list_my_apps");
 // One app for the chat Connect card -> {app, label, connector, connected}
 export const connectCard = (app) => post(AG + "connect_card", { app });
+// Turn a connected app on for one agent (the Connect card in that agent's chat)
+// -> {granted, agent}
+export const addAgentApp = (name, app) => post(AG + "add_agent_app", { name, app });
 
 // ── memory (the caller's own, per agent) ──────────────────────────────────────
 // -> {agent, content, version, bytes, max_bytes}

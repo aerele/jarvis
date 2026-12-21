@@ -1262,7 +1262,15 @@
 									/>
 								</template>
 								<!-- Connect card: the agent asked the person to connect an app (```jarvis-connect) -->
-								<ConnectCard v-if="connectOf(m)" :app="connectOf(m).app" />
+								<ConnectCard
+									v-if="connectOf(m)"
+									:app="connectOf(m).app"
+									:agent="
+										agentMode && agentThread.agentRow
+											? agentThread.agentRow.name
+											: ''
+									"
+								/>
 								<!-- inline charts: ECharts rendered from the agent's jarvis-chart spec -->
 								<div
 									v-for="(spec, ci) in chartsOf(m)"

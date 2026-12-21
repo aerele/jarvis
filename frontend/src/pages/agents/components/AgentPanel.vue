@@ -87,6 +87,7 @@
 									<AgentAppsSection
 										:key="'apps-' + agent.name"
 										:agent="agent"
+										:refresh="tick"
 										@choose="openAbilitiesSettings"
 									/>
 									<AgentTelegramSection

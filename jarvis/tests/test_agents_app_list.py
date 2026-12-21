@@ -213,6 +213,30 @@ class TestTheListOnTheCard(AppListCase):
 		)
 
 
+class TestConnectCardGrant(AppListCase):
+	"""Connecting from one agent's chat turns the app on for that agent only."""
+
+	def grant(self, user, agent, key="afapps"):
+		return self.api(api_agents.add_agent_app, user, agent.name, key)
+
+	def test_the_owner_turns_the_app_on_for_this_agent_only(self):
+		mine = self.level_agent(CHANGE)
+		other = self.level_agent(CHANGE, agent_name="Other")
+		out = self.grant(OWNER, mine)
+		self.assertTrue(out["granted"])
+		self.assertEqual([a["key"] for a in out["agent"]["apps"]], ["afapps"])
+		self.assertEqual(agent_apps.keys(mine.name), ["afapps"])
+		self.assertEqual(agent_apps.keys(other.name), [])
+		self.grant(OWNER, mine)  # twice: still one tick
+		self.assertEqual(agent_apps.keys(mine.name), ["afapps"])
+
+	def test_a_shared_person_or_a_not_connected_app_changes_nothing(self):
+		agent = self.level_agent(CHANGE, **SHARED)
+		self.assertFalse(self.grant(OTHER, agent)["granted"])
+		self.assertFalse(self.grant(OWNER, agent, "afnope")["granted"])
+		self.assertEqual(agent_apps.keys(agent.name), [])
+
+
 class TestTheModelSeesOnlyTheList(AppListCase):
 	def keys_listed(self, agent=None):
 		if agent:

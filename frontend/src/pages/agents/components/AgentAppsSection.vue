@@ -104,7 +104,7 @@
 // way to connect more: the existing connector catalogue. With no apps, the owner gets
 // "Choose apps" (the Abilities tab of the settings, where the list is ticked), except a legacy
 // custom agent, whose settings have no such list.
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { Badge, Button, Dialog, FeatherIcon, FormControl } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
@@ -113,6 +113,8 @@ import ConnectorLogo from "@/components/settings/ConnectorLogo.vue";
 
 const props = defineProps({
 	agent: { type: Object, required: true },
+	// the panel bumps this when something may have changed (an app was connected in the chat)
+	refresh: { type: Number, default: 0 },
 });
 const emit = defineEmits(["choose"]);
 
@@ -189,4 +191,5 @@ function connect() {
 }
 
 onMounted(load);
+watch(() => props.refresh, load);
 </script>

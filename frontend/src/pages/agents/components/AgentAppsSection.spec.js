@@ -190,4 +190,18 @@ describe("AgentAppsSection connect", () => {
 		await d.find("[data-browse-apps]").trigger("click");
 		expect(shell.openSettings).toHaveBeenCalledWith("connectors", { browse: true });
 	});
+
+	it("reads the connected apps again when the panel bumps refresh", async () => {
+		const w = await mountSection(agent({ apps: [{ key: "github", label: "GitHub" }] }));
+		expect(w.find("[data-apps-summary]").text()).toBe("GitHub");
+		api.listMyApps.mockResolvedValue({
+			apps: [{ connector: "C-9", key: "github", label: "GitHub", connected: true }],
+			catalogue_route: "",
+		});
+		await w.setProps({ refresh: 1 });
+		await flushPromises();
+		expect(api.listMyApps).toHaveBeenCalledTimes(2);
+		await w.find("[data-label='Show apps']").trigger("click");
+		expect(w.find("[data-app='github']").text()).toContain("Connected");
+	});
 });

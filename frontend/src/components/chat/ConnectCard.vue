@@ -2,10 +2,11 @@
 // The Connect card: the agent asked the person to connect an app (a ```jarvis-connect block).
 // The button starts the same sign-in the agent setup dialog uses. Nothing is shown for an app
 // that is not in the catalogue, and a connected app says so with no button.
-import { onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 import { Button } from "frappe-ui";
 import ConnectorLogo from "@/components/settings/ConnectorLogo.vue";
-import { connectCard } from "@/api/agentsFramework";
+import { addAgentApp, connectCard } from "@/api/agentsFramework";
+import { announceAgentApps } from "@/lib/agentApps";
 import { signIn } from "@/components/settings/oauthSignin";
 import { errMessage } from "@/lib/errors";
 import { useShellStore } from "@/stores/shell";
@@ -13,6 +14,9 @@ import { useShellStore } from "@/stores/shell";
 const props = defineProps({
 	// the app key from the block
 	app: { type: String, required: true },
+	// the agent whose chat this is (its row name); "" in the main Jarvis chat. Connecting here
+	// turns the app on for THIS agent only (the same as ticking it in its settings).
+	agent: { type: String, default: "" },
 });
 
 // {app, label, preset?, connector, connected, browse?}, or null while loading and when the app is unknown
@@ -20,30 +24,74 @@ const info = ref(null);
 const busy = ref(false);
 const error = ref("");
 
-onMounted(async () => {
+let timer = null;
+const POLL_MS = 3000;
+const POLL_FOR_MS = 10 * 60 * 1000;
+
+async function read() {
 	try {
 		const res = await connectCard(props.app);
 		if (res && (res.connected || res.connector || res.browse)) info.value = res;
+		else if (!info.value || !timer) info.value = null;
 	} catch (e) {
-		info.value = null;
+		if (!timer) info.value = null;
 	}
-});
+}
+
+onMounted(read);
+onBeforeUnmount(stopWaiting);
+
+function stopWaiting() {
+	clearInterval(timer);
+	timer = null;
+}
+
+// The app is added on the Connectors page, outside this card: read the real state until it
+// says connected, then finish as if the sign-in had been here.
+function waitForConnection() {
+	stopWaiting();
+	const until = Date.now() + POLL_FOR_MS;
+	timer = setInterval(async () => {
+		if (Date.now() > until) return stopWaiting();
+		if (document.hidden) return;
+		await read();
+		if (info.value && info.value.connected) {
+			stopWaiting();
+			await grant();
+		}
+	}, POLL_MS);
+}
+
+// In an agent's chat the app goes on for that agent at once, and its panel follows.
+async function grant() {
+	if (!props.agent) return;
+	try {
+		const res = await addAgentApp(props.agent, props.app);
+		if (res && res.granted) announceAgentApps(res.agent);
+	} catch (e) {
+		// the owner can still tick it in the agent's settings
+	}
+}
 
 async function connect() {
 	// Not added for her yet: open that app's own add dialog on the Connectors page (no Browse
 	// list to pick from), where she adds it and signs in.
-	if (!info.value.connector)
+	if (!info.value.connector) {
+		waitForConnection();
 		return useShellStore().openSettings("connectors", {
 			browse: true,
 			open: info.value.preset || info.value.label,
 		});
+	}
 	busy.value = true;
 	error.value = "";
 	try {
 		const res = await signIn(info.value.connector, { label: info.value.label });
 		if (res && res.status === "error") error.value = res.message;
-		else if (res && res.status === "connected")
+		else if (res && res.status === "connected") {
 			info.value = { ...info.value, connected: true };
+			await grant();
+		}
 	} catch (e) {
 		error.value = errMessage(e);
 	} finally {

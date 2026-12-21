@@ -381,6 +381,30 @@ def connect_card(app: str) -> dict:
 	)
 
 
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def add_agent_app(name: str, app: str) -> dict:
+	"""Connect card in an agent's chat: turn the app ``app`` on for agent ``name``, the same
+	as ticking it in the agent's settings (the app list; the per-action approvals are the
+	broker's, unchanged). Only that one agent, only for its owner, only for an app the caller
+	has connected, and only for an agent that keeps an app list. Anything else changes
+	nothing. ``data``: ``{granted, agent}`` (AgentDTO)."""
+	from jarvis.agents import agent_apps
+
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	key = _app_key(app)
+	if not access.may_edit(name, frappe.session.user):
+		return _ok({"granted": False, "agent": None})
+	if agent_apps.agent_scope(name) is None or not any(a["key"] == key for a in agent_apps.connected_apps()):
+		return _ok({"granted": False, "agent": _dto(name)})
+	doc = _owned_doc(name)
+	if key not in agent_apps.keys(name):
+		doc.append("apps", {"app_key": key, "added_by": frappe.session.user})
+		doc.save()
+	return _ok({"granted": True, "agent": _dto(name)})
+
+
 def _catalogue_key(name: str) -> str:
 	"""A catalogue name as an app key: "Google Calendar" -> "google_calendar"."""
 	return "_".join(str(name).lower().replace("-", " ").replace(".", " ").split())
