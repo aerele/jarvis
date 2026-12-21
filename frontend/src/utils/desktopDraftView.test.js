@@ -80,6 +80,9 @@ function harness() {
 			generation === view.generation && currentId.value === view.conversation,
 		store: { loadConversations: () => effects.push("store") },
 		showQueuedContinuation: () => effects.push("queue"),
+		// the loader hold is display only: not part of the effects compared here
+		holdLoader: () => {},
+		releaseLoader: () => {},
 		markMissing: () => {},
 		markMissingRows: () => {},
 		_formMetaCache: {},

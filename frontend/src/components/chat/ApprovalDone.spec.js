@@ -131,7 +131,8 @@ describe("approval card after the click", () => {
 	// Break: the chat stops keeping the answered cards, or amber / blue return.
 	it("ChatView keeps settled records and the shell has no amber or blue", () => {
 		const chat = fs.readFileSync(path.resolve(__dirname, "../../views/ChatView.vue"), "utf8");
-		expect(chat).toContain('v-for="rec in shownSettledApprovals"');
+		expect(chat).toContain('v-for="rec in settledBySlot.byRow[m.name]"');
+		expect(chat).toContain('v-for="rec in settledBySlot.trailing"');
 		expect(chat).toContain('recordSettled(pa, "cancelled")');
 		const src = fs.readFileSync(path.resolve(__dirname, "ApprovalDone.vue"), "utf8");
 		expect(src).not.toMatch(/amber|blue|<Badge/i);

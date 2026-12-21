@@ -8,6 +8,26 @@ import { SESSION_PREP } from "@/lib/liveTurn";
 export const INFLIGHT_ROW = "__inflight__";
 
 /**
+ * The rows without the live turn's blank row (a reply that is only its loader so far). The thread
+ * drops it while a card's Confirm / Discard is still being answered, so the loader never shows
+ * above the card's done state. The row parked for background recovery (`keepName`) stays: its
+ * own copy renders inside it.
+ */
+export function withoutBlankLiveRows(rows, keepName = "") {
+	return (rows || []).filter(
+		(m) =>
+			m.name === keepName ||
+			!(
+				m.role === "assistant" &&
+				m.streaming &&
+				!(m.content || "").trim() &&
+				!m.error &&
+				!(m.canvas && m.canvas.length)
+			)
+	);
+}
+
+/**
  * The v-for key of a thread row. The placeholder and the real row of one turn share
  * a key (rowKeys remembers it per message), so the hand-off at run:start patches the
  * same component instead of unmounting one and mounting another.
