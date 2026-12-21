@@ -97,6 +97,25 @@ describe("the open-computer receipt", () => {
 	});
 });
 
+describe("the page-action receipt", () => {
+	it("a confirmed sign-in reads Signed in to the host, never Ran a record", () => {
+		const args = { action: "login", host: "quotes.toscrape.com" };
+		const data = { host: "quotes.toscrape.com", signed_in_as: "asha_test" };
+		const t = (outcome) =>
+			receiptView("computer_act", args, { ok: true, data }, outcome).title;
+		expect(t("confirmed")).toBe("Signed in to quotes.toscrape.com");
+		expect(t("failed")).toBe("Could not sign in");
+		expect(t("discarded")).toBe("Did not sign in");
+		for (const outcome of OUTCOMES) expect(t(outcome)).not.toMatch(/Ran|record/);
+	});
+
+	it("any other confirmed page action reads Used the page", () => {
+		expect(receiptView("computer_act", { action: "click" }, null, "confirmed").title).toBe(
+			"Used the page"
+		);
+	});
+});
+
 describe("stepLabelFor reads the arguments of a computer row", () => {
 	const cases = [
 		["computer_browse", { host: "insider.frappe.cloud" }, "Opening insider.frappe.cloud"],
