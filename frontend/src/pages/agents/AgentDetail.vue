@@ -797,6 +797,7 @@ import ShadowChip from "@/components/ShadowChip.vue";
 import { timeAgo, exactDate as fmtDt } from "@/utils/datetime";
 import * as api from "@/api";
 import * as apiAgents from "@/api/agents";
+import { getAgent as getUserAgent } from "@/api/agentsFramework";
 import { renderMarkdown } from "@/markdown";
 import { errMessage as errMsg, errHtml } from "@/lib/errors";
 import { session } from "@/data/session";
@@ -870,7 +871,21 @@ async function load() {
 		agent.value = (await apiAgents.getAgent(props.slug)) || null;
 		error.value = "";
 	} catch (e) {
+		// This page is a marketplace listing, keyed by its catalog slug. A person's own agent
+		// is keyed by its id (an old link, a pasted address): its page is the Agents screen.
+		if (await isOwnAgent(props.slug)) {
+			router.replace({ name: "AgentsList", query: { agent: props.slug } });
+			return;
+		}
 		error.value = errMsg(e);
+	}
+}
+async function isOwnAgent(id) {
+	try {
+		const row = await getUserAgent(id);
+		return !!(row && row.name === id);
+	} catch {
+		return false;
 	}
 }
 load().then(() => {

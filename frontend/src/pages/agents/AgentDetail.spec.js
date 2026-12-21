@@ -40,6 +40,9 @@ const apiAgents = vi.hoisted(() => ({
 }));
 vi.mock("@/api/agents", () => apiAgents);
 
+const frameworkApi = vi.hoisted(() => ({ getAgent: vi.fn() }));
+vi.mock("@/api/agentsFramework", () => frameworkApi);
+
 const shellStoreMock = vi.hoisted(() => ({ openSettings: vi.fn() }));
 vi.mock("@/stores/shell", () => ({ useShellStore: () => shellStoreMock }));
 
@@ -1284,6 +1287,37 @@ describe("Breadcrumb: no slug flash while the agent is loading (jarvis#1062 P1-6
 		const lastCrumb = crumbs[crumbs.length - 1];
 		expect(lastCrumb.text()).toContain("negative-stock-valuation-auditor");
 		expect(lastCrumb.attributes("data-loading")).toBe("false");
+	});
+});
+
+describe("a person's own agent id in the address", () => {
+	// Break: /agents/<id> asked the marketplace catalog for the id, found nothing and showed
+	// only "Agent not found", though the id is the person's own agent (open on /agents?agent=).
+	beforeEach(() => {
+		router.replace = vi.fn();
+		apiAgents.getAgent.mockRejectedValue(new Error("Agent not found"));
+		apiAgents.getInstallationActivation.mockResolvedValue(null);
+	});
+
+	it("sends an own agent id to the Agents screen on that agent", async () => {
+		frameworkApi.getAgent.mockResolvedValue({
+			name: "gup74qd9rs",
+			agent_name: "F0 Sales Helper",
+		});
+		mount(AgentDetail, { props: { slug: "gup74qd9rs" } });
+		await flushPromises();
+		expect(router.replace).toHaveBeenCalledWith({
+			name: "AgentsList",
+			query: { agent: "gup74qd9rs" },
+		});
+	});
+
+	it("keeps the not-found page for a slug that is neither a listing nor an own agent", async () => {
+		frameworkApi.getAgent.mockRejectedValue(new Error("not found"));
+		const w = mount(AgentDetail, { props: { slug: "nothing-here" } });
+		await flushPromises();
+		expect(router.replace).not.toHaveBeenCalled();
+		expect(w.text()).toContain("Agent not found");
 	});
 });
 

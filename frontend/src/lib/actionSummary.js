@@ -473,6 +473,19 @@ const COMPUTER_RECEIPT = {
 		failed: "Could not open the computer",
 		discarded: "Did not open the computer",
 	},
+	// A page action that asked first: the sign-in card (args.action "login") and the pay card.
+	computer_act: {
+		confirmed: "Used the page",
+		auto_applied: "Used the page",
+		failed: "Could not use the page",
+		discarded: "Did not use the page",
+	},
+};
+const COMPUTER_LOGIN_RECEIPT = {
+	confirmed: (host) => (host ? `Signed in to ${host}` : "Signed in"),
+	auto_applied: (host) => (host ? `Signed in to ${host}` : "Signed in"),
+	failed: () => "Could not sign in",
+	discarded: () => "Did not sign in",
 };
 
 function pluralize(word, n) {
@@ -769,6 +782,10 @@ export function receiptView(tool, args, result, outcome) {
 	}
 	const own = COMPUTER_RECEIPT[tool];
 	if (own && own[icon]) title = own[icon];
+	if (tool === "computer_act" && args.action === "login" && COMPUTER_LOGIN_RECEIPT[icon]) {
+		const host = typeof data.host === "string" ? data.host : args.host;
+		title = COMPUTER_LOGIN_RECEIPT[icon](typeof host === "string" ? host : "");
+	}
 	if (tool === "call_connector") {
 		const t = args || {};
 		if (icon === "confirmed" || icon === "auto_applied") title = connectorRowLabel(t);
