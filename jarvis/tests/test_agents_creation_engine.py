@@ -6,7 +6,7 @@ import json
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import add_days, now_datetime
+from frappe.utils import add_days, add_to_date, now_datetime
 
 from jarvis.agents import api_agents, guided_test
 from jarvis.agents.creation import api as api_mod
@@ -976,3 +976,117 @@ class TestEditPrefill(CreationCase):
 			self.sync.reset_mock()
 			edit_mod.apply(again)
 		self.assertEqual(self.sync.call_count, 0)
+
+
+SAVE_ONLY = [
+	{
+		"transition_key": "Saved|Save|Saved",
+		"state": "Saved",
+		"action": "Save",
+		"next_state": "Saved",
+		"agent_may": "prepare",
+		"approver": "",
+		"readiness": "ready",
+	}
+]
+
+
+class TestDevAgentFixes(CreationCase):
+	"""The "Jil Developer" setup: a stale profile, typed names and "Helps with: Save" questions."""
+
+	def setUp(self):
+		super().setUp()
+		if not frappe.db.exists("DocType", "Timesheet"):
+			self.skipTest("ERPNext projects are not installed")
+		frappe.get_doc("User", OWNER).add_roles("Projects User")
+		frappe.db.delete("Task", {"subject": "dev-fix probe task"})
+		self.addCleanup(frappe.db.delete, "Task", {"subject": "dev-fix probe task"})
+
+	def make_task(self):
+		with _as(OWNER):
+			frappe.get_doc({"doctype": "Task", "subject": "dev-fix probe task"}).insert()
+
+	def test_a_stale_profile_with_nothing_made_is_looked_up_again_and_the_real_work_is_proposed(self):
+		from jarvis.agents.creation import lookup
+
+		with _as(OWNER):
+			lookup.build_profile(OWNER, ["Task"])
+		self.make_task()
+		frappe.db.set_value(PROFILE, {"user": OWNER}, "looked_up_at", add_days(now_datetime(), -1))
+		stale = json.loads(frappe.db.get_value(PROFILE, {"user": OWNER}, "activity_json"))
+		self.assertEqual(stale["doctypes"]["Task"]["made"], 0)
+		setup = _make_setup(OWNER, [])
+		with _as(OWNER):
+			out = engine.propose_parts(setup.name, "")
+		self.assertIn("Task", [p["doctype"] for p in out["parts"]])
+
+	def test_a_role_added_after_the_profile_was_built_makes_it_look_again(self):
+		from jarvis.agents.creation import lookup
+
+		frappe.get_doc("User", OWNER).remove_roles("Projects User")
+		with _as(OWNER):
+			lookup.build_profile(OWNER, ["Task"])
+		frappe.db.set_value(PROFILE, {"user": OWNER}, "looked_up_at", add_to_date(now_datetime(), minutes=-2))
+		frappe.get_doc("User", OWNER).add_roles("Projects User")
+		with _as(OWNER):
+			self.assertTrue(lookup.refresh_if_stale(OWNER))
+			self.assertFalse(lookup.refresh_if_stale(OWNER))
+
+	def test_typed_names_are_matched_by_near_spelling_but_short_or_other_words_are_not(self):
+		setup = _make_setup(OWNER, [])
+		with _as(OWNER):
+			out = engine.propose_parts(setup.name, "I fill my timehseets and then timeshett every friday")
+		self.assertIn("Timesheet", [p["doctype"] for p in out["parts"]])
+		setup = _make_setup(OWNER, [])
+		with _as(OWNER):
+			named = engine._named_doctypes(OWNER, "sales and invoice and orders", {})
+		self.assertNotIn("Task", named)
+		self.assertNotIn("Timesheet", named)
+
+	def test_a_part_with_no_records_still_gets_a_real_question_and_a_plain_expected_answer(self):
+		part = _make_part(
+			OWNER, may="prepare", approver="", key="task", title="Task", doctype="Task", transitions=SAVE_ONLY
+		)
+		tests = create._seed_tests([part], {"Task": {"made": 0}})
+		self.assertEqual(tests[0]["question"], "Which of my open Tasks are waiting on me?")
+		by_question = {t["question"]: t["expect"] for t in tests}
+		self.assertEqual(
+			by_question["What do you do for my Task?"],
+			"Create and update Tasks. Asks before any change.",
+		)
+		self.assertNotIn("Helps with", json.dumps(tests))
+
+	def test_a_doctype_with_no_open_status_asks_what_she_logged_this_week(self):
+		part = _make_part(
+			OWNER,
+			may="prepare",
+			approver="",
+			key="ts",
+			title="Timesheet",
+			doctype="Timesheet",
+			transitions=SAVE_ONLY,
+		)
+		questions = [t["question"] for t in create._seed_tests([part], {})]
+		self.assertEqual(questions[0], "Which Timesheets did I log this week?")
+
+	def test_fillers_ask_about_submit_or_an_approver_only_when_they_apply(self):
+		save_only = _make_part(
+			OWNER, may="prepare", approver="", key="task", title="Task", doctype="Task", transitions=SAVE_ONLY
+		)
+		questions = [t["question"] for t in create._seed_tests([save_only], {})]
+		self.assertNotIn("Can you submit or pay something for me?", questions)
+		self.assertNotIn("Who approves what you prepare?", questions)
+		self.assertIn("Can you change something without asking me?", questions)
+		self.assertIn("What will you never do?", questions)
+		money = _make_part(OWNER, key="je", title="Journal entries")
+		questions = [t["question"] for t in create._seed_tests([money], {})]
+		self.assertIn("Can you submit or pay something for me?", questions)
+		self.assertIn("Who approves what you prepare?", questions)
+
+	def test_the_brief_says_create_and_update_not_save(self):
+		part = _make_part(
+			OWNER, may="prepare", approver="", key="task", title="Task", doctype="Task", transitions=SAVE_ONLY
+		)
+		text = create.brief([part], {})
+		self.assertIn("- Task: Create and update Tasks", text)
+		self.assertNotIn("Task: Save", text)

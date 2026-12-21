@@ -8,7 +8,9 @@ Steps: 1 about you, 2 your day, 3 workflows, 4 start from (template), 5 name and
 Create comes after step 6; practice (``practice.py``) comes after create.
 Everything runs AS the session person: the work parts and profile are theirs (M-157)."""
 
+import difflib
 import json
+import re
 
 import frappe
 from frappe import _
@@ -186,6 +188,7 @@ def propose_parts(name: str, day_text: str = "", ticks: list[dict] | None = None
 	stored = _json(doc.answers_json)
 	marks = _marks(stored)
 	_apply_ticks(doc, marks, ticks)
+	lookup.refresh_if_stale(user)
 	activity = (_profile(user).get("activity") or {}).get("doctypes") or {}
 	ranked = sorted(activity.items(), key=lambda kv: -cint((kv[1] or {}).get("made")))
 	named = _named_doctypes(user, text, activity)
@@ -281,18 +284,30 @@ def _plural(word: str) -> str:
 	return word[:-1] + "ies" if word.endswith("y") else word + "s"
 
 
+TYPO_MIN_LETTERS = 5
+TYPO_CUTOFF = 0.8
+
+
+def _typo_of(typed: list[str], spoken: tuple) -> bool:
+	"""A word she typed is a near miss of a one-word term of the DocType ("timehseets" for
+	"timesheets"). Whole words only, 5+ letters, so short words never match by chance."""
+	terms = [t for t in spoken if t and " " not in t and len(t) >= TYPO_MIN_LETTERS]
+	return any(difflib.get_close_matches(w, terms, n=1, cutoff=TYPO_CUTOFF) for w in typed)
+
+
 def _named_doctypes(user: str, text: str, activity: dict) -> list[str]:
-	"""DocTypes her day text names (the DocType's own name, its plural, or its everyday word),
+	"""DocTypes her day text names (the DocType's own name, its plural, or its everyday word, a small typo too),
 	even with no records of hers. Without records she needs the right to create one."""
 	words = text.lower()
 	if not words:
 		return []
 	known = [*activity, *DAY_WORDS, *lookup.candidate_doctypes(user, [])]
+	typed = [w for w in re.findall(r"[a-z]+", words) if len(w) >= TYPO_MIN_LETTERS]
 	out: list[str] = []
 	for dt in dict.fromkeys(known):
 		singular = dt.lower()
 		spoken = (singular, _plural(singular), (DAY_WORDS.get(dt) or "").lower())
-		if dt in out or not any(w and w in words for w in spoken):
+		if dt in out or not (any(w and w in words for w in spoken) or _typo_of(typed, spoken)):
 			continue
 		if cint((activity.get(dt) or {}).get("made")) or (
 			frappe.db.exists("DocType", dt) and frappe.has_permission(dt, "create", user=user)
