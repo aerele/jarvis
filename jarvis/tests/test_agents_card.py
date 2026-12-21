@@ -13,7 +13,7 @@ from jarvis.connectors import broker
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
 from jarvis.tools import _agent_run_ctx
 
-POOL = "jarvis.triggers.llm_task_client.pool_model_refs"
+POOL = "jarvis.chat.api.chat_picker_models"
 CONNECTOR = "Jarvis Connector"
 SKILL = "Jarvis Custom Skill"
 THIRD = "ua-third@example.com"
@@ -24,6 +24,55 @@ TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 def data(result):
 	return result["data"]
+
+
+class TestModelsLikeChat(UserAgentCase):
+	"""Agent settings offer the chat picker's list: pool rows, then the catalog extras."""
+
+	def settings(self, rows, llm_provider=""):
+		return frappe._dict(models=rows, llm_provider=llm_provider)
+
+	def row(self, provider, model, order):
+		return frappe._dict(
+			enabled=1, model=model, provider=provider, credential_type="api_key", tier="", order=order
+		)
+
+	def test_agent_models_are_the_chat_picker_list_with_catalog_extras(self):
+		from jarvis.chat import api as chat_api
+
+		settings = self.settings([self.row("anthropic", "claude-opus-5", 0)])
+		extras = {"anthropic": [{"model": "claude-sonnet-5", "label": "Claude Sonnet 5"}]}
+		with (
+			patch.object(frappe, "get_single", return_value=settings),
+			patch.object(chat_api, "_catalog_models_for_pool", return_value=extras),
+		):
+			picker = chat_api.chat_picker_models()
+			offered = card.models_offered()
+			problem = card.model_problem("anthropic/claude-sonnet-5")
+		self.assertEqual(
+			[f"{p['provider']}/{p['model']}" for p in picker],
+			["anthropic/claude-opus-5", "anthropic/claude-sonnet-5"],
+		)
+		self.assertEqual([m["ref"] for m in offered], [f"{p['provider']}/{p['model']}" for p in picker])
+		self.assertEqual([m["label"] for m in offered], ["claude-opus-5", "Claude Sonnet 5"])
+		self.assertEqual([m["is_default"] for m in offered], [True, False])
+		self.assertIsNone(problem)
+
+	def test_no_pool_falls_back_to_the_subscription_allowlist_like_chat(self):
+		from jarvis.chat import api as chat_api
+
+		with (
+			patch.object(frappe, "get_single", return_value=self.settings([], "anthropic")),
+			patch.object(chat_api, "_SUBSCRIPTION_MODELS", {"anthropic": ["m-a", "m-b"]}),
+		):
+			self.assertEqual([m["ref"] for m in card.models_offered()], ["anthropic/m-a", "anthropic/m-b"])
+
+	def test_unreadable_list_offers_nothing_and_refuses_a_pick(self):
+		from jarvis.chat import api as chat_api
+
+		with patch.object(chat_api, "chat_picker_models", side_effect=RuntimeError("down")):
+			self.assertEqual(card.models_offered(), [])
+			self.assertIsNotNone(card.model_problem("anthropic/claude-sonnet-5"))
 
 
 class AgentCardCase(UserAgentCase):

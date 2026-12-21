@@ -25,7 +25,7 @@ class TestMadeFrom(base.TemplateCase):
 		self._start(patch("jarvis.chat.user_agent_scheduler.entitlement_code", return_value=None))
 		self._start(
 			patch(
-				"jarvis.triggers.llm_task_client.pool_model_refs",
+				"jarvis.chat.api.chat_picker_models",
 				return_value=[{"provider": "anthropic", "model": "claude-sonnet-5"}],
 			)
 		)

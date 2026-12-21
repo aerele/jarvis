@@ -3711,6 +3711,87 @@ def get_model_catalog_ui(retry: bool = False) -> dict:
 	}
 
 
+def _pool_models(settings) -> list[dict]:
+	"""The chat picker's pool rows ``[{provider, model, tier, order}]``: enabled pool rows,
+	duplicates by (provider, model) collapsed to the lowest order, primary first. Display
+	fields only: ``api_key`` and ``subscription_accounts`` never leave the server."""
+	pool = []
+	for m in settings.models or []:
+		if not (m.enabled and (m.model or "").strip()):
+			continue
+		explicit = (m.provider or "").strip()
+		if explicit:
+			row_providers = [explicit]
+		elif (m.credential_type or "") == "subscription":
+			ups: list[str] = []
+			try:
+				blob = m.get_password("subscription_accounts", raise_exception=False)
+				accounts = json.loads(blob or "[]")
+				seen = {(a.get("upstream") or "").strip() for a in accounts if isinstance(a, dict)}
+				ups = sorted(seen - {""})
+			except Exception:
+				ups = []
+			row_providers = ups or [""]
+		else:
+			row_providers = [""]
+		for prov in row_providers:
+			pool.append(
+				{
+					"provider": prov,
+					"model": (m.model or "").strip(),
+					"tier": m.tier or "",
+					"order": int(m.order or 0),
+				}
+			)
+
+	# Collapse duplicates by (provider, model), keeping the lowest-order row — this
+	# site's two identical subscription rows (both openai/gpt-5.5) become one entry.
+	deduped: dict[tuple[str, str], dict] = {}
+	for r in pool:
+		key = (r["provider"], r["model"])
+		if key not in deduped or r["order"] < deduped[key]["order"]:
+			deduped[key] = r
+	return sorted(deduped.values(), key=lambda r: (r["order"], r["model"]))
+
+
+def chat_picker_models(settings=None) -> list[dict]:
+	"""``[{provider, model, label, extra}]``: exactly the models the chat picker offers
+	(ChatView ``pickableModels``), in its order. The pool rows first (row 0 is the primary
+	the container defaults to), then the ``catalog_models`` extras of every provider already
+	in the pool, else the provider's subscription allowlist when there is no pool. The
+	frontend mirrors this; agent settings read it so both surfaces offer one list."""
+	settings = settings or frappe.get_single("Jarvis Settings")
+	pool = _pool_models(settings)
+	out: list[dict] = []
+	seen: set[tuple[str, str]] = set()
+	if pool:
+		for r in pool:
+			if (r["provider"], r["model"]) not in seen:
+				seen.add((r["provider"], r["model"]))
+				out.append(
+					{"provider": r["provider"], "model": r["model"], "label": r["model"], "extra": False}
+				)
+		catalog = _catalog_models_for_pool(settings, routable_only=True)
+		for r in pool:
+			for c in catalog.get(r["provider"]) or []:
+				if (r["provider"], c["model"]) not in seen:
+					seen.add((r["provider"], c["model"]))
+					out.append(
+						{
+							"provider": r["provider"],
+							"model": c["model"],
+							"label": c.get("label") or c["model"],
+							"extra": True,
+						}
+					)
+		return out
+	provider = settings.llm_provider or ""
+	return [
+		{"provider": provider, "model": m, "label": m, "extra": False}
+		for m in _SUBSCRIPTION_MODELS.get(provider, [])
+	]
+
+
 @frappe.whitelist(methods=["POST"])
 def get_chat_ui_settings() -> dict:
 	"""Return the bench-side LLM settings the chat UI needs to render the
@@ -3751,43 +3832,7 @@ def get_chat_ui_settings() -> dict:
 	# yields one entry per upstream so every provider still surfaces. The decrypted
 	# accounts blob NEVER leaves this function — only the derived upstream strings
 	# enter the response, and the blob is never logged.
-	pool = []
-	for m in settings.models or []:
-		if not (m.enabled and (m.model or "").strip()):
-			continue
-		explicit = (m.provider or "").strip()
-		if explicit:
-			row_providers = [explicit]
-		elif (m.credential_type or "") == "subscription":
-			ups: list[str] = []
-			try:
-				blob = m.get_password("subscription_accounts", raise_exception=False)
-				accounts = json.loads(blob or "[]")
-				seen = {(a.get("upstream") or "").strip() for a in accounts if isinstance(a, dict)}
-				ups = sorted(seen - {""})
-			except Exception:
-				ups = []
-			row_providers = ups or [""]
-		else:
-			row_providers = [""]
-		for prov in row_providers:
-			pool.append(
-				{
-					"provider": prov,
-					"model": (m.model or "").strip(),
-					"tier": m.tier or "",
-					"order": int(m.order or 0),
-				}
-			)
-
-	# Collapse duplicates by (provider, model), keeping the lowest-order row — this
-	# site's two identical subscription rows (both openai/gpt-5.5) become one entry.
-	deduped: dict[tuple[str, str], dict] = {}
-	for r in pool:
-		key = (r["provider"], r["model"])
-		if key not in deduped or r["order"] < deduped[key]["order"]:
-			deduped[key] = r
-	pool = sorted(deduped.values(), key=lambda r: (r["order"], r["model"]))
+	pool = _pool_models(settings)
 
 	# The provider control is worth showing only when the customer actually has a
 	# choice: >= 2 DISTINCT NON-EMPTY derived providers. A single-provider

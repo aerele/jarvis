@@ -32,22 +32,22 @@ MAX_SKILL_PICKS = 500
 # models, skills and connector actions an owner may give
 # --------------------------------------------------------------------------- #
 def models_offered() -> list[dict]:
-	"""``[{ref, label, is_default}]`` for the models the workspace's own pool serves, the
-	primary first. ``[]`` when the pool cannot be read: nothing is then offered, so a
-	model change is refused (fail closed)."""
+	"""``[{ref, label, is_default}]`` for the models the chat picker offers (one list for both,
+	``chat.api.chat_picker_models``), in its order, the primary first. ``[]`` when that list
+	cannot be read: nothing is then offered, so a model change is refused (fail closed)."""
 	from jarvis.agents import contract
-	from jarvis.triggers import llm_task_client
+	from jarvis.chat import api as chat_api
 
 	try:
-		pool = llm_task_client.pool_model_refs()
+		picks = chat_api.chat_picker_models()
 	except Exception:
-		frappe.logger("jarvis.agents").warning("model pool could not be read", exc_info=True)
+		frappe.logger("jarvis.agents").warning("model list could not be read", exc_info=True)
 		return []
 	out: list[dict] = []
-	for item in pool:
+	for item in picks:
 		ref = f"{item['provider']}/{item['model']}"
 		if contract.model_ref_ok(ref) and all(ref != m["ref"] for m in out):
-			out.append({"ref": ref, "label": f"{item['model']} ({item['provider']})", "is_default": not out})
+			out.append({"ref": ref, "label": item.get("label") or item["model"], "is_default": not out})
 	return out
 
 
