@@ -290,3 +290,63 @@ export function doneStepLabel(row, label) {
 	const first = words.split(" ")[0];
 	return PAST_VERB[first] ? `${PAST_VERB[first]}${words.slice(first.length)}` : words;
 }
+
+// ---- The row count on the right of a record-reading step: "12 rows", "1 row", "No rows". ----
+
+const COUNT_TOOLS = new Set([
+	"get_list",
+	"query",
+	"query_report",
+	"run_report",
+	"get_linked_docs",
+	"get_comments",
+]);
+const LIST_KEYS = ["rows", "result", "data", "message"];
+
+function listLength(cand, compact) {
+	if (Array.isArray(cand)) return compact ? null : cand.length;
+	if (!cand || typeof cand !== "object") return null;
+	const returned = cand.coverage && cand.coverage.returned;
+	const hasReturned = Number.isInteger(returned) && returned >= 0;
+	// A history page sends a big result compact: its row lists keep only rows that have a name,
+	// so their length is not the count. The coverage block survives whole and says it.
+	if (compact) return hasReturned ? returned : null;
+	for (const key of LIST_KEYS) if (Array.isArray(cand[key])) return cand[key].length;
+	return hasReturned ? returned : null;
+}
+
+/**
+ * How many rows a record-reading step brought back, read off its stored result; null when the
+ * step is not a list read, failed, or the result cannot say (never a guessed 0). `compact` is
+ * the history page's trimmed result, which only counts through its coverage block.
+ */
+export function stepRowCount(row, compact = !!(row && row.tool_result_compact)) {
+	if (!row || !COUNT_TOOLS.has(bare(row.tool_name))) return null;
+	const result = parse(row.tool_result);
+	if (!result || typeof result !== "object" || result.error || result.ok === false) return null;
+	for (const cand of [result, result.data, result.message]) {
+		const n = listLength(cand, compact);
+		if (n != null) return n;
+	}
+	return null;
+}
+
+/** "12 rows", "1 row", "No rows"; "" when the count is unknown. */
+export function stepRowsMeta(row, compact) {
+	const n = stepRowCount(row, compact);
+	if (n == null) return "";
+	return n === 0 ? "No rows" : n === 1 ? "1 row" : `${n} rows`;
+}
+
+// ---- The small grey code tag on the right of a step row: the tool's own short name. ----
+
+const TAG_HIDDEN = new Set(["toolsearch", "read"]);
+
+/** "get_list" for a bare Jarvis tool; "" for a runtime id (mcp__*), ToolSearch, read or anything odd. */
+export function stepTag(row) {
+	const raw = String((row && row.tool_name) || "");
+	if (!raw || /^mcp__/.test(raw)) return "";
+	const id = bareToolName(raw);
+	if (TAG_HIDDEN.has(id.toLowerCase()) || !/^[a-z][a-z0-9_]*$/.test(id)) return "";
+	return id;
+}

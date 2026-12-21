@@ -9,7 +9,7 @@ defineProps({
 	// {text, failed, expandable} from replyStepsLine
 	line: { type: Object, required: true },
 	open: { type: Boolean, default: false },
-	// [{key, kind: "note"|"tool", text?, label?, icon?, state?, meta?, openable?, open?}]
+	// [{key, kind: "note"|"tool", text?, label?, icon?, tag?, state?, meta?, openable?, open?}]
 	items: { type: Array, default: () => [] },
 });
 const emit = defineEmits(["toggle", "toggle-item"]);
@@ -114,6 +114,7 @@ const ICONS = {
 							</svg>
 						</span>
 						<span class="jv-rs-label">{{ it.label }}</span>
+						<code v-if="it.tag" class="jv-rs-tag" data-step-tag>{{ it.tag }}</code>
 						<span v-if="it.meta" class="jv-rs-meta">{{ it.meta }}</span>
 						<span v-if="it.openable" class="jv-rs-more" aria-hidden="true">
 							<svg
@@ -257,6 +258,22 @@ button.jv-rs-row {
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.jv-rs-tag {
+	flex: none;
+	box-sizing: border-box;
+	display: inline-flex;
+	align-items: center;
+	height: 20px;
+	padding: 0 6px;
+	border: 1px solid var(--border-2, var(--border));
+	border-radius: 6px;
+	background: var(--surface-2);
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	font-size: 12px;
+	line-height: 1;
+	color: var(--text-2);
 	white-space: nowrap;
 }
 .jv-rs-meta {

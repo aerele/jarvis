@@ -7,6 +7,9 @@ import {
 	prettyJson,
 	requestLines,
 	replyStepsLine,
+	stepRowCount,
+	stepRowsMeta,
+	stepTag,
 } from "./replySteps.js";
 import { stepLabel } from "./toolLabels.js";
 
@@ -99,5 +102,68 @@ describe("doneStepLabel", () => {
 	it("never shows a tool id", () => {
 		expect(doneStepLabel(row("jarvis__weird_tool"), "Working")).toBe(USED_A_TOOL);
 		expect(doneStepLabel(row("jarvis__weird_tool"), "jarvis__weird_tool")).toBe(USED_A_TOOL);
+	});
+});
+
+// Stored results of owner chat gokevf62ne (read off the tool rows) and what a history page sends
+// of a big one: the compact form keeps only named rows, so a list of 9 invoices-by-name-less rows
+// came out as an empty list, which the old Rows field printed as "Rows 0".
+describe("stepRowsMeta", () => {
+	const coverage = (n) => ({ complete: true, has_more: false, limit: 50, returned: n });
+	const read = (tool_name, result, extra = {}) => ({
+		tool_name,
+		tool_result: JSON.stringify(result),
+		...extra,
+	});
+	it("counts the stored results of gokevf62ne", () => {
+		expect(
+			stepRowsMeta(read("get_list", { data: { coverage: coverage(0), rows: [] }, ok: true }))
+		).toBe("No rows");
+		expect(
+			stepRowsMeta(read("query", { data: { rows: [], sql: "SELECT 1" }, ok: true }))
+		).toBe("No rows");
+		expect(stepRowsMeta(read("query", { error: { code: "InvalidArgumentError" } }))).toBe("");
+	});
+	it("counts a full list from its rows", () => {
+		const rows = [{ name: "A" }, { name: "B" }, { name: "C" }];
+		expect(
+			stepRowsMeta(read("get_list", { data: { coverage: coverage(3), rows }, ok: true }))
+		).toBe("3 rows");
+		expect(stepRowsMeta(read("jarvis__get_list", { data: { rows: rows.slice(0, 1) } }))).toBe(
+			"1 row"
+		);
+		expect(stepRowCount(read("query_report", { data: { result: rows } }))).toBe(3);
+		expect(stepRowCount(read("get_comments", { message: rows }))).toBe(3);
+		expect(stepRowCount(read("query_report", { data: rows }))).toBe(3);
+	});
+	it("a compact history result counts through coverage, never the trimmed row list", () => {
+		const compact = { ok: true, data: { coverage: coverage(9), rows: [] } };
+		expect(stepRowsMeta(read("get_list", compact, { tool_result_compact: 1 }))).toBe("9 rows");
+		expect(stepRowsMeta(read("get_list", compact))).toBe("No rows");
+		const noCoverage = { ok: true, data: { rows: [] } };
+		expect(stepRowsMeta(read("query", noCoverage, { tool_result_compact: 1 }))).toBe("");
+		expect(stepRowsMeta(read("query", noCoverage, { tool_result_compact: 1 }), false)).toBe(
+			"No rows"
+		);
+	});
+	it("says nothing for a read that is not a list or has no result", () => {
+		expect(stepRowsMeta(read("get_doc", { data: { name: "X" } }))).toBe("");
+		expect(stepRowsMeta({ tool_name: "get_list", tool_result: null })).toBe("");
+		expect(stepRowsMeta({ tool_name: "get_list", tool_result: "not json" })).toBe("");
+		expect(stepRowsMeta(read("get_list", { ok: false, data: { rows: [] } }))).toBe("");
+	});
+});
+
+describe("stepTag", () => {
+	it("shows the bare Jarvis tool name", () => {
+		expect(stepTag({ tool_name: "get_list" })).toBe("get_list");
+		expect(stepTag({ tool_name: "jarvis__recall" })).toBe("recall");
+	});
+	it("never shows a runtime id, ToolSearch or read", () => {
+		expect(stepTag({ tool_name: "mcp__runtime__read" })).toBe("");
+		expect(stepTag({ tool_name: "mcp__jarvis__get_list" })).toBe("");
+		expect(stepTag({ tool_name: "ToolSearch" })).toBe("");
+		expect(stepTag({ tool_name: "read" })).toBe("");
+		expect(stepTag({})).toBe("");
 	});
 });
