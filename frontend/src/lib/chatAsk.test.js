@@ -297,6 +297,7 @@ test("ASK_FIELD_TYPES is the value-typed set (no option buttons)", () => {
 		"datetime",
 		"field",
 		"link",
+		"number",
 		"select",
 		"text",
 	]);
@@ -309,7 +310,6 @@ test("AskCard is the renderer and it reads its rules from chatAsk", () => {
 	assert.match(askCardSrc, /isAskReady/);
 	assert.match(askCardSrc, /askAnswerText/);
 	assert.match(askCardSrc, /class="jv-ask-submit"/);
-	assert.match(askCardSrc, /Submit answers/);
 	// It must not re-implement the parser it is handed a spec from.
 	assert.doesNotMatch(askCardSrc, /jarvis-ask\[ \\t\]/);
 });
@@ -358,18 +358,13 @@ test("submit() locks BEFORE emitting, so a second click cannot dispatch a second
 	assert.match(submit, /if \(!ready\.value \|\| answered\.value \|\| props\.busy\) return;/);
 });
 
-test("an answered ask stays inert: every control disables on `answered`, not just Submit", () => {
-	// The submit button locks on its own answered flag...
-	assert.match(askCardSrc, /:disabled="!ready \|\| answered \|\| busy"/);
-	// ...and every input a user could still poke after answering is disabled too,
-	// so a re-render from server state can never present a re-editable, re-clickable
-	// card for an ask that was already dispatched.
-	const disabledOnAnswered = (askCardSrc.match(/:disabled="answered"/g) || []).length;
-	assert.equal(
-		disabledOnAnswered,
-		8,
-		"yesno + single/multi option buttons, the date/datetime picker (one DateControl, #833), text, select, number, link and Other inputs must all gate on `answered`"
-	);
+test("an answered ask folds: its controls are not rendered at all, and Send gates on readiness and busy", () => {
+	// The card is a v-else of the folded "Answered" line, so nothing a user could still poke
+	// (option rows, chips, fields, Send) exists once the answer is dispatched.
+	assert.match(askCardSrc, /<div v-if="answered" class="jv-ask-done">/);
+	assert.match(askCardSrc, /<div\s+v-else\s+class="jv-ask"/);
+	assert.match(askCardSrc, /:disabled="!ready \|\| busy"/);
+	assert.doesNotMatch(askCardSrc, /:disabled="answered"/);
 });
 
 test("the Submit button also refuses while the host would silently swallow the answer", () => {
@@ -539,17 +534,21 @@ test("a skipped optional question is reported as skipped, a missing required one
 
 // ---- template questions (a site template's own shape: text, type, choices) ----
 
-test("a template question reads its text from `text` and a number becomes a typed answer", () => {
+test("a template question reads its text from `text` and a number keeps its number type", () => {
 	const spec = parseAsk(
 		fence('[{"key":"n","text":"How many days?","type":"number","min":1,"max":30,"default":7}]')
 	);
 	assert.deepEqual(spec, {
-		questions: [{ q: "How many days?", type: "text", options: [], doctype: "" }],
+		questions: [{ q: "How many days?", type: "number", options: [], doctype: "" }],
 	});
 	for (const t of ["int", "float", "currency"]) {
 		const one = parseAsk(fence(`[{"text":"Amount?","type":"${t}"}]`));
-		assert.equal(one.questions[0].type, "text", t);
+		assert.equal(one.questions[0].type, "number", t);
 	}
+	// A unit is display only and appears only when given.
+	const unit = parseAsk(fence('[{"q":"Reorder level","type":"number","unit":" Nos "}]'));
+	assert.equal(unit.questions[0].unit, "Nos");
+	assert.ok(!("unit" in spec.questions[0]));
 });
 
 test("`text` is read after the other question keys", () => {
@@ -599,7 +598,9 @@ test("a {type:'form', fields:[...]} ask becomes one question per field (owner ch
 		type: "form",
 		fields: [
 			{ name: "items", label: "Item codes or names", type: "text" },
-			{ name: "reorder_level", label: "Reorder level (qty)", type: "number" },
+			{ name: "reorder_level", label: "Reorder level (qty)", type: "number", unit: "Nos" },
+			{ name: "stock_wh", label: "Stock location", type: "link", doctype: "Warehouse" },
+			{ name: "due", label: "Due", type: "date" },
 			{
 				name: "request_type",
 				label: "Request type",
@@ -614,9 +615,22 @@ test("a {type:'form', fields:[...]} ask becomes one question per field (owner ch
 		questions.map((q) => [q.q, q.type, q.options]),
 		[
 			["Item codes or names", "text", []],
-			["Reorder level (qty)", "text", []],
+			["Reorder level (qty)", "number", []],
+			["Stock location", "link", []],
+			["Due", "date", []],
 			["Request type", "select", ["Purchase", "Transfer"]],
 			["Warehouse", "text", []],
 		]
 	);
+	// The form's own question is the card's header; its number keeps the unit and its link the
+	// doctype (a Link drawn as a text box would have no record search).
+	const { title } = parseAsk(fence(body));
+	assert.equal(title, "Which items need reorder levels?");
+	assert.equal(questions[1].unit, "Nos");
+	assert.equal(questions[2].doctype, "Warehouse");
+	// A link field that names no doctype has nothing to search: a typed answer.
+	const loose = parseAsk(
+		fence('{"type":"form","fields":[{"name":"x","label":"Loose","type":"link"}]}')
+	);
+	assert.equal(loose.questions[0].type, "text");
 });

@@ -11,7 +11,7 @@ vi.mock("frappe-ui", () => ({
 vi.mock("@/api", () => ({ getDoctypeFields: vi.fn(), searchLink: vi.fn() }));
 
 import { getDoctypeFields, searchLink } from "@/api";
-import { askAnswerText, parseAsk } from "@/lib/chatAsk";
+import { ASK_SKIP_TEXT, askAnswerText, parseAsk } from "@/lib/chatAsk";
 import AskCard from "./AskCard.vue";
 
 const question = {
@@ -83,7 +83,7 @@ describe("AskCard number field", () => {
 		});
 		const w = card({ ...question, q: "", fieldname: "rate" });
 		await flushPromises();
-		const field = w.get("input[placeholder='Type a number']");
+		const field = w.get("input[placeholder='0']");
 		expect(field.classes()).toContain("jv-ask-field");
 		expect(field.attributes("inputmode")).toBe("decimal");
 		expect(field.attributes("type")).toBe("text");
@@ -123,7 +123,8 @@ describe("AskCard field-backed Link search", () => {
 		await w.get(".jv-ask-linkmenu button").trigger("mousedown");
 		expect(submit(w).element.disabled).toBe(false);
 		await submit(w).trigger("click");
-		await submit(w).trigger("click");
+		// Sent: the card folded, so there is no Send left to click a second time.
+		expect(w.find(".jv-ask-submit").exists()).toBe(false);
 		expect(w.emitted("submit")).toEqual([["Here are my answers:\n1. Item → SELL-ITEM"]]);
 		w.unmount();
 	});
@@ -314,7 +315,7 @@ describe("AskCard Link suggestions: keyboard and focus", () => {
 			expect(submit(w).element.disabled).toBe(false);
 			expect(w.emitted("submit")).toBeUndefined();
 			await submit(w).trigger("click");
-			await submit(w).trigger("click");
+			expect(w.find(".jv-ask-submit").exists()).toBe(false);
 			expect(w.emitted("submit")).toEqual([["Here are my answers:\n1. Item → ITEM-A"]]);
 		});
 		it("does not submit an enclosing form", async () => {
@@ -513,9 +514,11 @@ describe("AskCard Link suggestions: keyboard and focus", () => {
 			late.resolve([{ value: "LATE-0" }]);
 			await flushPromises();
 			expect(menu(w, 0).exists()).toBe(false);
-			expect(buttons(w, 1).map((b) => b.text())).toEqual([
-				"ITEM-A · First",
-				"ITEM-B · Second",
+			expect(
+				buttons(w, 1).map((b) => [b.get("b").text(), b.get(".jv-ask-linkdesc").text()])
+			).toEqual([
+				["ITEM-A", "First"],
+				["ITEM-B", "Second"],
 			]);
 			const before = searches();
 			input(w, 0).element.focus();
@@ -593,7 +596,6 @@ describe("optional questions (Aerele-RnD/jarvis-admin-v2#789)", () => {
 	it("enables Submit once the required questions are answered, with the optional ones blank", async () => {
 		const w = form();
 		expect(submit(w).element.disabled).toBe(true);
-		expect(w.text()).toContain("Answer each required question to continue");
 		await fields(w)[0].setValue("user1@gmail.com");
 		expect(submit(w).element.disabled).toBe(true);
 		await fields(w)[1].setValue("Jarvis User");
@@ -609,11 +611,89 @@ describe("optional questions (Aerele-RnD/jarvis-admin-v2#789)", () => {
 	it("labels a flag-marked optional question once, without touching a label that already says so", () => {
 		const w = form();
 		const labels = w.findAll(".jv-ask-qt").map((n) => n.text().replace(/\s+/g, " "));
+		// A form marks the REQUIRED fields with a red *; an optional one carries no mark.
 		expect(labels).toEqual([
-			"1Email address",
-			"2First name",
-			"3Last name (optional)",
-			"4Nickname (optional)",
+			"Email address *",
+			"First name *",
+			"Last name (optional)",
+			"Nickname",
 		]);
+	});
+});
+
+describe("ask card revamp: one tap, skip, fold", () => {
+	const one = (busy = false) =>
+		mount(AskCard, {
+			props: {
+				busy,
+				spec: parseAsk(
+					"```jarvis-ask\n" +
+						JSON.stringify([
+							{
+								q: "Which supplier?",
+								type: "single",
+								options: ["Hindustan", "Venkat"],
+							},
+						]) +
+						"\n```"
+				),
+			},
+		});
+
+	it("sends a single choice question with one tap and folds to one Answered line", async () => {
+		const w = one();
+		expect(w.get(".jv-ask-title").text()).toBe("Which supplier?");
+		await w.findAll(".jv-ask-row")[1].trigger("click");
+		expect(w.emitted("submit")).toEqual([
+			["Here are my answers:\n1. Which supplier? → Venkat"],
+		]);
+		expect(w.find(".jv-ask-row").exists()).toBe(false);
+		expect(w.get(".jv-ask-fold").text()).toContain("Answered");
+		expect(w.get(".jv-ask-fold").text()).toContain("Venkat");
+		await w.get(".jv-ask-fold").trigger("click");
+		expect(w.get(".jv-ask-suma").text()).toBe("Venkat");
+	});
+
+	it("keeps the pick and does not lock when the host is busy, then Send sends it", async () => {
+		const w = one(true);
+		await w.findAll(".jv-ask-row")[0].trigger("click");
+		expect(w.emitted("submit")).toBeUndefined();
+		expect(submit(w).element.disabled).toBe(true);
+		await w.setProps({ busy: false });
+		expect(submit(w).element.disabled).toBe(false);
+		await submit(w).trigger("click");
+		expect(w.emitted("submit")).toEqual([
+			["Here are my answers:\n1. Which supplier? → Hindustan"],
+		]);
+	});
+
+	it("Skip sends the short skip line the agent reads as carry on, and Type instead only asks the host", async () => {
+		const w = card({ q: "Rate", type: "number" });
+		await w.get(".jv-ask-typei").trigger("click");
+		expect(w.emitted("typeInstead")).toHaveLength(1);
+		expect(w.emitted("submit")).toBeUndefined();
+		await w.get(".jv-ask-skip").trigger("click");
+		expect(w.emitted("submit")).toEqual([[ASK_SKIP_TEXT]]);
+		expect(ASK_SKIP_TEXT).toBe("Skipped the questions.");
+		expect(w.get(".jv-ask-fold").text()).toContain("Skipped");
+	});
+
+	it("shows a number's unit in the box and the folded line, but sends the bare number", async () => {
+		const spec = parseAsk(
+			"```jarvis-ask\n" +
+				JSON.stringify({
+					question: "Which items need reorder levels?",
+					type: "form",
+					fields: [{ name: "rl", label: "Reorder level", type: "number", unit: "Nos" }],
+				}) +
+				"\n```"
+		);
+		const w = mount(AskCard, { props: { spec } });
+		expect(w.get(".jv-ask-title").text()).toBe("Which items need reorder levels?");
+		expect(w.get(".jv-ask-unit").text()).toBe("Nos");
+		await w.get("input.jv-ask-field").setValue("40");
+		await submit(w).trigger("click");
+		expect(w.emitted("submit")).toEqual([["Here are my answers:\n1. Reorder level → 40"]]);
+		expect(w.get(".jv-ask-fold").text()).toContain("40 Nos");
 	});
 });

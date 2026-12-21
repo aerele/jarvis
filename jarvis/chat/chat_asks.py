@@ -49,7 +49,10 @@ GRANT = "Jarvis Approval Reviewer"
 # the LAST fence in the final content (see ``parse_ask``).
 _ASK_RE = re.compile(r"```jarvis-ask[ \t]*\n([\s\S]*?)```")
 
-_FIELD_TYPES = ("date", "datetime", "field", "link", "select", "text")
+_FIELD_TYPES = ("date", "datetime", "field", "link", "number", "select", "text")
+
+# A question or form field of these types is a number (chatAsk.js NUMBER_TYPES).
+_NUMBER_TYPES = ("number", "int", "float", "currency")
 
 # Types a model may put in ``kind`` instead of ``type`` (chatAsk.js ASK_KINDS).
 _ASK_KINDS = ("single", "multi", "yesno", "boolean", *_FIELD_TYPES)
@@ -96,20 +99,38 @@ def _nested_field(value):
 	return value if value.get("doctype") or value.get("fieldname") else None
 
 
+def _ask_unit(q: dict) -> str:
+	"""Port of chatAsk.js ``askUnit``: the unit shown beside a number ("Nos"), from the first
+	of ``unit``/``suffix``/``uom`` that is a non-empty scalar, at most 20 chars. Display only."""
+	for key in ("unit", "suffix", "uom"):
+		v = q.get(key)
+		text = "" if v is None or isinstance(v, (dict, list)) else _scalar_text(v)
+		if text:
+			return text[:20]
+	return ""
+
+
 def _form_field_question(f):
 	"""Port of chatAsk.js ``formFieldQuestion``: a form field ``{name, label, type, options}``
-	as a question. A ``choice``/``select`` with options is a dropdown; anything else (a
-	number included) is a typed answer."""
+	as a question. A ``choice``/``select`` with options is a dropdown; a number keeps its type
+	(and unit), a link its doctype, a date its picker; anything else is a typed answer."""
 	if not isinstance(f, dict):
 		return None
 	text = _ask_text(f) or humanize_fieldname(f.get("name"))
 	options = f.get("options") if isinstance(f.get("options"), list) else f.get("choices")
-	picks = f.get("type") in ("choice", "select") and isinstance(options, list) and bool(options)
-	return {
-		"q": text,
-		"type": "select" if picks else "text",
-		"options": options if picks else [],
-	}
+	ftype = f.get("type")
+	if ftype in ("choice", "select") and isinstance(options, list) and options:
+		return {"q": text, "type": "select", "options": options}
+	if ftype in _NUMBER_TYPES:
+		unit = _ask_unit(f)
+		return {"q": text, "type": "number", "options": [], **({"unit": unit} if unit else {})}
+	if ftype == "link":
+		doctype = str(f.get("doctype") or f.get("link") or "").strip()
+		if doctype:
+			return {"q": text, "type": "link", "options": [], "doctype": doctype}
+	if ftype in ("date", "datetime"):
+		return {"q": text, "type": ftype, "options": []}
+	return {"q": text, "type": "text", "options": []}
 
 
 def _ask_items(parsed):
@@ -179,7 +200,7 @@ def parse_ask(content: str | None) -> list[dict]:
 	``q``/``question``/``label``/``title``/``prompt``/``text``, the type is ``type`` else
 	a known ``kind``, and a nested ``field: {doctype, fieldname}`` makes a
 	``field`` question; at most 6 questions; ``type`` normalized
-	("boolean" -> "yesno", number/int/float/currency -> "text", choice -> "single"
+	("boolean" -> "yesno", number/int/float/currency -> "number" (with an optional ``unit``), choice -> "single"
 	with options else "text", unknown -> "single"); options come from ``options``, else ``choices``
 	(a template question); at most 8 options as text (an object option shows its label, else its value)
 	(200 for ``select``, which with none degrades to ``text``); a ``field``
@@ -210,8 +231,8 @@ def parse_ask(content: str | None) -> list[dict]:
 			qtype = "yesno"
 		# A template question is written {text, type: number|choice, choices} (chatAsk.js agrees).
 		option_list = q.get("options") if isinstance(q.get("options"), list) else q.get("choices")
-		if qtype in ("number", "int", "float", "currency"):
-			qtype = "text"
+		if qtype in _NUMBER_TYPES:
+			qtype = "number"
 		if qtype == "choice":
 			qtype = "single" if isinstance(option_list, list) and option_list else "text"
 		if qtype not in ("single", "multi", "yesno", *_FIELD_TYPES):
@@ -253,7 +274,17 @@ def parse_ask(content: str | None) -> list[dict]:
 		if qtype not in ("yesno", *_FIELD_TYPES) and not options:
 			continue
 		doctype = str(q.get("doctype") or q.get("link") or "").strip() if qtype == "link" else ""
-		out.append({"q": text, "type": qtype, "options": options, "doctype": doctype, "fieldname": ""})
+		unit = _ask_unit(q) if qtype == "number" else ""
+		out.append(
+			{
+				"q": text,
+				"type": qtype,
+				"options": options,
+				"doctype": doctype,
+				"fieldname": "",
+				**({"unit": unit} if unit else {}),
+			}
+		)
 	return out
 
 
