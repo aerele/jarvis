@@ -506,6 +506,7 @@ jobs:
         env:
           CI: "1"
         run: |
+<<<<<<< HEAD
           # Keep the ordinary suite unchanged. Run the accounting integration
           # on a separate site, with a pinned v15 classifier and native schema.
           bench get-app --branch version-15 --skip-assets https://github.com/resilient-tech/india-compliance.git
@@ -529,6 +530,27 @@ jobs:
           for module in test_landed_cost_defaults test_landed_cost_preview test_landed_cost_v15 test_lcv_source_tax test_lcv_compatibility test_lcv_run_method; do
             bench --site jarvis-lcv-ci.test run-tests --module "jarvis.tests.${module}"
           done
+=======
+          # Frappe v16 enables data_suffix, so a shard can write one or more
+          # .coverage.* files. Older runners save .coverage directly.
+          cd sites
+          for part in .coverage.*; do
+            if [ -f "$part" ]; then
+              ../env/bin/python -m coverage combine --append
+              break
+            fi
+          done
+          # upload-artifact excludes hidden files by default.
+          mv .coverage "coverage-data-${{ matrix.shard }}"
+
+      - name: Upload this shard's coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: /opt/frappe-bench/sites/coverage-data-${{ matrix.shard }}
+          retention-days: 1
+          if-no-files-found: error
+>>>>>>> 3c9cb93 (fix(ci): collect Frappe coverage shards)
 
   # One stable required check for the whole matrix, whatever the shard count. The rulesets
   # require this name, so changing the matrix never needs a ruleset edit. `always()` (not
