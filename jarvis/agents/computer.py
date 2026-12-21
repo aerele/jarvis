@@ -1597,6 +1597,10 @@ LOGIN_STILL_ASKS = (
 	"The page still asks for a password, so the sign-in probably did not work. Do not try "
 	"again now: tell the person in one plain sentence."
 )
+LOGIN_UNCONFIRMED = (
+	"Signed in, but the page was still loading. Call computer_look to check the page before "
+	"you tell the person."
+)
 LOGIN_PAUSED = (
 	"The last sign-in on this site did not work a moment ago. Do not try again now: tell the "
 	"person in one plain sentence."
@@ -1946,8 +1950,10 @@ def _type_login(
 		)
 		if not isinstance(answer, dict) or answer.get("ok") is False:
 			code = "not_ok"
-		elif answer.get("still_on_login"):
+		elif answer.get("still_on_login") is True and not _left_login_page(row):
 			# After the submit the page still shows a password field: most likely refused.
+			# Only a literal True counts; None, missing or "unknown" (the box timed out
+			# waiting for the page) is unconfirmed, not a failure.
 			code = "still_on_login"
 	except ComputerError as exc:
 		code = exc.code if exc.code in LOGIN_POOL_CODES else (str(exc.status or "unreachable"))
@@ -1976,6 +1982,9 @@ def _type_login(
 	_touch(row.name, **({"control": "agent"} if row.control == "person" else {}))
 	out = {"ok": True, "signed_in_as": saved.username, "host": host}
 	notes = []
+	if answer.get("still_on_login") is not True and answer.get("submitted") is not False:
+		if answer.get("still_on_login") is not False:
+			notes.append(LOGIN_UNCONFIRMED)
 	if answer.get("submitted") is False:
 		# Typed, but the page has no form element to send: a normal click finishes it.
 		out["submitted"] = False
@@ -1985,6 +1994,20 @@ def _type_login(
 	if notes:
 		out["note"] = " ".join(notes)
 	return out
+
+
+_PASSWORD_FIELD = re.compile(r"\(password\)", re.IGNORECASE)
+
+
+def _left_login_page(row) -> bool:
+	"""One look at the page after the box said it still asks for a password: True when the
+	outline has text and no password field now (a slow page that finished loading). Any
+	doubt (no answer, no text) is False, so the refusal stands."""
+	try:
+		text = str(_snapshot(row).get("text") or "")
+	except ComputerError:
+		return False
+	return bool(text.strip()) and not _PASSWORD_FIELD.search(text)
 
 
 def _recent_login(ctx) -> str | None:
