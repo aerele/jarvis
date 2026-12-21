@@ -5,10 +5,10 @@
 		@update:modelValue="(v) => emit('update:modelValue', v)"
 	>
 		<template #body>
-			<!-- One fixed size on every tab, the New agent dialog's: 896 px wide (4xl) by 552 px
-			     (896 / 1.618 = 554, on the 8 px grid). Only the panel scrolls; the head, the tabs
-			     and the Save bar stay where they are. -->
-			<div class="flex h-[min(552px,calc(100vh-64px))] flex-col" data-shell>
+			<!-- One fixed size on every tab, the New agent dialog's: 896 px wide (4xl) by 704 px
+			     (896 / 1.618 = 554 -> 552, one 1.272 step up = 702, on the 8 px grid). Only the
+			     panel scrolls; the head, the tabs and the Save bar stay where they are. -->
+			<div class="flex h-[min(704px,calc(100vh-64px))] flex-col" data-shell>
 				<div class="flex shrink-0 flex-col gap-4 px-6 pb-3 pt-5" data-head>
 					<div class="flex items-center gap-3" data-settings-header>
 						<AgentAvatar :avatar="agent.avatar || {}" size="md" />
