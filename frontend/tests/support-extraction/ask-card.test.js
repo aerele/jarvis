@@ -2,7 +2,9 @@
 // from ChatView so the Dashboards builder pane shows the same cards instead of
 // deleting the block into an empty bubble). chatAsk.test.js proves the parsing
 // and answer formatting headlessly; this drives the CARDS - picking, toggling,
-// the Other/pick exclusivity, and what the Submit button finally emits.
+// the own-answer/pick exclusivity, and what Send finally emits. One single-choice
+// question is a one-tap card (a tap on a row sends it, the footer takes an own
+// answer); several questions are chips with Send; an answered card folds.
 import { expect, test, vi } from "vitest";
 
 // AskCard's link-type questions search records through @/api, whose frappe-ui
@@ -41,6 +43,7 @@ vi.mock("frappe-ui", () => ({
 
 import { Select } from "frappe-ui";
 import { searchLink, getDoctypeFields } from "@/api";
+import { ref } from "vue";
 import { flushPromises } from "@vue/test-utils";
 import AskCard from "../../src/components/chat/AskCard.vue";
 import { parseAsk } from "../../src/lib/chatAsk.js";
@@ -55,6 +58,20 @@ const findCard = (w) => w.findComponent(AskCard);
 const optionNamed = (w, label) =>
 	w.findAll("button.jv-ask-opt").find((b) => b.text().includes(label));
 const submit = (w) => w.find("button.jv-ask-submit");
+// Mount with a host-controlled `busy` (mountWithPalette fixes props at mount).
+const mountBusy = (spec) => {
+	const busy = ref(true);
+	const w = mountWithPalette(AskCard, {
+		spec,
+		get busy() {
+			return busy.value;
+		},
+	});
+	w.busy = busy;
+	return w;
+};
+const fold = (w) => w.find(".jv-ask-done");
+const ONE = spec('[{"q":"Which records?","type":"single","options":["Open","Closed"]}]');
 
 test("renders one question block per question, with its options", () => {
 	const w = mountWithPalette(AskCard, { spec: CHOICES });
@@ -66,17 +83,18 @@ test("renders one question block per question, with its options", () => {
 	expect(w.text()).not.toContain("Yes");
 });
 
-test("Submit is disabled with a hint until every question is answered", async () => {
+test("Send is disabled until every question is answered; the header counts them", async () => {
 	const w = mountWithPalette(AskCard, { spec: CHOICES });
 	expect(submit(w).attributes("disabled")).toBeDefined();
-	expect(w.text()).toContain("Answer each question to continue");
+	expect(w.find(".jv-ask-meta").text()).toBe("0 of 2 answered");
 
 	await optionNamed(w, "Open").trigger("click");
 	expect(submit(w).attributes("disabled")).toBeDefined();
+	expect(w.find(".jv-ask-meta").text()).toBe("1 of 2 answered");
 
 	await optionNamed(w, "Approve").trigger("click");
 	expect(submit(w).attributes("disabled")).toBeUndefined();
-	expect(w.text()).not.toContain("Answer each question to continue");
+	expect(w.find(".jv-ask-meta").text()).toBe("2 of 2 answered");
 });
 
 test("Submit emits the formatted answers once", async () => {
@@ -91,59 +109,82 @@ test("Submit emits the formatted answers once", async () => {
 	);
 });
 
-test("the picks survive Submit, so a host that refuses the text loses nothing", async () => {
+test("the picks survive Send: the folded line still shows them", async () => {
 	// DashboardChatPane.sendText and ChatView.send both return early while a send
-	// is in flight (or a dictation is still transcribing). Clearing sel/other
-	// inside submit() emptied the card anyway - the answers were gone and the
-	// button was disabled again. The card unmounts on the next assistant message
-	// (it is keyed by message name), so there is nothing to reset here.
+	// is in flight. The card must not clear sel/other on Send - the folded line
+	// and its opened list read the picks back. (A refused dispatch is covered by
+	// the busy tests below.)
 	const w = mountWithPalette(AskCard, { spec: CHOICES });
 	await optionNamed(w, "Open").trigger("click");
 	await optionNamed(w, "Approve").trigger("click");
 	await submit(w).trigger("click");
-	expect(optionNamed(w, "Open").classes()).toContain("on");
 	expect(findCard(w).emitted("submit")).toHaveLength(1);
+	expect(fold(w).text()).toContain("Answered · Open · Approve");
+	await w.find("button.jv-ask-fold").trigger("click");
+	expect(w.find(".jv-ask-sumlist").text()).toContain("Which records?");
+	expect(w.find(".jv-ask-sumlist").text()).toContain("Approve");
 });
 
-test("single-submit: once answered, Submit locks and a second click cannot dispatch again", async () => {
+test("single-send: once answered, Send is gone and a second dispatch is impossible", async () => {
 	// Repeat-click / repeat-Enter is the owner-reported bug: the SAME picks
 	// firing a second "submit" is a duplicate answer, not a legitimate resend.
 	const w = mountWithPalette(AskCard, { spec: CHOICES });
 	await optionNamed(w, "Open").trigger("click");
 	await optionNamed(w, "Approve").trigger("click");
 	await submit(w).trigger("click");
-	// locked immediately (optimistic) - the button reflects the answered state
-	expect(submit(w).attributes("disabled")).toBeDefined();
-	expect(submit(w).text()).toBe("Answered");
-	await submit(w).trigger("click");
-	const emitted = findCard(w).emitted("submit");
-	expect(emitted).toHaveLength(1);
+	// the card folded at once (optimistic): the controls are not rendered at all
+	expect(submit(w).exists()).toBe(false);
+	expect(fold(w).exists()).toBe(true);
+	expect(findCard(w).emitted("submit")).toHaveLength(1);
+
+	// a one-tap card: the tapped row is gone too, so a second tap cannot resend
+	const one = mountWithPalette(AskCard, { spec: ONE });
+	await optionNamed(one, "Open").trigger("click");
+	expect(optionNamed(one, "Open")).toBeUndefined();
+	expect(findCard(one).emitted("submit")).toHaveLength(1);
 });
 
-test("an answered ask stays inert: every control locks, not just Submit", async () => {
+test("an answered ask stays inert: no controls, the opened list is read-only", async () => {
 	const w = mountWithPalette(AskCard, { spec: CHOICES });
 	await optionNamed(w, "Open").trigger("click");
 	await optionNamed(w, "Approve").trigger("click");
 	await submit(w).trigger("click");
-	// clicking a DIFFERENT option after answering must not change the picks -
-	// the card is inert, not just the Submit button
-	await optionNamed(w, "Closed").trigger("click");
-	expect(optionNamed(w, "Open").classes()).toContain("on");
-	expect(optionNamed(w, "Closed").classes()).not.toContain("on");
+	// no option can be clicked to change the picks - the buttons do not exist
+	expect(optionNamed(w, "Closed")).toBeUndefined();
+	await w.find("button.jv-ask-fold").trigger("click");
+	expect(w.find(".jv-ask-sumlist").exists()).toBe(true);
+	expect(w.findAll("button.jv-ask-opt")).toHaveLength(0);
+	expect(submit(w).exists()).toBe(false);
+	expect(w.find("button.jv-ask-skip").exists()).toBe(false);
+	expect(findCard(w).emitted("submit")).toHaveLength(1);
 });
 
 test("busy=true refuses the dispatch (host would swallow it) without locking the card", async () => {
 	// The busy window (a send in flight, a turn's tail still running) must not
 	// let the card lock on an answer that was never actually accepted - that
 	// would strand the user behind an inert "Answered" card with nothing sent.
-	const w = mountWithPalette(AskCard, { spec: CHOICES, busy: true });
+	const w = mountBusy(CHOICES);
 	await optionNamed(w, "Open").trigger("click");
 	await optionNamed(w, "Approve").trigger("click");
 	expect(submit(w).attributes("disabled")).toBeDefined();
 	await submit(w).trigger("click");
 	expect(findCard(w).emitted("submit")).toBeUndefined();
-	// not locked - the button still reads as an unanswered, resubmittable card
-	expect(submit(w).text()).toBe("Submit answers");
+	// not locked: still the open card, picks kept, Send still reads as Send
+	expect(fold(w).exists()).toBe(false);
+	expect(optionNamed(w, "Open").classes()).toContain("on");
+	expect(submit(w).text()).toBe("Send");
+	// once the host is free, the kept picks go out
+	w.busy.value = false;
+	await w.vm.$nextTick();
+	await submit(w).trigger("click");
+	expect(findCard(w).emitted("submit")).toHaveLength(1);
+
+	// a one-tap card: the tap keeps its pick instead of sending into a busy host
+	const one = mountWithPalette(AskCard, { spec: ONE, busy: true });
+	await optionNamed(one, "Open").trigger("click");
+	expect(findCard(one).emitted("submit")).toBeUndefined();
+	expect(optionNamed(one, "Open").classes()).toContain("on");
+	expect(fold(one).exists()).toBe(false);
 });
 
 test("busy=false lets an otherwise-ready ask actually dispatch", async () => {
@@ -185,32 +226,55 @@ test("clicking a picked option unpicks it (and disarms Submit)", async () => {
 	expect(submit(w).attributes("disabled")).toBeDefined();
 });
 
-test('typing "Other…" clears the pick on a single-answer question', async () => {
-	const w = mountWithPalette(AskCard, { spec: CHOICES });
+test("a one-tap card: an own answer in the footer replaces the pick, never both", async () => {
+	// busy keeps a tapped pick on the card, so a pick and typed text can meet.
+	const w = mountBusy(ONE);
 	await optionNamed(w, "Open").trigger("click");
-	const other = w.findAll("input.jv-ask-other")[0];
-	await other.setValue("only the escalated ones");
+	expect(optionNamed(w, "Open").classes()).toContain("on");
+	await w.find("input.jv-ask-ownin").setValue("only the escalated ones");
 	expect(optionNamed(w, "Open").classes()).not.toContain("on");
-	await optionNamed(w, "Approve").trigger("click");
+	w.busy.value = false;
+	await w.vm.$nextTick();
 	await submit(w).trigger("click");
 	// the typed answer replaces the pick - never both
-	expect(findCard(w).emitted("submit")[0][0]).toContain(
-		"1. Which records? → only the escalated ones"
+	expect(findCard(w).emitted("submit")[0][0]).toBe(
+		"Here are my answers:\n1. Which records? → only the escalated ones"
 	);
 });
 
-test("multi keeps several picks and adds the Other text alongside them", async () => {
+test("a one-tap card: a tap clears typed own-answer text, and Send sends the typed answer", async () => {
+	const typed = mountWithPalette(AskCard, { spec: ONE });
+	expect(submit(typed).attributes("disabled")).toBeDefined();
+	await typed.find("input.jv-ask-ownin").setValue("neither");
+	expect(submit(typed).attributes("disabled")).toBeUndefined();
+	await submit(typed).trigger("click");
+	expect(findCard(typed).emitted("submit")[0][0]).toContain("→ neither");
+
+	const w = mountBusy(ONE);
+	await w.find("input.jv-ask-ownin").setValue("neither");
+	await optionNamed(w, "Closed").trigger("click");
+	expect(w.find("input.jv-ask-ownin").element.value).toBe("");
+	w.busy.value = false;
+	await w.vm.$nextTick();
+	await submit(w).trigger("click");
+	expect(findCard(w).emitted("submit")[0][0]).toContain("→ Closed");
+});
+
+test("multi keeps several picks; there is no own-answer box, Type instead hands over", async () => {
+	// By design a several-pick card has no "Other" text: the footer's "Type instead"
+	// moves the user to the composer.
 	const w = mountWithPalette(AskCard, {
 		spec: spec('[{"q":"Which?","type":"multi","options":["a","b","c"]}]'),
 	});
 	await optionNamed(w, "a").trigger("click");
 	await optionNamed(w, "c").trigger("click");
-	await w.find("input.jv-ask-other").setValue("and d");
 	expect(optionNamed(w, "a").classes()).toContain("on");
+	expect(w.find("input.jv-ask-ownin").exists()).toBe(false);
+	await w.find("button.jv-ask-typei").trigger("click");
+	expect(findCard(w).emitted("typeInstead")).toHaveLength(1);
+	expect(findCard(w).emitted("submit")).toBeUndefined();
 	await submit(w).trigger("click");
-	expect(findCard(w).emitted("submit")[0][0]).toBe(
-		"Here are my answers:\n1. Which? → a, c, and d"
-	);
+	expect(findCard(w).emitted("submit")[0][0]).toBe("Here are my answers:\n1. Which? → a, c");
 });
 
 test("an all-field-type ask renders as the compact mini-form", async () => {
