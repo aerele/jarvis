@@ -27,11 +27,12 @@ The cursor of `select_unit` is a plain dict that the caller keeps in the checkpo
 complete against no), `done`, `limit` (page rows) and `scan` (index entries one unit may pass). The first unit may add
 `fallback` (why the path was forced) to it.
 
-Every query goes through `frappe.qb` (`.force_index` for the ledger indexes) except the ones that group or compare
-in `BINARY` form, which are raw SQL on purpose: the builder's Python keys are exact, the column collation is
-case-insensitive and PAD SPACE. (`Cast(column, "binary")` exists in `frappe.qb`; the raw text is kept because the
-company-path reads also run under `SET STATEMENT max_statement_time ... FOR`, which `frappe.qb` cannot say, and
-because the plans of these exact statements were measured.)
+Every query is built with `frappe.qb` (`.force_index` for the ledger indexes, `Cast(column, "binary")` for the reads
+that group or compare in `BINARY` form: the builder's Python keys are exact, the column collation is case-insensitive
+and PAD SPACE). Every user value (the company, an against no) is a bound parameter, never text: a `%`, a quote or a
+backslash in a company name must not reach the SQL text (`frappe.db.sql` runs `sql % values`). A read that has a
+statement time is run through `_statement_timed`, the one raw text of the module: `SET STATEMENT max_statement_time=<s>
+FOR` is MariaDB text that `frappe.qb` has no term for, and the bound statement (`query.walk()`) goes after it.
 """
 
 import hashlib
@@ -42,7 +43,7 @@ from decimal import Decimal
 
 import frappe
 from frappe.query_builder import Order
-from frappe.query_builder.functions import Count, IfNull
+from frappe.query_builder.functions import Count, IfNull, Max, Sum
 from frappe.utils import now_datetime
 from pypika.functions import Cast
 
@@ -65,7 +66,6 @@ from jarvis.payment_calendar.open_index.constants import (
 	SELECT_SCAN_ROWS,
 	SELECTOR_VERSION,
 )
-from jarvis.payment_calendar.open_index.ledger_reads import REPORT_LINES
 
 # Candidate reasons. The first three of `MISS_REASONS` mark a voucher that the shadow build produced and the selector
 # did not find: they are evidence, never candidates.
@@ -79,7 +79,6 @@ INVOICE_TYPES = tuple(INVOICE_DOCTYPE.values())
 INSERT_CHUNK = 1_000
 MARK_PAGE = 1_000
 
-_PLE = "`tabPayment Ledger Entry`"
 _LEDGER = "Payment Ledger Entry"
 _COMPANY_INDEX = "company"
 _AGAINST_INDEX = "against_voucher_no_against_voucher_type_index"
@@ -211,7 +210,9 @@ def company_entries(company: str) -> int | None:
 		query.select(1).where(table.company == company).limit(ENTRIES_COUNT_MAX).as_("bounded")
 	)
 	try:
-		return int(_statement_timed(counted.select(Count("*")).get_sql(), SELECT_ENTRIES_STATEMENT_S)[0][0])
+		return int(
+			_statement_timed(*counted.select(Count("*")).walk(), seconds=SELECT_ENTRIES_STATEMENT_S)[0][0]
+		)
 	except CompanyReadTimeout:
 		return None
 
@@ -286,29 +287,36 @@ def company_read(company: str) -> Unit:
 	raises `CompanyReadTimeout`. Read 4 (the targets) is not folded into read 1: read 1 keeps only the open groups
 	(`HAVING`) and read 4 needs every target (plan D4: the rig decides).
 	"""
-	keyed = (
-		f"FROM {_PLE}{ledger_reads.index_hint(_COMPANY_INDEX, company)}"
-		f"WHERE company = %(company)s AND delinked = 0 AND {REPORT_LINES} "
-		"AND against_voucher_type <> '' AND against_voucher_no <> ''"
+	table, query = _ledger(_COMPANY_INDEX, company)
+	keyed = query.where(
+		(table.company == company)
+		& (table.delinked == 0)
+		& ledger_reads.report_lines(table)
+		& (table.against_voucher_type != "")
+		& (table.against_voucher_no != "")
 	)
-	values = {"company": company}
-	# why raw (the two reads below): GROUP BY BINARY of every key column, under `max_statement_time` (a prefix that
-	# frappe.qb cannot say); a `Cast(column, "binary")` port would change the text whose plan was measured
 	groups = _timed(
-		"SELECT MAX(against_voucher_type), MAX(against_voucher_no), COUNT(*) "
-		f"{keyed} GROUP BY BINARY against_voucher_type, BINARY against_voucher_no, "
-		"BINARY account, BINARY party_type, BINARY party "
-		"HAVING SUM(amount) <> 0 OR SUM(amount_in_account_currency) <> 0",
-		values,
+		keyed.select(Max(table.against_voucher_type), Max(table.against_voucher_no), Count("*"))
+		.groupby(
+			_exact(table.against_voucher_type),
+			_exact(table.against_voucher_no),
+			_exact(table.account),
+			_exact(table.party_type),
+			_exact(table.party),
+		)
+		.having((Sum(table.amount) != 0) | (Sum(table.amount_in_account_currency) != 0))
 	)
 	targets = _timed(
-		"SELECT MAX(against_voucher_type), MAX(against_voucher_no) "
-		f"{keyed} GROUP BY BINARY against_voucher_type, BINARY against_voucher_no "
-		"HAVING MAX(BINARY voucher_type = BINARY against_voucher_type "
-		"AND BINARY voucher_no = BINARY against_voucher_no) = 0",
-		values,
+		keyed.select(Max(table.against_voucher_type), Max(table.against_voucher_no))
+		.groupby(_exact(table.against_voucher_type), _exact(table.against_voucher_no))
+		.having(
+			Max(
+				(_exact(table.voucher_type) == _exact(table.against_voucher_type))
+				& (_exact(table.voucher_no) == _exact(table.against_voucher_no))
+			)
+			== 0
+		)
 	)
-	table, query = _ledger(_COMPANY_INDEX, company)
 	nulls = _timed(
 		query.select(table.voucher_type, table.voucher_no)
 		.distinct()
@@ -316,7 +324,6 @@ def company_read(company: str) -> Unit:
 		.where(table.delinked == 0)
 		.where(ledger_reads.report_lines(table))
 		.where((IfNull(table.against_voucher_type, "") == "") | (IfNull(table.against_voucher_no, "") == ""))
-		.get_sql()
 	)
 	open_targets = {(kind, no) for kind, no, _ in groups}
 	orphans = _owner_less(company, {(kind, no) for kind, no in targets})
@@ -335,16 +342,18 @@ def company_read(company: str) -> Unit:
 	)
 
 
-def _timed(sql: str, values: dict | None = None):
-	"""`_query` under `max_statement_time` = `SELECT_COMPANY_STATEMENT_S`; a stopped statement raises `CompanyReadTimeout`."""
-	return _statement_timed(sql, SELECT_COMPANY_STATEMENT_S, values)
+def _timed(query):
+	"""`query` (a `frappe.qb` read) under `max_statement_time` = `SELECT_COMPANY_STATEMENT_S`; a stopped statement raises `CompanyReadTimeout`."""
+	return _statement_timed(*query.walk(), seconds=SELECT_COMPANY_STATEMENT_S)
 
 
-def _statement_timed(sql: str, seconds: float, values: dict | None = None):
+def _statement_timed(sql: str, values: dict, seconds: float):
 	"""`_query` under `max_statement_time` = `seconds`; a stopped statement (errno 1969) raises `CompanyReadTimeout`.
 
+	`sql` and `values` are what `query.walk()` gives: the text holds no user value, they are all in `values`.
+
 	why raw: `SET STATEMENT max_statement_time=<s> FOR <statement>` is MariaDB text that frappe.qb has no term for. The
-	seconds are a constant number; the caller's values stay bound.
+	seconds are a constant number; the statement after it is the bound one of `frappe.qb`.
 	"""
 	try:
 		return _query(f"SET STATEMENT max_statement_time={float(seconds):g} FOR {sql}", values)
@@ -392,18 +401,35 @@ def target_aggregate(company: str, no: str) -> list[tuple]:
 	Rows of the same `no` in another case or with trailing spaces are other targets and stay out. The columns are
 	selected raw (a selected BINARY value comes back as bytes) and grouped by their BINARY form.
 	"""
-	# why raw: GROUP BY and compare in BINARY form, kept in the text of the company-path reads (a `Cast(column, "binary")`
-	# port would change the measured plan); the first `=` keeps the index range
-	return _query(
-		"SELECT MAX(voucher_type), MAX(voucher_no), MAX(against_voucher_type), MAX(against_voucher_no), "
-		"MAX(account), MAX(party_type), MAX(party), "
-		"CAST(SUM(amount) AS CHAR), CAST(SUM(amount_in_account_currency) AS CHAR) "
-		f"FROM {_PLE}{ledger_reads.index_hint(_AGAINST_INDEX, company)}"
-		f"WHERE company = %(company)s AND delinked = 0 AND {REPORT_LINES} "
-		"AND against_voucher_no = %(no)s AND BINARY against_voucher_no = %(no)s "
-		"GROUP BY BINARY against_voucher_type, BINARY voucher_type, BINARY voucher_no, "
-		"BINARY account, BINARY party_type, BINARY party",
-		{"company": company, "no": no},
+	table, query = _ledger(_AGAINST_INDEX, company)
+	return (
+		query.select(
+			Max(table.voucher_type),
+			Max(table.voucher_no),
+			Max(table.against_voucher_type),
+			Max(table.against_voucher_no),
+			Max(table.account),
+			Max(table.party_type),
+			Max(table.party),
+			Cast(Sum(table.amount), "char"),
+			Cast(Sum(table.amount_in_account_currency), "char"),
+		)
+		.where(table.company == company)
+		.where(table.delinked == 0)
+		.where(ledger_reads.report_lines(table))
+		.where(
+			table.against_voucher_no == no
+		)  # the range of the index; the next line keeps the exact spelling
+		.where(_exact(table.against_voucher_no) == no)
+		.groupby(
+			_exact(table.against_voucher_type),
+			_exact(table.voucher_type),
+			_exact(table.voucher_no),
+			_exact(table.account),
+			_exact(table.party_type),
+			_exact(table.party),
+		)
+		.run()
 	)
 
 
@@ -508,10 +534,12 @@ def _without_last_no(company: str, rows: list[tuple]):
 	The database decides which strings are one no (case and trailing spaces): it lists them from the index.
 	"""
 	last = rows[-1][3]
-	found = _query(  # why raw: SELECT DISTINCT BINARY(column), as the BINARY reads above; index only, no table read
-		f"SELECT DISTINCT BINARY against_voucher_no FROM {_PLE}{ledger_reads.index_hint(_AGAINST_INDEX, company)}"
-		"WHERE against_voucher_no = %(no)s",
-		{"no": last},
+	table, query = _ledger(_AGAINST_INDEX, company)
+	found = (  # index only, no table read
+		query.select(_exact(table.against_voucher_no))
+		.distinct()
+		.where(table.against_voucher_no == last)
+		.run()
 	)
 	variants = {last} | {value.decode() if isinstance(value, bytes) else value for (value,) in found}
 	return [row for row in rows if row[3] not in variants], variants
@@ -1017,10 +1045,13 @@ def _counters(text) -> dict:
 
 
 def _query(sql: str, values: dict | None = None):
-	"""A read of rows as tuples; every caller binds its values."""
-	return frappe.db.sql(
-		sql, values or ()
-	)  # nosemgrep: frappe-sql-format-injection -- callers bind every value
+	"""A read of rows as tuples; the text comes from `query.walk()` and holds no user value."""
+	return frappe.db.sql(sql, values or ())  # nosemgrep: frappe-sql-format-injection -- the values are bound
+
+
+def _exact(column):
+	"""`column` in `BINARY` form: grouped and compared as the builder's exact Python keys are (case, trailing spaces)."""
+	return Cast(column, "binary")
 
 
 def _ledger(index: str, company: str):
