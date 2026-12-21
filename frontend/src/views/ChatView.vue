@@ -1599,6 +1599,15 @@
 							@decide="decideFileboxWait"
 							@review="reviewFileboxSheet"
 						/>
+						<!-- Approval cards answered in this session, drawn in time order: right
+						     after the row that was the last of the thread when the card was
+						     answered, so the next row, the working loader and the reply all sit
+						     below the done card (never above it). -->
+						<ApprovalDone
+							v-for="rec in settledBySlot.byRow[m.name]"
+							:key="'settled-' + rec.token"
+							v-bind="settledApprovalProps(rec)"
+						/>
 					</template>
 					<!-- a File Box file's open questions that no loaded reply produced (filed
 					     before any reply, or under a reply that is not loaded); the rest sit
@@ -1798,7 +1807,7 @@
 					/>
 					<!-- Approval cards already answered in this chat: header + one footer line (A6). -->
 					<ApprovalDone
-						v-for="rec in shownSettledApprovals"
+						v-for="rec in settledBySlot.trailing"
 						:key="'settled-' + rec.token"
 						v-bind="settledApprovalProps(rec)"
 					/>
@@ -3848,7 +3857,13 @@ import { tailCard } from "@/lib/tailCard";
 import { autoModeView, AUTO_MODE_COPY } from "@/lib/autoMode";
 import { isMacroClosingMessage, retryLabel, retryTargetIndex } from "@/lib/retryTarget";
 import { isReceiptEcho } from "@/lib/receiptEcho";
-import { doneCardFor, settledCovered } from "@/lib/doneCard";
+import {
+	doneCardFor,
+	rowCardOf,
+	settleAnchorFor,
+	settledSlots,
+	settledUncovered,
+} from "@/lib/doneCard";
 import { firstSendPicks } from "@/lib/firstSendPicks";
 import {
 	CLEAR_HISTORY_CONFIRM,
@@ -3969,6 +3984,7 @@ import {
 	rowKey,
 	isWorkingRow,
 	loaderWord,
+	withoutBlankLiveRows,
 } from "@/lib/liveRow";
 import Composer from "@/components/chat/Composer.vue";
 import ConnectorLogo from "@/components/settings/ConnectorLogo.vue";
@@ -8162,6 +8178,7 @@ async function applyDraft(submitFlag, model = draftPanel.value, capturedView = n
 	}
 	p.applying = true;
 	p.error = null;
+	holdLoader(view.conversation);
 	try {
 		const r = await api.applyAction(
 			applyActionPayload(p, {
@@ -8221,6 +8238,9 @@ async function applyDraft(submitFlag, model = draftPanel.value, capturedView = n
 		if (!draftStillCurrent()) return;
 		p.applying = false;
 		p.error = thrownActionError(e, "Could not save your changes.");
+	} finally {
+		// the receipt card has been loaded (or the save failed): the next turn's loader may show
+		releaseLoader(view.conversation);
 	}
 }
 
@@ -8651,6 +8671,8 @@ async function confirmPending(pa) {
 	pa.busy = true;
 	pa.error = null;
 	inflightTokens.add(token);
+	noteSettleAnchor(token);
+	holdLoader(view.conversation);
 	try {
 		const r = await api.confirmTool(token, view.conversation);
 		if (!pendingActionIsCurrent(view)) return;
@@ -8665,6 +8687,7 @@ async function confirmPending(pa) {
 		const card = cardById();
 		if (card) card.error = thrownCardError(e, "confirm");
 	} finally {
+		releaseLoader(view.conversation);
 		// The switch watcher already dropped this view's in-flight token. Do not
 		// delete a same-token action started by a later A view after A → B → A.
 		if (chatViewIsCurrent(view)) {
@@ -8699,6 +8722,8 @@ async function approveAndRunPending(pa) {
 	pa.error = null;
 	approveRunBusyToken.value = token;
 	inflightTokens.add(token);
+	noteSettleAnchor(token);
+	holdLoader(view.conversation);
 	try {
 		const r = await api.approveAndRun(
 			token,
@@ -8717,6 +8742,7 @@ async function approveAndRunPending(pa) {
 		const card = cardById();
 		if (card) card.error = thrownCardError(e, "approve");
 	} finally {
+		releaseLoader(view.conversation);
 		// See confirmPending: this continuation must not clear a later view's
 		// matching token when the user leaves and returns while it is in flight.
 		if (chatViewIsCurrent(view)) {
@@ -8794,6 +8820,7 @@ async function discardPending(pa) {
 	// below), not just the RPC, so a stale resync in flight during that reload
 	// still can't re-add this token (see inflightTokens above).
 	inflightTokens.add(token);
+	noteSettleAnchor(token);
 	try {
 		const r = await api.dismissTool(token, view.conversation);
 		if (!pendingActionIsCurrent(view)) return;
@@ -8872,13 +8899,33 @@ async function proposeNext(m, step) {
 // where the card was: the header and one footer line. Memory only; a reload shows the receipt.
 const settledApprovals = ref([]);
 const shownSettledApprovals = computed(() =>
-	settledApprovals.value.filter(
-		(r) => r.conversation === currentId.value && !settledCovered(r, visibleMessages.value)
+	settledUncovered(
+		settledApprovals.value.filter((r) => r.conversation === currentId.value),
+		visibleMessages.value
 	)
 );
+// Where each record is drawn: after the thread row it was answered under (record.after), so a row
+// that arrives later (the working loader, the reply) sits below it. A record whose row is gone
+// (reload, another chat state) keeps the old place, after the whole thread.
+const settledBySlot = computed(() =>
+	settledSlots(
+		shownSettledApprovals.value,
+		threadRows.value.map((m) => m.name)
+	)
+);
+// The anchor is taken at the click, not when the server answers: by then the continuation turn's
+// own row may already be in the thread, and the card would be drawn below its loader.
+const settleAnchors = new Map();
+function noteSettleAnchor(token) {
+	settleAnchors.set(token, settleAnchorFor(token, messages.value, visibleMessages.value));
+}
 function recordSettled(pa, state, extra = {}) {
 	if (!pa || isToolDraftItem(pa) || isSafetyCard(pa) || isNewAgentCard(pa)) return;
 	const card = pendingCardOf(pa);
+	const after = settleAnchors.has(pa.token)
+		? settleAnchors.get(pa.token)
+		: settleAnchorFor(pa.token, messages.value, visibleMessages.value);
+	settleAnchors.delete(pa.token);
 	settledApprovals.value = [
 		...settledApprovals.value.filter((r) => r.token !== pa.token),
 		{
@@ -8889,6 +8936,8 @@ function recordSettled(pa, state, extra = {}) {
 			summary: pendingSummaryOf(pa),
 			state,
 			at: Date.now(),
+			// the last row of the thread now: the card was drawn below it (see settledBySlot)
+			after,
 			...extra,
 		},
 	].slice(-20);
@@ -8909,6 +8958,10 @@ function settledFromConfirm(pa, r, out, approveAll) {
 	recordSettled(pa, approveAll ? "running" : "done", {
 		approveAll,
 		result: doneResultOf(pendingCardOf(pa), { name, href: (r && r.doc_url) || "" }),
+		// The words the saved tool row will draw ("Created Task TASK-1", Open link), so the hand-off
+		// from this record to that row changes nothing on screen. Only when the reply names a
+		// record to link (rowCardOf); otherwise the record keeps its own words.
+		rowCard: approveAll ? null : rowCardOf(pa.tool, r),
 	});
 }
 // "Approve all" progress, folded per approved card from the run's events; an event that lands
@@ -9026,9 +9079,9 @@ function settledApprovalProps(rec) {
 	if (rec.state === "done")
 		return {
 			...base,
-			title: ph.done,
+			title: rec.rowCard ? rec.rowCard.title : ph.done,
 			ticks: steps.ticks,
-			result: rec.result || { label: "", href: "" },
+			result: (rec.rowCard && rec.rowCard.result) || rec.result || { label: "", href: "" },
 		};
 	if (rec.state === "failed")
 		return {
@@ -10453,20 +10506,37 @@ const inFlightRowVisible = computed(() => {
 // What the thread's v-for walks: the rows plus, while a turn waits for its row, a
 // placeholder that takes the real row's key at run:start (rowKeys), so the box is
 // patched, not remounted.
-const threadRows = computed(() =>
-	inFlightRowVisible.value
-		? [
-				...visibleMessages.value,
-				{
-					name: INFLIGHT_ROW,
-					role: "assistant",
-					content: "",
-					// A queued turn shows the same loader row as a running one (the position is not shown).
-					streaming: true,
-				},
-		  ]
-		: visibleMessages.value
-);
+// A Confirm / Approve & run whose answer has not been drawn yet, per chat. The turn that follows can
+// announce itself first (run:start beats the HTTP answer), and its loader row would then sit above
+// the card's done state; so that chat's loader waits until the card has settled and drawn.
+const loaderHolds = ref({});
+function holdLoader(conversation) {
+	const n = loaderHolds.value[conversation] || 0;
+	loaderHolds.value = { ...loaderHolds.value, [conversation]: n + 1 };
+}
+function releaseLoader(conversation) {
+	const next = { ...loaderHolds.value };
+	if ((next[conversation] || 0) > 1) next[conversation]--;
+	else delete next[conversation];
+	loaderHolds.value = next;
+}
+const threadRows = computed(() => {
+	const hold = (loaderHolds.value[currentId.value] || 0) > 0;
+	const rows = hold
+		? withoutBlankLiveRows(visibleMessages.value, recovering.value?.message_id)
+		: visibleMessages.value;
+	if (hold || !inFlightRowVisible.value) return rows;
+	return [
+		...rows,
+		{
+			name: INFLIGHT_ROW,
+			role: "assistant",
+			content: "",
+			// A queued turn shows the same loader row as a running one (the position is not shown).
+			streaming: true,
+		},
+	];
+});
 watch(
 	inFlightRowVisible,
 	(on) => {

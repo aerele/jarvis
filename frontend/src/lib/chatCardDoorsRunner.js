@@ -208,6 +208,10 @@ function makeWorld({ kind, row, scenario }) {
 		// The settled-card records are display only (A6): not part of the effects compared here.
 		settledFromConfirm: () => {},
 		recordSettled: () => {},
+		// Where the done card is drawn and when the loader waits: display only, not compared here.
+		noteSettleAnchor: () => {},
+		holdLoader: () => {},
+		releaseLoader: () => {},
 	};
 	const end = () => ({
 		cards: [card, sibling].map((c) => ({
