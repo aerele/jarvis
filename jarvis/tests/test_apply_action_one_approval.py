@@ -369,25 +369,27 @@ class TestOneApprovalPerCreate(PendingActionTestMixin, FrappeTestCase):
 		self.assertEqual(self.status(token), "Superseded")
 		self.assertEqual(self.dates(), ["2026-10-29"])
 
-	def test_a_chat_changed_after_this_requests_read_view_is_a_try_again(self):
-		# Snapshot isolation on (MariaDB 11.6+ default): the lock meets a row another
-		# connection changed after this request first read. Refused, nothing claimed.
+	def test_a_draft_stamped_after_this_requests_read_view_still_saves(self):
+		# The finishing turn stamps the reply's model on the draft's row (and touches the
+		# chat) right as the card appears. With snapshot isolation on, the claim then met
+		# a row newer than this request's read view (1020) and a save made at once was
+		# refused with "This chat changed while saving". It reads the present instead.
 		from jarvis.tests.race_harness import open_read_view, other_connection, snapshot_isolation_on
 
 		draft = self.draft()
 		with snapshot_isolation_on():
 			open_read_view()
 			with other_connection() as db:
+				db.sql("UPDATE `tabJarvis Chat Message` SET modified=NOW() WHERE name=%(m)s", {"m": draft})
 				db.sql(
 					"UPDATE `tabJarvis Conversation` SET last_active_at=NOW() WHERE name=%(c)s",
 					{"c": self.conv},
 				)
 				db.commit()
-			refused = self.save(draft)
-		self.assertIn("Try again", refused["error"]["message"])
-		self.assertFalse(frappe.db.get_value(MSG, draft, "draft_saved_as"))
-		self.assertEqual(self.dates(), [])
-		self.assertTrue(self.save(draft)["ok"])
+			saved = self.save(draft)
+		self.assertTrue(saved["ok"], saved)
+		self.assertEqual(self.dates(), ["2026-10-29"])
+		self.assertEqual(frappe.db.get_value(MSG, draft, "draft_saved_as"), saved["name"])
 
 	def test_a_failed_submit_rolls_back_the_claim_and_the_retirement(self):
 		token = self.card()

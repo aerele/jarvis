@@ -47,6 +47,8 @@ from decimal import Decimal
 import frappe
 from frappe import _
 
+from jarvis.chat import txn
+
 MSG = "Jarvis Chat Message"
 PA = "Jarvis Pending Action"
 _SAVING = "saving"
@@ -334,18 +336,25 @@ def claim_create(conversation: str, doctype: str, message: str) -> tuple[dict | 
 		return {"ok": False, "error": {"code": "AlreadyApprovedError", "message": said}}, []
 
 	try:
-		lock_conversation(conversation)
-		_require_own_conversation(conversation)
-		draft = original = None
-		if message:
-			found = _proposal(conversation, message, doctype)
-			if not found:
-				return refuse(_("This draft is no longer available. Reload the chat and try again."))
-			draft, original = found
-			if not _claim(draft.name):
-				return refuse(_("This draft was already saved. Nothing new was created."))
-		since = draft.creation if draft else None
-		cards = _pa_cards(conversation, since) + _legacy_cards(conversation, since)
+		# Current reads: the request's read view is older than the click by the whole
+		# apply_action prologue, and the finishing turn (the usage effect stamps the
+		# reply's model on the draft's own row) commits in that window. Without this the
+		# claim meets a row newer than the view (1020) and a save made right after the
+		# card appears fails as "This chat changed". A held row still refuses (NOWAIT /
+		# lock timeout), and a card that moved is seen as it now is.
+		with txn.current_reads():
+			lock_conversation(conversation)
+			_require_own_conversation(conversation)
+			draft = original = None
+			if message:
+				found = _proposal(conversation, message, doctype)
+				if not found:
+					return refuse(_("This draft is no longer available. Reload the chat and try again."))
+				draft, original = found
+				if not _claim(draft.name):
+					return refuse(_("This draft was already saved. Nothing new was created."))
+			since = draft.creation if draft else None
+			cards = _pa_cards(conversation, since) + _legacy_cards(conversation, since)
 	except (frappe.QueryTimeoutError, frappe.QueryDeadlockError, pending_confirm.PendingConfirmStorageError):
 		return refuse(_("This chat changed while saving, for example a card is being confirmed. Try again."))
 	key = create_key(doctype, original)
