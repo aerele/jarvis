@@ -40,6 +40,9 @@ DAY_WORDS = {
 	"Bank Transaction": "Bank matching",
 	"Purchase Order": "Purchase orders",
 	"Sales Order": "Sales orders",
+	"Task": "Tasks",
+	"Timesheet": "Timesheets",
+	"Issue": "Support tickets",
 }
 
 # How the agent prepares a Draft of a DocType: typed nodes (M-158), each backed by a step type

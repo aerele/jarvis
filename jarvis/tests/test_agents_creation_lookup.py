@@ -69,6 +69,14 @@ class TestCreationLookup(FrappeTestCase):
 		doc.insert(ignore_permissions=True)
 		return doc.name
 
+	def test_projects_role_brings_tasks_and_timesheets(self):
+		# A developer's work is Tasks and Timesheets: without this role row the creation flow
+		# found no work part for them and blocked at "Tick at least one part of your work".
+		dev = _ensure_user("cv-lookup-dev@example.com", ["Jarvis User", "Projects User"])
+		found = lookup.candidate_doctypes(dev, [])
+		self.assertIn("Task", found)
+		self.assertIn("Timesheet", found)
+
 	def test_org_never_names_a_manager_she_cannot_read(self):
 		for branch in ("cv-branch-a", "cv-branch-b"):
 			if not frappe.db.exists("Branch", branch):

@@ -33,6 +33,9 @@ ROLE_DOCTYPES = {
 	"Purchase Manager": ("Purchase Order", "Purchase Receipt", "Purchase Invoice", "Supplier Quotation"),
 	"Stock User": ("Delivery Note", "Purchase Receipt", "Stock Entry"),
 	"Stock Manager": ("Delivery Note", "Purchase Receipt", "Stock Entry"),
+	"Projects User": ("Task", "Timesheet", "Project"),
+	"Projects Manager": ("Task", "Timesheet", "Project"),
+	"Support Team": ("Issue",),
 }
 PARTY_FIELDS = ("supplier", "customer", "party")
 MANAGER_LEVELS = 3
