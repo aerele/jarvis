@@ -309,6 +309,52 @@ class TestGuidedTest(DraftCase):
 			questions[:3], [t["question"] for t in TESTS], "the builder's tests are never dropped"
 		)
 
+	def test_a_wrong_answer_is_corrected_into_a_rule_of_this_agent(self):
+		before = frappe.db.get_value(DOCTYPE, self.draft.name, "instructions")
+		with _as(OWNER):
+			api_agents.update_agent(self.draft.name, tests=TESTS)
+			api_agents.mark_chat_answer(self.draft.name, TESTS[1]["question"], "wrong")
+			api_agents.mark_chat_answer(self.draft.name, 'Who is "top"?', "wrong")
+			out = api_agents.correct_chat_answer(
+				self.draft.name, TESTS[1]["question"], "  Never remind  a disputed customer. "
+			)
+			self.assertEqual(
+				[t["verdict"] for t in out["data"]["tests"]],
+				["", "", "", "wrong"],
+				"only the corrected question loses its mark",
+			)
+			api_agents.correct_chat_answer(self.draft.name, 'Who is "top"?', "Rank by amount owed.")
+			with self.assertRaisesRegex(frappe.ValidationError, "what it should do instead"):
+				api_agents.correct_chat_answer(self.draft.name, TESTS[0]["question"], "   ")
+		row = frappe.db.get_value(DOCTYPE, self.draft.name, ["instructions", "sync_status"], as_dict=True)
+		self.assertEqual(
+			row.instructions,
+			before.rstrip()
+			+ "\n\n## Corrections"
+			+ '\n- Asked "Remind Asha Traders?": Never remind a disputed customer.'
+			+ "\n- Asked \"Who is 'top'?\": Rank by amount owed.",
+		)
+		self.assertEqual(row.sync_status, "Pending", "the agent must pick the new rule up")
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			api_agents.correct_chat_answer(self.draft.name, TESTS[0]["question"], "Mine now.")
+
+	def test_a_correction_goes_inside_its_section_and_a_live_agent_refuses_it(self):
+		text = 'Do the job.\n\n## Corrections\n- Asked "A?": One.\n\n## Voice\nShort.'
+		self.assertEqual(
+			guided_test.with_correction(text, "B?", "Two."),
+			'Do the job.\n\n## Corrections\n- Asked "A?": One.\n- Asked "B?": Two.\n\n## Voice\nShort.',
+		)
+		self.assertEqual(
+			guided_test.with_correction(text, "A?", "One, changed."),
+			'Do the job.\n\n## Corrections\n- Asked "A?": One, changed.\n\n## Voice\nShort.',
+			"a second correction of the same question replaces the first",
+		)
+		self.pass_try(self.draft.name)
+		with _as(OWNER):
+			api_agents.go_live(self.draft.name)
+			with self.assertRaisesRegex(frappe.ValidationError, "is live"):
+				api_agents.correct_chat_answer(self.draft.name, "Q0", "Too late.")
+
 	def test_other_people_never_get_the_tests(self):
 		with _as(OWNER):
 			api_agents.update_agent(self.draft.name, tests=TESTS)

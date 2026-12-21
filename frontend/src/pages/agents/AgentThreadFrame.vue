@@ -85,12 +85,14 @@
 			/>
 			<AgentTryChips :agent="current" :messages="messages" :busy="busy" @send="send" />
 		</template>
-		<template v-if="active && current" #agent-answer="{ question, last }">
+		<template v-if="active && current" #agent-answer="{ question, last, send, busy }">
 			<AgentAnswerVerdict
 				:agent="current"
 				:question="question"
 				:last="last"
+				:waiting="busy || !!agentThread.sync"
 				@updated="roster.upsert"
+				@ask="send"
 			/>
 		</template>
 		<!-- The agent catches up after a settings change: a slim line above the composer. -->

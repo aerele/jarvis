@@ -1559,6 +1559,8 @@
 									name="agent-answer"
 									:question="questionBefore(mi)"
 									:last="m === _lastAssistant"
+									:send="send"
+									:busy="busy"
 								/>
 							</template>
 						</Message>
