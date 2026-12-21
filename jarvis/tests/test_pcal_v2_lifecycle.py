@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, call, patch
 from uuid import uuid4
 
 import frappe
+from frappe.query_builder.functions import Coalesce
 from frappe.utils import add_days, now_datetime
 
 from jarvis.payment_calendar import lifecycle, read_log
@@ -1064,6 +1065,27 @@ class SummaryBlankOutCase(LifecycleBase):
 			len([c for c in self.enqueue.call_args_list if c.args[0] == purge_sitewide_method()]), 1
 		)
 
+	def test_sitewide_job_rolls_back_when_the_final_blank_out_fails(self):
+		"""The blank-out of every sample is part of the job: its failure is rolled back and raised like a company's."""
+		self.full(self.company())
+		events, real_rollback = [], frappe.db.rollback
+
+		def failing_blank():
+			events.append("blank")
+			raise RuntimeError("blank failed")
+
+		def rollback(*args, **kwargs):
+			events.append("rollback")
+			return real_rollback(*args, **kwargs)
+
+		with (
+			patch.object(purge, "blank_all_summary_samples", failing_blank),
+			patch.object(frappe.db, "rollback", rollback),
+		):
+			with self.assertRaises(RuntimeError):
+				purge.purge_sitewide_job()
+		self.assertEqual(events[-2:], ["blank", "rollback"])
+
 	def test_sitewide_job_without_the_tables(self):
 		with patch.object(frappe.db, "table_exists", return_value=False):
 			self.assertEqual(purge.purge_sitewide_job(), 0)
@@ -1144,6 +1166,94 @@ class NewTablesCase(LifecycleBase):
 	def test_drop_old_summaries_without_the_table_is_a_noop(self):
 		with patch.object(frappe.db, "table_exists", return_value=False):
 			self.assertEqual(purge.drop_old_summaries(), 0)
+
+	def read_open(self, sql: str, company: str):
+		"""A read in the open transaction: no rollback first, so an uncommitted change shows."""
+		return frappe.db.sql(sql, (company,))[0][0]
+
+	def test_blank_all_summary_samples_rolls_back_the_chunk_that_fails_to_commit(self):
+		company = self.company()
+		self.seed_summary(company, NEW, sample='["Sales Invoice|SINV-1"]')
+		with (
+			patch.object(purge, "DELETE_CHUNK", 10_000),
+			patch.object(frappe.db, "commit", side_effect=OSError("lost connection")),
+		):
+			with self.assertRaises(OSError):
+				purge.blank_all_summary_samples()
+		self.assertTrue(
+			self.read_open(f"SELECT sample FROM `{SUMMARY_TABLE}` WHERE company = %s", company),
+			"the UPDATE of the failed chunk must be rolled back",
+		)
+
+	def test_drop_old_summaries_rolls_back_the_chunk_that_fails_to_commit(self):
+		company = self.company()
+		self.seed_summary(company, NEW, age_days=SUMMARY_KEEP_DAYS + 1)
+		with (
+			patch.object(purge, "DELETE_CHUNK", 10_000),
+			patch.object(frappe.db, "commit", side_effect=OSError("lost connection")),
+		):
+			with self.assertRaises(OSError):
+				purge.drop_old_summaries()
+		self.assertEqual(
+			self.read_open(f"SELECT COUNT(*) FROM `{SUMMARY_TABLE}` WHERE company = %s", company),
+			1,
+			"the DELETE of the failed chunk must be rolled back",
+		)
+
+	def park_foreign_aged_summaries(self, *own: str) -> None:
+		"""Make every aged Build Summary row of another company stop matching the age predicate of the purge.
+
+		`drop_old_summaries` rolls back first and commits per chunk, so a change made in the test's open
+		transaction would be lost and a deleted foreign row would stay deleted. The rows are therefore re-dated by
+		`flipped_at` in a committed write, and the cleanup puts each original value back (also a NULL).
+		"""
+		summary = frappe.qb.DocType(DOCTYPE_BUILD_SUMMARY)
+		cutoff = now_datetime() - timedelta(days=SUMMARY_KEEP_DAYS)
+		aged = (
+			frappe.qb.from_(summary)
+			.select(summary.name, summary.flipped_at)
+			.where((Coalesce(summary.flipped_at, summary.creation) < cutoff) & summary.company.notin(own))
+			.run()
+		)
+
+		def restore():
+			frappe.db.rollback()
+			for name, flipped_at in aged:
+				frappe.qb.update(summary).set(summary.flipped_at, flipped_at).where(
+					summary.name == name
+				).run()
+			frappe.db.commit()
+
+		self.addCleanup(restore)
+		for name, _ in aged:
+			frappe.qb.update(summary).set(summary.flipped_at, now_datetime()).where(
+				summary.name == name
+			).run()
+		frappe.db.commit()
+
+	def test_the_chunk_jobs_keep_what_an_earlier_chunk_committed(self):
+		"""A failure in chunk 2 undoes chunk 2 only: chunk 1 is committed and stays."""
+		first, second = self.company(), self.company()
+		for company in (first, second):
+			self.seed_summary(company, NEW, age_days=SUMMARY_KEEP_DAYS + 1)
+		# A chunk of 1 takes any aged row of the site: only these two may match, or chunk 1 can be a foreign row.
+		self.park_foreign_aged_summaries(first, second)
+		real, calls = frappe.db.commit, []
+
+		def commit_once():
+			calls.append(1)
+			if len(calls) > 1:
+				raise OSError("lost connection")
+			real()
+
+		with patch.object(purge, "DELETE_CHUNK", 1), patch.object(frappe.db, "commit", commit_once):
+			with self.assertRaises(OSError):
+				purge.drop_old_summaries()
+		counts = [
+			self.read_open(f"SELECT COUNT(*) FROM `{SUMMARY_TABLE}` WHERE company = %s", name)
+			for name in (first, second)
+		]
+		self.assertEqual(sorted(counts), [0, 1])  # the chunk that committed is gone, the other one is back
 
 
 class JanitorWiringCase(LifecycleBase):
