@@ -1056,7 +1056,7 @@ class TestDevAgentFixes(CreationCase):
 		)
 		self.assertNotIn("Helps with", json.dumps(tests))
 
-	def test_a_doctype_with_no_open_status_asks_what_she_made_this_week(self):
+	def test_a_doctype_with_no_open_status_asks_what_she_logged_this_week(self):
 		part = _make_part(
 			OWNER,
 			may="prepare",
@@ -1067,7 +1067,7 @@ class TestDevAgentFixes(CreationCase):
 			transitions=SAVE_ONLY,
 		)
 		questions = [t["question"] for t in create._seed_tests([part], {})]
-		self.assertEqual(questions[0], "Which Timesheets did I make this week?")
+		self.assertEqual(questions[0], "Which Timesheets did I log this week?")
 
 	def test_fillers_ask_about_submit_or_an_approver_only_when_they_apply(self):
 		save_only = _make_part(

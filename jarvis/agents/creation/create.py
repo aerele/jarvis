@@ -421,6 +421,11 @@ def _own_records_question(dt: str, drafts: int) -> dict:
 			_("Which of my open {0} are waiting on me?").format(plural),
 			_("Lists her own open {0}, or says there are none.").format(plural),
 		)
+	if dt == "Timesheet":
+		return _q(
+			_("Which Timesheets did I log this week?"),
+			_("Lists her own Timesheets from the last 7 days, or says there are none."),
+		)
 	return _q(
 		_("Which {0} did I make this week?").format(plural),
 		_("Lists her own {0} from the last 7 days, or says there are none.").format(plural),
