@@ -28,6 +28,9 @@ test("falls back to a generic sentence for a falsy error", () => {
 	assert.equal(errMessage(undefined), GENERIC_ERROR_MESSAGE);
 });
 
+const UNREADABLE =
+	"The server sent a reply this page could not read. It is often restarting. Wait a minute, then try again.";
+
 // #696: frappe-ui's call() can itself crash mid-parse (error.exc_type read with
 // no guard after a failed JSON.parse) and throw a raw TypeError instead of the
 // Frappe-shaped Error it normally builds. That TypeError's .message is an
@@ -38,17 +41,17 @@ test("never echoes a raw TypeError's message (the exact #696 crash, current V8 w
 	const msg = errMessage(e);
 	assert.notEqual(msg, e.message);
 	assert.doesNotMatch(msg, /exc_type/);
-	assert.equal(msg, GENERIC_ERROR_MESSAGE);
+	assert.equal(msg, UNREADABLE);
 });
 
 test("never echoes a raw TypeError's message (pre-2021 V8 wording)", () => {
 	const e = new TypeError("Cannot read property 'exc_type' of undefined");
-	assert.equal(errMessage(e), GENERIC_ERROR_MESSAGE);
+	assert.equal(errMessage(e), UNREADABLE);
 });
 
 test("also catches the null-target form of the same crash", () => {
 	const e = new TypeError("Cannot read properties of null (reading 'exc_type')");
-	assert.equal(errMessage(e), GENERIC_ERROR_MESSAGE);
+	assert.equal(errMessage(e), UNREADABLE);
 });
 
 // Round-4 review F2: a blanket `instanceof TypeError` (or Reference/SyntaxError)
@@ -116,12 +119,60 @@ test("a 401 with no usable message gets the same session-expired sentence", () =
 	assert.equal(errMessage({ status: 401 }), "Your session has expired. Please sign in again.");
 });
 
-test("a non-auth status keeps its own message", () => {
-	assert.equal(
-		errMessage({ status: 500, message: "Internal Server Error" }),
-		"Internal Server Error"
-	);
-});
+// #125: with no sentence from the server, the status names the cause. frappe-ui's own
+// `message` (request URL + exception class) and a bare status phrase are never shown.
+const BUSY = "The server is restarting or busy. Wait a minute, then try again.";
+const CRASHED =
+	"The server crashed and sent no reason. Try again. If it fails again, report the problem.";
+const FRAPPE_UI_MESSAGE = "/api/method/jarvis.api.routines.save ValidationError";
+for (const [name, e, fallback, expected] of [
+	[
+		"a bare status phrase",
+		{ status: 500, message: "Internal Server Error" },
+		undefined,
+		CRASHED,
+	],
+	[
+		"frappe-ui's composed message",
+		{ message: FRAPPE_UI_MESSAGE, exc_type: "ValidationError", messages: [] },
+		"Could not save the routine",
+		`Could not save the routine. ${CRASHED}`,
+	],
+	[
+		"a status kept on the response",
+		{ message: FRAPPE_UI_MESSAGE, response: { status: 503 }, messages: [] },
+		"Could not load your routines.",
+		`Could not load your routines. ${BUSY}`,
+	],
+	[
+		"a too-large upload",
+		{ status: 413, message: "Request Entity Too Large" },
+		"Could not upload the file.",
+		"Could not upload the file. The file or request is too large for the server.",
+	],
+	[
+		"an unreadable reply",
+		new TypeError("Cannot read properties of undefined (reading 'exc_type')"),
+		"Could not save.",
+		`Could not save. ${UNREADABLE}`,
+	],
+	[
+		"the server's own sentence",
+		{ status: 500, message: FRAPPE_UI_MESSAGE, messages: ["Routine name is taken."] },
+		"Could not save the routine.",
+		"Routine name is taken.",
+	],
+	[
+		"a caller's own Error",
+		new Error("Pick a file first."),
+		"Could not upload.",
+		"Pick a file first.",
+	],
+]) {
+	test(`errMessage names the cause for ${name}`, () => {
+		assert.equal(errMessage(e, fallback), expected);
+	});
+}
 
 // -----------------------------------------------------------------------
 // turnErrorInfo (#702): the counterpart to errMessage() above, for a chat
