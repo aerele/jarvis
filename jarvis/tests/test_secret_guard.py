@@ -175,6 +175,10 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 			_send_one(["a@example.com"], "s", "c", "User", "Administrator", print_format="Standard")
 		with self.assertRaisesRegex(PermissionDeniedError, "Webhook Header.value"):
 			refuse_printed_secrets("Webhook")  # the credential sits in a child table
+		# A credential store, and the two doctypes that keep whole records as JSON.
+		for doctype in ("OAuth Bearer Token", "Deleted Document", "Version"):
+			with self.subTest(doctype=doctype), self.assertRaises(PermissionDeniedError):
+				refuse_printed_secrets(doctype)
 		refuse_printed_secrets("ToDo")
 
 	def test_a_secret_doctype_hidden_behind_a_join_is_refused(self):

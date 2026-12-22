@@ -177,7 +177,12 @@ def refuse_printed_secrets(doctype: str) -> None:
 	"""Refuse to render a record of ``doctype`` when its print could show a credential.
 	The standard print format renders every field not marked ``print_hide`` and a custom
 	one any field it names, so the format asked for makes no difference."""
+	# Every print path goes through here, so the whole-doctype refusal lives here too.
+	refuse_secret_doctype(doctype)
 	fields = _printable_secrets(doctype, set())
+	# A print shows the stored JSON of these two as it is; it cannot be scrubbed.
+	if isinstance(doctype, str) and doctype.casefold() in ("deleted document", "version"):
+		fields.append(f"{doctype}.data")
 	if fields:
 		raise PermissionDeniedError(
 			f"A print of {doctype} can show credential fields ({', '.join(fields)}), so the assistant "
@@ -194,7 +199,10 @@ def _printable_secrets(doctype: str, seen: set) -> list[str]:
 	found = [f"{doctype}.{name}" for name in sorted(secret_fields(doctype) - masked)]
 	for df in meta.get_table_fields():
 		if df.options and df.options not in seen:
-			found += _printable_secrets(df.options, seen)
+			if is_secret_doctype(df.options):
+				found.append(f"{doctype}.{df.fieldname}")
+			else:
+				found += _printable_secrets(df.options, seen)
 	return found
 
 
