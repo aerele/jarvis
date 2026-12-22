@@ -439,6 +439,31 @@ class StateCase(TestCase):
 		self.assertEqual(due(NOW - timedelta(hours=24)), "full")
 		self.assertEqual(due(None), "full")
 
+	def test_a_due_mark_clears_its_own_stamp_only(self):
+		"""The partial mark blanks the overview; the full mark leaves `last_reconcile_at` (and so the overview) alone."""
+		for mark, cleared, kept in (
+			(state.mark_reconcile_due, "last_reconcile_at", "last_full_reconcile_at"),
+			(state.mark_full_reconcile_due, "last_full_reconcile_at", "last_reconcile_at"),
+		):
+			with self.subTest(mark=mark.__name__):
+				company = _seeded()
+				stamp = (datetime.now() - timedelta(hours=1)).replace(microsecond=0)
+				frappe.db.sql(
+					f"UPDATE `{STATE_TABLE}` SET last_reconcile_at = %s, last_full_reconcile_at = %s WHERE name = %s",
+					(stamp, stamp, company),
+				)
+				frappe.db.commit()
+				mark(company)
+				values = dict(
+					zip(
+						("last_reconcile_at", "last_full_reconcile_at"),
+						_fresh(company, "last_reconcile_at, last_full_reconcile_at"),
+						strict=True,
+					)
+				)
+				self.assertIsNone(values[cleared])
+				self.assertEqual(values[kept], stamp)
+
 	def test_build_version_nonzero(self):
 		with patch.object(state.secrets, "randbits", side_effect=[0, 0, 1234]) as randbits:
 			self.assertEqual(state.new_build_version(), 1234)

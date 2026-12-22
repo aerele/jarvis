@@ -167,7 +167,18 @@ class TestR1bLifecycle(TestCase):
 			patch.object(self.cache, "scan") as scan,
 		):
 			lifecycle.on_company_trash(SimpleNamespace(name=self.company))
-			sql.assert_called_once_with(f"SELECT name FROM `{state.TABLE}` WHERE name = %s", (self.company,))
+			# One PK read of the state row (no lock on a missing row), then the read of the Build Summary sample names
+			# (N4: a plain read; the UPDATE by name follows only when a row has a sample). The blank-out runs LAST (after
+			# the state lock and delete, or at the end when there is no state row), so it follows the writer order
+			# Index State -> others.
+			self.assertEqual(sql.call_count, 2)
+			sql.assert_any_call(f"SELECT name FROM `{state.TABLE}` WHERE name = %s", (self.company,))
+			self.assertEqual(
+				str(sql.call_args_list[0].args[0]), f"SELECT name FROM `{state.TABLE}` WHERE name = %s"
+			)
+			blank = str(sql.call_args_list[1].args[0]).upper()
+			self.assertTrue(blank.lstrip().startswith("SELECT"))
+			self.assertNotIn("FOR UPDATE", blank)
 			scan.assert_not_called()
 		self.assertEqual(len(frappe.db.after_commit._functions), callbacks)
 		self.enqueue.assert_not_called()

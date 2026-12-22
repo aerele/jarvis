@@ -24,16 +24,17 @@ Phase `index`: (party_type, party) pairs of Open Item (its `company_build_party`
 row left, so a renamed or deleted party is found. Phase `open_day` (full runs): Open Day rebuilt from Open Item.
 
 `reconcile_mark` (Index State JSON): `ple`, `unreconcile` = the start of the last finished run; `patch_log` =
-[COUNT(*), MAX(creation)] of `tabPatch Log` at that start; `cursor` = {full, phase, after, started, patch_log} of a
-run in progress. A partial run is skipped (SC9) when the ledger and Unreconcile Payment have no row newer than the
-mark less the overlap (a late commit), and the Patch Log marker is unchanged.
+[COUNT(*), MAX(creation)] of `tabPatch Log` at that start; `cursor` = {full, phase, after, started, patch_log, stats,
+late} of a run in progress (`late` apart from `stats`, so the code before it reads the cursor back). A partial run
+is skipped (SC9) when the ledger and Unreconcile Payment have no row newer than the mark less the overlap (a late
+commit), and the Patch Log marker is unchanged.
 """
 
 import copy
 import time
 from bisect import bisect_right
 from dataclasses import asdict, dataclass, field, fields
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 import frappe
@@ -42,7 +43,9 @@ from frappe.utils import get_datetime, now_datetime
 from jarvis.payment_calendar.errors import TIMEOUTS
 from jarvis.payment_calendar.open_index import (
 	book_month,
+	build_summary,
 	change_sources,
+	isolation,
 	jobs,
 	ledger_reads,
 	metrics,
@@ -81,12 +84,15 @@ PHASES = ("ple", "index", "open_day", "done")
 _INVOICE_TYPES = frozenset(INVOICE_DOCTYPE.values())
 _SIDE_OF = {doctype: side for side, doctype in INVOICE_DOCTYPE.items()}
 _ZERO = Decimal(0)
+_REPROOF_SAVEPOINT = "pcal_reconcile_reproof"
 _OWN_ERRORS = (writer.WriteConflict, LockLost, WriterBusy, change_sources.SourceContractUnavailable)
 
 
 @dataclass
 class ReconcileStats:
 	"""`differing`: vouchers the compare flagged. `reread`: vouchers rebuilt. `changed`: vouchers whose rows changed.
+	`late`: of those, the vouchers with a ledger change after the start of the build that the run re-proves (only counted
+	in that run, see `_Repair`).
 
 	`day_missing`, `day_extra`, `day_wrong`: the Open Day rows the full run found absent, left over and different.
 	"""
@@ -95,6 +101,7 @@ class ReconcileStats:
 	differing: int = 0
 	reread: int = 0
 	changed: int = 0
+	late: int = 0
 	rows: int = 0
 	open_days: int = 0
 	day_missing: int = 0
@@ -104,6 +111,14 @@ class ReconcileStats:
 	def add(self, other: "ReconcileStats") -> None:
 		for item in fields(self):
 			setattr(self, item.name, getattr(self, item.name) + getattr(other, item.name))
+
+
+_LATE_KEY = "late"  # a cursor key of its own: the saved `stats` keep the fields the earlier code reads back
+
+
+def _cursor_totals(cursor: dict) -> ReconcileStats:
+	"""The run totals saved in a cursor (`stats` plus the late count kept beside it)."""
+	return ReconcileStats(**{**cursor.get("stats", {}), "late": cursor.get(_LATE_KEY, 0)})
 
 
 @dataclass
@@ -159,11 +174,15 @@ def report_failure(op: str, company: str, exc: Exception, *, alert: bool = True)
 	return RunFailed(f"pcal2 {op} failed: {name}")
 
 
-def reconcile_parties(lock, company: str, party_keys, build_version: int) -> ReconcileStats:
+def reconcile_parties(
+	lock, company: str, party_keys, build_version: int, late_after: datetime | None = None
+) -> ReconcileStats:
 	"""Compare and repair the open items of `party_keys` ((party_type, party)) in build `build_version`.
 
 	Runs in the caller's transaction and never commits. `build_version` is the current build, or the building one
 	for a replay: only that build is read and written, and Book Month is raised only for the current build.
+	`late_after` (the re-proof of an `on` build only): the repaired vouchers with a ledger change after it are counted
+	in `stats.late`.
 	"""
 	pairs = sorted({(party_type, party) for party_type, party in party_keys if party})
 	stats = ReconcileStats(parties=len(pairs))
@@ -174,7 +193,7 @@ def reconcile_parties(lock, company: str, party_keys, build_version: int) -> Rec
 		raise LockLost(f"Build {build_version} is neither the current nor the building build of the state.")
 	differing, recheck = _Differ(company, build_version, pairs).vouchers()
 	stats.differing = len(differing)
-	stats.add(_Repair(lock, company, build_version, row).run(differing | recheck))
+	stats.add(_Repair(lock, company, build_version, row, late_after).run(differing | recheck))
 	return stats
 
 
@@ -228,6 +247,11 @@ class _Run:
 		self.day_keys: list | None = None  # Open Day keys of this run, in order, once planned
 		self.phase = "ple"
 		self.mark: dict = {}
+		self.owes_reproof = (
+			False  # a build was flipped while this full run was going: it is not that build's re-proof
+		)
+		self._late: datetime | None = None
+		self._late_read = False
 
 	def execute(self) -> ReconcileOutcome:
 		while True:
@@ -237,6 +261,7 @@ class _Run:
 			if isinstance(kind, ReconcileOutcome):
 				return self.ended(kind)
 			if kind == _DONE:
+				self._queue_owed_reproof()  # no lock is held now
 				return self.ended(ReconcileOutcome("done", self.stats))
 			if kind != _MORE:
 				return self._pause()
@@ -342,13 +367,32 @@ class _Run:
 	def _party_chunk(self, cursor: dict) -> ReconcileStats:
 		"""Read and repair the next chunk of parties."""
 		pairs = self._advance(cursor)
-		return reconcile_parties(self.lock, self.company, pairs, self.build_version)
+		return reconcile_parties(self.lock, self.company, pairs, self.build_version, self._late_after(cursor))
+
+	def _late_after(self, cursor: dict) -> datetime | None:
+		"""The start watermark of the `on` build that this full run re-proves, or None (no re-proof, or no watermark).
+
+		Read once per job. A read error is logged by class and means None: every repaired voucher then counts."""
+		if not self.full:
+			return None
+		if not self._late_read:
+			self._late_read = True
+			with isolation.isolated(_REPROOF_SAVEPOINT) as step:
+				self._late = build_summary.late_after(self.company, get_datetime(cursor["started"]))
+			if step.error is not None:
+				frappe.logger("payment_calendar").error(
+					"pcal2_reconcile late_read_failed class=%s", type(step.error).__name__
+				)
+		return self._late
 
 	def _save_step(self, row, cursor: dict, stats: ReconcileStats) -> None:
 		"""Commit the cursor and run totals with the repairs from this step."""
-		totals = ReconcileStats(**cursor.get("stats", {}))
+		totals = _cursor_totals(cursor)
 		totals.add(stats)
-		cursor["stats"] = asdict(totals)
+		saved = asdict(totals)
+		# `late` is not saved in `stats`: the code before it fails on an unknown key there
+		cursor[_LATE_KEY] = saved.pop("late")
+		cursor["stats"] = saved
 		state.save(
 			self.lock, row, {"reconcile_mark": {**self.mark, "cursor": cursor, "tz": state.system_timezone()}}
 		)
@@ -426,7 +470,7 @@ class _Run:
 		"""The last step: the marks of the finished run, and the one alert with the totals of the whole run."""
 		now = now_datetime()
 		started = get_datetime(cursor["started"])
-		totals = ReconcileStats(**cursor.get("stats", {}))
+		totals = _cursor_totals(cursor)
 		saved = {
 			"reconcile_mark": {
 				"ple": cursor["started"],
@@ -443,10 +487,89 @@ class _Run:
 			# The PLE watermark never moves back; the invoice watermark is never touched (4.2).
 			saved["last_full_reconcile_at"] = now
 			saved["ple_wm"] = max(row.ple_wm, started - OVERLAP) if row.ple_wm else started - OVERLAP
+		reproof = self._record_reproof(started, totals) if self.full else None
 		state.save(self.lock, row, saved)
 		self._commit()
 		self._queue_mismatch(totals)
+		if reproof in ("miss", "unwritten"):
+			self._queue_reproof_miss(totals, reproof)
 		return _DONE, ReconcileStats()
+
+	def _record_reproof(self, started: datetime, totals: ReconcileStats) -> str | None:
+		"""The first full run that started after the flip of an `on` build is its re-proof.
+
+		It writes one Build Summary row, `miss` when it repaired a voucher that no later ledger change explains, else
+		`clean` (`build_summary.record_reproof`; `reproof_target` decides whether this run is that first run). The row
+		is written in the transaction of the last step, so it commits with the marks. A failure never fails the
+		reconcile and logs the class only. The alert says `unwritten` only when a run that WAS the re-proof repaired a
+		voucher and could not write the row; a failed read of the target is a log line alone. A run that is no
+		re-proof owes one when a build was flipped after it started (`_queue_owed_reproof`).
+		Returns `miss`, `clean`, `unwritten`, or None (nothing to record).
+		"""
+		with isolation.isolated(_REPROOF_SAVEPOINT) as read:
+			target = build_summary.reproof_target(self.company, started)
+			self.owes_reproof = target is None and build_summary.reproof_owed(self.company, started)
+		if read.error is not None:
+			self.owes_reproof = False
+			self._log_reproof_failure("reproof_read_failed", read.error)
+			return None
+		if target is None:
+			return None
+		with isolation.isolated(_REPROOF_SAVEPOINT) as step:
+			verdict = build_summary.record_reproof(
+				self.company, started, totals.changed, totals.late, totals.rows, totals.differing
+			)
+		if step.error is not None:
+			self._log_reproof_failure("reproof_failed", step.error)
+			return "unwritten" if _missed(totals) else None
+		self._log_reproof(verdict, totals)
+		return verdict
+
+	def _log_reproof_failure(self, what: str, error: Exception) -> None:
+		frappe.logger("payment_calendar").error("pcal2_reconcile %s class=%s", what, type(error).__name__)
+
+	def _log_reproof(self, verdict: str | None, totals: ReconcileStats) -> None:
+		"""One line for the result of a re-proof: ERROR for a miss (production keeps it), INFO for a clean one."""
+		metrics.metrics_line(
+			"reproof",
+			self.company,
+			level="error" if verdict == "miss" else "info",
+			verdict=verdict or "none",
+			vouchers=totals.changed,
+			late=totals.late,
+			missed=_missed(totals),
+		)
+
+	def _queue_owed_reproof(self) -> None:
+		"""One more full run when a build was flipped while this one was going (its re-proof is still owed).
+
+		The new run starts after the flip, so it is that build's re-proof; the cursor of this run is gone (it finished),
+		so the next run starts fresh. In maintenance mode the full run is marked as due for the tick instead. No lock
+		is held. A failure to queue is logged by class: the daily full run is the bound.
+		"""
+		if not self.owes_reproof:
+			return
+		try:
+			if switches.maintenance_on():
+				state.mark_full_reconcile_due(self.company)
+			else:
+				jobs.enqueue_reconcile(self.company, True)
+		except TIMEOUTS:
+			raise
+		except Exception as exc:
+			self._log_reproof_failure("reproof_requeue_failed", exc)
+
+	def _queue_reproof_miss(self, totals: ReconcileStats, how: str) -> None:
+		"""The alert of a re-proof that repaired a voucher: counts only, once a day (`metrics.queue_alert`)."""
+		text = (
+			f"reconcile_miss missed={_missed(totals)} late={totals.late} rows={totals.rows} "
+			f"differing={totals.differing}"
+		)
+		metrics.queue_alert(
+			"open_selector_reconcile_miss",
+			self.company,
+			text + (" evidence=unwritten" if how == "unwritten" else ""),
+		)
 
 	def _queue_mismatch(self, stats: ReconcileStats) -> None:
 		"""OPS-m5: one alert for the run, with the totals and the count of each class."""
@@ -524,17 +647,15 @@ class _Differ:
 		folds a stand-alone adjustment into the voucher's own rows.
 		"""
 		sums = ledger_reads.party_balances(self.company, self.pairs)
-		targets = {
-			(row.against_voucher_type, row.against_voucher_no) for row in sums if row.against_voucher_no
-		}
+		targets = {target for row in sums if (target := _target_of(row))}
 		owners = {(row[0], row[1]) for row in ledger_reads.ple_keys_any_state(self.company, list(targets))}
 		orphans = targets - owners
 		folded = self._returns(targets - orphans)
 		totals: dict = {}
 		owned_groups = set()
 		for row in sums:
-			target = (row.against_voucher_type, row.against_voucher_no)
-			if not target[1] or target in orphans:
+			target = _target_of(row)
+			if target is None or target in orphans:
 				continue
 			target = (target[0], folded.get(target, target[1]))
 			key = (*target, row.account, row.party_type, row.party)
@@ -664,11 +785,12 @@ class _Differ:
 class _Repair:
 	"""Re-read vouchers and write only the ones whose rows changed."""
 
-	def __init__(self, lock, company: str, build_version: int, row):
+	def __init__(self, lock, company: str, build_version: int, row, late_after: datetime | None = None):
 		self.lock = lock
 		self.company = company
 		self.build_version = build_version
 		self.row = row
+		self.late_after = late_after
 		self.current = build_version == row.build_version
 		self.window = live_window(row, building=not self.current)
 
@@ -683,22 +805,78 @@ class _Repair:
 		return stats
 
 	def _batch(self, batch: list) -> ReconcileStats:
+		if not self.current:  # before the no-change exit (C2-COR-4)
+			if failed := rebuild.note_replayed(self.row, self.company, self.build_version, batch):
+				rebuild.record_mark_error(self.lock, self.row, failed)
 		result = voucher_build.build(self.company, self.build_version, batch, self.window)
 		changed, old_items = compare_to_index(self.company, self.build_version, result)
 		stats = ReconcileStats(reread=len(result.voucher_keys), changed=len(changed))
 		if not changed:
 			return stats
+		if self.late_after:
+			stats.late = self._late_count(changed)
 		applied = writer.apply(self.lock, self.company, self.build_version, _only(result, changed))
 		stats.rows = applied.items_inserted + applied.items_deleted
 		if self.current:
 			self._raise_books(changed, old_items)
 		return stats
 
+	def _late_count(self, changed: set) -> int:
+		"""How many of the repaired vouchers had a ledger change after `late_after` (the start of the re-proved build).
+
+		The replay and the delta of that build read such a voucher again whatever the selector chose, so its repair is
+		no selector miss. A read error is logged by class and counts none as late: the repair then reads as a miss.
+		"""
+		with isolation.isolated(_REPROOF_SAVEPOINT) as step:
+			late = ledger_changed_after(self.company, changed, self.late_after)
+		if step.error is not None:
+			frappe.logger("payment_calendar").error(
+				"pcal2_reconcile late_count_failed class=%s", type(step.error).__name__
+			)
+			return 0
+		return len(late)
+
 	def _raise_books(self, changed: set, old_items: dict) -> None:
 		"""G-1: only the current build has books."""
 		months = book_months(self.company, changed, old_items)
 		if months:
 			book_month.bump(self.company, months, self.row.invoice_wm, self.row.cache_token)
+
+
+def _target_of(row) -> tuple[str, str] | None:
+	"""The target of a party balance row; None when it lacks an against type or no (one rule, `ledger_reads.against_target`)."""
+	return ledger_reads.against_target(row.against_voucher_type, row.against_voucher_no)
+
+
+def _missed(totals: ReconcileStats) -> int:
+	"""The repaired vouchers of a run that no later ledger change explains: the selector misses of a re-proof."""
+	return max(totals.changed - totals.late, 0)
+
+
+def ledger_changed_after(company: str, keys, after: datetime) -> set:
+	"""The voucher `keys` ((voucher_type, voucher_no)) that have a ledger row of `company` written or changed after `after`.
+
+	A voucher counts as the writer of a row and as the target of a row (against type and no); a row counts when its
+	`creation` or its `modified` is later (a v16 unreconcile changes `modified` only). Delinked rows count too.
+	"""
+	table = frappe.qb.DocType(change_sources.PLE)
+	moved = (table.creation > after) | (table.modified > after)
+	by_type: dict = {}
+	for voucher_type, voucher_no in keys:
+		by_type.setdefault(voucher_type, []).append(voucher_no)
+	found: set = set()
+	for voucher_type, names in sorted(by_type.items()):
+		for chunk in _chunks(names, PS_PARENT_CHUNK):
+			base = frappe.qb.from_(table).where(table.company == company).where(moved)
+			written = base.select(table.voucher_no).where(
+				(table.voucher_type == voucher_type) & table.voucher_no.isin(chunk)
+			)
+			targeted = base.select(table.against_voucher_no).where(
+				(table.against_voucher_type == voucher_type) & table.against_voucher_no.isin(chunk)
+			)
+			found |= {(voucher_type, no) for (no,) in written.run()}
+			found |= {(voucher_type, no) for (no,) in targeted.run()}
+	return found & set(keys)
 
 
 def _old_items(company: str, build_version: int, voucher_keys) -> dict:
