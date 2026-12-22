@@ -1199,6 +1199,44 @@ class TestDualSignalCoexistence(_AdmissionTestCase):
 		self.assertFalse(res["dispatched"], "legacy inflight fills cap 1 -> new send queues")
 		self.assertEqual(self._state("newrun"), "queued")
 
+	def test_legacy_streaming_count_only_counts_each_chats_newest_assistant_row(self):
+		"""The count reads only a chat's newest assistant row. Pins the exact number so a
+		faster form of the query cannot drift: older rows, recovering, stale rows and an
+		owning in-flight Turn do not count; a tied newest seq counts each row; a queued
+		Turn owns no stream, so its chat still counts."""
+		target = admission.DEFAULT_RELAY_TARGET
+		wide = frappe.utils.add_to_date(None, seconds=-900)
+		before = admission._legacy_streaming_count(target)
+		before_wide = admission._legacy_streaming_count(target, fresh_cutoff=wide)
+
+		def chat(*rows, turn_state=None):
+			conv = self._mk_conv()
+			seed = self._mk_msg(conv, 0)
+			for seq, role, streaming, recovering in rows:
+				self._mk_msg(conv, seq, role=role, streaming=streaming, recovering=recovering)
+			if turn_state:
+				frappe.get_doc(
+					{"doctype": TURN, "run_id": f"lsc-{conv}", "conversation": conv, "seed_message": seed,
+					 "relay_target_id": target, "state": turn_state, "version": 1}
+				).insert(ignore_permissions=True)
+			return conv
+
+		chat((1, "assistant", 1, 0), (3, "assistant", 0, 0))  # newer assistant row: 0
+		chat((2, "assistant", 1, 0))  # 1
+		chat((5, "assistant", 1, 0), (5, "assistant", 1, 0))  # tied newest seq: 2
+		chat((4, "assistant", 1, 1))  # recovering: 0
+		chat((4, "assistant", 1, 0), turn_state="queued")  # queued owns no stream: 1
+		chat((4, "assistant", 1, 0), turn_state="dispatching")  # owned by a Turn: 0
+		chat((4, "assistant", 1, 0), (6, "user", 0, 0))  # newer user row is ignored: 1
+		stale_conv = chat((4, "assistant", 1, 0))  # stale: 0, but 1 with the 900 s window
+		frappe.db.sql(
+			"UPDATE `tabJarvis Chat Message` SET modified=%s WHERE conversation=%s",
+			(frappe.utils.add_to_date(None, seconds=-400), stale_conv),
+		)
+
+		self.assertEqual(admission._legacy_streaming_count(target) - before, 5)
+		self.assertEqual(admission._legacy_streaming_count(target, fresh_cutoff=wide) - before_wide, 6)
+
 
 class TestBackgroundFloor(_AdmissionTestCase):
 	def test_background_gets_floor_when_interactive_would_take_last_credit(self):
