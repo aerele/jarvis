@@ -1385,13 +1385,16 @@ _PCAL_CACHE_DOCTYPES = (
 	"Jarvis Payment Calendar Cache Generation",
 	"Jarvis Payment Calendar Cache Row",
 )
-# The five open-item index tables (Payment Calendar v2) are derived, shared rows too: same closure.
+# The seven open-item index tables (Payment Calendar v2: five, plus Open Candidate and Build Summary) are derived,
+# shared rows too: same closure.
 _PCAL_INDEX_DOCTYPES = (
 	"Jarvis Payment Calendar Open Item",
 	"Jarvis Payment Calendar Open Day",
 	"Jarvis Payment Calendar Outlier Term",
 	"Jarvis Payment Calendar Index State",
 	"Jarvis Payment Calendar Book Month",
+	"Jarvis Payment Calendar Open Candidate",
+	"Jarvis Payment Calendar Build Summary",
 )
 for _cache_doctype in _PCAL_CACHE_DOCTYPES + _PCAL_INDEX_DOCTYPES:
 	has_permission[_cache_doctype] = "jarvis.permissions.deny_cache_table_permission"
