@@ -4,6 +4,7 @@ import { turnErrorInfo } from "../../../jarvis/public/js/turn_errors.mjs";
 import { agentName } from "@/branding";
 import { report as reportError } from "@shared/lib/errorReporter";
 import { exportFeedEntry } from "./exportFeed.js";
+import { failureLine } from "./failureLine.js";
 import { isMacroConversation, macroDoneEntry, noteMacroConversation } from "./macroFeed.js";
 
 // The notification feed, assembled client-side from realtime events — the bench
@@ -132,7 +133,7 @@ export function recordEvent(e) {
 			id: `err:${e.run_id || e.message_id}`,
 			kind: "task-failed",
 			title: "Task failed",
-			body: `${info.headline}. ${info.hint}`.trim(),
+			body: failureLine(info),
 			conversation: conv,
 			at,
 			read: false,
