@@ -31,7 +31,7 @@ Safety bounds (same shape as update_doc, adapted for create):
 import frappe
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
-from jarvis.tools._bulk import _MAX_BATCH, run_atomic_batch
+from jarvis.tools._bulk import MAX_CARD_RECORDS, run_atomic_batch
 from jarvis.tools._delegate_write_caps import enforce_create
 from jarvis.tools._doc_parts import check_write_fields, refuse_fields_with_batch, write_result
 from jarvis.tools._field_values import cast_numbers, check_values
@@ -339,8 +339,8 @@ def _create_batch(docs: list, notes: list | None = None) -> dict:
 	to one created earlier in the same batch (same transaction)."""
 	if not isinstance(docs, list) or not docs:
 		raise InvalidArgumentError("docs must be a non-empty list of {doctype, values}")
-	if len(docs) > _MAX_BATCH:
-		raise InvalidArgumentError(f"too many docs in one batch (max {_MAX_BATCH})")
+	if len(docs) > MAX_CARD_RECORDS:
+		raise InvalidArgumentError(f"too many docs in one batch (max {MAX_CARD_RECORDS})")
 	for i, item in enumerate(docs):
 		if not isinstance(item, dict):
 			raise InvalidArgumentError(f"docs[{i}] must be a dict with doctype + values")
@@ -354,7 +354,7 @@ def _create_batch(docs: list, notes: list | None = None) -> dict:
 		doc = _insert_one(item["doctype"], item["values"])
 		return {"doctype": doc.doctype, "name": doc.name}
 
-	created = run_atomic_batch(docs, _do, label=lambda d: d.get("doctype"))
+	created = run_atomic_batch(docs, _do, label=lambda d: d.get("doctype"), max_batch=MAX_CARD_RECORDS)
 	return {"created": created, "notes": list(notes) if isinstance(notes, list) else []}
 
 

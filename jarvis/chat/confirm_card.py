@@ -1003,7 +1003,10 @@ def _batch_create_card(args: dict, would, full: bool = False) -> dict | None:
 	# render rather than raise (build_card is best-effort; a raise costs the
 	# whole card). Through the gate the lists are always equal and aligned.
 	pairs = list(zip(created, docs, strict=False))
-	for made, req in pairs if full else pairs[:_MAX_ROWS]:
+	# One card for all records: every record is drawn (the SPA scrolls them) and the card says
+	# each row is created on its own (``pending_actions._rows``). Only while its column exists.
+	rowwise = _rowwise_ready()
+	for made, req in pairs if (full or rowwise) else pairs[:_MAX_ROWS]:
 		if not isinstance(made, dict) or not isinstance(req, dict):
 			continue
 		doctype = req.get("doctype") or made.get("doctype")
@@ -1034,22 +1037,41 @@ def _batch_create_card(args: dict, would, full: bool = False) -> dict | None:
 			# docstring above) - ``values`` is the only trustworthy source here,
 			# same as every other field this function renders.
 			_ensure_effective_enabled_row(meta, values, body["rows"])
-		records.append(
-			{
-				"doctype": doctype,
-				"name": made.get("name"),
-				"rows": body["rows"],
-				"extra": body["extra"],
-				"tables": tables,
-			}
-		)
-	return {
+		record = {
+			"doctype": doctype,
+			"name": made.get("name"),
+			"rows": body["rows"],
+			"extra": body["extra"],
+			"tables": tables,
+		}
+		if rowwise:
+			record["title"] = _record_title(body["rows"])
+		records.append(record)
+	card = {
 		"kind": "batch_create",
 		"count": len(created),
 		"rows": rows,
 		"extra": max(0, len(created) - len(rows)),
 		"records": records,
 	}
+	if rowwise:
+		card["rowwise"] = True
+	return card
+
+
+def _rowwise_ready() -> bool:
+	from jarvis.chat.pending_actions import _rows
+
+	return _rows.ready()
+
+
+def _record_title(rows: list) -> str:
+	"""The first shown value of a record, as its one-line name in the list."""
+	for row in rows:
+		value = row.get("value") if isinstance(row, dict) else None
+		if value not in (None, ""):
+			return " ".join(str(value).split())[:140]
+	return ""
 
 
 def _target_name(item):

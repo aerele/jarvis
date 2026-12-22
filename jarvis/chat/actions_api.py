@@ -1595,6 +1595,71 @@ def confirm_tool(token: str, conversation: str | None = None, source: str | None
 	return result
 
 
+def _row_numbers(rows):
+	"""A list of row numbers, or its JSON text; anything else is None (every open row)."""
+	if isinstance(rows, str):
+		try:
+			rows = frappe.parse_json(rows)
+		except Exception:
+			return []
+	return rows if isinstance(rows, list) else None
+
+
+def _rows_reply(res: dict, token: str) -> dict:
+	"""A one-card create's answer: when a call ended the card, its continuation (queued chip)
+	rides out as on a Confirm."""
+	_thread_queued(res, _take_continuation(token))
+	return res
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def confirm_rows(token: str, rows=None, conversation: str | None = None) -> dict:
+	"""One card for many records: create the listed rows (every open row when ``rows`` is
+	empty), each in its own transaction as the person, under the checks of Confirm. The card
+	ends, with one receipt and one continuation, when no row is left waiting or failed."""
+	refuse_in_tool_dispatch()
+	from jarvis.chat.pending_actions import _rows
+
+	token = (token or "").strip()
+	res = _rows.create_rows(token, _row_numbers(rows), conversation=(conversation or "").strip() or None)
+	return _rows_reply(res, token)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def mark_rows(token: str, rows=None, state: str = "removed", conversation: str | None = None) -> dict:
+	"""One card for many records: leave rows out (``removed``) or take them back (``waiting``)."""
+	refuse_in_tool_dispatch()
+	from jarvis.chat.pending_actions import _rows
+
+	token = (token or "").strip()
+	res = _rows.mark_rows(token, _row_numbers(rows), state, conversation=(conversation or "").strip() or None)
+	return _rows_reply(res, token)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def finish_rows(token: str, conversation: str | None = None) -> dict:
+	"""One card for many records, "Leave them": end the card with the records already made."""
+	refuse_in_tool_dispatch()
+	from jarvis.chat.pending_actions import _rows
+
+	token = (token or "").strip()
+	res = _rows.finish_rows(token, conversation=(conversation or "").strip() or None)
+	return _rows_reply(res, token)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def rows_state(token: str, conversation: str | None = None) -> dict:
+	"""One card for many records: the state of every row, for a reload."""
+	refuse_in_tool_dispatch()
+	from jarvis.chat.pending_actions import _rows
+
+	return _rows.rows_view((token or "").strip(), conversation=(conversation or "").strip() or None)
+
+
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def save_draft_card(
@@ -2328,6 +2393,8 @@ def _confirm_receipt_text(record: dict, result, limit: int = CONNECTOR_RECEIPT_C
 	if tool == "call_connector":
 		_taint_after_confirmed_app_call(record, data)
 		return _connector_receipt_text(desc, data, limit)
+	if tool == "create_doc" and isinstance(data, dict) and "requested" in data:
+		return _one_card_receipt_text(data)
 	if is_run_method:
 		try:
 			payload = frappe.as_json(data)
@@ -2350,6 +2417,26 @@ def _confirm_receipt_text(record: dict, result, limit: int = CONNECTOR_RECEIPT_C
 		name = args.get("name") or (data.get("name") if isinstance(data, dict) else None)
 		note = _trigger_enabled_note(_TRIGGER_DOCTYPE, name)
 	return f"{desc} succeeded.{note}"
+
+
+def _one_card_receipt_text(data: dict) -> str:
+	"""The one receipt of a one-card create (made row by row): what was made, what failed
+	and why, and what was left out. Names and reasons are tenant text, quoted as DATA."""
+	created = [d for d in data.get("created") or [] if isinstance(d, dict) and d.get("name")]
+	doctype = (created[0].get("doctype") if created else "") or "record"
+	names = ", ".join(str(d["name"]) for d in created)
+	line = f"create_doc one card: created {len(created)} of {data.get('requested')} {doctype} ({names})."
+	failed = [f for f in data.get("failed") or [] if isinstance(f, dict)]
+	if failed:
+		parts = [
+			f"{str(f.get('title') or 'row ' + str(f.get('index')))[:80]}: {str(f.get('error') or '')[:RECEIPT_ROW_CAP]}"
+			for f in failed
+		]
+		line += f" FAILED {len(failed)}: " + "; ".join(parts)[:RECEIPT_TOTAL_CAP] + "."
+	left = data.get("not_created")
+	if isinstance(left, int) and left > 0:
+		line += f" {left} were left uncreated by the person."
+	return line
 
 
 def _taint_after_confirmed_app_call(record: dict, envelope) -> None:

@@ -1932,9 +1932,10 @@ class TestSkillAutorunGate(FrappeTestCase):
 
 		conv = _make_conv(TEST_USER)
 		_stamp_autorun(conv)
-		docs = [{"doctype": "ToDo", "values": {"description": f"o{i}"}} for i in range(_MAX_BATCH + 1)]
+		# a bulk verb: create_doc(docs=...) has its own, higher cap (one card for many records)
+		names = [f"o{i}" for i in range(_MAX_BATCH + 1)]
 		with patch("jarvis.api.dispatch_confirmed") as disp:
-			r = api._run_tool("create_doc", {"docs": docs}, conversation=conv)
+			r = api._run_tool("submit_doc", {"doctype": "ToDo", "names": names}, conversation=conv)
 		self.assertFalse(r["ok"])
 		self.assertFalse(disp.called)
 		self.assertIn("too many records", r["error"]["message"])
@@ -1951,8 +1952,8 @@ class TestSkillAutorunGate(FrappeTestCase):
 		from jarvis.tools._bulk import _MAX_BATCH
 
 		conv = _make_conv(TEST_USER)  # skill_autorun defaults 0
-		docs = [{"doctype": "ToDo", "values": {"description": f"o{i}"}} for i in range(_MAX_BATCH + 1)]
-		r = api._run_tool("create_doc", {"docs": docs}, conversation=conv)
+		names = [f"o{i}" for i in range(_MAX_BATCH + 1)]
+		r = api._run_tool("submit_doc", {"doctype": "ToDo", "names": names}, conversation=conv)
 		self.assertFalse(r["ok"])
 		self.assertIn("too many records", r["error"]["message"])
 		self.assertIn("confirm each one before starting the next", r["error"]["message"])

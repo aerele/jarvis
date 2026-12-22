@@ -26,6 +26,12 @@ from jarvis.exceptions import InvalidArgumentError
 # both scale with it, so keep it modest.
 _MAX_BATCH = 20
 
+# One ``create_doc(docs=[...])`` card holds every record the agent drafts at once (the one
+# card for many records: the person reviews them in one scrolling list and each row is
+# created on its own). Only this call has the higher cap; every other bulk tool keeps
+# ``_MAX_BATCH``.
+MAX_CARD_RECORDS = 200
+
 
 def run_atomic_batch(items, fn, *, label=None, max_batch=_MAX_BATCH):
 	"""Run ``fn(item)`` over every item in ONE savepoint-guarded transaction.

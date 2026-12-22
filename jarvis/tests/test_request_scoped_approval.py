@@ -563,8 +563,8 @@ class TestRequestAutorunOverCapMessage(FrappeTestCase):
 
 		conv = _make_conv(TEST_USER)
 		api._request_autorun_arm(conv, "")
-		docs = [{"doctype": "ToDo", "values": {"description": f"o{i}"}} for i in range(_MAX_BATCH + 1)]
-		r = api._run_tool("create_doc", {"docs": docs}, conversation=conv)
+		names = [f"o{i}" for i in range(_MAX_BATCH + 1)]  # a bulk verb: create_doc has its own cap
+		r = api._run_tool("submit_doc", {"doctype": "ToDo", "names": names}, conversation=conv)
 		self.assertFalse(r["ok"])
 		self.assertIn("too many records", r["error"]["message"])
 		self.assertNotIn(

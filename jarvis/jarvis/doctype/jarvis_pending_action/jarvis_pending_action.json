@@ -55,6 +55,7 @@
   "apply_request",
   "apply_errors",
   "stop_requested",
+  "row_state",
   "sealed_call",
   "sealed_settlement",
   "sealed_undo",
@@ -389,6 +390,15 @@
    "fieldtype": "Check",
    "label": "Stop Requested",
    "permlevel": 1
+  },
+  {
+   "fieldname": "row_state",
+   "fieldtype": "JSON",
+   "label": "Row State",
+   "hidden": 1,
+   "no_copy": 1,
+   "read_only": 1,
+   "description": "Server-only. One-card create: {total, rows: {index: {s: created|failed|removed, doctype?, name?, error?}}}. A row with no entry is waiting."
   },
   {
    "description": "Fernet envelope of the exact call. NULLed at settle.",

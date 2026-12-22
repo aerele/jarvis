@@ -168,8 +168,8 @@ class TestAutoModeGate(FrappeTestCase):
 		from jarvis.tools._bulk import _MAX_BATCH
 
 		conv = self._auto_conv()
-		docs = [{"doctype": "ToDo", "values": {"description": f"o{i}"}} for i in range(_MAX_BATCH + 1)]
-		r = api._run_tool("create_doc", {"docs": docs}, conversation=conv)
+		names = [f"o{i}" for i in range(_MAX_BATCH + 1)]  # a bulk verb: create_doc has its own cap
+		r = api._run_tool("submit_doc", {"doctype": "ToDo", "names": names}, conversation=conv)
 		self.assertFalse(r["ok"])
 		self.assertIn("too many records", r["error"]["message"])
 		self.assertNotIn("confirm each one", r["error"]["message"])

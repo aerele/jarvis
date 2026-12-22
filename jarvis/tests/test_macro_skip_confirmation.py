@@ -288,9 +288,9 @@ class TestArmedSkipGate(FrappeTestCase):
 		from jarvis.tools._bulk import _MAX_BATCH
 
 		conv = self._armed_conv()
-		docs = [{"doctype": "ToDo", "values": {"description": f"b{i}"}} for i in range(_MAX_BATCH + 1)]
+		names = [f"b{i}" for i in range(_MAX_BATCH + 1)]  # a bulk verb: create_doc has its own cap
 		with patch("jarvis.api.dispatch") as disp:
-			r = api._run_tool("create_doc", {"docs": docs}, conversation=conv)
+			r = api._run_tool("submit_doc", {"doctype": "ToDo", "names": names}, conversation=conv)
 		self.assertFalse(r["ok"], "an over-size batch must bounce, even when armed")
 		self.assertEqual(r["error"]["code"], "InvalidArgumentError")
 		self.assertFalse(disp.called, "the F16 cap bounces before dispatch, armed or not")

@@ -562,6 +562,23 @@ def execute(
 	allowed, adopt = authorize(get_row(name) if name else None, approver, kind, conversation)
 	if not allowed:
 		return _refusal(*_NOT_FOUND)
+	from jarvis.chat.pending_actions import _rows
+
+	card = get_row(name)
+	if card and card.status == PENDING and _rows.is_rowwise(card):
+		# A one-card create is made row by row (rows already made stay made): every route
+		# that confirms the whole card (Confirm, a typed yes, Approve & run) comes here.
+		return value_free(
+			_rows.create_rows,
+			"execute_crashed",
+			name,
+			None,
+			conversation=conversation,
+			finish="always",
+			defer=defer_continuation,
+			batch_id=batch_id,
+			arm=arm,
+		)
 	# AC-U4: the row and the unsealed call live only in the inner frames.
 	return value_free(
 		_execute_locked,

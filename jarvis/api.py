@@ -5730,7 +5730,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		or _login_request
 	) and not (_connector_safe_read or _computer_reuse or _self_now):
 		from jarvis.chat import events, pending_confirm
-		from jarvis.tools._bulk import _MAX_BATCH
+		from jarvis.tools._bulk import _MAX_BATCH, MAX_CARD_RECORDS
 
 		# preview=True on a gated write is a category error (issue #186, #14):
 		# the model never needs preview here - it calls the tool directly and the
@@ -5752,7 +5752,16 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# consequential bulk writes (submit/cancel/delete/amend/workflow) take a
 		# described-intent preview with NO dry-run, so without this an over-size
 		# batch would fail only AFTER the user confirmed. One rule for all bulk.
-		if _is_bulk_call(args):
+		if tool == "create_doc" and _is_bulk_call(args) and isinstance(args.get("docs"), list):
+			# One card holds every record (a create_doc batch is created row by row from its
+			# card), so it has its own, higher cap and its own words.
+			if len(args["docs"]) > MAX_CARD_RECORDS:
+				return _error(
+					"InvalidArgumentError",
+					f"too many records in one card ({len(args['docs'])}); the max is {MAX_CARD_RECORDS}. "
+					"Put them all in one card up to 200, or ask the person which ones to make first.",
+				)
+		elif _is_bulk_call(args):
 			batch_n = _bulk_len(args)
 			if batch_n > _MAX_BATCH:
 				# Uncarded-run-aware wording (minor, review): under an approved skill run OR a

@@ -188,6 +188,15 @@ def _terminal_update(
 	bad = set(cols) - _TERMINAL_COLS
 	if bad:
 		raise ValueError(f"not a terminal column: {sorted(bad)}")
+	if to in (DISCARDED, CANCELLED, SUPERSEDED) and PENDING in from_statuses:
+		# One-card create that already made records: ending it any way but its own finish
+		# (a newer proposal, Stop, archive, a discard) still reports what it made.
+		from jarvis.chat.pending_actions import _rows
+
+		partial = _rows.partial_settlement(name)
+		if partial:
+			to, reason_code, reason = EXECUTED, None, None
+			cols = {**cols, **partial}
 	now = frappe.utils.now_datetime()
 	params = {
 		"n": name,
