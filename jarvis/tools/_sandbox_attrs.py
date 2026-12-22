@@ -304,16 +304,30 @@ def _stored_errors(code) -> list[str]:
 		return []
 
 
+def _error_key(error: str, code: str):
+	"""What makes two errors "the same one": the message without its line number, and
+	the text of the line it points at. None for an error that names no line, which can
+	then never be matched to a stored one."""
+	found = _LINE_NUMBER.search(error)
+	number = int(re.search(r"\d+", found.group(0)).group(0)) if found else 0
+	lines = _normalised(code).split("\n")
+	if not 0 < number <= len(lines):
+		return None
+	return _LINE_NUMBER.sub("line", error), lines[number - 1].strip()
+
+
 def _split_errors(errors: list[str], code: str, stored) -> tuple[list[str], list[str]]:
 	"""``(introduced, existing)``: the ``errors`` of the new ``code``, told apart from
-	those ``stored`` already had by message without its line number, counted. A blocked
-	attribute read is always introduced: that older check covers the whole new code."""
+	those ``stored`` already had. An error is an existing one only when the stored code
+	has the same message on the very same line of text, counted: a new call of a refused
+	function is never excused by an old one elsewhere. A blocked attribute read is
+	always introduced: that older check covers the whole new code."""
 	blocked = set(unsafe_attribute_errors(code))
-	allowance = Counter(_LINE_NUMBER.sub("line", error) for error in _stored_errors(stored))
+	allowance = Counter(key for key in (_error_key(error, stored) for error in _stored_errors(stored)) if key)
 	introduced, existing = [], []
 	for error in errors:
-		key = _LINE_NUMBER.sub("line", error)
-		if error not in blocked and allowance[key] > 0:
+		key = _error_key(error, code)
+		if key and error not in blocked and allowance[key] > 0:
 			allowance[key] -= 1
 			existing.append(error)
 		else:

@@ -427,6 +427,9 @@ class TestCheckSandboxCode(unittest.TestCase):
 		self.assertNotIn("get_all", new)
 		self.assertIn("line 1: `import`", old)
 		self.assertIn("get_all", old)
+		# An old call does not excuse a new one of the same kind on another line of text.
+		swapped = "import os\nrows = frappe.get_all('User', fields=['*'])\n"
+		self.assertIn("get_all", _raised("Server Script", {"script": swapped}, before).split("Already in")[0])
 
 	def test_a_stored_blocked_attribute_still_refuses_an_edit(self):
 		before = frappe._dict(script=_BAD, disabled=0, script_type="API")
