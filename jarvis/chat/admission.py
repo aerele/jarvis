@@ -283,7 +283,8 @@ def _legacy_streaming_count(target: str, *, fresh_cutoff=None) -> int:
 
 	Starts from the few ``streaming=1`` rows (index ``streaming_recovering``) and checks
 	each is its chat's newest assistant row. The old form grouped EVERY assistant row
-	first: 12-19 s at 2M messages, under the shard lock that Send and the pump share."""
+	first: about 1 s at 2M messages (10 s on sites without the role_conv_seq index),
+	under the shard lock that Send and the pump share."""
 	return frappe.db.sql(
 		"""
 		SELECT COUNT(*)
