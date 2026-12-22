@@ -192,6 +192,10 @@ export const confirmSiteLogin = ({ card, conversation = "", remember = false }) 
 		...(conversation ? { conversation } : {}),
 		remember: remember ? 1 : 0,
 	});
+// The person signed in by hand: closes their sign-in card. `call`, not `post`: the caller reads
+// the whole discard reply (ok, reason_code) with dismissReplyOutcome.
+export const signedInByHand = ({ card, conversation = "" }) =>
+	call(CP + "signed_in_by_hand", { card, ...(conversation ? { conversation } : {}) });
 // The person's yes on an "Approve payment" card: the sealed pay click is made once.
 export const confirmPay = ({ card, conversation = "" }) =>
 	post(CP + "confirm_pay", { card, ...(conversation ? { conversation } : {}) });

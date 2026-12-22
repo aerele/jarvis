@@ -190,6 +190,7 @@ ENDPOINTS = {
 		"allow_site_login",
 		"ask_before_sign_in",
 		"confirm_site_login",
+		"signed_in_by_hand",
 		"confirm_pay",
 	),
 	"api_web": ("list_web_activity",),

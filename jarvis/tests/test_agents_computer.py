@@ -2880,6 +2880,33 @@ class TestSignInConsent(_SignInBase):
 		self.assertTrue(_parked(self.sign_in()))
 		self.assertEqual(len(self.pool.logins), 1)
 
+	def test_signed_in_by_hand_closes_the_card_and_never_says_declined(self):
+		self.share(self.agent_row, OTHER)
+		note = "the person says they signed in to example.com by hand in the computer"
+		# A request card first (no saved login), then a consent card.
+		for kind in ("request", "consent"):
+			with self.subTest(kind=kind):
+				if kind == "consent":
+					self.save_login(ask=True)
+				token = self.park()[0]
+				with _as(OTHER), self.assertRaises(frappe.PermissionError):
+					api_computer.signed_in_by_hand(token)
+				frappe.db.set_value("Jarvis Conversation", self.conv, "pending_agent_notes", None)
+				with _as(OWNER):
+					self.assertTrue(api_computer.signed_in_by_hand(token, conversation=self.conv)["ok"])
+				self.assertEqual(frappe.db.get_value("Jarvis Pending Action", token, "status"), "Discarded")
+				queued = frappe.db.get_value("Jarvis Conversation", self.conv, "pending_agent_notes")
+				self.assertIn(note, queued)
+				self.assertNotIn("declined the pending action", queued)
+		self.assertEqual(self.pool.logins, [])
+		# A pay card is not a sign-in card.
+		self.pool.page = dict(TestPayApproval.CHECKOUT)
+		pay = {"action": "pay", "ref": "e9", "amount": "Rs 2,499.00", "what": "2 items"}
+		self.assertTrue(_parked(self.call("computer_act", self.key, persist=False, **pay)))
+		with _as(OWNER), self.assertRaises(frappe.PermissionError):
+			api_computer.signed_in_by_hand(self.last_token)
+		self.assertEqual(frappe.db.get_value("Jarvis Pending Action", self.last_token, "status"), "Pending")
+
 	def test_do_not_ask_again_comes_only_from_the_persons_card_and_can_be_undone(self):
 		saved = self.save_login(ask=True)
 		token = self.park()[0]

@@ -132,6 +132,7 @@ CLASSIFICATION = {
 	"jarvis.agents.api_computer.list_computer_activity": ("SKIPPED", "read"),
 	"jarvis.agents.api_computer.list_site_logins": ("SKIPPED", "read"),
 	"jarvis.agents.api_computer.save_site_login": ("LOGGED", None, "action", None, 0),
+	"jarvis.agents.api_computer.signed_in_by_hand": ("LOGGED", None, "action", None, 0),
 	"jarvis.agents.api_computer.take_control": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
 	"jarvis.agents.api_computer.watch": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
 	"jarvis.agents.api_memory.clear_my_memory": ("LOGGED", None, "action", None, 0),

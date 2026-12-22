@@ -3,6 +3,10 @@ import { mount } from "@vue/test-utils";
 
 vi.mock("frappe-ui", () => ({
 	Badge: { props: ["label"], template: '<span class="badge">{{ label }}</span>' },
+	Button: { props: ["label"], template: "<button>{{ label }}</button>" },
+}));
+vi.mock("@/pages/agents/components/SiteLoginDialog.vue", () => ({
+	default: { template: "<div />" },
 }));
 
 import { pendingCardOf } from "@/lib/actionSummary";
@@ -49,5 +53,17 @@ describe("Open the computer? card", () => {
 		// the text keeps its line breaks (the style turns each into a new line)
 		expect(rows[0].element.textContent).toBe("example.com\n*.shop.example.org");
 		expect(rows[1].element.textContent).toBe("price list.xlsx\nlogo.png");
+	});
+});
+
+describe("Sign in card", () => {
+	const card = { kind: "login_request", host: "example.com" };
+
+	it("offers I already signed in only where the host listens, and emits it", async () => {
+		const deaf = mount(PendingCard, { props: { card, itemId: "t1" } });
+		expect(deaf.find("[data-signed-in]").exists()).toBe(false);
+		const w = mount(PendingCard, { props: { card, itemId: "t1", onSignedIn: () => {} } });
+		await w.find("[data-signed-in]").trigger("click");
+		expect(w.emitted("signed-in")).toHaveLength(1);
 	});
 });

@@ -1887,6 +1887,7 @@
 								:details="pendingDetailsOf(pa)"
 								:item-id="pa.token"
 								@dismiss="discardPending(pa)"
+								@signed-in="signedInPending(pa)"
 							/>
 							<div v-if="pa.error" style="margin: 8px 0">
 								<ActionError
@@ -1979,6 +1980,7 @@
 									:item-id="pa.token"
 									:token="pa.token"
 									@dismiss="discardPending(pa)"
+									@signed-in="signedInPending(pa)"
 								/>
 								<template v-else>
 									<div v-if="pendingNoteOf(pa)" class="jv-pending-note">
@@ -3971,6 +3973,7 @@ import ThreadSkeleton from "@/components/chat/ThreadSkeleton.vue";
 import { takeFirstLoad } from "@/lib/bootSplash";
 import { useSkeletonGate } from "@/lib/skeletonGate";
 import PendingCard from "@/components/PendingCard.vue";
+import { signedInByHand } from "@/api/agentsFramework";
 import DraftCard from "@/components/chat/DraftCard.vue";
 import ReceiptChip from "@/components/ReceiptChip.vue";
 import Message from "@/components/chat/Message.vue";
@@ -8849,7 +8852,7 @@ async function onTypedConfirmResolved(r, view = captureChatView()) {
 // chip, and queue a note so the agent's next turn learns it was vetoed. Fires NO
 // agent turn. Storage/transport failures keep the card visible so an outage is
 // not mistaken for a successful discard; the server-side token still self-expires.
-async function discardPending(pa) {
+async function discardPending(pa, { byHand = false } = {}) {
 	if (!pa || pa.busy) return;
 	const token = pa.token;
 	const view = captureChatView(token);
@@ -8865,7 +8868,9 @@ async function discardPending(pa) {
 	inflightTokens.add(token);
 	noteSettleAnchor(token);
 	try {
-		const r = await api.dismissTool(token, view.conversation);
+		const r = byHand
+			? await signedInByHand({ card: token, conversation: view.conversation })
+			: await api.dismissTool(token, view.conversation);
 		if (!pendingActionIsCurrent(view)) return;
 		// Re-fetch (applyCardOutcome) so the durable "discarded" chip shows in the thread.
 		const out = dismissReplyOutcome(r);
@@ -8884,6 +8889,11 @@ async function discardPending(pa) {
 			inflightTokens.delete(token);
 		}
 	}
+}
+
+// The person signed in by hand: the same settle, but the agent is not told they declined.
+function signedInPending(pa) {
+	return discardPending(pa, { byHand: true });
 }
 
 // Next step offered on a create receipt (#621). The button opens the normal

@@ -48,12 +48,13 @@ const props = defineProps({
 	token: { type: String, default: null },
 });
 
-// The sign-in card (login_request) carries its own two buttons and the form: the password
+// The sign-in card (login_request) carries its own buttons and the form: the password
 // goes from the form to save_site_login and nowhere else. "Not now" asks the thread to drop
-// the card.
-const emit = defineEmits(["dismiss"]);
+// the card; "I already signed in" asks it to close the card without saying the person declined.
+const emit = defineEmits(["dismiss", "signed-in"]);
 // "Not now" shows only where the host listens for it (the chat thread does)
 const canDismiss = !!getCurrentInstance()?.vnode.props?.onDismiss;
+const canSignedIn = !!getCurrentInstance()?.vnode.props?.onSignedIn;
 const loginOpen = ref(false);
 const loginSaved = ref(false);
 const loginContinued = ref(false);
@@ -815,6 +816,13 @@ function tableNote(t) {
 					/>
 					<span v-else class="jv-pcard-caption">Sign in from the chat.</span>
 					<Button
+						v-if="canSignedIn"
+						variant="ghost"
+						label="I already signed in"
+						data-signed-in
+						@click="emit('signed-in')"
+					/>
+					<Button
 						v-if="canDismiss"
 						variant="ghost"
 						label="Not now"
@@ -865,6 +873,13 @@ function tableNote(t) {
 						@click="signInNow"
 					/>
 					<span v-else class="jv-pcard-caption">Sign in from the chat.</span>
+					<Button
+						v-if="canSignedIn"
+						variant="ghost"
+						label="I already signed in"
+						data-signed-in
+						@click="emit('signed-in')"
+					/>
 					<Button
 						v-if="canDismiss"
 						variant="ghost"

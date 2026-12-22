@@ -264,6 +264,34 @@ def confirm_site_login(card: str, conversation: str | None = None, remember: int
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+def signed_in_by_hand(card: str, conversation: str | None = None) -> dict:
+	"""The caller signed in by hand on the computer: their own waiting sign-in card
+	(``login_request`` or ``login_consent``) is closed. Nothing is typed and no agent turn
+	starts; the agent's next turn is told to look at the page. Returns the discard result."""
+	refuse_in_tool_dispatch()
+	_refuse_impersonated()
+	user_agents.require_enabled()
+	request = _login_request(card, frappe.session.user, conversation, ("login_request", "login_consent"))
+	from jarvis.chat import agent_notes
+	from jarvis.chat.actions_api import _dismiss_core
+
+	# typed=True: no "the user declined" note, the one below is true instead.
+	result = _dismiss_core(card, request.conversation, typed=True)
+	if request.conversation and result.get("ok") and result.get("reason_code") != "already_handled":
+		try:
+			agent_notes.append(
+				request.conversation,
+				f"the person says they signed in to {request.host} by hand in the computer, so the "
+				"sign-in card was closed. Look at the page before you go on. Ask for this sign-in "
+				"again only if the page still shows a sign-in form.",
+			)
+		except Exception:
+			frappe.log_error(title="signed_in_by_hand note failed", message=frappe.get_traceback())
+	return result
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
 def confirm_pay(card: str, conversation: str | None = None) -> dict:
 	"""The caller presses Pay on their own waiting "Approve payment" card (``pay_approval``):
 	the sealed pay click is made now, once, if the box, the page host and the card's age still
@@ -285,9 +313,9 @@ def confirm_pay(card: str, conversation: str | None = None) -> dict:
 	return _ok({"continued": bool(isinstance(answer, dict) and answer.get("ok"))})
 
 
-def _login_request(card, user: str, conversation, kind: str) -> frappe._dict:
-	"""The caller's own waiting sign-in card of ``kind``: ``{host, agent, conversation}`` as
-	sealed at park, or a refusal."""
+def _login_request(card, user: str, conversation, kind: str | tuple) -> frappe._dict:
+	"""The caller's own waiting sign-in card of ``kind`` (or of one of several kinds):
+	``{host, agent, conversation}`` as sealed at park, or a refusal."""
 	from jarvis.chat import pending_confirm
 
 	record = pending_confirm.peek(card) if isinstance(card, str) else None
@@ -298,7 +326,7 @@ def _login_request(card, user: str, conversation, kind: str) -> frappe._dict:
 		or record.get("owner") != user
 		or record.get("tool") != "computer_act"
 		or not isinstance(shown, dict)
-		or shown.get("kind") != kind
+		or shown.get("kind") not in ((kind,) if isinstance(kind, str) else kind)
 		or not shown.get("host")
 		or (conversation and conversation != record.get("conversation"))
 	):
