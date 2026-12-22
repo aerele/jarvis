@@ -122,7 +122,7 @@ export function recordEvent(e) {
 			surface: "pwa_chat",
 			error_code: e.code || "run_error",
 			error_class: "RunError",
-			message: e.error || "Something went wrong during the run.",
+			message: e.error || "The run failed and sent no error text.",
 			conversation: conv,
 			run_id: e.run_id || "",
 		});
