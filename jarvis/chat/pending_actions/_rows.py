@@ -162,6 +162,15 @@ def _error_text(result, crashed: bool) -> str:
 	return (message or _ROW_CRASHED)[:_ERROR_CAP]
 
 
+def _end_run(row) -> None:
+	"""A row that failed ends an approved skill run behind this card, as a failed card does
+	(``_claim_and_run``)."""
+	if row.kind == "chat" and not row.get("collaboration_binding"):
+		from jarvis.chat import turn_message_binding
+
+		turn_message_binding.end_skill_autorun_if_open(row.conversation, "card_failed")
+
+
 def _create_one(row, call: dict, index: int, state: dict) -> dict:
 	"""Create row ``index`` as ``exec_user`` and record the outcome. The row's lock is held
 	on entry; a created row commits with its state. Returns the row's state entry."""
@@ -190,6 +199,7 @@ def _create_one(row, call: dict, index: int, state: dict) -> dict:
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the record and its state land together
 		return entry
 	_discard_failed_dispatch(row, args, crash_tb, result=result)
+	_end_run(row)
 	entry = {"s": FAILED_ROW, "error": _error_text(result, bool(crash_tb))}
 	# The rollback let go of the lock: take it again to write the failed row's state.
 	fresh = get_row(row.name, lock="update")
@@ -223,25 +233,33 @@ def _open_row(name: str, approver: str, conversation: str | None, arm=None):
 	if not is_rowwise(row):
 		frappe.db.rollback()
 		return None, None, _refusal(*_NOT_ROWWISE)
+	refusal = _still_allowed(row, approver, arm)
+	if refusal:
+		return None, None, refusal
+	return row, adopt, None
+
+
+def _still_allowed(row, approver: str, arm=None) -> dict | None:
+	"""The checks a row call makes under the card's lock, before anything is made: the close
+	fences, the preflight (an armed run, the identity) and the agents-paused switch. Repeated
+	for every later row of one call, so a close, a pause or a disabled user that lands between
+	two rows stops the rest (they stay waiting). A refusal has released the lock, except a
+	closed card, which is ended with what it made."""
 	from jarvis.chat.agent_closure import confirmation_is_current
 
 	if not confirmation_is_current(row, lock=True):
-		return None, None, _cancel_unrun_safety_update(row, approver)
+		return _cancel_unrun_safety_update(row, approver)
 	refused = _preflight(row, approver, arm)
 	if refused:
 		frappe.db.rollback()
-		return None, None, refused
+		return refused
 	if _write_agent(row) and _agents_paused():
 		frappe.db.rollback()
-		return (
-			None,
-			None,
-			_refusal(
-				_PAUSED_CODE,
-				"All agents are paused on this site. Ask your Jarvis admin to turn them back on, then try again.",
-			),
+		return _refusal(
+			_PAUSED_CODE,
+			"All agents are paused on this site. Ask your Jarvis admin to turn them back on, then try again.",
 		)
-	return row, adopt, None
+	return None
 
 
 def _indexes(row, rows) -> list[int] | None:
@@ -307,6 +325,10 @@ def create_rows(
 			row, got = _locked(name)
 			if not got or not row or row.status != PENDING:
 				break
+			# a close, a pause or a disabled user between two rows: the rest stay waiting
+			refusal = _still_allowed(row, approver, arm)
+			if refusal:
+				return {**refusal, **_view(get_row(name) or row)}
 		state = load(row)
 		touched[index] = _create_one(row, call, index, state)
 	row = get_row(name) or row
@@ -321,7 +343,11 @@ def create_rows(
 	)
 	if finished:
 		out = _finish(row, approver, state, adopt=adopt, defer=defer, batch_id=batch_id)
-		if arm and out.get("pa_status") == EXECUTED:
+		data = out.get("data") or {}
+		clean = out.get("pa_status") == EXECUTED and not data.get("failed") and not data.get("not_created")
+		if arm and clean:
+			# "Approve & run" opens the run only for a card that made every row it was asked to
+			# make; a failed row or one left uncreated ends the run, as a failed card does.
 			try:
 				arm.apply(row)
 			except Exception:
@@ -455,6 +481,8 @@ def _finish(row, approver: str, state: dict, *, adopt=None, defer: bool = False,
 			result = api_failure(result, name)
 		cols["sealed_settlement"] = _seal.seal_settlement(name, {"result": result, "outcome": outcome})
 	_save(name, state)
+	if status == FAILED or (result.get("data") or {}).get("failed"):
+		_end_run(row)
 	done = _terminal_update(name, [PENDING], status, reason_code=code, **cols)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before settle
 	if done and not defer:

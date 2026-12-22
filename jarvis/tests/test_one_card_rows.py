@@ -5,7 +5,7 @@ row kept on the card's row. The card ends once, with one receipt and one continu
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
@@ -238,6 +238,64 @@ class TestWholeCardRoutes(_Base):
 		self.assertFalse(_rows.is_rowwise(self.row(token)))
 		out = self.rows(token, [0])
 		self.assertFalse(out["ok"])
+
+
+class TestRunGuards(_Base):
+	"""Approve & run, and the checks that must hold for every row, not only the first."""
+
+	def arm(self):
+		return pa.ArmHook(refuse=lambda row: None, apply=MagicMock())
+
+	def test_approve_and_run_opens_the_run_only_for_a_card_that_made_every_row(self):
+		clean = self.card(_docs(2))
+		arm = self.arm()
+		self.rows(clean, None, finish="always", arm=arm)
+		arm.apply.assert_called_once()
+		bad = _docs(2, prefix="pa-test-bad")
+		bad[1]["values"]["allocated_to"] = "pa-nobody@example.com"
+		failing = self.card(bad)  # the first card ended, so it is superseded by this one's park
+		arm2 = self.arm()
+		with patch("jarvis.chat.turn_message_binding.end_skill_autorun_if_open") as end:
+			self.rows(failing, None, finish="always", arm=arm2)
+		arm2.apply.assert_not_called()
+		end.assert_called_with(self.conv, "card_failed")
+
+	def test_a_failed_row_ends_an_approved_run(self):
+		docs = _docs(2)
+		docs[0]["values"]["allocated_to"] = "pa-nobody@example.com"
+		token = self.card(docs)
+		with patch("jarvis.chat.turn_message_binding.end_skill_autorun_if_open") as end:
+			self.rows(token, None)
+		end.assert_called_with(self.conv, "card_failed")
+
+	def test_a_refusal_between_two_rows_stops_the_rest(self):
+		token = self.card(_docs(3))
+		refusal = {"ok": False, "error": {"type": "InvalidConfirmation", "message": "no"}, "reason_code": "x"}
+		# the first check is the call's own; the second is before row 1
+		with patch.object(_rows, "_preflight", side_effect=[None, refusal]):
+			out = self.rows(token, None)
+		self.assertFalse(out["ok"])
+		self.assertEqual(self.made(), ["pa-test-row-0"])
+		self.assertEqual(out["counts"]["waiting"], 2)
+		self.assertEqual(self.row(token)["status"], "Pending")
+
+	def test_agents_paused_between_two_rows_stops_the_rest(self):
+		token = self.card(_docs(3))
+		with (
+			patch.object(_rows, "_write_agent", return_value="agent"),
+			patch.object(_rows, "_agents_paused", side_effect=[False, True]),
+		):
+			out = self.rows(token, None)
+		self.assertFalse(out["ok"])
+		self.assertEqual(self.made(), ["pa-test-row-0"])
+
+	def test_a_close_between_two_rows_ends_the_card_with_what_was_made(self):
+		token = self.card(_docs(3))
+		with patch("jarvis.chat.agent_closure.confirmation_is_current", side_effect=[True, False]):
+			out = self.rows(token, None)
+		self.assertFalse(out["ok"])
+		self.assertEqual(self.made(), ["pa-test-row-0"])
+		self.assertEqual(self.row(token)["status"], "Executed")  # reports the one it made
 
 
 class TestCap(FrappeTestCase):
