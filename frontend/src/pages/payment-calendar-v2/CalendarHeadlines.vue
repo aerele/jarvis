@@ -40,9 +40,10 @@
 					<span v-if="card.pill" class="pcal2-metric-state">{{ card.pill }}</span>
 					<span v-else class="pcal2-metric-period">{{ card.period }}</span>
 				</div>
-				<strong class="pcal2-headline-value" :class="{ 'pcal2-text': card.text }">{{
-					card.value
-				}}</strong>
+				<strong class="pcal2-headline-value" :class="{ 'pcal2-text': card.text }">
+					<span v-if="card.valueLoading" class="pcal2-skeleton-mark"></span>
+					<template v-else>{{ card.value }}</template>
+				</strong>
 				<p v-if="card.note" class="pcal2-headline-note">{{ card.note }}</p>
 				<dl v-if="card.breakdown" class="pcal2-headline-breakdown">
 					<div
@@ -151,9 +152,7 @@ function overdueCard(side) {
 			disabled: true,
 			state: "unavailable",
 			pill: __("Preparing"),
-			value: __("Preparing outstanding amounts…"),
-			text: true,
-			note: __("Calculating outstanding amounts."),
+			valueLoading: true,
 			foot: period,
 		};
 	}
