@@ -10,6 +10,7 @@
   "conversation",
   "tool_call_id",
   "tool",
+  "args_hash",
   "status",
   "rolled_back",
   "committed_mid_run",
@@ -39,6 +40,14 @@
    "in_list_view": 1,
    "label": "Tool",
    "length": 140
+  },
+  {
+   "description": "SHA-256 of the call's arguments. A stored result is replayed only for the same tool and the same arguments.",
+   "fieldname": "args_hash",
+   "fieldtype": "Data",
+   "label": "Args Hash",
+   "length": 64,
+   "read_only": 1
   },
   {
    "default": "running",
@@ -85,7 +94,7 @@
  "issingle": 0,
  "istable": 0,
  "links": [],
- "modified": "2026-12-19 00:00:00.000000",
+ "modified": "2026-12-22 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Tool Write",

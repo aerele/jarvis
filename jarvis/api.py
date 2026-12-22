@@ -267,7 +267,6 @@ def _private_input_recovery_unavailable() -> dict:
 def _private_input_recovery_user(session_key: str) -> str | None:
 	"""Return a live legacy Deposit run-as user, without a customer receipt."""
 	from jarvis.chat.collaboration import is_collaborative_session, legacy_session_user
-	from jarvis.chat.device import session_device_is_stale
 	from jarvis.permissions import is_valid_unattended_owner
 
 	try:
@@ -276,16 +275,7 @@ def _private_input_recovery_user(session_key: str) -> str | None:
 		user = legacy_session_user(session_key)
 		if not is_valid_unattended_owner(user):
 			return None
-		try:
-			row_device = (
-				frappe.db.get_value("Jarvis Chat Session", {"session_key": session_key}, "chat_device_id")
-				or ""
-			).strip()
-		except Exception:
-			# Preserve normal plugin-call compatibility during the column rollout.
-			row_device = ""
-		current_device = (frappe.db.get_single_value("Jarvis Settings", "chat_device_id") or "").strip()
-		if session_device_is_stale(row_device, current_device):
+		if _session_device_stale(session_key):
 			return None
 		return user
 	except (frappe.PermissionError, AttributeError, TypeError):
@@ -465,21 +455,7 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 		#      through - we tolerate the AttributeError-ish read failure
 		#      so call_tool doesn't 500 on the first call after a deploy.
 		# Once everyone is migrated the strict check applies uniformly.
-		try:
-			row_device = (
-				frappe.db.get_value(
-					"Jarvis Chat Session",
-					{"session_key": session_key},
-					"chat_device_id",
-				)
-				or ""
-			).strip()
-		except Exception:
-			row_device = ""
-		current_device = (frappe.db.get_single_value("Jarvis Settings", "chat_device_id") or "").strip()
-		from jarvis.chat.device import session_device_is_stale
-
-		if session_device_is_stale(row_device, current_device):
+		if _session_device_stale(session_key):
 			_record_auth_rejected("stale_session", actor=plugin_user)  # activity, plan 4.3(5)
 			frappe.local.response.http_status_code = 401
 			from jarvis.tools import _delegate_capability
@@ -711,7 +687,6 @@ def _status_session_refusal(session_key: str) -> dict | None:
 	for a live user, bound to the current device pairing. A shared chat answers
 	``unknown``: its calls are never tracked."""
 	from jarvis.chat.collaboration import legacy_session_user
-	from jarvis.chat.device import session_device_is_stale
 
 	try:
 		user = legacy_session_user(session_key)
@@ -723,14 +698,29 @@ def _status_session_refusal(session_key: str) -> dict | None:
 	if not frappe.db.get_value("User", user, "enabled"):
 		frappe.local.response.http_status_code = 403
 		return _error("PermissionError", "session user is disabled or unknown")
-	row_device = (
-		frappe.db.get_value("Jarvis Chat Session", {"session_key": session_key}, "chat_device_id") or ""
-	).strip()
-	current_device = (frappe.db.get_single_value("Jarvis Settings", "chat_device_id") or "").strip()
-	if session_device_is_stale(row_device, current_device):
+	if _session_device_stale(session_key):
 		frappe.local.response.http_status_code = 401
 		return _error("AuthenticationError", "session is bound to a previous device pairing")
 	return None
+
+
+def _session_device_stale(session_key: str) -> bool:
+	"""True when ``session_key`` was issued under a device pairing the bench has since
+	replaced. The one device check of every signed plugin entry point (``call_tool``,
+	``tool_call_status``, the private-input recovery). A failed read of the session's
+	``chat_device_id`` (a bench not yet migrated to that column) counts as not stale,
+	so a deploy never turns every call into a 500. The reads and their order are the
+	ones each of those paths made before it shared this."""
+	from jarvis.chat.device import session_device_is_stale
+
+	try:
+		row_device = (
+			frappe.db.get_value("Jarvis Chat Session", {"session_key": session_key}, "chat_device_id") or ""
+		).strip()
+	except Exception:
+		row_device = ""
+	current_device = (frappe.db.get_single_value("Jarvis Settings", "chat_device_id") or "").strip()
+	return session_device_is_stale(row_device, current_device)
 
 
 def _dispatch_current_user(tool: str, args: dict | str | None) -> dict:
@@ -1157,7 +1147,7 @@ def _dispatch_from_session(
 				preview=isinstance(parsed_args, dict) and _as_bool(parsed_args.get("preview")),
 				private=result_mode is not None or _private_output.metadata_redacted(),
 			):
-				write_entry = tool_write_ledger.begin(conv, tool_call_id, tool)
+				write_entry = tool_write_ledger.begin(conv, tool_call_id, tool, parsed_args)
 				if isinstance(write_entry, dict):
 					refusal, write_entry = write_entry, None
 					# A repeat of the SAME call id gets no receipt: the first call owns the
@@ -1272,13 +1262,22 @@ def _dispatch_from_session(
 				# ledger's running -> done must ride the same transaction as the tool's write.
 				# Nothing above commits. A tracked call is never private, so receipt is result.
 				result = receipt = tool_write_ledger.finish(write_entry, result)
-			_persist_and_publish_tool_call(
-				session_key=session_key,
-				tool=tool,
-				args=parsed_args,
-				result=receipt,
-				tool_call_id=tool_call_id,
-			)
+				if write_entry.rolled_back:
+					_record_lost_write(step_run, tool, parsed_args, result, started_ms)
+			try:
+				_persist_and_publish_tool_call(
+					session_key=session_key,
+					tool=tool,
+					args=parsed_args,
+					result=receipt,
+					tool_call_id=tool_call_id,
+				)
+			except Exception as exc:
+				if write_entry is not None:
+					# The 500 that follows rolls back the ledger's close with the write: say
+					# failed now, or a poll and a same-id retry would read "running".
+					tool_write_ledger.abort(write_entry, exc)
+				raise
 			return result
 	finally:
 		if isinstance(write_entry, tool_write_ledger.Entry):
@@ -1289,6 +1288,21 @@ def _dispatch_from_session(
 		_agent_run_ctx.take_armed_by_macro()  # belt: never leak an armed marker across dispatches
 		_agent_run_ctx.take_armed_by_skill()  # belt: same for the approved-skill-run marker
 		_agent_run_ctx.take_request_autorun_applied()  # belt: same for the request-scoped marker
+
+
+def _record_lost_write(step_run, tool: str, args, result: dict, started_ms: float) -> None:
+	"""A write that lost the ledger fence was rolled back whole, and the ok step and
+	audit row it had made went with it. Leave a failed step and audit line in their
+	place; the chat receipt (the WriteTimedOut envelope) follows as usual. Both
+	recorders are best-effort; this never raises over the result."""
+	message = (result.get("error") or {}).get("message") or ""
+	try:
+		_record_tool_step(step_run, tool, args, None, ok=False, started_ms=started_ms, error_message=message)
+		audit.record(tool=tool, args=args, ok=False, error_code="WriteTimedOut", error_message=message)
+	except Exception:
+		frappe.log_error(
+			title="jarvis.tool_write_ledger: lost write trail failed", message=frappe.get_traceback()
+		)
 
 
 # A run this slow is not snapshotted: the create would push the call past the plugin's 30 s abort.

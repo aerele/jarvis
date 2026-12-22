@@ -16,6 +16,9 @@ the run's commits (a ``before_commit`` callback): the first one marks the row
 that finds the row already failed is refused (``WriteFenceLost``), so it cannot save a
 write a poll has reported as rolled back.
 
+A full rollback inside the run clears ``before_commit``; rollback callbacks arm the
+watch again, so a commit after it is still seen.
+
 ``api`` calls ``tracks``, ``begin``, ``finish``, ``abort`` and ``status`` only.
 """
 
@@ -34,11 +37,17 @@ DOCTYPE = "Jarvis Tool Write"
 # A running row younger than this does not block the next write: the plugin waits 30 s
 # for each call, so the model's parallel writes in one reply are all still awaited.
 ORPHAN_S = 35
-# A row nobody may force-fail (below) is closed as WriteOutcomeUnknown after this, so a
-# dead worker cannot block its chat for ever.
-STALE_S = 15 * 60
 LIMIT_KEY = "jarvis_agent_write_limit_s"
 LIMIT_DEFAULT_S = 100
+# A row nobody may force-fail (below) is closed as WriteOutcomeUnknown after stale_s(),
+# so a dead worker cannot block its chat for ever. Every tool on that list runs inside
+# the web request, and the web server stops a request at http_timeout; past that plus
+# STALE_MARGIN_S the request is gone. run_import and export_query hand the long part to
+# a background job: their row closes when the request returns, and the job reports on
+# its own (the import announcement, the export job row), not through this ledger.
+STALE_MARGIN_S = 60
+# Frappe's own fallback for an unset http_timeout (database.get_query_execution_timeout).
+HTTP_TIMEOUT_DEFAULT_S = 300
 RESULT_MAX_BYTES = 256 * 1024
 RETENTION_DAYS = 7
 PURGE_BATCH = 500
@@ -66,7 +75,16 @@ EARLY_COMMIT_TOOLS = frozenset(
 OUTSIDE_EFFECT_TOOLS = frozenset({"call_connector", "run_method", "send_whatsapp"})
 NEVER_FORCE_FAIL = EARLY_COMMIT_TOOLS | OUTSIDE_EFFECT_TOOLS
 
-_ROW_FIELDS = ("name", "tool", "status", "rolled_back", "committed_mid_run", "started_at", "result_json")
+_ROW_FIELDS = (
+	"name",
+	"tool",
+	"args_hash",
+	"status",
+	"rolled_back",
+	"committed_mid_run",
+	"started_at",
+	"result_json",
+)
 
 
 class WriteFenceLost(Exception):
@@ -87,26 +105,33 @@ class Entry:
 		self.tool = tool
 		self.committed = False  # the run committed and the row says so
 		self.lost = False  # a commit found the row already failed
+		self.rolled_back = False  # finish() lost the fence and rolled the write back
+		self.watch_lost = False  # the watch was found gone: a commit may have gone unseen
 		self._armed = False
 
 	def arm(self) -> None:
 		frappe.db.before_commit.add(self._on_commit)
+		frappe.db.before_rollback.add(self._on_rollback)
 		self._armed = True
 
-	def disarm(self) -> bool:
-		"""Stop watching. True when the watch was gone before this: a full rollback
-		inside the run cleared it, so a later commit could have gone unseen."""
+	def disarm(self) -> None:
+		"""Stop watching. Sets ``watch_lost`` when the watch was gone before this, so a
+		commit could have gone unseen (``_on_rollback`` normally keeps it in place)."""
 		if not self._armed:
-			return False
+			return
 		self._armed = False
-		functions = frappe.db.before_commit._functions
-		gone = self._on_commit not in functions
-		while self._on_commit in functions:
-			functions.remove(self._on_commit)
-		return gone and not self.committed
+		gone = self._on_commit not in frappe.db.before_commit._functions
+		for queue, callback in (
+			(frappe.db.before_commit, self._on_commit),
+			(frappe.db.before_rollback, self._on_rollback),
+			(frappe.db.after_rollback, self._after_rollback),
+		):
+			while callback in queue._functions:
+				queue._functions.remove(callback)
+		self.watch_lost = gone and not self.committed
 
-	def may_have_committed(self, gone: bool) -> bool:
-		return self.committed or gone or self.tool in NEVER_FORCE_FAIL
+	def may_have_committed(self) -> bool:
+		return self.committed or self.watch_lost or self.tool in NEVER_FORCE_FAIL
 
 	def _on_commit(self) -> None:
 		if not self._armed or self.committed:
@@ -115,10 +140,25 @@ class Entry:
 			self.committed = True
 			return
 		self.lost = True
-		# Armed again so that every later commit in this run is refused too, until a
-		# rollback (which clears the callbacks) or the close takes it off.
+		# Armed again so that every later commit in this run is refused too, until the
+		# close takes it off. This commit already cleared the rollback queues.
 		frappe.db.before_commit.add(self._on_commit)
+		frappe.db.before_rollback.add(self._on_rollback)
 		raise WriteFenceLost(f"{self.tool} was already declared failed; its commit was refused")
+
+	# A full rollback inside the run clears ``before_commit`` and then runs
+	# ``before_rollback`` and ``after_rollback``. Without these two, a commit after it
+	# would go unseen and a poll could report saved work as rolled back. Each one adds
+	# the other, never itself: ``CallbackManager.run`` loops until its queue is empty.
+	def _on_rollback(self) -> None:
+		if not self._armed or self.committed:
+			return
+		frappe.db.before_commit.add(self._on_commit)
+		frappe.db.after_rollback.add(self._after_rollback)
+
+	def _after_rollback(self) -> None:
+		if self._armed and not self.committed:
+			frappe.db.before_rollback.add(self._on_rollback)
 
 
 def tracks(
@@ -136,31 +176,34 @@ def tracks(
 	)
 
 
-def begin(conversation: str, tool_call_id: str, tool: str) -> Entry | dict | None:
+def begin(conversation: str, tool_call_id: str, tool: str, args) -> Entry | dict | None:
 	"""Before the tool runs: a refusal envelope, an open ``Entry``, or None (run the
-	tool untracked, because the ledger itself failed; a write never fails for that)."""
+	tool untracked: the call id already names another call, or the ledger itself
+	failed; a write never fails for that). ``args`` are the parsed args the tool runs with."""
+	digest = args_hash(args)
+	reused = False
 	try:
-		refusal = _preflight(conversation, tool_call_id, tool)
-	except _CallIdReused:
-		return None
+		refusal, reused = _preflight(conversation, tool_call_id, tool, digest)
 	except Exception:
 		frappe.log_error(title="jarvis.tool_write_ledger: gate failed", message=frappe.get_traceback())
 		refusal = None
 	if refusal is not None:
 		return refusal
-	return _open(conversation, tool_call_id, tool)
+	if reused:
+		return None
+	return _open(conversation, tool_call_id, tool, digest)
 
 
 def finish(entry: Entry, result: dict) -> dict:
 	"""After the tool returned, BEFORE anything commits: close the row in the tool's
 	own transaction. Returns what the caller must answer with."""
-	gone = entry.disarm()
+	entry.disarm()
 	# A failed call ("not ok"): _dispatch_and_wrap has already rolled it back to its
 	# savepoint, and the envelope is the tool's own error (rolled_back stays 0).
 	ok = isinstance(result, dict) and result.get("ok") is True
 	if _close(entry.name, "done" if ok else "failed", result):
 		return result
-	if entry.may_have_committed(gone):
+	if entry.may_have_committed():
 		frappe.log_error(
 			title="jarvis.tool_write_ledger: write ended after it was declared failed",
 			message=f"{entry.tool} {entry.name}: part of it was committed, so it was kept",
@@ -168,19 +211,21 @@ def finish(entry: Entry, result: dict) -> dict:
 		return result
 	# A poll already told the plugin this write was rolled back: make that true.
 	_rollback_request()
+	entry.rolled_back = True
 	return timed_out_error(entry.tool)
 
 
 def abort(entry: Entry, exc: BaseException) -> None:
-	"""The tool raised past its envelope (a 500 follows). Record ``failed`` and commit it
-	on its own, because the request's rollback would take the row back to running."""
-	gone = entry.disarm()
+	"""The call raised past its envelope (a 500 follows): in the tool, or in the receipt
+	after ``finish``. Record ``failed`` and commit it on its own, because the request's
+	rollback would take the row back to running. A row already closed is left as it is."""
+	entry.disarm()
 	_rollback_request()
 	if entry.lost or isinstance(exc, WriteFenceLost):
 		return  # a poll already closed the row
-	message = "The tool stopped with an internal error on the site. " + (
+	message = "The call stopped with an internal error on the site. " + (
 		"Part of its work may have been saved; check before you send it again."
-		if entry.may_have_committed(gone)
+		if entry.may_have_committed()
 		else "Nothing was saved."
 	)
 	try:
@@ -228,16 +273,42 @@ def row_name(conversation: str, tool_call_id: str) -> str:
 	return hashlib.sha256(f"{conversation}\n{tool_call_id}".encode()).hexdigest()
 
 
+def args_hash(args) -> str:
+	"""A stable digest of the args a call runs with: a replay needs the same tool AND
+	the same args, so a call id reused for another call never replays an old result."""
+	text = json.dumps(args, sort_keys=True, default=str, separators=(",", ":"))
+	return hashlib.sha256(text.encode()).hexdigest()
+
+
 def write_limit_s() -> int:
 	"""Seconds after which a running write may be declared failed and rolled back."""
 	limit = frappe.utils.cint(frappe.conf.get(LIMIT_KEY))
 	return limit if limit > ORPHAN_S else LIMIT_DEFAULT_S
 
 
+def stale_s() -> int:
+	"""Seconds after which a row nobody may force-fail is closed as outcome unknown:
+	the web request that ran it has been stopped by then (site config ``http_timeout``,
+	and ``jarvis_agent_write_limit_s`` when that is longer)."""
+	http_timeout = frappe.utils.cint(frappe.conf.get("http_timeout")) or HTTP_TIMEOUT_DEFAULT_S
+	return max(write_limit_s(), http_timeout) + STALE_MARGIN_S
+
+
 def in_progress_error(tool: str) -> dict:
+	"""A DIFFERENT call refused while an earlier write on the chat still runs. It may be
+	a separate, wanted change, so the model is told to send it again once that ends."""
 	return err(
 		"WriteInProgressError",
-		f"An earlier {tool} call on this chat is still running. Nothing new was sent. "
+		f"An earlier {tool} call on this chat is still running. This call was not run. "
+		"Wait for that call's result, then send this one again if it is still needed.",
+	)
+
+
+def same_call_running_error(tool: str) -> dict:
+	"""The SAME call id again while its first run still runs: never a second run."""
+	return err(
+		"WriteInProgressError",
+		f"This {tool} call is still running on the site. Nothing new was sent. "
 		"Its result will follow; do not send this again.",
 	)
 
@@ -253,35 +324,36 @@ def timed_out_error(tool: str) -> dict:
 def _outcome_unknown_error(tool: str) -> dict:
 	return err(
 		"WriteOutcomeUnknown",
-		f"This {tool} call did not finish within 15 minutes. Whether it saved anything is "
+		f"This {tool} call did not finish within {stale_s()} s. Whether it saved anything is "
 		"unknown; check before you send it again.",
 	)
 
 
-class _CallIdReused(Exception):
-	"""The call id already has a row for ANOTHER tool: not a retry, so run untracked."""
-
-
-def _preflight(conversation: str, tool_call_id: str, tool: str) -> dict | None:
+def _preflight(conversation: str, tool_call_id: str, tool: str, digest: str) -> tuple[dict | None, bool]:
+	"""``(refusal or replay, reused)``. ``reused``: the call id already names ANOTHER
+	call (another tool or other args), so this one runs untracked, after the gate."""
+	reused = False
 	same = _settle(row_name(conversation, tool_call_id))
 	if same:
-		if same["tool"] != tool:
-			# An id is new for every model tool call. A different tool under the same id
-			# is not a retry: replaying the stored result would claim work never done.
-			frappe.logger("jarvis").warning("tool_write_ledger: call id reused by another tool; untracked")
-			raise _CallIdReused
-		# The same call again (a transport retry): never run it a second time.
-		if same["status"] == "running":
-			return SameCall(in_progress_error(same["tool"]))
-		return SameCall(_load(same["result_json"]) or _outcome_unknown_error(same["tool"]))
+		# An id is new for every model tool call. Another tool or other args under the
+		# same id is not a retry: replaying the stored result would claim work never
+		# done. A row without a hash cannot prove it is the same call, so it never replays.
+		if same["tool"] != tool or not same["args_hash"] or same["args_hash"] != digest:
+			frappe.logger("jarvis").warning("tool_write_ledger: call id reused by another call; untracked")
+			reused = True
+		elif same["status"] == "running":
+			# The same call again (a transport retry): never run it a second time.
+			return SameCall(same_call_running_error(same["tool"])), False
+		else:
+			return SameCall(_load(same["result_json"]) or _outcome_unknown_error(same["tool"])), False
 	for name in _old_running(conversation):
 		row = _settle(name)
 		if row and row["status"] == "running":
-			return in_progress_error(row["tool"])
-	return None
+			return in_progress_error(row["tool"]), reused
+	return None, reused
 
 
-def _open(conversation: str, tool_call_id: str, tool: str) -> Entry | dict | None:
+def _open(conversation: str, tool_call_id: str, tool: str, digest: str) -> Entry | dict | None:
 	name = row_name(conversation, tool_call_id)
 	frappe.db.savepoint("jarvis_tool_write_open")
 	try:
@@ -292,6 +364,7 @@ def _open(conversation: str, tool_call_id: str, tool: str) -> Entry | dict | Non
 				"conversation": conversation,
 				"tool_call_id": tool_call_id,
 				"tool": tool,
+				"args_hash": digest,
 				"status": "running",
 				"started_at": now_datetime(),
 			}
@@ -300,7 +373,7 @@ def _open(conversation: str, tool_call_id: str, tool: str) -> Entry | dict | Non
 	except frappe.DuplicateEntryError:
 		# The same call id arrived twice at once and the other request inserted first.
 		frappe.db.rollback(save_point="jarvis_tool_write_open")
-		return SameCall(in_progress_error(tool))
+		return SameCall(same_call_running_error(tool))
 	except Exception:
 		frappe.db.rollback(save_point="jarvis_tool_write_open")
 		frappe.log_error(title="jarvis.tool_write_ledger: open failed", message=frappe.get_traceback())
@@ -350,7 +423,7 @@ def _expire(row: dict) -> None:
 	forceable = not row["committed_mid_run"] and row["tool"] not in NEVER_FORCE_FAIL
 	if forceable and age > write_limit_s():
 		envelope, rolled_back = timed_out_error(row["tool"]), 1
-	elif not forceable and age > STALE_S:
+	elif not forceable and age > stale_s():
 		envelope, rolled_back = _outcome_unknown_error(row["tool"]), 0
 	else:
 		return
