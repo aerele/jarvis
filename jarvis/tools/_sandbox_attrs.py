@@ -17,6 +17,8 @@ sandbox would refuse.
 from __future__ import annotations
 
 import ast
+import re
+from collections import Counter
 from collections.abc import Set as AbstractSet
 
 import frappe
@@ -183,6 +185,8 @@ def error_text(errors: list[str], cap: int = 10) -> str:
 # The fields an agent write can fill with code that runs in the Frappe sandbox.
 SANDBOX_CODE_FIELDS = {"Server Script": ("script",), "Report": ("report_script",)}
 _FIX_LINE = "Fix every line, then call validate_script before you write it."
+_STORED_HEADING = "Already in the stored script (not why this write is refused, fix these too):"
+_LINE_NUMBER = re.compile(r"\bline \d+", re.IGNORECASE)
 
 
 def _code_fields_to_check(doctype: str, values: dict, before) -> tuple[str, ...]:
@@ -269,12 +273,62 @@ def _script_findings(
 		return unsafe_attribute_errors(code), []
 
 
+def _normalised(code):
+	"""``code`` with LF line endings and nothing blank at its end: texts equal here are
+	the same script. Spaces at the end of a line stay, because they change a triple-quoted
+	string and break a backslash continuation."""
+	if not isinstance(code, str):
+		return code
+	return code.replace("\r\n", "\n").replace("\r", "\n").rstrip()
+
+
+def _stored_errors(code) -> list[str]:
+	"""The ``validate_script`` errors stored code already has, which an edit may keep.
+	Empty, so that every error of the new code counts, when there is no stored code or it
+	cannot be validated."""
+	if not isinstance(code, str) or not code.strip():
+		return []
+	try:
+		ast.parse(code)
+	except _PARSE_FAILURES:
+		return []
+	try:
+		from jarvis.tools.validate_script import validate_script
+
+		return list(validate_script(code)["errors"])
+	except Exception:
+		frappe.log_error(
+			title="jarvis.sandbox_attrs: validate_script could not run on stored code",
+			message=frappe.get_traceback(),
+		)
+		return []
+
+
+def _split_errors(errors: list[str], code: str, stored) -> tuple[list[str], list[str]]:
+	"""``(introduced, existing)``: the ``errors`` of the new ``code``, told apart from
+	those ``stored`` already had by message without its line number, counted. A blocked
+	attribute read is always introduced: that older check covers the whole new code."""
+	blocked = set(unsafe_attribute_errors(code))
+	allowance = Counter(_LINE_NUMBER.sub("line", error) for error in _stored_errors(stored))
+	introduced, existing = [], []
+	for error in errors:
+		key = _LINE_NUMBER.sub("line", error)
+		if error not in blocked and allowance[key] > 0:
+			allowance[key] -= 1
+			existing.append(error)
+		else:
+			introduced.append(error)
+	return introduced, existing
+
+
 def check_sandbox_code(doctype: str, values: dict, before=None) -> None:
 	"""Refuse an agent write of sandbox code that ``validate_script`` reports errors for.
 
 	``values`` is what the write sets; ``before`` is the loaded document for an update
 	(None for a create). The code checked is the value that applies after the write.
-	Raises ``SandboxCodeError`` with every offending line (plain text). On an update the
+	Raises ``SandboxCodeError`` with every offending line (plain text). An update that
+	changes the code is refused only for errors it introduces (see ``_split_errors``),
+	and the message then lists the stored script's own errors apart. On an update the
 	message names the document; when the failing code is the stored value (the update
 	only makes it active) it says so."""
 	for field in _code_fields_to_check(doctype, values, before):
@@ -283,8 +337,13 @@ def check_sandbox_code(doctype: str, values: dict, before=None) -> None:
 			continue
 		# Sending the stored code back unchanged writes nothing new: it is judged as
 		# stored code, so a legacy script can still be re-enabled.
-		written = field in values and (before is None or values[field] != before.get(field))
+		written = field in values and (
+			before is None or _normalised(values[field]) != _normalised(before.get(field))
+		)
 		errors, warnings = _script_findings(doctype, code, values, before, written=written)
+		existing = []
+		if errors and written and before is not None:
+			errors, existing = _split_errors(errors, code, before.get(field))
 		if not errors:
 			continue
 		who = f"{doctype} {before.get('name')}" if before is not None and before.get("name") else doctype
@@ -295,4 +354,5 @@ def check_sandbox_code(doctype: str, values: dict, before=None) -> None:
 			head, tail = f"{who} {field}:\n", _FIX_LINE
 		# Warnings never block; they ride along only when errors already refuse the write.
 		warned = f"\nWarnings (fix these too):\n{error_text(warnings)}" if warnings else ""
-		raise SandboxCodeError(head + error_text(errors) + warned + "\n" + tail)
+		already = f"\n{_STORED_HEADING}\n{error_text(existing)}" if existing else ""
+		raise SandboxCodeError(head + error_text(errors) + already + warned + "\n" + tail)

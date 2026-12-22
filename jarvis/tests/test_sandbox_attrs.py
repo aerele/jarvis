@@ -400,15 +400,63 @@ class TestCheckSandboxCode(unittest.TestCase):
 	def test_enabling_stored_code_keeps_the_old_check_alone(self):
 		# Nobody changed the script: re-enabling it must not meet a rule that was not
 		# checked when it was saved, also when the same code is sent back with it.
-		# Changed code does meet it.
 		stored = "import os\nx = 1\n"
 		before = frappe._dict(script=stored, disabled=1, script_type="API")
 		self.assertIsNone(check_sandbox_code("Server Script", {"disabled": 0}, before))
 		self.assertIsNone(check_sandbox_code("Server Script", {"disabled": 0, "script": stored}, before))
-		self.assertIn(
-			"`import` is not allowed",
-			_raised("Server Script", {"disabled": 0, "script": stored + "y = 2\n"}, before),
-		)
+
+	def test_other_line_endings_are_not_a_change(self):
+		# Stored code that cannot be parsed has no errors to forgive, so only seeing
+		# the resend as unchanged lets it through.
+		before = frappe._dict(script="x = (\n", disabled=1, script_type="API")
+		for sent in ("x = (\r\n", "x = (\r", "x = (\n\n"):
+			with self.subTest(sent=sent):
+				self.assertIsNone(
+					check_sandbox_code("Server Script", {"disabled": 0, "script": sent}, before)
+				)
+
+	def test_an_edit_is_refused_only_for_errors_it_introduces(self):
+		stored = "import os\nrows = frappe.get_all('ToDo')\n"
+		before = frappe._dict(script=stored, disabled=0, script_type="API")
+		# The same errors on other line numbers are not new.
+		self.assertIsNone(check_sandbox_code("Server Script", {"script": "x = 1\n" + stored}, before))
+		# A second import is, and what was already there is listed apart.
+		text = _raised("Server Script", {"script": stored + "import sys\n"}, before)
+		new, old = text.split("Already in the stored script")
+		self.assertIn("line 3: `import`", new)
+		self.assertNotIn("get_all", new)
+		self.assertIn("line 1: `import`", old)
+		self.assertIn("get_all", old)
+
+	def test_a_stored_blocked_attribute_still_refuses_an_edit(self):
+		before = frappe._dict(script=_BAD, disabled=0, script_type="API")
+		text = _raised("Server Script", {"script": _BAD + "y = 2\n"}, before)
+		self.assertIn(".format is blocked", text)
+		self.assertNotIn("Already in the stored script", text)
+
+	def test_stored_code_that_cannot_be_validated_forgives_nothing(self):
+		from jarvis.tools import validate_script as module
+
+		# The same syntax error one line down would be "already there" if it counted.
+		unparsed = frappe._dict(script="x = (\n", disabled=0, script_type="API")
+		self.assertIn("SyntaxError", _raised("Server Script", {"script": "y = 1\nx = (\n"}, unparsed))
+
+		stored = "import os\n"
+		real = module.validate_script
+
+		def crash_on_stored(code, script_type=None):
+			if code == stored:
+				raise RuntimeError("validator down")
+			return real(code, script_type)
+
+		before = frappe._dict(script=stored, disabled=0, script_type="API")
+		with (
+			patch.object(module, "validate_script", crash_on_stored),
+			patch.object(frappe, "log_error") as log_error,
+		):
+			text = _raised("Server Script", {"script": stored + "x = 1\n"}, before)
+		self.assertIn("`import` is not allowed", text)
+		log_error.assert_called_once()
 
 	def test_only_a_script_report_gets_the_full_validator(self):
 		code = "import os\nx = 1\n"

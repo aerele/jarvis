@@ -199,6 +199,11 @@ class ExportTooSlowError(InvalidArgumentError):
 	envelope_code = "InvalidArgumentError"
 
 
+# Where a count, total or ranking comes from, for the two messages that say so. "Or",
+# because agent delegates get those messages and have `query` but no `compute` tool.
+TOTALS_ROUTES = "one compute call or a query spec with group_by and aggregates"
+
+
 class ResultTooLargeError(InvalidArgumentError):
 	"""Raised when a row-dumping tool's result exceeds the guard threshold
 	and the caller did not opt in with ``confirm_large=True``.
@@ -214,8 +219,8 @@ class ResultTooLargeError(InvalidArgumentError):
 	The guard is per-call, not per-turn. It blocks the wasteful payload
 	from ever reaching the transcript by raising at the bench layer, with
 	a structured error the agent can act on. Three actions the agent
-	can take (in priority order): narrow the filter, aggregate with
-	GROUP BY / COUNT / SUM, or pass ``confirm_large=True`` for the rare
+	can take (in priority order): narrow the filter, get a figure by
+	``TOTALS_ROUTES``, or pass ``confirm_large=True`` for the rare
 	workflows where every row IS the answer (audit exports, bulk
 	reconciliation).
 
@@ -232,8 +237,7 @@ class ResultTooLargeError(InvalidArgumentError):
 			f"{tool} returned {row_count} rows, which exceeds the "
 			f"{limit}-row default. To resolve: (a) narrow the filter "
 			f"to match fewer rows, (b) for a count, total or ranking, "
-			f"make one compute call (or add group_by and aggregates to a "
-			f"query spec), or (c) pass "
+			f"use {TOTALS_ROUTES}, or (c) pass "
 			f"confirm_large=True if you genuinely need every row "
 			f"(rare; usually means export, not chat answer). The "
 			f"{limit}-row limit exists because large row sets in the "

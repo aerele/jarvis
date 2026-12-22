@@ -1,6 +1,8 @@
 import json
 from typing import Any
 
+from jarvis.exceptions import TOTALS_ROUTES
+
 # Model-facing char budget for a single agent tool result, enforced on the
 # agent path (jarvis.api._dispatch_from_session) - NOT in get_list/query,
 # which the dashboard builder/renderer also call. Compact + ensure_ascii=False so
@@ -27,8 +29,8 @@ _SAFETY = 200  # pad for note-digit / separator variance below the hard cap
 _NOTE = (
 	"Result truncated to fit the context window: showing the first {shown} of "
 	"{total} rows. PARTIAL - do not treat as complete; any file, summary, or count "
-	"built from these rows is partial too. A count, total or ranking comes from one "
-	"compute call, never from these rows. For the full rows: narrow the filter, "
+	"built from these rows is partial too. A count, total or ranking comes from "
+	f"{TOTALS_ROUTES}, never from these rows. For the full rows: narrow the filter, "
 	"or put every row in a file with export_query (pass the "
 	"same spec, or doctype + filters; built server-side, complete). A saved report: "
 	"export_query with the same report_name and filters (Excel/CSV), or report_pdf. "

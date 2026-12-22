@@ -1,6 +1,7 @@
 import json
 import unittest
 
+from jarvis.exceptions import ResultTooLargeError
 from jarvis.tools._doc_parts import DocPart
 from jarvis.tools._result_guard import MAX_RESULT_CHARS, enforce_result_budget
 
@@ -28,8 +29,11 @@ class TestEnforceResultBudget(unittest.TestCase):
 		self.assertEqual(out["shown"], len(out["rows"]))
 		self.assertLess(out["shown"], 3000)
 		self.assertIn("PARTIAL", out["note"])
-		# The note must route a count / total / ranking to compute, not to these rows.
-		self.assertIn("compute call", out["note"])
+		# The note and the row-guard error route a count / total / ranking the same way,
+		# and never to `compute` alone: agent delegates do not have it.
+		route = "one compute call or a query spec with group_by and aggregates"
+		self.assertIn(route, out["note"])
+		self.assertIn(route, str(ResultTooLargeError(909, 200, "query")))
 		self.assertLessEqual(_size(out), MAX_RESULT_CHARS)
 		self.assertEqual(ev["kind"], "truncated")
 		self.assertEqual(ev["original_chars"], _size(data))
