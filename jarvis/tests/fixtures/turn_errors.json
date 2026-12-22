@@ -33,7 +33,7 @@
   },
   {
     "error": "No API key found for provider anthropic",
-    "code": "runtime-setup"
+    "code": "authentication"
   },
   {
     "error": "ws open failed ECONNREFUSED",
@@ -165,7 +165,7 @@
   },
   {
     "error": "LLM request failed: network connection error.",
-    "code": "gateway"
+    "code": "connection"
   },
   {
     "error": "Something new failed",
@@ -269,7 +269,7 @@
   },
   {
     "error": "MCP connector google_drive failed: invalid_grant",
-    "code": "authentication"
+    "code": "connector-auth"
   },
   {
     "error": "⚠️ Agent couldn't generate a response. Please try again.",
@@ -466,5 +466,33 @@
   {
     "error": "Jarvis was restarted while answering, so this answer did not finish. Please send your message again.",
     "code": "restarted"
+  },
+  {
+    "error": "429: You have hit your ChatGPT usage limit (plus plan). Try again in ~29 min. (rate_limit)",
+    "code": "quota"
+  },
+  {
+    "error": "Provider openai is in cooldown (rate_limit)",
+    "code": "rate-limit"
+  },
+  {
+    "error": "MCP connector failed: invalid_grant",
+    "code": "connector-auth"
+  },
+  {
+    "error": "MCP connector failed: odd thing happened here.",
+    "code": "gateway"
+  },
+  {
+    "error": "Connection error.",
+    "code": "connection"
+  },
+  {
+    "error": "Provider openai has auth issue (skipping all models)",
+    "code": "authentication"
+  },
+  {
+    "error": "The assistant could not complete this response: provider said the widget broke badly.",
+    "code": "gateway"
   }
 ]

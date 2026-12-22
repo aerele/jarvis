@@ -903,25 +903,13 @@ describe("ChatView subscription-expired wiring", () => {
 
 	it("renders a Reconnect button on the failed-message card for admins only", () => {
 		const i = at("errorInfo(m).action === 'reconnect'");
-		const open = chatSrc.lastIndexOf("<button", i);
-		const close = chatSrc.indexOf("</button>", i);
-		expect(open).not.toBe(-1);
-		expect(close).toBeGreaterThan(i);
-		const button = chatSrc.slice(open, close);
-		expect(button).toContain("canConnectModel");
-		expect(button).toContain("errorInfo(m).actionLabel");
-		expect(button).toContain("goReconnectSubscription(errorInfo(m).upstream)");
-	});
-
-	it("shares one CSS class between Retry and Reconnect instead of copying inline styles", () => {
-		const i = at("errorInfo(m).action === 'reconnect'");
-		const button = chatSrc.slice(
-			chatSrc.lastIndexOf("<button", i),
-			chatSrc.indexOf("</button>", i)
+		const card = chatSrc.slice(
+			chatSrc.lastIndexOf("<TurnErrorCard", i),
+			chatSrc.indexOf("/>", i)
 		);
-		expect(button).toContain('class="jv-retry"');
-		expect(button).not.toContain(":style");
-		expect(button).not.toContain("var(--red)");
+		expect(card).toContain("canConnectModel");
+		expect(card).toContain('"errorInfo(m).actionLabel"');
+		expect(card).toContain("goReconnectSubscription(errorInfo(m).upstream)");
 	});
 
 	it("tells the error classifier whether the viewer is an admin and which upstreams exist", () => {

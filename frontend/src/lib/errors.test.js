@@ -130,12 +130,12 @@ test("a non-auth status keeps its own message", () => {
 
 // The exact wire text from #702: the agent's own generic wording for a
 // mid-run failure that was actually a device-pairing file caught mid-
-// rewrite, nothing to do with the network. Must land on "gateway" (retry),
-// not "unreachable" (we never lost the connection) and not "internal" (the
-// old behavior - a dead-end headline with no next step).
-test("#702: the observed string classifies as gateway, not unreachable or internal", () => {
+// rewrite. It reads as the connection card (tracker #125: a retry, side
+// Network), not "unreachable" (we never lost the connection) and not
+// "internal" (the old behavior - a dead-end headline with no next step).
+test("#702: the observed string classifies as connection, not unreachable or internal", () => {
 	const info = turnErrorInfo("LLM request failed: network connection error.");
-	assert.equal(info.code, "gateway");
+	assert.equal(info.code, "connection");
 	assert.notEqual(info.code, "unreachable");
 	assert.notEqual(info.code, "internal");
 	assert.match(info.hint, /try/i);
@@ -233,12 +233,12 @@ test("turnErrorInfo is total: null, undefined, a number and an object never thro
 });
 
 // An unrecognized wire code (e.g. a future server-side taxonomy value this
-// build does not know yet) must degrade to an actionable generic message.
-test("an unrecognized explicit code falls back to the generic headline", () => {
+// build does not know yet) must degrade to an actionable message, never the crash copy.
+test("an unrecognized explicit code falls back to the no-cause card", () => {
 	const info = turnErrorInfo("does not matter", "some-future-code-v2");
 	assert.equal(info.code, "some-future-code-v2");
-	assert.equal(info.headline, "Jarvis hit an unexpected error");
-	assert.match(info.hint, /support/);
+	assert.equal(info.headline, "The reply stopped with this message");
+	assert.match(info.hint, /report/);
 });
 
 // The backend runs these same fixtures to catch Python/JavaScript regex drift.
@@ -258,7 +258,7 @@ for (const { error, code } of cases) {
 
 test("permission failure has an actionable remedy, no immediate retry or provider link", () => {
 	const info = turnErrorInfo(cases[0].error, "gateway", { provider: "openai" });
-	assert.match(info.hint, /administrator/);
+	assert.match(info.hint, /report/i);
 	assert.equal(info.retryable, false);
 	assert.equal(info.statusUrl, "");
 });
@@ -317,7 +317,7 @@ test("unknown errors do not invent a transient cause or trust an external URL", 
 
 test("prototype property names are not valid error codes", () => {
 	for (const code of ["__proto__", "constructor", "toString"]) {
-		assert.equal(turnErrorInfo("failure", code).headline, "Jarvis hit an unexpected error");
+		assert.equal(turnErrorInfo("failure", code).headline, "Jarvis stopped the reply early");
 	}
 });
 
@@ -365,12 +365,12 @@ test("every catalog provider has an explicit status-link expectation", () => {
 
 test("provider status links preserve timeout and connection guidance", () => {
 	const timeout = turnErrorInfo("deadline exceeded", "", { provider: "anthropic" });
-	assert.equal(timeout.headline, "Claude did not respond in time");
+	assert.equal(timeout.headline, "Claude did not answer in time");
 	assert.match(timeout.hint, /smaller parts/);
 	assert.equal(timeout.statusUrl, "https://status.claude.com/");
 	const connection = turnErrorInfo("ECONNRESET", "", { provider: "openai" });
-	assert.equal(connection.headline, "Jarvis could not connect to OpenAI / ChatGPT");
-	assert.match(connection.hint, /administrator/);
+	assert.equal(connection.headline, "Connection to OpenAI dropped");
+	assert.match(connection.hint, /try again/i);
 	assert.doesNotMatch(`${timeout.hint} ${connection.hint}`, /is down|outage|our side|hiccup/i);
 });
 
@@ -432,7 +432,7 @@ test("an archived session reads as a reconnect with Retry", () => {
 		const info = turnErrorInfo(text);
 		assert.equal(info.code, "session-archived", text);
 		assert.equal(info.retryable, true, text);
-		assert.equal(info.headline, "This chat needs to reconnect");
+		assert.equal(info.headline, "This chat lost its connection");
 	}
 	// A different INVALID_REQUEST stays a rejected request without Retry.
 	const other = turnErrorInfo("chat.send rejected: INVALID_REQUEST: message is required");
@@ -456,8 +456,8 @@ test("a tombstoned session reads as a dead chat with no Retry", () => {
 		const info = turnErrorInfo(text);
 		assert.equal(info.code, "session-ended", text);
 		assert.equal(info.retryable, false, text);
-		assert.equal(info.headline, "This chat can't continue");
-		assert.equal(info.hint, "Start a new chat to keep going.");
+		assert.equal(info.headline, "This chat cannot continue");
+		assert.equal(info.hint, "Start a new chat.");
 	}
 });
 
@@ -504,12 +504,13 @@ test("an empty reply on a model with an expired sign-in reads as that sign-in", 
 
 test("a known provider rewrites the availability copy but keeps the rule's retry", () => {
 	const info = turnErrorInfo("OpenAI 503 Service Unavailable");
-	assert.equal(info.headline, "OpenAI / ChatGPT could not complete this request");
+	assert.equal(info.headline, "OpenAI is having problems");
 	assert.doesNotMatch(info.hint, /below/);
 	assert.equal(info.retryable, true);
 	assert.equal(
 		turnErrorInfo("503 Service Unavailable").headline,
-		"The service could not complete this request"
+		// No provider named: the card does not guess whose side failed.
+		"No answer came back"
 	);
 });
 
