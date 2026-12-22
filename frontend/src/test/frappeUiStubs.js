@@ -152,3 +152,54 @@ export const FeatherIcon = defineComponent({
 		return () => h("i", { ...attrs, "data-icon": props.name });
 	},
 });
+
+export const Checkbox = defineComponent({
+	name: "Checkbox",
+	inheritAttrs: false,
+	props: { modelValue: Boolean, disabled: Boolean, size: String, label: String },
+	emits: ["update:modelValue"],
+	setup(props, { emit, attrs }) {
+		return () =>
+			h("input", {
+				...attrs,
+				type: "checkbox",
+				class: ["fui-checkbox", attrs.class],
+				checked: props.modelValue,
+				disabled: props.disabled,
+				onChange: (e) => emit("update:modelValue", e.target.checked),
+			});
+	},
+});
+
+export const Progress = defineComponent({
+	name: "Progress",
+	props: { value: Number, size: String },
+	setup(props, { attrs }) {
+		return () =>
+			h("div", {
+				...attrs,
+				role: "progressbar",
+				"aria-valuenow": props.value,
+				class: ["fui-progress", attrs.class],
+			});
+	},
+});
+
+// The menu's options are drawn flat (a spec reads them without opening anything).
+export const Dropdown = defineComponent({
+	name: "Dropdown",
+	props: { options: { type: Array, default: () => [] } },
+	setup(props, { slots }) {
+		return () =>
+			h("span", { class: "fui-dropdown" }, [
+				slots.default ? slots.default() : null,
+				...props.options.map((o) =>
+					h(
+						"button",
+						{ type: "button", class: "fui-menuitem", onClick: o.onClick },
+						o.label
+					)
+				),
+			]);
+	},
+});

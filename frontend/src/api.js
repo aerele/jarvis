@@ -425,6 +425,27 @@ export const confirmTool = (token, conversation, source) =>
 		conversation: conversation || "",
 		...(source ? { source } : {}),
 	});
+// One card for many records (a create_doc(docs=[...]) card made row by row). Every call answers
+// {ok, data: {rows: {"<n>": {s, name?, doctype?, error?}}, counts}}; the call that ENDS the card
+// (the last row made, "Leave them", the last open row left out) answers like confirmTool plus the
+// final rows and counts (pa_status, reason_code, outcome, data.created).
+export const confirmRows = (token, conversation, rows) =>
+	call(AC + "confirm_rows", {
+		token,
+		conversation: conversation || "",
+		rows: JSON.stringify(rows),
+	});
+export const markRows = (token, conversation, rows, state) =>
+	call(AC + "mark_rows", {
+		token,
+		conversation: conversation || "",
+		rows: JSON.stringify(rows),
+		state,
+	});
+export const finishRows = (token, conversation) =>
+	call(AC + "finish_rows", { token, conversation: conversation || "" });
+export const rowsState = (token, conversation) =>
+	call(AC + "rows_state", { token, conversation: conversation || "" });
 // "Approve & run" (skill approve-and-run, P1): a SIBLING of confirm_tool, not an
 // overload - it confirms this card's step 1 AND opens the armed skill's
 // uninterrupted run, so the covered writes after this one execute with receipts

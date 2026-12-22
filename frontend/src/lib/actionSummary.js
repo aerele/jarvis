@@ -716,6 +716,16 @@ export function receiptView(tool, args, result, outcome) {
 	} else {
 		subject = `${count} ${pluralize(doctype, count)}`;
 	}
+	// A one-card create that made some of its rows ("Created 45 of 47 Tasks"): the rest failed or
+	// were left uncreated, and the title must not read as all of them.
+	if (
+		ran &&
+		tool === "create_doc" &&
+		typeof data.requested === "number" &&
+		data.requested > count
+	) {
+		subject = `${count} of ${data.requested} ${pluralize(doctype, data.requested)}`;
+	}
 	const wfPrefix = tool === "apply_workflow_action" && action ? `'${action}' to ` : "";
 
 	let icon, tone, title;

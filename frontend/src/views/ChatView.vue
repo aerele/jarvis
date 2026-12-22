@@ -1896,6 +1896,18 @@
 								/>
 							</div>
 						</SafetyConfirm>
+						<!-- One card for many records (create_doc docs=[...]): one list, each row made on
+						     its own call, one receipt and one continuation when the card ends. -->
+						<RecordsCard
+							v-else-if="isRecordsItem(pa)"
+							:card="pendingCardOf(pa)"
+							:token="pa.token"
+							:conversation="pa.conversation"
+							:disabled="convStreaming || pendingExpiredOf(pa)"
+							@started="noteSettleAnchor(pa.token)"
+							@ended="onRecordsEnded(pa, $event)"
+							@discard="discardPending(pa)"
+						/>
 						<ApprovalDone
 							v-else-if="openApprovalState(pa)"
 							v-bind="openApprovalProps(pa)"
@@ -3937,6 +3949,8 @@ import DraftPreview from "@/components/doc/DraftPreview.vue";
 import SafetyConfirm from "@/components/chat/SafetyConfirm.vue";
 import ApprovalCard from "@/components/chat/ApprovalCard.vue";
 import ApprovalDone from "@/components/chat/ApprovalDone.vue";
+import RecordsCard from "@/components/chat/RecordsCard.vue";
+import { isRecordsCard } from "@/lib/recordsCardView";
 import {
 	approvalViewOf,
 	approveAllCount,
@@ -8650,6 +8664,33 @@ async function applyCardOutcome(out, { token, view, cardById }) {
 	if (out.queued) {
 		queuedTurn.value = out.queued;
 		sending.value = true;
+	}
+}
+
+function isRecordsItem(pa) {
+	return !isSafetyCard(pa) && isRecordsCard(pendingCardOf(pa));
+}
+// The one-card create ended on the server (the last row made, "Leave them", or the last open row
+// left out): settle it like any other confirm, from the reply of the call that ended it.
+async function onRecordsEnded(pa, r) {
+	if (!pa) return;
+	const token = pa.token;
+	const view = captureChatView(token);
+	if (pa.conversation !== view.conversation || !pendingActionIsCurrent(view)) return;
+	const cardById = () =>
+		pendingActions.value.find(
+			(x) => x.token === token && x.conversation === view.conversation
+		);
+	inflightTokens.add(token);
+	try {
+		const left = r && r.pa_status === "Discarded";
+		const out = left
+			? dismissReplyOutcome(r)
+			: confirmReplyOutcome(r, { draft: false, expired: false });
+		if (!left) settledFromConfirm(pa, r, out, false);
+		await applyCardOutcome(out, { token, view, cardById });
+	} finally {
+		if (chatViewIsCurrent(view)) inflightTokens.delete(token);
 	}
 }
 

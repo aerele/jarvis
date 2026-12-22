@@ -34,6 +34,26 @@ function openLink(view) {
 	return { label: "Open list ↗", href: `${base}?name=${encodeURIComponent(names)}` };
 }
 
+// A batch's grey line: the names it made as a range, so the link's list reads as exactly these,
+// and how many were not made (a one-card create that ended with some rows failed or left out).
+function subOf(view, result) {
+	const names = (view.targets || []).map((t) => t && t.name).filter(Boolean);
+	const data = (result && result.data) || {};
+	const parts = [];
+	if (names.length > 1) {
+		parts.push(
+			`${names[0]} to ${names[names.length - 1]}, in the ${
+				view.doctype
+			} list filtered to these ${names.length}`
+		);
+	}
+	const failed = Array.isArray(data.failed) ? data.failed.length : 0;
+	if (failed) parts.push(`${failed} failed`);
+	const left = Number(data.not_created) || 0;
+	if (left) parts.push(`${left} not created`);
+	return parts.join(". ");
+}
+
 export function doneCardFor(row, nowMs = Date.now()) {
 	if (!row || row.role !== "tool" || row.action_outcome !== "confirmed") return null;
 	if (!DONE_CARD_TOOLS.has(row.tool_name) || row.draft_receipt) return null;
@@ -48,6 +68,7 @@ export function doneCardFor(row, nowMs = Date.now()) {
 	return {
 		state: "done",
 		title: view.title,
+		sub: subOf(view, parse(row.tool_result)),
 		result: openLink(view),
 		at: Number.isFinite(stamp) ? stamp : nowMs,
 		now: nowMs,

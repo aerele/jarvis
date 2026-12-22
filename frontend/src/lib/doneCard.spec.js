@@ -179,6 +179,44 @@ describe("the hand-off from the session record to the saved tool row", () => {
 	});
 });
 
+describe("done card of a one-card create (rows made one by one)", () => {
+	const row = (data) =>
+		task(1, {
+			tool_args: JSON.stringify({ docs: [] }),
+			tool_result: JSON.stringify({ ok: true, data }),
+		});
+	const made = (n) =>
+		Array.from({ length: n }, (_, i) => ({ doctype: "Task", name: `TASK-2026-${100 + i}` }));
+
+	// Break: the folded card of a finished one-card create loses its one link to exactly these rows.
+	it("all done: Created 47 Tasks, Open list filtered to the names, the id range", () => {
+		const c = doneCardFor(row({ created: made(47), count: 47, requested: 47, failed: [] }));
+		expect(c.title).toBe("Created 47 Tasks");
+		expect(c.result.label).toBe("Open list ↗");
+		expect(c.result.href).toContain("/app/task?name=");
+		expect(c.sub).toBe(
+			"TASK-2026-100 to TASK-2026-146, in the Task list filtered to these 47"
+		);
+	});
+
+	// Break: a card that ended with failures reads as if every row was made.
+	it("some failed: Created 45 of 47 Tasks and says how many failed", () => {
+		const c = doneCardFor(
+			row({
+				created: made(45),
+				count: 45,
+				requested: 47,
+				failed: [
+					{ index: 3, error: "x" },
+					{ index: 9, error: "y" },
+				],
+			})
+		);
+		expect(c.title).toBe("Created 45 of 47 Tasks");
+		expect(c.sub).toContain("2 failed");
+	});
+});
+
 describe("the loader of the turn after an answered card", () => {
 	const blank = { name: "C1", role: "assistant", content: "", streaming: true };
 
