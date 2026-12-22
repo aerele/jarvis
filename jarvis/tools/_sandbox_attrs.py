@@ -187,6 +187,7 @@ SANDBOX_CODE_FIELDS = {"Server Script": ("script",), "Report": ("report_script",
 _FIX_LINE = "Fix every line, then call validate_script before you write it."
 _STORED_HEADING = "Already in the stored script (not why this write is refused, fix these too):"
 _LINE_NUMBER = re.compile(r"\bline \d+", re.IGNORECASE)
+_ONCE_PER_SCRIPT = re.compile(r"`(frappe\.[A-Za-z_]\w*)`")
 
 
 def _code_fields_to_check(doctype: str, values: dict, before) -> tuple[str, ...]:
@@ -304,22 +305,47 @@ def _stored_errors(code) -> list[str]:
 		return []
 
 
+def _statement_at(code: str, number: int):
+	"""The source of the smallest statement that covers line ``number``, so a call
+	spread over several lines is compared whole. None when there is none."""
+	try:
+		tree = ast.parse(code)
+	except _PARSE_FAILURES:
+		return None
+	best = None
+	for node in ast.walk(tree):
+		if isinstance(node, ast.stmt) and node.lineno <= number <= (node.end_lineno or node.lineno):
+			if best is None or node.lineno >= best.lineno:
+				best = node
+	return ast.get_source_segment(code, best) if best is not None else None
+
+
 def _error_key(error: str, code: str):
 	"""What makes two errors "the same one": the message without its line number, and
-	the text of the line it points at. None for an error that names no line, which can
-	then never be matched to a stored one."""
+	the whole statement it points at. None for an error that names no line or no
+	statement, which can then never be matched to a stored one."""
 	found = _LINE_NUMBER.search(error)
-	number = int(re.search(r"\d+", found.group(0)).group(0)) if found else 0
-	lines = _normalised(code).split("\n")
-	if not 0 < number <= len(lines):
+	if not found or not isinstance(code, str):
 		return None
-	return _LINE_NUMBER.sub("line", error), lines[number - 1].strip()
+	statement = _statement_at(_normalised(code), int(re.search(r"\d+", found.group(0)).group(0)))
+	return (_LINE_NUMBER.sub("line", error), statement) if statement else None
+
+
+def _uses_more(error: str, code: str, stored) -> bool:
+	"""Some errors are reported once per script however often the thing is used
+	(``frappe.qb``, a missing ``frappe.x``). For those, one more use in the new code than
+	in the stored code is a new error, though the message is the same."""
+	token = _ONCE_PER_SCRIPT.search(error)
+	if not token:
+		return False
+	old = stored if isinstance(stored, str) else ""
+	return _normalised(code).count(token.group(1)) > _normalised(old).count(token.group(1))
 
 
 def _split_errors(errors: list[str], code: str, stored) -> tuple[list[str], list[str]]:
 	"""``(introduced, existing)``: the ``errors`` of the new ``code``, told apart from
 	those ``stored`` already had. An error is an existing one only when the stored code
-	has the same message on the very same line of text, counted: a new call of a refused
+	has the same message on the very same statement, counted: a new call of a refused
 	function is never excused by an old one elsewhere. A blocked attribute read is
 	always introduced: that older check covers the whole new code."""
 	blocked = set(unsafe_attribute_errors(code))
@@ -327,7 +353,7 @@ def _split_errors(errors: list[str], code: str, stored) -> tuple[list[str], list
 	introduced, existing = [], []
 	for error in errors:
 		key = _error_key(error, code)
-		if key and error not in blocked and allowance[key] > 0:
+		if key and error not in blocked and allowance[key] > 0 and not _uses_more(error, code, stored):
 			allowance[key] -= 1
 			existing.append(error)
 		else:

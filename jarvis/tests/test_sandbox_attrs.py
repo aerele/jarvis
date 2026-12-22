@@ -430,6 +430,19 @@ class TestCheckSandboxCode(unittest.TestCase):
 		# An old call does not excuse a new one of the same kind on another line of text.
 		swapped = "import os\nrows = frappe.get_all('User', fields=['*'])\n"
 		self.assertIn("get_all", _raised("Server Script", {"script": swapped}, before).split("Already in")[0])
+		# Nor does a change on a continuation line of the same call.
+		long_old = "rows = frappe.get_all(\n\t'ToDo',\n)\n"
+		long_new = "rows = frappe.get_all(\n\t'User',\n)\n"
+		self.assertIn(
+			"get_all", _raised("Server Script", {"script": long_new}, frappe._dict(script=long_old))
+		)
+		# frappe.qb is reported once per script: a second query is still new.
+		one = "q = frappe.qb.from_('ToDo').select('name').run()\n"
+		two = one + "r = frappe.qb.from_('User').select('name').run()\n"
+		self.assertIn("frappe.qb", _raised("Server Script", {"script": two}, frappe._dict(script=one)))
+		self.assertIsNone(
+			check_sandbox_code("Server Script", {"script": "x = 1\n" + one}, frappe._dict(script=one))
+		)
 
 	def test_a_stored_blocked_attribute_still_refuses_an_edit(self):
 		before = frappe._dict(script=_BAD, disabled=0, script_type="API")
