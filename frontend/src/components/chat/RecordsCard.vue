@@ -46,6 +46,8 @@ const view = computed(() =>
 	})
 );
 const parts = computed(() => foldedOf(view.value));
+// the collapsed row says it carries child tables, so nothing approved is hidden behind a click
+const tablesLabel = (row) => `${row.tables.length} table${row.tables.length === 1 ? "" : "s"}`;
 const locked = computed(() => props.disabled || calling.value || running.value);
 
 onMounted(async () => {
@@ -260,6 +262,19 @@ const primaryOff = computed(() => {
 			/>
 		</header>
 
+		<div
+			v-if="view.banner"
+			class="rc-banner"
+			:class="'rc-banner-' + view.banner.risk"
+			role="note"
+			data-records-banner
+		>
+			{{ view.banner.text }}
+		</div>
+		<div v-if="view.warning" class="rc-warn" role="note" data-records-warning>
+			{{ view.warning }}
+		</div>
+
 		<div class="rc-bar">
 			<span class="rc-status" data-records-status>{{ view.status }}</span>
 			<FormControl
@@ -349,6 +364,9 @@ const primaryOff = computed(() => {
 									:class="{ 'rc-struck': row.state === 'removed' }"
 									>{{ row.title }}</span
 								>
+								<span v-if="row.hidden" class="rc-more" data-row-more>{{
+									row.tables.length ? tablesLabel(row) : "more fields"
+								}}</span>
 								<span
 									v-if="row.state === 'failed'"
 									class="rc-reason"
@@ -446,6 +464,41 @@ const primaryOff = computed(() => {
 							<dt>{{ f.label }}</dt>
 							<dd>{{ f.value }}</dd>
 						</template>
+						<div v-if="row.more" class="rc-detail-more" data-row-extra>
+							+{{ row.more }} more fields
+						</div>
+						<div
+							v-for="(t, ti) in row.tables"
+							:key="'t' + ti"
+							class="rc-table-block"
+							data-row-table
+						>
+							<div class="rc-table-head">
+								{{ t.label }} · {{ t.count }} row{{ t.count === 1 ? "" : "s" }}
+							</div>
+							<div v-if="t.note" class="rc-detail-more">{{ t.note }}</div>
+							<div class="rc-table-scroll">
+								<table>
+									<thead>
+										<tr>
+											<th v-for="(c, ci) in t.columns" :key="'c' + ci">
+												{{ c }}
+											</th>
+										</tr>
+									</thead>
+									<tbody>
+										<tr v-for="(tr, ri) in t.rows" :key="'r' + ri">
+											<td v-for="(cell, di) in tr.cells" :key="'d' + di">
+												{{ cell }}
+											</td>
+										</tr>
+									</tbody>
+								</table>
+							</div>
+							<div v-if="t.remainder" class="rc-detail-more" data-row-table-note>
+								{{ t.remainder }}
+							</div>
+						</div>
 						<div v-if="row.state === 'waiting'" class="rc-detail-act">
 							<Button
 								size="sm"
@@ -782,6 +835,68 @@ const primaryOff = computed(() => {
 }
 .rc-id:hover {
 	color: var(--text, #171717);
+}
+.rc-banner,
+.rc-warn {
+	margin: 0;
+	padding: 8px 16px;
+	border-bottom: 1px solid var(--border, #e8e8ec);
+	font-size: 13px;
+	line-height: 1.45;
+	color: var(--text, #171717);
+	overflow-wrap: anywhere;
+}
+.rc-banner {
+	background: var(--red-bg, #fdf0ef);
+	border-left: 2px solid var(--red, #dc2626);
+	font-weight: 500;
+}
+.rc-warn {
+	background: var(--surface-1, #f7f7f8);
+	border-left: 2px solid var(--amber, #d97706);
+}
+.rc-more {
+	margin-left: 8px;
+	padding: 0 6px;
+	border-radius: 4px;
+	background: var(--surface-2, #f1f1f3);
+	color: var(--text-2, #4a4a4f);
+	font-size: 11.5px;
+	white-space: nowrap;
+}
+.rc-detail-more {
+	grid-column: 1 / -1;
+	color: var(--text-2, #4a4a4f);
+	font-size: 12px;
+}
+.rc-table-block {
+	grid-column: 1 / -1;
+	margin-top: 4px;
+}
+.rc-table-head {
+	margin-bottom: 4px;
+	color: var(--text-2, #4a4a4f);
+	font-size: 12px;
+	font-weight: 500;
+}
+.rc-table-scroll {
+	overflow-x: auto;
+}
+.rc-table-scroll table {
+	border-collapse: collapse;
+	width: 100%;
+	font-size: 12.5px;
+}
+.rc-table-scroll th,
+.rc-table-scroll td {
+	padding: 3px 8px;
+	border-bottom: 1px solid var(--border, #e8e8ec);
+	text-align: left;
+	white-space: nowrap;
+}
+.rc-table-scroll th {
+	color: var(--text-2, #4a4a4f);
+	font-weight: 500;
 }
 .rc-detail {
 	display: grid;

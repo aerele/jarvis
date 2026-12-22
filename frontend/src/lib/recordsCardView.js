@@ -8,6 +8,8 @@
 //   row = 520, the short side of the 840 column (840 / 1.618 = 519).
 //   inner width 806 = 32 tick + 628 + 146 action; 628 = subject 388 + details 240 (1.617 : 1);
 //   details 64 + 80 + 96.
+import { cardBannerOf, cardWarningOf } from "./actionSummary.js";
+
 export const ROW_H = 40;
 export const FAILED_ROW_H = 56;
 export const VISIBLE_ROWS = 12;
@@ -82,6 +84,10 @@ export function viewOf(card, server = {}, ui = {}) {
 				`Row ${i + 1}`,
 			cells: cols.details.map((d) => cellOf(rec, d.label)),
 			fields: (rec.rows || []).filter((f) => f && f.label),
+			// what the row detail must also show: fields past the card's own cut and child tables
+			more: Number(rec.extra) > 0 ? Number(rec.extra) : 0,
+			tables: tablesOf(rec),
+			hidden: hiddenOf(rec),
 			doctype: entry.doctype || rec.doctype || "",
 			name: entry.name || "",
 			error: entry.error || "",
@@ -121,6 +127,10 @@ export function viewOf(card, server = {}, ui = {}) {
 		selectable,
 		allTicked: selectable > 0 && selected === selectable,
 		columns: cols,
+		// the risk line and the one warning line (money cap, app taint, ...) the check found:
+		// the person approves the whole card, so they lead it
+		banner: cardBannerOf(card),
+		warning: cardWarningOf(card),
 		rows,
 		shown,
 		what,
@@ -184,4 +194,29 @@ export function foldedOf(view) {
 
 export function rowHeight(row) {
 	return row.state === "failed" ? FAILED_ROW_H : ROW_H;
+}
+
+// A record's child tables as the server drew them ({label, count, columns, rows: [{cells}], note,
+// extra, extra_columns, unknown_columns}), each with its one remainder line.
+function tablesOf(rec) {
+	return (Array.isArray(rec.tables) ? rec.tables : [])
+		.filter((t) => t && typeof t === "object")
+		.map((t) => ({ ...t, remainder: tableNoteOf(t) }));
+}
+
+// The remainder line for a proposed child table: rows, columns and unknown keys the card did not draw.
+export function tableNoteOf(t) {
+	const parts = [];
+	if (t.extra > 0) parts.push(`+${t.extra} more rows`);
+	if (t.extra_columns > 0) parts.push(`+${t.extra_columns} more columns`);
+	if (t.unknown_columns > 0)
+		parts.push(
+			`${t.unknown_columns} unrecognized field${t.unknown_columns === 1 ? "" : "s"} ignored`
+		);
+	return parts.join(" \u00b7 ");
+}
+
+// True when a record carries more than its collapsed row shows: child tables or fields past the cut.
+function hiddenOf(rec) {
+	return (Array.isArray(rec.tables) && rec.tables.length > 0) || Number(rec.extra) > 0;
 }

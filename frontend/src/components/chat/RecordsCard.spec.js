@@ -177,4 +177,67 @@ describe("RecordsCard", () => {
 		const w = await mountCard(3, {}, { disabled: true });
 		expect(w.find("[data-records-primary]").attributes("disabled")).toBeDefined();
 	});
+
+	// Break: the card parks with a money cap or app taint warning and the person never sees it.
+	it("shows the risk line and the warning above the list", async () => {
+		const card = taskCard(3);
+		card.warning = {
+			money_cap: "Above the money cap of 1,000.00: 9,000.00. Review it, then approve.",
+			app_taint: "This came after reading GitHub. Check the values.",
+		};
+		card.risk = "sensitive";
+		card.risk_line = "This changes how every user logs in.";
+		api.rowsState.mockResolvedValue(state());
+		const w = mount(RecordsCard, { props: { card, token: "tok", conversation: "c1" } });
+		await flushPromises();
+		expect(w.find("[data-records-banner]").text()).toBe(
+			"This changes how every user logs in."
+		);
+		const warn = w.find("[data-records-warning]").text();
+		expect(warn).toContain("Above the money cap of 1,000.00");
+		expect(warn).toContain("This came after reading GitHub.");
+		// above the list and the buttons, in the DOM order
+		const html = w.html();
+		expect(html.indexOf("data-records-warning")).toBeLessThan(html.indexOf("data-row="));
+		expect(html.indexOf("data-records-warning")).toBeLessThan(
+			html.indexOf("data-records-primary")
+		);
+	});
+
+	it("shows no warning block when the check found nothing", async () => {
+		const w = await mountCard(3);
+		expect(w.find("[data-records-warning]").exists()).toBe(false);
+		expect(w.find("[data-records-banner]").exists()).toBe(false);
+	});
+
+	// Break: a record's child tables, hidden fields and dropped columns are approved without being seen.
+	it("a row with child tables or hidden fields is marked, and its detail shows all of it", async () => {
+		const card = taskCard(3);
+		card.records[1].extra = 4;
+		card.records[1].tables = [
+			{
+				label: "Depends On",
+				count: 3,
+				columns: ["Task", "Subject"],
+				rows: [{ cells: ["TASK-1", "First"] }, { cells: ["TASK-2", "Second"] }],
+				extra: 1,
+				extra_columns: 2,
+				unknown_columns: 1,
+			},
+		];
+		api.rowsState.mockResolvedValue(state());
+		const w = mount(RecordsCard, { props: { card, token: "tok", conversation: "c1" } });
+		await flushPromises();
+		expect(w.find('[data-row="0"] [data-row-more]').exists()).toBe(false);
+		expect(w.find('[data-row="1"] [data-row-more]').text()).toBe("1 table");
+		await w.find('[data-row="1"] .rc-subject').trigger("click");
+		const detail = w.find("[data-row-detail]").text();
+		expect(detail).toContain("+4 more fields");
+		expect(detail).toContain("Depends On");
+		expect(detail).toContain("3 rows");
+		expect(detail).toContain("TASK-2");
+		expect(w.find("[data-row-table-note]").text()).toBe(
+			"+1 more rows \u00b7 +2 more columns \u00b7 1 unrecognized field ignored"
+		);
+	});
 });
