@@ -1065,8 +1065,18 @@ def offered_thinking_levels(settings) -> list[str]:
 
 
 def _turn_thinking(conv) -> str | None:
-	"""The thinking level to send with this turn, or None to send none (the agent default)."""
-	return (conv.thinking_override or "").strip() or None
+	"""The thinking level to send with this turn: the chat's own pick, else the level of the
+	user agent it is bound to, else None to send none (the runtime default)."""
+	from jarvis.chat.user_agents import bound_agent
+
+	picked = (conv.thinking_override or "").strip()
+	if picked:
+		return picked
+	agent_id = bound_agent(conv)
+	# The column is absent on a bench that has not migrated yet.
+	if not agent_id or not frappe.db.has_column("Jarvis User Agent", "thinking_level"):
+		return None
+	return frappe.db.get_value("Jarvis User Agent", {"agent_id": agent_id}, "thinking_level") or None
 
 
 def _org_locale_clause() -> str:

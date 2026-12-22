@@ -52,6 +52,7 @@ UPDATE_KEYS = frozenset(
 		"avatar_shape",
 		"avatar_color",
 		"model_ref",
+		"thinking_level",
 		"tools",
 		"ability",
 		"connector_actions",
@@ -654,6 +655,8 @@ def _apply(doc, key: str, value) -> None:
 		doc.test_questions = json.dumps(guided_test.clean(value, doc.get("test_questions")))
 	elif key == "company_notes":
 		doc.company_notes = _company_notes(value)
+	elif key == "thinking_level":
+		doc.thinking_level = _thinking_level(value)
 	elif key == "money_cap":
 		# BASE-6: 0 switches the cap off; a negative or non-number value is refused.
 		doc.money_cap = _money_cap(value)
@@ -682,6 +685,16 @@ def _apply(doc, key: str, value) -> None:
 		doc.set(key, cint(value))
 	else:
 		doc.set(key, value)
+
+
+def _thinking_level(value) -> str:
+	"""The agent's effort as saved: "" (the default), low, medium or high."""
+	from jarvis.chat.turn_handler import CHAT_THINKING_LEVELS
+
+	level = "" if value is None else value
+	if level not in ("", *CHAT_THINKING_LEVELS):
+		frappe.throw(_("Choose Low, Medium or High."), frappe.ValidationError)
+	return level
 
 
 def _money_cap(value) -> float:

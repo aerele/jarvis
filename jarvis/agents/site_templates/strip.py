@@ -100,6 +100,7 @@ AGENT_RULES = (
 	Rule(("tools_json",), KEEP),  # only for a legacy Custom agent; checked again at make (S3)
 	Rule(("avatar_shape", "avatar_color"), KEEP),
 	Rule(("model_ref",), STRIP, "The chosen model is left out. A new agent uses the workspace default."),
+	Rule(("thinking_level",), STRIP),
 	Rule(("memory_enabled", "web_enabled", "files_enabled", "routines_enabled"), KEEP),
 	Rule(("apps",), KEEP),  # app keys, kept as needs; the installer's own connection is used
 	Rule(("apps_enabled",), STRIP),

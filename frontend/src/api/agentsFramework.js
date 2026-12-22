@@ -40,7 +40,7 @@ export const createAgent = ({
 		...(computer === undefined ? {} : { computer: computer ? 1 : 0 }),
 	});
 // fields: the card fields to change. Pinned keys the screen sends: agent_name, instructions,
-// enabled, avatar_shape, avatar_color, model_ref. Only the keys
+// enabled, avatar_shape, avatar_color, model_ref, thinking_level. Only the keys
 // passed change.
 export const updateAgent = (name, fields = {}) => post(AG + "update_agent", { name, ...fields });
 export const deleteAgent = (name) => post(AG + "delete_agent", { name });

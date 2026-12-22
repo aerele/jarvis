@@ -262,14 +262,16 @@ describe("AgentSettingsDialog tabs", () => {
 	});
 
 	it("hides the whole Model row with one or zero models", async () => {
+		// Effort stays, so find the Model row by one of its options
+		const MODEL = "select.fc option[value='a/one']";
 		api.listModels.mockResolvedValue([models[0]]);
-		expect((await mountDialog()).find("select.fc").exists()).toBe(false);
+		expect((await mountDialog()).find(MODEL).exists()).toBe(false);
 		api.listModels.mockResolvedValue([]);
-		expect((await mountDialog()).find("select.fc").exists()).toBe(false);
+		expect((await mountDialog()).find(MODEL).exists()).toBe(false);
 		api.listModels.mockRejectedValue(new Error("x"));
-		expect((await mountDialog()).find("select.fc").exists()).toBe(false);
+		expect((await mountDialog()).find(MODEL).exists()).toBe(false);
 		api.listModels.mockResolvedValue(models);
-		expect((await mountDialog()).find("select.fc").exists()).toBe(true);
+		expect((await mountDialog()).find(MODEL).exists()).toBe(true);
 	});
 
 	it("has no Start over without a thread, and no Delete for a shared person", async () => {
@@ -317,6 +319,16 @@ describe("AgentSettingsDialog saving", () => {
 			enabled: 0,
 		});
 		expect(w.emitted("updated")).toBeTruthy();
+	});
+
+	it("a change of Effort is sent as thinking_level", async () => {
+		api.updateAgent.mockResolvedValue(agent({ thinking_level: "high" }));
+		const w = await mountDialog();
+		// Model is the first select, Effort the one under it
+		await w.findAll("select.fc")[1].setValue("high");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { thinking_level: "high" });
 	});
 
 	it("sends only the fields that changed", async () => {

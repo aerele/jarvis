@@ -95,11 +95,14 @@ describe("ChatView agent mode", () => {
 		expect(menu).toMatch(/label: __\("Share…"\),[\s\S]*?condition: \(\) => canShare/);
 	});
 
-	it("hides the per-chat model picker only when the agent has its own model", () => {
+	it("shows the picker in every agent thread, with the agent's own model as the default", () => {
 		const at = template.indexOf("<ModelEffortPicker");
-		expect(template.slice(at, at + 120)).toMatch(
-			/v-if="!\(agentMode && agentThread\.modelRef\)"/
-		);
+		const tag = template.slice(at, template.indexOf("/>", at));
+		expect(tag).not.toContain("v-if");
+		expect(tag).toContain(':default-model="pickerDefaultModel"');
+		expect(tag).toContain(':default-thinking="pickerDefaultThinking"');
+		const def = source.slice(source.indexOf("const pickerDefaultModel = computed"));
+		expect(def.slice(0, 250)).toMatch(/agentMode\.value \? agentThread\.modelRef : ""/);
 	});
 
 	it("syncs the shared state where it stores the loaded agent name, and clears it on leaving", () => {

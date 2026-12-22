@@ -179,7 +179,9 @@
 						@click="onEffort('')"
 					>
 						<span class="mep-item-body"><span class="mep-name">Auto</span></span>
-						<span class="mep-tag">Default</span>
+						<span class="mep-tag" :class="{ 'mep-cap': defaultThinking }">{{
+							defaultThinking || "Default"
+						}}</span>
 						<CheckMark v-if="!thinkingOverride" />
 					</button>
 					<button
@@ -257,6 +259,8 @@ const props = defineProps({
 	modelOverride: { type: String, default: "" },
 	defaultModel: { type: String, default: "" },
 	thinkingOverride: { type: String, default: "" },
+	// The level a turn gets with no pick. Set, the Auto row names it.
+	defaultThinking: { type: String, default: "" },
 	thinkingLevels: { type: Array, default: () => ["low", "medium", "high"] },
 	modelsByProvider: { type: Array, default: () => [] },
 	showProviders: { type: Boolean, default: false },
