@@ -103,15 +103,23 @@ def _lines(tool: str, args) -> list[str]:
 
 def _entries(tool: str, args: dict) -> list[tuple[dict, bool]]:
 	"""``[(entry, priceable)]``: one prepared change per record the call writes, in the shape
-	``plan.cap_line`` reads. A batch is cut at the batch maximum (a larger one is refused at the
-	park anyway)."""
-	from jarvis.tools._bulk import _MAX_BATCH
+	``plan.cap_line`` reads. An update or verb batch is cut at the batch maximum (a larger one is
+	refused at the park anyway)."""
+	from jarvis.tools._bulk import _MAX_BATCH, MAX_CARD_RECORDS
 
 	doctype = args.get("doctype")
 	if tool == "create_doc":
 		if args.get("docs") is not None:
+			# One card holds up to MAX_CARD_RECORDS records and every one is priced. A list longer
+			# than that is refused at the park anyway; if one ever got here, the records past the
+			# cut are one unpriceable entry, so the check fails closed and the card asks.
 			items = [(it if isinstance(it, dict) else {}) for it in _as_list(args.get("docs"))]
-			return [(_create(it.get("doctype"), it.get("values")), True) for it in items[:_MAX_BATCH]]
+			entries = [
+				(_create(it.get("doctype"), it.get("values")), True) for it in items[:MAX_CARD_RECORDS]
+			]
+			if len(items) > MAX_CARD_RECORDS:
+				entries.append((_create(items[MAX_CARD_RECORDS].get("doctype"), {}), False))
+			return entries
 		# A record made from another one (``mapped_from``) takes its rows from the source, so the
 		# values alone understate it: unknown, it asks.
 		return [(_create(doctype, args.get("values")), not args.get("mapped_from"))]

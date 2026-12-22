@@ -145,6 +145,27 @@ class TestTheLines(CapCase):
 		with patch.object(plan, "amount_of", return_value=(5000.0, "INR")):
 			self.assertEqual(len(chat_money_cap.lines("update_doc", updates)), 1)
 
+	def test_every_record_of_a_one_card_create_is_priced_not_only_the_first_twenty(self):
+		self.in_web_chat(self.capped_agent())
+		# a card holds up to 200 records: the one over the cap is at index 25
+		amounts = [(10.0, "INR")] * 25 + [(9000.0, "INR")] + [(10.0, "INR")] * 24
+		priced = iter(amounts)
+		docs = {"docs": [INVOICE] * 50}
+		with patch.object(plan, "amount_of", side_effect=lambda entry: next(priced)):
+			found = chat_money_cap.lines("create_doc", docs)
+		self.assertEqual(len(found), 1)
+		self.assertTrue(found[0].startswith("Change 26: Above the money cap"), found)
+
+	def test_records_past_what_is_checked_fail_closed(self):
+		from jarvis.tools._bulk import MAX_CARD_RECORDS
+
+		self.in_web_chat(self.capped_agent())
+		docs = {"docs": [INVOICE] * (MAX_CARD_RECORDS + 1)}
+		with patch.object(plan, "amount_of", return_value=(1.0, "INR")):
+			found = chat_money_cap.lines("create_doc", docs)
+		self.assertEqual(len(found), 1, "the record past the cut cannot be priced, so the card asks")
+		self.assertIn(f"Change {MAX_CARD_RECORDS + 1}:", found[0])
+
 	def test_the_text_names_the_cap_and_the_next_step(self):
 		self.assertEqual(chat_money_cap.text_of([]), "")
 		text = chat_money_cap.text_of(["Above the money cap of 1,000 for this agent: 5,000."])
