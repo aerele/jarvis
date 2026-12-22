@@ -14,6 +14,7 @@
   "token_budget_monthly",
   "account_col",
   "conversation_retention_days",
+  "keep_finished_turns_days",
   "budgets_section",
   "agent_run_budget_monthly",
   "activation_module_ceiling",
@@ -259,6 +260,13 @@
    "label": "Reclaim idle chat memory after (days)",
    "default": "30",
    "description": "A chat you have not opened for this many days keeps its full history but has its agent working-memory (its agent session) reclaimed to free container resources. The chat stays in your list and resumes automatically on your next message, starting without the old working context. Chats with history are never deleted. Minimum 7; set to 0 to keep sessions forever (also disables cleanup of abandoned empty chats). Default 30. Readers treat an unset value as 30 (Single defaults are not backfilled on migrate)."
+  },
+  {
+   "fieldname": "keep_finished_turns_days",
+   "fieldtype": "Int",
+   "label": "Keep finished reply records for (days)",
+   "default": "30",
+   "description": "Each reply leaves internal processing records (chat turns and their after-steps). A daily job deletes the ones older than this many days, once nothing can still use them. Messages and chats are never deleted. Minimum 7; set to 0 to keep them forever. Default 30. Readers treat an unset value as 30."
   },
   {
    "fieldname": "budgets_section",
