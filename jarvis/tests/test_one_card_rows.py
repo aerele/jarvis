@@ -180,6 +180,10 @@ class TestCreateRows(_Base):
 		self.assertEqual(out["pa_status"], "Executed")  # nothing left waiting: the card ends
 		self.assertEqual(sorted(self.made()), ["pa-test-row-0", "pa-test-row-1"])
 		self.assertEqual(out["data"]["requested"], 2)
+		# The agent is told, or it proposes the removed record again on a new card.
+		text = actions_api._one_card_receipt_text(_SEEN[0][1][0]["result"]["data"])
+		self.assertRegex(text, r"removed 1 from the card on purpose: \S")
+		self.assertIn("Do not propose these again", text)
 
 	def test_each_row_is_checked_for_permission_on_its_own(self):
 		docs = _docs(2) + [{"doctype": "Role", "values": {"role_name": "pa-test-no-role"}}]

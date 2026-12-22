@@ -435,18 +435,19 @@ def _result_of(row, state: dict) -> tuple[dict, str, str | None]:
 	create's result (``data.created``) plus what a person needs about the rest."""
 	rows = state["rows"]
 	docs = card_of(row).get("records")
-	created, failed = [], []
+	created, failed, left_out = [], [], []
 	for key in sorted(rows, key=int):
 		entry = rows[key]
+		label = ""
+		if isinstance(docs, list) and int(key) < len(docs) and isinstance(docs[int(key)], dict):
+			label = str(docs[int(key)].get("title") or "")
 		if entry.get("s") == CREATED:
 			created.append({"doctype": entry.get("doctype"), "name": entry.get("name")})
+		elif entry.get("s") == REMOVED:
+			left_out.append(label or f"row {int(key) + 1}")
 		elif entry.get("s") == FAILED_ROW:
-			label = ""
-			if isinstance(docs, list) and int(key) < len(docs) and isinstance(docs[int(key)], dict):
-				label = str(docs[int(key)].get("title") or "")
 			failed.append({"index": int(key), "title": label, "error": entry.get("error") or ""})
-	removed = sum(1 for e in rows.values() if e.get("s") == REMOVED)
-	requested = max(0, total_of(row) - removed)
+	requested = max(0, total_of(row) - len(left_out))
 	if created:
 		data = {
 			"created": created,
@@ -454,6 +455,7 @@ def _result_of(row, state: dict) -> tuple[dict, str, str | None]:
 			"count": len(created),
 			"requested": requested,
 			"failed": failed,
+			"left_out": left_out,
 			"not_created": max(0, requested - len(created) - len(failed)),
 		}
 		return {"ok": True, "data": data}, EXECUTED, None

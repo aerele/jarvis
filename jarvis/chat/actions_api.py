@@ -2436,6 +2436,14 @@ def _one_card_receipt_text(data: dict) -> str:
 	left = data.get("not_created")
 	if isinstance(left, int) and left > 0:
 		line += f" {left} were left uncreated by the person."
+	# Without this line the agent sees fewer records than it drafted and proposes them again.
+	left_out = [str(t)[:80] for t in data.get("left_out") or []]
+	if left_out:
+		line += (
+			f" The person removed {len(left_out)} from the card on purpose: "
+			+ "; ".join(left_out)[:RECEIPT_TOTAL_CAP]
+			+ ". Do not propose these again unless the person asks."
+		)
 	return line
 
 

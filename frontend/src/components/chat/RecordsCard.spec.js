@@ -39,6 +39,14 @@ describe("RecordsCard", () => {
 		expect(w.find("[data-records-title]").text()).toBe("Create 47 Tasks");
 	});
 
+	// Break: the app's own input reset paints over the frappe-ui field (black border, the
+	// icon on the text), or a one-record card asks to "Search 1 Tasks".
+	it("the search field opts out of the app input reset, and one record has none", async () => {
+		const field = (await mountCard(4)).find(".rc-search");
+		expect(field.classes()).toContain("jv-fui");
+		expect((await mountCard(1)).find(".rc-search").exists()).toBe(false);
+	});
+
 	// Break: Create leaves unticked rows waiting, or makes rows with a model call between them.
 	it("Create leaves the unticked rows out, then makes each row on its own call, in order", async () => {
 		const w = await mountCard(4);

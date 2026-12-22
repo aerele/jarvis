@@ -279,8 +279,9 @@ const primaryOff = computed(() => {
 		<div class="rc-bar">
 			<span class="rc-status" data-records-status>{{ view.status }}</span>
 			<FormControl
+				v-if="view.total > 1"
 				v-model="search"
-				class="rc-search"
+				class="rc-search jv-fui"
 				type="text"
 				size="sm"
 				variant="subtle"
