@@ -21,15 +21,13 @@ NOT_RENAMABLE = (
 	"Jarvis Export Job",
 	"Jarvis Chat Send Request",
 	"Jarvis User Settings",
-	"Jarvis Payment Calendar Settings",
-	"Jarvis Payment Calendar Cache Head",
-	"Jarvis Payment Calendar Cache Generation",
-	"Jarvis Payment Calendar Cache Row",
 	"Jarvis Payment Calendar Open Item",
 	"Jarvis Payment Calendar Open Day",
 	"Jarvis Payment Calendar Outlier Term",
 	"Jarvis Payment Calendar Index State",
 	"Jarvis Payment Calendar Book Month",
+	"Jarvis Payment Calendar Open Candidate",
+	"Jarvis Payment Calendar Build Summary",
 	"Jarvis Chat Message",
 	"Jarvis Connector",
 	"Jarvis Agent Installation",
@@ -48,6 +46,7 @@ NOT_RENAMABLE = (
 	"Jarvis Custom Skill",
 	"Jarvis Dashboard",
 	"Jarvis Mobile Device",
+	"Jarvis Push Subscription",
 	"Jarvis Personalise Question",
 	"Jarvis Skill Promotion Request",
 	"Jarvis Wiki Promotion Request",
@@ -76,6 +75,7 @@ NOT_RENAMABLE = (
 	"Jarvis Agent Model Choice",
 	"Jarvis Client Error",
 	"Jarvis Feedback Outbox",
+	"Jarvis Fleet Release",
 	"Jarvis Import Announcement",
 	"Jarvis Pattern Detector State",
 	"Jarvis Pattern Run",
@@ -85,6 +85,11 @@ NOT_RENAMABLE = (
 	"Jarvis Trigger Activity",
 	"Jarvis Wiki Graph History",
 	"Jarvis Physical Count",
+	"Jarvis User Preference",
+	"Jarvis Preference Suggestion",
+	"Jarvis WhatsApp Message",
+	"Jarvis WhatsApp Template",
+	"Jarvis Pattern Use",
 )
 
 NOT_RENAMABLE_CHILD = (
@@ -102,6 +107,7 @@ NOT_RENAMABLE_CHILD = (
 	"Jarvis Pending Action Waiter",
 	"Jarvis User Model Usage",
 	"Jarvis Physical Count Item",
+	"Jarvis Preference Evidence",
 )
 
 # Doctypes whose definition allows renaming (System Manager, from Desk). Kept.

@@ -586,7 +586,7 @@ _ARM_NOTICE_SKIPS = (
 		("share_doc", "assign_to", "unshare_doc", "unassign_from"),
 	),
 	(_lt("run workflow actions"), ("apply_workflow_action",)),
-	(_lt("send email"), ("send_email",)),
+	(_lt("send email and WhatsApp messages"), ("send_email", "send_whatsapp")),
 	(_lt("run imports"), ("run_import",)),
 	(_lt("call server methods"), ("run_method",)),
 )

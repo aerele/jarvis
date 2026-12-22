@@ -32,25 +32,6 @@ _unrelated(
 )
 
 _unrelated(
-	"jarvis.payment_calendar.api",
-	"Company/report/ledger finance scope and actor-owned snapshots/preferences; shared chat identifiers grant no authority.",
-	"""
-    configure_floor
-    get_bucket_detail
-    get_account_balances_status
-    get_capabilities
-    get_day_detail
-    get_preferences
-    get_snapshot_status
-    get_upcoming
-    request_account_balances
-    request_snapshot
-    set_preferences
-    """,
-)
-
-
-_unrelated(
 	"jarvis.payment_calendar.api_v2",
 	"Company/report/ledger finance scope and actor-owned snapshots/preferences; shared chat identifiers grant no authority.",
 	"""
@@ -63,24 +44,6 @@ _unrelated(
     get_preferences
     list_companies
     set_preferences
-    """,
-)
-
-
-_unrelated(
-	"jarvis.payment_calendar.cache",
-	"System Manager operator command on the per-company cache (company and side only); shared chat identifiers grant no authority.",
-	"""
-    reset
-    """,
-)
-
-
-_unrelated(
-	"jarvis.payment_calendar.cache_status",
-	"System Manager operator status of the per-company cache (counters, no row, party or voucher name); shared chat identifiers grant no authority.",
-	"""
-    cache_status
     """,
 )
 
@@ -307,6 +270,7 @@ _unrelated(
     set_oauth_client_credentials
     test_connector
     update_connector
+    use_fleet_signin
     """,
 )
 
@@ -411,6 +375,7 @@ _unrelated(
 	"Learned-item reviewer/configuration boundaries are independent of chat ownership.",
 	"""
     acknowledge_learned_pattern
+    apply_candidate_to_skills
     apply_insight_skill_update
     apply_learned_skills
     approve_learned_pattern
@@ -424,14 +389,20 @@ _unrelated(
     get_learning_status
     get_review_access
     go_to_chat_context
+    list_autofill_patterns
+    list_candidate_history
     list_learned_patterns_page
+    list_learning_runs
     list_promotion_requests_page
+    list_skill_candidates
     pending_learned_count
     polish_learned_draft
+    reject_candidate
     reject_learned_pattern
     restore_rejected_pattern
     run_pattern_analysis_now
     set_learning_settings
+    set_pattern_autofill
     snooze_learned_pattern
     trigger_followup_question
     unapprove_learned_pattern
@@ -682,6 +653,16 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.mobile.push",
+	"Current-user browser push subscription and the site's public VAPID key; no transcript identifier, so shared chat identifiers grant no authority.",
+	"""
+    get_push_config
+    subscribe
+    unsubscribe
+    """,
+)
+
+_unrelated(
 	"jarvis.connection_heal",
 	"Data-free sync ping: queues this site's own connection pull; identifiers do not grant conversation access.",
 	"""
@@ -829,6 +810,25 @@ _unrelated(
 	"""
     cancel
     get_jobs
+    """,
+)
+
+_unrelated(
+	"jarvis.whatsapp.api",
+	"WhatsApp settings, templates and document sends; System Manager or Jarvis Admin only, keyed by phone number, template or document, no conversation lookup.",
+	"""
+    connect
+    create_template
+    delete_template
+    disconnect
+    get_status
+    prepare_send
+    refresh_templates
+    retry_setup
+    send_document
+    send_test
+    set_default_country_code
+    set_template_mapping
     """,
 )
 
@@ -1314,3 +1314,41 @@ ENDPOINTS.update(
 		},
 	}
 )
+
+
+_unrelated(
+	"jarvis.chat.preferences_api",
+	"Caller-owned presentation preferences and suggestion cards (owner-checked by name); shared chat identifiers grant no authority.",
+	"""
+    get_pending_suggestion
+    list_my_preferences
+    mark_suggestion_seen
+    remove_preference
+    respond_to_suggestion
+    restore_preference
+    set_suggest_preferences
+    undo_preference
+    """,
+)
+
+
+_unrelated(
+	"jarvis.chat.draft_fills_api",
+	"Save as default on a master the caller can edit, by finding name; no conversation identifier is taken.",
+	"""
+    save_pattern_default
+    """,
+)
+
+# The conversation only tells the fills which values the person typed: it is
+# read only when the caller owns the chat, and never echoed.
+ENDPOINTS["jarvis.chat.draft_fills_api.get_draft_fills"] = {
+	"arguments": {
+		"doctype": "Sales Invoice",
+		"values": "{}",
+		"fields": "[]",
+		"tables": "[]",
+		"conversation": "$conversation",
+	},
+	"scope": "chat_scoped",
+}

@@ -1,0 +1,73 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "field:connection",
+ "creation": "2026-12-17 10:00:00.000000",
+ "description": "A Fleet sign-in this site no longer holds but could not yet ask Fleet to release (jarvis.connectors.fleet_release). Fleet keeps the user's tokens until it is released, so the hourly sweep retries it. Named after the connection, so a second failure for the same connection updates the row instead of adding one.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "connection",
+  "attempts",
+  "next_retry_at",
+  "last_error"
+ ],
+ "fields": [
+  {
+   "fieldname": "connection",
+   "fieldtype": "Data",
+   "label": "Fleet Connection",
+   "length": 140,
+   "reqd": 1,
+   "read_only": 1,
+   "unique": 1,
+   "in_list_view": 1,
+   "description": "The name of the connection on Fleet."
+  },
+  {
+   "fieldname": "attempts",
+   "fieldtype": "Int",
+   "label": "Attempts",
+   "default": "0",
+   "read_only": 1,
+   "in_list_view": 1,
+   "description": "Failed attempts to release it."
+  },
+  {
+   "fieldname": "next_retry_at",
+   "fieldtype": "Datetime",
+   "label": "Next Retry At",
+   "read_only": 1,
+   "search_index": 1,
+   "in_list_view": 1,
+   "description": "When the hourly sweep may try again."
+  },
+  {
+   "fieldname": "last_error",
+   "fieldtype": "Small Text",
+   "label": "Last Error",
+   "read_only": 1,
+   "description": "Why the last attempt failed, bounded to 200 characters. Admin error text is already scrubbed by admin_client; any other failure records its class name only."
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-17 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Fleet Release",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "delete": 1,
+   "role": "System Manager"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

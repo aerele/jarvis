@@ -25,6 +25,7 @@ from jarvis.payment_calendar.v2 import (
 	leases,
 	open_reads,
 	snapshot,
+	switches,
 )
 from jarvis.payment_calendar.v2.args import Args, _canonical_json
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
@@ -34,6 +35,7 @@ from jarvis.payment_calendar.v2.payload import ListTotals
 _HEADER_BYTES = 8
 _HEADROOM_S = 5
 _AMOUNTS = ("net", "grand", "total", "open_company")
+_JOB_BINDING_FIELDS = ("args", "digest", "key", "capacity_key")
 
 # Keep the header and records together so Redis cannot evict them separately.
 _HEADER = """
@@ -71,6 +73,26 @@ class Binding:
 	key: str
 	cursor_fields: dict = field(compare=False, repr=False)
 	capacity_key: str = ""
+
+	def __json__(self):
+		return self.job_payload()
+
+	def job_payload(self):
+		payload = {name: getattr(self, name) for name in _JOB_BINDING_FIELDS}
+		payload["args"] = self.args.job_payload()
+		return payload
+
+	@classmethod
+	def from_job_dict(cls, values):
+		if (
+			type(values) is not dict
+			or values.keys() != set(_JOB_BINDING_FIELDS)
+			or not isinstance(values["digest"], str)
+		):
+			raise TypeError("Invalid Payment Calendar key-list job binding")
+		return cls(
+			Args.from_job_dict(values["args"]), values["digest"], values["key"], {}, values["capacity_key"]
+		)
 
 
 @dataclass(frozen=True)
@@ -121,9 +143,10 @@ def lookup(binding, sort):
 		if header is None:
 			jobs.require_read_job_available(_failure_key(binding))
 			lease = keys.key_list_lease_key(binding.args.company, binding.digest, sort)
-			if not frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- key_list_lease_key is site-prefixed
+			leased = frappe.cache.get(  # nosemgrep: frappe-cache-breaks-multitenancy -- key_list_lease_key is site-prefixed
 				lease,
-			):
+			)
+			if not switches.maintenance_on() and not leased:
 				jobs.enqueue_key_list(binding.args.company, binding, sort)
 			return None
 		data = json.loads(header[_HEADER_BYTES:])
@@ -140,8 +163,27 @@ def lookup(binding, sort):
 
 def build(company, binding, sort, *, lease_token=None):
 	"""Build a slice and keep its last sort position for the next job."""
-	if company != binding.args.company or sort != binding.args.sort:
+	try:
+		job_binding = jobs.from_job_value(Binding, binding)
+		if company != job_binding.args.company or sort != job_binding.args.sort:
+			return
+		failure = _failure_key(job_binding)
+	except (TypeError, ValueError) as exc:
+		binding_start = monotonic()
+		try:
+			_refuse_job_binding(company, binding, exc)
+			frappe.db.rollback()
+			metrics.flush_alerts()
+		finally:
+			metrics.metrics_line(
+				"key_list",
+				company,
+				rows=0,
+				ms=int((monotonic() - binding_start) * 1000),
+				outcome="invalid_job_binding",
+			)
 		return
+	binding = job_binding
 	start = monotonic()
 	deadline = start + constants.JOB_TIMEOUT_S - _HEADROOM_S
 	lease = keys.key_list_lease_key(company, binding.digest, sort)
@@ -151,7 +193,6 @@ def build(company, binding, sort, *, lease_token=None):
 	owned = lease_token is not None
 	continued = False
 	rows = 0
-	failure = _failure_key(binding)
 	try:
 		if lease_token is None:
 			owned = redis_slots.claim(lease, token, ttl)
@@ -224,6 +265,18 @@ def over_capacity(count):
 	return count * constants.KEY_RECORD_BYTES > constants.KEY_LIST_MAX_BYTES
 
 
+def _refuse_job_binding(company, binding, exc):
+	if type(binding) is dict and isinstance(digest := binding.get("digest"), str):
+		try:
+			failure = jobs.read_job_failure_key(company, "key_list", digest)
+		except ValueError:
+			# The key builder refuses some strings.
+			pass
+		else:
+			jobs.read_job_failed(company, "key_list", failure, exc)
+	frappe.logger("payment_calendar").warning("pcal2_key_list_invalid_job_binding")
+
+
 def _failure_key(binding):
 	return jobs.read_job_failure_key(binding.args.company, "key_list", binding.digest)
 
@@ -293,6 +346,7 @@ def _build_slice(binding, saved, deadline):
 	limit = constants.KEY_LIST_MAX_BYTES // width - work.count + 1
 	complete = True
 	too_large = False
+	maintenance = switches.MaintenanceCheck()
 	with _stream(read, args.sort, args.order, work.anchor, limit) as rows:
 		for row in rows:
 			record = key_records.pack(key_records.row_key(row))
@@ -300,6 +354,10 @@ def _build_slice(binding, saved, deadline):
 				too_large = True
 				break
 			work.add(row, position(read, args.sort, row), record)
+			# Maintenance acts as a spent deadline that stores and queues nothing: the caller
+			# returns, releases the lease and the next page open rebuilds the list.
+			if maintenance.due_and_on():
+				return None
 			if monotonic() >= deadline:
 				complete = False
 				break

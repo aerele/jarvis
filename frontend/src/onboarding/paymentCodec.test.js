@@ -14,7 +14,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { decode, effectiveCode, CLIENT_OFFLINE, CLIENT_UNREADABLE } from "./paymentCodec.js";
+import {
+	decode,
+	effectiveCode,
+	CLIENT_OFFLINE,
+	CLIENT_UNREADABLE,
+	CLIENT_SESSION_EXPIRED,
+} from "./paymentCodec.js";
 import { CODES } from "./paymentCodes.js";
 
 // ---------------------------------------------------------------------------
@@ -343,4 +349,23 @@ test("effectiveCode: an empty or junk 200 body is NOT paid", () => {
 		effectiveCode({ ok: true, code: "", data: { some: "unrelated", fields: 1 } }),
 		CLIENT_UNREADABLE
 	);
+});
+
+// ---------------------------------------------------------------------------
+// 4. a lapsed login mid-payment
+// ---------------------------------------------------------------------------
+test("decode: a lapsed session is its own verdict, not the unreadable catch-all", () => {
+	const out = decode({
+		status: 403,
+		body: { exc_type: "PermissionError" },
+		sessionExpired: true,
+	});
+	assert.equal(out.ok, false);
+	assert.equal(out.code, CLIENT_SESSION_EXPIRED);
+	assert.equal(out.httpStatus, 403);
+});
+
+test("decode: a 403 the transport did not flag stays a plain failure", () => {
+	const out = decode({ status: 403, body: { exc_type: "PermissionError" } });
+	assert.equal(out.code, CLIENT_UNREADABLE);
 });

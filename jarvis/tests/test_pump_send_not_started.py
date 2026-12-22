@@ -180,14 +180,11 @@ class _UnsentCase(_IoPumpCase):
 		self._job.__exit__(None, None, None)
 		super().tearDown()
 
-	def _server(self):
-		return self._socks[-1]
-
 	def _drop_relay(self, peer, ctx) -> None:
 		"""The gateway goes away: the peer stops and closes its side."""
 		peer.stop()
 		try:
-			self._server().close()
+			peer.sock.close()
 		except OSError:
 			pass
 		self.assertTrue(_wait_for(ctx.mux.is_closed, 5), "premise: the reader saw the relay close")
@@ -1032,6 +1029,7 @@ class TestRefusedAbortKeepsTheStop(_UnsentCase):
 
 		holder = threading.Thread(target=hold_lock, daemon=True)
 		holder.start()
+		self.addCleanup(holder.join, 10)
 		self.assertTrue(held.wait(2))
 		with patch.object(ts, "publish_fenced"):
 			self.assertEqual(pump._cancel_sweep(ctx), 0)

@@ -73,7 +73,8 @@ SOURCE3_PARTY_ROWS = 20_000
 class DeltaOutcome:
 	"""`status`: done, continue, busy, no_index, rebuild_started. The counts are for the metrics line and tests.
 
-	`deferred`: parties of cancelled vouchers left to the reconcile job because they are too large for a slice.
+	`deferred`: parties of cancelled vouchers left to the reconcile job because they are too large for a slice;
+	`deferred_parties`: those parties, as sorted (party_type, party) pairs (the shadow build needs them at the flip).
 	"""
 
 	status: str
@@ -81,6 +82,7 @@ class DeltaOutcome:
 	vouchers: int = 0
 	rows: int = 0
 	deferred: int = 0
+	deferred_parties: tuple = ()
 
 
 # -- public -----------------------------------------------------------------------------------
@@ -98,7 +100,11 @@ def run_delta(company: str, *, requeued: bool = False, target: int | None = None
 	finally:
 		metrics.flush_alerts()
 	if target is None:
-		_after_run(company, outcome, requeued)
+		if switches.maintenance_on():  # in maintenance nothing is queued
+			if outcome.deferred:
+				state.mark_reconcile_due(company)  # the reconcile of the large parties is not lost
+		else:
+			_after_run(company, outcome, requeued)
 	return outcome
 
 
@@ -118,7 +124,7 @@ def _with_own_lock(company: str, requeued: bool, target: int | None) -> DeltaOut
 			return _Run(company, target, held).execute()
 	except WriterBusy:
 		_emit(company, BUSY, started, target)
-		if target is None and not requeued:
+		if target is None and not requeued and not switches.maintenance_on():
 			jobs.enqueue_delta(company, requeued=True)  # once: a second busy lock waits for the schedule
 		return DeltaOutcome(BUSY)
 	except LockLost:
@@ -225,10 +231,15 @@ class _Run:
 			# A replay belongs to a rebuild, which alerts on its own; the class of both is logged.
 			raise reconcile.report_failure("delta", self.company, exc, alert=self.target is None) from None
 		self.outcome.deferred = len(self.deferred)
+		self.outcome.deferred_parties = tuple(sorted(self.deferred, key=change_sources.party_sort_key))
 		self._emit(self.outcome.status, deferred=self.outcome.deferred)
 		return self.outcome
 
 	def _emit(self, outcome: str, **fields) -> None:
+		if outcome == CONTINUE and switches.maintenance_on():
+			fields.setdefault(
+				"reason", "maintenance"
+			)  # the stop was the maintenance check, not the time budget
 		_emit(
 			self.company,
 			outcome,
@@ -251,7 +262,8 @@ class _Run:
 		return writer.retry_slice(lambda: _Slice(self).go(), reset=forget_the_attempt)
 
 	def over_budget(self) -> bool:
-		return time.monotonic() - self.started >= DELTA_SLICE_S
+		"""The slice budget is spent, or maintenance mode is on (the run then ends after its commit)."""
+		return time.monotonic() - self.started >= DELTA_SLICE_S or switches.maintenance_on()
 
 
 class _Slice:
@@ -400,6 +412,11 @@ class _Slice:
 		self.batch = closure.batch
 		if not closure.batch:
 			return
+		if self.target is not None:
+			if failed := rebuild.note_replayed(
+				self.row, self.company, self.target, closure.batch
+			):  # built: late, no miss
+				self.pos.mark_failed(failed)
 		result = voucher_build.build(self.company, self.build, closure.batch, self._window())
 		self.months = self._months(result)
 		self.first_sides = self._first_invoice_sides()
@@ -489,7 +506,7 @@ class _Slice:
 			self.ple = self.invoice = None
 			return
 		self.ple["carry"] = self.carry
-		if over:
+		if over and not switches.maintenance_on():  # a maintenance stop is no spent budget: no alert
 			self.ple["conts"] += 1
 			if self.target is None and self.ple["conts"] > 1:
 				metrics.queue_alert("delta_over_budget", self.company, "delta_over_budget continuations=2")
@@ -553,6 +570,12 @@ class _Position:
 	def run_from(self, source: str) -> datetime:
 		return change_sources.run_from(self.wm(source))
 
+	def mark_failed(self, name: str) -> None:
+		"""The marks of a replayed voucher could not be written: `select.mark_error` makes the verdict `failed`."""
+		if "select" in self.checkpoint:
+			self.checkpoint["select"].setdefault("mark_error", name)
+			self.checkpoint_dirty = True
+
 	def mark_recompute(self, sides: set) -> None:
 		self.checkpoint["window_recompute"] = sorted(set(self.checkpoint.get("window_recompute", ())) | sides)
 		self.checkpoint_dirty = True
@@ -610,8 +633,8 @@ def _new_cursor(run_from: datetime) -> dict:
 
 def _row_keys(row) -> set:
 	keys = {(row["voucher_type"], row["voucher_no"])}
-	if row["against_voucher_no"]:
-		keys.add((row["against_voucher_type"], row["against_voucher_no"]))
+	if target := ledger_reads.against_target(row["against_voucher_type"], row["against_voucher_no"]):
+		keys.add(target)
 	return keys
 
 

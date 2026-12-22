@@ -263,6 +263,7 @@ test("pendingCardOf: every kind build_card emits is whitelisted", () => {
 		"bulk_update",
 		"verb",
 		"email",
+		"whatsapp",
 		"method",
 		"batch_create",
 		"bulk_email",
@@ -860,4 +861,30 @@ test("schedule_run: a schedule card is recognised, and its receipt names the mac
 		untitled.title,
 		"Discarded, did not schedule “Check the comments on Employee HR-EMP-00…” to run once on 15 Jan 2030, 9:05 pm"
 	);
+});
+
+test("send_whatsapp: whatsapp card is recognised, and its receipt preserves WhatsApp casing", () => {
+	assert.ok(pendingCardOf({ preview: { card: { kind: "whatsapp", to: "919999900001" } } }));
+	const done = receiptView(
+		"send_whatsapp",
+		{ doctype: "Sales Invoice", name: "SINV-0001" },
+		{ ok: true, data: { doctype: "Sales Invoice", name: "SINV-0001", wamid: "wamid.1" } },
+		"confirmed"
+	);
+	assert.equal(done.title, "Sent on WhatsApp Sales Invoice SINV-0001");
+	assert.deepEqual(done.targets, [{ name: "SINV-0001", url: "/app/sales-invoice/SINV-0001" }]);
+	const dropped = receiptView(
+		"send_whatsapp",
+		{ doctype: "Sales Invoice", name: "SINV-0001" },
+		null,
+		"discarded"
+	);
+	assert.equal(dropped.title, "Discarded, did not send on WhatsApp Sales Invoice SINV-0001");
+	const failed = receiptView(
+		"send_whatsapp",
+		{ doctype: "Sales Invoice", name: "SINV-0001" },
+		{ ok: false, error: { message: "not opted in" } },
+		"failed"
+	);
+	assert.equal(failed.title, "Failed, Sales Invoice SINV-0001 was not sent on WhatsApp");
 });

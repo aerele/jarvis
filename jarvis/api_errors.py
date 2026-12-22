@@ -52,6 +52,10 @@ DT = "Jarvis Client Error"
 MAX_ERRORS_PER_CALL = 50
 MAX_MESSAGE = 500
 MAX_STACK = 2000
+#: A Python traceback over MAX_STACK keeps this much of its head (the first frame and
+#: any origin tag) and the rest from its tail, where the raising frame and the
+#: exception line are. A browser stack (innermost frame first) keeps its head.
+STACK_HEAD = 300
 
 #: Server-side ceiling on the endpoint: the client caps are advisory (curl
 #: ignores them), so cap accepted batches per user per minute. Past this the call
@@ -389,7 +393,7 @@ def _fold(
 	conversation = str(conversation or "")[:140]
 	run_id = str(run_id or "")[:140]
 	message = _scrub_error_text(message, keep_email=user)[:MAX_MESSAGE]
-	stack = _scrub_error_text(stack, keep_email=user)[:MAX_STACK]
+	stack = _stack_for_push(stack, keep_email=user)
 	# Fingerprint the SCRUBBED message: it doubles as the grouping normalizer, so
 	# "Customer 'Tata Steel'" and "Customer 'Acme'" both scrub to "Customer '[VAL]'"
 	# and collapse to one group - one bug across N customers is one row at count=N,
@@ -700,7 +704,10 @@ def collect_error_log(
 #: ``tag_error_log_origin`` appends the jarvis caller in this form (and only this
 #: form, so a message that merely says "Logged from:" is not mistaken for it).
 _TAG_RE = re.compile(r'\n\nLogged from:\n  File "(apps/jarvis/jarvis/[\w./-]+)", line (\d+), in (\w+)\n?\Z')
-_TRACEBACK_HEAD = "Traceback (most recent call last)"
+#: Both Python traceback headers, matched at the start of a line: the plain one and
+#: Frappe's "Traceback with variables" (``frappe.get_traceback(with_context=True)``).
+_PY_TRACEBACK_RE = re.compile(r"^Traceback (?:with variables )?\(most recent call last\):", re.M)
+_VARS_TRACEBACK_RE = re.compile(r"^Traceback with variables \(most recent call last\):", re.M)
 
 
 def _split_tag(text: str) -> tuple[str, tuple[str, str, str] | None]:
@@ -715,25 +722,105 @@ def _split_tag(text: str) -> tuple[str, tuple[str, str, str] | None]:
 def _error_log_row(log) -> dict:
 	text = log.error or ""
 	body, tag = _split_tag(text)
-	if tag and _TRACEBACK_HEAD not in body:
+	if tag and not _PY_TRACEBACK_RE.search(body):
 		return _tagged_row(log, tag)
 	exc_class, exc_message, frames = _parse_traceback(text)
-	stack = _scrub_error_text(body)
-	if tag:
-		# A traceback AND a tag: the tag leads, so truncation cannot cut it.
-		stack = _tag_block(tag) + "\n" + stack
+	# A traceback AND a tag: the tag leads, inside the kept head, so the cut cannot
+	# drop it.
+	stack = _stack_for_push(body, lead=_tag_block(tag) if tag else "")
 	return {
 		"kind": "exception",
 		"surface": "server",
 		"error_code": exc_class,
 		"error_class": exc_class,
 		"message": _scrub_error_text(exc_message or log.method or exc_class)[:MAX_MESSAGE],
-		"stack": stack[:MAX_STACK],
+		"stack": stack,
 		"route": (log.method or "")[:200],
 		"fingerprint": _traceback_fingerprint(exc_class, frames),
 		"severity": "error",
 		"user_ref": _error_log_user_ref(log.owner),
 	}
+
+
+_FRAME_LINE_RE = re.compile(r'^  File "[^"]*", line \d+, in ')
+_VARIABLE_LINE_RE = re.compile(r"^(\s{6,}[\w.]+) = ")
+
+
+def _drop_frame_variables(text: str) -> str:
+	"""A "Traceback with variables" with no variable values in it.
+
+	The outer frames (``application``, ``handle``, ``execute_cmd``) lose their variable
+	lines entirely: their locals used to fill the whole budget, so the raising frame
+	never left the bench. The last two frames keep the NAMES of their variables
+	(``doc = ...``), never the values: a value is data from the documents being
+	processed (a lowercase name, an address, an account note) that the regex scrubber
+	cannot be trusted to catch. A frame's own lines are its source line (4 spaces) and
+	its variables (6 or more); the exception line and chain separators start at column
+	0 and are kept."""
+	if not _VARS_TRACEBACK_RE.search(text):
+		return text
+	lines = text.split("\n")
+	starts = [i for i, line in enumerate(lines) if _FRAME_LINE_RE.match(line)]
+	keep_from = starts[-2] if len(starts) >= 2 else (starts[0] if starts else len(lines))
+	out = []
+	in_frame = False
+	for i, line in enumerate(lines):
+		if _FRAME_LINE_RE.match(line):
+			in_frame = True
+		elif not line.startswith("  "):
+			in_frame = False
+		elif in_frame and line.startswith("      "):
+			if i < keep_from:
+				continue
+			named = _VARIABLE_LINE_RE.match(line)
+			if not named:
+				continue  # the rest of a multi-line value
+			line = named.group(1) + " = ..."
+		out.append(line)
+	return "\n".join(out)
+
+
+def _cut_stack(text: str, already_cut: int = 0) -> str:
+	"""``text`` within MAX_STACK. A Python traceback keeps its first STACK_HEAD
+	characters and its tail, with a marker saying how much was cut between them;
+	anything else keeps its head."""
+	if len(text) <= MAX_STACK and not already_cut:
+		return text
+	if not _PY_TRACEBACK_RE.search(text):
+		return text[:MAX_STACK]
+	# Size the marker for the largest count it can show, so the result always fits.
+	widest = len(_cut_marker(len(text) + already_cut))
+	tail = max(MAX_STACK - STACK_HEAD - widest, 0)
+	if len(text) <= STACK_HEAD + tail:
+		cut = already_cut
+		head, rest = text[:STACK_HEAD], text[STACK_HEAD:]
+	else:
+		cut = already_cut + len(text) - STACK_HEAD - tail
+		head, rest = text[:STACK_HEAD], text[len(text) - tail :]
+	return head + _cut_marker(cut) + rest
+
+
+def _cut_marker(n: int) -> str:
+	return f"\n... [{n} chars cut] ...\n"
+
+
+def _stack_for_push(raw: str | None, *, keep_email: str | None = None, lead: str = "") -> str:
+	"""A raw stack, scrubbed and within MAX_STACK, keeping what triage needs: for a
+	Python traceback the raising frame and the exception line at its end.
+
+	The variable dumps of outer frames go first. Then, because the scrubber reads only
+	its first _SCRUB_MAX_CHARS, a longer traceback is cut to that size from the middle
+	before scrubbing, so the tail reaches it; the marker is written after scrubbing,
+	which would otherwise redact its count."""
+	text = _drop_frame_variables(str(raw or ""))
+	pre_cut = 0
+	if len(text) > _SCRUB_MAX_CHARS and _PY_TRACEBACK_RE.search(text):
+		pre_cut = len(text) - _SCRUB_MAX_CHARS
+		text = text[:STACK_HEAD] + text[STACK_HEAD + pre_cut :]
+	text = _scrub_error_text(text, keep_email=keep_email)
+	if lead:
+		text = lead + "\n" + text
+	return _cut_stack(text, pre_cut)
 
 
 def _tag_block(tag: tuple[str, str, str]) -> str:

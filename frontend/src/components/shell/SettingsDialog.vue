@@ -188,6 +188,7 @@ const PdfTemplatesPane = defineAsyncComponent(() =>
 const ConnectorsPane = defineAsyncComponent(() =>
 	import("@/components/settings/ConnectorsPane.vue")
 );
+const WhatsAppPane = defineAsyncComponent(() => import("@/components/settings/WhatsAppPane.vue"));
 
 // ACCOUNT AND BILLING is the tenant-admin tier (System Manager OR Jarvis Admin,
 // matching the widened require_jarvis_admin endpoints). ADMINISTRATION is
@@ -219,6 +220,7 @@ const PANES = {
 	activity: ActivityPane,
 	shortcuts: ShortcutsPane,
 	connectors: ConnectorsPane,
+	whatsapp: WhatsAppPane,
 	plan: PlanBillingPane,
 	aimodels: AiModelsPane,
 	branding: BrandingPane,
@@ -248,6 +250,7 @@ const NAV = [
 			{ key: "aimodels", label: "AI models", icon: "cpu" },
 			{ key: "branding", label: "Branding", icon: "image" },
 			{ key: "pdftemplates", label: "PDF Templates", icon: "file-text" },
+			{ key: "whatsapp", label: "WhatsApp", icon: "message-circle" },
 		],
 	},
 	{

@@ -43,6 +43,29 @@ CLEAN_SENTENCE = "No exceptions were found"
 CLEAN_HEADING = "Evaluated: clean coverage"
 
 
+def _any_company() -> str:
+	"""Supply a Company when a fresh shard site has none."""
+	company_name = frappe.db.get_value("Company", {}, "name")
+	if company_name:
+		return company_name
+
+	company_name = "_Jarvis Test Company RG"
+	company = frappe.get_doc(
+		{
+			"doctype": "Company",
+			"company_name": company_name,
+			"abbr": "JTCRG",
+			"default_currency": "INR",
+			"country": "India",
+		}
+	)
+	company.name = company_name
+	company.flags.ignore_links = True
+	company.flags.ignore_mandatory = True
+	company.db_insert()
+	return company_name
+
+
 def _mk_user(email: str) -> str:
 	if not frappe.db.exists("User", email):
 		frappe.get_doc(
@@ -218,8 +241,8 @@ class TestRenderGateEndToEnd(FrappeTestCase):
 		frappe.set_user("Administrator")
 		cls.owner = _mk_user("rg-owner@example.com")
 		_mk_listing()
-		cls.company = frappe.db.get_value("Company", {}, "name")
 		cls.inst = _mk_installation(cls.owner)
+		cls.company = _any_company()
 		frappe.db.commit()
 
 	@classmethod

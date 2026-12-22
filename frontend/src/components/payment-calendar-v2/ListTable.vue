@@ -20,40 +20,42 @@
 			</thead>
 			<tbody>
 				<tr v-if="notice || !list?.rows?.length">
-					<td :colspan="partyMode ? 8 : 7" class="list-empty">
-						<div v-if="loading" class="list-skeleton" aria-hidden="true">
-							<span v-for="line in 3" :key="line" />
-						</div>
-						<div
-							v-if="notice"
-							:role="error ? 'alert' : 'status'"
-							:data-error-code="error || undefined"
-						>
-							{{ notice }}
-							<small v-if="error" class="list-reference">{{
-								__("Reference: {0}", [error])
-							}}</small>
-							<div v-if="progress != null">
-								<progress :value="progress" max="100" :aria-label="notice" />
+					<td :colspan="partyMode ? 8 : 7" class="list-empty-cell">
+						<div class="list-empty">
+							<div v-if="loading" class="list-skeleton" aria-hidden="true">
+								<span v-for="line in 3" :key="line" />
 							</div>
-							<button
-								v-if="retryable"
-								type="button"
-								class="list-button"
-								@click="$emit('retry')"
+							<div
+								v-if="notice"
+								:role="error ? 'alert' : 'status'"
+								:data-error-code="error || undefined"
 							>
-								{{ __("Retry") }}
-							</button>
-							<button
-								v-if="error === 'page_updated'"
-								type="button"
-								class="list-button"
-								@click="$emit('reload')"
-							>
-								{{ __("Reload") }}
-							</button>
+								{{ notice }}
+								<small v-if="error" class="list-reference">{{
+									__("Reference: {0}", [error])
+								}}</small>
+								<div v-if="progress != null">
+									<progress :value="progress" max="100" :aria-label="notice" />
+								</div>
+								<button
+									v-if="retryable"
+									type="button"
+									class="list-button"
+									@click="$emit('retry')"
+								>
+									{{ __("Retry") }}
+								</button>
+								<button
+									v-if="error === 'page_updated'"
+									type="button"
+									class="list-button"
+									@click="$emit('reload')"
+								>
+									{{ __("Reload") }}
+								</button>
+							</div>
+							<span v-else-if="!loading">{{ __("No records found.") }}</span>
 						</div>
-						<span v-else-if="!loading">{{ __("No records found.") }}</span>
 					</td>
 				</tr>
 				<tr

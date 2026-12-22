@@ -69,6 +69,9 @@
   "personalise_section",
   "personalise_enabled",
   "chat_question_mining_enabled",
+  "chat_preference_suggestions_enabled",
+  "preference_suggestion_daily_cap",
+  "pattern_autofill_enabled",
   "personalise_col",
   "personalise_daily_question_cap",
   "chat_mining_watermark",
@@ -112,13 +115,6 @@
   "enable_customizations_clause",
   "enable_role_profiles",
   "file_box_sheets",
-  "payment_calendar_chat_handoff",
-  "payment_calendar_reader",
-  "payment_calendar_reader_companies",
-  "payment_calendar_reader_shadow_companies",
-  "payment_calendar_cache",
-  "payment_calendar_cache_companies",
-  "payment_calendar_cache_full_cadence",
   "agent_tools_col",
   "run_query_doctype_allowlist",
   "run_method_blocklist",
@@ -213,6 +209,8 @@
   "connector_catalogue_synced_at",
   "connector_key_overrides",
   "connector_key_overrides_synced_at",
+  "fleet_oauth_apps",
+  "fleet_oauth_synced_at",
   "holiday_policy_section",
   "holiday_policy_disabled",
   "holiday_policy_disabled_designs",
@@ -602,9 +600,31 @@
   {
    "fieldname": "chat_question_mining_enabled",
    "fieldtype": "Check",
-   "label": "Mine Chats Into Questions",
+   "label": "Learn Habits From Chats",
    "default": "1",
-   "description": "Daily sweep that mines recent chat transcripts into Personalise questions (answers then flow to the wiki and learned skills through the normal note pipeline). Also gated by Enable Personalisation and the per-user Daily Question Cap. Readers treat an unset value as ON (Single defaults are not backfilled on migrate; seeded by jarvis.learning.roles.after_migrate)."
+   "description": "Daily sweep that looks for presentation habits in recent chats (report format, answer length, tone...) and collects them as preference suggestions, offered later as an in-chat card. It never learns ERP, company or transaction values. Runs only while Enable Personalisation and Suggest Preferences In Chat are on and the daily card limit is above 0. Readers treat an unset value as ON."
+  },
+  {
+   "fieldname": "chat_preference_suggestions_enabled",
+   "fieldtype": "Check",
+   "label": "Suggest Preferences In Chat",
+   "default": "1",
+   "description": "Offer a learned habit as a small card in the chat, above the message box ('Make PDF your default?'). When off, chats are not read for habits. Readers treat an unset value as ON."
+  },
+  {
+   "fieldname": "preference_suggestion_daily_cap",
+   "fieldtype": "Int",
+   "label": "Preference Suggestions Per User Per Day",
+   "default": "1",
+   "non_negative": 1,
+   "description": "Most in-chat preference cards one user sees per day (never more than one per chat). 0 turns the cards off and stops reading chats for habits. Unset reads as 1."
+  },
+  {
+   "fieldname": "pattern_autofill_enabled",
+   "fieldtype": "Check",
+   "label": "Auto-fill Drafts From Behavioural Learning",
+   "default": "0",
+   "description": "When someone drafts a document in chat, fill empty fields (or replace a value copied from a past document) from Behavioural Learning findings (marked 'From pattern'). Price list and tax are offered, never filled on their own. Off until an admin turns it on for this site; an unset value reads as OFF."
   },
   {
    "fieldname": "personalise_col",
@@ -614,8 +634,8 @@
    "fieldname": "personalise_daily_question_cap",
    "fieldtype": "Int",
    "label": "Daily Question Cap",
-   "default": "5",
-   "description": "Max learning/chat-pattern questions materialized per user per day. Org-rule questions (Jarvis Personalise Question Rule) and reviewer follow-up questions are never capped by this."
+   "default": "0",
+   "description": "Max learning/chat-pattern questions materialized per user per day. No effect while learning questions are hidden. Default 0. Org-rule questions (Jarvis Personalise Question Rule) and reviewer follow-up questions are never capped by this."
   },
   {
    "fieldname": "chat_mining_watermark",
@@ -906,68 +926,6 @@
    "label": "File Box: one approval sheet per document",
    "default": "0",
    "description": "On: a File Box run lists every missing master and question for a document on ONE approval sheet, applied at once with one resume. Off: each master waits on its own held row. Turning it off stops new sheets; open ones still collect and drain."
-  },
-  {
-   "fieldname": "payment_calendar_chat_handoff",
-   "fieldtype": "Check",
-   "label": "Payment Calendar: chat hand-off",
-   "default": "0",
-   "hidden": 1,
-   "permlevel": 2,
-   "description": "The Payment Calendar chat hand-off is now on in code. This field has no effect and is kept until R3."
-  },
-  {
-   "fieldname": "payment_calendar_reader",
-   "fieldtype": "Select",
-   "label": "Payment Calendar: built-in reader",
-   "options": "off\nshadow\non",
-   "default": "off",
-   "hidden": 1,
-   "permlevel": 2,
-   "description": "off (default): the snapshot job reads as before. shadow: a nightly job compares the built-in reader with today's read and serves nothing. on: companies in the served list are read by the built-in reader where today's read refuses. Changed only by an Administrator, through save()."
-  },
-  {
-   "fieldname": "payment_calendar_reader_companies",
-   "fieldtype": "Small Text",
-   "label": "Payment Calendar: reader served companies",
-   "hidden": 1,
-   "permlevel": 2,
-   "description": "Companies served by the built-in reader when the mode is on. One exact company name per line."
-  },
-  {
-   "fieldname": "payment_calendar_reader_shadow_companies",
-   "fieldtype": "Small Text",
-   "label": "Payment Calendar: reader shadow companies",
-   "hidden": 1,
-   "permlevel": 2,
-   "description": "Companies the nightly shadow job compares and never serves. One exact company name per line."
-  },
-  {
-   "fieldname": "payment_calendar_cache",
-   "fieldtype": "Select",
-   "label": "Payment Calendar: per-company cache",
-   "options": "off\nshadow\non",
-   "default": "off",
-   "hidden": 1,
-   "permlevel": 2,
-   "description": "off (default): no cache work at all. shadow: companies in the cache list are copied into Jarvis tables and compared with today's read; nothing is served from the copy. on: accepted for a later release and treated as shadow. Changed only by an Administrator, through save()."
-  },
-  {
-   "fieldname": "payment_calendar_cache_companies",
-   "fieldtype": "Small Text",
-   "label": "Payment Calendar: cache companies",
-   "hidden": 1,
-   "permlevel": 2,
-   "description": "Companies whose open receivables and payables are copied into the cache. One exact company name per line."
-  },
-  {
-   "fieldname": "payment_calendar_cache_full_cadence",
-   "fieldtype": "Check",
-   "label": "Payment Calendar: cache full cadence",
-   "default": "0",
-   "hidden": 1,
-   "permlevel": 2,
-   "description": "On: in shadow, a listed company is refreshed at full speed by day. Off (default): one sample an hour. Set on the playground and on a measurement bench. Changed only by an Administrator, through save()."
   },
   {
    "fieldname": "agent_tools_col",
@@ -1592,6 +1550,21 @@
    "read_only": 1
   },
   {
+   "fieldname": "fleet_oauth_apps",
+   "fieldtype": "Small Text",
+   "label": "Fleet OAuth Apps",
+   "hidden": 1,
+   "read_only": 1,
+   "description": "JSON object {preset name: {app_key, label}} synced from the control plane via get_connection: the presets Fleet signs in to and keeps the tokens for."
+  },
+  {
+   "fieldname": "fleet_oauth_synced_at",
+   "fieldtype": "Datetime",
+   "label": "Fleet OAuth Synced At",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
    "fieldname": "holiday_policy_section",
    "fieldtype": "Section Break",
    "label": "Holiday policy (from Jarvis Cloud)",
@@ -1666,5 +1639,5 @@
    "write": 1
   }
  ],
- "modified": "2026-12-05 14:10:00.000000"
+ "modified": "2026-12-17 12:00:00.000000"
 }

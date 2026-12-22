@@ -30,7 +30,7 @@ MAX_SETTLE_ATTEMPTS = 5
 LATE_SETTLE_FLAG = "jarvis_pa_late_settle"
 # Failures of these may still have reached the outside world: the chip says
 # "unknown" instead of "nothing changed" (presentation only; the code stays).
-MAY_HAVE_EXTERNAL_EFFECT = frozenset({"call_connector", "run_method"})
+MAY_HAVE_EXTERNAL_EFFECT = frozenset({"call_connector", "run_method", "send_whatsapp"})
 
 # Per-kind continuation, as a dotted path resolved at call time: a bare cron then
 # settles with the same wiring as a request (no import-order dependency). The

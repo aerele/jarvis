@@ -1661,6 +1661,19 @@ def _assemble_prompt(
 	# [Context:] line like the assistant name. "" for the default, so the turn is
 	# unchanged for everyone who has not picked Jara.
 	persona_clause = _persona_clause(chat_user) if binding is None else ""
+	# Personal presentation preferences (report format, answer length, tone...)
+	# saved from in-chat suggestions or My Preferences. "" when the user has none,
+	# so their turn is unchanged. Best-effort, never raises; lazy import like the
+	# clauses below. Sits LAST in the bracket with personal_clause: personal
+	# guidance never outranks org/role guidance.
+	try:
+		from jarvis.chat.preferences import user_preferences_clause
+
+		prefs_clause = (user_preferences_clause(chat_user) or "") if binding is None else ""
+	except Exception:
+		# The clause logs its own failures; this catches only an import error.
+		frappe.log_error(title="preferences: clause import failed", message=frappe.get_traceback())
+		prefs_clause = ""
 	# Personal custom skills + org wiki notes (voice & wiki feature). Both
 	# clauses are best-effort ("" on any failure — a clause bug must never
 	# break a turn) and size-capped (~700 chars combined). Lazy imports so a
@@ -1779,7 +1792,7 @@ def _assemble_prompt(
 		# clauses - before personal, which stays last.
 		f"[Context: today is {today}{locale_clause}{assistant_name_clause}{persona_clause}; chat user: {_chat_user_identity(chat_user, user_message)}"
 		f"; conv: {conversation_id}{armed_run}{autorun_run}{auto_run}{drafting_clause}{live_draft_clause}{skill_clause}{learned_clause}"
-		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{notes_clause}]"
+		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{prefs_clause}{notes_clause}]"
 		f"{ground_block}{hint_marker}"
 		f"\n\n{user_message or ''}"
 	)
@@ -2658,6 +2671,11 @@ def handle_chat_send(payload: dict) -> None:
 			title="chat worker: wiki nudge enqueue failed",
 			message=frappe.get_traceback(),
 		)
+	# In-chat preference suggestion card: same post-turn shape as the wiki
+	# nudge (every gate re-checks inside the job; never raises).
+	from jarvis.learning import preference_suggest
+
+	preference_suggest.enqueue_offer(conversation_id, chat_user, run_id)
 
 
 _REPORT_FILTER_LINE_CAP = 400
@@ -2971,7 +2989,7 @@ def _prepend_doc_context(user_message: str, context, conversation_id: str = "") 
 			"html; revisions: name + html - the tool returns the name); never publish "
 			"a hosted canvas embed or [embed] marker; no external resources."
 			" Exception: when the jarvis-dashboards skill routes the request to a Desk report or the Payment Calendar because the figure needs an exact source, answer with the reason and the link only, and do not call jarvis__save_dashboard."
-			" A one-off figure question asked here (for example an account balance as of a date) also follows the jarvis-dashboards skill: answer with the exact figure and the Desk report link from that skill, and do not call jarvis__save_dashboard."
+			" A one-off figure question asked here (for example an account balance as of a date) also follows the jarvis-dashboards skill: answer with the exact figure. When the figure comes from jarvis__get_balance_on, give its `currency`. If `currency` is null, say the currency is unknown. Otherwise, say whether the figure is in the account currency (`in_account_currency` true) or the company currency (false). If `currency_note` is set, explain it in one plain sentence; never quote it. Give the Desk report link only if that skill gives one. Do not call jarvis__save_dashboard."
 			" Live data sources MUST be "
 			"declared inside the HTML exactly as "
 			'<script type="application/json" id="jarvis-sources">{"sources":[{'

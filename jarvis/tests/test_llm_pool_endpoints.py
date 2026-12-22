@@ -76,6 +76,42 @@ class TestSaveLlmPool(_RT3SettingsTestCase):
 		self.assertEqual(s.routing_mode, "failover")
 		self.assertIn("last_sync_status", out)
 
+	def _one_api_key_model(self):
+		return [
+			{
+				"provider": "openai",
+				"model": "gpt-5.5",
+				"api_key": "sk-x",
+				"base_url": "",
+				"tier": "strong",
+				"order": 0,
+			}
+		]
+
+	def test_direct_creds_push_carries_the_apply_attempts_key(self):
+		"""A retried Apply must resolve to the operation admin already made, so the
+		key the SPA sent has to reach /llm-creds - it used to stop at the save."""
+		with patch("jarvis.admin_client.post_update_llm_creds", return_value={"action": "restart"}) as creds:
+			out = onboarding.save_llm_pool(
+				frappe.as_json(self._one_api_key_model()),
+				preset=None,
+				routing_mode="failover",
+				idempotency_key="apply-attempt-1",
+			)
+		creds.assert_called_once()
+		self.assertEqual(creds.call_args.kwargs.get("idempotency_key"), "apply-attempt-1")
+		self.assertEqual(out["idempotency_key"], "apply-attempt-1")
+
+	def test_direct_creds_push_without_a_key_still_gets_the_one_the_save_minted(self):
+		with patch("jarvis.admin_client.post_update_llm_creds", return_value={"action": "restart"}) as creds:
+			out = onboarding.save_llm_pool(
+				frappe.as_json(self._one_api_key_model()), preset=None, routing_mode="failover"
+			)
+		creds.assert_called_once()
+		minted = out["idempotency_key"]
+		self.assertTrue(minted)
+		self.assertEqual(creds.call_args.kwargs.get("idempotency_key"), minted)
+
 	def test_one_model_no_preset_is_direct(self):
 		models = [
 			{
@@ -706,3 +742,20 @@ class TestCoalesceSubscriptionModels(_RT3SettingsTestCase):
 		onboarding._coalesce_subscription_models([a, b])
 		self.assertEqual(len(a["subscription"]["accounts"]), 1)
 		self.assertEqual(len(b["subscription"]["accounts"]), 1)
+
+
+class TestPostUpdateLlmCredsIdempotencyKey(_RT3SettingsTestCase):
+	"""The wire body: the key rides only when there is one, so every caller that
+	has none sends exactly what it always did."""
+
+	def _body(self, **kw):
+		with patch("jarvis.admin_client._post", return_value={}) as post:
+			admin_client.post_update_llm_creds(provider="openai", model="m", base_url="", api_key="sk", **kw)
+		return post.call_args.kwargs["body"]
+
+	def test_the_key_is_sent_when_given(self):
+		self.assertEqual(self._body(idempotency_key="apply-1")["idempotency_key"], "apply-1")
+
+	def test_no_key_key_when_absent_or_empty(self):
+		self.assertNotIn("idempotency_key", self._body())
+		self.assertNotIn("idempotency_key", self._body(idempotency_key=""))

@@ -42,8 +42,18 @@ import json
 
 import frappe
 
-from jarvis.connectors import action_rows, listing_budget, policy, readiness, schema_view
+from jarvis.connectors import (
+	action_rows,
+	listing_budget,
+	mcp_oauth_store,
+	oauth,
+	policy,
+	readiness,
+	schema_view,
+	scope_access,
+)
 from jarvis.connectors.action_rows import ACTIONS_FIELD, CONNECTOR_DOCTYPE
+from jarvis.connectors.broker import SCOPE_NOT_GRANTED_MESSAGE
 
 _ACTION_FIELDS = ["action", "allowed", "read_only", "destructive", "description"]
 
@@ -99,12 +109,16 @@ def list_connector_actions(connector: str | None = None, action: str | None = No
 	  * ``connector`` omitted -> a search across every visible connector,
 	    returning only the ones that allow the action (the matches), one action
 	    entry each. Connectors that do not offer the action are absent.
+	  * Either way, a connector that allows the action but whose sign-in for the
+	    caller does not grant it has ``actions: []``, ``reason:
+	    "scope_not_granted"`` and a ``message``: tell the user to sign in again
+	    in Settings > Connectors and allow it.
 
 	The ``inputSchema`` is untrusted server data and never influences the allow
 	decision, which reads only the stored child-row flags.
 	"""
 	if action:
-		return _schema_view(_resolve_connectors(connector), action, single=bool(connector))
+		return _schema_view(_resolve_connectors(connector, ("auth_method",)), action, single=bool(connector))
 	by_key, truncated = _fetch_connectors(connector, readiness.ROW_FIELDS)
 	return _listing_view(by_key, truncated)
 
@@ -126,7 +140,7 @@ def _fetch_connectors(connector: str | None, extra_fields: tuple[str, ...]) -> t
 	rows = frappe.get_list(
 		CONNECTOR_DOCTYPE,
 		filters=filters,
-		fields=["name", "key", "label", "scope", *extra_fields],
+		fields=["name", "key", "label", "scope", "preset", *extra_fields],
 		# "Personal" sorts before "Shared" - the de-dupe below keeps the
 		# FIRST row seen per key, so this ordering is what makes Personal win.
 		order_by="scope asc, label asc",
@@ -145,10 +159,13 @@ def _listing_view(by_key: dict[str, dict], truncated: bool = False) -> dict:
 	rows = list(by_key.values())
 	actions_by_parent = action_rows.by_parent([row["name"] for row in rows], _ACTION_FIELDS)
 	why_not = readiness.reasons(rows, actions_by_parent)
+	granted = _granted(rows)
 	listing: dict = {
 		"connectors": [
 			{
-				**_connector_entry(row, _allowed_actions(actions_by_parent.get(row["name"], []))),
+				**_connector_entry(
+					row, _allowed_actions(row, actions_by_parent.get(row["name"], []), granted)
+				),
 				**_ready_keys(why_not[row["name"]]),
 			}
 			for row in rows
@@ -173,10 +190,16 @@ def _schema_view(by_key: dict[str, dict], action: str, single: bool) -> dict:
 	# Decide FIRST, then read tools_cache ONCE for only the rows that passed the
 	# gate: the untrusted schema blob is never pulled for a denied action or a
 	# non-match, and never row-by-row (no get_value in a loop).
+	granted = _granted(rows)
 	matched: dict[str, dict | None] = {}
+	not_granted: set[str] = set()
 	for row in rows:
 		children = actions_by_parent.get(row["name"], [])
-		if policy.action_decision({ACTIONS_FIELD: children}, action) is None:
+		if policy.action_decision({ACTIONS_FIELD: children}, action) is not None:
+			continue
+		if _not_granted(row, action, granted):
+			not_granted.add(row["name"])
+		else:
 			matched[row["name"]] = _child_for(children, action)
 	caches = _tools_caches(list(matched))
 	connectors = []
@@ -185,9 +208,21 @@ def _schema_view(by_key: dict[str, dict], action: str, single: bool) -> dict:
 		if name in matched:
 			item = _schema_item(action, matched[name], caches.get(name))
 			connectors.append(_connector_entry(row, [item]))
+		elif name in not_granted:
+			connectors.append(_scope_not_granted_entry(row))
 		elif single:
 			connectors.append(_connector_entry(row, []))
 	return {"connectors": connectors}
+
+
+def _scope_not_granted_entry(row: dict) -> dict:
+	"""An action the connector allows but the user's own sign-in does not cover:
+	signing in again fixes it, so say so instead of reading as "not offered"."""
+	return {
+		**_connector_entry(row, []),
+		"reason": "scope_not_granted",
+		"message": SCOPE_NOT_GRANTED_MESSAGE,
+	}
 
 
 def _tools_caches(names: list[str]) -> dict[str, object]:
@@ -273,14 +308,16 @@ def _connector_entry(row: dict, actions: list[dict]) -> dict:
 	}
 
 
-def _allowed_actions(children: list[dict]) -> list[dict]:
-	"""The subset of ``children`` ``policy.action_decision`` currently permits,
-	each trimmed to a compact ``{action, description}``. Not capped here:
-	``listing_budget`` bounds the whole listing by size instead."""
-	row = {ACTIONS_FIELD: children}
+def _allowed_actions(row: dict, children: list[dict], granted: dict[str, str]) -> list[dict]:
+	"""The subset of ``children`` ``policy.action_decision`` currently permits and
+	the user's sign-in grants, each trimmed to a compact ``{action, description}``.
+	Not capped here: ``listing_budget`` bounds the whole listing by size instead."""
+	gate_row = {ACTIONS_FIELD: children}
 	actions = []
 	for child in children:
-		if policy.action_decision(row, child["action"]) is not None:
+		if policy.action_decision(gate_row, child["action"]) is not None:
+			continue
+		if _not_granted(row, child["action"], granted):
 			continue
 		actions.append(
 			{
@@ -289,3 +326,18 @@ def _allowed_actions(children: list[dict]) -> list[dict]:
 			}
 		)
 	return actions
+
+
+def _granted(rows: list[dict]) -> dict[str, str]:
+	"""The current user's granted scopes per listed OAuth connector, in one read.
+	A listing with no OAuth row (API key, open) reads nothing."""
+	names = [row["name"] for row in rows if oauth.is_oauth(row)]
+	if not names:
+		return {}
+	return mcp_oauth_store.granted_scopes(names, frappe.session.user)
+
+
+def _not_granted(row: dict, action: str, granted: dict[str, str]) -> bool:
+	"""True only when the user's sign-in is known NOT to cover ``action``; the
+	broker refuses the same call with ``scope_not_granted``."""
+	return scope_access.covers(row.get("preset"), action, granted.get(row["name"], "")) is False
