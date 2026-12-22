@@ -149,13 +149,13 @@ describe("the sign-in card", () => {
 		expect(JSON.stringify(toast.mock.calls)).not.toContain(SECRET);
 	});
 
-	it("the password field is a password input kept off autofill", async () => {
+	it("the password field is the Password control, hidden and kept off autofill", async () => {
 		const w = mount(SiteLoginDialog, { props: { modelValue: true, host: "example.com" } });
 		await flushPromises();
-		const pw = w
-			.findAllComponents(stubs.FormControl)
-			.find((c) => c.props("label") === "Password");
-		expect(pw.props("type")).toBe("password");
+		// frappe-ui's Password: hidden by default, with the eye to check what was typed
+		const pw = w.findComponent(stubs.Password);
+		expect(pw.props("label")).toBe("Password");
+		expect(pw.find("input").attributes("type")).toBe("password");
 		// "off" is ignored on password fields: the browser would fill in the ERP's own password
 		expect(pw.attributes("autocomplete")).toBe("new-password");
 		expect(w.find("form").attributes("autocomplete")).toBe("off");

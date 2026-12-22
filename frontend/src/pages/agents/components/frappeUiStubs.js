@@ -69,6 +69,13 @@ export const stubs = {
 		emits: ["update:modelValue"],
 		template: `<select v-if="type === 'select'" class="fc" :data-label="label" :value="modelValue" @change="$emit('update:modelValue', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select><textarea v-else-if="type === 'textarea'" class="fc" :data-label="label" :value="modelValue" :disabled="disabled" @input="$emit('update:modelValue', $event.target.value)" /><input v-else class="fc" :type="type" :data-label="label" :value="modelValue" :disabled="disabled" @input="$emit('update:modelValue', $event.target.value)" />`,
 	},
+	// Mirrors Password.vue (0.1.278): a password input with an eye that shows the text.
+	Password: {
+		props: ["modelValue", "label", "disabled"],
+		emits: ["update:modelValue"],
+		data: () => ({ show: false }),
+		template: `<span><input class="fc" :type="show ? 'text' : 'password'" :data-label="label" :value="modelValue" :disabled="disabled" @input="$emit('update:modelValue', $event.target.value)" /><button type="button" class="pw-eye" @click="show = !show" /></span>`,
+	},
 	Autocomplete: {
 		props: ["options", "modelValue", "placeholder"],
 		emits: ["update:modelValue", "update:query"],

@@ -36,8 +36,7 @@
 					:modelValue="username"
 					@update:modelValue="(v) => (username = v)"
 				/>
-				<FormControl
-					type="password"
+				<Password
 					label="Password"
 					autocomplete="new-password"
 					:modelValue="password"
@@ -79,7 +78,7 @@
 // keeps the browser from filling in the person's own saved password for this site ("off" is
 // ignored on password fields).
 import { ref, watch } from "vue";
-import { Button, Dialog, ErrorMessage, FormControl, toast } from "frappe-ui";
+import { Button, Dialog, ErrorMessage, FormControl, Password, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { errMessage } from "@/lib/errors";
 
