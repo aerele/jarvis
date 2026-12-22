@@ -1336,18 +1336,14 @@ permission_query_conditions.update(
 		"Jarvis Connector": "jarvis.chat.connector_permissions.connector_query_conditions",
 	}
 )
-<<<<<<< HEAD
 has_permission.update(
 	{
 		"Jarvis Connector": "jarvis.chat.connector_permissions.has_connector_permission",
 	}
 )
 
-# Keep the derived Payment Calendar v2 index tables closed to direct access.
-=======
-# The seven open-item index tables (Payment Calendar v2: five, plus Open Candidate and Build Summary) are derived,
-# shared rows too: same closure.
->>>>>>> 2569406 (feat(payment-calendar-v2): open selector shadow build and set-based outliers)
+# Keep the seven derived Payment Calendar v2 index tables (five, plus Open Candidate and Build Summary) closed
+# to direct access.
 _PCAL_INDEX_DOCTYPES = (
 	"Jarvis Payment Calendar Open Item",
 	"Jarvis Payment Calendar Open Day",

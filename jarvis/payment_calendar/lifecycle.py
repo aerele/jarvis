@@ -165,34 +165,19 @@ def on_deletion_record(doc, method=None, *args, **kwargs):
 	`on_submit` always purges. `on_change` purges only when the status is one of `PURGE_STATUSES`
 	(a draft save, `Failed` and `Cancelled` change nothing).
 
-<<<<<<< HEAD
 	A record is site-wide when it has no company, when any row of its To Delete or Details list deletes by a field
 	other than `company` (an empty field deletes every row of the DocType, `represents_company` reaches another
 	company), or on ERPNext 16.0-16.3 (no To Delete list). A site-wide record purges its own company here, in the
-	caller's transaction, and queues one deduplicated job after the commit (`purge.purge_sitewide_job`) for
-	every other company with Index State.
-=======
-	A site-wide record purges its own company in the caller's transaction and queues one
-	deduplicated job after commit when other companies have index state or any Build Summary row still holds a sample.
->>>>>>> 2569406 (feat(payment-calendar-v2): open selector shadow build and set-based outliers)
+	caller's transaction, and queues one deduplicated job after the commit (`purge.purge_sitewide_job`) when
+	another company has Index State or any Build Summary row still holds a sample.
 	"""
 	if method == "on_change" and doc.get("status") not in PURGE_STATUSES:
 		return
 	_guarded(lambda: _purge_index_for_deletion_record(doc))
 
 
-<<<<<<< HEAD
-def _purge_company_index(company: str | None) -> None:
-	"""Purge the open-item index of one company in the caller's transaction."""
-=======
-def run_sitewide_purge(*args, **kwargs):
-	# R3 stub: remove in FU-2 (see R3 plan §11).
-	return None
-
-
 def _purge_company_index(company: str | None, *, blank_sample: bool = True) -> None:
 	"""Purge one company's open-item index in the caller's transaction (and blank the samples of its Build Summary rows)."""
->>>>>>> 2569406 (feat(payment-calendar-v2): open selector shadow build and set-based outliers)
 	if not company:
 		return
 	_guarded(lambda: purge.purge_in_transaction(company, blank_sample=blank_sample))
