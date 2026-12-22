@@ -10,6 +10,7 @@ import {
 	isSessionExpired,
 	messageText,
 	serverSentMessage,
+	statusCause,
 } from "./errors.js";
 
 export function isPermissionError(e) {
@@ -40,7 +41,7 @@ export function nextStepOf(e) {
 export function actionErrorCopy(what, e, said = "") {
 	const head = trimDot(what);
 	const cause = said || causeOf(e);
-	if (!cause) return `${head}. Try again in a moment.`;
+	if (!cause) return `${head}. ${statusCause(e) || "Try again in a moment."}`;
 	if (cause === SESSION_EXPIRED_MESSAGE || cause === OFFLINE_MESSAGE) return `${head}. ${cause}`;
 	return `${head}: ${trimDot(cause)}. ${nextStepOf(e)}`;
 }
@@ -76,7 +77,7 @@ export function uploadErrorCopy(e) {
 	}
 	const said = messageText(serverSentMessage(e));
 	if (said) return said;
-	return "Couldn't attach that file. Try again.";
+	return `Couldn't attach that file. ${statusCause(e) || "Try again."}`;
 }
 
 export const MIC_BLOCKED_MESSAGE =

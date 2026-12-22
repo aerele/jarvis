@@ -6217,7 +6217,7 @@ const TURN_STATE_COPY = {
 	ready: () => "Starting…",
 	dispatching: () => "Starting…",
 	cancelled: () => "Cancelled",
-	errored: () => "Something went wrong",
+	errored: () => "Reply failed",
 	done: () => "",
 };
 function queuedChipLabel(pos, state) {

@@ -540,7 +540,7 @@ export const HOLD_UNAVAILABLE = {
 
 // ---- refusals and the admin check (bench answers are DATA with HTTP 200) --------------------
 export const GENERIC_REFUSAL =
-	"Something went wrong on our side. Please try again, or contact support.";
+	"The server refused this step with a code this page does not know. Reload the page, then try again. If it fails again, contact support.";
 // Codes the SPA has copy for: the bench's _KNOWN_CODES plus the ones the bench endpoints return
 // themselves (CLIENT_UPGRADE_REQUIRED, PUBLIC_HOST_CONFIGURED, INVALID_REQUEST). Any BENCH_*
 // code also keeps its sentence: the bench writes that message itself. A code outside both
