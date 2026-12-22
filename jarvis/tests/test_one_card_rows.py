@@ -199,6 +199,13 @@ class TestCreateRows(_Base):
 		self.assertFalse(out["ok"])
 		self.assertEqual(self.made(), [])
 
+	def test_a_garbled_row_list_makes_nothing(self):
+		token = self.card(_docs(2))
+		for bad in ("{}", "3", "not json", "[]"):
+			with self.subTest(rows=bad), as_user(OWNER):
+				actions_api.confirm_rows(token, bad)
+				self.assertEqual(self.made(), [])
+
 	def test_a_row_outside_the_card_is_refused(self):
 		token = self.card(_docs(2))
 		self.assertFalse(self.rows(token, [5])["ok"])

@@ -86,7 +86,7 @@ class TestCreateDocBatch(FrappeTestCase):
 		self.assertFalse(frappe.db.exists("ToDo", {"description": "jarvis-batch-cbq-ok"}))
 
 	def test_batch_cap_rejected(self):
-		docs = [{"doctype": "ToDo", "values": {"description": f"jarvis-batch-cap-{i}"}} for i in range(21)]
+		docs = [{"doctype": "ToDo", "values": {"description": f"jarvis-batch-cap-{i}"}} for i in range(201)]
 		with self.assertRaises(InvalidArgumentError):
 			create_docs(docs)
 

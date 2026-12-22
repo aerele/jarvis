@@ -828,6 +828,15 @@ NON_LIST_ENDPOINTS: dict[str, str] = {
 		"reload; items are live in-flight tokens, not stored documents — they "
 		"vanish when the turn resolves, so there is nothing to page, sort or filter"
 	),
+	"jarvis.chat.actions_api.confirm_rows": (
+		"a write: creates the named rows of ONE confirmation card, it returns that card's state"
+	),
+	"jarvis.chat.actions_api.finish_rows": (
+		"a write: ends ONE confirmation card with the records already made, it lists nothing"
+	),
+	"jarvis.chat.actions_api.mark_rows": (
+		"a write: leaves rows of ONE confirmation card out or takes them back, it lists nothing"
+	),
 }
 
 

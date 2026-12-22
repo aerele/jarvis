@@ -1596,13 +1596,14 @@ def confirm_tool(token: str, conversation: str | None = None, source: str | None
 
 
 def _row_numbers(rows):
-	"""A list of row numbers, or its JSON text; anything else is None (every open row)."""
+	"""A list of row numbers, or its JSON text; None means every open row. Any other shape
+	is [], which creates nothing: a garbled list must never create every row."""
 	if isinstance(rows, str):
 		try:
 			rows = frappe.parse_json(rows)
 		except Exception:
 			return []
-	return rows if isinstance(rows, list) else None
+	return rows if rows is None or isinstance(rows, list) else []
 
 
 def _rows_reply(res: dict, token: str) -> dict:
@@ -1614,7 +1615,7 @@ def _rows_reply(res: dict, token: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def confirm_rows(token: str, rows=None, conversation: str | None = None) -> dict:
+def confirm_rows(token: str, rows: list | str | None = None, conversation: str | None = None) -> dict:
 	"""One card for many records: create the listed rows (every open row when ``rows`` is
 	empty), each in its own transaction as the person, under the checks of Confirm. The card
 	ends, with one receipt and one continuation, when no row is left waiting or failed."""
@@ -1628,7 +1629,9 @@ def confirm_rows(token: str, rows=None, conversation: str | None = None) -> dict
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def mark_rows(token: str, rows=None, state: str = "removed", conversation: str | None = None) -> dict:
+def mark_rows(
+	token: str, rows: list | str | None = None, state: str = "removed", conversation: str | None = None
+) -> dict:
 	"""One card for many records: leave rows out (``removed``) or take them back (``waiting``)."""
 	refuse_in_tool_dispatch()
 	from jarvis.chat.pending_actions import _rows

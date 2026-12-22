@@ -1148,6 +1148,10 @@ ENDPOINTS.update(
 			"arguments": {"conversation": "$conversation", "token": "$token"},
 			"scope": "chat_scoped",
 		},
+		"jarvis.chat.actions_api.confirm_rows": {
+			"arguments": {"conversation": "$conversation", "rows": [0], "token": "$token"},
+			"scope": "chat_scoped",
+		},
 		"jarvis.chat.actions_api.confirm_tool": {
 			"arguments": {"conversation": "$conversation", "token": "$token"},
 			"scope": "chat_scoped",
@@ -1172,12 +1176,20 @@ ENDPOINTS.update(
 			},
 			"scope": "chat_scoped",
 		},
+		"jarvis.chat.actions_api.finish_rows": {
+			"arguments": {"conversation": "$conversation", "token": "$token"},
+			"scope": "chat_scoped",
+		},
 		"jarvis.chat.actions_api.list_pending_confirmations": {
 			"arguments": {"conversation": "$conversation"},
 			"scope": "chat_scoped",
 		},
 		"jarvis.chat.actions_api.load_doc": {
 			"arguments": {"doctype": "Jarvis Conversation", "name": "$conversation"},
+			"scope": "chat_scoped",
+		},
+		"jarvis.chat.actions_api.mark_rows": {
+			"arguments": {"conversation": "$conversation", "rows": [0], "token": "$token"},
 			"scope": "chat_scoped",
 		},
 		"jarvis.chat.actions_api.propose_next_action": {
@@ -1188,6 +1200,10 @@ ENDPOINTS.update(
 				"kind": "update",
 				"name": "$conversation",
 			},
+			"scope": "chat_scoped",
+		},
+		"jarvis.chat.actions_api.rows_state": {
+			"arguments": {"conversation": "$conversation", "token": "$token"},
 			"scope": "chat_scoped",
 		},
 		"jarvis.chat.actions_api.save_draft_card": {
