@@ -312,12 +312,19 @@ def _statement_at(code: str, number: int):
 		tree = ast.parse(code)
 	except _PARSE_FAILURES:
 		return None
-	best = None
-	for node in ast.walk(tree):
-		if isinstance(node, ast.stmt) and node.lineno <= number <= (node.end_lineno or node.lineno):
-			if best is None or node.lineno >= best.lineno:
-				best = node
-	return ast.get_source_segment(code, best) if best is not None else None
+	covering = [
+		node
+		for node in ast.walk(tree)
+		if isinstance(node, ast.stmt) and node.lineno <= number <= (node.end_lineno or node.lineno)
+	]
+	if not covering:
+		return None
+	start = max(node.lineno for node in covering)
+	innermost = [node for node in covering if node.lineno == start]
+	# Two statements on one line (``a = 1; b = f()``): the error cannot be tied to one.
+	if len(innermost) != 1:
+		return None
+	return ast.get_source_segment(code, innermost[0])
 
 
 def _error_key(error: str, code: str):
@@ -331,15 +338,32 @@ def _error_key(error: str, code: str):
 	return (_LINE_NUMBER.sub("line", error), statement) if statement else None
 
 
+def _uses(code, token: str) -> int:
+	"""How many times parsed ``code`` reads the dotted name ``token``. Text is not
+	counted: a string or a comment is not a use, and an alias would hide one."""
+	try:
+		tree = ast.parse(_normalised(code)) if isinstance(code, str) else None
+	except _PARSE_FAILURES:
+		return 0
+	if tree is None:
+		return 0
+	head, _, attr = token.rpartition(".")
+	return sum(
+		1
+		for node in ast.walk(tree)
+		if isinstance(node, ast.Attribute)
+		and node.attr == attr
+		and isinstance(node.value, ast.Name)
+		and node.value.id == head
+	)
+
+
 def _uses_more(error: str, code: str, stored) -> bool:
 	"""Some errors are reported once per script however often the thing is used
 	(``frappe.qb``, a missing ``frappe.x``). For those, one more use in the new code than
 	in the stored code is a new error, though the message is the same."""
 	token = _ONCE_PER_SCRIPT.search(error)
-	if not token:
-		return False
-	old = stored if isinstance(stored, str) else ""
-	return _normalised(code).count(token.group(1)) > _normalised(old).count(token.group(1))
+	return bool(token) and _uses(code, token.group(1)) > _uses(stored, token.group(1))
 
 
 def _split_errors(errors: list[str], code: str, stored) -> tuple[list[str], list[str]]:

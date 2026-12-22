@@ -436,6 +436,12 @@ class TestCheckSandboxCode(unittest.TestCase):
 		self.assertIn(
 			"get_all", _raised("Server Script", {"script": long_new}, frappe._dict(script=long_old))
 		)
+		# Two statements on one line cannot be told apart, so nothing there is excused.
+		pair_old = "a = 1; rows = frappe.get_all('ToDo')\n"
+		pair_new = "a = 2; rows = frappe.get_all('ToDo')\n"
+		self.assertIn(
+			"get_all", _raised("Server Script", {"script": pair_new}, frappe._dict(script=pair_old))
+		)
 		# frappe.qb is reported once per script: a second query is still new.
 		one = "q = frappe.qb.from_('ToDo').select('name').run()\n"
 		two = one + "r = frappe.qb.from_('User').select('name').run()\n"
