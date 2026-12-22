@@ -13,6 +13,7 @@ from jarvis.tools._secret_guard import (
 	holds_secrets,
 	refuse_secret_doctype,
 	refuse_secret_fields,
+	scrub_version_data,
 	secret_fields,
 	strip_secret_fields,
 )
@@ -143,6 +144,8 @@ def _filter_conditions(filters):
 			continue  # an empty condition filters nothing
 		elif isinstance(cond, list | tuple):
 			if len(cond) >= 4:
+				if not isinstance(cond[0], str):
+					return None
 				found.append((cond[0], cond[1], tuple(cond[2:])))
 			elif len(cond) == 3:
 				found.append((None, cond[0], tuple(cond[1:])))
@@ -150,7 +153,8 @@ def _filter_conditions(filters):
 				found.append((None, cond[0], ("=", *cond[1:])))
 		else:
 			return None
-	return found
+	# A wrapped group puts a list where the field goes: it cannot be checked.
+	return found if all(isinstance(field, str) for _, field, _ in found) else None
 
 
 def _dict_conditions(filters: dict) -> list:
@@ -163,9 +167,12 @@ def _dict_conditions(filters: dict) -> list:
 def _filter_fieldnames(filters) -> set:
 	"""The field each filter condition tests. Only the field position is read, so a
 	filter VALUE that happens to spell a field name is not mistaken for a reference."""
+	conditions = _filter_conditions(filters)
+	if conditions is None:
+		raise InvalidArgumentError("filters must be a dict, a list of conditions or their JSON.")
 	names = set()
-	for _, ref, _ in _filter_conditions(filters) or []:
-		if isinstance(ref, str) and ref.strip():
+	for _, ref, _ in conditions:
+		if ref.strip():
 			names.add(ref.replace("`", "").rsplit(".", 1)[-1].strip())
 	return names
 
@@ -238,6 +245,10 @@ def assert_no_secret_read(doctype: str, fields, filters, order_by, parent_doctyp
 		parent_doctype = None
 	if parent_doctype:
 		refuse_secret_doctype(parent_doctype)
+	# Frappe reads a flat list such as ["name", "like", x] as the FIELDS of the query and
+	# the fields as its filters, so what is checked here would not be what runs.
+	if isinstance(filters, list) and len(filters) > 1 and isinstance(filters[0], str):
+		raise InvalidArgumentError("Pass filters as a list of conditions, [[field, op, value]], or a dict.")
 	entries = _select_entries(fields)
 	conditions = _filter_conditions(filters)
 	if conditions is None:
@@ -246,12 +257,14 @@ def assert_no_secret_read(doctype: str, fields, filters, order_by, parent_doctyp
 		raise InvalidArgumentError("order_by must be a string.")
 	_refuse_foreign_star(doctype, entries)
 
-	refs = _select_refs(doctype, entries)
+	selected = _select_refs(doctype, entries)
+	tested = []  # filtered or sorted on
 	for explicit, ref, _ in conditions:
 		for qualifier, name in _text_refs(ref):
-			refs.append((_table_of(doctype, qualifier, explicit), name))
+			tested.append((_table_of(doctype, qualifier, explicit), name))
 	for qualifier, name in _text_refs(order_by or ""):
-		refs.append((_table_of(doctype, qualifier), name))
+		tested.append((_table_of(doctype, qualifier), name))
+	refs = selected + tested
 
 	own, unresolved, named = set(), set(), {doctype}
 	if isinstance(parent_doctype, str) and parent_doctype:
@@ -272,6 +285,7 @@ def assert_no_secret_read(doctype: str, fields, filters, order_by, parent_doctyp
 	for target in named:
 		refuse_secret_fields(target, own | unresolved)
 	_assert_deleted_copy_is_scoped(doctype, entries, own, conditions)
+	_assert_version_data_is_scrubbable(doctype, entries, selected, tested)
 
 
 def _select_entries(fields) -> list:
@@ -317,36 +331,58 @@ def _refuse_foreign_star(doctype: str, entries: list) -> None:
 
 
 def _select_refs(doctype: str, entries: list) -> list:
-	"""``(table, field)`` for every field the select reads. A child query
-	(``{"items": ["item_code"]}``) reads the doctype its key points at."""
+	"""``(table, field)`` for every field the select reads, at any depth of an entry. A
+	child query (``{"items": ["item_code"]}``) reads the doctype its key points at."""
 	refs = []
 	for entry in entries:
-		if isinstance(entry, str):
-			values = [(None, entry)]
-		elif isinstance(entry, dict):
-			values = []
-			for key, value in entry.items():
-				if isinstance(value, list | tuple):
-					values += [(key, v) for v in value if isinstance(v, str)]
-				else:
-					values.append((None, value))
-		else:
+		if not isinstance(entry, str | dict):
 			raise InvalidArgumentError("Each field must be a name or an aggregate dict.")
-		for child_key, value in values:
-			if child_key:
-				table = _table_of(doctype, child_key)
-				refs += [(table, name) for _, name in _text_refs(value)]
-				refs += [(table, "*") for _ in _star_parts(value)]
+		for keys, text in _leaf_strings(entry):
+			child = _child_table_of(doctype, keys)
+			if child:
+				refs += [(child, name) for _, name in _text_refs(text)]
+				refs += [(child, "*") for _ in _star_parts(text)]
 			else:
-				refs += [(_table_of(doctype, q), name) for q, name in _text_refs(value)]
+				refs += [(_table_of(doctype, q), name) for q, name in _text_refs(text)]
 	return refs
+
+
+def _leaf_strings(node, keys: tuple = ()):
+	"""``(dict keys above it, string)`` for every string in a select entry. The value of an
+	``as`` key (any case, as Frappe reads it) is the column's alias, not a read. A member
+	that is not a name, a number, a list or a dict cannot be checked, so it is refused."""
+	if isinstance(node, str):
+		yield keys, node
+	elif isinstance(node, dict):
+		for key, value in node.items():
+			if not isinstance(key, str):
+				raise InvalidArgumentError("A field dict takes string keys only.")
+			if key.lower() == "as" and isinstance(value, str | None):
+				continue
+			yield from _leaf_strings(value, (*keys, key))
+	elif isinstance(node, list | tuple):
+		for item in node:
+			yield from _leaf_strings(item, keys)
+	elif not isinstance(node, int | float | None):
+		raise InvalidArgumentError("A field entry takes names, numbers, lists and dicts only.")
+
+
+def _child_table_of(doctype: str, keys: tuple):
+	"""The table read under ``keys``, or None for the read doctype: a key that names no
+	table is a function or an operator, whose arguments are the doctype's own fields."""
+	for key in reversed(keys):
+		table = _table_of(doctype, key)
+		if isinstance(table, str):
+			return table
+	return None
 
 
 def _text_refs(text) -> list:
 	"""``(qualifier or None, field)`` for each identifier of a SQL-ish fragment, reusing
 	``_idents`` for the unqualified ones. Fails closed on a comment marker or backslash,
 	where this scanner and MariaDB could read the quotes differently."""
-	text = str(text)
+	if not isinstance(text, str):
+		raise InvalidArgumentError("A field reference must be a string.")
 	if _DOUBLE_QUALIFIED.search(text):
 		raise InvalidArgumentError("A field reference can have one table qualifier at most.")
 	if any(trick in text for trick in _QUOTE_TRICKS) or '"' in text:
@@ -423,6 +459,72 @@ def _pinned_deleted_doctypes(conditions: list) -> list:
 		if op == "in" and isinstance(value, list | tuple) and all(isinstance(v, str) for v in value):
 			return list(value)
 	return []
+
+
+# A column of Version as its own name: no alias, function or expression around it.
+_VERSION_COLUMN = re.compile(r"(?:`?tabVersion`?\.)?(?:\*|`?([A-Za-z_]\w*)`?)", re.I)
+
+
+def _is_version(doctype) -> bool:
+	return isinstance(doctype, str) and doctype.strip().casefold() == "version"
+
+
+def _plain_columns(entries: list) -> list | None:
+	"""The column names (``*`` included) of a select made of plain columns, else None."""
+	names = []
+	for entry in entries:
+		if not isinstance(entry, str):
+			return None
+		for part in entry.split(","):
+			match = _VERSION_COLUMN.fullmatch(part.strip())
+			if not match:
+				return None
+			names.append(match.group(1) or "*")
+	return names
+
+
+def _assert_version_data_is_scrubbable(doctype: str, entries: list, selected: list, tested: list) -> None:
+	"""``Version.data`` records field values, so it leaves only as a column whose secret
+	values can be removed afterwards: selected from Version itself, as plain ``data`` beside
+	a ``ref_doctype`` that is really that column. Never filtered or sorted on."""
+
+	def is_data(table, name) -> bool:
+		target = table if isinstance(table, str) else doctype
+		return name.casefold() == "data" and _is_version(target)
+
+	if any(is_data(*ref) for ref in tested):
+		raise PermissionDeniedError(
+			"Version.data cannot be filtered or sorted on. Filter on ref_doctype and docname."
+		)
+	star = _is_version(doctype) and any(_star_parts(entry) for entry in entries)
+	if not star and not any(is_data(*ref) for ref in selected):
+		return
+	columns = _plain_columns(entries) if _is_version(doctype) else None
+	# The scrub finds both columns by their exact names.
+	if columns is None or any(c != c.lower() and c.lower() in ("data", "ref_doctype") for c in columns):
+		raise PermissionDeniedError(
+			"A read of Version.data takes plain Version column names only: no alias, function or expression."
+		)
+
+
+def reads_version_data(doctype: str, fields) -> bool:
+	"""Whether a select that passed ``assert_no_secret_read`` returns ``Version.data``."""
+	if not _is_version(doctype):
+		return False
+	columns = _plain_columns(_select_entries(fields)) or []
+	return "data" in columns or "*" in columns
+
+
+def _with_ref_doctype(doctype: str, fields) -> tuple:
+	"""``(fields to query, whether ref_doctype was added)``: the scrub of ``Version.data``
+	needs the row to say which doctype it is about."""
+	if not reads_version_data(doctype, fields):
+		return fields, False
+	entries = _select_entries(fields)
+	columns = _plain_columns(entries)
+	if "*" in columns or "ref_doctype" in columns:
+		return fields, False
+	return [*entries, "ref_doctype"], True
 
 
 def strip_selected_secrets(doctype: str, fields, rows: list) -> list:
@@ -677,9 +779,10 @@ def _list_rows(
 
 	read_extra = paged or probe
 	page_args = {"limit_start": start} if paged else {}
+	query_fields, added_ref_doctype = _with_ref_doctype(doctype, fields)
 	rows = frappe.get_list(
 		doctype,
-		fields=fields or ["name"],
+		fields=query_fields or ["name"],
 		filters=filters or {},
 		order_by=query_order_by if paged else order_by,
 		limit=limit + 1 if read_extra else limit,
@@ -687,6 +790,10 @@ def _list_rows(
 		**page_args,
 	)
 	strip_selected_secrets(doctype, fields, rows)
+	for row in rows:
+		scrub_version_data(doctype, row)
+		if added_ref_doctype:
+			row.pop("ref_doctype", None)
 	has_more = read_extra and len(rows) > limit
 	if read_extra:
 		rows = rows[:limit]
@@ -726,7 +833,16 @@ def _entry_fieldnames(entry) -> list[str]:
 	"""Fields a select entry reads, in order: ``name as n`` -> name,
 	``sum(x) as t`` -> x, ``{"MAX": "rate"}`` -> rate. Functions and aliases are not reads."""
 	if isinstance(entry, dict):
-		return list(dict.fromkeys(name for value in entry.values() for name in _idents(value)))
+		# Function and operator keys are upper case; any other key opens a child query,
+		# whose fields are not this doctype's.
+		return list(
+			dict.fromkeys(
+				name
+				for keys, text in _leaf_strings(entry)
+				if all(key.isupper() for key in keys)
+				for name in _idents(text)
+			)
+		)
 	if isinstance(entry, str):
 		return _idents(entry)
 	return []

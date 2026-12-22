@@ -5,6 +5,7 @@ the jarvis app's doctypes too); ``get_doc``, ``get_list``, ``query`` and the exp
 only what is here, because they read Jarvis's own records on purpose.
 """
 
+import json
 import re
 
 import frappe
@@ -54,20 +55,34 @@ SECRET_DOCTYPES = CREDENTIAL_DOCTYPES | PAYLOAD_DOCTYPES
 # filtered, sorted or grouped on, and stripped from records. Besides these, every
 # Password field and every text field named like a secret (SECRET_NAME).
 CREDENTIAL_FIELDS = {
+	# frappe
 	"User": frozenset({"reset_password_key", "api_key", "api_secret"}),
 	"Document Share Key": frozenset({"key"}),
 	"User Invitation": frozenset({"key"}),
 	"Web Form Request": frozenset({"key"}),
 	"Webhook Header": frozenset({"value"}),
-	"Website Settings": frozenset({"indexing_authorization_code"}),
-	# Query parameters sent to the exchange-rate service: the API key is one of them.
-	"Currency Exchange Settings Details": frozenset({"value"}),
+	"Website Settings": frozenset({"indexing_authorization_code", "indexing_refresh_token"}),
+	"Google Settings": frozenset({"api_key"}),
+	"Google Drive": frozenset({"refresh_token"}),
+	"Push Notification Settings": frozenset({"api_key"}),
+	"Email Account": frozenset({"api_key"}),
 	# Request and response headers carry Authorization values; the body and the error stay
 	# readable, because a user asks why a payment or a webhook call failed.
 	"Integration Request": frozenset({"request_headers", "response_headers"}),
 	"Webhook Request Log": frozenset({"headers"}),
+	# erpnext
+	"Currency Exchange Settings": frozenset({"access_key"}),
+	# Query parameters sent to the exchange-rate service: the API key is one of them.
+	"Currency Exchange Settings Details": frozenset({"value"}),
+	"Video Settings": frozenset({"api_key"}),
+	"Appointment": frozenset({"verification_token"}),
+	"Bank": frozenset({"plaid_access_token"}),
+	# payments
+	"GoCardless Settings": frozenset({"access_token", "webhooks_secret"}),
 	# India Compliance: GST portal sign-in (password and api_secret are Password fields).
 	"GST Credential": frozenset({"username", "session_key", "auth_token", "app_key", "session_ip"}),
+	# jarvis
+	"Jarvis Mobile Device": frozenset({"secret_hash"}),
 }
 # Tier 2 fields, ``compute`` only: payloads that may carry a token or a one-time code.
 PAYLOAD_FIELDS = {
@@ -158,6 +173,31 @@ def refuse_secret_fields(doctype: str, names) -> None:
 		)
 
 
+def refuse_printed_secrets(doctype: str) -> None:
+	"""Refuse to render a record of ``doctype`` when its print could show a credential.
+	The standard print format renders every field not marked ``print_hide`` and a custom
+	one any field it names, so the format asked for makes no difference."""
+	fields = _printable_secrets(doctype, set())
+	if fields:
+		raise PermissionDeniedError(
+			f"A print of {doctype} can show credential fields ({', '.join(fields)}), so the assistant "
+			"does not make one. Read the record with get_doc instead."
+		)
+
+
+def _printable_secrets(doctype: str, seen: set) -> list[str]:
+	"""``DocType.field`` for every secret field of ``doctype`` and its child tables that a
+	print can show. A Password column holds only a mask, so it is not one."""
+	seen.add(doctype)
+	meta = frappe.get_meta(doctype)
+	masked = {df.fieldname for df in meta.fields if df.fieldtype == "Password"}
+	found = [f"{doctype}.{name}" for name in sorted(secret_fields(doctype) - masked)]
+	for df in meta.get_table_fields():
+		if df.options and df.options not in seen:
+			found += _printable_secrets(df.options, seen)
+	return found
+
+
 def holds_secrets(doctype: str, _seen: set | None = None) -> bool:
 	"""Whether a whole record of ``doctype`` (as a deleted copy keeps it, child rows
 	included) can carry a secret: a credential or payload store, or a doctype with a
@@ -190,12 +230,72 @@ def scrub_deleted_copy(doctype: str, row: dict) -> dict:
 	return row
 
 
+def scrub_version_data(doctype: str, row: dict) -> dict:
+	"""A Version row keeps old and new field values as JSON in ``data``. The values of
+	secret fields are removed, child rows included. ``data`` is dropped whole when the row
+	does not say which doctype it is about, when that doctype is a credential or payload
+	store, or when the JSON cannot be read."""
+	if not isinstance(doctype, str) or doctype.casefold() != "version" or not row.get("data"):
+		return row
+	try:
+		row["data"] = _scrubbed_diff(row.get("ref_doctype"), row["data"])
+	except Exception:
+		# Fail closed: an unreadable diff or a doctype that no longer exists.
+		row.pop("data", None)
+	return row
+
+
+def _scrubbed_diff(ref_doctype: str, data: str) -> str:
+	"""``data`` of a Version of ``ref_doctype`` without secret values; raises when that
+	cannot be guaranteed. See ``frappe.core.doctype.version.version.get_diff``."""
+	if not ref_doctype or is_secret_doctype(ref_doctype, wide=True):
+		raise ValueError("no doctype to check the values against")
+	diff = json.loads(data)
+	meta = frappe.get_meta(ref_doctype)
+	if diff.get("changed"):
+		diff["changed"] = _without_secret_changes(ref_doctype, diff["changed"])
+	# (table field, row index, row name, changes)
+	rows = []
+	for table_field, index, row_name, changes in diff.get("row_changed") or ():
+		child = _child_doctype(meta, table_field)
+		if child:
+			rows.append([table_field, index, row_name, _without_secret_changes(child, changes)])
+	if "row_changed" in diff:
+		diff["row_changed"] = rows
+	# (table field, whole child row)
+	for key in ("added", "removed"):
+		if key not in diff:
+			continue
+		kept = []
+		for table_field, child_row in diff[key]:
+			child = _child_doctype(meta, table_field)
+			if child:
+				kept.append([table_field, strip_secret_fields(child, child_row, wide=True)])
+		diff[key] = kept
+	return json.dumps(diff, separators=(",", ":"))
+
+
+def _child_doctype(meta, table_field: str) -> str | None:
+	"""The doctype of a table field's rows; None when it is unknown or a secret store."""
+	df = meta.get_field(table_field)
+	if not df or not df.options or is_secret_doctype(df.options, wide=True):
+		return None
+	return df.options
+
+
+def _without_secret_changes(doctype: str, changes: list) -> list:
+	"""``[field, old, new]`` entries of ``doctype``, without those of secret fields."""
+	secret = {name.casefold() for name in secret_fields(doctype, wide=True)}
+	return [change for change in changes if change[0].casefold() not in secret]
+
+
 def strip_secret_fields(doctype: str, record: dict, hidden=is_secret_doctype, wide: bool = False) -> dict:
 	"""``record`` (a document or a row) without its secret fields, child rows included.
 	A child table whose doctype ``hidden`` says is refused is dropped whole."""
 	for name in secret_fields(doctype, wide):
 		record.pop(name, None)
 	scrub_deleted_copy(doctype, record)
+	scrub_version_data(doctype, record)
 	for df in getattr(frappe.get_meta(doctype), "get_table_fields", list)():
 		if hidden(df.options):
 			record.pop(df.fieldname, None)

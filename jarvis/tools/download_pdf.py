@@ -33,7 +33,7 @@ import frappe
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 from jarvis.tools import require_doctype_and_name
-from jarvis.tools._secret_guard import refuse_secret_doctype
+from jarvis.tools._secret_guard import refuse_printed_secrets, refuse_secret_doctype
 
 
 def download_pdf(
@@ -59,6 +59,7 @@ def download_pdf(
 
 	if not frappe.has_permission(doctype, ptype="read", doc=name):
 		raise PermissionDeniedError(f"no read permission on {doctype} {name}")
+	refuse_printed_secrets(doctype)
 
 	if print_format and not frappe.db.exists("Print Format", print_format):
 		raise InvalidArgumentError(f"unknown Print Format: {print_format}")

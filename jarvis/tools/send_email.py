@@ -37,6 +37,7 @@ from jarvis._text import plaintext_to_html
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 from jarvis.tools import require_doctype_and_name
 from jarvis.tools._bulk import run_atomic_batch
+from jarvis.tools._secret_guard import refuse_printed_secrets
 
 
 def send_email(
@@ -199,6 +200,8 @@ def _send_one(
 		raise InvalidArgumentError(f"unknown {doctype}: {name}")
 	# Per-record floor; email.make also enforces email permission on the ref doc.
 	frappe.has_permission(doctype, "read", doc=name, throw=True)
+	if print_format:  # attaches a print of the record
+		refuse_printed_secrets(doctype)
 
 	from frappe.core.doctype.communication.email import make as _make
 

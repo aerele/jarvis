@@ -9,6 +9,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
+from jarvis.tools._export.resolvers import from_query
 from jarvis.tools.download_pdf import download_pdf
 from jarvis.tools.get_doc import get_doc
 from jarvis.tools.get_linked_docs import get_linked_docs
@@ -65,6 +66,7 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 			{"fields": ["data"], "filters": {"deleted_doctype": "OAuth Bearer Token "}},  # trailing space
 			{"fields": ["data"], "filters": {"deleted_doctype": "oauth bearer token"}},  # case
 			{"fields": ["*, name"]},  # star inside a comma entry, not pinned
+			{"fields": [{"CONCAT": ["name", "data"], "as": "x"}]},  # inside a function
 		):
 			with self.subTest(kwargs=kwargs), self.assertRaises(PermissionDeniedError):
 				get_list("deleted document", **kwargs)
@@ -106,6 +108,75 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 		self.assertTrue(_secret_guard.is_secret_doctype("Error Log", wide=True))
 		self.assertIsInstance(get_list("Version", fields=["name", "data"], limit=1), (list, dict))
 
+	def test_version_data_is_returned_without_credential_values(self):
+		diff = {
+			"changed": [["api_key", "old-key", "new-key"], ["full_name", "a", "b"]],
+			"added": [["social_logins", {"userid": "social-id"}], ["roles", {"role": "Blogger"}]],
+			"row_changed": [["roles", 0, "r1", [["role", "a", "b"]]]],
+		}
+		version = frappe.get_doc(
+			{"doctype": "Version", "ref_doctype": "User", "docname": "x", "data": frappe.as_json(diff)}
+		).insert(ignore_permissions=True)
+		rows = get_list("Version", fields=["data"], filters={"name": version.name})
+		self.assertEqual(list(rows[0]), ["data"])  # ref_doctype was only borrowed
+		for data in (rows[0]["data"], get_doc("Version", version.name)["data"]):
+			kept = frappe.parse_json(data)
+			self.assertEqual(kept["changed"], [["full_name", "a", "b"]])
+			self.assertEqual(kept["added"], [["roles", {"role": "Blogger"}]])
+			self.assertEqual(kept["row_changed"], diff["row_changed"])
+
+	def test_version_data_is_scrubbed_in_child_rows_and_dropped_when_unknown(self):
+		from jarvis.tools._secret_guard import scrub_version_data
+
+		headers = {"key": "Authorization", "value": "token"}
+		data = frappe.as_json(
+			{
+				"removed": [["webhook_headers", headers]],
+				"row_changed": [["webhook_headers", 0, "r1", [["value", "a", "b"]]]],
+			}
+		)
+		row = scrub_version_data("Version", {"ref_doctype": "Webhook", "data": data})
+		kept = frappe.parse_json(row["data"])
+		self.assertEqual(kept["removed"], [["webhook_headers", {"key": "Authorization"}]])
+		self.assertEqual(kept["row_changed"], [["webhook_headers", 0, "r1", []]])
+		for ref_doctype, text in (
+			(None, data),
+			("Connected App", data),
+			("No Such DocType", data),
+			("ToDo", "{not json"),
+		):
+			with self.subTest(ref_doctype=ref_doctype):
+				row = scrub_version_data("Version", {"ref_doctype": ref_doctype, "data": text})
+				self.assertNotIn("data", row)
+
+	def test_version_data_is_refused_where_it_cannot_be_scrubbed(self):
+		for kwargs in (
+			{"fields": ["data as x"]},
+			{"fields": ["data", "docname as ref_doctype"]},  # would fake the doctype checked
+			{"fields": ["DATA"]},
+			{"fields": [{"IFNULL": ["data", "''"]}]},
+			{"filters": {"data": ["like", "%api_key%"]}},
+			{"order_by": "data asc"},
+		):
+			with self.subTest(kwargs=kwargs), self.assertRaisesRegex(PermissionDeniedError, "Version.data"):
+				get_list("Version", **kwargs)
+		with self.assertRaisesRegex(PermissionDeniedError, "Version.data"):
+			query({"from": "Version", "select": ["data"]})
+		with self.assertRaisesRegex(PermissionDeniedError, "Version.data"):
+			from_query("Version", fields=["data"])
+
+	def test_a_print_that_could_show_a_credential_is_refused(self):
+		from jarvis.tools._secret_guard import refuse_printed_secrets
+		from jarvis.tools.send_email import _send_one
+
+		with self.assertRaisesRegex(PermissionDeniedError, "api_key"):
+			download_pdf("User", "Administrator")
+		with self.assertRaisesRegex(PermissionDeniedError, "api_key"):
+			_send_one(["a@example.com"], "s", "c", "User", "Administrator", print_format="Standard")
+		with self.assertRaisesRegex(PermissionDeniedError, "Webhook Header.value"):
+			refuse_printed_secrets("Webhook")  # the credential sits in a child table
+		refuse_printed_secrets("ToDo")
+
 	def test_a_secret_doctype_hidden_behind_a_join_is_refused(self):
 		spec = {
 			"from": "User",
@@ -124,6 +195,11 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 		self.assertEqual(doc["name"], "Administrator")
 		self.assertIn("email", doc)
 
+	def test_get_doc_drops_a_plain_text_key_of_a_settings_record(self):
+		doc = get_doc("Google Settings")
+		self.assertNotIn("api_key", doc)
+		self.assertIn("enable", doc)
+
 	def test_get_doc_refuses_to_page_or_pick_a_secret_field(self):
 		with self.assertRaisesRegex(PermissionDeniedError, "api_key"):
 			get_doc("User", "Administrator", fields=["api_key"])
@@ -135,6 +211,7 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 			{"filters": [["api_key", "like", "a%"]]},
 			{"filters": {"reset_password_key": ["like", "a%"]}},
 			{"order_by": "api_key desc"},
+			{"fields": [{"CONCAT": ["name", {"IFNULL": ["api_key", "''"]}], "as": "k"}]},  # nested
 		):
 			with self.subTest(kwargs=kwargs), self.assertRaisesRegex(PermissionDeniedError, "credentials"):
 				get_list("User", **kwargs)
@@ -178,6 +255,7 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 			(["`tabUser`.`api_key`"], None),
 			(["name"], [["User", "api_key", "like", "a%"]]),  # four-part filter
 			(["name"], {"allocated_to.api_secret": "x"}),
+			([{"webhook_headers": [{"IFNULL": ["value", "''"]}]}], None),  # inside a child query
 		):
 			with self.subTest(fields=fields, filters=filters), self.assertRaises(PermissionDeniedError):
 				assert_no_secret_read(
@@ -194,9 +272,21 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 			assert_no_secret_read("ToDo", None, None, None, parent_doctype="OAuth Bearer Token")
 
 	def test_filters_that_cannot_be_read_are_refused(self):
-		for filters in ("{not json", 5, [["status", "=", "Open"], "or"]):
+		group = [["status", "=", "Open"], "or", ["status", "=", "Closed"]]
+		for filters in (
+			"{not json",
+			5,
+			[["status", "=", "Open"], "or"],
+			[group],  # a list where the field goes
+			[[["ToDo"], "status", "=", "Open"]],  # a list where the doctype goes
+			["name", "like", "api_key"],  # flat: Frappe would swap it with the fields
+		):
 			with self.subTest(filters=filters), self.assertRaises(InvalidArgumentError):
-				assert_no_secret_read("ToDo", None, filters, None)
+				assert_no_secret_read("ToDo", ["name"], filters, None)
+		with self.assertRaises(InvalidArgumentError):
+			assert_no_secret_read("ToDo", [{"MAX": {"name"}}], None, None)  # a set cannot be walked
+		# The alias of an expression is a name, not a read.
+		assert_no_secret_read("User", [{"MAX": "name", "as": "api_key"}], None, None)
 		# An "or" in the filters must never widen a pin on the deleted copy.
 		with self.assertRaises(InvalidArgumentError):
 			get_list("Deleted Document", fields=["data"], filters=[["deleted_doctype", "=", "ToDo"], "or"])

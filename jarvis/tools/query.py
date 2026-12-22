@@ -1125,6 +1125,11 @@ def _validate_column(dt: str, field: str, base_doctype: str | None = None) -> No
 		raise PermissionDeniedError(
 			"Deleted Document.data is not readable in a query. Use get_list with a filter on deleted_doctype."
 		)
+	if isinstance(dt, str) and dt.casefold() == "version" and field.casefold() == "data":
+		# Recorded field values, credential fields included. get_list removes those.
+		raise PermissionDeniedError(
+			"Version.data is not readable in a query. Use get_list with plain fields."
+		)
 	# Field-level ACL — permlevel-aware AND child-table-aware. A child (istable)
 	# DocType queried as the FROM/base doctype (dt == base_doctype) has no
 	# standalone permissions, so resolving it with parenttype=None blackholes
