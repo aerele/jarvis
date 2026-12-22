@@ -12,12 +12,14 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import frappe
+from frappe.exceptions import IncorrectSitePath
+from frappe.tests.utils import FrappeTestCase
 from frappe.utils import CallbackManager
 
 from jarvis.payment_calendar.duck import build as duck_build
 from jarvis.payment_calendar.duck import jobs as duck_jobs
 from jarvis.payment_calendar.duck import refresh
-from jarvis.payment_calendar.open_index import delta, keys, rebuild, rebuild_flip, reconcile, state
+from jarvis.payment_calendar.open_index import delta, rebuild, rebuild_flip, reconcile, state
 from jarvis.payment_calendar.open_index import jobs as index_jobs
 from jarvis.payment_calendar.v2 import calendar, constants, jobs, overview, switches, triggers, warm
 
@@ -111,6 +113,114 @@ class TestPcalV2Switches(TestCase):
 		):
 			self.assertFalse(switches.jobs_allowed())
 
+	def test_maintenance_mode_stops_jobs(self):
+		with patch.dict(frappe.flags, pcal_v2_jobs_in_test=True):
+			for value in (1, True, "1", "0"):
+				with self.subTest(value=value):
+					self.conf[constants.MAINTENANCE_KEY] = value
+					self.assertTrue(switches.maintenance_on())
+					self.assertEqual(switches.gate_state(), (False, "maintenance"))
+			for value in (0, None, ""):
+				with self.subTest(value=value):
+					self.conf[constants.MAINTENANCE_KEY] = value
+					self.assertFalse(switches.maintenance_on())
+					self.assertEqual(switches.gate_state(), (True, "ok"))
+			del self.conf[constants.MAINTENANCE_KEY]
+			self.assertFalse(switches.maintenance_on())
+			self.assertEqual(switches.gate_state(), (True, "ok"))
+
+	def test_stop_key_wins_over_maintenance(self):
+		with patch.dict(frappe.flags, pcal_v2_jobs_in_test=True):
+			self.conf[_STOP_KEY] = 1
+			self.conf[constants.MAINTENANCE_KEY] = 1
+			self.assertEqual(switches.gate_state(), (False, "key"))
+
+	def test_gate_state_reads_the_site_config_once(self):
+		with patch.dict(frappe.flags, pcal_v2_jobs_in_test=True):
+			for conf in ({}, {constants.MAINTENANCE_KEY: 1}, {_STOP_KEY: 1}):
+				with self.subTest(conf=conf):
+					self.conf = conf
+					frappe.get_site_config.reset_mock()
+					switches.gate_state()
+					self.assertEqual(frappe.get_site_config.call_count, 1)
+
+	def test_open_selector_mode_values(self):
+		key = constants.OPEN_SELECTOR_KEY
+		for value in ("off", "shadow", "on"):
+			with self.subTest(value=value):
+				self.conf = {key: value}
+				self.assertEqual(switches.open_selector_mode(), value)  # raw: no cap, no gate (C3-SWP-2)
+		self.conf = {}
+		self.assertEqual(constants.OPEN_SELECTOR_DEFAULT, "on")  # open-only by default
+		self.assertEqual(switches.open_selector_mode(), "on")
+		for value in ("x", "", "ON", 1, 0, True, None, ["on"]):
+			with self.subTest(value=value):
+				self.conf = {key: value}
+				self.assertIsNone(switches.open_selector_mode())
+		self.conf = {}
+		for error in (
+			PermissionError(),
+			JSONDecodeError("invalid", "{", 1),
+			TypeError(),
+			IncorrectSitePath(),
+		):
+			with self.subTest(error=type(error).__name__):
+				frappe.get_site_config.side_effect = error
+				self.assertIsNone(switches.open_selector_mode())
+
+	def test_open_selector_mode_read_fresh(self):
+		key = constants.OPEN_SELECTOR_KEY
+		self.conf = {key: "off"}
+		self.assertEqual(switches.open_selector_mode(), "off")
+		self.conf = {key: "on"}
+		self.assertEqual(switches.open_selector_mode(), "on")
+		self.conf = {}
+		self.assertEqual(switches.open_selector_mode(), "on")
+		frappe.get_site_config.reset_mock()
+		switches.open_selector_mode()
+		switches.open_selector_mode()
+		self.assertEqual(frappe.get_site_config.call_count, 2)  # one config read per call, none remembered
+
+	def test_maintenance_read_error_is_off(self):
+		for error in (
+			PermissionError(),
+			JSONDecodeError("invalid", "{", 1),
+			TypeError(),
+			IncorrectSitePath(),
+		):
+			with self.subTest(error=type(error).__name__):
+				frappe.get_site_config.side_effect = error
+				self.assertFalse(switches.maintenance_on())
+		frappe.get_site_config.side_effect = lambda: dict(self.conf)
+		self.assertFalse(switches.maintenance_on())
+
+	def test_stop_for_maintenance_marks_chain(self):
+		cache = {}
+
+		def execute(command, key, *args):
+			if command == "SET":
+				cache[key] = args[0]
+			elif command == "GET":
+				return cache.get(key)
+
+		self.cache.execute_command.side_effect = execute
+		with patch.dict(frappe.flags, pcal_v2_jobs_in_test=True):
+			self.assertFalse(switches.stop_for_maintenance(_COMPANY, "index"))
+			self.assertFalse(switches.chain_stopped(_COMPANY, "index"))
+			self.conf[constants.MAINTENANCE_KEY] = 1
+			self.assertTrue(switches.stop_for_maintenance(_COMPANY, "index"))
+			self.assertTrue(switches.chain_stopped(_COMPANY, "index"))
+
+	def test_chain_stopped_key_validates_kind_and_build_id(self):
+		self.assertIsNone(switches._chain_stopped_key(_COMPANY, "duck", None))
+		self.assertIsNone(switches._chain_stopped_key(_COMPANY, "duck", ""))
+		with self.assertRaises(ValueError):
+			switches._chain_stopped_key(_COMPANY, "duck", "bad:build/id")
+		with self.assertRaises(ValueError):
+			switches._chain_stopped_key(_COMPANY, "bad:kind", None)
+		switches.mark_chain_stopped(_COMPANY, "duck", None)
+		self.cache.execute_command.assert_not_called()
+
 	def test_every_method_wrapper_stops_without_enqueue(self):
 		for reason in ("flag", "key", "in_test"):
 			flag = reason != "flag"
@@ -128,15 +238,21 @@ class TestPcalV2Switches(TestCase):
 					run.assert_not_called()
 					self.enqueue.assert_not_called()
 					if marker:
-						parts = ("duck", kwargs["build_id"]) if "build_id" in kwargs else ("index",)
+						marker_kind, build_id = (
+							("duck", kwargs["build_id"]) if "build_id" in kwargs else ("index", None)
+						)
 						self.cache.execute_command.assert_called_once_with(
-							"SET", keys.key(_COMPANY, "chain_stopped", *parts), "1", "EX", 7 * 24 * 60 * 60
+							"SET",
+							switches._chain_stopped_key(_COMPANY, marker_kind, build_id),
+							"1",
+							"EX",
+							7 * 24 * 60 * 60,
 						)
 					else:
 						self.cache.execute_command.assert_not_called()
 
 	def test_stop_key_during_flip_replay_finishes_or_resumes(self):
-		row = SimpleNamespace(building_version=_VERSION)
+		row = SimpleNamespace(building_version=_VERSION, rebuild_checkpoint=None)
 		replay = rebuild_flip._Replay(_COMPANY, _VERSION)
 		lock = Mock()
 
@@ -163,7 +279,7 @@ class TestPcalV2Switches(TestCase):
 
 	def test_resume_after_stop_not_counted(self):
 		row = state.IndexState(company=_COMPANY, building_version=_VERSION, rebuild_checkpoint={"resumes": 1})
-		marker = keys.key(_COMPANY, "chain_stopped", "index")
+		marker = switches._chain_stopped_key(_COMPANY, "index", None)
 		cache = {}
 
 		def execute(command, key, *args):
@@ -217,8 +333,8 @@ class TestPcalV2Switches(TestCase):
 		self.assertEqual(
 			markers,
 			{
-				keys.key(_COMPANY, "chain_stopped", "index"),
-				keys.key(_COMPANY, "chain_stopped", "duck", "first"),
+				switches._chain_stopped_key(_COMPANY, "index", None),
+				switches._chain_stopped_key(_COMPANY, "duck", "first"),
 			},
 		)
 		self.assertFalse(switches.consume_chain_stopped(_COMPANY, "duck", "second"))
@@ -230,7 +346,9 @@ class TestPcalV2Switches(TestCase):
 		gate = SimpleNamespace(company=_COMPANY, allowed_sides=())
 		snap = SimpleNamespace(state=None)
 		callbacks = CallbackManager()
-		slice_ = delta._Slice(SimpleNamespace(company=_COMPANY, target=None, lock=Mock(spec=["assert_held"])))
+		slice_ = delta._Slice(
+			SimpleNamespace(company=_COMPANY, target=None, lock=Mock(spec=["assert_held"]), deferred=set())
+		)
 		slice_.months = {"2026-12"}
 		slice_.ple = slice_.invoice = {"done": True}
 		slice_.pos = Mock()
@@ -316,6 +434,35 @@ class TestPcalV2Switches(TestCase):
 					),
 					path,
 				)
+
+
+class TestMaintenanceCheck(TestCase):
+	def test_checks_again_after_the_interval_elapses(self):
+		maintenance = switches.MaintenanceCheck(interval=1.0)
+		ticks = iter([100.0, 100.5, 101.5])
+		with (
+			patch.object(switches, "monotonic", side_effect=lambda: next(ticks)),
+			patch.object(switches, "maintenance_on", return_value=True) as check,
+		):
+			self.assertTrue(maintenance.due_and_on())
+			self.assertFalse(maintenance.due_and_on())
+			self.assertTrue(maintenance.due_and_on())
+		self.assertEqual(check.call_count, 2)
+
+
+class TestChainStoppedMarkerSurvivesClearCache(FrappeTestCase):
+	"""Real Redis: Design 8 - the marker lives under `CHAIN_STOPPED_PREFIX`, a `persistent_cache_keys`
+	prefix, so it is not deleted by `frappe.clear_cache()` (the migrate/watchdog clear)."""
+
+	def tearDown(self):
+		switches.consume_chain_stopped(_COMPANY, "index")
+		super().tearDown()
+
+	def test_marker_survives_clear_cache(self):
+		switches.mark_chain_stopped(_COMPANY, "index")
+		self.assertTrue(switches.chain_stopped(_COMPANY, "index"))
+		frappe.clear_cache()
+		self.assertTrue(switches.chain_stopped(_COMPANY, "index"))
 
 
 def _job_methods():

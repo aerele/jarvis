@@ -110,6 +110,10 @@ class TestK6(TestCase):
 	def test_open_day_resumes_after_last_repaired_key(self):
 		self.stub_reconcile("open_day", full=True)
 		self.stub(reconcile, "INSERT_CHUNK", new=1)
+		# A full run ends with the re-proof read of Build Summary. frappe.db is a bare Mock here: on Frappe 15
+		# the query returns that Mock (TypeError), on Frappe 16 it reaches the real site. Keep it out.
+		self.stub(reconcile.build_summary, "reproof_target", return_value=None)
+		self.stub(reconcile.build_summary, "reproof_owed", return_value=False)
 		first = ("Receivable", "due", date(2026, 12, 1), "term")
 		second = ("Receivable", "due", date(2026, 12, 2), "term")
 		third = ("Receivable", "due", date(2026, 12, 3), "term")

@@ -192,7 +192,7 @@ describe("Payment Calendar v2 list dialog", () => {
 			document
 				.getElementById(exportButton.getAttribute("aria-describedby"))
 				.textContent.trim()
-		).toBe("You do not have permission to export.");
+		).toBe("Export needs the Export permission on Purchase Invoice. Ask your administrator.");
 		exportButton.click();
 		expect(exportList).not.toHaveBeenCalled();
 	});
@@ -363,6 +363,113 @@ describe("Payment Calendar v2 list dialog", () => {
 		expect(text()).toContain("Showing 1–3 of 3");
 	});
 
+	it("lets the user choose a different sort when party names are hidden", async () => {
+		const page = fixture("F40");
+		getList
+			.mockResolvedValueOnce({
+				ok: false,
+				code: "party_sort_masked",
+				state: "invalid",
+				retryable: false,
+			})
+			.mockResolvedValueOnce({
+				...page,
+				data: { ...page.data, sort: "date", order: "asc" },
+			});
+		await show({ args: { ...request, sort: "party" } });
+		expect(dialog().querySelector("[role=alert]").textContent).toContain(
+			"You cannot sort by Party because some party names are hidden. Choose a different sort."
+		);
+		expect(button("Retry")).toBeUndefined();
+		expect(sort().disabled).toBe(false);
+		expect(sort().querySelector('[value="party"]').disabled).toBe(true);
+
+		sort().value = "date";
+		sort().dispatchEvent(new Event("change", { bubbles: true }));
+		await flushPromises();
+		expect(getList.mock.lastCall[0]).toMatchObject({ sort: "date", order: "asc" });
+		expect(dialog().querySelector("[role=alert]")).toBeNull();
+		expect(sort().value).toBe("date");
+	});
+
+	it("keeps sort focus when Date replaces a masked Party sort", async () => {
+		const page = fixture("F40");
+		let resolvePage;
+		getList
+			.mockResolvedValueOnce({
+				ok: false,
+				code: "party_sort_masked",
+				state: "invalid",
+				retryable: false,
+			})
+			.mockImplementationOnce(() => new Promise((resolve) => (resolvePage = resolve)));
+		await show({ args: { ...request, sort: "party" } });
+		const select = sort();
+		select.focus();
+		expect(document.activeElement).toBe(select);
+
+		select.value = "date";
+		select.dispatchEvent(new Event("change", { bubbles: true }));
+		await nextTick();
+		// Chrome drops focus if the select becomes disabled. jsdom does not.
+		expect(select.disabled).toBe(false);
+
+		select.value = "outstanding";
+		select.dispatchEvent(new Event("change", { bubbles: true }));
+		expect(getList).toHaveBeenCalledTimes(2);
+		resolvePage({ ...page, data: { ...page.data, sort: "date", order: "asc" } });
+		await flushPromises();
+		expect(document.activeElement).toBe(select);
+		expect(select.value).toBe("date");
+		expect(dialog().querySelectorAll("tbody tr")).toHaveLength(3);
+	});
+
+	it("keeps sort focus and blocks another sort while Date is calculating", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const calculating = fixture("F45");
+		const page = fixture("F40");
+		getList
+			.mockResolvedValueOnce({
+				ok: false,
+				code: "party_sort_masked",
+				state: "invalid",
+				retryable: false,
+			})
+			.mockResolvedValueOnce({
+				...calculating,
+				data: { ...calculating.data, sort: "date", order: "asc" },
+			})
+			.mockResolvedValueOnce({
+				...page,
+				data: { ...page.data, sort: "date", order: "asc" },
+			});
+		await show({ args: { ...request, sort: "party" } });
+		const select = sort();
+		select.focus();
+		select.value = "date";
+		select.dispatchEvent(new Event("change", { bubbles: true }));
+		await flushPromises();
+		expect(text()).toContain("Calculating… 42%");
+		expect(select.disabled).toBe(false);
+
+		select.value = "outstanding";
+		select.dispatchEvent(new Event("change", { bubbles: true }));
+		expect(getList).toHaveBeenCalledTimes(2);
+		expect(getList).toHaveBeenNthCalledWith(2, {
+			...request,
+			page_size: 25,
+			sort: "date",
+			order: "asc",
+		});
+		expect(document.activeElement).toBe(select);
+
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(getList).toHaveBeenCalledTimes(3);
+		expect(getList.mock.calls[2]).toEqual(getList.mock.calls[1]);
+		expect(document.activeElement).toBe(select);
+		expect(select.value).toBe("date");
+	});
+
 	it.each([
 		["F60", false],
 		["F61", false],
@@ -384,7 +491,10 @@ describe("Payment Calendar v2 list dialog", () => {
 	});
 
 	it.each([
-		["F67", "You do not have permission to export."],
+		[
+			"F67",
+			"You do not have permission to export this Payment Calendar list. Ask your administrator.",
+		],
 		["F68", "You do not have access to this side."],
 		["F69", "You do not have permission to view this list."],
 		["F62", "Unable to export payment data. Please try again."],
@@ -394,6 +504,16 @@ describe("Payment Calendar v2 list dialog", () => {
 		button("Export CSV").click();
 		await flushPromises();
 		expect(dialog().querySelector(".list-toast").textContent).toContain(message);
+	});
+
+	it("names the invoice permission when the invoice check refuses the export", async () => {
+		exportList.mockResolvedValue({ ...fixture("F67"), cause: "invoice_export" });
+		await show();
+		button("Export CSV").click();
+		await flushPromises();
+		expect(dialog().querySelector(".list-toast").textContent).toContain(
+			"Export needs the Export permission on Purchase Invoice. Ask your administrator."
+		);
 	});
 
 	it("tells the user about the email only when the server sends one (O28-2)", async () => {

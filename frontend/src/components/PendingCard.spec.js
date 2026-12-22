@@ -1,7 +1,20 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 
 import PendingCard from "./PendingCard.vue";
+
+// PatternFillsNote (inside the card) uses frappe-ui Buttons; frappe-ui's full
+// module does not load under vitest, so stand in a plain button.
+vi.mock("frappe-ui", () => ({
+	FeatherIcon: { props: ["name"], template: '<i class="feather" :data-icon="name" />' },
+	Button: {
+		inheritAttrs: false,
+		props: ["label", "disabled", "loading", "variant", "size", "icon", "route"],
+		emits: ["click"],
+		template:
+			'<button v-bind="$attrs" :aria-label="label" :disabled="disabled || loading" @click="$emit(\'click\')">{{ label }}</button>',
+	},
+}));
 
 // The `import` confirmation-card kind (run_import). The card is the human's independent
 // check on the agent, so these pin what it shows AND that untrusted file cell values can
@@ -750,6 +763,53 @@ describe("PendingCard schedule kind", () => {
 		const w = mount(PendingCard, {
 			props: { card: scheduleCard({ prompt: "<img src=x onerror=alert(1)>" }), details: "" },
 		});
+		expect(w.find("img").exists()).toBe(false);
+		expect(w.text()).toContain("<img src=x onerror=alert(1)>");
+	});
+});
+
+describe("PendingCard whatsapp kind", () => {
+	const whatsappCard = (overrides = {}) => ({
+		kind: "whatsapp",
+		doctype: "Sales Invoice",
+		name: "SINV-0001",
+		to: "919999900001",
+		contact: "Acme Primary",
+		opt_in: true,
+		opt_in_confirmed: false,
+		template: "invoice_pdf_utility",
+		language: "en",
+		attachment: "SINV-0001.pdf",
+		body: "Hi Acme, invoice SINV-0001 for INR 1,200 is due.",
+		...overrides,
+	});
+
+	it("renders recipient, document, template, attachment, and rendered message body", () => {
+		const w = mount(PendingCard, { props: { card: whatsappCard(), details: "" } });
+		const text = w.text();
+		expect(text).toContain("919999900001 (Acme Primary)");
+		expect(text).toContain("Sales Invoice SINV-0001");
+		expect(text).toContain("invoice_pdf_utility (en)");
+		expect(text).toContain("SINV-0001.pdf");
+		expect(text).toContain("Hi Acme, invoice SINV-0001 for INR 1,200 is due.");
+		expect(w.find(".jv-pcard-warn").exists()).toBe(false);
+	});
+
+	it("shows opt-in warning when contact has not opted in and escapes HTML", () => {
+		const w = mount(PendingCard, {
+			props: {
+				card: whatsappCard({
+					opt_in: false,
+					opt_in_confirmed: true,
+					body: "<img src=x onerror=alert(1)>",
+				}),
+				details: "",
+			},
+		});
+		expect(w.find(".jv-pcard-warn").exists()).toBe(true);
+		expect(w.find(".jv-pcard-warn").text()).toContain(
+			"No contact with this number has opted in"
+		);
 		expect(w.find("img").exists()).toBe(false);
 		expect(w.text()).toContain("<img src=x onerror=alert(1)>");
 	});

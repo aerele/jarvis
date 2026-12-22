@@ -4,6 +4,7 @@ import { call } from "frappe-ui";
 import AppBar from "../components/AppBar.vue";
 import * as api from "../api";
 import { resetFeed } from "../lib/notifications";
+import { dropPush } from "../lib/push";
 
 // Account, as the native app has it: who you are, what you're on, what you've
 // used, and the way out. No link to the desktop workspace — this IS the app.
@@ -57,6 +58,8 @@ const pct = computed(() =>
 async function signOut() {
 	if (signingOut.value) return;
 	signingOut.value = true;
+	// Before logout, while the session can still remove the server's row.
+	await dropPush().catch(() => {});
 	try {
 		await call("logout");
 	} catch {

@@ -18,6 +18,8 @@ boot_session = "jarvis.boot.set_jarvis_boot"
 extend_bootinfo = [
 	"jarvis.holiday_touch.boot.extend_bootinfo",
 	"jarvis.boot.extend_support_bootinfo",
+	# One cached flag, so invoice forms show "Send on WhatsApp" only when a number is connected.
+	"jarvis.whatsapp.boot.extend_bootinfo",
 ]
 
 # ---------------------------------------------------------------------------
@@ -135,6 +137,13 @@ def get_oauth_client_secret(provider: str) -> str:
 # ------------------
 # Brand styling for the Desk shell (loaded on every desk page).
 app_include_css = ["/assets/jarvis/css/jarvis-brand.css"]
+
+# Desk "Send on WhatsApp" button on invoices and payment requests. The script reads the boot
+# flag first, so a site without WhatsApp makes no extra request when a form opens.
+doctype_js = {
+	"Sales Invoice": "public/js/whatsapp_send.js",
+	"Payment Request": "public/js/whatsapp_send.js",
+}
 app_include_js = [
 	"jarvis_immersive.bundle.js",
 	"jarvis_widget.bundle.js",
@@ -278,6 +287,9 @@ after_migrate = [
 scheduler_events = {
 	"cron": {
 		"* * * * *": [
+			# WhatsApp: pull delivery statuses and template changes from admin. Does nothing
+			# until a number is connected.
+			"jarvis.whatsapp.sync.pull_if_connected",
 			# Shared delivery recovery also runs with rollout/admission off.
 			# Never re-send an ambiguous model request or revive an owner session.
 			"jarvis.chat.collaboration_recovery.sweep",
@@ -285,6 +297,10 @@ scheduler_events = {
 			"jarvis.triggers.llm_action.release_held",
 		],
 		"*/5 * * * *": [
+			# WhatsApp: keep `connected` true to admin when the pane is closed, and settle
+			# sends that never got an answer. Both do nothing on a site without WhatsApp.
+			"jarvis.whatsapp.sync.refresh_status_if_due",
+			"jarvis.whatsapp.recheck.settle_queued",
 			# Document Intake: start Queued files whose job was lost or found no slot.
 			"jarvis.intake.worker.pump",
 			"jarvis.chat.stale_scan.scan_and_mark_errored",
@@ -451,9 +467,6 @@ scheduler_events = {
 			"jarvis.payment_calendar.v2.schedule.pcal_daily",
 			"jarvis.payment_calendar.v2.schedule.pcal_parity_due",
 		],
-		# Payment Calendar shadow (S2): starts or resumes the night's reader-vs-today comparison, 02:00-05:59
-		# site time. ONE entry: Frappe keeps one Scheduled Job Type per method, so a second one would replace it.
-		"*/15 2-5 * * *": ["jarvis.payment_calendar.shadow.dispatch"],
 		"*/15 * * * *": [
 			# Behavioural pattern learning tick. Hooks cron is app-static
 			# (per-site rows are reset on migrate), so the window is
@@ -469,6 +482,8 @@ scheduler_events = {
 		# Admin model + preset catalogs into Redis and the site snapshot. Hot paths
 		# only read (jarvis.catalog_store), so this bounds how stale a site can be.
 		"jarvis.catalog_store.refresh_all",
+		# Fleet sign-ins this site dropped but could not yet ask Fleet to release.
+		"jarvis.connectors.fleet_release.retry_due",
 		# Session lifecycle: free dormant conversations' agent sessions, reap
 		# abandoned empty chats, and reap orphaned throwaway sessions
 		# (title/prewarm/polish, deleted conversations). Batch-capped; bench
@@ -563,6 +578,8 @@ scheduler_events = {
 		"jarvis.learning.chat_mining.process_daily",
 		# Settle in-chat preference cards left unanswered for a day.
 		"jarvis.learning.preference_suggest.daily_housekeeping",
+		# Close Behavioural Learning fills whose card was never confirmed.
+		"jarvis.learning.draft_fills.daily_housekeeping",
 		# Daily push of the User/Role/Org wiki-utilization graph to admin (the
 		# DB-only scope/role tiers; admin overlays telemetry activity). Not on
 		# every wiki save — too chatty for an analytics view.
@@ -718,6 +735,7 @@ doc_events["User"] = {
 		"jarvis.chat.sharing.on_user_trash",
 		"jarvis.chat.approval_reviewers.on_user_update",
 		"jarvis.payment_calendar.lifecycle.on_user_trash",
+		"jarvis.mobile.push.on_user_trash",
 	],
 }
 
@@ -785,6 +803,16 @@ for _holiday_dt, _holiday_events in (
 			_holiday_handlers = doc_events[_holiday_dt][_holiday_event] = [_holiday_handlers]
 		_holiday_handlers.append(_HOLIDAY_ROTATE)
 
+# Behavioural Learning draft fills: when Jarvis creates a document from a confirmed
+# card or draft, compare it with the values it auto-filled (kept or changed; a
+# change may silently forget the pattern). Every doctype ("*"): naming series fills
+# any doctype. The handler returns at once unless Jarvis made the document.
+# setdefault + append, like above.
+_fill_handlers = doc_events.setdefault("*", {}).setdefault("after_insert", [])
+if isinstance(_fill_handlers, str):
+	_fill_handlers = doc_events["*"]["after_insert"] = [_fill_handlers]
+_fill_handlers.append("jarvis.learning.draft_fills.on_document_created")
+
 # A pending action never blocks deleting the conversation it points at; the
 # on_trash hook above cleans it up instead.
 # A skill promotion request never blocks deleting the skill it names, for its owner
@@ -807,6 +835,9 @@ ignore_links_on_delete = [
 	# expiry instead of blocking the delete. `actor_name` keeps them attributable.
 	"Jarvis Activity Event",
 	"Jarvis Activity Daily",
+	# A pattern-fill use row links the document it was saved as and the user. It is history
+	# reaped after 90 days, so it must never block deleting either.
+	"Jarvis Pattern Use",
 ]
 
 # ---------------------------------------------------------------------------
@@ -1257,7 +1288,9 @@ persistent_cache_keys = [
 	"jarvis:connection_heal:",  # The one-heal-a-minute latch, the no-progress backoff and the health notes.
 	"jarvis:pairing_proof:",  # One-time site-proof nonces: 600 s TTL must survive watchdog clears.
 	"jarvis:key_resync:",  # The 10-minute stale-key self-heal throttle must survive the 5-minute clear.
-	"jarvis:pcal:",  # Financial snapshots retain bounded TTLs across watchdog cache clears.
+	"jarvis:pcal:",  # kept: batch-permission breaker, errlog, site day counters and srcdefs keys live under this prefix
+	"jarvis:pcal_chain_stopped:",  # chain-stop markers (jobs.disabled key and maintenance mode) must survive a clear
+	"jarvis:pcal2:site:export-",  # Export queue state (status, wait list, slots, user key) must survive a clear: a yielded export waits for the deploy.
 	"jarvis:query:",  # Saved result IDs retain their own 24-hour TTL across cache clears.
 	"jarvis:llm_switch",
 	"jarvis:macro_reconcile",
@@ -1309,13 +1342,16 @@ has_permission.update(
 	}
 )
 
-# Keep the derived Payment Calendar v2 index tables closed to direct access.
+# Keep the seven derived Payment Calendar v2 index tables (five, plus Open Candidate and Build Summary) closed
+# to direct access.
 _PCAL_INDEX_DOCTYPES = (
 	"Jarvis Payment Calendar Open Item",
 	"Jarvis Payment Calendar Open Day",
 	"Jarvis Payment Calendar Outlier Term",
 	"Jarvis Payment Calendar Index State",
 	"Jarvis Payment Calendar Book Month",
+	"Jarvis Payment Calendar Open Candidate",
+	"Jarvis Payment Calendar Build Summary",
 )
 for _index_doctype in _PCAL_INDEX_DOCTYPES:
 	has_permission[_index_doctype] = "jarvis.permissions.deny_cache_table_permission"

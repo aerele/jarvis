@@ -197,8 +197,12 @@ class TestDashboardsClarifyArm(_DashboardContextTestCase):
 		one_off = (
 			" A one-off figure question asked here (for example an account balance as of "
 			"a date) also follows the jarvis-dashboards skill: answer with the exact "
-			"figure and the Desk report link from that skill, and do not call "
-			"jarvis__save_dashboard."
+			"figure. When the figure comes from jarvis__get_balance_on, give its `currency`. "
+			"If `currency` is null, say the currency is unknown. Otherwise, say whether the "
+			"figure is in the account currency (`in_account_currency` true) or the company "
+			"currency (false). If `currency_note` is set, explain it in one plain sentence; "
+			"never quote it. Give the Desk report link only if that skill gives one. "
+			"Do not call jarvis__save_dashboard."
 		)
 		first = self._conversation()
 		asked = self._conversation()

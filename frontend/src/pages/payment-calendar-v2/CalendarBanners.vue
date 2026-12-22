@@ -1,7 +1,7 @@
 <template>
 	<div v-for="job in jobs" :key="job.label" class="pcal2-banner" role="status">
 		<p>
-			<strong>{{ jobText(job) }}</strong> {{ job.description }}
+			<strong>{{ jobText(job) }}</strong>
 		</p>
 		<progress
 			class="pcal2-progress"
@@ -99,8 +99,7 @@ const jobs = computed(() => {
 		result.push({
 			...calculating.job,
 			label: __("Calculating"),
-			description: __("Calculating totals for permitted records."),
-			text: __("Calculating…"),
+			text: __("Calculating totals…"),
 		});
 	}
 	if (
@@ -109,8 +108,7 @@ const jobs = computed(() => {
 	) {
 		result.push({
 			...props.overview?.job,
-			label: __("Preparing outstanding amounts"),
-			description: __("Outstanding amounts are being calculated."),
+			label: __("Preparing outstanding amounts…"),
 			text: __("Preparing outstanding amounts…"),
 		});
 	}
@@ -118,8 +116,7 @@ const jobs = computed(() => {
 });
 
 function jobText({ text, queued, progress }) {
-	if (queued) return __("{0} waiting", [text]);
-	if (progress == null) return text;
+	if (queued || progress == null) return text;
 	return __("{0} {1}%", [text, props.format.count(progress)]);
 }
 </script>

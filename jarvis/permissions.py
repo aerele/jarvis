@@ -453,7 +453,7 @@ class NotRenamable:
 		)
 
 
-# The five Payment Calendar index DocTypes hold shared, derived rows.
+# The seven Payment Calendar index DocTypes hold shared, derived rows.
 # They carry no DocPerm row, and these two functions keep a Custom DocPerm from opening them.
 # hooks.py registers both on each of them. Only Administrator passes.
 

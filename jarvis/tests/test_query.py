@@ -2226,6 +2226,49 @@ class TestQueryExprDSLPhase3CaseWhen(FrappeTestCase):
 				)
 			self.assertIn("exists", str(cm.exception).lower())
 
+	def _case_with_when(self, when: dict) -> dict:
+		return {
+			"from": "DocType",
+			"alias": "dt",
+			"select": [
+				{
+					"expr": {"fn": "case", "args": [{"when": when, "then": {"literal": 1}}]},
+					"as": "x",
+				}
+			],
+		}
+
+	def test_case_rejects_when_without_op(self):
+		"""A ``when`` with no ``op`` is a fixable argument error, not a KeyError (HTTP 500)."""
+		with patch("frappe.has_permission", return_value=True):
+			with self.assertRaises(InvalidArgumentError) as cm:
+				query(self._case_with_when({"field": "dt.module", "value": "Core"}))
+		self.assertIn("op", str(cm.exception))
+
+	def test_case_rejects_when_without_value_for_a_comparison(self):
+		with (
+			patch("frappe.has_permission", return_value=True),
+			patch("frappe.database.query.Engine") as fake_engine,
+		):
+			fake_engine.return_value.get_permission_conditions.return_value = None
+			with self.assertRaises(InvalidArgumentError) as cm:
+				query(self._case_with_when({"field": "dt.module", "op": "="}))
+		self.assertIn("value", str(cm.exception))
+
+	def test_where_rejects_a_comparison_without_value(self):
+		with (
+			patch("frappe.has_permission", return_value=True),
+			patch("frappe.database.query.Engine") as fake_engine,
+		):
+			fake_engine.return_value.get_permission_conditions.return_value = None
+			with self.assertRaises(InvalidArgumentError) as cm:
+				query({"from": "DocType", "where": [{"field": "module", "op": "like"}]})
+		self.assertIn("value", str(cm.exception))
+
+	def test_is_null_needs_no_value(self):
+		sql = self._build_sql(self._case_with_when({"field": "dt.module", "op": "is null"}))
+		self.assertIn("IS NULL", sql.upper())
+
 
 class TestQueryExprDSLPhase4StringHelpers(FrappeTestCase):
 	"""Expression DSL Phase 4: string + numeric helpers."""
@@ -3641,3 +3684,147 @@ class TestNestedQueryValidationIntegration(FrappeTestCase):
 			result = query(spec)
 			self.assertIn("nonexistent-review-record", result["sql"])
 			self.assertIn("EXISTS", result["sql"].upper())
+
+
+class TestDatabaseRefusal(FrappeTestCase):
+	"""Production: MariaDB 1064 / 1111 out of ``q.run()`` reached the model as an HTTP 500
+	it cannot act on. A spec the compiler turns into SQL the database refuses is an
+	argument error with advice, plus one Error Log carrying the spec's shape only."""
+
+	def _run(self, spec):
+		with (
+			patch("frappe.has_permission", return_value=True),
+			patch("frappe.database.query.Engine") as fake_engine,
+			patch("frappe.log_error") as log_err,
+		):
+			fake_engine.return_value.get_permission_conditions.return_value = None
+			with self.assertRaises(InvalidArgumentError) as cm:
+				query(spec)
+		return str(cm.exception), log_err
+
+	def _refused_spec(self):
+		# An aggregate inside an EXISTS sub-spec's where is not caught by the top-level
+		# shape check, so MariaDB refuses it with 1111 "Invalid use of group function".
+		return {
+			"from": "DocType",
+			"alias": "dt",
+			"select": ["dt.module"],
+			"where": [
+				{"field": "dt.module", "op": "=", "value": "Secret Module 4711"},
+				{
+					"op": "exists",
+					"value": {
+						"from": "DocType",
+						"alias": "d2",
+						"where": [{"agg": "count", "field": "d2.name", "op": ">", "value": 0}],
+					},
+				},
+			],
+		}
+
+	def test_a_refused_query_is_an_argument_error_not_a_500(self):
+		frappe.cache.delete_keys("jarvis:query_refused:")
+		message, log_err = self._run(self._refused_spec())
+		self.assertIn("1111", message)
+		self.assertIn("having", message)
+		self.assertEqual(log_err.call_count, 1)
+		logged = log_err.call_args.kwargs["message"]
+		self.assertIn("MariaDB 1111", logged)
+		self.assertIn('"op": "exists"', logged)
+		self.assertIn("dt.module", logged)
+		self.assertIn("sql: SELECT", logged, "the generated SQL is logged")
+		self.assertNotIn("Secret Module 4711", logged, "values never reach the log")
+
+	def test_a_retried_refusal_logs_once(self):
+		frappe.cache.delete_keys("jarvis:query_refused:")
+		_message, first = self._run(self._refused_spec())
+		_message, second = self._run(self._refused_spec())
+		self.assertEqual((first.call_count, second.call_count), (1, 0))
+
+	def test_a_1064_does_not_blame_the_request(self):
+		frappe.cache.delete_keys("jarvis:query_refused:")
+		q = MagicMock()
+		q.run.side_effect = frappe.db.ProgrammingError(1064, "You have an error in your SQL syntax")
+		q.walk.return_value = ("SELECT `name` FROM `tabDocType` WHERE `module`=%(param1)s", {"param1": "x"})
+		with patch("frappe.log_error") as log_err, self.assertRaises(InvalidArgumentError) as cm:
+			query_mod._run_compiled(q, {"from": "DocType"})
+		self.assertIn("not a mistake in the request", str(cm.exception))
+		self.assertIn("%(param1)s", log_err.call_args.kwargs["message"])
+
+	def test_an_aggregate_in_where_is_refused_before_the_database(self):
+		with patch.object(query_mod, "_run_compiled") as run:
+			with self.assertRaises(InvalidArgumentError) as cm:
+				query(
+					{
+						"from": "DocType",
+						"alias": "dt",
+						"where": [{"agg": "count", "field": "dt.name", "op": ">", "value": 0}],
+					}
+				)
+		run.assert_not_called()
+		self.assertIn("having", str(cm.exception))
+
+	def test_a_non_string_op_or_non_dict_when_is_an_argument_error(self):
+		with patch("frappe.has_permission", return_value=True):
+			for spec in (
+				{"from": "DocType", "where": [{"field": "module", "op": ["="], "value": "Core"}]},
+				{
+					"from": "DocType",
+					"alias": "dt",
+					"select": [
+						{
+							"expr": {
+								"fn": "case",
+								"args": [
+									{"when": {"field": "dt.module", "op": ["="]}, "then": {"literal": 1}}
+								],
+							},
+							"as": "x",
+						}
+					],
+				},
+			):
+				with self.subTest(spec=spec), self.assertRaises(InvalidArgumentError):
+					query(spec)
+		with self.assertRaises(InvalidArgumentError):
+			query_mod._build_predicate(["not", "a", "dict"], {})
+
+	def test_other_database_errors_are_not_swallowed(self):
+		q = MagicMock()
+		q.run.side_effect = frappe.db.ProgrammingError(1146, "Table doesn't exist")
+		with self.assertRaises(frappe.db.ProgrammingError):
+			query_mod._run_compiled(q, {"from": "DocType"})
+
+	def test_the_shape_keeps_names_and_drops_values(self):
+		spec = {
+			"from": "Sales Invoice",
+			"alias": "si",
+			"select": ["si.customer", {"expr": {"fn": "coalesce", "args": [{"literal": "n/a"}]}, "as": "c"}],
+			"where": [
+				{"field": "si.customer", "op": "in", "value": ["ACME", "Globex"]},
+				{
+					"op": "exists",
+					"value": {"from": "Item", "where": [{"field": "name", "op": "=", "value": "X1"}]},
+				},
+			],
+			"limit": 50,
+		}
+		self.assertEqual(
+			query_mod._spec_shape(spec),
+			{
+				"from": "Sales Invoice",
+				"alias": "si",
+				"select": [
+					"si.customer",
+					{"expr": {"fn": "coalesce", "args": [{"literal": "<str>"}]}, "as": "c"},
+				],
+				"where": [
+					{"field": "si.customer", "op": "in", "value": ["<str>", "<str>"]},
+					{
+						"op": "exists",
+						"value": {"from": "Item", "where": [{"field": "name", "op": "=", "value": "<str>"}]},
+					},
+				],
+				"limit": "<int>",
+			},
+		)

@@ -1,5 +1,5 @@
-// Settings -> "Delete all chat history". The server can keep a chat for a live
-// reply or for retained physical-count evidence. It answers { ok, deleted,
+// Settings -> "Delete my chats". The server can keep a chat for a live
+// reply or a linked physical count plan. It answers { ok, deleted,
 // skipped, kept: [names], retained_count_plan_names?: [names], failed,
 // failed_names: [names] }. What the user is told, and whether the chat they have
 // open stays open, is decided here so it can be tested without mounting ChatView.
@@ -7,7 +7,7 @@
 // failed", which is what it did.
 
 export const CLEAR_HISTORY_CONFIRM =
-	"Every conversation and message will be permanently deleted. Chats with a reply in progress or physical count evidence are kept. Macros, skills and settings stay. This can't be undone.";
+	"Your chats and all their messages will be permanently deleted, including chats that Jarvis started for you. People you shared them with lose access. Chats that belong to other people are not affected. Chats with a reply in progress, an active physical count plan, or recorded counts are kept. Macros, skills and settings stay. This can't be undone.";
 
 function deletedChatsLine(deleted) {
 	if (!Number.isFinite(deleted) || deleted < 0) return "";
@@ -21,16 +21,16 @@ export function keptChatsNotice(kept, deleted) {
 	if (!(kept > 0)) return "";
 	const stayed =
 		kept === 1
-			? "1 chat was kept because a reply is still in progress. Delete all again once the reply finishes."
-			: `${kept} chats were kept because their replies are still in progress. Delete all again once the replies finish.`;
+			? "1 chat was kept because a reply is still in progress. Delete my chats again once the reply finishes."
+			: `${kept} chats were kept because their replies are still in progress. Delete my chats again once the replies finish.`;
 	return deletedChatsLine(deleted) + stayed;
 }
 
 export function retainedCountPlanNotice(retained) {
 	if (!(retained > 0)) return "";
 	return retained === 1
-		? "1 chat was kept because it contains physical count evidence. Open Physical count plans to view it."
-		: `${retained} chats were kept because they contain physical count evidence. Open Physical count plans to view them.`;
+		? "1 chat was kept because it is linked to a physical count plan. Open Physical count plans to view it."
+		: `${retained} chats were kept because they are linked to a physical count plan. Open Physical count plans to view them.`;
 }
 
 // A chat the server could not delete (an error, not a reply in progress): waiting
@@ -38,8 +38,8 @@ export function retainedCountPlanNotice(retained) {
 export function failedChatsNotice(failed) {
 	if (!(failed > 0)) return "";
 	return failed === 1
-		? "1 chat could not be deleted. Try Delete all again."
-		: `${failed} chats could not be deleted. Try Delete all again.`;
+		? "1 chat could not be deleted. Try Delete my chats again."
+		: `${failed} chats could not be deleted. Try Delete my chats again.`;
 }
 
 // The server deletes chat by chat, so a request that failed may have deleted some.
@@ -61,7 +61,7 @@ function retainedCountPlanCount(value, keptNames) {
 
 // -> { notice, failed, openChatKept }: the line to show ("" for none), whether any
 // chat could not be deleted, and whether the conversation open in the view
-// (`openId`) is still there, kept for a reply or count evidence, or left by a
+// (`openId`) is still there, kept for a reply or count plan, or left by a
 // failure.
 export function clearHistoryOutcome(res, openId) {
 	const keptNames = Array.isArray(res?.kept) ? res.kept : [];
