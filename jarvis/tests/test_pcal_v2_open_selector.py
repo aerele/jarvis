@@ -27,6 +27,7 @@ from jarvis.payment_calendar.open_index import build_summary, ledger_reads, metr
 from jarvis.payment_calendar.open_index import constants as c
 from jarvis.payment_calendar.open_index import open_selector as selector
 from jarvis.tests.payment_calendar_fixtures import CalendarFixtures, require_calendar_test_site
+from jarvis.tests.payment_calendar_test_keys import use_test_key
 
 SI, PI, JE, PE = "Sales Invoice", "Purchase Invoice", "Journal Entry", "Payment Entry"
 AGAINST_INDEX = "against_voucher_no_against_voucher_type_index"
@@ -1399,6 +1400,10 @@ class ReproofTargetCase(SelectorCase):
 
 class SelectorCompaniesCase(SelectorCase):
 	"""`selector_companies`: the operator's map from the digest of an alert to a company (bench only)."""
+
+	def setUp(self):
+		use_test_key(self)
+		super().setUp()
 
 	def test_lists_held_fell_back_and_failed_companies_with_their_digest(self):
 		held, fell, failed, plain = (CalendarFixtures().company for _ in range(4))
