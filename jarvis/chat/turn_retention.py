@@ -80,7 +80,7 @@ def _delete_batch(names: list[str]) -> None:
 	try:
 		frappe.db.delete(EFFECT, {"turn": ["in", names]})
 		frappe.db.delete(TURN, {"name": ["in", names]})
-		frappe.db.commit()  # batch repair: release the locks before the next batch
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- batch repair: free locks per batch
 	except Exception:
 		frappe.db.rollback()
 		raise
