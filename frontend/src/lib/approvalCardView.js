@@ -321,7 +321,7 @@ export function phasesOf(card) {
 				working: "Signing in…",
 				done: "Signed in",
 				failed: "sign in",
-				cancelled: "Sign-in skipped",
+				cancelled: "Sign-in card closed",
 				nothing: "Nothing was changed.",
 			};
 			break;

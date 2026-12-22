@@ -485,7 +485,7 @@ const COMPUTER_LOGIN_RECEIPT = {
 	confirmed: (host) => (host ? `Signed in to ${host}` : "Signed in"),
 	auto_applied: (host) => (host ? `Signed in to ${host}` : "Signed in"),
 	failed: () => "Could not sign in",
-	discarded: () => "Did not sign in",
+	discarded: () => "Sign-in card closed",
 };
 
 function pluralize(word, n) {

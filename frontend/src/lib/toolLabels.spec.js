@@ -105,7 +105,7 @@ describe("the page-action receipt", () => {
 			receiptView("computer_act", args, { ok: true, data }, outcome).title;
 		expect(t("confirmed")).toBe("Signed in to quotes.toscrape.com");
 		expect(t("failed")).toBe("Could not sign in");
-		expect(t("discarded")).toBe("Did not sign in");
+		expect(t("discarded")).toBe("Sign-in card closed");
 		for (const outcome of OUTCOMES) expect(t(outcome)).not.toMatch(/Ran|record/);
 	});
 
