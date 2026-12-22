@@ -328,7 +328,12 @@ def create_rows(
 			# a close, a pause or a disabled user between two rows: the rest stay waiting
 			refusal = _still_allowed(row, approver, arm)
 			if refusal:
-				return {**refusal, **_view(get_row(name) or row)}
+				fresh = get_row(name) or row
+				out = {**refusal, **_view(fresh)}
+				if fresh.status != PENDING:
+					# a close ended the card with what it made: say what it is now, not "Cancelled"
+					out["pa_status"] = fresh.status
+				return out
 		state = load(row)
 		touched[index] = _create_one(row, call, index, state)
 	row = get_row(name) or row

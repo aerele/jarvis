@@ -9123,6 +9123,8 @@ function settledApprovalProps(rec) {
 		return {
 			...base,
 			title: rec.rowCard ? rec.rowCard.title : ph.done,
+			// the one-card create's id range and "k failed" line, as the saved row draws it
+			sub: (rec.rowCard && rec.rowCard.sub) || "",
 			ticks: steps.ticks,
 			result: (rec.rowCard && rec.rowCard.result) || rec.result || { label: "", href: "" },
 		};

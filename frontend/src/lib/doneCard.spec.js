@@ -255,6 +255,11 @@ describe("ChatView wiring", () => {
 		expect(view).toMatch(/settledUncovered\(\s*settledApprovals\.value\.filter/);
 	});
 
+	// Break: the settled-this-session done card drops the id range and "k failed" line the saved row shows.
+	it("the session's done card carries the row card's sub line", () => {
+		expect(view).toMatch(/sub: \(rec\.rowCard && rec\.rowCard\.sub\) \|\| ""/);
+	});
+
 	it("takes the anchor at the click: Confirm, Approve and run, and Discard each note it", () => {
 		expect(view.match(/noteSettleAnchor\(token\);/g)).toHaveLength(3);
 	});

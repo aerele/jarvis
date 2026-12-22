@@ -240,4 +240,26 @@ describe("RecordsCard", () => {
 			"+1 more rows \u00b7 +2 more columns \u00b7 1 unrecognized field ignored"
 		);
 	});
+
+	// Break: a refusal after the first rows leaves the screen on stale rows, or the settled card on screen.
+	it("a refusal mid-run keeps the rows made, stops, and hands an ended card to the host", async () => {
+		const w = await mountCard(3);
+		const refused = {
+			ok: false,
+			error: { message: "This card was closed." },
+			pa_status: "Executed",
+			rows: { 0: { s: "created", name: "TASK-0", doctype: "Task" } },
+			counts: {},
+		};
+		api.confirmRows.mockResolvedValueOnce(
+			state({ 0: { s: "created", name: "TASK-0", doctype: "Task" } })
+		);
+		api.confirmRows.mockResolvedValueOnce(refused);
+		await w.find("[data-records-primary]").trigger("click");
+		await flushPromises();
+		expect(api.confirmRows).toHaveBeenCalledTimes(2);
+		expect(w.emitted("ended")).toEqual([[refused]]);
+		expect(w.find('[data-row="0"]').attributes("data-row-state")).toBe("created");
+		expect(w.text()).toContain("This card was closed.");
+	});
 });

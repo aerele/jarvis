@@ -140,6 +140,7 @@ async function run(indexes, { leaveOut = [] } = {}) {
 			if (!r) break;
 			if (r.ok === false) {
 				error.value = refuse(r);
+				take(r); // the rows made before the refusal
 				// a card that is gone for good is ended by the host; a busy one just stops the run
 				if (r.pa_status || r.error?.type === "InvalidConfirmation") emit("ended", r);
 				break;
@@ -359,14 +360,16 @@ const primaryOff = computed(() => {
 							@click="open = open === row.i ? null : row.i"
 						>
 							<span class="rc-name">
-								<span
-									class="rc-text"
-									:class="{ 'rc-struck': row.state === 'removed' }"
-									>{{ row.title }}</span
-								>
-								<span v-if="row.hidden" class="rc-more" data-row-more>{{
-									row.tables.length ? tablesLabel(row) : "more fields"
-								}}</span>
+								<span class="rc-line">
+									<span
+										class="rc-text"
+										:class="{ 'rc-struck': row.state === 'removed' }"
+										>{{ row.title }}</span
+									>
+									<span v-if="row.hidden" class="rc-more" data-row-more>{{
+										row.tables.length ? tablesLabel(row) : "more fields"
+									}}</span>
+								</span>
 								<span
 									v-if="row.state === 'failed'"
 									class="rc-reason"
@@ -720,7 +723,13 @@ const primaryOff = computed(() => {
 	min-width: 0;
 	line-height: 1.3;
 }
+.rc-line {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+}
 .rc-text {
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -856,6 +865,7 @@ const primaryOff = computed(() => {
 	border-left: 2px solid var(--amber, #d97706);
 }
 .rc-more {
+	flex: none;
 	margin-left: 8px;
 	padding: 0 6px;
 	border-radius: 4px;

@@ -296,6 +296,8 @@ class TestRunGuards(_Base):
 		self.assertFalse(out["ok"])
 		self.assertEqual(self.made(), ["pa-test-row-0"])
 		self.assertEqual(self.row(token)["status"], "Executed")  # reports the one it made
+		self.assertEqual(out["pa_status"], "Executed", "the reply says what the card is now")
+		self.assertEqual(out["rows"]["0"]["s"], "created")
 
 
 class TestCap(FrappeTestCase):
