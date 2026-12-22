@@ -69,6 +69,23 @@ def maintenance_on(config=None) -> bool:
 		return False
 
 
+def open_selector_mode() -> str | None:
+	"""The raw value of the open-selector site key: `off`, `shadow` or `on`. Read fresh at every call.
+
+	An absent key is `OPEN_SELECTOR_DEFAULT`. A value that is not one of the three (a typo, a number, `null`), or a
+	config that cannot be read, is `None`. The switch applies no cap and no gate: the build start applies both, and
+	the per-unit reads only compare the value with the mode the build froze.
+	"""
+	try:
+		config = frappe.get_site_config()
+	except (OSError, ValueError, TypeError, IncorrectSitePath):
+		return None
+	if constants.OPEN_SELECTOR_KEY not in config:
+		return constants.OPEN_SELECTOR_DEFAULT
+	value = config[constants.OPEN_SELECTOR_KEY]
+	return value if isinstance(value, str) and value in constants.OPEN_SELECTOR_MODES else None
+
+
 def stop_for_maintenance(company: str, kind: str, build_id: str | None = None) -> bool:
 	"""True when maintenance is on; then also mark the chain stopped.
 

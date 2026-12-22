@@ -155,7 +155,8 @@ def on_company_rename(doc, method=None, old=None, new=None, merge=False, **kwarg
 	"""
 	_purge_company_index(old)
 	if merge:
-		_purge_company_index(new)
+		# the survivor keeps its Build Summary rows, so its hold and its samples
+		_purge_company_index(new, blank_sample=False)
 
 
 def on_deletion_record(doc, method=None, *args, **kwargs):
@@ -167,19 +168,19 @@ def on_deletion_record(doc, method=None, *args, **kwargs):
 	A record is site-wide when it has no company, when any row of its To Delete or Details list deletes by a field
 	other than `company` (an empty field deletes every row of the DocType, `represents_company` reaches another
 	company), or on ERPNext 16.0-16.3 (no To Delete list). A site-wide record purges its own company here, in the
-	caller's transaction, and queues one deduplicated job after the commit (`purge.purge_sitewide_job`) for
-	every other company with Index State.
+	caller's transaction, and queues one deduplicated job after the commit (`purge.purge_sitewide_job`) when
+	another company has Index State or any Build Summary row still holds a sample.
 	"""
 	if method == "on_change" and doc.get("status") not in PURGE_STATUSES:
 		return
 	_guarded(lambda: _purge_index_for_deletion_record(doc))
 
 
-def _purge_company_index(company: str | None) -> None:
-	"""Purge the open-item index of one company in the caller's transaction."""
+def _purge_company_index(company: str | None, *, blank_sample: bool = True) -> None:
+	"""Purge one company's open-item index in the caller's transaction (and blank the samples of its Build Summary rows)."""
 	if not company:
 		return
-	_guarded(lambda: purge.purge_in_transaction(company))
+	_guarded(lambda: purge.purge_in_transaction(company, blank_sample=blank_sample))
 
 
 def _purge_index_for_deletion_record(doc) -> None:
@@ -188,8 +189,8 @@ def _purge_index_for_deletion_record(doc) -> None:
 	# Decided before the empty-company return: a record with no company is site-wide.
 	site_wide = _is_site_wide(doc)
 	if company:
-		purge.purge_in_transaction(company)
-	if site_wide and purge.has_other_states(company):
+		purge.purge_in_transaction(company, blank_sample=True)
+	if site_wide and (purge.has_other_states(company) or purge.has_summary_samples()):
 		_enqueue_index_sitewide_purge_after_commit()
 
 

@@ -1342,13 +1342,16 @@ has_permission.update(
 	}
 )
 
-# Keep the derived Payment Calendar v2 index tables closed to direct access.
+# Keep the seven derived Payment Calendar v2 index tables (five, plus Open Candidate and Build Summary) closed
+# to direct access.
 _PCAL_INDEX_DOCTYPES = (
 	"Jarvis Payment Calendar Open Item",
 	"Jarvis Payment Calendar Open Day",
 	"Jarvis Payment Calendar Outlier Term",
 	"Jarvis Payment Calendar Index State",
 	"Jarvis Payment Calendar Book Month",
+	"Jarvis Payment Calendar Open Candidate",
+	"Jarvis Payment Calendar Build Summary",
 )
 for _index_doctype in _PCAL_INDEX_DOCTYPES:
 	has_permission[_index_doctype] = "jarvis.permissions.deny_cache_table_permission"

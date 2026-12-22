@@ -1,4 +1,4 @@
-"""Payment Calendar v2 R1a T1: the five open-item index DocTypes and their deny hooks.
+"""Payment Calendar v2 R1a T1: the open-item index DocTypes and their deny hooks.
 
 Proves R1a-AC01 (fields, types, indexes), AC02 (only Administrator reads, on every path), AC03 (no rename, no
 global search, no Version or Deleted Document on a SQL delete) and AC04 (no index added to a core table).
@@ -28,7 +28,9 @@ OPEN_DAY = PREFIX + "Open Day"
 OUTLIER = PREFIX + "Outlier Term"
 STATE = PREFIX + "Index State"
 BOOK_MONTH = PREFIX + "Book Month"
-INDEX_DOCTYPES = (OPEN_ITEM, OPEN_DAY, OUTLIER, STATE, BOOK_MONTH)
+CANDIDATE = PREFIX + "Open Candidate"
+BUILD_SUMMARY = PREFIX + "Build Summary"
+INDEX_DOCTYPES = (OPEN_ITEM, OPEN_DAY, OUTLIER, STATE, BOOK_MONTH, CANDIDATE, BUILD_SUMMARY)
 CORE_TABLES = (
 	"Payment Ledger Entry",
 	"GL Entry",
@@ -197,6 +199,24 @@ EXPECTED = {
 		"invoice_wm": DATETIME,
 		"cache_token": _data(32),
 	},
+	CANDIDATE: {
+		"company": _data(),
+		"build_version": BIGINT,
+		"voucher_type": _data(),
+		"voucher_no": _data(),
+		"reason": _data(12),
+	},
+	BUILD_SUMMARY: {
+		"company": _data(),
+		"build_version": BIGINT,
+		"selector_version": INT,
+		"flipped_at": DATETIME,
+		"mode_frozen": _data(12),
+		"mode_effective": _data(12),
+		"verdict": _data(12),
+		"counters": LONGTEXT,
+		"sample": LONGTEXT,
+	},
 }
 JSON_COLUMNS = {
 	STATE: (
@@ -214,6 +234,8 @@ REQUIRED = {
 	OUTLIER: ("company", "build_version"),
 	STATE: ("company",),
 	BOOK_MONTH: ("company", "month"),
+	CANDIDATE: ("company", "build_version"),
+	BUILD_SUMMARY: ("company", "build_version"),
 }
 # Standard columns Frappe adds to every table.
 STANDARD = {
@@ -251,6 +273,14 @@ INDEXES = {
 	},
 	STATE: {},
 	BOOK_MONTH: {"company_month": (True, ["company", "month"])},
+	CANDIDATE: {
+		"company_build_reason": (
+			False,
+			["company", "build_version", "reason", "voucher_type", "voucher_no"],
+		),
+	},
+	# the purge blanks `sample` by company: without this index that UPDATE locks the whole table (review cycle 1, M1)
+	BUILD_SUMMARY: {"company_version": (False, ["company", "selector_version"])},
 }
 FRAPPE_INDEXES = {"PRIMARY", "creation", "modified"}
 
@@ -371,6 +401,8 @@ class TestSchema(Pcal2DoctypeCase):
 				constants.DOCTYPE_OUTLIER,
 				constants.DOCTYPE_STATE,
 				constants.DOCTYPE_BOOK_MONTH,
+				constants.DOCTYPE_CANDIDATE,
+				constants.DOCTYPE_BUILD_SUMMARY,
 			),
 			INDEX_DOCTYPES,
 		)
@@ -382,9 +414,12 @@ class TestSchema(Pcal2DoctypeCase):
 			self.assertEqual(extra, set(), doctype)
 			for name, (unique, columns) in expected.items():
 				self.assertEqual(actual.get(name), (unique, columns), (doctype, name))
-			if doctype != BOOK_MONTH and doctype != STATE:
+			if doctype not in (BOOK_MONTH, STATE, BUILD_SUMMARY):
 				for name, (_, columns) in expected.items():
 					self.assertEqual(columns[:2], ["company", "build_version"], (doctype, name))
+			if doctype == BUILD_SUMMARY:
+				for name, (_, columns) in expected.items():
+					self.assertEqual(columns[0], "company", (doctype, name))
 
 	def test_every_index_has_at_most_five_varchar_columns(self):
 		for doctype, expected in INDEXES.items():
@@ -392,6 +427,11 @@ class TestSchema(Pcal2DoctypeCase):
 			for name, (_, columns) in expected.items():
 				varchars = [c for c in columns if types[c].startswith("varchar")]
 				self.assertLessEqual(len(varchars), 5, (doctype, name))
+
+	def test_state_columns_unchanged(self):
+		"""Fix B adds no Index State column: every read names its columns, so a new one fails with 1054 until migrate."""
+		self.assertEqual(set(state.STATE_COLUMNS) | {"seen_set"}, set(EXPECTED[STATE]))
+		self.assertEqual(set(_describe(STATE)) - STANDARD, set(EXPECTED[STATE]))
 
 	def test_state_has_no_secondary_index(self):
 		self.assertEqual(set(_indexes(STATE)) - FRAPPE_INDEXES, set())
@@ -525,7 +565,7 @@ class TestNoCoreIndexAdded(Pcal2DoctypeCase):
 		):
 			for doctype in INDEX_DOCTYPES:
 				frappe.reload_doc("jarvis", "doctype", frappe.scrub(doctype), force=True)
-		# every index request of the five controllers names one of the five tables
+		# every index request of the controllers names one of the index tables
 		self.assertTrue(targets)
 		self.assertEqual(set(targets) - set(INDEX_DOCTYPES), set())
 		after = {table: _indexes(table) for table in CORE_TABLES}
@@ -667,6 +707,23 @@ class TestDenied(Pcal2DoctypeCase):
 		self._as(ACCOUNTS)
 		self.assertTrue(frappe.has_permission("Account", "read"))
 
+	def test_new_tables_denied_to_desk(self):
+		"""System Manager reads no row of the two new tables (C2-SWP-11).
+
+		Two plan assertions do not hold in Frappe and are not made: `has_permission(doctype, "read")` without a row
+		reads the role table alone (True for System Manager), and `get_list` returns no rows (the `1=0` query
+		condition) without raising. The deny hook closes the row check and the list."""
+		self._as(MANAGER)
+		for doctype in (CANDIDATE, BUILD_SUMMARY):
+			with self.subTest(doctype=doctype):
+				self.assertFalse(frappe.has_permission(doctype, "read", doc=self.names[doctype]))
+				self.assertEqual(self._list_rows(doctype), [])
+		self._as("Administrator")
+		for doctype in (CANDIDATE, BUILD_SUMMARY):
+			self.assertIn(
+				self.names[doctype], self._list_rows(doctype), doctype
+			)  # the rows exist: the denial is real
+
 	def test_chat_tools_denied(self):
 		from jarvis.exceptions import PermissionDeniedError
 		from jarvis.tools.get_doc import get_doc
@@ -695,13 +752,15 @@ class TestDenied(Pcal2DoctypeCase):
 		from jarvis.tools.get_list import get_list
 
 		for doctype, name in self.names.items():
-			rows = get_list(doctype, fields=["name"], limit=5)
-			self.assertIn(name, [row["name"] for row in rows], doctype)
+			# Filtered by name: rows of other tests (a Build Summary or Open Candidate of a fixture company) must not
+			# push the seeded row out of the page.
+			rows = get_list(doctype, fields=["name"], filters={"name": name}, limit=5)
+			self.assertEqual([row["name"] for row in rows], [name], doctype)
 			self.assertEqual(get_doc(doctype, name)["name"], name, doctype)
 
 
 class TestHooksRegistered(FrappeTestCase):
-	def test_hooks_registered_for_all_five(self):
+	def test_hooks_registered_for_all_index_doctypes(self):
 		for hook, path in (
 			("has_permission", "jarvis.permissions.deny_cache_table_permission"),
 			("permission_query_conditions", "jarvis.permissions.deny_cache_table_query_conditions"),
