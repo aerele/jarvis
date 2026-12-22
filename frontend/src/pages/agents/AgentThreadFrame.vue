@@ -400,11 +400,13 @@ watch(
 	{ immediate: true }
 );
 
-// The agent's own model decides the model: ChatView hides its per-chat picker.
+// The agent's own model and effort: the defaults ChatView's picker shows.
 watch(
-	() => [active.value, current.value?.model_ref || ""],
-	([on, ref_]) => {
-		if (on) agentThread.modelRef = ref_;
+	() => [active.value, current.value?.model_ref || "", current.value?.thinking_level || ""],
+	([on, ref_, level]) => {
+		if (!on) return;
+		agentThread.modelRef = ref_;
+		agentThread.thinkingLevel = level;
 	},
 	{ immediate: true }
 );

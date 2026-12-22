@@ -8,7 +8,7 @@ from unittest.mock import patch
 import frappe
 
 from jarvis.agents import api_agents, card
-from jarvis.chat import agent_persona, user_agent_sync, user_agents, user_agents_api
+from jarvis.chat import agent_persona, turn_handler, user_agent_sync, user_agents, user_agents_api
 from jarvis.connectors import broker
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
 from jarvis.tools import _agent_run_ctx
@@ -413,6 +413,24 @@ class TestAgentCard(AgentCardCase):
 		self.assertEqual(out["model_ref"], "anthropic/claude-sonnet-5")
 		out = self.api(api_agents.update_agent, OWNER, agent.name, model_ref="")
 		self.assertEqual(out["model_ref"], "")
+
+	def test_thinking_level_is_stored_and_never_marks_a_sync(self):
+		agent = self.make_agent()
+		out = self.api(api_agents.update_agent, OWNER, agent.name, thinking_level="high")
+		self.assertEqual(out["thinking_level"], "high")
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "thinking_level"), "high")
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "sync_status"), "Synced")
+		with _as(OWNER), self.assertRaises(frappe.ValidationError) as raised:
+			api_agents.update_agent(agent.name, thinking_level="max")
+		self.assertIn("Choose Low, Medium or High.", str(raised.exception))
+
+	def test_turn_effort_is_the_chat_pick_then_the_agents(self):
+		agent = self.make_agent(thinking_level="low")
+		bound = frappe._dict(user_agent=agent.agent_id, thinking_override="")
+		self.assertEqual(turn_handler._turn_thinking(bound), "low")
+		bound.thinking_override = "high"
+		self.assertEqual(turn_handler._turn_thinking(bound), "high")
+		self.assertIsNone(turn_handler._turn_thinking(frappe._dict(thinking_override="")))
 
 	def test_model_ref_refused_when_the_pool_cannot_be_read(self):
 		from jarvis.triggers.llm_task_client import LLMTaskError

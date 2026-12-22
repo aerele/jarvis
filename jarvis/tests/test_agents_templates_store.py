@@ -154,6 +154,7 @@ AGENT_CASES = (
 		{"avatar_shape": "square", "avatar_color": "teal"},
 	),
 	(("model_ref",), {"model_ref": "zz-provider/zz-model"}, None),
+	(("thinking_level",), {"thinking_level": "high"}, None),
 	(
 		("memory_enabled", "web_enabled", "files_enabled", "routines_enabled"),
 		{"memory_enabled": 0, "web_enabled": 1, "files_enabled": 0, "routines_enabled": 1},

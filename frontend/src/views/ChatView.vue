@@ -3107,11 +3107,12 @@
 								@compact="openCompactDialog('')"
 							/>
 							<UsagePill :usage="myUsage" />
-							<!-- an agent with its own model decides the model: no per-chat pick -->
+							<!-- in an agent thread the agent's settings give the defaults; the
+							     pill changes this chat only -->
 							<ModelEffortPicker
-								v-if="!(agentMode && agentThread.modelRef)"
 								:model-override="modelOverride"
-								:default-model="ui.llm_model || ''"
+								:default-model="pickerDefaultModel"
+								:default-thinking="pickerDefaultThinking"
 								:thinking-override="thinkingOverride"
 								:thinking-levels="thinkingLevels"
 								:models-by-provider="modelsByProvider"
@@ -6121,6 +6122,15 @@ const availableModels = computed(
 // level it rejects (agent itself also knows xhigh/max) would fail the save.
 const thinkingLevels = computed(() => ui.value.thinking_levels || ["low", "medium", "high"]);
 const thinkingLabel = computed(() => thinkingOverride.value || "auto");
+// The picker's fallbacks: in an agent thread the agent's own, else the workspace's. The
+// model is named as the picker rows name it, without its provider.
+const pickerDefaultModel = computed(() => {
+	const ref_ = agentMode.value ? agentThread.modelRef : "";
+	return ref_ ? ref_.slice(ref_.indexOf("/") + 1) : ui.value.llm_model || "";
+});
+const pickerDefaultThinking = computed(() =>
+	agentMode.value ? agentThread.thinkingLevel || "medium" : ""
+);
 
 // The pickable models: the configured LLM pool when present, else the
 // provider's subscription allowlist. Deduped on provider+model because a

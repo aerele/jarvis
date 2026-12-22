@@ -272,3 +272,12 @@ describe("ModelEffortPicker expired sign-in", () => {
 		).toEqual(["Pro"]);
 	});
 });
+
+describe("ModelEffortPicker default effort", () => {
+	it("names the level a turn gets with no pick in the Auto row", async () => {
+		const w = openPicker({ defaultThinking: "high" });
+		await w.vm.$nextTick();
+		await w.find(".mep-sub button").trigger("click");
+		expect(w.find(".mep-flyout .mep-tag").text()).toBe("high");
+	});
+});

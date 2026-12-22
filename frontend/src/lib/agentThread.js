@@ -15,6 +15,7 @@ export const agentThread = reactive({
 	agentId: "",
 	agentName: "",
 	modelRef: "", // the agent's own model, set by the Agents frame once it has the agent row
+	thinkingLevel: "", // the agent's own effort, set with modelRef
 	avatar: null, // {shape, color} of the agent, set by the Agents frame (greeting, theme)
 	job: "", // the first sentence of the agent's brief, set by the Agents frame (greeting)
 	parts: [], // the agent's own parts [{kind, label}] for the warm-up loader (lib/agentWarmup.js)
@@ -38,6 +39,7 @@ export function clearAgentThread() {
 		agentId: "",
 		agentName: "",
 		modelRef: "",
+		thinkingLevel: "",
 		avatar: null,
 		job: "",
 		parts: [],

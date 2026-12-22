@@ -21,6 +21,7 @@
   "avatar_color",
   "look_col",
   "model_ref",
+  "thinking_level",
   "sharing_section",
   "visibility",
   "access",
@@ -187,6 +188,13 @@
    "fieldtype": "Data",
    "label": "Model",
    "description": "provider/model. Empty: the workspace default model."
+  },
+  {
+   "fieldname": "thinking_level",
+   "fieldtype": "Select",
+   "label": "Effort",
+   "options": "\nlow\nmedium\nhigh",
+   "description": "Empty: the default (medium)."
   },
   {
    "fieldname": "sharing_section",
@@ -646,7 +654,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-15 20:00:00.000000",
+ "modified": "2026-12-22 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

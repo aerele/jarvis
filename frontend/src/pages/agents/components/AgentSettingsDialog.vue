@@ -140,6 +140,20 @@
 								{{ modelLabel }}
 							</p>
 						</div>
+						<FormControl
+							v-if="editable"
+							type="select"
+							label="Effort"
+							:options="EFFORT_OPTIONS"
+							:modelValue="draft.thinking_level"
+							@update:modelValue="(v) => (draft.thinking_level = v)"
+						/>
+						<div v-else class="flex flex-col gap-1.5">
+							<span class="text-xs text-ink-gray-7">Effort</span>
+							<p data-effort class="text-p-base text-ink-gray-9">
+								{{ effortLabel }}
+							</p>
+						</div>
 						<!-- Only the owner switches an agent off. -->
 						<div
 							v-if="agent.is_owner"
@@ -875,6 +889,12 @@ const props = defineProps({
 const emit = defineEmits(["update:modelValue", "updated", "restart", "delete", "change-rules"]);
 
 const DEFAULT_MODEL = { label: "Workspace default", value: "" };
+const EFFORT_OPTIONS = [
+	{ label: "Default (Medium)", value: "" },
+	{ label: "Low", value: "low" },
+	{ label: "Medium", value: "medium" },
+	{ label: "High", value: "high" },
+];
 const TEAMMATE_MODES = [
 	{ label: "Only these", value: "Only these" },
 	{ label: "Any of my agents", value: "Any agent I can use" }, // stored value unchanged: only your own agents are asked
@@ -887,6 +907,7 @@ const FIELDS = [
 	"avatar_shape",
 	"avatar_color",
 	"model_ref",
+	"thinking_level",
 	"enabled",
 	"computer",
 	"computer_ask_first",
@@ -952,6 +973,7 @@ function fromAgent(a) {
 		avatar_shape: (a.avatar && a.avatar.shape) || AVATAR_SHAPES[0].value,
 		avatar_color: (a.avatar && a.avatar.color) || AVATAR_COLORS[0].value,
 		model_ref: a.model_ref || "",
+		thinking_level: a.thinking_level || "",
 		enabled: a.enabled ? 1 : 0,
 		computer: a.computer ? 1 : 0,
 		computer_ask_first: a.computer_ask_first ? 1 : 0,
@@ -1183,6 +1205,9 @@ const SAVED_TABS = ["about", "abilities", "computer", "telegram"];
 const showFooter = computed(() => editable.value && SAVED_TABS.includes(activeKey.value));
 const modelLabel = computed(
 	() => modelOptions.value.find((o) => o.value === draft.model_ref)?.label || ""
+);
+const effortLabel = computed(
+	() => EFFORT_OPTIONS.find((o) => o.value === draft.thinking_level)?.label || ""
 );
 // "Made from <template>": the name and the version it was made at. The server sends the name
 // only while the owner can still read the template; a gone or unshared one says so in plain words.

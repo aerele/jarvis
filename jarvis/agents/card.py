@@ -198,6 +198,7 @@ def _build(row, user: str, extras: dict) -> dict:
 		{
 			"avatar": {"shape": row.avatar_shape or "circle", "color": row.avatar_color or ""},
 			"model_ref": row.model_ref or "",
+			"thinking_level": row.get("thinking_level") or "",
 			"visibility": row.visibility or "Private",
 			"access": extras["access"].get(row.name, []) if is_owner else [],
 			"connector_actions": extras["actions"].get(row.name, []),
