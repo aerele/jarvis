@@ -6,7 +6,8 @@ record and are never touched here.
 
 A Turn is deleted only when nothing can still read it (audit of every reader, 2026-12-22):
 - settled as done or cancelled; errored turns stay (support reports quote their run id)
-- finished more than ``keep_finished_turns_days`` ago (Jarvis Settings, 0 = keep forever)
+- finished (``done_at``) more than ``keep_finished_turns_days`` ago (Jarvis Settings, 0 =
+  keep forever); a turn without ``done_at`` is kept
 - not a shared-chat turn (collaboration reads, usage gates and retire checks use them)
 - its chat has a newer turn (retry, macro summary and file-box read the newest one)
 - its reply is not streaming or recovering (the sidebar uses the owning turn to hide a
@@ -16,6 +17,8 @@ A Turn is deleted only when nothing can still read it (audit of every reader, 20
 - every Effect row of it is done
 """
 
+import time
+
 import frappe
 
 TURN = "Jarvis Chat Turn"
@@ -24,16 +27,20 @@ DEFAULT_KEEP_DAYS = 30
 MIN_KEEP_DAYS = 7
 BATCH_SIZE = 2000
 MAX_BATCHES_PER_RUN = 25
+# Daily jobs share the long worker with the chat pump on sites without a chat worker:
+# stop early rather than hold it. A backlog drains over the following days.
+MAX_RUN_SECONDS = 60
 LIVE_MACRO_STATES = ("queued", "running", "waiting_capacity", "waiting_report")
 
 
 def purge_old_turns() -> int:
-	"""Daily scheduler job. Deletes at most BATCH_SIZE * MAX_BATCHES_PER_RUN turns per run, so
-	a big backlog drains over several days. Returns the number of turns deleted."""
+	"""Daily scheduler job. Deletes at most BATCH_SIZE * MAX_BATCHES_PER_RUN turns, and stops
+	after MAX_RUN_SECONDS, so a big backlog drains over several days. Returns the count."""
 	days = keep_days()
 	if not days:
 		return 0
 	cutoff = frappe.utils.add_days(frappe.utils.now_datetime(), -days)
+	deadline = time.monotonic() + MAX_RUN_SECONDS
 	deleted = 0
 	for _ in range(MAX_BATCHES_PER_RUN):
 		names = _deletable_turns(cutoff, BATCH_SIZE)
@@ -41,7 +48,7 @@ def purge_old_turns() -> int:
 			break
 		_delete_batch(names)
 		deleted += len(names)
-		if len(names) < BATCH_SIZE:
+		if len(names) < BATCH_SIZE or time.monotonic() > deadline:
 			break
 	return deleted
 
@@ -80,13 +87,15 @@ def _delete_batch(names: list[str]) -> None:
 
 
 def _deletable_turns(cutoff, limit: int) -> list[str]:
-	# Raw SQL: correlated NOT EXISTS checks against five tables; frappe.qb cannot express
-	# the "user message just before a failed reply" lookup.
+	# Raw SQL: correlated checks against five tables; frappe.qb cannot express the "user
+	# message just before a failed reply" lookup. The effect check is a correlated NOT IN on
+	# purpose: MariaDB 12 plans the same NOT EXISTS as a full scan of the effect table
+	# (11 s per batch at 10M rows), while NOT IN uses the ``turn`` index (0.02 s).
 	return frappe.db.sql_list(
 		"""
 		SELECT t.name FROM `tabJarvis Chat Turn` t
 		WHERE t.state IN ('done', 'cancelled')
-		  AND COALESCE(t.done_at, t.modified) < %(cutoff)s
+		  AND t.done_at < %(cutoff)s
 		  AND IFNULL(t.collaboration_binding, '') = ''
 		  AND EXISTS (
 				SELECT 1 FROM `tabJarvis Chat Turn` n
@@ -111,8 +120,8 @@ def _deletable_turns(cutoff, limit: int) -> list[str]:
 				SELECT 1 FROM `tabJarvis Macro Run` r
 				WHERE r.conversation = t.conversation AND r.status IN %(live_macro)s
 		  )
-		  AND NOT EXISTS (
-				SELECT 1 FROM `tabJarvis Turn Effect` e
+		  AND t.name NOT IN (
+				SELECT e.turn FROM `tabJarvis Turn Effect` e
 				WHERE e.turn = t.name AND e.status != 'done'
 		  )
 		LIMIT %(limit)s
