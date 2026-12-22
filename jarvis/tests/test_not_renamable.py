@@ -26,6 +26,8 @@ NOT_RENAMABLE = (
 	"Jarvis Payment Calendar Outlier Term",
 	"Jarvis Payment Calendar Index State",
 	"Jarvis Payment Calendar Book Month",
+	"Jarvis Payment Calendar Open Candidate",
+	"Jarvis Payment Calendar Build Summary",
 	"Jarvis Chat Message",
 	"Jarvis Connector",
 	"Jarvis Agent Installation",
