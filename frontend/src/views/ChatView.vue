@@ -1080,6 +1080,7 @@
 									:can-add-model="
 										hasCurrentMessageSnapshot &&
 										errorInfo(m).code === 'quota' &&
+										!errorInfo(m).retryable &&
 										canConnectModel
 									"
 									:can-report="canReportError(m)"
