@@ -95,7 +95,7 @@ def _get_gated(doctype: str, name: str, write: bool = False):
 	):
 		return doc
 	frappe.throw(
-		_("You do not have access to this record. Ask its owner to share it with you."),
+		_("You do not have access to this record. Ask its owner or an admin."),
 		frappe.PermissionError,
 	)
 

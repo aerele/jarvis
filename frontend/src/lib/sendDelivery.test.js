@@ -117,7 +117,7 @@ test("every transport failure names its cause, the recovery step and a support r
 		],
 		// Any other TypeError is an app bug, and must not send the customer
 		// chasing their network.
-		[new TypeError("x is not a function"), /browser could not prepare/],
+		[new TypeError("x is not a function"), /failed before the message left this device/],
 		[
 			Object.assign(new Error("x"), { exc_type: "TimestampMismatchError" }),
 			/No answer came back/,
@@ -128,7 +128,7 @@ test("every transport failure names its cause, the recovery step and a support r
 		const copy = deliveryFailureCopy(error, id);
 		assert.match(copy, cause, String(error?.message || error?.status));
 		assert.doesNotMatch(copy, /OperationalError|ValidationError|TypeError/, "no class names");
-		assert.match(copy, /[.] Reference/);
+		assert.match(copy, /check delivery/i, "every note ends on the delivery check");
 		assert.match(copy, /Reference 89abcdef\.$/);
 		assert.doesNotMatch(
 			copy,

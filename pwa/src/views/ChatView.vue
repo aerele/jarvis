@@ -824,7 +824,7 @@ async function sendAgain(m) {
 		if (isCurrent(cid, generation))
 			errorBanner.value = failureCopy(
 				e,
-				"Your message was not sent again. Tap Send again to resend it."
+				"The resend was not confirmed. Check this chat for your message, then tap Send again if it is missing."
 			);
 	} finally {
 		if (retryingId.value === m.name) retryingId.value = "";
@@ -1321,7 +1321,7 @@ async function sendSuggestion(text) {
 		);
 	} catch {
 		errorBanner.value =
-			"Your browser could not prepare the message. Send it again, or reload the page.";
+			"The app failed before the message left this device. Send it again, or reload the page.";
 		return;
 	}
 	const completion = dispatchRequest(request);
@@ -1372,7 +1372,7 @@ async function send() {
 		);
 	} catch {
 		errorBanner.value =
-			"Your browser could not prepare the message. Your draft is kept. Send it again, or reload the page.";
+			"The app failed before the message left this device. Your draft is kept. Send it again, or reload the page.";
 		return;
 	}
 	if (!cid) Object.assign(request, recoveryState.newChatPicks);
@@ -1446,7 +1446,7 @@ async function retryRequest(request, sameId = false) {
 		if (!sendRecovery.retry(request, sameId)) return;
 	} catch {
 		errorBanner.value =
-			"Your browser could not prepare the message. It is kept. Retry it, or reload the page.";
+			"The app failed before the message left this device. It is kept. Retry it, or reload the page.";
 		return;
 	}
 	await dispatchRequest(request, sameId);
@@ -1643,7 +1643,7 @@ watch(
 				sendRecovery.remove(request);
 				if (res.ok === false)
 					errorBanner.value =
-						"The approved action stopped partway. Some changes may be saved. Check the action receipts before you continue.";
+						"The confirmation went through, but one or more actions failed. Check the action receipts before you continue.";
 			} else {
 				if (
 					res.queued &&

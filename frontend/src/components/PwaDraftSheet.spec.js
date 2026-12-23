@@ -394,7 +394,7 @@ describe("what each reply of Save does on screen", () => {
 				open: false,
 				card: false,
 				say: [
-					"Part of the draft is saved: The record changed. Open the record, check what was saved, then fix the rest.",
+					"Part of the draft may be saved: The record changed. Open the record, check what was saved, then fix the rest.",
 				],
 			},
 		],

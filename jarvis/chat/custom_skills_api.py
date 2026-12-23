@@ -450,7 +450,7 @@ def get_custom_skill(name: str) -> dict:
 	reviewer = not is_owner and skills_admin.is_shared(doc) and is_skill_reviewer(me)
 	if not (is_owner or reviewer or frappe.db.exists(SHARE, {"parent": doc.name, "user": me})):
 		frappe.throw(
-			_("This skill belongs to someone else. Ask the skill owner to share it with you."),
+			_("You do not have access to this skill. Ask its owner or an admin."),
 			frappe.PermissionError,
 		)
 	reviewer_edits = reviewer and not skills_admin.is_learned(doc)

@@ -54,9 +54,13 @@ async function submit() {
 		// Frappe throws AuthenticationError for bad credentials. errMessage is not used:
 		// with no session yet it reads any 401 as an expired session.
 		const said = serverSentMessage(e);
-		if (e?.exc_type === "AuthenticationError") {
+		// The class, or the old wording test for a reply that lost its class on the way.
+		const refused =
+			e?.exc_type === "AuthenticationError" ||
+			/auth|password|incorrect|invalid login/i.test(String(e?.message || ""));
+		if (refused) {
 			error.value =
-				"Your email or password was not recognised. Check both for typing mistakes, then select Sign in again.";
+				"Your email or password was not accepted. Check both, then sign in again. If it still fails, ask your admin if the account is active.";
 		} else if (isNetworkFailure(e)) {
 			error.value = OFFLINE_MESSAGE;
 		} else if (said && said !== "Internal Server Error") {
