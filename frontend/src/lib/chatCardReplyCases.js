@@ -565,7 +565,7 @@ const T = {
 	missing:
 		"The record this targets no longer exists. Nothing ran. If you still need it, ask again in the chat.",
 	tampered:
-		"This action was changed after it was prepared, so it was refused. Nothing ran. Ask again in the chat. If it keeps happening, report the problem.",
+		"This action could not be checked, so it was refused. Nothing ran. Ask again in the chat. If it keeps happening, report the problem.",
 	unverifiable:
 		"This action can no longer be verified on this site, so it was not run. Ask again in the chat. If it keeps happening, report the problem.",
 	otherTab:
