@@ -27,6 +27,13 @@ from jarvis.tools._bulk import MAX_CARD_RECORDS
 _SEEN: list = []
 _CONTINUATION = "jarvis.tests.test_one_card_rows._continuation"
 _LATER_USER = "pa-later@example.com"
+_RETRY_USER = "pa-retry@example.com"
+
+
+def _drop_user(email: str) -> None:
+	frappe.db.delete("Contact", {"user": email})
+	frappe.db.delete("User", {"name": email})
+	frappe.db.commit()
 
 
 def _continuation(conversation, items):
@@ -570,7 +577,7 @@ class TestBackgroundRun(_Base):
 		self.job(token, nonce)  # a repeated or late job is a no-op
 		self.assertEqual(len(_SEEN), 1)
 		with as_user(OWNER):
-			self.assertIsNone(_rows.rows_view(token)["data"]["run"])
+			self.assertIsNone(_rows.rows_view(token)["run"])  # an ended card answers as its end reply
 
 	def test_a_row_the_approver_may_not_create_fails_even_when_the_worker_could(self):
 		docs = _docs(25)
@@ -646,6 +653,138 @@ class TestBackgroundRun(_Base):
 		self.job(token, self.nonce(token))
 		self.assertEqual(len(self.made()), 25)
 		self.assertEqual(len(set(self.made())), 25)
+
+	def test_the_poll_that_finds_the_card_ended_carries_the_end_of_card_reply(self):
+		docs = _docs(25)
+		token = self.card(docs)
+		self.start(token)
+		cont = {"queued": True, "queued_position": 1, "run_id": "r1", "message_id": "m1"}
+		with patch("jarvis.chat.actions_api._take_continuation", return_value=cont):
+			self.job(token, self.nonce(token))
+		for _poll in range(2):  # a reload or a second tab asks again: same answer
+			with as_user(OWNER):
+				out = actions_api.rows_state(token)
+			self.assertTrue(out["ok"])
+			self.assertEqual((out["pa_status"], out["outcome"]), ("Executed", "confirmed"))
+			self.assertEqual(len(out["data"]["created"]), 25)
+			self.assertEqual(out["data"]["requested"], 25)
+			self.assertEqual(out["counts"]["created"], 25)
+			self.assertEqual(out["rows"]["24"]["s"], "created")
+			self.assertIsNone(out["run"])
+			self.assertEqual((out["queued"], out["run_id"], out["message_id"]), (True, "r1", "m1"))
+
+	def test_rows_read_created_as_soon_as_the_job_makes_each_one(self):
+		token = self.card(_docs(25))
+		self.start(token)
+		seen = []
+		real = _rows_run._tick
+
+		def tick_and_look(name, nonce, entry):
+			real(name, nonce, entry)
+			with as_user(OWNER):
+				view = _rows.rows_view(token)["data"]
+			seen.append((view["counts"]["created"], view["run"]["done"] if view["run"] else None))
+
+		with patch.object(_rows_run, "_tick", side_effect=tick_and_look):
+			self.job(token, self.nonce(token))
+		self.assertEqual(seen[0], (1, 1))
+		self.assertEqual(seen[9], (10, 10))
+
+	def test_start_accepts_failed_rows_and_a_later_finish_is_harmless(self):
+		docs = _docs(25)
+		docs[2]["values"]["allocated_to"] = _RETRY_USER  # no such user yet
+		self.addCleanup(_drop_user, _RETRY_USER)
+		token = self.card(docs)
+		self.start(token)
+		self.job(token, self.nonce(token))
+		self.assertEqual(self.state(token)["rows"]["2"]["s"], "failed")
+		ensure_user(_RETRY_USER)
+		out, enqueue = self.start(token)  # Retry: only the failed row is in the new run
+		self.assertEqual(out["data"]["run"]["total"], 1)
+		self.job(token, self.nonce(token))
+		self.assertEqual(self.row(token)["status"], "Executed")
+		self.assertEqual(len(_SEEN), 1)
+		with as_user(OWNER):
+			late = _rows.finish_rows(token)  # the page's fallback after a run
+		self.assertFalse(late["ok"])
+		self.assertEqual(late["pa_status"], "Executed")
+		self.assertEqual(len(_SEEN), 1)  # still one continuation
+		out2, enqueue2 = self.start(token)
+		enqueue2.assert_not_called()
+		self.assertEqual(out2["pa_status"], "Executed")
+
+	def age_run(self, token, seconds, state=None):
+		stored = _rows.load(self.row(token))
+		stored["run"]["hb"] -= seconds
+		if state:
+			stored["run"]["state"] = state
+		self.set_col(token, row_state=json.dumps({"rows": stored["rows"], "run": stored["run"]}))
+
+	def test_stop_reaches_a_run_that_reads_as_not_running(self):
+		token = self.card(_docs(25))
+		self.start(token)
+		nonce = self.nonce(token)
+		self.age_run(token, _rows.QUEUED_MAX_S + 60)  # queued far too long: shown as not running
+		with as_user(OWNER):
+			self.assertIsNone(_rows.rows_view(token)["data"]["run"])
+			_rows_run.stop_rows(token)
+		self.job(token, nonce)  # the queue picks it up later anyway
+		self.assertEqual(self.made(), [])
+
+	def test_a_run_queued_longer_than_the_limit_never_starts(self):
+		token = self.card(_docs(25))
+		self.start(token)
+		nonce = self.nonce(token)
+		self.age_run(token, _rows.QUEUED_MAX_S + 60)
+		self.job(token, nonce)
+		self.assertEqual(self.made(), [])
+		self.assertIsNone(_rows.load(self.row(token))["run"])
+
+	def interrupt_after_two(self, token, act):
+		"""Run the job; ``act()`` happens right after its second row."""
+		calls = []
+		real = _rows_run._create
+
+		def create_then_act(name, index, conversation):
+			entry = real(name, index, conversation)
+			calls.append(index)
+			if len(calls) == 2:
+				act()
+			return entry
+
+		with patch.object(_rows_run, "_create", side_effect=create_then_act):
+			self.job(token, self.nonce(token))
+
+	def test_a_job_that_woke_after_a_newer_run_took_over_stops_before_its_next_row(self):
+		token = self.card(_docs(25))
+		self.start(token)
+
+		def resume_elsewhere():
+			stored = _rows.load(self.row(token))
+			stored["run"]["nonce"] = "someone-elses"
+			self.set_col(token, row_state=json.dumps(stored))
+
+		self.interrupt_after_two(token, resume_elsewhere)
+		self.assertEqual(len(self.made()), 2)
+
+	def test_leave_the_rest_during_a_run_stops_it(self):
+		token = self.card(_docs(25))
+		self.start(token)
+
+		def leave():
+			with as_user(OWNER):
+				_rows.finish_rows(token)
+
+		self.interrupt_after_two(token, leave)
+		self.assertEqual(len(self.made()), 2)
+		self.assertEqual(self.row(token)["status"], "Executed")
+
+	def test_a_cancel_during_a_run_stops_it(self):
+		token = self.card(_docs(25))
+		self.start(token)
+		self.interrupt_after_two(token, lambda: pa.cancel_for_conversation(self.conv))
+		self.assertEqual(len(self.made()), 2)
+		self.assertNotEqual(self.row(token)["status"], "Pending")
 
 	def test_a_closed_card_stops_the_run(self):
 		token = self.card(_docs(25))

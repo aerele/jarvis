@@ -170,9 +170,16 @@ def stop_rows(name: str, *, conversation: str | None = None) -> dict:
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- release the row lock
 		return handled(row) if row.status in TERMINAL else _refusal(*_NOT_FOUND)
 	state = _rows.load(row)
-	run = _rows.run_of(row, state)
-	if run:
-		run["stop"] = True
+	run = state.get("run")
+	if isinstance(run, dict):
+		# The STORED run, whatever the liveness check says: a run that reads as not running
+		# (a stale beat, a long wait in the queue) may still be picked up later, and must not
+		# make records after a Stop. A live job sees the flag and ends; a run nobody is
+		# beating is taken off the card, so its nonce can never match again.
+		if _rows.run_of(row, state):
+			run["stop"] = True
+		else:
+			state["run"] = None
 		_rows._save(name, state)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- release the row lock
 	return _rows._reply(row, state)
@@ -211,6 +218,12 @@ def run_job(name: str, nonce: str) -> None:
 	if not run:
 		frappe.db.rollback()
 		return  # a newer run took over, or the card was closed
+	if time.time() - float(run.get("hb") or 0) > _rows.QUEUED_MAX_S:
+		# Queued so long ago that the card reads as not running: it must not start now.
+		state["run"] = None
+		_rows._save(name, state)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- take the expired run off the card
+		return
 	run["state"], run["hb"] = "running", time.time()
 	_rows._save(name, state)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the run reads as running before the first row
@@ -246,6 +259,12 @@ def _create(name: str, index: int, conversation: str | None) -> dict | None:
 	for _ in range(_BUSY_TRIES):
 		out = _rows.create_rows(name, [index], conversation=conversation, finish="auto")
 		if out.get("ok"):
+			if out.get("pa_status"):
+				# This row ended the card: its continuation was queued inside this job, so the
+				# chip details live here only. Keep them for the poll that finds the card ended.
+				from jarvis.chat.actions_api import _take_continuation
+
+				_rows.remember_continuation(name, _take_continuation(name))
 			data = out.get("data") or {}
 			return (data.get("touched") or {}).get(str(index)) or (out.get("rows") or {}).get(str(index))
 		if out.get("reason_code") == _BUSY[0] and (out.get("error") or {}).get("message") == _BUSY[1]:

@@ -112,7 +112,12 @@ def load(row) -> dict:
 	state = _json(row.get(COLUMN), {})
 	rows = state.get("rows") if isinstance(state, dict) else None
 	run = state.get("run") if isinstance(state, dict) else None
-	return {"rows": rows if isinstance(rows, dict) else {}, "run": run if isinstance(run, dict) else None}
+	cont = state.get("cont") if isinstance(state, dict) else None
+	return {
+		"rows": rows if isinstance(rows, dict) else {},
+		"run": run if isinstance(run, dict) else None,
+		"cont": cont if isinstance(cont, dict) else None,
+	}
 
 
 # A background run is live while its job beats: a worker that died or a job that was killed
@@ -198,6 +203,8 @@ def _save(name: str, state: dict) -> bool:
 	stored = {"rows": state["rows"]}
 	if state.get("run"):
 		stored["run"] = state["run"]
+	if state.get("cont"):
+		stored["cont"] = state["cont"]
 	frappe.db.sql(
 		"UPDATE `tabJarvis Pending Action` SET row_state=%(s)s, modified=%(now)s"
 		" WHERE name=%(n)s AND status='Pending'",
@@ -494,7 +501,56 @@ def rows_view(name: str, *, conversation: str | None = None) -> dict:
 	allowed, _adopt = authorize(row, approver, "chat", conversation)
 	if not allowed or not row or not is_rowwise(row):
 		return _refusal(*_NOT_FOUND)
+	if row.status in TERMINAL:
+		return ended_reply(row)
 	return _reply(row, load(row))
+
+
+def remember_continuation(name: str, cont: dict | None) -> None:
+	"""Keep the queued-chip details of the continuation a background run's last row sent, on the
+	ended card, so the poll that finds the card ended can hand them to the page as a confirm's
+	reply would. The one write to a card that is no longer Pending."""
+	if not cont or not cont.get("queued"):
+		return
+	row = get_row(name)
+	if not row or not row.get(COLUMN):
+		return
+	state = load(row)
+	state["cont"] = {
+		k: cont.get(k) for k in ("queued", "queued_position", "run_id", "message_id") if k in cont
+	}
+	frappe.db.sql(
+		"UPDATE `tabJarvis Pending Action` SET row_state=%(s)s WHERE name=%(n)s",
+		{"n": name, "s": _seal.canonical({"rows": state["rows"], "cont": state["cont"]})},
+	)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist the chip details after the card ended
+
+
+def ended_reply(row) -> dict:
+	"""What the reply that ended the card said, rebuilt from the card's stored row states: the
+	receipt data, ``pa_status`` / ``outcome`` / ``reason_code``, the rows and counts, and the
+	queued continuation's chip details. A background run ends the card with no reply to carry
+	this, so ``rows_state`` answers with it for as long as the owner asks (a reload, another tab)."""
+	state = load(row)
+	result, _status, _code = _result_of(row, state)
+	out = dict(result)
+	out.update(
+		reason_code=row.reason_code or None,
+		pa_status=row.status,
+		outcome=outcome_of(row.status, row.reason_code, "create_doc"),
+		rows=state["rows"],
+		counts=counts_of(row, state),
+		run=None,
+	)
+	cont = state.get("cont")
+	if cont and out.get("ok"):
+		out.update(
+			queued=True,
+			queued_position=cont.get("queued_position"),
+			run_id=cont.get("run_id"),
+			message_id=cont.get("message_id"),
+		)
+	return out
 
 
 def _result_of(row, state: dict) -> tuple[dict, str, str | None]:
