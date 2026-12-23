@@ -1532,6 +1532,8 @@ def _capture_pump_queue():
 	with (
 		patch.object(background_jobs, "get_queue", return_value=queue),
 		patch.object(background_jobs, "_check_queue_size"),
+		# One queue only, whatever workers this bench has.
+		patch.object(pump, "_chat_lane_has_room_for_pump", return_value=False),
 	):
 		yield queue.enqueue_call
 
@@ -1887,11 +1889,15 @@ class TestPumpStartAlsoRidesTheChatQueue(_PumpTestCase):
 		return calls
 
 	def test_copy_goes_to_the_chat_queue_only_with_a_worker_to_spare(self):
-		mine, other = "s||jarvis-pump::s::t::hop4::chat", "s||jarvis-pump::other::t::hop9::chat"
+		from frappe.utils.background_jobs import create_job_id
+
+		mine = create_job_id("jarvis-pump::s::t::hop4::chat")
+		other = create_job_id("jarvis-pump::other::t::hop9::chat")
+		prepare_job = create_job_id("jarvis-prepare::r::a1")
 		both, long_only = ["long", "jarvis_chat"], ["long"]
 		for label, kw, want in (
 			("2 workers, no pump", {}, both),
-			("a running prepare is not a pump", {"running": ["s||jarvis-prepare::r"]}, both),
+			("a running prepare is not a pump", {"running": [prepare_job]}, both),
 			("own job is about to end", {"running": [f"{mine}:exec"], "own": mine}, both),
 			("3 workers, another site's pump runs", {"workers": 3, "running": [other]}, both),
 			("1 worker, and a general one that may be busy", {"workers": 1}, long_only),
@@ -1907,21 +1913,21 @@ class TestPumpStartAlsoRidesTheChatQueue(_PumpTestCase):
 		first, copy = self._enqueued()
 		self.assertNotEqual(first["job_id"], copy["job_id"])
 
-	def test_late_chat_copy_does_nothing_and_a_fresh_one_runs(self):
-		epoch = int(self._enqueued()[1]["only_if_epoch"])
-		won, _new = ts.lease_acquire(self._target, "first-copy")
+	def test_late_copy_stops_when_idle_and_never_sets_the_hop_counter_back(self):
+		first, copy = self._enqueued()
+		self.assertEqual(first["queued_epoch"], copy["queued_epoch"])
+		epoch = copy["queued_epoch"]
+		self.assertEqual(pump._late_copy(self._target, epoch, 5), (False, 5), "first copy runs")
+
+		won, new_epoch = ts.lease_acquire(self._target, "first-copy", hop_counter=5)
 		self.assertTrue(won)
-		frappe.db.set_value(
-			pump.PUMP, self._target, "lease_expires_at", None, update_modified=False
-		)  # the first copy finished
-		frappe.db.commit()
-		deps = self._deps(double=self._double())
-		late = pump.run_pump_hop(self._target, hop_counter=5, only_if_epoch=epoch, deps=deps, max_slices=1)
-		self.assertFalse(late["acquired"])
-		fresh = pump.run_pump_hop(
-			self._target, hop_counter=6, only_if_epoch=epoch + 1, deps=deps, max_slices=1
-		)
-		self.assertTrue(fresh["acquired"])
+		self.assertTrue(ts.lease_handoff(self._target, new_epoch, 6, "next-hop"))
+		late = pump.run_pump_hop(self._target, hop_counter=5, queued_epoch=epoch)
+		self.assertFalse(late["acquired"], "no live turn: the late copy does nothing")
+
+		conv = self._mk_conv()
+		self._mk_turn(conv, "pmp_late_copy", self._mk_msg(conv), "queued", version=0)
+		self.assertEqual(pump._late_copy(self._target, epoch, 5), (False, 6))
 
 
 class TestBackoffReconnectUserFromHop(_PumpTestCase):

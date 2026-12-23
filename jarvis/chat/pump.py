@@ -1013,10 +1013,11 @@ def _chat_lane_has_room_for_pump(own_job_id: str) -> bool:
 		if workers < 2:
 			return False
 		queue = get_queue(CHAT_QUEUE)
-		# A started id can carry an execution suffix, so match inside the text. The caller
-		# may be a hop that is about to end: its own job does not count.
+		# Match inside the text: Frappe stores the id as ``site||jarvis-pump||...`` and a
+		# started one can carry an execution suffix. The caller may be a hop that is about
+		# to end: its own job does not count.
 		running = StartedJobRegistry(queue=queue).get_job_ids(cleanup=False)
-		others = {j for j in [*running, *queue.get_job_ids()] if "jarvis-pump::" in j}
+		others = {j for j in [*running, *queue.get_job_ids()] if "jarvis-pump|" in j}
 		others = {j for j in others if not own_job_id or own_job_id not in j}
 		return workers - len(others) >= 2
 	except Exception:
@@ -1672,30 +1673,23 @@ def _default_enqueue_pump_job(
 	the CDX-1 bounded transport-exit budget forward to the successor (0 on a clean
 	handoff / cold start; the successor resets it once it drains successfully). Tests
 	inject a recorder to assert the args without running the successor."""
-	frappe.enqueue(
-		method,
-		queue=queue,
+	job = dict(
 		timeout=timeout,
-		job_id=job_id,
 		relay_target_id=relay_target_id,
 		hop_counter=hop_counter,
 		transport_retry=transport_retry,
 	)
 	# A failed connection retries on ``long`` only: two copies would double each retry.
-	if transport_retry or not _chat_lane_has_room_for_pump(_current_job_id()):
+	twin = not transport_retry and _chat_lane_has_room_for_pump(_current_job_id())
+	if twin:
+		job["queued_epoch"] = int(frappe.db.get_value(PUMP, relay_target_id, "pump_epoch") or 0)
+	frappe.enqueue(method, queue=queue, job_id=job_id, **job)
+	if not twin:
 		return
 	try:
 		from jarvis.chat.api import CHAT_QUEUE
 
-		frappe.enqueue(
-			method,
-			queue=CHAT_QUEUE,
-			timeout=timeout,
-			job_id=f"{job_id}::chat",
-			relay_target_id=relay_target_id,
-			hop_counter=hop_counter,
-			only_if_epoch=int(frappe.db.get_value(PUMP, relay_target_id, "pump_epoch") or 0),
-		)
+		frappe.enqueue(method, queue=CHAT_QUEUE, job_id=f"{job_id}::chat", **job)
 	except Exception:
 		# The ``long`` copy is already queued, so the chat still runs.
 		frappe.log_error(title="pump.enqueue_chat_copy", message=frappe.get_traceback())
@@ -1896,12 +1890,25 @@ class PumpContext:
 # --------------------------------------------------------------------------- #
 
 
+def _late_copy(target: str, queued_epoch: int, hop_counter: int) -> tuple[bool, int]:
+	"""``(nothing_to_do, hop_counter)`` for the second copy of a hop. If a pump has started
+	since the copy was queued (the epoch moved) and no turn is live, the work is done. With
+	live work it still runs, because it may be the only start left, but it must not set
+	``hop_counter`` back: the next hop would reuse a job id."""
+	row = frappe.db.get_value(PUMP, target, ["pump_epoch", "hop_counter"], as_dict=True) or {}
+	if int(row.get("pump_epoch") or 0) == queued_epoch:
+		return False, hop_counter
+	if not _shard_has_live_work(target):
+		return True, hop_counter
+	return False, max(hop_counter, int(row.get("hop_counter") or 0))
+
+
 def run_pump_hop(
 	relay_target_id: str,
 	*,
 	hop_counter: int = 0,
 	transport_retry: int = 0,
-	only_if_epoch: int | None = None,
+	queued_epoch: int | None = None,
 	deps: PumpDeps | None = None,
 	soft_budget_s: float = SOFT_HOP_BUDGET_S,
 	hard_deadline_s: float = HARD_HOP_DEADLINE_S,
@@ -1926,9 +1933,8 @@ def run_pump_hop(
 	hop returns). A persistent DB operational error ⇒ bounded backoff then park
 	the affected turns ``recovering`` and exit (never spin, D6 §6). Any OTHER
 	exception ⇒ roll back, log, and the bounded transport-exit succession (M-01): a
-	hop never ends successor-less while the shard has live work. ``only_if_epoch`` marks
-	the extra ``jarvis_chat`` copy: it does nothing if a pump has started since it was
-	queued. ``max_slices``
+	hop never ends successor-less while the shard has live work. ``queued_epoch`` is
+	set when a copy of this hop was queued on two queues (see ``_late_copy``). ``max_slices``
 	/ ``soft_budget_s`` are test knobs; production uses the constants."""
 	hop_user = frappe.session.user
 	deps = deps or _default_deps()
@@ -1950,9 +1956,9 @@ def run_pump_hop(
 			},
 		):
 			return {"acquired": False, "relay_target_id": relay_target_id}
-	if only_if_epoch is not None:
-		epoch_now = int(frappe.db.get_value(PUMP, relay_target_id, "pump_epoch") or 0)
-		if epoch_now != only_if_epoch:
+	if queued_epoch is not None:
+		done, hop_counter = _late_copy(relay_target_id, queued_epoch, hop_counter)
+		if done:
 			return {"acquired": False, "relay_target_id": relay_target_id}
 	lease_stamp = _monotonic()  # taken BEFORE the acquire: the DB expiry is later
 	won, epoch = ts.lease_acquire(relay_target_id, holder, hop_counter=hop_counter)
