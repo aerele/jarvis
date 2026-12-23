@@ -463,7 +463,7 @@ export default [
   },
   {
     "code": "unreachable",
-    "pattern": "ws open failed|\\bunreachable\\b|connection timed out|unavailable during (?:gateway )?startup",
+    "pattern": "ws open failed|\\bunreachable\\b|connection timed out|unavailable during (?:gateway )?startup|chat device pairing (?:request )?failed|request_chat_pairing|pair_chat_device|mechanism_a pairing",
     "headline": "Your assistant cannot reach its AI service",
     "row": "T2-chat-turn-18",
     "title": "{brand} cannot reach its AI service",

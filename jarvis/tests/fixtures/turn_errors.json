@@ -506,5 +506,13 @@
   {
     "error": "You've hit your weekly limit · resets Nov 29, 9am (UTC)",
     "code": "quota"
+  },
+  {
+    "error": "chat device pairing request failed: customer has no running tenant; chat pairing requires an active container",
+    "code": "unreachable"
+  },
+  {
+    "error": "admin pair_chat_device returned no device_token",
+    "code": "unreachable"
   }
 ]
