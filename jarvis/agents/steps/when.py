@@ -322,6 +322,8 @@ def _reads_skipped(state: dict, params: dict) -> bool:
 		if cint(r.get("step_no")) in skipped and (r.get("out") or "").strip()
 	}
 	refs = [params.get("input_from"), params.get("values_from")]
+	if params.get("review_drafts"):
+		return any(isinstance(r, str) and r.partition(".")[0] in outs for r in refs)  # the drafts were made
 	# ``body_from`` and ``name_from`` name a step only as "out.key"; else a field of the item
 	refs += [r for r in (params.get("body_from"), params.get("name_from")) if isinstance(r, str) and "." in r]
 	return any(isinstance(r, str) and r.partition(".")[0] in outs for r in refs)

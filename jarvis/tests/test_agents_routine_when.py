@@ -191,6 +191,20 @@ class TestPathsInARun(WhenCase):
 		self.assertEqual(self.notes(f"%{self.marker}%"), [])
 		self.assertEqual(frappe.db.get_value("Jarvis Routine", routine, "failed_runs"), 0)
 
+	def test_the_drafts_are_told_though_the_text_step_was_skipped(self):
+		# Catches: drafts made in the run that the person never hears about.
+		make = {"doctype": "ToDo", "values_from": "todos", "fields": ["description"]}
+		run = self.run_now(
+			self.routine(
+				self.find(),
+				_think("todos", "summary", for_each=False, only_when=[["priority", "=", "Urgent"]]),
+				("erp.create_draft", make),
+				("notify.owner", {"body_from": "text.summary", "review_drafts": True}),
+			)
+		)
+		self.completed(run)
+		self.assertEqual(self.steps_of(run)[-1].status, "ok")
+
 	def test_a_notice_counts_the_items_it_takes(self):
 		# Catches: {count} of the whole list.
 		tell = {"template": "{count} late", "input_from": "todos", "only_when": [["priority", "!=", "Low"]]}
