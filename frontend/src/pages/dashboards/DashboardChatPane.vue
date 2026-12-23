@@ -95,7 +95,9 @@
 						:retrying="retryDisabled"
 						:can-reconnect="m.err.action === 'reconnect' && canConnectModel"
 						:reconnect-label="m.err.actionLabel"
-						:can-add-model="m.err.code === 'quota' && canConnectModel"
+						:can-add-model="
+							m.err.code === 'quota' && !m.err.retryable && canConnectModel
+						"
 						:can-report="supportOn && !!m.err.support"
 						:report-disabled="reportingError"
 						@retry="retryFailed(m)"
