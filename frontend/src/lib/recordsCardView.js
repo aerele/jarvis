@@ -42,7 +42,22 @@ export function noun(card, n) {
 }
 
 // The columns after the subject: the labels of the first record's next three fields.
+// A card whose records ERPNext totals (card.summary, stamped by the server) names its own: lines,
+// date, total (240 = 48 + 88 + 104). The total comes from the row's preview.
+export const SUMMARY_WIDTHS = [48, 88, 104];
 export function columnsOf(card) {
+	const s = card.summary;
+	if (s) {
+		return {
+			subject: s.title,
+			details: [s.count, s.date, s.total].map((label, i) => ({
+				label,
+				width: SUMMARY_WIDTHS[i],
+				pill: false,
+				right: i === 2,
+			})),
+		};
+	}
 	const first = (card.records[0] && card.records[0].rows) || [];
 	const subject = first[0] ? first[0].label : "Name";
 	const details = first.slice(1, 1 + DETAIL_WIDTHS.length).map((f, i) => ({
@@ -90,7 +105,13 @@ export function viewOf(card, server = {}, ui = {}) {
 				rec.title ||
 				(rec.rows && rec.rows[0] && String(rec.rows[0].value || "")) ||
 				`Row ${i + 1}`,
-			cells: cols.details.map((d) => cellOf(rec, d.label)),
+			cells: card.summary
+				? [
+						String((rec.summary && rec.summary.count) || ""),
+						(rec.summary && rec.summary.date) || "",
+						(ui.totals && ui.totals[i]) || "",
+				  ]
+				: cols.details.map((d) => cellOf(rec, d.label)),
 			fields: (rec.rows || []).filter((f) => f && f.label),
 			// what the row detail must also show: fields past the card's own cut and child tables
 			more: Number(rec.extra) > 0 ? Number(rec.extra) : 0,

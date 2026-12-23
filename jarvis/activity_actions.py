@@ -254,6 +254,7 @@ CLASSIFICATION = {
 	"jarvis.chat.actions_api.load_doc": ("LOGGED", "name", "read", "@doctype", 1),
 	"jarvis.chat.actions_api.mark_rows": ("SKIPPED", "tool_path"),
 	"jarvis.chat.actions_api.propose_next_action": ("SKIPPED", "tool_path"),
+	"jarvis.chat.actions_api.rows_preview": ("SKIPPED", "read"),
 	"jarvis.chat.actions_api.rows_state": ("SKIPPED", "read"),
 	"jarvis.chat.actions_api.start_rows": ("SKIPPED", "tool_path"),
 	"jarvis.chat.actions_api.stop_rows": ("SKIPPED", "tool_path"),

@@ -3129,6 +3129,8 @@
 				</div>
 			</div>
 		</main>
+		<!-- The side preview of a many-records card docks here, beside the chat (RecordsCard teleports it). -->
+		<div id="jv-record-dock" class="jv-record-dock"></div>
 		<!-- Agents frame: the agent panel column, only for an agent thread. -->
 		<slot name="agent-panel" />
 		<slot name="agent-pending" />
@@ -19540,5 +19542,11 @@ onUnmounted(() => {
 	cursor: pointer;
 	text-decoration: underline;
 	text-underline-offset: 2px;
+}
+.jv-record-dock {
+	display: flex;
+	flex: none;
+	height: 100%;
+	min-width: 0;
 }
 </style>

@@ -506,6 +506,28 @@ def rows_view(name: str, *, conversation: str | None = None) -> dict:
 	return _reply(row, load(row))
 
 
+def rows_preview(name: str, rows, *, conversation: str | None = None) -> dict:
+	"""What the asked rows will be once saved (``_rows_preview``), under the same check as
+	``rows_view``. Read only: every trial is rolled back."""
+	from jarvis._session import authenticated_user
+	from jarvis.chat.pending_actions import _rows_preview
+
+	refuse_in_tool_dispatch()
+	approver = authenticated_user()
+	if not approver or approver == "Guest":
+		raise frappe.PermissionError("authentication required")
+	name = str(name or "").strip()
+	row = get_row(name) if name else None
+	allowed, _adopt = authorize(row, approver, "chat", conversation)
+	if not allowed or not row or not is_rowwise(row):
+		return _refusal(*_NOT_FOUND)
+	try:
+		views = _rows_preview.preview(row, rows)
+	except _seal.SealError:
+		return _refusal(*_NOT_FOUND)
+	return _refusal(*_BAD_ROWS) if views is None else {"ok": True, "data": {"previews": views}}
+
+
 def remember_continuation(name: str, cont: dict | None) -> None:
 	"""Keep the queued-chip details of the continuation a background run's last row sent, on the
 	ended card, so the poll that finds the card ended can hand them to the page as a confirm's

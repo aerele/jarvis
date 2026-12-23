@@ -1692,6 +1692,19 @@ def rows_state(token: str, conversation: str | None = None) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+def rows_preview(token: str, rows: list | str | None = None, conversation: str | None = None) -> dict:
+	"""One card for many records: up to five rows as a save would leave them (tax, totals), for
+	the side preview. Each is tried in the sandbox and rolled back; nothing is saved."""
+	refuse_in_tool_dispatch()
+	from jarvis.chat.pending_actions import _rows
+
+	return _rows.rows_preview(
+		(token or "").strip(), _row_numbers(rows), conversation=(conversation or "").strip() or None
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
 def save_draft_card(
 	token: str, conversation: str, values: dict | list | str | int | float | None = None
 ) -> dict:

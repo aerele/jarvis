@@ -1067,6 +1067,9 @@ def _batch_create_card(args: dict, would, full: bool = False) -> dict | None:
 		card["rowwise"] = True
 		# "Create all" runs as a background job on a card with more rows than this.
 		card["background_over"] = BACKGROUND_ROWS_OVER
+		from jarvis.chat.pending_actions import _rows_preview
+
+		_rows_preview.add_summary(card, docs)
 	if partial:
 		# Only this many were trial-run at park; the rest are checked as each is created.
 		card["checked"] = checked

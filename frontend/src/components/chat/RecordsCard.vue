@@ -19,6 +19,8 @@ import * as api from "@/api";
 import { thrownCardError } from "@/lib/chatCardActions";
 import { docUrl } from "@/lib/actionSummary";
 import { foldedOf, rowHeight, viewOf } from "@/lib/recordsCardView";
+import { useRowPreviews } from "@/composables/useRowPreviews";
+import RecordPreviewPanel from "./RecordPreviewPanel.vue";
 
 const props = defineProps({
 	card: { type: Object, required: true },
@@ -48,6 +50,28 @@ const unfollow = () => (following = false);
 let pollTimer = null;
 let gone = false;
 
+// The side preview (docked beside the chat when there is room, else the row opens in the list).
+const { previews, totals, dock, dockWidth, load, loadTotals } = useRowPreviews(props, listEl);
+const side = computed(() => (dock.value ? open.value : null));
+const sideRow = computed(() => (side.value === null ? null : view.value.rows[side.value]));
+// the arrows walk the rows as the list shows them (search, failed first)
+const order = computed(() => [...parts.value.top, ...parts.value.folded].map((r) => r.i));
+function step(by) {
+	const next = order.value[order.value.indexOf(open.value) + by];
+	if (next === undefined) return;
+	open.value = next;
+	nextTick(() => {
+		const row = listEl.value && listEl.value.querySelector(`[data-row="${next}"]`);
+		if (row && row.scrollIntoView) row.scrollIntoView({ block: "nearest" });
+	});
+}
+watch(open, (i) => i !== null && dock.value && load(i));
+const onKey = (e) => {
+	if (e.key === "Escape" && side.value !== null) open.value = null;
+};
+onMounted(() => window.addEventListener("keydown", onKey));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
+
 const view = computed(() =>
 	viewOf(props.card, server.value, {
 		ticked: ticked.value,
@@ -55,6 +79,7 @@ const view = computed(() =>
 		starting: starting.value,
 		current: current.value,
 		search: search.value,
+		totals: totals.value,
 	})
 );
 const parts = computed(() => foldedOf(view.value));
@@ -86,7 +111,14 @@ watch(
 	() => {
 		server.value = { rows: {}, counts: null, run: null };
 		ticked.value = null;
+		open.value = null;
 	}
+);
+// the Total column: the rows in view, a few at a time, and never while rows are being made
+watch(
+	() => [props.card, search.value, locked.value, dockWidth.value],
+	() => props.card.summary && !locked.value && nextTick(loadTotals),
+	{ immediate: true }
 );
 
 function take(r) {
@@ -387,7 +419,9 @@ const primaryOff = computed(() => {
 				type="text"
 				size="sm"
 				variant="subtle"
-				:placeholder="`Search ${view.total} ${view.what}`"
+				:placeholder="
+					view.what.length > 8 ? 'Search' : `Search ${view.total} ${view.what}`
+				"
 				data-records-search
 			>
 				<template #prefix>
@@ -413,6 +447,7 @@ const primaryOff = computed(() => {
 					v-for="d in view.columns.details"
 					:key="d.label"
 					class="rc-col"
+					:class="{ 'rc-right': d.right }"
 					:style="{ width: d.width + 'px' }"
 					>{{ d.label }}</span
 				>
@@ -426,11 +461,15 @@ const primaryOff = computed(() => {
 				data-records-list
 				@wheel.passive="unfollow"
 				@touchmove.passive="unfollow"
+				@scroll.passive="card.summary && !locked && loadTotals()"
 			>
 				<template v-for="row in parts.top" :key="row.i">
 					<div
 						class="rc-row"
-						:class="['rc-' + row.state, { 'rc-open': open === row.i }]"
+						:class="[
+							'rc-' + row.state,
+							{ 'rc-open': open === row.i, 'rc-side': side === row.i },
+						]"
 						:style="{ minHeight: rowMinHeight(row) }"
 						:data-row="row.i"
 						:data-row-state="row.state"
@@ -472,9 +511,14 @@ const primaryOff = computed(() => {
 										:class="{ 'rc-struck': row.state === 'removed' }"
 										>{{ row.title }}</span
 									>
-									<span v-if="row.hidden" class="rc-more" data-row-more>{{
-										row.tables.length ? tablesLabel(row) : "more fields"
-									}}</span>
+									<span
+										v-if="row.hidden && !card.summary"
+										class="rc-more"
+										data-row-more
+										>{{
+											row.tables.length ? tablesLabel(row) : "more fields"
+										}}</span
+									>
 								</span>
 								<span
 									v-if="row.state === 'failed'"
@@ -488,6 +532,7 @@ const primaryOff = computed(() => {
 							v-for="(d, k) in view.columns.details"
 							:key="d.label"
 							class="rc-col"
+							:class="{ 'rc-right': d.right }"
 							:style="{ width: d.width + 'px' }"
 						>
 							<span
@@ -568,7 +613,7 @@ const primaryOff = computed(() => {
 							</template>
 						</span>
 					</div>
-					<dl v-if="open === row.i" class="rc-detail" data-row-detail>
+					<dl v-if="open === row.i && side === null" class="rc-detail" data-row-detail>
 						<template v-for="f in row.fields" :key="f.label">
 							<dt>{{ f.label }}</dt>
 							<dd>{{ f.value }}</dd>
@@ -732,6 +777,22 @@ const primaryOff = computed(() => {
 			</template>
 			<span v-if="view.hint" class="rc-hint" data-records-hint>{{ view.hint }}</span>
 		</footer>
+		<Teleport v-if="sideRow" :to="dock">
+			<RecordPreviewPanel
+				:row="sideRow"
+				:unit="view.unit"
+				:preview="previews[side]"
+				:position="order.indexOf(side) + 1"
+				:total="order.length"
+				:width="dockWidth"
+				:locked="locked"
+				@close="open = null"
+				@step="step"
+				@create="createOne(sideRow)"
+				@remove="mark(sideRow, 'removed')"
+				@undo="mark(sideRow, 'waiting')"
+			/>
+		</Teleport>
 	</section>
 </template>
 
@@ -906,6 +967,14 @@ const primaryOff = computed(() => {
 .rc-row:hover .rc-hover,
 .rc-row:focus-within .rc-hover {
 	display: inline-flex;
+}
+.rc-list > .rc-side,
+.rc-list > .rc-side:hover:not(.rc-removed) {
+	background: var(--surface-2, #f1f1f3);
+}
+.rc-right {
+	justify-content: flex-end;
+	font-variant-numeric: tabular-nums;
 }
 .rc-ok {
 	color: var(--green, #16a34a);

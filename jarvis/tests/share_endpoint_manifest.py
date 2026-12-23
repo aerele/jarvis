@@ -1202,6 +1202,10 @@ ENDPOINTS.update(
 			},
 			"scope": "chat_scoped",
 		},
+		"jarvis.chat.actions_api.rows_preview": {
+			"arguments": {"conversation": "$conversation", "rows": [0], "token": "$token"},
+			"scope": "chat_scoped",
+		},
 		"jarvis.chat.actions_api.rows_state": {
 			"arguments": {"conversation": "$conversation", "token": "$token"},
 			"scope": "chat_scoped",

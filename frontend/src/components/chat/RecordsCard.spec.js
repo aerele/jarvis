@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("frappe-ui", async () => await import("@/test/frappeUiStubs.js"));
 vi.mock("@/api", () => ({
 	rowsState: vi.fn(),
+	rowsPreview: vi.fn(),
 	confirmRows: vi.fn(),
 	markRows: vi.fn(),
 	finishRows: vi.fn(),
@@ -448,5 +449,98 @@ describe("RecordsCard", () => {
 				"Scroll for all 30"
 			);
 		});
+	});
+});
+
+describe("the side preview", () => {
+	const invoices = (n = 7) => {
+		const card = taskCard(n);
+		card.summary = {
+			title: "Customer",
+			count: "Items",
+			date: "Due Date",
+			total: "Grand Total",
+		};
+		card.records.forEach((r, i) => {
+			r.title = `Customer ${i}`;
+			r.summary = { count: 2, date: "12-01-2027" };
+		});
+		return card;
+	};
+	const seen = (i) => ({
+		fields: [{ label: "Customer", value: `Customer ${i}` }],
+		tables: [],
+		more: 0,
+		totals: [
+			{ label: "GST", value: "₹ 18.00" },
+			{ label: "Grand Total", value: `₹ ${i}18.00` },
+		],
+		total: `₹ ${i}18.00`,
+		error: i === 2 ? "Customer 2 is disabled" : "",
+		checked: i !== 2,
+	});
+	let host;
+	const dock = (width) => {
+		host = document.createElement("div");
+		Object.defineProperty(host, "clientWidth", { value: width });
+		host.innerHTML = '<div id="jv-record-dock"></div>';
+		document.body.append(host);
+	};
+	const panel = () => document.querySelector("[data-record-preview]");
+	const press = async (name) => {
+		panel().querySelector(`[data-preview-${name}]`).click();
+		await flushPromises();
+	};
+	beforeEach(() => {
+		api.rowsPreview.mockImplementation(async (t, c, rows) => ({
+			ok: true,
+			data: { previews: Object.fromEntries(rows.map((i) => [i, seen(i)])) },
+		}));
+	});
+	afterEach(() => host && host.remove());
+
+	// Break: the panel shows another row's values, or the arrows leave the list's order.
+	it("opens beside the chat at 1 : 1.618 and the arrows walk the rows", async () => {
+		dock(1220);
+		const w = await mountCard(7, {}, { card: invoices() });
+		await w.find('[data-row="1"] .rc-subject').trigger("click");
+		await flushPromises();
+		expect(panel().style.width).toBe("466px");
+		expect(w.find("[data-row-detail]").exists()).toBe(false);
+		expect(panel().textContent).toContain("₹ 118.00");
+		await press("next");
+		expect(panel().textContent).toContain("Customer 2 is disabled");
+		expect(panel().querySelector("[data-preview-position]").textContent).toBe("3 of 7");
+		await press("close");
+		expect(panel()).toBe(null);
+		w.unmount();
+	});
+
+	// Break: Create in the panel bypasses the card, so a double click makes two records.
+	it("its buttons are the card's own calls, for this row only", async () => {
+		dock(1220);
+		const w = await mountCard(7, {}, { card: invoices() });
+		await w.find('[data-row="1"] .rc-subject').trigger("click");
+		await flushPromises();
+		api.confirmRows.mockImplementation(async () =>
+			state({ 1: { s: "created", doctype: "Task", name: "T-1" } })
+		);
+		panel().querySelector("[data-preview-create]").click();
+		panel().querySelector("[data-preview-create]").click();
+		await flushPromises();
+		expect(api.confirmRows.mock.calls).toEqual([["tok", "c1", [1]]]);
+		expect(panel().textContent).toContain("T-1");
+		w.unmount();
+		expect(panel()).toBe(null); // the card ended: no panel is left behind
+	});
+
+	// Break: a narrow window squeezes the chat, or a row cannot be opened there at all.
+	it("without room the row opens in the list, as before", async () => {
+		dock(1000);
+		const w = await mountCard(7, {}, { card: invoices() });
+		await w.find('[data-row="1"] .rc-subject').trigger("click");
+		expect(panel()).toBe(null);
+		expect(w.find("[data-row-detail]").exists()).toBe(true);
+		w.unmount();
 	});
 });

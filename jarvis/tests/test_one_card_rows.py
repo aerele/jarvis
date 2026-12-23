@@ -13,7 +13,7 @@ from frappe.tests.utils import FrappeTestCase
 from jarvis import api
 from jarvis.chat import actions_api
 from jarvis.chat import pending_actions as pa
-from jarvis.chat.pending_actions import _rows, _rows_run
+from jarvis.chat.pending_actions import _rows, _rows_preview, _rows_run
 from jarvis.tests._pending_action_helpers import (
 	OTHER,
 	OWNER,
@@ -853,3 +853,78 @@ class TestPartlyCheckedCard(_Base):
 
 	def test_a_fully_checked_card_is_not_fenced_as_before(self):
 		self.assertEqual(self.fenced_rows({}), [False, False])
+
+
+class TestRowPreview(_Base):
+	"""The side preview: what a save would leave, with nothing saved."""
+
+	def setUp(self):
+		super().setUp()
+		self.addCleanup(lambda: [frappe.cache.delete_value(k) for k in self.keys])
+		self.keys = []
+
+	def ask(self, token, rows, user=OWNER):
+		self.keys += [_rows_preview._key(token, i) for i in range(8)]
+		with as_user(user):
+			return _rows.rows_preview(token, rows)
+
+	# Break: opening a row saves it, or shows only the call's values instead of the saved ones.
+	def test_a_row_is_tried_and_nothing_is_saved(self):
+		token = self.card(_docs(3))
+		with patch.object(api, "_run_preview", wraps=api._run_preview) as run:
+			view = self.ask(token, [1])["data"]["previews"]["1"]
+			self.ask(token, [1])  # a second look is read back, not tried again
+		self.assertEqual(run.call_count, 1)
+		self.assertTrue(view["checked"])
+		self.assertIn("pa-test-row-1", [f["value"] for f in view["fields"]])
+		self.assertEqual(self.made(), [])
+		self.assertEqual(self.state(token), {})
+
+	# Break: the person only learns at Create that a row cannot be saved.
+	def test_a_row_that_would_fail_says_why(self):
+		docs = _docs(2)
+		docs[1]["values"]["allocated_to"] = "pa-nobody@example.com"
+		view = self.ask(self.card(docs), [1])["data"]["previews"]["1"]
+		self.assertFalse(view["checked"])
+		self.assertIn("pa-nobody@example.com", view["error"])
+
+	# Break: another user reads the records on someone's card.
+	def test_only_the_owner_sees_a_row(self):
+		out = self.ask(self.card(_docs(2)), [0], user=OTHER)
+		self.assertFalse(out["ok"])
+		self.assertNotIn("data", out)
+
+	# Break: one call tries all 200 rows, or a bad number reaches the sealed call.
+	def test_too_many_or_unknown_rows_try_nothing(self):
+		token = self.card(_docs(8))
+		with patch.object(api, "_run_preview") as run:
+			for rows in (list(range(6)), [8], [-1], [], None, ["1"]):
+				self.assertFalse(self.ask(token, rows)["ok"], rows)
+		run.assert_not_called()
+
+	# Break: a trial takes locks against the run that is making the same rows.
+	def test_a_made_row_and_a_live_run_are_not_tried(self):
+		token = self.card(_docs(3))
+		self.rows(token, [0])
+		with patch.object(api, "_run_preview") as run:
+			self.assertFalse(self.ask(token, [0])["data"]["previews"]["0"]["checked"])
+			with patch.object(_rows_preview, "run_of", return_value={"state": "running"}):
+				self.assertFalse(self.ask(token, [1])["data"]["previews"]["1"]["checked"])
+		run.assert_not_called()
+
+	# Break: a dollar invoice reads in rupees, or a tax line is lost from the total.
+	def test_totals_are_in_the_records_currency(self):
+		if "erpnext" not in frappe.get_installed_apps():
+			self.skipTest("needs ERPNext")
+		totals = _rows_preview._totals(
+			"Sales Invoice",
+			{
+				"currency": "USD",
+				"net_total": 100,
+				"grand_total": 118,
+				"taxes": [{"description": "VAT", "tax_amount": 18}, {"description": "None", "tax_amount": 0}],
+			},
+		)
+		self.assertEqual([t["label"] for t in totals][1:], ["VAT", "Grand Total"])
+		self.assertEqual(len(totals), 3)
+		self.assertTrue(all("$" in t["value"] for t in totals), totals)
