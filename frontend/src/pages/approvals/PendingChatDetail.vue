@@ -47,7 +47,17 @@
 
 				<div class="mt-4 flex flex-wrap items-center gap-2">
 					<template v-if="canAct">
+						<!-- A new routine is only proposed: it is saved on its page, never here. -->
 						<Button
+							v-if="reviewRoute"
+							variant="solid"
+							label="Review steps"
+							data-review-steps
+							:disabled="busy !== null"
+							:route="reviewRoute"
+						/>
+						<Button
+							v-else
 							variant="solid"
 							:theme="view.danger ? 'red' : 'gray'"
 							:label="view.primary"
@@ -88,6 +98,7 @@
 // dismiss_tool exactly as the chat does, so the server re-checks everything and
 // the chat continues after a Confirm. The words live in lib/chatCardActions.
 import { approvalViewOf } from "@/lib/approvalCardView";
+import { proposalRoute } from "@/lib/routineProposal";
 import { printableTool } from "@/lib/toolLabels";
 import { ref, computed, onMounted, onBeforeUnmount } from "vue";
 import { useRouter } from "vue-router";
@@ -134,6 +145,7 @@ const view = computed(() =>
 	approvalViewOf(card.value, { tool: rec.value?.tool, summary: rec.value?.summary })
 );
 const canAct = computed(() => rec.value?.can_act && rec.value?.pending_card_safe === true);
+const reviewRoute = computed(() => proposalRoute(card.value, rec.value?.name));
 const closedText = computed(() => chatStatusLine(rec.value));
 // A fenced read can turn a durable Pending row into a terminal safety receipt.
 // This surface must not keep its old Confirm/Discard wording or controls around it.

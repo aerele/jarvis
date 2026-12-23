@@ -632,6 +632,14 @@ def _execute_locked(
 		if not computer.login_card_allowed(row.tool, name):
 			frappe.db.rollback()
 			return _refusal("login_request", computer.LOGIN_USE_BUTTON)
+	if row.tool == "save_routine":
+		# A new routine is only proposed: it is saved on its page (``routine_proposal.save``).
+		# Every confirm route leaves the card waiting and runs nothing.
+		from jarvis.agents import routine_proposal
+
+		if use_page := routine_proposal.refusal(row):
+			frappe.db.rollback()
+			return _refusal("review_steps", use_page)
 	from jarvis.chat.agent_closure import confirmation_is_current
 
 	# Generic chat cards cannot be attributed to a closed agent after the fact.

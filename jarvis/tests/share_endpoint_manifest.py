@@ -377,6 +377,16 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.agents.api_routine_editor",
+	"A new routine the agent proposed, read and saved on its page: the pending card row is used only when its owner and run user are the session user, never in a shared chat, and the agent is re-checked with may_use; shared chat identifiers grant no authority.",
+	"""
+    get_routine_proposal
+    get_proposal_record_fields
+    save_routine_proposal
+    """,
+)
+
+_unrelated(
 	"jarvis.chat.site_pin",
 	"System Manager action re-checking this site's registration with admin; no conversation data.",
 	"""

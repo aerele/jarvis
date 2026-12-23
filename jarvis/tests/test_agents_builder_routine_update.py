@@ -131,11 +131,22 @@ class TestUpdateFromTheMainChat(UpdateCase):
 			self.assertEqual(builder.precheck("save_routine", sealed), sealed)
 		self.assertEqual(len(self.steps_of(self.name)), 3, "nothing is written before Confirm")
 
-	def test_a_create_card_says_create(self):
+	def test_a_new_routine_card_says_it_is_only_proposed(self):
 		card, _sealed, _token = self.parked(
 			"save_routine", {"agent": self.agent.name, "title": "Another", "steps": NOTE_STEPS}
 		)
-		self.assertEqual((card["action"], card["routine"], card["current_title"]), ("create", "", ""))
+		self.assertEqual((card["action"], card["routine"], card["current_title"]), ("propose", "", ""))
+
+	def test_telegram_refuses_a_new_routine_in_words_and_still_checks_an_update(self):
+		new = {"agent": self.agent.name, "title": "Another", "steps": NOTE_STEPS}
+		with patch.object(telegram_cards, "session_parts", return_value=("acct", "sender")), _as(OWNER):
+			with self.assertRaises(PermissionDeniedError) as caught:
+				builder.precheck("save_routine", dict(new))
+			self.assertIn("saved on its steps page", str(caught.exception))
+			# A change to a routine that exists is not a proposal: it goes on to its card.
+			self.assertEqual(
+				builder.precheck("save_routine", {**new, "routine": self.name})["routine"], self.name
+			)
 
 	def test_a_bad_new_step_is_refused_before_any_card(self):
 		message = self.refused(

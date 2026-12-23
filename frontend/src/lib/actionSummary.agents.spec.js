@@ -91,6 +91,25 @@ describe("receipt of a saved agent or routine", () => {
 		expect(none.targets[0].label).toBe("Open the agent");
 	});
 
+	it("links a routine saved on its steps page back to that page", () => {
+		const res = {
+			ok: true,
+			data: {
+				doctype: "Jarvis Routine",
+				name: "RT-0003",
+				routine: "RT-0003",
+				title: "Morning check",
+				from_page: true,
+				spa_route: "/agents/UA-0007/routines/RT-0003",
+			},
+		};
+		const v = receiptView("save_routine", { agent: "UA-0007" }, res, "confirmed");
+		expect(v.targets[0]).toMatchObject({
+			to: "/agents/UA-0007/routines/RT-0003",
+			label: "Open the routine",
+		});
+	});
+
 	it("says Changed for a routine update, and Saved for a new one", () => {
 		const res = (extra) => ({
 			ok: true,

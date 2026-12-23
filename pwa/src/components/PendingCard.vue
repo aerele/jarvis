@@ -893,7 +893,14 @@ function tableNote(t) {
 		     approving its writes will do, the caps. Always saved switched off. -->
 		<template v-else-if="card.kind === 'routine'">
 			<div class="jv-pc-head">
-				{{ card.action === "update" ? "Change routine" : "Save routine" }} ·
+				{{
+					card.action === "update"
+						? "Change routine"
+						: card.action === "propose"
+						? "New routine, not saved yet"
+						: "Save routine"
+				}}
+				·
 				{{ card.action === "update" ? card.current_title : card.title }}
 			</div>
 			<!-- An update: what changes, before and after (the server's diff); an older card has

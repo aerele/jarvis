@@ -72,6 +72,14 @@ const summary = computed(
 
 // F9: the server-built "what will change" card (null -> fall back to previewHtml).
 const card = computed(() => pendingCardOf({ preview: props.action?.preview }));
+// A new routine is only proposed: it is saved on its steps page in the full app, never here.
+const reviewHref = computed(() => {
+	const c = card.value;
+	const token = props.action?.token;
+	if (c?.kind !== "routine" || c.action !== "propose" || !c.agent || !token) return "";
+	const agent = encodeURIComponent(c.agent);
+	return `/jarvis/agents/${agent}/routines/new?proposal=${encodeURIComponent(token)}`;
+});
 // Raw dry-run JSON for the card's Details expander; empty for described-intent
 // previews or when there is no dry-run doc.
 const rawDetails = computed(() => {
@@ -350,8 +358,11 @@ async function approve(mode = "step") {
 					<!-- Step-by-step stays the plain, low-friction confirm - same call as
 					     a non-runnable card's Approve, just relabeled when a plan is on
 					     offer (D-TRIGGER). Default focus, never Approve & run. -->
+					<a v-if="reviewHref" class="jv-btn is-primary jv-dapprove" :href="reviewHref"
+						>Review steps</a
+					>
 					<button
-						v-if="card?.kind !== 'login_request'"
+						v-else-if="card?.kind !== 'login_request'"
 						class="jv-btn is-primary jv-dapprove"
 						:disabled="state === 'busy' || expired || props.streaming"
 						@click="approve('step')"

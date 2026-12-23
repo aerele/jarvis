@@ -29,6 +29,7 @@ import {
 	verbSentence,
 } from "@/lib/actionSummary";
 import { payLabel } from "@/lib/approvalCardView";
+import { isRoutineProposal, proposalLine, proposalRoute } from "@/lib/routineProposal";
 import PlanOutline from "./PlanOutline.vue";
 import ConnectorWriteCard from "./chat/ConnectorWriteCard.vue";
 import SiteLoginDialog from "@/pages/agents/components/SiteLoginDialog.vue";
@@ -135,6 +136,9 @@ async function saveName() {
 		nameBusy.value = false;
 	}
 }
+
+// A new routine's proposal opens its page; only a card that knows its token (the chat) can.
+const reviewRoute = computed(() => proposalRoute(props.card, props.itemId));
 
 const sentence = computed(() => (props.card.kind === "verb" ? verbSentence(props.card) : ""));
 // A verb card on ONE record reads as a row: the DocType, then the record's link.
@@ -1248,6 +1252,29 @@ function tableNote(t) {
 				<pre class="jv-pcard-body">{{ card.instructions.text }}</pre>
 			</template>
 			<div v-else class="jv-pcard-kv"><span>Instructions: unchanged</span></div>
+		</template>
+
+		<!-- A new routine is only proposed (2026-12-23): nothing is saved here. Review steps opens
+		     its page filled in, and the person saves it there. -->
+		<template v-else-if="isRoutineProposal(card)">
+			<div class="jv-pcard-head" data-proposal-head>{{ card.title }}</div>
+			<p class="jv-pcard-caption" data-proposal-line>{{ proposalLine(card) }}</p>
+			<div v-if="reviewRoute || canDismiss" class="jv-pcard-actions">
+				<Button
+					v-if="reviewRoute"
+					variant="solid"
+					label="Review steps"
+					data-review-steps
+					:route="reviewRoute"
+				/>
+				<Button
+					v-if="canDismiss"
+					variant="ghost"
+					label="Discard"
+					data-proposal-discard
+					@click="emit('dismiss')"
+				/>
+			</div>
 		</template>
 
 		<!-- save_routine (Amendments 9): the agent, when it runs, every step, what

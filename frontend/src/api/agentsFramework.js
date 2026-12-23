@@ -143,9 +143,23 @@ export const saveRoutineSteps = (name, { seen, title, steps, ask_first }) =>
 	});
 // -> {steps, calculations, agents, apps, max_steps}
 export const getStepLists = (name) => post(RE + "get_step_lists", { name });
-// -> {doctype, label, submittable, read, write, conditions}
+// -> {doctype, label, submittable, read, write, conditions}. `name` is the routine's name, or
+// {proposal} for a routine the agent proposed that is not made yet.
 export const getRecordFields = (name, doctype) =>
-	post(RE + "get_record_fields", { name, doctype });
+	name && name.proposal
+		? post(RE + "get_proposal_record_fields", { proposal: name.proposal, doctype })
+		: post(RE + "get_record_fields", { name, doctype });
+// A new routine the agent proposed in chat, not made yet.
+// -> {editor: EditorDTO, lists, start: StartDTO, saved_as}; saved_as names the routine once saved
+export const getRoutineProposal = (proposal) => post(RE + "get_routine_proposal", { proposal });
+// Makes it, switched off. -> as saveRoutineSteps, plus start (StartDTO)
+export const saveRoutineProposal = (proposal, { title, steps, ask_first }) =>
+	post(RE + "save_routine_proposal", {
+		proposal,
+		title,
+		steps: JSON.stringify(steps),
+		ask_first: ask_first ? 1 : 0,
+	});
 
 // ── Telegram link ─────────────────────────────────────────────────────────────
 // -> {code, expires_at, bot_username}
