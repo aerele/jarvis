@@ -346,6 +346,18 @@ def switch_on_refusal(doc) -> str:
 	return "" if passed else TRY_FIRST
 
 
+def run_now_refusal(routine: str, row, steps) -> str:
+	"""``TRY_FIRST`` when a routine that is off and acts by itself is run for real with no try of
+	this version marked right, else "". A routine that is on is not asked: it runs by itself anyway."""
+	if not acts_by_itself(steps, row.ask_first):
+		return ""
+	raw = frappe.db.get_value(AGENT, row.agent, "practice_json") if row.agent else None
+	item = next(
+		(i for i in _data(frappe._dict(practice_json=raw))["routines"] if i.get("routine") == routine), None
+	)
+	return "" if try_passed(item, row.version) else TRY_FIRST
+
+
 def try_state(item: dict | None, routine: str, row=None) -> dict:
 	"""``{must, tried, right}`` of one routine for its owner's screens: ``must`` when it acts by
 	itself and no try of this version is marked right, ``tried`` when a try is on record, ``right``
