@@ -29,6 +29,7 @@ NOTHING = "No item matched, so nothing was done."
 
 BOTH = 'Step {0} cannot have both "only when" and "otherwise".'
 NO_LIST = "Step {0} has a condition, so it needs a list from an earlier step."
+EMPTY = 'Step {0} has "only when" with no condition. Add one, or let the step always run.'
 BAD_TESTS = "Step {0} has a condition Jarvis cannot read. Write it as [[field, sign, value]], at most {1}."
 BAD_OP = "Step {0} has a condition with a sign Jarvis does not know: {1}. The signs are {2}."
 NO_FIELD = "Step {0} has a condition on {1}, but {2} does not give {1}. It gives: {3}."
@@ -64,6 +65,8 @@ def check(n: int, params: dict, before: list) -> None:
 			frappe.throw(_(NO_FIRST).format(n))
 		return
 	tests = params[ONLY]
+	if tests == []:
+		frappe.throw(_(EMPTY).format(n))
 	if not isinstance(tests, list) or not 0 < len(tests) <= MAX_TESTS:
 		frappe.throw(_(BAD_TESTS).format(n, MAX_TESTS))
 	found = step_registry.item_source(before, ref)

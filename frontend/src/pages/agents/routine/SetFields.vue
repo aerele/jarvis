@@ -78,6 +78,7 @@ const props = defineProps({
 	error: { type: String, default: "" },
 	taken: { type: Array, default: () => [] }, // names the step before gives
 	given: { type: Array, default: () => [] }, // names set in another way (rows, an earlier change)
+	sourceStep: { type: Number, default: 0 }, // the number of the step it works on
 	writer: { type: String, default: "" }, // the writing step that can give a new answer
 	names: { type: Array, default: () => [] },
 	defaults: { type: Object, default: () => ({}) },
@@ -108,7 +109,10 @@ const missing = computed(() =>
 function froms(row) {
 	const out = [{ value: "fixed", label: "Always the same" }];
 	if (props.taken.includes(row.name) || row.from === "item")
-		out.push({ value: "item", label: "From the step before" });
+		out.push({
+			value: "item",
+			label: props.sourceStep ? `From step ${props.sourceStep}` : "From what started it",
+		});
 	else if (props.writer) out.push({ value: "write", label: "Written by Jarvis" });
 	return out;
 }

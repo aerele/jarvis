@@ -346,10 +346,13 @@ export function keysOf(steps, index, ref, start) {
 	if (s.step === "check.rule" || s.step === "check.exists") return above();
 	if (s.step === "code.method") {
 		const inputs = p.inputs || {};
-		if (!CALC_NEW_ROWS.includes(p.method)) return [...above(), { name: p.keep }];
+		if (!CALC_NEW_ROWS.includes(p.method)) {
+			const kind = String(p.method).startsWith("match_") ? "text" : "number";
+			return [...above(), { name: p.keep, kind }];
+		}
 		const by = above().find((k) => k.name === (inputs.key || inputs.party));
 		const more = { group_sum: [`${p.keep}_count`], ageing_buckets: BUCKETS }[p.method] || [];
-		return [by, { name: p.keep }, ...more.map((name) => ({ name }))].filter(
+		return [by, ...[p.keep, ...more].map((name) => ({ name, kind: "number" }))].filter(
 			(k) => k && k.name
 		);
 	}
@@ -471,6 +474,88 @@ export const filtersFromRows = (rows, fields) =>
 		if (PLACEHOLDER.test(row.value)) return [row.field, ENGINE[row.op], row.value];
 		return [row.field, ENGINE[row.op], rowsToServer([row], fields)[0].value];
 	});
+
+// ── "Only when" and "Otherwise": the items of its list a step works on ──────────────────
+
+const NO_WHEN = ["erp.report", "erp.list", "erp.get", "app.read", "file.read"];
+export const mayHaveWhen = (step) =>
+	!!STEP_TYPES[step.step] && !NO_WHEN.includes(step.step) && !PASSES.includes(step.step);
+export const sourceKey = (step) =>
+	["erp.create_draft", "erp.update", "erp.upsert"].includes(step.step)
+		? "values_from"
+		: "input_from";
+export const whenKind = (step) =>
+	step.params.otherwise ? "otherwise" : step.params.only_when ? "only" : "always";
+// The two settings alone, for a form that starts a step's other settings again.
+export const whenOf = ({ only_when, otherwise }) => ({
+	...(only_when ? { only_when } : {}),
+	...(otherwise ? { otherwise } : {}),
+});
+// The numbers of the earlier steps with a condition on the same list: "otherwise" is what they left.
+export const pathsBefore = (steps, index, ref) =>
+	steps
+		.slice(0, index)
+		.map((s, i) => (s.params.only_when && sourceRef(s) === ref ? i + 1 : 0))
+		.filter(Boolean);
+
+const DAY_WORDS = {
+	today: () => "the day of the run",
+	after: (n) => `${n} days after the run`,
+	before: (n) => `${n} days before the run`,
+	week: () => "the start of this week",
+	month: () => "the start of this month",
+};
+// The server's own words serve a number and a day at once ("less than / before"); a label says one.
+const TEST_WORDS = {
+	is: "is",
+	is_not: "is not",
+	is_one_of: "is one of",
+	is_not_one_of: "is not one of",
+	greater_than: "is more than",
+	at_least: "is at least",
+	less_than: "is less than",
+	at_most: "is at most",
+	is_set: "is set",
+	is_not_set: "is empty",
+};
+const DAY_TEST_WORDS = {
+	greater_than: "is after",
+	at_least: "is on or after",
+	less_than: "is before",
+	at_most: "is on or before",
+};
+function valueWords(value, f) {
+	if (Array.isArray(value)) return value.map((v) => valueWords(v, f)).join(", ");
+	const { kind, days } = PLACEHOLDER.test(String(value)) ? dayOf(value) : {};
+	if (DAY_WORDS[kind]) return DAY_WORDS[kind](days);
+	if (f.kind === "number" && Number.isFinite(Number(value)))
+		return Number(value).toLocaleString("en-IN");
+	if (f.kind === "check") return Number(value) ? "Yes" : "No";
+	return String(value);
+}
+
+// The label above a step's block, "" when the step always runs.
+export function whenLine(steps, index, fields) {
+	const step = steps[index];
+	const kind = whenKind(step);
+	if (kind === "always") return "";
+	if (kind === "otherwise") {
+		const before = pathsBefore(steps, index, sourceRef(step));
+		const which = before.length > 1 ? `steps ${before.join(" and ")}` : `step ${before[0]}`;
+		return before.length ? `Otherwise: not taken by ${which}` : "Otherwise";
+	}
+	const tests = step.params.only_when;
+	const rows = fields && rowsFromFilters(tests, fields);
+	if (!rows || !rows.length) return "Only when";
+	return rows
+		.map((row, i) => {
+			const f = fields.fields.find((x) => x.fieldname === row.field);
+			const test = (f.kind === "date" && DAY_TEST_WORDS[row.op]) || TEST_WORDS[row.op];
+			const value = tests[i][1] === "is" ? "" : ` ${valueWords(tests[i][2], f)}`;
+			return `${f.label} ${test}${value}`;
+		})
+		.join(", and ");
+}
 
 // ── days ────────────────────────────────────────────────────────────────────────────────
 

@@ -25,6 +25,13 @@
 					<FeatherIcon name="plus" class="size-3.5" />
 				</button>
 			</div>
+			<template v-if="item.when">
+				<div class="tag" :title="item.when" :data-when-tag="item.index + 1">
+					<FeatherIcon name="filter" class="size-3 shrink-0" />
+					<span class="truncate leading-5">{{ item.when }}</span>
+				</div>
+				<div class="line-short" />
+			</template>
 			<div v-if="item.kind === 'end'" class="end">Done</div>
 			<div v-else class="relative">
 				<span v-if="item.stage !== items[n - 1]?.stage" class="stage">{{
@@ -70,16 +77,20 @@
 <script setup>
 // The routine as one line of blocks: how it starts, each step, "Asks you first" before the first
 // change, and Done. A + sits on the line where a step may go in.
-import { computed } from "vue";
+import { computed, inject } from "vue";
 import { Button, FeatherIcon } from "frappe-ui";
 import FlowBlock from "./FlowBlock.vue";
+import { conditionFields, ROUTINE_FORM } from "./useRoutineForm";
 import {
 	alwaysAsks,
 	blockLine,
 	isChange,
 	startType,
 	stepName,
+	sourceKey,
 	typeOf,
+	whenKind,
+	whenLine,
 } from "@/lib/routineBuilder";
 
 const props = defineProps({
@@ -93,6 +104,13 @@ const props = defineProps({
 	busy: { type: Boolean, default: false },
 });
 const emit = defineEmits(["start", "add", "select"]);
+
+const form = inject(ROUTINE_FORM);
+function whenOf(step, index) {
+	if (whenKind(step) === "always") return "";
+	const { data } = conditionFields(form, index, step.params[sourceKey(step)]);
+	return whenLine(props.steps, index, data);
+}
 
 const STAGES = {
 	read: "Reads and thinks",
@@ -114,6 +132,7 @@ const items = computed(() => {
 			stage: stageOf(step),
 			step,
 			index,
+			when: whenOf(step, index),
 			at: first ? null : index,
 		});
 	});
@@ -127,6 +146,13 @@ const items = computed(() => {
 /* line = 64 / 1.618 = 40 */
 .line {
 	@apply relative flex h-10 w-px items-center justify-center bg-surface-gray-4;
+}
+/* label = 40 / 1.618 = 24, its line = 24 / 1.618 = 16, at most as wide as a block */
+.tag {
+	@apply flex h-6 max-w-[328px] items-center gap-1.5 rounded-full border border-outline-gray-2 bg-surface-white px-2.5 text-sm text-ink-gray-7;
+}
+.line-short {
+	@apply h-4 w-px bg-surface-gray-4;
 }
 .plus {
 	@apply absolute flex size-6 items-center justify-center rounded-full border border-outline-gray-2 bg-surface-white text-ink-gray-7 hover:border-outline-gray-4;

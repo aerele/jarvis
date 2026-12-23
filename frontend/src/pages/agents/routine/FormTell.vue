@@ -1,5 +1,12 @@
 <template>
 	<template v-if="step.step === 'notify.owner'">
+		<FormWhen
+			:step="step"
+			:index="index"
+			own
+			@update="(s) => emit('update', s)"
+			@ready="(ok) => emit('ready', ok)"
+		/>
 		<FormRow label="Start the message with">
 			<Textarea
 				data-template
@@ -69,6 +76,12 @@
 				@update:modelValue="pickInput"
 			/>
 		</FormRow>
+		<FormWhen
+			:step="step"
+			:index="index"
+			@update="(s) => emit('update', s)"
+			@ready="(ok) => emit('ready', ok)"
+		/>
 		<div v-if="kind === 'task'" class="flex items-center justify-between gap-4">
 			<div class="text-base text-ink-gray-8">It may use its computer</div>
 			<Switch
@@ -88,6 +101,7 @@
 import { computed } from "vue";
 import { Select, Switch, Textarea } from "frappe-ui";
 import FormRow from "./FormRow.vue";
+import FormWhen from "./FormWhen.vue";
 import { answersOf, stepName, words } from "@/lib/routineBuilder";
 import { useRoutineForm } from "./useRoutineForm";
 
@@ -135,5 +149,12 @@ const texts = computed(() => {
 });
 const drop = (key) => emit("update", { ...props.step, params: without(key) });
 const pickBody = (v) => (v === "none" ? drop("body_from") : patch({ body_from: v }));
-const pickInput = (v) => (v === "none" ? drop("input_from") : patch({ input_from: v }));
+// with no list there is nothing left to test
+const pickInput = (v) =>
+	v === "none"
+		? emit("update", {
+				...props.step,
+				params: without("input_from", "only_when", "otherwise"),
+		  })
+		: patch({ input_from: v });
 </script>

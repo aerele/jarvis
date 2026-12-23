@@ -13,6 +13,12 @@
 			@update:modelValue="pickSource"
 		/>
 	</FormRow>
+	<FormWhen
+		:step="step"
+		:index="index"
+		@update="(s) => emit('update', s)"
+		@ready="(ok) => emit('ready', ok)"
+	/>
 	<p v-if="!inputs.length" class="text-p-sm text-ink-amber-3">
 		Add a step that finds or writes something first.
 	</p>
@@ -67,7 +73,7 @@
 					(app) =>
 						emit('update', {
 							...step,
-							params: { app, action: '', input_from: p.input_from },
+							params: { app, action: '', input_from: p.input_from, ...whenOf(p) },
 						})
 				"
 			/>
@@ -85,7 +91,12 @@
 					(id) =>
 						emit('update', {
 							...step,
-							params: { app: p.app, action: id, input_from: p.input_from },
+							params: {
+								app: p.app,
+								action: id,
+								input_from: p.input_from,
+								...whenOf(p),
+							},
 						})
 				"
 			/>
@@ -175,6 +186,7 @@
 							? required
 							: [...given, ...Object.keys(p.key || {})]
 					"
+					:sourceStep="steps.findIndex((s) => s.out === source) + 1"
 					:writer="writer"
 					:names="p.fields || []"
 					:defaults="p.defaults || {}"
@@ -200,10 +212,11 @@ import { computed } from "vue";
 import { Select, TextInput } from "frappe-ui";
 import AppArg from "./AppArg.vue";
 import FormRow from "./FormRow.vue";
+import FormWhen from "./FormWhen.vue";
 import PairRows from "./PairRows.vue";
 import RecordTypePicker from "./RecordTypePicker.vue";
 import SetFields from "./SetFields.vue";
-import { rootOf, words } from "@/lib/routineBuilder";
+import { rootOf, sourceKey as keyOf, whenOf, words } from "@/lib/routineBuilder";
 import { useRoutineForm } from "./useRoutineForm";
 
 const props = defineProps({
@@ -216,9 +229,7 @@ const { form, p, patch, without, steps, sources, keyOptions, rootOptions } = use
 	emit
 );
 
-const sourceKey = computed(() =>
-	["erp.send_email", "app.act"].includes(props.step.step) ? "input_from" : "values_from"
-);
+const sourceKey = computed(() => keyOf(props.step));
 const source = computed(() => p.value[sourceKey.value] || "");
 // an agent's answer never feeds a change
 const inputs = computed(() =>

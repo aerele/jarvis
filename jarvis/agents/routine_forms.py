@@ -50,6 +50,7 @@ def lists_for(agent: str, user: str) -> dict:
 		],
 		"agents": _agents(agent, user),
 		"apps": _apps(agent, user),
+		"operators": start_controls.operators(),
 		"max_steps": step_registry.MAX_STEPS,
 	}
 

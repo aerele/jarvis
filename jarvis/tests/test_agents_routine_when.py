@@ -247,7 +247,8 @@ class TestSaveRules(WhenCase):
 		cases = [
 			([self.change("Closed", **only, otherwise=True)], "cannot have both"),
 			([tell], "needs a list"),
-			([self.change("Closed", only_when=[])], "cannot read"),
+			([self.change("Closed", only_when=[])], "with no condition"),
+			([self.change("Closed", only_when=["priority"])], "cannot read"),
 			([self.change("Closed", only_when=[["priority", "like", "H%"]])], "sign Jarvis does not know"),
 			([self.change("Closed", only_when=[["color", "=", "x"]])], "does not give color"),
 			([self.change("Closed", only_when=[["date", "<", 5]])], "does not fit"),

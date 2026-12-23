@@ -18,6 +18,13 @@
 			@update:modelValue="(v) => patch({ input_from: v })"
 		/>
 	</FormRow>
+	<FormWhen
+		v-if="mayHaveWhen(step)"
+		:step="step"
+		:index="index"
+		@update="(s) => emit('update', s)"
+		@ready="(ok) => emit('ready', ok)"
+	/>
 	<p v-if="!inputs.length" class="text-p-sm text-ink-amber-3">
 		Add a step that finds or reads something first. This step works on what it finds.
 	</p>
@@ -247,6 +254,7 @@ import { Button, Select, Textarea, TextInput } from "frappe-ui";
 import ConditionRows from "./ConditionRows.vue";
 import FieldChips from "./FieldChips.vue";
 import FormRow from "./FormRow.vue";
+import FormWhen from "./FormWhen.vue";
 import PairRows from "./PairRows.vue";
 import RecordTypePicker from "./RecordTypePicker.vue";
 import {
@@ -254,7 +262,9 @@ import {
 	answersOf,
 	COMPARE,
 	keepIf,
+	mayHaveWhen,
 	shortList,
+	whenOf,
 	withAnswers,
 	words,
 } from "@/lib/routineBuilder";
@@ -351,6 +361,7 @@ const pickCalc = (method) =>
 			input_from: p.value.input_from,
 			inputs: {},
 			keep: KEEP[method] || "answer",
+			...whenOf(p.value),
 		},
 	});
 const KEEP = {

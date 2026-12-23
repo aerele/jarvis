@@ -29,6 +29,7 @@
 						/>
 					</div>
 					<Button
+						v-if="!need || rows.length > 1"
 						variant="ghost"
 						icon="x"
 						label="Remove this condition"
@@ -80,6 +81,8 @@ const props = defineProps({
 	filters: { type: [Array, Object], default: null },
 	fields: { type: Object, default: null },
 	error: { type: String, default: "" },
+	// at least one row: the form opens with an empty one
+	need: { type: Boolean, default: false },
 });
 const emit = defineEmits(["update:filters", "ready"]);
 const rows = ref([]);
@@ -110,7 +113,8 @@ function pickField(row, name) {
 }
 function replace() {
 	custom.value = false;
-	set([]);
+	if (props.need) add();
+	else set([]);
 }
 watch(
 	() => [props.fields, props.filters],
@@ -121,6 +125,7 @@ watch(
 		custom.value = !found;
 		rows.value = found || [];
 		sent = JSON.stringify(props.filters || []);
+		if (props.need && found && !found.length) add();
 	},
 	{ immediate: true }
 );

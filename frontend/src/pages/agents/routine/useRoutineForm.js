@@ -21,6 +21,24 @@ export function recordFieldStore(routineName) {
 	};
 }
 
+// What a condition on the items of `ref` may test, in the shape of a record's own conditions:
+// `{data, error}`. Only what the earlier step hands on, so a field it does not read is not offered.
+export function conditionFields(form, index, ref) {
+	const keys = keysOf(form.steps.value, index, ref, form.start.value);
+	const type = keys.find((k) => k.doctype)?.doctype;
+	const record = type ? form.fieldsOf(type) : null;
+	const operators = form.lists.value?.operators;
+	if (record?.error) return { data: null, error: record.error };
+	if (!operators || (type && !record.data)) return { data: null, error: "" };
+	const known = record?.data.conditions.fields || [];
+	const fields = keys.map((k) => {
+		if (!k.doctype) return { fieldname: k.name, label: words(k.name), kind: k.kind || "text" };
+		if (k.name === "name") return record.data.read.find((f) => f.fieldname === "name");
+		return known.find((f) => f.fieldname === k.name);
+	});
+	return { data: { operators, fields: fields.filter(Boolean) }, error: "" };
+}
+
 export function useRoutineForm(props, emit) {
 	const form = inject(ROUTINE_FORM);
 	const p = computed(() => props.step.params);

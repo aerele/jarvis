@@ -16,6 +16,7 @@ import {
 	shortList,
 	sourcesFor,
 	toServer,
+	whenLine,
 } from "./routineBuilder";
 
 const FIELDS = {
@@ -183,5 +184,40 @@ describe("conditions", () => {
 			"2026-12-23",
 		])
 			expect(dayValue(dayOf(v))).toBe(v);
+	});
+});
+
+describe("the label of a step with a condition", () => {
+	const fields = {
+		...FIELDS,
+		operators: [
+			...FIELDS.operators,
+			{ op: "less_than", value: "one", kinds: ["date", "number"] },
+		],
+	};
+	const read = { step: "erp.list", out: "found", params: { doctype: "Sales Invoice" } };
+	const step = (source, params) => ({
+		step: "notify.owner",
+		out: "",
+		params: { input_from: source, ...params },
+	});
+	const only = (field, value) => ({ only_when: [[field, "<", value]] });
+
+	it("says the test in the person's words", () => {
+		const line = (test) => whenLine([read, step("found", test)], 1, fields);
+		expect(line(only("total", 100000))).toBe("Total is less than 1,00,000");
+		expect(line(only("due_date", "{{today-7}}"))).toBe(
+			"Due Date is before 7 days before the run"
+		);
+	});
+
+	it("names for Otherwise only the steps that test the same list", () => {
+		const steps = [
+			read,
+			step("found", only("total", 5)),
+			step("other", only("total", 5)),
+			step("found", { otherwise: true }),
+		];
+		expect(whenLine(steps, 3, fields)).toBe("Otherwise: not taken by step 2");
 	});
 });

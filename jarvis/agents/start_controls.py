@@ -136,20 +136,25 @@ def fields_view(doctype, user: str) -> dict:
 		"label": _(meta.name),
 		"submittable": cint(meta.is_submittable),
 		"fields": list(fields_of(meta, user).values()),
-		"operators": [
-			{
-				"op": op,
-				"label": OP_LABELS[op],
-				"value": spec["value"],
-				"kinds": [k for k, ops in KIND_OPS.items() if op in ops],
-				"starts": list(CHANGED_KINDS) if op == "changed" else ["document_event", "state_reached"],
-			}
-			for op, spec in OPS.items()
-		],
+		"operators": operators(),
 		"max_rows": MAX_ROWS,
 		"max_list_values": MAX_LIST_VALUES,
 		"max_text": MAX_TEXT,
 	}
+
+
+def operators() -> list[dict]:
+	"""The tests a condition row offers, each with the field kinds and the starts it is for."""
+	return [
+		{
+			"op": op,
+			"label": OP_LABELS[op],
+			"value": spec["value"],
+			"kinds": [k for k, ops in KIND_OPS.items() if op in ops],
+			"starts": list(CHANGED_KINDS) if op == "changed" else ["document_event", "state_reached"],
+		}
+		for op, spec in OPS.items()
+	]
 
 
 def readable_meta(doctype, user: str):
