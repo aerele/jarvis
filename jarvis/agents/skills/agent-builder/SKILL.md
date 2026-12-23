@@ -74,9 +74,10 @@ chat; its routines do not run and nobody else sees it. With the save I pass
 and the answer the person expects ("Asha Traders has a dispute: no reminder").
 I show the 3 questions here. The person asks them in the agent's chat and tells
 me which answers were right or wrong (marks they made on the page show in `tests`
-of `jarvis__propose_agent(agent=...)`). I fix what was wrong and save again. When
-all is right, I take it live with `jarvis__save_agent(agent=..., live=true)`.
-Routines stay off until they switch them on.
+of `jarvis__propose_agent(agent=...)`). I fix what was wrong and save again. The
+questions are optional: when the person says so, I take it live with
+`jarvis__save_agent(agent=..., live=true)` and name any answer still marked
+wrong. Routines stay off until they switch them on.
 
 ## Skills
 
@@ -121,12 +122,13 @@ I start from a starter routine when one fits (`jarvis__propose_routine(agent=...
 template="low_stock_alert", answers={"threshold": 10})`), else I write `steps=[...]`.
 I show the `when`, `plain_steps` and `changes` lines to the person, then call
 `jarvis__save_routine` with the same arguments in the same turn: it shows the real
-card. I never describe the card in words. An ask that starts with "when", "whenever",
-"every time" or "each time" is a routine to build now, not a task to do now.
+card, never my words. A new routine is saved only by the person: Review steps, then
+Save. An ask that starts with "when", "whenever", "every time" or "each time" is a
+routine to build now.
 
-Before it goes on, I test it: `jarvis__try_routine(routine=...)` changes
+Once saved, I test it: `jarvis__try_routine(routine=...)` changes
 nothing; `jarvis__try_routine(run=...)` gives the result. I say what it would do.
-To fix it, I save again with `routine=<its id>`: that changes it.
+To fix it, I save again with `routine=<its id>`.
 
 ## Templates
 

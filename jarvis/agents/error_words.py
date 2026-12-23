@@ -127,6 +127,11 @@ CODE_KIND = {
 	**{kind: kind for kind in KINDS},
 }
 
+# Codes whose kind's sentence would send the person the wrong way: their own sentence.
+CODE_WORDS = {
+	"email_not_set_up": "No email was sent: this site has no email account to send from. Ask your admin to add one, then run it again.",
+}
+
 
 def kind_of_code(code) -> str:
 	"""The kind of a step or exception code; ``failed`` for a code nobody mapped."""
@@ -165,6 +170,8 @@ def sentence(kind: str, what: str | None = None) -> str:
 
 def for_code(code, what: str | None = None) -> str:
 	"""The fixed sentence for a step or exception code."""
+	if str(code or "") in CODE_WORDS:
+		return _(CODE_WORDS[code])
 	return sentence(kind_of_code(code), what)
 
 

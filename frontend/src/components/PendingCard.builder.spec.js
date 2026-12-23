@@ -226,7 +226,7 @@ describe.each([
 	["desktop", PendingCard],
 	["phone", PwaPendingCard],
 ])("%s PendingCard routine kind", (_where, Card) => {
-	it("shows the agent, the trigger, every step, the will lines and the caps", () => {
+	it("a card parked before proposals (no action) shows the agent, the trigger, every step, the will lines and the caps", () => {
 		const text = mount(Card, { props: { card: routineCard() } }).text();
 		expect(text).toContain("Save routine");
 		expect(text).toContain("Quotation follow-up");

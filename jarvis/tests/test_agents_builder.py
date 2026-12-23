@@ -15,6 +15,7 @@ import frappe
 from jarvis import api
 from jarvis.agents import (
 	api_agents,
+	api_routine_editor,
 	api_routines,
 	builder,
 	door,
@@ -422,17 +423,25 @@ class TestRoutineTools(BuilderCase):
 		self.assertEqual(row.ask_first, 1, "the template asks before it sends")
 		self.assertEqual((out["doctype"], out["enabled"]), (ROUTINE, 0))
 
-	def test_the_save_call_parks_a_confirm_card(self):
+	def test_the_save_call_parks_a_proposal_and_saves_nothing(self):
 		patcher, captured = _spy_mint()
 		args = {"agent": self.agent.name, **SALES_ARGS}
+		with _as(OWNER):
+			conv = frappe.get_doc({"doctype": "Jarvis Conversation", "title": "af main chat"})
+			conv = conv.insert(ignore_permissions=True).name
+		self.addCleanup(drop_chat, conv)
 		with _as(OWNER), patch("jarvis.api.dispatch") as disp, patcher:
-			r = api._run_tool("save_routine", args)
+			r = api._run_tool("save_routine", args, conversation=conv)
+			no_chat = api._run_tool("save_routine", args)
 		self.assertFalse(disp.called)
 		self.assertEqual(r["data"]["status"], "pending_confirmation")
+		self.assertIn("Review steps", r["data"]["note"])
+		# The page reads the parked row, so a call with no saved chat has nothing to open.
+		self.assertEqual(no_chat["error"]["code"], "ConfirmationUnavailableError")
 		self.assertEqual(self.routines(), 0)
 		self.assertIn("save_routine", api._BRAKE)
 		self.assertIn(
-			"Save routine Quotation follow-up from the sales_quotation_followup template, switched off",
+			"Proposed routine Quotation follow-up from the sales_quotation_followup template, not saved yet",
 			api._describe_call("save_routine", args),
 		)
 
@@ -906,6 +915,15 @@ POOL = "jarvis.chat.api.chat_picker_models"
 NOT_FOUND = "This agent was not found, or it is not shared with you."
 
 
+def drop_chat(conv: str) -> None:
+	"""Raw deletes: pending action rows are server-written only."""
+	frappe.db.rollback()
+	frappe.db.delete("Jarvis Pending Action", {"conversation": conv})
+	frappe.db.delete("Jarvis Chat Message", {"conversation": conv})
+	frappe.db.delete("Jarvis Conversation", {"name": conv})
+	frappe.db.commit()
+
+
 class CardCase(BuilderCase):
 	"""Parks a save through the real gate and reads the card and the sealed call."""
 
@@ -929,11 +947,21 @@ class CardCase(BuilderCase):
 		"""``(result, card, sealed args, token)`` of one park; nothing may be written."""
 		patcher, captured = _spy_mint()
 		with _as(user), patch("jarvis.api.dispatch") as disp, patcher:
-			r = api._run_tool(tool, args)
+			r = api._run_tool(tool, args, conversation=self.main_chat(tool, args, user))
 		self.assertFalse(disp.called, "the save ran before the person confirmed")
 		kwargs = captured.get("kwargs") or {}
 		card = (kwargs.get("preview") or {}).get("card")
 		return r, card, kwargs.get("args"), captured.get("token")
+
+	def main_chat(self, tool, args, user):
+		"""A new routine is proposed only in a saved chat: its page reads the parked row."""
+		if tool != "save_routine" or args.get("routine"):
+			return None
+		with _as(user):
+			conv = frappe.get_doc({"doctype": "Jarvis Conversation", "title": "af main chat"})
+			conv.insert(ignore_permissions=True)
+		self.addCleanup(drop_chat, conv.name)  # parking commits the card and its chat
+		return conv.name
 
 	def parked(self, tool, args, user=OWNER):
 		r, card, sealed, token = self.park(tool, args, user)
@@ -1197,7 +1225,7 @@ class TestRoutineSaveCard(CardCase):
 		super().setUp()
 		self.agent = self.make_agent(tools_json=MAIL_TOOLS, enabled=1)
 
-	def test_ask_first_from_the_tool_reaches_the_check_the_card_the_row_and_the_listing(self):
+	def test_ask_first_from_the_tool_reaches_the_check_the_card_the_page_save_and_the_listing(self):
 		steps = [
 			{
 				"step": "erp.list",
@@ -1219,7 +1247,12 @@ class TestRoutineSaveCard(CardCase):
 		self.assertIn("Changes: asks you first.", card["will"])
 		self.assertIs(sealed["ask_first"], True)
 		with _as(OWNER):
-			self.assertTrue(confirm_tool(token)["ok"])
+			# A new routine is saved on its page, never by a confirm (owner, 2026-12-23).
+			self.assertFalse(confirm_tool(token)["ok"])
+			saved = api_routine_editor.save_routine_proposal(
+				token, sealed["title"], json.dumps(sealed["steps"]), ask_first=1
+			)["data"]
+		self.assertEqual(saved["saved"], 1, saved)
 		name = frappe.db.get_value(ROUTINE, {"title": "Copy to dos", "routine_owner": OWNER}, "name")
 		self.assertEqual(frappe.db.get_value(ROUTINE, name, "ask_first"), 1)
 		from jarvis.agents import self_routines

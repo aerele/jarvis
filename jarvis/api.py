@@ -3223,6 +3223,24 @@ def _agent_always_card(tool: str) -> bool:
 	return context is not None and not context.routine
 
 
+_ROUTINE_PROPOSAL_UNAVAILABLE = (
+	"A new routine can be proposed only in a saved chat. Nothing was changed. Ask the person to "
+	"open the agent and ask there."
+)
+
+
+def _is_routine_proposal(preview) -> bool:
+	"""The parked card of a NEW routine: only proposed, saved on its page (``routine_proposal``)."""
+	from jarvis.agents import routine_proposal
+
+	card = preview.get("card") if isinstance(preview, dict) else None
+	return (
+		isinstance(card, dict)
+		and card.get("kind") == "routine"
+		and card.get("action") == routine_proposal.PROPOSE
+	)
+
+
 def _routine_no_card(args) -> bool:
 	"""A save_routine run, off or stop in the agent's own web chat (``self_routines.no_card``)."""
 	from jarvis.agents import self_routines
@@ -6485,6 +6503,11 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 			return telegram_cards.park(
 				tg_parts, tool, args, preview, exec_user, special=bool(_risk == "sensitive" or _guarded)
 			)
+		# A new routine is only proposed: its page reads the parked row, so a legacy token never
+		# stands for one (``routine_proposal``).
+		_proposal = tool == "save_routine" and _is_routine_proposal(preview)
+		if _proposal and not pending_confirm.pa_minting(conv):
+			return _error("ConfirmationUnavailableError", _ROUTINE_PROPOSAL_UNAVAILABLE)
 		# A pending-action card never expires; a legacy (Redis) token keeps its 15 minutes.
 		now_s = int(time.time())
 		expires_at = None if pending_confirm.pa_minting(conv) else now_s + pending_confirm._TTL_S
@@ -6587,14 +6610,12 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		if draft_for_model is not None:
 			# A parked draft: the person reads the card, the model gets a short result.
 			return draft_card.short_result(tool, draft_for_model, preview)
-		return {
-			"ok": True,
-			"data": {
-				"status": "pending_confirmation",
-				"preview": model_preview,
-				"tool": tool,
-			},
-		}
+		parked = {"status": "pending_confirmation", "preview": model_preview, "tool": tool}
+		if _proposal:
+			from jarvis.agents import routine_proposal
+
+			parked["note"] = routine_proposal.MODEL_NOTE
+		return {"ok": True, "data": parked}
 
 	# Read-path telemetry; fast no-op for untracked tools, never raises.
 	t0 = time.perf_counter()

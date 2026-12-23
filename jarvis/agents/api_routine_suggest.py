@@ -110,6 +110,7 @@ def start_message(routine: dict) -> str:
 		f"{'When: ' + when + '. ' if when else ''}Steps: {steps}. "
 		"First confirm these steps with me. "
 		f"{'Then ask me to connect ' + needs + ' with a Connect card. ' if needs else ''}"
-		"Then propose the routine with your routine tools. Then use Try it once on a sample "
-		"I paste or upload. Then save it switched off and offer to switch it on."
+		"Then propose the routine with your routine tools: I check the steps on its steps page and "
+		"save it there, switched off. Once it is saved, use Try it once on a sample I paste "
+		"or upload, and offer to switch it on."
 	)

@@ -19,7 +19,14 @@
 				maxlength="140"
 				:disabled="!data || busy"
 			/>
-			<TabButtons v-if="data" v-model="tab" :buttons="TABS" />
+			<Badge
+				v-if="proposed"
+				data-not-saved
+				variant="subtle"
+				theme="orange"
+				label="Not saved"
+			/>
+			<TabButtons v-if="data && !proposed" v-model="tab" :buttons="TABS" />
 			<span class="flex-1" />
 			<span v-if="note" class="hidden text-sm text-ink-gray-6 lg:block" data-note>{{
 				note
@@ -190,7 +197,7 @@
 		</div>
 
 		<RoutineStartDialog
-			v-if="data"
+			v-if="data && !proposed"
 			v-model="startOpen"
 			:routine="data.routine"
 			:wanted="wanted"
@@ -211,8 +218,9 @@
 // The routine is made (empty and off) when its start is picked, so its start screen, its field lists
 // and its own address work at once. Steps are saved together; a refused save marks the step.
 import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
-import { onBeforeRouteLeave, useRouter } from "vue-router";
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import {
+	Badge,
 	Button,
 	FeatherIcon,
 	Switch,
@@ -251,6 +259,7 @@ const props = defineProps({
 	routine: { type: String, required: true },
 });
 const router = useRouter();
+const route = useRoute();
 const TABS = [
 	{ label: "Steps", value: "steps" },
 	{ label: "Runs", value: "runs" },
@@ -275,6 +284,8 @@ const steps = ref([]);
 const title = ref("New routine");
 const askFirst = ref(false);
 const baseline = ref("");
+// A proposal's snapshot as it opened: leaving asks only when the person changed it.
+const opened = ref("");
 const problems = ref({});
 const ready = ref(true);
 const selected = ref("");
@@ -286,6 +297,11 @@ const run = ref(null);
 const runsTick = ref(0);
 
 const agentName = computed(() => agentRow.value?.agent_name || "Agent");
+// A routine the agent proposed in chat (?proposal=<id>): filled in, not made until Save.
+const proposal = computed(() =>
+	props.routine === "new" ? String(route.query.proposal || "") : ""
+);
+const proposed = computed(() => !!data.value && !data.value.routine.name);
 const busy = computed(() => !!data.value?.busy);
 const known = computed(() => (lists.value?.steps || []).map((s) => s.step));
 const locked = computed(() => alwaysAsks(steps.value));
@@ -296,6 +312,14 @@ const dirty = computed(
 		!!data.value &&
 		(!ready.value ||
 			snapshot(steps.value, title.value.trim(), askFirst.value) !== baseline.value)
+);
+// Leaving loses something: a change on a saved routine, or a change made to a proposal (an
+// untouched proposal still waits in the chat).
+const losesWork = computed(() =>
+	proposed.value
+		? !ready.value ||
+		  snapshot(steps.value, title.value.trim(), askFirst.value) !== opened.value
+		: dirty.value
 );
 const start = computed(() => {
 	const d = startData.value;
@@ -310,6 +334,7 @@ const start = computed(() => {
 const note = computed(() => {
 	if (!data.value || busy.value) return "";
 	if (!ready.value) return "Fill in every condition.";
+	if (proposed.value) return "Save, then try it."; // the badge says it is not saved
 	if (dirty.value) return "Not saved yet. Save, then try it.";
 	return "";
 });
@@ -318,7 +343,9 @@ provide(ROUTINE_FORM, {
 	steps,
 	start,
 	lists,
-	fieldsOf: recordFieldStore(() => data.value?.routine.name),
+	fieldsOf: recordFieldStore(
+		() => data.value?.routine.name || (proposal.value ? { proposal: proposal.value } : "")
+	),
 });
 
 function show(answer) {
@@ -338,7 +365,8 @@ async function load() {
 	error.value = "";
 	try {
 		agentRow.value = await api.getAgent(props.agent);
-		if (props.routine !== "new" && data.value?.routine.name !== props.routine)
+		if (proposal.value && !data.value) await openProposal(proposal.value);
+		else if (props.routine !== "new" && data.value?.routine.name !== props.routine)
 			await open(props.routine);
 		if (data.value && picked) firstPick();
 	} catch (e) {
@@ -357,6 +385,26 @@ async function open(name) {
 	startData.value = startDto;
 	show(answer);
 }
+
+// The proposal fills the page and stays unsaved (baseline "": Save open, switch and Try it shut).
+async function openProposal(id) {
+	const found = await api.getRoutineProposal(id);
+	if (found.saved_as) {
+		await open(found.saved_as); // saved already: its own page, never a second routine
+		return goTo(found.saved_as);
+	}
+	lists.value = found.lists;
+	startData.value = found.start;
+	show(found.editor);
+	opened.value = baseline.value;
+	baseline.value = "";
+	tab.value = "steps";
+}
+const goTo = (name) =>
+	router.replace({
+		name: "RoutineBuilder",
+		params: { agent: data.value?.routine.agent || props.agent, routine: name },
+	});
 
 // The first pick makes the routine and goes to its own address, where load() opens it. So a read
 // that fails is tried again there, and never makes a second routine.
@@ -452,22 +500,37 @@ async function save() {
 	if (Object.keys(empty).length) return refuse(empty);
 	working.value = "save";
 	const wasOn = data.value.routine.enabled;
+	const made = proposed.value;
+	const body = {
+		title: title.value.trim(),
+		steps: toServer(steps.value),
+		ask_first: askFirst.value,
+	};
 	try {
-		const answer = await api.saveRoutineSteps(data.value.routine.name, {
-			seen: data.value.seen,
-			title: title.value.trim(),
-			steps: toServer(steps.value),
-			ask_first: askFirst.value,
-		});
+		const answer = made
+			? await api.saveRoutineProposal(proposal.value, body)
+			: await api.saveRoutineSteps(data.value.routine.name, {
+					seen: data.value.seen,
+					...body,
+			  });
 		if (!answer.saved) {
 			return refuse(Object.fromEntries(answer.problems.map((p) => [p.step, p.text])));
 		}
+		if (answer.start) startData.value = answer.start;
 		show(answer);
+		// A web address works only once its secret is made, in the start window.
+		const needsSecret =
+			made && answer.start?.kind === "webhook" && !answer.start.webhook?.has_secret;
 		toast.success(
-			wasOn && !answer.routine.enabled
+			needsSecret
+				? "Saved. It is switched off. Make its secret to use the web address."
+				: made || (wasOn && !answer.routine.enabled)
 				? "Saved. It is switched off. Try it, then switch it on."
 				: "Saved."
 		);
+		// show() first: the page is no longer dirty, so leaving asks nothing
+		if (made) await goTo(answer.routine.name);
+		if (needsSecret) startOpen.value = true;
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {
@@ -477,7 +540,7 @@ async function save() {
 
 // Read the routine again without touching steps the person is changing.
 async function refresh() {
-	if (!data.value) return;
+	if (!data.value || proposed.value) return;
 	try {
 		const answer = await api.getRoutineEditor(data.value.routine.name);
 		if (dirty.value) data.value = { ...data.value, busy: answer.busy };
@@ -523,7 +586,7 @@ watch(runOpen, (isOpen) => !isOpen && refresh());
 
 const back = () => router.push({ name: "AgentsList", query: { agent: props.agent } });
 onBeforeRouteLeave((to, from, next) => {
-	if (!dirty.value) return next();
+	if (!losesWork.value) return next();
 	let decided = false;
 	confirmDialog({
 		title: "Leave without saving?",
@@ -539,11 +602,16 @@ onBeforeRouteLeave((to, from, next) => {
 		},
 	});
 });
-const guard = (e) => dirty.value && e.preventDefault();
+const guard = (e) => losesWork.value && e.preventDefault();
 onMounted(() => {
 	window.addEventListener("beforeunload", guard);
 	load();
 });
 onBeforeUnmount(() => window.removeEventListener("beforeunload", guard));
 watch(() => props.routine, load);
+watch(proposal, (id) => {
+	if (!id) return;
+	data.value = null;
+	load();
+});
 </script>

@@ -41,6 +41,7 @@ from jarvis.agents import (
 	card,
 	guided_test,
 	own_skills,
+	routine_proposal,
 	routine_store,
 	schedule_text,
 	self_routines,
@@ -427,7 +428,16 @@ def precheck(tool: str, args: dict) -> dict:
 	if (target := draft["target"]) and not _update_diff(target, draft["values"], draft["steps"]):
 		# A card would only switch the routine off: say what an update takes instead.
 		frappe.throw(_(NOTHING_CHANGES))
+	if not target and _telegram_session():
+		# A new routine is only proposed: it is checked and saved on its page in Jarvis.
+		raise PermissionDeniedError(routine_proposal.TELEGRAM)
 	return call
+
+
+def _telegram_session() -> bool:
+	from jarvis.agents import telegram_cards
+
+	return telegram_cards.session_parts() is not None
 
 
 def _check_agent(user: str, spec: dict, fields: dict):
@@ -1059,7 +1069,9 @@ SAME_TITLE = (
 UPDATE_PROPOSED = (
 	"Nothing is saved. Saving changes the routine {0} (same id and run history) and switches it off."
 )
-PROPOSED = "Nothing is saved. A saved routine is switched off."
+PROPOSED = (
+	"Nothing is saved. The person checks the steps and saves it on the steps page; it is saved switched off."
+)
 # Live wave 31: the model showed the person raw ids ("(uaktrbrmta)"). Every answer on the routine
 # and template paths pairs an id with its title and carries this one fixed note.
 IDS_NOTE = "Ids are for calls only. Tell the person names and titles, never an id."
@@ -2300,7 +2312,8 @@ def _routine_card(user: str, call: dict) -> dict:
 		"kind": "routine",
 		# An update (``routine`` named) changes that routine: the card names it and what it was.
 		# Never the key ``draft`` (see ``_agent_card``).
-		"action": "update" if target else "create",
+		# A new routine is only proposed: the card opens its page, where the person saves it.
+		"action": "update" if target else routine_proposal.PROPOSE,
 		"routine": target.name if target else "",
 		"current_title": target.title if target else "",
 		"before": _before_line(target) if target else "",
@@ -2472,7 +2485,7 @@ def describe_save(tool: str, args: dict) -> str:
 			asks = ", no longer asks you before changes"
 		return f"Change routine {current}{renamed}{extra}{asks}, switched off".strip()
 	title = _shown(a.get("title") or a.get("template"), MAX_TITLE)
-	return f"Save routine {title}{extra}{asks}, switched off".strip()
+	return f"Proposed routine {title}{extra}{asks}, not saved yet".strip()
 
 
 def _shown(value, limit: int) -> str:

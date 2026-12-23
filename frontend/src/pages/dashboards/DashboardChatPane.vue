@@ -223,6 +223,30 @@
 						/>
 					</div>
 				</div>
+				<!-- A new routine the agent proposed: it is saved only on its steps page, opened
+				     in a new tab so an unsaved dashboard stays. It has no confirm button. -->
+				<div
+					v-else-if="isRoutineProposal(pa.preview?.card)"
+					class="flex flex-col gap-2 rounded-md p-3 ring-1 ring-outline-gray-modals"
+				>
+					<div class="flex min-w-0 flex-col gap-0.5">
+						<span class="break-words text-sm font-medium text-ink-gray-8">{{
+							pa.preview.card.title
+						}}</span>
+						<span class="text-xs text-ink-gray-6">{{
+							proposalLine(pa.preview.card)
+						}}</span>
+					</div>
+					<div class="flex items-center gap-2">
+						<Button variant="solid" label="Review steps" @click="openProposal(pa)" />
+						<Button
+							variant="ghost"
+							label="Discard"
+							:disabled="pa.busy"
+							@click="dismiss(pa)"
+						/>
+					</div>
+				</div>
 				<div
 					v-else
 					class="flex flex-col gap-2 rounded-md p-3 ring-1 ring-outline-gray-modals"
@@ -445,6 +469,7 @@ import { brand } from "@/branding";
 import { escapeHtml, turnErrorInfo } from "@/lib/errors";
 import { chatRefusalMessage, keepsChatCard } from "@/lib/chatCardActions";
 import { sortPendingCards } from "@/lib/sortPendingCards";
+import { isRoutineProposal, proposalLine, proposalRoute } from "@/lib/routineProposal";
 import { discardedTokens } from "@/lib/typedCardReply";
 import { compactOutcome } from "@/lib/compact";
 import { rejectionCopy } from "@/lib/sendRejectionCopy";
@@ -1055,6 +1080,12 @@ function openInFullChat(pa) {
 	if (!pa || !pa.conversation) return;
 	const { href } = router.resolve({ name: "Conversation", params: { id: pa.conversation } });
 	window.open(href, "_blank", "noopener,noreferrer");
+}
+
+function openProposal(pa) {
+	const to = proposalRoute(pa?.preview?.card, pa?.token);
+	if (!to) return;
+	window.open(router.resolve(to).href, "_blank", "noopener,noreferrer");
 }
 
 function removeCard(token) {
