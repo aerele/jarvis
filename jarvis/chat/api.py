@@ -1692,7 +1692,8 @@ def clear_chat_history() -> dict:
 	``deleted`` counts the conversations this request deleted. ``kept`` names the
 	skipped ones (kept because a reply is in progress or retained count evidence), and
 	``retained_count_plan_names`` identifies the latter subset when it is nonempty.
-	``failed`` counts and ``failed_names`` names the ones an error left undeleted. The
+	``failed`` counts and ``failed_names`` names the ones an error left undeleted;
+	``failed_not_tried`` (only when above 0) says how many of them were never tried. The
 	names let the client tell whether its open chat still exists without reading the
 	list again. Every listed conversation is in exactly one of deleted, skipped,
 	failed, or already gone (deleted by someone else meanwhile, not reported).
@@ -1711,10 +1712,12 @@ def clear_chat_history() -> dict:
 	kept: list[str] = []
 	retained_count_plan_names: list[str] = []
 	failed: list[str] = []
+	not_tried = 0
 	failures_in_a_row = 0
 	for at, name in enumerate(names):
 		if failures_in_a_row >= _FAILURES_IN_A_ROW_THAT_END_THE_REQUEST:
 			failed.extend(names[at:])
+			not_tried = len(names) - at
 			break
 		try:
 			outcome = _delete_idle_conversation(name)
@@ -1749,6 +1752,10 @@ def clear_chat_history() -> dict:
 		# Optional for a compatible response shape on older client releases. A
 		# client that does not know this field keeps its existing generic notice.
 		result["retained_count_plan_names"] = retained_count_plan_names
+	if not_tried:
+		# Optional, same rule: how many of ``failed`` were skipped after the run of
+		# failures, never tried. They stay counted in ``failed`` and ``failed_names``.
+		result["failed_not_tried"] = not_tried
 	return result
 
 
