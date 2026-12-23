@@ -256,7 +256,7 @@ class TestAStepTurnThatFails(_PlayFrames, CheckBase):
 				err = frappe.db.get_value(MSG, self._val(rid, "assistant_message"), "error") or ""
 				self.assertIn("session limit", err, "the chat row carries the provider's text")
 				reason = self._run(run).error or ""
-				self.assertIn("usage allowance", reason, "the run says it was a usage limit")
+				self.assertIn("usage limit reached", reason, "the run says it was a usage limit")
 				self.assertIn("7:20am (UTC)", reason, "and when it comes back")
 
 	def test_the_next_step_is_not_sent_after_a_failed_one(self):
@@ -305,20 +305,18 @@ class TestAUsageLimitReason(FrappeTestCase):
 		for text, note in cases.items():
 			with self.subTest(text=text):
 				reason = macros._plain_reason(text)
-				self.assertTrue(
-					reason.startswith("The model account\u2019s usage allowance was reached."), reason
-				)
+				self.assertTrue(reason.startswith("AI provider usage limit reached."), reason)
 				self.assertTrue(reason.endswith(note), reason)
 
 	def test_a_limit_without_a_reset_time_gets_the_headline_only(self):
 		self.assertEqual(
 			macros._plain_reason("Claude AI usage limit reached|1760000000"),
-			"The model account\u2019s usage allowance was reached.",
+			"AI provider usage limit reached.",
 		)
 
 	def test_other_errors_are_as_before(self):
 		self.assertEqual(macros._plain_reason("Daily limit of 5 emails reached"), "")
-		self.assertIn("request limit", macros._plain_reason("rate limit exceeded, resets in 5s"))
+		self.assertIn("Too many requests", macros._plain_reason("rate limit exceeded, resets in 5s"))
 		self.assertNotIn("Resets", macros._plain_reason("rate limit exceeded, resets in 5s"))
 
 	def test_a_credential_next_to_the_reset_time_never_reaches_the_reason(self):
@@ -335,9 +333,7 @@ class TestAUsageLimitReason(FrappeTestCase):
 			for pad in range(0, 32):
 				with self.subTest(secret=secret[:12], pad=pad):
 					reason = macros._plain_reason(f"{head}{',' * pad} {secret}")
-					self.assertTrue(
-						reason.startswith("The model account\u2019s usage allowance was reached.")
-					)
+					self.assertTrue(reason.startswith("AI provider usage limit reached."))
 					self.assertIn("Resets 7:20am (UTC)", reason, "the reset time is still said")
 					for part in ("Zq7", "Hunter", "Tk9", "sk-", "ant-api"):
 						self.assertNotIn(part, reason)

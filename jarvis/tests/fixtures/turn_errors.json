@@ -165,7 +165,7 @@
   },
   {
     "error": "LLM request failed: network connection error.",
-    "code": "connection"
+    "code": "gateway"
   },
   {
     "error": "Something new failed",
