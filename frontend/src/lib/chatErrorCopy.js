@@ -6,6 +6,7 @@
 import {
 	OFFLINE_MESSAGE,
 	SESSION_EXPIRED_MESSAGE,
+	isInternalCrash,
 	isNetworkFailure,
 	isSessionExpired,
 	messageText,
@@ -54,6 +55,13 @@ export function thrownActionError(e, fallback) {
 	const cause = causeOf(e);
 	const status = Number(e && e.status) || 0;
 	if (cause && status < 500) return { message: cause };
+	// A gateway answer (or an HTML one) means the server is restarting or busy, not that it crashed.
+	if ([502, 503, 504].includes(status) || isInternalCrash(e)) {
+		return {
+			code: "ServerRestarting",
+			message: "The server is restarting or busy. Wait a minute, then try again.",
+		};
+	}
 	return { code: "InternalError", message: fallback, hint: "Try again in a moment." };
 }
 
