@@ -761,7 +761,8 @@ async function init() {
 			return;
 		}
 		if (!caps.creatable_scopes.length) {
-			loadError.value = "You don't have permission to create wiki pages.";
+			loadError.value =
+				"You don't have permission to create wiki pages. Ask your workspace admin for access.";
 			return;
 		}
 		resetCreateForm();

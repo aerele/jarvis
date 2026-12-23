@@ -120,7 +120,7 @@ describe("micErrorCopy", () => {
 			)
 		).toBe(MIC_BLOCKED_MESSAGE);
 		expect(MIC_BLOCKED_MESSAGE).toBe(
-			"Allow microphone access in your browser settings, then try again."
+			"Your browser is blocking the microphone. Allow microphone access for this page in your browser settings, then try again."
 		);
 	});
 	it("keeps another plain recorder sentence and falls back when empty", () => {

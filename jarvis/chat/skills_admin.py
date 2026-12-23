@@ -203,7 +203,9 @@ def load(name: str) -> frappe._dict:
 	"""The skill's row by a name already checked to be text, or "deleted"."""
 	row = frappe.db.get_value(SKILL, {"name": name}, list(ROW_FIELDS), as_dict=True)
 	if not row:
-		frappe.throw(_("This skill was deleted."), frappe.DoesNotExistError)
+		frappe.throw(
+			_("This skill was deleted. Go back to the list and pick another."), frappe.DoesNotExistError
+		)
 	return row
 
 
@@ -305,7 +307,9 @@ def _lock_row(name: str, *extra_fields: str) -> frappe._dict:
 	with busy_as_retry():
 		row = frappe.db.get_value(SKILL, name, fields, as_dict=True, for_update=True)
 	if not row:
-		frappe.throw(_("This skill was deleted."), frappe.DoesNotExistError)
+		frappe.throw(
+			_("This skill was deleted. Go back to the list and pick another."), frappe.DoesNotExistError
+		)
 	return row
 
 

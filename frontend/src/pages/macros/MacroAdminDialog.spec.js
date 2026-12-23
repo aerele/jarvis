@@ -219,7 +219,9 @@ describe("MacroAdminDialog", () => {
 		api.adminGetMacro.mockRejectedValue(notFound);
 		const w = mount(MacroAdminDialog, { props: { modelValue: true, name: "m1" } });
 		await flushPromises();
-		expect(w.find(".jv-macro-admin-gone").text()).toBe("This macro was deleted.");
+		expect(w.find(".jv-macro-admin-gone").text()).toBe(
+			"This macro was deleted. Go back to the list and pick another."
+		);
 		expect(w.findAll("button").map((b) => b.text())).toEqual(["Close"]);
 		expect(w.emitted("gone")).toEqual([["m1"]]);
 		await w.find("button").trigger("click");

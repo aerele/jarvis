@@ -76,7 +76,7 @@ test("settledReasonMessage gives the specific reason for a card that settled as 
 	);
 	assert.match(
 		settledReasonMessage({ ok: false, reason_code: "tampered", pa_status: "Failed" }),
-		/integrity check/
+		/changed after it was prepared/
 	);
 	assert.match(
 		settledReasonMessage({ ok: false, reason_code: "unverifiable", pa_status: "Failed" }),
