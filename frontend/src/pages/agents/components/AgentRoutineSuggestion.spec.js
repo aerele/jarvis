@@ -101,7 +101,7 @@ describe("AgentRoutineSuggestion", () => {
 		await flushPromises();
 		await w.find("[data-set-up]").trigger("click");
 		await flushPromises();
-		expect(api.startRoutineSuggestion).toHaveBeenCalledWith("ag1", 0);
+		expect(api.startRoutineSuggestion).toHaveBeenCalledWith("ag1", 0, "Morning inbox digest");
 		expect(w.emitted("send")).toEqual([["Set up my digest"]]);
 		expect(w.find("[data-routine-suggestion]").exists()).toBe(false);
 	});

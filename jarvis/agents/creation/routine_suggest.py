@@ -35,7 +35,7 @@ PROMPT = (
 	'"when": "plain schedule words, for example Every weekday at 9:00", '
 	f'"steps": ["{MIN_STEPS} to {MAX_STEPS} short plain steps"], '
 	'"outcome": "one sentence on what the person gets", '
-	'"needs": ["connections it needs such as Gmail, or an empty list"]}]}. '
+	'"needs": ["outside apps it needs such as Gmail, never an ERPNext record type, or an empty list"]}]}. '
 	'If nothing in the day text fits, reply {"routines": []}.'
 )
 
@@ -142,7 +142,9 @@ def clamp(answer) -> list[dict]:
 		steps = [s for s in (_clean(s, MAX_STEP) for s in _list(item.get("steps"))) if s][:MAX_STEPS]
 		if not title or len(steps) < MIN_STEPS:
 			continue
-		needs = [n for n in (_clean(n, MAX_NEED) for n in _list(item.get("needs"))) if n][:MAX_NEEDS]
+		needs = [n for n in (_clean(n, MAX_NEED) for n in _list(item.get("needs"))) if n]
+		# "Task" is a record type the agent reads already: there is nothing to connect.
+		needs = [n for n in needs if not frappe.db.exists("DocType", n)][:MAX_NEEDS]
 		out.append(
 			{
 				"title": title,

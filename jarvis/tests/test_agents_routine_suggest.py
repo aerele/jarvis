@@ -34,6 +34,11 @@ class TestJob(UserAgentCase):
 	def stored(self, agent: str) -> str:
 		return frappe.db.get_value(DOCTYPE, agent, "suggested_routines") or ""
 
+	def test_a_record_type_is_no_app_to_connect(self):
+		"""A model that says a ToDo routine needs "ToDo" must not make the chat ask to connect it."""
+		(routine,) = routine_suggest.clamp({"routines": [_routine(1, needs=["ToDo", "Gmail"])]})
+		self.assertEqual(routine["needs"], ["Gmail"])
+
 	def test_good_answer_is_clamped_and_stored(self):
 		"""A model that returns 3 routines with HTML and huge text must not put more than 2, or markup, on the agent."""
 		agent = self.made()
@@ -159,6 +164,14 @@ class TestApi(UserAgentCase):
 		self.assertIn("Connect card", data["message"])
 		self.assertIn("Try it once", data["message"])
 		self.assertEqual(frappe.db.get_value(DOCTYPE, self.agent, "routine_suggestion_state"), "started")
+
+	def test_start_takes_the_routine_the_person_saw(self):
+		"""The list changed under the open card: the title decides, never the place."""
+		with _as(OWNER):
+			data = api_routine_suggest.start_routine_suggestion(self.agent, 0, "Routine 2")["data"]
+			self.assertIn('"Routine 2"', data["message"])
+			with self.assertRaises(frappe.ValidationError):
+				api_routine_suggest.start_routine_suggestion(self.agent, 0, "Gone")
 
 	def test_start_with_bad_index_changes_nothing(self):
 		"""A stale index must not flip the state to started."""

@@ -309,8 +309,8 @@ export const getRunView = (name) => post("jarvis.agents.api_run_view.get_run_vie
 
 // ── routine suggestions (first chat of a new agent) ───────────────────────────
 export const getRoutineSuggestions = (agent) => post(RS + "get_routine_suggestions", { agent });
-export const startRoutineSuggestion = (agent, index) =>
-	post(RS + "start_routine_suggestion", { agent, index });
+export const startRoutineSuggestion = (agent, index, title) =>
+	post(RS + "start_routine_suggestion", { agent, index, title });
 export const describeOwnRoutine = (agent) => post(RS + "describe_own_routine", { agent });
 export const dismissRoutineSuggestions = (agent) =>
 	post(RS + "dismiss_routine_suggestions", { agent });
