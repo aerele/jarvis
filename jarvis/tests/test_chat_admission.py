@@ -1216,8 +1216,15 @@ class TestDualSignalCoexistence(_AdmissionTestCase):
 				self._mk_msg(conv, seq, role=role, streaming=streaming, recovering=recovering)
 			if turn_state:
 				frappe.get_doc(
-					{"doctype": TURN, "run_id": f"lsc-{conv}", "conversation": conv, "seed_message": seed,
-					 "relay_target_id": target, "state": turn_state, "version": 1}
+					{
+						"doctype": TURN,
+						"run_id": f"lsc-{conv}",
+						"conversation": conv,
+						"seed_message": seed,
+						"relay_target_id": target,
+						"state": turn_state,
+						"version": 1,
+					}
 				).insert(ignore_permissions=True)
 			return conv
 
