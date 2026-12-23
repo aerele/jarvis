@@ -46,7 +46,8 @@ const SERVER_UNREADABLE =
 const SERVER_BUSY = "The server is restarting or busy. Wait a minute, then try again.";
 const SERVER_CRASHED =
 	"The server crashed and sent no reason. Try again. If it fails again, report the problem.";
-const SERVER_REFUSED = "The server refused the request and sent no reason.";
+const SERVER_REFUSED =
+	"The server refused the request and sent no reason. Reload the page, then try again. If it is refused again, ask your admin.";
 const REFUSAL_CLASS =
 	/Validation|Permission|DoesNotExist|Mandatory|Duplicate|LinkExists|Timestamp/;
 const STATUS_CAUSES = {

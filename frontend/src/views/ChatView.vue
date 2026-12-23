@@ -6238,7 +6238,10 @@ const errorInfoCache = new Map();
 // answer is re-read every half minute; without it the card stays on "try again after"
 // with no Retry until the page reloads.
 const errorClock = ref(0);
-const errorClockTimer = setInterval(() => (errorClock.value += 1), 30000);
+const errorClockTimer = setInterval(() => {
+	// Nothing failed in this chat: no card can change, so no re-read.
+	if (errorInfoCache.size) errorClock.value += 1;
+}, 30000);
 onBeforeUnmount(() => clearInterval(errorClockTimer));
 const expiredModels = computed(() => expiredModelMap(subscriptionNotice.expiredModels));
 function errorInfo(m) {
