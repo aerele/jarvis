@@ -267,6 +267,17 @@ describe("clearHistoryOutcome when chats could not be deleted", () => {
 		});
 	});
 
+	it("says the request stopped early when the server never tried some chats", () => {
+		const out = clearHistoryOutcome(
+			res({ failed: 6, failed_names: ["a", "b", "c", "d", "e", "f"], failed_not_tried: 3 }),
+			""
+		);
+		expect(out.failed).toBe(true);
+		expect(out.notice).toBe(
+			"Deleted 3 chats. Deleting chats stopped early. Several deletes failed in a row, so the rest were skipped. Select Delete my chats again."
+		);
+	});
+
 	it("counts the names when the count itself is missing or wrong", () => {
 		expect(clearHistoryOutcome({ ok: true, failed_names: ["a", "b"] }, "").notice).toBe(
 			failedChatsNotice(2)
