@@ -19,6 +19,13 @@
 				maxlength="140"
 				:disabled="!data || busy"
 			/>
+			<Badge
+				v-if="proposed"
+				data-not-saved
+				variant="subtle"
+				theme="orange"
+				label="Not saved"
+			/>
 			<TabButtons v-if="data && !proposed" v-model="tab" :buttons="TABS" />
 			<span class="flex-1" />
 			<span v-if="note" class="hidden text-sm text-ink-gray-6 lg:block" data-note>{{
@@ -213,6 +220,7 @@
 import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import {
+	Badge,
 	Button,
 	FeatherIcon,
 	Switch,
@@ -276,6 +284,8 @@ const steps = ref([]);
 const title = ref("New routine");
 const askFirst = ref(false);
 const baseline = ref("");
+// A proposal's snapshot as it opened: leaving asks only when the person changed it.
+const opened = ref("");
 const problems = ref({});
 const ready = ref(true);
 const selected = ref("");
@@ -303,6 +313,14 @@ const dirty = computed(
 		(!ready.value ||
 			snapshot(steps.value, title.value.trim(), askFirst.value) !== baseline.value)
 );
+// Leaving loses something: a change on a saved routine, or a change made to a proposal (an
+// untouched proposal still waits in the chat).
+const losesWork = computed(() =>
+	proposed.value
+		? !ready.value ||
+		  snapshot(steps.value, title.value.trim(), askFirst.value) !== opened.value
+		: dirty.value
+);
 const start = computed(() => {
 	const d = startData.value;
 	const kind = d?.kind || "manual";
@@ -316,6 +334,7 @@ const start = computed(() => {
 const note = computed(() => {
 	if (!data.value || busy.value) return "";
 	if (!ready.value) return "Fill in every condition.";
+	if (proposed.value) return "Save, then try it."; // the badge says it is not saved
 	if (dirty.value) return "Not saved yet. Save, then try it.";
 	return "";
 });
@@ -377,7 +396,9 @@ async function openProposal(id) {
 	lists.value = found.lists;
 	startData.value = found.start;
 	show(found.editor);
+	opened.value = baseline.value;
 	baseline.value = "";
+	tab.value = "steps";
 }
 const goTo = (name) =>
 	router.replace({
@@ -497,13 +518,19 @@ async function save() {
 		}
 		if (answer.start) startData.value = answer.start;
 		show(answer);
+		// A web address works only once its secret is made, in the start window.
+		const needsSecret =
+			made && answer.start?.kind === "webhook" && !answer.start.webhook?.has_secret;
 		toast.success(
-			made || (wasOn && !answer.routine.enabled)
+			needsSecret
+				? "Saved. It is switched off. Make its secret to use the web address."
+				: made || (wasOn && !answer.routine.enabled)
 				? "Saved. It is switched off. Try it, then switch it on."
 				: "Saved."
 		);
 		// show() first: the page is no longer dirty, so leaving asks nothing
 		if (made) await goTo(answer.routine.name);
+		if (needsSecret) startOpen.value = true;
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {
@@ -559,7 +586,7 @@ watch(runOpen, (isOpen) => !isOpen && refresh());
 
 const back = () => router.push({ name: "AgentsList", query: { agent: props.agent } });
 onBeforeRouteLeave((to, from, next) => {
-	if (!dirty.value) return next();
+	if (!losesWork.value) return next();
 	let decided = false;
 	confirmDialog({
 		title: "Leave without saving?",
@@ -575,7 +602,7 @@ onBeforeRouteLeave((to, from, next) => {
 		},
 	});
 });
-const guard = (e) => dirty.value && e.preventDefault();
+const guard = (e) => losesWork.value && e.preventDefault();
 onMounted(() => {
 	window.addEventListener("beforeunload", guard);
 	load();

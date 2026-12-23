@@ -11,14 +11,23 @@ const api = vi.hoisted(() => ({
 	createRoutine: vi.fn(),
 	getRoutineEditor: vi.fn(),
 	getRecordFields: vi.fn(),
+	getStepLists: vi.fn(),
+	getRoutineStart: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
 const router = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
-vi.mock("vue-router", () => ({
-	useRouter: () => router,
-	useRoute: () => ({ query: { proposal: "PA-1" } }),
-	onBeforeRouteLeave: () => {},
-}));
+// The page's leave guard, so a spec can leave the page.
+const leave = vi.hoisted(() => ({ guard: null }));
+vi.mock("vue-router", async () => {
+	const { reactive } = await import("vue");
+	const route = reactive({ query: { proposal: "PA-1" } });
+	return {
+		useRouter: () => router,
+		useRoute: () => route,
+		onBeforeRouteLeave: (fn) => (leave.guard = fn),
+		__route: route,
+	};
+});
 vi.mock(
 	"frappe-ui",
 	async () => (await import("@/pages/agents/components/frappeUiStubs.js")).stubs
@@ -29,10 +38,18 @@ vi.mock("./FlowView.vue", () => stub("FlowView"));
 vi.mock("./StepPanel.vue", () => stub("StepPanel"));
 vi.mock("./StepPicker.vue", () => stub("StepPicker"));
 vi.mock("./RoutineRuns.vue", () => stub("RoutineRuns"));
-vi.mock("@/pages/agents/components/RoutineStartDialog.vue", () => stub("RoutineStartDialog"));
+vi.mock("@/pages/agents/components/RoutineStartDialog.vue", () => ({
+	default: {
+		name: "RoutineStartDialog",
+		props: ["modelValue"],
+		template: `<div v-if="modelValue" data-start-open />`,
+	},
+}));
 vi.mock("@/pages/agents/components/RoutineRunDrawer.vue", () => stub("RoutineRunDrawer"));
 vi.mock("@/pages/agents/components/AgentAvatar.vue", () => stub("AgentAvatar"));
 
+import { __route } from "vue-router";
+import { confirmCalls } from "@/pages/agents/components/frappeUiStubs.js";
 import RoutineBuilder from "./RoutineBuilder.vue";
 
 const STEP = {
@@ -57,6 +74,8 @@ const START = { kind: "schedule", when: "Every Monday at 9:00 AM" };
 beforeEach(() => {
 	Object.values(api).forEach((f) => f.mockReset());
 	router.replace.mockReset();
+	__route.query = { proposal: "PA-1" };
+	confirmCalls.length = 0;
 	api.getAgent.mockResolvedValue({ name: "a1", agent_name: "Helper" });
 	api.getRoutineProposal.mockResolvedValue({
 		editor: { routine: routine(""), seen: "", busy: 0, proposal: "PA-1" },
@@ -82,7 +101,45 @@ describe("the routine page with a proposal", () => {
 		expect(w.find("[data-try]").attributes("disabled")).toBeDefined();
 		expect(w.find("[data-enabled] input").attributes("disabled")).toBeDefined();
 		expect(w.find("[data-tab='runs']").exists()).toBe(false);
-		expect(w.find("[data-note]").text()).toBe("Not saved yet. Save, then try it.");
+		// said once, at every width: the badge beside the name, the note only says what is next
+		expect(w.find("[data-not-saved]").text()).toBe("Not saved");
+		expect(w.find("[data-note]").text()).toBe("Save, then try it.");
+	});
+
+	it("leaving an untouched proposal asks nothing; leaving after a change asks once", async () => {
+		const w = await page();
+		const next = vi.fn();
+		leave.guard({}, {}, next);
+		expect(next).toHaveBeenCalledWith();
+		expect(confirmCalls).toHaveLength(0);
+		const unload = new Event("beforeunload", { cancelable: true });
+		window.dispatchEvent(unload);
+		expect(unload.defaultPrevented).toBe(false);
+		await w.find("[data-title]").setValue("Weekly to dos");
+		const stay = vi.fn();
+		leave.guard({}, {}, stay);
+		expect(stay).not.toHaveBeenCalled();
+		expect(confirmCalls).toHaveLength(1);
+		expect(confirmCalls[0].title).toBe("Leave without saving?");
+		w.unmount();
+	});
+
+	it("a proposal opened from the Runs tab of a saved routine shows its steps", async () => {
+		__route.query = {};
+		api.getRoutineEditor.mockResolvedValue({ routine: routine("R-0"), seen: "", busy: 0 });
+		api.getStepLists.mockResolvedValue({ steps: [] });
+		api.getRoutineStart.mockResolvedValue({ ...START, name: "R-0" });
+		const w = mount(RoutineBuilder, { props: { agent: "a1", routine: "R-0" } });
+		await flushPromises();
+		expect(w.find("[data-not-saved]").exists()).toBe(false);
+		await w.find("[data-tab='runs']").trigger("click");
+		expect(w.findComponent({ name: "RoutineRuns" }).exists()).toBe(true);
+		__route.query = { proposal: "PA-1" };
+		await w.setProps({ routine: "new" });
+		await flushPromises();
+		expect(w.find("[data-not-saved]").exists()).toBe(true);
+		expect(w.findComponent({ name: "RoutineRuns" }).exists()).toBe(false);
+		expect(w.findComponent({ name: "FlowView" }).exists()).toBe(true);
 	});
 
 	it("Save makes the routine in one call, then goes to its own address", async () => {
@@ -116,6 +173,31 @@ describe("the routine page with a proposal", () => {
 			params: { agent: "a1", routine: "R-1" },
 		});
 		expect(w.find("[data-note]").exists()).toBe(false); // saved: nothing to leave behind
+		expect(w.find("[data-not-saved]").exists()).toBe(false);
+		expect(w.find("[data-start-open]").exists()).toBe(false); // no web address, no secret
+	});
+
+	it("a saved web address routine opens its start window to make the secret", async () => {
+		const hook = { kind: "webhook", webhook: { url: "", has_secret: 0 } };
+		api.getRoutineProposal.mockResolvedValue({
+			editor: { routine: routine(""), seen: "", busy: 0, proposal: "PA-1" },
+			lists: { steps: [] },
+			start: hook,
+			saved_as: "",
+		});
+		api.saveRoutineProposal.mockResolvedValue({
+			routine: routine("R-1"),
+			seen: "",
+			busy: 0,
+			saved: 1,
+			problems: [],
+			start: { ...hook, name: "R-1" },
+		});
+		const w = await page();
+		expect(w.find("[data-start-open]").exists()).toBe(false);
+		await w.find("[data-save]").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-start-open]").exists()).toBe(true);
 	});
 
 	it("a refused step keeps the page where it is", async () => {
