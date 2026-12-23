@@ -50,6 +50,8 @@ class TestEmailAttachments(TestCase):
 			],
 		)
 		self.perm = start("frappe.has_permission", return_value=True)
+		# Reads the doctype's meta, which the mocked db above cannot serve.
+		start("jarvis.tools.send_email.refuse_printed_secrets")
 		self.make = start("frappe.core.doctype.communication.email.make", return_value={"name": "MOCK-COMM"})
 		start("frappe.sendmail", side_effect=AssertionError("real email forbidden"))
 		start("frappe.enqueue", side_effect=AssertionError("queueing forbidden"))

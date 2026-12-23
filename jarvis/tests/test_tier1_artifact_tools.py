@@ -25,6 +25,13 @@ from jarvis.tools.download_vcard import download_vcard
 # ---------------------------------------------------------------------
 
 
+def _printable_record() -> str:
+	"""A ToDo's name: a User holds credential fields, so it is never printed."""
+	return (
+		frappe.get_doc({"doctype": "ToDo", "description": "pdf probe"}).insert(ignore_permissions=True).name
+	)
+
+
 class TestDownloadPdfValidation(FrappeTestCase):
 	"""Argument / permission validation. No bytes are actually rendered;
 	these tests stop before the get_print call so the absence of
@@ -51,9 +58,8 @@ class TestDownloadPdfValidation(FrappeTestCase):
 				download_pdf("User", user_name)
 
 	def test_rejects_unknown_print_format(self):
-		user_name = frappe.db.get_value("User", filters={}, fieldname="name")
 		with self.assertRaises(InvalidArgumentError):
-			download_pdf("User", user_name, print_format="Print Format That Does Not Exist 9000")
+			download_pdf("ToDo", _printable_record(), print_format="Print Format That Does Not Exist 9000")
 
 
 class TestDownloadPdfEnvelope(FrappeTestCase):
@@ -62,7 +68,7 @@ class TestDownloadPdfEnvelope(FrappeTestCase):
 	shape - that's the contract the agent depends on."""
 
 	def test_returns_expected_envelope_shape(self):
-		user_name = frappe.db.get_value("User", filters={}, fieldname="name")
+		todo = _printable_record()
 		fake_bytes = b"%PDF-1.4 fake-content"
 		fake_file_doc = MagicMock(
 			name="fake-File-1",
@@ -82,7 +88,7 @@ class TestDownloadPdfEnvelope(FrappeTestCase):
 				return_value=fake_file_doc,
 			) as sf,
 		):
-			out = download_pdf("User", user_name)
+			out = download_pdf("ToDo", todo)
 
 		gp.assert_called_once()
 		sf.assert_called_once()
@@ -106,10 +112,10 @@ class TestDownloadPdfEnvelope(FrappeTestCase):
 		"""A print format that yields zero bytes is almost always a
 		misconfigured letterhead / template; surface as Invalid rather
 		than write a 0-byte File doc."""
-		user_name = frappe.db.get_value("User", filters={}, fieldname="name")
+		todo = _printable_record()
 		with patch("frappe.get_print", return_value=b""):
 			with self.assertRaises(InvalidArgumentError):
-				download_pdf("User", user_name)
+				download_pdf("ToDo", todo)
 
 
 _OTHER_READER = "jarvis-pdf-other-reader@example.com"
