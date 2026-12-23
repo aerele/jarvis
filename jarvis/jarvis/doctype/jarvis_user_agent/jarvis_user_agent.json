@@ -625,7 +625,7 @@
    "default": "0",
    "read_only": 1,
    "no_copy": 1,
-   "description": "Set by agent creation: it has routines to practise before they are switched on."
+   "description": "Set by agent creation: the chat opens only after the practice runs are right."
   },
   {
    "fieldname": "practice_json",
@@ -654,7 +654,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-23 12:00:00.000000",
+ "modified": "2026-12-23 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

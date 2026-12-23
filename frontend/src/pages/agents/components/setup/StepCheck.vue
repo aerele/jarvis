@@ -164,8 +164,8 @@
 			</div>
 
 			<p class="text-p-sm text-ink-gray-7" data-next>
-				Next: it practises on your real records usually in under a minute. Then you try it
-				and put it live.
+				Next: try it in its chat and put it live. New routines stay off until you run
+				practice.
 			</p>
 		</template>
 	</div>

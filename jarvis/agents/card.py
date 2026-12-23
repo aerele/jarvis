@@ -228,7 +228,7 @@ def _build(row, user: str, extras: dict) -> dict:
 			"made_from": extras["made_from"].get(row.name),
 			# BLD-1: a draft is seen by its owner only ("Draft, only you"; Go live).
 			"draft": bool(cint(row.get("is_draft"))),
-			# M-164: a draft made by the creation flow chats only after its routines are practised.
+			# M-164: the agent has routines to practise before they are switched on.
 			"needs_practice": bool(cint(row.get("needs_practice"))) and is_owner,
 			"practice_passed": _practice_passed(row) and is_owner,
 			# BLD-5: the guided test, the owner's only (questions, expected answers, marks).
