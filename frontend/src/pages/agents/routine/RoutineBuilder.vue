@@ -12,7 +12,7 @@
 			<span class="text-ink-gray-5">/</span>
 			<TextInput
 				v-model="title"
-				class="min-w-0 max-w-72 flex-1 font-semibold"
+				class="min-w-0 max-w-72 flex-1 font-semibold [&_input]:bg-transparent"
 				variant="ghost"
 				aria-label="Routine name"
 				data-title
