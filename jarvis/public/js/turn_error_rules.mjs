@@ -469,11 +469,11 @@ export default [
     "title": "{brand} cannot reach its AI service",
     "reason": "The AI service may be restarting or slow, which usually clears in a few minutes.",
     "memberSteps": [
-      "Wait {minutes} minutes, then select Retry.",
+      "Wait {minutes} minutes, then try again.",
       "If it keeps happening, report this problem to support."
     ],
     "adminSteps": [
-      "Wait {minutes} minutes, then select Retry.",
+      "Wait {minutes} minutes, then try again.",
       "If it keeps happening, report this problem to support."
     ],
     "passOn": "",
