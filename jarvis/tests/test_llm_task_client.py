@@ -227,11 +227,17 @@ class TestLLMTaskComplete(unittest.TestCase):
 
 	def test_a_reload_that_lands_mid_request_is_asked_again(self):
 		"""A new agent reloads the gateway config; the request in flight gets this 403 and the next works."""
-		reloaded = json.dumps(
-			{"ok": False, "error": {"type": "tool_error", "message": "Gateway requester authority changed"}}
+		# both shapes the gateway uses for a 403: an error object, and a plain error string
+		as_object = json.dumps(
+			{"error": {"type": "forbidden", "message": "Gateway requester authority changed"}}
 		).encode()
+		as_text = json.dumps({"ok": False, "error": "Error: Gateway requester authority changed"}).encode()
 		good = json.dumps({"ok": True, "result": {"content": [], "details": {"json": "All good."}}}).encode()
-		answers = [_streamed_response(status=403, body=reloaded), _streamed_response(body=good)]
+		answers = [
+			_streamed_response(status=403, body=as_object),
+			_streamed_response(status=403, body=as_text),
+			_streamed_response(body=good),
+		]
 		with (
 			patch("frappe.get_cached_doc", return_value=_settings()),
 			patch("requests.request", side_effect=answers) as post,
@@ -239,7 +245,7 @@ class TestLLMTaskComplete(unittest.TestCase):
 		):
 			out = lt.llm_task_complete("p", "i")
 		self.assertEqual(out, "All good.")
-		self.assertEqual(post.call_count, 2)
+		self.assertEqual(post.call_count, 3)
 
 	def test_oversize_response_raises(self):
 		big = b"x" * (lt._MAX_RESPONSE_BYTES + 1)
