@@ -343,6 +343,15 @@ def is_doctype(value) -> bool:
 	return isinstance(value, str) and 0 < len(value) <= 140 and bool(frappe.db.exists("DocType", value))
 
 
+def is_standard_report(value) -> bool:
+	"""A report that comes with an app: another site has it too, and its name is nobody's text."""
+	return (
+		isinstance(value, str)
+		and 0 < len(value) <= 140
+		and bool(frappe.db.exists("Report", {"name": value, "is_standard": "Yes"}))
+	)
+
+
 def is_timezone(value) -> bool:
 	return isinstance(value, str) and value in _timezones()
 
@@ -381,6 +390,7 @@ SHAPES = {
 	("routines", "*", "steps", "*", "step"): is_step,
 	("routines", "*", "steps", "*", "out"): _re(step_registry.OUT_RE),
 	("routines", "*", "steps", "*", "params", "doctype"): is_doctype,
+	("routines", "*", "steps", "*", "params", "report"): is_standard_report,
 	("routines", "*", "steps", "*", "params", "fields", "*"): _re(FIELD_RE),
 	("routines", "*", "steps", "*", "params", "order_by"): _re(ORDER_BY_RE),
 	("routines", "*", "steps", "*", "params", "key"): _re(FIELD_RE),
@@ -683,7 +693,7 @@ def problems_of(snapshot: dict) -> list[dict]:
 							"where": f"{step_where}.{fieldname}",
 							"message": PROBLEM_WORDS["filters"].format(n=n, field=fieldname),
 						}
-						for fieldname in _link_filters(params.get("doctype"), value)
+						for fieldname in _record_filters(params, value)
 					]
 					continue
 				rule = _rule_of(PARAM_RULES, name)
@@ -881,7 +891,7 @@ def record_places(snapshot: dict) -> set[str]:
 				for f in _link_defaults(doctype, params.get("defaults"), fixed_only=False)
 			)
 			out.update(
-				f"{base}.filters.{p}" for p in _link_filters(doctype, params.get("filters"), paths=True)
+				f"{base}.filters.{p}" for p in _record_filters(params, params.get("filters"), paths=True)
 			)
 	return out
 
@@ -1138,6 +1148,19 @@ def _filter_items(filters):
 		for n, f in enumerate(filters, start=1):
 			if isinstance(f, list | tuple) and len(f) in (3, 4):
 				yield f[-3], list(f[-2:]), str(n)
+
+
+def _record_filters(params: dict, filters, paths: bool = False) -> list[str]:
+	"""``_link_filters`` of a step's record type, or, for a report, its filters named after a
+	record type (``company``, ``customer_group``): a report does not say what a filter links to."""
+	if not params.get("report"):
+		return _link_filters(params.get("doctype"), filters, paths=paths)
+	found = []
+	for name, value in filters.items() if isinstance(filters, dict) else ():
+		# ``party_type: Customer`` holds a record type, the same on every site.
+		if is_doctype(frappe.unscrub(str(name))) and (paths or (_fixed(value) and not is_doctype(value))):
+			found.append(name)
+	return found
 
 
 def _link_filters(doctype, filters, paths: bool = False) -> list[str]:

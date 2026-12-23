@@ -64,6 +64,7 @@ class TestEveryStepKindHasWords(FrappeTestCase):
 	SAMPLE = {
 		"erp.list": {"doctype": "ToDo", "fields": ["name"]},
 		"erp.get": {"doctype": "ToDo", "name": "T-1", "fields": ["name"]},
+		"erp.report": {"report": "Accounts Receivable Summary", "fields": ["party", "outstanding"]},
 		"think.json": {"input_from": "context", "output_schema": {"properties": {"a": {}}}},
 		"check.rule": {"input_from": "context", "rule": "keep_if:total>10"},
 		"check.exists": {"input_from": "context", "doctype": "ToDo", "match_from": {"name": "id"}},

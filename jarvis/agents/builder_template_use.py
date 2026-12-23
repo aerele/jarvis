@@ -156,6 +156,10 @@ CANNOT_READ = (
 	"Step {step} of routine {n} works on {doctype} records, which you cannot {what}. Ask your "
 	"administrator for access, or pick another template (" + LIST_CALL + ")"
 )
+CANNOT_RUN = (
+	"Step {step} of routine {n} uses the report {report}, which you cannot open. Ask your "
+	"administrator for access, or pick another template (" + LIST_CALL + ")"
+)
 ROUTINE_PROBLEM = "Routine {n} cannot be made for you: "
 AGENT_PROBLEM = "The agent cannot be made for you: "
 CANNOT_MAKE = (
@@ -526,6 +530,7 @@ class Routine:
 		``holder``; plus the person's rights on each record type a step works on. ``settings``:
 		the keys the new agent will declare (``{{settings.x}}``)."""
 		from jarvis.agents import builder
+		from jarvis.agents.steps import report
 
 		self.rows, self.values = builder.routine_rows(user, self.spec, "", holder=holder, settings=settings)
 		if self.values["trigger_type"] == "schedule":
@@ -533,6 +538,8 @@ class Routine:
 		builder._when_words(self.values)  # a start it cannot say is refused, never shown as "by hand"
 		for row in self.rows:
 			params = json.loads(row["params_json"] or "{}")
+			if row["step"] == "erp.report" and not report.may_run(params["report"], user):
+				frappe.throw(_(CANNOT_RUN).format(step=row["step_no"], n=self.n, report=params["report"]))
 			doctype = params.get("doctype")
 			if not isinstance(doctype, str) or not doctype:
 				continue

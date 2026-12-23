@@ -89,6 +89,11 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 	if step == "erp.get":
 		which = params.get("name") or _from(params.get("name_from"), before)
 		return _("Open the {0} {1}: {2}.").format(doctype, which, _list(params.get("fields")))
+	if step == "erp.report":
+		limit = f" (at most {params['limit']} lines)" if params.get("limit") else ""
+		return _("Run the report {0}: {1}{2}.").format(
+			params.get("report") or "?", _list(params.get("fields")), limit
+		)
 	if step == "think.json":
 		props = list(((params.get("output_schema") or {}).get("properties") or {}).keys())
 		each = (
@@ -257,6 +262,7 @@ def _short(text) -> str:
 WORDED_PARAMS = {
 	"erp.list": frozenset({"doctype", "fields", "limit"}),
 	"erp.get": frozenset({"doctype", "name", "name_from", "fields"}),
+	"erp.report": frozenset({"report", "fields", "limit"}),
 	"think.json": frozenset({"input_from", "for_each"}),
 	"check.rule": frozenset({"input_from"}),
 	"check.exists": frozenset({"input_from", "doctype", "match_from", "when_found"}),
