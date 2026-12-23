@@ -125,6 +125,17 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 	if not result["claimed"]:
 		return {"ok": True, "skipped": result["skipped"]}
 
+	try:
+		return _prepare_claimed(run_id, relay_target_id, turn)
+	except Exception:
+		# Every write conflict too: Frappe would re-run the job, but the re-run finds the
+		# turn already ``preparing``, skips it, and the slot stays held until the watchdog.
+		return _fail_crashed_prepare(run_id, turn)
+
+
+def _prepare_claimed(run_id: str, relay_target_id: str | None, turn: dict) -> dict:
+	"""The body of ``run_prepare`` once it owns the turn (``preparing``, one chat slot
+	held). May raise: the caller turns that into an errored turn and frees the slot."""
 	conversation = turn["conversation"]
 	relay_target_id = relay_target_id or frappe.db.get_value(TURN, run_id, "relay_target_id")
 	version = int(turn["version"]) + 1
@@ -575,6 +586,40 @@ def _prepare_error(
 			)
 		except Exception:
 			pass
+
+
+def _fail_crashed_prepare(run_id: str, turn: dict) -> dict:
+	"""End a turn whose prepare raised, so its chat slot is free now and not after
+	``PREPARE_DEADLINE_S``. Does nothing when this prepare no longer owns the turn (it
+	reached ``ready``, or the watchdog or the user moved it on)."""
+	trace = frappe.get_traceback()
+	frappe.db.rollback()  # drop the half-done work; also starts a fresh snapshot
+	frappe.log_error(title="prepare.crashed", message=trace)
+	version = int(turn["version"]) + 1
+	row = frappe.db.get_value(TURN, run_id, ["state", "version", "assistant_message"], as_dict=True)
+	if not row or row.state != "preparing" or int(row.version) != version:
+		return {"ok": False, "reason": "prepare_crashed"}
+
+	conversation = turn["conversation"]
+	assistant_msg = row.assistant_message
+	if not assistant_msg:
+		# The error text and its Retry button live on the reply row. Best effort: the
+		# same fault may stop this insert too, and the slot must still be freed.
+		try:
+			_won, assistant_msg = _attach_placeholder_unit(conversation, run_id, version)
+		except Exception:
+			frappe.db.rollback()
+			assistant_msg = None
+	_prepare_error(
+		run_id,
+		version,
+		assistant_msg,
+		conversation,
+		frappe.db.get_value(CONV, conversation, "owner"),
+		"Could not prepare the message.",
+		code="internal",
+	)
+	return {"ok": False, "reason": "prepare_crashed"}
 
 
 def _load_dispatch_raw(run_id: str) -> dict:
