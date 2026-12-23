@@ -49,7 +49,7 @@ from jarvis.agents import (
 	templates,
 	triggers,
 )
-from jarvis.agents.steps import placeholders
+from jarvis.agents.steps import a_type, placeholders
 from jarvis.chat import user_agents
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 
@@ -1988,7 +1988,7 @@ def _when_words(values: dict) -> str:
 			frappe.throw(
 				_("Pick the event that starts the routine: after insert, on update, on submit or on cancel.")
 			)
-		return f"When a {values['event_doctype']} {happens}"
+		return f"When {a_type(values['event_doctype'])} {happens}"
 	if kind == "webhook":
 		return _("When a web call arrives (it sends: {0})").format(", ".join(_hook_fields(values)))
 	if kind == "app_event":
