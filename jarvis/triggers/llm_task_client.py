@@ -88,6 +88,24 @@ def _gateway_error_message(status: int, raw: bytes) -> str:
 		return f"llm-task invocation failed (HTTP {status})"
 
 
+# The gateway takes the caller's authority at the start of a request and refuses the request if
+# a config reload lands while it runs (a new agent was just pushed). The next request is fine.
+_RELOADED_MESSAGE = "Gateway requester authority changed"
+
+
+def _reloaded_under_us(status: int, raw: bytes) -> bool:
+	"""Whether a 403 is the gateway's own "config reloaded mid-request", not the plugin refusing
+	this site. Only the exact message counts, so a real refusal is never retried."""
+	if status != 403 or not raw:
+		return False
+	try:
+		payload = json.loads(raw.decode("utf-8"))
+	except Exception:
+		return False
+	error = payload.get("error") if isinstance(payload, dict) else None
+	return isinstance(error, dict) and error.get("message") == _RELOADED_MESSAGE
+
+
 def _is_starting_up(status: int, raw: bytes) -> bool:
 	"""Whether an llm-task answer means "gateway still starting": HTTP 503, or an error
 	envelope whose code is ``UNAVAILABLE``."""
@@ -275,9 +293,10 @@ def llm_task_complete(
 		status, raw = _call_route(plugin_routes.LLM_TASK_PATH, {"args": args}, timeout + _TIMEOUT_BUFFER_S)
 		# The agent runtime refuses work for ~40 s after a restart while it finishes its startup
 		# inspection (see agent_client.UNAVAILABLE_RETRY_BUDGET_SECONDS): wait it out instead of
-		# failing the trigger.
+		# failing the trigger. A reload that landed mid-request is retried the same way.
 		delay = _UNAVAILABLE_RETRY_DELAYS[min(attempt, len(_UNAVAILABLE_RETRY_DELAYS) - 1)]
-		if not _is_starting_up(status, raw) or time.monotonic() + delay > deadline:
+		again = _is_starting_up(status, raw) or _reloaded_under_us(status, raw)
+		if not again or time.monotonic() + delay > deadline:
 			break
 		attempt += 1
 		time.sleep(delay)
