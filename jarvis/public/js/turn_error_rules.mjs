@@ -463,7 +463,7 @@ export default [
   },
   {
     "code": "unreachable",
-    "pattern": "ws open failed|\\bunreachable\\b|connection timed out",
+    "pattern": "ws open failed|\\bunreachable\\b|connection timed out|unavailable during (?:gateway )?startup",
     "headline": "Your assistant cannot reach its AI service",
     "row": "T2-chat-turn-18",
     "title": "{brand} cannot reach its AI service",
@@ -548,7 +548,7 @@ export default [
   },
   {
     "code": "model-unavailable",
-    "pattern": "model[_ ]not[_ ]found|unknown model|no such model|model.*(does not exist|not available|not supported|decommissioned|not allowed)",
+    "pattern": "model[_ ]not[_ ]found|unknown model|no such model|issue with the selected model|model.*(does not exist|not available|not supported|decommissioned|not allowed)",
     "headline": "The AI model is not available",
     "row": "T1-20",
     "title": "{model} is not available",
@@ -672,7 +672,7 @@ export default [
         "passOn": "",
         "side": "provider",
         "tone": "wait",
-        "cause": "pause has ended"
+        "cause": "the short pause is over"
       }
     }
   },

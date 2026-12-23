@@ -528,7 +528,20 @@ const WINDOW =
   /\b(session|weekly|daily|monthly|hourly|5-hour|five-hour) limit\b/i;
 // "resets 7:20am (UTC)", "resets Mon 9:00am": the provider's own reset time, kept as written.
 const RESET_AT =
-  /\bresets?\s+(?:at\s+|on\s+)?(\d[^\n|\u00b7\u2219]{0,30}|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\s+[^\n|\u00b7\u2219]{1,30})/i;
+  /\bresets?\s+(?:at\s+|on\s+)?(\d[^\n|\u00b7\u2219]{0,30}|(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+[^\n|\u00b7\u2219]{1,30})/i;
+// "Nov 29, 9am (UTC)": a full date in UTC can be placed on the clock, so the card can tell
+// when it has passed. The year is the failure's, or the next one for a date before it.
+const RESET_UTC_DATE =
+  /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2}),?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(UTC\)/i;
+function utcDateMs(stated, failedAtMs) {
+  const m = RESET_UTC_DATE.exec(stated);
+  if (!m || !Number.isFinite(failedAtMs)) return NaN;
+  const month = MONTHS.findIndex((x) => x.toLowerCase() === m[1].toLowerCase());
+  const hour = (Number(m[3]) % 12) + (m[5].toLowerCase() === "pm" ? 12 : 0);
+  const year = new Date(failedAtMs).getUTCFullYear();
+  const at = (y) => Date.UTC(y, month, Number(m[2]), hour, Number(m[4] || 0));
+  return at(year) < failedAtMs - 24 * 3600 * 1000 ? at(year + 1) : at(year);
+}
 // Claude's "usage limit reached|1760000000": the reset as epoch seconds.
 const RESET_EPOCH = /usage limit reached\|(\d{10})\b/i;
 const KEY_REJECTED =
@@ -578,12 +591,11 @@ function resetWhen(text, waitS, failedAtMs, nowMs) {
   const epoch = Number.isFinite(failedAtMs) ? RESET_EPOCH.exec(text) : null;
   if (epoch) return at(Number(epoch[1]) * 1000);
   const stated = RESET_AT.exec(text);
-  if (stated)
-    return {
-      time: stated[1].trim().replace(/[.,;:]+$/, ""),
-      wait: "",
-      ms: NaN,
-    };
+  if (stated) {
+    const written = stated[1].trim().replace(/[.,;:]+$/, "");
+    const ms = utcDateMs(written, failedAtMs);
+    return Number.isFinite(ms) ? at(ms) : { time: written, wait: "", ms: NaN };
+  }
   return { time: "", wait: waitS ? waitPhrase(waitS) : "", ms: NaN };
 }
 
@@ -714,6 +726,9 @@ function fill(template, values) {
     .replace(/\{(\w+)\}/g, (match, key, at, whole) => {
       if (values[key]) return values[key];
       const fallback = FALLBACK[key] || "";
+      // A title names the limit, not its owner: "AI provider weekly limit reached".
+      if (key === "provider" && at === 0 && / limit reached$/.test(whole))
+        return "AI provider";
       const startsSentence = at === 0 || /[.!?]\s+$/.test(whole.slice(0, at));
       return startsSentence
         ? fallback.charAt(0).toUpperCase() + fallback.slice(1)
