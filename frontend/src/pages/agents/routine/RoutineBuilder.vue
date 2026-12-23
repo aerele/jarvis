@@ -340,6 +340,7 @@ async function load() {
 		agentRow.value = await api.getAgent(props.agent);
 		if (props.routine !== "new" && data.value?.routine.name !== props.routine)
 			await open(props.routine);
+		if (data.value && picked) firstPick();
 	} catch (e) {
 		error.value = errMessage(e);
 	} finally {
@@ -357,21 +358,17 @@ async function open(name) {
 	show(answer);
 }
 
-// The first pick makes the routine, then its own page opens. A start with settings opens its screen.
+// The first pick makes the routine and goes to its own address, where load() opens it. So a read
+// that fails is tried again there, and never makes a second routine.
 async function begin(kind) {
 	working.value = "make";
 	try {
 		const made = await api.createRoutine(props.agent, title.value.trim());
-		await open(made.routine.name);
+		picked = kind;
 		await router.replace({
 			name: "RoutineBuilder",
 			params: { agent: props.agent, routine: made.routine.name },
 		});
-		if (kind === "manual") picking.value = 0;
-		else {
-			wanted.value = kind;
-			startOpen.value = true;
-		}
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {
@@ -379,6 +376,16 @@ async function begin(kind) {
 	}
 }
 const wanted = ref("");
+let picked = "";
+// A start with settings opens its screen, else the list of steps opens.
+function firstPick() {
+	if (picked === "manual") picking.value = 0;
+	else {
+		wanted.value = picked;
+		startOpen.value = true;
+	}
+	picked = "";
+}
 
 function openStart() {
 	if (!data.value) return;

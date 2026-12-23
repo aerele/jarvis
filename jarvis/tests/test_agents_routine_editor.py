@@ -42,6 +42,17 @@ class TestRoutineEditor(KindsCase):
 		with _as(OWNER), self.assertRaisesRegex(frappe.ValidationError, "no steps yet"):
 			api_routines.set_routine_enabled(routine["name"], 1)
 
+	def test_an_empty_routine_starts_no_run(self):
+		name = self.new()["routine"]["name"]
+		with _as(OWNER):
+			for run in (api_routines.run_routine_now, api_routines.try_routine):
+				with (
+					self.subTest(run=run.__name__),
+					self.assertRaisesRegex(frappe.ValidationError, "no steps yet"),
+				):
+					run(name)
+		self.assertFalse(frappe.db.exists(RUN, {"routine": name}))
+
 	def test_nobody_else_can_make_open_or_save_it(self):
 		data = self.new()
 		name = data["routine"]["name"]

@@ -609,7 +609,10 @@ class TestAgentsContract(FrappeTestCase):
 		from jarvis.agents import routine_store
 
 		agent_a = _seed_agent(USER_A)
-		name = routine_store.save_routine({"agent": agent_a, "title": "stored", "enabled": 1}, owner=USER_A)
+		tell = {"step_no": 1, "step": "notify.owner", "params_json": '{"template": "Hi"}'}
+		name = routine_store.save_routine(
+			{"agent": agent_a, "title": "stored", "enabled": 1, "steps": [tell]}, owner=USER_A
+		)
 		self.assertEqual(
 			frappe.db.get_value("Jarvis Routine", name, ["routine_owner", "owner", "enabled"]),
 			(USER_A, USER_A, 0),

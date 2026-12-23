@@ -63,6 +63,7 @@ from jarvis.agents import (
 	error_words,
 	outside_text,
 	routine_ask,
+	routine_store,
 	run_reply,
 	step_registry,
 )
@@ -305,6 +306,9 @@ def start(
 		return existing
 	_keep_waiting(trigger, waiting)
 	step_rows = _routine_steps(routine)
+	if not step_rows:
+		# the routine page saves an empty routine; a run of it would only use up the day's budget
+		frappe.throw(_(routine_store.NO_STEPS))
 	step_registry.check_steps(step_rows, agent=row.agent)
 	_check_web_call_steps(trigger, step_rows)
 	_check_agent_outside(trigger, step_rows)
