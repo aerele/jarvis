@@ -893,13 +893,15 @@ def finalize_done(run_id: str, version: int) -> bool:
 	guarantees every effect reaches done, a permanently-failing enrichment can
 	NEVER strand a settled turn in ``finalizing`` (D2 §1a). Caller publishes
 	``message:enriched`` (SUX-7) AFTER commit. Returns won/lost. No commit."""
+	# COALESCE keeps MariaDB off the effect ``status`` index. This subquery takes locks, and
+	# through that index it locks every chat's open effects (deadlocks), not just this turn's.
 	return (
 		_run_cas(
 			f"""UPDATE `tab{TURN}`
 			SET state='done', done_at=%(now)s, version=version+1
 			WHERE name=%(r)s AND state='finalizing' AND version=%(v)s
 			  AND NOT EXISTS (
-			        SELECT 1 FROM `tab{EFFECT}` e WHERE e.turn=%(r)s AND e.status!='done'
+			        SELECT 1 FROM `tab{EFFECT}` e WHERE e.turn=%(r)s AND COALESCE(e.status,'')!='done'
 			  )""",
 			{"r": run_id, "now": _now(), "v": version},
 		)
