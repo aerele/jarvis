@@ -4,6 +4,7 @@ import { turnErrorInfo } from "../../../jarvis/public/js/turn_errors.mjs";
 import { agentName } from "@/branding";
 import { report as reportError } from "@shared/lib/errorReporter";
 import { exportFeedEntry } from "./exportFeed.js";
+import { failureLine } from "./failureLine.js";
 import { isMacroConversation, macroDoneEntry, noteMacroConversation } from "./macroFeed.js";
 
 // The notification feed, assembled client-side from realtime events — the bench
@@ -121,18 +122,18 @@ export function recordEvent(e) {
 			surface: "pwa_chat",
 			error_code: e.code || "run_error",
 			error_class: "RunError",
-			message: e.error || "Something went wrong during the run.",
+			message: e.error || "The run failed and sent no error text.",
 			conversation: conv,
 			run_id: e.run_id || "",
 		});
 		if (macroStep) return; // the run's end says how it went
 		// Same classified copy the chat shows, never the raw provider text.
-		const info = turnErrorInfo(e.error, e.code);
+		const info = turnErrorInfo(e.error, e.code, { brand: agentName });
 		push({
 			id: `err:${e.run_id || e.message_id}`,
 			kind: "task-failed",
 			title: "Task failed",
-			body: `${info.headline}. ${info.hint}`.trim(),
+			body: failureLine(info),
 			conversation: conv,
 			at,
 			read: false,

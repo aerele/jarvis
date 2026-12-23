@@ -57,8 +57,9 @@ vi.mock("frappe-ui", () => ({
 			"iconRight",
 		],
 		emits: ["click"],
-		template: `<button :disabled="disabled" @click="$emit('click')">{{ label }}</button>`,
+		template: `<button :disabled="disabled" @click="$emit('click')"><slot>{{ label }}</slot></button>`,
 	},
+	Badge: { name: "Badge", props: ["label"], template: "<span>{{ label }}</span>" },
 	Dropdown: { name: "Dropdown", props: ["options"], template: "<div><slot /></div>" },
 	FeatherIcon: { name: "FeatherIcon", template: "<i />" },
 	TabButtons: { name: "TabButtons", props: ["buttons", "modelValue"], template: "<div />" },
@@ -229,11 +230,11 @@ describe("DashboardChatPane surfaces a run that failed before its first token", 
 		});
 		const { wrapper } = mountPane();
 		await flushPromises();
-		const note = wrapper.find(".text-ink-red-4");
+		const note = wrapper.find(".jv-errcard");
 		expect(note.exists()).toBe(true);
 		// The row renders the classified headline and guidance. A named cause
 		// never shows the raw provider text, and there is no Details toggle.
-		expect(note.text()).toContain("The model’s request limit was reached");
+		expect(note.text()).toContain("Too many requests to your AI provider");
 		expect(note.text()).not.toContain("API rate limit reached");
 		expect(note.findAll("button").some((b) => b.text() === "Details")).toBe(false);
 		localStorage.removeItem("jarvis-dash-conv-u@x.com");
@@ -253,7 +254,7 @@ describe("DashboardChatPane failed-turn card names the exact cause", () => {
 		const { wrapper } = mountPane();
 		await flushPromises();
 		localStorage.removeItem("jarvis-dash-conv-u@x.com");
-		return wrapper.find(".text-ink-red-4");
+		return wrapper.find(".jv-errcard");
 	}
 
 	it("Report error opens a ticket draft carrying the scrubbed error and run id", async () => {
@@ -295,22 +296,22 @@ describe("DashboardChatPane failed-turn card names the exact cause", () => {
 		}
 	});
 
-	it("lists each failed model and has no Details toggle", async () => {
+	it("says why each model failed and whose side it is, with no Details toggle", async () => {
 		const note = await mountWithError(
 			"All models failed (2): openai_compat/jarvis-pool: 429 All credentials for model gpt-5.6-terra are cooling down (last error: usage_limit_reached: The usage limit has been reached); Retry-After: 169907 seconds (rate_limit) | anthropic/claude-opus-5: Failed to authenticate: OAuth session expired and could not be refreshed (auth)."
 		);
-		expect(note.text()).toContain("None of your models could answer");
-		expect(note.text()).toContain("gpt-5.6-terra");
-		expect(note.text()).toContain("Usage limit reached.");
-		expect(note.text()).toContain("claude-opus-5");
+		expect(note.text()).toContain("AI provider side · not Jarvis");
+		expect(note.text()).toContain("Claude and gpt-5.6-terra are unavailable");
+		expect(note.text()).toContain("gpt-5.6-terra, claude-opus-5");
+		expect(note.text()).toContain("Claude: sign-in expired. gpt-5.6-terra: usage limit");
+		expect(note.text()).toContain("Ask your workspace admin to reconnect Claude.");
 		expect(note.findAll("button").some((b) => b.text() === "Details")).toBe(false);
 		expect(note.find("pre").exists()).toBe(false);
 	});
 
-	it("shows the raw text with no toggle when it is the only reason", async () => {
+	it("says the side is not confirmed for an unknown cause", async () => {
 		const note = await mountWithError("zzq unclassifiable backend failure 4821");
-		expect(note.find("pre").text()).toContain("zzq unclassifiable backend failure 4821");
-		expect(note.findAll("button").some((b) => b.text() === "Details")).toBe(false);
+		expect(note.text()).toContain("Side not confirmed");
 	});
 });
 
@@ -1164,9 +1165,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 
 	it("retries an empty reply through the chat retry API", async () => {
 		const { wrapper } = await mountFailed();
-		expect(wrapper.find(".text-ink-red-4").text()).toContain(
-			"The model returned an empty reply"
-		);
+		expect(wrapper.find(".jv-errcard").text()).toContain("The AI model sent an empty reply");
 		await retryButton(wrapper).trigger("click");
 		await flushPromises();
 		expect(retryMessage).toHaveBeenCalledWith("m2");
@@ -1472,7 +1471,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 
 	it("offers no Retry for a cause a retry cannot fix", async () => {
 		const { wrapper } = await mountFailed(failed("401 Unauthorized"));
-		expect(wrapper.find(".text-ink-red-4").exists()).toBe(true);
+		expect(wrapper.find(".jv-errcard").exists()).toBe(true);
 		expect(retryButton(wrapper)).toBeUndefined();
 	});
 

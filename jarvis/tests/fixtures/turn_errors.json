@@ -33,7 +33,7 @@
   },
   {
     "error": "No API key found for provider anthropic",
-    "code": "runtime-setup"
+    "code": "authentication"
   },
   {
     "error": "ws open failed ECONNREFUSED",
@@ -269,7 +269,7 @@
   },
   {
     "error": "MCP connector google_drive failed: invalid_grant",
-    "code": "authentication"
+    "code": "connector-auth"
   },
   {
     "error": "⚠️ Agent couldn't generate a response. Please try again.",
@@ -466,5 +466,65 @@
   {
     "error": "Jarvis was restarted while answering, so this answer did not finish. Please send your message again.",
     "code": "restarted"
+  },
+  {
+    "error": "429: You have hit your ChatGPT usage limit (plus plan). Try again in ~29 min. (rate_limit)",
+    "code": "quota"
+  },
+  {
+    "error": "Provider openai is in cooldown (rate_limit)",
+    "code": "rate-limit"
+  },
+  {
+    "error": "MCP connector failed: invalid_grant",
+    "code": "connector-auth"
+  },
+  {
+    "error": "MCP connector failed: odd thing happened here.",
+    "code": "gateway"
+  },
+  {
+    "error": "Connection error.",
+    "code": "connection"
+  },
+  {
+    "error": "Provider openai has auth issue (skipping all models)",
+    "code": "authentication"
+  },
+  {
+    "error": "The assistant could not complete this response: provider said the widget broke badly.",
+    "code": "gateway"
+  },
+  {
+    "error": "sessions.create rejected: UNAVAILABLE: sessions.create unavailable during gateway startup",
+    "code": "unreachable"
+  },
+  {
+    "error": "There's an issue with the selected model (gpt-5.6-terra). It may not exist or you may not have access to it. Run --model to pick a different model.",
+    "code": "model-unavailable"
+  },
+  {
+    "error": "You've hit your weekly limit · resets Nov 29, 9am (UTC)",
+    "code": "quota"
+  },
+  {
+    "error": "chat device pairing request failed: customer has no running tenant; chat pairing requires an active container",
+    "code": "unreachable"
+  },
+  {
+    "error": "admin pair_chat_device returned no device_token",
+    "code": "runtime-setup"
+  },
+  {
+    "error": "chat device pairing failed: 401 Unauthorized",
+    "code": "runtime-setup"
+  },
+  {
+    "error": "mechanism_a pairing needs the gateway agent_token, but none is set",
+    "code": "runtime-setup"
+  },
+  {
+    "error": "chat device pairing request failed: rate_limited",
+    "code": "unreachable"
   }
 ]

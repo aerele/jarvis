@@ -20,6 +20,12 @@ describe("actionErrorCopy", () => {
 			"Couldn't compact this chat. Try again in a moment."
 		);
 	});
+	it("names a busy server when the status is all that came back", () => {
+		const busy = Object.assign(new Error("raw"), { status: 503, messages: [] });
+		expect(actionErrorCopy("Couldn't compact this chat", busy)).toBe(
+			"Couldn't compact this chat. The server is restarting or busy. Wait a minute, then try again."
+		);
+	});
 	it("never quotes a raw exception message", () => {
 		expect(
 			actionErrorCopy("Couldn't stop that run", new Error("TimeoutError: socket hang up"))

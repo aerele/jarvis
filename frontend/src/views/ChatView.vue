@@ -1057,155 +1057,39 @@
 									</svg>
 									<span>{{ m.error }}</span>
 								</div>
-								<div
+								<TurnErrorCard
 									v-else-if="m.error"
-									role="alert"
-									style="
-										border: 1px solid var(--red-bd);
-										border-radius: 11px;
-										background: var(--red-bg);
-										padding: 13px 15px;
-										display: flex;
-										align-items: flex-start;
-										gap: 10px;
+									:card="errorInfo(m).card"
+									:run-ref="m.name"
+									:no-change="errorInfo(m).noChange"
+									:status-url="errorInfo(m).statusUrl"
+									:status-label="errorInfo(m).statusLabel"
+									:can-retry="
+										hasCurrentMessageSnapshot &&
+										errorInfo(m).retryable &&
+										mi === retryIdx
 									"
-								>
-									<svg
-										width="17"
-										height="17"
-										style="margin-top: 1px; flex: none"
-										viewBox="0 0 24 24"
-										fill="none"
-										stroke="var(--red)"
-										stroke-width="1.9"
-										stroke-linecap="round"
-										stroke-linejoin="round"
-									>
-										<path
-											d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"
-										/>
-										<path d="M12 9v4M12 17h.01" />
-									</svg>
-									<div style="flex: 1">
-										<div
-											style="
-												font-size: 13.5px;
-												font-weight: 600;
-												color: var(--red);
-											"
-										>
-											{{ errorInfo(m).headline }}
-										</div>
-										<div
-											v-if="errorInfo(m).noChange"
-											style="
-												font-size: 12px;
-												color: var(--text-2);
-												margin-top: 3px;
-											"
-										>
-											No changes were made to your data.
-										</div>
-										<!-- #702: the "what you can do" line - mirrors ActionError.vue's
-										     `.jv-ae-hint`. A failover error lists each model and why it
-										     failed; the raw text shows only when it is the sole reason. -->
-										<div
-											v-if="errorInfo(m).models"
-											style="
-												font-size: 12.5px;
-												color: var(--text-2);
-												line-height: 1.5;
-												margin-top: 6px;
-											"
-										>
-											<div
-												v-for="(mod, mdi) in errorInfo(m).models"
-												:key="mdi"
-											>
-												<strong>{{ mod.model }}</strong>
-												{{ mod.reason }}.
-												{{ mod.next }}
-											</div>
-										</div>
-										<div
-											v-if="errorInfo(m).hint || errorInfo(m).statusUrl"
-											style="
-												font-size: 12.5px;
-												color: var(--text-2);
-												line-height: 1.5;
-												margin-top: 6px;
-											"
-										>
-											{{ errorInfo(m).hint }}
-											<a
-												v-if="errorInfo(m).statusUrl"
-												:href="errorInfo(m).statusUrl"
-												target="_blank"
-												rel="noopener noreferrer"
-												class="jv-err-link"
-												>{{ errorInfo(m).statusLabel }}
-												<span aria-hidden="true">&#8599;</span></a
-											>
-										</div>
-										<div
-											v-if="showsRawReason(errorInfo(m)) && m.error"
-											style="
-												font-size: 12px;
-												color: var(--text-2);
-												margin-top: 4px;
-												line-height: 1.5;
-												white-space: pre-wrap;
-												overflow-wrap: anywhere;
-											"
-										>
-											{{ m.error }}
-										</div>
-										<button
-											v-if="
-												hasCurrentMessageSnapshot &&
-												errorInfo(m).retryable &&
-												mi === retryIdx
-											"
-											class="jv-retry"
-											@click="retry(m.name)"
-											:disabled="retrying || busy"
-											:style="{
-												cursor: retrying || busy ? 'default' : 'pointer',
-												opacity: retrying || busy ? 0.6 : 1,
-											}"
-										>
-											{{ retrying || busy ? "Retrying…" : retryText }}
-										</button>
-										<!-- Expired chat sign-in: admins get the fix, members the hint above. Same
-										     look as the Retry button (shared .jv-retry class). -->
-										<button
-											v-if="
-												hasCurrentMessageSnapshot &&
-												errorInfo(m).action === 'reconnect' &&
-												canConnectModel
-											"
-											class="jv-retry"
-											@click="goReconnectSubscription(errorInfo(m).upstream)"
-										>
-											{{ errorInfo(m).actionLabel }}
-										</button>
-										<button
-											v-if="canReportError(m)"
-											type="button"
-											class="jv-retry"
-											:disabled="openSupportInFlight"
-											:style="{
-												cursor: openSupportInFlight
-													? 'default'
-													: 'pointer',
-												opacity: openSupportInFlight ? 0.6 : 1,
-											}"
-											@click="openErrorSupport(m)"
-										>
-											{{ __("Report error") }}
-										</button>
-									</div>
-								</div>
+									:retry-label="retryText"
+									:retrying="retrying || busy"
+									:can-reconnect="
+										hasCurrentMessageSnapshot &&
+										errorInfo(m).action === 'reconnect' &&
+										canConnectModel
+									"
+									:reconnect-label="errorInfo(m).actionLabel"
+									:can-add-model="
+										hasCurrentMessageSnapshot &&
+										errorInfo(m).code === 'quota' &&
+										!errorInfo(m).retryable &&
+										canConnectModel
+									"
+									:can-report="canReportError(m)"
+									:report-disabled="openSupportInFlight"
+									@retry="retry(m.name)"
+									@reconnect="goReconnectSubscription(errorInfo(m).upstream)"
+									@add-model="store.openSettings('aimodels')"
+									@report="openErrorSupport(m)"
+								/>
 							</template>
 							<template #below-body>
 								<!-- a draft block we cannot show: the error card INSTEAD of any draft card -->
@@ -4287,6 +4171,7 @@ import DateControl from "@/components/forms/DateControl.vue";
 import { DRAFT_DATE_CONTROL } from "@/lib/draftSurface";
 import ExportCard from "@/components/chat/ExportCard.vue";
 import GotoCard from "@/components/chat/GotoCard.vue";
+import TurnErrorCard from "@/components/chat/TurnErrorCard.vue";
 import { createGotoCountdown, GOTO_COUNTDOWN_MS, PAUSE } from "@/lib/gotoCountdown";
 import { exportSummary } from "@/lib/exportJobs.js";
 import ReportScope from "@/components/chat/ReportScope.vue";
@@ -4541,7 +4426,7 @@ import {
 	shouldHideNextStep,
 	thrownCardError,
 } from "@/lib/chatCardActions";
-import { errMessage, turnErrorInfo, showsRawReason } from "@/lib/errors";
+import { errMessage, turnErrorInfo } from "@/lib/errors";
 import {
 	actionErrorCopy,
 	causeOf,
@@ -6333,7 +6218,7 @@ const TURN_STATE_COPY = {
 	ready: () => "Starting…",
 	dispatching: () => "Starting…",
 	cancelled: () => "Cancelled",
-	errored: () => "Something went wrong",
+	errored: () => "Reply failed",
 	done: () => "",
 };
 function queuedChipLabel(pos, state) {
@@ -6350,6 +6235,15 @@ function queuedChipLabel(pos, state) {
 // several times per failed message per render, and classification is a regex
 // walk over the (capped) error text.
 const errorInfoCache = new Map();
+// A card with a wait ("used up until 3:01 PM") changes when that time passes, so the
+// answer is re-read every half minute; without it the card stays on "try again after"
+// with no Retry until the page reloads.
+const errorClock = ref(0);
+const errorClockTimer = setInterval(() => {
+	// Nothing failed in this chat: no card can change, so no re-read.
+	if (errorInfoCache.size) errorClock.value += 1;
+}, 30000);
+onBeforeUnmount(() => clearInterval(errorClockTimer));
 const expiredModels = computed(() => expiredModelMap(subscriptionNotice.expiredModels));
 function errorInfo(m) {
 	const meta = errorMeta.value[m.name] || {};
@@ -6363,7 +6257,9 @@ function errorInfo(m) {
 		meta.changed_data
 	}\u0000${m.provider || ""}\u0000${canConnectModel ? 1 : 0}\u0000${
 		known ? known.join(",") : "-"
-	}\u0000${m.model || ""}\u0000${m.modified || m.creation || ""}\u0000${Object.entries(
+	}\u0000${m.model || ""}\u0000${m.modified || m.creation || ""}\u0000${
+		brand.agentName || ""
+	}\u0000${hasOtherProvider.value ? 1 : 0}\u0000${errorClock.value}\u0000${Object.entries(
 		expiredModels.value
 	)
 		.map(([id, e]) => `${id}:${e.upstream}`)
@@ -6378,6 +6274,8 @@ function errorInfo(m) {
 				model: m.model,
 				expiredModels: expiredModels.value,
 				failedAtMs: toLocalMs(m.modified || m.creation) || undefined,
+				brand: brand.agentName || undefined,
+				otherProviders: hasOtherProvider.value,
 			}),
 			noChange: meta.changed_data === false,
 		};
@@ -6586,6 +6484,15 @@ const pickableModels = computed(() => {
 		tier: "",
 	}));
 });
+
+// True when the customer can pick a model from a second provider. A failed-reply card
+// offers "pick another provider's model" only then (#125): with one provider the step
+// is a dead end.
+const hasOtherProvider = computed(
+	() =>
+		!!ui.value.multi_provider &&
+		new Set(pickableModels.value.map((r) => r.provider).filter(Boolean)).size > 1
+);
 
 // Show the provider grouping only when the customer actually has a choice.
 // A subscription pool stores provider="" on every row, so without this the
@@ -15216,27 +15123,6 @@ onUnmounted(() => {
 .jv-ctxbtn:hover {
 	background: var(--surface-2);
 }
-.jv-retry {
-	margin-top: 10px;
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	padding: 6px 12px;
-	background: var(--red);
-	color: #fff;
-	border: none;
-	border-radius: 7px;
-	font-family: inherit;
-	font-size: 12px;
-	font-weight: 550;
-	cursor: pointer;
-}
-.jv-retry + .jv-retry {
-	margin-left: 8px;
-}
-.jv-retry:hover {
-	filter: brightness(0.94);
-}
 .jv-modelpill:hover {
 	background: var(--text) !important;
 	border-color: var(--text) !important;
@@ -16016,7 +15902,6 @@ onUnmounted(() => {
 }
 /* visible keyboard focus (UX #15) */
 .jv-iconbtn:focus-visible,
-.jv-retry:focus-visible,
 .jv-modelpill:focus-visible,
 .jv-macrocard-btn:focus-visible {
 	outline: 2px solid var(--cta);
@@ -19009,15 +18894,5 @@ onUnmounted(() => {
 .jv-slide-enter-from .jv-artifact-panel,
 .jv-slide-leave-to .jv-artifact-panel {
 	transform: translateX(100%);
-}
-.jv-err-link {
-	font: inherit;
-	color: inherit;
-	background: none;
-	border: 0;
-	padding: 0;
-	cursor: pointer;
-	text-decoration: underline;
-	text-underline-offset: 2px;
 }
 </style>

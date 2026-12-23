@@ -74,63 +74,37 @@
 							{{ m.content }}
 						</div>
 					</div>
-					<!-- assistant error: inline red note (ChatView semantics, compact).
-					     A run that failed before any reply leaves an EMPTY content and
-					     the reason in `error` (a rate limit, a provider outage), which
-					     is what the user needs to read here. -->
+					<!-- assistant error: ChatView's card. A run that failed before any
+					     reply leaves an EMPTY content and the reason in `error` (a rate
+					     limit, a provider outage), which is what the user needs here. -->
 					<!-- a cancelled / aged-out queued turn: muted note, not a failure -->
 					<div v-else-if="m.error && m.err.code === 'cancelled'" class="flex">
 						<div class="text-xs text-ink-gray-5" role="status">
 							{{ m.err.headline }}
 						</div>
 					</div>
-					<div v-else-if="m.error" class="flex">
-						<div class="max-w-[95%] text-sm text-ink-red-4" role="status">
-							<strong>{{ m.err.headline }}</strong>
-							<div v-if="m.err.models" class="mt-1 text-xs">
-								<div v-for="(mod, mdi) in m.err.models" :key="mdi">
-									<strong>{{ mod.model }}</strong> {{ mod.reason }}.
-									{{ mod.next }}
-								</div>
-							</div>
-							<p>
-								{{ m.err.hint }}
-								<a
-									v-if="m.err.statusUrl"
-									class="underline underline-offset-2"
-									:href="m.err.statusUrl"
-									target="_blank"
-									rel="noopener noreferrer"
-									>{{ m.err.statusLabel }}
-									<span aria-hidden="true">&#8599;</span></a
-								>
-							</p>
-							<pre
-								v-if="showsRawReason(m.err) && m.error"
-								class="mt-1 whitespace-pre-wrap break-words font-sans text-xs"
-								>{{ m.error }}</pre
-							>
-							<!-- the same retry API and target rule as ChatView -->
-							<div class="mt-1.5 flex gap-1.5">
-								<Button
-									v-if="m.err.retryable && m.name === retryTarget"
-									variant="subtle"
-									size="sm"
-									:label="retryButtonLabel"
-									:disabled="retryDisabled"
-									@click="retryFailed(m)"
-								/>
-								<Button
-									v-if="supportOn && m.err.support"
-									variant="subtle"
-									size="sm"
-									label="Report error"
-									:disabled="reportingError"
-									@click="reportError(m)"
-								/>
-							</div>
-						</div>
-					</div>
+					<!-- paletteVars: the card's tokens are not global (as for AskCard) -->
+					<TurnErrorCard
+						v-else-if="m.error"
+						:style="paletteVars"
+						:card="m.err.card"
+						:status-url="m.err.statusUrl"
+						:status-label="m.err.statusLabel"
+						:can-retry="m.err.retryable && m.name === retryTarget"
+						:retry-label="retryText"
+						:retrying="retryDisabled"
+						:can-reconnect="m.err.action === 'reconnect' && canConnectModel"
+						:reconnect-label="m.err.actionLabel"
+						:can-add-model="
+							m.err.code === 'quota' && !m.err.retryable && canConnectModel
+						"
+						:can-report="supportOn && !!m.err.support"
+						:report-disabled="reportingError"
+						@retry="retryFailed(m)"
+						@reconnect="goConnectModel"
+						@add-model="goConnectModel"
+						@report="reportError(m)"
+					/>
 					<!-- assistant: markdown, same renderer + prose classes as the
 					     Approvals/Agents surfaces (renderMarkdown escapes HTML first) -->
 					<div v-else class="flex flex-col">
@@ -426,6 +400,7 @@ import VoiceRecorder from "@/components/VoiceRecorder.vue";
 import AskCard from "@/components/chat/AskCard.vue";
 import CompactDialog from "@/components/chat/CompactDialog.vue";
 import ContextRing from "@/components/chat/ContextRing.vue";
+import TurnErrorCard from "@/components/chat/TurnErrorCard.vue";
 import UsagePill from "@/components/chat/UsagePill.vue";
 import { myUsage, loadMyUsage, takeUsage } from "@/stores/usage";
 import ModelEffortPicker from "@/components/chat/ModelEffortPicker.vue";
@@ -466,7 +441,7 @@ import {
 	isDraftPendingItem,
 } from "../../../../jarvis/public/js/shared/draft_pending.mjs";
 import { brand } from "@/branding";
-import { escapeHtml, turnErrorInfo, showsRawReason } from "@/lib/errors";
+import { escapeHtml, turnErrorInfo } from "@/lib/errors";
 import { chatRefusalMessage, keepsChatCard } from "@/lib/chatCardActions";
 import { sortPendingCards } from "@/lib/sortPendingCards";
 import { discardedTokens } from "@/lib/typedCardReply";
@@ -808,6 +783,7 @@ function errorNote(m) {
 	return turnErrorInfo(m.error, errorMeta.value[m.name] || "", {
 		provider: m.provider,
 		admin: canConnectModel,
+		brand: brand.agentName,
 	});
 }
 // Report error, as in the main chat: a ticket draft carrying the server's scrubbed copy of the
@@ -1278,9 +1254,6 @@ const RETRY_FALLBACK = "Couldn't retry that.";
 const retrying = ref(false);
 const retryDisabled = computed(
 	() => retrying.value || sending.value || runActive.value || compacting.value
-);
-const retryButtonLabel = computed(() =>
-	retrying.value || runActive.value ? "Retrying…" : retryText.value
 );
 let ownRunId = ""; // the turn this pane's last send or retry started
 let pendingRetry = ""; // the failed reply a retry replaces, until its run starts or ends

@@ -45,7 +45,7 @@ class TestErrorTaxonomy(unittest.TestCase):
 		self.assertIn("directive_refused", codes)
 		self.assertGreater(codes.index("directive_refused"), codes.index("session-ended"))
 		for text in (REFUSAL_TEXT, NUL_TEXT):
-			self.assertEqual(headline_for(text), "This message was not sent")
+			self.assertEqual(headline_for(text), "Message has a blocked part")
 
 	def test_the_restart_error_the_server_writes_gets_the_restarted_rule(self):
 		# The PWA and desk show the restart copy and Resend only when this rule matches.
@@ -94,13 +94,13 @@ class TestSubscriptionExpiredRule(unittest.TestCase):
 		self.assertEqual(classify_error_text(cases[0]["error"]), "subscription-expired")
 		self.assertEqual(classify_error_text(cases[1]["error"]), "subscription-expired")
 
-	def test_non_subscription_authentication_stays_authentication(self):
+	def test_non_subscription_sign_in_failures_are_not_subscription_expired(self):
 		self.assertEqual(
 			classify_error_text("OpenAI API error: 401 Unauthorized. Incorrect API key provided: sk-xxxx"),
 			"authentication",
 		)
 		self.assertEqual(
-			classify_error_text("MCP connector google_drive failed: invalid_grant"), "authentication"
+			classify_error_text("MCP connector google_drive failed: invalid_grant"), "connector-auth"
 		)
 		self.assertEqual(
 			classify_error_text(
@@ -126,6 +126,16 @@ class TestSubscriptionExpiredRule(unittest.TestCase):
 		self.assertEqual(headline_for(cases[5]["error"]), "Kimi (Moonshot) sign-in expired")
 		# A strong signal that names no upstream still has no placeholder in it.
 		self.assertEqual(headline_for("auth_unavailable: unauthorized"), "Sign-in expired")
+
+
+class TestFailoverHeadline(unittest.TestCase):
+	def test_a_failover_with_one_cause_is_named_by_that_cause(self):
+		limit = (
+			"All models failed (2): openai/gpt-6.2-sol: Provider openai is in cooldown (rate_limit) | "
+			"openai/gpt-5.6-terra: 429: You have hit your ChatGPT usage limit (plus plan). "
+			"Try again in ~29 min. (rate_limit) | usage_limit_reached"
+		)
+		self.assertEqual(headline_for(limit), "AI provider usage limit reached")
 
 
 class TestModelFailures(unittest.TestCase):

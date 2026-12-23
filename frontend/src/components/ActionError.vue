@@ -57,10 +57,16 @@ const HEADLINES = {
 // The person's words when a refusal carries them (error.person_message).
 const err = computed(() => personError(props.error));
 
-const headline = computed(() => HEADLINES[err.value.code] || "Something went wrong");
 // Internal = nobody on the workspace can fix it: the bench's InternalError, or a 5xx.
 const internal = computed(
 	() => err.value.code === "InternalError" || Number(err.value.status) >= 500
+);
+// A code with no headline of its own still says whose fault it is (#125): the server
+// crashed, or it refused the action for the reason in the message below.
+const headline = computed(
+	() =>
+		HEADLINES[err.value.code] ||
+		(internal.value ? "The server crashed during this action" : "This action was refused")
 );
 const reportable = computed(() => props.canReport && internal.value);
 const hint = computed(
