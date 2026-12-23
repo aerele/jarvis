@@ -200,9 +200,9 @@ for (const [name, e, fallback, expected] of [
 // rewrite. It reads as the connection card (tracker #125: a retry, side
 // Network), not "unreachable" (we never lost the connection) and not
 // "internal" (the old behavior - a dead-end headline with no next step).
-test("#702: the observed string classifies as connection, not unreachable or internal", () => {
+test("#702: the observed string classifies as gateway, not unreachable or internal", () => {
 	const info = turnErrorInfo("LLM request failed: network connection error.");
-	assert.equal(info.code, "connection");
+	assert.equal(info.code, "gateway");
 	assert.notEqual(info.code, "unreachable");
 	assert.notEqual(info.code, "internal");
 	assert.match(info.hint, /try/i);

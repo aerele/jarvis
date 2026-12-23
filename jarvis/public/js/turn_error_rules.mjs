@@ -964,7 +964,7 @@ export default [
   },
   {
     "code": "connection",
-    "pattern": "\\b(econnreset|econnrefused|enotfound|eai_again|etimedout)\\b|failed to fetch|socket hang up|certificate.*(expired|invalid)|tls handshake|network connection error|^\\W*connection error\\b|:\\s*connection error\\.",
+    "pattern": "\\b(econnreset|econnrefused|enotfound|eai_again|etimedout)\\b|failed to fetch|socket hang up|certificate.*(expired|invalid)|tls handshake|^\\W*connection error\\b|:\\s*connection error\\.",
     "headline": "Connection to your AI provider dropped",
     "row": "T1-14",
     "title": "Connection to {provider} dropped",
