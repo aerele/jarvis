@@ -73,7 +73,7 @@
 			<AgentRoutineSuggestion
 				:agent="current"
 				:messages="messages"
-				:busy="busy"
+				:busy="busy || !!agentThread.sync"
 				:tick="activityKey"
 				@send="send"
 			/>
