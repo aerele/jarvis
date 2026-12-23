@@ -24,6 +24,8 @@ const {
 	landingStep,
 	isLlmApplying,
 	isLlmApplyStuck,
+	llmApplyStuckState,
+	applyStuckMessage,
 	isContainerUnavailable,
 	needsNetworkCheck,
 	hasNetworkIntent,
@@ -195,6 +197,31 @@ describe("llm_apply_stuck (jarvis#825)", () => {
 		forgetReady();
 		verdict({ ready: false, reason: "llm_applying" });
 		expect(await isLlmApplyStuck()).toBe(false);
+	});
+
+	it("names why it is stuck from the server's token, and keeps today's sentence without one", async () => {
+		verdict({ ready: false, reason: "llm_apply_stuck", apply_state: "unreachable" });
+		expect(await llmApplyStuckState()).toBe("unreachable");
+		expect(applyStuckMessage("unreachable", true)).toBe(
+			"Your ERP could not contact Jarvis to finish the AI change. Select Retry. If it fails again, report the problem to support."
+		);
+		expect(applyStuckMessage("unreachable", false)).toBe(
+			"Your ERP could not contact Jarvis to finish the AI change. Ask your workspace admin to retry the change."
+		);
+		// An older server, a token this client does not know, or another reason.
+		forgetReady();
+		verdict({ ready: false, reason: "llm_apply_stuck" });
+		expect(await llmApplyStuckState()).toBe("");
+		forgetReady();
+		verdict({ ready: false, reason: "llm_applying", apply_state: "pending" });
+		expect(await llmApplyStuckState()).toBe("");
+		for (const unknown of ["", "later", "constructor", undefined])
+			expect(applyStuckMessage(unknown, true)).toBe(
+				"It looks like the last change to your AI setup got stuck. Retry to finish it."
+			);
+		expect(applyStuckMessage("later", false)).toBe(
+			"It looks like the last change to your AI setup got stuck. Ask your administrator to retry it."
+		);
 	});
 
 	it("does NOT trip the full-screen onboarding gate", async () => {

@@ -107,6 +107,41 @@ export function cancelCopy(reason) {
     : CANCEL_FALLBACK;
 }
 
+// Why an AI change got stuck ("Your last AI update didn't finish" banner). The server sends one
+// closed token, `apply_state`, on the llm_apply_stuck readiness reply. Each row is the cause,
+// then the step an admin takes. A member is always sent to their admin.
+const APPLY_STUCK_ROWS = {
+  pending: [
+    "Your AI change was sent, but no confirmation came back.",
+    "Select Retry to send it again.",
+  ],
+  waiting: [
+    "Your AI change is still waiting its turn.",
+    "Wait a few minutes. If it does not finish, select Retry.",
+  ],
+  unreachable: [
+    "Your ERP could not contact Jarvis to finish the AI change.",
+    "Select Retry. If it fails again, report the problem to support.",
+  ],
+  rate_limited: [
+    "Jarvis was limiting requests when your AI change was sent.",
+    "Wait a few minutes, then select Retry.",
+  ],
+};
+const APPLY_STUCK_MEMBER_STEP = "Ask your workspace admin to retry the change.";
+
+// The cause and the next step for a stuck AI change, or "" for a missing or unknown token (the
+// caller then keeps its own sentence).
+export function applyStuckCopy(state, isAdmin) {
+  if (
+    typeof state !== "string" ||
+    !Object.prototype.hasOwnProperty.call(APPLY_STUCK_ROWS, state)
+  )
+    return "";
+  const [cause, adminStep] = APPLY_STUCK_ROWS[state];
+  return `${cause} ${isAdmin ? adminStep : APPLY_STUCK_MEMBER_STEP}`;
+}
+
 // Mirrors MAX_MESSAGE_CHARS in frontend/src/lib/errors.js (smaller, for the panel).
 const MAX_REASON_CHARS = 300;
 

@@ -1269,7 +1269,31 @@ def _provisioning_verdict(raw: dict, hard_reason: str) -> dict:
 	# converging: a stuck apply (jarvis#825). Surface an honest, retryable state
 	# instead of silently routing an established, chatting customer to the setup
 	# wizard.
-	return {"ready": False, "reason": "llm_apply_stuck"}
+	verdict = {"ready": False, "reason": "llm_apply_stuck"}
+	if apply_state := _apply_state(raw.get("last_sync_status")):
+		verdict["apply_state"] = apply_state
+	return verdict
+
+
+# The writers of ``last_sync_status`` (jarvis_settings.py) start it with these literal
+# texts. More specific first: the bare "pending:" takes the other pending states.
+_APPLY_STATE_PREFIXES = (
+	("pending: waiting", "waiting"),
+	("failed: admin unreachable", "unreachable"),
+	("failed: rate-limited", "rate_limited"),
+	("pending:", "pending"),
+)
+
+
+def _apply_state(status) -> str:
+	"""A closed token for why a stuck apply stopped, from the start of the status text.
+	One of pending, waiting, unreachable, rate_limited, or "" for any other status.
+	Never the status text itself: it can carry the text of an exception."""
+	status = str(status or "").strip()
+	for prefix, token in _APPLY_STATE_PREFIXES:
+		if status.startswith(prefix):
+			return token
+	return ""
 
 
 def _llm_missing_verdict(settings) -> dict:

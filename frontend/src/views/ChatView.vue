@@ -2685,11 +2685,7 @@
 					v-else-if="llmApplyStuck"
 					type="warning"
 					title="Your last AI update didn't finish"
-					:message="
-						canRetryApply
-							? 'It looks like the last change to your AI setup got stuck. Retry to finish it.'
-							: 'It looks like the last change to your AI setup got stuck. Ask your administrator to retry it.'
-					"
+					:message="applyStuckMessage(llmApplyState, canRetryApply)"
 					style="margin-bottom: 10px"
 				>
 					<template v-if="canRetryApply" #action>
@@ -4478,6 +4474,8 @@ import {
 	needsLlmConnection,
 	isLlmApplying,
 	isLlmApplyStuck,
+	llmApplyStuckState,
+	applyStuckMessage,
 	isContainerUnavailable,
 	needsNetworkCheck,
 	NETWORK_INTENT_URL,
@@ -4834,6 +4832,13 @@ const llmApplying = ref(false);
 // genuinely cannot answer, and before #825 it silently bounced the customer to the
 // setup wizard. Its own honest banner with a Retry that re-drives the saved config.
 const llmApplyStuck = ref(false);
+// Why it is stuck, as the closed token the server sends ("" when it names none).
+const llmApplyState = ref("");
+// Re-read both halves off the one memoized readiness verdict.
+async function readApplyStuck() {
+	llmApplyState.value = await llmApplyStuckState();
+	llmApplyStuck.value = await isLlmApplyStuck();
+}
 // True while a Retry (resyncLlm) is in flight, so the button shows progress and
 // cannot be double-clicked into the server's 180s throttle for no reason.
 const retryingApply = ref(false);
@@ -4865,7 +4870,7 @@ async function retryApply() {
 	}
 	try {
 		forgetReady();
-		llmApplyStuck.value = await isLlmApplyStuck();
+		await readApplyStuck();
 		llmApplying.value = await isLlmApplying();
 	} catch (e) {
 		/* leave the last known state */
@@ -5512,7 +5517,7 @@ watch(
 			// can leave this pane on a stuck apply, so re-derive it here too off the
 			// same dropped verdict.
 			try {
-				llmApplyStuck.value = await isLlmApplyStuck();
+				await readApplyStuck();
 			} catch (e) {
 				/* leave the last known state */
 			}
@@ -14890,11 +14895,7 @@ onMounted(async () => {
 	// ...and the llm_apply_stuck half (jarvis#825): same fail-open posture, an
 	// unreachable backend just leaves the stuck banner off. Rides the same memoized
 	// verdict as the two flags above, so still no extra round trip.
-	isLlmApplyStuck()
-		.then((v) => {
-			llmApplyStuck.value = v;
-		})
-		.catch(() => {});
+	readApplyStuck().catch(() => {});
 	// ...and the expired chat sign-in (jarvis.subscription_health): one shared, realtime-refreshed
 	// reading. Same fail-open posture: an unreachable backend just leaves the banner off.
 	loadSubscriptionNotice();
