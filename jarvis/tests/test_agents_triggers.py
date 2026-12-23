@@ -9,7 +9,7 @@ import frappe
 from frappe.utils import add_days, get_system_timezone, getdate, now_datetime
 
 from jarvis.agents import routine_store, triggers
-from jarvis.tests._user_agent_helpers import OTHER, OWNER, UserAgentCase
+from jarvis.tests._user_agent_helpers import ONE_STEP, OTHER, OWNER, UserAgentCase
 
 ROUTINE = "Jarvis Routine"
 START = "jarvis.agents.runner.start"
@@ -38,7 +38,13 @@ class TestRoutineTriggers(UserAgentCase):
 		return self.agent.name
 
 	def routine(self, *, enabled=True, owner=OWNER, **values) -> str:
-		fields = {"agent": self.agent_with_room(owner), "title": "r", "trigger_type": "manual", **values}
+		fields = {
+			"agent": self.agent_with_room(owner),
+			"title": "r",
+			"trigger_type": "manual",
+			"steps": [dict(ONE_STEP)],
+			**values,
+		}
 		name = routine_store.save_routine(fields, owner=owner)
 		if enabled:
 			routine_store.set_enabled(name, True, owner=owner)

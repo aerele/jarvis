@@ -9,7 +9,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from jarvis.agents import access, door, routine_store
 from jarvis.chat import user_agents, user_agents_api
-from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
+from jarvis.tests._user_agent_helpers import DOCTYPE, ONE_STEP, OTHER, OWNER, UserAgentCase, _as
 
 CONV = "Jarvis Conversation"
 SESSION = "Jarvis Chat Session"
@@ -437,7 +437,8 @@ class TestAgentDoor(UserAgentCase):
 	def test_shared_user_may_own_a_routine_on_the_agent(self):
 		self.share(("User", OTHER))
 		with _as(OTHER):
-			name = routine_store.save_routine({"agent": self.agent.name, "title": "My copy"}, owner=OTHER)
+			values = {"agent": self.agent.name, "title": "My copy", "steps": [dict(ONE_STEP)]}
+			name = routine_store.save_routine(values, owner=OTHER)
 		self.assertEqual(frappe.db.get_value("Jarvis Routine", name, "routine_owner"), OTHER)
 		self.share()
 		with _as(OTHER):

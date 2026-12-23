@@ -18,6 +18,8 @@ OTHER = "ua-other@example.com"
 RUNTIME_WORD = "open" + "claw"
 AGENT_URL = "ws://127.0.0.1:1"
 DEFAULT_NAME = "Overdue invoices"
+# The smallest routine that may be switched on: one with no steps is refused.
+ONE_STEP = {"step_no": 1, "step": "notify.owner", "params_json": '{"template": "Hi"}'}
 
 
 class UserAgentCase(JarvisSettingsSnapshot, FrappeTestCase):

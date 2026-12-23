@@ -14,6 +14,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis.exceptions import JarvisError, PermissionDeniedError
+from jarvis.tests._user_agent_helpers import ONE_STEP
 from jarvis.tests.test_part3_security import _as, _ensure_user
 from jarvis.tools.get_list import get_list
 from jarvis.tools.query import query
@@ -609,9 +610,8 @@ class TestAgentsContract(FrappeTestCase):
 		from jarvis.agents import routine_store
 
 		agent_a = _seed_agent(USER_A)
-		tell = {"step_no": 1, "step": "notify.owner", "params_json": '{"template": "Hi"}'}
 		name = routine_store.save_routine(
-			{"agent": agent_a, "title": "stored", "enabled": 1, "steps": [tell]}, owner=USER_A
+			{"agent": agent_a, "title": "stored", "enabled": 1, "steps": [dict(ONE_STEP)]}, owner=USER_A
 		)
 		self.assertEqual(
 			frappe.db.get_value("Jarvis Routine", name, ["routine_owner", "owner", "enabled"]),
