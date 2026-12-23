@@ -93,9 +93,14 @@
 						:can-retry="m.err.retryable && m.name === retryTarget"
 						:retry-label="retryText"
 						:retrying="retryDisabled"
+						:can-reconnect="m.err.action === 'reconnect' && canConnectModel"
+						:reconnect-label="m.err.actionLabel"
+						:can-add-model="m.err.code === 'quota' && canConnectModel"
 						:can-report="supportOn && !!m.err.support"
 						:report-disabled="reportingError"
 						@retry="retryFailed(m)"
+						@reconnect="goConnectModel"
+						@add-model="goConnectModel"
 						@report="reportError(m)"
 					/>
 					<!-- assistant: markdown, same renderer + prose classes as the

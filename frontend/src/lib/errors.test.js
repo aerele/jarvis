@@ -136,7 +136,7 @@ for (const [name, e, fallback, expected] of [
 		"frappe-ui's composed message",
 		{ message: FRAPPE_UI_MESSAGE, exc_type: "ValidationError", messages: [] },
 		"Could not save the routine",
-		"Could not save the routine. The server refused the request and sent no reason.",
+		"Could not save the routine. The server refused the request and sent no reason. Reload the page, then try again. If it is refused again, ask your admin.",
 	],
 	[
 		"a crash class with the status lost",
