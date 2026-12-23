@@ -744,3 +744,21 @@ test("a used-up ChatGPT plan names ChatGPT, the limit and the reset time (#125)"
   ])
     assert.ok(!shown.includes(banned), banned);
 });
+
+test("a reset written as a UTC date is placed on the clock, so a past one says it has reset", () => {
+  const text = "You've hit your weekly limit \u00b7 resets Nov 29, 9am (UTC)";
+  const failedAtMs = Date.UTC(2026, 10, 25, 8, 0);
+  const before = turnErrorInfo(text, undefined, {
+    failedAtMs,
+    nowMs: failedAtMs,
+  });
+  assert.equal(before.card.title, "AI provider weekly limit reached");
+  assert.match(before.card.reason, /is used up until /);
+  assert.doesNotMatch(before.card.reason, /no reset time/);
+  const after = turnErrorInfo(text, undefined, {
+    failedAtMs,
+    nowMs: Date.UTC(2026, 11, 23),
+  });
+  assert.match(after.card.reason, /was used up until /);
+  assert.deepEqual(after.card.steps, ["The limit has reset. Try again."]);
+});
