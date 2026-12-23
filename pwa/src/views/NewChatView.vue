@@ -235,7 +235,7 @@ async function send(text = input.value) {
 		}
 	} catch {
 		error.value =
-			"Your browser could not prepare the message. Your draft is kept. Send it again, or reload the page.";
+			"The app failed before the message left this device. Your draft is kept. Send it again, or reload the page.";
 		preserveDraft();
 		return;
 	}

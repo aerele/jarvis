@@ -324,7 +324,9 @@ it("typed partial approval reconciles receipts without exposing Retry", async ()
 	await open();
 	await send("confirm 1");
 	expect(recoveryState.requests).toHaveLength(0);
-	expect(wrapper.text()).toContain("The approved action stopped partway.");
+	expect(wrapper.text()).toContain(
+		"The confirmation went through, but one or more actions failed."
+	);
 	expect(wrapper.findComponent(Composer).props("sending")).toBe(false);
 });
 

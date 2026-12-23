@@ -127,8 +127,8 @@ export function deliveryFailureCause(error) {
 			: "The server crashed and sent no reason. Select Check delivery before you send it again. If it fails again, report the problem.";
 	if (status >= 400)
 		return said
-			? `The server refused your message.${said} Reload the page, then send it again.`
-			: "The server refused your message and sent no reason. Reload the page, then send it again.";
+			? `The server refused your message.${said}`
+			: "The server refused your message and sent no reason.";
 	if (typeof navigator !== "undefined" && navigator.onLine === false)
 		return "Your device is offline, so the message could not reach the server. Check your internet connection, then select Check delivery.";
 	if (NETWORK_ERROR_RE.test(error.message || ""))
@@ -140,8 +140,7 @@ export function deliveryFailureCause(error) {
 	// captured on the live site exactly this way).
 	if (isInternalCrash(error))
 		return "The reply stopped before finishing, and the server may be restarting. Wait 2 minutes, then select Check delivery.";
-	if (error instanceof TypeError)
-		return "Your browser could not prepare the message to send. Reload the page, then send it again.";
+	if (error instanceof TypeError) return "The app failed before the message left this device.";
 	return said ? `${said.trim()} Select Check delivery before you send it again.` : NO_ANSWER;
 }
 
@@ -188,7 +187,11 @@ function deliveryFailureLead(error) {
 	if (error?.status === 403 || error?.exc_type === "PermissionError")
 		return "Access was refused. Sign in again, or ask your workspace admin to restore your access, then check delivery. Your message is kept.";
 	if (error?.deliveryUncertain) return error.message;
-	return deliveryFailureCause(error);
+	// Every note ends on the delivery check: a message that looks unsent may have run.
+	const cause = deliveryFailureCause(error);
+	return /check delivery/i.test(cause)
+		? cause
+		: `${cause} Your message is kept here. Check delivery before you send it again.`;
 }
 
 // The toast beside the bubble lives 3 seconds: the title and where to look,

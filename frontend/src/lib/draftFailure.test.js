@@ -40,7 +40,7 @@ test("a partial failure never says nothing was saved", () => {
 		error: { message: "Second step failed.", hint: "Part of this may already be saved." },
 	});
 	assert.equal(f.partial, true);
-	assert.match(f.note, /draft is saved/);
+	assert.match(f.note, /draft may be saved/);
 	assert.doesNotMatch(f.note, /nothing/i);
 });
 
@@ -98,7 +98,7 @@ test("a message without a full stop still reads as two sentences", () => {
 	});
 	assert.equal(
 		p.note,
-		"Part of the draft is saved: Half saved! Open the record, check what was saved, then fix the rest."
+		"Part of the draft may be saved: Half saved! Open the record, check what was saved, then fix the rest."
 	);
 });
 
