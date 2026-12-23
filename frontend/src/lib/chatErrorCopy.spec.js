@@ -77,6 +77,12 @@ describe("causeOf and thrownActionError", () => {
 			message: "Due Date is required.",
 		});
 	});
+	it("a 503 says the server is restarting, not crashed, and offers no report", () => {
+		expect(thrownActionError(server("", { status: 503 }), "Could not confirm.")).toEqual({
+			code: "ServerRestarting",
+			message: "The server is restarting or busy. Wait a minute, then try again.",
+		});
+	});
 	it("a 5xx is internal even with a server sentence", () => {
 		expect(
 			thrownActionError(server("Oops", { status: 500 }), "Could not discard this action.")
