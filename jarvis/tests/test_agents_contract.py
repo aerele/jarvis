@@ -163,6 +163,7 @@ ENDPOINTS = {
 		"delete_routine",
 		"run_routine_now",
 		"try_routine",
+		"mark_try",
 		"list_runs",
 		"get_run",
 		"list_steps",

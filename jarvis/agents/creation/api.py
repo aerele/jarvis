@@ -218,9 +218,10 @@ def connect_app(name: str, app: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def practice_start(agent: str) -> dict:
+def practice_start(agent: str, routine: str) -> dict:
+	"""Try one routine of the agent; the others keep their tries and marks."""
 	_begin()
-	return practice_mod.start(agent)
+	return practice_mod.start(agent, routine)
 
 
 @frappe.whitelist(methods=["POST"])  # read only

@@ -67,12 +67,12 @@ describe("AgentRunsView list", () => {
 		expect(w.find("[data-run='b'] [data-run-sub]").classes()).toContain("text-ink-red-4");
 	});
 
-	it("marks a practice run with a grey Practice badge, never blue", async () => {
+	it("marks a try with a grey Try it badge, never blue", async () => {
 		api.listRunView.mockResolvedValue([row("p", { kind: "practice", outcome: "" })]);
 		const w = mountView();
 		await flushPromises();
 		const badge = w.find("[data-practice-badge]");
-		expect(badge.text()).toBe("Practice");
+		expect(badge.text()).toBe("Try it");
 		expect(badge.attributes("data-theme")).toBe("gray");
 		expect(w.find("[data-run-sub]").text()).toBe("Done · 48 s");
 	});
@@ -83,7 +83,7 @@ describe("AgentRunsView list", () => {
 		await flushPromises();
 		expect(w.find("[data-runs-empty]").text()).toContain("No runs yet");
 		expect(w.find("[data-runs-empty]").text()).toContain(
-			"Each time a routine runs, or you run a practice, it shows here."
+			"Each time a routine runs, or you try one, it shows here."
 		);
 	});
 });

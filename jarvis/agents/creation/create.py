@@ -244,8 +244,9 @@ def made_rows(rows: list[dict], made: list[dict]) -> list[dict]:
 
 
 def switch_on_routines(agent_doc) -> None:
-	"""Switch on the routines that are ON in the practice and marked right. Any other stays off and
-	waits for a practice run. One routine that refuses stays off; the rest still go on."""
+	"""Switch on the draft's routines that are included and whose try is marked right. Any other
+	stays off and waits for its try. One routine that refuses (``practice.switch_on_refusal``: its
+	steps changed after the try) stays off; the rest still go on."""
 	from jarvis.agents import routine_store
 
 	try:

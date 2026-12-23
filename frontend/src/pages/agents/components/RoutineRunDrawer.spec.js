@@ -6,6 +6,8 @@ const api = vi.hoisted(() => ({
 	stopRun: vi.fn(),
 	getRun: vi.fn(),
 	submitRunDrafts: vi.fn(),
+	markTry: vi.fn(),
+	setRoutineEnabled: vi.fn(),
 }));
 const approvals = vi.hoisted(() => ({ decideApproval: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => api);
@@ -476,9 +478,9 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 		return w;
 	};
 
-	it("marks a dry run with a Test badge", async () => {
+	it("marks a try with a Try it badge", async () => {
 		const w = await open(run("completed", { trigger: "dry_run" }));
-		expect(w.find("[data-test-badge]").exists()).toBe(true);
+		expect(w.find("[data-test-badge]").text()).toBe("Try it");
 		expect((await open(run("completed"))).find("[data-test-badge]").exists()).toBe(false);
 	});
 
@@ -831,5 +833,67 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 			expect(w.emitted("changed")).toBeUndefined();
 			expect(w.find("[data-draft-submit]").exists()).toBe(true);
 		});
+	});
+});
+
+describe("RoutineRunDrawer: Right or Wrong for a try", () => {
+	const finished = (extra = {}) =>
+		run("completed", {
+			trigger: "dry_run",
+			test: {
+				finished: 1,
+				changes: [{ description: "Call Acme" }],
+				changes_total: 1,
+				...extra,
+			},
+		});
+	const open = async (r) => {
+		const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: r } });
+		await flushPromises();
+		return w;
+	};
+	beforeEach(() => {
+		api.markTry.mockReset();
+		api.setRoutineEnabled.mockReset();
+	});
+
+	it("after Right it asks to switch on, and Switch on calls the switch and closes", async () => {
+		api.markTry.mockResolvedValue({ name: "r1", enabled: 0 });
+		api.setRoutineEnabled.mockResolvedValue({ name: "r1", enabled: 1, practice: null });
+		const w = await open(finished());
+		await w.find("[data-mark-right]").trigger("click");
+		await flushPromises();
+		expect(api.markTry).toHaveBeenCalledWith("r1", "run1", "right");
+		expect(w.find("[data-try-ask-on]").text()).toBe("It is right. Switch it on?");
+		expect(w.find("[data-try-keep-off]").text()).toBe("Keep it off");
+		await w.find("[data-try-switch-on]").trigger("click");
+		await flushPromises();
+		expect(api.setRoutineEnabled).toHaveBeenCalledWith("r1", true);
+		expect(w.emitted("update:modelValue")).toEqual([[false]]);
+	});
+
+	it("Keep it off closes and switches nothing; Wrong keeps it off and says what to do", async () => {
+		api.markTry.mockResolvedValue({ name: "r1", enabled: 0 });
+		const w = await open(finished());
+		await w.find("[data-mark-right]").trigger("click");
+		await flushPromises();
+		await w.find("[data-try-keep-off]").trigger("click");
+		expect(api.setRoutineEnabled).not.toHaveBeenCalled();
+		expect(w.emitted("update:modelValue")).toEqual([[false]]);
+		const wrong = await open(finished());
+		await wrong.find("[data-mark-wrong]").trigger("click");
+		await flushPromises();
+		expect(api.markTry).toHaveBeenLastCalledWith("r1", "run1", "wrong");
+		expect(wrong.find("[data-try-wrong]").text()).toContain("try it again");
+		expect(wrong.find("[data-try-switch-on]").exists()).toBe(false);
+	});
+
+	it("says plainly when the try found nothing to act on, and offers no verdict for a real run", async () => {
+		const empty = await open(finished({ changes: [], changes_total: 0, notices: [] }));
+		expect(empty.find("[data-try-empty]").text()).toContain("found nothing to act on");
+		expect((await open(finished())).find("[data-try-empty]").exists()).toBe(false);
+		expect((await open(run("completed"))).find("[data-try-verdict]").exists()).toBe(false);
+		const failed = run("failed", { trigger: "dry_run", test: { finished: 1 } });
+		expect((await open(failed)).find("[data-try-verdict]").exists()).toBe(false);
 	});
 });

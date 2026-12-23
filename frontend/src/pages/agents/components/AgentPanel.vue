@@ -75,8 +75,6 @@
 								@ask="(text) => emit('ask', text)"
 								@send="(text) => emit('send', text)"
 								@view-runs="runsOpen = true"
-								@change-rules="askChangeRules"
-								@open-settings="openSettings"
 								@practiced="reloadAgent"
 							/>
 							<AgentComputerSection :agent="agent" @setup="openComputerSettings" />

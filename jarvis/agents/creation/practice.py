@@ -1,10 +1,16 @@
-"""Practice after creation (M-164): every routine of a new draft agent runs once as a dry run
-(``runner.DRY_RUN``: reads, thinks and checks run, the first write is only planned), and the owner
-marks each one right or wrong. Only a routine marked right is switched on; the chat never waits for
-the practice. Owner only, draft agent only; nothing here writes ERP data.
+"""Try it (M-164, the owner's decision of 2026-12-23): a routine runs once as a test
+(``runner.DRY_RUN``: reads, thinks and checks run, the first write is only planned), one routine at
+a time, and its owner marks the try right or wrong. Nothing here writes ERP data.
 
-``Jarvis User Agent.practice_json`` is ``{routines: [{key, routine, run, verdict, enabled}], passed,
-error}``; ``create.create`` seeds it. Turning a routine off also turns it off in the setup's plan."""
+The rule (``switch_on_refusal``, checked by the routine's own save, so on every switch-on path): a
+routine that acts by itself (``acts_by_itself``) switches on only after a try of what it does now
+was marked right. Any other routine switches on at once. A draft agent's switch only puts a routine
+in what goes on at go live (``held_state``), and go live switches on only the ones marked right.
+
+``Jarvis User Agent.practice_json`` is ``{routines: [{key, routine, run, verdict, enabled,
+version}], passed, error}``; ``create.create`` seeds it. ``version`` is the routine version the
+marked try ran (``Jarvis Routine Run.routine_version``): a change of the steps, the start or "Ask me
+first" bumps the routine's version, so the old mark no longer counts; a new title does not."""
 
 import json
 
@@ -29,6 +35,7 @@ WRITE_STEPS = {
 }
 FAILED_STATUSES = ("failed", "stopped")
 STEP_STATE = {"ok": "ok", "error": "wrong"}
+TRY_FIRST = "Try it once first. This routine makes changes on its own."
 
 
 # -- storage ------------------------------------------------------------------- #
@@ -46,7 +53,7 @@ def _own_draft(agent: str) -> dict:
 	if not row or row.owner != user:
 		frappe.throw(_("This agent was not found, or it belongs to someone else."), frappe.PermissionError)
 	if not (cint(row.is_draft) or cint(row.needs_practice)):
-		frappe.throw(_("Practice is only for an agent that is a draft or has new routines to try."))
+		frappe.throw(_("This agent has no routine waiting for its try."))
 	return row
 
 
@@ -57,14 +64,9 @@ def _data(row) -> dict:
 
 
 def _save(agent: str, data: dict) -> None:
-	was = bool(data.get("passed"))
+	# Nothing switches on here: after Right the owner presses Switch on (or Keep it off).
 	data["passed"] = _chat_open(data)
 	frappe.db.set_value(AGENT, agent, "practice_json", json.dumps(data, default=str))
-	if data["passed"] and not was and not cint(frappe.db.get_value(AGENT, agent, "is_draft")):
-		# A live agent: the routines practised and left ON start now (a draft waits for go live).
-		from jarvis.agents.creation import create
-
-		create.switch_on_routines(frappe.get_doc(AGENT, agent))  # reads owner and practice_json
 
 
 def _on(data: dict) -> list[dict]:
@@ -74,11 +76,6 @@ def _on(data: dict) -> list[dict]:
 def _chat_open(data: dict) -> bool:
 	"""Every routine still ON is marked right (none ON: nothing to practise)."""
 	return all(r.get("verdict") == "right" for r in _on(data))
-
-
-def is_passed(practice_json: str) -> bool:
-	"""Has the practice passed."""
-	return bool(engine._json(practice_json).get("passed"))
 
 
 def _setup_for(agent: str, user: str):
@@ -127,24 +124,23 @@ def _row_of(rows: list[dict], item: dict) -> dict:
 
 
 # -- actions ------------------------------------------------------------------- #
-def start(agent: str) -> dict:
-	"""Dry-run every routine that is ON. A missing app stops it before anything runs."""
+def start(agent: str, routine: str) -> dict:
+	"""Try one routine of the agent: a test run of that routine only, the others keep their runs
+	and marks. A missing app stops it before anything runs."""
 	from jarvis.agents import runner
 
 	row = _own_draft(agent)
 	user = frappe.session.user
 	data = _data(row)
+	item = _item(data, routine)
 	data["error"] = None
-	on_routines = {r["routine"] for r in _on(data)}
 	rows = [
-		{**p, "enabled": p.get("routine") in on_routines}
-		for p in _plan_rows(_setups_for(agent, user))
-		if p.get("routine")
+		{**p, "enabled": True} for p in _plan_rows(_setups_for(agent, user)) if p.get("routine") == routine
 	]
 	missing = plan.missing_apps(rows)
 	if missing:
 		link = plan.app_connect(missing[0])
-		users = [r["title"] for r in rows if r.get("enabled") and missing[0] in (r.get("apps") or [])]
+		users = [r["title"] for r in rows if missing[0] in (r.get("apps") or [])]
 		data["error"] = {
 			"message": _("Connect {0} first: {1}.").format(
 				link["label"], ", ".join(users) + (" needs it" if len(users) == 1 else " need it")
@@ -159,21 +155,16 @@ def start(agent: str) -> dict:
 		data["error"] = {"message": refused, "agent_settings": agent}
 		frappe.db.set_value(AGENT, agent, "practice_json", json.dumps(data, default=str))
 		return report(agent)
-	failures = []
-	for item in data["routines"]:
-		item["verdict"] = ""
-		item["run"] = ""
-		item["error"] = ""
-		if not (item.get("enabled") and item.get("routine")):
-			continue
-		try:
-			item["run"] = runner.start(item["routine"], trigger=runner.DRY_RUN, run_user=user)
-		except (frappe.ValidationError, frappe.PermissionError) as e:
-			frappe.clear_last_message()
-			item["error"] = _cap(str(e))
-			failures.append(item["error"])
-	if failures and not any(r.get("run") for r in data["routines"]):
-		data["error"] = {"message": failures[0]}
+	# the version tried: a change of the steps, the start or "Ask me first" makes its mark stale
+	item.update(
+		verdict="", run="", error="", version=cint(frappe.db.get_value("Jarvis Routine", routine, "version"))
+	)
+	try:
+		item["run"] = runner.start(routine, trigger=runner.DRY_RUN, run_user=user)
+	except (frappe.ValidationError, frappe.PermissionError) as e:
+		frappe.clear_last_message()
+		item["error"] = _cap(str(e))
+		data["error"] = {"message": item["error"]}
 	_save(agent, data)
 	return report(agent)
 
@@ -187,7 +178,7 @@ def _model_refusal(agent: str) -> str:
 	except think.StepError:
 		values = frappe.db.get_value(AGENT, agent, ["agent_name", "model_ref"], as_dict=True)
 		return _(
-			"{0} uses {1}, which routines cannot use on this site. Pick another model in the agent's settings, then practise again."
+			"{0} uses {1}, which routines cannot use on this site. Pick another model in the agent's settings, then try it again."
 		).format(values.agent_name, values.model_ref)
 	return ""
 
@@ -199,15 +190,139 @@ def mark(agent: str, routine: str, verdict: str) -> dict:
 	data = _data(row)
 	item = _item(data, routine)
 	if verdict and not item.get("run"):
-		frappe.throw(_("Run the practice for this routine first."))
-	status = _run_status(item.get("run")) if verdict else ""
-	if verdict and status in runner_active():
-		frappe.throw(_("Wait for the practice run to finish."))
-	if verdict == "right" and status != "completed":
-		frappe.throw(_("This practice run did not finish, so it cannot be right. Fix it and practice again."))
-	item["verdict"] = verdict
+		frappe.throw(_("Try this routine first."))
+	_set_verdict(item, item.get("run"), verdict)
 	_save(agent, data)
 	return report(agent)
+
+
+def _set_verdict(item: dict, run: str | None, verdict: str) -> None:
+	"""Mark the try ``run`` on the practice ``item``, with the routine version that try ran."""
+	if not verdict:
+		item["verdict"] = ""
+		return
+	status = _run_status(run)
+	if status in runner_active():
+		frappe.throw(_("Wait for the try to finish."))
+	if verdict == "right" and status != "completed":
+		frappe.throw(_("This try did not finish, so it cannot be right. Fix it and try it again."))
+	# system context: the person's own try of her own routine (checked by the caller)
+	version = frappe.db.get_value(RUN, run, "routine_version")
+	item.update(
+		run=run, verdict=verdict, version=cint(version if version is not None else item.get("version"))
+	)
+
+
+def mark_try(routine: str, run: str, verdict: str) -> dict:
+	"""The owner marks one try (a test run of her own routine, from the panel, the routine page or
+	the agent's own try) right or wrong. Returns ``try_state`` of the routine."""
+	if verdict not in ("right", "wrong"):
+		frappe.throw(_("Mark it right or wrong."))
+	user = frappe.session.user
+	values = frappe.db.get_value("Jarvis Routine", routine, ["routine_owner", "agent"], as_dict=True)
+	tried = frappe.db.get_value(RUN, run, ["routine", "trigger", "run_user"], as_dict=True) if run else None
+	if not values or values.routine_owner != user:
+		frappe.throw(_("This routine was not found, or it belongs to someone else."), frappe.PermissionError)
+	from jarvis.agents import runner
+
+	if not tried or tried.routine != routine or tried.trigger != runner.DRY_RUN or tried.run_user != user:
+		frappe.throw(_("This is not a try of this routine. Try it again."))
+	# The row is locked so two marks at once never lose one; the list is the maker's bookkeeping,
+	# also for a routine of hers on an agent shared with her (system context).
+	data = engine._json(frappe.db.get_value(AGENT, values.agent, "practice_json", for_update=True))
+	data.setdefault("routines", [])
+	item = next((i for i in data["routines"] if i.get("routine") == routine), None)
+	if item is None:
+		item = {"key": "", "routine": routine, "run": "", "verdict": "", "enabled": False}
+		data["routines"].append(item)
+	_set_verdict(item, run, verdict)
+	_save(values.agent, data)
+	return try_state(item, routine)
+
+
+# -- the rule: a routine that acts by itself needs one try marked right -------- #
+def acts_by_itself(steps, ask_first) -> bool:
+	"""It makes a change or sends something with no question first: a write step
+	(``step_registry.WRITE_STEPS``) and "Ask me first" off. The same pair the agent's routine
+	list words with ``step_words.changes_words``."""
+	from jarvis.agents import step_registry
+
+	return not cint(ask_first) and any((s.get("step") in step_registry.WRITE_STEPS) for s in steps or [])
+
+
+def try_passed(item: dict | None, version) -> bool:
+	"""A try of this routine version was marked right."""
+	return bool(
+		item
+		and item.get("run")
+		and item.get("verdict") == "right"
+		and item.get("version") is not None
+		and cint(item["version"]) == cint(version)
+	)
+
+
+def _writes(doc) -> list:
+	from jarvis.agents import step_registry
+
+	return [
+		(s.get("step"), step_registry.params_of(s))
+		for s in step_registry.ordered(doc.get("steps") or [])
+		if s.get("step") in step_registry.WRITE_STEPS
+	]
+
+
+def switch_on_refusal(doc) -> str:
+	"""``TRY_FIRST`` when the routine ``doc`` is being saved ON and acts by itself with no try of
+	what it does marked right, else "". Called by the routine's own validate, so every switch-on
+	path is checked (the panel and the routine page, the agent's chat tool and its card, Telegram,
+	go live). A routine that stays on is refused only when the save makes it act by itself or
+	changes what it writes (the new version cannot have been tried); any other edit of it is kept."""
+	if not cint(doc.enabled) or not acts_by_itself(doc.get("steps"), doc.ask_first):
+		return ""
+	before = doc.get_doc_before_save()
+	if not before:
+		return ""  # a new routine is saved off
+	if cint(before.enabled):
+		same = acts_by_itself(before.get("steps"), before.ask_first) and _writes(before) == _writes(doc)
+		return "" if same else TRY_FIRST
+	raw = frappe.db.get_value(AGENT, doc.agent, "practice_json") if doc.agent else None
+	item = next(
+		(i for i in _data(frappe._dict(practice_json=raw))["routines"] if i.get("routine") == doc.name), None
+	)
+	return "" if try_passed(item, before.get("version")) else TRY_FIRST
+
+
+def try_state(item: dict | None, routine: str, row=None) -> dict:
+	"""``{must, tried, right}`` of one routine for its owner's screens: ``must`` when it acts by
+	itself and no try of this version is marked right, ``tried`` when a try is on record, ``right``
+	when a try of this version is marked right."""
+	if row is None:
+		# system context: the owner's own routine (checked by the caller)
+		row = frappe.db.get_value("Jarvis Routine", routine, ["version", "ask_first"], as_dict=True)
+		row.steps = frappe.get_all(
+			"Jarvis Routine Step",
+			filters={"parent": routine, "parenttype": "Jarvis Routine"},
+			fields=["step"],
+		)
+	right = try_passed(item, row.version)
+	return {
+		"must": acts_by_itself(row.steps, row.ask_first) and not right,
+		"tried": bool(item and item.get("run")),
+		"right": right,
+	}
+
+
+def items_of(agents) -> dict:
+	"""``{agent: {routine: practice item}}`` for the agents named, in one read."""
+	agents = [a for a in set(agents or []) if a]
+	if not agents:
+		return {}
+	# system context: the maker's bookkeeping of the caller's own routines (names come from them)
+	rows = frappe.get_all(AGENT, filters={"name": ["in", agents]}, fields=["name", "practice_json"])
+	return {
+		r.name: {i["routine"]: i for i in _data(r)["routines"] if isinstance(i, dict) and i.get("routine")}
+		for r in rows
+	}
 
 
 def turn_off(agent: str, routine: str) -> dict:
@@ -217,9 +332,8 @@ def turn_off(agent: str, routine: str) -> dict:
 
 
 def set_included(agent: str, routine: str, on: bool) -> None:
-	"""Put a routine in the practice (and so in what goes on at go live) or take it out. The
-	routine itself stays off: a draft never runs it, a live agent switches it on when the practice
-	passes. Putting one IN clears its verdict."""
+	"""Put a draft's routine in what goes on at go live or take it out. The routine itself stays
+	off: a draft never runs it. Its mark stays: it counts only for the version that was tried."""
 	row = _own_draft(agent)
 	data = _data(row)
 	item = next((i for i in data["routines"] if i.get("routine") == routine), None)
@@ -229,10 +343,7 @@ def set_included(agent: str, routine: str, on: bool) -> None:
 		item = {"key": "", "routine": routine, "run": "", "verdict": "", "enabled": False}
 		data["routines"].append(item)
 	item["enabled"] = bool(on)
-	item["verdict"] = ""
 	if on:
-		item["run"] = ""
-		item["error"] = ""
 		if not cint(row.needs_practice):
 			frappe.db.set_value(AGENT, agent, "needs_practice", 1)
 	_save(agent, data)
@@ -247,28 +358,23 @@ def set_included(agent: str, routine: str, on: bool) -> None:
 
 
 def held_state(agent: str) -> dict | None:
-	"""``None`` when the agent's routines switch on and off as usual. Otherwise ``{draft, items}``:
-	a draft agent (its routines never run, the switch only means "include in the practice") or a live
-	agent with new routines still to practise. ``items`` maps routine -> practice item."""
-	row = frappe.db.get_value(AGENT, agent, ["is_draft", "needs_practice", "practice_json"], as_dict=True)
-	if not row:
+	"""``None`` when the agent's routines switch on and off as usual (a live agent: its switch is
+	real, and ``switch_on_refusal`` keeps an untried routine that acts by itself off). Otherwise
+	``{draft, items}``: a draft agent, whose routines never run, so the switch only means "include it
+	in what goes on at go live". ``items`` maps routine -> practice item."""
+	row = frappe.db.get_value(AGENT, agent, ["is_draft", "practice_json"], as_dict=True)
+	if not row or not cint(row.is_draft):
 		return None
 	data = _data(row)
-	draft = bool(cint(row.is_draft))
-	if not draft and not (cint(row.needs_practice) and not is_passed(row.practice_json)):
-		return None
-	return {"draft": draft, "items": {i["routine"]: i for i in data["routines"] if i.get("routine")}}
+	return {"draft": True, "items": {i["routine"]: i for i in data["routines"] if i.get("routine")}}
 
 
 def hold_of(state: dict | None, routine: str, enabled: int) -> dict | None:
-	"""``{included}`` when this routine waits for the practice, else ``None``; plus ``right`` when it
-	is marked right (a draft's then starts at go live). A live agent's routine that is already ON runs
-	as usual; only an OFF one in the practice waits."""
+	"""``{included}`` when this draft's routine is held for go live, else ``None``; plus ``right``
+	when its try is marked right (it then starts at go live)."""
 	if not state:
 		return None
 	item = state["items"].get(routine)
-	if not state["draft"] and (item is None or cint(enabled)):
-		return None
 	out = {"included": bool(item and item.get("enabled"))}
 	if out["included"] and item.get("verdict") == "right":
 		out["right"] = True
@@ -421,12 +527,12 @@ def when_words(prow: dict, meta) -> str:
 
 
 def _first_change(run: str | None) -> dict:
-	"""The first change a dry run planned (``{args, shown}``), read from the run's plan snapshot."""
+	"""The first change a try planned (``{args, shown}``), read from the run's plan snapshot."""
 	from jarvis.agents.steps import plan as run_plan
 
 	if not run:
 		return {}
-	# system context: the state of the person's own practice run (a name stored by ``start``)
+	# system context: the state of the person's own try (a name stored by ``start``)
 	state = engine._json(frappe.db.get_value(RUN, run, "state_json"))
 	_no, snap = run_plan.snapshot(state)
 	items = [e for e in (snap or {}).get("items") or [] if isinstance(e, dict)]
@@ -436,7 +542,7 @@ def _first_change(run: str | None) -> dict:
 def _outcome_note(
 	prow: dict, steps: list[dict], status: str, test: dict, changes: list, compare: list
 ) -> str:
-	"""Plain words for what the report cannot show: why a finished practice has no mail or record to
+	"""Plain words for what the report cannot show: why a finished try has no mail or record to
 	look at (nothing was found), or why there is no record of hers to compare with."""
 	if status != "completed" or not any(s.get("note") for s in steps):
 		return ""
@@ -465,7 +571,7 @@ def _steps(routine: str, run: dict | None) -> list[dict]:
 		state = STEP_STATE.get(done.get(cint(s.step_no)), "stopped")
 		step = {"label": _cap(s.label or s.step), "state": state}
 		if run and state != "wrong" and s.step in WRITE_STEPS:
-			# a practice is a dry run: it planned this write and did not run it
+			# a try planned this write and did not run it
 			step["state"], step["note"] = "stopped", _(WRITE_STEPS[s.step])
 		out.append(step)
 	return out
@@ -534,17 +640,17 @@ def runner_active() -> tuple:
 
 
 def _run_error(run: str | None) -> str:
-	"""The reason a practice run ended without finishing, in the words the runner stored."""
+	"""The reason a try ended without finishing, in the words the runner stored."""
 	if not run:
 		return ""
-	# system context: the error of the person's own practice run (a name stored by ``start``)
+	# system context: the error of the person's own try (a name stored by ``start``)
 	return _cap(frappe.db.get_value(RUN, run, "error") or "")
 
 
 def _run_status(run: str | None) -> str:
 	if not run:
 		return ""
-	# system context: the status of the person's own practice run (a name stored by ``start``)
+	# system context: the status of the person's own try (a name stored by ``start``)
 	return frappe.db.get_value(RUN, run, "status") or ""
 
 

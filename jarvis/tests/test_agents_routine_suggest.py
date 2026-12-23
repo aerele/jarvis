@@ -157,7 +157,7 @@ class TestApi(UserAgentCase):
 			data = api_routine_suggest.start_routine_suggestion(self.agent, 1)["data"]
 		self.assertIn("Routine 2", data["message"])
 		self.assertIn("Connect card", data["message"])
-		self.assertIn("dry run", data["message"])
+		self.assertIn("Try it once", data["message"])
 		self.assertEqual(frappe.db.get_value(DOCTYPE, self.agent, "routine_suggestion_state"), "started")
 
 	def test_start_with_bad_index_changes_nothing(self):

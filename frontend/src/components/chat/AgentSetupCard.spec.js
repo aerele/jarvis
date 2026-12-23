@@ -59,7 +59,9 @@ describe("agent setup card in chat", () => {
 		await w.find(".dlg").trigger("click");
 		await flushPromises();
 		const text = w.find("[data-agent-setup-done]").text();
-		expect(text).toContain("Bill helper has 2 new routines. Run practice to switch them on.");
+		expect(text).toContain(
+			"Bill helper has 2 new routines. Try them from its routines, then switch them on."
+		);
 		expect(text).not.toContain("draft");
 	});
 });

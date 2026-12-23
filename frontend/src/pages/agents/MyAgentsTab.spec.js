@@ -367,7 +367,7 @@ describe("MyAgentsTab: work added to an agent she has", () => {
 		});
 		await flushPromises();
 		expect(toast.success).toHaveBeenCalledWith(
-			"Bill helper has 2 new routines. Run practice to switch them on."
+			"Bill helper has 2 new routines. Try them from its routines, then switch them on."
 		);
 		expect(api.startUserAgentChat).not.toHaveBeenCalled();
 		expect(router.push).toHaveBeenCalledWith({ name: "AgentsList", query: { agent: "a" } });

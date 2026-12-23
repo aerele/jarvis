@@ -54,6 +54,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { Button } from "frappe-ui";
 import { AVATAR_COLORS } from "@/lib/agentAvatar";
+import { addedLine as addedWords } from "@/lib/agentPractice";
 import AgentAvatar from "@/pages/agents/components/AgentAvatar.vue";
 import { getAgent } from "@/api/agentsFramework";
 import AgentSetupDialog from "@/pages/agents/components/AgentSetupDialog.vue";
@@ -83,14 +84,8 @@ const row = ref(props.madeRow);
 const added = ref(null);
 const addedLine = computed(() => {
 	const n = (added.value && added.value.routines) || 0;
-	const head = n
-		? `${madeName.value} has ${n} new ${n === 1 ? "routine" : "routines"}.`
-		: `${madeName.value} has your new work.`;
-	if (!n) return `${head} Open it to try it.`;
-	const them = n === 1 ? "it" : "them";
-	return draft.value
-		? `${head} After it goes live, run practice to switch ${them} on.`
-		: `${head} Run practice to switch ${them} on.`;
+	if (!n) return `${madeName.value} has your new work. Open it to try it.`;
+	return addedWords(madeName.value, n, draft.value);
 });
 
 // the dialog is built the first time it is opened

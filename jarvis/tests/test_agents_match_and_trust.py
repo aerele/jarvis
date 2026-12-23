@@ -39,6 +39,7 @@ from jarvis.agents import (
 from jarvis.agents import steps as S
 from jarvis.agents.site_templates import strip
 from jarvis.agents.steps import code, plan
+from jarvis.tests._try_helpers import pass_try
 from jarvis.tests._user_agent_helpers import OWNER, _as
 from jarvis.tests.test_agents_routine_engine import ROUTINE, TOOLS, EngineCase
 
@@ -1131,6 +1132,7 @@ class TestNeverTwice(MatchCase):
 		routine_store.set_apps_by_itself(name, True, owner=OWNER)
 		with _as(OWNER):
 			trigger_webhook.rotate_secret(name, OWNER)
+		pass_try(name)
 		routine_store.set_enabled(name, True, owner=OWNER)
 		return name
 

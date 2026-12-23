@@ -44,6 +44,29 @@
 			</div>
 		</div>
 		<div
+			v-else-if="offerTry"
+			data-first-try
+			class="flex items-start gap-3 rounded-xl bg-surface-gray-1 px-4 py-3"
+		>
+			<FeatherIcon name="clock" class="mt-0.5 size-4 shrink-0 text-ink-gray-6" />
+			<div class="min-w-0 flex-1">
+				<div class="text-base text-ink-gray-9">Try its first routine</div>
+				<div class="text-p-sm text-ink-gray-7">
+					It shows what it would do. Nothing is changed or sent.
+				</div>
+				<div class="mt-2 flex flex-wrap items-center gap-2">
+					<Button
+						data-first-try-start
+						variant="solid"
+						label="Try it"
+						:loading="busy === sorted[0].name + ':try'"
+						@click="tryIt(sorted[0])"
+					/>
+					<Button data-offer-not-now variant="ghost" label="Not now" @click="notNow" />
+				</div>
+			</div>
+		</div>
+		<div
 			v-else-if="!routines.length"
 			data-routines-empty
 			class="flex items-center gap-3 rounded-xl bg-surface-gray-1 px-4 py-3"
@@ -62,33 +85,6 @@
 		</div>
 
 		<div
-			v-if="loaded && !error && waiting.length"
-			data-practice-need
-			class="flex items-center gap-3 rounded-xl bg-surface-gray-1 px-4 py-3"
-		>
-			<FeatherIcon name="play-circle" class="size-4 shrink-0 text-ink-gray-6" />
-			<div class="min-w-0 flex-1">
-				<div class="text-base text-ink-gray-9">
-					{{
-						waiting.length === 1
-							? "1 new routine needs"
-							: `${waiting.length} new routines need`
-					}}
-					a practice run
-				</div>
-				<div class="text-p-sm text-ink-gray-7">
-					Run practice to switch {{ waiting.length === 1 ? "it" : "them" }} on.
-				</div>
-			</div>
-			<Button
-				data-run-practice
-				variant="solid"
-				label="Run practice"
-				@click="practiceOpen = true"
-			/>
-		</div>
-
-		<div
 			v-if="loaded && !error && routines.length"
 			class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1"
 		>
@@ -101,21 +97,19 @@
 				/>
 				<FeatherIcon v-else name="clock" class="size-4 shrink-0 text-ink-gray-6" />
 				<div class="min-w-0 flex-1">
-					<div class="flex items-center gap-2">
-						<span class="truncate text-base text-ink-gray-9">{{ r.title }}</span>
-						<Badge
-							v-if="waitsLive(r)"
-							data-needs-practice
-							variant="subtle"
-							theme="gray"
-							label="Needs practice"
-						/>
-					</div>
+					<div class="truncate text-base text-ink-gray-9">{{ r.title }}</div>
 					<div
 						class="truncate text-p-sm"
 						:class="failed(r) ? 'text-ink-red-4' : 'text-ink-gray-7'"
 					>
 						{{ failed(r) ? failedLine(r) : statusLine(r) }}
+					</div>
+					<div
+						v-if="mustTry(r)"
+						data-try-hint
+						class="truncate text-p-sm text-ink-gray-5"
+					>
+						Try it before it runs
 					</div>
 				</div>
 				<Button
@@ -123,6 +117,13 @@
 					label="Copy to my routines"
 					:loading="busy === r.name + ':copy'"
 					@click="copy(r)"
+				/>
+				<Button
+					v-if="r.is_owner"
+					data-try-it
+					label="Try it"
+					:loading="busy === r.name + ':try'"
+					@click="tryIt(r)"
 				/>
 				<Switch
 					v-if="r.is_owner"
@@ -177,21 +178,6 @@
 			@update:modelValue="(v) => !v && (deleting = null)"
 			@confirm="confirmDelete"
 		/>
-		<Dialog
-			v-model="practiceOpen"
-			:options="{ title: 'Practise the new routines', size: '3xl' }"
-		>
-			<template #body-content>
-				<div class="h-[70vh] overflow-hidden rounded-lg border">
-					<AgentPractice
-						:agent="agent"
-						@chat-open="onPracticed"
-						@change-rules="leavePractice('change-rules')"
-						@open-settings="leavePractice('open-settings')"
-					/>
-				</div>
-			</template>
-		</Dialog>
 		<RoutineStartDialog v-model="startOpen" :routine="starting" @saved="load" />
 		<RoutineStepsDialog v-model="stepsOpen" :routine="stepsOf" />
 		<RoutineRunDrawer
@@ -207,13 +193,15 @@
 // Routines section of the Activity view: two rows by default (the soonest next run first, paused
 // last), "View all N routines" opens the rest in place and "Show less" folds them, "View runs"
 // asks the panel for the Runs view. The row order is set when the agent's routines first load and stays put after that. A row is a clock, its title, a muted line (Off, or when
-// it runs), its Switch and a small menu with Run now, Try it, How it starts and What it does (each a Dialog), Always ask first (only when the routine acts on its own on outside text) and Delete (asks first). When the last run
+// it runs, and "Try it before it runs" for one that acts by itself and was not tried), Try it (a test
+// run of that routine, its result and Right or Wrong in RoutineRunDrawer), its Switch and a small
+// menu with Run now, How it starts and What it does (each a Dialog), Always ask first (only when the routine acts on its own on outside text) and Delete (asks first). When the last run
 // failed the clock is a red x and the line says so. A template (the owner's routine) only offers Copy
 // to my routines. A run opens in RoutineRunDrawer. New routine hands a sentence to the
 // composer of this agent's thread ("ask"); it never sends it.
 import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { Badge, Button, Dialog, Dropdown, FeatherIcon, Switch, toast } from "frappe-ui";
+import { Button, Dropdown, FeatherIcon, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { setIfChanged } from "@/lib/sameData";
 import { routineOfferChanged } from "@/lib/routineOffer";
@@ -221,7 +209,6 @@ import { errHtml, errMessage } from "@/lib/errors";
 import { routineWhen } from "@/lib/agentRoutineWhen";
 import { formatDate, formatLocalMs, timeAgo } from "@/utils/datetime";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
-import AgentPractice from "./AgentPractice.vue";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
 import RoutineStartDialog from "./RoutineStartDialog.vue";
 import RoutineStepsDialog from "./RoutineStepsDialog.vue";
@@ -237,14 +224,7 @@ const props = defineProps({
 	// "Last run 9:00 am, done": the line under View runs
 	lastRun: { type: String, default: "" },
 });
-const emit = defineEmits([
-	"ask",
-	"send",
-	"view-runs",
-	"practiced",
-	"change-rules",
-	"open-settings",
-]);
+const emit = defineEmits(["ask", "send", "view-runs", "practiced"]);
 
 const router = useRouter();
 const openPage = (routine) =>
@@ -277,24 +257,8 @@ const starting = ref(null);
 const stepsOpen = ref(false);
 const stepsOf = ref(null);
 
-// A routine of a live agent that waits for its practice run (the server says so in `practice`).
-const waitsLive = (r) => !!r.practice && !props.agent.draft;
-const waiting = computed(() => routines.value.filter((r) => r.is_owner && waitsLive(r)));
-const practiceOpen = ref(false);
-// The practice dialog closes first, then the host opens the rules or the settings: one dialog at a time.
-function leavePractice(what) {
-	practiceOpen.value = false;
-	emit(what);
-}
-// The practice passed: its routines are on now. Read them and the agent again.
-function onPracticed() {
-	if (practiceOpen.value) {
-		practiceOpen.value = false;
-		toast.success("Practice passed. Its routines are on.");
-	}
-	load();
-	emit("practiced");
-}
+// The server says which routine must be tried before its switch can go on (`try.must`).
+const mustTry = (r) => !!r.is_owner && !r.enabled && !props.agent.draft && !!r.try?.must;
 
 const paused = (r) => !r.enabled && !r.is_template;
 // The time of the next run as a sortable number; a routine with no next run (manual, an event) sorts after the timed ones.
@@ -323,13 +287,13 @@ const shown = computed(() => (expanded.value ? sorted.value : sorted.value.slice
 const offerState = ref(null);
 const offering = ref(false);
 const canOffer = () => props.thread && !!props.agent.is_owner && !props.agent.draft;
-const offerFirst = computed(
-	() =>
-		!routines.value.length &&
-		canOffer() &&
-		offerState.value !== null &&
-		offerState.value !== "dismissed"
-);
+const offerOpen = () =>
+	canOffer() && offerState.value !== null && offerState.value !== "dismissed";
+const offerFirst = computed(() => !routines.value.length && offerOpen());
+// Routines saved but none on and none tried (a wizard-made agent just gone live): the next step.
+const allWaiting = (list) =>
+	!!list.length && list.every((r) => r.is_owner && !r.enabled && !r.try?.tried && !r.last_run);
+const offerTry = computed(() => allWaiting(routines.value) && offerOpen());
 async function readOffer() {
 	try {
 		offerState.value = (await api.getRoutineSuggestions(props.agent.name))?.state || "";
@@ -358,13 +322,14 @@ async function notNow() {
 		toast.error(errHtml(e));
 	}
 }
-watch(routineOfferChanged, () => canOffer() && !routines.value.length && readOffer());
+const wantsOffer = (list) => canOffer() && (!list.length || allWaiting(list));
+watch(routineOfferChanged, () => wantsOffer(routines.value) && readOffer());
 
 async function load() {
 	try {
 		const list = (await api.listRoutines(props.agent.name)) || [];
 		// before the list lands, so the plain empty card never flashes first
-		if (!list.length && canOffer()) await readOffer();
+		if (wantsOffer(list)) await readOffer();
 		setIfChanged(routines, list);
 		if (orderedFor !== props.agent.name) {
 			order.value = rank(routines.value);
@@ -383,10 +348,11 @@ async function toggle(r, on) {
 	try {
 		const res = await api.setRoutineEnabled(r.name, on);
 		routines.value = routines.value.map((x) => (x.name === r.name ? res : x));
-		// A routine that waits for practice (a draft's, or a live agent's new one) is only put in
-		// the practice or left out of it; it runs after that.
+		// A draft's routine is only put in what starts at go live, or left out of it.
 		if (res?.practice) {
-			toast.success(on ? "It will be in the practice." : "It is left out of the practice.");
+			toast.success(
+				on ? "It starts when the agent goes live." : "It will not start at go live."
+			);
 			emit("practiced");
 			return;
 		}
@@ -431,7 +397,7 @@ async function runNow(r) {
 }
 
 async function tryIt(r) {
-	busy.value = r.name + ":run";
+	busy.value = r.name + ":try";
 	try {
 		drawerRun.value = await api.tryRoutine(r.name);
 		drawerOpen.value = true;
@@ -464,15 +430,11 @@ async function confirmDelete() {
 // step that is not clear says so (Amendments 35); one that asks before its changes says that too.
 function statusLine(r) {
 	if (r.needs_fix && !r.enabled) return "Needs a clearer step";
-	// A draft's routines run only once it is live, and only those practised right.
+	// A draft's routines run only once it is live, and only those tried and marked right.
 	if (props.agent.draft && r.practice?.included) {
-		const starts = r.practice.right
-			? "starts when live"
-			: "needs a practice run after go live";
+		const starts = r.try?.right ? "starts when live" : "Try it before it runs";
 		return `${routineWhen(r)} · ${starts}`;
 	}
-	// A live agent's new routine says what it waits for (the badge on its title), not a plain Off.
-	if (waitsLive(r)) return routineWhen(r);
 	const when = r.enabled || r.is_template ? routineWhen(r) : "Off";
 	const line = r.ask_first ? `${when}. Asks you before changes` : when;
 	// The owner allowed changes that follow outside text to run with no question: say so.
@@ -492,7 +454,6 @@ function failedLine(r) {
 function menu(r) {
 	return [
 		{ label: "Run now", icon: "play", onClick: () => runNow(r) },
-		{ label: "Try it", icon: "eye", onClick: () => tryIt(r) },
 		{ label: "Edit steps", icon: "edit-2", onClick: () => openPage(r.name) },
 		{ label: "How it starts", icon: "zap", onClick: () => openStart(r) },
 		{ label: "What it does", icon: "list", onClick: () => openSteps(r) },
@@ -539,6 +500,6 @@ watch(drawerOpen, (open) => {
 onMounted(load);
 watch(() => props.agent.name, load);
 watch(() => props.tick, load);
-// Go live flips the agent out of draft: its routines (and their practice marks) are read again.
+// Go live flips the agent out of draft: its routines (and their try marks) are read again.
 watch(() => props.agent.draft, load);
 </script>

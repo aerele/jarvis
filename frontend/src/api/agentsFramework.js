@@ -103,6 +103,8 @@ export const setRoutineAppsByItselfOff = (name) =>
 export const deleteRoutine = (name) => post(RT + "delete_routine", { name });
 export const runRoutineNow = (name) => post(RT + "run_routine_now", { name });
 export const tryRoutine = (name) => post(RT + "try_routine", { name });
+// Owner only; verdict "right" | "wrong" for her try run -> the routine (its `try` key is fresh)
+export const markTry = (name, run, verdict) => post(RT + "mark_try", { name, run, verdict });
 export const listRuns = (routine, limit = 20) => post(RT + "list_runs", { routine, limit });
 export const listAgentRuns = (agent, limit = 50) => post(RT + "list_agent_runs", { agent, limit });
 export const getRun = (name) => post(RT + "get_run", { name });

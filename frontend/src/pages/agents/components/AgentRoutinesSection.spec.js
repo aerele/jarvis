@@ -74,7 +74,6 @@ const menu = async (w, row = 0) => {
 	return {
 		editSteps: () => w.find("[data-option='Edit steps']"),
 		runNow: () => w.find("[data-option='Run now']"),
-		tryIt: () => w.find("[data-option='Try it']"),
 		del: () => w.find("[data-option='Delete']"),
 	};
 };
@@ -95,42 +94,96 @@ describe("AgentRoutinesSection", () => {
 		expect(w.emitted("send")).toEqual([["Do a job"]]);
 	});
 
-	it("a live agent's new routine says Needs practice and the section offers Run practice", async () => {
+	it("every own row has Try it; the grey hint shows only where the server says it must", async () => {
 		api.listRoutines.mockResolvedValue([
-			routine("r1", { practice: { included: true } }),
-			routine("r2", { enabled: true }),
+			routine("r1", { try: { must: true, tried: false, right: false } }),
+			routine("r2", { enabled: true, try: { must: true, tried: false, right: false } }),
+			routine("r3", { try: { must: false, tried: false, right: false } }),
 		]);
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", draft: false } } });
 		await flushPromises();
-		expect(w.find("[data-practice-need]").text()).toContain(
-			"1 new routine needs a practice run"
-		);
-		expect(w.findAll("[data-needs-practice]")).toHaveLength(1);
-		expect(w.findAll("[data-needs-practice]")[0].text()).toBe("Needs practice");
-		expect(w.text()).not.toContain("Off");
+		await w.find("[data-view-all]").trigger("click");
+		const rows = w.findAll("[data-try-it]").map((b) => b.element.closest("div.flex"));
+		expect(w.findAll("[data-try-it]").map((b) => b.text())).toEqual([
+			"Try it",
+			"Try it",
+			"Try it",
+		]);
+		const hinted = rows
+			.filter((r) => r.querySelector("[data-try-hint]"))
+			.map((r) => r.textContent.match(/Routine r\d/)[0]);
+		// r2 is on already and r3 need not be tried: only r1 waits for its try
+		expect(hinted).toEqual(["Routine r1"]);
+		expect(w.find("[data-try-hint]").text()).toBe("Try it before it runs");
 	});
 
-	it("a draft's switch means include in the practice, and says so", async () => {
+	it("a draft's switch means include it at go live, and says so", async () => {
 		api.listRoutines.mockResolvedValue([routine("r1", { practice: { included: false } })]);
 		api.setRoutineEnabled.mockResolvedValue(routine("r1", { practice: { included: true } }));
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", draft: true } } });
 		await flushPromises();
-		expect(w.find("[data-practice-need]").exists()).toBe(false);
 		expect(w.text()).toContain("Off");
 		const ok = vi.spyOn(toast, "success");
 		await w.find("input.toggle").setValue(true);
 		await flushPromises();
 		expect(api.setRoutineEnabled).toHaveBeenCalledWith("r1", true);
-		expect(ok).toHaveBeenCalledWith("It will be in the practice.");
-		// never practised: go live will not start it, and the row must not promise that
-		expect(w.text()).toContain("needs a practice run after go live");
+		expect(ok).toHaveBeenCalledWith("It starts when the agent goes live.");
+		// never tried: go live will not start it, and the row must not promise that
+		expect(w.text()).toContain("Try it before it runs");
 		expect(w.text()).not.toContain("starts when live");
 		api.listRoutines.mockResolvedValue([
-			routine("r1", { practice: { included: true, right: true } }),
+			routine("r1", {
+				practice: { included: true, right: true },
+				try: { must: false, tried: true, right: true },
+			}),
 		]);
 		await w.setProps({ tick: 1 });
 		await flushPromises();
 		expect(w.text()).toContain("starts when live");
+	});
+
+	it("a live agent with routines all off and untried offers Try its first routine", async () => {
+		const untried = { try: { must: false, tried: false, right: false }, last_run: null };
+		api.listRoutines.mockResolvedValue([routine("r1", untried), routine("r2", untried)]);
+		api.getRoutineSuggestions.mockResolvedValue({ state: "", routines: [] });
+		api.tryRoutine.mockResolvedValue({ name: "run3", status: "queued", trigger: "dry_run" });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", is_owner: true, draft: false } },
+		});
+		await flushPromises();
+		const card = w.find("[data-first-try]");
+		expect(card.text()).toContain("Try its first routine");
+		expect(card.text()).toContain("It shows what it would do. Nothing is changed or sent.");
+		await card.find("[data-first-try-start]").trigger("click");
+		await flushPromises();
+		expect(api.tryRoutine).toHaveBeenCalledWith("r1");
+		expect(w.find(".drawer").attributes("data-run")).toBe("run3");
+		// once one is on, the card is gone
+		api.listRoutines.mockResolvedValue([
+			routine("r1", { ...untried, enabled: true }),
+			routine("r2", untried),
+		]);
+		await w.setProps({ tick: 1 });
+		await flushPromises();
+		expect(w.find("[data-first-try]").exists()).toBe(false);
+	});
+
+	it("Not now on Try its first routine hides it for good", async () => {
+		const untried = { try: { must: false, tried: false, right: false }, last_run: null };
+		api.listRoutines.mockResolvedValue([routine("r1", untried)]);
+		api.getRoutineSuggestions.mockResolvedValue({ state: "", routines: [] });
+		api.dismissRoutineSuggestions.mockResolvedValue({ state: "dismissed" });
+		// the server answers "dismissed" from then on (the same state as the first-routine offer)
+		api.getRoutineSuggestions.mockResolvedValueOnce({ state: "", routines: [] });
+		api.getRoutineSuggestions.mockResolvedValue({ state: "dismissed", routines: [] });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", is_owner: true, draft: false } },
+		});
+		await flushPromises();
+		await w.find("[data-first-try] [data-offer-not-now]").trigger("click");
+		await flushPromises();
+		expect(api.dismissRoutineSuggestions).toHaveBeenCalledWith("a1");
+		expect(w.find("[data-first-try]").exists()).toBe(false);
 	});
 
 	it("loads the routines of the agent and shows steps in words", async () => {
@@ -345,7 +398,7 @@ describe("AgentRoutinesSection", () => {
 		expect(api.runRoutineNow).toHaveBeenCalledWith("r1");
 	});
 
-	it("Try it calls try_routine and opens the run", async () => {
+	it("the row's Try it calls try_routine for that routine and opens the run", async () => {
 		api.tryRoutine.mockResolvedValue({
 			name: "run7",
 			status: "queued",
@@ -356,7 +409,7 @@ describe("AgentRoutinesSection", () => {
 			props: { agent: { name: "a1", can_edit: true } },
 		});
 		await flushPromises();
-		await (await menu(w)).tryIt().trigger("click");
+		await w.find("[data-try-it]").trigger("click");
 		await flushPromises();
 		expect(api.tryRoutine).toHaveBeenCalledWith("r1");
 		expect(w.find(".drawer").attributes("data-run")).toBe("run7");
@@ -369,7 +422,7 @@ describe("AgentRoutinesSection", () => {
 			props: { agent: { name: "a1", can_edit: true } },
 		});
 		await flushPromises();
-		await (await menu(w)).tryIt().trigger("click");
+		await w.find("[data-try-it]").trigger("click");
 		await flushPromises();
 		expect(spy).toHaveBeenCalled();
 		expect(w.find(".drawer").exists()).toBe(false);
@@ -639,7 +692,9 @@ describe("AgentRoutinesSection: how it starts and a steady order", () => {
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
 		await flushPromises();
 		const m = await menu(w);
-		expect(m.tryIt().exists()).toBe(true);
+		// Try it sits on the row itself now, not in the menu
+		expect(m.runNow().exists()).toBe(true);
+		expect(w.find("[data-option='Try it']").exists()).toBe(false);
 		await w.find("[data-option='How it starts']").trigger("click");
 		await flushPromises();
 		expect(api.getRoutineStart).toHaveBeenCalledWith("r1");
@@ -723,19 +778,18 @@ describe("AgentRoutinesSection: how it starts and a steady order", () => {
 	});
 });
 
-describe("Go live clears the practice marks", () => {
+describe("Go live reads the routines again", () => {
 	it("reads the routines again when the agent stops being a draft", async () => {
 		api.listRoutines.mockResolvedValueOnce([routine("r1", { practice: { included: true } })]);
 		const w = mount(AgentRoutinesSection, {
 			props: { agent: { name: "a1", draft: 1, can_edit: true } },
 		});
 		await flushPromises();
-		expect(w.find("[data-needs-practice]").exists()).toBe(false); // a draft: the card above says it
+		expect(w.text()).toContain("Try it before it runs"); // a draft: held for its try
 		api.listRoutines.mockResolvedValue([routine("r1", { practice: null, enabled: true })]);
 		await w.setProps({ agent: { name: "a1", draft: 0, can_edit: true } });
 		await flushPromises();
 		expect(api.listRoutines).toHaveBeenCalledTimes(2);
-		expect(w.find("[data-practice-need]").exists()).toBe(false);
-		expect(w.find("[data-needs-practice]").exists()).toBe(false);
+		expect(w.text()).not.toContain("Try it before it runs");
 	});
 });

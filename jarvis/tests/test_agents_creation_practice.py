@@ -1,4 +1,5 @@
-"""Practice after creation (M-164): the open chat, the verdicts, turn off, owner only, go live."""
+"""Try it after creation (M-164): the open chat, the marks, turn off, owner only, go live. A try runs
+one routine (``practice.start(agent, routine)``)."""
 
 from __future__ import annotations
 
@@ -41,6 +42,13 @@ class PracticeCase(CreationCase):
 			r["routine"] for r in json.loads(frappe.db.get_value(DOCTYPE, agent, "practice_json"))["routines"]
 		]
 
+	def try_each(self, agent: str) -> dict:
+		"""Try every routine that is on, one at a time; the last report."""
+		out = None
+		for routine in self.routines(agent):
+			out = practice.start(agent, routine)
+		return out
+
 	def chat_refusal(self, agent: str):
 		try:
 			door.check(agent, OWNER, kind="chat")
@@ -57,7 +65,7 @@ class TestDraftChat(PracticeCase):
 		self.assertIsNone(self.chat_refusal(agent))
 		door.check(agent, OWNER, kind="try")
 		with _as(OWNER):
-			practice.start(agent)
+			self.try_each(agent)
 			self.assertFalse(practice.report(agent)["chat_open"])
 			wrong = practice.mark(agent, self.routines(agent)[0], "wrong")
 		self.assertFalse(wrong["chat_open"])
@@ -75,7 +83,7 @@ class TestDraftChat(PracticeCase):
 		"""'Right' on a run that stopped with an error would open the chat on broken work."""
 		agent = self.made_agent()
 		with _as(OWNER):
-			practice.start(agent)
+			self.try_each(agent)
 			with (
 				patch.object(practice, "_run_status", return_value="failed"),
 				self.assertRaises(frappe.ValidationError),
@@ -89,7 +97,7 @@ class TestTurnOff(PracticeCase):
 		agent = self.made_agent(two=True)
 		first, second = self.routines(agent)
 		with _as(OWNER):
-			practice.start(agent)
+			self.try_each(agent)
 			practice.mark(agent, first, "right")
 			self.assertFalse(practice.report(agent)["chat_open"])
 			report = practice.turn_off(agent, second)
@@ -105,7 +113,7 @@ class TestOwnerOnly(PracticeCase):
 		routine = self.routines(agent)[0]
 		with _as(OTHER):
 			for call in (
-				lambda: api.practice_start(agent),
+				lambda: api.practice_start(agent, routine),
 				lambda: api.practice(agent),
 				lambda: api.practice_mark(agent, routine, "right"),
 				lambda: api.practice_turn_off(agent, routine),
@@ -120,15 +128,16 @@ class TestGoLive(PracticeCase):
 		agent = self.made_agent(two=True)
 		first, second = self.routines(agent)
 		with _as(OWNER):
-			practice.start(agent)
+			self.try_each(agent)
 			practice.mark(agent, first, "right")
 			practice.turn_off(agent, second)
 			api_agents.take_live(agent)
 		self.assertEqual(frappe.db.get_value("Jarvis Routine", first, "enabled"), 1)
 		self.assertEqual(frappe.db.get_value("Jarvis Routine", second, "enabled"), 0)
 
-	def test_go_live_without_practice_leaves_the_routines_off_and_waiting(self):
-		"""A draft goes live untried, but a routine nobody checked must not start by itself."""
+	def test_go_live_without_a_try_leaves_the_routines_off_and_not_held(self):
+		"""A draft goes live untried, but a routine nobody checked must not start by itself. Live, its
+		switch is real again: an ask-first routine need not be tried."""
 		agent = self.made_agent()
 		routine = self.routines(agent)[0]
 		with _as(OWNER):
@@ -137,14 +146,15 @@ class TestGoLive(PracticeCase):
 		self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "is_draft"), 0)
 		self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "needs_practice"), 1)
 		self.assertEqual(frappe.db.get_value("Jarvis Routine", routine, "enabled"), 0)
-		self.assertEqual(dto["practice"], {"included": True})
+		self.assertIsNone(dto["practice"])
+		self.assertEqual(dto["try"], {"must": False, "tried": False, "right": False})
 
 	def test_go_live_switches_on_only_the_routines_marked_right(self):
 		"""A routine marked wrong is still ON in the practice: go live must not start it."""
 		agent = self.made_agent(two=True)
 		first, second = self.routines(agent)
 		with _as(OWNER):
-			practice.start(agent)
+			self.try_each(agent)
 			practice.mark(agent, first, "right")
 			practice.mark(agent, second, "wrong")
 			held = {r["name"]: r["practice"] for r in api_routines.list_routines(agent)["data"]}
@@ -162,7 +172,7 @@ class TestGoLiveReadsFresh(PracticeCase):
 		agent = self.made_agent(two=True)
 		first, second = self.routines(agent)
 		with _as(OWNER):
-			practice.start(agent)
+			self.try_each(agent)
 			practice.mark(agent, first, "right")
 			practice.mark(agent, second, "right")
 			self.assertTrue(all(r["practice"] for r in api_routines.list_routines(agent)["data"]))
@@ -226,17 +236,16 @@ class TestLiveAgentAndChatOnly(PracticeCase):
 			self.assertTrue(practice.report(agent)["chat_open"])
 		self.assertIsNone(self.chat_refusal(agent))
 
-	def test_practice_runs_for_a_live_agent_and_a_pass_switches_its_routines_on(self):
-		"""Routines added to a live agent are practised like a draft's; the chat is never held."""
+	def test_right_on_a_live_agent_keeps_the_routine_off_until_switch_on(self):
+		"""After Right the person is asked "Switch it on?": Keep it off must leave it off."""
 		agent = self.made_agent()
 		frappe.db.set_value(DOCTYPE, agent, "is_draft", 0)
 		self.assertIsNone(self.chat_refusal(agent))
 		routine = self.routines(agent)[0]
 		with _as(OWNER):
-			practice.start(agent)
-			self.assertEqual(frappe.db.get_value("Jarvis Routine", routine, "enabled"), 0)
+			self.try_each(agent)
 			practice.mark(agent, routine, "right")
-		self.assertEqual(frappe.db.get_value("Jarvis Routine", routine, "enabled"), 1)
+		self.assertEqual(frappe.db.get_value("Jarvis Routine", routine, "enabled"), 0)
 
 	def test_practice_refuses_a_live_agent_with_nothing_to_practise(self):
 		agent = self.make_agent(OWNER)
@@ -266,7 +275,7 @@ class TestAddToKeepsRoutines(PracticeCase):
 		self.assertEqual(len(self.routines(agent)), 2)
 		first = self.routines(agent)[0]
 		with _as(OWNER):
-			practice.start(agent)
+			self.try_each(agent)
 			practice.mark(agent, first, "right")
 		invoice = _make_part(OWNER, key="si", title="Sales Invoice", doctype="Sales Invoice")
 		out = self.add_to(agent, [*before, invoice.name])  # both old parts again, plus a new one
@@ -349,7 +358,7 @@ class TestReportShowsWhatItWouldSend(PracticeCase):
 			},
 		}
 		with _as(OWNER), patch("jarvis.agents.api_routines.run_dto", return_value=dto):
-			practice.start(agent)
+			self.try_each(agent)
 			item = practice.report(agent)["routines"][0]
 		self.assertEqual(
 			item["would_send"],
@@ -365,7 +374,7 @@ class TestReportShowsWhatItWouldSend(PracticeCase):
 			_as(OWNER),
 			patch("jarvis.agents.api_routines.run_dto", return_value={"steps": [], "test": {"changes": []}}),
 		):
-			practice.start(agent)
+			self.try_each(agent)
 			self.assertIsNone(practice.report(agent)["routines"][0]["would_send"])
 
 
@@ -374,7 +383,7 @@ class TestFailedPracticeSaysWhy(PracticeCase):
 		agent = self.made_agent()
 		reason = "The model did not answer for any of the 1 items. Try the run again later."
 		with _as(OWNER):
-			practice.start(agent)
+			self.try_each(agent)
 			with (
 				patch.object(practice, "_run_status", return_value="failed"),
 				patch.object(practice, "_run_error", return_value=reason),
@@ -483,7 +492,7 @@ class TestOffRowsAndLiveAddTo(PracticeCase):
 		self.assertEqual({k: after[k] for k in before}, before)
 		self.assertEqual(len(after), 3)
 
-	def test_adding_to_a_live_agent_marks_the_new_routine_as_needing_practice(self):
+	def test_adding_to_a_live_agent_saves_the_new_routine_off_and_its_switch_is_real(self):
 		agent = self.made_agent()
 		frappe.db.set_value(DOCTYPE, agent, {"is_draft": 0, "needs_practice": 0, "practice_json": ""})
 		invoice = _make_part(OWNER, key="si", title="Sales Invoice", doctype="Sales Invoice")
@@ -499,19 +508,10 @@ class TestOffRowsAndLiveAddTo(PracticeCase):
 			self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "needs_practice"), 1)
 			self.assertEqual(frappe.db.get_value("Jarvis Routine", new, "enabled"), 0)
 			dto = next(r for r in api_routines.list_routines(agent)["data"] if r["name"] == new)
-			self.assertEqual(dto["practice"], {"included": True})
-			# the switch means "in the practice"; the routine itself stays off until practice passes
+			self.assertIsNone(dto["practice"])
+			# it asks before its changes, so it need not be tried: the switch puts it on at once
 			on = api_routines.set_routine_enabled(new, 1)["data"]
-			self.assertEqual((on["practice"], on["enabled"]), ({"included": True}, 0))
-			practice.start(agent)
-			self.assertEqual(frappe.db.get_value("Jarvis Routine", new, "enabled"), 0)
-			practice.mark(agent, new, "right")
-		self.assertEqual(frappe.db.get_value("Jarvis Routine", new, "enabled"), 1)
-		self.assertIsNone(next(r for r in self._listed(agent) if r["name"] == new)["practice"])
-
-	def _listed(self, agent):
-		with _as(OWNER):
-			return api_routines.list_routines(agent)["data"]
+			self.assertEqual((on["practice"], on["enabled"]), (None, 1))
 
 
 class TestDraftToggle(PracticeCase):
@@ -578,12 +578,15 @@ class TestRealDryRun(CreationCase):
 			return create.create(setup.name)["agent"]
 
 	def dry_run(self, agent: str) -> dict:
-		"""Practice the agent's one routine for real (the runner executes it here) and return its report row."""
+		"""Try the agent's one routine for real (the runner executes it here) and return its report row."""
 		with _as(OWNER):
-			practice.start(agent)
+			practice.start(agent, self.first(agent))
 			run = json.loads(frappe.db.get_value(DOCTYPE, agent, "practice_json"))["routines"][0]["run"]
 			runner.execute(run)
 			return practice.report(agent)["routines"][0]
+
+	def first(self, agent: str) -> str:
+		return json.loads(frappe.db.get_value(DOCTYPE, agent, "practice_json"))["routines"][0]["routine"]
 
 	def test_no_overdue_invoice_says_so_in_words_instead_of_showing_nothing(self):
 		"""The dry run stops before the email because there is nothing to write: say that."""
@@ -644,7 +647,7 @@ class TestRealDryRun(CreationCase):
 
 		agent = self.reminder_agent()
 		with _as(OWNER):
-			practice.start(agent)
+			practice.start(agent, self.first(agent))
 			run = json.loads(frappe.db.get_value(DOCTYPE, agent, "practice_json"))["routines"][0]["run"]
 			runner.execute(run)
 			detail = [s["label"] for s in run_summary.one(run)["steps"]]
@@ -664,7 +667,7 @@ class TestDeleteCreationMadeAgent(PracticeCase):
 			frappe.db.exists("Jarvis User Agent Work Part", {"parent": agent, "routine": routines[0]})
 		)
 		with _as(OWNER):
-			practice.start(agent)
+			self.try_each(agent)
 			api_agents.delete_agent(agent)
 		self.assertFalse(frappe.db.exists(DOCTYPE, agent))
 		self.assertFalse(frappe.db.exists("Jarvis Routine", {"agent": agent}))
@@ -681,7 +684,7 @@ class TestModelOutsideThePool(PracticeCase):
 			return_value=[{"provider": "openai", "model": "gpt"}],
 		):
 			with _as(OWNER):
-				out = practice.start(agent)
+				out = practice.start(agent, self.routines(agent)[0])
 		self.assertEqual(out["status"], "error")
 		self.assertIn(
 			"uses anthropic/claude-sonnet-5, which routines cannot use on this site", out["error"]["message"]
@@ -693,5 +696,5 @@ class TestModelOutsideThePool(PracticeCase):
 	def test_a_blank_model_runs_as_before(self):
 		agent = self.made_agent()
 		with _as(OWNER):
-			out = practice.start(agent)
+			out = self.try_each(agent)
 		self.assertNotEqual(out["status"], "error")

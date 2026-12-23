@@ -164,8 +164,7 @@
 			</div>
 
 			<p class="text-p-sm text-ink-gray-7" data-next>
-				Next: try it in its chat and put it live. New routines stay off until you run
-				practice.
+				Next: try it in its chat and put it live. New routines stay off until you try them.
 			</p>
 		</template>
 	</div>

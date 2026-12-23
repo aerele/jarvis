@@ -40,7 +40,7 @@ _TIMEOUT_BUFFER_S = 5
 MODEL_NOT_ALLOWED = "This agent's model cannot run routine steps yet. Ask your Jarvis admin."
 NO_ANSWER = "The model did not answer. Try the run again later."
 SIGN_IN_EXPIRED = (
-	"Your agent's model sign-in has expired. Ask your Jarvis admin to reconnect it, then practise again."
+	"Your agent's model sign-in has expired. Ask your Jarvis admin to reconnect it, then try it again."
 )
 _SIGN_IN_WORDS = ("authenticate", "oauth", "expired")
 # Put first in the prompt of a step that reads text from outside (a web call, a message from an

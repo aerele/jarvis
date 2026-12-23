@@ -18,7 +18,7 @@
 						data-test-badge
 						variant="subtle"
 						theme="blue"
-						label="Test"
+						label="Try it"
 					/>
 					<span v-else data-run-start class="text-sm text-ink-gray-6">{{
 						runStartLabel(run.trigger)
@@ -125,6 +125,14 @@
 							</li>
 						</ul>
 					</template>
+					<TryVerdict
+						v-if="isFinishedTest && run.routine"
+						class="mt-3"
+						:routine="run.routine"
+						:run="run.name"
+						:empty="tryEmpty"
+						@done="emit('update:modelValue', false)"
+					/>
 				</div>
 
 				<div v-if="drafts.length" data-drafts class="mt-4 rounded-lg border p-3">
@@ -245,6 +253,7 @@ import { Badge, Button, Dialog, confirmDialog, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import RunChangeList from "./RunChangeList.vue";
 import RunOutcomeTable from "./RunOutcomeTable.vue";
+import TryVerdict from "./TryVerdict.vue";
 import { decideApproval } from "@/api";
 import { errHtml } from "@/lib/errors";
 import { timeAgo } from "@/utils/datetime";
@@ -307,6 +316,11 @@ const cut = computed(() => {
 const isFinishedTest = computed(
 	() => !!props.run && props.run.trigger === "dry_run" && props.run.status === "completed"
 );
+// A try that found nothing to change or send: Right still counts, the view says it proves little.
+const tryEmpty = computed(() => {
+	const t = (props.run && props.run.test) || {};
+	return !t.changes_total && !(t.notices || []).length;
+});
 const drafts = computed(() => (props.run && props.run.drafts) || []);
 // A draft of a doctype with an approval workflow (or kept by an older run) is opened, not submitted here.
 const submittable = computed(() => drafts.value.filter((d) => d.can_submit !== false));

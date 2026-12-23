@@ -53,6 +53,8 @@ class JarvisRoutine(NotRenamable, Document):
 		self._validate_trigger()
 		self._validate_steps()
 		self._validate_group()
+		# last: a step or start that cannot work says so before the try is asked for
+		self._validate_tried()
 
 	def _validate_group(self):
 		"""Amendments 29, slice 2: a routine may also send its message to a REGISTERED group of
@@ -129,6 +131,14 @@ class JarvisRoutine(NotRenamable, Document):
 		if switching_on and cint(frappe.db.get_value(AGENT, self.agent, "is_draft")):
 			# BLD-1: a draft agent runs no routine; it can hold them, switched off.
 			frappe.throw(_("This agent is still a draft. Take it live first, then switch the routine on."))
+
+	def _validate_tried(self):
+		"""A routine that acts by itself goes on only after a try marked right (the owner's rule of
+		2026-12-23). Here, in the save, so every switch-on path meets it."""
+		from jarvis.agents.creation import practice
+
+		if refusal := practice.switch_on_refusal(self):
+			frappe.throw(_(refusal))
 
 	def _keep_server_fields(self):
 		"""``version``, ``next_run_at`` and ``needs_fix`` are written by the server with

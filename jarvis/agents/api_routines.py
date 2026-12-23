@@ -211,8 +211,8 @@ def set_routine_enabled(name: str, enabled: int | str | bool) -> dict:
 	)
 	hold = practice.hold_of(practice.held_state(agent), name, now_on) if agent and owner == user else None
 	if hold is not None:
-		# A draft agent, or a live one with new routines to practise: the switch says "include it
-		# in the practice". The routine itself stays off, so nothing runs before it is live and practised.
+		# A draft agent: the switch says "include it in what goes on at go live". The routine itself
+		# stays off, so nothing runs before the agent is live. Never refused for a missing try.
 		practice.set_included(agent, name, _truthy(enabled))
 		out = get_routine(name)
 		out["data"]["watch"] = None
@@ -293,6 +293,19 @@ def try_routine(name: str) -> dict:
 	refuse_in_tool_dispatch()  # security review finding 9: a person's own action, never a tool's
 	run = _start_for_person(name, runner.DRY_RUN)
 	return get_run(run)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def mark_try(name: str, run: str, verdict: str) -> dict:
+	"""Routine owner only: mark her try ``run`` (a test run of the routine ``name``) "right" or
+	"wrong". A routine that acts by itself switches on only after a try of what it does now is
+	marked right. Nothing switches on here. ``data``: RoutineDTO (its ``try`` key is fresh)."""
+	from jarvis.agents.creation import practice
+
+	refuse_in_tool_dispatch()  # a person's own verdict, never a tool's
+	practice.mark_try(name, run, verdict)
+	return get_routine(name)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -865,12 +878,24 @@ def _routine_dtos(rows: list, user: str) -> list[dict]:
 	last = _last_runs(names, user)
 	from jarvis.agents.creation import practice
 
-	states = {a: practice.held_state(a) for a in {r.agent for r in rows if r.routine_owner == user}}
+	own = {r.agent for r in rows if r.routine_owner == user}
+	states = {a: practice.held_state(a) for a in own}
+	items = practice.items_of(own)
 	out = [_routine_dto(r, steps.get(r.name, []), last.get(r.name), user) for r in rows]
-	for dto in out:
-		# "practice": {included} while the routine waits for the practice run, else None
+	for dto, row in zip(out, rows, strict=True):
+		# "practice": {included, right} while a draft's routine is held for go live, else None
 		dto["practice"] = (
 			practice.hold_of(states.get(dto["agent"]), dto["name"], dto["enabled"])
+			if dto["is_owner"]
+			else None
+		)
+		# "try": {must, tried, right}; must = it acts by itself and needs a try marked right first
+		dto["try"] = (
+			practice.try_state(
+				items.get(dto["agent"], {}).get(dto["name"]),
+				dto["name"],
+				frappe._dict(version=row.version, ask_first=row.ask_first, steps=steps.get(row.name, [])),
+			)
 			if dto["is_owner"]
 			else None
 		)

@@ -43,7 +43,7 @@
 				<FeatherIcon name="clock" class="size-6 text-ink-gray-6" />
 				<div class="text-base font-semibold text-ink-gray-9">No runs yet</div>
 				<p class="text-p-base text-ink-gray-7">
-					Each time a routine runs, or you run a practice, it shows here.
+					Each time a routine runs, or you try one, it shows here.
 				</p>
 			</div>
 
@@ -92,7 +92,7 @@
 										data-practice-badge
 										variant="subtle"
 										theme="gray"
-										label="Practice"
+										label="Try it"
 									/>
 								</span>
 								<span
