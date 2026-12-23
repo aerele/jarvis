@@ -1532,6 +1532,8 @@ def _capture_pump_queue():
 	with (
 		patch.object(background_jobs, "get_queue", return_value=queue),
 		patch.object(background_jobs, "_check_queue_size"),
+		# One queue only, whatever workers this bench has.
+		patch.object(pump, "_chat_lane_has_room_for_pump", return_value=False),
 	):
 		yield queue.enqueue_call
 
@@ -1836,6 +1838,96 @@ class TestBackoffReconnectUser(FrappeTestCase):
 			)
 			enqueue.assert_called_once()
 			self.assertEqual(enqueue.call_args.kwargs["kwargs"]["user"], PF2_USER)
+
+
+class TestPumpStartAlsoRidesTheChatQueue(_PumpTestCase):
+	"""#3234: with every `long` worker busy, no chat could start (88 s seen live)."""
+
+	def _enqueued(self, *, lane="jarvis_chat", workers=2, general=1, running=(), queued=(), own="", retry=0):
+		from frappe.utils.background_jobs import generate_qname
+
+		calls = []
+
+		class _Worker:
+			def __init__(self, *queues):
+				self.queues = [generate_qname(q) for q in queues]
+
+			def queue_names(self):
+				return self.queues
+
+		fleet = [_Worker("jarvis_chat")] * workers
+		fleet += [_Worker("short", "default", "long", "jarvis_chat")] * general
+
+		class _Queue:
+			def get_job_ids(self):
+				return list(queued)
+
+		class _Registry:
+			def __init__(self, queue):
+				pass
+
+			def get_job_ids(self, cleanup=True):
+				return list(running)
+
+		with (
+			patch("jarvis.chat.api._turn_queue", lambda: lane),
+			patch("frappe.utils.background_jobs.get_workers", lambda: fleet),
+			patch.object(pump, "_current_job_id", lambda: own),
+			patch("frappe.utils.background_jobs.get_queue", lambda q: _Queue()),
+			patch("rq.registry.StartedJobRegistry", _Registry),
+			patch("frappe.enqueue", lambda method, **kw: calls.append(kw)),
+		):
+			pump._default_enqueue_pump_job(
+				method="jarvis.chat.pump.run_pump_hop",
+				queue=pump.PUMP_QUEUE,
+				timeout=pump.HOP_TIMEOUT_S,
+				job_id="jarvis-pump::s::t::hop5",
+				relay_target_id=self._target,
+				hop_counter=5,
+				transport_retry=retry,
+			)
+		return calls
+
+	def test_copy_goes_to_the_chat_queue_only_with_a_worker_to_spare(self):
+		from frappe.utils.background_jobs import create_job_id
+
+		mine = create_job_id("jarvis-pump::s::t::hop4::chat")
+		other = create_job_id("jarvis-pump::other::t::hop9::chat")
+		prepare_job = create_job_id("jarvis-prepare::r::a1")
+		both, long_only = ["long", "jarvis_chat"], ["long"]
+		for label, kw, want in (
+			("2 workers, no pump", {}, both),
+			("a running prepare is not a pump", {"running": [prepare_job]}, both),
+			("own job is about to end", {"running": [f"{mine}:exec"], "own": mine}, both),
+			("3 workers, another site's pump runs", {"workers": 3, "running": [other]}, both),
+			("1 worker, and a general one that may be busy", {"workers": 1}, long_only),
+			("another site's pump runs", {"running": [other]}, long_only),
+			("another site's pump waits", {"queued": [other]}, long_only),
+			("no chat lane", {"lane": "long"}, long_only),
+			("connection retry", {"retry": 1}, long_only),
+		):
+			with self.subTest(label):
+				self.assertEqual([c["queue"] for c in self._enqueued(**kw)], want)
+
+	def test_the_two_copies_never_share_a_job_id(self):
+		first, copy = self._enqueued()
+		self.assertNotEqual(first["job_id"], copy["job_id"])
+
+	def test_late_copy_stops_when_idle_and_never_sets_the_hop_counter_back(self):
+		first, copy = self._enqueued()
+		self.assertEqual(first["queued_epoch"], copy["queued_epoch"])
+		epoch = copy["queued_epoch"]
+		self.assertEqual(pump._late_copy(self._target, epoch, 5), (False, 5), "first copy runs")
+
+		won, new_epoch = ts.lease_acquire(self._target, "first-copy", hop_counter=5)
+		self.assertTrue(won)
+		self.assertTrue(ts.lease_handoff(self._target, new_epoch, 6, "next-hop"))
+		late = pump.run_pump_hop(self._target, hop_counter=5, queued_epoch=epoch)
+		self.assertFalse(late["acquired"], "no live turn: the late copy does nothing")
+
+		conv = self._mk_conv()
+		self._mk_turn(conv, "pmp_late_copy", self._mk_msg(conv), "queued", version=0)
+		self.assertEqual(pump._late_copy(self._target, epoch, 5), (False, 6))
 
 
 class TestBackoffReconnectUserFromHop(_PumpTestCase):
