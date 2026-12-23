@@ -128,7 +128,7 @@ export function recordEvent(e) {
 		});
 		if (macroStep) return; // the run's end says how it went
 		// Same classified copy the chat shows, never the raw provider text.
-		const info = turnErrorInfo(e.error, e.code);
+		const info = turnErrorInfo(e.error, e.code, { brand: agentName });
 		push({
 			id: `err:${e.run_id || e.message_id}`,
 			kind: "task-failed",

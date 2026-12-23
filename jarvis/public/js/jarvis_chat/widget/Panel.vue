@@ -1021,6 +1021,7 @@ const turnErrorDetails = computed(() => {
 		provider: row?.provider,
 		// An admin is told the fix; a member, who can do it for them.
 		admin: canOnboard,
+		brand: brandName,
 	});
 });
 const turnErrorHeadline = computed(() => turnErrorDetails.value.headline);

@@ -46,6 +46,9 @@ const SERVER_UNREADABLE =
 const SERVER_BUSY = "The server is restarting or busy. Wait a minute, then try again.";
 const SERVER_CRASHED =
 	"The server crashed and sent no reason. Try again. If it fails again, report the problem.";
+const SERVER_REFUSED = "The server refused the request and sent no reason.";
+const REFUSAL_CLASS =
+	/Validation|Permission|DoesNotExist|Mandatory|Duplicate|LinkExists|Timestamp/;
 const STATUS_CAUSES = {
 	404: "The server did not find it. Reload the page, then try again.",
 	408: "The server took too long to answer. Try again.",
@@ -63,18 +66,21 @@ export function statusCause(e) {
 	if (isInternalCrash(e)) return SERVER_UNREADABLE;
 	const status = statusOf(e);
 	if (STATUS_CAUSES[status]) return STATUS_CAUSES[status];
-	if (status >= 500 || (e && e.exc_type)) return SERVER_CRASHED;
-	if (status >= 400) return "The server refused the request and sent no reason.";
+	if (status >= 500) return SERVER_CRASHED;
+	// A 4xx, or a refusal class with the status lost, is the server saying no: not a crash.
+	if (status >= 400 || REFUSAL_CLASS.test((e && e.exc_type) || "")) return SERVER_REFUSED;
+	if (e && e.exc_type) return SERVER_CRASHED;
 	return "";
 }
 // Text an error carries that was never written for a customer: frappe-ui composes
 // `message` from the request URL, the exception class and the traceback head, and a
 // bare status phrase ("Internal Server Error") names nothing.
-const INTERNAL_TEXT =
-	/\n|\/api\/(method|resource)\/|^https?:\/\/|^(internal server error|bad gateway|service unavailable|gateway time-?out|not found|forbidden|unauthorized|bad request|(payload|request entity) too large|too many requests)$/i;
+const STATUS_PHRASE =
+	/^(internal server error|bad gateway|service unavailable|gateway time-?out|not found|forbidden|unauthorized|bad request|(payload|request entity) too large|too many requests)$/i;
+const INTERNAL_TEXT = /\n|\/api\/(method|resource)\/|^https?:\/\//;
 function ownMessage(e) {
 	const text = e && typeof e.message === "string" ? e.message.trim() : "";
-	return text && !INTERNAL_TEXT.test(text) ? text : "";
+	return text && !INTERNAL_TEXT.test(text) && !STATUS_PHRASE.test(text) ? text : "";
 }
 const closed = (text) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 
@@ -101,7 +107,8 @@ export function isSessionExpired(e) {
 // transport facts and only wants to quote the server when it actually spoke.
 export function serverSentMessage(e) {
 	const first = e && Array.isArray(e.messages) ? e.messages[0] : "";
-	return typeof first === "string" ? first : "";
+	// frappe-ui fills in "Internal Server Error" itself when the server sent nothing.
+	return typeof first === "string" && !STATUS_PHRASE.test(first.trim()) ? first : "";
 }
 
 // A request that never reached the server (offline, DNS, server down) rejects with the
