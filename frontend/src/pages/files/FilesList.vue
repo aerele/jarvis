@@ -282,6 +282,7 @@ import { timeAgo, exactDate } from "@/utils/datetime";
 import * as api from "@/api";
 import { brand } from "@/branding";
 import { errMessage as errMsg, errHtml, escapeHtml } from "@/lib/errors";
+import { uploadErrorCopy } from "@/lib/chatErrorCopy";
 import { badgeInkClass } from "@/lib/intakeStatus";
 import { skillOptions as buildSkillOptions, pinnedLabel } from "@/lib/fileboxSkills";
 import {
@@ -490,8 +491,10 @@ async function uploadBatch(fileList) {
 	const run = (async () => {
 		await Promise.all(
 			files.map(async (file) => {
+				let uploading = true;
 				try {
 					const up = await api.uploadFile(file);
+					uploading = false;
 					const res = await api.fileboxDrop(
 						up.file_url,
 						up.file_name,
@@ -502,7 +505,10 @@ async function uploadBatch(fileList) {
 					okCount++;
 					if (res.needs_approval) waiting++;
 				} catch (e) {
-					failures.push({ name: file.name, error: errMsg(e) });
+					failures.push({
+						name: file.name,
+						error: uploading ? uploadErrorCopy(e) : errMsg(e),
+					});
 				} finally {
 					uploadingCount.value = Math.max(0, uploadingCount.value - 1);
 				}
