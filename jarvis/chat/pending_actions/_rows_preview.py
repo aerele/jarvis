@@ -7,7 +7,8 @@ saved in the preview sandbox and rolled back: the same trial a card is parked be
 row. The answer is kept for a few minutes, so going back to a row does not try it again.
 
 Read only. The values come from the SEALED call, never from the client. A row that is made, left out
-or part of a live run is not tried, nor is a sensitive one: it is drawn from the call alone."""
+or part of a live run is not tried, nor is a sensitive one: a made row is read back as it was saved,
+the others are drawn from the call alone."""
 
 from __future__ import annotations
 
@@ -60,19 +61,21 @@ def preview(row, rows, approver: str) -> dict | None:
 	for index in wanted:
 		hit = frappe.cache.get_value(_key(row.name, index))
 		if not hit:
-			done = (state["rows"].get(str(index)) or {}).get("s") in (CREATED, REMOVED)
-			hit = _view(row, docs[index], try_it=not (live or done))
+			entry = state["rows"].get(str(index)) or {}
+			saved = _saved(entry, approver) if entry.get("s") == CREATED else None
+			done = entry.get("s") in (CREATED, REMOVED)
+			hit = _view(row, docs[index], try_it=not (live or done), saved=saved)
 			if hit["checked"]:
 				frappe.cache.set_value(_key(row.name, index), hit, expires_in_sec=CACHE_S)
 		out[str(index)] = hit
 	return out
 
 
-def _view(row, item: dict, *, try_it: bool) -> dict:
+def _view(row, item: dict, *, try_it: bool, saved: dict | None = None) -> dict:
 	from jarvis.chat import confirm_card
 
 	args = {"doctype": item.get("doctype"), "values": item.get("values") or {}}
-	would, error = _trial(row, args) if try_it else (None, "")
+	would, error = _trial(row, args) if try_it else (saved, "")
 	card = confirm_card._visible_all(confirm_card._create_card(args, would, draft=True))
 	tables = card.get("tables") or []
 	# the posting date row is the server's, not one of the call's values
@@ -95,6 +98,19 @@ def _view(row, item: dict, *, try_it: bool) -> dict:
 		"error": error,
 		"checked": bool(would),
 	}
+
+
+def _saved(entry: dict, user: str) -> dict | None:
+	"""A made row as it was saved, permission filtered; None when it is gone or not this person's to read."""
+	doctype, name = entry.get("doctype"), entry.get("name")
+	if not doctype or not name or not frappe.db.exists(doctype, name):
+		return None
+	doc = frappe.get_cached_doc(doctype, name)
+	if not doc.has_permission("read", user=user):
+		return None
+	doc = frappe.get_doc(doc.as_dict())  # a copy: the filter below must not touch the cached document
+	doc.apply_fieldlevel_read_permissions()
+	return doc.as_dict()
 
 
 def _labels(args: dict) -> set:

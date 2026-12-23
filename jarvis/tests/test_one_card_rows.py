@@ -907,7 +907,9 @@ class TestRowPreview(_Base):
 		token = self.card(_docs(3))
 		self.rows(token, [0])
 		with patch.object(api, "_run_preview") as run:
-			self.assertFalse(self.ask(token, [0])["data"]["previews"]["0"]["checked"])
+			made = self.ask(token, [0])["data"]["previews"]["0"]
+			self.assertTrue(made["checked"])  # read back from the saved record
+			self.assertIn("pa-test-row-0", [f["value"] for f in made["fields"]])
 			with patch.object(_rows_preview, "run_of", return_value={"state": "running"}):
 				self.assertFalse(self.ask(token, [1])["data"]["previews"]["1"]["checked"])
 		run.assert_not_called()
