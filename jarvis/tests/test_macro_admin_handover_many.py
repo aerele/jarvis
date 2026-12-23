@@ -228,7 +228,7 @@ class TestACopyThatBreaks(ManyBase):
 		self.assertEqual([c["user"] for c in res["copies"]], [TARGET, THIRD])
 		(failed,) = res["copy_failed"]
 		self.assertEqual(failed["user"], SECOND)
-		self.assertIn("something went wrong", failed["reason"])
+		self.assertIn("the server failed during the copy", failed["reason"])
 		self.assertTrue(self._copy_of(macro, TARGET))
 		self.assertTrue(self._copy_of(macro, THIRD))
 		self.assertIsNone(self._copy_of(macro, SECOND))
@@ -290,7 +290,7 @@ class TestACopyThatBreaks(ManyBase):
 		(failed,) = res["copy_failed"]
 		self.assertIn("R&D sweep", failed["reason"])
 		self.assertNotIn("&amp;", failed["reason"])
-		self.assertNotIn("something went wrong", failed["reason"])
+		self.assertNotIn("the server failed during the copy", failed["reason"])
 
 
 class TestTheNoticeSubject(ManyBase):
