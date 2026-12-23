@@ -97,8 +97,8 @@ def _throw_admin_error(e) -> None:
 		frappe.throw("Your ERP could not contact Jarvis. Wait a minute, then try again.")
 	if isinstance(e, AdminRateLimitedError):
 		retry = e.retry_after_seconds or 0
-		retry_str = f"retry in {retry}s" if retry > 0 else "retry shortly"
-		frappe.throw(f"admin rate-limited the request; {retry_str}.")
+		wait = f"Wait {retry} seconds" if retry > 0 else "Wait a minute"
+		frappe.throw(f"Jarvis received too many requests from this site. {wait}, then try again.")
 	raise e
 
 
