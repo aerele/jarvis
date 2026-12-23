@@ -142,9 +142,7 @@ def clamp(answer) -> list[dict]:
 		steps = [s for s in (_clean(s, MAX_STEP) for s in _list(item.get("steps"))) if s][:MAX_STEPS]
 		if not title or len(steps) < MIN_STEPS:
 			continue
-		needs = [n for n in (_clean(n, MAX_NEED) for n in _list(item.get("needs"))) if n]
-		# "Task" is a record type the agent reads already: there is nothing to connect.
-		needs = [n for n in needs if not frappe.db.exists("DocType", n)][:MAX_NEEDS]
+		needs = [n for n in (_clean(n, MAX_NEED) for n in _list(item.get("needs"))) if n][:MAX_NEEDS]
 		out.append(
 			{
 				"title": title,
@@ -156,7 +154,18 @@ def clamp(answer) -> list[dict]:
 		)
 		if len(out) == MAX_ROUTINES:
 			break
-	return out
+	return only_apps(out)
+
+
+def only_apps(routines: list[dict]) -> list[dict]:
+	"""``routines`` without the needs that are record types: the agent reads "Task" already, so
+	there is nothing to connect. Also for the suggestions stored before this rule."""
+	names = {n for r in routines for n in r.get("needs") or []}
+	if not names:
+		return routines
+	# System read of type names only; the person's rights do not matter here.
+	types = set(frappe.get_all("DocType", filters={"name": ["in", list(names)]}, pluck="name"))
+	return [{**r, "needs": [n for n in r.get("needs") or [] if n not in types]} for r in routines]
 
 
 def _list(value) -> list:

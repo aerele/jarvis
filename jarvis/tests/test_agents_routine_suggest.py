@@ -165,14 +165,6 @@ class TestApi(UserAgentCase):
 		self.assertIn("Try it once", data["message"])
 		self.assertEqual(frappe.db.get_value(DOCTYPE, self.agent, "routine_suggestion_state"), "started")
 
-	def test_start_takes_the_routine_the_person_saw(self):
-		"""The list changed under the open card: the title decides, never the place."""
-		with _as(OWNER):
-			data = api_routine_suggest.start_routine_suggestion(self.agent, 0, "Routine 2")["data"]
-			self.assertIn('"Routine 2"', data["message"])
-			with self.assertRaises(frappe.ValidationError):
-				api_routine_suggest.start_routine_suggestion(self.agent, 0, "Gone")
-
 	def test_start_with_bad_index_changes_nothing(self):
 		"""A stale index must not flip the state to started."""
 		with _as(OWNER), self.assertRaises(frappe.ValidationError):
@@ -216,3 +208,20 @@ class TestStarters(CreationCase):
 		self.assertIn("Morning list of Journal Entries", data["message"])
 		self.assertIn("do a job on your own", own["message"])
 		self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "routine_suggestion_state"), "started")
+
+	def test_start_takes_the_routine_the_person_saw(self):
+		"""The suggestions are stored while the card still shows the starter: the title decides, not
+		the place. A title nobody offers starts nothing. A stored "ToDo" need is no app to connect."""
+		agent = self.agent([_make_part(OWNER)])
+		stored = [{"title": "Routine 1", "when": "", "steps": ["a", "b"], "outcome": "", "needs": ["ToDo"]}]
+		frappe.db.set_value(DOCTYPE, agent, "suggested_routines", json.dumps(stored))
+		start = api_routine_suggest.start_routine_suggestion
+		with _as(OWNER):
+			with self.assertRaises(frappe.ValidationError):
+				start(agent, 0, "Gone")
+			self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "routine_suggestion_state") or "", "")
+			starter = start(agent, 0, "Morning list of Journal Entries")["data"]["message"]
+			own = start(agent, 0, "Routine 1")["data"]["message"]
+		self.assertIn("Morning list of Journal Entries", starter)
+		self.assertIn("Routine 1", own)
+		self.assertNotIn("Connect card", own)

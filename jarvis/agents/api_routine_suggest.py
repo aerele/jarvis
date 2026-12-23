@@ -42,7 +42,7 @@ def _offered(agent: str, row) -> list[dict]:
 	"""What the person can pick from: the stored suggestions, else the starters. None once dismissed."""
 	if row.routine_suggestion_state == "dismissed":
 		return []
-	return _routines(row) or routine_suggest.starters(agent)
+	return routine_suggest.only_apps(_routines(row)) or routine_suggest.starters(agent)
 
 
 def _set_state(agent: str, state: str) -> None:
