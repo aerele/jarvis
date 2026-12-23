@@ -79,6 +79,18 @@ class TestReportStep(_Base):
 		with self.assertRaisesRegex(frappe.ValidationError, "overdue"):
 			self.routine(self.step(), wrong)
 
+	def test_a_sum_over_the_lines_stops_when_the_report_has_more_than_a_run_reads(self):
+		add = {"method": "group_sum", "input_from": "owed.rows", "inputs": {"key": "party", "value": "due"}}
+		add["keep"] = "total"
+		run = self.run_now(self.routine(self.step(), ("code.method", add, "sums")))
+		self.assertEqual(self.run_row(run).status, "failed")
+		self.assertIn("more than 50 records", self.run_row(run).error)
+		# every line read (the last 50), or a short list the person asked for: no stop
+		for over in ({"filters": {"from_line": LINES - 49}}, {"limit": 5}):
+			with self.subTest(over=over):
+				run = self.run_now(self.routine(self.step(**over), ("code.method", add, "sums")))
+				self.assertEqual(self.run_row(run).status, "completed", self.run_row(run).error)
+
 	def test_a_wrong_column_stops_the_run_and_names_the_columns(self):
 		run = self.run_now(self.routine(self.step(fields=["party", "nope"])))
 		self.assertEqual(self.run_row(run).status, "failed")

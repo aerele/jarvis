@@ -99,6 +99,8 @@ def erp_report(ctx: StepContext, params: dict) -> dict:
 	table.require([*fields, field] if field else fields)
 	rows = table.sorted(field, way.strip().lower() == "desc") if field else table.rows
 	limit = min(cint(params.get("limit")) or ctx.max_items, ctx.max_items)
+	# As in ``erp_list``: a calculation over these rows would miss the lines past the run's own cap.
+	ctx.out_cut = limit == ctx.max_items and len(rows) > limit
 	return {
 		"rows": [{f: table.value(row, f) for f in fields} for row in rows[:limit]],
 		"totals": table.totals(fields),
