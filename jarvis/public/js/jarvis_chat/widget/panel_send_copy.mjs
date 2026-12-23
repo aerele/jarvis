@@ -29,10 +29,11 @@ export function sendRefusalMessage(reason, brandName = "Jarvis", envelope) {
   if (reason === "maintenance") {
     return `${brand} is paused for an upgrade. Wait a few minutes, then send your message again.`;
   }
-  return (
-    refusalCopy(reason, brand, envelope) ||
-    "Your message was not sent and the server gave no reason. Try again once. If it fails again, report the problem."
-  );
+  const known = refusalCopy(reason, brand, envelope);
+  if (known) return known;
+  // The server sent its own sentence as the reason (e.g. "Type a message before sending."): show it as sent.
+  if (typeof reason === "string" && reason.includes(" ")) return reason;
+  return "Your message was not sent and the server gave no reason. Try again once. If it fails again, report the problem.";
 }
 
 // True for a reason whose copy is ours, so it outranks a server-sent sentence.
