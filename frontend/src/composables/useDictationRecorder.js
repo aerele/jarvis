@@ -235,7 +235,7 @@ export function useDictationRecorder(opts = {}) {
 					? "Microphone access is blocked. Allow the microphone for this site and try again."
 					: name === "NotFoundError"
 					? "No microphone was found on this device."
-					: "Recording did not start. Another app may be using the microphone. Close it, then try again."
+					: "Recording did not start. Check that no other app is using the microphone, then try again."
 			);
 			return false;
 		}

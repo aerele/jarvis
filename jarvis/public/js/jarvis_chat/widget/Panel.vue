@@ -1986,7 +1986,7 @@ async function toggleVoice() {
 			loadError.value =
 				err?.name === "NotAllowedError"
 					? "Microphone access is blocked. Allow the microphone for this page in your browser settings, then try again."
-					: "Recording did not start. Another app may be using the microphone. Close it, then try again.";
+					: "Recording did not start. Check that no other app is using the microphone, then try again.";
 	}
 }
 

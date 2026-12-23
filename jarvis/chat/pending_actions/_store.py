@@ -33,7 +33,7 @@ REASON_TEXT = {
 	"stale": "The record changed after this action was proposed.",
 	"target_missing": "The record this action targets no longer exists.",
 	"unverifiable": "This action can no longer be verified on this site.",
-	"tampered": "This action failed an integrity check.",
+	"tampered": "This action could not be checked, so it was refused.",
 	"interrupted": "The action was interrupted; its outcome is unknown.",
 	"stuck": "The approval sheet got stuck while it was still being listed; nothing was changed.",
 	"safety_update": "This confirmation was cancelled during an agent safety update. Submit the action again if it is still needed.",
