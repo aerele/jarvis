@@ -145,6 +145,7 @@ class TestCreateRows(_Base):
 		self.assertEqual(view["data"]["counts"]["waiting"], 1)
 
 	def test_a_failed_row_does_not_stop_the_others_and_can_be_retried(self):
+		self.addCleanup(_drop_user, _LATER_USER)
 		if frappe.db.exists("User", _LATER_USER):
 			frappe.delete_doc("User", _LATER_USER, force=True)
 			frappe.db.commit()
