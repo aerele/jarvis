@@ -463,6 +463,8 @@ class TestRoutineRunner(UserAgentCase):
 			self.assertEqual(frappe.db.count("Communication", {"subject": subject}), 1)
 		else:  # a site with no outgoing email account
 			self.assertEqual(self.steps_of(run)[-1].error_code, "email_not_set_up")
+			# never "the site is busy, try again": a retry cannot help
+			self.assertIn("no email account", row.error)
 		runner.resume(run, OWNER)
 		self.assertLessEqual(frappe.db.count("Communication", {"subject": subject}), 1)
 
