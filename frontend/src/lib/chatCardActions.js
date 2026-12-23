@@ -48,8 +48,17 @@ export function confirmationStorageUnavailable(response) {
 	return type === "ConfirmationUnavailableError" || type === "ConfirmationOutcomeUnknownError";
 }
 
+// Why a card could not be verified: the server names it in `binding` ("key" or "missing").
+const UNVERIFIABLE_BY_BINDING = {
+	key: "This action can no longer be verified, because the workspace security key or the stored copy changed. It was not run. Ask again in the chat.",
+	missing:
+		"The saved copy of this action is gone, so it could not be verified. It was not run. Ask again in the chat.",
+};
+
 export function chatRefusalMessage(res) {
 	const code = (res && res.reason_code) || "";
+	if (code === "unverifiable" && Object.hasOwn(UNVERIFIABLE_BY_BINDING, res.binding))
+		return UNVERIFIABLE_BY_BINDING[res.binding];
 	// The person's words for a refusal written for the model (actionSummary.personError).
 	const server = res && res.error && personError(res.error).message;
 	if (code === "failed" && server) return `The approved action was refused: ${server}`;
