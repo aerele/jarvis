@@ -441,6 +441,18 @@ def tick() -> None:
 		_set(name, restore_state="failed")
 
 
+def save_soon(session: str) -> None:
+	"""Queue a save of this open computer's work folder now (one job per computer at a time)."""
+	if enabled():
+		_enqueue("jarvis.agents.computer_keep.save_now_job", f"now-{session}", session=session)
+
+
+def save_now_job(session: str) -> None:
+	row = _session(session)
+	if row and row.state == "ready":
+		save(row, final=False)
+
+
 def save_all_now() -> dict:
 	"""Operator step before a planned pool restart (``bench --site <site> execute
 	jarvis.agents.computer_keep.save_all_now``): save every open computer now, in this process.
