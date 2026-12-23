@@ -243,7 +243,7 @@ def _reason(run, step) -> str:
 			"sign_in_ended": _("Your {0} sign-in has ended.").format(label),
 			"scope": _("{0} needs a permission you did not give.").format(label),
 		}[code]
-	return run.error or error_words.sentence(error_words.kind_of_code(code))
+	return run.error or error_words.for_code(code)
 
 
 def _failure(run, steps: list, made: bool) -> dict:
