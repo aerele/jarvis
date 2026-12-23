@@ -833,6 +833,8 @@ def _run_step(ctx: S.StepContext, step_row: dict, spec=None) -> str:
 			lineage[f"{out_name}.{suffix}" if suffix else out_name] = pointers
 		if ctx.out_read is not None:
 			ctx.state.setdefault(S.READ_KEY, {})[out_name] = ctx.out_read
+		if ctx.out_cut or ctx.is_cut(input_ref):
+			ctx.state.setdefault(S.CUT_KEY, {})[out_name] = 1
 	_record(ctx, base, "ok", started, output=output)
 	# The prepare step stays on its write step: that step runs next.
 	nxt = ctx.step_no if spec.name == PREPARE else _next_step_no(ctx.state, ctx.step_no)
@@ -983,6 +985,7 @@ def retry(run: str, by: str) -> str:
 				k: v for k, v in (old.get(S.SOURCES_KEY) or {}).items() if k.split(".", 1)[0] in before
 			},
 			S.READ_KEY: {k: v for k, v in (old.get(S.READ_KEY) or {}).items() if k in before},
+			S.CUT_KEY: {k: v for k, v in (old.get(S.CUT_KEY) or {}).items() if k in before},
 			# what the committed writes made: a retry goes on with each item's chain (1i-2)
 			S.CHAIN_KEY: old.get(S.CHAIN_KEY) or {},
 			# the drafts the committed writes made, for the owner's review (STEP-3)

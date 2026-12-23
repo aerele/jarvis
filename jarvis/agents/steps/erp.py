@@ -16,17 +16,22 @@ from jarvis.agents.steps import CHAIN_KEY, COMMITTED_KEY, StepContext, StepError
 
 def erp_list(ctx: StepContext, params: dict) -> list:
 	limit = min(cint(params.get("limit")) or ctx.max_items, ctx.max_items)
+	# At the run's own cap one record more is asked for, so "exactly full" and "cut" are told apart.
+	# A smaller limit is the person's own choice ("the 5 largest") and cuts nothing by surprise.
+	at_cap = limit == ctx.max_items
 	args = {
 		"doctype": params["doctype"],
 		"fields": params["fields"],
 		"filters": params.get("filters"),
-		"limit": limit,
+		"limit": limit + 1 if at_cap else limit,
 	}
 	if params.get("order_by"):
 		args["order_by"] = params["order_by"]
 	data = ctx.read("get_list", args)
 	rows = data if isinstance(data, list) else (data.get("rows") if isinstance(data, dict) else None)
-	return list(rows or [])[:limit]
+	rows = list(rows or [])
+	ctx.out_cut = at_cap and len(rows) > limit
+	return rows[:limit]
 
 
 def erp_get(ctx: StepContext, params: dict) -> dict:

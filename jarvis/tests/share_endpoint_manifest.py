@@ -363,6 +363,18 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.agents.api_routine_editor",
+	"The caller's own routine on its page (routine owner only), keyed by routine and agent names; no conversation lookup.",
+	"""
+    create_routine
+    get_routine_editor
+    save_routine_steps
+    get_step_lists
+    get_record_fields
+    """,
+)
+
+_unrelated(
 	"jarvis.chat.site_pin",
 	"System Manager action re-checking this site's registration with admin; no conversation data.",
 	"""

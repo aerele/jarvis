@@ -48,6 +48,9 @@ SOURCES_KEY = "__sources__"
 # Records a lookup step read for each item (``code.method`` with ``records_of``):
 # ``{ref: [{doctype: [name, ...]} per item]}``. A write may link an item to them.
 READ_KEY = "__read__"
+# Outputs that come from a list with more records than a run reads: ``{out: 1}``. A total of one
+# would be too low, so the calculation stops (``steps.code``).
+CUT_KEY = "__cut__"
 # What each chainable write step made per item (1i-2): ``{out: {item index: {doctype, name,
 # made}}}``. Written with the committed key, kept by a retry, read by ``plan.fill_chain``.
 CHAIN_KEY = "__chain__"
@@ -69,6 +72,7 @@ META_KEYS = (
 	GATE_KEY,
 	SOURCES_KEY,
 	READ_KEY,
+	CUT_KEY,
 	CHAIN_KEY,
 	CHAT_KEY,
 	TELEGRAM_KEY,
@@ -165,6 +169,8 @@ class StepContext:
 	out_sources: dict = field(default_factory=dict)
 	# Records read for each item of this step's output (``READ_KEY``), or None.
 	out_read: list | None = None
+	# This step's read found more records than the run may read (``CUT_KEY``).
+	out_cut: bool = False
 	# A plain line the run ends with (nothing to change, changes refused or skipped).
 	summary_line: str | None = None
 	# A dry run ("Try it", SLC-RC2): nothing is written and no notice is sent.
@@ -183,6 +189,10 @@ class StepContext:
 	def items(self, ref: str) -> list:
 		"""The output as a list of items, at most ``max_items``."""
 		return as_items(self.resolve(ref))[: self.max_items]
+
+	def is_cut(self, ref: str) -> bool:
+		"""True when ``ref`` comes from a list the run could not read to its end."""
+		return bool((self.state.get(CUT_KEY) or {}).get((ref or "").partition(".")[0]))
 
 	# model budget
 

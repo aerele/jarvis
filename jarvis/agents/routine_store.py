@@ -26,6 +26,8 @@ MAX_PER_AGENT = 20
 FULL = "This agent already has {0} of your routines. Delete one first."
 # A confirmed change whose routine moved after its card was made (``seen``).
 CHANGED = "The routine changed after the card was made, so nothing was done. Ask me again."
+# The routine page makes a routine before its first step.
+NO_STEPS = "This routine has no steps yet. Add a step first."
 _NOT_SETTABLE = (
 	"name",
 	"doctype",
@@ -101,6 +103,8 @@ def set_enabled(name: str, enabled: bool, *, owner: str) -> None:
 	"""Turn the routine on or off. The only path that can switch a routine on:
 	``validate`` saves every new routine off and the role row is read-only."""
 	doc = _owned(name, owner)
+	if cint(enabled) and not doc.steps:
+		frappe.throw(_(NO_STEPS))
 	doc.enabled = 1 if cint(enabled) else 0
 	doc.flags.from_agents_api = True
 	# system context: owner checked by the caller and again by _owned; Jarvis User has no write role on purpose
