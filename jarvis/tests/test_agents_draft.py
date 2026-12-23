@@ -15,7 +15,7 @@ import frappe
 from jarvis import api
 from jarvis.agents import access, api_agents, builder, door, guided_test, routine_store
 from jarvis.jarvis.doctype.jarvis_user_agent.jarvis_user_agent import get_permission_query_conditions
-from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
+from jarvis.tests._user_agent_helpers import DOCTYPE, ONE_STEP, OTHER, OWNER, UserAgentCase, _as
 
 ROUTINE = "Jarvis Routine"
 
@@ -122,7 +122,8 @@ class TestDraftDoors(DraftCase):
 		self.assertIn("draft", sentence)
 
 	def test_a_routine_on_a_draft_is_kept_off(self):
-		name = routine_store.save_routine({"agent": self.draft.name, "title": "Monday list"}, owner=OWNER)
+		values = {"agent": self.draft.name, "title": "Monday list", "steps": [dict(ONE_STEP)]}
+		name = routine_store.save_routine(values, owner=OWNER)
 		with _as(OWNER), self.assertRaisesRegex(frappe.ValidationError, "draft"):
 			routine_store.set_enabled(name, True, owner=OWNER)
 		self.assertEqual(frappe.db.get_value(ROUTINE, name, "enabled"), 0)
@@ -130,7 +131,7 @@ class TestDraftDoors(DraftCase):
 		with _as(OWNER):
 			try:
 				routine_store.set_enabled(name, True, owner=OWNER)
-			except frappe.ValidationError as e:  # an empty routine may be refused for its steps
+			except frappe.ValidationError as e:  # another rule may refuse it
 				self.assertNotIn("draft", str(e))
 
 	def test_a_draft_is_never_shared_on_telegram_or_on_a_schedule(self):

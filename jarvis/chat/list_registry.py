@@ -837,6 +837,12 @@ NON_LIST_ENDPOINTS: dict[str, str] = {
 	"jarvis.chat.actions_api.mark_rows": (
 		"a write: leaves rows of ONE confirmation card out or takes them back, it lists nothing"
 	),
+	"jarvis.chat.actions_api.start_rows": (
+		"a write: starts the background Create all of ONE confirmation card, it returns that card's state"
+	),
+	"jarvis.chat.actions_api.stop_rows": (
+		"a write: asks the background Create all of ONE confirmation card to stop, it lists nothing"
+	),
 }
 
 

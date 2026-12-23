@@ -20,6 +20,12 @@ from jarvis.agents import calculations, checks
 from jarvis.agents.steps import StepContext, StepError, plain, plan
 
 LOOKUP_PAGE = 200
+# The calculations that need every record of a list: over a cut list their answer is wrong.
+WHOLE_LIST = ("total_per", "group_sum", "ageing_buckets", "join_rows")
+LIST_CUT = (
+	"There are more than {0} records to add up, and a run reads at most {0}. The answer would be wrong, "
+	"so the run stopped. Add a condition to the step that finds the records."
+)
 TOO_MANY = "There are too many {0} records with these codes. Narrow the items first."
 JOIN_CUT = "The list to compare with has {0} rows or more, so it may be cut. Narrow that read first."
 
@@ -31,6 +37,8 @@ def code_method(ctx: StepContext, params: dict):
 	ref = params["input_from"]
 	inputs = params["inputs"]
 	keep = params["keep"]
+	if calc.name in WHOLE_LIST and ctx.is_cut(ref):
+		raise StepError("too_much_data", _(LIST_CUT).format(ctx.max_items))
 	items = ctx.items(ref)
 	settings = settings_of(calc, params)
 	if calc.name == "total_per":

@@ -181,6 +181,7 @@ _unrelated(
     get_agent_limits
     search_share_targets
     list_my_apps
+    list_teammates
     connect_card
     add_agent_app
     go_live
@@ -359,6 +360,18 @@ _unrelated(
     get_start_apps
     check_routine_watch
     make_routine_secret
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.api_routine_editor",
+	"The caller's own routine on its page (routine owner only), keyed by routine and agent names; no conversation lookup.",
+	"""
+    create_routine
+    get_routine_editor
+    save_routine_steps
+    get_step_lists
+    get_record_fields
     """,
 )
 
@@ -1202,7 +1215,19 @@ ENDPOINTS.update(
 			},
 			"scope": "chat_scoped",
 		},
+		"jarvis.chat.actions_api.rows_preview": {
+			"arguments": {"conversation": "$conversation", "rows": [0], "token": "$token"},
+			"scope": "chat_scoped",
+		},
 		"jarvis.chat.actions_api.rows_state": {
+			"arguments": {"conversation": "$conversation", "token": "$token"},
+			"scope": "chat_scoped",
+		},
+		"jarvis.chat.actions_api.start_rows": {
+			"arguments": {"conversation": "$conversation", "rows": [0], "token": "$token"},
+			"scope": "chat_scoped",
+		},
+		"jarvis.chat.actions_api.stop_rows": {
 			"arguments": {"conversation": "$conversation", "token": "$token"},
 			"scope": "chat_scoped",
 		},

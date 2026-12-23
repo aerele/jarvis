@@ -13,7 +13,7 @@ import frappe
 
 from jarvis.agents import base_skills, door, teamwork
 from jarvis.chat import api as _chat_api
-from jarvis.chat import user_agents
+from jarvis.chat import turn_handler, user_agents
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
 from jarvis.tools import _agent_run_ctx
@@ -552,6 +552,49 @@ class TestAnsweringChat(TeamCase):
 		self.assertIsNone(self.refusal(key, "create_doc"))
 
 
+class TestOpenByDefault(TeamCase):
+	def test_an_agent_with_no_teammates_setting_may_ask_its_owners_agents_only(self):
+		"""The break: two agents that cannot ask each other until the owner edits settings."""
+		self.agents(listed=False)
+		frappe.db.set_value(DOCTYPE, self.asker.name, "teammates_mode", None)
+		theirs = self.make_agent(
+			OTHER,
+			agent_name="Not yours",
+			visibility="Shared",
+			access=[{"principal_type": "User", "principal": OWNER}],
+		)
+		row = frappe.db.get_value(DOCTYPE, self.asker.name, "*", as_dict=True)
+		names = [e["agent"] for e in teamwork.directory(row, OWNER)]
+		self.assertEqual(names, [self.mate.name])
+		self.assertNotIn(theirs.name, names)
+
+	def test_the_patch_opens_an_untouched_agent_and_keeps_a_made_list(self):
+		"""The break: old agents staying closed (or closed on the runtime), or a narrowed one opened."""
+		from jarvis.patches import v2_41_teammates_open_by_default as patch_module
+
+		self.agents()
+		untouched = self.make_agent(agent_name="Untouched", teammates_mode=ONLY)
+		patch_module.execute()
+
+		def state(name):
+			return frappe.db.get_value(DOCTYPE, name, ["teammates_mode", "sync_status"])
+
+		self.assertEqual(state(untouched.name), (ANY, "Pending"))
+		self.assertEqual(state(self.asker.name), (ONLY, "Synced"))
+		self.sync.assert_called()
+
+	def test_list_teammates_answers_the_directory_and_refuses_a_stranger(self):
+		"""The break: the @ menu naming another person's agents to someone who may not use the agent."""
+		from jarvis.agents.api_agents import list_teammates
+
+		self.agents()
+		with _as(OWNER):
+			out = list_teammates(self.asker.name)["data"]["agents"]
+		self.assertEqual([(e["agent"], e["name"]) for e in out], [(self.mate.name, "Manufacturing")])
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			list_teammates(self.asker.name)
+
+
 class TestTeamworkTool(TeamCase):
 	def test_ask_agent_is_given_only_while_someone_may_be_asked(self):
 		self.agents()
@@ -611,7 +654,74 @@ class TestTeamworkTool(TeamCase):
 		)
 		self.assertEqual(frappe.db.get_value(DOCTYPE, self.asker.name, "sync_status"), "Pending")
 
+	def test_switching_can_be_asked_pushes_the_set_so_the_other_agents_get_or_lose_the_tool(self):
+		"""With "Any agent I can use" nobody saves the asking agent when a teammate appears or goes."""
+		from unittest.mock import patch
+
+		self.agents()
+		with _as(OWNER), patch("jarvis.chat.user_agent_sync.request_sync") as push:
+			doc = frappe.get_doc(DOCTYPE, self.mate.name)
+			doc.can_be_asked = 0
+			doc.save()
+		self.assertEqual(push.call_count, 1)
+
 	def test_a_telegram_chat_cannot_ask(self):
 		self.agents()
 		key = f"agent:{self.asker.agent_id}:telegram:direct:42"
 		self.assertEqual(user_agents.tool_refusal(key, OWNER, "ask_agent"), teamwork.NOT_HERE)
+
+
+class TestMention(TeamCase):
+	"""@ in an agent thread: the turn must say what it means, or the model only nods."""
+
+	def test_the_longest_teammate_name_wins_and_nothing_else_matches(self):
+		short = {"agent": "a1", "name": "Stock Alerts SM"}
+		long = {"agent": "a2", "name": "Stock Alerts SM3"}
+		team = [short, long]
+		self.assertEqual(teamwork.mentioned("@stock alerts sm3 hello", team), [long])
+		self.assertEqual(teamwork.mentioned("Ask @Stock Alerts SM, then tell me", team), [short])
+		self.assertEqual(teamwork.mentioned("@Stock Alerts SM and @Stock Alerts SM3", team), team)
+		self.assertEqual(teamwork.mentioned("@Stock Alerts SMS and @Finance", team), [])
+		self.assertEqual(teamwork.mentioned("mail bob@Stock Alerts SM", team), [], "an address")
+
+	def turn(self, conversation: str, text: str) -> str:
+		"""The prompt of a message OWNER typed in ``conversation``."""
+		msg = frappe.get_doc(
+			{
+				"doctype": MSG,
+				"conversation": conversation,
+				"seq": 1,
+				"role": "user",
+				"content": text,
+			}
+		).insert(ignore_permissions=True)
+		# Only the server may stamp the origin of a row.
+		frappe.db.set_value(MSG, msg.name, {"owner": OWNER, "origin": "human"}, update_modified=False)
+		# The runtime contract check needs a synced connection, which a test site may not have.
+		with patch.object(turn_handler, "get_profile"):
+			return turn_handler.assemble_prompt(
+				frappe.get_doc(CONV, conversation),
+				message_id=msg.name,
+				conversation_id=conversation,
+				context={},
+				attachments=[],
+				user=OWNER,
+			).user_message
+
+	def test_a_mention_reaches_the_turn_of_an_agent_thread_only(self):
+		self.agents()
+		conversation, _key = self.chat_of(self.asker)
+		prompt = self.turn(conversation, "@Manufacturing what are you good at?")
+		self.assertIn(f'"Manufacturing" (agent: "{self.mate.name}")', prompt)
+		self.assertIn("ask_agent", prompt)
+
+		main = frappe.get_doc({"doctype": CONV, "title": "main"}).insert(ignore_permissions=True)
+		self.assertNotIn("ask_agent", self.turn(main.name, "@Manufacturing hello"))
+		# A main chat pays nothing: not even the agent row is read.
+		with patch.object(frappe.db, "get_value") as read:
+			self.assertEqual(teamwork.mention_note(main, "@Manufacturing hello", OWNER), "")
+		read.assert_not_called()
+
+	def test_the_good_at_line_skips_the_briefs_title(self):
+		row = frappe._dict(instructions="## Job\n\nHelp with the daily ERP work.")
+		self.assertEqual(teamwork._good_at(row), "Help with the daily ERP work.")

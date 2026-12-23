@@ -23,7 +23,7 @@ from jarvis.chat import user_agent_sync, user_agents
 from jarvis.connectors import broker
 from jarvis.exceptions import AdminContractError
 from jarvis.tests import test_agents_card as _card
-from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
+from jarvis.tests._user_agent_helpers import DOCTYPE, ONE_STEP, OTHER, OWNER, UserAgentCase, _as
 from jarvis.tests.test_part3_security import _ensure_user
 
 ROUTINE = "Jarvis Routine"
@@ -59,7 +59,13 @@ class TriggerCase(UserAgentCase):
 		return self.agent.name
 
 	def routine(self, *, enabled=True, owner=OWNER, **values) -> str:
-		fields = {"agent": self.agent_with_room(owner), "title": "rt", "trigger_type": "manual", **values}
+		fields = {
+			"agent": self.agent_with_room(owner),
+			"title": "rt",
+			"trigger_type": "manual",
+			"steps": [dict(ONE_STEP)],
+			**values,
+		}
 		name = routine_store.save_routine(fields, owner=owner)
 		if enabled:
 			routine_store.set_enabled(name, True, owner=owner)
@@ -358,7 +364,8 @@ class TestAgentReview(_card.AgentCardCase):
 
 	def routine_of(self, owner, agent, enabled=False):
 		name = routine_store.save_routine(
-			{"agent": agent.name, "title": "mine", "trigger_type": "manual"}, owner=owner
+			{"agent": agent.name, "title": "mine", "trigger_type": "manual", "steps": [dict(ONE_STEP)]},
+			owner=owner,
 		)
 		if enabled:
 			routine_store.set_enabled(name, True, owner=owner)

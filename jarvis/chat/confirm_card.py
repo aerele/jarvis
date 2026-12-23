@@ -102,6 +102,7 @@ from jarvis.chat._record_summary import (
 	visible_char,
 )
 from jarvis.learning.source_guard import redact_secrets
+from jarvis.tools._bulk import BACKGROUND_ROWS_OVER
 
 _MAX_ROWS = 20  # cap fields / diff rows / batch bullets / targets shown
 # A sensitive card is never clipped; one larger than this is refused instead.
@@ -1003,6 +1004,14 @@ def _batch_create_card(args: dict, would, full: bool = False) -> dict | None:
 	# render rather than raise (build_card is best-effort; a raise costs the
 	# whole card). Through the gate the lists are always equal and aligned.
 	pairs = list(zip(created, docs, strict=False))
+	# A partial dry run (``park_sample``): the first ``checked`` docs were tried, so ``created``
+	# is shorter than ``docs``. Every doc is still a record of the card: the unchecked ones are
+	# drawn from their own arguments (no name yet), and the pairing stays by position.
+	checked = would.get("checked")
+	partial = isinstance(checked, int) and not isinstance(checked, bool) and 0 < checked < len(docs)
+	if partial:
+		pairs = [(created[i] if i < len(created) else {}, doc) for i, doc in enumerate(docs)]
+	total = len(docs) if partial else len(created)
 	# One card for all records: every record is drawn (the SPA scrolls them) and the card says
 	# each row is created on its own (``pending_actions._rows``). Only while its column exists.
 	rowwise = _rowwise_ready()
@@ -1049,13 +1058,21 @@ def _batch_create_card(args: dict, would, full: bool = False) -> dict | None:
 		records.append(record)
 	card = {
 		"kind": "batch_create",
-		"count": len(created),
+		"count": total,
 		"rows": rows,
-		"extra": max(0, len(created) - len(rows)),
+		"extra": max(0, total - len(rows)),
 		"records": records,
 	}
 	if rowwise:
 		card["rowwise"] = True
+		# "Create all" runs as a background job on a card with more rows than this.
+		card["background_over"] = BACKGROUND_ROWS_OVER
+		from jarvis.chat.pending_actions import _rows_preview
+
+		_rows_preview.add_summary(card, docs)
+	if partial:
+		# Only this many were trial-run at park; the rest are checked as each is created.
+		card["checked"] = checked
 	return card
 
 

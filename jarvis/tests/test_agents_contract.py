@@ -14,6 +14,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis.exceptions import JarvisError, PermissionDeniedError
+from jarvis.tests._user_agent_helpers import ONE_STEP
 from jarvis.tests.test_part3_security import _as, _ensure_user
 from jarvis.tools.get_list import get_list
 from jarvis.tools.query import query
@@ -149,6 +150,7 @@ ENDPOINTS = {
 		"list_connector_actions_for_pick",
 		"list_skills_for_pick",
 		"list_my_apps",
+		"list_teammates",
 	),
 	"api_memory": ("get_my_memory", "set_my_memory", "clear_my_memory"),
 	"api_settings": ("get_agent_settings", "set_agent_settings"),
@@ -173,6 +175,13 @@ ENDPOINTS = {
 		"get_start_apps",
 		"check_routine_watch",
 		"make_routine_secret",
+	),
+	"api_routine_editor": (
+		"create_routine",
+		"get_routine_editor",
+		"save_routine_steps",
+		"get_step_lists",
+		"get_record_fields",
 	),
 	"api_run_view": ("list_run_view", "get_run_view"),
 	"api_channels": ("start_channel_link", "unlink_channel"),
@@ -602,7 +611,9 @@ class TestAgentsContract(FrappeTestCase):
 		from jarvis.agents import routine_store
 
 		agent_a = _seed_agent(USER_A)
-		name = routine_store.save_routine({"agent": agent_a, "title": "stored", "enabled": 1}, owner=USER_A)
+		name = routine_store.save_routine(
+			{"agent": agent_a, "title": "stored", "enabled": 1, "steps": [dict(ONE_STEP)]}, owner=USER_A
+		)
 		self.assertEqual(
 			frappe.db.get_value("Jarvis Routine", name, ["routine_owner", "owner", "enabled"]),
 			(USER_A, USER_A, 0),

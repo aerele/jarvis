@@ -272,6 +272,13 @@ const routes = [
 		component: () => import("@/pages/agents/AgentsTemplateDetail.vue"),
 		props: true,
 	},
+	// The routine page: a routine's steps, made and changed by hand. "new" is a routine not made yet.
+	{
+		path: "/agents/:agent/routines/:routine",
+		name: "RoutineBuilder",
+		component: () => import("@/pages/agents/routine/RoutineBuilder.vue"),
+		props: true,
+	},
 	// Billing — the in-SPA replacement for the retired
 	// /app/jarvis-account desk page. Reached from the settings dialog, from the
 	// chat suspension banner's Renew, and from the /desk/jarvis-account redirect

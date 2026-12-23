@@ -25,6 +25,7 @@ ask target in this build (it has no session the read only gate can recognise).
 
 from __future__ import annotations
 
+import re
 import time
 
 import frappe
@@ -93,6 +94,9 @@ NATIVE_READS = frozenset({"read", "web_fetch", "ToolSearch", *user_agents.GOAL_T
 SANDBOX_TOOLS = ("exec", "process", "read", "write", "edit", "apply_patch", "ls")
 
 
+_HEADING = re.compile(r"^\s*#{1,6}\s+")
+
+
 # --- the tool ------------------------------------------------------------------------------------
 
 
@@ -131,13 +135,53 @@ def directory(asker, user: str) -> list[dict]:
 	mode = user_agents.teammates_mode(asker)
 	if mode == user_agents.TEAMMATES_NONE:
 		return []
-	rows = _owned_rows(asker.owner) if mode == user_agents.TEAMMATES_ANY else _listed_rows(asker, user)
+	rows = _owned_rows(asker.get("owner")) if mode == user_agents.TEAMMATES_ANY else _listed_rows(asker, user)
 	out = []
 	for row in rows:
-		if row.name == asker.name or row.owner != asker.owner or not askable(row, user):
+		if row.name == asker.get("name") or row.owner != asker.get("owner") or not askable(row, user):
 			continue
 		out.append({"agent": row.name, "name": row.agent_name, "good_at": _good_at(row)})
 	return out
+
+
+def mentioned(text: str, teammates: list[dict]) -> list[dict]:
+	"""The ``directory`` entries written as ``@<name>`` in ``text``, in the order written. The
+	longest name wins, and a name that only starts a longer word does not count."""
+	by_name = {}
+	for entry in teammates:
+		if entry["name"]:
+			by_name.setdefault(entry["name"].casefold(), entry)
+	if not by_name:
+		return []
+	names = "|".join(re.escape(name) for name in sorted(by_name, key=len, reverse=True))
+	out = []
+	for match in re.finditer(rf"(?<!\w)@({names})(?!\w)", text or "", re.IGNORECASE):
+		entry = by_name.get(match.group(1).casefold())
+		if entry and entry not in out:
+			out.append(entry)
+	return out
+
+
+def mention_note(conv, text: str, user: str) -> str:
+	"""What a turn tells an agent about the teammates ``user`` wrote with @ in its chat, else "".
+	Never raises: it must not stop the send."""
+	agent_id = user_agents.bound_agent(conv)
+	# An answering or routine chat is bound too, but ask_agent is refused there.
+	if not agent_id or "@" not in (text or "") or cint(conv.get("agent_initiated")):
+		return ""
+	try:
+		row = frappe.db.get_value(user_agents.DOCTYPE, {"agent_id": agent_id}, "*", as_dict=True)
+		found = mentioned(text, directory(row, user)) if row else []
+	except Exception:
+		frappe.log_error(title="agent mention note failed", message=frappe.get_traceback())
+		return ""
+	if not found:
+		return ""
+	agents = ", ".join(f'"{e["name"]}" (agent: "{e["agent"]}")' for e in found)
+	return (
+		f"The person mentioned your teammate with @: {agents}. "
+		"Ask each one named here with ask_agent and give the person the answer."
+	)
 
 
 def askable(row, user: str) -> bool:
@@ -181,14 +225,18 @@ def has_teammates(row) -> bool:
 	targets are the owner's own agents). A row that is not saved has none."""
 	if not row.get("name") or not row.get("owner"):
 		return False
-	return bool(directory(row, row.owner))
+	return bool(directory(row, row.get("owner")))
 
 
 def _good_at(row) -> str:
 	"""One line for the directory: the agent's one-line description, else the first line of its
 	brief. Plain text, cut short."""
-	line = (row.get("description") or "").strip() or (row.get("instructions") or "").strip()
-	return " ".join(line.split())[:160]
+	text = (row.get("description") or "").strip() or (row.get("instructions") or "").strip()
+	lines = text.splitlines()
+	# A brief often opens with a title such as "## Job", which says nothing about the agent.
+	while len(lines) > 1 and (not lines[0].strip() or _HEADING.match(lines[0])):
+		lines.pop(0)
+	return " ".join(_HEADING.sub("", " ".join(lines)).split())[:160]
 
 
 def _listed_rows(asker, user: str) -> list:

@@ -147,7 +147,7 @@ class TestTheLines(CapCase):
 
 	def test_every_record_of_a_one_card_create_is_priced_not_only_the_first_twenty(self):
 		self.in_web_chat(self.capped_agent())
-		# a card holds up to 200 records: the one over the cap is at index 25
+		# a card holds up to 100 records: the one over the cap is at index 25
 		amounts = [(10.0, "INR")] * 25 + [(9000.0, "INR")] + [(10.0, "INR")] * 24
 		priced = iter(amounts)
 		docs = {"docs": [INVOICE] * 50}

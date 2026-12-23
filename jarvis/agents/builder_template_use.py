@@ -986,10 +986,11 @@ class Use:
 			for s in skills
 		]
 		fields["connector_actions"] = self._connector_actions(agent.get("connector_actions") or [])
-		# Teammates: only the person's OWN agents they picked for a slot, on the new agent's list. The
-		# mode stays the default ("Only these"); "can be asked" is the new agent's own switch.
+		# Teammates: only the person's OWN agents they picked for a slot, on the new agent's list, and
+		# then only those (the default would ignore the list). "Can be asked" is the agent's own switch.
 		team = carry.team_rows(self.slots, self.slot_rows)
 		if team:
+			fields["teammates_mode"] = user_agents.TEAMMATES_ONLY
 			fields["teammates_json"] = team
 		if agent.get("can_be_asked") == 0:
 			fields["can_be_asked"] = 0

@@ -435,6 +435,17 @@ export const confirmRows = (token, conversation, rows) =>
 		conversation: conversation || "",
 		rows: JSON.stringify(rows),
 	});
+// Many rows (more than card.background_over): the server makes them in a background job, so closing the
+// page stops nothing. Both answer like rowsState; every rows reply carries data.run (null, or
+// {state: "queued" | "running" | "stopping", total, done, failed}).
+export const startRows = (token, conversation, rows) =>
+	call(AC + "start_rows", {
+		token,
+		conversation: conversation || "",
+		rows: JSON.stringify(rows),
+	});
+export const stopRows = (token, conversation) =>
+	call(AC + "stop_rows", { token, conversation: conversation || "" });
 export const markRows = (token, conversation, rows, state) =>
 	call(AC + "mark_rows", {
 		token,
@@ -444,6 +455,14 @@ export const markRows = (token, conversation, rows, state) =>
 	});
 export const finishRows = (token, conversation) =>
 	call(AC + "finish_rows", { token, conversation: conversation || "" });
+// Up to 5 rows as a save would leave them (tax, totals), for the side preview; nothing is saved.
+// {ok, data: {previews: {"<n>": {fields, more, tables, totals, total, error, checked}}}}
+export const rowsPreview = (token, conversation, rows) =>
+	call(AC + "rows_preview", {
+		token,
+		conversation: conversation || "",
+		rows: JSON.stringify(rows),
+	});
 export const rowsState = (token, conversation) =>
 	call(AC + "rows_state", { token, conversation: conversation || "" });
 // "Approve & run" (skill approve-and-run, P1): a SIBLING of confirm_tool, not an

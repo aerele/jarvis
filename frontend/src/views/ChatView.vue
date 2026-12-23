@@ -3129,6 +3129,8 @@
 				</div>
 			</div>
 		</main>
+		<!-- The side preview of a many-records card docks here, beside the chat (RecordsCard teleports it). -->
+		<div id="jv-record-dock" class="jv-record-dock"></div>
 		<!-- Agents frame: the agent panel column, only for an agent thread. -->
 		<slot name="agent-panel" />
 		<slot name="agent-pending" />
@@ -3933,7 +3935,7 @@ import { createEnrichmentPending, ENRICHMENT_CUE_DELAY_MS } from "@/lib/enrichme
 import { currentThreadModel, modelBadgeFor, modelBadgeTitleFor } from "@/utils/modelBadge";
 import { renderMarkdown } from "@/markdown";
 import { linkifyDocs as linkifyDocsIn } from "@/lib/docLinkify.js";
-import { sectionAt, userItem, skillItem, toolItem, doctypeItem } from "@/lib/mentionMenu.js";
+import { sectionAt, atItems, skillItem, toolItem, doctypeItem } from "@/lib/mentionMenu.js";
 import { copyReply } from "@/lib/richCopy";
 import { report as reportError } from "@/lib/errorReporter";
 import JvChart from "@/charts/JvChart.vue";
@@ -3974,7 +3976,7 @@ import ThreadSkeleton from "@/components/chat/ThreadSkeleton.vue";
 import { takeFirstLoad } from "@/lib/bootSplash";
 import { useSkeletonGate } from "@/lib/skeletonGate";
 import PendingCard from "@/components/PendingCard.vue";
-import { signedInByHand } from "@/api/agentsFramework";
+import { listTeammates, signedInByHand } from "@/api/agentsFramework";
 import DraftCard from "@/components/chat/DraftCard.vue";
 import ReceiptChip from "@/components/ReceiptChip.vue";
 import Message from "@/components/chat/Message.vue";
@@ -15053,8 +15055,23 @@ function browseConnectors() {
 	store.openSettings("connectors", { browse: true });
 }
 
-// ---- mentions (@ user, / doctype·tool) ----
+// ---- mentions (@ agent·user, / doctype·tool) ----
 let _mentionSeq = 0;
+// The agents this agent may ask, read once per agent, not per keystroke.
+let _teammates = { agent: "", list: null };
+function teammatesOf(agent) {
+	if (!agent) return [];
+	if (_teammates.agent !== agent) {
+		const list = listTeammates(agent)
+			.then((r) => r?.agents || [])
+			.catch(() => {
+				_teammates = { agent: "", list: null }; // the next "@" tries again
+				return [];
+			});
+		_teammates = { agent, list };
+	}
+	return _teammates.list;
+}
 function onInput() {
 	gotoCd.cancel("typing"); // the user is writing: the hand-off must not take the page away
 	histIdx.value = null; // typing exits prompt-history navigation
@@ -15083,8 +15100,11 @@ async function queryMentions(type, query) {
 	let items = [];
 	try {
 		if (type === "@") {
-			const r = await api.searchLink("User", query);
-			items = (r || []).map(userItem);
+			const [teammates, users] = await Promise.all([
+				teammatesOf(agentMode.value ? agentThread.agentRow : ""),
+				api.searchLink("User", query).catch(() => []),
+			]);
+			items = atItems(teammates, users, query);
 		} else {
 			const q = query.toLowerCase();
 			// Customer's own skills first (the "/" command, Claude-style).
@@ -19540,5 +19560,11 @@ onUnmounted(() => {
 	cursor: pointer;
 	text-decoration: underline;
 	text-underline-offset: 2px;
+}
+.jv-record-dock {
+	display: flex;
+	flex: none;
+	height: 100%;
+	min-width: 0;
 }
 </style>

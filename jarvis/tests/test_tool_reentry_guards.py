@@ -440,7 +440,7 @@ class TestRoutineRunEndpointsInsideATool(FrappeTestCase):
 	inside a tool call, before they read anything, as the agent endpoints do."""
 
 	def test_run_endpoints_refuse_inside_a_tool(self):
-		from jarvis.agents import api_routines
+		from jarvis.agents import api_routine_editor, api_routines
 		from jarvis.tests._user_agent_helpers import OWNER, _as
 		from jarvis.tests.test_part3_security import _ensure_user
 
@@ -461,6 +461,8 @@ class TestRoutineRunEndpointsInsideATool(FrappeTestCase):
 				(api_routines.set_routine_start, {"kind": "manual"}),
 				(api_routines.make_routine_secret, {}),
 				(api_routines.check_routine_watch, {}),
+				# the routine page's save
+				(api_routine_editor.save_routine_steps, {"seen": "", "title": "T", "steps": []}),
 			):
 				with self.subTest(fn=fn.__name__), self.assertRaises(frappe.PermissionError) as raised:
 					fn(name="zz-no-routine", **extra)

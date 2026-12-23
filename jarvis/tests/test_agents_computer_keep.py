@@ -284,6 +284,17 @@ class TestPeriodicSave(KeepCase):
 		computer_keep.check_job(row.name)
 		self.assertEqual(self.pool.reads, ["a.txt", "b.txt"])
 
+	def test_a_file_saved_for_the_person_reaches_the_kept_folder_at_once(self):
+		agent = self.agent()
+		key, _, row = self.open_box(agent)
+		self.pool.put_file(row.lease, "downloads/report.xlsx", b"sheet")
+		self.jobs.clear()
+		self.ok(self.call("computer_save", key, path="downloads/report.xlsx"))
+		# No wait for the 5-minute save: the Library lists the kept folder.
+		self.assertEqual([j["session"] for j in self.queued("save_now_job")], [row.name])
+		self.run_jobs()
+		self.assertEqual(set(self.kept(agent)), {"downloads/report.xlsx"})
+
 	def test_a_box_the_pool_is_holding_closes_the_row_and_queues_the_final_save(self):
 		agent = self.agent()
 		_, _, row = self.open_box(agent)

@@ -267,7 +267,9 @@ class TestAbilityLevels(AbilityCase):
 			self.assertEqual(row.ability_level, CUSTOM)
 			self.assertEqual(row.tools_json, tools, "no migration may widen an agent")
 		stored = frappe.db.get_value(DOCTYPE, empty.name, "*", as_dict=True)
-		self.assertEqual(user_agents.effective_tools({**stored, "memory_enabled": 0}), [*ROUTINES, *SETTINGS])
+		# team=False: ask_agent follows the Teammates setting, not the level
+		tools = user_agents.effective_tools({**stored, "memory_enabled": 0}, team=False)
+		self.assertEqual(tools, [*ROUTINES, *SETTINGS])
 
 	def test_a_new_agent_has_the_one_level_unless_it_names_tools(self):
 		with _as(OWNER):

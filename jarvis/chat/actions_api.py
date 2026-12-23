@@ -1629,6 +1629,33 @@ def confirm_rows(token: str, rows: list | str | None = None, conversation: str |
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+def start_rows(token: str, rows: list | str | None = None, conversation: str | None = None) -> dict:
+	"""One card for many records, "Create all" as a background job: check the card as
+	``confirm_rows`` does, record the run on it and queue ONE job that makes the rows one at a
+	time as the person. Returns the rows view with ``run``; the client polls ``rows_state``.
+	A second click while a run is live starts nothing. The card's one continuation is sent when
+	the last row ends it (``_rows_run``), not in this reply."""
+	refuse_in_tool_dispatch()
+	from jarvis.chat.pending_actions import _rows_run
+
+	token = (token or "").strip()
+	return _rows_run.start_rows(token, _row_numbers(rows), conversation=(conversation or "").strip() or None)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def stop_rows(token: str, conversation: str | None = None) -> dict:
+	"""One card for many records: ask the background run to stop after the row it is making.
+	The rest stay waiting."""
+	refuse_in_tool_dispatch()
+	from jarvis.chat.pending_actions import _rows_run
+
+	token = (token or "").strip()
+	return _rows_run.stop_rows(token, conversation=(conversation or "").strip() or None)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
 def mark_rows(
 	token: str, rows: list | str | None = None, state: str = "removed", conversation: str | None = None
 ) -> dict:
@@ -1661,6 +1688,19 @@ def rows_state(token: str, conversation: str | None = None) -> dict:
 	from jarvis.chat.pending_actions import _rows
 
 	return _rows.rows_view((token or "").strip(), conversation=(conversation or "").strip() or None)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def rows_preview(token: str, rows: list | str | None = None, conversation: str | None = None) -> dict:
+	"""One card for many records: up to five rows as a save would leave them (tax, totals), for
+	the side preview. Each is tried in the sandbox and rolled back; nothing is saved."""
+	refuse_in_tool_dispatch()
+	from jarvis.chat.pending_actions import _rows
+
+	return _rows.rows_preview(
+		(token or "").strip(), _row_numbers(rows), conversation=(conversation or "").strip() or None
+	)
 
 
 @frappe.whitelist(methods=["POST"])

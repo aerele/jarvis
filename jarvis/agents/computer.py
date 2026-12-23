@@ -3046,6 +3046,7 @@ def save(path, file_name=None) -> dict:
 		# stored file keeps its own path (file_url); the person keeps the name they asked for.
 		frappe.db.set_value("File", doc.name, "file_name", shown, update_modified=False)
 		doc.file_name = shown
+	_keep_soon()
 	return {
 		"file": doc.name,
 		"file_name": doc.file_name,
@@ -3053,6 +3054,17 @@ def save(path, file_name=None) -> dict:
 		"size": len(blob),
 		"message": "Saved as a private file that only you can open.",
 	}
+
+
+def _keep_soon() -> None:
+	"""The Library lists the kept work folder, so a file the person just asked for is kept
+	now, not at the next 5-minute save."""
+	from jarvis.agents import computer_keep
+
+	ctx = _context()
+	row = _live(ctx.agent, ctx.person)
+	if row:
+		computer_keep.save_soon(row.name)
 
 
 def _free_file_name(name: str, person: str) -> str:

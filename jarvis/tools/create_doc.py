@@ -31,7 +31,7 @@ Safety bounds (same shape as update_doc, adapted for create):
 import frappe
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
-from jarvis.tools._bulk import MAX_CARD_RECORDS, run_atomic_batch
+from jarvis.tools._bulk import _MAX_BATCH, MAX_CARD_RECORDS, run_atomic_batch
 from jarvis.tools._delegate_write_caps import enforce_create
 from jarvis.tools._doc_parts import check_write_fields, refuse_fields_with_batch, write_result
 from jarvis.tools._field_values import cast_numbers, check_values
@@ -332,11 +332,11 @@ def create_doc(
 	return write_result(doc, fields)
 
 
-def _create_batch(docs: list, notes: list | None = None) -> dict:
-	"""Insert every ``{"doctype","values"}`` atomically (the retired create_docs
-	tool's path). All inserts run in one savepoint (``run_atomic_batch``): if any
-	fails, the whole batch rolls back and nothing is committed. A doc may link
-	to one created earlier in the same batch (same transaction)."""
+def validate_batch(docs) -> None:
+	"""The cheap per-doc guards of a batch, on EVERY doc and before anything is inserted or
+	carded: a list of ``{doctype, values}`` no longer than a card holds, and for each the
+	checks a single create makes (non-empty values, no protected field, create permission).
+	Shared by the batch insert and the park's sample dry run, which inserts only some docs."""
 	if not isinstance(docs, list) or not docs:
 		raise InvalidArgumentError("docs must be a non-empty list of {doctype, values}")
 	if len(docs) > MAX_CARD_RECORDS:
@@ -349,6 +349,25 @@ def _create_batch(docs: list, notes: list | None = None) -> dict:
 		# fields, per-doctype create permission - same errors a single create
 		# would raise, up front so a bad item bounces before any insert / card.
 		_validate_create_args(item.get("doctype"), values if isinstance(values, dict) else {})
+
+
+def _create_batch(docs: list, notes: list | None = None) -> dict:
+	"""Insert every ``{"doctype","values"}`` atomically (the retired create_docs
+	tool's path). All inserts run in one savepoint (``run_atomic_batch``): if any
+	fails, the whole batch rolls back and nothing is committed. A doc may link
+	to one created earlier in the same batch (same transaction).
+
+	A batch nobody was shown (``_write_risk.uncarded_write``: auto mode, "confirm all", an
+	armed macro, an approved skill run, an agent run) is capped at ``_MAX_BATCH``: it is one
+	transaction with no card to stop it. Only a confirmed card runs the higher cap."""
+	validate_batch(docs)
+	from jarvis.tools import _write_risk
+
+	if len(docs) > _MAX_BATCH and _write_risk.uncarded_write():
+		raise InvalidArgumentError(
+			f"too many docs in one batch ({len(docs)}); the max is {_MAX_BATCH} when no card is shown. "
+			f"Split into batches of {_MAX_BATCH}."
+		)
 
 	def _do(item: dict) -> dict:
 		doc = _insert_one(item["doctype"], item["values"])

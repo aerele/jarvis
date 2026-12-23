@@ -9,12 +9,18 @@
 // back (rows_state). The card ends once on the server (the last row made, "Leave them"); that reply
 // is emitted as `ended` and the host settles the card like any other confirm. Stop only stops this
 // screen's loop: the rest keep waiting.
-import { computed, onMounted, ref, watch } from "vue";
+//
+// More rows than card.background_over: one start_rows call and the server makes them in a background
+// job (the page may close). The card then only polls rows_state (data.run) and shows the progress; a
+// reload with a live run goes straight to it. Stop asks the job to stop (stop_rows).
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Badge, Button, Checkbox, Dropdown, FeatherIcon, FormControl, Progress } from "frappe-ui";
 import * as api from "@/api";
 import { thrownCardError } from "@/lib/chatCardActions";
 import { docUrl } from "@/lib/actionSummary";
 import { foldedOf, rowHeight, viewOf } from "@/lib/recordsCardView";
+import { useRowPreviews } from "@/composables/useRowPreviews";
+import RecordPreviewPanel from "./RecordPreviewPanel.vue";
 
 const props = defineProps({
 	card: { type: Object, required: true },
@@ -26,7 +32,8 @@ const props = defineProps({
 // started: the first row is about to be made (the host takes the place the done card will sit at)
 const emit = defineEmits(["started", "ended", "discard", "error"]);
 
-const server = ref({ rows: {}, counts: null });
+const POLL_MS = 1500;
+const server = ref({ rows: {}, counts: null, run: null });
 const ticked = ref(null); // null: every open row; else a Set of row numbers
 const running = ref(false);
 const current = ref(null);
@@ -36,43 +43,143 @@ const foldOpen = ref(false);
 const error = ref("");
 let stopping = false;
 const calling = ref(false);
+const starting = ref(false); // between the click and the reply of start_rows
+const listEl = ref(null);
+let following = true; // the list follows the newest row until the person scrolls it
+const unfollow = () => (following = false);
+let pollTimer = null;
+let gone = false;
+
+// The side preview (docked beside the chat when there is room, else the row opens in the list).
+const { previews, totals, dock, dockWidth, load, loadTotals } = useRowPreviews(props, listEl);
+const side = computed(() => (dock.value ? open.value : null));
+const sideRow = computed(() => (side.value === null ? null : view.value.rows[side.value]));
+// the arrows walk the rows as the list shows them (search, failed first)
+const order = computed(() => [...parts.value.top, ...parts.value.folded].map((r) => r.i));
+function step(by) {
+	const next = order.value[order.value.indexOf(open.value) + by];
+	if (next === undefined) return;
+	open.value = next;
+	nextTick(() => {
+		const row = listEl.value && listEl.value.querySelector(`[data-row="${next}"]`);
+		if (row && row.scrollIntoView) row.scrollIntoView({ block: "nearest" });
+	});
+}
+watch(open, (i) => i !== null && dock.value && load(i));
+const onKey = (e) => {
+	if (e.key === "Escape" && side.value !== null) open.value = null;
+};
+onMounted(() => window.addEventListener("keydown", onKey));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 
 const view = computed(() =>
 	viewOf(props.card, server.value, {
 		ticked: ticked.value,
 		running: running.value,
+		starting: starting.value,
 		current: current.value,
 		search: search.value,
+		totals: totals.value,
 	})
 );
 const parts = computed(() => foldedOf(view.value));
 // the collapsed row says it carries child tables, so nothing approved is hidden behind a click
 const tablesLabel = (row) => `${row.tables.length} table${row.tables.length === 1 ? "" : "s"}`;
-const locked = computed(() => props.disabled || calling.value || running.value);
+const locked = computed(
+	() => props.disabled || calling.value || running.value || view.value.background
+);
 
 onMounted(async () => {
 	try {
 		const r = await api.rowsState(props.token, props.conversation);
-		if (r && r.ok && r.data) server.value = r.data;
+		if (r && r.ok && r.data) take(r);
+		// a run the server already makes: straight to the progress, and the host keeps the card's place
+		if (server.value.run) {
+			emit("started");
+			schedulePoll();
+		}
 	} catch (e) {
 		// the card still works from its own rows; a failed read only shows every row as waiting
 	}
 });
+onBeforeUnmount(() => {
+	gone = true;
+	clearTimeout(pollTimer);
+});
 watch(
 	() => props.token,
 	() => {
-		server.value = { rows: {}, counts: null };
+		server.value = { rows: {}, counts: null, run: null };
 		ticked.value = null;
+		open.value = null;
 	}
+);
+// the Total column: the rows in view, a few at a time, and never while rows are being made
+watch(
+	() => [props.card, search.value, locked.value, dockWidth.value],
+	() => props.card.summary && !locked.value && nextTick(loadTotals),
+	{ immediate: true }
 );
 
 function take(r) {
 	if (r && r.ok !== false && r.data && r.data.rows) {
-		server.value = { rows: r.data.rows, counts: r.data.counts };
+		server.value = { rows: r.data.rows, counts: r.data.counts, run: r.data.run || null };
 	} else if (r && r.rows) {
-		server.value = { rows: r.rows, counts: r.counts };
+		server.value = { rows: r.rows, counts: r.counts, run: null };
 	}
 }
+
+// Poll while the server has a run. The run ends on the server between two polls (the last row made,
+// the card settled): that reply carries pa_status, or the card is gone for good; either way it is
+// handed to the host like the reply of the last confirm, so the receipt and the follow-up appear.
+function schedulePoll() {
+	clearTimeout(pollTimer);
+	if (gone) return;
+	pollTimer = setTimeout(poll, POLL_MS);
+}
+async function poll() {
+	if (gone) return;
+	let r = null;
+	try {
+		r = await api.rowsState(props.token, props.conversation);
+	} catch (e) {
+		return schedulePoll(); // a dropped request: the job goes on, read again
+	}
+	if (gone) return;
+	if (r && r.ok === false) {
+		if (r.pa_status || r.error?.type === "InvalidConfirmation") {
+			take(r);
+			server.value = { ...server.value, run: null };
+			return emit("ended", r);
+		}
+		return schedulePoll();
+	}
+	take(r);
+	if (finished(r)) return emit("ended", r);
+	if (server.value.run) return schedulePoll();
+	await settleIfComplete();
+}
+// The run is over and every row is made, yet the reply did not say the card ended: close it as
+// "Leave them" does, so the done card and the follow-up still come.
+async function settleIfComplete() {
+	const v = view.value;
+	if (gone || !v.created || v.waiting || v.failed) return;
+	const r = await call(() => api.finishRows(props.token, props.conversation));
+	if (r && (r.ok !== false || r.pa_status)) {
+		take(r);
+		emit("ended", r);
+	}
+}
+watch(
+	() => view.value.created + view.value.failed,
+	async () => {
+		if (!view.value.background || !following) return;
+		await nextTick();
+		const list = listEl.value;
+		const row = list && list.querySelector(`[data-row-state="creating"]`);
+		if (row) list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
+	}
+);
 function finished(r) {
 	return !!(r && r.pa_status);
 }
@@ -117,7 +224,10 @@ function toggleAll() {
 
 async function run(indexes, { leaveOut = [] } = {}) {
 	if (locked.value || !indexes.length) return;
-	running.value = true;
+	const over = Number(props.card.background_over);
+	const background = over > 0 && indexes.length > over;
+	running.value = !background;
+	starting.value = background;
 	stopping = false;
 	emit("started");
 	try {
@@ -133,6 +243,7 @@ async function run(indexes, { leaveOut = [] } = {}) {
 			take(r);
 			if (finished(r)) return emit("ended", r);
 		}
+		if (background) return await startInBackground(indexes);
 		for (const i of indexes) {
 			if (stopping) break;
 			current.value = i;
@@ -153,8 +264,24 @@ async function run(indexes, { leaveOut = [] } = {}) {
 		}
 	} finally {
 		running.value = false;
+		starting.value = false;
 		current.value = null;
 	}
+}
+
+async function startInBackground(indexes) {
+	following = true;
+	const r = await call(() => api.startRows(props.token, props.conversation, indexes));
+	if (!r) return;
+	if (r.ok === false) {
+		error.value = refuse(r);
+		take(r);
+		if (r.pa_status || r.error?.type === "InvalidConfirmation") emit("ended", r);
+		return;
+	}
+	take(r);
+	if (finished(r)) return emit("ended", r);
+	if (server.value.run) schedulePoll();
 }
 
 const openRows = (v) => v.rows.filter((r) => r.state === "waiting");
@@ -174,8 +301,14 @@ const createOne = (row) => run([row.i]);
 function retryFailed() {
 	return run(view.value.rows.filter((r) => r.state === "failed").map((r) => r.i));
 }
-function stop() {
+async function stop() {
 	stopping = true;
+	if (!view.value.background) return;
+	// the job stops after the row in flight; the poll shows "Stopping", then the card back in review
+	const r = await call(() => api.stopRows(props.token, props.conversation));
+	if (r && r.ok !== false) take(r);
+	else if (r) error.value = refuse(r);
+	schedulePoll();
 }
 
 async function mark(row, to) {
@@ -226,6 +359,7 @@ const primaryOff = computed(() => {
 <template>
 	<section
 		class="rc"
+		:class="{ 'rc-sum': card.summary }"
 		role="group"
 		:aria-label="view.title"
 		data-records-card
@@ -248,15 +382,16 @@ const primaryOff = computed(() => {
 					data-records-badge
 				/>
 				<span class="rc-flex"></span>
+				<!-- the paused title already says "87 of 200 Tasks created", and the button says "Starting" -->
 				<span
-					v-if="view.phase === 'running' || view.phase === 'idle'"
+					v-if="view.phase === 'running' && !view.starting"
 					class="rc-count"
 					data-records-count
 					>{{ view.created }} of {{ view.requested }} created</span
 				>
 			</div>
 			<Progress
-				v-if="view.phase === 'running' || view.phase === 'idle'"
+				v-if="(view.phase === 'running' || view.phase === 'idle') && !view.starting"
 				class="rc-progress"
 				size="md"
 				:value="view.progress"
@@ -285,7 +420,9 @@ const primaryOff = computed(() => {
 				type="text"
 				size="sm"
 				variant="subtle"
-				:placeholder="`Search ${view.total} ${view.what}`"
+				:placeholder="
+					view.what.length > 8 ? 'Search' : `Search ${view.total} ${view.what}`
+				"
 				data-records-search
 			>
 				<template #prefix>
@@ -311,6 +448,7 @@ const primaryOff = computed(() => {
 					v-for="d in view.columns.details"
 					:key="d.label"
 					class="rc-col"
+					:class="{ 'rc-right': d.right }"
 					:style="{ width: d.width + 'px' }"
 					>{{ d.label }}</span
 				>
@@ -318,14 +456,21 @@ const primaryOff = computed(() => {
 			</div>
 
 			<div
+				ref="listEl"
 				class="rc-list"
 				:class="{ 'rc-list-many': view.shown.length > 12 }"
 				data-records-list
+				@wheel.passive="unfollow"
+				@touchmove.passive="unfollow"
+				@scroll.passive="card.summary && !locked && loadTotals()"
 			>
 				<template v-for="row in parts.top" :key="row.i">
 					<div
 						class="rc-row"
-						:class="['rc-' + row.state, { 'rc-open': open === row.i }]"
+						:class="[
+							'rc-' + row.state,
+							{ 'rc-open': open === row.i, 'rc-side': side === row.i },
+						]"
 						:style="{ minHeight: rowMinHeight(row) }"
 						:data-row="row.i"
 						:data-row-state="row.state"
@@ -367,9 +512,14 @@ const primaryOff = computed(() => {
 										:class="{ 'rc-struck': row.state === 'removed' }"
 										>{{ row.title }}</span
 									>
-									<span v-if="row.hidden" class="rc-more" data-row-more>{{
-										row.tables.length ? tablesLabel(row) : "more fields"
-									}}</span>
+									<span
+										v-if="row.hidden && !card.summary"
+										class="rc-more"
+										data-row-more
+										>{{
+											row.tables.length ? tablesLabel(row) : "more fields"
+										}}</span
+									>
 								</span>
 								<span
 									v-if="row.state === 'failed'"
@@ -383,6 +533,7 @@ const primaryOff = computed(() => {
 							v-for="(d, k) in view.columns.details"
 							:key="d.label"
 							class="rc-col"
+							:class="{ 'rc-right': d.right }"
 							:style="{ width: d.width + 'px' }"
 						>
 							<span
@@ -463,7 +614,7 @@ const primaryOff = computed(() => {
 							</template>
 						</span>
 					</div>
-					<dl v-if="open === row.i" class="rc-detail" data-row-detail>
+					<dl v-if="open === row.i && side === null" class="rc-detail" data-row-detail>
 						<template v-for="f in row.fields" :key="f.label">
 							<dt>{{ f.label }}</dt>
 							<dd>{{ f.value }}</dd>
@@ -583,7 +734,13 @@ const primaryOff = computed(() => {
 					:disabled="true"
 					data-records-primary
 				/>
-				<Button variant="ghost" label="Stop" data-records-stop @click="stop" />
+				<Button
+					variant="ghost"
+					label="Stop"
+					:disabled="view.stopping"
+					data-records-stop
+					@click="stop"
+				/>
 			</template>
 			<template v-else-if="view.phase === 'failed'">
 				<Button
@@ -621,6 +778,22 @@ const primaryOff = computed(() => {
 			</template>
 			<span v-if="view.hint" class="rc-hint" data-records-hint>{{ view.hint }}</span>
 		</footer>
+		<Teleport v-if="sideRow" :to="dock">
+			<RecordPreviewPanel
+				:row="sideRow"
+				:unit="view.unit"
+				:preview="previews[side]"
+				:position="order.indexOf(side) + 1"
+				:total="order.length"
+				:width="dockWidth"
+				:locked="locked"
+				@close="open = null"
+				@step="step"
+				@create="createOne(sideRow)"
+				@remove="mark(sideRow, 'removed')"
+				@undo="mark(sideRow, 'waiting')"
+			/>
+		</Teleport>
 	</section>
 </template>
 
@@ -718,6 +891,11 @@ const primaryOff = computed(() => {
 	width: 146px;
 	justify-content: flex-end;
 }
+/* a totalled card: room for "ACC-SINV-2026-00038" (148) and 16 clear of the total, on the 8 px grid */
+.rc-sum .rc-act {
+	width: 168px;
+	padding-left: 16px;
+}
 .rc-name {
 	display: flex;
 	flex-direction: column;
@@ -796,6 +974,14 @@ const primaryOff = computed(() => {
 .rc-row:focus-within .rc-hover {
 	display: inline-flex;
 }
+.rc-list > .rc-side,
+.rc-list > .rc-side:hover:not(.rc-removed) {
+	background: var(--surface-2, #f1f1f3);
+}
+.rc-right {
+	justify-content: flex-end;
+	font-variant-numeric: tabular-nums;
+}
 .rc-ok {
 	color: var(--green, #16a34a);
 }
@@ -830,7 +1016,7 @@ const primaryOff = computed(() => {
 		animation: none;
 	}
 }
-.rc-creating {
+.rc-act .rc-creating {
 	font-size: 12.5px;
 	color: var(--text-3, #6d6d76);
 }

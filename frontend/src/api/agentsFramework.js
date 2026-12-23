@@ -9,6 +9,7 @@ const ME = "jarvis.agents.api_memory.";
 const RT = "jarvis.agents.api_routines.";
 const CH = "jarvis.agents.api_channels.";
 const CT = "jarvis.agents.api_controls.";
+const RE = "jarvis.agents.api_routine_editor.";
 const RS = "jarvis.agents.api_routine_suggest.";
 const ST = "jarvis.agents.api_settings.";
 
@@ -20,6 +21,7 @@ const post = (path, args) => call(path, args).then(unwrap);
 // ── agents ────────────────────────────────────────────────────────────────────
 export const listAgents = () => post(AG + "list_agents");
 export const getAgent = (name) => post(AG + "get_agent", { name });
+export const listTeammates = (name) => post(AG + "list_teammates", { name });
 // One level (Amendments 21): the answer carries ability_label, can_change and abilities (plain
 // lines to show). ``ability`` is no longer sent.
 export const createAgent = ({
@@ -126,6 +128,24 @@ export const checkRoutineWatch = (name) => post(RT + "check_routine_watch", { na
 // -> {url, header, secret}: the secret is in this answer only
 export const makeRoutineSecret = (name) => post(RT + "make_routine_secret", { name });
 export const listSteps = () => post(RT + "list_steps");
+
+// The routine page (steps by hand). EditorDTO: {routine: RoutineDTO, seen, busy}
+export const createRoutine = (agent, title) => post(RE + "create_routine", { agent, title });
+export const getRoutineEditor = (name) => post(RE + "get_routine_editor", { name });
+// -> EditorDTO + {saved, problems: [{step, missing, text}]}: refused steps are an answer
+export const saveRoutineSteps = (name, { seen, title, steps, ask_first }) =>
+	post(RE + "save_routine_steps", {
+		name,
+		seen,
+		title,
+		steps: JSON.stringify(steps),
+		ask_first: ask_first ? 1 : 0,
+	});
+// -> {steps, calculations, agents, apps, max_steps}
+export const getStepLists = (name) => post(RE + "get_step_lists", { name });
+// -> {doctype, label, submittable, read, write, conditions}
+export const getRecordFields = (name, doctype) =>
+	post(RE + "get_record_fields", { name, doctype });
 
 // ── Telegram link ─────────────────────────────────────────────────────────────
 // -> {code, expires_at, bot_username}
