@@ -217,12 +217,12 @@ test("degradedMessage and degradedActionable: a stuck apply names its cause", ()
   };
   assert.equal(
     degradedMessage(resp),
-    "Your last AI update didn't finish, so replies may fail. Jarvis was limiting requests when your AI change was sent. Ask your workspace admin to retry the change."
+    "Your last AI update didn't finish, so replies may fail. Too many requests were in progress when your AI change was sent. Ask your workspace admin to retry the change."
   );
   const admin = degradedActionable(resp, "Jarvis", true);
   assert.equal(
     admin.text,
-    "Your last AI update didn't finish, so replies may fail. Jarvis was limiting requests when your AI change was sent. Wait a few minutes, then select Retry."
+    "Your last AI update didn't finish, so replies may fail. Too many requests were in progress when your AI change was sent. Wait a few minutes, then select Retry."
   );
   assert.equal(admin.cta.action, "resync");
   const unknown = { ...resp, apply_state: "later" };

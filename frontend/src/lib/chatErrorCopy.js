@@ -6,7 +6,6 @@
 import {
 	OFFLINE_MESSAGE,
 	SESSION_EXPIRED_MESSAGE,
-	isInternalCrash,
 	isNetworkFailure,
 	isSessionExpired,
 	messageText,
@@ -55,11 +54,13 @@ export function thrownActionError(e, fallback) {
 	const cause = causeOf(e);
 	const status = Number(e && e.status) || 0;
 	if (cause && status < 500) return { message: cause };
-	// A gateway answer (or an HTML one) means the server is restarting or busy, not that it crashed.
-	if ([502, 503, 504].includes(status) || isInternalCrash(e)) {
+	// A proxy answer means the server is restarting or busy, not that it crashed. The action may
+	// still have run, so the step is to look before a second try.
+	if ([502, 503, 504].includes(status)) {
 		return {
 			code: "ServerRestarting",
-			message: "The server is restarting or busy. Wait a minute, then try again.",
+			message:
+				"The server is restarting or busy. Wait a minute, check if the action ran, then try again if it did not.",
 		};
 	}
 	return { code: "InternalError", message: fallback, hint: "Try again in a moment." };
