@@ -8,6 +8,7 @@ as the routine owner."""
 from __future__ import annotations
 
 import json
+import unittest
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -15,7 +16,7 @@ import frappe
 from frappe.utils import now_datetime
 
 from jarvis.agents import routine_ask, routine_store, runner, self_routines, step_registry, step_words
-from jarvis.agents.steps import plan
+from jarvis.agents.steps import a_type, plan
 from jarvis.chat import approvals_api
 from jarvis.patches import v2_36_routines_deterministic as patch_v2_36
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
@@ -672,3 +673,57 @@ for _name in [n for n in dir(_Base) if n.startswith("test_")]:
 	setattr(TestDeterministicRoutines, _name, None)  # the unittest loader skips a non-callable
 for _name in [n for n in dir(SelfRoutineCase) if n.startswith("test_")]:
 	setattr(TestSettingFromChat, _name, None)
+
+
+class TestPlainWords(unittest.TestCase):
+	def test_a_record_type_takes_the_right_article(self):
+		# Catches: "Create a Event" on the card a person approves.
+		for name in ("Event", "Issue", "Item", "Address", "Employee"):
+			self.assertEqual(a_type(name), f"an {name}")
+		for name in ("ToDo", "Sales Order", "User", "UOM", "Unit of Measure"):
+			self.assertEqual(a_type(name), f"a {name}")
+
+	def test_a_notice_ends_with_one_full_stop(self):
+		# Catches: "Tell you: Done.." when the person's own text ends with a stop.
+		for template, words in (("Done.", "Done."), ("Done", "Done."), ("Ready?", "Ready?")):
+			rows = [_row(1, "notify.owner", {"template": template})]
+			self.assertEqual(step_words.plain_steps(rows), [f"1. Tell you: {words}"])
+
+	def test_a_step_says_its_filters_in_full_and_once(self):
+		# Catches: a routine approved with a filter (the wrong company) the card never showed.
+		names = [f"Customer {n}" for n in range(20)]
+		rows = [
+			_row(
+				1,
+				"erp.report",
+				{"report": "Dues", "fields": ["party"], "filters": {"company": "Aerele (Demo)"}},
+			),
+			_row(
+				2,
+				"erp.list",
+				{
+					"doctype": "Sales Order",
+					"fields": ["name"],
+					"filters": [["grand_total", ">", 1000], ["customer", "in", names]],
+				},
+				"orders",
+			),
+			_row(
+				3,
+				"check.exists",
+				{
+					"input_from": "orders",
+					"doctype": "Issue",
+					"match_from": {"customer": "customer"},
+					"filters": {"status": "Open"},
+				},
+			),
+			_row(4, "erp.list", {"doctype": "ToDo", "fields": ["name"]}),
+		]
+		report, orders, issues, plain = step_words.plain_steps(rows)
+		self.assertEqual(report, "1. Run the report Dues: party, with company = Aerele (Demo).")
+		self.assertIn("only records where grand_total > 1000; customer in ", orders)
+		self.assertIn("Customer 19", orders)
+		self.assertTrue(issues.endswith("only records where status = Open."), issues)
+		self.assertEqual(plain, "4. Find ToDo records: name.")
+		self.assertEqual(step_words.full_details(rows), ([], ""))

@@ -331,6 +331,7 @@ _unrelated(
     get_routine_suggestions
     dismiss_routine_suggestions
     start_routine_suggestion
+    describe_own_routine
     """,
 )
 

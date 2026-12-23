@@ -207,6 +207,8 @@ class TestNoSilentManual(base.BuilderCase):
 		)
 		# no record type or an unknown event: the generic line, never a wrong sentence
 		self.assertEqual(self_routines._when({"type": "document_event"}), "When a record changes")
+		issue = {"type": "document_event", "event_doctype": "Issue", "event": "after_insert"}
+		self.assertEqual(self_routines._when(issue), "When an Issue is created")
 
 	def test_own_chat_words_tell_each_stored_start_truthfully(self):
 		self.assertEqual(self_routines._when({"type": "manual"}), "Only when run by hand")

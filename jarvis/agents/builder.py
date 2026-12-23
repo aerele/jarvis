@@ -50,7 +50,7 @@ from jarvis.agents import (
 	templates,
 	triggers,
 )
-from jarvis.agents.steps import placeholders
+from jarvis.agents.steps import a_type, placeholders
 from jarvis.chat import user_agents
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 
@@ -1493,6 +1493,9 @@ GUIDE_TRIGGER = (
 )
 GUIDE_STEPS = (
 	"erp.list {doctype, fields, filters, order_by, limit} finds records; erp.get opens one; "
+	"erp.report {report, filters, fields, order_by, limit} runs a saved ERPNext report and gives rows, "
+	"totals (the report's own total row) and count: use it, not erp.list, for a total or a balance "
+	"('who owes us': Accounts Receivable Summary), and input_from 'out.rows' for its lines (a flat report: one with its own subtotal rows gives those too); "
 	"think.json {prompt, input_from, output_schema, validators, for_each} writes text or values "
 	"from an earlier output (the model fills values only; output_schema is a full JSON Schema "
 	"of an object; add the validator names_and_numbers_from_input when its records feed a "
@@ -1528,7 +1531,8 @@ GUIDE_NEW_STEPS = (
 	"it runs one turn by its own rules, its changes wait as cards for the person in its chat, and its "
 	'answer comes back as values (out.text, or the keys of output_schema). Use it for "every Friday give '
 	'Dunning the task to list the 5 biggest unpaid invoices and send me its answer" (agent.task, then '
-	"notify.owner). allow_computer only when that agent has the computer on in routines. agent.ask "
+	"notify.owner). allow_computer only when that agent has the computer on in routines. The routine itself stays on "
+	"the agent the person is talking to or setting up; only the step names the other agent. agent.ask "
 	"{agent, question, input_from, output_schema} puts ONE question and waits for a read-only answer; "
 	"the agent must allow being asked. Either answer: only "
 	"notify.owner and think.json may read it, a change step never. A later change on the same items uses what an "
@@ -1996,7 +2000,7 @@ def _when_words(values: dict) -> str:
 			frappe.throw(
 				_("Pick the event that starts the routine: after insert, on update, on submit or on cancel.")
 			)
-		return f"When a {values['event_doctype']} {happens}"
+		return f"When {a_type(values['event_doctype'])} {happens}"
 	if kind == "webhook":
 		return _("When a web call arrives (it sends: {0})").format(", ".join(_hook_fields(values)))
 	if kind == "app_event":

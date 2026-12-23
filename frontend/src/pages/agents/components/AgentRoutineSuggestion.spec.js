@@ -21,7 +21,7 @@ const ready = (extra = {}) => ({ state: "ready", routines: [ROUTINE], ...extra }
 
 function make(props = {}) {
 	return mount(AgentRoutineSuggestion, {
-		props: { agent: { name: "ag1" }, messages: [], ...props },
+		props: { agent: { name: "ag1", is_owner: true }, messages: [], ...props },
 	});
 }
 
@@ -64,17 +64,13 @@ describe("AgentRoutineSuggestion", () => {
 		expect(w.findAll("[data-needs]")).toHaveLength(1);
 	});
 
-	it("is hidden when dismissed, started or when the chat already has a message", async () => {
+	it("is hidden when dismissed or started", async () => {
 		api.getRoutineSuggestions.mockResolvedValue(ready({ state: "dismissed" }));
 		let w = make();
 		await flushPromises();
 		expect(w.find("[data-routine-suggestion]").exists()).toBe(false);
 		api.getRoutineSuggestions.mockResolvedValue(ready({ state: "started" }));
 		w = make();
-		await flushPromises();
-		expect(w.find("[data-routine-suggestion]").exists()).toBe(false);
-		api.getRoutineSuggestions.mockResolvedValue(ready());
-		w = make({ messages: [{ role: "user", content: "hi" }] });
 		await flushPromises();
 		expect(w.find("[data-routine-suggestion]").exists()).toBe(false);
 	});
@@ -87,7 +83,7 @@ describe("AgentRoutineSuggestion", () => {
 			await vi.advanceTimersByTimeAsync(10000);
 		}
 		expect(api.getRoutineSuggestions).toHaveBeenCalledTimes(13);
-		expect(w.find("[data-routine-suggestion]").exists()).toBe(false);
+		expect(w.find("[data-set-up]").exists()).toBe(false);
 	});
 
 	it("shows the card when a re-check finds the routines", async () => {
@@ -97,7 +93,7 @@ describe("AgentRoutineSuggestion", () => {
 		const w = make();
 		await flushPromises();
 		await vi.advanceTimersByTimeAsync(10000);
-		expect(w.find("[data-routine-suggestion]").exists()).toBe(true);
+		expect(w.find("[data-set-up]").exists()).toBe(true);
 	});
 
 	it("Set it up starts the routine, then sends the returned message", async () => {
@@ -116,6 +112,20 @@ describe("AgentRoutineSuggestion", () => {
 		await w.find("[data-not-now]").trigger("click");
 		await flushPromises();
 		expect(api.dismissRoutineSuggestions).toHaveBeenCalledWith("ag1");
+		expect(w.find("[data-routine-suggestion]").exists()).toBe(false);
+	});
+
+	it("shows for a live owner agent mid-chat, not for a draft, and goes once a routine exists", async () => {
+		const messages = [{ role: "user", content: "hi" }];
+		const draft = make({ messages, agent: { name: "ag1", is_owner: true, draft: true } });
+		await flushPromises();
+		expect(draft.find("[data-routine-suggestion]").exists()).toBe(false);
+		const w = make({ messages });
+		await flushPromises();
+		expect(w.find("[data-routine-suggestion]").exists()).toBe(true);
+		api.getRoutineSuggestions.mockResolvedValue(ready({ has_routine: true }));
+		await w.setProps({ tick: 1 });
+		await flushPromises();
 		expect(w.find("[data-routine-suggestion]").exists()).toBe(false);
 	});
 });

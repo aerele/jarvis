@@ -12,7 +12,7 @@ import json
 from frappe import _
 
 from jarvis.agents import calculations, checks, step_registry
-from jarvis.agents.steps import placeholders
+from jarvis.agents.steps import a_type, placeholders
 
 CHANGES_BY_ITSELF = "Changes: runs by itself"
 CHANGES_ASKS_FIRST = "Changes: asks you first"
@@ -85,10 +85,19 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 	doctype = params.get("doctype") or ""
 	if step == "erp.list":
 		limit = f" (at most {params['limit']})" if params.get("limit") else ""
-		return _("Find {0} records: {1}{2}.").format(doctype, _list(params.get("fields")), limit)
+		text = _("Find {0} records: {1}{2}").format(doctype, _list(params.get("fields")), limit)
+		return _stop(text + _only_where(params))
 	if step == "erp.get":
 		which = params.get("name") or _from(params.get("name_from"), before)
 		return _("Open the {0} {1}: {2}.").format(doctype, which, _list(params.get("fields")))
+	if step == "erp.report":
+		limit = f" (at most {params['limit']} lines)" if params.get("limit") else ""
+		text = _("Run the report {0}: {1}{2}").format(
+			params.get("report") or "?", _list(params.get("fields")), limit
+		)
+		# A report's filters are its settings (a company, a date), not a test on records.
+		chosen = filter_words(params["filters"]) if params.get("filters") else ""
+		return _stop(text + (_(", with {0}").format(chosen) if chosen else ""))
 	if step == "think.json":
 		props = list(((params.get("output_schema") or {}).get("properties") or {}).keys())
 		each = (
@@ -108,9 +117,10 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 	if step == "check.exists":
 		match = ", ".join(f"{field} = {key}" for field, key in (params.get("match_from") or {}).items())
 		verb = _("Keep only") if params.get("when_found") == "keep" else _("Skip")
-		return _("{0} the items of {1} that have a {2} with {3}.").format(
-			verb, _out(params.get("input_from"), before), doctype, match
+		text = _("{0} the items of {1} that have {2} with {3}").format(
+			verb, _out(params.get("input_from"), before), a_type(doctype), match
 		)
+		return _stop(text + _only_where(params))
 	if step == "code.method":
 		inputs = ", ".join(f"{name} = {key}" for name, key in (params.get("inputs") or {}).items())
 		settings = ", ".join(f"{k} {v}" for k, v in (params.get("settings") or {}).items())
@@ -187,7 +197,8 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 			)
 		if params.get("review_drafts"):
 			text = (text + " " if text else "") + _("and the drafts to review and submit")
-		return _("Tell you: {0}.").format(_short(text) or _("a summary"))
+		text = _short(text) or _("a summary")
+		return _stop(_("Tell you: {0}").format(text))
 	if step in step_registry.RETIRED:
 		return _("An approval step (no longer used).")
 	return _("Unknown step.")
@@ -243,6 +254,16 @@ def _list(values) -> str:
 	return ", ".join(values) if values else _("no fields")
 
 
+def _only_where(params: dict) -> str:
+	"""A step's filters for its sentence, never cut: a person approves what they can read."""
+	filters = params.get("filters")
+	return _(", only records where {0}").format(filter_words(filters)) if filters else ""
+
+
+def _stop(text: str) -> str:
+	return text if text.endswith((".", "!", "?")) else f"{text}."
+
+
 def _short(text) -> str:
 	text = " ".join(str(text or "").split())
 	return text if len(text) <= MAX_VALUE else text[: MAX_VALUE - 3].rstrip() + "..."
@@ -255,11 +276,12 @@ def _short(text) -> str:
 # full below (``DETAIL_WORDS``) or, when there are no words for it, as its raw value: nothing
 # is hidden. Keyed by step, because ``_words`` prints different params for each.
 WORDED_PARAMS = {
-	"erp.list": frozenset({"doctype", "fields", "limit"}),
+	"erp.list": frozenset({"doctype", "fields", "limit", "filters"}),
 	"erp.get": frozenset({"doctype", "name", "name_from", "fields"}),
+	"erp.report": frozenset({"report", "fields", "limit", "filters"}),
 	"think.json": frozenset({"input_from", "for_each"}),
 	"check.rule": frozenset({"input_from"}),
-	"check.exists": frozenset({"input_from", "doctype", "match_from", "when_found"}),
+	"check.exists": frozenset({"input_from", "doctype", "match_from", "when_found", "filters"}),
 	"code.method": frozenset({"method", "input_from", "inputs", "keep", "join_from"}),
 	"app.read": frozenset({"app", "action", "fields", "input_from", "args_from", "items"}),
 	"app.act": frozenset(

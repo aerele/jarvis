@@ -160,9 +160,13 @@ function splitStep(raw) {
 	const text = String(raw || "").replace(/^\s*\d+[.)]\s+/, "");
 	const at = text.indexOf(": ");
 	if (at > 0 && at <= 60 && !text.slice(0, at).includes("(") && text.slice(at + 2).trim()) {
+		// Field names read as words; a filter keeps its text, since its value may hold a "_".
+		const [, words, filters] = text
+			.slice(at + 2)
+			.match(/^(.*?)(, (?:with|only records where) .*)?$/s);
 		return {
 			title: text.slice(0, at),
-			detail: text.slice(at + 2).replace(/([a-z0-9])_(?=[a-z0-9])/gi, "$1 "),
+			detail: words.replace(/([a-z0-9])_(?=[a-z0-9])/gi, "$1 ") + (filters || ""),
 		};
 	}
 	return { title: text, detail: "" };

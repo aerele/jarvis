@@ -6,6 +6,13 @@ import { ref } from "vue";
 export const agentComposerFill = ref(null);
 let n = 0;
 
+// A message the Agents panel sends in the open agent thread, as the person.
+export const agentComposerSend = ref(null);
+
+export function sendAgentMessage(text) {
+	agentComposerSend.value = { text: String(text || ""), n: ++n };
+}
+
 export function fillAgentComposer(text) {
 	agentComposerFill.value = { text: String(text || ""), n: ++n };
 }

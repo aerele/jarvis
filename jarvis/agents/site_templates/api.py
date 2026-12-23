@@ -90,7 +90,10 @@ def get_template(name: str) -> dict:
 	view["stripped"] = _json(row.stripped_json, [])
 	view["residual"] = _(RESIDUAL)
 	# TPL-2 left L5: what this person cannot reach, said before they use it.
+	view["roles"] = modules.shipped_roles().get(row.template_id, [])
 	view["warnings"] = reach.warnings(view["routines"], user)
+	if view["warnings"] and (line := reach.role_line(view["roles"], user)):
+		view["warnings"].append(line)
 	if mine:
 		doc = frappe.get_cached_doc(TEMPLATE, name)  # the owner's own row, with its access rows
 		view["source_agent"] = doc.source_agent or None

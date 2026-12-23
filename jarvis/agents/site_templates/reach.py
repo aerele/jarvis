@@ -17,6 +17,8 @@ from jarvis.agents.site_templates import strip
 
 MAX_WARNINGS = 10
 MAX_TITLE = 60
+USES_REPORT = 'Routine "{title}" uses the report {report}, which you cannot open.'
+ASK_ROLE = "Ask your admin for this role: {roles}."
 WORKS_ON = 'Routine "{title}" works on {doctype} records, which you cannot {what}.'
 _WORDS = {"read": "open", "create": "create", "write": "change"}
 
@@ -44,7 +46,36 @@ def warnings(routines, user: str) -> list[str]:
 		# Without the right to open it, the rest does not matter.
 		what = _WORDS["read"] if "read" in missing else _(" or ").join(_(_WORDS[p]) for p in missing)
 		lines.append(_(WORKS_ON).format(title=title[:MAX_TITLE], doctype=doctype, what=what))
-	return lines[:MAX_WARNINGS]
+	return [*lines, *_report_lines(routines, user)][:MAX_WARNINGS]
+
+
+def role_line(roles: list[str], user: str) -> str:
+	"""What to ask an admin for: the template's ``roles`` this person lacks, or "" for none. Said
+	only next to a real warning: a site may give the same rights through a role of its own."""
+	missing = [r for r in roles if r not in frappe.get_roles(user)]
+	return _(ASK_ROLE).format(roles=", ".join(missing)) if missing else ""
+
+
+def _report_lines(routines, user: str) -> list[str]:
+	"""One line per (routine, report) the ``user`` may not run. A report the site lacks, or that a
+	routine cannot use, is left to the use path, like an unknown record type."""
+	from jarvis.agents.steps import report
+
+	found: dict[tuple[str, str], None] = {}
+	for routine in routines if isinstance(routines, list) else []:
+		for name in _reports(routine) if isinstance(routine, dict) else ():
+			found.setdefault((str(routine.get("title") or ""), name))
+	return [
+		_(USES_REPORT).format(title=title[:MAX_TITLE], report=name)
+		for title, name in found
+		if not report.problem(name) and not report.may_run(name, user)
+	]
+
+
+def _reports(routine: dict) -> list[str]:
+	steps = routine.get("steps") if isinstance(routine.get("steps"), list) else []
+	params = [s.get("params") for s in steps if isinstance(s, dict) and s.get("step") == "erp.report"]
+	return [p["report"] for p in params if isinstance(p, dict) and isinstance(p.get("report"), str)]
 
 
 def doctypes_of(routines) -> list[str]:
@@ -62,6 +93,8 @@ def doctypes_of(routines) -> list[str]:
 
 def _needs(routine: dict, write_needs: dict):
 	"""``(record type, rights)`` pairs one routine needs: its start event's type and each step's."""
+	from jarvis.agents.steps import report
+
 	trigger = routine.get("trigger") if isinstance(routine.get("trigger"), dict) else {}
 	pairs = [(trigger.get("event_doctype"), ("read",))]
 	for step in routine.get("steps") if isinstance(routine.get("steps"), list) else []:
@@ -69,6 +102,10 @@ def _needs(routine: dict, write_needs: dict):
 			continue
 		params = step.get("params") if isinstance(step.get("params"), dict) else {}
 		extra = write_needs.get(step.get("step"), ()) if isinstance(step.get("step"), str) else ()
+		if step.get("step") == "erp.report":
+			# What the routine is about; the right to run a report is its own (``_report_lines``).
+			pairs.append((report.record_type(params.get("report")), ()))
+			continue
 		pairs.append((params.get("doctype"), ("read", *extra)))
 	return [
 		(doctype, ptypes)

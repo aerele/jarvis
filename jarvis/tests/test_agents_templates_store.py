@@ -1347,6 +1347,7 @@ class TestApi(TemplateCase):
 			| {
 				"agent",
 				"skills",
+				"roles",
 				"routines",
 				"questions",
 				"stripped",

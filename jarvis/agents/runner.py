@@ -79,6 +79,7 @@ from jarvis.agents.steps import (
 	flow,
 	placeholders,
 	plan,
+	report,
 	think,
 	trial,
 )
@@ -117,6 +118,7 @@ RUN_LOST = "The run was stopped while this step ran, so nothing more was written
 HANDLERS = {
 	"erp.list": erp.erp_list,
 	"erp.get": erp.erp_get,
+	"erp.report": report.erp_report,
 	"think.json": think.think_json,
 	"check.rule": flow.check_rule,
 	"check.exists": flow.check_exists,

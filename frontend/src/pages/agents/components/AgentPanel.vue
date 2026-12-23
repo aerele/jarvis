@@ -73,6 +73,7 @@
 								:has-runs="hasRuns"
 								:last-run="lastRun"
 								@ask="(text) => emit('ask', text)"
+								@send="(text) => emit('send', text)"
 								@view-runs="runsOpen = true"
 								@change-rules="askChangeRules"
 								@open-settings="openSettings"
@@ -203,7 +204,7 @@ const props = defineProps({
 	// the frame bumps this when a card in the chat was settled: the routines and runs read again
 	refreshKey: { type: Number, default: 0 },
 });
-const emit = defineEmits(["updated", "deleted", "restarted", "ask"]);
+const emit = defineEmits(["updated", "deleted", "restarted", "ask", "send"]);
 
 // The Activity column reads its routines and runs again on a signal from the frame, when the
 // page regains focus and every 30 s while the panel is open (a routine saved from the chat shows).

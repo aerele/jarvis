@@ -66,6 +66,7 @@ NUMBER_FIELD_TYPES = ("Currency", "Float", "Int", "Long Int", "Percent", "Rating
 # check.exists: at most this many record field and item key pairs.
 MAX_MATCH_PAIRS = 3
 FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+REPORT_ORDER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}( (asc|desc))?$", re.IGNORECASE)
 
 _STR = {"type": "string"}
 _STRS = {"type": "array", "items": {"type": "string"}}
@@ -122,6 +123,21 @@ STEPS: dict[str, StepSpec] = {
 			"object",
 			required_ptype="read",
 			tools=("get_doc",),
+		),
+		StepSpec(
+			"erp.report",
+			"fetch",
+			"Run a report",
+			_params(
+				("report", "fields"),
+				report=_STR,
+				filters=_OBJ,
+				fields=_STRS,
+				order_by=_STR,
+				limit=_INT,
+			),
+			"object",
+			tools=("run_report",),
 		),
 		StepSpec(
 			"think.json",
@@ -605,6 +621,9 @@ AGENT_WRITE = (
 	"chat, where you approve it."
 )
 FETCH_STEPS = ("erp.list", "erp.get")
+# Not a fetch step: its rows are lines of a report, no records, so no change may take its target
+# from them. They are the owner's own data all the same, never text from outside.
+REPORT_STEP = "erp.report"
 RETIRED = {
 	"gate.approval": (
 		"Step {0} is an old approval step, which routines no longer have. Save the routine again "
@@ -865,6 +884,10 @@ def item_source(rows_before: list, ref) -> dict:
 			return {"keys": None, "root": None, "label": label}
 		root = {"no": no, "doctype": params.get("doctype"), "fields": fields}
 		return {"keys": fields, "root": root, "label": label}
+	if step == REPORT_STEP:
+		fields = set(_strings(params.get("fields")))
+		keys = {"": {"rows", "totals", "count"}, "rows": fields, "totals": fields}.get(key)
+		return {"keys": keys, "root": None, "label": label}
 	if step == "file.read":
 		# One item with fixed keys; the text is no record of the site (no root).
 		return {"keys": None if key else set(FILE_READ_KEYS), "root": None, "label": label}
@@ -1054,6 +1077,8 @@ def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 		fields = params.get("fields") or []
 		if not fields or any("*" in f for f in fields):
 			frappe.throw(_("Step {0} must list the fields it reads, by name.").format(n))
+	if step.name == REPORT_STEP:
+		_check_report(n, params)
 	if step.writes and step.name not in ("erp.send_email", "app.act"):
 		_check_written_fields(n, params)
 	words = params.get("template") or params.get("body_from") or params.get("review_drafts")
@@ -1080,6 +1105,19 @@ def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 		value = params.get(key)
 		if value is not None and not REF_RE.match(value):
 			frappe.throw(_("Step {0} has a bad field name in {1}.").format(n, key))
+
+
+def _check_report(n: int, params: dict) -> None:
+	from jarvis.agents.steps import report
+
+	if problem := report.problem(params.get("report")):
+		frappe.throw(_("Step {0}: {1}").format(n, problem))
+	fields = params.get("fields") or []
+	if not fields or not all(FIELD_RE.match(f) for f in fields):
+		frappe.throw(_("Step {0} must list the report columns it reads, by name.").format(n))
+	order_by = params.get("order_by")
+	if order_by and not REPORT_ORDER_RE.match(order_by):
+		frappe.throw(_("Step {0}: order_by is one column and asc or desc.").format(n))
 
 
 NOT_A_NUMBER_FIELD = (
@@ -1529,7 +1567,7 @@ def web_fed(rows: list, ref) -> bool:
 				return False
 			ref = name_from
 			continue
-		if step in (*FETCH_STEPS, *OUTSIDE_STEPS):
+		if step in (*FETCH_STEPS, REPORT_STEP, *OUTSIDE_STEPS):
 			# The owner's own records, or an app's answer: not what the call sent.
 			return False
 		if step not in ("think.json", *CHECK_STEPS, "code.method"):
@@ -1589,7 +1627,7 @@ def outside_fed(rows: list, ref, start: str | None = None) -> bool:
 				return False
 			ref = name_from
 			continue
-		if step in FETCH_STEPS:
+		if step in (*FETCH_STEPS, REPORT_STEP):
 			return False  # the owner's own records
 		if step not in ("think.json", *CHECK_STEPS, "code.method"):
 			# SE8, fail closed as ``web_fed`` does: a step this walk does not know (a write step

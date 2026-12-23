@@ -3899,7 +3899,7 @@ import {
 } from "@/utils/voiceAudioMirror";
 import { setMacroPrefill } from "@/composables/macroPrefill";
 import { pendingChatPrefill, takeChatPrefill } from "@/composables/chatPrefill";
-import { agentComposerFill } from "@/composables/agentComposer";
+import { agentComposerFill, agentComposerSend } from "@/composables/agentComposer";
 import AgentGreeting from "@/components/chat/AgentGreeting.vue";
 import AgentSetupCard from "@/components/chat/AgentSetupCard.vue";
 import AgentAvatar from "@/pages/agents/components/AgentAvatar.vue";
@@ -12014,6 +12014,9 @@ function fillInput(text) {
 }
 // The Agents panel hands a sentence to THIS agent thread's composer (New routine). It fills and
 // focuses the composer; it never sends.
+watch(agentComposerSend, (v) => {
+	if (v && agentMode.value) send(v.text);
+});
 watch(agentComposerFill, (v) => {
 	if (v && agentMode.value) fillInput(v.text);
 });

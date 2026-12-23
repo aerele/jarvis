@@ -11,7 +11,7 @@ from __future__ import annotations
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents.steps import CHAIN_KEY, COMMITTED_KEY, StepContext, StepError, plan
+from jarvis.agents.steps import CHAIN_KEY, COMMITTED_KEY, StepContext, StepError, a_type, plan
 
 
 def erp_list(ctx: StepContext, params: dict) -> list:
@@ -110,8 +110,8 @@ def _found_now_differs(ctx: StepContext, entry: dict) -> str | None:
 	names = sorted(r.get("name") for r in rows if isinstance(r, dict))
 	if entry.get("action") == "create":
 		if names:
-			return _("Step {0}: a {1} with these values exists now, so nothing was created.").format(
-				ctx.step_no, doctype
+			return _("Step {0}: {1} with these values exists now, so nothing was created.").format(
+				ctx.step_no, a_type(doctype)
 			)
 		return None
 	if names != [args.get("name")]:

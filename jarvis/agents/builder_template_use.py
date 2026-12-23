@@ -156,6 +156,10 @@ CANNOT_READ = (
 	"Step {step} of routine {n} works on {doctype} records, which you cannot {what}. Ask your "
 	"administrator for access, or pick another template (" + LIST_CALL + ")"
 )
+CANNOT_RUN = (
+	"Step {step} of routine {n} uses the report {report}, which you cannot open. Ask your "
+	"administrator for access, or pick another template (" + LIST_CALL + ")"
+)
 ROUTINE_PROBLEM = "Routine {n} cannot be made for you: "
 AGENT_PROBLEM = "The agent cannot be made for you: "
 CANNOT_MAKE = (
@@ -526,6 +530,7 @@ class Routine:
 		``holder``; plus the person's rights on each record type a step works on. ``settings``:
 		the keys the new agent will declare (``{{settings.x}}``)."""
 		from jarvis.agents import builder
+		from jarvis.agents.steps import report
 
 		self.rows, self.values = builder.routine_rows(user, self.spec, "", holder=holder, settings=settings)
 		if self.values["trigger_type"] == "schedule":
@@ -533,6 +538,8 @@ class Routine:
 		builder._when_words(self.values)  # a start it cannot say is refused, never shown as "by hand"
 		for row in self.rows:
 			params = json.loads(row["params_json"] or "{}")
+			if row["step"] == "erp.report" and not report.may_run(params["report"], user):
+				frappe.throw(_(CANNOT_RUN).format(step=row["step_no"], n=self.n, report=params["report"]))
 			doctype = params.get("doctype")
 			if not isinstance(doctype, str) or not doctype:
 				continue
@@ -1045,7 +1052,18 @@ class Use:
 			)
 		# Another person's template: the refusal (HTML-stripped on the way) names no template
 		# text; the propose answer lists each problem, fenced.
-		frappe.throw(_(CANNOT_MAKE).format(count=count, tid=self.tid))
+		frappe.throw(
+			" ".join(x for x in (_(CANNOT_MAKE).format(count=count, tid=self.tid), self.role_line()) if x)
+		)
+
+	def role_line(self) -> str:
+		"""The roles a ready-made template names that the person lacks, next to a problem only. Role
+		names come from the shipped file, so they are never another person's text."""
+		from jarvis.agents.site_templates import modules, reach
+
+		if not self.problems:
+			return ""
+		return reach.role_line(modules.shipped_roles().get(self.tid, []), self.user)
 
 	def answer(self) -> dict:
 		"""The propose answer: what the model needs to ask and check, no brief, skill body or
@@ -1059,7 +1077,7 @@ class Use:
 			"questions": [_question_out(q) for q in self.questions],
 			"routines": self._routine_lines(),
 		}
-		problems = self.problem_lines()
+		problems = [line for line in (*self.problem_lines(), self.role_line()) if line]
 		ready = self.answered and not problems
 		out = {
 			"valid": ready,

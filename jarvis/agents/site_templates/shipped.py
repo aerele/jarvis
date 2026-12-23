@@ -261,14 +261,16 @@ def _read(path: Path) -> dict:
 		data = json.loads(path.read_text(encoding="utf-8"))
 	except (OSError, ValueError) as exc:
 		raise ShippedError("the file cannot be read as JSON") from exc
-	# ``module`` and ``color`` are optional and sit outside the snapshot (the checksum does not
+	# ``module``, ``color`` and ``roles`` are optional and sit outside the snapshot (the checksum does not
 	# cover them)
-	if not isinstance(data, dict) or set(data) - {"module", "color"} != FILE_KEYS:
+	if not isinstance(data, dict) or set(data) - {"module", "color", "roles"} != FILE_KEYS:
 		raise ShippedError("the file does not have the keys of an exported template")
 	if "module" in data and not modules.valid(data["module"]):
 		raise ShippedError("the module must be one of the ERPNext module names this app lists")
 	if "color" in data and not modules.valid_color(data["color"]):
 		raise ShippedError("the color must be a #rrggbb colour")
+	if "roles" in data and not modules.valid_roles(data["roles"]):
+		raise ShippedError("the roles must be a short list of role names")
 	if data["format"] != strip.FORMAT:
 		raise ShippedError("the file has a format this app does not read")
 	tid = data["template_id"]

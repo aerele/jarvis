@@ -8,7 +8,7 @@ import frappe
 from frappe import _
 
 from jarvis.agents import calculations, checks, run_checks
-from jarvis.agents.steps import StepContext, StepError, plan
+from jarvis.agents.steps import StepContext, StepError, a_type, plan
 
 
 def check_rule(ctx: StepContext, params: dict) -> list:
@@ -195,7 +195,7 @@ def _as_conditions(filters) -> list:
 def _exists_reason(doctype: str, pairs: list, item, has: bool) -> str:
 	what = ", ".join(f"{field} {item.get(key)}" for field, key in pairs) if isinstance(item, dict) else ""
 	if has:
-		return _("Skipped: a {0} with {1} exists.").format(doctype, what)
+		return _("Skipped: {0} with {1} exists.").format(a_type(doctype), what)
 	return _("Skipped: no {0} with {1} was found.").format(doctype, what)
 
 

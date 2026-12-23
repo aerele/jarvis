@@ -14,6 +14,9 @@ const api = vi.hoisted(() => ({
 	setRoutineStart: vi.fn(),
 	makeRoutineSecret: vi.fn(),
 	listMyApps: vi.fn(),
+	getRoutineSuggestions: vi.fn(),
+	describeOwnRoutine: vi.fn(),
+	dismissRoutineSuggestions: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
 const push = vi.hoisted(() => vi.fn());
@@ -77,6 +80,21 @@ const menu = async (w, row = 0) => {
 };
 
 describe("AgentRoutinesSection", () => {
+	it("a live agent with no routine offers the first one, and Start in chat sends it", async () => {
+		api.listRoutines.mockResolvedValue([]);
+		api.getRoutineSuggestions.mockResolvedValue({ state: "", routines: [] });
+		api.describeOwnRoutine.mockResolvedValue({ state: "started", message: "Do a job" });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", is_owner: true } },
+		});
+		await flushPromises();
+		expect(w.find("[data-first-routine]").text()).toContain("Set up its first routine");
+		await w.find("[data-start-in-chat]").trigger("click");
+		await flushPromises();
+		expect(api.describeOwnRoutine).toHaveBeenCalledWith("a1");
+		expect(w.emitted("send")).toEqual([["Do a job"]]);
+	});
+
 	it("a live agent's new routine says Needs practice and the section offers Run practice", async () => {
 		api.listRoutines.mockResolvedValue([
 			routine("r1", { practice: { included: true } }),

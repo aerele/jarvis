@@ -86,7 +86,7 @@ VALUE_PARAMS = {
 	"erp.upsert": ("defaults",),
 	"code.method": ("settings",),
 }
-FILTER_STEPS = ("erp.list", "check.exists")
+FILTER_STEPS = ("erp.list", "check.exists", "erp.report")
 UNKNOWN = "Step {0} has a placeholder Jarvis does not know: {1}."
 BAD_DATE = (
 	"Step {0} has a date placeholder Jarvis does not know: {1}. The date forms are "

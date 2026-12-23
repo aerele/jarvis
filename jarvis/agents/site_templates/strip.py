@@ -343,6 +343,15 @@ def is_doctype(value) -> bool:
 	return isinstance(value, str) and 0 < len(value) <= 140 and bool(frappe.db.exists("DocType", value))
 
 
+def is_standard_report(value) -> bool:
+	"""A report that comes with an app: another site has it too, and its name is nobody's text."""
+	return (
+		isinstance(value, str)
+		and 0 < len(value) <= 140
+		and bool(frappe.db.exists("Report", {"name": value, "is_standard": "Yes"}))
+	)
+
+
 def is_timezone(value) -> bool:
 	return isinstance(value, str) and value in _timezones()
 
@@ -363,6 +372,7 @@ def _re(regex):
 
 # Place in the snapshot ("*" = any list item) -> the check a value there must pass to be
 # skipped by the portable check. The store refuses a value that fails at these places.
+NUMBER_LIST_RE = re.compile(r"\A\d{1,6}(\s*,\s*\d{1,6})*\Z")
 SHAPES = {
 	("agent", "avatar_shape"): lambda v: v in contract.AVATAR_SHAPES,
 	("agent", "avatar_color"): _re(contract.AVATAR_COLOR_RE),
@@ -381,6 +391,7 @@ SHAPES = {
 	("routines", "*", "steps", "*", "step"): is_step,
 	("routines", "*", "steps", "*", "out"): _re(step_registry.OUT_RE),
 	("routines", "*", "steps", "*", "params", "doctype"): is_doctype,
+	("routines", "*", "steps", "*", "params", "report"): is_standard_report,
 	("routines", "*", "steps", "*", "params", "fields", "*"): _re(FIELD_RE),
 	("routines", "*", "steps", "*", "params", "order_by"): _re(ORDER_BY_RE),
 	("routines", "*", "steps", "*", "params", "key"): _re(FIELD_RE),
@@ -683,7 +694,7 @@ def problems_of(snapshot: dict) -> list[dict]:
 							"where": f"{step_where}.{fieldname}",
 							"message": PROBLEM_WORDS["filters"].format(n=n, field=fieldname),
 						}
-						for fieldname in _link_filters(params.get("doctype"), value)
+						for fieldname in _record_filters(params, value)
 					]
 					continue
 				rule = _rule_of(PARAM_RULES, name)
@@ -881,7 +892,7 @@ def record_places(snapshot: dict) -> set[str]:
 				for f in _link_defaults(doctype, params.get("defaults"), fixed_only=False)
 			)
 			out.update(
-				f"{base}.filters.{p}" for p in _link_filters(doctype, params.get("filters"), paths=True)
+				f"{base}.filters.{p}" for p in _record_filters(params, params.get("filters"), paths=True)
 			)
 	return out
 
@@ -1138,6 +1149,28 @@ def _filter_items(filters):
 		for n, f in enumerate(filters, start=1):
 			if isinstance(f, list | tuple) and len(f) in (3, 4):
 				yield f[-3], list(f[-2:]), str(n)
+
+
+def _record_filters(params: dict, filters, paths: bool = False) -> list[str]:
+	"""``_link_filters`` of a step's record type. A report's filters have no record type to ask, so
+	every one may name a record (``party``, ``item_code``) unless the report declares it as a date, a
+	number or a choice (``report.plain_filters``)."""
+	if not params.get("report"):
+		return _link_filters(params.get("doctype"), filters, paths=paths)
+	from jarvis.agents.steps import report
+
+	named = filters if isinstance(filters, dict) else {}
+	plain = report.plain_filters(params["report"]) if named else set()
+	return [
+		str(name)
+		for name, value in named.items()
+		if name not in plain and (paths or (_fixed(value) and not _says_no_record(value)))
+	]
+
+
+def _says_no_record(value) -> bool:
+	"""A record type (``party_type: Customer``) or numbers (``range: 30, 60``): the same on every site."""
+	return isinstance(value, str) and (bool(NUMBER_LIST_RE.match(value)) or is_doctype(value))
 
 
 def _link_filters(doctype, filters, paths: bool = False) -> list[str]:

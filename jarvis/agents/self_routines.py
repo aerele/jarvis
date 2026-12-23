@@ -35,6 +35,7 @@ from jarvis.agents import (
 	step_registry,
 	step_words,
 )
+from jarvis.agents.steps import a_type
 from jarvis.chat import user_agents
 from jarvis.exceptions import MainChatRoutineRefused, PermissionDeniedError
 
@@ -670,7 +671,7 @@ def _when(trigger: dict) -> str:
 	if kind == "document_event":
 		return _record_event_words(trigger)
 	if kind == "state_reached" and trigger.get("event_doctype"):
-		return f"When a {trigger['event_doctype']} reaches the state you set"
+		return f"When {a_type(trigger['event_doctype'])} reaches the state you set"
 	return OTHER_STARTS.get(kind, UNKNOWN_START)
 
 
@@ -683,7 +684,7 @@ def _record_event_words(trigger: dict) -> str:
 	doctype = trigger.get("event_doctype")
 	if not (doctype and happens):
 		return "When a record changes"
-	return f"When a {doctype} {happens}"
+	return f"When {a_type(doctype)} {happens}"
 
 
 def _when_row(row) -> str:
