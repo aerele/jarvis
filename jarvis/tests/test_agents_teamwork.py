@@ -552,6 +552,49 @@ class TestAnsweringChat(TeamCase):
 		self.assertIsNone(self.refusal(key, "create_doc"))
 
 
+class TestOpenByDefault(TeamCase):
+	def test_an_agent_with_no_teammates_setting_may_ask_its_owners_agents_only(self):
+		"""The break: two agents that cannot ask each other until the owner edits settings."""
+		self.agents(listed=False)
+		frappe.db.set_value(DOCTYPE, self.asker.name, "teammates_mode", None)
+		theirs = self.make_agent(
+			OTHER,
+			agent_name="Not yours",
+			visibility="Shared",
+			access=[{"principal_type": "User", "principal": OWNER}],
+		)
+		row = frappe.db.get_value(DOCTYPE, self.asker.name, "*", as_dict=True)
+		names = [e["agent"] for e in teamwork.directory(row, OWNER)]
+		self.assertEqual(names, [self.mate.name])
+		self.assertNotIn(theirs.name, names)
+
+	def test_the_patch_opens_an_untouched_agent_and_keeps_a_made_list(self):
+		"""The break: old agents staying closed (or closed on the runtime), or a narrowed one opened."""
+		from jarvis.patches import v2_41_teammates_open_by_default as patch_module
+
+		self.agents()
+		untouched = self.make_agent(agent_name="Untouched", teammates_mode=ONLY)
+		patch_module.execute()
+
+		def state(name):
+			return frappe.db.get_value(DOCTYPE, name, ["teammates_mode", "sync_status"])
+
+		self.assertEqual(state(untouched.name), (ANY, "Pending"))
+		self.assertEqual(state(self.asker.name), (ONLY, "Synced"))
+		self.sync.assert_called()
+
+	def test_list_teammates_answers_the_directory_and_refuses_a_stranger(self):
+		"""The break: the @ menu naming another person's agents to someone who may not use the agent."""
+		from jarvis.agents.api_agents import list_teammates
+
+		self.agents()
+		with _as(OWNER):
+			out = list_teammates(self.asker.name)["data"]["agents"]
+		self.assertEqual([(e["agent"], e["name"]) for e in out], [(self.mate.name, "Manufacturing")])
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			list_teammates(self.asker.name)
+
+
 class TestTeamworkTool(TeamCase):
 	def test_ask_agent_is_given_only_while_someone_may_be_asked(self):
 		self.agents()

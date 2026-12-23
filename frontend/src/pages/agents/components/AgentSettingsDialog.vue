@@ -989,7 +989,7 @@ function fromAgent(a) {
 		apps: (a.apps || []).map((x) => x.key),
 		money_cap: Number(a.money_cap) || 0,
 		// Teamwork: the stored words; a server that does not send them shows the defaults
-		teammates_mode: a.teammates_mode || "Only these",
+		teammates_mode: a.teammates_mode || "Any agent I can use",
 		teammates_json: a.teammates || [],
 		can_be_asked: a.can_be_asked === false ? 0 : 1,
 		// a stored agent without the key (an older server) shows the defaults

@@ -1459,9 +1459,10 @@ describe("AgentSettingsDialog teammates", () => {
 	const mode = (w) => w.find("[data-teammates-mode]");
 	const tick = (w, name) => w.find(`[data-teammate='${name}'] input`);
 
-	it("lists the owner's other live agents, never itself or a draft", async () => {
+	it("opens on Any agent by default, and Only these lists the owner's other live agents", async () => {
 		const w = await mountAt("abilities");
-		expect(mode(w).element.value).toBe("Only these");
+		expect(mode(w).element.value).toBe("Any agent I can use");
+		await mode(w).setValue("Only these");
 		expect(w.findAll("[data-teammate]").map((r) => r.attributes("data-teammate"))).toEqual([
 			"UA-2",
 		]);
@@ -1476,7 +1477,7 @@ describe("AgentSettingsDialog teammates", () => {
 
 	it("sends the picked list, and the switch for being asked", async () => {
 		api.updateAgent.mockResolvedValue(agent());
-		const w = await mountAt("abilities");
+		const w = await mountAt("abilities", { agent: agent({ teammates_mode: "Only these" }) });
 		await tick(w, "UA-2").setValue(true);
 		await w.find("[data-can-be-asked] input, input[data-can-be-asked]").setValue(false);
 		await save(w).trigger("click");
@@ -1489,7 +1490,8 @@ describe("AgentSettingsDialog teammates", () => {
 
 	it("sends the mode alone for Any agent, with no list", async () => {
 		api.updateAgent.mockResolvedValue(agent());
-		const w = await mountAt("abilities", { agent: agent({ teammates: ["UA-2"] }) });
+		const stored = agent({ teammates_mode: "Only these", teammates: ["UA-2"] });
+		const w = await mountAt("abilities", { agent: stored });
 		await mode(w).setValue("Any agent I can use");
 		await save(w).trigger("click");
 		await flushPromises();

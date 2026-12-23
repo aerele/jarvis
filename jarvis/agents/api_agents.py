@@ -12,7 +12,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, agent_names, card, guided_test, own_skills, routine_store
+from jarvis.agents import access, agent_names, card, guided_test, own_skills, routine_store, teamwork
 from jarvis.chat import user_agents
 from jarvis.permissions import JARVIS_ACCESS_ROLES, refuse_in_tool_dispatch, require_jarvis_user
 
@@ -139,6 +139,15 @@ def get_agent(name: str) -> dict:
 	"""``data``: AgentDTO. The owner, or a person the agent is shared with."""
 	user_agents.require_enabled()
 	return _ok(card.agent_dto(_readable(name), frappe.session.user))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def list_teammates(name: str) -> dict:
+	"""``data``: {agents: [{agent, name, good_at}]}, the agents this one may ask for the caller
+	(the chat's @ menu). The owner, or a person the agent is shared with."""
+	user_agents.require_enabled()
+	return _ok({"agents": teamwork.directory(_readable(name), frappe.session.user)})
 
 
 @frappe.whitelist(methods=["POST"])

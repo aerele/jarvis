@@ -21,6 +21,7 @@ const post = (path, args) => call(path, args).then(unwrap);
 // ── agents ────────────────────────────────────────────────────────────────────
 export const listAgents = () => post(AG + "list_agents");
 export const getAgent = (name) => post(AG + "get_agent", { name });
+export const listTeammates = (name) => post(AG + "list_teammates", { name });
 // One level (Amendments 21): the answer carries ability_label, can_change and abilities (plain
 // lines to show). ``ability`` is no longer sent.
 export const createAgent = ({

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { describe, expect, it } from "vitest";
+import { atItems, sectionAt } from "../lib/mentionMenu";
 
 // Agent mode of ChatView: the chat is the one thread of an agent. ChatView is too large to
 // mount here, so this reads the real SFC and pins each guarded edit (as ChatView.userAgent
@@ -83,6 +84,23 @@ describe("ChatView agent mode", () => {
 		expect(template).toMatch(
 			/<AgentChatLoader\s+v-if="agentMode && warmupLoader && !visibleMessages\.length"[\s\S]*?<AgentGreeting\s+v-else-if=/
 		);
+	});
+
+	it("lists the agent's teammates first on '@' in an agent thread only", () => {
+		const rows = atItems(
+			[
+				{ name: "Stock", good_at: "Stock and plans. More." },
+				{ name: "Sales", good_at: "" },
+			],
+			[{ value: "stan@x.com" }],
+			"st"
+		);
+		// a pick inserts "@" + value, so the value is the agent's name
+		expect(rows.map((r) => r.value)).toEqual(["Stock", "stan@x.com"]);
+		expect([0, 1].map((i) => sectionAt(rows, i))).toEqual(["Agents", "Users"]);
+		expect(sectionAt(atItems([], [{ value: "stan@x.com" }], "st"), 0)).toBe("");
+		expect(source).toContain('teammatesOf(agentMode.value ? agentThread.agentRow : "")');
+		expect(source).toContain('const token = mention.value.type + item.value + " ";');
 	});
 
 	it("hides Share chat in agent mode", () => {

@@ -181,6 +181,7 @@ _unrelated(
     get_agent_limits
     search_share_targets
     list_my_apps
+    list_teammates
     connect_card
     add_agent_app
     go_live
