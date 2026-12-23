@@ -432,13 +432,17 @@ const ENGINE = {
 const SCREEN = Object.fromEntries(Object.entries(ENGINE).map(([k, v]) => [v, k]));
 const PLACEHOLDER = /^\{\{.*\}\}$/;
 
+// Stored filters in either shape (a list of tests, or an object) as a list of tests.
+function filterList(filters) {
+	if (Array.isArray(filters)) return filters;
+	return Object.entries(filters || {}).map(([f, v]) =>
+		Array.isArray(v) ? [f, ...v] : [f, "=", v]
+	);
+}
+
 // The rows, or null when a stored filter is one the rows cannot say (it is then kept as stored).
 export function rowsFromFilters(filters, fields) {
-	const list = !filters
-		? []
-		: Array.isArray(filters)
-		? filters
-		: Object.entries(filters).map(([f, v]) => (Array.isArray(v) ? [f, ...v] : [f, "=", v]));
+	const list = filterList(filters);
 	const rows = [];
 	for (const item of list) {
 		if (!Array.isArray(item) || item.length !== 3) return null;
@@ -547,14 +551,30 @@ export function whenLine(steps, index, fields) {
 	const tests = step.params.only_when;
 	const rows = fields && rowsFromFilters(tests, fields);
 	if (!rows || !rows.length) return "Only when";
-	return rows
-		.map((row, i) => {
-			const f = fields.fields.find((x) => x.fieldname === row.field);
-			const test = (f.kind === "date" && DAY_TEST_WORDS[row.op]) || TEST_WORDS[row.op];
-			const value = tests[i][1] === "is" ? "" : ` ${valueWords(tests[i][2], f)}`;
-			return `${f.label} ${test}${value}`;
-		})
-		.join(", and ");
+	return tests.map((t) => testWords(t, fields)).join(", and ");
+}
+
+// Which records a step reads, in full, one test on a line, "" when it has no filter. A filter the page has no words for
+// is shown as it is stored, never left out: the person approves what this says.
+export function filterLine(step, fields) {
+	const tests = filterList(step.params.filters);
+	return tests.length
+		? `Only where ${tests.map((t) => testWords(t, fields)).join("\nand ")}`
+		: "";
+}
+function testWords(test, fields) {
+	if (!Array.isArray(test) || test.length < 3) return JSON.stringify(test);
+	const [field, op, value] = test.slice(-3);
+	const f = ((fields && fields.fields) || []).find((x) => x.fieldname === field) || {
+		label: words(field),
+		kind: "",
+	};
+	const engine = String(op).toLowerCase();
+	if (engine === "is")
+		return `${f.label} ${TEST_WORDS[value === "set" ? "is_set" : "is_not_set"]}`;
+	const screen = SCREEN[engine];
+	const said = (f.kind === "date" && DAY_TEST_WORDS[screen]) || TEST_WORDS[screen] || op;
+	return `${f.label} ${said} ${valueWords(value, f)}`;
 }
 
 // ── days ────────────────────────────────────────────────────────────────────────────────

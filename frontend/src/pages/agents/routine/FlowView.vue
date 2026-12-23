@@ -56,6 +56,7 @@
 					:icon="typeOf(item.step).icon"
 					:title="stepName(steps, item.index)"
 					:line="problems[item.index + 1] || blockLine(item.step, lists)"
+					:filter="item.filter"
 					:active="selected === item.step.key"
 					:bad="!!problems[item.index + 1]"
 					@click="emit('select', item.step.key)"
@@ -84,6 +85,7 @@ import { conditionFields, ROUTINE_FORM } from "./useRoutineForm";
 import {
 	alwaysAsks,
 	blockLine,
+	filterLine,
 	isChange,
 	startType,
 	stepName,
@@ -112,6 +114,12 @@ function whenOf(step, index) {
 	return whenLine(props.steps, index, data);
 }
 
+function filterOf(step) {
+	const { doctype, filters } = step.params;
+	const known = doctype && filters ? form.fieldsOf(doctype) : null;
+	return filterLine(step, known?.data?.conditions);
+}
+
 const STAGES = {
 	read: "Reads and thinks",
 	think: "Reads and thinks",
@@ -133,6 +141,7 @@ const items = computed(() => {
 			step,
 			index,
 			when: whenOf(step, index),
+			filter: filterOf(step),
 			at: first ? null : index,
 		});
 	});

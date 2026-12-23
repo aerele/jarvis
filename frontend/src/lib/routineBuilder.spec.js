@@ -3,6 +3,7 @@ import {
 	answersOf,
 	dayOf,
 	dayValue,
+	filterLine,
 	filtersFromRows,
 	fromServer,
 	giveAnswer,
@@ -184,6 +185,20 @@ describe("conditions", () => {
 			"2026-12-23",
 		])
 			expect(dayValue(dayOf(v))).toBe(v);
+	});
+});
+
+describe("the filter a block shows", () => {
+	it("says every filter in full, also one the form cannot show", () => {
+		// Catches: a routine approved for the wrong company because the flow never named it.
+		const line = (filters) => filterLine({ params: { filters } }, FIELDS);
+		expect(line(null)).toBe("");
+		expect(line({ company: "Aerele (Demo)", status: ["in", ["To Bill", "To Deliver"]] })).toBe(
+			"Only where Company is Aerele (Demo)\nand Status is one of To Bill, To Deliver"
+		);
+		expect(line([["Sales Order", "customer_name", "like", "A%"]])).toBe(
+			"Only where Customer name like A%"
+		);
 	});
 });
 
