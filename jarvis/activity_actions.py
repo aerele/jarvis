@@ -144,6 +144,7 @@ CLASSIFICATION = {
 	"jarvis.agents.api_routine_editor.get_routine_editor": ("SKIPPED", "read"),
 	"jarvis.agents.api_routine_editor.get_step_lists": ("SKIPPED", "read"),
 	"jarvis.agents.api_routine_editor.save_routine_steps": ("LOGGED", "name", "action", "Jarvis Routine", 0),
+	"jarvis.agents.api_routine_suggest.describe_own_routine": ("SKIPPED", "ui_state"),
 	"jarvis.agents.api_routine_suggest.dismiss_routine_suggestions": ("SKIPPED", "ui_state"),
 	"jarvis.agents.api_routine_suggest.get_routine_suggestions": ("SKIPPED", "read"),
 	"jarvis.agents.api_routine_suggest.start_routine_suggestion": ("SKIPPED", "ui_state"),

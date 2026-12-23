@@ -9,6 +9,7 @@ import json
 import re
 
 import frappe
+from frappe import _
 
 from jarvis.triggers import llm_task_client
 
@@ -97,6 +98,35 @@ def _store(agent_name: str, routines: list[dict]) -> None:
 		# Nothing else is written yet: end the read view and write once on a fresh one.
 		frappe.db.rollback()
 		frappe.db.set_value("Jarvis User Agent", agent_name, values, update_modified=False)
+
+
+def starters(agent_name: str) -> list[dict]:
+	"""Read-only routine ideas from the record types of the agent's work parts, for an agent with no
+	stored suggestion. No model call."""
+	from jarvis.agents.creation.create import _plural_title  # create imports this module
+
+	link = frappe.qb.DocType("Jarvis User Agent Work Part")
+	part = frappe.qb.DocType("Jarvis Work Part")
+	# Work parts are System Manager only; the caller has already checked the agent's owner.
+	names = (
+		frappe.qb.from_(link)
+		.inner_join(part)
+		.on(part.name == link.work_part)
+		.select(part.doctype_name)
+		.where((link.parent == agent_name) & (link.parenttype == "Jarvis User Agent"))
+		.orderby(link.idx)
+	).run(pluck=True)
+	return [
+		{
+			"title": _("Morning list of {0}").format(dt if dt.endswith("s") else _plural_title(dt)),
+			"when": _("Every day at 8:30 AM"),
+			"steps": [_("Read {0} that need attention").format(dt), _("Send you one short list")],
+			"outcome": "",
+			"needs": [],
+			"starter": True,
+		}
+		for dt in list(dict.fromkeys(n for n in names if n))[:MAX_ROUTINES]
+	]
 
 
 def clamp(answer) -> list[dict]:
