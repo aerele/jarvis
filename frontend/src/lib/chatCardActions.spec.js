@@ -43,6 +43,21 @@ describe("chatCardActions copy", () => {
 		);
 	});
 
+	it("says why a card could not be verified when the server names the binding", () => {
+		const refused = (binding) => ({ ok: false, reason_code: "unverifiable", binding });
+		expect(chatRefusalMessage(refused("key"))).toBe(
+			"This action can no longer be verified, because the workspace security key or the stored copy changed. It was not run. Ask again in the chat."
+		);
+		expect(chatRefusalMessage(refused("missing"))).toBe(
+			"The saved copy of this action is gone, so it could not be verified. It was not run. Ask again in the chat."
+		);
+		// No label, or one this build does not know: today's sentence.
+		const today =
+			"This action can no longer be verified on this site, so it was not run. Ask again in the chat. If it keeps happening, report the problem.";
+		for (const binding of [undefined, "exec_user", "constructor"])
+			expect(chatRefusalMessage(refused(binding))).toBe(today);
+	});
+
 	it("says what happened after a decision", () => {
 		expect(chatOutcomeMessage({ ok: true }, "confirm")).toBe(
 			"Confirmed. Jarvis continues in the chat."

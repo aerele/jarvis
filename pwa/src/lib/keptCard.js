@@ -51,7 +51,15 @@ const SETTLED_REASONS = {
 	safety_update:
 		"This confirmation was cancelled during an agent safety update. Submit the action again if it is still needed.",
 };
+// Why a card could not be verified: the server names it in `binding` ("key" or "missing").
+const UNVERIFIABLE_BY_BINDING = {
+	key: "This action can no longer be verified, because the workspace security key or the stored copy changed. It was not run. Ask again in the chat.",
+	missing:
+		"The saved copy of this action is gone, so it could not be verified. It was not run. Ask again in the chat.",
+};
 export function settledReasonMessage(res) {
 	if (!res || res.ok !== false || !res.reason_code) return "";
+	if (res.reason_code === "unverifiable" && Object.hasOwn(UNVERIFIABLE_BY_BINDING, res.binding))
+		return UNVERIFIABLE_BY_BINDING[res.binding];
 	return SETTLED_REASONS[res.reason_code] || "";
 }

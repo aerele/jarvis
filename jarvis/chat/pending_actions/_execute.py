@@ -474,6 +474,9 @@ def _result_ref(args: dict, result) -> tuple[str, str]:
 	return doctype or "", name or ""
 
 
+_UNVERIFIABLE_LABELS = ("key", "missing")
+
+
 def _fail_unrun(row, approver: str, code: str, binding: str = "", *, batch_id=None, defer=False) -> dict:
 	"""Step 5: a seal or staleness failure ends the row without dispatching. In a typed
 	batch it joins the batch and waits for ``settle_batch`` (ONE continuation)."""
@@ -492,7 +495,11 @@ def _fail_unrun(row, approver: str, code: str, binding: str = "", *, batch_id=No
 		turn_message_binding.end_skill_autorun_if_open(row.conversation, "card_failed")
 	if not defer:
 		settle(row.name)
-	return _refusal(code, REASON_TEXT[code], pa_status=FAILED, outcome="failed")
+	# Why a card cannot be verified, for the person who owns it. Only these two labels
+	# leave the server: any other binding (a tamper check names the column it failed)
+	# stays in the Error Log.
+	label = {"binding": binding} if code == "unverifiable" and binding in _UNVERIFIABLE_LABELS else {}
+	return _refusal(code, REASON_TEXT[code], pa_status=FAILED, outcome="failed", **label)
 
 
 def _cancel_unrun_safety_update(row, approver: str, *, batch_id=None, defer=False) -> dict:

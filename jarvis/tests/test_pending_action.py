@@ -568,6 +568,27 @@ class TestSealFailuresAtExecute(PendingActionTestMixin, FrappeTestCase):
 				self.assertEqual(pa.execute(name)["reason_code"], "unverifiable")
 		self.assertEqual(calls, [])
 
+	def test_unverifiable_refusal_names_the_binding_and_a_tampered_one_names_nothing(self):
+		# "key" and "missing" are the only labels that leave the server; what a
+		# tampered card failed on (a column name) never does.
+		wrong_key = self.park(self.make_conv())
+		gone = self.park(self.make_conv())
+		self.set_col(gone, sealed_call="")
+		tampered = self.park(self.make_conv())
+		self.set_col(tampered, summary="Delete every invoice")
+		with fake_dispatch(), as_user(OWNER):
+			with patch(
+				"jarvis.chat.pending_actions._seal.get_encryption_key",
+				return_value=Fernet.generate_key().decode(),
+			):
+				out_key = pa.execute(wrong_key)
+			out_gone = pa.execute(gone)
+			out_tampered = pa.execute(tampered)
+		self.assertEqual((out_key["reason_code"], out_key["binding"]), ("unverifiable", "key"))
+		self.assertEqual((out_gone["reason_code"], out_gone["binding"]), ("unverifiable", "missing"))
+		self.assertEqual(out_tampered["reason_code"], "tampered")
+		self.assertNotIn("binding", out_tampered)
+
 
 class TestBusyAndRace(PendingActionTestMixin, FrappeTestCase):
 	def test_locked_row_maps_to_busy(self):

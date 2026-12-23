@@ -91,6 +91,27 @@ test("settledReasonMessage gives the specific reason for a card that settled as 
 	assert.equal(settledReasonMessage(undefined), "");
 });
 
+test("settledReasonMessage says why a card could not be verified when the server names the binding", () => {
+	const refused = (binding) => ({
+		ok: false,
+		reason_code: "unverifiable",
+		pa_status: "Failed",
+		binding,
+	});
+	assert.equal(
+		settledReasonMessage(refused("key")),
+		"This action can no longer be verified, because the workspace security key or the stored copy changed. It was not run. Ask again in the chat."
+	);
+	assert.equal(
+		settledReasonMessage(refused("missing")),
+		"The saved copy of this action is gone, so it could not be verified. It was not run. Ask again in the chat."
+	);
+	const today =
+		"This action can no longer be verified on this site, so it was not run. Ask again in the chat. If it keeps happening, report the problem.";
+	for (const binding of [undefined, "exec_user", "constructor"])
+		assert.equal(settledReasonMessage(refused(binding)), today);
+});
+
 test("DecisionSheet's approve() checks settledReasonMessage in its InvalidConfirmation branch", () => {
 	const src = fs.readFileSync(
 		new URL("../components/DecisionSheet.vue", import.meta.url),
