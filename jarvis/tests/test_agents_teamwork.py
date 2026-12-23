@@ -654,6 +654,17 @@ class TestTeamworkTool(TeamCase):
 		)
 		self.assertEqual(frappe.db.get_value(DOCTYPE, self.asker.name, "sync_status"), "Pending")
 
+	def test_switching_can_be_asked_pushes_the_set_so_the_other_agents_get_or_lose_the_tool(self):
+		"""With "Any agent I can use" nobody saves the asking agent when a teammate appears or goes."""
+		from unittest.mock import patch
+
+		self.agents()
+		with _as(OWNER), patch("jarvis.chat.user_agent_sync.request_sync") as push:
+			doc = frappe.get_doc(DOCTYPE, self.mate.name)
+			doc.can_be_asked = 0
+			doc.save()
+		self.assertEqual(push.call_count, 1)
+
 	def test_a_telegram_chat_cannot_ask(self):
 		self.agents()
 		key = f"agent:{self.asker.agent_id}:telegram:direct:42"

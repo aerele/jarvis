@@ -57,6 +57,7 @@ SYNC_FIELDS = (
 	"computer_in_routines",
 	"computer_sites_mode",
 )
+ASKABLE_FIELDS = ("is_draft", "can_be_asked")
 _SCHEDULE_FIELDS = (
 	"enabled",
 	"schedule_enabled",
@@ -121,7 +122,9 @@ class JarvisUserAgent(NotRenamable, Document):
 				)
 
 	def on_update(self):
-		if self._sync_changed():
+		# Going live or "Can be asked" changes who the owner's OTHER agents may ask, and so whether
+		# they get ask_agent: the whole set is pushed again, this row itself is not marked.
+		if self._sync_changed() or any(self._changed(f) for f in ASKABLE_FIELDS):
 			from jarvis.chat import user_agent_sync
 
 			user_agent_sync.request_sync()
