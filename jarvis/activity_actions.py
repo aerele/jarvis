@@ -97,6 +97,7 @@ CLASSIFICATION = {
 	"jarvis.api.pairing_challenge": ("SKIPPED", "auth"),
 	"jarvis.api.rotate_agent_token": ("SKIPPED", "desk"),
 	"jarvis.api.terminalize_unusable_payroll_deposit_private_source": ("SKIPPED", "auth"),
+	"jarvis.api.tool_call_status": ("SKIPPED", "auth"),
 	"jarvis.api.vouch_session": ("SKIPPED", "auth"),
 	"jarvis.api_errors.report_client_errors": ("SKIPPED", "self"),
 	"jarvis.branding.get_branding": ("SKIPPED", "read"),
