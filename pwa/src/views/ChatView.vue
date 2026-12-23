@@ -775,6 +775,7 @@ function errorNote(m) {
 		provider: m.provider,
 		// An admin is told the fix; a member, who can do it for them.
 		admin: !!globalThis.window?.is_jarvis_admin,
+		brand: agentName,
 	});
 }
 
@@ -1916,7 +1917,7 @@ function onEvent(p) {
 			sendBusy.value = false;
 			live.value = null;
 			if (!ignored) {
-				const info = turnErrorInfo(p.error, p.code);
+				const info = turnErrorInfo(p.error, p.code, { brand: agentName });
 				errorBanner.value = failureLine(info);
 			}
 			if (p.message_id)

@@ -128,6 +128,16 @@ class TestSubscriptionExpiredRule(unittest.TestCase):
 		self.assertEqual(headline_for("auth_unavailable: unauthorized"), "Sign-in expired")
 
 
+class TestFailoverHeadline(unittest.TestCase):
+	def test_a_failover_with_one_cause_is_named_by_that_cause(self):
+		limit = (
+			"All models failed (2): openai/gpt-6.2-sol: Provider openai is in cooldown (rate_limit) | "
+			"openai/gpt-5.6-terra: 429: You have hit your ChatGPT usage limit (plus plan). "
+			"Try again in ~29 min. (rate_limit) | usage_limit_reached"
+		)
+		self.assertEqual(headline_for(limit), "AI provider usage limit reached")
+
+
 class TestModelFailures(unittest.TestCase):
 	"""One cause per model of a failover error; the JS side reads the same fixture."""
 
