@@ -268,7 +268,7 @@ def openrouter_complete(
 				detail = (getattr(resp, "text", "") or "")[:200]
 			frappe.throw(
 				_(
-					"The AI service (OpenRouter) refused the request ({0}): {1}. Ask your workspace admin to check the OpenRouter setup, then try again."
+					"The AI service (OpenRouter) refused the request ({0}): {1}. Try again. If it is refused again, ask your workspace admin to check the OpenRouter setup."
 				).format(resp.status_code, _scrub_secrets(detail or "no detail")),
 				frappe.ValidationError,
 			)
