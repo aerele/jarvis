@@ -103,3 +103,4 @@ jarvis.patches.v2_36_remove_unserializable_pcal_rq_jobs
 jarvis.patches.v2_37_retire_payment_calendar_v1
 jarvis.patches.v2_40_agent_colors_option_c
 jarvis.patches.v2_41_teammates_open_by_default
+jarvis.patches.v2_42_try_marks_keep_their_version

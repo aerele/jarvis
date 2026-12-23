@@ -164,6 +164,7 @@ ENDPOINTS = {
 		"run_routine_now",
 		"try_routine",
 		"mark_try",
+		"get_try_detail",
 		"list_runs",
 		"get_run",
 		"list_steps",

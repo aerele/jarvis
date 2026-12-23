@@ -194,3 +194,91 @@ class TestTriesStayWithTheirOwner(TryRuleCase):
 			for i in json.loads(frappe.db.get_value(DOCTYPE, self.agent.name, "practice_json"))["routines"]
 		}
 		self.assertEqual(items[theirs]["verdict"], "right")
+
+
+class TestOnlyASwitchOnIsChecked(TryRuleCase):
+	def test_an_on_untried_acting_routine_still_saves_a_rename_and_the_runners_own_writes(self):
+		"""The rule sits in validate, which runs on every save: a routine on from before the rule must
+		keep saving (a rename, the runner and the scheduler, a patch), or it breaks at its next run."""
+		name = self.acting("On from before")
+		frappe.db.set_value(ROUTINE, name, "enabled", 1, update_modified=False)
+		routine_store.save_routine({"title": "On from before, renamed"}, owner=OWNER, name=name)
+		with _as("Administrator"):
+			doc = frappe.get_doc(ROUTINE, name)
+			doc.failed_runs = 2
+			doc.next_run_at = frappe.utils.add_days(frappe.utils.now_datetime(), 1)
+			doc.save(ignore_permissions=True)
+		self.assertEqual(
+			frappe.db.get_value(ROUTINE, name, ["enabled", "title"]), (1, "On from before, renamed")
+		)
+
+	def test_the_owners_pass_counts_when_someone_else_switches_it_on(self):
+		"""The pass is read by routine, not by session user: go live, Telegram and a background job
+		switch the owner's routine on for her."""
+		name = self.acting()
+		self.tried_right(name)
+		with _as("Administrator"):
+			routine_store.set_enabled(name, True, owner=OWNER)
+		self.assertEqual(frappe.db.get_value(ROUTINE, name, "enabled"), 1)
+
+
+class TestAMarkFromBeforeTheVersion(TryRuleCase):
+	def test_an_old_right_mark_with_no_version_still_goes_live_and_the_patch_stamps_it(self):
+		"""Practice marked right before marks kept a version: go live must not leave it silently off."""
+		from jarvis.patches import v2_42_try_marks_keep_their_version as stamp
+
+		draft = self.level_agent(sr.CHANGE, is_draft=1)
+		live, later = self.acting("Old mark", agent=draft.name), self.acting("Old mark too", agent=draft.name)
+		for name in (live, later):
+			with _as(OWNER):
+				api_routines.set_routine_enabled(name, 1)  # included for go live, as before
+		old = [
+			{"key": "", "routine": r, "run": "OLD-RUN", "verdict": "right", "enabled": True}
+			for r in (live, later)
+		]
+		frappe.db.set_value(DOCTYPE, draft.name, "practice_json", json.dumps({"routines": old}))
+		stamp.execute()
+		version = frappe.db.get_value(ROUTINE, later, "version")
+		items = json.loads(frappe.db.get_value(DOCTYPE, draft.name, "practice_json"))["routines"]
+		self.assertEqual([i["version"] for i in items], [version, version])
+		items[0].pop("version")  # one left as old code wrote it: counts as it is now
+		frappe.db.set_value(DOCTYPE, draft.name, "practice_json", json.dumps({"routines": items}))
+		with _as(OWNER):
+			api_agents.take_live(draft.name)
+		self.assertEqual(frappe.db.get_value(ROUTINE, live, "enabled"), 1)
+		self.assertEqual(frappe.db.get_value(ROUTINE, later, "enabled"), 1)
+
+
+class TestWhatATryShowsBeforeRight(TryRuleCase):
+	def test_the_try_view_shows_her_record_next_to_its_change_and_the_whole_mail_to_her_only(self):
+		"""Right lets the routine act with no question: the person must see the change and the mail."""
+		name = self.acting()
+		run = self.tried(name)
+		with _as(OWNER):
+			frappe.get_doc({"doctype": "ToDo", "description": "Mine", "allocated_to": OWNER}).insert(
+				ignore_permissions=True
+			)
+		body = "Please pay SINV-1." + " Thank you." * 60
+		items = [
+			{
+				"tool": "create_document",
+				"args": {"doctype": "ToDo"},
+				"shown": {"change": "New", "description": "Call Acme"},
+			},
+			{
+				"tool": "send_email",
+				"args": {"recipients": "a@b.com"},
+				"shown": {"subject": "Overdue", "text": body},
+			},
+		]
+		frappe.db.set_value(RUN, run, "state_json", json.dumps({"__gate__": {"2": {"items": items}}}))
+		with _as(OWNER):
+			got = api_routines.get_try_detail(name, run)["data"]
+		self.assertEqual(
+			[(c["label"], c["value"], c["yours"], c["differs"]) for c in got["compare"]],
+			[("Description", "Call Acme", "Mine", True)],
+		)
+		self.assertEqual(got["would_send"], {"to": "a@b.com", "subject": "Overdue", "body": body})
+		self.assertEqual(got["agent"], self.agent.name)
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			api_routines.get_try_detail(name, run)

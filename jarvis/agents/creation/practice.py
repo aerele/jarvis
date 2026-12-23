@@ -220,7 +220,49 @@ def mark_try(routine: str, run: str, verdict: str) -> dict:
 	the agent's own try) right or wrong. Returns ``try_state`` of the routine."""
 	if verdict not in ("right", "wrong"):
 		frappe.throw(_("Mark it right or wrong."))
+	agent = _own_try(routine, run)
+	# The row is locked so two marks at once never lose one; the list is the maker's bookkeeping,
+	# also for a routine of hers on an agent shared with her (system context).
+	data = engine._json(frappe.db.get_value(AGENT, agent, "practice_json", for_update=True))
+	data.setdefault("routines", [])
+	item = next((i for i in data["routines"] if i.get("routine") == routine), None)
+	if item is None:
+		item = {"key": "", "routine": routine, "run": "", "verdict": "", "enabled": False}
+		data["routines"].append(item)
+	_set_verdict(item, run, verdict)
+	_save(agent, data)
+	return try_state(item, routine)
+
+
+def try_detail(routine: str, run: str) -> dict:
+	"""What a person needs to judge her try ``run`` of her own routine before Right: the first
+	record it would make or change next to her own latest record of that type (``compare``,
+	``yours_ref``), the first mail it would send in full (``would_send``), and the routine's
+	``agent`` (where its page is)."""
+	agent = _own_try(routine, run)
+	items = _plan_items(run)
+	mail = next((e for e in items if e.get("tool") == "send_email"), None)
+	record = next(
+		(e for e in items if e.get("tool") != "send_email" and (e.get("args") or {}).get("doctype")), None
+	)
+	compare, yours_ref = (
+		_compare(record["args"]["doctype"], record.get("shown") or {}, frappe.session.user)
+		if record
+		else ([], "")
+	)
+	return {
+		"agent": agent,
+		"compare": compare,
+		"yours_ref": yours_ref,
+		"would_send": _would_send(mail.get("shown") or {}, mail.get("args") or {}) if mail else None,
+	}
+
+
+def _own_try(routine: str, run: str) -> str:
+	"""The agent of ``routine`` when the session user owns it and ``run`` is her own try of it;
+	refuses anything else (a shared agent's other people never reach each other's tries)."""
 	user = frappe.session.user
+	# system context: both rows are checked against the session user right here
 	values = frappe.db.get_value("Jarvis Routine", routine, ["routine_owner", "agent"], as_dict=True)
 	tried = frappe.db.get_value(RUN, run, ["routine", "trigger", "run_user"], as_dict=True) if run else None
 	if not values or values.routine_owner != user:
@@ -229,17 +271,17 @@ def mark_try(routine: str, run: str, verdict: str) -> dict:
 
 	if not tried or tried.routine != routine or tried.trigger != runner.DRY_RUN or tried.run_user != user:
 		frappe.throw(_("This is not a try of this routine. Try it again."))
-	# The row is locked so two marks at once never lose one; the list is the maker's bookkeeping,
-	# also for a routine of hers on an agent shared with her (system context).
-	data = engine._json(frappe.db.get_value(AGENT, values.agent, "practice_json", for_update=True))
-	data.setdefault("routines", [])
-	item = next((i for i in data["routines"] if i.get("routine") == routine), None)
-	if item is None:
-		item = {"key": "", "routine": routine, "run": "", "verdict": "", "enabled": False}
-		data["routines"].append(item)
-	_set_verdict(item, run, verdict)
-	_save(values.agent, data)
-	return try_state(item, routine)
+	return values.agent
+
+
+def _plan_items(run: str) -> list[dict]:
+	"""Every change a try planned (``{tool, args, shown}``), from the run's plan snapshot."""
+	from jarvis.agents.steps import plan as run_plan
+
+	# system context: the state of the person's own try (checked by the caller)
+	state = engine._json(frappe.db.get_value(RUN, run, "state_json"))
+	_no, snap = run_plan.snapshot(state)
+	return [e for e in (snap or {}).get("items") or [] if isinstance(e, dict)]
 
 
 # -- the rule: a routine that acts by itself needs one try marked right -------- #
@@ -262,8 +304,9 @@ def try_passed(item: dict | None, version) -> bool:
 		item
 		and item.get("run")
 		and item.get("verdict") == "right"
-		and item.get("version") is not None
-		and cint(item["version"]) == cint(version)
+		# A mark from before tries were pinned to a version counts for the routine as it is now
+		# (patch v2_42 stamps those with the version of that day).
+		and (item.get("version") is None or cint(item["version"]) == cint(version))
 	)
 
 
@@ -278,26 +321,30 @@ def _writes(doc) -> list:
 
 
 def switch_on_refusal(doc) -> str:
-	"""``TRY_FIRST`` when the routine ``doc`` is being saved ON and acts by itself with no try of
-	what it does marked right, else "". Called by the routine's own validate, so every switch-on
-	path is checked (the panel and the routine page, the agent's chat tool and its card, Telegram,
-	go live). A routine that stays on is refused only when the save makes it act by itself or
-	changes what it writes (the new version cannot have been tried); any other edit of it is kept."""
+	"""``TRY_FIRST`` when this save makes the routine ``doc`` act by itself while on, with no try of
+	what it does marked right, else "". That is: it is switched on (off to on), or it stays on and
+	starts acting by itself ("Ask me first" turned off, or its first write step). A routine that was
+	on and acting by itself before the save is never refused, so a rename, the runner's and the
+	scheduler's own writes and a patch always save. Called by the routine's own validate, so every
+	switch-on path is checked (the panel and the routine page, the agent's chat tool and its card,
+	Telegram, go live). The pass is read from the agent's list by routine name, never by the session
+	user, so a background job, go live or Administrator meets the owner's own pass."""
 	if not cint(doc.enabled) or not acts_by_itself(doc.get("steps"), doc.ask_first):
 		return ""
 	before = doc.get_doc_before_save()
 	if not before:
 		return ""  # a new routine is saved off
+	if cint(before.enabled) and acts_by_itself(before.get("steps"), before.ask_first):
+		return ""
 	raw = frappe.db.get_value(AGENT, doc.agent, "practice_json") if doc.agent else None
 	item = next(
 		(i for i in _data(frappe._dict(practice_json=raw))["routines"] if i.get("routine") == doc.name), None
 	)
-	passed = try_passed(item, before.get("version"))
-	if cint(before.enabled):
-		# Kept on: the same writes as before are fine when it already acted by itself, or when the
-		# version before this save was tried and marked right (a try never asks, so it showed them).
-		same = _writes(before) == _writes(doc)
-		return "" if same and (acts_by_itself(before.get("steps"), before.ask_first) or passed) else TRY_FIRST
+	# A try of this version, or of the version before this save when its writes are the same (a try
+	# never asks, so turning "Ask me first" off changes nothing the try showed).
+	passed = try_passed(item, doc.version) or (
+		try_passed(item, before.get("version")) and _writes(before) == _writes(doc)
+	)
 	return "" if passed else TRY_FIRST
 
 

@@ -8,6 +8,8 @@ const api = vi.hoisted(() => ({
 	submitRunDrafts: vi.fn(),
 	markTry: vi.fn(),
 	setRoutineEnabled: vi.fn(),
+	getTryDetail: vi.fn(),
+	tryRoutine: vi.fn(),
 }));
 const approvals = vi.hoisted(() => ({ decideApproval: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => api);
@@ -855,6 +857,53 @@ describe("RoutineRunDrawer: Right or Wrong for a try", () => {
 	beforeEach(() => {
 		api.markTry.mockReset();
 		api.setRoutineEnabled.mockReset();
+		api.getTryDetail.mockResolvedValue({
+			agent: "ag1",
+			compare: [],
+			yours_ref: "",
+			would_send: null,
+		});
+	});
+
+	it("before Right it shows the record next to hers and the whole mail it would send", async () => {
+		// the break: Right unlocks changes with no asking, so the person must see them first
+		const body = "Please pay SINV-1.\n" + "Thank you. ".repeat(40);
+		api.getTryDetail.mockResolvedValue({
+			agent: "ag1",
+			compare: [
+				{ label: "Customer", value: "Acme", yours: "Acme", differs: false },
+				{ label: "Amount", value: "1,200", yours: "900", differs: true },
+			],
+			yours_ref: "SINV-9",
+			would_send: { to: "a@b.com", subject: "Overdue", body },
+		});
+		const w = await open(finished());
+		expect(api.getTryDetail).toHaveBeenCalledWith("r1", "run1");
+		const rows = w.findAll("[data-compare] tbody tr");
+		expect(rows.map((r) => r.findAll("td").map((d) => d.text()))).toEqual([
+			["Customer", "Acme", "Acme"],
+			["Amount", "1,200", "900 differs"],
+		]);
+		expect(w.find("[data-compare]").text()).toContain("SINV-9");
+		expect(w.find("[data-would-send]").text()).toContain("Would send to a@b.com: Overdue");
+		expect(w.find("[data-would-send-body]").element.textContent.trim()).toBe(body.trim());
+	});
+
+	it("Wrong offers Change rules and Run again; Run again starts a new try in its place", async () => {
+		api.markTry.mockResolvedValue({ name: "r1", enabled: 0 });
+		api.tryRoutine.mockResolvedValue({ name: "run2", routine: "r1", status: "queued" });
+		const w = await open(finished());
+		await w.find("[data-mark-wrong]").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-change-rules]").text()).toBe("Change rules");
+		await w.find("[data-run-again]").trigger("click");
+		await flushPromises();
+		expect(api.tryRoutine).toHaveBeenCalledWith("r1");
+		expect(w.emitted("changed").at(-1)).toEqual([
+			{ name: "run2", routine: "r1", status: "queued" },
+		]);
+		await w.find("[data-change-rules]").trigger("click");
+		expect(w.emitted("update:modelValue")).toEqual([[false]]);
 	});
 
 	it("after Right it asks to switch on, and Switch on calls the switch and closes", async () => {

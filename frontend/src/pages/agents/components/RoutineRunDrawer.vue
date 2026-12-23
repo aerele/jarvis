@@ -132,6 +132,7 @@
 						:run="run.name"
 						:empty="tryEmpty"
 						@done="emit('update:modelValue', false)"
+						@tried="(r) => emit('changed', r)"
 					/>
 				</div>
 

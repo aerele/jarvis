@@ -557,7 +557,9 @@ async function toggle(on) {
 		if (on && !res.practice && !res.enabled)
 			toast.error(res.watch?.text || "Could not switch it on. Try again.");
 		else if (res.practice)
-			toast.success(on ? "It will be in the practice." : "It is left out of the practice.");
+			toast.success(
+				on ? "It starts when the agent goes live." : "It will not start at go live."
+			);
 		else toast.success(on ? "Switched on." : "Switched off.");
 		await refresh();
 	} catch (e) {

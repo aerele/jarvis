@@ -1,5 +1,55 @@
 <template>
-	<div class="flex flex-col gap-2 border-t pt-3" data-try-verdict>
+	<div class="flex flex-col gap-3 border-t pt-3" data-try-verdict>
+		<div v-if="detail.compare.length" data-compare>
+			<div class="mb-1.5 text-p-sm text-ink-gray-7">
+				Its record next to yours<template v-if="detail.yours_ref"
+					>, {{ detail.yours_ref }}</template
+				>
+			</div>
+			<div class="overflow-x-auto rounded-lg">
+				<table class="w-full bg-surface-white text-p-sm">
+					<thead>
+						<tr class="text-left text-ink-gray-7">
+							<th class="px-2.5 py-1.5 font-normal"></th>
+							<th class="px-2.5 py-1.5 font-normal">Agent</th>
+							<th class="px-2.5 py-1.5 font-normal">Yours</th>
+						</tr>
+					</thead>
+					<tbody>
+						<tr
+							v-for="c in detail.compare"
+							:key="c.label"
+							:data-differs="!!c.differs"
+							:class="c.differs ? 'bg-surface-amber-1' : ''"
+						>
+							<td class="px-2.5 py-1.5 text-ink-gray-7">{{ c.label }}</td>
+							<td class="px-2.5 py-1.5 text-ink-gray-9">{{ c.value }}</td>
+							<td class="px-2.5 py-1.5 text-ink-gray-9">
+								<span class="flex items-center gap-2">
+									{{ c.yours }}
+									<span
+										v-if="c.differs"
+										class="text-ink-amber-3"
+										data-differs-word
+										>differs</span
+									>
+								</span>
+							</td>
+						</tr>
+					</tbody>
+				</table>
+			</div>
+		</div>
+		<div
+			v-if="detail.would_send"
+			data-would-send
+			class="rounded-lg bg-surface-gray-2 p-3 text-p-base"
+		>
+			<div class="text-p-sm text-ink-gray-7">{{ wouldSendHead(detail.would_send) }}</div>
+			<div data-would-send-body class="mt-1 whitespace-pre-line text-ink-gray-9">
+				{{ detail.would_send.body }}
+			</div>
+		</div>
 		<p v-if="empty && !verdict" data-try-empty class="text-sm text-ink-gray-6">
 			It found nothing to act on this time, so this try shows little.
 		</p>
@@ -25,9 +75,26 @@
 		<p v-else-if="verdict === 'right'" data-try-right class="text-p-base text-ink-gray-9">
 			It is right.
 		</p>
-		<p v-else-if="verdict === 'wrong'" data-try-wrong class="text-p-base text-ink-gray-9">
-			Change what it got wrong, then try it again.
-		</p>
+		<div v-else-if="verdict === 'wrong'" data-fix class="flex flex-wrap items-center gap-2">
+			<span data-try-wrong class="min-w-40 flex-1 text-p-base text-ink-gray-9">
+				Change what it got wrong, then try it again.
+			</span>
+			<Button
+				data-change-rules
+				variant="ghost"
+				label="Change rules"
+				:disabled="!!busy"
+				@click="changeRules"
+			/>
+			<Button
+				data-run-again
+				variant="solid"
+				iconLeft="rotate-cw"
+				label="Run again"
+				:loading="busy === 'again'"
+				@click="runAgain"
+			/>
+		</div>
 		<div v-else class="flex flex-wrap items-center gap-2">
 			<span class="flex-1 text-p-base text-ink-gray-9">Is this how you would do it?</span>
 			<Button
@@ -50,8 +117,11 @@
 
 <script setup>
 // Right or Wrong for one try of a routine, then "Switch it on?" after Right. A try changes and
-// sends nothing; the server keeps the mark for the routine version that was tried.
+// sends nothing; the server keeps the mark for the routine version that was tried. Right lets the
+// routine act with no question, so before it this shows what the try would do: its record next to
+// the person's own latest one, and the mail it would send in full (only for her own routine and try).
 import { ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { Button, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { errHtml } from "@/lib/errors";
@@ -62,18 +132,40 @@ const props = defineProps({
 	// the try found nothing to act on: Right proves little, so say so
 	empty: { type: Boolean, default: false },
 });
-// done: Keep it off or Switch on was pressed; the host closes and reads the routine again
-const emit = defineEmits(["done"]);
+// done: Keep it off, Switch on or Change rules was pressed; the host closes and reads the routine
+// again. tried: Run again started a new try (its RunDTO), shown in place of this one.
+const emit = defineEmits(["done", "tried"]);
+const route = useRoute();
+const router = useRouter();
 
+const NONE = { agent: "", compare: [], yours_ref: "", would_send: null };
 const verdict = ref("");
 const isOn = ref(false);
 const busy = ref("");
+const detail = ref(NONE);
+
+// "Would send to <to>: <subject>", on one line.
+const wouldSendHead = (w) =>
+	`Would send${w.to ? ` to ${w.to}` : ""}${w.subject ? `: ${w.subject}` : ""}`;
+
+async function loadDetail() {
+	const asked = props.run;
+	try {
+		const res = await api.getTryDetail(props.routine, asked);
+		if (asked === props.run) detail.value = { ...NONE, ...(res || {}) };
+	} catch {
+		// the try's own result above still shows what it did
+	}
+}
 watch(
 	() => props.run,
 	() => {
 		verdict.value = "";
 		isOn.value = false;
-	}
+		detail.value = NONE;
+		loadDetail();
+	},
+	{ immediate: true }
 );
 
 async function mark(v) {
@@ -82,6 +174,28 @@ async function mark(v) {
 		const res = await api.markTry(props.routine, props.run, v);
 		verdict.value = v;
 		isOn.value = !!res?.enabled;
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
+}
+
+// The routine page is where its steps and rules change; on that page already, just close.
+function changeRules() {
+	const here = route?.name === "RoutineBuilder" && route.params?.routine === props.routine;
+	if (!here && detail.value.agent && router)
+		router.push({
+			name: "RoutineBuilder",
+			params: { agent: detail.value.agent, routine: props.routine },
+		});
+	emit("done");
+}
+
+async function runAgain() {
+	busy.value = "again";
+	try {
+		emit("tried", await api.tryRoutine(props.routine));
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {

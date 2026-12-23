@@ -121,7 +121,7 @@
 			v-model="drawerOpen"
 			:run="drawerRun"
 			@retried="refresh"
-			@changed="refresh"
+			@changed="changed"
 		/>
 	</div>
 </template>
@@ -184,6 +184,12 @@ async function loadDetail(name) {
 	} catch (e) {
 		toast.error(errHtml(e));
 	}
+}
+
+// A new try started from the run view (Run again) takes the drawer's place.
+function changed(fresh) {
+	if (fresh && drawerRun.value && fresh.name !== drawerRun.value.name) drawerRun.value = fresh;
+	refresh();
 }
 
 async function refresh() {
