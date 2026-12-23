@@ -349,7 +349,7 @@ _OAUTH_ERROR_MESSAGES = {
 	"unresolved": "That address could not be found.",
 	"blocked_address": "This connector address is not permitted.",
 	"egress_denied": "This connector address is not permitted by your administrator's policy.",
-	"connect_failed": "The connector could not be reached.",
+	"connect_failed": "The connector could not be reached. Check that the address is right and the service is running, then try again.",
 	"too_many_redirects": "That address redirects too many times.",
 	"cross_host_redirect": "That address redirects somewhere we cannot follow.",
 	"insecure_redirect": "That address redirects to an insecure address.",

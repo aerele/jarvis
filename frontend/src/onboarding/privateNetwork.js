@@ -444,7 +444,7 @@ function outboundBanner(outbound, ctx) {
 		return {
 			type: "error",
 			title: "Your ERPNext can’t verify the Jarvis server",
-			text: `Something between your ERPNext and ${ctx.hostIp} is changing HTTPS traffic. Let ${ctx.hostIp} through without inspection, then test again.`,
+			text: `Your ERPNext could not verify the certificate from ${ctx.hostIp}. Something between them may be inspecting HTTPS traffic. Let ${ctx.hostIp} through without inspection, then test again.`,
 		};
 	}
 	if (outbound && outbound.reason === "bad_target") {
