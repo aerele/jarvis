@@ -61,6 +61,7 @@
 							@deleted="onDeleted"
 							@restarted="onRestarted"
 							@ask="onAsk"
+							@send="onSend"
 						/>
 					</div>
 				</template>
@@ -72,7 +73,8 @@
 			<AgentRoutineSuggestion
 				:agent="current"
 				:messages="messages"
-				:busy="busy"
+				:busy="busy || !!agentThread.sync"
+				:tick="activityKey"
 				@send="send"
 			/>
 			<AgentTryChips :agent="current" :messages="messages" :busy="busy" @send="send" />
@@ -116,6 +118,7 @@
 					@deleted="onDeleted"
 					@restarted="onRestarted"
 					@ask="onAsk"
+					@send="onSend"
 				/>
 			</aside>
 		</template>
@@ -145,7 +148,7 @@ import { retryUserAgentSync, startUserAgentChat } from "@/api/userAgents";
 import JvSpinner from "@/components/JvSpinner.vue";
 import ThreadSkeleton from "@/components/chat/ThreadSkeleton.vue";
 import { useSkeletonGate } from "@/lib/skeletonGate";
-import { fillAgentComposer } from "@/composables/agentComposer";
+import { fillAgentComposer, sendAgentMessage } from "@/composables/agentComposer";
 import {
 	agentJobLine,
 	agentThread,
@@ -473,6 +476,12 @@ async function onCreated(name, made = {}) {
 function onAsk(text) {
 	sheetOpen.value = false;
 	fillAgentComposer(text);
+}
+
+// The panel's "Start in chat": this one is sent, as the person's own message.
+function onSend(text) {
+	sheetOpen.value = false;
+	sendAgentMessage(text);
 }
 
 function onRestarted(res) {

@@ -21,6 +21,29 @@
 			<Button label="Try again" @click="load" />
 		</div>
 		<div
+			v-else-if="offerFirst"
+			data-first-routine
+			class="flex items-start gap-3 rounded-xl bg-surface-gray-1 px-4 py-3"
+		>
+			<FeatherIcon name="clock" class="mt-0.5 size-4 shrink-0 text-ink-gray-6" />
+			<div class="min-w-0 flex-1">
+				<div class="text-base text-ink-gray-9">Set up its first routine</div>
+				<div class="text-p-sm text-ink-gray-7">
+					Your agent does work on its own with a routine.
+				</div>
+				<div class="mt-2 flex flex-wrap items-center gap-2">
+					<Button
+						data-start-in-chat
+						variant="solid"
+						label="Start in chat"
+						:loading="offering"
+						@click="startInChat"
+					/>
+					<Button data-offer-not-now variant="ghost" label="Not now" @click="notNow" />
+				</div>
+			</div>
+		</div>
+		<div
 			v-else-if="!routines.length"
 			data-routines-empty
 			class="flex items-center gap-3 rounded-xl bg-surface-gray-1 px-4 py-3"
@@ -193,6 +216,7 @@ import { useRouter } from "vue-router";
 import { Badge, Button, Dialog, Dropdown, FeatherIcon, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { setIfChanged } from "@/lib/sameData";
+import { routineOfferChanged } from "@/lib/routineOffer";
 import { errHtml, errMessage } from "@/lib/errors";
 import { routineWhen } from "@/lib/agentRoutineWhen";
 import { formatDate, formatLocalMs, timeAgo } from "@/utils/datetime";
@@ -213,7 +237,14 @@ const props = defineProps({
 	// "Last run 9:00 am, done": the line under View runs
 	lastRun: { type: String, default: "" },
 });
-const emit = defineEmits(["ask", "view-runs", "practiced", "change-rules", "open-settings"]);
+const emit = defineEmits([
+	"ask",
+	"send",
+	"view-runs",
+	"practiced",
+	"change-rules",
+	"open-settings",
+]);
 
 const router = useRouter();
 const openPage = (routine) =>
@@ -287,9 +318,54 @@ const sorted = computed(() => {
 });
 const shown = computed(() => (expanded.value ? sorted.value : sorted.value.slice(0, SHOWN)));
 
+// The owner's live agent with no routine offers the first one, unless "Not now" was said.
+// null: not asked or not answered, so the plain empty card shows.
+const offerState = ref(null);
+const offering = ref(false);
+const canOffer = () => props.thread && !!props.agent.is_owner && !props.agent.draft;
+const offerFirst = computed(
+	() =>
+		!routines.value.length &&
+		canOffer() &&
+		offerState.value !== null &&
+		offerState.value !== "dismissed"
+);
+async function readOffer() {
+	try {
+		offerState.value = (await api.getRoutineSuggestions(props.agent.name))?.state || "";
+	} catch {
+		offerState.value = null;
+	}
+}
+async function startInChat() {
+	offering.value = true;
+	try {
+		const data = await api.describeOwnRoutine(props.agent.name);
+		if (data?.message) emit("send", data.message);
+		routineOfferChanged.value++;
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		offering.value = false;
+	}
+}
+async function notNow() {
+	try {
+		await api.dismissRoutineSuggestions(props.agent.name);
+		offerState.value = "dismissed";
+		routineOfferChanged.value++;
+	} catch (e) {
+		toast.error(errHtml(e));
+	}
+}
+watch(routineOfferChanged, () => canOffer() && !routines.value.length && readOffer());
+
 async function load() {
 	try {
-		setIfChanged(routines, (await api.listRoutines(props.agent.name)) || []);
+		const list = (await api.listRoutines(props.agent.name)) || [];
+		// before the list lands, so the plain empty card never flashes first
+		if (!list.length && canOffer()) await readOffer();
+		setIfChanged(routines, list);
 		if (orderedFor !== props.agent.name) {
 			order.value = rank(routines.value);
 			orderedFor = props.agent.name;

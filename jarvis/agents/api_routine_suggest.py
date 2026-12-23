@@ -1,7 +1,7 @@
 """Routine suggestions on an agent: read them, dismiss them, or start one in chat.
 
-Owner only. The suggestions are written by ``creation.routine_suggest``; nothing here creates a
-routine. Every endpoint returns ``{"ok": True, "data": ...}`` or throws."""
+Owner only. The suggestions are written by ``creation.routine_suggest`` (which also builds the
+starters shown when none are stored); nothing here creates a routine. Every endpoint returns ``{"ok": True, "data": ...}`` or throws."""
 
 import json
 
@@ -10,10 +10,15 @@ from frappe import _
 from frappe.utils import cint
 
 from jarvis.agents import access
+from jarvis.agents.creation import routine_suggest
 from jarvis.chat import user_agents
 from jarvis.permissions import require_jarvis_user
 
 DOCTYPE = user_agents.DOCTYPE
+OWN_JOB_MESSAGE = (
+	"I want you to do a job on your own for me. Ask me what the job is and when it should run, "
+	"then set it up with me step by step."
+)
 
 
 def _own(agent: str) -> dict:
@@ -33,6 +38,13 @@ def _routines(row) -> list[dict]:
 	return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
 
 
+def _offered(agent: str, row) -> list[dict]:
+	"""What the person can pick from: the stored suggestions, else the starters. None once dismissed."""
+	if row.routine_suggestion_state == "dismissed":
+		return []
+	return _routines(row) or routine_suggest.starters(agent)
+
+
 def _set_state(agent: str, state: str) -> None:
 	frappe.db.set_value(DOCTYPE, agent, "routine_suggestion_state", state, update_modified=False)
 
@@ -40,11 +52,19 @@ def _set_state(agent: str, state: str) -> None:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def get_routine_suggestions(agent: str) -> dict:
-	"""``data``: ``{"state", "routines": [{title, when, steps, outcome, needs}]}``. No routines once dismissed."""
+	"""``data``: ``{"state", "has_routine", "routines": [{title, when, steps, outcome, needs,
+	starter?}]}``. No routines once dismissed."""
 	user_agents.require_enabled()
 	row = _own(agent)
-	state = row.routine_suggestion_state or ""
-	return {"ok": True, "data": {"state": state, "routines": [] if state == "dismissed" else _routines(row)}}
+	has_routine = frappe.db.exists("Jarvis Routine", {"agent": agent, "routine_owner": frappe.session.user})
+	return {
+		"ok": True,
+		"data": {
+			"state": row.routine_suggestion_state or "",
+			"has_routine": bool(has_routine),
+			"routines": _offered(agent, row),
+		},
+	}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -62,12 +82,22 @@ def start_routine_suggestion(agent: str, index: int | str = 0) -> dict:
 	"""``data``: ``{"state": "started", "message"}``. The message is what the chat sends as the person."""
 	user_agents.require_enabled()
 	row = _own(agent)
-	routines = [] if row.routine_suggestion_state == "dismissed" else _routines(row)
+	routines = _offered(agent, row)
 	i = cint(index)
 	if not 0 <= i < len(routines):
 		frappe.throw(_("This suggestion was not found."))
 	_set_state(agent, "started")
 	return {"ok": True, "data": {"state": "started", "message": start_message(routines[i])}}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def describe_own_routine(agent: str) -> dict:
+	"""The person wants to name the job. ``data``: ``{"state": "started", "message"}``."""
+	user_agents.require_enabled()
+	_own(agent)
+	_set_state(agent, "started")
+	return {"ok": True, "data": {"state": "started", "message": OWN_JOB_MESSAGE}}
 
 
 def start_message(routine: dict) -> str:

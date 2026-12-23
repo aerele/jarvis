@@ -149,7 +149,7 @@ class TestApi(UserAgentCase):
 		with _as(OWNER):
 			api_routine_suggest.dismiss_routine_suggestions(self.agent)
 			data = api_routine_suggest.get_routine_suggestions(self.agent)["data"]
-		self.assertEqual(data, {"state": "dismissed", "routines": []})
+		self.assertEqual(data, {"state": "dismissed", "has_routine": False, "routines": []})
 
 	def test_start_returns_message_and_sets_state(self):
 		"""Yes must hand the chat a message that names the routine and the step-by-step way, and remember it."""
@@ -165,3 +165,41 @@ class TestApi(UserAgentCase):
 		with _as(OWNER), self.assertRaises(frappe.ValidationError):
 			api_routine_suggest.start_routine_suggestion(self.agent, 5)
 		self.assertEqual(frappe.db.get_value(DOCTYPE, self.agent, "routine_suggestion_state") or "", "")
+
+
+class TestStarters(CreationCase):
+	def agent(self, parts: list, title: str = "Starter helper") -> str:
+		with _as(OWNER):
+			name = api_agents.create_card(title).name
+		with _as(OWNER):
+			doc = frappe.get_doc(DOCTYPE, name)
+			for part in parts:
+				doc.append("work_parts", {"work_part": part.name})
+			doc.flags.ignore_permissions = True
+			doc.save()
+		return name
+
+	def test_starters_come_from_the_agents_record_types(self):
+		"""An agent with nothing stored must still offer a job from its own work, and invent none
+		when it has no record type."""
+		agent = self.agent([_make_part(OWNER)])
+		bare = self.agent([], "Bare helper")
+		with _as(OWNER):
+			got = api_routine_suggest.get_routine_suggestions(agent)["data"]["routines"]
+			none = api_routine_suggest.get_routine_suggestions(bare)["data"]["routines"]
+		self.assertEqual([r["title"] for r in got], ["Morning list of Journal Entries"])
+		self.assertTrue(got[0]["starter"])
+		self.assertEqual(none, [])
+
+	def test_a_starter_and_an_own_job_can_be_started_by_the_owner_only(self):
+		"""Set it up on a starter must not answer "not found", and the new call must refuse others."""
+		agent = self.agent([_make_part(OWNER)])
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			api_routine_suggest.describe_own_routine(agent)
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "routine_suggestion_state") or "", "")
+		with _as(OWNER):
+			data = api_routine_suggest.start_routine_suggestion(agent, 0)["data"]
+			own = api_routine_suggest.describe_own_routine(agent)["data"]
+		self.assertIn("Morning list of Journal Entries", data["message"])
+		self.assertIn("do a job on your own", own["message"])
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "routine_suggestion_state"), "started")
