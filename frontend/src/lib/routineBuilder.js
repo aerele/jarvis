@@ -516,35 +516,6 @@ export const COMPARE = [
 	{ value: "<=", label: "is at most" },
 ];
 
-// ── what is still empty ─────────────────────────────────────────────────────────────────
-
-// {number of the step: what to fill in}, before the server is asked: an empty box needs plain
-// words. Every other rule stays the server's.
-export function blanks(steps) {
-	const out = {};
-	steps.forEach((s, i) => {
-		const p = s.params;
-		const feeds = "values_from" in p ? p.values_from : p.input_from;
-		const text =
-			("doctype" in p && !p.doctype && s.step !== "erp.update" && "Pick a record type.") ||
-			(["app.read", "app.act"].includes(s.step) && !p.app && "Pick an app.") ||
-			(["app.read", "app.act"].includes(s.step) && !p.action && "Pick what it does.") ||
-			(s.step.startsWith("agent.") && !p.agent && "Pick an agent.") ||
-			(s.step === "agent.task" && !p.task && "Write the task.") ||
-			(s.step === "agent.ask" && !p.question && "Write the question.") ||
-			(s.step === "think.json" && !p.prompt && "Say what to write.") ||
-			(s.step === "notify.owner" && !p.template && !p.body_from && "Write the message.") ||
-			(("values_from" in p || "input_from" in p) &&
-				!feeds &&
-				"Pick the step it works on.") ||
-			(s.step === "erp.send_email" && !p.to && !p.to_from && "Pick who gets the email.") ||
-			(s.step === "erp.send_email" && !p.subject_from && "Pick the subject.") ||
-			(s.step === "erp.send_email" && !p.body_from && "Pick the message.");
-		if (text) out[i + 1] = text;
-	});
-	return out;
-}
-
 // ── the block's second line ─────────────────────────────────────────────────────────────
 
 export function blockLine(step, lists) {
