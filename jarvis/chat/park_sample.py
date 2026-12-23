@@ -1,6 +1,6 @@
 """A big one-card create is dry-run in part at park.
 
-``create_doc(docs=[...])`` of up to 200 records parks ONE card whose rows are created one by
+``create_doc(docs=[...])`` of up to ``MAX_CARD_RECORDS`` records parks ONE card whose rows are created one by
 one (``pending_actions._rows``). The dry run at park saves every doc in one sandbox
 transaction: 200 invoices took 36 s, past the plugin's 30 s tool timeout, and the series lock
 blocked other users' saves the whole time. So the dry run covers the first

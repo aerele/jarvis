@@ -321,13 +321,13 @@ class TestRunGuards(_Base):
 
 class TestCap(FrappeTestCase):
 	def test_more_than_the_max_bounces_with_the_card_words(self):
-		self.assertEqual(MAX_CARD_RECORDS, 200)
+		self.assertEqual(MAX_CARD_RECORDS, 100)
 		r = api._run_tool("create_doc", {"docs": _docs(MAX_CARD_RECORDS + 1)})
 		self.assertFalse(r["ok"])
 		self.assertEqual(
 			r["error"]["message"],
-			"too many records in one card (201); the max is 200. Put them all in one card up to 200, "
-			"or ask the person which ones to make first.",
+			"too many records in one card (101); the max is 100. Put the first 100 in one card, "
+			"and the rest in a next card once it is answered.",
 		)
 
 	def test_more_than_twenty_is_no_longer_refused(self):
@@ -365,7 +365,7 @@ class TestParkSample(_Base):
 		raw = frappe.db.get_value(PA, {"conversation": self.conv, "status": "Pending"}, "card")
 		return json.loads(raw)
 
-	def test_200_records_park_with_all_on_the_card_and_20_dry_run(self):
+	def test_a_full_card_parks_with_all_on_the_card_and_20_dry_run(self):
 		docs = _docs(MAX_CARD_RECORDS)
 		with patch.object(api, "_run_preview", wraps=api._run_preview) as run:
 			out = self.park_real(docs)
@@ -374,19 +374,19 @@ class TestParkSample(_Base):
 		tried = [len(c.args[1].get("docs") or []) for c in run.call_args_list]
 		self.assertEqual(tried, [20])  # one sandbox run of 20 docs (every doctype is in it)
 		card = self.parked_card()
-		self.assertEqual(card["count"], 200)
-		self.assertEqual(len(card["records"]), 200)
+		self.assertEqual(card["count"], MAX_CARD_RECORDS)
+		self.assertEqual(len(card["records"]), MAX_CARD_RECORDS)
 		self.assertEqual(card["checked"], 20)
 		self.assertEqual(card["background_over"], 20)
 		self.assertTrue(card["rowwise"])
 		# Pairing by position: the checked records carry their dry-run name, the others none.
 		self.assertEqual(card["records"][19]["title"], "pa-test-row-19")
 		self.assertTrue(card["records"][19]["name"])
-		self.assertEqual(card["records"][150]["title"], "pa-test-row-150")
-		self.assertIsNone(card["records"][150]["name"])
+		self.assertEqual(card["records"][50]["title"], "pa-test-row-50")
+		self.assertIsNone(card["records"][50]["name"])
 		self.assertEqual(self.made(), [])  # the dry run rolled back
 		note = out["data"]["preview"]["note"]
-		self.assertIn("first 20 of 200", note)
+		self.assertIn("first 20 of 100", note)
 		self.assertIn("NOT trial-run", note)
 
 	def test_a_batch_of_20_or_fewer_has_no_checked_stamp(self):
@@ -894,7 +894,7 @@ class TestRowPreview(_Base):
 		self.assertFalse(out["ok"])
 		self.assertNotIn("data", out)
 
-	# Break: one call tries all 200 rows, or a bad number reaches the sealed call.
+	# Break: one call tries every row, or a bad number reaches the sealed call.
 	def test_too_many_or_unknown_rows_try_nothing(self):
 		token = self.card(_docs(8))
 		with patch.object(api, "_run_preview") as run:

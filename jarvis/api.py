@@ -3134,7 +3134,7 @@ def _uncarded_split_text() -> str:
 def _uncarded_oversize(tool: str, args) -> dict | None:
 	"""A ``create_doc`` of more records than ``_MAX_BATCH`` that is about to run with NO card
 	(an armed macro, an approved skill run, a request-scoped "confirm all", auto mode): one
-	transaction nobody was shown, so it is capped at 20 as before cards held 200. Answered
+	transaction nobody was shown, so it is capped at 20 as before cards held more. Answered
 	before the run so a skill or request run is not ended by it (those clear on any failed
 	write); the call parks nowhere. None for any other call."""
 	from jarvis.tools._bulk import _MAX_BATCH
@@ -5810,7 +5810,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				return _error(
 					"InvalidArgumentError",
 					f"too many records in one card ({len(args['docs'])}); the max is {MAX_CARD_RECORDS}. "
-					"Put them all in one card up to 200, or ask the person which ones to make first.",
+					f"Put the first {MAX_CARD_RECORDS} in one card, and the rest in a next card once it is answered.",
 				)
 		elif _is_bulk_call(args):
 			batch_n = _bulk_len(args)

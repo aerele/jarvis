@@ -30,7 +30,7 @@ _MAX_BATCH = 20
 # card for many records: the person reviews them in one scrolling list and each row is
 # created on its own). Only this call has the higher cap; every other bulk tool keeps
 # ``_MAX_BATCH``.
-MAX_CARD_RECORDS = 200
+MAX_CARD_RECORDS = 100
 
 # A card of more records than this dry-runs only its first ``DRY_RUN_RECORDS`` at park (the
 # sandbox saves them in one transaction, and 200 invoices took 36 s: past the plugin's 30 s
