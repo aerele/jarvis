@@ -176,7 +176,7 @@ describe("a builder save card from the main chat is a confirmation card, not a d
 			expect(text).not.toContain("Only you");
 		});
 
-		it(`${surface}: the routine card shows its title and schedule`, () => {
+		it(`${surface}: a routine card parked before proposals shows its title and schedule`, () => {
 			const text = mount(Card, { props: { card: ROUTINE } }).text();
 			expect(text).toContain("Weekly overdue invoices");
 			expect(text).toContain("Every Monday at 9:00 AM");
@@ -228,7 +228,7 @@ describe("the non-draft branch of each chat draws the card and its Confirm", () 
 		const sheet = read("../../../pwa/src/components/DecisionSheet.vue");
 		expect(sheet).toMatch(/<PendingCard\s+v-if="card"/);
 		expect(sheet).toMatch(
-			/v-if="card\?\.kind !== 'login_request'"\s+class="jv-btn is-primary jv-dapprove"/
+			/v-else-if="card\?\.kind !== 'login_request'"\s+class="jv-btn is-primary jv-dapprove"/
 		);
 	});
 });

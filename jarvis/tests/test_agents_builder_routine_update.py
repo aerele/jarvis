@@ -131,11 +131,11 @@ class TestUpdateFromTheMainChat(UpdateCase):
 			self.assertEqual(builder.precheck("save_routine", sealed), sealed)
 		self.assertEqual(len(self.steps_of(self.name)), 3, "nothing is written before Confirm")
 
-	def test_a_create_card_says_create(self):
+	def test_a_new_routine_card_says_it_is_only_proposed(self):
 		card, _sealed, _token = self.parked(
 			"save_routine", {"agent": self.agent.name, "title": "Another", "steps": NOTE_STEPS}
 		)
-		self.assertEqual((card["action"], card["routine"], card["current_title"]), ("create", "", ""))
+		self.assertEqual((card["action"], card["routine"], card["current_title"]), ("propose", "", ""))
 
 	def test_a_bad_new_step_is_refused_before_any_card(self):
 		message = self.refused(

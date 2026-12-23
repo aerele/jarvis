@@ -110,6 +110,9 @@ function kindView(card) {
 				? { title: "Update agent", primary: "Update" }
 				: { title: "Create agent", primary: "Create" };
 		case "routine":
+			// A new routine is only proposed: its card carries Review steps in the body.
+			if (card.action === "propose")
+				return { title: card.title || "New routine", primary: "Review steps" };
 			return card.action === "update"
 				? { title: "Change routine", primary: "Save" }
 				: { title: "Save routine", primary: "Save" };
@@ -147,6 +150,14 @@ function kindView(card) {
 export function approveAllCount(card) {
 	const steps = card && card.plan && card.plan.steps;
 	return Array.isArray(steps) ? Math.max(0, steps.length - 1) : 0;
+}
+
+// A card whose own buttons sit in its body (pay, sign in, a new routine's Review steps): the shell
+// draws no Confirm for it.
+export function carriesOwnButtons(card) {
+	if (!card) return false;
+	if (card.kind === "routine") return card.action === "propose";
+	return ["login_request", "login_consent", "pay_approval"].includes(card.kind);
 }
 
 export function approvalViewOf(card, { tool = "", summary = "" } = {}) {

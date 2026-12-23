@@ -111,6 +111,46 @@ def get_record_fields(name: str, doctype: str) -> dict:
 	return {"ok": True, "data": routine_forms.record_fields(doctype, frappe.session.user)}
 
 
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_routine_proposal(proposal: str) -> dict:
+	"""A new routine the agent proposed in chat, not made yet (``routine_proposal``). ``data``:
+	``{editor: EditorDTO, lists, start: StartDTO, saved_as}``; ``saved_as`` names the routine a
+	used proposal made, and the other keys are then None."""
+	from jarvis.agents import routine_proposal
+
+	refuse_in_tool_dispatch()
+	return {"ok": True, "data": routine_proposal.view(proposal)}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_proposal_record_fields(proposal: str, doctype: str) -> dict:
+	"""``get_record_fields`` for a step of a routine the agent proposed, not made yet."""
+	from jarvis.agents import routine_proposal
+
+	refuse_in_tool_dispatch()
+	return {"ok": True, "data": routine_proposal.record_fields(proposal, doctype)}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def save_routine_proposal(
+	proposal: str,
+	title: str,
+	steps: list | str,
+	ask_first: int | str | bool = 0,
+) -> dict:
+	"""Make the proposed routine, switched off, with the page's name, steps and "Ask me first",
+	and mark the proposal used, in one transaction. ``data``: as ``save_routine_steps`` (refused
+	steps are ``saved`` 0 with ``problems``), plus ``start`` (StartDTO). Saving a used proposal
+	again answers with the routine it made."""
+	from jarvis.agents import routine_proposal
+
+	refuse_in_tool_dispatch()
+	return {"ok": True, "data": routine_proposal.save(proposal, title, steps, ask_first)}
+
+
 def problems_of(rows: list[dict], agent: str, owner: str) -> list[dict]:
 	"""Why the engine refuses ``rows``, or ``[]``. The checks read the steps in order, so the first
 	``n`` steps that are refused name step ``n``; its sentence is the engine's own."""

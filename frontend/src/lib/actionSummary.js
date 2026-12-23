@@ -634,13 +634,15 @@ function savedAgentLink(tool, args, data, doctype, names) {
 	}
 	const title = String(data.title || args.title || "").trim();
 	const row = args.agent || data.agent_row || "";
+	// A routine saved on its own page links back to that page.
+	const label = data.from_page ? "Open the routine" : "Open the agent";
 	return {
 		subject: title ? `the routine ${title}` : "a routine",
 		target: {
-			name: "Open the agent",
+			name: label,
 			url: "",
 			to: data.spa_route || (row ? `/agents?agent=${encodeURIComponent(row)}` : "/agents"),
-			label: "Open the agent",
+			label,
 		},
 	};
 }

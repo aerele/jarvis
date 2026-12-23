@@ -38,11 +38,26 @@ describe("DashboardChatPane parked-card markup", () => {
 		]);
 	});
 
+	// A new routine the agent proposed sits between the two: it is saved only on its steps page.
+	const proposalAt = src.indexOf('v-else-if="isRoutineProposal(pa.preview?.card)"');
+
+	// Break: a proposed routine gets Approve (a confirm the server refuses) or loses Review steps.
+	it("a proposed routine's branch opens its steps page and has no Approve", () => {
+		expect(proposalAt).toBeGreaterThan(src.indexOf('v-if="isDraftPendingItem(pa)"'));
+		const proposal = src.slice(proposalAt, start);
+		expect(proposal.length).toBeGreaterThan(0);
+		for (const gone of ["approve(", "confirmTool", "Approve"]) {
+			expect(proposal, gone).not.toContain(gone);
+		}
+		expect(proposal).toContain('label="Review steps"');
+		expect(proposal).toContain("openProposal(pa)");
+	});
+
 	// Break: the draft card gets a second route to a decision (an Approve, a Dismiss, a handler that
 	// confirms or discards), or it stops being the v-if of the ONE pair inside the one loop.
 	it("the draft branch is the v-if of the pair, with no way to decide it", () => {
 		expect(src.split('v-for="pa in orderedCards"').length - 1).toBe(1);
-		const draft = src.slice(src.indexOf('v-if="isDraftPendingItem(pa)"'), start);
+		const draft = src.slice(src.indexOf('v-if="isDraftPendingItem(pa)"'), proposalAt);
 		expect(draft.length).toBeGreaterThan(0);
 		for (const gone of [
 			"approve(",

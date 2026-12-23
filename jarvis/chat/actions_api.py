@@ -2886,6 +2886,12 @@ def _draft_saved_note(receipt: str) -> str:
 	return _DRAFT_SAVED_NOTE.format(receipt=" ".join(safe.split()))
 
 
+def _routine_saved_on_page(item: dict) -> str | None:
+	from jarvis.agents import routine_proposal
+
+	return routine_proposal.saved_note(item)
+
+
 def on_chat_settled(conversation: str | None, items: list[dict]) -> None:
 	"""``_settle.CONTINUATIONS["chat"]``: tell the agent how its settled card(s) ended,
 	at most once (D5). Executed/Failed: ONE hidden continuation turn carrying every
@@ -2912,6 +2918,14 @@ def on_chat_settled(conversation: str | None, items: list[dict]) -> None:
 
 			receipt = _settled_plan(decided)["receipt"]
 			agent_notes.append(conversation, _draft_saved_note(receipt))  # commits the claim
+		return
+	if conversation and len(items) == 1 and (note := _routine_saved_on_page(items[0])):
+		# A routine the person saved on its page costs no turn either: they are on that page.
+		lock_conversation(conversation)
+		if claim_settled(names):
+			from jarvis.chat import agent_notes
+
+			agent_notes.append(conversation, note)  # commits the claim
 		return
 	if conversation and decided:
 		# A cron / operator settle runs as Administrator: the turn is the owner's, and

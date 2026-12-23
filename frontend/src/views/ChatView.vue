@@ -1926,11 +1926,7 @@
 							:hint="
 								pi === visiblePendingActions.length - 1 ? typedApprovalHint : ''
 							"
-							:body-only="
-								['login_request', 'login_consent', 'pay_approval'].includes(
-									pendingCardOf(pa)?.kind
-								)
-							"
+							:body-only="carriesOwnButtons(pendingCardOf(pa))"
 							@confirm="confirmPending(pa)"
 							@approve-all="approveAndRunPending(pa)"
 							@cancel="discardPending(pa)"
@@ -3950,6 +3946,7 @@ import { isRecordsCard } from "@/lib/recordsCardView";
 import {
 	approvalViewOf,
 	approveAllCount,
+	carriesOwnButtons,
 	doneResultOf,
 	failureReasonOf,
 	foldStepEvent,
