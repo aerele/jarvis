@@ -104,7 +104,7 @@ class TestIntakeFormApi(_TriggersApiTestCase):
 		frappe.set_user(ADMIN_USER)
 		with self.assertRaises(frappe.ValidationError) as ctx:
 			get_intake_field_options("Error Log")
-		self.assertIn("internal DocType", str(ctx.exception))
+		self.assertIn("used only inside the system", str(ctx.exception))
 		self.assertRaises(frappe.ValidationError, get_intake_field_options, "Event Participants")
 		self.assertRaises(frappe.ValidationError, get_intake_field_options, "No Such DocType")
 

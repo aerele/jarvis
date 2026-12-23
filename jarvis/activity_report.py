@@ -1211,7 +1211,10 @@ def _date_arg(value, name):
 	try:
 		return str(getdate(text))
 	except Exception:
-		frappe.throw(_("{0} is not a valid date.").format(frappe.bold(name)), frappe.ValidationError)
+		frappe.throw(
+			_("{0} is not a valid date. Enter it as YYYY-MM-DD.").format(frappe.bold(name)),
+			frappe.ValidationError,
+		)
 
 
 @frappe.whitelist(methods=["POST"])

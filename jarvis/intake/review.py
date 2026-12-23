@@ -247,7 +247,10 @@ def decide(request, decision: str, approve: bool) -> dict:
 	"""The Intake branch of ``approvals_api.decide``. ``decision`` is a JSON object
 	``{"<field>" or "<table>.<row>.<field>": value}``; it is ignored on reject."""
 	if not may_decide(request):
-		frappe.throw(_("Not permitted"), frappe.PermissionError)
+		frappe.throw(
+			_("You are not a reviewer for this document. Ask an admin for reviewer access."),
+			frappe.PermissionError,
+		)
 	# The row lock closes the double-decide race and keeps a refused approval
 	# (still Pending) from touching anything.
 	status = frappe.db.get_value(AR, request.name, "status", for_update=True)

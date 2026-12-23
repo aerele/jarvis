@@ -1371,7 +1371,7 @@ _ARMED_RUN_CONFIRM_WITHDRAWN = {
 	"ok": False,
 	"error": {
 		"type": "InvalidConfirmation",
-		"message": "This automated run is stopping, so that confirmation was withdrawn. Nothing was changed.",
+		"message": "The scheduled task is stopping, so this approval was withdrawn. Nothing was changed.",
 	},
 }
 
@@ -1420,7 +1420,7 @@ _APPROVE_RUN_NOT_RUNNABLE = {
 	"error": {
 		"type": "InvalidConfirmation",
 		"message": (
-			"This card can't be approved as a run - confirm the step on its own instead. Nothing was changed."
+			"This step needs its own approval. Nothing was changed. Select Confirm on this step alone."
 		),
 	},
 }
@@ -1431,8 +1431,8 @@ _APPROVE_RUN_NOT_ARMED = {
 	"error": {
 		"type": "InvalidConfirmation",
 		"message": (
-			"This skill is no longer set up for Approve & run. Nothing was changed - "
-			"confirm the step on its own instead."
+			"This skill is not switched on for Approve & run. Nothing was changed. "
+			"Select Confirm on this step alone."
 		),
 	},
 }
@@ -1442,7 +1442,7 @@ _APPROVE_RUN_MACRO_CONVERSATION = {
 	"reason_code": "armed_run",
 	"error": {
 		"type": "InvalidConfirmation",
-		"message": "Approve & run isn't available during an automated run. Nothing was changed.",
+		"message": "Approve & run is off during a scheduled task. Nothing was changed. Select Confirm on this step.",
 	},
 }
 
@@ -1452,8 +1452,7 @@ _APPROVE_RUN_NEVER_TOOL = {
 	"error": {
 		"type": "InvalidConfirmation",
 		"message": (
-			"This step needs its own confirmation and can't be run as part of an approved run. "
-			"Nothing was changed - confirm the step on its own instead."
+			"This step needs its own approval. Nothing was changed. Select Confirm on this step alone."
 		),
 	},
 }
@@ -1674,7 +1673,7 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 		if partial:
 			message = "the confirmed action may have partly run; check before retrying"
 			return {**api._error("InternalError", message), "outcome": "partial"}
-		return api._error("InternalError", "the confirmed action failed unexpectedly and was not saved")
+		return api._error("InternalError", "the approved action crashed while running and was not saved")
 	if isinstance(result, dict) and result.get("ok"):
 		watch.disarm()
 		return result

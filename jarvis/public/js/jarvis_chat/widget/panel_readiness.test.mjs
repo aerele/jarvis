@@ -106,7 +106,7 @@ test("degradedMessage: an unconfirmed readiness verdict says retry, not 'ask you
     reason: "readiness_unconfirmed",
   });
   assert.notEqual(msg, generic);
-  assert.match(msg, /try again/i);
+  assert.match(msg, /reload the page/i);
   assert.equal(
     degradedMessage({
       ready: false,
@@ -151,6 +151,12 @@ test("degradedMessage: never prints a raw detail for an unrecognised reason", ()
     }),
     generic
   );
+});
+
+test("degradedActionable: a member with no AI model is told to ask an admin, with no button", () => {
+  const out = degradedActionable({ ready: false, reason: "llm_credentials" });
+  assert.match(out.text, /AI model is connected.*workspace admin/);
+  assert.equal(out.cta, null);
 });
 
 // jarvis#825: a stuck apply is a DEGRADED state on an established workspace, never

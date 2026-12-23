@@ -433,8 +433,8 @@ def _auto_values(eligible, listing) -> dict:
 
 def _no_model_message(listing) -> str:
 	return _(
-		"This agent needs {0} model. None of your connected AI providers offer one yet. "
-		"Connect a provider or ask an admin."
+		"No connected AI model fits this agent: it needs {0} model. "
+		"Ask your workspace admin to connect a suitable model."
 	).format(_tier_phrase(listing))
 
 
@@ -450,7 +450,9 @@ def _desired_push(row, enforced: bool) -> tuple[str, str]:
 # --------------------------------------------------------------------------- #
 def _listing_or_404(agent: str):
 	if not agent or not frappe.db.exists(LISTING, agent):
-		frappe.throw(_("Agent not found."), frappe.DoesNotExistError)
+		frappe.throw(
+			_("This agent no longer exists. Go back to the list and pick another."), frappe.DoesNotExistError
+		)
 	return frappe.get_doc(LISTING, agent)
 
 
@@ -463,7 +465,9 @@ def _read_gate(agent: str):
 	if frappe.db.exists(INSTALLATION, {"owner": me, "agent": listing.name}):
 		return listing
 	if (listing.operator_visibility or "available") != "available":
-		frappe.throw(_("Agent not found."), frappe.DoesNotExistError)
+		frappe.throw(
+			_("This agent no longer exists. Go back to the list and pick another."), frappe.DoesNotExistError
+		)
 	if not has_jarvis_admin_access(me) and (
 		not _user_allowed_for_agent(listing, me) or listing.status not in _DISCOVERABLE_STATUSES
 	):
@@ -690,7 +694,7 @@ def plan_install(
 	if eligible == UNKNOWN:
 		_catalog_unavailable()
 	if not eligible:
-		frappe.throw(_no_model_message(listing), title=_("No eligible model"))
+		frappe.throw(_no_model_message(listing), title=_("No AI model fits this agent"))
 	return {
 		**_auto_values(eligible, listing),
 		"changed_by": frappe.session.user,
@@ -708,7 +712,12 @@ def apply_install_plan(agent: str, plan: dict | None) -> None:
 			_mark_dirty()  # the allowed-listings leg now ships this agent pinned
 	except frappe.QueryDeadlockError:
 		# InnoDB rolled the whole transaction back (the install row too): retryable.
-		frappe.throw(_("Another change to this agent landed at the same moment. Please try again."))
+		frappe.throw(
+			_(
+				"Someone else changed this agent at the same moment, so your change was not saved. "
+				"Wait one minute, then try again."
+			)
+		)
 
 
 def on_uninstalled(agent: str) -> None:
@@ -1055,7 +1064,9 @@ def handle_run_error(agent: str, token: str) -> str:
 	"""Record what a typed fleet refusal says about the agent's row; returns the run's
 	user-facing error (<= 140 chars)."""
 	if token == "apply_in_progress":
-		return _("Your workspace is applying changes right now. Try again in a minute.")
+		return _(
+			"The workspace is applying a change, so the agent did not run. Wait one minute, then start it again."
+		)
 	if token == "render_context_missing":
 		_note_row(agent, _PLATFORM_NOTE)
 		return _(

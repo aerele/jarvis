@@ -195,7 +195,7 @@ def _copy_failure(error: Exception, skill: str, i: int, n: int) -> str:
 			+ "".join(format_tb(error.__traceback__))
 		),
 	)
-	return _("Not copied: something went wrong. The error is in the Error Log.")
+	return _("Not copied: the server failed during the copy. The error is in the Error Log.")
 
 
 def _personal_key(user: str) -> str:

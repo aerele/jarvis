@@ -213,11 +213,14 @@ def wiki_enabled() -> bool:
 def _require_system_user() -> None:
 	user = frappe.session.user
 	if not user or user == "Guest":
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(_("Sign in to continue."), frappe.PermissionError)
 	if user == "Administrator":
 		return
 	if frappe.db.get_value("User", user, "user_type") != "System User":
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("Your account is a website account, which cannot use this. Ask an admin for a desk account."),
+			frappe.PermissionError,
+		)
 
 
 def _clamp_paging(page, page_length) -> tuple[int, int, int]:
@@ -1972,16 +1975,21 @@ def request_wiki_promotion(page: str, to_scope: str, target_role: str = "", note
 	doc = frappe.get_doc(WIKI, name)
 
 	if (doc.get("scope") or "Org") != "User":
-		frappe.throw(_("Only your personal (User-scope) pages can be promoted."))
+		frappe.throw(_("This promotion is not allowed because only personal pages can be shared this way."))
 	if doc.get("target_user") != user and user != "Administrator":
-		frappe.throw(_("You can only promote your own personal pages."), frappe.PermissionError)
+		frappe.throw(
+			_("This page belongs to someone else. Only the page owner can promote it."),
+			frappe.PermissionError,
+		)
 
 	to_scope = (to_scope or "").strip()
 	if to_scope not in ("Role", "Org"):
-		frappe.throw(_("Promotion target must be Role or Org."))
+		frappe.throw(
+			_("This promotion is not allowed because the target audience is wrong. Choose Role or Org.")
+		)
 	target_role = (str(target_role).strip() if target_role else "") or None
 	if to_scope == "Role" and not target_role:
-		frappe.throw(_("Promoting to Role scope needs a target role."))
+		frappe.throw(_("This promotion is not allowed because no target role was chosen. Choose a role."))
 	if to_scope == "Role":
 		# Same rule as skill promotion (#800): never trust the client's role. Jarvis's own
 		# roles get their specific message; anything else must be a role this requester may
@@ -1990,7 +1998,11 @@ def request_wiki_promotion(page: str, to_scope: str, target_role: str = "", note
 		if not wiki_permissions.is_promotion_target_role(
 			target_role
 		) or target_role not in skill_permissions.own_targetable_roles(user):
-			frappe.throw(_("You cannot promote to these role(s): {0}.").format(target_role))
+			frappe.throw(
+				_("This promotion is not allowed because you cannot share with these roles: {0}.").format(
+					target_role
+				)
+			)
 
 	req = frappe.get_doc(
 		{
@@ -2085,7 +2097,7 @@ def apply_promotion(request_name: str, approve, note: str = "", reviewer: str | 
 	# self-approval never mutates the target page.
 	if reviewer == (req.owner or "") and reviewer != "Administrator":
 		frappe.throw(
-			_("You cannot decide your own promotion request; another reviewer must approve or reject it."),
+			_("You cannot decide your own promotion request. Ask another reviewer to approve or reject it."),
 			frappe.PermissionError,
 		)
 	# TOCTOU-safe claim: re-read the status under a row lock (for_update) before
@@ -2476,7 +2488,9 @@ def save_wiki_page(
 		frappe.throw(_("Wiki page not found."))
 	doc = frappe.get_doc(WIKI, name)
 	if not wiki_permissions.can_edit_page(doc, frappe.session.user):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot edit this wiki page. Ask the page owner or an admin."), frappe.PermissionError
+		)
 	if title is not None and str(title).strip():
 		doc.title = str(title).strip()[:140]
 	if summary is not None:
@@ -2503,7 +2517,9 @@ def archive_wiki_page(slug: str) -> dict:
 		frappe.throw(_("Wiki page not found."))
 	doc = frappe.get_doc(WIKI, name)
 	if not wiki_permissions.can_archive_page(doc, frappe.session.user):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot archive this wiki page. Ask the page owner or an admin."), frappe.PermissionError
+		)
 	doc.status = "Archived"
 	doc.save(ignore_permissions=True)
 	return {"ok": True, "slug": doc.slug}
@@ -2522,7 +2538,9 @@ def delete_wiki_page(slug: str) -> dict:
 		frappe.throw(_("Wiki page not found."))
 	doc = frappe.get_doc(WIKI, name)
 	if not wiki_permissions.can_archive_page(doc, frappe.session.user):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot delete this wiki page. Ask the page owner or an admin."), frappe.PermissionError
+		)
 	frappe.delete_doc(WIKI, name, ignore_permissions=True)
 	return {"ok": True, "slug": slug}
 
@@ -2538,7 +2556,9 @@ def restore_wiki_page(slug: str) -> dict:
 		frappe.throw(_("Wiki page not found."))
 	doc = frappe.get_doc(WIKI, name)
 	if not wiki_permissions.can_archive_page(doc, frappe.session.user):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot restore this wiki page. Ask the page owner or an admin."), frappe.PermissionError
+		)
 	doc.status = "Active"
 	doc.save(ignore_permissions=True)
 	return {"ok": True, "slug": doc.slug}
@@ -2689,7 +2709,10 @@ def add_wiki_link(slug: str, target_slug: str) -> dict:
 	if not name:
 		frappe.throw(_("Wiki page not found."))
 	if not wiki_permissions.can_edit_page(frappe.get_doc(WIKI, name), frappe.session.user):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot change links on this wiki page. Ask the page owner or an admin."),
+			frappe.PermissionError,
+		)
 
 	target_name = frappe.db.get_value(WIKI, {"slug": target}, "name")
 	if not target_name or not wiki_permissions.can_read_page(
@@ -2741,7 +2764,10 @@ def remove_wiki_link(slug: str, target_slug: str) -> dict:
 	if not name:
 		frappe.throw(_("Wiki page not found."))
 	if not wiki_permissions.can_edit_page(frappe.get_doc(WIKI, name), frappe.session.user):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot change links on this wiki page. Ask the page owner or an admin."),
+			frappe.PermissionError,
+		)
 
 	target_name = frappe.db.get_value(WIKI, {"slug": target}, "name")
 	if not target_name or not wiki_permissions.can_read_page(

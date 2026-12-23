@@ -104,7 +104,8 @@
 										v-if="supportErr"
 										class="mt-3"
 										type="error"
-										:message="`We couldn't file that for you (${supportErr}). Please email ${SUPPORT_EMAIL} and include the details above.`"
+										title="Your help request was not filed"
+										:message="`${supportErr} You can also email ${SUPPORT_EMAIL} with the details above.`"
 									/>
 								</div>
 								<div
@@ -3739,7 +3740,7 @@ async function loadPlans() {
 // a failed load, and the intro-tour prefetch.
 function loadPlansSafe() {
 	loadPlans().catch((e) => {
-		state.plansErr = errMsg(e);
+		state.plansErr = errMsg(e, "Could not load the plans.");
 	});
 }
 // Feature list parsing matches desk's renderPlan card body verbatim.
@@ -5004,7 +5005,7 @@ async function sendSupport() {
 	} catch (e) {
 		// Filing failed. Fall back to the address, visibly, so the customer is never
 		// left with a dead button again - which was the whole point of this change.
-		supportErr.value = errMsg(e);
+		supportErr.value = errMsg(e, "Could not file your help request.");
 	} finally {
 		supportBusy.value = false;
 	}

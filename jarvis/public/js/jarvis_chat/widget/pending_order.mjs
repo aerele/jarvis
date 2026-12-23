@@ -111,7 +111,7 @@ export function keptCardMessage(res) {
   return (
     KEPT[res.reason_code] ||
     (res.error && res.error.message) ||
-    "This action could not be completed."
+    "The server refused this action and sent no reason. Reload the page to see where it stands."
   );
 }
 

@@ -7,6 +7,7 @@ import { store } from "../store";
 import { relativeTime } from "../lib/time";
 import { resultLine } from "../lib/fileboxResult";
 import { dropFiles } from "../lib/fileboxDrop";
+import { errorText } from "../lib/errorText.js";
 
 // File Box: drop a document and get back a chat that has already read it.
 // This is the screen that most wants to be on a phone — the invoice arrives as a
@@ -39,7 +40,7 @@ async function load() {
 		const page = await api.listInbound(0, 30);
 		rows.value = page?.rows || [];
 	} catch (e) {
-		error.value = e?.message || "Couldn't load the file box.";
+		error.value = errorText(e, "The File Box did not load.");
 	} finally {
 		loaded.value = true;
 	}

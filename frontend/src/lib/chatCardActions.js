@@ -28,8 +28,10 @@ const REFUSALS = {
 		"This action must be confirmed on its own, not run automatically. Use Confirm instead.",
 	skill_not_armed:
 		"The skill this would run is no longer armed, or was switched off. Use Confirm instead.",
-	storage_unavailable: "Couldn't reach confirmation storage. Try again in a moment.",
-	storage_outcome_unknown: "Lost track of whether that went through. Check before retrying.",
+	storage_unavailable:
+		"Your approval was not stored. A storage problem stopped it, and nothing changed. Wait one minute, then try again.",
+	storage_outcome_unknown:
+		"Unsure if the action ran. The answer was lost. Check the record, and approve again only if nothing changed.",
 };
 
 const DRAFT_STALE = "This record changed after the draft was made. Nothing was saved.";
@@ -46,10 +48,15 @@ export function chatRefusalMessage(res) {
 	const code = (res && res.reason_code) || "";
 	// The person's words for a refusal written for the model (actionSummary.personError).
 	const server = res && res.error && personError(res.error).message;
-	if (code === "failed" && server) return `Couldn't complete it: ${server}`;
+	if (code === "failed" && server) return `The approved action was refused: ${server}`;
 	if (code === "partial" && server)
-		return `It may have partly run: ${server} Check before retrying.`;
-	return REFUSALS[code] || (server ? String(server) : "This action could not be completed.");
+		return `The approved action may have partly run. ${server} Check the record before you repeat it.`;
+	return (
+		REFUSALS[code] ||
+		(server
+			? String(server)
+			: "The server refused this action and sent no reason. Reload the page to see where it stands.")
+	);
 }
 
 // A next-step click (propose_next_action) refused for a reason that passes: another

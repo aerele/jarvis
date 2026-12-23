@@ -715,11 +715,11 @@ def assert_public_onboarding_host() -> None:
 		return
 	frappe.throw(
 		frappe._(
-			"This site is running on a local or non-public address, so sign-in "
-			"links and agent connections cannot reach it. Set a public host_name "
-			"for this site and try again."
+			"This site is running on a local or non-public address, so Jarvis "
+			"cannot connect to it. Set a public host_name for this site, restart it, "
+			"then start setup again."
 		),
-		title=frappe._("Onboarding is not available here"),
+		title=frappe._("Setup needs a public web address"),
 	)
 
 

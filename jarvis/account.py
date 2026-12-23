@@ -138,9 +138,7 @@ _GATE_STATE_FIELDS = (
 # to container_provisioning / subscription_suspended, which are verdicts admin
 # actually rendered. Callers may retry it; nothing about it is permanent.
 _UNCONFIRMED_REASON = "readiness_unconfirmed"
-_UNCONFIRMED_DETAIL = (
-	"We couldn't confirm your workspace is ready yet. This usually clears in a moment - please retry."
-)
+_UNCONFIRMED_DETAIL = "We could not confirm your workspace started. Replies may fail until then. Wait one minute, then reload the page."
 # Short enough that "retryable" stays true in practice (the wizard's poll is 2.5s
 # and a recovered control plane must be seen within a beat or two), long enough
 # that an outage does not turn one wizard into 30 admin round-trips a minute.

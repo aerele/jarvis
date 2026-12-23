@@ -357,8 +357,8 @@ test("card: Inbound rule missing (timeout), and refused/dns read the same", () =
 		assert.equal(d.rows[0].detail, "No answer from https://203.0.113.24 within 10 seconds.");
 		assert.deepEqual(d.banner, {
 			type: "warning",
-			title: "We couldn’t reach your public address",
-			text: "Check the inbound rule: allow TCP 443 from 198.51.100.27 to 203.0.113.24. New rules can take a few minutes to apply.",
+			title: "Jarvis could not reach your ERP",
+			text: "A firewall may be blocking the test. Allow TCP 443 from 198.51.100.27 to 203.0.113.24. New rules can take a few minutes to apply. Then run the test again.",
 		});
 		assert.equal(d.passed, false);
 	}
@@ -371,8 +371,8 @@ test("card: Outbound rule missing", () => {
 		assert.equal(d.rows[1].detail, "Couldn’t connect to 198.51.100.27 on port 443.");
 		assert.deepEqual(d.banner, {
 			type: "warning",
-			title: "Your ERPNext can’t reach the Jarvis server",
-			text: "Check the outbound rule: allow TCP 443 from your ERPNext server to 198.51.100.27.",
+			title: "Your ERP cannot reach Jarvis",
+			text: "Your network may be blocking messages from your ERP. Allow outgoing TCP 443 from your ERPNext server to 198.51.100.27, then run the test again.",
 		});
 	}
 });
@@ -382,8 +382,8 @@ test("card: Certificate problem", () => {
 	assert.equal(d.rows[0].detail, "The certificate isn’t valid for 203.0.113.24.");
 	assert.deepEqual(d.banner, {
 		type: "error",
-		title: "Your address needs a valid HTTPS certificate",
-		text: "Use a certificate from a trusted provider for this domain or public IP. Self-signed certificates aren’t supported yet.",
+		title: "Your web address is not trusted",
+		text: "Jarvis does not trust its HTTPS certificate. Use a certificate from a trusted provider for this domain or public IP. Self-signed certificates aren’t supported yet. Then run the test again.",
 	});
 });
 
@@ -392,12 +392,12 @@ test("card: Different site answered carries the Host-header hint only for wrong_
 	assert.equal(wrong.rows[0].detail, "A different site answered at this address.");
 	assert.deepEqual(wrong.banner, {
 		type: "error",
-		title: "Your address reached a different site",
-		text: "Your gateway sends this address to another server or site. Set the Host header on your gateway to erp.example.com, then test again.",
+		title: "Your address reached another system",
+		text: "The address answered, but not from your ERP. Set the Host header on your gateway to erp.example.com, then run the test again.",
 	});
 	for (const reason of ["bad_answer", "redirect"]) {
 		const d = describe({ inbound: { status: "Failed", reason } });
-		assert.equal(d.banner.title, "Your address reached a different site");
+		assert.equal(d.banner.title, "Your address reached another system");
 		assert.ok(!d.banner.text.includes("Host header"), reason);
 	}
 	// no site name to quote: say so rather than print "undefined"
@@ -412,7 +412,7 @@ test("card: Different site answered carries the Host-header hint only for wrong_
 test("card: Server hold ended (after 3 days)", () => {
 	assert.deepEqual(holdEndedBanner({ oldIp: "198.51.100.27", newIp: "198.51.100.45" }), {
 		type: "warning",
-		title: "Your server hold has ended",
+		title: "Your test address changed",
 		text: "We held 198.51.100.27 for 3 days. We’ve set aside a new server for you: 198.51.100.45. Update both rules, then test again.",
 	});
 });
@@ -420,18 +420,18 @@ test("card: Server hold ended (after 3 days)", () => {
 test("results with no card in the mockup get honest copy of the same shape", () => {
 	const priv = describe({ inbound: { status: "Failed", reason: "blocked_address" } });
 	assert.equal(priv.rows[0].detail, PRIVATE);
-	assert.equal(priv.banner.title, "This is a private address");
+	assert.equal(priv.banner.title, "That is a private address");
 	const unsupported = describe({
 		inbound: { status: "Unsupported", reason: "agent_unsupported" },
 	});
-	assert.equal(unsupported.banner.title, "Contact support");
+	assert.equal(unsupported.banner.title, "The connection test cannot run");
 	const stale = describe({ inbound: { status: "Verified", reason: "stale" } });
 	assert.equal(stale.passed, false);
 	assert.equal(stale.banner.title, "Your setup changed during the test");
 	const outTls = describe({ outbound: { ok: false, reason: "tls" } });
 	assert.equal(outTls.banner.title, "Your ERPNext can’t verify the Jarvis server");
 	const badTarget = describe({ outbound: { ok: false, reason: "bad_target" } });
-	assert.equal(badTarget.banner.title, "Contact support");
+	assert.equal(badTarget.banner.title, "Saved address cannot be used");
 	assert.equal(
 		describe({ inbound: { status: "Failed", reason: "???" } }).rows[0].detail,
 		"The test didn’t complete."
@@ -445,7 +445,7 @@ test("when both halves fail the outbound banner wins (it is the first rule in th
 	});
 	assert.equal(d.rows[0].state, "fail");
 	assert.equal(d.rows[1].state, "fail");
-	assert.equal(d.banner.title, "Your ERPNext can’t reach the Jarvis server");
+	assert.equal(d.banner.title, "Your ERP cannot reach Jarvis");
 });
 
 test("testPassed needs BOTH halves, and a stale Verified is not a pass", () => {
@@ -477,7 +477,7 @@ test("a hold with no host_ip never renders a blank allow rule", () => {
 	});
 	assert.deepEqual(d.rows, []);
 	assert.equal(d.passed, false);
-	assert.equal(d.banner.title, "Contact support");
+	assert.equal(d.banner.title, "Server address is missing");
 	assert.ok(!d.banner.text.includes("undefined"));
 	const testing = describeServerTest({
 		phase: "testing",
@@ -486,13 +486,13 @@ test("a hold with no host_ip never renders a blank allow rule", () => {
 		...CTX,
 		hostIp: "",
 	});
-	assert.equal(testing.banner.title, "Contact support");
+	assert.equal(testing.banner.title, "Server address is missing");
 	assert.equal(testPassed(VERIFIED, OUT_OK), true); // the verdict itself is the bench's; the screen cannot show a rule
 });
 
 test("holdEndedBanner survives a missing address", () => {
 	const b = holdEndedBanner({ oldIp: "", newIp: "" });
-	assert.equal(b.title, "Your server hold has ended");
+	assert.equal(b.title, "Your test address changed");
 	assert.ok(!/undefined|null/.test(b.text));
 	assert.ok(!b.text.includes("  "));
 });
@@ -617,17 +617,20 @@ test("describeServerTest: the failure copy names the port of each address", () =
 		outbound: { ok: false, reason: "refused" },
 	});
 	assert.equal(d.rows[1].detail, "Couldn’t connect to 198.51.100.27 on port 18810.");
-	assert.match(d.banner.text, /allow TCP 18810 from your ERPNext server/);
+	assert.match(d.banner.text, /(Allow|Allow outgoing) TCP 18810 from your ERPNext server/);
 	const inbound = describe({
 		publicAddress: "https://erp.acme.com:8443",
 		inbound: { status: "Unreachable", reason: "timeout" },
 	});
-	assert.match(inbound.banner.text, /allow TCP 8443 from 198.51.100.27 to erp.acme.com:8443/);
+	assert.match(
+		inbound.banner.text,
+		/(Allow|Allow outgoing) TCP 8443 from 198.51.100.27 to erp.acme.com:8443/
+	);
 	const local = describe({
 		publicAddress: "http://127.0.0.1:8000",
 		inbound: { status: "Unreachable", reason: "timeout" },
 	});
-	assert.match(local.banner.text, /allow TCP 8000 from/);
+	assert.match(local.banner.text, /(Allow|Allow outgoing) TCP 8000 from/);
 });
 
 test("adminRuleRows: a null or non-numeric port falls back to the scheme default", () => {

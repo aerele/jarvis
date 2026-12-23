@@ -15,8 +15,10 @@ const KEPT = {
 		"This action must be confirmed on its own, not run automatically. Use Confirm instead.",
 	skill_not_armed:
 		"The skill this would run is no longer armed, or was switched off. Use Confirm instead.",
-	storage_unavailable: "Couldn't reach confirmation storage. Try again in a moment.",
-	storage_outcome_unknown: "Lost track of whether that went through. Check before retrying.",
+	storage_unavailable:
+		"Your approval was not stored. A storage problem stopped it, and nothing changed. Wait one minute, then try again.",
+	storage_outcome_unknown:
+		"Unsure if the action ran. The answer was lost. Check the record, and approve again only if nothing changed.",
 };
 const SETTLED_STATUS = ["Executed", "Failed", "Discarded", "Cancelled", "Superseded"];
 const SETTLED_CODE = ["not_found", "already_handled", "safety_update"];
@@ -25,7 +27,11 @@ export function keptCardMessage(res) {
 	if (!res || res.ok !== false || !res.reason_code) return "";
 	if (SETTLED_STATUS.includes(res.pa_status) || SETTLED_CODE.includes(res.reason_code))
 		return "";
-	return KEPT[res.reason_code] || res.error?.message || "This action could not be completed.";
+	return (
+		KEPT[res.reason_code] ||
+		res.error?.message ||
+		"The server refused this action and sent no reason. Reload the page to see where it stands."
+	);
 }
 
 // D2/D3: cards never expire now, so an Approve on a card whose target changed

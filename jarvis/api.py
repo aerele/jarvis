@@ -3108,7 +3108,10 @@ def _preview_error(e: Exception) -> dict:
 	if isinstance(e, JarvisError):
 		return _error(_error_code(e), str(e))
 	if isinstance(e, frappe.PermissionError):
-		return _error("PermissionDeniedError", str(e) or "permission denied")
+		return _error(
+			"PermissionDeniedError",
+			str(e) or "Your role does not allow this action. Ask your workspace admin for access.",
+		)
 	# frappe.ValidationError (incl. MandatoryError) / frappe.DuplicateEntryError
 	return _error("InvalidArgumentError", str(e) or type(e).__name__)
 
@@ -3498,7 +3501,11 @@ def _translate_write_error(
 		code, message = _error_code(e), strip_html(str(e)).strip()
 	elif isinstance(e, frappe.PermissionError):
 		code = "PermissionDeniedError"
-		message = strip_html(str(e)).strip() or _flags_message() or "permission denied"
+		message = (
+			strip_html(str(e)).strip()
+			or _flags_message()
+			or "Your role does not allow this action. Ask your workspace admin for access."
+		)
 	elif isinstance(e, frappe.DuplicateEntryError):
 		# str(e) here is an args-tuple repr, not a message - clean it up.
 		code, message = "InvalidArgumentError", _duplicate_message(e)
@@ -6162,7 +6169,7 @@ def rotate_agent_token() -> dict:
 			"ok": False,
 			"error": {
 				"code": "AdminAuthError",
-				"message": f"admin rejected our credentials: {e}",
+				"message": f"The account service refused this workspace's access key. Report the problem to support. ({e})",
 			},
 		}
 	except admin_client.AdminUnreachableError as e:
@@ -6171,7 +6178,7 @@ def rotate_agent_token() -> dict:
 			"ok": False,
 			"error": {
 				"code": "AdminUnreachableError",
-				"message": f"admin not reachable: {e}",
+				"message": f"The account service did not answer, so the key was not renewed. Wait a minute, then try again. ({e})",
 			},
 		}
 	except admin_client.AdminRateLimitedError as e:
@@ -6180,7 +6187,7 @@ def rotate_agent_token() -> dict:
 			"ok": False,
 			"error": {
 				"code": "RateLimitExceeded",
-				"message": "admin rate-limit hit; retry later",
+				"message": "Too many requests right now. Wait one minute, then try again.",
 				"retry_after_seconds": e.retry_after_seconds,
 			},
 		}
@@ -6206,7 +6213,7 @@ def rotate_agent_token() -> dict:
 			"ok": False,
 			"error": {
 				"code": type(e).__name__,
-				"message": f"unexpected error during rotation: {e}",
+				"message": f"The key was not renewed. Try again once, then report the problem. ({e})",
 			},
 		}
 
