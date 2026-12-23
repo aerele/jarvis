@@ -1180,7 +1180,7 @@ def _tested_records(routine: dict, n: int, name: str, params: dict, paths: bool 
 	if doctype:
 		return _link_filters(doctype, tests, paths=paths)
 	found = []
-	for fieldname, (op, value), path in _filter_items(tests):
+	for fieldname, (op, value), path in _filter_items(tests if isinstance(tests, list) else []):
 		values = value if isinstance(value, list) else [value]
 		if op in _NO_RECORD_OPS or not any(isinstance(v, str) for v in values):
 			continue
