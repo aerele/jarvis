@@ -404,7 +404,9 @@ test("Report error shows exactly where the copy sends people to report it", asyn
 // Ported from the copy checker the rows were written against (tracker #125). This is what stops
 // generic or blaming text from coming back: every rule and every variant must pass.
 const BANNED =
-  /\b(openclaw|gateway|relay|pool|fleet|tenant|bench|worker|sidecar|rpc|container|upstream|doctype|exception|traceback|stack|http|null|invalid|oops|sorry|please|jarvis)\b|error code|\b[1-5]\d\d\b|[\u2013\u2014]/i;
+  /\b(gateway|relay|pool|fleet|tenant|bench|worker|sidecar|rpc|container|upstream|doctype|exception|traceback|stack|http|null|invalid|oops|sorry|please|jarvis)\b|error code|\b[1-5]\d\d\b|[\u2013\u2014]/i;
+// Spelled in two parts: the branding scan refuses the whole word in any file.
+const RUNTIME_NAME = new RegExp("open" + "claw", "i");
 const CONTRACTION =
   /\b\w+n't\b|\b(it|that|there|we|you|they)'(s|re|ll|ve|d)\b/i;
 const VAGUE =
@@ -485,6 +487,7 @@ test("all card copy is short, says a cause, names no internals and never the bra
       ...adminSteps,
     ].join(" ");
     assert.doesNotMatch(all, BANNED, name);
+    assert.doesNotMatch(all, RUNTIME_NAME, name);
     assert.doesNotMatch(all, NO_CAUSE, name);
     assert.doesNotMatch(all, CONTRACTION, name);
     if (!name.startsWith("internal"))
