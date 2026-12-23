@@ -90,6 +90,7 @@ def think_json(ctx: StepContext, params: dict):
 	route_failed, last = 0, None
 	for i, unit in numbered:
 		inputs = [unit] if for_each else as_items(data)
+		no = ctx.place(i) if for_each else i
 		answer, errors = None, []
 		try:
 			for _attempt in range(2):
@@ -106,7 +107,13 @@ def think_json(ctx: StepContext, params: dict):
 					break
 			else:
 				ctx.exceptions.append(
-					{"step_no": ctx.step_no, "item": i, "input": unit, "answer": answer, "errors": errors[:5]}
+					{
+						"step_no": ctx.step_no,
+						"item": no,
+						"input": unit,
+						"answer": answer,
+						"errors": errors[:5],
+					}
 				)
 		except StepError as e:
 			if not for_each or e.code != "model_failed":
@@ -117,9 +124,9 @@ def think_json(ctx: StepContext, params: dict):
 			ctx.exceptions.append(
 				{
 					"step_no": ctx.step_no,
-					"item": i,
+					"item": no,
 					"input": plan._trimmed(unit),
-					"errors": [reason.format(_who(ctx, params, i, unit))],
+					"errors": [reason.format(_who(ctx, params, no, unit))],
 				}
 			)
 	if for_each and numbered and route_failed == len(numbered):
@@ -148,12 +155,12 @@ def _set_aside_empty(ctx: StepContext, ref: str, numbered: list) -> list:
 		return numbered
 	keep = []
 	for i, unit in numbered:
-		sentence = plan.missing_field(ctx, ref, unit, i, fields)
+		sentence = plan.missing_field(ctx, ref, unit, ctx.place(i), fields)
 		if sentence is None:
 			keep.append((i, unit))
 			continue
 		ctx.exceptions.append(
-			{"step_no": ctx.step_no, "item": i, "input": plan._trimmed(unit), "errors": [sentence]}
+			{"step_no": ctx.step_no, "item": ctx.place(i), "input": plan._trimmed(unit), "errors": [sentence]}
 		)
 	return keep
 

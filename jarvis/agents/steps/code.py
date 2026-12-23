@@ -62,7 +62,12 @@ def code_method(ctx: StepContext, params: dict):
 			result = calculations.answer(calc.name, values, settings)
 		except calculations.Unanswerable as e:
 			ctx.exceptions.append(
-				{"step_no": ctx.step_no, "item": i, "input": plan._trimmed(item), "errors": [str(e)]}
+				{
+					"step_no": ctx.step_no,
+					"item": ctx.place(i),
+					"input": plan._trimmed(item),
+					"errors": [str(e)],
+				}
 			)
 			continue
 		out.append({**item, keep: result})
@@ -72,7 +77,7 @@ def code_method(ctx: StepContext, params: dict):
 
 
 def _set_aside(ctx: StepContext, i: int, item, sentence: str, code: str = "") -> None:
-	entry = {"step_no": ctx.step_no, "item": i, "input": plan._trimmed(item), "errors": [sentence]}
+	entry = {"step_no": ctx.step_no, "item": ctx.place(i), "input": plan._trimmed(item), "errors": [sentence]}
 	ctx.exceptions.append({**entry, "code": code} if code else entry)
 
 
@@ -156,7 +161,12 @@ def _match_items(ctx: StepContext, ref: str, items: list, code_key: str, keep: s
 				else _("The item has no {0}.").format(code_key)
 			)
 			ctx.exceptions.append(
-				{"step_no": ctx.step_no, "item": i, "input": plan._trimmed(item), "errors": [reason]}
+				{
+					"step_no": ctx.step_no,
+					"item": ctx.place(i),
+					"input": plan._trimmed(item),
+					"errors": [reason],
+				}
 			)
 			continue
 		out.append({**item, keep: name})
@@ -414,7 +424,7 @@ def _match_text(ctx: StepContext, calc, ref: str, items: list, inputs: dict, kee
 			ctx.exceptions.append(
 				{
 					"step_no": ctx.step_no,
-					"item": i,
+					"item": ctx.place(i),
 					"code": result.code,
 					"input": plan._trimmed(item),
 					"errors": [sentence],

@@ -200,6 +200,10 @@ class StepContext:
 			return [value[i] for i in self.view[1]]
 		return value
 
+	def place(self, index: int) -> int:
+		"""Item ``index`` of this step's part, as its number in the full list a person sees."""
+		return self.view[1][index] if self.view else index
+
 	def _stored(self, ref: str):
 		head, _, key = (ref or "").partition(".")
 		value = self.state.get(head)

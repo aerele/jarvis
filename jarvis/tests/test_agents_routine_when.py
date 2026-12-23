@@ -136,6 +136,17 @@ class TestPathsInARun(WhenCase):
 		state = json.loads(self.run_row(run).state_json)
 		self.assertEqual(len(state["todos"]), 3)
 
+	def test_an_item_set_aside_on_a_path_keeps_its_number_of_the_full_list(self):
+		# Catches: "Item 1" in the exceptions for what is item 2 of the list the person sees.
+		think = _think("todos", "name", only_when=[["priority", "=", "Low"]])
+		think[1]["validators"] = [step_registry.NAMES_RULE]
+		wrong = {"name": "no such record"}
+		fake, _calls = model_route(wrong, wrong)
+		with patch(ROUTE, side_effect=fake):
+			run = self.run_now(self.routine(self.find(), think))
+		(listed,) = json.loads(self.run_row(run).exceptions_json)
+		self.assertEqual((listed["step_no"], listed["item"]), (2, 1))
+
 	def test_a_field_only_one_path_needs_drops_no_item_of_the_other(self):
 		# Catches: the think step setting aside an item without a value that only the other path uses.
 		think = _think("todos", "name", "priority", validators=[step_registry.NAMES_RULE])
