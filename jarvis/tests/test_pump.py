@@ -2085,6 +2085,15 @@ class TestCreditLifecycle(_PumpTestCase):
 		self.assertEqual(self._state(rid), "finalizing")
 		self.assertEqual(pump._pump_local_reservations(self._target), 0, "credit released at settlement")
 
+	def test_finished_turn_never_holds_a_credit(self):
+		"""A finished turn left with ``reserved=1`` must not use up a slot."""
+		conv = self._mk_conv()
+		rid = "pmp_aged"
+		self._mk_turn(conv, rid, self._mk_msg(conv), "queued", version=1, reserved=1)
+		self.assertEqual(pump._pump_local_reservations(self._target), 1)
+		frappe.db.set_value(TURN, rid, "state", "cancelled")
+		self.assertEqual(pump._pump_local_reservations(self._target), 0)
+
 	def test_cross_conversation_over_admit_at_promote(self):
 		"""PANEL 1: two queued turns on DIFFERENT conversations of the SAME shard
 		with cap=1 -> the shard-locked promote reserves EXACTLY ONE (the credit

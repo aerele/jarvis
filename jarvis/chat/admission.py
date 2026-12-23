@@ -203,7 +203,8 @@ def _lock_shard(target: str) -> None:
 
 
 def on_conversation_trash(doc, method=None) -> None:
-	"""doc_events hook: cascade-delete a deleted conversation's Turn rows so a
+	"""doc_events hook: cascade-delete a deleted conversation's Turn rows (and their
+	Turn Effect rows, which nothing could find afterwards) so a
 	removed conversation never leaves ghost queued/dispatching rows in the
 	admission shard. Best-effort - never blocks the trash, with one exception: a
 	write conflict (1020 / 1213) is raised to the caller. The server has by then
@@ -212,6 +213,10 @@ def on_conversation_trash(doc, method=None) -> None:
 	messages and Turn rows behind. Raised, it reaches whoever owns the transaction:
 	``clear_chat_history`` replays the delete (``txn.replay_on_conflict``)."""
 	try:
+		# get_all: the cascade must reach every turn, whoever sent it.
+		turns = frappe.get_all(TURN, filters={"conversation": doc.name}, pluck="name")
+		if turns:
+			frappe.db.delete("Jarvis Turn Effect", {"turn": ("in", turns)})
 		frappe.db.delete(TURN, {"conversation": doc.name})
 	except Exception as e:
 		if txn.is_write_conflict(e):
@@ -279,24 +284,27 @@ def _legacy_streaming_count(target: str, *, fresh_cutoff=None) -> int:
 	periodic write while it runs - traced against turn_handler's assistant
 	batcher, jarvis#1425 follow-up), so 180s is long enough to under-count a
 	live reply as idle and cut it. Every other caller keeps the default and
-	stays byte-identical."""
+	stays byte-identical.
+
+	Starts from the few ``streaming=1`` rows (index ``streaming_recovering``) and checks
+	each is its chat's newest assistant row. The old form grouped EVERY assistant row
+	first: about 1 s at 2M messages (10 s on sites without the role_conv_seq index),
+	under the shard lock that Send and the pump share."""
 	return frappe.db.sql(
 		"""
-		SELECT COUNT(*) FROM (
-			SELECT m.conversation
-			FROM `tabJarvis Chat Message` m
-			INNER JOIN (
-				SELECT conversation, MAX(seq) AS mseq
-				FROM `tabJarvis Chat Message` WHERE role='assistant' GROUP BY conversation
-			) latest ON latest.conversation = m.conversation AND latest.mseq = m.seq
-			WHERE m.role='assistant' AND m.streaming=1 AND m.recovering=0
-			  AND m.modified > %(fresh)s
-			  AND NOT EXISTS (
-					SELECT 1 FROM `tabJarvis Chat Turn` t
-					WHERE t.conversation = m.conversation
-					  AND t.state IN %(states)s
-			  )
-		) x
+		SELECT COUNT(*)
+		FROM `tabJarvis Chat Message` m
+		WHERE m.streaming=1 AND m.recovering=0 AND m.role='assistant'
+		  AND m.modified > %(fresh)s
+		  AND m.seq = (
+				SELECT MAX(l.seq) FROM `tabJarvis Chat Message` l
+				WHERE l.conversation = m.conversation AND l.role='assistant'
+		  )
+		  AND NOT EXISTS (
+				SELECT 1 FROM `tabJarvis Chat Turn` t
+				WHERE t.conversation = m.conversation
+				  AND t.state IN %(states)s
+		  )
 		""",
 		{
 			"fresh": fresh_cutoff if fresh_cutoff is not None else _fresh_cutoff(),
@@ -2203,6 +2211,7 @@ def _sweep_age_out(targets: set[str]) -> int:
 			continue
 		affected = _run_cas(
 			f"""UPDATE `tab{TURN}` SET state='cancelled', cancel_reason=%(reason)s,
+			reserved=0, reservation_expires_at=NULL,
 			done_at=%(now)s, version=version+1 WHERE run_id=%(r)s AND state='queued' {legacy_clause()}""",
 			{"reason": reason, "now": _now(), "r": r["run_id"]},
 		)

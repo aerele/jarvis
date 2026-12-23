@@ -576,6 +576,9 @@ scheduler_events = {
 	],
 	"daily": [
 		"jarvis.onboarding.scheduled_sync_connection",
+		# Settled chat turns and their effects older than keep_finished_turns_days (default
+		# 30), only when no reader can still need them; see jarvis.chat.turn_retention.
+		"jarvis.chat.turn_retention.purge_old_turns",
 		# Jarvis Pending Action purge (D3): settled terminal rows older than 7 days,
 		# in committed batches; never Pending/Executing or a held row still resuming.
 		"jarvis.chat.pending_actions.purge",

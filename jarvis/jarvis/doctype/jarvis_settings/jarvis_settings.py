@@ -844,7 +844,12 @@ def _direct_subscription_blob(doc) -> tuple[str, dict]:
 
 # Int fields where a stored 0 means "off" and NO stored row means the reader's default.
 # Frappe cannot tell the two apart on save (see JarvisSettings._note_unset_zero_means_off).
-_ZERO_MEANS_OFF_FIELDS = ("intake_daily_cap", "intake_daily_cap_per_user", "conversation_retention_days")
+_ZERO_MEANS_OFF_FIELDS = (
+	"intake_daily_cap",
+	"intake_daily_cap_per_user",
+	"conversation_retention_days",
+	"keep_finished_turns_days",
+)
 
 
 class JarvisSettings(Document):
