@@ -17,9 +17,7 @@
 					class="mt-6 flex flex-col items-start gap-3 rounded-xl border p-5"
 				>
 					<h2 class="text-lg font-semibold text-ink-gray-9">
-						{{
-							agent.draft ? "Practise before you chat" : "Practise the new routines"
-						}}
+						Practise the new routines
 					</h2>
 					<p class="text-p-base text-ink-gray-8">
 						Your agent runs its {{ routineWords }} on your real records, as you. It
@@ -29,7 +27,6 @@
 					<div class="flex items-center gap-3">
 						<Button
 							v-if="status === 'none'"
-							ref="runBtn"
 							data-run-practice
 							variant="solid"
 							iconLeft="play"
@@ -143,62 +140,33 @@
 					@turn-off="turnOff"
 					@run="run"
 					@connect="connect"
-					@change="changeRules"
-					@open-settings="openSettings"
+					@change="emit('change-rules')"
+					@open-settings="emit('open-settings')"
 				/>
-				<AgentSettingsDialog
-					v-if="settingsOpen && !outside"
-					v-model="settingsOpen"
-					:agent="agent"
-					:thread="false"
-					@updated="emit('edited')"
-				/>
-				<AgentSetupDialog
-					v-if="editOpen && !outside"
-					v-model="editOpen"
-					:edit-agent="{ name: agent.name, agent_name: agent.agent_name || agent.name }"
-					@edited="edited"
-				/>
-			</div>
-		</div>
-
-		<!-- The chat is locked until the practice passes. -->
-		<div v-if="agent.draft" class="shrink-0 px-5 pb-5 pt-2">
-			<div
-				data-locked-composer
-				class="mx-auto flex max-w-[720px] items-center gap-2 rounded-2xl border border-dashed px-4 py-3 text-p-base text-ink-gray-7"
-			>
-				<FeatherIcon name="lock" class="size-4 shrink-0 text-ink-gray-6" />
-				{{ composerText(report) }}
 			</div>
 		</div>
 	</div>
 </template>
 
 <script setup>
-// The practice before the first chat of a draft agent. The agent runs each routine that is on
-// against the person's real records and stops before it saves or sends anything. The person marks
-// each routine right or wrong; the chat opens when every routine still on is right. Until then the
-// composer is a locked line. The report comes from the server; this page polls while it runs.
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+// The practice of a live agent's new routines, inside the routines section's dialog. The agent runs
+// each routine that is on against the person's real records and stops before it saves or sends
+// anything. The person marks each routine right or wrong; they switch on when every one is right.
+// The report comes from the server; this page polls while it runs.
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Button, ErrorMessage, FeatherIcon, toast } from "frappe-ui";
 import * as api from "@/api/agentPractice";
-import { bannerText, chatOnly, composerText, lines } from "@/lib/agentPractice";
+import { bannerText, chatOnly, lines } from "@/lib/agentPractice";
 import { errHtml } from "@/lib/errors";
 import { signIn } from "@/components/settings/oauthSignin";
 import AgentPracticeReport from "./AgentPracticeReport.vue";
-import AgentSetupDialog from "./AgentSetupDialog.vue";
-import AgentSettingsDialog from "./AgentSettingsDialog.vue";
 
 const props = defineProps({
 	agent: { type: Object, required: true },
-	// put the keyboard focus on Run practice (the person just made the agent)
-	autofocus: { type: Boolean, default: false },
-	// true when a Dialog holds this page: the host closes it, then opens the rules (one dialog at a time)
-	outside: { type: Boolean, default: false },
 });
-// chat-open: the report says the chat can open now
-const emit = defineEmits(["chat-open", "edited", "change-rules", "open-settings"]);
+// chat-open: the report says every routine is right. The host closes its dialog before it opens
+// the rules or the settings (one dialog at a time).
+const emit = defineEmits(["chat-open", "change-rules", "open-settings"]);
 
 const POLL_MS = 2000;
 const LOAD_ERROR = "The practice could not be loaded. It will try again in a moment.";
@@ -207,21 +175,6 @@ const report = ref({ status: "none" });
 const loadError = ref("");
 const starting = ref(false);
 const busy = ref("");
-const editOpen = ref(false);
-const settingsOpen = ref(false);
-function openSettings() {
-	if (props.outside) emit("open-settings");
-	else settingsOpen.value = true;
-}
-function changeRules() {
-	if (props.outside) emit("change-rules");
-	else editOpen.value = true;
-}
-function edited() {
-	toast.success("Rules saved");
-	emit("edited");
-}
-const runBtn = ref(null);
 
 const status = computed(() => report.value.status || "none");
 const banner = computed(() => bannerText(report.value));
@@ -271,13 +224,6 @@ async function load() {
 	report.value = { status: "none" };
 	loadError.value = "";
 	await poll();
-	if (props.autofocus) focusRun();
-}
-
-async function focusRun() {
-	await nextTick();
-	const el = runBtn.value?.$el || runBtn.value;
-	el?.focus?.();
 }
 
 // One server call; the answer is the new report.

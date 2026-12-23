@@ -23,31 +23,20 @@
 					</span>
 					<span
 						v-else
-						class="flex size-5 shrink-0 items-center justify-center rounded-full border-[1.5px] text-xs font-semibold"
-						:class="
-							s.state === 'now'
-								? 'border-outline-gray-5 text-ink-gray-9'
-								: 'border-outline-gray-2 text-ink-gray-4'
-						"
+						class="flex size-5 shrink-0 items-center justify-center rounded-full border-[1.5px] border-outline-gray-5 text-xs font-semibold text-ink-gray-9"
 						>{{ s.n }}</span
 					>
 					<div class="min-w-0 flex-1">
 						<div
-							class="text-base"
-							:class="
-								s.state === 'now'
-									? 'font-semibold text-ink-gray-9'
-									: s.state === 'later'
-									? 'text-ink-gray-6'
-									: 'text-ink-gray-9'
-							"
+							class="text-base text-ink-gray-9"
+							:class="{ 'font-semibold': s.state === 'now' }"
 						>
 							{{ s.title }}
 						</div>
 						<div v-if="s.sub" class="text-p-sm text-ink-gray-7">{{ s.sub }}</div>
 					</div>
 					<Button
-						v-if="s.key === 'live' && ready"
+						v-if="s.key === 'live'"
 						data-go-live
 						label="Go live"
 						variant="solid"
@@ -59,7 +48,7 @@
 		<AgentConfirmDialog
 			v-model="confirmOpen"
 			:title="`Take ${agent.agent_name} live?`"
-			message="Once live, you can share it, turn its routines on and connect it to Telegram."
+			:message="goLiveMessage(agent)"
 			confirm-label="Go live"
 			theme="gray"
 			:loading="going"
@@ -70,21 +59,19 @@
 
 <script setup>
 // A draft agent in its side panel: ONE card, "Get it ready", with the way to go live as a
-// checklist: Practice (only an agent with routines), Try 3 questions, Go live. The questions are
-// asked and marked in the chat itself (AgentTryChips, AgentAnswerVerdict); this card only counts
-// them. Go live is a button in its own row, and only when the server would take it.
+// checklist: Try 3 questions (optional), Go live. The questions are asked and marked in the chat
+// itself (AgentTryChips, AgentAnswerVerdict); this card only counts them.
 import { computed, ref } from "vue";
 import { Badge, Button, FeatherIcon, toast } from "frappe-ui";
 import { goLive } from "@/api/agentsFramework";
 import { errHtml } from "@/lib/errors";
-import { canGoLive, steps } from "@/lib/agentTry";
+import { goLiveMessage, steps } from "@/lib/agentTry";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
 
 const props = defineProps({ agent: { type: Object, required: true } });
 const emit = defineEmits(["updated"]);
 
 const rows = computed(() => steps(props.agent));
-const ready = computed(() => canGoLive(props.agent));
 
 const confirmOpen = ref(false);
 const going = ref(false);

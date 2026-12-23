@@ -101,16 +101,9 @@
 					@create="openCreate()"
 				/>
 			</div>
-			<AgentPractice
-				v-if="practiceFor === current.name"
-				:agent="current"
-				:autofocus="fresh.name === current.name"
-				class="min-h-0 flex-1"
-				@chat-open="onPracticeOpen"
-			/>
 			<!-- The chat's layout while it is not open yet: the agent's warm-up loader in the centre
 			     (the same one the empty thread plays), the panel at its normal width on the right. -->
-			<div v-else class="flex min-h-0 flex-1">
+			<div class="flex min-h-0 flex-1">
 				<div class="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 px-5">
 					<AgentChatLoader v-if="preparing" :agent="loaderAgent" data-agent-preparing />
 					<template v-else>
@@ -171,8 +164,7 @@ import AgentPanel from "./components/AgentPanel.vue";
 import AgentAvatar from "./components/AgentAvatar.vue";
 import AgentSetupDialog from "./components/AgentSetupDialog.vue";
 import TemplateCard from "./components/TemplateCard.vue";
-import AgentPractice from "./components/AgentPractice.vue";
-import { addedLine, fresh, isPracticeRefusal, needsPractice } from "@/lib/agentPractice";
+import { addedLine } from "@/lib/agentPractice";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
 const route = useRoute();
@@ -251,20 +243,12 @@ function forwardMarketplaceHash() {
 
 // The agent's thread (true), or (when the server refuses) its panel with the refusal (false).
 // `quiet` keeps the message on screen while a retry loop asks again.
-const practiceFor = ref("");
 async function open(name, { quiet = false } = {}) {
 	selected.value = name;
-	if (practiceFor.value !== name) practiceFor.value = "";
 	if (!quiet) {
 		startError.value = "";
 		readyRun++; // another pick ends a running retry loop
 		preparing.value = false;
-	}
-	// A locked draft shows its practice card; asking the server to chat would only be refused.
-	if (needsPractice(agents.value.find((a) => a.name === name))) {
-		practiceFor.value = name;
-		preparing.value = false;
-		return false;
 	}
 	// An edited agent still syncing (the card says so): wait on the card, do not ask the server to chat
 	// and be refused. A NEW agent (never synced) opens its chat at once: the server holds the message.
@@ -278,12 +262,6 @@ async function open(name, { quiet = false } = {}) {
 		return true;
 	} catch (e) {
 		lastStartError = errMessage(e);
-		// A draft that has not practised: its page is the practice, not an error.
-		if (isPracticeRefusal(e)) {
-			practiceFor.value = name;
-			preparing.value = false;
-			return false;
-		}
 		if (!quiet) {
 			startError.value = lastStartError;
 			if (isNotReady(e)) getReady(name); // still syncing: keep asking, then open by itself
@@ -300,7 +278,6 @@ async function readyThenOpen(name) {
 	await refresh();
 	const row = agents.value.find((a) => a.name === name);
 	if (!row) return true; // deleted meanwhile: nothing to wait for
-	if (needsPractice(row)) return open(name, { quiet: true });
 	const waiting = row.enabled && row.sync?.status === "Pending" && row.sync?.synced_at;
 	if (waiting) return false;
 	const opened = await open(name, { quiet: true });
@@ -317,7 +294,7 @@ async function getReady(name) {
 	// Read the card (cheap, read only) until it says ready, then ask for the thread once. A card
 	// that is off or Failed never mends by itself: ask once so the panel shows the real refusal.
 	await waitForAgentChat(() => readyThenOpen(name), {
-		shouldStop: () => gone || refused || run !== readyRun || practiceFor.value === name,
+		shouldStop: () => gone || refused || run !== readyRun,
 	});
 	if (gone || run !== readyRun) return;
 	preparing.value = false;
@@ -374,24 +351,13 @@ async function onDeleted(name) {
 
 // The setup made the agent: reload the roster, then open its chat (with "Getting the agent ready").
 async function onCreated(name, made = {}) {
-	if (made.added && made.routines)
-		toast.success(addedLine(made.agent_name || "Your agent", made.routines));
 	selected.value = name; // so the page is not blank if the dialog closes before the thread opens
-	fresh.name = name;
 	await refresh();
-	// A new draft starts with its practice, focus on Run practice. A draft that was added to and has
-	// new routines to practise is a draft that needs practice too: its chat is never asked for here.
-	if (needsPractice(agents.value.find((a) => a.name === name))) practiceFor.value = name;
-	else getReady(name);
-}
-
-// The practice report opened the chat: ask for the thread now.
-async function onPracticeOpen() {
-	const name = practiceFor.value;
-	if (!name) return;
-	await refresh(); // the row now says practised, so the thread does not lock again
-	practiceFor.value = "";
-	open(name);
+	if (made.added && made.routines) {
+		const draft = agents.value.find((a) => a.name === name)?.draft;
+		toast.success(addedLine(made.agent_name || "Your agent", made.routines, draft));
+	}
+	getReady(name);
 }
 
 onMounted(() => {

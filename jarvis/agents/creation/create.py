@@ -1,5 +1,5 @@
-"""Create the agent from a setup, only after the gate passes (M-156), and the go-live check
-(M-159: the test questions must pass first).
+"""Create the agent from a setup, only after the gate passes (M-156), and switch its practised
+routines on.
 
 The agent is made through the existing make path (``api_agents.create_card``, owner draft,
 BLD-1), or the template make (``builder_template_use.Use``) when a template was picked. Its
@@ -13,7 +13,7 @@ from frappe.utils import cint
 
 from jarvis.agents.creation import engine, gate, plan, routine_suggest
 
-MIN_TESTS_RIGHT = 3  # G10
+MIN_TESTS_RIGHT = 3  # G10: test questions seeded for the person to try
 DEFAULT_COLOR = "#0d9488"  # teal: the face colour of a setup that never picked one
 
 
@@ -110,7 +110,7 @@ def _make_and_link(agent, doc, rows: list[dict]) -> list[dict]:
 			if m["routine"] not in have
 		],
 	}
-	# All routines off (or none): a chat-only helper, nothing to practise, chat is open.
+	# All routines off (or none): a chat-only helper, nothing to practise.
 	data["passed"] = not any(
 		r["enabled"] and r["routine"] and r.get("verdict") != "right" for r in data["routines"]
 	)
@@ -184,7 +184,7 @@ def _give_tools(agent, rows: list[dict]) -> None:
 	from jarvis.agents import agent_apps, api_agents
 
 	# enabled: a routine can only be saved on, and a practice run admitted for, an enabled agent
-	# (``access.may_use``); the chat lock keeps the draft closed until practice passes.
+	# (``access.may_use``). A draft's routines never run.
 	# Every row counts, switched off or not: a routine can only be saved on an agent that has its
 	# apps, and a row she switched off must still be saved so she can switch it on later.
 	every = _all_on(rows)
@@ -244,8 +244,8 @@ def made_rows(rows: list[dict], made: list[dict]) -> list[dict]:
 
 
 def switch_on_routines(agent_doc) -> None:
-	"""Go live: switch on the routines the practice left ON (the plan's enabled flag, not turned
-	off). One routine that refuses stays off; the rest still go on."""
+	"""Switch on the routines that are ON in the practice and marked right. Any other stays off and
+	waits for a practice run. One routine that refuses stays off; the rest still go on."""
 	from jarvis.agents import routine_store
 
 	try:
@@ -253,25 +253,12 @@ def switch_on_routines(agent_doc) -> None:
 	except ValueError:
 		return
 	for item in data.get("routines") or []:
-		if not (item.get("routine") and item.get("enabled")):
+		if not (item.get("routine") and item.get("enabled") and item.get("verdict") == "right"):
 			continue
 		try:
 			routine_store.set_enabled(item["routine"], True, owner=agent_doc.owner)
 		except (frappe.ValidationError, frappe.PermissionError):
 			frappe.clear_last_message()
-
-
-def take_live_check(agent_doc) -> None:
-	"""G10 (M-159): 3 or more test questions marked right before Go live. Raises plain words."""
-	from jarvis.agents import guided_test
-
-	tests = guided_test.summary(agent_doc.test_questions)
-	if tests["right"] < MIN_TESTS_RIGHT or tests["wrong"]:
-		frappe.throw(
-			_(
-				"Try it first: mark at least {0} test answers right, and none wrong, before it goes live."
-			).format(MIN_TESTS_RIGHT)
-		)
 
 
 BRIEF_CAP = 1500  # the brief's own cap (chat.agent_persona.BRIEF_CAP); the day text fits what is left
@@ -437,7 +424,7 @@ def _q(question: str, expect: str) -> dict:
 
 
 def _seed_tests(parts: list, activity: dict | None = None) -> list[dict]:
-	"""Test questions for the agent's chat (G10 needs ``MIN_TESTS_RIGHT`` marked right, so there are
+	"""Test questions for the agent's chat (the card says try ``MIN_TESTS_RIGHT``, so there are
 	always at least that many, and never more than a draft keeps). Her real work first (from her
 	work profile ``activity`` doctypes), then "What do you do for my X?", then the generic ones as filler."""
 	from jarvis.agents import guided_test

@@ -1,5 +1,5 @@
 // The way a draft agent goes live, as the side panel's "Get it ready" card and the chat's Try
-// read it: Practice (only for an agent with routines), Try 3 questions, Go live. Pure helpers.
+// read it: Try 3 questions (optional), Go live. Pure helpers.
 
 export const MIN_RIGHT = 3;
 // The server keeps a question by its first 300 characters (guided_test.MAX_TEXT).
@@ -20,9 +20,6 @@ export const testsOf = (agent) => (Array.isArray(agent?.tests) ? agent.tests : [
 // The person is trying a draft agent: the owner's draft.
 export const isTrying = (agent) => !!agent && !!agent.draft && !!agent.is_owner;
 
-export const practiceWanted = (agent) => !!agent?.needs_practice;
-export const practicePending = (agent) => practiceWanted(agent) && !agent?.practice_passed;
-
 export function counts(agent) {
 	const tests = testsOf(agent);
 	return {
@@ -32,53 +29,29 @@ export function counts(agent) {
 	};
 }
 
-// Go live is offered only when the server would take it: practice passed (when it applies),
-// 3 answers right and none wrong.
-export function canGoLive(agent) {
-	const { right, wrong } = counts(agent);
-	return isTrying(agent) && !practicePending(agent) && right >= MIN_RIGHT && wrong === 0;
-}
-
-// The checklist rows: {key, n, title, sub, state: "done" | "now" | "later"}.
+// The checklist rows: {key, n, title, sub, state: "done" | "now"}. Nothing blocks Go live.
 export function steps(agent) {
 	const { right, wrong } = counts(agent);
-	const out = [];
-	const hasPractice = practiceWanted(agent);
-	if (hasPractice) {
-		const n = agent.routines_right || 0; // ON routines marked right, not every routine
-		out.push({
-			key: "practice",
-			title: "Practice",
-			state: practicePending(agent) ? "now" : "done",
-			sub: practicePending(agent)
-				? "Not run yet"
-				: n
-				? `${n} ${n === 1 ? "routine" : "routines"} right`
-				: "Done",
-		});
-	}
-	const tryDone = right >= MIN_RIGHT && wrong === 0;
-	const tryNow = !practicePending(agent);
-	out.push({
-		key: "try",
-		title: `Try ${MIN_RIGHT} questions`,
-		state: tryDone ? "done" : tryNow ? "now" : "later",
-		sub: tryNow ? `${Math.min(right, MIN_RIGHT)} of ${MIN_RIGHT} right` : "",
-	});
-	const ready = canGoLive(agent);
-	out.push({
-		key: "live",
-		title: "Go live",
-		state: ready ? "now" : "later",
-		sub: ready
-			? agent.routines_count
-				? "Its routines start running"
-				: "Ready to go live"
-			: hasPractice
-			? "After the steps above"
-			: "After the step above",
-	});
-	return out.map((s, i) => ({ ...s, n: i + 1 }));
+	return [
+		{
+			key: "try",
+			n: 1,
+			title: `Try ${MIN_RIGHT} questions`,
+			state: right >= MIN_RIGHT && wrong === 0 ? "done" : "now",
+			sub: `${Math.min(right, MIN_RIGHT)} of ${MIN_RIGHT} right. Optional.`,
+		},
+		{ key: "live", n: 2, title: "Go live", state: "now", sub: "Ready when you are" },
+	];
+}
+
+// What the Go live confirm says: a second line when answers are still marked wrong.
+export function goLiveMessage(agent) {
+	const { wrong } = counts(agent);
+	const message =
+		"Once live, you can share it, turn its routines on and connect it to Telegram.";
+	if (!wrong) return message;
+	const left = wrong === 1 ? "1 answer is" : `${wrong} answers are`;
+	return `${message}\n${left} still marked wrong.`;
 }
 
 // The test row an answer belongs to: the question the person asked just before it.
@@ -91,7 +64,7 @@ export const testFor = (agent, question) => {
 
 // The test questions not asked yet in this chat: no mark, and no user message with that text.
 export function chipQuestions(agent, messages) {
-	if (!isTrying(agent) || practicePending(agent)) return [];
+	if (!isTrying(agent)) return [];
 	const asked = new Set(
 		(messages || []).filter((m) => m.role === "user").map((m) => normQuestion(m.content))
 	);

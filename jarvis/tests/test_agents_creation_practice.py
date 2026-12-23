@@ -1,4 +1,4 @@
-"""Practice after creation (M-164): the chat lock, the verdicts, turn off, owner only, go live."""
+"""Practice after creation (M-164): the open chat, the verdicts, turn off, owner only, go live."""
 
 from __future__ import annotations
 
@@ -49,24 +49,22 @@ class PracticeCase(CreationCase):
 		return None
 
 
-class TestChatLock(PracticeCase):
-	def test_chat_stays_closed_until_every_routine_is_right_but_try_is_open(self):
-		"""A new draft must not chat before its routines are practised; the practice itself must still run."""
+class TestDraftChat(PracticeCase):
+	def test_a_draft_chats_before_and_during_practice(self):
+		"""The owner of a draft must never be held out of its chat by the practice."""
 		agent = self.made_agent()
-		refusal = self.chat_refusal(agent)
-		self.assertEqual(door.refusal_code(refusal), "practice_needed")
-		self.assertIn("Run the practice first", str(refusal))
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "needs_practice"), 1)
+		self.assertIsNone(self.chat_refusal(agent))
 		door.check(agent, OWNER, kind="try")
 		with _as(OWNER):
 			practice.start(agent)
 			self.assertFalse(practice.report(agent)["chat_open"])
 			wrong = practice.mark(agent, self.routines(agent)[0], "wrong")
 		self.assertFalse(wrong["chat_open"])
-		self.assertIsNotNone(self.chat_refusal(agent))
+		self.assertIsNone(self.chat_refusal(agent))
 		with _as(OWNER):
 			right = practice.mark(agent, self.routines(agent)[0], "right")
 		self.assertTrue(right["chat_open"])
-		self.assertIsNone(self.chat_refusal(agent))
 
 	def test_an_old_draft_without_the_practice_flag_keeps_chatting(self):
 		"""Drafts made before this change have no practice; locking them would strand them."""
@@ -125,8 +123,34 @@ class TestGoLive(PracticeCase):
 			practice.start(agent)
 			practice.mark(agent, first, "right")
 			practice.turn_off(agent, second)
-			with patch.object(create, "take_live_check"):
-				api_agents.take_live(agent)
+			api_agents.take_live(agent)
+		self.assertEqual(frappe.db.get_value("Jarvis Routine", first, "enabled"), 1)
+		self.assertEqual(frappe.db.get_value("Jarvis Routine", second, "enabled"), 0)
+
+	def test_go_live_without_practice_leaves_the_routines_off_and_waiting(self):
+		"""A draft goes live untried, but a routine nobody checked must not start by itself."""
+		agent = self.made_agent()
+		routine = self.routines(agent)[0]
+		with _as(OWNER):
+			api_agents.take_live(agent)
+			dto = api_routines.list_routines(agent)["data"][0]
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "is_draft"), 0)
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "needs_practice"), 1)
+		self.assertEqual(frappe.db.get_value("Jarvis Routine", routine, "enabled"), 0)
+		self.assertEqual(dto["practice"], {"included": True})
+
+	def test_go_live_switches_on_only_the_routines_marked_right(self):
+		"""A routine marked wrong is still ON in the practice: go live must not start it."""
+		agent = self.made_agent(two=True)
+		first, second = self.routines(agent)
+		with _as(OWNER):
+			practice.start(agent)
+			practice.mark(agent, first, "right")
+			practice.mark(agent, second, "wrong")
+			held = {r["name"]: r["practice"] for r in api_routines.list_routines(agent)["data"]}
+			api_agents.take_live(agent)
+		# the draft's row says which one starts at go live
+		self.assertEqual(held, {first: {"included": True, "right": True}, second: {"included": True}})
 		self.assertEqual(frappe.db.get_value("Jarvis Routine", first, "enabled"), 1)
 		self.assertEqual(frappe.db.get_value("Jarvis Routine", second, "enabled"), 0)
 
@@ -142,8 +166,7 @@ class TestGoLiveReadsFresh(PracticeCase):
 			practice.mark(agent, first, "right")
 			practice.mark(agent, second, "right")
 			self.assertTrue(all(r["practice"] for r in api_routines.list_routines(agent)["data"]))
-			with patch.object(create, "take_live_check"):
-				live = api_agents.go_live(agent)["data"]
+			live = api_agents.go_live(agent)["data"]
 			self.assertEqual([r["practice"] for r in api_routines.list_routines(agent)["data"]], [None, None])
 		self.assertFalse(live["draft"])
 
@@ -204,7 +227,7 @@ class TestLiveAgentAndChatOnly(PracticeCase):
 		self.assertIsNone(self.chat_refusal(agent))
 
 	def test_practice_runs_for_a_live_agent_and_a_pass_switches_its_routines_on(self):
-		"""Routines added to a live agent are practised like a draft's; the chat lock stays drafts-only."""
+		"""Routines added to a live agent are practised like a draft's; the chat is never held."""
 		agent = self.made_agent()
 		frappe.db.set_value(DOCTYPE, agent, "is_draft", 0)
 		self.assertIsNone(self.chat_refusal(agent))

@@ -96,7 +96,7 @@ import { computed, ref } from "vue";
 import { Badge, Button, FormControl, toast } from "frappe-ui";
 import { correctChatAnswer, markChatAnswer, markTest } from "@/api/agentsFramework";
 import { errHtml } from "@/lib/errors";
-import { isTrying, practicePending, testFor } from "@/lib/agentTry";
+import { isTrying, testFor } from "@/lib/agentTry";
 
 const props = defineProps({
 	agent: { type: Object, required: true },
@@ -119,8 +119,7 @@ const mode = computed(() => {
 			? found.value?.test?.verdict || ""
 			: "";
 	}
-	if (!isTrying(props.agent) || practicePending(props.agent) || !props.question.trim())
-		return "";
+	if (!isTrying(props.agent) || !props.question.trim()) return "";
 	const t = found.value?.test;
 	// the rule of this answer was just saved: it is not judged again, the next answer is
 	if (fixed.value && !t?.verdict) return "fixed";

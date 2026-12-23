@@ -45,13 +45,14 @@ describe("Try asking chips", () => {
 		expect(w.findAll("[data-try-chip]")).toHaveLength(3);
 	});
 
-	it("shows no chips while practice is pending, or for a live agent", () => {
-		const pending = agent(tests("", "", ""), { needs_practice: true, practice_passed: false });
+	it("shows chips for an unpractised draft, none for a live agent", () => {
+		const unpractised = agent(tests("", "", ""), {
+			needs_practice: true,
+			practice_passed: false,
+		});
 		expect(
-			mount(AgentTryChips, { props: { agent: pending } })
-				.find("[data-try-chips]")
-				.exists()
-		).toBe(false);
+			mount(AgentTryChips, { props: { agent: unpractised } }).findAll("[data-try-chip]")
+		).toHaveLength(3);
 		const live = agent(tests("", "", ""), { draft: false });
 		expect(
 			mount(AgentTryChips, { props: { agent: live } })
@@ -177,12 +178,15 @@ describe("Right / Wrong under an answer", () => {
 		expect(w.find("[data-verdict-pill]").attributes("data-verdict")).toBe("wrong");
 	});
 
-	it("shows nothing for a live agent or while practice is pending", () => {
+	it("has the box for an unpractised draft, nothing for a live agent", () => {
+		const box = (a) =>
+			mount(AgentAnswerVerdict, { props: { agent: a, question: "Q0?", last: true } });
+		const unpractised = agent(tests("", "", ""), {
+			needs_practice: true,
+			practice_passed: false,
+		});
+		expect(box(unpractised).find("[data-verdict-box]").exists()).toBe(true);
 		const live = agent(tests("", "", ""), { draft: false });
-		expect(
-			mount(AgentAnswerVerdict, { props: { agent: live, question: "Q0?", last: true } })
-				.find("[data-answer-verdict]")
-				.exists()
-		).toBe(false);
+		expect(box(live).find("[data-answer-verdict]").exists()).toBe(false);
 	});
 });
