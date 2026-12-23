@@ -1503,8 +1503,7 @@ def turns_with_open_effects(target: str) -> list[str]:
 		FROM `tabJarvis Turn Effect` e INNER JOIN `tabJarvis Chat Turn` t ON t.run_id = e.turn
 		WHERE t.relay_target_id=%(t)s
 		  AND e.status IN ('pending','running')
-		  AND ( e.status='pending'
-		        OR (e.status='running' AND (e.claimed_at IS NULL OR e.claimed_at < %(stale)s)) )""",
+		  AND ( e.status='pending' OR e.claimed_at IS NULL OR e.claimed_at < %(stale)s )""",
 		{"t": target, "stale": stale_cut},
 	)
 	return [r[0] for r in rows]

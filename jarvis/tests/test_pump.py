@@ -2086,7 +2086,7 @@ class TestCreditLifecycle(_PumpTestCase):
 		self.assertEqual(pump._pump_local_reservations(self._target), 0, "credit released at settlement")
 
 	def test_finished_turn_never_holds_a_credit(self):
-		"""The 15-minute age-out cancels a queued turn without clearing ``reserved``."""
+		"""A finished turn left with ``reserved=1`` must not use up a slot."""
 		conv = self._mk_conv()
 		rid = "pmp_aged"
 		self._mk_turn(conv, rid, self._mk_msg(conv), "queued", version=1, reserved=1)

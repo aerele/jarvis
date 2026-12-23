@@ -203,7 +203,8 @@ def _lock_shard(target: str) -> None:
 
 
 def on_conversation_trash(doc, method=None) -> None:
-	"""doc_events hook: cascade-delete a deleted conversation's Turn rows so a
+	"""doc_events hook: cascade-delete a deleted conversation's Turn rows (and their
+	Turn Effect rows, which nothing could find afterwards) so a
 	removed conversation never leaves ghost queued/dispatching rows in the
 	admission shard. Best-effort - never blocks the trash, with one exception: a
 	write conflict (1020 / 1213) is raised to the caller. The server has by then
@@ -212,6 +213,10 @@ def on_conversation_trash(doc, method=None) -> None:
 	messages and Turn rows behind. Raised, it reaches whoever owns the transaction:
 	``clear_chat_history`` replays the delete (``txn.replay_on_conflict``)."""
 	try:
+		# get_all: the cascade must reach every turn, whoever sent it.
+		turns = frappe.get_all(TURN, filters={"conversation": doc.name}, pluck="name")
+		if turns:
+			frappe.db.delete("Jarvis Turn Effect", {"turn": ("in", turns)})
 		frappe.db.delete(TURN, {"conversation": doc.name})
 	except Exception as e:
 		if txn.is_write_conflict(e):
@@ -2206,6 +2211,7 @@ def _sweep_age_out(targets: set[str]) -> int:
 			continue
 		affected = _run_cas(
 			f"""UPDATE `tab{TURN}` SET state='cancelled', cancel_reason=%(reason)s,
+			reserved=0, reservation_expires_at=NULL,
 			done_at=%(now)s, version=version+1 WHERE run_id=%(r)s AND state='queued' {legacy_clause()}""",
 			{"reason": reason, "now": _now(), "r": r["run_id"]},
 		)

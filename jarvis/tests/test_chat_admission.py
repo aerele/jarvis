@@ -1622,12 +1622,13 @@ class TestCancelDurableMarker(_AdmissionTestCase):
 		self._insert_turn(conv, "old", seed, "queued")
 		# Age the queued row past the max-age threshold.
 		past = frappe.utils.add_to_date(None, seconds=-(admission.QUEUED_MAX_AGE_S + 120))
-		frappe.db.set_value(TURN, "old", "enqueued_at", past, update_modified=False)
+		frappe.db.set_value(TURN, "old", {"enqueued_at": past, "reserved": 1}, update_modified=False)
 		frappe.db.commit()
 		with patch.object(chat_api, "_dispatch_turn", side_effect=lambda *a, **k: None):
 			summary = admission.sweep()
 		self.assertGreaterEqual(summary["aged_out"], 1)
 		self.assertEqual(self._state("old"), "cancelled")
+		self.assertEqual(frappe.db.get_value(TURN, "old", "reserved"), 0)
 		markers = frappe.get_all(
 			MSG,
 			filters={"conversation": conv, "role": "assistant", "error": admission.AGE_OUT_REASON},

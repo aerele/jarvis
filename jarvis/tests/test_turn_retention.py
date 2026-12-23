@@ -10,7 +10,7 @@ from unittest.mock import patch
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis.chat import turn_retention
+from jarvis.chat import admission, turn_retention
 
 P = "trt-"
 
@@ -137,14 +137,20 @@ class TestTurnRetention(FrappeTestCase):
 		self.assertEqual(frappe.db.count("Jarvis Chat Message", {"conversation": f"{P}c-batch"}), messages)
 		self.assertTrue(frappe.db.exists("Jarvis Conversation", f"{P}c-batch"))
 
-	def test_keep_days_unset_is_30_zero_is_off_and_small_values_floor_at_7(self):
-		cases = ((None, 30), ("", 30), ("0", 0), ("-5", 0), ("3", 7), ("45", 45))
+	def test_keep_days_unset_is_30_zero_is_off_and_others_stay_in_range(self):
+		cases = ((None, 30), ("", 30), ("0", 0), ("-5", 0), ("3", 7), ("45", 45), ("999999", 36500))
 		for raw, expected in cases:
 			with (
 				self.subTest(raw=raw),
 				patch.object(frappe.db, "sql", return_value=[(raw,)] if raw is not None else []),
 			):
 				self.assertEqual(turn_retention.keep_days(), expected)
+
+	def test_deleting_a_chat_deletes_its_effects(self):
+		turn = self._chat("trash")
+		admission.on_conversation_trash(frappe._dict(name=f"{P}c-trash"))
+		self.assertFalse(frappe.db.exists("Jarvis Chat Turn", turn))
+		self.assertFalse(frappe.db.exists("Jarvis Turn Effect", {"turn": turn}))
 
 	def test_off_deletes_nothing(self):
 		with (

@@ -25,6 +25,7 @@ TURN = "Jarvis Chat Turn"
 EFFECT = "Jarvis Turn Effect"
 DEFAULT_KEEP_DAYS = 30
 MIN_KEEP_DAYS = 7
+MAX_KEEP_DAYS = 36500  # a bigger number makes the cutoff date invalid
 BATCH_SIZE = 2000
 MAX_BATCHES_PER_RUN = 25
 # Daily jobs share the long worker with the chat pump on sites without a chat worker:
@@ -68,7 +69,7 @@ def keep_days() -> int:
 	days = frappe.utils.cint(raw)
 	if days <= 0:
 		return 0
-	return max(days, MIN_KEEP_DAYS)
+	return min(max(days, MIN_KEEP_DAYS), MAX_KEEP_DAYS)
 
 
 def _delete_batch(names: list[str]) -> None:
@@ -87,9 +88,8 @@ def _delete_batch(names: list[str]) -> None:
 
 
 def _deletable_turns(cutoff, limit: int) -> list[str]:
-	# Raw SQL: correlated checks against five tables; frappe.qb cannot express the "user
-	# message just before a failed reply" lookup. The effect check is a correlated NOT IN on
-	# purpose: MariaDB 12 plans the same NOT EXISTS as a full scan of the effect table
+	# Raw SQL, because the plan depends on the exact form of these correlated checks. The
+	# effect check is a correlated NOT IN on purpose: MariaDB 12 plans the same NOT EXISTS as a full scan of the effect table
 	# (11 s per batch at 10M rows), while NOT IN uses the ``turn`` index (0.02 s).
 	return frappe.db.sql_list(
 		"""
