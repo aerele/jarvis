@@ -85,6 +85,9 @@ class WhenCase(EngineCase):
 						"date": add_days(nowdate(), date) if date is not None else None,
 					}
 				).insert()
+				if date is None:
+					# The field's own default ("Today") fills an empty date on insert.
+					frappe.db.set_value("ToDo", doc.name, "date", None)
 				self.names.append(doc.name)
 
 	def find(self, **over) -> tuple:
