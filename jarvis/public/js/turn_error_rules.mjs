@@ -135,6 +135,25 @@ export default [
     "status": false
   },
   {
+    "code": "source_unavailable",
+    "pattern": "^the source file is unavailable",
+    "headline": "The source file is gone",
+    "row": "T2-chat-turn-04",
+    "title": "The source file is gone",
+    "reason": "The file this chat was reading is no longer available.",
+    "memberSteps": [
+      "Select the source file again, then send your message."
+    ],
+    "adminSteps": [
+      "Select the source file again, then send your message."
+    ],
+    "passOn": "",
+    "side": "erp",
+    "tone": "fix",
+    "retryable": false,
+    "status": false
+  },
+  {
     "code": "directive_refused",
     "pattern": "^(model and runtime changes are not available in chat|the message contains a character that cannot be sent)",
     "headline": "Message has a blocked part",
