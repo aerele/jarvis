@@ -1154,6 +1154,8 @@ _PERSON_FLAGS: tuple[tuple[str, str], ...] = (
 )
 # The added part stays near 300 characters: a value that would pass it is left out.
 _PERSON_DEFAULTS_CAP = 300
+# A site with more companies than this names none of the others.
+_COMPANIES_CAP = 5
 # The message origin of an agent's routine run (``user_agent_scheduler.start_run``).
 ROUTINE_ORIGIN = "macro"
 
@@ -1187,6 +1189,8 @@ def _person_defaults_clause(chat_user: str, conv, origin: str = "") -> str:
 		value = _one_default(defaults, key)
 		if value:
 			items.append(f"{label} {value}")
+		if value and key == "company":
+			items += _other_companies(chat_user, defaults)
 	for key, label in _PERSON_FLAGS:
 		if str(_one_default(defaults, key)) == "1":
 			items.append(label)
@@ -1197,6 +1201,23 @@ def _person_defaults_clause(chat_user: str, conv, origin: str = "") -> str:
 			break
 		added += piece
 	return out + added
+
+
+def _other_companies(chat_user: str, defaults: dict) -> list[str]:
+	"""``["other companies A, B"]``: the ones the person may read besides their default. An agent
+	that hears of one company only takes "X" for a short form of "X (Demo)". [] with one company,
+	with too many to say, or on a failed read."""
+	mine = defaults.get("company") or defaults.get("Company")
+	try:
+		names = frappe.get_list(
+			"Company", user=chat_user, pluck="name", order_by="name", limit=_COMPANIES_CAP + 1
+		)
+	except Exception:
+		return []
+	others = [_plain_value(n) for n in names if n != mine and [n] != mine]
+	if not others or len(names) > _COMPANIES_CAP:
+		return []
+	return ["other companies " + ", ".join(others)]
 
 
 # The defaults that name a record a User Permission can limit, and that record's type.
@@ -1243,6 +1264,11 @@ def _one_default(defaults: dict, key: str) -> str:
 		value = defaults.get(key.replace("_", " ").title())
 	if isinstance(value, list | tuple):
 		value = value[0] if len(value) == 1 else ""
+	return _plain_value(value)
+
+
+def _plain_value(value) -> str:
+	"""``value`` as one short line that cannot break the trusted bracket."""
 	text = re.sub(r"\s+", " ", str(value or "")).strip()
 	for char in "[]`;":
 		text = text.replace(char, "")
