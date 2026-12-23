@@ -651,6 +651,53 @@ class TestPanel5PrepareKill(_PipelineCase):
 		self.assertEqual(frappe.db.count(SESSION, {"user": TEST_USER}), 1)
 
 
+class TestPrepareCrashFreesTheSlot(_PipelineCase):
+	"""An error that escapes prepare must end the turn at once. It used to leave the turn
+	``preparing`` with its chat slot for 5+ minutes, so 4 crashes blocked every chat."""
+
+	def _run(self, rid, target, attribute, side_effect):
+		conv = self._mk_conv()
+		self._mk_turn(conv, rid, self._mk_msg(conv, content="hi"), "queued", version=1, reserved=1)
+		with (
+			self._gateway(_FakeSess()),
+			self._pump_on(),
+			patch.object(target, attribute, side_effect=side_effect),
+		):
+			prepare.run_prepare(rid, self._target)
+		return conv
+
+	def _errors(self, rid):
+		return [p for p in self._pubs if p.get("kind") == "run:error" and p.get("run_id") == rid]
+
+	def test_crash_ends_the_turn_and_shows_the_error_on_the_reply(self):
+		# A write conflict counts too: Frappe re-runs that job, but the re-run skips the turn.
+		for i, exc in enumerate((RuntimeError("boom"), frappe.QueryDeadlockError("conflict"))):
+			with self.subTest(exc=type(exc).__name__):
+				rid = f"pmp_crash_{i}"
+				self._run(rid, prepare, "_load_context", exc)
+				self.assertEqual(self._state(rid), "errored")
+				self.assertEqual(int(self._val(rid, "reserved")), 0)
+				reply = frappe.db.get_value(
+					MSG, self._val(rid, "assistant_message"), ["streaming", "error"], as_dict=True
+				)
+				self.assertEqual((int(reply.streaming), bool(reply.error)), (0, True))
+				self.assertEqual(len(self._errors(rid)), 1)
+
+	def test_crash_while_creating_the_reply_row_still_frees_the_slot(self):
+		rid = "pmp_crash_insert"
+		self._run(rid, prepare, "_create_placeholder_locked", RuntimeError("boom"))
+		self.assertEqual(self._state(rid), "errored")
+		self.assertEqual(int(self._val(rid, "reserved")), 0)
+		self.assertEqual(len(self._errors(rid)), 1)
+
+	def test_crash_after_ready_does_not_error_the_turn(self):
+		rid = "pmp_crash_ready"
+		self._run(rid, pump, "ensure_pump", RuntimeError("boom"))
+		self.assertEqual(self._state(rid), "ready")
+		self.assertFalse(frappe.db.get_value(MSG, self._val(rid, "assistant_message"), "error"))
+		self.assertEqual(self._errors(rid), [])
+
+
 # --------------------------------------------------------------------------- #
 # 4. PANEL 8 — unfinishable enrichment -> force-done at 3 -> turn reaches done
 # --------------------------------------------------------------------------- #
