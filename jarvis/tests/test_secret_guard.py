@@ -230,7 +230,10 @@ class TestReadToolsRefuseSecrets(FrappeTestCase):
 		# Frappe splits "*, name" into two fields, so the star must be seen inside the entry.
 		for fields in (["*, name"], ["name, *"], "*, name"):
 			with self.subTest(fields=fields):
-				rows = get_list("User", fields=fields, filters={"name": "Administrator"})
+				try:
+					rows = get_list("User", fields=fields, filters={"name": "Administrator"})
+				except frappe.DataError:
+					continue  # Frappe 15 refuses a star after a comma itself, so nothing is read
 				self.assertEqual(rows[0]["name"], "Administrator")
 				self.assertNotIn("api_key", rows[0])
 				self.assertNotIn("reset_password_key", rows[0])
