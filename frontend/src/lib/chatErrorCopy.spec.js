@@ -80,7 +80,8 @@ describe("causeOf and thrownActionError", () => {
 	it("a 503 says the server is restarting, not crashed, and offers no report", () => {
 		expect(thrownActionError(server("", { status: 503 }), "Could not confirm.")).toEqual({
 			code: "ServerRestarting",
-			message: "The server is restarting or busy. Wait a minute, then try again.",
+			message:
+				"The server is restarting or busy. Wait a minute, check if the action ran, then try again if it did not.",
 		});
 	});
 	it("a 5xx is internal even with a server sentence", () => {

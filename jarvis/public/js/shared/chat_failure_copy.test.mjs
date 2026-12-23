@@ -135,11 +135,11 @@ test("a stuck AI change names its cause, with the admin step or a pointer to the
   );
   assert.equal(
     applyStuckCopy("unreachable", false),
-    "Your ERP could not contact Jarvis to finish the AI change. Ask your workspace admin to retry the change."
+    "Your ERP could not send the AI change: the connection failed. Ask your workspace admin to retry the change."
   );
   assert.equal(
     applyStuckCopy("rate_limited", true),
-    "Jarvis was limiting requests when your AI change was sent. Wait a few minutes, then select Retry."
+    "Too many requests were in progress when your AI change was sent. Wait a few minutes, then select Retry."
   );
   for (const unknown of ["", "later", "constructor", undefined, null, 7])
     assert.equal(applyStuckCopy(unknown, true), "");

@@ -203,10 +203,10 @@ describe("llm_apply_stuck (jarvis#825)", () => {
 		verdict({ ready: false, reason: "llm_apply_stuck", apply_state: "unreachable" });
 		expect(await llmApplyStuckState()).toBe("unreachable");
 		expect(applyStuckMessage("unreachable", true)).toBe(
-			"Your ERP could not contact Jarvis to finish the AI change. Select Retry. If it fails again, report the problem to support."
+			"Your ERP could not send the AI change: the connection failed. Select Retry. If it fails again, report the problem to support."
 		);
 		expect(applyStuckMessage("unreachable", false)).toBe(
-			"Your ERP could not contact Jarvis to finish the AI change. Ask your workspace admin to retry the change."
+			"Your ERP could not send the AI change: the connection failed. Ask your workspace admin to retry the change."
 		);
 		// An older server, a token this client does not know, or another reason.
 		forgetReady();

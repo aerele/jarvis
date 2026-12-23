@@ -120,11 +120,11 @@ const APPLY_STUCK_ROWS = {
     "Wait a few minutes. If it does not finish, select Retry.",
   ],
   unreachable: [
-    "Your ERP could not contact Jarvis to finish the AI change.",
+    "Your ERP could not send the AI change: the connection failed.",
     "Select Retry. If it fails again, report the problem to support.",
   ],
   rate_limited: [
-    "Jarvis was limiting requests when your AI change was sent.",
+    "Too many requests were in progress when your AI change was sent.",
     "Wait a few minutes, then select Retry.",
   ],
 };

@@ -137,9 +137,9 @@ export default [
   {
     "code": "source_unavailable",
     "pattern": "^the source file is unavailable",
-    "headline": "The source file is gone",
+    "headline": "The source file is not available",
     "row": "T2-chat-turn-04",
-    "title": "The source file is gone",
+    "title": "The source file is not available",
     "reason": "The file this chat was reading is no longer available.",
     "memberSteps": [
       "Select the source file again, then send your message."
