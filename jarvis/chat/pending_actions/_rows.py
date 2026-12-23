@@ -21,6 +21,8 @@ while the column exists); older cards keep the all-or-nothing confirm."""
 from __future__ import annotations
 
 import json
+import time
+from contextlib import nullcontext
 
 import frappe
 
@@ -55,6 +57,7 @@ from jarvis.chat.pending_actions._store import (
 	rowcount,
 )
 from jarvis.permissions import refuse_in_tool_dispatch
+from jarvis.tools import _write_risk
 
 COLUMN = "row_state"
 CREATED, FAILED_ROW, REMOVED = "created", "failed", "removed"
@@ -103,10 +106,61 @@ def is_rowwise(row) -> bool:
 
 
 def load(row) -> dict:
-	"""``{"rows": {"<index>": {...}}}`` (a row with no entry is waiting)."""
+	"""``{"rows": {"<index>": {...}}, "run": {...} | None}``: a row with no entry is waiting;
+	``run`` is the card's background "Create all" (``_rows_run``), kept through every save so a
+	row's write never drops it."""
 	state = _json(row.get(COLUMN), {})
 	rows = state.get("rows") if isinstance(state, dict) else None
-	return {"rows": rows if isinstance(rows, dict) else {}}
+	run = state.get("run") if isinstance(state, dict) else None
+	return {"rows": rows if isinstance(rows, dict) else {}, "run": run if isinstance(run, dict) else None}
+
+
+# A background run is live while its job beats: a worker that died or a job that was killed
+# stops beating, and the card then reads as not running (Create all starts it again, and no
+# row is made twice: a row is made under the card's lock and recorded with it).
+RUN_STALE_S = 120
+QUEUED_GRACE_S = 30
+QUEUED_MAX_S = 1800
+
+
+def job_id(name: str) -> str:
+	return f"jarvis-rows-{name}"
+
+
+def _job_queued(name: str) -> bool:
+	try:
+		from frappe.utils.background_jobs import is_job_enqueued
+
+		return bool(is_job_enqueued(job_id(name)))
+	except Exception:
+		return False
+
+
+def run_of(row, state: dict | None = None) -> dict | None:
+	"""The card's background run while it is live, else None (no run, a card that is no longer
+	Pending, or a run whose job stopped beating: see ``RUN_STALE_S``)."""
+	run = (state or load(row)).get("run")
+	if row.status != PENDING or not isinstance(run, dict):
+		return None
+	age = time.time() - float(run.get("hb") or 0)
+	if run.get("state") == "running":
+		return run if age <= RUN_STALE_S else None
+	if age <= QUEUED_GRACE_S:
+		return run
+	return run if age <= QUEUED_MAX_S and _job_queued(row.name) else None
+
+
+def run_view(row, state: dict | None = None) -> dict | None:
+	"""``{"state": "queued" | "running" | "stopping", "total", "done", "failed"}`` or None."""
+	run = run_of(row, state)
+	if not run:
+		return None
+	return {
+		"state": "stopping" if run.get("stop") else run.get("state") or "queued",
+		"total": int(run.get("total") or 0),
+		"done": int(run.get("done") or 0),
+		"failed": int(run.get("failed") or 0),
+	}
 
 
 def total_of(row) -> int:
@@ -131,23 +185,32 @@ def counts_of(row, state: dict | None = None) -> dict:
 
 def _view(row, state: dict | None = None) -> dict:
 	state = state or load(row)
-	return {"rows": state["rows"], "counts": counts_of(row, state), "status": row.status}
+	return {
+		"rows": state["rows"],
+		"counts": counts_of(row, state),
+		"status": row.status,
+		"run": run_view(row, state),
+	}
 
 
 def _save(name: str, state: dict) -> bool:
 	"""Write the row states (the card's row is locked by the caller), only while Pending."""
+	stored = {"rows": state["rows"]}
+	if state.get("run"):
+		stored["run"] = state["run"]
 	frappe.db.sql(
 		"UPDATE `tabJarvis Pending Action` SET row_state=%(s)s, modified=%(now)s"
 		" WHERE name=%(n)s AND status='Pending'",
-		{"n": name, "s": _seal.canonical(state), "now": frappe.utils.now_datetime()},
+		{"n": name, "s": _seal.canonical(stored), "now": frappe.utils.now_datetime()},
 	)
 	return rowcount() == 1
 
 
-def _locked(name: str):
-	"""The row under ``FOR UPDATE NOWAIT`` (None: someone else holds it)."""
+def _locked(name: str, *, wait: bool = False):
+	"""The row under ``FOR UPDATE NOWAIT`` (None: someone else holds it); ``wait`` queues
+	for the lock instead (a stop must reach a card whose job holds the lock between rows)."""
 	try:
-		return get_row(name, lock="nowait"), True
+		return get_row(name, lock="update" if wait else "nowait"), True
 	except (frappe.QueryTimeoutError, frappe.QueryDeadlockError):
 		frappe.db.rollback()
 		return None, False
@@ -186,7 +249,11 @@ def _create_one(row, call: dict, index: int, state: dict) -> dict:
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist the row's state
 		return entry
 	args = {"doctype": item.get("doctype"), "values": item["values"]}
-	with agent_audit.agent_scope(_write_agent(row)):
+	# A card that was only partly dry-run (``checked``) never showed these rows to the sandbox,
+	# which is what refuses a save that runs DDL: so each row runs behind the same no-commit
+	# fence an uncarded write gets (the per-row commit below is outside it).
+	fence = _write_risk.no_commit_fence() if card_of(row).get("checked") else nullcontext()
+	with agent_audit.agent_scope(_write_agent(row)), fence:
 		result, _interfered, crash_tb = _dispatch(row, args)
 	from jarvis import api
 
@@ -212,7 +279,7 @@ def _create_one(row, call: dict, index: int, state: dict) -> dict:
 	return entry
 
 
-def _open_row(name: str, approver: str, conversation: str | None, arm=None):
+def _open_row(name: str, approver: str, conversation: str | None, arm=None, *, wait: bool = False):
 	"""Steps every row call shares. Returns ``(row, adopt, None)`` with the row LOCKED, or
 	``(None, None, refusal)``. The lock is released by the caller's commit."""
 	name = str(name or "").strip()
@@ -220,7 +287,7 @@ def _open_row(name: str, approver: str, conversation: str | None, arm=None):
 	if not allowed:
 		return None, None, _refusal(*_NOT_FOUND)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- end the snapshot before the lock
-	row, got = _locked(name)
+	row, got = _locked(name, wait=wait)
 	if not got:
 		return None, None, _refusal(*_BUSY)
 	if not row:
@@ -487,6 +554,7 @@ def _finish(row, approver: str, state: dict, *, adopt=None, defer: bool = False,
 		if status == FAILED:
 			result = api_failure(result, name)
 		cols["sealed_settlement"] = _seal.seal_settlement(name, {"result": result, "outcome": outcome})
+	state["run"] = None  # the card ends: nothing is running behind it any more
 	_save(name, state)
 	if status == FAILED or (result.get("data") or {}).get("failed"):
 		_end_run(row)
@@ -502,6 +570,7 @@ def _finish(row, approver: str, state: dict, *, adopt=None, defer: bool = False,
 		outcome=outcome_of(final.status, final.reason_code, "create_doc") if final else outcome,
 		rows=state["rows"],
 		counts=counts_of(row, state),
+		run=None,
 	)
 	return response
 

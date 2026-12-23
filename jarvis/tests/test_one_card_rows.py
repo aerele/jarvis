@@ -13,7 +13,7 @@ from frappe.tests.utils import FrappeTestCase
 from jarvis import api
 from jarvis.chat import actions_api
 from jarvis.chat import pending_actions as pa
-from jarvis.chat.pending_actions import _rows
+from jarvis.chat.pending_actions import _rows, _rows_run
 from jarvis.tests._pending_action_helpers import (
 	OTHER,
 	OWNER,
@@ -509,3 +509,207 @@ class TestUncardedCap(_Base):
 		self.assertIn("there is nothing to confirm", big["error"]["message"])
 		self.assertTrue(ok["ok"], ok)
 		self.assertEqual(len(self.made()), 20)
+
+
+class TestBackgroundRun(_Base):
+	"""Create all as one background job: one job per card, as the approver, stoppable, resumable."""
+
+	def start(self, token, rows=None, user=OWNER):
+		with patch("frappe.enqueue") as enqueue, as_user(user):
+			out = _rows_run.start_rows(token, rows)
+		return out, enqueue
+
+	def job(self, token, nonce, user="Administrator"):
+		"""The queued job, run by a worker whose session user is NOT the approver."""
+		with as_user(user):
+			_rows_run.run_job(token, nonce)
+
+	def nonce(self, token) -> str:
+		return _rows.load(self.row(token))["run"]["nonce"]
+
+	def test_start_queues_one_long_job_and_reports_the_run(self):
+		token = self.card(_docs(25))
+		out, enqueue = self.start(token)
+		self.assertEqual(out["data"]["run"], {"state": "queued", "total": 25, "done": 0, "failed": 0})
+		self.assertEqual(set(out["data"]), {"rows", "counts", "status", "run"})
+		enqueue.assert_called_once()
+		kw = enqueue.call_args.kwargs
+		self.assertEqual((kw["queue"], kw["deduplicate"]), ("long", True))
+		self.assertEqual(kw["job_id"], f"jarvis-rows-{token}")
+		self.assertEqual(self.made(), [])  # nothing is made inside the click
+
+	def test_a_second_click_while_a_run_is_live_starts_no_second_job(self):
+		token = self.card(_docs(25))
+		_out, first = self.start(token)
+		nonce = self.nonce(token)
+		again, second = self.start(token)
+		second.assert_not_called()
+		self.assertEqual(self.nonce(token), nonce)
+		self.assertEqual(again["data"]["run"]["state"], "queued")
+
+	def test_a_garbled_row_list_starts_nothing(self):
+		token = self.card(_docs(25))
+		for bad in ("{}", "3", "not json", "[]"):
+			with self.subTest(rows=bad), patch("frappe.enqueue") as enqueue, as_user(OWNER):
+				actions_api.start_rows(token, bad)
+				enqueue.assert_not_called()
+		self.assertIsNone(_rows.load(self.row(token))["run"])
+
+	def test_the_job_makes_every_row_as_the_approver_and_sends_one_continuation(self):
+		token = self.card(_docs(25))
+		self.start(token)
+		nonce = self.nonce(token)
+		self.job(token, nonce)  # the worker's session user is Administrator
+		self.assertEqual(len(self.made()), 25)
+		self.assertEqual(
+			set(frappe.get_all("ToDo", filters={"description": ["like", "pa-test-row-%"]}, pluck="owner")),
+			{OWNER},
+		)
+		self.assertEqual(self.row(token)["status"], "Executed")
+		self.assertEqual(len(_SEEN), 1)
+		self.job(token, nonce)  # a repeated or late job is a no-op
+		self.assertEqual(len(_SEEN), 1)
+		with as_user(OWNER):
+			self.assertIsNone(_rows.rows_view(token)["data"]["run"])
+
+	def test_a_row_the_approver_may_not_create_fails_even_when_the_worker_could(self):
+		docs = _docs(25)
+		docs[3] = {"doctype": "Role", "values": {"role_name": "pa-test-no-role"}}
+		token = self.card(docs)
+		self.start(token)
+		self.job(token, self.nonce(token))  # Administrator may create a Role; the approver may not
+		self.assertFalse(frappe.db.exists("Role", "pa-test-no-role"))
+		state = self.state(token)["rows"]
+		self.assertEqual(state["3"]["s"], "failed")
+		self.assertEqual(len(self.made()), 24)
+		self.assertEqual(self.row(token)["status"], "Pending")  # a failed row waits for a retry
+		with as_user(OWNER):
+			view = _rows.rows_view(token)["data"]
+		self.assertIsNone(view["run"])
+		self.assertEqual(view["counts"]["failed"], 1)
+
+	def test_a_run_started_by_someone_else_makes_nothing(self):
+		token = self.card(_docs(25))
+		self.start(token)
+		state = _rows.load(self.row(token))
+		state["run"]["by"] = OTHER
+		self.set_col(token, row_state=json.dumps(state))
+		self.job(token, state["run"]["nonce"])
+		self.assertEqual(self.made(), [])
+
+	def test_stop_leaves_the_rest_waiting(self):
+		token = self.card(_docs(25))
+		self.start(token)
+		calls = []
+		real = _rows_run._create
+
+		def create_and_stop(name, index, conversation):
+			entry = real(name, index, conversation)
+			calls.append(index)
+			if len(calls) == 2:
+				out = _rows_run.stop_rows(name)
+				self.assertEqual(out["data"]["run"]["state"], "stopping")
+			return entry
+
+		with patch.object(_rows_run, "_create", side_effect=create_and_stop):
+			self.job(token, self.nonce(token))
+		self.assertEqual(len(self.made()), 2)
+		self.assertEqual(self.row(token)["status"], "Pending")
+		with as_user(OWNER):
+			view = _rows.rows_view(token)["data"]
+		self.assertEqual(view["counts"]["waiting"], 23)
+		self.assertIsNone(view["run"])  # stopped: Create all can start again
+
+	def test_a_dead_run_reads_as_not_running_and_resumes_without_duplicates(self):
+		token = self.card(_docs(25))
+		self.start(token)
+		old = self.nonce(token)
+		state = _rows.load(self.row(token))
+		state["run"].update(state="running", done=3, hb=1.0)  # beaten once, long ago
+		self.set_col(token, row_state=json.dumps({"rows": {}, "run": state["run"]}))
+		with as_user(OWNER):
+			self.assertIsNone(_rows.rows_view(token)["data"]["run"])
+		_out, enqueue = self.start(token)
+		enqueue.assert_called_once()
+		new = self.nonce(token)
+		self.assertNotEqual(new, old)
+		self.job(token, old)  # the old job wakes up late: it is not the card's run
+		self.assertEqual(self.made(), [])
+		self.job(token, new)
+		self.assertEqual(len(self.made()), 25)
+		self.assertEqual(len(set(self.made())), 25)
+
+	def test_a_row_made_by_a_click_during_the_run_is_not_made_twice(self):
+		token = self.card(_docs(25))
+		self.start(token)
+		self.rows(token, [10])
+		self.job(token, self.nonce(token))
+		self.assertEqual(len(self.made()), 25)
+		self.assertEqual(len(set(self.made())), 25)
+
+	def test_a_closed_card_stops_the_run(self):
+		token = self.card(_docs(25))
+		self.start(token)
+		with patch("jarvis.chat.agent_closure.confirmation_is_current", side_effect=[True, True, False]):
+			self.job(token, self.nonce(token))
+		self.assertEqual(len(self.made()), 2)
+
+	def test_a_failed_enqueue_leaves_no_run_behind(self):
+		token = self.card(_docs(25))
+		with patch("frappe.enqueue", side_effect=RuntimeError("redis down")), as_user(OWNER):
+			out = _rows_run.start_rows(token, None)
+		self.assertFalse(out["ok"])
+		self.assertIsNone(_rows.load(self.row(token))["run"])
+
+	def test_stop_and_rows_state_are_the_owners_only(self):
+		token = self.card(_docs(25))
+		self.start(token)
+		with as_user(OTHER):
+			self.assertFalse(_rows_run.stop_rows(token)["ok"])
+			self.assertFalse(_rows_run.start_rows(token, None)["ok"])
+
+
+class TestPartlyCheckedCard(_Base):
+	"""Rows past the sample were never dry-run, so none of them may run DDL."""
+
+	def test_probe_refuses_a_doc_whose_save_reached_ddl(self):
+		from jarvis.chat import park_sample
+		from jarvis.exceptions import WriteRefusedError
+
+		def fake(tool, args):
+			raise frappe.ValidationError("Only DDL statements can cause implicit commit")
+
+		docs = _docs(21) + [{"doctype": "Note", "values": {"title": "x"}}]
+		with self.assertRaises(WriteRefusedError):
+			park_sample.probe(docs, 20, fake)
+
+	def fenced_rows(self, card_extra: dict) -> list[bool]:
+		"""Whether ``frappe.db.commit`` is neutralised while each row is saved."""
+		docs = _docs(2)
+		token = self.park(
+			self.conv,
+			tool="create_doc",
+			args={"docs": docs},
+			card={**_card(docs), **card_extra},
+			preview={"would": {"created": []}},
+			summary="Create docs",
+		)
+		from jarvis.tools import create_doc as create_doc_tool
+
+		seen = []
+		real = create_doc_tool._insert_one
+
+		def spy(doctype, values, **kw):
+			seen.append(frappe.db.commit.__name__ == "_no_commit")  # what the fence swaps in
+			return real(doctype, values, **kw)
+
+		with patch.object(create_doc_tool, "_insert_one", side_effect=spy):
+			out = self.rows(token, None)
+		self.assertTrue(out["ok"], out)
+		return seen
+
+	def test_a_row_of_a_partly_checked_card_is_saved_behind_the_no_commit_fence(self):
+		self.assertEqual(self.fenced_rows({"checked": 1}), [True, True])
+
+	def test_a_fully_checked_card_is_not_fenced_as_before(self):
+		self.assertEqual(self.fenced_rows({}), [False, False])

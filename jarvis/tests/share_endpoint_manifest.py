@@ -1206,6 +1206,14 @@ ENDPOINTS.update(
 			"arguments": {"conversation": "$conversation", "token": "$token"},
 			"scope": "chat_scoped",
 		},
+		"jarvis.chat.actions_api.start_rows": {
+			"arguments": {"conversation": "$conversation", "rows": [0], "token": "$token"},
+			"scope": "chat_scoped",
+		},
+		"jarvis.chat.actions_api.stop_rows": {
+			"arguments": {"conversation": "$conversation", "token": "$token"},
+			"scope": "chat_scoped",
+		},
 		"jarvis.chat.actions_api.save_draft_card": {
 			"arguments": {
 				"conversation": "$conversation",

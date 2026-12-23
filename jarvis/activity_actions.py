@@ -255,6 +255,8 @@ CLASSIFICATION = {
 	"jarvis.chat.actions_api.mark_rows": ("SKIPPED", "tool_path"),
 	"jarvis.chat.actions_api.propose_next_action": ("SKIPPED", "tool_path"),
 	"jarvis.chat.actions_api.rows_state": ("SKIPPED", "read"),
+	"jarvis.chat.actions_api.start_rows": ("SKIPPED", "tool_path"),
+	"jarvis.chat.actions_api.stop_rows": ("SKIPPED", "tool_path"),
 	"jarvis.chat.actions_api.rule_values": ("SKIPPED", "read"),
 	"jarvis.chat.actions_api.save_draft_card": ("SKIPPED", "tool_path"),
 	"jarvis.chat.admission.active_turn_for_conversation": ("SKIPPED", "poll"),

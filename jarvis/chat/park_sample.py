@@ -62,6 +62,7 @@ def probe(docs: list, sampled: int, run_preview) -> None:
 	probed doc is dropped (it is judged again, with its own values and links, when its row is
 	created)."""
 	from jarvis.exceptions import JarvisError, PreviewSandboxLost, WriteRefusedError
+	from jarvis.tools import _write_risk
 
 	for index in probe_indexes(docs, sampled):
 		item = docs[index]
@@ -69,7 +70,16 @@ def probe(docs: list, sampled: int, run_preview) -> None:
 			run_preview("create_doc", {"doctype": item["doctype"], "values": item["values"]})
 		except (WriteRefusedError, PreviewSandboxLost):
 			raise
-		except (JarvisError, frappe.PermissionError, frappe.ValidationError, frappe.DuplicateEntryError):
+		except (
+			JarvisError,
+			frappe.PermissionError,
+			frappe.ValidationError,
+			frappe.DuplicateEntryError,
+		) as e:
+			if _write_risk.is_implicit_commit(e):
+				# The probed save reached DDL: a structure change must never park, as in the
+				# full dry run (``_preview_error`` maps it the same way).
+				raise _write_risk.structure_refusal(item.get("doctype") or "") from e
 			frappe.clear_messages()
 
 
