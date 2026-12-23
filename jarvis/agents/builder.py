@@ -1537,7 +1537,12 @@ GUIDE_NEW_STEPS = (
 	"the agent must allow being asked. Either answer: only "
 	"notify.owner and think.json may read it, a change step never. A later change on the same items uses what an "
 	"earlier create, update or upsert made (its out): from_write {link field: 'out.name'}, or "
-	"name_from 'out.name' as the target. There is no submit step: drafts go to the person."
+	"name_from 'out.name' as the target. There is no submit step: drafts go to the person. "
+	"If this do this, else do that: a think, calculation, agent, notify or change step may take "
+	"only_when [[field, op, value]], all must hold (op: =, !=, in, not in, >, >=, <, <=, is with set "
+	"or not set), to work only on those items of its input; a later step on the SAME input takes "
+	"otherwise: true for the rest. No item matches: the step does nothing. A notify.owner needs "
+	"input_from for it."
 )
 GUIDE_PLACEHOLDERS = (
 	"{{ask.key}} may stand anywhere and is filled from answers {key: value} when checked: use it "
@@ -2284,7 +2289,7 @@ def _routine_card(user: str, call: dict) -> dict:
 	"""What the person confirms for save_routine: the agent, the trigger in plain words,
 	every step in order, what its write steps will do once approved, the caps, and that
 	it is saved switched off."""
-	from jarvis.agents.steps import plan
+	from jarvis.agents.steps import plan, when
 	from jarvis.jarvis.doctype.jarvis_routine.jarvis_routine import MAX_ITEMS, MAX_MODEL_CALLS
 
 	draft = _routine_call(user, call)[1]
@@ -2294,8 +2299,16 @@ def _routine_card(user: str, call: dict) -> dict:
 	if agent.owner != user:
 		owner = frappe.db.get_value("User", agent.owner, "full_name") or agent.owner
 	wills = [
-		plan.will_line(r["step"], json.loads(r["params_json"]))
-		for r in draft["steps"]
+		" ".join(
+			filter(
+				None,
+				(
+					plan.will_line(r["step"], params := json.loads(r["params_json"])),
+					when.words(params, draft["steps"][:n]),
+				),
+			)
+		)
+		for n, r in enumerate(draft["steps"])
 		if r["step"] in plan.WRITE_TOOLS
 	]
 	changes = step_words.changes_words(values["ask_first"])

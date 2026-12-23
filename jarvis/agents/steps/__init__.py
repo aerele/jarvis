@@ -51,6 +51,8 @@ READ_KEY = "__read__"
 # Outputs that come from a list with more records than a run reads: ``{out: 1}``. A total of one
 # would be too low, so the calculation stops (``steps.code``).
 CUT_KEY = "__cut__"
+# The numbers of the steps that did nothing because no item was on their path (``steps.when``).
+SKIPPED_KEY = "__skipped__"
 # What each chainable write step made per item (1i-2): ``{out: {item index: {doctype, name,
 # made}}}``. Written with the committed key, kept by a retry, read by ``plan.fill_chain``.
 CHAIN_KEY = "__chain__"
@@ -73,6 +75,7 @@ META_KEYS = (
 	SOURCES_KEY,
 	READ_KEY,
 	CUT_KEY,
+	SKIPPED_KEY,
 	CHAIN_KEY,
 	CHAT_KEY,
 	TELEGRAM_KEY,
@@ -178,6 +181,10 @@ class StepContext:
 	out_read: list | None = None
 	# This step's read found more records than the run may read (``CUT_KEY``).
 	out_cut: bool = False
+	# This step's part of one earlier list: ``(ref, places kept)`` (``steps.when``), or None.
+	view: tuple | None = None
+	# ``(taken, of)`` when the step has a condition, for the run log.
+	took: tuple | None = None
 	# A plain line the run ends with (nothing to change, changes refused or skipped).
 	summary_line: str | None = None
 	# A dry run ("Try it", SLC-RC2): nothing is written and no notice is sent.
@@ -186,7 +193,14 @@ class StepContext:
 	# reading earlier outputs
 
 	def resolve(self, ref: str):
-		"""The output ``out`` or the key ``out.key`` of it."""
+		"""The output ``out`` or the key ``out.key`` of it; of the list the step has a condition
+		on, only the items it takes."""
+		value = self._stored(ref)
+		if isinstance(value, list) and self.view and self.view[0] == ref:
+			return [value[i] for i in self.view[1]]
+		return value
+
+	def _stored(self, ref: str):
 		head, _, key = (ref or "").partition(".")
 		value = self.state.get(head)
 		if key:

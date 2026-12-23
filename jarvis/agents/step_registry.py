@@ -75,6 +75,10 @@ _INT = {"type": "integer"}
 _BOOL = {"type": "boolean"}
 
 
+# "Only when" and "Otherwise" (``steps.when``): the steps that work on the items of a list.
+_WHEN = {"only_when": {"type": "array"}, "otherwise": _BOOL}
+
+
 def _params(required: tuple, **props) -> dict:
 	return {"type": "object", "required": list(required), "properties": props, "additionalProperties": False}
 
@@ -150,6 +154,7 @@ STEPS: dict[str, StepSpec] = {
 				output_schema=_OBJ,
 				validators=_STRS,
 				for_each=_BOOL,
+				**_WHEN,
 			),
 			"list",
 		),
@@ -188,6 +193,7 @@ STEPS: dict[str, StepSpec] = {
 				settings=_OBJ,
 				keep=_STR,
 				join_from=_STR,
+				**_WHEN,
 			),
 			"list",
 		),
@@ -222,7 +228,14 @@ STEPS: dict[str, StepSpec] = {
 			"commit",
 			"Create drafts",
 			_params(
-				(), doctype=_STR, values_from=_STR, fields=_STRS, defaults=_OBJ, rows=_OBJ, from_write=_OBJ
+				(),
+				doctype=_STR,
+				values_from=_STR,
+				fields=_STRS,
+				defaults=_OBJ,
+				rows=_OBJ,
+				from_write=_OBJ,
+				**_WHEN,
 			),
 			"list",
 			writes=True,
@@ -242,6 +255,7 @@ STEPS: dict[str, StepSpec] = {
 				fields=_STRS,
 				defaults=_OBJ,
 				from_write=_OBJ,
+				**_WHEN,
 			),
 			"list",
 			writes=True,
@@ -262,6 +276,7 @@ STEPS: dict[str, StepSpec] = {
 				when_found={"type": "string", "enum": ["use", "update"]},
 				rows=_OBJ,
 				from_write=_OBJ,
+				**_WHEN,
 			),
 			"list",
 			writes=True,
@@ -282,6 +297,7 @@ STEPS: dict[str, StepSpec] = {
 				args_from=_OBJ,
 				fields=_STRS,
 				bound=_STR,
+				**_WHEN,
 			),
 			"list",
 			writes=True,
@@ -301,6 +317,7 @@ STEPS: dict[str, StepSpec] = {
 				doctype=_STR,
 				name=_STR,
 				name_from=_STR,
+				**_WHEN,
 			),
 			"list",
 			writes=True,
@@ -317,6 +334,7 @@ STEPS: dict[str, StepSpec] = {
 				input_from=_STR,
 				output_schema=_OBJ,
 				allow_computer=_BOOL,
+				**_WHEN,
 			),
 			"object",
 		),
@@ -325,11 +343,7 @@ STEPS: dict[str, StepSpec] = {
 			"agent",
 			"Ask an agent a question",
 			_params(
-				("agent", "question"),
-				agent=_STR,
-				question=_STR,
-				input_from=_STR,
-				output_schema=_OBJ,
+				("agent", "question"), agent=_STR, question=_STR, input_from=_STR, output_schema=_OBJ, **_WHEN
 			),
 			"object",
 		),
@@ -337,7 +351,7 @@ STEPS: dict[str, StepSpec] = {
 			"notify.owner",
 			"notify",
 			"Tell the owner",
-			_params((), template=_STR, input_from=_STR, body_from=_STR, review_drafts=_BOOL),
+			_params((), template=_STR, input_from=_STR, body_from=_STR, review_drafts=_BOOL, **_WHEN),
 			"object",
 		),
 	)
@@ -491,6 +505,8 @@ def check_shape(rows, settings=(), open_agents: bool = False) -> None:
 	not who runs it. The migration patch uses it to find routines that need a clearer step.
 	``settings``: the keys of the settings the agent declares (``{{settings.x}}`` may name only
 	those)."""
+	from jarvis.agents.steps import when
+
 	rows = ordered(rows)
 	if len(rows) > MAX_STEPS:
 		frappe.throw(_("A routine can have at most {0} steps.").format(MAX_STEPS))
@@ -525,6 +541,7 @@ def check_shape(rows, settings=(), open_agents: bool = False) -> None:
 			frappe.throw(_("Step {0} has a wrong setting: {1}.").format(n, problems[0]))
 		placeholders.check(n, step.name, params, settings)
 		_check_refs(n, params, outs, step)
+		when.check(n, params, rows[: n - 1])
 		_check_step_specifics(n, step, params)
 		if step.name == "check.exists":
 			_check_exists_keys(n, params, rows[: n - 1])
@@ -1669,6 +1686,8 @@ def _check_chain(n: int, step: str, params: dict, before: list) -> None:
 		refs["__target__"] = target
 	if not refs:
 		return
+	from jarvis.agents.steps import when
+
 	doctype = params.get("doctype")
 	meta = frappe.get_meta(doctype)
 	plain_fields = set(_strings(params.get("fields"))) | set(params.get("defaults") or {})
@@ -1684,6 +1703,7 @@ def _check_chain(n: int, step: str, params: dict, before: list) -> None:
 			frappe.throw(
 				_("Step {0} must work on the same items as step {1} to use what step {1} made.").format(n, no)
 			)
+		when.same_path(n, params, no, producer, before)
 		made = pparams.get("doctype")
 		if fieldname == "__target__":
 			if made != doctype:

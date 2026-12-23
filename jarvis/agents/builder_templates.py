@@ -83,7 +83,7 @@ FILL_AGENT_VALUE = ("money_cap",)
 FILL_SKILL_TEXT = ("body", "description")
 FILL_TRIGGER_VALUE = ("cron", "holiday_list")
 FILL_TRIGGER_TEXT = ("event_condition",)
-FILL_PARAM_VALUE = ("limit", "settings", "filters", "to", "name", "defaults")
+FILL_PARAM_VALUE = ("limit", "settings", "filters", "only_when", "to", "name", "defaults")
 FILL_PARAM_TEXT = ("prompt", "template")
 MAX_PROBLEMS = 20
 QUESTION_TYPES = strip.QUESTION_TYPES
@@ -1244,7 +1244,7 @@ def _fill_one(snap: dict, value, token: str, hits: list) -> None:
 			for name in FILL_PARAM_VALUE:
 				if name in params:
 					params[name] = _walk(
-						params[name], value, token, f"{base}.{name}", hits, name == "filters"
+						params[name], value, token, f"{base}.{name}", hits, name in ("filters", "only_when")
 					)
 
 

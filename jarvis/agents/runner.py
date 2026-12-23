@@ -82,6 +82,7 @@ from jarvis.agents.steps import (
 	report,
 	think,
 	trial,
+	when,
 )
 from jarvis.chat import txn, user_agents
 
@@ -596,17 +597,20 @@ def _drive(run: str, token: str | None = None) -> None:
 				break
 		final = frappe.db.get_value(RUN, run, ["status", "job_token"], as_dict=True)
 		if final.status == "running" and final.job_token == token:
+			# A line on the run, no notice: a routine that tells you only when something matches
+			# must stay silent on the other days.
+			quiet = _(when.NOTHING) if not summary_line and when.nothing_done(state) else None
 			if test:
 				# A finished test is no error: its note ("This was a test...") is built from the
 				# run's `test` flag where it is shown (RunDTO `test`, ``run_reply``), never stored here.
 				# Its own closing line is kept in the state for that note (``test_line``).
-				if summary_line:
-					state[S.CLOSING_KEY] = summary_line
+				if summary_line or quiet:
+					state[S.CLOSING_KEY] = summary_line or quiet
 					frappe.db.set_value(RUN, run, "state_json", S.dumps(state))
 				_finish(run, "completed", None)
 				return
 			summary_line = _with_notes(state, summary_line)
-			_finish(run, "completed", summary_line)
+			_finish(run, "completed", summary_line or quiet)
 			if summary_line:
 				_notify_done(run, summary_line, state)
 	finally:
@@ -760,9 +764,16 @@ def _run_step(ctx: S.StepContext, step_row: dict, spec=None) -> str:
 	base["input_json"] = S.dumps(
 		{"params": params, "input": S.summary(ctx.resolve(input_ref)) if input_ref else ""}
 	)
+	skipped = False
 	try:
-		with impersonate(ctx.run_user):
-			output = (_prepare if spec.name == PREPARE else HANDLERS[spec.name])(ctx, params)
+		skipped = spec.name != PREPARE and not when.enter(ctx, step_row)
+		if ctx.took:
+			base["input_json"] = S.dumps({**json.loads(base["input_json"]), "took": ctx.took})
+		if skipped:
+			output = []
+		else:
+			with impersonate(ctx.run_user):
+				output = (_prepare if spec.name == PREPARE else HANDLERS[spec.name])(ctx, params)
 		if len(S.dumps(output).encode()) > S.MAX_OUTPUT_BYTES:
 			raise S.StepError("too_much_data", S.TOO_MUCH)
 	except S.GateParked as parked:
@@ -841,7 +852,9 @@ def _run_step(ctx: S.StepContext, step_row: dict, spec=None) -> str:
 			ctx.state.setdefault(S.READ_KEY, {})[out_name] = ctx.out_read
 		if ctx.out_cut or ctx.is_cut(input_ref):
 			ctx.state.setdefault(S.CUT_KEY, {})[out_name] = 1
-	_record(ctx, base, "ok", started, output=output)
+	if skipped:
+		ctx.state.setdefault(S.SKIPPED_KEY, []).append(ctx.step_no)
+	_record(ctx, base, "skipped" if skipped else "ok", started, output=output)
 	# The prepare step stays on its write step: that step runs next.
 	nxt = ctx.step_no if spec.name == PREPARE else _next_step_no(ctx.state, ctx.step_no)
 	frappe.db.set_value(
@@ -992,6 +1005,7 @@ def retry(run: str, by: str) -> str:
 			},
 			S.READ_KEY: {k: v for k, v in (old.get(S.READ_KEY) or {}).items() if k in before},
 			S.CUT_KEY: {k: v for k, v in (old.get(S.CUT_KEY) or {}).items() if k in before},
+			S.SKIPPED_KEY: [no for no in old.get(S.SKIPPED_KEY) or [] if cint(no) < start_no],
 			# what the committed writes made: a retry goes on with each item's chain (1i-2)
 			S.CHAIN_KEY: old.get(S.CHAIN_KEY) or {},
 			# the drafts the committed writes made, for the owner's review (STEP-3)

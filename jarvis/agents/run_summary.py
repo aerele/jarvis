@@ -109,7 +109,15 @@ def _steps_of(names: list) -> dict:
 	# system context: the steps of the caller's own runs (names filtered by the caller)
 	for s in (
 		frappe.qb.from_(step)
-		.select(step.run, step.step_no, step.step, step.label, step.status, step.error_code)
+		.select(
+			step.run,
+			step.step_no,
+			step.step,
+			step.label,
+			step.status,
+			step.error_code,
+			(step.output_json == "[]").as_("nothing"),
+		)
 		.where(step.run.isin(names))
 		.orderby(step.step_no)
 		.orderby(step.creation)
@@ -307,6 +315,8 @@ def _step_lines(run, steps: list) -> list[dict]:
 			return out
 		if s.status == "ok" and run.trigger == runner.DRY_RUN and s.step in DRY_NOTES:
 			out.append({"state": "warn", "label": f"{label}: {_(DRY_NOTES[s.step])}"})
+		elif s.status == "skipped" and s.nothing:
+			out.append({"state": "ok", "label": _("{0}: skipped, nothing was left for it").format(label)})
 		elif s.status in ("waiting", "skipped"):
 			out.append({"state": "warn", "label": label})
 		else:

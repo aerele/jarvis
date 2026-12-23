@@ -34,7 +34,10 @@ def step_line(n: int, row: dict, before: list[dict]) -> str:
 	step = row.get("step")
 	words = _words(step, params, before)
 	label = (row.get("label") or "").strip()
-	return f"{label}: {words}" if label and label.rstrip(".") != words.rstrip(".") else words
+	text = f"{label}: {words}" if label and label.rstrip(".") != words.rstrip(".") else words
+	from jarvis.agents.steps import when
+
+	return " ".join(filter(None, (text, when.words(params, before))))
 
 
 def step_cards(rows: list[dict]) -> dict[int, dict]:
@@ -321,6 +324,8 @@ def full_details(rows: list[dict]) -> tuple[list[str], str]:
 	for n, row in enumerate(rows, start=1):
 		params = step_registry.params_of(row) or {}
 		for key, value in params.items():
+			if key in ("only_when", "otherwise"):
+				continue  # every step line ends with its condition, in full
 			if key in WORDED_PARAMS.get(row.get("step"), ()) or value in (None, "", [], {}):
 				continue
 			if key in DETAIL_WORDS:

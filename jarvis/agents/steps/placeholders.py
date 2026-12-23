@@ -212,7 +212,7 @@ def _strings(step: str, params: dict):
 	allowed = VALUE_PARAMS.get(step, ())
 	for key, value in (params or {}).items():
 		yield from _walk(key, False, key)
-		if key == "filters" and step in FILTER_STEPS:
+		if (key == "filters" and step in FILTER_STEPS) or key == "only_when":
 			yield from _filter_strings(value)
 		elif key in allowed and key in ("defaults", "settings") and isinstance(value, dict):
 			for field, fixed in value.items():

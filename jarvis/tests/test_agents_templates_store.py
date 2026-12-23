@@ -591,7 +591,7 @@ class TestStripTable(TemplateCase):
 		return [p["where"] for p in strip.problems_of(snapshot)]
 
 	def test_param_rows_have_cases(self):
-		cases = {("limit", "settings"), ("filters",), ("to", "name"), ("defaults",)}
+		cases = {("limit", "settings"), ("filters", "only_when"), ("to", "name"), ("defaults",)}
 		self.assertEqual({tuple(r.fields) for r in strip.PARAM_RULES}, cases)
 
 	def test_param_keep_row(self):

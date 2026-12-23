@@ -133,10 +133,17 @@ def sources(ctx: StepContext, ref: str) -> list | None:
 	the app read pointers apart: they only say which outside text an item follows."""
 	recorded = (ctx.state.get(SOURCES_KEY) or {}).get(ref)
 	if recorded is not None:
-		return recorded[: ctx.max_items]
+		return _viewed(ctx, ref, recorded[: ctx.max_items])
 	if _producer(ctx.state, ref.split(".", 1)[0]) in (*FETCH_STEPS, *OUTSIDE_STEPS):
-		return [[[ref, i]] for i in range(len(ctx.items(ref)))]
+		full = as_items(_resolve(ctx.state, ref))[: ctx.max_items]
+		return _viewed(ctx, ref, [[[ref, i]] for i in range(len(full))])
 	return None
+
+
+def _viewed(ctx: StepContext, ref: str, per_item: list) -> list:
+	"""``per_item`` of the full list, for the items the step takes (``steps.when``). A pointer
+	keeps the place in the full list, so it never names another record."""
+	return pick(per_item, ctx.view[1]) if ctx.view and ctx.view[0] == ref else per_item
 
 
 def pick(src: list | None, indexes) -> list:
@@ -147,7 +154,7 @@ def pick(src: list | None, indexes) -> list:
 def read_names(ctx: StepContext, ref: str) -> list | None:
 	"""Per item of ``ref``, the records a lookup read for it (``{doctype: [names]}``), or None."""
 	recorded = (ctx.state.get(READ_KEY) or {}).get(ref)
-	return recorded[: ctx.max_items] if isinstance(recorded, list) else None
+	return _viewed(ctx, ref, recorded[: ctx.max_items]) if isinstance(recorded, list) else None
 
 
 def keep_read(ctx: StepContext, ref: str, kept: list[int]) -> None:
@@ -321,6 +328,7 @@ def build(ctx: StepContext) -> list[dict]:
 	over = 0
 	chains = chain_outs(ctx.state)
 	from jarvis.agents import outside_text
+	from jarvis.agents.steps import when
 
 	words = None  # where outside text came from, found once the first write step follows it
 	handled: set | None = None  # item keys earlier runs handled, read once for the first outside step
@@ -337,8 +345,9 @@ def build(ctx: StepContext) -> list[dict]:
 		source = source_of(row)
 		src = sources(ctx, source)
 		caps = _caps(row)
+		path = when.kept(ctx, row)
 		for i, item in enumerate(ctx.items(source)):
-			if f"{no}:{i}" in committed:
+			if f"{no}:{i}" in committed or (path is not None and i not in path):
 				continue
 			pointers = src[i] if src and i < len(src) else []
 			if outside and handled and _handled_before(ctx.state, pointers, handled):
@@ -838,7 +847,11 @@ def _check_links(doctype: str, values: dict, names: set, errors: list, where: st
 
 def needed_fields(ctx: StepContext) -> list[str]:
 	"""The fields of the FETCHED record that a later write step takes its target or recipient
-	from (``name_from``, ``to_from``), when this think step's output feeds that write step."""
+	from (``name_from``, ``to_from``), when this think step's output feeds that write step. A write
+	with a condition is left out: an item without the field may be on the other path, and ``build``
+	sets aside the one that is not."""
+	from jarvis.agents.steps import when
+
 	state = ctx.state
 	rows = sorted(state.get(STEPS_KEY) or [], key=lambda r: int(r.get("step_no") or 0))
 	me = next((r for r in rows if int(r.get("step_no") or 0) == ctx.step_no), None)
@@ -850,6 +863,8 @@ def needed_fields(ctx: StepContext) -> list[str]:
 		if not _feeds(rows, source_of(row), out, int(row.get("step_no") or 0)):
 			continue
 		params = _params(row)
+		if when.has(params):
+			continue
 		for param, fixed in (("to_from", "to"), ("name_from", "name")):
 			key = params.get(param)
 			if isinstance(key, str) and key and not params.get(fixed) and key not in fields:
@@ -936,10 +951,14 @@ def _params(row: dict) -> dict:
 
 def will(state: dict, entries: list[dict], from_no: int) -> list[str]:
 	"""One plain line per write step: what the run is about to do."""
+	from jarvis.agents.steps import when
+
 	lines = []
+	rows = sorted(state.get(STEPS_KEY) or [], key=lambda r: int(r.get("step_no") or 0))
 	for row in write_rows(state, from_no):
 		count = sum(1 for e in entries if e["step"] == int(row["step_no"]))
-		lines.append(will_line(row["step"], _params(row), count))
+		path = when.words(_params(row), [r for r in rows if int(r["step_no"]) < int(row["step_no"])])
+		lines.append(" ".join(filter(None, (will_line(row["step"], _params(row), count), path))))
 	return lines
 
 

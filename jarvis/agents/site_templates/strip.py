@@ -215,11 +215,11 @@ ROUTINE_RULES = (
 # caught by the portable check.
 PARAM_RULES = (
 	Rule(("limit", "settings"), ASK),
-	Rule(("filters",), ASK),
+	Rule(("filters", "only_when"), ASK),
 	Rule(("to", "name"), PROBLEM),  # a fixed address or a fixed record target
 	Rule(("defaults",), PROBLEM),  # only the values of link fields (a company, a person)
 )
-FILTER_PROBLEMS = ("filters",)
+FILTER_PROBLEMS = ("filters", "only_when")
 # Fields that hold a record name though the meta has no Link row for them.
 _RECORD_FIELDS = ("name", "owner", "modified_by")
 # Filter operators whose value is never a record name.
@@ -694,7 +694,7 @@ def problems_of(snapshot: dict) -> list[dict]:
 							"where": f"{step_where}.{fieldname}",
 							"message": PROBLEM_WORDS["filters"].format(n=n, field=fieldname),
 						}
-						for fieldname in _record_filters(params, value)
+						for fieldname in _tested_records(routine, n, name, params)
 					]
 					continue
 				rule = _rule_of(PARAM_RULES, name)
@@ -863,13 +863,14 @@ def numeric_places(snapshot: dict) -> set[str]:
 			params = step.get("params") if isinstance(step.get("params"), dict) else {}
 			base = f"{where}.steps.{n}.params"
 			out.add(f"{base}.limit")
-			meta = _meta(params.get("doctype"))
-			if meta is None:
-				continue
-			for fieldname, _value, path in _filter_items(params.get("filters")):
-				df = meta.get_field(fieldname) if isinstance(fieldname, str) else None
-				if df is not None and df.fieldtype in NUMBER_FIELD_TYPES:
-					out.add(f"{base}.filters.{path}")
+			for name in FILTER_PROBLEMS:
+				meta = _meta(_filter_doctype(routine, n, name, params))
+				if meta is None:
+					continue
+				for fieldname, _value, path in _filter_items(params.get(name)):
+					df = meta.get_field(fieldname) if isinstance(fieldname, str) else None
+					if df is not None and df.fieldtype in NUMBER_FIELD_TYPES:
+						out.add(f"{base}.{name}.{path}")
 	return out
 
 
@@ -891,9 +892,9 @@ def record_places(snapshot: dict) -> set[str]:
 				f"{base}.defaults.{f}"
 				for f in _link_defaults(doctype, params.get("defaults"), fixed_only=False)
 			)
-			out.update(
-				f"{base}.filters.{p}" for p in _record_filters(params, params.get("filters"), paths=True)
-			)
+			for name in FILTER_PROBLEMS:
+				found = _tested_records(routine, n, name, params, paths=True)
+				out.update(f"{base}.{name}.{p}" for p in found)
 	return out
 
 
@@ -1138,6 +1139,23 @@ def _link_defaults(doctype, defaults, prefix: str = "", fixed_only: bool = True)
 	return found
 
 
+def _filter_doctype(routine: dict, n: int, name: str, params: dict):
+	"""The record type the fields of ``filters`` or ``only_when`` of step ``n`` belong to: the
+	step's own, or that of the list its condition tests."""
+	if name != "only_when":
+		return params.get("doctype")
+	steps = [s for s in (routine.get("steps") or [])[: n - 1] if isinstance(s, dict)]
+	ref = params.get("input_from") or params.get("values_from")
+	for _hop in steps:
+		head = ref.partition(".")[0] if isinstance(ref, str) else ""
+		made = next((s for s in steps if head and s.get("out") == head), None)
+		before = made.get("params") if made and isinstance(made.get("params"), dict) else {}
+		if before.get("doctype") and made.get("step") != "check.exists":
+			return before["doctype"]
+		ref = before.get("input_from")
+	return None
+
+
 def _filter_items(filters):
 	"""``(fieldname, value, path)`` of each filter: ``{field: value}``, ``{field: [op, value]}``,
 	``[[field, op, value]]`` or ``[[doctype, field, op, value]]``. ``path`` is the filter's place
@@ -1149,6 +1167,26 @@ def _filter_items(filters):
 		for n, f in enumerate(filters, start=1):
 			if isinstance(f, list | tuple) and len(f) in (3, 4):
 				yield f[-3], list(f[-2:]), str(n)
+
+
+def _tested_records(routine: dict, n: int, name: str, params: dict, paths: bool = False) -> list[str]:
+	"""``_record_filters`` for ``filters``, and the same for ``only_when``. A list with no record type
+	(the lines of a report, a text from outside) cannot be asked what a field holds, so every text
+	a condition compares there may name a record."""
+	tests = params.get(name)
+	if name != "only_when":
+		return _record_filters(params, tests, paths=paths)
+	doctype = _filter_doctype(routine, n, name, params)
+	if doctype:
+		return _link_filters(doctype, tests, paths=paths)
+	found = []
+	for fieldname, (op, value), path in _filter_items(tests):
+		values = value if isinstance(value, list) else [value]
+		if op in _NO_RECORD_OPS or not any(isinstance(v, str) for v in values):
+			continue
+		if paths or (_fixed(value) and not _says_no_record(value)):
+			found.append(path if paths else fieldname)
+	return found
 
 
 def _record_filters(params: dict, filters, paths: bool = False) -> list[str]:
