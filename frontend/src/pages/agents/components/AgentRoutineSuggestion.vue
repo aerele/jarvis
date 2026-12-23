@@ -65,7 +65,7 @@ import {
 	startRoutineSuggestion,
 } from "@/api/agentsFramework";
 import { errHtml } from "@/lib/errors";
-import { routineOfferChanged } from "@/lib/routineOffer";
+import { firstRoutineShown, routineOfferChanged } from "@/lib/routineOffer";
 
 const props = defineProps({
 	agent: { type: Object, required: true },
@@ -176,8 +176,10 @@ function reset() {
 onMounted(load);
 watch(() => [props.agent?.name, eligible.value].join(), reset);
 watch([() => props.tick, routineOfferChanged], load);
+watch(visible, (v) => (firstRoutineShown.value = v), { immediate: true });
 onBeforeUnmount(() => {
 	alive = false;
 	clearTimeout(timer);
+	firstRoutineShown.value = false;
 });
 </script>

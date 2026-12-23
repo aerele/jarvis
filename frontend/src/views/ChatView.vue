@@ -1553,6 +1553,7 @@
 									:last="m === _lastAssistant"
 									:send="send"
 									:busy="busy"
+									:proposal-waits="routineProposalWaits"
 								/>
 							</template>
 						</Message>
@@ -4235,6 +4236,7 @@ import {
 } from "@/lib/actionSummary";
 
 import { setupHandoffs } from "@/lib/setupHandoff";
+import { isRoutineProposal } from "@/lib/routineProposal";
 
 const session = inject("$session");
 const socket = inject("$socket");
@@ -7514,6 +7516,10 @@ const setupHandoffCards = computed(() => setupHandoffs(messages.value));
 const newAgentCards = computed(() => shownPendingActions.value.filter(isNewAgentCard));
 const visiblePendingActions = computed(() =>
 	shownPendingActions.value.filter((pa) => !isNewAgentCard(pa))
+);
+// A new routine's proposal card waits in this chat: the agents frame holds its repeat offer back.
+const routineProposalWaits = computed(() =>
+	visiblePendingActions.value.some((pa) => isRoutineProposal(pa.preview?.card))
 );
 // This chat has a server draft card on screen (lib/toolDraftHost): then no typed draft is live
 // (_liveDraft), and a typed edit panel that is open turns stale (draftPanelStale).

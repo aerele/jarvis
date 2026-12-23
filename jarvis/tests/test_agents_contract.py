@@ -189,6 +189,7 @@ ENDPOINTS = {
 		"save_routine_proposal",
 	),
 	"api_run_view": ("list_run_view", "get_run_view"),
+	"api_routine_suggest": ("get_repeat_offer", "start_repeat_offer", "decline_repeat_offer"),
 	"api_channels": ("start_channel_link", "unlink_channel"),
 	"api_computer": (
 		"get_computer",

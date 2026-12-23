@@ -314,3 +314,7 @@ export const startRoutineSuggestion = (agent, index) =>
 export const describeOwnRoutine = (agent) => post(RS + "describe_own_routine", { agent });
 export const dismissRoutineSuggestions = (agent) =>
 	post(RS + "dismiss_routine_suggestions", { agent });
+// The offer after the same kind of ask 3 times in 2 weeks: {offer}; start gives {message}.
+export const getRepeatOffer = (agent) => post(RS + "get_repeat_offer", { agent });
+export const startRepeatOffer = (agent) => post(RS + "start_repeat_offer", { agent });
+export const declineRepeatOffer = (agent) => post(RS + "decline_repeat_offer", { agent });

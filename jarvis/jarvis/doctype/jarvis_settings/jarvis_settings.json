@@ -22,6 +22,7 @@
   "macro_step_budget_monthly",
   "enable_user_agents",
   "enable_user_agent_browser",
+  "agent_repeat_offer",
   "agents_paused",
   "agents_paused_by",
   "agents_paused_at",
@@ -321,6 +322,14 @@
    "fieldname": "enable_user_agent_browser",
    "fieldtype": "Check",
    "label": "Enable a web browser for user agents"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.enable_user_agents",
+   "description": "When the owner of a live agent asks it the same kind of thing (one record type and action) 3 times in 2 weeks in its Jarvis chat, the agent offers to do it as a routine. Only the record type, the action, a count and dates are kept, never the words asked. At most one offer per agent and person a week. Off (default): nothing is counted and nothing is offered.",
+   "fieldname": "agent_repeat_offer",
+   "fieldtype": "Check",
+   "label": "Agents offer a routine on repeated asks"
   },
   {
    "default": "0",
@@ -1723,5 +1732,5 @@
    "write": 1
   }
  ],
- "modified": "2026-12-17 12:00:00.000000"
+ "modified": "2026-12-24 12:00:00.000000"
 }

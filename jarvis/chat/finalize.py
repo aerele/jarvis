@@ -530,6 +530,10 @@ def _effect_wiki_nudge(ctx: _Ctx) -> None:
 	from jarvis.learning import preference_suggest
 
 	preference_suggest.enqueue_offer(ctx.conversation, chat_user, ctx.run_id)
+	if not ctx.errored:
+		from jarvis.agents import routine_offer
+
+		routine_offer.enqueue(ctx.conversation, chat_user, ctx.turn.get("assistant_message"))
 	if not wiki_mod.wiki_enabled():
 		return
 	frappe.enqueue(

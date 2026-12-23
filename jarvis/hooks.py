@@ -1424,6 +1424,11 @@ permission_query_conditions["Jarvis Routine Pending"] = (
 has_permission["Jarvis Routine Pending"] = (
 	"jarvis.jarvis.doctype.jarvis_routine_pending.jarvis_routine_pending.has_permission"
 )
+# A count says what a person keeps asking an agent: Administrator only, like the row above.
+permission_query_conditions["Jarvis Ask Count"] = (
+	"jarvis.jarvis.doctype.jarvis_ask_count.jarvis_ask_count.get_permission_query_conditions"
+)
+has_permission["Jarvis Ask Count"] = "jarvis.jarvis.doctype.jarvis_ask_count.jarvis_ask_count.has_permission"
 
 # ---------------------------------------------------------------------------
 # llm_switch (jarvis#1425 follow-up)

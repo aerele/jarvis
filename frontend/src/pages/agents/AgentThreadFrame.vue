@@ -79,7 +79,10 @@
 			/>
 			<AgentTryChips :agent="current" :messages="messages" :busy="busy" @send="send" />
 		</template>
-		<template v-if="active && current" #agent-answer="{ question, last, send, busy }">
+		<template
+			v-if="active && current"
+			#agent-answer="{ question, last, send, busy, proposalWaits }"
+		>
 			<AgentAnswerVerdict
 				:agent="current"
 				:question="question"
@@ -87,6 +90,14 @@
 				:waiting="busy || !!agentThread.sync"
 				@updated="roster.upsert"
 				@ask="send"
+			/>
+			<AgentRepeatOffer
+				v-if="last"
+				:agent="current"
+				:busy="busy || !!agentThread.sync"
+				:tick="activityKey"
+				:proposal-waits="!!proposalWaits"
+				@send="send"
 			/>
 		</template>
 		<!-- The agent catches up after a settings change: a slim line above the composer. -->
@@ -179,6 +190,7 @@ const AgentPanel = defineAsyncComponent(() => import("./components/AgentPanel.vu
 const AgentRoutineSuggestion = defineAsyncComponent(() =>
 	import("./components/AgentRoutineSuggestion.vue")
 );
+const AgentRepeatOffer = defineAsyncComponent(() => import("./components/AgentRepeatOffer.vue"));
 const AgentTryChips = defineAsyncComponent(() => import("./components/AgentTryChips.vue"));
 const AgentAnswerVerdict = defineAsyncComponent(() =>
 	import("./components/AgentAnswerVerdict.vue")
@@ -287,7 +299,10 @@ let activityTimer = null;
 function onSocketEvent(ev) {
 	if (!active.value || !ev) return;
 	const conv = ev.conversation_id || ev.conversation;
-	const mine = ev.kind === "run:end" && conv === agentThread.conversation;
+	// routine:offer: the server just made a repeat offer in this chat (routine_offer.py).
+	const mine =
+		(ev.kind === "run:end" || ev.kind === "routine:offer") &&
+		conv === agentThread.conversation;
 	if (ev.kind !== "action:settled" && !mine) return;
 	clearTimeout(activityTimer);
 	activityTimer = setTimeout(() => activityKey.value++, 400);

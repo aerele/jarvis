@@ -1,0 +1,112 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "field:ask_key",
+ "creation": "2026-12-24 12:00:00.000000",
+ "description": "How often a person asked one agent the same kind of thing (a record type and an action). No words asked and no record names are kept. Written only by Jarvis.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "ask_key",
+  "agent",
+  "user",
+  "ask_doctype",
+  "ask_action",
+  "asked_1",
+  "asked_2",
+  "asked_3",
+  "offer_state",
+  "offered_at"
+ ],
+ "fields": [
+  {
+   "fieldname": "ask_key",
+   "fieldtype": "Data",
+   "label": "Key",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1,
+   "description": "One row per agent, person, record type and action."
+  },
+  {
+   "fieldname": "agent",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Agent",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Person",
+   "read_only": 1
+  },
+  {
+   "fieldname": "ask_doctype",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Record type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "ask_action",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Action",
+   "read_only": 1
+  },
+  {
+   "fieldname": "asked_1",
+   "fieldtype": "Datetime",
+   "label": "Asked (oldest of the last 3)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "asked_2",
+   "fieldtype": "Datetime",
+   "label": "Asked",
+   "read_only": 1
+  },
+  {
+   "fieldname": "asked_3",
+   "fieldtype": "Datetime",
+   "label": "Asked (latest)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "offer_state",
+   "fieldtype": "Select",
+   "label": "Offer",
+   "options": "\noffered\nstarted\ndeclined",
+   "read_only": 1
+  },
+  {
+   "fieldname": "offered_at",
+   "fieldtype": "Datetime",
+   "label": "Offered at",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-24 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Ask Count",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "delete": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

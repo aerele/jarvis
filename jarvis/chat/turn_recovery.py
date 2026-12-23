@@ -443,6 +443,9 @@ def _finalize(
 	from jarvis.learning import preference_suggest
 
 	preference_suggest.enqueue_offer(conv, owner, "recovered")
+	from jarvis.agents import routine_offer
+
+	routine_offer.enqueue(conv, owner, name)
 
 
 def _admission_settle_conv(conversation: str, state: str, error: str | None = None) -> None:

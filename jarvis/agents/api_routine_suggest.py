@@ -9,7 +9,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access
+from jarvis.agents import access, routine_offer
 from jarvis.agents.creation import routine_suggest
 from jarvis.chat import user_agents
 from jarvis.permissions import require_jarvis_user
@@ -98,6 +98,36 @@ def describe_own_routine(agent: str) -> dict:
 	_own(agent)
 	_set_state(agent, "started")
 	return {"ok": True, "data": {"state": "started", "message": OWN_JOB_MESSAGE}}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_repeat_offer(agent: str) -> dict:
+	"""The offer made after the person asked the same kind of thing 3 times (``routine_offer``).
+	``data``: ``{"offer": bool}``."""
+	user_agents.require_enabled()
+	_own(agent)
+	return {"ok": True, "data": {"offer": bool(routine_offer.pending(agent, frappe.session.user))}}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def start_repeat_offer(agent: str) -> dict:
+	"""``data``: ``{"offer": False, "message"}``. The message is what the chat sends as the person."""
+	user_agents.require_enabled()
+	_own(agent)
+	row = routine_offer.answer(agent, frappe.session.user, "started")
+	return {"ok": True, "data": {"offer": False, "message": routine_offer.start_message(row)}}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def decline_repeat_offer(agent: str) -> dict:
+	"""Not now: this kind is never offered again for this agent and person."""
+	user_agents.require_enabled()
+	_own(agent)
+	routine_offer.answer(agent, frappe.session.user, "declined")
+	return {"ok": True, "data": {"offer": False}}
 
 
 def start_message(routine: dict) -> str:

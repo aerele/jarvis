@@ -194,6 +194,9 @@ class JarvisUserAgent(NotRenamable, Document):
 		# After the row is gone, so a refused delete (a link) leaves the threads alone.
 		# A clean-up error is logged and never blocks the delete.
 		user_agents.cleanup_deleted_agent(self.agent_id)
+		from jarvis.agents import routine_offer
+
+		routine_offer.forget_agent(self.name)
 		user_agent_sync.request_sync()
 
 	def _changed(self, field: str) -> bool:

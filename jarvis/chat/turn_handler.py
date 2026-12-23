@@ -2922,6 +2922,10 @@ def handle_chat_send(payload: dict) -> None:
 	from jarvis.learning import preference_suggest
 
 	preference_suggest.enqueue_offer(conversation_id, chat_user, run_id)
+	# A routine offer on repeated asks: counted in a short-queue job (never raises).
+	from jarvis.agents import routine_offer
+
+	routine_offer.enqueue(conversation_id, chat_user, assistant_msg.name)
 
 
 _REPORT_FILTER_LINE_CAP = 400

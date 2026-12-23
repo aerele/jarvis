@@ -109,6 +109,7 @@ NOT_RENAMABLE = (
 	"Jarvis Channel Group",
 	"Jarvis Computer File",
 	"Jarvis Routine Pending",
+	"Jarvis Ask Count",
 	"Jarvis Site Login",
 	"Jarvis Site Login Agent",
 	"Jarvis Site Login Limit",

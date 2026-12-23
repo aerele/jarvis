@@ -332,6 +332,9 @@ _unrelated(
     dismiss_routine_suggestions
     start_routine_suggestion
     describe_own_routine
+    get_repeat_offer
+    start_repeat_offer
+    decline_repeat_offer
     """,
 )
 
