@@ -13705,7 +13705,7 @@ function _onVoicePersistFail() {
 }
 
 const MIC_START_FAILED =
-	"Recording did not start. Another app may be using the microphone. Close it, then try again.";
+	"Recording did not start. Check that no other app is using the microphone, then try again.";
 
 const micRec = useDictationRecorder({
 	// A ~15 s timeslice fragment arrived mid-take: mirror it NOW so a crash costs at most this
@@ -13771,7 +13771,7 @@ const micRec = useDictationRecorder({
 		notify(
 			micErrorCopy(
 				msg,
-				"Recording stopped. Another app may be using the microphone. Close it, then try again."
+				"Recording stopped. Check that no other app is using the microphone, then try again."
 			),
 			{ type: "error" }
 		);
