@@ -570,6 +570,9 @@ scheduler_events = {
 		# Jarvis Pending Action purge (D3): settled terminal rows older than 7 days,
 		# in committed batches; never Pending/Executing or a held row still resuming.
 		"jarvis.chat.pending_actions.purge",
+		# Write ledger (tool_write_ledger): rows older than 7 days. A poll only ever asks
+		# about a call from the last few minutes.
+		"jarvis.chat.tool_write_ledger.purge",
 		# C2 (2026-06-16 review): nudge operators when the bench's
 		# agent_token is approaching or past its configured max age.
 		# Daily is plenty - the warning window is 7 days.
@@ -851,6 +854,9 @@ ignore_links_on_delete = [
 	# A pattern-fill use row links the document it was saved as and the user. It is history
 	# reaped after 90 days, so it must never block deleting either.
 	"Jarvis Pattern Use",
+	# A write-ledger row (tool_write_ledger) is a 7-day record of how an agent write ended;
+	# it must never block deleting the chat it names.
+	"Jarvis Tool Write",
 ]
 
 # ---------------------------------------------------------------------------
