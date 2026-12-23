@@ -205,10 +205,15 @@ class TestCount(OfferCase):
 
 class TestKind(OfferCase):
 	def test_a_write_names_the_turn_and_bad_args_do_not(self):
-		"""A create beats the list read in the same turn; a made-up record type counts nothing."""
+		"""A parked create beats the list read in the same turn; a made-up record type counts nothing."""
 		rows = [
 			{"tool_name": "get_list", "tool_args": '{"doctype": "User"}', "tool_status": "completed"},
-			{"tool_name": "jarvis__create_doc", "tool_args": '{"doctype": "ToDo"}', "tool_status": "pending"},
+			# A parked card has no args yet: its record type comes from the card.
+			{
+				"tool_name": "jarvis__create_doc",
+				"pending_card": '{"doctype": "todo"}',
+				"tool_status": "pending",
+			},
 			{"tool_name": "get_doc", "tool_args": '{"doctype": "Not A Type"}', "tool_status": "completed"},
 			{"tool_name": "update_doc", "tool_args": '{"doctype": "User"}', "tool_status": "error"},
 		]

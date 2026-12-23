@@ -25,7 +25,8 @@ from datetime import timedelta
 import frappe
 from frappe.utils import cint, get_datetime, now_datetime
 
-from jarvis._redis_lock import claim
+from jarvis._redis_lock import claim, release
+from jarvis.chat import txn
 
 DOCTYPE = "Jarvis Ask Count"
 AGENT = "Jarvis User Agent"
@@ -114,17 +115,36 @@ def _note_turn(conversation: str, user: str, assistant_message: str) -> str | No
 	if not kind:
 		return None
 	# A finalize effect can run again and recovery can repeat the hook: one count per turn.
-	if not claim(f"jarvis:ask_count:{assistant_message}", CLAIM_TTL_S):
+	key = f"jarvis:ask_count:{assistant_message}"
+	if not claim(key, CLAIM_TTL_S):
 		return None
 	now = now_datetime()
+	try:
+		# Other turns' jobs write the same rows: count on a snapshot taken now, and replay the
+		# unit if it still loses the race (MariaDB 1020), so a count is never dropped.
+		offered = txn.replay_on_conflict(
+			lambda: _count(agent, user, kind, conversation, now),
+			label="routine offer count",
+			attempts=3,
+			fresh=True,
+		)
+	except Exception:
+		release(key)
+		raise
+	if offered:
+		payload = {"kind": EVENT_KIND, "conversation_id": conversation, "agent": agent}
+		frappe.db.after_commit.add(lambda: _ping(user, payload))
+	return offered
+
+
+def _count(agent: str, user: str, kind: tuple[str, str], conversation: str, now) -> str | None:
+	"""One replayable unit: add the ask, then mark the offer when it is due. The offered row's name."""
 	row = store.bump(agent, user, kind, now)
 	if not due(row, now) or store.offered_since(agent, user, now - GAP):
 		return None
 	if first_card_shows(agent, user) or proposal_waits(conversation):
 		return None
 	store.mark(row["name"], {"offer_state": "offered", "offered_at": now, **_no_dates()})
-	payload = {"kind": EVENT_KIND, "conversation_id": conversation, "agent": agent}
-	frappe.db.after_commit.add(lambda: _ping(user, payload))
 	return row["name"]
 
 
@@ -190,44 +210,56 @@ def turn_kind(conversation: str, assistant_message: str) -> tuple[str, str] | No
 			["tool_name", "in", [*ACTIONS, *(f"jarvis__{t}" for t in ACTIONS)]],
 			*(["seq", op, value] for op, value in seq),
 		],
-		fields=["tool_name", "tool_args", "tool_status", "action_outcome"],
+		fields=["tool_name", "tool_args", "pending_card", "tool_status", "action_outcome"],
 		order_by="seq asc",
 	)
 	return kind_of(rows)
 
 
 def kind_of(rows) -> tuple[str, str] | None:
-	"""The turn's one kind from its tool rows: the highest ranked action, its first record type."""
-	best = None
+	"""The turn's one kind from its tool rows: the highest ranked action, its first record type.
+	Only a record type that is a real DocType counts (the args are the model's own text)."""
+	named = []
 	for r in rows:
 		if (r.get("tool_status") or "") not in COUNTED_STATUS or r.get("action_outcome") in NO_WRITE:
 			continue
 		action = ACTIONS.get((r.get("tool_name") or "").removeprefix("jarvis__"))
-		doctype = _doctype(r.get("tool_args"))
-		if not action or not doctype:
-			continue
-		if best is None or RANK.index(action) > RANK.index(best[1]):
+		name = _named_doctype(r)
+		if action and name:
+			named.append((name, action))
+	real = _real_doctypes({n for n, _ in named})
+	best = None
+	for name, action in named:
+		doctype = real.get(name.casefold())
+		if doctype and (best is None or RANK.index(action) > RANK.index(best[1])):
 			best = (doctype, action)
 	return best
 
 
-def _doctype(raw) -> str | None:
-	"""The record type a tool call named, only when it is a real DocType (the args are the
-	model's own text)."""
-	from jarvis.tools._doctype_name import canonical_doctype
+def _named_doctype(row) -> str | None:
+	"""The record type a tool row names: its args (``doctype``, or a query's ``spec.from``), or for
+	a parked card that has no args yet, the card's ``doctype``."""
+	for raw in (row.get("tool_args"), row.get("pending_card")):
+		try:
+			data = json.loads(raw) if isinstance(raw, str) else raw
+		except ValueError:
+			continue
+		if not isinstance(data, dict):
+			continue
+		spec = data.get("spec") if isinstance(data.get("spec"), dict) else data
+		name = data.get("doctype") or spec.get("from")
+		if isinstance(name, str) and name.strip() and len(name) <= 140:
+			return name.strip()
+	return None
 
-	try:
-		args = json.loads(raw) if isinstance(raw, str) else raw
-	except ValueError:
-		return None
-	if not isinstance(args, dict):
-		return None
-	spec = args.get("spec") if isinstance(args.get("spec"), dict) else args
-	name = args.get("doctype") or spec.get("from")
-	if not isinstance(name, str) or not name.strip() or len(name) > 140:
-		return None
-	name = canonical_doctype(name)
-	return name if frappe.db.exists("DocType", name) else None
+
+def _real_doctypes(names: set) -> dict:
+	"""``{casefolded name: DocType name}`` for the names that are DocTypes, in one read."""
+	if not names:
+		return {}
+	# System context: DocType names only.
+	found = frappe.get_all("DocType", filters={"name": ["in", sorted(names)]}, pluck="name")
+	return {n.casefold(): n for n in found}
 
 
 # --------------------------------------------------------------------------- #
