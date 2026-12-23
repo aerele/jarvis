@@ -359,6 +359,7 @@ const primaryOff = computed(() => {
 <template>
 	<section
 		class="rc"
+		:class="{ 'rc-sum': card.summary }"
 		role="group"
 		:aria-label="view.title"
 		data-records-card
@@ -889,6 +890,11 @@ const primaryOff = computed(() => {
 .rc-act {
 	width: 146px;
 	justify-content: flex-end;
+}
+/* a totalled card: room for "ACC-SINV-2026-00038" (148) and 16 clear of the total, on the 8 px grid */
+.rc-sum .rc-act {
+	width: 168px;
+	padding-left: 16px;
 }
 .rc-name {
 	display: flex;
