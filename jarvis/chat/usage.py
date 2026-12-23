@@ -1120,7 +1120,11 @@ def prune_turn_usage() -> int:
 		while time.monotonic() < deadline:
 			# get_all: scheduler context, no user to check permissions for.
 			names = frappe.get_all(
-				TURN_USAGE, filters={"day": ["<", cutoff]}, pluck="name", limit=TURN_USAGE_PRUNE_BATCH
+				TURN_USAGE,
+				filters={"day": ["<", cutoff]},
+				order_by="day asc",  # follow the ``day`` index
+				limit=TURN_USAGE_PRUNE_BATCH,
+				pluck="name",
 			)
 			if not names:
 				break
