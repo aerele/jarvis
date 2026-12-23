@@ -347,14 +347,15 @@ def admin_set_user_model_limit(user: str, model: str, monthly_token_limit: int =
 def admin_sync_usage() -> dict:
 	"""Sweep ``sessions.list`` over the pooled gateway connection and refresh
 	per-session snapshot fields + ``last_synced_at`` (no counter accumulation).
-	Returns a per-user summary. Degrades to ``gateway_unreachable`` when the
-	gateway can't be reached. Admins only."""
+	Returns a per-user summary. A failure answers ``ok: False`` with a ``reason``:
+	``agent_not_set`` (no assistant address saved), ``gateway_unreachable`` (the
+	connection failed) or ``sync_failed`` (any other error, logged). Admins only."""
 	require_jarvis_admin()
 
 	settings = frappe.get_single("Jarvis Settings")
 	gateway_url = (settings.agent_url or "").replace("http://", "ws://").replace("https://", "wss://")
 	if not gateway_url:
-		return {"ok": False, "reason": "gateway_unreachable"}
+		return {"ok": False, "reason": "agent_not_set"}
 
 	try:
 		with agent_session_pool.checkout(gateway_url) as sess:
@@ -366,7 +367,7 @@ def admin_sync_usage() -> dict:
 			title="jarvis usage: admin_sync_usage failed",
 			message=frappe.get_traceback(),
 		)
-		return {"ok": False, "reason": "gateway_unreachable"}
+		return {"ok": False, "reason": "sync_failed"}
 
 	summary = usage.refresh_session_snapshots(rows)
 	# synced_sessions counts rows that actually mapped to a known chat session

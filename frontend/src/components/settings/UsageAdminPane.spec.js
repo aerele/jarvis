@@ -139,6 +139,30 @@ describe("UsageAdminPane, token limit dialog", () => {
 	});
 });
 
+describe("UsageAdminPane, Sync from agent", () => {
+	it.each([
+		[
+			"agent_not_set",
+			"Usage figures were not updated. This workspace has no assistant connected yet. Finish setup, then try again.",
+		],
+		[
+			"sync_failed",
+			"Usage figures were not updated. An error stopped the update. Try again. If it fails again, report the problem to support.",
+		],
+		["gateway_unreachable", "Usage figures were not updated. Wait a minute, then try again."],
+	])("says what %s means instead of the code", async (reason, sentence) => {
+		api.adminSyncUsage.mockResolvedValueOnce({ ok: false, reason });
+		const w = await mountWith([weeklyUser()]);
+		await w
+			.findAll("button.stub-button")
+			.find((b) => b.text() === "Sync from agent")
+			.trigger("click");
+		await flushPromises();
+		expect(w.text()).toContain(sentence);
+		expect(w.text()).not.toContain(reason);
+	});
+});
+
 describe("TokenLimitDialog refusals", () => {
 	it.each([
 		["unknown_user", "This user was not found."],

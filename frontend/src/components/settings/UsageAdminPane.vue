@@ -263,6 +263,13 @@ function applySaved({ model, monthly_token_limit, limit_period }) {
 // failure rides the pane-level error slot.
 const syncing = ref(false);
 const syncReason = ref("");
+// What the server's `reason` means for the person pressing Sync.
+const SYNC_REFUSALS = {
+	agent_not_set:
+		"Usage figures were not updated. This workspace has no assistant connected yet. Finish setup, then try again.",
+	sync_failed:
+		"Usage figures were not updated. An error stopped the update. Try again. If it fails again, report the problem to support.",
+};
 async function onSync() {
 	syncing.value = true;
 	syncReason.value = "";
@@ -270,9 +277,10 @@ async function onSync() {
 		const res = await api.adminSyncUsage();
 		if (res && res.ok === false) {
 			syncReason.value =
-				res.reason === "gateway_unreachable" || !res.reason
+				(Object.hasOwn(SYNC_REFUSALS, res.reason) && SYNC_REFUSALS[res.reason]) ||
+				(res.reason === "gateway_unreachable" || !res.reason
 					? "Usage figures were not updated. Wait a minute, then try again."
-					: escapeHtml(res.reason);
+					: escapeHtml(res.reason));
 			return;
 		}
 		const d = (res && res.data) || {};
