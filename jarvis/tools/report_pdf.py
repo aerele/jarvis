@@ -33,6 +33,7 @@ from jarvis.tools._report_rows import (
 	normalise_columns as _normalise_columns,
 )
 from jarvis.tools._report_rows import visible_columns
+from jarvis.tools._secret_guard import refuse_secret_doctype
 
 # Above this many columns a portrait page clips the table, so default to landscape.
 _LANDSCAPE_COL_THRESHOLD = 6
@@ -77,6 +78,8 @@ def report_pdf(
 	# A PDF of the full result set is a bulk export: like the export tools, require
 	# the Export permission on the report's DocType, not just report access.
 	ref_doctype = frappe.db.get_value("Report", report_name, "ref_doctype")
+	if ref_doctype:
+		refuse_secret_doctype(ref_doctype)
 	if ref_doctype and not frappe.permissions.can_export(ref_doctype):
 		raise PermissionDeniedError(f"no export permission on {ref_doctype}")
 
