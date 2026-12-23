@@ -309,3 +309,21 @@ test("the rail gains a fifth Network segment in private mode only", () => {
 	);
 	assert.equal(railFor(false), railFor(false)); // stable identity: no re-render churn
 });
+
+// The status text is written for developers ("failed: rate-limited; retry shortly").
+// The page must give the plain cause and never print that text.
+test("syncStatusNote: a developer status gives a plain cause, never the raw text", () => {
+	const limited = syncStatusNote("failed: rate-limited; retry_after=30s", "Jarvis");
+	assert.match(
+		limited,
+		/^Setup hit a problem\. Too many requests were in progress\. Check the AI connection/
+	);
+	assert.doesNotMatch(limited, /rate-limited|retry_after|failed:/);
+	const other = syncStatusNote("failed: unexpected error; see Error Log", "Jarvis");
+	assert.match(other, /^Setup hit a problem\. Check the AI connection/);
+	assert.doesNotMatch(other, /Error Log|failed:/);
+	assert.equal(
+		syncStatusNote("failed: Your OpenAI account has reached its usage limit.", "Jarvis"),
+		"Your OpenAI account has reached its usage limit."
+	);
+});
