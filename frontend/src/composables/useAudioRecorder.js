@@ -94,7 +94,7 @@ export function useAudioRecorder(opts = {}) {
 					? "Microphone access is blocked. Allow the microphone for this site and try again."
 					: name === "NotFoundError"
 					? "No microphone was found on this device."
-					: "Couldn't start the microphone."
+					: "Recording did not start. Another app may be using the microphone. Close it, then try again."
 			);
 			return;
 		}

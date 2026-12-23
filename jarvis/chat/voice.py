@@ -267,9 +267,9 @@ def openrouter_complete(
 			except Exception:
 				detail = (getattr(resp, "text", "") or "")[:200]
 			frappe.throw(
-				_("OpenRouter rejected the request ({0}): {1}").format(
-					resp.status_code, _scrub_secrets(detail or "no detail")
-				),
+				_(
+					"The AI service (OpenRouter) refused the request ({0}): {1}. Ask your workspace admin to check the OpenRouter setup, then try again."
+				).format(resp.status_code, _scrub_secrets(detail or "no detail")),
 				frappe.ValidationError,
 			)
 		try:
@@ -278,7 +278,9 @@ def openrouter_complete(
 			content = None
 		if not isinstance(content, str):
 			frappe.throw(
-				_("OpenRouter returned an unexpected response shape."),
+				_(
+					"The AI service (OpenRouter) sent a reply this site could not read. Wait a minute, then try again."
+				),
 				frappe.ValidationError,
 			)
 		return content

@@ -5,8 +5,9 @@ const KEPT = {
 	busy: "This action is being handled right now. Try again in a moment.",
 	executing: "This action is already running.",
 	identity_refused:
-		"This action can no longer run as the user it was proposed for. Nothing ran.",
-	armed_run: "This macro run is stopping; the action was withdrawn and nothing ran.",
+		"This action can no longer run as the person it was proposed for, for example because their access changed. Nothing ran. Ask again in the chat.",
+	armed_run:
+		"This macro run is stopping, so this action was withdrawn. Nothing ran. Start the macro again if you still need it.",
 	// approve_and_run (C5, mirrors the SPA's chatCardActions.js): the server
 	// keeps the response shape + one of these on every refusal, and the card
 	// stays Pending on all of them - only the words live here.
@@ -40,10 +41,13 @@ export function keptCardMessage(res) {
 // settled (returns "" above), so DecisionSheet's InvalidConfirmation branch
 // checks THIS instead, to say why rather than guess "handled elsewhere".
 const SETTLED_REASONS = {
-	stale: "The record changed after this was proposed. Nothing ran.",
-	target_missing: "The record this targets no longer exists. Nothing ran.",
-	tampered: "This action failed an integrity check. Nothing ran.",
-	unverifiable: "This action can no longer be verified on this site. Nothing ran.",
+	stale: "The record changed after this was proposed, so running it could overwrite newer changes. Nothing ran. Ask again in the chat.",
+	target_missing:
+		"The record this targets no longer exists. Nothing ran. If you still need it, ask again in the chat.",
+	tampered:
+		"This action was changed after it was prepared, so it was refused. Nothing ran. Ask again in the chat. If it keeps happening, report the problem.",
+	unverifiable:
+		"This action can no longer be verified on this site, so it was not run. Ask again in the chat. If it keeps happening, report the problem.",
 	safety_update:
 		"This confirmation was cancelled during an agent safety update. Submit the action again if it is still needed.",
 };

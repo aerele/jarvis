@@ -81,7 +81,7 @@ export function uploadErrorCopy(e) {
 }
 
 export const MIC_BLOCKED_MESSAGE =
-	"Allow microphone access in your browser settings, then try again.";
+	"Your browser is blocking the microphone. Allow microphone access for this page in your browser settings, then try again.";
 export const RECORDING_FAILED_MESSAGE = "Recording failed. Try again.";
 
 // The recorders' own sentences are already plain; only the blocked-microphone one needs

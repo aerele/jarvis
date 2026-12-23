@@ -2199,7 +2199,7 @@ async function resolvePending(token) {
 		if (!actionIsCurrent()) return;
 		loadError.value = failureCopy(
 			e,
-			"Could not confirm that action. Check your connection and try again."
+			"Could not confirm that action. Reload the chat to see whether it ran, then try again if it did not."
 		);
 	} finally {
 		if (actionIsCurrent() && resolving.value === token) resolving.value = "";
