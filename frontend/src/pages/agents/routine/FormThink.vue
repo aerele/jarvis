@@ -190,7 +190,7 @@
 		<FormRow
 			v-for="name in calc?.inputs || []"
 			:key="name"
-			:label="INPUTS[name] || words(name)"
+			:label="inputLabel(p.method, name)"
 		>
 			<Select
 				class="w-full"
@@ -258,6 +258,7 @@ import {
 	withAnswers,
 	words,
 } from "@/lib/routineBuilder";
+import { inputLabel } from "@/lib/routineBlanks";
 import { useRoutineForm } from "./useRoutineForm";
 
 const props = defineProps({
@@ -281,14 +282,6 @@ const RULES = [
 	{ value: "max_length", label: "The text is not too long" },
 	{ value: "no_price_promises", label: "The text promises no price" },
 ];
-const INPUTS = {
-	key: "One group for each",
-	value: "Add up",
-	due_date: "Due date",
-	text: "Text to look in",
-	other_key: "Match with",
-	other_value: "Number to compare with",
-};
 const SETTINGS = {
 	top: "Show the first (0 is all)",
 	by_count: "First in the list",

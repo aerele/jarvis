@@ -229,7 +229,6 @@ import RoutineStartDialog from "@/pages/agents/components/RoutineStartDialog.vue
 import { errHtml, errMessage } from "@/lib/errors";
 import {
 	alwaysAsks,
-	blanks,
 	fromServer,
 	giveAnswer,
 	insertStep,
@@ -240,6 +239,7 @@ import {
 	startType,
 	toServer,
 } from "@/lib/routineBuilder";
+import { blanks } from "@/lib/routineBlanks";
 import FlowView from "./FlowView.vue";
 import RoutineRuns from "./RoutineRuns.vue";
 import StepPanel from "./StepPanel.vue";
@@ -448,7 +448,7 @@ function refuse(found) {
 	);
 }
 async function save() {
-	const empty = blanks(steps.value);
+	const empty = blanks(steps.value, lists.value);
 	if (Object.keys(empty).length) return refuse(empty);
 	working.value = "save";
 	const wasOn = data.value.routine.enabled;

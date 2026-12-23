@@ -11,7 +11,7 @@ from unittest.mock import patch
 import frappe
 
 from jarvis.agents import routine_store, runner, trigger_pending, triggers
-from jarvis.tests._user_agent_helpers import OTHER, OWNER, UserAgentCase
+from jarvis.tests._user_agent_helpers import ONE_STEP, OTHER, OWNER, UserAgentCase
 
 ROUTINE = "Jarvis Routine"
 PENDING = "Jarvis Routine Pending"
@@ -35,7 +35,13 @@ class TriggerCase(UserAgentCase):
 		self.note = self._start(patch("jarvis.agents.triggers.note_skipped"))
 
 	def routine(self, *, enabled=True, owner=OWNER, **values) -> str:
-		fields = {"agent": self.agent.name, "title": "r", "trigger_type": "manual", **values}
+		fields = {
+			"agent": self.agent.name,
+			"title": "r",
+			"trigger_type": "manual",
+			"steps": [dict(ONE_STEP)],
+			**values,
+		}
 		name = routine_store.save_routine(fields, owner=owner)
 		if enabled:
 			routine_store.set_enabled(name, True, owner=owner)

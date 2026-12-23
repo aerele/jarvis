@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
 	answersOf,
-	blanks,
 	dayOf,
 	dayValue,
 	filtersFromRows,
@@ -185,9 +184,4 @@ describe("conditions", () => {
 		])
 			expect(dayValue(dayOf(v))).toBe(v);
 	});
-});
-
-it("says what is still empty, by the number of the step", () => {
-	const steps = build("erp.list", "think.json");
-	expect(blanks(steps)).toEqual({ 1: "Pick a record type.", 2: "Say what to write." });
 });
