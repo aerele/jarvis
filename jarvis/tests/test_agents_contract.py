@@ -149,6 +149,7 @@ ENDPOINTS = {
 		"list_connector_actions_for_pick",
 		"list_skills_for_pick",
 		"list_my_apps",
+		"list_teammates",
 	),
 	"api_memory": ("get_my_memory", "set_my_memory", "clear_my_memory"),
 	"api_settings": ("get_agent_settings", "set_agent_settings"),

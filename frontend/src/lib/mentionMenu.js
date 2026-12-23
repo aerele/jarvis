@@ -2,7 +2,12 @@
 // which stays the raw id (tool name, skill name, DocType, user email).
 import { STEP_LABELS } from "./toolLabels.js";
 
-export const SECTION_TITLES = { skill: "Skills", tool: "Actions", doctype: "DocTypes" };
+export const SECTION_TITLES = {
+	agent: "Agents",
+	skill: "Skills",
+	tool: "Actions",
+	doctype: "DocTypes",
+};
 
 // "add_comment" -> "Add comment"
 export function humanise(id) {
@@ -64,8 +69,22 @@ export function userItem(x) {
 	};
 }
 
+// A teammate of the open agent: {name, good_at} from the server.
+export function agentItem(t) {
+	return { value: t.name, sub: "agent", label: t.name, help: helpLine(t.good_at) };
+}
+
+// The "@" rows: the teammates matching what is typed (agent threads only), then the people.
+export function atItems(teammates, users, query) {
+	const q = String(query || "").toLowerCase();
+	const agents = (teammates || []).filter((t) => t.name.toLowerCase().includes(q));
+	return [...agents.map(agentItem), ...(users || []).map(userItem)];
+}
+
 // Heading shown above row `i`: only when its kind differs from the row before.
 export function sectionAt(items, i) {
+	// People have no heading of their own; under the agents they need one.
+	if (items[i]?.sub === "user") return items[i - 1]?.sub === "agent" ? "Users" : "";
 	if (!items[i] || !SECTION_TITLES[items[i].sub]) return "";
 	return i === 0 || items[i - 1].sub !== items[i].sub ? SECTION_TITLES[items[i].sub] : "";
 }

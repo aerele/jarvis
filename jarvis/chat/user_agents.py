@@ -549,12 +549,12 @@ def effective_tools(row, *, team: bool = True) -> list[str]:
 
 
 def teammates_mode(row) -> str:
-	"""The agent's Teammates setting: ``TEAMMATES_ONLY`` (the default, also for a row read
-	without the field), ``TEAMMATES_ANY`` or ``TEAMMATES_NONE``. Anything else reads as None
-	(fail closed)."""
+	"""The agent's Teammates setting: ``TEAMMATES_ANY`` (the default, also for an empty value or
+	a row read without the field), ``TEAMMATES_ONLY`` or ``TEAMMATES_NONE``. Anything else reads
+	as None (fail closed)."""
 	value = row.get("teammates_mode") if row is not None else None
 	if not value:
-		return TEAMMATES_ONLY
+		return TEAMMATES_ANY
 	return value if value in (TEAMMATES_ONLY, TEAMMATES_ANY, TEAMMATES_NONE) else TEAMMATES_NONE
 
 
@@ -579,8 +579,8 @@ def teammate_names(row) -> list[str]:
 def teamwork_on(row) -> bool:
 	"""Whether the agent gets ``ask_agent``: Teammates is not None, the site switch is on, and
 	there is someone it may ask (any agent the person may use, or a non-empty list). Root
-	Jarvis is not an ask target in this build, so an empty list leaves the tool off, and the
-	``teamwork`` base skill with it."""
+	Jarvis is not an ask target in this build, so "Only these" with an empty list leaves the
+	tool off, and the ``teamwork`` base skill with it."""
 	mode = teammates_mode(row)
 	if mode == TEAMMATES_NONE or not is_enabled():
 		return False
@@ -589,7 +589,7 @@ def teamwork_on(row) -> bool:
 
 def team_fields() -> list[str]:
 	"""The teamwork columns to read, once the site has them (a bench on this code before its
-	migrate reads none, so every agent reads as "Only these" with no list: no ask tool)."""
+	migrate reads none, so every agent reads as the default, "Any agent I can use")."""
 	return [
 		f for f in ("teammates_mode", "teammates_json", "can_be_asked") if frappe.db.has_column(DOCTYPE, f)
 	]
