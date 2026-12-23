@@ -67,7 +67,7 @@ import {
 	stripAgentBlocks,
 	toolStatus,
 } from "../lib/blocks";
-import { spanBetween } from "../lib/time";
+import { settledFailureMs, spanBetween } from "../lib/time";
 import { proposedLabel } from "../lib/cardAge.js";
 import { sortPendingCards } from "../lib/sortPendingCards.js";
 import {
@@ -776,6 +776,7 @@ function errorNote(m) {
 		// An admin is told the fix; a member, who can do it for them.
 		admin: !!globalThis.window?.is_jarvis_admin,
 		brand: agentName,
+		failedAtMs: settledFailureMs(m.modified || m.creation),
 	});
 }
 
