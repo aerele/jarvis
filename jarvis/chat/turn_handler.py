@@ -1154,13 +1154,16 @@ _PERSON_FLAGS: tuple[tuple[str, str], ...] = (
 )
 # The added part stays near 300 characters: a value that would pass it is left out.
 _PERSON_DEFAULTS_CAP = 300
+# Without the words in brackets the agent took the default company "X (Demo)" for a request that
+# named the company "X".
+_PERSON_DEFAULTS_LEAD = "; my defaults (only for what I do not name): "
 # The message origin of an agent's routine run (``user_agent_scheduler.start_run``).
 ROUTINE_ORIGIN = "macro"
 
 
 def _person_defaults_clause(chat_user: str, conv, origin: str = "") -> str:
-	"""``; channel: web; my defaults: company X; currency INR; ...`` for a turn of a user
-	agent, "" for any other chat. Read for ``chat_user`` (the person chatting, never the session
+	"""``; channel: web; my defaults (only for what I do not name): company X; ...`` for a turn of
+	a user agent, "" for any other chat. Read for ``chat_user`` (the person chatting, never the session
 	user, which may be a worker), from the cached defaults; any failure is "" so the turn still
 	runs. Values are folded into the trusted bracket, so each is one short line with no bracket,
 	semicolon or backtick. The channel word: ``routine`` for a run the agent's schedule or Run now
@@ -1192,7 +1195,7 @@ def _person_defaults_clause(chat_user: str, conv, origin: str = "") -> str:
 			items.append(label)
 	added = ""
 	for item in items:
-		piece = ("; my defaults: " if not added else "; ") + item
+		piece = (_PERSON_DEFAULTS_LEAD if not added else "; ") + item
 		if len(out) + len(added) + len(piece) > _PERSON_DEFAULTS_CAP:
 			break
 		added += piece

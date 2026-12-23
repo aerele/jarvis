@@ -50,7 +50,7 @@ class TestPersonDefaultsClause(FrappeTestCase):
 		spy.assert_called_once_with("person@example.com")
 		self.assertEqual(
 			out,
-			"; channel: web; my defaults: company Lotus Traders; currency INR; warehouse Stores - LT; "
+			"; channel: web; my defaults (only for what I do not name): company Lotus Traders; currency INR; warehouse Stores - LT; "
 			"selling price list Standard Selling; common party accounting",
 		)
 		self.assertNotIn("negative stock", out)
@@ -92,7 +92,10 @@ class TestPersonDefaultsClause(FrappeTestCase):
 
 	def test_a_routine_run_says_routine(self):
 		out, _spy = clause({"company": "Lotus"}, origin=turn_handler.ROUTINE_ORIGIN)
-		self.assertTrue(out.startswith("; channel: routine; my defaults: company Lotus"), out)
+		self.assertTrue(
+			out.startswith("; channel: routine; my defaults (only for what I do not name): company Lotus"),
+			out,
+		)
 		out, _spy = clause({"company": "Lotus"}, origin="chat")
 		self.assertTrue(out.startswith("; channel: web;"), out)
 
