@@ -424,7 +424,7 @@ export default [
   },
   {
     "code": "runtime-setup",
-    "pattern": "\\benoent\\b|cannot find module|module not found|pairing required|device.{0,80}(pairing|signature).{0,80}invalid|no auth profiles|agent_url not set",
+    "pattern": "\\benoent\\b|cannot find module|module not found|pairing required|device.{0,80}(pairing|signature).{0,80}invalid|no auth profiles|agent_url not set|mechanism_a pairing|request_chat_pairing|pair_chat_device|chat device pairing (?:request )?failed.{0,200}(?:\\b40[123]\\b|unauthori|forbidden|payment|suspend)",
     "headline": "Your assistant is not fully set up",
     "row": "T2-chat-turn-16",
     "title": "{brand} is not fully set up",
@@ -463,7 +463,7 @@ export default [
   },
   {
     "code": "unreachable",
-    "pattern": "ws open failed|\\bunreachable\\b|connection timed out|unavailable during (?:gateway )?startup|chat device pairing (?:request )?failed|request_chat_pairing|pair_chat_device|mechanism_a pairing",
+    "pattern": "ws open failed|\\bunreachable\\b|connection timed out|unavailable during (?:gateway )?startup|chat device pairing (?:request )?failed",
     "headline": "Your assistant cannot reach its AI service",
     "row": "T2-chat-turn-18",
     "title": "{brand} cannot reach its AI service",

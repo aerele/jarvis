@@ -513,6 +513,18 @@
   },
   {
     "error": "admin pair_chat_device returned no device_token",
+    "code": "runtime-setup"
+  },
+  {
+    "error": "chat device pairing failed: 401 Unauthorized",
+    "code": "runtime-setup"
+  },
+  {
+    "error": "mechanism_a pairing needs the gateway agent_token, but none is set",
+    "code": "runtime-setup"
+  },
+  {
+    "error": "chat device pairing request failed: rate_limited",
     "code": "unreachable"
   }
 ]
