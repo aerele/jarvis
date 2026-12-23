@@ -141,6 +141,13 @@ class AgentParked(Exception):
 		self.task = task
 
 
+def a_type(doctype) -> str:
+	"""A record type with its article: "an Event", "a ToDo", "a User" (said "yoo")."""
+	name = str(doctype or "")
+	vowel = name[:1].lower() in tuple("aeiou") and not re.match(r"U(?:[A-Z]|se|ni|ti)", name)
+	return f"{'an' if vowel else 'a'} {name}"
+
+
 def plain(text) -> str:
 	"""One short line: no line breaks, no em or en dashes, at most 200 characters."""
 	value = " ".join(frappe.utils.strip_html(str(text or "")).split())
@@ -416,7 +423,7 @@ def _differs(step_no: int, problem: str) -> str:
 def _no_permission(tool: str, args: dict) -> str:
 	doctype, name = args.get("doctype") or "", args.get("name") or ""
 	if tool == "create_doc":
-		return plain(f"You may not create a {doctype}, so it was not created.")
+		return plain(f"You may not create {a_type(doctype)}, so it was not created.")
 	if tool == "send_email":
 		return plain(f"You may not send email about {doctype} {name}, so it was not sent.")
 	return plain(f"You may not change {doctype} {name}, so it was not changed.")

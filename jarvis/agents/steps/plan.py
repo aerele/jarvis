@@ -50,6 +50,7 @@ from jarvis.agents.steps import (
 	STEPS_KEY,
 	StepContext,
 	StepError,
+	a_type,
 	as_items,
 )
 from jarvis.tools._preview_sandbox import preview_sandbox
@@ -480,7 +481,7 @@ class _Item:
 				return None
 			self.args = {"doctype": self.doctype, "values": {**values, **rows, **chained}}
 			shown = {**values, **rows, **_chain_words(chained, self.chains)}
-			return self._entry(_("Create a {0}").format(self.doctype), shown, None)
+			return self._entry(_("Create {0}").format(a_type(self.doctype)), shown, None)
 		target = self._target("name_from", "name")
 		if target is None:
 			return None
@@ -572,7 +573,7 @@ class _Item:
 			made = {**values, **key}
 			self.args = {"doctype": self.doctype, "values": {**made, **rows, **chained}}
 			shown = {**made, **rows, **_chain_words(chained, self.chains)}
-			entry = self._entry(_("Create a {0} ({1})").format(self.doctype, words), shown, None)
+			entry = self._entry(_("Create {0} ({1})").format(a_type(self.doctype), words), shown, None)
 			return {**entry, "action": "create", "key": key}
 		name, docstatus = found[0]["name"], found[0]["docstatus"]
 		if self.params.get("when_found") != "update" or docstatus:

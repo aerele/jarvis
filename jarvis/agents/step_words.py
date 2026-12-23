@@ -12,7 +12,7 @@ import json
 from frappe import _
 
 from jarvis.agents import calculations, checks, step_registry
-from jarvis.agents.steps import placeholders
+from jarvis.agents.steps import a_type, placeholders
 
 CHANGES_BY_ITSELF = "Changes: runs by itself"
 CHANGES_ASKS_FIRST = "Changes: asks you first"
@@ -113,8 +113,8 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 	if step == "check.exists":
 		match = ", ".join(f"{field} = {key}" for field, key in (params.get("match_from") or {}).items())
 		verb = _("Keep only") if params.get("when_found") == "keep" else _("Skip")
-		return _("{0} the items of {1} that have a {2} with {3}.").format(
-			verb, _out(params.get("input_from"), before), doctype, match
+		return _("{0} the items of {1} that have {2} with {3}.").format(
+			verb, _out(params.get("input_from"), before), a_type(doctype), match
 		)
 	if step == "code.method":
 		inputs = ", ".join(f"{name} = {key}" for name, key in (params.get("inputs") or {}).items())
@@ -192,7 +192,8 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 			)
 		if params.get("review_drafts"):
 			text = (text + " " if text else "") + _("and the drafts to review and submit")
-		return _("Tell you: {0}.").format(_short(text) or _("a summary"))
+		text = _short(text) or _("a summary")
+		return _("Tell you: {0}").format(text if text.endswith((".", "!", "?")) else f"{text}.")
 	if step in step_registry.RETIRED:
 		return _("An approval step (no longer used).")
 	return _("Unknown step.")
