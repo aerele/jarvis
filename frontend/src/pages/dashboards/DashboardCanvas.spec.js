@@ -608,7 +608,7 @@ describe("DashboardCanvas holds the frame until the filter snapshot settles", ()
 			vi.advanceTimersByTime(2000);
 			await flushPromises();
 			expect(spinnerShown(w)).toBe(false);
-			expect(w.text()).toContain("Couldn't load the filters for this dashboard");
+			expect(w.text()).toContain("The filters for this dashboard took too long to load");
 			expect(w.text()).toContain("Retry");
 			expect(w.emitted("state").at(-1)).toEqual(["error"]);
 			w.unmount();
@@ -622,7 +622,7 @@ describe("DashboardCanvas holds the frame until the filter snapshot settles", ()
 			await w.setProps({ filtersFor: keyOf(html), filters: { company: "ACME" } });
 			await flushPromises();
 
-			expect(w.text()).not.toContain("Couldn't load the filters");
+			expect(w.text()).not.toContain("took too long to load");
 			expect(w.find("iframe").exists()).toBe(true);
 			w.unmount();
 		});

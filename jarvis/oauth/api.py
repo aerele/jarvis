@@ -866,7 +866,10 @@ def poll_pool_account_signin(nonce: str) -> dict:
 # one compare equal. Anything else falls back to the generic push_failed
 # message built from the exception's own text.
 _CLAUDE_LOGIN_ERROR_MAP = {
-	"invalidcode": ("invalid_code", "Check the pasted code and try again."),
+	"invalidcode": (
+		"invalid_code",
+		"The sign-in code was not accepted. Copy the full code from the sign-in page, paste it here, then try again.",
+	),
 	"loginnotfound": (
 		"expired",
 		'That sign-in expired. Click "Open sign-in" to start a new one.',
@@ -998,7 +1001,10 @@ def complete_claude_cli_login(login_id: str, code: str) -> dict:
 	if not login_id:
 		return _err("unknown_login", "sign-in session not recognized")
 	if not _BARE_CODE_RE.match(code):
-		return _err("invalid_code", "Check the pasted code and try again.")
+		return _err(
+			"invalid_code",
+			"The sign-in code was not accepted. Copy the full code from the sign-in page, paste it here, then try again.",
+		)
 	try:
 		result = admin_client.post_claude_login_submit(login_id, code) or {}
 	except _CLAUDE_LOGIN_ADMIN_EXCEPTIONS as e:

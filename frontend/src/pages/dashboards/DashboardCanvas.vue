@@ -245,7 +245,7 @@ function hold() {
 	clearTimeout(holdTimer);
 	holdTimer = setTimeout(() => {
 		if (!held) return;
-		buildError.value = "Couldn't load the filters for this dashboard.";
+		buildError.value = "The filters for this dashboard took too long to load. Select Retry.";
 		stopLoading();
 		emit("state", "error");
 	}, HOLD_LIMIT_MS);
