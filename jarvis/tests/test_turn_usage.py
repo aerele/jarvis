@@ -146,6 +146,31 @@ class TestTurnUsage(FrappeTestCase):
 		self.assertEqual(row.cache_write, 0)
 		self.assertEqual(row.cache_reported, 0)
 
+	def test_prune_clears_every_old_row_and_leaves_no_comments(self):
+		def add(days_old):
+			return (
+				frappe.get_doc(
+					{
+						"doctype": TURN_USAGE,
+						"user": USER_A,
+						"session_key": "agent:tu-prune",
+						"day": frappe.utils.add_days(frappe.utils.today(), -days_old),
+					}
+				)
+				.insert(ignore_permissions=True)
+				.name
+			)
+
+		old = [add(usage.TURN_USAGE_RETENTION_DAYS + 1) for _ in range(3)]
+		kept = add(usage.TURN_USAGE_RETENTION_DAYS - 1)
+		comments = {"comment_type": "Deleted", "reference_doctype": TURN_USAGE}
+		before = frappe.db.count("Comment", comments)
+		with patch.object(usage, "TURN_USAGE_PRUNE_BATCH", 2):
+			self.assertGreaterEqual(usage.prune_turn_usage(), 3)
+		self.assertFalse(frappe.db.count(TURN_USAGE, {"name": ("in", old)}))
+		self.assertTrue(frappe.db.exists(TURN_USAGE, kept))
+		self.assertEqual(frappe.db.count("Comment", comments), before)
+
 	# -- (a2) C1: contextTokens -> context_capacity / context_pct on the session #
 	def test_recorded_row_stores_context_capacity_and_pct(self):
 		# Live fact (2026-09-04): contextTokens is the model's context-window

@@ -55,7 +55,8 @@ TURN_USAGE = "Jarvis Turn Usage"
 CHAT_TURN = "Jarvis Chat Turn"
 CHAT_MESSAGE = "Jarvis Chat Message"
 TURN_USAGE_RETENTION_DAYS = 90
-TURN_USAGE_PRUNE_BATCH_LIMIT = 5000
+TURN_USAGE_PRUNE_BATCH = 2000
+TURN_USAGE_PRUNE_MAX_SECONDS = 60
 
 
 def current_month_key() -> str:
@@ -1106,22 +1107,29 @@ def _turn_tool_call_count(run_id: str | None) -> int:
 
 def prune_turn_usage() -> int:
 	"""Daily scheduler job (``hooks.py``) - delete ``Jarvis Turn Usage`` rows
-	older than ``TURN_USAGE_RETENTION_DAYS``. Mirrors
-	``jarvis.mobile.device_auth.prune_revoked_devices`` /
-	``jarvis.error_push.prune_pushed_client_errors``: an append-only accounting
-	table needs an explicit sweep or it grows forever. Best-effort; never
-	raises out of the scheduler."""
+	older than ``TURN_USAGE_RETENTION_DAYS``, in batches until none are left or
+	``TURN_USAGE_PRUNE_MAX_SECONDS`` has passed (the rest go on the next days).
+
+	``frappe.db.delete``, not ``delete_doc``: that one adds a permanent "Deleted"
+	Comment and queues a cleanup job for every row. These rows have no delete
+	hooks, children or files. Best-effort; never raises out of the scheduler."""
 	cutoff = frappe.utils.add_days(frappe.utils.today(), -TURN_USAGE_RETENTION_DAYS)
-	names = frappe.get_all(
-		TURN_USAGE, filters={"day": ["<", cutoff]}, pluck="name", limit=TURN_USAGE_PRUNE_BATCH_LIMIT
-	)
+	deadline = time.monotonic() + TURN_USAGE_PRUNE_MAX_SECONDS
 	deleted = 0
-	for name in names:
-		try:
-			frappe.delete_doc(TURN_USAGE, name, ignore_permissions=True, force=True, delete_permanently=True)
-			deleted += 1
-		except Exception:
-			frappe.logger("jarvis.usage").warning(f"could not prune turn usage row {name}", exc_info=True)
+	try:
+		while time.monotonic() < deadline:
+			# get_all: scheduler context, no user to check permissions for.
+			names = frappe.get_all(
+				TURN_USAGE, filters={"day": ["<", cutoff]}, pluck="name", limit=TURN_USAGE_PRUNE_BATCH
+			)
+			if not names:
+				break
+			frappe.db.delete(TURN_USAGE, {"name": ("in", names)})
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- batch repair: free locks per batch
+			deleted += len(names)
+	except Exception:
+		frappe.db.rollback()
+		frappe.logger("jarvis.usage").warning("turn usage prune stopped early", exc_info=True)
 	return deleted
 
 
