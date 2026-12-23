@@ -4,7 +4,7 @@ Every reply leaves one Turn row and about 11 Effect rows, and nothing removed th
 pump's working tables grew without end. Messages and Conversations are the permanent chat
 record and are never touched here.
 
-A Turn is deleted only when nothing can still read it (audit of every reader, 2026-12-22):
+A Turn is deleted only when nothing can still read it (audit of every reader, 2026-12-23):
 - settled as done or cancelled; errored turns stay (support reports quote their run id)
 - finished (``done_at``) more than ``keep_finished_turns_days`` ago (Jarvis Settings, 0 =
   keep forever); a turn without ``done_at`` is kept
@@ -89,8 +89,9 @@ def _delete_batch(names: list[str]) -> None:
 
 def _deletable_turns(cutoff, limit: int) -> list[str]:
 	# Raw SQL, because the plan depends on the exact form of these correlated checks. The
-	# effect check is a correlated NOT IN on purpose: MariaDB 12 plans the same NOT EXISTS as a full scan of the effect table
-	# (11 s per batch at 10M rows), while NOT IN uses the ``turn`` index (0.02 s).
+	# effect check is a correlated NOT IN on purpose: MariaDB 12 plans the same NOT EXISTS
+	# as a full scan of the effect table (11 s per batch at 10M rows), while NOT IN uses the
+	# ``turn`` index (0.02 s). IFNULL: an effect with no status counts as not done.
 	return frappe.db.sql_list(
 		"""
 		SELECT t.name FROM `tabJarvis Chat Turn` t
@@ -122,7 +123,7 @@ def _deletable_turns(cutoff, limit: int) -> list[str]:
 		  )
 		  AND t.name NOT IN (
 				SELECT e.turn FROM `tabJarvis Turn Effect` e
-				WHERE e.turn = t.name AND e.status != 'done'
+				WHERE e.turn = t.name AND IFNULL(e.status, '') != 'done'
 		  )
 		LIMIT %(limit)s
 		""",

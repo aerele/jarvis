@@ -45,9 +45,10 @@ class TestTurnRetention(FrappeTestCase):
 		done_at=None,
 		collab="",
 		reply_streaming=0,
+		reply_recovering=0,
 		reply_error="",
 		failed_reply_after_seed=False,
-		live_macro=False,
+		live_macro="",
 		effect_status="done",
 		user_before_reply=False,
 	) -> str:
@@ -62,6 +63,10 @@ class TestTurnRetention(FrappeTestCase):
 		if user_before_reply:  # the turn's seed is then not the message just before its reply
 			self._msg(conv, f"{P}ub-{case}", 2, "user")
 		self._msg(conv, f"{P}a-{case}", 3, "assistant", streaming=reply_streaming, error=reply_error)
+		if reply_recovering:
+			frappe.db.sql(
+				"UPDATE `tabJarvis Chat Message` SET recovering = 1 WHERE name = %s", (f"{P}a-{case}",)
+			)
 		if failed_reply_after_seed:
 			self._msg(conv, f"{P}f-{case}", 4, "assistant", error="model failed")
 		turn = f"{P}{case}"
@@ -78,8 +83,8 @@ class TestTurnRetention(FrappeTestCase):
 		if live_macro:
 			frappe.db.sql(
 				"INSERT INTO `tabJarvis Macro Run` (name, conversation, status, creation, modified)"
-				" VALUES (%s, %s, 'running', %s, %s)",
-				(f"{P}r-{case}", conv, self.old, self.old),
+				" VALUES (%s, %s, %s, %s, %s)",
+				(f"{P}r-{case}", conv, live_macro, self.old, self.old),
 			)
 		return turn
 
@@ -99,7 +104,7 @@ class TestTurnRetention(FrappeTestCase):
 		)
 
 	def test_only_the_unprotected_old_turn_is_picked(self):
-		deletable = self._chat("free")
+		deletable = {self._chat("free"), self._chat("free-cancelled", state="cancelled")}
 		protected = {
 			self._chat("newest", newer_turn=False): "its chat has no newer turn",
 			self._chat("errored", state="errored"): "errored turns are kept",
@@ -112,17 +117,20 @@ class TestTurnRetention(FrappeTestCase):
 				"failed", reply_error="boom", user_before_reply=True
 			): "its reply failed: retry reads it",
 			self._chat("seed", failed_reply_after_seed=True): "seeds the reply before a failed one",
-			self._chat("macro", live_macro=True): "a macro run is live in its chat",
+			self._chat("recovering", reply_recovering=1): "its reply is still being recovered",
+			self._chat("macro", live_macro="running"): "a macro run is live in its chat",
+			self._chat("macro-report", live_macro="waiting_report"): "a macro run waits for a report",
 			self._chat("effect", effect_status="pending"): "an effect is not done",
+			self._chat("effect-null", effect_status=None): "an effect has no status",
 		}
 		frappe.db.commit()  # see _clean
 
 		picked = {n for n in turn_retention._deletable_turns(self.cutoff, 100000) if n.startswith(P)}
 
-		self.assertIn(deletable, picked)
+		self.assertLessEqual(deletable, picked)
 		for turn, why in protected.items():
 			self.assertNotIn(turn, picked, why)
-		self.assertEqual(picked, {deletable}, "newer turns are recent, so none of them is picked")
+		self.assertEqual(picked, deletable, "newer turns are recent, so none of them is picked")
 
 	def test_a_batch_deletes_the_turn_and_its_effects_but_never_messages(self):
 		turn = self._chat("batch")
