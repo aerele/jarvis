@@ -29,6 +29,15 @@ describe("routine card steps", () => {
 		"You approve the bill",
 	];
 
+	it("keeps the text of a filter as it is", async () => {
+		const step = "Dues: Run the report Due: party_name, with invoice_no = SINV_001.";
+		const w = mount(PendingCard, { props: { card: card([step]) } });
+		await w.get("[data-step-details-toggle]").trigger("click");
+		expect(w.get("[data-step-detail]").text()).toBe(
+			"Run the report Due: party name, with invoice_no = SINV_001."
+		);
+	});
+
 	it("shows labels as titles and hides the technical part until Show details", async () => {
 		const w = mount(PendingCard, { props: { card: card(steps) } });
 		const titles = w.findAll("[data-step-title]").map((t) => t.text());
