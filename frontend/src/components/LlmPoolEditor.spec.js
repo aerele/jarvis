@@ -1365,7 +1365,7 @@ describe("Claude sign-in", () => {
 		await w.vm.finishConnect(row);
 		expect(row.accounts).toHaveLength(0);
 		expect(row._connect.loading).toBe(false);
-		expect(row._connect.error).toMatch(/pasted code/i);
+		expect(row._connect.error).toMatch(/sign-in code was not accepted/i);
 	});
 
 	it("success places one connected account with the code never retained", async () => {
