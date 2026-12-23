@@ -617,7 +617,7 @@ class TestWikiPromotion(_PipelineFixture):
 		for role in ("Desk User", "System Manager", "Accounts Manager"):
 			with _as(USER_A), self.assertRaises(frappe.ValidationError) as ctx:
 				wiki.request_wiki_promotion(page.slug, "Role", target_role=role)
-			self.assertIn("You cannot promote to these role(s)", str(ctx.exception))
+			self.assertIn("you cannot share with these roles", str(ctx.exception))
 		self.assertFalse(frappe.db.exists(PROMO, {"page": page.name}))
 
 	def test_team_role_promotion_still_accepted(self):

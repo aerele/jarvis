@@ -658,7 +658,9 @@ class TestOpeningAMacro(AdminBase):
 		frappe.set_user(ADMIN)
 		with self.assertRaises(frappe.DoesNotExistError) as raised:
 			macros_admin_api.admin_get_macro("zz-no-such-macro")
-		self.assertEqual(str(raised.exception), "This macro was deleted.")
+		self.assertEqual(
+			str(raised.exception), "This macro was deleted. Go back to the list and pick another."
+		)
 
 
 # --------------------------------------------------------------------------- #

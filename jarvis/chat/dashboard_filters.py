@@ -77,7 +77,11 @@ def parse_filters_block(html: str) -> list[dict]:
 	except Exception:
 		parsed = None
 	if not isinstance(parsed, dict) or not isinstance(parsed.get("filters"), list):
-		frappe.throw(_('The jarvis-filters block must be JSON of the shape {"filters": [...]}.'))
+		frappe.throw(
+			_(
+				'The dashboard cannot be read: jarvis-filters must be JSON like {"filters": [...]}. Ask to rebuild it.'
+			)
+		)
 	return parsed["filters"]
 
 
@@ -85,11 +89,11 @@ def normalize_filter_rows(defs: list) -> list[dict]:
 	"""Coerce block entries into child-row dicts. Unknown keys are KEPT so
 	``validate_filter_defs`` can reject them by name."""
 	if not isinstance(defs, list):
-		frappe.throw(_("filters must be a list."))
+		frappe.throw(_("The dashboard filters were refused: filters must be a list."))
 	rows: list[dict] = []
 	for i, d in enumerate(defs):
 		if not isinstance(d, dict):
-			frappe.throw(_("filters[{0}] must be an object.").format(i))
+			frappe.throw(_("A dashboard filter was refused: filters[{0}] must be an object.").format(i))
 		row = {
 			"fieldname": str(d.get("fieldname") or "").strip(),
 			"label": str(d.get("label") or "").strip(),
@@ -108,7 +112,9 @@ def normalize_filter_rows(defs: list) -> list[dict]:
 def validate_filter_defs(rows: list[dict]) -> None:
 	"""Full definition check; raises frappe.ValidationError via frappe.throw."""
 	if len(rows) > MAX_FILTERS:
-		frappe.throw(_("A dashboard can declare at most {0} filters.").format(MAX_FILTERS))
+		frappe.throw(
+			_("A dashboard can have at most {0} filters. Remove some, then save again.").format(MAX_FILTERS)
+		)
 	seen: set[str] = set()
 	for row in rows:
 		extra = sorted(k for k in row if k not in _ROW_KEYS)
@@ -120,35 +126,51 @@ def validate_filter_defs(rows: list[dict]) -> None:
 		if not FILTER_NAME_RE.match(name):
 			frappe.throw(
 				_(
-					"Invalid filter fieldname '{0}': use a lowercase letter followed by letters, digits or underscores."
+					"The filter name '{0}' was refused. Start with a lowercase letter, then use letters, digits or underscores."
 				).format(name)
 			)
 		if name in seen:
-			frappe.throw(_("Duplicate filter fieldname: {0}").format(name))
+			frappe.throw(
+				_("The filter name {0} is already used. Give each filter its own name.").format(name)
+			)
 		seen.add(name)
 		if not row["label"] or len(row["label"]) > MAX_LABEL_CHARS:
 			frappe.throw(
-				_("Filter '{0}': label is required (at most {1} characters).").format(name, MAX_LABEL_CHARS)
+				_("The filter '{0}' was refused: give it a label of at most {1} characters.").format(
+					name, MAX_LABEL_CHARS
+				)
 			)
 		if row["fieldtype"] not in _ALLOWED_FILTER_TYPES:
 			frappe.throw(
-				_("Filter '{0}': fieldtype must be one of {1}.").format(
+				_("The filter '{0}' has a type that is not supported. Use one of: {1}.").format(
 					name, ", ".join(_ALLOWED_FILTER_TYPES)
 				)
 			)
 		if row["fieldtype"] == "Link":
 			opts = row["options"]
 			if not opts:
-				frappe.throw(_("Filter '{0}': options (the DocType to pick from) is required.").format(name))
+				frappe.throw(
+					_("The filter '{0}' was refused: pick the record type it chooses from (options).").format(
+						name
+					)
+				)
 			# istable via the cached meta: one read, no get_doc.
 			if not frappe.db.exists("DocType", opts):
-				frappe.throw(_("Filter '{0}': unknown DocType: {1}").format(name, opts))
+				frappe.throw(
+					_("The filter '{0}' was refused: {1} is not a record type in your ERP.").format(
+						name, opts
+					)
+				)
 			if frappe.get_meta(opts).istable:
 				frappe.throw(
-					_("Filter '{0}': {1} is a child table and cannot be a filter target.").format(name, opts)
+					_(
+						"The filter '{0}' cannot use {1}, which is part of another record. Pick another record type."
+					).format(name, opts)
 				)
 		if len(row["default_value"]) > MAX_VALUE_CHARS:
-			frappe.throw(_("Filter '{0}': default is too long.").format(name))
+			frappe.throw(
+				_("The filter '{0}' was refused: its default value is too long. Shorten it.").format(name)
+			)
 
 
 # --------------------------------------------------------------------------- #

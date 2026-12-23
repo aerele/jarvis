@@ -28,27 +28,29 @@ export async function observeDelivery(promise, onTimeout, timeout = 30000) {
 export function deliveryDiagnostic(status) {
 	return (
 		{
-			missing: "No delivery receipt was found. Retry the same request to submit it safely.",
+			missing:
+				"The server has no record of this message. Select Retry same request to send it safely.",
 			pending:
-				"The server received this request but has no final outcome. It may still be working or may have stopped unexpectedly. Check the conversation before sending a new request; retrying this same request will not dispatch it twice.",
+				"Your message arrived, but there is no answer yet. Some actions may already be done. Select Check delivery. Retry same request will not run it twice.",
 			interrupted:
-				"Processing was interrupted after work may have started. Some actions may have completed. Check the conversation and action receipts before sending a new request; retrying this same request will not repeat the work.",
+				"The work stopped partway. Some actions may already be done. Check the chat before you send a new message. Retry same request will not repeat the work.",
 			conversation_deleted:
-				"This conversation was deleted. The original request will not be sent again. Review any action receipts before starting a new chat.",
+				"The chat this message belonged to was deleted, so the message was not delivered. Start a new chat and paste your message into it.",
 			unavailable:
-				"The delivery receipt is no longer available. Check the conversation before sending a new request.",
+				"The delivery record is gone. Some actions may already be done. Check the chat before you send the message again.",
 			// send_requests.send_message: the request ID was already claimed by a
 			// different payload, so this one was never dispatched.
 			// Recovery keeps the same ID (that is the whole point of the uncertain
 			// state), so a same-request retry would mismatch again: the way out is
 			// a new send from the composer.
 			request_mismatch:
-				"This request was not sent: its delivery ID already belongs to a different message. Copy the text, then dismiss this and send it again from the composer.",
+				"This message was mistaken for a repeat of an older one, so it was not sent. Copy your message, then send it again in a new chat.",
 			// check_delivery's own read failed server-side ({delivery: "unknown"}
 			// with no receipt_status): the receipt may exist, it just could not be read.
 			unknown:
-				"Delivery not confirmed. The server could not read the delivery receipt for this request just now. Check the conversation, or check delivery again in a moment.",
-		}[status] || "Delivery not confirmed. Check delivery before sending again."
+				"Delivery not confirmed. The server could not read the delivery record just now. Select Check delivery again in a moment.",
+		}[status] ||
+		"Delivery not confirmed. Your message may have arrived, and some actions may be done. Select Check delivery."
 	);
 }
 
@@ -87,6 +89,8 @@ export function deliveryTimeoutError(timeoutMs) {
 }
 
 const SERVER_MESSAGE_CHARS = 240;
+const NO_ANSWER =
+	"No answer came back for this message. Select Check delivery before you send it again.";
 // The browser's own wording for a fetch that never reached a server (Chrome,
 // Firefox, Safari, React Native). A TypeError with any OTHER message is a bug
 // in this app, not the network, and is reported as such.
@@ -100,39 +104,44 @@ const NETWORK_ERROR_RE = /failed to fetch|networkerror|load failed|network reque
 // uses to find those). Before this, every one of these read as "Delivery not
 // confirmed." and support had nothing to go on.
 export function deliveryFailureCause(error) {
-	if (!error) return "The request failed before the server answered.";
+	if (!error) return NO_ANSWER;
 	if (error.deliveryTimeout) {
 		const seconds = Math.max(1, Math.round((error.timeoutMs || 30000) / 1000));
-		return `The server did not answer within ${seconds} seconds. It may still be working on this message.`;
+		return `No reply came within ${seconds} seconds, but your message may still be running. Wait 2 minutes, then select Check delivery.`;
 	}
 	if (/^delivery check timed out$/i.test(error.message || ""))
-		return "The delivery check did not get an answer from the server in time.";
+		return "The delivery check got no answer in time. Wait a minute, then select Check delivery.";
 	const status = Number(error.status);
 	const said = serverSentence(error);
 	// A definite server answer outranks the browser's network flag: the device
 	// going offline AFTER a 500 arrived does not change what happened.
 	if (status === 502 || status === 503 || status === 504)
-		return `The server is not reachable right now (HTTP ${status}). It may be restarting.`;
-	if (status === 429) return "The server is receiving too many requests right now (HTTP 429).";
+		return "The server may be restarting. This usually clears within a few minutes. Wait 5 minutes, then select Check delivery.";
+	if (status === 429)
+		return "The server is busy and asked you to wait. Your message is kept. Wait one minute, then select Check delivery.";
 	if (status === 413)
-		return "The message or its attachments are too large for the server (HTTP 413).";
+		return "The message and its files are bigger than the server accepts. Remove the largest file, or send the files in separate messages.";
 	if (status >= 500)
-		return `The server hit an error while handling this message (HTTP ${status}).${said}`;
-	if (status >= 400) return `The server refused this request (HTTP ${status}).${said}`;
+		return said
+			? `The server crashed while sending your message.${said} Select Check delivery before you send it again.`
+			: "The server crashed and sent no reason. Select Check delivery before you send it again. If it fails again, report the problem.";
+	if (status >= 400)
+		return said
+			? `The server refused your message.${said}`
+			: "The server refused your message and sent no reason.";
 	if (typeof navigator !== "undefined" && navigator.onLine === false)
-		return "This device is offline, so the message could not reach the server.";
+		return "Your device is offline, so the message could not reach the server. Check your internet connection, then select Check delivery.";
 	if (NETWORK_ERROR_RE.test(error.message || ""))
-		return "The network connection dropped before the server answered.";
+		return "Your connection dropped before the server answered. Check your internet connection, then select Check delivery.";
 	// frappe-ui's call() crashes on a non-JSON body (#696): it reads
 	// `error.exc_type` off the failed JSON.parse. That body is what nginx sends
 	// for a 502/504 and what a restarting bench sends, so this crash shape IS
 	// the gateway error, seen from the browser (the real 502 above was
 	// captured on the live site exactly this way).
 	if (isInternalCrash(error))
-		return "The server did not send a readable reply. It is usually restarting or behind a gateway error.";
-	if (error instanceof TypeError)
-		return "The app hit an error before the request reached the server.";
-	return `The request failed before the server answered.${said}`;
+		return "The reply stopped before finishing, and the server may be restarting. Wait 2 minutes, then select Check delivery.";
+	if (error instanceof TypeError) return "The app failed before the message left this device.";
+	return said ? `${said.trim()} Select Check delivery before you send it again.` : NO_ANSWER;
 }
 
 function serverSentence(error) {
@@ -169,21 +178,23 @@ export function deliveryFailureCopy(error, requestId) {
 
 function deliveryFailureLead(error) {
 	if (error?.exc_type === "CSRFTokenError")
-		return "Your session security token expired. Keep a copy of this message before reloading, then check delivery before sending again.";
+		return "Your sign-in went out of date. Copy this message, reload the page, then check delivery before you send it again.";
 	if (
 		error?.status === 401 ||
 		["AuthenticationError", "SessionExpired"].includes(error?.exc_type)
 	)
-		return "Sign in again, then check delivery before sending again. Your message is preserved in this tab.";
+		return "You were signed out. Sign in again, then check delivery before you send it again. Your message is kept in this tab.";
 	if (error?.status === 403 || error?.exc_type === "PermissionError")
-		return "Access was refused. Sign in again or ask an administrator to restore your Jarvis access, then check delivery. Your message is preserved.";
+		return "Access was refused. Sign in again, or ask your workspace admin to restore your access, then check delivery. Your message is kept.";
 	if (error?.deliveryUncertain) return error.message;
-	return (
-		deliveryFailureCause(error) +
-		" Your message is preserved here. Check delivery before sending it again."
-	);
+	// Every note ends on the delivery check: a message that looks unsent may have run.
+	const cause = deliveryFailureCause(error);
+	return /check delivery/i.test(cause)
+		? cause
+		: `${cause} Your message is kept here. Check delivery before you send it again.`;
 }
 
 // The toast beside the bubble lives 3 seconds: the title and where to look,
 // not the whole note. The note under the message carries the detail.
-export const DELIVERY_TOAST = "Delivery not confirmed. See the note under your message.";
+export const DELIVERY_TOAST =
+	"Delivery not confirmed. Your message may have arrived. See the note under it.";

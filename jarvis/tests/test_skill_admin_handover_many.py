@@ -188,7 +188,7 @@ class TestACopyThatBreaks(ManyBase):
 		self.assertEqual([c["user"] for c in res["copies"]], [TARGET, REVIEWER])
 		(failed,) = res["copy_failed"]
 		self.assertEqual(failed["user"], OTHER)
-		self.assertIn("something went wrong", failed["reason"])
+		self.assertIn("the server failed during the copy", failed["reason"])
 		self.assertTrue(self._copy_of(skill, TARGET))
 		self.assertTrue(self._copy_of(skill, REVIEWER))
 		self.assertIsNone(self._copy_of(skill, OTHER))

@@ -663,7 +663,7 @@ async function onToggleHolidayTouches(value) {
 		holidayTouch.setShown(value);
 	} catch (e) {
 		showHolidayTouches.value = previous;
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The holiday setting was not saved."));
 	} finally {
 		holidayTouchesSaving.value = false;
 	}
@@ -679,7 +679,7 @@ async function onToggleSuggestReplies(value) {
 		suggestRepliesOn.value = !!value;
 	} catch (e) {
 		suggestReplies.value = previous;
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The suggested replies setting was not saved."));
 	} finally {
 		suggestRepliesSaving.value = false;
 	}
@@ -802,7 +802,11 @@ async function pollReset() {
 	if (Date.now() - pollStarted > POLL_BUDGET_MS) {
 		stopPoll();
 		resetting.value = false;
-		toast.error("The reset is taking longer than expected. Check back in a few minutes.");
+		toast.error(
+			resetState.value.status === "Pending Capacity"
+				? "No new server is free yet, so the reset waits. Check back in a few minutes."
+				: "The new workspace is taking longer than usual to start. Reload the page in a few minutes."
+		);
 		return;
 	}
 	let s;

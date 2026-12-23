@@ -18,7 +18,7 @@
 		     error slot, which belongs to the sync action above. -->
 		<div v-if="loadError" class="flex flex-col items-center gap-3 py-12 text-center">
 			<FeatherIcon name="alert-triangle" class="size-8 text-ink-gray-4" />
-			<span class="text-base text-ink-gray-6">Could not load usage.</span>
+			<span class="text-base text-ink-gray-6">{{ loadError }}</span>
 			<Button
 				variant="subtle"
 				label="Retry"
@@ -187,11 +187,11 @@ import SettingsPane from "@/components/settings/SettingsPane.vue";
 import JvSpinner from "@/components/JvSpinner.vue";
 import TokenLimitDialog from "@/components/settings/TokenLimitDialog.vue";
 import * as api from "@/api";
-import { errMessage as errMsg, errHtml } from "@/lib/errors";
+import { errMessage as errMsg, errHtml, escapeHtml } from "@/lib/errors";
 
 const users = ref([]);
 const loading = ref(false);
-const loadError = ref(false);
+const loadError = ref("");
 const expanded = reactive({});
 
 function toggle(user) {
@@ -200,17 +200,17 @@ function toggle(user) {
 
 async function loadUsers() {
 	loading.value = true;
-	loadError.value = false;
+	loadError.value = "";
 	try {
 		const res = await api.adminListUserUsage();
 		if (res && res.ok === false) {
-			loadError.value = true;
+			loadError.value = "Usage did not load. Reload the page, then try again.";
 			return;
 		}
 		const rows = (res && res.data) || [];
 		users.value = rows.map((u) => ({ ...u, per_model: u.per_model || [] }));
 	} catch (e) {
-		loadError.value = true;
+		loadError.value = errMsg(e, "Usage did not load.");
 	} finally {
 		loading.value = false;
 	}
@@ -263,13 +263,24 @@ function applySaved({ model, monthly_token_limit, limit_period }) {
 // failure rides the pane-level error slot.
 const syncing = ref(false);
 const syncReason = ref("");
+// What the server's `reason` means for the person pressing Sync.
+const SYNC_REFUSALS = {
+	agent_not_set:
+		"Usage figures were not updated. This workspace has no assistant connected yet. Finish setup, then try again.",
+	sync_failed:
+		"Usage figures were not updated. An error stopped the update. Try again. If it fails again, report the problem to support.",
+};
 async function onSync() {
 	syncing.value = true;
 	syncReason.value = "";
 	try {
 		const res = await api.adminSyncUsage();
 		if (res && res.ok === false) {
-			syncReason.value = res.reason || "Sync failed.";
+			syncReason.value =
+				(Object.hasOwn(SYNC_REFUSALS, res.reason) && SYNC_REFUSALS[res.reason]) ||
+				(res.reason === "gateway_unreachable" || !res.reason
+					? "Usage figures were not updated. Wait a minute, then try again."
+					: escapeHtml(res.reason));
 			return;
 		}
 		const d = (res && res.data) || {};
@@ -280,7 +291,7 @@ async function onSync() {
 		);
 		await loadUsers();
 	} catch (e) {
-		syncReason.value = errMsg(e);
+		syncReason.value = errHtml(e, "Usage figures were not updated.");
 	} finally {
 		syncing.value = false;
 	}

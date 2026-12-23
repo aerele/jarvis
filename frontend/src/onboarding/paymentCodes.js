@@ -213,14 +213,14 @@ const TABLE = {
 	},
 	// ---- admin ----------------------------------------------------------
 	[CODES.ACCOUNT_ALREADY_EXISTS]: {
-		headline: "This email and company already have an account.",
-		body: "If that account is yours, reconnect this site to it - there is nothing to pay again.",
+		headline: "This account already exists.",
+		body: "An account for this email and company already exists, so there is nothing to pay again. If it is yours, select Reconnect this site and enter the code we email you.",
 		tone: TONE.ALERT,
 		actions: [ACTIONS.RECONNECT, ACTIONS.RESTART],
 	},
 	[CODES.SIGNUP_VERIFICATION_REQUIRED]: {
-		headline: "Verify your email to continue.",
-		body: "Click the link we sent you, then come back here. Nothing is charged until you do.",
+		headline: "Confirm your email to continue.",
+		body: "We sent a link to your email. Nothing is charged until you confirm it. Open the link, then come back here.",
 		tone: TONE.STATUS,
 		// jarvis#297 P0-2a: a wrong address is a real case (Verify alone dead-ends a
 		// typo) and RESEND, the mail-amplifier risk, is capability-gated at the view
@@ -299,19 +299,19 @@ const TABLE = {
 		actions: [ACTIONS.CHECK],
 	},
 	[CODES.INTENT_HANDLE_UNAVAILABLE]: {
-		headline: "The payment provider did not open a checkout session.",
-		body: "Nothing was charged. This is usually temporary.",
+		headline: "The payment page did not open.",
+		body: "Nothing was charged. This usually clears soon. Wait a few minutes, then try again.",
 		tone: TONE.ALERT,
 		actions: [ACTIONS.CHECK, ACTIONS.INITIATE],
 	},
 	[CODES.SIGNUP_TERMINAL]: {
-		headline: "This signup cannot be continued.",
-		body: "The subscription it belongs to has ended. Renew it from your billing page, or talk to us and we will sort it out.",
+		headline: "This signup is blocked.",
+		body: "The subscription it belongs to has ended. Renew it from your billing page. If you cannot renew, contact support.",
 		tone: TONE.ALERT,
 		actions: [ACTIONS.BILLING, ACTIONS.SUPPORT],
 	},
 	[CODES.INVALID_REQUEST]: {
-		headline: "That payment request could not be accepted.",
+		headline: "The payment request was refused.",
 		body: "Nothing was charged. Checking the status is safe, and a fresh attempt clears it.",
 		tone: TONE.ALERT,
 		// A refused request bought nothing, so the recovery is a NEW attempt - and
@@ -334,25 +334,25 @@ const TABLE = {
 	// ---- bench-local ----------------------------------------------------
 	[CODES.BENCH_ADMIN_UNREACHABLE]: {
 		headline: "We could not reach the payment service.",
-		body: "This says nothing about your payment. Try the check again in a moment.",
+		body: "The connection failed, which often clears soon. This says nothing about your payment. Wait a minute, then check again.",
 		tone: TONE.STATUS,
 		actions: [ACTIONS.CHECK],
 	},
 	[CODES.BENCH_ADMIN_AUTH_FAILED]: {
-		headline: "This site could not sign in to your account.",
+		headline: "This site's sign-in to Jarvis stopped working.",
 		// Reconnect FIRST: the usual cause is the account being reconnected on
 		// another site, which rotates the key this one holds. Reconnect is a guest
 		// call, so it still works from a bench that cannot sign in.
-		body: "Your payment is not affected. If you reconnected your account on another site, reconnect this one to bring it back.",
+		body: "Your payment is not affected. This can happen after the account is reconnected on another site. Select Reconnect this site. If it fails again, contact support.",
 		tone: TONE.ALERT,
 		actions: [ACTIONS.RECONNECT, ACTIONS.SUPPORT],
 	},
 	[CODES.BENCH_ADMIN_REJECTED]: {
-		headline: "The payment service refused this request.",
+		headline: "The payment request was refused.",
 		// Same register as INTENT_HANDLE_UNAVAILABLE's sibling row: name what to do,
 		// not just that nothing was charged. "Refused" alone left the customer no
 		// wiser than the vague catch-all this row exists to replace.
-		body: "Nothing was charged. This is usually temporary. Check the status, or try again if it doesn't clear.",
+		body: "Nothing was charged. Jarvis billing did not accept the request. Check the status. If nothing changed, start a new payment.",
 		tone: TONE.ALERT,
 		actions: [ACTIONS.CHECK, ACTIONS.INITIATE],
 	},
@@ -414,8 +414,8 @@ const TABLE = {
 		// admin's own specific sentence ("billing.gstin failed its checksum check"),
 		// which the page renders underneath as the detail line, so two different
 		// causes no longer read as one identical failure.
-		headline: "We could not accept some of your details.",
-		body: "Nothing has been charged. Check the highlighted field and continue again.",
+		headline: "A detail you entered was refused.",
+		body: "Nothing has been charged. Fix the highlighted field, then continue.",
 		tone: TONE.ALERT,
 		// RESTART walks back to the Details step. It is safe here by construction:
 		// admin refuses this before it creates any provider object, so there is never
@@ -438,10 +438,10 @@ const TABLE = {
 		// A token arrived but this site cannot navigate to checkout: the pay origin
 		// is unset, or its digest did not match admin's attestation. NO FALLBACK -
 		// no sheet opens on this origin. Honest hold + a human.
-		headline: "Secure payment isn't set up on this site yet.",
+		headline: "Online payment is not set up here.",
 		body:
-			"Nothing has been charged. This site's payment page still needs to be configured - " +
-			"please contact support and we'll get you paid up without any double charge.",
+			"Nothing has been charged. This site's payment page address is not set. " +
+			"Contact support and we'll get you paid up without any double charge.",
 		tone: TONE.ALERT,
 		actions: [ACTIONS.SUPPORT],
 	},
@@ -453,10 +453,10 @@ const TABLE = {
 		// provider object), so "Start again" is provably safe (U4) - and its own copy
 		// promises "try again", which without a RESTART button was a dead end whose
 		// only exit was a hard reload nobody mentioned.
-		headline: "Secure checkout is temporarily unavailable.",
+		headline: "The payment page did not open.",
 		body:
-			"Nothing has been charged. Our payment service is being updated - " +
-			"please try again shortly, or contact support if it persists.",
+			"Nothing has been charged. Our payment service is being updated. " +
+			"Wait a few minutes, then start again. If it still fails, contact support.",
 		tone: TONE.ALERT,
 		actions: [ACTIONS.RESTART, ACTIONS.SUPPORT],
 	},
@@ -470,15 +470,15 @@ const TABLE = {
 		actions: [ACTIONS.SUPPORT],
 	},
 	[CODES.PRIVATE_ADDRESS_INVALID]: {
-		headline: "Your public address can't be used.",
-		body: "Nothing has been charged. Change the address and try again.",
+		headline: "That web address is not accepted.",
+		body: "Nothing has been charged. Jarvis cannot use the address as entered. Enter a full web address, such as erp.yourcompany.com.",
 		tone: TONE.ALERT,
 		actions: [ACTIONS.RESTART, ACTIONS.SUPPORT],
 		actionLabels: { [ACTIONS.RESTART]: "Change your address" },
 	},
 	[CODES.PRIVATE_ADDRESS_TAKEN]: {
-		headline: "That address is already used by another account.",
-		body: "Nothing has been charged. Each account needs its own address: use a different host name, port or path on your gateway.",
+		headline: "That web address is taken.",
+		body: "Nothing has been charged. Another account already uses it. Enter a different host name, port or path on your gateway.",
 		tone: TONE.ALERT,
 		actions: [ACTIONS.RESTART, ACTIONS.SUPPORT],
 		actionLabels: { [ACTIONS.RESTART]: "Change your address" },
@@ -491,7 +491,7 @@ const PRIVATE_SETUP_ROWS = {
 	[CODES.BENCH_ADMIN_UNREACHABLE]: {
 		...TABLE[CODES.BENCH_ADMIN_UNREACHABLE],
 		headline: "We can't reach Jarvis right now.",
-		body: "Try again in a minute.",
+		body: "The connection failed. Wait a minute, then try again.",
 	},
 	[CODES.BENCH_RATE_LIMITED]: {
 		...TABLE[CODES.BENCH_RATE_LIMITED],

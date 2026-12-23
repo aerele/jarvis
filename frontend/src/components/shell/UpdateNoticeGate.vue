@@ -11,13 +11,13 @@
 
 			<span v-if="notice.version" class="jv-gate-badge">Version {{ notice.version }}</span>
 
-			<h1 class="jv-gate-title">A new {{ brand.agentName }} update is available</h1>
+			<h1 class="jv-gate-title">A {{ brand.agentName }} update is required</h1>
 
 			<p v-if="notice.message" class="jv-gate-sub">{{ notice.message }}</p>
 
 			<p class="jv-gate-block">
-				Chat with {{ brand.agentName }} is paused for this workspace until it's updated.
-				Please ask your administrator to update.
+				Chat is paused until {{ brand.agentName }} is updated to the new version. Ask your
+				workspace admin to update it.
 			</p>
 
 			<button class="jv-gate-btn" :disabled="checking" @click="recheck">

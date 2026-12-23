@@ -415,7 +415,7 @@ const REFUSALS = {
 	armed_run: __("This run is stopping, so nothing was applied."),
 	collecting: __("Jarvis is still listing this sheet. Apply it once the run pauses."),
 	invalid: __("Some records or answers need attention. Nothing was applied."),
-	tampered: __("This sheet failed an integrity check. Nothing was created."),
+	tampered: __("This sheet could not be checked, so it was refused. Nothing was created."),
 	unverifiable: __("This sheet can no longer be verified on this site. Nothing was created."),
 };
 

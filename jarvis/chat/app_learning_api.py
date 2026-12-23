@@ -74,7 +74,7 @@ def _require_manage() -> None:
 	the whole surface manage-gated, reads included."""
 	if not has_jarvis_admin_access():
 		frappe.throw(
-			_("You need the Jarvis Admin or System Manager role to manage app learning."),
+			_("Only admins can manage app learning. Ask your workspace admin."),
 			frappe.PermissionError,
 		)
 
@@ -151,7 +151,9 @@ def schedule_app_learning(apps: str, when: str = "", consent: int = 0) -> dict:
 	# Retained legacy scheduling body — operable ONLY when the pipeline is re-enabled for
 	# rollback (the refusal above is bypassed).
 	if cint(consent) != 1:
-		frappe.throw(_("Consent to the token cost and direct wiki/skill writes is required."))
+		frappe.throw(
+			_("Learning uses AI credits and writes to the wiki and skills. Agree to that, then start again.")
+		)
 
 	try:
 		raw = frappe.parse_json(apps) if isinstance(apps, str) else apps
@@ -168,18 +170,30 @@ def schedule_app_learning(apps: str, when: str = "", consent: int = 0) -> dict:
 	valid = set(app_analysis._installed_custom_apps())
 	for app in names:
 		if app not in valid:
-			frappe.throw(_("App {0} is not available for learning.").format(app))
+			frappe.throw(
+				_("Learning cannot start because app {0} is not available for it. Pick another app.").format(
+					app
+				)
+			)
 
 	now = now_datetime()
 	when = (when or "").strip()
 	if when:
 		scheduled_at = get_datetime(when)
 		if not scheduled_at:
-			frappe.throw(_("Invalid schedule time."))
+			frappe.throw(
+				_(
+					"Learning cannot start because the schedule time is not a date and time. Pick another time."
+				)
+			)
 		if scheduled_at <= now:
-			frappe.throw(_("Schedule time must be in the future."))
+			frappe.throw(_("Learning cannot start at a past time. Pick a time in the future."))
 		if scheduled_at > add_to_date(now, days=MAX_SCHEDULE_DAYS_OUT):
-			frappe.throw(_("Schedule time can be at most {0} days out.").format(MAX_SCHEDULE_DAYS_OUT))
+			frappe.throw(
+				_("Learning can start at most {0} days from now. Pick an earlier time.").format(
+					MAX_SCHEDULE_DAYS_OUT
+				)
+			)
 	else:
 		scheduled_at = now
 
@@ -193,7 +207,11 @@ def schedule_app_learning(apps: str, when: str = "", consent: int = 0) -> dict:
 			limit=1,
 		)
 		if open_run:
-			frappe.throw(_("App {0} already has a run in progress ({1}).").format(app, open_run[0].status))
+			frappe.throw(
+				_("App {0} already has a learning run in progress ({1}). Wait for it to finish.").format(
+					app, open_run[0].status
+				)
+			)
 
 	created: list[str] = []
 	for app in names:

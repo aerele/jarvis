@@ -1104,7 +1104,7 @@ def _gap_problem(lines: list[str]) -> str:
 def validate_cron_or_throw(value) -> None:
 	problem = cron_problem(value)
 	if problem:
-		frappe.throw(problem, title=_("Invalid schedule"))
+		frappe.throw(problem, title=_("That schedule is not accepted"))
 
 
 def _advance(dt: datetime.datetime, frequency: str) -> datetime.datetime:
@@ -1250,8 +1250,8 @@ def validate_schedule_time_or_throw(value) -> None:
 		return
 	if parse_schedule_seconds(value) is None:
 		frappe.throw(
-			frappe._("Schedule time must be a time of day between 00:00:00 and 23:59:59."),
-			title=frappe._("Invalid schedule time"),
+			frappe._("Enter a schedule time between 00:00:00 and 23:59:59, then save."),
+			title=frappe._("That schedule is not accepted"),
 		)
 
 
@@ -1267,8 +1267,8 @@ def validate_schedule_day_of_month_or_throw(value) -> None:
 		return
 	if _normalize_day_of_month(value) is None:
 		frappe.throw(
-			frappe._("Day of month must be between 1 and 31."),
-			title=frappe._("Invalid schedule day"),
+			frappe._("Day of month must be between 1 and 31. Enter the day again, then save."),
+			title=frappe._("That schedule is not accepted"),
 		)
 
 

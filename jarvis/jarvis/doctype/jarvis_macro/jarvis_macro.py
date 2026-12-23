@@ -334,9 +334,8 @@ class JarvisMacro(NotRenamable, Document):
 		if changes and not (from_form and frappe.session.user == owner):
 			frappe.throw(
 				_(
-					"This macro runs without asking for confirmation, so a change to its {0} can be "
-					"made only on its own page in Jarvis, by its owner. Switching it off, taking it "
-					"off its schedule or switching off Skip confirmation works from anywhere."
+					"This macro runs without approval, so only its owner can change its {0}, on its own "
+					"page in Jarvis. You can still switch it off, take it off its schedule or switch off Skip confirmation from anywhere."
 				).format(join_words(changes)),
 				frappe.PermissionError,
 			)

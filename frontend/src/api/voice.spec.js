@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("frappe-ui", () => ({ call: vi.fn(async () => ({})) }));
 
+import { actionErrorCopy } from "@/lib/chatErrorCopy";
 import { TRANSCRIPTION_TIMEOUT_MS, transcribeAudio } from "./voice.js";
 
 describe("voice transcription request budget", () => {
@@ -41,6 +42,31 @@ describe("voice transcription request budget", () => {
 			globalThis.fetch = originalFetch;
 			globalThis.window = originalWindow;
 			vi.useRealTimers();
+		}
+	});
+});
+
+describe("voice transcription failure", () => {
+	it("keeps the server's sentence for the copy the recorder shows", async () => {
+		const sentence = "The speech service refused the recording.";
+		const originalFetch = globalThis.fetch;
+		const originalWindow = globalThis.window;
+		globalThis.window = { csrf_token: "test-csrf" };
+		globalThis.fetch = vi.fn(async () => ({
+			ok: false,
+			status: 417,
+			json: async () => ({
+				_server_messages: JSON.stringify([JSON.stringify({ message: sentence })]),
+			}),
+		}));
+		try {
+			const e = await transcribeAudio(new Blob(["audio"], { type: "audio/webm" })).catch(
+				(x) => x
+			);
+			expect(actionErrorCopy("Couldn't transcribe that recording", e)).toContain(sentence);
+		} finally {
+			globalThis.fetch = originalFetch;
+			globalThis.window = originalWindow;
 		}
 	});
 });

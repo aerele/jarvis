@@ -384,11 +384,16 @@ def run_macro(macro_name: str, *, trigger: str = "manual") -> dict:
 	# role instead must still be able to run their own macro. The scheduler passes: it
 	# runs as the owner.
 	if frappe.session.user not in (doc.owner, "Administrator"):
-		frappe.throw(_("Only a macro's owner can run it."), frappe.PermissionError)
+		frappe.throw(
+			_("This macro belongs to someone else, so it did not start. Only its owner can run it."),
+			frappe.PermissionError,
+		)
 	refuse_acting_for_barred_owner(doc.owner)
 	steps = doc.steps or []
 	if not steps:
-		frappe.throw(_("This macro has no steps."))
+		frappe.throw(
+			_("This macro has no steps, so nothing ran. Add at least one step, then start it again.")
+		)
 	# An admin's hold: the macro does not run at all, for any trigger (owner decision
 	# default, 2026-10-03: not by hand either). Read under the row lock taken above.
 	held, reason = _hold_under_lock(doc.name)

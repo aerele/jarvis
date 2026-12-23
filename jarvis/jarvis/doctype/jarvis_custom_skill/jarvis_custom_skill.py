@@ -553,7 +553,7 @@ class JarvisCustomSkill(NotRenamable, Document):
 			return
 		frappe.throw(
 			_(
-				"Only a reviewer can change a shared (Role/Org) skill's name, description, "
+				"This skill is shared (Role/Org). Only a skill reviewer can change its name, description, "
 				"instructions, audience or File Box settings, or switch it back on. "
 				"Ask a skill reviewer to make the change."
 			),

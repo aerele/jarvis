@@ -94,7 +94,7 @@ export const RUNTIME_JS = `(function () {
 	function reportPageError(m) {
 		if (pageErrorSent) return;
 		pageErrorSent = true;
-		post({ type: "page-error", message: String(m || "Unknown error").slice(0, 300) });
+		post({ type: "page-error", message: String(m || "The page failed and gave no reason").slice(0, 300) });
 	}
 	window.addEventListener("error", function (e) {
 		reportPageError(e.message || (e.error && e.error.message));

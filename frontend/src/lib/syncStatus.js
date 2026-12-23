@@ -57,7 +57,7 @@ export function humaniseSyncStatus(raw) {
 	}
 	// Unrecognised. A new backend status must never reach the screen as-is, so this
 	// degrades to a label rather than passing the string through.
-	return { kind: "unknown", text: "Status unavailable", detail: "" };
+	return { kind: "unknown", text: "Sync status not received", detail: "" };
 }
 
 /** True when the pipeline is still working, for callers that only need the yes/no. */

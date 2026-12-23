@@ -6,7 +6,7 @@ import { GATED_VERBS } from "../../../frontend/src/lib/chatAction.js";
 
 const errorView = (agentName) => ({
 	kind: "error",
-	message: `Couldn't show this draft. Ask ${agentName} to send it again.`,
+	message: `${agentName} cannot show this draft because it is unreadable. Your data was not changed. Ask ${agentName} to send it again.`,
 });
 
 function buildView(action, agentName) {

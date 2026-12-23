@@ -1332,7 +1332,7 @@ def _resolve_initiating_human(trigger: str, initiating_human: str | None) -> str
 	"""
 	if trigger != "manual":
 		if initiating_human:
-			frappe.throw(_("A scheduled agent run has no initiating human."))
+			frappe.throw(_("This scheduled run named a person as its starter, so it did not start."))
 		return None
 
 	# The pre-impersonation session user: the server's own answer to "who triggered
@@ -1341,11 +1341,15 @@ def _resolve_initiating_human(trigger: str, initiating_human: str | None) -> str
 	human = (initiating_human or actual).strip()
 	if human != actual:
 		frappe.throw(
-			_("An agent run can only be attributed to the user who triggered it."),
+			_("The run did not start because it named another person as its starter."),
 			frappe.PermissionError,
 		)
 	if human in ("", "Guest") or not frappe.db.get_value("User", human, "enabled"):
-		frappe.throw(_("A manual agent run must be attributable to an enabled user."))
+		frappe.throw(
+			_(
+				"The run did not start because your user account is not enabled. Ask your workspace admin to enable it."
+			)
+		)
 	return human
 
 
@@ -1420,8 +1424,8 @@ def _launch_audit(
 	if not run_as_user:
 		frappe.throw(
 			_(
-				"This agent installation has no run-as user, so there is no identity to run "
-				"it as. Set a run-as user on the installation, or disable it."
+				"No user is chosen for this agent, so it could not start. Choose a user on the agent "
+				"installation, or ask your workspace admin to choose one."
 			)
 		)
 
@@ -1555,9 +1559,8 @@ def _launch_audit(
 	if not declared_tools:
 		frappe.throw(
 			_(
-				"This agent's bundle declares no tools, so the run would be refused at "
-				"every step and could never finish. Reinstall or update the agent, or "
-				"contact support: nothing was started."
+				"No actions are allowed for this agent, so it could not start. Nothing ran. "
+				"Report this problem to support."
 			)
 		)
 
@@ -1568,7 +1571,7 @@ def _launch_audit(
 	if model_gate is None:
 		model_gate = agent_models.gate_run(inst.agent)
 		if not model_gate["ok"]:
-			frappe.throw(model_gate["message"], title=_("No eligible model"))
+			frappe.throw(model_gate["message"], title=_("No AI model fits this agent"))
 
 	# #672: everything from here to the commit below is ONE unit. It used to be a
 	# sequence of pending inserts, so a throw anywhere in it (a rejected insert, a
@@ -1817,12 +1820,12 @@ def _launch_audit(
 
 			if is_skill_reviewer(owner):
 				error_msg = _(
-					"This agent is not loaded on your container yet. Open the Agents page, "
+					"Your workspace did not take this agent yet, so nothing ran. Open the Agents page, "
 					'click "Apply catalog changes" to push it, then run it again.'
 				)
 			else:
 				error_msg = _(
-					"This agent is not ready on your workspace yet. Ask your administrator "
+					"This agent is not ready on your workspace, so nothing ran. Ask your administrator "
 					"to apply catalog changes."
 				)
 		frappe.db.set_value(
@@ -1849,13 +1852,13 @@ def _launch_audit(
 		# failed Run + session teardown above are already committed, so this only
 		# swaps which exception the caller re-raises.
 		if not_applied:
-			frappe.throw(error_msg, title=_("Agent not applied"))
+			frappe.throw(error_msg, title=_("The agent was not applied"))
 		if model_token:
 			# Typed, so the scheduler can tell a retryable refusal from one a human fixes.
 			frappe.throw(
 				error_msg,
 				exc=agent_models.ModelRunRefused(model_token),
-				title=_("Workspace busy")
+				title=_("The workspace is busy")
 				if model_token == "apply_in_progress"
 				else _("Agent model unavailable"),
 			)

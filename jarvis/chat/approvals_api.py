@@ -233,7 +233,7 @@ def list_approvals(status: str = "Pending", limit: int = 50) -> list[dict]:
 	cannot consume an otherwise visible page.
 	"""
 	if status not in ("Pending", "Approved", "Rejected", "Answered", "Dismissed", "Decided", "All"):
-		frappe.throw("Invalid status filter")
+		frappe.throw("That status filter is not accepted. Pick a status from the list.")
 	a = frappe.qb.DocType(APPROVAL)
 	query = frappe.qb.from_(a).select(
 		a.name,
@@ -353,7 +353,7 @@ def _load_filters(filters, allowed: set) -> dict:
 	out: dict = {}
 	for k, v in raw.items():
 		if k not in allowed:
-			frappe.throw(f"Unknown filter: {k}")
+			frappe.throw(f"This page does not accept the filter {k}. Remove it, then try again.")
 		if v in (None, ""):
 			continue
 		out[k] = v
@@ -434,7 +434,7 @@ def list_approvals_page(
 	base.append(_approval_visibility(a, me, legacy_access))
 	status = f.get("status") or "Pending"
 	if status not in _APPROVAL_STATUSES:
-		frappe.throw("Invalid status filter")
+		frappe.throw("That status filter is not accepted. Pick a status from the list.")
 	if status == "Decided":
 		base.append(a.status.isin(("Approved", "Rejected")))
 	elif status != "All":
@@ -791,7 +791,10 @@ def get_approval(name: str) -> dict:
 			)
 		)
 	):
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"You do not have access to this approval. Ask your workspace admin for access.",
+			frappe.PermissionError,
+		)
 	count_entry = 0
 	if doc.agent == "cycle-count-planner-operator" and doc.status == "Approved":
 		from jarvis.chat.cycle_count_entry import can_record_count_plan
@@ -999,7 +1002,9 @@ def decide(name: str, decision: str, approve: int = 1) -> dict:
 	elif approval_reviewers.is_chat(doc):
 		approval_reviewers.check(doc)
 	elif not _may_act_on(doc.conversation):
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"You cannot decide this approval. Ask your workspace admin for access.", frappe.PermissionError
+		)
 	_refuse_if_linked(doc)
 	if doc.status != "Pending":
 		frappe.throw(f"Approval {name} is already {doc.status}")
@@ -1193,7 +1198,7 @@ def _refusal_text(res: dict) -> str:
 	# send_message refuses with a sentence or a bare code (usage_limit, site_is_copy...)
 	reason = str(res.get("message") or res.get("reason") or "")
 	if not reason or " " not in reason:
-		return "The chat cannot accept the decision right now. Try again later."
+		return "The chat cannot accept the decision right now. Wait a minute, then try again."
 	return reason
 
 
@@ -1303,7 +1308,7 @@ def continue_approval_chat(name: str) -> dict:
 	# No row lock here: the send locks the conversation first and this row last (claim).
 	doc = frappe.get_doc(APPROVAL, name)
 	if not approval_reviewers.is_chat(doc) or approval_reviewers.requester(doc) != frappe.session.user:
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw("Only the person who asked for this approval can continue it.", frappe.PermissionError)
 	require_legacy_conversation(doc.conversation)
 	if not approval_reviewers.resume_tracked():
 		frappe.throw("Sending a decision to the chat needs a site migration.")
@@ -1361,7 +1366,9 @@ def dismiss_approval(name: str) -> dict:
 	elif approval_reviewers.is_chat(doc):
 		approval_reviewers.check(doc, manage=True)
 	elif not _may_act_on(doc.conversation):
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"You cannot dismiss this approval. Ask your workspace admin for access.", frappe.PermissionError
+		)
 	_refuse_if_linked(doc)
 	if doc.status != "Pending":
 		frappe.throw(f"Approval {name} is already {doc.status}")
@@ -1410,7 +1417,9 @@ def restore_approval(name: str) -> dict:
 	elif approval_reviewers.is_chat(doc):
 		approval_reviewers.check(doc, manage=True)
 	elif not _may_act_on(doc.conversation):
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"You cannot restore this approval. Ask your workspace admin for access.", frappe.PermissionError
+		)
 	_refuse_if_linked(doc)
 	if doc.get("routing"):
 		frappe.throw("A dismissed routing question was answered 'Skip this file': re-run the file instead.")
@@ -1520,7 +1529,7 @@ def list_wiki_write_proposals(
 	notes that waited longest). Envelope ``{rows, total, has_more, start, page_length}``."""
 	require_skill_reviewer()
 	if status not in ("Actionable", "Pending", "Approved", "Rejected", "All"):
-		frappe.throw("Invalid status filter")
+		frappe.throw("That status filter is not accepted. Pick a status from the list.")
 	if order not in ("newest", "oldest"):
 		frappe.throw("Invalid order")
 	start, pl = _clamp_page(start, page_length)

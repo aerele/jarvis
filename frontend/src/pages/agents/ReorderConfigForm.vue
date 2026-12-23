@@ -38,7 +38,8 @@ watch([negativeRun, limit], () => emit("dirty", true));
 function save() {
 	const count = Number(limit.value);
 	if (!negativeRun.value.trim() || !Number.isInteger(count) || count < 1 || count > 100) {
-		error.value = "Enter a Negative Stock run and a row limit from 1 to 100.";
+		error.value =
+			"Enter a Negative Stock run and a row limit from 1 to 100. Then select Save settings.";
 		return;
 	}
 	error.value = "";

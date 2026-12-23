@@ -18,7 +18,11 @@ test("a refusal keeps the card unless it settled it, and says why", () => {
 	]) {
 		const words = keptCardMessage({ ok: false, reason_code: code });
 		assert.match(words, /\w/, code);
-		assert.notEqual(words, "This action could not be completed.", code);
+		assert.notEqual(
+			words,
+			"The server refused this action and sent no reason. Reload the page to see where it stands.",
+			code
+		);
 	}
 	assert.equal(
 		keptCardMessage({ ok: false, reason_code: "executing", pa_status: "Executing" }),
@@ -72,7 +76,7 @@ test("settledReasonMessage gives the specific reason for a card that settled as 
 	);
 	assert.match(
 		settledReasonMessage({ ok: false, reason_code: "tampered", pa_status: "Failed" }),
-		/integrity check/
+		/could not be checked, so it was refused/
 	);
 	assert.match(
 		settledReasonMessage({ ok: false, reason_code: "unverifiable", pa_status: "Failed" }),
@@ -85,6 +89,27 @@ test("settledReasonMessage gives the specific reason for a card that settled as 
 	assert.equal(settledReasonMessage({ ok: false, error: { type: "InvalidConfirmation" } }), "");
 	assert.equal(settledReasonMessage({ ok: true }), "");
 	assert.equal(settledReasonMessage(undefined), "");
+});
+
+test("settledReasonMessage says why a card could not be verified when the server names the binding", () => {
+	const refused = (binding) => ({
+		ok: false,
+		reason_code: "unverifiable",
+		pa_status: "Failed",
+		binding,
+	});
+	assert.equal(
+		settledReasonMessage(refused("key")),
+		"This action can no longer be verified, because the workspace security key or the stored copy changed. It was not run. Ask again in the chat."
+	);
+	assert.equal(
+		settledReasonMessage(refused("missing")),
+		"The saved copy of this action is gone, so it could not be verified. It was not run. Ask again in the chat."
+	);
+	const today =
+		"This action can no longer be verified on this site, so it was not run. Ask again in the chat. If it keeps happening, report the problem.";
+	for (const binding of [undefined, "exec_user", "constructor"])
+		assert.equal(settledReasonMessage(refused(binding)), today);
 });
 
 test("DecisionSheet's approve() checks settledReasonMessage in its InvalidConfirmation branch", () => {

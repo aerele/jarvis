@@ -5,6 +5,7 @@ import Sheet from "./Sheet.vue";
 import CanvasFrame from "./CanvasFrame.vue";
 import * as api from "../api";
 import { fileExt, previewKind } from "../lib/canvas";
+import { errorText } from "../lib/errorText.js";
 
 // Tap an artifact → see it, without leaving the chat. Spreadsheets and text
 // files come back already rendered by the bench (preview_file), so the phone
@@ -55,14 +56,14 @@ async function reformat(key) {
 	try {
 		const res = await api.rerenderDocument(item.name, key);
 		const env = (res && res.data) || {};
-		if (!env.file_url) throw new Error("No document returned");
+		if (!env.file_url) throw new Error("The server sent no document back.");
 		// Mutate the shared canvas item so the iframe (and the chat card) re-point
 		// at the freshly rendered File.
 		item.name = env.name || item.name;
 		item.title = env.title || item.title;
 		item.file_url = env.file_url;
 	} catch (e) {
-		reformatErr.value = e?.message || "Couldn't reformat this document.";
+		reformatErr.value = errorText(e, "Could not reformat this document.");
 	} finally {
 		reformatting.value = false;
 	}
@@ -91,7 +92,7 @@ watch(
 			const result = await api.previewFile(url);
 			if (seq === previewSeq) preview.value = result;
 		} catch (e) {
-			if (seq === previewSeq) error.value = e?.message || "Couldn't open this file.";
+			if (seq === previewSeq) error.value = errorText(e, "This file did not open.");
 		} finally {
 			if (seq === previewSeq) loading.value = false;
 		}

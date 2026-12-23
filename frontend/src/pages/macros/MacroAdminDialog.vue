@@ -12,7 +12,9 @@
 				role="alert"
 			>
 				<FeatherIcon name="trash-2" class="size-8 text-ink-gray-4" />
-				<span class="text-base text-ink-gray-6">This macro was deleted.</span>
+				<span class="text-base text-ink-gray-6"
+					>This macro was deleted. Go back to the list and pick another.</span
+				>
 			</div>
 
 			<div

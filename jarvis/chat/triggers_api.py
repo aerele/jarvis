@@ -705,7 +705,11 @@ def test_trigger_condition(target_doctype: str, condition: str | None = "", docn
 	_require_manage()
 	target_doctype = (target_doctype or "").strip()
 	if not target_doctype or not frappe.db.exists("DocType", target_doctype):
-		frappe.throw(_("Unknown DocType: {0}").format(target_doctype))
+		frappe.throw(
+			_("The record type {0} is missing or does not exist in your ERP. Pick one from the list.").format(
+				target_doctype
+			)
+		)
 	condition = (condition or "").strip()
 	docname = (docname or "").strip()
 

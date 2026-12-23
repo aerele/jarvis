@@ -567,7 +567,9 @@ class TestChatApprovalContinuation(ComposedChatReviewFixture, FrappeTestCase):
 			with self.subTest(actor=actor), as_user(actor), real_send_without_worker() as (_d, send):
 				with self.assertRaises(frappe.PermissionError) as refused:
 					approvals_api.continue_approval_chat(self.chat)
-				self.assertEqual(str(refused.exception), "Not permitted")
+				self.assertEqual(
+					str(refused.exception), "Only the person who asked for this approval can continue it."
+				)
 				send.assert_not_called()
 		with as_user("Guest"), self.assertRaises(frappe.PermissionError):
 			approvals_api.continue_approval_chat(self.chat)

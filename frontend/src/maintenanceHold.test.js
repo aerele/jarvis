@@ -17,13 +17,17 @@ test("holdMessage: operator message wins when present", () => {
 test("holdMessage: branded default when no message", () => {
 	assert.equal(
 		holdMessage({ active: true }, "Aida"),
-		"Aida is upgrading and will be back shortly."
+		"Aida is paused for an upgrade. Wait a few minutes, then send your message again."
 	);
-	assert.equal(holdMessage({}, "Aida"), "Aida is upgrading and will be back shortly.");
+	assert.equal(
+		holdMessage({}, "Aida"),
+		"Aida is paused for an upgrade. Wait a few minutes, then send your message again."
+	);
 });
 
 test("holdMessage: white-label - blank/missing brand falls back to Jarvis", () => {
-	const expected = "Jarvis is upgrading and will be back shortly.";
+	const expected =
+		"Jarvis is paused for an upgrade. Wait a few minutes, then send your message again.";
 	assert.equal(holdMessage({}, ""), expected);
 	assert.equal(holdMessage({}, "   "), expected);
 	assert.equal(holdMessage({}), expected);
@@ -32,7 +36,7 @@ test("holdMessage: white-label - blank/missing brand falls back to Jarvis", () =
 test("holdMessage: a whitespace-only operator message falls back to the branded default", () => {
 	assert.equal(
 		holdMessage({ message: "   " }, "Aida"),
-		"Aida is upgrading and will be back shortly."
+		"Aida is paused for an upgrade. Wait a few minutes, then send your message again."
 	);
 });
 

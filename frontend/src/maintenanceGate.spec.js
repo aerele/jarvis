@@ -30,7 +30,9 @@ describe("maintenanceGate", () => {
 	it("seeds holdActive + branded holdText from the boot payload", async () => {
 		const g = await loadGate({ active: true, message: "" });
 		expect(g.holdActive.value).toBe(true);
-		expect(g.holdText.value).toBe("Jarvis is upgrading and will be back shortly.");
+		expect(g.holdText.value).toBe(
+			"Jarvis is paused for an upgrade. Wait a few minutes, then send your message again."
+		);
 	});
 
 	it("is not held when boot is absent or inactive", async () => {
@@ -46,7 +48,9 @@ describe("maintenanceGate", () => {
 	it("uses the white-label agent name in the default copy", async () => {
 		window.agent_name = "Acme AI";
 		const g = await loadGate({ active: true, message: "" });
-		expect(g.holdText.value).toBe("Acme AI is upgrading and will be back shortly.");
+		expect(g.holdText.value).toBe(
+			"Acme AI is paused for an upgrade. Wait a few minutes, then send your message again."
+		);
 	});
 
 	it("raiseHold turns a not-held tab into held with the server message", async () => {

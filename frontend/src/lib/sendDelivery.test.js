@@ -94,41 +94,41 @@ test("every transport failure names its cause, the recovery step and a support r
 	);
 	const id = "0123456789abcdef0123456789abcdef";
 	const cases = [
-		[deliveryTimeoutError(30000), /did not answer within 30 seconds/],
-		[new Error("Delivery check timed out"), /delivery check did not get an answer/i],
-		[new TypeError("Failed to fetch"), /network connection dropped/],
-		[Object.assign(new Error("x"), { status: 502 }), /not reachable right now \(HTTP 502\)/],
-		[Object.assign(new Error("x"), { status: 429 }), /too many requests/],
-		[Object.assign(new Error("x"), { status: 413 }), /too large/],
+		[deliveryTimeoutError(30000), /No reply came within 30 seconds/],
+		[new Error("Delivery check timed out"), /delivery check got no answer/i],
+		[new TypeError("Failed to fetch"), /connection dropped/],
+		[Object.assign(new Error("x"), { status: 502 }), /may be restarting/],
+		[Object.assign(new Error("x"), { status: 429 }), /busy and asked you to wait/],
+		[Object.assign(new Error("x"), { status: 413 }), /bigger than the server accepts/],
 		[
 			Object.assign(new Error("x"), { status: 500, exc_type: "OperationalError" }),
-			/hit an error .*\(HTTP 500\)\./,
+			/crashed and sent no reason/,
 		],
 		[
 			Object.assign(new Error("x"), { status: 417, exc_type: "ValidationError" }),
-			/refused this request \(HTTP 417\)/,
+			/refused your message and sent no reason/,
 		],
 		// frappe-ui's call() crashes on a non-JSON body, which is how an nginx 502
 		// or a restarting bench reaches this code (#696). That shape is the
 		// gateway error, not an app bug.
 		[
 			new TypeError("Cannot read properties of undefined (reading 'exc_type')"),
-			/did not send a readable reply/,
+			/reply stopped before finishing/,
 		],
 		// Any other TypeError is an app bug, and must not send the customer
 		// chasing their network.
-		[new TypeError("x is not a function"), /app hit an error/],
+		[new TypeError("x is not a function"), /failed before the message left this device/],
 		[
 			Object.assign(new Error("x"), { exc_type: "TimestampMismatchError" }),
-			/failed before the server answered/,
+			/No answer came back/,
 		],
-		[new Error("x"), /failed before the server answered/],
+		[new Error("x"), /No answer came back/],
 	];
 	for (const [error, cause] of cases) {
 		const copy = deliveryFailureCopy(error, id);
 		assert.match(copy, cause, String(error?.message || error?.status));
 		assert.doesNotMatch(copy, /OperationalError|ValidationError|TypeError/, "no class names");
-		assert.match(copy, /Check delivery before sending it again/);
+		assert.match(copy, /check delivery/i, "every note ends on the delivery check");
 		assert.match(copy, /Reference 89abcdef\.$/);
 		assert.doesNotMatch(
 			copy,
@@ -138,7 +138,7 @@ test("every transport failure names its cause, the recovery step and a support r
 	}
 	// No reference clause without an ID (programmatic sends).
 	assert.doesNotMatch(deliveryFailureCopy(new Error("x")), /Reference/);
-	assert.equal(deliveryFailureCause(null), "The request failed before the server answered.");
+	assert.match(deliveryFailureCause(null), /No answer came back/);
 });
 
 test("the server's own sentence is quoted, a generic 500 placeholder and markup are not", async () => {
@@ -150,7 +150,7 @@ test("the server's own sentence is quoted, a generic 500 placeholder and markup 
 			messages: ["<b>Attachment</b> invoice.pdf was &gt; 25 MB"],
 		})
 	);
-	assert.match(said, /The server said: Attachment invoice\.pdf was (&gt;|>) 25 MB\.$/);
+	assert.match(said, /The server said: Attachment invoice\.pdf was (&gt;|>) 25 MB\. Select/);
 	assert.doesNotMatch(said, /<b>/);
 	assert.doesNotMatch(
 		deliveryFailureCause(
@@ -173,18 +173,18 @@ test("an uncertain receipt keeps its own diagnostic and gains the reference", as
 	} catch (e) {
 		thrown = e;
 	}
-	assert.match(thrown.message, /delivery ID already belongs to a different message/);
+	assert.match(thrown.message, /mistaken for a repeat/);
 	// Recovery keeps the same ID, so the copy must not promise a fresh-ID retry.
 	assert.doesNotMatch(thrown.message, /fresh ID|Retry/);
-	assert.match(thrown.message, /send it again from the composer/);
+	assert.match(thrown.message, /send it again in a new chat/);
 	assert.match(
 		deliveryFailureCopy(thrown, "abcdefgh12345678"),
-		/different message.* Reference 12345678\.$/
+		/new chat\. Reference 12345678\.$/
 	);
 	// A reason that is not request_mismatch never collides with a receipt key.
 	assert.throws(
 		() => settledSendResult({ delivery: "unknown", reason: "unavailable" }),
-		/could not read the delivery receipt/
+		/could not read the delivery record/
 	);
 	// Sign-in, CSRF and access notes carry the reference too.
 	for (const e of [{ status: 401 }, { exc_type: "CSRFTokenError" }, { status: 403 }])
@@ -192,6 +192,6 @@ test("an uncertain receipt keeps its own diagnostic and gains the reference", as
 	// check_delivery's own read failing is told apart from "no receipt".
 	assert.throws(
 		() => settledSendResult({ delivery: "unknown" }),
-		/Delivery not confirmed\. The server could not read the delivery receipt/
+		/Delivery not confirmed\. The server could not read the delivery record/
 	);
 });

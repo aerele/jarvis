@@ -87,7 +87,7 @@ describe("AiModelsPane connection probe error", () => {
 	it("prefers the error's own message, and falls back when there is none", async () => {
 		expect(await failWith(new Error("Timed out"))).toBe("Timed out");
 		expect(await failWith({ _server_messages: "not json" })).toBe(
-			"Couldn't load your AI connection."
+			"AI models did not load. Nothing was changed."
 		);
 	});
 });

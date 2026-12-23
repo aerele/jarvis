@@ -46,12 +46,23 @@ const emit = defineEmits(["report"]);
 // turnErrorInfo, formerly ChatView's own ERROR_HEADLINES before #702), kept
 // separate on purpose.
 const HEADLINES = {
-	PermissionDeniedError: "You don't have permission to do this",
-	InvalidArgumentError: "Some values need attention",
-	ValidationError: "Some values need attention",
-	NoDataError: "Nothing to do here",
-	ResultTooLargeError: "That result is too large to return",
-	ToolNotFoundError: "That action isn't available",
+	PermissionDeniedError: "This action is not allowed",
+	InvalidArgumentError: "A value was not accepted",
+	ValidationError: "A value was not accepted",
+	NoDataError: "No records matched",
+	ResultTooLargeError: "That result is too large",
+	ToolNotFoundError: "That action is not available",
+	ServerRestarting: "The server is restarting",
+};
+
+// The next step for a refusal the server sent no hint with.
+const STEPS = {
+	PermissionDeniedError: "Ask your workspace admin for access.",
+	InvalidArgumentError: "Change the value named above, then try again.",
+	ValidationError: "Change the value named above, then try again.",
+	NoDataError: "Check the filter or date range in your request, then ask again.",
+	ResultTooLargeError: "Ask for a smaller date range, fewer fields or an export.",
+	ToolNotFoundError: "Ask to do it another way, or ask your workspace admin to check your ERP.",
 };
 
 // The person's words when a refusal carries them (error.person_message).
@@ -72,7 +83,10 @@ const reportable = computed(() => props.canReport && internal.value);
 const hint = computed(
 	() =>
 		err.value.hint ||
-		(reportable.value ? "Try again. If it keeps happening, report it to support." : "")
+		STEPS[err.value.code] ||
+		(reportable.value
+			? "Check your records before you repeat it. If it fails again, report it to support."
+			: "")
 );
 // A failed confirmation's own id, for support (absent on a draft-panel failure).
 const reference = computed(() => failureReferenceOf(err.value));

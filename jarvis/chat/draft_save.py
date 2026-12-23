@@ -46,14 +46,14 @@ _EDITING_OFF = "Editing is turned off here. Use the card's buttons."
 _NEEDS_CARD = "This change can't be made in the form. Ask me to change the draft."
 _NO_PERMISSION = "You don't have permission to make this change."
 _MISSING = "This record no longer exists, so the update was not saved."
-_UNCHECKED = "Something went wrong and this could not be checked. Nothing was saved. Try again."
+_UNCHECKED = "The server failed while it checked this change, so nothing was saved. Try again."
 _TOO_BIG = "This draft has too many rows to edit here. Ask me to change it."
 _FORM_SAFE = "This value can't be saved. Check it and try again."
 # A tool's own error text that must never reach the form.
 _INTERNAL = re.compile(r"get_doc|create_doc|update_doc|protected field", re.IGNORECASE)
 
-_CRASHED = "Something went wrong and nothing was saved. Try again."
-_CRASHED_LATE = "Something went wrong while saving. Check the record before trying again."
+_CRASHED = "The server failed before the save, so nothing was saved. Try again."
+_CRASHED_LATE = "The server failed during the save. Check the record before you try again."
 _FIX_HINT = "Correct the marked fields, then save again."
 # The row's fixed reason text for a draft saved with edited values (never free text).
 EDITED_REASON = "Saved from the draft card with edited values."

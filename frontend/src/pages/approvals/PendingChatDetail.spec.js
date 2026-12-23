@@ -253,7 +253,7 @@ describe("PendingChatDetail", () => {
 		await button(w, "Confirm").trigger("click");
 		await flushPromises();
 		expect(toast.error).toHaveBeenCalledWith(
-			"The record changed after this was proposed. Nothing ran."
+			"The record changed after this was proposed, so running it could overwrite newer changes. Nothing ran. Ask again in the chat."
 		);
 		expect(onDecided).toHaveBeenCalledTimes(1);
 	});

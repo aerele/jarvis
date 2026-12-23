@@ -10,17 +10,21 @@ export function parseCompactCommand(text) {
 // are a calm info note, everything else an error.
 const COPY = {
 	runtime_declined: { text: "Nothing to compact yet", type: "info" },
-	runtime_failed: { text: "Could not compact this chat right now, try again later" },
+	runtime_failed: {
+		text: "The compact step failed and gave no reason. Wait a minute, then try again.",
+	},
 	nothing_to_compact: { text: "Nothing new to compact yet", type: "info" },
-	conversation_busy: { text: "A reply is in progress, try again in a moment" },
+	conversation_busy: { text: "A reply is in progress. Wait for it to finish, then compact." },
 	already_compacting: { text: "Already compacting this chat" },
-	macro_armed: { text: "This chat is running a macro" },
+	macro_armed: { text: "This chat is running a macro. Wait for it to finish, then compact." },
 	bad_hint: { text: "The hint cannot start with a slash" },
 	directive_refused: { text: "Model and runtime changes are not available in chat." },
-	timeout: { text: "Compacting took too long, try again" },
-	gateway_unreachable: { text: "Could not reach your assistant, try again" },
+	timeout: { text: "Compacting took too long. Try again." },
+	gateway_unreachable: { text: "Your assistant did not answer. Wait a minute, then try again." },
 };
-const FALLBACK = { text: "Could not compact this chat" };
+const FALLBACK = {
+	text: "This chat was not compacted. The server gave a reason this page does not know. Try again.",
+};
 
 /** Toast text and type ("info" | "error") for a compact outcome reason. */
 export function compactOutcome(reason) {

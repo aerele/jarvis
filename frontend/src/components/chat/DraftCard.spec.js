@@ -56,7 +56,9 @@ describe("DraftCard", () => {
 	// Break: an unreadable card draws a blank card or loses its way out.
 	it("S12 says so and Cancel works", async () => {
 		const w = draw("unreadable");
-		expect(w.text()).toContain("Couldn't show this draft. Ask Jarvis to send it again.");
+		expect(w.text()).toContain(
+			"This draft cannot be shown because it is unreadable. Your data was not changed. Ask for it again."
+		);
 		expect(w.findAll("button").map((b) => b.text())).toEqual(["Cancel"]);
 		await w.find("button").trigger("click");
 		expect(w.emitted("cancel")).toHaveLength(1);

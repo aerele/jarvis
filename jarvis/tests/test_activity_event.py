@@ -165,7 +165,7 @@ class TestActivityEventDoctype(FrappeTestCase):
 				)
 				with self.assertRaises(frappe.ValidationError) as cm:
 					trig.insert(ignore_permissions=True)
-				self.assertIn("not allowed", str(cm.exception))
+				self.assertIn("used only inside the system", str(cm.exception))
 
 	def test_clear_old_logs_prunes_only_rows_past_retention(self):
 		old = _row(at=add_days(now_datetime(), -91))

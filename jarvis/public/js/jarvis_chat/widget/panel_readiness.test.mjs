@@ -106,7 +106,7 @@ test("degradedMessage: an unconfirmed readiness verdict says retry, not 'ask you
     reason: "readiness_unconfirmed",
   });
   assert.notEqual(msg, generic);
-  assert.match(msg, /try again/i);
+  assert.match(msg, /reload the page/i);
   assert.equal(
     degradedMessage({
       ready: false,
@@ -151,6 +151,12 @@ test("degradedMessage: never prints a raw detail for an unrecognised reason", ()
     }),
     generic
   );
+});
+
+test("degradedActionable: a member with no AI model is told to ask an admin, with no button", () => {
+  const out = degradedActionable({ ready: false, reason: "llm_credentials" });
+  assert.match(out.text, /AI model is connected.*workspace admin/);
+  assert.equal(out.cta, null);
 });
 
 // jarvis#825: a stuck apply is a DEGRADED state on an established workspace, never
@@ -198,6 +204,36 @@ test("degradedActionable: a member gets no CTA for a stuck apply", () => {
   );
   assert.equal(out.cta, null);
   assert.match(out.text, /administrator/i);
+});
+
+// The server names why the apply stuck with one closed token (apply_state). An admin
+// reads the cause plus the step; a member the cause plus "ask your workspace admin"; a
+// token this build does not know keeps today's sentence.
+test("degradedMessage and degradedActionable: a stuck apply names its cause", () => {
+  const resp = {
+    ready: false,
+    reason: "llm_apply_stuck",
+    apply_state: "rate_limited",
+  };
+  assert.equal(
+    degradedMessage(resp),
+    "Your last AI update didn't finish, so replies may fail. Too many requests were in progress when your AI change was sent. Ask your workspace admin to retry the change."
+  );
+  const admin = degradedActionable(resp, "Jarvis", true);
+  assert.equal(
+    admin.text,
+    "Your last AI update didn't finish, so replies may fail. Too many requests were in progress when your AI change was sent. Wait a few minutes, then select Retry."
+  );
+  assert.equal(admin.cta.action, "resync");
+  const unknown = { ...resp, apply_state: "later" };
+  assert.match(
+    degradedMessage(unknown),
+    /Ask your administrator to retry it\.$/
+  );
+  assert.match(
+    degradedActionable(unknown, "Jarvis", true).text,
+    /Retry to finish it\.$/
+  );
 });
 
 // worker_warning is a separate, additive signal from the ready/gate/degraded

@@ -401,7 +401,10 @@ def _fence_generation(spec: ClosedAgentSpec, *, lock: bool) -> str | None:
 			"SELECT `generation` FROM `tabJarvis Agent Close Fence` WHERE `name`=%(name)s", params
 		)
 	if lock and not rows:
-		frappe.throw("The agent close fence could not be locked.", frappe.ValidationError)
+		frappe.throw(
+			"The change could not be locked, so it was not saved. Try again. If it fails again, report the problem.",
+			frappe.ValidationError,
+		)
 	stored = str(rows[0][0] or "") if rows else ""
 	# Patch Log is the durable authority after a migration. The row is still kept
 	# for serialized runtime checks and audit visibility, but a bad editable value
@@ -705,7 +708,10 @@ def activate_close_fence(agent: str | ClosedAgentSpec) -> str:
 	if spec is None:
 		raise ValueError("unknown closed agent")
 	if not _fence_table_ready():
-		frappe.throw("The agent close fence table is not ready.", frappe.ValidationError)
+		frappe.throw(
+			"Agents are not fully set up on this workspace, so nothing was saved. Report this problem to support.",
+			frappe.ValidationError,
+		)
 	_fence_generation(spec, lock=True)
 	frappe.db.sql(
 		"""UPDATE `tabJarvis Agent Close Fence`

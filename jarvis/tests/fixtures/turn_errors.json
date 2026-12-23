@@ -526,5 +526,9 @@
   {
     "error": "chat device pairing request failed: rate_limited",
     "code": "unreachable"
+  },
+  {
+    "error": "The source file is unavailable. Select a source file again.",
+    "code": "source_unavailable"
   }
 ]

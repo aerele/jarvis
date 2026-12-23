@@ -28,7 +28,8 @@
 import { typedApprovalHint } from "./typedCardReply.js";
 import { cardWarningOf } from "./actionSummary.js";
 
-export const UNREADABLE_TEXT = "Couldn't show this draft. Ask Jarvis to send it again.";
+export const UNREADABLE_TEXT =
+	"This draft cannot be shown because it is unreadable. Your data was not changed. Ask for it again.";
 
 // A table shows this many rows, then "N more". Fewer on a phone so a card stays short.
 export const MAX_ROWS_DESKTOP = 8;

@@ -51,7 +51,10 @@ def log_activity(*, agent, agent_title, installation, action, detail=None, run=N
 		if pending and isinstance(e, frappe.QueryDeadlockError):
 			# Same exception type (existing catches still match), friendly message.
 			frappe.throw(
-				_("Another change landed at the same moment. Please try again."),
+				_(
+					"Someone else changed this agent at the same moment, so your change was not saved. "
+					"Wait one minute, then try again."
+				),
 				exc=frappe.QueryDeadlockError,
 			)
 		try:

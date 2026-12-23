@@ -66,8 +66,8 @@ def _require_admin_url() -> None:
 
 
 _ADMIN_AUTH_CUSTOMER_MESSAGE = (
-	"We could not verify this site's connection to Jarvis. "
-	"Try again in a moment, and contact support if it keeps happening."
+	"Jarvis rejected this site's saved sign-in. "
+	"Open setup and reconnect this site. If it fails again, contact support."
 )
 
 
@@ -94,11 +94,11 @@ def _throw_admin_error(e) -> None:
 		frappe.log_error(title="onboarding: admin rejected this bench's credentials", message=str(e))
 		frappe.throw(_ADMIN_AUTH_CUSTOMER_MESSAGE)
 	if isinstance(e, AdminUnreachableError):
-		frappe.throw(f"admin is unreachable right now; try again in a moment. ({e})")
+		frappe.throw("Your ERP could not contact Jarvis. Wait a minute, then try again.")
 	if isinstance(e, AdminRateLimitedError):
 		retry = e.retry_after_seconds or 0
-		retry_str = f"retry in {retry}s" if retry > 0 else "retry shortly"
-		frappe.throw(f"admin rate-limited the request; {retry_str}.")
+		wait = f"Wait {retry} seconds, then try again." if retry > 1 else "Try again later."
+		frappe.throw(f"Jarvis is limiting requests right now. {wait}")
 	raise e
 
 
@@ -2831,9 +2831,9 @@ def save_llm_creds(
 		existing_enabled = [m for m in (s.get("models") or []) if m.enabled]
 		if len(existing_enabled) > 1:
 			frappe.throw(
-				"A multi-model LLM pool is configured. Remove the extra models from your LLM settings "
-				"before switching to single-model OAuth.",
-				title="LLM Configuration",
+				"This sign-in works with exactly one AI model. Open Settings > AI models, keep only one, "
+				"then choose sign-in again.",
+				title="Use only one AI model",
 			)
 		s.set("models", [])
 		# Also clear preset so that a stale preset doesn't leave a ghost pool

@@ -77,6 +77,6 @@ describe("wiki mirror sync label", () => {
 	});
 
 	it("degrades an unrecognised status instead of passing it through", async () => {
-		expect(await label("weird_new_backend_state")).toBe("Status unavailable");
+		expect(await label("weird_new_backend_state")).toBe("Sync status not received");
 	});
 });

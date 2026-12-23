@@ -240,7 +240,7 @@ export const REPLY_ROWS = [
 			error: {
 				type: "InvalidConfirmation",
 				message:
-					"This card can't be approved as a run - confirm the step on its own instead. Nothing was changed.",
+					"This step needs its own approval. Nothing was changed. Select Confirm on this step alone.",
 			},
 		},
 		server: "actions_api.py _APPROVE_RUN_NOT_RUNNABLE (~1364)",
@@ -383,7 +383,7 @@ export const REPLY_ROWS = [
 			error: {
 				type: "InvalidConfirmation",
 				message:
-					"This automated run is stopping, so that confirmation was withdrawn. Nothing was changed.",
+					"The scheduled task is stopping, so this approval was withdrawn. Nothing was changed.",
 			},
 		},
 		server: "actions_api.py _ARMED_RUN_CONFIRM_WITHDRAWN",
@@ -550,8 +550,9 @@ export const rowsOf = (door) => REPLY_ROWS.filter((r) => r.doors.includes(door))
 const T = {
 	busy: "This action is being handled right now. Try again in a moment.",
 	executing: "This action is already running.",
-	identity: "This action can no longer run as the user it was proposed for. Nothing ran.",
-	armed: "This macro run is stopping; the action was withdrawn and nothing ran.",
+	identity:
+		"This action can no longer run as the person it was proposed for, for example because their access changed. Nothing ran. Ask again in the chat.",
+	armed: "This macro run is stopping, so this action was withdrawn. Nothing ran. Start the macro again if you still need it.",
 	notRunnable: "This card no longer offers Approve & run. Use Confirm instead.",
 	notArmed:
 		"The skill this would run is no longer armed, or was switched off. Use Confirm instead.",
@@ -559,11 +560,14 @@ const T = {
 		"This action must be confirmed on its own, not run automatically. Use Confirm instead.",
 	notFound: "This action is no longer waiting.",
 	handled: "This action was already handled.",
-	stale: "The record changed after this was proposed. Nothing ran.",
+	stale: "The record changed after this was proposed, so running it could overwrite newer changes. Nothing ran. Ask again in the chat.",
 	draftStale: "This record changed after the draft was made. Nothing was saved.",
-	missing: "The record this targets no longer exists. Nothing ran.",
-	tampered: "This action failed an integrity check. Nothing ran.",
-	unverifiable: "This action can no longer be verified on this site. Nothing ran.",
+	missing:
+		"The record this targets no longer exists. Nothing ran. If you still need it, ask again in the chat.",
+	tampered:
+		"This action could not be checked, so it was refused. Nothing ran. Ask again in the chat. If it keeps happening, report the problem.",
+	unverifiable:
+		"This action can no longer be verified on this site, so it was not run. Ask again in the chat. If it keeps happening, report the problem.",
 	otherTab:
 		"Couldn't confirm. It may have been handled in another tab. Refresh, or ask me to try again.",
 	expired: "This confirmation expired. Tell me the action again to retry it.",

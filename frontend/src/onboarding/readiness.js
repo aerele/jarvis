@@ -1,6 +1,7 @@
 import { isReadyForChat } from "@/api.js";
 import { isOnboardComplete } from "@/onboarding/steps.js";
 import { autoLine } from "@/llm/pool.js";
+import { applyStuckCopy } from "../../../jarvis/public/js/shared/chat_failure_copy.mjs";
 
 // Shared, memoized readiness verdict. Two callers need it per page load: the
 // router's first-navigation guard (bounce an already-onboarded user off a stale
@@ -233,10 +234,10 @@ export function replacedBanner(notice) {
 	const where = (notice.moved_to || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
 	return {
 		tone: "warning",
-		title: "This site no longer has access to your workspace",
+		title: "Your account moved elsewhere",
 		message: where
-			? `Your Jarvis account is now connected to ${where}. Chat here stopped working when it moved.`
-			: "Your Jarvis account was reconnected on another site. Chat here stopped working when it moved.",
+			? `Your account is now linked to another ERP at ${where}, so chat stopped working here. Ask your workspace admin to reconnect this ERP, or use chat at ${where}.`
+			: "Your account is now linked to another ERP, so chat stopped working here. Ask your workspace admin to reconnect this ERP.",
 		action: "Reconnect this site instead",
 	};
 }
@@ -395,6 +396,27 @@ export async function isLlmApplying() {
 export async function isLlmApplyStuck() {
 	const r = await checkReady();
 	return !!(r && !r.ready && r.reason === "llm_apply_stuck");
+}
+
+// The closed token the server sends on a stuck apply for why it stopped (pending, waiting,
+// unreachable, rate_limited), or "" when the reply has none (an older server, an unknown
+// token, a reply that is not a stuck apply).
+export async function llmApplyStuckState() {
+	const r = await checkReady();
+	return r && !r.ready && r.reason === "llm_apply_stuck" && typeof r.apply_state === "string"
+		? r.apply_state
+		: "";
+}
+
+// The body of the "Your last AI update didn't finish" banner. With a token it names the cause
+// and the step for this reader; without one, today's sentence.
+export function applyStuckMessage(state, canRetry) {
+	return (
+		applyStuckCopy(state, canRetry) ||
+		(canRetry
+			? "It looks like the last change to your AI setup got stuck. Retry to finish it."
+			: "It looks like the last change to your AI setup got stuck. Ask your administrator to retry it.")
+	);
 }
 
 // Copy for the "chat sign-in expired" composer banner (spec section 3). `expired` is

@@ -63,10 +63,10 @@ describe("failedChatsNotice", () => {
 
 	it("says plainly that the chats could not be deleted, and to try again", () => {
 		expect(failedChatsNotice(1)).toBe(
-			"1 chat could not be deleted. Try Delete my chats again."
+			"1 chat was not deleted and no reason was sent. Select Delete my chats again. If it fails again, report the problem."
 		);
 		expect(failedChatsNotice(4)).toBe(
-			"4 chats could not be deleted. Try Delete my chats again."
+			"4 chats were not deleted and no reason was sent. Select Delete my chats again. If it fails again, report the problem."
 		);
 	});
 });
@@ -76,10 +76,10 @@ describe("retainedCountPlanNotice", () => {
 		const one = retainedCountPlanNotice(1);
 		const many = retainedCountPlanNotice(2);
 		expect(one).toBe(
-			"1 chat was kept because it is linked to a physical count plan. Open Physical count plans to view it."
+			"1 chat belongs to Physical count plans, so clearing history kept it. Open Physical count plans to view it."
 		);
 		expect(many).toBe(
-			"2 chats were kept because they are linked to a physical count plan. Open Physical count plans to view them."
+			"2 chats belong to Physical count plans, so clearing history kept them. Open Physical count plans to view them."
 		);
 		expect(one).not.toMatch(/reply|again/i);
 		expect(retainedCountPlanNotice(0)).toBe("");
@@ -179,7 +179,7 @@ describe("clearHistoryOutcome", () => {
 			"count-plan-chat"
 		);
 		expect(out).toEqual({
-			notice: "Deleted 2 chats. 1 chat was kept because it is linked to a physical count plan. Open Physical count plans to view it.",
+			notice: "Deleted 2 chats. 1 chat belongs to Physical count plans, so clearing history kept it. Open Physical count plans to view it.",
 			failed: false,
 			openChatKept: true,
 		});
@@ -197,7 +197,7 @@ describe("clearHistoryOutcome", () => {
 			"count-plan-chat"
 		);
 		expect(out.notice).toBe(
-			"Deleted 1 chat. 1 chat was kept because a reply is still in progress. Delete my chats again once the reply finishes. 1 chat was kept because it is linked to a physical count plan. Open Physical count plans to view it."
+			"Deleted 1 chat. 1 chat was kept because a reply is still in progress. Delete my chats again once the reply finishes. 1 chat belongs to Physical count plans, so clearing history kept it. Open Physical count plans to view it."
 		);
 		expect(out.openChatKept).toBe(true);
 	});
@@ -232,7 +232,7 @@ describe("clearHistoryOutcome when chats could not be deleted", () => {
 	it("says how many went and how many could not be deleted", () => {
 		const out = clearHistoryOutcome(res({ failed: 2, failed_names: ["a", "b"] }), "c-open");
 		expect(out).toEqual({
-			notice: "Deleted 3 chats. 2 chats could not be deleted. Try Delete my chats again.",
+			notice: "Deleted 3 chats. 2 chats were not deleted and no reason was sent. Select Delete my chats again. If it fails again, report the problem.",
 			failed: true,
 			openChatKept: false,
 		});
@@ -241,7 +241,7 @@ describe("clearHistoryOutcome when chats could not be deleted", () => {
 	it("does not tell the user a reply is in progress for them", () => {
 		const out = clearHistoryOutcome(res({ deleted: 0, failed: 1, failed_names: ["a"] }), "");
 		expect(out.notice).toBe(
-			"No chats were deleted. 1 chat could not be deleted. Try Delete my chats again."
+			"No chats were deleted. 1 chat was not deleted and no reason was sent. Select Delete my chats again. If it fails again, report the problem."
 		);
 		expect(out.notice).not.toMatch(/repl/i);
 	});
@@ -265,6 +265,17 @@ describe("clearHistoryOutcome when chats could not be deleted", () => {
 			failed: true,
 			openChatKept: true,
 		});
+	});
+
+	it("says the request stopped early when the server never tried some chats", () => {
+		const out = clearHistoryOutcome(
+			res({ failed: 6, failed_names: ["a", "b", "c", "d", "e", "f"], failed_not_tried: 3 }),
+			""
+		);
+		expect(out.failed).toBe(true);
+		expect(out.notice).toBe(
+			"Deleted 3 chats. Deleting chats stopped early. Several deletes failed in a row, so the rest were skipped. Select Delete my chats again."
+		);
 	});
 
 	it("counts the names when the count itself is missing or wrong", () => {
@@ -347,9 +358,8 @@ describe("ChatView clearAllHistory", () => {
 
 	it("on a failure says some chats may be gone and reloads the list", () => {
 		const failed = body.slice(body.indexOf("} catch (e) {"), body.indexOf("} finally {"));
-		expect(failed).toContain(
-			'clearHistoryFailedNotice(causeOf(e) || "Couldn\'t delete your history")'
-		);
+		expect(failed).toContain("clearHistoryFailedNotice(");
+		expect(failed).toContain('"Chat history was not deleted and the server sent no reason"');
 		expect(failed).toContain("store.loadConversations();");
 	});
 

@@ -196,7 +196,7 @@ describe("ConnectionTestResult", () => {
 				rows: ROWS,
 				banner: {
 					type: "warning",
-					title: "We couldn’t reach your public address",
+					title: "Jarvis could not reach your ERP",
 					text: "Check the inbound rule.",
 				},
 			},

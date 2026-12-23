@@ -64,21 +64,28 @@ export function failureCopy(e, fallback) {
 // this table does not know (the caller then uses its own fallback). Same copy as the desktop
 // app's sendRejectionCopy.js.
 const WINDOW_COPY = {
-  Daily: "You've reached today's usage limit. It resets at midnight.",
-  Weekly: "You've reached this week's usage limit. It resets on Sunday.",
-  Monthly: "You've reached this month's usage limit. It resets on the 1st.",
+  Daily:
+    "You reached today's usage limit. It resets at midnight. Wait, or ask your workspace admin to raise it.",
+  Weekly:
+    "You reached this week's usage limit. It resets on Sunday. Wait, or ask your workspace admin to raise it.",
+  Monthly:
+    "You reached this month's usage limit. It resets on the 1st. Wait, or ask your workspace admin to raise it.",
 };
 
 export function refusalCopy(reason, brand, envelope) {
   const name = (brand || "").trim() || "Jarvis";
   const known = {
-    maintenance: `${name} is temporarily unavailable for maintenance. Try again shortly.`,
+    maintenance: `${name} is paused for an upgrade. Wait a few minutes, then send your message again.`,
     usage_limit:
       WINDOW_COPY[envelope && envelope.limit_period] ||
-      `You've reached your usage limit. Ask your ${name} admin to raise it.`,
+      `You reached your usage limit. Ask your ${name} workspace admin to raise it.`,
     llm_not_configured:
       "No AI model is connected. Connect one in Settings → AI models.",
-    workspace_resetting: `${name} is being reset. Chat will be back in a few minutes.`,
+    workspace_resetting:
+      "Your workspace is being rebuilt by an admin. Wait a few minutes, then send your message again.",
+    queue_full: `${name} is busy and too many messages are waiting, so yours was not accepted. Wait one minute, then send it again.`,
+    already_claimed:
+      "That message was already sent. Sending it again could repeat the work. Check the chat for the answer.",
     subscription_suspended:
       "Your subscription has lapsed. Renew it to keep chatting.",
   };
@@ -98,6 +105,41 @@ export function cancelCopy(reason) {
   return /\s/.test(text) && !/[{}]|Traceback/.test(text)
     ? text
     : CANCEL_FALLBACK;
+}
+
+// Why an AI change got stuck ("Your last AI update didn't finish" banner). The server sends one
+// closed token, `apply_state`, on the llm_apply_stuck readiness reply. Each row is the cause,
+// then the step an admin takes. A member is always sent to their admin.
+const APPLY_STUCK_ROWS = {
+  pending: [
+    "Your AI change was sent, but no confirmation came back.",
+    "Select Retry to send it again.",
+  ],
+  waiting: [
+    "Your AI change is still waiting its turn.",
+    "Wait a few minutes. If it does not finish, select Retry.",
+  ],
+  unreachable: [
+    "Your ERP could not send the AI change: the connection failed.",
+    "Select Retry. If it fails again, report the problem to support.",
+  ],
+  rate_limited: [
+    "Too many requests were in progress when your AI change was sent.",
+    "Wait a few minutes, then select Retry.",
+  ],
+};
+const APPLY_STUCK_MEMBER_STEP = "Ask your workspace admin to retry the change.";
+
+// The cause and the next step for a stuck AI change, or "" for a missing or unknown token (the
+// caller then keeps its own sentence).
+export function applyStuckCopy(state, isAdmin) {
+  if (
+    typeof state !== "string" ||
+    !Object.prototype.hasOwnProperty.call(APPLY_STUCK_ROWS, state)
+  )
+    return "";
+  const [cause, adminStep] = APPLY_STUCK_ROWS[state];
+  return `${cause} ${isAdmin ? adminStep : APPLY_STUCK_MEMBER_STEP}`;
 }
 
 // Mirrors MAX_MESSAGE_CHARS in frontend/src/lib/errors.js (smaller, for the panel).
@@ -152,8 +194,10 @@ export function uploadFailureCopy(e, fileName = "") {
   if (kind === "offline") return OFFLINE;
   const what = fileName ? `"${fileName}"` : "That file";
   if (e && e.status === 413)
-    return `${what} is too large. Choose a smaller file and try again.`;
+    return `${what} is bigger than the upload limit, so it was not attached. Shrink or split the file, then attach it again.`;
   if (e && typeof e.serverReason === "string" && e.serverReason)
     return e.serverReason;
-  return `${what} could not be attached. Check your connection and try again.`;
+  if (e && [502, 503, 504].includes(e.status))
+    return `${what} was not attached because the server is restarting. Wait 5 minutes, then try again.`;
+  return `${what} was not attached and the server sent no reason. Try again once. If it fails again, report the problem.`;
 }

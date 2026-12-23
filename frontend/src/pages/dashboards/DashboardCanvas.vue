@@ -38,7 +38,8 @@
 			<div v-if="pageError" class="flex items-center gap-3 px-4 py-2">
 				<!-- Text, never ErrorMessage: it renders v-html and this text comes from the sandboxed page. -->
 				<div role="alert" class="whitespace-pre-line text-sm text-ink-red-4">
-					This dashboard's page hit an error: {{ pageError }}
+					Part of this dashboard stopped working. Ask {{ brand.agentName }} to fix it.
+					Detail: {{ pageError }}
 				</div>
 				<Button label="Retry" size="sm" :loading="building" @click="rebuild" />
 			</div>
@@ -100,7 +101,8 @@ import {
 	specFilterNames,
 } from "@/lib/dashboardFilterDefaults";
 import { LOOKUP_TIMEOUT_MS } from "@/composables/useFilterSnapshot";
-import { errMessage as errMsg } from "@/lib/errors";
+import { errMessage as errMsg, errHtml } from "@/lib/errors";
+import { brand } from "@/branding";
 
 const props = defineProps({
 	mode: { type: String, default: "builder" }, // "builder" | "view"
@@ -222,7 +224,7 @@ async function rebuild() {
 		readyTimer = setTimeout(stopLoading, 8000);
 	} catch (e) {
 		if (gen !== rebuildSeq) return;
-		buildError.value = errMsg(e);
+		buildError.value = errHtml(e, "The dashboard did not load.");
 		stopLoading();
 		emit("state", "error");
 	} finally {
@@ -243,7 +245,7 @@ function hold() {
 	clearTimeout(holdTimer);
 	holdTimer = setTimeout(() => {
 		if (!held) return;
-		buildError.value = "Couldn't load the filters for this dashboard.";
+		buildError.value = "The filters for this dashboard took too long to load. Select Retry.";
 		stopLoading();
 		emit("state", "error");
 	}, HOLD_LIMIT_MS);
@@ -507,7 +509,10 @@ function onMessage(e) {
 		clearTimeout(p.timer);
 		if (d.ok) p.resolve(d.images || []);
 		else {
-			const err = new Error((d.error && d.error.message) || "Export failed");
+			const err = new Error(
+				(d.error && d.error.message) ||
+					"The dashboard was not captured. Try the export again."
+			);
 			err.code = (d.error && d.error.code) || "CaptureFailed";
 			p.reject(err);
 		}

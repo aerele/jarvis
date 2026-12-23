@@ -16,6 +16,8 @@ test("desktop and mobile/widget give the same sentence for every shared refusal"
 		["llm_not_configured", {}],
 		["workspace_resetting", {}],
 		["subscription_suspended", {}],
+		["queue_full", {}],
+		["already_claimed", {}],
 	];
 	for (const [reason, envelope] of cases) {
 		const shared = refusalCopy(reason, "Jarvis", envelope);

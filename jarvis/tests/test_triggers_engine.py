@@ -335,7 +335,7 @@ class TestTriggerValidation(_TriggerTestCase):
 		with self.assertRaises(frappe.ValidationError) as cm:
 			self._draft(condition=cond).insert(ignore_permissions=True)
 		text = str(cm.exception)
-		self.assertIn("Invalid Condition:", text)
+		self.assertIn("The condition has a mistake", text)
 		self.assertIn("line 1", text)
 		self.assertIn(".format is blocked", text)
 		self.assertNotIn("unsafe attribute", text)
@@ -346,7 +346,7 @@ class TestTriggerValidation(_TriggerTestCase):
 		with self.assertRaises(frappe.ValidationError) as cm:
 			self._draft(condition='"{}".format(doc.name)').insert(ignore_permissions=True)
 		text = strip_html(str(cm.exception))
-		self.assertIn("Invalid Condition:", text)
+		self.assertIn("The condition has a mistake", text)
 		self.assertIn("line 1", text)
 		self.assertNotIn("unsafe attribute", text)
 
@@ -362,7 +362,7 @@ class TestTriggerValidation(_TriggerTestCase):
 		trig.enabled = 1
 		with self.assertRaises(frappe.ValidationError) as cm:
 			trig.save(ignore_permissions=True)
-		self.assertIn("Invalid Condition:", str(cm.exception))
+		self.assertIn("The condition has a mistake", str(cm.exception))
 
 	def test_refusal_logs_one_line_without_the_code(self):
 		body = 'secret_marker = "PO {}".format(doc.name)\n'

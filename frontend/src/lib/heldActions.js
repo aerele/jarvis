@@ -20,10 +20,13 @@ const REFUSALS = {
 	already_handled: "This approval was already handled.",
 	identity_refused:
 		"This can no longer run as the person who dropped the file. Skip it, or ask them to drop the file again.",
-	stale: "The record changed after this was proposed. Nothing ran.",
-	target_missing: "The record this targets no longer exists. Nothing ran.",
-	tampered: "This approval failed an integrity check. Nothing ran.",
-	unverifiable: "This approval can no longer be verified on this site. Nothing ran.",
+	stale: "The record changed after this was proposed. Nothing ran. Skip it, or drop the file again.",
+	target_missing:
+		"The record this targets no longer exists. Nothing ran. Skip it, or drop the file again.",
+	tampered:
+		"This approval could not be checked, so it was refused. Nothing ran. Skip it, or drop the file again.",
+	unverifiable:
+		"This approval can no longer be verified on this site. Nothing ran. Skip it, or drop the file again.",
 	record_required: "Pick the existing record to use.",
 	use_existing_unavailable: "Use existing works for a single new record only.",
 	interrupted: "The create was interrupted. Check whether the record exists before retrying.",

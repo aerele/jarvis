@@ -144,6 +144,7 @@ import SettingsPane from "@/components/settings/SettingsPane.vue";
 import JvSpinner from "@/components/JvSpinner.vue";
 import * as api from "@/api";
 import { applyBranding } from "@/branding";
+import { errHtml } from "@/lib/errors";
 
 const loading = ref(true);
 const saving = ref(false);
@@ -175,7 +176,7 @@ onMounted(async () => {
 		faviconUrl.value = d.brand_favicon_url || "";
 		original = { name: name.value, logoUrl: logoUrl.value, faviconUrl: faviconUrl.value };
 	} catch (e) {
-		error.value = "Couldn't load branding.";
+		error.value = errHtml(e, "Branding did not load.");
 	} finally {
 		loading.value = false;
 	}
@@ -193,7 +194,7 @@ async function onPick(ev, which) {
 		if (which === "logo") logoUrl.value = file_url;
 		else faviconUrl.value = file_url;
 	} catch (e) {
-		error.value = "Upload failed. Try a smaller image.";
+		error.value = errHtml(e, "The image was not uploaded.");
 	} finally {
 		flag.value = false;
 	}
@@ -226,7 +227,7 @@ async function save() {
 		// (design.md §5 anti-pattern 16) - see SettingsPane's own doc comment.
 		toast.success("Saved.");
 	} catch (e) {
-		error.value = (e && e.message) || "Save failed.";
+		error.value = errHtml(e, "Branding did not save.");
 	} finally {
 		saving.value = false;
 	}

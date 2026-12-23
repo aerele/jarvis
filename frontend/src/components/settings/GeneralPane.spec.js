@@ -415,6 +415,21 @@ describe("GeneralPane Reset workspace", () => {
 		delete Element.prototype.scrollIntoView;
 	});
 
+	it.each([
+		["Pending Capacity", "No new server is free yet"],
+		["Provisioning", "taking longer than usual to start"],
+	])("names why a reset in %s timed out", async (status, sentence) => {
+		vi.useFakeTimers();
+		api.workspaceResetState.mockResolvedValue({ resetting: true, ready: false, status });
+		toast.error.mockClear();
+		const w = await mountAs({ admin: true });
+		await vi.advanceTimersByTimeAsync(16 * 60 * 1000);
+		expect(toast.error.mock.calls[0][0]).toContain(sentence);
+		w.unmount();
+		api.workspaceResetState.mockReset();
+		vi.useRealTimers();
+	});
+
 	it.each(admins)("puts the reset under Troubleshooting for %s", async (_role, roles) => {
 		const w = await mountAs(roles);
 		const headings = w.findAll("h3");

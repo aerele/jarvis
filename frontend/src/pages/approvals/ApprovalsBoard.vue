@@ -1616,7 +1616,7 @@ async function submitDecide(approve) {
 			: "Rejected";
 		if (res.reason === "source_unavailable") {
 			toast.warning(
-				"Decision saved. The source file is unavailable. Select a source file, then send a new message to continue."
+				"Your decision was saved, but the source file is gone. Upload it again if needed, then send a new message."
 			);
 		} else if (wasScoped && delivery === "done") {
 			toast.success(
@@ -1728,7 +1728,7 @@ async function submitDismiss() {
 		}
 		if (res.reason === "source_unavailable") {
 			toast.warning(
-				"Decision saved. The source file is unavailable. Select a source file, then send a new message to continue."
+				"Your decision was saved, but the source file is gone. Upload it again if needed, then send a new message."
 			);
 		} else {
 			toast.success("Ignored. The assistant was not notified");

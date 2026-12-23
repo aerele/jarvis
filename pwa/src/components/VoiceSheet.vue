@@ -9,6 +9,7 @@ import { useAudioRecorder } from "@shared/composables/useAudioRecorder.js";
 import Sheet from "./Sheet.vue";
 import { transcribeAudio } from "../api";
 import { formatDuration } from "../lib/time";
+import { errorText } from "../lib/errorText.js";
 
 const props = defineProps({ open: { type: Boolean, default: false } });
 const emit = defineEmits(["close", "transcript"]);
@@ -43,14 +44,14 @@ async function finish(take, note = "") {
 		const r = await transcribeAudio(take.blob, { durationS: take.durationS });
 		const text = (r?.text || "").trim();
 		if (!text) {
-			error.value = "Nothing was picked up. Try again, closer to the mic.";
+			error.value = "No speech was heard. Move closer to the microphone, then record again.";
 			busy.value = false;
 			return;
 		}
 		emit("transcript", text);
 		emit("close");
 	} catch (e) {
-		error.value = e?.message || "Couldn't transcribe that.";
+		error.value = errorText(e, "Could not turn your recording into text.");
 	} finally {
 		busy.value = false;
 	}

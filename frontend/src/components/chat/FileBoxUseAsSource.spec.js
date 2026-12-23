@@ -148,6 +148,19 @@ describe("File Box attachment source", () => {
 		expect(api.setFileBoxSource).not.toHaveBeenCalled();
 		w.unmount();
 	});
+	it("a role refusal on a live session names the role, not an expired session", async () => {
+		document.cookie = "user_id=a%40b.com";
+		api.getFileBoxSourceState.mockRejectedValueOnce(
+			Object.assign(new Error("Forbidden"), { status: 403 })
+		);
+		const w = create();
+		await flushPromises();
+		expect(w.find("[role=alert]").text()).toBe(
+			"Your role has no right to do this. Ask your workspace admin for access."
+		);
+		w.unmount();
+		document.cookie = "user_id=; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+	});
 	it("an unsupported site explains the disabled action even when it has an original source", async () => {
 		api.getFileBoxSourceState.mockResolvedValue({ ...original, supported: false });
 		const w = create();

@@ -359,7 +359,9 @@ def admin_get_macro(name: str) -> dict:
 	# grants, and the document permission (owner only) is deliberately unchanged.
 	if not frappe.db.exists(MACRO, name):
 		# In words an admin can act on: the list they clicked in was loaded earlier.
-		frappe.throw(_("This macro was deleted."), frappe.DoesNotExistError)
+		frappe.throw(
+			_("This macro was deleted. Go back to the list and pick another."), frappe.DoesNotExistError
+		)
 	doc = frappe.get_doc(MACRO, name)
 	from jarvis.chat.macro_scheduler import is_retry_pending
 	from jarvis.jarvis.doctype.jarvis_macro.jarvis_macro import step_skills
@@ -538,14 +540,16 @@ def _load_macro(name) -> frappe._dict:
 	name = _name_arg(name, _("Macro"))
 	row = frappe.db.get_value(MACRO, {"name": name}, ["name", "owner", "macro_name"], as_dict=True)
 	if not row:
-		frappe.throw(_("This macro was deleted."), frappe.DoesNotExistError)
+		frappe.throw(
+			_("This macro was deleted. Go back to the list and pick another."), frappe.DoesNotExistError
+		)
 	return row
 
 
 def _refuse_without_the_hold_fields() -> None:
 	if not hold_fields_exist():
 		frappe.throw(
-			_("Holding a macro needs a site update that has not run yet (bench migrate)."),
+			_("Holding a macro is not set up on your workspace yet. Report this problem to support."),
 			frappe.ValidationError,
 		)
 
@@ -571,7 +575,9 @@ def _lock(row) -> frappe._dict:
 
 	if not macros._lock_macro_row(row.name):
 		frappe.db.rollback()
-		frappe.throw(_("This macro was deleted."), frappe.DoesNotExistError)
+		frappe.throw(
+			_("This macro was deleted. Go back to the list and pick another."), frappe.DoesNotExistError
+		)
 	fields = ["name", "owner", "macro_name", "merge_conversation"]
 	if hold_fields_exist():
 		fields += [HOLD_FIELD, HOLD_REASON_FIELD]
@@ -1105,7 +1111,7 @@ def _copy_failure(error: Exception, macro: str, i: int, n: int) -> str:
 			+ "".join(format_tb(error.__traceback__))
 		),
 	)
-	return _("Not copied: something went wrong. The error is in the Error Log.")
+	return _("Not copied: the server failed during the copy. The error is in the Error Log.")
 
 
 def _handover_under_lock(row, old_owner: str, new_owner: str, admin: str, *, hold_reason: str):

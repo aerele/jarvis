@@ -282,6 +282,7 @@ import { timeAgo, exactDate } from "@/utils/datetime";
 import * as api from "@/api";
 import { brand } from "@/branding";
 import { errMessage as errMsg, errHtml, escapeHtml } from "@/lib/errors";
+import { uploadErrorCopy } from "@/lib/chatErrorCopy";
 import { badgeInkClass } from "@/lib/intakeStatus";
 import { skillOptions as buildSkillOptions, pinnedLabel } from "@/lib/fileboxSkills";
 import {
@@ -469,8 +470,8 @@ async function pinUsable(pin) {
 	if (res && res.available) return true;
 	toast.error(
 		escapeHtml(
-			`The skill “${pin}” is no longer available for File Box, so nothing was added. ` +
-				"Choose another skill (or None) and add the files again."
+			`The skill “${pin}” is no longer available for File Box, so your files were not added. ` +
+				"Pick another skill or None."
 		)
 	);
 	pinnedSkill.value = "";
@@ -490,8 +491,10 @@ async function uploadBatch(fileList) {
 	const run = (async () => {
 		await Promise.all(
 			files.map(async (file) => {
+				let uploading = true;
 				try {
 					const up = await api.uploadFile(file);
+					uploading = false;
 					const res = await api.fileboxDrop(
 						up.file_url,
 						up.file_name,
@@ -502,7 +505,10 @@ async function uploadBatch(fileList) {
 					okCount++;
 					if (res.needs_approval) waiting++;
 				} catch (e) {
-					failures.push({ name: file.name, error: errMsg(e) });
+					failures.push({
+						name: file.name,
+						error: uploading ? uploadErrorCopy(e) : errMsg(e),
+					});
 				} finally {
 					uploadingCount.value = Math.max(0, uploadingCount.value - 1);
 				}
@@ -555,7 +561,12 @@ async function rerunRow(row) {
 	try {
 		const res = await api.fileboxRerun(row.name);
 		if (res && res.ok === false)
-			toast.error(escapeHtml(res.reason || "Couldn't re-run this file"));
+			toast.error(
+				escapeHtml(
+					res.reason ||
+						"This file was not run again and the server sent no reason. Reload the page, then try again."
+				)
+			);
 		else if (res && res.needs_approval) {
 			// its tagged skill is gone: it waits on a question (the row's own words)
 			const words = res.result || "Waiting for your choice on the Approval Board";

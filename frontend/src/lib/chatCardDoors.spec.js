@@ -16,6 +16,8 @@
 // It reads `git show <ref>:frontend/src/views/ChatView.vue`, cuts out the handlers, runs every row
 // and rewrites the golden. Regenerating from aa6884300 (the commit before the move) must leave
 // `git diff` on the golden empty; a hotfix line's own ChatView.vue works the same way.
+// The golden records the old handlers' wording. Six refusal sentences were reworded for tracker
+// #125, so both tests read them back as their old form (COPY_CHANGED); the golden is never edited.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -26,6 +28,31 @@ const GOLDEN = path.resolve(__dirname, "chatCardDoors.golden.json");
 const VIEW = path.resolve(__dirname, "../views/ChatView.vue");
 // Through JSON, as the golden file is.
 const viaJson = (v) => JSON.parse(JSON.stringify(v));
+
+// The golden records the old handlers; these six sentences were reworded for tracker #125, so the
+// comparison reads them as their old form. { new sentence: old sentence }
+const COPY_CHANGED = {
+	"This macro run is stopping, so this action was withdrawn. Nothing ran. Start the macro again if you still need it.":
+		"This macro run is stopping; the action was withdrawn and nothing ran.",
+	"This action can no longer run as the person it was proposed for, for example because their access changed. Nothing ran. Ask again in the chat.":
+		"This action can no longer run as the user it was proposed for. Nothing ran.",
+	"The record changed after this was proposed, so running it could overwrite newer changes. Nothing ran. Ask again in the chat.":
+		"The record changed after this was proposed. Nothing ran.",
+	"The record this targets no longer exists. Nothing ran. If you still need it, ask again in the chat.":
+		"The record this targets no longer exists. Nothing ran.",
+	"This action could not be checked, so it was refused. Nothing ran. Ask again in the chat. If it keeps happening, report the problem.":
+		"This action failed an integrity check. Nothing ran.",
+	"This action can no longer be verified on this site, so it was not run. Ask again in the chat. If it keeps happening, report the problem.":
+		"This action can no longer be verified on this site. Nothing ran.",
+};
+const oldCopy = (v) => {
+	if (typeof v === "string") return Object.hasOwn(COPY_CHANGED, v) ? COPY_CHANGED[v] : v;
+	if (Array.isArray(v)) return v.map(oldCopy);
+	if (v && typeof v === "object") {
+		return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, oldCopy(x)]));
+	}
+	return v;
+};
 
 beforeEach(() => {
 	// the card's expiry stamp is read against the wall clock
@@ -45,7 +72,7 @@ describe.skipIf(!ref)("regenerate the golden from the old in-view handlers", () 
 			encoding: "utf8",
 			maxBuffer: 64 * 1024 * 1024,
 		});
-		const record = await recordAll(source);
+		const record = oldCopy(viaJson(await recordAll(source)));
 		fs.writeFileSync(GOLDEN, JSON.stringify(record, null, 1) + "\n");
 		expect(Object.keys(record).length).toBe(allRuns().length);
 	});
@@ -61,7 +88,7 @@ describe.skipIf(!!ref)("the desktop's handlers do what they did before the decis
 	// pins that cut these handlers out of the view check the lines; no other test runs them.
 	it("every run has the effects and end state of the old handlers", async () => {
 		const golden = loadGolden();
-		const got = viaJson(await recordAll(fs.readFileSync(VIEW, "utf8")));
+		const got = oldCopy(viaJson(await recordAll(fs.readFileSync(VIEW, "utf8"))));
 		expect(Object.keys(got)).toEqual(Object.keys(golden));
 		for (const key of Object.keys(golden)) expect(got[key], key).toEqual(golden[key]);
 	});

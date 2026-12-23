@@ -586,6 +586,15 @@ class TestAdminSync(_UsageTestBase):
 		self.assertFalse(out["ok"])
 		self.assertEqual(out["reason"], "gateway_unreachable")
 
+	def test_no_agent_url_and_other_errors_are_not_called_unreachable(self):
+		# An empty assistant address and a code error each get their own reason, so
+		# the pane does not tell the admin to wait for an assistant that is not at fault.
+		self._patch_gateway(RuntimeError("bug"))
+		with patch("jarvis.chat.user_settings_api.frappe.log_error"):
+			self.assertEqual(user_settings_api.admin_sync_usage()["reason"], "sync_failed")
+		frappe.db.set_single_value("Jarvis Settings", "agent_url", "")
+		self.assertEqual(user_settings_api.admin_sync_usage()["reason"], "agent_not_set")
+
 
 # --------------------------------------------------------------------------- #
 # 6. Enforcement in validate_can_send

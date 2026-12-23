@@ -290,7 +290,9 @@ function onShowChange(shown) {
 }
 
 const schemaMessage = computed(
-	() => (props.schemaError && props.schemaError.message) || "Please try again."
+	() =>
+		(props.schemaError && props.schemaError.message) ||
+		"The filter fields did not load. Close the filter, then open it again."
 );
 
 function entryOf(clause) {

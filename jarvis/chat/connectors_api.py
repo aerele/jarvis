@@ -349,7 +349,7 @@ _OAUTH_ERROR_MESSAGES = {
 	"unresolved": "That address could not be found.",
 	"blocked_address": "This connector address is not permitted.",
 	"egress_denied": "This connector address is not permitted by your administrator's policy.",
-	"connect_failed": "The connector could not be reached.",
+	"connect_failed": "The connector could not be reached. Check that the address is right and the service is running, then try again.",
 	"too_many_redirects": "That address redirects too many times.",
 	"cross_host_redirect": "That address redirects somewhere we cannot follow.",
 	"insecure_redirect": "That address redirects to an insecure address.",
@@ -375,7 +375,9 @@ def _oauth_error_message(code: str, detail: str = "") -> str:
 	``OAuthError.detail``) and the code is one that can carry it. The friendly
 	sentence always comes first; nothing here adds a protocol word of our
 	own - whatever text follows is the provider's, passed through as-is."""
-	message = _OAUTH_ERROR_MESSAGES.get(code, "We could not set up sign-in for this address.")
+	message = _OAUTH_ERROR_MESSAGES.get(
+		code, "We could not set up sign-in for this address. Check the address and try again."
+	)
 	if detail and code in _OAUTH_ERROR_DETAIL_CODES:
 		return f"{message.rstrip('.')} ({detail.rstrip('.')})."
 	return message
@@ -912,7 +914,11 @@ def add_connector(
 	credential = credential or ""
 
 	if preset not in _PRESETS:
-		frappe.throw(_("Unknown connector preset."))
+		frappe.throw(
+			_(
+				"The connector was not added because that app is not in the list. Reload the page and pick again."
+			)
+		)
 	if connector_catalogue.is_disabled(preset):
 		# The operator switched this preset off fleet-wide. Refused again in the
 		# connector controller so a raw DocType insert cannot slip past.
@@ -920,18 +926,18 @@ def add_connector(
 	if scope not in _SCOPES:
 		frappe.throw(_("Scope must be Shared or Personal."))
 	if auth_method not in _AUTH_METHODS:
-		frappe.throw(_("Choose a key or a sign-in for this connector."))
+		frappe.throw(_("The connector was not added. Choose a key or a sign-in for it."))
 	if auth_method == oauth.OAUTH_AUTH_METHOD and not _uses_discovery_engine(preset):
 		# A key-only or no-credential app has no sign-in to start, so there is
 		# nothing to route this to. Refused HERE, before anything is created or any
 		# request leaves, and refused again in the connector controller so a raw
 		# DocType write cannot take the shortcut this rejects.
-		frappe.throw(_("This app connects with a key, not a sign-in."))
+		frappe.throw(_("The connector was not added. This app connects with a key, not a sign-in."))
 	if auth_method != oauth.OAUTH_AUTH_METHOD and not connector_catalogue.accepts_key(preset):
 		# Its server takes only its own sign-in tokens (catalog accepts_key=False, or the
 		# operator switched the key option off), so a pasted key is refused. Refused here and
 		# again in the controller.
-		frappe.throw(_("This app connects with a sign-in, not a key."))
+		frappe.throw(_("The connector was not added. This app connects with a sign-in, not a key."))
 
 	if preset == catalog.CUSTOM_URL:
 		resolved_base_url = (base_url or "").strip()
@@ -971,7 +977,7 @@ def add_connector(
 		# would let a slow trickle of catalog-seeded creates lock a user out of the
 		# Test button and real sign-ins.
 		if not seeds_from_catalog and _over_test_rate_limit(frappe.session.user):
-			frappe.throw(_("Too many attempts. Please wait a moment and try again."))
+			frappe.throw(_("Too many attempts in a short time. Wait a minute, then try again."))
 		doc_fields["credential"] = ""
 	else:
 		doc_fields["credential"] = credential
@@ -1341,7 +1347,10 @@ def test_connector(name: str) -> dict:
 	"""
 	doc = frappe.get_doc(CONNECTOR, name)
 	if not doc.has_permission("read"):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("You do not have access to this connector. Ask your workspace admin for access."),
+			frappe.PermissionError,
+		)
 
 	if _over_test_rate_limit(frappe.session.user):
 		return {
@@ -1424,7 +1433,10 @@ def set_allowed_actions(name: str, actions: str | list) -> dict:
 	``allowed`` value (a partial save never silently drops existing grants)."""
 	doc = frappe.get_doc(CONNECTOR, name)
 	if not doc.has_permission("write"):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot change this connector. Ask your workspace admin to change it."),
+			frappe.PermissionError,
+		)
 
 	parsed = _parse_json(actions, actions if isinstance(actions, list) else [])
 	if not isinstance(parsed, list):
@@ -1504,7 +1516,10 @@ def update_connector(
 	honest "not tested yet" state."""
 	doc = frappe.get_doc(CONNECTOR, name)
 	if not doc.has_permission("write"):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot change this connector. Ask your workspace admin to change it."),
+			frappe.PermissionError,
+		)
 
 	base_url_changed = False
 	credential_changed = False
@@ -1574,7 +1589,10 @@ def delete_connector(name: str) -> dict:
 	``connector_permissions.can_edit_connector``), so a caller without it gets
 	a clean ``frappe.PermissionError``."""
 	if not frappe.db.exists(CONNECTOR, name):
-		frappe.throw(_("Connector not found."), frappe.DoesNotExistError)
+		frappe.throw(
+			_("This connector no longer exists. Go back to the list and pick another."),
+			frappe.DoesNotExistError,
+		)
 	frappe.delete_doc(CONNECTOR, name)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- GET request writes
 	return {"ok": True}
@@ -1599,7 +1617,10 @@ def connect_oauth(name: str) -> dict:
 	user who can see a Shared connector."""
 	doc = frappe.get_doc(CONNECTOR, name)
 	if not doc.has_permission("read"):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("You do not have access to this connector. Ask your workspace admin for access."),
+			frappe.PermissionError,
+		)
 
 	if not oauth.is_oauth(doc):
 		return {"ok": False, "error": {"code": "not_oauth", "message": "This connector doesn't use sign-in."}}
@@ -1814,7 +1835,10 @@ def disconnect_oauth(name: str) -> dict:
 	(nothing configured, or the user never connected)."""
 	doc = frappe.get_doc(CONNECTOR, name)
 	if not doc.has_permission("read"):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("You do not have access to this connector. Ask your workspace admin for access."),
+			frappe.PermissionError,
+		)
 
 	if doc.get("mcp_oauth_client") and mcp_oauth_store.delete_token(doc.name, frappe.session.user):
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- GET request writes
@@ -1847,7 +1871,9 @@ def oauth_signin_status(name: str) -> dict:
 	``connected: false`` with no error."""
 	doc = frappe.get_doc(CONNECTOR, name)
 	if not doc.has_permission("read"):
-		return _error("forbidden", "Not permitted.")
+		return _error(
+			"forbidden", "You do not have access to this connector. Ask your workspace admin for access."
+		)
 
 	if not oauth.is_oauth(doc):
 		return {"ok": True, "connected": False, "connected_at": None, "error": ""}
@@ -1951,7 +1977,7 @@ def set_oauth_client_credentials(
 		# discovery failure keeps the row and surfaces a friendly error. Metered
 		# like every other path that can reach out to a host.
 		if _over_test_rate_limit(frappe.session.user):
-			frappe.throw(_("Too many attempts. Please wait a moment and try again."))
+			frappe.throw(_("Too many attempts in a short time. Wait a minute, then try again."))
 		try:
 			_ensure_mcp_oauth_client(doc, allow_fleet=False)
 		except Exception as exc:
@@ -2008,7 +2034,10 @@ def _check_may_set_up_signin(doc) -> None:
 			frappe.PermissionError,
 		)
 	if not doc.has_permission("write"):
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot change this connector. Ask your workspace admin to change it."),
+			frappe.PermissionError,
+		)
 
 
 def _may_set_up_signin(doc) -> bool:

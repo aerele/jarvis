@@ -21,9 +21,11 @@ import AutoModeToggle from "../components/AutoModeToggle.vue";
 import { autoModeView } from "../lib/autoMode";
 import { recoveryState, sendRecovery } from "../sendRecoveryStore";
 import { observeDelivery, deliveryFailureCopy } from "@shared/lib/sendDelivery.js";
+import { uploadFailureCopy } from "../../../jarvis/public/js/shared/chat_failure_copy.mjs";
 import { holidayTouch, wornAnswer } from "../holidayTouch";
 import { heroWords } from "../lib/holidayWords";
 import { heroRoomPx } from "../lib/holidayRoom";
+import { errorText } from "../lib/errorText.js";
 
 // New chat: the hero screen, not an empty thread with a chat bar bolted to the
 // bottom. Brand mark, a greeting that knows the time of day and who you are, and
@@ -232,7 +234,8 @@ async function send(text = input.value) {
 			});
 		}
 	} catch {
-		error.value = "Could not prepare the message. Your draft is preserved.";
+		error.value =
+			"The app failed before the message left this device. Your draft is kept. Send it again, or reload the page.";
 		preserveDraft();
 		return;
 	}
@@ -289,7 +292,7 @@ async function confirmAuto() {
 	} catch (e) {
 		// Not saved: stay off and close, the next tap asks again.
 		autoSheet.value = false;
-		error.value = e?.message || "Couldn't turn on auto mode.";
+		error.value = errorText(e, "Could not turn on auto mode.");
 	} finally {
 		autoSaving.value = false;
 	}
@@ -318,7 +321,7 @@ async function attach(e) {
 			} catch (err) {
 				a.uploading = false;
 				a.uploadError = true;
-				error.value = err?.message || `Couldn't upload ${a.name}.`;
+				error.value = uploadFailureCopy(err, a.name);
 			}
 		})
 	);

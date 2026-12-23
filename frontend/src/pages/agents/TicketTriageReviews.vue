@@ -128,7 +128,8 @@ async function decide(row, approve) {
 			{ name: row.name }
 		);
 		if (!result.ok)
-			error.value = "The change was blocked. Open the ticket and start a new review.";
+			error.value =
+				"The review was blocked because the record changed, so nothing was applied. Reload the page, then start a new review from the record.";
 		else row.status = result.status;
 		if (result.ok && approve) row.apply_status = "Applied";
 	} catch {

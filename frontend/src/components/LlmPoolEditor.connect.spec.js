@@ -792,12 +792,18 @@ describe("Claude sign-in (startConnect/finishConnect via the claude-login relay)
 		const r = await beginClaudeSignin(w);
 		api.completeClaudeCliLogin.mockResolvedValue({
 			ok: false,
-			error: { code: "invalid_code", message: "Check the pasted code and try again." },
+			error: {
+				code: "invalid_code",
+				message:
+					"The sign-in code was not accepted. Copy the full code from the sign-in page, paste it here, then try again.",
+			},
 		});
 
 		await w.vm.finishConnect(r);
 
-		expect(r._connect.error).toBe("Check the pasted code and try again.");
+		expect(r._connect.error).toBe(
+			"The sign-in code was not accepted. Copy the full code from the sign-in page, paste it here, then try again."
+		);
 		expect(r._connect.loading).toBe(false);
 	});
 

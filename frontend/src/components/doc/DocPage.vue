@@ -11,7 +11,7 @@
 
 		<!-- error state (bad id / permission) -->
 		<div v-if="error" class="flex flex-1 flex-col items-center justify-center gap-1 px-5">
-			<div class="text-lg font-medium text-ink-gray-8">Document not found</div>
+			<div class="text-lg font-medium text-ink-gray-8">This page did not load</div>
 			<div class="text-center text-p-base text-ink-gray-6">{{ error }}</div>
 			<Button
 				v-if="listRoute"

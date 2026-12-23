@@ -8,8 +8,9 @@ import {
 	nextStepRefusal,
 	shouldHideNextStep,
 } from "../../../frontend/src/lib/chatCardActions.js";
+import { errorText } from "./errorText.js";
 
-export const STEP_FAILED_TEXT = "Couldn't open that step. Try again.";
+export const STEP_FAILED_TEXT = "Couldn't open that step.";
 
 // The steps whose Submit is not offered: a later receipt in the thread already submitted the
 // record, or the server refused the step for good.
@@ -40,7 +41,7 @@ export async function proposeSubmitStep(step, d) {
 		return "proposed";
 	} catch (e) {
 		if (!d.current()) return "ignored";
-		d.ui.setNote(step.key, (e && e.message) || STEP_FAILED_TEXT);
+		d.ui.setNote(step.key, errorText(e, STEP_FAILED_TEXT));
 		return "failed";
 	} finally {
 		if (d.current() && d.ui.busyKey() === step.key) d.ui.setBusy("");

@@ -62,7 +62,7 @@ describe("ActionError Report error", () => {
 	it("offers Report error for an internal failure and emits the reference", async () => {
 		const w = mount(ActionError, { props: { error: internal, canReport: true } });
 		expect(w.text()).toContain("Report error");
-		expect(w.text()).toContain("If it keeps happening, report it to support.");
+		expect(w.text()).toContain("If it fails again, report it to support.");
 		await w.find("button.btn").trigger("click");
 		expect(w.emitted("report")[0][0]).toEqual({ reference: "pa-9" });
 	});

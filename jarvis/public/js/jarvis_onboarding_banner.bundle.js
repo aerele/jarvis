@@ -596,7 +596,8 @@
 		return {
 			cleared: false,
 			indicator: "red",
-			message: "Re-verify did not confirm this site.",
+			message:
+				"Re-verify did not confirm this site. Reload the page, then run Re-verify again.",
 		};
 	}
 

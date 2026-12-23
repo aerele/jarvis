@@ -22,7 +22,9 @@ describe("chatCardActions copy", () => {
 			reason_code: "failed",
 			error: { message: "Due Date is required" },
 		};
-		expect(chatRefusalMessage(failed)).toBe("Couldn't complete it: Due Date is required");
+		expect(chatRefusalMessage(failed)).toBe(
+			"The approved action was refused: Due Date is required"
+		);
 		const partial = { ok: false, reason_code: "partial", error: { message: "Row 3 failed." } };
 		expect(chatRefusalMessage(partial)).toContain("partly run");
 		const storage = {
@@ -31,12 +33,29 @@ describe("chatCardActions copy", () => {
 		};
 		expect(chatRefusalMessage(storage)).toBe("Try again.");
 		expect(chatRefusalMessage({ ok: false, reason_code: "storage_unavailable" })).toBe(
-			"Couldn't reach confirmation storage. Try again in a moment."
+			"Your approval was not stored. A storage problem stopped it, and nothing changed. Wait one minute, then try again."
 		);
 		expect(chatRefusalMessage({ ok: false, reason_code: "storage_outcome_unknown" })).toBe(
-			"Lost track of whether that went through. Check before retrying."
+			"Unsure if the action ran. The answer was lost. Check the record, and approve again only if nothing changed."
 		);
-		expect(chatRefusalMessage({})).toBe("This action could not be completed.");
+		expect(chatRefusalMessage({})).toBe(
+			"The server refused this action and sent no reason. Reload the page to see where it stands."
+		);
+	});
+
+	it("says why a card could not be verified when the server names the binding", () => {
+		const refused = (binding) => ({ ok: false, reason_code: "unverifiable", binding });
+		expect(chatRefusalMessage(refused("key"))).toBe(
+			"This action can no longer be verified, because the workspace security key or the stored copy changed. It was not run. Ask again in the chat."
+		);
+		expect(chatRefusalMessage(refused("missing"))).toBe(
+			"The saved copy of this action is gone, so it could not be verified. It was not run. Ask again in the chat."
+		);
+		// No label, or one this build does not know: today's sentence.
+		const today =
+			"This action can no longer be verified on this site, so it was not run. Ask again in the chat. If it keeps happening, report the problem.";
+		for (const binding of [undefined, "exec_user", "constructor"])
+			expect(chatRefusalMessage(refused(binding))).toBe(today);
 	});
 
 	it("says what happened after a decision", () => {

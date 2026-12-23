@@ -132,6 +132,7 @@ import {
 } from "wiki-graph-core";
 import { addWikiLink, getWikiGraph, getWikiGraphHistory, removeWikiLink } from "@/api/wiki";
 import { useJarvisTheme } from "@/theme";
+import { errMessage } from "@/lib/errors";
 
 // Same breadcrumb + persistent "Open ERPNext Desk" top bar the other Skills
 // tabs get; LayoutHeader supplies the ⧉ button, so the graph tab no longer
@@ -253,7 +254,7 @@ async function load() {
 			.catch(() => {});
 		await refetchGraph();
 	} catch (e) {
-		state.error = (e && e.message) || String(e);
+		state.error = errMessage(e, "The wiki graph did not load.");
 	} finally {
 		state.loaded = true;
 	}
@@ -286,7 +287,7 @@ async function onAddLink(suggestion) {
 	try {
 		await addWikiLink(from, to);
 	} catch (e) {
-		toast((e && e.message) || "Could not add that link.");
+		toast(errMessage(e, "That link was not added."));
 		return;
 	} finally {
 		state.linking = false;
@@ -314,7 +315,7 @@ async function onRemoveLink(targetSlug) {
 	try {
 		await removeWikiLink(from, targetSlug);
 	} catch (e) {
-		toast((e && e.message) || "Could not remove that link.");
+		toast(errMessage(e, "That link was not removed."));
 		return;
 	} finally {
 		state.linking = false;

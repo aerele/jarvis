@@ -193,7 +193,7 @@ def _begin_signin(provider: str, model: str, *, pool: bool) -> dict:
 		# re-authorize for a stored device-code provider).
 		return _err(
 			"device_flow_required",
-			"This provider uses a device-code sign-in and can't be connected this way.",
+			"This provider signs in with a device code. Add the account again and follow the code steps.",
 		)
 
 	# GC abandoned sign-ins BEFORE writing the new nonce. Otherwise a
@@ -300,13 +300,17 @@ def _begin_device_signin(provider: str, model: str) -> dict:
 	try:
 		body = resp.json()
 	except ValueError:
-		return _err("device_start_failed", "The provider returned an unexpected response.")
+		return _err(
+			"device_start_failed", "The provider sent a reply that cannot be read. Start the sign-in again."
+		)
 
 	device_code = body.get("device_code")
 	user_code = body.get("user_code")
 	verification_uri = body.get("verification_uri") or body.get("verification_url")
 	if not device_code or not user_code:
-		return _err("device_start_failed", "The provider returned an incomplete device response.")
+		return _err(
+			"device_start_failed", "The provider did not send a sign-in code. Start the sign-in again."
+		)
 	interval = int(body.get("interval") or p.get("poll_interval_s") or 5)
 	# Device flow's own expiry (typically <=15 min) but never past our nonce TTL.
 	expires_in = min(int(body.get("expires_in") or _NONCE_TTL_SECS), _NONCE_TTL_SECS)
@@ -536,7 +540,9 @@ def _exchange_and_build_blob(entry: dict, redirected_url: str):
 
 	access_token = tokens.get("access_token")
 	if not access_token:
-		return None, _err("token_exchange_failed", "provider returned no access_token")
+		return None, _err(
+			"token_exchange_failed", "The provider did not return a sign-in token. Start the sign-in again."
+		)
 
 	email = tokens.get("email") or _fetch_account_email(provider, access_token, tokens.get("id_token") or "")
 
@@ -605,9 +611,8 @@ def complete_paste_signin(nonce: str, redirected_url: str) -> dict:
 	except admin_client.AdminAuthError as e:
 		return _err(
 			"admin_auth",
-			f"Couldn't apply the sign-in. Your session or admin credentials "
-			f"aren't valid. Refresh the page (re-login if prompted) and try "
-			f"again. ({e})",
+			f"Your sign-in worked, but it was not stored in your workspace. Reload "
+			f"the page and sign in again. If it fails again, report it to support. ({e})",
 		)
 	except (
 		admin_client.AdminUnreachableError,
@@ -616,7 +621,7 @@ def complete_paste_signin(nonce: str, redirected_url: str) -> dict:
 	) as e:
 		return _err(
 			"push_failed",
-			f"Couldn't apply the sign-in to your agent right now. Try again in a moment. ({e})",
+			f"Your sign-in worked, but it could not be stored in your workspace yet. Sign in again in a minute. ({e})",
 		)
 	# force=True is mandatory here. The OAuth blob lives in the container's
 	# auth-profiles.json (out-of-band from Jarvis Settings), so on_update's
@@ -861,7 +866,10 @@ def poll_pool_account_signin(nonce: str) -> dict:
 # one compare equal. Anything else falls back to the generic push_failed
 # message built from the exception's own text.
 _CLAUDE_LOGIN_ERROR_MAP = {
-	"invalidcode": ("invalid_code", "Check the pasted code and try again."),
+	"invalidcode": (
+		"invalid_code",
+		"The sign-in code was not accepted. Copy the full code from the sign-in page, paste it here, then try again.",
+	),
 	"loginnotfound": (
 		"expired",
 		'That sign-in expired. Click "Open sign-in" to start a new one.',
@@ -872,15 +880,15 @@ _CLAUDE_LOGIN_ERROR_MAP = {
 	),
 	"norunningtenant": (
 		"no_running_tenant",
-		"Your agent isn't running right now. Start it, then try again.",
+		"Your workspace is not running yet. Wait a few minutes, then reload the page. If it stays down, report this to support.",
 	),
 	"fleettooold": (
 		"fleet_too_old",
-		"Your agent needs an update before it can sign in to Claude this way. Contact support.",
+		"Your workspace needs a technical update before Claude sign-in works. Report this problem to support.",
 	),
 	"contracttooold": (
 		"fleet_too_old",
-		"Your agent needs an update before it can sign in to Claude this way. Contact support.",
+		"Your workspace needs a technical update before Claude sign-in works. Report this problem to support.",
 	),
 	# admin's @fleet_endpoint serialises its contract-gate refusal as the
 	# FleetError subclass name, so this is the code that actually arrives.
@@ -890,7 +898,7 @@ _CLAUDE_LOGIN_ERROR_MAP = {
 	),
 	"fleetconfigerror": (
 		"fleet_too_old",
-		"Your agent needs an update before it can sign in to Claude this way. Contact support.",
+		"Your workspace needs a technical update before Claude sign-in works. Report this problem to support.",
 	),
 }
 
@@ -923,19 +931,22 @@ def _map_claude_login_error(e: Exception) -> dict:
 			return _err(mapped[0], mapped[1])
 		return _err(
 			"push_failed",
-			"Your agent refused this sign-in and retrying will not help. Contact support.",
+			"Your workspace refused this sign-in, and trying again will not help. Report this problem to support.",
 		)
 	if isinstance(e, admin_client.AdminAuthError):
 		return _err(
 			"admin_auth",
-			f"Couldn't reach your agent - your session or admin credentials aren't "
-			f"valid. Refresh the page (re-login if prompted) and try again. ({e})",
+			f"The sign-in was not applied because your workspace access was refused. "
+			f"Reload the page and sign in again. ({e})",
 		)
 	if isinstance(e, admin_client.AdminRateLimitedError):
 		return _err("rate_limited", "Too many attempts - wait a moment and try again.")
 	# AdminUnreachableError, plain AdminValidationError (no code - an admin too
 	# old to speak this contract).
-	return _err("push_failed", f"Couldn't reach your agent right now - try again in a moment. ({e})")
+	return _err(
+		"push_failed",
+		f"The sign-in was not applied because your workspace did not answer. Sign in again in a minute. ({e})",
+	)
 
 
 _CLAUDE_LOGIN_ADMIN_EXCEPTIONS = (
@@ -990,7 +1001,10 @@ def complete_claude_cli_login(login_id: str, code: str) -> dict:
 	if not login_id:
 		return _err("unknown_login", "sign-in session not recognized")
 	if not _BARE_CODE_RE.match(code):
-		return _err("invalid_code", "Check the pasted code and try again.")
+		return _err(
+			"invalid_code",
+			"The sign-in code was not accepted. Copy the full code from the sign-in page, paste it here, then try again.",
+		)
 	try:
 		result = admin_client.post_claude_login_submit(login_id, code) or {}
 	except _CLAUDE_LOGIN_ADMIN_EXCEPTIONS as e:

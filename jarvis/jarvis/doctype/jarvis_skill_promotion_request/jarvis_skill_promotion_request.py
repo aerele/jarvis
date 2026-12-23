@@ -81,7 +81,7 @@ class JarvisSkillPromotionRequest(NotRenamable, Document):
 			frappe.throw(
 				_(
 					"A promotion request must snapshot the skill's content at request time. "
-					"Please refile the request."
+					"File the request again."
 				)
 			)
 		# Stamp the immutable full-snapshot presence marker (R3-SP-4): all three fields

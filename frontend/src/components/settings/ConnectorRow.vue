@@ -245,9 +245,11 @@ async function doSignIn() {
 		if (result.status === "connected") {
 			emit("reload");
 		} else if (result.status === "error") {
-			toast.error(errHtml({ message: result.message }, "Could not sign in."));
+			toast.error(errHtml({ message: result.message }, "Connector sign-in did not finish."));
 		} else if (result.status === "timeout") {
-			toast.error("Sign-in took too long. Try again.");
+			toast.error(
+				"Connector sign-in did not finish in time. Sign in again and finish the steps without pausing."
+			);
 		}
 		// "navigated": this tab is leaving (popup was blocked) - nothing left to do.
 	} finally {
@@ -278,7 +280,7 @@ function doDisconnect() {
 				toast.success("Disconnected");
 				emit("reload");
 			} catch (e) {
-				toast.error(errHtml(e));
+				toast.error(errHtml(e, "This app was not disconnected."));
 			} finally {
 				disconnecting.value = false;
 			}

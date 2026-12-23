@@ -10,6 +10,7 @@
 // to the extent this module needs it to classify a verdict.
 
 import { AI_MODELS_SETTINGS_URL } from "./config.mjs";
+import { applyStuckCopy } from "../../shared/chat_failure_copy.mjs";
 
 // Reasons meaning the workspace has NEVER completed onboarding at all - the
 // only case that should replace the whole panel with a setup nudge.
@@ -100,7 +101,7 @@ const GENERIC_DEGRADED =
 // The caller passes window.frappe.boot.jarvis_agent_name; "Jarvis" is the
 // fallback for a workspace that set none.
 const unconfirmedDegraded = (agentName) =>
-  `We couldn't confirm ${agentName} is ready, so replies may fail. This usually clears in a moment - try again shortly.`;
+  `${agentName} could not confirm your workspace started. Replies may fail until then. Wait one minute, then reload the page.`;
 
 // Copy for the degraded banner, structured to match steps.js's suspensionNotice
 // so the two surfaces cannot drift apart on the same verdict.
@@ -132,7 +133,11 @@ const unconfirmedDegraded = (agentName) =>
 //                           account.py and a future addition would leak
 //                           whatever wording it happens to carry.
 const APPLYING_DEGRADED =
-  "Updating your AI configuration. Chat may be briefly unavailable while this finishes.";
+  "AI settings are being applied. Chat may pause for a minute while they load. Send your message again in one minute.";
+const NO_AI_MEMBER =
+  "Chat cannot answer until an AI model is connected. Ask your workspace admin to connect one.";
+const NO_AI_ADMIN =
+  "Chat cannot answer until an AI model is connected. Connect a model in Settings > AI models.";
 
 //   llm_apply_stuck         (jarvis#825) the llm_applying window aged out without
 //                           the apply ever finishing - a genuinely stuck apply,
@@ -143,10 +148,19 @@ const APPLYING_DEGRADED =
 //                           CTA. Same "your last AI update didn't finish" framing
 //                           as ChatView.vue's SPA banner - keep the two in sync BY
 //                           HAND.
-const APPLY_STUCK_MEMBER =
-  "Your last AI update didn't finish, so replies may fail. Ask your administrator to retry it.";
-const APPLY_STUCK_ADMIN =
-  "Your last AI update didn't finish, so replies may fail. Retry to finish it.";
+const APPLY_STUCK_LEAD =
+  "Your last AI update didn't finish, so replies may fail.";
+const APPLY_STUCK_MEMBER = `${APPLY_STUCK_LEAD} Ask your administrator to retry it.`;
+const APPLY_STUCK_ADMIN = `${APPLY_STUCK_LEAD} Retry to finish it.`;
+
+// The stuck-apply sentence for this reply: the lead, then the cause the server named
+// (apply_state) and the step for this reader. An unknown or missing token keeps today's
+// sentence.
+function applyStuckText(resp, isAdmin) {
+  const cause = applyStuckCopy(resp && resp.apply_state, isAdmin);
+  if (cause) return `${APPLY_STUCK_LEAD} ${cause}`;
+  return isAdmin ? APPLY_STUCK_ADMIN : APPLY_STUCK_MEMBER;
+}
 
 export function degradedMessage(resp, agentName = "Jarvis") {
   const reason = (resp && resp.reason) || "";
@@ -157,7 +171,7 @@ export function degradedMessage(resp, agentName = "Jarvis") {
   if (reason === "readiness_unconfirmed")
     return detail || unconfirmedDegraded(brand);
   if (reason === "llm_applying") return APPLYING_DEGRADED;
-  if (reason === "llm_apply_stuck") return APPLY_STUCK_MEMBER;
+  if (reason === "llm_apply_stuck") return applyStuckText(resp, false);
   return GENERIC_DEGRADED;
 }
 
@@ -176,7 +190,7 @@ export function degradedMessage(resp, agentName = "Jarvis") {
 // reason account.py grows later. Only the reason this button actually fixes
 // opts in.
 //
-// The "No AI connected..." string is duplicated verbatim from ChatView.vue's
+// The "no AI model" strings are duplicated verbatim from ChatView.vue's
 // noAiConnectedMessage (the SPA banner for the same condition). Keep the two in
 // sync BY HAND, same as NOT_ONBOARDED_REASONS above.
 export function degradedActionable(
@@ -187,7 +201,7 @@ export function degradedActionable(
   const reason = (resp && resp.reason) || "";
   if (isAdmin && reason === "llm_credentials") {
     return {
-      text: "No AI connected. Connect a model to start chatting again.",
+      text: NO_AI_ADMIN,
       cta: { label: "Connect a model", href: AI_MODELS_SETTINGS_URL },
     };
   }
@@ -196,10 +210,11 @@ export function degradedActionable(
   // handles locally, not an `href` that would navigate away from the chat.
   if (isAdmin && reason === "llm_apply_stuck") {
     return {
-      text: APPLY_STUCK_ADMIN,
+      text: applyStuckText(resp, true),
       cta: { label: "Retry", action: "resync" },
     };
   }
+  if (reason === "llm_credentials") return { text: NO_AI_MEMBER, cta: null };
   return { text: degradedMessage(resp, agentName), cta: null };
 }
 

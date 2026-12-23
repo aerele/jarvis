@@ -494,7 +494,7 @@ class TestTranscribeAudio(FrappeTestCase):
 		with _conf(jarvis_stt_openrouter_api_key=TEST_KEY):
 			with _audio_request():
 				with patch("jarvis.chat.voice.requests.post", return_value=_response(200, body)):
-					with self.assertRaisesRegex(frappe.ValidationError, "provider declined"):
+					with self.assertRaisesRegex(frappe.ValidationError, "speech service refused"):
 						voice.transcribe_audio()
 
 	def test_a_transient_failure_raises_immediately_instead_of_retrying(self):

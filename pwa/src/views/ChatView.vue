@@ -822,8 +822,10 @@ async function sendAgain(m) {
 		await load(true);
 	} catch (e) {
 		if (isCurrent(cid, generation))
-			errorBanner.value =
-				"Couldn't send that again. Check your connection and try once more.";
+			errorBanner.value = failureCopy(
+				e,
+				"The resend was not confirmed. Check this chat for your message, then tap Send again if it is missing."
+			);
 	} finally {
 		if (retryingId.value === m.name) retryingId.value = "";
 	}
@@ -849,9 +851,12 @@ async function reportError(m, err) {
 			openTab: (url, target) => window.open(url, target),
 			navigate: (url) => window.location.assign(url),
 		});
-		if (!opened) errorBanner.value = "Couldn't open Support. Try again.";
+		if (!opened)
+			errorBanner.value =
+				"This reply has no error details to send. Open Support and describe the problem yourself.";
 	} catch {
-		errorBanner.value = "Couldn't open Support. Try again.";
+		errorBanner.value =
+			"Support page did not open and the browser gave no reason. Reload the page, then try again.";
 	} finally {
 		reportingFor.value = "";
 	}
@@ -1094,7 +1099,7 @@ async function load(force = false, staleRetry = true) {
 		if (current())
 			errorBanner.value = failureCopy(
 				e,
-				"Couldn't load this chat. Check your connection, then reopen it."
+				"This chat would not open. Your messages are still saved. Check your internet connection, then reopen it."
 			);
 	} finally {
 		if (current()) {
@@ -1315,7 +1320,8 @@ async function sendSuggestion(text) {
 			orderedPending.value.map((p) => p.token)
 		);
 	} catch {
-		errorBanner.value = "Could not send that message. Try again.";
+		errorBanner.value =
+			"The app failed before the message left this device. Send it again, or reload the page.";
 		return;
 	}
 	const completion = dispatchRequest(request);
@@ -1365,7 +1371,8 @@ async function send() {
 			plusSendContext()
 		);
 	} catch {
-		errorBanner.value = "Could not prepare the message. Your draft is preserved.";
+		errorBanner.value =
+			"The app failed before the message left this device. Your draft is kept. Send it again, or reload the page.";
 		return;
 	}
 	if (!cid) Object.assign(request, recoveryState.newChatPicks);
@@ -1438,7 +1445,8 @@ async function retryRequest(request, sameId = false) {
 	try {
 		if (!sendRecovery.retry(request, sameId)) return;
 	} catch {
-		errorBanner.value = "Could not prepare the retry. Your message is preserved.";
+		errorBanner.value =
+			"The app failed before the message left this device. It is kept. Retry it, or reload the page.";
 		return;
 	}
 	await dispatchRequest(request, sameId);
@@ -1456,7 +1464,7 @@ async function checkRequest(request) {
 		sendRecovery.settle(request, outcome, operation);
 		if (request.state === "uncertain")
 			request.note =
-				"Delivery is still unknown. No second message was sent. Check again later or ask support to inspect this conversation.";
+				"Delivery is still not confirmed. No second message was sent. Check again later, or report the problem.";
 	} catch (error) {
 		if (
 			request.id !== attempt ||
@@ -1532,8 +1540,7 @@ function editAsNew(request) {
 	sendRecovery.remove(request);
 	saveDraft();
 	if (!request.conversation) openNewChatComposer();
-	errorBanner.value =
-		"This is a new draft. The original request may already have executed; sending again could duplicate work.";
+	errorBanner.value = `Message may have already run. ${agentName} may have started your first request. Sending again could repeat its work. Check this chat for finished actions, and send only if nothing was done.`;
 }
 function downloadRecoveryBackup() {
 	saveDraft();
@@ -1636,7 +1643,7 @@ watch(
 				sendRecovery.remove(request);
 				if (res.ok === false)
 					errorBanner.value =
-						"The confirmation was processed, but one or more actions failed. Check the action receipts before continuing.";
+						"The confirmation went through, but one or more actions failed. Check the action receipts before you continue.";
 			} else {
 				if (
 					res.queued &&

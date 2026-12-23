@@ -54,6 +54,15 @@ export function thrownActionError(e, fallback) {
 	const cause = causeOf(e);
 	const status = Number(e && e.status) || 0;
 	if (cause && status < 500) return { message: cause };
+	// A proxy answer means the server is restarting or busy, not that it crashed. The action may
+	// still have run, so the step is to look before a second try.
+	if ([502, 503, 504].includes(status)) {
+		return {
+			code: "ServerRestarting",
+			message:
+				"The server is restarting or busy. Wait a minute, check if the action ran, then try again if it did not.",
+		};
+	}
 	return { code: "InternalError", message: fallback, hint: "Try again in a moment." };
 }
 
@@ -81,7 +90,7 @@ export function uploadErrorCopy(e) {
 }
 
 export const MIC_BLOCKED_MESSAGE =
-	"Allow microphone access in your browser settings, then try again.";
+	"Your browser is blocking the microphone. Allow microphone access for this page in your browser settings, then try again.";
 export const RECORDING_FAILED_MESSAGE = "Recording failed. Try again.";
 
 // The recorders' own sentences are already plain; only the blocked-microphone one needs

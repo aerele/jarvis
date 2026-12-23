@@ -96,7 +96,7 @@ import { reactive, ref, computed, watch } from "vue";
 import { Badge, Button, Dialog, ErrorMessage, FormControl } from "frappe-ui";
 import { saveDashboard } from "@/api/dashboards";
 import { themeLabel } from "@/lib/dashboardThemes";
-import { errMessage as errMsg } from "@/lib/errors";
+import { errHtml } from "@/lib/errors";
 
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
@@ -223,7 +223,7 @@ async function save() {
 		emit("saved", detail);
 		emit("update:modelValue", false);
 	} catch (err) {
-		error.value = errMsg(err);
+		error.value = errHtml(err, "The dashboard was not saved.");
 		themeError.value = isThemeError(err);
 	} finally {
 		saving.value = false;

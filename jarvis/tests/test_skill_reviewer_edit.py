@@ -119,7 +119,7 @@ class TestTheMatrix(ReviewerEditBase):
 		skill = self._skill(OWNER, "plain", scope="Org")
 		with self.assertRaises(frappe.PermissionError) as ctx:
 			self._edit(PLAIN, skill, description="nope")
-		self.assertIn("your own skills", str(ctx.exception))
+		self.assertIn("belongs to someone else", str(ctx.exception))
 
 
 class TestWhatAReviewerMayNotChange(ReviewerEditBase):

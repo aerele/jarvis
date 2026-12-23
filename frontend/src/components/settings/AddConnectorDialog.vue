@@ -1481,7 +1481,7 @@ function connectRowPayload(extra) {
 // ── sign-in ──────────────────────────────────────────────────────────────
 const SIGNIN_STATUS_MESSAGE = {
 	timeout: "Sign-in took too long.",
-	error: "Could not sign in.",
+	error: "Connector sign-in did not finish. Close the sign-in window, then try again.",
 };
 // signIn()'s factory (F4): runs AFTER the vendor tab is open and BEFORE
 // connect_oauth, so the row is only created once the user has actually
@@ -1499,7 +1499,7 @@ async function createRowForSignIn(gen) {
 	const row = await addConnector(connectRowPayload({ auth_method: "OAuth" }));
 	if (gen !== sessionGen) {
 		deleteConnector(row.name).catch(() => {});
-		throw new Error("Could not sign in.");
+		throw new Error("Connector sign-in did not finish.");
 	}
 	rowName.value = row.name;
 	createdThisSession.value = true;
@@ -1542,11 +1542,11 @@ async function beginSignIn() {
 			connectError.value =
 				(res && res.message) ||
 				SIGNIN_STATUS_MESSAGE[res && res.status] ||
-				"Could not sign in.";
+				"Connector sign-in did not finish.";
 		}
 	} catch (e) {
 		if (gen !== sessionGen) return;
-		connectError.value = errMessage(e, "Could not sign in.");
+		connectError.value = errMessage(e, "Connector sign-in did not finish.");
 	} finally {
 		if (gen === sessionGen) {
 			signingIn.value = false;
@@ -1579,7 +1579,7 @@ async function runOauthTest() {
 		if (gen !== sessionGen) return;
 		testState.status = "failed";
 		testState.tools = [];
-		testState.message = errMessage(e);
+		testState.message = errMessage(e, "The connector was not tested.");
 	} finally {
 		if (gen === sessionGen) testing.value = false;
 	}
@@ -1800,7 +1800,8 @@ function applyTestResult(res) {
 		testState.status = "failed";
 		testState.tools = [];
 		testState.message =
-			(res && res.error && res.error.message) || "Could not reach the connector.";
+			(res && res.error && res.error.message) ||
+			"The connector did not answer. Check the address, then test again.";
 	}
 }
 // F8: this is the key/open card's own connect press, so it creates the row
@@ -1836,7 +1837,7 @@ async function runConnect() {
 		if (gen !== sessionGen) return; // stale - don't surface an error onto a moved-on session
 		testState.status = "failed";
 		testState.tools = [];
-		testState.message = errMessage(e);
+		testState.message = errMessage(e, "The connector was not tested.");
 	} finally {
 		testing.value = false;
 	}
@@ -2027,7 +2028,7 @@ async function save() {
 		emit("saved", row);
 		show.value = false;
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The connector was not saved."));
 	} finally {
 		saving.value = false;
 	}
@@ -2051,7 +2052,7 @@ async function confirmDelete() {
 		emit("deleted", target);
 		if (gen === sessionGen) show.value = false;
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The connector was not deleted."));
 	} finally {
 		deleting.value = false;
 	}

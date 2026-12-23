@@ -49,11 +49,14 @@ def _require_system_user() -> None:
 
 	user = frappe.session.user
 	if not user or user == "Guest":
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(_("Sign in to continue."), frappe.PermissionError)
 	if user == "Administrator":
 		return
 	if frappe.db.get_value("User", user, "user_type") != "System User":
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("Your account is a website account, which cannot use this. Ask an admin for a desk account."),
+			frappe.PermissionError,
+		)
 	require_jarvis_access(user)
 
 

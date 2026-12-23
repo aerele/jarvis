@@ -693,7 +693,7 @@ describe("ApprovalsBoard one inbox", () => {
 		await button(pane(w), "Approve").trigger("click");
 		await flushPromises();
 		expect(toast.warning).toHaveBeenCalledWith(
-			"Decision saved. The source file is unavailable. Select a source file, then send a new message to continue."
+			"Your decision was saved, but the source file is gone. Upload it again if needed, then send a new message."
 		);
 		expect(toast.success).not.toHaveBeenCalled();
 		expect(refreshApprovalsCount).toHaveBeenCalled();
@@ -711,7 +711,7 @@ describe("ApprovalsBoard one inbox", () => {
 		await button(pane(w), "Ignore").trigger("click");
 		await flushPromises();
 		expect(toast.warning).toHaveBeenCalledWith(
-			"Decision saved. The source file is unavailable. Select a source file, then send a new message to continue."
+			"Your decision was saved, but the source file is gone. Upload it again if needed, then send a new message."
 		);
 		expect(toast.success).not.toHaveBeenCalled();
 		expect(refreshApprovalsCount).toHaveBeenCalled();

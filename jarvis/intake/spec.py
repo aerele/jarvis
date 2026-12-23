@@ -149,7 +149,11 @@ def _value_field(meta, fieldname, where):
 def validate(s: IntakeSpec) -> None:
 	"""Throw unless the spec is consistent with the target doctype."""
 	if not s.target or not frappe.db.exists("DocType", s.target):
-		frappe.throw(_("Pick the DocType the drafts are created in."))
+		frappe.throw(
+			_(
+				"The record type for the drafts is missing or does not exist. Pick an existing record type from the list."
+			)
+		)
 	if len(s.instructions) > MAX_INSTRUCTIONS_LEN:
 		frappe.throw(_("Instructions must be at most {0} characters.").format(MAX_INSTRUCTIONS_LEN))
 	if not s.fields or not all(isinstance(f, str) for f in s.fields):
