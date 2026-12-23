@@ -3120,6 +3120,36 @@ def _bulk_len(args) -> int:
 	return 0
 
 
+def _uncarded_split_text() -> str:
+	"""The instruction for an over-size batch that would run with no card to confirm."""
+	from jarvis.tools._bulk import _MAX_BATCH
+
+	return (
+		f"Split into batches of {_MAX_BATCH}; the approved run keeps executing "
+		"each batch automatically before the next one starts - there is nothing "
+		"to confirm."
+	)
+
+
+def _uncarded_oversize(tool: str, args) -> dict | None:
+	"""A ``create_doc`` of more records than ``_MAX_BATCH`` that is about to run with NO card
+	(an armed macro, an approved skill run, a request-scoped "confirm all", auto mode): one
+	transaction nobody was shown, so it is capped at 20 as before cards held 200. Answered
+	before the run so a skill or request run is not ended by it (those clear on any failed
+	write); the call parks nowhere. None for any other call."""
+	from jarvis.tools._bulk import _MAX_BATCH
+
+	if tool != "create_doc" or not isinstance(args, dict) or not isinstance(args.get("docs"), list):
+		return None
+	if len(args["docs"]) <= _MAX_BATCH:
+		return None
+	return _error(
+		"InvalidArgumentError",
+		f"too many records in one batch ({len(args['docs'])}); the max is {_MAX_BATCH}. "
+		f"{_uncarded_split_text()}",
+	)
+
+
 def _bulk_targets(args: dict) -> list:
 	"""Display names for a batch call: ``names[]`` directly, else the per-item
 	name / recipients / doctype from ``updates`` / ``messages`` / ``docs``."""
@@ -3585,6 +3615,27 @@ def _run_preview(tool: str, args: dict) -> dict:
 	if dropped.hook_rolled_back:
 		out["hook_rolled_back"] = True
 	return out
+
+
+def _park_dry_run(tool: str, args: dict, conversation: str, shared_permit) -> dict:
+	"""The dry run a gated create / update parks behind. A ``create_doc`` batch that will park
+	as a row-by-row card (``park_sample.sample_size``) is tried in part: every doc gets the
+	cheap argument checks first (a bad one bounces as it always did), then the first
+	``DRY_RUN_RECORDS`` are saved in the sandbox and one doc of every other doctype is probed
+	for a write refusal. The result says how many docs were tried (``park_sample.mark``).
+	Everything else gets the full dry run."""
+	from jarvis.chat import park_sample
+
+	sampled = park_sample.sample_size(args, conversation, shared_permit) if tool == "create_doc" else None
+	if not sampled:
+		return _run_preview(tool, args)
+	from jarvis.tools.create_doc import validate_batch
+
+	docs = args["docs"]
+	validate_batch(docs)
+	preview = _run_preview(tool, {**args, "docs": docs[:sampled]})
+	park_sample.probe(docs, sampled, _run_preview)
+	return park_sample.mark(preview, sampled, len(docs))
 
 
 def _preview_error(e: Exception) -> dict:
@@ -5785,11 +5836,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 					or _autorun_flags.get("request_autorun")
 					or _autorun_flags.get("auto_mode")
 				):
-					next_step = (
-						f"Split into batches of {_MAX_BATCH}; the approved run keeps executing "
-						"each batch automatically before the next one starts - there is nothing "
-						"to confirm."
-					)
+					next_step = _uncarded_split_text()
 				else:
 					next_step = (
 						f"Split into batches of {_MAX_BATCH} and confirm each one before starting the "
@@ -5892,6 +5939,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# skills, so an armed run must not rewrite what its own later runs follow.
 		armed = bool(tool in _ARMED_SKIP_COVERED and not _must_card and _conv_flags.get("skip_confirmation"))
 		if armed and not _armed_skip_disabled():
+			if too_big := _uncarded_oversize(tool, args):
+				return too_big
 			# Provenance for the receipt (T8): which armed macro authorized this uncarded
 			# write. Always label an armed write (we are in the armed branch, so it IS
 			# armed): resolve the human macro_name (Jarvis Macro autoname is a hash, so the
@@ -5982,6 +6031,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				# _run_covered_write so the two can never drift; the skill run's provenance is
 				# the armed skill docname (queryable as armed_by_skill). The slide/clear below
 				# is skill-only post-dispatch handling and stays in this branch.
+				if too_big := _uncarded_oversize(tool, args):
+					return too_big  # the run stays open: the agent splits the batch
 				from jarvis.chat import approve_run_progress
 
 				approve_run_progress.publish(conv, owner_user, tool, args, approve_run_progress.RUNNING)
@@ -6067,6 +6118,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				and (frappe.utils.now_datetime() - frappe.utils.get_datetime(autorun_at)).total_seconds()
 				<= _REQUEST_AUTORUN_TTL_S
 			):
+				if too_big := _uncarded_oversize(tool, args):
+					return too_big  # the request stays armed: the agent splits the batch
 				result = _run_covered_write(
 					tool,
 					args,
@@ -6106,6 +6159,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				# message that was already queued behind the stopped reply.
 				turn_message_binding.clear_run_cancel(conv)
 				return _error(RunHaltedError.__name__, "the run was halted")
+			if too_big := _uncarded_oversize(tool, args):
+				return too_big
 			return _run_covered_write(
 				tool,
 				args,
@@ -6264,7 +6319,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 			args = canonical
 		elif tool in _DRY_RUN_ON_PARK:
 			try:
-				preview = _run_preview(tool, args)
+				preview = _park_dry_run(tool, args, conv, shared_permit)
 			except (
 				JarvisError,
 				frappe.PermissionError,

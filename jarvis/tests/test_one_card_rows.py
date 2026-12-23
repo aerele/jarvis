@@ -344,3 +344,168 @@ class TestCap(FrappeTestCase):
 		self.assertTrue(card["rowwise"])
 		self.assertEqual(len(card["records"]), 25)
 		self.assertEqual(card["records"][24]["title"], "pa-test-row-24")
+
+
+class TestParkSample(_Base):
+	"""A big card dry-runs its first 20 records at park; every record is still on the card."""
+
+	def park_real(self, docs, user=OWNER):
+		with as_user(user):
+			return api._run_tool("create_doc", {"docs": docs}, conversation=self.conv)
+
+	def parked_card(self) -> dict:
+		raw = frappe.db.get_value(PA, {"conversation": self.conv, "status": "Pending"}, "card")
+		return json.loads(raw)
+
+	def test_200_records_park_with_all_on_the_card_and_20_dry_run(self):
+		docs = _docs(MAX_CARD_RECORDS)
+		with patch.object(api, "_run_preview", wraps=api._run_preview) as run:
+			out = self.park_real(docs)
+		self.assertTrue(out["ok"], out)
+		self.assertEqual(out["data"]["status"], "pending_confirmation")
+		tried = [len(c.args[1].get("docs") or []) for c in run.call_args_list]
+		self.assertEqual(tried, [20])  # one sandbox run of 20 docs (every doctype is in it)
+		card = self.parked_card()
+		self.assertEqual(card["count"], 200)
+		self.assertEqual(len(card["records"]), 200)
+		self.assertEqual(card["checked"], 20)
+		self.assertEqual(card["background_over"], 20)
+		self.assertTrue(card["rowwise"])
+		# Pairing by position: the checked records carry their dry-run name, the others none.
+		self.assertEqual(card["records"][19]["title"], "pa-test-row-19")
+		self.assertTrue(card["records"][19]["name"])
+		self.assertEqual(card["records"][150]["title"], "pa-test-row-150")
+		self.assertIsNone(card["records"][150]["name"])
+		self.assertEqual(self.made(), [])  # the dry run rolled back
+		note = out["data"]["preview"]["note"]
+		self.assertIn("first 20 of 200", note)
+		self.assertIn("NOT trial-run", note)
+
+	def test_a_batch_of_20_or_fewer_has_no_checked_stamp(self):
+		card = None
+		out = self.park_real(_docs(20))
+		self.assertTrue(out["ok"], out)
+		card = self.parked_card()
+		self.assertNotIn("checked", card)
+		self.assertEqual(card["count"], 20)
+
+	def test_a_bad_argument_after_the_sample_still_bounces_before_the_card(self):
+		for label, bad, words in (
+			("empty values", {"doctype": "ToDo", "values": {}}, "non-empty"),
+			(
+				"protected field",
+				{"doctype": "ToDo", "values": {"description": "x", "owner": "a@b.c"}},
+				"protected",
+			),
+			(
+				"no permission",
+				{"doctype": "Role", "values": {"role_name": "pa-test-no-role"}},
+				"no create permission",
+			),
+		):
+			with self.subTest(label):
+				docs = _docs(60)
+				docs[45] = bad
+				out = self.park_real(docs)
+				self.assertFalse(out["ok"])
+				self.assertIn(words, out["error"]["message"])
+				self.assertIsNone(frappe.db.get_value(PA, {"conversation": self.conv}, "name"))
+
+	def test_a_structure_change_after_the_sample_is_refused_before_the_card(self):
+		docs = _docs(40)
+		docs[30] = {"doctype": "Custom Field", "values": {"dt": "ToDo", "fieldname": "pa_x", "label": "x"}}
+		out = self.park_real(docs, user="Administrator")
+		self.assertFalse(out["ok"], out)
+		self.assertIn("database structure", out["error"]["message"])
+		self.assertIsNone(frappe.db.get_value(PA, {"conversation": self.conv}, "name"))
+
+	def test_a_sensitive_record_after_the_sample_makes_the_card_a_sensitive_one(self):
+		from jarvis.tests._pending_action_helpers import SM_USER
+
+		conv = self.make_conv(SM_USER)
+		docs = _docs(30)
+		docs[27] = {"doctype": "Role", "values": {"role_name": "pa-test-sensitive-role"}}
+		with as_user(SM_USER):
+			out = api._run_tool("create_doc", {"docs": docs}, conversation=conv)
+		self.assertTrue(out["ok"], out)
+		card = json.loads(frappe.db.get_value(PA, {"conversation": conv, "status": "Pending"}, "card"))
+		self.assertEqual(card["risk"], "sensitive")
+		self.assertEqual(card["checked"], 20)
+
+	def test_the_row_create_refuses_a_structure_record_on_its_own(self):
+		# A card that somehow holds one (an old card, a forged one): its row still fails.
+		docs = _docs(24)
+		docs.append({"doctype": "DocType", "values": {"name": "PA Test Structure", "module": "Core"}})
+		token = self.card(docs)
+		out = self.rows(token, [24])
+		entry = out["data"]["rows"]["24"]
+		self.assertEqual(entry["s"], "failed")
+		self.assertIn("structure", entry["error"])
+		self.assertFalse(frappe.db.exists("DocType", "PA Test Structure"))
+
+	def test_probe_tries_one_doc_of_each_doctype_the_sample_missed(self):
+		from jarvis.chat import park_sample
+		from jarvis.exceptions import InvalidArgumentError, WriteRefusedError
+
+		docs = _docs(30) + [
+			{"doctype": "Note", "values": {"title": "a"}},
+			{"doctype": "Note", "values": {"title": "b"}},
+			{"doctype": "Comment", "values": {"content": "c"}},
+		]
+		self.assertEqual(park_sample.probe_indexes(docs, 20), [30 + 0, 32])
+		seen = []
+
+		def fake(tool, args):
+			seen.append(args["doctype"])
+			if args["doctype"] == "Note":
+				raise InvalidArgumentError("a link the sample never created")  # left to its row
+			raise WriteRefusedError("refused while saving")
+
+		with self.assertRaises(WriteRefusedError):
+			park_sample.probe(docs, 20, fake)
+		self.assertEqual(seen, ["Note", "Comment"])
+
+	def test_a_card_that_confirms_all_or_nothing_keeps_the_full_dry_run(self):
+		docs = _docs(40)
+		with patch("jarvis.chat.pending_actions._rows.ready", return_value=False):
+			with patch.object(api, "_run_preview", wraps=api._run_preview) as run:
+				out = self.park_real(docs)
+		self.assertTrue(out["ok"], out)
+		self.assertEqual([len(c.args[1].get("docs") or []) for c in run.call_args_list], [40])
+		self.assertNotIn("checked", self.parked_card())
+
+
+class TestUncardedCap(_Base):
+	"""Nothing shows a card on these paths, and the batch is one transaction: 20 at most."""
+
+	def test_the_uncarded_dispatch_refuses_21_and_names_the_split(self):
+		with as_user(OWNER):
+			out = api.dispatch_confirmed("create_doc", {"docs": _docs(21)}, uncarded=True)
+		self.assertFalse(out["ok"])
+		self.assertIn("the max is 20", out["error"]["message"])
+		self.assertIn("Split into batches of 20", out["error"]["message"])
+		self.assertEqual(self.made(), [])
+
+	def test_the_uncarded_dispatch_still_makes_20(self):
+		with as_user(OWNER):
+			out = api.dispatch_confirmed("create_doc", {"docs": _docs(20)}, uncarded=True)
+		self.assertTrue(out["ok"], out)
+		self.assertEqual(len(self.made()), 20)
+
+	def test_a_confirmed_card_batch_keeps_200(self):
+		with as_user(OWNER):
+			out = api.dispatch_confirmed("create_doc", {"docs": _docs(25)}, allow_risky=True)
+		self.assertTrue(out["ok"], out)
+		self.assertEqual(len(self.made()), 25)
+
+	def test_auto_mode_bounces_21_with_the_split_words_and_runs_20(self):
+		field = api._auto_mode_fields()[0]
+		frappe.db.set_value("Jarvis Conversation", self.conv, field, 1)
+		with as_user(OWNER):
+			big = api._run_tool("create_doc", {"docs": _docs(21)}, conversation=self.conv)
+			ok = api._run_tool("create_doc", {"docs": _docs(20)}, conversation=self.conv)
+		self.assertFalse(big["ok"])
+		self.assertIn("the max is 20", big["error"]["message"])
+		self.assertIn("there is nothing to confirm", big["error"]["message"])
+		self.assertTrue(ok["ok"], ok)
+		self.assertEqual(len(self.made()), 20)
