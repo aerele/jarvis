@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("frappe-ui", async () => await import("@/test/frappeUiStubs.js"));
 vi.mock("@/api", () => ({
 	rowsState: vi.fn(),
 	confirmRows: vi.fn(),
 	markRows: vi.fn(),
 	finishRows: vi.fn(),
+	startRows: vi.fn(),
+	stopRows: vi.fn(),
 }));
 import { flushPromises, mount } from "@vue/test-utils";
 import * as api from "@/api";
@@ -269,5 +271,183 @@ describe("RecordsCard", () => {
 		expect(w.emitted("ended")).toEqual([[refused]]);
 		expect(w.find('[data-row="0"]').attributes("data-row-state")).toBe("created");
 		expect(w.text()).toContain("This card was closed.");
+	});
+
+	describe("in the background (more rows than card.background_over)", () => {
+		const big = (n, extra = {}) => taskCard(n, { background_over: 20, ...extra });
+		const mountBig = async (n, rows = {}, run = null, extra = {}) => {
+			api.rowsState.mockResolvedValue({ ok: true, data: { rows, counts: {}, run } });
+			const w = mount(RecordsCard, {
+				props: { card: big(n, extra), token: "tok", conversation: "c1" },
+			});
+			await flushPromises();
+			return w;
+		};
+		const reply = (rows, run) => ({ ok: true, data: { rows, counts: {}, run } });
+		const made = (n) =>
+			Object.fromEntries(
+				Array.from({ length: n }, (_, i) => [i, { s: "created", name: `TASK-${i}` }])
+			);
+		beforeEach(() => vi.useFakeTimers());
+		afterEach(() => vi.useRealTimers());
+
+		// Break: Create all over the limit still loops in the browser, so closing the tab stops it.
+		it("Create all makes one start_rows call for the ticked rows and no confirm_rows", async () => {
+			const w = await mountBig(30);
+			await w.find('[data-row="29"] input[type=checkbox]').setValue(false);
+			api.markRows.mockResolvedValue(reply({ 29: { s: "removed" } }, null));
+			api.startRows.mockResolvedValue(
+				reply({ 29: { s: "removed" } }, { state: "queued", total: 29, done: 0, failed: 0 })
+			);
+			await w.find("[data-records-primary]").trigger("click");
+			await flushPromises();
+			expect(api.markRows).toHaveBeenCalledWith("tok", "c1", [29], "removed");
+			expect(api.startRows).toHaveBeenCalledTimes(1);
+			expect(api.startRows.mock.calls[0][2]).toEqual(
+				Array.from({ length: 29 }, (_, i) => i)
+			);
+			expect(api.confirmRows).not.toHaveBeenCalled();
+			expect(w.find("[data-records-count]").text()).toBe("Starting");
+			w.unmount();
+		});
+
+		// Break: the limit is off by one, or an old card with no limit goes to the background.
+		it("20 rows and a card without the limit keep the row loop", async () => {
+			api.confirmRows.mockImplementation(async (t, c, rows) =>
+				reply({ [rows[0]]: { s: "created", name: "T" } }, null)
+			);
+			const at = await mountBig(20);
+			await at.find("[data-records-primary]").trigger("click");
+			await flushPromises();
+			expect(api.confirmRows).toHaveBeenCalledTimes(20);
+			expect(api.startRows).not.toHaveBeenCalled();
+			api.confirmRows.mockClear();
+			api.rowsState.mockResolvedValue(reply({}, null));
+			const old = mount(RecordsCard, {
+				props: { card: taskCard(30), token: "tok", conversation: "c1" },
+			});
+			await flushPromises();
+			await old.find("[data-records-primary]").trigger("click");
+			await flushPromises();
+			expect(api.confirmRows).toHaveBeenCalledTimes(30);
+			expect(api.startRows).not.toHaveBeenCalled();
+		});
+
+		// Break: a reload during a run shows an idle review card that nobody updates.
+		it("a reload during a run shows the progress and keeps polling until the run is over", async () => {
+			const w = await mountBig(30, made(5), {
+				state: "running",
+				total: 30,
+				done: 5,
+				failed: 0,
+			});
+			expect(w.emitted("started")).toHaveLength(1);
+			expect(w.find("[data-records-title]").text()).toBe("Creating 30 Tasks");
+			expect(w.find("[data-records-count]").text()).toBe("5 of 30 created");
+			expect(w.find("[data-records-hint]").text()).toBe("You can close this page");
+			api.rowsState.mockClear();
+			api.rowsState.mockResolvedValue(
+				reply(made(9), { state: "running", total: 30, done: 9, failed: 0 })
+			);
+			await vi.advanceTimersByTimeAsync(1500);
+			expect(api.rowsState).toHaveBeenCalledTimes(1);
+			expect(w.find("[data-records-count]").text()).toBe("9 of 30 created");
+			// stopped on the server: the made rows stay, the rest wait, and the polling ends
+			api.rowsState.mockResolvedValue(reply(made(9), null));
+			await vi.advanceTimersByTimeAsync(1500);
+			expect(w.find("[data-records-primary]").text()).toBe("Create 21 more");
+			api.rowsState.mockClear();
+			await vi.advanceTimersByTimeAsync(10000);
+			expect(api.rowsState).not.toHaveBeenCalled();
+		});
+
+		// Break: the timer outlives the card and polls a settled card for ever.
+		it("stops polling when the card goes away", async () => {
+			const w = await mountBig(30, made(5), {
+				state: "running",
+				total: 30,
+				done: 5,
+				failed: 0,
+			});
+			w.unmount();
+			api.rowsState.mockClear();
+			await vi.advanceTimersByTimeAsync(10000);
+			expect(api.rowsState).not.toHaveBeenCalled();
+		});
+
+		// Break: Stop in the background only flips a local flag, and the job runs on.
+		it("Stop asks the server to stop and shows Stopping", async () => {
+			const w = await mountBig(30, made(5), {
+				state: "running",
+				total: 30,
+				done: 5,
+				failed: 0,
+			});
+			api.stopRows.mockResolvedValue(
+				reply(made(5), { state: "stopping", total: 30, done: 5, failed: 0 })
+			);
+			await w.find("[data-records-stop]").trigger("click");
+			await flushPromises();
+			expect(api.stopRows).toHaveBeenCalledWith("tok", "c1");
+			expect(w.find("[data-records-primary]").text()).toBe("Stopping");
+			expect(w.find("[data-records-stop]").attributes("disabled")).toBeDefined();
+			w.unmount();
+		});
+
+		// Break: the run ends on the server between two polls and no done card or follow-up comes.
+		it("hands a card that ended on the server to the host", async () => {
+			const w = await mountBig(30, made(5), {
+				state: "running",
+				total: 30,
+				done: 5,
+				failed: 0,
+			});
+			const done = {
+				ok: true,
+				pa_status: "Executed",
+				data: { rows: made(30), counts: {}, run: null },
+			};
+			api.rowsState.mockResolvedValue(done);
+			await vi.advanceTimersByTimeAsync(1500);
+			expect(w.emitted("ended")).toEqual([[done]]);
+			api.rowsState.mockClear();
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(api.rowsState).not.toHaveBeenCalled();
+		});
+
+		// Break: every row is made but the reply does not say the card ended, so it sits open for ever.
+		it("closes the card itself when the run ends with every row made", async () => {
+			const w = await mountBig(30, made(5), {
+				state: "running",
+				total: 30,
+				done: 5,
+				failed: 0,
+			});
+			api.rowsState.mockResolvedValue(reply(made(30), null));
+			const done = { ok: true, pa_status: "Executed", data: { rows: made(30), counts: {} } };
+			api.finishRows.mockResolvedValue(done);
+			await vi.advanceTimersByTimeAsync(1500);
+			expect(api.finishRows).toHaveBeenCalledWith("tok", "c1");
+			expect(w.emitted("ended")).toEqual([[done]]);
+		});
+
+		// Break: failures of a run end on a card with no way to retry them.
+		it("a run that ends with failures shows the failed card", async () => {
+			const rows = { ...made(30), 3: { s: "failed", error: "Project Agents is closed." } };
+			const w = await mountBig(30, rows, null);
+			expect(w.find("[data-records-title]").text()).toBe("Created 29 of 30 Tasks");
+			expect(w.find("[data-records-primary]").text()).toBe("Retry 1");
+		});
+
+		// Break: the line shows on every card, or never, or with a wrong number.
+		it("says how many were test-saved only when the card carries it", async () => {
+			const w = await mountBig(30, {}, null, { checked: 20 });
+			expect(w.find("[data-records-hint]").text()).toBe(
+				"First 20 checked. The rest are checked as they are created."
+			);
+			expect((await mountBig(30)).find("[data-records-hint]").text()).toBe(
+				"Scroll for all 30"
+			);
+		});
 	});
 });

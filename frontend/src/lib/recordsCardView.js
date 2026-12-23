@@ -66,13 +66,21 @@ export function rowStateOf(server, i) {
 // ui: { ticked: Set<number> | null (null = every open row), running: bool, current: number | null,
 //       search: string, open: number | null }
 export function viewOf(card, server = {}, ui = {}) {
+	// a run the server makes in the background (server.run), or the moment between the click and its first reply
+	const run = server.run || (ui.starting ? { state: "queued" } : null);
 	const cols = columnsOf(card);
 	const records = card.records;
 	const total = records.length;
 	const ticked = ui.ticked || null;
+	// the server makes the rows in order: the first one still waiting is the one in flight
+	const backgroundNow = !!run && run.state === "running";
+	const firstWaiting = backgroundNow
+		? records.findIndex((_, i) => rowStateOf(server, i) === "waiting")
+		: -1;
 	const rows = records.map((rec, i) => {
 		let state = rowStateOf(server, i);
 		if (ui.running && ui.current === i && state !== "created") state = "creating";
+		else if (backgroundNow && state === "waiting" && i === firstWaiting) state = "creating";
 		const entry = (server.rows && server.rows[String(i)]) || {};
 		const open = state === "waiting";
 		return {
@@ -106,7 +114,7 @@ export function viewOf(card, server = {}, ui = {}) {
 	const selectable = rows.filter((r) => r.state === "waiting").length;
 	const what = noun(card, 2);
 	let phase = "review";
-	if (ui.running) phase = "running";
+	if (ui.running || run) phase = "running";
 	else if (created > 0 && waiting + creating === 0 && failed > 0) phase = "failed";
 	else if (created > 0 || failed > 0 || removed > 0) phase = "idle";
 	const q = String(ui.search || "")
@@ -137,6 +145,7 @@ export function viewOf(card, server = {}, ui = {}) {
 		title: titleOf(card, { phase, total, created, failed, requested, selected, selectable }),
 		status: statusOf({ phase, selected, selectable, failed, removed, waiting }),
 		primary: primaryOf(card, {
+			run,
 			phase,
 			created,
 			failed,
@@ -145,7 +154,10 @@ export function viewOf(card, server = {}, ui = {}) {
 			waiting,
 			selectable,
 		}),
-		hint: hintOf({ phase, total }),
+		hint: hintOf({ phase, total, run, checked: card.checked }),
+		starting: !!run && run.state === "queued",
+		stopping: !!run && run.state === "stopping",
+		background: !!run,
 		badge: phase === "review" ? "Draft" : phase === "failed" ? `${failed} failed` : "",
 		progress: requested ? Math.round(((created + failed) / requested) * 100) : 0,
 		unit: noun(card, 1),
@@ -170,6 +182,8 @@ function statusOf(v) {
 }
 
 function primaryOf(card, v) {
+	if (v.run && v.run.state === "queued") return "Starting";
+	if (v.run && v.run.state === "stopping") return "Stopping";
 	if (v.phase === "running")
 		return `Creating ${Math.min(v.created + v.failed + 1, v.requested)} of ${v.requested}`;
 	if (v.phase === "failed") return `Retry ${v.failed}`;
@@ -178,7 +192,12 @@ function primaryOf(card, v) {
 }
 
 function hintOf(v) {
+	if (v.run && v.run.state === "stopping") return "The rest will wait";
+	if (v.run) return "You can close this page";
 	if (v.phase === "running") return "You can keep chatting";
+	// the first rows were test-saved before the card was shown; the rest are checked as they are made
+	if (v.phase === "review" && v.checked > 0)
+		return `First ${v.checked} checked. The rest are checked as they are created.`;
 	if (v.phase === "review" && v.total > VISIBLE_ROWS) return `Scroll for all ${v.total}`;
 	return "";
 }

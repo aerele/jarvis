@@ -435,6 +435,17 @@ export const confirmRows = (token, conversation, rows) =>
 		conversation: conversation || "",
 		rows: JSON.stringify(rows),
 	});
+// Many rows (more than card.background_over): the server makes them in a background job, so closing the
+// page stops nothing. Both answer like rowsState; every rows reply carries data.run (null, or
+// {state: "queued" | "running" | "stopping", total, done, failed}).
+export const startRows = (token, conversation, rows) =>
+	call(AC + "start_rows", {
+		token,
+		conversation: conversation || "",
+		rows: JSON.stringify(rows),
+	});
+export const stopRows = (token, conversation) =>
+	call(AC + "stop_rows", { token, conversation: conversation || "" });
 export const markRows = (token, conversation, rows, state) =>
 	call(AC + "mark_rows", {
 		token,
