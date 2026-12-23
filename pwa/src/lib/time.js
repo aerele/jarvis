@@ -7,6 +7,17 @@ export function parseTs(value) {
 	return Number.isNaN(t) ? NaN : t;
 }
 
+// When an old failure happened, for the failure text ("the limit has reset").
+// The stamp is naive site time and this app does not know the site's time zone,
+// so the answer can be off by the gap between two zones (26 hours at most). A
+// failure younger than that gets no time: a wrong one could say a wait is over
+// while it still runs.
+const ZONE_GAP_MS = 26 * 60 * 60 * 1000;
+export function settledFailureMs(value, nowMs = Date.now()) {
+	const at = parseTs(value);
+	return !Number.isNaN(at) && nowMs - at > ZONE_GAP_MS ? at : undefined;
+}
+
 export function relativeTime(value) {
 	const then = parseTs(value);
 	if (Number.isNaN(then)) return "";
