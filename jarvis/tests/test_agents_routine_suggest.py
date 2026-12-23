@@ -34,6 +34,11 @@ class TestJob(UserAgentCase):
 	def stored(self, agent: str) -> str:
 		return frappe.db.get_value(DOCTYPE, agent, "suggested_routines") or ""
 
+	def test_a_record_type_is_no_app_to_connect(self):
+		"""A model that says a ToDo routine needs "ToDo" must not make the chat ask to connect it."""
+		(routine,) = routine_suggest.clamp({"routines": [_routine(1, needs=["ToDo", "Gmail"])]})
+		self.assertEqual(routine["needs"], ["Gmail"])
+
 	def test_good_answer_is_clamped_and_stored(self):
 		"""A model that returns 3 routines with HTML and huge text must not put more than 2, or markup, on the agent."""
 		agent = self.made()
@@ -203,3 +208,20 @@ class TestStarters(CreationCase):
 		self.assertIn("Morning list of Journal Entries", data["message"])
 		self.assertIn("do a job on your own", own["message"])
 		self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "routine_suggestion_state"), "started")
+
+	def test_start_takes_the_routine_the_person_saw(self):
+		"""The suggestions are stored while the card still shows the starter: the title decides, not
+		the place. A title nobody offers starts nothing. A stored "ToDo" need is no app to connect."""
+		agent = self.agent([_make_part(OWNER)])
+		stored = [{"title": "Routine 1", "when": "", "steps": ["a", "b"], "outcome": "", "needs": ["ToDo"]}]
+		frappe.db.set_value(DOCTYPE, agent, "suggested_routines", json.dumps(stored))
+		start = api_routine_suggest.start_routine_suggestion
+		with _as(OWNER):
+			with self.assertRaises(frappe.ValidationError):
+				start(agent, 0, "Gone")
+			self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "routine_suggestion_state") or "", "")
+			starter = start(agent, 0, "Morning list of Journal Entries")["data"]["message"]
+			own = start(agent, 0, "Routine 1")["data"]["message"]
+		self.assertIn("Morning list of Journal Entries", starter)
+		self.assertIn("Routine 1", own)
+		self.assertNotIn("Connect card", own)

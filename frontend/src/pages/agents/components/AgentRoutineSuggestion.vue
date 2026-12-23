@@ -141,7 +141,11 @@ async function setUp(index) {
 		const data =
 			index === "own"
 				? await describeOwnRoutine(props.agent.name)
-				: await startRoutineSuggestion(props.agent.name, index);
+				: await startRoutineSuggestion(
+						props.agent.name,
+						index,
+						routines.value[index]?.title
+				  );
 		hidden.value = true;
 		if (data?.message) emit("send", data.message);
 		routineOfferChanged.value++;

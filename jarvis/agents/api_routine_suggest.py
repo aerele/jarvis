@@ -42,7 +42,7 @@ def _offered(agent: str, row) -> list[dict]:
 	"""What the person can pick from: the stored suggestions, else the starters. None once dismissed."""
 	if row.routine_suggestion_state == "dismissed":
 		return []
-	return _routines(row) or routine_suggest.starters(agent)
+	return routine_suggest.only_apps(_routines(row)) or routine_suggest.starters(agent)
 
 
 def _set_state(agent: str, state: str) -> None:
@@ -78,12 +78,17 @@ def dismiss_routine_suggestions(agent: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def start_routine_suggestion(agent: str, index: int | str = 0) -> dict:
-	"""``data``: ``{"state": "started", "message"}``. The message is what the chat sends as the person."""
+def start_routine_suggestion(agent: str, index: int | str = 0, title: str | None = None) -> dict:
+	"""``data``: ``{"state": "started", "message"}``. The message is what the chat sends as the person.
+	``title`` is the routine the person saw: the stored suggestions can replace the starters while
+	the card is open, so the place in the list alone could start another one."""
 	user_agents.require_enabled()
 	row = _own(agent)
 	routines = _offered(agent, row)
 	i = cint(index)
+	if title and routines:
+		seen = [r for r in (*routines, *routine_suggest.starters(agent)) if r.get("title") == title]
+		routines, i = seen, 0
 	if not 0 <= i < len(routines):
 		frappe.throw(_("This suggestion was not found."))
 	_set_state(agent, "started")

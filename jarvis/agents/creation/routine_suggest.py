@@ -35,7 +35,7 @@ PROMPT = (
 	'"when": "plain schedule words, for example Every weekday at 9:00", '
 	f'"steps": ["{MIN_STEPS} to {MAX_STEPS} short plain steps"], '
 	'"outcome": "one sentence on what the person gets", '
-	'"needs": ["connections it needs such as Gmail, or an empty list"]}]}. '
+	'"needs": ["outside apps it needs such as Gmail, never an ERPNext record type, or an empty list"]}]}. '
 	'If nothing in the day text fits, reply {"routines": []}.'
 )
 
@@ -154,7 +154,18 @@ def clamp(answer) -> list[dict]:
 		)
 		if len(out) == MAX_ROUTINES:
 			break
-	return out
+	return only_apps(out)
+
+
+def only_apps(routines: list[dict]) -> list[dict]:
+	"""``routines`` without the needs that are record types: the agent reads "Task" already, so
+	there is nothing to connect. Also for the suggestions stored before this rule."""
+	names = {n for r in routines for n in r.get("needs") or []}
+	if not names:
+		return routines
+	# System read of type names only; the person's rights do not matter here.
+	types = set(frappe.get_all("DocType", filters={"name": ["in", list(names)]}, pluck="name"))
+	return [{**r, "needs": [n for n in r.get("needs") or [] if n not in types]} for r in routines]
 
 
 def _list(value) -> list:
