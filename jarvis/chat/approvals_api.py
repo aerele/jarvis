@@ -159,15 +159,16 @@ def _parse_options(raw: str | None) -> list[str]:
 			return []
 
 
-def _may_act_on(conversation: str | None) -> bool:
-	# SM, or the owner of the linked conversation.
+def _may_act_on(conversation: str | None, user: str | None = None) -> bool:
+	# SM, or the owner of the linked conversation. ``user`` defaults to the session user.
+	user = user or frappe.session.user
 	if is_collaborative(conversation):
 		return False
-	if "System Manager" in frappe.get_roles():
+	if "System Manager" in frappe.get_roles(user):
 		return True
 	if not conversation:
 		return False
-	return frappe.db.get_value("Jarvis Conversation", conversation, "owner") == frappe.session.user
+	return frappe.db.get_value("Jarvis Conversation", conversation, "owner") == user
 
 
 def _require_cycle_count_plan_read(doc) -> None:
