@@ -259,6 +259,21 @@ class TestSync(ShippedCase):
 		with patch("frappe.log_error"):
 			self.assertEqual(shipped.sync_shipped()["skipped"], 1)
 
+	def test_optional_roles_are_served_and_said_only_to_a_person_who_lacks_a_right(self):
+		from jarvis.agents.site_templates import modules, reach
+
+		_doc, data = self.exported()
+		self.write({**data, "roles": ["Fleet Manager"]})
+		self.assertEqual(modules.shipped_roles(), {data["template_id"]: ["Fleet Manager"]})
+		self.assertEqual(
+			reach.role_line(["Fleet Manager"], OTHER), "Ask your admin for this role: Fleet Manager."
+		)
+		self.assertEqual(reach.role_line(["Fleet Manager"], "Administrator"), "")
+		for bad in ([], "Fleet Manager", ["<b>x</b>"], [5]):
+			with self.subTest(bad=bad), patch("frappe.log_error"):
+				self.write({**data, "roles": bad})
+				self.assertEqual(shipped.sync_shipped()["skipped"], 1)
+
 	def test_a_company_template_takes_the_module_of_its_first_stack(self):
 		from jarvis.agents.site_templates import modules
 

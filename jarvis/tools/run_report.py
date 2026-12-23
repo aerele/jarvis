@@ -1,4 +1,6 @@
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 import frappe
 from frappe.desk.query_report import run as frappe_run_report
@@ -15,6 +17,21 @@ from jarvis.exceptions import (
 from jarvis.tools import _prepared_reports
 from jarvis.tools._report_scope import attach_scope, resolve_scope
 
+_LIVE = ContextVar("jarvis_run_report_live", default=False)
+
+
+@contextmanager
+def live_rows():
+	"""Inside this block ``run_report`` runs every report now, a Prepared Report too, and starts no
+	background work: for a routine step, which is a background job already and cannot come back for a
+	finished copy. Frappe marks a report prepared by itself once it takes 15 seconds, so any report
+	may become one. A context, not a tool argument: a model can never ask for it."""
+	token = _LIVE.set(True)
+	try:
+		yield
+	finally:
+		_LIVE.reset(token)
+
 
 def run_report(report_name: str, filters: dict | str | None = None) -> dict:
 	"""Execute a saved Frappe Report by name.
@@ -30,7 +47,7 @@ def run_report(report_name: str, filters: dict | str | None = None) -> dict:
 	frappe.PermissionError on denial; we translate that to PermissionDeniedError
 	so all tools share one exception contract.
 	"""
-	return _run_report(report_name, filters)
+	return _run_report(report_name, filters, live=_LIVE.get())
 
 
 def _run_report(
@@ -39,6 +56,7 @@ def _run_report(
 	*,
 	inline_only: bool = False,
 	no_background: bool = False,
+	live: bool = False,
 ) -> dict:
 	"""The body of ``run_report``. ``inline_only`` is for a report snapshot reload and is
 	not a tool argument: a Prepared Report raises ``SnapshotReloadRefused`` instead of
@@ -49,7 +67,10 @@ def _run_report(
 	and wants every row in one call: a Prepared Report answers with its finished copy for
 	these filters (every row, ``prepared: True`` and its ``as_of``), and with no finished
 	copy it runs inline (``ignore_prepared_report``) as the user, under the sandbox's own
-	deadline and read-only enforcement (``prepared: False``)."""
+	deadline and read-only enforcement (``prepared: False``).
+
+	``live`` (``live_rows``) always runs the report now, with the defaults Desk sends, so its
+	numbers are today's and equal what the person sees on the report's own page."""
 	if not report_name:
 		raise InvalidArgumentError("report_name is required")
 	filters = _normalize_filters(filters)
@@ -74,6 +95,10 @@ def _run_report(
 	if not frappe.db.exists("Report", report_name):
 		raise routine_names.unknown_report(report_name)
 	filters, scope = resolve_scope(report_name, filters)
+
+	if live:
+		filled = _prepared_reports.gate_and_fill(report_name, filters, user=frappe.session.user)
+		return attach_scope(_inline(report_name, filled), scope)
 
 	# A raw get_value on the named report reads the correct flag even for a
 	# Custom Report (get_report_doc carries the custom doc's own prepared_report).
@@ -111,11 +136,14 @@ def _copy_or_inline(report_name: str, filters: dict) -> dict:
 	state, completed = _prepared_reports.peek(report_name, filled, user=user)
 	if state == "ready" and completed is not None:
 		return {**completed, "prepared": True}
+	return {**_inline(report_name, filled), "prepared": False}
+
+
+def _inline(report_name: str, filled: dict) -> dict:
 	try:
-		data = frappe_run_report(report_name=report_name, filters=filled, ignore_prepared_report=True)
+		return frappe_run_report(report_name=report_name, filters=filled, ignore_prepared_report=True)
 	except frappe.PermissionError as e:
 		raise PermissionDeniedError(str(e) or f"no permission to run report {report_name}") from e
-	return {**data, "prepared": False}
 
 
 def _normalize_filters(filters: dict | str | None) -> dict:

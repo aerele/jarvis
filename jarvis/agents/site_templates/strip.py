@@ -372,6 +372,7 @@ def _re(regex):
 
 # Place in the snapshot ("*" = any list item) -> the check a value there must pass to be
 # skipped by the portable check. The store refuses a value that fails at these places.
+NUMBER_LIST_RE = re.compile(r"\A\d{1,6}(\s*,\s*\d{1,6})*\Z")
 SHAPES = {
 	("agent", "avatar_shape"): lambda v: v in contract.AVATAR_SHAPES,
 	("agent", "avatar_color"): _re(contract.AVATAR_COLOR_RE),
@@ -1151,16 +1152,25 @@ def _filter_items(filters):
 
 
 def _record_filters(params: dict, filters, paths: bool = False) -> list[str]:
-	"""``_link_filters`` of a step's record type, or, for a report, its filters named after a
-	record type (``company``, ``customer_group``): a report does not say what a filter links to."""
+	"""``_link_filters`` of a step's record type. A report's filters have no record type to ask, so
+	every one may name a record (``party``, ``item_code``) unless the report declares it as a date, a
+	number or a choice (``report.plain_filters``)."""
 	if not params.get("report"):
 		return _link_filters(params.get("doctype"), filters, paths=paths)
-	found = []
-	for name, value in filters.items() if isinstance(filters, dict) else ():
-		# ``party_type: Customer`` holds a record type, the same on every site.
-		if is_doctype(frappe.unscrub(str(name))) and (paths or (_fixed(value) and not is_doctype(value))):
-			found.append(name)
-	return found
+	from jarvis.agents.steps import report
+
+	named = filters if isinstance(filters, dict) else {}
+	plain = report.plain_filters(params["report"]) if named else set()
+	return [
+		str(name)
+		for name, value in named.items()
+		if name not in plain and (paths or (_fixed(value) and not _says_no_record(value)))
+	]
+
+
+def _says_no_record(value) -> bool:
+	"""A record type (``party_type: Customer``) or numbers (``range: 30, 60``): the same on every site."""
+	return isinstance(value, str) and (bool(NUMBER_LIST_RE.match(value)) or is_doctype(value))
 
 
 def _link_filters(doctype, filters, paths: bool = False) -> list[str]:

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 import frappe
 
 from jarvis.agents import step_registry
-from jarvis.agents.site_templates import reach, strip
+from jarvis.agents.builder import write_scope
+from jarvis.agents.site_templates import api, modules, reach, strip
 from jarvis.agents.steps import report as report_step
-from jarvis.tests._user_agent_helpers import OTHER, OWNER
+from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
+from jarvis.tests.test_agents_builder_templates_use import TemplateUseCase
 from jarvis.tests.test_agents_runner import TOOLS
 from jarvis.tests.test_agents_runner import TestRoutineRunner as _Base
 
@@ -94,21 +97,19 @@ class TestReportStep(_Base):
 	def test_a_report_a_routine_cannot_run_is_refused_when_saved(self):
 		cases = {
 			"no report": "AF no such report",
-			"background": self.make_report(prepared_report=1),
 			"switched off": self.make_report(disabled=1),
 		}
 		for words, name in cases.items():
 			with self.subTest(words), self.assertRaisesRegex(frappe.ValidationError, words):
 				self.routine(self.step(report=name))
 
-	def test_a_report_made_heavy_after_the_save_stops_the_run_and_starts_nothing(self):
+	def test_a_report_frappe_made_a_background_report_still_runs_now(self):
+		"""Frappe marks a report prepared by itself once it takes 15 seconds."""
 		routine = self.routine(self.step())
 		frappe.db.set_value("Report", self.report, "prepared_report", 1)
+		frappe.clear_document_cache("Report", self.report)
 		before = frappe.db.count("Prepared Report")
-		try:
-			self.assertEqual(self.run_row(self.run_now(routine)).status, "failed")
-		except frappe.ValidationError as e:
-			self.assertIn("background", str(e))
+		self.assertEqual(self.output(self.run_now(routine))["totals"], {"due": TOTAL})
 		self.assertEqual(frappe.db.count("Prepared Report"), before)
 
 	def test_a_change_never_takes_its_record_from_a_report_line(self):
@@ -133,12 +134,22 @@ class TestReportStep(_Base):
 		with self.assertRaises(frappe.ValidationError):
 			step_registry.check_shape([row(1, "erp.report", "o", report="{{today}}", fields=["party"])])
 
-	def test_a_template_may_not_carry_a_fixed_company_in_a_report_filter(self):
-		def fields(filters):
-			return strip._record_filters({"report": self.report}, filters)
+	def test_a_template_may_not_carry_a_fixed_record_in_a_report_filter(self):
+		def fields(filters, paths=False):
+			return strip._record_filters({"report": "Accounts Receivable Summary"}, filters, paths)
 
-		self.assertEqual(fields({"company": "Aerele Ltd", "range": "30, 60"}), ["company"])
-		self.assertEqual(fields({"company": "{{person.company}}", "party_type": "Customer"}), [])
+		fixed = {"company": "Aerele Ltd", "party": ["Asha Traders"], "made_up": "Asha"}
+		self.assertEqual(fields(fixed), ["company", "party", "made_up"])
+		same_everywhere = {
+			"company": "{{person.company}}",
+			"party_type": "Customer",
+			"range": "30, 60, 90",
+			"ageing_based_on": "Due Date",
+			"report_date": "2026-01-31",
+		}
+		self.assertEqual(fields(same_everywhere), [])
+		# a question that fills a date may keep its default; one that names a party may not
+		self.assertEqual(fields({"party": "{{ask.who}}", "report_date": "{{today-7}}"}, True), ["party"])
 
 	def test_the_routine_counts_as_about_the_record_type_of_its_report(self):
 		self.assertEqual(reach.doctypes_of([self.template_routine()]), ["ToDo"])
@@ -148,6 +159,66 @@ class TestReportStep(_Base):
 
 	def template_routine(self) -> dict:
 		return {"title": "Due", "steps": [{"step": "erp.report", "params": self.step()[1]}]}
+
+
+class TestReportTemplate(TemplateUseCase):
+	"""A routine with a report goes from its maker to another person as a template."""
+
+	REPORT = "Accounts Receivable Summary"
+
+	def prepare(self) -> None:
+		steps = [
+			{
+				"step_no": 1,
+				"step": "erp.report",
+				"out": "owed",
+				"params_json": json.dumps(
+					{
+						"report": self.REPORT,
+						"filters": {"company": "{{person.company}}", "range": "30, 60, 90, 120"},
+						"fields": ["party", "outstanding"],
+						"order_by": "outstanding desc",
+						"limit": 20,
+					}
+				),
+			},
+			{
+				"step_no": 2,
+				"step": "notify.owner",
+				"params_json": json.dumps({"template": "{count} owe us", "input_from": "owed.rows"}),
+			},
+		]
+		frappe.db.set_value(
+			"Jarvis User Agent",
+			frappe.db.get_value("Jarvis Routine", self.routine_name, "agent"),
+			"tools_json",
+			json.dumps([*json.loads(TOOLS), "run_report"]),
+		)
+		with _as(OWNER), write_scope():
+			doc = frappe.get_doc("Jarvis Routine", self.routine_name)
+			doc.set("steps", steps)
+			doc.save(ignore_permissions=True)
+		self.finish_run(self.routine_name)
+
+	def test_a_person_with_the_right_gets_the_step_and_one_without_is_told_early(self):
+		self.share()
+		[step, _tell] = self.snapshot()["routines"][0]["steps"]
+		self.assertEqual(step["params"]["report"], self.REPORT)
+		with _as(OTHER):
+			warned = api.get_template(self.row.name)["data"]["warnings"]
+		self.assertTrue(any(self.REPORT in line for line in warned), warned)
+		with patch.object(modules, "shipped_roles", return_value={self.tid: ["Accounts User"]}):
+			refused = self.tool("propose_agent", user=OTHER, **self.make_args())
+			self.assertIn("Ask your admin for this role: Accounts User.", refused["problems"])
+			self.assertIn(self.REPORT, json.dumps(refused))
+			answer = self.park("save_agent", self.make_args(), user=OTHER)[0]
+			self.assertFalse(answer["ok"])
+			self.assertIn("Ask your admin for this role: Accounts User.", json.dumps(answer))
+		# A card commits, so the role is taken back by hand.
+		self.addCleanup(lambda: frappe.get_doc("User", OTHER).remove_roles("Accounts User"))
+		frappe.get_doc("User", OTHER).add_roles("Accounts User")
+		card, _sealed, _token = self.parked("save_agent", self.make_args(), user=OTHER)
+		self.assertIn("Run the report", json.dumps(card))
 
 
 for _name in [n for n in dir(_Base) if n.startswith("test_")]:

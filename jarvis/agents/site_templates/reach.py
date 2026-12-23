@@ -18,6 +18,7 @@ from jarvis.agents.site_templates import strip
 MAX_WARNINGS = 10
 MAX_TITLE = 60
 USES_REPORT = 'Routine "{title}" uses the report {report}, which you cannot open.'
+ASK_ROLE = "Ask your admin for this role: {roles}."
 WORKS_ON = 'Routine "{title}" works on {doctype} records, which you cannot {what}.'
 _WORDS = {"read": "open", "create": "create", "write": "change"}
 
@@ -46,6 +47,13 @@ def warnings(routines, user: str) -> list[str]:
 		what = _WORDS["read"] if "read" in missing else _(" or ").join(_(_WORDS[p]) for p in missing)
 		lines.append(_(WORKS_ON).format(title=title[:MAX_TITLE], doctype=doctype, what=what))
 	return [*lines, *_report_lines(routines, user)][:MAX_WARNINGS]
+
+
+def role_line(roles: list[str], user: str) -> str:
+	"""What to ask an admin for: the template's ``roles`` this person lacks, or "" for none. Said
+	only next to a real warning: a site may give the same rights through a role of its own."""
+	missing = [r for r in roles if r not in frappe.get_roles(user)]
+	return _(ASK_ROLE).format(roles=", ".join(missing)) if missing else ""
 
 
 def _report_lines(routines, user: str) -> list[str]:

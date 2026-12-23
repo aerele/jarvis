@@ -1051,7 +1051,18 @@ class Use:
 			)
 		# Another person's template: the refusal (HTML-stripped on the way) names no template
 		# text; the propose answer lists each problem, fenced.
-		frappe.throw(_(CANNOT_MAKE).format(count=count, tid=self.tid))
+		frappe.throw(
+			" ".join(x for x in (_(CANNOT_MAKE).format(count=count, tid=self.tid), self.role_line()) if x)
+		)
+
+	def role_line(self) -> str:
+		"""The roles a ready-made template names that the person lacks, next to a problem only. Role
+		names come from the shipped file, so they are never another person's text."""
+		from jarvis.agents.site_templates import modules, reach
+
+		if not self.problems:
+			return ""
+		return reach.role_line(modules.shipped_roles().get(self.tid, []), self.user)
 
 	def answer(self) -> dict:
 		"""The propose answer: what the model needs to ask and check, no brief, skill body or
@@ -1065,7 +1076,7 @@ class Use:
 			"questions": [_question_out(q) for q in self.questions],
 			"routines": self._routine_lines(),
 		}
-		problems = self.problem_lines()
+		problems = [line for line in (*self.problem_lines(), self.role_line()) if line]
 		ready = self.answered and not problems
 		out = {
 			"valid": ready,

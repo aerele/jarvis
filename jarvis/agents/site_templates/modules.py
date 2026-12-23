@@ -7,11 +7,15 @@ shows under All only). Nothing is stored: this is read when the list is built.
 
 A ready-made file may also carry an optional top-level ``color`` (``#rrggbb``), outside the
 snapshot too: the card face colour, so the ready-made templates do not all look alike.
+
+And an optional top-level ``roles``: the ERPNext roles the agent's work needs. They are only said, to
+a person who cannot open what the template works on. They never give a right.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from jarvis.agents import contract
@@ -37,6 +41,9 @@ STACK_MODULE = {
 	"aerele.stock": "Stock",
 }
 
+MAX_ROLES = 5
+ROLE_RE = re.compile(r"\A[A-Za-z][A-Za-z0-9 &-]{0,59}\Z")
+
 _cache: dict[str, tuple] = {}
 
 
@@ -46,6 +53,15 @@ def valid(module) -> bool:
 
 def valid_color(color) -> bool:
 	return isinstance(color, str) and bool(contract.AVATAR_COLOR_RE.match(color))
+
+
+def valid_roles(roles) -> bool:
+	return (
+		isinstance(roles, list)
+		and 1 <= len(roles) <= MAX_ROLES
+		and all(isinstance(r, str) and ROLE_RE.match(r) for r in roles)
+		and len(set(roles)) == len(roles)
+	)
 
 
 def shipped_modules() -> dict[str, str]:
@@ -59,7 +75,12 @@ def shipped_colors() -> dict[str, str]:
 	return _shipped("color")
 
 
-def _shipped(key: str) -> dict[str, str]:
+def shipped_roles() -> dict[str, list[str]]:
+	"""``{template_id: [role, ...]}``: the roles a ready-made file names, if any."""
+	return _shipped("roles")
+
+
+def _shipped(key: str) -> dict:
 	from jarvis.agents.site_templates import shipped
 
 	out = {}
@@ -77,11 +98,16 @@ def _file_meta(path: Path) -> dict:
 		data = json.loads(path.read_text(encoding="utf-8"))
 		data = data if isinstance(data, dict) else {}
 		module, color = data.get("module"), data.get("color")
-		meta = {"module": module if valid(module) else "", "color": color if valid_color(color) else ""}
+		roles = data.get("roles")
+		meta = {
+			"module": module if valid(module) else "",
+			"color": color if valid_color(color) else "",
+			"roles": roles if valid_roles(roles) else [],
+		}
 		_cache[str(path)] = (stamp, meta)
 		return meta
 	except (OSError, ValueError):
-		return {"module": "", "color": ""}
+		return {"module": "", "color": "", "roles": []}
 
 
 def of_stacks(stacks) -> str:

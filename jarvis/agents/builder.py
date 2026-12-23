@@ -1483,7 +1483,7 @@ GUIDE_STEPS = (
 	"erp.list {doctype, fields, filters, order_by, limit} finds records; erp.get opens one; "
 	"erp.report {report, filters, fields, order_by, limit} runs a saved ERPNext report and gives rows, "
 	"totals (the report's own total row) and count: use it, not erp.list, for a total or a balance "
-	"('who owes us': Accounts Receivable Summary), and input_from 'out.rows' for its lines; "
+	"('who owes us': Accounts Receivable Summary), and input_from 'out.rows' for its lines (a flat report: one with its own subtotal rows gives those too); "
 	"think.json {prompt, input_from, output_schema, validators, for_each} writes text or values "
 	"from an earlier output (the model fills values only; output_schema is a full JSON Schema "
 	"of an object; add the validator names_and_numbers_from_input when its records feed a "
