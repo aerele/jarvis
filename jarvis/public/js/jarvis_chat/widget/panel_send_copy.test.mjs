@@ -89,3 +89,10 @@ test("isKnownRefusal: our copy outranks a server sentence only for known codes",
   assert.equal(isKnownRefusal("release_update_required"), true);
   assert.equal(isKnownRefusal("nonsense"), false);
 });
+
+test("sendRefusalMessage: a reason that is a server sentence is shown as sent", () => {
+  assert.equal(
+    sendRefusalMessage("Type a message before sending.", "Jarvis"),
+    "Type a message before sending."
+  );
+});
