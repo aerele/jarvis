@@ -175,7 +175,8 @@ function titleOf(card, v) {
 function statusOf(v) {
 	if (v.phase === "review") return `${v.selected} of ${v.selectable} selected`;
 	const parts = [];
-	if (v.failed) parts.push(`${v.failed} failed`);
+	// once the run is over the badge beside the title says how many failed
+	if (v.failed && v.phase !== "failed") parts.push(`${v.failed} failed`);
 	if (v.removed) parts.push(`${v.removed} removed`);
 	if (v.waiting) parts.push(`${v.waiting} waiting`);
 	return parts.join(", ");

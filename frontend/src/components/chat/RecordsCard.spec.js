@@ -116,8 +116,7 @@ describe("RecordsCard", () => {
 		release();
 		await flushPromises();
 		expect(api.confirmRows).toHaveBeenCalledTimes(1);
-		expect(w.find("[data-records-count]").exists()).toBe(true);
-		expect(w.find("[data-records-count]").text()).toBe("1 of 3 created");
+		expect(w.find("[data-records-title]").text()).toBe("1 of 3 Tasks created");
 		expect(w.find("[data-records-primary]").text()).toBe("Create 2 more");
 	});
 
@@ -307,7 +306,7 @@ describe("RecordsCard", () => {
 				Array.from({ length: 29 }, (_, i) => i)
 			);
 			expect(api.confirmRows).not.toHaveBeenCalled();
-			expect(w.find("[data-records-count]").text()).toBe("Starting");
+			expect(w.find("[data-records-primary]").text()).toBe("Starting");
 			w.unmount();
 		});
 

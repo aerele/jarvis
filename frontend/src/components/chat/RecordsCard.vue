@@ -349,13 +349,12 @@ const primaryOff = computed(() => {
 					data-records-badge
 				/>
 				<span class="rc-flex"></span>
+				<!-- the paused title already says "87 of 200 Tasks created", and the button says "Starting" -->
 				<span
-					v-if="view.phase === 'running' || view.phase === 'idle'"
+					v-if="view.phase === 'running' && !view.starting"
 					class="rc-count"
 					data-records-count
-					>{{
-						view.starting ? "Starting" : `${view.created} of ${view.requested} created`
-					}}</span
+					>{{ view.created }} of {{ view.requested }} created</span
 				>
 			</div>
 			<Progress
