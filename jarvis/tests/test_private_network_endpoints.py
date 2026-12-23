@@ -144,15 +144,35 @@ class TestPrivateSetupTargets(_AdminUser):
 		out = self._targets(
 			"https://fleet.klerk.in", resolved=["178.104.214.114", "178.104.214.114", "1.2.3.4"]
 		)
+		both = {
+			"admin_ips": ["1.2.3.4", "178.104.214.114"],
+			"port": 443,
+			"scheme": "https",
+		}
 		self.assertEqual(
 			out,
 			{
 				"admin_host": "fleet.klerk.in",
-				"admin_ips": ["1.2.3.4", "178.104.214.114"],
-				"port": 443,
-				"scheme": "https",
+				**both,
+				"extra_hosts": [{"admin_host": "join.fleet.klerk.in", **both}],
 			},
 		)
+
+	def test_the_new_name_as_the_configured_url_still_lists_the_old_name_too(self):
+		out = self._targets("https://join.fleet.klerk.in", resolved=["178.104.214.114"])
+		self.assertEqual(
+			[out["admin_host"]] + [t["admin_host"] for t in out["extra_hosts"]],
+			["join.fleet.klerk.in", "fleet.klerk.in"],
+		)
+
+	def test_an_explicit_api_url_is_listed_beside_the_admin_url_and_the_old_name_is_not(self):
+		out = self._targets(
+			"https://erp.reseller.example",
+			resolved=["1.2.3.4"],
+			conf={"jarvis_admin_api_url": "https://api.reseller.example"},
+		)
+		self.assertEqual(out["admin_host"], "erp.reseller.example")
+		self.assertEqual([t["admin_host"] for t in out["extra_hosts"]], ["api.reseller.example"])
 
 	def test_the_port_of_the_admin_url_is_kept_or_defaulted_by_scheme(self):
 		self.assertEqual(self._targets("https://fleet.klerk.in:8443")["port"], 8443)
@@ -164,7 +184,13 @@ class TestPrivateSetupTargets(_AdminUser):
 		out = self._targets("http://144.91.75.43:8083", error=AssertionError("no dns for a literal"))
 		self.assertEqual(
 			out,
-			{"admin_host": "144.91.75.43", "admin_ips": ["144.91.75.43"], "port": 8083, "scheme": "http"},
+			{
+				"admin_host": "144.91.75.43",
+				"admin_ips": ["144.91.75.43"],
+				"port": 8083,
+				"scheme": "http",
+				"extra_hosts": [],
+			},
 		)
 
 	def test_falls_back_to_site_config_when_dns_fails(self):
@@ -186,7 +212,16 @@ class TestPrivateSetupTargets(_AdminUser):
 	def test_no_dns_and_no_fallback_is_an_empty_list_not_an_error(self):
 		out = self._targets("https://fleet.klerk.in", error=socket.gaierror("x"))
 		self.assertEqual(
-			out, {"admin_host": "fleet.klerk.in", "admin_ips": [], "port": 443, "scheme": "https"}
+			out,
+			{
+				"admin_host": "fleet.klerk.in",
+				"admin_ips": [],
+				"port": 443,
+				"scheme": "https",
+				"extra_hosts": [
+					{"admin_host": "join.fleet.klerk.in", "admin_ips": [], "port": 443, "scheme": "https"}
+				],
+			},
 		)
 
 	def test_requires_a_jarvis_admin(self):
