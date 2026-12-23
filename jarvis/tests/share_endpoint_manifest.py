@@ -113,6 +113,14 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.api",
+	"Plugin-signed write-ledger status: the signed session bearer alone selects the conversation, and the call id is looked up only inside it; chat identifiers grant no authority.",
+	"""
+    tool_call_status
+    """,
+)
+
+_unrelated(
 	"jarvis.chat.site_pin",
 	"System Manager action re-checking this site's registration with admin; no conversation data.",
 	"""
