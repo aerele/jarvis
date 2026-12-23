@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   CANCEL_FALLBACK,
+  applyStuckCopy,
   OFFLINE,
   SESSION_EXPIRED,
   cancelCopy,
@@ -121,4 +122,25 @@ test("a 403 the server explained shows its own sentence, not 'session expired'",
     ),
     "File type is not allowed."
   );
+});
+
+test("a stuck AI change names its cause, with the admin step or a pointer to the admin", () => {
+  assert.equal(
+    applyStuckCopy("pending", true),
+    "Your AI change was sent, but no confirmation came back. Select Retry to send it again."
+  );
+  assert.equal(
+    applyStuckCopy("waiting", true),
+    "Your AI change is still waiting its turn. Wait a few minutes. If it does not finish, select Retry."
+  );
+  assert.equal(
+    applyStuckCopy("unreachable", false),
+    "Your ERP could not contact Jarvis to finish the AI change. Ask your workspace admin to retry the change."
+  );
+  assert.equal(
+    applyStuckCopy("rate_limited", true),
+    "Jarvis was limiting requests when your AI change was sent. Wait a few minutes, then select Retry."
+  );
+  for (const unknown of ["", "later", "constructor", undefined, null, 7])
+    assert.equal(applyStuckCopy(unknown, true), "");
 });

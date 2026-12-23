@@ -206,6 +206,36 @@ test("degradedActionable: a member gets no CTA for a stuck apply", () => {
   assert.match(out.text, /administrator/i);
 });
 
+// The server names why the apply stuck with one closed token (apply_state). An admin
+// reads the cause plus the step; a member the cause plus "ask your workspace admin"; a
+// token this build does not know keeps today's sentence.
+test("degradedMessage and degradedActionable: a stuck apply names its cause", () => {
+  const resp = {
+    ready: false,
+    reason: "llm_apply_stuck",
+    apply_state: "rate_limited",
+  };
+  assert.equal(
+    degradedMessage(resp),
+    "Your last AI update didn't finish, so replies may fail. Jarvis was limiting requests when your AI change was sent. Ask your workspace admin to retry the change."
+  );
+  const admin = degradedActionable(resp, "Jarvis", true);
+  assert.equal(
+    admin.text,
+    "Your last AI update didn't finish, so replies may fail. Jarvis was limiting requests when your AI change was sent. Wait a few minutes, then select Retry."
+  );
+  assert.equal(admin.cta.action, "resync");
+  const unknown = { ...resp, apply_state: "later" };
+  assert.match(
+    degradedMessage(unknown),
+    /Ask your administrator to retry it\.$/
+  );
+  assert.match(
+    degradedActionable(unknown, "Jarvis", true).text,
+    /Retry to finish it\.$/
+  );
+});
+
 // worker_warning is a separate, additive signal from the ready/gate/degraded
 // verdict: a workspace can be fully "ready" and still carry a worker warning.
 test("shouldWarnWorkers: true only when the backend flag is explicitly true", () => {
