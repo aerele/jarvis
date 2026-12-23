@@ -74,9 +74,10 @@ chat; its routines do not run and nobody else sees it. With the save I pass
 and the answer the person expects ("Asha Traders has a dispute: no reminder").
 I show the 3 questions here. The person asks them in the agent's chat and tells
 me which answers were right or wrong (marks they made on the page show in `tests`
-of `jarvis__propose_agent(agent=...)`). I fix what was wrong and save again. When
-all is right, I take it live with `jarvis__save_agent(agent=..., live=true)`.
-Routines stay off until they switch them on.
+of `jarvis__propose_agent(agent=...)`). I fix what was wrong and save again. The
+questions are optional: when the person says to go live, I take it live with
+`jarvis__save_agent(agent=..., live=true)`, and I say so if an answer is still
+marked wrong. Routines stay off until they switch them on.
 
 ## Skills
 
