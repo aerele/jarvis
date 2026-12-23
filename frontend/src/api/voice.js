@@ -22,14 +22,14 @@ function _audioFilename(blob) {
 
 // Pull the human reason out of a Frappe error response so the caller's
 // notifyActionError shows more than "(417)".
-function _frappeErr(data, status) {
+function _serverSaid(data) {
 	const message = messageText(firstServerMessage(data && data._server_messages));
 	if (message) return message;
 	if (data && typeof data.exception === "string") {
 		const tail = messageText(data.exception.split(":").pop());
 		if (tail) return tail;
 	}
-	return `transcription failed (${status})`;
+	return "";
 }
 
 // Recorded blob → verbatim transcript. Returns {ok, text, stt_ms, model}.
@@ -77,7 +77,14 @@ export async function transcribeAudio(
 	} catch (e) {
 		/* non-JSON error body */
 	}
-	if (!r.ok) throw new Error(_frappeErr(data, r.status));
+	if (!r.ok) {
+		// status and messages let actionErrorCopy show the sentence the server sent.
+		const said = _serverSaid(data);
+		throw Object.assign(new Error(said || `transcription failed (${r.status})`), {
+			status: r.status,
+			...(said ? { messages: [said] } : {}),
+		});
+	}
 	return (data && data.message) || data || {};
 }
 
