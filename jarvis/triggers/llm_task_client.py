@@ -103,7 +103,9 @@ def _reloaded_under_us(status: int, raw: bytes) -> bool:
 	except Exception:
 		return False
 	error = payload.get("error") if isinstance(payload, dict) else None
-	return isinstance(error, dict) and error.get("message") == _RELOADED_MESSAGE
+	# The gateway answers with either {"error": {"message": ...}} or {"error": "<message>"}.
+	message = error.get("message") if isinstance(error, dict) else error
+	return isinstance(message, str) and _RELOADED_MESSAGE in message
 
 
 def _is_starting_up(status: int, raw: bytes) -> bool:
