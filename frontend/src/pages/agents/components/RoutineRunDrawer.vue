@@ -132,7 +132,9 @@
 						:run="run.name"
 						:empty="tryEmpty"
 						@done="emit('update:modelValue', false)"
+						:rules="canChangeRules"
 						@tried="(r) => emit('changed', r)"
+						@change-rules="changeRules"
 					/>
 				</div>
 
@@ -270,8 +272,15 @@ import {
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
 	run: { type: Object, default: null },
+	// the host opens the agent's rules on change-rules (the agent panel's sections)
+	canChangeRules: { type: Boolean, default: false },
 });
-const emit = defineEmits(["update:modelValue", "retried", "changed"]);
+const emit = defineEmits(["update:modelValue", "retried", "changed", "change-rules"]);
+// Wrong on a try: the agent's rules open over the panel, the run view closes.
+function changeRules() {
+	emit("update:modelValue", false);
+	emit("change-rules");
+}
 
 const retrying = ref(false);
 const busy = ref("");

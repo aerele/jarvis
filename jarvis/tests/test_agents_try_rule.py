@@ -279,6 +279,5 @@ class TestWhatATryShowsBeforeRight(TryRuleCase):
 			[("Description", "Call Acme", "Mine", True)],
 		)
 		self.assertEqual(got["would_send"], {"to": "a@b.com", "subject": "Overdue", "body": body})
-		self.assertEqual(got["agent"], self.agent.name)
 		with _as(OTHER), self.assertRaises(frappe.PermissionError):
 			api_routines.get_try_detail(name, run)

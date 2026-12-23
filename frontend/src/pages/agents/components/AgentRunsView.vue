@@ -186,9 +186,9 @@ async function loadDetail(name) {
 	}
 }
 
-// A new try started from the run view (Run again) takes the drawer's place.
+// The run view shows each newer read of its run, and a new try (Run again) in its place.
 function changed(fresh) {
-	if (fresh && drawerRun.value && fresh.name !== drawerRun.value.name) drawerRun.value = fresh;
+	if (fresh && drawerRun.value) drawerRun.value = { ...drawerRun.value, ...fresh };
 	refresh();
 }
 

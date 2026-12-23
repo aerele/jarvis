@@ -312,8 +312,8 @@ def mark_try(name: str, run: str, verdict: str) -> dict:
 @require_jarvis_user
 def get_try_detail(name: str, run: str) -> dict:
 	"""Routine owner only, her own try ``run`` of the routine ``name``: what to look at before Right.
-	``data``: ``{agent, compare: [{label, value, yours, differs}], yours_ref, would_send: {to,
-	subject, body} | None}``."""
+	``data``: ``{compare: [{label, value, yours, differs}], yours_ref, would_send: {to, subject,
+	body} | None}``."""
 	from jarvis.agents.creation import practice
 
 	return {"ok": True, "data": practice.try_detail(name, run)}

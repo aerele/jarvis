@@ -183,8 +183,10 @@
 		<RoutineRunDrawer
 			v-model="drawerOpen"
 			:run="drawerRun"
+			can-change-rules
 			@retried="load"
 			@changed="changed"
+			@change-rules="emit('change-rules')"
 		/>
 	</section>
 </template>
@@ -224,7 +226,7 @@ const props = defineProps({
 	// "Last run 9:00 am, done": the line under View runs
 	lastRun: { type: String, default: "" },
 });
-const emit = defineEmits(["ask", "send", "view-runs", "practiced"]);
+const emit = defineEmits(["ask", "send", "view-runs", "practiced", "change-rules"]);
 
 const router = useRouter();
 const openPage = (routine) =>

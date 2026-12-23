@@ -892,10 +892,12 @@ describe("RoutineRunDrawer: Right or Wrong for a try", () => {
 	it("Wrong offers Change rules and Run again; Run again starts a new try in its place", async () => {
 		api.markTry.mockResolvedValue({ name: "r1", enabled: 0 });
 		api.tryRoutine.mockResolvedValue({ name: "run2", routine: "r1", status: "queued" });
-		const w = await open(finished());
+		const w = mount(RoutineRunDrawer, {
+			props: { modelValue: true, run: finished(), canChangeRules: true },
+		});
+		await flushPromises();
 		await w.find("[data-mark-wrong]").trigger("click");
 		await flushPromises();
-		expect(w.find("[data-change-rules]").text()).toBe("Change rules");
 		await w.find("[data-run-again]").trigger("click");
 		await flushPromises();
 		expect(api.tryRoutine).toHaveBeenCalledWith("r1");
@@ -903,7 +905,19 @@ describe("RoutineRunDrawer: Right or Wrong for a try", () => {
 			{ name: "run2", routine: "r1", status: "queued" },
 		]);
 		await w.find("[data-change-rules]").trigger("click");
+		expect(w.emitted("change-rules")).toEqual([[]]);
 		expect(w.emitted("update:modelValue")).toEqual([[false]]);
+	});
+
+	it("keeps Right shut until what it would do is shown, and offers to load it again", async () => {
+		api.getTryDetail.mockRejectedValueOnce(new Error("timeout"));
+		const w = await open(finished());
+		expect(w.find("[data-mark-right]").attributes("disabled")).toBeDefined();
+		expect(w.find("[data-try-detail-failed]").exists()).toBe(true);
+		await w.find("[data-try-detail-retry]").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-try-detail-failed]").exists()).toBe(false);
+		expect(w.find("[data-mark-right]").attributes("disabled")).toBeUndefined();
 	});
 
 	it("after Right it asks to switch on, and Switch on calls the switch and closes", async () => {

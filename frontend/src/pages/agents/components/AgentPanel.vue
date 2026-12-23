@@ -76,6 +76,7 @@
 								@send="(text) => emit('send', text)"
 								@view-runs="runsOpen = true"
 								@practiced="reloadAgent"
+								@change-rules="askChangeRules"
 							/>
 							<AgentComputerSection :agent="agent" @setup="openComputerSettings" />
 							<section data-section="connections" class="flex flex-col gap-2">

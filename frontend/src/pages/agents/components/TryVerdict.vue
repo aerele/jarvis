@@ -50,6 +50,12 @@
 				{{ detail.would_send.body }}
 			</div>
 		</div>
+		<div v-if="failed" data-try-detail-failed class="flex flex-wrap items-center gap-2">
+			<span class="flex-1 text-p-base text-ink-red-4">
+				Could not load what it would change or send.
+			</span>
+			<Button data-try-detail-retry label="Try again" variant="subtle" @click="loadDetail" />
+		</div>
 		<p v-if="empty && !verdict" data-try-empty class="text-sm text-ink-gray-6">
 			It found nothing to act on this time, so this try shows little.
 		</p>
@@ -80,11 +86,12 @@
 				Change what it got wrong, then try it again.
 			</span>
 			<Button
+				v-if="rules"
 				data-change-rules
 				variant="ghost"
 				label="Change rules"
 				:disabled="!!busy"
-				@click="changeRules"
+				@click="emit('change-rules')"
 			/>
 			<Button
 				data-run-again
@@ -108,7 +115,7 @@
 				data-mark-right
 				label="Right"
 				variant="subtle"
-				:disabled="!!busy"
+				:disabled="!!busy || !loaded"
 				@click="mark('right')"
 			/>
 		</div>
@@ -121,7 +128,6 @@
 // routine act with no question, so before it this shows what the try would do: its record next to
 // the person's own latest one, and the mail it would send in full (only for her own routine and try).
 import { ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
 import { Button, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { errHtml } from "@/lib/errors";
@@ -131,18 +137,22 @@ const props = defineProps({
 	run: { type: String, required: true },
 	// the try found nothing to act on: Right proves little, so say so
 	empty: { type: Boolean, default: false },
+	// the host can open the agent's rules (the agent panel): Wrong then offers Change rules
+	rules: { type: Boolean, default: false },
 });
-// done: Keep it off, Switch on or Change rules was pressed; the host closes and reads the routine
-// again. tried: Run again started a new try (its RunDTO), shown in place of this one.
-const emit = defineEmits(["done", "tried"]);
-const route = useRoute();
-const router = useRouter();
+// done: Keep it off or Switch on was pressed; the host closes and reads the routine again.
+// tried: Run again started a new try (its RunDTO), shown in place of this one.
+// change-rules: open the agent's rules, as Wrong in the old practice did.
+const emit = defineEmits(["done", "tried", "change-rules"]);
 
-const NONE = { agent: "", compare: [], yours_ref: "", would_send: null };
+const NONE = { compare: [], yours_ref: "", would_send: null };
 const verdict = ref("");
 const isOn = ref(false);
 const busy = ref("");
 const detail = ref(NONE);
+// Right lets the routine act with no question: it waits until what the try would do is shown.
+const loaded = ref(false);
+const failed = ref(false);
 
 // "Would send to <to>: <subject>", on one line.
 const wouldSendHead = (w) =>
@@ -150,11 +160,14 @@ const wouldSendHead = (w) =>
 
 async function loadDetail() {
 	const asked = props.run;
+	failed.value = false;
 	try {
 		const res = await api.getTryDetail(props.routine, asked);
-		if (asked === props.run) detail.value = { ...NONE, ...(res || {}) };
+		if (asked !== props.run) return;
+		detail.value = { ...NONE, ...(res || {}) };
+		loaded.value = true;
 	} catch {
-		// the try's own result above still shows what it did
+		if (asked === props.run) failed.value = true;
 	}
 }
 watch(
@@ -163,6 +176,7 @@ watch(
 		verdict.value = "";
 		isOn.value = false;
 		detail.value = NONE;
+		loaded.value = false;
 		loadDetail();
 	},
 	{ immediate: true }
@@ -179,17 +193,6 @@ async function mark(v) {
 	} finally {
 		busy.value = "";
 	}
-}
-
-// The routine page is where its steps and rules change; on that page already, just close.
-function changeRules() {
-	const here = route?.name === "RoutineBuilder" && route.params?.routine === props.routine;
-	if (!here && detail.value.agent && router)
-		router.push({
-			name: "RoutineBuilder",
-			params: { agent: detail.value.agent, routine: props.routine },
-		});
-	emit("done");
 }
 
 async function runAgain() {

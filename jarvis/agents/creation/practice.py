@@ -237,9 +237,8 @@ def mark_try(routine: str, run: str, verdict: str) -> dict:
 def try_detail(routine: str, run: str) -> dict:
 	"""What a person needs to judge her try ``run`` of her own routine before Right: the first
 	record it would make or change next to her own latest record of that type (``compare``,
-	``yours_ref``), the first mail it would send in full (``would_send``), and the routine's
-	``agent`` (where its page is)."""
-	agent = _own_try(routine, run)
+	``yours_ref``), and the first mail it would send in full (``would_send``)."""
+	_own_try(routine, run)
 	items = _plan_items(run)
 	mail = next((e for e in items if e.get("tool") == "send_email"), None)
 	record = next(
@@ -251,7 +250,6 @@ def try_detail(routine: str, run: str) -> dict:
 		else ([], "")
 	)
 	return {
-		"agent": agent,
 		"compare": compare,
 		"yours_ref": yours_ref,
 		"would_send": _would_send(mail.get("shown") or {}, mail.get("args") or {}) if mail else None,
