@@ -1936,6 +1936,13 @@ def _assemble_prompt(
 
 		drained_notes = read_actor_notes(binding)
 	drained_ids = [e["id"] for e in drained_notes]
+	# Made from this message and never stored, so it stays out of ``drained_ids``.
+	if binding is None and msg_row.get("origin") in (None, "", "human", "delegated"):
+		from jarvis.agents.teamwork import mention_note
+
+		mention = mention_note(conv, typed, chat_user)
+		if mention:
+			drained_notes = [*drained_notes, {"id": "agent-mention", "text": mention}]
 	notes_clause = ""
 	if drained_notes:
 		safe_notes = "; ".join(
