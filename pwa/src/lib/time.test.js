@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatDuration, parseTs, relativeTime, spanBetween } from "./time.js";
+import { formatDuration, parseTs, relativeTime, settledFailureMs, spanBetween } from "./time.js";
 
 // Regression guard for the bug the module was written to fix: Frappe returns
 // "YYYY-MM-DD HH:MM:SS" and Safari refuses that form, so every timestamp in the
@@ -65,4 +65,15 @@ test("spanBetween: a real span formats, and a backwards span is refused", () => 
 	assert.equal(spanBetween("2026-07-13 14:02:11", "2026-07-13 14:02:19"), "8s");
 	assert.equal(spanBetween("2026-07-13 14:02:19", "2026-07-13 14:02:11"), "");
 	assert.equal(spanBetween("", "2026-07-13 14:02:19"), "");
+});
+
+// The failure text says "the limit has reset" from this time. The stamp has no
+// time zone, so a fresh failure must get no time at all: a wrong one would tell
+// the user a wait is over while it still runs.
+test("settledFailureMs: only a failure older than any time-zone gap gets a time", () => {
+	const now = parseTs("2026-07-15 12:00:00");
+	assert.equal(settledFailureMs("2026-07-15 09:00:00", now), undefined);
+	assert.equal(settledFailureMs("2026-07-14 11:00:00", now), undefined);
+	assert.equal(settledFailureMs("2026-07-14 09:00:00", now), parseTs("2026-07-14 09:00:00"));
+	assert.equal(settledFailureMs("", now), undefined);
 });
