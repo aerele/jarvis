@@ -1,6 +1,12 @@
 import { computed, onScopeDispose, ref, watch } from "vue";
 import { getFileBoxSourceState, setFileBoxSource } from "@/api/fileboxSource";
+import { causeOf, isPermissionError } from "@/lib/chatErrorCopy";
 import { errMessage } from "@/lib/errors";
+
+// A role refusal on a live session is not an expired session: name it, as ChatView does.
+const ROLE_REFUSED = "Your role has no right to do this. Ask your workspace admin for access.";
+const sourceError = (e, fallback) =>
+	isPermissionError(e) && !causeOf(e) ? ROLE_REFUSED : errMessage(e, fallback);
 
 // This control owns no transcript, composer or approval state.
 export function useFileBoxSource(props) {
@@ -29,7 +35,7 @@ export function useFileBoxSource(props) {
 			const response = await read(session());
 			if (valid(id)) state.value = response;
 		} catch (e) {
-			if (valid(id)) error.value = errMessage(e, "Could not check the source file.");
+			if (valid(id)) error.value = sourceError(e, "Could not check the source file.");
 		} finally {
 			if (valid(id)) loading.value = false;
 		}
@@ -63,10 +69,10 @@ export function useFileBoxSource(props) {
 				const response = await read(selection);
 				if (!valid(id)) return;
 				state.value = response;
-				if (!current.value) error.value = errMessage(e, "Could not select this source.");
+				if (!current.value) error.value = sourceError(e, "Could not select this source.");
 			} catch (readError) {
 				if (valid(id))
-					error.value = errMessage(
+					error.value = sourceError(
 						readError,
 						"Could not confirm the source. Check it again."
 					);
