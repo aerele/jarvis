@@ -33,9 +33,7 @@
 			class="flex flex-wrap items-center gap-2.5 text-p-base text-ink-gray-8"
 		>
 			<span v-if="added" data-added-line>{{ addedLine }}</span>
-			<span v-else
-				>{{ madeName }} is made as a draft. Next, it practises on your records.</span
-			>
+			<span v-else>{{ madeName }} is made as a draft. Open it and try it.</span>
 			<Button data-open-agent variant="solid" label="Open it" @click="openAgent" />
 		</div>
 		<AgentSetupDialog
@@ -58,7 +56,6 @@ import { Button } from "frappe-ui";
 import { AVATAR_COLORS } from "@/lib/agentAvatar";
 import AgentAvatar from "@/pages/agents/components/AgentAvatar.vue";
 import { getAgent } from "@/api/agentsFramework";
-import { fresh } from "@/lib/agentPractice";
 import AgentSetupDialog from "@/pages/agents/components/AgentSetupDialog.vue";
 
 const props = defineProps({
@@ -80,6 +77,7 @@ const router = useRouter();
 const open = ref(false);
 const loaded = ref(false);
 const madeName = ref("");
+const draft = ref(false);
 const row = ref(props.madeRow);
 // the setup added to an agent she already had: {routines}, or null for a new agent
 const added = ref(null);
@@ -88,9 +86,11 @@ const addedLine = computed(() => {
 	const head = n
 		? `${madeName.value} has ${n} new ${n === 1 ? "routine" : "routines"}.`
 		: `${madeName.value} has your new work.`;
-	return n
-		? `${head} Run practice to switch ${n === 1 ? "it" : "them"} on.`
-		: `${head} Run practice to try it.`;
+	if (!n) return `${head} Open it to try it.`;
+	const them = n === 1 ? "it" : "them";
+	return draft.value
+		? `${head} After it goes live, run practice to switch ${them} on.`
+		: `${head} Run practice to switch ${them} on.`;
 });
 
 // the dialog is built the first time it is opened
@@ -103,7 +103,9 @@ onMounted(() => {
 async function nameIt(name) {
 	madeName.value = "Your agent";
 	try {
-		madeName.value = (await getAgent(name))?.agent_name || madeName.value;
+		const agent = await getAgent(name);
+		draft.value = !!agent?.draft;
+		madeName.value = agent?.agent_name || madeName.value;
 	} catch {
 		// the line keeps its plain words
 	}
@@ -112,7 +114,6 @@ async function nameIt(name) {
 function onCreated(name, info) {
 	row.value = name;
 	added.value = info && info.added ? info : null;
-	fresh.name = name;
 	nameIt(name);
 	emit("created", name);
 }

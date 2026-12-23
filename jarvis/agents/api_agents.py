@@ -218,7 +218,8 @@ def update_agent(name: str, **fields) -> dict:
 @require_jarvis_user
 def go_live(name: str) -> dict:
 	"""Owner only (BLD-1): take a draft agent live. It can then be shared, connected to
-	Telegram and have its routines switched on; its routines stay off. ``data``: AgentDTO."""
+	Telegram and have its routines switched on. Only the routines already marked right in
+	practice start now. ``data``: AgentDTO."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	take_live(name)
@@ -232,10 +233,9 @@ def take_live(name: str):
 	if cint(doc.is_draft):
 		from jarvis.agents.creation import create
 
-		create.take_live_check(doc)  # M-159: Try must pass before Go live
 		doc.is_draft = 0
 		doc.save()
-		create.switch_on_routines(doc)  # M-164: the routines left ON in practice start now
+		create.switch_on_routines(doc)  # M-164: only those practised right
 	return doc
 
 

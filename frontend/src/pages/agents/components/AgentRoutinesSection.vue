@@ -162,7 +162,6 @@
 				<div class="h-[70vh] overflow-hidden rounded-lg border">
 					<AgentPractice
 						:agent="agent"
-						outside
 						@chat-open="onPracticed"
 						@change-rules="leavePractice('change-rules')"
 						@open-settings="leavePractice('open-settings')"
@@ -389,8 +388,13 @@ async function confirmDelete() {
 // step that is not clear says so (Amendments 35); one that asks before its changes says that too.
 function statusLine(r) {
 	if (r.needs_fix && !r.enabled) return "Needs a clearer step";
-	// A draft's routines run only once it is live.
-	if (props.agent.draft && r.practice?.included) return `${routineWhen(r)} · starts when live`;
+	// A draft's routines run only once it is live, and only those practised right.
+	if (props.agent.draft && r.practice?.included) {
+		const starts = r.practice.right
+			? "starts when live"
+			: "needs a practice run after go live";
+		return `${routineWhen(r)} · ${starts}`;
+	}
 	// A live agent's new routine says what it waits for (the badge on its title), not a plain Off.
 	if (waitsLive(r)) return routineWhen(r);
 	const when = r.enabled || r.is_template ? routineWhen(r) : "Off";

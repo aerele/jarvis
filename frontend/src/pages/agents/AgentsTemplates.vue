@@ -151,7 +151,6 @@ import {
 import * as api from "@/api/agentsFramework";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import { errHtml, errMessage } from "@/lib/errors";
-import { fresh } from "@/lib/agentPractice";
 import { filterButtons, filterTemplates } from "@/lib/templateCards";
 import AgentConfirmDialog from "./components/AgentConfirmDialog.vue";
 import AgentSetupDialog from "./components/AgentSetupDialog.vue";
@@ -197,9 +196,8 @@ function use(t) {
 	makeOpen.value = true;
 }
 
-// The new agent is made: its page opens (a draft starts with its practice).
+// The new agent is made: its page opens.
 function onCreated(name) {
-	fresh.name = name;
 	router.push({ name: "AgentsList", query: { agent: name } });
 }
 

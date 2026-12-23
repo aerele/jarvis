@@ -141,7 +141,6 @@ import { Breadcrumbs, Button, ErrorMessage, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import { DEFAULT_AVATAR_COLOR } from "@/lib/agentAvatar";
-import { fresh } from "@/lib/agentPractice";
 import { errMessage } from "@/lib/errors";
 import { templateRoutineWhen } from "@/lib/agentTemplateWhen";
 import { canLines } from "@/lib/templateCan";
@@ -182,7 +181,6 @@ function use() {
 	makeOpen.value = true;
 }
 function onCreated(name) {
-	fresh.name = name;
 	router.push({ name: "AgentsList", query: { agent: name } });
 }
 async function copyLink() {

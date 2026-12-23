@@ -10,11 +10,9 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("@/api/agentPractice", () => api);
 vi.mock("@/components/settings/oauthSignin", () => ({ signIn: vi.fn() }));
-vi.mock("./AgentSetupDialog.vue", () => ({ default: { template: "<i />" } }));
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 
 import AgentPractice from "./AgentPractice.vue";
-import { needsPractice } from "@/lib/agentPractice";
 
 const agent = { name: "UA-1", agent_name: "Helper", draft: 1 };
 const wrongReport = {
@@ -44,15 +42,6 @@ describe("practice page", () => {
 		expect(w.text()).not.toContain("2 minutes");
 	});
 
-	it("locks the chat while practice is needed and says so", async () => {
-		api.practice.mockResolvedValue(wrongReport);
-		const w = mountIt();
-		await flushPromises();
-		expect(w.find("[data-locked-composer]").exists()).toBe(true);
-		expect(needsPractice({ draft: 1, needs_practice: 1, practice_passed: 0 })).toBe(true);
-		expect(needsPractice({ draft: 1, needs_practice: 1, practice_passed: 1 })).toBe(false);
-	});
-
 	it("tells the frame when the report opens the chat", async () => {
 		api.practice.mockResolvedValue({ ...wrongReport, chat_open: false });
 		const w = mountIt();
@@ -77,7 +66,7 @@ describe("practice page", () => {
 		expect(w.find("[data-routine-card]").exists()).toBe(false);
 	});
 
-	it("opens the chat when no routine is on (chat-only helper)", async () => {
+	it("passes when no routine is on (chat-only helper)", async () => {
 		api.practice.mockResolvedValue({
 			status: "done",
 			chat_open: true,
@@ -86,8 +75,7 @@ describe("practice page", () => {
 		const w = mountIt();
 		await flushPromises();
 		expect(w.emitted("chat-open")).toBeTruthy();
-		expect(w.find("[data-banner-text]").text()).toContain("chat is open");
-		expect(w.find("[data-locked-composer]").text()).toContain("The chat is open");
+		expect(w.find("[data-banner-text]").text()).toContain("nothing to practise");
 	});
 });
 

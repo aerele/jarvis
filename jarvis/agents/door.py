@@ -58,13 +58,6 @@ class RunBudgetUsedError(frappe.ValidationError):
 	"""The person used all their runs of the agent for today."""
 
 
-class PracticeNeededError(frappe.ValidationError):
-	"""A draft agent made by the creation flow: its chat is closed until every routine that is
-	ON has been practised and marked right (M-164)."""
-
-	code = "practice_needed"
-
-
 # The reason a refused chat send carries, one per cause (docs/agents-framework-contract.md,
 # Amendments 18). The thread is locked only for the first two.
 REFUSAL_CODES = (
@@ -74,7 +67,6 @@ REFUSAL_CODES = (
 	(user_agents.UserAgentsSwitchedOffError, "agent_off"),
 	(user_agents.UserAgentUnsharedError, "agent_unshared"),
 	(RunBudgetUsedError, "budget_used"),
-	(PracticeNeededError, "practice_needed"),
 )
 
 
@@ -176,7 +168,7 @@ def _gate(agent_name: str, user: str, kind: str):
 	row = frappe.db.get_value(
 		user_agents.DOCTYPE,
 		agent_name,
-		["name", "owner", "enabled", "visibility", "agent_id", "is_draft", *_practice_fields()],
+		["name", "owner", "enabled", "visibility", "agent_id", "is_draft"],
 		as_dict=True,
 	)
 	if not access.row_allows(row, user):
@@ -187,19 +179,7 @@ def _gate(agent_name: str, user: str, kind: str):
 	if kind in DRAFT_SENTENCES and access.is_draft(row):
 		# BLD-1: a draft is tested in its owner's web chat only; no routine or channel runs it.
 		frappe.throw(_(DRAFT_SENTENCES[kind]), frappe.PermissionError)
-	if kind == "chat" and access.is_draft(row) and cint(row.get("needs_practice")):
-		from jarvis.agents.creation import practice
-
-		if not practice.is_passed(row.get("practice_json")):
-			frappe.throw(
-				_("Run the practice first. The chat opens when every routine is right."), PracticeNeededError
-			)
 	return row
-
-
-def _practice_fields() -> list[str]:
-	"""The practice columns once the site has them (a bench on this code before its migrate reads none)."""
-	return [f for f in ("needs_practice", "practice_json") if frappe.db.has_column(user_agents.DOCTYPE, f)]
 
 
 def _max_runs(budget: dict | None) -> int:

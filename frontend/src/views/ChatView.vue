@@ -135,14 +135,6 @@
 			<div v-if="agentSetupAuto && showWelcome" style="padding: 0 40px">
 				<AgentSetupCard :key="'welcome' + agentSetupAuto" auto-open />
 			</div>
-			<!-- Agents frame: a draft agent's practice run covers the thread and the composer (below the 52px header) until it passes. -->
-			<div
-				v-if="$slots['agent-practice']"
-				style="position: absolute; top: 52px; right: 0; bottom: 0; left: 0; z-index: 5"
-			>
-				<slot name="agent-practice" />
-			</div>
-
 			<!-- recurring every-third-new-chat business-note banner. Lives at the top of
 			     the chat area (booting/welcome/thread all render below it) so it never
 			     crowds the composer or the send button. "Maybe later" just hides the card
@@ -2313,7 +2305,6 @@
 							chatBlocked ||
 							booting ||
 							agentLocked ||
-							agentThread.practice ||
 							agentThread.sync === 'syncing'
 						"
 						:canSend="canSend"

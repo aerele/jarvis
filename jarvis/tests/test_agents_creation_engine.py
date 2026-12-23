@@ -662,21 +662,13 @@ class TestTakeLive(CreationCase):
 		frappe.db.set_value(DOCTYPE, agent.name, "test_questions", value)
 		return agent.name
 
-	def test_go_live_needs_three_right_and_none_wrong(self):
-		"""A draft nobody tried must not go live (M-159)."""
-		name = self.draft(["right", "right"])
-		with _as(OWNER), self.assertRaisesRegex(frappe.ValidationError, "mark at least 3"):
-			api_agents.take_live(name)
-		self.assertEqual(frappe.db.get_value(DOCTYPE, name, "is_draft"), 1)
-
-		wrong = self.draft(["right", "right", "right", "wrong"])
-		with _as(OWNER), self.assertRaises(frappe.ValidationError):
-			api_agents.take_live(wrong)
-
-		ok = self.draft(["right", "right", "right"])
-		with _as(OWNER):
-			api_agents.take_live(ok)
-		self.assertEqual(frappe.db.get_value(DOCTYPE, ok, "is_draft"), 0)
+	def test_go_live_does_not_ask_for_marked_test_answers(self):
+		"""The test questions are optional: none marked, or one wrong, must not block Go live."""
+		for verdicts in ([], ["right", "right", "right", "wrong"]):
+			name = self.draft(verdicts)
+			with _as(OWNER):
+				api_agents.take_live(name)
+			self.assertEqual(frappe.db.get_value(DOCTYPE, name, "is_draft"), 0)
 
 
 class TestApproverDefault(CreationCase):
@@ -750,7 +742,7 @@ class TestApproverDefault(CreationCase):
 
 class TestChatOnlyGoLive(CreationCase):
 	def test_seeded_tests_are_three_to_five_even_when_no_step_is_prepared(self):
-		"""An agent with no routines goes live on its test questions, so it needs 3 of them to mark."""
+		"""The card says Try 3 questions, so there must be 3 to try."""
 		_setup, part = self.ready_setup(may="never", approver="")
 		tests = create._seed_tests([part])
 		self.assertGreaterEqual(len(tests), create.MIN_TESTS_RIGHT)
@@ -799,15 +791,11 @@ class TestChatOnlyGoLive(CreationCase):
 		)
 		self.assertGreaterEqual(len(questions), create.MIN_TESTS_RIGHT)
 
-	def test_a_chat_only_agent_goes_live_after_three_right_test_answers(self):
+	def test_a_chat_only_agent_needs_no_practice_and_goes_live_untried(self):
 		setup, _part = self.ready_setup(may="never", approver="")
 		with _as(OWNER):
 			agent = create.create(setup.name)["agent"]
-			value = frappe.db.get_value(DOCTYPE, agent, "test_questions")
 			self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "needs_practice"), 0)
-			for index in range(3):
-				value = guided_test.mark(value, index, "right")
-			frappe.db.set_value(DOCTYPE, agent, "test_questions", value)
 			api_agents.take_live(agent)
 		self.assertEqual(frappe.db.get_value(DOCTYPE, agent, "is_draft"), 0)
 

@@ -1,7 +1,7 @@
 """Practice after creation (M-164): every routine of a new draft agent runs once as a dry run
 (``runner.DRY_RUN``: reads, thinks and checks run, the first write is only planned), and the owner
-marks each one right or wrong. The chat of a draft agent opens when every routine still ON is right
-(``door._gate`` reads ``practice_json``). Owner only, draft agent only; nothing here writes ERP data.
+marks each one right or wrong. Only a routine marked right is switched on; the chat never waits for
+the practice. Owner only, draft agent only; nothing here writes ERP data.
 
 ``Jarvis User Agent.practice_json`` is ``{routines: [{key, routine, run, verdict, enabled}], passed,
 error}``; ``create.create`` seeds it. Turning a routine off also turns it off in the setup's plan."""
@@ -72,12 +72,12 @@ def _on(data: dict) -> list[dict]:
 
 
 def _chat_open(data: dict) -> bool:
-	"""Every routine still ON is marked right (none ON: a chat-only helper, open)."""
+	"""Every routine still ON is marked right (none ON: nothing to practise)."""
 	return all(r.get("verdict") == "right" for r in _on(data))
 
 
 def is_passed(practice_json: str) -> bool:
-	"""For the chat door: has practice passed."""
+	"""Has the practice passed."""
 	return bool(engine._json(practice_json).get("passed"))
 
 
@@ -219,7 +219,7 @@ def turn_off(agent: str, routine: str) -> dict:
 def set_included(agent: str, routine: str, on: bool) -> None:
 	"""Put a routine in the practice (and so in what goes on at go live) or take it out. The
 	routine itself stays off: a draft never runs it, a live agent switches it on when the practice
-	passes. Putting one IN clears its verdict and locks a draft's chat until it is practised."""
+	passes. Putting one IN clears its verdict."""
 	row = _own_draft(agent)
 	data = _data(row)
 	item = next((i for i in data["routines"] if i.get("routine") == routine), None)
@@ -261,14 +261,18 @@ def held_state(agent: str) -> dict | None:
 
 
 def hold_of(state: dict | None, routine: str, enabled: int) -> dict | None:
-	"""``{included}`` when this routine waits for the practice, else ``None``. A live agent's routine
-	that is already ON runs as usual; only an OFF one in the practice waits."""
+	"""``{included}`` when this routine waits for the practice, else ``None``; plus ``right`` when it
+	is marked right (a draft's then starts at go live). A live agent's routine that is already ON runs
+	as usual; only an OFF one in the practice waits."""
 	if not state:
 		return None
 	item = state["items"].get(routine)
 	if not state["draft"] and (item is None or cint(enabled)):
 		return None
-	return {"included": bool(item and item.get("enabled"))}
+	out = {"included": bool(item and item.get("enabled"))}
+	if out["included"] and item.get("verdict") == "right":
+		out["right"] = True
+	return out
 
 
 def _item(data: dict, routine: str) -> dict:

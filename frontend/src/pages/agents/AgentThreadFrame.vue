@@ -66,14 +66,6 @@
 				</template>
 			</Dialog>
 		</template>
-		<!-- A draft agent that has not practised yet: the practice page covers the chat. -->
-		<template v-if="active && practiceLocked" #agent-practice>
-			<AgentPractice
-				:agent="current"
-				:autofocus="fresh.name === current.name"
-				@chat-open="onChatOpen"
-			/>
-		</template>
 		<!-- A draft agent being tried: "Try asking" chips above the composer, and Right / Wrong under
 		     each answer. Both hide themselves unless the owner's draft is on screen. -->
 		<template v-if="active && current" #agent-try="{ send, messages, busy }">
@@ -172,7 +164,7 @@ import { isAgentUnread, setOpenAgent } from "@/lib/agentUnread";
 import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
 import { errHtml, errMessage } from "@/lib/errors";
 import { isNotReady } from "@/lib/agentStartLoop";
-import { addedLine, fresh, needsPractice } from "@/lib/agentPractice";
+import { addedLine } from "@/lib/agentPractice";
 import { useShellStore } from "@/stores/shell";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 import { AGENT_APPS_EVENT } from "@/lib/agentApps";
@@ -188,7 +180,6 @@ const AgentTryChips = defineAsyncComponent(() => import("./components/AgentTryCh
 const AgentAnswerVerdict = defineAsyncComponent(() =>
 	import("./components/AgentAnswerVerdict.vue")
 );
-const AgentPractice = defineAsyncComponent(() => import("./components/AgentPractice.vue"));
 const AgentSetupDialog = defineAsyncComponent(() => import("./components/AgentSetupDialog.vue"));
 
 const route = useRoute();
@@ -449,11 +440,6 @@ function togglePanel() {
 // /agents, which shows the refusal and the panel that holds its Enabled switch.
 async function pick(row) {
 	if (row === agentThread.agentRow) return;
-	// A locked draft opens on its practice card (the Agents page), not through a refused start.
-	if (needsPractice(roster.agents.value.find((a) => a.name === row))) {
-		router.push({ name: "AgentsList", query: { agent: row } });
-		return;
-	}
 	try {
 		openAgentThread(router, await startUserAgentChat(row));
 	} catch (e) {
@@ -462,54 +448,25 @@ async function pick(row) {
 	}
 }
 
-// The setup made the agent (its row name): the roster is read again, then the Agents page
-// selects it and shows its practice, as it does for a setup started there.
+// The setup made the agent (its row name): the roster is read again, then its thread opens at once
+// (the server holds the first message until the agent is on the runtime). A refusal goes via /agents.
 async function onCreated(name, made = {}) {
-	if (made.added && made.routines)
-		toast.success(addedLine(made.agent_name || "Your agent", made.routines));
-	fresh.name = name;
 	try {
 		await roster.refresh();
 	} catch {
 		// the Agents page reads the list again
 	}
-	// Chat first: a new agent's thread opens at once (the server holds the first message until the
-	// agent is on the runtime). A draft that must practise first, or a refusal, goes via /agents.
-	if (!needsPractice(roster.agents.value.find((a) => a.name === name))) {
-		try {
-			openAgentThread(router, await startUserAgentChat(name), { replace: true });
-			return;
-		} catch {
-			// /agents shows the refusal
-		}
+	if (made.added && made.routines) {
+		const draft = roster.agents.value.find((a) => a.name === name)?.draft;
+		toast.success(addedLine(made.agent_name || "Your agent", made.routines, draft));
+	}
+	try {
+		openAgentThread(router, await startUserAgentChat(name), { replace: true });
+		return;
+	} catch {
+		// /agents shows the refusal
 	}
 	router.push({ name: "AgentsList", query: { agent: name } });
-}
-
-// A draft agent that must practise before its chat opens: the practice page covers the chat.
-// The report saying "chat open" unlocks it at once; the agent is read again to keep the row true.
-const practiceOpened = ref({});
-const practiceLocked = computed(
-	() =>
-		!!current.value &&
-		needsPractice(current.value) &&
-		!practiceOpened.value[current.value.name]
-);
-watch(
-	() => active.value && practiceLocked.value,
-	(on) => (agentThread.practice = !!on),
-	{ immediate: true }
-);
-onBeforeUnmount(() => (agentThread.practice = false));
-async function onChatOpen() {
-	const name = current.value?.name;
-	if (!name) return;
-	practiceOpened.value = { ...practiceOpened.value, [name]: true };
-	try {
-		roster.upsert(await getAgent(name));
-	} catch {
-		// the page already unlocked; the next roster read catches up
-	}
 }
 
 // A sentence from the panel goes into this thread's composer. It never sends.

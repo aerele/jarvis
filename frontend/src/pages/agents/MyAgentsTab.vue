@@ -206,7 +206,7 @@ import { deleteAgent } from "@/api/agentsFramework";
 import { timeAgo } from "@/utils/datetime";
 import { errHtml, escapeHtml } from "@/lib/errors";
 import { openAgentThread } from "@/lib/agentThread";
-import { addedLine, fresh, isPracticeRefusal, needsPractice } from "@/lib/agentPractice";
+import { addedLine } from "@/lib/agentPractice";
 import { canRetrySync, lastRun, scheduleSummary, stateBadge, syncMessage } from "@/lib/userAgents";
 
 const props = defineProps({
@@ -241,20 +241,18 @@ function openNew() {
 // The setup made the agent: refresh the list and open its chat.
 async function onCreated(name, made = {}) {
 	emit("reload");
-	fresh.name = name;
 	if (made.added) {
-		// Work added to an agent she has: say what is left, and never ask for its chat here (the
-		// agent may need its practice first, and the server would refuse). Its page holds the practice.
-		if (made.routines)
-			toast.success(addedLine(made.agent_name || "Your agent", made.routines));
+		// Work added to an agent she has: say what is left and open its page.
+		if (made.routines) {
+			const draft = props.agents.find((a) => a.name === name)?.draft;
+			toast.success(addedLine(made.agent_name || "Your agent", made.routines, draft));
+		}
 		return router.push({ name: "AgentsList", query: { agent: name } });
 	}
 	try {
 		openAgentThread(router, (await userAgentsApi.startUserAgentChat(name)) || {});
-	} catch (e) {
-		// A draft that has not practised: the Agents page shows its practice. Any other refusal
-		// (not ready yet): the agent shows in the list and opens from there.
-		if (isPracticeRefusal(e)) router.push({ name: "AgentsList", query: { agent: name } });
+	} catch {
+		// not ready yet: the agent shows in the list and opens from there
 	}
 }
 
@@ -276,7 +274,6 @@ async function toggleEnabled(row, value) {
 
 async function chat(row) {
 	if (busy.value) return;
-	if (needsPractice(row)) return router.push({ name: "AgentsList", query: { agent: row.name } });
 	busy.value = row.name + ":chat";
 	try {
 		// The agent's one thread (get-or-create), the same chat the Agents page opens.

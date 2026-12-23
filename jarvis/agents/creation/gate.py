@@ -2,7 +2,7 @@
 
 HARD checks block Create until fixed. FIX checks never block: they correct a claim and say so
 in plain words (the part is marked "not promised" or "helps in chat only"). The test questions
-(G10) block Go live, not Create (M-159); see ``create.take_live_check``."""
+(G10) are optional and block nothing."""
 
 import json
 

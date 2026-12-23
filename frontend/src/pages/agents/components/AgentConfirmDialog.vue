@@ -6,7 +6,7 @@
 		@update:modelValue="(v) => emit('update:modelValue', v)"
 	>
 		<template #body-content>
-			<p class="text-p-base text-ink-gray-6">{{ message }}</p>
+			<p class="whitespace-pre-line text-p-base text-ink-gray-6">{{ message }}</p>
 		</template>
 		<template #actions>
 			<div class="flex justify-end gap-2">

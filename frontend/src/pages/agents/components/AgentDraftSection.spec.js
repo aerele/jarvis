@@ -27,56 +27,42 @@ const state = (w, key) => w.find(`[data-step=${key}]`).attributes("data-state");
 describe("AgentDraftSection", () => {
 	beforeEach(() => vi.clearAllMocks());
 
-	it("is one card: Draft badge, Get it ready, the three steps with their lines", () => {
-		const w = mountIt();
+	it("is one card: Draft badge, Get it ready, Try then Go live, no Practice row", () => {
+		const w = mountIt(agent({ practice_passed: false }));
 		expect(w.find("[data-draft-badge]").text()).toBe("Draft");
 		expect(w.text()).toContain("Only you can see it");
 		expect(w.text()).toContain("Get it ready");
 		expect(w.findAll("[data-step]").map((r) => r.attributes("data-step"))).toEqual([
-			"practice",
 			"try",
 			"live",
 		]);
-		expect(state(w, "practice")).toBe("done");
-		// routines_count is 3 (one is off): the line counts the ON routines marked right
-		expect(w.find("[data-step=practice]").text()).toContain("2 routines right");
 		expect(state(w, "try")).toBe("now");
-		expect(w.find("[data-step=try]").text()).toContain("1 of 3 right");
-		expect(w.find("[data-step=live]").text()).toContain("After the steps above");
+		expect(w.find("[data-step=try]").text()).toContain("Try 3 questions");
+		expect(w.find("[data-step=try]").text()).toContain("1 of 3 right. Optional.");
+		expect(state(w, "live")).toBe("now");
+		expect(w.find("[data-step=live]").text()).toContain("Ready when you are");
 	});
 
-	it("has no Go live button until 3 answers are right and none wrong", () => {
-		expect(mountIt().find("[data-go-live]").exists()).toBe(false);
-		const two = mountIt(agent({ tests: verdicts("right", "right", "") }));
-		expect(two.find("[data-go-live]").exists()).toBe(false);
+	it("offers Go live with nothing tried, and ticks Try at 3 right with none wrong", () => {
+		const none = mountIt(agent({ practice_passed: false, tests: verdicts("", "", "") }));
+		expect(none.find("[data-go-live]").exists()).toBe(true);
+		const four = mountIt(agent({ tests: verdicts("right", "right", "right", "right") }));
+		expect(state(four, "try")).toBe("done");
+		expect(four.find("[data-step=try]").text()).toContain("3 of 3 right");
 		const wrong = mountIt(agent({ tests: verdicts("right", "right", "right", "wrong") }));
-		expect(wrong.find("[data-go-live]").exists()).toBe(false);
-		const ready = mountIt(agent({ tests: verdicts("right", "right", "right") }));
-		expect(ready.find("[data-go-live]").exists()).toBe(true);
-		expect(state(ready, "live")).toBe("now");
+		expect(state(wrong, "try")).toBe("now");
+		expect(wrong.find("[data-go-live]").exists()).toBe(true);
 	});
 
-	it("has no Go live button while the practice has not passed, even with 3 right", () => {
-		const w = mountIt(
-			agent({ practice_passed: false, tests: verdicts("right", "right", "right") })
-		);
-		expect(state(w, "practice")).toBe("now");
-		expect(w.find("[data-step=practice]").text()).toContain("Not run yet");
-		expect(state(w, "try")).toBe("done");
-		expect(w.find("[data-go-live]").exists()).toBe(false);
-	});
-
-	it("a chat-only agent shows no Practice row; Try is step 1", () => {
-		const w = mountIt(
-			agent({ needs_practice: false, routines_count: 0, tests: verdicts("", "", "") })
-		);
-		expect(w.find("[data-step=practice]").exists()).toBe(false);
-		expect(w.findAll("[data-step]").map((r) => r.attributes("data-step"))).toEqual([
-			"try",
-			"live",
-		]);
-		expect(w.find("[data-step=try]").text()).toContain("0 of 3 right");
-		expect(w.find("[data-step=live]").text()).toContain("After the step above");
+	it("the confirm says how many answers are still marked wrong", async () => {
+		const message = async (...v) => {
+			const w = mountIt(agent({ tests: verdicts(...v) }));
+			await w.find("[data-go-live]").trigger("click");
+			return w.text();
+		};
+		expect(await message("right", "", "")).not.toContain("marked wrong");
+		expect(await message("wrong", "", "")).toContain("1 answer is still marked wrong.");
+		expect(await message("wrong", "wrong", "")).toContain("2 answers are still marked wrong.");
 	});
 
 	it("renders nothing for a live agent or a non-owner", () => {

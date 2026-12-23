@@ -104,6 +104,14 @@ describe("AgentRoutinesSection", () => {
 		await flushPromises();
 		expect(api.setRoutineEnabled).toHaveBeenCalledWith("r1", true);
 		expect(ok).toHaveBeenCalledWith("It will be in the practice.");
+		// never practised: go live will not start it, and the row must not promise that
+		expect(w.text()).toContain("needs a practice run after go live");
+		expect(w.text()).not.toContain("starts when live");
+		api.listRoutines.mockResolvedValue([
+			routine("r1", { practice: { included: true, right: true } }),
+		]);
+		await w.setProps({ tick: 1 });
+		await flushPromises();
 		expect(w.text()).toContain("starts when live");
 	});
 
