@@ -148,6 +148,14 @@ def headline_for(raw) -> str | None:
 	no rule does. The same text the chat shows above a failed turn, for callers that
 	must say why something failed away from the chat (a macro run row)."""
 	text = _text_of(raw)
+	# A failover in which every model failed for ONE cause is that cause, not "all models
+	# are unavailable" (#125): the chat card names it the same way.
+	causes = {part["code"] for part in model_failures(text) if part["code"]}
+	if len(causes) == 1:
+		code = causes.pop()
+		for rule_code, _pattern, headline in _RULES:
+			if rule_code == code and headline:
+				return _fill_provider(headline, text)
 	for _, pattern, headline in _RULES:
 		if headline and pattern.search(text):
 			return _fill_provider(headline, text)

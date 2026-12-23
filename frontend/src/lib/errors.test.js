@@ -136,6 +136,12 @@ for (const [name, e, fallback, expected] of [
 		"frappe-ui's composed message",
 		{ message: FRAPPE_UI_MESSAGE, exc_type: "ValidationError", messages: [] },
 		"Could not save the routine",
+		"Could not save the routine. The server refused the request and sent no reason.",
+	],
+	[
+		"a crash class with the status lost",
+		{ message: FRAPPE_UI_MESSAGE, exc_type: "KeyError", messages: [] },
+		"Could not save the routine.",
 		`Could not save the routine. ${CRASHED}`,
 	],
 	[
@@ -161,6 +167,16 @@ for (const [name, e, fallback, expected] of [
 		{ status: 500, message: FRAPPE_UI_MESSAGE, messages: ["Routine name is taken."] },
 		"Could not save the routine.",
 		"Routine name is taken.",
+	],
+	[
+		"frappe-ui's own placeholder sentence",
+		{
+			message: FRAPPE_UI_MESSAGE,
+			messages: ["Internal Server Error"],
+			response: { status: 500 },
+		},
+		"Could not save the routine.",
+		`Could not save the routine. ${CRASHED}`,
 	],
 	[
 		"a caller's own Error",

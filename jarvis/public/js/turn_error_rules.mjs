@@ -24,7 +24,7 @@ export default [
     "variants": {
       "queue": {
         "row": "(new) queue age-out",
-        "title": "This message was cancelled",
+        "title": "Your message waited too long",
         "reason": "\"{provider_text}\"",
         "memberSteps": [
           "Send the message again if you still need it."
@@ -679,7 +679,7 @@ export default [
   {
     "code": "quota",
     "pattern": "\\bquota\\b|usage[_ ]limit|\\((?:plus|pro|team|max|business|enterprise) plan\\)|usage cap|\\b(?:session|weekly|daily|monthly|hourly|5-hour|five-hour) limit\\b[^\\n]{0,80}\\bresets?\\b|\\blimit reached\\b[^\\n]{0,40}\\bresets?\\b|\\bhit your [a-z0-9 -]{0,20}\\blimit\\b",
-    "headline": "Your AI provider usage limit reached",
+    "headline": "AI provider usage limit reached",
     "row": "T1-01",
     "title": "{provider} usage limit reached",
     "reason": "Your {provider} {plan} plan is used up until {time}.",

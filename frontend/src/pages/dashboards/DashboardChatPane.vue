@@ -776,6 +776,7 @@ function errorNote(m) {
 	return turnErrorInfo(m.error, errorMeta.value[m.name] || "", {
 		provider: m.provider,
 		admin: canConnectModel,
+		brand: brand.agentName,
 	});
 }
 // Report error, as in the main chat: a ticket draft carrying the server's scrubbed copy of the

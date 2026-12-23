@@ -6234,6 +6234,12 @@ function queuedChipLabel(pos, state) {
 // several times per failed message per render, and classification is a regex
 // walk over the (capped) error text.
 const errorInfoCache = new Map();
+// A card with a wait ("used up until 3:01 PM") changes when that time passes, so the
+// answer is re-read every half minute; without it the card stays on "try again after"
+// with no Retry until the page reloads.
+const errorClock = ref(0);
+const errorClockTimer = setInterval(() => (errorClock.value += 1), 30000);
+onBeforeUnmount(() => clearInterval(errorClockTimer));
 const expiredModels = computed(() => expiredModelMap(subscriptionNotice.expiredModels));
 function errorInfo(m) {
 	const meta = errorMeta.value[m.name] || {};
@@ -6249,7 +6255,9 @@ function errorInfo(m) {
 		known ? known.join(",") : "-"
 	}\u0000${m.model || ""}\u0000${m.modified || m.creation || ""}\u0000${
 		brand.agentName || ""
-	}\u0000${hasOtherProvider.value ? 1 : 0}\u0000${Object.entries(expiredModels.value)
+	}\u0000${hasOtherProvider.value ? 1 : 0}\u0000${errorClock.value}\u0000${Object.entries(
+		expiredModels.value
+	)
 		.map(([id, e]) => `${id}:${e.upstream}`)
 		.join(",")}`;
 	let info = errorInfoCache.get(key);
