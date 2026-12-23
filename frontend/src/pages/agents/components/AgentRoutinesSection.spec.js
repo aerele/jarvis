@@ -16,6 +16,8 @@ const api = vi.hoisted(() => ({
 	listMyApps: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
+const push = vi.hoisted(() => vi.fn());
+vi.mock("vue-router", () => ({ useRouter: () => ({ push }) }));
 vi.mock("@/api", () => ({ searchLink: vi.fn().mockResolvedValue([]) }));
 // A run stamped "TODAY" formats like the current day (dayjs() formats ""), any other stamp does not.
 vi.mock("frappe-ui", async () => {
@@ -62,8 +64,12 @@ beforeEach(() => {
 
 // Run now and Delete sit in the small "More" menu of a row.
 const menu = async (w, row = 0) => {
-	await w.findAll(".dropdown-trigger")[row].trigger("click");
+	const rows = w
+		.findAll(".dropdown-trigger")
+		.filter((t) => !t.find("[data-new-routine]").exists());
+	await rows[row].trigger("click");
 	return {
+		editSteps: () => w.find("[data-option='Edit steps']"),
 		runNow: () => w.find("[data-option='Run now']"),
 		tryIt: () => w.find("[data-option='Try it']"),
 		del: () => w.find("[data-option='Delete']"),
@@ -200,16 +206,21 @@ describe("AgentRoutinesSection", () => {
 			props: { agent: { name: "a1", can_edit: true } },
 		});
 		await flushPromises();
-		await w.find("[data-label='New routine']").trigger("click");
+		await w.find("[data-new-routine]").trigger("click");
+		await w.find("[data-option='Tell Jarvis in the chat']").trigger("click");
 		expect(w.emitted("ask")[0]).toEqual(["Help me add a routine to this agent."]);
 	});
 
-	it("has no New routine without a thread (nothing to type into)", async () => {
+	it("opens the routine page for a new routine and for the steps of one", async () => {
+		const page = (routine) => ({ name: "RoutineBuilder", params: { agent: "a1", routine } });
 		const w = mount(AgentRoutinesSection, {
 			props: { agent: { name: "a1", can_edit: true }, thread: false },
 		});
 		await flushPromises();
-		expect(w.find("[data-label='New routine']").exists()).toBe(false);
+		await w.find("[data-new-routine]").trigger("click"); // no chat to ask: straight to the page
+		expect(push).toHaveBeenLastCalledWith(page("new"));
+		await (await menu(w)).editSteps().trigger("click");
+		expect(push).toHaveBeenLastCalledWith(page("r1"));
 	});
 
 	it("the Switch calls set_routine_enabled", async () => {
@@ -268,7 +279,7 @@ describe("AgentRoutinesSection", () => {
 		});
 		await flushPromises();
 		expect(w.findAll("input.toggle")).toHaveLength(1);
-		expect(w.findAll(".dropdown")).toHaveLength(1); // only the own routine has the menu
+		expect(w.findAll("[data-label='More']")).toHaveLength(1); // only the own routine has the menu
 		const copy = w.findAll("[data-label='Copy to my routines']");
 		expect(copy).toHaveLength(1);
 		await copy[0].trigger("click");
@@ -293,7 +304,7 @@ describe("AgentRoutinesSection", () => {
 		});
 		await flushPromises();
 		expect(w.find("input.toggle").exists()).toBe(false);
-		expect(w.find(".dropdown").exists()).toBe(false);
+		expect(w.find("[data-label='More']").exists()).toBe(false);
 		expect(w.find("[data-label='Run now']").exists()).toBe(false);
 	});
 
@@ -357,7 +368,7 @@ describe("AgentRoutinesSection", () => {
 			props: { agent: { name: "a1", can_edit: true } },
 		});
 		await flushPromises();
-		expect(w.findAll(".dropdown")).toHaveLength(1);
+		expect(w.findAll("[data-label='More']")).toHaveLength(1);
 		confirmCalls.length = 0;
 		await (await menu(w)).del().trigger("click");
 		expect(api.deleteRoutine).not.toHaveBeenCalled();

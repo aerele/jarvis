@@ -2,12 +2,16 @@
 	<section class="flex flex-col gap-2" data-section="routines">
 		<div class="flex items-center justify-between gap-2 px-1">
 			<h3 class="text-sm text-ink-gray-7">Routines</h3>
+			<Dropdown v-if="thread" placement="right" :options="NEW">
+				<Button variant="ghost" iconLeft="plus" label="New routine" data-new-routine />
+			</Dropdown>
 			<Button
-				v-if="thread"
+				v-else
 				variant="ghost"
 				iconLeft="plus"
 				label="New routine"
-				@click="emit('ask', 'Help me add a routine to this agent.')"
+				data-new-routine
+				@click="openPage('new')"
 			/>
 		</div>
 
@@ -186,6 +190,7 @@
 // to my routines. A run opens in RoutineRunDrawer. New routine hands a sentence to the
 // composer of this agent's thread ("ask"); it never sends it.
 import { computed, onMounted, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import { Badge, Button, Dialog, Dropdown, FeatherIcon, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { setIfChanged } from "@/lib/sameData";
@@ -210,6 +215,18 @@ const props = defineProps({
 	lastRun: { type: String, default: "" },
 });
 const emit = defineEmits(["ask", "view-runs", "practiced", "change-rules", "open-settings"]);
+
+const router = useRouter();
+const openPage = (routine) =>
+	router.push({ name: "RoutineBuilder", params: { agent: props.agent.name, routine } });
+const NEW = [
+	{ label: "Build it step by step", icon: "list", onClick: () => openPage("new") },
+	{
+		label: "Tell Jarvis in the chat",
+		icon: "message-circle",
+		onClick: () => emit("ask", "Help me add a routine to this agent."),
+	},
+];
 
 // Two rows by default, the soonest next run first, paused ones last.
 const SHOWN = 2;
@@ -396,6 +413,7 @@ function menu(r) {
 	return [
 		{ label: "Run now", icon: "play", onClick: () => runNow(r) },
 		{ label: "Try it", icon: "eye", onClick: () => tryIt(r) },
+		{ label: "Edit steps", icon: "edit-2", onClick: () => openPage(r.name) },
 		{ label: "How it starts", icon: "zap", onClick: () => openStart(r) },
 		{ label: "What it does", icon: "list", onClick: () => openSteps(r) },
 		// Only when it acts on its own. Off needs no card: turning it off is always safe.

@@ -206,6 +206,8 @@ import StartSchedule from "./StartSchedule.vue";
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
 	routine: { type: Object, default: null },
+	// a kind the person picked before the dialog opened (the routine page)
+	wanted: { type: String, default: "" },
 });
 const emit = defineEmits(["update:modelValue", "saved"]);
 
@@ -531,6 +533,7 @@ async function load() {
 		apps.value = [];
 	}
 	fill();
+	if (props.wanted) pickKind(props.wanted);
 }
 
 // After an app start is saved, one real read of the app says what Jarvis found there. It is

@@ -73,7 +73,9 @@ def record_fields(doctype, user: str) -> dict:
 		if df.fieldname in may_read:
 			read.append(item)
 		if df.fieldname in may_write and not _is_fixed(df):
-			write.append({**item, "reqd": cint(df.reqd)})
+			# a series, or a field with a default of its own, fills itself
+			own = df.default or df.fieldname == "naming_series"
+			write.append({**item, "reqd": int(bool(df.reqd and not own))})
 	return {
 		"doctype": meta.name,
 		"label": _(meta.name),
