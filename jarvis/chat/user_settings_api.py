@@ -29,6 +29,8 @@ from jarvis.permissions import require_jarvis_access, require_jarvis_admin
 # here. Each endpoint must defensively coerce its own string args through _s()
 # below; never rely on the declared parameter types for runtime safety.
 USER_SETTINGS = "Jarvis User Settings"
+# Which Approval Board notices this person wants (jarvis.notifications.sources).
+_NOTICE_FIELDS = ("notify_my_chats", "notify_my_documents", "notify_reviews", "notify_manager_items")
 
 
 def _s(x) -> str:
@@ -135,6 +137,8 @@ def _settings_payload(doc) -> dict:
 		# Suggested follow-up replies under a finished reply (jarvis.chat.suggest_replies):
 		# default 1 (ON), same migrate-window getattr guard.
 		"suggest_replies": cint(getattr(doc, "suggest_replies", 1)),
+		# Default 1 (ON), same migrate-window getattr guard.
+		**{field: cint(getattr(doc, field, 1)) for field in _NOTICE_FIELDS},
 		# getattr, not a bare read: in the migrate window before preferred_persona
 		# syncs onto the doc's meta, doc.preferred_persona would AttributeError and
 		# 500 get_my_settings / update_my_settings. Default to Jarvis like the rest.
@@ -176,6 +180,10 @@ def update_my_settings(
 	auto_mode_acknowledged: int | None = None,
 	show_holiday_touches: int | None = None,
 	suggest_replies: int | None = None,
+	notify_my_chats: int | None = None,
+	notify_my_documents: int | None = None,
+	notify_reviews: int | None = None,
+	notify_manager_items: int | None = None,
 ) -> dict:
 	"""Update the caller's own chat preferences only. The usage limit and
 	counters (permlevel 1 / read-only) are never writable here."""
@@ -193,6 +201,10 @@ def update_my_settings(
 		doc.show_holiday_touches = 1 if sbool(show_holiday_touches) else 0
 	if suggest_replies is not None:
 		doc.suggest_replies = 1 if sbool(suggest_replies) else 0
+	notices = (notify_my_chats, notify_my_documents, notify_reviews, notify_manager_items)
+	for field, value in zip(_NOTICE_FIELDS, notices, strict=True):
+		if value is not None:
+			doc.set(field, 1 if sbool(value) else 0)
 	# The default pre-arms every new chat with no dialog, so it can never be on while
 	# the one-time warning is unacknowledged (the app confirms before it enables it).
 	if cint(getattr(doc, "default_auto_mode", 0)):

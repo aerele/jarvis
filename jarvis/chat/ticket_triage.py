@@ -1265,11 +1265,11 @@ def _confirm_context(name: str) -> tuple[object, object, object, dict, dict, dic
 	return run, doc, ticket, state, evidence, proposal
 
 
-def _require_reviewer(run, evidence: dict, *, write: bool) -> None:
+def _require_reviewer(run, evidence: dict, *, write: bool, user: str | None = None) -> None:
 	from jarvis.chat.collaboration import require_legacy_conversation
 
 	reviewer = evidence["reviewer"]
-	if frappe.session.user != reviewer:
+	if (user or frappe.session.user) != reviewer:
 		_refuse(_REVIEWER_REQUIRED, frappe.PermissionError)
 	require_legacy_conversation(run.get("conversation"))
 	if not frappe.has_permission(TICKET, "read", evidence["ticket"], user=reviewer):

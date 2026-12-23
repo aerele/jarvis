@@ -1,0 +1,96 @@
+"""Deliver and remove one person's notice. The bell is a Notification Log row; the
+in-app channel is a realtime event. Push and others join here later.
+
+A notice that no longer applies is DELETED, never marked read, so ``read`` only
+ever means the person read it."""
+
+from __future__ import annotations
+
+import hashlib
+
+import frappe
+from frappe.utils import cint, escape_html
+
+from jarvis.chat import events
+
+LOG = "Notification Log"
+SETTINGS = "Jarvis User Settings"
+PREFIX = "jarvis-appr-"
+
+
+def _digest(value: str, length: int) -> str:
+	return hashlib.sha256(value.encode()).hexdigest()[:length]
+
+
+def _item_prefix(doctype: str, name: str) -> str:
+	return f"{PREFIX}{_digest(f'{doctype}/{name}', 24)}-"
+
+
+def notice_name(doctype: str, name: str, user: str) -> str:
+	"""Fixed per item and user: the primary key is what makes a notice one-time."""
+	return _item_prefix(doctype, name) + _digest(user, 16)
+
+
+def wants(user: str, group: str) -> bool:
+	"""The person's own switches. No settings row, or an unmigrated column, is on."""
+	from frappe.desk.doctype.notification_settings.notification_settings import (
+		is_notifications_enabled,
+	)
+
+	if not is_notifications_enabled(user):
+		return False
+	if not frappe.db.has_column(SETTINGS, group):
+		return True
+	value = frappe.db.get_value(SETTINGS, {"user": user}, group)
+	return value is None or bool(cint(value))
+
+
+def notified_users(doctype: str, name: str) -> set[str]:
+	return set(
+		frappe.get_all(LOG, filters={"name": ["like", _item_prefix(doctype, name) + "%"]}, pluck="for_user")
+	)
+
+
+def add_bell(user: str, doctype: str, name: str, title: str, link: str) -> bool:
+	"""False when this person already has the notice. ``Alert`` sends no email and
+	is kept even when the recipient is the one who caused it."""
+	try:
+		frappe.get_doc(
+			{
+				"doctype": LOG,
+				"for_user": user,
+				"type": "Alert",
+				# Both desks render the title as HTML.
+				"subject": escape_html(f"Approval needed: {title}"[:140]),
+				"document_type": doctype,
+				"document_name": name,
+				"link": link,
+			}
+		).insert(ignore_permissions=True, set_name=notice_name(doctype, name, user))
+	except frappe.DuplicateEntryError:
+		frappe.clear_last_message()
+		return False
+	return True
+
+
+def remove_bell(user: str, doctype: str, name: str) -> None:
+	frappe.db.delete(LOG, {"name": notice_name(doctype, name, user)})
+
+
+def show_in_app(user: str, doctype: str, name: str, title: str, link: str, *, toast: bool) -> None:
+	# No conversation id: a shared chat would replace the whole payload.
+	events.publish_to_user(
+		user,
+		{
+			"kind": "notice:new",
+			"item_doctype": doctype,
+			"item_name": name,
+			"title": title[:140],
+			"link": link,
+			"toast": toast,
+		},
+	)
+
+
+def close_in_app(user: str, doctype: str, name: str) -> None:
+	events.publish_to_user(user, {"kind": "notice:closed", "item_doctype": doctype, "item_name": name})
