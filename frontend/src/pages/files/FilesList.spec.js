@@ -309,6 +309,15 @@ describe("FilesList: the File Box skill picker and a bulk drop", () => {
 		expect(api.fileboxDrop).toHaveBeenCalledTimes(2);
 	});
 
+	it("says an upload that is too large is too large, not 'upload failed (413)'", async () => {
+		api.uploadFile.mockRejectedValue(
+			Object.assign(new Error("upload failed (413)"), { status: 413 })
+		);
+		await drop([new File(["a"], "a.pdf")]);
+		expect(w.text()).toContain("That file is too large");
+		expect(w.text()).not.toContain("upload failed (413)");
+	});
+
 	it("says when a dropped file waits for a choice", async () => {
 		api.fileboxCheckSkill.mockResolvedValue({ ok: true, available: 1 });
 		api.fileboxDrop.mockResolvedValueOnce({ ok: true, needs_approval: 1 });
