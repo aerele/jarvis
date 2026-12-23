@@ -21,7 +21,8 @@ NEW_TITLE = "New routine"
 MAX_TITLE = 140
 MAX_LABEL = 140
 MAX_STEPS_TEXT = 200_000
-NO_TITLE = "Give the routine a name of at most {0} characters."
+NO_TITLE = "Give the routine a name."
+LONG_TITLE = "Give the routine a shorter name: at most {0} characters."
 BAD_STEPS = "The steps did not arrive in a form Jarvis can read. Reload the page and try again."
 MOVED = "This routine changed since you opened it. Reload the page to see the new version."
 _ROW = ("name", "agent", "routine_owner", "title", "ask_first", "modified")
@@ -194,8 +195,10 @@ def _own(name: str):
 
 def _title(value) -> str:
 	title = value.strip() if isinstance(value, str) else ""
-	if not title or len(title) > MAX_TITLE:
-		frappe.throw(_(NO_TITLE).format(MAX_TITLE))
+	if not title:
+		frappe.throw(_(NO_TITLE))
+	if len(title) > MAX_TITLE:
+		frappe.throw(_(LONG_TITLE).format(MAX_TITLE))
 	return title
 
 
