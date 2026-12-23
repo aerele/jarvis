@@ -184,6 +184,7 @@
    "options": "Jarvis Agent Listing",
    "read_only": 1,
    "in_standard_filter": 1,
+   "search_index": 1,
    "description": "PP-5: set for an agent-originated request; a human File-Box/Chat request leaves it blank. Distinguishes the two provenance paths."
   },
   {
@@ -344,7 +345,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-10-28 00:00:00.000000",
+ "modified": "2026-12-23 12:30:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Approval Request",
