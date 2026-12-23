@@ -522,7 +522,7 @@ def rows_preview(name: str, rows, *, conversation: str | None = None) -> dict:
 	if not allowed or not row or not is_rowwise(row):
 		return _refusal(*_NOT_FOUND)
 	try:
-		views = _rows_preview.preview(row, rows)
+		views = _rows_preview.preview(row, rows, approver)
 	except _seal.SealError:
 		return _refusal(*_NOT_FOUND)
 	return _refusal(*_BAD_ROWS) if views is None else {"ok": True, "data": {"previews": views}}

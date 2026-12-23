@@ -36,7 +36,18 @@ def _key(name: str, index: int) -> str:
 	return f"jarvis-row-preview:{name}:{index}"
 
 
-def preview(row, rows) -> dict | None:
+def _may_try(row, approver: str) -> bool:
+	"""The checks Create makes before a row (``_rows._still_allowed``), read only: a closed card, an
+	armed chat, a changed identity or paused agents never run a trial."""
+	from jarvis.chat.agent_closure import confirmation_is_current
+	from jarvis.chat.pending_actions._execute import _agents_paused, _preflight, _write_agent
+
+	if not confirmation_is_current(row) or _preflight(row, approver, None):
+		return False
+	return not (_write_agent(row) and _agents_paused())
+
+
+def preview(row, rows, approver: str) -> dict | None:
 	"""``{"<index>": view}`` for the asked rows of a pending card, or None for bad row numbers.
 	The caller has checked who asks."""
 	wanted = _indexes(row, rows)
@@ -44,7 +55,7 @@ def preview(row, rows) -> dict | None:
 		return None
 	docs = (_seal.unseal_call(row).get("args") or {}).get("docs") or []
 	state = load(row)
-	live = row.status != PENDING or bool(run_of(row, state))
+	live = row.status != PENDING or bool(run_of(row, state)) or not _may_try(row, approver)
 	out = {}
 	for index in wanted:
 		hit = frappe.cache.get_value(_key(row.name, index))
@@ -73,7 +84,7 @@ def _view(row, item: dict, *, try_it: bool) -> dict:
 		totals = _totals(args["doctype"], would)
 		if len(totals) > 1:  # the tax rows are the lines above the grand total
 			tables = [t for t in tables if "tax_amount" not in t["fieldnames"]]
-	tables = [_drop_empty_columns(t) for t in tables]
+	tables = [_said_columns(t, args) for t in tables]
 	return {
 		"doctype": args["doctype"],
 		"fields": [{"label": r["label"], "value": r["value"]} for r in card["rows"]],
@@ -91,9 +102,18 @@ def _labels(args: dict) -> set:
 	return {(df.label if (df := meta.get_field(f)) and df.label else f) for f in args["values"]}
 
 
-def _drop_empty_columns(table: dict) -> dict:
-	"""A listed column no row fills (a service item's warehouse) says nothing: leave it out."""
-	keep = [k for k in range(len(table["columns"])) if any(r["cells"][k] for r in table["rows"])]
+def _said_columns(table: dict, args: dict) -> dict:
+	"""The columns the call filled, plus the money the save worked out. A listed column ERPNext
+	filled by itself (the default warehouse) only pushes the amounts out of the panel."""
+	said = set()
+	for rows in args["values"].values():
+		if isinstance(rows, list):
+			said.update(k for r in rows if isinstance(r, dict) for k in r)
+	keep = [
+		k
+		for k, f in enumerate(table["fieldnames"])
+		if (f in said or table["fieldtypes"][k] == "Currency") and any(r["cells"][k] for r in table["rows"])
+	]
 	out = {**table, "rows": [{"cells": [r["cells"][k] for k in keep]} for r in table["rows"]]}
 	for key in ("columns", "fieldnames", "fieldtypes"):
 		if key in table:
@@ -103,13 +123,14 @@ def _drop_empty_columns(table: dict) -> dict:
 
 def _trial(row, args: dict) -> tuple[dict | None, str]:
 	"""The record as a save would leave it (permission filtered), or None and why it would fail."""
-	from jarvis import api
+	from jarvis import agent_audit, api
 	from jarvis._session import impersonate
+	from jarvis.chat.pending_actions._execute import _write_agent
 	from jarvis.exceptions import JarvisError, PreviewSandboxLost, WriteRefusedError
 	from jarvis.tools import _write_risk
 
 	try:
-		with impersonate(row.exec_user):
+		with agent_audit.agent_scope(_write_agent(row)), impersonate(row.exec_user):
 			would = api._run_preview("create_doc", args)["would"]
 		return (would, "") if isinstance(would, dict) else (None, "")
 	except PreviewSandboxLost:

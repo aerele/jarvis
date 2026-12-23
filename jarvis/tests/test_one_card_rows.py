@@ -912,6 +912,27 @@ class TestRowPreview(_Base):
 				self.assertFalse(self.ask(token, [1])["data"]["previews"]["1"]["checked"])
 		run.assert_not_called()
 
+	# Break: a closed card, a changed identity or paused agents still run the document's code.
+	def test_what_create_refuses_is_not_tried(self):
+		token = self.card(_docs(2))
+		execute = "jarvis.chat.pending_actions._execute."
+		refused = (
+			{"jarvis.chat.agent_closure.confirmation_is_current": False},
+			{execute + "_preflight": {"ok": False}},
+			{execute + "_write_agent": "an-agent", execute + "_agents_paused": True},
+		)
+		for case in refused:
+			with patch.object(api, "_run_preview") as run:
+				patches = [patch(target, return_value=value) for target, value in case.items()]
+				for p in patches:
+					p.start()
+				try:
+					self.assertFalse(self.ask(token, [0])["data"]["previews"]["0"]["checked"])
+				finally:
+					for p in patches:
+						p.stop()
+				run.assert_not_called()
+
 	# Break: a dollar invoice reads in rupees, or a tax line is lost from the total.
 	def test_totals_are_in_the_records_currency(self):
 		if "erpnext" not in frappe.get_installed_apps():

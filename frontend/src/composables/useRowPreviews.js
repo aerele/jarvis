@@ -19,6 +19,7 @@ export function useRowPreviews(props, listEl) {
 	);
 	let queue = []; // the opened row goes first
 	let busy = false;
+	let asked = []; // the rows of the call in flight
 	let gone = false;
 
 	async function pump() {
@@ -26,6 +27,7 @@ export function useRowPreviews(props, listEl) {
 		busy = true;
 		const token = props.token;
 		const rows = queue.splice(0, BATCH);
+		asked = rows;
 		try {
 			const r = await api.rowsPreview(token, props.conversation, rows);
 			const got = (r && r.ok && r.data && r.data.previews) || {};
@@ -42,13 +44,14 @@ export function useRowPreviews(props, listEl) {
 				};
 		} finally {
 			busy = false;
+			asked = [];
 			pump();
 		}
 	}
 	function load(i) {
 		const has = previews.value[i];
 		// a row read during a run was not tried: opening it again asks again
-		if (has && (has.checked || has.error)) return;
+		if ((has && (has.checked || has.error)) || asked.includes(i)) return;
 		queue = [i, ...queue.filter((x) => x !== i)];
 		pump();
 	}
@@ -65,7 +68,7 @@ export function useRowPreviews(props, listEl) {
 				return y + el.offsetHeight > top && y < end;
 			})
 			.map((el) => Number(el.dataset.row))
-			.filter((i) => !previews.value[i]);
+			.filter((i) => !previews.value[i] && !asked.includes(i));
 		pump();
 	}
 
