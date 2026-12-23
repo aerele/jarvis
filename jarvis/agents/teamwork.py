@@ -131,10 +131,10 @@ def directory(asker, user: str) -> list[dict]:
 	mode = user_agents.teammates_mode(asker)
 	if mode == user_agents.TEAMMATES_NONE:
 		return []
-	rows = _owned_rows(asker.owner) if mode == user_agents.TEAMMATES_ANY else _listed_rows(asker, user)
+	rows = _owned_rows(asker.get("owner")) if mode == user_agents.TEAMMATES_ANY else _listed_rows(asker, user)
 	out = []
 	for row in rows:
-		if row.name == asker.name or row.owner != asker.owner or not askable(row, user):
+		if row.name == asker.get("name") or row.owner != asker.get("owner") or not askable(row, user):
 			continue
 		out.append({"agent": row.name, "name": row.agent_name, "good_at": _good_at(row)})
 	return out
@@ -181,7 +181,7 @@ def has_teammates(row) -> bool:
 	targets are the owner's own agents). A row that is not saved has none."""
 	if not row.get("name") or not row.get("owner"):
 		return False
-	return bool(directory(row, row.owner))
+	return bool(directory(row, row.get("owner")))
 
 
 def _good_at(row) -> str:
